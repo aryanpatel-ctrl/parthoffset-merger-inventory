@@ -11,6 +11,7 @@ import DocNotFound from "../../../shared/doc/DocNotFound";
 import { useDocAction, useFlowDoc } from "../../../shared/doc/useFlowDoc";
 import { formatDate, formatNumber, timeAgo } from "../../../shared/doc/format.js";
 import { ErpCard, ErpGrid, ErpHeadline, ErpPageHead, ErpSection, ErpSidebar, IndicatorPill } from "../../../shared/erp";
+import FieldsDialog from "../components/FieldsDialog";
 
 const RESULT = { pass: ["Pass", "green"], fail: ["Fail", "red"], na: ["Not applicable", "gray"] };
 
@@ -25,11 +26,19 @@ export default function FgQualityCheckDoc() {
   const { doc: fqc, error: failed, reload } = useFlowDoc(`/fg-quality-checks/${id}`);
   const { busy, act } = useDocAction();
   const [cancelling, setCancelling] = useState(false);
+  const [reworking, setReworking] = useState(false);
   if (failed) return <DocNotFound name="FG Quality Check" backTo="/admin/manufacturing/quality" backLabel="Back to FG Quality Checks" error={failed} onRetry={reload} />;
   if (!fqc) return <DocLoading name="FG Quality Check" />;
   const t = fqc.totals;
   const jobId = fqc.job._id ?? fqc.job.id;
   const receiptId = fqc.receipt._id ?? fqc.receipt.id;
+  // F11: rejected pieces reworked (a rework card on the job)
+  const rejectedLines = (fqc.lines ?? []).filter((l) => l.rejected > 0);
+  const mayRework = hasPermission("jobcardgenerate_update") && fqc.status === "decided" && rejectedLines.length > 0 && !["closed", "cancelled"].includes(fqc.job.status);
+  const rework = async (v) => {
+    const made = await act(() => apiClient.post(`/fg-quality-checks/${id}/rework`, { lineNo: Number(v.lineNo), quantity: Number(v.quantity), note: v.note }), "Rework card made", "Not made");
+    if (made) { setReworking(false); navigate(`/admin/manufacturing/operation-cards/${made.data._id}`); }
+  };
   const cancel = async (reason) => {
     setCancelling(false);
     await act(() => apiClient.post(`/fg-quality-checks/${id}/cancel`, { reason }), `${fqc.number} is cancelled`, "Not cancelled");
@@ -39,6 +48,7 @@ export default function FgQualityCheckDoc() {
       <Helmet><title>{`${fqc.number} | Parthoffset`}</title></Helmet>
       <ErpPageHead title={fqc.number} indicator={<span data-testid="fqc-status"><IndicatorPill type="fgQualityCheck" doc={fqc} /></span>}
         subtitle={`${fqc.receipt.number} · ${fqc.job.number} · ${formatDate(fqc.inspectionDate)}`}
+        primary={mayRework ? { label: "Rework rejected", onClick: () => setReworking(true) } : undefined}
         menus={[{ label: "Status", items: [{ label: "Cancel…", danger: true, hidden: !hasPermission("jobcardgenerate_update") || fqc.status !== "decided", onClick: () => setCancelling(true) }] }]}
         more={[{ label: "Open the receipt", onClick: () => navigate(`/admin/manufacturing/receipts/${receiptId}`) }, { label: "Open the job", onClick: () => navigate(`/admin/manufacturing/jobs/${jobId}`) }]} busy={busy} />
       <Flex gap={6} px={{ base: 3, md: 5 }} py={4} direction={{ base: "column", lg: "row" }} align="start">
@@ -84,6 +94,15 @@ export default function FgQualityCheckDoc() {
           </ErpCard>
         </Box>
       </Flex>
+      <FieldsDialog isOpen={reworking} onClose={() => setReworking(false)} title={`Rework the rejected pieces of ${fqc.number}`} testId="rework-dialog" busy={busy} saveLabel="Make rework card"
+        prompt="They come out of quarantine into the job's work in process, on a rework card; reworked, they come in again and wait for their QC."
+        initial={{ lineNo: String(rejectedLines[0]?.lineNo ?? ""), quantity: String(rejectedLines[0]?.rejected ?? "") }}
+        fields={[
+          { key: "lineNo", label: "Product", type: "select", required: true, options: rejectedLines.map((l) => [String(l.lineNo), `${l.itemName} · ${formatNumber(l.rejected)} rejected`]) },
+          { key: "quantity", label: "Pieces to rework", type: "number", min: 1, required: true },
+          { key: "note", label: "What is done to them", type: "textarea", required: true, placeholder: "e.g. flatten and re-glue" },
+        ]}
+        check={(v) => (String(v.note ?? "").trim().length < 5 ? "Say what is done to them (5 characters or more)" : "")} onSave={rework} />
       <ReasonDialog isOpen={cancelling} title={`Cancel ${fqc.number}?`} prompt="Its pieces go back to quality stock, waiting for their QC. Refused once the accepted stock was dispatched."
         placeholder="Why (e.g. wrong lot inspected)" confirmLabel="Cancel check" colorScheme="red" closeLabel="Keep it" onConfirm={cancel} onClose={() => setCancelling(false)} />
     </Box>

@@ -680,6 +680,25 @@ export class JobCardService {
     };
   }
 
+  /**
+   * A reprint's supplementary MR (manufacturing F11): `sheets` printing sheets more, their paper (the paper cut: sheets
+   * from the store) and the inks they take (the job's ink readings, no press minimum), as wastage (outside the paper
+   * limit), a draft for the store's usual review. For the main MR's department
+   */
+  async reprintMr(ctx: Ctx, id: string, sheets: number, purpose: string, actor?: Principal) {
+    const card = await this.get(ctx, id);
+    const paper = Math.ceil(sheets / Math.max(1, card.paperCut));
+    const ink = (await this.readInk(ctx, card, sheets, true))?.plan.lines ?? [];
+    const main = (await this.mrs.ofJob(ctx, id)).find((m) => m.mrType === 'job' && m.status !== 'cancelled');
+    const departmentId = main ? (await this.mrs.get(ctx, main.id)).departmentId : null;
+    const mr = await this.mrs.create(ctx, {
+      mrType: 'supplementary', purposeCategory: 'wastage', plantId: card.plantId, jobDocId: id, purpose, departmentId, urgency: 'normal',
+      lines: [{ itemId: card.paperItemId, quantity: paper, uom: 'Sheets' }, ...ink.map((l) => ({ itemId: l.itemId, quantity: l.quantity, uom: 'Kg', specification: l.specification }))],
+    }, actor, { departmentId });
+    if (main) await this.docs.link(ctx, { fromId: main.id, toId: mr.id, relation: 'supplemented_by' });
+    return { mr, paper };
+  }
+
   /** What MR lists show of these cards (stock's MrJobHooks): their SOBs and customers, from their rows as made */
   async describeForMrs(ctx: Ctx, ids: string[]): Promise<Map<string, MrJobSummary>> {
     if (!ids.length) return new Map();

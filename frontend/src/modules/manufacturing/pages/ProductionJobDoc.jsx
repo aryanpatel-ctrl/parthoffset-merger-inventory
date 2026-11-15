@@ -16,6 +16,7 @@ import JobMaterials from "../../process_approval/components/JobMaterials";
 import CloseJobDialog, { ClosureFigures } from "../components/CloseJobDialog";
 import FinishDialog from "../components/FinishDialog";
 import JobCostSheet from "../components/JobCostSheet";
+import FieldsDialog from "../components/FieldsDialog";
 
 const STATE = { block: ["✕", "indicator.red.fg", 0], warn: ["!", "indicator.orange.fg", 1], ok: ["✓", "indicator.green.fg", 2] };
 const ASKS = {
@@ -63,6 +64,8 @@ export default function ProductionJobDoc() {
   const [finishing, setFinishing] = useState(false);
   const [closing, setClosing] = useState(false);
   const [returnTo, setReturnTo] = useState("stock");
+  const [reprinting, setReprinting] = useState(null);
+  const [stopping, setStopping] = useState(null);
 
   if (failed) return <DocNotFound name="Job" backTo="/admin/manufacturing/jobs" backLabel="Back to Production Jobs" error={failed} onRetry={reload} />;
   if (!job) return <DocLoading name="job" />;
@@ -82,6 +85,19 @@ export default function ProductionJobDoc() {
     else if (kind === "stop") await post("stop", { reason }, `${job.number} stopped`, "Not stopped");
     else if (kind === "reopenClosed") await post("reopen-closed", { reason }, `${job.number} re-opened`, "Not re-opened");
     else if (kind === "leftovers") await post("return-leftovers", { reason, returnTo }, "Leftovers returned", "Not returned");
+  };
+  // F11: a reprint (its reasons read when asked), a product stopped or resumed
+  const openReprint = async () => {
+    const form = await act(() => apiClient.get(`/production-jobs/${id}/reprint-form`));
+    if (form) setReprinting(form.data ?? { reasons: [] });
+  };
+  const reprint = async (v) => {
+    if (await post("reprint", { sheets: Number(v.sheets), reasonId: v.reasonId, note: v.note || null }, "Reprint asked: its MR waits for the store's review", "Not asked")) setReprinting(null);
+  };
+  const stopOrResume = async (reason) => {
+    const p = stopping;
+    setStopping(null);
+    await post(`products/${p.sobId?._id ?? p.sobId}/${p.stopped ? "resume" : "stop"}`, { reason }, p.stopped ? `${p.productName} resumed` : `${p.productName} stopped`, p.stopped ? "Not resumed" : "Not stopped");
   };
   const close = async (reason) => {
     if (await post("close", { reason }, `${job.number} closed`, "Not closed")) setClosing(false);
@@ -109,6 +125,7 @@ export default function ProductionJobDoc() {
   const statusMenu = mayChange ? [
     { label: "Stop…", danger: true, hidden: !["not_started", "in_process"].includes(status), onClick: () => setAsking("stop") },
     { label: "Back to open…", danger: true, hidden: !["not_started", "in_process"].includes(status), onClick: () => setAsking("withdraw") },
+    { label: "Reprint…", hidden: status !== "in_process", onClick: openReprint },
     { label: "Close…", danger: true, hidden: !mayClose, onClick: () => setClosing(true) },
   ] : [];
   const createMenu = [
@@ -183,6 +200,21 @@ export default function ProductionJobDoc() {
         <ErpGrid testId="job-products" rows={job.products} rowKey={(p, i) => `${p.sobNumber}-${i}`} columns={[
           { key: "sobNumber", label: "SOB" }, { key: "orderNumber", label: "Order" }, { key: "productName", label: "Product" },
           { key: "ups", label: "UPS", isNumeric: true }, { key: "pieces", label: "Pieces", isNumeric: true, render: (p) => formatNumber(p.pieces) },
+          { key: "stopped", label: "", render: (p) => (
+            <Flex gap={2} align="center" justify="flex-end">
+              {p.stopped && <Text as="span" fontSize="xs" color="indicator.red.fg">{`Stopped: ${p.stopped.reason}`}</Text>}
+              {mayChange && job.products.length > 1 && ["not_started", "in_process", "stopped"].includes(status) && (
+                <Text as="button" type="button" fontSize="xs" color="fg.link" onClick={() => setStopping(p)} data-testid={`product-${p.stopped ? "resume" : "stop"}-${p.sobNumber}`}>{p.stopped ? "Resume" : "Stop…"}</Text>
+              )}
+            </Flex>
+          ) },
+        ]} />
+      </ErpSection>
+      <ErpSection title="Reprints" hidden={!job.reprints?.length}>
+        <ErpGrid testId="job-reprints" rows={job.reprints ?? []} rowKey={(r) => r._id ?? r.id} columns={[
+          { key: "at", label: "Asked", render: (r) => formatDate(r.at) }, { key: "sheets", label: "Sheets", isNumeric: true, render: (r) => formatNumber(r.sheets) },
+          { key: "reason", label: "Reason", render: (r) => `${r.reason}${r.note ? ` (${r.note})` : ""}` },
+          { key: "mr", label: "Its MR", render: (r) => (r.mrNumber ? `${r.mrNumber} · ${String(r.mrStatus ?? "").replace(/_/g, " ")}` : "") },
         ]} />
       </ErpSection>
       <ErpSection title="Frozen at close" hidden={!job.closure}
@@ -208,7 +240,7 @@ export default function ProductionJobDoc() {
       {job.operations.length === 0 ? <Text fontSize="sm" color="fg.subtle">Its Operation Cards are made when it is submitted to production, one for each step of its routing.</Text> : (
         <ErpGrid rows={job.operations} rowTestId={(o) => `opc-${o.seq}`} onRowClick={(o) => navigate(`/admin/manufacturing/operation-cards/${o._id ?? o.id}`)} columns={[
           { key: "number", label: "Operation Card", render: (o) => <Text as="span" fontWeight="medium">{o.number}</Text> },
-          { key: "label", label: "Operation", render: (o) => [o.label, o.side, o.sobNumber].filter(Boolean).join(" · ") },
+          { key: "label", label: "Operation", render: (o) => [o.label, o.side, o.sobNumber, o.kind === "corrective" ? "corrective" : o.kind === "rework" ? "rework" : null].filter(Boolean).join(" · ") },
           { key: "machine", label: "Workstation", render: (o) => o.machineName || (o.outside ? "Outside" : "—") },
           { key: "in", label: "For quantity", isNumeric: true, render: (o) => `${formatNumber(o.plannedIn)} ${o.unitIn}` },
           { key: "allowance", label: "Waste allowed", isNumeric: true, render: (o) => formatNumber(o.allowance) },
@@ -267,6 +299,17 @@ export default function ProductionJobDoc() {
         </Box>
       </Flex>
       <FinishDialog isOpen={finishing} onClose={() => setFinishing(false)} job={job} onSave={finish} busy={busy} />
+      <FieldsDialog isOpen={!!reprinting} onClose={() => setReprinting(null)} title={`Reprint on ${job.number}`} testId="reprint-dialog" busy={busy} saveLabel="Ask the reprint"
+        prompt="Their paper and inks go on a supplementary MR for the store's review; its finished steps open again for their second pass, keeping what they counted."
+        fields={[
+          { key: "sheets", label: "Printing sheets to reprint", type: "number", min: 1, required: true },
+          { key: "reasonId", label: "Why", type: "select", required: true, placeholder: reprinting?.reasons?.length ? "Choose" : "No reprint reasons set up", options: (reprinting?.reasons ?? []).map((r) => [r._id ?? r.id, r.label]) },
+          { key: "note", label: "Note", type: "textarea" },
+        ]}
+        check={(v) => (Number(v.sheets) > 0 && Number.isInteger(Number(v.sheets)) ? "" : "Whole sheets, more than 0")} onSave={reprint} />
+      <ReasonDialog isOpen={!!stopping} title={stopping?.stopped ? `Resume ${stopping?.productName}?` : `Stop ${stopping?.productName} on ${job.number}?`}
+        prompt={stopping?.stopped ? "Its cancelled steps are open again and its pieces asked again." : "Its own untouched steps are cancelled and its pieces are asked no more; the sheet steps go on for the others."}
+        placeholder={stopping?.stopped ? "Why (e.g. the client wants it after all)" : "Why (e.g. the client cancelled its order)"} confirmLabel={stopping?.stopped ? "Resume" : "Stop product"} colorScheme={stopping?.stopped ? "blue" : "red"} closeLabel="Not now" onConfirm={stopOrResume} onClose={() => setStopping(null)} />
       <CloseJobDialog isOpen={closing} onClose={() => setClosing(false)} job={job} onSave={close} busy={busy} />
       <ReasonDialog
         isOpen={!!ask} title={ask?.title ?? ""} prompt={asking === "submit" ? check?.warnings.join(". ") : ask?.prompt} colorScheme={ask?.color}

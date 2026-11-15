@@ -74,6 +74,16 @@ export const MOVEMENT_TYPES: Record<string, MovementType> = {
     manufacturing: { from: ['fg'], fromSpecial: 'order', to: ['fg', 'quarantine', 'scrap'], toSpecial: 'order' },
   },
   delivery: { label: 'Delivery', direction: 'out', needsRate: false, fromDocument: true, sap: '601', manufacturing: { from: ['fg'], fromSpecial: 'order' } },
+  // Rejected finished goods taken back into a job's work in process to be reworked (manufacturing F11)
+  to_rework: {
+    label: 'To rework', direction: 'transfer', needsRate: false, fromDocument: true, sap: '311 (rework)',
+    manufacturing: { from: ['quarantine'], fromSpecial: 'order', to: ['wip'], toSpecial: 'job' },
+  },
+  // What a rework did not save, back from the job's work in process to quarantine, blocked, the order's again (F11)
+  from_rework: {
+    label: 'Back from rework', direction: 'transfer', needsRate: false, fromDocument: true, sap: '311 (rework)',
+    manufacturing: { from: ['wip'], fromSpecial: 'job', to: ['quarantine'], toSpecial: 'order' },
+  },
 };
 
 /** Movements that bring new stock in at their own rate (opening, receipt, production receipt): a batch's age starts with them */

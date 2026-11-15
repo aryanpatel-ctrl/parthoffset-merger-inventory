@@ -5,9 +5,10 @@ import { DbService } from '../../../db/db.service';
 import { Auth, RequirePermission } from '../../../modules/auth/auth.guard';
 import { JobCostService } from '../../../modules/manufacturing/job-cost.service';
 import { ProductionJobService } from '../../../modules/manufacturing/production-job.service';
+import { ReworkService } from '../../../modules/manufacturing/rework.service';
 import { PRD, ProductionReceiptService } from '../../../modules/manufacturing/production-receipt.service';
 import { platformId } from '../../compat-ids';
-import { salesOrderBookings, ordersReceived } from '../../../db/schema';
+import { reasons, salesOrderBookings, ordersReceived } from '../../../db/schema';
 import { JOB_CARD } from '../../../modules/sales/order-flow-hooks';
 import { CompatController, oldOk } from '../../compat-http';
 import { mongoIds } from '../../compat-shapes';
@@ -24,7 +25,7 @@ const reasonOf = (b: Body) => (typeof b?.reason === 'string' ? b.reason : null);
  */
 @CompatController('production-jobs')
 export class CompatProductionJobsController {
-  constructor(private readonly db: DbService, private readonly docs: DocumentService, private readonly jobs: ProductionJobService, private readonly receipts: ProductionReceiptService, private readonly costs: JobCostService) {}
+  constructor(private readonly db: DbService, private readonly docs: DocumentService, private readonly jobs: ProductionJobService, private readonly receipts: ProductionReceiptService, private readonly costs: JobCostService, private readonly rework: ReworkService) {}
 
   /** The list: ?status= one of open, not_started, in_process, stopped, completed, closed (none: all of them), ?q=, ?plantId= (none: every plant the user may see) */
   @Get()
@@ -173,5 +174,55 @@ export class CompatProductionJobsController {
   async reopenClosed(@Auth() who: Principal, @Param('id') id: string, @Body() body: Body) {
     const done = await runAs(this.db, who, async (ctx) => this.jobs.reopenClosed(ctx, await ownedDoc(this.docs, ctx, who, id, JOB_CARD, `${CARD}_update`, NOT_FOUND), { reason: reasonOf(body) }));
     return oldOk(`${done.number} re-opened: ${done.status.replace(/_/g, ' ')}`, mongoIds(done));
+  }
+
+  /** A product of the job stopped (F11): { reason } */
+  @Post(':id/products/:sobId/stop')
+  @HttpCode(200)
+  @RequirePermission(`${CARD}_update`)
+  async stopProduct(@Auth() who: Principal, @Param('id') id: string, @Param('sobId') sobId: string, @Body() body: Body) {
+    const done = await runAs(this.db, who, async (ctx) => {
+      const uuid = await ownedDoc(this.docs, ctx, who, id, JOB_CARD, `${CARD}_update`, NOT_FOUND);
+      await this.rework.stopProduct(ctx, uuid, await platformId(ctx.tx, salesOrderBookings, sobId, 'SOB not found'), { reason: reasonOf(body) });
+      return this.jobs.job(ctx, uuid);
+    });
+    return oldOk(`${done.number}: product stopped`, mongoIds(done));
+  }
+
+  /** A stopped product resumed: { reason } */
+  @Post(':id/products/:sobId/resume')
+  @HttpCode(200)
+  @RequirePermission(`${CARD}_update`)
+  async resumeProduct(@Auth() who: Principal, @Param('id') id: string, @Param('sobId') sobId: string, @Body() body: Body) {
+    const done = await runAs(this.db, who, async (ctx) => {
+      const uuid = await ownedDoc(this.docs, ctx, who, id, JOB_CARD, `${CARD}_update`, NOT_FOUND);
+      await this.rework.resumeProduct(ctx, uuid, await platformId(ctx.tx, salesOrderBookings, sobId, 'SOB not found'), { reason: reasonOf(body) });
+      return this.jobs.job(ctx, uuid);
+    });
+    return oldOk(`${done.number}: product resumed`, mongoIds(done));
+  }
+
+  /** The reprint form: the reprint reasons */
+  @Get(':id/reprint-form')
+  @RequirePermission(`${CARD}_read`)
+  async reprintForm(@Auth() who: Principal, @Param('id') id: string) {
+    return oldOk('Reprint form', mongoIds(await readAs(this.db, who, async (ctx) => {
+      await ownedDoc(this.docs, ctx, who, id, JOB_CARD, `${CARD}_read`, NOT_FOUND);
+      return { reasons: await this.rework.reprintReasons(ctx) };
+    })));
+  }
+
+  /** A reprint (F11): { sheets, reasonId, note? } — its supplementary MR, its steps opened again */
+  @Post(':id/reprint')
+  @HttpCode(200)
+  @RequirePermission(`${CARD}_update`)
+  async reprint(@Auth() who: Principal, @Param('id') id: string, @Body() body: Body) {
+    const done = await runAs(this.db, who, async (ctx) => {
+      const uuid = await ownedDoc(this.docs, ctx, who, id, JOB_CARD, `${CARD}_update`, NOT_FOUND);
+      const reasonId = textOf(body?.reasonId) ? await platformId(ctx.tx, reasons, body?.reasonId, 'Reason not found') : null;
+      const r = await this.rework.reprint(ctx, uuid, { sheets: Number(body?.sheets), reasonId, note: textOf(body?.note) || null });
+      return { ...(await this.jobs.job(ctx, uuid)), reprint: r };
+    });
+    return oldOk(`${done.number}: reprint of ${done.reprint.paper} paper sheets asked on ${done.reprint.mrNumber}${done.reprint.reopened ? `; ${done.reprint.reopened} finished steps open again` : ''}`, mongoIds(done));
   }
 }

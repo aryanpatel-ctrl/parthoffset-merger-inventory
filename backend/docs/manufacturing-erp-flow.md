@@ -323,6 +323,25 @@ Until F2, a job is simply `open`. Material Issue needs only an approved MR.
   - WIP by job.
 
 ### F11. Rework, reprint, cancelled products (ERPNext: Corrective Job Card)
+**Status: built 2026-11-15, not committed.** Migration `0135_rework_reprint`: `operation_cards.kind` (step, corrective, rework), `corrects_id`, `rework_of`, `note`; `production_receipts.rework_card_id` and `leftover_doc_id`; tables `job_reprints` and `job_product_stops`. Movement types `to_rework` (quarantine → the job's WIP) and `from_rework` (back). `rework.service.ts`, `ProductionReceiptService.receiveRework`, setting `manufacturing.rework_cost_in_fg` (default on; ERPNext: Add Corrective Operation Cost in Finished Good Valuation).
+- **Corrective and rework cards** are outside the chain. Each takes only its own planned quantity and feeds no step. The step flow, Finish and the reports' chain read the plan's steps only.
+- **Corrective Operation Card** (an Operation Card's Create ▾): rework of a step's output at its operation and machine, with a reason. Its time is in the job's cost and, by the setting, in its receipts' finished goods value.
+- **FG rework** (an FG Quality Check's Rework rejected):
+  - a rejected lot's pieces go out of quarantine into the job's WIP, on a rework card (at the job's last step, or another);
+  - a completed job is in process again;
+  - Receive reworked pieces (the rework card) takes them back into FG as quality stock, one for one at their value plus the card's time, for a new QC check;
+  - its last receipt sends what was not reworked back to quarantine, and the job is completed again;
+  - a rework receipt is not new production: what the job made stays as it was.
+- **Stop a product** (its row on the job page, a ganged job only):
+  - its own untouched steps are cancelled (one with entries is finished or reversed first);
+  - its pieces are asked no more: not received, not in the close check, not in the job's completion;
+  - Resume opens its steps again;
+  - a job of one product is stopped or closed instead.
+- **Reprint** (the job's Status ▾, a reason of kind reprint):
+  - its printing sheets' paper (sheets ÷ the paper cut) and inks go on a supplementary MR (wastage, a draft for the store's review);
+  - the job's finished steps open again for their second pass, keeping what they counted;
+  - once that paper is issued, the first step may take it.
+
 - **Corrective Operation Card** for rework, with its cost added to the job if a setting says so.
 - **Reprint:** extra sheets on a supplementary MR, and a second pass on the sheet steps.
 - **Stop a product row** on a ganged job: its piece steps are skipped and its pieces count as waste "order cancelled".
