@@ -7,7 +7,8 @@ import { CompatOperationCardsController } from './production/compat-operation-ca
 import { CompatFgQualityController } from './production/compat-fg-quality.controller';
 import { CompatDowntimeController } from './production/compat-downtime.controller';
 import { CompatManufacturingReportsController } from './production/compat-manufacturing-reports.controller';
+import { CompatMachinePlanningController } from './production/compat-machine-planning.controller';
 import { CompatJobCardController, CompatJobSheetController } from './production/compat-production.controller';
 
 /** Phase S3, production: Job Sheet and Job Card (listed in compat-orders.module.ts) */
-export const COMPAT_PRODUCTION_CONTROLLERS: Type[] = [CompatDocumentTrailController, CompatGangJobsController, CompatJobSheetController, CompatJobCardController, CompatProductionJobsController, CompatOperationCardsController, CompatFgQualityController, CompatDowntimeController, CompatManufacturingReportsController, CompatMaterialRulesController];
+export const COMPAT_PRODUCTION_CONTROLLERS: Type[] = [CompatDocumentTrailController, CompatGangJobsController, CompatJobSheetController, CompatJobCardController, CompatProductionJobsController, CompatOperationCardsController, CompatFgQualityController, CompatDowntimeController, CompatManufacturingReportsController, CompatMachinePlanningController, CompatMaterialRulesController];

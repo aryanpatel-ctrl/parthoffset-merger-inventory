@@ -8,6 +8,7 @@ import { DowntimeService } from '../../../modules/manufacturing/downtime.service
 import { OperationCardService } from '../../../modules/manufacturing/operation-card.service';
 import { ProductionReceiptService } from '../../../modules/manufacturing/production-receipt.service';
 import { ReworkService } from '../../../modules/manufacturing/rework.service';
+import { MachinePlanningService } from '../../../modules/manufacturing/machine-planning.service';
 import { OPC } from '../../../modules/manufacturing/production-job.service';
 import { platformId } from '../../compat-ids';
 import { CompatController, oldOk } from '../../compat-http';
@@ -26,7 +27,7 @@ type Body = Record<string, unknown> | undefined;
  */
 @CompatController('operation-cards')
 export class CompatOperationCardsController {
-  constructor(private readonly db: DbService, private readonly docs: DocumentService, private readonly cards: OperationCardService, private readonly downtime: DowntimeService, private readonly rework: ReworkService, private readonly receipts: ProductionReceiptService) {}
+  constructor(private readonly db: DbService, private readonly docs: DocumentService, private readonly cards: OperationCardService, private readonly downtime: DowntimeService, private readonly rework: ReworkService, private readonly receipts: ProductionReceiptService, private readonly planning: MachinePlanningService) {}
 
   private async plantIdsOf(ctx: Parameters<Parameters<typeof readAs>[2]>[0], who: Principal, query: Record<string, unknown>) {
     return query.plantId ? [await plantFor(ctx, who, READ, query.plantId)] : (await plantsFor(ctx, who, READ)).map((p) => p.id);
@@ -135,5 +136,23 @@ export class CompatOperationCardsController {
       quantity: Number(body?.quantity ?? 0), final: body?.final === true, receiptDate: textOf(body?.receiptDate) || null, note: textOf(body?.note) || null,
     }));
     return oldOk(`${done.number}: ${done.cost.pieces} reworked pieces received`, mongoIds(done));
+  }
+
+  /** Booked by hand on its machine (F12): { start } (a local date and time) */
+  @Post(':id/book')
+  @HttpCode(200)
+  @RequirePermission(ENTER)
+  async book(@Auth() who: Principal, @Param('id') id: string, @Body() body: Body) {
+    const done = await runAs(this.db, who, async (ctx) => this.planning.bookCard(ctx, await ownedDoc(this.docs, ctx, who, id, OPC, ENTER, NOT_FOUND), { start: textOf(body?.start) || null }));
+    return oldOk(`${done.number} booked: ${done.from.replace('T', ' ')} to ${done.to.replace('T', ' ')}`, mongoIds(done));
+  }
+
+  /** Its booking taken off */
+  @Post(':id/unbook')
+  @HttpCode(200)
+  @RequirePermission(ENTER)
+  async unbook(@Auth() who: Principal, @Param('id') id: string) {
+    await runAs(this.db, who, async (ctx) => this.planning.unbook(ctx, await ownedDoc(this.docs, ctx, who, id, OPC, ENTER, NOT_FOUND)));
+    return oldOk('Booking taken off', null);
   }
 }

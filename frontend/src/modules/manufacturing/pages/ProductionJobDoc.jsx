@@ -26,6 +26,8 @@ const ASKS = {
   reopenClosed: { title: "Re-open this closed job?", placeholder: "Why (e.g. the client wants 2,000 more)", confirm: "Re-open", color: "blue", prompt: "Its MRs hold their stock again and its cancelled Operation Cards are open again. A job closed short comes back stopped: Re-open it from there." },
   leftovers: { title: "Return its leftovers?", placeholder: "Why (e.g. job closed short, 40 sheets not needed)", confirm: "Return", color: "blue", prompt: "Everything still in its work in process goes back on the issue slip it came on; its MR asks for it again." },
 };
+/** A booking's time, short (F12) */
+const shortWhen = (at) => new Date(at).toLocaleString("en-IN", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit", hour12: false });
 /** The statuses a job closes from (ERPNext: Close) */
 const CLOSABLE = ["not_started", "in_process", "stopped", "completed"];
 
@@ -126,6 +128,7 @@ export default function ProductionJobDoc() {
     { label: "Stop…", danger: true, hidden: !["not_started", "in_process"].includes(status), onClick: () => setAsking("stop") },
     { label: "Back to open…", danger: true, hidden: !["not_started", "in_process"].includes(status), onClick: () => setAsking("withdraw") },
     { label: "Reprint…", hidden: status !== "in_process", onClick: openReprint },
+    { label: "Plan on machines", hidden: !["not_started", "in_process"].includes(status), onClick: () => post("plan", {}, "Its steps are booked on their machines", "Not booked") },
     { label: "Close…", danger: true, hidden: !mayClose, onClick: () => setClosing(true) },
   ] : [];
   const createMenu = [
@@ -246,6 +249,7 @@ export default function ProductionJobDoc() {
           { key: "allowance", label: "Waste allowed", isNumeric: true, render: (o) => formatNumber(o.allowance) },
           { key: "out", label: "Gives", isNumeric: true, render: (o) => `${formatNumber(o.plannedOut)} ${o.unitOut}` },
           { key: "minutes", label: "Minutes", isNumeric: true, render: (o) => (o.setupMinutes || o.runMinutes ? formatNumber(Math.round((o.setupMinutes ?? 0) + (o.runMinutes ?? 0))) : "") },
+          { key: "booked", label: "Booked", render: (o) => (o.plannedStart ? <Text as="span" fontSize="xs" whiteSpace="nowrap">{`${shortWhen(o.plannedStart)} – ${shortWhen(o.plannedEnd)}`}</Text> : <Text as="span" fontSize="xs" color="fg.subtle">—</Text>) },
           { key: "status", label: "Status", render: (o) => <IndicatorPill type="operationCard" doc={o} /> },
         ]} />
       )}

@@ -93,10 +93,17 @@ export const operationCards = pgTable('operation_cards', {
   correctsId: uuid('corrects_id'),
   reworkOf: jsonb('rework_of').$type<ReworkOf>(),
   note: text('note'),
+  // F12 (ERPNext: capacity planning): booked on its machine from-to (none: not booked), by whom and when
+  plannedStart: timestamp('planned_start', { withTimezone: true }),
+  plannedEnd: timestamp('planned_end', { withTimezone: true }),
+  bookedBy: uuid('booked_by'),
+  bookedAt: timestamp('booked_at', { withTimezone: true }),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
 }, (t) => [
   unique('operation_cards_tenant_id').on(t.tenantId, t.id),
   check('operation_cards_kind', sql`${t.kind} in ('step', 'corrective', 'rework')`),
+  check('operation_cards_booking', sql`(${t.plannedStart} is null) = (${t.plannedEnd} is null) and (${t.plannedEnd} is null or ${t.plannedEnd} >= ${t.plannedStart})`),
+  index('operation_cards_booked').on(t.tenantId, t.machineId, t.plannedStart).where(sql`${t.plannedStart} is not null`),
   uniqueIndex('operation_cards_seq').on(t.submissionId, t.seq),
   index('operation_cards_card').on(t.tenantId, t.cardId),
   index('operation_cards_machine').on(t.tenantId, t.machineId),
@@ -409,4 +416,19 @@ export const jobProductStops = pgTable('job_product_stops', {
   unique('job_product_stops_tenant_id').on(t.tenantId, t.id),
   uniqueIndex('job_product_stops_open').on(t.tenantId, t.cardId, t.sobId).where(sql`${t.resumedAt} is null`),
   foreignKey({ name: 'job_product_stops_card_fk', columns: [t.tenantId, t.cardId], foreignColumns: [jobCards.tenantId, jobCards.id] }),
+]);
+
+/** A plant's holiday (F12; ERPNext: the Holiday List): its machines work no shift that day */
+export const plantHolidays = pgTable('plant_holidays', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  tenantId: uuid('tenant_id').notNull().references(() => tenants.id),
+  plantId: uuid('plant_id').notNull(),
+  day: date('day').notNull(),
+  name: text('name').notNull(),
+  createdBy: uuid('created_by'),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+}, (t) => [
+  unique('plant_holidays_tenant_id').on(t.tenantId, t.id),
+  uniqueIndex('plant_holidays_day').on(t.tenantId, t.plantId, t.day),
+  foreignKey({ name: 'plant_holidays_plant_fk', columns: [t.tenantId, t.plantId], foreignColumns: [plants.tenantId, plants.id] }),
 ]);

@@ -54,6 +54,11 @@ export default function OperationCardDoc() {
     const made = await act(() => apiClient.post(`/operation-cards/${id}/corrective`, { quantity: Number(v.quantity), note: v.note }), "Corrective card made", "Not made");
     if (made) { setAsking(null); navigate(`/admin/manufacturing/operation-cards/${made.data._id}`); }
   };
+  // F12: booked on its machine by hand, or the booking taken off
+  const book = async (v) => {
+    if (await act(() => apiClient.post(`/operation-cards/${id}/book`, { start: v.start }), "Booked", "Not booked")) setAsking(null);
+  };
+  const unbook = () => act(() => apiClient.post(`/operation-cards/${id}/unbook`, {}), "Booking taken off", "Not taken off");
   const receiveRework = async (v) => {
     const done = await act(() => apiClient.post(`/operation-cards/${id}/rework-receipt`, { quantity: Number(v.quantity || 0), final: !!v.final }), "Reworked pieces received", "Not received");
     if (done) { setAsking(null); navigate(`/admin/manufacturing/receipts/${done.data._id}`); }
@@ -77,6 +82,7 @@ export default function OperationCardDoc() {
             { label: "Job", value: card.job.number },
             { label: "Product (SOB)", value: card.sobNumber },
             { label: "Workstation", value: card.machineName || (card.outside ? "Outside" : "") },
+            { label: "Booked", value: card.plannedStart ? `${new Date(card.plannedStart).toLocaleString("en-IN", { hour12: false })} – ${new Date(card.plannedEnd).toLocaleString("en-IN", { hour12: false })}` : "Not booked", testId: "opc-booked" },
           ],
           [
             { label: `For quantity (${card.unitIn})`, value: formatNumber(card.plannedIn) },
@@ -151,7 +157,11 @@ export default function OperationCardDoc() {
         subtitle={[card.label, card.job.number, card.machineName].filter(Boolean).join(" · ")}
         primary={primary}
         menus={[
-          { label: "Status", items: [{ label: "Reverse the latest entry…", danger: true, hidden: !mayEnter || live.length === 0 || card.status === "cancelled", onClick: () => setReversing(true) }] },
+          { label: "Status", items: [
+            { label: "Reverse the latest entry…", danger: true, hidden: !mayEnter || live.length === 0 || card.status === "cancelled", onClick: () => setReversing(true) },
+            { label: "Book on its machine…", hidden: !mayEnter || !card.machineId || ["completed", "cancelled"].includes(card.status), onClick: () => setAsking("book") },
+            { label: "Take the booking off", hidden: !mayEnter || !card.plannedStart || ["completed", "cancelled"].includes(card.status), onClick: unbook },
+          ] },
           { label: "Create", items: [
             { label: "Downtime Entry", hidden: !mayEnter || card.status === "cancelled", onClick: () => navigate(`/admin/manufacturing/downtime/new?opcId=${id}`) },
             { label: "Corrective Operation Card", hidden: !mayEnter || !jobRunning || kind !== "step" || card.status === "cancelled", onClick: () => setAsking("corrective") },
@@ -193,6 +203,10 @@ export default function OperationCardDoc() {
         prompt={`Rework at this step (${card.label}): its time is in the job's cost. It takes only what it reworks and feeds no step.`}
         fields={[{ key: "quantity", label: `${card.unitOut} to rework`, type: "number", min: 1, required: true }, { key: "note", label: "Why", type: "textarea", required: true, placeholder: "e.g. ink set-off on 20 sheets" }]}
         check={(v) => (Number(v.quantity) > 0 ? (String(v.note ?? "").trim().length < 5 ? "Say why (5 characters or more)" : "") : "How many?")} onSave={corrective} />
+      <FieldsDialog isOpen={asking === "book"} onClose={() => setAsking(null)} title={`Book ${card.number} on ${card.machineName ?? "its machine"}`} testId="book-dialog" busy={busy} saveLabel="Book"
+        prompt="It takes its planned minutes of the machine's working time from then (its shifts, working days and holidays); never over another card's booking."
+        fields={[{ key: "start", label: "Start", type: "text", required: true, placeholder: "YYYY-MM-DDTHH:mm", hint: "The plant's local time, e.g. 2026-11-23T08:00" }]}
+        check={(v) => (/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/.test(String(v.start ?? "")) ? "" : "A date and time like 2026-11-23T08:00")} onSave={book} />
       <FieldsDialog isOpen={asking === "receive"} onClose={() => setAsking(null)} title={`Receive reworked pieces: ${card.number}`} testId="rework-receive-dialog" busy={busy} saveLabel="Receive"
         prompt={`${formatNumber(toReceive)} reworked pieces may come in again, waiting for their QC. The last receipt sends what was not reworked back to quarantine.`}
         initial={{ quantity: String(toReceive) }}

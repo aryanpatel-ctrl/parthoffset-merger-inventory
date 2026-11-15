@@ -12,6 +12,7 @@ import { INK_RATES, MAX_OVER_ORDER, PROCESS_INKS } from '../../../modules/produc
 import { SUBMIT_NEEDS_STOCK_COMPLETE } from '../../../modules/manufacturing/production-job.service';
 import { WASTE_OVER_ALLOWANCE } from '../../../modules/manufacturing/operation-card.service';
 import { FG_QC_SKIP_CATEGORIES, OVER_PRODUCTION_PCT, REWORK_COST_IN_FG } from '../../../modules/manufacturing/production-receipt.service';
+import { PLAN_ON_SUBMIT, WORKING_DAYS } from '../../../modules/manufacturing/machine-planning.service';
 import { PS_LINK_DAYS } from '../../../modules/process-steps/process-steps.service';
 import { VALUE_INCLUDES_CHARGES, GST_INPUT_CREDIT } from '../../../modules/purchasing/po.service';
 import { QUOTE_LINK_GRACE_DAYS } from '../../../modules/purchasing/quote-link.service';
@@ -66,6 +67,7 @@ export const SHOWN: Record<string, Shown> = {
   // Acted on at a Production Receipt (manufacturing F6, D7): these categories' pieces skip their QC
   [FG_QC_SKIP_CATEGORIES]: { group: PRODUCTION },
   [REWORK_COST_IN_FG]: { group: PRODUCTION },
+  [PLAN_ON_SUBMIT]: { group: PRODUCTION },
   [MAX_OVER_ORDER]: { group: PRODUCTION },
   // A Job Card's MR waits for its review (Inventory › Review) before stock is held for it (owner 2026-11-11)
   [JOB_DEMAND_REVIEW]: { group: PRODUCTION },
@@ -116,6 +118,7 @@ export const SHOWN: Record<string, Shown> = {
 /** Defined but not shown here, and why (code_pattern.* too: internal). A new setting must be put in one of the two */
 export const LEFT_OUT: Record<string, string> = {
   [PROCESS_INKS]: 'has its own screen, Process Inks',
+  [WORKING_DAYS]: 'a list of weekdays the screen does not edit yet: Monday to Saturday unless set through the settings API',
 };
 export const isLeftOut = (key: string) => key in LEFT_OUT || key.startsWith('code_pattern.');
 

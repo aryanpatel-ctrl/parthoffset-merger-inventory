@@ -6,6 +6,7 @@ import { Auth, RequirePermission } from '../../../modules/auth/auth.guard';
 import { JobCostService } from '../../../modules/manufacturing/job-cost.service';
 import { ProductionJobService } from '../../../modules/manufacturing/production-job.service';
 import { ReworkService } from '../../../modules/manufacturing/rework.service';
+import { MachinePlanningService } from '../../../modules/manufacturing/machine-planning.service';
 import { PRD, ProductionReceiptService } from '../../../modules/manufacturing/production-receipt.service';
 import { platformId } from '../../compat-ids';
 import { reasons, salesOrderBookings, ordersReceived } from '../../../db/schema';
@@ -25,7 +26,7 @@ const reasonOf = (b: Body) => (typeof b?.reason === 'string' ? b.reason : null);
  */
 @CompatController('production-jobs')
 export class CompatProductionJobsController {
-  constructor(private readonly db: DbService, private readonly docs: DocumentService, private readonly jobs: ProductionJobService, private readonly receipts: ProductionReceiptService, private readonly costs: JobCostService, private readonly rework: ReworkService) {}
+  constructor(private readonly db: DbService, private readonly docs: DocumentService, private readonly jobs: ProductionJobService, private readonly receipts: ProductionReceiptService, private readonly costs: JobCostService, private readonly rework: ReworkService, private readonly planning: MachinePlanningService) {}
 
   /** The list: ?status= one of open, not_started, in_process, stopped, completed, closed (none: all of them), ?q=, ?plantId= (none: every plant the user may see) */
   @Get()
@@ -224,5 +225,19 @@ export class CompatProductionJobsController {
       return { ...(await this.jobs.job(ctx, uuid)), reprint: r };
     });
     return oldOk(`${done.number}: reprint of ${done.reprint.paper} paper sheets asked on ${done.reprint.mrNumber}${done.reprint.reopened ? `; ${done.reprint.reopened} finished steps open again` : ''}`, mongoIds(done));
+  }
+
+  /** Its steps booked on their machines (F12): { from? } (a local date and time; none: now) */
+  @Post(':id/plan')
+  @HttpCode(200)
+  @RequirePermission(`${CARD}_update`)
+  async plan(@Auth() who: Principal, @Param('id') id: string, @Body() body: Body) {
+    const done = await runAs(this.db, who, async (ctx) => {
+      const uuid = await ownedDoc(this.docs, ctx, who, id, JOB_CARD, `${CARD}_update`, NOT_FOUND);
+      const r = await this.planning.planJob(ctx, uuid, { from: textOf(body?.from) || null });
+      return { ...(await this.jobs.job(ctx, uuid)), plan: r };
+    });
+    const { booked, skipped } = done.plan;
+    return oldOk(`${done.number}: ${booked.length} ${booked.length === 1 ? 'step' : 'steps'} booked${skipped.length ? `; not booked: ${skipped.map((s) => `${s.number}, ${s.why}`).join('; ')}` : ''}`, mongoIds(done));
   }
 }
