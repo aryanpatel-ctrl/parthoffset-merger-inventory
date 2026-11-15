@@ -22,6 +22,7 @@ import { PlanningPolicyService } from '../stock/planning-policy.service';
 import { SubmitFacts, submitCheckOf } from './domain/submit-check';
 import { JobCostService } from './job-cost.service';
 import { ReworkService } from './rework.service';
+import { MachinePlanningService, PLAN_ON_SUBMIT } from './machine-planning.service';
 import { OperationCardService } from './operation-card.service';
 import { ProductionReceiptService } from './production-receipt.service';
 
@@ -65,6 +66,7 @@ export class ProductionJobService {
     private readonly issues: MaterialIssueService,
     private readonly costs: JobCostService,
     private readonly rework: ReworkService,
+    private readonly planning: MachinePlanningService,
   ) {}
 
   /** The plates, die and blocks its steps need, each made or reused */
@@ -164,6 +166,8 @@ export class ProductionJobService {
     // What it is planned to cost, frozen now (F10): its cost sheet's planned side
     await this.costs.freeze(ctx, id, submission.id);
     await this.docs.transition(ctx, { id, action: 'submit', ...(reason ? { reason } : {}) });
+    // Its steps booked on their machines (F12; ERPNext: capacity planning at the Work Order's submit), when the plant says so
+    if ((await this.settings.get<boolean>(ctx, PLAN_ON_SUBMIT, { companyId: card.companyId, plantId: card.plantId })).value !== false) await this.planning.planJob(ctx, id);
     return this.job(ctx, id);
   }
 
@@ -338,6 +342,8 @@ export class ProductionJobService {
     return rows.map(({ op, number, status, machineName }) => ({
       // F11: a step of the plan, a corrective card or a rework card
       kind: op.kind, correctsId: op.correctsId,
+      // F12: booked on its machine from-to
+      plannedStart: op.plannedStart, plannedEnd: op.plannedEnd,
       id: op.id, number, status, seq: op.seq, operation: op.operation, label: OPERATION_KINDS[op.operation as OperationKind].label, side: op.side, passNo: op.passNo,
       colours: op.colours, sobId: op.sobId, sobNumber: op.sobId ? sobNumbers.get(op.sobId) ?? null : null, required: op.required,
       machineId: op.machineId, machineName, outside: op.outside, unitIn: op.unitIn, unitOut: op.unitOut,

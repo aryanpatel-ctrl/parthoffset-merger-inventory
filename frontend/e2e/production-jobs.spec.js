@@ -340,3 +340,26 @@ test("Rework and reprint: a corrective card from a step's page, a reprint from t
   await page.getByRole("tab", { name: /Operation Cards/ }).click();
   await expect(page.getByTestId("operation-cards")).toContainText("corrective");
 });
+
+test("Machine Planning: a job submitted is booked on its machines; its bar opens its card; a holiday added", async ({ page, seed, api }) => {
+  const job = await seed.seedFloorJob();
+  await api.post(`/production-jobs/${job.id}/submit`, { reason: "the client takes what comes" });
+  const printing = (await api.get(`/production-jobs/${job.id}`)).operations.find((o) => o.operation === "printing");
+  expect(printing.plannedStart).toBeTruthy();
+  const day = new Date(printing.plannedStart).toLocaleDateString("en-CA", { timeZone: "Asia/Kolkata" });
+  await page.goto("/admin/manufacturing/planning");
+  await page.getByLabel("From").fill(day);
+  const bar = page.getByTestId(`booking-${printing.number}`);
+  await expect(bar).toContainText(job.jobCardNo, { timeout: 30_000 });
+  await bar.click();
+  await expect(page).toHaveURL(new RegExp(`/manufacturing/operation-cards/${printing._id}$`));
+  await expect(page.getByTestId("opc-booked")).not.toContainText("Not booked", { timeout: 30_000 });
+
+  // A holiday of the plant, shown on the board's left
+  await page.goto("/admin/manufacturing/planning");
+  const holidayDay = `2027-01-${String(10 + (Date.now() % 18)).padStart(2, "0")}`;
+  await page.getByLabel("Holiday day").fill(holidayDay);
+  await page.getByLabel("Holiday name").fill("E2E holiday");
+  await page.getByRole("button", { name: "Add holiday" }).click();
+  await expect(page.getByTestId(`holiday-${holidayDay}`)).toBeVisible({ timeout: 30_000 });
+});

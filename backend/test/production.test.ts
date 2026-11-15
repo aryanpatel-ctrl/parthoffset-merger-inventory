@@ -44,6 +44,7 @@ import { DowntimeService } from '../src/modules/manufacturing/downtime.service';
 import { JobCostService } from '../src/modules/manufacturing/job-cost.service';
 import { ManufacturingReportsService } from '../src/modules/manufacturing/manufacturing-reports.service';
 import { ReworkService } from '../src/modules/manufacturing/rework.service';
+import { MachinePlanningService, PLAN_ON_SUBMIT } from '../src/modules/manufacturing/machine-planning.service';
 import { ReasonsService } from '../src/modules/masters/reasons.service';
 import { ProcessStepsService } from '../src/modules/process-steps/process-steps.service';
 import { ArtworkService } from '../src/modules/artwork/artwork.service';
@@ -2802,5 +2803,79 @@ describe('Submit to Production (manufacturing F2: ERPNext\'s Work Order submit, 
     expect(form.reasons.map((r: { label: string }) => r.label)).toEqual(['Colour off on a run']);
     const reprint = await http().post(`/compat/admin/production-jobs/${legacyId(j.card.id)}/reprint`).set(as('planner')).send({ sheets: 20, reasonId: form.reasons[0]._id });
     expect([reprint.status, reprint.body.message]).toEqual([200, expect.stringMatching(new RegExp(`^${j.card.number}: reprint of 10 paper sheets asked on MR-`))]);
+  });
+
+  // ── F12: Machine planning (ERPNext: capacity planning, the Workstation's working hours, the Holiday List) ──
+  const planning = () => app.get(MachinePlanningService);
+  const shiftsAt = async () => {
+    await owner.query(`insert into shifts (tenant_id, plant_id, name, starts_at, ends_at) values ($1, $2, 'Day', '08:00', '16:00'), ($1, $2, 'Evening', '16:00', '00:00')`, [t.tenantId, t.ahd]);
+  };
+  const local = (d: Date | string | null) => (d ? new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kolkata', year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).format(new Date(d)).replace(', ', 'T') : null);
+
+  test('F12: a job submitted is booked on its machines, its steps one after another in their working time; a second job\'s printing waits for the press; one booked by hand never over another', async () => {
+    await shiftsAt();
+    const first = await runningJob(100);
+    // Booked at its submit (from now); booked again from Monday 23 November 08:00
+    expect((await inT((ctx) => jobs().job(ctx, first.card.id))).operations.some((o) => o.plannedStart)).toBe(true);
+    await setStatus(first.card.id, 'not_started');
+    await owner.query(`update documents set status = 'open' where id in (select id from operation_cards where card_id = $1)`, [first.card.id]);
+    const plan = await inT((ctx) => planning().planJob(ctx, first.card.id, { from: '2026-11-23T08:00' }));
+    const press = plan.booked.find((b) => b.machineName === 'Heidelberg CD 102') as { from: string; to: string; id: string };
+    expect(press.from >= '2026-11-23T08:00').toBe(true);
+    for (let i = 1; i < plan.booked.length; i += 1) expect(plan.booked[i].from >= plan.booked[i - 1].to).toBe(true);
+    // A second job on the same press: after the first's printing
+    const second = await runningJob(100);
+    await setStatus(second.card.id, 'not_started');
+    await owner.query(`update documents set status = 'open' where id in (select id from operation_cards where card_id = $1)`, [second.card.id]);
+    const plan2 = await inT((ctx) => planning().planJob(ctx, second.card.id, { from: '2026-11-23T08:00' }));
+    const press2 = plan2.booked.find((b) => b.machineName === 'Heidelberg CD 102') as { from: string };
+    expect(press2.from >= press.to).toBe(true);
+    // By hand: over the first's printing refused, naming it; at night (no shift) refused; a free working time taken
+    const pressCard2 = (await inT((ctx) => jobs().job(ctx, second.card.id))).operations.find((o) => o.operation === 'printing') as { id: string };
+    const printing1 = (await inT((ctx) => jobs().job(ctx, first.card.id))).operations.find((o) => o.operation === 'printing') as { number: string };
+    expect(await refusal(inT((ctx) => planning().bookCard(ctx, pressCard2.id, { start: press.from })))).toMatch(new RegExp(`Heidelberg CD 102 is booked then for ${printing1.number}`));
+    expect(await refusal(inT((ctx) => planning().bookCard(ctx, pressCard2.id, { start: '2026-11-24T03:00' })))).toMatch(/is not Heidelberg CD 102's working time/);
+    const byHand = await inT((ctx) => planning().bookCard(ctx, pressCard2.id, { start: '2026-11-25T08:00' }));
+    expect(byHand.from).toBe('2026-11-25T08:00');
+    // A holiday: no shift that day, the board shows it
+    await inT((ctx) => planning().addHoliday(ctx, t.ahd, { day: '2026-11-26', name: 'Gurpurab' }));
+    expect(await refusal(inT((ctx) => planning().bookCard(ctx, pressCard2.id, { start: '2026-11-26T09:00' })))).toMatch(/is not Heidelberg CD 102's working time/);
+    expect(await refusal(inT((ctx) => planning().addHoliday(ctx, t.ahd, { day: '2026-11-26', name: 'again' })))).toBe('2026-11-26 is already a holiday (Gurpurab)');
+    const board = await inT((ctx) => planning().board(ctx, { plantIds: [t.ahd], from: '2026-11-23', days: 7 }));
+    const pressRow = board.machines.find((m) => m.name === 'Heidelberg CD 102') as (typeof board.machines)[number];
+    expect(pressRow.bookings.map((b) => b.jobNumber)).toEqual(expect.arrayContaining([first.card.number, second.card.number]));
+    expect(board.holidays.map((h) => [h.day, h.name])).toEqual([['2026-11-26', 'Gurpurab']]);
+    expect(board.windows.some((w) => w.from.startsWith('2026-11-26'))).toBe(false);
+    expect(local(new Date())).toEqual(expect.any(String));
+  });
+
+  test('F12: the plant may book at submit or not; a step with no workstation or minutes is said, not booked', async () => {
+    await inT((ctx) => app.get(SettingsService).set(ctx, PLAN_ON_SUBMIT, false));
+    const j = await runningJob(100);
+    expect((await inT((ctx) => jobs().job(ctx, j.card.id))).operations.every((o) => !o.plannedStart)).toBe(true);
+    await owner.query(`update operation_cards set setup_minutes = null, run_minutes = null where card_id = $1 and operation = 'packing'`, [j.card.id]);
+    await setStatus(j.card.id, 'not_started');
+    const plan = await inT((ctx) => planning().planJob(ctx, j.card.id, { from: '2026-11-23T08:00' }));
+    expect(plan.skipped.map((x) => x.why)).toContain('no planned minutes');
+  });
+
+  test('F12: over the screens\' API: a job planned, a card booked by hand and unbooked, the board, a holiday; the rights', async () => {
+    await shiftsAt();
+    const j = await runningJob(100);
+    const id = legacyId(j.card.id);
+    await setStatus(j.card.id, 'not_started');
+    await owner.query(`update documents set status = 'open' where id in (select id from operation_cards where card_id = $1)`, [j.card.id]);
+    const planned = await http().post(`/compat/admin/production-jobs/${id}/plan`).set(as('planner')).send({ from: '2026-11-23T08:00' });
+    expect([planned.status, planned.body.message]).toEqual([200, expect.stringMatching(new RegExp(`^${j.card.number}: \\d+ steps? booked`))]);
+    expect((await http().post(`/compat/admin/production-jobs/${id}/plan`).set(as('store')).send({})).status).toBe(403);
+    const board = (await http().get('/compat/admin/machine-planning?from=2026-11-23&days=7').set(as('planner'))).body.data;
+    expect(board.machines.find((m: { name: string }) => m.name === 'Heidelberg CD 102').bookings.length).toBe(1);
+    const printing = planned.body.data.operations.find((o: { operation: string }) => o.operation === 'printing');
+    expect((await http().post(`/compat/admin/operation-cards/${printing._id}/unbook`).set(as('planner'))).status).toBe(200);
+    const booked = await http().post(`/compat/admin/operation-cards/${printing._id}/book`).set(as('planner')).send({ start: '2026-11-27T10:00' });
+    expect([booked.status, booked.body.message]).toEqual([200, expect.stringMatching(/booked: 2026-11-27 10:00 to 2026-11-27/)]);
+    const holiday = await http().post('/compat/admin/machine-planning/holidays').set(as('planner')).send({ day: '2026-12-25', name: 'Christmas' });
+    expect([holiday.status, holiday.body.message]).toEqual([201, '2026-12-25 is a holiday: Christmas']);
+    expect((await http().post(`/compat/admin/machine-planning/holidays/${holiday.body.data._id}/remove`).set(as('planner'))).status).toBe(200);
   });
 });

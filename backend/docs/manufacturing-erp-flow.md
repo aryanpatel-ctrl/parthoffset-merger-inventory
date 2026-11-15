@@ -348,7 +348,21 @@ Until F2, a job is simply `open`. Material Issue needs only an approved MR.
 - **FG rework:** blocked FG → WIP → rework card → received again into quality.
 
 ### F12. Machine planning (ERPNext: capacity planning, calendar and Gantt)
-Working hours and holidays per machine; Operation Cards booked on machines, with machine capacity respected; a calendar and Gantt of each machine. The owner decides when (the old board was removed on 2026-11-11).
+**Status: built 2026-11-15, not committed.** Migration `0136_machine_planning`: `operation_cards.planned_start` / `planned_end` / `booked_by` / `booked_at`, and the table `plant_holidays`. `domain/machine-calendar.ts` (rules), `machine-planning.service.ts`, compat `/machine-planning` (the board, holidays), `/production-jobs/:id/plan`, `/operation-cards/:id/book` and `/unbook`. Screens: Manufacturing → Machine Planning (the Gantt of each machine), the job page's Status ▾ Plan on machines and its cards' booked times, an Operation Card's Status ▾ Book on its machine… / Take the booking off.
+- **Working time:** the plant's active shifts on its working days (setting `manufacturing.working_days`, Monday to Saturday by default), less its holidays. A plant with no shift works round the clock.
+- **A booking** takes the card's planned minutes (setup + run) of working time from its start, across shifts and days.
+- **A job booked:**
+  - its steps not started, in order, each no earlier than the step before it ends, at its machine's first free working time;
+  - a machine runs one card at a time;
+  - a started step keeps its booking;
+  - a step with no workstation, done outside, or with no planned minutes is said, not booked;
+  - booked again, those bookings are made anew;
+  - at Submit by the setting `manufacturing.plan_on_submit` (on by default, as ERPNext's capacity planning).
+- **By hand:** a card booked from a start in its machine's working time, refused over another card's booking (naming it).
+- **The board:** 1–14 days from a day; each active machine's bookings (a bar opens its card), its downtime, its working time shaded against the rest, now; the plant's holidays (added and taken off there).
+- **Not built:** dragging a bar on the board (book by hand instead), and planning across job work at a supplier.
+
+Working hours and holidays per machine; Operation Cards booked on machines, with machine capacity respected; a calendar and Gantt of each machine. The owner said go ahead on 2026-11-15 (the old board was removed on 2026-11-11).
 
 ### F13. Machine screen (ERPNext: Workstation dashboard, Plant Floor)
 A page per machine showing its cards with Start / Pause / Complete and a timer, for an operator terminal. Plant Floor shows each machine's status.
