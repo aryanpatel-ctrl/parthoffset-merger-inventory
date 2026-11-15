@@ -144,7 +144,7 @@ export class StockLedgerService {
   /**
    * Post a material document. `forMrLineId`: an issue to that MR line, which may also take the line's own reservation
    */
-  async post(ctx: Ctx, input: PostingInput, options: { actor?: Principal; fromDocument?: boolean; forMrLineId?: string; direct?: boolean } = {}) {
+  async post(ctx: Ctx, input: PostingInput, options: { actor?: Principal; fromDocument?: boolean; forMrLineId?: string; forMrLineIds?: string[]; direct?: boolean } = {}) {
     if (input.idempotencyKey) {
       // One posting per key, also when the same request comes twice at once (a double click, a retry): the second waits
       // here for the first and then answers with its document, never a second posting nor a database error
@@ -219,7 +219,7 @@ export class StockLedgerService {
     const { postingDate, moment } = postingMoment(input.postingDate, company.timeZone, new Date(), await this.openFrom(ctx, companyId as string));
     const localDay = localToday(company.timeZone);
     return this.write(ctx, {
-      legs, companyId: companyId as string, plantId: plantsUsed.size === 1 ? [...plantsUsed][0] : null, postingDate, moment, today: postingDate === localDay, localDay, checkBatches: true, input, forMrLineId: options.forMrLineId,
+      legs, companyId: companyId as string, plantId: plantsUsed.size === 1 ? [...plantsUsed][0] : null, postingDate, moment, today: postingDate === localDay, localDay, checkBatches: true, input, forMrLineId: options.forMrLineId, forMrLineIds: options.forMrLineIds,
     });
   }
 

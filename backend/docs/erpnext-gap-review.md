@@ -98,4 +98,11 @@ WIP, the order's own FG stock, connections in the left panel).
   - The check's page shows each product's readings, and ⋯ prints the QC report.
 - **In-process checks** (PQC; J5): on an Operation Card, Create ▾ In-process quality check takes its step's list for its product's category. It is accepted when every reading passes, else rejected; no stock moves. It is listed in the card's Quality group, and cancelled with a reason (API).
 
-**Next:** item 5 (Q2), item 6 (Q3), then Q4 and the reports (Q5).
+**Item 5 built 2026-11-15** (migration `0143_job_work_supplied`; ERPNext: Subcontracting Order and Receipt):
+- **Store material sent** (ERPNext: supplied items): a challan also sends store material the job worker works with (`supply_to_job_worker`; the challan form offers the job's MR items in the store). It goes against the job's MR line for the item: issued to the job, taking that line's hold. An item the job's MRs do not ask goes from free stock only.
+- **At each inward:** store material used goes into the job's work in process (`back_from_job_worker`), so the finished goods carry its value (ERPNext: the consumed supplied items in the FG rate). The rest comes back to its store (`supplied_back_to_store`) and its MR line asks it again. The inward dialog proposes the used part in the same share as the job's work that came back. Cancelling an inward or the challan puts it all back as it was.
+- **The job worker's charge:** a rate a unit of the step's good, set on the challan (ERPNext: the service item's rate). Each inward charges rate × its entry's good. That charge is the outside step's cost: on the cost sheet (`jobWork`) and carried by the receipts as the step's time is (W6).
+- **The job worker's bills:** Create ▾ Job worker's bill (number, date, taxable, GST) on the challan; the page shows charged, billed and the difference; a bill is cancelled with a reason (API).
+- **Rejected pieces at the inward:** recorded as the step's waste on the inward's entry, by reason (no separate rejected warehouse).
+
+**Next:** item 6 (Q3), then Q4 and the reports (Q5).

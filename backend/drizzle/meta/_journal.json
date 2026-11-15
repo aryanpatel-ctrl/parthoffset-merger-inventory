@@ -1002,6 +1002,13 @@
       "when": 1794982086623,
       "tag": "0142_qc_check_lists",
       "breakpoints": true
+    },
+    {
+      "idx": 143,
+      "version": "7",
+      "when": 1794982146623,
+      "tag": "0143_job_work_supplied",
+      "breakpoints": true
     }
   ]
 }

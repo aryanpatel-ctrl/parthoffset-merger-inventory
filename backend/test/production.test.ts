@@ -3195,6 +3195,47 @@ describe('Submit to Production (manufacturing F2: ERPNext\'s Work Order submit, 
     expect([gone.status, await atPlace(j.card.id, 'wip')]).toEqual(['cancelled', 100]);
   });
 
+  test('job work, as ERPNext\'s subcontracting: store material goes with the job\'s work; what was used goes into the job\'s work, the rest back to its store; the job worker\'s charge is the step\'s cost; its bill', async () => {
+    const j = await runningJob(100);
+    const [sheeting, printingOp, packing] = j.ops;
+    await enter(sheeting.id, { good: 100 });
+    await enter(printingOp.id, { good: 200 });
+    await packedOutside(packing.id);
+    const form = await inT((ctx) => work().form(ctx, packing.id));
+    const ink = form.storeLots.find((l) => l.itemId === t.inks.k) as (typeof form.storeLots)[number];
+    expect(ink).toBeDefined();
+    const inkLine = { source: 'store' as const, itemId: ink.itemId, batch: ink.batch, storageLocationId: ink.storageLocationId };
+    expect(await refusal(inT((ctx) => work().create(ctx, packing.id, { lines: [{ ...inkLine, quantity: 1 }] })))).toBe('Enter what of the job\'s work goes to the job worker');
+    expect(await refusal(inT((ctx) => work().create(ctx, packing.id, { lines: [{ itemId: t.paper, quantity: 100 }, { ...inkLine, quantity: ink.quantity + 1 }] })))).toMatch(/asks only .* more of it for the job/);
+    expect(await refusal(inT((ctx) => work().create(ctx, packing.id, { rate: -1, lines: [{ itemId: t.paper, quantity: 100 }] })))).toBe('The charge a unit is 0 or more');
+    const storeBefore = Number((await owner.query(`select coalesce(sum(quantity), 0) as q from stock_balances where item_id = $1 and storage_location_id = $2 and special_stock = ''`, [ink.itemId, ink.storageLocationId])).rows[0].q);
+    const ch = await inT((ctx) => work().create(ctx, packing.id, { rate: 0.5, lines: [{ itemId: t.paper, quantity: 100 }, { ...inkLine, quantity: 1 }] }));
+    expect([ch.lines.map((l) => l.source), ch.rate, await atPlace(j.card.id, 'vendor')]).toEqual([['wip', 'store'], 0.5, 101]);
+    // Against the job's MR line for the ink: issued to the job (its hold taken), less what comes back to the store
+    const issuedOn = async () => Number((await owner.query('select issued_qty from mr_lines where id = $1', [ch.lines[1].mrLineId])).rows[0].issued_qty);
+    expect([ch.lines[1].mrLineId, await issuedOn()]).toEqual([expect.any(String), 1]);
+    // Back: all 100 sheets; 0.75 of the ink used into the work, 0.25 back to its store; 300 packed, charged 0.5 each
+    const back = await inT((ctx) => work().inward(ctx, ch.id, { lines: [{ lineNo: 1, back: 100 }, { lineNo: 2, used: 0.75, back: 0.25 }], entry: { good: 300 } }));
+    expect([back.status, back.serviceCharged, back.inwards[0].serviceAmount]).toEqual(['received', 150, 150]);
+    expect([await atPlace(j.card.id, 'wip'), await atPlace(j.card.id, 'vendor')]).toEqual([100.75, 0]);
+    const storeAfter = Number((await owner.query(`select coalesce(sum(quantity), 0) as q from stock_balances where item_id = $1 and storage_location_id = $2 and special_stock = ''`, [ink.itemId, ink.storageLocationId])).rows[0].q);
+    expect(storeAfter).toBeCloseTo(storeBefore - 0.75, 3);
+    expect(await issuedOn()).toBeCloseTo(0.75, 3);
+    // The charge is the outside step's cost: on the cost sheet, and carried by the receipt with its share of the work
+    const sheet = await inT((ctx) => costs().sheet(ctx, j.card.id));
+    expect(sheet.operations.find((o) => o.jobWork > 0)).toMatchObject({ jobWork: 150 });
+    const row = (await inT((ctx) => receipts().finishForm(ctx, j.card.id))).rows[0];
+    const prd = await inT((ctx) => receipts().finish(ctx, j.card.id, { lines: [{ sobId: row.sobId, orderId: row.orderId, quantity: 300 }] }));
+    const { rows: [packed] } = await owner.query('select cost from production_receipt_operations where receipt_id = $1 and opc_id = $2', [prd.id, packing.id]);
+    expect(Number(packed.cost)).toBeGreaterThan(0);
+    // The job worker's bill against the challan
+    expect(await refusal(inT((ctx) => work().addBill(ctx, ch.id, { billNo: 'SP/88', amount: 0 })))).toBe('The bill\'s taxable amount is more than 0');
+    const billed = await inT((ctx) => work().addBill(ctx, ch.id, { billNo: 'SP/88', amount: 160, taxAmount: 28.8 }));
+    expect(billed.bills.map((b) => [b.billNo, b.amount, b.taxAmount])).toEqual([['SP/88', 160, 28.8]]);
+    expect(await refusal(inT((ctx) => work().addBill(ctx, ch.id, { billNo: 'sp/88', amount: 10 })))).toBe(`Bill sp/88 is already recorded on ${ch.number}`);
+    expect((await inT((ctx) => work().cancelBill(ctx, ch.id, 'SP/88', 'billed on the wrong challan'))).bills[0].cancelledAt).toBeTruthy();
+  });
+
   test('job work: the ITC-04 data (sent and received back, with the job worker\'s GSTIN), the challans\' list, over the screens\' API; the rights', async () => {
     const j = await runningJob(100);
     const [sheeting, printingOp, packing] = j.ops;

@@ -513,10 +513,13 @@ export const jobWorkChallans = pgTable('job_work_challans', {
   vehicleNo: text('vehicle_no'),
   note: text('note'),
   materialDocId: uuid('material_doc_id'),
+  // The job worker's charge a unit of the step's good (ERPNext: the subcontracted service's rate); none: not charged
+  rate: numeric('rate', { precision: 14, scale: 4 }),
   createdBy: uuid('created_by'),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
 }, (t) => [
   unique('job_work_challans_tenant_id').on(t.tenantId, t.id),
+  check('job_work_challans_rate', sql`${t.rate} is null or ${t.rate} >= 0`),
   index('job_work_challans_card').on(t.tenantId, t.cardId),
   index('job_work_challans_supplier').on(t.tenantId, t.supplierId, t.challanDate),
   foreignKey({ name: 'job_work_challans_doc_fk', columns: [t.tenantId, t.id], foreignColumns: [documents.tenantId, documents.id] }),
@@ -536,8 +539,14 @@ export const jobWorkChallanLines = pgTable('job_work_challan_lines', {
   quantity: numeric('quantity', { precision: 18, scale: 3 }).notNull(),
   value: numeric('value', { precision: 18, scale: 4 }).notNull().default('0'),
   description: text('description'),
+  // The job's work in process, or store material the job worker works with (ERPNext: supplied items): its store lot
+  source: text('source').notNull().default('wip').$type<'wip' | 'store'>(),
+  storeLocationId: uuid('store_location_id'),
+  // The job's MR line it went against (issued to the job, taking that line's hold); none: free stock
+  mrLineId: uuid('mr_line_id'),
 }, (t) => [
   unique('job_work_challan_lines_tenant_id').on(t.tenantId, t.id),
+  check('job_work_challan_lines_source', sql`${t.source} in ('wip', 'store') and ((${t.source} = 'store') = (${t.storeLocationId} is not null))`),
   index('job_work_challan_lines_challan').on(t.tenantId, t.challanId),
   check('job_work_challan_lines_quantity', sql`${t.quantity} > 0`),
   foreignKey({ name: 'job_work_challan_lines_challan_fk', columns: [t.tenantId, t.challanId], foreignColumns: [jobWorkChallans.tenantId, jobWorkChallans.id] }).onDelete('cascade'),
@@ -560,6 +569,8 @@ export const jobWorkInwards = pgTable('job_work_inwards', {
   rowId: uuid('row_id'),
   backDocId: uuid('back_doc_id'),
   usedDocId: uuid('used_doc_id'),
+  // The job worker's charge for its good: the challan's rate × the step's good on its entry
+  serviceAmount: numeric('service_amount', { precision: 14, scale: 2 }).notNull().default('0'),
   cancelledAt: timestamp('cancelled_at', { withTimezone: true }),
   cancelReason: text('cancel_reason'),
   createdBy: uuid('created_by'),
@@ -569,6 +580,27 @@ export const jobWorkInwards = pgTable('job_work_inwards', {
   uniqueIndex('job_work_inwards_no').on(t.tenantId, t.challanId, t.inwardNo),
   foreignKey({ name: 'job_work_inwards_challan_fk', columns: [t.tenantId, t.challanId], foreignColumns: [jobWorkChallans.tenantId, jobWorkChallans.id] }),
   foreignKey({ name: 'job_work_inwards_row_fk', columns: [t.tenantId, t.rowId], foreignColumns: [operationCardRows.tenantId, operationCardRows.id] }),
+]);
+
+/** A job worker's bill against a challan (ERPNext: the Purchase Invoice of the subcontracted service); cancelled with a reason */
+export const jobWorkBills = pgTable('job_work_bills', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  tenantId: uuid('tenant_id').notNull().references(() => tenants.id),
+  challanId: uuid('challan_id').notNull(),
+  billNo: text('bill_no').notNull(),
+  billDate: date('bill_date').notNull(),
+  amount: numeric('amount', { precision: 14, scale: 2 }).notNull(),
+  taxAmount: numeric('tax_amount', { precision: 14, scale: 2 }).notNull().default('0'),
+  note: text('note'),
+  createdBy: uuid('created_by'),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  cancelledAt: timestamp('cancelled_at', { withTimezone: true }),
+  cancelReason: text('cancel_reason'),
+}, (t) => [
+  unique('job_work_bills_tenant_id').on(t.tenantId, t.id),
+  uniqueIndex('job_work_bills_no').on(t.tenantId, t.challanId, sql`lower(${t.billNo})`).where(sql`${t.cancelledAt} is null`),
+  check('job_work_bills_amounts', sql`${t.amount} > 0 and ${t.taxAmount} >= 0`),
+  foreignKey({ name: 'job_work_bills_challan_fk', columns: [t.tenantId, t.challanId], foreignColumns: [jobWorkChallans.tenantId, jobWorkChallans.id] }),
 ]);
 
 /** A Scrap Sale (doc type SCS): scrap sold out of the plant's scrap yard to a buyer, by weight at a price */

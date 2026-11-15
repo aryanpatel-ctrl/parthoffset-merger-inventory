@@ -491,6 +491,8 @@ test("Job work: an outside step's challan sends the job's work to the job worker
   const dialog = page.getByTestId("challan-dialog");
   await expect(dialog.getByTestId("challan-lots")).toContainText("Art Card", { timeout: 30_000 });
   await dialog.getByLabel("Vehicle").fill("gj01ab1234");
+  // The job worker's charge (ERPNext: the service item's rate): 0.5 a good unit
+  await dialog.getByLabel("Charge a unit").fill("0.5");
   await dialog.getByRole("button", { name: "Send to job worker" }).click();
   await expect(page).toHaveURL(/\/manufacturing\/job-work\/[0-9a-f]{24}$/, { timeout: 30_000 });
   await expect(page.getByTestId("jwc-status")).toHaveText("At job worker");
@@ -505,6 +507,17 @@ test("Job work: an outside step's challan sends the job's work to the job worker
   await expect(page.getByTestId("jwc-status")).toHaveText("Received", { timeout: 30_000 });
   await expect(page.getByTestId("jwc-inwards")).toContainText("JW/77");
   expect((await api.get(`/operation-cards/${guillotine._id}`)).totals.good).toBe(380);
+  // Its 380 good charged at 0.5; the job worker's bill recorded against the challan (Create ▾ Job worker's bill)
+  await expect(page.getByTestId("jwc-charged")).toContainText("190");
+  await page.getByRole("button", { name: "Create" }).click();
+  await page.getByRole("menuitem", { name: "Job worker's bill" }).click();
+  const bill = page.getByTestId("bill-dialog");
+  await bill.getByLabel("Bill number").fill("JW/B-12");
+  await bill.getByLabel("Bill date").fill(new Date().toLocaleDateString("en-CA", { timeZone: "Asia/Kolkata" }));
+  await bill.getByLabel("Taxable amount (₹)").fill("200");
+  await bill.getByRole("button", { name: "Record bill" }).click();
+  await expect(page.getByTestId("jwc-billed")).toContainText("200", { timeout: 30_000 });
+  await expect(page.getByTestId("jwc-sidebar-bills")).toContainText("Bill JW/B-12");
 });
 
 test("QC check lists: an in-process list made on its page; the printing card's check takes its readings, rejected when one is out of range", async ({ page, seed, api }) => {

@@ -40,7 +40,7 @@ export default function FieldsDialog({ isOpen, onClose, title, prompt, fields, i
                     ) : f.type === "textarea" ? (
                       <Textarea size="sm" rows={2} bg="bg.subtle" value={v[f.key] ?? ""} onChange={(e) => set(f.key, e.target.value)} aria-label={f.label} placeholder={f.placeholder} maxLength={500} />
                     ) : (
-                      <Input {...field} type={f.type === "number" ? "number" : "text"} min={f.min} value={v[f.key] ?? ""} onChange={(e) => set(f.key, e.target.value)} aria-label={f.label} placeholder={f.placeholder} />
+                      <Input {...field} type={["number", "date"].includes(f.type) ? f.type : "text"} min={f.min} value={v[f.key] ?? ""} onChange={(e) => set(f.key, e.target.value)} aria-label={f.label} placeholder={f.placeholder} />
                     )}
                   </>
                 )}

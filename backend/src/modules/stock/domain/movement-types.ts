@@ -66,6 +66,16 @@ export const MOVEMENT_TYPES: Record<string, MovementType> = {
     label: 'Back from a job worker', direction: 'transfer', needsRate: false, fromDocument: true, sap: '542',
     manufacturing: { from: ['vendor'], fromSpecial: 'job', to: ['wip'], toSpecial: 'job' },
   },
+  // Store material the job worker works with (ERPNext: a Subcontracting Order's supplied items, Send to Subcontractor):
+  // out of the store as the job's; what is used goes into the job's work (back_from_job_worker), the rest back
+  supply_to_job_worker: {
+    label: 'Supplied to a job worker', direction: 'transfer', needsRate: false, fromDocument: true, sap: '541 (supplied)',
+    manufacturing: { from: ['store', 'production'], fromSpecial: '', to: ['vendor'], toSpecial: 'job' },
+  },
+  supplied_back_to_store: {
+    label: 'Supplied material back to the store', direction: 'transfer', needsRate: false, fromDocument: true, sap: '542 (supplied)',
+    manufacturing: { from: ['vendor'], fromSpecial: 'job', to: ['store', 'production'], toSpecial: '' },
+  },
   used_at_job_worker: { label: 'Consumption at a job worker', direction: 'out', needsRate: false, fromDocument: true, sap: '543', manufacturing: { from: ['vendor'], fromSpecial: 'job' } },
   // Finished goods: made for their order (its own lots: sales order stock), received at the job's cost
   production_receipt: { label: 'Production receipt', direction: 'in', needsRate: true, fromDocument: true, sap: '101 (order)', manufacturing: { from: ['fg'], fromSpecial: 'order' } },
