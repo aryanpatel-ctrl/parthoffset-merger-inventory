@@ -185,3 +185,54 @@ test("Finish receives the job's pieces from its last step: a Production Receipt,
   await expect(page.getByTestId("fqc-status")).toHaveText("Decided", { timeout: 30_000 });
   await expect(page.getByTestId("fqc-accepted")).toContainText("380");
 });
+
+test("A job closed short: its leftovers returned, closed with its figures frozen, re-opened stopped", async ({ page, seed }) => {
+  const job = await seed.seedFloorJob();
+  await page.goto(`/admin/manufacturing/jobs/${job.id}`);
+  await expect(status(page)).toHaveText("Open", { timeout: 30_000 });
+  await page.getByRole("button", { name: "Submit to production" }).click();
+  const ask = page.getByRole("alertdialog");
+  if (await ask.isVisible().catch(() => false)) {
+    await ask.getByRole("textbox").fill("the client takes what comes");
+    await ask.getByRole("button", { name: "Submit to production" }).click();
+  }
+  await expect(status(page)).toHaveText("Not started", { timeout: 30_000 });
+  await page.getByRole("button", { name: "Start" }).click();
+  await page.getByRole("button", { name: "Select Person" }).click();
+  await page.getByRole("menuitem", { name: /E2E Admin/ }).click();
+  const paper = page.getByRole("row", { name: /Art Card - 300 GSM/ });
+  await paper.getByRole("spinbutton").fill("400");
+  await paper.getByRole("spinbutton").press("Tab");
+  await page.getByRole("button", { name: "Confirm Issue" }).click();
+  await expect(page).toHaveURL(/\/inventory\/material-issue\/[0-9a-f]{24}$/, { timeout: 30_000 });
+
+  // The client cut the order: its paper goes back (Create ▾ Return of leftovers)
+  await page.goto(`/admin/manufacturing/jobs/${job.id}`);
+  await expect(status(page)).toHaveText("In process", { timeout: 30_000 });
+  await page.getByRole("button", { name: "Create" }).click();
+  await page.getByRole("menuitem", { name: "Return of leftovers" }).click();
+  const back = page.getByRole("alertdialog");
+  await expect(back.getByTestId("leftovers-form")).toContainText("Art Card");
+  await back.getByRole("textbox").fill("order cut by the client");
+  await back.getByRole("button", { name: "Return" }).click();
+  await expect(page.getByTestId("job-wip")).toHaveCount(0, { timeout: 30_000 });
+
+  // Status ▾ Close…: nothing stops it; its figures shown; closed with a reason
+  await page.getByRole("button", { name: "Status" }).click();
+  await page.getByRole("menuitem", { name: "Close…" }).click();
+  const close = page.getByTestId("close-dialog");
+  await expect(close.getByTestId("close-does")).toContainText("Operation Cards are cancelled");
+  await expect(close.getByTestId("close-figures")).toContainText("Material returned");
+  await close.getByRole("textbox").fill("order cut by the client");
+  await close.getByRole("button", { name: "Close job" }).click();
+  await expect(status(page)).toHaveText("Closed", { timeout: 30_000 });
+  await expect(page.getByTestId("job-headline")).toContainText("Closed: order cut by the client");
+  await expect(page.getByTestId("job-closure")).toContainText("Material issued");
+
+  // Re-opened with a reason: back stopped
+  await page.getByRole("button", { name: "Re-open" }).click();
+  const reopen = page.getByRole("alertdialog");
+  await reopen.getByRole("textbox").fill("the client wants it after all");
+  await reopen.getByRole("button", { name: "Re-open" }).click();
+  await expect(status(page)).toHaveText("Stopped", { timeout: 30_000 });
+});

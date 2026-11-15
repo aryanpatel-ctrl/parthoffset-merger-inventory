@@ -262,6 +262,18 @@ Until F2, a job is simply `open`. Material Issue needs only an approved MR.
 - **Done when:** T-1's order dispatches only accepted pieces, and FG stock goes down.
 
 ### F8. Return leftovers and Close (ERPNext: Return Components, Close)
+**Status: built 2026-11-15, not committed.** Migration `0132_job_close` adds `job_card_closures`: the close, its reason, the status it closed from, its frozen figures, the MRs it freed and the Operation Cards it cancelled, then the re-open. Job Card actions: `close` (from not started, in process, stopped or completed), `unclose_completed` and `unclose`; Operation Card action `restore`. Compat endpoints: `/production-jobs/:id/return-leftovers`, `close-check`, `close`, `reopen-closed`. On the job page: Create ▾ Return of leftovers, Status ▾ Close… (the primary button once completed), Re-open once closed, a Close dialog and "Frozen at close".
+- **Return leftovers:** each lot still in the job's WIP goes back on the issue slip it came on (newest slip first), to the place it left or to quarantine as blocked stock, with a reason. The slip records it as a return, and its MR line asks for it again (`MaterialIssueService.returnFromWip`).
+- **Close is refused while:**
+  - an Operation Card has entries and is not completed;
+  - WIP holds anything;
+  - a receipt waits for its QC;
+  - the last step gave pieces that were not received (unless the job is completed).
+- **On close:** untouched Operation Cards are cancelled, and the job's approved MRs and demand are closed, which frees their holds. An MR still buying (open RFQ or PO) keeps its hold, and the close says so. The figures are frozen: to make, received, accepted, rejected, material issued, returned and used, machine and labour, total, per piece.
+- **Closed means frozen:** a receipt or QC check of a closed job is not cancelled until it is re-opened.
+- **Re-open (with a reason):** a job that closed completed comes back completed; one closed short comes back stopped, then Re-open as usual. Its freed MRs hold again and its cancelled Operation Cards are open again. Once cost settlement exists (F12) it will stay closed.
+- **Not built:** writing WIP off with an approval rule (the plan's alternative to returning it) waits for the approval rules.
+
 - **Return leftovers** (from the job page): everything still in WIP goes back to the store with a reason.
 - **Close is refused** while:
   - an Operation Card is open;

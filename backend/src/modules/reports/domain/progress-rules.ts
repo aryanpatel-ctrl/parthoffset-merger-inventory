@@ -92,7 +92,7 @@ export const stageOf = (t: Trail): { step: StageStep; since: Date | null; sinceD
   if (aw.status !== 'approved') return { step: 3, since: aw.createdAt, sinceDate: null };
   if (!t.sheets.length || t.stillToPlan > 0 || t.sheets.some((s) => s.status !== 'complete')) return { step: 4, since: aw.approvedAt ?? aw.createdAt, sinceDate: null };
   const sheetsDone = latest(t.sheets.map((s) => s.completedAt));
-  if (t.sheets.some((s) => !t.cards.some((c) => c.sheetId === s.id)) || t.cards.some((c) => c.status !== 'completed')) return { step: 5, since: sheetsDone, sinceDate: null };
+  if (t.sheets.some((s) => !t.cards.some((c) => c.sheetId === s.id)) || t.cards.some((c) => !['completed', 'closed'].includes(c.status))) return { step: 5, since: sheetsDone, sinceDate: null };
   return { step: 6, since: latest(t.cards.map((c) => c.completedAt)), sinceDate: null };
 };
 

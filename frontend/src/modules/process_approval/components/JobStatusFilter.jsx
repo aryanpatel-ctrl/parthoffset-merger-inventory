@@ -6,7 +6,7 @@ import apiClient from "../../../api/client";
 
 const TABS = [
   ["all", "All"], ["open", "Open"], ["not_started", "Not started"], ["in_process", "In process"], ["stopped", "Stopped"],
-  ["completed", "Completed"], ["cancelled", "Cancelled"],
+  ["completed", "Completed"], ["closed", "Closed"], ["cancelled", "Cancelled"],
 ];
 
 /**

@@ -227,6 +227,7 @@ export class ProductionReceiptService {
     const job = await this.cards.locked(ctx, r.cardId);
     const doc = await this.docs.get(ctx, id);
     if (doc.status === 'cancelled') throw new DomainError(`${doc.label} is already cancelled`, 409);
+    if (job.status === 'closed') throw new DomainError(`${job.number} is closed: its figures are frozen. Re-open it first`, 409);
     const [latest] = await this.receiptsOf(ctx, r.cardId);
     if (latest?.r.id !== id) throw new DomainError(`${doc.label} is not ${job.number}'s latest receipt: cancel ${latest?.number} first`, 409);
     const [inspected] = (await ctx.tx.execute<{ number: string }>(sql`select d.number from fg_quality_checks c join documents d on d.id = c.id where c.receipt_id = ${id} and d.status <> 'cancelled' limit 1`)).rows;
@@ -236,6 +237,12 @@ export class ProductionReceiptService {
     await this.docs.transition(ctx, { id, action: 'cancel', reason: why });
     if (job.status === 'completed') await this.docs.transition(ctx, { id: r.cardId, action: 'resume', reason: `${doc.label} cancelled: ${why}` });
     return this.get(ctx, id);
+  }
+
+  /** What the job's live receipts charged: the material they used and the machine and labour time */
+  async costOf(ctx: Ctx, cardId: string) {
+    const live = await this.receiptsOf(ctx, cardId);
+    return { material: q4(live.reduce((t, x) => t + Number(x.r.materialValue), 0)), operating: q4(live.reduce((t, x) => t + Number(x.r.operatingCost), 0)) };
   }
 
   /** The job of a receipt */

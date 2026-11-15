@@ -49,7 +49,7 @@ export const DISPLAY_WORDS = {
   // Job Sheets (jobSheetStatus; its download writes Complete / Pending)
   jobSheet: { pending: 'Pending', complete: 'Complete', cancelled: 'Cancelled' },
   // Job Cards (jobCardStatus; manufacturing-erp-flow.md F2–F5)
-  jobCard: { open: 'Open', not_started: 'Not started', in_process: 'In process', stopped: 'Stopped', completed: 'Completed', cancelled: 'Cancelled' },
+  jobCard: { open: 'Open', not_started: 'Not started', in_process: 'In process', stopped: 'Stopped', completed: 'Completed', closed: 'Closed', cancelled: 'Cancelled' },
   // A process step as its screens show it (plateStatus: Not Sent, Sent to Vendor, Viewed, Vendor Response Received …)
   // The die drawing's type (owner decision 2026-10-31: auto / manual)
   dieDrawingType: { auto: 'Auto', manual: 'Manual' },

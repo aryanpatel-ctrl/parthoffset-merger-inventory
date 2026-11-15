@@ -13,6 +13,7 @@ const TABS = [
   { key: "in_process", label: "In process", query: "status=in_process", count: (c) => c?.in_process },
   { key: "stopped", label: "Stopped", query: "status=stopped", count: (c) => c?.stopped },
   { key: "completed", label: "Completed", query: "status=completed", count: (c) => c?.completed },
+  { key: "closed", label: "Closed", query: "status=closed", count: (c) => c?.closed },
   { key: "all", label: "All", query: "", count: (c) => c?.all },
 ];
 const tabOf = (asked) => (TABS.some((t) => t.key === asked) ? asked : "open");

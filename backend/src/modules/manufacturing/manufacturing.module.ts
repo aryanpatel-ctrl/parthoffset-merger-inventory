@@ -42,6 +42,8 @@ export class ManufacturingModule implements OnModuleInit {
           complete: { from: ['work_in_progress'], to: 'completed', label: 'complete' },
           reopen: { from: ['completed'], to: 'work_in_progress', label: 're-open', requiresReason: true },
           cancel: { from: ['open'], to: 'cancelled', label: 'cancel', requiresReason: true },
+          // Back with its job's re-open after a close cancelled it untouched (F8)
+          restore: { from: ['cancelled'], to: 'open', label: 'restore', requiresReason: true },
         },
       }),
     });
