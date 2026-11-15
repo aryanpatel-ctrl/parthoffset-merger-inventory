@@ -74,6 +74,10 @@ export const MOVEMENT_TYPES: Record<string, MovementType> = {
     manufacturing: { from: ['fg'], fromSpecial: 'order', to: ['fg', 'quarantine', 'scrap'], toSpecial: 'order' },
   },
   delivery: { label: 'Delivery', direction: 'out', needsRate: false, fromDocument: true, sap: '601', manufacturing: { from: ['fg'], fromSpecial: 'order' } },
+  // A job's waste, by weight, into the plant's scrap yard at the scrap's rate (ERPNext: the Manufacture entry's scrap items)
+  scrap_receipt: { label: 'Scrap from production', direction: 'in', needsRate: true, fromDocument: true, sap: '531', manufacturing: { from: ['scrap'], fromSpecial: '' } },
+  // Scrap sold out of the scrap yard (a Scrap Sale)
+  scrap_sale: { label: 'Scrap sale', direction: 'out', needsRate: false, fromDocument: true, sap: '601 (scrap)', manufacturing: { from: ['scrap'], fromSpecial: '' } },
   // Rejected finished goods taken back into a job's work in process to be reworked (manufacturing F11)
   to_rework: {
     label: 'To rework', direction: 'transfer', needsRate: false, fromDocument: true, sap: '311 (rework)',

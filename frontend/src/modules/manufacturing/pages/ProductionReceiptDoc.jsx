@@ -72,10 +72,11 @@ export default function ProductionReceiptDoc() {
                 {prd.status === "cancelled" ? "Cancelled: its postings are reversed." : prd.check ? `${formatNumber(c.pieces)} pieces in the finished goods store, inspected on ${prd.check.number}.` : prd.awaitingQc > 0 ? `${formatNumber(prd.awaitingQc)} pieces in the finished goods store, waiting for their QC.` : `${formatNumber(c.pieces)} pieces in the finished goods store, usable (their category skips QC).`}
               </ErpHeadline>
             </Box>
-            <Grid templateColumns={{ base: "1fr 1fr", md: "repeat(4, 1fr)" }} gap={6}>
+            <Grid templateColumns={{ base: "1fr 1fr", md: "repeat(5, 1fr)" }} gap={6}>
               <Figure label="Pieces" value={formatNumber(c.pieces)} testId="prd-pieces" />
               <Figure label="Material" value={formatMoney(c.material)} />
               <Figure label="Machine and labour" value={formatMoney(c.operating)} />
+              {c.scrapKg > 0 && <Figure label={`Scrap (${formatNumber(c.scrapKg)} Kg)`} value={`− ${formatMoney(c.scrapCredit ?? 0)}`} testId="prd-scrap" />}
               <Figure label="Per piece" value={formatMoney(c.perPiece)} testId="prd-per-piece" />
             </Grid>
           </ErpCard>

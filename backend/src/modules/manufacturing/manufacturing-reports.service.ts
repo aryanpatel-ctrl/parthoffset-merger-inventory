@@ -57,7 +57,8 @@ export class ManufacturingReportsService {
         (select coalesce(sum((select -sum(sm.value) from stock_movements sm where sm.material_doc_id = rm.material_doc_id and sm.item_id = rm.item_id and sm.quantity < 0)), 0)
           from operation_card_row_materials rm join operation_card_rows e on e.id = rm.row_id and e.reversed_at is null join operation_cards o on o.id = e.card_id where o.card_id = jc.id) as floor_used,
         (select coalesce(sum((coalesce(e.make_ready_minutes, 0) + coalesce(e.running_minutes, 0)) / 60.0 * ${RATE}), 0)
-          from operation_card_rows e join operation_cards o on o.id = e.card_id and o.submission_id = s.id left join machines m on m.id = coalesce(e.machine_id, o.machine_id) where e.reversed_at is null) as operating
+          from operation_card_rows e join operation_cards o on o.id = e.card_id and o.submission_id = s.id left join machines m on m.id = coalesce(e.machine_id, o.machine_id) where e.reversed_at is null) as operating,
+        (select coalesce(sum(pr.scrap_credit), 0) from production_receipts pr join documents pd on pd.id = pr.id where pr.card_id = jc.id and pd.status <> 'cancelled') as scrap
       from job_cards jc join documents d on d.id = jc.id
       join job_card_submissions s on s.card_id = jc.id and s.withdrawn_at is null
       where ${this.scope(q, 'jc.plant_id')} and d.status in ${statuses} and s.submitted_at >= ${r.start}::timestamptz and s.submitted_at < ${r.end}::timestamptz
@@ -65,7 +66,7 @@ export class ManufacturingReportsService {
     const data = rows.map((x) => {
       const material = q2(Number(x.wip_used) + Number(x.floor_used));
       const operating = q2(Number(x.operating));
-      const total = q2(material + operating);
+      const total = q2(Math.max(0, material + operating - Number(x.scrap)));
       const received = Number(x.received);
       return {
         id: x.id, number: x.number, status: x.status, submittedAt: x.submitted_at, press: x.press, customers: x.customers, products: x.products,

@@ -974,6 +974,13 @@
       "when": 1794981846623,
       "tag": "0138_job_work",
       "breakpoints": true
+    },
+    {
+      "idx": 139,
+      "version": "7",
+      "when": 1794981906623,
+      "tag": "0139_scrap",
+      "breakpoints": true
     }
   ]
 }

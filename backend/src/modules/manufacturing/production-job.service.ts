@@ -228,10 +228,10 @@ export class ProductionJobService {
       where l.kind = 'wip' and m.special_stock = 'job' and m.special_ref = ${id} group by m.movement_type`)).rows;
     const at = (type: string) => Number(moves.find((m) => m.movement_type === type)?.value ?? 0);
     const cost = await this.receipts.costOf(ctx, id);
-    const total = q4(cost.material + cost.operating);
+    const total = q4(Math.max(0, cost.material + cost.operating - cost.scrap));
     return {
       toMake: form.toMake, received: form.received, accepted: qc.accepted, rejected: qc.rejected,
-      materialIssued: q2(at('issue_to_job')), materialReturned: q2(-at('return_from_job')), materialUsed: q2(cost.material), operating: q2(cost.operating),
+      materialIssued: q2(at('issue_to_job')), materialReturned: q2(-at('return_from_job')), materialUsed: q2(cost.material), operating: q2(cost.operating), scrap: q2(cost.scrap),
       total: q2(total), perPiece: form.received > 0 ? q4(total / form.received) : 0,
     };
   }

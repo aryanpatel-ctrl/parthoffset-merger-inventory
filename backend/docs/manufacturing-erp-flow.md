@@ -401,5 +401,16 @@ This is not in ERPNext's core flow. It comes after F5 and before any outside ste
 - the inward is that card's row: `back_from_job_worker`, and `used_at_job_worker` for material used up there;
 - ITC-04 data and the 1-year alert come later.
 
+## 5b. After the plan: what ERPNext has that was still missing (owner 2026-11-15: all of them but the Production Plan)
+
+### Scrap as stock (ERPNext: the Manufacture entry's scrap items, the finished good's cost less the scrap)
+**Status: built 2026-11-15, not committed.** Migration `0139_scrap`: `production_receipts.scrap_kg` / `scrap_counted_kg` / `scrap_value` / `scrap_credit` / `scrap_doc_id`; `scrap_sales` (doc type SCS) and `scrap_sale_lines`. Movement types `scrap_receipt` (into the scrap yard at the scrap's rate) and `scrap_sale` (out). `scrap.service.ts`, compat `/scrap`; screens: the Finish dialog's scrap Kg, the receipt's scrap figure, the Cost tab's scrap, Manufacturing → Scrap Yard (in the yard, sales, the receipts that brought it; New Scrap Sale, a sale cancelled).
+- **Waste by weight:** a job's waste (its steps' waste, and what a final entry did not account for) weighs what its paper weighs. A unit at a step weighs the job's paper weight (its paper sheets × a sheet's weight, from the paper's size and GSM) over that step's planned quantity. Paper with no size or GSM: the scrap is weighed.
+- **At Finish:** the waste since the receipt before goes into the plant's scrap yard (estimated, or what the bin weighed, typed) as the scrap item (the setting `manufacturing.scrap_item`, made once as "Paper scrap" in Kg), at that item's rate a Kg.
+  - Its value comes off the goods' value in the share received, as the time does (all of what is left on the last receipt).
+  - A receipt cancelled takes its scrap out again.
+- **The cost sheet, the jobs report and the close's figures** take off the scrap value the receipts credited; the cost sheet shows what went to the yard too.
+- **A Scrap Sale:** scrap out of the yard to a buyer by weight at a price, never more than is there; the price against its book value; cancelled with a reason, the scrap is back.
+
 ## 6. Order and what each step unlocks
 F0 → F1 → F2 → F3 → F4 → F5 → F6 → F7 gives the first full job, from stock to dispatch. Then F8, then job work, then F9 → F10 → F11 → F12 → F13.

@@ -221,6 +221,13 @@ export const productionReceipts = pgTable('production_receipts', {
   reworkCardId: uuid('rework_card_id'),
   // Its last rework receipt: what was not reworked, back to quarantine
   leftoverDocId: uuid('leftover_doc_id'),
+  // Its scrap (the steps' waste since the receipt before, by weight) into the scrap yard, and its value off the goods'
+  scrapKg: numeric('scrap_kg', { precision: 14, scale: 3 }).notNull().default('0'),
+  scrapCountedKg: numeric('scrap_counted_kg', { precision: 14, scale: 3 }).notNull().default('0'),
+  scrapValue: numeric('scrap_value', { precision: 18, scale: 4 }).notNull().default('0'),
+  scrapDocId: uuid('scrap_doc_id'),
+  // What of the job's scrap value this receipt took off its goods' value (in the share it received, as its time)
+  scrapCredit: numeric('scrap_credit', { precision: 18, scale: 4 }).notNull().default('0'),
   floorValue: numeric('floor_value', { precision: 18, scale: 4 }).notNull().default('0'),
   operatingCost: numeric('operating_cost', { precision: 18, scale: 4 }).notNull().default('0'),
   consumptionDocId: uuid('consumption_doc_id'),
@@ -312,7 +319,7 @@ export const fgQualityCheckLines = pgTable('fg_quality_check_lines', {
 /** A closed job's figures as they stood when it closed (backend/docs/manufacturing-erp-flow.md F8) */
 export interface ClosureFigures {
   toMake: number; received: number; accepted: number; rejected: number;
-  materialIssued: number; materialReturned: number; materialUsed: number; operating: number; total: number; perPiece: number;
+  materialIssued: number; materialReturned: number; materialUsed: number; operating: number; scrap?: number; total: number; perPiece: number;
 }
 
 /**
@@ -536,4 +543,42 @@ export const jobWorkInwards = pgTable('job_work_inwards', {
   uniqueIndex('job_work_inwards_no').on(t.tenantId, t.challanId, t.inwardNo),
   foreignKey({ name: 'job_work_inwards_challan_fk', columns: [t.tenantId, t.challanId], foreignColumns: [jobWorkChallans.tenantId, jobWorkChallans.id] }),
   foreignKey({ name: 'job_work_inwards_row_fk', columns: [t.tenantId, t.rowId], foreignColumns: [operationCardRows.tenantId, operationCardRows.id] }),
+]);
+
+/** A Scrap Sale (doc type SCS): scrap sold out of the plant's scrap yard to a buyer, by weight at a price */
+export const scrapSales = pgTable('scrap_sales', {
+  id: uuid('id').primaryKey(),
+  tenantId: uuid('tenant_id').notNull().references(() => tenants.id),
+  companyId: uuid('company_id').notNull(),
+  plantId: uuid('plant_id').notNull(),
+  buyer: text('buyer').notNull(),
+  saleDate: date('sale_date').notNull(),
+  vehicleNo: text('vehicle_no'),
+  note: text('note'),
+  materialDocId: uuid('material_doc_id'),
+  createdBy: uuid('created_by'),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+}, (t) => [
+  unique('scrap_sales_tenant_id').on(t.tenantId, t.id),
+  index('scrap_sales_plant').on(t.tenantId, t.plantId, t.saleDate),
+  foreignKey({ name: 'scrap_sales_doc_fk', columns: [t.tenantId, t.id], foreignColumns: [documents.tenantId, documents.id] }),
+  foreignKey({ name: 'scrap_sales_plant_fk', columns: [t.tenantId, t.plantId], foreignColumns: [plants.tenantId, plants.id] }),
+]);
+
+/** A scrap item sold: how much, at what price, and the book value it left the yard with */
+export const scrapSaleLines = pgTable('scrap_sale_lines', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  tenantId: uuid('tenant_id').notNull().references(() => tenants.id),
+  saleId: uuid('sale_id').notNull(),
+  lineNo: integer('line_no').notNull(),
+  itemId: uuid('item_id').notNull(),
+  quantity: numeric('quantity', { precision: 14, scale: 3 }).notNull(),
+  rate: numeric('rate', { precision: 18, scale: 4 }).notNull(),
+  bookValue: numeric('book_value', { precision: 18, scale: 4 }).notNull().default('0'),
+}, (t) => [
+  unique('scrap_sale_lines_tenant_id').on(t.tenantId, t.id),
+  index('scrap_sale_lines_sale').on(t.tenantId, t.saleId),
+  check('scrap_sale_lines_quantity', sql`${t.quantity} > 0 and ${t.rate} >= 0`),
+  foreignKey({ name: 'scrap_sale_lines_sale_fk', columns: [t.tenantId, t.saleId], foreignColumns: [scrapSales.tenantId, scrapSales.id] }).onDelete('cascade'),
+  foreignKey({ name: 'scrap_sale_lines_item_fk', columns: [t.tenantId, t.itemId], foreignColumns: [items.tenantId, items.id] }),
 ]);

@@ -135,11 +135,17 @@ export class JobCostService {
       where r.card_id = ${cardId} and d.status <> 'cancelled'`)).rows[0].q);
     const material = q2(materials.reduce((t, m) => t + m.actual.value, 0));
     const operating = q2(operations.reduce((t, o) => t + o.actual.value, 0));
-    const total = q2(material + operating);
+    // Its scrap's value taken off (ERPNext: the scrap items' value off the finished goods' cost): what its receipts credited
+    // so far, in the share they received; all of it once the last is in
+    const [sv] = (await ctx.tx.execute<{ posted: string; credit: string }>(sql`
+      select coalesce(sum(r.scrap_value), 0) as posted, coalesce(sum(r.scrap_credit), 0) as credit from production_receipts r join documents d on d.id = r.id where r.card_id = ${cardId} and d.status <> 'cancelled'`)).rows;
+    const scrap = q2(Number(sv.credit));
+    const scrapPosted = q2(Number(sv.posted));
+    const total = q2(Math.max(0, material + operating - scrap));
     return {
       jobCardId: cardId, estimated, plannedAt: planned.at,
       planned: { pieces: planned.pieces, material: planned.material, operating: planned.operating, total: planned.total, perPiece: planned.perPiece },
-      actual: { pieces: received, material, operating, total, perPiece: received ? q4(total / received) : 0 },
+      actual: { pieces: received, material, operating, scrap, scrapPosted, total, perPiece: received ? q4(total / received) : 0 },
       variance: { material: q2(material - planned.material), operating: q2(operating - planned.operating), total: q2(total - planned.total), perPiece: received ? q4(total / received - planned.perPiece) : 0 },
       materials, operations,
     };

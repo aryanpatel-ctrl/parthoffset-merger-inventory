@@ -166,6 +166,8 @@ test("Finish receives the job's pieces from its last step: a Production Receipt,
   const dialog = page.getByTestId("finish-dialog");
   await expect(dialog.getByTestId("finish-rows")).toContainText("380");
   await dialog.getByTestId("finish-final").click();
+  // The bin weighed: 2.5 Kg of scrap to the scrap yard
+  await dialog.getByTestId("finish-scrap").fill("2.5");
   await dialog.getByRole("button", { name: "Receive" }).click();
   await expect(page.getByTestId("job-status")).toHaveText("Completed", { timeout: 30_000 });
   await expect(page.getByTestId("job-progress-words")).toContainText("380 received");
@@ -174,6 +176,8 @@ test("Finish receives the job's pieces from its last step: a Production Receipt,
   await page.getByTestId("job-sidebar").getByRole("link", { name: /PRD-\d{4}-\d{4}/ }).click();
   await expect(page.getByTestId("prd-status")).toHaveText("Posted", { timeout: 30_000 });
   await expect(page.getByTestId("prd-pieces")).toContainText("380");
+  await expect(page.getByTestId("prd-scrap")).toContainText("2.5 Kg");
+  const receiptNo = (await page.getByRole("heading", { level: 1 }).textContent()).trim();
 
   // Its Quality Check (F6): every check passes, all 380 accepted
   await page.getByRole("button", { name: "Quality Check" }).click();
@@ -184,6 +188,17 @@ test("Finish receives the job's pieces from its last step: a Production Receipt,
   await page.getByTestId("prd-sidebar").getByRole("link", { name: /FQC-\d{4}-\d{4}/ }).click();
   await expect(page.getByTestId("fqc-status")).toHaveText("Decided", { timeout: 30_000 });
   await expect(page.getByTestId("fqc-accepted")).toContainText("380");
+
+  // The Scrap Yard: the receipt's 2.5 Kg came in; 1 Kg sold
+  await page.goto("/admin/manufacturing/scrap");
+  await expect(page.getByTestId("yard-received")).toContainText(receiptNo, { timeout: 30_000 });
+  await page.getByRole("button", { name: "New Scrap Sale" }).click();
+  const sale = page.getByTestId("scrap-sale-dialog");
+  await sale.getByLabel("Quantity (Kg)").fill("1");
+  await sale.getByLabel("Price a Kg").fill("22");
+  await sale.getByLabel("Buyer").fill("Shree Kabadi");
+  await sale.getByRole("button", { name: "Sell" }).click();
+  await expect(page.getByTestId("yard-sales")).toContainText("Shree Kabadi", { timeout: 30_000 });
 });
 
 test("A job closed short: its leftovers returned, closed with its figures frozen, re-opened stopped", async ({ page, seed }) => {
