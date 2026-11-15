@@ -14,6 +14,7 @@ import { ErpCard, ErpFields, ErpGrid, ErpHeadline, ErpPageHead, ErpSection, ErpS
 import EntryDialog from "../components/EntryDialog";
 import FieldsDialog from "../components/FieldsDialog";
 import StartDialog from "../components/StartDialog";
+import ProcessQcDialog from "../components/ProcessQcDialog";
 import { ChallanDialog } from "../components/JobWorkDialogs";
 
 /** A date and time, short: 16 Nov, 08:00 */
@@ -211,6 +212,7 @@ export default function OperationCardDoc() {
             { label: "Take the booking off", hidden: !mayEnter || !card.plannedStart || ["completed", "cancelled"].includes(card.status), onClick: unbook },
           ] },
           { label: "Create", items: [
+            { label: "In-process quality check", hidden: !mayEnter || card.status === "cancelled", onClick: () => setAsking("quality") },
             { label: "Downtime Entry", hidden: !mayEnter || card.status === "cancelled", onClick: () => navigate(`/admin/manufacturing/downtime/new?opcId=${id}`) },
             { label: "Job Work Challan", hidden: !mayEnter || !jobRunning || !card.outside || ["completed", "cancelled"].includes(card.status), onClick: () => setAsking("challan") },
             { label: "Corrective Operation Card", hidden: !mayEnter || !jobRunning || kind !== "step" || card.status === "cancelled", onClick: () => setAsking("corrective") },
@@ -225,6 +227,8 @@ export default function OperationCardDoc() {
           { label: "Job", items: [{ label: card.job.number, sub: "Production Job", status: { type: "job", doc: card.job }, to: `/admin/manufacturing/jobs/${jobId}` }] },
           { label: "Takes from", items: [card.source._id || card.source.id ? { label: card.source.label, sub: kind === "step" ? "The step before it" : "The step it reworks", to: `/admin/manufacturing/operation-cards/${card.source._id ?? card.source.id}` } : { label: card.source.label, sub: `${formatNumber(card.source.given)} ${card.unitIn}` }] },
           { label: "Workstation", items: card.machineId ? [{ label: card.machineName ?? "Its machine", sub: card.outside ? "At a job worker" : "Its machine screen", to: card.outside ? undefined : `/admin/manufacturing/machines/${card.machineId}` }] : [], empty: card.outside ? undefined : "No workstation" },
+          { label: "Quality", count: (card.qualityChecks ?? []).length || undefined, items: (card.qualityChecks ?? []).map((q) => ({ key: q._id ?? q.id, label: q.number, sub: q.status === "cancelled" ? "Cancelled" : q.result === "rejected" ? "Rejected" : "Accepted", testId: `pqc-${q.number}` })),
+            empty: "No in-process check yet", action: mayEnter && card.status !== "cancelled" ? { label: "+ Check", onClick: () => setAsking("quality") } : undefined },
           { label: "Corrective cards", count: (card.correctives ?? []).length || undefined, items: (card.correctives ?? []).map((c) => ({ key: c._id ?? c.id, label: c.number, status: { type: "operationCard", doc: c }, to: `/admin/manufacturing/operation-cards/${c._id ?? c.id}` })) },
           { label: "Job work", count: (card.challans ?? []).length || undefined, items: (card.challans ?? []).map((c) => ({ key: c._id ?? c.id, label: c.number, sub: "Job Work Challan", status: { type: "jobWork", doc: c }, to: `/admin/manufacturing/job-work/${c._id ?? c.id}` })) },
           { label: "Downtime", count: stops.length || undefined, items: stops.map((d) => ({ key: d._id ?? d.id, label: d.number, sub: `${d.reason} · ${formatNumber(d.minutes)} min`, status: { type: "downtime", doc: d }, to: `/admin/manufacturing/downtime/${d._id ?? d.id}` })),
@@ -272,6 +276,9 @@ export default function OperationCardDoc() {
         check={(v) => (Number(v.quantity || 0) > toReceive ? `At most ${toReceive}` : !Number(v.quantity) && !v.final ? "How many come in?" : "")} onSave={receiveRework} />
       <EntryDialog isOpen={entering} onClose={() => setEntering(false)} card={card} onSave={save} busy={busy} />
       {completing && <EntryDialog isOpen onClose={() => setCompleting(false)} card={card} onSave={completeIt} busy={busy} title={`Complete: ${card.number} · ${card.label}`} initial={{ runningMinutes: String(Math.round(seconds / 60)) }} />}
+      {asking === "quality" && <ProcessQcDialog cardId={id} onClose={() => setAsking(null)} busy={busy} onSave={async (body) => {
+        if (await act(() => apiClient.post(`/process-quality-checks/opc/${id}`, body), "Quality check saved", "Not saved")) setAsking(null);
+      }} />}
       {asking === "start" && <StartDialog card={card} resume={paused} operatorId={timer.operatorId ?? ""} onClose={() => setAsking(null)} onStart={startIt} busy={busy} />}
       <ReasonDialog isOpen={reversing} title="Reverse the latest entry?" prompt="Its good and waste come off the step, and any floor stock it used goes back. Refused once the next step took what it gave."
         placeholder="Why (e.g. wrong count typed)" confirmLabel="Reverse" colorScheme="red" closeLabel="Not now" onConfirm={reverse} onClose={() => setReversing(false)} />

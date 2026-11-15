@@ -68,7 +68,9 @@ export class CompatOperationCardsController {
       const challans = (await ctx.tx.execute<{ id: string; number: string; status: string }>(sql`select c.id, d.number, d.status from job_work_challans c join documents d on d.id = c.id where c.opc_id = ${uuid} order by c.created_at`)).rows;
       // Its corrective cards (F11: rework at this step)
       const correctives = (await ctx.tx.execute<{ id: string; number: string; status: string }>(sql`select o.id, d.number, d.status from operation_cards o join documents d on d.id = o.id where o.corrects_id = ${uuid} order by o.created_at`)).rows;
-      return { ...(await this.cards.get(ctx, uuid)), downtime: await this.downtime.ofOperationCard(ctx, uuid), challans, correctives };
+      // Its in-process quality checks (J5)
+      const qualityChecks = (await ctx.tx.execute<{ id: string; number: string; status: string; result: string }>(sql`select q.id, d.number, d.status, q.result from process_quality_checks q join documents d on d.id = q.id where q.opc_id = ${uuid} order by q.created_at desc`)).rows;
+      return { ...(await this.cards.get(ctx, uuid)), downtime: await this.downtime.ofOperationCard(ctx, uuid), challans, correctives, qualityChecks };
     })));
   }
 

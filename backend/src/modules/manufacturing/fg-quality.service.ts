@@ -7,16 +7,19 @@ import { OrgService } from '../../core/org/org.service';
 import { localToday } from '../../common/local-dates';
 import type { Ctx } from '../../db/db.service';
 import {
-  companies, documents, FgCheckItem, fgQualityCheckLines, fgQualityChecks, items, productionReceiptLines, productionReceipts, reasons, storageLocations, users,
+  companies, documents, fgQualityCheckLines, fgQualityChecks, items, ordersReceived, productionReceiptLines, productionReceipts, reasons, storageLocations, users,
 } from '../../db/schema';
 import { StockLedgerService } from '../stock/stock-ledger.service';
+import { QcParameter, QcReading, failedOf, judgeAll, specOf } from './domain/qc-readings';
+import { QcCheckListService } from './qc-check-list.service';
 
 /** The FG Quality Check's document type (ERPNext: Quality Inspection) */
 export const FQC = 'FQC';
 
 /**
- * The checks a carton's final inspection asks by default (research_notes/…/carton_qc_and_floor_ui.md: packing and final
- * inspection), each pass, fail or not applicable. More come with a template per category when the owner sets them
+ * The checks a carton's final inspection asks when no check list covers its category (research_notes/…/
+ * carton_qc_and_floor_ui.md: packing and final inspection), each judged by hand: pass, fail or not applicable. A QC check
+ * list (Masters › QC Check Lists) replaces them for its categories
  */
 export const FG_CHECKS = [
   'Print and colour against the OK sheet',
@@ -30,13 +33,17 @@ export const FG_CHECKS = [
 
 const q3 = (n: number) => Math.round(n * 1000) / 1000;
 
+type GivenReading = Partial<QcReading>;
 export interface FgCheckInput {
   inspectionDate?: string | null;
   sampleSize?: number | null;
-  checks?: { parameter?: string; result?: string; note?: string | null }[];
-  lines?: { lineNo?: number; accepted?: number; rejected?: number; rejectReasonId?: string | null }[];
+  /** The same readings for every product (a receipt of one product, or as before check lists) */
+  checks?: GivenReading[];
+  lines?: { lineNo?: number; accepted?: number; rejected?: number; rejectReasonId?: string | null; checks?: GivenReading[] }[];
   note?: string | null;
 }
+/** The default checks as parameters judged by hand */
+const DEFAULT_PARAMS: QcParameter[] = FG_CHECKS.map((parameter) => ({ parameter, numeric: false }));
 
 /**
  * FG Quality Checks (manufacturing F6; ERPNext: Quality Inspection of the finished goods; SAP QM: the inspection lot and
@@ -47,7 +54,7 @@ export interface FgCheckInput {
  */
 @Injectable()
 export class FgQualityService {
-  constructor(private readonly docs: DocumentService, private readonly org: OrgService, private readonly ledger: StockLedgerService) {}
+  constructor(private readonly docs: DocumentService, private readonly org: OrgService, private readonly ledger: StockLedgerService, private readonly lists: QcCheckListService) {}
 
   /** The live check of a receipt (none: it waits for one) */
   async ofReceipt(ctx: Ctx, receiptId: string) {
@@ -62,15 +69,26 @@ export class FgQualityService {
       .where(eq(productionReceipts.id, receiptId)).limit(1);
     if (!r) throw new DomainError('Production Receipt not found', 404);
     const [company] = await ctx.tx.select({ timeZone: companies.timeZone }).from(companies).where(eq(companies.id, r.r.companyId));
-    const lines = await ctx.tx.select({ l: productionReceiptLines, itemName: items.name, orderNumber: documents.number }).from(productionReceiptLines)
-      .innerJoin(items, eq(items.id, productionReceiptLines.itemId)).leftJoin(documents, eq(documents.id, productionReceiptLines.orderId))
+    const lines = await ctx.tx.select({ l: productionReceiptLines, itemName: items.name, orderNumber: documents.number, categoryId: ordersReceived.categoryId }).from(productionReceiptLines)
+      .innerJoin(items, eq(items.id, productionReceiptLines.itemId)).leftJoin(documents, eq(documents.id, productionReceiptLines.orderId)).leftJoin(ordersReceived, eq(ordersReceived.id, productionReceiptLines.orderId))
       .where(eq(productionReceiptLines.receiptId, receiptId)).orderBy(asc(productionReceiptLines.lineNo));
     // Only what came in as quality stock waits for its check (a category that skips QC came in usable, D7)
     const quality = r.r.receiptDocId ? new Set((await ctx.tx.execute<{ item_id: string; special_ref: string }>(sql`
       select item_id, special_ref from stock_movements where material_doc_id = ${r.r.receiptDocId} and stock_type = 'quality'`)).rows.map((m) => `${m.item_id}|${m.special_ref}`)) : new Set<string>();
+    // Each product on its category's check list (ERPNext: the Item's Quality Inspection Template), else the default checks
+    const out = [];
+    for (const x of lines.filter((y) => quality.has(`${y.l.itemId}|${y.l.orderId}`))) {
+      const list = await this.lists.listFor(ctx, { stage: 'final', categoryIds: [x.categoryId] });
+      const params = list ? list.parameters : DEFAULT_PARAMS.map((p) => ({ ...p, spec: specOf(p) }));
+      out.push({
+        lineNo: x.l.lineNo, itemName: x.itemName, orderNumber: x.orderNumber, batch: x.l.batch, quantity: Number(x.l.quantity),
+        checkList: list ? { id: list.id, name: list.name } : null,
+        checks: params.map((p) => ({ ...p, readings: p.numeric ? [] as number[] : null, value: null, manual: !p.numeric && !p.expected, result: 'pass' as const })),
+      });
+    }
     return {
       today: localToday(company.timeZone), receipt: { id: receiptId, number: r.number, status: r.status, jobId: r.r.cardId }, done: await this.ofReceipt(ctx, receiptId),
-      lines: lines.filter((x) => quality.has(`${x.l.itemId}|${x.l.orderId}`)).map((x) => ({ lineNo: x.l.lineNo, itemName: x.itemName, orderNumber: x.orderNumber, batch: x.l.batch, quantity: Number(x.l.quantity) })),
+      lines: out,
       checks: FG_CHECKS.map((parameter) => ({ parameter, result: 'pass' })),
       rejectReasons: await ctx.tx.select({ id: reasons.id, label: reasons.label }).from(reasons).where(and(eq(reasons.kind, 'qc_reject'), eq(reasons.status, 1))).orderBy(asc(reasons.label)),
     };
@@ -86,14 +104,11 @@ export class FgQualityService {
     const [r] = await ctx.tx.select().from(productionReceipts).where(eq(productionReceipts.id, receiptId)).limit(1);
     const inspectionDate = String(input.inspectionDate || form.today).slice(0, 10);
     if (!/^\d{4}-\d{2}-\d{2}$/.test(inspectionDate) || inspectionDate > form.today || inspectionDate < r.receiptDate) throw new DomainError(`The inspection date is between the receipt (${r.receiptDate}) and today`, 422);
-    const sampleSize = input.sampleSize === undefined || input.sampleSize === null || (input.sampleSize as unknown) === '' ? null : Number(input.sampleSize);
-    if (sampleSize !== null && !(Number.isInteger(sampleSize) && sampleSize >= 0)) throw new DomainError('The sample size is a whole number', 422);
-    const asked: { parameter?: string; result?: string; note?: string | null }[] = input.checks?.length ? input.checks : form.checks;
-    const checks: FgCheckItem[] = asked.map((c) => {
-      const result = ['pass', 'fail', 'na'].includes(String(c?.result)) ? c?.result as FgCheckItem['result'] : null;
-      if (!c?.parameter || !result) throw new DomainError('Each check says what it is and pass, fail or not applicable', 422);
-      return { parameter: String(c.parameter).trim().slice(0, 200), result, note: c?.note?.trim() || null };
-    });
+    // ERPNext: a sample of at least one piece, never more than was received
+    const lot = form.lines.reduce((t, l) => t + l.quantity, 0);
+    const sampleSize = input.sampleSize === undefined || input.sampleSize === null || (input.sampleSize as unknown) === '' ? 1 : Number(input.sampleSize);
+    if (!(Number.isInteger(sampleSize) && sampleSize >= 1)) throw new DomainError('The sample size is a whole number of pieces, 1 or more', 422);
+    if (sampleSize > lot) throw new DomainError(`The sample size (${sampleSize}) is more than the ${lot} pieces received`, 422);
     const decided = [];
     for (const l of form.lines) {
       const d = (input.lines ?? []).find((x) => Number(x?.lineNo) === l.lineNo);
@@ -107,11 +122,18 @@ export class FgQualityService {
         if (!d?.rejectReasonId || !form.rejectReasons.some((x) => x.id === d.rejectReasonId)) throw new DomainError(`${l.itemName}: ${rejected} rejected: choose its QC reject reason`, 422);
         rejectReasonId = d.rejectReasonId;
       }
-      decided.push({ ...l, accepted, rejected, rejectReasonId });
+      // Its readings on its own check list (ERPNext: each row judged against the template; any failed, it fails)
+      const given = d?.checks?.length ? d.checks : input.checks ?? [];
+      const params: QcParameter[] = l.checks.map(({ parameter, numeric, min, max, expected, unit }) => ({ parameter, numeric, min, max, expected, unit }));
+      const judged = judgeAll(params, given.length ? given : l.checks);
+      if (judged.error) throw new DomainError(`${l.itemName}: ${judged.error}`, 422);
+      decided.push({ ...l, accepted, rejected, rejectReasonId, judged: judged.rows });
     }
-    if (checks.some((c) => c.result === 'fail') && decided.every((l) => l.rejected === 0) && !input.note?.trim()) {
-      throw new DomainError('A check failed and nothing is rejected: say why it is accepted (a note)', 422);
+    const failedButAccepted = decided.filter((l) => failedOf(l.judged).length > 0 && l.rejected === 0);
+    if (failedButAccepted.length && !input.note?.trim()) {
+      throw new DomainError(`${failedButAccepted.map((l) => `${l.itemName}: ${failedOf(l.judged).map((c) => c.parameter).join(', ')} failed`).join('; ')}, and nothing is rejected: say why it is accepted (a note)`, 422);
     }
+    const checks = decided[0]?.judged ?? [];
 
     const id = crypto.randomUUID();
     const reg = await this.docs.register(ctx, { id, docType: FQC, companyId: r.companyId, plantId: r.plantId, from: { id: receiptId, relation: 'inspected_as' } });
@@ -134,6 +156,7 @@ export class FgQualityService {
       const line = lineRows.find((x) => x.lineNo === l.lineNo) as (typeof lineRows)[number];
       await ctx.tx.insert(fgQualityCheckLines).values({
         tenantId: ctx.tenantId, checkId: id, lineNo: l.lineNo, orderId: line.orderId, itemId: line.itemId, batch: line.batch, quantity: String(l.quantity), accepted: String(l.accepted), rejected: String(l.rejected), rejectReasonId: l.rejectReasonId,
+        checkListId: l.checkList?.id ?? null, checks: l.judged,
       });
     }
     return this.get(ctx, id);
@@ -153,10 +176,14 @@ export class FgQualityService {
       .innerJoin(documents, eq(documents.id, fgQualityChecks.id)).leftJoin(users, eq(users.id, fgQualityChecks.inspectorId)).where(eq(fgQualityChecks.id, id)).limit(1);
     if (!c) throw new DomainError('FG Quality Check not found', 404);
     const [receipt, job] = await Promise.all([this.docs.get(ctx, c.c.receiptId), this.docs.get(ctx, c.c.cardId)]);
-    const lines = await ctx.tx.select({ l: fgQualityCheckLines, itemName: items.name, orderNumber: documents.number, reason: reasons.label }).from(fgQualityCheckLines)
+    const lines = await ctx.tx.select({ l: fgQualityCheckLines, itemName: items.name, orderNumber: documents.number, reason: reasons.label, listName: sql<string | null>`(select q.name from qc_check_lists q where q.id = ${fgQualityCheckLines.checkListId})` }).from(fgQualityCheckLines)
       .innerJoin(items, eq(items.id, fgQualityCheckLines.itemId)).leftJoin(documents, eq(documents.id, fgQualityCheckLines.orderId)).leftJoin(reasons, eq(reasons.id, fgQualityCheckLines.rejectReasonId))
       .where(eq(fgQualityCheckLines.checkId, id)).orderBy(asc(fgQualityCheckLines.lineNo));
-    const out = lines.map((x) => ({ lineNo: x.l.lineNo, itemName: x.itemName, orderNumber: x.orderNumber, batch: x.l.batch, quantity: Number(x.l.quantity), accepted: Number(x.l.accepted), rejected: Number(x.l.rejected), rejectReason: x.reason }));
+    // A check before check lists kept one list for the receipt: its products show that one
+    const out = lines.map((x) => ({
+      lineNo: x.l.lineNo, itemName: x.itemName, orderNumber: x.orderNumber, batch: x.l.batch, quantity: Number(x.l.quantity), accepted: Number(x.l.accepted), rejected: Number(x.l.rejected), rejectReason: x.reason,
+      checkListName: x.listName, checks: (x.l.checks ?? c.c.checks ?? []).map((r) => ({ ...r, spec: specOf({ numeric: false, ...r } as QcParameter) })),
+    }));
     return {
       id, number: c.number, status: c.status, inspectionDate: c.c.inspectionDate, inspector: c.inspector, sampleSize: c.c.sampleSize, checks: c.c.checks, note: c.c.note, at: c.c.createdAt,
       receipt: { id: c.c.receiptId, number: receipt.label }, job: { id: c.c.cardId, number: job.label, status: job.status },
