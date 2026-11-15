@@ -109,6 +109,8 @@ export class CompatProductionJobsController {
       const lines = Array.isArray(body?.lines) ? body?.lines as Record<string, unknown>[] : [];
       return this.receipts.finish(ctx, uuid, {
         receiptDate: textOf(body?.receiptDate) || null, final: body?.final === true, note: textOf(body?.note) || null,
+        // Its scrap, weighed (none: the steps' waste by weight)
+        scrapKg: body?.scrapKg === undefined || body?.scrapKg === null || body?.scrapKg === '' ? null : Number(body.scrapKg),
         lines: await Promise.all(lines.map(async (l) => ({
           sobId: await platformId(ctx.tx, salesOrderBookings, l.sobId, 'SOB not found'), orderId: textOf(l.orderId) ? await platformId(ctx.tx, ordersReceived, l.orderId, 'Order not found') : undefined, quantity: Number(l.quantity),
         }))),

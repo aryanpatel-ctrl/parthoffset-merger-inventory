@@ -14,6 +14,7 @@ import { ReworkService } from './rework.service';
 import { MachinePlanningService, PLAN_ON_SUBMIT, WORKING_DAYS } from './machine-planning.service';
 import { MachineScreenService } from './machine-screen.service';
 import { JobWorkService, JWC } from './job-work.service';
+import { SCRAP_ITEM, ScrapService, SCS } from './scrap.service';
 import { FgQualityService, FQC } from './fg-quality.service';
 import { FinishedGoodsOpeningService } from './fg-opening.service';
 import { DowntimeService, DTE } from './downtime.service';
@@ -26,8 +27,8 @@ import { ManufacturingReportsService } from './manufacturing-reports.service';
  */
 @Module({
   imports: [MastersModule, ProductionModule, ProcessStepsModule, StockModule],
-  providers: [ProductionJobService, OperationCardService, ProductionReceiptService, FgQualityService, FinishedGoodsOpeningService, DowntimeService, JobCostService, ManufacturingReportsService, ReworkService, MachinePlanningService, MachineScreenService, JobWorkService],
-  exports: [ProductionJobService, OperationCardService, ProductionReceiptService, FgQualityService, FinishedGoodsOpeningService, DowntimeService, JobCostService, ManufacturingReportsService, ReworkService, MachinePlanningService, MachineScreenService, JobWorkService],
+  providers: [ProductionJobService, OperationCardService, ProductionReceiptService, FgQualityService, FinishedGoodsOpeningService, DowntimeService, JobCostService, ManufacturingReportsService, ReworkService, MachinePlanningService, MachineScreenService, JobWorkService, ScrapService],
+  exports: [ProductionJobService, OperationCardService, ProductionReceiptService, FgQualityService, FinishedGoodsOpeningService, DowntimeService, JobCostService, ManufacturingReportsService, ReworkService, MachinePlanningService, MachineScreenService, JobWorkService, ScrapService],
 })
 export class ManufacturingModule implements OnModuleInit {
   constructor(private readonly types: DocumentTypeRegistry, private readonly settings: SettingsService) {}
@@ -97,6 +98,11 @@ export class ManufacturingModule implements OnModuleInit {
         },
       }),
     });
+    // Scrap Sales: posted (scrap out of the yard), cancelled with a reason (back in)
+    this.types.register({
+      type: SCS, label: 'Scrap Sale', readRights: ['jobcardgenerate_read'], numberPattern: 'SCS-{YYYY}-{####}',
+      lifecycle: defineLifecycle({ initial: 'posted', closed: ['cancelled'], actions: { cancel: { from: ['posted'], to: 'cancelled', label: 'cancel', requiresReason: true } } }),
+    });
     // FG Quality Checks (ERPNext: Quality Inspection; SAP: the usage decision): decided; cancelled while its stock is untouched
     this.types.register({
       type: FQC,
@@ -113,6 +119,8 @@ export class ManufacturingModule implements OnModuleInit {
     // F12 (ERPNext: capacity planning): the plant's working days, and a job's steps booked on their machines at its submit
     this.settings.define({ key: WORKING_DAYS, label: 'The plant\'s working days (0 Sunday … 6 Saturday)', schema: z.array(z.number().int().min(0).max(6)).max(7), default: [1, 2, 3, 4, 5, 6], scopes: ['tenant', 'company', 'plant'] });
     this.settings.define({ key: PLAN_ON_SUBMIT, label: 'A job\'s steps are booked on their machines when it is submitted to production', schema: z.boolean(), default: true, scopes: ['tenant', 'company', 'plant'] });
+    // The item a job's waste goes into the scrap yard as (made once, "Paper scrap" in Kg, when none is set)
+    this.settings.define({ key: SCRAP_ITEM, label: 'The item a job\'s waste goes into the scrap yard as', schema: z.string().uuid().nullable(), default: null, scopes: ['tenant'] });
     this.settings.define({ key: OVER_PRODUCTION_PCT, label: 'A job may receive this % more pieces than it makes', schema: z.number().min(0).max(100), default: 0, scopes: ['tenant', 'company', 'plant'] });
     // D6: waste above a step's allowance warns and asks a reason, or is refused
     this.settings.define({ key: WASTE_OVER_ALLOWANCE, label: 'Waste above a step\'s allowance: warn and ask a reason, or block it', schema: z.enum(['warn', 'block']), default: 'warn', scopes: ['tenant', 'company', 'plant'] });

@@ -42,6 +42,7 @@ export default function JobCostSheet({ jobId }) {
             <Text fontSize="xs" color="fg.subtle">Per piece</Text>
             <Text fontSize="lg" fontWeight="semibold" color="fg.heading">{c.actual.pieces ? formatMoney(c.actual.perPiece) : "—"}</Text>
             <Text fontSize="xs" color="fg.muted">{`planned ${formatMoney(c.planned.perPiece)} for ${formatNumber(c.planned.pieces)} · ${formatNumber(c.actual.pieces)} received`}</Text>
+            {c.actual.scrapPosted > 0 && <Text fontSize="xs" color="fg.muted" data-testid="cost-scrap">{`Scrap ${formatMoney(c.actual.scrapPosted)} to the yard, ${formatMoney(c.actual.scrap)} off so far`}</Text>}
           </Box>
         </Grid>
       </ErpSection>

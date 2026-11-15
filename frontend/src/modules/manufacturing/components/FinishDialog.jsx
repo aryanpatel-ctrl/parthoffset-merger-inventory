@@ -17,6 +17,7 @@ export default function FinishDialog({ isOpen, onClose, job, onSave, busy }) {
   const [qty, setQty] = useState({});
   const [final, setFinal] = useState(false);
   const [date, setDate] = useState("");
+  const [scrapKg, setScrapKg] = useState("");
   useEffect(() => {
     if (!isOpen || !job) return undefined;
     let live = true;
@@ -26,6 +27,7 @@ export default function FinishDialog({ isOpen, onClose, job, onSave, busy }) {
       if (!live) return;
       setForm(res.data);
       setDate(res.data.today);
+      setScrapKg(res.data.scrapKg ? String(res.data.scrapKg) : "0");
       setQty(Object.fromEntries(res.data.rows.map((r, i) => [i, r.max > 0 ? String(r.max) : ""])));
     }).catch(() => live && setForm({ failed: true }));
     return () => { live = false; };
@@ -34,7 +36,7 @@ export default function FinishDialog({ isOpen, onClose, job, onSave, busy }) {
   const rows = form?.rows ?? [];
   const over = rows.some((r, i) => Number(qty[i] || 0) > r.max);
   const pieces = rows.reduce((t, r, i) => t + Number(qty[i] || 0), 0);
-  const save = () => onSave({ receiptDate: date, final, lines: rows.map((r, i) => ({ sobId: r.sobId, orderId: r.orderId, quantity: Number(qty[i] || 0) })).filter((l) => l.quantity > 0) });
+  const save = () => onSave({ receiptDate: date, final, scrapKg: scrapKg === "" ? null : Number(scrapKg), lines: rows.map((r, i) => ({ sobId: r.sobId, orderId: r.orderId, quantity: Number(qty[i] || 0) })).filter((l) => l.quantity > 0) });
 
   return (
     <Modal isOpen={isOpen} onClose={onClose} size="3xl">
@@ -63,7 +65,12 @@ export default function FinishDialog({ isOpen, onClose, job, onSave, busy }) {
                 } },
                 { key: "max", label: "At most", isNumeric: true, render: (r) => formatNumber(r.max) },
               ]} />
-              <FormControl w="12rem"><FormLabel fontSize="xs" color="fg.subtle" mb={1}>Date</FormLabel><Input type="date" {...field} value={date} max={form.today} onChange={(e) => setDate(e.target.value)} /></FormControl>
+              <Box display="flex" gap={4} flexWrap="wrap">
+                <FormControl w="12rem"><FormLabel fontSize="xs" color="fg.subtle" mb={1}>Date</FormLabel><Input type="date" {...field} value={date} max={form.today} onChange={(e) => setDate(e.target.value)} /></FormControl>
+                <FormControl w="14rem"><FormLabel fontSize="xs" color="fg.subtle" mb={1}>Scrap to the scrap yard (Kg)</FormLabel>
+                  <Input type="number" min={0} step="0.001" {...field} value={scrapKg} onChange={(e) => setScrapKg(e.target.value)} aria-label="Scrap Kg" data-testid="finish-scrap" />
+                  <Text fontSize="xs" color="fg.subtle" mt={1}>{form.scrapWeighable ? `Its steps' waste since the last receipt weighs ${formatNumber(form.scrapKg)} Kg: type what the bin weighs` : "Its paper has no size or GSM: weigh the scrap"}</Text></FormControl>
+              </Box>
               <Checkbox isChecked={final} onChange={(e) => setFinal(e.target.checked)} data-testid="finish-final">The last receipt: the job makes nothing more (it completes, its work in process all used)</Checkbox>
               <Text fontSize="sm" color={over ? "indicator.red.fg" : "fg.subtle"}>{over ? "More than a product's last step gave" : `${formatNumber(pieces)} pieces received now; ${formatNumber(form.received)} of ${formatNumber(form.toMake)} before`}</Text>
             </Box>

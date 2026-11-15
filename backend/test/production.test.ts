@@ -47,6 +47,7 @@ import { ReworkService } from '../src/modules/manufacturing/rework.service';
 import { MachinePlanningService, PLAN_ON_SUBMIT } from '../src/modules/manufacturing/machine-planning.service';
 import { MachineScreenService } from '../src/modules/manufacturing/machine-screen.service';
 import { JobWorkService } from '../src/modules/manufacturing/job-work.service';
+import { ScrapService } from '../src/modules/manufacturing/scrap.service';
 import { ReasonsService } from '../src/modules/masters/reasons.service';
 import { ProcessStepsService } from '../src/modules/process-steps/process-steps.service';
 import { ArtworkService } from '../src/modules/artwork/artwork.service';
@@ -3010,5 +3011,57 @@ describe('Submit to Production (manufacturing F2: ERPNext\'s Work Order submit, 
     expect(itc.data.map((r) => [r.challan, r.gstin, r.quantity, r.value])).toEqual([[made.body.data.number, gstin('24AABCS9876K1Z'), 50, 50]]);
     expect(itc.received.map((r) => [r.challan, r.back, r.used])).toEqual([[made.body.data.number, 50, 0]]);
     expect((await http().get('/compat/admin/manufacturing-reports/itc04').set(as('planner'))).status).toBe(200);
+  });
+
+  // ── Scrap as stock (ERPNext: the Manufacture entry's scrap items, the finished good's cost less the scrap) ──
+  const scrap = () => app.get(ScrapService);
+  const yardKg = () => owner.query(`select coalesce(sum(b.quantity), 0)::float as q from stock_balances b join storage_locations l on l.id = b.storage_location_id where l.kind = 'scrap' and l.plant_id = $1`, [t.ahd]).then((r) => r.rows[0].q as number);
+
+  test('scrap: a job\'s waste, by its paper\'s weight, goes into the scrap yard with its receipt at the scrap\'s rate, off the finished goods\' value; weighed, the weight typed; cancelled, it comes out', async () => {
+    const it = await inT((ctx) => scrap().item(ctx));
+    expect([it.name, it.uom]).toEqual(['Paper scrap', 'Kg']);
+    await owner.query(`update items set rate = 20, rate_uom = 'Kg' where id = $1`, [it.id]);
+    const tear = await reason('TEAR', 'Paper tear');
+    const j = await runningJob(100);
+    const [sheeting, printingOp, packing] = j.ops;
+    await enter(sheeting.id, { good: 90, waste: [{ phase: 'running', reasonId: tear.id, quantity: 10 }], overWasteReasonId: tear.id });
+    await enter(printingOp.id, { good: 180 });
+    await enter(packing.id, { good: 300 });
+    const form = await inT((ctx) => receipts().finishForm(ctx, j.card.id));
+    // 10 paper sheets of 20 x 30 in at 300 GSM
+    expect([form.scrapWeighable, form.scrapKg]).toEqual([true, expect.closeTo(10 * 0.508 * 0.762 * 0.3, 2)]);
+    const row = form.rows[0];
+    const first = await inT((ctx) => receipts().finish(ctx, j.card.id, { lines: [{ sobId: row.sobId, orderId: row.orderId, quantity: 100 }] }));
+    expect([first.cost.scrapKg, first.cost.scrap]).toEqual([form.scrapKg, Math.round(form.scrapKg * 20 * 10000) / 10000]);
+    // Its value off the goods in the share received (100 of the 10,000 the job makes)
+    expect(first.cost.scrapCredit).toBeCloseTo(first.cost.scrap * (100 / form.toMake), 3);
+    expect(first.cost.total).toBeCloseTo(first.cost.material + first.cost.operating - first.cost.scrapCredit, 3);
+    expect(await yardKg()).toBeCloseTo(form.scrapKg, 3);
+    // Nothing more wasted: the next receipt posts none; one weighed takes the weight typed
+    expect((await inT((ctx) => receipts().finishForm(ctx, j.card.id))).scrapKg).toBe(0);
+    const second = await inT((ctx) => receipts().finish(ctx, j.card.id, { lines: [{ sobId: row.sobId, orderId: row.orderId, quantity: 100 }], scrapKg: 0.5 }));
+    expect(second.cost.scrapKg).toBe(0.5);
+    expect(await yardKg()).toBeCloseTo(form.scrapKg + 0.5, 3);
+    await inT((ctx) => receipts().cancel(ctx, second.id, 'weighed the wrong bin'));
+    expect(await yardKg()).toBeCloseTo(form.scrapKg, 3);
+    // The cost sheet takes the scrap off
+    const sheet = await inT((ctx) => costs().sheet(ctx, j.card.id));
+    expect([sheet.actual.scrapPosted, sheet.actual.scrap]).toEqual([expect.closeTo(first.cost.scrap, 2), expect.closeTo(first.cost.scrapCredit, 2)]);
+    expect(sheet.actual.total).toBeCloseTo(sheet.actual.material + sheet.actual.operating - sheet.actual.scrap, 2);
+  });
+
+  test('scrap: a Scrap Sale sells the yard\'s scrap to a buyer by weight at a price, never more than is there; cancelled, it is back', async () => {
+    const it = await inT((ctx) => scrap().item(ctx));
+    const yard = await inT(async (ctx) => (await app.get(OrgService).manufacturingPlaces(ctx, t.ahd)).scrap);
+    await inT((ctx) => app.get(StockLedgerService).post(ctx, { lines: [{ movementType: 'scrap_receipt', itemId: it.id, storageLocationId: yard.id, quantity: 50, rate: 18 }] }, { fromDocument: true }));
+    expect(await refusal(inT((ctx) => scrap().sell(ctx, { plantId: t.ahd, buyer: 'Shree Kabadi', lines: [{ itemId: it.id, quantity: 51, rate: 22 }] })))).toMatch(/only 50 of Paper scrap is in the scrap yard/);
+    expect(await refusal(inT((ctx) => scrap().sell(ctx, { plantId: t.ahd, buyer: ' ', lines: [{ itemId: it.id, quantity: 10, rate: 22 }] })))).toBe('Who buys it? (the buyer)');
+    const sale = await inT((ctx) => scrap().sell(ctx, { plantId: t.ahd, buyer: 'Shree Kabadi', vehicleNo: 'gj01xy9', lines: [{ itemId: it.id, quantity: 40, rate: 22 }] }));
+    expect([sale.number, sale.status, sale.amount, sale.bookValue, sale.vehicleNo]).toEqual([expect.stringMatching(/^SCS-\d{4}-\d{4}$/), 'posted', 880, 720, 'GJ01XY9']);
+    expect(await yardKg()).toBe(10);
+    const yardNow = await inT((ctx) => scrap().yard(ctx, [t.ahd]));
+    expect([yardNow.lots.map((l) => l.quantity), yardNow.sales.map((s) => s.number)]).toEqual([[10], [sale.number]]);
+    await inT((ctx) => scrap().cancel(ctx, sale.id, 'the buyer did not come'));
+    expect(await yardKg()).toBe(50);
   });
 });

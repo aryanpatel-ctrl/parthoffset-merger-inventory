@@ -271,6 +271,7 @@ export const ROUTES = [
   { path: "/manufacturing/downtime-analysis", component: P.DowntimeAnalysis, permission: "jobcardgenerate_read", title: "Downtime Analysis", module: MANUFACTURING },
   { path: "/manufacturing/job-work", component: P.JobWorkChallans, permission: "jobcardgenerate_read", title: "Job Work Challans", module: MANUFACTURING },
   { path: "/manufacturing/job-work/:id", component: P.JobWorkChallanDoc, permission: "jobcardgenerate_read", title: "Job Work Challan", module: MANUFACTURING, parent: "/manufacturing/job-work", docPage: true },
+  { path: "/manufacturing/scrap", component: P.ScrapYard, permission: "jobcardgenerate_read", title: "Scrap Yard", module: MANUFACTURING },
   { path: "/manufacturing/floor", component: P.PlantFloor, permission: "jobcardgenerate_read", title: "Plant Floor", module: MANUFACTURING },
   { path: "/manufacturing/machines/:id", component: P.MachineScreen, permission: "jobcardgenerate_read", title: "Machine", module: MANUFACTURING, parent: "/manufacturing/floor" },
   { path: "/manufacturing/planning", component: P.MachinePlanning, permission: "jobcardgenerate_read", title: "Machine Planning", module: MANUFACTURING },

@@ -14,7 +14,7 @@ const SCREENS = [
   // Orders and the order flow
   "/admin/order-received", "/admin/sales-order-booking", "/admin/art-work", "/admin/job-sheet-preparation", "/admin/job-card-generate", "/admin/manufacturing/jobs",
   "/admin/manufacturing/operation-cards", "/admin/manufacturing/quality", "/admin/manufacturing/downtime", "/admin/manufacturing/downtime/new", "/admin/manufacturing/downtime-analysis",
-  "/admin/manufacturing/planning", "/admin/manufacturing/floor", "/admin/manufacturing/job-work", "/admin/manufacturing/reports/itc04", "/admin/manufacturing/reports/jobs", "/admin/manufacturing/reports/operations", "/admin/manufacturing/reports/waste", "/admin/manufacturing/reports/material", "/admin/manufacturing/reports/wip",
+  "/admin/manufacturing/planning", "/admin/manufacturing/floor", "/admin/manufacturing/job-work", "/admin/manufacturing/scrap", "/admin/manufacturing/reports/itc04", "/admin/manufacturing/reports/jobs", "/admin/manufacturing/reports/operations", "/admin/manufacturing/reports/waste", "/admin/manufacturing/reports/material", "/admin/manufacturing/reports/wip",
   "/admin/printing-plate", "/admin/coating-plate", "/admin/die-drawing", "/admin/foils", "/admin/emboss", "/admin/dispatch", "/admin/shipping-label",
   // Inventory, stock, store, QC
   "/admin/inventory/dashboard", "/admin/inventory/material-requisition", "/admin/inventory/review", "/admin/inventory/vendor-rfq", "/admin/inventory/quotation-review",

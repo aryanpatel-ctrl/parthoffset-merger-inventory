@@ -15,6 +15,7 @@ import { JobCardService } from '../production/job-card.service';
 import { StockLedgerService } from '../stock/stock-ledger.service';
 import { givenBy } from './domain/step-flow';
 import { OperationCardService } from './operation-card.service';
+import { ScrapService } from './scrap.service';
 
 /** The Production Receipt's document type (ERPNext: a Manufacture stock entry) */
 export const PRD = 'PRD';
@@ -49,6 +50,7 @@ export class ProductionReceiptService {
     private readonly items: ItemsService,
     private readonly ledger: StockLedgerService,
     private readonly opcs: OperationCardService,
+    private readonly scrap: ScrapService,
   ) {}
 
   /** The live receipts of the job, newest first: its receipts of what it made (none: a rework receipt's too, F11) */
@@ -84,7 +86,9 @@ export class ProductionReceiptService {
       };
     });
     const asked = rows.filter((r) => !r.stopped);
-    return { today: localToday(company.timeZone), rows, toMake: asked.reduce((t, r) => t + r.productionQty, 0), received: q3(lines.filter((l) => !stopped.has(l.sobId)).reduce((t, l) => t + Number(l.quantity), 0)) };
+    // Its waste since the receipt before, by weight: what this receipt posts into the scrap yard (weighed, it may differ)
+    const est = await this.scrap.estimate(ctx, cardId);
+    return { today: localToday(company.timeZone), rows, toMake: asked.reduce((t, r) => t + r.productionQty, 0), received: q3(lines.filter((l) => !stopped.has(l.sobId)).reduce((t, l) => t + Number(l.quantity), 0)), scrapKg: est.newKg, scrapWeighable: est.weighable };
   }
 
   /**
@@ -124,7 +128,7 @@ export class ProductionReceiptService {
   }
 
   /** Finish (ERPNext: the Work Order's Finish): what each product gives now, into the finished goods store */
-  async finish(ctx: Ctx, cardId: string, input: { receiptDate?: string | null; lines?: { sobId?: string; orderId?: string; quantity?: number }[]; final?: boolean; note?: string | null }) {
+  async finish(ctx: Ctx, cardId: string, input: { receiptDate?: string | null; lines?: { sobId?: string; orderId?: string; quantity?: number }[]; final?: boolean; note?: string | null; scrapKg?: number | null }) {
     const job = await this.cards.locked(ctx, cardId);
     if (job.status === 'stopped') throw new DomainError(`${job.number} is stopped: open it again first`, 409);
     if (job.status !== 'in_process') throw new DomainError(`${job.number} is ${words(job.status)}: a job receives its pieces while it is in process`, 409);
@@ -176,7 +180,17 @@ export class ProductionReceiptService {
     const floorCharged = (await this.receiptsOf(ctx, cardId)).reduce((t, x) => t + Number(x.r.floorValue), 0);
     const floorValue = q4(Math.max(0, (await this.floorValueOf(ctx, cardId)) - floorCharged) * share);
     materialValue = q4(materialValue + floorValue);
-    const value = materialValue + operatingCost;
+    // Its scrap: the steps' waste since the receipt before (or what was weighed) into the scrap yard; its value off the goods'
+    const est = await this.scrap.estimate(ctx, cardId);
+    const scrapAsked = input.scrapKg === undefined || input.scrapKg === null ? est.newKg : Number(input.scrapKg);
+    if (!Number.isFinite(scrapAsked) || scrapAsked < 0) throw new DomainError('Scrap is 0 or more Kg', 422);
+    const scrap = await this.scrap.post(ctx, { plantId: job.plantId, receiptId: prdId, label: reg.label, postingDate: receiptDate, kg: scrapAsked });
+    // Its value comes off the goods in the share received, as the time does (all of what is left on the last)
+    const made = await this.receiptsOf(ctx, cardId);
+    const pool = made.reduce((t, x) => t + Number(x.r.scrapValue) - Number(x.r.scrapCredit), 0) + scrap.value;
+    const scrapCredit = q4(Math.max(0, pool) * share);
+    const value = Math.max(0, materialValue + operatingCost - scrapCredit);
+    const scrapCols = { scrapKg: String(scrap.kg), scrapCountedKg: String(est.newKg), scrapValue: String(scrap.value), scrapDocId: scrap.docId, scrapCredit: String(scrapCredit) };
 
     let receiptDocId: string | null = null;
     const values = lines.map((l) => (pieces > 0 ? q4((value * l.quantity) / pieces) : 0));
@@ -201,7 +215,7 @@ export class ProductionReceiptService {
       receiptDocId = doc.id;
       await ctx.tx.insert(productionReceipts).values({
         id: prdId, tenantId: ctx.tenantId, companyId: job.companyId, plantId: job.plantId, cardId, receiptDate, final: !!input.final,
-        materialValue: String(materialValue), floorValue: String(floorValue), operatingCost: String(operatingCost), consumptionDocId, receiptDocId, note: input.note?.trim() || null, createdBy: ctx.userId,
+        materialValue: String(materialValue), floorValue: String(floorValue), operatingCost: String(operatingCost), consumptionDocId, receiptDocId, note: input.note?.trim() || null, createdBy: ctx.userId, ...scrapCols,
       });
       for (const [i, l] of lines.entries()) {
         await ctx.tx.insert(productionReceiptLines).values({ tenantId: ctx.tenantId, receiptId: prdId, lineNo: i + 1, sobId: l.sobId, orderId: l.orderId, itemId: fg[i], batch: job.number as string, quantity: String(l.quantity), value: String(values[i]) });
@@ -210,7 +224,7 @@ export class ProductionReceiptService {
       // A final receipt with nothing more to take in: the material and time left are the job's loss
       await ctx.tx.insert(productionReceipts).values({
         id: prdId, tenantId: ctx.tenantId, companyId: job.companyId, plantId: job.plantId, cardId, receiptDate, final: true,
-        materialValue: String(materialValue), floorValue: String(floorValue), operatingCost: String(operatingCost), consumptionDocId, receiptDocId: null, note: input.note?.trim() || null, createdBy: ctx.userId,
+        materialValue: String(materialValue), floorValue: String(floorValue), operatingCost: String(operatingCost), consumptionDocId, receiptDocId: null, note: input.note?.trim() || null, createdBy: ctx.userId, ...scrapCols,
       });
     }
     const after = await this.finishForm(ctx, cardId);
@@ -230,7 +244,7 @@ export class ProductionReceiptService {
     const used = r.r.consumptionDocId ? (await this.ledger.get(ctx, r.r.consumptionDocId)).movements : [];
     const usedNames = used.length ? await ctx.tx.select({ id: items.id, name: items.name, uom: items.stockUom }).from(items).where(inArray(items.id, [...new Set(used.map((m) => m.itemId))])) : [];
     const pieces = lines.reduce((t, x) => t + Number(x.l.quantity), 0);
-    const total = Number(r.r.materialValue) + Number(r.r.operatingCost);
+    const total = Math.max(0, Number(r.r.materialValue) + Number(r.r.operatingCost) - Number(r.r.scrapCredit));
     return {
       id, number: r.number, status: r.status, job: { id: r.r.cardId, number: job.label, status: job.status }, receiptDate: r.r.receiptDate, final: r.r.final, note: r.r.note,
       // A rework receipt (F11): the rework card it takes the reworked pieces of
@@ -241,7 +255,7 @@ export class ProductionReceiptService {
       by: r.by, at: r.r.createdAt,
       lines: lines.map((x) => ({ lineNo: x.l.lineNo, itemName: x.itemName, orderNumber: x.orderNumber, batch: x.l.batch, quantity: Number(x.l.quantity), value: Number(x.l.value), rate: Number(x.l.quantity) ? q4(Number(x.l.value) / Number(x.l.quantity)) : 0 })),
       used: used.map((m) => ({ itemName: usedNames.find((n) => n.id === m.itemId)?.name ?? '', uom: usedNames.find((n) => n.id === m.itemId)?.uom ?? '', batch: m.batch, quantity: -m.quantity, value: -m.value })),
-      cost: { material: Number(r.r.materialValue), operating: Number(r.r.operatingCost), total, perPiece: pieces ? q4(total / pieces) : 0, pieces },
+      cost: { material: Number(r.r.materialValue), operating: Number(r.r.operatingCost), scrapKg: Number(r.r.scrapKg), scrap: Number(r.r.scrapValue), scrapCredit: Number(r.r.scrapCredit), total, perPiece: pieces ? q4(total / pieces) : 0, pieces },
     };
   }
 
@@ -268,6 +282,7 @@ export class ProductionReceiptService {
     const [inspected] = (await ctx.tx.execute<{ number: string }>(sql`select d.number from fg_quality_checks c join documents d on d.id = c.id where c.receipt_id = ${id} and d.status <> 'cancelled' limit 1`)).rows;
     if (inspected) throw new DomainError(`${doc.label} is inspected on ${inspected.number}: cancel that first`, 409);
     if (r.receiptDocId) await this.ledger.reverse(ctx, r.receiptDocId, `${doc.label} cancelled: ${why}`, { fromDocument: true });
+    if (r.scrapDocId) await this.ledger.reverse(ctx, r.scrapDocId, `${doc.label} cancelled: ${why}`, { fromDocument: true });
     if (r.leftoverDocId) await this.ledger.reverse(ctx, r.leftoverDocId, `${doc.label} cancelled: ${why}`, { fromDocument: true });
     if (r.consumptionDocId) await this.ledger.reverse(ctx, r.consumptionDocId, `${doc.label} cancelled: ${why}`, { fromDocument: true });
     await this.docs.transition(ctx, { id, action: 'cancel', reason: why });
@@ -278,7 +293,7 @@ export class ProductionReceiptService {
   /** What the job's live receipts charged: the material they used and the machine and labour time */
   async costOf(ctx: Ctx, cardId: string) {
     const live = await this.receiptsOf(ctx, cardId, 'all');
-    return { material: q4(live.reduce((t, x) => t + Number(x.r.materialValue), 0)), operating: q4(live.reduce((t, x) => t + Number(x.r.operatingCost), 0)) };
+    return { material: q4(live.reduce((t, x) => t + Number(x.r.materialValue), 0)), operating: q4(live.reduce((t, x) => t + Number(x.r.operatingCost), 0)), scrap: q4(live.reduce((t, x) => t + Number(x.r.scrapCredit), 0)) };
   }
 
   /**
