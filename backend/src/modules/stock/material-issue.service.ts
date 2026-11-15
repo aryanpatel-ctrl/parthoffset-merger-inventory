@@ -7,7 +7,7 @@ import { assertCan, Principal } from '../../core/authz/authz';
 import { DocumentService } from '../../core/documents/documents.service';
 import { DomainError } from '../../core/domain-error';
 import { Ctx } from '../../db/db.service';
-import { companies, documents, items, materialIssueLines, materialIssueLots, materialIssueReturns, materialIssues, storageLocations, users } from '../../db/schema';
+import { companies, documents, items, materialIssueLines, materialIssueLots, materialIssueReturns, materialIssues, stockBalances, storageLocations, users } from '../../db/schema';
 import { assertUnitDecimals, UNITS, unitOf } from '../masters/domain/units';
 import { ItemsService } from '../masters/items.service';
 import { inScope, DataScope } from '../../core/authz/data-scope';
@@ -308,14 +308,76 @@ export class MaterialIssueService {
         left = q3(left - take);
       }
       no += 1;
-      const posted = await this.ledger.post(ctx, {
-        postingDate: returnDate, reference: { docId: id }, idempotencyKey: `MI:${id}:return-${no}`, reason: `${mi.number}: back from the floor (${to === 'quarantine' ? 'to quarantine' : 'to stock'}): ${reason}`, lines: legs,
-      }, { ...(actor ? { actor } : {}), fromDocument: true });
-      await ctx.tx.insert(materialIssueReturns).values({ tenantId: ctx.tenantId, issueId: id, lineId: line.id, returnNo: no, returnDate, quantity: String(quantity), returnTo: to, reason, materialDocId: posted.id, returnedBy: ctx.userId });
-      await this.mrs.takeReturn(ctx, mi.mrId, line.mrLineId, quantity);
+      await this.postReturn(ctx, mi, { line, legs, quantity, to, reason, returnDate, no }, actor);
     }
     await this.followReturns(ctx, id);
     return this.get(ctx, id);
+  }
+
+  /** One line's return posted (its legs, one material document) and recorded on the slip; the MR line needs it again */
+  private async postReturn(ctx: Ctx, mi: { id: string; number: string | null; mrId: string }, r: { line: { id: string; mrLineId: string }; legs: Record<string, unknown>[]; quantity: number; to: 'stock' | 'quarantine'; reason: string; returnDate: string; no: number }, actor?: Principal) {
+    const posted = await this.ledger.post(ctx, {
+      postingDate: r.returnDate, reference: { docId: mi.id }, idempotencyKey: `MI:${mi.id}:return-${r.no}`, reason: `${mi.number}: back from the floor (${r.to === 'quarantine' ? 'to quarantine' : 'to stock'}): ${r.reason}`, lines: r.legs as never,
+    }, { ...(actor ? { actor } : {}), fromDocument: true });
+    await ctx.tx.insert(materialIssueReturns).values({ tenantId: ctx.tenantId, issueId: mi.id, lineId: r.line.id, returnNo: r.no, returnDate: r.returnDate, quantity: String(r.quantity), returnTo: r.to, reason: r.reason, materialDocId: posted.id, returnedBy: ctx.userId });
+    await this.mrs.takeReturn(ctx, mi.mrId, r.line.mrLineId, r.quantity);
+  }
+
+  /**
+   * Everything still in a job's work in process back (manufacturing F8; ERPNext: Return Components): each lot that is
+   * there goes back on the issue slip it came on (the newest first, each slip's last lot first), to the place it left
+   * (or the plant's quarantine as blocked stock), at its value, as that slip's return with the reason; its MR line needs
+   * it again. Returns what went back, per slip
+   */
+  async returnFromWip(ctx: Ctx, jobDocId: string, mrIds: string[], input: { reason?: string | null; returnTo?: 'stock' | 'quarantine'; returnDate?: string | null }, actor?: Principal) {
+    const reason = String(input.reason ?? '').trim();
+    if (reason.length < MIN_REASON) throw new DomainError(`Give the reason for the return (at least ${MIN_REASON} characters)`, 422);
+    const to = input.returnTo === 'quarantine' ? 'quarantine' : 'stock';
+    const wip = await ctx.tx.select({ itemId: stockBalances.itemId, locationId: stockBalances.storageLocationId, batch: stockBalances.batch, quantity: stockBalances.quantity })
+      .from(stockBalances).innerJoin(storageLocations, eq(storageLocations.id, stockBalances.storageLocationId))
+      .where(and(eq(storageLocations.kind, 'wip'), eq(stockBalances.specialStock, 'job'), eq(stockBalances.specialRef, jobDocId), sql`${stockBalances.quantity} > 0`));
+    if (!wip.length) throw new DomainError('Nothing is left in its work in process', 409);
+    const left = new Map(wip.map((w) => [`${w.itemId}|${w.locationId}|${w.batch}`, q3(Number(w.quantity))]));
+    const slips = mrIds.length ? await ctx.tx.select({ id: materialIssues.id }).from(materialIssues).innerJoin(documents, eq(documents.id, materialIssues.id))
+      .where(and(inArray(materialIssues.mrId, mrIds), inArray(documents.status, ['issued', 'partially_returned']))).orderBy(desc(documents.createdAt)) : [];
+    const done: { number: string | null; lines: { itemName: string; quantity: number; uom: string }[] }[] = [];
+    for (const { id } of slips) {
+      const mi = await this.locked(ctx, id);
+      await this.mrs.lock(ctx, mi.mrId);
+      const returnDate = await this.day(ctx, mi.companyId, input.returnDate, 'The return date');
+      if (returnDate < mi.issueDate) throw new DomainError(`The return date ${returnDate} is before ${mi.number} (${mi.issueDate})`, 422);
+      const quarantine = to === 'quarantine' ? await this.quarantineOf(ctx, mi.plantId) : null;
+      let no = mi.returns.length;
+      const back: { itemName: string; quantity: number; uom: string }[] = [];
+      for (const line of mi.lines) {
+        let room = line.outQty;
+        const legs: Record<string, unknown>[] = [];
+        for (const lot of [...line.lots].reverse()) {
+          if (room <= 0 || !lot.wipLocationId) continue;
+          const k = `${line.itemId}|${lot.wipLocationId}|${lot.batch}`;
+          const take = q3(Math.min(room, q3(lot.quantity - lot.returned), left.get(k) ?? 0));
+          if (take <= 0) continue;
+          legs.push({
+            movementType: 'return_from_job', itemId: line.itemId, storageLocationId: lot.wipLocationId, batch: lot.batch, specialStock: 'job', specialRef: jobDocId,
+            quantity: take, uom: line.stockUom, toStorageLocationId: quarantine ?? lot.storageLocationId, toStockType: quarantine ? 'blocked' : 'unrestricted', toSpecialStock: '',
+          });
+          left.set(k, q3((left.get(k) ?? 0) - take));
+          room = q3(room - take);
+        }
+        const quantity = q3(legs.reduce((t, l) => t + (l.quantity as number), 0));
+        if (quantity <= 0) continue;
+        no += 1;
+        await this.postReturn(ctx, mi, { line, legs, quantity, to, reason, returnDate, no }, actor);
+        back.push({ itemName: line.itemName, quantity, uom: line.stockUom });
+      }
+      if (back.length) {
+        await this.followReturns(ctx, id);
+        done.push({ number: mi.number, lines: back });
+      }
+    }
+    const untraced = [...left.entries()].filter(([, q]) => q > 0);
+    if (untraced.length) throw new DomainError(`${untraced.length} lot${untraced.length === 1 ? '' : 's'} in its work in process came on no issue slip of its MRs: return ${untraced.length === 1 ? 'it' : 'them'} by hand`, 409);
+    return done;
   }
 
   /** The slip's status from what is out on it: issued (nothing back), partly returned, returned (everything back) */

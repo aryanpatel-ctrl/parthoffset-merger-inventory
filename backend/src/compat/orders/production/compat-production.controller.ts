@@ -114,7 +114,7 @@ const refsAsked = async (ctx: Ctx, filter: unknown, out: Body, withOrders: boole
 const SHEET_WORDS: Record<string, string[]> = { pending: ['pending'], complete: ['complete'], completed: ['complete'], cancelled: ['cancelled'], deleted: ['cancelled'] };
 const CARD_WORDS: Record<string, string[]> = {
   // The current screens' pending is every status before complete
-  pending: [...JOB_CARD_RUNNING], open: ['open'], not_started: ['not_started'], in_process: ['in_process'], stopped: ['stopped'], complete: ['completed'], completed: ['completed'],
+  pending: [...JOB_CARD_RUNNING], open: ['open'], not_started: ['not_started'], in_process: ['in_process'], stopped: ['stopped'], complete: ['completed'], completed: ['completed'], closed: ['closed'],
   cancelled: ['cancelled'], deleted: ['cancelled'],
 };
 
@@ -496,7 +496,7 @@ export class CompatJobCardController extends ProductionBase {
       const ask: Body = {};
       if (q.search) ask.q = q.search;
       if (!(await refsAsked(ctx, q.filter, ask, false))) return emptyPage(paging);
-      const statuses = statusesAsked(query, q.filter, 'jobCardStatus', CARD_WORDS, [...JOB_CARD_RUNNING, 'completed', 'cancelled']);
+      const statuses = statusesAsked(query, q.filter, 'jobCardStatus', CARD_WORDS, [...JOB_CARD_RUNNING, 'completed', 'closed', 'cancelled']);
       if (statuses && !statuses.length) return emptyPage(paging);
       if (statuses) ask.status = statuses.join(',');
       for (const k of ['fromDate', 'toDate']) if (textOf(query[k])) ask[k] = textOf(query[k]);
@@ -642,7 +642,7 @@ export class CompatJobCardController extends ProductionBase {
         materialIssues: [],
         materials,
         financials: {},
-        progress: { steps: [{ name: 'Job Card Created', status: 'complete', date: jobCard.createdAt }], percentage: jobCard.jobCardStatus === 'completed' ? 100 : 0 },
+        progress: { steps: [{ name: 'Job Card Created', status: 'complete', date: jobCard.createdAt }], percentage: ['completed', 'closed'].includes(jobCard.jobCardStatus) ? 100 : 0 },
         summary: { totalMRs: mrs.length },
       };
     });

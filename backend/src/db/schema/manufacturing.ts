@@ -273,3 +273,38 @@ export const fgQualityCheckLines = pgTable('fg_quality_check_lines', {
   foreignKey({ name: 'fg_quality_check_lines_check_fk', columns: [t.tenantId, t.checkId], foreignColumns: [fgQualityChecks.tenantId, fgQualityChecks.id] }),
   foreignKey({ name: 'fg_quality_check_lines_reason_fk', columns: [t.tenantId, t.rejectReasonId], foreignColumns: [reasons.tenantId, reasons.id] }),
 ]);
+
+/** A closed job's figures as they stood when it closed (backend/docs/manufacturing-erp-flow.md F8) */
+export interface ClosureFigures {
+  toMake: number; received: number; accepted: number; rejected: number;
+  materialIssued: number; materialReturned: number; materialUsed: number; operating: number; total: number; perPiece: number;
+}
+
+/**
+ * A job closed (manufacturing F8; ERPNext: the Work Order's Close): when, by whom and why, the status it closed from, its
+ * figures frozen as they stood, and what the close did (the MRs whose holds it freed, the Operation Cards it
+ * cancelled), so its Re-open puts those back. Re-opened: when, by whom and why (a new close is a new row)
+ */
+export const jobCardClosures = pgTable('job_card_closures', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  tenantId: uuid('tenant_id').notNull().references(() => tenants.id),
+  cardId: uuid('card_id').notNull(),
+  fromStatus: text('from_status').notNull(),
+  reason: text('reason').notNull(),
+  figures: jsonb('figures').$type<ClosureFigures>().notNull(),
+  freedMrIds: jsonb('freed_mr_ids').$type<string[]>().notNull().default([]),
+  cancelledOpcIds: jsonb('cancelled_opc_ids').$type<string[]>().notNull().default([]),
+  closedBy: uuid('closed_by'),
+  closedAt: timestamp('closed_at', { withTimezone: true }).notNull().defaultNow(),
+  reopenedBy: uuid('reopened_by'),
+  reopenedAt: timestamp('reopened_at', { withTimezone: true }),
+  reopenReason: text('reopen_reason'),
+}, (t) => [
+  unique('job_card_closures_tenant_id').on(t.tenantId, t.id),
+  index('job_card_closures_card').on(t.tenantId, t.cardId),
+  // One standing close per job
+  uniqueIndex('job_card_closures_open').on(t.tenantId, t.cardId).where(sql`${t.reopenedAt} is null`),
+  foreignKey({ name: 'job_card_closures_card_fk', columns: [t.tenantId, t.cardId], foreignColumns: [jobCards.tenantId, jobCards.id] }),
+  foreignKey({ name: 'job_card_closures_closed_by_fk', columns: [t.tenantId, t.closedBy], foreignColumns: [users.tenantId, users.id] }),
+  foreignKey({ name: 'job_card_closures_reopened_by_fk', columns: [t.tenantId, t.reopenedBy], foreignColumns: [users.tenantId, users.id] }),
+]);

@@ -172,6 +172,8 @@ export class FgQualityService {
     if (!c) throw new DomainError('FG Quality Check not found', 404);
     const doc = await this.docs.get(ctx, id);
     if (doc.status === 'cancelled') throw new DomainError(`${doc.label} is already cancelled`, 409);
+    const job = await this.docs.get(ctx, c.cardId);
+    if (job.status === 'closed') throw new DomainError(`${job.label} is closed: its figures are frozen. Re-open it first`, 409);
     if (c.materialDocId) await this.ledger.reverse(ctx, c.materialDocId, `${doc.label} cancelled: ${why}`, { fromDocument: true });
     await this.docs.transition(ctx, { id, action: 'cancel', reason: why });
     return this.get(ctx, id);

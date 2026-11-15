@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { useNavigate, useParams } from "react-router-dom";
 import { Helmet } from "react-helmet";
-import { Box, Flex, Grid, Text } from "@chakra-ui/react";
+import { Box, Flex, FormControl, FormLabel, Grid, Select, Text } from "@chakra-ui/react";
 import apiClient from "../../../api/client";
 import { usePermission } from "../../../hooks/usePermission";
 import { ProgressBar, ReasonDialog } from "../../../shared/doc";
@@ -13,6 +13,7 @@ import { formatDate, formatNumber, timeAgo } from "../../../shared/doc/format.js
 import { ErpCard, ErpConnections, ErpFields, ErpGrid, ErpHeadline, ErpPageHead, ErpSection, ErpSidebar, ErpTimeline, IndicatorPill } from "../../../shared/erp";
 import { FLOW_STEPS, historyWords, metaOf, useDocTrail } from "../../order/components/DocTrail";
 import JobMaterials from "../../process_approval/components/JobMaterials";
+import CloseJobDialog, { ClosureFigures } from "../components/CloseJobDialog";
 import FinishDialog from "../components/FinishDialog";
 
 const STATE = { block: ["✕", "indicator.red.fg", 0], warn: ["!", "indicator.orange.fg", 1], ok: ["✓", "indicator.green.fg", 2] };
@@ -20,7 +21,11 @@ const ASKS = {
   submit: { title: "Submit it as it stands?", placeholder: "Why it goes as it stands (e.g. the die comes before printing ends)", confirm: "Submit to production", color: "blue" },
   withdraw: { title: "Take it back to open?", placeholder: "Why (e.g. press 1 is down this week)", confirm: "Back to open", color: "red", prompt: "Its Operation Cards are cancelled; it can be corrected and submitted again. Refused while material is out with it." },
   stop: { title: "Stop this job?", placeholder: "Why (e.g. client payment pending)", confirm: "Stop", color: "red", prompt: "No material goes to it and none of its steps is entered until it is opened again." },
+  reopenClosed: { title: "Re-open this closed job?", placeholder: "Why (e.g. the client wants 2,000 more)", confirm: "Re-open", color: "blue", prompt: "Its MRs hold their stock again and its cancelled Operation Cards are open again. A job closed short comes back stopped: Re-open it from there." },
+  leftovers: { title: "Return its leftovers?", placeholder: "Why (e.g. job closed short, 40 sheets not needed)", confirm: "Return", color: "blue", prompt: "Everything still in its work in process goes back on the issue slip it came on; its MR asks for it again." },
 };
+/** The statuses a job closes from (ERPNext: Close) */
+const CLOSABLE = ["not_started", "in_process", "stopped", "completed"];
 
 /** The check, what stops it first, then what warns, then what passed; each line with its state */
 function CheckList({ items, testId }) {
@@ -55,6 +60,8 @@ export default function ProductionJobDoc() {
   const { busy, act } = useDocAction();
   const [asking, setAsking] = useState(null);
   const [finishing, setFinishing] = useState(false);
+  const [closing, setClosing] = useState(false);
+  const [returnTo, setReturnTo] = useState("stock");
 
   if (failed) return <DocNotFound name="Job" backTo="/admin/manufacturing/jobs" backLabel="Back to Production Jobs" error={failed} onRetry={reload} />;
   if (!job) return <DocLoading name="job" />;
@@ -72,7 +79,15 @@ export default function ProductionJobDoc() {
     if (kind === "submit") await submit(reason);
     else if (kind === "withdraw") await post("withdraw", { reason }, `${job.number} is open again`, "Not taken back");
     else if (kind === "stop") await post("stop", { reason }, `${job.number} stopped`, "Not stopped");
+    else if (kind === "reopenClosed") await post("reopen-closed", { reason }, `${job.number} re-opened`, "Not re-opened");
+    else if (kind === "leftovers") await post("return-leftovers", { reason, returnTo }, "Leftovers returned", "Not returned");
   };
+  const close = async (reason) => {
+    if (await post("close", { reason }, `${job.number} closed`, "Not closed")) setClosing(false);
+  };
+  const hasLeftovers = (job.wip ?? []).length > 0;
+  const mayReturn = mayChange && hasLeftovers && ["in_process", "stopped", "completed"].includes(status);
+  const mayClose = mayChange && CLOSABLE.includes(status);
 
   // Start (ERPNext: the Work Order's Start): the store's Material Issue of the job's MR, into its work in process
   const mayIssue = hasPermission("materialIssue_create") && !!job.mainMrId && ["not_started", "in_process"].includes(status);
@@ -87,19 +102,26 @@ export default function ProductionJobDoc() {
     : mayChange && status === "stopped" ? { label: "Re-open", onClick: () => post("reopen", {}, `${job.number} opened again`, "Not opened"), isLoading: busy }
       : mayFinish ? { label: "Finish", onClick: () => setFinishing(true) }
         : mayIssue ? { label: status === "not_started" ? "Start" : "Send more material", onClick: start }
-          : undefined;
+          : mayChange && status === "completed" ? { label: "Close", onClick: () => setClosing(true) }
+            : mayChange && status === "closed" ? { label: "Re-open", onClick: () => setAsking("reopenClosed") }
+              : undefined;
   const statusMenu = mayChange ? [
     { label: "Stop…", danger: true, hidden: !["not_started", "in_process"].includes(status), onClick: () => setAsking("stop") },
     { label: "Back to open…", danger: true, hidden: !["not_started", "in_process"].includes(status), onClick: () => setAsking("withdraw") },
+    { label: "Close…", danger: true, hidden: !mayClose, onClick: () => setClosing(true) },
   ] : [];
-  const createMenu = [{ label: "Material Issue", hidden: !mayIssue, onClick: start }, { label: "Production Receipt", hidden: !mayFinish, onClick: () => setFinishing(true) }];
+  const createMenu = [
+    { label: "Material Issue", hidden: !mayIssue, onClick: start }, { label: "Production Receipt", hidden: !mayFinish, onClick: () => setFinishing(true) },
+    { label: "Return of leftovers", hidden: !mayReturn, onClick: () => setAsking("leftovers") },
+  ];
 
   const headline = status === "open"
     ? (blocked ? { color: "orange", text: `Not ready to submit: ${check.blocks.join(". ")}` } : { color: "blue", text: warns ? "Ready to submit, with a warning: see its check below." : "Ready to submit to production." })
     : status === "stopped" ? { color: "red", text: `Stopped${job.stopped?.reason ? `: ${job.stopped.reason}` : ""}. Re-open it to go on.` }
       : status === "not_started" ? { color: "blue", text: "Submitted to production: Start sends its material from the store into its work in process." }
         : status === "in_process" ? { color: "yellow", text: "In process: its material is in its work in process. Each step is entered on its Operation Card (the Operation Cards tab); Finish receives its pieces." }
-          : status === "completed" ? { color: "green", text: `Completed: ${formatNumber(job.received ?? 0)} pieces received; ${formatNumber(job.qc?.accepted ?? 0)} accepted by QC${job.qc?.rejected ? `, ${formatNumber(job.qc.rejected)} rejected` : ""}.` } : null;
+          : status === "completed" ? { color: "green", text: `Completed: ${formatNumber(job.received ?? 0)} pieces received; ${formatNumber(job.qc?.accepted ?? 0)} accepted by QC${job.qc?.rejected ? `, ${formatNumber(job.qc.rejected)} rejected` : ""}. Close it once nothing is left open.` }
+            : status === "closed" ? { color: "blue", text: `Closed${job.closure?.reason ? `: ${job.closure.reason}` : ""}. Its figures are frozen as they stood; Re-open it to change anything.` } : null;
 
   const byStatus = job.steps?.byStatus ?? {};
   const conn = job.connections ?? { mrs: [], issues: [], operationCards: 0 };
@@ -161,6 +183,10 @@ export default function ProductionJobDoc() {
           { key: "sobNumber", label: "SOB" }, { key: "orderNumber", label: "Order" }, { key: "productName", label: "Product" },
           { key: "ups", label: "UPS", isNumeric: true }, { key: "pieces", label: "Pieces", isNumeric: true, render: (p) => formatNumber(p.pieces) },
         ]} />
+      </ErpSection>
+      <ErpSection title="Frozen at close" hidden={!job.closure}
+        right={job.closure && <Text fontSize="xs" color="fg.subtle">{`Closed ${formatDate(job.closure.at)}${job.closure.by ? ` by ${job.closure.by}` : ""}`}</Text>}>
+        <ClosureFigures figures={job.closure?.figures} testId="job-closure" />
       </ErpSection>
       <ErpSection title="In its work in process" hidden={!job.wip?.length}>
         <ErpGrid testId="job-wip" rows={job.wip ?? []} rowKey={(w, i) => `${w.itemName}-${w.batch}-${i}`} columns={[
@@ -239,10 +265,24 @@ export default function ProductionJobDoc() {
         </Box>
       </Flex>
       <FinishDialog isOpen={finishing} onClose={() => setFinishing(false)} job={job} onSave={finish} busy={busy} />
+      <CloseJobDialog isOpen={closing} onClose={() => setClosing(false)} job={job} onSave={close} busy={busy} />
       <ReasonDialog
         isOpen={!!ask} title={ask?.title ?? ""} prompt={asking === "submit" ? check?.warnings.join(". ") : ask?.prompt} colorScheme={ask?.color}
         placeholder={ask?.placeholder} confirmLabel={ask?.confirm} closeLabel="Not now" onConfirm={answer} onClose={() => setAsking(null)}
-      />
+      >
+        {asking === "leftovers" && (
+          <Box mb={3} data-testid="leftovers-form">
+            {(job.wip ?? []).map((w) => <Text key={`${w.itemName}-${w.batch}`} fontSize="xs" color="fg.muted">{`${formatNumber(w.quantity)} ${w.uom} ${w.itemName}${w.batch ? ` (${w.batch})` : ""}`}</Text>)}
+            <FormControl mt={2}>
+              <FormLabel fontSize="xs" color="fg.subtle" mb={1}>Back to</FormLabel>
+              <Select size="sm" value={returnTo} onChange={(e) => setReturnTo(e.target.value)} aria-label="Back to">
+                <option value="stock">The store it came from (usable)</option>
+                <option value="quarantine">Quarantine (blocked: damaged)</option>
+              </Select>
+            </FormControl>
+          </Box>
+        )}
+      </ReasonDialog>
     </Box>
   );
 }

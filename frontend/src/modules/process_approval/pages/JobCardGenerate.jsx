@@ -22,6 +22,7 @@ const STATUS_CONFIG = {
   in_process: { color: "yellow", label: "In process" },
   stopped: { color: "red", label: "Stopped" },
   completed: { color: "green", label: "Completed" },
+  closed: { color: "gray", label: "Closed" },
   cancelled: { color: "red", label: "Cancelled" },
 };
 
@@ -341,7 +342,7 @@ export default function JobCardGenerate() {
         viewPermission={true}
         ViewComponent={JobCardForm}
         disableEditCondition={(row) =>
-          row.jobCardStatus?.toLowerCase() === "completed"
+          ["completed", "closed"].includes(row.jobCardStatus?.toLowerCase())
         }
         disableDeleteCondition={() => false}
         moduleName="jobCardGenerate"

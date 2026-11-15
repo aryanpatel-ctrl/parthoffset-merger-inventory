@@ -54,6 +54,8 @@ const refusal = (p: Promise<unknown>) => p.then(() => null, (e: Error & { cause?
 const inT = <T>(work: (ctx: Ctx) => Promise<T>, name: string | null = 'sales') => db.inContext({ tenantId: t.tenantId, userId: name ? t.users[name].id : null }, work);
 const today = () => localToday('Asia/Kolkata');
 const daysAgo = (n: number) => localToday('Asia/Kolkata', new Date(Date.now() - n * 864e5));
+/** A day ahead of today (a PO's delivery dates: never a fixed day, which passes) */
+const daysAhead = (n: number) => localToday('Asia/Kolkata', new Date(Date.now() + n * 864e5));
 const orders = () => app.get(OrdersService);
 const sobs = () => app.get(SobService);
 const flow = () => app.get(OrderFlowService);
@@ -547,12 +549,12 @@ describe('SOB approval and revisions (final flow, step 3)', () => {
 
 describe('the Customer PO record (final flow, step 1)', () => {
   const cpos = () => app.get(CustomerPosService);
-  const po = (o: object = {}) => ({ plantId: t.plant, clientId: t.client, orderModeId: t.mode, poNo: 'ABC/PO/2026/105', poDate: '2026-10-30', requestedDelivery: '2026-11-21', lines: [{ productId: t.product, paperTypeId: t.paperType, quantity: 1000 }, { productId: t.boxProduct2, paperTypeId: t.paperType, quantity: 2000, rate: 8.5, deliveryDate: '2026-11-15' }], ...o });
+  const po = (o: object = {}) => ({ plantId: t.plant, clientId: t.client, orderModeId: t.mode, poNo: 'ABC/PO/2026/105', poDate: '2026-10-30', requestedDelivery: daysAhead(36), lines: [{ productId: t.product, paperTypeId: t.paperType, quantity: 1000 }, { productId: t.boxProduct2, paperTypeId: t.paperType, quantity: 2000, rate: 8.5, deliveryDate: daysAhead(30) }], ...o });
   const received = (o: object = {}) => inT((ctx) => cpos().create(ctx, po(o)));
 
   test('received: a commercial request with its lines and no Order yet; a client has one PO of a number, however spaced or cased', async () => {
     const p = await received();
-    expect(p).toMatchObject({ status: 'received', requestedDelivery: '2026-11-21' });
+    expect(p).toMatchObject({ status: 'received', requestedDelivery: daysAhead(36) });
     expect(p.number).toMatch(/^CPO-\d{4}-\d{4}$/);
     expect(p.lines.map((l) => [l.quantity, l.orderId])).toEqual([[1000, null], [2000, null]]);
     expect((await owner.query('select count(*)::int as n from orders_received')).rows[0].n).toBe(0);
@@ -685,7 +687,7 @@ describe('the Customer PO record (final flow, step 1)', () => {
   test('the list shows lines not yet ordered and the Orders made', async () => {
     const p = await received();
     const [before] = (await inT((ctx) => app.get(CustomerPoService).list(ctx, {}, 'all'))).data;
-    expect(before).toMatchObject({ number: p.number, status: 'received', products: 2, totalQuantity: 3000, requestedDelivery: '2026-11-21' });
+    expect(before).toMatchObject({ number: p.number, status: 'received', products: 2, totalQuantity: 3000, requestedDelivery: daysAhead(36) });
     expect(before.orders.map((o) => [o.status, o.number])).toEqual([['not_ordered', null], ['not_ordered', null]]);
     await inT((ctx) => cpos().accept(ctx, p.id));
     const [after] = (await inT((ctx) => app.get(CustomerPoService).list(ctx, {}, 'all'))).data;

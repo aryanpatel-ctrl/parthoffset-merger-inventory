@@ -25,7 +25,7 @@ const reasonOf = (b: Body) => (typeof b?.reason === 'string' ? b.reason : null);
 export class CompatProductionJobsController {
   constructor(private readonly db: DbService, private readonly docs: DocumentService, private readonly jobs: ProductionJobService, private readonly receipts: ProductionReceiptService) {}
 
-  /** The list: ?status= one of open, not_started, in_process, stopped (none: all of them), ?q=, ?plantId= (none: every plant the user may see) */
+  /** The list: ?status= one of open, not_started, in_process, stopped, completed, closed (none: all of them), ?q=, ?plantId= (none: every plant the user may see) */
   @Get()
   @RequirePermission(`${CARD}_read`)
   async list(@Auth() who: Principal, @Query() query: Record<string, unknown>) {
@@ -128,5 +128,42 @@ export class CompatProductionJobsController {
   async reopen(@Auth() who: Principal, @Param('id') id: string) {
     const done = await runAs(this.db, who, async (ctx) => this.jobs.reopen(ctx, await ownedDoc(this.docs, ctx, who, id, JOB_CARD, `${CARD}_update`, NOT_FOUND)));
     return oldOk(`${done.number} opened again`, mongoIds(done));
+  }
+
+  /** Return leftovers: { reason, returnTo: stock | quarantine, returnDate } — everything still in its work in process back */
+  @Post(':id/return-leftovers')
+  @HttpCode(200)
+  @RequirePermission(`${CARD}_update`)
+  async returnLeftovers(@Auth() who: Principal, @Param('id') id: string, @Body() body: Body) {
+    const done = await runAs(this.db, who, async (ctx) => this.jobs.returnLeftovers(ctx, await ownedDoc(this.docs, ctx, who, id, JOB_CARD, `${CARD}_update`, NOT_FOUND), {
+      reason: reasonOf(body), returnTo: body?.returnTo === 'quarantine' ? 'quarantine' : 'stock', returnDate: textOf(body?.returnDate) || null,
+    }));
+    const lines = done.returned.reduce((t, r) => t + r.lines.length, 0);
+    return oldOk(`${done.number}: ${lines} ${lines === 1 ? 'item' : 'items'} back from its work in process (${done.returned.map((r) => r.number).join(', ')})`, mongoIds(done));
+  }
+
+  /** What stops Close now, what it will do, and the figures it freezes */
+  @Get(':id/close-check')
+  @RequirePermission(`${CARD}_read`)
+  async closeCheck(@Auth() who: Principal, @Param('id') id: string) {
+    return oldOk('Close check', mongoIds(await readAs(this.db, who, async (ctx) => this.jobs.closeCheck(ctx, await ownedDoc(this.docs, ctx, who, id, JOB_CARD, `${CARD}_read`, NOT_FOUND)))));
+  }
+
+  /** Close: { reason } */
+  @Post(':id/close')
+  @HttpCode(200)
+  @RequirePermission(`${CARD}_update`)
+  async close(@Auth() who: Principal, @Param('id') id: string, @Body() body: Body) {
+    const done = await runAs(this.db, who, async (ctx) => this.jobs.close(ctx, await ownedDoc(this.docs, ctx, who, id, JOB_CARD, `${CARD}_update`, NOT_FOUND), { reason: reasonOf(body) }));
+    return oldOk(done.stillHolding.length ? `${done.number} closed. Still holding: ${done.stillHolding.join('; ')}` : `${done.number} closed`, mongoIds(done));
+  }
+
+  /** A closed job re-opened: { reason } */
+  @Post(':id/reopen-closed')
+  @HttpCode(200)
+  @RequirePermission(`${CARD}_update`)
+  async reopenClosed(@Auth() who: Principal, @Param('id') id: string, @Body() body: Body) {
+    const done = await runAs(this.db, who, async (ctx) => this.jobs.reopenClosed(ctx, await ownedDoc(this.docs, ctx, who, id, JOB_CARD, `${CARD}_update`, NOT_FOUND), { reason: reasonOf(body) }));
+    return oldOk(`${done.number} re-opened: ${done.status.replace(/_/g, ' ')}`, mongoIds(done));
   }
 }

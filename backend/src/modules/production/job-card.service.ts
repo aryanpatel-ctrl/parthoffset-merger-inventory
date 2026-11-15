@@ -68,7 +68,7 @@ export type JobCardListQuery = ListFilterQuery & { paperItemId?: string; plantId
 const BEFORE_PRODUCTION = ['open'];
 const JOB_CARD_STATUS_ALIASES = { ...STATUS_ALIASES, pending: [...JOB_CARD_RUNNING] };
 /** The Job Card list's tabs for its counts: its statuses (the Job Card Scheduling report's pending / completed / deleted) */
-export const JOB_CARD_TABS = [...JOB_CARD_RUNNING, 'completed', 'cancelled'] as const;
+export const JOB_CARD_TABS = [...JOB_CARD_RUNNING, 'completed', 'closed', 'cancelled'] as const;
 const SUBMITTED: readonly string[] = JOB_CARD_SUBMITTED;
 const backToOpen = (status: string) => (SUBMITTED.includes(status) ? ' (take it back to open first, on its Production Job page)' : '');
 const words = (status: string) => status.replace(/_/g, ' ');

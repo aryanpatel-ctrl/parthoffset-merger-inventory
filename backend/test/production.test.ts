@@ -2451,4 +2451,79 @@ describe('Submit to Production (manufacturing F2: ERPNext\'s Work Order submit, 
     expect(await fgOf(o.order.id)).toEqual([{ stock_type: 'unrestricted', quantity: 600 }]);
     expect(first.posted.map((p) => p.orderNumber)).not.toContain(rebuilt.order.number);
   });
+
+  // ── F8: Return leftovers and Close (ERPNext: Return Components, Close) ──
+  const docStatus = (id: string) => owner.query('select status from documents where id = $1', [id]).then((r) => r.rows[0].status as string);
+  const finals = async (ops: { id: string }[]) => {
+    const tear = await reason('TEAR', 'Paper tear');
+    const setup = await reason('SETUP', 'Make-ready sheets');
+    for (const o of ops) await enter(o.id, { good: 0, final: true, notAccountedReasonId: setup.id, overWasteReasonId: tear.id });
+  };
+
+  test('F8: what is left in its work in process goes back, on the issue slip it came on, its MR line asking it again; then nothing is left', async () => {
+    const { card, mr } = await ranJob(300);
+    const row = (await inT((ctx) => receipts().finishForm(ctx, card.id))).rows[0];
+    await inT((ctx) => receipts().finish(ctx, card.id, { lines: [{ sobId: row.sobId, orderId: row.orderId, quantity: 300 }] }));
+    const left = await wipQty(card.id);
+    expect(left).toBeGreaterThan(0);
+    expect(await refusal(inT((ctx) => jobs().returnLeftovers(ctx, card.id, { reason: 'no' })))).toMatch(/give the reason for the return/i);
+    const done = await inT((ctx) => jobs().returnLeftovers(ctx, card.id, { reason: 'job closed short, sheets not needed' }));
+    expect(await wipQty(card.id)).toBe(0);
+    expect(done.returned).toHaveLength(1);
+    const paper = (await inT((ctx) => mrs().get(ctx, mr.id))).lines.find((l: { itemId: string }) => l.itemId === t.paper) as { issuedQty: number };
+    expect(paper.issuedQty).toBeCloseTo(100 - (done.returned[0].lines.find((l) => /Art Card/.test(l.itemName))?.quantity ?? 0), 3);
+    expect(await refusal(inT((ctx) => jobs().returnLeftovers(ctx, card.id, { reason: 'once more please' })))).toBe('Nothing is left in its work in process');
+  });
+
+  test('F8: Close is refused while a step is running, its work in process holds material, pieces wait for QC or are not received; closed, its figures are frozen and its MR holds freed; re-opened, they come back', async () => {
+    const { card, mr, ops } = await ranJob(300);
+    const check = await inT((ctx) => jobs().closeCheck(ctx, card.id));
+    expect(check.blocks.join(' | ')).toMatch(/have entries and are not completed.*Its work in process still holds.*Its last step gave pieces not received yet/);
+    expect(await refusal(inT((ctx) => jobs().close(ctx, card.id, { reason: 'client took what was made' })))).toMatch(new RegExp(`^${card.number} can't be closed\\. `));
+    await finals(ops);
+    const row = (await inT((ctx) => receipts().finishForm(ctx, card.id))).rows[0];
+    const prd = await inT((ctx) => receipts().finish(ctx, card.id, { lines: [{ sobId: row.sobId, orderId: row.orderId, quantity: 300 }], final: true }));
+    expect((await inT((ctx) => jobs().closeCheck(ctx, card.id))).blocks).toEqual([`${prd.number} waits for its QC: inspect it first (FG Quality Checks)`]);
+    await inT((ctx) => qc().decide(ctx, prd.id, { lines: [{ lineNo: 1, accepted: 300, rejected: 0 }] }));
+    const ready = await inT((ctx) => jobs().closeCheck(ctx, card.id));
+    expect([ready.blocks, ready.frees]).toEqual([[], [mr.number]]);
+    expect(await refusal(inT((ctx) => jobs().close(ctx, card.id, { reason: 'no' })))).toMatch(/Say why .* is closed/);
+    const closed = await inT((ctx) => jobs().close(ctx, card.id, { reason: 'all 300 made and accepted' }));
+    expect([closed.status, closed.closure?.fromStatus, closed.closure?.figures]).toEqual(['closed', 'completed', expect.objectContaining({ toMake: expect.any(Number), received: 300, accepted: 300, rejected: 0 })]);
+    expect(closed.closure?.figures.total).toBeGreaterThan(0);
+    expect(await docStatus(mr.id)).toBe('closed');
+    // Frozen: nothing of it changes until it is re-opened
+    expect(await refusal(inT((ctx) => receipts().cancel(ctx, prd.id, 'counted twice')))).toMatch(/is closed: its figures are frozen\. Re-open it first/);
+    const back = await inT((ctx) => jobs().reopenClosed(ctx, card.id, { reason: 'client wants a recount' }));
+    expect([back.status, await docStatus(mr.id), back.closure]).toEqual(['completed', 'approved', null]);
+  });
+
+  test('F8: a job closed short: its leftovers returned first; its untouched Operation Cards are cancelled with the close; re-opened, it comes back stopped with them open again', async () => {
+    const j = await runningJob(100);
+    expect((await inT((ctx) => jobs().closeCheck(ctx, j.card.id))).blocks).toEqual([expect.stringMatching(/^Its work in process still holds 100 Sheets Art Card.*: return it first \(Return leftovers\)$/)]);
+    await inT((ctx) => jobs().returnLeftovers(ctx, j.card.id, { reason: 'order cut by the client' }));
+    const closed = await inT((ctx) => jobs().close(ctx, j.card.id, { reason: 'order cut by the client' }));
+    expect([closed.status, closed.operations.map((o) => o.status)]).toEqual(['closed', ['cancelled', 'cancelled', 'cancelled']]);
+    expect(closed.closure?.figures).toMatchObject({ received: 0, materialIssued: expect.any(Number), materialReturned: expect.any(Number) });
+    expect(closed.closure?.figures.materialReturned).toBeCloseTo(closed.closure?.figures.materialIssued as number, 2);
+    const back = await inT((ctx) => jobs().reopenClosed(ctx, j.card.id, { reason: 'the client wants it after all' }));
+    expect([back.status, back.operations.map((o) => o.status)]).toEqual(['stopped', ['open', 'open', 'open']]);
+    // Everything went back: nothing is out with it, so it is not started again
+    expect((await inT((ctx) => jobs().reopen(ctx, j.card.id))).status).toBe('not_started');
+  });
+
+  test('F8: over the screens\' API: return leftovers, the close check, close and re-open; the rights', async () => {
+    const j = await runningJob(100);
+    const P = '/compat/admin/production-jobs';
+    const id = legacyId(j.card.id);
+    expect((await http().post(`${P}/${id}/return-leftovers`).set(as('store')).send({ reason: 'not needed now' })).status).toBe(403);
+    const back = await http().post(`${P}/${id}/return-leftovers`).set(as('planner')).send({ reason: 'not needed now' });
+    expect([back.status, back.body.message]).toEqual([200, expect.stringMatching(/: 1 item back from its work in process \(MI-/)]);
+    expect((await http().get(`${P}/${id}/close-check`).set(as('planner'))).body.data.blocks).toEqual([]);
+    const closed = await http().post(`${P}/${id}/close`).set(as('planner')).send({ reason: 'order cut by the client' });
+    expect([closed.status, closed.body.message, closed.body.data.status]).toEqual([200, `${j.card.number} closed`, 'closed']);
+    expect((await http().get(`${P}?status=closed`).set(as('planner'))).body.data.data.map((r: { number: string }) => r.number)).toContain(j.card.number);
+    const again = await http().post(`${P}/${id}/reopen-closed`).set(as('planner')).send({ reason: 'client wants it again' });
+    expect([again.status, again.body.message]).toEqual([200, `${j.card.number} re-opened: stopped`]);
+  });
 });
