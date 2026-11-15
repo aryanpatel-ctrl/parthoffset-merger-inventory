@@ -276,7 +276,7 @@ export const ROUTES = [
   { path: "/manufacturing/machines/:id", component: P.MachineScreen, permission: "jobcardgenerate_read", title: "Machine", module: MANUFACTURING, parent: "/manufacturing/floor" },
   { path: "/manufacturing/planning", component: P.MachinePlanning, permission: "jobcardgenerate_read", title: "Machine Planning", module: MANUFACTURING },
   { path: "/manufacturing/reports", component: P.ManufacturingReports, permission: "jobcardgenerate_read", title: "Manufacturing Reports", module: MANUFACTURING },
-  { path: "/manufacturing/reports/:report", component: P.ManufacturingReports, permission: "jobcardgenerate_read", title: "Manufacturing Reports", module: MANUFACTURING, parent: "/manufacturing/reports" },
+  { path: "/manufacturing/reports/:report", component: P.ManufacturingReports, permission: "jobcardgenerate_read", title: "Manufacturing Reports", module: MANUFACTURING },
   { path: "/manufacturing/receipts/:id", component: P.ProductionReceiptDoc, permission: "jobcardgenerate_read", title: "Production Receipt", module: MANUFACTURING, parent: "/manufacturing/jobs", docPage: true },
   { path: "/manufacturing/operation-cards", component: P.OperationCards, permission: "jobcardgenerate_read", title: "Operation Cards", module: MANUFACTURING },
   { path: "/manufacturing/operation-cards/:id", component: P.OperationCardDoc, permission: "jobcardgenerate_read", title: "Operation Card", module: MANUFACTURING, parent: "/manufacturing/operation-cards", docPage: true },

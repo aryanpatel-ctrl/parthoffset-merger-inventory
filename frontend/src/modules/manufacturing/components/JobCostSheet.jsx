@@ -11,12 +11,12 @@ function Variance({ value, money = true }) {
 }
 
 /** One figure: planned, actual and the variance */
-function Compare({ label, planned, actual, variance, testId }) {
+function Compare({ label, planned, actual, variance, done, testId }) {
   return (
     <Box data-testid={testId}>
       <Text fontSize="xs" color="fg.subtle">{label}</Text>
       <Text fontSize="lg" fontWeight="semibold" color="fg.heading">{formatMoney(actual)}</Text>
-      <Text fontSize="xs" color="fg.muted">{`planned ${formatMoney(planned)} · `}<Variance value={variance} /></Text>
+      <Text fontSize="xs" color="fg.muted">{`planned ${formatMoney(planned)}`}{done ? <> · <Variance value={variance} /></> : " · so far"}</Text>
     </Box>
   );
 }
@@ -27,17 +27,19 @@ const RATE_FROM = { stock: "stock rate", standard: "standard rate", none: "no ra
  * A job's cost sheet (manufacturing F10; ERPNext: the Work Order's costing): planned at its submit against actual so far
  * (the material it used, at the value it left with, and the time entered at each step's machine rate), and the variance
  */
-export default function JobCostSheet({ jobId }) {
+export default function JobCostSheet({ jobId, jobStatus }) {
   const { data: c, isLoading, isError } = useQuery({ queryKey: ["job-cost", jobId], queryFn: async () => (await apiClient.get(`/production-jobs/${jobId}/cost`))?.data ?? null });
   if (isLoading) return <Box px={5} py={4}><Skeleton h="120px" /></Box>;
   if (isError || !c) return <Text px={5} py={4} fontSize="sm" color="indicator.red.fg">Could not read its cost.</Text>;
+  // A variance means something once the job is done: before, the actual is only what it used so far
+  const done = ["completed", "closed"].includes(jobStatus);
   return (
     <Box data-testid="job-cost">
-      <ErpSection title="Cost" right={<Text fontSize="xs" color="fg.subtle">{c.estimated ? "Planned as it stands now (not submitted yet)" : "Planned at its submit"}</Text>}>
+      <ErpSection title="Cost" right={<Text fontSize="xs" color="fg.subtle">{`${c.estimated ? "Planned as it stands now (not submitted yet)" : "Planned at its submit"}${done ? "" : "; actual so far, the variance once it completes"}`}</Text>}>
         <Grid templateColumns={{ base: "1fr 1fr", md: "repeat(4, 1fr)" }} gap={6}>
-          <Compare label="Material" planned={c.planned.material} actual={c.actual.material} variance={c.variance.material} testId="cost-material" />
-          <Compare label="Machine and labour" planned={c.planned.operating} actual={c.actual.operating} variance={c.variance.operating} testId="cost-operating" />
-          <Compare label="Total" planned={c.planned.total} actual={c.actual.total} variance={c.variance.total} testId="cost-total" />
+          <Compare label="Material" planned={c.planned.material} actual={c.actual.material} variance={c.variance.material} done={done} testId="cost-material" />
+          <Compare label="Machine and labour" planned={c.planned.operating} actual={c.actual.operating} variance={c.variance.operating} done={done} testId="cost-operating" />
+          <Compare label="Total" planned={c.planned.total} actual={c.actual.total} variance={c.variance.total} done={done} testId="cost-total" />
           <Box data-testid="cost-per-piece">
             <Text fontSize="xs" color="fg.subtle">Per piece</Text>
             <Text fontSize="lg" fontWeight="semibold" color="fg.heading">{c.actual.pieces ? formatMoney(c.actual.perPiece) : "—"}</Text>
@@ -56,7 +58,7 @@ export default function JobCostSheet({ jobId }) {
           { key: "used", label: "Used", isNumeric: true, render: (m) => `${formatNumber(m.actual.quantity)}${m.atSteps ? ` (${formatNumber(m.atSteps)} at steps)` : ""}` },
           { key: "plannedValue", label: "Planned value", isNumeric: true, render: (m) => formatMoney(m.planned.value) },
           { key: "value", label: "Actual value", isNumeric: true, render: (m) => formatMoney(m.actual.value) },
-          { key: "variance", label: "Variance", isNumeric: true, render: (m) => <Variance value={m.variance.value} /> },
+          { key: "variance", label: "Variance", isNumeric: true, render: (m) => (done ? <Variance value={m.variance.value} /> : <Text as="span" color="fg.subtle">—</Text>) },
         ]} />
       </ErpSection>
       <ErpSection title="Operations">
@@ -69,7 +71,7 @@ export default function JobCostSheet({ jobId }) {
           { key: "am", label: "Actual min", isNumeric: true, render: (o) => formatNumber(o.actual.minutes) },
           { key: "pv", label: "Planned cost", isNumeric: true, render: (o) => formatMoney(o.planned.value) },
           { key: "av", label: "Actual cost", isNumeric: true, render: (o) => formatMoney(o.actual.value) },
-          { key: "variance", label: "Variance", isNumeric: true, render: (o) => <Variance value={o.variance.value} /> },
+          { key: "variance", label: "Variance", isNumeric: true, render: (o) => (done ? <Variance value={o.variance.value} /> : <Text as="span" color="fg.subtle">—</Text>) },
         ]} />
       </ErpSection>
     </Box>

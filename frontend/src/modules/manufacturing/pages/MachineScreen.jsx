@@ -6,7 +6,7 @@ import apiClient from "../../../api/client";
 import { usePermission } from "../../../hooks/usePermission";
 import { useDocAction } from "../../../shared/doc/useFlowDoc";
 import { formatNumber } from "../../../shared/doc/format.js";
-import { ErpCard, ErpHeadline, ErpPageHead, IndicatorPill } from "../../../shared/erp";
+import { ErpCard, ErpHeadline, ErpPageHead, ErpSidebar, IndicatorPill } from "../../../shared/erp";
 import EntryDialog from "../components/EntryDialog";
 
 const clock = (minutes) => `${String(Math.floor(minutes / 60)).padStart(2, "0")}:${String(Math.floor(minutes % 60)).padStart(2, "0")}`;
@@ -74,7 +74,14 @@ export default function MachineScreen() {
       <ErpPageHead title={data.machine.name} subtitle="The machine screen: start a card, pause it, complete it with what it gave"
         indicator={<span data-testid="machine-state"><IndicatorPill label={data.down ? "Down" : r ? "Running" : "Idle"} color={data.down ? "red" : r ? "green" : "gray"} /></span>}
         more={[{ label: "Plant Floor", onClick: () => navigate("/admin/manufacturing/floor") }, { label: "Reload", onClick: read }]} busy={busy} />
-      <Box px={{ base: 3, md: 5 }} py={4} display="grid" gap={4}>
+      <Flex gap={6} px={{ base: 3, md: 5 }} py={4} direction={{ base: "column", lg: "row" }} align="start">
+      <ErpSidebar testId="machine-sidebar" groups={[
+        { label: "Now", items: [{ label: data.down ? "Down" : r ? `Running ${r.number}` : "Idle", sub: data.down ? data.down.reason : r ? r.jobNumber : data.queue.length ? `${data.queue.length} ${data.queue.length === 1 ? "card waits" : "cards wait"}` : "No card waits" }] },
+        { label: "Downtime", items: data.down ? [{ label: data.down.number, sub: `Since ${when(data.down.from)}`, to: `/admin/manufacturing/downtime/${data.down._id ?? data.down.id}` }] : [], empty: "Not down",
+          action: mayRun && !data.down ? { label: "+ Downtime", to: "/admin/manufacturing/downtime/new" } : undefined },
+        { label: "Related", items: [{ label: "Plant Floor", to: "/admin/manufacturing/floor" }, { label: "Machine Planning", to: "/admin/manufacturing/planning" }, { label: "Downtime Entries", to: "/admin/manufacturing/downtime" }] },
+      ]} />
+      <Box flex="1" minW={0} w="100%" display="grid" gap={4}>
         {data.down && <ErpHeadline color="red" testId="machine-down">{`Down since ${when(data.down.from)}: ${data.down.reason} (${data.down.number}). End its downtime to start a card.`}</ErpHeadline>}
         <ErpCard p={{ base: 4, md: 6 }} testId="machine-running">
           {!r ? <Text fontSize="lg" color="fg.subtle">Nothing running. Start a card below.</Text> : (
@@ -119,6 +126,7 @@ export default function MachineScreen() {
           })}
         </ErpCard>
       </Box>
+      </Flex>
       {completing && (
         <EntryDialog isOpen onClose={() => setCompleting(null)} card={completing.card} onSave={complete} busy={busy}
           title={`Complete: ${completing.card.number} · ${completing.card.label}`} initial={{ runningMinutes: String(completing.minutes) }} />

@@ -10,13 +10,23 @@ import DocLoading from "../../../shared/doc/DocLoading";
 import DocNotFound from "../../../shared/doc/DocNotFound";
 import { useDocAction, useFlowDoc } from "../../../shared/doc/useFlowDoc";
 import { formatDate, formatNumber, timeAgo } from "../../../shared/doc/format.js";
-import { ErpCard, ErpConnections, ErpFields, ErpGrid, ErpHeadline, ErpPageHead, ErpSection, ErpSidebar, ErpTimeline, IndicatorPill } from "../../../shared/erp";
+import { ErpCard, ErpFields, ErpGrid, ErpHeadline, ErpPageHead, ErpSection, ErpSidebar, ErpTimeline, IndicatorPill } from "../../../shared/erp";
 import { FLOW_STEPS, historyWords, metaOf, useDocTrail } from "../../order/components/DocTrail";
 import JobMaterials from "../../process_approval/components/JobMaterials";
 import CloseJobDialog, { ClosureFigures } from "../components/CloseJobDialog";
 import FinishDialog from "../components/FinishDialog";
 import JobCostSheet from "../components/JobCostSheet";
 import FieldsDialog from "../components/FieldsDialog";
+
+/** One figure of the dashboard: its label small, its value large */
+function Figure({ label, value, tone }) {
+  return (
+    <Box>
+      <Text fontSize="xs" color="fg.subtle">{label}</Text>
+      <Text fontSize="lg" fontWeight="semibold" color={tone ?? "fg.heading"}>{value}</Text>
+    </Box>
+  );
+}
 
 const STATE = { block: ["✕", "indicator.red.fg", 0], warn: ["!", "indicator.orange.fg", 1], ok: ["✓", "indicator.green.fg", 2] };
 const ASKS = {
@@ -136,18 +146,22 @@ export default function ProductionJobDoc() {
     { label: "Return of leftovers", hidden: !mayReturn, onClick: () => setAsking("leftovers") },
   ];
 
+  // Pieces received and not inspected yet (a category that skips QC has none)
+  const waitingQc = Math.max(0, (job.received ?? 0) - (job.qc?.accepted ?? 0) - (job.qc?.rejected ?? 0));
   const headline = status === "open"
     ? (blocked ? { color: "orange", text: `Not ready to submit: ${check.blocks.join(". ")}` } : { color: "blue", text: warns ? "Ready to submit, with a warning: see its check below." : "Ready to submit to production." })
     : status === "stopped" ? { color: "red", text: `Stopped${job.stopped?.reason ? `: ${job.stopped.reason}` : ""}. Re-open it to go on.` }
-      : status === "not_started" ? { color: "blue", text: "Submitted to production: Start sends its material from the store into its work in process." }
-        : status === "in_process" ? { color: "yellow", text: "In process: its material is in its work in process. Each step is entered on its Operation Card (the Operation Cards tab); Finish receives its pieces." }
-          : status === "completed" ? { color: "green", text: `Completed: ${formatNumber(job.received ?? 0)} pieces received; ${formatNumber(job.qc?.accepted ?? 0)} accepted by QC${job.qc?.rejected ? `, ${formatNumber(job.qc.rejected)} rejected` : ""}. Close it once nothing is left open.` }
+      : status === "not_started" ? { color: "blue", text: "Submitted to production. Next: Start sends its material from the store to the job." }
+        : status === "in_process" ? { color: "yellow", text: `In production: ${formatNumber(job.received ?? 0)} of ${formatNumber(job.pieces)} pieces received. Enter each step on its Operation Card; Finish receives the pieces.` }
+          : status === "completed" ? (waitingQc > 0
+            ? { color: "orange", text: `Completed: ${formatNumber(job.received ?? 0)} pieces received, ${formatNumber(waitingQc)} waiting for their QC. Inspect them, then close the job.` }
+            : { color: "green", text: `Completed: ${formatNumber(job.received ?? 0)} pieces received, ${formatNumber(job.qc?.accepted ?? 0)} accepted${job.qc?.rejected ? `, ${formatNumber(job.qc.rejected)} rejected` : ""}. Close the job once nothing is left open.` })
             : status === "closed" ? { color: "blue", text: `Closed${job.closure?.reason ? `: ${job.closure.reason}` : ""}. Its figures are frozen as they stood; Re-open it to change anything.` } : null;
 
   const byStatus = job.steps?.byStatus ?? {};
   const conn = job.connections ?? { mrs: [], issues: [], operationCards: 0 };
-  const firstMr = conn.mrs[0];
-  const mrLink = firstMr ? `/admin/inventory/material-requisition/${firstMr._id ?? firstMr.id}` : undefined;
+  const live = (xs) => (xs ?? []).filter((x) => x.status !== "cancelled");
+  const idOf = (x) => x._id ?? x.id;
   // Where it came from in the order flow (the job itself left out), each opening its page
   const flow = (trail?.flow || []).filter((d) => d.depth !== 0 && FLOW_STEPS.some((s) => s.type === d.docType))
     // Each once (the flow reaches an order by more than one path), in the flow's order
@@ -160,7 +174,7 @@ export default function ProductionJobDoc() {
   const dashboard = (
     <ErpCard mb={4} p={{ base: 3, md: 5 }} testId="job-dashboard">
       {headline && <Box mb={4}><ErpHeadline color={headline.color} testId="job-headline">{headline.text}</ErpHeadline></Box>}
-      <Grid templateColumns={{ base: "1fr", md: "1fr 1fr" }} gap={6} mb={5}>
+      <Grid templateColumns={{ base: "1fr", md: "1fr 1fr" }} gap={6} mb={4}>
         <ProgressBar label="Pieces" unit="Pcs" total={job.pieces} testId="job-progress" parts={[
           { key: "received", label: "received", value: job.received ?? 0, color: "green" },
         ]} />
@@ -169,15 +183,12 @@ export default function ProductionJobDoc() {
           { key: "running", label: "running", value: byStatus.work_in_progress ?? 0, color: "yellow" },
         ]} />
       </Grid>
-      <Text fontSize="sm" fontWeight="semibold" color="fg.heading" mb={3}>Connections</Text>
-      <ErpConnections groups={[
-        { label: "Material", items: [
-          { label: "Material Requisition", count: conn.mrs.length, to: mrLink },
-          { label: "Material Issue", count: conn.issues.length, to: "/admin/inventory/material-issue" },
-        ] },
-        { label: "Production", items: [{ label: "Operation Card", count: conn.operationCards }, { label: "Production Receipt", count: (conn.receipts ?? []).filter((r) => r.status !== "cancelled").length }, { label: "FG Quality Check", count: (job.qc?.checks ?? []).filter((x) => x.status !== "cancelled").length, to: "/admin/manufacturing/quality?view=checked" }] },
-        { label: "Source", items: [{ label: "Job Card", count: 1, to: `/admin/job-card-generate/view/${id}` }] },
-      ]} />
+      <Grid templateColumns={{ base: "1fr 1fr", md: "repeat(4, 1fr)" }} gap={6} pt={4} borderTop="1px solid" borderColor="border.default" data-testid="job-figures">
+        <Figure label="To make" value={`${formatNumber(job.pieces)} Pcs`} />
+        <Figure label="Received" value={formatNumber(job.received ?? 0)} />
+        <Figure label="Accepted by QC" value={formatNumber(job.qc?.accepted ?? 0)} />
+        <Figure label="Rejected by QC" value={formatNumber(job.qc?.rejected ?? 0)} tone={job.qc?.rejected ? "indicator.red.fg" : undefined} />
+      </Grid>
     </ErpCard>
   );
 
@@ -279,13 +290,28 @@ export default function ProductionJobDoc() {
       <Flex gap={6} px={{ base: 3, md: 5 }} py={4} direction={{ base: "column", lg: "row" }} align="start">
         <ErpSidebar testId="job-sidebar"
           groups={[
-            { label: "Connections", items: [
-              { label: "Material Requisitions", count: conn.mrs.length, to: mrLink },
-              { label: "Material Issues", count: conn.issues.length, to: "/admin/inventory/material-issue" },
-              { label: "Operation Cards", count: conn.operationCards },
+            { label: "Material", count: conn.mrs.length + conn.issues.length, empty: "No MR yet",
+              action: mayIssue ? { label: "+ Issue", onClick: start } : undefined,
+              items: [
+                ...conn.mrs.map((m) => ({ key: idOf(m), label: m.number, sub: "Material Requisition", status: { type: "mr", doc: { mrStatus: m.status } }, to: `/admin/inventory/material-requisition/${idOf(m)}` })),
+                ...conn.issues.map((i) => ({ key: idOf(i), label: i.number, sub: "Material Issue", status: { type: "issue", doc: { issueStatus: i.status } }, to: `/admin/inventory/material-issue/${idOf(i)}` })),
+              ] },
+            { label: "Production", count: conn.operationCards + live(conn.receipts).length, empty: "Its Operation Cards come with Submit to production",
+              action: mayFinish ? { label: "+ Receipt", onClick: () => setFinishing(true) } : undefined,
+              items: [
+                ...(conn.operationCards ? [{ key: "opc", label: "Operation Cards", count: conn.operationCards, to: `/admin/manufacturing/operation-cards?q=${encodeURIComponent(job.number)}` }] : []),
+                ...(conn.receipts ?? []).map((r) => ({ key: idOf(r), label: r.number, sub: `Production Receipt · ${formatNumber(r.pieces)} pcs`, status: { type: "productionReceipt", doc: r }, to: `/admin/manufacturing/receipts/${idOf(r)}` })),
+              ] },
+            { label: "Quality", count: live(job.qc?.checks).length, empty: "Nothing inspected yet",
+              items: (job.qc?.checks ?? []).map((c) => ({ key: idOf(c), label: c.number, sub: `${formatNumber(c.accepted)} accepted · ${formatNumber(c.rejected)} rejected`, status: { type: "fgQualityCheck", doc: c }, to: `/admin/manufacturing/quality/${idOf(c)}` })) },
+            { label: "Job work", count: (conn.challans ?? []).length || undefined,
+              items: (conn.challans ?? []).map((c) => ({ key: idOf(c), label: c.number, sub: "Job Work Challan", status: { type: "jobWork", doc: c }, to: `/admin/manufacturing/job-work/${idOf(c)}` })) },
+            { label: "Downtime", count: (conn.downtime ?? []).length || undefined,
+              items: (conn.downtime ?? []).map((d) => ({ key: idOf(d), label: d.number, status: { type: "downtime", doc: d }, to: `/admin/manufacturing/downtime/${idOf(d)}` })) },
+            { label: "Came from", items: [
+              ...flow.map((d) => ({ key: idOf(d), label: `${d.label || d.number || ""}`, sub: stepOf(d.docType)?.name ?? d.docType, to: stepOf(d.docType)?.page ? stepOf(d.docType).page(idOf(d)) : undefined })),
+              { key: "jc", label: job.number, sub: "Job Card (its plan)", to: `/admin/job-card-generate/view/${id}` },
             ] },
-            { label: "Production Receipts", items: (conn.receipts ?? []).map((r) => ({ key: r._id ?? r.id, label: `${r.number} · ${formatNumber(r.pieces)} pcs${r.status === "cancelled" ? " (cancelled)" : ""}`, to: `/admin/manufacturing/receipts/${r._id ?? r.id}` })) },
-            { label: "Came from", items: flow.map((d) => ({ key: d._id ?? d.id, label: `${stepOf(d.docType)?.name ?? d.docType} ${d.label || d.number || ""}`, to: stepOf(d.docType)?.page ? stepOf(d.docType).page(d._id ?? d.id) : undefined })) },
           ]}
           meta={metaOf(trail, { by: null, at: null }).map((m) => ({ key: m.key, text: `${m.text}${m.at ? ` · ${timeAgo(m.at)}` : ""}` }))}
         />
@@ -296,7 +322,7 @@ export default function ProductionJobDoc() {
               { key: "details", label: "Details", content: details },
               { key: "operations", label: `Operation Cards${job.operations.length ? ` (${job.operations.length})` : ""}`, content: operations },
               { key: "material", label: "Required Items", content: <Box px={{ base: 3, md: 5 }} py={4}><JobMaterials jobCardId={id} /></Box> },
-              { key: "cost", label: "Cost", content: <JobCostSheet jobId={id} /> },
+              { key: "cost", label: "Cost", content: <JobCostSheet jobId={id} jobStatus={status} /> },
               { key: "activity", label: "Activity", content: activity },
             ]} />
           </ErpCard>

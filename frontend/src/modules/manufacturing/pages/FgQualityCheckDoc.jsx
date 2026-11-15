@@ -52,9 +52,11 @@ export default function FgQualityCheckDoc() {
         menus={[{ label: "Status", items: [{ label: "Cancel…", danger: true, hidden: !hasPermission("jobcardgenerate_update") || fqc.status !== "decided", onClick: () => setCancelling(true) }] }]}
         more={[{ label: "Open the receipt", onClick: () => navigate(`/admin/manufacturing/receipts/${receiptId}`) }, { label: "Open the job", onClick: () => navigate(`/admin/manufacturing/jobs/${jobId}`) }]} busy={busy} />
       <Flex gap={6} px={{ base: 3, md: 5 }} py={4} direction={{ base: "column", lg: "row" }} align="start">
-        <ErpSidebar groups={[
-          { label: "Production Receipt", items: [{ label: fqc.receipt.number, to: `/admin/manufacturing/receipts/${receiptId}` }] },
-          { label: "Job", items: [{ label: fqc.job.number, to: `/admin/manufacturing/jobs/${jobId}` }] },
+        <ErpSidebar testId="fqc-sidebar" groups={[
+          { label: "Inspected", items: [{ label: fqc.receipt.number, sub: "Production Receipt", to: `/admin/manufacturing/receipts/${receiptId}` }] },
+          { label: "Job", items: [{ label: fqc.job.number, sub: "Production Job", status: { type: "job", doc: fqc.job }, to: `/admin/manufacturing/jobs/${jobId}` }] },
+          { label: "Rework", count: (fqc.reworks ?? []).length || undefined, items: (fqc.reworks ?? []).map((r) => ({ key: r._id ?? r.id, label: r.number, sub: `${formatNumber(r.quantity)} pieces reworked`, status: { type: "operationCard", doc: r }, to: `/admin/manufacturing/operation-cards/${r._id ?? r.id}` })),
+            empty: rejectedLines.length ? "Its rejected pieces are in quarantine" : undefined, action: mayRework ? { label: "+ Rework", onClick: () => setReworking(true) } : undefined },
         ]} meta={[{ key: "by", text: `Inspected by ${fqc.inspector || "System"}${fqc.at ? ` · ${timeAgo(fqc.at)}` : ""}` }]} />
         <Box flex="1" minW={0} w="100%">
           <ErpCard mb={4} p={{ base: 3, md: 5 }}>

@@ -1,5 +1,5 @@
 /**
- * Connections sit in the right side panel (under the history lines) on every inventory document page, as on the
+ * Connections sit in the left side panel (under the history lines) on every inventory document page, as on the
  * PO / RFQ / MR / Quotation Review pages: no Connections tab. Checked on the GRN, Quality Check, Purchase Return,
  * Debit Note, Material Issue and Stock Adjustment pages, each with the links it had in its old tab.
  */

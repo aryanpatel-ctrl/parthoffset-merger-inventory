@@ -115,7 +115,7 @@ test("an Operation Card takes an entry from its page: the step's good, its statu
   await page.getByTestId("opc-1").click();
   await expect(page).toHaveURL(/\/admin\/manufacturing\/operation-cards\/[0-9a-f]{24}/);
   await expect(page.getByTestId("opc-status")).toHaveText("Open", { timeout: 30_000 });
-  await expect(page.getByTestId("opc-headline")).toContainText("It may take 400");
+  await expect(page.getByTestId("opc-headline")).toContainText("Ready for 400 more");
 
   // New entry: more than it may take is held; 380 good is saved
   await page.getByRole("button", { name: "New entry" }).click();
@@ -127,7 +127,7 @@ test("an Operation Card takes an entry from its page: the step's good, its statu
   await expect(entry.getByTestId("entry-words")).toContainText("Takes 380 of 400; 20 left");
   await entry.getByRole("button", { name: "Save entry" }).click();
   await expect(page.getByTestId("opc-status")).toHaveText("Work in progress", { timeout: 30_000 });
-  await expect(page.getByTestId("opc-headline")).toContainText("It may take 20");
+  await expect(page.getByTestId("opc-headline")).toContainText("Ready for 20 more");
   await page.getByRole("tab", { name: /Entries/ }).click();
   await expect(page.getByTestId("entry-1")).toContainText("380");
 

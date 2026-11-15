@@ -423,6 +423,12 @@ export class ProductionJobService {
         issues: issues.map((i) => ({ id: i.id, number: i.number, status: i.status })),
         operationCards: operations.length,
         receipts: await this.receipts.ofJob(ctx, id),
+        // Its job work challans and the downtime entered against its steps
+        challans: (await ctx.tx.execute<{ id: string; number: string; status: string }>(sql`
+          select c.id, d.number, d.status from job_work_challans c join documents d on d.id = c.id where c.card_id = ${id} order by c.created_at`)).rows,
+        downtime: (await ctx.tx.execute<{ id: string; number: string; status: string }>(sql`
+          select e.id, d.number, d.status from downtime_entries e join documents d on d.id = e.id join operation_cards o on o.id = e.opc_id
+          where o.card_id = ${id} and d.status <> 'cancelled' order by e.from_at`)).rows,
       },
       // Its QC (F6): its checks, what they accepted and rejected
       qc: await this.qcOf(ctx, id),

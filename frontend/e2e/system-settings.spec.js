@@ -7,8 +7,8 @@ import { test, expect } from "./fixtures";
 
 const toast = (page, words) => expect(page.locator(".chakra-alert").filter({ hasText: words }).first()).toBeVisible();
 const row = (page, key) => page.getByTestId(`setting-${key}`);
-const STEP = "manufacturing.step_tolerance_pct";
-const WASTE = "manufacturing.waste.over_allowance";
+const STEP = "manufacturing.over_production_pct";
+const WASTE = "manufacturing.waste_over_allowance";
 const QC = "manufacturing.fg_qc_skip_categories";
 const BATCH = "receiving.batch_required";
 const REPLY = "mail.reply_to";
@@ -33,7 +33,7 @@ test("every control saves, a refusal is shown, a company's value reaches its pla
   await expect(step.getByRole("button", { name: "Save" })).toBeDisabled();
   await step.getByRole("spinbutton").fill("101");
   await save(step);
-  await toast(page, "How much an operation may take above what the step before gave (%):");
+  await toast(page, "A job may receive this % more pieces than it makes:");
   await expect(step.getByTestId("from")).toHaveText("Default");
   await step.getByRole("spinbutton").fill("12.5");
   await save(step);

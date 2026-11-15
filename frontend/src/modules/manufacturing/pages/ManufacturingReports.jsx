@@ -24,7 +24,7 @@ function Figure({ label, value, testId }) {
  */
 const REPORTS = {
   jobs: {
-    label: "Production Jobs summary", hint: "Each job submitted in the days: what it made and what it cost (ERPNext: Work Order Summary)", dates: true, statuses: JOB_STATUSES,
+    label: "Production Jobs summary", hint: "Each job submitted in the days: what it made and what it cost", dates: true, statuses: JOB_STATUSES,
     open: (r) => `/admin/manufacturing/jobs/${idOf(r)}`,
     figures: (d) => [["Jobs", n(d.totals.jobs)], ["Pieces to make", n(d.totals.toMake)], ["Received", n(d.totals.received)], ["Actual cost", money(d.totals.actualTotal)]],
     columns: [
@@ -41,7 +41,7 @@ const REPORTS = {
     ],
   },
   operations: {
-    label: "Operation Card summary", hint: "Each step of the jobs submitted in the days: planned against done (ERPNext: Job Card Summary)", dates: true,
+    label: "Operation Card summary", hint: "Each step of the jobs submitted in the days: planned against done", dates: true,
     statuses: [["", "Every status"], ["open", "Open"], ["work_in_progress", "Work in progress"], ["completed", "Completed"]],
     open: (r) => `/admin/manufacturing/operation-cards/${idOf(r)}`,
     figures: (d) => [["Operation Cards", n(d.totals.cards)], ["Completed", n(d.totals.completed)], ["Planned minutes", n(d.totals.plannedMinutes)], ["Minutes entered", n(d.totals.minutes)]],
@@ -57,7 +57,7 @@ const REPORTS = {
     ],
   },
   waste: {
-    label: "Waste vs allowance", hint: "The steps entered in the days, by workstation and operation: their waste against what they were allowed (ERPNext: Process Loss)", dates: true,
+    label: "Waste vs allowance", hint: "The steps entered in the days, by workstation and operation: their waste against what they were allowed", dates: true,
     figures: (d) => [["Rows", n(d.data.length)], ["Waste", n(d.data.reduce((t, r) => t + r.waste, 0))], ["Allowed", n(d.data.reduce((t, r) => t + r.allowance, 0))], ["Over the allowance", n(d.data.reduce((t, r) => t + r.overAllowance, 0))]],
     columns: [
       { key: "machineName", label: "Workstation" },
@@ -71,7 +71,7 @@ const REPORTS = {
     ],
   },
   material: {
-    label: "Material planned vs used", hint: "Per job submitted in the days and item: what its submit planned and what it used (ERPNext: BOM Variance)", dates: true, statuses: JOB_STATUSES,
+    label: "Material planned vs used", hint: "Per job submitted in the days and item: what its submit planned and what it used", dates: true, statuses: JOB_STATUSES,
     open: (r) => `/admin/manufacturing/jobs/${idOf(r.jobId)}`,
     figures: (d) => [["Rows", n(d.data.length)], ["Planned value", money(d.totals.plannedValue)], ["Used value", money(d.totals.usedValue)], ["Variance", signed(d.totals.usedValue - d.totals.plannedValue, formatMoney)]],
     columns: [

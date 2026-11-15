@@ -38,7 +38,7 @@ export function MetaLines({ lines = [] }) {
 }
 
 /**
- * Side panel of a document page (UI standard §3.8), on the right from lg (240px, 1px left border).
+ * Side panel of a document page (UI standard §3.8), on the left from lg (240px, 1px right border; owner 2026-11-15).
  * Only sections with backend support are rendered; today that is the meta lines (created / submitted /
  * approved / ... by whom and when). Below lg DocPage shows the same lines above Activity instead.
  */
@@ -51,7 +51,7 @@ export default function DocSidePanel({ meta = [], children, below = null }) {
       display={{ base: "none", lg: "block" }}
       w="240px"
       flexShrink={0}
-      borderLeft="1px solid"
+      borderRight="1px solid"
       borderColor="border.default"
       px={4}
       py={4}

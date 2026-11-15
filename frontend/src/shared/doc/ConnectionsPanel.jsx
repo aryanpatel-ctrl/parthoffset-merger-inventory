@@ -13,7 +13,7 @@ const countText = (n) => (n > 99 ? "99+" : String(n));
  * documents (up to 5, newest first) as links instead of linking the doctype name to a filtered list.
  *
  * @param {Array<{label, items: Array<{label, count, docs?: [{label, to?, onClick?, status?}], onCreate?, createLabel?, onOpen?}>}>} groups
- * @param {"tab"|"side"} variant - "side": the narrow right panel (under the history lines): one block per linked
+ * @param {"tab"|"side"} variant - "side": the narrow left panel (under the history lines): one block per linked
  *   doctype, its documents one per line (user request 2026-10-23)
  */
 export default function ConnectionsPanel({ groups = [], isLoading = false, variant = "tab" }) {
