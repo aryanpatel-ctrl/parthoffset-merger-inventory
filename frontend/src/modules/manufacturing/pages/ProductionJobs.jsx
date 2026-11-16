@@ -4,7 +4,7 @@ import { Box, Button, Flex, HStack, Icon, Input, InputGroup, InputLeftElement, S
 import { BiSearchAlt } from "react-icons/bi";
 import { useListReport } from "../../../shared/list";
 import { formatNumber, timeAgo } from "../../../shared/doc/format.js";
-import { ErpCard, ErpPageHead, ErpSidebar, IndicatorPill } from "../../../shared/erp";
+import { ErpCard, ErpPageHead, ErpStatusFilter, IndicatorPill } from "../../../shared/erp";
 
 const PATH = "/production-jobs";
 const TABS = [
@@ -38,22 +38,16 @@ export default function ProductionJobs() {
   return (
     <Box bg="bg.subtle" minH="100%" data-testid="production-jobs">
       <Helmet><title>Production Jobs | Parthoffset</title></Helmet>
-      <ErpPageHead title="Production Jobs" subtitle="Every Job Card from submit to close: what is running, stopped, done" more={[{ label: "Reload", onClick: report.refetch }]} />
+      <ErpPageHead title="Production Jobs" subtitle="Every Job Card from submit to close: what is running, stopped, done"
+        more={[{ label: "Job Cards", onClick: () => navigate("/admin/job-card-generate") }, { label: "Material Requisitions", onClick: () => navigate("/admin/inventory/material-requisition") }, { label: "Material Issues", onClick: () => navigate("/admin/inventory/material-issue") }, { label: "Reload", onClick: report.refetch }]} />
       <Flex gap={6} px={{ base: 3, md: 5 }} py={4} direction={{ base: "column", lg: "row" }} align="start">
-        <ErpSidebar testId="jobs-sidebar" groups={[
-          { label: "Status", items: TABS.map((t) => ({ key: t.key, label: t.label, count: t.count(report.counts) ?? 0, active: report.tab === t.key, onClick: () => report.setTab(t.key), testId: `status-${t.key}` })) },
-          { label: "Related", items: [
-            { label: "Job Cards", to: "/admin/job-card-generate" },
-            { label: "Material Requisitions", to: "/admin/inventory/material-requisition" },
-            { label: "Material Issues", to: "/admin/inventory/material-issue" },
-          ] },
-        ]} />
         <ErpCard flex="1" minW={0} w="100%">
           <Flex px={4} py={3} gap={3} align="center" borderBottom="1px solid" borderColor={LINE} wrap="wrap">
             <InputGroup size="sm" w={{ base: "100%", md: "20rem" }}>
               <InputLeftElement pointerEvents="none" color="fg.subtle"><Icon as={BiSearchAlt} /></InputLeftElement>
               <Input placeholder="Job, customer, product or SOB" aria-label="Search production jobs" value={report.typed} onChange={(e) => report.setTyped(e.target.value)} />
             </InputGroup>
+            <ErpStatusFilter testId="jobs-status" items={TABS.map((t) => ({ key: t.key, label: t.label, count: t.count(report.counts) ?? 0, active: report.tab === t.key, onClick: () => report.setTab(t.key), testId: `status-${t.key}` }))} />
             <Text ml="auto" fontSize="sm" color="fg.subtle" data-testid="jobs-count">{total ? `${from}–${to} of ${formatNumber(total)}` : ""}</Text>
           </Flex>
           <Box overflowX="auto">

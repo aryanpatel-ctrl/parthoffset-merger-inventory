@@ -5,7 +5,7 @@ import { Box, Flex, Icon, Input, InputGroup, InputLeftElement, Skeleton, Text } 
 import { BiSearchAlt } from "react-icons/bi";
 import apiClient from "../../../api/client";
 import { formatDate, formatMoney, formatNumber } from "../../../shared/doc/format.js";
-import { ErpCard, ErpGrid, ErpPageHead, ErpSidebar, IndicatorPill } from "../../../shared/erp";
+import { ErpCard, ErpGrid, ErpPageHead, ErpStatusFilter, IndicatorPill } from "../../../shared/erp";
 
 const TABS = [["out", "At job workers"], ["received", "Received"], ["cancelled", "Cancelled"], ["", "All"]];
 
@@ -28,18 +28,16 @@ export default function JobWorkChallans() {
   return (
     <Box bg="bg.subtle" minH="100%" data-testid="job-work-list">
       <Helmet><title>Job Work Challans | Parthoffset</title></Helmet>
-      <ErpPageHead title="Job Work Challans" subtitle="What went to job workers for an outside step, and what came back" />
+      <ErpPageHead title="Job Work Challans" subtitle={`What went to job workers for an outside step, and what came back${data?.counts?.overdue ? ` · ${data.counts.overdue} overdue (due back within a year)` : ""}`}
+        more={[{ label: "ITC-04", onClick: () => navigate("/admin/manufacturing/reports/itc04") }, { label: "Operation Cards", onClick: () => navigate("/admin/manufacturing/operation-cards") }]} />
       <Flex gap={6} px={{ base: 3, md: 5 }} py={4} direction={{ base: "column", lg: "row" }} align="start">
-        <ErpSidebar testId="jwc-list-sidebar" groups={[
-          { label: "Status", items: TABS.map(([k, l]) => ({ key: k || "all", label: l, active: tab === k, count: k === "out" ? data?.counts?.out : k ? data?.counts?.[k] : undefined, onClick: () => setTab(k), testId: `jwc-tab-${k || "all"}` })) },
-          { label: "Related", items: [{ label: "ITC-04", to: "/admin/manufacturing/reports/itc04" }, { label: "Operation Cards", to: "/admin/manufacturing/operation-cards" }] },
-        ]} meta={data?.counts?.overdue ? [{ key: "overdue", text: `${data.counts.overdue} overdue (due back within a year)` }] : []} />
         <ErpCard flex="1" minW={0} w="100%">
-          <Flex px={4} py={3} borderBottom="1px solid" borderColor="border.default">
+          <Flex px={4} py={3} gap={3} align="center" wrap="wrap" borderBottom="1px solid" borderColor="border.default">
             <InputGroup size="sm" w={{ base: "100%", md: "20rem" }}>
               <InputLeftElement pointerEvents="none" color="fg.subtle"><Icon as={BiSearchAlt} /></InputLeftElement>
               <Input placeholder="Challan, job, job worker" aria-label="Search challans" value={q} onChange={(e) => setQ(e.target.value)} />
             </InputGroup>
+            <ErpStatusFilter testId="jwc-status" items={TABS.map(([k, l]) => ({ key: k || "all", label: l, active: tab === k, count: k === "out" ? data?.counts?.out : k ? data?.counts?.[k] : undefined, onClick: () => setTab(k), testId: `jwc-tab-${k || "all"}` }))} />
           </Flex>
           {!data ? <Box p={4}><Skeleton h="60px" /></Box> : (
             <Box px={{ base: 3, md: 4 }} py={3}>
