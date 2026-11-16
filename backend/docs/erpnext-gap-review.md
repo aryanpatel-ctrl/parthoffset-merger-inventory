@@ -105,4 +105,15 @@ WIP, the order's own FG stock, connections in the left panel).
 - **The job worker's bills:** Create ▾ Job worker's bill (number, date, taxable, GST) on the challan; the page shows charged, billed and the difference; a bill is cancelled with a reason (API).
 - **Rejected pieces at the inward:** recorded as the step's waste on the inward's entry, by reason (no separate rejected warehouse).
 
-**Next:** item 6 (Q3), then Q4 and the reports (Q5).
+**Built 2026-11-16:**
+- **Q3, the Pick List:** Create ▾ Pick List on a job. Its MRs' open lines, where each is picked from (the Material Issue's lots: earliest expiry, then the oldest), bin by bin, and what is short. It prints, and Make the Material Issue issues what was picked.
+- **Q4:** `dispatch.over_delivery_pct`: set, a line goes at most that % over the order; empty (default), up to what was produced (the owner's rule).
+- **Q5, the reports:**
+  - New: Process loss (lost × cost a piece), QC summary (rejection rate, in-process checks), Cost of poor quality (corrective and rework cards' time and cost, reprints) and Production analytics (weekly or monthly).
+  - The jobs report shows age, lead time and process loss.
+  - A chart on every report.
+  - A workstation filter on the operations and waste reports.
+  - Downtime Analysis lists each entry (operator, from, to, minutes, remarks) and filters by workstation.
+- **J7 and other small screen gaps:** the Plant Floor filtered by state and type, an in-process check's own page, the machine screen's progress bar, and the jobs list's Produced column.
+
+**Left:** the final full runs and the merge.

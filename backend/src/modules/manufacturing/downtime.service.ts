@@ -262,17 +262,21 @@ export class DowntimeService {
     const start = fromLocalDateTime(`${from}T00:00`, timeZone) as Date;
     const end = fromLocalDateTime(`${addDays(to, 1)}T00:00`, timeZone) as Date;
     const now = new Date();
-    const rows = input.plantIds.length ? await ctx.tx.select({ machineId: downtimeEntries.machineId, machineName: machines.name, reasonId: downtimeEntries.reasonId, reason: reasons.label, fromAt: downtimeEntries.fromAt, toAt: downtimeEntries.toAt })
+    const rows = input.plantIds.length ? await ctx.tx.select({ id: downtimeEntries.id, number: documents.number, status: documents.status, machineId: downtimeEntries.machineId, machineName: machines.name, reasonId: downtimeEntries.reasonId, reason: reasons.label, fromAt: downtimeEntries.fromAt, toAt: downtimeEntries.toAt, note: downtimeEntries.note, operator: floorPeople.name })
       .from(downtimeEntries).innerJoin(documents, eq(documents.id, downtimeEntries.id)).innerJoin(machines, eq(machines.id, downtimeEntries.machineId)).innerJoin(reasons, eq(reasons.id, downtimeEntries.reasonId))
+      .leftJoin(floorPeople, eq(floorPeople.id, downtimeEntries.operatorId))
       .where(and(inArray(downtimeEntries.plantId, input.plantIds), ne(documents.status, 'cancelled'), input.machineId ? eq(downtimeEntries.machineId, input.machineId) : undefined,
         sql`${downtimeEntries.fromAt} < ${end.toISOString()}::timestamptz`, sql`coalesce(${downtimeEntries.toAt}, now()) > ${start.toISOString()}::timestamptz`)) : [];
     const byMachine = new Map<string, { machineId: string; machineName: string; minutes: number; entries: number; reasons: Map<string, { reasonId: string; reason: string; minutes: number; entries: number }> }>();
     const byReason = new Map<string, { reasonId: string; reason: string; minutes: number; entries: number }>();
+    // ERPNext's Downtime Analysis: each entry, its operator, from, to, its minutes in the days, its reason and remarks
+    const entries: { id: string; number: string | null; status: string; machineName: string; reason: string; operator: string | null; from: Date; to: Date | null; minutes: number; note: string | null }[] = [];
     for (const r of rows) {
       const a = r.fromAt > start ? r.fromAt : start;
       const bEnd = r.toAt ?? now;
       const b = bEnd < end ? bEnd : end;
       const minutes = minutesBetween(a, b);
+      entries.push({ id: r.id, number: r.number, status: r.status, machineName: r.machineName, reason: r.reason, operator: r.operator, from: r.fromAt, to: r.toAt, minutes, note: r.note });
       const m = byMachine.get(r.machineId) ?? { machineId: r.machineId, machineName: r.machineName, minutes: 0, entries: 0, reasons: new Map() };
       m.minutes += minutes; m.entries += 1;
       const mr = m.reasons.get(r.reasonId) ?? { reasonId: r.reasonId, reason: r.reason, minutes: 0, entries: 0 };
@@ -285,7 +289,11 @@ export class DowntimeService {
     }
     const sorted = <T extends { minutes: number }>(xs: T[]) => xs.sort((x, y) => y.minutes - x.minutes);
     const machinesOut = sorted([...byMachine.values()]).map((m) => ({ ...m, reasons: sorted([...m.reasons.values()]) }));
-    return { from, to, minutes: machinesOut.reduce((t, m) => t + m.minutes, 0), entries: rows.length, machines: machinesOut, reasons: sorted([...byReason.values()]) };
+    const machineOptions = input.plantIds.length ? await ctx.tx.select({ id: machines.id, name: machines.name }).from(machines).where(and(inArray(machines.plantId, input.plantIds), eq(machines.status, 1))).orderBy(asc(machines.name)) : [];
+    return {
+      from, to, minutes: machinesOut.reduce((t, m) => t + m.minutes, 0), entries: rows.length, machines: machinesOut, reasons: sorted([...byReason.values()]),
+      list: entries.sort((x, y) => y.from.getTime() - x.from.getTime()), machineOptions,
+    };
   }
 
   /** An Operation Card's downtime entries (its page) */
