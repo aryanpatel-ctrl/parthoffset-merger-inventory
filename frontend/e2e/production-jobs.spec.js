@@ -121,8 +121,14 @@ test("an Operation Card takes an entry from its page: the step's good, its statu
   await page.getByRole("button", { name: "New entry" }).click();
   const entry = page.getByTestId("entry-dialog");
   await entry.getByLabel("Good").fill("401");
-  await expect(entry.getByTestId("entry-words")).toContainText("more than the 400 it may take");
-  await expect(entry.getByRole("button", { name: "Save entry" })).toBeDisabled();
+  await expect(entry.getByTestId("entry-over")).toContainText("more than the 400 it may take");
+  // Save is never greyed out: clicked, it says what to fix and marks the field (the dialog stays)
+  await entry.getByRole("button", { name: "Save entry" }).click();
+  await expect(entry.getByTestId("entry-dialog-problems")).toContainText("401 entered: more than the 400 it may take");
+  await expect(entry.getByLabel("Good")).toHaveAttribute("aria-invalid", "true");
+  // With edits, a click outside keeps the dialog
+  await page.mouse.click(5, 5);
+  await expect(entry).toBeVisible();
   await entry.getByLabel("Good").fill("380");
   await expect(entry.getByTestId("entry-words")).toContainText("Takes 380 of 400; 20 left");
   await entry.getByRole("button", { name: "Save entry" }).click();
@@ -522,6 +528,7 @@ test("Job work: an outside step's challan sends the job's work to the job worker
   await bill.getByLabel("Bill date").fill(new Date().toLocaleDateString("en-CA", { timeZone: "Asia/Kolkata" }));
   await bill.getByLabel("Taxable amount (₹)").fill("200");
   await bill.getByRole("button", { name: "Record bill" }).click();
+  await expect(bill).toBeHidden({ timeout: 30_000 });
   await expect(page.getByTestId("jwc-billed")).toContainText("200", { timeout: 30_000 });
   await expect(page.getByTestId("jwc-sidebar-bills")).toContainText("Bill JW/B-12");
 

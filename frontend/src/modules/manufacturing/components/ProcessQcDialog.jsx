@@ -1,8 +1,9 @@
 import { useEffect, useState } from "react";
-import { Box, Button, FormControl, FormLabel, Grid, Input, Modal, ModalBody, ModalCloseButton, ModalContent, ModalFooter, ModalHeader, ModalOverlay, Text } from "@chakra-ui/react";
+import { Box, FormControl, FormLabel, Grid, Input, Text } from "@chakra-ui/react";
 import apiClient from "../../../api/client";
 import QcReadings from "./QcReadings";
 import LoadProblem from "../../../shared/doc/LoadProblem";
+import ErpDialog from "../../../shared/erp/ErpDialog";
 import { judgeRow, readingsBody } from "./qcRules";
 
 const field = { size: "sm", bg: "bg.subtle", border: "1px solid", borderColor: "border.default" };
@@ -29,12 +30,9 @@ export default function ProcessQcDialog({ cardId, onClose, onSave, busy }) {
   }, [cardId]);
   const failed = rows.some((r) => judgeRow(r) === "fail");
   return (
-    <Modal isOpen onClose={onClose} size="3xl" scrollBehavior="inside">
-      <ModalOverlay />
-      <ModalContent data-testid="process-qc-dialog">
-        <ModalHeader fontSize="lg">{`In-process check${form?.card ? `: ${form.card.number} · ${form.card.label}` : ""}`}</ModalHeader>
-        <ModalCloseButton />
-        <ModalBody>
+    <ErpDialog isOpen onClose={onClose} size="3xl" scroll testId="process-qc-dialog" title={`In-process check${form?.card ? `: ${form.card.number} · ${form.card.label}` : ""}`} cancelLabel="Close" busy={busy} danger={failed}
+      showSave={!!form?.checkList} saveLabel={failed ? "Save as rejected" : "Save as accepted"}
+      problems={[failed && !head.note.trim() ? "A rejected check needs a note: what is wrong" : ""]} onSave={() => onSave({ ...head, sampleSize: Number(head.sampleSize || 1), checks: readingsBody(rows) })}>
           {!form && <Text fontSize="sm" color="fg.subtle">Reading the card…</Text>}
           {form?.failed && <LoadProblem what="the card" />}
           {form?.hint && <Text fontSize="sm" color="indicator.orange.fg" data-testid="process-qc-hint">{form.hint}.</Text>}
@@ -50,13 +48,6 @@ export default function ProcessQcDialog({ cardId, onClose, onSave, busy }) {
                 <Input {...field} value={head.note} onChange={(e) => setHead((h) => ({ ...h, note: e.target.value }))} aria-label="Note" /></FormControl>
             </Box>
           )}
-        </ModalBody>
-        <ModalFooter gap={2}>
-          <Button size="sm" variant="secondary" onClick={onClose}>Close</Button>
-          {form?.checkList && <Button size="sm" variant="primary" colorScheme={failed ? "red" : undefined} isLoading={busy} isDisabled={failed && !head.note.trim()}
-            onClick={() => onSave({ ...head, sampleSize: Number(head.sampleSize || 1), checks: readingsBody(rows) })}>{failed ? "Save as rejected" : "Save as accepted"}</Button>}
-        </ModalFooter>
-      </ModalContent>
-    </Modal>
+    </ErpDialog>
   );
 }

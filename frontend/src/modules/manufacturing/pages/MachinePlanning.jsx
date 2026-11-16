@@ -7,6 +7,7 @@ import { usePermission } from "../../../hooks/usePermission";
 import { useDocAction } from "../../../shared/doc/useFlowDoc";
 import { formatNumber } from "../../../shared/doc/format.js";
 import LoadProblem from "../../../shared/doc/LoadProblem";
+import { useConfirm } from "../../../shared/doc/useConfirm";
 import { ErpCard, ErpPageHead, ErpSidebar } from "../../../shared/erp";
 
 const field = { size: "sm", bg: "bg.subtle", border: "1px solid", borderColor: "border.default" };
@@ -57,6 +58,7 @@ export default function MachinePlanning() {
   const { hasPermission } = usePermission();
   const mayPlan = hasPermission("jobcardgenerate_update");
   const { busy, act } = useDocAction();
+  const [confirm, confirmDialog] = useConfirm();
   const [from, setFrom] = useState("");
   const [days, setDays] = useState(7);
   const [board, setBoard] = useState(null);
@@ -79,6 +81,7 @@ export default function MachinePlanning() {
     if (await act(() => apiClient.post("/machine-planning/holidays", holiday), "Holiday added", "Not added")) { setHoliday({ day: "", name: "" }); read(); }
   };
   const removeHoliday = async (h) => {
+    if (!(await confirm({ title: `Remove the holiday on ${h.day}?`, text: `${h.name}: the machines work that day again, and planning may book it.`, action: "Remove", danger: true }))) return;
     if (await act(() => apiClient.post(`/machine-planning/holidays/${h._id ?? h.id}/remove`, {}), "Holiday removed", "Not removed")) read();
   };
 
@@ -96,6 +99,7 @@ export default function MachinePlanning() {
 
   return (
     <Box bg="bg.subtle" minH="100%" data-testid="machine-planning">
+      {confirmDialog}
       <Helmet><title>Machine Planning | Parthoffset</title></Helmet>
       <ErpPageHead title="Machine Planning" subtitle="Each machine's booked Operation Cards in its working time"
         more={[{ label: "Operation Cards", onClick: () => navigate("/admin/manufacturing/operation-cards") }, { label: "Reload", onClick: read }]} />

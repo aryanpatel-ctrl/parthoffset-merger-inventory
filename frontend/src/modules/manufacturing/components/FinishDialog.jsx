@@ -1,10 +1,9 @@
 import { useEffect, useState } from "react";
-import {
-  Box, Button, Checkbox, FormControl, FormLabel, Input, Modal, ModalBody, ModalCloseButton, ModalContent, ModalFooter, ModalHeader, ModalOverlay, Text,
-} from "@chakra-ui/react";
+import { Box, Checkbox, FormControl, FormLabel, Input, Text } from "@chakra-ui/react";
 import apiClient from "../../../api/client";
 import { formatNumber } from "../../../shared/doc/format.js";
 import LoadProblem from "../../../shared/doc/LoadProblem";
+import ErpDialog from "../../../shared/erp/ErpDialog";
 import { ErpGrid } from "../../../shared/erp";
 
 const field = { size: "sm", bg: "bg.subtle", border: "1px solid", borderColor: "border.default" };
@@ -42,12 +41,8 @@ export default function FinishDialog({ isOpen, onClose, job, onSave, busy }) {
   const save = () => onSave({ receiptDate: date, final, scrapKg: scrapKg === "" ? null : Number(scrapKg), lines: rows.map((r, i) => ({ sobId: r.sobId, orderId: r.orderId, quantity: Number(qty[i] || 0) })).filter((l) => l.quantity > 0) });
 
   return (
-    <Modal isOpen={isOpen} onClose={onClose} size="3xl">
-      <ModalOverlay />
-      <ModalContent data-testid="finish-dialog">
-        <ModalHeader fontSize="lg">{`Finish: ${job.number}`}</ModalHeader>
-        <ModalCloseButton />
-        <ModalBody>
+    <ErpDialog isOpen={isOpen} onClose={onClose} size="3xl" testId="finish-dialog" title={`Finish: ${job.number}`} saveLabel="Receive" busy={busy} saveDisabled={!form || form.failed}
+      problems={[over ? "A product gets more than its last step gave" : "", pieces <= 0 && !final ? "Enter the pieces received (or mark it final)" : ""]} onSave={save}>
           {!form && <Text fontSize="sm" color="fg.subtle">Reading what it gave…</Text>}
           {form?.failed && <LoadProblem what="what the job gave" />}
           {form && !form.failed && (
@@ -79,12 +74,6 @@ export default function FinishDialog({ isOpen, onClose, job, onSave, busy }) {
               <Text fontSize="sm" color={over ? "indicator.red.fg" : "fg.subtle"}>{over ? "More than a product's last step gave" : `${formatNumber(pieces)} pieces received now; ${formatNumber(form.received)} of ${formatNumber(form.toMake)} before`}</Text>
             </Box>
           )}
-        </ModalBody>
-        <ModalFooter gap={2}>
-          <Button size="sm" variant="secondary" onClick={onClose}>Cancel</Button>
-          <Button size="sm" variant="primary" onClick={save} isLoading={busy} isDisabled={!form || form.failed || over || (pieces <= 0 && !final)}>Receive</Button>
-        </ModalFooter>
-      </ModalContent>
-    </Modal>
+    </ErpDialog>
   );
 }

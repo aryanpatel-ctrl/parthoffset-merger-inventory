@@ -1,9 +1,8 @@
 import { useEffect, useState } from "react";
-import {
-  Box, Button, FormControl, FormLabel, Modal, ModalBody, ModalCloseButton, ModalContent, ModalFooter, ModalHeader, ModalOverlay, Text, Textarea,
-} from "@chakra-ui/react";
+import { Box, FormControl, FormLabel, Text, Textarea } from "@chakra-ui/react";
 import apiClient from "../../../api/client";
 import { formatMoney, formatNumber } from "../../../shared/doc/format.js";
+import ErpDialog from "../../../shared/erp/ErpDialog";
 import { ErpFields } from "../../../shared/erp";
 
 /** A closed job's figures, as its close freezes them (also shown on a closed job's page) */
@@ -50,12 +49,8 @@ export default function CloseJobDialog({ isOpen, onClose, job, onSave, busy }) {
   const blocked = !!check?.blocks?.length;
 
   return (
-    <Modal isOpen={isOpen} onClose={onClose} size="2xl" scrollBehavior="inside">
-      <ModalOverlay />
-      <ModalContent data-testid="close-dialog">
-        <ModalHeader fontSize="lg">{`Close ${job.number}?`}</ModalHeader>
-        <ModalCloseButton />
-        <ModalBody>
+    <ErpDialog isOpen={isOpen} onClose={onClose} size="2xl" scroll testId="close-dialog" title={`Close ${job.number}?`} saveLabel="Close job" cancelLabel="Not now" danger busy={busy} saveDisabled={!check || check.failed}
+      problems={[blocked ? "It can't be closed yet: see what stops it above" : "", reason.trim().length < 5 ? "Say why it is closed (5 characters or more)" : ""]} onSave={() => onSave(reason.trim())}>
           {!check && <Text fontSize="sm" color="fg.subtle">Checking the job…</Text>}
           {check?.failed && <Text fontSize="sm" color="indicator.red.fg">Could not check the job.</Text>}
           {check && !check.failed && (
@@ -85,12 +80,6 @@ export default function CloseJobDialog({ isOpen, onClose, job, onSave, busy }) {
               )}
             </Box>
           )}
-        </ModalBody>
-        <ModalFooter gap={2}>
-          <Button size="sm" variant="secondary" onClick={onClose}>Not now</Button>
-          <Button size="sm" variant="primary" colorScheme="red" onClick={() => onSave(reason.trim())} isLoading={busy} isDisabled={!check || check.failed || blocked || reason.trim().length < 5}>Close job</Button>
-        </ModalFooter>
-      </ModalContent>
-    </Modal>
+    </ErpDialog>
   );
 }
