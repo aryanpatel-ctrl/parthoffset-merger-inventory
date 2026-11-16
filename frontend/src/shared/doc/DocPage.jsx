@@ -19,7 +19,7 @@ const scrollParentOf = (el) => {
 
 /**
  * Document page shell (UI standard §3): sticky head (title, one status pill, actions), at most one notice line,
- * tabs, a side panel on the left from lg (owner 2026-11-15: a document's connections on the left, as the manufacturing
+ * tabs, a side panel on the right from lg (owner 2026-11-16: a document's connections on the right, as the manufacturing
  * screens), and Activity under the tabs on every tab.
  * Also: mod+S saves (the primary action) while the page has unsaved edits (dirty), even while typing, and does nothing
  * else: a workflow step (Complete, Approve, Release, Send) is never run by a keystroke (owner 2026-11-09); leaving the
@@ -97,7 +97,6 @@ export default function DocPage({
         </Box>
       )}
       <Flex align="stretch">
-        <DocSidePanel meta={meta} below={sideBelow} />
         <Box flex="1" minW={0}>
           {children}
           {tabs && <DocTabs tabs={tabs} />}
@@ -114,6 +113,7 @@ export default function DocPage({
           )}
           {activity}
         </Box>
+        <DocSidePanel meta={meta} below={sideBelow} />
       </Flex>
 
       {leaveDialog}

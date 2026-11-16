@@ -85,7 +85,7 @@ export default function MachineScreen() {
         indicator={<span data-testid="machine-state"><IndicatorPill label={data.down ? "Down" : r ? "Running" : "Idle"} color={data.down ? "red" : r ? "green" : "gray"} /></span>}
         more={[{ label: "Plant Floor", onClick: () => navigate("/admin/manufacturing/floor") }, { label: "Reload", onClick: read }]} busy={busy} />
       <Flex gap={6} px={{ base: 3, md: 5 }} py={4} direction={{ base: "column", lg: "row" }} align="start">
-      <ErpSidebar testId="machine-sidebar" groups={[
+      <ErpSidebar side="right" testId="machine-sidebar" groups={[
         { label: "Now", items: [{ label: data.down ? "Down" : r ? `Running ${r.number}` : "Idle", sub: data.down ? data.down.reason : r ? r.jobNumber : data.queue.length ? `${data.queue.length} ${data.queue.length === 1 ? "card waits" : "cards wait"}` : "No card waits" }] },
         { label: "Downtime", items: data.down ? [{ label: data.down.number, sub: `Since ${when(data.down.from)}`, to: `/admin/manufacturing/downtime/${data.down._id ?? data.down.id}` }] : [], empty: "Not down",
           action: mayRun && !data.down ? { label: "+ Downtime", to: "/admin/manufacturing/downtime/new" } : undefined },

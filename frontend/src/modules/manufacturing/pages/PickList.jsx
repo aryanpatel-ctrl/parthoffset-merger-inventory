@@ -38,7 +38,7 @@ export default function PickList() {
         primary={mayIssue && mainMr && toPick ? { label: "Make the Material Issue", onClick: () => navigate(`/admin/inventory/material-issue/new?mrId=${mainMr._id ?? mainMr.id}`) } : undefined}
         more={[{ label: "Print", onClick: () => window.print() }, { label: "Open the job", onClick: () => navigate(`/admin/manufacturing/jobs/${jobId}`) }, { label: "Reload", onClick: read }]} />
       <Flex gap={6} px={{ base: 3, md: 5 }} py={4} direction={{ base: "column", lg: "row" }} align="start">
-        <ErpSidebar testId="pick-sidebar" groups={[
+        <ErpSidebar side="right" testId="pick-sidebar" groups={[
           { label: "Job", items: [{ label: data.job.number, sub: "Production Job", status: { type: "job", doc: data.job }, to: `/admin/manufacturing/jobs/${jobId}` }] },
           { label: "Its MRs", items: data.mrs.map((m) => ({ key: m._id ?? m.id, label: m.number, sub: `${m.lines.length} ${m.lines.length === 1 ? "line" : "lines"} to issue`, to: `/admin/inventory/material-requisition/${m._id ?? m.id}` })), empty: "Nothing left to issue" },
         ]} />

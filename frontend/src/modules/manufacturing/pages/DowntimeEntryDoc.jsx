@@ -111,7 +111,7 @@ export default function DowntimeEntryDoc() {
         busy={busy}
       />
       <Flex gap={6} px={{ base: 3, md: 5 }} py={4} direction={{ base: "column", lg: "row" }} align="start">
-        <ErpSidebar testId="dte-sidebar" groups={[
+        <ErpSidebar side="right" testId="dte-sidebar" groups={[
           { label: "Workstation", items: doc?.machineId ? [{ label: doc.machineName, sub: "Its machine screen", to: `/admin/manufacturing/machines/${idOf(doc.machineId)}` }] : [] },
           { label: "Stopped", items: doc?.opcId ? [{ label: doc.opcNumber, sub: "Operation Card", to: `/admin/manufacturing/operation-cards/${idOf(doc.opcId)}` }] : [], empty: isNew ? undefined : "No Operation Card" },
           { label: "Job", items: doc?.jobId ? [{ label: doc.jobNumber, sub: "Production Job", to: `/admin/manufacturing/jobs/${idOf(doc.jobId)}` }] : [] },

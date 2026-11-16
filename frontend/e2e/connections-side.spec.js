@@ -1,5 +1,5 @@
 /**
- * Connections sit in the left side panel (under the history lines) on every inventory document page, as on the
+ * Connections sit in the right side panel (under the history lines) on every inventory document page, as on the
  * PO / RFQ / MR / Quotation Review pages: no Connections tab. Checked on the GRN, Quality Check, Purchase Return,
  * Debit Note, Material Issue and Stock Adjustment pages, each with the links it had in its old tab.
  */
@@ -17,6 +17,9 @@ const expectSide = async (page, { headings = [], links = [] }) => {
   await expect(page.getByRole("tab")).toHaveCount(0);
   const side = sideOf(page);
   await expect(side).toBeVisible();
+  // On the right from the lg width (owner 2026-11-16); narrower, it comes under the content
+  const width = page.viewportSize()?.width ?? 1440;
+  if (width >= 992) expect((await side.boundingBox()).x).toBeGreaterThan(width / 2);
   for (const h of headings) await expect(side.getByText(h, { exact: true })).toBeVisible();
   for (const l of links) await expect(side.getByRole("link", { name: l })).toBeVisible();
   return side;

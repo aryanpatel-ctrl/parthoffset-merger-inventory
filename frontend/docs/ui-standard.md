@@ -63,7 +63,7 @@ At most one sentence under the head, saying where the document stands and what i
 - **Every page:** every document page shows its connections here, not in a table of its own.
 
 ### 3.8 Side panel (`DocSidePanel`)
-From the `lg` width, a 240px panel on the left (owner 2026-11-15) lists who did what and when (created, submitted, approved…), then the document's connections. No document shows its connections on the right.
+From the `lg` width, a 240px panel on the right (owner 2026-11-16) lists who did what and when (created, submitted, approved…), then the document's connections, its related pages and lines; on a phone it comes under the content. A list keeps its status filters on the left (as ERPNext's list sidebar).
 
 ### 3.9 Activity (`ActivityFeed`)
 - **Where:** under the tabs, on every tab.

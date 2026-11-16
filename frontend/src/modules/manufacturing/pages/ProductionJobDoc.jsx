@@ -302,7 +302,7 @@ export default function ProductionJobDoc() {
         busy={busy}
       />
       <Flex gap={6} px={{ base: 3, md: 5 }} py={4} direction={{ base: "column", lg: "row" }} align="start">
-        <ErpSidebar testId="job-sidebar"
+        <ErpSidebar side="right" testId="job-sidebar"
           groups={[
             { label: "Material", count: conn.mrs.length + conn.issues.length, empty: "No MR yet",
               action: mayIssue ? { label: "+ Issue", onClick: start } : undefined,
