@@ -76,6 +76,7 @@ const svc = {
   dispatch: get('dist/modules/dispatch/dispatch.service.js', 'DispatchService'),
   cost: get('dist/modules/manufacturing/job-cost.service.js', 'JobCostService'),
   reports: get('dist/modules/manufacturing/manufacturing-reports.service.js', 'ManufacturingReportsService'),
+  lists: get('dist/modules/manufacturing/qc-check-list.service.js', 'QcCheckListService'),
   floor: get('dist/modules/stock/floor-top-up.service.js', 'FloorTopUpService'),
   storage: get('dist/modules/stock/storage-policy.service.js', 'StoragePolicyService'), storage: get('dist/modules/stock/storage-policy.service.js', 'StoragePolicyService'),
 };
@@ -538,8 +539,26 @@ const close = async () => {
   }
 };
 
+// ── after the fixes: the Job Sheet's own shortfall warning; the carton check list's step-only parameters ──
+const after = async () => {
+  for (const n of ['JS-2026-0003', 'JS-2026-0001', 'JS-2026-0002']) {
+    const [sh] = await q(`select id from documents where number = $1`, [n]);
+    const said = await asMe(async (ctx) => svc.sheets.checks(ctx, await svc.sheets.get(ctx, sh.id)));
+    note('info', `${n}: its checks`, said.filter((w) => /the steps give/.test(w)));
+  }
+  const WHEN = { 'Glue bond': ['pasting'], 'Coating, lamination and foil': ['coating', 'lamination', 'foil', 'spot_uv'], 'Size and creasing against the die drawing': ['die_cut'] };
+  for (const l of await asMe((ctx) => svc.lists.list(ctx, { stage: 'final' }))) {
+    if (!l.parameters.some((p) => WHEN[p.parameter])) continue;
+    await step(`${l.name}: its step-only parameters (${Object.keys(WHEN).join('; ')})`, () => asMe((ctx) => svc.lists.update(ctx, l.id, {
+      name: l.name, stage: l.stage, categoryIds: l.categoryIds,
+      parameters: l.parameters.map((p) => ({ parameter: p.parameter, numeric: p.numeric, min: p.min, max: p.max, expected: p.expected, unit: p.unit, whenOperations: WHEN[p.parameter] ?? p.whenOperations ?? [] })),
+    })).then((x) => ({ summary: x.parameters.filter((p) => p.whenOperations).map((p) => `${p.parameter}: ${p.whenOperations.join('/')}`).join('; ') })));
+  }
+};
+
 try {
   if (phase === 'probe') await probe();
+  if (phase === 'after') await after();
   if (phase === 'close' || phase === 'all') await close();
   if (phase === 'dispatch' || phase === 'all') await dispatch();
   if (phase === 'qc' || phase === 'all') await qc();

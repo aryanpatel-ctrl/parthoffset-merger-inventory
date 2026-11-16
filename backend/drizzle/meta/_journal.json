@@ -1016,6 +1016,13 @@
       "when": 1794982246623,
       "tag": "0144_buying_fixes",
       "breakpoints": true
+    },
+    {
+      "idx": 145,
+      "version": "7",
+      "when": 1794982346623,
+      "tag": "0145_qc_when_operations",
+      "breakpoints": true
     }
   ]
 }

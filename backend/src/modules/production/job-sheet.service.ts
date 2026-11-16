@@ -25,7 +25,8 @@ import { inScope, DataScope } from '../../core/authz/data-scope';
 import { QuantityChange } from '../sales/order-flow-hooks';
 import { OrdersService } from '../sales/orders.service';
 import { SobService } from '../sales/sob.service';
-import { checkProduction, closeReasonOf, closingOf, followedProduction, paperSheetsOf, pendingOf, positionsOf, positiveWhole, producedOf, remainingOf, sheetQuantityOf, wholeOrZero } from './domain/production-rules';
+import { checkProduction, closeReasonOf, closingOf, coloursOf, followedProduction, paperSheetsOf, pendingOf, positionsOf, positiveWhole, producedOf, remainingOf, sheetQuantityOf, wholeOrZero } from './domain/production-rules';
+import { cardRowsOf, JobPlanService, processOfSob } from './job-plan.service';
 import { checkSeparated, pageAgainstSheet, Separated, separatedAgainstSheet, SheetSize, unseparatedLamination } from './domain/sheet-checks';
 import { InkSide, plateWarnings, unreadSides, unreadWords } from './domain/ink-rules';
 import { revisionOf } from '../artwork/domain/artwork-rules';
@@ -133,7 +134,43 @@ export class JobSheetService {
     private readonly ink: InkCalculatorService,
     private readonly toolMaster: ToolsService,
     private readonly rules: MaterialRulesService,
+    private readonly plans: JobPlanService,
   ) {}
+
+  /**
+   * What the steps give, for each SOB of the sheet, from what it prints with its wastage, against what it asks (the
+   * Job Card's own plan: the routing, the machines' make-ready and running waste). Short: the wastage that would be
+   * enough. Said at planning, before the paper is bought (the ten-order scenario: every job fell 1–10% short, found only
+   * at Submit to Production)
+   */
+  async outputOf(ctx: Ctx, sheet: Awaited<ReturnType<JobSheetService['get']>>) {
+    const sobs = [];
+    for (const id of [...new Set(sheet.rows.map((r) => r.sobId))]) sobs.push(await this.sobs.get(ctx, id));
+    const card = {
+      number: sheet.number, plantId: sheet.plantId, paperCut: sheet.paperCut, paperSheets: paperSheetsOf(sheet), sheetQuantity: sheet.sheetQuantity, wastage: sheet.wastage,
+      machineId: sheet.machineId, process: { sobs: sobs.map((x) => processOfSob(x)), colours: coloursOf(sobs.flatMap((x) => [x.front, x.back])) }, rows: cardRowsOf(sheet),
+    };
+    const giveWith = async (wastage: number) => {
+      const plan = await this.plans.of(ctx, { ...card, wastage, paperSheets: paperSheetsOf({ ...sheet, wastage }) });
+      return [...new Set(card.rows.map((r) => r.sobId))].flatMap((sobId) => {
+        const last = plan.operations.filter((o) => o.sobId === sobId || o.sobId === null).at(-1);
+        const rows = card.rows.filter((r) => r.sobId === sobId);
+        return last ? [{ sobNumber: rows[0].sobNumber, gives: Math.floor(last.plannedOut), asks: rows.reduce((t, r) => t + r.productionQty, 0) }] : [];
+      });
+    };
+    const now = await giveWith(sheet.wastage);
+    const short = now.filter((o) => o.gives < o.asks);
+    if (!short.length) return { short: [], enough: null as number | null };
+    // The least wastage that gives every SOB what it asks (up to the sheets printed again: beyond that, a reprint)
+    let lo = sheet.wastage;
+    let hi = sheet.wastage + Math.max(sheet.sheetQuantity, 1);
+    if ((await giveWith(hi)).some((o) => o.gives < o.asks)) return { short, enough: null };
+    while (hi - lo > 1) {
+      const mid = Math.floor((lo + hi) / 2);
+      if ((await giveWith(mid)).some((o) => o.gives < o.asks)) lo = mid; else hi = mid;
+    }
+    return { short, enough: hi };
+  }
 
   private async plant(ctx: Ctx, plantId: string | undefined) {
     if (!plantId) throw new DomainError('Which plant prints it? (plantId)', 422);
@@ -471,6 +508,10 @@ export class JobSheetService {
       const order = await this.orders.get(ctx, r.orderId);
       const held = await this.toolMaster.heldFor(ctx, { productIds: order.productId ? [order.productId] : [], artworkNumbers: order.artworkNumber ? [order.artworkNumber] : [] });
       out.push(...toolWarnings(r.orderNumber, toolPicture(asked, held.map((t) => ({ id: t.id, kind: t.kind, code: t.code, name: t.name, ups: t.ups, artworkNumber: t.artworkNumber }))).needs, order.artworkKind === 'repeat'));
+    }
+    const output = await this.outputOf(ctx, sheet);
+    if (output.short.length) {
+      out.push(`${output.short.map((o) => `${o.sobNumber}: the steps give ${o.gives.toLocaleString('en-IN')} of ${o.asks.toLocaleString('en-IN')} pieces`).join(', ')} with ${sheet.wastage} sheets wastage (the machines' make-ready and running waste)${output.enough !== null ? `. About ${output.enough} sheets wastage would give them all` : ''}`);
     }
     return [...out, ...unseparatedLamination(laminating)];
   }
