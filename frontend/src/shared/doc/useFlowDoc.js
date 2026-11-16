@@ -51,8 +51,9 @@ export function useDocAction() {
   const { showSuccess, showError } = useCustomToast();
   const [busy, setBusy] = useState(false);
   /** Runs work(); says `done` when it went, or `failed` with the server's reason; the result, or null when refused */
-  // handle(err): a refusal the page answers itself (it asks a reason and sends again): true, and no message is shown
-  const act = useCallback(async (work, done, failed = "Not done", { handle } = {}) => {
+  // handle(err): a refusal the page answers itself (it asks a reason and sends again): true, and no message is shown.
+  // rethrow: the refusal is thrown, not shown: a dialog (ReasonDialog) shows it and keeps what was typed
+  const act = useCallback(async (work, done, failed = "Not done", { handle, rethrow } = {}) => {
     setBusy(true);
     try {
       const out = await work();
@@ -61,6 +62,7 @@ export function useDocAction() {
       await queryClient.invalidateQueries({ queryKey: [DOC_KEY] });
       return out ?? true;
     } catch (err) {
+      if (rethrow) throw err;
       if (!handle?.(err)) showError(failed, messageOf(err, failed));
       return null;
     } finally {

@@ -5,15 +5,13 @@ import PrintModal from "./PrintModal";
 import {
   POPrintTemplate,
   GRNPrintTemplate,
-  MIPrintTemplate,
-  JWCPrintTemplate,
 } from "../print-templates";
 
 /**
  * PrintButton Component
  * Button that opens print preview modal with appropriate template
  *
- * @param {string} template - Template type: 'po' | 'grn' | 'materialIssue' | 'jobWorkChallan'
+ * @param {string} template - Template type: 'po' | 'grn' (the others print from the server: shared/doc/openPdf)
  * @param {Object} data - Document data to print
  * @param {string} size - Button size
  * @param {string} label - Button label
@@ -32,10 +30,6 @@ const PrintButton = ({
     purchaseOrder: POPrintTemplate,
     grn: GRNPrintTemplate,
     goodsReceiptNote: GRNPrintTemplate,
-    materialIssue: MIPrintTemplate,
-    mi: MIPrintTemplate,
-    jobWorkChallan: JWCPrintTemplate,
-    jwc: JWCPrintTemplate,
   };
 
   // Map template names to modal titles
@@ -44,10 +38,6 @@ const PrintButton = ({
     purchaseOrder: "Purchase Order",
     grn: "Goods Receipt Note",
     goodsReceiptNote: "Goods Receipt Note",
-    materialIssue: "Material Issue Slip",
-    mi: "Material Issue Slip",
-    jobWorkChallan: "Job Work Challan",
-    jwc: "Job Work Challan",
   };
 
   const TemplateComponent = templateComponents[template];

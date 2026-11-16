@@ -727,6 +727,11 @@ const cardWith = async (o: Awaited<ReturnType<typeof order>>, extra: Partial<Job
 const allProcessInks = () => inT((ctx) => app.get(SettingsService).set(ctx, 'production.process_inks', { c: t.inks.c, m: t.inks.m, y: t.inks.y, k: t.inks.k }));
 
 const as = (name: string) => ({ Authorization: `Bearer ${t.users[name].token}` });
+/** A PDF over the screens' API: its status, whether it is a PDF, its file name */
+const pdfOf = async (url: string, who = 'planner') => {
+  const r = await http().get(url).set(as(who)).buffer(true).parse((res, done) => { const c: Buffer[] = []; res.on('data', (x: Buffer) => c.push(x)); res.on('end', () => done(null, Buffer.concat(c))); });
+  return [r.status, (r.body as Buffer).subarray(0, 4).toString(), String(r.headers['content-disposition'] ?? '').match(/filename="([^"]+)"/)?.[1] ?? null];
+};
 
 describe('the ink of a job, from its PDF (owner 2026-11-04)', () => {
   test('the plates of a PDF are read as they are: a Pantone is its own plate, and a CMYK read would have lost it', async () => {
@@ -2225,6 +2230,8 @@ describe('Submit to Production (manufacturing F2: ERPNext\'s Work Order submit, 
     expect(paperAfter).toBeCloseTo(paperBefore - 10, 3);
     const res = await http().get(`/compat/admin/production-jobs/${legacyId(j.card.id)}/pick-list`).set(as('planner'));
     expect([res.status, res.body.data.walk.length]).toEqual([200, after.walk.length]);
+    // For the store's walk, printed (the page's print came out blank)
+    expect(await pdfOf(`/compat/admin/production-jobs/${legacyId(j.card.id)}/pick-list/pdf`)).toEqual([200, '%PDF', `Pick-List-${j.card.number}.pdf`]);
   });
 
   // ── F4: Operation Cards, each step's entries (ERPNext: Job Card time logs) ──
@@ -2249,6 +2256,10 @@ describe('Submit to Production (manufacturing F2: ERPNext\'s Work Order submit, 
     const [sheeting, printing, packing] = (await inT((ctx) => jobs().job(ctx, j.card.id))).operations;
     expect([sheeting.label, printing.label, packing.label]).toEqual(['Sheeting', 'Printing', 'Packing']);
     expect((await inT((ctx) => opcs().get(ctx, sheeting.id))).totals.available).toBe(100);
+    // A step's sheets and pieces are whole; a waste line that is not a number is refused, not skipped
+    expect(await refusal(enter(sheeting.id, { good: 2.5 }))).toBe('Good: 2.5 is not a quantity of Sheets (whole numbers only)');
+    expect(await refusal(enter(sheeting.id, { good: 10, waste: [{ quantity: 'abc' }] }))).toBe('Waste line 1: the quantity is a number more than 0');
+    expect(await refusal(enter(sheeting.id, { good: 10, waste: [{ quantity: -3 }] }))).toBe('Waste line 1: the quantity is a number more than 0');
     expect(await refusal(enter(sheeting.id, { good: 101 }))).toBe(`${sheeting.number} can take at most 100 Sheets now: the paper issued to the job, less what it took (101 entered)`);
     const after = await enter(sheeting.id, { good: 100 });
     expect([after.status, after.totals.taken, after.totals.given, after.totals.available]).toEqual(['work_in_progress', 100, 200, 0]);
@@ -2511,6 +2522,7 @@ describe('Submit to Production (manufacturing F2: ERPNext\'s Work Order submit, 
     // Over the API: the card shows its checks; the store may not check
     const form = await http().get(`/compat/admin/process-quality-checks/opc/${legacyId(printingOp.id)}/form`).set(as('planner'));
     expect(form.body.data.checkList.name).toBe('OK sheet at printing');
+    expect(await pdfOf(`/compat/admin/process-quality-checks/${legacyId(ok.id)}/pdf`)).toEqual([200, '%PDF', `${ok.number}.pdf`]);
     expect((await http().post(`/compat/admin/process-quality-checks/opc/${legacyId(printingOp.id)}`).set(as('store')).send({})).status).toBe(403);
     const card = await http().get(`/compat/admin/operation-cards/${legacyId(printingOp.id)}`).set(as('planner'));
     expect(card.body.data.qualityChecks.map((c: { result: string }) => c.result)).toEqual(['rejected', 'accepted']);
@@ -2544,6 +2556,7 @@ describe('Submit to Production (manufacturing F2: ERPNext\'s Work Order submit, 
     const sent = await http().post(`${P}/receipt/${legacyId(prd.id)}`).set(as('planner')).send({ lines: [{ lineNo: 1, accepted: 300, rejected: 0 }] });
     expect([sent.status, sent.body.message]).toEqual([200, `${sent.body.data.number}: 300 accepted, 0 rejected`]);
     expect((await http().get(`${P}/${sent.body.data._id}`).set(as('planner'))).body.data.status).toBe('decided');
+    expect(await pdfOf(`${P}/${sent.body.data._id}/pdf`)).toEqual([200, '%PDF', `${sent.body.data.number}.pdf`]);
     expect((await http().post(`${P}/${sent.body.data._id}/cancel`).set(as('store')).send({ reason: 'wrong lot inspected' })).status).toBe(403);
   });
   // ── F7: Dispatch from FG (ERPNext: Delivery Note) ──
@@ -2913,6 +2926,7 @@ describe('Submit to Production (manufacturing F2: ERPNext\'s Work Order submit, 
     await enter(sheeting.id, { good: 100, runningMinutes: 30 });
     await enter(printingOp.id, { good: 200, runningMinutes: 60 });
     expect(await refusal(inT((ctx) => rework().corrective(ctx, printingOp.id, { quantity: 20, note: 'no' })))).toMatch(/Say why they are reworked/);
+    expect(await refusal(inT((ctx) => rework().corrective(ctx, printingOp.id, { quantity: 2.5, note: 'ink set-off, printed again' })))).toBe('Sheets are reworked in whole numbers (2.5)');
     const { id } = await inT((ctx) => rework().corrective(ctx, printingOp.id, { quantity: 20, note: 'ink set-off on 20 sheets, printed again' }));
     const card = await inT((ctx) => opcs().get(ctx, id));
     expect([card.kind, card.corrects?.number, card.totals.available, card.machineId]).toEqual(['corrective', printingOp.number, 20, t.machine]);
@@ -3279,10 +3293,14 @@ describe('Submit to Production (manufacturing F2: ERPNext\'s Work Order submit, 
     const ch = await inT((ctx) => work().create(ctx, packing.id, { vehicleNo: 'gj01ab1234', lines: [{ itemId: t.paper, quantity: 60, description: 'Printed cartons, sheets, for packing' }] }));
     expect([ch.number, ch.status, ch.vehicleNo, ch.value, ch.lines[0].outstanding, ch.dueBack > ch.challanDate]).toEqual([expect.stringMatching(/^JWC-\d{4}-\d{4}$/), 'sent', 'GJ01AB1234', 60, 60, true]);
     expect([await atPlace(j.card.id, 'wip'), await atPlace(j.card.id, 'vendor')]).toEqual([40, 60]);
+    // Its challan as a PDF, to travel with the goods (the page's print came out blank)
+    expect(await pdfOf(`/compat/admin/job-work/${legacyId(ch.id)}/pdf`)).toEqual([200, '%PDF', `${ch.number}.pdf`]);
     // Out at the job worker: no last receipt, no close
     expect((await inT((ctx) => jobs().closeCheck(ctx, j.card.id))).blocks.join(' | ')).toMatch(new RegExp(`Its work is still at the job worker on ${ch.number}`));
     // The inward: 55 sheets back, 5 used up there; the step's entry 300 good
     expect(await refusal(inT((ctx) => work().inward(ctx, ch.id, { lines: [{ lineNo: 1, back: 61 }], entry: { good: 300 } })))).toMatch(/only 60 .* is still at Shree Packers/);
+    // A word is refused (it reached the stock postings as NaN)
+    expect(await refusal(inT((ctx) => work().inward(ctx, ch.id, { lines: [{ lineNo: 1, back: 'abc', used: 5 }], entry: { good: 300 } } as never)))).toBe('Line 1: what came back is a number');
     const back = await inT((ctx) => work().inward(ctx, ch.id, { supplierDocNo: 'SP/45', lines: [{ lineNo: 1, back: 55, used: 5 }], entry: { good: 300 } }));
     expect([back.status, back.lines[0].back, back.lines[0].used, back.lines[0].outstanding]).toEqual(['received', 55, 5, 0]);
     expect([await atPlace(j.card.id, 'wip'), await atPlace(j.card.id, 'vendor')]).toEqual([95, 0]);
@@ -3405,6 +3423,9 @@ describe('Submit to Production (manufacturing F2: ERPNext\'s Work Order submit, 
     await inT((ctx) => app.get(StockLedgerService).post(ctx, { lines: [{ movementType: 'scrap_receipt', itemId: it.id, storageLocationId: yard.id, quantity: 50, rate: 18 }] }, { fromDocument: true }));
     expect(await refusal(inT((ctx) => scrap().sell(ctx, { plantId: t.ahd, buyer: 'Shree Kabadi', lines: [{ itemId: it.id, quantity: 51, rate: 22 }] })))).toMatch(/only 50 of Paper scrap is in the scrap yard/);
     expect(await refusal(inT((ctx) => scrap().sell(ctx, { plantId: t.ahd, buyer: ' ', lines: [{ itemId: it.id, quantity: 10, rate: 22 }] })))).toBe('Who buys it? (the buyer)');
+    // A blank price is asked, not taken as ₹0; a quantity that is not a number is refused, not dropped
+    expect(await refusal(inT((ctx) => scrap().sell(ctx, { plantId: t.ahd, buyer: 'Shree Kabadi', lines: [{ itemId: it.id, quantity: 10, rate: '' }] } as never)))).toBe('Line 1: the price is 0 or more');
+    expect(await refusal(inT((ctx) => scrap().sell(ctx, { plantId: t.ahd, buyer: 'Shree Kabadi', lines: [{ itemId: it.id, quantity: 'ten', rate: 22 }] } as never)))).toBe('Line 1: the quantity is a number more than 0');
     const sale = await inT((ctx) => scrap().sell(ctx, { plantId: t.ahd, buyer: 'Shree Kabadi', vehicleNo: 'gj01xy9', lines: [{ itemId: it.id, quantity: 40, rate: 22 }] }));
     expect([sale.number, sale.status, sale.amount, sale.bookValue, sale.vehicleNo]).toEqual([expect.stringMatching(/^SCS-\d{4}-\d{4}$/), 'posted', 880, 720, 'GJ01XY9']);
     expect(await yardKg()).toBe(10);

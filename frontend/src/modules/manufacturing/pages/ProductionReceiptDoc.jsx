@@ -40,8 +40,8 @@ export default function ProductionReceiptDoc() {
   if (!prd) return <DocLoading name="Production Receipt" />;
   const jobId = prd.job._id ?? prd.job.id;
   const cancel = async (reason) => {
+    await act(() => apiClient.post(`/production-jobs/receipts/${id}/cancel`, { reason }), `${prd.number} is cancelled`, "Not cancelled", { rethrow: true });
     setCancelling(false);
-    await act(() => apiClient.post(`/production-jobs/receipts/${id}/cancel`, { reason }), `${prd.number} is cancelled`, "Not cancelled");
   };
   const c = prd.cost;
   const checkId = prd.check?._id ?? prd.check?.id;

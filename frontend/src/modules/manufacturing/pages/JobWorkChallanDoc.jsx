@@ -8,6 +8,7 @@ import { ReasonDialog } from "../../../shared/doc";
 import DocLoading from "../../../shared/doc/DocLoading";
 import DocNotFound from "../../../shared/doc/DocNotFound";
 import { useDocAction, useFlowDoc } from "../../../shared/doc/useFlowDoc";
+import { openPdf } from "../../../shared/doc/openPdf";
 import { formatDate, formatMoney, formatNumber, timeAgo } from "../../../shared/doc/format.js";
 import { ErpCard, ErpGrid, ErpHeadline, ErpPageHead, ErpSection, ErpSidebar, IndicatorPill } from "../../../shared/erp";
 import { InwardDialog } from "../components/JobWorkDialogs";
@@ -42,9 +43,9 @@ export default function JobWorkChallanDoc() {
   };
   const cancel = async (reason) => {
     const what = cancelling;
+    if (what === "challan") await act(() => apiClient.post(`/job-work/${id}/cancel`, { reason }), `${ch.number} is cancelled`, "Not cancelled", { rethrow: true });
+    else await act(() => apiClient.post(`/job-work/${id}/inwards/${what}/cancel`, { reason }), `Inward ${what} cancelled`, "Not cancelled", { rethrow: true });
     setCancelling(null);
-    if (what === "challan") await act(() => apiClient.post(`/job-work/${id}/cancel`, { reason }), `${ch.number} is cancelled`, "Not cancelled");
-    else await act(() => apiClient.post(`/job-work/${id}/inwards/${what}/cancel`, { reason }), `Inward ${what} cancelled`, "Not cancelled");
   };
   // The job worker's bill (ERPNext: the Purchase Invoice of the subcontracted service): what they billed against what was charged
   const recordBill = async (v) => {
@@ -66,7 +67,7 @@ export default function JobWorkChallanDoc() {
         primary={mayChange && out ? { label: "Record inward", onClick: () => setReceiving(true) } : undefined}
         menus={[{ label: "Status", items: [{ label: "Cancel…", danger: true, hidden: !mayChange || ch.status !== "sent", onClick: () => setCancelling("challan") }] },
           { label: "Create", items: [{ label: "Job worker's bill", hidden: !mayChange || ch.status === "cancelled", onClick: () => setBilling(true) }] }]}
-        more={[{ label: "Print challan", onClick: () => window.print() }, { label: "Open the Operation Card", onClick: () => navigate(`/admin/manufacturing/operation-cards/${opcId}`) }, { label: "Reload", onClick: reload }]} busy={busy} />
+        more={[{ label: "Print challan", onClick: () => act(() => openPdf(`/job-work/${id}/pdf`, `${ch.number}.pdf`), null, "Not printed") }, { label: "Open the Operation Card", onClick: () => navigate(`/admin/manufacturing/operation-cards/${opcId}`) }, { label: "Reload", onClick: reload }]} busy={busy} />
       <Flex gap={6} px={{ base: 3, md: 5 }} py={4} direction={{ base: "column", lg: "row" }} align="start">
         <ErpSidebar side="right" testId="jwc-sidebar" groups={[
           { label: "Job worker", items: [{ label: ch.supplierName, sub: ch.gstin ? `GSTIN ${ch.gstin}` : "Unregistered" }] },

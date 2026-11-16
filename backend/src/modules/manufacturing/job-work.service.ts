@@ -203,7 +203,15 @@ export class JobWorkService {
     const today = await this.today(ctx, ch.companyId);
     const inwardDate = this.day(input.inwardDate, today, 'The inward date', today);
     if (inwardDate > today || inwardDate < ch.challanDate) throw new DomainError(`The inward date is between the challan's (${ch.challanDate}) and today`, 422);
-    const lines = (input.lines ?? []).map((l) => ({ lineNo: Number(l.lineNo), back: q3(Number(l.back ?? 0)), used: q3(Number(l.used ?? 0)) })).filter((l) => l.back > 0 || l.used > 0);
+    // A blank is 0; a word is refused, never let through to the stock postings as NaN
+    const amount = (v: unknown, at: string) => {
+      if (v === undefined || v === null || v === '') return 0;
+      const n = Number(v);
+      if (!Number.isFinite(n)) throw new DomainError(`${at} is a number`, 422);
+      return q3(n);
+    };
+    const lines = (input.lines ?? []).map((l, i) => ({ lineNo: Number(l.lineNo), back: amount(l.back, `Line ${l.lineNo ?? i + 1}: what came back`), used: amount(l.used, `Line ${l.lineNo ?? i + 1}: what was used there`) }))
+      .filter((l) => l.back !== 0 || l.used !== 0);
     if (!lines.length) throw new DomainError('Enter what came back (or was used up at the job worker)', 422);
     for (const l of lines) {
       const line = ch.lines.find((x) => x.lineNo === l.lineNo);

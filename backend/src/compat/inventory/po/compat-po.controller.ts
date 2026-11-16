@@ -366,7 +366,8 @@ export class CompatPoController {
       if (has('expectedDeliveryDate')) input.deliveryDate = dayOf(body.expectedDeliveryDate);
       if (has('modeOfTransport')) input.modeOfTransport = body.modeOfTransport || null;
       if (has('remarks')) input.remarks = body.remarks ?? null;
-      for (const k of ['freightCharges', 'packingCharges', 'otherCharges']) if (has(k)) input[k] = Number(body[k]) || 0;
+      // Blank is 0; anything else is sent as it is, so a negative or a word is refused, never made 0
+      for (const k of ['freightCharges', 'packingCharges', 'otherCharges']) if (has(k)) input[k] = body[k] === '' || body[k] === null ? 0 : Number(body[k]);
       if (has('paymentTerms') && body.paymentTerms) input.paymentTerms = body.paymentTerms;
       if (has('discountPercent') && body.discountPercent !== null) input.discountPercent = Number(body.discountPercent);
       if (lines) input.lines = lines;

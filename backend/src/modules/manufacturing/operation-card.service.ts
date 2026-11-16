@@ -3,6 +3,7 @@ import { and, asc, desc, eq, inArray, isNull, sql } from 'drizzle-orm';
 import { DocumentService } from '../../core/documents/documents.service';
 import { MIN_REASON } from '../../core/documents/lifecycle';
 import { DomainError } from '../../core/domain-error';
+import { assertUnitDecimals } from '../masters/domain/units';
 import { OrgService } from '../../core/org/org.service';
 import { SettingsService } from '../../core/settings/settings.service';
 import { localToday } from '../../common/local-dates';
@@ -230,10 +231,14 @@ export class OperationCardService {
     const running = minutes(input.runningMinutes, 'Running time');
     const good = Number(input.good ?? 0);
     if (!Number.isFinite(good) || good < 0) throw new DomainError('Good is 0 or more', 422);
+    assertUnitDecimals(good, op.unitOut, 'Good');
     const wasteLines = [];
     for (const [i, w] of (input.waste ?? []).entries()) {
-      const quantity = Number(w?.quantity);
-      if (!(quantity > 0)) continue;
+      // A blank or 0 line is left out; a word or a negative is refused, never skipped
+      if (w?.quantity === undefined || w?.quantity === null || (w.quantity as unknown) === '' || Number(w.quantity) === 0) continue;
+      const quantity = Number(w.quantity);
+      if (!Number.isFinite(quantity) || quantity < 0) throw new DomainError(`Waste line ${i + 1}: the quantity is a number more than 0`, 422);
+      assertUnitDecimals(quantity, op.unitIn, `Waste line ${i + 1}`);
       const phase = w?.phase === 'make_ready' ? 'make_ready' : 'running';
       wasteLines.push({ phase, reasonId: await this.wasteReason(ctx, w?.reasonId, `Waste line ${i + 1}`), quantity });
     }
@@ -330,7 +335,8 @@ export class OperationCardService {
 
   /** Floor stock the entry used (D4): out of the plant's Production Floor against the job's MR line, its oldest lots first */
   private async useFloorStock(ctx: Ctx, op: { id: string; number: string; plantId: string }, jobNumber: string, rowId: string, rowNo: number, offered: Awaited<ReturnType<OperationCardService['floorLinesOf']>>, asked: NonNullable<EntryInput['materials']>) {
-    const lines = asked.filter((m) => Number(m?.quantity) > 0);
+    const lines = asked.filter((m) => !(m?.quantity === undefined || m?.quantity === null || (m.quantity as unknown) === '' || Number(m.quantity) === 0));
+    for (const [i, m] of lines.entries()) if (!(Number.isFinite(Number(m.quantity)) && Number(m.quantity) > 0)) throw new DomainError(`Material line ${i + 1}: the quantity is a number more than 0`, 422);
     if (!lines.length) return;
     const floor = (await this.org.manufacturingPlaces(ctx, op.plantId)).production;
     if (!floor) throw new DomainError('The plant has no Production Floor: set one up (Organisation) to record the floor stock a step uses', 409);
@@ -338,6 +344,7 @@ export class OperationCardService {
       const line = offered.find((l) => l.mrLineId === m.mrLineId);
       if (!line) throw new DomainError(`Material line ${i + 1} is not floor stock this job still holds`, 422);
       const quantity = q3(Number(m.quantity));
+      assertUnitDecimals(quantity, line.uom, `"${line.itemName}"`);
       if (q3(quantity - line.stillToUse) > 0) throw new DomainError(`"${line.itemName}": the job holds ${line.stillToUse} ${line.uom} of it (${quantity} entered): raise a supplementary MR for more`, 422);
       const lots = (await this.ledger.balances(ctx, { itemId: line.itemId, storageLocationId: floor.id, stockType: 'unrestricted', freeOnly: true }))
         .filter((l) => !l.expired && l.quantity > 0).sort((a, b) => String(a.expiryDate ?? '9999').localeCompare(String(b.expiryDate ?? '9999')) || a.batch.localeCompare(b.batch));

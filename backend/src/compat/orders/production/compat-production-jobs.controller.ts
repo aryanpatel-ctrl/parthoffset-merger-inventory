@@ -1,4 +1,7 @@
-import { Body, Get, HttpCode, Param, Post, Query } from '@nestjs/common';
+import { Body, Get, HttpCode, Param, Post, Query, Res } from '@nestjs/common';
+import type { Response } from 'express';
+import { CompanyProfileService } from '../../../integration/company-profile.service';
+import { pickListPdf } from '../../../integration/pdf/manufacturing-pdfs';
 import { Principal } from '../../../core/authz/authz';
 import { DocumentService } from '../../../core/documents/documents.service';
 import { DbService } from '../../../db/db.service';
@@ -14,6 +17,7 @@ import { JOB_CARD } from '../../../modules/sales/order-flow-hooks';
 import { CompatController, oldOk } from '../../compat-http';
 import { mongoIds } from '../../compat-shapes';
 import { oldPaging, ownedDoc, plantFor, plantsFor, readAs, runAs, textOf } from '../orders-shared';
+import { fileNameOf, headOf, sendPdf } from './manufacturing-prints';
 
 const CARD = 'jobcardgenerate';
 const NOT_FOUND = 'Job Card not found';
@@ -26,7 +30,7 @@ const reasonOf = (b: Body) => (typeof b?.reason === 'string' ? b.reason : null);
  */
 @CompatController('production-jobs')
 export class CompatProductionJobsController {
-  constructor(private readonly db: DbService, private readonly docs: DocumentService, private readonly jobs: ProductionJobService, private readonly receipts: ProductionReceiptService, private readonly costs: JobCostService, private readonly rework: ReworkService, private readonly planning: MachinePlanningService) {}
+  constructor(private readonly db: DbService, private readonly docs: DocumentService, private readonly jobs: ProductionJobService, private readonly receipts: ProductionReceiptService, private readonly costs: JobCostService, private readonly rework: ReworkService, private readonly planning: MachinePlanningService, private readonly profiles: CompanyProfileService) {}
 
   /** The list: ?status= one of open, not_started, in_process, stopped, completed, closed (none: all of them), ?q=, ?plantId= (none: every plant the user may see) */
   @Get()
@@ -155,6 +159,21 @@ export class CompatProductionJobsController {
   }
 
   /** Its Pick List: where each of its MRs' open lines is picked from, by bin, and what is short */
+  /** The Pick List as a PDF for the store's walk: bin by bin, a line to write what was picked */
+  @Get(':id/pick-list/pdf')
+  @RequirePermission(`${CARD}_read`)
+  async pickListPdf(@Auth() who: Principal, @Param('id') id: string, @Res() res: Response) {
+    const file = await readAs(this.db, who, async (ctx) => {
+      const uuid = await ownedDoc(this.docs, ctx, who, id, JOB_CARD, `${CARD}_read`, NOT_FOUND);
+      const p = await this.jobs.pickList(ctx, uuid);
+      return {
+        name: fileNameOf(`Pick-List-${p.job.number}`),
+        content: await pickListPdf({ ...await headOf(ctx, this.profiles, (await this.docs.get(ctx, uuid)).companyId), jobNumber: p.job.number ?? '', today: String(p.today), walk: p.walk, short: p.short }),
+      };
+    });
+    sendPdf(res, file.name, file.content);
+  }
+
   @Get(':id/pick-list')
   @RequirePermission(`${CARD}_read`)
   async pickList(@Auth() who: Principal, @Param('id') id: string) {

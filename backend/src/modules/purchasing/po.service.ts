@@ -5,6 +5,7 @@ import { AuditService } from '../../core/audit/audit.service';
 import { assertCan, Principal } from '../../core/authz/authz';
 import { DocumentService } from '../../core/documents/documents.service';
 import { DomainError } from '../../core/domain-error';
+import { paymentTermsOf } from './domain/payment-terms';
 import { OutboxService } from '../../core/events/outbox.service';
 import { calculateDocument } from '../../core/money/gst-engine';
 import { SettingsService } from '../../core/settings/settings.service';
@@ -98,6 +99,9 @@ export interface PoUpdate {
   /** The supplier's contact for this order (the current app's PO contact person and phone; null: the supplier master's) */
   contactPerson?: string | null;
   contactPhone?: string | null;
+  /** A direct PO's own terms and discount (a PO from a quote: locked, refused when changed) */
+  paymentTerms?: string;
+  discountPercent?: number;
 }
 
 /**
@@ -280,12 +284,24 @@ export class PoService {
     const inRevision = po.revisionOpen && ['sent', 'partially_received'].includes(po.status);
     if (po.status !== 'draft' && !inRevision) throw new DomainError(`${po.label} is ${po.status.replace(/_/g, ' ')}: only a draft PO is edited`, 409);
     // What the quote fixed is refused, not ignored (the current app): its payment terms and its rates
-    const asked = input as PoUpdate & { paymentTerms?: unknown; discountPercent?: unknown };
+    const asked = input;
     if (asked.paymentTerms !== undefined && po.termsLocked && asked.paymentTerms !== po.paymentTerms) throw new DomainError(`The payment terms of ${po.label} come from its RFQ (locked): they can't be changed on the PO`, 422);
     if (asked.discountPercent !== undefined && po.termsLocked && asked.discountPercent !== po.discountPercent) throw new DomainError(`The discount of ${po.label} comes from the quote (locked)`, 422);
     for (const change of (input.lines || []) as { lineId: string; rate?: unknown }[]) {
       const line = po.lines.find((l) => l.id === change.lineId);
       if (line && change.rate !== undefined && line.rateLocked && change.rate !== line.rate) throw new DomainError(`Line ${line.lineNo}: the rate comes from the quote (locked): it can't be changed on the PO`, 422);
+    }
+    // What is not locked is the buyer's: checked, never taken as 0 or ignored
+    const paymentTerms = asked.paymentTerms === undefined || po.termsLocked ? po.paymentTerms : paymentTermsOf(String(asked.paymentTerms));
+    let discountPercent = po.discountPercent;
+    if (asked.discountPercent !== undefined && !po.termsLocked) {
+      const d = asked.discountPercent as unknown;
+      if (!(typeof d === 'number' && Number.isFinite(d) && d >= 0 && d <= 100)) throw new DomainError('The discount is a % from 0 to 100', 422);
+      discountPercent = d;
+    }
+    for (const [field, label] of [['freightCharges', 'Freight'], ['packingCharges', 'Packing charges'], ['otherCharges', 'Other charges']] as const) {
+      const v = input[field] as unknown;
+      if (v !== undefined && !(typeof v === 'number' && Number.isFinite(v) && v >= 0)) throw new DomainError(`${label} is an amount of 0 or more`, 422);
     }
     if (input.modeOfTransport && !TRANSPORT_MODES.includes(input.modeOfTransport)) throw new DomainError(`Mode of transport is one of: ${TRANSPORT_MODES.join(', ')}`, 422);
     const today = await this.today(ctx, po.companyId);
@@ -328,7 +344,9 @@ export class PoService {
     const charges = {
       freightCharges: input.freightCharges ?? po.freightCharges, packingCharges: input.packingCharges ?? po.packingCharges, otherCharges: input.otherCharges ?? po.otherCharges,
     };
-    const money = calculateDocument({ items: lines, discountPercent: po.discountPercent, ...charges, isInterState: po.isInterState });
+    const money = calculateDocument({ items: lines, discountPercent, ...charges, isInterState: po.isInterState });
+    if (paymentTerms !== po.paymentTerms) changes.push({ field: 'paymentTerms', from: po.paymentTerms, to: paymentTerms });
+    if (discountPercent !== po.discountPercent) changes.push({ field: 'discountPercent', from: po.discountPercent, to: discountPercent });
     for (const field of ['deliveryDate', 'modeOfTransport', 'remarks'] as const) {
       if (input[field] !== undefined && (input[field] || null) !== po[field]) changes.push({ field, from: po[field], to: input[field] || null });
     }
@@ -341,6 +359,7 @@ export class PoService {
       ...(input.remarks !== undefined ? { remarks: input.remarks?.trim() || null } : {}),
       ...(input.contactPerson !== undefined ? { contactPerson: typeof input.contactPerson === 'string' ? input.contactPerson.trim().slice(0, 120) || null : null } : {}),
       ...(input.contactPhone !== undefined ? { contactPhone: typeof input.contactPhone === 'string' ? input.contactPhone.trim().slice(0, 30) || null : null } : {}),
+      ...(paymentTerms !== po.paymentTerms ? { paymentTerms } : {}),
       ...this.moneyColumns(money), updatedAt: new Date(),
     }).where(eq(purchaseOrders.id, poId));
     if (removed.length) await ctx.tx.delete(poLines).where(inArray(poLines.id, removed));
