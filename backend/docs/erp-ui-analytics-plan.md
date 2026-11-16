@@ -123,6 +123,19 @@ Days are working days for one developer. Each phase is tested on its own: only i
 | **4. Missing features** | Close the business gaps | FG disposal (gap 8). Return after acceptance (gap 9). In-process QC as a gate (setting stop / warn). Entry needs time (setting). Stop / Close end timers. Change machine on a card. Gang-job cost split. Supplier MOQ, pack and lead time read at RFQ / PO. Incoming QC readings (GSM, caliper, moisture). Consumption issue for spares. Purchase and stock reports (gap 15). Value revaluation. Customer return. Then, if wanted: rate contracts, customer-provided board, operator kiosk with scan, machine OEE | 12–15 | 1 (2 and 3 for their screens) | A test per feature; the ten-order scenario re-run for FG disposal, returns and cost split, on both systems where ERPNext has it |
 | **5. Clean-up** | One way to do each thing | Create forms become a "new" mode on the Doc pages (PO first, then MR, GRN, MI, SA, RFQ), then delete the 6 forms. One doc kit. Statuses only from `statusRegistry`, one StepBar. Compat helpers and one activity mapper. Lock / children helpers. One time-zone source, one `_pct` naming (with a migration of stored values). About −7,000 to −8,500 frontend lines and −500 to −800 backend lines | 10–15 | 2, 3 | The existing e2e journey suites after each document moves; the full run once at the end |
 
+**Phase 0 done (2026-11-16):**
+- **Prints.** Job Work Challan, FG QC report, in-process check and Pick List print as server PDFs (`integration/pdf/manufacturing-pdfs.ts`, `GET …/pdf`), opened from the page by `shared/doc/openPdf.js`.
+- **GRN.** A GRN whose send to QC is refused opens as its draft, so a second click can't make a second one.
+- **Reason dialogs.** On 8 manufacturing pages they stay open on a refusal and show it (`act(…, { rethrow: true })`).
+- **PO edits.** A direct PO's discount and terms are kept when edited; a bad discount, terms or negative charge is refused.
+- **Bad numbers are refused, not dropped or set to 0:**
+  - fractions of a sheet or piece on an entry;
+  - waste or floor quantities that are not numbers;
+  - a word on a job-work inward;
+  - a fractional rework;
+  - a blank scrap price.
+- **Dead code.** 8 files deleted (−1,838 lines).
+
 **Total: about 46–61 working days.** Phases 0 and 1 come first and are the same for both modules. After that, inventory (2) and manufacturing (3) can go in either order, and phase 4 items can start as soon as their screen exists.
 
 ## 6. Decisions the owner must take

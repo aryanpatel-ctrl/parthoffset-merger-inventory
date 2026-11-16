@@ -8,6 +8,7 @@ import { ReasonDialog } from "../../../shared/doc";
 import DocLoading from "../../../shared/doc/DocLoading";
 import DocNotFound from "../../../shared/doc/DocNotFound";
 import { useDocAction, useFlowDoc } from "../../../shared/doc/useFlowDoc";
+import { openPdf } from "../../../shared/doc/openPdf";
 import { formatDate, formatNumber, timeAgo } from "../../../shared/doc/format.js";
 import { ErpCard, ErpGrid, ErpHeadline, ErpPageHead, ErpSection, ErpSidebar, IndicatorPill } from "../../../shared/erp";
 
@@ -30,8 +31,8 @@ export default function ProcessQcDoc() {
   const jobId = q.job._id ?? q.job.id;
   const failedRows = (q.checks ?? []).filter((c) => c.result === "fail");
   const cancel = async (reason) => {
+    await act(() => apiClient.post(`/process-quality-checks/${id}/cancel`, { reason }), `${q.number} is cancelled`, "Not cancelled", { rethrow: true });
     setCancelling(false);
-    await act(() => apiClient.post(`/process-quality-checks/${id}/cancel`, { reason }), `${q.number} is cancelled`, "Not cancelled");
   };
   return (
     <Box bg="bg.subtle" minH="100%">
@@ -39,7 +40,7 @@ export default function ProcessQcDoc() {
       <ErpPageHead title={q.number} subtitle={`${q.opc.number} · ${q.job.number} · ${formatDate(q.inspectionDate)}`}
         indicator={<span data-testid="pqc-status"><IndicatorPill label={q.status === "cancelled" ? "Cancelled" : q.result === "rejected" ? "Rejected" : "Accepted"} color={q.status === "cancelled" ? "gray" : q.result === "rejected" ? "red" : "green"} /></span>}
         menus={[{ label: "Status", items: [{ label: "Cancel…", danger: true, hidden: !hasPermission("jobcardgenerate_update") || q.status === "cancelled", onClick: () => setCancelling(true) }] }]}
-        more={[{ label: "Print", onClick: () => window.print() }, { label: "Open the Operation Card", onClick: () => navigate(`/admin/manufacturing/operation-cards/${opcId}`) }]} busy={busy} />
+        more={[{ label: "Print", onClick: () => act(() => openPdf(`/process-quality-checks/${id}/pdf`, `${q.number}.pdf`), null, "Not printed") }, { label: "Open the Operation Card", onClick: () => navigate(`/admin/manufacturing/operation-cards/${opcId}`) }]} busy={busy} />
       <Flex gap={6} px={{ base: 3, md: 5 }} py={4} direction={{ base: "column", lg: "row" }} align="start">
         <ErpSidebar side="right" testId="pqc-sidebar" groups={[
           { label: "Checked", items: [{ label: q.opc.number, sub: "Operation Card", to: `/admin/manufacturing/operation-cards/${opcId}` }] },

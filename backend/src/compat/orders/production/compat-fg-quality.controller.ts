@@ -1,4 +1,7 @@
-import { Body, Get, HttpCode, Param, Post, Query } from '@nestjs/common';
+import { Body, Get, HttpCode, Param, Post, Query, Res } from '@nestjs/common';
+import type { Response } from 'express';
+import { CompanyProfileService } from '../../../integration/company-profile.service';
+import { fgQcPdf } from '../../../integration/pdf/manufacturing-pdfs';
 import { Principal } from '../../../core/authz/authz';
 import { DocumentService } from '../../../core/documents/documents.service';
 import { DbService } from '../../../db/db.service';
@@ -12,6 +15,7 @@ import { platformId } from '../../compat-ids';
 import { CompatController, oldOk } from '../../compat-http';
 import { mongoIds } from '../../compat-shapes';
 import { ownedDoc, plantFor, plantsFor, readAs, runAs, textOf } from '../orders-shared';
+import { fileNameOf, headOf, sendPdf } from './manufacturing-prints';
 
 const READ = 'jobcardgenerate_read';
 const DECIDE = 'jobcardgenerate_update';
@@ -30,7 +34,7 @@ export const readingsOf = (v: unknown): Partial<QcReading>[] | undefined => (Arr
 
 @CompatController('fg-quality-checks')
 export class CompatFgQualityController {
-  constructor(private readonly db: DbService, private readonly docs: DocumentService, private readonly checks: FgQualityService, private readonly reworks: ReworkService) {}
+  constructor(private readonly db: DbService, private readonly docs: DocumentService, private readonly checks: FgQualityService, private readonly reworks: ReworkService, private readonly profiles: CompanyProfileService) {}
 
   @Get()
   @RequirePermission(READ)
@@ -73,6 +77,25 @@ export class CompatFgQualityController {
       });
     });
     return oldOk(`${done.number}: ${done.totals.accepted} accepted, ${done.totals.rejected} rejected`, mongoIds(done));
+  }
+
+  /** The QC report as a PDF: each lot accepted and rejected, each product's readings */
+  @Get(':id/pdf')
+  @RequirePermission(READ)
+  async pdf(@Auth() who: Principal, @Param('id') id: string, @Res() res: Response) {
+    const file = await readAs(this.db, who, async (ctx) => {
+      const uuid = await ownedDoc(this.docs, ctx, who, id, FQC, READ, 'FG Quality Check not found');
+      const q = await this.checks.get(ctx, uuid);
+      return {
+        name: fileNameOf(q.number ?? 'QC'),
+        content: await fgQcPdf({
+          ...await headOf(ctx, this.profiles, (await this.docs.get(ctx, uuid)).companyId), number: q.number ?? '', inspectionDate: String(q.inspectionDate), cancelled: q.status === 'cancelled',
+          inspector: q.inspector, sampleSize: q.sampleSize === null ? null : Number(q.sampleSize), note: q.note, receiptNumber: q.receipt.number, jobNumber: q.job.number,
+          lines: q.lines.map((l) => ({ ...l, checks: l.checks ?? [] })),
+        }),
+      };
+    });
+    sendPdf(res, file.name, file.content);
   }
 
   @Get(':id')

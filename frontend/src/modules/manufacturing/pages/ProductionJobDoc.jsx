@@ -88,16 +88,16 @@ export default function ProductionJobDoc() {
   const check = job.check;
   const blocked = !!check && check.blocks.length > 0;
   const warns = !!check && check.warnings.length > 0;
-  const post = (path, body, done, words) => act(() => apiClient.post(`/production-jobs/${id}/${path}`, body ?? {}), done, words);
+  const post = (path, body, done, words, opts) => act(() => apiClient.post(`/production-jobs/${id}/${path}`, body ?? {}), done, words, opts);
   const submit = (reason) => post("submit", reason ? { reason } : {}, `${job.number} submitted to production`, "Not submitted");
   const answer = async (reason) => {
     const kind = asking;
+    if (kind === "submit") await post("submit", { reason }, `${job.number} submitted to production`, "Not submitted", { rethrow: true });
+    else if (kind === "withdraw") await post("withdraw", { reason }, `${job.number} is open again`, "Not taken back", { rethrow: true });
+    else if (kind === "stop") await post("stop", { reason }, `${job.number} stopped`, "Not stopped", { rethrow: true });
+    else if (kind === "reopenClosed") await post("reopen-closed", { reason }, `${job.number} re-opened`, "Not re-opened", { rethrow: true });
+    else if (kind === "leftovers") await post("return-leftovers", { reason, returnTo }, "Leftovers returned", "Not returned", { rethrow: true });
     setAsking(null);
-    if (kind === "submit") await submit(reason);
-    else if (kind === "withdraw") await post("withdraw", { reason }, `${job.number} is open again`, "Not taken back");
-    else if (kind === "stop") await post("stop", { reason }, `${job.number} stopped`, "Not stopped");
-    else if (kind === "reopenClosed") await post("reopen-closed", { reason }, `${job.number} re-opened`, "Not re-opened");
-    else if (kind === "leftovers") await post("return-leftovers", { reason, returnTo }, "Leftovers returned", "Not returned");
   };
   // F11: a reprint (its reasons read when asked), a product stopped or resumed
   const openReprint = async () => {
@@ -109,10 +109,11 @@ export default function ProductionJobDoc() {
   };
   const stopOrResume = async (reason) => {
     const p = stopping;
+    await post(`products/${p.sobId?._id ?? p.sobId}/${p.stopped ? "resume" : "stop"}`, { reason }, p.stopped ? `${p.productName} resumed` : `${p.productName} stopped`, p.stopped ? "Not resumed" : "Not stopped", { rethrow: true });
     setStopping(null);
-    await post(`products/${p.sobId?._id ?? p.sobId}/${p.stopped ? "resume" : "stop"}`, { reason }, p.stopped ? `${p.productName} resumed` : `${p.productName} stopped`, p.stopped ? "Not resumed" : "Not stopped");
   };
   const close = async (reason) => {
+    // CloseJobDialog stays open on a refusal (shown as a toast); closed once done
     if (await post("close", { reason }, `${job.number} closed`, "Not closed")) setClosing(false);
   };
   const hasLeftovers = (job.wip ?? []).length > 0;

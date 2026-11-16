@@ -82,8 +82,8 @@ export default function DowntimeEntryDoc() {
   };
   const endNow = () => act(() => apiClient.post(`/downtime-entries/${id}/end`, {}), "The machine runs again", "Not ended");
   const cancel = async (why) => {
+    await act(() => apiClient.post(`/downtime-entries/${id}/cancel`, { reason: why }), `${doc.number} is cancelled`, "Not cancelled", { rethrow: true });
     setCancelling(false);
-    await act(() => apiClient.post(`/downtime-entries/${id}/cancel`, { reason: why }), `${doc.number} is cancelled`, "Not cancelled");
   };
 
   const primary = !editable ? undefined

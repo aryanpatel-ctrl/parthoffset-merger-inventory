@@ -1,4 +1,7 @@
-import { Body, Get, HttpCode, Param, Post, Query } from '@nestjs/common';
+import { Body, Get, HttpCode, Param, Post, Query, Res } from '@nestjs/common';
+import type { Response } from 'express';
+import { CompanyProfileService } from '../../../integration/company-profile.service';
+import { jobWorkChallanPdf } from '../../../integration/pdf/manufacturing-pdfs';
 import { Principal } from '../../../core/authz/authz';
 import { DocumentService } from '../../../core/documents/documents.service';
 import { DbService } from '../../../db/db.service';
@@ -10,6 +13,7 @@ import { platformId } from '../../compat-ids';
 import { CompatController, oldOk } from '../../compat-http';
 import { mongoIds } from '../../compat-shapes';
 import { ownedDoc, plantFor, plantsFor, readAs, runAs, textOf } from '../orders-shared';
+import { fileNameOf, headOf, sendPdf, supplierParty } from './manufacturing-prints';
 
 const READ = 'jobcardgenerate_read';
 const SEND = 'jobcardgenerate_update';
@@ -23,7 +27,7 @@ type Body = Record<string, unknown> | undefined;
  */
 @CompatController('job-work')
 export class CompatJobWorkController {
-  constructor(private readonly db: DbService, private readonly docs: DocumentService, private readonly work: JobWorkService) {}
+  constructor(private readonly db: DbService, private readonly docs: DocumentService, private readonly work: JobWorkService, private readonly profiles: CompanyProfileService) {}
 
   /** ?status= out (at the job worker), received, cancelled (none: all), ?q=, ?plantId= */
   @Get()
@@ -65,6 +69,24 @@ export class CompatJobWorkController {
       });
     });
     return oldOk(`${done.number}: sent to ${done.supplierName}`, mongoIds(done));
+  }
+
+  /** The challan as a PDF (GST rule 55): it travels with the goods, both parties' GSTIN, HSN and value on it */
+  @Get(':id/pdf')
+  @RequirePermission(READ)
+  async pdf(@Auth() who: Principal, @Param('id') id: string, @Res() res: Response) {
+    const file = await readAs(this.db, who, async (ctx) => {
+      const ch = await this.work.get(ctx, await ownedDoc(this.docs, ctx, who, id, JWC, READ, NOT_FOUND));
+      return {
+        name: fileNameOf(ch.number),
+        content: await jobWorkChallanPdf({
+          ...await headOf(ctx, this.profiles, ch.companyId), number: ch.number, challanDate: String(ch.challanDate), dueBack: ch.dueBack ? String(ch.dueBack) : null, cancelled: ch.status === 'cancelled',
+          jobWorker: await supplierParty(ctx, ch.supplierId), jobNumber: ch.jobNumber, opcNumber: ch.opcNumber, operation: ch.operation, vehicleNo: ch.vehicleNo, note: ch.note,
+          lines: ch.lines.map((l) => ({ description: l.description ?? '', itemName: l.itemName, hsn: l.hsn, batch: l.batch, quantity: l.quantity, uom: l.uom, value: l.value })),
+        }),
+      };
+    });
+    sendPdf(res, file.name, file.content);
   }
 
   @Get(':id')

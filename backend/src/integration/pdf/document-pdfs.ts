@@ -12,7 +12,7 @@ import { clean, GREY, PAGE, PdfWriter, plain } from './pdf-writer';
 export interface Party { name: string; code?: string | null; address?: string | null; city?: string | null; state?: string | null; pincode?: string | null; gstin?: string | null; phone?: string | null; email?: string | null }
 export interface Logo { content: Buffer; mimeType: string }
 
-const partyLines = (p: Party): { t: string; b?: boolean }[] => [
+export const partyLines = (p: Party): { t: string; b?: boolean }[] => [
   { t: p.name, b: true },
   ...(p.address ? [{ t: p.address }] : []),
   ...([p.city, p.state, p.pincode].filter(Boolean).length ? [{ t: [p.city, p.state, p.pincode].filter(Boolean).join(', ') }] : []),

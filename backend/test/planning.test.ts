@@ -230,6 +230,13 @@ describe('a Purchase Requisition', () => {
     expect(await listed()).toMatchObject({ status: 'approved', buying: 'to_buy' });
     const made = await s.inT(async (ctx) => app.get(DirectPoService).create(ctx, undefined, { supplierId: s.t.local, mrId: prq.id, deliveryDate: inDays(30), modeOfTransport: 'road', paymentTerms: 'net_30', lines: [{ itemId: s.t.paper, mrLineId: prq.lines[0].id, quantity: 1000, rate: 2 }] } as never), 'nita');
     const pos = app.get(PoService);
+    // A direct PO's own discount and terms are kept when edited (they were silently ignored); bad ones are refused
+    const edited = await s.inT((ctx) => pos.update(ctx, made.id, { discountPercent: 5, paymentTerms: 'net_45' }), 'nita');
+    expect([edited.discountPercent, edited.paymentTerms, edited.taxableAmount]).toEqual([5, 'net_45', 1900]);
+    expect(await refusal(s.inT((ctx) => pos.update(ctx, made.id, { discountPercent: 120 }), 'nita'))).toBe('The discount is a % from 0 to 100');
+    expect(await refusal(s.inT((ctx) => pos.update(ctx, made.id, { paymentTerms: 'net_400' }), 'nita'))).toMatch(/^Choose payment terms from the list/);
+    expect(await refusal(s.inT((ctx) => pos.update(ctx, made.id, { freightCharges: -500 }), 'nita'))).toBe('Freight is an amount of 0 or more');
+    await s.inT((ctx) => pos.update(ctx, made.id, { discountPercent: 0 }), 'nita');
     const po = await s.inT(async (ctx) => pos.send(ctx, made.id, 'manual', await s.who('nita')), 'nita');
     expect(await listed()).toMatchObject({ status: 'approved', buying: 'ordered' });
     const line = po.lines[0].id;

@@ -7,9 +7,7 @@
 export { default as StatusFlowStepper } from './StatusFlowStepper';
 export { getStepForStatus, STATUS_CONFIGS, DEFAULT_STEPS } from '../utils/stepView.js';
 export { default as StepBar, StepViewingLine, DiscardStepDialog } from './StepBar';
-export { default as StatusTimeline } from './StatusTimeline';
 export { default as DocumentInfoCard } from './DocumentInfoCard';
-export { default as DocumentHistorySection } from './DocumentHistorySection';
 
 // KPI Components (Phase 3)
 export { default as KPICard } from './KPICard';

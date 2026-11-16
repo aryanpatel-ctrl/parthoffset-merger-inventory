@@ -36,8 +36,9 @@ export default function ScrapYard() {
   };
   const cancel = async (reason) => {
     const s = cancelling;
+    await act(() => apiClient.post(`/scrap/sales/${s._id ?? s.id}/cancel`, { reason }), `${s.number} is cancelled`, "Not cancelled", { rethrow: true });
     setCancelling(null);
-    if (await act(() => apiClient.post(`/scrap/sales/${s._id ?? s.id}/cancel`, { reason }), `${s.number} is cancelled`, "Not cancelled")) read();
+    read();
   };
   return (
     <Box bg="bg.subtle" minH="100%" data-testid="scrap-yard">

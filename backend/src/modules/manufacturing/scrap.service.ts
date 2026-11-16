@@ -118,11 +118,14 @@ export class ScrapService {
     const today = localToday(plant.timeZone);
     const saleDate = String(input.saleDate || today).slice(0, 10);
     if (!/^\d{4}-\d{2}-\d{2}$/.test(saleDate) || saleDate > today) throw new DomainError(`The sale date is a date like ${today}, not in the future`, 422);
-    const lines = (input.lines ?? []).filter((l) => Number(l?.quantity) > 0);
+    // A blank or 0 line is left out; a word or a negative is refused, never dropped
+    const lines = (input.lines ?? []).filter((l) => !(l?.quantity === undefined || l?.quantity === null || (l.quantity as unknown) === '' || Number(l.quantity) === 0));
     if (!lines.length) throw new DomainError('Enter what is sold', 422);
     const yard = (await this.org.manufacturingPlaces(ctx, plant.id)).scrap;
     for (const [i, l] of lines.entries()) {
-      if (!(Number(l.rate) >= 0)) throw new DomainError(`Line ${i + 1}: the price is 0 or more`, 422);
+      if (!(Number.isFinite(Number(l.quantity)) && Number(l.quantity) > 0)) throw new DomainError(`Line ${i + 1}: the quantity is a number more than 0`, 422);
+      // The price is asked, never taken as 0 when left blank
+      if (l.rate === undefined || l.rate === null || (l.rate as unknown) === '' || !(Number(l.rate) >= 0)) throw new DomainError(`Line ${i + 1}: the price is 0 or more`, 422);
       const [lot] = await ctx.tx.select({ quantity: stockBalances.quantity, name: items.name }).from(stockBalances).innerJoin(items, eq(items.id, stockBalances.itemId))
         .where(and(eq(stockBalances.storageLocationId, yard.id), eq(stockBalances.itemId, l.itemId as string), eq(stockBalances.stockType, 'unrestricted'))).limit(1);
       if (!lot || q3(Number(l.quantity) - Number(lot.quantity)) > 0) throw new DomainError(`Line ${i + 1}: only ${Number(lot?.quantity ?? 0)} of ${lot?.name ?? 'that item'} is in the scrap yard`, 422);

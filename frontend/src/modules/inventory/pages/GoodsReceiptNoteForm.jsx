@@ -662,9 +662,16 @@ export default function GoodsReceiptNoteForm({ id: propId, isReadOnly, onClose, 
         grnId = response?.data?._id || response?.data?.data?._id;
       }
 
-      // If submitting for QC and we have a GRN ID, call submitQC
+      // If submitting for QC and we have a GRN ID, call submitQC. A new GRN is saved by now: if sending it to QC is
+      // refused, its page opens (as a draft) so another click can't make a second GRN
       if (!asDraft && grnId) {
-        await save(grnService.submitQC, grnId);
+        try {
+          await save(grnService.submitQC, grnId);
+        } catch (sendError) {
+          showError(id ? "Not sent to QC" : "GRN saved as a draft, not sent to QC", sendError.message || "Sending to QC was refused");
+          navigate(docUrlOf("grn", grnId), { replace: !id });
+          return;
+        }
         showSuccess("Success", "GRN submitted for QC");
       } else {
         showSuccess("Success", id ? "GRN updated" : "GRN saved as draft");

@@ -1,4 +1,7 @@
-import { Body, Get, HttpCode, Param, Post } from '@nestjs/common';
+import { Body, Get, HttpCode, Param, Post, Res } from '@nestjs/common';
+import type { Response } from 'express';
+import { CompanyProfileService } from '../../../integration/company-profile.service';
+import { processQcPdf } from '../../../integration/pdf/manufacturing-pdfs';
 import { Principal } from '../../../core/authz/authz';
 import { DocumentService } from '../../../core/documents/documents.service';
 import { DbService } from '../../../db/db.service';
@@ -8,6 +11,7 @@ import { OPC } from '../../../modules/manufacturing/production-job.service';
 import { CompatController, oldOk } from '../../compat-http';
 import { mongoIds } from '../../compat-shapes';
 import { ownedDoc, readAs, runAs, textOf } from '../orders-shared';
+import { fileNameOf, headOf, sendPdf } from './manufacturing-prints';
 import { readingsOf } from './compat-fg-quality.controller';
 
 const READ = 'jobcardgenerate_read';
@@ -21,7 +25,7 @@ type Body = Record<string, unknown> | undefined;
  */
 @CompatController('process-quality-checks')
 export class CompatProcessQualityController {
-  constructor(private readonly db: DbService, private readonly docs: DocumentService, private readonly checks: ProcessQualityService) {}
+  constructor(private readonly db: DbService, private readonly docs: DocumentService, private readonly checks: ProcessQualityService, private readonly profiles: CompanyProfileService) {}
 
   @Get('opc/:opcId/form')
   @RequirePermission(READ)
@@ -39,6 +43,24 @@ export class CompatProcessQualityController {
       checks: readingsOf(body?.checks), note: textOf(body?.note) || null,
     }));
     return oldOk(`${done.number}: ${done.result}`, mongoIds(done));
+  }
+
+  /** The check as a PDF: its readings and result */
+  @Get(':id/pdf')
+  @RequirePermission(READ)
+  async pdf(@Auth() who: Principal, @Param('id') id: string, @Res() res: Response) {
+    const file = await readAs(this.db, who, async (ctx) => {
+      const uuid = await ownedDoc(this.docs, ctx, who, id, PQC, READ, 'In-process check not found');
+      const q = await this.checks.get(ctx, uuid);
+      return {
+        name: fileNameOf(q.number ?? 'check'),
+        content: await processQcPdf({
+          ...await headOf(ctx, this.profiles, (await this.docs.get(ctx, uuid)).companyId), number: q.number ?? '', inspectionDate: String(q.inspectionDate), cancelled: q.status === 'cancelled', rejected: q.result === 'rejected',
+          inspector: q.inspector, sampleSize: q.sampleSize === null ? null : Number(q.sampleSize), note: q.note, opcNumber: q.opc.number, operation: null, jobNumber: q.job.number, checkListName: q.checkListName, checks: q.checks ?? [],
+        }),
+      };
+    });
+    sendPdf(res, file.name, file.content);
   }
 
   @Get(':id')

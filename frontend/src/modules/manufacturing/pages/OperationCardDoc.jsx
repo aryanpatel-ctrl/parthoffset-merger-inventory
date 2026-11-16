@@ -66,8 +66,8 @@ export default function OperationCardDoc() {
     if (await act(() => apiClient.post(`/operation-cards/${id}/entries`, entry), `${card.number}: entry saved`, "Entry not saved")) setEntering(false);
   };
   const reverse = async (reason) => {
+    await act(() => apiClient.post(`/operation-cards/${id}/reverse`, { reason }), `${card.number}: its latest entry is reversed`, "Not reversed", { rethrow: true });
     setReversing(false);
-    await act(() => apiClient.post(`/operation-cards/${id}/reverse`, { reason }), `${card.number}: its latest entry is reversed`, "Not reversed");
   };
   // F11: a corrective card (rework at a step) or a rework of rejected finished goods
   const kind = card.kind ?? "step";

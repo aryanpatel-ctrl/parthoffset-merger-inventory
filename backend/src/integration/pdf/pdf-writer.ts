@@ -226,6 +226,26 @@ export class PdfWriter {
     for (const l of this.wrap(value, this.width, size)) { this.ensure(12); this.text(l, PAGE.margin, this.y, { size, color: GREY }); this.y -= 11; }
   }
 
+  /** A small heading over a part of the page (a section of a report) */
+  heading(value: string) {
+    this.ensure(40);
+    this.text(value, PAGE.margin, this.y, { size: 9.5, bold: true });
+    this.y -= 15;
+  }
+
+  /** Lines to sign side by side, a label under each (picked by / checked by) */
+  signLines(labels: string[]) {
+    this.ensure(60);
+    this.y -= 34;
+    const colW = this.width / labels.length;
+    labels.forEach((label, i) => {
+      const x = PAGE.margin + i * colW;
+      this.page.drawLine({ start: { x, y: this.y + 10 }, end: { x: x + colW - 24, y: this.y + 10 }, thickness: 0.7, color: LINE });
+      this.text(label, x, this.y, { size: 8.5, color: GREY });
+    });
+    this.y -= 14;
+  }
+
   signature(companyName: string) {
     this.ensure(50);
     this.y -= 20;

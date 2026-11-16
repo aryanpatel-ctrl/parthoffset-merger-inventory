@@ -82,6 +82,7 @@ export class ReworkService {
     if (job.status !== 'in_process') throw new DomainError(`${job.number} is ${words(job.status)}: rework is entered while the job is in process`, 409);
     const quantity = Number(input.quantity);
     if (!(quantity > 0)) throw new DomainError(`How many ${op.op.unitOut} are reworked?`, 422);
+    if (!Number.isInteger(quantity)) throw new DomainError(`${op.op.unitOut} are reworked in whole numbers (${quantity})`, 422);
     const note = why(input.note, 'they are reworked');
     const id = await this.newCard(ctx, job, {
       kind: 'corrective', operation: input.operation || op.op.operation, machineId: input.machineId === undefined ? op.op.machineId : input.machineId || null,

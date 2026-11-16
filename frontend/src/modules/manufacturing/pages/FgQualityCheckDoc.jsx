@@ -9,6 +9,7 @@ import DocTabs from "../../../shared/doc/DocTabs";
 import DocLoading from "../../../shared/doc/DocLoading";
 import DocNotFound from "../../../shared/doc/DocNotFound";
 import { useDocAction, useFlowDoc } from "../../../shared/doc/useFlowDoc";
+import { openPdf } from "../../../shared/doc/openPdf";
 import { formatDate, formatNumber, timeAgo } from "../../../shared/doc/format.js";
 import { ErpCard, ErpGrid, ErpHeadline, ErpPageHead, ErpSection, ErpSidebar, IndicatorPill } from "../../../shared/erp";
 import FieldsDialog from "../components/FieldsDialog";
@@ -40,8 +41,8 @@ export default function FgQualityCheckDoc() {
     if (made) { setReworking(false); navigate(`/admin/manufacturing/operation-cards/${made.data._id}`); }
   };
   const cancel = async (reason) => {
+    await act(() => apiClient.post(`/fg-quality-checks/${id}/cancel`, { reason }), `${fqc.number} is cancelled`, "Not cancelled", { rethrow: true });
     setCancelling(false);
-    await act(() => apiClient.post(`/fg-quality-checks/${id}/cancel`, { reason }), `${fqc.number} is cancelled`, "Not cancelled");
   };
   return (
     <Box bg="bg.subtle" minH="100%">
@@ -50,7 +51,7 @@ export default function FgQualityCheckDoc() {
         subtitle={`${fqc.receipt.number} · ${fqc.job.number} · ${formatDate(fqc.inspectionDate)}`}
         primary={mayRework ? { label: "Rework rejected", onClick: () => setReworking(true) } : undefined}
         menus={[{ label: "Status", items: [{ label: "Cancel…", danger: true, hidden: !hasPermission("jobcardgenerate_update") || fqc.status !== "decided", onClick: () => setCancelling(true) }] }]}
-        more={[{ label: "Print QC report", onClick: () => window.print() }, { label: "Open the receipt", onClick: () => navigate(`/admin/manufacturing/receipts/${receiptId}`) }, { label: "Open the job", onClick: () => navigate(`/admin/manufacturing/jobs/${jobId}`) }]} busy={busy} />
+        more={[{ label: "Print QC report", onClick: () => act(() => openPdf(`/fg-quality-checks/${id}/pdf`, `${fqc.number}.pdf`), null, "Not printed") }, { label: "Open the receipt", onClick: () => navigate(`/admin/manufacturing/receipts/${receiptId}`) }, { label: "Open the job", onClick: () => navigate(`/admin/manufacturing/jobs/${jobId}`) }]} busy={busy} />
       <Flex gap={6} px={{ base: 3, md: 5 }} py={4} direction={{ base: "column", lg: "row" }} align="start">
         <ErpSidebar side="right" testId="fqc-sidebar" groups={[
           { label: "Inspected", items: [{ label: fqc.receipt.number, sub: "Production Receipt", to: `/admin/manufacturing/receipts/${receiptId}` }] },
