@@ -1797,7 +1797,7 @@ export default function JobSheetPreparationUpdateForm({ id: propId, isReadOnly =
     });
 
     if (errorUpsLength) {
-      showError("Validation Error", "UPS value cannot exceed 5 digits");
+      showError("UPS value cannot exceed 5 digits");
       return false;
     }
 
@@ -1958,12 +1958,12 @@ export default function JobSheetPreparationUpdateForm({ id: propId, isReadOnly =
       }),
     }),
     onSuccess: (res, msg) => {
-      showSuccess("Success", msg);
+      showSuccess(msg);
       const said = (res?.data ?? res)?.completionWarnings;
       if (said?.length && isCompleteStatus(jobSheetPreparation?.jobSheetStatus)) showWarning("Completed with warnings", `${said.length} on record on this sheet. Open it to read them.`);
       navigate(-1);
     },
-    onError: (msg) => (NO_PDF_REFUSAL.test(msg || "") && !noPdfReasonRef.current ? setNoPdfAsk(msg) : showError("Error", msg)),
+    onError: (msg) => (NO_PDF_REFUSAL.test(msg || "") && !noPdfReasonRef.current ? setNoPdfAsk(msg) : showError(msg)),
   });
 
   const handleSubmit = async () => {
@@ -2002,7 +2002,7 @@ export default function JobSheetPreparationUpdateForm({ id: propId, isReadOnly =
 
     if (Object.keys(validationErrors).length > 0) {
       setErrors((prev) => ({ ...prev, ...validationErrors }));
-      showError("Validation Error", "Please correct production quantity limit errors before saving.");
+      showError("Please correct production quantity limit errors before saving.");
       return;
     }
 
@@ -2014,14 +2014,14 @@ export default function JobSheetPreparationUpdateForm({ id: propId, isReadOnly =
       setApprovalLoading(processType);
       const response = await apiClient.post(`/job-sheet-preparation/send-to-process-approval/${id}`, { processType });
       if (response.status) {
-        showSuccess("Success", `Sent to ${processType} successfully`);
+        showSuccess(`Sent to ${processType} successfully`);
         // Refresh local state to disable button
         const fieldName = `is${processType.split("-").map(p => p.charAt(0).toUpperCase() + p.slice(1)).join("")}Sent`;
         setJobSheetPreparation(prev => ({ ...prev, [fieldName]: true }));
       }
     } catch (error) {
       console.error(`Error sending to ${processType}:`, error);
-      showError("Error", `Failed to send to ${processType}`);
+      showError(`Failed to send to ${processType}`);
     } finally {
       setApprovalLoading(null);
     }

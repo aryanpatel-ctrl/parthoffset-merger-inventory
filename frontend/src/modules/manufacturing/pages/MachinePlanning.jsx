@@ -6,6 +6,7 @@ import apiClient from "../../../api/client";
 import { usePermission } from "../../../hooks/usePermission";
 import { useDocAction } from "../../../shared/doc/useFlowDoc";
 import { formatNumber } from "../../../shared/doc/format.js";
+import LoadProblem from "../../../shared/doc/LoadProblem";
 import { ErpCard, ErpPageHead, ErpSidebar } from "../../../shared/erp";
 
 const field = { size: "sm", bg: "bg.subtle", border: "1px solid", borderColor: "border.default" };
@@ -67,7 +68,7 @@ export default function MachinePlanning() {
     apiClient.get(`/machine-planning?days=${days}${from ? `&from=${from}` : ""}`).then((res) => {
       setBoard(res.data);
       if (!from) setFrom(res.data.from);
-    }).catch(() => setFailed(true));
+    }).catch((e) => setFailed(e || true));
   }, [from, days]);
   useEffect(() => { read(); }, [read]);
 
@@ -124,7 +125,7 @@ export default function MachinePlanning() {
             </Flex>
           </ErpCard>
           <ErpCard>
-            {failed && <Text px={5} py={4} fontSize="sm" color="indicator.red.fg">Could not read the machines.</Text>}
+            {failed && <LoadProblem what="the machines" error={failed === true ? null : failed} onRetry={read} px={5} py={4} />}
             {!board && !failed && <Box px={5} py={4}><Skeleton h="120px" /></Box>}
             {board && (
               <Box overflowX="auto" data-testid="planning-board">

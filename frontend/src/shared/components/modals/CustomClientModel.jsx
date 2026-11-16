@@ -33,6 +33,7 @@ import CustomSelect from "../forms/CustomSelect";
 import CustomCombobox from "../forms/CustomCombobox";
 import StatusSelect from "../../../Admin/components/StatusSelect";
 import ButtonsLayout from "../../../Admin/layouts/ButtonsLayout";
+import { getErrorMessage } from "../../../api/query/queryClient";
 import CustomButton from "../forms/CustomButton";
 
 const initialClientState = {
@@ -300,7 +301,7 @@ export default function CustomClientModel({ isOpen, onClose, onSuccess }) {
   } = useGSTVerification({
     gstNo: client.gstNo,
     onSuccess: handleGSTSuccess,
-    onError: (msg) => showError("Error", msg),
+    onError: (msg) => showError(msg),
     autoFillLocation: true,
     countries: countries,
   });
@@ -916,7 +917,7 @@ export default function CustomClientModel({ isOpen, onClose, onSuccess }) {
         if (onSuccess) onSuccess(createdClient); // Allow parent to refresh/select immediately
       } else {
         const errorMsg = typeof response.message === 'string' ? response.message : JSON.stringify(response.message || "Failed to create client.");
-        showError("Error", errorMsg);
+        showError(errorMsg);
       }
     } catch (error) {
       console.error("Error creating client:", error);
@@ -929,12 +930,10 @@ export default function CustomClientModel({ isOpen, onClose, onSuccess }) {
           backendErrors[err.field] = err.message;
         });
         setErrors(prev => ({ ...prev, ...backendErrors }));
-        errorMsg = error.data.errors ? error.data.errors.join("\n") : errorMsg;
-      } else if (error.data?.errors && Array.isArray(error.data.errors) && error.data.errors.length > 0) {
-        errorMsg = error.data.errors.join("\n");
       }
+      errorMsg = getErrorMessage(error, errorMsg);
 
-      showError("Validation Error", errorMsg);
+      showError(errorMsg);
     }
   };
 

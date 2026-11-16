@@ -2,6 +2,7 @@ import { useQuery } from "@tanstack/react-query";
 import { Box, Grid, Skeleton, Text } from "@chakra-ui/react";
 import apiClient from "../../../api/client";
 import { formatMoney, formatNumber } from "../../../shared/doc/format.js";
+import LoadProblem from "../../../shared/doc/LoadProblem";
 import { ErpGrid, ErpSection } from "../../../shared/erp";
 
 /** A variance: dearer than planned in red, cheaper in green, none plain */
@@ -28,9 +29,9 @@ const RATE_FROM = { stock: "stock rate", standard: "standard rate", none: "no ra
  * (the material it used, at the value it left with, and the time entered at each step's machine rate), and the variance
  */
 export default function JobCostSheet({ jobId, jobStatus }) {
-  const { data: c, isLoading, isError } = useQuery({ queryKey: ["job-cost", jobId], queryFn: async () => (await apiClient.get(`/production-jobs/${jobId}/cost`))?.data ?? null });
+  const { data: c, isLoading, isError, error, refetch } = useQuery({ queryKey: ["job-cost", jobId], queryFn: async () => (await apiClient.get(`/production-jobs/${jobId}/cost`))?.data ?? null });
   if (isLoading) return <Box px={5} py={4}><Skeleton h="120px" /></Box>;
-  if (isError || !c) return <Text px={5} py={4} fontSize="sm" color="indicator.red.fg">Could not read its cost.</Text>;
+  if (isError || !c) return <LoadProblem what="its cost" error={error} onRetry={() => refetch()} px={5} py={4} />;
   // A variance means something once the job is done: before, the actual is only what it used so far
   const done = ["completed", "closed"].includes(jobStatus);
   return (

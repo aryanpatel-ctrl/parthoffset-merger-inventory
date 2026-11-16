@@ -5,6 +5,7 @@ import {
 import apiClient from "../../../api/client";
 import { formatNumber } from "../../../shared/doc/format.js";
 import QcReadings from "./QcReadings";
+import LoadProblem from "../../../shared/doc/LoadProblem";
 import { judgeRow, readingsBody } from "./qcRules";
 
 const field = { size: "sm", bg: "bg.subtle", border: "1px solid", borderColor: "border.default" };
@@ -52,7 +53,7 @@ export default function QualityCheckDialog({ isOpen, onClose, receiptId, onSave,
         <ModalCloseButton />
         <ModalBody>
           {!form && <Text fontSize="sm" color="fg.subtle">Reading the receipt…</Text>}
-          {form?.failed && <Text fontSize="sm" color="indicator.red.fg">Could not read the receipt.</Text>}
+          {form?.failed && <LoadProblem what="the receipt" />}
           {form && !form.failed && (
             <Box display="grid" gap={5}>
               <Grid templateColumns={{ base: "1fr", md: "repeat(3, 1fr)" }} gap={4}>

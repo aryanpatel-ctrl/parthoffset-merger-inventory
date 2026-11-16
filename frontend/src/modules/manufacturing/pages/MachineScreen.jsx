@@ -9,6 +9,7 @@ import { formatNumber } from "../../../shared/doc/format.js";
 import { ProgressBar } from "../../../shared/doc";
 import { ErpCard, ErpHeadline, ErpPageHead, ErpSidebar, IndicatorPill } from "../../../shared/erp";
 import EntryDialog from "../components/EntryDialog";
+import LoadProblem from "../../../shared/doc/LoadProblem";
 import StartDialog from "../components/StartDialog";
 
 /** HH:MM:SS of minutes (ERPNext: the workstation's job timer) */
@@ -50,7 +51,7 @@ export default function MachineScreen() {
       const mark = (c) => (c ? { ...c, timer: { ...c.timer, readAt } } : c);
       setData({ ...d, running: mark(d.running), queue: d.queue.map(mark) });
       setFailed(false);
-    }).catch(() => setFailed(true));
+    }).catch((e) => setFailed(e || true));
   }, [id]);
   useEffect(() => {
     read();
@@ -75,7 +76,7 @@ export default function MachineScreen() {
     if (await act(() => apiClient.post(`/operation-cards/${c._id ?? c.id}/complete`, entry), `${c.number}: entry saved`, "Not saved")) { setCompleting(null); read(); }
   };
 
-  if (failed && !data) return <Text p={6} color="indicator.red.fg">Could not read the machine.</Text>;
+  if (failed && !data) return <LoadProblem what="the machine" error={failed === true ? null : failed} onRetry={read} p={6} />;
   if (!data) return <Box p={6}><Skeleton h="200px" /></Box>;
   const r = data.running;
   return (

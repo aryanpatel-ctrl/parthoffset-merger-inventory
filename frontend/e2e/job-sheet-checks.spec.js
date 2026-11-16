@@ -76,7 +76,8 @@ test("a ganged sheet's checks: refused in part, saved whole, Complete warns and 
   await page.getByLabel("Separated length row 1").fill("18");
   await page.getByLabel("Sheets from one printed sheet row 1").fill("2");
   await update.click();
-  await expect(page.locator(".chakra-alert").filter({ hasText: "Success" }).first()).toBeVisible();
+  // Saved: a success toast (its words are the server's, the title "Success" no longer shown)
+  await expect(page.locator('.chakra-alert[data-status="success"]').first()).toBeVisible();
 
   await open();
   await expect(page.getByLabel("Separated width row 1")).toHaveValue("11.5");

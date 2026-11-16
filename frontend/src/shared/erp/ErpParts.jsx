@@ -19,6 +19,7 @@ import {
   Box, Button, Collapse, Flex, Grid, HStack, IconButton, Link, Menu, MenuButton, MenuItem, MenuList, Table, Tbody, Td, Text, Th, Thead, Tr,
 } from "@chakra-ui/react";
 import { FiChevronDown, FiChevronRight, FiMoreHorizontal } from "react-icons/fi";
+import NoticeLine from "../doc/NoticeLine";
 import { getIndicator } from "../doc/statusRegistry.js";
 
 const LINE = "border.default";
@@ -152,10 +153,10 @@ export function ErpCard({ children, testId, ...rest }) {
   return <Box bg="white" border="1px solid" borderColor={LINE} borderRadius="lg" data-testid={testId} {...rest}>{children}</Box>;
 }
 
-const HEADLINE = { blue: "notice.blue", green: "notice.green", yellow: "notice.yellow", orange: "notice.orange", red: "notice.red" };
+const HEADLINES = ["blue", "green", "yellow", "orange", "red", "gray"];
+/** The page's headline: the one notice line of every page (shared/doc NoticeLine), so both kits show it the same way */
 export function ErpHeadline({ color = "blue", children, testId }) {
-  const t = HEADLINE[color] ?? HEADLINE.blue;
-  return <Box px={4} py={2.5} borderRadius="md" bg={`${t}.bg`} color={`${t}.fg`} fontSize="sm" data-testid={testId}>{children}</Box>;
+  return <NoticeLine color={HEADLINES.includes(color) ? color : "blue"} testId={testId}>{children}</NoticeLine>;
 }
 
 export function ErpConnections({ groups = [], testId = "connections" }) {

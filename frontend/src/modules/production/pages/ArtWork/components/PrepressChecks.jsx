@@ -21,7 +21,7 @@ export default function PrepressChecks({ artworkId, isReadOnly = false }) {
     try {
       setState((await apiClient.get(path)).data);
     } catch (err) {
-      showError("Error", err.response?.data?.message || err.message || "Could not load the prepress checks");
+      showError(err.message || "Could not load the prepress checks");
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [path]);
@@ -33,7 +33,7 @@ export default function PrepressChecks({ artworkId, isReadOnly = false }) {
     try {
       setState((await apiClient.post(path, { checks: { [key]: on } })).data);
     } catch (err) {
-      showError("Not saved", err.response?.data?.message || err.message || "Could not save the check");
+      showError("Not saved", err.message || "Could not save the check");
     } finally {
       setBusy(false);
     }

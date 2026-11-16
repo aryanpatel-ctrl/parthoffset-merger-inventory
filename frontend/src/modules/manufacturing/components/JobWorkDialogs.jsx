@@ -4,6 +4,7 @@ import {
 } from "@chakra-ui/react";
 import apiClient from "../../../api/client";
 import { formatNumber } from "../../../shared/doc/format.js";
+import LoadProblem from "../../../shared/doc/LoadProblem";
 import { ErpGrid } from "../../../shared/erp";
 
 const field = { size: "sm", bg: "bg.subtle", border: "1px solid", borderColor: "border.default" };
@@ -52,7 +53,7 @@ export function ChallanDialog({ isOpen, onClose, opcId, onSave, busy }) {
         <ModalCloseButton />
         <ModalBody>
           {!form && <Text fontSize="sm" color="fg.subtle">Reading the job's work in process…</Text>}
-          {form?.failed && <Text fontSize="sm" color="indicator.red.fg">Could not read the job's work in process.</Text>}
+          {form?.failed && <LoadProblem what="the job's work in process" />}
           {form && !form.failed && (
             <Box display="grid" gap={4}>
               <Box px={4} py={2.5} borderRadius="md" bg="notice.blue.bg" color="notice.blue.fg" fontSize="sm">

@@ -130,7 +130,7 @@ export default function AddRfqSupplierDialog({ isOpen, onClose, rfq, emailStatus
       });
       onAdded?.(res);
     } catch (err) {
-      setError(err?.data?.errors?.[0] || err.message || "Could not add the supplier");
+      setError(err.message || "Could not add the supplier");
     } finally {
       setSaving(false);
     }

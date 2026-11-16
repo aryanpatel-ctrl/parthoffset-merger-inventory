@@ -38,7 +38,7 @@ export default function BatchQcDialog({ lot, mode, isOpen, onClose, onConfirm, i
     try {
       await onConfirm(body);
     } catch (e) {
-      setError(e?.response?.data?.message || e?.message || "Could not save");
+      setError(e?.message || "Could not save");
     }
   };
 

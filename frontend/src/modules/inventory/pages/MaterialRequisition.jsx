@@ -146,11 +146,11 @@ export default function MaterialRequisition() {
     try {
       const response = await materialRequisitionService.submit(id);
       if (response?.status) {
-        showSuccess("Success", "MR submitted for approval");
+        showSuccess("MR submitted for approval");
         invalidate("mr");
       }
     } catch (error) {
-      showError("Error", error.message || "Failed to submit MR");
+      showError(error.message || "Failed to submit MR");
     } finally {
       setActionLoading(null);
     }

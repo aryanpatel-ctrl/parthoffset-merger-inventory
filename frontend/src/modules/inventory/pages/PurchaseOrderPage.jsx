@@ -118,7 +118,7 @@ export default function PurchaseOrderPage() {
         invalidate("po");
       }
     } catch (error) {
-      setCancelError(error?.data?.errors?.[0] || error.message || "Failed to cancel PO");
+      setCancelError(error.message || "Failed to cancel PO");
     } finally {
       setActionLoading(null);
     }

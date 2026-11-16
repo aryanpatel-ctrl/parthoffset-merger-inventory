@@ -4,6 +4,7 @@ import {
 } from "@chakra-ui/react";
 import { FiPlus, FiTrash2 } from "react-icons/fi";
 import apiClient from "../../../api/client";
+import LoadProblem from "../../../shared/doc/LoadProblem";
 import { formatNumber } from "../../../shared/doc/format.js";
 
 const field = { size: "sm", bg: "bg.subtle", border: "1px solid", borderColor: "border.default" };
@@ -59,7 +60,7 @@ export default function EntryDialog({ isOpen, onClose, card, onSave, busy, initi
         <ModalCloseButton />
         <ModalBody>
           {!form && <Text fontSize="sm" color="fg.subtle">Reading the form…</Text>}
-          {form?.failed && <Text fontSize="sm" color="indicator.red.fg">Could not read the entry form.</Text>}
+          {form?.failed && <LoadProblem what="the entry form" />}
           {form && !form.failed && entry && (
             <Box display="grid" gap={5}>
               <Box px={4} py={2.5} borderRadius="md" bg="notice.blue.bg" color="notice.blue.fg" fontSize="sm" data-testid="entry-available">

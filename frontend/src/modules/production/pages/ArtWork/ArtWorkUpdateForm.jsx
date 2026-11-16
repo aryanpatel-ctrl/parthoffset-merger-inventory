@@ -534,7 +534,7 @@ export default function ArtWorkUpdateForm({ id: propId, isReadOnly = false, onCl
       });
       const resPayload = res?.data?.data || res?.data || res;
       if (res.status || res.success || resPayload?.reminders) {
-        showSuccess("Success", res.message || `Reminder #${reminderNumber} made`);
+        showSuccess(res.message || `Reminder #${reminderNumber} made`);
         // Refresh artwork data
         const resById = await apiClient.get(`/art-work/${id}?populate=client product orderMode category paperType salesOrderBookingId createdBy sendForApproval.designerName versions.designerName reminders.sentBy reminders.designerName reminders.actualDesignerName reminderLogs.sentBy reminderLogs.designerName reminderLogs.actualDesignerName correctionInformation.information.designerName correctionInformation.receivedDesinerName cancellationLogs.cancelledBy`);
         const updatedData = resById?.data?.data || resById?.data || resPayload;
@@ -552,11 +552,11 @@ export default function ArtWorkUpdateForm({ id: propId, isReadOnly = false, onCl
           }));
         }
       } else {
-        showError("Failed", res.message || `Failed to send Reminder #${reminderNumber}.`);
+        showError(res.message || `Failed to send Reminder #${reminderNumber}.`);
       }
     } catch (err) {
       console.error("Error sending reminder:", err);
-      showError("Error", err.response?.data?.message || err.message || `An error occurred while sending Reminder #${reminderNumber}.`);
+      showError(err.message || `An error occurred while sending Reminder #${reminderNumber}.`);
     } finally {
       setSendingReminderNum(null);
     }
@@ -1247,7 +1247,7 @@ export default function ArtWorkUpdateForm({ id: propId, isReadOnly = false, onCl
     validate: () => validate(),
     transformData: normalizeForServer,
     onSuccess: (res, msg) => {
-      showSuccess("Success", msg);
+      showSuccess(msg);
       if (typeof onClose === "function") {
         onClose();
       } else {
@@ -1264,7 +1264,7 @@ export default function ArtWorkUpdateForm({ id: propId, isReadOnly = false, onCl
           return;
         }
       }
-      showError("Error", msg);
+      showError(msg);
     },
   });
 
@@ -1522,7 +1522,7 @@ export default function ArtWorkUpdateForm({ id: propId, isReadOnly = false, onCl
                       const viewerEmails = artWork.sendForApproval?.viewerEmails || [];
                       const res = await artWorkService.sendGoogleDriveLinks(id, [link], artWork.sendForApproval?.designerName, email, artWorkNumber, artWork.sendForApproval?.artworkPages || [], viewerEmails, artWork.sendForApproval?.isAttachmentRequired);
                       if (res.status || res.success) {
-                        showSuccess("Success", res.message || "Link made for the client");
+                        showSuccess(res.message || "Link made for the client");
                         // Merge updated server data into existing state to preserve all normalized fields
                         const resById = await artWorkService.getById(id);
                         const updatedData = resById?.data?.data || resById?.data || resById;
@@ -1544,15 +1544,15 @@ export default function ArtWorkUpdateForm({ id: propId, isReadOnly = false, onCl
                           },
                         }));
                       } else {
-                        showError("Failed", res.message || "Failed to send link.");
+                        showError(res.message || "Failed to send link.");
                       }
                     } catch (err) {
-                      const errMsg = err.response?.data?.message || err.data?.message || err.message || "";
+                      const errMsg = err.data?.message || err.message || "";
                       if (errMsg.toLowerCase().includes("already exists")) {
                         setArtWorkNumberExists(true);
                         setErrors((prev) => ({ ...prev, artWorkNumber: "Artwork Number already exists." }));
                       } else {
-                        showError("Error", err.response?.data?.message || "An error occurred.");
+                        showError("An error occurred.");
                       }
                     } finally {
                       setSendingLink(false);
@@ -2507,7 +2507,7 @@ export default function ArtWorkUpdateForm({ id: propId, isReadOnly = false, onCl
                                         }
                                         const res = await artWorkService.sendGoogleDriveLinks(id, [link], artWork.sendForApproval?.designerName, email, artWorkNumber, extractedPages, viewerEmails, artWork.sendForApproval?.isAttachmentRequired);
                                         if (res.success || res.status || res._id) {
-                                          showSuccess("Success", res.message || "Artwork link generated.");
+                                          showSuccess(res.message || "Artwork link generated.");
                                           setErrors({});
                                           const resById = await artWorkService.getById(id);
                                           const updated = resById.data || resById;
@@ -2534,10 +2534,10 @@ export default function ArtWorkUpdateForm({ id: propId, isReadOnly = false, onCl
                                             }));
                                           }
                                         } else {
-                                          showError("Failed", res.message || "Failed to send link.");
+                                          showError(res.message || "Failed to send link.");
                                         }
                                       } catch (err) {
-                                        const errData = err.response?.data || err.data || {};
+                                        const errData = err.data || {};
                                         const errMsg = errData.message || err.message || "";
                                         const errMsgLower = errMsg.toLowerCase();
                                         if (errData.errorFields && Array.isArray(errData.errorFields) && errData.errorFields.length > 0) {
@@ -2563,7 +2563,7 @@ export default function ArtWorkUpdateForm({ id: propId, isReadOnly = false, onCl
                                         } else if (errMsgLower.includes("google drive") || errMsgLower.includes("valid") || errMsgLower.includes("link")) {
                                           setErrors((prev) => ({ ...prev, sendForApproval_googleDriveLink: "Please enter a valid Google Drive file or folder link before sending the artwork to the client." }));
                                         } else {
-                                          showError("Error", errMsg || "An error occurred.");
+                                          showError(errMsg || "An error occurred.");
                                         }
                                       } finally {
                                         setSendingLink(false);

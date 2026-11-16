@@ -38,7 +38,7 @@ export default function RejectedReviewDialog({ pr, isOpen, onClose, onConfirm, i
         lines: lines.filter((l) => decided(l) > 0).map((l) => ({ lineId: String(l._id), keep: qty(partOf(l).keep), retest: qty(partOf(l).retest), scrap: qty(partOf(l).scrap) })),
       });
     } catch (e) {
-      setError(e?.data?.errors?.[0]?.message || e?.data?.errors?.[0] || e?.message || "Could not save the review");
+      setError(e?.message || "Could not save the review");
     }
   };
 
@@ -50,7 +50,7 @@ export default function RejectedReviewDialog({ pr, isOpen, onClose, onConfirm, i
     try {
       await onConfirm({ note: note.trim(), returnAll: true });
     } catch (e) {
-      setError(e?.data?.errors?.[0]?.message || e?.data?.errors?.[0] || e?.message || "Could not save the review");
+      setError(e?.message || "Could not save the review");
     }
   };
 

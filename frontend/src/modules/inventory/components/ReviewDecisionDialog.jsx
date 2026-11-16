@@ -102,7 +102,7 @@ export default function ReviewDecisionDialog({ decision, requisitionNo, isLoadin
       await onConfirm(trimmed);
     } catch (err) {
       // Validation failures carry the real reason in data.errors (message is just "Validation failed")
-      setError(err?.data?.errors?.[0] || err?.message || "Action failed");
+      setError(err?.message || "Action failed");
     }
   };
 

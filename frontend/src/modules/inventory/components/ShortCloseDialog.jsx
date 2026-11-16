@@ -86,7 +86,7 @@ export default function ShortCloseDialog({ isOpen, po, onClose, onConfirm, isLoa
     try {
       await onConfirm({ lines, reason: trimmed });
     } catch (err) {
-      setError(err?.data?.errors?.[0]?.message || err?.data?.errors?.[0] || getErrorMessage(err, "Could not short close the PO"));
+      setError(getErrorMessage(err, "Could not short close the PO"));
     }
   };
 

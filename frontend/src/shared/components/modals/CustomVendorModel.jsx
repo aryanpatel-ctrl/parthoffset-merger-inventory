@@ -103,7 +103,7 @@ export default function CustomVendorModel({ isOpen, onClose, onSuccess }) {
   } = useGSTVerification({
     gstNo: vendor.gstNo,
     onSuccess: handleGSTSuccess,
-    onError: (msg) => showError("Error", msg),
+    onError: (msg) => showError(msg),
     autoFillLocation: true,
     countries: countries,
   });
@@ -304,11 +304,11 @@ export default function CustomVendorModel({ isOpen, onClose, onSuccess }) {
         if (onSuccess) onSuccess();
       } else {
         const errorMsg = typeof response.message === 'string' ? response.message : JSON.stringify(response.message || "Failed to create vendor.");
-        showError("Error", errorMsg);
+        showError(errorMsg);
       }
     } catch (error) {
       console.error("Error creating vendor:", error);
-      showError("Error", "An error occurred while creating the vendor.");
+      showError("An error occurred while creating the vendor.");
     }
   };
   return (

@@ -104,7 +104,7 @@ function RemarksDialog({ initial, onSave, onClose, isLoading }) {
     try {
       await onSave(text.trim());
     } catch (err) {
-      setError(err?.data?.errors?.[0]?.message || err?.data?.errors?.[0] || getErrorMessage(err, "Could not save the remarks"));
+      setError(getErrorMessage(err, "Could not save the remarks"));
     }
   };
   const close = () => !isLoading && onClose();

@@ -390,7 +390,7 @@ export default function VendorRFQForm() {
     setFormData,
     setInitialData: (values) => setSnapshot(snapshotOf(values)),
     setLoading,
-    onError: (msg) => showError("Error", msg),
+    onError: (msg) => showError(msg),
     fieldMap,
     enabled: !!id,
   });
@@ -460,7 +460,7 @@ export default function VendorRFQForm() {
       return true;
     } catch (error) {
       console.error("Failed to load RFQ plan:", error);
-      showError("Error", error.message || "Failed to load Material Requisition items");
+      showError(error.message || "Failed to load Material Requisition items");
       return false;
     }
   };
@@ -484,7 +484,7 @@ export default function VendorRFQForm() {
       setExtraMrs((prev) => [...prev, { _id: mrId, requisitionNo: plan.summary?.requisitionNo || "MR" }]);
       setFormData((prev) => ({ ...prev, items: mergeMrLines(prev.items || [], mrId, itemsToRfq.map(mapPlanItemToRfqItem), primaryMr) }));
     } catch (error) {
-      showError("Error", error.message || "Failed to load Material Requisition items");
+      showError(error.message || "Failed to load Material Requisition items");
     }
   };
 
@@ -647,7 +647,7 @@ export default function VendorRFQForm() {
     },
     // Saved but the submit-for-approval call failed: continue on the saved record (edit URL) so a retry doesn't duplicate it
     onCreated: (newId) => navigate(`/admin/inventory/vendor-rfq/edit/${newId}`, { replace: true }),
-    onError: (msg) => showError("Error", msg),
+    onError: (msg) => showError(msg),
   });
 
   // The form only saves a draft (user decision 2026-10-23): it is sent from the RFQ page, step 2 "Send"

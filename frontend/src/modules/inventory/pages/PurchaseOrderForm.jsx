@@ -324,7 +324,7 @@ export default function PurchaseOrderForm({ id: propId, isReadOnly, onClose, onS
     setFormData,
     setInitialData: (values) => setSnapshot(snapshotOf(values)),
     setLoading,
-    onError: (msg) => showError("Error", msg),
+    onError: (msg) => showError(msg),
     fieldMap,
     enabled: !!id,
   });
@@ -482,7 +482,7 @@ export default function PurchaseOrderForm({ id: propId, isReadOnly, onClose, onS
       showSuccess("Revision discarded", res.message);
       navigate(docUrlOf("po", poData._id));
     } catch (error) {
-      showError("Error", error?.data?.errors?.[0] || error.message);
+      showError(error.message);
     } finally {
       setDiscarding(false);
     }
@@ -596,7 +596,7 @@ export default function PurchaseOrderForm({ id: propId, isReadOnly, onClose, onS
         const skippedItems = totalItems - mappedItems.length;
 
         if (mappedItems.length === 0) {
-          showWarning("Warning", "All items from this MR are either available in stock or already have PO created");
+          showWarning("All items from this MR are either available in stock or already have PO created");
           setFormData((prev) => ({
             ...prev,
             materialRequisition: mrId,
@@ -616,7 +616,7 @@ export default function PurchaseOrderForm({ id: propId, isReadOnly, onClose, onS
       }
     } catch (error) {
       console.error("Error fetching MR:", error);
-      showError("Error", error?.response?.data?.message || error?.message || "Failed to load MR data");
+      showError(error?.message || "Failed to load MR data");
     } finally {
       setLoading(false);
     }
@@ -745,7 +745,7 @@ export default function PurchaseOrderForm({ id: propId, isReadOnly, onClose, onS
   // Remove item row (using useArrayField hook)
   const removeItem = (index) => {
     if (!canRemove) {
-      showWarning("Warning", "At least one item is required");
+      showWarning("At least one item is required");
       return;
     }
     removeItemFromArray(index);
@@ -871,7 +871,7 @@ export default function PurchaseOrderForm({ id: propId, isReadOnly, onClose, onS
     validate: () => validateForm(),
     transformData,
     onSuccess: (res, msg, mode) => {
-      showSuccess("Success", mode === "submit"
+      showSuccess(mode === "submit"
         ? poSubmitMessage(res)
         : !isEditMode ? "PO created successfully"
           : poData?.poStatus === "approved" ? "PO saved as draft. Submit it again for approval." : "PO updated successfully");
@@ -883,7 +883,7 @@ export default function PurchaseOrderForm({ id: propId, isReadOnly, onClose, onS
     onCreated: (newId) => {
       if (!propId) navigate(`/admin/inventory/purchase-order/edit/${newId}`, { replace: true });
     },
-    onError: (msg) => showError("Error", msg),
+    onError: (msg) => showError(msg),
   });
 
   // Handler functions for buttons
@@ -909,7 +909,7 @@ export default function PurchaseOrderForm({ id: propId, isReadOnly, onClose, onS
         await reloadAfterAction();
       }
     } catch (error) {
-      showError("Error", error.message || "Failed to send PO to supplier");
+      showError(error.message || "Failed to send PO to supplier");
     } finally {
       setActionLoading(false);
     }

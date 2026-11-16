@@ -323,10 +323,10 @@ export default function MaterialRequisitionForm() {
           // Auto-select item types
           setSelectedItemTypes(selectedTypes);
 
-          showSuccess("Success", "Job Card data loaded. Review and submit the requisition.");
+          showSuccess("Job Card data loaded. Review and submit the requisition.");
         } catch (error) {
           console.error("Failed to fetch job card data:", error);
-          showError("Error", error?.response?.data?.message || error?.message || "Failed to load Job Card data");
+          showError(error?.message || "Failed to load Job Card data");
           // Still set the jobCard ID even if fetch fails
           setFormData((prev) => ({ ...prev, jobCard: jobCardIdFromUrl }));
         } finally {
@@ -768,7 +768,7 @@ export default function MaterialRequisitionForm() {
     validate: () => validateForm(),
     transformData,
     onSuccess: (res, msg, mode) => {
-      showSuccess("Success", mode === "submit"
+      showSuccess(mode === "submit"
         ? "Material Requisition submitted for approval"
         : "Material Requisition created successfully");
 
@@ -778,7 +778,7 @@ export default function MaterialRequisitionForm() {
     },
     // Saved but the submit-for-approval call failed: continue on the saved MR's page so a retry doesn't duplicate it
     onCreated: (newId) => navigate(docUrlOf("mr", newId), { replace: true }),
-    onError: (msg) => showError("Error", msg),
+    onError: (msg) => showError(msg),
   });
 
   const handleSave = () => submitDraft(formData);

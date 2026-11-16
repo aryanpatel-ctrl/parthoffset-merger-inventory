@@ -50,6 +50,8 @@ const notice = {
   yellow: { bg: "#fff7d3", fg: "#8c5600" },
   orange: { bg: "#fff1e7", fg: "#9e3513" },
   red: { bg: "#fff0f0", fg: "#941f1f" },
+  // Cancelled or done with: nothing more to do
+  gray: { bg: "#f3f4f6", fg: "#4b5563" },
 };
 
 // Inputs: filled grey, no visible border until focus
