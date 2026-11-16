@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { SettingsService } from '../../core/settings/settings.service';
 import { likeText } from '../../common/like';
 import { Injectable } from '@nestjs/common';
 import { and, asc, desc, eq, ilike, inArray, isNull, ne, or, sql } from 'drizzle-orm';
@@ -66,6 +67,9 @@ const scopeSql = (scope: Scope) => (scope === 'all' ? sql`true`
  * order's oldest lots first; cancelled, that is reversed. A job moved from the current app came with its pieces still
  * to go as opening finished goods stock (FinishedGoodsOpeningService), so every piece goes from the store.
  */
+/** The setting (ERPNext: Over Delivery/Receipt Allowance %): a dispatch line may go at most this % above what was ordered; none: up to what was produced */
+export const OVER_DELIVERY_PCT = 'dispatch.over_delivery_pct';
+
 @Injectable()
 export class DispatchService {
   constructor(
@@ -76,6 +80,7 @@ export class DispatchService {
     private readonly sobs: SobService,
     private readonly cards: JobCardService,
     private readonly ledger: StockLedgerService,
+    private readonly settings: SettingsService,
   ) {}
 
   private async plant(ctx: Ctx, plantId: string) {
@@ -157,6 +162,9 @@ export class DispatchService {
       sobs.set(id, await this.sobs.openOfOrder(ctx, id));
     }
     const f = await this.figures(ctx, [...orders.keys()], dispatchId);
+    // ERPNext's over delivery allowance (none: what was produced is the only cap, the owner's rule of 2026-10-31)
+    const [plant] = await ctx.tx.select({ companyId: plants.companyId }).from(plants).where(eq(plants.id, head.plantId)).limit(1);
+    const overPct = (await this.settings.get<number | null>(ctx, OVER_DELIVERY_PCT, { companyId: plant?.companyId, plantId: head.plantId })).value ?? null;
     const fromStore = new Map<string, number>();
     const taken = new Map<string, number>();
     return parsed.map((p, i) => {
@@ -181,7 +189,7 @@ export class DispatchService {
       try {
         figures = checkLine(`${at}: ${o.number}${batch ? ` batch ${batch.name}` : ''}`, p.quantity, {
           ordered: batch ? batch.quantity : o.quantity, produced: position.produced, dispatched: f.dispatched(o.id, p.batchId),
-        });
+        }, overPct);
       } catch (e) {
         const waiting = f.waiting(o.id);
         if (e instanceof DomainError && waiting > 0) throw new DomainError(`${e.message}. ${waiting} more ${waiting === 1 ? 'is' : 'are'} in finished goods waiting for their QC`, e.httpStatus);

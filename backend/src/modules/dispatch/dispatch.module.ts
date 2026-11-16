@@ -1,4 +1,6 @@
 import { Module, OnModuleInit } from '@nestjs/common';
+import { z } from 'zod';
+import { SettingsService } from '../../core/settings/settings.service';
 import { sql } from 'drizzle-orm';
 import { can } from '../../core/authz/authz';
 import { DocumentTypeRegistry } from '../../core/documents/document-types';
@@ -8,7 +10,7 @@ import { OrderFlowHooks } from '../sales/order-flow-hooks';
 import { SalesModule } from '../sales/sales.module';
 import { StockModule } from '../stock/stock.module';
 import { DispatchController, ShippingLabelController } from './dispatch.controller';
-import { DispatchService, DSP } from './dispatch.service';
+import { DispatchService, DSP, OVER_DELIVERY_PCT } from './dispatch.service';
 import { SHIPPING_LABEL, ShippingLabelService } from './shipping-label.service';
 
 /**
@@ -28,9 +30,11 @@ export class DispatchModule implements OnModuleInit {
     private readonly types: DocumentTypeRegistry,
     private readonly orderFlow: OrderFlowHooks,
     private readonly dispatches: DispatchService,
+    private readonly settings: SettingsService,
   ) {}
 
   onModuleInit(): void {
+    this.settings.define({ key: OVER_DELIVERY_PCT, label: 'Over-delivery allowance: a dispatch may go at most this % above what was ordered (empty: up to what was produced)', schema: z.number().min(0).max(1000).nullable(), default: null, scopes: ['tenant', 'company', 'plant'] });
     // Dispatches: draft (edited) → dispatched (counts against its orders) → cancelled with a reason. A dispatched one
     // stays open in the flow: its order can't be cancelled or reopened while it stands
     this.types.register({

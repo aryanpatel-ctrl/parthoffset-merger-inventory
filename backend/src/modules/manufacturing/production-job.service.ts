@@ -258,6 +258,18 @@ export class ProductionJobService {
     return { received: form.received, toMake: form.toMake, processLoss: form.processLoss, actualStart, actualEnd, leadMinutes: actualStart && actualEnd ? Math.max(0, Math.round((actualEnd.getTime() - actualStart.getTime()) / 60000)) : null };
   }
 
+  /**
+   * The job's Pick List (Q3; ERPNext: Pick List from a Work Order, purpose Material Transfer for Manufacture): what its
+   * approved MRs still issue, its main MR first, where each is picked from, by bin, and what is short
+   */
+  async pickList(ctx: Ctx, id: string) {
+    const card = await this.cards.get(ctx, id);
+    const mrs = (await this.mrs.ofJob(ctx, id)).filter((m) => m.status === 'approved').sort((a, b) => Number(b.mrType === 'job') - Number(a.mrType === 'job'));
+    const list = await this.issues.pickList(ctx, mrs.map((m) => m.id));
+    const [company] = (await ctx.tx.execute<{ time_zone: string }>(sql`select time_zone from companies where id = ${card.companyId}`)).rows;
+    return { job: { id, number: card.number, status: card.status }, ...list, today: list.today ?? new Date().toLocaleDateString('en-CA', { timeZone: company?.time_zone ?? 'Asia/Kolkata' }) };
+  }
+
   /** The job's figures now, as its close freezes them */
   async figuresOf(ctx: Ctx, id: string): Promise<ClosureFigures> {
     const form = await this.receipts.finishForm(ctx, id);
@@ -515,10 +527,15 @@ export class ProductionJobService {
     const steps = rows.length ? await ctx.tx.select({ cardId: operationCards.cardId, n: sql<number>`count(*)::int` }).from(operationCards).innerJoin(documents, eq(documents.id, operationCards.id))
       .where(and(inArray(operationCards.cardId, rows.map((r) => r.id)), sql`${documents.status} <> 'cancelled'`)).groupBy(operationCards.cardId) : [];
     const stepsOf = new Map(steps.map((s) => [s.cardId, s.n]));
+    // ERPNext's list: produced against the quantity (its live receipts' pieces)
+    const made = rows.length ? (await ctx.tx.execute<{ card_id: string; q: string }>(sql`
+      select r.card_id, coalesce(sum(l.quantity), 0) as q from production_receipts r join documents d on d.id = r.id and d.status <> 'cancelled'
+      join production_receipt_lines l on l.receipt_id = r.id where r.card_id in (${sql.join(rows.map((r) => sql`${r.id}`), sql`, `)}) and r.rework_card_id is null group by r.card_id`)).rows : [];
+    const madeOf = new Map(made.map((m) => [m.card_id, Number(m.q)]));
     return {
       data: rows.map((r) => {
         const lines = rowsOf.get(r.id) ?? [];
-        return { ...r, customers: [...new Set(lines.map((l) => l.clientName))], products: [...new Set(lines.map((l) => l.productName))], pieces: lines.reduce((t, l) => t + l.productionQty, 0), steps: stepsOf.get(r.id) ?? 0 };
+        return { ...r, customers: [...new Set(lines.map((l) => l.clientName))], products: [...new Set(lines.map((l) => l.productName))], pieces: lines.reduce((t, l) => t + l.productionQty, 0), steps: stepsOf.get(r.id) ?? 0, produced: madeOf.get(r.id) ?? 0 };
       }),
       pagination: { total, page, limit, totalPages: Math.ceil(total / limit), hasNextPage: page * limit < total, hasPrevPage: page > 1 },
       counts: Object.fromEntries(shown.map((s) => [s, counts.find((c) => c.status === s)?.n ?? 0])),

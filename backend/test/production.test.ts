@@ -2175,6 +2175,23 @@ describe('Submit to Production (manufacturing F2: ERPNext\'s Work Order submit, 
     expect((await inT((ctx) => jobs().reopen(ctx, card.id))).status).toBe('in_process');
   });
 
+  test('Q3: a job\'s Pick List (ERPNext: Pick List, Get Item Locations): what its MRs still issue, where from, bin by bin; less once issued; over the API', async () => {
+    const j = await openJob();
+    await inT((ctx) => jobs().submit(ctx, j.card.id));
+    const list = await inT((ctx) => jobs().pickList(ctx, j.card.id));
+    expect([list.job.number, list.mrs[0]?.number, list.short]).toEqual([j.card.number, j.mr.number, []]);
+    expect(list.walk.length).toBeGreaterThan(0);
+    expect(list.walk.every((w) => w.quantity > 0 && !!w.locationName)).toBe(true);
+    expect(list.walk.map((w) => w.locationName)).toEqual([...list.walk.map((w) => w.locationName)].sort((a, b) => a.localeCompare(b)));
+    const paperBefore = list.walk.filter((w) => w.itemName === list.mrs[0].lines.find((l) => l.itemId === t.paper)?.itemName).reduce((n, w) => n + w.quantity, 0);
+    await issueOf(j.mr.id, t.paper, 10);
+    const after = await inT((ctx) => jobs().pickList(ctx, j.card.id));
+    const paperAfter = after.walk.filter((w) => w.itemName === after.mrs[0].lines.find((l) => l.itemId === t.paper)?.itemName).reduce((n, w) => n + w.quantity, 0);
+    expect(paperAfter).toBeCloseTo(paperBefore - 10, 3);
+    const res = await http().get(`/compat/admin/production-jobs/${legacyId(j.card.id)}/pick-list`).set(as('planner'));
+    expect([res.status, res.body.data.walk.length]).toEqual([200, after.walk.length]);
+  });
+
   // ── F4: Operation Cards, each step's entries (ERPNext: Job Card time logs) ──
   const opcs = () => app.get(OperationCardService);
   const reason = (code: string, label: string) => inT((ctx) => app.get(ReasonsService).create(ctx, { kind: 'waste', code, label } as never));

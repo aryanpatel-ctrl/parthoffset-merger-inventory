@@ -228,6 +228,35 @@ export class MaterialIssueService {
     return out;
   }
 
+  /**
+   * A Pick List of MRs (ERPNext: Pick List, Get Item Locations; Dynamics 365: the picking list): each approved line still
+   * to issue (but floor stock used at a step), where it would be taken from now (the lots Issue takes: earliest expiry,
+   * then the oldest, the item's issue location first) and what is short; and the walk: every pick sorted by bin
+   */
+  async pickList(ctx: Ctx, mrIds: string[]) {
+    const mrsOut = [];
+    const walk: { locationName: string; storageLocationId: string; itemName: string; uom: string; batch: string; quantity: number; mrId: string; mrNumber: string; lineNo: number }[] = [];
+    const short: { itemName: string; uom: string; short: number; mrNumber: string; lineNo: number }[] = [];
+    let today: string | null = null;
+    for (const mrId of mrIds) {
+      const mr = await this.mrs.get(ctx, mrId);
+      if (mr.status !== 'approved') continue;
+      today = today ?? await this.today(ctx, mr.companyId);
+      const atStep = await this.usedAtStep(ctx, mr);
+      const lines = [];
+      for (const line of mr.lines.filter((l) => l.decision === 'approved' && l.stillToIssue > 0 && !atStep.has(l.itemId))) {
+        const [item] = await ctx.tx.select({ itemType: items.itemType }).from(items).where(eq(items.id, line.itemId)).limit(1);
+        const plan = await this.plannedFrom(ctx, { companyId: mr.companyId, plantId: mr.plantId, issueDate: today }, { itemId: line.itemId, itemName: line.itemName, itemType: item.itemType, storageLocationId: null, batch: null, quantity: line.stillToIssue });
+        lines.push({ lineNo: line.lineNo, itemId: line.itemId, itemName: line.itemName, uom: line.uom, quantity: line.stillToIssue, from: plan.from, short: plan.short });
+        for (const f of plan.from) walk.push({ locationName: f.locationName, storageLocationId: f.storageLocationId, itemName: line.itemName, uom: line.uom, batch: f.batch ?? '', quantity: f.quantity, mrId: mr.id, mrNumber: mr.number as string, lineNo: line.lineNo });
+        if (plan.short > 0) short.push({ itemName: line.itemName, uom: line.uom, short: plan.short, mrNumber: mr.number as string, lineNo: line.lineNo });
+      }
+      if (lines.length) mrsOut.push({ id: mr.id, number: mr.number, lines });
+    }
+    walk.sort((a, b) => a.locationName.localeCompare(b.locationName) || a.itemName.localeCompare(b.itemName) || a.batch.localeCompare(b.batch));
+    return { today, mrs: mrsOut, walk, short };
+  }
+
   /** Issued: every line through MrService.issue, lot by lot, on the issue date; what each lot gave is kept */
   async issue(ctx: Ctx, id: string, actor?: Principal) {
     const mi = await this.locked(ctx, id);

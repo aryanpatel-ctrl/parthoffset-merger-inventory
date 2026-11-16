@@ -154,6 +154,13 @@ export class CompatProductionJobsController {
     return oldOk(`${done.number}: ${lines} ${lines === 1 ? 'item' : 'items'} back from its work in process (${done.returned.map((r) => r.number).join(', ')})`, mongoIds(done));
   }
 
+  /** Its Pick List: where each of its MRs' open lines is picked from, by bin, and what is short */
+  @Get(':id/pick-list')
+  @RequirePermission(`${CARD}_read`)
+  async pickList(@Auth() who: Principal, @Param('id') id: string) {
+    return oldOk('Pick List', mongoIds(await readAs(this.db, who, async (ctx) => this.jobs.pickList(ctx, await ownedDoc(this.docs, ctx, who, id, JOB_CARD, `${CARD}_read`, NOT_FOUND)))));
+  }
+
   /** What stops Close now, what it will do, and the figures it freezes */
   @Get(':id/close-check')
   @RequirePermission(`${CARD}_read`)

@@ -552,4 +552,38 @@ test("QC check lists: an in-process list made on its page; the printing card's c
   await check.getByLabel("Note", { exact: true }).fill("cyan heavy: ink key 4 cut");
   await check.getByRole("button", { name: "Save as rejected" }).click();
   await expect(page.getByTestId("opc-sidebar-quality")).toContainText("Rejected", { timeout: 30_000 });
+  // Its own page: the readings, cancelled with a reason
+  await page.getByTestId("opc-sidebar-quality").getByRole("link").first().click();
+  await expect(page.getByTestId("pqc-status")).toHaveText("Rejected", { timeout: 30_000 });
+  await expect(page.getByTestId("pqc-readings")).toContainText("1.7");
+  await page.getByRole("button", { name: "Status" }).click();
+  await page.getByRole("menuitem", { name: "Cancel…" }).click();
+  const why = page.getByRole("alertdialog");
+  await why.getByRole("textbox").fill("read on the wrong sheet");
+  await why.getByRole("button", { name: "Cancel check" }).click();
+  await expect(page.getByTestId("pqc-status")).toHaveText("Cancelled", { timeout: 30_000 });
+});
+
+test("A job's Pick List (ERPNext: Pick List): its materials bin by bin from Create ▾; the Plant Floor filtered by state; the jobs list's Produced", async ({ page, seed, api }) => {
+  const job = await seed.seedFloorJob();
+  await api.post(`/production-jobs/${job.id}/submit`, { reason: "the client takes what comes" });
+  await page.goto(`/admin/manufacturing/jobs/${job.id}`);
+  await expect(status(page)).toHaveText("Not started", { timeout: 30_000 });
+  await page.getByRole("button", { name: "Create" }).click();
+  await page.getByRole("menuitem", { name: "Pick List" }).click();
+  await expect(page).toHaveURL(new RegExp(`/manufacturing/jobs/${job.id}/pick-list$`));
+  await expect(page.getByTestId("pick-walk")).toContainText("Art Card", { timeout: 30_000 });
+  await expect(page.getByTestId("pick-headline")).toContainText(/pick/);
+  await expect(page.getByRole("button", { name: "Make the Material Issue" })).toBeVisible();
+
+  // The Plant Floor: Idle machines only, then all
+  await page.goto("/admin/manufacturing/floor");
+  await page.getByTestId("floor-filters").getByRole("button", { name: /^Idle/ }).click();
+  await expect(page.getByTestId("floor-filters").getByRole("button", { name: /^Idle/ })).toHaveAttribute("aria-pressed", "true");
+  await page.getByTestId("floor-filters").getByRole("button", { name: /^All/ }).click();
+
+  // The jobs list says what each job produced
+  await page.goto("/admin/manufacturing/jobs");
+  await page.getByTestId("status-not_started").click();
+  await expect(page.getByTestId(`job-produced-${job.jobCardNo}`)).toHaveText("—", { timeout: 30_000 });
 });

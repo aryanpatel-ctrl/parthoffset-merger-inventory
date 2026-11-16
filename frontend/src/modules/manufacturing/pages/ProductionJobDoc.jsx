@@ -146,6 +146,7 @@ export default function ProductionJobDoc() {
     { label: "Re-open…", hidden: !mayReopenClosed || !hasLeftovers, onClick: () => setAsking("reopenClosed") },
   ] : [];
   const createMenu = [
+    { label: "Pick List", hidden: !["not_started", "in_process"].includes(status) || !job.mainMrId, onClick: () => navigate(`/admin/manufacturing/jobs/${id}/pick-list`) },
     { label: "Material Issue", hidden: !mayIssue, onClick: start }, { label: "Production Receipt", hidden: !mayFinish, onClick: () => setFinishing(true) },
     { label: "Return of leftovers", hidden: !mayReturn, onClick: () => setAsking("leftovers") },
   ];
