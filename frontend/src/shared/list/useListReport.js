@@ -20,7 +20,9 @@ import { useDebounce } from "../../hooks/useDebounce";
 const SEARCH_DELAY = 300;
 const FRESH = 15_000;
 
-export function useListReport({ name, path, countsPath, tabs, filters = [], tabOf = (t) => t, limit = 25, extra = "", initial = tabs[0].key }) {
+export const PAGE_SIZES = [20, 50, 100];
+
+export function useListReport({ name, path, countsPath, tabs, filters = [], tabOf = (t) => t, limit: usualLimit = 25, extra = "", initial = tabs[0].key }) {
   const location = useLocation();
   const [params, setParams] = useSearchParams();
   const fromState = location.state?.activeTab ? tabOf(location.state.activeTab) : null;
@@ -28,6 +30,8 @@ export function useListReport({ name, path, countsPath, tabs, filters = [], tabO
   const asked = params.get("q") || "";
   const sort = params.get("sort") || "";
   const page = Math.max(1, Number(params.get("page")) || 1);
+  // The page size the user picked (ERPNext: 20 / 100 / 500), kept in the address
+  const limit = PAGE_SIZES.includes(Number(params.get("limit"))) ? Number(params.get("limit")) : usualLimit;
   const filterValues = useMemo(() => Object.fromEntries(filters.map((f) => [f, params.get(f) || ""])), [filters, params]);
 
   // Several changes at once, replacing the address (Back leaves the list, not each keystroke); any change but the page goes to page 1
@@ -52,7 +56,7 @@ export function useListReport({ name, path, countsPath, tabs, filters = [], tabO
   const filterQuery = filters.filter((f) => filterValues[f]).map((f) => `${f}=${encodeURIComponent(filterValues[f])}`).join("&");
   const common = [asked && `q=${encodeURIComponent(asked)}`, filterQuery, extra].filter(Boolean).join("&");
   const rows = useQuery({
-    queryKey: [name, "rows", tab, common, sort, page],
+    queryKey: [name, "rows", tab, common, sort, page, limit],
     queryFn: async () => (await apiClient.get(`${path}?${[`page=${page}`, `limit=${limit}`, current.query, common, sort && `sort=${encodeURIComponent(sort)}`].filter(Boolean).join("&")}`))?.data ?? null,
     placeholderData: keepPreviousData,
     staleTime: FRESH,
@@ -69,6 +73,10 @@ export function useListReport({ name, path, countsPath, tabs, filters = [], tabO
     tab, setTab: (key) => change({ tab: key }),
     typed, setTyped, asked,
     sort, setSort: (key) => change({ sort: key }),
+    limit, setLimit: (n) => change({ limit: n === usualLimit ? "" : n }),
+    // What the list asks, without its page: the export asks the same (GET <path>/export?…)
+    exportQuery: [current.query, common, sort && `sort=${encodeURIComponent(sort)}`].filter(Boolean).join("&"),
+    path,
     page, setPage: (n) => change({ page: n > 1 ? n : "" }),
     filterValues, setFilter: (key, value, also = {}) => change({ [key]: value, ...also }),
     list: rows.data?.data ?? [],

@@ -25,6 +25,10 @@ import { JobHoldsService } from './job-holds.service';
 import { ReworkService } from './rework.service';
 import { MachinePlanningService, PLAN_ON_SUBMIT } from './machine-planning.service';
 import { OperationCardService } from './operation-card.service';
+import { sortOf } from '../../common/list-sort';
+import { DateRange, onLocalDays } from '../../common/list-filters';
+import { likeText } from '../../common/like';
+import { EXPORT_PAGING } from '../../common/paging';
 import { ProductionReceiptService } from './production-receipt.service';
 
 /** The Operation Card's document type (ERPNext: Job Card) */
@@ -502,18 +506,22 @@ export class ProductionJobService {
   }
 
   /** Production Jobs: the Job Cards by what they are doing, open ones first in need of submit; counts per status */
-  async list(ctx: Ctx, input: { plantIds: string[] | 'all'; status?: string | null; q?: string | null; page?: number; limit?: number }) {
+  async list(ctx: Ctx, input: { plantIds: string[] | 'all'; status?: string | null; q?: string | null; page?: number; limit?: number; sort?: string | null; range?: DateRange; all?: boolean }) {
     const shown = ['open', ...JOB_CARD_SUBMITTED, 'completed', 'closed'];
     const statuses = input.status && shown.includes(input.status) ? [input.status] : shown;
     const scope = input.plantIds === 'all' ? sql`true` : input.plantIds.length ? inArray(jobCards.plantId, input.plantIds) : sql`false`;
     const page = Math.max(1, Math.floor(input.page ?? 1));
-    const limit = Math.min(200, Math.max(1, Math.floor(input.limit ?? 25)));
+    // The export takes every row (common/paging EXPORT_PAGING)
+    const limit = input.all ? EXPORT_PAGING.limit : Math.min(200, Math.max(1, Math.floor(input.limit ?? 25)));
     const q = input.q?.trim();
-    const like = q ? `%${q.replace(/[%_\\]/g, '\\$&')}%` : null;
-    const search = like ? sql`(${documents.number} ilike ${like} or exists (select 1 from job_card_rows r where r.card_id = ${jobCards.id} and (r.client_name ilike ${like} or r.product_name ilike ${like} or r.sob_number ilike ${like})))` : sql`true`;
+    const like = q ? likeText(q) : null;
+    const text = like ? sql`(${documents.number} ilike ${like} or exists (select 1 from job_card_rows r where r.card_id = ${jobCards.id} and (r.client_name ilike ${like} or r.product_name ilike ${like} or r.sob_number ilike ${like})))` : sql`true`;
+    // Made between two days, in the company's time zone (the list's From / To)
+    const search = and(text, onLocalDays(documents.createdAt, jobCards.companyId, input.range ?? { from: null, to: null })) ?? sql`true`;
     const rows = await ctx.tx.select({ id: jobCards.id, number: documents.number, status: documents.status, sheets: jobCards.sheetQuantity, paperSheets: jobCards.paperSheets, press: jobCards.machineName, createdAt: documents.createdAt })
       .from(jobCards).innerJoin(documents, eq(documents.id, jobCards.id))
-      .where(and(eq(documents.docType, JC), inArray(documents.status, statuses), scope, search)).orderBy(desc(documents.createdAt))
+      .where(and(eq(documents.docType, JC), inArray(documents.status, statuses), scope, search))
+      .orderBy(...sortOf(input.sort, { number: documents.number, createdAt: documents.createdAt, status: documents.status, press: jobCards.machineName }, [desc(documents.createdAt), desc(documents.id)]))
       .limit(limit).offset((page - 1) * limit);
     const [{ total }] = await ctx.tx.select({ total: sql<number>`count(*)::int` }).from(jobCards).innerJoin(documents, eq(documents.id, jobCards.id))
       .where(and(eq(documents.docType, JC), inArray(documents.status, statuses), scope, search));

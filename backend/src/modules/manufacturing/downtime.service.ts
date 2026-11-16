@@ -1,4 +1,8 @@
 import { randomUUID } from 'node:crypto';
+import { EXPORT_PAGING } from '../../common/paging';
+import { likeText } from '../../common/like';
+import { DateRange, onLocalDays } from '../../common/list-filters';
+import { sortOf } from '../../common/list-sort';
 import { Injectable } from '@nestjs/common';
 import { and, asc, desc, eq, inArray, ne, sql } from 'drizzle-orm';
 import { AuditService } from '../../core/audit/audit.service';
@@ -214,13 +218,15 @@ export class DowntimeService {
   }
 
   /** The entries, newest first: ?status running / ended / cancelled (none: every live one), a machine, a search; counts per status */
-  async list(ctx: Ctx, input: { plantIds: string[]; status?: string | null; machineId?: string | null; q?: string | null; page?: number; limit?: number }) {
+  async list(ctx: Ctx, input: { plantIds: string[]; status?: string | null; machineId?: string | null; q?: string | null; page?: number; limit?: number; sort?: string | null; range?: DateRange; all?: boolean }) {
     const page = Math.max(1, Math.floor(input.page ?? 1));
-    const limit = Math.min(200, Math.max(1, Math.floor(input.limit ?? 25)));
+    const limit = input.all ? EXPORT_PAGING.limit : Math.min(200, Math.max(1, Math.floor(input.limit ?? 25)));
     const scope = input.plantIds.length ? inArray(downtimeEntries.plantId, input.plantIds) : sql`false`;
     const q = input.q?.trim();
-    const like = q ? `%${q.replace(/[%_\\]/g, '\\$&')}%` : null;
-    const search = like ? sql`(${documents.number} ilike ${like} or ${machines.name} ilike ${like} or ${reasons.label} ilike ${like} or ${downtimeEntries.note} ilike ${like})` : sql`true`;
+    const like = q ? likeText(q) : null;
+    const text = like ? sql`(${documents.number} ilike ${like} or ${machines.name} ilike ${like} or ${reasons.label} ilike ${like} or ${downtimeEntries.note} ilike ${like})` : sql`true`;
+    // Stopped between two days, in the company's time zone (the list's From / To)
+    const search = and(text, onLocalDays(downtimeEntries.fromAt, downtimeEntries.companyId, input.range ?? { from: null, to: null })) ?? sql`true`;
     const statuses = ['running', 'ended', 'cancelled'].includes(input.status ?? '') ? [input.status as string] : ['running', 'ended'];
     const base = and(scope, search, input.machineId ? eq(downtimeEntries.machineId, input.machineId) : undefined);
     const rows = await ctx.tx.select({
@@ -228,7 +234,9 @@ export class DowntimeService {
       operatorName: floorPeople.name, opcNumber: sql<string | null>`(select number from documents od where od.id = ${downtimeEntries.opcId})`, createdAt: documents.createdAt, timeZone: companies.timeZone,
     }).from(downtimeEntries).innerJoin(documents, eq(documents.id, downtimeEntries.id)).innerJoin(machines, eq(machines.id, downtimeEntries.machineId))
       .innerJoin(reasons, eq(reasons.id, downtimeEntries.reasonId)).innerJoin(companies, eq(companies.id, downtimeEntries.companyId)).leftJoin(floorPeople, eq(floorPeople.id, downtimeEntries.operatorId))
-      .where(and(base, inArray(documents.status, statuses))).orderBy(desc(downtimeEntries.fromAt)).limit(limit).offset((page - 1) * limit);
+      .where(and(base, inArray(documents.status, statuses)))
+      .orderBy(...sortOf(input.sort, { number: documents.number, machine: machines.name, reason: reasons.label, fromAt: downtimeEntries.fromAt, minutes: sql`coalesce(${downtimeEntries.toAt}, now()) - ${downtimeEntries.fromAt}` }, [desc(downtimeEntries.fromAt), desc(downtimeEntries.id)]))
+      .limit(limit).offset((page - 1) * limit);
     const [{ total }] = await ctx.tx.select({ total: sql<number>`count(*)::int` }).from(downtimeEntries).innerJoin(documents, eq(documents.id, downtimeEntries.id))
       .innerJoin(machines, eq(machines.id, downtimeEntries.machineId)).innerJoin(reasons, eq(reasons.id, downtimeEntries.reasonId)).where(and(base, inArray(documents.status, statuses)));
     const counts = await ctx.tx.select({ status: documents.status, n: sql<number>`count(*)::int` }).from(downtimeEntries).innerJoin(documents, eq(documents.id, downtimeEntries.id))

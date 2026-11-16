@@ -626,6 +626,33 @@ test("A job's Pick List (ERPNext: Pick List): its materials bin by bin from Crea
   await expect(page.getByTestId(`job-produced-${job.jobCardNo}`)).toHaveText("—", { timeout: 30_000 });
 });
 
+test("The one list (ERPNext's list view): sort by a column on the server, From / To, rows a page, Download as Excel, all kept in the address", async ({ page, seed }) => {
+  const job = await seed.seedFloorJob();
+  await page.goto("/admin/manufacturing/jobs?tab=all");
+  await expect(page.getByTestId(`job-${job.jobCardNo}`)).toBeVisible({ timeout: 30_000 });
+  // Sort by the job's number, then the other way: the address keeps it
+  await page.getByTestId("sort-number").click();
+  await expect(page).toHaveURL(/sort=-number/);
+  await page.getByTestId("sort-number").click();
+  await expect(page).toHaveURL(/sort=number(&|$)/);
+  // Made today: it is there; from tomorrow: it is not
+  const today = new Date().toLocaleDateString("en-CA", { timeZone: "Asia/Kolkata" });
+  const tomorrow = new Date(Date.now() + 864e5).toLocaleDateString("en-CA", { timeZone: "Asia/Kolkata" });
+  await page.getByLabel("From date").fill(today);
+  await expect(page.getByTestId(`job-${job.jobCardNo}`)).toBeVisible({ timeout: 30_000 });
+  await page.getByLabel("From date").fill(tomorrow);
+  await expect(page.getByTestId(`job-${job.jobCardNo}`)).toHaveCount(0, { timeout: 30_000 });
+  await page.getByRole("button", { name: "Clear filters" }).click();
+  await expect(page.getByTestId(`job-${job.jobCardNo}`)).toBeVisible({ timeout: 30_000 });
+  // 50 rows a page, kept in the address
+  await page.getByLabel("Rows a page").selectOption("50");
+  await expect(page).toHaveURL(/limit=50/);
+  // Download: the same list as an Excel file
+  const file = page.waitForEvent("download");
+  await page.getByTestId("jobs-list-download").click();
+  expect((await file).suggestedFilename()).toBe("ProductionJobs.xlsx");
+});
+
 test("The reports ERPNext has: production analytics week by week, the QC summary, process loss, cost of poor quality; a chart; the workstation filter", async ({ page }) => {
   await page.goto("/admin/manufacturing/reports/production");
   await expect(page.getByTestId("report-figures")).toContainText("Pieces received", { timeout: 30_000 });

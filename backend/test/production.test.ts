@@ -2145,6 +2145,22 @@ describe('Submit to Production (manufacturing F2: ERPNext\'s Work Order submit, 
     expect(list.status).toBe(200);
     expect(list.body.data.data.map((r: { number: string }) => r.number)).toContain(card.number);
     expect(list.body.data.counts).toMatchObject({ open: expect.any(Number), not_started: 0, in_process: 0, stopped: 0 });
+    // The one list (Phase 1d): made on a day (in the company's time zone), sorted by a column on the server, as Excel
+    const today = new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' });
+    const tomorrow = new Date(Date.now() + 864e5).toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' });
+    expect((await http().get(`${P}?status=open&fromDate=${today}`).set(as('planner'))).body.data.data.map((r: { number: string }) => r.number)).toContain(card.number);
+    expect((await http().get(`${P}?status=open&fromDate=${tomorrow}`).set(as('planner'))).body.data.data).toEqual([]);
+    expect((await http().get(`${P}?fromDate=${tomorrow}&toDate=${today}`).set(as('planner'))).body.message).toBe('To date can\'t be earlier than from date');
+    const numbers = async (sort: string) => (await http().get(`${P}?sort=${sort}&limit=200`).set(as('planner'))).body.data.data.map((r: { number: string }) => r.number);
+    const up = await numbers('number');
+    expect(up).toEqual([...up].sort((x: string, y: string) => x.localeCompare(y)));
+    expect(await numbers('-number')).toEqual([...up].reverse());
+    const xlsx = await http().get(`${P}/export?status=open`).set(as('planner')).buffer(true).parse((r, done) => { const c: Buffer[] = []; r.on('data', (x: Buffer) => c.push(x)); r.on('end', () => done(null, Buffer.concat(c))); });
+    expect([xlsx.status, String(xlsx.headers['content-disposition'])]).toEqual([200, expect.stringContaining('ProductionJobs.xlsx')]);
+    for (const list of ['operation-cards', 'downtime-entries']) {
+      expect((await http().get(`/compat/admin/${list}?sort=-number&fromDate=${today}`).set(as('planner'))).status).toBe(200);
+      expect((await http().get(`/compat/admin/${list}/export`).set(as('planner'))).status).toBe(200);
+    }
     const page = await http().get(`${P}/${legacyId(card.id)}`).set(as('planner'));
     expect([page.status, page.body.data.status, page.body.data.check.blocks]).toEqual([200, 'open', []]);
     const sent = await http().post(`${P}/${legacyId(card.id)}/submit`).set(as('planner')).send({});

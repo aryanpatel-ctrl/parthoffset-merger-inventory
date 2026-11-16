@@ -18,6 +18,16 @@ import { JOB_CARD } from '../../../modules/sales/order-flow-hooks';
 import { CompatController, oldOk } from '../../compat-http';
 import { mongoIds } from '../../compat-shapes';
 import { oldPaging, ownedDoc, plantFor, plantsFor, readAs, runAs, textOf } from '../orders-shared';
+import { dateRangeOf } from '../../../common/list-filters';
+import { sendXlsx, XlsxColumn } from '../../../integration/excel/xlsx';
+
+type JobRow = Awaited<ReturnType<ProductionJobService['list']>>['data'][number];
+/** The Production Jobs list's columns in its Excel file */
+const JOB_SHEET: XlsxColumn<JobRow>[] = [
+  { header: 'Job', value: 'number' }, { header: 'Status', value: (r) => String(r.status).replace(/_/g, ' ') }, { header: 'Customers', value: (r) => r.customers.join(', ') },
+  { header: 'Products', value: (r) => r.products.join(', ') }, { header: 'Pieces', value: 'pieces' }, { header: 'Produced', value: 'produced' }, { header: 'Press', value: 'press' },
+  { header: 'Operation Cards', value: 'steps' }, { header: 'Made on', value: (r) => (r.createdAt ? new Date(r.createdAt).toISOString().slice(0, 10) : '') },
+];
 import { fileNameOf, headOf, sendPdf } from './manufacturing-prints';
 
 const CARD = 'jobcardgenerate';
@@ -40,9 +50,20 @@ export class CompatProductionJobsController {
     const out = await readAs(this.db, who, async (ctx) => {
       const plantIds = query.plantId ? [await plantFor(ctx, who, `${CARD}_read`, query.plantId)] : (await plantsFor(ctx, who, `${CARD}_read`)).map((p) => p.id);
       const { page, limit } = oldPaging(query, 25);
-      return this.jobs.list(ctx, { plantIds, status: textOf(query.status), q: textOf(query.q), page, limit });
+      return this.jobs.list(ctx, { plantIds, status: textOf(query.status), q: textOf(query.q), page, limit, sort: textOf(query.sort), range: dateRangeOf(query) });
     });
     return oldOk('Production jobs', mongoIds(out));
+  }
+
+  /** The list as an Excel file: the same tab, search, dates and sort, every row (ERPNext: the list's Export) */
+  @Get('export')
+  @RequirePermission(`${CARD}_read`)
+  async export(@Auth() who: Principal, @Query() query: Record<string, unknown>, @Res() res: Response) {
+    const out = await readAs(this.db, who, async (ctx) => {
+      const plantIds = query.plantId ? [await plantFor(ctx, who, `${CARD}_read`, query.plantId)] : (await plantsFor(ctx, who, `${CARD}_read`)).map((p) => p.id);
+      return this.jobs.list(ctx, { plantIds, status: textOf(query.status), q: textOf(query.q), sort: textOf(query.sort), range: dateRangeOf(query), all: true });
+    });
+    await sendXlsx(res, 'ProductionJobs.xlsx', JOB_SHEET, out.data, { sheetName: 'Production jobs' });
   }
 
   /** How many jobs of each status (the list's tabs), with the same search and plant */
@@ -51,7 +72,7 @@ export class CompatProductionJobsController {
   async counts(@Auth() who: Principal, @Query() query: Record<string, unknown>) {
     const out = await readAs(this.db, who, async (ctx) => {
       const plantIds = query.plantId ? [await plantFor(ctx, who, `${CARD}_read`, query.plantId)] : (await plantsFor(ctx, who, `${CARD}_read`)).map((p) => p.id);
-      return (await this.jobs.list(ctx, { plantIds, q: textOf(query.q), limit: 1 })).counts;
+      return (await this.jobs.list(ctx, { plantIds, q: textOf(query.q), limit: 1, range: dateRangeOf(query) })).counts;
     });
     const all = Object.values(out).reduce((t, n) => t + n, 0);
     return oldOk('Production job counts', { ...out, all });

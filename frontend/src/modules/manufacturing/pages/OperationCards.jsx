@@ -1,10 +1,10 @@
 import { useNavigate } from "react-router-dom";
 import { Helmet } from "react-helmet";
-import { Box, Button, Flex, HStack, Icon, Input, InputGroup, InputLeftElement, Select, Skeleton, Table, Tbody, Td, Text, Th, Thead, Tr } from "@chakra-ui/react";
-import { BiSearchAlt } from "react-icons/bi";
+import { Box, Flex, Text } from "@chakra-ui/react";
 import { useListReport } from "../../../shared/list";
 import { formatNumber, timeAgo } from "../../../shared/doc/format.js";
-import { ErpCard, ErpPageHead, ErpStatusFilter, IndicatorPill } from "../../../shared/erp";
+import { ErpPageHead, IndicatorPill } from "../../../shared/erp";
+import ErpList from "../../../shared/erp/ErpList";
 
 const PATH = "/operation-cards";
 const TABS = [
@@ -16,7 +16,6 @@ const TABS = [
 ];
 const tabOf = (asked) => (TABS.some((t) => t.key === asked) ? asked : "all");
 const LIMIT = 25;
-const LINE = "border.default";
 /** A booking's time, short: 16 Nov, 08:00 */
 const when = (at) => new Date(at).toLocaleString("en-IN", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit", hour12: false });
 
@@ -27,72 +26,30 @@ const when = (at) => new Date(at).toLocaleString("en-IN", { day: "numeric", mont
  */
 export default function OperationCards() {
   const navigate = useNavigate();
-  const report = useListReport({ name: "operation-cards", path: PATH, countsPath: `${PATH}/counts`, tabs: TABS, tabOf, filters: ["machineId"], limit: LIMIT, initial: "all" });
-  const { paging } = report;
-  const total = paging?.total ?? report.list.length;
-  const from = total ? (report.page - 1) * LIMIT + 1 : 0;
-  const to = Math.min(total, report.page * LIMIT);
-  const head = ["Operation Card", "Status", "Operation", "Workstation", "Booked", "For quantity", "Good", "Waste", ""];
+  const report = useListReport({ name: "operation-cards", path: PATH, countsPath: `${PATH}/counts`, tabs: TABS, tabOf, filters: ["machineId", "fromDate", "toDate"], limit: LIMIT, initial: "all" });
+  const machines = (report.response?.machines ?? []).map((m) => [m._id, `${m.name} (${m.n})`]);
+  const columns = [
+    { key: "number", label: "Operation Card", sort: "number", render: (r) => <><Text fontSize="sm" fontWeight="semibold" color="fg.heading">{r.number}</Text><Text fontSize="xs" color="fg.subtle">{`${r.jobNumber} · step ${r.seq}`}</Text></> },
+    { key: "status", label: "Status", sort: "status", render: (r) => <IndicatorPill type="operationCard" doc={r} /> },
+    { key: "label", label: "Operation" },
+    { key: "machine", label: "Workstation", sort: "machine", render: (r) => r.machineName || <Text as="span" color="fg.subtle">—</Text> },
+    { key: "booked", label: "Booked", sort: "plannedStart", cell: { fontSize: "xs", color: "fg.muted", whiteSpace: "nowrap" }, render: (r) => (r.plannedStart ? `${when(r.plannedStart)} – ${when(r.plannedEnd)}` : <Text as="span" color="fg.subtle">Not booked</Text>) },
+    { key: "plannedIn", label: "For quantity", numeric: true, render: (r) => `${formatNumber(r.plannedIn)} ${r.unitIn}` },
+    { key: "good", label: "Good", numeric: true, render: (r) => (r.good ? formatNumber(r.good) : "") },
+    { key: "waste", label: "Waste", numeric: true, render: (r) => (r.waste ? formatNumber(r.waste) : "") },
+    { key: "createdAt", label: "Made", sort: "createdAt", cell: { fontSize: "xs", color: "fg.subtle", whiteSpace: "nowrap" }, render: (r) => (r.createdAt ? timeAgo(r.createdAt, { mini: true }) : "") },
+  ];
 
   return (
     <Box bg="bg.subtle" minH="100%" data-testid="operation-cards-list">
       <Helmet><title>Operation Cards | Parthoffset</title></Helmet>
       <ErpPageHead title="Operation Cards" subtitle="Each step of every job in production: what it may take, what it gave, what it wasted" more={[{ label: "Production Jobs", onClick: () => navigate("/admin/manufacturing/jobs") }, { label: "Reload", onClick: report.refetch }]} />
       <Flex gap={6} px={{ base: 3, md: 5 }} py={4} direction={{ base: "column", lg: "row" }} align="start">
-        <ErpCard flex="1" minW={0} w="100%">
-          <Flex px={4} py={3} gap={3} align="center" borderBottom="1px solid" borderColor={LINE} wrap="wrap">
-            <InputGroup size="sm" w={{ base: "100%", md: "20rem" }}>
-              <InputLeftElement pointerEvents="none" color="fg.subtle"><Icon as={BiSearchAlt} /></InputLeftElement>
-              <Input placeholder="Card, job or operation" aria-label="Search operation cards" value={report.typed} onChange={(e) => report.setTyped(e.target.value)} />
-            </InputGroup>
-            <ErpStatusFilter testId="opc-status" items={TABS.map((t) => ({ key: t.key, label: t.label, count: t.count(report.counts) ?? 0, active: report.tab === t.key, onClick: () => report.setTab(t.key), testId: `opc-status-${t.key}` }))} />
-            <Select size="sm" w="13rem" value={report.filterValues.machineId ?? ""} onChange={(e) => report.setFilter("machineId", e.target.value)} aria-label="Workstation">
-              <option value="">Every workstation</option>
-              {(report.response?.machines ?? []).map((m) => <option key={m._id} value={m._id}>{`${m.name} (${m.n})`}</option>)}
-            </Select>
-            <Text ml="auto" fontSize="sm" color="fg.subtle">{total ? `${from}–${to} of ${formatNumber(total)}` : ""}</Text>
-          </Flex>
-          <Box overflowX="auto">
-            <Table size="sm">
-              <Thead bg="bg.subtle">
-                <Tr>{head.map((h, i) => <Th key={h || i} isNumeric={["For quantity", "Good", "Waste"].includes(h)} color="fg.subtle" fontWeight="medium" textTransform="none" letterSpacing="normal" fontSize="xs" borderColor={LINE}>{h}</Th>)}</Tr>
-              </Thead>
-              <Tbody>
-                {report.isLoading && [0, 1, 2].map((n) => <Tr key={n}><Td colSpan={head.length} borderColor={LINE}><Skeleton h="18px" /></Td></Tr>)}
-                {!report.isLoading && report.list.length === 0 && (
-                  <Tr><Td colSpan={head.length} textAlign="center" py={10} color="fg.subtle" fontSize="sm" borderColor={LINE}>
-                    {report.asked ? `No Operation Card matches "${report.asked}"` : "No Operation Card here. A job submitted to production makes one for each of its steps."}
-                  </Td></Tr>
-                )}
-                {report.list.map((r) => (
-                  <Tr key={r._id} data-testid={`opc-row-${r.number}`} onClick={() => navigate(`/admin/manufacturing/operation-cards/${r._id}`)} cursor="pointer" _hover={{ bg: "bg.subtle" }}>
-                    <Td borderColor={LINE} py={2.5}>
-                      <Text fontSize="sm" fontWeight="semibold" color="fg.heading">{r.number}</Text>
-                      <Text fontSize="xs" color="fg.subtle">{`${r.jobNumber} · step ${r.seq}`}</Text>
-                    </Td>
-                    <Td borderColor={LINE}><IndicatorPill type="operationCard" doc={r} /></Td>
-                    <Td borderColor={LINE} fontSize="sm">{r.label}</Td>
-                    <Td borderColor={LINE} fontSize="sm">{r.machineName || <Text as="span" color="fg.subtle">—</Text>}</Td>
-                    <Td borderColor={LINE} fontSize="xs" color="fg.muted" whiteSpace="nowrap">{r.plannedStart ? `${when(r.plannedStart)} – ${when(r.plannedEnd)}` : <Text as="span" color="fg.subtle">Not booked</Text>}</Td>
-                    <Td borderColor={LINE} fontSize="sm" isNumeric>{`${formatNumber(r.plannedIn)} ${r.unitIn}`}</Td>
-                    <Td borderColor={LINE} fontSize="sm" isNumeric>{r.good ? formatNumber(r.good) : ""}</Td>
-                    <Td borderColor={LINE} fontSize="sm" isNumeric>{r.waste ? formatNumber(r.waste) : ""}</Td>
-                    <Td borderColor={LINE} fontSize="xs" color="fg.subtle" whiteSpace="nowrap" textAlign="right">{r.createdAt ? timeAgo(r.createdAt, { mini: true }) : ""}</Td>
-                  </Tr>
-                ))}
-              </Tbody>
-            </Table>
-          </Box>
-          {paging && paging.totalPages > 1 && (
-            <HStack px={4} py={3} borderTop="1px solid" borderColor={LINE} justify="space-between" fontSize="sm">
-              <Text color="fg.subtle">{`Page ${paging.page} of ${paging.totalPages}`}</Text>
-              <HStack>
-                <Button size="xs" variant="secondary" isDisabled={report.page <= 1} onClick={() => report.setPage(report.page - 1)}>Previous</Button>
-                <Button size="xs" variant="secondary" isDisabled={report.page >= paging.totalPages} onClick={() => report.setPage(report.page + 1)}>Next</Button>
-              </HStack>
-            </HStack>
-          )}
-        </ErpCard>
+        <ErpList report={report} tabs={TABS} columns={columns} testId="opc-list" statusTestId="opc-status-filter" tabPrefix="opc-status-" dates
+          filters={[{ key: "machineId", label: "Workstation", placeholder: "Every workstation", options: machines }]}
+          search="Card, job or operation" searchLabel="Search operation cards" exportName="OperationCards.xlsx"
+          rowTestId={(r) => `opc-row-${r.number}`} onRow={(r) => navigate(`/admin/manufacturing/operation-cards/${r._id}`)}
+          empty={(asked) => (asked ? `No Operation Card matches "${asked}"` : "No Operation Card here. A job submitted to production makes one for each of its steps.")} />
       </Flex>
     </Box>
   );
