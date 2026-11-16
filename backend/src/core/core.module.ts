@@ -2,6 +2,7 @@ import { DynamicModule, Global, Module } from '@nestjs/common';
 import { ENV, Env } from '../config/env';
 import { DbService } from '../db/db.service';
 import { AuditService } from './audit/audit.service';
+import { TimelineService } from './audit/timeline.service';
 import { AccessService } from './authz/access.service';
 import { CoreController } from './core.controller';
 import { DocumentTypeRegistry } from './documents/document-types';
@@ -15,7 +16,7 @@ import { SettingsService } from './settings/settings.service';
 import { WorkflowController } from './workflow/workflow.controller';
 import { WorkflowService } from './workflow/workflow.service';
 
-const SERVICES = [DbService, DocumentTypeRegistry, NumberingService, AuditService, OutboxService, EventDispatcher, EventMonitorService, DocumentService, SettingsService, OrgService, AccessService, WorkflowService];
+const SERVICES = [DbService, DocumentTypeRegistry, NumberingService, AuditService, OutboxService, EventDispatcher, EventMonitorService, DocumentService, SettingsService, OrgService, AccessService, WorkflowService, TimelineService];
 
 /**
  * The core every business module builds on: database access, organisation levels, number ranges, the document

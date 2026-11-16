@@ -3303,6 +3303,22 @@ describe('Submit to Production (manufacturing F2: ERPNext\'s Work Order submit, 
     expect(await refusal(inT((ctx) => work().inward(ctx, ch.id, { lines: [{ lineNo: 1, back: 'abc', used: 5 }], entry: { good: 300 } } as never)))).toBe('Line 1: what came back is a number');
     const back = await inT((ctx) => work().inward(ctx, ch.id, { supplierDocNo: 'SP/45', lines: [{ lineNo: 1, back: 55, used: 5 }], entry: { good: 300 } }));
     expect([back.status, back.lines[0].back, back.lines[0].used, back.lines[0].outstanding]).toEqual(['received', 55, 5, 0]);
+    // Its timeline (Frappe's form timeline): the inward and the print as entries of their own, newest first; the step's
+    // entry on the Operation Card's; a comment added, removed only by who wrote it
+    const timelineOf = async (docId: string, who = 'planner') => (await http().get(`/compat/admin/documents/${legacyId(docId)}/timeline`).set(as(who))).body.data as { kind: string; text: string | null; by: { name: string } | null; mine: boolean; _id: string }[];
+    const tl = await timelineOf(ch.id);
+    expect(tl.map((e) => e.kind)).toEqual(expect.arrayContaining(['event', 'print', 'created']));
+    expect(tl.find((e) => e.kind === 'event')?.text).toBe('recorded inward 1 (SP/45): line 1 55 back, 5 used there');
+    expect(tl.findIndex((e) => e.kind === 'event')).toBeLessThan(tl.findIndex((e) => e.kind === 'print'));
+    expect((await timelineOf(packing.id)).find((e) => e.kind === 'event')?.text).toMatch(/^entered 300 \w+ good( as the final entry)? \(entry 1\)$/);
+    const said = await http().post(`/compat/admin/documents/${legacyId(ch.id)}/comments`).set(as('planner')).send({ body: '  Vehicle left at 4 pm  ' });
+    expect([said.status, said.body.message]).toEqual([201, 'Comment added']);
+    expect((await http().post(`/compat/admin/documents/${legacyId(ch.id)}/comments`).set(as('planner')).send({ body: ' ' })).body.message).toBe('Write the comment first');
+    const top = (await timelineOf(ch.id))[0];
+    expect([top.kind, top.text, top.mine]).toEqual(['comment', 'Vehicle left at 4 pm', true]);
+    expect((await http().delete(`/compat/admin/documents/${legacyId(ch.id)}/comments/${top._id}`).set(as('admin'))).body.message).toBe('Only who wrote a comment removes it');
+    expect((await http().delete(`/compat/admin/documents/${legacyId(ch.id)}/comments/${top._id}`).set(as('planner'))).body.message).toBe('Comment removed');
+    expect((await timelineOf(ch.id)).some((e) => e.kind === 'comment')).toBe(false);
     expect([await atPlace(j.card.id, 'wip'), await atPlace(j.card.id, 'vendor')]).toEqual([95, 0]);
     expect((await inT((ctx) => opcs().get(ctx, packing.id))).totals.good).toBe(300);
     // Its entry goes only with its inward

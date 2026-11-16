@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { Injectable } from '@nestjs/common';
 import { and, asc, eq, isNull, sql } from 'drizzle-orm';
+import { AuditService } from '../../core/audit/audit.service';
 import { DocumentService } from '../../core/documents/documents.service';
 import { MIN_REASON } from '../../core/documents/lifecycle';
 import { DomainError } from '../../core/domain-error';
@@ -11,6 +12,7 @@ import {
 } from '../../db/schema';
 import { OPERATION_KINDS, OperationKind } from '../masters/domain/operations';
 import { JobCardService } from '../production/job-card.service';
+import { JOB_CARD } from '../sales/order-flow-hooks';
 import { StockLedgerService } from '../stock/stock-ledger.service';
 
 /** The Operation Card's document type (as production-job.service's OPC: kept here so this service needs no job service) */
@@ -36,6 +38,7 @@ export class ReworkService {
     private readonly org: OrgService,
     private readonly cards: JobCardService,
     private readonly ledger: StockLedgerService,
+    private readonly audit: AuditService,
   ) {}
 
   private async openSubmission(ctx: Ctx, cardId: string) {
@@ -181,6 +184,7 @@ export class ReworkService {
       cancelled.push(o.id);
     }
     await ctx.tx.insert(jobProductStops).values({ tenantId: ctx.tenantId, cardId, sobId, reason, cancelledOpcIds: cancelled, stoppedBy: ctx.userId });
+    await this.audit.event(ctx, { docType: JOB_CARD, docId: cardId, kind: 'product_stop', reason, meta: { sobId }, text: `stopped one of its products${cancelled.length ? ` (${cancelled.length} open ${cancelled.length === 1 ? 'step' : 'steps'} cancelled)` : ''}` });
     return { cancelled: cancelled.length };
   }
 
@@ -193,6 +197,7 @@ export class ReworkService {
     if (!stop) throw new DomainError('That product is not stopped', 409);
     for (const opcId of stop.cancelledOpcIds) await this.docs.transition(ctx, { id: opcId, action: 'restore', reason: `Product resumed: ${reason}` });
     await ctx.tx.update(jobProductStops).set({ resumedBy: ctx.userId, resumedAt: new Date() }).where(eq(jobProductStops.id, stop.id));
+    await this.audit.event(ctx, { docType: JOB_CARD, docId: cardId, kind: 'product_resume', reason, meta: { sobId }, text: `resumed a stopped product${stop.cancelledOpcIds.length ? ` (${stop.cancelledOpcIds.length} ${stop.cancelledOpcIds.length === 1 ? 'step' : 'steps'} open again)` : ''}` });
     return { restored: stop.cancelledOpcIds.length };
   }
 
@@ -221,6 +226,7 @@ export class ReworkService {
       await this.docs.transition(ctx, { id: o.id, action: 'reopen', reason: `Reprint of ${sheets} sheets: ${reason.label}` });
     }
     await ctx.tx.insert(jobReprints).values({ tenantId: ctx.tenantId, cardId, sheets, reasonId: reason.id, note, mrId: mr.id, reopenedOpcIds: finished.map((o) => o.id), createdBy: ctx.userId });
+    await this.audit.event(ctx, { docType: JOB_CARD, docId: cardId, kind: 'reprint', reason: note, meta: { mrId: mr.id }, text: `asked a reprint of ${sheets} sheets (${reason.label}) on ${mr.number}` });
     return { mrId: mr.id, mrNumber: mr.number, paper, reopened: finished.length };
   }
 

@@ -159,11 +159,14 @@ describe('who may call each route', () => {
     const documents = ["Get('documents/:id/changes')", "Get('documents/:id/flow')", "Get('documents/:id/messages')", "Get('documents/:id/files')", "Post('documents/:id/files')",
       "Get('files/:fileId')", "Delete('files/:fileId')", "Get('approvals/document/:docId')", "Post('approvals/:requestId/decide')",
       // S5b: a staged upload attached when its document is saved
-      "Post('documents/:id/files/staged/:fileId')"].map((r) => `RightInService() /admin ${r}`);
+      "Post('documents/:id/files/staged/:fileId')",
+      // Phase 1 (ERPNext plan): a document's timeline and its comments, with its history rights
+      "Get('documents/:id/timeline')", "Post('documents/:id/comments')", "Delete('documents/:id/comments/:commentId')"].map((r) => `RightInService() /admin ${r}`);
     // The Job Sheet's "Send to process approval" of the current screens: the step kind's create right, as POST /admin/process-steps
     const compat = ["RightInService() /compat/admin/job-sheet-preparation Post('send-to-process-approval/:id')",
       // A document's trail on its display page (2026-11-08): its type's read rights, as /admin/documents/:id/flow and /changes
-      "RightInService() /compat/admin/documents Get(':id/trail')"];
+      "RightInService() /compat/admin/documents Get(':id/trail')",
+      "RightInService() /compat/admin/documents Get(':id/timeline')", "RightInService() /compat/admin/documents Post(':id/comments')", "RightInService() /compat/admin/documents Delete(':id/comments/:commentId')"];
     // Phase S2: an MR's, RFQ's or PO's files through the current screens' paths: the document's own rights (FilesService)
     const attachments = ["Get(':docType/:id')", "Post(':docType/:id')", "Get(':docType/:id/:attachmentId/download')", "Delete(':docType/:id/:attachmentId')"].map((r) => `RightInService() /compat/admin/inventory/attachments ${r}`);
     expect(byMarker('RightInService')).toEqual([...steps, ...options, ...tools, ...documents, ...compat, ...attachments, "RightInService() /compat/admin Post('custom-api/existingField')"].sort());

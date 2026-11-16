@@ -1,5 +1,6 @@
 import { Body, Get, HttpCode, Param, Post, Query, Res } from '@nestjs/common';
 import type { Response } from 'express';
+import { AuditService } from '../../../core/audit/audit.service';
 import { CompanyProfileService } from '../../../integration/company-profile.service';
 import { jobWorkChallanPdf } from '../../../integration/pdf/manufacturing-pdfs';
 import { Principal } from '../../../core/authz/authz';
@@ -27,7 +28,7 @@ type Body = Record<string, unknown> | undefined;
  */
 @CompatController('job-work')
 export class CompatJobWorkController {
-  constructor(private readonly db: DbService, private readonly docs: DocumentService, private readonly work: JobWorkService, private readonly profiles: CompanyProfileService) {}
+  constructor(private readonly db: DbService, private readonly docs: DocumentService, private readonly work: JobWorkService, private readonly profiles: CompanyProfileService, private readonly audit: AuditService) {}
 
   /** ?status= out (at the job worker), received, cancelled (none: all), ?q=, ?plantId= */
   @Get()
@@ -75,8 +76,9 @@ export class CompatJobWorkController {
   @Get(':id/pdf')
   @RequirePermission(READ)
   async pdf(@Auth() who: Principal, @Param('id') id: string, @Res() res: Response) {
-    const file = await readAs(this.db, who, async (ctx) => {
+    const file = await runAs(this.db, who, async (ctx) => {
       const ch = await this.work.get(ctx, await ownedDoc(this.docs, ctx, who, id, JWC, READ, NOT_FOUND));
+      await this.audit.printed(ctx, { docType: 'JWC', docId: ch.id, format: 'pdf' });
       return {
         name: fileNameOf(ch.number),
         content: await jobWorkChallanPdf({

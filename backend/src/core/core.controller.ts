@@ -1,9 +1,10 @@
-import { Body, Controller, Get, Param, ParseUUIDPipe, Patch, Post, Put, Query } from '@nestjs/common';
+import { Body, Controller, Delete, Get, HttpCode, Param, ParseUUIDPipe, Patch, Post, Put, Query } from '@nestjs/common';
 import { ok } from '../common/http';
 import { Ctx, DbService } from '../db/db.service';
 import { Auth, RequirePermission, RightInService, SignedIn } from '../modules/auth/auth.guard';
 import { Principal } from '../modules/auth/auth.service';
 import { AuditService } from './audit/audit.service';
+import { TimelineService } from './audit/timeline.service';
 import { DocumentService } from './documents/documents.service';
 import { DomainError } from './domain-error';
 import { EventMonitorService } from './events/event-monitor.service';
@@ -30,6 +31,7 @@ export class CoreController {
     private readonly audit: AuditService,
     private readonly settings: SettingsService,
     private readonly events: EventMonitorService,
+    private readonly timelines: TimelineService,
   ) {}
 
   /** The event monitor: how many events failed, are being retried or wait too long, and the oldest still waiting */
@@ -141,6 +143,41 @@ export class CoreController {
     return ok('Change history', await this.run(who, async (ctx) => {
       await this.docs.assertHistoryRead(ctx, who, id, 'see the change history of');
       return this.audit.history(ctx, id);
+    }));
+  }
+
+  /**
+   * A document's timeline (Frappe: the form timeline): its changes field by field and line by line, its steps with
+   * their reasons, its events, comments, messages sent, files attached and the documents made from it, newest first.
+   * Read, and commented on, with its history rights (as /changes)
+   */
+  @Get('documents/:id/timeline')
+  @RightInService("the document type's read right for its company and plant (DocumentType.readRights), a master's or record's read right, or audit_read for the whole tenant")
+  async timeline(@Auth() who: Principal, @Param('id', ParseUUIDPipe) id: string) {
+    return ok('Timeline', await this.run(who, async (ctx) => {
+      await this.docs.assertHistoryRead(ctx, who, id, 'see the timeline of');
+      return this.timelines.of(ctx, id);
+    }));
+  }
+
+  /** A comment on a document or record: { body } */
+  @Post('documents/:id/comments')
+  @HttpCode(201)
+  @RightInService("the document's history read rights (as its timeline)")
+  async comment(@Auth() who: Principal, @Param('id', ParseUUIDPipe) id: string, @Body() body: { body?: unknown } | undefined) {
+    return ok('Comment added', await this.run(who, async (ctx) => {
+      await this.docs.assertHistoryRead(ctx, who, id, 'comment on');
+      return this.timelines.comment(ctx, id, body?.body);
+    }));
+  }
+
+  /** Its writer removes a comment */
+  @Delete('documents/:id/comments/:commentId')
+  @RightInService("the comment's writer, who reads the document's history")
+  async removeComment(@Auth() who: Principal, @Param('id', ParseUUIDPipe) id: string, @Param('commentId', ParseUUIDPipe) commentId: string) {
+    return ok('Comment removed', await this.run(who, async (ctx) => {
+      await this.docs.assertHistoryRead(ctx, who, id, 'comment on');
+      return this.timelines.removeComment(ctx, id, commentId);
     }));
   }
 

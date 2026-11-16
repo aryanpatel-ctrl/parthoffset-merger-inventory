@@ -9,12 +9,13 @@ import DocTabs from "../../../shared/doc/DocTabs";
 import DocLoading from "../../../shared/doc/DocLoading";
 import DocNotFound from "../../../shared/doc/DocNotFound";
 import { useDocAction, useFlowDoc } from "../../../shared/doc/useFlowDoc";
-import { formatDate, formatNumber, timeAgo } from "../../../shared/doc/format.js";
-import { ErpCard, ErpFields, ErpGrid, ErpHeadline, ErpPageHead, ErpSection, ErpSidebar, ErpTimeline, IndicatorPill } from "../../../shared/erp";
+import { formatDate, formatNumber } from "../../../shared/doc/format.js";
+import { ErpCard, ErpFields, ErpGrid, ErpHeadline, ErpPageHead, ErpSection, ErpSidebar, IndicatorPill } from "../../../shared/erp";
 import EntryDialog from "../components/EntryDialog";
 import FieldsDialog from "../components/FieldsDialog";
 import StartDialog from "../components/StartDialog";
 import ProcessQcDialog from "../components/ProcessQcDialog";
+import DocTimeline from "../../../shared/doc/DocTimeline";
 import { ChallanDialog } from "../components/JobWorkDialogs";
 
 /** A date and time, short: 16 Nov, 08:00 */
@@ -186,14 +187,7 @@ export default function OperationCardDoc() {
     </Box>
   );
 
-  const activity = (
-    <Box px={{ base: 3, md: 5 }} py={4}>
-      <ErpTimeline testId="opc-activity" when={(at) => timeAgo(at)} items={[...card.rows].reverse().flatMap((r) => [
-        ...(r.reversed ? [{ key: `rev-${r.rowNo}`, by: "", text: `reversed entry ${r.rowNo}`, at: r.reversed.at, detail: r.reversed.reason }] : []),
-        { key: `row-${r.rowNo}`, by: r.by, text: `entered ${formatNumber(r.good)} good${r.waste + r.notAccounted ? `, ${formatNumber(r.waste + r.notAccounted)} waste` : ""}${r.final ? " (final)" : ""}`, at: r.at, detail: r.note || undefined },
-      ])} />
-    </Box>
-  );
+  const activity = <DocTimeline docId={id} testId="opc-activity" />;
 
   return (
     <Box bg="bg.subtle" minH="100%">

@@ -1,5 +1,6 @@
 import { Body, Get, HttpCode, Param, Post, Query, Res } from '@nestjs/common';
 import type { Response } from 'express';
+import { AuditService } from '../../../core/audit/audit.service';
 import { CompanyProfileService } from '../../../integration/company-profile.service';
 import { fgQcPdf } from '../../../integration/pdf/manufacturing-pdfs';
 import { Principal } from '../../../core/authz/authz';
@@ -34,7 +35,7 @@ export const readingsOf = (v: unknown): Partial<QcReading>[] | undefined => (Arr
 
 @CompatController('fg-quality-checks')
 export class CompatFgQualityController {
-  constructor(private readonly db: DbService, private readonly docs: DocumentService, private readonly checks: FgQualityService, private readonly reworks: ReworkService, private readonly profiles: CompanyProfileService) {}
+  constructor(private readonly db: DbService, private readonly docs: DocumentService, private readonly checks: FgQualityService, private readonly reworks: ReworkService, private readonly profiles: CompanyProfileService, private readonly audit: AuditService) {}
 
   @Get()
   @RequirePermission(READ)
@@ -83,9 +84,10 @@ export class CompatFgQualityController {
   @Get(':id/pdf')
   @RequirePermission(READ)
   async pdf(@Auth() who: Principal, @Param('id') id: string, @Res() res: Response) {
-    const file = await readAs(this.db, who, async (ctx) => {
+    const file = await runAs(this.db, who, async (ctx) => {
       const uuid = await ownedDoc(this.docs, ctx, who, id, FQC, READ, 'FG Quality Check not found');
       const q = await this.checks.get(ctx, uuid);
+      await this.audit.printed(ctx, { docType: FQC, docId: uuid, format: 'pdf' });
       return {
         name: fileNameOf(q.number ?? 'QC'),
         content: await fgQcPdf({

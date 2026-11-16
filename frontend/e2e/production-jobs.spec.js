@@ -130,6 +130,10 @@ test("an Operation Card takes an entry from its page: the step's good, its statu
   await expect(page.getByTestId("opc-headline")).toContainText("Ready for 20 more");
   await page.getByRole("tab", { name: /Entries/ }).click();
   await expect(page.getByTestId("entry-1")).toContainText("380");
+  // Its Activity: the entry in the card's timeline (Phase 1: one timeline on every document)
+  await page.getByRole("tab", { name: /Activity/ }).click();
+  await expect(page.getByTestId("opc-activity")).toContainText(/entered 380 \w+ good \(entry 1\)/);
+  await expect(page.getByTestId("opc-activity")).toContainText("created this from");
 
   // The job's page: its Operation Cards running
   await page.goto(`/admin/manufacturing/jobs/${job.id}`);
@@ -520,6 +524,28 @@ test("Job work: an outside step's challan sends the job's work to the job worker
   await bill.getByRole("button", { name: "Record bill" }).click();
   await expect(page.getByTestId("jwc-billed")).toContainText("200", { timeout: 30_000 });
   await expect(page.getByTestId("jwc-sidebar-bills")).toContainText("Bill JW/B-12");
+
+  // Its timeline: the bill and the inward as entries, newest first; a comment added and removed by its writer
+  const activity = page.getByTestId("jwc-activity");
+  await expect(activity).toContainText("recorded bill JW/B-12 of ₹200");
+  await expect(activity).toContainText("recorded inward 1 (JW/77)");
+  await activity.getByLabel("Add a comment").fill("Driver said two bundles were wet");
+  await activity.getByTestId("jwc-activity-comment-send").click();
+  await expect(activity.getByTestId("jwc-activity-entry").first()).toContainText("Driver said two bundles were wet");
+  await activity.getByTestId("jwc-activity-comment-remove").click();
+  await expect(activity).not.toContainText("Driver said two bundles were wet");
+
+  // Print challan: its PDF opens in a tab (the page's own print came out blank), and the print is in the timeline
+  // (headless Chromium can't show a PDF in a tab, so the PDF the tab is given is checked)
+  const tab = page.waitForEvent("popup");
+  const pdf = page.waitForResponse((r) => /\/job-work\/[0-9a-f]{24}\/pdf$/.test(r.url()));
+  await page.getByRole("button", { name: "More" }).click();
+  await page.getByRole("menuitem", { name: "Print challan" }).click();
+  const served = await pdf;
+  expect([served.status(), served.headers()["content-type"]]).toEqual([200, "application/pdf"]);
+  await (await tab).close();
+  await page.reload();
+  await expect(page.getByTestId("jwc-activity")).toContainText("printed this", { timeout: 30_000 });
 });
 
 test("QC check lists: an in-process list made on its page; the printing card's check takes its readings, rejected when one is out of range", async ({ page, seed, api }) => {

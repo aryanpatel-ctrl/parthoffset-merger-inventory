@@ -234,6 +234,7 @@ export class ProductionJobService {
     if (!['in_process', 'completed', 'closed'].includes(card.status)) throw new DomainError(`${card.number} is ${words(card.status)}: its leftovers go back while it is in process, completed or closed`, 409);
     const mrIds = (await this.mrs.ofJob(ctx, id)).filter((m) => m.status !== 'cancelled').map((m) => m.id);
     const returned = await this.issues.returnFromWip(ctx, id, mrIds, input);
+    await this.audit.event(ctx, { docType: JC, docId: id, kind: 'leftovers', reason: input.reason ?? null, meta: { returnTo: input.returnTo ?? 'stock' }, text: `returned its leftovers to ${input.returnTo === 'quarantine' ? 'quarantine' : 'the store'}` });
     if (card.status !== 'in_process') {
       // An MR the return made unfulfilled would hold again for a job that is done: freed
       await this.holds.release(ctx, id, card.status === 'closed' ? 'closed' : 'completed', `${card.number} ${card.status}: leftovers returned`);

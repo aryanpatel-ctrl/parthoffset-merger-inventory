@@ -1,6 +1,8 @@
 import { Injectable } from '@nestjs/common';
 import { and, asc, desc, eq, inArray, isNull, sql } from 'drizzle-orm';
 import { DocumentService } from '../../core/documents/documents.service';
+import { AuditService } from '../../core/audit/audit.service';
+
 import { MIN_REASON } from '../../core/documents/lifecycle';
 import { DomainError } from '../../core/domain-error';
 import { assertUnitDecimals } from '../masters/domain/units';
@@ -17,6 +19,10 @@ import { MaterialIssueService } from '../stock/material-issue.service';
 import { MrService } from '../stock/mr.service';
 import { StockLedgerService } from '../stock/stock-ledger.service';
 import { availableTo, conversionOf, finalTooEarly, givenBy, reversalRefusal, sourceOf, StepFacts, takenBy } from './domain/step-flow';
+
+/** The Operation Card's document type, for its timeline */
+const OPC_TYPE = 'OPC';
+const qtyText = (n: number) => n.toLocaleString('en-IN', { maximumFractionDigits: 3 });
 
 /** The setting (D6): waste above a step's allowance warns and asks a reason (warn) or is refused (block) */
 export const WASTE_OVER_ALLOWANCE = 'manufacturing.waste_over_allowance';
@@ -64,6 +70,7 @@ export class OperationCardService {
     private readonly mrs: MrService,
     private readonly issues: MaterialIssueService,
     private readonly ledger: StockLedgerService,
+    private readonly audit: AuditService,
   ) {}
 
   private async head(ctx: Ctx, id: string) {
@@ -283,6 +290,9 @@ export class OperationCardService {
     }).returning();
     for (const w of wasteLines) await ctx.tx.insert(operationCardRowWaste).values({ tenantId: ctx.tenantId, rowId: row.id, phase: w.phase, reasonId: w.reasonId, quantity: String(w.quantity) });
     await this.useFloorStock(ctx, op, job.number as string, row.id, Number(next), form.floorStock, input.materials ?? []);
+    // In its timeline (Frappe: a Job Card time log row in its Version): what the entry gave and wasted
+    await this.audit.event(ctx, { docType: OPC_TYPE, docId: id, kind: 'entry', meta: { row: Number(next) },
+      text: `entered ${qtyText(good)} ${op.unitOut} good${waste ? `, ${qtyText(waste)} ${op.unitIn} waste` : ''}${final ? ' as the final entry' : ''} (entry ${next})` });
 
     if (final) {
       if (op.status === 'open') await this.docs.transition(ctx, { id, action: 'start' });
@@ -391,6 +401,8 @@ export class OperationCardService {
       await this.mrs.takeReturn(ctx, m.mrId, m.mrLineId, Number(m.quantity));
     }
     await ctx.tx.update(operationCardRows).set({ reversedAt: new Date(), reversedBy: ctx.userId, reverseReason: why }).where(eq(operationCardRows.id, last.id));
+    await this.audit.event(ctx, { docType: OPC_TYPE, docId: id, kind: 'reverse', reason: why, meta: { row: last.rowNo },
+      text: `reversed entry ${last.rowNo} (${qtyText(Number(last.good))} good, ${qtyText(Number(last.waste))} waste)` });
     // The machine screen's runs it was made of (F13) count again for the next entry
     await ctx.tx.execute(sql`update operation_card_timers set row_id = null where row_id = ${last.id}`);
     if (last.final && op.status === 'completed') await this.docs.transition(ctx, { id, action: 'reopen', reason: why });

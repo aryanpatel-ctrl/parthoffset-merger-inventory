@@ -2,6 +2,8 @@ import { randomUUID } from 'node:crypto';
 import { Injectable } from '@nestjs/common';
 import { and, asc, desc, eq, inArray, isNull, sql } from 'drizzle-orm';
 import { DocumentService } from '../../core/documents/documents.service';
+import { AuditService } from '../../core/audit/audit.service';
+
 import { MIN_REASON } from '../../core/documents/lifecycle';
 import { DomainError } from '../../core/domain-error';
 import { OrgService } from '../../core/org/org.service';
@@ -19,6 +21,7 @@ import { EntryInput, OperationCardService } from './operation-card.service';
 export const JWC = 'JWC';
 /** Inputs sent for job work come back within a year (CGST Act section 143) */
 const RETURN_DAYS = 365;
+const qtyText = (n: number) => n.toLocaleString('en-IN', { maximumFractionDigits: 3 });
 const q3 = (n: number) => Math.round(n * 1000) / 1000;
 const words = (s: string) => s.replace(/_/g, ' ');
 
@@ -52,6 +55,7 @@ export class JobWorkService {
     private readonly ledger: StockLedgerService,
     private readonly opcs: OperationCardService,
     private readonly mrs: MrService,
+    private readonly audit: AuditService,
   ) {}
 
   /** The job's approved MR line for an item still to issue, the one with most to go (store material goes against it) */
@@ -251,6 +255,8 @@ export class JobWorkService {
       tenantId: ctx.tenantId, challanId: id, inwardNo: Number(next), inwardDate, supplierDocNo: input.supplierDocNo?.trim() || null, lines, rowId: row.id,
       backDocId: backDoc?.id ?? null, usedDocId: usedDoc?.id ?? null, serviceAmount: String(serviceAmount), createdBy: ctx.userId,
     });
+    await this.audit.event(ctx, { docType: JWC, docId: id, kind: 'inward', meta: { inward: Number(next) },
+      text: `recorded inward ${next}${input.supplierDocNo ? ` (${input.supplierDocNo.trim()})` : ''}: ${lines.map((l) => `line ${l.lineNo} ${qtyText(l.back)} back${l.used ? `, ${qtyText(l.used)} used there` : ''}`).join('; ')}` });
     await this.follow(ctx, id);
     return this.get(ctx, id);
   }
@@ -266,6 +272,7 @@ export class JobWorkService {
     const [latest] = await ctx.tx.select({ id: operationCardRows.id }).from(operationCardRows).where(and(eq(operationCardRows.cardId, ch.opcId), isNull(operationCardRows.reversedAt))).orderBy(desc(operationCardRows.rowNo)).limit(1);
     if (latest?.id !== inward.rowId) throw new DomainError(`Inward ${inwardNo}'s entry is not ${ch.opcNumber}'s latest: reverse the later one first`, 409);
     await ctx.tx.update(jobWorkInwards).set({ cancelledAt: new Date(), cancelReason: why }).where(eq(jobWorkInwards.id, inward.id));
+    await this.audit.event(ctx, { docType: JWC, docId: id, kind: 'inward_cancel', reason: why, meta: { inward: inwardNo }, text: `cancelled inward ${inwardNo}` });
     await this.opcs.reverseLast(ctx, ch.opcId, `${ch.number} inward ${inwardNo} cancelled: ${why}`);
     if (inward.usedDocId) await this.ledger.reverse(ctx, inward.usedDocId, `${ch.number} inward ${inwardNo} cancelled: ${why}`, { fromDocument: true });
     if (inward.backDocId) await this.ledger.reverse(ctx, inward.backDocId, `${ch.number} inward ${inwardNo} cancelled: ${why}`, { fromDocument: true });
@@ -350,6 +357,7 @@ export class JobWorkService {
     if (!(Number.isFinite(taxAmount) && taxAmount >= 0)) throw new DomainError('The GST is 0 or more', 422);
     if (ch.bills.some((b) => !b.cancelledAt && b.billNo.toLowerCase() === billNo.toLowerCase())) throw new DomainError(`Bill ${billNo} is already recorded on ${ch.number}`, 409);
     await ctx.tx.insert(jobWorkBills).values({ tenantId: ctx.tenantId, challanId: id, billNo, billDate, amount: String(Math.round(amount * 100) / 100), taxAmount: String(Math.round(taxAmount * 100) / 100), note: input.note?.trim() || null, createdBy: ctx.userId });
+    await this.audit.event(ctx, { docType: JWC, docId: id, kind: 'bill', text: `recorded bill ${billNo} of ₹${qtyText(Math.round(amount * 100) / 100)}${taxAmount ? ` + ₹${qtyText(Math.round(taxAmount * 100) / 100)} GST` : ''}` });
     return this.get(ctx, id);
   }
 
@@ -360,6 +368,7 @@ export class JobWorkService {
     const [b] = await ctx.tx.select().from(jobWorkBills).where(and(eq(jobWorkBills.challanId, id), sql`lower(${jobWorkBills.billNo}) = lower(${billNo})`, isNull(jobWorkBills.cancelledAt))).limit(1);
     if (!b) throw new DomainError(`No bill ${billNo} standing on it`, 404);
     await ctx.tx.update(jobWorkBills).set({ cancelledAt: new Date(), cancelReason: why }).where(eq(jobWorkBills.id, b.id));
+    await this.audit.event(ctx, { docType: JWC, docId: id, kind: 'bill_cancel', reason: why, text: `cancelled bill ${b.billNo}` });
     return this.get(ctx, id);
   }
 
