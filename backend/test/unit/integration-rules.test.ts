@@ -6,6 +6,7 @@
  */
 import ExcelJS from 'exceljs';
 import { describe, expect, inject, test } from 'vitest';
+import { requisitionsShown } from '../../src/integration/pdf/document-pdfs';
 import { loadEnv } from '../../src/config/env';
 import { toXlsx, XLSX_MAX_ROWS, XlsxColumn, xlsxFileName } from '../../src/integration/excel/xlsx';
 import * as T from '../../src/integration/mail/email-templates';
@@ -210,5 +211,13 @@ describe('the Excel exporter', () => {
     expect((await toXlsx(columns, rows)).equals(await toXlsx(columns, rows))).toBe(true);
     await expect(toXlsx(columns, Array.from({ length: XLSX_MAX_ROWS + 1 }, () => rows[0]))).rejects.toThrow(`At most ${XLSX_MAX_ROWS} rows go in one Excel file`);
     expect([xlsxFileName('purchase orders/Oct 2026'), xlsxFileName('report.xlsx'), xlsxFileName('../..')]).toEqual(['purchase-orders-Oct-2026.xlsx', 'report.xlsx', 'export.xlsx']);
+  });
+});
+
+describe('the PO PDF\'s requisitions box', () => {
+  test('up to two MRs named in order; more: the first and how many more (ten jobs\' MRs on one PO no longer run off the box)', () => {
+    expect(requisitionsShown(['JMD-2026-0002'])).toBe('JMD-2026-0002');
+    expect(requisitionsShown(['JMD-2026-0003', 'JMD-2026-0001'])).toBe('JMD-2026-0001, JMD-2026-0003');
+    expect(requisitionsShown(['JMD-2026-0010', 'JMD-2026-0003', 'JMD-2026-0001', 'JMD-2026-0004'])).toBe('JMD-2026-0001 and 3 more');
   });
 });

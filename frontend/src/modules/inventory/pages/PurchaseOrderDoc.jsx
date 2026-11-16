@@ -548,7 +548,12 @@ export default function PurchaseOrderDoc({ preview = false } = {}) {
   const connections = po && (
     <ConnectionsPanel variant="side" groups={[
       { label: "Source", items: [
-        { label: "Material Requisition", count: idOf(po.materialRequisition) ? 1 : 0, docs: idOf(po.materialRequisition) ? [{ label: mr?.requisitionNo || "Open", to: viewUrlOf("mr", idOf(po.materialRequisition)) }] : [] },
+        // Every MR it buys for (one line a job's MR: the shared paper's PO has several)
+        (() => {
+          const all = (po.materialRequisitions || []).filter((m) => idOf(m)).sort((a, b) => String(a.requisitionNo || "").localeCompare(String(b.requisitionNo || "")));
+          const list = all.length ? all : idOf(po.materialRequisition) ? [{ _id: idOf(po.materialRequisition), requisitionNo: mr?.requisitionNo }] : [];
+          return { label: "Material Requisition", count: list.length, docs: list.map((m) => ({ label: m.requisitionNo || "Open", to: viewUrlOf("mr", idOf(m)) })) };
+        })(),
         // (a PO bought on an earlier RFQ's quote shows that RFQ below instead of an empty "Vendor RFQ")
         !(source.earlier && source.rfq) && { label: "Vendor RFQ", count: idOf(po.linkedRfq) ? 1 : 0, docs: idOf(po.linkedRfq) ? [{ label: rfq?.rfqNumber || "Open", to: viewUrlOf("rfq", idOf(po.linkedRfq)) }] : [] },
         // Bought on an earlier RFQ's quotation (re-order after a debit note / order increase): that RFQ, not edited by this PO

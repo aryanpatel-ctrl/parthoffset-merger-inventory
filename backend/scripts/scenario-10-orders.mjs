@@ -3,7 +3,8 @@
  * through the platform's own services and its HTTP API, as the user claude.test. Every step is logged with what the
  * system answered; a refusal is kept as a finding, not a stop.
  *
- *   node scripts/scenario-10-orders.mjs <phase>      phase: setup | orders | buy | report (default: all, in order)
+ *   node scripts/scenario-10-orders.mjs <phase>      phase: setup | orders | gang | review | buy | receive | returnpe | cancel10 | report
+ *   (default: all, in that order). Lines marked FIX check a gap of scenario-10-orders-findings.md
  *
  * Built code only (npm run build first). The API listens on 4612 for the run; the dev API (4604) is not touched.
  */
@@ -61,6 +62,7 @@ const svc = {
   mrs: get('dist/modules/stock/mr.service.js', 'MrService'), ledger: get('dist/modules/stock/stock-ledger.service.js', 'StockLedgerService'),
   docs: get('dist/core/documents/documents.service.js', 'DocumentService'),
   ink: get('dist/modules/production/ink-calculator.service.js', 'InkCalculatorService'),
+  items: get('dist/modules/masters/items.service.js', 'ItemsService'), storage: get('dist/modules/stock/storage-policy.service.js', 'StoragePolicyService'),
 };
 const { sql } = P('node_modules/drizzle-orm/index.js');
 const { legacyId } = P('dist/compat/compat-ids.js');
@@ -117,16 +119,30 @@ const ORDERS = [
 const setup = async () => {
   await step('setting production.demand_on_button = true (owner 2026-11-11: the Job Card\'s Create MR)', () => asMe((ctx) => svc.settings.set(ctx, 'production.demand_on_button', true)));
   await step('setting production.demand_review = true (owner 2026-11-11: an MR waits for its review)', () => asMe((ctx) => svc.settings.set(ctx, 'production.demand_review', true)));
-  const opening = [
-    ['PAPM00015', storeId, 300, 14], ['PAPM00003', storeId, 2000, 15],
-    ...['INK00002', 'INK00003', 'INK00004', 'INK00005'].flatMap((c) => [[c, storeId, 20, 900], [c, floorId, 5, 900]]),
-  ];
+  // The two items every job's material rules add (CTP plates, packing boxes) had no HSN: their standard codes
+  for (const [code, hsn] of [['OTH00001', '3701'], ['PKG00001', '4819']]) {
+    const it = await item(code);
+    await step(`HSN ${hsn} on ${it.name} (${code}), missing in the masters`, () => asMe((ctx) => svc.items.update(ctx, it.id, { hsnCode: hsn })).then((x) => ({ summary: x.hsnCode })));
+  }
+  const INKS = ['INK00002', 'INK00003', 'INK00004', 'INK00005'];
+  // Gap 4: the floor kept between Min 6 and Max 10 Kg of each process ink, filled from the store
+  for (const code of INKS) {
+    const it = await item(code);
+    await step(`floor Min 6 / Max 10 Kg for ${it.name}, filled from the store`, () => asMe((ctx) => svc.storage.save(ctx, { plantId, itemId: it.id, issueLocationId: floorId, floorMin: 6, floorMax: 10, replenishFromLocationId: storeId })).then(() => ({ summary: 'saved' })));
+  }
+  const opening = [['PAPM00015', storeId, 300, 14], ['PAPM00003', storeId, 2000, 15], ...INKS.map((c) => [c, storeId, 20, 900])];
   for (const [code, loc, qty, rate] of opening) {
     const it = await item(code);
-    await step(`opening ${qty} ${it.stock_uom} ${it.name} (${code}) in ${loc === storeId ? 'the store' : 'the floor'}`, () => asMe((ctx) => svc.ledger.post(ctx, {
+    await step(`opening ${qty} ${it.stock_uom} ${it.name} (${code}) in the store`, () => asMe((ctx) => svc.ledger.post(ctx, {
       postingDate: day(0), reason: 'Opening for the ten-order scenario', lines: [{ movementType: 'opening', itemId: it.id, storageLocationId: loc, quantity: qty, rate }],
     })).then(() => ({ summary: 'posted' })));
   }
+  const inks = await Promise.all(INKS.map(item));
+  await step('opening 5 Kg of each process ink on the floor (one posting)', () => asMe((ctx) => svc.ledger.post(ctx, {
+    postingDate: day(0), reason: 'Opening for the ten-order scenario', lines: inks.map((it) => ({ movementType: 'opening', itemId: it.id, storageLocationId: floorId, quantity: 5, rate: 900 })),
+  })).then(() => ({ summary: 'posted' })));
+  const trf = await q(`select d.number, d.status, i.name, l.quantity::float8 as q from stock_transfers t join documents d on d.id = t.id join stock_transfer_lines l on l.transfer_id = t.id join items i on i.id = l.item_id where t.to_location_id = $1 order by d.number, i.name`, [floorId]);
+  note(trf.length === 4 && trf.every((r) => r.q === 5 && r.status === 'draft') ? 'ok' : 'fail', 'FIX 4: the floor below its Min (5 < 6) asked the store by itself, up to the Max (5 Kg each)', trf);
 };
 
 // ── orders: order → SOB → ArtWork → Job Sheet (→ Gang Job) → Job Card → its MR (Create MR) ──
@@ -231,6 +247,17 @@ const gang = async () => {
     return { summary: `${before.number}: ${(await svc.gangs.get(ctx, made.id)).status}` };
   }));
   if (!g) return;
+  // Gap 5: a change after the approval takes the Gang Job back to draft, approved again after it
+  await step('FIX 5: the ganged sheet reopened after its Gang Job\'s approval: the Gang Job back to draft, then approved again', () => asMe(async (ctx, me) => {
+    const [gj] = await q(`select g.id from gang_jobs g join documents d on d.id = g.id where g.sheet_id = $1 and d.status <> 'cancelled'`, [st.sheetId]);
+    await svc.sheets.reopen(ctx, st.sheetId, 'A late change to the plan');
+    const back = await svc.gangs.get(ctx, gj.id);
+    if (back.status !== 'draft') throw new Error(`the Gang Job is ${back.status} after the reopen`);
+    await svc.sheets.complete(ctx, st.sheetId, {});
+    const again = await svc.gangs.submit(ctx, gj.id);
+    if (again.status === 'pending_approval') await svc.gangs.decide(ctx, me, gj.id, 'approve', 'Approved again after the change');
+    return { summary: `${back.number}: draft after the reopen, ${(await svc.gangs.get(ctx, gj.id)).status} again` };
+  }));
   const card = await step('O9: Job Card from the ganged sheet', () => asMe(async (ctx) => { const c = await svc.cards.generate(ctx, { jobSheetId: st.sheetId }); return { ...c, summary: c.number }; }));
   if (!card) return;
   await step(`O9: Create MR on ${card.number}`, () => asMe(async (ctx) => { const r = await svc.demands.createMr(ctx, card.id); return { summary: `${r.number} ${r.status}` }; }));
@@ -269,12 +296,17 @@ const plan = async () => {
 const V = { V1: 'Arham Papers', V2: 'Asian Papers', V3: 'Shree Ashtavinayak Papers Pvt.Ltd', V4: 'Shree Gajanan Paper Corporation' };
 const jmd = async (n) => (await q(`select m.id, d.number from material_requisitions m join documents d on d.id = m.id where d.number = $1`, [n]))[0];
 const BUYS = [
-  { key: 'PA', item: 'PAPM00005', from: [['JMD-2026-0001', 0], ['JMD-2026-0002', 0], ['JMD-2026-0003', 0], ['JMD-2026-0010', 0]], quotes: { V1: 16.5, V2: 16.0, V3: 15.2 }, pick: 'V2' },
+  { key: 'PA', item: 'PAPM00005', from: [['JMD-2026-0001', 0], ['JMD-2026-0002', 0], ['JMD-2026-0003', 0], ['JMD-2026-0010', 0]], quotes: { V1: 16.5, V2: 16.0, V3: 15.2 }, freight: { V3: 2500 }, pick: 'V2' },
   { key: 'PB', item: 'PAPM00015', from: [['JMD-2026-0004', 0]], quotes: { V1: 14.5, V2: 15.0 }, pick: 'V1' },
   { key: 'PD', item: 'PAPM00315', from: [['JMD-2026-0007', 0]], quotes: { V1: 14.2, V2: 14.0, V4: 13.8 }, pick: 'V4' },
   { key: 'PE', item: 'PAPM00023', from: [['JMD-2026-0006', 0], ['JMD-2026-0008', 0]], quotes: { V1: 15.8 }, pick: 'V1' },
   { key: 'PF', item: 'PAPM00007', from: [['JMD-2026-0009', 0]], quotes: { V2: 16.0 }, pick: 'V2' },
+  // What every job's material rules add, nothing in stock: one RFQ an item for all the jobs' lines
+  { key: 'PL', item: 'OTH00001', fromItem: true, unit: 'Nos', itemType: 'other', quotes: { PLATE: 450 }, gst: 18, pick: 'PLATE' },
+  { key: 'BX', item: 'PKG00001', fromItem: true, unit: 'Nos', itemType: 'packing', quotes: { BOX: 38 }, gst: 18, pick: 'BOX' },
 ];
+V.PLATE = 'Blank Plate Supplier';
+V.BOX = 'Packing Supplier';
 const buy = async () => {
   state.buys = state.buys ?? {};
   // Every Job Card's MR: its short lines sent for RFQ
@@ -288,7 +320,10 @@ const buy = async () => {
     const st = state.buys[b.key] = state.buys[b.key] ?? {};
     const it = await item(b.item);
     const sources = [];
-    for (const [number, index] of b.from) {
+    const from = b.fromItem
+      ? (await q(`select d.number, ml.line_no from mr_lines ml join material_requisitions m on m.id = ml.mr_id join documents d on d.id = m.id where ml.item_id = $1 and m.system_demand and d.status = 'approved' order by d.number`, [it.id])).map((r) => [r.number, r.line_no - 1])
+      : b.from;
+    for (const [number, index] of from) {
       const m = await jmd(number);
       const [ml] = await q('select id, quantity from mr_lines where mr_id = $1 and line_no = $2', [m.id, index + 1]);
       sources.push({ materialRequisition: legacyId(m.id), mrItemIndex: index, mrLineId: ml.id, mr: number });
@@ -306,9 +341,9 @@ const buy = async () => {
         const p = await api('GET', `/inventory/material-requisition/${x.materialRequisition}/rfq-plan`);
         plans.push((p.items ?? p)[x.mrItemIndex].toBuy);
       }
-      const rfq = await step(`${b.key}: one RFQ for ${it.name}, ${sources.map((x, i) => `${x.mr} ${plans[i]}`).join(' + ')} sheets, to ${Object.keys(b.quotes).join(', ')}`, () => api('POST', '/inventory/rfq', {
+      const rfq = await step(`${b.key}: one RFQ for ${it.name}, ${sources.map((x, i) => `${x.mr} ${plans[i]}`).join(' + ')} ${b.unit ?? 'sheets'}, to ${Object.keys(b.quotes).join(', ')}`, () => api('POST', '/inventory/rfq', {
         materialRequisition: sources[0].materialRequisition, validUntil: day(5), suppliers: Object.values(sup).map((x) => ({ supplier: legacyId(x.id) })),
-        items: [{ itemType: 'paper', itemName: it.name, quantity: plans.reduce((t, x) => t + x, 0), unit: 'Sheets', sources: sources.map((x, i) => ({ materialRequisition: x.materialRequisition, mrItemIndex: x.mrItemIndex, quantity: plans[i] })) }],
+        items: [{ itemType: b.itemType ?? 'paper', itemName: it.name, quantity: plans.reduce((t, x) => t + x, 0), unit: b.unit ?? 'Sheets', sources: sources.map((x, i) => ({ materialRequisition: x.materialRequisition, mrItemIndex: x.mrItemIndex, quantity: plans[i] })).filter((x) => x.quantity > 0) }],
       }).then((r) => ({ ...r, summary: `${r.rfqNumber ?? ''}` })));
       if (!rfq) continue;
       st.rfqId = rfq._id;
@@ -322,8 +357,10 @@ const buy = async () => {
     st.quotes = st.quotes ?? {};
     for (const [k, rate] of Object.entries(b.quotes)) {
       if (st.quotes[k]) continue;
-      const qt = await step(`${b.key}: ${V[k]} quotes ₹${rate} a sheet on its ${lines.length} line(s)`, () => api('POST', `/inventory/rfq/${st.rfqId}/quote`, {
-        supplier: legacyId(sup[k].id), validUntil: day(30), items: lines.map((l, i) => ({ rfqItemIndex: i, itemName: it.name, quotedQty: l.quantity, unit: 'Sheets', rate })),
+      const freight = b.freight?.[k];
+      const qt = await step(`${b.key}: ${V[k]} quotes ₹${rate} a ${b.unit === 'Nos' ? 'piece' : 'sheet'} on its ${lines.length} line(s)${freight ? `, freight ₹${freight}` : ''}`, () => api('POST', `/inventory/rfq/${st.rfqId}/quote`, {
+        supplier: legacyId(sup[k].id), validUntil: day(30), ...(freight ? { freightCharges: freight } : {}),
+        items: lines.map((l, i) => ({ rfqItemIndex: i, itemName: it.name, quotedQty: l.quantity, unit: b.unit ?? 'Sheets', rate, ...(b.gst ? { gstPercent: b.gst } : {}) })),
       }).then((r) => ({ ...r, summary: `quote ${(r.quote ?? r)?.quoteNumber ?? ''}` })));
       if (qt) { st.quotes[k] = (qt.quote ?? qt)._id; save(); }
     }
@@ -331,6 +368,9 @@ const buy = async () => {
       const cs = await step(`${b.key}: sent for Quotation Review`, () => api('POST', `/inventory/rfq/${st.rfqId}/send-for-review`, {}).then((r) => ({ ...r, summary: r.reviewNumber ?? '' })));
       if (!cs) continue;
       st.csId = cs._id;
+      // The comparison the reviewer sees: each supplier's total with its GST and freight
+      const view = await api('GET', `/inventory/quotation-review/${st.csId}`).catch((e) => ({ error: e.message }));
+      note('info', `${b.key}: the quotes compared`, (view?.quotes ?? view?.suppliers ?? view?.comparison ?? []).map?.((x) => ({ supplier: x.supplier?.supplierName ?? x.supplierName ?? x.name, subtotal: x.subtotal ?? x.taxableAmount, freight: x.freightCharges, cgst: x.cgstAmount, sgst: x.sgstAmount, igst: x.igstAmount, total: x.totalAmount ?? x.grandTotal, landed: x.landedTotal ?? x.landedCost })) ?? view);
       await step(`${b.key}: ${V[b.pick]} selected on review`, () => api('POST', `/inventory/quotation-review/${st.csId}/select`, { quoteId: st.quotes[b.pick], selectionReason: b.key === 'PA' ? 'Lowest local rate (V3 cheaper but IGST and freight from Maharashtra)' : 'Best rate' }).then(() => ({ summary: 'selected' })));
       save();
     }
@@ -343,8 +383,10 @@ const buy = async () => {
     }
     let full = await api('GET', `/inventory/purchase-order/${st.poId}`);
     if (full.poStatus === 'draft') {
-      await step(`${b.key}: the draft PO's mode of transport (road) and delivery date, then sent to the vendor`, async () => {
-        await api('PUT', `/inventory/purchase-order/${st.poId}`, { modeOfTransport: 'road', expectedDeliveryDate: day(5) });
+      // Gap 8: Send for PO gives the draft a mode of transport (the supplier's last PO's, else the plant's default)
+      note(full.modeOfTransport ? 'ok' : 'fail', `FIX 8: ${b.key}'s draft PO from Send for PO has a mode of transport`, full.modeOfTransport ?? 'none');
+      await step(`${b.key}: the draft PO's delivery date, then sent to the vendor`, async () => {
+        await api('PUT', `/inventory/purchase-order/${st.poId}`, { expectedDeliveryDate: day(5) });
         await api('POST', `/inventory/purchase-order/${st.poId}/send-to-vendor`, { sendVia: 'manual' });
         full = await api('GET', `/inventory/purchase-order/${st.poId}`);
         return { summary: `${full.poNumber} ${full.poStatus}` };
@@ -352,7 +394,9 @@ const buy = async () => {
     }
     full = await api('GET', `/inventory/purchase-order/${st.poId}`);
     st.poNumber = full.poNumber;
-    note('info', `${b.key}: ${full.poNumber}`, { status: full.poStatus, supplier: full.supplier?.supplierName ?? full.supplierName, lines: (full.items ?? []).map((l) => ({ qty: l.quantity, rate: l.rate, mr: l.materialRequisition?.requisitionNo ?? l.mrNumber })), subtotal: full.subtotal, cgst: full.cgstAmount ?? full.cgst, sgst: full.sgstAmount ?? full.sgst, igst: full.igstAmount ?? full.igst, total: full.totalAmount ?? full.grandTotal });
+    const noHsn = (full.items ?? []).filter((l) => !l.hsnCode);
+    note(noHsn.length ? 'fail' : 'ok', `FIX 2: ${full.poNumber}'s lines carry their HSN`, [...new Set((full.items ?? []).map((l) => l.hsnCode))].join(', '));
+    note('info', `${b.key}: ${full.poNumber}`, { status: full.poStatus, supplier: full.supplier?.supplierName ?? full.supplierName, lines: (full.items ?? []).map((l) => ({ qty: l.quantity, rate: l.rate, hsn: l.hsnCode, gst: l.gstPercent })), mode: full.modeOfTransport, subtotal: full.subtotal, cgst: full.cgstAmount ?? full.cgst, sgst: full.sgstAmount ?? full.sgst, igst: full.igstAmount ?? full.igst, total: full.totalAmount ?? full.grandTotal });
     save();
   }
 };
@@ -363,12 +407,15 @@ const DELIVERIES = [
   { key: 'PB', parts: [{ challan: 'AR/118', qty: null }] },
   { key: 'PD', parts: [{ challan: 'SG/77', qty: [600] }, { challan: 'SG/81', qty: [480] }] },
   { key: 'PE', parts: [{ challan: 'AR/131', qty: null, reject: [100, 100] }] },
+  { key: 'PL', parts: [{ challan: 'BP/12', qty: null }] },
+  { key: 'BX', parts: [{ challan: 'PS/88', qty: null }] },
 ];
 const receive = async () => {
   state.received = state.received ?? {};
   for (const d of DELIVERIES) {
     const b = state.buys?.[d.key];
     if (!b?.poId) { note('fail', `${d.key}: no PO to receive`, ''); continue; }
+    const unitOf = d.key === 'PL' || d.key === 'BX' ? 'pieces' : 'sheets';
     for (const [pi, part] of d.parts.entries()) {
       const tag = `${d.key}#${pi + 1}`;
       if (state.received[tag]) continue;
@@ -386,7 +433,7 @@ const receive = async () => {
       const g0 = await api('GET', `/inventory/grn/${grn._id}`);
       await step(`${tag}: ${g0.grnNumber} sent to QC`, () => api('POST', `/inventory/grn/${grn._id}/submit-qc`, {}).then(() => ({ summary: 'in QC' })));
       const g1 = await api('GET', `/inventory/grn/${grn._id}`);
-      await step(`${tag}: QC ${part.reject ? `rejects ${part.reject.join(' + ')} sheets (moisture)` : 'accepts all'}`, () => api('POST', `/inventory/grn/${grn._id}/complete-qc`, {
+      await step(`${tag}: QC ${part.reject ? `rejects ${part.reject.join(' + ')} ${unitOf} (moisture, a reason from the Reasons master)` : 'accepts all'}`, () => api('POST', `/inventory/grn/${grn._id}/complete-qc`, {
         items: (g1.items ?? []).map((l, i) => {
           const rej = part.reject?.[i] ?? 0;
           return { itemIndex: i, acceptedQty: Number(l.receivedQty) - rej, rejectedQty: rej, ...(rej ? { rejectionReasonCode: 'moisture_high' } : {}) };
@@ -425,9 +472,10 @@ const returnpe = async () => {
   const id = legacyId(r.id);
   const full = await api('GET', `/inventory/purchase-return/${id}`);
   if (full.returnStatus === 'draft') {
-    await step(`${r.number}: reviewed, all 200 rejected sheets go back (none kept, retested or scrapped)`, () => api('POST', `/inventory/purchase-return/${id}/review`, {
-      lines: (full.items ?? []).map((l) => ({ lineId: l._id, keep: 0, retest: 0, scrap: 0 })), note: 'Moisture: back to the vendor',
-    }).then((x) => ({ summary: x?.returnStatus })));
+    // Gap 9: Return all
+    await step(`FIX 9: ${r.number} reviewed with Return all: all 200 rejected sheets go back`, () => api('POST', `/inventory/purchase-return/${id}/review`, {
+      returnAll: true, note: 'Moisture: back to the vendor',
+    }).then((x) => ({ summary: `${x?.returnStatus} ${(x?.items ?? []).map((l) => l.returnQty).join(' + ')}` })));
   }
   const reviewed = await api('GET', `/inventory/purchase-return/${id}`);
   if (['reviewed', 'pending_dispatch', 'ready'].includes(String(reviewed.returnStatus)) || !reviewed.sentAt) {
@@ -439,8 +487,60 @@ const returnpe = async () => {
   note('info', `${r.number} after it`, { status: after.returnStatus, debitNote: after.debitNote ? { number: after.debitNote.debitNoteNumber, total: after.debitNote.totalAmount } : null, lines: (after.items ?? []).map((l) => ({ returned: l.returnedQty, hsn: l.hsnCode })) });
   const po = await api('GET', `/inventory/purchase-order/${state.buys.PE.poId}`);
   note('info', `${po.poNumber} after the debit note`, { status: po.poStatus, lines: (po.items ?? []).map((l) => ({ ordered: l.quantity, received: l.receivedQty, pending: l.pendingQty })) });
+  const dnLines = await q(`select l.kind, l.hsn_code from debit_note_lines l join debit_notes n on n.id = l.debit_note_id order by l.line_no`);
+  note(dnLines.filter((l) => l.kind === 'goods').every((l) => l.hsn_code) ? 'ok' : 'fail', 'FIX 2: the debit note\'s goods lines carry their HSN', dnLines);
+  // Gap 3: each job's MR line names the re-order asking again
+  for (const n of ['JMD-2026-0006', 'JMD-2026-0008']) {
+    const m = await jmd(n);
+    const mr = await api('GET', `/inventory/material-requisition/${legacyId(m.id)}`);
+    const named = (mr.items ?? []).filter((l) => (l.reorderedOn ?? []).length).map((l) => `${l.itemName}: ${l.reorderedOn.map((x) => `${x.quantity} ${l.unit} asked again on ${x.number}`).join('; ')}`);
+    note(named.length ? 'ok' : 'fail', `FIX 3: ${n} names the re-order asking again`, named);
+  }
   const urgent = await q(`select d.number, d.status, m.mr_type, (select string_agg(i.name || ' ' || ml.quantity, ', ') from mr_lines ml join items i on i.id = ml.item_id where ml.mr_id = m.id) from material_requisitions m join documents d on d.id = m.id where not m.system_demand order by d.number`);
   note('info', 'MRs made since (not a Job Card\'s)', urgent);
+};
+
+// ── PE's 200 short bought again: the two re-order MRs approved, one RFQ and PO, delivered; 20 rejected (a fresh return) ──
+const reorderpe = async () => {
+  const mrs = await q(`select m.id, d.number, d.status from material_requisitions m join documents d on d.id = m.id where m.mr_type = 'reorder' order by d.number`);
+  for (const m of mrs.filter((x) => x.status === 'pending_approval')) {
+    await step(`${m.number}: the re-order approved at its review`, () => api('POST', `/inventory/material-requisition/${legacyId(m.id)}/approve`, { comment: 'Re-order of the rejected sheets' }).then(() => ({ summary: 'approved' })));
+    await step(`${m.number}: send for RFQ`, () => api('POST', `/inventory/material-requisition/${legacyId(m.id)}/send-for-rfq`, {}).then(() => ({ summary: 'sent' })));
+  }
+  const it = await item('PAPM00023');
+  const sources = [];
+  for (const m of mrs) {
+    const p = await api('GET', `/inventory/material-requisition/${legacyId(m.id)}/rfq-plan`);
+    sources.push({ materialRequisition: legacyId(m.id), mrItemIndex: 0, quantity: (p.items ?? p)[0].toBuy, mr: m.number });
+  }
+  const v1 = await supplier(V.V1);
+  const rfq = await step(`RE: one RFQ for the re-orders, ${sources.map((x) => `${x.mr} ${x.quantity}`).join(' + ')} sheets, to ${V.V1}`, () => api('POST', '/inventory/rfq', {
+    materialRequisition: sources[0].materialRequisition, validUntil: day(5), suppliers: [{ supplier: legacyId(v1.id) }],
+    items: [{ itemType: 'paper', itemName: it.name, quantity: sources.reduce((t, x) => t + x.quantity, 0), unit: 'Sheets', sources: sources.map(({ mr: _m, ...x }) => x) }],
+  }).then((r) => ({ ...r, summary: r.rfqNumber })));
+  if (!rfq) return;
+  await api('POST', `/inventory/rfq/${rfq._id}/send`, { sendVia: 'manual' });
+  const r = await api('GET', `/inventory/rfq/${rfq._id}`);
+  const qt = await api('POST', `/inventory/rfq/${rfq._id}/quote`, { supplier: legacyId(v1.id), validUntil: day(30), items: (r.items ?? []).map((l, i) => ({ rfqItemIndex: i, itemName: it.name, quotedQty: l.quantity, unit: 'Sheets', rate: 15.8 })) });
+  const cs = await api('POST', `/inventory/rfq/${rfq._id}/send-for-review`, {});
+  await api('POST', `/inventory/quotation-review/${cs._id}/select`, { quoteId: (qt.quote ?? qt)._id, selectionReason: 'Same vendor, same rate (replacement of the rejected sheets)' });
+  const made = await api('POST', `/inventory/quotation-review/${cs._id}/send-for-po`, {});
+  const poId = made.purchaseOrders[0]._id;
+  await api('PUT', `/inventory/purchase-order/${poId}`, { expectedDeliveryDate: day(3) });
+  await api('POST', `/inventory/purchase-order/${poId}/send-to-vendor`, { sendVia: 'manual' });
+  const po = await api('GET', `/inventory/purchase-order/${poId}`);
+  note('ok', `RE: ${po.poNumber} sent for the re-orders`, { mode: po.modeOfTransport, lines: (po.items ?? []).map((l) => ({ qty: l.quantity, hsn: l.hsnCode })) });
+  state.buys.RE = { poId, poNumber: po.poNumber };
+  const gate = await api('POST', '/inventory/gate-entries', { purchaseOrder: poId, vehicleNumber: 'GJ01AB1234', challanNumber: 'AR/140', items: (po.items ?? []).map((l) => ({ poItemId: String(l._id), challanQty: l.quantity })) });
+  const grn = await api('POST', '/inventory/grn', { purchaseOrder: poId, gateEntry: gate._id, receiptDate: day(0), items: (po.items ?? []).map((l, i) => ({ poItemIndex: i, receivedQty: l.quantity, storageLocation: legacyId(storeId), batchNumber: `RE-1-${i + 1}` })) });
+  await api('POST', `/inventory/grn/${grn._id}/submit-qc`, {});
+  const g = await api('GET', `/inventory/grn/${grn._id}`);
+  await step('RE: QC rejects 10 + 10 of the replacement sheets (poor surface)', () => api('POST', `/inventory/grn/${grn._id}/complete-qc`, {
+    items: (g.items ?? []).map((l, i) => ({ itemIndex: i, acceptedQty: Number(l.receivedQty) - 10, rejectedQty: 10, rejectionReasonCode: 'poor_surface' })),
+  }).then(() => ({ summary: 'decided' })));
+  const [pr] = await q(`select d.number, d.status from purchase_returns p join documents d on d.id = p.id order by d.number desc limit 1`);
+  note('info', 'RE: the fresh purchase return (for the Return all screen)', pr);
+  save();
 };
 
 // ── order 10 cancelled after its MR and PO: its Job Card, Job Sheet, ArtWork, SOB and order; then its PO received anyway ──
@@ -450,7 +550,13 @@ const cancel10 = async () => {
   const [s0] = await q(`select id, number from documents where number = 'JS-2026-0010'`);
   const why = 'Client cancelled the order (scenario)';
   await step(`O10: cancel the order ${o.number} straight away`, () => asMe((ctx) => svc.orders.cancel(ctx, o.id, why)).then(() => ({ summary: 'cancelled' })));
-  await step(`O10: cancel its Job Card ${c.number} (its MR JMD-2026-0009 approved, PO-2026-0005 sent)`, () => asMe((ctx) => svc.cards.cancel(ctx, c.id, why)).then(() => ({ summary: 'cancelled' })));
+  const cancelled = await step(`O10: cancel its Job Card ${c.number} (its MR JMD-2026-0009 approved, its paper, plates and boxes on sent POs)`, () => asMe((ctx) => svc.cards.cancel(ctx, c.id, why)).then((x) => ({ ...x, summary: 'cancelled' })));
+  // Gap 1: what is still bought for it, named; the POs mark those lines
+  note(cancelled?.openBuying?.length ? 'ok' : 'fail', 'FIX 1: the cancel names what is still bought for the job', (cancelled?.openBuying ?? []).map((o) => `${o.number} line ${o.lineNo}: ${o.itemName} ${o.open} ${o.uom}`));
+  for (const k of ['PF', 'PL', 'BX']) {
+    const p = await api('GET', `/inventory/purchase-order/${state.buys[k].poId}`);
+    note('info', `FIX 1: ${p.poNumber} lines after the cancel`, (p.items ?? []).map((l) => ({ line: l.lineNo, qty: l.quantity, pending: l.pendingQty, jobCancelled: l.jobCancelled })));
+  }
   const [jmd9] = await q(`select d.number, d.status from material_requisitions m join documents d on d.id = m.id where d.number = 'JMD-2026-0009'`);
   note('info', 'O10: its MR after the Job Card\'s cancel', jmd9);
   const po5 = await api('GET', `/inventory/purchase-order/${state.buys.PF.poId}`);
@@ -482,7 +588,8 @@ const report = async () => {
     select i.code, i.name, l.kind, b.stock_type, sum(b.quantity)::float as qty
     from stock_balances b join items i on i.id = b.item_id join storage_locations l on l.id = b.storage_location_id
     where b.quantity <> 0 group by 1, 2, 3, 4 order by 1, 3`));
-  note('info', 'POs', await q(`select d.number, d.status from purchase_orders p join documents d on d.id = p.id order by 1`));
+  note('info', 'POs', await q(`select d.number, d.status, p.mode_of_transport from purchase_orders p join documents d on d.id = p.id order by 1`));
+  note('info', 'floor top-up transfers', await q(`select d.number, d.status, i.name, l.quantity::float8 as q from stock_transfers t join documents d on d.id = t.id join stock_transfer_lines l on l.transfer_id = t.id join items i on i.id = l.item_id order by 1, 3`));
   note('info', 'MRs', await q(`select d.number, d.status, jd.number as job, jd.status as job_status from material_requisitions m join documents d on d.id = m.id left join documents jd on jd.id = m.job_doc_id order by 1`));
   for (const n of ['JMD-2026-0001', 'JMD-2026-0004', 'JMD-2026-0005', 'JMD-2026-0007', 'JMD-2026-0008', 'JMD-2026-0010']) {
     const [m] = await q(`select m.id from material_requisitions m join documents d on d.id = m.id where d.number = $1`, [n]);
@@ -500,8 +607,9 @@ try {
   if (phase === 'buy' || phase === 'all') await buy();
   if (phase === 'receive' || phase === 'all') await receive();
   if (phase === 'qcpe') await qcpe();
-  if (phase === 'returnpe') await returnpe();
-  if (phase === 'cancel10') await cancel10();
+  if (phase === 'returnpe' || phase === 'all') await returnpe();
+  if (phase === 'cancel10' || phase === 'all') await cancel10();
+  if (phase === 'reorderpe' || phase === 'all') await reorderpe();
   if (phase === 'report' || phase === 'all') await report();
 } finally {
   save();

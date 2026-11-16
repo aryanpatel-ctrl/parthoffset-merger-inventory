@@ -20,6 +20,12 @@ const partyLines = (p: Party): { t: string; b?: boolean }[] => [
   ...(p.phone || p.email ? [{ t: [p.phone, p.email].filter(Boolean).join('  |  ') }] : []),
 ];
 
+/** The MRs a PO buys for, in order; past two (a line of the box holds about two), the first and how many more */
+export const requisitionsShown = (numbers: string[]): string => {
+  const sorted = [...numbers].sort();
+  return sorted.length <= 2 ? sorted.join(', ') : `${sorted[0]} and ${sorted.length - 1} more`;
+};
+
 /** The GST lines: IGST for another state, CGST + SGST for ours */
 const gstRows = (d: { isInterState: boolean; igstAmount: number; cgstAmount: number; sgstAmount: number }): [string, number][] => (d.isInterState || d.igstAmount > 0
   ? [['IGST', d.igstAmount]]
@@ -50,7 +56,7 @@ export const poPdf = async (d: PoPdfData): Promise<Buffer> => {
     ['Delivery by', day(d.deliveryDate, d.timeZone)],
     ['Payment terms', d.paymentTermsLabel || '-'],
     ...(d.modeOfTransport ? [['Transport', TRANSPORT_LABELS[d.modeOfTransport] || d.modeOfTransport] as [string, string]] : []),
-    ...(d.requisitions.length ? [['Requisition', d.requisitions.join(', ')] as [string, string]] : []),
+    ...(d.requisitions.length ? [['Requisition', requisitionsShown(d.requisitions)] as [string, string]] : []),
     ...(d.rfqNumber ? [['RFQ', d.rfqNumber] as [string, string]] : []),
     ...(d.quoteNumbers.length ? [['Your quotation', d.quoteNumbers.join(', ')] as [string, string]] : []),
   ]);
