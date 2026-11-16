@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { MIN_REASON } from '../../core/documents/lifecycle';
 import { Injectable } from '@nestjs/common';
 import { and, asc, eq, inArray, sql } from 'drizzle-orm';
 import { AuditService } from '../../core/audit/audit.service';
@@ -439,7 +440,7 @@ export class MrService {
   async sendBack(ctx: Ctx, actor: Principal, mrId: string, input: { lineIds?: string[]; reason?: string }) {
     await this.assertNotDemand(ctx, mrId);
     const why = String(input.reason ?? '').trim();
-    if (why.length < 5) throw new DomainError('Give the reason for sending it back (at least 5 characters).', 422);
+    if (why.length < MIN_REASON) throw new DomainError(`Give the reason for sending it back (at least ${MIN_REASON} characters).`, 422);
     const { mr, lines } = await this.backStep(ctx, mrId, input.lineIds, 'Cancel that first, then send it back.');
     await this.jobAllows(ctx, mr, 'sent back');
     const org = { companyId: mr.companyId, plantId: mr.plantId };

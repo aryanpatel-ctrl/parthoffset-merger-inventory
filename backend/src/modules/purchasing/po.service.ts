@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { MIN_REASON } from '../../core/documents/lifecycle';
 import { Injectable } from '@nestjs/common';
 import { and, asc, desc, eq, gte, inArray, isNotNull, ne, sql } from 'drizzle-orm';
 import { AuditService } from '../../core/audit/audit.service';
@@ -449,7 +450,7 @@ export class PoService {
     const why = String(reason ?? '').trim();
     if (!['sent', 'partially_received'].includes(po.status)) throw new DomainError(`${po.label} is ${po.status.replace(/_/g, ' ')}: only a PO sent to the supplier is revised${po.status === 'draft' ? ' (edit the draft instead)' : ''}`, 422);
     if (po.revisionOpen) throw new DomainError(`${po.label} has revision ${po.revision} being prepared: send it or discard it first`, 409);
-    if (why.length < 5) throw new DomainError('Give the reason for the revision (at least 5 characters)', 422);
+    if (why.length < MIN_REASON) throw new DomainError(`Give the reason for the revision (at least ${MIN_REASON} characters)`, 422);
     await ctx.tx.update(purchaseOrders).set({ revisionOpen: true, revision: po.revision + 1, revisionReason: why, updatedAt: new Date() }).where(eq(purchaseOrders.id, poId));
     await this.audit.record(ctx, { docType: PO, docId: poId, action: 'update', changes: [{ field: 'revision', from: po.revision, to: po.revision + 1 }], reason: why });
     return this.get(ctx, poId);
@@ -488,7 +489,7 @@ export class PoService {
     const text = String(reason || '').trim();
     if (po.onHold) throw new DomainError(`${po.label} is already on hold`, 409);
     if (!HOLDABLE.includes(po.status)) throw new DomainError(`${po.label} is ${po.status.replace(/_/g, ' ')}: there is nothing left to hold`, 409);
-    if (text.length < 5) throw new DomainError('Give the reason for the hold (at least 5 characters)', 422);
+    if (text.length < MIN_REASON) throw new DomainError(`Give the reason for the hold (at least ${MIN_REASON} characters)`, 422);
     await ctx.tx.update(purchaseOrders).set({ onHold: true, holdReason: text, heldAt: new Date(), heldBy: ctx.userId, updatedAt: new Date() }).where(eq(purchaseOrders.id, poId));
     await this.audit.record(ctx, { docType: PO, docId: poId, action: 'update', changes: [{ field: 'on hold', from: false, to: true }], reason: text });
     await this.outbox.publish(ctx, { type: 'PO.hold', docType: PO, docId: poId, payload: { number: po.number, notifySupplier: !!po.sentAt } });
@@ -559,7 +560,7 @@ export class PoService {
    */
   async shortClose(ctx: Ctx, poId: string, input: { lines?: { lineId: string; quantity: number }[]; reason?: string }) {
     const reason = String(input.reason ?? '').trim();
-    if (reason.length < 5) throw new DomainError('Give the reason for closing short (at least 5 characters)', 422);
+    if (reason.length < MIN_REASON) throw new DomainError(`Give the reason for closing short (at least ${MIN_REASON} characters)`, 422);
     const lines = Array.isArray(input.lines) ? input.lines : [];
     if (!lines.length) throw new DomainError('Choose at least one line to close short', 422);
     const po = await this.lock(ctx, poId);

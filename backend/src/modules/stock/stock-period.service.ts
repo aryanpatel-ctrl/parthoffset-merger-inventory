@@ -1,4 +1,5 @@
 import { Injectable } from '@nestjs/common';
+import { MIN_REASON } from '../../core/documents/lifecycle';
 import { eq } from 'drizzle-orm';
 import { AuditService } from '../../core/audit/audit.service';
 import { assertCan, Principal } from '../../core/authz/authz';
@@ -73,7 +74,7 @@ export class StockPeriodService {
     const month = typeof input.month === 'string' ? input.month.trim() : '';
     if (!MONTH.test(month)) throw new DomainError('The month to reopen is a month like 2026-10', 422);
     const reason = typeof input.reason === 'string' ? input.reason.trim() : '';
-    if (reason.length < 5) throw new DomainError('Say why the period is reopened (at least 5 characters)', 422);
+    if (reason.length < MIN_REASON) throw new DomainError(`Say why the period is reopened (at least ${MIN_REASON} characters)`, 422);
     const before = await this.status(ctx, companyId);
     if (!before.closedThrough || month > before.closedThrough) throw new DomainError(`${month} is not closed for ${c.name}${before.closedThrough ? ` (closed through ${before.closedThrough})` : ''}`, 409);
     const to = monthBefore(month);

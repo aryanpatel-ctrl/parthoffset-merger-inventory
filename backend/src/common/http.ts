@@ -5,7 +5,8 @@ import { inputRefusal } from './input-refusal';
 
 /**
  * The answer envelope, the same as the current app's, which the frontend reads:
- *   success { status: true, message, data }      error { status: false, message }
+ *   success { status: true, message, data }      error { status: false, message, errorCode? }
+ * errorCode: a refusal the screens act on (DomainError's code: DUPLICATE_PO asks to confirm and send again)
  */
 export interface Envelope<T> {
   status: true;
@@ -25,7 +26,7 @@ export class EnvelopeExceptionFilter implements ExceptionFilter {
     // A value the database could not read is the caller's mistake: a 422, not a 500 (input-refusal.ts)
     const error = inputRefusal(thrown) ?? thrown;
     if (error instanceof DomainError) {
-      res.status(error.httpStatus).json({ status: false, message: error.message });
+      res.status(error.httpStatus).json({ status: false, message: error.message, ...(error.code ? { errorCode: error.code } : {}) });
       return;
     }
     if (error instanceof HttpException) {

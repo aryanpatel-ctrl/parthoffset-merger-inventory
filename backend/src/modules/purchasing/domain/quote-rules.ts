@@ -1,4 +1,5 @@
 import { DomainError } from '../../../core/domain-error';
+import { MIN_REASON } from '../../../core/documents/lifecycle';
 import { assertGstRate } from '../../../core/tax/gst-rates';
 import { landedLines } from './landed-cost';
 import { roundTo } from '../../../common/numbers';
@@ -49,7 +50,7 @@ export const checkExtensionAsk = (input: ExtensionAsk, current: string, today: s
   const contactName = optionalText(input.contactName, 'Your name', 100);
   const until = checkNewValidity(input.validUntil, current, today);
   const reason = optionalText(input.reason, 'The reason', 500);
-  if (!reason || reason.length < 5) throw new DomainError('Please give a short reason (at least 5 characters)', 422);
+  if (!reason || reason.length < MIN_REASON) throw new DomainError(`Please give a short reason (at least ${MIN_REASON} characters)`, 422);
   return { validUntil: until, reason, contactName };
 };
 
@@ -137,7 +138,7 @@ export const checkLinkQuote = (input: LinkQuoteInput, rfqLineIds: string[], toda
 /** A supplier's decline on its page: why, in a few words (5 to 500 characters, as the current app) */
 export const checkLinkDecline = (input: { reason?: unknown; contactName?: unknown }) => {
   const reason = optionalText(input.reason, 'The reason', 500);
-  if (!reason || reason.length < 5) throw new DomainError('Please give a short reason (at least 5 characters)', 422);
+  if (!reason || reason.length < MIN_REASON) throw new DomainError(`Please give a short reason (at least ${MIN_REASON} characters)`, 422);
   return { reason, contactName: optionalText(input.contactName, 'Your name', 100) };
 };
 

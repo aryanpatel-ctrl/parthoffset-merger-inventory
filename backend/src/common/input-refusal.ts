@@ -15,11 +15,22 @@ const REFUSALS: Record<string, string> = {
 
 /** Two people's postings waited on each other and the database stopped one: nothing was saved, and trying again works */
 const DEADLOCK = '40P01';
+/** A second record with what must be one of a kind (a number, a code): no service caught it first */
+const UNIQUE = '23505';
+/** A record that points at one that is not there, or one still used by others when it is removed */
+const FOREIGN_KEY = '23503';
 
 export const inputRefusal = (error: unknown): DomainError | null => {
   for (let e: unknown = error, depth = 0; e && depth < 4; e = (e as { cause?: unknown }).cause, depth++) {
     const code = (e as { code?: unknown }).code;
     if (code === DEADLOCK) return new DomainError('Someone else was changing the same stock at this moment: nothing was saved, try again', 409);
+    if (code === UNIQUE) return new DomainError('This is already recorded: a second one with the same number or code is not allowed', 409, 'DUPLICATE');
+    if (code === FOREIGN_KEY) {
+      const detail = String((e as { detail?: unknown }).detail ?? '');
+      return /still referenced/i.test(detail)
+        ? new DomainError('It is still used by other records, so it can\'t be removed', 409, 'IN_USE')
+        : new DomainError('Something it points to is not there (removed, or of another company or plant)', 422, 'MISSING_LINK');
+    }
     if (typeof code === 'string' && REFUSALS[code]) return new DomainError(REFUSALS[code], 422);
   }
   return null;

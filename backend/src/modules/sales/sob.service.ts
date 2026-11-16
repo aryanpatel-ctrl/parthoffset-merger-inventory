@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { MIN_REASON } from '../../core/documents/lifecycle';
 import { likeText } from '../../common/like';
 import { Injectable } from '@nestjs/common';
 import { and, desc, eq, ilike, inArray, isNotNull, or, sql } from 'drizzle-orm';
@@ -160,7 +161,7 @@ export class SobService {
 
   private async assertMayChangeApproved(ctx: Ctx, sob: { id: string; number: unknown }, reason: unknown, actor?: Principal) {
     const why = typeof reason === 'string' ? reason.trim() : '';
-    if (why.length < 5) throw new DomainError(`${sob.number} is approved: say why it changes (at least 5 characters)`, 422);
+    if (why.length < MIN_REASON) throw new DomainError(`${sob.number} is approved: say why it changes (at least 5 characters)`, 422);
     if (!actor) return;
     const steps = await this.workflow.stepsFor(ctx, sob.id);
     if (!steps.length) return;

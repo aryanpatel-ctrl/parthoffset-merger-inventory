@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { MIN_REASON } from '../../core/documents/lifecycle';
 import { likeText } from '../../common/like';
 import { Injectable } from '@nestjs/common';
 import { fingerprintProblems } from '../artwork/artwork-fingerprint.service';
@@ -469,7 +470,7 @@ export class JobSheetService {
     const warnings = await this.checks(ctx, sheet);
     const unread = await this.unreadSidesOf(ctx, sheet);
     const why = optionalText(input.withoutPdfReason, 'The reason to complete it without the PDF');
-    if (unread.length && (!why || why.length < 5)) {
+    if (unread.length && (!why || why.length < MIN_REASON)) {
       throw new DomainError(`${sheet.number} can't be completed: ${unreadWords(unread)}, so its ink would be asked at 1 Kg a colour. Upload that side's imposed PDF, or complete it with the reason (at least 5 characters)`, 422);
     }
     if (unread.length) warnings.unshift(`Completed without the PDF: ${unreadWords(unread)}; its inks are asked at 1 Kg a colour. Reason: ${why}`);
