@@ -8,6 +8,33 @@ import { OperationStandardsService } from '../masters/operation-standards.servic
 import { RoutingsService } from '../masters/routings.service';
 import { placedSteps, planOperations, PlanRow, PlanWorkCentre } from './domain/operations-plan';
 
+/** A SOB's process as a Job Card keeps it (the plan reads its finishing) */
+export const processOfSob = (s: SobProcessFacts): JobCardProcess['sobs'][number] => ({
+  sobId: s.id, sobNumber: s.number as string, processSide: s.processSide, boxStyle: s.boxStyle, sizeInMm: s.sizeInMm, front: s.front, back: s.back,
+  finishing: {
+    dieCut: s.dieCut, emboss: s.emboss, dieCutEmboss: s.dieCutEmboss, cutting: s.cutting, folding: s.folding, bindingId: s.bindingId, pestingId: s.pestingId,
+    backToBackPesting: s.backToBackPesting, windowPesting: s.windowPesting, comment: s.comment,
+  },
+});
+
+/** What processOfSob reads of a SOB */
+type SobProcess = JobCardProcess['sobs'][number];
+type Finishing = SobProcess['finishing'];
+export interface SobProcessFacts {
+  id: string; number: string | null; processSide: SobProcess['processSide']; boxStyle: SobProcess['boxStyle']; sizeInMm: SobProcess['sizeInMm']; front: SobProcess['front']; back: SobProcess['back'];
+  dieCut: Finishing['dieCut']; emboss: Finishing['emboss']; dieCutEmboss: Finishing['dieCutEmboss']; cutting: Finishing['cutting']; folding: Finishing['folding']; bindingId: Finishing['bindingId'];
+  pestingId: Finishing['pestingId']; backToBackPesting: Finishing['backToBackPesting']; windowPesting: Finishing['windowPesting']; comment: Finishing['comment'];
+}
+
+/** A Job Sheet's rows as its Job Card keeps them */
+export const cardRowsOf = (sheet: { rows: SheetRowFacts[] }): JobCardRow[] => sheet.rows.map((r) => ({
+  artworkId: r.artworkId, artworkNumber: r.artworkNumber, sobId: r.sobId, sobNumber: r.sobNumber, orderId: r.orderId, orderNumber: r.orderNumber,
+  clientName: r.clientName, productName: r.productName, ups: r.ups, orderQuantity: r.orderQuantity, productionQty: r.productionQty,
+  artworkVersion: r.artworkVersion, separatedWidthIn: r.separatedWidthIn, separatedLengthIn: r.separatedLengthIn, separatedSheetsPerParent: r.separatedSheetsPerParent, piecesPerPack: r.piecesPerPack,
+  batches: r.batches.map((b) => ({ batchId: b.batchId, name: b.name, orderQuantity: b.orderQuantity, ups: b.ups, productionQty: b.productionQty })),
+})) as JobCardRow[];
+type SheetRowFacts = Omit<JobCardRow, 'batches'> & { batches: { batchId: JobCardRow['batches'][number]['batchId'] | null; name: string; orderQuantity: number | null; ups: number; productionQty: number }[] };
+
 const num = (v: unknown) => (v === null || v === undefined ? null : Number(v));
 
 /** What the plan reads of a Job Card */

@@ -11,7 +11,7 @@ export interface CheckListInput {
   stage?: string | null;
   operation?: string | null;
   categoryIds?: string[] | null;
-  parameters?: { parameter?: string | null; numeric?: boolean | null; min?: number | string | null; max?: number | string | null; expected?: string | null; unit?: string | null }[] | null;
+  parameters?: { parameter?: string | null; numeric?: boolean | null; min?: number | string | null; max?: number | string | null; expected?: string | null; unit?: string | null; whenOperations?: string[] | null }[] | null;
 }
 
 const num = (v: unknown) => (v === null || v === undefined || v === '' ? null : Number(v));
@@ -35,7 +35,7 @@ export class QcCheckListService {
     const rows = await ctx.tx.select().from(qcCheckListParameters).where(inArray(qcCheckListParameters.listId, listIds)).orderBy(asc(qcCheckListParameters.seq));
     const out = new Map<string, QcParameter[]>();
     for (const r of rows) {
-      const p: QcParameter = { parameter: r.parameter, numeric: r.numeric, min: num(r.minValue), max: num(r.maxValue), expected: r.expected, unit: r.unit };
+      const p: QcParameter = { parameter: r.parameter, numeric: r.numeric, min: num(r.minValue), max: num(r.maxValue), expected: r.expected, unit: r.unit, ...(r.whenOperations.length ? { whenOperations: r.whenOperations } : {}) };
       out.set(r.listId, [...(out.get(r.listId) ?? []), p]);
     }
     return out;
@@ -86,7 +86,11 @@ export class QcCheckListService {
       const max = numeric ? num(p?.max) : null;
       if ([min, max].some((x) => x !== null && !Number.isFinite(x))) throw new DomainError(`Row ${i + 1}: min and max are numbers`, 422);
       if (min !== null && max !== null && min > max) throw new DomainError(`Row ${i + 1}: the min (${min}) is above the max (${max})`, 422);
-      return { parameter, numeric, min, max, expected: numeric ? null : String(p?.expected ?? '').trim().slice(0, 200) || null, unit: numeric ? String(p?.unit ?? '').trim().slice(0, 20) || null : null };
+      // Asked only of a job with one of these steps (none: every job)
+      const whenOperations = [...new Set(Array.isArray(p?.whenOperations) ? p.whenOperations.map((x) => String(x)) : [])];
+      const unknown = whenOperations.find((x) => !(x in OPERATION_KINDS));
+      if (unknown) throw new DomainError(`Row ${i + 1}: "${unknown}" is not an operation`, 422);
+      return { parameter, numeric, min, max, expected: numeric ? null : String(p?.expected ?? '').trim().slice(0, 200) || null, unit: numeric ? String(p?.unit ?? '').trim().slice(0, 20) || null : null, whenOperations };
     });
     if (!parameters.length) throw new DomainError('Add at least one thing to check', 422);
     const seen = new Set<string>();
@@ -106,7 +110,7 @@ export class QcCheckListService {
     await ctx.tx.delete(qcCheckListParameters).where(eq(qcCheckListParameters.listId, listId));
     await ctx.tx.insert(qcCheckListParameters).values(parameters.map((p, i) => ({
       tenantId: ctx.tenantId, listId, seq: i + 1, parameter: p.parameter, numeric: p.numeric,
-      minValue: p.min === null ? null : String(p.min), maxValue: p.max === null ? null : String(p.max), expected: p.expected, unit: p.unit,
+      minValue: p.min === null ? null : String(p.min), maxValue: p.max === null ? null : String(p.max), expected: p.expected, unit: p.unit, whenOperations: p.whenOperations,
     })));
   }
 

@@ -2060,6 +2060,23 @@ describe('Submit to Production (manufacturing F2: ERPNext\'s Work Order submit, 
     expect(await refusal(inT((ctx) => jobs().submit(ctx, card.id)))).toBe(`${card.number} is not started: only an open Job Card is submitted to production`);
   });
 
+  test('the Job Sheet says at planning when its steps fall short of the order, and the wastage that would be enough (the ten-order scenario found it only at submit)', async () => {
+    await owner.query(`update machines set make_ready_waste_sheets = 60, running_waste_pct = 2 where id = $1`, [t.machine]);
+    const o = await order();
+    const said = async (wastage: number) => {
+      const sheet = await plan([{ artworkId: o.aw, ups: 4, productionQty: 10000 }], { wastage });
+      const out = (await inT(async (ctx) => sheets().checks(ctx, await sheets().get(ctx, sheet.id)))).find((w) => /the steps give/.test(w)) ?? null;
+      await inT((ctx) => sheets().cancel(ctx, sheet.id, 'Planned again'));
+      return out;
+    };
+    const short = await said(0);
+    expect(short).toMatch(/^SOB-\d+: the steps give [\d,]+ of 10,000 pieces with 0 sheets wastage \(the machines' make-ready and running waste\)\. About \d+ sheets wastage would give them all$/);
+    const enough = Number((short as string).match(/About (\d+) sheets/)?.[1]);
+    expect(enough).toBeGreaterThan(60);
+    expect(await said(enough)).toBeNull();
+    expect(await said(enough - 1)).toMatch(/the steps give/);
+  });
+
   test('a warning needs a reason; the plant may let a short job start (D2 off): the shortage only warns', async () => {
     const { card } = await openJob({ stocked: false });
     await inT((ctx) => app.get(SettingsService).set(ctx, SUBMIT_NEEDS_STOCK_COMPLETE, false));
@@ -2463,6 +2480,20 @@ describe('Submit to Production (manufacturing F2: ERPNext\'s Work Order submit, 
     const done = await inT((ctx) => qc().decide(ctx, prd.id, { sampleSize: 20, lines: [{ lineNo: 1, checks: bad }], note: 'one sheet light, within the client\'s tolerance' }));
     expect([done.sampleSize, done.lines[0].checkListName, done.lines[0].checks.map((c) => [c.parameter, c.result])]).toEqual([20, 'Carton final 1', [['Board GSM', 'fail'], ['Barcode grade', 'pass'], ['No mixed versions', 'pass']]]);
     expect(done.lines[0].checks[0]).toMatchObject({ readings: [298, 315], spec: '290 to 310 g/m²' });
+  });
+
+  test('Q1: a parameter of some steps only (Glue bond: pasting) is asked only of a job that has one of them; the others are named as not applicable', async () => {
+    const cat = await categoryOfProduct();
+    expect(await refusal(inT((ctx) => lists().create(ctx, { name: 'Bad', stage: 'final', categoryIds: [cat], parameters: [{ parameter: 'Glue bond', numeric: false, whenOperations: ['glueing'] }] })))).toBe('Row 1: "glueing" is not an operation');
+    await inT((ctx) => lists().create(ctx, {
+      name: 'Carton by its steps', stage: 'final', categoryIds: [cat],
+      parameters: [{ parameter: 'Print against the OK sheet', numeric: false }, { parameter: 'Glue bond', numeric: false, expected: 'Fibre tear', whenOperations: ['pasting'] }, { parameter: 'Count per shipper', numeric: false, whenOperations: ['packing', 'die_cut'] }],
+    }));
+    const { prd } = await received();
+    const form = await inT((ctx) => qc().form(ctx, prd.id));
+    expect([form.lines[0].checks.map((c) => c.parameter), form.lines[0].notApplicable]).toEqual([['Print against the OK sheet', 'Count per shipper'], ['Glue bond']]);
+    const done = await inT((ctx) => qc().decide(ctx, prd.id, { lines: [{ lineNo: 1, checks: [{ parameter: 'Print against the OK sheet', result: 'pass' }, { parameter: 'Count per shipper', result: 'pass' }] }] }));
+    expect(done.status).toBe('decided');
   });
 
   test('J5: an Operation Card\'s in-process check on its operation\'s list: accepted when every reading passes, rejected when one fails; none set up says where; cancelled with a reason; the rights', async () => {

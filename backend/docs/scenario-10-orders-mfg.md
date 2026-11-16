@@ -29,9 +29,43 @@ logged; a refusal is a finding, not a stop.
 4. **The jobs report left out job work (medium, fixed).** JC-2's operating cost in the report was ₹881 below its cost sheet: the job worker's charge. Now in both.
 5. **A rework had no machine, so it cost nothing (low, fixed).** A rework card given an operation got no machine; its 90 minutes cost ₹0 and the cost-of-poor-quality report showed ₹0. It now takes its operation's machine.
 6. **The floor top-up made a request per ink (low, fixed).** Four drafts (TRF-2026-0004 … 0007) for one floor; an open top-up draft from the same store now takes the new lines.
-7. **Every job falls short, found late (medium, decision asked).** The planner's wastage (e.g. 80 sheets) is less than the machines' standard waste (printing alone 111), so each job warns "the steps give 9,406 of 10,000 pieces" — at the Job Card's check, after the paper is bought and held. Proposal: the same warning when the Job Sheet is completed, with the wastage the steps need suggested.
-8. **A check list asks what the job did not do (low, open).** Every box's final check asks "Glue bond", also for the jobs with no pasting step. Either a "not applicable" reading, or separate check lists for the categories that are not pasted.
+7. **Every job falls short, found late (medium, fixed).** The planner's wastage (e.g. 80 sheets) is less than the machines' standard waste (printing alone 111), and it was said only at the Job Card's check, after the paper was bought and held. The Job Sheet now works out the same plan when it is checked and completed: "SOB-1: the steps give 9,406 of 10,000 pieces with 100 sheets wastage. About 177 sheets wastage would give them all".
+8. **A check list asked what the job did not do (low, fixed).** Every box's final check asked "Glue bond", also of the boxes not pasted. A check list's parameter may now be "only when the job has" some steps (Glue bond: pasting; size and creasing: die-cut; coating, lamination and foil: those steps). The QC form asks the rest and names those as not applicable.
 
 ## Not tested here
 
 Machine screen Start/Pause (tested in production.test.ts), a job stopped and resumed, a reprint, scrap sale, job work's ITC-04 file.
+
+## The same on ERPNext (16.37, run by script on its own site)
+
+Masters it needed first:
+- Workstations with hour rates, Operations and Routings.
+- A BOM per product, with operations, the paper, plates, boxes and inks.
+- For the outside lamination: a semi-finished item and its own BOM for every step, a subcontracting BOM, a service item.
+- A Quality Inspection template.
+- The company's default WIP, FG and scrap warehouses.
+
+| Case | ERPNext | Ours |
+|---|---|---|
+| SO-1, full route in house | Work Order from the SO, a Job Card per operation (time logs required), transfer, Manufacture, two Delivery Notes, SO Closed at 97%. Steps out of order refused; a step can't finish more than the step before; a Job Card can't complete with 0. Process loss taken from the Job Cards | The same checks. A step's final entry is now refused while the step before it is open (gap 2) |
+| Units | A Job Card counts finished pieces only: no printing sheets, no UPS. A part Manufacture is refused when the sheets come to a fraction ("Quantity (1309.5) cannot be a fraction") | Each step in its own unit (sheets at printing, pieces after die-cut, 8 up) |
+| SO-2, lamination outside | v16 "Track Semi Finished Goods": an item and a BOM for each step, then Subcontracting PO → Order → send (printed + film) → receipt (5,900 good, 50 rejected) → bill. The next step still asks for the full quantity after a short receipt (edited by hand). The Work Order's loss adds every step's (800, real 220). The planned cost counts each stage again (₹25.71 a piece against ₹5.97 actual) | A challan of the job's sheets and film, an inward that is the step's entry, the job worker's bill; its charge on the job's cost |
+| SO-9, gang job | One main item with the second as a Co-Product (50% of the cost). Job Cards and the Work Order know only the main item; the co-product's quantity is not cut by the loss; the SO's second line shows nothing produced | A Gang Job, then one print run split into each product's own stream, packed and received per product |
+| SO-5, rejection and rework | A Quality Inspection passes or fails a sample: no "300 rejected" split. A rejected inspection blocks the Manufacture. Rejected pieces are moved by hand; rework needs a BOM of the item from itself ("Do Not Explode") and a Work Order not linked to the SO | The check splits the lot (accepted usable, rejected to quarantine with a reason); a rework card; the saved pieces received and checked again |
+| SO-4, 500 short | Work Order Completed with loss 500; the loss raises the good pieces' cost (no account of its own) | The same: the loss booked on the final receipt |
+| Floor stock | A source warehouse per BOM item: inks and glue from the Production Floor. Setting the Work Order's own source warehouse sends every item to the store, floor items included | Floor items are never issued: used at the step from the floor; the floor topped up from the store at its Min |
+| Downtime | Downtime Entry needs an Employee; tied to the workstation only, no cost | Tied to the machine and the Operation Card |
+| Material over-issue | A transfer of 1,450 sheets against 1,350 needed is allowed | An issue never passes what the MR line still needs |
+| Delivering rejected stock | Allowed from the Rejected warehouse | Refused ("at most 8,869 more can go") |
+
+**Where ERPNext is stronger:**
+- Its actual operating cost from time logs goes into the stock value, with planned against actual on the Work Order. We have this too, on the cost sheet.
+- Scrap is valued as an item.
+- The subcontracting chain carries India Compliance on the challan. Our job work has the ITC-04 data.
+
+**Where ours fits a carton factory better:**
+- Sheets and pieces per step.
+- Gang jobs with a stream per product.
+- The QC split of a lot into accepted and rejected.
+- Floor stock kept topped up from the store.
+- No over-issue and no delivery of rejected pieces.

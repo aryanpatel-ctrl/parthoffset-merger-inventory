@@ -37,7 +37,7 @@ import { JobCalculationService } from './job-calculation.service';
 import { deliveryDates } from './delivery-dates';
 import { JobDemandService } from './job-demand.service';
 import { mrLinesOf } from './domain/job-demand';
-import { JobPlanService } from './job-plan.service';
+import { cardRowsOf, JobPlanService, processOfSob } from './job-plan.service';
 import { PJC, PRODUCT_CARD_OF } from './domain/gang-rules';
 import { PlannedOperation } from './domain/operations-plan';
 import { revisionOf } from '../artwork/domain/artwork-rules';
@@ -74,13 +74,6 @@ const SUBMITTED: readonly string[] = JOB_CARD_SUBMITTED;
 const backToOpen = (status: string) => (SUBMITTED.includes(status) ? ' (take it back to open first, on its Production Job page)' : '');
 const words = (status: string) => status.replace(/_/g, ' ');
 /** What a Job Card keeps of an SOB's process, the same whether it is made from the SOB or follows an edit of it */
-const processOfSob = (s: Awaited<ReturnType<SobService['get']>>): JobCardProcess['sobs'][number] => ({
-  sobId: s.id, sobNumber: s.number as string, processSide: s.processSide, boxStyle: s.boxStyle, sizeInMm: s.sizeInMm, front: s.front, back: s.back,
-  finishing: {
-    dieCut: s.dieCut, emboss: s.emboss, dieCutEmboss: s.dieCutEmboss, cutting: s.cutting, folding: s.folding, bindingId: s.bindingId, pestingId: s.pestingId,
-    backToBackPesting: s.backToBackPesting, windowPesting: s.windowPesting, comment: s.comment,
-  },
-});
 
 /** A planned step in words, for a product's Job Card */
 const wordsOf = (o: PlannedOperation) => ({ operation: o.operation, label: OPERATION_KINDS[o.operation].label, side: o.side, plannedIn: o.plannedIn, unitIn: o.unitIn, plannedOut: o.plannedOut, unitOut: o.unitOut });
@@ -126,12 +119,7 @@ export class JobCardService {
     const sobs = [];
     for (const sobId of sobIds) sobs.push(await this.sobs.get(ctx, sobId));
     // The figures of this moment (point in time): later changes of the sheet, SOB or order don't change the card
-    const rows: JobCardRow[] = sheet.rows.map((r) => ({
-      artworkId: r.artworkId, artworkNumber: r.artworkNumber, sobId: r.sobId, sobNumber: r.sobNumber, orderId: r.orderId, orderNumber: r.orderNumber,
-      clientName: r.clientName, productName: r.productName, ups: r.ups, orderQuantity: r.orderQuantity, productionQty: r.productionQty,
-      artworkVersion: r.artworkVersion, separatedWidthIn: r.separatedWidthIn, separatedLengthIn: r.separatedLengthIn, separatedSheetsPerParent: r.separatedSheetsPerParent, piecesPerPack: r.piecesPerPack,
-      batches: r.batches.map((b) => ({ batchId: b.batchId, name: b.name, orderQuantity: b.orderQuantity, ups: b.ups, productionQty: b.productionQty })),
-    }));
+    const rows: JobCardRow[] = cardRowsOf(sheet);
     const process: JobCardProcess = {
       sobs: sobs.map(processOfSob),
       colours: coloursOf(sobs.flatMap((s) => [s.front, s.back])),

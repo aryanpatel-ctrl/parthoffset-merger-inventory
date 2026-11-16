@@ -267,7 +267,7 @@ export const productionReceiptLines = pgTable('production_receipt_lines', {
 
 /** One check of a finished goods inspection, as it stood */
 /** A QC parameter (backend modules/manufacturing/domain/qc-readings.ts): numeric within min and max, or a text */
-export interface QcParameter { parameter: string; numeric: boolean; min?: number | null; max?: number | null; expected?: string | null; unit?: string | null }
+export interface QcParameter { parameter: string; numeric: boolean; min?: number | null; max?: number | null; expected?: string | null; unit?: string | null; whenOperations?: string[] }
 export type QcResult = 'pass' | 'fail' | 'na';
 /** A parameter's readings and its result as judged */
 export interface QcReading extends QcParameter { readings?: (number | null)[] | null; value?: string | null; manual?: boolean; result: QcResult; note?: string | null }
@@ -712,6 +712,8 @@ export const qcCheckListParameters = pgTable('qc_check_list_parameters', {
   maxValue: numeric('max_value', { precision: 14, scale: 4 }),
   expected: text('expected'),
   unit: text('unit'),
+  // Asked only of a job with one of these steps (Glue bond: pasting); none: of every job
+  whenOperations: text('when_operations').array().notNull().default(sql`'{}'::text[]`),
 }, (t) => [
   unique('qc_check_list_parameters_tenant_id').on(t.tenantId, t.id),
   uniqueIndex('qc_check_list_parameters_seq').on(t.tenantId, t.listId, t.seq),

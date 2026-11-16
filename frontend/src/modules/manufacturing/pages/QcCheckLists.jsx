@@ -2,7 +2,7 @@ import { useCallback, useEffect, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { Helmet } from "react-helmet";
 import {
-  Box, Button, Checkbox, Flex, FormControl, FormLabel, Grid, IconButton, Input, Modal, ModalBody, ModalCloseButton, ModalContent, ModalFooter, ModalHeader, ModalOverlay, Select, Skeleton, Text,
+  Box, Button, Checkbox, Flex, FormControl, FormLabel, Grid, IconButton, Input, Menu, MenuButton, MenuItemOption, MenuList, MenuOptionGroup, Modal, ModalBody, ModalCloseButton, ModalContent, ModalFooter, ModalHeader, ModalOverlay, Select, Skeleton, Text,
 } from "@chakra-ui/react";
 import apiClient from "../../../api/client";
 import { usePermission } from "../../../hooks/usePermission";
@@ -11,13 +11,13 @@ import { ErpCard, ErpGrid, ErpPageHead, ErpSection, ErpStatusFilter, IndicatorPi
 
 const field = { size: "sm", bg: "bg.subtle", border: "1px solid", borderColor: "border.default" };
 const label = { fontSize: "xs", color: "fg.subtle", mb: 1 };
-const blankRow = () => ({ parameter: "", numeric: false, min: "", max: "", unit: "", expected: "" });
+const blankRow = () => ({ parameter: "", numeric: false, min: "", max: "", unit: "", expected: "", whenOperations: [] });
 
 /** One check list made or changed (ERPNext: the Quality Inspection Template form): who it is for, and its parameters */
 function CheckListDialog({ list, form, onClose, onSave, onActive, busy }) {
   const [v, setV] = useState(() => (list ? {
     name: list.name, stage: list.stage, operation: list.operation ?? "", categoryIds: list.categoryIds ?? [],
-    parameters: list.parameters.map((p) => ({ parameter: p.parameter, numeric: p.numeric, min: p.min ?? "", max: p.max ?? "", unit: p.unit ?? "", expected: p.expected ?? "" })),
+    parameters: list.parameters.map((p) => ({ parameter: p.parameter, numeric: p.numeric, min: p.min ?? "", max: p.max ?? "", unit: p.unit ?? "", expected: p.expected ?? "", whenOperations: p.whenOperations ?? [] })),
   } : { name: "", stage: "final", operation: "", categoryIds: [], parameters: [blankRow()] }));
   const set = (k, val) => setV((x) => ({ ...x, [k]: val }));
   const setRow = (i, k, val) => setV((x) => ({ ...x, parameters: x.parameters.map((p, n) => (n === i ? { ...p, [k]: val } : p)) }));
@@ -53,7 +53,7 @@ function CheckListDialog({ list, form, onClose, onSave, onActive, busy }) {
           <Text fontSize="sm" fontWeight="semibold" mb={2}>What is checked</Text>
           <Text fontSize="xs" color="fg.subtle" mb={3}>A number passes when every reading is within its min and max; a text when it reads as expected. A text with nothing expected is judged by hand: pass, fail or not applicable.</Text>
           {v.parameters.map((p, i) => (
-            <Grid key={i} templateColumns={{ base: "1fr", md: "2fr 7rem 1fr 1fr 6rem 2rem" }} gap={2} mb={2} alignItems="end" data-testid={`param-${i + 1}`}>
+            <Grid key={i} templateColumns={{ base: "1fr", md: "2fr 7rem 1fr 1fr 6rem 11rem 2rem" }} gap={2} mb={2} alignItems="end" data-testid={`param-${i + 1}`}>
               <FormControl><FormLabel {...label}>{`${i + 1}. Parameter`}</FormLabel><Input {...field} value={p.parameter} onChange={(e) => setRow(i, "parameter", e.target.value)} aria-label={`Parameter ${i + 1}`} placeholder="e.g. Board GSM" /></FormControl>
               <FormControl><FormLabel {...label}>Kind</FormLabel>
                 <Select {...field} value={p.numeric ? "number" : "text"} onChange={(e) => setRow(i, "numeric", e.target.value === "number")} aria-label={`Kind ${i + 1}`}><option value="number">Number</option><option value="text">Text</option></Select></FormControl>
@@ -66,6 +66,19 @@ function CheckListDialog({ list, form, onClose, onSave, onActive, busy }) {
               ) : (
                 <FormControl gridColumn={{ md: "span 3" }}><FormLabel {...label}>Expected (blank: judged by hand)</FormLabel><Input {...field} value={p.expected} onChange={(e) => setRow(i, "expected", e.target.value)} aria-label={`Expected ${i + 1}`} placeholder="e.g. Grade A" /></FormControl>
               )}
+              {/* Asked only of a job with one of these steps (Glue bond: pasting); none chosen: every job */}
+              <FormControl><FormLabel {...label}>Only when the job has</FormLabel>
+                <Menu closeOnSelect={false}>
+                  <MenuButton as={Button} size="sm" variant="outline" w="100%" fontWeight="normal" textAlign="left" aria-label={`Only when the job has ${i + 1}`}>
+                    <Text noOfLines={1} fontSize="xs">{(p.whenOperations || []).length ? p.whenOperations.map((k) => form.operations.find((o) => o.key === k)?.label || k).join(", ") : "Every job"}</Text>
+                  </MenuButton>
+                  <MenuList maxH="16rem" overflowY="auto" zIndex="popover">
+                    <MenuOptionGroup type="checkbox" value={p.whenOperations || []} onChange={(val) => setRow(i, "whenOperations", Array.isArray(val) ? val : [val])}>
+                      {form.operations.map((o) => <MenuItemOption key={o.key} value={o.key} fontSize="sm">{o.label}</MenuItemOption>)}
+                    </MenuOptionGroup>
+                  </MenuList>
+                </Menu>
+              </FormControl>
               <IconButton aria-label={`Remove parameter ${i + 1}`} icon={<span aria-hidden>×</span>} size="sm" variant="ghost" onClick={() => set("parameters", v.parameters.filter((_, n) => n !== i))} />
             </Grid>
           ))}
@@ -134,7 +147,7 @@ export default function QcCheckLists() {
                 <ErpGrid testId="qc-lists" rows={shown} rowKey={(l) => l._id ?? l.id} onRowClick={mayChange && form ? (l) => setOpen(l) : undefined}
                   empty={stage === "in_process" ? "No in-process check list yet: New check list, For: an in-process check" : "No check list yet: New check list makes the first"} columns={[
                     { key: "name", label: "Check list", render: (l) => <><Text fontSize="sm" fontWeight="medium">{l.name}</Text><Text fontSize="xs" color="fg.subtle">{forWords(l)}</Text></> },
-                    { key: "params", label: "Asks", render: (l) => <Text fontSize="xs" color="fg.muted" noOfLines={2}>{l.parameters.map((p) => `${p.parameter} (${p.spec})`).join(" · ")}</Text> },
+                    { key: "params", label: "Asks", render: (l) => <Text fontSize="xs" color="fg.muted" noOfLines={2}>{l.parameters.map((p) => `${p.parameter} (${p.spec}${p.whenOperations?.length ? `; only with ${p.whenOperations.map((k) => form?.operations?.find((o) => o.key === k)?.label || k).join("/")}` : ""})`).join(" · ")}</Text> },
                     { key: "status", label: "", render: (l) => <IndicatorPill label={l.active ? "In use" : "Taken off"} color={l.active ? "green" : "gray"} /> },
                   ]} />
               )}

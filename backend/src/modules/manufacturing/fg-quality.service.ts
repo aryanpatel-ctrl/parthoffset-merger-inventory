@@ -75,14 +75,20 @@ export class FgQualityService {
     // Only what came in as quality stock waits for its check (a category that skips QC came in usable, D7)
     const quality = r.r.receiptDocId ? new Set((await ctx.tx.execute<{ item_id: string; special_ref: string }>(sql`
       select item_id, special_ref from stock_movements where material_doc_id = ${r.r.receiptDocId} and stock_type = 'quality'`)).rows.map((m) => `${m.item_id}|${m.special_ref}`)) : new Set<string>();
-    // Each product on its category's check list (ERPNext: the Item's Quality Inspection Template), else the default checks
+    // Each product on its category's check list (ERPNext: the Item's Quality Inspection Template), else the default checks;
+    // a parameter of some steps only (Glue bond: pasting) asked only when the job had one of them
+    const jobOps = new Set((await ctx.tx.execute<{ operation: string }>(sql`
+      select distinct o.operation from operation_cards o join documents d on d.id = o.id where o.card_id = ${r.r.cardId} and o.kind = 'step' and d.status <> 'cancelled'`)).rows.map((x) => x.operation));
+    const applies = (p: QcParameter) => !p.whenOperations?.length || p.whenOperations.some((op) => jobOps.has(op));
     const out = [];
     for (const x of lines.filter((y) => quality.has(`${y.l.itemId}|${y.l.orderId}`))) {
       const list = await this.lists.listFor(ctx, { stage: 'final', categoryIds: [x.categoryId] });
-      const params = list ? list.parameters : DEFAULT_PARAMS.map((p) => ({ ...p, spec: specOf(p) }));
+      const all = list ? list.parameters : DEFAULT_PARAMS.map((p) => ({ ...p, spec: specOf(p) }));
+      const params = all.filter(applies);
       out.push({
         lineNo: x.l.lineNo, itemName: x.itemName, orderNumber: x.orderNumber, batch: x.l.batch, quantity: Number(x.l.quantity),
         checkList: list ? { id: list.id, name: list.name } : null,
+        notApplicable: all.filter((p) => !applies(p)).map((p) => p.parameter),
         checks: params.map((p) => ({ ...p, readings: p.numeric ? [] as number[] : null, value: null, manual: !p.numeric && !p.expected, result: 'pass' as const })),
       });
     }
