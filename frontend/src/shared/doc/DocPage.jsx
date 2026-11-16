@@ -5,6 +5,7 @@ import DocHeader from "./DocHeader";
 import NoticeLine from "./NoticeLine";
 import DocTabs from "./DocTabs";
 import ErpFormPage from "../erp/ErpFormPage";
+import { TEXT_TONE } from "../erp/erpTokens";
 import DocSidePanel, { MetaLines } from "./DocSidePanel";
 
 /** The nearest scrolling ancestor (the app's page area) */
@@ -60,6 +61,8 @@ export default function DocPage({
   sidebar = true,
   // look="erp": the connected documents as ERPNext's form dashboard, on top of the form
   dashboard = null,
+  // The owner's text colour (#4A5568) for this page's text, in place of the theme's #383838 (owner 2026-11-16: the MR page)
+  textTone = false,
   children,
 }) {
   const rootRef = useRef(null);
@@ -95,7 +98,7 @@ export default function DocPage({
   }
 
   return (
-    <Box ref={rootRef} bg="bg.page" minH="100%">
+    <Box ref={rootRef} bg="bg.page" minH="100%" sx={textTone ? TEXT_TONE : undefined}>
       <DocHeader
         title={title}
         subtitle={subtitle}
