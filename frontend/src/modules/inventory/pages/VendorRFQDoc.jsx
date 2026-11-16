@@ -4,7 +4,7 @@ import { FiUserPlus } from "react-icons/fi";
 import { Link as RouterLink, useNavigate, useParams, useSearchParams } from "react-router-dom";
 import {
   AlertDialog, AlertDialogBody, AlertDialogContent, AlertDialogFooter, AlertDialogHeader, AlertDialogOverlay,
-  Box, Button, Center, Flex, FormControl, FormLabel, Input, Link, Spinner, Table, Tbody, Td, Text, Th, Thead, Tr, VStack, useBreakpointValue,
+  Box, Button, Center, Flex, FormControl, FormLabel, Input, Link, Spinner, Table, Tbody, Td, Text, Th, Thead, Tr, VStack,
 } from "@chakra-ui/react";
 import { qk, useFormDocQuery, useDocActions, useInvalidate, getErrorMessage } from "../../../api/query";
 import { formatDateForInput } from "../../../utils/dateHelpers";
@@ -26,6 +26,7 @@ import { docUrlOf, viewUrlOf, poLabelOf, RFQ_OPEN_STATUSES } from "../utils/docL
 import { requestedSpec, responseOf, responseSummaryText, isQuoteExpired, formatMoney, partyNameOf, awardFigures, awardText } from "../utils/quoteCompare.js";
 import AttachmentsPanel from "../components/AttachmentsPanel";
 import { CS_STATUS_LABEL, rfqReviewOf, isRfqLockedByReview, isRfqSentForReview } from "../utils/quotationReview.js";
+import DocTimeline from "../../../shared/doc/DocTimeline";
 
 const BASE = "/admin/inventory/vendor-rfq";
 const OPEN = RFQ_OPEN_STATUSES;
@@ -602,7 +603,6 @@ export default function VendorRFQDoc() {
     rfq.cancelledAt && { key: "cancelled", text: `Cancelled by ${nameOf(rfq.cancelledBy) || "someone"}`, at: rfq.cancelledAt },
     rfq.updatedAt && Math.abs(new Date(rfq.updatedAt) - new Date(rfq.createdAt)) > 10000 && { key: "edited", text: "Last changed", at: rfq.updatedAt },
   ].filter(Boolean) : [];
-  const sidePanelShown = useBreakpointValue({ base: false, lg: true }, { ssr: false });
 
   const dialogProps = {
     undoSelection: { title: "Undo the supplier selection?", prompt: "No PO is made yet. The RFQ goes back to its quotes and you can select again (also a split). The undo is kept in the history.", placeholder: "Why (e.g. the supplier raised the price)", confirmLabel: "Undo selection", closeLabel: "Keep", colorScheme: "orange", minLength: 5, onConfirm: undoSelection },
@@ -632,6 +632,17 @@ export default function VendorRFQDoc() {
   return (
     <>
       <DocPage
+        // ERPNext's desk look, as Inventory › Review (owner 2026-11-16): the numbered steps on top, no right sidebar, the
+        // connections as ERPNext's form dashboard, Comments above the RFQ's own Activity
+        look="erp"
+        breadcrumbs={[{ label: "Inventory" }, { label: "Vendor RFQ", to: BASE }]}
+        steps={(
+          <Box px={{ base: 2, md: "36px" }} pt="15px">
+            <StepBar stepView={stepView} docType="rfq" currentStatus={status} steps={pageSteps.steps} doc={rfq} showViewingLine={false} />
+          </Box>
+        )}
+        sidebar={false}
+        dashboard={connections}
         title={rfq.rfqNumber}
         subtitle={mrs.map((m) => m.requisitionNo).filter(Boolean).join(", ") || undefined}
         indicator={<StatusIndicator docType="rfq" doc={rfq} size="md" />}
@@ -641,13 +652,13 @@ export default function VendorRFQDoc() {
         notice={stepView.viewStep ? null : notice}
         stepBar={<StepBar stepView={stepView} docType="rfq" currentStatus={status} steps={pageSteps.steps} doc={rfq} showViewingLine={false} />}
         meta={meta}
-        sideBelow={(
+        sideBelow={<AttachmentsPanel docType="rfq" docId={id} canEdit={can.update} isCancelled={status === "cancelled"} />}
+        activity={(
           <>
-            {connections}
-            <AttachmentsPanel docType="rfq" docId={id} canEdit={can.update} isCancelled={status === "cancelled"} />
+            <DocTimeline docId={id} testId="rfq-comments" commentsOnly />
+            <ActivityFeed docType="rfq" docId={id} queryKey={[...qk.inventory.rfq.detail(id), "activity"]} />
           </>
         )}
-        activity={<ActivityFeed docType="rfq" docId={id} queryKey={[...qk.inventory.rfq.detail(id), "activity"]} hideTypes={sidePanelShown ? HIDDEN_WITH_SIDE_PANEL : undefined} />}
       >
         {stepBody}
         {bottomLinks}
@@ -741,4 +752,3 @@ export default function VendorRFQDoc() {
   );
 }
 
-const HIDDEN_WITH_SIDE_PANEL = ["created", "edited"];

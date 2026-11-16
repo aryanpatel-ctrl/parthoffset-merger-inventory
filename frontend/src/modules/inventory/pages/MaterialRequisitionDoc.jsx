@@ -19,6 +19,7 @@ import {
   formatDate, URGENCY, mrPageIndicator, reviewIndicatorOf,
 } from "../../../shared/doc";
 import { ReviewDecisionDialog, ReasonDialog, StepBar } from "../components";
+import DocTimeline from "../../../shared/doc/DocTimeline";
 import MrItemsGrid from "../components/mr/MrItemsGrid";
 import MrItemsTabs from "../components/mr/MrItemsTabs";
 import MrRejectedItems from "../components/mr/MrRejectedItems";
@@ -1019,6 +1020,17 @@ export default function MaterialRequisitionDoc({ reviewMode = false } = {}) {
   return (
     <>
       <DocPage
+        // Inventory › Review in ERPNext's desk look (owner 2026-11-16: the Review page first; the MR page stays as it is)
+        look={reviewMode ? "erp" : undefined}
+        breadcrumbs={reviewMode ? [{ label: "Inventory" }, { label: "Review", to: "/admin/inventory/review" }] : undefined}
+        docName={reviewMode ? reviewTitleOf(mr) : undefined}
+        // The numbered step bar on top (owner 2026-11-16: "show the step bar 1, 2 …"), no right sidebar
+        steps={reviewMode ? (
+          <Box px={{ base: 2, md: "36px" }} pt="15px">
+            <StepBar stepView={stepView} docType="mr" currentStatus={status} steps={pageSteps.steps} doc={mr} showViewingLine={false} />
+          </Box>
+        ) : undefined}
+        sidebar={!reviewMode}
         title={mr.requisitionNo}
         indicator={reviewMode
           ? <StatusIndicator docType="mr" doc={mr} indicator={dirty ? undefined : reviewIndicatorOf(mr)} dirty={dirty} size="md" />
@@ -1041,7 +1053,13 @@ export default function MaterialRequisitionDoc({ reviewMode = false } = {}) {
         meta={meta}
         dirty={dirty}
         sideBelow={<AttachmentsPanel docType="mr" docId={id} canEdit={can.update || can.create} isCancelled={status === "cancelled"} />}
-        activity={(
+        // Review: ERPNext's Comments box, then the MR's own Activity (its words: "changed Edit tape from Approved to On hold")
+        activity={reviewMode ? (
+          <>
+            <DocTimeline docId={id} testId="mr-comments" commentsOnly />
+            <ActivityFeed docType="mr" docId={id} queryKey={[...qk.inventory.mr.detail(id), "activity"]} />
+          </>
+        ) : (
           <ActivityFeed
             docType="mr"
             docId={id}
@@ -1078,6 +1096,13 @@ export default function MaterialRequisitionDoc({ reviewMode = false } = {}) {
     </>
   );
 }
+
+/** The MR's title as ERPNext's sidebar shows a Material Request's ("Purchase Request for X, Y"): its first items */
+const reviewTitleOf = (mr) => {
+  const names = [...new Set((mr?.items || []).map((l) => l.itemName || l.paperType).filter(Boolean))];
+  if (!names.length) return mr?.requisitionNo;
+  return `Request for ${names.slice(0, 2).join(", ")}${names.length > 2 ? ` and ${names.length - 2} more` : ""}`;
+};
 
 // With the side panel on screen, Activity leaves out what it already shows
 const HIDDEN_WITH_SIDE_PANEL = ["created", "edited"];

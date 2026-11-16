@@ -1,4 +1,6 @@
 import { Box, FormControl, FormErrorMessage, FormLabel, Input, Select, SimpleGrid, Text, Textarea, VStack } from "@chakra-ui/react";
+import { useErpLook } from "./docLook";
+import { ERP } from "../erp/erpTokens";
 
 const isEmpty = (v) => v === null || v === undefined || v === "" || (Array.isArray(v) && v.length === 0);
 
@@ -21,6 +23,7 @@ const isEmpty = (v) => v === null || v === undefined || v === "" || (Array.isArr
  */
 export default function FieldGrid({ mode = "read", columns = [], errors = {}, onChange, emptyText = null }) {
   const isEdit = mode === "edit";
+  const erp = useErpLook();
   const isWide = (f) => f.type === "textarea" || f.fullWidth;
 
   const renderField = (f) => {
@@ -30,6 +33,17 @@ export default function FieldGrid({ mode = "read", columns = [], errors = {}, on
       const blank = isEmpty(f.display ?? f.value);
       if (blank && (emptyText === null || f.hideEmpty)) return null;
       const shown = blank ? emptyText : f.display ?? f.value;
+      if (erp) {
+        return (
+          <Box key={f.name} data-field={f.name} minW={0}>
+            <Text fontSize="14px" color={ERP.label} mb="6px" lineHeight="21px" letterSpacing="0.28px">{f.label}</Text>
+            <Box bg={ERP.control} borderRadius={ERP.radius} minH="28px" px="8px" py="4px" fontSize="14px" lineHeight="20px" letterSpacing="0.28px"
+              color={isEdit || blank ? ERP.light : ERP.text} fontWeight={isEdit || blank ? 420 : 500} overflowWrap="break-word" whiteSpace={f.type === "textarea" ? "pre-wrap" : undefined}>
+              {shown}
+            </Box>
+          </Box>
+        );
+      }
       return (
         <Box key={f.name} data-field={f.name} minW={0}>
           <Text fontSize="xs" color="fg.muted" mb="6px" lineHeight="short">{f.label}</Text>
@@ -79,18 +93,22 @@ export default function FieldGrid({ mode = "read", columns = [], errors = {}, on
   };
 
   // The author's columns (like Frappe column breaks); wide fields go under them, across the whole row
-  const rendered = columns
+  const authored = columns
     .map((col) => (col || []).filter((f) => f && !isWide(f)).map(renderField).filter(Boolean))
     .filter((col) => col.length > 0);
+  // ERPNext's form has two columns: more than two of the author's are poured into two, in order (left first)
+  const rendered = erp && authored.length > 2
+    ? (() => { const all = authored.flat(); const half = Math.ceil(all.length / 2); return [all.slice(0, half), all.slice(half)]; })()
+    : authored;
   const wide = columns.flat().filter((f) => f && isWide(f)).map(renderField).filter(Boolean);
   if (rendered.length === 0 && wide.length === 0) return null;
 
   return (
     <VStack align="stretch" spacing={4}>
       {rendered.length > 0 && (
-        <SimpleGrid columns={{ base: 1, md: Math.min(rendered.length, 2), xl: Math.min(rendered.length, 3) }} columnGap={6} rowGap={4}>
+        <SimpleGrid columns={erp ? { base: 1, md: Math.min(rendered.length, 2) } : { base: 1, md: Math.min(rendered.length, 2), xl: Math.min(rendered.length, 3) }} columnGap={erp ? "30px" : 6} rowGap={erp ? "16px" : 4}>
           {rendered.map((col, i) => (
-            <VStack key={i} align="stretch" spacing={4}>{col}</VStack>
+            <VStack key={i} align="stretch" spacing={erp ? "16px" : 4}>{col}</VStack>
           ))}
         </SimpleGrid>
       )}

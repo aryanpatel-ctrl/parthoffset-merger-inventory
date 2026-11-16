@@ -1,6 +1,8 @@
 import { Box, HStack, IconButton, Link, SimpleGrid, Skeleton, Text, Tooltip, VStack } from "@chakra-ui/react";
 import { Link as RouterLink } from "react-router-dom";
 import { FiPlus } from "react-icons/fi";
+import { useErpLook } from "./docLook";
+import { ERP } from "../erp/erpTokens";
 
 const MAX_LISTED = 5;
 const countText = (n) => (n > 99 ? "99+" : String(n));
@@ -17,8 +19,10 @@ const countText = (n) => (n > 99 ? "99+" : String(n));
  *   doctype, its documents one per line (user request 2026-10-23)
  */
 export default function ConnectionsPanel({ groups = [], isLoading = false, variant = "tab" }) {
+  const erp = useErpLook();
   const shown = groups.filter((g) => g && g.items?.length);
   if (shown.length === 0) return null;
+  if (erp) return <ErpConnections groups={shown} />;
   if (variant === "side") return <SideConnections items={shown.flatMap((g) => g.items)} isLoading={isLoading} />;
   return (
     <SimpleGrid columns={{ base: 1, md: 2, xl: 3 }} spacing={6}>
@@ -142,6 +146,40 @@ function SideConnections({ items, isLoading }) {
           );
         })}
       </VStack>
+    </Box>
+  );
+}
+
+/**
+ * ERPNext's form dashboard (its Connections): each group's head, then a 250px box per document type with its count, and
+ * here the linked documents' numbers as links (ERPNext opens the filtered list from the box)
+ */
+function ErpConnections({ groups }) {
+  return (
+    <Box display="grid" gridTemplateColumns={{ base: "1fr", md: "repeat(3, minmax(0, 250px))" }} columnGap="50px" rowGap="20px" data-testid="erp-connections">
+      {groups.map((g) => (
+        <Box key={g.label}>
+          <Text fontSize="14px" fontWeight={500} color={ERP.text} mb="12px">{g.label}</Text>
+          {g.items.map((item) => {
+            const count = Number(item.count) || 0;
+            return (
+              <Box key={item.label} border="1px solid" borderColor={ERP.border} borderRadius={ERP.radius} px="12px" py="9px" mb="10px" data-testid={`connection-${item.label}`}>
+                <HStack spacing="8px" fontSize="14px" color={count ? ERP.text : ERP.light}>
+                  <Text as="span" noOfLines={1}>{item.label}</Text>
+                  {count > 0 && <Box as="span" px="6px" borderRadius="full" bg={ERP.control} color={ERP.label} fontSize="12px" lineHeight="18px">{count}</Box>}
+                </HStack>
+                {(item.docs || []).length > 0 && (
+                  <HStack spacing="10px" mt="4px" flexWrap="wrap">
+                    {item.docs.map((d) => (d.to
+                      ? <Text key={d.label} as={RouterLink} to={d.to} fontSize="13px" color={ERP.label} textDecoration="underline" _hover={{ color: ERP.heading }}>{d.label}</Text>
+                      : <Text key={d.label} fontSize="13px" color={ERP.light}>{d.label}</Text>))}
+                  </HStack>
+                )}
+              </Box>
+            );
+          })}
+        </Box>
+      ))}
     </Box>
   );
 }

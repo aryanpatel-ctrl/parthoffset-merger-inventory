@@ -1,5 +1,7 @@
 import { Fragment, useEffect, useState } from "react";
 import { Box, Button, Checkbox, HStack, IconButton, Skeleton, Table, Tbody, Td, Text, Th, Thead, Tr } from "@chakra-ui/react";
+import { useErpLook } from "./docLook";
+import { ERP } from "../erp/erpTokens";
 import { FiChevronDown, FiChevronRight, FiEdit2 } from "react-icons/fi";
 
 /**
@@ -35,6 +37,7 @@ export default function ItemsGrid({
   emptyText = "No rows",
   addLabel = "Add row",
 }) {
+  const erp = useErpLook();
   const isEdit = mode === "edit";
   const cols = columns.filter((c) => c && !c.hidden);
   const [checked, setChecked] = useState(() => new Set());
@@ -64,7 +67,7 @@ export default function ItemsGrid({
 
   return (
     <Box>
-      <Box border="1px solid" borderColor="border.default" borderRadius="lg" overflow="hidden" bg="bg.subtle">
+      <Box border="1px solid" borderColor={erp ? ERP.border : "border.default"} borderRadius={erp ? ERP.radiusMd : "lg"} overflow="hidden" bg={erp ? ERP.subtle : "bg.subtle"}>
         <Box overflowX="auto">
           <Table
             size="sm"
@@ -74,6 +77,15 @@ export default function ItemsGrid({
               // A line between the columns, as in the ERPNext grid
               "th:not(:last-of-type), td:not(:last-of-type)": { borderRight: "1px solid", borderRightColor: "border.default" },
               th: { textTransform: "none", letterSpacing: "normal", fontSize: "xs", fontWeight: "normal", color: "fg.muted", bg: "bg.tableHeader", py: 2 },
+              // ERPNext's grid: the header on the grid's #f8f8f8 (13px, #7c7c7c, 32px), white 44px rows, 13px text
+              ...(erp ? {
+                "td, th": { borderColor: ERP.border },
+                "th:not(:last-of-type), td:not(:last-of-type)": { borderRight: "1px solid", borderRightColor: ERP.border },
+                th: { fontFamily: "inherit", textTransform: "none", letterSpacing: "0.26px", fontSize: "13px", fontWeight: 420, color: ERP.light, bg: ERP.subtle, h: "32px", py: "6px", px: "8px" },
+                "tbody tr": { bg: "white" },
+                "tbody td": { fontSize: "13px", color: ERP.text, letterSpacing: "0.26px", py: isEdit ? 0 : "11px", px: "8px", bg: "white" },
+                "tbody tr:last-of-type td": { borderBottom: "none" },
+              } : {}),
               // Edit: the cell itself is the field (flat, no box inside the box); focus shows the brand line
               ...(isEdit ? {
                 "tbody td": { p: 0 },

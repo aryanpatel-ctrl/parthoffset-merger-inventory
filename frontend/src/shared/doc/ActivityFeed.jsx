@@ -6,6 +6,8 @@ import { FiCheck, FiFileText, FiGitBranch, FiPlus, FiRepeat, FiSend, FiX } from 
 import { apiClient } from "../../api/client";
 import { STALE } from "../../api/query/queryClient";
 import { formatDateTime, timeAgo } from "./format.js";
+import { useErpLook } from "./docLook";
+import { ERP } from "../erp/erpTokens";
 import { viewUrlOf } from "../../modules/inventory/utils/docLifecycle";
 
 // Workflow events keep an icon; everything else (field changes, edits) gets a dot
@@ -89,6 +91,7 @@ const changeText = (changes = []) => {
  * @param {Array<string>} hideTypes - entry types left out (the side panel already shows created / last edited)
  */
 export default function ActivityFeed({ docType, docId, queryKey, hideTypes = NONE }) {
+  const erp = useErpLook();
   const [showAll, setShowAll] = useState(true);
   const [visible, setVisible] = useState(VISIBLE_STEP);
   const [now, setNow] = useState(Date.now());
@@ -111,12 +114,13 @@ export default function ActivityFeed({ docType, docId, queryKey, hideTypes = NON
   }, [query.data, hideTypes, showAll]);
 
   return (
-    <Box px={{ base: 2, md: 4 }} py={4} borderTop="1px solid" borderColor="border.default" data-print-hide="true">
-      <Flex align="center" justify="space-between" mb={3} gap={2}>
-        <Text as="h2" fontSize="lg" fontWeight="medium" color="fg.heading">Activity</Text>
+    // The ERPNext look: its form footer's Activity (16px head, a dotted line of entries, 14px text), the same entries
+    <Box px={erp ? { base: 2, md: "36px" } : { base: 2, md: 4 }} pt={erp ? "8px" : 4} pb={4} borderTop={erp ? "none" : "1px solid"} borderColor="border.default" fontFamily={erp ? ERP.font : undefined} data-print-hide="true">
+      <Flex align="center" justify="space-between" mb={erp ? "16px" : 3} gap={2}>
+        <Text as="h2" fontSize={erp ? "16px" : "lg"} fontWeight={500} color={erp ? ERP.heading : "fg.heading"}>Activity</Text>
         <FormControl display="flex" alignItems="center" w="auto">
           <FormLabel htmlFor={`activity-all-${docId}`} mb={0} mr={2}>Show all activity</FormLabel>
-          <Switch id={`activity-all-${docId}`} size="sm" isChecked={showAll} onChange={(e) => setShowAll(e.target.checked)} />
+          <Switch id={`activity-all-${docId}`} size="sm" colorScheme={erp ? "gray" : undefined} isChecked={showAll} onChange={(e) => setShowAll(e.target.checked)} />
         </FormControl>
       </Flex>
 
@@ -139,12 +143,12 @@ export default function ActivityFeed({ docType, docId, queryKey, hideTypes = NON
             const linkTo = e.link && linkPath(e.link.type, e.link.id);
             return (
               <Flex key={e.id} gap={3} align="flex-start">
-                <Flex w="24px" minW="24px" h="24px" align="center" justify="center" borderRadius="full" bg={Icon ? "bg.muted" : "bg.page"} color="fg.muted" position="relative" zIndex={1}>
-                  {Icon ? <Box as={Icon} boxSize="12px" /> : e.workflow ? <Box as={FiGitBranch} boxSize="12px" /> : <Box w="6px" h="6px" borderRadius="full" bg="gray.400" />}
+                <Flex w="24px" minW="24px" h="24px" align="center" justify="center" borderRadius="full" bg={erp ? "transparent" : Icon ? "bg.muted" : "bg.page"} color="fg.muted" position="relative" zIndex={1}>
+                  {erp ? <Box w="7px" h="7px" borderRadius="full" bg={ERP.faint} /> : Icon ? <Box as={Icon} boxSize="12px" /> : e.workflow ? <Box as={FiGitBranch} boxSize="12px" /> : <Box w="6px" h="6px" borderRadius="full" bg="gray.400" />}
                 </Flex>
                 <Box flex="1" minW={0} pt="2px">
-                  <Text fontSize="sm" color="fg.muted" lineHeight="short">
-                    <Text as="span" color="fg.default" fontWeight="medium">{e.actor?.name || "Someone"}</Text>{" "}
+                  <Text fontSize={erp ? "14px" : "sm"} color={erp ? ERP.label : "fg.muted"} lineHeight={erp ? "21px" : "short"}>
+                    <Text as="span" color={erp ? ERP.text : "fg.default"} fontWeight={erp ? 420 : "medium"}>{e.actor?.name || "Someone"}</Text>{" "}
                     {e.type === "field_change" ? changeText(e.changes) : withLink(asVerb(e.text), e.link, linkTo)}
                     {e.at && (
                       <Tooltip label={formatDateTime(e.at)} openDelay={300}>

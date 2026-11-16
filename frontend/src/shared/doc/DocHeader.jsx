@@ -14,6 +14,9 @@ import {
   Text,
   Tooltip,
 } from "@chakra-ui/react";
+import { Link as RouterLink } from "react-router-dom";
+import { useErpLook } from "./docLook";
+import { ERP, erpButton } from "../erp/erpTokens";
 import { FiChevronDown, FiMoreHorizontal, FiPrinter } from "react-icons/fi";
 
 const IS_MAC = typeof navigator !== "undefined" && /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent || "");
@@ -81,8 +84,13 @@ export default function DocHeader({
   onPrint,
   scrolled = false,
   busy = false,
+  // The ERPNext look: the trail before the title (Home / Inventory / Review / MR-…), as ERPNext's page head
+  breadcrumbs = [],
 }) {
   const lock = useClickLock();
+  const erp = useErpLook();
+  // ERPNext's buttons (grey default, near-black primary) in the ERPNext look; the theme's variants otherwise
+  const b = (kind) => (erp ? erpButton(kind) : {});
   const actions = visible(actionsMenu);
   const groupList = (groups || []).map((g) => ({ ...g, items: visible(g.items) })).filter((g) => g.items.length);
   const menuItems = visible(menu);
@@ -106,24 +114,38 @@ export default function DocHeader({
       top={0}
       zIndex={6}
       h="48px"
-      px={{ base: 2, md: 4 }}
+      px={erp ? { base: 2, md: "15px" } : { base: 2, md: 4 }}
       align="center"
       justify="space-between"
       gap={3}
-      bg="bg.page"
+      bg={erp ? "white" : "bg.page"}
       borderBottom="1px solid"
-      borderColor="border.default"
-      boxShadow={scrolled ? "sm" : "none"}
+      borderColor={erp ? ERP.border : "border.default"}
+      boxShadow={scrolled && !erp ? "sm" : "none"}
       transition="box-shadow 0.15s"
       data-print-hide="true"
     >
       <HStack spacing={2} minW={0} flex="1">
-        <Box minW={0}>
-          <Text as="h1" fontSize="lg" fontWeight="medium" color="fg.heading" noOfLines={1} lineHeight="short">
-            {title}
-          </Text>
-          {subtitle && <Text fontSize="xs" color="fg.subtle" noOfLines={1}>{subtitle}</Text>}
-        </Box>
+        {erp ? (
+          // ERPNext: Home / Module / List / Title, the title in 16px, the trail in its light grey
+          <HStack spacing="6px" minW={0} fontSize="16px" fontWeight={500} lineHeight="16px" letterSpacing="0.32px">
+            {breadcrumbs.map((c) => (
+              <Fragment key={c.label}>
+                {c.to ? <Text as={RouterLink} to={c.to} color={ERP.light} whiteSpace="nowrap" _hover={{ color: ERP.text }}>{c.label}</Text> : <Text as="span" color={ERP.light} whiteSpace="nowrap">{c.label}</Text>}
+                <Text as="span" color={ERP.faint}>/</Text>
+              </Fragment>
+            ))}
+            <Text as="h1" color={ERP.heading} noOfLines={1} fontSize="16px" fontWeight={500}>{title}</Text>
+            {subtitle && <Text fontSize="13px" color={ERP.light} noOfLines={1} fontWeight={420}>{subtitle}</Text>}
+          </HStack>
+        ) : (
+          <Box minW={0}>
+            <Text as="h1" fontSize="lg" fontWeight="medium" color="fg.heading" noOfLines={1} lineHeight="short">
+              {title}
+            </Text>
+            {subtitle && <Text fontSize="xs" color="fg.subtle" noOfLines={1}>{subtitle}</Text>}
+          </Box>
+        )}
         {indicator}
       </HStack>
 
@@ -137,6 +159,7 @@ export default function DocHeader({
                 variant={g.label === primaryGroupLabel ? "primary" : "secondary"}
                 rightIcon={<FiChevronDown />}
                 isDisabled={busy}
+                {...b(g.label === primaryGroupLabel ? "primary" : "default")}
               >
                 {g.label}
               </MenuButton>
@@ -151,13 +174,13 @@ export default function DocHeader({
 
         {onPrint && (
           <Tooltip label="Print">
-            <IconButton aria-label="Print" icon={<FiPrinter />} size="sm" variant="secondary" onClick={onPrint} />
+            <IconButton aria-label="Print" icon={<FiPrinter />} size="sm" variant="secondary" onClick={onPrint} {...b("default")} w="28px" />
           </Tooltip>
         )}
 
         <Box display={moreDisplay}>
           <Menu placement="bottom-end" isLazy>
-            <MenuButton as={IconButton} aria-label="More" icon={<FiMoreHorizontal />} size="sm" variant="secondary" />
+            <MenuButton as={IconButton} aria-label="More" icon={<FiMoreHorizontal />} size="sm" variant="secondary" {...b("default")} w="28px" />
             <MenuList>
               {groupList.map((g) => (
                 <Box key={`copy-${g.label}`} display={{ base: "block", lg: "none" }}>
@@ -202,6 +225,7 @@ export default function DocHeader({
             key={item.label}
             size="sm"
             variant={item.danger ? "danger" : "secondary"}
+            {...b(item.danger ? "danger" : "default")}
             onClick={lock(`extra:${item.label}`, item.onClick)}
             isLoading={item.isLoading}
             isDisabled={busy || item.isDisabled}
@@ -216,6 +240,7 @@ export default function DocHeader({
             display={{ base: "none", md: "inline-flex" }}
             size="sm"
             variant={secondaryAction.danger ? "danger" : "secondary"}
+            {...b(secondaryAction.danger ? "danger" : "default")}
             onClick={lock("secondary", secondaryAction.onClick)}
             isLoading={secondaryAction.isLoading}
             isDisabled={busy || secondaryAction.isDisabled}
@@ -233,6 +258,7 @@ export default function DocHeader({
               variant={primaryIs === "actions" ? "primary" : "secondary"}
               rightIcon={<FiChevronDown />}
               isDisabled={busy}
+              {...b(primaryIs === "actions" ? "primary" : "default")}
             >
               Actions
             </MenuButton>
@@ -251,6 +277,7 @@ export default function DocHeader({
               <Button
                 size="sm"
                 variant="primary"
+                {...b("primary")}
                 onClick={lock("primary", primaryAction.onClick)}
                 isLoading={primaryAction.isLoading}
                 isDisabled={primaryAction.isDisabled || (busy && !primaryAction.isLoading)}

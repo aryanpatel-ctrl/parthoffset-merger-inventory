@@ -1,11 +1,13 @@
 import { useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Box, Button, HStack, IconButton, Skeleton, Text, Tooltip, VStack } from "@chakra-ui/react";
-import { FiDownload, FiPaperclip, FiX } from "react-icons/fi";
+import { FiDownload, FiPaperclip, FiPlus, FiX } from "react-icons/fi";
 import { attachmentService } from "../../../api/services/inventoryModule.service";
 import { getErrorMessage } from "../../../api/query";
 import { useCustomToast } from "../../../hooks/useCustomToast";
 import { useConfirm } from "../../../shared/doc/useConfirm";
+import { useErpLook } from "../../../shared/doc/docLook";
+import { ERP } from "../../../shared/erp/erpTokens";
 import { formatDate } from "../../../shared/doc";
 
 const sizeText = (n) => (n >= 1024 * 1024 ? `${(n / 1024 / 1024).toFixed(1)} MB` : `${Math.max(1, Math.round((n || 0) / 1024))} KB`);
@@ -18,6 +20,7 @@ const ACCEPT = ".pdf,.png,.jpg,.jpeg,.webp,.gif,.tif,.tiff,.doc,.docx,.xls,.xlsx
  * @param {'mr'|'rfq'|'po'} docType
  */
 export default function AttachmentsPanel({ docType, docId, canEdit = false, isCancelled = false }) {
+  const erp = useErpLook();
   const queryClient = useQueryClient();
   const { showSuccess, showError } = useCustomToast();
   const input = useRef(null);
@@ -68,19 +71,32 @@ export default function AttachmentsPanel({ docType, docId, canEdit = false, isCa
   };
 
   return (
-    <Box as="section" aria-label="Attachments" mt={4}>
+    <Box as="section" aria-label="Attachments" mt={erp ? 0 : 4}>
       {confirmDialog}
-      <HStack justify="space-between" mb={2}>
-        <Text fontSize="xs" fontWeight="semibold" color="fg.muted" textTransform="uppercase" letterSpacing="wider">Attachments</Text>
-        {editable && (
-          <>
-            <Button size="xs" variant="ghost" leftIcon={<FiPaperclip />} onClick={() => input.current?.click()} isLoading={busy === "upload"}>Attach file</Button>
-            <input ref={input} type="file" multiple accept={ACCEPT} hidden onChange={upload} aria-label="Choose files to attach" data-testid="attach-input" />
-          </>
-        )}
-      </HStack>
+      {erp ? (
+        // ERPNext's sidebar row: the paperclip, "Attachments", a + on the right; the files under it
+        <HStack justify="space-between" h="28px" mb={files.length ? "6px" : 0}>
+          <HStack spacing="10px" color={ERP.label}><Box as={FiPaperclip} boxSize="14px" /><Text fontSize="13px" color={ERP.label}>Attachments</Text></HStack>
+          {editable && (
+            <>
+              <IconButton size="xs" variant="ghost" icon={<FiPlus />} aria-label="Attach file" color={ERP.label} onClick={() => input.current?.click()} isLoading={busy === "upload"} />
+              <input ref={input} type="file" multiple accept={ACCEPT} hidden onChange={upload} aria-label="Choose files to attach" data-testid="attach-input" />
+            </>
+          )}
+        </HStack>
+      ) : (
+        <HStack justify="space-between" mb={2}>
+          <Text fontSize="xs" fontWeight="semibold" color="fg.muted" textTransform="uppercase" letterSpacing="wider">Attachments</Text>
+          {editable && (
+            <>
+              <Button size="xs" variant="ghost" leftIcon={<FiPaperclip />} onClick={() => input.current?.click()} isLoading={busy === "upload"}>Attach file</Button>
+              <input ref={input} type="file" multiple accept={ACCEPT} hidden onChange={upload} aria-label="Choose files to attach" data-testid="attach-input" />
+            </>
+          )}
+        </HStack>
+      )}
       {query.isLoading ? <Skeleton h="24px" /> : files.length === 0 ? (
-        <Text fontSize="xs" color="fg.subtle">{editable ? "No files yet (up to 10 MB each)." : "No files."}</Text>
+        erp ? null : <Text fontSize="xs" color="fg.subtle">{editable ? "No files yet (up to 10 MB each)." : "No files."}</Text>
       ) : (
         <VStack align="stretch" spacing={1}>
           {files.map((f) => (

@@ -4,6 +4,7 @@ import { useLeaveGuard, useSaveKey } from "./useLeaveGuard";
 import DocHeader from "./DocHeader";
 import NoticeLine from "./NoticeLine";
 import DocTabs from "./DocTabs";
+import ErpFormPage from "../erp/ErpFormPage";
 import DocSidePanel, { MetaLines } from "./DocSidePanel";
 
 /** The nearest scrolling ancestor (the app's page area) */
@@ -49,6 +50,16 @@ export default function DocPage({
   // Shown in the side panel under the meta lines (below lg: after them, above Activity), e.g. Connections
   sideBelow = null,
   dirty = false,
+  // look="erp": ERPNext's desk look (shared/erp/ErpFormPage.jsx), with its breadcrumbs, its steps as the tab strip
+  // (steps: a node, in place of stepBar) and the document's title for the sidebar (docName)
+  look = "default",
+  breadcrumbs,
+  steps,
+  docName,
+  // look="erp": false leaves out the right sidebar
+  sidebar = true,
+  // look="erp": the connected documents as ERPNext's form dashboard, on top of the form
+  dashboard = null,
   children,
 }) {
   const rootRef = useRef(null);
@@ -69,6 +80,19 @@ export default function DocPage({
   });
   // Leaving the page with unsaved changes asks first (§3.11)
   const leaveDialog = useLeaveGuard(dirty, { text: "You have unsaved changes on this document. Leave this page and lose them?" });
+
+  if (look === "erp") {
+    return (
+      <Box ref={rootRef}>
+        <ErpFormPage title={title} subtitle={subtitle} docName={docName} breadcrumbs={breadcrumbs} indicator={indicator} primaryAction={primaryAction}
+          secondaryAction={secondaryAction} extraActions={extraActions} actionsMenu={actionsMenu} groups={groups} menu={menu} onPrint={onPrint} busy={busy}
+          notice={notice} steps={steps ?? stepBar} tabs={tabs} meta={meta} sideBelow={sideBelow} activity={activity} sidebar={sidebar} dashboard={dashboard}>
+          {children}
+        </ErpFormPage>
+        {leaveDialog}
+      </Box>
+    );
+  }
 
   return (
     <Box ref={rootRef} bg="bg.page" minH="100%">

@@ -1,4 +1,5 @@
 import { Box } from "@chakra-ui/react";
+import { useErpLook } from "./docLook";
 import { getIndicator } from "./statusRegistry.js";
 
 /**
@@ -11,10 +12,12 @@ import { getIndicator } from "./statusRegistry.js";
  * maxW: a list whose labels are longer than the compact list pill (e.g. the MR list's "Submitted for approval")
  */
 export default function StatusIndicator({ docType, doc, dirty = false, isNew = false, indicator, size = "sm", dot, onClick, maxW }) {
+  const erp = useErpLook();
   const ind = indicator || getIndicator(docType, doc, { dirty, isNew });
   if (!ind) return null;
   const head = size === "md";
-  const showDot = dot ?? head;
+  // ERPNext's head pill: no dot, 13px, 4.5px 8px, a little apart from the title
+  const showDot = dot ?? (head && !erp);
   const c = ind.color || "gray";
   return (
     <Box
@@ -25,7 +28,8 @@ export default function StatusIndicator({ docType, doc, dirty = false, isNew = f
       alignItems="center"
       gap="6px"
       h="20px"
-      px={2}
+      px={erp ? "8px" : 2}
+      ml={erp && head ? "4px" : undefined}
       // The header pill shows its whole label ("Replacement expected") where there is room; on a phone it may
       // shrink and cut the label with "…" (title carries the whole of it). List pills stay compact
       maxW={maxW ?? (head ? "none" : "150px")}
@@ -33,7 +37,7 @@ export default function StatusIndicator({ docType, doc, dirty = false, isNew = f
       borderRadius="full"
       bg={`indicator.${c}.bg`}
       color={`indicator.${c}.fg`}
-      fontSize="xs"
+      fontSize={erp ? "13px" : "xs"}
       fontWeight="normal"
       lineHeight="20px"
       whiteSpace="nowrap"
