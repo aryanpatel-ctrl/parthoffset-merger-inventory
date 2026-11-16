@@ -1,0 +1,75 @@
+# Ten orders, order to store stock: what each system did (2026-11-16)
+
+Both systems ran the scenario of `scenario-10-orders.md`:
+
+- **Ours:** `parthoffset_dev`, cleaned to its masters, through `scripts/scenario-10-orders.mjs`. That is the platform's own services and its HTTP API, as the user claude.test. The log is in the scratchpad.
+- **ERPNext:** 16.37 with India Compliance, a site of its own. The scripts are in the scratchpad's `erpnext-run/`.
+
+## Where we stand at the end (ours)
+
+| Item | In the store | Held for |
+|---|---|---|
+| PA FBB 350 20×28 | 4,590 | JC-1 1,350, JC-2 1,080, JC-3 1,080, JC-10 (gang, order 9) 1,080: each its own share, from one PO |
+| PB FBB 350 18×23 | 1,080 | JC-4: 300 from stock at its approval + 780 bought |
+| PC FBB 350 19.5×25 | 2,000 | JC-5 1,080 (nothing bought), 920 free |
+| PD Art Card 300 18×25 | 1,080 | JC-7 (two deliveries, 600 + 480) |
+| PE FBB 350 17×23 | 1,940 | JC-6 960 and JC-8 980. 200 rejected went back (debit note DN-2026-0001, ₹3,728.80); the 100 + 100 short are re-asked on MR-2026-0001 and MR-2026-0002 |
+| PF FBB 350 21×23 | 1,070 | nobody: free (order 10 cancelled, its PO received anyway) |
+| Inks C M Y K | 20 Kg store + 5 Kg floor each | about 1 Kg a job held from both together |
+
+All five POs are received. Every Job Card's MR is approved; JC-9's (order 10) is cancelled with its job.
+
+## The same step, side by side
+
+| Step | Ours | ERPNext |
+|---|---|---|
+| Material need from the order | Made by the Job Card's Create MR, from what the job prints: the Job Sheet's paper (sheets + wastage), the PDF's ink (order 9: 0.118 Kg a colour from the measured PDF), the material rules (CTP plates, packing boxes) | Cannot be worked out without a BOM. Every route (SO → MR, Request for Raw Materials, Production Plan) asks for the box itself or needs `bom_no`. The paper MR is typed by hand |
+| A gang job (order 9) | Two orders on one sheet; its Gang Job is checked (imposed PDF, each product's separated sheet) and approved; its MR serves both | An MR line can point only to the whole SO, not to one of its products (`sales_order_item` must be the same item) |
+| Stock held for an order | At the MR's approval, from free stock (PB: 300 held, 780 to buy; PC: all 1,080 held, nothing to buy). Goods arriving on its PO are held for it by themselves | A Stock Reservation Entry made by hand for paper. The SO's own reservation holds its items (the box) only. Goods arriving later are not added |
+| The same paper for four orders | One RFQ and one PO, a line for each order's MR line (1,350 + 1,080 + 1,080 + 1,080) | The same: one row per MR row, never merged. Merging by hand breaks the MR link |
+| Tracing the PO back to the order | PO line → MR line → Job Card → order, on every route | Kept on MR → PO, lost on RFQ → quotation → PO (`sales_order` empty on the PO rows) |
+| GST on the PO | CGST + SGST for a Gujarat vendor; none for the unregistered one | The same (and IGST for the Maharashtra one). Made from code, the PO needs `append_taxes_from_master()` |
+| Partial delivery | PO "partially received" 600/1,080, then received | "To Receive and Bill", 55.56%, then "To Bill" |
+| QC rejection | 200 rejected to quarantine (QC Area, batch QC-GRN-…) at value; the PO line pending again; a draft purchase return made by itself | The inspection is all or nothing per row and blocks the receipt when Rejected; a partial rejection is `rejected_qty` into a Rejected warehouse at value 0 |
+| Return and debit note | Sent back, debit note DN-2026-0001 (₹3,728.80 with GST), the PO short-closed, the 200 re-asked on urgent MRs linked to the jobs | The return re-opens the PO. The MR has the 200 taken off twice and stays partly received for good. The debit note is not linked to the invoice (`return_against` empty) |
+| Order cancelled after its PO | Refused until its Job Card, Job Sheet, ArtWork and SOB are cancelled (each named). The Job Card's cancel cancels its MR. **The PO stays sent, with no word** | Refused from the top down (SO ← MR ← PO). The real route is to Close the SO and Stop the MR. The PO stays open too |
+| The cancelled order's PO received | Free stock | Free stock |
+| Store against floor | Floor-stock items held from store + floor together; nothing tops the floor up | Only warehouses; a reorder level per warehouse can raise a Transfer MR (its source left empty) |
+
+## Our gaps to close (most important first)
+
+1. **A cancelled job's PO is left open, with nothing said (high).** The Job Card's cancel cancels its MR, but the PO and RFQ bought only for it go on.
+   - **Fix:** on the cancel, name every open RFQ and PO line bought for it.
+   - Mark those lines "its job is cancelled" on the PO and RFQ.
+   - Offer the buyer: cancel the line (the PO amended), or keep it as stock (it comes in free, as now).
+2. **HSN is lost after the MR (high, GST).** Items and MR lines have it; PO, GRN, purchase return and debit note lines do not (the debit note's lines show none).
+   - **Fix:** carry HSN (and the GST rate) on every buying document's line, printed on the PO and the debit note.
+   - Add a setting for the HSN digits required (4, 6 or 8; ERPNext's GST Settings ask 6), with a check at the item.
+3. **One shortage, two MRs (medium).** The PE debit note raised MR-2026-0001 and MR-2026-0002, 100 each: one a PO line.
+   - **Fix:** one urgent MR a return, a line a job.
+   - The job's MR should say "100 short, asked on MR-…" instead of showing nothing to buy.
+4. **Floor-stock items (medium).** The inks are floor items, and the holds count the store's 20 Kg with the floor's 5 Kg: ten jobs hold about 9 Kg while the floor has 5.
+   - **Fix:** the floor's min / max with a transfer from the store (the parked "floor min → transfer"; ERPNext: reorder level, type Transfer, by warehouse).
+   - Hold floor items against the floor first.
+5. **A changed Job Sheet keeps its Gang Job's approval (medium).** JS-2026-0009 was reopened and changed after GJ-2026-0001 was approved; the approval stood.
+   - **Fix:** reopening a ganged sheet takes its Gang Job back to draft (approved again after the change).
+6. **Two lists of QC reject reasons (medium).** The GRN's QC takes a fixed list in the code (`moisture_high`, `poor_surface`…), while the FG QC takes the Reasons master.
+   - **Fix:** the GRN's reasons in the Reasons master (kind `grn_reject`).
+7. **The PO the vendor sees (low).** Four lines of the same paper, one an order.
+   - **Fix:** the printed PO (and its PDF) shows one line an item with its total, the orders' split as a note; the lines stay apart inside.
+8. **Send for PO leaves the draft without a mode of transport (low).** Sending it then stops at "Fill in first: Mode of transport".
+   - **Fix:** take it from the supplier or a plant default.
+9. **Returning everything (low).** The return's review needs a keep, retest or scrap on one line; to return all, the review is skipped.
+   - **Fix:** a "Return all" choice.
+10. **Not tested here:**
+    - Buying the CTP plates and packing boxes the material rules add to every job (no stock: each job asks its own).
+    - The quote comparison with GST and freight (V3's IGST quote was not chosen).
+    - Paying the vendor (we have no purchase invoice; ERPNext asks the supplier's bill number by its GST setting).
+
+## Where ERPNext is weaker (keep ours)
+
+- No material need without a BOM, and no per-product link for a ganged order.
+- Holds are manual and only for the SO's own items; arriving goods are not held for the order.
+- RFQ → PO loses the order on the PO line.
+- The MR counts a return twice and stays partly received for good; the debit note is not linked to the bill.
+- A rejected inspection blocks the receipt; rejected stock is valued at 0.
