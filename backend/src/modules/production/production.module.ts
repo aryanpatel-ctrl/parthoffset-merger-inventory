@@ -3,6 +3,7 @@ import { ENV, Env } from '../../config/env';
 import { jobCards, jobSheets } from '../../db/schema';
 import { ItemUsageHooks, rowsNaming } from '../masters/item-usage-hooks';
 import { z } from 'zod';
+import { zId } from '../../common/fields';
 import { DocumentTypeRegistry } from '../../core/documents/document-types';
 import { defineLifecycle } from '../../core/documents/lifecycle';
 import { SettingsService } from '../../core/settings/settings.service';
@@ -63,7 +64,7 @@ export class ProductionModule implements OnModuleInit {
       key: MAX_OVER_ORDER, label: 'A Job Sheet row may plan this many pieces above what is pending', schema: z.number().int().min(0).max(1_000_000),
       default: DEFAULT_MAX_OVER_ORDER, scopes: ['tenant', 'company', 'plant'],
     });
-    const ink = z.string().uuid().nullable().optional();
+    const ink = zId().nullable().optional();
     this.settings.define({
       key: PROCESS_INKS, label: 'The ink item of each process colour (C, M, Y, K) on MRs made from Job Cards', schema: z.object({ c: ink, m: ink, y: ink, k: ink }).strict(),
       default: {}, scopes: ['tenant', 'company', 'plant'],

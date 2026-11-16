@@ -55,7 +55,7 @@ export class ManufacturingReportsService {
         (select coalesce(sum(production_qty), 0) from job_card_rows where card_id = jc.id) as to_make,
         (select string_agg(distinct client_name, ', ') from job_card_rows where card_id = jc.id) as customers,
         (select string_agg(distinct product_name, ', ') from job_card_rows where card_id = jc.id) as products,
-        (select coalesce(sum(l.quantity), 0) from production_receipt_lines l join production_receipts pr on pr.id = l.receipt_id join documents pd on pd.id = pr.id where pr.card_id = jc.id and pd.status <> 'cancelled') as received,
+        (select coalesce(sum(l.quantity), 0) from production_receipt_lines l join production_receipts pr on pr.id = l.receipt_id join documents pd on pd.id = pr.id where pr.card_id = jc.id and pd.status <> 'cancelled' and pr.rework_card_id is null) as received,
         (select coalesce(sum(l.accepted), 0) from fg_quality_check_lines l join fg_quality_checks c on c.id = l.check_id join documents cd on cd.id = c.id where c.card_id = jc.id and cd.status <> 'cancelled') as accepted,
         (select coalesce(sum(l.rejected), 0) from fg_quality_check_lines l join fg_quality_checks c on c.id = l.check_id join documents cd on cd.id = c.id where c.card_id = jc.id and cd.status <> 'cancelled') as rejected,
         (s.planned_cost->>'total')::numeric as planned_total, (s.planned_cost->>'perPiece')::numeric as planned_per_piece,
@@ -64,6 +64,8 @@ export class ManufacturingReportsService {
           from operation_card_row_materials rm join operation_card_rows e on e.id = rm.row_id and e.reversed_at is null join operation_cards o on o.id = e.card_id where o.card_id = jc.id) as floor_used,
         (select coalesce(sum((coalesce(e.make_ready_minutes, 0) + coalesce(e.running_minutes, 0)) / 60.0 * ${RATE}), 0)
           from operation_card_rows e join operation_cards o on o.id = e.card_id and o.submission_id = s.id left join machines m on m.id = coalesce(e.machine_id, o.machine_id) where e.reversed_at is null) as operating,
+        (select coalesce(sum(w.service_amount), 0) from job_work_inwards w join job_work_challans c on c.id = w.challan_id join operation_cards o on o.id = c.opc_id
+          where o.submission_id = s.id and w.cancelled_at is null) as job_work,
         (select coalesce(sum(pr.scrap_credit), 0) from production_receipts pr join documents pd on pd.id = pr.id where pr.card_id = jc.id and pd.status <> 'cancelled') as scrap,
         (select coalesce(sum(pr.process_loss), 0) from production_receipts pr join documents pd on pd.id = pr.id where pr.card_id = jc.id and pd.status <> 'cancelled') as process_loss,
         (select min(e.created_at) from operation_card_rows e join operation_cards o on o.id = e.card_id where o.submission_id = s.id and e.reversed_at is null) as first_entry,
@@ -74,7 +76,8 @@ export class ManufacturingReportsService {
       order by s.submitted_at desc limit 500`)).rows;
     const data = rows.map((x) => {
       const material = q2(Number(x.wip_used) + Number(x.floor_used));
-      const operating = q2(Number(x.operating));
+      // Machine and people time, and what job workers charged for the outside steps (as the cost sheet)
+      const operating = q2(Number(x.operating) + Number(x.job_work));
       const total = q2(Math.max(0, material + operating - Number(x.scrap)));
       const received = Number(x.received);
       return {

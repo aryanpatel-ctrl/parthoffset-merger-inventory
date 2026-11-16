@@ -2241,6 +2241,11 @@ describe('Submit to Production (manufacturing F2: ERPNext\'s Work Order submit, 
     expect(await refusal(enter(printing.id, { good: 150, waste: [] }))).toBeNull();
     // Packing counts pieces: the 150 printed sheets give 600 at 4 UPS (the plan's own ratio, as no die-cut is asked)
     expect(await refusal(enter(packing.id, { good: 601 }))).toMatch(/can take at most 600 Pcs now: what the step before it gave/);
+    // Not closed while the step before it is still open (the ten-order scenario: steps closed on nothing, the floor's
+    // glue used with them): its final entry waits for printing's, and floor stock goes only with what a step made
+    expect(await refusal(enter(packing.id, { good: 100, final: true }))).toBe(`${packing.number} can't take its final entry yet: the step before it (Printing) is still open, so more is to come. Enter what this step did without Final, or finish the step before it first`);
+    expect(await refusal(enter(packing.id, { good: 0, final: false, materials: [{ mrLineId: j.mr.lines[0].id, quantity: 1 }] }))).toMatch(/Enter what the step gave good, or its waste|floor stock is used only on an entry that made something/);
+    expect(await refusal(enter(packing.id, { good: 100 }))).toBeNull();
   });
 
   test('F4: waste by reason; above the allowance it asks a reason (or the plant blocks it); a final entry closes the step and says what it did not account for', async () => {
@@ -2900,7 +2905,7 @@ describe('Submit to Production (manufacturing F2: ERPNext\'s Work Order submit, 
     const check = await inT((ctx) => qc().decide(ctx, prd.id, { lines: [{ lineNo: 1, accepted: 290, rejected: 10, rejectReasonId: crushed.id }] }));
     expect(await cardStatus(card.id)).toBe('completed');
     expect(await refusal(inT((ctx) => rework().fgRework(ctx, check.id, { lineNo: 1, quantity: 11, note: 'flatten and re-glue' })))).toBe(`Only 10 of ${check.number}'s rejected pieces are still in quarantine`);
-    const { id } = await inT((ctx) => rework().fgRework(ctx, check.id, { lineNo: 1, quantity: 6, note: 'flatten and re-glue' }));
+    const { id } = await inT((ctx) => rework().fgRework(ctx, check.id, { lineNo: 1, quantity: 6, operation: 'packing', note: 'flatten and re-glue' }));
     expect(await cardStatus(card.id)).toBe('in_process');
     expect(await fgByType(card.number as string)).toEqual([{ kind: 'fg', stock_type: 'unrestricted', quantity: 290 }, { kind: 'quarantine', stock_type: 'blocked', quantity: 4 }]);
     const rc = await inT((ctx) => opcs().get(ctx, id));
@@ -2912,8 +2917,12 @@ describe('Submit to Production (manufacturing F2: ERPNext\'s Work Order submit, 
     // 5 back in quality waiting for their QC, the 1 not saved back in quarantine; the job completed again
     expect(await fgByType(card.number as string)).toEqual([{ kind: 'fg', stock_type: 'quality', quantity: 5 }, { kind: 'fg', stock_type: 'unrestricted', quantity: 290 }, { kind: 'quarantine', stock_type: 'blocked', quantity: 5 }]);
     expect(await cardStatus(card.id)).toBe('completed');
-    // What the job made is as it was: the rework receipt is not new production
+    // What the job made is as it was: the rework receipt is not new production (nor in its cost sheet's pieces, the
+    // ten-order scenario counted them twice)
     expect((await inT((ctx) => receipts().finishForm(ctx, card.id))).received).toBe(300);
+    expect((await inT((ctx) => app.get(JobCostService).sheet(ctx, card.id))).actual.pieces).toBe(300);
+    // The rework card is on its operation's machine: its time is costed (the cost of poor quality is never free)
+    expect((await owner.query('select machine_id from operation_cards where id = $1', [id])).rows[0].machine_id).not.toBeNull();
     expect((await inT((ctx) => qc().form(ctx, again.id))).lines.map((l) => l.quantity)).toEqual([5]);
     expect(o.order.id).toEqual(expect.any(String));
   });
@@ -3285,6 +3294,9 @@ describe('Submit to Production (manufacturing F2: ERPNext\'s Work Order submit, 
     // The charge is the outside step's cost: on the cost sheet, and carried by the receipt with its share of the work
     const sheet = await inT((ctx) => costs().sheet(ctx, j.card.id));
     expect(sheet.operations.find((o) => o.jobWork > 0)).toMatchObject({ jobWork: 150 });
+    // The jobs report counts it too, as the cost sheet (the ten-order scenario: it left the job worker's charge out)
+    const report = await inT((ctx) => app.get(ManufacturingReportsService).jobs(ctx, { plantIds: [t.ahd] }));
+    expect(report.data.find((d) => d.id === j.card.id)?.actualOperating).toBeCloseTo(sheet.actual.operating, 1);
     const row = (await inT((ctx) => receipts().finishForm(ctx, j.card.id))).rows[0];
     const prd = await inT((ctx) => receipts().finish(ctx, j.card.id, { lines: [{ sobId: row.sobId, orderId: row.orderId, quantity: 300 }] }));
     const { rows: [packed] } = await owner.query('select cost from production_receipt_operations where receipt_id = $1 and opc_id = $2', [prd.id, packing.id]);

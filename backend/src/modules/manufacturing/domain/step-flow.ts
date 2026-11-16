@@ -36,6 +36,15 @@ export const conversionOf = (s: Pick<StepFacts, 'plannedIn' | 'allowance' | 'pla
 export const sourceOf = (steps: StepFacts[], step: StepFacts): StepFacts | null =>
   [...steps].filter((s) => s.seq < step.seq && (s.sobId === null || s.sobId === step.sobId)).sort((a, b) => b.seq - a.seq)[0] ?? null;
 
+/**
+ * A step's final entry while the step before it is still open is refused: more is still to come to it, and closing it
+ * would close it on nothing (ERPNext: a Job Card is not completed with no quantity). The step before it, else null
+ */
+export const finalTooEarly = (steps: StepFacts[], step: StepFacts): StepFacts | null => {
+  const source = sourceOf(steps, step);
+  return source && !source.final ? source : null;
+};
+
 export const takenBy = (s: Pick<StepFacts, 'good' | 'waste' | 'notAccounted'>) => q3(s.good + s.waste + s.notAccounted);
 export const givenBy = (s: StepFacts) => q3(s.good * conversionOf(s));
 

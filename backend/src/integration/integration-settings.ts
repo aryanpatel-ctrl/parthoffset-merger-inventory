@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { zId } from '../common/fields';
 import { SettingDefinition } from '../core/settings/settings.service';
 
 /** The outside world's settings (per tenant or company; set with PUT /admin/settings/:key, settings_manage) */
@@ -18,7 +19,7 @@ export const letterheadSchema = z.object({
   // What emails load as the logo (a public https address); without it the logo file is attached to each email
   logoUrl: z.url().optional(),
   // The logo uploaded as the company's file (PNG or JPEG): on the PDFs, and in emails without a logoUrl
-  logoFileId: z.uuid().optional(),
+  logoFileId: zId().optional(),
 }).strict();
 export type LetterheadSetting = z.infer<typeof letterheadSchema>;
 

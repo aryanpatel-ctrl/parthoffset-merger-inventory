@@ -1,5 +1,6 @@
 import { Module, OnModuleInit } from '@nestjs/common';
 import { z } from 'zod';
+import { zId } from '../../common/fields';
 import { DocumentTypeRegistry } from '../../core/documents/document-types';
 import { defineLifecycle } from '../../core/documents/lifecycle';
 import { SettingsService } from '../../core/settings/settings.service';
@@ -126,7 +127,7 @@ export class ManufacturingModule implements OnModuleInit {
       lifecycle: defineLifecycle({ initial: 'decided', closed: ['cancelled'], actions: { cancel: { from: ['decided'], to: 'cancelled', label: 'cancel', requiresReason: true } } }),
     });
     // D7: every category's finished pieces are checked until the owner says which skip it
-    this.settings.define({ key: FG_QC_SKIP_CATEGORIES, label: 'The categories whose finished pieces skip their QC (none: every category is checked)', schema: z.array(z.string().uuid()).max(500), default: [], scopes: ['tenant', 'company', 'plant'] });
+    this.settings.define({ key: FG_QC_SKIP_CATEGORIES, label: 'The categories whose finished pieces skip their QC (none: every category is checked)', schema: z.array(zId()).max(500), default: [], scopes: ['tenant', 'company', 'plant'] });
     // ERPNext's over production allowance: 0 until the owner sets it
     // F11 (ERPNext: Add Corrective Operation Cost in Finished Good Valuation): rework time in the finished goods' value
     this.settings.define({ key: REWORK_COST_IN_FG, label: 'Rework time (corrective and rework cards) is in the finished goods\' value', schema: z.boolean(), default: true, scopes: ['tenant', 'company', 'plant'] });
@@ -139,7 +140,7 @@ export class ManufacturingModule implements OnModuleInit {
     this.settings.define({ key: PRODUCTION_ON_HOLIDAYS, label: 'Allow production on holidays: holidays and the days off are booked as working days', schema: z.boolean(), default: false, scopes: ['tenant', 'company', 'plant'] });
     this.settings.define({ key: PLANNING_DAYS, label: 'Capacity planning for (days): how far ahead a step is booked', schema: z.number().int().min(1).max(366), default: 30, scopes: ['tenant', 'company', 'plant'] });
     // The item a job's waste goes into the scrap yard as (made once, "Paper scrap" in Kg, when none is set)
-    this.settings.define({ key: SCRAP_ITEM, label: 'The item a job\'s waste goes into the scrap yard as', schema: z.string().uuid().nullable(), default: null, scopes: ['tenant'] });
+    this.settings.define({ key: SCRAP_ITEM, label: 'The item a job\'s waste goes into the scrap yard as', schema: zId().nullable(), default: null, scopes: ['tenant'] });
     this.settings.define({ key: OVER_PRODUCTION_PCT, label: 'A job may receive this % more pieces than it makes', schema: z.number().min(0).max(100), default: 0, scopes: ['tenant', 'company', 'plant'] });
     // D6: waste above a step's allowance warns and asks a reason, or is refused
     this.settings.define({ key: WASTE_OVER_ALLOWANCE, label: 'Waste above a step\'s allowance: warn and ask a reason, or block it', schema: z.enum(['warn', 'block']), default: 'warn', scopes: ['tenant', 'company', 'plant'] });

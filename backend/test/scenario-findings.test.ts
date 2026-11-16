@@ -204,13 +204,21 @@ describe('4. the floor kept between its Min and Max', () => {
     // More used while it is asked: the draft counts as coming (3 − 1 + 7 = 9 ≥ 4), nothing asked twice
     await post([{ movementType: 'issue', itemId: magenta, storageLocationId: floor.id, quantity: 1 }]);
     expect(await drafts()).toHaveLength(1);
+    // Another floor item below its Min later goes on the same open request (the second run made one draft an ink)
+    const black = (await s.inT((ctx) => app.get(ItemsService).create(ctx, { itemType: 'ink', name: 'Process Black', hsnCode: '3215', gstRate: 18, stockSection: 'floor' }))).id;
+    await s.inT((ctx) => app.get(StoragePolicyService).save(ctx, { plantId: s.t.ahd, itemId: black, issueLocationId: floor.id, floorMin: 2, floorMax: 5, replenishFromLocationId: s.t.store }));
+    await post([{ movementType: 'opening', itemId: black, storageLocationId: s.t.store, quantity: 10, rate: 800 }, { movementType: 'opening', itemId: black, storageLocationId: floor.id, quantity: 3, rate: 800 }]);
+    await post([{ movementType: 'issue', itemId: black, storageLocationId: floor.id, quantity: 2 }]);
+    const open = (await owner.query(`select d.number, count(l.*)::int as lines, t.reason from stock_transfers t join documents d on d.id = t.id join stock_transfer_lines l on l.transfer_id = t.id where d.status = 'draft' group by 1, 3`)).rows;
+    expect(open).toEqual([{ number: expect.stringMatching(/^TRF-/), lines: 2, reason: 'Floor top-up: Process Magenta, Process Black below the floor Min' }]);
+    await owner.query(`delete from stock_transfer_lines where item_id = $1`, [black]);
     // The screen lists what is short and asks by hand (the setting off: nothing by itself)
     await owner.query(`update documents set status = 'cancelled' where doc_type = 'TRF'`);
     await s.inT((ctx) => app.get(SettingsService).set(ctx, FLOOR_TOP_UP, 'off'));
     await post([{ movementType: 'issue', itemId: magenta, storageLocationId: floor.id, quantity: 1 }]);
     expect(await drafts()).toEqual([]);
     const listed = await http().get('/compat/admin/inventory/storage-policies/floor-top-up').set(as('ravi'));
-    expect(listed.body.data.data).toMatchObject([{ itemName: 'Process Magenta', onFloor: 1, floorMin: 4, floorMax: 10, coming: 0, toMove: 9, inSource: 20 }]);
+    expect(listed.body.data.data.filter((x: { itemName: string }) => x.itemName === 'Process Magenta')).toMatchObject([{ itemName: 'Process Magenta', onFloor: 1, floorMin: 4, floorMax: 10, coming: 0, toMove: 9, inSource: 20 }]);
     const asked = await http().post('/compat/admin/inventory/storage-policies/floor-top-up').set(as('ravi')).send({ plantId: legacyId(s.t.ahd) });
     expect(asked.body.message).toMatch(/^Asked the store: TRF-/);
     expect((await drafts()).map((d) => d.q)).toEqual([9]);
