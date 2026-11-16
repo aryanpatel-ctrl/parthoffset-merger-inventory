@@ -16,6 +16,7 @@ import { documents, items, jobCardIncreases, jobCardProducts, jobCardRowBatches,
 import type { JobCardProcess, JobCardRow } from '../../db/schema/production';
 import { roundTo } from '../../common/numbers';
 import { MrJobCancelled, MrJobCheck, MrJobSummary } from '../stock/mr-job-hooks';
+import { ProcurementHooks } from '../stock/procurement-hooks';
 import { MrService } from '../stock/mr.service';
 import { ReservationService } from '../stock/reservation.service';
 import { idOf, optionalText } from '../../common/fields';
@@ -108,6 +109,7 @@ export class JobCardService {
     private readonly sobs: SobService,
     private readonly orders: OrdersService,
     private readonly mrs: MrService,
+    private readonly procurement: ProcurementHooks,
     private readonly reservations: ReservationService,
     private readonly ink: InkCalculatorService,
   ) {}
@@ -345,7 +347,26 @@ export class JobCardService {
     await this.docs.transition(ctx, { id, action: 'cancel', reason });
     await this.moveProducts(ctx, id, 'cancel', reason);
     await ctx.tx.update(jobCards).set({ cancelReason: reason.trim(), updatedAt: new Date() }).where(eq(jobCards.id, id));
-    return this.get(ctx, id);
+    const openBuying = await this.openBuyingOf(ctx, id, card.number);
+    return { ...(await this.get(ctx, id)), openBuying };
+  }
+
+  /**
+   * What purchasing still buys for a cancelled job (finding 1 of the ten-order scenario): every open RFQ and PO line of
+   * its MRs' lines, named on the cancel and noted on each document's change log. The buyer then closes the PO line
+   * short (the supplier told) or lets it come in as free stock; nothing is cancelled for them
+   */
+  private async openBuyingOf(ctx: Ctx, cardId: string, cardNumber: string | null) {
+    const lineIds = (await this.mrs.ofJob(ctx, cardId)).flatMap((m) => m.lines.map((l) => l.id));
+    const open = await this.procurement.openLines(ctx, lineIds);
+    for (const docId of new Set(open.map((o) => o.docId))) {
+      const mine = open.filter((o) => o.docId === docId);
+      await this.audit.record(ctx, {
+        docType: mine[0].docType, docId, action: 'update', reason: `Its job ${cardNumber ?? ''} is cancelled: close the line short, or let it come in as stock`.replace('  ', ' '),
+        changes: mine.map((o) => ({ field: `line ${o.lineNo}`, from: null, to: { jobCancelled: cardNumber, open: o.open, uom: o.uom } })),
+      });
+    }
+    return open;
   }
 
   /** Nothing of any MR of the job (a supplementary one's own items too) is out with it: return it first */

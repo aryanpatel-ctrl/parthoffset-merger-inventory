@@ -165,6 +165,19 @@ export class GangJobService {
     return this.settled(ctx, id);
   }
 
+  /**
+   * Its Job Sheet reopened (JobSheetHooks): a Gang Job waiting for approval or approved goes back to draft, its checks
+   * and approval let go; checked and approved again once the sheet is complete. A draft stays as it is
+   */
+  async sheetReopened(ctx: Ctx, e: { sheetId: string; sheetNumber: string; reason: string | null }) {
+    const live = await this.liveOf(ctx, e.sheetId);
+    if (!live || (live.status !== 'approved' && live.status !== 'pending_approval')) return;
+    if (live.status === 'pending_approval') await this.workflow.withdraw(ctx, live.id);
+    await this.docs.transition(ctx, { id: live.id, action: 'sheet_reopened', reason: `${e.sheetNumber} reopened${e.reason ? ` (${e.reason})` : ''}: approve it again after the change` });
+    await ctx.tx.update(gangJobs).set({ approvedBy: null, approvedAt: null, updatedAt: new Date() }).where(eq(gangJobs.id, live.id));
+    await this.letGo(ctx, e.sheetId, live.id);
+  }
+
   /** Back from waiting for approval */
   async recall(ctx: Ctx, id: string) {
     await this.locked(ctx, id);

@@ -117,7 +117,7 @@ export interface DebitNotePdfData {
   company: Letterhead; logo: Logo | null; timeZone: string;
   number: string; date: Date; supplier: Party; poNumber: string | null; returnNumber: string | null; settled: boolean; settlementReference: string | null;
   /** A charges line (the PO's freight and other charges on the rejected goods) has no quantity */
-  lines: { itemName: string; quantity: number | null; uom: string | null; reason: string; unitValue: number; taxableAmount: number; gstPercent: number; amount: number }[];
+  lines: { itemName: string; hsnCode?: string | null; quantity: number | null; uom: string | null; reason: string; unitValue: number; taxableAmount: number; gstPercent: number; amount: number }[];
   /** Of the taxable amount, the charges line's */
   chargesAmount: number;
   taxableAmount: number; cgstAmount: number; sgstAmount: number; igstAmount: number; isInterState: boolean; totalAmount: number;
@@ -133,9 +133,9 @@ export const debitNotePdf = async (d: DebitNotePdfData): Promise<Buffer> => {
   ]);
   // As the current app's debit note email: what was rejected and why, its value before GST
   w.table([
-    { key: '#', w: 20 }, { key: 'Item', w: 180 }, { key: 'Rejected', w: 70, align: 'right' }, { key: 'Reason', w: 110 }, { key: 'Rate', w: 50, align: 'right' },
+    { key: '#', w: 20 }, { key: 'Item', w: 140 }, { key: 'HSN', w: 50 }, { key: 'Rejected', w: 70, align: 'right' }, { key: 'Reason', w: 100 }, { key: 'Rate', w: 50, align: 'right' },
     { key: 'GST %', w: 34, align: 'right' }, { key: 'Value', w: w.width - 464, align: 'right' },
-  ], d.lines.map((l, i) => ({ cells: [String(i + 1), l.itemName, l.quantity === null ? '-' : `${qty(l.quantity)} ${l.uom ?? ''}`.trim(), l.reason, plain(l.unitValue), String(l.gstPercent), plain(l.taxableAmount)] })));
+  ], d.lines.map((l, i) => ({ cells: [String(i + 1), l.itemName, l.hsnCode || '-', l.quantity === null ? '-' : `${qty(l.quantity)} ${l.uom ?? ''}`.trim(), l.reason, plain(l.unitValue), String(l.gstPercent), plain(l.taxableAmount)] })));
   w.totals([
     ['Value of goods', Math.round((d.taxableAmount - d.chargesAmount) * 100) / 100],
     ...(d.chargesAmount > 0 ? [['Freight and charges', d.chargesAmount] as [string, number]] : []),

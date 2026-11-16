@@ -4,6 +4,9 @@ import { Ctx } from '../../db/db.service';
 /** ArtWorks taken off a Job Sheet (an edit of its rows, or an order's quantity change that dropped the last batch of one) */
 export interface SheetArtworksRemoved { sheetId: string; sheetNumber: string; artworkIds: string[]; artworkNumbers: string[] }
 
+/** A Job Sheet back to pending to be changed (reopen) */
+export interface SheetReopened { sheetId: string; sheetNumber: string; reason: string | null }
+
 type Handler<T> = (ctx: Ctx, event: T) => Promise<void>;
 
 /**
@@ -14,6 +17,15 @@ type Handler<T> = (ctx: Ctx, event: T) => Promise<void>;
 @Injectable()
 export class JobSheetHooks {
   private readonly removed: Handler<SheetArtworksRemoved>[] = [];
+  private readonly reopened: Handler<SheetReopened>[] = [];
+
+  onReopened(handler: Handler<SheetReopened>): void {
+    this.reopened.push(handler);
+  }
+
+  async runReopened(ctx: Ctx, event: SheetReopened): Promise<void> {
+    for (const h of this.reopened) await h(ctx, event);
+  }
 
   onArtworksRemoved(handler: Handler<SheetArtworksRemoved>): void {
     this.removed.push(handler);

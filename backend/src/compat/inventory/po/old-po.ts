@@ -40,7 +40,7 @@ export const poLabelOf = (number: string | null | undefined) => number || 'Draft
 export interface PlatformPoLine {
   id: string; lineNo: number; itemId: string; itemName: string; stockUom: string; mrLineId: string | null; rfqLineId: string | null; quantity: number; uom: string;
   quantityStock: number; factor: number; rate: number; rateLocked: boolean; discountPercent: number; gstPercent: number; taxableAmount: number; gstAmount: number; amount: number;
-  receivedStock: number; closedShortStock: number; receivedQty?: number; closedShortQty?: number; status: string;
+  receivedStock: number; closedShortStock: number; receivedQty?: number; closedShortQty?: number; status: string; hsnCode?: string | null;
 }
 
 export interface LineItem { itemType: string; code: string; hsnCode?: string | null }
@@ -58,7 +58,7 @@ export const oldPoLine = (l: PlatformPoLine, item: LineItem | undefined, isInter
     _id: l.id, id: l.id, lineNo: l.lineNo, itemType,
     // The current app's lines point at their Paper / InkAndChemical master; the platform's one item master for every type
     item: l.itemId, itemModel: itemType === 'paper' ? 'Paper' : itemType === 'ink' ? 'InkAndChemical' : null, itemCode: item?.code ?? null, itemName: l.itemName,
-    specification: null, hsnCode: item?.hsnCode ?? null, quantity: l.quantity, unit: l.uom, rate: l.rate, rateLocked: l.rateLocked, gstPercent: l.gstPercent, discountPercent: l.discountPercent,
+    specification: null, hsnCode: l.hsnCode ?? item?.hsnCode ?? null, quantity: l.quantity, unit: l.uom, rate: l.rate, rateLocked: l.rateLocked, gstPercent: l.gstPercent, discountPercent: l.discountPercent,
     taxableAmount: l.taxableAmount, cgstAmount: isInterState ? 0 : half, sgstAmount: isInterState ? 0 : round2(l.gstAmount - half), igstAmount: isInterState ? l.gstAmount : 0, amount: l.amount,
     conversionFactor: round(factor, 6), stockUom: l.stockUom,
     // A line ordered from a quote can't order more than it was made with (PoService.update)
@@ -73,6 +73,8 @@ export interface PoExtras {
   supplier: Row | null;
   items: Map<string, LineItem>;
   mrs: { id: string; number: string | null; requiredBy: string | null }[];
+  /** By MR line: the job (or MR) it was bought for, since cancelled */
+  jobCancelled?: Map<string, { job: string | null; mr: string | null }>;
   rfqNumber: string | null;
   review: { id: string; number: string | null; status: string } | null;
   grns: { id: string; number: string | null; status: string }[];
@@ -113,7 +115,7 @@ const message = (rows: PoExtras['messages'], channel: string) => {
 
 /** The PO as the current app's GET /:id answers it (populated: supplier, MR, RFQ, review, GRNs, users) */
 export const oldPo = (po: Row & { lines: PlatformPoLine[] }, x: PoExtras) => {
-  const lines = po.lines.map((l) => oldPoLine(l, x.items.get(l.itemId), !!po.isInterState));
+  const lines = po.lines.map((l) => ({ ...oldPoLine(l, x.items.get(l.itemId), !!po.isInterState), jobCancelled: (l.mrLineId && x.jobCancelled?.get(l.mrLineId)) || null }));
   const subtotal = round2(po.lines.reduce((t, l) => t + l.quantity * l.rate, 0));
   const taxable = Number(po.taxableAmount) || 0;
   const charges = round2((Number(po.freightCharges) || 0) + (Number(po.packingCharges) || 0) + (Number(po.otherCharges) || 0));

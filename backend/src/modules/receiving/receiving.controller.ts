@@ -225,7 +225,7 @@ export class PurchaseReturnController {
 
   @Post(':id/review')
   @RequirePermission('purchaseReturn_resolve')
-  async review(@Auth() who: Principal, @Param('id', ParseUUIDPipe) id: string, @Body() body: { lines?: ReviewLineInput[]; note?: string }) {
+  async review(@Auth() who: Principal, @Param('id', ParseUUIDPipe) id: string, @Body() body: { lines?: ReviewLineInput[]; note?: string; returnAll?: boolean }) {
     return ok('Review saved', await run(this.db, who, (ctx) => this.returns.review(ctx, who, id, body || {})));
   }
 

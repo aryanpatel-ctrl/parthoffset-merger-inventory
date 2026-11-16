@@ -1,3 +1,4 @@
+import { GRN_REJECT_BUILT_IN } from '../../masters/domain/floor';
 import { DomainError } from '../../../core/domain-error';
 import { roundTo } from '../../../common/numbers';
 
@@ -18,18 +19,8 @@ export const VARIANCE_REASONS: Record<string, string> = {
   other: 'Other',
 };
 
-export const REJECTION_REASONS: Record<string, string> = {
-  gsm_not_matching: 'GSM not matching',
-  size_incorrect: 'Size incorrect',
-  physical_damage: 'Physical damage',
-  wrong_shade: 'Wrong shade / colour',
-  moisture_high: 'Moisture content high',
-  poor_surface: 'Poor surface quality',
-  wrong_brand: 'Wrong brand',
-  expired: 'Expired',
-  quantity_mismatch: 'Quantity mismatch',
-  other: 'Other',
-};
+/** The ten built in (masters' GRN_REJECT_BUILT_IN): a company's Reasons master (kind grn_reject) replaces them */
+export const REJECTION_REASONS: Record<string, string> = GRN_REJECT_BUILT_IN;
 
 const isQuantity = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v);
 
@@ -83,7 +74,7 @@ export interface QcLine { id: string; lineNo: number; receivedStock: number; uom
  * accepted the rest, so the two always make up what was received; given in stock units, the GRN unit's figures come
  * from them the same way
  */
-export const checkQc = (lines: QcLine[], input: QcLineInput[]): Map<string, QcLineResult> => {
+export const checkQc = (lines: QcLine[], input: QcLineInput[], reasons: { active: string[]; needsNote: Set<string> } = { active: Object.keys(REJECTION_REASONS), needsNote: new Set(['other']) }): Map<string, QcLineResult> => {
   const byId = new Map(lines.map((l) => [l.id, l]));
   const out = new Map<string, QcLineResult>();
   for (const r of input) {
@@ -129,9 +120,10 @@ export const checkQc = (lines: QcLine[], input: QcLineInput[]): Map<string, QcLi
     let reason: string | null = null;
     let note: string | null = r.note?.trim() || null;
     if (rejected > 0) {
-      if (!r.reason || !REJECTION_REASONS[r.reason]) throw new DomainError(`${at}: choose the rejection reason (${Object.keys(REJECTION_REASONS).join(', ')})`, 422);
-      if (r.reason === 'other' && !note) throw new DomainError(`${at}: describe the rejection reason`, 422);
-      reason = r.reason;
+      const code = typeof r.reason === 'string' ? r.reason.trim().toLowerCase() : '';
+      if (!code || !reasons.active.includes(code)) throw new DomainError(`${at}: choose the rejection reason (${reasons.active.join(', ')})`, 422);
+      if (reasons.needsNote.has(code) && !note) throw new DomainError(`${at}: describe the rejection reason`, 422);
+      reason = code;
     } else {
       note = null;
     }

@@ -121,6 +121,11 @@ export class CompatPoController {
     const mrLineIds = po.lines.map((l) => l.mrLineId).filter((v): v is string => !!v);
     const mrs = mrLineIds.length ? await ctx.tx.selectDistinct({ id: materialRequisitions.id, number: documents.number, requiredBy: materialRequisitions.requiredBy }).from(mrLines)
       .innerJoin(materialRequisitions, eq(materialRequisitions.id, mrLines.mrId)).innerJoin(documents, eq(documents.id, materialRequisitions.id)).where(inArray(mrLines.id, mrLineIds)) : [];
+    // Lines bought for a job (or an MR) since cancelled: the buyer closes them short or lets them come in as stock
+    const gone = mrLineIds.length ? (await ctx.tx.execute<{ id: string; job: string | null; mr: string | null }>(sql`
+      select l.id, jd.number as job, md.number as mr from mr_lines l join material_requisitions m on m.id = l.mr_id join documents md on md.id = m.id
+      left join documents jd on jd.id = m.job_doc_id
+      where l.id in ${mrLineIds} and (md.status = 'cancelled' or jd.status = 'cancelled')`)).rows : [];
     const docOf = async (id: string | null) => (id ? (await ctx.tx.select({ id: documents.id, number: documents.number, status: documents.status }).from(documents).where(eq(documents.id, id)))[0] ?? null : null);
     const rfq = await docOf(po.rfqId);
     const review = await docOf(po.reviewId);
@@ -139,6 +144,7 @@ export class CompatPoController {
     const extras: PoExtras = {
       supplier: live as unknown as Record<string, unknown>, items: new Map<string, LineItem>(itemList.map((i) => [i.id, i])),
       mrs: mrs.map((m) => ({ id: m.id, number: m.number, requiredBy: m.requiredBy })), rfqNumber: rfq?.number ?? null,
+      jobCancelled: new Map(gone.map((g) => [g.id, { job: g.job, mr: g.mr }])),
       review: review ? { id: review.id, number: review.number, status: review.status } : null,
       grns: grnRows.map((g) => ({ id: g.id, number: g.number, status: g.status })),
       createdBy: person(users, head?.createdBy), createdAt: head?.createdAt ?? null, updatedAt: head?.updatedAt ?? null, heldBy: person(users, po.heldBy),

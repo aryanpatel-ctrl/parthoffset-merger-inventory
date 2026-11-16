@@ -5,6 +5,7 @@ import { paged, parsePaging } from '../../common/paging';
 import { AuditService } from '../../core/audit/audit.service';
 import { diff } from '../../core/audit/diff';
 import { DomainError } from '../../core/domain-error';
+import { SettingsService } from '../../core/settings/settings.service';
 import { assertGstRate } from '../../core/tax/gst-rates';
 import { Ctx } from '../../db/db.service';
 import { clients, items, itemUoms, products } from '../../db/schema';
@@ -36,6 +37,8 @@ export interface ItemInput {
 
 const CODE = /^[A-Z0-9][A-Z0-9/_-]{0,29}$/;
 const HSN = /^\d{4}(\d{2}(\d{2})?)?$/;
+/** The setting: an HSN code's least digits (4, 6 or 8) */
+export const HSN_MIN_DIGITS = 'masters.hsn_min_digits';
 const n = (v: string | null) => (v === null ? null : Number(v));
 const s = (v: number | null | undefined) => (v === null || v === undefined ? null : String(v));
 
@@ -52,7 +55,18 @@ export class ItemsService {
     private readonly codes: MasterCodesService,
     private readonly audit: AuditService,
     private readonly usage: ItemUsageHooks,
+    private readonly settings: SettingsService,
   ) {}
+
+  /**
+   * The HSN code as long as the tenant asks (setting masters.hsn_min_digits: 4, 6 or 8; GST: 6 digits from ₹5 crore
+   * turnover on B2B invoices, 4 below; ERPNext's GST Settings default 6)
+   */
+  private async assertHsnDigits(ctx: Ctx, hsnCode: string | null) {
+    if (!hsnCode) return;
+    const min = Number((await this.settings.get<number>(ctx, HSN_MIN_DIGITS)).value ?? 4);
+    if (hsnCode.length < min) throw new DomainError(`HSN code "${hsnCode}" has ${hsnCode.length} digits: this company gives ${min} or more (System Settings › HSN digits)`, 422);
+  }
 
   /** The checked, complete values of an item of this type (input over what it had) */
   private values(type: ItemType, input: ItemInput, before?: { name: string; attributes: Record<string, unknown>; stockSection?: string }) {
@@ -134,6 +148,7 @@ export class ItemsService {
 
   private async insert(ctx: Ctx, type: ItemType, input: ItemInput) {
     const v = this.values(type, input);
+    await this.assertHsnDigits(ctx, v.hsnCode);
     let code: string;
     if (input.code) {
       code = input.code.trim().toUpperCase();
@@ -170,6 +185,7 @@ export class ItemsService {
       purchaseUoms: input.purchaseUoms ?? this.followDerived(type, before, attributes),
       attributes,
     }, before);
+    if (input.hsnCode !== undefined && v.hsnCode !== stored.hsnCode) await this.assertHsnDigits(ctx, v.hsnCode);
     const after = { ...before, ...v, purchaseUoms: v.uoms };
     // Every document keeps the item's quantities in its stock unit (SAP: the base unit can't change once used)
     if (v.stockUom !== before.stockUom) {

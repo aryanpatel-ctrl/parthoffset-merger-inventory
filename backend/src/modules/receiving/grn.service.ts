@@ -14,6 +14,7 @@ import { receivedExpiry, unusableWhy } from '../stock/domain/batch-rules';
 import { roundTo } from '../../common/numbers';
 import { localToday } from '../../common/local-dates';
 import { checkCount, checkQc, checkVariance, QcLineInput } from './domain/receiving-rules';
+import { grnRejectReasons } from './grn-reject-views';
 import { openWithTolerance } from '../purchasing/domain/po-receipt-rules';
 import { PoService } from '../purchasing/po.service';
 import { PurchaseReturnService } from './purchase-return.service';
@@ -347,7 +348,7 @@ export class GrnService {
     if (inspectedOn < grn.receiptDate) throw new DomainError(`The QC of ${grn.number} can't be dated ${inspectedOn}: the goods were received on ${grn.receiptDate}`, 422);
     const results = checkQc(grn.lines.map((l) => ({
       id: l.id, lineNo: l.lineNo, receivedStock: l.receivedStock, uom: l.stockUom, decimals: UNITS[l.stockUom].decimals, quantity: l.quantity, entryUom: l.uom, entryDecimals: UNITS[l.uom]?.decimals ?? 3,
-    })), input.lines || []);
+    })), input.lines || [], await grnRejectReasons(ctx));
     // Expired goods, or a batch a failed retest blocked, are rejected, never accepted
     for (const l of grn.lines.filter((x) => (results.get(x.id) as { accepted: number }).accepted > 0)) {
       const why = unusableWhy(l.itemName, (await this.batches.record(ctx, grn.companyId, l.itemId, l.batch))?.state ?? null, inspectedOn);

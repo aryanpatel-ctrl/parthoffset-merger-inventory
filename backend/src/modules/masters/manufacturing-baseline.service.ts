@@ -87,13 +87,19 @@ export class ManufacturingBaselineService {
       report.routing = { added: true, id: made.id, stepsWithoutMachine: made.steps.filter((s) => !s.workCentreId).map((s) => s.label) };
     }
 
-    const haveReasons = new Set((await ctx.tx.select({ kind: reasons.kind, code: reasons.code }).from(reasons)).map((r) => `${r.kind} ${r.code}`));
+    const had = async () => new Set((await ctx.tx.select({ kind: reasons.kind, code: reasons.code }).from(reasons)).map((r) => `${r.kind} ${r.code}`));
+    const reasonsBefore = await had();
+    let haveReasons = reasonsBefore;
     for (const r of BASELINE_REASONS) {
       const key = `${r.kind} ${r.code}`;
-      if (haveReasons.has(key)) report.reasons.kept.push(key);
-      else {
+      if (haveReasons.has(key)) {
+        if (reasonsBefore.has(key)) report.reasons.kept.push(key);
+        else report.reasons.added.push(key);
+      } else {
         await this.reasons.create(ctx, r);
         report.reasons.added.push(key);
+        // The first GRN reason brings the other nine with it
+        haveReasons = await had();
       }
     }
 

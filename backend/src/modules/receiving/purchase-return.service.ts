@@ -212,6 +212,8 @@ export class PurchaseReturnService {
       rejectionReason: l.reason, unitValue: String(l.unitValue), gstPercent: String(l.gstPercent), blockedLocationId: input.rejectLocationId, blockedBatch: input.blockedBatch,
       keepLocationId: input.grn.storageLocationId, keepBatch: l.keepBatch,
     })));
+    // Its lines' HSN codes: their PO lines' (as the PO went out), else the items'
+    await ctx.tx.execute(sql`update purchase_return_lines r set hsn_code = coalesce(p.hsn_code, i.hsn_code) from po_lines p, items i where r.return_id = ${id} and p.id = r.po_line_id and i.id = r.item_id`);
     return id;
   }
 
@@ -341,13 +343,25 @@ export class PurchaseReturnService {
    * The manager's review of rejected goods, per line: keep (use as is), retest (only before the return is sent),
    * scrap; the rest stays to be returned. Before the supplier decides and before the goods go back
    */
-  async review(ctx: Ctx, actor: Principal, prId: string, input: { lines?: ReviewLineInput[]; note?: string }) {
+  async review(ctx: Ctx, actor: Principal, prId: string, input: { lines?: ReviewLineInput[]; note?: string; returnAll?: boolean }) {
     const { po, pr } = await this.locked(ctx, prId);
     assertCan(actor, RESOLVE, { companyId: pr.companyId, plantId: pr.plantId }, `review the rejected goods of ${pr.number}`);
     const note = input.note?.trim();
     if (!note) throw new DomainError('Write the review note: why the goods are kept, retested or scrapped', 422);
     if (pr.dispatchDate) throw new DomainError(`The goods of ${pr.number} were already sent back to the supplier (${pr.dispatchDate}): they can't be reviewed any more`, 409);
     if (pr.status !== 'draft' && pr.status !== 'sent') throw new DomainError(`${pr.number} is ${label(pr.status)}: rejected goods are reviewed before the supplier's decision`, 409);
+    // Return all: the manager decides nothing is kept, retested or scrapped (ERPNext: a return of the whole rejected
+    // quantity). Nothing moves; the decision and its note are kept in the change log
+    if (input.returnAll) {
+      if (input.lines?.length) throw new DomainError('Return all keeps, retests and scraps nothing: send it without lines', 422);
+      const owed = pr.lines.filter((l) => l.owed > 0);
+      if (!owed.length) throw new DomainError(`${pr.number} has nothing left to return`, 409);
+      await this.audit.record(ctx, {
+        docType: PRET, docId: prId, action: 'update', reason: note,
+        changes: owed.map((l) => ({ field: `line ${l.lineNo}`, from: null, to: { returnAll: l.owed, uom: l.uom } })),
+      });
+      return { purchaseReturn: await this.get(ctx, prId), materialDocument: null };
+    }
     const chosen = checkReview(pr.lines.map((l) => ({ id: l.id, lineNo: l.lineNo, decidable: l.owed, uom: l.uom, decimals: UNITS[l.uom].decimals })), input.lines || [], {
       retestAllowed: pr.status === 'draft', retestRefusal: `${pr.number} was already sent to the supplier: a retest is chosen before it is sent (keep or scrap the goods instead, or let them go back)`,
     });
@@ -763,6 +777,7 @@ export class PurchaseReturnService {
         const order = {
           orderUom, rejectedQty: l.rejectedQty === null ? inUnitDecimals(state.rejected / factor, orderUom) : Number(l.rejectedQty), settledQty: Number(l.settledQty),
           settledStock: q3(state.kept + state.retestPassed + Number(l.scrapClosedStock) + state.debited),
+          hsnCode: l.hsnCode,
           orderUnitValue: Number(poQuantity) > 0 ? roundTo((Number(l.unitValue) * Number(poQuantityStock)) / Number(poQuantity), 4) : Number(l.unitValue),
         };
         return {

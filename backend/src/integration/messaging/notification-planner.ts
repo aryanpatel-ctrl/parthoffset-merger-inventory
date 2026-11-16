@@ -10,7 +10,7 @@ import { USER_PASSWORD_RESET, USER_WELCOME } from '../../modules/auth/passwords.
 import { DebitNoteService } from '../../modules/receiving/debit-note.service';
 import { PAYMENT_TERMS } from '../../modules/purchasing/domain/payment-terms';
 import { localToday } from '../../common/local-dates';
-import { REJECTION_REASONS } from '../../modules/receiving/domain/receiving-rules';
+import { grnRejectReasons } from '../../modules/receiving/grn-reject-views';
 import { PO_DELIVERY_REMINDER, poBuyerOf, PoService } from '../../modules/purchasing/po.service';
 import { PR_REPLACEMENT_REMINDER, PR_RESEND, PR_REVIEWED, PurchaseReturnService } from '../../modules/receiving/purchase-return.service';
 import { ExtensionAskedPayload, RFQ_EXTENSION_ASKED, RFQ_EXTENSION_REQUESTED } from '../../modules/purchasing/quote-extension.service';
@@ -543,12 +543,13 @@ export class NotificationPlanner {
         .where(inArray(grnInspectionLines.grnLineId, pr.lines.map((l) => l.grnLineId)))).map((r) => [r.grnLineId, r.note])
       : []);
     const copy = (po.supplierSnapshot ?? {}) as Record<string, unknown>;
+    const rejectLabels = (await grnRejectReasons(ctx)).labels;
     const facts: T.ReturnFacts = {
       number: pr.number, date: doc.createdAt, poNumber: pr.poNumber, grnNumber: pr.grnNumber, promisedDate: pr.promisedDate,
       supplier: { name: str(copy.name) || s.name, address: str(copy.address), city: str(copy.city), pincode: str(copy.pincode), gstin: str(copy.gstin) },
       lines: pr.lines.map((l) => ({
         itemName: l.itemName, quantity: l.toReturn, uom: l.uom, rate: l.unitValue, gstPercent: l.gstPercent, taxableAmount: round2(l.toReturn * l.unitValue),
-        reason: [REJECTION_REASONS[l.rejectionReason] || l.rejectionReason, notes.get(l.grnLineId)].filter(Boolean).join(': ') || '-',
+        reason: [rejectLabels[l.rejectionReason] || l.rejectionReason, notes.get(l.grnLineId)].filter(Boolean).join(': ') || '-',
       })),
       taxableAmount: pr.taxableAmount, cgstAmount: pr.cgstAmount, sgstAmount: pr.sgstAmount, igstAmount: pr.igstAmount, isInterState: pr.isInterState, totalAmount: pr.totalAmount,
     };
@@ -607,12 +608,13 @@ export class NotificationPlanner {
     const buyer = (await this.user(ctx, (e.payload as Payload).byUserId)) ?? (await this.user(ctx, rfq?.sentBy));
     const [doc] = await ctx.tx.select({ createdAt: documents.createdAt }).from(documents).where(eq(documents.id, dn.id));
     const copy = dn.supplierSnapshot ?? {};
+    const rejectLabels = (await grnRejectReasons(ctx)).labels;
     const facts: T.DebitNoteFacts = {
       number: dn.number, date: doc.createdAt, returnNumber: pr.number, poNumber: pr.poNumber,
       supplier: { name: str(copy.name) || s.name, address: str(copy.address), city: str(copy.city), state: str(copy.state), pincode: str(copy.pincode), gstin: str(copy.gstin) },
       lines: dn.lines.map((l) => {
         const code = l.returnLineId ? pr.lines.find((x) => x.id === l.returnLineId)?.rejectionReason ?? null : null;
-        return { itemName: l.itemName, quantity: l.kind === 'charges' ? null : l.quantity, uom: l.uom, reason: (code && REJECTION_REASONS[code]) || code || '-', rate: l.unitValue, gstPercent: l.gstPercent, taxableAmount: l.taxableAmount };
+        return { itemName: l.itemName, quantity: l.kind === 'charges' ? null : l.quantity, uom: l.uom, reason: (code && rejectLabels[code]) || code || '-', rate: l.unitValue, gstPercent: l.gstPercent, taxableAmount: l.taxableAmount };
       }),
       chargesAmount: dn.chargesAmount, taxableAmount: dn.taxableAmount, cgstAmount: dn.cgstAmount, sgstAmount: dn.sgstAmount, igstAmount: dn.igstAmount, isInterState: dn.isInterState, totalAmount: dn.totalAmount,
     };

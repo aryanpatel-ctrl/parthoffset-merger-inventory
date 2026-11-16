@@ -6,6 +6,7 @@ import { items, materialStoragePolicies, plants, storageLocations } from '../../
 import { Auth, RequirePermission } from '../../../modules/auth/auth.guard';
 import { STOCK_READ, STOCK_UPDATE } from '../../../modules/stock/domain/reorder-rules';
 import { StoragePolicyService } from '../../../modules/stock/storage-policy.service';
+import { FloorTopUpService } from '../../../modules/stock/floor-top-up.service';
 import { CompatController, CompatError, oldOk } from '../../compat-http';
 import { platformId } from '../../compat-ids';
 import { mongoIds } from '../../compat-shapes';
@@ -21,7 +22,32 @@ const figure = (v: unknown) => (v === undefined || v === null || v === '' ? null
  */
 @CompatController('inventory/storage-policies')
 export class CompatStoragePoliciesController {
-  constructor(private readonly db: DbService, private readonly policies: StoragePolicyService) {}
+  constructor(private readonly db: DbService, private readonly policies: StoragePolicyService, private readonly floor: FloorTopUpService) {}
+
+  /** The floor items of a plant below their floor Min, and what a top-up would move (?plantId; none: every plant) */
+  @Get('floor-top-up')
+  @RequirePermission(STOCK_READ)
+  async floorShort(@Auth() who: Principal, @Query('plantId') plantId?: string) {
+    return oldOk('Floor below Min', await read(this.db, who, async (ctx) => {
+      const ids = plantId ? [await idIn(ctx.tx, plants, plantId, 'Plant not found')] : (await ctx.tx.select({ id: plants.id }).from(plants).where(eq(plants.status, 1))).map((p) => p.id);
+      const rows = [];
+      for (const id of ids) rows.push(...(await this.floor.shortages(ctx, id)));
+      return mongoIds({ data: rows });
+    }));
+  }
+
+  /** Ask the store: a draft stock transfer to the floor for each below its Min ({ plantId, itemIds? }) */
+  @Post('floor-top-up')
+  @RequirePermission('stock_post')
+  async floorTopUp(@Auth() who: Principal, @Body() body: Record<string, unknown>) {
+    const made = await run(this.db, who, async (ctx) => {
+      const plantId = await idIn(ctx.tx, plants, body?.plantId, 'Plant not found');
+      const itemIds = Array.isArray(body?.itemIds) ? await Promise.all((body.itemIds as unknown[]).map((i) => idIn(ctx.tx, items, i, 'Item not found'))) : undefined;
+      return this.floor.request(ctx, plantId, itemIds, who);
+    });
+    if (!made.length) return oldOk('Nothing to ask: every floor item is at its Min, already asked, or the store has none', mongoIds({ transfers: [] }));
+    return oldOk(`Asked the store: ${made.map((t) => t.number ?? 'draft transfer').join(', ')}`, mongoIds({ transfers: made.map((t) => ({ id: t.id, number: t.number, status: t.status })) }));
+  }
 
   /** ?search; with the plants and their usable places to choose from */
   @Get()

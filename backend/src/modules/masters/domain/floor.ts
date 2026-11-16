@@ -11,7 +11,14 @@ export const REASON_KINDS = {
   qc_reject: 'QC reject',
   close_short: 'Close short',
   reprint: 'Reprint',
+  grn_reject: 'GRN QC reject',
 } as const;
+/** The GRN QC's ten reject reasons built in (lower-case codes, as a GRN line keeps them); a company's own replace them */
+export const GRN_REJECT_BUILT_IN: Record<string, string> = {
+  gsm_not_matching: 'GSM not matching', size_incorrect: 'Size incorrect', physical_damage: 'Physical damage', wrong_shade: 'Wrong shade / colour',
+  moisture_high: 'Moisture content high', poor_surface: 'Poor surface quality', wrong_brand: 'Wrong brand', expired: 'Expired',
+  quantity_mismatch: 'Quantity mismatch', other: 'Other',
+};
 export type ReasonKind = keyof typeof REASON_KINDS;
 export const REASON_KIND_LIST = Object.keys(REASON_KINDS) as ReasonKind[];
 

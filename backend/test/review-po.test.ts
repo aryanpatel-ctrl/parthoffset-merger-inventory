@@ -218,8 +218,10 @@ describe('purchase orders', () => {
     expect(await mrFigures(mr.id)).toEqual([[0, 2500, 500], [0, 0, 5]]);
 
     // The expected delivery comes with it: today plus the longest delivery days of its quote lines, 7 when none (the
-    // current app's deliveryDateFromLeadTimes, lead decision 2026-10-31); the mode of transport is the buyer's
-    expect(po.deliveryDate).toBe(inDays(7));
+    // current app's deliveryDateFromLeadTimes, lead decision 2026-10-31); the mode of transport the plant's default
+    // (road: the supplier has no earlier PO), and without one it is not sent
+    expect([po.deliveryDate, po.modeOfTransport]).toEqual([inDays(7), 'road']);
+    await update(poId, { modeOfTransport: null });
     expect(await refusal(send(poId))).toBe('Draft PO needs a mode of transport before it is sent');
     expect(await refusal(update(poId, { modeOfTransport: 'bullock cart' }))).toBe('Mode of transport is one of: road, rail, air, sea, courier, other');
     // What the quote fixed is refused, not quietly ignored (the current app)

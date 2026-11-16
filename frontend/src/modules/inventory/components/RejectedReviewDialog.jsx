@@ -42,6 +42,18 @@ export default function RejectedReviewDialog({ pr, isOpen, onClose, onConfirm, i
     }
   };
 
+  // Return all: nothing kept, re-tested or scrapped; everything goes back to the supplier (the note says why)
+  const returnAll = async () => {
+    if (any) return setError("Return all keeps nothing: clear the quantities first, or save the review instead.");
+    if (note.trim().length < 5) return setError("Write the review note: why everything goes back (at least 5 characters).");
+    setError("");
+    try {
+      await onConfirm({ note: note.trim(), returnAll: true });
+    } catch (e) {
+      setError(e?.data?.errors?.[0]?.message || e?.data?.errors?.[0] || e?.message || "Could not save the review");
+    }
+  };
+
   const input = (l, field, label, isDisabled = false) => (
     <Input
       size="sm" type="number" min={0} w="90px" textAlign="right" aria-label={`${label} ${l.itemName}`}
@@ -99,6 +111,7 @@ export default function RejectedReviewDialog({ pr, isOpen, onClose, onConfirm, i
         </ModalBody>
         <ModalFooter gap={2}>
           <Button size="sm" variant="ghost" onClick={onClose} isDisabled={isLoading}>Back</Button>
+          <Button size="sm" variant="outline" onClick={returnAll} isLoading={isLoading} isDisabled={any}>Return all</Button>
           <Button size="sm" colorScheme="blue" onClick={confirm} isLoading={isLoading}>Save review</Button>
         </ModalFooter>
       </ModalContent>

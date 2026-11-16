@@ -66,7 +66,7 @@ describe('reasons', () => {
     const res = await admin().get(`${R}/options`);
     expect(res.status).toBe(200);
     expect(res.body.data.kinds).toContainEqual({ code: 'qc_reject', label: 'QC reject' });
-    expect(res.body.data.kinds.map((k: { code: string }) => k.code)).toEqual(['waste', 'downtime', 'qc_reject', 'close_short', 'reprint']);
+    expect(res.body.data.kinds.map((k: { code: string }) => k.code)).toEqual(['waste', 'downtime', 'qc_reject', 'close_short', 'reprint', 'grn_reject']);
   });
 
   test('added, listed by kind, changed, deactivated and back; the code once per kind; kind and code stay', async () => {

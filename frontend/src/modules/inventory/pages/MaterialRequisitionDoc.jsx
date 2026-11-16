@@ -13,6 +13,7 @@ import { useCustomToast } from "../../../hooks/useCustomToast";
 import { useUser } from "../../../Admin/context/UserContext";
 import { FALLBACK_DEPARTMENTS } from "../../../config/inventoryConstants";
 import { getTodayForInput } from "../../../utils/dateHelpers";
+import { formatNumber } from "../../../shared/doc/format.js";
 import {
   DocPage, StatusIndicator, FieldSection, FieldGrid, ActivityFeed, DocNotFound,
   formatDate, URGENCY, mrPageIndicator, reviewIndicatorOf,
@@ -768,7 +769,7 @@ export default function MaterialRequisitionDoc({ reviewMode = false } = {}) {
     if (!parts.length) return sentNote ? { color: "blue", text: sentNote } : null;
     return { color, text: parts.join(" ") };
   })();
-  const notice = !reviewMode
+  const stepNotice = !reviewMode
     ? (partlyRejected && !viewingPast
       ? { color: "red", text: `${rejectedOpenLines.length} item${rejectedOpenLines.length > 1 ? "s were" : " was"} rejected by the approver. Click Edit, then Resubmit (change the quantity if needed) or Accept rejection.` }
       : !viewingPast && resubmittedByRequester > 0
@@ -779,6 +780,14 @@ export default function MaterialRequisitionDoc({ reviewMode = false } = {}) {
       : requesterBlocked && (flags.awaiting || flags.approvedOpen) ? { color: "orange", text: `You raised this MR: only a role with '${ownMrRight}' may decide it or change its decisions. Ask another approver, or log in as one.` }
       : flags.approvedOpen && stepView.currentStep >= 3 ? approvedNotice
         : pageNotice;
+  // A line short after a return (rejected at QC, settled by a debit note): the re-order MR that asks for it again
+  const reorderNote = viewingPast ? "" : (mr?.items || []).filter((l) => (l.reorderedOn || []).length).map((l) => {
+    const unit = l.unit || l.uom || "";
+    return `${l.itemName}: ${l.reorderedOn.map((r) => `${formatNumber(r.quantity)} ${unit} short, asked again on ${r.number || "a re-order MR"}`).join("; ")}.`;
+  }).join(" ");
+  const notice = !reorderNote ? stepNotice
+    : stepNotice ? { ...stepNotice, color: stepNotice.color === "red" ? "red" : "orange", text: `${reorderNote} ${stepNotice.text}`, ...(stepNotice.segments ? { segments: [`${reorderNote} `, ...stepNotice.segments] } : {}) }
+      : { color: "orange", text: reorderNote };
 
   // ---------------------------------------------------------------- fields (doc §6.5)
   const amendedFrom = amendedFromOf(mr, "mr");

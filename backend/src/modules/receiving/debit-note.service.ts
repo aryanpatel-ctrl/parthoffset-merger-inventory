@@ -71,9 +71,14 @@ export class DebitNoteService {
       taxableAmount: String(money.lines[i].amount), gstPercent: String(money.lines[i].gstPercent), cgstAmount: String(money.lines[i].cgstAmount),
       sgstAmount: String(money.lines[i].sgstAmount), igstAmount: String(money.lines[i].igstAmount), amount: String(round2(money.lines[i].amount + money.lines[i].gstAmount)),
     });
+    // Its goods lines' HSN codes: their PO lines' (as the PO went out), else the items' (a debit note line is written once)
+    const goodsIds = input.lines.map((l) => l.poLineId);
+    const hsnRows = goodsIds.length ? (await ctx.tx.execute<{ id: string; hsn: string | null }>(sql`
+      select p.id, coalesce(p.hsn_code, i.hsn_code) as hsn from po_lines p join items i on i.id = p.item_id where p.id in ${goodsIds}`)).rows : [];
+    const hsnOf = new Map(hsnRows.map((r) => [r.id, r.hsn]));
     await ctx.tx.insert(debitNoteLines).values([
       ...input.lines.map((l, i) => ({
-        tenantId: ctx.tenantId, debitNoteId: id, lineNo: i + 1, kind: 'goods', returnLineId: l.returnLineId, poLineId: l.poLineId, itemId: l.itemId,
+        tenantId: ctx.tenantId, debitNoteId: id, lineNo: i + 1, kind: 'goods', returnLineId: l.returnLineId, poLineId: l.poLineId, itemId: l.itemId, hsnCode: hsnOf.get(l.poLineId) ?? null,
         quantity: String(l.quantity), quantityStock: String(l.quantityStock), uom: l.uom, unitValue: String(l.unitValue), ...priced(i),
       })),
       ...extra.map((x, i) => ({
@@ -154,7 +159,7 @@ export class DebitNoteService {
     const lines = rows.map(({ l, itemName }) => ({
       id: l.id, lineNo: l.lineNo, kind: l.kind as 'goods' | 'charges', returnLineId: l.returnLineId, poLineId: l.poLineId, itemId: l.itemId, itemName: l.description ?? itemName ?? '',
       quantity: Number(l.quantity), quantityStock: l.quantityStock === null ? Number(l.quantity) : Number(l.quantityStock), uom: l.uom, unitValue: Number(l.unitValue), taxableAmount: Number(l.taxableAmount), gstPercent: Number(l.gstPercent), cgstAmount: Number(l.cgstAmount),
-      sgstAmount: Number(l.sgstAmount), igstAmount: Number(l.igstAmount), amount: Number(l.amount),
+      sgstAmount: Number(l.sgstAmount), igstAmount: Number(l.igstAmount), amount: Number(l.amount), hsnCode: l.hsnCode,
     }));
     return {
       id: h.id, number: doc.label, status: doc.status, companyId: h.companyId, plantId: h.plantId, returnId: h.returnId, poId: h.poId, supplierId: h.supplierId,

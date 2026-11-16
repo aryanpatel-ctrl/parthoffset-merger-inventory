@@ -899,6 +899,10 @@ export class MrService {
       .from(mrLines).innerJoin(items, eq(items.id, mrLines.itemId)).where(eq(mrLines.mrId, mrId)).orderBy(asc(mrLines.lineNo));
     // Covered by re-order MRs: derived from their lines, never stored on this one
     const cover = await this.procurement.reorderCover(ctx, lines.map((l) => l.line.id));
+    // The re-order MRs asking again for a line's goods (rejected at QC, settled by a debit note): named on the line
+    const reorders = lines.length ? (await ctx.tx.execute<{ parent_line_id: string; mr_id: string; number: string | null; status: string; quantity: string }>(sql`
+      select c.parent_line_id, m.id as mr_id, d.number, d.status, c.quantity from mr_lines c join material_requisitions m on m.id = c.mr_id join documents d on d.id = m.id
+      where c.parent_line_id in ${lines.map((l) => l.line.id)} and m.mr_type = 'reorder' and d.status <> 'cancelled' order by d.created_at`)).rows : [];
     const open = (l: (typeof lines)[number]['line']) => rejectionOpen({ decision: l.decision as LineDecision, rejectionAcceptedAt: l.rejectionAcceptedAt }, doc.status);
     return {
       id: head.id, number: doc.label, status: doc.status, mrType: head.mrType, systemDemand: head.systemDemand, companyId: head.companyId, plantId: head.plantId, jobDocId: head.jobDocId,
@@ -918,6 +922,7 @@ export class MrService {
           rejectionLog: rejectionLogOf({ ...l, decision: state.decision }),
           atReview: l.atReview as { available: number; toRfq: number; at: string; projected?: number; projection?: StockProjection } | null,
           issuedQty: state.issuedQty, reorderedQty: state.reorderedQty, parentLineId: l.parentLineId, sentForRfqAt: l.sentForRfqAt,
+          reorderedOn: reorders.filter((r) => r.parent_line_id === l.id).map((r) => ({ mrId: r.mr_id, number: r.number, status: r.status, quantity: Number(r.quantity) })),
           stillToIssue: stillToIssue(state),
         };
       }),
