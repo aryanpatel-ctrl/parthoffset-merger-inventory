@@ -442,7 +442,7 @@ export default function VendorRFQDoc() {
     2: (
       <FieldSection id="rfq-send">
         <Flex align="center" justify="space-between" gap={3} mb={2}>
-          <Text as="h2" fontSize="14px" fontWeight={500} color="#383838">{isDraft ? `To send to (${active.length})` : `Sent to (${sentRows.length})`}</Text>
+          <Text as="h2" fontSize="14px" fontWeight={500} color="#4A5568">{isDraft ? `To send to (${active.length})` : `Sent to (${sentRows.length})`}</Text>
           {editing && !isDraft && canAddSupplier && (
             <Button size="sm" colorScheme="blue" leftIcon={<FiUserPlus />} onClick={() => setAddOpen(true)}>Add supplier</Button>
           )}

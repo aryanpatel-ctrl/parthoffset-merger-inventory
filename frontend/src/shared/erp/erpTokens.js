@@ -6,7 +6,8 @@
 export const ERP = {
   font: '"InterVariable", "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif',
   heading: "#171717",
-  text: "#383838",
+  // The owner's text colour (2026-11-16: #4A5568 in place of ERPNext's #383838)
+  text: "#4A5568",
   label: "#525252",
   light: "#7c7c7c",
   faint: "#999999",
@@ -15,7 +16,7 @@ export const ERP = {
   border: "#ededed",
   border2: "#e2e2e2",
   primary: "#171717",
-  primaryHover: "#383838",
+  primaryHover: "#4A5568",
   radius: "8px",
   radiusMd: "10px",
   size: "14px",
@@ -25,6 +26,12 @@ export const ERP = {
 };
 
 /** ERPNext's buttons: default grey, primary near-black, both 8px corners, 14px, 4px 8px padding (28px high) */
+/**
+ * The app's own text colour inside a page, set to the owner's (#4A5568): the theme's fg.default and gray.800 are
+ * #383838 everywhere else; these CSS variables change them for one page only (sx on the page's root)
+ */
+export const TEXT_TONE = { "--chakra-colors-fg-default": ERP.text, "--chakra-colors-gray-800": ERP.text };
+
 export const erpButton = (kind = "default") => ({
   h: "28px",
   minW: "auto",
