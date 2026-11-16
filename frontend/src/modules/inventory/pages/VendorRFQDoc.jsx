@@ -436,9 +436,6 @@ export default function VendorRFQDoc() {
         <FieldSection label={`Items (${items.length})`} id="rfq-items">
           <ItemsGrid mode="read" columns={itemColumns} rows={items} emptyText="No lines" />
         </FieldSection>
-        <FieldSection label={`Suppliers asked (${sentRows.length})`}>
-          <Text fontSize="sm">{sentRows.map(partyNameOf).filter(Boolean).join(", ") || "—"}</Text>
-        </FieldSection>
       </>
     ),
     // 2 Send: who it goes to; once sent, how and when each was sent
@@ -577,10 +574,8 @@ export default function VendorRFQDoc() {
 
   // Connections: in the side panel, under the history lines (user decision 2026-10-23)
   const connections = rfq && (
+    // No Source box (owner 2026-11-16): the MR is named in the head and in Activity; what was bought from it stays
     <ConnectionsPanel variant="side" groups={[
-      { label: "Source", items: [
-        { label: mrs.length > 1 ? "Material Requisitions" : "Material Requisition", count: mrs.length, docs: mrs.map((m) => ({ label: m.requisitionNo || "Open", to: viewUrlOf("mr", m._id) })) },
-      ] },
       { label: "Purchase", items: [
         rfqReviewOf(rfq) && { label: "Quotation Review", count: 1, docs: [{ label: rfqReviewOf(rfq).csNumber || "Open", to: docUrlOf("quotationReview", rfqReviewOf(rfq)._id) }] },
         // With Quotation Review the POs are the review's (shown there), not the RFQ's
