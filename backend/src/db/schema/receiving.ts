@@ -224,6 +224,8 @@ export const purchaseReturnLines = pgTable('purchase_return_lines', {
   rejectedStock: numeric('rejected_stock', { precision: 18, scale: 3 }).notNull(),
   // The same in the PO line's unit, as rejected at QC: a part of the goods takes its share by this line's own ratio
   rejectedQty: numeric('rejected_qty', { precision: 18, scale: 3 }),
+  // The HSN code of the PO line it returns (the debit note prints it)
+  hsnCode: text('hsn_code'),
   // What of it was settled on the PO so far (kept, passed a retest, scrapped, debited), in the PO line's unit
   settledQty: numeric('settled_qty', { precision: 18, scale: 3 }).notNull().default('0'),
   rejectionReason: text('rejection_reason').notNull(),
@@ -329,6 +331,8 @@ export const debitNoteLines = pgTable('debit_note_lines', {
   quantity: numeric('quantity', { precision: 18, scale: 3 }).notNull(),
   uom: text('uom'),
   quantityStock: numeric('quantity_stock', { precision: 18, scale: 3 }),
+  // The HSN code of the goods it debits (GST: a debit note names it)
+  hsnCode: text('hsn_code'),
   unitValue: numeric('unit_value', { precision: 18, scale: 6 }).notNull(),
   taxableAmount: numeric('taxable_amount', { precision: 18, scale: 2 }).notNull(),
   gstPercent: numeric('gst_percent', { precision: 5, scale: 2 }).notNull(),

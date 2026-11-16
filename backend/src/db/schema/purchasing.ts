@@ -402,6 +402,8 @@ export const poLines = pgTable('po_lines', {
   // history in the order unit): 120 + 95 + 35 Kg is 250 Kg, whatever the sheets' rounding
   receivedQty: numeric('received_qty', { precision: 18, scale: 3 }).notNull().default('0'),
   closedShortQty: numeric('closed_short_qty', { precision: 18, scale: 3 }).notNull().default('0'),
+  // The HSN code as the PO went out (GST: a point in time, the item master may change after)
+  hsnCode: text('hsn_code'),
   // open / partially_received / received / closed_short / cancelled
   status: text('status').notNull().default('open'),
 }, (t) => [

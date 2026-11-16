@@ -105,7 +105,7 @@ export class CompatPurchaseReturnController {
     return { prId, pr, lineOf, stock };
   }
 
-  /** The current screens' review: { note, lines: [{ lineId, keep, retest, scrap }] } in the line's unit */
+  /** The current screens' review: { note, lines: [{ lineId, keep, retest, scrap }] } in the line's unit, or { note, returnAll: true } */
   @Post(':id/review')
   @HttpCode(200)
   @RequirePermission(RESOLVE)
@@ -117,8 +117,10 @@ export class CompatPurchaseReturnController {
         const l = lineOf(b.lineId);
         return { lineId: l.id, keep: stock(l, b.keep), retest: stock(l, b.retest), scrap: stock(l, b.scrap) };
       });
-      const { purchaseReturn } = await this.returns.review(ctx, who, prId, { lines, note: text(body?.note) });
+      const returnAll = body?.returnAll === true;
+      const { purchaseReturn } = await this.returns.review(ctx, who, prId, { lines, note: text(body?.note), returnAll });
       const old = mongoIds((await this.reader.pr(ctx, prId, purchaseReturn)).old);
+      if (returnAll) return oldOk('Reviewed: everything goes back to the supplier', old);
       return oldOk(purchaseReturn.status === 'closed' ? 'Reviewed: nothing is left to return, the return is closed' : 'Reviewed', old);
     });
   }

@@ -191,7 +191,7 @@ export const tools = pgTable('tools', {
 ]);
 
 /** The reason kinds' codes (modules/masters/domain/floor REASON_KINDS; a test keeps the two the same) */
-export const REASON_CODES = ['waste', 'downtime', 'qc_reject', 'close_short', 'reprint'] as const;
+export const REASON_CODES = ['waste', 'downtime', 'qc_reject', 'close_short', 'reprint', 'grn_reject'] as const;
 
 /**
  * Reasons an entry gives (spec, masters: waste, downtime, QC reject, close short, reprint): a code and its words per

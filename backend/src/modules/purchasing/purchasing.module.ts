@@ -11,7 +11,7 @@ import { StockModule } from '../stock/stock.module';
 import { DirectPoService } from './direct-po.service';
 import { EarlierQuotePoService } from './earlier-quote-po.service';
 import { PoProposalService } from './po-proposal.service';
-import { GST_INPUT_CREDIT, PO, PoService, VALUE_INCLUDES_CHARGES } from './po.service';
+import { DEFAULT_TRANSPORT, GST_INPUT_CREDIT, PO, PoService, TRANSPORT_MODES, VALUE_INCLUDES_CHARGES } from './po.service';
 import { ProcurementQuantitiesService } from './procurement-quantities.service';
 import { PurchasingListsService } from './purchasing-lists.service';
 import { PoController, QuotationReviewController } from './purchasing.controller';
@@ -55,6 +55,10 @@ export class PurchasingModule implements OnModuleInit {
     this.usage.provide('POs', rowsNaming(poLines, poLines.itemId));
     this.settings.define({ key: VALUE_INCLUDES_CHARGES, label: 'Stock is valued with the PO\'s freight, packing and other charges', schema: z.boolean(), default: true, scopes: ['tenant', 'company', 'plant'] });
     this.settings.define({ key: GST_INPUT_CREDIT, label: 'GST on purchases is claimed back (input tax credit): kept out of the stock value', schema: z.boolean(), default: true, scopes: ['tenant', 'company', 'plant'] });
+    this.settings.define({
+      key: DEFAULT_TRANSPORT, label: 'Mode of transport a new PO takes when its supplier has no earlier PO (empty: the buyer fills it in)',
+      schema: z.enum(TRANSPORT_MODES as [string, ...string[]]).nullable(), default: 'road', scopes: ['tenant', 'company', 'plant'],
+    });
     // Owner decision 2026-10-20 (the current app): one RFQ per item type, asked only of that type's suppliers
     this.settings.define({ key: RFQ_BY_ITEM_TYPE, label: 'An RFQ is for one item type (paper, ink …) and goes only to the suppliers of that type', schema: z.boolean(), default: true, scopes: ['tenant', 'company'] });
     this.settings.define({

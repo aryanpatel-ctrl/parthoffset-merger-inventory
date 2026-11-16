@@ -7,7 +7,7 @@ import { Ctx } from '../../db/db.service';
 import { documents, items, mrLines, quotes, reviewAwards, suppliers } from '../../db/schema';
 import { DebitNoteService } from '../../modules/receiving/debit-note.service';
 import { PAYMENT_TERMS } from '../../modules/purchasing/domain/payment-terms';
-import { REJECTION_REASONS } from '../../modules/receiving/domain/receiving-rules';
+import { grnRejectReasons } from '../../modules/receiving/grn-reject-views';
 import { PoService } from '../../modules/purchasing/po.service';
 import { PurchaseReturnService } from '../../modules/receiving/purchase-return.service';
 import { RfqService } from '../../modules/purchasing/rfq.service';
@@ -95,7 +95,7 @@ export class DocumentPdfService {
     const live = version
       ? version.lines.map((l) => {
         const now = po.lines.find((x) => x.id === l.lineId);
-        return { itemId: String(l.itemId), mrLineId: now?.mrLineId ?? null, itemName: String(l.itemName ?? now?.itemName ?? ''), quantity: Number(l.quantity), uom: String(l.uom),
+        return { itemId: String(l.itemId), mrLineId: now?.mrLineId ?? null, hsnCode: now?.hsnCode ?? null, itemName: String(l.itemName ?? now?.itemName ?? ''), quantity: Number(l.quantity), uom: String(l.uom),
           rate: Number(l.rate), discountPercent: Number(l.discountPercent ?? 0), gstPercent: Number(l.gstPercent), taxableAmount: Number(l.taxableAmount) };
       })
       : po.lines.filter((l) => l.status !== 'cancelled' || po.status === 'cancelled');
@@ -128,7 +128,7 @@ export class DocumentPdfService {
       // The supplier's copy: one line per item at one rate (owner 2026-11-11), however many jobs' MR lines it buys for. The
       // PO keeps a line per MR line inside, so what is received still reaches each job
       lines: mergedForSupplier(live.map((l) => ({
-        itemId: l.itemId, itemName: l.itemName, hsnCode: mrRows.find((m) => m.id === l.mrLineId)?.hsn || itemRows.find((i) => i.id === l.itemId)?.hsn || null,
+        itemId: l.itemId, itemName: l.itemName, hsnCode: (l as { hsnCode?: string | null }).hsnCode || mrRows.find((m) => m.id === l.mrLineId)?.hsn || itemRows.find((i) => i.id === l.itemId)?.hsn || null,
         quantity: l.quantity, uom: l.uom, rate: l.rate, gstPercent: l.gstPercent, discountPercent: Number((l as { discountPercent?: number }).discountPercent ?? 0), taxableAmount: l.taxableAmount,
         stockUom: (l as { stockUom?: string }).stockUom, quantityStock: (l as { quantityStock?: number }).quantityStock,
       }))).map(({ itemId: _i, discountPercent: _d, stockUom, quantityStock, ...l }) => ({ ...l, inStock: inStockOf(l.uom, stockUom, quantityStock) })),
@@ -169,16 +169,17 @@ export class DocumentPdfService {
     const profile = await this.profiles.of(ctx, dn.companyId, po.companySnapshot);
     const numbers = await this.numbersOf(ctx, [dn.poId, dn.returnId]);
     const pr = await this.returns.get(ctx, dn.returnId);
+    const { labels } = await grnRejectReasons(ctx);
     const reasonOf = (returnLineId: string | null) => {
       const code = returnLineId ? pr.lines.find((l) => l.id === returnLineId)?.rejectionReason ?? null : null;
-      return (code && REJECTION_REASONS[code]) || code || '-';
+      return (code && labels[code]) || code || '-';
     };
     const content = await debitNotePdf({
       company: profile.letterhead, logo: await this.profiles.logo(ctx, profile.logoFileId), timeZone: profile.timeZone,
       number: dn.number, date: doc.createdAt, supplier: partyOf(dn.supplierSnapshot), poNumber: numbers.get(dn.poId) ?? null, returnNumber: numbers.get(dn.returnId) ?? null,
       settled: dn.status === 'settled', settlementReference: dn.settlementReference,
       lines: dn.lines.map((l) => ({
-        itemName: l.itemName, quantity: l.kind === 'charges' ? null : l.quantity, uom: l.uom, reason: reasonOf(l.returnLineId), unitValue: l.unitValue, taxableAmount: l.taxableAmount, gstPercent: l.gstPercent, amount: l.amount,
+        itemName: l.itemName, hsnCode: l.hsnCode ?? null, quantity: l.kind === 'charges' ? null : l.quantity, uom: l.uom, reason: reasonOf(l.returnLineId), unitValue: l.unitValue, taxableAmount: l.taxableAmount, gstPercent: l.gstPercent, amount: l.amount,
       })),
       chargesAmount: dn.chargesAmount, taxableAmount: dn.taxableAmount, cgstAmount: dn.cgstAmount, sgstAmount: dn.sgstAmount, igstAmount: dn.igstAmount, isInterState: dn.isInterState, totalAmount: dn.totalAmount,
     });

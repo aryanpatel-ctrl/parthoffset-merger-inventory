@@ -611,7 +611,8 @@ export class CompatJobCardController extends ProductionBase {
       const ask = recordAsk(b);
       const uuid = ask ? await ownedDoc(this.docs, ctx, who, id, JOB_CARD, `${CARD}_delete`, CARD_NOT_FOUND) : await ownedDoc(this.docs, ctx, who, id, JOB_CARD, `${CARD}_update`, CARD_NOT_FOUND);
       await assertFresh(ctx, 'job_cards', uuid, b, 'This Job Card');
-      if (ask === 'cancel') await this.cards.cancel(ctx, uuid, reasonOf(b) ?? '');
+      let openBuying: { docType: string; number: string; lineNo: number; itemName: string; open: number; uom: string }[] = [];
+      if (ask === 'cancel') openBuying = (await this.cards.cancel(ctx, uuid, reasonOf(b) ?? '')).openBuying;
       else if (ask === 'revoke') await this.cards.revoke(ctx, uuid, reasonOf(b));
       else {
         const input: Record<string, unknown> = {};
@@ -622,8 +623,11 @@ export class CompatJobCardController extends ProductionBase {
         if (reason) input.reason = reason;
         if (Object.keys(input).some((k) => k !== 'reason')) await this.cards.update(ctx, uuid, input);
       }
-      return this.cardDoc(ctx, uuid);
+      return { ...(await this.cardDoc(ctx, uuid)), openBuying: openBuying.map((o) => ({ docType: o.docType, number: o.number, lineNo: o.lineNo, itemName: o.itemName, open: o.open, uom: o.uom })) };
     });
+    // A cancelled job's buying still open is named: the buyer closes those lines short or lets them come in as stock
+    const still = doc.openBuying.map((o) => `${o.number} line ${o.lineNo} (${o.itemName}, ${o.open} ${o.uom})`);
+    if (recordAsk(b) === 'cancel' && still.length) return oldOk(`JobCardGenerate deleted successfully. Still being bought for it: ${still.join('; ')}. Close those lines short on the PO, or let them come in as stock`, mongoIds(doc));
     return oldOk(recordAsk(b) === 'cancel' ? 'JobCardGenerate deleted successfully' : 'JobCardGenerate updated successfully', mongoIds(doc));
   }
 

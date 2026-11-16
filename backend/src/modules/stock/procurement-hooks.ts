@@ -4,6 +4,9 @@ import { Ctx } from '../../db/db.service';
 /** One open purchasing document's quantity of an item */
 export interface ItemOnDoc { itemId: string; docId: string; number: string; q: number; expectedOn?: string | null }
 
+/** An open RFQ or PO line still buying for an MR line: what is not yet ordered (RFQ) or not yet received (PO), in its own unit */
+export interface OpenBuyingLine { docType: 'RFQ' | 'PO'; docId: string; number: string; lineId: string; lineNo: number; mrLineId: string; itemName: string; open: number; uom: string }
+
 /**
  * What purchasing has for MR lines and items (SAP: a requisition's follow-on documents), as the MR and the projected
  * stock show it: in open RFQs and reviews, on POs, received, ordered (stock units), the buying documents, a re-order
@@ -15,6 +18,8 @@ export interface ProcurementFigures {
   received(ctx: Ctx, mrLineIds: string[]): Promise<Map<string, number>>;
   ordered(ctx: Ctx, mrLineIds: string[]): Promise<Map<string, number>>;
   buyingDocs(ctx: Ctx, mrLineIds: string[]): Promise<Map<string, string[]>>;
+  /** The open RFQ and PO lines buying for these MR lines, line by line */
+  openLines(ctx: Ctx, mrLineIds: string[]): Promise<OpenBuyingLine[]>;
   reorderCover(ctx: Ctx, mrLineIds: string[]): Promise<Map<string, number>>;
   onOrderOfItems(ctx: Ctx, companyId: string, itemIds: string[]): Promise<ItemOnDoc[]>;
   inRfqOfItems(ctx: Ctx, companyId: string, itemIds: string[]): Promise<ItemOnDoc[]>;
@@ -41,6 +46,7 @@ export class ProcurementHooks implements ProcurementFigures {
   received(ctx: Ctx, mrLineIds: string[]) { return this.source ? this.source.received(ctx, mrLineIds) : Promise.resolve(new Map<string, number>()); }
   ordered(ctx: Ctx, mrLineIds: string[]) { return this.source ? this.source.ordered(ctx, mrLineIds) : Promise.resolve(new Map<string, number>()); }
   buyingDocs(ctx: Ctx, mrLineIds: string[]) { return this.source ? this.source.buyingDocs(ctx, mrLineIds) : Promise.resolve(new Map<string, string[]>()); }
+  openLines(ctx: Ctx, mrLineIds: string[]) { return this.source ? this.source.openLines(ctx, mrLineIds) : Promise.resolve([] as OpenBuyingLine[]); }
   reorderCover(ctx: Ctx, mrLineIds: string[]) { return this.source ? this.source.reorderCover(ctx, mrLineIds) : Promise.resolve(new Map<string, number>()); }
   onOrderOfItems(ctx: Ctx, companyId: string, itemIds: string[]) { return this.source ? this.source.onOrderOfItems(ctx, companyId, itemIds) : Promise.resolve([] as ItemOnDoc[]); }
   inRfqOfItems(ctx: Ctx, companyId: string, itemIds: string[]) { return this.source ? this.source.inRfqOfItems(ctx, companyId, itemIds) : Promise.resolve([] as ItemOnDoc[]); }

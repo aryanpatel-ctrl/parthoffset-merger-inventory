@@ -130,7 +130,7 @@ const grnItems = (grn: Grn, x: GrnExtras) => grn.lines.map((l) => {
   const itemType = x.itemTypes.get(l.itemId) ?? 'other';
   return {
     _id: l.id, id: l.id, poItemIndex: pl ? x.po.lines.indexOf(pl) : null, poItemId: l.poLineId, itemType, item: l.itemId, itemModel: itemType === 'paper' ? 'Paper' : 'InkAndChemical',
-    itemCode: null, itemName: l.itemName, specification: null, hsnCode: null, unit: l.uom, stockUom: l.stockUom, conversionFactor: round6(f),
+    itemCode: null, itemName: l.itemName, specification: null, hsnCode: pl?.hsnCode ?? null, unit: l.uom, stockUom: l.stockUom, conversionFactor: round6(f),
     orderedQty: pl?.quantity ?? null, previousReceivedQty: pl ? pl.receivedQty : 0, pendingQty: pl ? Math.max(0, roundTo3(pl.quantity - pl.receivedQty - pl.closedShortQty)) : 0,
     receivedQty: l.quantity, acceptedQty: accepted, rejectedQty: rejected, sampleDestroyedQty: 0, rate, amount: round2(accepted * rate),
     challanQty: l.challanQuantity, varianceReason: l.varianceReason ? { code: l.varianceReason, text: l.varianceNote } : null,
@@ -394,7 +394,7 @@ export const oldReturn = (pr: Pr, x: ReturnExtras): Row => {
     const rate = l.orderUnitValue;
     const itemType = x.itemTypes.get(l.itemId) ?? 'other';
     return {
-      _id: l.id, id: l.id, grnItemId: l.grnLineId, poItemId: l.poLineId, itemType, item: l.itemId, itemName: l.itemName, specification: null, hsnCode: null, unit,
+      _id: l.id, id: l.id, grnItemId: l.grnLineId, poItemId: l.poLineId, itemType, item: l.itemId, itemName: l.itemName, specification: null, hsnCode: l.hsnCode ?? null, unit,
       rejectedQty: q(l.rejected), returnQty: q(l.toReturn), keptQty: q(l.kept + l.retestPassed), retestQty: q(l.retestOpen), scrappedQty: q(l.scrapped), replacedQty: q(l.replaced),
       shortClosedQty: q(l.debited + l.scrapClosed), returnedQty: q(l.returned), excessQty: 0, rate, amount: round2(q(l.toReturn) * rate), gstPercent: l.gstPercent,
       rejectionReasonCode: l.rejectionReason, rejectionReason: null, quarantineBatch: l.blockedBatch, locationName: l.blockedLocation, remarks: null,
@@ -446,7 +446,7 @@ export const oldDebitNote = (dn: Dn, x: { pr: Pr | null; grn: Grn | null; people
     const quantity = round6(l.quantity / f);
     return {
       _id: l.id, id: l.id, kind: l.kind, description: l.itemName, item: l.itemId, quantity, unit: l.kind === 'goods' ? fu?.unit ?? l.uom : 'Lot', rate: round4(l.unitValue * f),
-      amount: l.taxableAmount, gstPercent: l.gstPercent, cgstAmount: l.cgstAmount, sgstAmount: l.sgstAmount, igstAmount: l.igstAmount, totalAmount: l.amount, hsnCode: null,
+      amount: l.taxableAmount, gstPercent: l.gstPercent, cgstAmount: l.cgstAmount, sgstAmount: l.sgstAmount, igstAmount: l.igstAmount, totalAmount: l.amount, hsnCode: l.hsnCode ?? null,
     };
   });
   const status = oldDnStatus(dn.status);

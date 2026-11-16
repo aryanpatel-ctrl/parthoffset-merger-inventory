@@ -14,6 +14,7 @@ import { PROCESS_INKS } from '../../../modules/production/production-types';
 import { OVER_RECEIPT_PERCENT } from '../../../modules/receiving/grn.service';
 import { lotIdOf } from './lot-id';
 import { inventoryEnums } from './old-enums';
+import { grnRejectReasons } from '../../../modules/receiving/grn-reject-views';
 
 /** The current app's own-work rights' words (core/utils/hasPermission OWN_RIGHTS); the platform's right for each below */
 const OWN_RIGHT_LABELS = { mr: 'Approve own MR', quotationReview: 'Review own quotation', qc: 'QC own receipt', adjustment: 'Approve own adjustment' };
@@ -61,8 +62,10 @@ export class CompatInventorySettingsController {
 
   @Get('enums')
   @SignedIn()
-  async enums() {
-    return oldOk('Inventory enums', inventoryEnums());
+  async enums(@Auth() who: Principal) {
+    // The GRN QC's reject reasons are the tenant's own (Reasons master, kind grn_reject)
+    const reasons = await read(this.db, who, (ctx) => grnRejectReasons(ctx));
+    return oldOk('Inventory enums', { ...inventoryEnums(), rejectionReasons: reasons.active.map((value) => ({ value, label: reasons.labels[value] ?? value })) });
   }
 
   /** The plant the page is about: the one asked, else the main plant */

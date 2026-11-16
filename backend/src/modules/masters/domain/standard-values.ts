@@ -1,5 +1,5 @@
 import { DomainError } from '../../../core/domain-error';
-import { ReasonKind } from './floor';
+import { GRN_REJECT_BUILT_IN, ReasonKind } from './floor';
 import { OPERATION_KIND_LIST, OPERATION_KINDS, OperationKind, RoutingStepInput } from './operations';
 import { minutesOf, percentOf, speedOf, wholeOf } from './production-masters';
 
@@ -153,6 +153,8 @@ export const BASELINE_REASONS: { kind: ReasonKind; code: string; label: string; 
   { kind: 'reprint', code: 'QC_REJECT', label: 'Rejected at QC', needsNote: false },
   { kind: 'reprint', code: 'CUSTOMER', label: 'Customer changed the artwork', needsNote: true },
   { kind: 'reprint', code: 'OTHER', label: 'Other', needsNote: true },
+  // The GRN QC's reject reasons (the ten the app had built in)
+  ...Object.entries(GRN_REJECT_BUILT_IN).map(([code, label]) => ({ kind: 'grn_reject' as ReasonKind, code: code.toUpperCase(), label, needsNote: code === 'other' })),
 ];
 
 /** The starting shifts of a plant with none: two of twelve hours, the night one past midnight */

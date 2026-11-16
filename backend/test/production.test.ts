@@ -486,6 +486,8 @@ describe('Job Cards', () => {
     const { sheet, card } = await cardFor(a);
     expect(await refusal(inT((ctx) => cards().cancel(ctx, card.id, '')))).toBe(`A reason is required to cancel ${card.number}`);
     const cancelled = await inT((ctx) => cards().cancel(ctx, card.id, 'wrong machine'));
+    // Nothing was being bought for it: the cancel names no open RFQ or PO line (scenario-findings.test.ts: one that is)
+    expect(cancelled.openBuying).toEqual([]);
     expect([cancelled.status, cancelled.cancelReason]).toEqual(['cancelled', 'wrong machine']);
     // The order is free again; the sheet may get a new card, and the old one can't come back beside it
     expect((await inT((ctx) => flow().updateOrder(ctx, a.order.id, { poNo: 'NEW' }))).poNo).toBe('NEW');
@@ -1235,9 +1237,20 @@ describe('Gang Jobs (final flow step 7)', () => {
     const done = await inT((ctx) => gangs().submit(ctx, job.id));
     expect([done.status, done.approvedBy, done.sheetRevision !== null]).toEqual(['approved', t.users.admin.id, true]);
     expect(done.checks.map((c) => c.state)).not.toContain('fail');
-    // Frozen: the sheet is locked under it, and its checks are the ones it went with
-    expect(await refusal(inT((ctx) => sheets().reopen(ctx, sheet.id, 'Late change')))).toBeTruthy();
+    // Its checks are the ones it went with
     expect((await owner.query('select checks from gang_jobs where id = $1', [job.id])).rows[0].checks).toHaveLength(7);
+    // The sheet reopened to be changed (finding 5 of the ten-order scenario): the approval was of the sheet as it was,
+    // so the Gang Job is a draft again, its checks and approval let go, its reason in the change log; approved again
+    // once the sheet is complete
+    expect((await inT((ctx) => sheets().reopen(ctx, sheet.id, 'Late change'))).status).toBe('pending');
+    const back = await inT((ctx) => gangs().get(ctx, job.id));
+    expect([back.status, back.approvedBy, back.approvedAt, back.sheetRevision]).toEqual(['draft', null, null, null]);
+    expect((await owner.query('select checks from gang_jobs where id = $1', [job.id])).rows[0].checks).toBeNull();
+    const why = (await owner.query(`select reason from change_log where doc_id = $1 order by at desc limit 1`, [job.id])).rows[0].reason;
+    expect(why).toBe(`${sheet.number} reopened (Late change): approve it again after the change`);
+    expect(await refusal(inT((ctx) => cards().generate(ctx, { jobSheetId: sheet.id })))).toBeTruthy();
+    await inT((ctx) => sheets().complete(ctx, sheet.id, NO_PDF));
+    expect((await inT((ctx) => gangs().submit(ctx, job.id))).status).toBe('approved');
   });
 
   test('with an approval rule it waits: rejected or taken back it is a draft and the sheet is free again; approved by the right, and cancelled only with no Job Card open', async () => {
@@ -1247,8 +1260,13 @@ describe('Gang Jobs (final flow step 7)', () => {
     const sent = await inT((ctx) => gangs().submit(ctx, job.id));
     expect(sent.status).toBe('pending_approval');
     expect(await refusal(inT((ctx) => cards().generate(ctx, { jobSheetId: sheet.id })))).toMatch(/is pending approval\. Its approved Gang Job comes first$/);
-    expect(await refusal(inT((ctx) => sheets().reopen(ctx, sheet.id, 'x')))).toBeTruthy();
     const actor = await who('admin');
+    // Its sheet reopened while it waits: taken back to draft (the approval request withdrawn), sent again once complete
+    await inT((ctx) => sheets().reopen(ctx, sheet.id, 'Change the plan'));
+    expect((await inT((ctx) => gangs().get(ctx, job.id))).status).toBe('draft');
+    expect((await owner.query(`select status from approval_requests where doc_id = $1 order by created_at desc limit 1`, [job.id])).rows[0].status).not.toBe('pending');
+    await inT((ctx) => sheets().complete(ctx, sheet.id, NO_PDF));
+    expect((await inT((ctx) => gangs().submit(ctx, job.id))).status).toBe('pending_approval');
     expect(await refusal(inT((ctx) => gangs().decide(ctx, actor, job.id, 'reject')))).toMatch(/reason is required/);
     const back = await inT((ctx) => gangs().decide(ctx, actor, job.id, 'reject', 'Press is booked'));
     expect([back.status, back.sheetRevision]).toEqual(['draft', null]);

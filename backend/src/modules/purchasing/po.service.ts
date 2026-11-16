@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { Injectable } from '@nestjs/common';
-import { and, asc, desc, eq, gte, inArray, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, gte, inArray, isNotNull, ne, sql } from 'drizzle-orm';
 import { AuditService } from '../../core/audit/audit.service';
 import { assertCan, Principal } from '../../core/authz/authz';
 import { DocumentService } from '../../core/documents/documents.service';
@@ -30,6 +30,8 @@ export const PO_DELIVERY_REMINDER = 'PO.delivery_reminder';
 export const DELIVERY_REMINDER_GAP_MS = 10 * 60 * 1000;
 /** Modes of transport, as the current app's PO */
 export const TRANSPORT_MODES = ['road', 'rail', 'air', 'sea', 'courier', 'other'];
+/** The setting: the mode of transport a PO made without one takes when its supplier has no earlier PO's */
+export const DEFAULT_TRANSPORT = 'purchasing.default_mode_of_transport';
 /**
  * The sources whose lines the buyer prices and sizes (no quote behind them): a direct PO, a draft the server
  * proposed (Create PO on the RFQ list: last purchase / supplier master) and the current app's own (manual, rate
@@ -165,6 +167,8 @@ export class PoService {
       quantityStock: String(m.quantityStock), factor: String(factors[i]), rate: String(m.rate), rateLocked: true, discountPercent: String(m.discountPercent), gstPercent: String(m.gstPercent),
       taxableAmount: String(m.taxableAmount), gstAmount: String(m.gstAmount), amount: String(m.amount),
     })));
+    await this.freezeHsn(ctx, id);
+    await this.defaultTransport(ctx, id);
     return id;
   }
 
@@ -193,6 +197,8 @@ export class PoService {
       quantityStock: String(m.quantityStock), factor: String(factors[i]), rate: String(m.rate), rateLocked: true, discountPercent: String(m.discountPercent), gstPercent: String(m.gstPercent),
       taxableAmount: String(m.taxableAmount), gstAmount: String(m.gstAmount), amount: String(m.amount),
     })));
+    await this.freezeHsn(ctx, id);
+    await this.defaultTransport(ctx, id);
     return id;
   }
 
@@ -220,6 +226,8 @@ export class PoService {
       quantityStock: String(m.quantityStock), factor: String(factors[i]), rate: String(m.rate), rateLocked: false, discountPercent: String(m.discountPercent), gstPercent: String(m.gstPercent),
       taxableAmount: String(m.taxableAmount), gstAmount: String(m.gstAmount), amount: String(m.amount),
     })));
+    await this.freezeHsn(ctx, id);
+    await this.defaultTransport(ctx, id);
     return id;
   }
 
@@ -248,6 +256,8 @@ export class PoService {
       quantityStock: String(m.quantityStock), factor: String(po.lines[i].factor), rate: String(m.rate), rateLocked: !!(m as { rateLocked?: boolean }).rateLocked, discountPercent: String(m.discountPercent), gstPercent: String(m.gstPercent),
       taxableAmount: String(m.taxableAmount), gstAmount: String(m.gstAmount), amount: String(m.amount),
     })));
+    await this.freezeHsn(ctx, id);
+    await this.defaultTransport(ctx, id);
     await this.audit.record(ctx, { docType: PO, docId: id, action: 'update', changes: [{ field: 'amended from', from: null, to: po.number ?? po.label }], reason: `Amended from ${po.number ?? po.label}` });
     return id;
   }
@@ -715,8 +725,28 @@ export class PoService {
         id: l.id, lineNo: l.lineNo, itemId: l.itemId, itemName, stockUom, mrLineId: l.mrLineId, rfqLineId: l.rfqLineId, quantity: Number(l.quantity), uom: l.uom,
         quantityStock: Number(l.quantityStock), factor: Number(l.factor), rate: Number(l.rate), rateLocked: l.rateLocked, discountPercent: Number(l.discountPercent), gstPercent: Number(l.gstPercent),
         taxableAmount: Number(l.taxableAmount), gstAmount: Number(l.gstAmount), amount: Number(l.amount), receivedStock: Number(l.receivedStock), closedShortStock: Number(l.closedShortStock),
-        receivedQty: Number(l.receivedQty), closedShortQty: Number(l.closedShortQty), status: l.status,
+        receivedQty: Number(l.receivedQty), closedShortQty: Number(l.closedShortQty), status: l.status, hsnCode: l.hsnCode,
       })),
     };
+  }
+
+  /** Its lines' HSN codes as they go out, from the items (GST: the PO keeps them; a later change of the item leaves them) */
+  /**
+   * A PO made without a mode of transport (Send for PO, Create PO on the RFQ list) takes the one its supplier's last
+   * PO went by, else the plant's default (setting purchasing.default_mode_of_transport): sending it then needs no edit
+   */
+  private async defaultTransport(ctx: Ctx, poId: string) {
+    const [po] = await ctx.tx.select({ mode: purchaseOrders.modeOfTransport, supplierId: purchaseOrders.supplierId, companyId: purchaseOrders.companyId, plantId: purchaseOrders.plantId })
+      .from(purchaseOrders).where(eq(purchaseOrders.id, poId));
+    if (!po || po.mode) return;
+    const [last] = await ctx.tx.select({ mode: purchaseOrders.modeOfTransport }).from(purchaseOrders)
+      .where(and(eq(purchaseOrders.supplierId, po.supplierId), ne(purchaseOrders.id, poId), isNotNull(purchaseOrders.modeOfTransport)))
+      .orderBy(desc(purchaseOrders.createdAt)).limit(1);
+    const mode = last?.mode ?? (await this.settings.get<string | null>(ctx, DEFAULT_TRANSPORT, { companyId: po.companyId, plantId: po.plantId })).value;
+    if (mode) await ctx.tx.update(purchaseOrders).set({ modeOfTransport: mode }).where(eq(purchaseOrders.id, poId));
+  }
+
+  private async freezeHsn(ctx: Ctx, poId: string) {
+    await ctx.tx.execute(sql`update po_lines l set hsn_code = i.hsn_code from items i where l.po_id = ${poId} and l.hsn_code is null and i.id = l.item_id`);
   }
 }

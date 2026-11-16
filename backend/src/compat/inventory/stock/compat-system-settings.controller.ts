@@ -17,6 +17,7 @@ import { SCRAP_ITEM } from '../../../modules/manufacturing/scrap.service';
 import { PS_LINK_DAYS } from '../../../modules/process-steps/process-steps.service';
 import { VALUE_INCLUDES_CHARGES, GST_INPUT_CREDIT } from '../../../modules/purchasing/po.service';
 import { QUOTE_LINK_GRACE_DAYS } from '../../../modules/purchasing/quote-link.service';
+import { DEFAULT_TRANSPORT } from '../../../modules/purchasing/po.service';
 import { RFQ_BY_ITEM_TYPE } from '../../../modules/purchasing/rfq.service';
 import { CHARGES_GST } from '../../../modules/receiving/debit-note.service';
 import { BATCH_REQUIRED, COUNT_TOLERANCE_PERCENT, OVER_RECEIPT_PERCENT } from '../../../modules/receiving/grn.service';
@@ -88,6 +89,8 @@ export const SHOWN: Record<string, Shown> = {
   },
   [RFQ_BY_ITEM_TYPE]: { group: PURCHASING },
   [QUOTE_LINK_GRACE_DAYS]: { group: PURCHASING },
+  'stock.floor_top_up': { group: STOCK, words: { off: 'Off: the store is asked by hand', request: 'Ask the store by itself (draft transfer)' } },
+  [DEFAULT_TRANSPORT]: { group: PURCHASING, words: { road: 'Road', rail: 'Rail', air: 'Air', sea: 'Sea', courier: 'Courier', other: 'Other' } },
   [PO_HOLD_REMINDER_DAYS]: { group: PURCHASING },
   [OVER_RECEIPT_PERCENT]: { group: RECEIVING },
   [COUNT_TOLERANCE_PERCENT]: { group: RECEIVING },
@@ -116,6 +119,7 @@ export const SHOWN: Record<string, Shown> = {
   },
   [WHATSAPP_MONTHLY_LIMIT]: { group: MESSAGES },
   'masters.time_zone': { group: GENERAL },
+  'masters.hsn_min_digits': { group: GENERAL },
   'auth.login_max_failures': { group: SIGN_IN },
   'auth.login_window_minutes': { group: SIGN_IN },
   'auth.reset_max_attempts': { group: SIGN_IN },

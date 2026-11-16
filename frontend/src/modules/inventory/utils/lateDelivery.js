@@ -57,3 +57,28 @@ export const withLateNote = (notice, note) => {
     ...(notice.segments ? { segments: [...notice.segments, ` ${note}`] } : {}),
   };
 };
+
+/**
+ * Lines bought for a job (or an MR) since cancelled, still due: what the buyer may do, by the PO's state. Nothing is
+ * cancelled for them; left as it is, the goods come in as free stock
+ */
+export const poJobCancelledNote = (po) => {
+  const open = (po?.items || []).filter((l) => l.jobCancelled && (Number(l.pendingQty) || 0) > 0 && l.lineStatus !== "cancelled");
+  if (!open.length) return null;
+  const what = open.map((l) => `line ${l.lineNo} (${l.itemName}, ${Number(l.pendingQty).toLocaleString("en-IN")} ${l.unit || ""} due) was for ${l.jobCancelled.job || l.jobCancelled.mr || "a requirement"}`.replace(" )", ")")).join("; ");
+  const status = po.poStatus || "draft";
+  const lines = (po.items || []).filter((l) => (Number(l.pendingQty) || 0) > 0);
+  const all = lines.length === open.length;
+  const how = status === "partially_received" ? "Close those lines short (Close short…)"
+    : status === "draft" || status === "pending_approval" ? "Take those lines off before it is sent"
+    : all ? "Cancel the PO (nothing of it is still needed)"
+    : "Revise the PO to take those lines off (Revise…)";
+  return `Its job is cancelled: ${what}. ${how}, or let the goods come in as free stock.`;
+};
+
+export const withJobCancelledNote = (notice, po) => {
+  const note = poJobCancelledNote(po);
+  if (!note) return notice;
+  if (!notice) return { color: "orange", text: note };
+  return { ...notice, color: notice.color === "red" ? "red" : "orange", text: `${note} ${notice.text}`, ...(notice.segments ? { segments: [`${note} `, ...notice.segments] } : {}) };
+};

@@ -107,7 +107,7 @@ describe('the MR line\'s own earlier quotes (its PO cancelled)', () => {
     // (27,600 of 31,600 = 436.71), as the current app; delivery a week out (the quote gave no days)
     expect(po).toMatchObject({
       number: null, label: 'Draft PO', status: 'draft', supplierId: s.t.local, source: 'old_quote', rfqId: rfq.id, sourceQuoteId: local.id, sourceRef: local.number, sourceReason: null,
-      reviewId: null, paymentTerms: 'net_30', termsLocked: true, isInterState: false, deliveryDate: inDays(7), modeOfTransport: null,
+      reviewId: null, paymentTerms: 'net_30', termsLocked: true, isInterState: false, deliveryDate: inDays(7), modeOfTransport: 'road',
       taxableAmount: 27600, cgstAmount: 1656, sgstAmount: 1656, freightCharges: 436.71, totalAmount: 31348.71,
       remarks: `Bought again for ${mr.number}: rates from ${local.number} on ${rfq.number}, without a new RFQ`,
     });
@@ -138,6 +138,7 @@ describe('the MR line\'s own earlier quotes (its PO cancelled)', () => {
     expect(await refusal(update({ lines: [{ lineId: po.lines[0].id, quantity: 3100 }] }))).toBe("Line 1: can't order more than 3000 Sheets (what it was made with)");
     await update({ lines: [{ lineId: po.lines[0].id, quantity: 2500 }] });
     expect(await mrFigures(mr.id)).toEqual([[0, 2500, 500], [0, 0, 5]]);
+    await update({ modeOfTransport: null });
     const send = await http().post(`/admin/purchase-orders/${po.id}/send`).set(bearer(pooja)).send({ via: 'manual' });
     expect(send.body.message).toBe('Draft PO needs a mode of transport before it is sent');
     await update({ modeOfTransport: 'road' });

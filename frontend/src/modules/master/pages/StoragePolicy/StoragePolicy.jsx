@@ -32,6 +32,9 @@ export default function StoragePolicy() {
   const { showSuccess, showError } = useCustomToast();
   const { hasPermission } = usePermission();
   const mayChange = hasPermission("inventoryStock_update");
+  const mayAsk = hasPermission("stockTransfer_create");
+  const [floorShort, setFloorShort] = useState([]);
+  const [asking, setAsking] = useState(false);
   const [rows, setRows] = useState([]);
   const [plants, setPlants] = useState([]);
   const [locations, setLocations] = useState([]);
@@ -48,6 +51,9 @@ export default function StoragePolicy() {
       setRows(res.data.data);
       setPlants(res.data.plants);
       setLocations(res.data.locations);
+      // The floor items below their floor Min (and what a top-up would move): shown above the policies
+      const short = await apiClient.get(`${PATH}/floor-top-up`).catch(() => null);
+      setFloorShort(short?.data?.data || []);
     } catch (err) {
       showError("Error", err.response?.data?.message || err.message || "Could not load the storage policies");
     }
@@ -77,6 +83,19 @@ export default function StoragePolicy() {
     const { id: _id, scope, itemName: _name, ...values } = form;
     return send(() => apiClient.post(PATH, { ...values, itemId: scope === "item" ? values.itemId : null, itemType: scope === "type" ? values.itemType : null }), "Storage policy saved");
   };
+  // Ask the store: a draft stock transfer to the floor for every item below its Min at that plant
+  const askStore = async (plantId) => {
+    setAsking(true);
+    try {
+      const res = await apiClient.post(`${PATH}/floor-top-up`, { plantId });
+      showSuccess("Floor top-up", res.message || res.data?.message || "Asked the store");
+      await load();
+    } catch (err) {
+      showError("Not asked", err.response?.data?.message || err.message || "Could not ask the store");
+    } finally {
+      setAsking(false);
+    }
+  };
   const remove = (r) => send(() => apiClient.delete(`${PATH}/${r._id}`), "Storage policy removed");
 
   return (
@@ -85,11 +104,34 @@ export default function StoragePolicy() {
       <FormLayout>
         <SectionLayout>
           <VStack w="100%" alignItems="flex-start" spacing={3}>
-            <Text fontSize="sm" color="gray.600">Where an item, or a whole item type, is kept at a plant. What an item leaves empty comes from its type. GRN, Material Issue and transfers still ask the place: they will read this later.</Text>
+            <Text fontSize="sm" color="gray.600">Where an item, or a whole item type, is kept at a plant. What an item leaves empty comes from its type. GRN, Material Issue and transfers still ask the place. The floor Min and Max are read: below the Min, the store is asked for a transfer up to the Max.</Text>
             <HStack w="100%" justify="space-between">
               <Input size="sm" maxW="20rem" placeholder="Search item or type" aria-label="Search storage policies" value={search} onChange={(e) => setSearch(e.target.value)} />
               {mayChange && <CustomButton style={main} onClick={() => setForm(blank(plants[0]?._id || ""))}>Add storage policy</CustomButton>}
             </HStack>
+            {floorShort.length > 0 && (
+              <Box w="100%" borderWidth="1px" borderColor="orange.300" bg="orange.50" borderRadius="md" p={3}>
+                <HStack justify="space-between" mb={2}>
+                  <Text fontSize="sm" fontWeight="semibold">Floor below its Min</Text>
+                  {mayAsk && [...new Set(floorShort.filter((f) => f.toMove > 0).map((f) => f.plantId))].map((plantId) => (
+                    <CustomButton key={plantId} style={main} isLoading={asking} onClick={() => askStore(plantId)}>
+                      {`Ask the store${plants.length > 1 ? ` (${plants.find((p) => p._id === plantId)?.name || "plant"})` : ""}`}
+                    </CustomButton>
+                  ))}
+                </HStack>
+                <Table size="sm">
+                  <Thead><Tr>{["Item", "On the floor", "Min", "Max", "Asked already", "To move", "From"].map((h) => <Th key={h}>{h}</Th>)}</Tr></Thead>
+                  <Tbody>
+                    {floorShort.map((f) => (
+                      <Tr key={`${f.plantId}-${f.itemId}`}>
+                        <Td>{f.itemName}</Td><Td>{`${f.onFloor} ${f.uom}`}</Td><Td>{f.floorMin}</Td><Td>{f.floorMax}</Td><Td>{f.coming || ""}</Td>
+                        <Td>{f.toMove > 0 ? `${f.toMove} ${f.uom}` : "None in the store: buy it"}</Td><Td>{f.sourceLocationName || ""}</Td>
+                      </Tr>
+                    ))}
+                  </Tbody>
+                </Table>
+              </Box>
+            )}
             <Box w="100%" overflowX="auto">
               <Table size="sm">
                 <Thead><Tr>{["Item or type", "Plant", "Receive into", "Issue from", "Allowed", "Conditions", "Floor Min", "Floor Max", "Floor filled from", ""].map((h) => <Th key={h}>{h}</Th>)}</Tr></Thead>

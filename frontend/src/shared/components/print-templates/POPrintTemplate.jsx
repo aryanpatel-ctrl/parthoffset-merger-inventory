@@ -11,6 +11,7 @@ import {
   HStack,
 } from "@chakra-ui/react";
 import BasePrintTemplate from "./BasePrintTemplate";
+import { mergedForSupplier } from "./poLines";
 import { PAYMENT_TERMS as PAYMENT_TERM_OPTIONS } from "../../../config/inventoryConstants";
 import { formatDateForDisplay } from "../../../utils/dateHelpers";
 
@@ -23,6 +24,7 @@ import { formatDateForDisplay } from "../../../utils/dateHelpers";
 const PAYMENT_TERMS = Object.fromEntries(PAYMENT_TERM_OPTIONS.map((o) => [o.value, o.label]));
 
 const POPrintTemplate = ({ data }) => {
+  const lines = mergedForSupplier(data?.items);
   const formatCurrency = (value) => {
     if (!value && value !== 0) return "-";
     return new Intl.NumberFormat("en-IN", {
@@ -121,7 +123,7 @@ const POPrintTemplate = ({ data }) => {
           </Tr>
         </Thead>
         <Tbody>
-          {data?.items?.map((item, idx) => (
+          {lines.map((item, idx) => (
             <Tr key={idx}>
               <Td borderColor="gray.300" fontSize="xs" py={1}>
                 {idx + 1}
@@ -131,6 +133,11 @@ const POPrintTemplate = ({ data }) => {
                 {item.specification && (
                   <Text fontSize="xs" color="gray.500">
                     {item.specification}
+                  </Text>
+                )}
+                {item.parts.length > 1 && (
+                  <Text fontSize="xs" color="gray.500">
+                    {`${item.parts.length} requirements: ${item.parts.map((q) => q.toLocaleString("en-IN")).join(" + ")}`}
                   </Text>
                 )}
               </Td>

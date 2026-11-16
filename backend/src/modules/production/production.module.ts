@@ -51,9 +51,12 @@ export class ProductionModule implements OnModuleInit {
     private readonly cards: JobCardService,
     private readonly usage: ItemUsageHooks,
     private readonly ruleHooks: MaterialRuleHooks,
+    private readonly sheetHooks: JobSheetHooks,
+    private readonly gangs: GangJobService,
   ) {}
 
   onModuleInit(): void {
+    this.sheetHooks.onReopened((ctx, e) => this.gangs.sheetReopened(ctx, e));
     this.usage.provide('Job Sheets', rowsNaming(jobSheets, jobSheets.paperItemId));
     this.usage.provide('Job Cards', rowsNaming(jobCards, jobCards.paperItemId));
     this.settings.define({
@@ -103,6 +106,8 @@ export class ProductionModule implements OnModuleInit {
           approve: { from: ['pending_approval'], to: 'approved', label: 'approve' },
           reject: { from: ['pending_approval'], to: 'draft', label: 'reject', requiresReason: true },
           recall: { from: ['pending_approval'], to: 'draft', label: 'take back' },
+          // Its Job Sheet reopened to be changed: what was checked and approved is no longer the plan
+          sheet_reopened: { from: ['pending_approval', 'approved'], to: 'draft', label: 'back to draft, its Job Sheet reopened', requiresReason: true },
           cancel: { from: ['draft', 'pending_approval', 'approved'], to: 'cancelled', label: 'cancel', requiresReason: true, requiresNoOpenSuccessors: true },
         },
       }),

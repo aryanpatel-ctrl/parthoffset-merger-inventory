@@ -6,7 +6,7 @@ import { DomainError } from '../../core/domain-error';
 import { Ctx } from '../../db/db.service';
 import { reasons } from '../../db/schema';
 import { masterName, optionalText, statusOf, textOf } from '../../common/fields';
-import { REASON_KINDS, reasonCodeOf, reasonKindOf } from './domain/floor';
+import { GRN_REJECT_BUILT_IN, REASON_KINDS, reasonCodeOf, reasonKindOf } from './domain/floor';
 
 export interface ReasonInput { kind?: string; code?: string; label?: string; needsNote?: boolean; reason?: string }
 
@@ -30,6 +30,15 @@ export class ReasonsService {
     const label = masterName(input.label, 'A reason');
     if (input.needsNote !== undefined && typeof input.needsNote !== 'boolean') throw new DomainError('needsNote is true or false', 422);
     await this.assertFree(ctx, kind, code);
+    // The GRN QC's reasons: a company still on the ten built in gets them as its own first, so adding one keeps them
+    if (kind === 'grn_reject' && await this.seedGrnReasons(ctx)) {
+      // It was one of the ten: brought in just now, with its words and note as given
+      const [seeded] = await ctx.tx.select({ id: reasons.id }).from(reasons).where(and(eq(reasons.kind, kind), eq(reasons.code, code))).limit(1);
+      if (seeded) {
+        await ctx.tx.update(reasons).set({ label, needsNote: input.needsNote === true || code === 'OTHER', updatedAt: new Date() }).where(eq(reasons.id, seeded.id));
+        return this.get(ctx, seeded.id);
+      }
+    }
     const [row] = await ctx.tx.insert(reasons).values({ tenantId: ctx.tenantId, kind, code, label, needsNote: input.needsNote === true, createdBy: ctx.userId }).returning({ id: reasons.id });
     await this.audit.record(ctx, { docType: 'REASON', docId: row.id, action: 'create', changes: [{ field: 'code', from: null, to: `${kind} ${code}` }, { field: 'label', from: null, to: label }] });
     return this.get(ctx, row.id);
@@ -57,6 +66,19 @@ export class ReasonsService {
     await ctx.tx.update(reasons).set({ status: to, updatedAt: new Date() }).where(eq(reasons.id, id));
     await this.audit.record(ctx, { docType: 'REASON', docId: id, action: 'update', changes: [{ field: 'status', from: before.status, to }], reason: optionalText(reason, 'Reason') });
     return this.get(ctx, id);
+  }
+
+  /** The ten built in, as the company's own: true when brought in now */
+  private async seedGrnReasons(ctx: Ctx): Promise<boolean> {
+    const [any] = await ctx.tx.select({ id: reasons.id }).from(reasons).where(eq(reasons.kind, 'grn_reject')).limit(1);
+    if (any) return false;
+    const rows = await ctx.tx.insert(reasons).values(Object.entries(GRN_REJECT_BUILT_IN).map(([code, label]) => ({
+      tenantId: ctx.tenantId, kind: 'grn_reject', code: code.toUpperCase(), label, needsNote: code === 'other', createdBy: ctx.userId,
+    }))).onConflictDoNothing().returning({ id: reasons.id, code: reasons.code, label: reasons.label });
+    for (const r of rows) {
+      await this.audit.record(ctx, { docType: 'REASON', docId: r.id, action: 'create', changes: [{ field: 'code', from: null, to: `grn_reject ${r.code}` }, { field: 'label', from: null, to: r.label }], reason: 'The GRN QC\'s ten built-in reasons, brought in with the first own one' });
+    }
+    return true;
   }
 
   async get(ctx: Ctx, id: string) {

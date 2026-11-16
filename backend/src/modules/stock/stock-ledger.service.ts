@@ -218,9 +218,19 @@ export class StockLedgerService {
     const [company] = await ctx.tx.select({ timeZone: companies.timeZone }).from(companies).where(eq(companies.id, companyId as string));
     const { postingDate, moment } = postingMoment(input.postingDate, company.timeZone, new Date(), await this.openFrom(ctx, companyId as string));
     const localDay = localToday(company.timeZone);
-    return this.write(ctx, {
+    const doc = await this.write(ctx, {
       legs, companyId: companyId as string, plantId: plantsUsed.size === 1 ? [...plantsUsed][0] : null, postingDate, moment, today: postingDate === localDay, localDay, checkBatches: true, input, forMrLineId: options.forMrLineId, forMrLineIds: options.forMrLineIds,
     });
+    const moved = { itemIds: [...new Set(legs.map((l) => l.lot.itemId))], locationIds: [...new Set(legs.map((l) => l.lot.storageLocationId))], plantIds: [...plantsUsed] };
+    for (const h of this.postedHandlers) await h(ctx, moved);
+    return doc;
+  }
+
+  private readonly postedHandlers: ((ctx: Ctx, moved: { itemIds: string[]; locationIds: string[]; plantIds: string[] }) => Promise<void>)[] = [];
+
+  /** After every posting, in its transaction: what it moved (the floor top-up checks the floor) */
+  onPosted(handler: (ctx: Ctx, moved: { itemIds: string[]; locationIds: string[]; plantIds: string[] }) => Promise<void>): void {
+    this.postedHandlers.push(handler);
   }
 
   /**

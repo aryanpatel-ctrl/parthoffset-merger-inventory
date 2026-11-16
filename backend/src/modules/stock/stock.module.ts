@@ -16,6 +16,7 @@ import { MrJobHooks } from './mr-job-hooks';
 import { MrController } from './mr.controller';
 import { MrFiguresService } from './mr-figures.service';
 import { PlanningPolicyService } from './planning-policy.service';
+import { FLOOR_TOP_UP, FloorTopUpService } from './floor-top-up.service';
 import { StoragePolicyService } from './storage-policy.service';
 import { MR, MrService, PRQ, PURPOSE_REQUIRED } from './mr.service';
 import { ProcurementHooks } from './procurement-hooks';
@@ -61,7 +62,7 @@ export const MR_LIFECYCLE = defineLifecycle({
 
 const SERVICES = [
   StockLedgerService, StockPeriodService, ReservationService, BatchService, BatchQualityService, StockAdjustmentService, StockCountService, StockTransferService, ProjectedStockService, ReorderService,
-  PlanningPolicyService, StoragePolicyService, MrFiguresService, MrService, MrJobHooks, MaterialIssueService, StockListsService, ProcurementHooks, ReturnHoldHooks,
+  PlanningPolicyService, StoragePolicyService, FloorTopUpService, MrFiguresService, MrService, MrJobHooks, MaterialIssueService, StockListsService, ProcurementHooks, ReturnHoldHooks,
 ];
 
 /**
@@ -79,9 +80,18 @@ const SERVICES = [
   exports: SERVICES,
 })
 export class StockModule implements OnModuleInit {
-  constructor(private readonly types: DocumentTypeRegistry, private readonly settings: SettingsService, private readonly usage: ItemUsageHooks) {}
+  constructor(
+    private readonly types: DocumentTypeRegistry, private readonly settings: SettingsService, private readonly usage: ItemUsageHooks,
+    private readonly ledger: StockLedgerService, private readonly floor: FloorTopUpService,
+  ) {}
 
   onModuleInit(): void {
+    // The floor kept between its Min and Max: a posting that moved a floor item on the floor may ask the store for more
+    this.ledger.onPosted((ctx, moved) => this.floor.afterPosting(ctx, moved));
+    this.settings.define({
+      key: FLOOR_TOP_UP, label: 'A Floor Inventory item below its floor Min asks the store by itself (a draft stock transfer up to its floor Max)',
+      schema: z.enum(['off', 'request']), default: 'request', scopes: ['tenant', 'company', 'plant'],
+    });
     // The documents keeping an item's quantities in its stock unit (the item master asks before its unit changes)
     for (const [where, table, column] of [
       ['stock postings', stockMovements, stockMovements.itemId], ['MRs', mrLines, mrLines.itemId], ['batches', stockBatches, stockBatches.itemId],

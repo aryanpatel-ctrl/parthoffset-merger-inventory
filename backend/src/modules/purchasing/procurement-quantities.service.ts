@@ -2,6 +2,7 @@ import { Injectable } from '@nestjs/common';
 import { SQL, sql } from 'drizzle-orm';
 import { Ctx } from '../../db/db.service';
 import { CLOSED_REORDER } from '../stock/domain/mr-rules';
+import { OpenBuyingLine } from '../stock/procurement-hooks';
 import { OPEN_PO, OPEN_RFQ } from './domain/open-statuses';
 
 /**
@@ -93,6 +94,22 @@ export class ProcurementQuantitiesService {
       where rl.mr_line_id in ${mrLineIds} and fd.status = 'closed' and rd.status in ('pending', 'sent_for_po') and a.quantity - ${awardOrderedSql('a')} > 0`);
     for (const r of res.rows) out.set(r.mr_line_id, [...new Set([...(out.get(r.mr_line_id) ?? []), r.label])]);
     return out;
+  }
+
+  async openLines(ctx: Ctx, mrLineIds: string[]): Promise<OpenBuyingLine[]> {
+    if (!mrLineIds.length) return [];
+    const res = await ctx.tx.execute<{ doc_type: 'RFQ' | 'PO'; doc_id: string; number: string; line_id: string; line_no: number; mr_line_id: string; item_name: string; open: string; uom: string }>(sql`
+      select 'RFQ' as doc_type, d.id as doc_id, coalesce(d.number, 'Draft RFQ') as number, l.id as line_id, l.line_no, l.mr_line_id, i.name as item_name, l.quantity as open, i.stock_uom as uom
+      from rfq_lines l join documents d on d.id = l.rfq_id join items i on i.id = l.item_id
+      where l.mr_line_id in ${mrLineIds} and d.status in ${OPEN_RFQ}
+      union all
+      select 'PO', d.id, coalesce(d.number, 'Draft PO'), l.id, l.line_no, l.mr_line_id, i.name,
+        greatest(0, l.quantity - l.received_qty - l.closed_short_qty), l.uom
+      from po_lines l join documents d on d.id = l.po_id join items i on i.id = l.item_id
+      where l.mr_line_id in ${mrLineIds} and d.status in ${OPEN_PO} and l.status not in ('cancelled', 'closed_short')
+        and l.quantity_stock - l.received_stock - l.closed_short_stock > 0
+      order by 1, 3, 5`);
+    return res.rows.map((r) => ({ docType: r.doc_type, docId: r.doc_id, number: r.number, lineId: r.line_id, lineNo: Number(r.line_no), mrLineId: r.mr_line_id, itemName: r.item_name, open: Math.round(Number(r.open) * 1000) / 1000, uom: r.uom }));
   }
 
   async onOrderOfItems(ctx: Ctx, companyId: string, itemIds: string[]) {

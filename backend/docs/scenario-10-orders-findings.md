@@ -73,3 +73,29 @@ All five POs are received. Every Job Card's MR is approved; JC-9's (order 10) is
 - RFQ → PO loses the order on the PO line.
 - The MR counts a return twice and stays partly received for good; the debit note is not linked to the bill.
 - A rejected inspection blocks the receipt; rejected stock is valued at 0.
+
+## What was done about each gap (2026-11-16)
+
+Tests: `test/scenario-findings.test.ts` (1, 2, 3, 4, 6, 8, 9) and `test/production.test.ts`, Gang Jobs (5).
+
+1. **Done.**
+   - The Job Card's cancel names every open RFQ and PO line still buying for it (`openBuying`, and in the cancel message), and notes it on each document's change log.
+   - The PO read marks those lines (`jobCancelled`). The PO page says what to do for the PO's state: close short (partly received), take the line off (revise), cancel the PO (nothing of it still needed), or let it come in as free stock. Nothing is cancelled for the buyer.
+2. **Done.**
+   - `po_lines`, `purchase_return_lines` and `debit_note_lines` keep `hsn_code`, frozen when the line is made: the PO from the item, the return and the debit note from the PO line. Printed on the PO (PDF and print) and on the debit note PDF.
+   - Setting `masters.hsn_min_digits` (4, 6 or 8; default 4): checked when an item is made or its HSN changes, so old 4-digit items still edit.
+3. **Done, one choice kept.**
+   - The job's MR line names the re-order MRs asking again (`reorderedOn`); its page says "100 Sheets short, asked again on MR-…".
+   - Still one re-order MR per job, not one per return. Each job's MR holds and cancels with its job: merged, a cancelled job's share would go on holding stock and being bought. The RFQ already puts both lines on one PO.
+4. **Done.**
+   - The storage policy's floor Min, Max and "filled from" are now read. A posting that moves a Floor Inventory item on the floor below its Min raises a draft stock transfer from the store up to the Max: the store's request, submitted when the goods move.
+   - A draft already asking counts as coming, so nothing is asked twice. Setting `stock.floor_top_up`: request (default) or off.
+   - The Storage Policies page lists what is below its Min, with "Ask the store".
+   - Holds stay per item and plant (store and floor together): what a plant has is what it can hold. The floor is kept stocked instead.
+5. **Done.** Reopening a sheet takes its Gang Job, if approved or waiting, back to draft (the approval request withdrawn, its reason in the log); it is approved again after the change. Before, the reopen was refused while the Gang Job stood.
+6. **Done.**
+   - Reason kind `grn_reject` in the Reasons master, seeded with the ten for each company. A company with none uses the ten; its first own reason brings the ten in with it.
+   - The GRN QC, the screens' list, the debit note PDF and the mails read the company's.
+7. **Done.** The printed PO merges lines of one item at one rate, with "4 requirements: 1,350 + 1,080 + …" under it, as the PDF already did. Inside, the lines stay one per job.
+8. **Done.** A PO made without a mode of transport takes its supplier's last PO's, else setting `purchasing.default_mode_of_transport` (plant; default road; empty: filled by hand).
+9. **Done.** "Return all" on the review of rejected goods: nothing kept, retested or scrapped; the note in the change log.

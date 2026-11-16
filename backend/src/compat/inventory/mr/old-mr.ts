@@ -132,6 +132,7 @@ export const oldMrLine = (l: PlatformMrLine, index: number, c: LineContext) => {
     itemCode: l.itemCode, itemName: l.itemName, hsnCode: l.hsnCode, specification: l.specification || '',
     quantity: l.entryQuantity, unit: l.entryUom, stockUom: l.uom, conversionFactor: l.entryQuantity > 0 ? r6(l.quantity / l.entryQuantity) : 1,
     issuedQty: inLineUnit(l, l.issuedQty), reorderedQty: inLineUnit(l, l.reorderedQty), replacedQty: inLineUnit(l, l.reorderedQty),
+    reorderedOn: (l.reorderedOn ?? []).map((r) => ({ ...r, quantity: inLineUnit(l, r.quantity) })),
     poQty: f ? inLineUnit(l, f.onOrder + f.received) : 0,
     ...(f ? { availableStock: inLineUnit(l, f.available), comingQty: inLineUnit(l, f.coming), comingOn: f.comingOn, onBuyingList: inLineUnit(l, f.onBuyingList) } : {}),
     // A Job Card's MR waiting for its review: an approved item its Job Card now asks more of waits for a decision on the

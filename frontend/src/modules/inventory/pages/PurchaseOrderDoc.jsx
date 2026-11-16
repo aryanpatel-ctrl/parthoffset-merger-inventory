@@ -10,7 +10,7 @@ import {
   DocPage, StatusIndicator, FieldSection, FieldGrid, ConnectionsPanel, ActivityFeed, formatDate, formatNumber,
 } from "../../../shared/doc";
 import CustomSupplierModel from "../../../shared/components/modals/CustomSupplierModel";
-import { poLateNote, withLateNote, withOverdueNote } from "../utils/lateDelivery";
+import { poLateNote, withJobCancelledNote, withLateNote, withOverdueNote } from "../utils/lateDelivery";
 import { ReasonDialog, StepBar, POSummaryBox, PoSupplierPanel, SendPoDialog, ShortCloseDialog, DeliveryScheduleEditor } from "../components";
 import PoItemsGrid from "../components/po/PoItemsGrid";
 import usePoEditor from "../components/po/usePoEditor";
@@ -429,7 +429,7 @@ export default function PurchaseOrderDoc({ preview = false } = {}) {
     : stepView.viewStep ? null
     : fieldEditing && sendTried && sendProblems.length ? { color: "orange", text: `To send this PO, complete: ${sendProblems.join(" · ")}. Then click Send to supplier again.` }
       : fieldEditing ? { color: "blue", text: can.send ? "Check the PO. Save your changes, then Send to supplier: it gets its PO number then." : "Check the PO and save your changes." }
-      : withOverdueNote(withLateNote(poNotice(po, { canSend: can.send, canApprove: can.approve }), poLateNote(po)), po);
+      : withJobCancelledNote(withOverdueNote(withLateNote(poNotice(po, { canSend: can.send, canApprove: can.approve }), poLateNote(po)), po), po);
 
   // ---------------------------------------------------------------- fields
   const fields = po ? poFieldColumns({ po, editor: fieldEditing ? editor : null, labelOf, options, onAddSupplier: () => setSupplierModalOpen(true) }) : null;

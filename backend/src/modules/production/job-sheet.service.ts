@@ -514,6 +514,9 @@ export class JobSheetService {
     const sheet = await this.locked(ctx, id);
     const cards = await this.liveCards(ctx, id);
     if (cards.length) throw new DomainError(`Can't reopen ${sheet.number}: Job Card ${cards.map((c) => `${c.label} (${c.status})`).join(', ')} is made from it. Cancel it first.`, 409);
+    // Its Gang Job's checks and approval were of the sheet as it was: back to draft first (its link to the sheet let
+    // go), approved again after the change
+    await this.hooks.runReopened(ctx, { sheetId: id, sheetNumber: sheet.number, reason: reason?.trim() || null });
     await this.docs.transition(ctx, { id, action: 'reopen', reason });
     await ctx.tx.update(jobSheetRows).set({ completedQty: 0, artworkVersion: null }).where(eq(jobSheetRows.sheetId, id));
     await ctx.tx.update(jobSheetBatches).set({ completedQty: 0 })

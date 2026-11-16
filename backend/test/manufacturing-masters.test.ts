@@ -234,7 +234,7 @@ describe('the shop floor: reasons, shifts and people (M0c)', () => {
     // The same code in another kind is another reason; twice in one kind refused
     expect((await post('head', '/reasons', { kind: 'qc_reject', code: 'OTHER', label: 'Other' })).status).toBe(201);
     expect((await post('head', '/reasons', { kind: 'waste', code: 'other', label: 'Again' })).body.message).toBe('Waste reason OTHER already exists');
-    expect((await post('head', '/reasons', { kind: 'breakdown', code: 'X', label: 'X' })).body.message).toBe('A reason is for one of: waste, downtime, qc_reject, close_short, reprint (not breakdown)');
+    expect((await post('head', '/reasons', { kind: 'breakdown', code: 'X', label: 'X' })).body.message).toBe('A reason is for one of: waste, downtime, qc_reject, close_short, reprint, grn_reject (not breakdown)');
     expect((await post('head', '/reasons', { kind: 'waste', code: 'tear!', label: 'X' })).body.message).toBe('A reason\'s code: capital letters, digits, - or _, up to 20 characters');
     expect((await get('viewer', '/reasons?kind=waste')).body.data.map((r: { code: string; needsNote: boolean }) => [r.code, r.needsNote])).toEqual([['OTHER', true], ['PAPER_TEAR', false]]);
     expect((await patch('head', `/reasons/${tear.body.data.id}`, { label: 'Paper torn at the feeder', needsNote: true })).body.data).toMatchObject({ label: 'Paper torn at the feeder', needsNote: true });
@@ -575,7 +575,7 @@ describe('standard values, the standard routing and the starting values', () => 
     expect(routing.steps.filter((s: { workCentreName: string | null }) => s.workCentreName).map((s: { operation: string; workCentreName: string }) => [s.operation, s.workCentreName]))
       .toEqual([['sheeting', 'Cutting'], ['printing', 'Heidelberg CD 102'], ['coating', 'Coating'], ['gang_separation', 'Cutting'], ['lamination', 'Thermal Laminator'], ['foil', 'Foil Stamping'], ['spot_uv', 'Spot UV'], ['emboss', 'Emboss'],
         ['die_cut', 'Bobst SP 102'], ['die_cut_emboss', 'Bobst SP 102'], ['guillotine', 'Cutting'], ['stripping', 'Stripping'], ['pasting', 'Pasting'], ['folding', 'Folding'], ['binding', 'Binding'], ['packing', 'Packing']]);
-    expect([r.reasons.added.length, r.reasons.kept, r.shifts.added]).toEqual([23, [], ['Day', 'Night']]);
+    expect([r.reasons.added.length, r.reasons.kept, r.shifts.added]).toEqual([33, [], ['Day', 'Night']]);
     expect(r.materialRules).toMatch(/^Not loaded/);
     // Its manufacturing places, made as they were missing
     expect([r.places.added, r.places.kept]).toEqual([['Work in process', 'Finished goods store', 'Scrap yard'], []]);
@@ -586,7 +586,7 @@ describe('standard values, the standard routing and the starting values', () => 
     expect(standards.filter((s: { source: string }) => s.source === 'estimate').length).toBe(15);
     // Each through its master: its change document
     const [{ n }] = (await owner.query(`select count(*)::int as n from change_log where doc_type in ('OPERATION_STANDARD', 'REASON', 'SHIFT', 'ROUTING') and action = 'create'`)).rows;
-    expect(n).toBe(1 + 1 + 15 + 1 + 23 + 2);
+    expect(n).toBe(1 + 1 + 15 + 1 + 33 + 2);
 
     // Loaded again: nothing added
     const twice = (await post('head', '/manufacturing-baseline', {})).body.data;
