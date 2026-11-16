@@ -33,7 +33,7 @@ export default function ProductionJobs() {
   const total = paging?.total ?? report.list.length;
   const from = total ? (report.page - 1) * LIMIT + 1 : 0;
   const to = Math.min(total, report.page * LIMIT);
-  const head = ["Job", "Status", "Product", "Pieces", "Press", "Operation Cards", ""];
+  const head = ["Job", "Status", "Product", "Pieces", "Produced", "Press", "Operation Cards", ""];
 
   return (
     <Box bg="bg.subtle" minH="100%" data-testid="production-jobs">
@@ -59,7 +59,7 @@ export default function ProductionJobs() {
           <Box overflowX="auto">
             <Table size="sm">
               <Thead bg="bg.subtle">
-                <Tr>{head.map((h, i) => <Th key={h || i} isNumeric={["Pieces", "Operation Cards"].includes(h)} color="fg.subtle" fontWeight="medium" textTransform="none" letterSpacing="normal" fontSize="xs" borderColor={LINE}>{h}</Th>)}</Tr>
+                <Tr>{head.map((h, i) => <Th key={h || i} isNumeric={["Pieces", "Produced", "Operation Cards"].includes(h)} color="fg.subtle" fontWeight="medium" textTransform="none" letterSpacing="normal" fontSize="xs" borderColor={LINE}>{h}</Th>)}</Tr>
               </Thead>
               <Tbody>
                 {report.isLoading && [0, 1, 2].map((n) => <Tr key={n}><Td colSpan={head.length} borderColor={LINE}><Skeleton h="18px" /></Td></Tr>)}
@@ -77,6 +77,10 @@ export default function ProductionJobs() {
                     <Td borderColor={LINE}><IndicatorPill type="job" doc={r} /></Td>
                     <Td borderColor={LINE} fontSize="sm" maxW="18rem"><Text noOfLines={1}>{r.products.join(", ")}</Text></Td>
                     <Td borderColor={LINE} fontSize="sm" isNumeric>{formatNumber(r.pieces)}</Td>
+                    {/* ERPNext's list: produced against the quantity */}
+                    <Td borderColor={LINE} fontSize="sm" isNumeric data-testid={`job-produced-${r.number}`}>
+                      {r.produced ? <><Text as="span">{formatNumber(r.produced)}</Text><Text as="span" fontSize="xs" color="fg.subtle">{` · ${Math.min(100, Math.round((r.produced / Math.max(1, r.pieces)) * 100))}%`}</Text></> : <Text as="span" color="fg.subtle">—</Text>}
+                    </Td>
                     <Td borderColor={LINE} fontSize="sm">{r.press || <Text as="span" color="fg.subtle">—</Text>}</Td>
                     <Td borderColor={LINE} fontSize="sm" isNumeric>{r.steps ? formatNumber(r.steps) : ""}</Td>
                     <Td borderColor={LINE} fontSize="xs" color="fg.subtle" whiteSpace="nowrap" textAlign="right">{r.createdAt ? timeAgo(r.createdAt, { mini: true }) : ""}</Td>

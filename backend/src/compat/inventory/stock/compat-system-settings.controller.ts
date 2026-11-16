@@ -22,6 +22,7 @@ import { CHARGES_GST } from '../../../modules/receiving/debit-note.service';
 import { BATCH_REQUIRED, COUNT_TOLERANCE_PERCENT, OVER_RECEIPT_PERCENT } from '../../../modules/receiving/grn.service';
 import { AGING_RETEST_DAYS } from '../../../modules/reports/stock-reports.service';
 import { ORDER_LEAD_DAYS, ORDER_MAX_DAYS_BACK } from '../../../modules/sales/orders.service';
+import { OVER_DELIVERY_PCT } from '../../../modules/dispatch/dispatch.service';
 import { JOB_DEMAND_BUTTON, JOB_DEMAND_REVIEW } from '../../../modules/production/domain/job-demand';
 import { PURPOSE_REQUIRED } from '../../../modules/stock/mr.service';
 import { OPEN_MONTHS_BACK } from '../../../modules/stock/stock-ledger.service';
@@ -99,6 +100,8 @@ export const SHOWN: Record<string, Shown> = {
   [AGING_RETEST_DAYS]: { group: STOCK },
   [ORDER_MAX_DAYS_BACK]: { group: LINKS, wholeBusiness: true },
   [ORDER_LEAD_DAYS]: { group: LINKS },
+  // Acted on at a dispatch's lines (ERPNext: over delivery allowance)
+  [OVER_DELIVERY_PCT]: { group: LINKS },
   [ARTWORK_LINK_DAYS]: { group: LINKS },
   [ARTWORK_PREPRESS_REQUIRED]: { group: LINKS },
   [PS_LINK_DAYS]: { group: LINKS },

@@ -21,7 +21,7 @@ import { OrgService } from '../src/core/org/org.service';
 import { SettingsService } from '../src/core/settings/settings.service';
 import { gstinCheckChar } from '../src/core/tax/gstin';
 import { Ctx, DbService } from '../src/db/db.service';
-import { DispatchInput, DispatchService } from '../src/modules/dispatch/dispatch.service';
+import { DispatchInput, DispatchService, OVER_DELIVERY_PCT } from '../src/modules/dispatch/dispatch.service';
 import { ShippingLabelService } from '../src/modules/dispatch/shipping-label.service';
 import { localToday } from '../src/common/local-dates';
 import { CategoriesService } from '../src/modules/masters/categories.service';
@@ -255,6 +255,14 @@ describe('dispatching', () => {
     expect(await refusal(inT((ctx) => app.get(OrdersService).cancel(ctx, o.order.id, 'client cancelled')))).toMatch(new RegExp(`${d1.number} \\(dispatched\\)`));
     expect((await send([{ orderId: o.order.id, dispatchQty: 6000 }])).lines[0].status).toBe('Completed');
     expect((await orderOf(o.order.id)).status).toBe('closed');
+  });
+
+  test('the over-delivery allowance (ERPNext): set, a line goes at most that % above what was ordered, even when more was produced; none, up to what was produced', async () => {
+    const o = await produced({}, 10500);
+    await inT((ctx) => app.get(SettingsService).set(ctx, OVER_DELIVERY_PCT, 2));
+    expect(await refusal(send([{ orderId: o.order.id, dispatchQty: 10300 }], { challanNo: 'DC/301' }))).toMatch(/at most 10200 more can go: 10000 ordered, 0 dispatched, and the plant lets 2% more than ordered go/);
+    const d = await send([{ orderId: o.order.id, dispatchQty: 10200 }], { challanNo: 'DC/302' });
+    expect(d.lines[0]).toMatchObject({ dispatchQty: 10200, status: 'Completed (Extra)' });
   });
 
   test('an order in batches per batch: closed when every batch has gone; its quantity never below what went; a batch on a dispatch never taken off, one only on a cancelled dispatch cleared', async () => {

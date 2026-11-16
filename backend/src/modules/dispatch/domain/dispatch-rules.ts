@@ -46,9 +46,10 @@ export interface LineFigures {
 
 /**
  * A line's quantity checked against its order (batch): up to what was produced, beyond what was ordered too (Completed
- * (Extra)). Returns the figures the line keeps (point in time)
+ * (Extra)) unless the plant caps it (`overPct`: ERPNext's over delivery allowance, at most that % above what was ordered;
+ * none: no cap but what was produced). Returns the figures the line keeps (point in time)
  */
-export const checkLine = (label: string, quantity: number, f: LineFigures) => {
+export const checkLine = (label: string, quantity: number, f: LineFigures, overPct: number | null = null) => {
   if (f.produced <= 0) throw new DomainError(`${label}: nothing is produced for it yet`, 409);
   if (f.dispatched >= f.ordered && f.dispatched >= f.produced) {
     throw new DomainError(`${label} is fully dispatched (${f.dispatched} of ${f.ordered}) and nothing more is produced for it (${f.produced} produced): more goes once its Job Cards make more`, 409);
@@ -58,6 +59,10 @@ export const checkLine = (label: string, quantity: number, f: LineFigures) => {
     throw new DomainError(`${label}: at most ${left} more can go (${f.produced} produced, ${f.dispatched} dispatched)`, 422);
   }
   const shipped = f.dispatched + quantity;
+  if (overPct !== null && overPct !== undefined) {
+    const cap = Math.floor(f.ordered * (1 + overPct / 100));
+    if (shipped > cap) throw new DomainError(`${label}: at most ${Math.max(0, cap - f.dispatched)} more can go: ${f.ordered} ordered, ${f.dispatched} dispatched, and the plant lets ${overPct}% more than ordered go`, 422);
+  }
   return { ordered: f.ordered, produced: f.produced, alreadyDispatched: f.dispatched, balance: balanceOf(f.ordered, shipped), lineStatus: lineStatusOf(f.ordered, shipped) };
 };
 

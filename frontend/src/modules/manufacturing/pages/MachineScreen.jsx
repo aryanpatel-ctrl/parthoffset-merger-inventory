@@ -6,6 +6,7 @@ import apiClient from "../../../api/client";
 import { usePermission } from "../../../hooks/usePermission";
 import { useDocAction } from "../../../shared/doc/useFlowDoc";
 import { formatNumber } from "../../../shared/doc/format.js";
+import { ProgressBar } from "../../../shared/doc";
 import { ErpCard, ErpHeadline, ErpPageHead, ErpSidebar, IndicatorPill } from "../../../shared/erp";
 import EntryDialog from "../components/EntryDialog";
 import StartDialog from "../components/StartDialog";
@@ -99,6 +100,7 @@ export default function MachineScreen() {
                 <Text fontSize="sm" color="fg.subtle">Running</Text>
                 <Text fontSize="2xl" fontWeight="semibold" color="fg.heading">{`${r.number} · ${r.operation}`}</Text>
                 <Text fontSize="md" color="fg.muted">{`${r.jobNumber} · ${formatNumber(r.good)} good of ${formatNumber(r.plannedIn)} ${r.unitIn}`}</Text>
+                <Box mt={3} maxW="28rem"><ProgressBar label="Done" unit={r.unitIn} total={r.plannedIn} testId="machine-progress" parts={[{ key: "good", label: "good", value: r.good, color: "green" }]} /></Box>
               </Box>
               <Text fontSize="5xl" fontWeight="semibold" fontFamily="mono" color="indicator.green.fg" data-testid="machine-timer">{clock(elapsed)}</Text>
               {mayRun && (

@@ -263,6 +263,7 @@ export const ROUTES = [
 
   // ---------------- Manufacturing: rebuilt on the ERPNext flow (backend/docs/manufacturing-erp-flow.md) ----------------
   { path: "/manufacturing/jobs", component: P.ProductionJobs, permission: "jobcardgenerate_read", title: "Production Jobs", module: MANUFACTURING },
+  { path: "/manufacturing/jobs/:id/pick-list", component: P.PickList, permission: "jobcardgenerate_read", title: "Pick List", module: MANUFACTURING, parent: "/manufacturing/jobs" },
   { path: "/manufacturing/jobs/:id", component: P.ProductionJobDoc, permission: "jobcardgenerate_read", title: "Production Job", module: MANUFACTURING, parent: "/manufacturing/jobs", docPage: true },
   { path: "/manufacturing/quality", component: P.FgQualityChecks, permission: "jobcardgenerate_read", title: "FG Quality Checks", module: MANUFACTURING },
   { path: "/manufacturing/quality/:id", component: P.FgQualityCheckDoc, permission: "jobcardgenerate_read", title: "FG Quality Check", module: MANUFACTURING, parent: "/manufacturing/quality", docPage: true },
@@ -272,6 +273,7 @@ export const ROUTES = [
   { path: "/manufacturing/job-work", component: P.JobWorkChallans, permission: "jobcardgenerate_read", title: "Job Work Challans", module: MANUFACTURING },
   { path: "/manufacturing/job-work/:id", component: P.JobWorkChallanDoc, permission: "jobcardgenerate_read", title: "Job Work Challan", module: MANUFACTURING, parent: "/manufacturing/job-work", docPage: true },
   { path: "/manufacturing/scrap", component: P.ScrapYard, permission: "jobcardgenerate_read", title: "Scrap Yard", module: MANUFACTURING },
+  { path: "/manufacturing/in-process-checks/:id", component: P.ProcessQcDoc, permission: "jobcardgenerate_read", title: "In-process Quality Check", module: MANUFACTURING, parent: "/manufacturing/operation-cards", docPage: true },
   { path: "/manufacturing/qc-check-lists", component: P.QcCheckLists, permission: "jobcardgenerate_read", title: "QC Check Lists", module: MANUFACTURING },
   { path: "/manufacturing/floor", component: P.PlantFloor, permission: "jobcardgenerate_read", title: "Plant Floor", module: MANUFACTURING },
   { path: "/manufacturing/machines/:id", component: P.MachineScreen, permission: "jobcardgenerate_read", title: "Machine", module: MANUFACTURING, parent: "/manufacturing/floor" },
