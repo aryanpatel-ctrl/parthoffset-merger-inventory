@@ -1,4 +1,4 @@
-import { bigint, foreignKey, index, jsonb, pgTable, primaryKey, text, timestamp, unique, uniqueIndex, uuid } from 'drizzle-orm/pg-core';
+import { bigint, check, foreignKey, index, jsonb, pgTable, primaryKey, text, timestamp, unique, uniqueIndex, uuid } from 'drizzle-orm/pg-core';
 import { sql } from 'drizzle-orm';
 import { tenants, users } from './core';
 import { companies, plants } from './org';
@@ -64,6 +64,10 @@ export const changeLog = pgTable('change_log', {
   // (DbService.forTenant from the signed-in session), never by the code that records the change
   impersonatedBy: uuid('impersonated_by').default(sql`nullif(current_setting('app.impersonator_id', true), '')::uuid`),
   at: timestamp('at', { withTimezone: true }).notNull().defaultNow(),
+  // What kind of entry (core/audit: save, step, event, print…; null on rows written before 0146) and its facts: the
+  // lifecycle action and its label, the document it was made from, an event's words
+  kind: text('kind'),
+  meta: jsonb('meta').notNull().default(sql`'{}'::jsonb`),
 }, (t) => [
   index('change_log_doc').on(t.tenantId, t.docId, t.at),
   // Who changed what: by user, by document type (the audit views)
@@ -99,4 +103,20 @@ export const numberRangeCounters = pgTable('number_range_counters', {
 }, (t) => [
   primaryKey({ columns: [t.tenantId, t.docType, t.companyId, t.periodKey] }),
   foreignKey({ name: 'number_range_counters_company_fk', columns: [t.tenantId, t.companyId], foreignColumns: [companies.tenantId, companies.id] }),
+]);
+
+/** A comment left on a document or record (Frappe: Comment in the form timeline); removed by its writer, never edited */
+export const docComments = pgTable('doc_comments', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  tenantId: uuid('tenant_id').notNull().references(() => tenants.id),
+  docType: text('doc_type').notNull(),
+  docId: uuid('doc_id').notNull(),
+  body: text('body').notNull(),
+  userId: uuid('user_id'),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  deletedAt: timestamp('deleted_at', { withTimezone: true }),
+  deletedBy: uuid('deleted_by'),
+}, (t) => [
+  index('doc_comments_doc').on(t.tenantId, t.docId, t.createdAt),
+  check('doc_comments_body', sql`length(btrim(${t.body})) between 1 and 4000`),
 ]);

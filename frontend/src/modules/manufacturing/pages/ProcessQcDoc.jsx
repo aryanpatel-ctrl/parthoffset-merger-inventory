@@ -10,6 +10,7 @@ import DocNotFound from "../../../shared/doc/DocNotFound";
 import { useDocAction, useFlowDoc } from "../../../shared/doc/useFlowDoc";
 import { openPdf } from "../../../shared/doc/openPdf";
 import { formatDate, formatNumber, timeAgo } from "../../../shared/doc/format.js";
+import DocTimeline from "../../../shared/doc/DocTimeline";
 import { ErpCard, ErpGrid, ErpHeadline, ErpPageHead, ErpSection, ErpSidebar, IndicatorPill } from "../../../shared/erp";
 
 const RESULT = { pass: ["Pass", "green"], fail: ["Fail", "red"], na: ["Not applicable", "gray"] };
@@ -68,6 +69,7 @@ export default function ProcessQcDoc() {
               ]} />
             </ErpSection>
           </ErpCard>
+          <ErpCard mt={4}><DocTimeline docId={id} testId="pqc-activity" /></ErpCard>
         </Box>
       </Flex>
       <ReasonDialog isOpen={cancelling} title={`Cancel ${q.number}?`} prompt="The check no longer counts on its card."

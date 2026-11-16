@@ -12,6 +12,7 @@ import { useDocAction, useFlowDoc } from "../../../shared/doc/useFlowDoc";
 import { openPdf } from "../../../shared/doc/openPdf";
 import { formatDate, formatNumber, timeAgo } from "../../../shared/doc/format.js";
 import { ErpCard, ErpGrid, ErpHeadline, ErpPageHead, ErpSection, ErpSidebar, IndicatorPill } from "../../../shared/erp";
+import DocTimeline from "../../../shared/doc/DocTimeline";
 import FieldsDialog from "../components/FieldsDialog";
 
 const RESULT = { pass: ["Pass", "green"], fail: ["Fail", "red"], na: ["Not applicable", "gray"] };
@@ -100,6 +101,7 @@ export default function FgQualityCheckDoc() {
               ) },
             ]} />
           </ErpCard>
+          <ErpCard mt={4}><DocTimeline docId={id} testId="fqc-activity" /></ErpCard>
         </Box>
       </Flex>
       <FieldsDialog isOpen={reworking} onClose={() => setReworking(false)} title={`Rework the rejected pieces of ${fqc.number}`} testId="rework-dialog" busy={busy} saveLabel="Make rework card"

@@ -10,12 +10,13 @@ import DocLoading from "../../../shared/doc/DocLoading";
 import DocNotFound from "../../../shared/doc/DocNotFound";
 import { useDocAction, useFlowDoc } from "../../../shared/doc/useFlowDoc";
 import { formatDate, formatNumber, timeAgo } from "../../../shared/doc/format.js";
-import { ErpCard, ErpFields, ErpGrid, ErpHeadline, ErpPageHead, ErpSection, ErpSidebar, ErpTimeline, IndicatorPill } from "../../../shared/erp";
-import { FLOW_STEPS, historyWords, metaOf, useDocTrail } from "../../order/components/DocTrail";
+import { ErpCard, ErpFields, ErpGrid, ErpHeadline, ErpPageHead, ErpSection, ErpSidebar, IndicatorPill } from "../../../shared/erp";
+import { FLOW_STEPS, metaOf, useDocTrail } from "../../order/components/DocTrail";
 import JobMaterials from "../../process_approval/components/JobMaterials";
 import CloseJobDialog, { ClosureFigures } from "../components/CloseJobDialog";
 import FinishDialog from "../components/FinishDialog";
 import JobCostSheet from "../components/JobCostSheet";
+import DocTimeline from "../../../shared/doc/DocTimeline";
 import FieldsDialog from "../components/FieldsDialog";
 
 /** One figure of the dashboard: its label small, its value large */
@@ -282,12 +283,7 @@ export default function ProductionJobDoc() {
     </Box>
   );
 
-  const activity = (
-    <Box px={{ base: 3, md: 5 }} py={4}>
-      <ErpTimeline testId="job-activity" when={(at) => timeAgo(at)}
-        items={[...(trail?.history || [])].reverse().map((h, i) => ({ key: `${h.at}-${i}`, by: h.by, text: historyWords(h).replace(/^(\w)/, (c) => c.toLowerCase()), at: h.at, detail: h.reason || undefined }))} />
-    </Box>
-  );
+  const activity = <DocTimeline docId={id} testId="job-activity" />;
 
   const ask = asking ? ASKS[asking] : null;
   return (

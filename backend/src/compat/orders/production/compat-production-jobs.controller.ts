@@ -1,5 +1,6 @@
 import { Body, Get, HttpCode, Param, Post, Query, Res } from '@nestjs/common';
 import type { Response } from 'express';
+import { AuditService } from '../../../core/audit/audit.service';
 import { CompanyProfileService } from '../../../integration/company-profile.service';
 import { pickListPdf } from '../../../integration/pdf/manufacturing-pdfs';
 import { Principal } from '../../../core/authz/authz';
@@ -30,7 +31,7 @@ const reasonOf = (b: Body) => (typeof b?.reason === 'string' ? b.reason : null);
  */
 @CompatController('production-jobs')
 export class CompatProductionJobsController {
-  constructor(private readonly db: DbService, private readonly docs: DocumentService, private readonly jobs: ProductionJobService, private readonly receipts: ProductionReceiptService, private readonly costs: JobCostService, private readonly rework: ReworkService, private readonly planning: MachinePlanningService, private readonly profiles: CompanyProfileService) {}
+  constructor(private readonly db: DbService, private readonly docs: DocumentService, private readonly jobs: ProductionJobService, private readonly receipts: ProductionReceiptService, private readonly costs: JobCostService, private readonly rework: ReworkService, private readonly planning: MachinePlanningService, private readonly profiles: CompanyProfileService, private readonly audit: AuditService) {}
 
   /** The list: ?status= one of open, not_started, in_process, stopped, completed, closed (none: all of them), ?q=, ?plantId= (none: every plant the user may see) */
   @Get()
@@ -163,9 +164,10 @@ export class CompatProductionJobsController {
   @Get(':id/pick-list/pdf')
   @RequirePermission(`${CARD}_read`)
   async pickListPdf(@Auth() who: Principal, @Param('id') id: string, @Res() res: Response) {
-    const file = await readAs(this.db, who, async (ctx) => {
+    const file = await runAs(this.db, who, async (ctx) => {
       const uuid = await ownedDoc(this.docs, ctx, who, id, JOB_CARD, `${CARD}_read`, NOT_FOUND);
       const p = await this.jobs.pickList(ctx, uuid);
+      await this.audit.printed(ctx, { docType: JOB_CARD, docId: uuid, format: 'pdf' });
       return {
         name: fileNameOf(`Pick-List-${p.job.number}`),
         content: await pickListPdf({ ...await headOf(ctx, this.profiles, (await this.docs.get(ctx, uuid)).companyId), jobNumber: p.job.number ?? '', today: String(p.today), walk: p.walk, short: p.short }),

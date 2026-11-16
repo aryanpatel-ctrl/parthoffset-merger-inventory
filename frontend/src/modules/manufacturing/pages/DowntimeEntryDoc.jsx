@@ -9,6 +9,7 @@ import DocLoading from "../../../shared/doc/DocLoading";
 import DocNotFound from "../../../shared/doc/DocNotFound";
 import { useDocAction, useFlowDoc } from "../../../shared/doc/useFlowDoc";
 import { formatNumber, timeAgo } from "../../../shared/doc/format.js";
+import DocTimeline from "../../../shared/doc/DocTimeline";
 import { ErpCard, ErpHeadline, ErpPageHead, ErpSection, ErpSidebar, IndicatorPill } from "../../../shared/erp";
 
 const field = { size: "sm", bg: "bg.subtle", border: "1px solid", borderColor: "border.default" };
@@ -163,6 +164,7 @@ export default function DowntimeEntryDoc() {
             {editable && missing && <Text mt={3} fontSize="xs" color="fg.subtle" data-testid="dte-missing">{missing}</Text>}
           </ErpSection>
         </ErpCard>
+        {!isNew && <ErpCard mt={4}><DocTimeline docId={id} testId="dte-activity" /></ErpCard>}
       </Flex>
       {!isNew && (
         <ReasonDialog isOpen={cancelling} title={`Cancel ${doc.number}?`} prompt="It counts in no downtime. Its history is kept."

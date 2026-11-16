@@ -12,6 +12,7 @@ import { openPdf } from "../../../shared/doc/openPdf";
 import { formatDate, formatMoney, formatNumber, timeAgo } from "../../../shared/doc/format.js";
 import { ErpCard, ErpGrid, ErpHeadline, ErpPageHead, ErpSection, ErpSidebar, IndicatorPill } from "../../../shared/erp";
 import { InwardDialog } from "../components/JobWorkDialogs";
+import DocTimeline from "../../../shared/doc/DocTimeline";
 import FieldsDialog from "../components/FieldsDialog";
 
 /** One figure: its label small, its value large */
@@ -112,6 +113,7 @@ export default function JobWorkChallanDoc() {
               ]} />
             </ErpSection>
           </ErpCard>
+          <ErpCard mt={4}><DocTimeline docId={id} testId="jwc-activity" /></ErpCard>
         </Box>
       </Flex>
       <FieldsDialog isOpen={billing} onClose={() => setBilling(false)} title={`${ch.supplierName}'s bill for ${ch.number}`} testId="bill-dialog" busy={busy} saveLabel="Record bill"

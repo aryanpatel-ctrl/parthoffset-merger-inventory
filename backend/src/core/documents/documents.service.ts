@@ -105,7 +105,7 @@ export class DocumentService {
       id: doc.id, tenantId: ctx.tenantId, docType: doc.docType, number, status, companyId: doc.companyId, plantId: doc.plantId ?? null, createdBy: ctx.userId,
     });
     if (doc.from) await this.link(ctx, { fromId: doc.from.id, toId: doc.id, relation: doc.from.relation || 'created_from' });
-    await this.audit.record(ctx, { docType: doc.docType, docId: doc.id, action: 'create', changes: [{ field: 'status', from: null, to: status }, ...(number ? [{ field: 'number', from: null, to: number }] : [])], reason: doc.reason ?? null });
+    await this.audit.record(ctx, { docType: doc.docType, docId: doc.id, action: 'create', changes: [{ field: 'status', from: null, to: status }, ...(number ? [{ field: 'number', from: null, to: number }] : [])], reason: doc.reason ?? null, meta: doc.from ? { from: { id: doc.from.id, relation: doc.from.relation || 'created_from' } } : {} });
     await this.outbox.publish(ctx, { type: `${doc.docType}.create`, docType: doc.docType, docId: doc.id, payload: { number } });
     return { id: doc.id, number, label: this.labelOf(doc.docType, number), status };
   }
@@ -241,7 +241,8 @@ export class DocumentService {
     const number = !doc.number && def.numberOn === action ? await this.nextFree(ctx, doc.doc_type, doc.company_id) : doc.number;
     await ctx.tx.update(documents).set({ status: to, number, updatedAt: new Date() }).where(eq(documents.id, id));
     const changes = [{ field: 'status', from: doc.status, to }, ...(number !== doc.number ? [{ field: 'number', from: null, to: number }] : [])];
-    await this.audit.record(ctx, { docType: doc.doc_type, docId: id, action: to === 'cancelled' ? 'cancel' : 'transition', changes, reason: reason ?? null });
+    // The action and its label go with the change: the timeline says "submitted this", not a status guessed back
+    await this.audit.record(ctx, { docType: doc.doc_type, docId: id, action: to === 'cancelled' ? 'cancel' : 'transition', changes, reason: reason ?? null, meta: { action, actionLabel: def.lifecycle.actions[action].label ?? action } });
     await this.outbox.publish(ctx, { type: `${doc.doc_type}.${action}`, docType: doc.doc_type, docId: id, payload: { ...(payload ?? {}), number, from: doc.status, to, ...(reason ? { reason } : {}) } });
     return { id, number, status: to };
   }
@@ -265,7 +266,7 @@ export class DocumentService {
     if (typeof before !== 'string' || before === 'cancelled') throw new DomainError(`${label}: its status before the cancel is not known, so it can't be restored`, 409);
     const status = to ? to(before) : before;
     await ctx.tx.update(documents).set({ status, updatedAt: new Date() }).where(eq(documents.id, id));
-    await this.audit.record(ctx, { docType: doc.doc_type, docId: id, action: 'transition', changes: [{ field: 'status', from: 'cancelled', to: status }], reason });
+    await this.audit.record(ctx, { docType: doc.doc_type, docId: id, action: 'transition', changes: [{ field: 'status', from: 'cancelled', to: status }], reason, meta: { action: 'restore', actionLabel: 'Restore' } });
     await this.outbox.publish(ctx, { type: `${doc.doc_type}.restore`, docType: doc.doc_type, docId: id, payload: { number: doc.number, from: 'cancelled', to: status, reason } });
     return { id, number: doc.number, status };
   }

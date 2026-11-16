@@ -1,0 +1,166 @@
+import { useEffect, useMemo, useState } from "react";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { Link as RouterLink } from "react-router-dom";
+import { Box, Button, Flex, FormControl, FormLabel, HStack, Link, Skeleton, Switch, Text, Textarea, Tooltip, VStack } from "@chakra-ui/react";
+import { FiCheck, FiEdit3, FiFileText, FiGitBranch, FiMail, FiMessageSquare, FiPaperclip, FiPlus, FiPrinter, FiX, FiZap } from "react-icons/fi";
+import { apiClient } from "../../api/client";
+import { getErrorMessage } from "../../api/query/queryClient";
+import useCustomToast from "../../hooks/useCustomToast";
+import { DOC_KEY } from "./useFlowDoc";
+import { docPageOf } from "./docPages";
+import { formatDateTime, timeAgo } from "./format.js";
+import { entryWords, MAJOR_KINDS } from "./timelineWords.js";
+
+const ICONS = {
+  created: FiPlus, transition: FiGitBranch, cancel: FiX, update: FiEdit3, event: FiZap, print: FiPrinter,
+  comment: FiMessageSquare, email: FiMail, whatsapp: FiMail, attachment: FiPaperclip, made: FiFileText,
+};
+const VISIBLE_STEP = 20;
+
+/** A person's initials for the round mark (Frappe's avatar): "Aryan Patel" → "AP" */
+const initials = (name) => String(name || "?").split(/\s+/).filter(Boolean).slice(0, 2).map((w) => w[0].toUpperCase()).join("") || "?";
+
+/**
+ * A document's timeline (Frappe: the form timeline under every document): a comment box on top, then newest first
+ * who did what, in one sentence each: created it (from what), each step of its lifecycle, each save field by field and
+ * line by line, events (an entry on a step, an inward, a print), messages sent, files attached and the documents made
+ * from it; a reason or a comment as a card under its entry. "Show all activity" off keeps the steps and comments.
+ * Data: GET /documents/:id/timeline (backend core/audit/timeline.service.ts), cached with the page's reads (DOC_KEY):
+ * an action on the page reads it again.
+ *
+ * @param {string} docId - the document's id as the page has it
+ * @param {boolean} canComment - false hides the comment box (a reader who may not comment)
+ */
+export default function DocTimeline({ docId, canComment = true, testId = "doc-timeline" }) {
+  const queryClient = useQueryClient();
+  const { showError } = useCustomToast();
+  const [showAll, setShowAll] = useState(true);
+  const [visible, setVisible] = useState(VISIBLE_STEP);
+  const [open, setOpen] = useState({});
+  const [draft, setDraft] = useState("");
+  const [sending, setSending] = useState(false);
+  const [now, setNow] = useState(Date.now());
+  useEffect(() => {
+    const t = setInterval(() => setNow(Date.now()), 60 * 1000);
+    return () => clearInterval(t);
+  }, []);
+
+  const path = `/documents/${docId}/timeline`;
+  const query = useQuery({
+    queryKey: [DOC_KEY, path],
+    queryFn: ({ signal }) => apiClient.get(path, { signal }).then((res) => res?.data ?? []),
+    enabled: !!docId,
+    staleTime: 10_000,
+    retry: false,
+    meta: { silent: true },
+  });
+  const entries = useMemo(() => (query.data || []).filter((e) => showAll || MAJOR_KINDS.includes(e.kind)), [query.data, showAll]);
+  const reload = () => queryClient.invalidateQueries({ queryKey: [DOC_KEY, path] });
+
+  const send = async () => {
+    const body = draft.trim();
+    if (!body || sending) return;
+    setSending(true);
+    try {
+      await apiClient.post(`/documents/${docId}/comments`, { body });
+      setDraft("");
+      await reload();
+    } catch (err) {
+      showError("Comment not added", getErrorMessage(err, "Could not add the comment"));
+    } finally {
+      setSending(false);
+    }
+  };
+  const remove = async (id) => {
+    try {
+      await apiClient.delete(`/documents/${docId}/comments/${id}`);
+      await reload();
+    } catch (err) {
+      showError("Comment not removed", getErrorMessage(err, "Could not remove the comment"));
+    }
+  };
+
+  return (
+    <Box px={{ base: 2, md: 4 }} py={4} data-testid={testId} data-print-hide="true">
+      <Flex align="center" justify="space-between" mb={3} gap={2}>
+        <Text as="h2" fontSize="md" fontWeight="semibold" color="fg.heading">Activity</Text>
+        <FormControl display="flex" alignItems="center" w="auto">
+          <FormLabel htmlFor={`timeline-all-${docId}`} mb={0} mr={2} fontSize="sm" color="fg.muted">Show all activity</FormLabel>
+          <Switch id={`timeline-all-${docId}`} size="sm" isChecked={showAll} onChange={(e) => setShowAll(e.target.checked)} />
+        </FormControl>
+      </Flex>
+
+      {canComment && (
+        <Box mb={4}>
+          <Textarea size="sm" rows={2} placeholder="Add a comment" value={draft} maxLength={4000} aria-label="Add a comment" data-testid={`${testId}-comment`}
+            onChange={(e) => setDraft(e.target.value)} onKeyDown={(e) => { if ((e.metaKey || e.ctrlKey) && e.key === "Enter") send(); }} />
+          {draft.trim() && (
+            <HStack justify="flex-end" mt={2}>
+              <Button size="xs" variant="ghost" onClick={() => setDraft("")} isDisabled={sending}>Discard</Button>
+              <Button size="xs" colorScheme="blue" onClick={send} isLoading={sending} data-testid={`${testId}-comment-send`}>Comment</Button>
+            </HStack>
+          )}
+        </Box>
+      )}
+
+      {query.isPending ? (
+        <VStack align="stretch" spacing={3}><Skeleton h="14px" w="60%" /><Skeleton h="14px" w="40%" /></VStack>
+      ) : query.isError ? (
+        <Text fontSize="sm" color="fg.subtle">
+          {getErrorMessage(query.error, "The activity could not be loaded")}{" "}
+          <Button variant="link" size="sm" onClick={() => query.refetch()}>Try again</Button>
+        </Text>
+      ) : entries.length === 0 ? (
+        <Text fontSize="sm" color="fg.subtle">No activity yet.</Text>
+      ) : (
+        <VStack align="stretch" spacing={3} position="relative" sx={{ "&::before": { content: '""', position: "absolute", left: "13px", top: "14px", bottom: "14px", w: "1px", bg: "border.default" } }}>
+          {entries.slice(0, visible).map((e) => {
+            const Icon = ICONS[e.kind] || FiCheck;
+            const words = entryWords(e, { expanded: !!open[e._id ?? e.id] });
+            const to = words.link ? docPageOf(words.link.docType, words.link._id ?? words.link.id) : null;
+            const key = e._id ?? e.id;
+            return (
+              <Flex key={key} gap={3} align="flex-start" data-testid={`${testId}-entry`} data-kind={e.kind}>
+                <Tooltip label={e.by?.name || "System"} openDelay={300}>
+                  <Flex w="28px" minW="28px" h="28px" align="center" justify="center" borderRadius="full" bg="bg.muted" color="fg.muted" fontSize="10px" fontWeight="semibold" position="relative" zIndex={1}>
+                    {e.by ? initials(e.by.name) : <Box as={Icon} boxSize="12px" />}
+                  </Flex>
+                </Tooltip>
+                <Box flex="1" minW={0} pt="4px">
+                  <Text fontSize="sm" color="fg.muted" lineHeight="short">
+                    <Box as={Icon} display="inline-block" boxSize="11px" mr={1.5} verticalAlign="-1px" color="fg.subtle" />
+                    <Text as="span" color="fg.default" fontWeight="medium">{e.by?.name || "System"}</Text>
+                    {e.impersonatedBy && <Text as="span" color="fg.subtle">{` (by ${e.impersonatedBy})`}</Text>}
+                    {" "}{words.text}
+                    {words.link && (
+                      <>{" "}{to ? <Link as={RouterLink} to={to} color="fg.default" textDecoration="underline">{words.link.label}</Link> : <Text as="span" color="fg.default">{words.link.label}</Text>}</>
+                    )}
+                    {words.more > 0 && (
+                      <Button variant="link" size="xs" ml={1} onClick={() => setOpen((o) => ({ ...o, [key]: !o[key] }))}>{open[key] ? "less" : "show all"}</Button>
+                    )}
+                    <Tooltip label={formatDateTime(e.at)} openDelay={300}>
+                      <Text as="span" color="fg.subtle"> · {timeAgo(e.at, { now })}</Text>
+                    </Tooltip>
+                    {e.kind === "comment" && e.mine && (
+                      <Button variant="link" size="xs" ml={2} color="fg.subtle" onClick={() => remove(key)} data-testid={`${testId}-comment-remove`}>Remove</Button>
+                    )}
+                  </Text>
+                  {(e.kind === "comment" || (e.reason && !["email", "whatsapp"].includes(e.kind))) && (
+                    <Box mt={1.5} px={3} py={2} border="1px solid" borderColor="border.default" borderRadius="md" bg="bg.page">
+                      <Text fontSize="sm" color="fg.default" whiteSpace="pre-wrap" wordBreak="break-word">{e.kind === "comment" ? e.text : e.reason}</Text>
+                    </Box>
+                  )}
+                </Box>
+              </Flex>
+            );
+          })}
+          {entries.length > visible && (
+            <HStack pl="40px">
+              <Button size="xs" variant="outline" onClick={() => setVisible((v) => v + VISIBLE_STEP)}>Show more ({entries.length - visible})</Button>
+            </HStack>
+          )}
+        </VStack>
+      )}
+    </Box>
+  );
+}

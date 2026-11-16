@@ -11,6 +11,7 @@ import DocNotFound from "../../../shared/doc/DocNotFound";
 import { useDocAction, useFlowDoc } from "../../../shared/doc/useFlowDoc";
 import { formatDate, formatMoney, formatNumber, timeAgo } from "../../../shared/doc/format.js";
 import { ErpCard, ErpFields, ErpGrid, ErpHeadline, ErpPageHead, ErpSection, ErpSidebar, IndicatorPill } from "../../../shared/erp";
+import DocTimeline from "../../../shared/doc/DocTimeline";
 import QualityCheckDialog from "../components/QualityCheckDialog";
 
 /** One figure of the dashboard: its label small, its value large */
@@ -118,6 +119,7 @@ export default function ProductionReceiptDoc() {
               ) },
             ]} />
           </ErpCard>
+          <ErpCard mt={4}><DocTimeline docId={id} testId="prd-activity" /></ErpCard>
         </Box>
       </Flex>
       <QualityCheckDialog isOpen={inspecting} onClose={() => setInspecting(false)} receiptId={id} onSave={decide} busy={busy} />

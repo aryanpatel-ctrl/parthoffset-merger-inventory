@@ -1,5 +1,6 @@
 import { Body, Get, HttpCode, Param, Post, Res } from '@nestjs/common';
 import type { Response } from 'express';
+import { AuditService } from '../../../core/audit/audit.service';
 import { CompanyProfileService } from '../../../integration/company-profile.service';
 import { processQcPdf } from '../../../integration/pdf/manufacturing-pdfs';
 import { Principal } from '../../../core/authz/authz';
@@ -25,7 +26,7 @@ type Body = Record<string, unknown> | undefined;
  */
 @CompatController('process-quality-checks')
 export class CompatProcessQualityController {
-  constructor(private readonly db: DbService, private readonly docs: DocumentService, private readonly checks: ProcessQualityService, private readonly profiles: CompanyProfileService) {}
+  constructor(private readonly db: DbService, private readonly docs: DocumentService, private readonly checks: ProcessQualityService, private readonly profiles: CompanyProfileService, private readonly audit: AuditService) {}
 
   @Get('opc/:opcId/form')
   @RequirePermission(READ)
@@ -49,9 +50,10 @@ export class CompatProcessQualityController {
   @Get(':id/pdf')
   @RequirePermission(READ)
   async pdf(@Auth() who: Principal, @Param('id') id: string, @Res() res: Response) {
-    const file = await readAs(this.db, who, async (ctx) => {
+    const file = await runAs(this.db, who, async (ctx) => {
       const uuid = await ownedDoc(this.docs, ctx, who, id, PQC, READ, 'In-process check not found');
       const q = await this.checks.get(ctx, uuid);
+      await this.audit.printed(ctx, { docType: PQC, docId: uuid, format: 'pdf' });
       return {
         name: fileNameOf(q.number ?? 'check'),
         content: await processQcPdf({

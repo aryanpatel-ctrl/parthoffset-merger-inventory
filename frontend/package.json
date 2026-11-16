@@ -18,6 +18,7 @@
     "test:process-side": "node scripts/process-side.smoke.mjs",
     "test:designer-option": "node scripts/designer-option.smoke.mjs",
     "test:progress": "node scripts/progress.smoke.mjs",
+    "test:timeline": "node scripts/timeline.smoke.mjs",
     "demo": "VITE_SERVER_URL=http://localhost:4204/compat/admin VITE_PHOTO_URL=http://localhost:4204/uploads vite --port 3204 --strictPort",
     "test:e2e": "playwright test",
     "test:e2e:ui": "playwright test --ui",
