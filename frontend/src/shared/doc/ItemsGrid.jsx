@@ -36,6 +36,8 @@ export default function ItemsGrid({
   errorLine,
   emptyText = "No rows",
   addLabel = "Add row",
+  // The table's name for a screen reader (and the tests): "Sent to"
+  label,
 }) {
   const erp = useErpLook();
   const isEdit = mode === "edit";
@@ -70,6 +72,7 @@ export default function ItemsGrid({
       <Box border="1px solid" borderColor={erp ? ERP.border : "border.default"} borderRadius={erp ? ERP.radiusMd : "lg"} overflow="hidden" bg={erp ? ERP.subtle : "bg.subtle"}>
         <Box overflowX="auto">
           <Table
+            aria-label={label}
             size="sm"
             variant="simple"
             sx={{

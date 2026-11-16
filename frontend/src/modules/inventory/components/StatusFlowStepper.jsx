@@ -14,6 +14,8 @@ import React from "react";
 import { Box, HStack, Circle, Text, Flex, Icon, Tooltip } from "@chakra-ui/react";
 import { FiCheck } from "react-icons/fi";
 import { getStepForStatus, displayStepsFor } from "../utils/stepView.js";
+import { useErpLook } from "../../../shared/doc/docLook";
+import { ERP } from "../../../shared/erp/erpTokens";
 
 /**
  * StatusFlowStepper Component
@@ -42,6 +44,7 @@ const StatusFlowStepper = ({
   reachedStep = 0,
   isStepClickable: canClickStep = null,
 }) => {
+  const erp = useErpLook();
   const currentStep = currentStepProp ?? getStepForStatus(currentStatus, docType);
   const isCancelled = currentStatus === "cancelled";
   const isClickable = clickable ?? !!onStepClick;
@@ -140,11 +143,12 @@ const StatusFlowStepper = ({
     <Box
       bg="white"
       border="1px solid"
-      borderColor="gray.200"
-      borderRadius="lg"
-      p={4}
-      mb={4}
-      boxShadow="sm"
+      borderColor={erp ? ERP.border : "gray.200"}
+      borderRadius={erp ? ERP.radiusMd : "lg"}
+      px={4}
+      py={erp ? 3 : 4}
+      mb={erp ? 0 : 4}
+      boxShadow={erp ? "none" : "sm"}
     >
       <Flex
         align="center"

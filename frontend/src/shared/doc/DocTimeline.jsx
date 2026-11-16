@@ -112,9 +112,9 @@ export default function DocTimeline({ docId, canComment = true, testId = "doc-ti
 
   // ERPNext's form footer: Comments (the box, then each comment as a card), then Activity (a dotted line of entries)
   return (
-    <Box px={{ base: 2, md: "36px" }} pt="24px" pb="20px" fontFamily={ERP.font} data-testid={testId} data-print-hide="true">
+    <Box px={{ base: 2, md: "36px" }} pt="24px" pb={commentsOnly ? "16px" : "20px"} fontFamily={ERP.font} data-testid={testId} data-print-hide="true">
       {canComment && (
-        <Box mb="28px">
+        <Box mb={commentsOnly ? 0 : "28px"}>
           <Text as="h2" fontSize="16px" fontWeight={500} color={ERP.heading} mb="12px">Comments</Text>
           <Flex gap="15px" align="flex-start">
             <Flex w="32px" h="32px" flexShrink={0} align="center" justify="center" borderRadius="full" bg="#fff7d3" color="#ab6e05" fontSize="13px" fontWeight={500}>{initials(me)}</Flex>
