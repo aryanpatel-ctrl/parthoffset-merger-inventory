@@ -1,4 +1,5 @@
-import { Body, Get, HttpCode, Param, Post, Query } from '@nestjs/common';
+import { Body, Get, HttpCode, Param, Post, Query, Res } from '@nestjs/common';
+import type { Response } from 'express';
 import { Principal } from '../../../core/authz/authz';
 import { DocumentService } from '../../../core/documents/documents.service';
 import { DbService } from '../../../db/db.service';
@@ -8,6 +9,15 @@ import { DowntimeInput, DowntimeService, DTE } from '../../../modules/manufactur
 import { platformId } from '../../compat-ids';
 import { CompatController, oldOk } from '../../compat-http';
 import { mongoIds } from '../../compat-shapes';
+import { dateRangeOf } from '../../../common/list-filters';
+import { sendXlsx, XlsxColumn } from '../../../integration/excel/xlsx';
+
+type DowntimeRow = Awaited<ReturnType<DowntimeService['list']>>['data'][number];
+/** The Downtime Entries list's columns in its Excel file (times in the plant's own) */
+const DOWNTIME_SHEET: XlsxColumn<DowntimeRow>[] = [
+  { header: 'Entry', value: 'number' }, { header: 'Status', value: 'status' }, { header: 'Machine', value: 'machineName' }, { header: 'Reason', value: 'reason' },
+  { header: 'From', value: 'from' }, { header: 'To', value: 'to' }, { header: 'Minutes', value: 'minutes' }, { header: 'Operator', value: 'operatorName' }, { header: 'Operation Card', value: 'opcNumber' },
+];
 import { oldPaging, ownedDoc, plantFor, plantsFor, readAs, runAs, textOf } from '../orders-shared';
 
 const READ = 'jobcardgenerate_read';
@@ -47,9 +57,20 @@ export class CompatDowntimeController {
     const out = await readAs(this.db, who, async (ctx) => {
       const { page, limit } = oldPaging(query, 25);
       const machineId = textOf(query.machineId) ? await platformId(ctx.tx, machines, query.machineId, 'Machine not found') : null;
-      return this.downtime.list(ctx, { plantIds: await this.plantIdsOf(ctx, who, query), status: textOf(query.status), machineId, q: textOf(query.q), page, limit });
+      return this.downtime.list(ctx, { plantIds: await this.plantIdsOf(ctx, who, query), status: textOf(query.status), machineId, q: textOf(query.q), page, limit, sort: textOf(query.sort), range: dateRangeOf(query) });
     });
     return oldOk('Downtime Entries', mongoIds(out));
+  }
+
+  /** The list as an Excel file: the same tab, machine, search, dates and sort, every row */
+  @Get('export')
+  @RequirePermission(READ)
+  async export(@Auth() who: Principal, @Query() query: Record<string, unknown>, @Res() res: Response) {
+    const rows = await readAs(this.db, who, async (ctx) => {
+      const machineId = textOf(query.machineId) ? await platformId(ctx.tx, machines, query.machineId, 'Machine not found') : null;
+      return (await this.downtime.list(ctx, { plantIds: await this.plantIdsOf(ctx, who, query), status: textOf(query.status), machineId, q: textOf(query.q), sort: textOf(query.sort), range: dateRangeOf(query), all: true })).data;
+    });
+    await sendXlsx(res, 'DowntimeEntries.xlsx', DOWNTIME_SHEET, rows, { sheetName: 'Downtime' });
   }
 
   @Get('counts')
@@ -57,7 +78,7 @@ export class CompatDowntimeController {
   async counts(@Auth() who: Principal, @Query() query: Record<string, unknown>) {
     const out = await readAs(this.db, who, async (ctx) => {
       const machineId = textOf(query.machineId) ? await platformId(ctx.tx, machines, query.machineId, 'Machine not found') : null;
-      return (await this.downtime.list(ctx, { plantIds: await this.plantIdsOf(ctx, who, query), machineId, q: textOf(query.q), limit: 1 })).counts;
+      return (await this.downtime.list(ctx, { plantIds: await this.plantIdsOf(ctx, who, query), machineId, q: textOf(query.q), limit: 1, range: dateRangeOf(query) })).counts;
     });
     return oldOk('Downtime Entry counts', out);
   }

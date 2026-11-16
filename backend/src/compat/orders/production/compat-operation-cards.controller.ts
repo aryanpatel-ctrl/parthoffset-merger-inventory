@@ -1,4 +1,5 @@
-import { Body, Get, HttpCode, Param, Post, Query } from '@nestjs/common';
+import { Body, Get, HttpCode, Param, Post, Query, Res } from '@nestjs/common';
+import type { Response } from 'express';
 import { sql } from 'drizzle-orm';
 import { Principal } from '../../../core/authz/authz';
 import { DocumentService } from '../../../core/documents/documents.service';
@@ -15,6 +16,18 @@ import { OPC } from '../../../modules/manufacturing/production-job.service';
 import { platformId } from '../../compat-ids';
 import { CompatController, oldOk } from '../../compat-http';
 import { mongoIds } from '../../compat-shapes';
+import { dateRangeOf } from '../../../common/list-filters';
+import { sendXlsx, XlsxColumn } from '../../../integration/excel/xlsx';
+
+type CardRow = Awaited<ReturnType<OperationCardService['list']>>['data'][number];
+const day = (d: Date | string | null) => (d ? new Date(d).toISOString().slice(0, 16).replace('T', ' ') : '');
+/** The Operation Cards list's columns in its Excel file */
+const CARD_SHEET: XlsxColumn<CardRow>[] = [
+  { header: 'Card', value: 'number' }, { header: 'Job', value: 'jobNumber' }, { header: 'Step', value: 'seq' }, { header: 'Operation', value: 'label' },
+  { header: 'Status', value: (r) => String(r.status).replace(/_/g, ' ') }, { header: 'Machine', value: 'machineName' }, { header: 'Unit', value: 'unitIn' },
+  { header: 'Planned', value: 'plannedIn' }, { header: 'Good', value: 'good' }, { header: 'Waste', value: 'waste' },
+  { header: 'Planned start', value: (r) => day(r.plannedStart) }, { header: 'Planned end', value: (r) => day(r.plannedEnd) },
+];
 import { oldPaging, ownedDoc, plantFor, plantsFor, readAs, runAs, textOf } from '../orders-shared';
 
 const READ = 'jobcardgenerate_read';
@@ -42,10 +55,21 @@ export class CompatOperationCardsController {
     const out = await readAs(this.db, who, async (ctx) => {
       const { page, limit } = oldPaging(query, 25);
       const machineId = textOf(query.machineId) ? await platformId(ctx.tx, machines, query.machineId, 'Machine not found') : null;
-      const r = await this.cards.list(ctx, { plantIds: await this.plantIdsOf(ctx, who, query), status: textOf(query.status), machineId, q: textOf(query.q), page, limit });
+      const r = await this.cards.list(ctx, { plantIds: await this.plantIdsOf(ctx, who, query), status: textOf(query.status), machineId, q: textOf(query.q), page, limit, sort: textOf(query.sort), range: dateRangeOf(query) });
       return { data: r.data, pagination: r.pagination, machines: r.machines };
     });
     return oldOk('Operation Cards', mongoIds(out));
+  }
+
+  /** The list as an Excel file: the same tab, machine, search, dates and sort, every row */
+  @Get('export')
+  @RequirePermission(READ)
+  async export(@Auth() who: Principal, @Query() query: Record<string, unknown>, @Res() res: Response) {
+    const rows = await readAs(this.db, who, async (ctx) => {
+      const machineId = textOf(query.machineId) ? await platformId(ctx.tx, machines, query.machineId, 'Machine not found') : null;
+      return (await this.cards.list(ctx, { plantIds: await this.plantIdsOf(ctx, who, query), status: textOf(query.status), machineId, q: textOf(query.q), sort: textOf(query.sort), range: dateRangeOf(query), all: true })).data;
+    });
+    await sendXlsx(res, 'OperationCards.xlsx', CARD_SHEET, rows, { sheetName: 'Operation Cards' });
   }
 
   @Get('counts')
@@ -53,7 +77,7 @@ export class CompatOperationCardsController {
   async counts(@Auth() who: Principal, @Query() query: Record<string, unknown>) {
     const out = await readAs(this.db, who, async (ctx) => {
       const machineId = textOf(query.machineId) ? await platformId(ctx.tx, machines, query.machineId, 'Machine not found') : null;
-      return (await this.cards.list(ctx, { plantIds: await this.plantIdsOf(ctx, who, query), machineId, q: textOf(query.q), limit: 1 })).counts;
+      return (await this.cards.list(ctx, { plantIds: await this.plantIdsOf(ctx, who, query), machineId, q: textOf(query.q), limit: 1, range: dateRangeOf(query) })).counts;
     });
     return oldOk('Operation Card counts', out);
   }

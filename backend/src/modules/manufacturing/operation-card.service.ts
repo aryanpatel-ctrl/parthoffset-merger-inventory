@@ -1,4 +1,8 @@
 import { Injectable } from '@nestjs/common';
+import { EXPORT_PAGING } from '../../common/paging';
+import { likeText } from '../../common/like';
+import { DateRange, onLocalDays } from '../../common/list-filters';
+import { sortOf } from '../../common/list-sort';
 import { and, asc, desc, eq, inArray, isNull, sql } from 'drizzle-orm';
 import { DocumentService } from '../../core/documents/documents.service';
 import { AuditService } from '../../core/audit/audit.service';
@@ -418,26 +422,31 @@ export class OperationCardService {
   }
 
   /** Operation Cards (ERPNext: the Job Card list): by status and machine, of the jobs still in production */
-  async list(ctx: Ctx, input: { plantIds: string[]; status?: string | null; machineId?: string | null; q?: string | null; page?: number; limit?: number }) {
+  async list(ctx: Ctx, input: { plantIds: string[]; status?: string | null; machineId?: string | null; q?: string | null; page?: number; limit?: number; sort?: string | null; range?: DateRange; all?: boolean }) {
     const shown = [...LIVE_CARD, 'completed'];
     const statuses = input.status && shown.includes(input.status) ? [input.status] : shown;
     const page = Math.max(1, Math.floor(input.page ?? 1));
-    const limit = Math.min(200, Math.max(1, Math.floor(input.limit ?? 25)));
+    const limit = input.all ? EXPORT_PAGING.limit : Math.min(200, Math.max(1, Math.floor(input.limit ?? 25)));
     const q = input.q?.trim();
-    const like = q ? `%${q.replace(/[%_\\]/g, '\\$&')}%` : null;
+    const like = q ? likeText(q) : null;
     const job = sql`(select d2.number from documents d2 where d2.id = ${operationCards.cardId})`;
+    const range = input.range ?? { from: null, to: null };
     const where = and(
       inArray(documents.status, statuses), input.plantIds.length ? inArray(operationCards.plantId, input.plantIds) : sql`false`,
       sql`exists (select 1 from job_card_submissions s where s.id = ${operationCards.submissionId} and s.withdrawn_at is null)`,
       input.machineId ? eq(operationCards.machineId, input.machineId) : undefined,
       like ? sql`(${documents.number} ilike ${like} or ${job} ilike ${like} or ${operationCards.operation} ilike ${like})` : undefined,
+      onLocalDays(documents.createdAt, operationCards.companyId, range),
     );
     const rows = await ctx.tx.select({ op: operationCards, number: documents.number, status: documents.status, machineName: machines.name, jobNumber: sql<string>`${job}`, createdAt: documents.createdAt })
       .from(operationCards).innerJoin(documents, eq(documents.id, operationCards.id)).leftJoin(machines, eq(machines.id, operationCards.machineId))
-      .where(where).orderBy(desc(documents.createdAt), asc(operationCards.seq)).limit(limit).offset((page - 1) * limit);
+      .where(where)
+      .orderBy(...sortOf(input.sort, { number: documents.number, status: documents.status, job: sql`${job}`, machine: machines.name, plannedStart: operationCards.plannedStart, createdAt: documents.createdAt }, [desc(documents.createdAt), asc(operationCards.seq)]))
+      .limit(limit).offset((page - 1) * limit);
     const [{ total }] = await ctx.tx.select({ total: sql<number>`count(*)::int` }).from(operationCards).innerJoin(documents, eq(documents.id, operationCards.id)).where(where);
     const countWhere = and(input.plantIds.length ? inArray(operationCards.plantId, input.plantIds) : sql`false`, sql`exists (select 1 from job_card_submissions s where s.id = ${operationCards.submissionId} and s.withdrawn_at is null)`,
-      input.machineId ? eq(operationCards.machineId, input.machineId) : undefined);
+      input.machineId ? eq(operationCards.machineId, input.machineId) : undefined, onLocalDays(documents.createdAt, operationCards.companyId, range),
+      like ? sql`(${documents.number} ilike ${like} or ${job} ilike ${like} or ${operationCards.operation} ilike ${like})` : undefined);
     const counts = await ctx.tx.select({ status: documents.status, n: sql<number>`count(*)::int` }).from(operationCards).innerJoin(documents, eq(documents.id, operationCards.id)).where(countWhere).groupBy(documents.status);
     const byMachine = await ctx.tx.select({ id: machines.id, name: machines.name, n: sql<number>`count(*)::int` }).from(operationCards).innerJoin(documents, eq(documents.id, operationCards.id))
       .innerJoin(machines, eq(machines.id, operationCards.machineId))

@@ -1,11 +1,10 @@
 import { useNavigate } from "react-router-dom";
 import { Helmet } from "react-helmet";
-import { Box, Button, Flex, HStack, Icon, Input, InputGroup, InputLeftElement, Select, Skeleton, Table, Tbody, Td, Text, Th, Thead, Tr } from "@chakra-ui/react";
-import { BiSearchAlt } from "react-icons/bi";
+import { Box, Flex, Text } from "@chakra-ui/react";
 import { useListReport } from "../../../shared/list";
 import { usePermission } from "../../../hooks/usePermission";
-import { formatNumber } from "../../../shared/doc/format.js";
-import { ErpCard, ErpPageHead, ErpStatusFilter, IndicatorPill } from "../../../shared/erp";
+import { ErpPageHead, IndicatorPill } from "../../../shared/erp";
+import ErpList from "../../../shared/erp/ErpList";
 
 const PATH = "/downtime-entries";
 const TABS = [
@@ -18,7 +17,6 @@ const hm = (m) => (m >= 60 ? `${Math.floor(m / 60)} h ${m % 60} min` : `${m} min
 const when = (local) => (local ? local.replace("T", " ") : "");
 const tabOf = (asked) => (TABS.some((t) => t.key === asked) ? asked : "all");
 const LIMIT = 25;
-const LINE = "border.default";
 
 /**
  * Downtime Entries (backend/docs/manufacturing-erp-flow.md F9; ERPNext: the Downtime Entry list view): each time a
@@ -28,12 +26,18 @@ const LINE = "border.default";
 export default function DowntimeEntries() {
   const navigate = useNavigate();
   const { hasPermission } = usePermission();
-  const report = useListReport({ name: "downtime-entries", path: PATH, countsPath: `${PATH}/counts`, tabs: TABS, tabOf, filters: ["machineId"], limit: LIMIT, initial: "all" });
-  const { paging } = report;
-  const total = paging?.total ?? report.list.length;
-  const from = total ? (report.page - 1) * LIMIT + 1 : 0;
-  const to = Math.min(total, report.page * LIMIT);
-  const head = ["Downtime Entry", "Status", "Workstation", "Stop reason", "From", "To", "Downtime", "Operator"];
+  const report = useListReport({ name: "downtime-entries", path: PATH, countsPath: `${PATH}/counts`, tabs: TABS, tabOf, filters: ["machineId", "fromDate", "toDate"], limit: LIMIT, initial: "all" });
+  const machines = (report.response?.machines ?? []).map((m) => [m._id, `${m.name} (${m.n})`]);
+  const columns = [
+    { key: "number", label: "Downtime Entry", sort: "number", render: (r) => <><Text fontSize="sm" fontWeight="semibold" color="fg.heading">{r.number}</Text>{r.opcNumber && <Text fontSize="xs" color="fg.subtle">{r.opcNumber}</Text>}</> },
+    { key: "status", label: "Status", render: (r) => <IndicatorPill type="downtime" doc={r} /> },
+    { key: "machineName", label: "Workstation", sort: "machine" },
+    { key: "reason", label: "Stop reason", sort: "reason" },
+    { key: "from", label: "From", sort: "fromAt", cell: { whiteSpace: "nowrap" }, render: (r) => when(r.from) },
+    { key: "to", label: "To", cell: { whiteSpace: "nowrap" }, render: (r) => (r.to ? when(r.to) : <Text as="span" color="indicator.orange.fg">still down</Text>) },
+    { key: "minutes", label: "Downtime", sort: "minutes", numeric: true, cell: { whiteSpace: "nowrap" }, render: (r) => hm(r.minutes) },
+    { key: "operatorName", label: "Operator", render: (r) => r.operatorName || <Text as="span" color="fg.subtle">—</Text> },
+  ];
 
   return (
     <Box bg="bg.subtle" minH="100%" data-testid="downtime-list">
@@ -42,59 +46,11 @@ export default function DowntimeEntries() {
         primary={hasPermission("jobcardgenerate_update") ? { label: "New Downtime Entry", onClick: () => navigate("/admin/manufacturing/downtime/new") } : undefined}
         more={[{ label: "Downtime Analysis", onClick: () => navigate("/admin/manufacturing/downtime-analysis") }, { label: "Operation Cards", onClick: () => navigate("/admin/manufacturing/operation-cards") }, { label: "Reload", onClick: report.refetch }]} />
       <Flex gap={6} px={{ base: 3, md: 5 }} py={4} direction={{ base: "column", lg: "row" }} align="start">
-        <ErpCard flex="1" minW={0} w="100%">
-          <Flex px={4} py={3} gap={3} align="center" borderBottom="1px solid" borderColor={LINE} wrap="wrap">
-            <InputGroup size="sm" w={{ base: "100%", md: "20rem" }}>
-              <InputLeftElement pointerEvents="none" color="fg.subtle"><Icon as={BiSearchAlt} /></InputLeftElement>
-              <Input placeholder="Entry, workstation, reason or remarks" aria-label="Search downtime entries" value={report.typed} onChange={(e) => report.setTyped(e.target.value)} />
-            </InputGroup>
-            <ErpStatusFilter testId="dte-status" items={TABS.map((t) => ({ key: t.key, label: t.label, count: t.count(report.counts) ?? 0, active: report.tab === t.key, onClick: () => report.setTab(t.key), testId: `dte-status-${t.key}` }))} />
-            <Select size="sm" w="13rem" value={report.filterValues.machineId ?? ""} onChange={(e) => report.setFilter("machineId", e.target.value)} aria-label="Workstation">
-              <option value="">Every workstation</option>
-              {(report.response?.machines ?? []).map((m) => <option key={m._id} value={m._id}>{`${m.name} (${m.n})`}</option>)}
-            </Select>
-            <Text ml="auto" fontSize="sm" color="fg.subtle">{total ? `${from}–${to} of ${formatNumber(total)}` : ""}</Text>
-          </Flex>
-          <Box overflowX="auto">
-            <Table size="sm">
-              <Thead bg="bg.subtle">
-                <Tr>{head.map((h, i) => <Th key={h || i} isNumeric={h === "Downtime"} color="fg.subtle" fontWeight="medium" textTransform="none" letterSpacing="normal" fontSize="xs" borderColor={LINE}>{h}</Th>)}</Tr>
-              </Thead>
-              <Tbody>
-                {report.isLoading && [0, 1, 2].map((n) => <Tr key={n}><Td colSpan={head.length} borderColor={LINE}><Skeleton h="18px" /></Td></Tr>)}
-                {!report.isLoading && report.list.length === 0 && (
-                  <Tr><Td colSpan={head.length} textAlign="center" py={10} color="fg.subtle" fontSize="sm" borderColor={LINE}>
-                    {report.asked ? `No Downtime Entry matches "${report.asked}"` : "No downtime here. When a machine stops, enter it: when, and why."}
-                  </Td></Tr>
-                )}
-                {report.list.map((r) => (
-                  <Tr key={r._id} data-testid={`dte-row-${r.number}`} onClick={() => navigate(`/admin/manufacturing/downtime/${r._id}`)} cursor="pointer" _hover={{ bg: "bg.subtle" }}>
-                    <Td borderColor={LINE} py={2.5}>
-                      <Text fontSize="sm" fontWeight="semibold" color="fg.heading">{r.number}</Text>
-                      {r.opcNumber && <Text fontSize="xs" color="fg.subtle">{r.opcNumber}</Text>}
-                    </Td>
-                    <Td borderColor={LINE}><IndicatorPill type="downtime" doc={r} /></Td>
-                    <Td borderColor={LINE} fontSize="sm">{r.machineName}</Td>
-                    <Td borderColor={LINE} fontSize="sm">{r.reason}</Td>
-                    <Td borderColor={LINE} fontSize="sm" whiteSpace="nowrap">{when(r.from)}</Td>
-                    <Td borderColor={LINE} fontSize="sm" whiteSpace="nowrap">{r.to ? when(r.to) : <Text as="span" color="indicator.orange.fg">still down</Text>}</Td>
-                    <Td borderColor={LINE} fontSize="sm" isNumeric whiteSpace="nowrap">{hm(r.minutes)}</Td>
-                    <Td borderColor={LINE} fontSize="sm">{r.operatorName || <Text as="span" color="fg.subtle">—</Text>}</Td>
-                  </Tr>
-                ))}
-              </Tbody>
-            </Table>
-          </Box>
-          {paging && paging.totalPages > 1 && (
-            <HStack px={4} py={3} borderTop="1px solid" borderColor={LINE} justify="space-between" fontSize="sm">
-              <Text color="fg.subtle">{`Page ${paging.page} of ${paging.totalPages}`}</Text>
-              <HStack>
-                <Button size="xs" variant="secondary" isDisabled={report.page <= 1} onClick={() => report.setPage(report.page - 1)}>Previous</Button>
-                <Button size="xs" variant="secondary" isDisabled={report.page >= paging.totalPages} onClick={() => report.setPage(report.page + 1)}>Next</Button>
-              </HStack>
-            </HStack>
-          )}
-        </ErpCard>
+        <ErpList report={report} tabs={TABS} columns={columns} testId="dte-list" statusTestId="dte-status-filter" tabPrefix="dte-status-" dates
+          filters={[{ key: "machineId", label: "Workstation", placeholder: "Every workstation", options: machines }]}
+          search="Entry, machine, reason or note" searchLabel="Search downtime entries" exportName="DowntimeEntries.xlsx"
+          rowTestId={(r) => `dte-row-${r.number}`} onRow={(r) => navigate(`/admin/manufacturing/downtime/${r._id}`)}
+          empty={(asked) => (asked ? `No downtime entry matches "${asked}"` : "No downtime here. A machine that stops gets an entry from its Operation Card or here.")} />
       </Flex>
     </Box>
   );
