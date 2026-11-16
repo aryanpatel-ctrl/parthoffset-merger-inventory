@@ -142,8 +142,9 @@ test("Attachments on a PO: attach, download, remove", async ({ page, api, seed }
   const downloading = page.waitForEvent("download");
   await panel.getByRole("button", { name: "Download Artwork spec.pdf" }).click();
   expect((await downloading).suggestedFilename()).toBe("Artwork spec.pdf");
-  page.once("dialog", (d) => d.accept());
   await panel.getByRole("button", { name: "Remove Artwork spec.pdf" }).click();
+  // The app's own confirm (no browser pop-up)
+  await page.getByRole("alertdialog", { name: "Remove Artwork spec.pdf?" }).getByRole("button", { name: "Remove" }).click();
   await expect(panel).toContainText("No files yet");
   expect((await api.get(`/inventory/purchase-order/${idOf(po)}`)).attachments).toEqual([]);
 });
@@ -185,6 +186,9 @@ test("Draft PO: Save works with Mode of transport empty; Send to supplier marks 
   await page.goto(`/admin/inventory/purchase-order/${idOf(po)}`);
   await page.getByRole("button", { name: "Edit", exact: true }).click();
   await page.getByLabel("Contact person").fill("Mehul");
+  // The draft came with the default mode of transport (road); taken off, Save still works
+  await expect(page.getByLabel("Mode of transport")).toHaveValue("road");
+  await page.getByLabel("Mode of transport").selectOption({ index: 0 });
   await page.getByRole("button", { name: "Save", exact: true }).click();
   await expect(page.getByText("The draft PO is saved").first()).toBeVisible();
   await expect(page.getByText("Mode of transport is required")).toHaveCount(0);

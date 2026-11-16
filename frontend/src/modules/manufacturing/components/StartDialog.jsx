@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
-import { Button, FormControl, FormLabel, Modal, ModalBody, ModalCloseButton, ModalContent, ModalFooter, ModalHeader, ModalOverlay, Select, Text } from "@chakra-ui/react";
+import { FormControl, FormLabel, Select, Text } from "@chakra-ui/react";
+import ErpDialog from "../../../shared/erp/ErpDialog";
 import apiClient from "../../../api/client";
 
 /**
@@ -22,12 +23,8 @@ export default function StartDialog({ card, resume = false, operatorId = "", onC
   }, [people]); // eslint-disable-line react-hooks/exhaustive-deps
   if (!card || !people || people.length === 0) return null;
   return (
-    <Modal isOpen onClose={onClose} size="sm">
-      <ModalOverlay />
-      <ModalContent data-testid="start-dialog">
-        <ModalHeader fontSize="md">{`${resume ? "Resume" : "Start"} ${card.number}`}</ModalHeader>
-        <ModalCloseButton />
-        <ModalBody>
+    <ErpDialog isOpen onClose={onClose} size="sm" testId="start-dialog" title={`${resume ? "Resume" : "Start"} ${card.number}`} saveLabel={resume ? "Resume" : "Start"} busy={busy} cancelLabel="Close"
+        problems={[!who ? "Choose the operator" : ""]} onSave={() => onStart({ operatorId: who })}>
           <Text fontSize="sm" color="fg.muted" mb={3}>{`Its timer runs on ${card.machineName ?? "its machine"} from now. One operator runs one card at a time.`}</Text>
           <FormControl isRequired>
             <FormLabel fontSize="sm">Operator</FormLabel>
@@ -35,12 +32,6 @@ export default function StartDialog({ card, resume = false, operatorId = "", onC
               {people.map((p) => <option key={p._id ?? p.id} value={p._id ?? p.id}>{p.name}</option>)}
             </Select>
           </FormControl>
-        </ModalBody>
-        <ModalFooter gap={2}>
-          <Button size="sm" variant="secondary" onClick={onClose}>Close</Button>
-          <Button size="sm" variant="primary" isDisabled={!who} isLoading={busy} onClick={() => onStart({ operatorId: who })}>{resume ? "Resume" : "Start"}</Button>
-        </ModalFooter>
-      </ModalContent>
-    </Modal>
+    </ErpDialog>
   );
 }

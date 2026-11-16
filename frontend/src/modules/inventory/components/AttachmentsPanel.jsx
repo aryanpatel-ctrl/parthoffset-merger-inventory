@@ -5,6 +5,7 @@ import { FiDownload, FiPaperclip, FiX } from "react-icons/fi";
 import { attachmentService } from "../../../api/services/inventoryModule.service";
 import { getErrorMessage } from "../../../api/query";
 import { useCustomToast } from "../../../hooks/useCustomToast";
+import { useConfirm } from "../../../shared/doc/useConfirm";
 import { formatDate } from "../../../shared/doc";
 
 const sizeText = (n) => (n >= 1024 * 1024 ? `${(n / 1024 / 1024).toFixed(1)} MB` : `${Math.max(1, Math.round((n || 0) / 1024))} KB`);
@@ -21,6 +22,7 @@ export default function AttachmentsPanel({ docType, docId, canEdit = false, isCa
   const { showSuccess, showError } = useCustomToast();
   const input = useRef(null);
   const [busy, setBusy] = useState(null);
+  const [confirm, confirmDialog] = useConfirm();
   const key = ["inventory", "attachments", docType, docId];
   const query = useQuery({ queryKey: key, queryFn: ({ signal }) => attachmentService.list(docType, docId, { signal }), enabled: !!docId });
   const files = query.data?.data || [];
@@ -43,7 +45,7 @@ export default function AttachmentsPanel({ docType, docId, canEdit = false, isCa
     queryClient.invalidateQueries({ queryKey: key });
   };
   const remove = async (file) => {
-    if (!window.confirm(`Remove ${file.fileName}?`)) return;
+    if (!(await confirm({ title: `Remove ${file.fileName}?`, text: "The file is taken off this document.", action: "Remove", danger: true }))) return;
     setBusy(file._id);
     try {
       await attachmentService.remove(docType, docId, file._id);
@@ -67,6 +69,7 @@ export default function AttachmentsPanel({ docType, docId, canEdit = false, isCa
 
   return (
     <Box as="section" aria-label="Attachments" mt={4}>
+      {confirmDialog}
       <HStack justify="space-between" mb={2}>
         <Text fontSize="xs" fontWeight="semibold" color="fg.muted" textTransform="uppercase" letterSpacing="wider">Attachments</Text>
         {editable && (

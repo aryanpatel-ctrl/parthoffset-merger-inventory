@@ -1,11 +1,10 @@
 import { useEffect, useState } from "react";
-import {
-  Box, Button, Flex, FormControl, FormLabel, Grid, Input, Modal, ModalBody, ModalCloseButton, ModalContent, ModalFooter, ModalHeader, ModalOverlay, Select, Text,
-} from "@chakra-ui/react";
+import { Box, Flex, FormControl, FormLabel, Grid, Input, Select, Text } from "@chakra-ui/react";
 import apiClient from "../../../api/client";
 import { formatNumber } from "../../../shared/doc/format.js";
 import QcReadings from "./QcReadings";
 import LoadProblem from "../../../shared/doc/LoadProblem";
+import ErpDialog from "../../../shared/erp/ErpDialog";
 import { judgeRow, readingsBody } from "./qcRules";
 
 const field = { size: "sm", bg: "bg.subtle", border: "1px solid", borderColor: "border.default" };
@@ -46,12 +45,8 @@ export default function QualityCheckDialog({ isOpen, onClose, receiptId, onSave,
   const save = () => onSave({ ...head, lines: lines.map((l) => ({ ...l, accepted: n(l.accepted), rejected: n(l.rejected), checks: readingsBody(l.checks) })) });
 
   return (
-    <Modal isOpen={isOpen} onClose={onClose} size="4xl" scrollBehavior="inside">
-      <ModalOverlay />
-      <ModalContent data-testid="qc-dialog">
-        <ModalHeader fontSize="lg">{`Quality Check${form?.receipt ? `: ${form.receipt.number}` : ""}`}</ModalHeader>
-        <ModalCloseButton />
-        <ModalBody>
+    <ErpDialog isOpen={isOpen} onClose={onClose} size="4xl" scroll testId="qc-dialog" title={`Quality Check${form?.receipt ? `: ${form.receipt.number}` : ""}`} saveLabel="Save decision" busy={busy} saveDisabled={!form || form.failed || !rows.length}
+      problems={[wrong ? "Each lot's accepted and rejected add up to what it holds, and rejected pieces have a reason" : "", badSample ? "The sample is a whole number from 1 to the lot" : "", failed && !head.note.trim() ? "A failed check with nothing rejected needs a note: why it is accepted" : ""]} onSave={save}>
           {!form && <Text fontSize="sm" color="fg.subtle">Reading the receipt…</Text>}
           {form?.failed && <LoadProblem what="the receipt" />}
           {form && !form.failed && (
@@ -83,12 +78,6 @@ export default function QualityCheckDialog({ isOpen, onClose, receiptId, onSave,
                 <Input {...field} value={head.note} onChange={(e) => setHead((h) => ({ ...h, note: e.target.value }))} /></FormControl>
             </Box>
           )}
-        </ModalBody>
-        <ModalFooter gap={2}>
-          <Button size="sm" variant="secondary" onClick={onClose}>Cancel</Button>
-          <Button size="sm" variant="primary" onClick={save} isLoading={busy} isDisabled={!form || form.failed || !rows.length || wrong || badSample || (failed && !head.note.trim())}>Save decision</Button>
-        </ModalFooter>
-      </ModalContent>
-    </Modal>
+    </ErpDialog>
   );
 }

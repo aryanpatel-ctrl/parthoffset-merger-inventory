@@ -1,10 +1,10 @@
 import { useEffect, useMemo, useState } from "react";
-import {
-  Box, Button, Checkbox, FormControl, FormLabel, Grid, HStack, IconButton, Input, Modal, ModalBody, ModalCloseButton, ModalContent, ModalFooter, ModalHeader, ModalOverlay, Select, Text,
-} from "@chakra-ui/react";
+import { Box, Button, Checkbox, FormControl, FormLabel, Grid, HStack, IconButton, Input, Select, Text } from "@chakra-ui/react";
 import { FiPlus, FiTrash2 } from "react-icons/fi";
 import apiClient from "../../../api/client";
 import LoadProblem from "../../../shared/doc/LoadProblem";
+import NoticeLine from "../../../shared/doc/NoticeLine";
+import ErpDialog from "../../../shared/erp/ErpDialog";
 import { formatNumber } from "../../../shared/doc/format.js";
 
 const field = { size: "sm", bg: "bg.subtle", border: "1px solid", borderColor: "border.default" };
@@ -19,6 +19,7 @@ const n = (v) => (v === "" || v === null || v === undefined ? 0 : Number(v));
 export default function EntryDialog({ isOpen, onClose, card, onSave, busy, initial = null, title = null }) {
   const [form, setForm] = useState(null);
   const [entry, setEntry] = useState(null);
+  const [opened, setOpened] = useState(null);
   useEffect(() => {
     if (!isOpen || !card) return undefined;
     let live = true;
@@ -27,12 +28,14 @@ export default function EntryDialog({ isOpen, onClose, card, onSave, busy, initi
       if (!live) return;
       const f = res.data;
       setForm(f);
-      setEntry({
+      const first = {
         entryDate: f.today, shiftId: f.shifts[0]?._id ?? "", machineId: card.machineId ?? f.machines[0]?._id ?? "", operatorId: "", makeReadyMinutes: "", runningMinutes: "",
         good: "", waste: [], final: false, notAccountedReasonId: "", overWasteReasonId: "", materials: f.floorStock.map((l) => ({ mrLineId: l._id ?? l.mrLineId, quantity: "" })), note: "",
         // F13: what the machine screen's timer measured (its minutes, its machine and operator)
         ...(initial ?? {}),
-      });
+      };
+      setEntry(first);
+      setOpened(JSON.stringify(first));
     }).catch(() => live && setForm({ failed: true }));
     return () => { live = false; };
   }, [isOpen, card]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -51,21 +54,32 @@ export default function EntryDialog({ isOpen, onClose, card, onSave, busy, initi
     materials: entry.materials.filter((m) => n(m.quantity) > 0).map((m) => ({ ...m, quantity: n(m.quantity) })),
   });
   const reasons = form?.wasteReasons ?? [];
+  const whole = (v) => v === "" || Number.isInteger(Number(v));
+  // What is still wrong, in words: Save lists them all (ErpDialog), never a greyed-out button
+  const problems = !entry ? [] : [
+    taking > t.available ? `${formatNumber(taking)} entered: more than the ${formatNumber(t.available)} it may take` : "",
+    taking <= 0 && !entry.final ? "Enter what the step gave good, or its waste" : "",
+    !whole(entry.good) ? `Good is a whole number of ${card.unitIn}` : "",
+    ...entry.waste.map((w, i) => (w.quantity !== "" && (!(Number(w.quantity) > 0) || !whole(w.quantity)) ? `Waste ${i + 1} is a whole number more than 0` : "")),
+    ...["makeReadyMinutes", "runningMinutes"].map((k) => (entry[k] !== "" && !(Number(entry[k]) >= 0) ? `${k === "makeReadyMinutes" ? "Make-ready" : "Running"} minutes are 0 or more` : "")),
+    entry.final && left > 0 && !entry.notAccountedReasonId ? `Say why ${formatNumber(left)} ${card.unitIn} are not accounted for` : "",
+    over > 0 && (waste > 0 || (entry.final && left > 0)) && !entry.overWasteReasonId ? "Say why the waste is above the allowance" : "",
+  ].filter(Boolean);
+  const words = taking > t.available ? null : `Takes ${formatNumber(taking)} of ${formatNumber(t.available)}; ${formatNumber(left)} left${entry?.final && left > 0 ? " (not accounted for)" : ""}`;
 
   return (
-    <Modal isOpen={isOpen} onClose={onClose} size="3xl" scrollBehavior="inside">
-      <ModalOverlay />
-      <ModalContent data-testid="entry-dialog">
-        <ModalHeader fontSize="lg">{title ?? `New entry: ${card.number} · ${card.label}`}</ModalHeader>
-        <ModalCloseButton />
-        <ModalBody>
+    <ErpDialog isOpen={isOpen} onClose={onClose} size="3xl" scroll testId="entry-dialog" title={title ?? `New entry: ${card.number} · ${card.label}`}
+      saveLabel="Save entry" busy={busy} saveDisabled={!entry} dirty={!!entry && JSON.stringify(entry) !== opened} problems={problems} onSave={save}
+      footerLeft={entry && <Text fontSize="sm" color="fg.subtle" data-testid="entry-words">{words}</Text>}>
+      {(tried) => (
+        <>
           {!form && <Text fontSize="sm" color="fg.subtle">Reading the form…</Text>}
           {form?.failed && <LoadProblem what="the entry form" />}
           {form && !form.failed && entry && (
             <Box display="grid" gap={5}>
-              <Box px={4} py={2.5} borderRadius="md" bg="notice.blue.bg" color="notice.blue.fg" fontSize="sm" data-testid="entry-available">
+              <NoticeLine color="blue" testId="entry-available">
                 {`It may take ${formatNumber(t.available)} ${card.unitIn} now (${card.source.label} gave ${formatNumber(card.source.given)}). Waste allowed: ${formatNumber(card.allowance)}, used ${formatNumber(t.waste + t.notAccounted)}.`}
-              </Box>
+              </NoticeLine>
               <Grid templateColumns={{ base: "1fr", md: "repeat(3, 1fr)" }} gap={4}>
                 <FormControl><FormLabel {...label}>Date</FormLabel><Input type="date" {...field} value={entry.entryDate} max={form.today} onChange={(e) => set("entryDate", e.target.value)} /></FormControl>
                 <FormControl><FormLabel {...label}>Shift</FormLabel>
@@ -78,7 +92,7 @@ export default function EntryDialog({ isOpen, onClose, card, onSave, busy, initi
                 <FormControl><FormLabel {...label}>Running minutes</FormLabel><Input type="number" min={0} {...field} value={entry.runningMinutes} onChange={(e) => set("runningMinutes", e.target.value)} /></FormControl>
               </Grid>
               <Grid templateColumns={{ base: "1fr", md: "1fr 2fr" }} gap={4} alignItems="start">
-                <FormControl><FormLabel {...label}>{`Good (${card.unitIn})`}</FormLabel>
+                <FormControl isInvalid={tried && (taking > t.available || !whole(entry.good) || (taking <= 0 && !entry.final))}><FormLabel {...label}>{`Good (${card.unitIn})`}</FormLabel>
                   <Input type="number" min={0} {...field} value={entry.good} onChange={(e) => set("good", e.target.value)} aria-label="Good" /></FormControl>
                 <Box>
                   <HStack justify="space-between" mb={1}><Text {...label} mb={0}>Waste by reason</Text>
@@ -110,26 +124,20 @@ export default function EntryDialog({ isOpen, onClose, card, onSave, busy, initi
               <Box>
                 <Checkbox isChecked={entry.final} onChange={(e) => set("final", e.target.checked)} data-testid="entry-final">This is the step's final entry: it takes no more</Checkbox>
                 {entry.final && left > 0 && (
-                  <FormControl mt={2}><FormLabel {...label}>{`${formatNumber(left)} ${card.unitIn} not accounted for: why`}</FormLabel>
+                  <FormControl mt={2} isInvalid={tried && !entry.notAccountedReasonId}><FormLabel {...label}>{`${formatNumber(left)} ${card.unitIn} not accounted for: why`}</FormLabel>
                     <Select {...field} value={entry.notAccountedReasonId} onChange={(e) => set("notAccountedReasonId", e.target.value)} placeholder="Choose a reason" aria-label="Not accounted reason">{reasons.map((r) => <option key={r._id} value={r._id}>{r.label}</option>)}</Select></FormControl>
                 )}
               </Box>
               {over > 0 && (waste > 0 || (entry.final && left > 0)) && (
-                <FormControl><FormLabel {...label} color="indicator.orange.fg">{`Waste ${formatNumber(over)} above the allowance of ${formatNumber(card.allowance)}: why`}</FormLabel>
+                <FormControl isInvalid={tried && !entry.overWasteReasonId}><FormLabel {...label} color="indicator.orange.fg">{`Waste ${formatNumber(over)} above the allowance of ${formatNumber(card.allowance)}: why`}</FormLabel>
                   <Select {...field} value={entry.overWasteReasonId} onChange={(e) => set("overWasteReasonId", e.target.value)} placeholder="Choose a reason" aria-label="Over waste reason">{reasons.map((r) => <option key={r._id} value={r._id}>{r.label}</option>)}</Select></FormControl>
               )}
               <FormControl><FormLabel {...label}>Note</FormLabel><Input {...field} value={entry.note} onChange={(e) => set("note", e.target.value)} /></FormControl>
-              <Text fontSize="sm" color={taking > t.available ? "indicator.red.fg" : "fg.subtle"} data-testid="entry-words">
-                {taking > t.available ? `${formatNumber(taking)} entered: more than the ${formatNumber(t.available)} it may take` : `Takes ${formatNumber(taking)} of ${formatNumber(t.available)}; ${formatNumber(left)} left${entry.final && left > 0 ? " (not accounted for)" : ""}`}
-              </Text>
+              {taking > t.available && <Text fontSize="sm" color="indicator.red.fg" data-testid="entry-over">{`${formatNumber(taking)} entered: more than the ${formatNumber(t.available)} it may take`}</Text>}
             </Box>
           )}
-        </ModalBody>
-        <ModalFooter gap={2}>
-          <Button size="sm" variant="secondary" onClick={onClose}>Cancel</Button>
-          <Button size="sm" variant="primary" onClick={save} isLoading={busy} isDisabled={!entry || taking > (t?.available ?? 0) || (taking <= 0 && !entry?.final)}>Save entry</Button>
-        </ModalFooter>
-      </ModalContent>
-    </Modal>
+        </>
+      )}
+    </ErpDialog>
   );
 }

@@ -16,6 +16,7 @@ import FieldsDialog from "../components/FieldsDialog";
 import StartDialog from "../components/StartDialog";
 import ProcessQcDialog from "../components/ProcessQcDialog";
 import DocTimeline from "../../../shared/doc/DocTimeline";
+import { useConfirm } from "../../../shared/doc/useConfirm";
 import { ChallanDialog } from "../components/JobWorkDialogs";
 
 /** A date and time, short: 16 Nov, 08:00 */
@@ -49,6 +50,7 @@ export default function OperationCardDoc() {
   const { hasPermission } = usePermission();
   const { doc: card, error: failed, reload } = useFlowDoc(`/operation-cards/${id}`);
   const { busy, act } = useDocAction();
+  const [confirm, confirmDialog] = useConfirm();
   const [entering, setEntering] = useState(false);
   const [reversing, setReversing] = useState(false);
   const [asking, setAsking] = useState(null);
@@ -81,7 +83,10 @@ export default function OperationCardDoc() {
   const book = async (v) => {
     if (await act(() => apiClient.post(`/operation-cards/${id}/book`, { start: v.start }), "Booked", "Not booked")) setAsking(null);
   };
-  const unbook = () => act(() => apiClient.post(`/operation-cards/${id}/unbook`, {}), "Booking taken off", "Not taken off");
+  const unbook = async () => {
+    if (!(await confirm({ title: `Take ${card.number} off its machine?`, text: "Its booked time is freed on the planning board; it is booked again when planned.", action: "Take it off" }))) return;
+    await act(() => apiClient.post(`/operation-cards/${id}/unbook`, {}), "Booking taken off", "Not taken off");
+  };
   const receiveRework = async (v) => {
     const done = await act(() => apiClient.post(`/operation-cards/${id}/rework-receipt`, { quantity: Number(v.quantity || 0), final: !!v.final }), "Reworked pieces received", "Not received");
     if (done) { setAsking(null); navigate(`/admin/manufacturing/receipts/${done.data._id}`); }
@@ -191,6 +196,7 @@ export default function OperationCardDoc() {
 
   return (
     <Box bg="bg.subtle" minH="100%">
+      {confirmDialog}
       <Helmet><title>{`${card.number} | Parthoffset`}</title></Helmet>
       <ErpPageHead
         title={card.number}

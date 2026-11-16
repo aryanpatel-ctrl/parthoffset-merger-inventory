@@ -1,10 +1,9 @@
 import { useEffect, useState } from "react";
-import {
-  Box, Button, Checkbox, FormControl, FormLabel, Grid, Input, Modal, ModalBody, ModalCloseButton, ModalContent, ModalFooter, ModalHeader, ModalOverlay, Select, Text,
-} from "@chakra-ui/react";
+import { Box, Checkbox, FormControl, FormLabel, Grid, Input, Select, Text } from "@chakra-ui/react";
 import apiClient from "../../../api/client";
 import { formatNumber } from "../../../shared/doc/format.js";
 import LoadProblem from "../../../shared/doc/LoadProblem";
+import ErpDialog from "../../../shared/erp/ErpDialog";
 import { ErpGrid } from "../../../shared/erp";
 
 const field = { size: "sm", bg: "bg.subtle", border: "1px solid", borderColor: "border.default" };
@@ -46,12 +45,8 @@ export function ChallanDialog({ isOpen, onClose, opcId, onSave, busy }) {
     ].filter((l) => l.quantity > 0),
   });
   return (
-    <Modal isOpen={isOpen} onClose={onClose} size="3xl">
-      <ModalOverlay />
-      <ModalContent data-testid="challan-dialog">
-        <ModalHeader fontSize="lg">{`Job Work Challan${form?.supplier ? ` to ${form.supplier.name}` : ""}`}</ModalHeader>
-        <ModalCloseButton />
-        <ModalBody>
+    <ErpDialog isOpen={isOpen} onClose={onClose} size="3xl" testId="challan-dialog" title={`Job Work Challan${form?.supplier ? ` to ${form.supplier.name}` : ""}`} saveLabel="Send to job worker" busy={busy} saveDisabled={!form || form.failed}
+      problems={[over ? "More than is there is entered on a line" : "", total <= 0 ? "Enter what goes to the job worker" : ""]} onSave={save}>
           {!form && <Text fontSize="sm" color="fg.subtle">Reading the job's work in process…</Text>}
           {form?.failed && <LoadProblem what="the job's work in process" />}
           {form && !form.failed && (
@@ -82,13 +77,7 @@ export function ChallanDialog({ isOpen, onClose, opcId, onSave, busy }) {
               <Text fontSize="sm" color={over ? "indicator.red.fg" : "fg.subtle"}>{over ? "More than there is" : `${formatNumber(total)} of the job's work going${head.rate ? `, charged ${head.rate} a ${form.opc.unitOut ?? "unit"} good at each inward` : ""}`}</Text>
             </Box>
           )}
-        </ModalBody>
-        <ModalFooter gap={2}>
-          <Button size="sm" variant="secondary" onClick={onClose}>Cancel</Button>
-          <Button size="sm" variant="primary" onClick={save} isLoading={busy} isDisabled={!form || form.failed || over || total <= 0}>Send to job worker</Button>
-        </ModalFooter>
-      </ModalContent>
-    </Modal>
+    </ErpDialog>
   );
 }
 
@@ -130,12 +119,8 @@ export function InwardDialog({ isOpen, onClose, challan, onSave, busy }) {
     entry: { good: n(head.good), final: head.final, notAccountedReasonId: head.notAccountedReasonId || undefined },
   });
   return (
-    <Modal isOpen={isOpen} onClose={onClose} size="3xl">
-      <ModalOverlay />
-      <ModalContent data-testid="inward-dialog">
-        <ModalHeader fontSize="lg">{`Inward from ${challan.supplierName}: ${challan.number}`}</ModalHeader>
-        <ModalCloseButton />
-        <ModalBody>
+    <ErpDialog isOpen={isOpen} onClose={onClose} size="3xl" testId="inward-dialog" title={`Inward from ${challan.supplierName}: ${challan.number}`} saveLabel="Record inward" busy={busy}
+      problems={[over ? "More than is still at the job worker is entered on a line" : "", !any ? "Enter what came back (or was used up there)" : "", !n(head.good) && !head.final ? "Enter the step's good (or mark it final)" : ""]} onSave={save}>
           <Box display="grid" gap={4}>
             <ErpGrid testId="inward-lines" rows={challan.lines} rowKey={(l) => l.lineNo} columns={[
               { key: "item", label: "Sent", render: (l) => <><Text fontSize="sm">{`${l.itemName}${l.batch ? ` (${l.batch})` : ""}`}</Text><Text fontSize="xs" color="fg.subtle">{`${l.source === "store" ? "Store material" : "The job's work"} · ${formatNumber(l.outstanding)} ${l.uom} still there`}</Text></> },
@@ -156,12 +141,6 @@ export function InwardDialog({ isOpen, onClose, challan, onSave, busy }) {
             )}
             <Text fontSize="sm" color={over ? "indicator.red.fg" : "fg.subtle"}>{over ? "More than is still at the job worker" : `The job's work that came back goes into its work in process; store material used goes in with it, the rest back to the store.${challan.rate ? ` Charged ${challan.rate} a ${challan.unitOut ?? "unit"} good: ₹${formatNumber(Math.round(n(head.good) * challan.rate * 100) / 100)}.` : ""}`}</Text>
           </Box>
-        </ModalBody>
-        <ModalFooter gap={2}>
-          <Button size="sm" variant="secondary" onClick={onClose}>Cancel</Button>
-          <Button size="sm" variant="primary" onClick={save} isLoading={busy} isDisabled={over || !any || (!n(head.good) && !head.final)}>Record inward</Button>
-        </ModalFooter>
-      </ModalContent>
-    </Modal>
+    </ErpDialog>
   );
 }
