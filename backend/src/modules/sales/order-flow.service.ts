@@ -1,4 +1,5 @@
 import { Injectable } from '@nestjs/common';
+import { MIN_REASON } from '../../core/documents/lifecycle';
 import { and, eq, ne, sql } from 'drizzle-orm';
 import { can, Principal } from '../../core/authz/authz';
 import { AuditService } from '../../core/audit/audit.service';
@@ -68,7 +69,7 @@ export class OrderFlowService {
     if (due >= earliest) return;
     const why = typeof soonReason === 'string' ? soonReason.trim() : '';
     if (!why) throw new DomainError(`${order.number} is due ${due}, sooner than the plant's lead time of ${lead} days allows (${earliest}). Complete it saying why (the client agreed, it is rushed…)`, 409, 'DUE_TOO_SOON');
-    if (why.length < 5) throw new DomainError('Say why it is taken sooner than the lead time (at least 5 characters)', 422);
+    if (why.length < MIN_REASON) throw new DomainError(`Say why it is taken sooner than the lead time (at least ${MIN_REASON} characters)`, 422);
     await this.audit.record(ctx, { docType: OR, docId: orderId, action: 'update', changes: [{ field: 'dueSoonerThanLeadTime', from: earliest, to: due }], reason: why });
   }
 
@@ -86,7 +87,7 @@ export class OrderFlowService {
     const words = `${client.name} is over its credit limit: its open orders ${rupees(Number(open))} and this one ${rupees(value)} make ${rupees(exposure)}, the limit is ${rupees(limit)}`;
     const why = typeof releaseReason === 'string' ? releaseReason.trim() : '';
     if (!why) throw new DomainError(`${words}. Someone who may release it does so with a reason`, 409, 'CREDIT_LIMIT');
-    if (why.length < 5) throw new DomainError('Say why it is released over the credit limit (at least 5 characters)', 422);
+    if (why.length < MIN_REASON) throw new DomainError(`Say why it is released over the credit limit (at least ${MIN_REASON} characters)`, 422);
     if (!actor || !can(actor, CREDIT_RELEASE, { companyId: order.companyId, plantId: order.plantId })) {
       throw new DomainError(`${words}. Releasing it needs the right to (${CREDIT_RELEASE})`, 403);
     }

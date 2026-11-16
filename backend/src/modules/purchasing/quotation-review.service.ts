@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { MIN_REASON } from '../../core/documents/lifecycle';
 import { Injectable } from '@nestjs/common';
 import { and, asc, desc, eq, inArray, sql } from 'drizzle-orm';
 import { AuditService } from '../../core/audit/audit.service';
@@ -361,7 +362,7 @@ export class QuotationReviewService {
    */
   async reaward(ctx: Ctx, actor: Principal, reviewId: string, input: { purchaseOrderId?: string | null; fromQuoteId?: string | null; quoteId?: string; reason?: unknown }) {
     const reason = optionalText(input.reason, 'The reason', 1000);
-    if (!reason || reason.length < 5) throw new DomainError('Give the reason for the re-award (at least 5 characters)', 422);
+    if (!reason || reason.length < MIN_REASON) throw new DomainError(`Give the reason for the re-award (at least ${MIN_REASON} characters)`, 422);
     const review = await this.pending(ctx, actor, reviewId, ['sent_for_po']);
     const rfq = await this.rfqs.get(ctx, review.rfqId);
     const open = this.openOf(review, rfq, input);
@@ -409,7 +410,7 @@ export class QuotationReviewService {
    */
   async dropAward(ctx: Ctx, actor: Principal, reviewId: string, input: { purchaseOrderId?: string | null; fromQuoteId?: string | null; reason?: unknown }) {
     const reason = optionalText(input.reason, 'The reason', 1000);
-    if (!reason || reason.length < 5) throw new DomainError('Give the reason for releasing it (at least 5 characters)', 422);
+    if (!reason || reason.length < MIN_REASON) throw new DomainError(`Give the reason for releasing it (at least ${MIN_REASON} characters)`, 422);
     const review = await this.pending(ctx, actor, reviewId, ['sent_for_po']);
     const rfq = await this.rfqs.get(ctx, review.rfqId);
     const open = this.openOf(review, rfq, input);

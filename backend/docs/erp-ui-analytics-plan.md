@@ -136,6 +136,23 @@ Days are working days for one developer. Each phase is tested on its own: only i
   - a blank scrap price.
 - **Dead code.** 8 files deleted (−1,838 lines).
 
+**Phase 1 done (2026-11-16):**
+- **1a: one timeline.** `change_log` kind and meta (migration 0146), `diffDoc` / `recordSave` / `event` / `printed`, `doc_comments`. `GET /documents/:id/timeline` with comments. `DocTimeline` on 7 manufacturing pages; the manufacturing events are recorded.
+- **1b: one messages standard.** Toast titles say what happened. One error reader (`getErrorMessage`), held by a lint rule. `LoadProblem`. ErpHeadline is the NoticeLine. One message when a page can't load.
+- **1c: one dialog (ErpDialog).** It guards unsaved edits and lists every problem on Save. FieldsDialog and 8 manufacturing dialogs use it. Confirms replace the unconfirmed actions and the browser pop-up.
+- **1d: one list (ErpList).** Server sort, From / To, rows a page, Download as Excel. Used by Production Jobs, Operation Cards and Downtime.
+- **1e: one way to refuse.**
+  - `errorCode` on every refusal.
+  - A duplicate is a 409, a missing link a 422, removing what is still used a 409 (never a 500).
+  - One reason constant.
+  - An ended session opens a sign-in dialog over the page.
+
+**Left to the later phases:**
+- `recordSave` audit specs per inventory document (Phase 2).
+- Attachments on every document (Phase 2).
+- The "Not saved" pill on ErpPageHead (Phase 2, with the forms).
+- `DocumentsService.lock()` / `children()` (Phase 5).
+
 **Total: about 46–61 working days.** Phases 0 and 1 come first and are the same for both modules. After that, inventory (2) and manufacturing (3) can go in either order, and phase 4 items can start as soon as their screen exists.
 
 ## 6. Decisions the owner must take

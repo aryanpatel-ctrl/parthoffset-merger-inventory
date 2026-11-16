@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { MIN_REASON } from '../../core/documents/lifecycle';
 import { Injectable } from '@nestjs/common';
 import { asc, eq, sql } from 'drizzle-orm';
 import { AuditService } from '../../core/audit/audit.service';
@@ -113,7 +114,7 @@ export class DebitNoteService {
   async dispute(ctx: Ctx, dnId: string, reason: string) {
     const dn = await this.get(ctx, dnId);
     const why = String(reason ?? '').trim();
-    if (why.length < 5) throw new DomainError('Give the reason the supplier disputes it (at least 5 characters)', 422);
+    if (why.length < MIN_REASON) throw new DomainError(`Give the reason the supplier disputes it (at least ${MIN_REASON} characters)`, 422);
     if (dn.status !== 'raised') throw new DomainError(`Cannot mark debit note as disputed in '${dn.status}' status`, 409);
     await this.docs.transition(ctx, { id: dnId, action: 'dispute', reason: why });
     await ctx.tx.update(debitNotes).set({ disputeReason: why, disputedAt: new Date(), disputedBy: ctx.userId }).where(eq(debitNotes.id, dnId));

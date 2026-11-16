@@ -3,6 +3,7 @@ import { Navigate, Route, Routes, useNavigate } from "react-router-dom";
 import { MasterLayout } from "./layouts/MasterLayout";
 import { useUser } from "./context/UserContext";
 import GlobalLoadingOverlay from "./components/GlobalLoadingOverlay";
+import { STORAGE_KEYS } from "../config/constants";
 import { authService } from "../api/services";
 
 const USER_REFRESH_INTERVAL_MS = 5 * 60 * 1000;
@@ -61,6 +62,8 @@ export default function App() {
       if (response && response.status && currentUser) {
         lastFetchedAtRef.current = Date.now();
         updateUser(currentUser);
+        // Who is signed in, for the sign-in-again dialog of an ended session (api/query/SignInAgainDialog.jsx)
+        localStorage.setItem(STORAGE_KEYS.USER_DATA, JSON.stringify({ _id: currentUser._id, userName: currentUser.userName, name: currentUser.name }));
         // Clear the exit-impersonation flag on successful auth
         localStorage.removeItem("admin_just_exited_impersonation");
       } else {

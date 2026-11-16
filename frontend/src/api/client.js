@@ -74,23 +74,30 @@ const handleResponse = async (response) => {
  * Handle API errors
  * @param {Error} error - Error object
  */
-const handleError = (error) => {
-  // Handle unauthorized errors (token expired)
-  if (error.status === HTTP_STATUS.UNAUTHORIZED) {
-    // Clear tokens and redirect to login
-    localStorage.removeItem(STORAGE_KEYS.ACCESS_TOKEN);
-    localStorage.removeItem(STORAGE_KEYS.REFRESH_TOKEN);
-    localStorage.removeItem(STORAGE_KEYS.USER_DATA);
-    // An ended impersonation (either person's sessions ended / made inactive): no stale banner after the next login
-    localStorage.removeItem('admin_accessToken_original');
-    localStorage.removeItem('admin_impersonation_admin');
+// The sign-in dialog over the page (api/query/SignInAgainDialog.jsx) says it is there: an ended session then asks to sign in
+// again in place (Frappe: handle_session_expired), keeping what is typed on the page, instead of leaving for the sign-in page
+let signInAgainShown = false;
+export const setSignInAgain = (shown) => { signInAgainShown = shown; };
 
-    // Only redirect if not already on login page
-    if (
-      window.location.pathname !== '/admin/sign-in' &&
-      window.location.pathname !== '/'
-    ) {
-      window.location.href = '/admin/sign-in';
+const handleError = (error, endpoint = '') => {
+  // Handle unauthorized errors (token expired); a refused sign-in itself is its form's to say
+  if (error.status === HTTP_STATUS.UNAUTHORIZED && !/\/auth\/login$/.test(pathOf(endpoint))) {
+    const onSignIn = window.location.pathname === '/admin/sign-in' || window.location.pathname === '/';
+    const impersonating = !!localStorage.getItem('admin_impersonation_admin');
+
+    if (!onSignIn && signInAgainShown && !impersonating) {
+      // The page stays (the app leaves for the sign-in page once the token is gone, so the ended one stays until the
+      // dialog's sign-in replaces it); who was signed in stays known, to sign in again as them
+      window.dispatchEvent(new CustomEvent('auth:expired'));
+    } else {
+      localStorage.removeItem(STORAGE_KEYS.ACCESS_TOKEN);
+      localStorage.removeItem(STORAGE_KEYS.REFRESH_TOKEN);
+      // An ended impersonation (either person's sessions ended / made inactive): no stale banner after the next login
+      localStorage.removeItem('admin_accessToken_original');
+      localStorage.removeItem('admin_impersonation_admin');
+      localStorage.removeItem(STORAGE_KEYS.USER_DATA);
+      // Only redirect if not already on login page
+      if (!onSignIn) window.location.href = '/admin/sign-in';
     }
   }
 
@@ -181,7 +188,7 @@ const request = async (endpoint, options = {}, retryCount = 0) => {
       networkError.cause = error;
       throw networkError;
     }
-    return handleError(error);
+    return handleError(error, endpoint);
   }
 };
 
