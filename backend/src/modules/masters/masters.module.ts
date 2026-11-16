@@ -9,7 +9,7 @@ import { FloorMastersController } from './floor-masters.controller';
 import { FloorPeopleService } from './floor-people.service';
 import { ITEM_TYPES, ItemType } from './domain/item-types';
 import { TOOL_KINDS, TOOL_READ_RIGHTS } from './domain/production-masters';
-import { HSN_MIN_DIGITS, ItemsService } from './items.service';
+import { FINISHED_GOODS_HSN, HSN_MIN_DIGITS, ItemsService } from './items.service';
 import { SupplierTermsService } from './supplier-terms.service';
 import { MachinesService } from './machines.service';
 import { ProcessMasterService } from './process-master.service';
@@ -87,6 +87,7 @@ export class MastersModule implements OnModuleInit {
     this.codes.defineKind('product', 'Product', 'PRD{#####}', ['CAT']);
     this.codes.defineKind('machine', 'Machine', 'MCH{###}');
     this.codes.defineKind('floorPerson', 'Shop-floor person', 'OPR{###}');
+    this.settings.define({ key: FINISHED_GOODS_HSN, label: 'HSN of the finished goods (a product\'s item is made with it; 481920: folding cartons)', schema: z.string().regex(/^\d{4}(\d{2}(\d{2})?)?$/).nullable(), default: '481920', scopes: ['tenant', 'company'] });
     this.settings.define({ key: HSN_MIN_DIGITS, label: 'HSN digits: the least an item\'s HSN code has (4, 6 or 8; 6 from ₹5 crore turnover)', schema: z.union([z.literal(4), z.literal(6), z.literal(8)]), default: 4, scopes: ['tenant'] });
     this.settings.define({
       key: 'masters.time_zone',
