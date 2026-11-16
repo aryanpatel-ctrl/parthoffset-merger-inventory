@@ -99,3 +99,48 @@ Tests: `test/scenario-findings.test.ts` (1, 2, 3, 4, 6, 8, 9) and `test/producti
 7. **Done.** The printed PO merges lines of one item at one rate, with "4 requirements: 1,350 + 1,080 + …" under it, as the PDF already did. Inside, the lines stay one per job.
 8. **Done.** A PO made without a mode of transport takes its supplier's last PO's, else setting `purchasing.default_mode_of_transport` (plant; default road; empty: filled by hand).
 9. **Done.** "Return all" on the review of rejected goods: nothing kept, retested or scrapped; the note in the change log.
+
+## Second run, after the fixes (2026-11-16)
+
+`parthoffset_dev` cleaned to its masters again (backup `~/parthoffset-backups/parthoffset_dev-before-rerun-2026-11-16.dump`). The ten orders were run end to end with `node scripts/scenario-10-orders.mjs all`. Its `FIX` lines check each gap. 192 steps passed; the 10 refused are refused on purpose: the gang job's first try without its PDF, the extra "post" after a QC that already posts, and order 10 cancelled before its documents.
+
+### The fixes, seen in the run
+
+| Gap | What the run showed |
+|---|---|
+| 1 | Cancelling JC-2026-0009 named "PO-2026-0005 line 1: FBB 1070 Sheets". Its line on PO-2026-0005, and its lines on the plates and boxes POs, read "Its job JC-2026-0009 is cancelled" on the screen. |
+| 2 | Every PO line carries its HSN (4810, 3701, 4819), and so do the debit note's goods lines. |
+| 3 | JMD-2026-0006 and JMD-2026-0008 say "100 Sheets short, asked again on MR-2026-0001 / 0002". The two re-orders were then approved, bought on one RFQ and PO-2026-0008, and received. |
+| 4 | The floor's 5 Kg of each process ink (Min 6, Max 10) raised draft TRF-2026-0001 by itself: 5 Kg of each from the store. On the Storage Policy screen, "Ask the store" made the next one. |
+| 5 | The ganged sheet was reopened after its Gang Job's approval. The Gang Job went back to draft, and was approved again once the sheet was complete. |
+| 6 | The QC rejects on "moisture_high" and "poor_surface" came from the Reasons master. The Reasons screen lists the ten. |
+| 7 | The plates PO (10 lines, one per job) prints one line: 40 Nos, HSN 3701. |
+| 8 | Every PO from Send for PO had "road". PO-2026-0008 got it from its supplier's last PO. |
+| 9 | PR-2026-0002: Return all, from the review dialog on the screen. |
+
+### Never tested before, now tested on both
+
+**CTP plates and packing boxes**
+- **Ours:** the material rules put them on every job's MR (4 plates, boxes by pieces). One RFQ an item took all ten jobs' lines; one PO each; received.
+- **ERPNext:** no BOM, so the MR is typed by hand, a row per order; one PO per supplier, received.
+- **Both:** the PO has a line per job's need. Ours prints one merged line; ERPNext prints 9 rows.
+
+**Quotes with freight and IGST (PA)**
+- V3 (Maharashtra) at ₹15.20 with ₹2,500 freight against V2 (Gujarat) at ₹16.00.
+- **Ours:** the review shows each quote's subtotal, freight, GST total and landed cost (freight in, GST out, as it is claimed back). V3's landed cost is ₹72,268 against V2's ₹73,440. Choosing V2 needs a reason, which is kept.
+- **ERPNext:** the comparison report shows the rate per unit only. Freight and IGST appear only in each quotation's grand total.
+
+**The supplier's bill and payment** (ERPNext only)
+- A Purchase Invoice from the receipt: Bill No is required by its GST setting.
+- The PO and the receipt go to Completed, 100% billed. A Payment Entry marks the invoice Paid. A second invoice for the same receipt is refused.
+- **We have no purchase invoice:** no supplier bill, no three-way match, no payment. This is a gap of the platform, not of the run: build it, or leave billing to the accounts software. The owner decides.
+
+### Small gaps the second run found (fixed the same day)
+
+- The PO PDF's Requisition box ran off with ten MRs. It now shows the first and how many more.
+- The PO page's Connections named one MR of the ten. It now lists them all.
+- The CTP plate and the packing box had no HSN. Given 3701 and 4819.
+
+### Left as it is
+
+- The plate and box suppliers in the masters ("Blank Plate Supplier", "Packing Supplier") are placeholders without a GSTIN, so their POs carry no GST. The real suppliers are for the owner to give.
