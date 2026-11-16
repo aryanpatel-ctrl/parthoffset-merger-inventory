@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { Box, Button, FormControl, FormLabel, Grid, Input, Modal, ModalBody, ModalCloseButton, ModalContent, ModalFooter, ModalHeader, ModalOverlay, Text } from "@chakra-ui/react";
 import apiClient from "../../../api/client";
 import QcReadings from "./QcReadings";
+import LoadProblem from "../../../shared/doc/LoadProblem";
 import { judgeRow, readingsBody } from "./qcRules";
 
 const field = { size: "sm", bg: "bg.subtle", border: "1px solid", borderColor: "border.default" };
@@ -35,7 +36,7 @@ export default function ProcessQcDialog({ cardId, onClose, onSave, busy }) {
         <ModalCloseButton />
         <ModalBody>
           {!form && <Text fontSize="sm" color="fg.subtle">Reading the card…</Text>}
-          {form?.failed && <Text fontSize="sm" color="indicator.red.fg">Could not read the card.</Text>}
+          {form?.failed && <LoadProblem what="the card" />}
           {form?.hint && <Text fontSize="sm" color="indicator.orange.fg" data-testid="process-qc-hint">{form.hint}.</Text>}
           {form?.checkList && (
             <Box display="grid" gap={4}>

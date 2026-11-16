@@ -480,12 +480,12 @@ export default function JobSheetPreparation() {
       try {
         const response = await jobSheetService.createJobCardFromSheet(selectedRow._id);
         if (response.status) {
-          showSuccess("Success", "Job Card created successfully");
+          showSuccess("Job Card created successfully");
           navigate("/job-card-generate");
         }
       } catch (err) {
         console.error("Error creating job card:", err);
-        showError("Error", err?.message || "Failed to create job card");
+        showError(err?.message || "Failed to create job card");
       }
     }
   };
@@ -920,12 +920,12 @@ export default function JobSheetPreparation() {
                       jobSheetStatus: newStatus,
                     });
                     if (response.status) {
-                      showSuccess("Success", "Job Sheet status updated");
+                      showSuccess("Job Sheet status updated");
                     }
                     setReload((prev) => prev + 1); // refresh table
                   } catch (err) {
                     console.error("Error updating job sheet status", err);
-                    showError("Error", err?.message || "Failed to update status");
+                    showError(err?.message || "Failed to update status");
                   }
                 }
               }}

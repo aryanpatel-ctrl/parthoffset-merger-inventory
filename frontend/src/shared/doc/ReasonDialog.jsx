@@ -81,8 +81,8 @@ export default function ReasonDialog({
     try {
       await onConfirm(trimmed);
     } catch (err) {
-      // Validation failures carry the real reason in data.errors (message is just "Validation failed")
-      setError(err?.data?.errors?.[0]?.message || err?.data?.errors?.[0] || getErrorMessage(err, "Action failed"));
+      // The server's reason, shown in the dialog (getErrorMessage reads a validation refusal's first field too)
+      setError(getErrorMessage(err, "Not done"));
     } finally {
       setSending(false);
     }

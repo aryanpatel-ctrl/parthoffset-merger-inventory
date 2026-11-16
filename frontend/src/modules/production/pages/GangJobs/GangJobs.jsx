@@ -60,7 +60,7 @@ export default function GangJobs() {
       setReload((n) => n + 1);
       if (made?.data?._id) navigate(`/admin/gang-jobs/view/${made.data._id}`);
     } catch (err) {
-      showError("Not made", err?.response?.data?.message || err?.message || "Not made");
+      showError("Not made", err?.message || "Not made");
     } finally {
       setMaking(null);
     }

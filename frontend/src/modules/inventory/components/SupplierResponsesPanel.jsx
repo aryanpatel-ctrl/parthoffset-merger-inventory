@@ -158,7 +158,7 @@ export default function SupplierResponsesPanel({ rfq, readOnly = false, onEnterQ
     try {
       await fn();
     } catch (error) {
-      showError("Error", error?.data?.errors?.[0] || error.message || "Something went wrong");
+      showError(error.message || "Something went wrong");
     } finally {
       setBusy(null);
     }
@@ -239,7 +239,7 @@ export default function SupplierResponsesPanel({ rfq, readOnly = false, onEnterQ
         else showSuccess("Supplier withdrawn", res.message);
         onChanged?.();
       } catch (error) {
-        setWithdrawDialog((d) => ({ ...d, error: error?.data?.errors?.[0] || error.message }));
+        setWithdrawDialog((d) => ({ ...d, error: error.message }));
       }
     });
 
@@ -283,7 +283,7 @@ export default function SupplierResponsesPanel({ rfq, readOnly = false, onEnterQ
         showSuccess("Deadline updated", res.message);
         onChanged?.();
       } catch (error) {
-        setDeadlineDialog((d) => ({ ...d, error: error?.data?.errors?.[0] || error.message }));
+        setDeadlineDialog((d) => ({ ...d, error: error.message }));
       }
     });
 

@@ -134,7 +134,6 @@ const CancelApprovalModal = ({
       onClose();
     } catch (err) {
       const errMsg =
-        err?.response?.data?.message ||
         err?.data?.message ||
         err?.message ||
         "Failed to cancel artwork approval.";

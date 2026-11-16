@@ -21,7 +21,7 @@ export default function SheetChecks({ id, rows, onChange, readOnly, watch }) {
     setFailed("");
     apiClient.get(`/job-sheet-preparation/${id}/checks`)
       .then((res) => { if (live) setWarnings(res.data.warnings); })
-      .catch((err) => { if (live) setFailed(err.response?.data?.message || err.message || "Could not read the checks"); });
+      .catch((err) => { if (live) setFailed(err.message || "Could not read the checks"); });
     return () => { live = false; };
   }, [id, watch]);
 

@@ -39,7 +39,7 @@ export default function OldQuotesPoDialog({ mrId, isOpen, onClose, onCreated, on
       const po = res?.data?.data || res?.data;
       onCreated?.(po);
     } catch (e) {
-      setError(e?.response?.data?.message || e?.message || "The PO could not be created");
+      setError(e?.message || "The PO could not be created");
     } finally {
       setBusy(false);
     }

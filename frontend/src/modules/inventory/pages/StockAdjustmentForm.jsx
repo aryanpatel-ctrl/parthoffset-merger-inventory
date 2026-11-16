@@ -205,7 +205,7 @@ export default function StockAdjustmentForm({ id: propId, isReadOnly, onClose })
     onDoc: (raw) => setAdjustmentData(raw),
     setFormData,
     setLoading,
-    onError: (msg) => showError("Error", msg),
+    onError: (msg) => showError(msg),
     fieldMap,
     enabled: !!id,
   });
@@ -260,7 +260,7 @@ export default function StockAdjustmentForm({ id: propId, isReadOnly, onClose })
         }));
       }
     } catch (error) {
-      showError("Error", "Failed to load stock item");
+      showError("Failed to load stock item");
     } finally {
       setLoading(false);
     }
@@ -378,7 +378,7 @@ export default function StockAdjustmentForm({ id: propId, isReadOnly, onClose })
       const submitted = res?.data?.adjustmentStatus === "approved"
         ? "Adjustment approved (within the approval limit). Post it to change the stock."
         : "Adjustment submitted for approval";
-      showSuccess("Success", mode === "draft" ? "Adjustment saved as draft" : submitted);
+      showSuccess(mode === "draft" ? "Adjustment saved as draft" : submitted);
       // Stay on the document (UI standard §3.11): its page shows the next step
       const savedId = id || returnedDocId(res);
       navigate(savedId ? docUrlOf("adjustment", savedId) : "/admin/inventory/stock-adjustment");
@@ -387,7 +387,7 @@ export default function StockAdjustmentForm({ id: propId, isReadOnly, onClose })
     onCreated: (newId) => {
       if (!propId) navigate(`/admin/inventory/stock-adjustment/edit/${newId}`, { replace: true });
     },
-    onError: (msg) => showError("Error", msg),
+    onError: (msg) => showError(msg),
   });
 
   // Only a draft can be edited (the server refuses the rest): any other adjustment opens read-only

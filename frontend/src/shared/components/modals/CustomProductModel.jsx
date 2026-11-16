@@ -201,16 +201,16 @@ export default function CustomProductModel({
       if (response?.status === true || response?.data) {
         clearCacheByEndpoint("/product");
         const newProduct = response?.data?.data?.data || response?.data?.data || response?.data || response;
-        showSuccess("Success", "Product created successfully");
+        showSuccess("Product created successfully");
         if (typeof onSuccess === "function") {
           onSuccess(newProduct, client);
         }
         onClose();
       } else {
-        showError("Error", response?.message || "Failed to create product");
+        showError(response?.message || "Failed to create product");
       }
     } catch (error) {
-      showError("Error", error?.message || "Failed to create product");
+      showError(error?.message || "Failed to create product");
     } finally {
       setSubmitting(false);
     }

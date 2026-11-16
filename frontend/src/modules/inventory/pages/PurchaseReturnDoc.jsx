@@ -209,7 +209,7 @@ export default function PurchaseReturnDoc() {
   const [disputeAction, setDisputeAction] = useState("");
   const [reviewOpen, setReviewOpen] = useState(false);
 
-  const errorText = (error) => error?.data?.errors?.[0]?.message || error?.data?.errors?.[0] || getErrorMessage(error, "Something went wrong");
+  const errorText = (error) => getErrorMessage(error, "Something went wrong");
   const run = async (key, fn) => {
     if (busy) return;
     setBusy(key);
@@ -217,7 +217,7 @@ export default function PurchaseReturnDoc() {
       await fn();
     } catch (error) {
       if (dialog) setDialog((d) => (d ? { ...d, error: errorText(error) } : d));
-      else showError("Error", errorText(error));
+      else showError(errorText(error));
     } finally {
       setBusy(null);
     }

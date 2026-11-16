@@ -3,6 +3,7 @@ import { useNavigate } from "react-router-dom";
 import { Helmet } from "react-helmet";
 import { Box, Button, Flex, Grid, Select, Skeleton, Text } from "@chakra-ui/react";
 import apiClient from "../../../api/client";
+import LoadProblem from "../../../shared/doc/LoadProblem";
 import { ErpPageHead, IndicatorPill } from "../../../shared/erp";
 
 // ERPNext's Plant Floor colours: running green, on hold (a card paused on it) blue, down red, idle gray
@@ -21,7 +22,7 @@ export default function PlantFloor() {
   const [state, setState] = useState("all");
   const [type, setType] = useState("");
   const read = useCallback(() => {
-    apiClient.get("/machine-screen/floor").then((res) => { setData(res.data); setFailed(false); }).catch(() => setFailed(true));
+    apiClient.get("/machine-screen/floor").then((res) => { setData(res.data); setFailed(false); }).catch((e) => setFailed(e || true));
   }, []);
   useEffect(() => {
     read();
@@ -38,7 +39,7 @@ export default function PlantFloor() {
       <ErpPageHead title="Plant Floor" subtitle={data ? Object.entries(STATE).map(([k, [l]]) => `${counts[k] ?? 0} ${l.toLowerCase()}`).join(" · ") : "Each machine now"}
         more={[{ label: "Machine Planning", onClick: () => navigate("/admin/manufacturing/planning") }, { label: "Reload", onClick: read }]} />
       <Box px={{ base: 3, md: 5 }} py={4}>
-        {failed && !data && <Text color="indicator.red.fg">Could not read the machines.</Text>}
+        {failed && !data && <LoadProblem what="the machines" error={failed === true ? null : failed} onRetry={read} />}
         {!data && !failed && <Skeleton h="160px" />}
         {data && data.machines.length === 0 && <Text color="fg.subtle">No machine at the plant: add machines under Master › Machine.</Text>}
         {data && data.machines.length > 0 && (

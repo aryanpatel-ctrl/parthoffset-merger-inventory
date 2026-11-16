@@ -45,6 +45,7 @@ import useInventoryEnums from "../hooks/useInventoryEnums";
 import { snapshotOf } from "../utils/unsavedChanges.js";
 import { getStepForStatus, reachedStepOf } from "../utils/stepView.js";
 import { isDraftDoc, viewUrlOf, docUrlOf, returnedDocId } from "../utils/docLifecycle";
+import { getErrorMessage } from "../../../api/query/queryClient";
 import { remainingOf, stockHint } from "../utils/materialIssue.js";
 
 // Helper function to get Job Card number from nested structure
@@ -65,12 +66,8 @@ const getJobCardNumber = (jobCard) => {
   return null;
 };
 
-// Server message for a failed request (validation errors carry the real reason in `errors`)
-const serverMessage = (error, fallback) =>
-  error?.data?.errorFields?.[0]?.message?.replace(/['"]/g, "") ||
-  error?.data?.errors?.[0]?.replace?.(/['"]/g, "") ||
-  error?.message ||
-  fallback;
+// Server message for a failed request (the one reader: api/query getErrorMessage)
+const serverMessage = (error, fallback) => getErrorMessage(error, fallback);
 
 const idOf = (v) => (v && typeof v === "object" ? v._id : v) || "";
 
@@ -340,7 +337,7 @@ export default function MaterialIssueForm({ id: propId, isReadOnly, onClose }) {
     },
     setFormData,
     setLoading,
-    onError: (msg) => showError("Error", msg),
+    onError: (msg) => showError(msg),
     fieldMap,
     enabled: !!id,
   });
@@ -359,7 +356,7 @@ export default function MaterialIssueForm({ id: propId, isReadOnly, onClose }) {
         setSelectedMR(mr);
         setFormData((prev) => ({ ...prev, items: linesFromMr(mr, issueData.items || []) }));
       } catch (error) {
-        if (!cancelled) showError("Error", serverMessage(error, "Failed to load the Material Requisition"));
+        if (!cancelled) showError(serverMessage(error, "Failed to load the Material Requisition"));
       }
     })();
     return () => {
@@ -392,7 +389,7 @@ export default function MaterialIssueForm({ id: propId, isReadOnly, onClose }) {
         const itemsWithRemaining = linesFromMr(mr);
 
         if (itemsWithRemaining.length === 0) {
-          showWarning("Warning", "All items from this MR have already been fully issued");
+          showWarning("All items from this MR have already been fully issued");
           setFormData((prev) => ({
             ...prev,
             materialRequisition: mr._id,
@@ -409,7 +406,7 @@ export default function MaterialIssueForm({ id: propId, isReadOnly, onClose }) {
         }
       }
     } catch (error) {
-      showError("Error", serverMessage(error, "Failed to load MR details"));
+      showError(serverMessage(error, "Failed to load MR details"));
     } finally {
       setLoading(false);
     }
@@ -584,12 +581,12 @@ export default function MaterialIssueForm({ id: propId, isReadOnly, onClose }) {
     validate: () => validateForm(),
     transformData,
     onSuccess: (res) => {
-      showSuccess("Success", "Issue saved as draft");
+      showSuccess("Issue saved as draft");
       // The saved draft opens on its document page (issuing it is the next click there)
       const savedId = id || returnedDocId(res);
       navigate(savedId ? docUrlOf("issue", savedId) : "/admin/inventory/material-issue", { replace: !id });
     },
-    onError: (msg) => showError("Error", msg),
+    onError: (msg) => showError(msg),
   });
 
   // A new issue saved as draft by a Confirm that then failed: later clicks update that draft, never create another
@@ -601,7 +598,7 @@ export default function MaterialIssueForm({ id: propId, isReadOnly, onClose }) {
     // Validate form first
     const errors = validateForm();
     if (Object.keys(errors).length > 0) {
-      showError("Validation Error", "Please fix the errors before confirming");
+      showError("Please fix the errors before confirming");
       return;
     }
 
@@ -631,13 +628,13 @@ export default function MaterialIssueForm({ id: propId, isReadOnly, onClose }) {
       // Now confirm the issue - this takes the material out of stock
       const confirmResponse = await save(materialIssueService.confirmIssue, issueId);
       if (confirmResponse?.status) {
-        showSuccess("Success", "Material Issue confirmed - stock deducted");
+        showSuccess("Material Issue confirmed - stock deducted");
         navigate(docUrlOf("issue", issueId), { replace: !id });
       } else {
         throw new Error(confirmResponse?.message || "Failed to confirm issue");
       }
     } catch (error) {
-      showError("Error", serverMessage(error, "Failed to confirm issue"));
+      showError(serverMessage(error, "Failed to confirm issue"));
     } finally {
       setSaving(false);
     }
@@ -661,10 +658,10 @@ export default function MaterialIssueForm({ id: propId, isReadOnly, onClose }) {
         setSaving(true);
         try {
           await save(materialIssueService.update, savedDraftId, transformData(formData, "draft"));
-          showSuccess("Success", "Issue saved as draft");
+          showSuccess("Issue saved as draft");
           navigate(docUrlOf("issue", savedDraftId), { replace: true });
         } catch (error) {
-          showError("Error", serverMessage(error, "Failed to save"));
+          showError(serverMessage(error, "Failed to save"));
         } finally {
           setSaving(false);
         }
@@ -681,7 +678,7 @@ export default function MaterialIssueForm({ id: propId, isReadOnly, onClose }) {
     if (saving || busyRef.current) return;
     const hasReturn = returnData.items.some((item) => item.returnQuantity > 0);
     if (!hasReturn) {
-      showError("Error", "Please enter return quantity for at least one item");
+      showError("Please enter return quantity for at least one item");
       return;
     }
 
@@ -697,11 +694,11 @@ export default function MaterialIssueForm({ id: propId, isReadOnly, onClose }) {
       });
 
       if (response?.status) {
-        showSuccess("Success", "Return recorded successfully");
+        showSuccess("Return recorded successfully");
         navigate(docUrlOf("issue", id));
       }
     } catch (error) {
-      showError("Error", serverMessage(error, "Failed to record return"));
+      showError(serverMessage(error, "Failed to record return"));
     } finally {
       busyRef.current = false;
       setSaving(false);

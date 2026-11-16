@@ -30,7 +30,8 @@ const readOf = (path, optional) => async () => {
 };
 
 export function useFlowDoc(path, { also = [], enabled = true } = {}) {
-  const main = useQuery({ queryKey: [DOC_KEY, path], queryFn: readOf(path, false), staleTime: FRESH, retry: false, enabled: enabled && !!path });
+  // silent: a page that can't be read shows DocNotFound, not a toast as well
+  const main = useQuery({ queryKey: [DOC_KEY, path], queryFn: readOf(path, false), staleTime: FRESH, retry: false, enabled: enabled && !!path, meta: { silent: true } });
   const extras = useQueries({
     queries: also.map((p) => ({ queryKey: [DOC_KEY, p], queryFn: readOf(p, true), staleTime: FRESH, retry: false, enabled: enabled && !!p })),
   });

@@ -8,6 +8,7 @@ import useCustomToast from "../../../hooks/useCustomToast";
 import { getErrorMessage } from "../../../api/query/queryClient";
 import { openPdf } from "../../../shared/doc/openPdf";
 import { formatDate, formatNumber } from "../../../shared/doc/format.js";
+import LoadProblem from "../../../shared/doc/LoadProblem";
 import { ErpCard, ErpGrid, ErpHeadline, ErpPageHead, ErpSection, ErpSidebar, IndicatorPill } from "../../../shared/erp";
 
 /**
@@ -25,10 +26,10 @@ export default function PickList() {
   const [data, setData] = useState(null);
   const [failed, setFailed] = useState(false);
   const read = useCallback(() => {
-    apiClient.get(`/production-jobs/${id}/pick-list`).then((res) => { setData(res.data); setFailed(false); }).catch(() => setFailed(true));
+    apiClient.get(`/production-jobs/${id}/pick-list`).then((res) => { setData(res.data); setFailed(false); }).catch((e) => setFailed(e || true));
   }, [id]);
   useEffect(() => { read(); }, [read]);
-  if (failed && !data) return <Text p={6} color="indicator.red.fg">Could not read the job&apos;s Pick List.</Text>;
+  if (failed && !data) return <LoadProblem what="the job's Pick List" error={failed === true ? null : failed} onRetry={read} p={6} />;
   if (!data) return <Box p={6}><Skeleton h="200px" /></Box>;
   const jobId = data.job._id ?? data.job.id;
   const toPick = data.walk.length;

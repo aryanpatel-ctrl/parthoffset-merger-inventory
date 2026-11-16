@@ -8,7 +8,7 @@ import { Link as RouterLink } from "react-router-dom";
  *   <NoticeLine notice={mrNotice(mr, plan)} />            { color, text, segments? } from the doctype's pure function
  *   <NoticeLine color="blue">Some sentence.</NoticeLine>
  */
-export default function NoticeLine({ notice, color, children }) {
+export default function NoticeLine({ notice, color, children, testId }) {
   const c = notice?.color || color;
   const content = children ?? (notice?.segments
     ? notice.segments.map((s, i) => (typeof s === "string"
@@ -29,6 +29,7 @@ export default function NoticeLine({ notice, color, children }) {
       borderColor={`notice.${c}.bg`}
       borderRadius="md"
       data-notice={c}
+      data-testid={testId}
     >
       {content}
     </Box>

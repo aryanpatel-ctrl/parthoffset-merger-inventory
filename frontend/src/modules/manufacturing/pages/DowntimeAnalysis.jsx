@@ -4,6 +4,7 @@ import { Helmet } from "react-helmet";
 import { Box, Flex, FormControl, FormLabel, Grid, Input, Select, Skeleton, Text } from "@chakra-ui/react";
 import apiClient from "../../../api/client";
 import { formatNumber } from "../../../shared/doc/format.js";
+import LoadProblem from "../../../shared/doc/LoadProblem";
 import { ErpCard, ErpGrid, ErpPageHead, ErpSection, ErpSidebar } from "../../../shared/erp";
 
 const field = { size: "sm", bg: "bg.subtle", border: "1px solid", borderColor: "border.default" };
@@ -42,7 +43,7 @@ export default function DowntimeAnalysis() {
       if (!live) return;
       setReport(res.data);
       setRange((r) => (r.from && r.to ? r : { ...r, from: res.data.from, to: res.data.to }));
-    }).catch(() => live && setFailed(true));
+    }).catch((e) => live && setFailed(e || true));
     return () => { live = false; };
   }, [range.from, range.to, range.machineId]);
   const top = Math.max(1, ...(report?.machines ?? []).map((m) => m.minutes));
@@ -71,7 +72,7 @@ export default function DowntimeAnalysis() {
             </Grid>
           </ErpCard>
           <ErpCard>
-            {failed && <Text px={5} py={4} fontSize="sm" color="indicator.red.fg">Could not read the downtime.</Text>}
+            {failed && <LoadProblem what="the downtime" error={failed === true ? null : failed} px={5} py={4} />}
             {!report && !failed && <Box px={5} py={4}><Skeleton h="80px" /></Box>}
             {report && (
               <>

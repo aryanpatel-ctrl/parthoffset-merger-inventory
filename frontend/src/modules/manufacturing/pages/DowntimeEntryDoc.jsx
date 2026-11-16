@@ -10,6 +10,7 @@ import DocNotFound from "../../../shared/doc/DocNotFound";
 import { useDocAction, useFlowDoc } from "../../../shared/doc/useFlowDoc";
 import { formatNumber, timeAgo } from "../../../shared/doc/format.js";
 import DocTimeline from "../../../shared/doc/DocTimeline";
+import LoadProblem from "../../../shared/doc/LoadProblem";
 import { ErpCard, ErpHeadline, ErpPageHead, ErpSection, ErpSidebar, IndicatorPill } from "../../../shared/erp";
 
 const field = { size: "sm", bg: "bg.subtle", border: "1px solid", borderColor: "border.default" };
@@ -120,7 +121,7 @@ export default function DowntimeEntryDoc() {
         ]} meta={isNew ? [] : [{ key: "by", text: `Entered by ${doc.by || "System"}${doc.at ? ` · ${timeAgo(doc.at)}` : ""}` }]} />
         <ErpCard flex="1" minW={0} w="100%" testId="dte-form">
           {headline && <Box px={{ base: 3, md: 5 }} pt={4}><ErpHeadline color={headline.color} testId="dte-headline">{headline.text}</ErpHeadline></Box>}
-          {form?.failed && <Text px={5} py={4} fontSize="sm" color="indicator.red.fg">Could not read the form.</Text>}
+          {form?.failed && <LoadProblem what="the form" px={5} py={4} />}
           {form?.none && <Text px={5} py={4} fontSize="sm" color="fg.subtle">You may enter downtime at no plant.</Text>}
           <ErpSection title="Downtime">
             <Grid templateColumns={{ base: "1fr", md: "1fr 1fr" }} columnGap={8} rowGap={4}>

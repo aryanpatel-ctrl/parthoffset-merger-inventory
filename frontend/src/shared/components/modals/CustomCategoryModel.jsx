@@ -89,13 +89,13 @@ export default function CustomCategoryModel({ isOpen, onClose, onSuccess }) {
       };
       const response = await categoryService.create(payload);
       if (response.status === true || response.status) {
-        showSuccess("Success", "Category created successfully");
+        showSuccess("Category created successfully");
         if (onSuccess) onSuccess();
         onClose();
         setCategory({ name: "", code: "", allowedPaperTypes: [], status: "1" });
         setErrors({});
       } else {
-        showError("Error", response.message || "Failed to create category");
+        showError(response.message || "Failed to create category");
       }
     } catch (error) {
       const errData = error?.data || error;
@@ -108,7 +108,7 @@ export default function CustomCategoryModel({ isOpen, onClose, onSuccess }) {
         });
         setErrors(fieldErrs);
       } else {
-        showError("Error", error.message || "Failed to create category");
+        showError(error.message || "Failed to create category");
       }
     }
   };

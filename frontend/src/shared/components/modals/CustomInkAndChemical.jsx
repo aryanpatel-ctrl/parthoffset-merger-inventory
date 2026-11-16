@@ -451,14 +451,14 @@ export default function CustomInkAndChemical({ isOpen, onClose, onSuccess, initi
     try {
       const response = await inkAndChemicalService.create(payload);
       if (response.status == true) {
-        showSuccess("Success", "Ink and Chemical created successfully");
+        showSuccess("Ink and Chemical created successfully");
         setInkAndChemical(initialInkAndChemical);
         setErrors({});
         // Pass the created record so callers can select it
         onSuccess(response?.data);
       }
     } catch (error) {
-      showError("Error", error?.message || "Failed to create Ink and Chemical");
+      showError(error?.message || "Failed to create Ink and Chemical");
     }
   };
   return (

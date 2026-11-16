@@ -125,7 +125,7 @@ export default function PoSupplierPanel({ po, onChanged, showEdit = false, readO
     try {
       await fn();
     } catch (error) {
-      showError("Error", error?.data?.errors?.[0] || error.message || "Something went wrong");
+      showError(error.message || "Something went wrong");
     } finally {
       setBusy(null);
     }
@@ -235,7 +235,7 @@ export default function PoSupplierPanel({ po, onChanged, showEdit = false, readO
         }
         onChanged?.();
       } catch (error) {
-        setDialog((d) => ({ ...d, error: error?.data?.errors?.[0] || error.message }));
+        setDialog((d) => ({ ...d, error: error.message }));
       }
     });
 
