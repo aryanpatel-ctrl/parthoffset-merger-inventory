@@ -39,6 +39,8 @@ const CODE = /^[A-Z0-9][A-Z0-9/_-]{0,29}$/;
 const HSN = /^\d{4}(\d{2}(\d{2})?)?$/;
 /** The setting: an HSN code's least digits (4, 6 or 8) */
 export const HSN_MIN_DIGITS = 'masters.hsn_min_digits';
+/** The setting: the HSN a product's finished goods item is made with (481920: folding cartons of non-corrugated board) */
+export const FINISHED_GOODS_HSN = 'masters.finished_goods_hsn';
 const n = (v: string | null) => (v === null ? null : Number(v));
 const s = (v: number | null | undefined) => (v === null || v === undefined ? null : String(v));
 
@@ -130,7 +132,10 @@ export class ItemsService {
     const [found] = await ctx.tx.select({ id: items.id }).from(items)
       .where(and(eq(items.itemType, 'finished'), sql`${items.attributes}->>'productId' = ${product.id}`)).limit(1);
     if (found) return this.get(ctx, found.id);
-    const made = await this.insert(ctx, 'finished', { name: product.name, attributes: { productId: product.id }, reason: 'Made for its product (one finished goods item per product)' });
+    // Its HSN: the company's for finished goods (setting masters.finished_goods_hsn; a delivery challan and an e-way
+    // bill need it); changed on the item where a product differs
+    const hsnCode = (await this.settings.get<string | null>(ctx, FINISHED_GOODS_HSN)).value ?? undefined;
+    const made = await this.insert(ctx, 'finished', { name: product.name, attributes: { productId: product.id }, hsnCode, reason: 'Made for its product (one finished goods item per product)' });
     if (product.status !== 1) await ctx.tx.update(items).set({ status: 0 }).where(eq(items.id, made.id));
     return this.get(ctx, made.id);
   }

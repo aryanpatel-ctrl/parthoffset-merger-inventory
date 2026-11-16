@@ -120,6 +120,7 @@ export const SHOWN: Record<string, Shown> = {
   [WHATSAPP_MONTHLY_LIMIT]: { group: MESSAGES },
   'masters.time_zone': { group: GENERAL },
   'masters.hsn_min_digits': { group: GENERAL },
+  'masters.finished_goods_hsn': { group: GENERAL },
   'auth.login_max_failures': { group: SIGN_IN },
   'auth.login_window_minutes': { group: SIGN_IN },
   'auth.reset_max_attempts': { group: SIGN_IN },

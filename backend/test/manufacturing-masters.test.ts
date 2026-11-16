@@ -373,6 +373,8 @@ describe('finished goods items (M0e, decision 6)', () => {
     const fg = (await get('head', `/items/${id}`)).body.data;
     expect(fg).toMatchObject({ itemType: 'finished', code: expect.stringMatching(/^FG\d{5}$/), name: 'Pantop 40 carton', stockUom: 'Pcs', status: 1, attributes: { productId: t.carton } });
     expect(fg.finished).toMatchObject({ productId: t.carton, productName: 'Pantop 40 carton', clientName: 'Sun Pharma Ltd' });
+    // Made with the finished goods' HSN (setting masters.finished_goods_hsn, 481920: folding cartons): a challan needs it
+    expect(fg.hsnCode).toBe('481920');
     // Its own: pieces per box and bundle, HSN, GST; not its name, not its product
     const items = () => app.get(ItemsService);
     const edited = await inT((ctx) => items().update(ctx, id, { hsnCode: '4819', gstRate: 18, attributes: { piecesPerBox: 50, piecesPerBundle: 500 } }));
