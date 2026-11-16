@@ -3,7 +3,8 @@
  */
 import { describe, expect, test } from 'vitest';
 import { gstinCheckChar, normaliseGstin, normalisePan, panOf, stateCodeOf } from '../../src/core/tax/gstin';
-import { defaultPurchaseUoms, paperName, paperSheetsPerKg, parseAttributes } from '../../src/modules/masters/domain/item-types';
+import { defaultPurchaseUoms, ITEM_TYPES, paperName, paperSheetsPerKg, parseAttributes } from '../../src/modules/masters/domain/item-types';
+import { zId } from '../../src/common/fields';
 import { unitOf } from '../../src/modules/masters/domain/units';
 
 describe('GSTIN and PAN', () => {
@@ -46,5 +47,14 @@ describe('item types', () => {
     expect(defaultPurchaseUoms('paper', 'Sheets', { quality: 'Art Card', gsm: 300, widthIn: 23, lengthIn: 36 }).map((u) => u.uom)).toEqual(['Ream', 'Kg']);
     expect(defaultPurchaseUoms('paper', 'Sheets', { quality: 'Art Card', gsm: 300 }).map((u) => u.uom)).toEqual(['Ream']); // no size: no Kg
     expect(defaultPurchaseUoms('ink', 'Kg', {})).toEqual([]);
+  });
+});
+
+describe('ids in stored values (zId)', () => {
+  test('any well-formed id, as Postgres takes it: the ids brought over from the current app pass, which zod\'s uuid() refused', () => {
+    expect(zId().safeParse('6a6eedf0-0557-c00a-faa4-2a5500000000').success).toBe(true);
+    expect(zId().safeParse('4e37633e-7682-4c9e-8cb0-39ed9ced95dc').success).toBe(true);
+    expect(zId().safeParse('not-an-id').success).toBe(false);
+    expect(ITEM_TYPES.finished.attributes.safeParse({ productId: '6a6eedf0-0557-c00a-faa4-2a5500000000' }).success).toBe(true);
   });
 });

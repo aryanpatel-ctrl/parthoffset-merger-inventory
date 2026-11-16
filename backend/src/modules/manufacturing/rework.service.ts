@@ -130,8 +130,20 @@ export class ReworkService {
     const [last] = await ctx.tx.select({ operation: operationCards.operation, machineId: operationCards.machineId }).from(operationCards)
       .where(and(eq(operationCards.submissionId, submission.id), eq(operationCards.kind, 'step'))).orderBy(sql`${operationCards.seq} desc`).limit(1);
     const sob = job.rows.find((r) => r.orderId === line.orderId);
+    const operation = input.operation || last?.operation || 'packing';
+    // Its machine: the one asked; else the job's last step's when it is that operation; else the plant's machine for it
+    // (its time is costed at that machine's rate: a rework is the cost of poor quality, never free)
+    let machineId: string | null = input.machineId === undefined ? null : input.machineId || null;
+    if (input.machineId === undefined) {
+      if (last && last.operation === operation) machineId = last.machineId;
+      else {
+        const [m] = await ctx.tx.select({ id: machines.id }).from(machines)
+          .where(and(eq(machines.plantId, job.plantId), eq(machines.status, 1), sql`${operation} = any(${machines.operationKinds})`)).orderBy(asc(machines.name)).limit(1);
+        machineId = m?.id ?? null;
+      }
+    }
     const id = await this.newCard(ctx, job, {
-      kind: 'rework', operation: input.operation || last?.operation || 'packing', machineId: input.machineId === undefined ? (input.operation ? null : last?.machineId ?? null) : input.machineId || null,
+      kind: 'rework', operation, machineId,
       sobId: sob?.sobId ?? null, unit: 'Pcs', quantity, note,
       reworkOf: { checkId, checkNumber: c.number as string, orderId: line.orderId, itemId: line.itemId, batch: line.batch, quantity, materialDocId: doc.id },
     });

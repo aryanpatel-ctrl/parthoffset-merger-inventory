@@ -135,9 +135,10 @@ export class JobCostService {
         planned: { minutes: p?.minutes ?? 0, value: p?.value ?? 0 }, actual: { minutes, value }, variance: { minutes: q2(minutes - (p?.minutes ?? 0)), value: q2(value - (p?.value ?? 0)) },
       };
     });
+    // The pieces made: a rework's receipt brings back pieces already received (and rejected), so it is not counted again
     const received = Number((await ctx.tx.execute<{ q: string }>(sql`
       select coalesce(sum(l.quantity), 0) as q from production_receipt_lines l join production_receipts r on r.id = l.receipt_id join documents d on d.id = r.id
-      where r.card_id = ${cardId} and d.status <> 'cancelled'`)).rows[0].q);
+      where r.card_id = ${cardId} and d.status <> 'cancelled' and r.rework_card_id is null`)).rows[0].q);
     const material = q2(materials.reduce((t, m) => t + m.actual.value, 0));
     const operating = q2(operations.reduce((t, o) => t + o.actual.value, 0));
     // Its scrap's value taken off (ERPNext: the scrap items' value off the finished goods' cost): what its receipts credited

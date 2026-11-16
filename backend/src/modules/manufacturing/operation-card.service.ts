@@ -15,7 +15,7 @@ import { JobCardService } from '../production/job-card.service';
 import { MaterialIssueService } from '../stock/material-issue.service';
 import { MrService } from '../stock/mr.service';
 import { StockLedgerService } from '../stock/stock-ledger.service';
-import { availableTo, conversionOf, givenBy, reversalRefusal, sourceOf, StepFacts, takenBy } from './domain/step-flow';
+import { availableTo, conversionOf, finalTooEarly, givenBy, reversalRefusal, sourceOf, StepFacts, takenBy } from './domain/step-flow';
 
 /** The setting (D6): waste above a step's allowance warns and asks a reason (warn) or is refused (block) */
 export const WASTE_OVER_ALLOWANCE = 'manufacturing.waste_over_allowance';
@@ -245,6 +245,14 @@ export class OperationCardService {
     const isStep = op.kind === 'step';
     const me = isStep ? steps.find((s) => s.id === id) as StepFacts : await this.extraOf(ctx, id);
     const available = isStep ? availableTo(steps, me, await this.paperOf(ctx, op.cardId)) : extraAvailable(me);
+    const early = final && isStep ? finalTooEarly(steps, me) : null;
+    if (early) {
+      const label = OPERATION_KINDS[(steps.find((s) => s.id === early.id) as unknown as { operation: OperationKind }).operation]?.label ?? 'The step before it';
+      throw new DomainError(`${op.number} can't take its final entry yet: the step before it (${label}) is still open, so more is to come. Enter what this step did without Final, or finish the step before it first`, 409);
+    }
+    if (good + waste <= 0 && (input.materials ?? []).some((m) => Number(m?.quantity) > 0)) {
+      throw new DomainError(`${op.number}: floor stock is used only on an entry that made something (good or waste)`, 422);
+    }
     if (q3(good + waste - available) > 0) {
       const source = isStep ? sourceOf(steps, me) : null;
       const from = !isStep ? `its ${Number(op.plannedIn)} ${op.unitIn} to rework` : source ? 'what the step before it gave' : 'the paper issued to the job';

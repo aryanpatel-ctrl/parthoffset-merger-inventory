@@ -165,6 +165,9 @@ test("RFQ page: Draft → Send → Responses → Compare (view mode first, Edit 
   await page.getByRole("button", { name: "Edit", exact: true }).click();
   // Nothing is marked before Send is clicked; then the missing field is listed and the dialog does not open
   await expect(noticeOf(page)).not.toContainText("To send this PO");
+  // The draft came with the plant's default mode of transport (road); taken off, Send names it
+  await expect(page.getByLabel("Mode of transport")).toHaveValue("road");
+  await page.getByLabel("Mode of transport").selectOption({ index: 0 });
   await page.getByRole("button", { name: "Send to supplier…" }).click();
   await expect(noticeOf(page)).toContainText("To send this PO, complete: Mode of transport");
   await expect(page.getByRole("dialog", { name: /Send the PO to/ })).toHaveCount(0);

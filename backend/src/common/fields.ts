@@ -8,6 +8,12 @@ import { DomainError } from '../core/domain-error';
  */
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+/**
+ * An id in a stored value (a setting, an item's attributes): any well-formed uuid, as Postgres takes it. Not zod's
+ * uuid(), which takes only RFC versions and variants: the ids brought over from the current app are not (6879f44f-
+ * 5d0b-6aea-ee4f-8f9e00000000)
+ */
+export const zId = () => z.string().regex(UUID, 'Invalid id');
 const DATE = /^\d{4}-\d{2}-\d{2}$/;
 const PHONE = /^\+?[0-9][0-9 -]{5,19}$/;
 const email = z.string().email();

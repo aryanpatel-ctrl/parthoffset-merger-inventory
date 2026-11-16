@@ -97,6 +97,20 @@ export class FloorTopUpService {
       }
       if (!lines.length) continue;
       const [source, floor] = key.split('|');
+      // An open top-up draft from that store to that floor takes the new lines: the store keeper sees one request
+      const [open] = await ctx.tx.execute<{ id: string }>(sql`
+        select t.id from stock_transfers t join documents d on d.id = t.id
+        where t.from_location_id = ${source} and t.to_location_id = ${floor} and d.status = 'draft' and t.reason like 'Floor top-up:%'
+        order by d.created_at desc limit 1`).then((r) => r.rows);
+      if (open) {
+        const had = await this.transfers.get(ctx, open.id);
+        const names = [...new Set([...(had.reason ?? '').replace(/^Floor top-up: | below the floor Min$/g, '').split(', ').filter(Boolean), ...group.map((g) => g.itemName)])];
+        made.push(await this.transfers.update(ctx, open.id, {
+          reason: `Floor top-up: ${names.join(', ')} below the floor Min`,
+          lines: [...had.lines.map((l) => ({ itemId: l.itemId, storageLocationId: l.storageLocationId, batch: l.batch, stockType: l.stockType, quantity: l.quantity, remarks: l.remarks })), ...lines],
+        }, actor));
+        continue;
+      }
       made.push(await this.transfers.create(ctx, {
         plantId, purpose: 'transfer', fromLocationId: source, toLocationId: floor,
         reason: `Floor top-up: ${group.map((s) => s.itemName).join(', ')} below the floor Min`, lines,

@@ -319,6 +319,9 @@ test("happy path: Job Card demand → Material Planning → requisition → Revi
 
   await test.step("Send to supplier with Mode of transport empty: named in the notice; filled → sent, PO number given", async () => {
     await headBtn(buyer, "Edit").click();
+    // Send for PO gave the draft the plant's default (road); taken off, Send names it
+    await expect(buyer.getByLabel("Mode of transport")).toHaveValue("road");
+    await buyer.getByLabel("Mode of transport").selectOption({ index: 0 });
     await headBtn(buyer, "Send to supplier…").click();
     await expect(noticeOf(buyer)).toContainText("To send this PO, complete: Mode of transport");
     await expect(buyer.getByRole("dialog", { name: /Send the PO to/ })).toHaveCount(0);

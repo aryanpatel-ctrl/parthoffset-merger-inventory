@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { zId } from '../../../common/fields';
 import { DomainError } from '../../../core/domain-error';
 import { roundTo } from '../../../common/numbers';
 
@@ -61,7 +62,7 @@ export const ITEM_TYPES = {
     stockUom: 'Pcs',
     codePattern: 'FG{#####}',
     attributes: z.object({
-      productId: z.string().uuid(),
+      productId: zId(),
       piecesPerBox: z.number().int().min(1).max(1000000).optional(),
       piecesPerBundle: z.number().int().min(1).max(1000000).optional(),
     }).strict(),
