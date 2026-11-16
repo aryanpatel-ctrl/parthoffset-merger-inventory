@@ -63,7 +63,7 @@ export default function ProductionReceiptDoc() {
         busy={busy}
       />
       <Flex gap={6} px={{ base: 3, md: 5 }} py={4} direction={{ base: "column", lg: "row" }} align="start">
-        <ErpSidebar testId="prd-sidebar" groups={[
+        <ErpSidebar side="right" testId="prd-sidebar" groups={[
           { label: "Job", items: [{ label: prd.job.number, sub: "Production Job", status: { type: "job", doc: prd.job }, to: `/admin/manufacturing/jobs/${jobId}` }] },
           { label: "Quality", items: prd.check ? [{ label: prd.check.number, sub: "FG Quality Check", to: `/admin/manufacturing/quality/${checkId}` }] : [], empty: prd.awaitingQc > 0 ? `${formatNumber(prd.awaitingQc)} pieces wait for their QC` : "Its category skips QC",
             action: mayInspect ? { label: "+ Check", onClick: () => setInspecting(true) } : undefined },

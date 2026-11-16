@@ -571,6 +571,9 @@ test("A job's Pick List (ERPNext: Pick List): its materials bin by bin from Crea
   await api.post(`/production-jobs/${job.id}/submit`, { reason: "the client takes what comes" });
   await page.goto(`/admin/manufacturing/jobs/${job.id}`);
   await expect(status(page)).toHaveText("Not started", { timeout: 30_000 });
+  // Its connections on the right (owner 2026-11-16)
+  const sideBox = await page.getByTestId("job-sidebar").boundingBox();
+  expect(sideBox.x).toBeGreaterThan((page.viewportSize()?.width ?? 1280) / 2);
   await page.getByRole("button", { name: "Create" }).click();
   await page.getByRole("menuitem", { name: "Pick List" }).click();
   await expect(page).toHaveURL(new RegExp(`/manufacturing/jobs/${job.id}/pick-list$`));

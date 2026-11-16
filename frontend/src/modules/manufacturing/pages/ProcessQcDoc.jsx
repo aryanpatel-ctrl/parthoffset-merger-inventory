@@ -41,7 +41,7 @@ export default function ProcessQcDoc() {
         menus={[{ label: "Status", items: [{ label: "Cancel…", danger: true, hidden: !hasPermission("jobcardgenerate_update") || q.status === "cancelled", onClick: () => setCancelling(true) }] }]}
         more={[{ label: "Print", onClick: () => window.print() }, { label: "Open the Operation Card", onClick: () => navigate(`/admin/manufacturing/operation-cards/${opcId}`) }]} busy={busy} />
       <Flex gap={6} px={{ base: 3, md: 5 }} py={4} direction={{ base: "column", lg: "row" }} align="start">
-        <ErpSidebar testId="pqc-sidebar" groups={[
+        <ErpSidebar side="right" testId="pqc-sidebar" groups={[
           { label: "Checked", items: [{ label: q.opc.number, sub: "Operation Card", to: `/admin/manufacturing/operation-cards/${opcId}` }] },
           { label: "Job", items: [{ label: q.job.number, sub: "Production Job", to: `/admin/manufacturing/jobs/${jobId}` }] },
           { label: "Check list", items: [{ label: q.checkListName ?? "—", to: "/admin/manufacturing/qc-check-lists" }] },

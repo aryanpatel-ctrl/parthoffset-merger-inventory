@@ -223,7 +223,7 @@ export default function OperationCardDoc() {
         busy={busy}
       />
       <Flex gap={6} px={{ base: 3, md: 5 }} py={4} direction={{ base: "column", lg: "row" }} align="start">
-        <ErpSidebar testId="opc-sidebar" groups={[
+        <ErpSidebar side="right" testId="opc-sidebar" groups={[
           { label: "Job", items: [{ label: card.job.number, sub: "Production Job", status: { type: "job", doc: card.job }, to: `/admin/manufacturing/jobs/${jobId}` }] },
           { label: "Takes from", items: [card.source._id || card.source.id ? { label: card.source.label, sub: kind === "step" ? "The step before it" : "The step it reworks", to: `/admin/manufacturing/operation-cards/${card.source._id ?? card.source.id}` } : { label: card.source.label, sub: `${formatNumber(card.source.given)} ${card.unitIn}` }] },
           { label: "Workstation", items: card.machineId ? [{ label: card.machineName ?? "Its machine", sub: card.outside ? "At a job worker" : "Its machine screen", to: card.outside ? undefined : `/admin/manufacturing/machines/${card.machineId}` }] : [], empty: card.outside ? undefined : "No workstation" },

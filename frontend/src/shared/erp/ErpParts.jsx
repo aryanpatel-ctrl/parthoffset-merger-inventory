@@ -4,7 +4,7 @@
  *
  *   IndicatorPill    a status as Frappe's indicator pill: a dot and the word, coloured by the status registry
  *   ErpPageHead      the page head: title, its pill, a line under it; on the right ⋯, the dropdowns (Status ▾, Create ▾), the primary button
- *   ErpSidebar       the left panel: groups of links with counts and status dots (a list's group-by, a form's connections), then meta lines
+ *   ErpSidebar       the side panel: a list's group-by on the left, a document's connections on the right (side), then meta lines
  *   ErpCard          a white card with a 1px border, as Frappe's layout blocks
  *   ErpHeadline      the form dashboard's headline: one coloured sentence on what stands and what to do
  *   ErpConnections   the form dashboard's Connections: groups of linked documents, each with its count
@@ -82,14 +82,16 @@ export function ErpPageHead({ title, indicator, subtitle, primary, secondary = [
 }
 
 /**
- * The left panel (owner 2026-11-15: a document's connections on the left, nowhere else). `groups`: [{ label, items,
+ * The side panel. `side`: left (a list's status filters, as ERPNext's list sidebar) or right (a document's connections,
+ * related pages and history line: owner 2026-11-16, on the right; under the content on a phone). `groups`: [{ label, items,
  * count?, action?: { label, onClick | to }, empty? }]: an item { label, to | onClick, count?, active?, status?: { type, doc }
  * (its document's status as a dot), sub? (a small second line) }. A group with `empty` shows that line when it has no
  * item (a connection with nothing yet); one without is left out
  */
-export function ErpSidebar({ groups = [], meta = [], testId }) {
+export function ErpSidebar({ groups = [], meta = [], testId, side = "left" }) {
   return (
-    <Box w={{ base: "100%", lg: "240px" }} flexShrink={0} data-testid={testId} position={{ lg: "sticky" }} top={{ lg: "80px" }}>
+    <Box w={{ base: "100%", lg: "240px" }} flexShrink={0} data-testid={testId} data-side={side} position={{ lg: "sticky" }} top={{ lg: "80px" }}
+      order={side === "right" ? 2 : undefined}>
       {groups.filter((g) => g && (g.items?.length || g.empty)).map((g) => (
         <Box key={g.label} mb={5} data-testid={testId ? `${testId}-${g.label.toLowerCase().replace(/[^a-z]+/g, "-")}` : undefined}>
           <Flex align="center" justify="space-between" mb={1.5} px={2}>
