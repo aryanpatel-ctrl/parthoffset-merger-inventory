@@ -9,7 +9,7 @@ import { usePermission } from "../../../hooks/usePermission";
 import { useDocAction } from "../../../shared/doc/useFlowDoc";
 import { formatDate, formatNumber } from "../../../shared/doc/format.js";
 import { useDebounce } from "../../../hooks/useDebounce";
-import { ErpCard, ErpGrid, ErpPageHead, ErpSidebar, IndicatorPill } from "../../../shared/erp";
+import { ErpCard, ErpGrid, ErpPageHead, ErpStatusFilter, IndicatorPill } from "../../../shared/erp";
 import QualityCheckDialog from "../components/QualityCheckDialog";
 
 /**
@@ -35,17 +35,19 @@ export default function FgQualityChecks() {
   return (
     <Box bg="bg.subtle" minH="100%" data-testid="fg-quality-list">
       <Helmet><title>FG Quality Checks | Parthoffset</title></Helmet>
-      <ErpPageHead title="FG Quality Checks" subtitle="Finished pieces waiting for their check, and the checks made" more={[{ label: "Reload", onClick: () => list.refetch() }]} />
+      <ErpPageHead title="FG Quality Checks" subtitle="Finished pieces waiting for their check, and the checks made" more={[{ label: "QC Check Lists", onClick: () => navigate("/admin/manufacturing/qc-check-lists") }, { label: "Production Jobs", onClick: () => navigate("/admin/manufacturing/jobs") }, { label: "Reload", onClick: () => list.refetch() }]} />
       <Flex gap={6} px={{ base: 3, md: 5 }} py={4} direction={{ base: "column", lg: "row" }} align="start">
-        <ErpSidebar groups={[{ label: "View", items: [
-          { key: "waiting", label: "To inspect", count: waiting.length, active: view === "waiting", onClick: () => setParams({}), testId: "qc-view-waiting" },
-          { key: "checked", label: "Checked", count: checks.length, active: view === "checked", onClick: () => setParams({ view: "checked" }), testId: "qc-view-checked" },
-        ] }, { label: "Related", items: [{ label: "Production Jobs", to: "/admin/manufacturing/jobs" }] }]} />
         <ErpCard flex="1" minW={0} w="100%" p={4}>
-          <InputGroup size="sm" w={{ base: "100%", md: "20rem" }} mb={3}>
-            <InputLeftElement pointerEvents="none" color="fg.subtle"><Icon as={BiSearchAlt} /></InputLeftElement>
-            <Input placeholder="Receipt, check or job" aria-label="Search quality checks" value={typed} onChange={(e) => setTyped(e.target.value)} />
-          </InputGroup>
+          <Flex gap={3} align="center" wrap="wrap" mb={3}>
+            <InputGroup size="sm" w={{ base: "100%", md: "20rem" }}>
+              <InputLeftElement pointerEvents="none" color="fg.subtle"><Icon as={BiSearchAlt} /></InputLeftElement>
+              <Input placeholder="Receipt, check or job" aria-label="Search quality checks" value={typed} onChange={(e) => setTyped(e.target.value)} />
+            </InputGroup>
+            <ErpStatusFilter testId="qc-view" label="View" items={[
+              { key: "waiting", label: "To inspect", count: waiting.length, active: view === "waiting", onClick: () => setParams({}), testId: "qc-view-waiting" },
+              { key: "checked", label: "Checked", count: checks.length, active: view === "checked", onClick: () => setParams({ view: "checked" }), testId: "qc-view-checked" },
+            ]} />
+          </Flex>
           {view === "waiting" ? (
             <ErpGrid testId="qc-waiting" rows={waiting} rowTestId={(r) => `qc-waiting-${r.number}`} empty="Nothing waiting: every receipt is inspected" columns={[
               { key: "number", label: "Production Receipt", render: (r) => <Text as="span" fontWeight="medium">{r.number}</Text> },

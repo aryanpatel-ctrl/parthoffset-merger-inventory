@@ -131,6 +131,23 @@ export function ErpSidebar({ groups = [], meta = [], testId, side = "left" }) {
   );
 }
 
+/**
+ * A list's status filter, in a row beside its search (owner 2026-11-16: not in the left panel): one button a status with
+ * its count, the chosen one filled. `items`: [{ key, label, count?, active?, onClick, testId?, hidden? }]
+ */
+export function ErpStatusFilter({ items = [], label = "Status", testId }) {
+  return (
+    <Flex gap={1.5} wrap="wrap" role="group" aria-label={label} data-testid={testId}>
+      {visible(items).map((i) => (
+        <Button key={i.key ?? i.label} size="sm" h="2rem" variant={i.active ? "primary" : "secondary"} aria-pressed={!!i.active} onClick={i.onClick} data-testid={i.testId}>
+          {i.label}
+          {i.count !== undefined && i.count !== null && <Box as="span" ml={1.5} fontWeight="normal" opacity={0.85}>{i.count}</Box>}
+        </Button>
+      ))}
+    </Flex>
+  );
+}
+
 export function ErpCard({ children, testId, ...rest }) {
   return <Box bg="white" border="1px solid" borderColor={LINE} borderRadius="lg" data-testid={testId} {...rest}>{children}</Box>;
 }

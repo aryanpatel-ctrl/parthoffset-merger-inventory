@@ -7,7 +7,7 @@ import { usePermission } from "../../../hooks/usePermission";
 import { ReasonDialog } from "../../../shared/doc";
 import { useDocAction } from "../../../shared/doc/useFlowDoc";
 import { formatDate, formatMoney, formatNumber } from "../../../shared/doc/format.js";
-import { ErpCard, ErpGrid, ErpPageHead, ErpSection, ErpSidebar, IndicatorPill } from "../../../shared/erp";
+import { ErpCard, ErpGrid, ErpPageHead, ErpSection, ErpStatusFilter, IndicatorPill } from "../../../shared/erp";
 import FieldsDialog from "../components/FieldsDialog";
 
 function Figure({ label, value, testId }) {
@@ -43,9 +43,9 @@ export default function ScrapYard() {
     <Box bg="bg.subtle" minH="100%" data-testid="scrap-yard">
       <Helmet><title>Scrap Yard | Parthoffset</title></Helmet>
       <ErpPageHead title="Scrap Yard" subtitle="The jobs' waste, by weight, and what was sold"
-        primary={maySell && lots.length ? { label: "New Scrap Sale", onClick: () => setSelling(true) } : undefined} more={[{ label: "Reload", onClick: read }]} busy={busy} />
+        primary={maySell && lots.length ? { label: "New Scrap Sale", onClick: () => setSelling(true) } : undefined}
+        more={[{ label: "Production Jobs", onClick: () => navigate("/admin/manufacturing/jobs") }, { label: "Waste vs allowance", onClick: () => navigate("/admin/manufacturing/reports/waste") }, { label: "Reload", onClick: read }]} busy={busy} />
       <Flex gap={6} px={{ base: 3, md: 5 }} py={4} direction={{ base: "column", lg: "row" }} align="start">
-        <ErpSidebar groups={[{ label: "Related", items: [{ label: "Production Jobs", to: "/admin/manufacturing/jobs" }, { label: "Waste vs allowance", to: "/admin/manufacturing/reports/waste" }] }]} />
         <Box flex="1" minW={0} w="100%">
           {!data ? <Skeleton h="120px" /> : (
             <>

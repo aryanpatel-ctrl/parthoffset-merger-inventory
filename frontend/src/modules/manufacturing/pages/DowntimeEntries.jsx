@@ -1,11 +1,11 @@
 import { useNavigate } from "react-router-dom";
 import { Helmet } from "react-helmet";
-import { Box, Button, Flex, HStack, Icon, Input, InputGroup, InputLeftElement, Skeleton, Table, Tbody, Td, Text, Th, Thead, Tr } from "@chakra-ui/react";
+import { Box, Button, Flex, HStack, Icon, Input, InputGroup, InputLeftElement, Select, Skeleton, Table, Tbody, Td, Text, Th, Thead, Tr } from "@chakra-ui/react";
 import { BiSearchAlt } from "react-icons/bi";
 import { useListReport } from "../../../shared/list";
 import { usePermission } from "../../../hooks/usePermission";
 import { formatNumber } from "../../../shared/doc/format.js";
-import { ErpCard, ErpPageHead, ErpSidebar, IndicatorPill } from "../../../shared/erp";
+import { ErpCard, ErpPageHead, ErpStatusFilter, IndicatorPill } from "../../../shared/erp";
 
 const PATH = "/downtime-entries";
 const TABS = [
@@ -40,22 +40,19 @@ export default function DowntimeEntries() {
       <Helmet><title>Downtime Entries | Parthoffset</title></Helmet>
       <ErpPageHead title="Downtime Entries" subtitle="Each time a machine stopped, and why"
         primary={hasPermission("jobcardgenerate_update") ? { label: "New Downtime Entry", onClick: () => navigate("/admin/manufacturing/downtime/new") } : undefined}
-        more={[{ label: "Downtime Analysis", onClick: () => navigate("/admin/manufacturing/downtime-analysis") }, { label: "Reload", onClick: report.refetch }]} />
+        more={[{ label: "Downtime Analysis", onClick: () => navigate("/admin/manufacturing/downtime-analysis") }, { label: "Operation Cards", onClick: () => navigate("/admin/manufacturing/operation-cards") }, { label: "Reload", onClick: report.refetch }]} />
       <Flex gap={6} px={{ base: 3, md: 5 }} py={4} direction={{ base: "column", lg: "row" }} align="start">
-        <ErpSidebar testId="dte-list-sidebar" groups={[
-          { label: "Status", items: TABS.map((t) => ({ key: t.key, label: t.label, count: t.count(report.counts) ?? 0, active: report.tab === t.key, onClick: () => report.setTab(t.key), testId: `dte-status-${t.key}` })) },
-          { label: "Workstation", items: [
-            { key: "any", label: "Every workstation", active: !report.filterValues.machineId, onClick: () => report.setFilter("machineId", "") },
-            ...(report.response?.machines ?? []).map((m) => ({ key: m._id, label: m.name, count: m.n, active: report.filterValues.machineId === m._id, onClick: () => report.setFilter("machineId", m._id) })),
-          ] },
-          { label: "Related", items: [{ label: "Downtime Analysis", to: "/admin/manufacturing/downtime-analysis" }, { label: "Operation Cards", to: "/admin/manufacturing/operation-cards" }] },
-        ]} />
         <ErpCard flex="1" minW={0} w="100%">
           <Flex px={4} py={3} gap={3} align="center" borderBottom="1px solid" borderColor={LINE} wrap="wrap">
             <InputGroup size="sm" w={{ base: "100%", md: "20rem" }}>
               <InputLeftElement pointerEvents="none" color="fg.subtle"><Icon as={BiSearchAlt} /></InputLeftElement>
               <Input placeholder="Entry, workstation, reason or remarks" aria-label="Search downtime entries" value={report.typed} onChange={(e) => report.setTyped(e.target.value)} />
             </InputGroup>
+            <ErpStatusFilter testId="dte-status" items={TABS.map((t) => ({ key: t.key, label: t.label, count: t.count(report.counts) ?? 0, active: report.tab === t.key, onClick: () => report.setTab(t.key), testId: `dte-status-${t.key}` }))} />
+            <Select size="sm" w="13rem" value={report.filterValues.machineId ?? ""} onChange={(e) => report.setFilter("machineId", e.target.value)} aria-label="Workstation">
+              <option value="">Every workstation</option>
+              {(report.response?.machines ?? []).map((m) => <option key={m._id} value={m._id}>{`${m.name} (${m.n})`}</option>)}
+            </Select>
             <Text ml="auto" fontSize="sm" color="fg.subtle">{total ? `${from}–${to} of ${formatNumber(total)}` : ""}</Text>
           </Flex>
           <Box overflowX="auto">

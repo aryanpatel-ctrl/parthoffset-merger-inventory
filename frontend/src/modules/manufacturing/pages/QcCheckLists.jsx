@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
+import { useNavigate } from "react-router-dom";
 import { Helmet } from "react-helmet";
 import {
   Box, Button, Checkbox, Flex, FormControl, FormLabel, Grid, IconButton, Input, Modal, ModalBody, ModalCloseButton, ModalContent, ModalFooter, ModalHeader, ModalOverlay, Select, Skeleton, Text,
@@ -6,7 +7,7 @@ import {
 import apiClient from "../../../api/client";
 import { usePermission } from "../../../hooks/usePermission";
 import { useDocAction } from "../../../shared/doc/useFlowDoc";
-import { ErpCard, ErpGrid, ErpPageHead, ErpSection, ErpSidebar, IndicatorPill } from "../../../shared/erp";
+import { ErpCard, ErpGrid, ErpPageHead, ErpSection, ErpStatusFilter, IndicatorPill } from "../../../shared/erp";
 
 const field = { size: "sm", bg: "bg.subtle", border: "1px solid", borderColor: "border.default" };
 const label = { fontSize: "xs", color: "fg.subtle", mb: 1 };
@@ -85,6 +86,7 @@ function CheckListDialog({ list, form, onClose, onSave, onActive, busy }) {
  * check asks of each category's finished goods, and what a step's in-process check asks. A list opens its form
  */
 export default function QcCheckLists() {
+  const navigate = useNavigate();
   const { hasPermission } = usePermission();
   const mayChange = hasPermission("jobcardgenerate_update");
   const { busy, act } = useDocAction();
@@ -114,18 +116,19 @@ export default function QcCheckLists() {
     <Box bg="bg.subtle" minH="100%" data-testid="qc-check-lists">
       <Helmet><title>QC Check Lists | Parthoffset</title></Helmet>
       <ErpPageHead title="QC Check Lists" subtitle="What each check asks: the final check of a category's finished goods, or a step's in-process check"
-        primary={mayChange && form ? { label: "New check list", onClick: () => setOpen("new") } : undefined} more={[{ label: "Reload", onClick: read }]} busy={busy} />
+        primary={mayChange && form ? { label: "New check list", onClick: () => setOpen("new") } : undefined}
+        more={[{ label: "FG Quality Checks", onClick: () => navigate("/admin/manufacturing/quality") }, { label: "Operation Cards", onClick: () => navigate("/admin/manufacturing/operation-cards") }, { label: "Reload", onClick: read }]} busy={busy} />
       <Flex gap={6} px={{ base: 3, md: 5 }} py={4} direction={{ base: "column", lg: "row" }} align="start">
-        <ErpSidebar testId="qc-lists-sidebar" groups={[
-          { label: "For", items: [
-            { label: "All", active: stage === "all", onClick: () => setStage("all"), count: (lists ?? []).length },
-            { label: "Final check", active: stage === "final", onClick: () => setStage("final"), count: count("final") },
-            { label: "In process", active: stage === "in_process", onClick: () => setStage("in_process"), count: count("in_process") },
-          ] },
-          { label: "Related", items: [{ label: "FG Quality Checks", to: "/admin/manufacturing/quality" }, { label: "Operation Cards", to: "/admin/manufacturing/operation-cards" }] },
-        ]} meta={[{ key: "hint", text: "With no list for a category, the final check asks the default carton checks, judged by hand." }]} />
         <Box flex="1" minW={0} w="100%">
           <ErpCard>
+            <Flex px={{ base: 3, md: 5 }} pt={4} gap={3} align="center" wrap="wrap">
+              <ErpStatusFilter testId="qc-lists-for" label="For" items={[
+                { key: "all", label: "All", active: stage === "all", onClick: () => setStage("all"), count: (lists ?? []).length },
+                { key: "final", label: "Final check", active: stage === "final", onClick: () => setStage("final"), count: count("final") },
+                { key: "in_process", label: "In process", active: stage === "in_process", onClick: () => setStage("in_process"), count: count("in_process") },
+              ]} />
+              <Text fontSize="xs" color="fg.subtle">With no list for a category, the final check asks the default carton checks, judged by hand.</Text>
+            </Flex>
             <ErpSection title="Check lists">
               {!lists ? <Skeleton h="80px" /> : (
                 <ErpGrid testId="qc-lists" rows={shown} rowKey={(l) => l._id ?? l.id} onRowClick={mayChange && form ? (l) => setOpen(l) : undefined}

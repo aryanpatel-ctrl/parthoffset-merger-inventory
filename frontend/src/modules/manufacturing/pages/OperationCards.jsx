@@ -1,10 +1,10 @@
 import { useNavigate } from "react-router-dom";
 import { Helmet } from "react-helmet";
-import { Box, Button, Flex, HStack, Icon, Input, InputGroup, InputLeftElement, Skeleton, Table, Tbody, Td, Text, Th, Thead, Tr } from "@chakra-ui/react";
+import { Box, Button, Flex, HStack, Icon, Input, InputGroup, InputLeftElement, Select, Skeleton, Table, Tbody, Td, Text, Th, Thead, Tr } from "@chakra-ui/react";
 import { BiSearchAlt } from "react-icons/bi";
 import { useListReport } from "../../../shared/list";
 import { formatNumber, timeAgo } from "../../../shared/doc/format.js";
-import { ErpCard, ErpPageHead, ErpSidebar, IndicatorPill } from "../../../shared/erp";
+import { ErpCard, ErpPageHead, ErpStatusFilter, IndicatorPill } from "../../../shared/erp";
 
 const PATH = "/operation-cards";
 const TABS = [
@@ -37,22 +37,19 @@ export default function OperationCards() {
   return (
     <Box bg="bg.subtle" minH="100%" data-testid="operation-cards-list">
       <Helmet><title>Operation Cards | Parthoffset</title></Helmet>
-      <ErpPageHead title="Operation Cards" subtitle="Each step of every job in production: what it may take, what it gave, what it wasted" more={[{ label: "Reload", onClick: report.refetch }]} />
+      <ErpPageHead title="Operation Cards" subtitle="Each step of every job in production: what it may take, what it gave, what it wasted" more={[{ label: "Production Jobs", onClick: () => navigate("/admin/manufacturing/jobs") }, { label: "Reload", onClick: report.refetch }]} />
       <Flex gap={6} px={{ base: 3, md: 5 }} py={4} direction={{ base: "column", lg: "row" }} align="start">
-        <ErpSidebar testId="opc-list-sidebar" groups={[
-          { label: "Status", items: TABS.map((t) => ({ key: t.key, label: t.label, count: t.count(report.counts) ?? 0, active: report.tab === t.key, onClick: () => report.setTab(t.key), testId: `opc-status-${t.key}` })) },
-          { label: "Workstation", items: [
-            { key: "any", label: "Every workstation", active: !report.filterValues.machineId, onClick: () => report.setFilter("machineId", "") },
-            ...(report.response?.machines ?? []).map((m) => ({ key: m._id, label: m.name, count: m.n, active: report.filterValues.machineId === m._id, onClick: () => report.setFilter("machineId", m._id) })),
-          ] },
-          { label: "Related", items: [{ label: "Production Jobs", to: "/admin/manufacturing/jobs" }] },
-        ]} />
         <ErpCard flex="1" minW={0} w="100%">
           <Flex px={4} py={3} gap={3} align="center" borderBottom="1px solid" borderColor={LINE} wrap="wrap">
             <InputGroup size="sm" w={{ base: "100%", md: "20rem" }}>
               <InputLeftElement pointerEvents="none" color="fg.subtle"><Icon as={BiSearchAlt} /></InputLeftElement>
               <Input placeholder="Card, job or operation" aria-label="Search operation cards" value={report.typed} onChange={(e) => report.setTyped(e.target.value)} />
             </InputGroup>
+            <ErpStatusFilter testId="opc-status" items={TABS.map((t) => ({ key: t.key, label: t.label, count: t.count(report.counts) ?? 0, active: report.tab === t.key, onClick: () => report.setTab(t.key), testId: `opc-status-${t.key}` }))} />
+            <Select size="sm" w="13rem" value={report.filterValues.machineId ?? ""} onChange={(e) => report.setFilter("machineId", e.target.value)} aria-label="Workstation">
+              <option value="">Every workstation</option>
+              {(report.response?.machines ?? []).map((m) => <option key={m._id} value={m._id}>{`${m.name} (${m.n})`}</option>)}
+            </Select>
             <Text ml="auto" fontSize="sm" color="fg.subtle">{total ? `${from}–${to} of ${formatNumber(total)}` : ""}</Text>
           </Flex>
           <Box overflowX="auto">
