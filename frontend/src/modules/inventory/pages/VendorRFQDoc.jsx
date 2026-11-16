@@ -442,27 +442,21 @@ export default function VendorRFQDoc() {
     2: (
       <FieldSection id="rfq-send">
         <Flex align="center" justify="space-between" gap={3} mb={2}>
-          <Text as="h2" fontSize="md" fontWeight="medium" color="fg.default">{isDraft ? `To send to (${active.length})` : `Sent to (${sentRows.length})`}</Text>
+          <Text as="h2" fontSize="14px" fontWeight={500} color="#383838">{isDraft ? `To send to (${active.length})` : `Sent to (${sentRows.length})`}</Text>
           {editing && !isDraft && canAddSupplier && (
             <Button size="sm" colorScheme="blue" leftIcon={<FiUserPlus />} onClick={() => setAddOpen(true)}>Add supplier</Button>
           )}
         </Flex>
-        <Box overflowX="auto" border="1px solid" borderColor="gray.200" borderRadius="md">
-          <Table size="sm" aria-label="Sent to">
-            <Thead bg="gray.50"><Tr><Th fontSize="xs">Supplier</Th><Th fontSize="xs">Email / phone</Th><Th fontSize="xs">How</Th><Th fontSize="xs">When</Th></Tr></Thead>
-            <Tbody>
-              {sentRows.map((e) => (
-                <Tr key={e._id}>
-                  <Td fontSize="sm" fontWeight="medium">{partyNameOf(e) || "Supplier"}{responseOf(e) === "withdrawn" ? " (withdrawn)" : ""}</Td>
-                  {/* The address / number it was sent to (kept on the entry at send), else the master's for a draft */}
-                  <Td fontSize="sm" color="fg.muted">{[e.email || e.supplier?.email, e.waNumber || e.supplier?.phoneNo].filter(Boolean).join(" · ") || "—"}</Td>
-                  <Td fontSize="sm">{isDraft ? "Not sent yet" : SENT_VIA[e.sentVia] || e.sentVia || "—"}{e.addedAfterSend ? " · added later" : ""}</Td>
-                  <Td fontSize="sm">{e.sentAt ? formatDateTime(e.sentAt) : "—"}</Td>
-                </Tr>
-              ))}
-            </Tbody>
-          </Table>
-        </Box>
+        <ItemsGrid label="Sent to" mode="read" rows={sentRows} rowKey={(e) => e._id} emptyText="No supplier yet" columns={[
+          { key: "supplier", label: "Supplier", render: (e) => (
+            <Box><Text fontWeight={500} color="fg.default">{partyNameOf(e) || "Supplier"}</Text>
+              {responseOf(e) === "withdrawn" && <Text fontSize="xs" color="indicator.red.fg">Withdrawn</Text>}</Box>
+          ) },
+          // The address / number it was sent to (kept on the entry at send), else the master's for a draft
+          { key: "contact", label: "Email / phone", render: (e) => [e.email || e.supplier?.email, e.waNumber || e.supplier?.phoneNo].filter(Boolean).join(" · ") || "—" },
+          { key: "how", label: "How", render: (e) => `${isDraft ? "Not sent yet" : SENT_VIA[e.sentVia] || e.sentVia || "—"}${e.addedAfterSend ? " · added later" : ""}` },
+          { key: "when", label: "When", render: (e) => (e.sentAt ? formatDateTime(e.sentAt) : "—") },
+        ]} />
       </FieldSection>
     ),
     // 3 Responses: each supplier quoted / declined / waiting (tools only in edit mode)
@@ -573,16 +567,14 @@ export default function VendorRFQDoc() {
   );
 
   // Connections: in the side panel, under the history lines (user decision 2026-10-23)
-  const connections = rfq && (
-    // No Source box (owner 2026-11-16): the MR is named in the head and in Activity; what was bought from it stays
-    <ConnectionsPanel variant="side" groups={[
-      { label: "Purchase", items: [
-        rfqReviewOf(rfq) && { label: "Quotation Review", count: 1, docs: [{ label: rfqReviewOf(rfq).csNumber || "Open", to: docUrlOf("quotationReview", rfqReviewOf(rfq)._id) }] },
-        // With Quotation Review the POs are the review's (shown there), not the RFQ's
-        !viaReview && { label: "Purchase Orders", count: pos.length, docs: pos.map((p) => ({ label: poLabelOf(p), to: docUrlOf("po", p._id) })) },
-      ].filter(Boolean) },
-    ]} />
-  );
+  // No Source box (owner 2026-11-16): the MR is named in the head and in Activity; what was bought from it stays, and
+  // the box is there only once there is something in it (no empty band on the page)
+  const purchaseLinks = rfq ? [
+    rfqReviewOf(rfq) && { label: "Quotation Review", count: 1, docs: [{ label: rfqReviewOf(rfq).csNumber || "Open", to: docUrlOf("quotationReview", rfqReviewOf(rfq)._id) }] },
+    // With Quotation Review the POs are the review's (shown there), not the RFQ's
+    !viaReview && pos.length > 0 && { label: "Purchase Orders", count: pos.length, docs: pos.map((p) => ({ label: poLabelOf(p), to: docUrlOf("po", p._id) })) },
+  ].filter(Boolean) : [];
+  const connections = purchaseLinks.length > 0 && <ConnectionsPanel variant="side" groups={[{ label: "Purchase", items: purchaseLinks }]} />;
 
   // ---------------------------------------------------------------- side panel
   const sentAt = earliest(active, "sentAt");

@@ -157,8 +157,8 @@ export default function ActivityFeed({ docType, docId, queryKey, hideTypes = NON
                     )}
                   </Text>
                   {e.comment && (
-                    <Box mt={1} px={3} py={2} border="1px solid" borderColor="border.default" borderRadius="md" bg="bg.page">
-                      <Text fontSize="sm" color="fg.default" whiteSpace="pre-wrap" wordBreak="break-word">{e.comment}</Text>
+                    <Box mt={erp ? "6px" : 1} px={erp ? "10px" : 3} py={erp ? "6px" : 2} border={erp ? "none" : "1px solid"} borderColor="border.default" borderRadius={erp ? ERP.radius : "md"} bg={erp ? ERP.subtle : "bg.page"} maxW={erp ? "720px" : undefined}>
+                      <Text fontSize={erp ? "13px" : "sm"} color={erp ? ERP.label : "fg.default"} whiteSpace="pre-wrap" wordBreak="break-word">{e.comment}</Text>
                     </Box>
                   )}
                 </Box>
