@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { Helmet } from "react-helmet";
-import { Box, Flex, FormControl, FormLabel, Grid, Input, Skeleton, Text } from "@chakra-ui/react";
+import { Box, Flex, FormControl, FormLabel, Grid, Input, Select, Skeleton, Text } from "@chakra-ui/react";
 import apiClient from "../../../api/client";
 import { formatNumber } from "../../../shared/doc/format.js";
 import { ErpCard, ErpGrid, ErpPageHead, ErpSection, ErpSidebar } from "../../../shared/erp";
@@ -24,24 +24,27 @@ function Figure({ label, value, testId }) {
 /**
  * Downtime Analysis (backend/docs/manufacturing-erp-flow.md F9; ERPNext: the Downtime Analysis report): how long each
  * machine was down from one day to another and why, the machines most down first; each machine's bar split by reason,
- * then the reasons overall
+ * then the reasons overall, then each entry (its operator, from, to, minutes, remarks); filtered by workstation
  */
+/** A date and time, short: 16 Nov, 08:00 */
+const shortAt = (at) => new Date(at).toLocaleString("en-IN", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit", hour12: false });
+
 export default function DowntimeAnalysis() {
   const navigate = useNavigate();
-  const [range, setRange] = useState({ from: "", to: "" });
+  const [range, setRange] = useState({ from: "", to: "", machineId: "" });
   const [report, setReport] = useState(null);
   const [failed, setFailed] = useState(false);
   useEffect(() => {
     let live = true;
     setFailed(false);
-    const q = [range.from && `from=${range.from}`, range.to && `to=${range.to}`].filter(Boolean).join("&");
+    const q = [range.from && `from=${range.from}`, range.to && `to=${range.to}`, range.machineId && `machineId=${range.machineId}`].filter(Boolean).join("&");
     apiClient.get(`/downtime-entries/analysis${q ? `?${q}` : ""}`).then((res) => {
       if (!live) return;
       setReport(res.data);
-      setRange((r) => (r.from && r.to ? r : { from: res.data.from, to: res.data.to }));
+      setRange((r) => (r.from && r.to ? r : { ...r, from: res.data.from, to: res.data.to }));
     }).catch(() => live && setFailed(true));
     return () => { live = false; };
-  }, [range.from, range.to]);
+  }, [range.from, range.to, range.machineId]);
   const top = Math.max(1, ...(report?.machines ?? []).map((m) => m.minutes));
   const shade = (reasonId) => SHADES[Math.max(0, (report?.reasons ?? []).findIndex((r) => (r._id ?? r.reasonId) === reasonId)) % SHADES.length];
 
@@ -53,11 +56,16 @@ export default function DowntimeAnalysis() {
         <ErpSidebar testId="dta-sidebar" groups={[{ label: "Related", items: [{ label: "Downtime Entries", to: "/admin/manufacturing/downtime" }, { label: "Operation Cards", to: "/admin/manufacturing/operation-cards" }] }]} />
         <Box flex="1" minW={0} w="100%">
           <ErpCard mb={4} p={{ base: 3, md: 5 }}>
-            <Grid templateColumns={{ base: "1fr 1fr", md: "10rem 10rem 1fr 1fr" }} gap={6} alignItems="end">
+            <Grid templateColumns={{ base: "1fr 1fr", md: "10rem 10rem 14rem 1fr 1fr" }} gap={6} alignItems="end">
               <FormControl><FormLabel fontSize="xs" color="fg.subtle" mb={1}>From</FormLabel>
                 <Input type="date" {...field} value={range.from} max={range.to || undefined} onChange={(e) => setRange((r) => ({ ...r, from: e.target.value }))} aria-label="From" /></FormControl>
               <FormControl><FormLabel fontSize="xs" color="fg.subtle" mb={1}>To</FormLabel>
                 <Input type="date" {...field} value={range.to} min={range.from || undefined} onChange={(e) => setRange((r) => ({ ...r, to: e.target.value }))} aria-label="To" /></FormControl>
+              <FormControl><FormLabel fontSize="xs" color="fg.subtle" mb={1}>Workstation</FormLabel>
+                <Select {...field} value={range.machineId} onChange={(e) => setRange((r) => ({ ...r, machineId: e.target.value }))} aria-label="Workstation">
+                  <option value="">Every workstation</option>
+                  {(report?.machineOptions ?? []).map((m) => <option key={m._id ?? m.id} value={m._id ?? m.id}>{m.name}</option>)}
+                </Select></FormControl>
               <Figure label="Downtime" value={report ? hm(report.minutes) : "—"} testId="dta-total" />
               <Figure label="Entries" value={report ? formatNumber(report.entries) : "—"} testId="dta-entries" />
             </Grid>
@@ -91,6 +99,18 @@ export default function DowntimeAnalysis() {
                     { key: "entries", label: "Entries", isNumeric: true, render: (r) => formatNumber(r.entries) },
                     { key: "minutes", label: "Downtime", isNumeric: true, render: (r) => hm(r.minutes) },
                     { key: "share", label: "Share", isNumeric: true, render: (r) => (report.minutes ? `${Math.round((r.minutes / report.minutes) * 100)}%` : "") },
+                  ]} />
+                </ErpSection>
+                <ErpSection title="Each entry">
+                  <ErpGrid testId="dta-list" rows={report.list ?? []} rowKey={(d) => d._id ?? d.id} onRowClick={(d) => navigate(`/admin/manufacturing/downtime/${d._id ?? d.id}`)} empty="No downtime in these days" columns={[
+                    { key: "number", label: "Entry", render: (d) => <Text as="span" fontWeight="medium">{d.number}</Text> },
+                    { key: "machineName", label: "Workstation" },
+                    { key: "operator", label: "Operator", render: (d) => d.operator || "—" },
+                    { key: "from", label: "From", render: (d) => shortAt(d.from) },
+                    { key: "to", label: "To", render: (d) => (d.to ? shortAt(d.to) : "still down") },
+                    { key: "minutes", label: "Downtime", isNumeric: true, render: (d) => hm(d.minutes) },
+                    { key: "reason", label: "Stop reason" },
+                    { key: "note", label: "Remarks", render: (d) => <Text as="span" fontSize="xs" color="fg.muted">{d.note || ""}</Text> },
                   ]} />
                 </ErpSection>
               </>

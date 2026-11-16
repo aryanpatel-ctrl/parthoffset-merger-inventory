@@ -2793,6 +2793,32 @@ describe('Submit to Production (manufacturing F2: ERPNext\'s Work Order submit, 
     expect(await refusal(inT((ctx) => reports().jobs(ctx, { ...q, from: '2026-11-20', to: '2026-11-10' })))).toBe('From is after To');
   });
 
+  test('Q5: the reports ERPNext has: process loss with its value, the QC summary, the cost of poor quality, production analytics; the jobs report\'s age, lead time and loss; the workstation filter\'s machines', async () => {
+    const crushed = await inT((ctx) => app.get(ReasonsService).create(ctx, { kind: 'qc_reject', code: 'CRUSH5', label: 'Crushed' } as never));
+    await quarantine();
+    const { card, ops } = await ranJob(300);
+    await finals(ops);
+    const row = (await inT((ctx) => receipts().finishForm(ctx, card.id))).rows[0];
+    const prd = await inT((ctx) => receipts().finish(ctx, card.id, { lines: [{ sobId: row.sobId, orderId: row.orderId, quantity: 250 }], final: true }));
+    await inT((ctx) => qc().decide(ctx, prd.id, { lines: [{ lineNo: 1, accepted: 240, rejected: 10, rejectReasonId: crushed.id }] }));
+    const at = { plantIds: [t.ahd] };
+    const loss = await inT((ctx) => reports().loss(ctx, at));
+    const mine = loss.data.find((d) => d.id === card.id) as (typeof loss.data)[number];
+    expect([mine.received, mine.processLoss, mine.lossValue]).toEqual([250, row.productionQty - 250, expect.any(Number)]);
+    expect(mine.lossValue).toBeCloseTo(mine.processLoss * mine.perPiece, 2);
+    const jobsReport = await inT((ctx) => reports().jobs(ctx, at));
+    expect(jobsReport.data.find((d) => d.id === card.id)).toMatchObject({ processLoss: row.productionQty - 250, ageDays: null, leadDays: expect.any(Number) });
+    const qcSum = await inT((ctx) => reports().qc(ctx, at));
+    expect(qcSum.totals).toMatchObject({ checks: 1, quantity: 250, accepted: 240, rejected: 10, rejectionPct: 4 });
+    const prod = await inT((ctx) => reports().production(ctx, { ...at, status: 'weekly' }));
+    expect([prod.data.length > 1, prod.totals.received, prod.totals.rejected, prod.totals.completed]).toEqual([true, 250, 10, 1]);
+    const copq = await inT((ctx) => reports().poorQuality(ctx, at));
+    expect(copq).toMatchObject({ data: [], reprints: [], totals: { cards: 0, reprintSheets: 0 } });
+    expect((await inT((ctx) => reports().operations(ctx, at))).machines.map((m) => m.name)).toContain('Heidelberg CD 102');
+    // Over the API, each by its name
+    for (const k of ['loss', 'qc', 'poorQuality', 'production']) expect((await http().get(`/compat/admin/manufacturing-reports/${k}`).set(as('planner'))).status).toBe(200);
+  });
+
   test('F10: over the screens\' API: a job\'s cost sheet and each report; an unknown report is not found', async () => {
     const j = await runningJob(100);
     const cost = (await http().get(`/compat/admin/production-jobs/${legacyId(j.card.id)}/cost`).set(as('planner'))).body.data;

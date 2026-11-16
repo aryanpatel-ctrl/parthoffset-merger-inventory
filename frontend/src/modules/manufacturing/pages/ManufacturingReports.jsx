@@ -5,12 +5,15 @@ import { Box, Flex, FormControl, FormLabel, Grid, Input, Select, Skeleton, Text 
 import apiClient from "../../../api/client";
 import { formatDate, formatMoney, formatNumber } from "../../../shared/doc/format.js";
 import { ErpCard, ErpGrid, ErpPageHead, ErpSidebar, IndicatorPill } from "../../../shared/erp";
+import ReportChart from "../components/ReportChart";
 
 const field = { size: "sm", bg: "bg.subtle", border: "1px solid", borderColor: "border.default" };
 const n = (v) => (v === null || v === undefined ? "—" : formatNumber(v));
 const money = (v) => (v === null || v === undefined ? "—" : formatMoney(v));
 const signed = (v, fmt = formatNumber) => (v ? <Text as="span" color={v > 0 ? "indicator.red.fg" : "indicator.green.fg"}>{`${v > 0 ? "+" : "−"}${fmt(Math.abs(v))}`}</Text> : <Text as="span" color="fg.subtle">0</Text>);
 const idOf = (x) => x?._id ?? x?.id ?? x;
+const STATUS_WORDS = { not_started: ["Not started", "red"], in_process: ["In process", "orange"], stopped: ["Stopped", "red"], completed: ["Completed", "green"], closed: ["Closed", "gray"] };
+const days = (v) => (v === null || v === undefined ? "—" : `${formatNumber(v)} ${v === 1 ? "day" : "days"}`);
 const JOB_STATUSES = [["", "Every status"], ["not_started", "Not started"], ["in_process", "In process"], ["stopped", "Stopped"], ["completed", "Completed"], ["closed", "Closed"]];
 
 /** One figure of the report's head */
@@ -27,6 +30,8 @@ const REPORTS = {
     label: "Production Jobs summary", hint: "Each job submitted in the days: what it made and what it cost", dates: true, statuses: JOB_STATUSES,
     open: (r) => `/admin/manufacturing/jobs/${idOf(r)}`,
     figures: (d) => [["Jobs", n(d.totals.jobs)], ["Pieces to make", n(d.totals.toMake)], ["Received", n(d.totals.received)], ["Actual cost", money(d.totals.actualTotal)]],
+    // ERPNext's Work Order Summary chart: the jobs by status
+    chart: (d) => ({ title: "Jobs by status", bars: Object.entries(STATUS_WORDS).map(([k, [l, c]]) => ({ label: l, value: d.data.filter((r) => r.status === k).length, color: c })).filter((b) => b.value > 0) }),
     columns: [
       { key: "number", label: "Job", render: (r) => <><Text fontSize="sm" fontWeight="medium">{r.number}</Text><Text fontSize="xs" color="fg.subtle">{r.products}</Text></> },
       { key: "status", label: "Status", render: (r) => <IndicatorPill type="job" doc={r} /> },
@@ -34,6 +39,8 @@ const REPORTS = {
       { key: "toMake", label: "To make", isNumeric: true, render: (r) => n(r.toMake) },
       { key: "received", label: "Received", isNumeric: true, render: (r) => n(r.received) },
       { key: "yieldPct", label: "Yield", isNumeric: true, render: (r) => `${r.yieldPct}%` },
+      { key: "processLoss", label: "Process loss", isNumeric: true, render: (r) => (r.processLoss ? <Text as="span" color="indicator.red.fg">{n(r.processLoss)}</Text> : "") },
+      { key: "age", label: "Age / lead time", isNumeric: true, render: (r) => (r.leadDays !== null && r.leadDays !== undefined ? `${days(r.leadDays)} lead` : `${days(r.ageDays)} old`) },
       { key: "qc", label: "Accepted / rejected", isNumeric: true, render: (r) => `${n(r.accepted)} / ${n(r.rejected)}` },
       { key: "plannedTotal", label: "Planned cost", isNumeric: true, render: (r) => money(r.plannedTotal) },
       { key: "actualTotal", label: "Actual cost", isNumeric: true, render: (r) => money(r.actualTotal) },
@@ -42,8 +49,15 @@ const REPORTS = {
   },
   operations: {
     label: "Operation Card summary", hint: "Each step of the jobs submitted in the days: planned against done", dates: true,
-    statuses: [["", "Every status"], ["open", "Open"], ["work_in_progress", "Work in progress"], ["completed", "Completed"]],
+    statuses: [["", "Every status"], ["open", "Open"], ["work_in_progress", "Work in progress"], ["on_hold", "On hold"], ["completed", "Completed"]], machines: true,
     open: (r) => `/admin/manufacturing/operation-cards/${idOf(r)}`,
+    // ERPNext's Job Card Summary chart: per workstation, the minutes entered against planned
+    chart: (d) => ({ title: "Minutes by workstation (entered, then planned still to come)", unit: " min", bars: Object.values(d.data.reduce((t, r) => {
+      const k = r.machineName || "Outside / no machine";
+      t[k] = t[k] ?? { label: k, done: 0, planned: 0 };
+      t[k].done += r.minutes; t[k].planned += r.plannedMinutes;
+      return t;
+    }, {})).map((x) => ({ label: x.label, parts: [{ label: "Entered", value: x.done, color: "green" }, { label: "Planned, not yet", value: Math.max(0, x.planned - x.done), color: "gray" }] })) }),
     figures: (d) => [["Operation Cards", n(d.totals.cards)], ["Completed", n(d.totals.completed)], ["Planned minutes", n(d.totals.plannedMinutes)], ["Minutes entered", n(d.totals.minutes)]],
     columns: [
       { key: "number", label: "Operation Card", render: (r) => <><Text fontSize="sm" fontWeight="medium">{r.number}</Text><Text fontSize="xs" color="fg.subtle">{`${r.jobNumber} · step ${r.seq}`}</Text></> },
@@ -57,7 +71,8 @@ const REPORTS = {
     ],
   },
   waste: {
-    label: "Waste vs allowance", hint: "The steps entered in the days, by workstation and operation: their waste against what they were allowed", dates: true,
+    label: "Waste vs allowance", hint: "The steps entered in the days, by workstation and operation: their waste against what they were allowed", dates: true, machines: true,
+    chart: (d) => ({ title: "Waste against its allowance", bars: d.data.map((r) => ({ label: `${r.machineName} · ${r.operation}`, parts: [{ label: "Within the allowance", value: Math.min(r.waste, r.allowance), color: "yellow" }, { label: "Over it", value: r.overAllowance, color: "red" }] })) }),
     figures: (d) => [["Rows", n(d.data.length)], ["Waste", n(d.data.reduce((t, r) => t + r.waste, 0))], ["Allowed", n(d.data.reduce((t, r) => t + r.allowance, 0))], ["Over the allowance", n(d.data.reduce((t, r) => t + r.overAllowance, 0))]],
     columns: [
       { key: "machineName", label: "Workstation" },
@@ -106,6 +121,76 @@ const REPORTS = {
       ],
     },
   },
+  loss: {
+    label: "Process loss", hint: "Each job submitted in the days: the pieces its last receipt found short of what it makes, and what they cost", dates: true, statuses: JOB_STATUSES,
+    open: (r) => `/admin/manufacturing/jobs/${idOf(r)}`,
+    figures: (d) => [["Jobs with a loss", n(d.totals.jobs)], ["Pieces lost", n(d.totals.processLoss)], ["Their value", money(d.totals.lossValue)], ["Of what was made", `${d.totals.lossPct}%`]],
+    chart: (d) => ({ title: "The largest losses (pieces)", bars: [...d.data].sort((a, b) => b.processLoss - a.processLoss).slice(0, 10).map((r) => ({ label: r.number, value: r.processLoss, color: "red" })) }),
+    columns: [
+      { key: "number", label: "Job", render: (r) => <><Text fontSize="sm" fontWeight="medium">{r.number}</Text><Text fontSize="xs" color="fg.subtle">{r.products}</Text></> },
+      { key: "status", label: "Status", render: (r) => <IndicatorPill type="job" doc={r} /> },
+      { key: "toMake", label: "To make", isNumeric: true, render: (r) => n(r.toMake) },
+      { key: "received", label: "Received", isNumeric: true, render: (r) => n(r.received) },
+      { key: "processLoss", label: "Lost", isNumeric: true, render: (r) => `${n(r.processLoss)} (${r.lossPct}%)` },
+      { key: "perPiece", label: "Cost a piece", isNumeric: true, render: (r) => money(r.perPiece) },
+      { key: "lossValue", label: "Value lost", isNumeric: true, render: (r) => money(r.lossValue) },
+      { key: "waste", label: "Steps' waste", isNumeric: true, render: (r) => n(r.waste) },
+    ],
+  },
+  qc: {
+    label: "QC summary", hint: "The FG Quality Checks of the days: what was accepted and rejected, and the in-process checks", dates: true,
+    open: (r) => `/admin/manufacturing/quality/${idOf(r)}`,
+    figures: (d) => [["Checks", n(d.totals.checks)], ["Pieces inspected", n(d.totals.quantity)], ["Rejected", n(d.totals.rejected)], ["Rejection rate", `${d.totals.rejectionPct}%`]],
+    chart: (d) => ({ title: "Accepted and rejected", bars: [
+      { label: "Final checks (pieces)", parts: [{ label: "Accepted", value: d.totals.accepted, color: "green" }, { label: "Rejected", value: d.totals.rejected, color: "red" }] },
+      { label: "In-process checks", parts: [{ label: "Accepted", value: d.totals.inProcess.accepted, color: "green" }, { label: "Rejected", value: d.totals.inProcess.rejected, color: "red" }] },
+    ] }),
+    columns: [
+      { key: "number", label: "Check", render: (r) => <><Text fontSize="sm" fontWeight="medium">{r.number}</Text><Text fontSize="xs" color="fg.subtle">{`${r.receiptNumber} · ${r.jobNumber}`}</Text></> },
+      { key: "date", label: "Date", render: (r) => formatDate(r.inspectionDate) },
+      { key: "inspector", label: "Inspected by", render: (r) => r.inspector || "—" },
+      { key: "quantity", label: "Inspected", isNumeric: true, render: (r) => n(r.quantity) },
+      { key: "accepted", label: "Accepted", isNumeric: true, render: (r) => n(r.accepted) },
+      { key: "rejected", label: "Rejected", isNumeric: true, render: (r) => (r.rejected ? <Text as="span" color="indicator.red.fg">{`${n(r.rejected)} (${r.rejectionPct}%)`}</Text> : "0") },
+    ],
+  },
+  poorQuality: {
+    label: "Cost of poor quality", hint: "The rework of the days: corrective and rework cards, their time and cost, and the sheets reprinted", dates: true,
+    open: (r) => `/admin/manufacturing/operation-cards/${idOf(r)}`,
+    figures: (d) => [["Rework cards", n(d.totals.cards)], ["Their minutes", n(d.totals.minutes)], ["Their cost", money(d.totals.cost)], ["Sheets reprinted", n(d.totals.reprintSheets)]],
+    chart: (d) => ({ title: "Rework cost by operation", bars: Object.values(d.data.reduce((t, r) => { t[r.operation] = t[r.operation] ?? { label: r.operation, value: 0, color: "red" }; t[r.operation].value += r.cost; return t; }, {})) }),
+    columns: [
+      { key: "number", label: "Card", render: (r) => <><Text fontSize="sm" fontWeight="medium">{r.number}</Text><Text fontSize="xs" color="fg.subtle">{`${r.jobNumber} · ${r.kind === "rework" ? "rework of rejected goods" : "corrective"}`}</Text></> },
+      { key: "status", label: "Status", render: (r) => <IndicatorPill type="operationCard" doc={r} /> },
+      { key: "operation", label: "Operation" },
+      { key: "machineName", label: "Workstation", render: (r) => r.machineName || "—" },
+      { key: "good", label: "Reworked", isNumeric: true, render: (r) => n(r.good) },
+      { key: "minutes", label: "Minutes", isNumeric: true, render: (r) => n(r.minutes) },
+      { key: "cost", label: "Cost", isNumeric: true, render: (r) => money(r.cost) },
+      { key: "note", label: "Why", render: (r) => <Text fontSize="xs" color="fg.muted" noOfLines={2}>{r.note || ""}</Text> },
+    ],
+    second: {
+      title: "Reprints", key: "reprints",
+      columns: [
+        { key: "jobNumber", label: "Job" }, { key: "at", label: "Asked", render: (r) => formatDate(r.at) },
+        { key: "sheets", label: "Sheets", isNumeric: true, render: (r) => n(r.sheets) }, { key: "reason", label: "Reason" },
+      ],
+    },
+  },
+  production: {
+    label: "Production analytics", hint: "Week by week or month by month: jobs submitted and completed, pieces received, lost and rejected", dates: true,
+    statuses: [["monthly", "Monthly"], ["weekly", "Weekly"]],
+    figures: (d) => [["Periods", n(d.data.length)], ["Jobs completed", n(d.totals.completed)], ["Pieces received", n(d.totals.received)], ["Lost", n(d.totals.processLoss)]],
+    chart: (d) => ({ title: "Pieces received", bars: d.data.map((r) => ({ label: r.period, parts: [{ label: "Received", value: r.received, color: "green" }, { label: "Lost", value: r.processLoss, color: "red" }] })) }),
+    columns: [
+      { key: "period", label: "Period" },
+      { key: "submitted", label: "Jobs submitted", isNumeric: true, render: (r) => n(r.submitted) },
+      { key: "completed", label: "Jobs completed", isNumeric: true, render: (r) => n(r.completed) },
+      { key: "received", label: "Pieces received", isNumeric: true, render: (r) => n(r.received) },
+      { key: "processLoss", label: "Lost", isNumeric: true, render: (r) => n(r.processLoss) },
+      { key: "rejected", label: "Rejected at QC", isNumeric: true, render: (r) => n(r.rejected) },
+    ],
+  },
   wip: {
     label: "WIP by job", hint: "What each job's work in process holds now", dates: false,
     open: (r) => `/admin/manufacturing/jobs/${idOf(r.jobId)}`,
@@ -131,21 +216,21 @@ export default function ManufacturingReports() {
   const key = KEYS.includes(asked) ? asked : "jobs";
   const def = REPORTS[key];
   const navigate = useNavigate();
-  const [filters, setFilters] = useState({ from: "", to: "", status: "" });
+  const [filters, setFilters] = useState({ from: "", to: "", status: "", machineId: "" });
   const [data, setData] = useState(null);
   const [failed, setFailed] = useState("");
-  useEffect(() => { setFilters({ from: "", to: "", status: "" }); setData(null); }, [key]);
+  useEffect(() => { setFilters({ from: "", to: "", status: key === "production" ? "monthly" : "", machineId: "" }); setData(null); }, [key]);
   useEffect(() => {
     let live = true;
     setFailed("");
-    const q = [filters.from && `from=${filters.from}`, filters.to && `to=${filters.to}`, filters.status && `status=${filters.status}`].filter(Boolean).join("&");
+    const q = [filters.from && `from=${filters.from}`, filters.to && `to=${filters.to}`, filters.status && `status=${filters.status}`, filters.machineId && `machineId=${filters.machineId}`].filter(Boolean).join("&");
     apiClient.get(`/manufacturing-reports/${key}${q ? `?${q}` : ""}`).then((res) => {
       if (!live) return;
       setData(res.data);
       if (def.dates) setFilters((f) => (f.from && f.to ? f : { ...f, from: res.data.from, to: res.data.to }));
     }).catch((e) => live && setFailed(e?.message || "Could not read the report"));
     return () => { live = false; };
-  }, [key, def.dates, filters.from, filters.to, filters.status]);
+  }, [key, def.dates, filters.from, filters.to, filters.status, filters.machineId]);
 
   return (
     <Box bg="bg.subtle" minH="100%" data-testid="manufacturing-reports">
@@ -160,11 +245,15 @@ export default function ManufacturingReports() {
         ]} />
         <Box flex="1" minW={0} w="100%">
           <ErpCard mb={4} p={{ base: 3, md: 5 }}>
-            <Grid templateColumns={{ base: "1fr 1fr", md: "10rem 10rem 12rem" }} gap={4} mb={data ? 4 : 0}>
+            <Grid templateColumns={{ base: "1fr 1fr", md: "10rem 10rem 12rem 14rem" }} gap={4} mb={data ? 4 : 0}>
               {def.dates && <FormControl><FormLabel fontSize="xs" color="fg.subtle" mb={1}>From</FormLabel><Input type="date" {...field} value={filters.from} max={filters.to || undefined} onChange={(e) => setFilters((f) => ({ ...f, from: e.target.value }))} aria-label="From" /></FormControl>}
               {def.dates && <FormControl><FormLabel fontSize="xs" color="fg.subtle" mb={1}>To</FormLabel><Input type="date" {...field} value={filters.to} min={filters.from || undefined} onChange={(e) => setFilters((f) => ({ ...f, to: e.target.value }))} aria-label="To" /></FormControl>}
               {def.statuses && <FormControl><FormLabel fontSize="xs" color="fg.subtle" mb={1}>Status</FormLabel><Select {...field} value={filters.status} onChange={(e) => setFilters((f) => ({ ...f, status: e.target.value }))} aria-label="Status">
                 {def.statuses.map(([v, l]) => <option key={v} value={v}>{l}</option>)}
+              </Select></FormControl>}
+              {def.machines && <FormControl><FormLabel fontSize="xs" color="fg.subtle" mb={1}>Workstation</FormLabel><Select {...field} value={filters.machineId} onChange={(e) => setFilters((f) => ({ ...f, machineId: e.target.value }))} aria-label="Workstation">
+                <option value="">Every workstation</option>
+                {(data?.machines ?? []).map((m) => <option key={idOf(m)} value={idOf(m)}>{m.name}</option>)}
               </Select></FormControl>}
             </Grid>
             {data && <Grid templateColumns={{ base: "1fr 1fr", md: "repeat(4, 1fr)" }} gap={6} data-testid="report-figures">{def.figures(data).map(([l, v]) => <Figure key={l} label={l} value={v} />)}</Grid>}
@@ -174,6 +263,7 @@ export default function ManufacturingReports() {
             {!data && !failed && <Box px={5} py={4}><Skeleton h="80px" /></Box>}
             {data && (
               <Box px={{ base: 3, md: 5 }} py={4}>
+                {def.chart && data.data.length > 0 && (() => { const c = def.chart(data); return <ReportChart testId={`report-${key}-chart`} title={c.title} bars={c.bars} unit={c.unit} />; })()}
                 <ErpGrid testId={`report-${key}-rows`} rows={data.data} rowKey={(r, i) => `${idOf(r) ?? ""}-${i}`} onRowClick={def.open ? (r) => navigate(def.open(r)) : undefined}
                   empty={def.dates ? "Nothing in these days" : "Nothing in any job's work in process"} columns={def.columns} />
                 {def.second && (

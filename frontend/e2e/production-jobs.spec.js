@@ -283,6 +283,8 @@ test("A machine stopped: a Downtime Entry from its Operation Card, ended, in the
   await page.getByLabel("From").fill("2026-11-14");
   await expect(page.getByTestId("dta-machine-Heidelberg E2E")).toContainText(reason, { timeout: 30_000 });
   await expect(page.getByTestId("dta-reasons")).toContainText(reason);
+  // Each entry, as ERPNext's Downtime Analysis lists them
+  await expect(page.getByTestId("dta-list")).toContainText(reason);
 });
 
 test("A job's cost sheet, planned at its submit, and the manufacturing reports it shows in", async ({ page, seed, api }) => {
@@ -586,4 +588,17 @@ test("A job's Pick List (ERPNext: Pick List): its materials bin by bin from Crea
   await page.goto("/admin/manufacturing/jobs");
   await page.getByTestId("status-not_started").click();
   await expect(page.getByTestId(`job-produced-${job.jobCardNo}`)).toHaveText("—", { timeout: 30_000 });
+});
+
+test("The reports ERPNext has: production analytics week by week, the QC summary, process loss, cost of poor quality; a chart; the workstation filter", async ({ page }) => {
+  await page.goto("/admin/manufacturing/reports/production");
+  await expect(page.getByTestId("report-figures")).toContainText("Pieces received", { timeout: 30_000 });
+  await page.getByLabel("Status").selectOption("weekly");
+  await expect(page.getByTestId("report-production-rows")).toContainText("Week of", { timeout: 30_000 });
+  for (const [key, words] of [["qc", "Rejection rate"], ["loss", "Pieces lost"], ["poorQuality", "Sheets reprinted"]]) {
+    await page.getByTestId(`report-${key}`).click();
+    await expect(page.getByTestId("report-figures")).toContainText(words, { timeout: 30_000 });
+  }
+  await page.getByTestId("report-operations").click();
+  await expect(page.getByLabel("Workstation")).toBeVisible({ timeout: 30_000 });
 });
