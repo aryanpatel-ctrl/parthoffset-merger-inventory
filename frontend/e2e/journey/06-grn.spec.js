@@ -44,7 +44,7 @@ test("More than is due: the form caps it at what is open (warning); the API refu
     expect(res.message).toBe('"Over glue": only 100 Kg can still be received (ordered 100, accepted so far 0).');
     expect(await grnsOf(storeApi, po.poId)).toHaveLength(0);
   });
-  await test.step("Tolerance 10%: 108 accepted; then 111 refused naming the open GRN; the form caps at 110", async () => {
+  await test.step("Tolerance 10%: 108 accepted; then 111 refused naming the open GRN; the form names that GRN and caps at the 2 left", async () => {
     await control.setting("over_receipt_tolerance_percent", 10, "procurement");
     const ok = await storeApi.try.post("/inventory/grn", { purchaseOrder: po.poId, receiptDate: day(0), items: [{ poItemIndex: 0, receivedQty: 108, storageLocation: seed.bin.id, batchNumber: "O1" }] });
     expect(ok.status).toBe(201);
@@ -53,8 +53,10 @@ test("More than is due: the form caps it at what is open (warning); the API refu
     expect(over.message).toBe(`"Over glue": only 2 Kg can still be received (ordered 100 (+10% allowed), accepted so far 0, in other open GRNs 108 (${ok.data.grnNumber})).`);
     const fresh = await team.page("storekeeper", { fresh: true });
     const row = await fillGrn(fresh, po.poId, "Over glue", { received: 150 });
-    await expect(toast(fresh, "Quantity Limited")).toContainText("Received quantity cannot exceed 110");
-    await expect(row.getByRole("spinbutton").nth(1)).toHaveValue("110");
+    // (owner 2026-11-16) The open GRN's 108 counts: 110 in all less 108 = 2, as the server says; the form names the GRN
+    await expect(fresh.getByTestId("grn-open-on-po")).toContainText(`Already on ${ok.data.grnNumber} (draft): 108 Kg of Over glue`);
+    await expect(toast(fresh, "Quantity Limited")).toContainText(`Received quantity cannot exceed 2 (Ordered: 100, Previously Received: 0, in ${ok.data.grnNumber} not checked yet: 108)`);
+    await expect(row.getByRole("spinbutton").nth(1)).toHaveValue("2");
   });
 });
 
@@ -66,8 +68,11 @@ test("Partial receipt: 60 of 100 received and passed → the PO is 'Partly recei
   const inspectorApi = await team.api("inspector");
   const store = await team.page("storekeeper");
   await fillGrn(store, po.poId, "Part glue", { received: 60, batch: "PG1", bin: seed.bin.name });
-  await store.getByRole("button", { name: "Send to QC" }).click();
+  // The form saves the draft; it is sent to Quality Check from its page (owner 2026-11-16: no Send to QC on the form)
+  await store.getByRole("button", { name: "Save Draft" }).click();
   await expect(store).toHaveURL(/\/inventory\/grn\/[0-9a-f]{24}$/, { timeout: 15_000 });
+  await store.getByRole("button", { name: "Send to QC" }).click();
+  await expect(store.getByRole("button", { name: "Open Quality Check" })).toBeVisible({ timeout: 15_000 });
   const grnId = store.url().split("/").pop();
   await inspectorApi.post(`/inventory/grn/${grnId}/complete-qc`, { items: [{ itemIndex: 0, acceptedQty: 60, rejectedQty: 0 }] });
   // The inspector may not post: the store manager posts it
@@ -98,7 +103,7 @@ test("Accepted goods never go into a quarantine or scrap bin: the receipt is ref
     if (await option.count()) {
       test.info().annotations.push({ type: "note", description: "The GRN form offers quarantine bins in its location menu; the server refuses them." });
       await option.click();
-      await store.getByRole("button", { name: "Send to QC" }).click();
+      await store.getByRole("button", { name: "Save Draft" }).click();
       await expect(toast(store, `${quarantine.name} is a quarantine bin, not a store bin`)).toBeVisible();
     } else {
       // The form does not even offer it
@@ -124,12 +129,15 @@ test("Batch number required (setting require_batch_number): a receipt without on
   const storeApi = await team.api("storekeeper");
   const store = await team.page("storekeeper");
   await fillGrn(store, po.poId, "Batch glue", { received: 40, bin: seed.bin.name });
-  await store.getByRole("button", { name: "Send to QC" }).click();
+  await store.getByRole("button", { name: "Save Draft" }).click();
   await expect(toast(store, '"Batch glue": a batch / lot number is required on every receipt (setting require_batch_number).')).toBeVisible();
   expect(await grnsOf(storeApi, po.poId)).toHaveLength(0);
   await store.getByRole("row", { name: /Batch glue/ }).getByRole("textbox", { name: /^Batch/ }).fill("BT-2610");
-  await store.getByRole("button", { name: "Send to QC" }).click();
+  // The form saves the draft; it is sent to Quality Check from its page (owner 2026-11-16: no Send to QC on the form)
+  await store.getByRole("button", { name: "Save Draft" }).click();
   await expect(store).toHaveURL(/\/inventory\/grn\/[0-9a-f]{24}$/, { timeout: 15_000 });
+  await store.getByRole("button", { name: "Send to QC" }).click();
+  await expect(store.getByRole("button", { name: "Open Quality Check" })).toBeVisible({ timeout: 15_000 });
   await expect(pillOf(store)).toHaveText("Pending QC");
   expect((await grnsOf(storeApi, po.poId))[0].items[0]).toMatchObject({ batchNumber: "BT-2610", receivedQty: 40 });
 });
@@ -169,15 +177,19 @@ test("fixed: the GRN's side panel says it was received hours ago for goods recei
   const po = await sentPo(admin, { supplier, items: [line("Time glue", 10)] });
   const store = await team.page("storekeeper");
   await fillGrn(store, po.poId, "Time glue", { received: 10, batch: "TG1", bin: seed.bin.name });
-  await store.getByRole("button", { name: "Send to QC" }).click();
+  // The form saves the draft; it is sent to Quality Check from its page (owner 2026-11-16: no Send to QC on the form)
+  await store.getByRole("button", { name: "Save Draft" }).click();
   await expect(store).toHaveURL(/\/inventory\/grn\/[0-9a-f]{24}$/, { timeout: 15_000 });
+  await store.getByRole("button", { name: "Send to QC" }).click();
+  await expect(store.getByRole("button", { name: "Open Quality Check" })).toBeVisible({ timeout: 15_000 });
   const grnId = store.url().split("/").pop();
   const sanjay = await team.user("storekeeper");
   await store.goto(`/admin/inventory/quality-check/${grnId}`);
-  const received = store.getByRole("complementary").getByText(new RegExp(`^Received by ${sanjay.name} · `));
+  // ERPNext's sidebar (owner 2026-11-16): who on one line, how long ago under it
+  const received = store.getByRole("complementary").getByText(`Received by ${sanjay.name}`, { exact: true });
   await expect(received).toBeVisible();
   await evidence(store, "bug-received-hours-ago");
-  await expect(received, "received a moment ago").toHaveText(new RegExp(`^Received by ${sanjay.name} · (just now|\\d+ minutes? ago)$`));
+  await expect(received.locator("xpath=following-sibling::*[1]"), "received a moment ago").toHaveText(/^(just now|\d+ minutes? ago)$/);
 });
 
 test("GRN page: two steps (Create GRN → Sent to QC), each with its own body, and one line with the QC result; the inspection's columns are on the QC page", async ({ team, admin, seed }) => {

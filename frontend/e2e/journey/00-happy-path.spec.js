@@ -144,7 +144,7 @@ test("happy path: Job Card demand → Material Planning → requisition → Revi
 
   // ------------------------------------------------------------------ 3. RFQ
   const buyer = await team.page("buyer");
-  let rfqId; let rfqNo;
+  let rfqId;
   await test.step("Bharat (buyer) creates the RFQ from 'Waiting to buy' for both mills, 600 sheets", async () => {
     await buyer.goto("/admin/inventory/vendor-rfq?view=waiting");
     const row = buyer.getByRole("row").filter({ hasText: mrNo });
@@ -161,7 +161,6 @@ test("happy path: Job Card demand → Material Planning → requisition → Revi
     await expect(buyer).toHaveURL(/\/inventory\/vendor-rfq\/[0-9a-f]{24}$/, { timeout: 15_000 });
     rfqId = buyer.url().split("/").pop();
     const rfq = await bharatApi.get(`/inventory/rfq/${rfqId}`);
-    rfqNo = rfq.rfqNumber;
     expect(rfq.items.map((i) => [i.itemName, i.quantity, i.unit])).toEqual([[PAPER, TO_BUY, "Sheets"]]);
     expect(rfq.suppliers.map((s) => String(s.supplier?._id || s.supplier)).sort()).toEqual([A, B].sort());
     const all = rowsOf(await bharatApi.get("/inventory/rfq", { limit: 200 })).filter((r) => r.rfqNumber && String(r.materialRequisition?._id || r.materialRequisition) === mrId);
@@ -375,8 +374,11 @@ test("happy path: Job Card demand → Material Planning → requisition → Revi
     await row.getByRole("textbox", { name: /^Batch/ }).fill("AP-B1");
     await row.getByRole("button", { name: "Select location" }).click();
     await store.getByRole("menuitem", { name: seed.bin.name }).click();
-    await store.getByRole("button", { name: "Send to QC" }).dblclick();
+    // The form saves the draft; it is sent to Quality Check from its page (owner 2026-11-16: no Send to QC on the form)
+    await store.getByRole("button", { name: "Save Draft" }).dblclick();
     await expect(store).toHaveURL(/\/inventory\/grn\/[0-9a-f]{24}$/, { timeout: 15_000 });
+    await store.getByRole("button", { name: "Send to QC" }).dblclick();
+    await expect(store.getByRole("button", { name: "Open Quality Check" })).toBeVisible({ timeout: 15_000 });
     grnId = store.url().split("/").pop();
     await expect(pillOf(store)).toHaveText("Pending QC");
     const grns = rowsOf(await sanjayApi.get("/inventory/grn", { limit: 50 })).filter((g) => String(g.purchaseOrder?._id || g.purchaseOrder) === poId && g.grnStatus !== "cancelled");
@@ -477,9 +479,8 @@ test("happy path: Job Card demand → Material Planning → requisition → Revi
     await auditor.goto(`/admin/inventory/purchase-order/${poId}`);
     await expect(pillOf(auditor)).toHaveText("Received");
     expect(await headButtons(auditor)).toEqual(["Edit (disabled)"]);
-    const conn = auditor.getByRole("region", { name: "Connections" });
-    // The GRN link (named only "GRN" on this page: see the BUG test in 04-po.spec.js) opens the GRN
-    await conn.getByRole("link", { name: /^GRN/ }).click();
+    // The GRN link (the "Goods receipts of this PO" table: no connections box on the PO page, owner 2026-11-16) opens the GRN
+    await auditor.getByRole("table", { name: "Goods receipts of this PO" }).getByRole("link", { name: grnNo }).click();
     await expect(auditor).toHaveURL(new RegExp(`/inventory/grn/${grnId}`));
     await expect(auditor.getByRole("heading", { name: grnNo })).toBeVisible();
     await expect(pillOf(auditor)).toHaveText("Posted");
@@ -494,7 +495,8 @@ test("happy path: Job Card demand → Material Planning → requisition → Revi
     await expect(grnLinks.getByRole("link", { name: poNo })).toBeVisible();
     await grnLinks.getByRole("link", { name: poNo }).click();
     await expect(auditor).toHaveURL(new RegExp(`/inventory/purchase-order/${poId}`));
-    await auditor.getByRole("region", { name: "Connections" }).getByRole("link", { name: rfqNo }).click();
+    // (no MR / RFQ links on the PO page, owner 2026-11-16: the RFQ opened by its address)
+    await auditor.goto(`/admin/inventory/vendor-rfq/${rfqId}`);
     await expect(auditor).toHaveURL(new RegExp(`/inventory/vendor-rfq/${rfqId}`));
     await expect(pillOf(auditor)).toHaveText("Sent for Quotation Review");
     await expect(auditor.getByRole("table", { name: "Purchase orders from this RFQ" })).toHaveCount(0);

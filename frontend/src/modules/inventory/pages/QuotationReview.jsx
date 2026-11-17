@@ -5,11 +5,17 @@
  */
 import { useState } from "react";
 import { useNavigate } from "react-router-dom";
-import { Box, Button, HStack, Text } from "@chakra-ui/react";
+import { Box, Button, HStack, Text, Tooltip } from "@chakra-ui/react";
+import { useQueryClient } from "@tanstack/react-query";
+import { FiXCircle } from "react-icons/fi";
+import CustomIconButton from "../../../shared/components/forms/CustomIconButton";
+import ReasonDialog from "../../../shared/doc/ReasonDialog";
+import { usePermission } from "../../../hooks/usePermission";
+import { useCustomToast } from "../../../hooks/useCustomToast";
 import ListingLayout from "../../../Admin/layouts/ListingLayout";
 import { useListSearchParams } from "../../../Admin/layouts/listUrlMemory";
 import { INVENTORY_LISTS, csViewOf } from "../listConfigs";
-import { qk, useStatsQuery } from "../../../api/query";
+import { qk, useStatsQuery, invalidateRelated, getErrorMessage } from "../../../api/query";
 import { quotationReviewService } from "../../../api/services/inventoryModule.service";
 import { StatusIndicator, formatDateTime } from "../../../shared/doc";
 import { formatMoney } from "../utils/quoteCompare.js";
@@ -19,6 +25,8 @@ import { CS_VIEWS } from "../utils/quotationReview.js";
 const LIST = INVENTORY_LISTS.quotationReview;
 const nameOf = (u) => (u && typeof u === "object" ? u.name || u.userName : u) || "";
 const joinOr = (list, dash = "—") => (list.length ? list.join(", ") : dash);
+// A review that can still be cancelled (no PO made from it yet)
+const CANCELLABLE = ["pending_review", "selected", "returned"];
 
 export default function QuotationReview() {
   const navigate = useNavigate();
@@ -37,6 +45,31 @@ export default function QuotationReview() {
     next.delete("page");
     setListParams(next, { replace: true });
   };
+
+  // Cancel… from the Actions column (owner 2026-11-16: not a button on the review's page); the server refuses what
+  // this user may not cancel (no right, their own review) and says why
+  const { hasPermission } = usePermission();
+  const mayCancel = hasPermission("quotationReview_approve");
+  const queryClient = useQueryClient();
+  const { showSuccess } = useCustomToast();
+  const [cancelling, setCancelling] = useState(null);
+  const cancelReview = async (reason) => {
+    try {
+      await quotationReviewService.cancel(cancelling._id, { reason });
+    } catch (error) {
+      throw new Error(getErrorMessage(error, "Could not cancel the review"));
+    }
+    showSuccess("Cancelled", `${cancelling.csNumber} was cancelled`);
+    setCancelling(null);
+    invalidateRelated(queryClient, "quotationReview");
+  };
+  const renderExtraActions = (row) => (mayCancel && CANCELLABLE.includes(row.status) ? (
+    <Tooltip label="Cancel review" placement="top">
+      <span>
+        <CustomIconButton designType={1} size="xs" icon={<FiXCircle color="#cc2929" />} aria-label={`Cancel ${row.csNumber || "review"}`} onClick={() => setCancelling(row)} />
+      </span>
+    </Tooltip>
+  ) : null);
 
   const { data: counts } = useStatsQuery(qk.inventory.quotationReview, quotationReviewService.getCounts, { key: LIST.stats.key });
 
@@ -117,12 +150,27 @@ export default function QuotationReview() {
           viewPermission={true}
           showStatus={false}
           compactActions={true}
+          renderExtraActions={renderExtraActions}
           queryKey={LIST.queryKey}
           invalidateOnChange="quotationReview"
           moduleName={LIST.moduleName}
           urlState
         />
       </Box>
+      {cancelling && (
+        <ReasonDialog
+          isOpen
+          title={`Cancel ${cancelling.csNumber || "this review"}?`}
+          prompt="The review ends here and nothing is selected. The RFQ opens again for the buyer. The reason is kept in the activity."
+          placeholder="Why (e.g. the requirement was dropped)"
+          confirmLabel="Cancel review"
+          closeLabel="Keep"
+          colorScheme="red"
+          minLength={5}
+          onConfirm={cancelReview}
+          onClose={() => setCancelling(null)}
+        />
+      )}
     </Box>
   );
 }

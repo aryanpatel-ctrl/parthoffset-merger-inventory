@@ -1,10 +1,11 @@
 import { useEffect, useState } from "react";
 import { Box, Flex, Text, Tooltip } from "@chakra-ui/react";
 import DocHeader from "../doc/DocHeader";
+import DocTabs from "../doc/DocTabs";
 import NoticeLine from "../doc/NoticeLine";
 import { DocLookContext } from "../doc/docLook";
 import { formatDateTime, timeAgo } from "../doc/format.js";
-import { ERP, TEXT_TONE } from "./erpTokens";
+import { ERP } from "./erpTokens";
 
 /**
  * A document page in ERPNext 16's desk look, copied from a live ERPNext form (owner 2026-11-16: "exact copy … same to
@@ -27,10 +28,11 @@ export default function ErpFormPage({
   dashboard = null,
 }) {
   const shown = (tabs || []).filter(Boolean);
-  const body = shown.length === 1 ? shown[0].content : shown.map((t) => <Box key={t.key}>{t.content}</Box>);
+  // ERPNext's form tabs (Details / More Info / Connections) when there are several; one tab: just its content
+  const body = shown.length === 1 ? shown[0].content : shown.length > 1 ? <DocTabs tabs={shown} /> : null;
   return (
     <DocLookContext.Provider value="erp">
-      <Box bg="white" minH="100%" fontFamily={ERP.font} fontSize={ERP.size} color={ERP.label} letterSpacing="0.28px" data-look="erp" sx={TEXT_TONE}>
+      <Box bg="white" minH="100%" fontFamily={ERP.font} fontSize={ERP.size} color={ERP.label} letterSpacing="0.28px" data-look="erp">
         <DocHeader title={title} subtitle={subtitle} indicator={indicator} breadcrumbs={breadcrumbs} primaryAction={primaryAction} secondaryAction={secondaryAction}
           extraActions={extraActions} actionsMenu={actionsMenu} groups={groups} menu={menu} onPrint={onPrint} busy={busy} />
         <Flex align="stretch">
@@ -45,6 +47,8 @@ export default function ErpFormPage({
             {children}
             {body}
             {!sidebar && sideBelow && <Box px={{ base: 2, md: "36px" }} py="15px" borderTop="1px solid" borderColor={ERP.border}>{sideBelow}</Box>}
+            {/* The right panel is hidden below the lg width: what it holds (connections, attachments) comes under the page */}
+            {sidebar && sideBelow && <Box display={{ base: "block", lg: "none" }} px={{ base: 2, md: "36px" }} py="15px" borderTop="1px solid" borderColor={ERP.border}>{sideBelow}</Box>}
             {activity && <Box borderTop="1px solid" borderColor={ERP.border}>{activity}</Box>}
           </Box>
           {sidebar && <ErpFormSidebar title={docName || title} number={title} meta={meta} below={sideBelow} />}

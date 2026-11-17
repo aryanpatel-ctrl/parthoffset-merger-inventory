@@ -214,7 +214,7 @@ test("GRN form: burst on Send to QC → one GRN", async ({ team, admin, seed, gu
   await row.getByRole("textbox", { name: /^Batch/ }).fill("BG1");
   await row.getByRole("button", { name: "Select location" }).click();
   await store.getByRole("menuitem", { name: seed.bin.name }).click();
-  await burst(store.getByRole("button", { name: "Send to QC" }));
+  await burst(store.getByRole("button", { name: "Save Draft" }));
   await expect(store).toHaveURL(/\/inventory\/grn\/[0-9a-f]{24}$/, { timeout: 15_000 });
   await store.waitForTimeout(1500);
   const grns = rowsOf(await sanjay.get("/inventory/grn", { limit: 50 })).filter((g) => String(g.purchaseOrder?._id || g.purchaseOrder) === poId && g.grnStatus !== "cancelled");

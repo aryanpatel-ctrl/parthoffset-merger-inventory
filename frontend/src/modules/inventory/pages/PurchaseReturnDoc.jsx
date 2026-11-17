@@ -16,6 +16,7 @@ import {
 } from "../../../shared/doc";
 import { humanizeServerMessage } from "../../../shared/doc/docNames";
 import { ReasonDialog, RejectedReviewDialog, StepBar } from "../components";
+import DocTimeline from "../../../shared/doc/DocTimeline";
 import useStepView from "../hooks/useStepView";
 import { getStepForStatus, reachedStepOf, displayStepsFor } from "../utils/stepView.js";
 import { viewUrlOf } from "../utils/docLifecycle";
@@ -374,11 +375,13 @@ export default function PurchaseReturnDoc() {
   const link = (to, label) => <Link as={RouterLink} to={to} textDecoration="underline">{label}</Link>;
   const grnId = idOf(pr?.grn);
   const poId = idOf(pr?.purchaseOrder);
+  // Only what a return's reader needs (owner 2026-11-16, as the GRN page): who, from which receipt, when, what and how
+  // much goes back, and what happens to the goods; the notes only when written. The PO is in the right panel's
+  // connections. (Three author's columns: ERPNext's two-column form pours them evenly)
   const headerColumns = pr ? [
     [
-      { name: "supplier", label: "Supplier", display: supplier.supplierName ? <Box>{supplier.supplierName}{supplierEmail && <Text fontSize="xs" color="fg.subtle" fontWeight="normal">{supplierEmail}</Text>}</Box> : null },
+      { name: "supplier", label: "Supplier", value: supplier.supplierName },
       { name: "grn", label: "Goods receipt", display: grnId ? link(viewUrlOf("grn", grnId), pr.grn?.grnNumber || "Open") : null },
-      { name: "purchaseOrder", label: "Purchase order", display: poId ? link(viewUrlOf("po", poId), pr.purchaseOrder?.poNumber || "Open") : null },
       { name: "returnDate", label: "Return date", value: formatDate(pr.returnDate) },
     ],
     [
@@ -386,11 +389,11 @@ export default function PurchaseReturnDoc() {
       { name: "totalReturnQty", label: "Rejected quantity", value: qtyText(items) },
       // Priced for what is still to go back (returnQty: after kept / scrapped / re-tested goods), at the receipt rate
       { name: "totalAmount", label: "Value still to return", value: money(pr.totalAmount) },
-      { name: "disposition", label: "Rejected goods", value: labelOf("returnDispositions", pr.disposition) },
-      { name: "dispositionRemarks", label: "Disposition note", value: pr.dispositionRemarks },
     ],
     [
-      { name: "remarks", label: "Remarks", value: pr.remarks, type: "textarea" },
+      { name: "disposition", label: "Rejected goods", value: labelOf("returnDispositions", pr.disposition) },
+      { name: "dispositionRemarks", label: "Disposition note", hideEmpty: true, value: pr.dispositionRemarks },
+      { name: "remarks", label: "Remarks", hideEmpty: true, value: pr.remarks, type: "textarea" },
     ],
   ] : [];
 
@@ -693,8 +696,17 @@ export default function PurchaseReturnDoc() {
   return (
     <>
       <DocPage
+        // ERPNext's desk look, as the GRN page (owner 2026-11-16), with its right panel kept (history, connections); the
+        // numbered steps on top
+        look="erp"
+        breadcrumbs={[{ label: "Inventory" }, { label: "Purchase Return", to: BASE }]}
+        steps={(
+          <Box px={{ base: 2, md: "36px" }} pt="15px">
+            <StepBar stepView={stepView} docType="purchaseReturn" currentStatus={status} steps={steps} doc={pr} />
+          </Box>
+        )}
         title={pr.returnNumber}
-        subtitle={[supplier.supplierName, pr.grn?.grnNumber].filter(Boolean).join(" · ")}
+        subtitle={supplier.supplierName || undefined}
         indicator={<StatusIndicator docType="purchaseReturn" doc={pr} size="md" />}
         primaryAction={primaryAction}
         secondaryAction={secondaryAction}
@@ -707,7 +719,12 @@ export default function PurchaseReturnDoc() {
         tabs={tabs}
         meta={meta}
         sideBelow={connections}
-        activity={<ActivityFeed docType="pr" docId={id} queryKey={[...qk.inventory.purchaseReturn.detail(id), "activity"]} hideTypes={sidePanelShown ? HIDDEN_WITH_SIDE_PANEL : undefined} />}
+        activity={(
+          <>
+            <DocTimeline docId={id} testId="pr-comments" commentsOnly />
+            <ActivityFeed docType="pr" docId={id} queryKey={[...qk.inventory.purchaseReturn.detail(id), "activity"]} hideTypes={sidePanelShown ? HIDDEN_WITH_SIDE_PANEL : undefined} />
+          </>
+        )}
       />
 
       {/* Send / decision / goods dispatched: dialogs with their own fields */}

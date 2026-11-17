@@ -1,5 +1,5 @@
 import { useState, useEffect, useMemo } from "react";
-import { Navigate } from "react-router-dom";
+import { Navigate, Link as RouterLink } from "react-router-dom";
 import {
   FormControl,
   FormErrorMessage,
@@ -13,6 +13,7 @@ import {
   TableContainer,
   IconButton,
   Text,
+  Link,
   Spinner,
   Alert,
   AlertIcon,
@@ -31,7 +32,7 @@ import {
   ModalBody,
 } from "@chakra-ui/react";
 import { DeleteIcon, CloseIcon } from "@chakra-ui/icons";
-import { FiArrowLeft, FiSave, FiSend, FiCornerDownRight, FiXCircle, FiRotateCcw } from "react-icons/fi";
+import { FiArrowLeft, FiSave, FiCornerDownRight, FiXCircle, FiRotateCcw } from "react-icons/fi";
 import noImage from "../../../assets/noimage.png";
 import { useFormState } from "../../../hooks/useFormState";
 import { useMultipleDropdowns } from "../../../hooks/useDropdownData";
@@ -105,13 +106,15 @@ const countHint = (item) => {
 
 // How much of a PO line this receipt may still take: ordered (less what was closed short) × (1 + over-receipt
 // tolerance %) in all, less what was received before. The same figure while typing and on save, and the one the
-// server checks against (setting over_receipt_tolerance_percent)
+// server checks against (setting over_receipt_tolerance_percent). Less what other GRNs not checked yet (a draft, at
+// QC) already hold of the line: the server counts those too (owner 2026-11-16)
 const maxReceivableOf = (item, tolerancePercent) => {
   const orderedQty = parseFloat(item.orderedQuantity) || 0;
   const previousReceived = parseFloat(item.previousReceivedQuantity) || 0;
+  const inOtherGrns = parseFloat(item.inOtherGrnsQuantity) || 0;
   const expected = Math.max(0, orderedQty - (parseFloat(item.shortClosedQuantity) || 0));
   const allowedInAll = Math.round(expected * (1 + (Number(tolerancePercent) || 0) / 100) * 1e6) / 1e6;
-  return Math.max(0, Math.round((allowedInAll - previousReceived) * 1e6) / 1e6);
+  return Math.max(0, Math.round((allowedInAll - previousReceived - inOtherGrns) * 1e6) / 1e6);
 };
 // A line's date as sent to the server ("" = not given)
 const dateOrNull = (value) => (value ? new Date(value).toISOString() : null);
@@ -183,6 +186,10 @@ export default function GoodsReceiptNoteForm({ id: propId, isReadOnly, onClose, 
 
   const { purchaseOrders = [], locations = [] } = dropdowns;
   const [selectedPO, setSelectedPO] = useState(null);
+  // GRNs of the chosen PO not checked yet (a draft, at QC): they hold part of it, so only the rest is offered here
+  const openGrnsOfPo = (selectedPO?.grns || []).filter((g) => ["draft", "pending_qc", "qc_passed", "qc_failed"].includes(g.grnStatus));
+  const heldText = (selectedPO?.items || []).filter((l) => (l.inOpenGrnsQty || 0) > 0)
+    .map((l) => `${Number(l.inOpenGrnsQty).toLocaleString("en-IN")} ${l.unit || ""} of ${l.itemName}`).join(", ");
   const [grnData, setGrnData] = useState(null);
   // Form as loaded (unsaved-changes check before an earlier step is opened)
   const [snapshot, setSnapshot] = useState(null);
@@ -382,7 +389,9 @@ export default function GoodsReceiptNoteForm({ id: propId, isReadOnly, onClose, 
             const previousReceivedQty = item.receivedQty || 0;
             // Closed short by a debit note = will never come
             const shortClosedQty = item.shortClosedQty || 0;
-            const pendingQty = Math.max(0, orderedQty - previousReceivedQty - shortClosedQty);
+            // Still open: less what GRNs not checked yet already hold (the server's openToReceiveQty)
+            const inOtherGrns = item.inOpenGrnsQty || 0;
+            const pendingQty = item.openToReceiveQty ?? Math.max(0, orderedQty - previousReceivedQty - shortClosedQty - inOtherGrns);
             // Backend uses 'item' field, support both for compatibility
             const itemRef = item.item || item.itemId;
             // Same rate the server stores: taxable value per unit (after discounts)
@@ -407,6 +416,8 @@ export default function GoodsReceiptNoteForm({ id: propId, isReadOnly, onClose, 
               orderedQuantity: orderedQty,
               previousReceivedQuantity: previousReceivedQty,
               shortClosedQuantity: shortClosedQty,
+              inOtherGrnsQuantity: inOtherGrns,
+              otherGrnNumbers: item.openGrnNumbers || "",
               receivedQuantity: pendingQty,
               acceptedQuantity: pendingQty,
               rejectedQuantity: 0,
@@ -502,7 +513,8 @@ export default function GoodsReceiptNoteForm({ id: propId, isReadOnly, onClose, 
           // Cap received quantity at maximum receivable
           if (receivedValue > maxReceivable) {
             receivedValue = maxReceivable;
-            showWarning("Quantity Limited", `Received quantity cannot exceed ${maxReceivable} (Ordered: ${orderedQty}, Previously Received: ${previousReceived})`);
+            const held = parseFloat(updatedItem.inOtherGrnsQuantity) || 0;
+            showWarning("Quantity Limited", `Received quantity cannot exceed ${maxReceivable} (Ordered: ${orderedQty}, Previously Received: ${previousReceived}${held > 0 ? `, in ${updatedItem.otherGrnNumbers || "other GRNs"} not checked yet: ${held}` : ""})`);
           }
           if (receivedValue < 0) {
             receivedValue = 0;
@@ -803,9 +815,19 @@ export default function GoodsReceiptNoteForm({ id: propId, isReadOnly, onClose, 
             {selectedPO && (
               <Alert status="info" borderRadius="md">
                 <AlertIcon />
-                <Text fontSize="sm">
-                  PO: <strong>{selectedPO.poNumber}</strong> | Supplier: <strong>{selectedPO.supplier?.supplierName || selectedPO.vendor?.vendorName}</strong>
-                </Text>
+                <Box fontSize="sm">
+                  <Text>
+                    PO: <strong>{selectedPO.poNumber}</strong> | Supplier: <strong>{selectedPO.supplier?.supplierName || selectedPO.vendor?.vendorName}</strong>
+                  </Text>
+                  {/* GRNs of this PO not checked yet hold part of it: only the rest is offered here (owner 2026-11-16) */}
+                  {!id && openGrnsOfPo.length > 0 && (
+                    <Text mt={1} data-testid="grn-open-on-po">
+                      Already on {openGrnsOfPo.map((g, i) => (
+                        <span key={g._id}>{i > 0 && ", "}<Link as={RouterLink} to={docUrlOf("grn", g._id)} textDecoration="underline">{g.grnNumber}</Link>{` (${g.grnStatus === "draft" ? "draft" : "not checked yet"})`}</span>
+                      ))}: {heldText}. Only the rest is filled in below; to change what is there, open that GRN.
+                    </Text>
+                  )}
+                </Box>
               </Alert>
             )}
 
@@ -1264,7 +1286,7 @@ export default function GoodsReceiptNoteForm({ id: propId, isReadOnly, onClose, 
             <>
               {/* Edit/Create mode: Show action buttons based on status */}
 
-              {/* Create mode OR Draft status: Save Draft / Send to QC */}
+              {/* Create mode OR Draft status: Save Draft */}
               {(!id || grnData?.grnStatus === "draft") && (
                 <>
                   <CustomButton
@@ -1276,14 +1298,8 @@ export default function GoodsReceiptNoteForm({ id: propId, isReadOnly, onClose, 
                   >
                     Save Draft
                   </CustomButton>
-                  <CustomButton
-                    leftIcon={<FiSend />}
-                    onClick={() => handleSubmit(false)}
-                    isLoading={saving}
-                    style={{ height: "1.5rem", fontSize: "0.75rem" }}
-                  >
-                    Send to QC
-                  </CustomButton>
+                  {/* No Send to QC here (owner 2026-11-16): the GRN is saved as a draft, checked on its page, and sent
+                      to Quality Check from there (one place to send it) */}
                 </>
               )}
 

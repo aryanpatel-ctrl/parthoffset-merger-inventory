@@ -269,8 +269,9 @@ test("fixed: the QC page's side panel says the QC was done hours ago for a QC do
   await qcRow(page, "QC time glue").getByRole("button", { name: "Accept all QC time glue" }).click();
   await headBtn(page, "Complete QC").click();
   await expect(toast(page, "not posted to stock")).toBeVisible();
-  const done = page.getByRole("complementary").getByText(new RegExp(`^QC done by ${isha.name} · `));
+  // ERPNext's sidebar (owner 2026-11-16): who on one line, how long ago under it
+  const done = page.getByRole("complementary").getByText(`QC done by ${isha.name}`, { exact: true });
   await expect(done).toBeVisible();
   await evidence(page, "bug-qc-done-hours-ago");
-  await expect(done, "QC done a moment ago").toHaveText(new RegExp(`^QC done by ${isha.name} · (just now|\\d+ minutes? ago)$`));
+  await expect(done.locator("xpath=following-sibling::*[1]"), "QC done a moment ago").toHaveText(/^(just now|\d+ minutes? ago)$/);
 });

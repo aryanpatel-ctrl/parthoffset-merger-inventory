@@ -11,7 +11,7 @@
  */
 import {
   test, expect, pillOf, noticeOf, day, idOf, headBtn, headOf, currentStep, expectActivity, approvedMr, quotedRfq,
-  formatMoney, CONTROL,
+  formatMoney, CONTROL, activityOf,
 } from "./support";
 
 test.use({ actionTimeout: 15_000 });
@@ -94,16 +94,16 @@ test("buyer sends from Compare (view-only) → reviewer selects on Quotation Rev
     await expect(row).toContainText(cs.rfq.rfqNumber);
     await expect(row).toContainText(bharat.name);
     await expect(row).toContainText(formatMoney(500));
-    await row.getByRole("button", { name: cs.cs.csNumber }).click();
+    await row.getByRole("button", { name: cs.cs.csNumber, exact: true }).click();
     await expect(reviewer).toHaveURL(new RegExp(`/inventory/quotation-review/${csId}$`));
     await expect(pillOf(reviewer)).toHaveText("Pending review");
-    await expect(noticeOf(reviewer)).toContainText("Alpha is cheaper, Beta delivers faster");
+    await expect(activityOf(reviewer)).toContainText("Alpha is cheaper, Beta delivers faster");
   });
 
   await test.step("The same grid with the frozen figures: ₹10 / ₹11, totals ₹500 / ₹550, Lowest on Alpha, 'as sent for review … (v 1)'", async () => {
     const grid = reviewer.locator("#cs-compare");
-    await expect(reviewer.getByTestId("cs-snapshot-label")).toContainText("as sent for review");
-    await expect(reviewer.getByTestId("cs-snapshot-label")).toContainText("(v 1)");
+    // The version sent is in Activity (no line over the comparison, owner 2026-11-16)
+    await expect(activityOf(reviewer)).toContainText("(version 1)");
     await expect(grid.getByRole("row", { name: /QR glue/ })).toContainText("₹10.00");
     await expect(grid.getByRole("row", { name: /QR glue/ })).toContainText("₹11.00");
     await expect(grid.getByRole("row", { name: /^Grand total/ })).toContainText(formatMoney(500));
@@ -126,7 +126,9 @@ test("buyer sends from Compare (view-only) → reviewer selects on Quotation Rev
   });
 
   await test.step("Undo selection… (reason) → Pending review, nothing awarded", async () => {
-    await headBtn(reviewer, "Undo selection…").click();
+    // No Undo selection… in the head (owner 2026-11-16): from the selected supplier's ⋮ menu
+    await reviewer.getByRole("button", { name: "Actions for QR Beta's quotation" }).click();
+    await reviewer.getByRole("menuitem", { name: "Undo selection…" }).click();
     const undo = reviewer.getByRole("alertdialog", { name: "Undo the supplier selection?" });
     await undo.getByRole("textbox").fill("split it between both instead");
     await undo.getByRole("button", { name: "Undo selection" }).click();
@@ -165,10 +167,10 @@ test("buyer sends from Compare (view-only) → reviewer selects on Quotation Rev
     expect(rfq.purchaseOrders.map((po) => idOf(po))).toContain(poId);
   });
 
-  await test.step("Bharat sends the PO; its Connections link the Quotation Review", async () => {
-    const cs = await p.buyer.get(`/inventory/quotation-review/${csId}`);
+  await test.step("Bharat sends the PO (it knows its Quotation Review)", async () => {
     await buyer.goto(`/admin/inventory/purchase-order/${poId}`);
-    await expect(buyer.getByRole("link", { name: cs.cs.csNumber })).toBeVisible();
+    // (no Quotation Review link on the PO page, owner 2026-11-16: the PO knows its review)
+    expect(String((await p.buyer.get(`/inventory/purchase-order/${poId}`)).quotationReview?._id)).toBe(String(csId));
     await headBtn(buyer, "Edit").click();
     await buyer.getByLabel("Mode of transport").selectOption({ index: 1 });
     await headBtn(buyer, "Send to supplier…").click();
@@ -183,10 +185,10 @@ test("buyer sends from Compare (view-only) → reviewer selects on Quotation Rev
     expect(cs.history.map((h) => h.type)).toEqual(["sent_for_review", "selected", "selection_undone", "selected", "sent_for_po"]);
     expect(cs.history.map((h) => h.by?.name)).toEqual([bharat.name, rekha.name, rekha.name, rekha.name, rekha.name]);
     expect(cs.history[2].comment).toBe("Was: QR Beta. split it between both instead");
-    // Sent for PO: the page opens on step 2; the History tab is on step 1 (Review)
-    await reviewer.goto(`/admin/inventory/quotation-review/${csId}?step=1&tab=history`);
-    await expect(reviewer.getByTestId("cs-history")).toContainText("Selection undone");
-    await expect(reviewer.getByTestId("cs-history")).toContainText("split it between both instead");
+    // No History tab (owner 2026-11-16): the Activity log under the page shows the undo and its remark
+    await reviewer.goto(`/admin/inventory/quotation-review/${csId}`);
+    await expect(activityOf(reviewer)).toContainText(/undid the supplier selection/i);
+    await expect(activityOf(reviewer)).toContainText("split it between both instead");
     await expectActivity(p.buyer, "quotationReview", csId, { name: rekha.name, text: /sent .*for PO|Sent for PO/i });
     await expectActivity(p.buyer, "rfq", rfqId, { name: bharat.name, text: /Quotation Review|for review/i });
     await expectActivity(p.buyer, "po", poId, { name: bharat.name, text: /sent/ });
@@ -205,7 +207,8 @@ test("buyer cannot select; whoever sent it cannot review it (self-review); the R
     const page = await team.page("headBuyer");
     await page.goto(`/admin/inventory/quotation-review/${csId}`);
     await expect(pillOf(page)).toHaveText("Pending review");
-    await expect(noticeOf(page)).toContainText("You sent this for review: only a role with 'Review own quotation' may select the supplier on it. Ask a reviewer, or log in as one.");
+    // No notice line on this page (owner 2026-11-16): the greyed button says why
+    await expect(headBtn(page, "Send back…")).toHaveAttribute("title", "You sent this for review: only a role with 'Review own quotation' may select the supplier on it");
     await expect(page.locator("#cs-compare").getByRole("button", { name: "Select", exact: true })).toHaveCount(0);
     await expect(headBtn(page, "Send back…")).toBeDisabled();
     const res = await head.try.post(`/inventory/quotation-review/${csId}/select`, { quoteId: quotes[alpha.id], selectionReason: "my own pick" });
@@ -253,7 +256,7 @@ test("buyer cannot select; whoever sent it cannot review it (self-review); the R
     await control.grant((await team.user("headBuyer")).id, ["quotationReview_approveOwn"]);
     const page = await team.page("headBuyer", { fresh: true });
     await page.goto(`/admin/inventory/quotation-review/${csId}`);
-    await expect(noticeOf(page)).not.toContainText("You sent this for review");
+    await expect(headBtn(page, "Send back…")).toBeEnabled();
     await expect(colOf(page, "#cs-compare", "Lock Alpha").getByRole("button", { name: "Select", exact: true })).toBeVisible();
     await head.post(`/inventory/quotation-review/${csId}/select`, { quoteId: quotes[alpha.id], selectionReason: "one-person team" });
     expect((await p.buyer.get(`/inventory/rfq/${rfqId}`)).awards).toHaveLength(1);
@@ -277,7 +280,7 @@ test("send back (remark) → the buyer changes a quote (the frozen v1 shows 'now
     await dialog.getByRole("button", { name: "Send back" }).click();
     await expect(dialog).toBeHidden();
     await expect(pillOf(reviewer)).toHaveText("Sent back");
-    await expect(noticeOf(reviewer)).toContainText("Ask Alpha for a better rate");
+    await expect(activityOf(reviewer)).toContainText("Ask Alpha for a better rate");
     await buyer.goto(`/admin/inventory/vendor-rfq/${rfqId}`);
     await expect(noticeOf(buyer)).toContainText("(Sent back)");
   });
@@ -306,7 +309,7 @@ test("send back (remark) → the buyer changes a quote (the frozen v1 shows 'now
     expect(cs.history.map((h) => h.type)).toEqual(["sent_for_review", "sent_back", "sent_for_review"]);
     expect(cs.history[1]).toMatchObject({ comment: "Ask Alpha for a better rate", by: { name: rekha.name } });
     await reviewer.reload();
-    await expect(reviewer.getByTestId("cs-snapshot-label")).toContainText("(v 2)");
+    await expect(activityOf(reviewer)).toContainText("(version 2)");
     await expect(reviewer.locator("#cs-compare").getByRole("row", { name: /Back glue/ })).toContainText("₹9.00");
     await expect(reviewer.locator("#cs-compare").getByTestId("live-hint")).toHaveCount(0);
   });
@@ -330,18 +333,25 @@ test("send back (remark) → the buyer changes a quote (the frozen v1 shows 'now
   });
 });
 
-test("Cancel… on the review frees the RFQ: the buyer can send it for review again (a new CS)", async ({ team, admin }) => {
+test("Cancel (the icon in the list's Actions) frees the RFQ: the buyer can send it for review again (a new CS)", async ({ team, admin }) => {
   test.info().annotations.push({ type: "proves", description: "A cancelled review is history; the RFQ is not stuck behind it." });
   const { p, rfqId } = await quotedFor(team, admin, { item: "Cancel glue", names: ["Cancel Alpha"], rates: [10] });
   const csId = idOf(await p.buyer.post(`/inventory/rfq/${rfqId}/send-for-review`, {}));
   const reviewer = await team.page("reviewer");
+  // No Cancel… on the review's page (owner 2026-11-16): the icon in the Quotation Review list's Actions
+  const { cs } = await p.buyer.get(`/inventory/quotation-review/${csId}`);
   await reviewer.goto(`/admin/inventory/quotation-review/${csId}`);
-  await headBtn(reviewer, "Cancel…").click();
-  const dialog = reviewer.getByRole("alertdialog", { name: /^Cancel CS-/ });
+  await expect(headBtn(reviewer, "Cancel…")).toHaveCount(0);
+  await reviewer.goto("/admin/inventory/quotation-review?view=all");
+  await reviewer.getByRole("button", { name: `Cancel ${cs.csNumber}` }).click();
+  const dialog = reviewer.getByRole("alertdialog", { name: `Cancel ${cs.csNumber}?` });
   await dialog.getByRole("textbox").fill("requirement dropped for now");
   await dialog.getByRole("button", { name: "Cancel review" }).click();
+  await expect(dialog).toBeHidden();
+  await expect(reviewer.getByRole("button", { name: `Cancel ${cs.csNumber}` })).toHaveCount(0);
+  await reviewer.goto(`/admin/inventory/quotation-review/${csId}`);
   await expect(pillOf(reviewer)).toHaveText("Cancelled");
-  await expect(noticeOf(reviewer)).toContainText("requirement dropped for now");
+  await expect(activityOf(reviewer)).toContainText("requirement dropped for now");
   const buyer = await team.page("buyer");
   await sendForReviewOnScreen(buyer, rfqId);
   const rfq = await p.buyer.get(`/inventory/rfq/${rfqId}`);

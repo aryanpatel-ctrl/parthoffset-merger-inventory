@@ -13,6 +13,7 @@ import {
   formatDate, formatQty, formatMoney, formatRate,
 } from "../../../shared/doc";
 import { ReasonDialog, StepBar } from "../components";
+import DocTimeline from "../../../shared/doc/DocTimeline";
 import useStepView from "../hooks/useStepView";
 import { getStepForStatus, reachedStepOf, displayStepsFor } from "../utils/stepView.js";
 import { viewUrlOf } from "../utils/docLifecycle";
@@ -247,28 +248,28 @@ export default function DebitNoteDoc() {
   const link = (to, label) => <Link as={RouterLink} to={to} textDecoration="underline">{label}</Link>;
   const docLink = (docType, ref, raw, number) => (idOf(raw) ? link(viewUrlOf(docType, idOf(raw)), ref?.[number] || "Open") : null);
   const bank = dn?.bankDetails && Object.values(dn.bankDetails).some(Boolean) ? dn.bankDetails : null;
+  // Only what a debit note's reader needs (owner 2026-11-16, as the GRN page): who owes, for which return, when, what
+  // kind; the replacement and the settlement only once they exist. The supplier's GSTIN / email come from the supplier;
+  // the PO and GRN are in the right panel's connections. (Three author's columns: poured evenly into two)
   const headerColumns = dn ? [
     [
-      { name: "supplierGstNo", label: "Supplier GSTIN", value: party.gstNo },
-      { name: "supplierEmail", label: "Supplier email", value: party.email },
+      { name: "supplier", label: "Supplier", value: supplierName },
       { name: "purchaseReturn", label: "Purchase Return", display: docLink("purchaseReturn", pr, dn.purchaseReturn, "returnNumber") },
-      { name: "purchaseOrder", label: "Purchase Order", display: docLink("po", po, dn.purchaseOrder, "poNumber") },
-      { name: "grn", label: "Goods Receipt Note", display: docLink("grn", grn, dn.grn, "grnNumber") },
-      // What was bought instead (re-order MR -> RFQ -> PO): this debit note stays on the original PO above
-      { name: "replacement", label: "Replacement purchase", display: replacementLine(dn.replacement, link) },
-    ],
-    [
       { name: "debitNoteDate", label: "Date", value: formatDate(dn.debitNoteDate) },
       { name: "dueDate", label: "Due date", value: formatDate(dn.dueDate) },
-      { name: "debitNoteType", label: "Type", value: labelOf("debitNoteTypes", dn.debitNoteType) },
-      { name: "isInterState", label: "GST", value: dn.isInterState ? "IGST (other state)" : "CGST + SGST" },
     ],
     [
-      { name: "settledAgainst", label: "Settled against", value: dn.settledAgainst },
-      { name: "settledDate", label: "Settled on", value: dn.settledAmount > 0 ? formatDate(dn.settledDate) : "" },
-      { name: "settledBy", label: "Settled by", value: dn.settledAmount > 0 ? nameOf(dn.settledBy) : "" },
-      { name: "settlementRemarks", label: "Settlement remarks", value: dn.settlementRemarks },
-      { name: "bankDetails", label: "Bank details", value: bank ? [bank.bankName, bank.accountNumber ? `A/c ${bank.accountNumber}` : "", bank.transactionRef ? `Ref ${bank.transactionRef}` : "", bank.transactionDate ? formatDate(bank.transactionDate) : ""].filter(Boolean).join(" · ") : "" },
+      { name: "debitNoteType", label: "Type", value: labelOf("debitNoteTypes", dn.debitNoteType) },
+      { name: "isInterState", label: "GST", value: dn.isInterState ? "IGST (other state)" : "CGST + SGST" },
+      // What was bought instead (re-order MR -> RFQ -> PO): this debit note stays on the original PO
+      { name: "replacement", label: "Replacement purchase", hideEmpty: true, display: replacementLine(dn.replacement, link) },
+    ],
+    [
+      { name: "settledAgainst", label: "Settled against", hideEmpty: true, value: dn.settledAgainst },
+      { name: "settledDate", label: "Settled on", hideEmpty: true, value: dn.settledAmount > 0 ? formatDate(dn.settledDate) : "" },
+      { name: "settledBy", label: "Settled by", hideEmpty: true, value: dn.settledAmount > 0 ? nameOf(dn.settledBy) : "" },
+      { name: "settlementRemarks", label: "Settlement remarks", hideEmpty: true, value: dn.settlementRemarks },
+      { name: "bankDetails", label: "Bank details", hideEmpty: true, value: bank ? [bank.bankName, bank.accountNumber ? `A/c ${bank.accountNumber}` : "", bank.transactionRef ? `Ref ${bank.transactionRef}` : "", bank.transactionDate ? formatDate(bank.transactionDate) : ""].filter(Boolean).join(" · ") : "" },
     ],
   ] : [];
 
@@ -416,8 +417,17 @@ export default function DebitNoteDoc() {
   return (
     <>
       <DocPage
+        // ERPNext's desk look, as the GRN page (owner 2026-11-16), with its right panel kept (history, connections); the
+        // numbered steps on top
+        look="erp"
+        breadcrumbs={[{ label: "Inventory" }, { label: "Debit Note", to: BASE }]}
+        steps={(
+          <Box px={{ base: 2, md: "36px" }} pt="15px">
+            <StepBar stepView={stepView} docType="debitNote" currentStatus={status} steps={displayStepsFor("debitNote", status)} doc={dn} />
+          </Box>
+        )}
         title={dn.debitNoteNumber}
-        subtitle={[supplierName, pr?.returnNumber].filter(Boolean).join(" · ")}
+        subtitle={supplierName || undefined}
         indicator={<StatusIndicator docType="debitNote" doc={dn} size="md" />}
         primaryAction={primaryAction}
         secondaryAction={secondaryAction}
@@ -428,7 +438,12 @@ export default function DebitNoteDoc() {
         tabs={tabs}
         meta={meta}
         sideBelow={connections}
-        activity={<ActivityFeed docType="debitNote" docId={id} queryKey={[...qk.inventory.debitNote.detail(id), "activity"]} hideTypes={sidePanelShown ? HIDDEN_WITH_SIDE_PANEL : undefined} />}
+        activity={(
+          <>
+            <DocTimeline docId={id} testId="dn-comments" commentsOnly />
+            <ActivityFeed docType="debitNote" docId={id} queryKey={[...qk.inventory.debitNote.detail(id), "activity"]} hideTypes={sidePanelShown ? HIDDEN_WITH_SIDE_PANEL : undefined} />
+          </>
+        )}
       />
 
       {dialog === "remarks" && (

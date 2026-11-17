@@ -10,11 +10,9 @@ import { formatDate } from "../../../../shared/doc";
 import { getTodayForInput } from "../../../../utils/dateHelpers";
 import { amendedFromOf, docUrlOf, viewUrlOf } from "../../utils/docLifecycle";
 import { jobCardNoOf } from "./poForm";
-import { poSourceOf } from "../../utils/poSource";
 import PoSupplierSelect from "./PoSupplierSelect";
 
 const idOf = (v) => String((v && typeof v === "object" ? v._id : v) || "");
-const nameOf = (u) => (u && typeof u === "object" ? u.name || u.userName || u.email : "") || "";
 const link = (to, label) => <Link as={RouterLink} to={to} textDecoration="underline">{label}</Link>;
 
 /**
@@ -32,12 +30,10 @@ export function poFieldColumns({ po, editor, labelOf, options, onAddSupplier }) 
   const value = (field) => (editing ? form[field] : po[field]);
   // Edit: an input for a field the PO allows to change; read (and fixed fields): the saved value
   const can = (allowed = true) => editing && allowed;
-  const fromRfqLocked = flags.fromQuote;
   // A PO made from a quotation (this RFQ's or an earlier one's) keeps the RFQ's payment terms; only a manual PO chooses them
   const termsLocked = flags.fromQuote || !!po.sourceQuote;
 
   const mr = po.materialRequisition && typeof po.materialRequisition === "object" ? po.materialRequisition : null;
-  const source = poSourceOf(po);
   const amendedFrom = amendedFromOf(po, "po");
   const picked = editor?.jobCard?.pickedMr;
   const jobCardNo = picked?.jobCardNo || jobCardNoOf(mr?.jobCard);
@@ -79,11 +75,6 @@ export function poFieldColumns({ po, editor, labelOf, options, onAddSupplier }) 
 
   // The supplier's name as the PO has it (its own copy, point-in-time rule 2026-10-24); the master only for an older PO
   const supplierName = po.supplierSnapshot?.name || po.supplierName || po.supplier?.supplierName || "";
-  const signatoryOptions = (editor?.users || []).map((u) => ({ value: String(u._id), label: u.name }));
-  const savedSignatory = idOf(po.authorizedSignatory);
-  if (editing && form.authorizedSignatory && !signatoryOptions.some((o) => o.value === String(form.authorizedSignatory))) {
-    signatoryOptions.unshift({ value: String(form.authorizedSignatory), label: idOf(form.authorizedSignatory) === savedSignatory ? nameOf(po.authorizedSignatory) || "Selected" : "Selected" });
-  }
 
   // Options with the saved value kept (an older PO may hold a value no longer in the list, e.g. "Net 30 Days"),
   // so the select never shows another option than what will be saved
@@ -92,6 +83,11 @@ export function poFieldColumns({ po, editor, labelOf, options, onAddSupplier }) 
     return current && !list.some((o) => o.value === current) ? [{ value: current, label: labelOf(path, current) }, ...list] : list;
   };
 
+  // Only what a PO's reader needs (owner 2026-11-16: "remove many things"): the supplier, when and how it comes, the
+  // payment terms; the rest shows only when it has something (the supplier's promise, a revision, the supplier's
+  // reference, the PO it was amended from, why it needs approval). The supplier's GSTIN / address / contact come from
+  // the supplier (kept on the PO and its print), the MR, RFQ and Quotation Review are linked in the head; while editing
+  // a PO made by hand, its Job Card (and MR) can still be picked
   const header = [
     [
       {
@@ -99,19 +95,16 @@ export function poFieldColumns({ po, editor, labelOf, options, onAddSupplier }) 
         display: supplierName,
         render: () => <PoSupplierSelect editor={editor} value={idOf(form.supplier)} onAddNew={editor?.flags?.hasItemsLoaded ? onAddSupplier : undefined} />,
       },
-      // Read-only on a PO from an RFQ (the quotation's supplier)
-      { name: "supplierGstNo", label: "Supplier GSTIN", editable: can(!fromRfqLocked), value: value("supplierGstNo"), placeholder: "From the supplier" },
-      { name: "supplierAddress", label: "Supplier address", editable: can(!fromRfqLocked), value: value("supplierAddress"), placeholder: "From the supplier" },
-      { name: "contactPerson", label: "Contact person", editable: can(!fromRfqLocked), value: value("contactPerson"), placeholder: "Contact person name" },
-      { name: "contactPhone", label: "Contact phone", editable: can(!fromRfqLocked), value: value("contactPhone"), placeholder: "Contact phone" },
-    ],
-    [
       {
         name: "expectedDeliveryDate", label: "Expected delivery", required: true, editable: can(), type: "date",
         value: form.expectedDeliveryDate, display: formatDate(po.expectedDeliveryDate), min: getTodayForInput(),
       },
       // The supplier's promise (from its confirmation), only once there is one
       { name: "confirmedDeliveryDate", label: "Promised by supplier", editable: false, hideEmpty: true, value: formatDate(po.confirmedDeliveryDate) },
+      editing && editor?.flags?.canPickJobCard ? jobCardField : null,
+      editing && mrField.type === "custom" ? mrField : null,
+    ].filter(Boolean),
+    [
       {
         name: "modeOfTransport", label: "Mode of transport", required: true, editable: can(), type: "select",
         value: form.modeOfTransport, display: labelOf("transportModes", po.modeOfTransport), placeholder: "Select mode", options: withCurrent("transportModes", form.modeOfTransport),
@@ -120,32 +113,8 @@ export function poFieldColumns({ po, editor, labelOf, options, onAddSupplier }) 
         name: "paymentTerms", label: "Payment terms", editable: can(!termsLocked), type: "select",
         value: form.paymentTerms, display: labelOf("paymentTerms", po.paymentTerms), options: withCurrent("paymentTerms", form.paymentTerms),
       },
-      {
-        name: "poValidity", label: "PO validity (days)", editable: can(), type: "number", min: 0,
-        value: form.poValidity, display: po.poValidity ? `${po.poValidity} days` : "", placeholder: "30",
-      },
-      {
-        name: "authorizedSignatory", label: "Authorized signatory", editable: can(), type: "select",
-        value: form.authorizedSignatory ? String(form.authorizedSignatory) : "", display: nameOf(po.authorizedSignatory),
-        placeholder: editor?.usersLoading ? "Loading…" : "Select signatory", options: signatoryOptions,
-      },
-    ],
-    [
-      jobCardField,
-      mrField,
-      // This RFQ, or an earlier RFQ whose quotation was reused (re-order / order increase), or how it was made without one
-      {
-        name: "linkedRfq", label: source.rfq ? "From RFQ" : "Source", editable: false,
-        display: source.rfq ? (
-          <span>
-            {link(viewUrlOf("rfq", source.rfq.id), source.rfq.number || "Open")}
-            {source.earlier && <Text as="span" fontSize="xs" color="fg.muted">{` (${source.note})`}</Text>}
-          </span>
-        ) : source.label || null,
-      },
-      { name: "sourceQuote", label: "Quotation", editable: false, value: po.sourceQuote?.quoteNumber },
-      { name: "vendorReferenceNo", label: "Supplier's reference", editable: false, value: po.vendorReferenceNo },
-      { name: "revision", label: "Revision", editable: false, value: po.revision ? `${po.revision}${po.revisionReason ? ` · ${po.revisionReason}` : ""}` : "" },
+      { name: "vendorReferenceNo", label: "Supplier's reference", editable: false, hideEmpty: true, value: po.vendorReferenceNo },
+      { name: "revision", label: "Revision", editable: false, hideEmpty: true, value: po.revision ? `${po.revision}${po.revisionReason ? ` · ${po.revisionReason}` : ""}` : "" },
       { name: "amendedFrom", label: "Amended from", editable: false, hideEmpty: true, display: amendedFrom ? link(docUrlOf("po", amendedFrom.id), amendedFrom.number) : null },
       { name: "approvalReason", label: "Needs approval because", editable: false, hideEmpty: true, value: po.poStatus === "pending_approval" ? po.approvalReason : "" },
     ],

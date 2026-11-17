@@ -112,8 +112,11 @@ test("One gate entry, one GRN: after Make GRN → Send to QC the entry is Receiv
     await row.getByRole("textbox", { name: /^Batch/ }).fill("OG1");
     await row.getByRole("button", { name: "Select location" }).click();
     await store.getByRole("menuitem", { name: seed.bin.name }).click();
-    await store.getByRole("button", { name: "Send to QC" }).click();
+    // The form saves the draft; it is sent to Quality Check from its page (owner 2026-11-16: no Send to QC on the form)
+    await store.getByRole("button", { name: "Save Draft" }).click();
     await expect(store).toHaveURL(/\/inventory\/grn\/[0-9a-f]{24}$/, { timeout: 15_000 });
+    await store.getByRole("button", { name: "Send to QC" }).click();
+    await expect(store.getByRole("button", { name: "Open Quality Check" })).toBeVisible({ timeout: 15_000 });
     await store.goto(`/admin/inventory/gate-entry/edit/${idOf(gate)}`);
     await expect(store.getByText("Received (GRN)")).toBeVisible();
     await expect(store.getByRole("button", { name: "Make GRN" })).toHaveCount(0);

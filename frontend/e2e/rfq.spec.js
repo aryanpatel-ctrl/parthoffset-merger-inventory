@@ -144,7 +144,7 @@ test("RFQ page: Draft → Send → Responses → Compare (view mode first, Edit 
   const sentTable = page.getByRole("table", { name: "Purchase orders from this review" });
   await expect(sentTable.getByRole("row", { name: /Draft PO/ })).toContainText("Kraft paper: Awarded 100 Kg (ordered 100)"); // awarded (frozen) and ordered (now), 2026-10-24
   await expect(sentTable).toContainText("Draft");
-  await expect(page.getByRole("region", { name: "Connections" }).getByRole("link", { name: "Draft PO" })).toBeVisible();
+  // (No connections box on the page, owner 2026-11-16: the PO is in this table)
   // The draft opens from the table, named "Draft PO" (no number yet)
   await sentTable.getByRole("link", { name: "Draft PO" }).click();
   await expect(page).toHaveURL(/\/inventory\/purchase-order\/[0-9a-f]{24}$/, { timeout: 15_000 });
@@ -152,9 +152,10 @@ test("RFQ page: Draft → Send → Responses → Compare (view mode first, Edit 
   expect(reviewer.url().split("/").pop()).toBe(poId);
   await expect(page.getByRole("heading", { name: "Draft PO" })).toBeVisible();
   await expect(pillOf(page)).toHaveText("Draft");
-  await expect(page.getByRole("region", { name: "Connections" }).getByRole("link", { name: rfqNumber })).toBeVisible();
   await expect(page.getByRole("row", { name: /Kraft paper/ })).toContainText("₹11");
   const po = await api.get(`/inventory/purchase-order/${poId}`);
+  // (no connections box and no MR / RFQ links on the PO page, owner 2026-11-16: the PO knows its RFQ)
+  expect(String(po.linkedRfq?._id || po.linkedRfq)).toBe(rfqId);
   expect(po.poNumber).toBeUndefined();
   // The PO list shows it as "Draft PO"
   await page.goto("/admin/inventory/purchase-order");
@@ -246,7 +247,10 @@ test("Quotation Review: the draft PO deleted → the selection is back as it was
   const reviewer = await pageAs(seed.approver.token);
   await reviewer.goto(`/admin/inventory/quotation-review/${csId}`);
   await expect(pillOf(reviewer)).toHaveText("Supplier selected");
-  await expect(reviewer.getByRole("button", { name: "Undo selection…" })).toBeEnabled();
+  // (from the selected supplier's ⋮ menu: no Undo selection… in the head, owner 2026-11-16)
+  await reviewer.getByRole("button", { name: /^Actions for .*'s quotation$/ }).first().click();
+  await expect(reviewer.getByRole("menuitem", { name: "Undo selection…" })).toBeEnabled();
+  await reviewer.keyboard.press("Escape");
   // Send for PO again: a new draft for the same supplier, which opens
   await reviewer.getByRole("button", { name: "Send for PO" }).click();
   await reviewer.getByRole("alertdialog", { name: "Send for PO?" }).getByRole("button", { name: "Send for PO" }).click();

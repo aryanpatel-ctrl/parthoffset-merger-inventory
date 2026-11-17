@@ -47,10 +47,10 @@ test("Hold → On hold pill, notice, only Resume; nothing received; Resume → b
   await page.getByRole("button", { name: "Resume" }).click();
   await expect(pill).toHaveText("Sent to supplier");
   await expect(page.getByRole("button", { name: "Edit", exact: true })).toBeVisible();
-  // Receiving: "+" on Goods Receipt Notes in Connections
+  // Receiving again: New GRN makes the draft GRN on this PO and opens it (owner 2026-11-16)
   await page.getByRole("button", { name: "New GRN" }).click();
-  // /grn/create redirects to /grn/new (the GRN form's own URL): either is the new GRN for this PO
-  await expect(page).toHaveURL(new RegExp(`/inventory/grn/(create|new)\\?poId=${poId}`));
+  await expect(page).toHaveURL(/\/inventory\/grn\/[0-9a-f]{24}$/, { timeout: 15_000 });
+  expect(String((await api.get(`/inventory/grn/${page.url().split("/").pop()}`)).purchaseOrder?._id)).toBe(String(poId));
 });
 
 test("Draft PO: Hold in edit mode; while held only Resume (nothing can be sent); resumed, Edit is back", async ({ page, api, seed }) => {

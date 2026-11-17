@@ -22,7 +22,8 @@ export default function ConnectionsPanel({ groups = [], isLoading = false, varia
   const erp = useErpLook();
   const shown = groups.filter((g) => g && g.items?.length);
   if (shown.length === 0) return null;
-  if (erp) return <ErpConnections groups={shown} />;
+  // ERPNext's dashboard boxes on the page; in the narrow right panel (the GRN page keeps it, owner 2026-11-16) the list
+  if (erp && variant !== "side") return <ErpConnections groups={shown} />;
   if (variant === "side") return <SideConnections items={shown.flatMap((g) => g.items)} isLoading={isLoading} />;
   return (
     <SimpleGrid columns={{ base: 1, md: 2, xl: 3 }} spacing={6}>

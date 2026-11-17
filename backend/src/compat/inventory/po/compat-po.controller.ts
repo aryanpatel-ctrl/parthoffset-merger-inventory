@@ -32,6 +32,7 @@ import {
   changedLines, LineItem, oldPo, oldPoLine, oldPoMessage, oldPoRow, oldPoStats, PlatformPoLine, PlatformPoRow, poLabelOf, poListQuery, PoExtras,
 } from './old-po';
 import { JobCardService } from '../../../modules/production/job-card.service';
+import { NOT_POSTED } from '../../../modules/receiving/grn.service';
 import { isOrderIncrease } from '../mr/old-mr';
 
 type Po = Awaited<ReturnType<PoService['get']>>;
@@ -131,6 +132,11 @@ export class CompatPoController {
     const review = await docOf(po.reviewId);
     const grnRows = await ctx.tx.select({ id: grns.id, number: documents.number, status: documents.status }).from(grns).innerJoin(documents, eq(documents.id, grns.id))
       .where(eq(grns.poId, po.id)).orderBy(asc(documents.createdAt));
+    // What GRNs not yet checked (a draft, at QC) hold of each line: a new GRN only gets the rest
+    const openGrns = (await ctx.tx.execute<{ po_line_id: string; q: string; numbers: string }>(sql`
+      select gl.po_line_id, sum(gl.quantity) as q, string_agg(distinct d.number, ', ') as numbers
+      from grn_lines gl join grns g on g.id = gl.grn_id join documents d on d.id = g.id
+      where g.po_id = ${po.id} and d.status in ${NOT_POSTED} group by gl.po_line_id`)).rows;
     const [head] = await ctx.tx.select({ createdBy: purchaseOrders.createdBy, createdAt: purchaseOrders.createdAt, updatedAt: purchaseOrders.updatedAt }).from(purchaseOrders).where(eq(purchaseOrders.id, po.id));
     const [cancel] = po.status === 'cancelled'
       ? await ctx.tx.select({ userId: changeLog.userId, at: changeLog.at, reason: changeLog.reason }).from(changeLog).where(and(eq(changeLog.docId, po.id), eq(changeLog.action, 'cancel'))).orderBy(desc(changeLog.at)).limit(1)
@@ -147,6 +153,7 @@ export class CompatPoController {
       jobCancelled: new Map(gone.map((g) => [g.id, { job: g.job, mr: g.mr }])),
       review: review ? { id: review.id, number: review.number, status: review.status } : null,
       grns: grnRows.map((g) => ({ id: g.id, number: g.number, status: g.status })),
+      openGrns: new Map(openGrns.map((r) => [r.po_line_id, { quantity: Number(r.q), numbers: r.numbers }])),
       createdBy: person(users, head?.createdBy), createdAt: head?.createdAt ?? null, updatedAt: head?.updatedAt ?? null, heldBy: person(users, po.heldBy),
       cancelled: cancel ? { by: person(users, cancel.userId), at: cancel.at, reason: cancel.reason } : null,
       overdue: overdueOf(po, stillDue(po.lines).length, localToday(c?.timeZone ?? 'Asia/Kolkata')),

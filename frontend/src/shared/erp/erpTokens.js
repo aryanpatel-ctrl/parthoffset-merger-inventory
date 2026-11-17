@@ -6,8 +6,7 @@
 export const ERP = {
   font: '"InterVariable", "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif',
   heading: "#171717",
-  // The owner's text colour (2026-11-16: #4A5568 in place of ERPNext's #383838)
-  text: "#4A5568",
+  text: "#383838",
   label: "#525252",
   light: "#7c7c7c",
   faint: "#999999",
@@ -15,8 +14,10 @@ export const ERP = {
   subtle: "#f8f8f8",
   border: "#ededed",
   border2: "#e2e2e2",
-  primary: "#171717",
-  primaryHover: "#4A5568",
+  // The main button: the app's own blue (owner 2026-11-16: back to the button the pages had), white text, darker on hover
+  primary: "#275B9B",
+  primaryHover: "#214e85",
+  primaryText: "white",
   radius: "8px",
   radiusMd: "10px",
   size: "14px",
@@ -26,12 +27,6 @@ export const ERP = {
 };
 
 /** ERPNext's buttons: default grey, primary near-black, both 8px corners, 14px, 4px 8px padding (28px high) */
-/**
- * The app's own text colour inside a page, set to the owner's (#4A5568): the theme's fg.default and gray.800 are
- * #383838 everywhere else; these CSS variables change them for one page only (sx on the page's root)
- */
-export const TEXT_TONE = { "--chakra-colors-fg-default": ERP.text, "--chakra-colors-gray-800": ERP.text };
-
 export const erpButton = (kind = "default") => ({
   h: "28px",
   minW: "auto",
@@ -40,7 +35,7 @@ export const erpButton = (kind = "default") => ({
   fontWeight: 420,
   borderRadius: ERP.radius,
   bg: kind === "primary" ? ERP.primary : kind === "danger" ? "#cc2929" : ERP.control,
-  color: kind === "default" ? ERP.text : "white",
+  color: kind === "default" ? ERP.text : kind === "primary" ? ERP.primaryText : "white",
   border: "none",
   boxShadow: "none",
   _hover: { bg: kind === "primary" ? ERP.primaryHover : kind === "danger" ? "#b52a2a" : ERP.border2 },

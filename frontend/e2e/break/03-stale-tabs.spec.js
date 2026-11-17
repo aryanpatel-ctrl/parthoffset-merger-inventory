@@ -45,7 +45,7 @@ test("Draft PO edited in two windows: the stale Save must not put back the old q
   await firstLine(page).getByLabel("Qty").fill("150");
   await page.getByRole("button", { name: "Save", exact: true }).click();
   await expect(page.getByText("The draft PO is saved").first()).toBeVisible();
-  await b.getByLabel("Contact person").fill("Stale Window");
+  await b.getByLabel("Freight (₹)").fill("77");
   await b.getByRole("button", { name: "Save", exact: true }).click();
   await b.waitForTimeout(1500);
   const po = await admin.get(`/inventory/purchase-order/${poId}`);

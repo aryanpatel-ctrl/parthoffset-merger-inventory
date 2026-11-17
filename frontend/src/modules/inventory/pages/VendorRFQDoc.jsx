@@ -13,7 +13,7 @@ import { vendorRFQService, quotationReviewService, inventorySettingsService } fr
 import { usePermission } from "../../../hooks/usePermission";
 import { useCustomToast } from "../../../hooks/useCustomToast";
 import {
-  DocPage, StatusIndicator, FieldSection, FieldGrid, ItemsGrid, ConnectionsPanel, ActivityFeed,
+  DocPage, StatusIndicator, FieldSection, FieldGrid, ItemsGrid, ActivityFeed,
   formatDate, formatDateTime, formatNumber, formatQty, plural,
 } from "../../../shared/doc";
 import { ReasonDialog, StepBar, SupplierResponsesPanel, QuoteComparisonTable, QuoteEntryModal, SendRfqDialog, RfqFallbackPanel } from "../components";
@@ -442,7 +442,7 @@ export default function VendorRFQDoc() {
     2: (
       <FieldSection id="rfq-send">
         <Flex align="center" justify="space-between" gap={3} mb={2}>
-          <Text as="h2" fontSize="14px" fontWeight={500} color="#4A5568">{isDraft ? `To send to (${active.length})` : `Sent to (${sentRows.length})`}</Text>
+          <Text as="h2" fontSize="14px" fontWeight={500} color="#383838">{isDraft ? `To send to (${active.length})` : `Sent to (${sentRows.length})`}</Text>
           {editing && !isDraft && canAddSupplier && (
             <Button size="sm" colorScheme="blue" leftIcon={<FiUserPlus />} onClick={() => setAddOpen(true)}>Add supplier</Button>
           )}
@@ -567,14 +567,6 @@ export default function VendorRFQDoc() {
   );
 
   // Connections: in the side panel, under the history lines (user decision 2026-10-23)
-  // No Source box (owner 2026-11-16): the MR is named in the head and in Activity; what was bought from it stays, and
-  // the box is there only once there is something in it (no empty band on the page)
-  const purchaseLinks = rfq ? [
-    rfqReviewOf(rfq) && { label: "Quotation Review", count: 1, docs: [{ label: rfqReviewOf(rfq).csNumber || "Open", to: docUrlOf("quotationReview", rfqReviewOf(rfq)._id) }] },
-    // With Quotation Review the POs are the review's (shown there), not the RFQ's
-    !viaReview && pos.length > 0 && { label: "Purchase Orders", count: pos.length, docs: pos.map((p) => ({ label: poLabelOf(p), to: docUrlOf("po", p._id) })) },
-  ].filter(Boolean) : [];
-  const connections = purchaseLinks.length > 0 && <ConnectionsPanel variant="side" groups={[{ label: "Purchase", items: purchaseLinks }]} />;
 
   // ---------------------------------------------------------------- side panel
   const sentAt = earliest(active, "sentAt");
@@ -628,10 +620,10 @@ export default function VendorRFQDoc() {
             <StepBar stepView={stepView} docType="rfq" currentStatus={status} steps={pageSteps.steps} doc={rfq} showViewingLine={false} />
           </Box>
         )}
+        // No connections boxes at the top (owner 2026-11-16: no Source, no Purchase): the MR is named in the head and the
+        // documents made from it in Activity
         sidebar={false}
-        dashboard={connections}
         title={rfq.rfqNumber}
-        subtitle={mrs.map((m) => m.requisitionNo).filter(Boolean).join(", ") || undefined}
         indicator={<StatusIndicator docType="rfq" doc={rfq} size="md" />}
         primaryAction={primaryAction}
         extraActions={extraActions}

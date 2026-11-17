@@ -40,8 +40,11 @@ test("gate entry form → Make GRN → post → gate entry received → GRN canc
   await row.getByRole("textbox", { name: /^Batch/ }).fill("K1");
   await row.getByRole("button", { name: "Select location" }).click();
   await page.getByRole("menuitem", { name: seed.bin.name }).click();
-  await page.getByRole("button", { name: "Send to QC" }).click();
+  // The form saves the draft; it is sent to Quality Check from its page (owner 2026-11-16: no Send to QC on the form)
+  await page.getByRole("button", { name: "Save Draft" }).click();
   await expect(page).toHaveURL(/\/inventory\/grn\/[0-9a-f]{24}$/);
+  await page.getByRole("button", { name: "Send to QC" }).click();
+  await expect(page.getByRole("button", { name: "Open Quality Check" })).toBeVisible({ timeout: 15_000 });
   const grnId = page.url().split("/").pop();
   expect(String((await api.get(`/inventory/grn/${grnId}`)).gateEntry?._id || (await api.get(`/inventory/grn/${grnId}`)).gateEntry)).toBe(String(gate._id));
 

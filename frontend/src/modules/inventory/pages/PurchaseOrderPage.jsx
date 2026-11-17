@@ -1,5 +1,5 @@
 import { useMemo, useState, useRef } from "react";
-import { Navigate, useNavigate, useSearchParams } from "react-router-dom";
+import { Navigate, useSearchParams } from "react-router-dom";
 import { formatDateForDisplay as formatDate } from "../../../utils/dateHelpers";
 import {
   Badge,
@@ -33,6 +33,7 @@ import { useAmend } from "../utils/useAmend";
 import { openQtyOf } from "../utils/poCalc";
 import { poSourceOf } from "../utils/poSource";
 import CustomIconButton from "../../../shared/components/forms/CustomIconButton";
+import useGrnDraft from "../hooks/useGrnDraft";
 import { useCustomToast } from "../../../hooks/useCustomToast";
 
 const serverUrl = import.meta.env.VITE_SERVER_URL;
@@ -58,7 +59,6 @@ const POStatusBadge = ({ status, response, revision, onHold }) => {
 
 export default function PurchaseOrderPage() {
   const { hasPermission } = usePermission();
-  const navigate = useNavigate();
   const [searchParams] = useSearchParams();
   const viewId = searchParams.get("viewId");
   const { showSuccess } = useCustomToast();
@@ -142,6 +142,8 @@ export default function PurchaseOrderPage() {
 
   // Row actions: only shortcuts with the same rule and permission as the PO page. Submit, approve / reject and
   // send happen on the PO page (approval with the approval reason and limits in front of the approver).
+  // Create GRN: the draft is made at once and opens (owner 2026-11-16)
+  const grnDraft = useGrnDraft();
   const renderExtraActions = (row) => {
     const buttons = [];
 
@@ -154,7 +156,8 @@ export default function PurchaseOrderPage() {
             <CustomIconButton
               designType={1}
               icon={<FiPackage color="#319795" />}
-              onClick={() => navigate(`/admin/inventory/grn/create?poId=${row._id}`)}
+              onClick={() => grnDraft.start(row._id)}
+              isLoading={grnDraft.busyPo === row._id}
               size="xs"
               aria-label="Create GRN"
             />
