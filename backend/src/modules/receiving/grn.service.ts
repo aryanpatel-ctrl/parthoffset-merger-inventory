@@ -19,6 +19,7 @@ import { openWithTolerance } from '../purchasing/domain/po-receipt-rules';
 import { PoService } from '../purchasing/po.service';
 import { PurchaseReturnService } from './purchase-return.service';
 import { StockLedgerService } from '../stock/stock-ledger.service';
+import { HoldHistoryService } from '../stock/hold-history.service';
 import { SettingsService } from '../../core/settings/settings.service';
 import { GateEntryService } from './gate-entry.service';
 
@@ -91,6 +92,7 @@ export class GrnService {
     private readonly batches: BatchService,
     private readonly settings: SettingsService,
     private readonly gates: GateEntryService,
+    private readonly holds: HoldHistoryService,
   ) {}
 
   /** Goods are received against a sent PO: not a draft, cancelled, on hold or complete one */
@@ -431,6 +433,8 @@ export class GrnService {
         });
       }
     }
+    // The jobs its goods were bought for get them (their own) or anyone short does: the hold history says so (owner 2026-11-17)
+    await this.holds.touch(ctx, grn.lines.filter((l) => result(l).accepted > 0).map((l) => ({ itemId: l.itemId, plantId: grn.plantId })), { kind: 'received', act: `Posted ${grn.number}`, by: { id: grnId, label: grn.number as string } });
     const posted = await this.ledger.post(ctx, {
       postingDate: inspection.inspectedOn, reference: { docId: grnId }, idempotencyKey: `GRN:${grnId}:qc`, reason: `${grn.number}: quality check`, lines: postings,
     }, { fromDocument: true });
@@ -505,6 +509,10 @@ export class GrnService {
     const pr = await this.returns.assertGrnCancellable(ctx, grn);
     const why = `${grn.number} cancelled: ${reason}`;
     const own = [...new Set(po.lines.map((l) => l.mrLineId).filter((v): v is string => !!v))];
+    // A wrong receipt taken back takes what jobs not yet submitted held of it: the hold history says what each lost (INV-09)
+    await this.holds.touch(ctx, grn.lines.map((l) => ({ itemId: l.itemId, plantId: grn.plantId })), {
+      kind: 'lost', act: `Reversed ${grn.number} (a wrong receipt)`, what: `${grn.number} was reversed (a wrong receipt)`, by: { id: grnId, label: grn.number as string }, reason,
+    });
     const reverse = async (docId: string | null | undefined) => {
       if (!docId) return;
       await this.ledger.reverse(ctx, docId, why, { forMrLineIds: own, receiptReversal: true, fromDocument: true }).catch((e) => {

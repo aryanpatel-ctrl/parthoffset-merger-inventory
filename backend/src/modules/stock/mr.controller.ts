@@ -189,4 +189,14 @@ export class MrController {
       return this.view(ctx, id);
     }));
   }
+
+  /** Move hold (owner 2026-11-17): this line gets its item's stock at the plant before every other line, with a reason */
+  @Post(':id/lines/:lineId/move-hold')
+  @RequirePermission('materialRequisition_approve')
+  async moveHold(@Auth() who: Principal, @Param('id', ParseUUIDPipe) id: string, @Param('lineId', ParseUUIDPipe) lineId: string, @Body() body: { reason?: string }) {
+    return ok('Hold moved: this line gets the stock first', await this.run(who, async (ctx) => {
+      await this.mrs.moveHold(ctx, who, id, lineId, body?.reason);
+      return this.view(ctx, id);
+    }));
+  }
 }

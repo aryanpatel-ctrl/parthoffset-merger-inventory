@@ -18,8 +18,8 @@ export interface SubmitFacts {
   mr: { number: string; status: string; stockComplete: boolean } | null;
   /** The job's MR is made by the Job Card's Create MR button: none yet */
   mrNotMadeYet: boolean;
-  /** What is short of what the job needs (its paper included) */
-  short: { name: string; short: number; uom: string; forStock: boolean }[];
+  /** What is short of what the job needs (its paper included); causes: stock it held that was lost (owner 2026-11-17) */
+  short: { name: string; short: number; uom: string; forStock: boolean; causes?: string[] }[];
   /** Each SOB's last step against the pieces its rows make: the allowed waste comes out of it */
   output: { sob: string; planned: number; asked: number }[];
   notes: string[];
@@ -58,7 +58,9 @@ export const submitCheckOf = (f: SubmitFacts): { items: SubmitCheckItem[]; block
   if (f.short.length) {
     const stockOnes = f.short.filter((s) => s.forStock).map((s) => s.name);
     const where = stockOnes.length ? `. ${stockOnes.join(', ')}: bought for stock, on the Low stock list (MR page): create an MR for stock` : '';
-    add('materials', 'Material held', shortState, `Short: ${f.short.map((s) => `${s.name} ${number(s.short)} ${s.uom}`).join(', ')}${where}`);
+    // A shortage caused by held stock lost says so: "Art Card 200 Sheets (200 Sheets lost: batch B12 expired on 15 Nov 2026)"
+    const cause = (s: SubmitFacts['short'][number]) => (s.causes?.length ? ` (${s.causes.join('; ')})` : '');
+    add('materials', 'Material held', shortState, `Short: ${f.short.map((s) => `${s.name} ${number(s.short)} ${s.uom}${cause(s)}`).join(', ')}${where}`);
   } else add('materials', 'Material held', 'ok', 'Everything held for this job');
 
   const under = f.output.filter((o) => o.planned < o.asked);

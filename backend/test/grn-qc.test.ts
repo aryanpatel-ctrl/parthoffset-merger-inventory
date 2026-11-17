@@ -235,6 +235,28 @@ describe('QC', () => {
     expect(await refusal(s.inT((ctx) => ctx.tx.execute(`update grn_inspection_lines set accepted_stock = 3000` as never)))).toMatch(/permission denied/);
   });
 
+  test('the hold history (owner 2026-11-17): goods bought for a job line accepted at QC are its own, said received on its MR; the GRN reversed (a wrong receipt) says what the job lost, with the reason', async () => {
+    const { mr, grn } = await received('local');
+    const [paper, ink] = grn.lines;
+    const log = async () => (await owner.query(`select user_id, reason, meta from change_log where doc_id = $1 and kind = 'hold' order by seq`, [mr.id])).rows
+      .map((r) => [r.meta.hold.item, r.user_id, r.meta.text, r.reason]);
+    const PAPER = 'Art Card - 300 GSM - ITC';
+    expect(await log()).toEqual([
+      [PAPER, s.t.users.meena.id, `held 0 Sheets of ${PAPER}; 3,000 short`, null],
+      ['Process Cyan', s.t.users.meena.id, 'held 0 Kg of Process Cyan; 5 short', null],
+    ]);
+    await qc(grn.id, { lines: [{ lineId: paper.id, accepted: 3000 }, { lineId: ink.id, accepted: 5 }] });
+    expect((await log()).slice(2)).toEqual([
+      [PAPER, s.t.users.qadir.id, `received 3,000 Sheets of ${PAPER} bought for it on ${grn.number}: holds 3,000; 0 short; 3,000 its own`, null],
+      ['Process Cyan', s.t.users.qadir.id, `received 5 Kg of Process Cyan bought for it on ${grn.number}: holds 5; 0 short; 5 its own`, null],
+    ]);
+    await s.inT(async (ctx) => grns().cancel(ctx, grn.id, 'wrong lorry', await s.who('sunil')), 'sunil');
+    expect((await log()).slice(4)).toEqual([
+      [PAPER, s.t.users.sunil.id, `reversed ${grn.number} (a wrong receipt): 3,000 Sheets of ${PAPER} lost; holds 0; 3,000 short`, 'wrong lorry'],
+      ['Process Cyan', s.t.users.sunil.id, `reversed ${grn.number} (a wrong receipt): 5 Kg of Process Cyan lost; holds 0; 5 short`, 'wrong lorry'],
+    ]);
+  });
+
   test('bought by weight and counted (catch weight, owner 2026-11-03): the PO, QC and return go by the weight; the accepted goods take the count at the weight\'s value; the job sees what is short', async () => {
     const { mr, po: p } = await s.sentPo('mumbai');
     const line = p.lines[0];

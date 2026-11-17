@@ -10,12 +10,13 @@ import { PO_HOLD_REMINDER_DAYS } from '../integration-settings';
 import { PO_HOLD_REMINDER } from '../messaging/notification-planner';
 import { RfqReminderService } from '../messaging/rfq-reminders.service';
 import { FilesService } from '../files/files.service';
+import { HoldHistoryService } from '../../modules/stock/hold-history.service';
 
 const DAY_MS = 864e5;
 /** A PO the supplier no longer needs to hear about */
 const FINISHED = ['cancelled', 'received', 'closed'];
 
-export interface SchedulerRun { rfqReminders: number; poHoldReminders: number; failed: number; stagedFilesRemoved: number; stockMismatches: number }
+export interface SchedulerRun { rfqReminders: number; poHoldReminders: number; failed: number; stagedFilesRemoved: number; stockMismatches: number; expiredHolds: number }
 
 /**
  * The scheduled reminders (the current app's runAutoReminders and poHoldReminders.js), off unless SCHEDULER=true:
@@ -23,7 +24,9 @@ export interface SchedulerRun { rfqReminders: number; poHoldReminders: number; f
  *  - a supplier with a PO on hold is reminded every po.hold_reminder_days days (3) after the hold or its last
  *    reminder, the way the PO reached it (event PO.hold_reminder);
  *  - once a day, every stock lot against its ledger (the current app's daily integrity check #67): a lot whose balance is
- *    not the sum of its movements is logged as a warning (it should never happen: both are written in one transaction)
+ *    not the sum of its movements is logged as a warning (it should never happen: both are written in one transaction);
+ *    and the batches expired since, what their stock held for jobs written lost in the MRs' hold history (owner
+ *    2026-11-17; without the scheduler it is written at the item's next posting or approval)
  * Every SCHEDULER_INTERVAL_MINUTES (the first run a minute after start). Each reminder is claimed in
  * scheduled_reminders in the same transaction as its event, so two servers (or a restart) never send it twice;
  * one document's failure never stops the others.
@@ -43,6 +46,7 @@ export class SchedulerService implements OnApplicationBootstrap, OnApplicationSh
     private readonly settings: SettingsService,
     private readonly rfqReminders: RfqReminderService,
     private readonly files: FilesService,
+    private readonly holds: HoldHistoryService,
     @Inject(ENV) private readonly env: Env,
   ) {}
 
@@ -69,7 +73,7 @@ export class SchedulerService implements OnApplicationBootstrap, OnApplicationSh
 
   /** Everything due now, for every active tenant (the timer calls it; tests call it with their own clock) */
   async runDue(now = new Date()): Promise<SchedulerRun> {
-    const totals: SchedulerRun = { rfqReminders: 0, poHoldReminders: 0, failed: 0, stagedFilesRemoved: 0, stockMismatches: 0 };
+    const totals: SchedulerRun = { rfqReminders: 0, poHoldReminders: 0, failed: 0, stagedFilesRemoved: 0, stockMismatches: 0, expiredHolds: 0 };
     const today = now.toISOString().slice(0, 10);
     const checkStock = this.stockCheckedOn !== today;
     if (this.busy) return totals;
@@ -87,6 +91,7 @@ export class SchedulerService implements OnApplicationBootstrap, OnApplicationSh
           const differ = await this.db.inContext({ tenantId }, (ctx) => this.stockDrift(ctx)).catch((e) => { this.logger.error(e); totals.failed += 1; return 0; });
           if (differ) this.logger.warn(`Stock integrity: ${differ} stock row(s) of tenant ${tenantId} differ from the stock ledger`);
           totals.stockMismatches += differ;
+          totals.expiredHolds += await this.db.inContext({ tenantId }, (ctx) => this.holds.noteExpired(ctx, null)).catch((e) => { this.logger.error(e); totals.failed += 1; return 0; });
         }
         const held = await this.db.inContext({ tenantId }, (ctx) => this.heldPos(ctx));
         for (const id of held) {

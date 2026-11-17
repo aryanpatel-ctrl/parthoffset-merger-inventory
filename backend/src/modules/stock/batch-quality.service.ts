@@ -11,6 +11,7 @@ import { BatchStatus, checkExtension, checkRetest, ExtensionInput, isExpired, Re
 import { localToday } from '../../common/local-dates';
 import { ReturnHoldHooks } from './return-hold-hooks';
 import { StockLedgerService } from './stock-ledger.service';
+import { dayWords, HoldCause, HoldHistoryService } from './hold-history.service';
 
 const QC = 'grn_qc';
 
@@ -34,7 +35,22 @@ export class BatchQualityService {
     private readonly items: ItemsService,
     private readonly audit: AuditService,
     private readonly returns: ReturnHoldHooks,
+    private readonly holds: HoldHistoryService,
   ) {}
+
+  /**
+   * The item's holds at every plant of the company, before its batch is locked and changed (the hold history, owner
+   * 2026-11-17; the hold locks first, as every posting takes them): a failed retest takes what jobs held of the batch (a
+   * loss, named on the job), a pass or a later expiry gives it back. The cause is said once the retest is checked
+   */
+  private async touchHolds(ctx: Ctx, ref: BatchRef): Promise<HoldCause> {
+    const cause: HoldCause = { kind: 'batch', act: 'Changed a batch' };
+    const [plant] = ref.plantId && ref.itemId ? await ctx.tx.select({ companyId: plants.companyId }).from(plants).where(eq(plants.id, ref.plantId)).limit(1) : [];
+    if (!plant) return cause;
+    const at = await ctx.tx.select({ id: plants.id }).from(plants).where(eq(plants.companyId, plant.companyId)).orderBy(asc(plants.id));
+    await this.holds.touch(ctx, at.map((p) => ({ itemId: ref.itemId as string, plantId: p.id })), cause);
+    return cause;
+  }
 
   /** The batch named, locked (two QC decisions on one batch wait for each other), with its plant's company and today there */
   private async locked(ctx: Ctx, ref: BatchRef) {
@@ -63,11 +79,15 @@ export class BatchQualityService {
    * and that of the batches made from it) moved to blocked stock now, MRs that held it short
    */
   async retest(ctx: Ctx, actor: Principal, input: BatchRef & RetestInput) {
+    const cause = await this.touchHolds(ctx, input);
     const { plant, item, rec, today } = await this.locked(ctx, input);
     assertCan(actor, QC, { companyId: plant.companyId, plantId: plant.id }, `retest batch ${rec.batch}`);
     const r = checkRetest(rec.state, input, today);
     const to: { expiryDate: string | null; status: BatchStatus } = r.result === 'pass' ? { expiryDate: r.newExpiryDate, status: 'usable' } : { expiryDate: rec.state.expiryDate, status: 'blocked' };
     const why = `Retest ${r.result === 'pass' ? 'passed' : 'failed'} on ${r.inspectedOn}${r.notes ? `: ${r.notes}` : ''}`;
+    Object.assign(cause, r.result === 'pass'
+      ? { kind: 'batch', act: `Released batch ${rec.batch} (passed its retest)`, what: `batch ${rec.batch} passed its retest on ${dayWords(r.inspectedOn)}`, reason: r.notes || null }
+      : { kind: 'lost', act: `Blocked batch ${rec.batch} (failed its retest)`, what: `batch ${rec.batch} failed its retest on ${dayWords(r.inspectedOn)}`, reason: r.notes || null });
     await this.batches.change(ctx, rec, to, why);
     let materialDocument = null;
     if (r.result === 'pass' && rec.state.status === 'blocked') {
@@ -120,9 +140,11 @@ export class BatchQualityService {
 
   /** A later expiry date, with its reason and the QC result it rests on */
   async extendExpiry(ctx: Ctx, actor: Principal, input: BatchRef & ExtensionInput) {
+    const cause = await this.touchHolds(ctx, input);
     const { plant, rec, today } = await this.locked(ctx, input);
     assertCan(actor, QC, { companyId: plant.companyId, plantId: plant.id }, `extend the expiry of batch ${rec.batch}`);
     const e = checkExtension(rec.state, input, today);
+    Object.assign(cause, { act: `Extended the expiry of batch ${rec.batch} to ${dayWords(e.newExpiryDate)}`, reason: e.reason });
     await this.batches.change(ctx, rec, { expiryDate: e.newExpiryDate, status: rec.state.status }, `${e.reason} (QC ${e.inspectedOn}: ${e.qcResult})`);
     await ctx.tx.insert(batchInspections).values({
       tenantId: ctx.tenantId, batchId: rec.id, kind: 'extension', result: 'pass', inspectedOn: e.inspectedOn, notes: e.qcResult, reason: e.reason, expiryBefore: rec.state.expiryDate,

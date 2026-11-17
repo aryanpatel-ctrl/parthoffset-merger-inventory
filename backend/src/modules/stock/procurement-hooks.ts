@@ -1,6 +1,9 @@
 import { Injectable } from '@nestjs/common';
 import { Ctx } from '../../db/db.service';
 
+/** A batch goods bought for an MR line came in (its PO line's GRN), in stock units */
+export interface LotReceived { batch: string; receivedOn: string; grnNumber: string; quantity: number }
+
 /** One open purchasing document's quantity of an item */
 export interface ItemOnDoc { itemId: string; docId: string; number: string; q: number; expectedOn?: string | null }
 
@@ -16,6 +19,8 @@ export interface ProcurementFigures {
   inRfq(ctx: Ctx, mrLineIds: string[], exceptRfqId?: string): Promise<Map<string, number>>;
   onOrder(ctx: Ctx, mrLineIds: string[]): Promise<Map<string, number>>;
   received(ctx: Ctx, mrLineIds: string[]): Promise<Map<string, number>>;
+  /** MR line → the batches what was bought for it came in, in receipt order (its own lots: owner 2026-11-17) */
+  receivedLots(ctx: Ctx, mrLineIds: string[]): Promise<Map<string, LotReceived[]>>;
   ordered(ctx: Ctx, mrLineIds: string[]): Promise<Map<string, number>>;
   buyingDocs(ctx: Ctx, mrLineIds: string[]): Promise<Map<string, string[]>>;
   /** The open RFQ and PO lines buying for these MR lines, line by line */
@@ -44,6 +49,7 @@ export class ProcurementHooks implements ProcurementFigures {
   inRfq(ctx: Ctx, mrLineIds: string[], exceptRfqId?: string) { return this.source ? this.source.inRfq(ctx, mrLineIds, exceptRfqId) : Promise.resolve(new Map<string, number>()); }
   onOrder(ctx: Ctx, mrLineIds: string[]) { return this.source ? this.source.onOrder(ctx, mrLineIds) : Promise.resolve(new Map<string, number>()); }
   received(ctx: Ctx, mrLineIds: string[]) { return this.source ? this.source.received(ctx, mrLineIds) : Promise.resolve(new Map<string, number>()); }
+  receivedLots(ctx: Ctx, mrLineIds: string[]) { return this.source ? this.source.receivedLots(ctx, mrLineIds) : Promise.resolve(new Map<string, LotReceived[]>()); }
   ordered(ctx: Ctx, mrLineIds: string[]) { return this.source ? this.source.ordered(ctx, mrLineIds) : Promise.resolve(new Map<string, number>()); }
   buyingDocs(ctx: Ctx, mrLineIds: string[]) { return this.source ? this.source.buyingDocs(ctx, mrLineIds) : Promise.resolve(new Map<string, string[]>()); }
   openLines(ctx: Ctx, mrLineIds: string[]) { return this.source ? this.source.openLines(ctx, mrLineIds) : Promise.resolve([] as OpenBuyingLine[]); }

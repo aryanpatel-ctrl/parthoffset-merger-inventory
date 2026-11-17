@@ -1,6 +1,9 @@
 import { Injectable } from '@nestjs/common';
 import { Ctx } from '../../db/db.service';
 
+/** A batch a PO line's goods came in, on a GRN (stock units) */
+export interface ReceivedLot { batch: string; receivedOn: string; grnNumber: string; quantity: number }
+
 /** What receiving knows that purchasing asks about: what its open GRNs receive, whose goods went back on a debit note */
 export interface ReceiptFigures {
   /** PO line → what the PO's GRNs not yet posted (a draft or at QC) are receiving, in stock units */
@@ -9,6 +12,8 @@ export interface ReceiptFigures {
   owedOnReturns(ctx: Ctx, poId: string): Promise<Map<string, { quantity: number; numbers: string[] }>>;
   /** The suppliers whose goods for these MR lines went back on a debit note */
   debitedSuppliers(ctx: Ctx, mrLineIds: string[]): Promise<Set<string>>;
+  /** PO line → the batches its goods came in, in receipt order (a job's own lots: owner 2026-11-17) */
+  receivedLots(ctx: Ctx, poLineIds: string[]): Promise<Map<string, ReceivedLot[]>>;
 }
 
 /**
@@ -29,4 +34,5 @@ export class ReceiptHooks implements ReceiptFigures {
   inOpenGrns(ctx: Ctx, poId: string) { return this.source ? this.source.inOpenGrns(ctx, poId) : Promise.resolve(new Map<string, number>()); }
   owedOnReturns(ctx: Ctx, poId: string) { return this.source ? this.source.owedOnReturns(ctx, poId) : Promise.resolve(new Map<string, { quantity: number; numbers: string[] }>()); }
   debitedSuppliers(ctx: Ctx, mrLineIds: string[]) { return this.source ? this.source.debitedSuppliers(ctx, mrLineIds) : Promise.resolve(new Set<string>()); }
+  receivedLots(ctx: Ctx, poLineIds: string[]) { return this.source ? this.source.receivedLots(ctx, poLineIds) : Promise.resolve(new Map<string, ReceivedLot[]>()); }
 }

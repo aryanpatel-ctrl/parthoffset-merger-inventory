@@ -1,9 +1,12 @@
 import { Body, Controller, Get, Param, ParseUUIDPipe, Post, Query } from '@nestjs/common';
+import { eq } from 'drizzle-orm';
+import { plants } from '../../db/schema';
 import { ok } from '../../common/http';
 import { Principal, scopesFor } from '../../core/authz/authz';
 import { DomainError } from '../../core/domain-error';
 import { Ctx, DbService } from '../../db/db.service';
 import { Auth, RequirePermission } from '../auth/auth.guard';
+import { HeldInService } from './held-in.service';
 import { PostingInput, StockLedgerService } from './stock-ledger.service';
 import { PERIOD_CLOSE, PERIOD_REOPEN, StockPeriodService } from './stock-period.service';
 
@@ -14,6 +17,7 @@ export class StockController {
     private readonly db: DbService,
     private readonly ledger: StockLedgerService,
     private readonly periods: StockPeriodService,
+    private readonly heldIn: HeldInService,
   ) {}
 
   private run<T>(who: Principal, work: (ctx: Ctx) => Promise<T>) {
@@ -45,6 +49,24 @@ export class StockController {
   @RequirePermission('stock_read')
   async balances(@Auth() who: Principal, @Query() q: { itemId?: string; plantId?: string; storageLocationId?: string; stockType?: string }) {
     return ok('Stock', await this.run(who, (ctx) => this.ledger.balances(ctx, { itemId: q.itemId, plantId: q.plantId, storageLocationId: q.storageLocationId, stockType: q.stockType, scopes: scopesFor(who, 'stock_read') })));
+  }
+
+  /**
+   * Where an item's holds at a plant sit (owner 2026-11-17, derived): per job MR line, its own received lots (place,
+   * batch, quantity), then what it holds from free stock with the lots it would most likely take
+   */
+  @Get('held-in')
+  @RequirePermission('stock_read')
+  async heldInOf(@Auth() who: Principal, @Query() q: { itemId?: string; plantId?: string }) {
+    const id = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+    if (!id.test(q.itemId ?? '') || !id.test(q.plantId ?? '')) throw new DomainError('Which item at which plant? (itemId, plantId)', 422);
+    const scope = scopesFor(who, 'stock_read');
+    const held = await this.run(who, async (ctx) => {
+      const [plant] = await ctx.tx.select({ companyId: plants.companyId }).from(plants).where(eq(plants.id, q.plantId as string)).limit(1);
+      if (!plant || (scope !== 'all' && !scope.plantIds.includes(q.plantId as string) && !scope.companyIds.includes(plant.companyId))) throw new DomainError('Plant not found', 404);
+      return this.heldIn.of(ctx, [q.itemId as string], [q.plantId as string]);
+    });
+    return ok('Held in', [...held.values()]);
   }
 
   @Get('ledger')

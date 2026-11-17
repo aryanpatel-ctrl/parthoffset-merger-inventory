@@ -21,6 +21,9 @@ import { Ctx, DbService } from '../src/db/db.service';
 import { AuthService } from '../src/modules/auth/auth.service';
 import { MrInput, MrService, PURPOSE_REQUIRED } from '../src/modules/stock/mr.service';
 import { StockLedgerService } from '../src/modules/stock/stock-ledger.service';
+import { MaterialIssueService } from '../src/modules/stock/material-issue.service';
+import { changeLog } from '../src/db/schema';
+import { HOLD_ORDER } from '../src/modules/stock/reservation.service';
 import { ItemsService } from '../src/modules/masters/items.service';
 import { startApp } from './helpers';
 
@@ -96,6 +99,9 @@ const review = async (id: string, decisions: Parameters<MrService['review']>[3],
 const figures = async (id: string) => (await inT((ctx) => mrs.figures(ctx, id))).map((f) => f.figures);
 const stock = (quantity: number, storageLocationId = t.store, extra = {}) => inT((ctx) => ledger.post(ctx, { lines: [{ movementType: 'opening', itemId: t.paper, storageLocationId, quantity, rate: 10, ...extra }] }));
 const paperLine = (quantity: number, extra = {}) => ({ itemId: t.paper, quantity, ...extra });
+/** An MR's hold history (HoldHistoryService), oldest first */
+const holdLog = async (mrId: string) => (await owner.query(`select user_id, reason, meta from change_log where doc_id = $1 and kind = 'hold' order by seq`, [mrId])).rows
+  .map((r) => ({ text: r.meta.text, reason: r.reason, by: r.user_id, cause: r.meta.hold.cause, held: r.meta.hold.held, short: r.meta.hold.short, own: r.meta.hold.own }));
 
 describe('making and editing an MR', () => {
   test('a job MR: numbered, in the job\'s document flow, quantities in stock units; checks on what it asks', async () => {
@@ -137,7 +143,7 @@ describe('making and editing an MR', () => {
 });
 
 describe('reservations', () => {
-  test('approved job MR lines reserve, by the date the job needs it, then approval time; pending, held, advance and draft lines reserve nothing; quarantine stock is not usable', async () => {
+  test('approved job MR lines reserve, the line held first keeping its stock (owner 2026-11-17); pending, held, advance and draft lines reserve nothing; quarantine stock is not usable', async () => {
     await stock(1000);
     await stock(300, t.qc, { stockType: 'quality' });
     const day = (n: number) => new Date(Date.now() + n * 864e5).toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' });
@@ -150,19 +156,84 @@ describe('reservations', () => {
     const draft = await raise({ jobDocId: await job(), lines: [paperLine(50)] });
     // Submitted, not approved yet: nothing reserved
     expect((await figures(a.id))[0]).toMatchObject({ reserved: 0, free: 1000 });
-    // Approved first, needed later: A gets what B (needed sooner) leaves; C (no date) after both
+    // Approved first: A keeps its 600 though B, approved later, is needed sooner (a firm hold); B gets the rest
     await review(a.id, [{ lineId: a.lines[0].id, decision: 'approve' }]);
     expect((await figures(a.id))[0]).toMatchObject({ reserved: 600, free: 400 });
     await review(b.id, [{ lineId: b.lines[0].id, decision: 'approve' }]);
     await review(c.id, [{ lineId: c.lines[0].id, decision: 'approve' }]);
     await review(held.id, [{ lineId: held.lines[0].id, decision: 'hold' }]);
-    expect((await figures(b.id))[0]).toMatchObject({ stillToIssue: 700, reserved: 700, short: 0 });
-    expect((await figures(a.id))[0]).toMatchObject({ reserved: 300, free: 0, available: 300, short: 300 });
+    expect((await figures(a.id))[0]).toMatchObject({ stillToIssue: 600, reserved: 600, short: 0 });
+    expect((await figures(b.id))[0]).toMatchObject({ reserved: 400, free: 0, available: 400, short: 300 });
     expect((await figures(c.id))[0]).toMatchObject({ reserved: 0, short: 200 });
     expect((await figures(held.id))[0]).toMatchObject({ reserved: 0 });
     // An advance purchase buys its full quantity
     expect((await figures(adv.id))[0]).toMatchObject({ reserved: 0, available: 0, short: 500, toRfq: 500 });
     expect((await figures(draft.id))[0]).toMatchObject({ reserved: 0, free: 0, toRfq: 50 });
+    // Each approved line holds from its approval
+    const lines = (await owner.query('select mr_id, held_since, decided_at from mr_lines where mr_id = any($1) order by mr_id', [[a.id, b.id, held.id]])).rows;
+    expect(lines.find((r) => r.mr_id === a.id).held_since).toEqual(lines.find((r) => r.mr_id === a.id).decided_at);
+    expect(lines.find((r) => r.mr_id === held.id).held_since).toBeNull();
+
+    // The setting by need date (the earlier order): B, needed sooner, first; then A; C (no date) after both
+    await inT((ctx) => app.get(SettingsService).set(ctx, HOLD_ORDER, 'need_date', { plantId: t.ahd }));
+    expect((await figures(b.id))[0]).toMatchObject({ stillToIssue: 700, reserved: 700, short: 0 });
+    expect((await figures(a.id))[0]).toMatchObject({ reserved: 300, free: 0, available: 300, short: 300 });
+    expect((await figures(c.id))[0]).toMatchObject({ reserved: 0, short: 200 });
+  });
+
+  test('first held keeps it: a more urgent job approved later waits; Move hold gives it the stock on purpose, with a reason, in the MR\'s history', async () => {
+    await stock(500);
+    const day = (n: number) => new Date(Date.now() + n * 864e5).toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' });
+    const slow = await raise({ jobDocId: await job(), requiredBy: day(20), lines: [paperLine(400)] });
+    const urgent = await raise({ jobDocId: await job(), requiredBy: day(1), lines: [paperLine(300)] });
+    for (const mr of [slow, urgent]) await submit(mr.id);
+    await review(slow.id, [{ lineId: slow.lines[0].id, decision: 'approve' }]);
+    await review(urgent.id, [{ lineId: urgent.lines[0].id, decision: 'approve' }]);
+    expect([(await figures(slow.id))[0].reserved, (await figures(urgent.id))[0].reserved]).toEqual([400, 100]);
+    const move = async (by: string, reason: unknown, lineId = urgent.lines[0].id, mrId = urgent.id) => inT(async (ctx) => mrs.moveHold(ctx, await who(by), mrId, lineId, reason), by);
+    expect(await refusal(move('meena', 'rush'))).toBe('Say why this line should get the stock first (at least 5 characters)');
+    expect(await refusal(move('ravi', 'client moved the date'))).toMatch(/materialRequisition_approve/);
+    const pending = await raise({ jobDocId: await job(), lines: [paperLine(10)] });
+    await submit(pending.id);
+    expect(await refusal(move('meena', 'client moved the date', pending.lines[0].id, pending.id))).toBe(`Line 1 (Art Card - 300 GSM - ITC) of ${pending.number} is pending: only an approved line holds stock. Approve it first`);
+    expect(await refusal(move('meena', 'client moved the date', slow.lines[0].id, slow.id))).toBe(`Line 1 (Art Card - 300 GSM - ITC) of ${slow.number} is already first for Art Card - 300 GSM - ITC: no other line comes before it`);
+    const moved = await move('meena', 'client moved the date');
+    expect(moved.lines[0].heldSince).toBeTruthy();
+    expect([(await figures(slow.id))[0].reserved, (await figures(urgent.id))[0].reserved]).toEqual([200, 300]);
+    // In the hold history (owner 2026-11-17): the line moved, with the reason and the lines it went ahead of; the line overtaken
+    const [entry] = (await owner.query(`select reason, user_id, meta from change_log where doc_id = $1 and kind = 'hold' and meta->'hold'->>'cause' = 'moved'`, [urgent.id])).rows;
+    expect([entry.meta.text, entry.reason, entry.user_id]).toEqual([`moved this line ahead of ${slow.number} for Art Card - 300 GSM - ITC: holds 300 Sheets; 0 short`, 'client moved the date', t.users.meena.id]);
+    expect(entry.meta.hold.ahead).toEqual([{ lineId: slow.lines[0].id, mrId: slow.id, number: slow.number }]);
+    expect(entry.meta.hold.heldSince.to < entry.meta.hold.heldSince.from).toBe(true);
+    expect((await holdLog(slow.id)).at(-1)).toMatchObject({ text: `moved ${urgent.number} ahead of this line: 200 Sheets of Art Card - 300 GSM - ITC went to it; holds 200; 200 short`, reason: 'client moved the date', cause: 'overtaken' });
+    // Over the API, as the approver
+    const api = await http().post(`/admin/material-requisitions/${slow.id}/lines/${slow.lines[0].id}/move-hold`).set('Authorization', `Bearer ${t.users.meena.token}`).send({ reason: 'press slot moved up' });
+    expect(api.status).toBe(201);
+    expect([(await figures(slow.id))[0].reserved, (await figures(urgent.id))[0].reserved]).toEqual([400, 100]);
+    // By need date the job's date decides: no hold is moved by hand
+    await inT((ctx) => app.get(SettingsService).set(ctx, HOLD_ORDER, 'need_date', { plantId: t.ahd }));
+    expect(await refusal(move('meena', 'client moved the date'))).toBe('Here the job needing the stock soonest gets it first (setting Hold order: need date), so a hold is not moved by hand: change the job\'s required-by date instead');
+  });
+
+  test('held since: kept through a decision changed back and forth, cleared when held or rejected, and filled for old lines by the migration', async () => {
+    const mr = await raise({ jobDocId: await job(), lines: [paperLine(100)] });
+    await submit(mr.id);
+    await review(mr.id, [{ lineId: mr.lines[0].id, decision: 'approve' }]);
+    const since = async () => (await owner.query('select held_since from mr_lines where id = $1', [mr.lines[0].id])).rows[0].held_since;
+    const first = await since();
+    expect(first).toBeTruthy();
+    // Changed to held: holds nothing; approved again later: a new place
+    await inT(async (ctx) => mrs.changeDecisions(ctx, await who('meena'), mr.id, [{ lineId: mr.lines[0].id, decision: 'hold' }]), 'meena');
+    expect(await since()).toBeNull();
+    await review(mr.id, [{ lineId: mr.lines[0].id, decision: 'approve' }]);
+    expect((await since()).getTime()).toBeGreaterThanOrEqual(first.getTime());
+    // The migration's backfill: an approved line with none takes its decision time
+    await owner.query('update mr_lines set held_since = null where id = $1', [mr.lines[0].id]);
+    const sql = (await import('node:fs')).readFileSync(`${__dirname}/../drizzle/0147_firm_holds.sql`, 'utf8');
+    const backfill = sql.split('--> statement-breakpoint').find((x) => x.includes('SET "held_since"')) as string;
+    await owner.query(backfill);
+    const row = (await owner.query('select held_since, decided_at from mr_lines where id = $1', [mr.lines[0].id])).rows[0];
+    expect(row.held_since).toEqual(row.decided_at);
   });
   test('outflows take only free stock (the refusal names the MRs); an issue may take its own line\'s reservation', async () => {
     await stock(1000);
@@ -441,5 +512,63 @@ describe('projected stock at review', () => {
     expect(page.body.data.lines[0].atReview).toMatchObject({ projected: 1200, projection: paperThen });
     expect(page.body.data.lines[0].projected).toMatchObject({ onHand: 1200, heldForMrs: 700, requested: 500, wanted: 300, projected: 1400 });
     expect(page.body.data.lines[0].projected.docs.wanted).toEqual([{ docId: other.id, number: other.number, qty: 300 }]);
+  });
+});
+
+describe('hold history (owner 2026-11-17)', () => {
+  const PAPER = 'Art Card - 300 GSM - ITC';
+
+  test('approved, issued, back from the floor, closed and re-opened: each change to what a line holds, with who, why and the figures after; nothing for a line that holds nothing', async () => {
+    await stock(1000);
+    const a = await raise({ jobDocId: await job(), lines: [paperLine(600), { itemId: t.ink, quantity: 5 }] });
+    const b = await raise({ jobDocId: await job(), lines: [paperLine(700)] });
+    for (const mr of [a, b]) await submit(mr.id);
+    // Approved: what each line holds; the rejected line holds nothing (no entry)
+    await review(a.id, [{ lineId: a.lines[0].id, decision: 'approve' }, { lineId: a.lines[1].id, decision: 'reject', reason: 'not needed' }]);
+    expect(await holdLog(a.id)).toEqual([{ text: `held 600 Sheets of ${PAPER}; 0 short`, reason: null, by: t.users.meena.id, cause: 'approved', held: 600, short: 0, own: 0 }]);
+    await review(b.id, [{ lineId: b.lines[0].id, decision: 'approve' }]);
+    expect(await holdLog(b.id)).toEqual([{ text: `held 400 Sheets of ${PAPER}; 300 short`, reason: null, by: t.users.meena.id, cause: 'approved', held: 400, short: 300, own: 0 }]);
+
+    // Issued on its slip: holds what it still needs; B is not touched (nothing of what it holds changed)
+    const slips = app.get(MaterialIssueService);
+    const slip = await inT(async (ctx) => slips.create(ctx, { mrId: a.id, issuedTo: t.users.ravi.id, lines: [{ mrLineId: a.lines[0].id, quantity: 250 }] }, await who('ravi')), 'ravi');
+    const issued = await inT(async (ctx) => slips.issue(ctx, slip.id, await who('ravi')), 'ravi');
+    expect((await holdLog(a.id)).at(-1)).toEqual({ text: `issued 250 Sheets of ${PAPER} on ${issued.number}: holds 350; 0 short`, reason: null, by: t.users.ravi.id, cause: 'issued', held: 350, short: 0, own: 0 });
+    expect(await holdLog(b.id)).toHaveLength(1);
+    // Back from the floor: it holds them again
+    await inT(async (ctx) => slips.recordReturn(ctx, slip.id, { lines: [{ lineId: issued.lines[0].id, quantity: 50, returnTo: 'stock', reason: 'job ran short of plates' }] }, await who('ravi')), 'ravi');
+    expect((await holdLog(a.id)).at(-1)).toMatchObject({ text: `took back 50 Sheets of ${PAPER} from the floor: holds 400; 0 short`, cause: 'issued', held: 400 });
+    expect(await holdLog(b.id)).toHaveLength(1);
+
+    // Closed by hand: freed with its reason; B, short, gets it (the first cause, the close)
+    await inT((ctx) => mrs.close(ctx, a.id, 'job ran with fewer sheets'), 'meena');
+    expect((await holdLog(a.id)).at(-1)).toEqual({ text: `freed when ${a.number} was closed: 400 Sheets of ${PAPER} back to free stock`, reason: 'job ran with fewer sheets', by: t.users.meena.id, cause: 'freed', held: 0, short: 0, own: 0 });
+    expect((await holdLog(b.id)).at(-1)).toMatchObject({ text: `closed ${a.number}: 300 Sheets of ${PAPER} came to this line; holds 700; 0 short`, reason: 'job ran with fewer sheets', cause: 'freed', held: 700, short: 0 });
+    // Re-opened: held first, it takes its place back (firm holds); B loses what it got
+    await inT((ctx) => mrs.reopen(ctx, a.id, 'the job needs the sheets after all'), 'meena');
+    expect((await holdLog(a.id)).at(-1)).toMatchObject({ text: `held again when ${a.number} was re-opened: 400 Sheets of ${PAPER}; 0 short`, cause: 'restored', held: 400 });
+    expect((await holdLog(b.id)).at(-1)).toMatchObject({ text: `re-opened ${a.number}: 300 Sheets of ${PAPER} went from this line; holds 400; 300 short`, cause: 'restored', held: 400, short: 300 });
+  });
+
+  test('written in the transaction of the event: an action refused writes nothing; another company sees none of it', async () => {
+    await stock(500);
+    const a = await raise({ jobDocId: await job(), lines: [paperLine(400)] });
+    const b = await raise({ jobDocId: await job(), lines: [paperLine(300)] });
+    for (const mr of [a, b]) await submit(mr.id);
+    await review(a.id, [{ lineId: a.lines[0].id, decision: 'approve' }]);
+    await review(b.id, [{ lineId: b.lines[0].id, decision: 'approve' }]);
+    const count = async () => Number((await owner.query(`select count(*) as n from change_log where kind = 'hold'`)).rows[0].n);
+    expect(await count()).toBe(2);
+    // Refused (B holds 100, there is nothing free): the hold history is rolled back with it
+    expect(await refusal(inT(async (ctx) => mrs.issue(ctx, { mrId: b.id, lineId: b.lines[0].id, storageLocationId: t.store, quantity: 150 }, await who('ravi')), 'ravi'))).toMatch(/^Only 100 Sheets/);
+    // A review refused after its decisions were written: none of its entries stay
+    const c = await raise({ jobDocId: await job(), lines: [paperLine(10)] });
+    await submit(c.id);
+    expect(await refusal(review(c.id, [{ lineId: c.lines[0].id, decision: 'approve' }], 'ravi'))).toBeTruthy();
+    expect(await count()).toBe(2);
+    // Row-level security: another company reads none of them
+    const [{ id: other }] = (await owner.query(`insert into tenants (code, name) values ('beta', 'Beta') returning id`)).rows;
+    expect(await db.inContext({ tenantId: other }, (ctx) => ctx.tx.select().from(changeLog))).toEqual([]);
+    expect(await inT((ctx) => ctx.tx.select().from(changeLog))).not.toHaveLength(0);
   });
 });

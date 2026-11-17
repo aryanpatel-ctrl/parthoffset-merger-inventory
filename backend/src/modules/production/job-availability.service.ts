@@ -25,9 +25,11 @@ export class JobAvailabilityService {
     const lots = await this.reservations.lotsOf(ctx, card.companyId, itemIds);
     const orders = await this.procurement.onOrderOfItems(ctx, card.companyId, itemIds);
     const lines = [];
+    // Every item's holds in one read (gap 8: not one per item)
+    const all = await this.reservations.allocations(ctx, itemIds, [card.plantId]);
     for (const itemId of itemIds) {
       const mine = d.lines.filter((l) => l.itemId === itemId);
-      const held = await this.reservations.allocation(ctx, itemId, card.plantId);
+      const held = all.get(`${itemId}|${card.plantId}`) as NonNullable<ReturnType<typeof all.get>>;
       const allHeld = [...held.reserved.values()].reduce((t, q) => t + q, 0);
       const heldForThisJob = round3(mine.reduce((t, l) => t + l.reserved, 0));
       const picture = pictureOf(lots.filter((l) => l.itemId === itemId), card.plantId, USABLE_KINDS);

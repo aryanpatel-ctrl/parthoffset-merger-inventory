@@ -17,7 +17,7 @@ import { ItemsService } from '../masters/items.service';
 import { assertBought, BuyLot, packSizeOf } from '../masters/domain/item-types';
 import { roundTo } from '../../common/numbers';
 import {
-  assertNoRepeatedLine, isStockComplete, checkAcceptRejection, checkPurpose, checkReview, LineDecision, LineState, mrOutcome, MrType, mrTypeOf, rejectionLogOf, rejectionOpen, ReviewDecision, reviewNote, stillToIssue, urgencyOf, LineFigures,
+  assertNoRepeatedLine, isStockComplete, checkAcceptRejection, checkPurpose, checkReview, isJobDemand, LineDecision, LineState, mrOutcome, MR_RESERVING, MrType, mrTypeOf, rejectionLogOf, rejectionOpen, ReviewDecision, reviewNote, stillToIssue, urgencyOf, LineFigures,
 } from './domain/mr-rules';
 import { StockProjection } from './domain/reorder-rules';
 import { localToday } from '../../common/local-dates';
@@ -27,6 +27,8 @@ import { PlanningPolicyService } from './planning-policy.service';
 import { figuresOf, ProjectedStockService } from './projected-stock.service';
 import { StockLedgerService } from './stock-ledger.service';
 import { ProcurementHooks } from './procurement-hooks';
+import { ReservationService } from './reservation.service';
+import { HoldHistoryService } from './hold-history.service';
 
 export const MR = 'MR';
 /** A Purchase Requisition: permission to buy, kept on the same lines so RFQ and PO read it as any line. Made from MRP's proposals */
@@ -88,7 +90,29 @@ export class MrService {
     private readonly mrFigures: MrFiguresService,
     private readonly policies: PlanningPolicyService,
     private readonly org: OrgService,
+    private readonly reservations: ReservationService,
+    private readonly holds: HoldHistoryService,
   ) {}
+
+  /** The hold locks of an MR's items at its plant (ReservationService.lockHolds), after the MR's own lock */
+  private async lockHoldsOf(ctx: Ctx, mrId: string) {
+    const rows = await ctx.tx.select({ itemId: mrLines.itemId, plantId: materialRequisitions.plantId }).from(mrLines)
+      .innerJoin(materialRequisitions, eq(materialRequisitions.id, mrLines.mrId)).where(eq(mrLines.mrId, mrId));
+    await this.reservations.lockHolds(ctx, rows);
+  }
+
+  /** What a job's demand holds before its decisions (the hold history, owner 2026-11-17) */
+  private async touchApproved(ctx: Ctx, mrId: string) {
+    const doc = await this.docs.get(ctx, mrId);
+    await this.holds.touchMrs(ctx, [mrId], { kind: 'approved', act: `Approved ${doc.label}`, by: { id: mrId, label: doc.label } });
+  }
+
+  /** The hold locks of every MR of a job (its submit changes where it stands in the queue: owner 2026-11-17) */
+  async lockHoldsOfJob(ctx: Ctx, jobDocId: string) {
+    const rows = await ctx.tx.select({ itemId: mrLines.itemId, plantId: materialRequisitions.plantId }).from(mrLines)
+      .innerJoin(materialRequisitions, eq(materialRequisitions.id, mrLines.mrId)).where(eq(materialRequisitions.jobDocId, jobDocId));
+    await this.reservations.lockHolds(ctx, rows);
+  }
 
   /** The module owning the MR's job document may refuse an approved MR being taken apart */
   private async jobAllows(ctx: Ctx, mr: { number: string | null; mrType: string; jobDocId: string | null }, action: string) {
@@ -267,7 +291,7 @@ export class MrService {
     const mr = await this.get(ctx, mrId);
     assertNoRepeatedLine(mr.lines);
     await ctx.tx.update(mrLines).set({
-      decision: 'pending', approvedQty: null, decisionReason: null, decidedBy: null, decidedAt: null, atReview: null, sentForRfqAt: null, rejectionAcceptedBy: null, rejectionAcceptedAt: null,
+      decision: 'pending', approvedQty: null, decisionReason: null, decidedBy: null, decidedAt: null, heldSince: null, atReview: null, sentForRfqAt: null, rejectionAcceptedBy: null, rejectionAcceptedAt: null,
     }).where(eq(mrLines.mrId, mrId));
     await ctx.tx.update(materialRequisitions).set({ submittedAt: new Date(), updatedAt: new Date() }).where(eq(materialRequisitions.id, mrId));
     await this.workflow.submit(ctx, { docId: mrId, amount: null });
@@ -287,7 +311,12 @@ export class MrService {
   async review(ctx: Ctx, actor: Principal, mrId: string, decisions: ReviewDecision[], comment?: unknown) {
     await this.assertNotDemand(ctx, mrId);
     const text = optionalText(comment, 'The comment', 2000);
+    // The MR, then its items' holds: an approval changes them, so it waits for (and holds back) any posting of its items
+    await this.lock(ctx, mrId);
+    await this.lockHoldsOf(ctx, mrId);
     const mr = await this.get(ctx, mrId);
+    // What its lines hold before the decisions (the hold history, owner 2026-11-17)
+    await this.holds.touchMrs(ctx, [mrId], { kind: 'approved', act: `Approved ${mr.number}`, by: { id: mrId, label: mr.number as string } });
     let requestId: string | null = null;
     if (mr.status === 'pending_approval' || mr.status === 'under_review') {
       const [request] = await ctx.tx.select({ id: approvalRequests.id, steps: approvalRequests.steps, currentStep: approvalRequests.currentStep })
@@ -326,6 +355,8 @@ export class MrService {
       const approvedQty = decision === 'approved' ? (d.quantity ?? line.quantity) : null;
       await ctx.tx.update(mrLines).set({
         decision, approvedQty: approvedQty === null ? null : String(approvedQty), decisionReason: d.reason?.trim() || null, decidedBy: actor.userId,
+        // Held from the first approval on, kept when approved again (owner 2026-11-17); held or rejected, it holds nothing
+        heldSince: decision === 'approved' ? sql`coalesce(${mrLines.heldSince}, ${at.toISOString()}::timestamptz)` : null,
         decidedAt: at, atReview: decision === 'held' ? { available: f?.available ?? 0, toRfq: f?.toRfq ?? 0, at: at.toISOString(), ...projection(line.itemId) } : null,
       }).where(eq(mrLines.id, lineId));
       after.set(lineId, decision);
@@ -448,6 +479,8 @@ export class MrService {
     for (const l of lines) {
       if (l.decision !== 'approved' || !l.sentForRfqAt) throw new DomainError(`Nothing of ${mr.number} is waiting to buy: it may be in Review already.`, 422);
     }
+    // Its lines back to pending hold nothing (the hold history, owner 2026-11-17)
+    await this.holds.touchMrs(ctx, [mrId], { kind: 'approved', act: `Sent ${mr.number} back to Review`, lineIds: lines.map((l) => l.id), mrIds: undefined, by: { id: mrId, label: mr.number as string }, reason: why });
     await ctx.tx.update(mrLines).set({ decision: 'pending', approvedQty: null, decisionReason: `Sent back by the buyer: ${why}`, sentForRfqAt: null, atReview: null })
       .where(inArray(mrLines.id, lines.map((l) => l.id)));
     await this.audit.record(ctx, {
@@ -534,6 +567,8 @@ export class MrService {
     const locked = mr.lines.filter((l) => ids.includes(l.id) && locks.get(l.id)).map((l) => `"${l.itemName}": ${locks.get(l.id)}`);
     if (locked.length) throw new DomainError(`${locked.join('; ')}, then change its decision.`, 422);
     const reopened = mr.lines.filter((l) => ids.includes(l.id) && (l.decision === 'approved' || l.decision === 'rejected'));
+    // What its lines hold before the decisions change (the hold history, owner 2026-11-17)
+    await this.holds.touchMrs(ctx, [mrId], { kind: 'approved', act: `Changed the decisions on ${mr.number}`, by: { id: mrId, label: mr.number as string } });
     if (reopened.length) {
       // Open again for the review below, which decides them with its own checks (the earlier decision stays in the
       // change documents)
@@ -648,6 +683,10 @@ export class MrService {
   async syncDemand(ctx: Ctx, d: { id: string; companyId: string; plantId: string; jobDocId: string; requiredBy: string | null; lines: { itemId: string; quantity: number; uom: string; specification: string }[] }, opts: { review?: boolean } = {}): Promise<{ grew: boolean }> {
     const review = opts.review === true;
     let grew = false;
+    // Its items' holds first (owner 2026-11-17): what it holds changes with its lines (the hold history sees them before)
+    const kept = await ctx.tx.select({ itemId: mrLines.itemId }).from(mrLines).where(eq(mrLines.mrId, d.id));
+    const job = await this.docs.get(ctx, d.jobDocId);
+    await this.holds.touch(ctx, [...kept, ...d.lines].map((l) => ({ itemId: l.itemId, plantId: d.plantId })), { kind: 'demand', act: `Changed the material of ${job.label}`, mrIds: [d.id], by: { id: job.id, label: job.label } });
     const [head] = await ctx.tx.select({ id: materialRequisitions.id }).from(materialRequisitions).where(eq(materialRequisitions.id, d.id)).limit(1);
     if (!head) {
       await ctx.tx.insert(materialRequisitions).values({ id: d.id, tenantId: ctx.tenantId, companyId: d.companyId, plantId: d.plantId, mrType: 'job', systemDemand: true, jobDocId: d.jobDocId, requiredBy: d.requiredBy, requestedBy: ctx.userId, submittedAt: new Date() });
@@ -681,7 +720,7 @@ export class MrService {
       const item = await this.items.get(ctx, n.itemId);
       await ctx.tx.insert(mrLines).values({
         tenantId: ctx.tenantId, mrId: d.id, lineNo, itemId: n.itemId, specification: n.specification, quantity, entryQuantity: quantity, entryUom: n.uom, hsnCode: item.hsnCode,
-        ...(review ? { decision: 'pending' as const, approvedQty: null } : { decision: 'approved' as const, approvedQty: quantity, decidedAt: new Date() }),
+        ...(review ? { decision: 'pending' as const, approvedQty: null } : { decision: 'approved' as const, approvedQty: quantity, decidedAt: new Date(), heldSince: new Date() }),
       });
       if (review && had.length) grew = true;
     }
@@ -693,10 +732,15 @@ export class MrService {
    * approved quantity and reason as given, by whoever decided (owner 2026-11-11)
    */
   async setDemandDecisions(ctx: Ctx, mrId: string, decisions: { lineId: string; decision?: LineDecision; approvedQty?: number | null; reason: string | null }[]) {
+    await this.lock(ctx, mrId);
+    await this.lockHoldsOf(ctx, mrId);
+    await this.touchApproved(ctx, mrId);
     const at = new Date();
     for (const d of decisions) {
       await ctx.tx.update(mrLines).set({
         ...(d.decision ? { decision: d.decision, approvedQty: d.approvedQty === null || d.approvedQty === undefined ? null : String(d.approvedQty) } : {}),
+        // Held from its first approval, kept when its extra is approved (owner 2026-11-17); held or rejected, nothing held
+        ...(d.decision ? { heldSince: d.decision === 'approved' ? sql`coalesce(${mrLines.heldSince}, ${at.toISOString()}::timestamptz)` : null } : {}),
         decisionReason: d.reason, decidedBy: ctx.userId, decidedAt: at,
       }).where(and(eq(mrLines.id, d.lineId), eq(mrLines.mrId, mrId)));
     }
@@ -709,10 +753,63 @@ export class MrService {
     await ctx.tx.execute(sql`update mr_lines set decision_reason = null where mr_id = ${mrId} and decision_reason like ${`${extraRejected}%`}`);
   }
 
-  /** A Job Material Demand reviewed and approved: each line not rejected approved for all it asks (its stock then held) */
+  /**
+   * A Job Material Demand reviewed and approved: each line not rejected approved for all it asks (its stock then held). A
+   * line approved already only follows its quantity: it keeps when it was decided and its place in the queue (owner
+   * 2026-11-17; it used to start again behind every other job)
+   */
   async approveDemandLines(ctx: Ctx, mrId: string) {
-    await ctx.tx.update(mrLines).set({ decision: 'approved', approvedQty: sql`${mrLines.quantity}`, decidedBy: ctx.userId, decidedAt: new Date() })
-      .where(and(eq(mrLines.mrId, mrId), sql`${mrLines.decision} <> 'rejected'`));
+    await this.lock(ctx, mrId);
+    await this.lockHoldsOf(ctx, mrId);
+    await this.touchApproved(ctx, mrId);
+    const at = new Date();
+    await ctx.tx.update(mrLines).set({ approvedQty: sql`${mrLines.quantity}` }).where(and(eq(mrLines.mrId, mrId), eq(mrLines.decision, 'approved')));
+    await ctx.tx.update(mrLines).set({ decision: 'approved', approvedQty: sql`${mrLines.quantity}`, decidedBy: ctx.userId, decidedAt: at, heldSince: sql`coalesce(${mrLines.heldSince}, ${at.toISOString()}::timestamptz)` })
+      .where(and(eq(mrLines.mrId, mrId), sql`${mrLines.decision} not in ('rejected', 'approved')`));
+  }
+
+  /**
+   * Move hold (owner 2026-11-17): an urgent job's line gets the stock first, on purpose and with a reason. The line goes
+   * ahead of every other line holding its item at its plant (its held-since just before the earliest of them); each line
+   * still keeps its own goods (received for it). Only with the hold order "first held keeps it" (with the need date the
+   * job's date decides: change that instead); only an approved line of an open MR; the MR approver's right. Written in the
+   * MR's history with the reason and the lines it went ahead of
+   */
+  async moveHold(ctx: Ctx, actor: Principal, mrId: string, lineId: string, given: unknown) {
+    const why = typeof given === 'string' ? given.trim() : '';
+    if (why.length < MIN_REASON) throw new DomainError(`Say why this line should get the stock first (at least ${MIN_REASON} characters)`, 422);
+    await this.lock(ctx, mrId);
+    const mr = await this.get(ctx, mrId);
+    assertCan(actor, APPROVE, { companyId: mr.companyId, plantId: mr.plantId }, `move a hold on ${mr.number}`);
+    const line = mr.lines.find((l) => l.id === lineId);
+    if (!line) throw new DomainError(`That line is not on ${mr.number}: reload the MR`, 404);
+    const at = `Line ${line.lineNo} (${line.itemName}) of ${mr.number}`;
+    if (!isJobDemand(mr.mrType as MrType, mr.jobDocId)) throw new DomainError(`${mr.number} is not for a job, so it holds no stock: there is no hold to move`, 409);
+    if (!MR_RESERVING.includes(mr.status)) throw new DomainError(`${mr.number} is ${mr.status.replace(/_/g, ' ')}: only an open MR's lines hold stock, so there is no hold to move`, 409);
+    if (line.decision !== 'approved') throw new DomainError(`${at} is ${line.decision}: only an approved line holds stock. Approve it first`, 409);
+    if (line.stillToIssue <= 0) throw new DomainError(`${at} has everything issued: it needs no more stock`, 409);
+    if ((await this.reservations.holdOrder(ctx, mr.plantId)) !== 'first_held') {
+      throw new DomainError('Here the job needing the stock soonest gets it first (setting Hold order: need date), so a hold is not moved by hand: change the job\'s required-by date instead', 409);
+    }
+    await this.reservations.lockHolds(ctx, [{ itemId: line.itemId, plantId: mr.plantId }]);
+    const queue = await this.reservations.demands(ctx, line.itemId, mr.plantId);
+    const place = queue.findIndex((d) => d.lineId === lineId);
+    if (place < 0) throw new DomainError(`${at} holds no stock now: reload the MR`, 409);
+    const ahead = queue.slice(0, place).filter((d) => d.heldSince);
+    if (!ahead.length) throw new DomainError(`${at} is already first for ${line.itemName}: no other line comes before it`, 409);
+    const first = ahead.reduce((t, d) => (d.heldSince && d.heldSince < t ? d.heldSince : t), ahead[0].heldSince as Date);
+    const [before] = await ctx.tx.select({ heldSince: mrLines.heldSince, decidedAt: mrLines.decidedAt }).from(mrLines).where(eq(mrLines.id, lineId));
+    const to = new Date(first.getTime() - 1);
+    // In the hold history (owner 2026-11-17), with the reason: this line "moved ahead of …", each line it overtook
+    // "moved <MR> ahead of this line" with what went to it
+    const by = { id: mrId, label: mr.number as string };
+    await this.holds.touch(ctx, [{ itemId: line.itemId, plantId: mr.plantId }], {
+      kind: 'moved', act: `Moved ${mr.number}`, lineIds: [lineId], always: true, by, reason: why, ahead: ahead.map((d) => ({ lineId: d.lineId, mrId: d.mrId, number: d.number })),
+      heldSince: { from: (before.heldSince ?? before.decidedAt)?.toISOString() ?? null, to: to.toISOString() },
+    });
+    await this.holds.touch(ctx, [], { kind: 'overtaken', act: `Moved ${mr.number}`, by, reason: why });
+    await ctx.tx.update(mrLines).set({ heldSince: to }).where(eq(mrLines.id, lineId));
+    return this.get(ctx, mrId);
   }
 
   /**
@@ -758,6 +855,11 @@ export class MrService {
     // its own lots at the plant's WIP, still stock until a step uses it; else plainly out of the store (SAP 261)
     // Floor stock used at a job's step (manufacturing F4, D4): plainly out of the Production Floor, never into the WIP
     const wip = way.intoWip && mr.jobDocId && !input.usedAtStep ? await this.org.wipOf(ctx, mr.plantId) : null;
+    // Its own goods before the issue, under the item's hold lock (taken again by the posting): the issue takes them first.
+    // The hold history sees the line before it (owner 2026-11-17)
+    const slip = input.referenceDocId && input.referenceDocId !== mr.id ? await this.docs.get(ctx, input.referenceDocId).catch(() => null) : null;
+    await this.holds.touch(ctx, [{ itemId: line.itemId, plantId: mr.plantId }], { kind: 'issued', act: `Issued on ${slip?.label ?? mr.number}`, lineIds: [line.id], by: slip ? { id: slip.id, label: slip.label } : { id: mr.id, label: mr.number as string } });
+    const own = (await this.reservations.ownOfLines(ctx, [line.id])).get(line.id) ?? 0;
     // Posted from the MR, or from the issue slip that carries it (MaterialIssueService)
     const posted = await this.ledger.post(ctx, {
       postingDate: input.postingDate, reference: { docId: input.referenceDocId ?? mr.id }, idempotencyKey: input.idempotencyKey, reason: input.reason,
@@ -767,7 +869,8 @@ export class MrService {
     }, { actor, forMrLineId: line.id, ...(wip ? { fromDocument: true } : {}) });
     // What left the store (a transfer's legs add up to nothing)
     const issued = -posted.movements.filter((m) => m.quantity < 0).reduce((t, m) => t + m.quantity, 0);
-    await ctx.tx.update(mrLines).set({ issuedQty: sql`${mrLines.issuedQty} + ${issued}` }).where(eq(mrLines.id, line.id));
+    // What of it came from the line's own goods (owner 2026-11-17): an issue from free stock never eats them
+    await ctx.tx.update(mrLines).set({ issuedQty: sql`${mrLines.issuedQty} + ${issued}`, issuedOwnQty: sql`${mrLines.issuedOwnQty} + ${roundTo(Math.min(issued, own), 3)}` }).where(eq(mrLines.id, line.id));
     // Every line decided and every approved one issued in full: the MR is fulfilled (SAP: final issue)
     const after = await this.get(ctx, mr.id);
     if (after.lines.every((l) => l.decision === 'rejected' || (l.decision === 'approved' && l.stillToIssue === 0))) {
@@ -786,7 +889,10 @@ export class MrService {
     const line = mr.lines.find((l) => l.id === lineId);
     if (!line) throw new DomainError('That line is not on this MR', 404);
     if (roundTo(stockQty - line.issuedQty, 3) > 0) throw new DomainError(`Line ${line.lineNo} of ${mr.number} has only ${line.issuedQty} ${line.uom} issued (${stockQty} back)`, 409);
-    await ctx.tx.update(mrLines).set({ issuedQty: sql`${mrLines.issuedQty} - ${stockQty}` }).where(eq(mrLines.id, line.id));
+    // In the hold history: back from the floor, it holds again (owner 2026-11-17)
+    await this.holds.touch(ctx, [{ itemId: line.itemId, plantId: mr.plantId }], { kind: 'issued', act: `Took stock back on ${mr.number}`, lineIds: [line.id] });
+    // The goods back are the line's own first (they were bought for it): its own goods grow by them (owner 2026-11-17)
+    await ctx.tx.update(mrLines).set({ issuedQty: sql`${mrLines.issuedQty} - ${stockQty}`, issuedOwnQty: sql`greatest(0, ${mrLines.issuedOwnQty} - ${stockQty})` }).where(eq(mrLines.id, line.id));
     if (mr.status === 'fulfilled') await this.docs.transition(ctx, { id: mr.id, action: 'unfulfil', reason: 'stock came back from the floor' });
     return this.get(ctx, mr.id);
   }
@@ -833,7 +939,11 @@ export class MrService {
 
   /** An issue reversed (its slip cancelled, a return cancelled): issued again on the line, fulfilled when complete */
   async takeIssueAgain(ctx: Ctx, mrId: string, lineId: string, stockQty: number) {
-    await ctx.tx.update(mrLines).set({ issuedQty: sql`${mrLines.issuedQty} + ${stockQty}` }).where(eq(mrLines.id, lineId));
+    const [l] = await ctx.tx.select({ itemId: mrLines.itemId, plantId: materialRequisitions.plantId }).from(mrLines).innerJoin(materialRequisitions, eq(materialRequisitions.id, mrLines.mrId)).where(eq(mrLines.id, lineId));
+    if (l) await this.holds.touch(ctx, [l], { kind: 'issued', act: 'Issued again', lineIds: [lineId] });
+    // Out again, its own goods first, as an issue (owner 2026-11-17)
+    const own = (await this.reservations.ownOfLines(ctx, [lineId])).get(lineId) ?? 0;
+    await ctx.tx.update(mrLines).set({ issuedQty: sql`${mrLines.issuedQty} + ${stockQty}`, issuedOwnQty: sql`${mrLines.issuedOwnQty} + ${roundTo(Math.min(stockQty, own), 3)}` }).where(eq(mrLines.id, lineId));
     const after = await this.get(ctx, mrId);
     if (after.status === 'approved' && after.lines.every((l) => l.decision === 'rejected' || (l.decision === 'approved' && l.stillToIssue === 0))) {
       await this.docs.transition(ctx, { id: mrId, action: 'fulfil' });
@@ -918,7 +1028,7 @@ export class MrService {
         return {
           id: l.id, lineNo: l.lineNo, itemId: l.itemId, itemCode, itemName, uom, hsnCode: l.hsnCode, specification: l.specification, quantity: state.quantity,
           entryQuantity: Number(l.entryQuantity), entryUom: l.entryUom, decision: state.decision, approvedQty: state.approvedQty, decisionReason: l.decisionReason,
-          decidedBy: l.decidedBy, decidedAt: l.decidedAt, rejectionOpen: open(l), rejectionAcceptedBy: l.rejectionAcceptedBy, rejectionAcceptedAt: l.rejectionAcceptedAt,
+          decidedBy: l.decidedBy, decidedAt: l.decidedAt, heldSince: l.heldSince ?? null, rejectionOpen: open(l), rejectionAcceptedBy: l.rejectionAcceptedBy, rejectionAcceptedAt: l.rejectionAcceptedAt,
           // Rejected → accepted, from the line (the current app's rejectionLog)
           rejectionLog: rejectionLogOf({ ...l, decision: state.decision }),
           atReview: l.atReview as { available: number; toRfq: number; at: string; projected?: number; projection?: StockProjection } | null,

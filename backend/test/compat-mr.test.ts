@@ -205,6 +205,38 @@ describe('Inventory › Review (02-review, 00-happy-path)', () => {
     return { id, mr, lineOf: (n: string) => mr.items.find((l: { itemName: string }) => l.itemName === n)._id as string };
   };
 
+  test('Move hold (owner 2026-11-17): the approver gives a later job\'s item the stock first, with a reason; the screens\' words when refused', async () => {
+    await seedStock('Hold glue', 10);
+    const approver = as(session.approver.token);
+    const first = await submittedJobMr([other('Hold glue', 8)]);
+    await approver.post(`${MR}/${first.id}/review-lines`, { reviewVersion: first.mr.reviewHistory.length, lines: [{ lineId: first.lineOf('Hold glue'), decision: 'approved' }] });
+    const later = await submittedJobMr([other('Hold glue', 6)]);
+    await approver.post(`${MR}/${later.id}/review-lines`, { reviewVersion: later.mr.reviewHistory.length, lines: [{ lineId: later.lineOf('Hold glue'), decision: 'approved' }] });
+    expect((await as(ravi.token).post(`${MR}/${later.id}/move-hold`, { lineId: later.lineOf('Hold glue'), reason: 'press slot moved up' })).status).toBe(403);
+    const short = await approver.post(`${MR}/${later.id}/move-hold`, { lineId: later.lineOf('Hold glue'), reason: 'up' });
+    expect([short.status, short.body.message]).toEqual([400, 'Say why this line should get the stock first (at least 5 characters)']);
+    const moved = await approver.post(`${MR}/${later.id}/move-hold`, { lineId: later.lineOf('Hold glue'), reason: 'press slot moved up' });
+    expect([moved.status, moved.body.message]).toEqual([200, 'Hold moved: this item gets the stock first']);
+    const held = await owner.query(`select m.id, l.held_since from mr_lines l join material_requisitions m on m.id = l.mr_id where m.id::text like any($1) order by l.held_since`, [[`${first.id.slice(0, 8)}%`, `${later.id.slice(0, 8)}%`]]);
+    expect(held.rows.map((r: { id: string }) => r.id.slice(0, 8))).toEqual([later.id.slice(0, 8), first.id.slice(0, 8)]);
+    const again = await approver.post(`${MR}/${later.id}/move-hold`, { lineId: later.lineOf('Hold glue'), reason: 'press slot moved up' });
+    expect([again.status, again.body.message]).toEqual([400, expect.stringMatching(/is already first for Hold glue: no other line comes before it$/)]);
+    // The hold history in each MR's activity (owner 2026-11-17), newest first: who, the words, the reason as the comment
+    type Entry = { type: string; kind: string; actor: { name: string } | null; text: string; comment?: string };
+    const holds = async (id: string) => ((await as(ravi.token).get(`/inventory/activity/mr/${id}`)).body.data.entries as Entry[]).filter((e) => e.type === 'hold')
+      .map((e) => [e.kind, e.actor?.name, e.text, e.comment ?? null]);
+    expect(await holds(later.id)).toEqual([
+      ['major', session.approver.name, `moved this line ahead of ${first.mr.requisitionNo} for Hold glue: holds 6 Kg; 0 short`, 'press slot moved up'],
+      ['major', session.approver.name, 'held 2 Kg of Hold glue; 4 short', null],
+    ]);
+    expect(await holds(first.id)).toEqual([
+      ['major', session.approver.name, `moved ${later.mr.requisitionNo} ahead of this line: 4 Kg of Hold glue went to it; holds 4; 4 short`, 'press slot moved up'],
+      ['major', session.approver.name, 'held 8 Kg of Hold glue; 0 short', null],
+    ]);
+    // Not a step of the review: the review page's version is unchanged by them
+    expect((await as(ravi.token).get(`${MR}/${first.id}`)).body.data.reviewHistory.map((h: { action: string }) => h.action)).not.toContain('hold');
+  });
+
   test('Stock Balance: an approved job MR holds a floor item from the floor first, then the store, shown in each inventory', async () => {
     await seedStock('Cyan tin', 200);
     const db = app.get(DbService);

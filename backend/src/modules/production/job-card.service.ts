@@ -19,6 +19,7 @@ import { MrJobCancelled, MrJobCheck, MrJobSummary } from '../stock/mr-job-hooks'
 import { ProcurementHooks } from '../stock/procurement-hooks';
 import { MrService } from '../stock/mr.service';
 import { ReservationService } from '../stock/reservation.service';
+import { HeldInService } from '../stock/held-in.service';
 import { idOf, optionalText } from '../../common/fields';
 import { ItemsService } from '../masters/items.service';
 import { MachinesService } from '../masters/machines.service';
@@ -105,6 +106,7 @@ export class JobCardService {
     private readonly procurement: ProcurementHooks,
     private readonly reservations: ReservationService,
     private readonly ink: InkCalculatorService,
+    private readonly heldIn: HeldInService,
   ) {}
 
   /** A Job Card from a complete Job Sheet (all its artworks approved, no other open or complete card on it) */
@@ -584,10 +586,15 @@ export class JobCardService {
     for (const itemId of new Set(asking.map((x) => x.l.itemId))) {
       if (!needs.some((n) => n.itemId === itemId)) needs.push({ itemId, needed: roundTo(asking.filter((x) => x.l.itemId === itemId).reduce((t, x) => t + askedOf(x.l, x.closed), 0), 3), for: ['MR'] });
     }
+    // Every material's holds in one read (gap 8: not one per item)
+    const itemIds = [...new Set(needs.map((n) => n.itemId))];
+    const held = await this.reservations.allocations(ctx, itemIds, [card.plantId]);
+    // Where this job's holds sit (owner 2026-11-17): its own received lots, then what it holds from free stock
+    const sits = await this.heldIn.of(ctx, itemIds, [card.plantId], held);
     const out = [];
     for (const n of needs) {
       const item = await this.items.get(ctx, n.itemId);
-      const a = await this.reservations.allocation(ctx, n.itemId, card.plantId);
+      const a = held.get(`${n.itemId}|${card.plantId}`) as NonNullable<ReturnType<typeof held.get>>;
       const mine = mrs.flatMap((m) => m.lines.filter((l) => l.itemId === n.itemId).map((l) => ({ l, closed: ['closed', 'fulfilled'].includes(m.status) })));
       const requested = roundTo(mine.reduce((t, x) => t + askedOf(x.l, x.closed), 0), 3);
       const issued = roundTo(mine.reduce((t, x) => t + x.l.issuedQty, 0), 3);
@@ -596,6 +603,10 @@ export class JobCardService {
         itemId: item.id, itemCode: item.code, itemName: item.name, uom: item.stockUom, for: n.for.join(', '), specification: 'specification' in n ? n.specification : undefined, needed: n.needed, requested, issued,
         onHand: roundTo(a.onHand, 3), reserved, reservedForOthers: roundTo(Math.max(0, a.onHand - a.free - reserved), 3), free: roundTo(a.free, 3),
         short: roundTo(Math.max(0, n.needed - issued - reserved), 3),
+        heldIn: mine.flatMap((x) => {
+          const h = sits.get(x.l.id);
+          return h ? [{ mrLineId: h.lineId, mrId: h.mrId, mrNumber: h.number, reserved: h.reserved, own: h.own, ownQty: h.ownQty, fromFree: h.fromFree }] : [];
+        }),
       });
     }
     return { jobCardId: card.id, number: card.number, status: card.status, paperSheets: card.paperSheets, materials: out, skipped: [...skipped, ...rules.skipped] };

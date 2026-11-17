@@ -2,7 +2,9 @@ import { Injectable } from '@nestjs/common';
 import { SQL, sql } from 'drizzle-orm';
 import { Ctx } from '../../db/db.service';
 import { CLOSED_REORDER } from '../stock/domain/mr-rules';
-import { OpenBuyingLine } from '../stock/procurement-hooks';
+import { inReceiptOrder } from '../stock/domain/lot-claims';
+import { LotReceived, OpenBuyingLine } from '../stock/procurement-hooks';
+import { ReceiptHooks } from './receipt-hooks';
 import { OPEN_PO, OPEN_RFQ } from './domain/open-statuses';
 
 /**
@@ -26,6 +28,8 @@ export const heldByReviewsSql = (mrLine: SQL) => sql`coalesce((select sum(greate
  */
 @Injectable()
 export class ProcurementQuantitiesService {
+  constructor(private readonly receipts: ReceiptHooks) {}
+
   /** MR line → quantity in open RFQs (optionally leaving one RFQ out: the one being edited) */
   async inRfq(ctx: Ctx, mrLineIds: string[], exceptRfqId?: string): Promise<Map<string, number>> {
     if (!mrLineIds.length) return new Map();
@@ -59,6 +63,23 @@ export class ProcurementQuantitiesService {
       where l.mr_line_id in ${mrLineIds} and d.status <> 'cancelled' and l.status <> 'cancelled'
       group by l.mr_line_id`);
     return new Map(res.rows.map((r) => [r.mr_line_id, Number(r.q)]));
+  }
+
+  /**
+   * MR line → the batches what was bought for it came in (owner 2026-11-17, a job's own lots): its PO lines (on POs not
+   * cancelled) and their GRNs' batches, in receipt order, each batch once
+   */
+  async receivedLots(ctx: Ctx, mrLineIds: string[]): Promise<Map<string, LotReceived[]>> {
+    const out = new Map<string, LotReceived[]>();
+    if (!mrLineIds.length) return out;
+    const res = await ctx.tx.execute<{ id: string; mr_line_id: string }>(sql`
+      select l.id, l.mr_line_id from po_lines l join documents d on d.id = l.po_id
+      where l.mr_line_id in ${mrLineIds} and d.status <> 'cancelled' and l.status <> 'cancelled' and l.received_stock > 0`);
+    if (!res.rows.length) return out;
+    const lots = await this.receipts.receivedLots(ctx, res.rows.map((r) => r.id));
+    for (const r of res.rows) out.set(r.mr_line_id, [...(out.get(r.mr_line_id) ?? []), ...(lots.get(r.id) ?? [])]);
+    for (const [id, list] of out) out.set(id, inReceiptOrder(list));
+    return out;
   }
 
   /**

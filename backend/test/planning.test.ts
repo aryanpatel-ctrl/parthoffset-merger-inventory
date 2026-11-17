@@ -14,8 +14,10 @@ import { DirectPoService } from '../src/modules/purchasing/direct-po.service';
 import { PoService } from '../src/modules/purchasing/po.service';
 import { RfqService } from '../src/modules/purchasing/rfq.service';
 import { MrService } from '../src/modules/stock/mr.service';
+import { ReservationService } from '../src/modules/stock/reservation.service';
 import { ProjectedStockService } from '../src/modules/stock/projected-stock.service';
 import { StockLedgerService } from '../src/modules/stock/stock-ledger.service';
+import { GrnService } from '../src/modules/receiving/grn.service';
 import { buyingSetup, inDays, registerTestJob, refusal } from './fixtures/purchasing';
 import { startApp } from './helpers';
 
@@ -250,5 +252,100 @@ describe('a Purchase Requisition', () => {
     const mr = await s.approvedMr();
     await s.inT((ctx) => mrs().followReceipts(ctx, mr.lines.map((l) => l.id)));
     expect((await s.inT((ctx) => mrs().get(ctx, mr.id))).status).toBe('approved');
+  });
+});
+
+describe('firm holds and own goods (owner 2026-11-17)', () => {
+  const reserved = async (lineId: string) => s.inT(async (ctx) => (await app.get(ReservationService).allocation(ctx, s.t.paper, s.t.ahd)).reserved.get(lineId) ?? 0);
+  /** A sent PO of paper whose line is bought for this MR line (as a PO from its RFQ would be) */
+  const poFor = async (mrLineId: string, quantity: number) => {
+    const draft = await s.inT((ctx) => app.get(DirectPoService).create(ctx, undefined, { supplierId: s.t.local, plantId: s.t.ahd, deliveryDate: inDays(30), paymentTerms: 'net_30', lines: [{ itemId: s.t.paper, quantity, rate: 2 }] } as never), 'nita');
+    await owner.query('update po_lines set mr_line_id = $1 where po_id = $2', [mrLineId, draft.id]);
+    return s.inT(async (ctx) => app.get(PoService).send(ctx, draft.id, 'manual', await s.who('nita')), 'nita');
+  };
+  const receive = (po: { id: string; lines: { id: string }[] }, quantity: number) => s.inT((ctx) => app.get(PoService).receive(ctx, po.id, [{ lineId: po.lines[0].id, quantity }], 'GRN accepted at QC'));
+  const moveAhead = (mrId: string, lineId: string) => s.inT(async (ctx) => mrs().moveHold(ctx, await s.who('meena'), mrId, lineId, 'client moved the date up'), 'meena');
+
+  test('a Job Card\'s MR approved again after its card grew keeps its place in the queue and its decision time', async () => {
+    const a = await demand(600);
+    const b = await demand(600);
+    await stock(1000);
+    expect([await reserved(a.lines[0].id), await reserved(b.lines[0].id)]).toEqual([600, 400]);
+    const decided = (await owner.query('select decided_at, held_since from mr_lines where id = $1', [a.lines[0].id])).rows[0];
+    // Its card asks more: the extra waits for the review, then is approved
+    const { grew } = await s.inT((ctx) => mrs().syncDemand(ctx, { id: a.id, companyId: s.t.companyId, plantId: s.t.ahd, jobDocId: a.jobDocId as string, requiredBy: inDays(14), lines: [{ itemId: s.t.paper, quantity: 700, uom: 'Sheets', specification: 'Test job' }] }, { review: true }));
+    expect(grew).toBe(true);
+    await s.inT((ctx) => mrs().approveDemandLines(ctx, a.id), 'meena');
+    expect([await reserved(a.lines[0].id), await reserved(b.lines[0].id)]).toEqual([700, 300]);
+    expect((await owner.query('select decided_at, held_since from mr_lines where id = $1', [a.lines[0].id])).rows[0]).toEqual(decided);
+  });
+
+  test('an issue from free stock does not eat the goods bought for the line: received later, they are still its own', async () => {
+    const a = await demand(200);
+    await stock(100);
+    // 100 issued before anything it bought came: from stock that was there
+    await s.inT((ctx) => mrs().issue(ctx, { mrId: a.id, lineId: a.lines[0].id, storageLocationId: s.t.store, quantity: 100 }));
+    const b = await demand(300);
+    await moveAhead(b.id, b.lines[0].id);
+    // Its own 100 arrive: B is ahead in the queue, but those goods are A's
+    const po = await poFor(a.lines[0].id, 100);
+    await receive(po, 100);
+    await stock(100);
+    expect([await reserved(a.lines[0].id), await reserved(b.lines[0].id)]).toEqual([100, 0]);
+    expect((await owner.query('select issued_qty, issued_own_qty from mr_lines where id = $1', [a.lines[0].id])).rows[0]).toEqual({ issued_qty: '100.000', issued_own_qty: '0.000' });
+    // Issued now, it takes its own goods
+    await s.inT((ctx) => mrs().issue(ctx, { mrId: a.id, lineId: a.lines[0].id, storageLocationId: s.t.store, quantity: 60 }));
+    expect((await owner.query('select issued_own_qty from mr_lines where id = $1', [a.lines[0].id])).rows[0].issued_own_qty).toBe('60.000');
+    expect(await reserved(a.lines[0].id)).toBe(40);
+  });
+
+  test('a job completed while a PO for it is still open keeps only what was received for it; the rest goes to the next job', async () => {
+    const a = await demand(300);
+    const po = await poFor(a.lines[0].id, 300);
+    await receive(po, 100);
+    await stock(300);
+    const b = await demand(300);
+    expect([await reserved(a.lines[0].id), await reserved(b.lines[0].id)]).toEqual([300, 0]);
+    // Done, its MR still open for the PO (it could not close): it holds its own 100, no more
+    await owner.query(`update documents set status = 'completed' where id = $1`, [a.jobDocId]);
+    expect([await reserved(a.lines[0].id), await reserved(b.lines[0].id)]).toEqual([100, 200]);
+  });
+
+  test('a purchase planned through MRP is tied to the job lines it was for: what it receives is theirs, in planning\'s order, never more than each needs', async () => {
+    const a = await demand(300);
+    const a2 = await demand(200);
+    const r = await run();
+    expect(of(r)[0].covers).toEqual([{ lineId: a.lines[0].id, quantity: 300 }, { lineId: a2.lines[0].id, quantity: 200 }]);
+    const prq = await prqOf(r);
+    expect((await owner.query('select demand_line_id, seq, quantity from mr_line_pegs where supply_line_id = $1 order by seq', [prq.lines[0].id])).rows)
+      .toEqual([{ demand_line_id: a.lines[0].id, seq: 0, quantity: '300.000' }, { demand_line_id: a2.lines[0].id, seq: 1, quantity: '200.000' }]);
+    await decide(prq.id, 'approve');
+    const made = await s.inT((ctx) => app.get(DirectPoService).create(ctx, undefined, { supplierId: s.t.local, mrId: prq.id, deliveryDate: inDays(30), paymentTerms: 'net_30', lines: [{ itemId: s.t.paper, mrLineId: prq.lines[0].id, quantity: 500, rate: 2 }] } as never), 'nita');
+    const po = await s.inT(async (ctx) => app.get(PoService).send(ctx, made.id, 'manual', await s.who('nita')), 'nita');
+    // A job needing it sooner put ahead of both
+    const b = await demand(500);
+    await moveAhead(b.id, b.lines[0].id);
+    await receive(po, 400);
+    await stock(400);
+    expect([await reserved(a.lines[0].id), await reserved(a2.lines[0].id), await reserved(b.lines[0].id)]).toEqual([300, 100, 0]);
+  });
+
+  test('the hold history: what an MRP purchase receives on its GRN is said received for the job lines it was pegged to, in planning\'s order (owner 2026-11-17)', async () => {
+    const a = await demand(300);
+    const a2 = await demand(200);
+    const log = async (mrId: string) => (await owner.query(`select user_id, meta from change_log where doc_id = $1 and kind = 'hold' order by seq`, [mrId])).rows.map((r) => [r.user_id, r.meta.text]);
+    // Approved as its demand: holds nothing yet, all of it short
+    expect(await log(a.id)).toEqual([[null, 'held 0 Sheets of Art Card - 300 GSM - ITC; 300 short']]);
+    const prq = await prqOf(await run());
+    await decide(prq.id, 'approve');
+    const made = await s.inT((ctx) => app.get(DirectPoService).create(ctx, undefined, { supplierId: s.t.local, mrId: prq.id, deliveryDate: inDays(30), paymentTerms: 'net_30', lines: [{ itemId: s.t.paper, mrLineId: prq.lines[0].id, quantity: 400, rate: 2 }] } as never), 'nita');
+    const po = await s.inT(async (ctx) => app.get(PoService).send(ctx, made.id, 'manual', await s.who('nita')), 'nita');
+    const grns = app.get(GrnService);
+    const grn = await s.inT(async (ctx) => grns.create(ctx, { poId: po.id, storageLocationId: s.t.store, lines: [{ poLineId: po.lines[0].id, quantity: 400 }] }, await s.who('sunil')), 'sunil');
+    await s.inT(async (ctx) => grns.sendToQc(ctx, grn.id, await s.who('sunil')), 'sunil');
+    await s.inT(async (ctx) => grns.recordQc(ctx, await s.who('qadir'), grn.id, { lines: [{ lineId: grn.lines[0].id, accepted: 400 }] }), 'qadir');
+    // Posted with its QC (by the inspector): A first, all it needs; A2 the rest
+    expect((await log(a.id)).at(-1)).toEqual([s.t.users.qadir.id, `received 300 Sheets of Art Card - 300 GSM - ITC bought for it on ${grn.number}: holds 300; 0 short; 300 its own`]);
+    expect((await log(a2.id)).at(-1)).toEqual([s.t.users.qadir.id, `received 100 Sheets of Art Card - 300 GSM - ITC bought for it on ${grn.number}: holds 100; 100 short; 100 its own`]);
   });
 });

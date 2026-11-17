@@ -18,7 +18,8 @@ import { localToday } from '../../common/local-dates';
 import { MrService } from './mr.service';
 import { PlanningPolicyService } from './planning-policy.service';
 import { isJobDemand, MrType } from './domain/mr-rules';
-import { USABLE_KINDS } from './reservation.service';
+import { ReservationService, USABLE_KINDS } from './reservation.service';
+import { claimOrderOf } from './domain/lot-claims';
 import { StockLedgerService } from './stock-ledger.service';
 import { StoragePolicyService } from './storage-policy.service';
 import { issueOrderOf, takenFrom } from './domain/storage-policy-rules';
@@ -57,6 +58,7 @@ export class MaterialIssueService {
     private readonly audit: AuditService,
     private readonly storage: StoragePolicyService,
     private readonly policies: PlanningPolicyService,
+    private readonly reservations: ReservationService,
   ) {}
 
   /**
@@ -170,9 +172,11 @@ export class MaterialIssueService {
 
   /**
    * The lots a line is issued from, in order (issueOrderOf): one place and batch asked for is that lot; else the usable
-   * lots with stock (of the place or batch asked, if one is), the item's issue location first when nothing is asked
+   * lots with stock (of the place or batch asked, if one is), the item's issue location first when nothing is asked. For
+   * an MR line with goods bought for it, its own lots first (owner 2026-11-17: the lots its GRNs received, in that order),
+   * and another job's own lots only after the free ones; a batch asked is kept as asked
    */
-  private async lotsFor(ctx: Ctx, companyId: string, plantId: string, line: { itemId: string; itemName: string; itemType: string; storageLocationId: string | null; batch: string | null }, onDate: string) {
+  private async lotsFor(ctx: Ctx, companyId: string, plantId: string, line: { mrLineId?: string | null; itemId: string; itemName: string; itemType: string; storageLocationId: string | null; batch: string | null }, onDate: string) {
     if (line.storageLocationId && line.batch !== null) {
       const [loc] = await ctx.tx.select({ name: storageLocations.name }).from(storageLocations).where(eq(storageLocations.id, line.storageLocationId)).limit(1);
       return [{ storageLocationId: line.storageLocationId, locationName: loc?.name ?? '', batch: line.batch, quantity: null as number | null }];
@@ -192,11 +196,13 @@ export class MaterialIssueService {
       out.push({ storageLocationId: r.storage_location_id, locationName: r.location_name, batch: r.batch, quantity: Number(r.quantity) });
     }
     const issueLocationId = line.storageLocationId ? null : (await this.storage.of(ctx, { plantId, item: { id: line.itemId, itemType: line.itemType } })).issueLocationId;
-    return issueOrderOf(out, { askedLocationId: line.storageLocationId, askedBatch: line.batch, issueLocationId });
+    const ordered = issueOrderOf(out, { askedLocationId: line.storageLocationId, askedBatch: line.batch, issueLocationId });
+    if (line.batch !== null || ordered.length < 2) return ordered;
+    return claimOrderOf(ordered, await this.reservations.claimsFor(ctx, line.itemId, plantId, line.mrLineId ?? null));
   }
 
   /** Where a draft's line will be taken from as stock stands now (what Issue would do), and what it is short of */
-  private async plannedFrom(ctx: Ctx, h: { companyId: string; plantId: string; issueDate: string }, line: { itemId: string; itemName: string; itemType: string; storageLocationId: string | null; batch: string | null; quantity: number }) {
+  private async plannedFrom(ctx: Ctx, h: { companyId: string; plantId: string; issueDate: string }, line: { mrLineId?: string | null; itemId: string; itemName: string; itemType: string; storageLocationId: string | null; batch: string | null; quantity: number }) {
     const lots = await this.lotsFor(ctx, h.companyId, h.plantId, line, h.issueDate);
     if (lots.length === 1 && lots[0].quantity === null) return { from: [{ storageLocationId: lots[0].storageLocationId, locationName: lots[0].locationName, batch: lots[0].batch, quantity: line.quantity }], short: 0 };
     const { picks, short } = takenFrom(lots.map((l) => ({ ...l, quantity: l.quantity ?? 0 })), line.quantity);
@@ -214,7 +220,7 @@ export class MaterialIssueService {
     const atStep = await this.usedAtStep(ctx, mr);
     for (const line of mr.lines.filter((l) => l.decision === 'approved' && l.stillToIssue > 0)) {
       const [item] = await ctx.tx.select({ itemType: items.itemType }).from(items).where(eq(items.id, line.itemId)).limit(1);
-      const lots = await this.lotsFor(ctx, mr.companyId, mr.plantId, { itemId: line.itemId, itemName: line.itemName, itemType: item.itemType, storageLocationId: null, batch: null }, today);
+      const lots = await this.lotsFor(ctx, mr.companyId, mr.plantId, { mrLineId: line.id, itemId: line.itemId, itemName: line.itemName, itemType: item.itemType, storageLocationId: null, batch: null }, today);
       const { issueLocationId } = await this.storage.of(ctx, { plantId: mr.plantId, item: { id: line.itemId, itemType: item.itemType } });
       const places = new Map<string, { storageLocationId: string; locationName: string; quantity: number }>();
       for (const l of lots) {
@@ -246,7 +252,7 @@ export class MaterialIssueService {
       const lines = [];
       for (const line of mr.lines.filter((l) => l.decision === 'approved' && l.stillToIssue > 0 && !atStep.has(l.itemId))) {
         const [item] = await ctx.tx.select({ itemType: items.itemType }).from(items).where(eq(items.id, line.itemId)).limit(1);
-        const plan = await this.plannedFrom(ctx, { companyId: mr.companyId, plantId: mr.plantId, issueDate: today }, { itemId: line.itemId, itemName: line.itemName, itemType: item.itemType, storageLocationId: null, batch: null, quantity: line.stillToIssue });
+        const plan = await this.plannedFrom(ctx, { companyId: mr.companyId, plantId: mr.plantId, issueDate: today }, { mrLineId: line.id, itemId: line.itemId, itemName: line.itemName, itemType: item.itemType, storageLocationId: null, batch: null, quantity: line.stillToIssue });
         lines.push({ lineNo: line.lineNo, itemId: line.itemId, itemName: line.itemName, uom: line.uom, quantity: line.stillToIssue, from: plan.from, short: plan.short });
         for (const f of plan.from) walk.push({ locationName: f.locationName, storageLocationId: f.storageLocationId, itemName: line.itemName, uom: line.uom, batch: f.batch ?? '', quantity: f.quantity, mrId: mr.id, mrNumber: mr.number as string, lineNo: line.lineNo });
         if (plan.short > 0) short.push({ itemName: line.itemName, uom: line.uom, short: plan.short, mrNumber: mr.number as string, lineNo: line.lineNo });
@@ -511,7 +517,7 @@ export class MaterialIssueService {
     // A draft: where each line will be taken from, as stock stands now
     const planned = new Map<string, Awaited<ReturnType<MaterialIssueService['plannedFrom']>>>();
     if (doc.status === 'draft' && options.plan !== false) {
-      for (const { l, itemName, itemType } of lines) planned.set(l.id, await this.plannedFrom(ctx, h, { itemId: l.itemId, itemName, itemType, storageLocationId: l.storageLocationId, batch: l.batch, quantity: Number(l.quantity) }));
+      for (const { l, itemName, itemType } of lines) planned.set(l.id, await this.plannedFrom(ctx, h, { mrLineId: l.mrLineId, itemId: l.itemId, itemName, itemType, storageLocationId: l.storageLocationId, batch: l.batch, quantity: Number(l.quantity) }));
     }
     return {
       id, number: doc.label, status: doc.status, companyId: h.companyId, plantId: h.plantId, mrId: h.mrId, mrNumber: mrDoc.label, issueDate: h.issueDate,

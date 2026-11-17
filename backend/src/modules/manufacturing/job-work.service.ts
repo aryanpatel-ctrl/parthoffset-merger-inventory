@@ -14,6 +14,8 @@ import {
 } from '../../db/schema';
 import { OPERATION_KINDS, OperationKind } from '../masters/domain/operations';
 import { MrService } from '../stock/mr.service';
+import { ReservationService } from '../stock/reservation.service';
+import { claimOrderOf } from '../stock/domain/lot-claims';
 import { StockLedgerService } from '../stock/stock-ledger.service';
 import { EntryInput, OperationCardService } from './operation-card.service';
 
@@ -56,6 +58,7 @@ export class JobWorkService {
     private readonly opcs: OperationCardService,
     private readonly mrs: MrService,
     private readonly audit: AuditService,
+    private readonly reservations: ReservationService,
   ) {}
 
   /** The job's approved MR line for an item still to issue, the one with most to go (store material goes against it) */
@@ -104,11 +107,20 @@ export class JobWorkService {
       where l.plant_id = ${c.op.plantId} and l.kind in ('store', 'production') and l.status = 1 and b.special_stock = '' and b.stock_type = 'unrestricted' and b.quantity > 0
         and b.item_id in (select ml.item_id from mr_lines ml join material_requisitions m on m.id = ml.mr_id where m.job_doc_id = ${c.op.cardId})
       order by i.name, b.batch`)).rows;
+    // Each item's lots in the order an issue for the job's line takes them (owner 2026-11-17): the lots bought for it
+    // first, then the free ones, another job's own lots last; each says whose it is
+    const ordered: (typeof storeLots[number] & { ownLot: boolean; boughtFor: string | null })[] = [];
+    for (const itemId of [...new Set(storeLots.map((l) => l.item_id))]) {
+      const line = await this.mrLineFor(ctx, c.op.cardId, itemId);
+      const lots = storeLots.filter((l) => l.item_id === itemId);
+      const claims = await this.reservations.claimsFor(ctx, itemId, c.op.plantId, line?.id ?? null);
+      for (const l of claimOrderOf(lots, claims)) ordered.push({ ...l, ownLot: claims.mine.includes(l.batch), boughtFor: claims.others.get(l.batch) ?? null });
+    }
     const today = await this.today(ctx, c.op.companyId);
     return {
       opc: { id: opcId, number: c.number, operation: OPERATION_KINDS[c.op.operation as OperationKind]?.label ?? c.op.operation, jobNumber: c.jobNumber, unitOut: c.op.unitOut }, supplier: supplier ?? null,
       today, dueBack: addDays(today, RETURN_DAYS), lots: lots.map((l) => ({ ...l, quantity: Number(l.quantity) })),
-      storeLots: storeLots.map((l) => ({ itemId: l.item_id, itemName: l.item_name, uom: l.uom, batch: l.batch, storageLocationId: l.storage_location_id, locationName: l.location_name, quantity: Number(l.quantity) })),
+      storeLots: ordered.map((l) => ({ itemId: l.item_id, itemName: l.item_name, uom: l.uom, batch: l.batch, storageLocationId: l.storage_location_id, locationName: l.location_name, quantity: Number(l.quantity), ownLot: l.ownLot, boughtFor: l.boughtFor })),
     };
   }
 

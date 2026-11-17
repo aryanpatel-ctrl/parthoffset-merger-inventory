@@ -24,6 +24,7 @@ import {
 } from './old-stock';
 import { StockSection, stockSectionOf } from '../../../modules/masters/domain/item-types';
 import { StockViewService } from './stock-view.service';
+import { HeldInService } from '../../../modules/stock/held-in.service';
 
 const STOCK_READ = 'stock_read';
 
@@ -58,6 +59,7 @@ export class CompatStockController {
     private readonly projected: ProjectedStockService,
     private readonly batchQuality: BatchQualityService,
     private readonly trace: BatchTraceService,
+    private readonly heldIn: HeldInService,
   ) {}
 
   /**
@@ -256,11 +258,19 @@ export class CompatStockController {
       const summary = oldItemRow(facts, stockLots);
       const holders = facts.holders;
       const lines = await this.view.holderLines(ctx, holders.map((h) => h.lineId));
+      // Where each hold sits (owner 2026-11-17, derived): its own received lots, then the free stock it would take
+      const sits = await this.heldIn.of(ctx, [itemId], [...new Set(stockLots.map((l) => l.plantId))]);
+      const lotOut = (p: { storageLocationId: string; locationName: string; batch: string; quantity: number; boughtFor: string | null }) => ({
+        lotId: lotIdOf({ storageLocationId: p.storageLocationId, itemId: itemId as string, batch: p.batch, stockType: 'unrestricted' }), location: { _id: L(p.storageLocationId), name: p.locationName },
+        batchNumber: p.batch, quantity: p.quantity, boughtFor: p.boughtFor,
+      });
       const reservedFor = holders.map((h) => {
         const line = lines.get(h.lineId);
+        const at = sits.get(h.lineId);
         return {
           mrId: L(h.mrId), requisitionNo: h.requisitionNo, mrStatus: line?.status ?? null, approvedAt: line?.decidedAt?.toISOString() ?? null, jobCardId: null, jobCardNo: null,
           lineQty: line?.quantity ?? 0, issuedQty: line?.issued ?? 0, unit: facts.uom, reserved: h.reserved,
+          heldIn: at ? { ownLots: at.own.map(lotOut), ownQty: at.ownQty, fromFree: { quantity: at.fromFree.quantity, likelyLots: at.fromFree.lots.map(lotOut) } } : null,
         };
       });
       // Coming in: open POs and RFQs (the projection's documents), receipts in quality inspection (their lots)

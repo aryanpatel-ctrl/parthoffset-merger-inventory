@@ -60,7 +60,7 @@ export class AuditService {
   }
 
   history(ctx: Ctx, docId: string) {
-    return ctx.tx.select({ action: changeLog.action, changes: changeLog.changes, reason: changeLog.reason, userId: changeLog.userId, at: changeLog.at })
+    return ctx.tx.select({ action: changeLog.action, changes: changeLog.changes, reason: changeLog.reason, userId: changeLog.userId, at: changeLog.at, kind: changeLog.kind, meta: changeLog.meta })
       .from(changeLog).where(and(eq(changeLog.docId, docId))).orderBy(asc(changeLog.seq));
   }
 }
