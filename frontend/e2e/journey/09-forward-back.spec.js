@@ -351,8 +351,11 @@ const fwd = {
     await row.getByRole("textbox", { name: /^Batch/ }).fill(batch);
     await row.getByRole("button", { name: "Select location" }).click();
     await p.getByRole("menuitem", { name: w.binName }).click();
-    await p.getByRole("button", { name: "Send to QC" }).click();
+    // The form saves the draft; it is sent to Quality Check from its page (owner 2026-11-16: no Send to QC on the form)
+    await p.getByRole("button", { name: "Save Draft" }).click();
     await expect(p).toHaveURL(/\/inventory\/grn\/[0-9a-f]{24}$/, { timeout: 15_000 });
+    await p.getByRole("button", { name: "Send to QC" }).click();
+    await expect(p.getByRole("button", { name: "Open Quality Check" })).toBeVisible({ timeout: 15_000 });
     w.grnId = p.url().split("/").pop();
     w.grnNo = (await w.api.storekeeper.get(`/inventory/grn/${w.grnId}`)).grnNumber;
     await expect(pillOf(p)).toHaveText("Pending QC");

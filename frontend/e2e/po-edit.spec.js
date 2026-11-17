@@ -21,14 +21,17 @@ test("draft PO: every field shown, Cancel drops edits, Edit → Save returns to 
   await expect(pillOf(page)).toHaveText("Draft");
 
   // Read mode: the fields the old page hid are there, an empty one shows "—"
-  for (const name of ["contactPhone", "authorizedSignatory", "jobCard", "linkedRfq", "deliveryAddress", "termsAndConditions", "specialInstructions", "freightCharges", "packingCharges", "otherCharges"]) {
+  // Only what a PO's reader needs (owner 2026-11-16): no supplier GSTIN / address / contact, signatory, validity,
+  // Job Card, MR, RFQ or quotation fields (the MR / RFQ / review are linked in the head)
+  for (const name of ["supplier", "expectedDeliveryDate", "modeOfTransport", "paymentTerms", "freightCharges", "packingCharges", "otherCharges"]) {
     await expect(field(page, name)).toBeVisible();
   }
-  for (const name of ["jobCard", "authorizedSignatory", "specialInstructions", "freightCharges"]) {
-    await expect(field(page, name)).toContainText("—");
+  for (const name of ["supplierGstNo", "supplierAddress", "contactPerson", "contactPhone", "poValidity", "authorizedSignatory", "deliveryAddress", "jobCard", "materialRequisition", "linkedRfq", "sourceQuote"]) {
+    await expect(field(page, name)).toHaveCount(0);
   }
-  // How the PO was made, instead of an empty RFQ field (2026-10-28)
-  await expect(field(page, "linkedRfq")).toContainText("No RFQ · made by hand");
+  await expect(field(page, "freightCharges")).toContainText("—");
+  // No Terms and notes section (owner 2026-11-16)
+  await expect(page.getByRole("heading", { name: "Terms and notes" })).toHaveCount(0);
   await expect(page.getByRole("columnheader", { name: "Delivery" })).toBeVisible();
   await expect(page.getByRole("columnheader", { name: "HSN" })).toBeVisible();
   await expect(firstLine(page)).toContainText("Edit board");
@@ -36,20 +39,18 @@ test("draft PO: every field shown, Cancel drops edits, Edit → Save returns to 
   // Cancel drops what was typed
   await page.getByRole("button", { name: "Edit", exact: true }).click();
   await expect(page).toHaveURL(/\?edit=1$/);
-  await page.getByLabel("Contact person").fill("Not kept");
+  await page.getByLabel("Freight (₹)").fill("999");
   await expect(pillOf(page)).toHaveText("Not saved");
   await page.getByRole("button", { name: "Cancel", exact: true }).click();
   await expect(page).not.toHaveURL(/edit=1/);
   // View mode: only Edit (no Submit / Send / menus)
   await expect(page.getByRole("button", { name: "Edit", exact: true })).toBeVisible();
   await expect(page.getByRole("button", { name: /Submit|Send to supplier|Actions/ })).toHaveCount(0);
-  await expect(field(page, "contactPerson")).not.toContainText("Not kept");
-  expect((await api.get(`/inventory/purchase-order/${poId}`)).contactPerson || "").not.toBe("Not kept");
+  await expect(field(page, "freightCharges")).not.toContainText("999");
+  expect(Number((await api.get(`/inventory/purchase-order/${poId}`)).freightCharges) || 0).not.toBe(999);
 
-  // Edit: contact, transport, quantity, rate and freight; the totals follow as typed
+  // Edit: transport, quantity, rate and freight; the totals follow as typed
   await page.getByRole("button", { name: "Edit", exact: true }).click();
-  await page.getByLabel("Contact person").fill("Ramesh Patel");
-  await page.getByLabel("Contact phone").fill("9876543210");
   const transport = page.getByLabel("Mode of transport");
   await transport.selectOption({ index: 1 });
   const transportValue = await transport.inputValue();
@@ -71,12 +72,10 @@ test("draft PO: every field shown, Cancel drops edits, Edit → Save returns to 
   await page.getByRole("button", { name: "Cancel", exact: true }).click();
   await expect(page).not.toHaveURL(/edit=1/);
   await expect(pillOf(page)).toHaveText("Draft");
-  await expect(field(page, "contactPerson")).toContainText("Ramesh Patel");
-  await expect(field(page, "contactPhone")).toContainText("9876543210");
   await expect(field(page, "freightCharges")).toContainText("₹150.00");
   await expect(page.getByText(totalText).first()).toBeVisible();
   const saved = await api.get(`/inventory/purchase-order/${poId}`);
-  expect(saved).toMatchObject({ contactPerson: "Ramesh Patel", contactPhone: "9876543210", modeOfTransport: transportValue, freightCharges: 150, totalAmount: total, poStatus: "draft" });
+  expect(saved).toMatchObject({ modeOfTransport: transportValue, freightCharges: 150, totalAmount: total, poStatus: "draft" });
   expect(saved.items[0]).toMatchObject({ itemName: "Edit board", quantity: 120, rate: 12.5 });
 });
 
@@ -99,7 +98,7 @@ test("the list pencil and the old edit link open the same page in edit mode", as
   await page.goto(`/admin/inventory/purchase-order/edit/${idOf(draft)}`);
   await expect(page).toHaveURL(new RegExp(`/inventory/purchase-order/${idOf(draft)}\\?edit=1$`));
   await expect(page.getByRole("button", { name: "Save", exact: true })).toBeVisible();
-  await expect(page.getByLabel("Contact person")).toBeEditable();
+  await expect(page.getByLabel("Freight (₹)")).toBeEditable();
 });
 
 test("Send to supplier from the draft: the PO number is given, step 2; the draft step is read-only after", async ({ page, api, seed }) => {

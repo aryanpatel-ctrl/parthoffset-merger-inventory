@@ -17,6 +17,7 @@ import { DOCSTATUS, docstatusOf, amendedFromOf, docUrlOf, viewUrlOf } from "../u
 import { stockItemDocs } from "../utils/stockMovement";
 import { useAmend } from "../utils/useAmend";
 import useInventoryEnums from "../hooks/useInventoryEnums";
+import DocTimeline from "../../../shared/doc/DocTimeline";
 
 const BASE = "/admin/inventory/grn";
 // The inspection, Skip / Reset QC and posting to stock happen in Quality Check (its own sidebar entry)
@@ -172,30 +173,25 @@ export default function GoodsReceiptNoteDoc() {
   // The gate entry list opens an entry in its popup (no document page of its own yet)
   // Gate entries have no document page yet: the record opens on its form
   const gateEntryUrl = (gid) => `/admin/inventory/gate-entry/edit/${gid}`;
+  // Only what a receipt's reader needs (owner 2026-11-16, as the PO page): who it came from, on which PO, when and
+  // where it went; the challan, the supplier's invoice and the vehicle only when they were noted. The gate entry and
+  // the PO are also in the right panel's connections; who received it is in its history
+  // (three author's columns: ERPNext's two-column form pours them evenly, after the empty ones are left out)
   const headerColumns = grn ? [
     [
       { name: "supplier", label: "Supplier", value: supplierName },
       { name: "purchaseOrder", label: "Purchase Order", display: poId ? link(viewUrlOf("po", poId), po?.poNumber || "Open") : null },
       { name: "receiptDate", label: "Receipt date", value: formatDate(grn.receiptDate) },
-      { name: "receivedBy", label: "Received by", value: nameOf(grn.receivedBy) || nameOf(grn.createdBy) },
+    ],
+    [
       { name: "receivingWarehouse", label: "Receiving warehouse", value: warehouse ? warehouse.fullName || warehouse.locationCode : "" },
-      { name: "numberOfPackages", label: "Packages", value: grn.numberOfPackages ? formatNumber(grn.numberOfPackages) : "" },
-    ],
-    [
-      { name: "challanNumber", label: "Challan no.", value: grn.challanNumber },
-      { name: "challanDate", label: "Challan date", value: formatDate(grn.challanDate) },
-      { name: "supplierInvoiceNo", label: "Supplier invoice no.", value: grn.supplierInvoiceNo },
-      { name: "supplierInvoiceDate", label: "Supplier invoice date", value: formatDate(grn.supplierInvoiceDate) },
-      { name: "lotNumber", label: "Lot number", value: grn.lotNumber },
-      { name: "gateEntry", label: "Gate entry", display: gateEntryId ? link(gateEntryUrl(gateEntryId), grn.gateEntry?.gateEntryNumber || "Open") : null },
-    ],
-    [
-      { name: "vehicleNumber", label: "Vehicle", value: grn.vehicleNumber },
-      { name: "transporterName", label: "Transporter", value: grn.transporterName },
-      { name: "driverName", label: "Driver", value: grn.driverName },
-      { name: "lrNumber", label: "LR number", value: grn.lrNumber },
       { name: "qualityCheckRequired", label: "Quality check", value: grn.qualityCheckRequired === false ? "Not required" : "Required" },
-      { name: "amendedFrom", label: "Amended from", display: amendedFrom ? link(docUrlOf("grn", amendedFrom.id), amendedFrom.number) : null },
+      { name: "amendedFrom", label: "Amended from", hideEmpty: true, display: amendedFrom ? link(docUrlOf("grn", amendedFrom.id), amendedFrom.number) : null },
+    ],
+    [
+      { name: "challanNumber", label: "Challan no.", hideEmpty: true, value: grn.challanNumber },
+      { name: "supplierInvoiceNo", label: "Supplier invoice no.", hideEmpty: true, value: grn.supplierInvoiceNo },
+      { name: "vehicleNumber", label: "Vehicle", hideEmpty: true, value: grn.vehicleNumber },
     ],
   ] : [];
 
@@ -409,8 +405,17 @@ export default function GoodsReceiptNoteDoc() {
   return (
     <>
       <DocPage
+        // ERPNext's desk look, as the PO page (owner 2026-11-16), with its right panel kept: the GRN's history and its
+        // connected documents (PO, gate entry, purchase return, stock movements); the numbered steps on top
+        look="erp"
+        breadcrumbs={[{ label: "Inventory" }, { label: "Goods Receipt (GRN)", to: BASE }]}
+        steps={(
+          <Box px={{ base: 2, md: "36px" }} pt="15px">
+            <StepBar stepView={stepView} docType="grn" currentStatus={status} steps={pageSteps.steps} doc={grn} />
+          </Box>
+        )}
         title={grn.grnNumber}
-        subtitle={[supplierName, po?.poNumber].filter(Boolean).join(" · ")}
+        subtitle={supplierName || undefined}
         indicator={<StatusIndicator docType="grn" doc={grn} size="md" />}
         primaryAction={primaryAction}
         secondaryAction={secondaryAction}
@@ -421,7 +426,12 @@ export default function GoodsReceiptNoteDoc() {
         tabs={tabs}
         meta={meta}
         sideBelow={connections}
-        activity={<ActivityFeed docType="grn" docId={id} queryKey={[...qk.inventory.grn.detail(id), "activity"]} hideTypes={sidePanelShown ? HIDDEN_WITH_SIDE_PANEL : undefined} />}
+        activity={(
+          <>
+            <DocTimeline docId={id} testId="grn-comments" commentsOnly />
+            <ActivityFeed docType="grn" docId={id} queryKey={[...qk.inventory.grn.detail(id), "activity"]} hideTypes={sidePanelShown ? HIDDEN_WITH_SIDE_PANEL : undefined} />
+          </>
+        )}
       />
 
       <ReasonDialog

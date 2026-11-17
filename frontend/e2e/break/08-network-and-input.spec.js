@@ -134,8 +134,11 @@ test("GRN form: the lot number is kept exactly as typed ('lot-a1' must not becom
   await row.getByRole("textbox", { name: /^Batch/ }).fill("lot-a1");
   await row.getByRole("button", { name: "Select location" }).click();
   await store.getByRole("menuitem", { name: seed.bin.name }).click();
-  await store.getByRole("button", { name: "Send to QC" }).click();
+  // The form saves the draft; it is sent to Quality Check from its page (owner 2026-11-16: no Send to QC on the form)
+  await store.getByRole("button", { name: "Save Draft" }).click();
   await expect(store).toHaveURL(/\/inventory\/grn\/[0-9a-f]{24}$/, { timeout: 15_000 });
+  await store.getByRole("button", { name: "Send to QC" }).click();
+  await expect(store.getByRole("button", { name: "Open Quality Check" })).toBeVisible({ timeout: 15_000 });
   const grn = await sanjay.get(`/inventory/grn/${store.url().split("/").pop()}`);
   expect(grn.items[0].batchNumber).toBe("lot-a1");
 });

@@ -35,16 +35,29 @@ test("PO page → GRN form → QC → post: the screens and the ledger agree", a
   await expect(pill).toHaveText("Sent to supplier");
   expect((await api.get(`/inventory/purchase-order/${poId}`)).poStatus).toBe("sent_to_vendor");
 
-  // "+" on Goods Receipt Notes (Connections) → GRN: the form opens on this PO with the line prefilled
+  // New GRN (owner 2026-11-16): the draft GRN is made at once, with what is still due, and its page opens
   await page.getByRole("button", { name: "New GRN" }).click();
-  await expect(page).toHaveURL(/\/inventory\/grn\/(new|create)\?poId=/);
+  await expect(page).toHaveURL(/\/inventory\/grn\/[0-9a-f]{24}$/, { timeout: 15_000 });
+  const draftId = page.url().split("/").pop();
+  await expect(pill).toHaveText("Draft");
+  expect((await api.get(`/inventory/grn/${draftId}`)).items.map((l) => l.receivedQty)).toEqual([100]);
+  // New GRN again while that draft is open: the same draft opens (no second GRN)
+  await page.goto(`/admin/inventory/purchase-order/${poId}`);
+  await page.getByRole("button", { name: "New GRN" }).click();
+  await expect(page).toHaveURL(new RegExp(`/inventory/grn/${draftId}$`), { timeout: 15_000 });
+  // Edit: the form on the draft, the received quantity, batch and bin set, saved; then Send to QC on its page
+  await page.getByRole("button", { name: "Edit", exact: true }).click();
+  await expect(page).toHaveURL(new RegExp(`/inventory/grn/edit/${draftId}$`));
   // The page's own info box (a "PO sent" pop-up may still be on screen)
   await expect(page.getByRole("alert").filter({ hasText: poNumber }).first()).toContainText(poNumber);
   const row = page.getByRole("row", { name: /Kraft paper/ });
   await row.getByRole("spinbutton").nth(1).fill("60");       // Received (the first spinbutton is the challan quantity)
   await row.getByRole("textbox", { name: /^Batch/ }).fill("K1");                  // Batch
-  await row.getByRole("button", { name: "Select location" }).click();
+  // The draft came with the first store bin; changed here to the bin the goods go to
+  await row.getByRole("button").last().click();
   await page.getByRole("menuitem", { name: seed.bin.name }).click();
+  await page.getByRole("button", { name: "Save Draft" }).click();
+  await expect(page).toHaveURL(new RegExp(`/inventory/grn/${draftId}$`), { timeout: 15_000 });
   await page.getByRole("button", { name: "Send to QC" }).click();
 
   // The GRN page: pending QC; its one next step leads to Quality Check (no QC / post buttons on the GRN page)

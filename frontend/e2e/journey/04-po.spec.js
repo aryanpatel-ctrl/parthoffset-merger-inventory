@@ -28,6 +28,9 @@ test("Send needs every required field (named in the notice); a delivery date in 
   const buyerApi = await team.api("buyer");
   const supplier = await supplierOf(admin, "Field Check Co");
   const poId = await draftPo(buyerApi, supplier, [line("Field board")]);
+  // A new PO gets the default mode of transport (a setting): emptied here to see the check
+  await buyerApi.put(`/inventory/purchase-order/${poId}`, { modeOfTransport: "" });
+  expect((await buyerApi.get(`/inventory/purchase-order/${poId}`)).modeOfTransport || "").toBe("");
   const page = await team.page("buyer");
   await page.goto(`/admin/inventory/purchase-order/${poId}`);
   await expect(pillOf(page)).toHaveText("Draft");
@@ -312,7 +315,8 @@ test("fixed: the PO page's Connections list its GRN as 'GRN' instead of its numb
   const grnNo = (await admin.get(`/inventory/grn/${grnId}`)).grnNumber;
   const page = await team.page("viewer");
   await page.goto(`/admin/inventory/purchase-order/${poId}`);
-  const conn = page.getByRole("region", { name: "Connections" });
+  // (the "Goods receipts of this PO" table: no connections box on the PO page, owner 2026-11-16)
+  const conn = page.getByRole("table", { name: "Goods receipts of this PO" });
   await expect(conn.getByRole("link", { name: /^GRN/ })).toBeVisible();
   await evidence(page, "bug-po-connections-grn-label");
   await expect(conn.getByRole("link", { name: grnNo }), `the GRN link should read ${grnNo}`).toBeVisible({ timeout: 5000 });

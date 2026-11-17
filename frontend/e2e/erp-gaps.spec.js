@@ -136,7 +136,8 @@ test("Attachments on a PO: attach, download, remove", async ({ page, api, seed }
   const po = await api.post("/inventory/purchase-order", { supplier: seed.supplier.id, expectedDeliveryDate: day(5), items: [{ itemType: "other", itemName: "Files board", quantity: 5, unit: "Kg", rate: 10 }] });
   await page.goto(`/admin/inventory/purchase-order/${idOf(po)}`);
   const panel = page.getByRole("region", { name: "Attachments" });
-  await expect(panel).toContainText("No files yet");
+  // (ERPNext's attachments row on the PO page, owner 2026-11-16: no "No files yet" line, just no file)
+  await expect(panel.getByRole("group")).toHaveCount(0);
   await panel.getByTestId("attach-input").setInputFiles({ name: "Artwork spec.pdf", mimeType: "application/pdf", buffer: Buffer.from("%PDF-1.4 artwork") });
   await expect(panel.getByRole("group", { name: "Artwork spec.pdf" })).toBeVisible();
   const downloading = page.waitForEvent("download");
@@ -145,7 +146,7 @@ test("Attachments on a PO: attach, download, remove", async ({ page, api, seed }
   await panel.getByRole("button", { name: "Remove Artwork spec.pdf" }).click();
   // The app's own confirm (no browser pop-up)
   await page.getByRole("alertdialog", { name: "Remove Artwork spec.pdf?" }).getByRole("button", { name: "Remove" }).click();
-  await expect(panel).toContainText("No files yet");
+  await expect(panel.getByRole("group")).toHaveCount(0);
   expect((await api.get(`/inventory/purchase-order/${idOf(po)}`)).attachments).toEqual([]);
 });
 
@@ -185,14 +186,14 @@ test("Draft PO: Save works with Mode of transport empty; Send to supplier marks 
   const po = await api.post("/inventory/purchase-order", { supplier: seed.supplier.id, expectedDeliveryDate: day(5), items: [{ itemType: "other", itemName: "Save board", quantity: 5, unit: "Kg", rate: 10 }] });
   await page.goto(`/admin/inventory/purchase-order/${idOf(po)}`);
   await page.getByRole("button", { name: "Edit", exact: true }).click();
-  await page.getByLabel("Contact person").fill("Mehul");
+  await page.getByLabel("Freight (₹)").fill("25");
   // The draft came with the default mode of transport (road); taken off, Save still works
   await expect(page.getByLabel("Mode of transport")).toHaveValue("road");
   await page.getByLabel("Mode of transport").selectOption({ index: 0 });
   await page.getByRole("button", { name: "Save", exact: true }).click();
   await expect(page.getByText("The draft PO is saved").first()).toBeVisible();
   await expect(page.getByText("Mode of transport is required")).toHaveCount(0);
-  expect((await api.get(`/inventory/purchase-order/${idOf(po)}`)).contactPerson).toBe("Mehul");
+  expect(Number((await api.get(`/inventory/purchase-order/${idOf(po)}`)).freightCharges)).toBe(25);
   // Send: now it is checked, marked on the field and listed in the notice
   await page.getByRole("button", { name: "Send to supplier…" }).click();
   await expect(noticeOf(page)).toContainText("To send this PO, complete: Mode of transport");

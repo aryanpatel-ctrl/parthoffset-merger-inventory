@@ -19,6 +19,7 @@ import {
 import { docUrlOf, viewUrlOf } from "../utils/docLifecycle";
 import useInventoryEnums from "../hooks/useInventoryEnums";
 import AfterQcSection, { afterQcRowOf } from "../components/AfterQcSection";
+import DocTimeline from "../../../shared/doc/DocTimeline";
 import noImage from "../../../assets/noimage.png";
 
 const BASE = "/admin/inventory/quality-check";
@@ -278,20 +279,21 @@ export default function QualityCheckDoc() {
   // The supplier as at receipt (the GRN's copy); older GRNs: the supplier master
   const supplierName = grn?.supplierSnapshot?.name || grn?.supplier?.supplierName || po?.supplier?.supplierName || "";
   const link = (to, label) => <Link as={RouterLink} to={to} textDecoration="underline">{label}</Link>;
+  // Only what the inspector needs about the receipt (owner 2026-11-16, as the GRN page): the GRN, who it came from,
+  // when, and whether it is inspected; the challan and lot only when noted. The PO is in the right panel's connections;
+  // who received it is on the GRN. (Three author's columns: ERPNext's two-column form pours them evenly)
   const receiptColumns = grn ? [
     [
       { name: "grn", label: "GRN", display: link(docUrlOf("grn", id), grn.grnNumber) },
       { name: "supplier", label: "Supplier", value: supplierName },
-      { name: "purchaseOrder", label: "Purchase Order", display: poId ? link(viewUrlOf("po", poId), po?.poNumber || "Open") : null },
     ],
     [
       { name: "receiptDate", label: "Received on", value: formatDate(grn.receiptDate) },
-      { name: "receivedBy", label: "Received by", value: nameOf(grn.receivedBy) || nameOf(grn.createdBy) },
-      { name: "challanNumber", label: "Challan no.", value: grn.challanNumber },
+      { name: "qualityCheckRequired", label: "Inspection", value: grn.qualityCheckRequired === false ? "Not required" : "Required" },
     ],
     [
-      { name: "qualityCheckRequired", label: "Inspection", value: grn.qualityCheckRequired === false ? "Not required" : "Required" },
-      { name: "lotNumber", label: "Lot number", value: grn.lotNumber },
+      { name: "challanNumber", label: "Challan no.", hideEmpty: true, value: grn.challanNumber },
+      { name: "lotNumber", label: "Lot number", hideEmpty: true, value: grn.lotNumber },
     ],
   ] : [];
 
@@ -420,11 +422,6 @@ export default function QualityCheckDoc() {
       </FieldSection>
       <FieldSection label={`Lines (${items.length})`} id="qc-lines">
         <ItemsGrid mode={editing ? "edit" : "read"} columns={lineColumns} rows={items} emptyText="No lines" errorLine={lineError} renderBelow={editing ? undefined : (l, i) => afterQcRowOf(grn, i)} />
-        {editing && (
-          <Text fontSize="xs" color="fg.subtle" mt={2}>
-            Type the rejected quantity; the rest is accepted. A line with nothing rejected is accepted as it is. ✓ / ✗ fill accept all / reject all.
-          </Text>
-        )}
       </FieldSection>
       <FieldSection label="Retest (sent back by the manager)" hidden={!retestLines.length} id="qc-retest">
         <ItemsGrid
@@ -445,7 +442,6 @@ export default function QualityCheckDoc() {
           ]}
         />
         <Input mt={2} size="sm" aria-label="Retest note" placeholder="Retest note (optional), e.g. re-measured: within tolerance" value={retestNote} onChange={(e) => setRetestNote(e.target.value)} isDisabled={!can.retest} />
-        <Text fontSize="xs" color="fg.subtle" mt={1}>Enter passed or failed; the other is the rest. Passed goods leave quarantine into stock; failed goods go back on the purchase return.</Text>
       </FieldSection>
       {!editing && <AfterQcSection grn={grn} id="qc-after" />}
       <FieldSection label="Inspection" hidden={!editing && !grn.qualityCheckDate && !grn.qualityCheckNotes}>
@@ -504,8 +500,12 @@ export default function QualityCheckDoc() {
 
   return (
     <DocPage
+      // ERPNext's desk look, as the GRN page (owner 2026-11-16), with its right panel kept: the history and the connected
+      // documents (GRN, PO, purchase return); no help sentences under the tables
+      look="erp"
+      breadcrumbs={[{ label: "Inventory" }, { label: "Quality Check", to: BASE }]}
       title={`QC · ${grn.grnNumber}`}
-      subtitle={[supplierName, po?.poNumber].filter(Boolean).join(" · ")}
+      subtitle={supplierName || undefined}
       indicator={<StatusIndicator docType="grn" doc={grn} size="md" />}
       primaryAction={primaryAction}
       secondaryAction={secondaryAction}
@@ -517,7 +517,12 @@ export default function QualityCheckDoc() {
       tabs={tabs}
       meta={meta}
       sideBelow={connections}
-      activity={<ActivityFeed docType="grn" docId={id} queryKey={[...qk.inventory.grn.detail(id), "activity"]} />}
+      activity={(
+        <>
+          <DocTimeline docId={id} testId="qc-comments" commentsOnly />
+          <ActivityFeed docType="grn" docId={id} queryKey={[...qk.inventory.grn.detail(id), "activity"]} />
+        </>
+      )}
     />
   );
 }

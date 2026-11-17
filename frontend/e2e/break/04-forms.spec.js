@@ -169,7 +169,7 @@ test("GRN form: received -10 is refused and nothing is saved", async ({ team, ad
   await row.getByRole("textbox", { name: /^Batch/ }).fill("NG1");
   await row.getByRole("button", { name: "Select location" }).click();
   await store.getByRole("menuitem", { name: seed.bin.name }).click();
-  await store.getByRole("button", { name: "Send to QC" }).click();
+  await store.getByRole("button", { name: "Save Draft" }).click();
   await store.waitForTimeout(1500);
   const grns = rowsOf(await sanjay.get("/inventory/grn", { limit: 50 })).filter((g) => String(g.purchaseOrder?._id || g.purchaseOrder) === poId);
   for (const g of grns) for (const l of g.items) expect(l.receivedQty).toBeGreaterThan(0);

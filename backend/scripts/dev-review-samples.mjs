@@ -70,6 +70,32 @@ if (phase === 'rfq') {
     out.push(`stopped: ${e.message}`);
   }
 }
+if (phase === 'qr') {
+  try {
+    // A Quotation Review: MR-2026-0002 approved, its two boards to three paper suppliers, three quotes, sent for review
+    const [{ id: mrUuid }] = (await owner.query(`select id from documents where doc_type = 'MR' and number = 'MR-2026-0002'`)).rows;
+    const mrId = legacyId(mrUuid);
+    await api('POST', `/inventory/material-requisition/${mrId}/approve`, { comment: 'Approved: December cartons' }).catch((e) => out.push(`approve: ${e.message}`));
+    await api('POST', `/inventory/material-requisition/${mrId}/send-for-rfq`).catch((e) => out.push(`send for RFQ: ${e.message}`));
+    const mr = await api('GET', `/inventory/material-requisition/${mrId}`);
+    const names = ['Arham Papers', 'Asian Papers', 'Shree Gajanan Paper Corporation'];
+    const suppliers = await Promise.all(names.map(supplierId));
+    const rfq = await api('POST', '/inventory/rfq', { materialRequisition: mrId, validUntil: day(6), suppliers: suppliers.map((supplier) => ({ supplier })),
+      items: mr.items.map((l, i) => ({ itemType: l.itemType, item: l.item, itemName: l.itemName, quantity: l.quantity, unit: l.unit, mrItemIndex: i })).filter((l) => l.itemType === 'paper') });
+    await api('POST', `/inventory/rfq/${rfq._id}/send`, { sendVia: 'manual' });
+    const sent = await api('GET', `/inventory/rfq/${rfq._id}`);
+    const offers = [{ rates: [16.2, 15.8], freight: 2500, terms: 'net_30', ref: 'AP/Q/2614', lead: 5 }, { rates: [15.6, 16.1], freight: 4000, terms: 'net_45', ref: 'ASN/1187', lead: 8 }, { rates: [16.9, 16.4], freight: 0, terms: 'advance', ref: 'SGP-77', lead: 3 }];
+    for (const [i, supplier] of suppliers.entries()) {
+      const o = offers[i];
+      await api('POST', `/inventory/rfq/${rfq._id}/quote`, { supplier, validUntil: day(30), quoteReference: o.ref, paymentTerms: o.terms, freightCharges: o.freight, leadTimeDays: o.lead,
+        items: sent.items.map((it, k) => ({ rfqItemIndex: k, itemName: it.itemName, quotedQty: it.quantity, unit: it.unit, rate: o.rates[k] ?? 16, gstRate: 12 })) });
+    }
+    const review = await api('POST', `/inventory/rfq/${rfq._id}/send-for-review`, { note: 'Asian is cheapest on the 23.5 x 41.5 board; Arham delivers in 5 days with lower freight' });
+    out.push(`${sent.rfqNumber}: 3 quotes; Quotation Review ${review?.csNumber ?? review?.quotationReview?.csNumber ?? '(made)'}`);
+  } catch (e) {
+    out.push(`stopped: ${e.message}`);
+  }
+}
 if (phase === 'review') try {
   // 1. Waiting for review: board, inks and film for next month, with a comment
   const a = await mr('Board and inks for the December carton orders', [['PAPM00340', 4000], ['PAPM00344', 2500], ['INK00002', 25], ['INK00003', 25], ['FLM00002', 120]], 10);

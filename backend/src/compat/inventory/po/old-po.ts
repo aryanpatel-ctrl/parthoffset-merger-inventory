@@ -78,6 +78,8 @@ export interface PoExtras {
   rfqNumber: string | null;
   review: { id: string; number: string | null; status: string } | null;
   grns: { id: string; number: string | null; status: string }[];
+  /** By PO line: what GRNs not yet checked (a draft, at QC) are receiving, in the line's unit, and their numbers */
+  openGrns?: Map<string, { quantity: number; numbers: string }>;
   createdBy: unknown; createdAt: unknown; updatedAt: unknown;
   heldBy: unknown;
   cancelled: { by: unknown; at: unknown; reason: string | null } | null;
@@ -115,7 +117,17 @@ const message = (rows: PoExtras['messages'], channel: string) => {
 
 /** The PO as the current app's GET /:id answers it (populated: supplier, MR, RFQ, review, GRNs, users) */
 export const oldPo = (po: Row & { lines: PlatformPoLine[] }, x: PoExtras) => {
-  const lines = po.lines.map((l) => ({ ...oldPoLine(l, x.items.get(l.itemId), !!po.isInterState), jobCancelled: (l.mrLineId && x.jobCancelled?.get(l.mrLineId)) || null }));
+  const lines = po.lines.map((l) => {
+    const line = oldPoLine(l, x.items.get(l.itemId), !!po.isInterState);
+    // Still open to receive (owner 2026-11-16): what is pending less what GRNs not yet checked already hold (the server
+    // refuses more: GrnService.lineValues); a new GRN offers this, and names those GRNs
+    const open = x.openGrns?.get(l.id);
+    const inOpenGrnsQty = open ? round(open.quantity) : 0;
+    return {
+      ...line, jobCancelled: (l.mrLineId && x.jobCancelled?.get(l.mrLineId)) || null,
+      inOpenGrnsQty, openGrnNumbers: open?.numbers ?? null, openToReceiveQty: Math.max(0, round(line.pendingQty - inOpenGrnsQty)),
+    };
+  });
   const subtotal = round2(po.lines.reduce((t, l) => t + l.quantity * l.rate, 0));
   const taxable = Number(po.taxableAmount) || 0;
   const charges = round2((Number(po.freightCharges) || 0) + (Number(po.packingCharges) || 0) + (Number(po.otherCharges) || 0));

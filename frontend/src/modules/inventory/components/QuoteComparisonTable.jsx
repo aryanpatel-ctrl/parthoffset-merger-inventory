@@ -504,12 +504,8 @@ export default function QuoteComparisonTable({
   return (
     <Box>
       {canSelect && onAwardSplit && quotes.length > 1 && (
-        <Flex justify="space-between" align="center" gap={3} mb={2} flexWrap="wrap">
-          <Text fontSize="xs" color="fg.subtle">
-            {splitting
-              ? "Type the quantity each supplier gets on each line. A line may be awarded in part; the rest stays to buy on the MR."
-              : "One supplier for everything: Select. Several suppliers on the same line (capacity, two sources): Split award."}
-          </Text>
+        // Only the buttons: no help sentence beside them (owner 2026-11-16: extra text confuses)
+        <Flex justify="flex-end" align="center" gap={3} mb={2} flexWrap="wrap">
           <HStack spacing={2}>
             {splitting ? (
               <>

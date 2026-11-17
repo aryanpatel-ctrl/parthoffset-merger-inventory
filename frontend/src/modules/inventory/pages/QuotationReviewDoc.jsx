@@ -3,7 +3,7 @@ import { Link as RouterLink, useNavigate, useParams } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
 import {
   AlertDialog, AlertDialogBody, AlertDialogContent, AlertDialogFooter, AlertDialogHeader, AlertDialogOverlay,
-  Box, Button, Center, Flex, Link, Spinner, Table, Tbody, Td, Text, Th, Thead, Tr, VStack, useBreakpointValue,
+  Box, Button, Center, Flex, Link, Spinner, Table, Tbody, Td, Text, Th, Thead, Tr, VStack,
 } from "@chakra-ui/react";
 import { qk, useDocQuery, useDocMutation, getErrorMessage } from "../../../api/query";
 import { quotationReviewService, inventorySettingsService } from "../../../api/services/inventoryModule.service";
@@ -11,71 +11,23 @@ import { usePermission } from "../../../hooks/usePermission";
 import { useCustomToast } from "../../../hooks/useCustomToast";
 import { useUser } from "../../../Admin/context/UserContext";
 import {
-  DocPage, StatusIndicator, FieldSection, FieldGrid, ConnectionsPanel, ActivityFeed,
+  DocPage, StatusIndicator, FieldSection, FieldGrid, ItemsGrid, ActivityFeed,
   formatDate, formatDateTime, formatQty, plural,
 } from "../../../shared/doc";
 import { ReasonDialog, QuoteComparisonTable, RfqFallbackPanel, StepBar } from "../components";
-import { openAwardsText } from "../components/RfqFallbackPanel";
 import useStepView from "../hooks/useStepView";
 import useInventoryEnums from "../hooks/useInventoryEnums";
 import { csPageStepsOf } from "../utils/stepView.js";
 import { docUrlOf, viewUrlOf, poLabelOf } from "../utils/docLifecycle";
 import { isQuoteExpired, formatMoney, partyNameOf, awardFigures, awardText } from "../utils/quoteCompare.js";
-import { CS_BASE, snapshotQuotesOf, snapshotLabel, historyText, lastHistory } from "../utils/quotationReview.js";
+import DocTimeline from "../../../shared/doc/DocTimeline";
+import { CS_BASE, snapshotQuotesOf, historyText, lastHistory } from "../utils/quotationReview.js";
 
 const nameOf = (u) => (u && typeof u === "object" ? u.name || u.userName || u.email : "") || "";
 const idOf = (v) => (v && typeof v === "object" ? v._id : v) || null;
 const sameId = (a, b) => !!idOf(a) && String(idOf(a)) === String(idOf(b));
 /** The sender of a review selects on it only with the own right (by role, user decision 2026-10-25) */
 const selfReviewText = (right) => `You sent this for review: only a role with '${right}' may select the supplier on it`;
-
-/** Notice line (UI standard §3.2): where the CS stands and what the reader does next */
-const csNotice = (cs, { pos, selfBlocked, ownRight, canAct, awardNames, rfq, needsDecision, openText }) => {
-  if (!cs) return null;
-  const by = (u) => (nameOf(u) ? ` by ${nameOf(u)}` : "");
-  const sent = lastHistory(cs, ["sent_for_review"]);
-  const sentBy = cs.sentBy || sent?.by;
-  const sentAt = cs.sentAt || sent?.at;
-  switch (cs.status) {
-    case "pending_review": {
-      const remark = sent?.comment || cs.remarks;
-      const lead = `Sent for review${by(sentBy)}${sentAt ? ` on ${formatDateTime(sentAt)}` : ""}${cs.version > 1 ? ` (version ${cs.version})` : ""}${remark ? `: ${remark}` : ""}.`;
-      // Said plainly (user, 2026-10-25): who cannot act here and who can
-      if (selfBlocked) return { color: "orange", text: `${lead} ${selfReviewText(ownRight)}. Ask a reviewer, or log in as one.` };
-      return { color: "orange", text: `${lead} ${canAct ? "Compare the quotes and select a supplier (or split the award), or send it back to the buyer." : "Waiting for a reviewer to select a supplier."}` };
-    }
-    case "selected": {
-      const h = lastHistory(cs, ["selected", "reawarded"]);
-      const who = awardNames.length ? awardNames.join(", ") : "a supplier";
-      return { color: "blue", text: `Supplier selected: ${who}${by(h?.by || cs.selectedBy)}${h?.at || cs.selectedAt ? ` on ${formatDate(h?.at || cs.selectedAt)}` : ""}. ${canAct ? "Send for PO next (a draft purchase order per supplier)." : "Waiting to be sent for PO."}` };
-    }
-    case "sent_for_po": {
-      // Said as it happened (a PO closed short is not a cancelled PO): "PO-… was closed short: 30 Pcs will not come"
-      if (needsDecision) return { color: "orange", text: `${openText || "Part of the awarded quantity is not ordered"}. Give it to another supplier on this review or release it to a new RFQ.` };
-      const segments = [`Sent for PO${(() => { const h = lastHistory(cs, ["sent_for_po"]); return h?.at ? ` on ${formatDate(h.at)}` : ""; })()}: `];
-      pos.forEach((p, i) => {
-        if (i) segments.push(", ");
-        segments.push({ label: poLabelOf(p), to: docUrlOf("po", p._id) });
-      });
-      segments.push(pos.some((p) => !p.poNumber) ? ". The buyer checks each draft PO and sends it to the supplier." : ".");
-      return { color: "green", segments };
-    }
-    case "returned": {
-      const h = lastHistory(cs, ["sent_back"]);
-      return { color: "yellow", segments: [
-        `Sent back to the buyer${by(h?.by || cs.returnedBy)}${h?.at || cs.returnedAt ? ` on ${formatDate(h?.at || cs.returnedAt)}` : ""}${h?.comment || cs.returnRemark ? `: ${h?.comment || cs.returnRemark}` : ""}. The buyer changes the quotes on `,
-        { label: rfq?.rfqNumber || "the RFQ", to: viewUrlOf("rfq", idOf(cs.vendorRFQ) || rfq?._id) },
-        " and sends it for review again (a new version).",
-      ] };
-    }
-    case "cancelled": {
-      const h = lastHistory(cs, ["cancelled"]);
-      return { color: "red", text: `Cancelled${by(h?.by || cs.cancelledBy)}${h?.at || cs.cancelledAt ? ` on ${formatDate(h?.at || cs.cancelledAt)}` : ""}${h?.comment || cs.cancelReason ? `: ${h?.comment || cs.cancelReason}` : ""}.` };
-    }
-    default:
-      return null;
-  }
-};
 
 /**
  * Quotation Review (Comparative Statement) document page: /admin/inventory/quotation-review/:id. The buyer sends an
@@ -164,7 +116,7 @@ export default function QuotationReviewDoc() {
   const mutation = useDocMutation((fn, ...args) => fn(...args), { entity: qk.inventory.quotationReview, id, invalidate: "quotationReview", writeDoc: false });
   const act = mutation.run;
   const [busyKey, setBusyKey] = useState(null);
-  const [dialog, setDialog] = useState(null); // "sendBack" | "cancel" | "undo"
+  const [dialog, setDialog] = useState(null); // "sendBack" | "undo"
   const [poConfirm, setPoConfirm] = useState(false);
   const poBackRef = useRef();
   const poRunning = useRef(false);
@@ -188,7 +140,6 @@ export default function QuotationReviewDoc() {
   }).catch(toastError("Could not save the award"));
   const undoSelection = (reason) => run("undo", () => act(quotationReviewService.undoSelection, id, { reason }), { success: ["Selection undone", "Compare the quotes and select again"], done: () => setDialog(null) });
   const sendBack = (remark) => run("sendBack", () => act(quotationReviewService.sendBack, id, { remark }), { success: ["Sent back", "The buyer can change the quotes and send it again"], done: () => setDialog(null) });
-  const cancel = (reason) => run("cancel", () => act(quotationReviewService.cancel, id, { reason }), { success: ["Cancelled", `${cs?.csNumber} was cancelled`], done: () => setDialog(null) });
 
   // Awarded lines where the supplier offers another spec: Send for PO accepts them on the MR as substitutes
   const awardedQuoteIds = new Set(openAwards.map((a) => String(idOf(a.quote))));
@@ -233,7 +184,6 @@ export default function QuotationReviewDoc() {
   const canSendForPo = allowed("sendForPo", canAct && status === "selected" && openAwards.some((a) => !a.releasedFrom));
   const canUndo = allowed("undoSelection", canAct && status === "selected" && !awards.some((a) => a.purchaseOrder || a.releasedFrom));
   const canSendBack = allowed("sendBack", canAct && status === "pending_review");
-  const canCancel = allowed("cancel", canAct && ["pending_review", "selected", "returned"].includes(status));
   const canFallback = allowed("reaward", canAct) || allowed("dropAward", canAct);
 
   let primaryAction = null;
@@ -242,20 +192,15 @@ export default function QuotationReviewDoc() {
   const disabled = (label, why = blockedWhy) => ({ label, onClick: () => {}, isDisabled: true, tooltip: why || "Not possible now" });
   if (cs && status === "pending_review") {
     secondaryAction = canSendBack ? { label: "Send back…", onClick: () => setDialog("sendBack") } : disabled("Send back…");
-    extraActions.push(canCancel ? { label: "Cancel…", danger: true, onClick: () => setDialog("cancel") } : disabled("Cancel…"));
-  }
-  if (cs && status === "returned") {
-    extraActions.push(canCancel ? { label: "Cancel…", danger: true, onClick: () => setDialog("cancel") } : disabled("Cancel…"));
   }
   if (cs && status === "selected") {
     primaryAction = canSendForPo ? { label: "Send for PO", onClick: () => setPoConfirm(true), shortcut: "mod+s" } : disabled("Send for PO", blockedWhy || "Nothing left to send for PO");
-    extraActions.push(canUndo ? { label: "Undo selection…", onClick: () => setDialog("undo") } : disabled("Undo selection…", blockedWhy || "A purchase order was made from this selection"));
     // Only a review still pending goes back to the buyer: undo the selection first
     secondaryAction = disabled("Send back…", blockedWhy || "Undo the selection first: only a review pending a decision can be sent back");
-    extraActions.push(canCancel ? { label: "Cancel…", danger: true, onClick: () => setDialog("cancel") } : disabled("Cancel…", blockedWhy || "A purchase order was made from this review"));
   }
+  // No Cancel… and no Undo selection… in the head (owner 2026-11-16): a review is cancelled from the Quotation Review
+  // list (the icon in Actions); a selection is undone from the selected supplier's ⋮ menu in the comparison
 
-  const notice = csNotice(cs, { pos, selfBlocked: selfBlocked && ["pending_review", "selected"].includes(status), ownRight: ownReviewRight, canAct, awardNames, rfq, needsDecision, openText: openAwardsText(fallbackRfq) });
 
   // ---------------------------------------------------------------- body
   const link = (to, label) => <Link as={RouterLink} to={to} textDecoration="underline">{label}</Link>;
@@ -285,9 +230,7 @@ export default function QuotationReviewDoc() {
 
   const compare = (
     <FieldSection id="cs-compare" label={`Compare (${plural(frozenQuotes.length, "quote")})`}>
-      <Text fontSize="xs" color="fg.subtle" mb={2} data-testid="cs-snapshot-label">
-        Figures {snapshotLabel(cs)}. Where a quotation changed since, the figure now is shown under it.
-      </Text>
+      {/* No explanation line over the comparison (owner 2026-11-16: extra text confuses); the version is in Activity */}
       {frozenQuotes.length ? (
         <QuoteComparisonTable
           quotes={frozenQuotes}
@@ -382,65 +325,25 @@ export default function QuotationReviewDoc() {
         <FieldGrid mode="read" columns={detailColumns} />
       </FieldSection>
       <FieldSection label={`Items (${items.length})`}>
-        <Box overflowX="auto" border="1px solid" borderColor="gray.200" borderRadius="md">
-          <Table size="sm" aria-label="Items in this review">
-            <Thead bg="gray.50"><Tr><Th fontSize="xs">Item</Th><Th fontSize="xs" isNumeric>Qty</Th></Tr></Thead>
-            <Tbody>
-              {(cs?.snapshot?.lines?.length ? cs.snapshot.lines : items).map((l, i) => (
-                <Tr key={l.rfqItemId || l._id || i}>
-                  <Td fontSize="sm">{l.itemName}</Td>
-                  <Td fontSize="sm" isNumeric>{formatQty(l.quantity, l.unit)}</Td>
-                </Tr>
-              ))}
-            </Tbody>
-          </Table>
-        </Box>
+        <ItemsGrid label="Items in this review" mode="read" rows={cs?.snapshot?.lines?.length ? cs.snapshot.lines : items} rowKey={(l, i) => l.rfqItemId || l._id || i} columns={[
+          { key: "itemName", label: "Item", render: (l) => l.itemName },
+          { key: "quantity", label: "Qty", align: "right", render: (l) => formatQty(l.quantity, l.unit) },
+        ]} />
       </FieldSection>
     </>
   );
 
-  const history = (
-    <FieldSection label="Review history" id="cs-history">
-      {(cs?.history || []).length ? (
-        <VStack align="stretch" spacing={2} data-testid="cs-history">
-          {[...(cs.history || [])].sort((a, b) => new Date(a.at) - new Date(b.at)).map((h, i) => (
-            <Box key={`${h.type}-${h.at}-${i}`} fontSize="sm" borderBottom="1px solid" borderColor="border.default" pb={2}>
-              <Text color="fg.default">{historyText(h)}{nameOf(h.by) ? ` · ${nameOf(h.by)}` : ""}</Text>
-              <Text fontSize="xs" color="fg.subtle">{formatDateTime(h.at)}</Text>
-              {h.comment && <Text fontSize="sm" color="fg.muted" whiteSpace="pre-wrap">{h.comment}</Text>}
-            </Box>
-          ))}
-        </VStack>
-      ) : <Text fontSize="sm" color="fg.muted">Nothing yet.</Text>}
-    </FieldSection>
-  );
-
-  const tabs = [
-    { key: "compare", label: "Comparison", content: compare },
-    { key: "details", label: "Details", content: details },
-    { key: "history", label: "History", content: history },
-  ];
+  // One page, no tabs and no notice line (owner 2026-11-16): the comparison, then the details under it; who did what,
+  // the remarks and reasons are in the Activity log, why a button is greyed out is on the button
+  const tabs = [{ key: "review", label: "Review", content: <>{compare}{details}</> }];
 
   // ---------------------------------------------------------------- side panel
-  const connections = cs && (
-    <ConnectionsPanel variant="side" groups={[
-      { label: "Source", items: [
-        { label: "Vendor RFQ", count: rfqId ? 1 : 0, docs: rfqId ? [{ label: rfqNumber || "Open", to: viewUrlOf("rfq", rfqId) }] : [] },
-        { label: mrs.length > 1 ? "Material Requisitions" : "Material Requisition", count: mrs.length, docs: mrs.map((m) => ({ label: m.requisitionNo || "Open", to: viewUrlOf("mr", m._id) })) },
-      ] },
-      { label: "Purchase", items: [
-        { label: "Purchase Orders", count: pos.length, docs: pos.map((p) => ({ label: poLabelOf(p), to: docUrlOf("po", p._id) })) },
-      ] },
-    ]} />
-  );
   const meta = cs ? [...(cs.history || [])].sort((a, b) => new Date(a.at) - new Date(b.at)).map((h, i) => ({
     key: `${h.type}-${i}`, text: `${historyText(h)}${nameOf(h.by) ? ` by ${nameOf(h.by)}` : ""}`, at: h.at, comment: h.comment || undefined,
   })) : [];
-  const sidePanelShown = useBreakpointValue({ base: false, lg: true }, { ssr: false });
 
   const dialogProps = {
     sendBack: { title: `Send ${cs?.csNumber || "this review"} back to the buyer?`, prompt: "The RFQ opens again for the buyer: quotes and suppliers can be changed, then it is sent for review again as a new version. Your remark is kept in the history.", placeholder: "What should the buyer do? (e.g. get a better rate from Alpha)", confirmLabel: "Send back", closeLabel: "Keep", colorScheme: "orange", minLength: 5, onConfirm: sendBack },
-    cancel: { title: `Cancel ${cs?.csNumber || "this review"}?`, prompt: "The review ends here and nothing is selected. The RFQ opens again for the buyer. The reason is kept in the history.", placeholder: "Why (e.g. the requirement was dropped)", confirmLabel: "Cancel review", closeLabel: "Keep", colorScheme: "red", minLength: 5, onConfirm: cancel },
     undo: { title: "Undo the supplier selection?", prompt: "No PO is made yet. The review goes back to Pending review and a supplier can be selected again (also a split). The undo is kept in the history.", placeholder: "Why (e.g. the supplier raised the price)", confirmLabel: "Undo selection", closeLabel: "Keep", colorScheme: "orange", minLength: 5, onConfirm: undoSelection },
   };
   const current = dialog ? dialogProps[dialog] : null;
@@ -464,19 +367,31 @@ export default function QuotationReviewDoc() {
   return (
     <>
       <DocPage
+        // ERPNext's desk look, as Review and Vendor RFQ (owner 2026-11-16): the numbered steps on top, ERPNext's tabs, no
+        // right sidebar and no connections boxes (the RFQ and MR are named in the head), Comments above its own Activity
+        look="erp"
+        breadcrumbs={[{ label: "Inventory" }, { label: "Quotation Review", to: "/admin/inventory/quotation-review" }]}
+        steps={(
+          <Box px={{ base: 2, md: "36px" }} pt="15px">
+            <StepBar stepView={stepView} docType="quotationReview" currentStatus={status} steps={pageSteps.steps} doc={cs} metaOf={(n) => (n === 1 ? { at: cs.sentAt || sentEntry?.at, by: nameOf(cs.sentBy || sentEntry?.by) } : { at: poSentEntry?.at, by: nameOf(poSentEntry?.by) })} />
+          </Box>
+        )}
+        sidebar={false}
         title={cs.csNumber}
-        subtitle={[rfqNumber, mrs.map((m) => m.requisitionNo).filter(Boolean).join(", ")].filter(Boolean).join(" · ") || undefined}
         indicator={<StatusIndicator docType="quotationReview" doc={cs} size="md" />}
         primaryAction={primaryAction}
         secondaryAction={secondaryAction}
         extraActions={extraActions}
         busy={!!busyKey}
-        notice={notice}
         stepBar={<StepBar stepView={stepView} docType="quotationReview" currentStatus={status} steps={pageSteps.steps} doc={cs} metaOf={(n) => (n === 1 ? { at: cs.sentAt || sentEntry?.at, by: nameOf(cs.sentBy || sentEntry?.by) } : { at: poSentEntry?.at, by: nameOf(poSentEntry?.by) })} />}
         tabs={bodyStep === 1 ? tabs : undefined}
         meta={meta}
-        sideBelow={connections}
-        activity={<ActivityFeed docType="quotationReview" docId={id} queryKey={[...qk.inventory.quotationReview.detail(id), "activity"]} hideTypes={sidePanelShown ? HIDDEN_WITH_SIDE_PANEL : undefined} />}
+        activity={(
+          <>
+            <DocTimeline docId={id} testId="qr-comments" commentsOnly />
+            <ActivityFeed docType="quotationReview" docId={id} queryKey={[...qk.inventory.quotationReview.detail(id), "activity"]} />
+          </>
+        )}
       >
         {bodyStep === 2 ? sentForPo : null}
       </DocPage>
@@ -525,4 +440,3 @@ export default function QuotationReviewDoc() {
   );
 }
 
-const HIDDEN_WITH_SIDE_PANEL = [];

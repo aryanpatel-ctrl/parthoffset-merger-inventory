@@ -1,13 +1,14 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { useNavigate, useParams, useSearchParams } from "react-router-dom";
-import { Box, Button, Center, Flex, Link, Spinner, Text, useBreakpointValue } from "@chakra-ui/react";
+import { Box, Button, Center, Flex, Link, Spinner, Text } from "@chakra-ui/react";
+import { Link as RouterLink } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
 import { qk, useFormDocQuery, useDocActions, useInvalidate, getErrorMessage } from "../../../api/query";
 import { purchaseOrderService } from "../../../api/services/inventoryModule.service";
 import { usePermission } from "../../../hooks/usePermission";
 import { useCustomToast } from "../../../hooks/useCustomToast";
 import {
-  DocPage, StatusIndicator, FieldSection, FieldGrid, ConnectionsPanel, ActivityFeed, formatDate, formatNumber,
+  DocPage, StatusIndicator, FieldSection, FieldGrid, ItemsGrid, ActivityFeed, formatDate, formatNumber,
 } from "../../../shared/doc";
 import CustomSupplierModel from "../../../shared/components/modals/CustomSupplierModel";
 import { poLateNote, withJobCancelledNote, withLateNote, withOverdueNote } from "../utils/lateDelivery";
@@ -24,6 +25,8 @@ import { docUrlOf, viewUrlOf, poLabelOf, isPoOpenForReceipt as openForReceipt, P
 import { poSourceOf } from "../utils/poSource";
 import useInventoryEnums from "../hooks/useInventoryEnums";
 import AttachmentsPanel from "../components/AttachmentsPanel";
+import useGrnDraft from "../hooks/useGrnDraft";
+import DocTimeline from "../../../shared/doc/DocTimeline";
 
 const BASE = "/admin/inventory/purchase-order";
 // ?edit=1: the page is in edit mode (the old /purchase-order/edit/:id redirects here with it)
@@ -40,7 +43,6 @@ const SENT_TEXT = {
 const istDay = (d) => Math.floor((new Date(d).getTime() + 5.5 * 36e5) / 864e5);
 const daysLate = (promised, asked) => (promised && asked ? Math.max(0, istDay(promised) - istDay(asked)) : 0);
 const nameOf = (u) => (u && typeof u === "object" ? u.name || u.userName || u.email : "") || "";
-const idOf = (v) => (v && typeof v === "object" ? v._id : v) || null;
 // Goods can be received (openForReceipt): the shared rule in utils/docLifecycle.js, also used by the PO list
 
 /**
@@ -189,6 +191,8 @@ export default function PurchaseOrderDoc({ preview = false } = {}) {
   const canRevise = SENT.includes(status) && can.send;
   const canShortClose = status === "partially_received" && can.approve && (po?.items || []).some((l) => openQtyOf(l) > 0);
   const canReceive = openForReceipt(po) && can.grn;
+  // New GRN: the draft is made at once and opens (owner 2026-11-16)
+  const grnDraft = useGrnDraft();
   const stepCanAct = !po || onHold ? {} : {
     1: (status === "draft" && (can.update || can.send || canHold)) || (status === "pending_approval" && can.approve),
     2: (status === "approved" && can.send) || canRevise || canShortClose || (SENT.includes(status) && canHold),
@@ -401,6 +405,8 @@ export default function PurchaseOrderDoc({ preview = false } = {}) {
     primaryAction = canActHere
       ? { label: "Edit", onClick: startEdit, shortcut: "mod+e" }
       : { label: "Edit", onClick: () => {}, isDisabled: true, tooltip: whyNoEdit };
+    // Receive against this PO (owner 2026-11-16: no connections box; ERPNext's Create › Purchase Receipt in the head)
+    if (canReceive) extraActions.push({ label: "New GRN", onClick: () => grnDraft.start(id), isLoading: grnDraft.busyPo === id });
   } else if (po) {
     extraActions.push({ label: "Cancel", onClick: cancelEdit });
     const holdButton = canHold ? { label: "Hold…", onClick: () => setDialog("hold"), isDisabled: dirty } : null;
@@ -484,16 +490,28 @@ export default function PurchaseOrderDoc({ preview = false } = {}) {
     />
   );
 
+  // ---------------------------------------------------------------- connected documents
+  // No right panel, no connections boxes and no MR / RFQ / review links in the head (owner 2026-11-16, as Review, Vendor
+  // RFQ and Quotation Review): the GRNs received against it are a table on Sent to supplier
+  const grns = (po?.grns || []).map((g) => (typeof g === "object" ? g : { _id: g }));
+  const grnTable = grns.length > 0 && (
+    <FieldSection label={`Goods received (${grns.length})`} id="po-grns">
+      <ItemsGrid label="Goods receipts of this PO" mode="read" rows={grns} rowKey={(g, i) => g._id || i} columns={[
+        { key: "grn", label: "GRN", render: (g) => <Link as={RouterLink} to={viewUrlOf("grn", g._id)} textDecoration="underline">{g.grnNumber || "Draft GRN"}</Link> },
+        { key: "status", label: "Status", render: (g) => <StatusIndicator docType="grn" doc={g} /> },
+      ]} />
+    </FieldSection>
+  );
+
+
   // ---------------------------------------------------------------- step bodies (each shows only its own data)
   const stepBody = po && ({
     // 1 Draft PO: what Send for PO (or Create PO) made, checked and changed here
     1: (
       <>
         <FieldSection>
+          {/* No Delivery address (owner 2026-11-16; the server keeps none: what was typed was lost on Save) */}
           <FieldGrid mode={fieldMode} columns={fields.header} errors={editor.errors} onChange={editor.change} emptyText="—" />
-          <Box mt={4}>
-            <FieldGrid mode={fieldMode} columns={fields.delivery} errors={editor.errors} onChange={editor.change} emptyText="—" />
-          </Box>
         </FieldSection>
         {itemsSection}
         <FieldSection label="Charges and totals">
@@ -505,9 +523,7 @@ export default function PurchaseOrderDoc({ preview = false } = {}) {
             {summaryBox}
           </Flex>
         </FieldSection>
-        <FieldSection label="Terms and notes">
-          <FieldGrid mode={fieldMode} columns={fields.notes} errors={editor.errors} onChange={editor.change} emptyText="—" />
-        </FieldSection>
+        {/* No Terms and notes section (owner 2026-11-16) */}
       </>
     ),
     // 2 Sent to supplier: how and when it went out, the supplier's tools (with Edit), and what was ordered
@@ -524,6 +540,7 @@ export default function PurchaseOrderDoc({ preview = false } = {}) {
         <FieldSection label="Total">
           <Flex justify="flex-end">{summaryBox}</Flex>
         </FieldSection>
+        {grnTable}
       </>
     ),
   }[bodyStep]);
@@ -539,44 +556,6 @@ export default function PurchaseOrderDoc({ preview = false } = {}) {
       )}
     </Flex>
   );
-
-  // ---------------------------------------------------------------- connections (side panel)
-  const mr = po?.materialRequisition && typeof po.materialRequisition === "object" ? po.materialRequisition : null;
-  const rfq = po?.linkedRfq && typeof po.linkedRfq === "object" ? po.linkedRfq : null;
-  const source = poSourceOf(po);
-  const grns = (po?.grns || []).map((g) => (typeof g === "object" ? g : { _id: g }));
-  const connections = po && (
-    <ConnectionsPanel variant="side" groups={[
-      { label: "Source", items: [
-        // Every MR it buys for (one line a job's MR: the shared paper's PO has several)
-        (() => {
-          const all = (po.materialRequisitions || []).filter((m) => idOf(m)).sort((a, b) => String(a.requisitionNo || "").localeCompare(String(b.requisitionNo || "")));
-          const list = all.length ? all : idOf(po.materialRequisition) ? [{ _id: idOf(po.materialRequisition), requisitionNo: mr?.requisitionNo }] : [];
-          return { label: "Material Requisition", count: list.length, docs: list.map((m) => ({ label: m.requisitionNo || "Open", to: viewUrlOf("mr", idOf(m)) })) };
-        })(),
-        // (a PO bought on an earlier RFQ's quote shows that RFQ below instead of an empty "Vendor RFQ")
-        !(source.earlier && source.rfq) && { label: "Vendor RFQ", count: idOf(po.linkedRfq) ? 1 : 0, docs: idOf(po.linkedRfq) ? [{ label: rfq?.rfqNumber || "Open", to: viewUrlOf("rfq", idOf(po.linkedRfq)) }] : [] },
-        // Bought on an earlier RFQ's quotation (re-order after a debit note / order increase): that RFQ, not edited by this PO
-        source.earlier && source.rfq && { label: "Vendor RFQ (quote reused)", count: 1, docs: [{ label: source.rfq.number || "Open", to: viewUrlOf("rfq", source.rfq.id) }] },
-        // The Quotation Review (CS) whose selection made this PO
-        idOf(po.quotationReview) && { label: "Quotation Review", count: 1, docs: [{ label: po.quotationReview?.csNumber || "Open", to: viewUrlOf("quotationReview", idOf(po.quotationReview)) }] },
-      ].filter(Boolean) },
-      { label: "Receiving", items: [
-        { label: "Goods Receipt Notes", count: grns.length, docs: grns.map((g) => ({ label: g.grnNumber || "GRN", to: viewUrlOf("grn", g._id), status: g.grnStatus })), onCreate: canReceive && !onHold ? () => navigate(`/admin/inventory/grn/create?poId=${id}`) : undefined, createLabel: "New GRN" },
-      ] },
-    ]} />
-  );
-
-  // ---------------------------------------------------------------- side panel
-  const meta = po && !preview ? [
-    { key: "created", text: `Created by ${nameOf(po.createdBy) || "someone"}`, at: po.createdAt },
-    po.rejectedAt && { key: "rejected", text: `Rejected by ${nameOf(po.rejectedBy) || "the approver"}`, at: po.rejectedAt, comment: po.rejectionReason },
-    po.sentToVendorAt && { key: "sent", text: `${SENT_TEXT[po.sentVia] || "Sent to the supplier"}${po.poNumber ? ` as ${po.poNumber}` : ""}`, at: po.sentToVendorAt },
-    po.vendorAcknowledgedAt && { key: "confirmed", text: `Confirmed by the supplier${po.supplierResponse?.via === "buyer" ? " (recorded by buyer)" : ""}`, at: po.vendorAcknowledgedAt },
-    po.cancelledAt && { key: "cancelled", text: `Cancelled by ${nameOf(po.cancelledBy) || "someone"}`, at: po.cancelledAt, comment: po.cancellationReason },
-    po.updatedAt && Math.abs(new Date(po.updatedAt) - new Date(po.createdAt)) > 10000 && { key: "edited", text: "Last changed", at: po.updatedAt },
-  ].filter(Boolean) : [];
-  const sidePanelShown = useBreakpointValue({ base: false, lg: true }, { ssr: false });
 
   const scheduleLine = scheduleFor !== null ? items[scheduleFor] : null;
   const dialogProps = useMemo(() => ({
@@ -612,6 +591,16 @@ export default function PurchaseOrderDoc({ preview = false } = {}) {
   return (
     <>
       <DocPage
+        // ERPNext's desk look, as Review, Vendor RFQ and Quotation Review (owner 2026-11-16): the numbered steps on top,
+        // no right sidebar, no connections boxes; Comments above its own Activity
+        look="erp"
+        breadcrumbs={[{ label: "Inventory" }, { label: "Purchase Order", to: BASE }]}
+        steps={(
+          <Box px={{ base: 2, md: "36px" }} pt="15px">
+            <StepBar stepView={stepView} docType="po" currentStatus={status} steps={pageSteps.steps} doc={po} showViewingLine={false} />
+          </Box>
+        )}
+        sidebar={false}
         title={preview ? "New draft PO" : poLabelOf(po)}
         subtitle={supplierNameOf(po)}
         indicator={<StatusIndicator docType="po" doc={po} dirty={dirty} isNew={preview} size="md" />}
@@ -621,15 +610,14 @@ export default function PurchaseOrderDoc({ preview = false } = {}) {
         busy={!!busyKey}
         notice={notice}
         stepBar={<StepBar stepView={stepView} docType="po" currentStatus={status} steps={pageSteps.steps} doc={po} showViewingLine={false} />}
-        meta={meta}
-        sideBelow={(
+        sideBelow={preview ? null : <AttachmentsPanel docType="po" docId={id} canEdit={can.update} isCancelled={status === "cancelled"} />}
+        dirty={dirty}
+        activity={preview ? null : (
           <>
-            {connections}
-            {!preview && <AttachmentsPanel docType="po" docId={id} canEdit={can.update} isCancelled={status === "cancelled"} />}
+            <DocTimeline docId={id} testId="po-comments" commentsOnly />
+            <ActivityFeed docType="po" docId={id} queryKey={[...qk.inventory.po.detail(id), "activity"]} />
           </>
         )}
-        dirty={dirty}
-        activity={preview ? null : <ActivityFeed docType="po" docId={id} queryKey={[...qk.inventory.po.detail(id), "activity"]} hideTypes={sidePanelShown ? HIDDEN_WITH_SIDE_PANEL : undefined} />}
       >
         {stepBody}
         {bottomLinks}
@@ -681,5 +669,3 @@ export default function PurchaseOrderDoc({ preview = false } = {}) {
   );
 }
 
-// With the side panel on screen, Activity leaves out what it already shows
-const HIDDEN_WITH_SIDE_PANEL = ["created", "edited"];

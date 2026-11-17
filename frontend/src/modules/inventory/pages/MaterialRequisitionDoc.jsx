@@ -1022,8 +1022,6 @@ export default function MaterialRequisitionDoc({ reviewMode = false } = {}) {
       <DocPage
         // Inventory › Review in ERPNext's desk look (owner 2026-11-16: the Review page first; the MR page stays as it is)
         look={reviewMode ? "erp" : undefined}
-        // The owner's text colour on the MR page too (2026-11-16)
-        textTone
         breadcrumbs={reviewMode ? [{ label: "Inventory" }, { label: "Review", to: "/admin/inventory/review" }] : undefined}
         docName={reviewMode ? reviewTitleOf(mr) : undefined}
         // The numbered step bar on top (owner 2026-11-16: "show the step bar 1, 2 …"), no right sidebar

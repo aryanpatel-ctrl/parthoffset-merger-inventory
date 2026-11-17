@@ -394,9 +394,12 @@ test("journey: Purchase Requisition → Review → RFQ → PO → Gate entry →
     // The total on screen = the API's
     await expect(page.getByText(money(po.totalAmount)).first()).toBeVisible();
 
+    // A new PO gets the default mode of transport (a setting): emptied here to see the send check
+    await api.put(`/inventory/purchase-order/${poId}`, { modeOfTransport: "" });
+    expect((await api.get(`/inventory/purchase-order/${poId}`)).modeOfTransport || "").toBe("");
+    await page.reload();
     await headBtn(page, "Edit").click();
     await head(page, "PO draft edit");
-    expect(po.modeOfTransport || "").toBe("");
     await page.getByRole("button", { name: "Send to supplier…" }).click();
     await expect(noticeOf(page)).toContainText("To send this PO, complete: Mode of transport");
     await expect(page.getByRole("dialog", { name: /Send the PO to/ })).toHaveCount(0);
@@ -464,8 +467,11 @@ test("journey: Purchase Requisition → Review → RFQ → PO → Gate entry →
       await row.getByRole("button", { name: "Select location" }).click();
       await page.getByRole("menuitem", { name: seed.bin.name }).click();
     }
-    await page.getByRole("button", { name: "Send to QC" }).dblclick();
+    // The form saves the draft; it is sent to Quality Check from its page (owner 2026-11-16: no Send to QC on the form)
+    await page.getByRole("button", { name: "Save Draft" }).dblclick();
     await expect(page).toHaveURL(/\/inventory\/grn\/[0-9a-f]{24}$/, { timeout: 15_000 });
+    await page.getByRole("button", { name: "Send to QC" }).dblclick();
+    await expect(page.getByRole("button", { name: "Open Quality Check" })).toBeVisible({ timeout: 15_000 });
     const grnId = page.url().split("/").pop();
     await expect(pillOf(page)).toHaveText("Pending QC");
     await head(page, "GRN pending QC");
@@ -674,7 +680,7 @@ test("GRN form: receiving more than the PO (and more than the gate entry) is sto
   await row.getByRole("textbox", { name: /^Batch/ }).fill("O1");
   await row.getByRole("button", { name: "Select location" }).click();
   await page.getByRole("menuitem", { name: seed.bin.name }).click();
-  await page.getByRole("button", { name: "Send to QC" }).click();
+  await page.getByRole("button", { name: "Save Draft" }).click();
   await page.waitForTimeout(2000);
   const shown = await toasts(page);
   console.log("GRN over-receipt:", shown, "refused:", log.refused, "url:", page.url());
