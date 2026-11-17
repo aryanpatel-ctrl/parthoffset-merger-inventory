@@ -11,8 +11,10 @@ export type HoldCause = 'stopped' | 'completed' | 'closed';
 /**
  * What a job holds of the stock, freed and held again (backend/docs/erpnext-gap-review.md W5; ERPNext: a Work Order's
  * reservation is released when it is Stopped, Completed or Closed, and made again when it goes on). The job's approved
- * MRs are what hold its stock: freeing closes them with the reason, holding again opens the ones it closed. An MR still
- * buying for the job (an open RFQ or purchase order) keeps its hold: said, not refused
+ * MRs are what hold its stock: freeing closes them with the reason, holding again opens the ones it closed (each line
+ * back in its old place in the queue). An MR still buying for the job (an open RFQ or purchase order) can't close: said,
+ * not refused. Either way a stopped, completed or closed job holds only its own goods, bought and received for it, and a
+ * stopped job keeps those through its closed MRs (owner 2026-11-17; ReservationService)
  */
 @Injectable()
 export class JobHoldsService {

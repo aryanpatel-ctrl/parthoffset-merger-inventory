@@ -26,7 +26,7 @@ import { legacyId, platformId } from '../../compat-ids';
 import { oldListQuery } from '../../compat-shapes';
 import { dayOf, defaultOrg, idIn, itemByName, itemRows, pageOf, people, person, read, refId, resolveItem, oldUnitOf, run } from '../shared';
 import {
-  cannotSubmit, changedInMeantime, decisionCounts, JobRef, mrListQuery, mrSteps, oldMr, oldMrActivity, oldMrMessage, oldMrStats, oldReviewHistory, oldReviewStats,
+  cannotSubmit, changedInMeantime, decisionCounts, holdSteps, JobRef, mrListQuery, mrSteps, oldMr, oldMrActivity, oldMrMessage, oldMrStats, oldReviewHistory, oldReviewStats,
   oldRfqPlan, PersonOf, PersonRef, platformDecision, platformTypeOf, PlatformMr, reviewLinesMessage, SALES_ORDER_MR_REFUSED,
 } from './old-mr';
 
@@ -753,6 +753,24 @@ export class CompatMrController {
     return oldOk('Sent back to Review', mr);
   }
 
+  /**
+   * Move hold: { lineId, reason } → the platform's move hold (owner 2026-11-17; the MR approver): the line gets its item's
+   * stock first, ahead of every other job's line, with the reason in the MR's history
+   */
+  @Post(':id/move-hold')
+  @RequirePermission(APPROVE)
+  @HttpCode(200)
+  @OldStatus({ 409: 400 })
+  async moveHold(@Auth() who: Principal, @Param('id') id: string, @Body() body: Body) {
+    const mr = await run(this.db, who, async (ctx) => {
+      const current = await this.mrOf(ctx, id);
+      const [lineId] = await this.lineIdsOf(ctx, [body?.lineId]);
+      if (!lineId || !current.lines.some((l) => l.id === lineId)) throw new CompatError(400, `That item is not on ${current.number}. Reload the MR.`);
+      return this.old(ctx, await inOldWords('decide', () => this.mrs.moveHold(ctx, who, current.id, lineId, text(body?.reason) ?? '')));
+    });
+    return oldOk('Hold moved: this item gets the stock first', mr);
+  }
+
   /** MR line ids the screens send (24-hex) as the platform's */
   private async lineIdsOf(ctx: Ctx, values: unknown): Promise<string[]> {
     const out: string[] = [];
@@ -790,7 +808,8 @@ export class CompatMrActivityController {
       };
       const linked = [...(await docsFor('rfq')), ...(await docsFor('po'))];
       const users = await people(ctx, [...history.map((h) => h.userId), ...linked.map((d) => d.createdBy)]);
-      const steps = mrSteps(history, (n) => mr.lines.find((l) => l.lineNo === n));
+      // Its steps, and what its lines hold as it changed (the hold history, owner 2026-11-17)
+      const steps = [...mrSteps(history, (n) => mr.lines.find((l) => l.lineNo === n)), ...holdSteps(history)];
       return oldMrActivity(steps, linked, (userId) => (userId ? { id: legacyId(userId) as string, name: users.get(userId)?.name ?? 'Unknown user' } : null), id);
     }));
   }

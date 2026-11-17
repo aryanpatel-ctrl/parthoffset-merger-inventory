@@ -294,8 +294,11 @@ export class JobDemandService {
     const mine = mrs.flatMap((m) => m.lines.map((l) => ({ l, closed: CLOSED_MR.includes(m.status) })));
     const returned = await this.issues.returnedOf(ctx, mine.map((x) => x.l.id));
     const figures = new Map<string, ItemFigures>();
-    for (const itemId of new Set(lines.map((l) => l.itemId))) {
-      const held = await this.reservations.allocation(ctx, itemId, h.plantId);
+    // Every item's holds in one read (gap 8: not one per item)
+    const itemIds = [...new Set(lines.map((l) => l.itemId))];
+    const all = await this.reservations.allocations(ctx, itemIds, [h.plantId]);
+    for (const itemId of itemIds) {
+      const held = all.get(`${itemId}|${h.plantId}`) as NonNullable<ReturnType<typeof all.get>>;
       const its = mine.filter((x) => x.l.itemId === itemId);
       const back = its.reduce((t, x) => t + (returned.get(x.l.id) ?? 0), 0);
       figures.set(itemId, { reserved: its.reduce((t, x) => t + (held.reserved.get(x.l.id) ?? 0), 0), issued: its.reduce((t, x) => t + x.l.issuedQty, 0) + back, returned: back });

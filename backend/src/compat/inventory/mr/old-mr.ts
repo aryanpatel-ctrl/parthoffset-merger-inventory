@@ -28,7 +28,7 @@ import { conditionsOn, OldListQuery } from '../../compat-shapes';
 
 export type PlatformMr = Awaited<ReturnType<MrService['get']>>;
 export type PlatformMrLine = PlatformMr['lines'][number];
-export interface ChangeEntry { action: string; changes: unknown; reason: string | null; userId: string | null; at: Date | string }
+export interface ChangeEntry { action: string; changes: unknown; reason: string | null; userId: string | null; at: Date | string; kind?: string | null; meta?: unknown }
 export interface PersonRef { _id: string; id: string; name: string | null }
 export type PersonOf = (userId: string | null | undefined) => PersonRef | null;
 type Row = Record<string, unknown>;
@@ -178,6 +178,8 @@ export interface MrStep {
   workflow: boolean;
   kind: 'major' | 'minor';
   change?: { field: string; label: string; from: string | null; to: string | null };
+  /** Written by the system (no one signed in: a batch found expired) */
+  system?: boolean;
 }
 
 /** The current app's activity field labels (activity.service FIELD_LABELS.mr) for the platform's MR fields */
@@ -296,6 +298,18 @@ export const mrSteps = (history: ChangeEntry[], lineOf: (lineNo: number) => { it
   });
   return out;
 };
+
+/**
+ * The MR's hold history (owner 2026-11-17; HoldHistoryService): each change to what a line holds, in its own words ("held
+ * 1,350 Sheets of FBB; 0 short"), its reason as the comment. Only in the activity: never a step of the review (the
+ * review page's version is its steps)
+ */
+export const holdSteps = (history: ChangeEntry[]): MrStep[] => history
+  .filter((h) => h.action === 'event' && h.kind === 'hold')
+  .map((h) => ({
+    type: 'hold', at: iso(h.at) as string, userId: h.userId, text: String((h.meta as { text?: string } | null)?.text ?? 'changed what a line holds'),
+    ...(h.reason ? { comment: h.reason } : {}), workflow: false, kind: 'major' as const, ...(h.userId ? {} : { system: true }),
+  }));
 
 /** The current app's reviewHistory (its length is the review page's version): the steps after the MR was made */
 export const oldReviewHistory = (steps: MrStep[], personOf: PersonOf) => steps
@@ -614,7 +628,7 @@ export const oldMrActivity = (
   actorOf: (userId: string | null) => { id: string | null; name: string } | null, docId: string,
 ) => {
   const entries: Row[] = steps.map((s) => ({
-    kind: s.kind, type: s.type, actor: actorOf(s.userId), at: s.at, text: s.text,
+    kind: s.kind, type: s.type, actor: actorOf(s.userId) ?? (s.system ? { id: null, name: 'The system' } : null), at: s.at, text: s.text,
     ...(s.comment ? { comment: s.comment } : {}), ...(s.change ? { change: s.change } : {}), ...(s.workflow ? { workflow: true } : {}), ...(s.extra ? { extra: true } : {}),
   }));
   for (const d of docs) {

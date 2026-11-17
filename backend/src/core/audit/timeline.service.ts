@@ -16,6 +16,8 @@ export interface TimelineLink { id: string; docType: string; label: string; stat
  *   email / whatsapp                                         a message sent about it (outbound_messages)
  *   attachment                                               a file attached to it
  *   made                                                     a document made from it (PO made from this MR)
+ *   event (hold)                                             on a job: its MRs' hold history (what their lines hold, as it
+ *                                                            changed: owner 2026-11-17), each saying its MR
  */
 export interface TimelineEntry {
   id: string;
@@ -52,9 +54,15 @@ export class TimelineService {
   constructor(private readonly docs: DocumentService) {}
 
   async of(ctx: Ctx, docId: string): Promise<TimelineEntry[]> {
-    const changes = await ctx.tx.select({
+    const cols = {
       id: changeLog.id, at: changeLog.at, action: changeLog.action, kind: changeLog.kind, changes: changeLog.changes, reason: changeLog.reason, meta: changeLog.meta, userId: changeLog.userId, impersonatedBy: changeLog.impersonatedBy,
-    }).from(changeLog).where(eq(changeLog.docId, docId)).orderBy(asc(changeLog.seq));
+    };
+    const own = await ctx.tx.select(cols).from(changeLog).where(eq(changeLog.docId, docId)).orderBy(asc(changeLog.seq));
+    // A job's MRs' hold history, on the job too (its MR named): what the job holds, as it changed
+    const held = await ctx.tx.select(cols).from(changeLog)
+      .where(and(eq(changeLog.kind, 'hold'), sql`${changeLog.meta} -> 'hold' ->> 'jobDocId' = ${docId}`, ne(changeLog.docId, docId))).orderBy(asc(changeLog.seq));
+    const onJob = (meta: unknown) => { const h = (meta as { text?: string; hold?: { mr?: string } }) ?? {}; return h.hold?.mr ? `${h.text ?? ''} (${h.hold.mr})` : h.text; };
+    const changes = [...own, ...held.map((c) => ({ ...c, meta: { ...(c.meta as object), text: onJob(c.meta) } }))];
     const comments = await ctx.tx.select().from(docComments).where(and(eq(docComments.docId, docId), isNull(docComments.deletedAt))).orderBy(asc(docComments.createdAt));
     const messages = await ctx.tx.select({ id: outboundMessages.id, at: outboundMessages.createdAt, channel: outboundMessages.channel, recipient: outboundMessages.recipient, subject: outboundMessages.subject, status: outboundMessages.status, by: outboundMessages.createdBy })
       .from(outboundMessages).where(eq(outboundMessages.docId, docId)).orderBy(asc(outboundMessages.createdAt));

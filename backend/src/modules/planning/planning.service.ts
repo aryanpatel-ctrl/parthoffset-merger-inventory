@@ -6,7 +6,7 @@ import { DomainError } from '../../core/domain-error';
 import { addDays, localToday } from '../../common/local-dates';
 import { roundTo } from '../../common/numbers';
 import { Ctx } from '../../db/db.service';
-import { companies, documents, items, materialRequisitions, mrpProposals, mrpRuns, plants, users } from '../../db/schema';
+import { companies, documents, items, materialRequisitions, mrLinePegs, mrLines, mrpProposals, mrpRuns, plants, users } from '../../db/schema';
 import { ItemsService } from '../masters/items.service';
 import { UNITS } from '../masters/domain/units';
 import { DEFAULT_LEAD_TIME_DAYS } from '../stock/domain/reorder-rules';
@@ -75,6 +75,14 @@ export class PlanningService {
     const plantIds = (await ctx.tx.select({ id: plants.id }).from(plants).where(eq(plants.companyId, companyId)).orderBy(asc(plants.code))).map((p) => p.id);
     const projections = await this.projected.projectedFor(ctx, companyId, itemIds);
     const allocations = await this.reservations.allocations(ctx, itemIds, plantIds);
+    // What each job line's own RFQs and POs already bring: the rest of its shortage is what a Buy is for (owner 2026-11-17)
+    const demandLines = [...allocations.values()].flatMap((a) => a.demands.map((d) => d.lineId));
+    const [lineInRfq, lineOnOrder] = [await this.procurement.inRfq(ctx, demandLines), await this.procurement.onOrder(ctx, demandLines)];
+    const coversAt = (itemId: string, plantId: string) => {
+      const a = allocations.get(`${itemId}|${plantId}`);
+      return (a?.demands ?? []).map((d) => ({ lineId: d.lineId, quantity: roundTo(d.quantity - (a?.reserved.get(d.lineId) ?? 0) - (lineInRfq.get(d.lineId) ?? 0) - (lineOnOrder.get(d.lineId) ?? 0), 3) }))
+        .filter((c) => c.quantity > 0);
+    };
     const orders = await this.procurement.onOrderOfItems(ctx, companyId, itemIds);
     const lots = await this.reservations.lotsOf(ctx, companyId, itemIds);
     const rows = await ctx.tx.select({ id: items.id, itemType: items.itemType, stockUom: items.stockUom }).from(items).where(inArray(items.id, itemIds));
@@ -114,6 +122,8 @@ export class PlanningService {
         await ctx.tx.insert(mrpProposals).values({
           tenantId: ctx.tenantId, companyId, plantId, runId: run.id, itemId: row.id, action: d.action, quantity: String(d.quantity), shortage: String(d.shortage), uom: row.stockUom, fromPlace: d.fromPlace,
           requiredBy: d.requiredBy, orderBy: d.orderBy, why: d.why, demand: p.docs.wanted.map((x) => ({ number: x.number, quantity: x.qty })), supply: d.supply as unknown as Record<string, unknown>[],
+          // The job lines short at its plant that a Buy is for, in the holds' order (owner 2026-11-17, decision 3)
+          covers: d.action === 'buy' ? coversAt(row.id, plantId) : [],
         });
       }
     }
@@ -178,6 +188,15 @@ export class PlanningService {
       mrType: 'advance', purposeCategory: 'other', purpose: `From MRP: ${list.map((p) => p.why).join('; ').slice(0, 400)}`, plantId: list[0].plantId, requiredBy: dates.sort()[0] ?? null,
       lines: list.map((p) => ({ itemId: p.itemId, quantity: num(p.quantity), uom: p.uom })), departmentId: await this.departmentFor(ctx, options.departmentId),
     }, actor, { docType: PRQ });
+    // Its lines pegged to the job lines each proposal was for (owner 2026-11-17, decision 3): what it receives is theirs
+    const pegs = list.flatMap((p) => {
+      const line = prq.lines.find((l) => l.itemId === p.itemId);
+      return line ? (p.covers ?? []).map((c, seq) => ({ tenantId: ctx.tenantId, supplyLineId: line.id, demandLineId: c.lineId, seq, quantity: String(c.quantity) })) : [];
+    });
+    // A job line gone since the run (its Job Card asks it no more) is left out
+    const still = pegs.length ? new Set((await ctx.tx.select({ id: mrLines.id }).from(mrLines).where(inArray(mrLines.id, pegs.map((x) => x.demandLineId)))).map((r) => r.id)) : new Set<string>();
+    const kept = pegs.filter((x) => still.has(x.demandLineId));
+    if (kept.length) await ctx.tx.insert(mrLinePegs).values(kept).onConflictDoNothing();
     if (options.submit !== false) await this.mrs.submit(ctx, prq.id);
     const taken = await ctx.tx.update(mrpProposals).set({ status: 'requisitioned', prqId: prq.id, decidedBy: ctx.userId, decidedAt: new Date() })
       .where(and(inArray(mrpProposals.id, ids), eq(mrpProposals.status, 'open'))).returning({ id: mrpProposals.id });

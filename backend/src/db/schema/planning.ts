@@ -43,6 +43,9 @@ export const mrpProposals = pgTable('mrp_proposals', {
   // The documents that ask it and that bring it: [{ number, quantity }], [{ number, quantity, expectedOn }]
   demand: jsonb('demand').$type<Record<string, unknown>[]>().notNull(),
   supply: jsonb('supply').$type<Record<string, unknown>[]>().notNull(),
+  // The job lines short at its plant that a Buy is for, in the holds' order: [{ lineId, quantity }] (owner 2026-11-17:
+  // a PRQ made from it is pegged to them, mr_line_pegs)
+  covers: jsonb('covers').$type<{ lineId: string; quantity: number }[]>().notNull().default([]),
   // open; requisitioned: a PRQ asks it; dismissed: a planner said no; superseded: a later run replaced it
   status: text('status').notNull().default('open'),
   prqId: uuid('prq_id'),

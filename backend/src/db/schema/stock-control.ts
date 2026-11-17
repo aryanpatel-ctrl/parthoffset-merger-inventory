@@ -24,6 +24,8 @@ export const stockBatches = pgTable('stock_batches', {
   expiryDate: date('expiry_date'),
   // usable / blocked (a retest failed)
   status: text('status').notNull().default('usable'),
+  // The expiry date the hold history has said was passed (owner 2026-11-17): what the batch's stock held for jobs, lost
+  holdExpiryNoted: date('hold_expiry_noted'),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
   updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
 }, (t) => [

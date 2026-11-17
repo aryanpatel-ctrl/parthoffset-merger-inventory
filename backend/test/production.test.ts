@@ -21,6 +21,7 @@ import { legacyId } from '../src/compat/compat-ids';
 import { AccessService } from '../src/core/authz/access.service';
 import { DocumentTypeRegistry } from '../src/core/documents/document-types';
 import { DocumentService } from '../src/core/documents/documents.service';
+import { TimelineService } from '../src/core/audit/timeline.service';
 import { defineLifecycle } from '../src/core/documents/lifecycle';
 import { DomainError } from '../src/core/domain-error';
 import { OrgService } from '../src/core/org/org.service';
@@ -72,7 +73,7 @@ import { JobCalculationService } from '../src/modules/production/job-calculation
 import { JobAvailabilityService } from '../src/modules/production/job-availability.service';
 import { JobDemandService } from '../src/modules/production/job-demand.service';
 import { JOB_DEMAND_BUTTON, JOB_DEMAND_REVIEW } from '../src/modules/production/domain/job-demand';
-import { ReservationService } from '../src/modules/stock/reservation.service';
+import { HOLD_ORDER, ReservationService } from '../src/modules/stock/reservation.service';
 import { JobCardService } from '../src/modules/production/job-card.service';
 import { JobSheetInput, JobSheetService } from '../src/modules/production/job-sheet.service';
 import { OrderFlowService } from '../src/modules/sales/order-flow.service';
@@ -1651,10 +1652,11 @@ describe('Job Card material: the confidence checks (owner 2026-11-11)', () => {
     expect(held + a.free).toBeLessThanOrEqual(a.onHand + 1e-9);
   };
 
-  test('D4: two jobs on paper for one: the one needed first holds it all and is Stock Complete; the other is short; nothing held twice', async () => {
+  test('D4: two jobs on paper for one, holds by need date (the setting): the one needed first holds it all and is Stock Complete; the other is short; nothing held twice', async () => {
     await allProcessInks();
     await routed();
     await inksIn();
+    await inT((ctx) => app.get(SettingsService).set(ctx, HOLD_ORDER, 'need_date'));
     for (let round = 0; round < 3; round += 1) {
       const a = await openJob();
       const b = await openJob(t.product2);
@@ -2629,6 +2631,7 @@ describe('Submit to Production (manufacturing F2: ERPNext\'s Work Order submit, 
 
   // ── F8: Return leftovers and Close (ERPNext: Return Components, Close) ──
   const docStatus = (id: string) => owner.query('select status from documents where id = $1', [id]).then((r) => r.rows[0].status as string);
+  const docStatusRow = (id: string) => owner.query('select status, number from documents where id = $1', [id]).then((r) => r.rows[0] as { status: string; number: string });
   const finals = async (ops: { id: string }[]) => {
     const tear = await reason('TEAR', 'Paper tear');
     const setup = await reason('SETUP', 'Make-ready sheets');
@@ -2709,6 +2712,79 @@ describe('Submit to Production (manufacturing F2: ERPNext\'s Work Order submit, 
     expect(await refusal(inT((ctx) => jobs().returnLeftovers(ctx, j.card.id, { reason: 'not needed now' })))).toMatch(/is stopped: its leftovers go back while it is in process, completed or closed/);
     const back = await inT((ctx) => jobs().reopen(ctx, j.card.id));
     expect([back.status, await docStatus(j.mr.id)]).toEqual(['in_process', 'approved']);
+  });
+
+  test('a stopped job keeps only the goods bought and received for it; opened again, it holds all it held (owner 2026-11-17)', async () => {
+    const j = await runningJob(10);
+    const line = j.mr.lines.find((l: { itemId: string }) => l.itemId === t.paper) as { id: string };
+    // 40 sheets of its paper came on a PO bought for its line (after the 10 issued from stock)
+    const supplier = await inT((ctx) => app.get(SuppliersService).create(ctx, { name: 'Shree Paper Mart', gstin: gstin('24AABCP4321D1Z'), city: 'Ahmedabad', itemTypes: ['paper'] } as never));
+    const due = new Date(Date.now() + 5 * 864e5).toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' });
+    const draft = await inT((ctx) => app.get(DirectPoService).create(ctx, undefined, { supplierId: supplier.id, plantId: t.ahd, deliveryDate: due, modeOfTransport: 'road', lines: [{ itemId: t.paper, quantity: 40, rate: 4, gstPercent: 12 }] } as never));
+    await owner.query('update po_lines set mr_line_id = $1 where po_id = $2', [line.id, draft.id]);
+    const po = await inT(async (ctx) => app.get(PoService).send(ctx, draft.id, 'manual', await who('admin')));
+    await inT((ctx) => app.get(PoService).receive(ctx, po.id, [{ lineId: po.lines[0].id, quantity: 40 }], 'GRN accepted at QC'));
+    const held = async () => inT(async (ctx) => {
+      const a = await app.get(ReservationService).allocation(ctx, t.paper, t.ahd);
+      return { mine: a.reserved.get(line.id) ?? 0, free: a.free, onHand: a.onHand };
+    });
+    const before = await held();
+    expect(before.mine).toBe(before.onHand);
+    await inT((ctx) => jobs().stop(ctx, j.card.id, { reason: 'client payment pending' }), 'planner');
+    expect(await docStatus(j.mr.id)).toBe('closed');
+    // Stopped: its own 40 stay with it, the rest is free for other jobs
+    expect(await held()).toEqual({ mine: 40, free: before.onHand - 40, onHand: before.onHand });
+    // In the MR's hold history (owner 2026-11-17), by who stopped it and why
+    const [{ name: paper }] = (await owner.query('select name from items where id = $1', [t.paper])).rows;
+    const n = (x: number) => x.toLocaleString('en-IN');
+    const log = async () => (await owner.query(`select user_id, reason, meta from change_log where doc_id = $1 and kind = 'hold' order by seq`, [j.mr.id])).rows.filter((r) => r.meta.hold.lineId === line.id);
+    expect((await log()).at(-1)).toMatchObject({
+      user_id: t.users.planner.id, reason: 'client payment pending',
+      meta: { text: `freed when ${j.card.number} stopped: ${n(before.mine - 40)} Sheets of ${paper} back to free stock; keeps its own 40`, hold: { cause: 'freed', held: 40, own: 40, before: { held: before.mine } } },
+    });
+    await inT((ctx) => jobs().reopen(ctx, j.card.id));
+    expect(await held()).toEqual(before);
+    expect((await log()).at(-1).meta).toMatchObject({ text: `held again when ${j.card.number} went on again: ${n(before.mine)} Sheets of ${paper}; 0 short; 40 its own`, hold: { cause: 'restored', held: before.mine } });
+    // On the job's own timeline too, its MR named
+    const timeline = await inT((ctx) => app.get(TimelineService).of(ctx, j.card.id));
+    const mrNumber = (await docStatusRow(j.mr.id)).number;
+    expect(timeline.filter((e) => e.kind === 'event' && e.action === 'hold').map((e) => e.text)).toEqual(expect.arrayContaining([
+      `freed when ${j.card.number} stopped: ${n(before.mine - 40)} Sheets of ${paper} back to free stock; keeps its own 40 (${mrNumber})`,
+      `held again when ${j.card.number} went on again: ${n(before.mine)} Sheets of ${paper}; 0 short; 40 its own (${mrNumber})`,
+    ]));
+  });
+
+  test('a job short because stock it held was lost says why in its check (owner 2026-11-17, gap 7): a batch expired, said by the system at the next posting of the item, on the MR and the job', async () => {
+    const j = await openJob({ stocked: false });
+    const line = j.mr.lines.find((l: { itemId: string }) => l.itemId === t.paper) as { id: string; quantity: number };
+    for (const l of j.mr.lines) if (l.itemId !== t.paper) await stock(l.itemId, l.quantity);
+    const inDays = (d: number) => new Date(Date.now() + d * 864e5).toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' });
+    await inT((ctx) => app.get(StockLedgerService).post(ctx, { lines: [{ movementType: 'opening', itemId: t.paper, storageLocationId: t.store, quantity: line.quantity, rate: 1, batch: 'P-9', expiryDate: inDays(30) }] }));
+    const detail = async () => (await inT((ctx) => jobs().check(ctx, j.card.id))).items.find((i) => i.key === 'materials')?.detail;
+    expect(await detail()).toBe('Everything held for this job');
+    // The batch's date passes (yesterday): the check says why at once, from the batch
+    const yesterday = inDays(-1);
+    await owner.query(`update stock_batches set expiry_date = $1 where batch = 'P-9'`, [yesterday]);
+    const [{ name: paper }] = (await owner.query('select name from items where id = $1', [t.paper])).rows;
+    const [y, m, d] = yesterday.split('-');
+    const on = `${Number(d)} ${['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'][Number(m) - 1]} ${y}`;
+    const n = (x: number) => x.toLocaleString('en-IN');
+    expect(await detail()).toBe(`Short: ${paper} ${n(line.quantity)} Sheets (batch P-9 expired on ${on})`);
+    expect(await owner.query(`select 1 from change_log where kind = 'hold' and meta->'hold'->>'cause' = 'lost'`).then((r) => r.rowCount)).toBe(0);
+    // The next posting of the paper: the history says the loss first (by the system), then what the posting gave
+    await stock(t.paper, 100);
+    const log = (await owner.query(`select user_id, meta from change_log where doc_id = $1 and kind = 'hold' order by seq`, [j.mr.id])).rows.filter((r) => r.meta.hold.lineId === line.id);
+    expect(log.slice(-2).map((r) => [r.user_id, r.meta.text])).toEqual([
+      [null, `found batch P-9 expired on ${on}: ${n(line.quantity)} Sheets of ${paper} lost; holds 0; ${n(line.quantity)} short`],
+      [t.users.admin.id, `posted a stock movement: 100 Sheets of ${paper} came to this line; holds 100; ${n(line.quantity - 100)} short`],
+    ]);
+    expect(await detail()).toBe(`Short: ${paper} ${n(line.quantity - 100)} Sheets (${n(line.quantity)} Sheets lost: batch P-9 expired on ${on})`);
+    // Said once: the next posting says no loss again
+    await stock(t.paper, 1);
+    expect(await owner.query(`select 1 from change_log where kind = 'hold' and meta->'hold'->>'cause' = 'lost'`).then((r) => r.rowCount)).toBe(1);
+    // The job's timeline shows the MR's entries (who: the system)
+    const timeline = await inT((ctx) => app.get(TimelineService).of(ctx, j.card.id));
+    expect(timeline.find((e) => e.text?.startsWith('found batch P-9'))).toMatchObject({ kind: 'event', by: null });
   });
 
   test('F8: a job closed short with material still in its work in process: its leftovers go back after the close (ERPNext: Return Components); a closed job is re-opened only where the plant allows it', async () => {
@@ -3388,6 +3464,38 @@ describe('Submit to Production (manufacturing F2: ERPNext\'s Work Order submit, 
     expect(billed.bills.map((b) => [b.billNo, b.amount, b.taxAmount])).toEqual([['SP/88', 160, 28.8]]);
     expect(await refusal(inT((ctx) => work().addBill(ctx, ch.id, { billNo: 'sp/88', amount: 10 })))).toBe(`Bill sp/88 is already recorded on ${ch.number}`);
     expect((await inT((ctx) => work().cancelBill(ctx, ch.id, 'SP/88', 'billed on the wrong challan'))).bills[0].cancelledAt).toBeTruthy();
+  });
+
+  test('job work from the store, and the job\'s materials: the lot bought for the job\'s line comes first and is named; its hold sits in it (owner 2026-11-17)', async () => {
+    const j = await runningJob(100);
+    const [sheeting, printingOp, packing] = j.ops;
+    await enter(sheeting.id, { good: 100 });
+    await enter(printingOp.id, { good: 200 });
+    await packedOutside(packing.id);
+    const inkLine = j.mr.lines.find((l: { itemId: string }) => l.itemId === t.inks.k) as { id: string };
+    // 0.5 Kg of its black bought for its line came on a GRN in their own batch (its opening stock, with no batch, is older)
+    const actor = await who('admin');
+    const supplier = await inT((ctx) => app.get(SuppliersService).create(ctx, { name: 'Ink House', gstin: gstin('24AABCI4321D1Z'), city: 'Ahmedabad', itemTypes: ['ink'] } as never));
+    const due = new Date(Date.now() + 5 * 864e5).toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' });
+    const draft = await inT((ctx) => app.get(DirectPoService).create(ctx, actor, { supplierId: supplier.id, plantId: t.ahd, deliveryDate: due, modeOfTransport: 'road', lines: [{ itemId: t.inks.k, quantity: 0.5, rate: 600, gstPercent: 18 }] } as never));
+    await owner.query('update po_lines set mr_line_id = $1 where po_id = $2', [inkLine.id, draft.id]);
+    await inT((ctx) => app.get(PoService).send(ctx, draft.id, 'manual', actor));
+    const grns = app.get(GrnService);
+    const grn = await inT((ctx) => grns.create(ctx, { poId: draft.id, storageLocationId: t.store, lines: [{ poLineId: draft.lines[0].id, quantity: 0.5, batch: 'INK-OWN' }] } as never, actor));
+    await inT((ctx) => grns.sendToQc(ctx, grn.id, actor));
+    await inT((ctx) => grns.recordQc(ctx, actor, grn.id, { lines: [{ lineId: grn.lines[0].id, accepted: 0.5 }] } as never));
+    const form = await inT((ctx) => work().form(ctx, packing.id));
+    const inks = form.storeLots.filter((l) => l.itemId === t.inks.k);
+    expect(inks.map((l) => [l.batch, l.ownLot, l.boughtFor])).toEqual([['INK-OWN', true, null], ['', false, null]]);
+    // The job's materials say where its black is held: its own lot, the rest from free stock
+    const black = (await inT((ctx) => cards().materials(ctx, j.card.id))).materials.find((m) => m.itemId === t.inks.k) as { reserved: number; heldIn: { ownQty: number; own: { batch: string; quantity: number }[]; fromFree: { quantity: number; lots: { batch: string }[] } }[] };
+    expect(black.heldIn).toHaveLength(1);
+    expect(black.reserved).toBe(1);
+    expect(black.heldIn[0]).toMatchObject({ ownQty: 0.5, own: [{ batch: 'INK-OWN', quantity: 0.5 }], fromFree: { quantity: 0.5, lots: [{ batch: '', quantity: 0.5 }] } });
+    // The user's choice of lot is kept: the older one goes when asked
+    const older = inks[1];
+    const ch = await inT((ctx) => work().create(ctx, packing.id, { lines: [{ itemId: t.paper, quantity: 100 }, { source: 'store', itemId: older.itemId, batch: older.batch, storageLocationId: older.storageLocationId, quantity: 0.5 }] }));
+    expect(ch.lines.map((l) => [l.source, l.batch])).toEqual([['wip', expect.any(String)], ['store', '']]);
   });
 
   test('job work: the ITC-04 data (sent and received back, with the job worker\'s GSTIN), the challans\' list, over the screens\' API; the rights', async () => {

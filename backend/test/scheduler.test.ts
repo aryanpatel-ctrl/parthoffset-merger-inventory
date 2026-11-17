@@ -73,8 +73,8 @@ describe('the RFQ\'s automatic reminder', () => {
 
   test('once, in the last 24 hours, to the suppliers that have not answered, with their links; never again for that deadline', async () => {
     const { rfq, links, deadline, now } = await setUp();
-    expect(await scheduler().runDue(new Date(deadline.getTime() - 30 * H))).toEqual({ rfqReminders: 0, poHoldReminders: 0, failed: 0, stagedFilesRemoved: 0, stockMismatches: 0 });
-    expect(await scheduler().runDue(now)).toEqual({ rfqReminders: 1, poHoldReminders: 0, failed: 0, stagedFilesRemoved: 0, stockMismatches: 0 });
+    expect(await scheduler().runDue(new Date(deadline.getTime() - 30 * H))).toEqual({ rfqReminders: 0, poHoldReminders: 0, failed: 0, stagedFilesRemoved: 0, stockMismatches: 0, expiredHolds: 0 });
+    expect(await scheduler().runDue(now)).toEqual({ rfqReminders: 1, poHoldReminders: 0, failed: 0, stagedFilesRemoved: 0, stockMismatches: 0, expiredHolds: 0 });
     expect(await claims()).toEqual([{ kind: 'rfq_auto', cycle: rfq.quoteDeadline, reminder_no: 1, has_event: true }]);
     await drain();
     expect(mail.sent.map((m) => m.to).sort()).toEqual([GBH, SHREE]);

@@ -73,6 +73,8 @@ export const changeLog = pgTable('change_log', {
   // Who changed what: by user, by document type (the audit views)
   index('change_log_user').on(t.tenantId, t.userId, t.seq),
   index('change_log_type').on(t.tenantId, t.docType, t.seq),
+  // A job's MRs' hold history, read on the job's timeline (owner 2026-11-17)
+  index('change_log_hold_job').on(t.tenantId, sql`(${t.meta} -> 'hold' ->> 'jobDocId')`).where(sql`${t.kind} = 'hold'`),
 ]);
 
 /**

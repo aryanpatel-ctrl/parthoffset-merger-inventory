@@ -23,7 +23,9 @@ import { ProcurementHooks } from './procurement-hooks';
 import { ProjectedStockService } from './projected-stock.service';
 import { ReorderController } from './reorder.controller';
 import { REORDER_RULE, ReorderService, STOCK_READ } from './reorder.service';
-import { ReservationService } from './reservation.service';
+import { HeldInService } from './held-in.service';
+import { HOLD_ORDER, HOLD_ORDERS, ReservationService } from './reservation.service';
+import { HoldHistoryService } from './hold-history.service';
 import { ReturnHoldHooks } from './return-hold-hooks';
 import { StockAdjustmentController } from './stock-adjustment.controller';
 import { ADJ, STOCK_ADJUSTMENT_APPROVE, StockAdjustmentService } from './stock-adjustment.service';
@@ -61,8 +63,8 @@ export const MR_LIFECYCLE = defineLifecycle({
 });
 
 const SERVICES = [
-  StockLedgerService, StockPeriodService, ReservationService, BatchService, BatchQualityService, StockAdjustmentService, StockCountService, StockTransferService, ProjectedStockService, ReorderService,
-  PlanningPolicyService, StoragePolicyService, FloorTopUpService, MrFiguresService, MrService, MrJobHooks, MaterialIssueService, StockListsService, ProcurementHooks, ReturnHoldHooks,
+  StockLedgerService, StockPeriodService, ReservationService, HoldHistoryService, BatchService, BatchQualityService, StockAdjustmentService, StockCountService, StockTransferService, ProjectedStockService, ReorderService,
+  PlanningPolicyService, StoragePolicyService, FloorTopUpService, MrFiguresService, MrService, MrJobHooks, MaterialIssueService, StockListsService, ProcurementHooks, ReturnHoldHooks, HeldInService,
 ];
 
 /**
@@ -101,6 +103,11 @@ export class StockModule implements OnModuleInit {
     ] as const) this.usage.provide(where, rowsNaming(table, column));
     this.settings.define({
       key: OPEN_MONTHS_BACK, label: 'Stock may be posted this many months back (0: this month only)', schema: z.number().int().min(0).max(12), default: 1, scopes: ['tenant', 'company'],
+    });
+    // Firm holds (owner 2026-11-17): the line held first keeps its stock; by need date is the earlier order, kept as a choice
+    this.settings.define({
+      key: HOLD_ORDER, label: 'Which job gets stock first: the one that held it first keeps it (first_held), or the one needing it soonest (need_date)',
+      schema: z.enum(HOLD_ORDERS), default: 'first_held', scopes: ['tenant', 'company', 'plant'],
     });
     this.settings.define({
       key: PURPOSE_REQUIRED, label: 'An advance purchase (an MR without a job) must say why it is bought ahead', schema: z.boolean(), default: true, scopes: ['tenant', 'company', 'plant'],

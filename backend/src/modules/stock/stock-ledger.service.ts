@@ -18,6 +18,7 @@ import { roundTo } from '../../common/numbers';
 import { firstDayAfter, openPeriodFrom, postingMoment } from './domain/posting-date';
 import { localToday } from '../../common/local-dates';
 import { ReservationService, USABLE_KINDS } from './reservation.service';
+import { HoldHistoryService } from './hold-history.service';
 
 export const MATDOC = 'MATDOC';
 /** Setting: how many months before this one stock may still be posted in (0: this month only) */
@@ -125,6 +126,7 @@ export class StockLedgerService {
     private readonly reservations: ReservationService,
     private readonly settings: SettingsService,
     private readonly batches: BatchService,
+    private readonly holds: HoldHistoryService,
   ) {}
 
   /**
@@ -298,6 +300,22 @@ export class StockLedgerService {
     return reversal;
   }
 
+  /**
+   * The holds of the items whose usable stock this posting moves (by its places and stock types: before its batches are
+   * looked at), before it moves (the hold history, owner 2026-11-17):
+   * the posting's document is the cause, unless the event that posts it said its own (a GRN's receipt, a job's issue). A
+   * wrong receipt reversed says what it took from the jobs that held it
+   */
+  private async touchHolds(ctx: Ctx, w: { legs: Leg[]; input: PostingInput; receiptReversal?: boolean }) {
+    const pairs = [...new Map(w.legs.filter((l) => l.usable).map((l) => [`${l.lot.itemId}|${l.plantId}`, { itemId: l.lot.itemId, plantId: l.plantId }])).values()];
+    if (!pairs.length) return;
+    const ref = w.input.reference ? await this.docs.get(ctx, w.input.reference.docId).catch(() => null) : null;
+    const by = ref ? { id: ref.id, label: ref.label } : null;
+    await this.holds.touch(ctx, pairs, w.receiptReversal
+      ? { kind: 'lost', act: `Reversed ${by?.label ?? 'a receipt'} (a wrong receipt)`, what: `${by?.label ?? 'a receipt'} was reversed (a wrong receipt)`, by }
+      : { kind: 'stock', act: by ? `Posted ${by.label}` : 'Posted a stock movement', by });
+  }
+
   private async location(ctx: Ctx, id: string, at: string) {
     const [loc] = await ctx.tx.select({ id: storageLocations.id, name: storageLocations.name, kind: storageLocations.kind, status: storageLocations.status, plantId: plants.id, companyId: plants.companyId })
       .from(storageLocations).innerJoin(plants, eq(plants.id, storageLocations.plantId)).where(eq(storageLocations.id, id)).limit(1);
@@ -335,6 +353,8 @@ export class StockLedgerService {
 
   /** Lock the lots (fixed order), check and value every leg, then write the document, its lines and the balances */
   private async write(ctx: Ctx, w: { legs: Leg[]; companyId: string; plantId: string | null; postingDate: string; moment: Date; today: boolean; localDay: string; checkBatches: boolean; input: PostingInput; reversalOf?: string; forMrLineId?: string; forMrLineIds?: string[]; receiptReversal?: boolean }) {
+    // The hold locks before the batches' (a retest takes them in that order too: owner 2026-11-17, hold history)
+    await this.touchHolds(ctx, w);
     const recordOf = await this.applyBatches(ctx, w);
     const lots = new Map(w.legs.map((l) => [lotKey(l.lot), l]));
     const balance = new Map<string, { quantity: number; value: number }>();

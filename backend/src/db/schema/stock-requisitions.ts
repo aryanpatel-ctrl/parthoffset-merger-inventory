@@ -88,6 +88,12 @@ export const mrLines = pgTable('mr_lines', {
   // afterwards); projection: the item's projected stock without this MR at that moment (stock unit)
   atReview: jsonb('at_review'),
   issuedQty: numeric('issued_qty', { precision: 18, scale: 3 }).notNull().default('0'),
+  // What of the issued quantity came from the line's own goods (received for it): an issue takes its own goods first,
+  // so its own goods left are received − this, and an issue from free stock never eats them (owner 2026-11-17)
+  issuedOwnQty: numeric('issued_own_qty', { precision: 18, scale: 3 }).notNull().default('0'),
+  // When the line first held stock (first approved): with the hold order "first held keeps it" (owner 2026-11-17) the
+  // queue goes by it. Kept through a re-approval and a change of quantity; Move hold sets it earlier, with a reason
+  heldSince: timestamp('held_since', { withTimezone: true }),
   // No longer read or written: what a re-order covers is derived from the re-order MR lines (parentLineId)
   reorderedQty: numeric('reordered_qty', { precision: 18, scale: 3 }).notNull().default('0'),
   // A re-order MR's line: the original MR line it replaces goods for (that line is never edited; its cover is
@@ -104,4 +110,26 @@ export const mrLines = pgTable('mr_lines', {
   foreignKey({ name: 'mr_lines_mr_fk', columns: [t.tenantId, t.mrId], foreignColumns: [materialRequisitions.tenantId, materialRequisitions.id] }).onDelete('cascade'),
   foreignKey({ name: 'mr_lines_item_fk', columns: [t.tenantId, t.itemId], foreignColumns: [items.tenantId, items.id] }),
   foreignKey({ name: 'mr_lines_parent_fk', columns: [t.tenantId, t.parentLineId], foreignColumns: [t.tenantId, t.id] }),
+]);
+
+/**
+ * What a purchase made through MRP planning (a PRQ line) was bought for (owner 2026-11-17, decision 3; SAP: pegging):
+ * the job lines short when planning proposed it, in planning's order, with how much each was short. Goods received on
+ * the PRQ line count as those lines' own, in this order, never more than each still needs
+ */
+export const mrLinePegs = pgTable('mr_line_pegs', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  tenantId: uuid('tenant_id').notNull().references(() => tenants.id),
+  supplyLineId: uuid('supply_line_id').notNull(),
+  demandLineId: uuid('demand_line_id').notNull(),
+  seq: integer('seq').notNull(),
+  quantity: numeric('quantity', { precision: 18, scale: 3 }).notNull(),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+}, (t) => [
+  unique('mr_line_pegs_tenant_id').on(t.tenantId, t.id),
+  uniqueIndex('mr_line_pegs_pair').on(t.supplyLineId, t.demandLineId),
+  index('mr_line_pegs_demand').on(t.tenantId, t.demandLineId),
+  check('mr_line_pegs_quantity', sql`${t.quantity} > 0`),
+  foreignKey({ name: 'mr_line_pegs_supply_fk', columns: [t.tenantId, t.supplyLineId], foreignColumns: [mrLines.tenantId, mrLines.id] }).onDelete('cascade'),
+  foreignKey({ name: 'mr_line_pegs_demand_fk', columns: [t.tenantId, t.demandLineId], foreignColumns: [mrLines.tenantId, mrLines.id] }).onDelete('cascade'),
 ]);

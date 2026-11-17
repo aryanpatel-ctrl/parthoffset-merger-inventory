@@ -45,6 +45,9 @@ const typedNumber = (value: unknown, label: string): string => {
   return number;
 };
 
+/** A document about to change status, as a module's handler sees it (DocumentService.onBeforeTransition) */
+export interface StatusChange { id: string; docType: string; label: string; from: string; to: string; action: string; reason: string | null }
+
 @Injectable()
 export class DocumentService {
   constructor(
@@ -53,6 +56,16 @@ export class DocumentService {
     private readonly audit: AuditService,
     private readonly outbox: OutboxService,
   ) {}
+
+  private readonly beforeStatus: ((ctx: Ctx, change: StatusChange) => Promise<void>)[] = [];
+
+  /**
+   * Before any document changes status (a step of its lifecycle, a restore), in its transaction, once the step is
+   * allowed: the stock holds see an MR or a job before it closes, stops or opens again (owner 2026-11-17, hold history)
+   */
+  onBeforeTransition(handler: (ctx: Ctx, change: StatusChange) => Promise<void>): void {
+    this.beforeStatus.push(handler);
+  }
 
   /** Is this number already a document's of this type (in this tenant)? */
   private async numberTaken(ctx: Ctx, docType: string, number: string): Promise<boolean> {
@@ -239,6 +252,7 @@ export class DocumentService {
     }
     // A late-numbered document gets its number with the action that numbers it (in this transaction: no gap)
     const number = !doc.number && def.numberOn === action ? await this.nextFree(ctx, doc.doc_type, doc.company_id) : doc.number;
+    for (const h of this.beforeStatus) await h(ctx, { id, docType: doc.doc_type, label, from: doc.status, to, action, reason: reason ?? null });
     await ctx.tx.update(documents).set({ status: to, number, updatedAt: new Date() }).where(eq(documents.id, id));
     const changes = [{ field: 'status', from: doc.status, to }, ...(number !== doc.number ? [{ field: 'number', from: null, to: number }] : [])];
     // The action and its label go with the change: the timeline says "submitted this", not a status guessed back
@@ -265,6 +279,7 @@ export class DocumentService {
     const before = ((last?.changes ?? []) as { field: string; from: unknown }[]).find((c) => c.field === 'status')?.from;
     if (typeof before !== 'string' || before === 'cancelled') throw new DomainError(`${label}: its status before the cancel is not known, so it can't be restored`, 409);
     const status = to ? to(before) : before;
+    for (const h of this.beforeStatus) await h(ctx, { id, docType: doc.doc_type, label, from: 'cancelled', to: status, action: 'restore', reason });
     await ctx.tx.update(documents).set({ status, updatedAt: new Date() }).where(eq(documents.id, id));
     await this.audit.record(ctx, { docType: doc.doc_type, docId: id, action: 'transition', changes: [{ field: 'status', from: 'cancelled', to: status }], reason, meta: { action: 'restore', actionLabel: 'Restore' } });
     await this.outbox.publish(ctx, { type: `${doc.doc_type}.restore`, docType: doc.doc_type, docId: id, payload: { number: doc.number, from: 'cancelled', to: status, reason } });

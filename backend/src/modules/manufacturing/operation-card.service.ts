@@ -22,6 +22,8 @@ import { JobCardService } from '../production/job-card.service';
 import { MaterialIssueService } from '../stock/material-issue.service';
 import { MrService } from '../stock/mr.service';
 import { StockLedgerService } from '../stock/stock-ledger.service';
+import { ReservationService } from '../stock/reservation.service';
+import { claimOrderOf } from '../stock/domain/lot-claims';
 import { availableTo, conversionOf, finalTooEarly, givenBy, reversalRefusal, sourceOf, StepFacts, takenBy } from './domain/step-flow';
 
 /** The Operation Card's document type, for its timeline */
@@ -75,6 +77,7 @@ export class OperationCardService {
     private readonly issues: MaterialIssueService,
     private readonly ledger: StockLedgerService,
     private readonly audit: AuditService,
+    private readonly reservations: ReservationService,
   ) {}
 
   private async head(ctx: Ctx, id: string) {
@@ -347,7 +350,10 @@ export class OperationCardService {
     return want;
   }
 
-  /** Floor stock the entry used (D4): out of the plant's Production Floor against the job's MR line, its oldest lots first */
+  /**
+   * Floor stock the entry used (D4): out of the plant's Production Floor against the job's MR line, the lots bought for
+   * that line first (owner 2026-11-17), then the earliest expiry, another job's own lots last
+   */
   private async useFloorStock(ctx: Ctx, op: { id: string; number: string; plantId: string }, jobNumber: string, rowId: string, rowNo: number, offered: Awaited<ReturnType<OperationCardService['floorLinesOf']>>, asked: NonNullable<EntryInput['materials']>) {
     const lines = asked.filter((m) => !(m?.quantity === undefined || m?.quantity === null || (m.quantity as unknown) === '' || Number(m.quantity) === 0));
     for (const [i, m] of lines.entries()) if (!(Number.isFinite(Number(m.quantity)) && Number(m.quantity) > 0)) throw new DomainError(`Material line ${i + 1}: the quantity is a number more than 0`, 422);
@@ -360,8 +366,9 @@ export class OperationCardService {
       const quantity = q3(Number(m.quantity));
       assertUnitDecimals(quantity, line.uom, `"${line.itemName}"`);
       if (q3(quantity - line.stillToUse) > 0) throw new DomainError(`"${line.itemName}": the job holds ${line.stillToUse} ${line.uom} of it (${quantity} entered): raise a supplementary MR for more`, 422);
-      const lots = (await this.ledger.balances(ctx, { itemId: line.itemId, storageLocationId: floor.id, stockType: 'unrestricted', freeOnly: true }))
+      const byExpiry = (await this.ledger.balances(ctx, { itemId: line.itemId, storageLocationId: floor.id, stockType: 'unrestricted', freeOnly: true }))
         .filter((l) => !l.expired && l.quantity > 0).sort((a, b) => String(a.expiryDate ?? '9999').localeCompare(String(b.expiryDate ?? '9999')) || a.batch.localeCompare(b.batch));
+      const lots = byExpiry.length > 1 ? claimOrderOf(byExpiry, await this.reservations.claimsFor(ctx, line.itemId, op.plantId, line.mrLineId)) : byExpiry;
       let left = quantity;
       for (const [n, lot] of lots.entries()) {
         if (left <= 0) break;

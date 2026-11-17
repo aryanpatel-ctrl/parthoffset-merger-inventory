@@ -18,6 +18,7 @@ import { JC, JOB_CARD_SUBMITTED } from '../production/production-types';
 import { JMD } from '../production/domain/job-demand';
 import { MaterialIssueService } from '../stock/material-issue.service';
 import { MrService } from '../stock/mr.service';
+import { HoldHistoryService } from '../stock/hold-history.service';
 import { PlanningPolicyService } from '../stock/planning-policy.service';
 import { SubmitFacts, submitCheckOf } from './domain/submit-check';
 import { JobCostService } from './job-cost.service';
@@ -75,6 +76,7 @@ export class ProductionJobService {
     private readonly rework: ReworkService,
     private readonly planning: MachinePlanningService,
     private readonly holds: JobHoldsService,
+    private readonly holdHistory: HoldHistoryService,
   ) {}
 
   /** The plates, die and blocks its steps need, each made or reused */
@@ -119,12 +121,16 @@ export class ProductionJobService {
     const shortItems = materials.filter((m) => m.short > 0);
     const forStock = await this.policies.boughtForStock(ctx, shortItems.map((m) => m.itemId), [card.plantId]);
     const demand = await this.demand.stateOf(ctx, id);
+    // Why it is short (owner 2026-11-17, gap 7): stock it held lost (a batch expired, failed its retest, a wrong receipt reversed)
+    const causes = shortItems.length
+      ? await this.holdHistory.shortCauses(ctx, jobMrs.filter((m) => m.status !== 'cancelled').flatMap((m) => m.lines.filter((l) => shortItems.some((x) => x.itemId === l.itemId)).map((l) => ({ id: l.id, itemId: l.itemId }))), card.plantId)
+      : new Map<string, string[]>();
     const facts: SubmitFacts = {
       artworks: sheet.rows.map((r) => ({ number: r.artworkNumber, status: r.artworkStatus })),
       tools: await this.toolsOf(ctx, card, plan.operations),
       mr: main ? { number: main.number as string, status: main.status, stockComplete } : null,
       mrNotMadeYet: ['draft', 'in_planning'].includes(demand?.status ?? ''),
-      short: shortItems.map((m) => ({ name: m.itemName, short: m.short, uom: m.uom, forStock: forStock.has(m.itemId) })),
+      short: shortItems.map((m) => ({ name: m.itemName, short: m.short, uom: m.uom, forStock: forStock.has(m.itemId), causes: causes.get(m.itemId) ?? [] })),
       output: this.outputOf(card, plan.operations),
       notes: skipped,
       planBlocks: [...plan.blocks, ...await this.orderBlocks(ctx, card)],
@@ -158,6 +164,9 @@ export class ProductionJobService {
   async submit(ctx: Ctx, id: string, input: { reason?: string | null } = {}) {
     const card = await this.cards.locked(ctx, id);
     if (card.status !== 'open') throw new DomainError(`${card.number} is ${words(card.status)}: only an open Job Card is submitted to production`, 409);
+    // Its items' holds (owner 2026-11-17): with the hold order by need date a submitted job comes first, so its submit
+    // waits for (and holds back) any posting or approval of those items
+    await this.mrs.lockHoldsOfJob(ctx, id);
     const check = await this.check(ctx, id);
     if (check.blocks.length) throw new DomainError(`${card.number} can't be submitted to production. ${check.blocks.join('. ')}`, 409);
     const reason = input.reason?.trim() || null;

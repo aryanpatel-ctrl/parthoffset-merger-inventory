@@ -27,6 +27,7 @@ import { OVER_DELIVERY_PCT } from '../../../modules/dispatch/dispatch.service';
 import { JOB_DEMAND_BUTTON, JOB_DEMAND_REVIEW } from '../../../modules/production/domain/job-demand';
 import { PURPOSE_REQUIRED } from '../../../modules/stock/mr.service';
 import { OPEN_MONTHS_BACK } from '../../../modules/stock/stock-ledger.service';
+import { HOLD_ORDER } from '../../../modules/stock/reservation.service';
 import { LETTERHEAD, MAIL_ALERTS, MAIL_REPLY_TO, PO_HOLD_REMINDER_DAYS, WHATSAPP_MONTHLY_LIMIT } from '../../../integration/integration-settings';
 import { CompatController, CompatError, oldOk } from '../../compat-http';
 import { platformId, platformIds } from '../../compat-ids';
@@ -100,6 +101,8 @@ export const SHOWN: Record<string, Shown> = {
   [GST_INPUT_CREDIT]: { group: STOCK },
   [OPEN_MONTHS_BACK]: { group: STOCK },
   [PURPOSE_REQUIRED]: { group: STOCK },
+  // Which job gets the stock first (owner 2026-11-17: firm holds by default)
+  [HOLD_ORDER]: { group: STOCK, words: { first_held: 'The job that held it first keeps it (Move hold gives it to another, with a reason)', need_date: 'The job needing it soonest (jobs in production first)' } },
   [AGING_RETEST_DAYS]: { group: STOCK },
   [ORDER_MAX_DAYS_BACK]: { group: LINKS, wholeBusiness: true },
   [ORDER_LEAD_DAYS]: { group: LINKS },

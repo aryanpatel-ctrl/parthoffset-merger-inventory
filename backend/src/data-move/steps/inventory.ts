@@ -156,6 +156,10 @@ const mrStep: Step = {
           rejectionAcceptedBy: r.rejectionAccepted ? m.user(r.acceptedBy, `${lat} (rejection accepted by)`) : null, rejectionAcceptedAt: r.rejectionAccepted ? dateOf(r.acceptedAt) : null,
           atReview: line.stockAtReview ? { ...line.stockAtReview, movedFrom: 'the current app (its figures as it froze them)' } : null,
           issuedQty: dec(num(line.issuedQty) * q.factor, 3), parentLineId: null as string | null, sentForRfqAt: dateOf(line.rfqSentAt),
+          // Firm holds (owner 2026-11-17, migration 0147): an approved line holds from its decision; what was issued is taken
+          // as from its own goods first, the current app's rule (its own goods left: received − issued)
+          heldSince: decision === 'approved' ? dateOf(r.at ?? (decided ? mr.approvedAt : null)) : null,
+          issuedOwnQty: dec(num(line.issuedQty) * q.factor, 3),
         };
         mine.push({ row, lineKey });
         if (mrType === 'reorder') reorderLines.push({ row, mr, what: lat });

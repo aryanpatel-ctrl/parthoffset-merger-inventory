@@ -19,6 +19,8 @@ import { PurchaseReturnService } from '../src/modules/receiving/purchase-return.
 import { ReservationService } from '../src/modules/stock/reservation.service';
 import { PostingInput, StockLedgerService } from '../src/modules/stock/stock-ledger.service';
 import { ItemsService } from '../src/modules/masters/items.service';
+import { dayWords } from '../src/modules/stock/hold-history.service';
+import { SchedulerService } from '../src/integration/scheduler/scheduler.service';
 import { buyingSetup, inDays, refusal, registerTestJob } from './fixtures/purchasing';
 import { startApp } from './helpers';
 
@@ -240,5 +242,40 @@ describe('retest and extend expiry', () => {
     expect([res.status, res.body.message, res.body.data.batch.expiryDate]).toEqual([201, 'Retest recorded', inDays(45)]);
     const ravi = await http().post('/admin/stock/batches/retest').set('Authorization', `Bearer ${s.t.users.ravi.token}`).send({ plantId: s.t.ahd, itemId: s.t.ink, batch: 'C-1', result: 'fail', notes: 'looks thick' });
     expect([ravi.status, ravi.body.message]).toEqual([403, 'You do not have the right to do this (grn_qc)']);
+  });
+});
+
+describe('the hold history of stock a job held (owner 2026-11-17)', () => {
+  test('lost: a failed retest (by QC, its notes the reason), a batch found expired (by the system: the scheduler\'s daily run, or the item\'s next posting), said once; usable again (a pass, a later expiry) it comes back', async () => {
+    await opening('C-1', 4, inDays(30));
+    await opening('C-2', 4, inDays(60));
+    const mr = await jobMr(6);
+    const log = async () => (await owner.query(`select user_id, reason, meta from change_log where doc_id = $1 and kind = 'hold' order by seq`, [mr.id])).rows.map((r) => [r.user_id, r.meta.text, r.reason]);
+    const { meena, qadir, ravi } = s.t.users;
+    expect(await log()).toEqual([[meena.id, 'held 6 Kg of Process Cyan; 0 short', null]]);
+    await retest({ batch: 'C-1', result: 'fail', notes: 'skin formed on the ink' });
+    expect((await log()).at(-1)).toEqual([qadir.id, 'blocked batch C-1 (failed its retest): 2 Kg of Process Cyan lost; holds 4; 2 short', 'skin formed on the ink']);
+    await retest({ batch: 'C-1', result: 'pass', newExpiryDate: inDays(30), notes: 'retested, in spec' });
+    expect((await log()).at(-1)).toEqual([qadir.id, 'released batch C-1 (passed its retest): 2 Kg of Process Cyan came to this line; holds 6; 0 short', 'retested, in spec']);
+
+    // C-2's date passes: nothing is said until its holds are next looked at; the scheduler's daily run says it
+    await owner.query(`update stock_batches set expiry_date = $1 where batch = 'C-2'`, [inDays(-1)]);
+    expect(await log()).toHaveLength(3);
+    expect((await app.get(SchedulerService).runDue(new Date())).expiredHolds).toBe(1);
+    expect((await log()).at(-1)).toEqual([null, `found batch C-2 expired on ${dayWords(inDays(-1))}: 2 Kg of Process Cyan lost; holds 4; 2 short`, null]);
+    // Said once: the next posting of the ink says only what it gives
+    await opening('C-3', 1, inDays(90));
+    expect((await log()).at(-1)).toEqual([ravi.id, 'posted a stock movement: 1 Kg of Process Cyan came to this line; holds 5; 1 short', null]);
+    expect(await log()).toHaveLength(5);
+    // A later expiry date (QC): usable again, it holds again
+    await s.inT(async (ctx) => quality().extendExpiry(ctx, await s.who('qadir'), { plantId: s.t.ahd, itemId: s.t.ink, batch: 'C-2', newExpiryDate: inDays(20), reason: 'sealed tins, tested again', qcResult: 'viscosity in spec' }), 'qadir');
+    expect((await log()).at(-1)).toEqual([qadir.id, `extended the expiry of batch C-2 to ${dayWords(inDays(20))}: 1 Kg of Process Cyan came to this line; holds 6; 0 short`, 'sealed tins, tested again']);
+    // Its new date passes too (another expiry date): said again, at the next posting of the ink, before what that gives
+    await owner.query(`update stock_batches set expiry_date = $1 where batch = 'C-2'`, [inDays(-2)]);
+    await opening('C-4', 1, inDays(90));
+    expect((await log()).slice(-2)).toEqual([
+      [null, `found batch C-2 expired on ${dayWords(inDays(-2))}: 1 Kg of Process Cyan lost; holds 5; 1 short`, null],
+      [ravi.id, 'posted a stock movement: 1 Kg of Process Cyan came to this line; holds 6; 0 short', null],
+    ]);
   });
 });
