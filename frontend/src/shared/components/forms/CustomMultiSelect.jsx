@@ -17,6 +17,7 @@ import {
 import { ChevronDownIcon, ChevronRightIcon } from "@chakra-ui/icons";
 import { useTheme } from "../../../Admin/context/ThemeContext";
 import CustomInput from "./CustomInput";
+import DropdownEmpty from "./DropdownEmpty";
 
 const PortalWrapper = ({ children, usePortal }) => {
   return usePortal ? <Portal>{children}</Portal> : <>{children}</>;
@@ -1039,9 +1040,7 @@ const CustomMultiSelect = React.forwardRef(({
                   <Text as="span" fontSize="xs" color="gray.500">Loading...</Text>
                 </Box>
               ) : (
-                <Box p={2.5} textAlign="center" fontSize="xs" color="gray.500">
-                  {noOptionsMessage}
-                </Box>
+                <DropdownEmpty>{noOptionsMessage}</DropdownEmpty>
               )}
 
               {optionFooter && (

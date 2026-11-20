@@ -222,12 +222,9 @@ export default function BatchModal({
                     }
                 }
             } else {
-                // Clear error while typing or if empty
-                if (!value && !isManualMode) {
-                    newErrors.mfgDate = "MFG Date is required.";
-                } else {
-                    delete newErrors.mfgDate;
-                }
+                // Clear the error while typing. An empty box says nothing here ("MFG Date is required." is shown when Add is pressed,
+                // as for every other field); a "required" message already shown stays until the box is filled
+                if (value || !/is required\.$/.test(String(newErrors.mfgDate || ""))) delete newErrors.mfgDate;
             }
         }
 
@@ -252,12 +249,9 @@ export default function BatchModal({
                     }
                 }
             } else {
-                // Clear error while typing or if empty
-                if (!value && !isManualMode) {
-                    newErrors.expDate = "EXP Date is required.";
-                } else {
-                    delete newErrors.expDate;
-                }
+                // Clear the error while typing. An empty box says nothing here ("EXP Date is required." is shown when Add is pressed,
+                // as for every other field); a "required" message already shown stays until the box is filled
+                if (value || !/is required\.$/.test(String(newErrors.expDate || ""))) delete newErrors.expDate;
             }
         }
 

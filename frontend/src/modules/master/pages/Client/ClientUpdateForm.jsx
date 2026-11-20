@@ -789,9 +789,11 @@ export default function ClientUpdateForm({ id: propId, isReadOnly = false, onClo
     const email = String(client.email || "").trim();
     const website = String(client.website || "").trim();
 
-    // Client ID - Optional / Format check
-    if (clientCode && !/^PARC\d{4}$/.test(clientCode)) {
-      newErrors.clientCode = "Format must be PARCXXXX (e.g. PARC0001).";
+    // Client ID - issued by the server from the company's own code pattern (CLI0001, PARC0001 ...), so the prefix is not fixed here
+    if (clientCode && !/^[A-Za-z0-9\s\-._/&@#()]+$/.test(clientCode)) {
+      newErrors.clientCode = "Client ID allows only letters, numbers, spaces, and special characters (- . _ / & @ # ( )).";
+    } else if (clientCode.length > 30) {
+      newErrors.clientCode = "Maximum 30 characters allowed.";
     }
 
     const emojiRegex = /(\u00a9|\u00ae|[\u2000-\u3300]|\ud83c[\ud000-\udfff]|\ud83d[\ud000-\udfff]|\ud83e[\ud000-\udfff])/;
@@ -1355,7 +1357,7 @@ export default function ClientUpdateForm({ id: propId, isReadOnly = false, onClo
                 <FormControl isRequired isInvalid={errors.clientCode}>
                   <CustomFormLabel mb={0} fontSize="0.7rem" fontWeight="bold">Client ID</CustomFormLabel>
                   <CustomInput
-                    placeholder="Auto-generated (e.g. PARC0001)"
+                    placeholder="Auto-generated"
                     value={client.clientCode}
                     isReadOnly={true}
                     onChange={(e) => {

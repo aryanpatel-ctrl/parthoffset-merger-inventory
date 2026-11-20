@@ -99,8 +99,8 @@ export default function OrderReceived() {
           { name: "Order No", value: "orderNo", render: (r) => <Text as="span" fontWeight="semibold" data-testid={`order-row-${r.orderNo}`}>{r.orderNo}</Text> },
           { name: "PO No", value: "poNo", render: (r) => r.poNo || "-" },
           { name: "Date", value: "date", render: (r) => (r.date ? formatDate(r.date) : "-") },
-          { name: "Client", value: ["client", "clientName"], render: (r) => <Text as="span" noOfLines={1} maxW="11rem" title={r.client?.clientName}>{r.client?.clientName || "-"}</Text> },
-          { name: "Product", value: ["product", "productName"], render: (r) => <Text as="span" noOfLines={1} maxW="12rem" title={r.product?.productName}>{r.product?.productName || "-"}</Text> },
+          { name: "Client", value: ["client", "clientName"], render: (r) => <Text as="span" noOfLines={1} maxW="11rem">{r.client?.clientName || "-"}</Text> },
+          { name: "Product", value: ["product", "productName"], render: (r) => <Text as="span" noOfLines={1} maxW="12rem">{r.product?.productName || "-"}</Text> },
           { name: "Category", value: ["category", "name"], render: (r) => r.category?.name || "-" },
           { name: "Quantity", value: "totalQuantity", render: (r) => formatNumber(r.totalQuantity) },
           {

@@ -15,6 +15,7 @@ import {
 } from "@chakra-ui/react";
 import { ChevronDownIcon } from "@chakra-ui/icons";
 import CustomInput from "./CustomInput";
+import DropdownEmpty from "./DropdownEmpty";
 
 /**
  * CustomCombobox
@@ -34,7 +35,7 @@ const CustomCombobox = forwardRef((props, ref) => {
     size = "xs",
     style,
     maxH = "180px",
-    noOptionsMessage = "No matching options",
+    noOptionsMessage = "No results found",
     autoComplete = "off",
     ...rest
   } = props;
@@ -273,11 +274,7 @@ const CustomCombobox = forwardRef((props, ref) => {
           }}
         >
           {filteredOptions.length === 0 ? (
-            <Box px={3} py={2} textAlign="center">
-              <Text fontSize="12px" color="gray.500">
-                {noOptionsMessage}
-              </Text>
-            </Box>
+            <DropdownEmpty>{noOptionsMessage}</DropdownEmpty>
           ) : (
             filteredOptions.map((opt, idx) => {
               const isSelected =

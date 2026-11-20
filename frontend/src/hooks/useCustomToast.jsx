@@ -64,7 +64,8 @@ export const useCustomToast = () => {
     };
     return {
       showToast,
-      showSuccess: (title, description) => showToast({ title, description, status: "success" }),
+      // A success toast is at the top of the screen (owner 2026-11-20); errors and the rest stay where they were
+      showSuccess: (title, description) => showToast({ title, description, status: "success", position: "top" }),
       showError: (title, description) => showToast({ title, description, status: "error" }),
       showWarning: (title, description) => showToast({ title, description, status: "warning" }),
       showInfo: (title, description) => showToast({ title, description, status: "info" }),

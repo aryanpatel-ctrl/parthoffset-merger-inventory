@@ -83,6 +83,8 @@ const deliveryDayOf = (date, etc) => {
   return new Date(new Date(`${day}T00:00:00Z`).getTime() + days * 864e5).toISOString().slice(0, 10);
 };
 import { cleanNum } from "../../../../utils/numberUtils";
+import { focusNeighbour } from "../../../../utils/focusMove";
+import DropdownEmpty from "../../../../shared/components/forms/DropdownEmpty";
 import { useConfirm } from "../../../../shared/doc/useConfirm";
 
 const serverUrlForJobCardCheck = import.meta.env.VITE_SERVER_URL;
@@ -163,8 +165,18 @@ const InlineSearchSelect = React.memo(forwardRef((props, ref) => {
   const [isOpen, setIsOpen] = useState(false);
   const [visibleCount, setVisibleCount] = useState(100);
   const { getStyles } = useTheme();
+  // Focused, or open: the border and ring of the focused text boxes, from the same setting (styles/style.js, select.focusBorderColor).
+  // A field marked invalid stays red
+  const focusColor = getStyles("select").focusBorderColor;
+  const focusStyle = isInvalid ? undefined : { borderColor: focusColor, boxShadow: `0 0 0 1px ${focusColor}`, outline: "none" };
   const initialFocusRef = useRef(null);
   const menuButtonRef = useRef(null);
+  // The button is also given to the parent's ref (the form focuses it after a popup closes)
+  const setButtonRef = useCallback((node) => {
+    menuButtonRef.current = node;
+    if (typeof ref === "function") ref(node);
+    else if (ref) ref.current = node;
+  }, [ref]);
 
   useEffect(() => {
     setVisibleCount(100);
@@ -209,7 +221,7 @@ const InlineSearchSelect = React.memo(forwardRef((props, ref) => {
       matchWidth
     >
       <MenuButton
-        ref={ref}
+        ref={setButtonRef}
         as={Button}
         onClick={() => {
           if (!isReadOnly) setIsOpen(!isOpen);
@@ -229,16 +241,17 @@ const InlineSearchSelect = React.memo(forwardRef((props, ref) => {
         borderColor={isInvalid ? "red.500" : "#e2e8f0"}
         _hover={{ borderColor: isReadOnly ? "#e2e8f0" : "#275B9B" }}
         _active={{ bg: "transparent" }}
+        _focusVisible={focusStyle}
+        _expanded={focusStyle}
         bg={isReadOnly ? "gray.100" : "transparent"}
         color={isReadOnly ? "gray.500" : (selectedOption || populatedLabel ? "black" : "#485153ff")}
         opacity={isReadOnly ? 0.7 : 1}
         cursor={isReadOnly ? "not-allowed" : "pointer"}
         _disabled={{ opacity: 0.7, cursor: "not-allowed", bg: "gray.100", color: "gray.500" }}
-        title={displayLabel || ""}
         position="relative"
       >
         <Flex align="center" width="100%" pr={6}>
-          <Text isTruncated title={displayLabel || ""}>{displayLabel}</Text>
+          <Text isTruncated>{displayLabel}</Text>
         </Flex>
         <Box
           position="absolute"
@@ -254,7 +267,19 @@ const InlineSearchSelect = React.memo(forwardRef((props, ref) => {
           <ChevronDownIcon fontSize="18px" />
         </Box>
       </MenuButton>
-      <MenuList minW="100%" p={2} zIndex={100} maxH="300px">
+      <MenuList
+        minW="100%" p={2} zIndex={100} maxH="300px"
+        onKeyDown={(e) => {
+          // Tab in the open list (the search box or an option): Chakra's menu blocks it, so the list closes and focus
+          // moves to the next field (Shift+Tab: the previous one) as Tab would. Focus goes first: Chakra then leaves it
+          if (e.key === "Tab") {
+            e.preventDefault();
+            focusNeighbour(menuButtonRef.current, e.shiftKey);
+            setIsOpen(false);
+            setSearchTerm("");
+          }
+        }}
+      >
         <Input
           ref={initialFocusRef}
           placeholder="Search..."
@@ -262,10 +287,6 @@ const InlineSearchSelect = React.memo(forwardRef((props, ref) => {
           value={searchTerm}
           onChange={(e) => setSearchTerm(e.target.value)}
           onKeyDown={(e) => {
-            if (e.key === "Tab") {
-              ref.current?.focus();
-              setIsOpen(false);
-            }
             if (e.key === "ArrowDown" || e.key === "ArrowUp") {
               e.preventDefault();
               e.stopPropagation();
@@ -342,7 +363,6 @@ const InlineSearchSelect = React.memo(forwardRef((props, ref) => {
                       </Box>
                     )}
                     <MenuItem
-                      title={opt.label}
                       onClick={() => {
                         onChange(opt.value);
                         setIsOpen(false);
@@ -409,9 +429,7 @@ const InlineSearchSelect = React.memo(forwardRef((props, ref) => {
               <Text as="span" fontSize="xs" color="gray.500">Loading...</Text>
             </Box>
           ) : (
-            <Box p={2} fontSize="xs">
-              No results found
-            </Box>
+            <DropdownEmpty />
           )}
         </VStack>
       </MenuList>
@@ -425,7 +443,7 @@ export default function OrderReceivedForm({ id: propId, isReadOnly: isReadOnlyPr
     navigate,
     loading, setLoading,
     errors, setErrors,
-    showSuccess, showError, showWarning,
+    showSuccess, showError,
   } = useFormState({ propId, isReadOnly: isReadOnlyProp });
   const today = getToday();
   const threeMonthsAgoDate = new Date();
@@ -1070,14 +1088,17 @@ export default function OrderReceivedForm({ id: propId, isReadOnly: isReadOnlyPr
             newErrors.poDate = "Please enter a valid date (DD/MM/YYYY).";
           } else if (poYear < 2000 || poYear > 2099) {
             newErrors.poDate = "Invalid year. Please enter a year between 2000 and 2099.";
-          } else if (poDateObj > new Date()) {
+          } else if (orderReceived.poDate > today) {
+            // Whole days in India's calendar (YYYY-MM-DD), as the server counts them: a date has no time, so comparing it with
+            // the clock called today's PO date "in the future" between midnight and 5:30 in the morning
             newErrors.poDate = "PO Date cannot be in the future.";
+          } else if (!id && /^\d{4}-\d{2}-\d{2}$/.test(orderReceived.date || "") && orderReceived.poDate > orderReceived.date) {
+            // The client's PO comes first (the server refuses a new order whose PO is dated after the order)
+            newErrors.poDate = "PO Date cannot be after the Order Date.";
           } else {
-            const threeMonthsAgo = new Date();
-            threeMonthsAgo.setMonth(threeMonthsAgo.getMonth() - 3);
-            threeMonthsAgo.setHours(0, 0, 0, 0); // Reset time to start of day for accurate comparison
+            // The same whole-day comparison for the 3-month limit (threeMonthsAgoStr: three months back, in India's calendar)
             
-            if (poDateObj < threeMonthsAgo) {
+            if (orderReceived.poDate < threeMonthsAgoStr) {
               newErrors.poDate = "PO Date cannot be older than 3 months.";
             }
           }
@@ -1093,6 +1114,8 @@ export default function OrderReceivedForm({ id: propId, isReadOnly: isReadOnlyPr
       newErrors.totalQuantity = "Total Quantity is required.";
     } else if (String(orderReceived.totalQuantity).length > 8) {
       newErrors.totalQuantity = "Total Quantity must not exceed 8 digits.";
+    } else if (cleanNum(orderReceived.totalQuantity) <= 0) {
+      newErrors.totalQuantity = "Total Quantity must be more than 0.";
     }
 
     if (!orderReceived.paperType)
@@ -1103,7 +1126,10 @@ export default function OrderReceivedForm({ id: propId, isReadOnly: isReadOnlyPr
       newErrors.gsm = "Gsm is required.";
     } else if (isNaN(Number(orderReceived.gsm))) {
       newErrors.gsm = "GSM must be a numeric value.";
-    } else if (String(orderReceived.gsm).length < 2) {
+    } else if (Number(orderReceived.gsm) < 1) {
+      newErrors.gsm = "GSM must be more than 0.";
+    } else if (Number(orderReceived.gsm) < 10) {
+      // By value, not by characters: 001 and 05 have 3 and 2 characters but are the numbers 1 and 5
       newErrors.gsm = "GSM must be at least 2 digits.";
     } else if (String(orderReceived.gsm).split(".")[0].length > 3) {
       newErrors.gsm = "GSM must not exceed 3 digits.";
@@ -1609,10 +1635,6 @@ export default function OrderReceivedForm({ id: propId, isReadOnly: isReadOnlyPr
   const rawRemainingQty = totalQty - usedQty;
   const displayRemainingQty = Math.max(rawRemainingQty, 0);
 
-  const showLimitToast = () => {
-    showWarning("Product Limit Reached", "You can only add up to 20 products.");
-  };
-
   const handleBatchRequiredToggle = (val) => {
     if (val === "true") {
       const totalQty = cleanNum(orderReceived.totalQuantity);
@@ -1758,7 +1780,7 @@ export default function OrderReceivedForm({ id: propId, isReadOnly: isReadOnlyPr
                   <input
                     type="date"
                     ref={poDateInputRef}
-                    max={today}
+                    max={!id && /^\d{4}-\d{2}-\d{2}$/.test(orderReceived.date || "") && orderReceived.date < today ? orderReceived.date : today}
                     min={threeMonthsAgoStr}
                     tabIndex={-1}
                     aria-hidden="true"

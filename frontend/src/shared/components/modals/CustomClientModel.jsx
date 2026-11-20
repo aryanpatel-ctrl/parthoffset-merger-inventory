@@ -121,7 +121,7 @@ export default function CustomClientModel({ isOpen, onClose, onSuccess }) {
     return null;
   };
 
-  const { showError } = useCustomToast();
+  const { showSuccess, showError } = useCustomToast();
 
   // Location Cascading Hook (handles office + factory sections)
   const locationHook = useMultiLocationCascade({
@@ -438,9 +438,9 @@ export default function CustomClientModel({ isOpen, onClose, onSuccess }) {
       ? isIndia(client.officeCountry)
       : isIndia(client.factoryCountry);
 
-    if (isPincodeIndia && !value) {
-      error = `${fieldName === "officePincode" ? "Office" : "Factory"} Pincode is required.`;
-    } else if (value) {
+    // Leaving the box empty says nothing: "Pincode is required." is shown when Add is pressed (validate), as for every other field
+    if (!value) return;
+    if (value) {
       if (isPincodeIndia) {
         if (!/^\d{6}$/.test(value)) {
           error = "Pincode must be exactly 6 digits.";
@@ -717,7 +717,9 @@ export default function CustomClientModel({ isOpen, onClose, onSuccess }) {
     } else if (name === "officeState") {
       updates.officeCity = null;
       updates.officeDist = "";
-      updates.officePincode = "";
+      // A pincode the lookup could not find (the address is being entered by hand: "select State and enter City") stays; one that
+      // filled the address no longer matches a state changed by hand
+      if (!isManualFallback("office")) updates.officePincode = "";
     } else if (name === "factoryCountry") {
       updates.factoryState = null;
       updates.factoryCity = null;
@@ -726,7 +728,7 @@ export default function CustomClientModel({ isOpen, onClose, onSuccess }) {
     } else if (name === "factoryState") {
       updates.factoryCity = null;
       updates.factoryDist = "";
-      updates.factoryPincode = "";
+      if (!isManualFallback("factory")) updates.factoryPincode = "";
     }
 
     // Custom logic for GST -> PAN mapping
@@ -748,7 +750,9 @@ export default function CustomClientModel({ isOpen, onClose, onSuccess }) {
       ...updates,
     }));
 
-    // Clear errors for modified fields, but maintain/trigger required validation for still-empty fields if country is India
+    // Clear errors for modified fields. An address field that is emptied (by hand, or by the reset when the state changes) is not
+    // called "required" here: that is said when Add is pressed (validate), as for every other field. A "required" message already
+    // shown stays on a field that is still empty
     setErrors((prev) => {
       const next = { ...prev };
 
@@ -766,15 +770,8 @@ export default function CustomClientModel({ isOpen, onClose, onSuccess }) {
         const isValEmpty = val === null || val === undefined || String(val).trim() === "";
 
         if (isValEmpty) {
-          if (isOfficeIndia && officeLocationFields.includes(key)) {
-            const label = key.replace("office", "Office ");
-            next[key] = `${label} is required.`;
-          } else if (isFactoryIndia && factoryLocationFields.includes(key)) {
-            const label = key.replace("factory", "Factory ");
-            next[key] = `${label} is required.`;
-          } else {
-            delete next[key];
-          }
+          const isLocationField = (isOfficeIndia && officeLocationFields.includes(key)) || (isFactoryIndia && factoryLocationFields.includes(key));
+          if (!(isLocationField && /is required\.$/.test(String(next[key] || "")))) delete next[key];
         } else {
           delete next[key];
         }
@@ -808,10 +805,11 @@ export default function CustomClientModel({ isOpen, onClose, onSuccess }) {
     setUnitLocationData([]);
     // Reset GST verification state
     resetGST();
-    // Reset location lists via hook
-    locationHook.office?.setStates([]);
+    // Reset the cities (they come from a pincode or are typed). The states are NOT emptied: they depend only on the country, and
+    // the reset puts the country back to India, which is usually the one it already was, so nothing would fetch them again.
+    // Emptying them here left the State dropdown empty every time the popup opened. Another country's states are replaced by
+    // India's when the country changes back (the hook fetches them then)
     locationHook.office?.setCities([]);
-    locationHook.factory?.setStates([]);
     locationHook.factory?.setCities([]);
   }, [resetGST, locationHook.office, locationHook.factory]);
 
@@ -819,10 +817,8 @@ export default function CustomClientModel({ isOpen, onClose, onSuccess }) {
     const emailVal = String(emailValue || "").trim();
     const checkSeq = ++emailDuplicateCheckSeqRef.current;
 
-    if (!emailVal) {
-      setErrors((prev) => ({ ...prev, email: "Email is required." }));
-      return false;
-    }
+    // Leaving the box empty says nothing: "Email is required." is shown when Add is pressed (validate), as for every other field
+    if (!emailVal) return false;
 
     const emailErr = validateEmail(emailVal);
     if (emailErr) {
@@ -830,15 +826,16 @@ export default function CustomClientModel({ isOpen, onClose, onSuccess }) {
       return false;
     }
 
-    const escapeRegex = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-    const filterObj = { email: { $regex: `^${escapeRegex(emailVal)}$`, $options: 'i' } };
-
     try {
-      const checkRes = await clientService.getAll({ filter: JSON.stringify(filterObj), limit: 1 });
+      // The clients whose email contains the typed text (the list's own search), then the exact match among them, ignoring case.
+      // The list does not run a MongoDB-style filter on the email: it returned the first client whatever the email was, so every
+      // new email was reported as already used as soon as one client existed
+      const checkRes = await clientService.getAll({ search: emailVal, searchFields: "email", status: "all", limit: 20 });
       if (checkSeq !== emailDuplicateCheckSeqRef.current) return false;
 
-      const existing = checkRes?.data?.data?.data || checkRes?.data?.data || checkRes?.data || [];
-      if (Array.isArray(existing) && existing.length > 0) {
+      const found = checkRes?.data?.data?.data || checkRes?.data?.data || checkRes?.data || [];
+      const existing = Array.isArray(found) ? found.filter((c) => String(c?.email || "").trim().toLowerCase() === emailVal.toLowerCase()) : [];
+      if (existing.length > 0) {
         setErrors((prev) => ({ ...prev, email: "Email already exists." }));
         return true;
       }
@@ -912,6 +909,8 @@ export default function CustomClientModel({ isOpen, onClose, onSuccess }) {
       console.log("Create Response:", response);
       if (response.status == true) {
         const createdClient = response?.data?.data || response?.data || null;
+        // As the product popup says it: a success toast at the top
+        showSuccess("Client created successfully");
         resetForm();
         onClose(); // Close the modal
         if (onSuccess) onSuccess(createdClient); // Allow parent to refresh/select immediately

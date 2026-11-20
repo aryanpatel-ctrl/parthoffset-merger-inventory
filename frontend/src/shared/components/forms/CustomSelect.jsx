@@ -1,4 +1,4 @@
-import React, { forwardRef, useState, useMemo, useRef, useEffect } from "react";
+import React, { forwardRef, useState, useMemo, useRef, useEffect, useCallback } from "react";
 import {
   Menu as ChakraMenu,
   MenuButton,
@@ -9,13 +9,22 @@ import {
   Text,
   Portal,
   useFormControlContext,
+  useMenuState,
   Spinner,
-  Tooltip,
 } from "@chakra-ui/react";
 
 import { ChevronDownIcon } from "@chakra-ui/icons";
 import { useTheme } from "../../../Admin/context/ThemeContext";
+import { focusNeighbour } from "../../../utils/focusMove";
 import CustomInput from "./CustomInput";
+import DropdownEmpty from "./DropdownEmpty";
+
+// Hands the open menu's close function to the select that owns it (a child of <Menu> is the one place that can read it)
+const MenuCloseHandle = ({ closeRef }) => {
+  const { onClose } = useMenuState();
+  closeRef.current = onClose;
+  return null;
+};
 
 // Type cast Menu to any to resolve JSX version mismatch between React and Chakra/IDE.
 const Menu = ChakraMenu;
@@ -90,13 +99,11 @@ const CustomSelect = forwardRef((props, ref) => {
   const [searchTerm, setSearchTerm] = useState("");
   const [isOpen, setIsOpen] = useState(false);
   const [visibleCount, setVisibleCount] = useState(SEARCHABLE_PAGE_SIZE);
-  const [hoveredOpt, setHoveredOpt] = useState(null);
 
   useEffect(() => {
     if (!isOpen) {
       setSearchTerm("");
       setVisibleCount(SEARCHABLE_PAGE_SIZE);
-      setHoveredOpt(null);
     }
   }, [isOpen]);
 
@@ -105,7 +112,6 @@ const CustomSelect = forwardRef((props, ref) => {
   }, [searchTerm]);
 
   const handleMenuListScroll = (e) => {
-    setHoveredOpt(null);
     const { scrollTop, scrollHeight, clientHeight } = e.currentTarget;
     if (scrollTop + clientHeight >= scrollHeight - 30) {
       setVisibleCount((prev) => prev + SEARCHABLE_PAGE_SIZE);
@@ -114,6 +120,16 @@ const CustomSelect = forwardRef((props, ref) => {
 
   // Search state – only used when isSearchable=true
   const searchInputRef = useRef(null);
+
+  // The select's own button (also given to the parent's ref) and the open menu's close function: a Tab pressed in the
+  // open list closes it and moves focus on from the button (handleMenuListKeyDown)
+  const triggerRef = useRef(null);
+  const closeMenuRef = useRef(null);
+  const setTriggerRef = useCallback((node) => {
+    triggerRef.current = node;
+    if (typeof ref === "function") ref(node);
+    else if (ref) ref.current = node;
+  }, [ref]);
 
   // Extract <option> children into a flat array.
   // `children` is a new object on every parent render, so the array is rebuilt each time; when the
@@ -156,6 +172,7 @@ const CustomSelect = forwardRef((props, ref) => {
     () => options.find((opt) => String(opt.value) === String(value)),
     [options, value]
   );
+  const hasValue = value !== undefined && value !== null && String(value) !== "";
 
   const handleValueChange = (newValue) => {
     if (onChange) {
@@ -197,6 +214,16 @@ const CustomSelect = forwardRef((props, ref) => {
   }, [searchTerm, isSearchable]);
 
   const handleMenuListKeyDown = (e) => {
+    // Tab in the open list (searchable or not): Chakra's menu blocks it, so the list closes and focus moves to the next
+    // field (Shift+Tab: the previous one) as Tab would. Focus goes first: Chakra then leaves it where it is
+    if (e.key === "Tab") {
+      e.preventDefault();
+      setSearchTerm("");
+      focusNeighbour(triggerRef.current, e.shiftKey);
+      closeMenuRef.current?.();
+      return;
+    }
+
     if (!isSearchable) return;
 
     const activeEl = document.activeElement;
@@ -264,12 +291,7 @@ const CustomSelect = forwardRef((props, ref) => {
       setIsOpen(false);
       setSearchTerm("");
       // Put focus back on the MenuButton trigger
-      if (ref && typeof ref === 'object') {
-        ref.current?.focus();
-      }
-    } else if (e.key === "Tab") {
-      setIsOpen(false);
-      setSearchTerm("");
+      triggerRef.current?.focus();
     }
   };
 
@@ -305,6 +327,11 @@ const CustomSelect = forwardRef((props, ref) => {
     ? { isOpen, onOpen: () => setIsOpen(true), onClose: () => { setIsOpen(false); setSearchTerm(""); } }
     : {};
 
+  // Focused, or open: the border and ring of the focused text boxes, from the same setting (styles/style.js, select.focusBorderColor,
+  // what Chakra's focusBorderColor means: that border colour and a 1px ring of it). A field marked invalid stays red
+  const focusColor = themeStyles.focusBorderColor;
+  const focusStyle = isInvalid ? undefined : { borderColor: focusColor, boxShadow: `0 0 0 1px ${focusColor}`, outline: "none" };
+
   const selectBg = isReadOnly || isDisabled ? "#E8F0F7" : (otherProps.bg || "white");
   const selectBorderColor = isInvalid ? "#E53E3E" : (isReadOnly || isDisabled ? "#CBD5E1" : (otherProps.borderColor || "#e2e8f0"));
 
@@ -313,8 +340,9 @@ const CustomSelect = forwardRef((props, ref) => {
       <Menu isLazy matchWidth placement={placement} strategy="fixed" closeOnScroll={true} gutter={0} {...controlledMenuProps}>
         {({ isOpen: _menuIsOpen }) => (
           <>
+            <MenuCloseHandle closeRef={closeMenuRef} />
             <MenuButton
-              ref={ref}
+              ref={setTriggerRef}
               as={Button}
               isDisabled={isDisabled || isReadOnly}
               tabIndex={isDisabled || isReadOnly ? -1 : 0}
@@ -339,6 +367,8 @@ const CustomSelect = forwardRef((props, ref) => {
               bg={selectBg}
               _hover={{ borderColor: isInvalid ? "#E53E3E" : "#cbd5e0", bg: selectBg }}
               _active={{ bg: selectBg }}
+              _focusVisible={focusStyle}
+              _expanded={focusStyle}
               _disabled={{
                 bg: "#E8F0F7",
                 borderColor: "#CBD5E1",
@@ -370,7 +400,6 @@ const CustomSelect = forwardRef((props, ref) => {
             >
               <Text
                 isTruncated
-                title={selectedOption ? (selectedOption.title || (typeof selectedOption.label === "string" ? selectedOption.label : undefined)) : undefined}
                 color={selectedOption ? "black" : "#4C585B"}
                 fontSize={fontSize || "12px"}
                 fontWeight="normal"
@@ -444,8 +473,10 @@ const CustomSelect = forwardRef((props, ref) => {
                     </MenuItem>
                   )}
 
-                  {/* Placeholder item – hidden when searching */}
-                  {placeholder && (!isSearchable || !searchTerm) && (
+                  {/* The placeholder row is the way to clear a choice, so it is shown only when there is something to clear and the field
+                      may be left empty: not for a required field, and not while nothing is chosen (it would just repeat the box's own
+                      placeholder above an empty list). Hidden while searching */}
+                  {placeholder && hasValue && !formControl?.isRequired && (!isSearchable || !searchTerm) && (
                     <MenuItem
                       onClick={() => handleValueChange("")}
                       fontSize="12px"
@@ -471,30 +502,17 @@ const CustomSelect = forwardRef((props, ref) => {
                       <Text as="span" fontSize="12px" color="gray.500">Loading...</Text>
                     </Box>
                   ) : options.length === 0 && !(isSearchable && searchTerm) ? (
-                    <Box p={2.5} textAlign="center">
-                      <Text fontSize="12px" color="gray.500">{noOptionsMessage}</Text>
-                    </Box>
+                    <DropdownEmpty>{noOptionsMessage}</DropdownEmpty>
                   ) : isSearchable && searchTerm && displayedOptions.length === 0 ? (
-                    <Box p={4} textAlign="center">
-                      <Text fontSize="12px" color="gray.500">
-                        {searching || isLoading ? "Searching…" : options.length === 0 ? noOptionsMessage : "No matching options"}
-                      </Text>
-                    </Box>
+                    <DropdownEmpty>
+                      {searching || isLoading ? "Searching…" : options.length === 0 ? noOptionsMessage : "No results found"}
+                    </DropdownEmpty>
                   ) : (
                     displayedOptions.slice(0, isSearchable ? visibleCount : displayedOptions.length).map((opt, index) => (
                       <MenuItem
                         key={`${opt.value}-${index}`}
                         isDisabled={opt.isDisabled}
-                        onMouseEnter={() => !opt.isDisabled && setHoveredOpt(opt.value)}
-                        onMouseOver={() => !opt.isDisabled && setHoveredOpt(opt.value)}
-                        onMouseMove={() => {
-                          if (!opt.isDisabled && hoveredOpt !== opt.value) setHoveredOpt(opt.value);
-                        }}
-                        onMouseLeave={() => setHoveredOpt(null)}
-                        onFocus={() => !opt.isDisabled && setHoveredOpt(opt.value)}
-                        onBlur={() => setHoveredOpt(null)}
                         onClick={() => {
-                          setHoveredOpt(null);
                           if (!opt.isDisabled) handleValueChange(opt.value);
                         }}
                         fontSize="12px"
@@ -509,16 +527,7 @@ const CustomSelect = forwardRef((props, ref) => {
                         _focusVisible={{ bg: opt.isDisabled ? "#F7FAFC !important" : "#275B9B !important", color: opt.isDisabled ? "#A0AEC0 !important" : "white !important", boxShadow: "none !important" }}
                         textAlign={textAlign}
                       >
-                        <Tooltip
-                          label={opt.label}
-                          placement="right"
-                          hasArrow
-                          isOpen={hoveredOpt === opt.value}
-                          zIndex={2100}
-                          isDisabled={!opt.label || opt.isDisabled}
-                        >
-                          <Text isTruncated width="100%" textAlign={textAlign} color="inherit">{opt.label}</Text>
-                        </Tooltip>
+                        <Text isTruncated width="100%" textAlign={textAlign} color="inherit">{opt.label}</Text>
                       </MenuItem>
                     ))
                   )}

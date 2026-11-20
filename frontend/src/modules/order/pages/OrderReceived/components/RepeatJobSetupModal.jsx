@@ -25,7 +25,6 @@ import {
   MenuItem,
   Flex,
   FormErrorMessage,
-  Tooltip,
 } from "@chakra-ui/react";
 import { ChevronDownIcon, CalendarIcon } from "@chakra-ui/icons";
 import { BiRevision, BiCheckCircle, BiHistory } from "react-icons/bi";
@@ -35,6 +34,9 @@ import CustomInput from "../../../../../shared/components/forms/CustomInput";
 import CustomButton from "../../../../../shared/components/forms/CustomButton";
 import { apiClient } from "../../../../../api";
 import { toDisplayDate, toStateDate, getToday } from "../../../../../utils/dateUtils";
+import { focusNeighbour } from "../../../../../utils/focusMove";
+import DropdownEmpty from "../../../../../shared/components/forms/DropdownEmpty";
+import { useTheme } from "../../../../../Admin/context/ThemeContext";
 import { RateGsmChangeReasonModal } from "../../../../../shared/components/modals";
 import ProductRateGsmHistoryModal from "./ProductRateGsmHistoryModal";
 
@@ -69,17 +71,27 @@ const InlineSearchSelect = React.memo(
   forwardRef(({ options = [], value, onChange, placeholder, isReadOnly, isInvalid, isLoading = false }, ref) => {
     const [searchTerm, setSearchTerm] = useState("");
     const [isOpen, setIsOpen] = useState(false);
-    const [hoveredOpt, setHoveredOpt] = useState(null);
     const [visibleCount, setVisibleCount] = useState(60);
     const initialFocusRef = useRef(null);
     const menuListRef = useRef(null);
+    const menuButtonRef = useRef(null);
+    // The button is also given to the parent's ref (the popup focuses it when its field is missing)
+    const setButtonRef = useCallback((node) => {
+      menuButtonRef.current = node;
+      if (typeof ref === "function") ref(node);
+      else if (ref) ref.current = node;
+    }, [ref]);
+    // Focused, or open: the border and ring of the focused text boxes, from the same setting (styles/style.js, select.focusBorderColor).
+    // A field marked invalid stays red
+    const { getStyles } = useTheme();
+    const focusColor = getStyles("select").focusBorderColor;
+    const focusStyle = isInvalid ? undefined : { borderColor: focusColor, boxShadow: `0 0 0 1px ${focusColor}`, outline: "none" };
 
     useEffect(() => {
       setVisibleCount(60);
     }, [searchTerm, isOpen]);
 
     const handleListScroll = useCallback((e) => {
-      setHoveredOpt(null);
       const { scrollTop, scrollHeight, clientHeight } = e.currentTarget;
       if (scrollTop + clientHeight >= scrollHeight - 30) {
         setVisibleCount((prev) => prev + 60);
@@ -114,7 +126,6 @@ const InlineSearchSelect = React.memo(
     const handleClose = useCallback(() => {
       setIsOpen(false);
       setSearchTerm("");
-      setHoveredOpt(null);
     }, []);
 
     return (
@@ -129,7 +140,7 @@ const InlineSearchSelect = React.memo(
         gutter={1}
       >
         <MenuButton
-          ref={ref}
+          ref={setButtonRef}
           as={Button}
           isDisabled={isReadOnly}
           width="100%"
@@ -141,6 +152,8 @@ const InlineSearchSelect = React.memo(
           borderColor={isInvalid ? "red.500" : "#e2e8f0"}
           _hover={{ borderColor: isReadOnly ? "#e2e8f0" : "#275B9B" }}
           _active={{ bg: "transparent" }}
+          _focusVisible={focusStyle}
+          _expanded={focusStyle}
           bg={isReadOnly ? "gray.50" : "transparent"}
           color={isReadOnly ? "gray.800" : selectedOption ? "black" : "#485153ff"}
           opacity={1}
@@ -154,13 +167,11 @@ const InlineSearchSelect = React.memo(
           cursor={isReadOnly ? "not-allowed" : "pointer"}
           position="relative"
         >
-          <Tooltip label={displayLabel || ""} placement="top-start" hasArrow openDelay={200} closeOnScroll isDisabled={!displayLabel}>
-            <Flex align="center" width="100%" pr={6}>
+                      <Flex align="center" width="100%" pr={6}>
               <Text isTruncated>
                 {displayLabel}
               </Text>
             </Flex>
-          </Tooltip>
           <Box
             position="absolute"
             right="0.5rem"
@@ -178,6 +189,15 @@ const InlineSearchSelect = React.memo(
 
         <MenuList
           ref={menuListRef}
+          onKeyDown={(e) => {
+            // Tab in the open list (the search box or an option): Chakra's menu blocks it, so the list closes and focus moves to
+            // the next field (Shift+Tab: the previous one) as Tab would. Focus goes first: Chakra then leaves it where it is
+            if (e.key === "Tab") {
+              e.preventDefault();
+              focusNeighbour(menuButtonRef.current, e.shiftKey);
+              handleClose();
+            }
+          }}
           minW="100%"
           maxH="190px"
           p={1.5}
@@ -224,23 +244,13 @@ const InlineSearchSelect = React.memo(
                       bg={isSelected ? "blue.50" : "transparent"}
                       fontWeight={isSelected ? "bold" : "normal"}
                       color={isSelected ? "#275B9B" : "gray.800"}
-                      onMouseEnter={() => setHoveredOpt(opt.value)}
-                      onMouseOver={() => setHoveredOpt(opt.value)}
-                      onMouseMove={() => {
-                        if (hoveredOpt !== opt.value) setHoveredOpt(opt.value);
-                      }}
-                      onMouseLeave={() => setHoveredOpt(null)}
-                      onFocus={() => setHoveredOpt(opt.value)}
-                      onBlur={() => setHoveredOpt(null)}
                       onClick={() => {
-                        setHoveredOpt(null);
                         onChange(opt.value);
                         handleClose();
                       }}
                       onKeyDown={(e) => {
                         if (e.key === "Enter" || e.key === " ") {
                           e.preventDefault();
-                          setHoveredOpt(null);
                           onChange(opt.value);
                           handleClose();
                         } else if (e.key === "ArrowDown") {
@@ -260,18 +270,9 @@ const InlineSearchSelect = React.memo(
                       _hover={{ bg: "#275B9B", color: "white" }}
                       _focus={{ bg: "#275B9B", color: "white" }}
                     >
-                      <Tooltip
-                        label={opt.label}
-                        placement="right"
-                        hasArrow
-                        isOpen={hoveredOpt === opt.value}
-                        zIndex={2100}
-                        isDisabled={!opt.label}
-                      >
-                        <Text isTruncated w="100%">
+                      <Text isTruncated w="100%">
                           {opt.label}
                         </Text>
-                      </Tooltip>
                     </MenuItem>
                   );
                 })}
@@ -289,11 +290,7 @@ const InlineSearchSelect = React.memo(
                 <Text as="span" fontSize="xs" color="gray.500">Loading...</Text>
               </Box>
             ) : (
-              <Box p={2} textAlign="center">
-                <Text fontSize="xs" color="gray.500">
-                  No matching options
-                </Text>
-              </Box>
+              <DropdownEmpty />
             )}
           </VStack>
         </MenuList>
@@ -378,15 +375,27 @@ export default function RepeatJobSetupModal({ isOpen, onClose, onProceed }) {
   const [gsmChangeInfo, setGsmChangeInfo] = useState(null);
   const isClosingModalRef = useRef(false);
 
+  // A missing or wrong field is said under the field, in red, never in a browser alert (frontend/docs/ui-standard.md §5). It shows once
+  // Proceed has been pressed, or once the field has been left; the main form checks the same things again
+  const [submitted, setSubmitted] = useState(false);
+  const [gsmLeft, setGsmLeft] = useState(false);
+  const [qtyLeft, setQtyLeft] = useState(false);
+  const productRef = useRef(null);
+  const gsmRef = useRef(null);
+  const qtyRef = useRef(null);
+  const gsmProblem = !gsm ? "" : Number(gsm) < 1 ? "GSM must be more than 0." : Number(gsm) < 10 ? "GSM must be at least 2 digits." : "";
+  const qtyProblem = !totalQuantity ? "" : Number(totalQuantity) < 1 ? "Total Quantity must be more than 0." : "";
+  const productError = submitted && !selectedProductId ? "Product is required." : "";
+  const gsmError = submitted || gsmLeft ? gsmProblem : "";
+  const qtyError = submitted || qtyLeft ? qtyProblem : "";
+
   const selectedProduct = useMemo(() => {
     return products.find((p) => String(p._id || p.id) === String(selectedProductId)) || null;
   }, [products, selectedProductId]);
 
   const handleOpenHistoryModal = (type = "all") => {
-    if (!selectedProductId) {
-      alert("Please select a Product first to view its history.");
-      return;
-    }
+    // The History buttons are shown only once a product is chosen
+    if (!selectedProductId) return;
     setHistoryType(type);
     setIsHistoryModalOpen(true);
   };
@@ -460,6 +469,9 @@ export default function RepeatJobSetupModal({ isOpen, onClose, onProceed }) {
 
   const handleGsmBlur = () => {
     if (!selectedProductId || isClosingModalRef.current) return;
+    // A wrong GSM is said under the field first; the reason for a change is asked only for a GSM that can be used
+    setGsmLeft(true);
+    if (gsmProblem) return;
     const baseGsmNum = getGsmNum(gsmBaseline);
     const currGsmNum = getGsmNum(gsm);
     const hasBaselineGsm = baseGsmNum !== null && baseGsmNum > 0;
@@ -590,6 +602,9 @@ export default function RepeatJobSetupModal({ isOpen, onClose, onProceed }) {
     setGsmChangeInfo(null);
     setIsRateModalOpen(false);
     setIsGsmModalOpen(false);
+    setSubmitted(false);
+    setGsmLeft(false);
+    setQtyLeft(false);
 
     const fetchMasterData = async () => {
       setIsLoadingMasterData(true);
@@ -878,12 +893,19 @@ export default function RepeatJobSetupModal({ isOpen, onClose, onProceed }) {
   );
 
   const handleProceed = useCallback(() => {
-    if (dateError) {
-      alert(dateError);
+    // Each problem is shown under its own field; focus goes to the first one (the date's is already shown under it)
+    setSubmitted(true);
+    if (dateError) return;
+    if (!selectedProductId) {
+      productRef.current?.focus();
       return;
     }
-    if (!selectedProductId) {
-      alert("Please select a Product first.");
+    if (gsmProblem) {
+      gsmRef.current?.focus();
+      return;
+    }
+    if (qtyProblem) {
+      qtyRef.current?.focus();
       return;
     }
 
@@ -933,6 +955,8 @@ export default function RepeatJobSetupModal({ isOpen, onClose, onProceed }) {
     selectedProductId,
     date,
     dateError,
+    gsmProblem,
+    qtyProblem,
     selectedCategoryId,
     selectedClientId,
     selectedPaperTypeId,
@@ -1076,14 +1100,17 @@ export default function RepeatJobSetupModal({ isOpen, onClose, onProceed }) {
                   )}
                 </FormControl>
 
-                <FormControl isRequired>
+                <FormControl isRequired isInvalid={Boolean(productError)}>
                   <CustomFormLabel>Products</CustomFormLabel>
                   <InlineSearchSelect
+                    ref={productRef}
                     placeholder="Select Product"
                     options={productOptions}
                     value={selectedProductId}
                     onChange={handleProductSelect}
+                    isInvalid={Boolean(productError)}
                   />
+                  {productError && <FormErrorMessage fontSize="11px" mt={1}>{productError}</FormErrorMessage>}
                 </FormControl>
               </SimpleGrid>
 
@@ -1125,7 +1152,7 @@ export default function RepeatJobSetupModal({ isOpen, onClose, onProceed }) {
                   />
                 </FormControl>
 
-                <FormControl>
+                <FormControl isInvalid={Boolean(gsmError)}>
                   <HStack justify="space-between" align="center" mb={1}>
                     <CustomFormLabel mb={0}>GSM</CustomFormLabel>
                     {selectedProductId && (
@@ -1140,7 +1167,6 @@ export default function RepeatJobSetupModal({ isOpen, onClose, onProceed }) {
                         fontWeight="600"
                         leftIcon={<BiHistory size={13} />}
                         onClick={() => handleOpenHistoryModal("gsm")}
-                        title="View GSM History"
                         cursor="pointer"
                       >
                         History
@@ -1148,6 +1174,7 @@ export default function RepeatJobSetupModal({ isOpen, onClose, onProceed }) {
                     )}
                   </HStack>
                   <CustomInput
+                    ref={gsmRef}
                     placeholder="Enter GSM"
                     value={gsm}
                     onChange={(e) => {
@@ -1158,6 +1185,7 @@ export default function RepeatJobSetupModal({ isOpen, onClose, onProceed }) {
                     isReadOnly={!selectedProductId}
                     style={{ height: "1.5rem", fontSize: "0.75rem" }}
                   />
+                  {gsmError && <FormErrorMessage fontSize="11px" mt={1}>{gsmError}</FormErrorMessage>}
                 </FormControl>
               </SimpleGrid>
 
@@ -1187,18 +1215,21 @@ export default function RepeatJobSetupModal({ isOpen, onClose, onProceed }) {
                   )}
                 </FormControl>
 
-                <FormControl>
+                <FormControl isInvalid={Boolean(qtyError)}>
                   <CustomFormLabel>Total Quantity</CustomFormLabel>
                   <CustomInput
+                    ref={qtyRef}
                     placeholder="Enter Total Quantity"
                     value={totalQuantity}
                     onChange={(e) => {
                       const val = e.target.value.replace(/\D/g, "").slice(0, 8);
                       setTotalQuantity(val);
                     }}
+                    onBlur={() => setQtyLeft(true)}
                     isReadOnly={!selectedProductId}
                     style={{ height: "1.5rem", fontSize: "0.75rem" }}
                   />
+                  {qtyError && <FormErrorMessage fontSize="11px" mt={1}>{qtyError}</FormErrorMessage>}
                 </FormControl>
               </SimpleGrid>
 
@@ -1219,7 +1250,6 @@ export default function RepeatJobSetupModal({ isOpen, onClose, onProceed }) {
                         fontWeight="600"
                         leftIcon={<BiHistory size={13} />}
                         onClick={() => handleOpenHistoryModal("rate")}
-                        title="View Rate History"
                         cursor="pointer"
                       >
                         History
@@ -1296,7 +1326,7 @@ export default function RepeatJobSetupModal({ isOpen, onClose, onProceed }) {
               border="1px solid #ECF4FF"
               borderRadius="md"
               leftIcon={<BiCheckCircle />}
-              isDisabled={!selectedProductId || isLoadingMasterData || Boolean(dateError)}
+              isDisabled={isLoadingMasterData}
               onClick={handleProceed}
             >
               Proceed to Create Order

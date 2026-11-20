@@ -83,7 +83,7 @@ export default function FormBar({
     <Box
       ref={barRef}
       position="sticky"
-      bottom={0}
+      bottom={-4} // FormLayout keeps pb={4} under its content: -4 lets the bar sit flush at the bottom edge, so scrolled rows do not show under it
       zIndex={3}
       mt={3}
       mx={-3}
