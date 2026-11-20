@@ -101,13 +101,12 @@ export default function MachinePlanning() {
     <Box bg="bg.subtle" minH="100%" data-testid="machine-planning">
       {confirmDialog}
       <Helmet><title>Machine Planning | Parthoffset</title></Helmet>
-      <ErpPageHead title="Machine Planning" subtitle="Each machine's booked Operation Cards in its working time"
-        more={[{ label: "Operation Cards", onClick: () => navigate("/admin/manufacturing/operation-cards") }, { label: "Reload", onClick: read }]} />
+      <ErpPageHead title="Machine Planning" subtitle="Each machine's booked Operation Cards in its working time" />
       <Flex gap={6} px={{ base: 3, md: 5 }} py={4} direction={{ base: "column", lg: "row" }} align="start">
         <ErpSidebar testId="planning-sidebar" groups={[
           { label: "Holidays", items: (board?.holidays ?? []).map((h) => ({ key: h._id ?? h.id, label: `${h.day} · ${h.name}`, onClick: mayPlan ? () => removeHoliday(h) : undefined, testId: `holiday-${h.day}` })), empty: "No holiday yet: add one above the board" },
           { label: "Planning rules", items: ruleItems, action: hasPermission("inventorySettings_read") ? { label: "Settings", to: "/admin/system-settings" } : undefined },
-          { label: "Related", items: [{ label: "Production Jobs", to: "/admin/manufacturing/jobs" }, { label: "Downtime Entries", to: "/admin/manufacturing/downtime" }] },
+          { label: "Related", items: [{ label: "Work Orders", to: "/admin/manufacturing/jobs" }, { label: "Downtime Entries", to: "/admin/manufacturing/downtime" }] },
         ]} meta={mayPlan ? [{ key: "hint", text: "A holiday clicked is taken off" }] : []} />
         <Box flex="1" minW={0} w="100%">
           <ErpCard mb={4} p={{ base: 3, md: 4 }}>

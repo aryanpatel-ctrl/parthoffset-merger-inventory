@@ -6,6 +6,7 @@ import { DomainError } from '../../core/domain-error';
 import { OrgService } from '../../core/org/org.service';
 import { SettingsService } from '../../core/settings/settings.service';
 import { localToday } from '../../common/local-dates';
+import { sortOf } from '../../common/list-sort';
 import type { Ctx } from '../../db/db.service';
 import {
   companies, documents, items, jobCardSubmissions, jobProductStops, operationCards, ordersReceived, productionReceiptLines, productionReceiptOperations, productionReceipts, products, stockBalances, storageLocations, users,
@@ -346,6 +347,36 @@ export class ProductionReceiptService {
       pieces: sql<string>`(select coalesce(sum(l.quantity), 0) from production_receipt_lines l where l.receipt_id = ${productionReceipts.id})` })
       .from(productionReceipts).innerJoin(documents, eq(documents.id, productionReceipts.id)).where(eq(productionReceipts.cardId, cardId)).orderBy(desc(productionReceipts.createdAt));
     return rows.map((x) => ({ ...x, pieces: Number(x.pieces) }));
+  }
+
+  /**
+   * Production Receipts (owner 2026-11-17: their own list, the Job Sheet style list), newest first: its job, its pieces, its
+   * loss; ?q= its number or its job's. One status (?status=) or several (the list's tabs); none: all of them
+   */
+  async list(ctx: Ctx, input: { plantIds: string[] | 'all'; status?: string | null; statuses?: string[] | null; q?: string | null; sort?: string | null; page?: number; limit?: number }) {
+    const shown = ['posted', 'cancelled'];
+    const several = (input.statuses ?? []).filter((x) => shown.includes(x));
+    const statuses = several.length ? several : input.status && shown.includes(input.status) ? [input.status] : shown;
+    const scope = input.plantIds === 'all' ? sql`true` : input.plantIds.length ? inArray(productionReceipts.plantId, input.plantIds) : sql`false`;
+    const page = Math.max(1, Math.floor(input.page ?? 1));
+    const limit = Math.min(200, Math.max(1, Math.floor(input.limit ?? 25)));
+    const q = input.q?.trim();
+    const like = q ? `%${q.replace(/[%_\\]/g, '\\$&')}%` : null;
+    const jobNo = sql`(select d2.number from documents d2 where d2.id = ${productionReceipts.cardId})`;
+    const where = and(scope, inArray(documents.status, statuses), like ? sql`(${documents.number} ilike ${like} or ${jobNo} ilike ${like})` : undefined);
+    const rows = await ctx.tx.select({
+      id: productionReceipts.id, number: documents.number, status: documents.status, receiptStatus: documents.status, jobId: productionReceipts.cardId, jobNumber: sql<string>`${jobNo}`, receiptDate: productionReceipts.receiptDate, final: productionReceipts.final,
+      rework: sql<boolean>`${productionReceipts.reworkCardId} is not null`, processLoss: productionReceipts.processLoss,
+      // Inspected (a live check on it): nothing on it can change any more, its list's Edit is greyed out
+      inspected: sql<boolean>`exists (select 1 from fg_quality_checks c join documents cd on cd.id = c.id where c.receipt_id = ${productionReceipts.id} and cd.status <> 'cancelled')`,
+      pieces: sql<string>`(select coalesce(sum(l.quantity), 0) from production_receipt_lines l where l.receipt_id = ${productionReceipts.id})`,
+    }).from(productionReceipts).innerJoin(documents, eq(documents.id, productionReceipts.id)).where(where)
+      .orderBy(...sortOf(input.sort, { number: documents.number, receiptDate: productionReceipts.receiptDate, createdAt: productionReceipts.createdAt, status: documents.status, jobNumber: jobNo }, [desc(productionReceipts.createdAt), desc(productionReceipts.id)])).limit(limit).offset((page - 1) * limit);
+    const [{ total }] = await ctx.tx.select({ total: sql<number>`count(*)::int` }).from(productionReceipts).innerJoin(documents, eq(documents.id, productionReceipts.id)).where(where);
+    return {
+      data: rows.map((r) => ({ ...r, pieces: Number(r.pieces), processLoss: Number(r.processLoss ?? 0) })),
+      pagination: { total, page, limit, totalPages: Math.ceil(total / limit), hasNextPage: page * limit < total, hasPrevPage: page > 1 },
+    };
   }
 
   /** The job's latest receipt cancelled with a reason: its postings reversed while its goods are untouched; the job in process again */

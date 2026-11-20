@@ -98,6 +98,9 @@ export const operationCards = pgTable('operation_cards', {
   plannedEnd: timestamp('planned_end', { withTimezone: true }),
   bookedBy: uuid('booked_by'),
   bookedAt: timestamp('booked_at', { withTimezone: true }),
+  // Production Planning's choices, frozen (owner 2026-11-19): the operator planned for it and the tools picked
+  plannedOperatorId: uuid('planned_operator_id'),
+  toolIds: uuid('tool_ids').array().notNull().default(sql`'{}'::uuid[]`),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
 }, (t) => [
   unique('operation_cards_tenant_id').on(t.tenantId, t.id),
@@ -118,6 +121,7 @@ export const operationCards = pgTable('operation_cards', {
   foreignKey({ name: 'operation_cards_sob_fk', columns: [t.tenantId, t.sobId], foreignColumns: [salesOrderBookings.tenantId, salesOrderBookings.id] }),
   foreignKey({ name: 'operation_cards_machine_fk', columns: [t.tenantId, t.machineId], foreignColumns: [machines.tenantId, machines.id] }),
   foreignKey({ name: 'operation_cards_supplier_fk', columns: [t.tenantId, t.supplierId], foreignColumns: [suppliers.tenantId, suppliers.id] }),
+  foreignKey({ name: 'operation_cards_planned_operator_fk', columns: [t.tenantId, t.plannedOperatorId], foreignColumns: [floorPeople.tenantId, floorPeople.id] }),
 ]);
 
 /**

@@ -5,6 +5,7 @@ import { MIN_REASON } from '../../core/documents/lifecycle';
 import { DomainError } from '../../core/domain-error';
 import { OrgService } from '../../core/org/org.service';
 import { localToday } from '../../common/local-dates';
+import { sortOf } from '../../common/list-sort';
 import type { Ctx } from '../../db/db.service';
 import {
   companies, documents, fgQualityCheckLines, fgQualityChecks, items, ordersReceived, productionReceiptLines, productionReceipts, reasons, storageLocations, users,
@@ -216,9 +217,18 @@ export class FgQualityService {
     return this.get(ctx, id);
   }
 
-  /** FG Quality Checks: the receipts waiting for one, then the checks made; by status */
-  async list(ctx: Ctx, input: { plantIds: string[]; view?: string | null; q?: string | null }) {
+  /**
+   * FG Quality Checks: the receipts waiting for one (all of them, oldest first: the step's next action), then a page of the
+   * checks made (owner 2026-11-17: the Job Sheet style list, `data` and `pagination`). One status (?status=) or several (the
+   * list's tabs); none: all of them. ?q= a receipt's or a check's number, or its job's
+   */
+  async list(ctx: Ctx, input: { plantIds: string[]; status?: string | null; statuses?: string[] | null; q?: string | null; sort?: string | null; page?: number; limit?: number }) {
+    const shown = ['decided', 'cancelled'];
+    const several = (input.statuses ?? []).filter((x) => shown.includes(x));
+    const statuses = several.length ? several : input.status && shown.includes(input.status) ? [input.status] : shown;
     const scope = input.plantIds.length ? inArray(productionReceipts.plantId, input.plantIds) : sql`false`;
+    const page = Math.max(1, Math.floor(input.page ?? 1));
+    const limit = Math.min(200, Math.max(1, Math.floor(input.limit ?? 25)));
     const q = input.q?.trim();
     const like = q ? `%${q.replace(/[%_\\]/g, '\\$&')}%` : null;
     const jobNo = sql`(select d2.number from documents d2 where d2.id = ${productionReceipts.cardId})`;
@@ -230,16 +240,24 @@ export class FgQualityService {
         sql`exists (select 1 from stock_movements m where m.material_doc_id = ${productionReceipts.receiptDocId} and m.stock_type = 'quality')`,
         like ? sql`(${documents.number} ilike ${like} or ${jobNo} ilike ${like})` : undefined))
       .orderBy(asc(productionReceipts.receiptDate)).limit(200);
-    const done = await ctx.tx.select({ id: fgQualityChecks.id, number: documents.number, status: documents.status, receiptId: fgQualityChecks.receiptId, jobId: fgQualityChecks.cardId,
-      jobNumber: sql<string>`(select d2.number from documents d2 where d2.id = ${fgQualityChecks.cardId})`, inspectionDate: fgQualityChecks.inspectionDate,
+    const checkJob = sql`(select d2.number from documents d2 where d2.id = ${fgQualityChecks.cardId})`;
+    const checkReceipt = sql`(select d3.number from documents d3 where d3.id = ${fgQualityChecks.receiptId})`;
+    const where = and(input.plantIds.length ? inArray(fgQualityChecks.plantId, input.plantIds) : sql`false`, inArray(documents.status, statuses),
+      like ? sql`(${documents.number} ilike ${like} or ${checkJob} ilike ${like} or ${checkReceipt} ilike ${like})` : undefined);
+    const done = await ctx.tx.select({ id: fgQualityChecks.id, number: documents.number, status: documents.status, checkStatus: documents.status, receiptId: fgQualityChecks.receiptId,
+      receiptNumber: sql<string>`${checkReceipt}`, jobId: fgQualityChecks.cardId, jobNumber: sql<string>`${checkJob}`,
+      // A closed job's check is frozen: its list's Edit is greyed out
+      jobStatus: sql<string>`(select d4.status from documents d4 where d4.id = ${fgQualityChecks.cardId})`, inspectionDate: fgQualityChecks.inspectionDate,
       accepted: sql<string>`(select coalesce(sum(l.accepted), 0) from fg_quality_check_lines l where l.check_id = ${fgQualityChecks.id})`,
       rejected: sql<string>`(select coalesce(sum(l.rejected), 0) from fg_quality_check_lines l where l.check_id = ${fgQualityChecks.id})` })
-      .from(fgQualityChecks).innerJoin(documents, eq(documents.id, fgQualityChecks.id))
-      .where(and(input.plantIds.length ? inArray(fgQualityChecks.plantId, input.plantIds) : sql`false`, like ? sql`${documents.number} ilike ${like}` : undefined))
-      .orderBy(desc(fgQualityChecks.createdAt)).limit(200);
+      .from(fgQualityChecks).innerJoin(documents, eq(documents.id, fgQualityChecks.id)).where(where)
+      .orderBy(...sortOf(input.sort, { number: documents.number, inspectionDate: fgQualityChecks.inspectionDate, createdAt: fgQualityChecks.createdAt, status: documents.status, jobNumber: checkJob, receiptNumber: checkReceipt }, [desc(fgQualityChecks.createdAt), desc(fgQualityChecks.id)]))
+      .limit(limit).offset((page - 1) * limit);
+    const [{ total }] = await ctx.tx.select({ total: sql<number>`count(*)::int` }).from(fgQualityChecks).innerJoin(documents, eq(documents.id, fgQualityChecks.id)).where(where);
     return {
       waiting: waiting.map((w) => ({ ...w, pieces: Number(w.pieces) })),
-      checks: done.map((d) => ({ ...d, accepted: Number(d.accepted), rejected: Number(d.rejected) })),
+      data: done.map((d) => ({ ...d, accepted: Number(d.accepted), rejected: Number(d.rejected) })),
+      pagination: { total, page, limit, totalPages: Math.ceil(total / limit), hasNextPage: page * limit < total, hasPrevPage: page > 1 },
     };
   }
 }

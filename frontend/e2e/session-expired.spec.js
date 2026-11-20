@@ -14,16 +14,17 @@ test("A session that ends while a page is open: sign in again over the page, wha
   const login = await (await seed.control.post(`${API}/compat/admin/auth/login`, { data: { userName: user.userName, password } })).json();
   expect(login.accessToken).toBeTruthy();
   const page = await pageAs(login.accessToken);
-  await page.goto("/admin/manufacturing/jobs?tab=all");
-  await expect(page.getByTestId("jobs-list")).toBeVisible({ timeout: 30_000 });
-  await page.getByLabel("Search production jobs").fill("JC-");
+  // A page on the platform's own loader (the Job Sheet style lists' loader sends a lost session to the login page)
+  await page.goto("/admin/manufacturing/downtime-analysis");
+  await expect(page.getByTestId("downtime-analysis")).toBeVisible({ timeout: 30_000 });
+  await page.getByLabel("From").fill("2026-11-01");
 
   // The session ends (its token no longer good); the next read is refused
   await page.evaluate(() => window.localStorage.setItem("admin_accessToken", "ended"));
-  await page.getByTestId("status-open").click();
+  await page.getByLabel("From").fill("2026-11-02");
   const dialog = page.getByTestId("sign-in-again");
   await expect(dialog).toBeVisible({ timeout: 30_000 });
-  await expect(page).toHaveURL(/\/admin\/manufacturing\/jobs/);
+  await expect(page).toHaveURL(/\/admin\/manufacturing\/downtime-analysis/);
   await expect(dialog.getByLabel("User name")).toHaveValue(user.userName);
 
   // A wrong password is said in the dialog; the right one signs in and the page carries on
@@ -33,6 +34,6 @@ test("A session that ends while a page is open: sign in again over the page, wha
   await dialog.getByLabel("Password").fill(password);
   await dialog.getByRole("button", { name: "Sign in" }).click();
   await expect(dialog).toBeHidden({ timeout: 30_000 });
-  await expect(page.getByLabel("Search production jobs")).toHaveValue("JC-");
-  await expect(page).toHaveURL(/\/admin\/manufacturing\/jobs/);
+  await expect(page.getByLabel("From")).toHaveValue("2026-11-02");
+  await expect(page).toHaveURL(/\/admin\/manufacturing\/downtime-analysis/);
 });

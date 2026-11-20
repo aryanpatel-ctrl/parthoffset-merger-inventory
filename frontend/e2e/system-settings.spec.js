@@ -110,7 +110,8 @@ test("every control saves, a refusal is shown, a company's value reaches its pla
 
 test("reached from the Settings menu", async ({ page }) => {
   await page.goto("/admin/shifts");
-  await page.getByText("Settings", { exact: true }).first().hover();
+  // The Settings folder opened (it may sit low in a long sidebar), then its System Settings
+  await page.getByText("Settings", { exact: true }).first().click();
   await page.getByText("System Settings", { exact: true }).first().click();
   await expect(page).toHaveURL(/system-settings/);
   await expect(row(page, RFQ)).toBeVisible();

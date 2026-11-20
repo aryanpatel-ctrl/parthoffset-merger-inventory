@@ -24,6 +24,8 @@ import { MrService } from '../stock/mr.service';
 import { StockLedgerService } from '../stock/stock-ledger.service';
 import { ReservationService } from '../stock/reservation.service';
 import { claimOrderOf } from '../stock/domain/lot-claims';
+import { OperationReadinessService } from './operation-readiness.service';
+import { OperationTypesService } from '../masters/operation-types.service';
 import { availableTo, conversionOf, finalTooEarly, givenBy, reversalRefusal, sourceOf, StepFacts, takenBy } from './domain/step-flow';
 
 /** The Operation Card's document type, for its timeline */
@@ -78,7 +80,20 @@ export class OperationCardService {
     private readonly ledger: StockLedgerService,
     private readonly audit: AuditService,
     private readonly reservations: ReservationService,
+    private readonly opTypes: OperationTypesService,
+    private readonly readiness: OperationReadinessService,
   ) {}
+
+  /**
+   * A step not started yet starts on its own needs (owner 2026-11-19, the setting START_EACH_OPERATION): refused while
+   * its material is not with the job or its tool not made, saying what it waits for. A rework card has its own
+   */
+  async assertCanStart(ctx: Ctx, op: { id: string; number: string; cardId: string; kind: string; status: string; operation: string; companyId: string; plantId: string }) {
+    if (op.kind !== 'step' || op.status !== 'open') return;
+    if (!(await this.readiness.eachOperation(ctx, { companyId: op.companyId, plantId: op.plantId }))) return;
+    const r = (await this.readiness.forCards(ctx, op.cardId)).get(op.id);
+    if (r && !r.ready) throw new DomainError(`${op.number} (${(await this.opTypes.catalogue(ctx)).label(op.operation)}) can't start yet: ${r.waiting.join('; ')}`, 409);
+  }
 
   private async head(ctx: Ctx, id: string) {
     const [r] = await ctx.tx.select({ op: operationCards, number: documents.number, status: documents.status }).from(operationCards).innerJoin(documents, eq(documents.id, operationCards.id))
@@ -136,6 +151,7 @@ export class OperationCardService {
 
   /** One Operation Card as its page shows it */
   async get(ctx: Ctx, id: string) {
+    const kinds = await this.opTypes.catalogue(ctx);
     const op = await this.head(ctx, id);
     const job = await this.docs.get(ctx, op.cardId);
     const card = await this.cards.get(ctx, op.cardId);
@@ -157,7 +173,7 @@ export class OperationCardService {
     const used = rowIds.length ? await ctx.tx.select({ m: operationCardRowMaterials, itemName: items.name, uom: items.stockUom }).from(operationCardRowMaterials).innerJoin(items, eq(items.id, operationCardRowMaterials.itemId))
       .where(inArray(operationCardRowMaterials.rowId, rowIds)) : [];
     const reasonName = async (rid: string | null) => (rid ? (await ctx.tx.select({ label: reasons.label }).from(reasons).where(eq(reasons.id, rid)).limit(1))[0]?.label ?? null : null);
-    const label = `${OPERATION_KINDS[op.operation as OperationKind].label}${op.side ? ` (${op.side})` : ''}`;
+    const label = `${kinds.label(op.operation)}${op.side ? ` (${op.side})` : ''}`;
     return {
       id, number: op.number, status: op.status, seq: op.seq, operation: op.operation, label, side: op.side, colours: op.colours,
       job: { id: op.cardId, number: job.label, status: job.status }, sobNumber: sob?.number ?? null, plantId: op.plantId, companyId: op.companyId,
@@ -165,7 +181,7 @@ export class OperationCardService {
       plannedIn: Number(op.plannedIn), allowance: Number(op.allowance), plannedOut: Number(op.plannedOut), setupMinutes: num(op.setupMinutes), runMinutes: num(op.runMinutes),
       conversion: conversionOf(me),
       source: !isStep ? { id: op.correctsId ?? null, seq: null, label: op.kind === 'corrective' ? `Rework of ${corrects?.label ?? 'a step'}` : `Rejected pieces of ${op.reworkOf?.checkNumber ?? 'a QC check'}`, given: Number(op.plannedIn) }
-        : source ? { id: source.id, seq: source.seq, label: OPERATION_KINDS[(steps.find((s) => s.id === source.id) as { operation: OperationKind }).operation].label, given: givenBy(source) } : { id: null, seq: null, label: 'Paper issued to the job', given: paper.paperIssued },
+        : source ? { id: source.id, seq: source.seq, label: kinds.label((steps.find((s) => s.id === source.id) as { operation: OperationKind }).operation), given: givenBy(source) } : { id: null, seq: null, label: 'Paper issued to the job', given: paper.paperIssued },
       totals: { good: me.good, waste: me.waste, notAccounted: me.notAccounted, taken: takenBy(me), given: givenBy(me), available: isStep ? availableTo(steps, me, paper) : extraAvailable(me), final: me.final, overWaste: q3(me.waste + me.notAccounted - me.allowance) > 0 },
       // F11: a step of the plan, a corrective card (the one it corrects) or a rework of rejected finished goods (and what of it came in again)
       kind: op.kind, corrects: corrects ? { id: op.correctsId, number: corrects.label } : null, reworkOf: op.reworkOf, note: op.note,
@@ -185,6 +201,10 @@ export class OperationCardService {
         materials: used.filter((m) => m.m.rowId === r.id).map((m) => ({ itemName: m.itemName, batch: m.m.batch, quantity: Number(m.m.quantity), uom: m.uom })),
       }))),
       jobPieces: card.rows.reduce((t, r) => t + r.productionQty, 0),
+      // Owner 2026-11-19: a step not started yet starts on its own needs; what it waits for (none: ready)
+      readiness: op.kind === 'step' && op.status === 'open' && await this.readiness.eachOperation(ctx, { companyId: op.companyId, plantId: op.plantId })
+        ? (await this.readiness.forCards(ctx, op.cardId)).get(id) ?? null : null,
+      plannedOperatorId: op.plannedOperatorId,
     };
   }
 
@@ -213,6 +233,7 @@ export class OperationCardService {
 
   /** The step's entry for one shift (D5): checked against what the step may take, its waste against its allowance */
   async addEntry(ctx: Ctx, id: string, input: EntryInput, opts: { settle?: boolean } = {}) {
+    const kinds = await this.opTypes.catalogue(ctx);
     const op = await this.head(ctx, id);
     const job = await this.cards.locked(ctx, op.cardId);
     await ctx.tx.execute(sql`select id from operation_cards where id = ${id} for update`);
@@ -222,6 +243,7 @@ export class OperationCardService {
     if (job.status === 'not_started') throw new DomainError(`${job.number} is not started: send its material first (Start, on its Production Job page)`, 409);
     if (job.status === 'stopped') throw new DomainError(`${job.number} is stopped: open it again first`, 409);
     if (job.status !== 'in_process') throw new DomainError(`${job.number} is ${words(job.status)}: its steps are entered while it is in process`, 409);
+    await this.assertCanStart(ctx, op);
 
     const form = await this.entryForm(ctx, id);
     const entryDate = String(input.entryDate || form.today).slice(0, 10);
@@ -231,7 +253,7 @@ export class OperationCardService {
     if (submission && entryDate < localToday(company.timeZone, submission.submittedAt)) throw new DomainError('The entry date is before the job was submitted to production', 422);
     if (input.shiftId && !form.shifts.some((s) => s.id === input.shiftId)) throw new DomainError('That shift is not one of this plant\'s', 422);
     const machineId = input.machineId || op.machineId;
-    if (machineId && !form.machines.some((m) => m.id === machineId)) throw new DomainError(`That machine does not run ${OPERATION_KINDS[op.operation as OperationKind].label}`, 422);
+    if (machineId && !form.machines.some((m) => m.id === machineId)) throw new DomainError(`That machine does not run ${kinds.label(op.operation)}`, 422);
     if (input.operatorId && !form.people.some((p) => p.id === input.operatorId)) throw new DomainError('The operator is not one of this plant\'s floor people', 422);
     const crewIds = [...new Set(input.crewIds ?? [])];
     for (const c of crewIds) if (!form.people.some((p) => p.id === c)) throw new DomainError('Someone in the crew is not one of this plant\'s floor people', 422);
@@ -266,7 +288,7 @@ export class OperationCardService {
     const available = isStep ? availableTo(steps, me, await this.paperOf(ctx, op.cardId)) : extraAvailable(me);
     const early = final && isStep ? finalTooEarly(steps, me) : null;
     if (early) {
-      const label = OPERATION_KINDS[(steps.find((s) => s.id === early.id) as unknown as { operation: OperationKind }).operation]?.label ?? 'The step before it';
+      const label = kinds.label((steps.find((s) => s.id === early.id) as unknown as { operation: OperationKind }).operation);
       throw new DomainError(`${op.number} can't take its final entry yet: the step before it (${label}) is still open, so more is to come. Enter what this step did without Final, or finish the step before it first`, 409);
     }
     if (good + waste <= 0 && (input.materials ?? []).some((m) => Number(m?.quantity) > 0)) {
@@ -428,10 +450,18 @@ export class OperationCardService {
     return Number(r.n) > 0;
   }
 
-  /** Operation Cards (ERPNext: the Job Card list): by status and machine, of the jobs still in production */
-  async list(ctx: Ctx, input: { plantIds: string[]; status?: string | null; machineId?: string | null; q?: string | null; page?: number; limit?: number; sort?: string | null; range?: DateRange; all?: boolean }) {
+  /**
+   * Operation Cards (ERPNext: the Job Card list): by status and machine, of the jobs still in production. `statuses`: a
+   * tab of several (owner 2026-11-17: the Job Sheet style list), else the one `status` (none, or the layout's "all": all)
+   */
+  async list(ctx: Ctx, input: { plantIds: string[]; status?: string | null; statuses?: string[] | null; machineId?: string | null; q?: string | null; page?: number; limit?: number; sort?: string | null; range?: DateRange; all?: boolean }) {
+    const kinds = await this.opTypes.catalogue(ctx);
     const shown = [...LIVE_CARD, 'completed'];
-    const statuses = input.status && shown.includes(input.status) ? [input.status] : shown;
+    // One status (?status=), or several (the Job Sheet style list's tabs); none: every live or completed card. A cancelled
+    // card is listed only when asked (owner 2026-11-17: its own Cancelled tab)
+    const askable = [...shown, 'cancelled'];
+    const several = (input.statuses ?? []).filter((x) => askable.includes(x));
+    const statuses = several.length ? several : input.status && askable.includes(input.status) ? [input.status] : shown;
     const page = Math.max(1, Math.floor(input.page ?? 1));
     const limit = input.all ? EXPORT_PAGING.limit : Math.min(200, Math.max(1, Math.floor(input.limit ?? 25)));
     const q = input.q?.trim();
@@ -463,19 +493,28 @@ export class OperationCardService {
     const ids = rows.map((r) => r.op.id);
     const sums = ids.length ? await ctx.tx.select({ cardId: operationCardRows.cardId, good: sql<string>`coalesce(sum(${operationCardRows.good}), 0)`, waste: sql<string>`coalesce(sum(${operationCardRows.waste}), 0)` })
       .from(operationCardRows).where(and(inArray(operationCardRows.cardId, ids), isNull(operationCardRows.reversedAt))).groupBy(operationCardRows.cardId) : [];
+    // Owner 2026-11-19: a step not started yet says whether its own material and tools are there (each job read once)
+    const ready = new Map<string, { ready: boolean; waiting: string[] }>();
+    for (const cardId of [...new Set(rows.filter((r) => r.status === 'open' && r.op.kind === 'step').map((r) => r.op.cardId))]) {
+      const one = rows.find((r) => r.op.cardId === cardId) as (typeof rows)[number];
+      if (!(await this.readiness.eachOperation(ctx, { companyId: one.op.companyId, plantId: one.op.plantId }))) continue;
+      for (const [id, r] of await this.readiness.forCards(ctx, cardId)) ready.set(id, { ready: r.ready, waiting: r.waiting });
+    }
     return {
       data: rows.map((r) => {
         const s = sums.find((x) => x.cardId === r.op.id);
         return {
-          id: r.op.id, number: r.number, status: r.status, jobId: r.op.cardId, jobNumber: r.jobNumber, seq: r.op.seq, operation: r.op.operation,
-          label: `${OPERATION_KINDS[r.op.operation as OperationKind].label}${r.op.side ? ` (${r.op.side})` : ''}`, machineName: r.machineName, unitIn: r.op.unitIn,
+          // opcStatus: the list's Card Status column (a column named Status is the layout's own)
+          id: r.op.id, number: r.number, status: r.status, opcStatus: r.status, jobId: r.op.cardId, jobNumber: r.jobNumber, seq: r.op.seq, operation: r.op.operation,
+          label: `${kinds.label(r.op.operation)}${r.op.side ? ` (${r.op.side})` : ''}`, machineName: r.machineName, unitIn: r.op.unitIn,
           plannedIn: Number(r.op.plannedIn), good: Number(s?.good ?? 0), waste: Number(s?.waste ?? 0), createdAt: r.createdAt,
           // ERPNext: the Job Card list's expected start and end
           plannedStart: r.op.plannedStart, plannedEnd: r.op.plannedEnd,
+          readiness: ready.get(r.op.id) ?? null,
         };
       }),
       pagination: { total, page, limit, totalPages: Math.ceil(total / limit), hasNextPage: page * limit < total, hasPrevPage: page > 1 },
-      counts: { ...Object.fromEntries(shown.map((st) => [st, counts.find((c) => c.status === st)?.n ?? 0])), all: counts.filter((c) => shown.includes(c.status)).reduce((t, c) => t + c.n, 0) },
+      counts: { ...Object.fromEntries(askable.map((st) => [st, counts.find((c) => c.status === st)?.n ?? 0])), all: counts.filter((c) => shown.includes(c.status)).reduce((t, c) => t + c.n, 0) },
       machines: byMachine,
     };
   }

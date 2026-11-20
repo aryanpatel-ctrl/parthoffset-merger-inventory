@@ -74,32 +74,29 @@ test("an approved Gang Job makes one print run and a Job Card for each product, 
   await expect(page).toHaveURL(/\/admin\/job-card-generate\/view\/[0-9a-f]{24}/, { timeout: 30_000 });
   const card = page.url().split("/view/")[1].split("?")[0];
 
-  // The print run's Job Card: its product cards and its calculation
+  // The print run's Job Card: no Product Job Cards and no Material calculation on the page (owner 2026-11-17: they repeat
+  // what it shows); the product cards and the calculation are still there behind it
   await page.goto(`/admin/job-card-generate/view/${card}`);
-  const panel = page.getByTestId("product-cards");
-  await expect(panel).toContainText(`shared print run of GJ-S-${t}`);
-  await expect(page.getByTestId("plan-blocks")).toContainText("no active routing");
-  await expect(panel.getByTestId(`card-JC-S-${t}-1`)).toContainText("Open");
-  await expect(panel.getByTestId(`card-JC-S-${t}-1`)).toContainText("250");
-  await expect(panel.getByTestId(`card-JC-S-${t}-2`)).toContainText("11 × 18, 1 from a printed sheet");
-
-  // The job calculation: frozen with what it came from, paper and ink counted once
-  await expect(page.getByTestId("calculation-revision")).toContainText("Revision 1");
-  await expect(page.getByTestId("job-calculation")).toContainText("Imposed PDF: front imposed.pdf");
-  await expect(page.getByTestId("calculation-shared")).toContainText("Parent-sheet calculator");
-  // No routing at this plant: its steps aren't planned, so it stands for review. No process inks set: said as a note
-  // (owner 2026-11-04: missing ink is said, it stops nothing)
-  await expect(page.getByTestId("calculation-state")).toHaveText("Needs review");
-  await expect(page.getByTestId("calculation-unanswered")).toContainText("no active routing");
-  await expect(page.getByTestId("calculation-notes")).toContainText("no ink could be worked out");
-  await expect(page.getByTestId("calculation-shares")).toContainText("50%");
+  await expect(page.getByTestId("job-materials")).toBeVisible();
+  await expect(page.getByTestId("product-cards")).toHaveCount(0);
+  await expect(page.getByTestId("job-card-calculation")).toHaveCount(0);
+  const products = JSON.stringify(await api.get(`/job-card-generate/${card}/products`));
+  expect(products).toContain(`GJ-S-${t}`);
+  expect(products).toContain(`JC-S-${t}-1`);
+  expect(products).toContain(`JC-S-${t}-2`);
+  expect(products).toContain("no active routing");
+  // The job calculation: frozen with what it came from; no process inks set: said as a note (owner 2026-11-04: missing
+  // ink is said, it stops nothing). No routing here: its plan says so (above), the materials don't wait for it
+  const calculation = JSON.stringify(await api.get(`/job-card-generate/${card}/calculation`));
+  expect(calculation).toContain("imposed.pdf");
+  expect(calculation).toContain("no ink could be worked out");
 
   // Its material, on the same page
   await expect(page.getByTestId("job-materials")).toBeVisible();
 
   // The list: under Job Cards made, its print run a link; its page names the product cards
   await page.goto("/admin/gang-jobs");
-  await page.getByLabel("Gang Job status").selectOption("card_made");
+  await page.getByRole("tablist", { name: "Gang Job status" }).getByRole("tab", { name: "Job Cards Made" }).click();
   await page.getByPlaceholder("Search").fill(`S-${t}`);
   const row = page.locator("tbody tr").filter({ has: page.getByTestId(`gang-GJ-S-${t}`) });
   await expect(row).toContainText("Approved", { timeout: 30_000 });
@@ -169,7 +166,7 @@ test("made from a complete sheet, its checks and streams shown; a Fail stops it;
 
   // The list: under Waiting for approval
   await page.goto("/admin/gang-jobs");
-  await page.getByLabel("Gang Job status").selectOption("pending_approval");
+  await page.getByRole("tablist", { name: "Gang Job status" }).getByRole("tab", { name: "Waiting for Approval" }).click();
   await page.getByPlaceholder("Search").fill(`S-${t}`);
   const row = page.locator("tbody tr").filter({ has: page.getByTestId(`gang-GJ-S-${t}`) });
   await expect(row).toContainText("Waiting for Approval", { timeout: 30_000 });

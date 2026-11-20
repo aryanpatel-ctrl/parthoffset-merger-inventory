@@ -10,14 +10,14 @@ import { DomainError } from '../../core/domain-error';
 import { SettingsService } from '../../core/settings/settings.service';
 import { WorkflowService } from '../../core/workflow/workflow.service';
 import { Ctx } from '../../db/db.service';
-import { approvalRequests, companies, departments, items, materialRequisitions, mrLines, plants, storageLocations } from '../../db/schema';
+import { approvalRequests, companies, departments, items, materialRequisitions, mrLineLots, mrLinePegs, mrLines, plants, storageLocations } from '../../db/schema';
 import { idOf, optionalText } from '../../common/fields';
 import { assertUnitDecimals, UNITS, unitOf } from '../masters/domain/units';
 import { ItemsService } from '../masters/items.service';
 import { assertBought, BuyLot, packSizeOf } from '../masters/domain/item-types';
 import { roundTo } from '../../common/numbers';
 import {
-  assertNoRepeatedLine, isStockComplete, checkAcceptRejection, checkPurpose, checkReview, isJobDemand, LineDecision, LineState, mrOutcome, MR_RESERVING, MrType, mrTypeOf, rejectionLogOf, rejectionOpen, ReviewDecision, reviewNote, stillToIssue, urgencyOf, LineFigures,
+  assertNoRepeatedLine, isStockComplete, issueRoomOf, checkAcceptRejection, checkPurpose, checkReview, isJobDemand, LineDecision, LineState, mrOutcome, MR_RESERVING, MrType, mrTypeOf, rejectionLogOf, rejectionOpen, ReviewDecision, reviewNote, stillToIssue, urgencyOf, LineFigures, reservesStock, stockCapOf,
 } from './domain/mr-rules';
 import { StockProjection } from './domain/reorder-rules';
 import { localToday } from '../../common/local-dates';
@@ -44,7 +44,10 @@ const isRealDay = (v: string): boolean => {
 };
 /** An advance purchase must say why it is bought ahead (the current app's mr_advance_purchase_purpose_required) */
 export const PURPOSE_REQUIRED = 'mr.advance_purchase_purpose_required';
+/** An issue may give this % more than a line asks (owner 2026-11-17: a whole ream, a whole tin); 0: never more */
+export const OVER_ISSUE_PERCENT = 'stock.over_issue_percent';
 const APPROVE = 'materialRequisition_approve';
+const round3 = (n: number) => Math.round(n * 1000) / 1000;
 const n = (v: string | null) => (v === null ? null : Number(v));
 
 /**
@@ -286,6 +289,78 @@ export class MrService {
    * Send for review: its lines start undecided again, and it takes its place in the reservation queue now. The same
    * item + specification twice is refused here too (lines saved before the rule)
    */
+  /**
+   * A PRQ's lines pegged to the job lines they were raised for (owner 2026-11-17, decision 3): what each receives is
+   * theirs. A job line gone since (its Job Card asks it no more) is left out; a peg made already stays as it is
+   */
+  async pegSupply(ctx: Ctx, pegs: { supplyLineId: string; demandLineId: string; seq: number; quantity: number }[]) {
+    if (!pegs.length) return;
+    const still = new Set((await ctx.tx.select({ id: mrLines.id }).from(mrLines).where(inArray(mrLines.id, pegs.map((x) => x.demandLineId)))).map((r) => r.id));
+    const kept = pegs.filter((x) => still.has(x.demandLineId)).map((x) => ({ tenantId: ctx.tenantId, supplyLineId: x.supplyLineId, demandLineId: x.demandLineId, seq: x.seq, quantity: String(x.quantity) }));
+    if (kept.length) await ctx.tx.insert(mrLinePegs).values(kept).onConflictDoNothing();
+  }
+
+  /**
+   * The reviewer's choice on a job line (owner 2026-11-19, the Review line's Stock ▸): how much it takes from stock, the
+   * rest bought. Saved on the line; it holds (on approval) only that much of the free stock. While the MR is being
+   * reviewed or approved and the line still needs something; the approver's right
+   */
+  async setStockChoice(ctx: Ctx, actor: Principal, mrId: string, lineId: string, input: { fromStock?: unknown; lots?: { storageLocationId: string; batch?: string | null; quantity: unknown }[] | null; reason?: string | null }) {
+    const mr = await this.get(ctx, mrId);
+    assertCan(actor, APPROVE, { companyId: mr.companyId, plantId: mr.plantId }, `choose the stock of ${mr.number}`);
+    if (!['pending_approval', 'under_review', 'approved'].includes(mr.status)) throw new DomainError(`${mr.number} is ${mr.status.replace(/_/g, ' ')}: its stock is chosen while it is reviewed or approved`, 409);
+    if (!reservesStock(mr.mrType as MrType)) throw new DomainError(`${mr.number} buys for stock: it holds nothing, so there is no stock to choose`, 422);
+    const line = mr.lines.find((l) => l.id === lineId);
+    if (!line) throw new DomainError('That line is not on this MR', 404);
+    if (line.decision === 'rejected') throw new DomainError(`${line.itemName} is rejected: nothing to choose`, 409);
+    const toIssue = line.stillToIssue;
+    const raw = typeof input.fromStock === 'string' && input.fromStock.trim() ? Number(input.fromStock) : input.fromStock;
+    if (!(typeof raw === 'number' && Number.isFinite(raw) && raw >= 0)) throw new DomainError('How much comes from stock: a number, 0 or more', 422);
+    if (raw > toIssue + 1e-9) throw new DomainError(`${line.itemName} still needs ${round3(toIssue)} ${line.uom}: no more than that comes from stock`, 422);
+    const fromStock = round3(raw);
+    const received = (await this.procurement.received(ctx, [lineId])).get(lineId) ?? 0;
+    const buyQty = fromStock >= toIssue - 1e-9 ? null : round3(received + toIssue - fromStock);
+    const was = stockCapOf(toIssue, line.buyQty, received);
+    // The lots chosen (step 3): usable stock of the item at the MR's plant, none more than it has, together what comes from stock
+    const lots = await this.checkedLots(mr.plantId, line, fromStock, input.lots ?? [], ctx);
+    const before = (await this.reservations.chosenLotsOf(ctx, [lineId])).get(lineId) ?? [];
+    const sameLots = before.length === lots.length && before.every((b, i) => b.storageLocationId === lots[i].storageLocationId && b.batch === lots[i].batch && Math.abs(b.quantity - lots[i].quantity) < 1e-9);
+    if ((was ?? toIssue) === fromStock && (line.buyQty === null) === (buyQty === null) && sameLots) return { lineId, fromStock, buy: round3(toIssue - fromStock), lots };
+    await ctx.tx.update(mrLines).set({ buyQty: buyQty === null ? null : String(buyQty) }).where(eq(mrLines.id, lineId));
+    await ctx.tx.delete(mrLineLots).where(eq(mrLineLots.lineId, lineId));
+    if (lots.length) await ctx.tx.insert(mrLineLots).values(lots.map((l, i) => ({ tenantId: ctx.tenantId, lineId, seq: i + 1, storageLocationId: l.storageLocationId, batch: l.batch, quantity: String(l.quantity), createdBy: ctx.userId })));
+    await this.audit.record(ctx, {
+      docType: MR, docId: mrId, action: 'update', reason: typeof input.reason === 'string' && input.reason.trim() ? input.reason.trim() : null,
+      changes: [
+        { field: `line ${line.lineNo} ${line.itemName}: from stock`, from: `${round3(was ?? toIssue)} ${line.uom}`, to: `${fromStock} ${line.uom}, ${round3(toIssue - fromStock)} ${line.uom} bought` },
+        ...(sameLots ? [] : [{ field: `line ${line.lineNo} ${line.itemName}: lots`, from: before.map((b) => `${b.batch || 'no batch'} ${b.quantity}`).join(', ') || 'oldest first', to: lots.map((l) => `${l.batch || 'no batch'} ${l.quantity}`).join(', ') || 'oldest first' }]),
+      ],
+    });
+    return { lineId, fromStock, buy: round3(toIssue - fromStock), lots };
+  }
+
+  /** The lots a reviewer chose: each a usable lot of the item at the plant, not more than it has, all of them what comes from stock */
+  private async checkedLots(plantId: string, line: { itemId: string; itemName: string; uom: string }, fromStock: number, given: { storageLocationId: string; batch?: string | null; quantity: unknown }[], ctx: Ctx) {
+    if (!Array.isArray(given) || !given.length) return [];
+    const usable = (await this.reservations.usableLots(ctx, [line.itemId], [plantId])).get(`${line.itemId}|${plantId}`) ?? [];
+    const seen = new Set<string>();
+    const lots = given.map((g, i) => {
+      const batch = g.batch ?? '';
+      const lot = usable.find((u) => u.storageLocationId === g.storageLocationId && u.batch === batch);
+      if (!lot) throw new DomainError(`Lot ${i + 1}: not usable stock of ${line.itemName} at this plant (reload the stock)`, 422);
+      const key = `${g.storageLocationId}|${batch}`;
+      if (seen.has(key)) throw new DomainError(`Lot ${batch || lot.locationName} is chosen twice`, 422);
+      seen.add(key);
+      const q = typeof g.quantity === 'string' && g.quantity.trim() ? Number(g.quantity) : g.quantity;
+      if (!(typeof q === 'number' && Number.isFinite(q) && q > 0)) throw new DomainError(`Lot ${batch || lot.locationName}: a quantity more than 0`, 422);
+      if (q > lot.quantity + 1e-9) throw new DomainError(`Lot ${batch || lot.locationName} has ${round3(lot.quantity)} ${line.uom}, not ${round3(q)}`, 422);
+      return { storageLocationId: g.storageLocationId, batch, quantity: round3(q) };
+    });
+    const total = round3(lots.reduce((t, l) => t + l.quantity, 0));
+    if (Math.abs(total - fromStock) > 1e-6) throw new DomainError(`The lots chosen come to ${total} ${line.uom}, but ${fromStock} ${line.uom} comes from stock: make them the same`, 422);
+    return lots;
+  }
+
   async submit(ctx: Ctx, mrId: string) {
     await this.assertNotDemand(ctx, mrId);
     const mr = await this.get(ctx, mrId);
@@ -338,6 +413,8 @@ export class MrService {
 
     const chosen = checkReview(mr.lines, decisions || []);
     if (chosen.size === 0) throw new DomainError('Nothing to decide', 422);
+    // The reviewer chose how much comes from stock (owner 2026-11-19): approved only while that much is still free
+    await this.assertChosenStock(ctx, mr, [...chosen].filter(([, d]) => d.decision === 'approve').map(([lineId, d]) => ({ lineId, quantity: d.quantity ?? null })));
     const figures = await this.figures(ctx, mrId);
     // The item's projected stock without this MR, frozen with every decision (point in time, owner decision 2026-10-26)
     const projections = await this.projected.projectedFor(ctx, mr.companyId, mr.lines.map((l) => l.itemId), { excludeMrId: mrId });
@@ -731,7 +808,27 @@ export class MrService {
    * A Job Card's MR decided item by item (JobDemandService.reviewLines checks the decisions): each line's decision,
    * approved quantity and reason as given, by whoever decided (owner 2026-11-11)
    */
+  /**
+   * Approving lines whose reviewer chose how much comes from stock (owner 2026-11-19, Stock ▸): refused while less than
+   * that is free now (another job took it meanwhile), saying so: stock never moves silently
+   */
+  private async assertChosenStock(ctx: Ctx, mr: Awaited<ReturnType<MrService['get']>>, approving: { lineId: string; quantity: number | null }[]) {
+    for (const { lineId, quantity } of approving) {
+      const line = mr.lines.find((l) => l.id === lineId);
+      if (!line || line.buyQty === null) continue;
+      const toIssue = Math.max(0, (quantity ?? line.quantity) - line.issuedQty);
+      const received = (await this.procurement.received(ctx, [lineId])).get(lineId) ?? 0;
+      const fromStock = stockCapOf(toIssue, line.buyQty, received) ?? toIssue;
+      const a = await this.reservations.allocation(ctx, line.itemId, mr.plantId);
+      const can = a.free + (a.reserved.get(lineId) ?? 0);
+      if (fromStock > can + 1e-9) {
+        throw new DomainError(`${line.itemName}: you chose ${round3(fromStock)} ${line.uom} from stock, but only ${round3(can)} ${line.uom} is free now: change your choice (Stock ▸)`, 409);
+      }
+    }
+  }
+
   async setDemandDecisions(ctx: Ctx, mrId: string, decisions: { lineId: string; decision?: LineDecision; approvedQty?: number | null; reason: string | null }[]) {
+    await this.assertChosenStock(ctx, await this.get(ctx, mrId), decisions.filter((d) => d.decision === 'approved').map((d) => ({ lineId: d.lineId, quantity: d.approvedQty ?? null })));
     await this.lock(ctx, mrId);
     await this.lockHoldsOf(ctx, mrId);
     await this.touchApproved(ctx, mrId);
@@ -849,7 +946,7 @@ export class MrService {
     if (!(typeof input.quantity === 'number' && input.quantity > 0)) throw new DomainError('The quantity must be more than 0', 422);
     assertUnitDecimals(input.quantity, unitOf(input.uom || line.uom), `Line ${line.lineNo}`);
     const asked = roundTo(await this.items.toStockUnits(ctx, line.itemId, input.quantity, input.uom || line.uom), UNITS[line.uom].decimals);
-    if (roundTo(asked - line.stillToIssue, 3) > 0) throw new DomainError(`Line ${line.lineNo} needs only ${line.stillToIssue} ${line.uom} more (${asked} asked)`, 422);
+    if (roundTo(asked - line.issueRoom, 3) > 0) throw new DomainError(`Line ${line.lineNo} needs only ${line.stillToIssue} ${line.uom} more${line.issueRoom > line.stillToIssue ? ` (${line.issueRoom} with the over-issue allowance)` : ''} (${asked} asked)`, 422);
     const way = mr.jobDocId ? await this.jobHooks.issuing(ctx, (await this.docs.get(ctx, mr.jobDocId)).docType, { mrNumber: mr.number as string, jobDocId: mr.jobDocId }) : { intoWip: false };
     // Into the job's work in process (manufacturing F3; ERPNext: Material Transfer for Manufacture, SAP 311 to the order):
     // its own lots at the plant's WIP, still stock until a step uses it; else plainly out of the store (SAP 261)
@@ -1015,6 +1112,7 @@ export class MrService {
       select c.parent_line_id, m.id as mr_id, d.number, d.status, c.quantity from mr_lines c join material_requisitions m on m.id = c.mr_id join documents d on d.id = m.id
       where c.parent_line_id in ${lines.map((l) => l.line.id)} and m.mr_type = 'reorder' and d.status <> 'cancelled' order by d.created_at`)).rows : [];
     const open = (l: (typeof lines)[number]['line']) => rejectionOpen({ decision: l.decision as LineDecision, rejectionAcceptedAt: l.rejectionAcceptedAt }, doc.status);
+    const overIssue = (await this.settings.get<number>(ctx, OVER_ISSUE_PERCENT, { companyId: head.companyId, plantId: head.plantId })).value;
     return {
       id: head.id, number: doc.label, status: doc.status, mrType: head.mrType, systemDemand: head.systemDemand, companyId: head.companyId, plantId: head.plantId, jobDocId: head.jobDocId,
       purposeCategory: head.purposeCategory, purpose: head.purpose, requiredBy: head.requiredBy, remarks: head.remarks, requestedBy: head.requestedBy, submittedAt: head.submittedAt,
@@ -1035,6 +1133,10 @@ export class MrService {
           issuedQty: state.issuedQty, reorderedQty: state.reorderedQty, parentLineId: l.parentLineId, sentForRfqAt: l.sentForRfqAt,
           reorderedOn: reorders.filter((r) => r.parent_line_id === l.id).map((r) => ({ mrId: r.mr_id, number: r.number, status: r.status, quantity: Number(r.quantity) })),
           stillToIssue: stillToIssue(state),
+          // The reviewer's choice (owner 2026-11-19): how much is bought rather than taken from stock (none: no limit)
+          buyQty: l.buyQty === null ? null : Number(l.buyQty),
+          // The most an issue may give it now: what it still needs and the over-issue allowance (stock.over_issue_percent)
+          issueRoom: issueRoomOf(state, overIssue),
         };
       }),
     };

@@ -717,7 +717,7 @@ export default function SupplierResponsesPanel({ rfq, readOnly = false, onEnterQ
             >
               Email the new deadline to suppliers that have not declined
             </Checkbox>
-            {!canEmail && <Text fontSize="xs" color="gray.500" mt={1}>Email is not set up, so suppliers will not be told automatically.</Text>}
+            {!canEmail && <Text fontSize="xs" color="gray.500" mt={1}>{emailStatus ? "Email is not set up, so suppliers will not be told automatically." : "Could not check the email settings: reload the page."}</Text>}
           </ModalBody>
           <ModalFooter gap={2}>
             <Button size="sm" variant="ghost" onClick={() => setDeadlineDialog(null)} isDisabled={busy === "deadline"}>Cancel</Button>

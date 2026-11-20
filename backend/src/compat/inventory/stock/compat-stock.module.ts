@@ -1,4 +1,5 @@
-import { CompatFloorPeopleController, CompatOperationStandardsController, CompatReasonsController } from './compat-floor-masters.controller';
+import { CompatNumberSeriesController } from './compat-number-series.controller';
+import { CompatFloorPeopleController, CompatOperationStandardsController, CompatProcessTypesController, CompatReasonsController } from './compat-floor-masters.controller';
 import { CompatApprovalRulesController, CompatRoutingsController } from './compat-rules-routings.controller';
 import { CompatOrganisationController, CompatShiftsController } from './compat-organisation.controller';
 import { CompatPlanningPoliciesController } from './compat-planning-policies.controller';
@@ -18,6 +19,9 @@ import { CompatAdjustmentsController, CompatCancelledAdjustmentsController, Comp
 import { CompatInventoryReportsController, CompatInventorySettingsController } from './compat-inventory-settings.controller';
 import { CompatMaterialIssueController, CompatStockTransfersController } from './compat-stock-documents.controller';
 import { CompatReorderController } from './compat-reorder.controller';
+import { CompatToolsController } from './compat-tools.controller';
+import { CompatLineStockController } from './compat-line-stock.controller';
+import { LineStockService } from './line-stock.service';
 import { CompatLocationsController, CompatStockController } from './compat-stock.controller';
 import { StockViewService } from './stock-view.service';
 
@@ -29,11 +33,13 @@ import { StockViewService } from './stock-view.service';
 @Module({
   imports: [PlanningModule, StockModule, PurchasingModule, ReceivingModule, MastersModule],
   controllers: [
-    CompatStockController, CompatLocationsController, CompatOrganisationController, CompatShiftsController, CompatReasonsController, CompatFloorPeopleController, CompatOperationStandardsController, CompatApprovalRulesController, CompatRoutingsController, CompatReorderController, CompatPlanningPoliciesController, CompatPlanningController, CompatStoragePoliciesController, CompatAdjustmentsController, CompatCancelledAdjustmentsController,
+    CompatStockController, CompatLocationsController, CompatOrganisationController, CompatShiftsController, CompatReasonsController, CompatProcessTypesController, CompatNumberSeriesController, CompatFloorPeopleController, CompatOperationStandardsController, CompatApprovalRulesController, CompatRoutingsController, CompatReorderController, CompatPlanningPoliciesController, CompatPlanningController, CompatStoragePoliciesController, CompatAdjustmentsController, CompatCancelledAdjustmentsController,
     CompatStockActivityController, CompatStockTransfersController, CompatMaterialIssueController, CompatInventorySettingsController, CompatInventoryReportsController,
     CompatInventoryDashboardController,
     CompatSystemSettingsController,
+    CompatToolsController,
+    CompatLineStockController,
   ],
-  providers: [StockViewService, StockReportsService, BatchTraceService],
+  providers: [StockViewService, StockReportsService, BatchTraceService, LineStockService],
 })
 export class CompatStockModule {}

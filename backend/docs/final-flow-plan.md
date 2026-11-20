@@ -4,6 +4,8 @@ Status: agreed with the owner 2026-11-07. This is the order of work and override
 
 2026-11-11, owner: no BOM ("it adds complexity"). It is removed: screens, routes, rights, tables (migration 0124). A job's materials come only from its Job Sheet (paper), its imposed PDF (ink) and the approved material rules (film, glue, coating, plates, packing). Rows below that name a BOM are history.
 
+2026-11-17, owner: no material rules ("those make the complication"). Removed: the Material Rules screen, routes, rights and table (migration 0149). Film, foil, varnish, glue, plates and packing are typed on the Job Card, in its "Material for this job" box (item, quantity in its stock unit, remark), while the card is open; its demand and MR follow. A step that uses a material with nothing typed is a note, never a stop. Jobs not cancelled kept what the rules had put on them, as typed lines. Rows below that name material rules are history.
+
 Each step is built, tested on `parthoffset_dev` through the screens, and reported before the next starts.
 
 ## The flow
@@ -14,8 +16,8 @@ Then: Material readiness → Release → Scheduling → Production.
 
 ## Five rules
 
-1. SOB is not a material list: SOB says how the product is built, the material rules say what each operation uses and how much.
-2. A material rule is not JMD: the rule is the reusable standard, JMD is one job's actual demand.
+1. SOB is not a material list: SOB says how the product is built; the Job Card says what the job uses besides its paper and ink (typed on it, 2026-11-17).
+2. JMD is one job's actual demand, made from its Job Card.
 3. The Ink Calculator works out ink from the imposed PDF; no rule names ink.
 4. A Gang Job does not replace Job Cards: shared printing and each product's finishing both stay traceable.
 5. MRP is not procurement: MRP says what to replenish, procurement commits.

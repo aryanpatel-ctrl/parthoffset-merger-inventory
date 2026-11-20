@@ -88,7 +88,9 @@ describe('approval rules', () => {
     const res = await admin().get(`${RULES}/options`);
     expect(res.status).toBe(200);
     const { documentTypes, rights, companies, plants } = res.body.data;
-    expect(documentTypes.map((d: { type: string }) => d.type).sort()).toEqual(['ADJ', 'GJ', 'MR', 'PRQ', 'SOB', TYPE]);
+    expect(documentTypes.map((d: { type: string }) => d.type).sort()).toEqual(['ADJ', 'GJ', 'MR', 'PO', 'PRQ', 'SOB', TYPE].sort());
+    // A PO goes through approval only when a rule asks it (owner 2026-11-17)
+    expect(documentTypes.find((d: { type: string }) => d.type === 'PO')).toEqual({ type: 'PO', label: 'PO', defaultSteps: [] });
     expect(documentTypes.find((d: { type: string }) => d.type === 'MR')).toEqual({ type: 'MR', label: 'MR', defaultSteps: [{ label: 'Review', permission: 'materialRequisition_approve' }] });
     expect(rights.find((r: { key: string }) => r.key === 'stockAdjustment_approve')).toMatchObject({ label: 'Approve stock adjustments', module: 'Inventory' });
     expect(rights.filter((r: { key: string }) => r.key.endsWith('_own'))).toEqual([]);

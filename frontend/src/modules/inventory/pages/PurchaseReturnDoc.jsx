@@ -596,7 +596,7 @@ export default function PurchaseReturnDoc() {
               <Box borderWidth="1px" borderRadius="md" px={3} py={2.5} borderColor={d.sendVia === "email" ? "blue.300" : "gray.200"} bg={d.sendVia === "email" ? "blue.50" : "transparent"} opacity={canEmail ? 1 : 0.6}>
                 <Radio value="email" isDisabled={!canEmail}><Text fontSize="sm" fontWeight="600">Email the supplier</Text></Radio>
                 <Text fontSize="xs" color="gray.600" ml={6}>Rejected items, reasons and value, with a link to choose replacement or debit note.{supplierEmail ? ` To ${supplierEmail}.` : ""}</Text>
-                {!canEmail && <Text fontSize="xs" color="orange.600" ml={6}>{!supplierEmail ? "The supplier has no email address in the supplier master." : "Email is not set up on the server."}</Text>}
+                {!canEmail && <Text fontSize="xs" color="orange.600" ml={6}>{!supplierEmail ? "The supplier has no email address in the supplier master." : channelQuery.data ? "Email is not set up on the server." : "Could not check the email settings: reload the page."}</Text>}
               </Box>
               <Box borderWidth="1px" borderRadius="md" px={3} py={2.5} borderColor={d.sendVia === "manual" ? "blue.300" : "gray.200"} bg={d.sendVia === "manual" ? "blue.50" : "transparent"}>
                 <Radio value="manual"><Text fontSize="sm" fontWeight="600">I will send it myself</Text></Radio>

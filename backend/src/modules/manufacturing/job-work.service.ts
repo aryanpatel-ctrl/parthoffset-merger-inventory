@@ -17,6 +17,7 @@ import { MrService } from '../stock/mr.service';
 import { ReservationService } from '../stock/reservation.service';
 import { claimOrderOf } from '../stock/domain/lot-claims';
 import { StockLedgerService } from '../stock/stock-ledger.service';
+import { OperationTypesService } from '../masters/operation-types.service';
 import { EntryInput, OperationCardService } from './operation-card.service';
 
 /** The Job Work Challan's document type (GST Rule 55 delivery challan for job work) */
@@ -59,6 +60,7 @@ export class JobWorkService {
     private readonly mrs: MrService,
     private readonly audit: AuditService,
     private readonly reservations: ReservationService,
+    private readonly opTypes: OperationTypesService,
   ) {}
 
   /** The job's approved MR line for an item still to issue, the one with most to go (store material goes against it) */
@@ -95,6 +97,7 @@ export class JobWorkService {
 
   /** What the outside step may send: its job's lots in its work in process */
   async form(ctx: Ctx, opcId: string) {
+    const kinds = await this.opTypes.catalogue(ctx);
     const c = await this.opc(ctx, opcId);
     const [supplier] = c.op.supplierId ? await ctx.tx.select({ id: suppliers.id, name: suppliers.name, gstin: suppliers.gstin }).from(suppliers).where(eq(suppliers.id, c.op.supplierId)).limit(1) : [];
     const lots = await ctx.tx.select({ itemId: stockBalances.itemId, itemName: items.name, uom: items.stockUom, batch: stockBalances.batch, quantity: stockBalances.quantity }).from(stockBalances)
@@ -118,7 +121,7 @@ export class JobWorkService {
     }
     const today = await this.today(ctx, c.op.companyId);
     return {
-      opc: { id: opcId, number: c.number, operation: OPERATION_KINDS[c.op.operation as OperationKind]?.label ?? c.op.operation, jobNumber: c.jobNumber, unitOut: c.op.unitOut }, supplier: supplier ?? null,
+      opc: { id: opcId, number: c.number, operation: kinds.label(c.op.operation), jobNumber: c.jobNumber, unitOut: c.op.unitOut }, supplier: supplier ?? null,
       today, dueBack: addDays(today, RETURN_DAYS), lots: lots.map((l) => ({ ...l, quantity: Number(l.quantity) })),
       storeLots: ordered.map((l) => ({ itemId: l.item_id, itemName: l.item_name, uom: l.uom, batch: l.batch, storageLocationId: l.storage_location_id, locationName: l.location_name, quantity: Number(l.quantity), ownLot: l.ownLot, boughtFor: l.boughtFor })),
     };
@@ -312,6 +315,7 @@ export class JobWorkService {
   }
 
   async get(ctx: Ctx, id: string) {
+    const kinds = await this.opTypes.catalogue(ctx);
     const doc = await this.docs.get(ctx, id);
     const [h] = await ctx.tx.select({ c: jobWorkChallans, supplierName: suppliers.name, gstin: suppliers.gstin, opcNumber: sql<string>`(select number from documents od where od.id = ${jobWorkChallans.opcId})`, jobNumber: sql<string>`(select number from documents jd where jd.id = ${jobWorkChallans.cardId})`, operation: operationCards.operation, unitOut: operationCards.unitOut })
       .from(jobWorkChallans).innerJoin(suppliers, eq(suppliers.id, jobWorkChallans.supplierId)).innerJoin(operationCards, eq(operationCards.id, jobWorkChallans.opcId)).where(eq(jobWorkChallans.id, id)).limit(1);
@@ -334,7 +338,7 @@ export class JobWorkService {
     const outstanding = out.some((l) => l.outstanding > 0);
     return {
       id, number: doc.label, status: doc.status, companyId: c.companyId, plantId: c.plantId, cardId: c.cardId, jobNumber: h.jobNumber, opcId: c.opcId, opcNumber: h.opcNumber,
-      operation: OPERATION_KINDS[h.operation as OperationKind]?.label ?? h.operation, supplierId: c.supplierId, supplierName: h.supplierName, gstin: h.gstin,
+      operation: kinds.label(h.operation), supplierId: c.supplierId, supplierName: h.supplierName, gstin: h.gstin,
       challanDate: c.challanDate, dueBack: c.dueBack, overdue: doc.status !== 'cancelled' && outstanding && String(c.dueBack) < today, vehicleNo: c.vehicleNo, note: c.note, materialDocId: c.materialDocId,
       value: Math.round(out.reduce((t, l) => t + l.value, 0) * 100) / 100, lines: out,
       inwards: inwards.map((x) => ({ inwardNo: x.inwardNo, inwardDate: x.inwardDate, supplierDocNo: x.supplierDocNo, lines: x.lines, serviceAmount: Number(x.serviceAmount), cancelledAt: x.cancelledAt, cancelReason: x.cancelReason, at: x.createdAt })),
@@ -392,19 +396,41 @@ export class JobWorkService {
     return new Map(rows.map((r) => [r.opc_id, Number(r.amount)]));
   }
 
-  /** The challans of the plants, newest first: ?status (at the job worker: sent and partly received), overdue first among them */
-  async list(ctx: Ctx, input: { plantIds: string[]; status?: string | null; q?: string | null }) {
-    if (!input.plantIds.length) return { data: [], counts: { out: 0, received: 0, cancelled: 0, overdue: 0 } };
+  /**
+   * The challans of the plants, newest first: ?status (out: at the job worker, sent and partly received), or several (a
+   * list tab's, owner 2026-11-17), overdue first among them; a column's sort; paged when asked (none: every one)
+   */
+  async list(ctx: Ctx, input: { plantIds: string[]; status?: string | null; statuses?: string[] | null; q?: string | null; sort?: string | null; page?: number; limit?: number }) {
+    const page = Math.max(1, Math.floor(input.page ?? 1));
+    if (!input.plantIds.length) return { data: [], counts: { out: 0, received: 0, cancelled: 0, overdue: 0 }, pagination: { total: 0, page, limit: input.limit ?? 0, totalPages: 0, hasNextPage: false, hasPrevPage: false } };
     const rows = await ctx.tx.select({ id: jobWorkChallans.id, status: documents.status }).from(jobWorkChallans).innerJoin(documents, eq(documents.id, jobWorkChallans.id))
       .where(inArray(jobWorkChallans.plantId, input.plantIds)).orderBy(desc(jobWorkChallans.challanDate), desc(documents.createdAt)).limit(300);
     const all = await Promise.all(rows.map((r) => this.get(ctx, r.id)));
     const q = input.q?.trim().toLowerCase();
     const found = q ? all.filter((c) => [c.number, c.jobNumber, c.supplierName, c.opcNumber].some((x) => String(x ?? '').toLowerCase().includes(q))) : all;
     const isOut = (c: (typeof all)[number]) => ['sent', 'partly_received'].includes(c.status);
-    const shown = input.status === 'out' ? found.filter(isOut) : input.status && ['received', 'cancelled'].includes(input.status) ? found.filter((c) => c.status === input.status) : found;
+    const known = ['sent', 'partly_received', 'received', 'cancelled'];
+    const several = (input.statuses ?? []).filter((x) => known.includes(x));
+    const shown = several.length ? found.filter((c) => several.includes(c.status)) : input.status === 'out' ? found.filter(isOut)
+      : input.status && known.includes(input.status) ? found.filter((c) => c.status === input.status) : found;
+    const listed = shown.map(({ lines, inwards, ...c }) => ({ ...c, quantity: lines.reduce((t, l) => t + l.quantity, 0), outstanding: q3(lines.reduce((t, l) => t + l.outstanding, 0)), inwards: inwards.filter((i) => !i.cancelledAt).length }));
+    // A column's sort (?sort=field or -field), empty values last; none: overdue first, newest first
+    const asked = String(input.sort ?? '').trim();
+    const key = ({ number: 'number', challanDate: 'challanDate', dueBack: 'dueBack', supplier: 'supplierName', supplierName: 'supplierName', jobNumber: 'jobNumber', outstanding: 'outstanding', value: 'value', status: 'status' } as Record<string, keyof (typeof listed)[number]>)[asked.replace(/^-/, '')];
+    const down = asked.startsWith('-') ? -1 : 1;
+    const sorted = key ? listed.sort((a, b) => {
+      const x = a[key];
+      const y = b[key];
+      if (x === null || x === undefined || x === '') return y === null || y === undefined || y === '' ? 0 : 1;
+      if (y === null || y === undefined || y === '') return -1;
+      return (typeof x === 'number' && typeof y === 'number' ? x - y : String(x).localeCompare(String(y), 'en', { numeric: true })) * down;
+    }) : listed.sort((a, b) => Number(b.overdue) - Number(a.overdue));
+    const total = sorted.length;
+    const limit = input.limit ? Math.max(1, Math.floor(input.limit)) : Math.max(1, total);
     return {
-      data: shown.sort((a, b) => Number(b.overdue) - Number(a.overdue)).map(({ lines, inwards, ...c }) => ({ ...c, quantity: lines.reduce((t, l) => t + l.quantity, 0), outstanding: q3(lines.reduce((t, l) => t + l.outstanding, 0)), inwards: inwards.filter((i) => !i.cancelledAt).length })),
+      data: sorted.slice((page - 1) * limit, page * limit),
       counts: { out: found.filter(isOut).length, received: found.filter((c) => c.status === 'received').length, cancelled: found.filter((c) => c.status === 'cancelled').length, overdue: found.filter((c) => c.overdue).length },
+      pagination: { total, page, limit, totalPages: Math.ceil(total / limit), hasNextPage: page * limit < total, hasPrevPage: page > 1 },
     };
   }
 

@@ -18,7 +18,7 @@ import { MrFiguresService } from './mr-figures.service';
 import { PlanningPolicyService } from './planning-policy.service';
 import { FLOOR_TOP_UP, FloorTopUpService } from './floor-top-up.service';
 import { StoragePolicyService } from './storage-policy.service';
-import { MR, MrService, PRQ, PURPOSE_REQUIRED } from './mr.service';
+import { MR, MrService, OVER_ISSUE_PERCENT, PRQ, PURPOSE_REQUIRED } from './mr.service';
 import { ProcurementHooks } from './procurement-hooks';
 import { ProjectedStockService } from './projected-stock.service';
 import { ReorderController } from './reorder.controller';
@@ -108,6 +108,9 @@ export class StockModule implements OnModuleInit {
     this.settings.define({
       key: HOLD_ORDER, label: 'Which job gets stock first: the one that held it first keeps it (first_held), or the one needing it soonest (need_date)',
       schema: z.enum(HOLD_ORDERS), default: 'first_held', scopes: ['tenant', 'company', 'plant'],
+    });
+    this.settings.define({
+      key: OVER_ISSUE_PERCENT, label: 'An issue may give this % more than an MR line asks (a whole ream, a whole tin; 0: never more)', schema: z.number().min(0).max(50), default: 0, scopes: ['tenant', 'company', 'plant'],
     });
     this.settings.define({
       key: PURPOSE_REQUIRED, label: 'An advance purchase (an MR without a job) must say why it is bought ahead', schema: z.boolean(), default: true, scopes: ['tenant', 'company', 'plant'],

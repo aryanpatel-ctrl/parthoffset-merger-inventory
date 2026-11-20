@@ -269,6 +269,10 @@ export const oldProduct = (p: Row, { populated = true } = {}) => {
     size: p.size ?? '',
     artWork: p.artwork ?? '',
     rate: p.rate ?? null,
+    // Its usual specs (owner 2026-11-17)
+    boxStyle: p.boxStyle ?? '',
+    boardDirection: p.boardDirection ?? '',
+    ups: p.ups ?? null,
     ...(has(p, 'rateChangeReason') ? {
       rateChangeReason: p.rateChangeReason ?? null, rateEffectiveDate: p.rateEffectiveDate ?? null, rateChangeSource: sourceWords(p.rateChangeSource), rateChangeRef: p.rateChangeRef ?? null,
       gsmChangeReason: p.gsmChangeReason ?? null, gsmEffectiveDate: p.gsmEffectiveDate ?? null, gsmChangeSource: sourceWords(p.gsmChangeSource), gsmChangeRef: p.gsmChangeRef ?? null,
@@ -291,6 +295,9 @@ export const productInput = (body: Row) => {
   if (has(body, 'size')) out.size = body.size === '' ? null : body.size;
   if (has(body, 'artWork')) out.artwork = body.artWork === '' ? null : body.artWork;
   if (has(body, 'rate')) out.rate = body.rate === '' ? null : body.rate;
+  if (has(body, 'boxStyle')) out.boxStyle = body.boxStyle === '' ? null : body.boxStyle;
+  if (has(body, 'boardDirection')) out.boardDirection = body.boardDirection === '' ? null : body.boardDirection;
+  if (has(body, 'ups')) out.ups = body.ups === '' || body.ups === null ? null : Number(body.ups);
   if (has(body, 'rateChangeReason') && str(body.rateChangeReason).trim()) out.rateChangeReason = body.rateChangeReason;
   if (has(body, 'gsmChangeReason') && str(body.gsmChangeReason).trim()) out.gsmChangeReason = body.gsmChangeReason;
   return out;
@@ -401,6 +408,8 @@ export const machineInput = (body: Row) => {
   if (has(body, 'machineIdentifier') && str(body.machineIdentifier).trim()) out.code = str(body.machineIdentifier).trim();
   if (has(body, 'machineName')) out.name = body.machineName;
   if (has(body, 'machineType')) out.machineType = body.machineType === '' ? null : body.machineType;
+  // The processes it does (owner 2026-11-19: chosen on the form; not sent, a new machine takes its type's usual ones)
+  if (has(body, 'operationKinds')) out.operationKinds = body.operationKinds;
   for (const k of ['serialNumber', 'lastCalibratedOn', 'calibrationDueOn']) if (has(body, k)) out[k] = body[k] === '' ? null : body[k];
   if (has(body, 'plateType')) out.plateType = body.plateType === '' ? null : body.plateType;
   if (has(body, 'underDepartment')) out.department = str(body.underDepartment) || null;

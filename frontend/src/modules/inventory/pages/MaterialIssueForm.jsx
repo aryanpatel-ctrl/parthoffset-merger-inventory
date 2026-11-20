@@ -46,7 +46,7 @@ import { snapshotOf } from "../utils/unsavedChanges.js";
 import { getStepForStatus, reachedStepOf } from "../utils/stepView.js";
 import { isDraftDoc, viewUrlOf, docUrlOf, returnedDocId } from "../utils/docLifecycle";
 import { getErrorMessage } from "../../../api/query/queryClient";
-import { remainingOf, stockHint } from "../utils/materialIssue.js";
+import { issueMaxOf, remainingOf, stockHint } from "../utils/materialIssue.js";
 
 // Helper function to get Job Card number from nested structure
 const getJobCardNumber = (jobCard) => {
@@ -116,6 +116,8 @@ const linesFromMr = (mr, draftItems = null) => {
       requestedQuantity: requestedQty,
       alreadyIssuedQuantity: alreadyIssuedQty,
       remainingQuantity: remainingQty,
+      // The most it may take now: the remaining and the over-issue allowance (0% unless set)
+      maxQuantity: issueMaxOf(item),
       issuedQuantity: draftItems ? 0 : remainingQty, // New issue: default to the remaining qty
       // From: a place picked ("": the item's issue location first, then the other places for what it is short of)
       fromLocation: "",
@@ -502,9 +504,9 @@ export default function MaterialIssueForm({ id: propId, isReadOnly, onClose }) {
     }
 
     // Validate each item's issue qty doesn't exceed remaining qty
-    const invalidItems = formData.items.filter((item) => !atStep(item) && qty(item) > (item.remainingQuantity || 0));
+    const invalidItems = formData.items.filter((item) => !atStep(item) && qty(item) > (item.maxQuantity ?? item.remainingQuantity ?? 0));
     if (invalidItems.length > 0) {
-      newErrors.items = `Issue Qty cannot exceed Remaining Qty for: ${invalidItems.map((i) => i.itemName).join(", ")}`;
+      newErrors.items = `Issue Qty cannot be more than the line may take (its remaining, with the over-issue allowance) for: ${invalidItems.map((i) => i.itemName).join(", ")}`;
     }
 
     setErrors(newErrors);
@@ -718,6 +720,34 @@ export default function MaterialIssueForm({ id: propId, isReadOnly, onClose }) {
     <>
 
       <FormLayout>
+        {/* The next step on top (owner 2026-11-17: as the Work Order's Edit): save the draft, or issue the material */}
+        {!isViewMode && !isReturnMode && (
+          <HStack justify="flex-end" spacing={2} mb={2} data-testid="issue-next-step">
+            <CustomButton
+              leftIcon={<FiSave />}
+              onClick={() => handleSubmit(true)}
+              isLoading={saving}
+              isDisabled={saving}
+              designType={3}
+              style={{ height: "1.75rem", fontSize: "0.8rem" }}
+            >
+              Save Draft
+            </CustomButton>
+            {/* Stock leaves the store: the server needs materialIssue_issue */}
+            {hasPermission("materialIssue_issue") && (
+              <CustomButton
+                leftIcon={<FiCheck />}
+                onClick={() => handleSubmit(false)}
+                isLoading={saving}
+                isDisabled={saving || formData.items.some((item) => (Number(item.issuedQuantity) || 0) > (item.maxQuantity ?? item.remainingQuantity ?? 0))}
+                colorScheme="green"
+                style={{ height: "1.75rem", fontSize: "0.8rem" }}
+              >
+                Confirm Issue
+              </CustomButton>
+            )}
+          </HStack>
+        )}
         {/* Step bar: click a finished step to see it (read-only) */}
         <StepBar stepView={stepView} docType="issue" currentStatus={issueStatus} steps={stepsFor(issueStatus)} doc={issueData} />
 
@@ -1003,7 +1033,7 @@ export default function MaterialIssueForm({ id: propId, isReadOnly, onClose }) {
                                   <Text fontSize="0.75rem">{item.issuedQuantity}</Text>
                                 ) : (
                                   <Tooltip
-                                    label={`Max: ${item.remainingQuantity} ${item.unit}`}
+                                    label={`Max: ${item.maxQuantity ?? item.remainingQuantity} ${item.unit}`}
                                     fontSize="xs"
                                     placement="top"
                                   >
@@ -1013,11 +1043,11 @@ export default function MaterialIssueForm({ id: propId, isReadOnly, onClose }) {
                                       value={item.issuedQuantity}
                                       onChange={(e) => handleItemChange(index, "issuedQuantity", parseFloat(e.target.value) || 0)}
                                       min={0}
-                                      max={item.remainingQuantity}
+                                      max={item.maxQuantity ?? item.remainingQuantity}
                                       style={{
                                         height: "1.5rem",
                                         fontSize: "0.75rem",
-                                        borderColor: item.issuedQuantity > item.remainingQuantity ? "red" : undefined,
+                                        borderColor: item.issuedQuantity > (item.maxQuantity ?? item.remainingQuantity) ? "red" : undefined,
                                       }}
                                     />
                                   </Tooltip>
@@ -1027,9 +1057,14 @@ export default function MaterialIssueForm({ id: propId, isReadOnly, onClose }) {
                                     {stockHint(item.issuedQuantity, item)} from stock
                                   </Text>
                                 )}
-                                {!isViewMode && item.issuedQuantity > item.remainingQuantity && (
+                                {!isViewMode && item.issuedQuantity > (item.maxQuantity ?? item.remainingQuantity) && (
                                   <Text fontSize="0.65rem" color="red.500" whiteSpace="nowrap" role="alert">
-                                    Only {item.remainingQuantity} {item.unit} requested on this line
+                                    Only {item.remainingQuantity} {item.unit} requested on this line{(item.maxQuantity ?? 0) > item.remainingQuantity ? ` (${item.maxQuantity} with the allowance)` : ""}
+                                  </Text>
+                                )}
+                                {!isViewMode && item.issuedQuantity > item.remainingQuantity && item.issuedQuantity <= (item.maxQuantity ?? item.remainingQuantity) && (
+                                  <Text fontSize="0.65rem" color="orange.600" whiteSpace="nowrap" data-testid={`issue-over-${index}`}>
+                                    {+(item.issuedQuantity - item.remainingQuantity).toFixed(3)} {item.unit} over what is asked (allowed)
                                   </Text>
                                 )}
                               </Td>
@@ -1090,33 +1125,6 @@ export default function MaterialIssueForm({ id: propId, isReadOnly, onClose }) {
 
         {/* Action Buttons */}
         <ButtonsLayout>
-          {!isViewMode && !isReturnMode && (
-            <>
-              <CustomButton
-                leftIcon={<FiSave />}
-                onClick={() => handleSubmit(true)}
-                isLoading={saving}
-                isDisabled={saving}
-                designType={3}
-                style={{ height: "1.5rem", fontSize: "0.75rem" }}
-              >
-                Save Draft
-              </CustomButton>
-              {/* Stock leaves the store: the server needs materialIssue_issue */}
-              {hasPermission("materialIssue_issue") && (
-                <CustomButton
-                  leftIcon={<FiCheck />}
-                  onClick={() => handleSubmit(false)}
-                  isLoading={saving}
-                  isDisabled={saving || formData.items.some((item) => (Number(item.issuedQuantity) || 0) > (item.remainingQuantity || 0))}
-                  colorScheme="green"
-                  style={{ height: "1.5rem", fontSize: "0.75rem" }}
-                >
-                  Confirm Issue
-                </CustomButton>
-              )}
-            </>
-          )}
           {canCancelIssue && (
             <CustomButton
               leftIcon={<FiXCircle />}

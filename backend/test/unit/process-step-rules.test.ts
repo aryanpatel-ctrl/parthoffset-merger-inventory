@@ -126,7 +126,8 @@ describe('the vendor and the designer', () => {
     expect([reviewOf('Approved'), reviewOf('Need Corrections'), reviewOf('Rejected'), reviewOf('request_correction')]).toEqual(['approved', 'correction_required', 'rejected', 'correction_required']);
     expect(refusal(() => reviewOf('ok'))).toBe('The designer\'s action is Approved, Need Corrections or Rejected');
     expect(refusal(() => assertKindAllows('printing_plate', 'review', 'PS-1'))).toBe('Only a die drawing is approved by the designer: mark PS-1 done instead');
-    expect(refusal(() => assertKindAllows('coating_plate', 'tool', 'PS-1'))).toBe('A coating plate has no reusable tool (PS-1)');
+    // Plates are tools too (owner 2026-11-19): every kind keeps the tool it makes
+    expect(refusal(() => assertKindAllows('coating_plate', 'tool', 'PS-1'))).toBe(null);
     expect(refusal(() => assertKindAllows('emboss', 'tool', 'PS-1'))).toBe(null);
   });
 });

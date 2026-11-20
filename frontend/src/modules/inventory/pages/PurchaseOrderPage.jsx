@@ -35,6 +35,7 @@ import { poSourceOf } from "../utils/poSource";
 import CustomIconButton from "../../../shared/components/forms/CustomIconButton";
 import useGrnDraft from "../hooks/useGrnDraft";
 import { useCustomToast } from "../../../hooks/useCustomToast";
+import StatusTabs from "../../../shared/list/StatusTabs";
 
 const serverUrl = import.meta.env.VITE_SERVER_URL;
 // List endpoint, search fields and cache key, shared with the sidebar prefetch
@@ -184,7 +185,7 @@ export default function PurchaseOrderPage() {
     }
 
     // Short close - partially received, the supplier will not deliver the rest
-    if (row.poStatus === "partially_received" && hasPermission("purchaseOrder_approve") && (row.items || []).some((line) => openQtyOf(line) > 0)) {
+    if (row.poStatus === "partially_received" && hasPermission("purchaseOrder_update") && (row.items || []).some((line) => openQtyOf(line) > 0)) {
       buttons.push(
         <Tooltip key="short-close" label="Short close (rest will not be delivered)" placement="top">
           <span>
@@ -295,21 +296,8 @@ export default function PurchaseOrderPage() {
         preFilters={viewFilter}
         // One button per status right after the search bar, with its count; the chosen one clicked again shows all
         extraButtons={(
-          <HStack spacing={1.5} flexWrap="wrap" rowGap={1.5} minW={0} role="group" aria-label="PO status">
-            {PO_VIEWS.map((view) => (
-              <Button
-                key={view.key}
-                size="xs"
-                colorScheme="blue"
-                variant={activeView === view.key ? "solid" : "outline"}
-                aria-pressed={activeView === view.key}
-                onClick={() => changeView(view.key)}
-              >
-                {view.label}
-                {kpiStats ? ` (${viewCounts[view.count] || 0})` : ""}
-              </Button>
-            ))}
-          </HStack>
+          <StatusTabs label="PO status" active={activeView} onChange={changeView}
+            tabs={PO_VIEWS.map((view) => ({ key: view.key, label: view.label, count: kpiStats ? viewCounts[view.count] || 0 : undefined }))} />
         )}
         url={LIST.url(activeView)}
         updateurl="/inventory/purchase-order/edit"

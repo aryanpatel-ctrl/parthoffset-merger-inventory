@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 /**
  * The System Settings screen's API (compat inventory/system-settings): every setting a person changes, for all
  * companies, a company or a plant, with the control its schema calls for; saves checked by SettingsService and audited;
@@ -211,5 +212,58 @@ describe('rights', () => {
     expect((await as(companyUser).put(BATCH, { value: true, ...company() })).status).toBe(200);
     expect((await as(companyUser).put(BATCH, { value: true, ...plant() })).status).toBe(200);
     expect((await as(companyUser).put('auth.password_min_length', { value: 9 })).status).toBe(403);
+  });
+});
+
+describe('number series (owner 2026-11-17: SAP number ranges, ERPNext Naming Series)', () => {
+  const NS = '/compat/admin/inventory/number-series';
+  const call = (token: string) => ({
+    list: () => http().get(NS).set('Authorization', `Bearer ${token}`),
+    preview: (docType: string, pattern?: string) => http().get(`${NS}/${docType}/preview`).query(pattern ? { pattern } : {}).set('Authorization', `Bearer ${token}`),
+    put: (docType: string, body: object) => http().put(`${NS}/${docType}`).set('Authorization', `Bearer ${token}`).send(body),
+    clear: (docType: string) => http().delete(`${NS}/${docType}`).set('Authorization', `Bearer ${token}`),
+  });
+  const fy = () => {
+    const now = new Date(new Date().toLocaleString('en-US', { timeZone: 'Asia/Kolkata' }));
+    const start = now.getMonth() + 1 >= 4 ? now.getFullYear() : now.getFullYear() - 1;
+    return `${start}-${String((start + 1) % 100).padStart(2, '0')}`;
+  };
+  const year = () => new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' }).slice(0, 4);
+
+  test('each document type with its pattern, when it resets, the next number; a pattern tried shows its number; saved, recorded, then the next number skips one taken; back to the default', async () => {
+    const api = call(s.token);
+    const rows = (await api.list()).body.data as Record<string, unknown>[];
+    expect(rows.find((r) => r.docType === 'JC')).toMatchObject({ label: 'Job Card', pattern: 'JC-{YYYY}-{####}', defaultPattern: 'JC-{YYYY}-{####}', own: false, resets: 'year', next: `JC-${year()}-0001` });
+    expect(rows.find((r) => r.docType === 'SOB')).toMatchObject({ resets: 'never' });
+    expect(rows.find((r) => r.docType === 'PO')).toMatchObject({ numberedWhen: 'when it is sent' });
+    expect(rows.some((r) => r.docType === 'MATDOC')).toBe(false);
+    expect(rows.find((r) => r.docType === 'PJC')).toMatchObject({ label: 'Product Job Card (gang job)' });
+    expect((await api.preview('JC', 'JC/{FY}/{###}')).body.data.next).toBe(`JC/${fy()}/001`);
+    // Refused, in words
+    expect((await api.put('JC', { pattern: 'JC-{YYYY}' })).body.message).toBe('A number pattern needs exactly one running number ({#} or {####}): "JC-{YYYY}"');
+    expect((await api.put('JC', { pattern: 'JC {#}' })).body.message).toBe('A number pattern has no spaces');
+    expect((await api.put('JC', { pattern: 'JC-{FY}-{YYYY}-{#}' })).body.message).toBe('Use either the financial year {FY} or the calendar year in "JC-{FY}-{YYYY}-{#}", not both');
+    expect((await api.put('JC', { pattern: 'JC-{MM}-{#}' })).body.message).toBe('Unknown part {MM} in the number pattern "JC-{MM}-{#}" (use {YYYY}, {YY}, {FY}, {#})');
+    // Saved for every company, by the financial year; recorded
+    const saved = await api.put('JC', { pattern: 'JC/{FY}/{####}', reason: 'numbers by financial year' });
+    expect(saved.status).toBe(200);
+    expect(saved.body.data).toMatchObject({ pattern: 'JC/{FY}/{####}', own: true, resets: 'financial_year', next: `JC/${fy()}/0001` });
+    const logged = await inTenant((ctx) => ctx.tx.select().from(schema.changeLog).where(eq(schema.changeLog.docType, 'NUMBER_SERIES')));
+    expect(logged.map((l) => [l.changes, l.reason])).toEqual([[[{ field: 'Job Card numbers', from: 'JC-{YYYY}-{####}', to: 'JC/{FY}/{####}' }], 'numbers by financial year']]);
+    // A document that already has the next number (an import): it is skipped
+    await inTenant((ctx) => ctx.tx.insert(schema.documents).values({ id: randomUUID(), tenantId, docType: 'JC', number: `JC/${fy()}/0001`, status: 'open', companyId: s.org.companyId }));
+    expect((await api.preview('JC')).body.data.next).toBe(`JC/${fy()}/0002`);
+    // Back to the default
+    const back = await api.clear('JC');
+    expect(back.body.data).toMatchObject({ pattern: 'JC-{YYYY}-{####}', own: false });
+  });
+
+  test('reading needs settings_read, changing settings_manage', async () => {
+    const none = await userWith('NoSeries', ['item_read']);
+    const reader = await userWith('SeriesReader', ['settings_read']);
+    expect((await call(none).list()).status).toBe(403);
+    expect((await call(reader).list()).status).toBe(200);
+    expect((await call(reader).put('JC', { pattern: 'JC-{FY}-{####}' })).status).toBe(403);
+    expect((await call(reader).clear('JC')).status).toBe(403);
   });
 });

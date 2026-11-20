@@ -8,7 +8,8 @@ import { companies, documents, items, poLines, purchaseOrders, suppliers } from 
 import { idOf } from '../../common/fields';
 import { ItemsService } from '../masters/items.service';
 import { DirectPoInput, DirectPoService } from './direct-po.service';
-import { DEFAULT_GST_PERCENT, mrOrderableRefusal } from './domain/direct-po-rules';
+import { DEFAULT_GST, mrOrderableRefusal } from './domain/direct-po-rules';
+import { SettingsService } from '../../core/settings/settings.service';
 import { chargesGst } from './domain/landed-cost';
 import { roundTo } from '../../common/numbers';
 import { PAYMENT_TERMS } from './domain/payment-terms';
@@ -59,6 +60,7 @@ export class PoProposalService {
     private readonly mrs: MrService,
     private readonly pos: PoService,
     private readonly items: ItemsService,
+    private readonly settings: SettingsService,
   ) {}
 
   /** The draft as it would be made now: the direct PO's input, the supplier and why, the fingerprint; nothing written */
@@ -146,7 +148,7 @@ export class PoProposalService {
         rate = roundTo(Number(x.m.rate) / (perRateUnit || 1), 4);
       }
       // A supplier that charges no GST bills 0% (the current app's applyTaxProfile)
-      const gstPercent = !chargesGst(full?.gstRegistrationType) ? 0 : p ? p.gstPercent : x.m?.gstRate !== null && x.m?.gstRate !== undefined ? Number(x.m.gstRate) : DEFAULT_GST_PERCENT;
+      const gstPercent = !chargesGst(full?.gstRegistrationType) ? 0 : p ? p.gstPercent : x.m?.gstRate !== null && x.m?.gstRate !== undefined ? Number(x.m.gstRate) : (await this.settings.get<number>(ctx, DEFAULT_GST, { plantId: mr.plantId })).value;
       lines.push({ itemId: x.l.itemId, mrLineId: x.l.id, quantity: roundTo(x.toRfq, 3), uom: x.l.uom as string, rate, gstPercent });
     }
     const draft: DirectPoInput = {

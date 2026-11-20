@@ -157,6 +157,9 @@ export default function MaterialIssueDoc() {
     if (canReturn) primaryAction = { label: "Record return…", onClick: () => navigate(`${BASE}/return/${id}`), shortcut: "mod+s" };
     if (status === "cancelled" && can.create) primaryAction = { label: "Amend", onClick: () => amend(id), isLoading: amending, shortcut: "mod+s" };
     if (editable) secondaryAction = { label: "Edit", onClick: () => navigate(`${BASE}/edit/${id}`) };
+    // A job's draft: where to pick each material from, for the store's walk (owner 2026-11-17: the Pick List is reached here)
+    const pickJobId = idOf(issue?.jobCard);
+    if (status === "draft" && pickJobId) actionsMenu.push({ label: "Pick List", onClick: () => navigate(`/admin/manufacturing/jobs/${pickJobId}/pick-list`) });
     if (canCancel) actionsMenu.push({ label: "Cancel…", onClick: () => setDialog("cancel"), danger: true });
   }
 

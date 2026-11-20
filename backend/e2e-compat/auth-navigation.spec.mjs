@@ -214,7 +214,8 @@ it("sidebar: a Super Admin sees Inventory, Stores and Stock; Quality Inspection 
   await folder(page, "Quality Inspection").click();
   for (const name of ["Quality Check", "Purchase Return", "Debit Note"]) await expect(link(page, name)).toBeVisible();
   await folder(page, "Stores").click();
-  for (const name of ["Material Issue", "Stock Transfer", "Stock Adjustment"]) await expect(link(page, name)).toBeVisible();
+  // Material Issue moved to Manufacturing › 2 Issue Material (owner 2026-11-17)
+  for (const name of ["Stock Transfer", "Stock Adjustment"]) await expect(link(page, name)).toBeVisible();
   await folder(page, "Stock").click();
   for (const name of ["Stock Balance", "Stock Aging", "Quarantine", "Ledger Check"]) await expect(link(page, name)).toBeVisible();
   await folder(page, "Inventory").click();

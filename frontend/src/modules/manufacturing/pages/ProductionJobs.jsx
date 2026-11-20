@@ -1,60 +1,89 @@
-import { useNavigate } from "react-router-dom";
+import { useState } from "react";
 import { Helmet } from "react-helmet";
-import { Box, Flex, Text } from "@chakra-ui/react";
-import { useListReport } from "../../../shared/list";
-import { formatNumber, timeAgo } from "../../../shared/doc/format.js";
-import { ErpPageHead, IndicatorPill } from "../../../shared/erp";
-import ErpList from "../../../shared/erp/ErpList";
+import { Box, Button, HStack, Text } from "@chakra-ui/react";
+import ListingLayout from "../../../Admin/layouts/ListingLayout";
+import { usePermission } from "../../../hooks/usePermission";
+import { formatDate, formatNumber } from "../../../shared/doc/format.js";
 
-const PATH = "/production-jobs";
-const TABS = [
-  { key: "open", label: "To submit", query: "status=open", count: (c) => c?.open },
-  { key: "not_started", label: "Not started", query: "status=not_started", count: (c) => c?.not_started },
-  { key: "in_process", label: "In process", query: "status=in_process", count: (c) => c?.in_process },
-  { key: "stopped", label: "Stopped", query: "status=stopped", count: (c) => c?.stopped },
-  { key: "completed", label: "Completed", query: "status=completed", count: (c) => c?.completed },
-  { key: "closed", label: "Closed", query: "status=closed", count: (c) => c?.closed },
-  { key: "all", label: "All", query: "", count: (c) => c?.all },
-];
-const tabOf = (asked) => (TABS.some((t) => t.key === asked) ? asked : "open");
-const LIMIT = 20;
-// Made between two days (the list's From / To)
-const FILTERS = ["fromDate", "toDate"];
+const serverUrl = import.meta.env.VITE_SERVER_URL;
+
+/** The tabs (owner 2026-11-17: what a Work Order needs, one per status, no status dropdown), in the order of the work */
+const TABS = {
+  all: { label: "All", color: "#275B9B", statuses: ["open", "not_started", "in_process", "stopped", "completed", "closed", "cancelled"] },
+  open: { label: "Open", color: "#EE9D01", statuses: ["open"] },
+  not_started: { label: "Submitted", color: "#3182CE", statuses: ["not_started"] },
+  in_process: { label: "In process", color: "#805AD5", statuses: ["in_process"] },
+  stopped: { label: "Stopped", color: "#E53E3E", statuses: ["stopped"] },
+  completed: { label: "Completed", color: "#1BC5BD", statuses: ["completed"] },
+  closed: { label: "Closed", color: "#4A5568", statuses: ["closed"] },
+  cancelled: { label: "Cancelled", color: "#A0AEC0", statuses: ["cancelled"] },
+};
+
+/** A job's status as the Job Sheet list shows its own: a solid badge in the status's colour */
+function StatusBadge({ status }) {
+  const t = TABS[status] ?? { label: status, color: "#718096" };
+  return (
+    <Box as="span" display="inline-block" bg={t.color} color="white" fontSize="xs" fontWeight="600" px={2.5} py={0.5} borderRadius="md" whiteSpace="nowrap" data-status={status}>
+      {t.label}
+    </Box>
+  );
+}
+/** Nothing is left to do on a completed, closed or cancelled job: its row is only viewed */
+const DONE = ["completed", "closed", "cancelled"];
 
 /**
- * Production Jobs (backend/docs/manufacturing-erp-flow.md F2; ERPNext: the Work Order list view): on the left the
- * status group-by with its counts and the related lists; on the right the list card: its search and count, the rows
- * (the job and its customer, its status pill, product, pieces, press, its Operation Cards, how long ago it was made),
- * paging under it. A row opens the job's page
+ * 1 Work Orders (owner 2026-11-17: the same list as Job Sheet Preparation): the search box, one tab per status, the table, and each row's Actions: View (the job, read only) and Edit (the job with its
+ * next-step button on top). Edit is greyed out once the job is completed or closed
  */
 export default function ProductionJobs() {
-  const navigate = useNavigate();
-  const report = useListReport({ name: "production-jobs", path: PATH, countsPath: `${PATH}/counts`, tabs: TABS, tabOf, limit: LIMIT, initial: "open", filters: FILTERS });
-  const columns = [
-    { key: "number", label: "Job", sort: "number", render: (r) => <><Text fontSize="sm" fontWeight="semibold" color="fg.heading">{r.number}</Text><Text fontSize="xs" color="fg.subtle" noOfLines={1}>{r.customers.join(", ")}</Text></> },
-    { key: "status", label: "Status", sort: "status", render: (r) => <IndicatorPill type="job" doc={r} /> },
-    { key: "products", label: "Product", render: (r) => <Text noOfLines={1} maxW="18rem">{r.products.join(", ")}</Text> },
-    { key: "pieces", label: "Pieces", numeric: true, render: (r) => formatNumber(r.pieces) },
-    // ERPNext's list: produced against the quantity
-    { key: "produced", label: "Produced", numeric: true, render: (r) => (r.produced
-      ? <Box as="span" data-testid={`job-produced-${r.number}`}><Text as="span">{formatNumber(r.produced)}</Text><Text as="span" fontSize="xs" color="fg.subtle">{` · ${Math.min(100, Math.round((r.produced / Math.max(1, r.pieces)) * 100))}%`}</Text></Box>
-      : <Text as="span" color="fg.subtle" data-testid={`job-produced-${r.number}`}>—</Text>) },
-    { key: "press", label: "Press", sort: "press", render: (r) => r.press || <Text as="span" color="fg.subtle">—</Text> },
-    { key: "steps", label: "Operation Cards", numeric: true, render: (r) => (r.steps ? formatNumber(r.steps) : "") },
-    { key: "createdAt", label: "Made", sort: "createdAt", cell: { fontSize: "xs", color: "fg.subtle", whiteSpace: "nowrap" }, render: (r) => (r.createdAt ? timeAgo(r.createdAt, { mini: true }) : "") },
-  ];
+  const { hasPermission } = usePermission();
+  const [query, setQuery] = useState("");
+  const [filters, setFilters] = useState([{ columnName: "", searchType: "", searchValue: "" }]);
+  const [tab, setTab] = useState("all");
 
   return (
-    <Box bg="bg.subtle" minH="100%" data-testid="production-jobs">
-      <Helmet><title>Production Jobs | Parthoffset</title></Helmet>
-      <ErpPageHead title="Production Jobs" subtitle="Every Job Card from submit to close: what is running, stopped, done"
-        more={[{ label: "Job Cards", onClick: () => navigate("/admin/job-card-generate") }, { label: "Material Requisitions", onClick: () => navigate("/admin/inventory/material-requisition") }, { label: "Material Issues", onClick: () => navigate("/admin/inventory/material-issue") }, { label: "Reload", onClick: report.refetch }]} />
-      <Flex gap={6} px={{ base: 3, md: 5 }} py={4} direction={{ base: "column", lg: "row" }} align="start">
-        <ErpList report={report} tabs={TABS} columns={columns} testId="jobs-list" statusTestId="jobs-status" countTestId="jobs-count" dates
-          search="Job, customer, product or SOB" searchLabel="Search production jobs" exportName="ProductionJobs.xlsx"
-          rowTestId={(r) => `job-${r.number}`} onRow={(r) => navigate(`/admin/manufacturing/jobs/${r._id}`)}
-          empty={(asked) => (asked ? `No production job matches "${asked}"` : "No job here. A Job Card with its MR made waits under To submit.")} />
-      </Flex>
-    </Box>
+    <>
+      <Helmet><title>Work Orders | Parthoffset</title></Helmet>
+      <ListingLayout
+        url={`${serverUrl}/production-jobs`}
+        viewurl="/manufacturing/jobs"
+        updateurl="/manufacturing/jobs/edit"
+        searchFields={["number"]}
+        preFilters={{ jobStatus: { $in: TABS[tab].statuses } }}
+        query={query}
+        setQuery={setQuery}
+        filters={filters}
+        setFilters={setFilters}
+        status="all"
+        columns={[
+          { name: "Job Card No", value: "number", render: (r) => <Text as="span" fontWeight="semibold" data-testid={`job-${r.number}`}>{r.number}</Text> },
+          { name: "Customer", value: "customer", sortValue: null, render: (r) => <Text as="span" noOfLines={1} maxW="14rem">{(r.customers ?? []).join(", ") || "-"}</Text> },
+          { name: "Product", value: "product", sortValue: null, render: (r) => <Text as="span" noOfLines={1} maxW="16rem">{(r.products ?? []).join(", ") || "-"}</Text> },
+          { name: "Pieces", value: "pieces", sortValue: null, render: (r) => formatNumber(r.pieces) },
+          { name: "Produced", value: "produced", sortValue: null, render: (r) => (r.produced ? formatNumber(r.produced) : "-") },
+          { name: "Press", value: "press", render: (r) => r.press || "-" },
+          { name: "Operation Cards", value: "steps", sortValue: null, render: (r) => (r.steps ? formatNumber(r.steps) : "-") },
+          { name: "Job Status", value: "jobStatus", sortValue: "status", render: (r) => <StatusBadge status={r.status} /> },
+          { name: "Made", value: "createdAt", render: (r) => (r.createdAt ? formatDate(r.createdAt) : "-") },
+        ]}
+        extraButtons={
+          <HStack spacing={0} bg="gray.50" p="2px" borderRadius="md" border="1px solid" borderColor="#4C585B" data-testid="jobs-tabs">
+            {Object.entries(TABS).map(([key, t]) => (
+              <Button key={key} size="xs" variant="ghost" borderRadius="sm" bg={tab === key ? t.color : "transparent"} color={tab === key ? "white" : t.color}
+                boxShadow={tab === key ? "xs" : "none"} onClick={() => setTab(key)} _hover={{ bg: tab === key ? t.color : "gray.100" }}
+                fontWeight="700" px={2.5} h="22px" fontSize="11px" aria-pressed={tab === key}>
+                {t.label}
+              </Button>
+            ))}
+          </HStack>
+        }
+        createPermission={false}
+        updatePermission={hasPermission("jobcardgenerate_update")}
+        deletePermission={false}
+        viewPermission
+        disableEditCondition={(r) => DONE.includes(r.status)}
+        moduleName="productionJobs"
+      />
+    </>
   );
 }

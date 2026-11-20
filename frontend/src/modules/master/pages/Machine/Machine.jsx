@@ -1,11 +1,21 @@
 import { useState } from "react";
-import { Button } from "@chakra-ui/react";
+import { Text } from "@chakra-ui/react";
 import { useUser } from "../../../../Admin/context/UserContext";
 import ListingLayout from "../../../../Admin/layouts/ListingLayout";
-import PageHeader from "../../../../Admin/components/PageHeader";
 import { Helmet } from "react-helmet";
 import MachineUpdateForm from "./MachineUpdateForm";
+import { StatusBadge, StatusTabs } from "../../../manufacturing/components/JobSheetParts";
 const serverUrl = import.meta.env.VITE_SERVER_URL;
+
+/**
+ * A machine's tabs (owner 2026-11-17: as the Job Sheet list, one per status, no Deleted toggle). The master list reads
+ * its status only: Active the machines in use, Inactive the ones deactivated
+ */
+const TABS = {
+  active: { label: "Active", color: "#1BC5BD", statuses: [1] },
+  inactive: { label: "Inactive", color: "#4A5568", statuses: [0] },
+};
+const machineStatus = (row) => (Number(row?.status) === 1 ? "active" : "inactive");
 
 export default function Machine() {
   const { permission } = useUser();
@@ -16,37 +26,16 @@ export default function Machine() {
   const [filters, setFilters] = useState([
     { columnName: "", searchType: "", searchValue: "" },
   ]);
-  const [statusTab, setStatusTab] = useState("active");
-
-  const preFilters = statusTab === "deleted" ? { status: { $ne: 1 } } : {};
+  const [tab, setTab] = useState("active");
 
   return (
     <>
       <Helmet>
         <title>Machine | Parthoffset</title>
       </Helmet>
-      {/* <PageHeader title="Permissions" subtitle="" pageTitle="Permissions" /> */}
       <ListingLayout
-        status={statusTab === "deleted" ? "deleted" : "all"}
-        preFilters={preFilters}
-        extraButtons={
-          <Button
-            size="xs"
-            variant={statusTab === "deleted" ? "solid" : "ghost"}
-            bg={statusTab === "deleted" ? "#E53E3E" : "gray.50"}
-            color={statusTab === "deleted" ? "white" : "gray.600"}
-            border="1px solid"
-            borderColor={statusTab === "deleted" ? "#E53E3E" : "#4C585B"}
-            onClick={() => setStatusTab(statusTab === "deleted" ? "active" : "deleted")}
-            _hover={{ bg: statusTab === "deleted" ? "#C53030" : "gray.100" }}
-            fontWeight="700"
-            px={3}
-            h="22px"
-            fontSize="11px"
-          >
-            Deleted
-          </Button>
-        }
+        status={tab === "inactive" ? "deleted" : "all"}
+        extraButtons={<StatusTabs tabs={TABS} tab={tab} onTab={setTab} testId="machine-tabs" />}
         columns={[
           {
             name: "Machine Name",
@@ -73,10 +62,21 @@ export default function Machine() {
             },
           },
           //   { name: "Plate Type", value: "plateType" },
+          // The processes it does (owner 2026-11-19: what Production Planning offers it for)
+          {
+            name: "Processes",
+            value: "operationKinds",
+            sortValue: null,
+            render: (row) => {
+              const words = (row?.operationKinds || []).map((k) => k.replace(/_/g, " ").replace(/^\w/, (c) => c.toUpperCase()));
+              return words.length ? <Text as="span" noOfLines={2} maxW="16rem" title={words.join(", ")}>{words.join(", ")}</Text> : "-";
+            },
+          },
           { name: "Under Department", value: "underDepartment" },
           { name: "Machine Speed", value: "machineSpeed" },
           { name: "Hours A Day", value: "capacityHoursPerDay", render: (row) => row?.capacityHoursPerDay || "-" },
-          { name: "Status", value: "status" },
+          // Read through a function: a column whose value is "status" is hidden by the list on its Inactive (deleted) tab
+          { name: "Machine Status", value: (row) => row?.status, sortValue: "status", render: (row) => <StatusBadge tabs={TABS} status={machineStatus(row)} /> },
         ]}
         url={`${serverUrl}/machine/`}
         updateurl={"/machine/update"}

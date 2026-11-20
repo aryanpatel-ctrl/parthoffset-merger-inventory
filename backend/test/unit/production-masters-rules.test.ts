@@ -45,7 +45,7 @@ describe('machine measures', () => {
 describe('tools', () => {
   test('kinds in our words or the current app\'s; UPS a whole number from 1', () => {
     expect([toolKindOf('offset_die'), toolKindOf('offsetDie'), toolKindOf('emboss-block'), toolKindOf(' foils block ')]).toEqual(['offset_die', 'offset_die', 'emboss_block', 'foils_block']);
-    expect(refusal(() => toolKindOf('plate'))).toBe('The tool kind is one of: offset_die, emboss_block, foils_block');
+    expect(refusal(() => toolKindOf('plate'))).toBe('The tool kind is one of: printing_plate, coating_plate, offset_die, emboss_block, foils_block');
     expect([upsOf(4), upsOf('6'), upsOf(null), upsOf('')]).toEqual([4, 6, null, null]);
     expect(refusal(() => upsOf(0))).toBe('The UPS is a whole number, more than 0');
     expect(refusal(() => upsOf(2.5))).toBe('The UPS is a whole number, more than 0');

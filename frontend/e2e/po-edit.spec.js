@@ -250,3 +250,35 @@ test("Send to supplier by email: To is the supplier's email, CC takes more addre
   await dialog.getByRole("button", { name: "Send email" }).click();
   expect((await request).postDataJSON()).toMatchObject({ sendVia: "email", cc: ["accounts@supplier.com", "store@ourcompany.com"] });
 });
+
+test("PO approval (owner 2026-11-17): with an Approval Rule from ₹1,000, Send waits for it; Approve on the page, then Send sends it", async ({ page, api, seed }) => {
+  const rule = await api.post("/inventory/approval-rules", { docType: "PO", name: `POs from 1,000 ${Date.now() % 100000}`, minAmount: 1000, steps: [{ label: "Purchase head", permission: "purchaseOrder_approve" }] });
+  try {
+    const po = await directPo(api, seed, "Approved board", { modeOfTransport: "road" }); // 100 Kg at ₹10: ₹1,000 and its GST
+    const poId = idOf(po);
+    await page.goto(`/admin/inventory/purchase-order/${poId}`);
+    await page.getByRole("button", { name: "Edit", exact: true }).click();
+    await page.getByRole("button", { name: "Send to supplier…" }).click();
+    const send = page.getByRole("dialog", { name: /Send the PO to/ });
+    await send.getByRole("button", { name: "Mark as sent" }).click();
+    await expect(send).toBeHidden();
+    // Waiting: no number, still the Draft PO step, who it waits for
+    await expect.poll(async () => (await api.get(`/inventory/purchase-order/${poId}`)).poStatus, { timeout: 30_000 }).toBe("pending_approval");
+    expect((await api.get(`/inventory/purchase-order/${poId}`)).poNumber).toBeFalsy();
+    await expect(noticeOf(page)).toContainText("Needs approval: Purchase head", { timeout: 30_000 });
+    await expect(page.getByRole("button", { name: "View Draft PO" })).toHaveAttribute("aria-current", "step");
+    // Approve, on the page
+    await page.getByRole("button", { name: "Edit", exact: true }).click();
+    await page.getByRole("button", { name: "Approve", exact: true }).click();
+    await expect.poll(async () => (await api.get(`/inventory/purchase-order/${poId}`)).poStatus, { timeout: 30_000 }).toBe("approved");
+    await expect(noticeOf(page)).toContainText("approved, not sent yet", { timeout: 30_000 });
+    // Approved: Send sends it, numbered
+    await page.getByRole("button", { name: "Edit", exact: true }).click();
+    await page.getByRole("button", { name: "Send to supplier…" }).click();
+    await page.getByRole("dialog", { name: /Send the PO to/ }).getByRole("button", { name: "Mark as sent" }).click();
+    await expect.poll(async () => (await api.get(`/inventory/purchase-order/${poId}`)).poStatus, { timeout: 30_000 }).toBe("sent_to_vendor");
+    expect((await api.get(`/inventory/purchase-order/${poId}`)).poNumber).toMatch(/^PO-\d{4}-\d{4}$/);
+  } finally {
+    await api.post(`/inventory/approval-rules/${idOf(rule)}/status`, { status: 0, reason: "end of the e2e run" });
+  }
+});

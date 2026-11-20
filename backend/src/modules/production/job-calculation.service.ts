@@ -1,14 +1,13 @@
 import { Injectable } from '@nestjs/common';
-import { and, desc, eq } from 'drizzle-orm';
+import { and, asc, desc, eq } from 'drizzle-orm';
 import { Ctx } from '../../db/db.service';
-import { machines, materialCalculationSnapshots } from '../../db/schema';
+import { jobCardMaterials, materialCalculationSnapshots } from '../../db/schema';
 import type { JobCardProcess, JobCardRow } from '../../db/schema/production';
 import { ItemsService } from '../masters/items.service';
-import { MaterialRulesService } from '../masters/material-rules.service';
-import { UNITS } from '../masters/domain/units';
 import { OperationKind, operationsAsked } from '../masters/domain/operations';
 import { calculateJob, CALCULATOR_VERSION, CalcRow } from './domain/job-calculation';
 import { JobSheetService } from './job-sheet.service';
+import { OperationTypesService } from '../masters/operation-types.service';
 
 /** The same content reads the same: the database keeps JSON's keys in an order of its own */
 const sameKeys = (v: unknown): unknown => {
@@ -17,11 +16,6 @@ const sameKeys = (v: unknown): unknown => {
   return v;
 };
 const contentOf = (v: unknown) => JSON.stringify(sameKeys(JSON.parse(JSON.stringify(v))));
-
-const roundUp = (quantity: number, uom: string) => {
-  const step = 10 ** (UNITS[uom]?.decimals ?? 3);
-  return Math.ceil(quantity * step - 1e-9) / step;
-};
 
 export interface CalcCard {
   id: string; plantId: string; sheetId: string; sheetRevision: number; paperItemId: string; paperName: string; paperCut: number; paperSheets: number; sheetQuantity: number; wastage: number; machineId: string | null;
@@ -36,36 +30,33 @@ export interface CalcCard {
 export class JobCalculationService {
   constructor(
     private readonly items: ItemsService,
-    private readonly rules: MaterialRulesService,
     private readonly sheets: JobSheetService,
+    private readonly opTypes: OperationTypesService,
   ) {}
 
   /** The calculation now, a new revision if anything in it moved. The ink comes from the card, the one that works it out */
   async snapshot(ctx: Ctx, card: CalcCard, ink: { lines: { itemId: string; quantity: number; for: string[]; specification?: string }[]; skipped: string[] }) {
-    const paper = await this.items.get(ctx, card.paperItemId);
-    const a = paper.attributes as { widthIn?: number; lengthIn?: number; gsm?: number };
+    const kinds = await this.opTypes.catalogue(ctx);
     const rows: CalcRow[] = card.rows.map((r) => ({
       rowId: r.id, sobId: r.sobId, orderNumber: r.orderNumber, productName: r.productName, ups: r.ups, productionQty: r.productionQty, piecesPerPack: r.piecesPerPack ?? null,
       separatedWidthIn: r.separatedWidthIn ?? null, separatedLengthIn: r.separatedLengthIn ?? null,
     }));
     const inkNamed = [];
     for (const l of ink.lines) inkNamed.push({ itemId: l.itemId, quantity: l.quantity, for: l.specification ? [l.specification] : l.for, itemName: (await this.items.get(ctx, l.itemId)).name });
-    const rules = await this.rules.active(ctx);
-    const [press] = card.machineId ? await ctx.tx.select({ maxColours: machines.maxColours }).from(machines).where(eq(machines.id, card.machineId)).limit(1) : [];
+    const entered = await this.enteredOf(ctx, card.id);
     const printingSheets = card.sheetQuantity + card.wastage;
     const planned = (card.plannedOperations ?? []).map((o) => ({ operation: o.operation as OperationKind, sobId: (o.sobId as string | null) ?? null, plannedIn: Number(o.plannedIn) }));
-    // No steps planned yet (no routing): what the process asks, on the sheet's own quantities, so the rules still answer
-    const steps = planned.length ? planned : operationsAsked({ paperCut: card.paperCut, sobs: card.process.sobs }).operations.map((o) => ({ operation: o.operation, sobId: null, plannedIn: printingSheets }));
+    // No steps planned yet (no routing): what the process asks, for the reminder of what uses a material
+    const steps = planned.length ? planned : operationsAsked({ paperCut: card.paperCut, sobs: card.process.sobs }, kinds).operations.map((o) => ({ operation: o.operation, sobId: null, plannedIn: printingSheets }));
     const done = calculateJob({
-      paper: { itemId: card.paperItemId, name: card.paperName, gsm: a.gsm ?? null }, paperSheets: card.paperSheets, printingSheets, paperCut: card.paperCut,
-      sheetAreaSqm: a.widthIn && a.lengthIn ? (a.widthIn * 0.0254 * a.lengthIn * 0.0254) / card.paperCut : null, coloursPerPass: press?.maxColours ?? null,
-      sobs: card.process.sobs, rows, steps, planned: planned.length > 0, rules, ink: inkNamed, roundUp, planBlocks: card.planBlocks ?? [],
+      paper: { itemId: card.paperItemId, name: card.paperName }, paperSheets: card.paperSheets, printingSheets, rows, steps, entered, ink: inkNamed, kinds,
     });
     const sheet = await this.sheets.get(ctx, card.sheetId);
     const pdf = (r: typeof sheet.frontInk) => (r ? { fileName: r.fileName, sha256: r.sha256 } : null);
     const inputs = {
       sheetRevision: card.sheetRevision, paperSheets: card.paperSheets, sheetQuantity: card.sheetQuantity, wastage: card.wastage, paperCut: card.paperCut, machineId: card.machineId,
-      front: pdf(sheet.frontInk), back: pdf(sheet.backInk), rules: rules.map((x) => x.id).sort(),
+      front: pdf(sheet.frontInk), back: pdf(sheet.backInk),
+      entered: entered.map((e) => ({ itemId: e.itemId, quantity: e.quantity, uom: e.uom, remark: e.remark })),
       rows: rows.map((r) => ({ orderNumber: r.orderNumber, ups: r.ups, productionQty: r.productionQty, piecesPerPack: r.piecesPerPack, separatedWidthIn: r.separatedWidthIn, separatedLengthIn: r.separatedLengthIn })),
       steps,
     };
@@ -86,6 +77,17 @@ export class JobCalculationService {
       lines: lines as unknown as Record<string, unknown>[], unanswered, notes, shares: done.shares, state: unanswered.length ? 'review' : 'approved', createdBy: ctx.userId,
     }).returning();
     return made;
+  }
+
+  /** What is typed on the card (owner 2026-11-17), in the order it was entered, each with its item's name and code */
+  async enteredOf(ctx: Ctx, cardId: string) {
+    const list = await ctx.tx.select().from(jobCardMaterials).where(eq(jobCardMaterials.cardId, cardId)).orderBy(asc(jobCardMaterials.createdAt), asc(jobCardMaterials.id));
+    const out = [];
+    for (const m of list) {
+      const item = await this.items.get(ctx, m.itemId);
+      out.push({ id: m.id, itemId: m.itemId, itemName: item.name, itemCode: item.code, itemType: item.itemType, itemStatus: item.status, quantity: Number(m.quantity), uom: m.uom, remark: m.remark, operation: m.operation });
+    }
+    return out;
   }
 
   /** The latest calculation of a card and its earlier revisions, newest first */

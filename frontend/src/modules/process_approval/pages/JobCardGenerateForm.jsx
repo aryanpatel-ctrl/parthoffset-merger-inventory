@@ -61,9 +61,7 @@ import FormLayout from "../../../Admin/layouts/FormLayout";
 import SectionLayout from "../../../Admin/layouts/SectionLayout";
 import ButtonsLayout from "../../../Admin/layouts/ButtonsLayout";
 import JobCardInk from "./JobCardInk";
-import JobMaterials from "../components/JobMaterials";
-import ProductJobCards from "./ProductJobCards";
-import JobCalculation from "./JobCalculation";
+import JobCardMaterials from "../components/JobCardMaterials";
 import CustomInput from "../../../shared/components/forms/CustomInput";
 import CustomSelect from "../../../shared/components/forms/CustomSelect";
 import CustomButton from "../../../shared/components/forms/CustomButton";
@@ -80,6 +78,15 @@ import defaultLogo from "../../../assets/defualtLogo.png";
 import { toDisplayDate, toStateDate } from "../../../utils/dateUtils";
 import { normalizeId } from "../../../utils/dataUtils";
 import JobCardPrintView from "../components/JobCardPrintView";
+
+/**
+ * One look for the paper fields (owner 2026-11-17: Mill, Trim Waste, Extra Sheet had no box while editing): a field you
+ * type in is a white box with a clear border, a figure the page works out a light grey box; both the same height
+ */
+const fieldBox = (editable, extra = {}) => ({
+  height: "2rem", fontSize: "0.85rem", backgroundColor: editable ? "#FFFFFF" : "#F7FAFC",
+  border: `1px solid ${editable ? "#CBD5E0" : "transparent"}`, ...extra,
+});
 
 /**
  * The printing sheet a cut gives (owner 2026-11-11: Sheet Size is the Paper Size divided as the cut's picture shows it):
@@ -407,7 +414,7 @@ function JobCardGenerateHeaderSection({
                         });
                       }}
                       isReadOnly={isReadOnly}
-                      style={{ height: "1.85rem", fontSize: "0.85rem", backgroundColor: isReadOnly ? "#F7FAFC" : "transparent", maxWidth: "90px" }}
+                      style={fieldBox(!isReadOnly, { maxWidth: "90px" })}
                     />
                     <Box color="gray.400" fontSize="sm">
                       x
@@ -426,7 +433,7 @@ function JobCardGenerateHeaderSection({
                         });
                       }}
                       isReadOnly={isReadOnly}
-                      style={{ height: "1.85rem", fontSize: "0.85rem", backgroundColor: isReadOnly ? "#F7FAFC" : "transparent", maxWidth: "90px" }}
+                      style={fieldBox(!isReadOnly, { maxWidth: "90px" })}
                     />
                   </HStack>
                 </FormControl>
@@ -438,7 +445,7 @@ function JobCardGenerateHeaderSection({
                       placeholder="L"
                       value={sheetSizeDimensions.length ? (Number(sheetSizeDimensions.length) * 2.54).toFixed(2) : ""}
                       isReadOnly={true}
-                      style={{ height: "1.85rem", fontSize: "0.85rem", backgroundColor: "#F7FAFC", maxWidth: "100px" }}
+                      style={fieldBox(false, { maxWidth: "100px" })}
                     />
                     <Box color="gray.400" fontSize="sm">
                       x
@@ -447,7 +454,7 @@ function JobCardGenerateHeaderSection({
                       placeholder="W"
                       value={sheetSizeDimensions.width ? (Number(sheetSizeDimensions.width) * 2.54).toFixed(2) : ""}
                       isReadOnly={true}
-                      style={{ height: "1.85rem", fontSize: "0.85rem", backgroundColor: "#F7FAFC", maxWidth: "100px" }}
+                      style={fieldBox(false, { maxWidth: "100px" })}
                     />
                   </HStack>
                 </FormControl>
@@ -466,7 +473,7 @@ function JobCardGenerateHeaderSection({
                       placeholder="L"
                       value={jobSizeDimensions.length}
                       isDisabled={true}
-                      style={{ height: "1.85rem", fontSize: "0.85rem", backgroundColor: "#EDF2F7", maxWidth: "90px" }}
+                      style={fieldBox(false, { maxWidth: "90px" })}
                     />
                     <Box color="gray.400" fontSize="sm">
                       x
@@ -475,7 +482,7 @@ function JobCardGenerateHeaderSection({
                       placeholder="B"
                       value={jobSizeDimensions.width}
                       isDisabled={true}
-                      style={{ height: "1.85rem", fontSize: "0.85rem", backgroundColor: "#EDF2F7", maxWidth: "90px" }}
+                      style={fieldBox(false, { maxWidth: "90px" })}
                     />
                   </HStack>
                 </FormControl>
@@ -492,7 +499,7 @@ function JobCardGenerateHeaderSection({
                       placeholder="L"
                       value={jobSizeDimensions.length ? (Number(jobSizeDimensions.length) * 2.54).toFixed(2) : ""}
                       isReadOnly={true}
-                      style={{ height: "1.85rem", fontSize: "0.85rem", backgroundColor: "#F7FAFC", maxWidth: "100px" }}
+                      style={fieldBox(false, { maxWidth: "100px" })}
                     />
                     <Box color="gray.400" fontSize="sm">
                       x
@@ -501,7 +508,7 @@ function JobCardGenerateHeaderSection({
                       placeholder="B"
                       value={jobSizeDimensions.width ? (Number(jobSizeDimensions.width) * 2.54).toFixed(2) : ""}
                       isReadOnly={true}
-                      style={{ height: "1.85rem", fontSize: "0.85rem", backgroundColor: "#F7FAFC", maxWidth: "100px" }}
+                      style={fieldBox(false, { maxWidth: "100px" })}
                     />
                   </HStack>
                 </FormControl>
@@ -518,13 +525,7 @@ function JobCardGenerateHeaderSection({
                   value={jobCard.totalSheet || ""}
                   isReadOnly={true}
                   placeholder="Order Qty / UPS"
-                  style={{
-                    height: "2.1rem",
-                    fontSize: "1.35rem",
-                    fontWeight: 700,
-                    backgroundColor: "#F7FAFC",
-                    maxWidth: "170px",
-                  }}
+                  style={fieldBox(false, { fontSize: "1.35rem", fontWeight: 700, maxWidth: "170px" })}
                 />
                 {errors.paperSheetQty && (
                   <Text color="red.500" fontSize="xs" mt={1}>
@@ -539,9 +540,10 @@ function JobCardGenerateHeaderSection({
                   type="text"
                   value={jobCard.trimWaste}
                   maxLength={20}
+                  placeholder="—"
                   onChange={(e) => setJobCard({ ...jobCard, trimWaste: e.target.value })}
                   isReadOnly={isReadOnly}
-                  style={{ height: "1.85rem", fontSize: "0.85rem", backgroundColor: isReadOnly ? "#F7FAFC" : "transparent", maxWidth: "140px" }}
+                  style={fieldBox(!isReadOnly, { maxWidth: "140px" })}
                 />
               </FormControl>
 
@@ -555,12 +557,12 @@ function JobCardGenerateHeaderSection({
                   value={jobCard.jobSheetQuantity || ""}
                   isReadOnly={true}
                   placeholder="Calculated"
-                  style={{ height: "1.85rem", fontSize: "0.85rem", backgroundColor: "#F7FAFC", maxWidth: "140px" }}
+                  style={fieldBox(false, { maxWidth: "140px" })}
                 />
               </FormControl>
 
               <FormControl isInvalid={jobCard.hasExtraSheet === "Yes" && errors.wastage}>
-                <HStack spacing={2} align="center" mb="2px">
+                <HStack spacing={2} align="center" h="16.5px" mb="2px">
                   <CustomFormLabel m={0} noOfLines={undefined} whiteSpace="nowrap">
                     Extra Sheet
                     <Box as="span" color="red.500" ml={1} visibility={jobCard.hasExtraSheet === "Yes" ? "visible" : "hidden"}>
@@ -598,14 +600,11 @@ function JobCardGenerateHeaderSection({
                     }
                   }}
                   isReadOnly={jobCard.hasExtraSheet !== "Yes" || isReadOnly}
-                  style={{
-                    height: "1.85rem",
-                    fontSize: "0.85rem",
-                    backgroundColor: (jobCard.hasExtraSheet !== "Yes" || isReadOnly) ? "#F7FAFC" : "transparent",
+                  style={fieldBox(jobCard.hasExtraSheet === "Yes" && !isReadOnly, {
                     maxWidth: "140px",
                     opacity: jobCard.hasExtraSheet === "Yes" ? 1 : 0,
-                    pointerEvents: jobCard.hasExtraSheet === "Yes" ? "auto" : "none"
-                  }}
+                    pointerEvents: jobCard.hasExtraSheet === "Yes" ? "auto" : "none",
+                  })}
                 />
                 {toggleError && (
                   <Text color="red.500" fontSize="xs" mt={1}>
@@ -626,7 +625,7 @@ function JobCardGenerateHeaderSection({
                   value={jobCard.totalJobSheetQty || ""}
                   isReadOnly={true}
                   placeholder="Calculated"
-                  style={{ height: "1.85rem", fontSize: "0.85rem", backgroundColor: "#F7FAFC", maxWidth: "140px" }}
+                  style={fieldBox(false, { maxWidth: "140px" })}
                 />
               </FormControl>
 
@@ -651,9 +650,7 @@ function JobCardGenerateHeaderSection({
                       onChange={(e) => setJobCard({ ...jobCard, paperType: e.target.value })}
                       isReadOnly={isReadOnly || !!id}
                       style={{
-                        height: "1.85rem",
-                        fontSize: "0.85rem",
-                        backgroundColor: isReadOnly || !!id ? "#F7FAFC" : "transparent",
+                        ...fieldBox(!(isReadOnly || !!id)),
                         textOverflow: "ellipsis",
                         overflow: "hidden",
                         whiteSpace: "nowrap",
@@ -670,7 +667,7 @@ function JobCardGenerateHeaderSection({
                   value={jobCard.gsm}
                   isReadOnly
                   placeholder="Auto-filled from Artwork"
-                  style={{ height: "1.85rem", fontSize: "0.85rem", backgroundColor: "#F7FAFC" }}
+                  style={fieldBox(false)}
                 />
               </FormControl>
 
@@ -681,7 +678,8 @@ function JobCardGenerateHeaderSection({
                   value={jobCard.quality}
                   onChange={(e) => setJobCard((prev) => ({ ...prev, quality: e.target.value }))}
                   isReadOnly={isReadOnly}
-                  style={{ height: "1.85rem", fontSize: "0.85rem", backgroundColor: isReadOnly ? "#F7FAFC" : "transparent" }}
+                  placeholder="—"
+                  style={fieldBox(!isReadOnly)}
                 />
               </FormControl>
 
@@ -692,7 +690,8 @@ function JobCardGenerateHeaderSection({
                   value={jobCard.mill}
                   onChange={(e) => setJobCard({ ...jobCard, mill: e.target.value })}
                   isReadOnly={isReadOnly}
-                  style={{ height: "1.85rem", fontSize: "0.85rem", backgroundColor: isReadOnly ? "#F7FAFC" : "transparent" }}
+                  placeholder="—"
+                  style={fieldBox(!isReadOnly)}
                 />
               </FormControl>
             </SimpleGrid>
@@ -4094,15 +4093,9 @@ export default function JobCardForm({ id: propId, isReadOnly = false, onClose, s
             </>
           )}
           <JobCardInk jobCardId={id} />
-          <JobMaterials jobCardId={id} />
-          {/* A ganged print run's product Job Cards, and the job's material calculation (they were on the old job page) */}
-          {id && <ProductJobCards cardId={id} />}
-          {id && (
-            <Box w="100%" mb={3} data-testid="job-card-calculation">
-              <Text fontSize="sm" fontWeight="600" mb={1}>Material calculation</Text>
-              <JobCalculation cardId={id} />
-            </Box>
-          )}
+          <JobCardMaterials jobCardId={id} />
+          {/* No Product Job Cards and no Material calculation here (owner 2026-11-17: both repeat what the page shows): the
+              material is in "Material for this job", a gang job's product cards on its Gang Job page */}
           {/* Printing Front/Back */}
           <SectionLayout>
             <SimpleGrid spacing={0} w="100%">

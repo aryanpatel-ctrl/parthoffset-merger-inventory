@@ -217,8 +217,11 @@ export class DowntimeService {
     };
   }
 
-  /** The entries, newest first: ?status running / ended / cancelled (none: every live one), a machine, a search; counts per status */
-  async list(ctx: Ctx, input: { plantIds: string[]; status?: string | null; machineId?: string | null; q?: string | null; page?: number; limit?: number; sort?: string | null; range?: DateRange; all?: boolean }) {
+  /**
+   * The entries, newest first: ?status running / ended / cancelled (none: every live one), or several (a list tab's, owner
+   * 2026-11-17), a machine, a search; counts per status
+   */
+  async list(ctx: Ctx, input: { plantIds: string[]; status?: string | null; statuses?: string[] | null; machineId?: string | null; q?: string | null; page?: number; limit?: number; sort?: string | null; range?: DateRange; all?: boolean }) {
     const page = Math.max(1, Math.floor(input.page ?? 1));
     const limit = input.all ? EXPORT_PAGING.limit : Math.min(200, Math.max(1, Math.floor(input.limit ?? 25)));
     const scope = input.plantIds.length ? inArray(downtimeEntries.plantId, input.plantIds) : sql`false`;
@@ -227,15 +230,18 @@ export class DowntimeService {
     const text = like ? sql`(${documents.number} ilike ${like} or ${machines.name} ilike ${like} or ${reasons.label} ilike ${like} or ${downtimeEntries.note} ilike ${like})` : sql`true`;
     // Stopped between two days, in the company's time zone (the list's From / To)
     const search = and(text, onLocalDays(downtimeEntries.fromAt, downtimeEntries.companyId, input.range ?? { from: null, to: null })) ?? sql`true`;
-    const statuses = ['running', 'ended', 'cancelled'].includes(input.status ?? '') ? [input.status as string] : ['running', 'ended'];
+    const known = ['running', 'ended', 'cancelled'];
+    const several = (input.statuses ?? []).filter((x) => known.includes(x));
+    const statuses = several.length ? several : known.includes(input.status ?? '') ? [input.status as string] : ['running', 'ended'];
     const base = and(scope, search, input.machineId ? eq(downtimeEntries.machineId, input.machineId) : undefined);
     const rows = await ctx.tx.select({
       id: downtimeEntries.id, number: documents.number, status: documents.status, machineName: machines.name, reason: reasons.label, fromAt: downtimeEntries.fromAt, toAt: downtimeEntries.toAt,
-      operatorName: floorPeople.name, opcNumber: sql<string | null>`(select number from documents od where od.id = ${downtimeEntries.opcId})`, createdAt: documents.createdAt, timeZone: companies.timeZone,
+      operatorName: floorPeople.name, opcNumber: sql<string | null>`(select number from documents od where od.id = ${downtimeEntries.opcId})`,
+      jobNumber: sql<string | null>`(select jd.number from operation_cards oc join documents jd on jd.id = oc.card_id where oc.id = ${downtimeEntries.opcId})`, createdAt: documents.createdAt, timeZone: companies.timeZone,
     }).from(downtimeEntries).innerJoin(documents, eq(documents.id, downtimeEntries.id)).innerJoin(machines, eq(machines.id, downtimeEntries.machineId))
       .innerJoin(reasons, eq(reasons.id, downtimeEntries.reasonId)).innerJoin(companies, eq(companies.id, downtimeEntries.companyId)).leftJoin(floorPeople, eq(floorPeople.id, downtimeEntries.operatorId))
       .where(and(base, inArray(documents.status, statuses)))
-      .orderBy(...sortOf(input.sort, { number: documents.number, machine: machines.name, reason: reasons.label, fromAt: downtimeEntries.fromAt, minutes: sql`coalesce(${downtimeEntries.toAt}, now()) - ${downtimeEntries.fromAt}` }, [desc(downtimeEntries.fromAt), desc(downtimeEntries.id)]))
+      .orderBy(...sortOf(input.sort, { number: documents.number, status: documents.status, machine: machines.name, reason: reasons.label, fromAt: downtimeEntries.fromAt, toAt: downtimeEntries.toAt, minutes: sql`coalesce(${downtimeEntries.toAt}, now()) - ${downtimeEntries.fromAt}` }, [desc(downtimeEntries.fromAt), desc(downtimeEntries.id)]))
       .limit(limit).offset((page - 1) * limit);
     const [{ total }] = await ctx.tx.select({ total: sql<number>`count(*)::int` }).from(downtimeEntries).innerJoin(documents, eq(documents.id, downtimeEntries.id))
       .innerJoin(machines, eq(machines.id, downtimeEntries.machineId)).innerJoin(reasons, eq(reasons.id, downtimeEntries.reasonId)).where(and(base, inArray(documents.status, statuses)));

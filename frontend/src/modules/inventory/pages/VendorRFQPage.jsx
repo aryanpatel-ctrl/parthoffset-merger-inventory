@@ -27,6 +27,7 @@ import { useCustomToast } from "../../../hooks/useCustomToast";
 import { StatusIndicator } from "../../../shared/doc";
 import { docUrlOf, isDraftDoc, isRfqCancellable, RFQ_CANCEL_REASON_MIN, poLabelOf } from "../utils/docLifecycle";
 import { CS_STATUS_LABEL, isRfqLockedByReview, isRfqSentForReview } from "../utils/quotationReview.js";
+import StatusTabs from "../../../shared/list/StatusTabs";
 
 const serverUrl = import.meta.env.VITE_SERVER_URL;
 // List endpoint, search fields and cache key, shared with the sidebar prefetch
@@ -369,21 +370,8 @@ export default function VendorRFQPage() {
           url={LIST.url(searchParams)}
           // One button per status right after the search bar, with its count; the chosen one clicked again shows all
           extraButtons={(
-            <HStack spacing={1.5} flexWrap="wrap" rowGap={1.5} minW={0} role="group" aria-label="RFQ status">
-              {views.filter((view) => !view.noButton).map((view) => (
-                <Button
-                  key={view.key}
-                  size="xs"
-                  colorScheme="blue"
-                  variant={activeView === view.key ? "solid" : "outline"}
-                  aria-pressed={activeView === view.key}
-                  onClick={() => changeView(activeView === view.key ? "all" : view.key)}
-                >
-                  {view.label}
-                  {countOf[view.key] !== undefined ? ` (${countOf[view.key]})` : ""}
-                </Button>
-              ))}
-            </HStack>
+            <StatusTabs label="RFQ status" active={activeView} onChange={(key) => changeView(activeView === key ? "all" : key)}
+              tabs={views.filter((view) => !view.noButton).map((view) => ({ key: view.key, label: view.label, count: countOf[view.key] }))} />
           )}
           updateurl="/inventory/vendor-rfq/edit"
           createurl="/inventory/vendor-rfq/new"

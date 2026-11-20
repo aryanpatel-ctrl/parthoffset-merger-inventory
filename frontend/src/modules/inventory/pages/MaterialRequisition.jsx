@@ -23,6 +23,7 @@ import { DOCSTATUS, docstatusOf, docUrlOf, isMrCancellable, RFQ_CANCEL_REASON_MI
 import { ReasonDialog } from "../components";
 import { StatusIndicator, urgencyOf, plural, mrPageIndicator } from "../../../shared/doc";
 import { FALLBACK_DEPARTMENTS } from "../../../config/inventoryConstants";
+import StatusTabs from "../../../shared/list/StatusTabs";
 
 const serverUrl = import.meta.env.VITE_SERVER_URL;
 // List endpoint, search fields and cache key, shared with the sidebar prefetch
@@ -357,24 +358,11 @@ export default function MaterialRequisition() {
         columns={columns}
         preFilters={viewFilter}
         extraButtons={(
-          <HStack spacing={3} flexWrap="wrap">
-          <HStack spacing={2} flexWrap="wrap" role="group" aria-label="MR status">
-            {MR_VIEWS.map((view) => (
-              <Button
-                key={view.key}
-                size="xs"
-                colorScheme="blue"
-                variant={activeView === view.key ? "solid" : "outline"}
-                aria-pressed={activeView === view.key}
-                onClick={() => changeView(view.key)}
-              >
-                {view.label}
-                {kpiStats && kpiStats[view.count] !== undefined ? ` (${kpiStats[view.count]})` : ""}
-              </Button>
-            ))}
-          </HStack>
+          <HStack spacing={2} flexWrap="wrap">
+          <StatusTabs label="MR status" active={activeView} onChange={changeView}
+            tabs={MR_VIEWS.map((view) => ({ key: view.key, label: view.label, count: kpiStats?.[view.count] }))} />
           {mayLow && (
-            <Button size="xs" colorScheme="orange" variant="outline" data-testid="open-low-stock" onClick={() => openLow(true)}>
+            <Button size="xs" h="1.6rem" fontSize="11px" variant="outline" borderColor="#DD6B20" color="#DD6B20" data-testid="open-low-stock" onClick={() => openLow(true)}>
               {`Low stock${lowCount !== null ? ` (${lowCount})` : ""}`}
             </Button>
           )}

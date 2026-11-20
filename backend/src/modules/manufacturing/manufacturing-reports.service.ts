@@ -3,13 +3,12 @@ import { sql } from 'drizzle-orm';
 import { DomainError } from '../../core/domain-error';
 import { addDays, fromLocalDateTime, localToday } from '../../common/local-dates';
 import type { Ctx } from '../../db/db.service';
-import { OPERATION_KINDS, OperationKind } from '../masters/domain/operations';
+import { OperationTypesService } from '../masters/operation-types.service';
 import { LIVE_CARD } from './operation-card.service';
 
 const q2 = (n: number) => Math.round(n * 100) / 100;
 const q3 = (n: number) => Math.round(n * 1000) / 1000;
 const pct = (part: number, whole: number) => (whole > 0 ? Math.round((part / whole) * 1000) / 10 : 0);
-const opLabel = (o: string) => OPERATION_KINDS[o as OperationKind]?.label ?? o.replace(/_/g, ' ');
 /** The statuses of a job in production or after it (a job's cost and output begin with its submit) */
 const SUBMITTED = ['not_started', 'in_process', 'stopped', 'completed', 'closed'];
 const RATE = sql`(coalesce(m.cost_per_hour, 0) + coalesce(m.labour_rate_per_hour, 0) * greatest(coalesce(m.crew_size, 1), 1))`;
@@ -23,6 +22,8 @@ export interface ReportQuery { plantIds: string[]; from?: string | null; to?: st
  */
 @Injectable()
 export class ManufacturingReportsService {
+  constructor(private readonly opTypes: OperationTypesService) {}
+
   /** The days asked, as instants at the plants' time zone: [start, end) */
   private async range(ctx: Ctx, q: ReportQuery) {
     const [tz] = q.plantIds.length ? (await ctx.tx.execute<{ time_zone: string }>(sql`select c.time_zone from plants p join companies c on c.id = p.company_id where p.id in ${q.plantIds} limit 1`)).rows : [];
@@ -97,6 +98,7 @@ export class ManufacturingReportsService {
 
   /** Operation Card summary (ERPNext: Job Card Summary): each live step of the jobs submitted in the days, planned against done */
   async operations(ctx: Ctx, q: ReportQuery) {
+    const kinds = await this.opTypes.catalogue(ctx);
     const r = await this.range(ctx, q);
     const status = q.status && [...LIVE_CARD, 'completed'].includes(q.status) ? [q.status] : [...LIVE_CARD, 'completed'];
     const rows = (await ctx.tx.execute<Record<string, string | number | null>>(sql`
@@ -112,7 +114,7 @@ export class ManufacturingReportsService {
         ${q.machineId ? sql`and o.machine_id = ${q.machineId}` : sql``}
       group by o.id, d.number, d.status, jd.number, m.name, s.submitted_at order by s.submitted_at desc, o.seq limit 1000`)).rows;
     const data = rows.map((x) => ({
-      id: x.id, number: x.number, status: x.status, jobNumber: x.job_number, seq: x.seq, operation: [opLabel(String(x.operation)), x.side].filter(Boolean).join(' · '), machineName: x.machine_name,
+      id: x.id, number: x.number, status: x.status, jobNumber: x.job_number, seq: x.seq, operation: [kinds.label(String(x.operation)), x.side].filter(Boolean).join(' · '), machineName: x.machine_name,
       unitIn: x.unit_in, unitOut: x.unit_out, plannedIn: Number(x.planned_in), allowance: Number(x.allowance), plannedOut: Number(x.planned_out), good: Number(x.good), waste: Number(x.waste),
       plannedMinutes: q2(Number(x.planned_minutes)), minutes: q2(Number(x.minutes)), entries: Number(x.entries),
     }));
@@ -124,6 +126,7 @@ export class ManufacturingReportsService {
    * took, gave good, wasted (with what they did not account for) against what they were allowed
    */
   async waste(ctx: Ctx, q: ReportQuery) {
+    const kinds = await this.opTypes.catalogue(ctx);
     const r = await this.range(ctx, q);
     const rows = (await ctx.tx.execute<Record<string, string | number | null>>(sql`
       with done as (
@@ -142,7 +145,7 @@ export class ManufacturingReportsService {
       const good = q3(Number(x.good));
       const allowance = q3(Number(x.allowance));
       return {
-        machineId: x.machine_id, machineName: x.machine_name ?? 'Outside / no machine', operation: opLabel(String(x.operation)), unit: x.unit_in, cards: Number(x.cards),
+        machineId: x.machine_id, machineName: x.machine_name ?? 'Outside / no machine', operation: kinds.label(String(x.operation)), unit: x.unit_in, cards: Number(x.cards),
         good, waste, allowance, overAllowance: q3(Math.max(0, waste - allowance)), wastePct: pct(waste, good + waste), allowancePct: pct(allowance, good + waste), cardsOver: Number(x.over),
       };
     });
@@ -283,6 +286,7 @@ export class ManufacturingReportsService {
    * made in the days, their minutes at their machines' rates; and the sheets reprinted
    */
   async poorQuality(ctx: Ctx, q: ReportQuery) {
+    const kinds = await this.opTypes.catalogue(ctx);
     const r = await this.range(ctx, q);
     const rows = (await ctx.tx.execute<Record<string, string | number | null>>(sql`
       select o.id, d.number, d.status, o.kind, o.operation, o.note, jd.number as job_number, o.card_id, m.name as machine_name,
@@ -294,7 +298,7 @@ export class ManufacturingReportsService {
       where ${this.scope(q, 'o.plant_id')} and o.kind in ('corrective', 'rework') and d.status <> 'cancelled' and d.created_at >= ${r.start}::timestamptz and d.created_at < ${r.end}::timestamptz
       group by o.id, d.number, d.status, d.created_at, o.kind, o.operation, o.note, jd.number, o.card_id, m.name order by d.created_at desc limit 500`)).rows;
     const data = rows.map((x) => ({
-      id: x.id, number: x.number, status: x.status, kind: x.kind, operation: opLabel(String(x.operation)), note: x.note, jobNumber: x.job_number, jobId: x.card_id, machineName: x.machine_name,
+      id: x.id, number: x.number, status: x.status, kind: x.kind, operation: kinds.label(String(x.operation)), note: x.note, jobNumber: x.job_number, jobId: x.card_id, machineName: x.machine_name,
       good: Number(x.good), minutes: q2(Number(x.minutes)), cost: q2(Number(x.cost)),
     }));
     const reprints = (await ctx.tx.execute<{ job_number: string; created_at: Date; sheets: number; reason: string }>(sql`

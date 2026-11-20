@@ -9,6 +9,8 @@ import { ProcessStepsModule } from '../process-steps/process-steps.module';
 import { ProductionModule } from '../production/production.module';
 import { StockModule } from '../stock/stock.module';
 import { OperationCardService, WASTE_OVER_ALLOWANCE } from './operation-card.service';
+import { ProductionPlanService } from './production-plan.service';
+import { OperationReadinessService, START_EACH_OPERATION } from './operation-readiness.service';
 import { OPC, ProductionJobService, REOPEN_CLOSED, SUBMIT_NEEDS_STOCK_COMPLETE } from './production-job.service';
 import { FG_QC_SKIP_CATEGORIES, OVER_PRODUCTION_PCT, PRD, ProductionReceiptService, REWORK_COST_IN_FG } from './production-receipt.service';
 import { ReworkService } from './rework.service';
@@ -31,8 +33,8 @@ import { ManufacturingReportsService } from './manufacturing-reports.service';
  */
 @Module({
   imports: [MastersModule, ProductionModule, ProcessStepsModule, StockModule],
-  providers: [QcCheckListService, ProcessQualityService, JobHoldsService, ProductionJobService, OperationCardService, ProductionReceiptService, FgQualityService, FinishedGoodsOpeningService, DowntimeService, JobCostService, ManufacturingReportsService, ReworkService, MachinePlanningService, MachineScreenService, JobWorkService, ScrapService],
-  exports: [QcCheckListService, ProcessQualityService, JobHoldsService, ProductionJobService, OperationCardService, ProductionReceiptService, FgQualityService, FinishedGoodsOpeningService, DowntimeService, JobCostService, ManufacturingReportsService, ReworkService, MachinePlanningService, MachineScreenService, JobWorkService, ScrapService],
+  providers: [OperationReadinessService, ProductionPlanService, QcCheckListService, ProcessQualityService, JobHoldsService, ProductionJobService, OperationCardService, ProductionReceiptService, FgQualityService, FinishedGoodsOpeningService, DowntimeService, JobCostService, ManufacturingReportsService, ReworkService, MachinePlanningService, MachineScreenService, JobWorkService, ScrapService],
+  exports: [OperationReadinessService, ProductionPlanService, QcCheckListService, ProcessQualityService, JobHoldsService, ProductionJobService, OperationCardService, ProductionReceiptService, FgQualityService, FinishedGoodsOpeningService, DowntimeService, JobCostService, ManufacturingReportsService, ReworkService, MachinePlanningService, MachineScreenService, JobWorkService, ScrapService],
 })
 export class ManufacturingModule implements OnModuleInit {
   constructor(private readonly types: DocumentTypeRegistry, private readonly settings: SettingsService) {}
@@ -144,6 +146,8 @@ export class ManufacturingModule implements OnModuleInit {
     this.settings.define({ key: OVER_PRODUCTION_PCT, label: 'A job may receive this % more pieces than it makes', schema: z.number().min(0).max(100), default: 0, scopes: ['tenant', 'company', 'plant'] });
     // D6: waste above a step's allowance warns and asks a reason, or is refused
     this.settings.define({ key: WASTE_OVER_ALLOWANCE, label: 'Waste above a step\'s allowance: warn and ask a reason, or block it', schema: z.enum(['warn', 'block']), default: 'warn', scopes: ['tenant', 'company', 'plant'] });
+    // Owner 2026-11-19: an operation starts on its own needs (cutting runs while the ink is still coming)
+    this.settings.define({ key: START_EACH_OPERATION, label: 'An operation starts when its own materials and tools are ready (off: a job starts only when all its material is in stock)', schema: z.boolean(), default: true, scopes: ['tenant', 'company', 'plant'] });
     this.settings.define({ key: SUBMIT_NEEDS_STOCK_COMPLETE, label: 'A Job Card is submitted to production only when its MR is Stock Complete (off: a shortage only warns)', schema: z.boolean(), default: true, scopes: ['tenant', 'company', 'plant'] });
   }
 }

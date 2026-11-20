@@ -1,4 +1,5 @@
-import { machineService, departmentService, userService } from "../../../../api/services";
+import { machineService, departmentService } from "../../../../api/services";
+import apiClient from "../../../../api/client";
 import { useState, useEffect } from "react";
 import cloneDeep from "lodash/cloneDeep";
 import isEqual from "lodash/isEqual";
@@ -14,7 +15,7 @@ import {
   Input,
   SimpleGrid,
 } from "@chakra-ui/react";
-import { CustomFormLabel, CustomInput, CustomSelect, CustomButton, CreatedInfoFields } from "../../../../shared/components/forms";
+import { CustomFormLabel, CustomInput, CustomMultiSelect, CustomSelect, CustomButton, CreatedInfoFields } from "../../../../shared/components/forms";
 import ButtonsLayout from "../../../../Admin/layouts/ButtonsLayout";
 import StatusSelect from "../../../../Admin/components/StatusSelect";
 import { useFormState } from "../../../../hooks/useFormState";
@@ -40,7 +41,8 @@ export default function MachineUpdateForm({ id: propId, isReadOnly = false, onCl
     { name: "Coating Plate", _id: "685e3aedf8e574f189d4669f" },
   ]);
   const [departments, setDepartments] = useState([]);
-  const [users, setUsers] = useState([]);
+  const [processTypes, setProcessTypes] = useState([]);
+  const [operators, setOperators] = useState(null);
 
   // Check machine types for conditional fields
   const machineTypeValue = machine.machineType?.toLowerCase();
@@ -75,21 +77,29 @@ export default function MachineUpdateForm({ id: propId, isReadOnly = false, onCl
     fetchDepartments();
   }, []);
 
-  // Fetch users on mount
+  // The process types it may do, and (an existing machine) the employees who run it
   useEffect(() => {
-    const fetchUsers = async () => {
-      try {
-        const res = await userService.getAll({ limit: 1000 });
-        const userData = res?.data?.data || res?.data?.docs || res?.data;
-        if (Array.isArray(userData)) {
-          setUsers(userData);
-        }
-      } catch (error) {
-        console.error("Error fetching users:", error);
-      }
-    };
-    fetchUsers();
+    let live = true;
+    apiClient.get("/inventory/process-types")
+      .then((res) => {
+        const rows = res?.data || [];
+        if (live && Array.isArray(rows)) setProcessTypes(rows.filter((t) => t.status === 1).map((t) => ({ value: t.code, label: t.label })));
+      })
+      .catch(() => {});
+    return () => { live = false; };
   }, []);
+  useEffect(() => {
+    if (!id) return undefined;
+    let live = true;
+    apiClient.get(`/inventory/floor-people?workCentreId=${id}&limit=200`)
+      .then((res) => {
+        const page = res?.data ?? [];
+        const rows = Array.isArray(page) ? page : page.data || [];
+        if (live) setOperators(rows);
+      })
+      .catch(() => live && setOperators([]));
+    return () => { live = false; };
+  }, [id]);
 
   // Use centralized form data loading hook
   useFormData({
@@ -203,9 +213,6 @@ export default function MachineUpdateForm({ id: propId, isReadOnly = false, onCl
       machineType: [required("Machine Type is required.")],
       underDepartment: [required("Department List is required."), noEmojis],
       machineSpeed: [required("Machine Speed is required."), maxLength(25)],
-      // User List and Assistant Operator are dropdowns for all machine types
-      userList: [required("User List is required."), noEmojis, maxLength(100)],
-      assistantOperator: [required("Assistant Operator is required."), noEmojis, maxLength(100)],
       // For Printing and Coating machines: plate size fields are required
       ...(isPrintingOrCoating ? {
         plateSizeLength: [required("Plate Size is required."), numericWithFormat(5, "Plate Size Length")],
@@ -297,6 +304,8 @@ export default function MachineUpdateForm({ id: propId, isReadOnly = false, onCl
       ...data,
       // No code typed: the platform gives the next one (a name with spaces is no code)
       machineIdentifier: data.machineIdentifier || undefined,
+      // A new machine with none chosen takes its type's usual processes
+      operationKinds: !id && !(data.operationKinds || []).length ? undefined : data.operationKinds,
       status: Number(data.status),
       costPerHour: String(data.costPerHour || ""),
     }),
@@ -464,63 +473,29 @@ export default function MachineUpdateForm({ id: propId, isReadOnly = false, onCl
                 <FormErrorMessage>{mergedErrors.machineSpeed}</FormErrorMessage>
               )}
             </FormControl>
-            {/* User List (dropdown) - For all machine types */}
-            <FormControl isRequired isInvalid={mergedErrors.userList}>
-              <CustomFormLabel>User List</CustomFormLabel>
-              <CustomSelect
-                placeholder="Select User List"
-                value={machine.userList || ""}
+            {/* The processes it does (owner 2026-11-19): what Production Planning offers it for; none chosen on a new
+                machine, its type's usual ones */}
+            <FormControl>
+              <CustomFormLabel>Processes It Does</CustomFormLabel>
+              <CustomMultiSelect
+                placeholder={id ? "No process" : "Its type's usual ones"}
+                value={machine.operationKinds || []}
+                options={processTypes}
                 isReadOnly={isReadOnly}
-                isDisabled={isReadOnly}
-                onChange={(e) => {
-                  setMachine({
-                    ...machine,
-                    userList: e.target.value,
-                  });
-                }}
-              >
-                {users?.map((user) => (
-                  <option key={user._id} value={user._id}>
-                    {user.name || user.username || user.email}
-                  </option>
-                ))}
-                {machine.userList && !users?.find(u => u._id === machine.userList) && (
-                  <option value={machine.userList}>{machine.userList}</option>
-                )}
-              </CustomSelect>
-              {mergedErrors.userList && (
-                <FormErrorMessage>{mergedErrors.userList}</FormErrorMessage>
-              )}
+                hideSelectAll
+                onChange={(v) => setMachine((m) => ({ ...m, operationKinds: Array.isArray(v) ? v.filter(Boolean) : [] }))}
+              />
             </FormControl>
 
-            {/* Assistant Operator (dropdown) - For all machine types */}
-            <FormControl isRequired isInvalid={mergedErrors.assistantOperator}>
-              <CustomFormLabel>Assistant Operator</CustomFormLabel>
-              <CustomSelect
-                placeholder="Select Assistant Operator"
-                value={machine.assistantOperator || ""}
-                isReadOnly={isReadOnly}
-                isDisabled={isReadOnly}
-                onChange={(e) => {
-                  setMachine({
-                    ...machine,
-                    assistantOperator: e.target.value,
-                  });
-                }}
-              >
-                {users?.map((user) => (
-                  <option key={user._id} value={user._id}>
-                    {user.name || user.username || user.email}
-                  </option>
-                ))}
-                {machine.assistantOperator && !users?.find(u => u._id === machine.assistantOperator) && (
-                  <option value={machine.assistantOperator}>{machine.assistantOperator}</option>
-                )}
-              </CustomSelect>
-              {mergedErrors.assistantOperator && (
-                <FormErrorMessage>{mergedErrors.assistantOperator}</FormErrorMessage>
-              )}
-            </FormControl>
+            {/* Its operators: the employees who run it (set on Setup › Employees) */}
+            {id && (
+              <FormControl>
+                <CustomFormLabel>Operators</CustomFormLabel>
+                <Text fontSize="0.75rem" data-testid="machine-operators" title="Set on Manufacturing › Setup › Employees">
+                  {operators === null ? "…" : operators.length ? operators.map((p) => p.name).join(", ") : "No one yet (Setup › Employees)"}
+                </Text>
+              </FormControl>
+            )}
 
             {/* Gripper - Hidden for Plate making, die cutting, lamination, pasting machines */}
             {!hidePlateTypeAndGripper && (

@@ -7,6 +7,7 @@ import type { Ctx } from '../../db/db.service';
 import { companies, documents, downtimeEntries, machineWorkingHours, machines, operationCards, plantHolidays, plants, reasons, shifts } from '../../db/schema';
 import { OPERATION_KINDS, OperationKind } from '../masters/domain/operations';
 import { Booking, Calendar, Shift, endAfter, firstFree, snap, windowsOf } from './domain/machine-calendar';
+import { OperationTypesService } from '../masters/operation-types.service';
 import { sourceOf } from './domain/step-flow';
 
 /** The setting (F12): the plant's working days, 0 Sunday … 6 Saturday */
@@ -32,7 +33,7 @@ const MINUTE = 60_000;
  */
 @Injectable()
 export class MachinePlanningService {
-  constructor(private readonly settings: SettingsService) {}
+  constructor(private readonly settings: SettingsService, private readonly opTypes: OperationTypesService) {}
 
   private async plantOf(ctx: Ctx, plantId: string) {
     const [p] = await ctx.tx.select({ id: plants.id, companyId: plants.companyId, timeZone: companies.timeZone }).from(plants).innerJoin(companies, eq(companies.id, plants.companyId))
@@ -153,6 +154,7 @@ export class MachinePlanningService {
    * follow the one before it. Booked again: those steps' bookings are made anew
    */
   async planJob(ctx: Ctx, cardId: string, input: { from?: string | null } = {}) {
+    const kinds = await this.opTypes.catalogue(ctx);
     const cards = await ctx.tx.select({ op: operationCards, number: documents.number, status: documents.status, machineName: machines.name }).from(operationCards)
       .innerJoin(documents, eq(documents.id, operationCards.id)).leftJoin(machines, eq(machines.id, operationCards.machineId))
       .where(and(eq(operationCards.cardId, cardId), eq(operationCards.kind, 'step'), ne(documents.status, 'cancelled'),
@@ -190,7 +192,7 @@ export class MachinePlanningService {
         doneAt.set(c.op.id, c.op.plannedEnd ? c.op.plannedEnd.getTime() : null);
         continue;
       }
-      const label = `${c.number} (${OPERATION_KINDS[c.op.operation as OperationKind]?.label ?? c.op.operation})`;
+      const label = `${c.number} (${kinds.label(c.op.operation)})`;
       const minutes = this.minutesOf(c.op);
       const why = c.op.outside ? 'done outside (job work)' : !c.op.machineId ? 'no workstation' : minutes <= 0 ? 'no planned minutes' : null;
       if (why) {
@@ -258,6 +260,7 @@ export class MachinePlanningService {
    * machine of the plants with its bookings, its downtime and its working time
    */
   async board(ctx: Ctx, input: { plantIds: string[]; from?: string | null; days?: number }) {
+    const kinds = await this.opTypes.catalogue(ctx);
     if (!input.plantIds.length) return { from: null, to: null, days: 0, now: null, windows: [], holidays: [], rules: null, machines: [] };
     const cal = await this.calendarOf(ctx, input.plantIds[0]);
     const today = localToday(cal.timeZone);
@@ -295,7 +298,7 @@ export class MachinePlanningService {
       machines: list.map((m) => ({
         id: m.id, name: m.name, hours: own.get(m.id)?.hours ?? [], windows: own.get(m.id)?.windows ?? null,
         bookings: cards.filter((c) => c.machineId === m.id).map((c) => ({
-          id: c.id, number: c.number, status: c.status, kind: c.kind, jobId: c.jobId, jobNumber: c.jobNumber, operation: OPERATION_KINDS[c.operation as OperationKind]?.label ?? c.operation,
+          id: c.id, number: c.number, status: c.status, kind: c.kind, jobId: c.jobId, jobNumber: c.jobNumber, operation: kinds.label(c.operation),
           from: local(c.from as Date), to: local(c.to as Date),
         })),
         downtime: down.filter((d) => d.machineId === m.id).map((d) => ({ id: d.id, number: d.number, reason: d.reason, from: local(d.from), to: d.to ? local(d.to) : null })),

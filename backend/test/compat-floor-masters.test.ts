@@ -192,6 +192,21 @@ describe('floor people', () => {
     expect((await admin().put(url, { plantId: L(s.org.plantId) })).status).toBe(200);
   });
 
+  test('employees (owner 2026-11-19): a role (an operator unless given) and a mobile (10 digits, +91 and spaces aside); both changed and cleared; refused in words', async () => {
+    const options = (await admin().get(`${P}/options`)).body.data;
+    expect(options.roles.map((r: { label: string }) => r.label)).toEqual(['Operator', 'Assistant operator', 'Helper', 'Supervisor']);
+    const made = (await admin().post(P, { name: 'Mahesh' })).body.data;
+    expect(made).toMatchObject({ role: 'operator', mobile: null });
+    const url = `${P}/${made._id}`;
+    expect((await admin().put(url, { role: 'helper', mobile: '+91 97237-38044' })).body.data).toMatchObject({ role: 'helper', mobile: '9723738044' });
+    expect((await admin().get(P)).body.data.data.find((r: { name: string }) => r.name === 'Mahesh')).toMatchObject({ role: 'helper', mobile: '9723738044' });
+    expect((await admin().put(url, { mobile: '' })).body.data).toMatchObject({ role: 'helper', mobile: null });
+    const badMobile = await admin().put(url, { mobile: '12345' });
+    expect([badMobile.status, badMobile.body.message]).toEqual([400, 'A mobile number is 10 digits, starting 6 to 9']);
+    const badRole = await admin().post(P, { name: 'Kiran', role: 'boss' });
+    expect([badRole.status, badRole.body.message]).toEqual([400, 'A role is one of: Operator, Assistant operator, Helper, Supervisor']);
+  });
+
   test('refusals: a used code, one user twice, no name, a work centre of another plant, ids not there, no list', async () => {
     const second = await secondPlant();
     const far = await machine('Far Press', second.id);
@@ -308,5 +323,37 @@ describe('operation standards', () => {
     expect((await admin().get('/inventory/operation-standards')).body.data.filter((r: { operation: string }) => r.operation === 'folding')).toEqual([]);
     expect((await admin().post('/inventory/operation-standards', { operation: 'folding', speedPerHour: 200, source: 'factory' })).status).toBe(201);
     expect((await admin().post(`/inventory/operation-standards/${'0'.repeat(24)}/remove`, {})).status).toBe(404);
+  });
+});
+
+describe('the Tool master (owner 2026-11-19: die, plate, emboss block … in one list, plates too)', () => {
+  const T = '/inventory/tools';
+  const tab = (...kinds: string[]) => ({ filter: JSON.stringify({ $and: [{ toolTab: { $in: kinds } }] }), page: 1, limit: 10 });
+  const codes = async (query: Record<string, unknown>) => (await admin().get(T, query)).body.data.data.map((t: { code: string }) => t.code);
+
+  test('every kind added in one form; a tab per kind and one for the inactive; searched; a plate has no die type; its code once per kind', async () => {
+    expect((await admin().get(`${T}/options`)).body.data.kinds.map((k: { label: string }) => k.label)).toEqual(['Printing Plate', 'Coating Plate', 'Offset Die', 'Emboss Block', 'Foils Block']);
+    const plate = await admin().post(T, { kind: 'printing_plate', code: 'pp-1024', name: 'Kesar box plates', artworkNumber: 'A-12', ups: 4, reference: 'Rack 3' });
+    expect([plate.status, plate.body.data]).toEqual([201, expect.objectContaining({ code: 'PP-1024', kind: 'printing_plate', kindLabel: 'Printing Plate', artworkNumber: 'A-12', ups: 4, status: 1 })]);
+    await admin().post(T, { kind: 'offset_die', code: 'D-77', name: 'Kesar die', artworkNumber: 'A-12', dieType: 'Rotary' });
+    await admin().post(T, { kind: 'coating_plate', code: 'CP-5', name: 'Varnish plate', artworkNumber: 'B-3' });
+
+    expect((await codes({ page: 1, limit: 10 })).sort()).toEqual(['CP-5', 'D-77', 'PP-1024']);
+    expect(await codes(tab('printing_plate'))).toEqual(['PP-1024']);
+    expect(await codes({ ...tab('offset_die'), search: 'kesar' })).toEqual(['D-77']);
+    const listed = (await admin().get(T, tab('printing_plate'))).body.data.data[0];
+    expect(listed).toMatchObject({ kindLabel: 'Printing Plate', madeBy: null, toolTab: 'printing_plate' });
+
+    expect((await admin().post(`${T}/${plate.body.data._id}/status`, { status: 0 })).body.data.status).toBe(0);
+    expect(await codes(tab('printing_plate'))).toEqual([]);
+    expect(await codes(tab('inactive'))).toEqual(['PP-1024']);
+    expect((await admin().put(`${T}/${plate.body.data._id}`, { name: 'Kesar plates (old)' })).body.data.name).toBe('Kesar plates (old)');
+
+    const dieType = await admin().post(T, { kind: 'printing_plate', code: 'PP-2', name: 'x', artworkNumber: 'A-1', dieType: 'Flat' });
+    expect([dieType.status, dieType.body.message]).toEqual([400, 'Only an offset die has a die type']);
+    const twice = await admin().post(T, { kind: 'printing_plate', code: 'PP-1024', name: 'again', artworkNumber: 'A-1' });
+    expect([twice.status, twice.body.message]).toEqual([409, 'Printing Plate PP-1024 already exists']);
+    const forNothing = await admin().post(T, { kind: 'coating_plate', code: 'CP-9', name: 'loose' });
+    expect(forNothing.body.message).toBe('Say what the coating plate is for: its product and / or the design number');
   });
 });

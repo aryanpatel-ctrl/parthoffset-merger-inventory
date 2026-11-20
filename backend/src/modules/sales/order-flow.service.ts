@@ -17,6 +17,7 @@ import { OR, OrderFlowHooks, QuantityChange } from './order-flow-hooks';
 export const CREDIT_RELEASE = 'orderreceivedreport_credit';
 import { ORDER_LEAD_DAYS, OrderInput, OrdersService } from './orders.service';
 import { SobService } from './sob.service';
+import { ProductsService } from '../masters/products.service';
 
 export const ORDER_QUANTITY_CHANGE = 'OR.quantity_change';
 
@@ -35,6 +36,7 @@ export class OrderFlowService {
     private readonly workflow: WorkflowService,
     private readonly audit: AuditService,
     private readonly settings: SettingsService,
+    private readonly products: ProductsService,
   ) {}
 
   /** Order completed; its SOB made, pending */
@@ -125,6 +127,8 @@ export class OrderFlowService {
 
   private async approved(ctx: Ctx, sobId: string) {
     const { order, sob } = await this.sobs.markApproved(ctx, sobId);
+    // Its product learns its usual specs from it, those it has not yet (owner 2026-11-17: a repeat order starts from them)
+    if (order.productId) await this.products.learnSpecs(ctx, order.productId, { size: sob.sizeInMm, boxStyle: sob.boxStyle, boardDirection: sob.boardDirection }, sob.number as string);
     await this.hooks.runSobCompleted(ctx, { sobId, sobNumber: sob.number as string, orderId: order.id, orderNumber: order.number as string });
   }
 

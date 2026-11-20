@@ -261,7 +261,9 @@ export default function ProductUpdateForm({ id: propId, isReadOnly = false, onCl
       productCode: [
         (value, formData) => {
           const code = String(value || '').trim();
-          if (!code) return null;
+          // A saved product's code never changes (it is read only on its form): only a new one's typed code is checked.
+          // The code pattern itself is a setting (code_pattern.product); the server checks a typed code the same way
+          if (!code || id) return null;
           let expectedSuffix = '';
           const categoryId = formData?.category || product.category;
           if (categoryId) {
@@ -804,6 +806,29 @@ export default function ProductUpdateForm({ id: propId, isReadOnly = false, onCl
               {mergedErrors.rate && (
                 <FormErrorMessage>{mergedErrors.rate}</FormErrorMessage>
               )}
+            </FormControl>
+            {/* Its usual specs (owner 2026-11-17): a first SOB takes the style and grain, a Job Sheet row the UPS; filled from its first approved SOB and Job Sheet when empty */}
+            <FormControl data-testid="product-box-style">
+              <CustomFormLabel>Box Style</CustomFormLabel>
+              <CustomSelect placeholder="Select Box Style" aria-label="Box Style" value={product.boxStyle || ""} isReadOnly={isReadOnly}
+                onChange={(e) => setProduct({ ...product, boxStyle: e.target.value })} style={{ height: "1.5rem", fontSize: "0.75rem" }}>
+                {["RTI", "Auto Lock Bottom", "Crash Lock Bottom", "Universal", "Mailer Box", "Other"].map((v) => <option key={v} value={v}>{v}</option>)}
+              </CustomSelect>
+            </FormControl>
+            <FormControl data-testid="product-grain">
+              <CustomFormLabel>Grain</CustomFormLabel>
+              <CustomSelect placeholder="Select Grain" aria-label="Grain" value={product.boardDirection || ""} isReadOnly={isReadOnly}
+                onChange={(e) => setProduct({ ...product, boardDirection: e.target.value })} style={{ height: "1.5rem", fontSize: "0.75rem" }}>
+                <option value="along_length">Grain along length</option>
+                <option value="along_width">Grain along width</option>
+              </CustomSelect>
+            </FormControl>
+            <FormControl>
+              <CustomFormLabel>Usual UPS</CustomFormLabel>
+              <CustomInput placeholder="e.g. 8" type="text" aria-label="Usual UPS" isReadOnly={isReadOnly}
+                value={product.ups === null || product.ups === undefined ? "" : String(product.ups)}
+                onChange={(e) => setProduct({ ...product, ups: e.target.value.replace(/[^0-9]/g, "").slice(0, 3) })}
+                style={{ height: "1.5rem", fontSize: "0.75rem" }} />
             </FormControl>
             <StatusSelect
               formData={product}

@@ -1,5 +1,7 @@
 import { Injectable } from '@nestjs/common';
-import { and, asc, eq, ne, sql } from 'drizzle-orm';
+import { and, asc, eq, ilike, inArray, ne, or, sql } from 'drizzle-orm';
+import { sortOf } from '../../common/list-sort';
+import { likeText } from '../../common/like';
 import { AuditService } from '../../core/audit/audit.service';
 import { diff } from '../../core/audit/diff';
 import { assertCan, Principal } from '../../core/authz/authz';
@@ -86,13 +88,18 @@ export class ShiftsService {
     return { ...s, ...times };
   }
 
-  /** A plant's shifts (every plant's unless ?plantId=), by start time */
-  async list(ctx: Ctx, query: { plantId?: string; status?: string }) {
+  /**
+   * A plant's shifts (every plant's unless ?plantId=), by start time. `statuses` (the list's tab: 1, 0) in place of
+   * ?status=; `q` a name or plant's name; `sort` one of the list's columns
+   */
+  async list(ctx: Ctx, query: { plantId?: string; status?: string; statuses?: number[]; q?: string | null; sort?: string | null }) {
+    const q = textOf(query.q);
     const rows = await ctx.tx.select({ id: shifts.id, plantId: shifts.plantId, plantName: plants.name, name: shifts.name, startsAt: shifts.startsAt, endsAt: shifts.endsAt, status: shifts.status })
       .from(shifts).innerJoin(plants, eq(plants.id, shifts.plantId)).where(and(
-        query.status === 'all' ? undefined : eq(shifts.status, query.status === '0' ? 0 : 1),
+        query.statuses?.length ? inArray(shifts.status, query.statuses) : query.status === 'all' ? undefined : eq(shifts.status, query.status === '0' ? 0 : 1),
         textOf(query.plantId) ? eq(shifts.plantId, idOf(query.plantId, 'plant')) : undefined,
-      )).orderBy(asc(plants.code), asc(shifts.startsAt));
+        q ? or(ilike(shifts.name, likeText(q)), ilike(plants.name, likeText(q))) : undefined,
+      )).orderBy(...sortOf(query.sort, { name: shifts.name, plantName: plants.name, startsAt: shifts.startsAt, endsAt: shifts.endsAt, status: shifts.status }, [asc(plants.code), asc(shifts.startsAt), asc(shifts.id)]));
     return rows.map((s) => ({ ...s, ...shiftTimesOf(hhmm(s.startsAt), hhmm(s.endsAt)) }));
   }
 }

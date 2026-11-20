@@ -1,56 +1,99 @@
 import { useState } from "react";
-import { useNavigate, useParams } from "react-router-dom";
+import { Link as RouterLink, useNavigate, useParams } from "react-router-dom";
 import { Helmet } from "react-helmet";
-import { Box, Flex, Grid, Text } from "@chakra-ui/react";
+import { Box, Link, Text } from "@chakra-ui/react";
 import apiClient from "../../../api/client";
 import { usePermission } from "../../../hooks/usePermission";
 import { ReasonDialog } from "../../../shared/doc";
-import DocTabs from "../../../shared/doc/DocTabs";
 import DocLoading from "../../../shared/doc/DocLoading";
 import DocNotFound from "../../../shared/doc/DocNotFound";
 import { useDocAction, useFlowDoc } from "../../../shared/doc/useFlowDoc";
-import { formatDate, formatMoney, formatNumber, timeAgo } from "../../../shared/doc/format.js";
-import { ErpCard, ErpFields, ErpGrid, ErpHeadline, ErpPageHead, ErpSection, ErpSidebar, IndicatorPill } from "../../../shared/erp";
-import DocTimeline from "../../../shared/doc/DocTimeline";
+import { formatDate, formatNumber } from "../../../shared/doc/format.js";
+import { ErpCard, ErpFields, ErpGrid, ErpHeadline, ErpPageHead, ErpSection, IndicatorPill } from "../../../shared/erp";
+import { useDocTrail } from "../../order/components/DocTrail";
 import QualityCheckDialog from "../components/QualityCheckDialog";
+import { DocSteps, useEditing } from "../components/JobSheetParts";
 
-/** One figure of the dashboard: its label small, its value large */
-function Figure({ label, value, testId }) {
-  return (
-    <Box data-testid={testId}>
-      <Text fontSize="xs" color="fg.subtle">{label}</Text>
-      <Text fontSize="xl" fontWeight="semibold" color="fg.heading">{value}</Text>
-    </Box>
-  );
-}
+/** A plain link to another document's page */
+const DocLink = ({ to, children, testId }) => <Link as={RouterLink} to={to} color="fg.link" data-testid={testId}>{children}</Link>;
+/** Its move to cancelled in its history: who, when, why */
+const cancelledIn = (trail) => [...(trail?.history ?? [])].reverse().find((h) => (h.changes ?? []).some((c) => c?.field === "status" && c?.to === "cancelled"));
 
 /**
- * A Production Receipt (backend/docs/manufacturing-erp-flow.md F5; ERPNext: a Manufacture stock entry): the job's
- * pieces into the finished goods store, the material used out of its work in process, and their value. Its head: the
- * number, its status, Status ▾ (Cancel the latest). Tabs: Received (its products), Material used, Cost
+ * A Production Receipt (backend/docs/manufacturing-erp-flow.md F5; ERPNext: a Manufacture stock entry): the job's pieces
+ * into the finished goods store. Owner 2026-11-17, as the Work Order page: View (its plain address) reads only, with Edit
+ * while it can still change; Edit shows its one next step on top, Quality Check, and Status ▾ (Cancel). Its own steps:
+ * Received, Inspected (a cancelled one: Received, Cancelled in red). Only its own details: its pieces per product, its
+ * scrap, its job and its check as plain links. No cost
  */
 export default function ProductionReceiptDoc() {
   const { id } = useParams();
+  const editing = useEditing();
   const navigate = useNavigate();
   const { hasPermission } = usePermission();
   const { doc: prd, error: failed, reload } = useFlowDoc(`/production-jobs/receipts/${id}`);
+  const { trail } = useDocTrail(id);
   const { busy, act } = useDocAction();
   const [cancelling, setCancelling] = useState(false);
   const [inspecting, setInspecting] = useState(false);
-  if (failed) return <DocNotFound name="Production Receipt" backTo="/admin/manufacturing/jobs" backLabel="Back to Production Jobs" error={failed} onRetry={reload} />;
+  if (failed) return <DocNotFound name="Production Receipt" backTo="/admin/manufacturing/receipts" backLabel="Back to Production Receipts" error={failed} onRetry={reload} />;
   if (!prd) return <DocLoading name="Production Receipt" />;
   const jobId = prd.job._id ?? prd.job.id;
+  const checkId = prd.check?._id ?? prd.check?.id;
+  const cancelled = prd.status === "cancelled";
+  const pieces = prd.cost?.pieces ?? (prd.lines ?? []).reduce((t, l) => t + Number(l.quantity || 0), 0);
+  const scrapKg = prd.cost?.scrapKg ?? 0;
+  // Its category skips QC: nothing of it waits for a check, and none was made
+  const skipsQc = !prd.check && !(prd.awaitingQc > 0);
+  const mayUpdate = hasPermission("jobcardgenerate_update");
+  // Something can still change while it is posted and not inspected: its check, or its cancel
+  const mayEdit = mayUpdate && !cancelled && !prd.check;
+  const mayChange = editing && mayUpdate;
   const cancel = async (reason) => {
     await act(() => apiClient.post(`/production-jobs/receipts/${id}/cancel`, { reason }), `${prd.number} is cancelled`, "Not cancelled", { rethrow: true });
     setCancelling(false);
   };
-  const c = prd.cost;
-  const checkId = prd.check?._id ?? prd.check?.id;
-  const mayInspect = hasPermission("jobcardgenerate_update") && prd.status === "posted" && !prd.check && prd.awaitingQc > 0;
   const decide = async (body) => {
     const done = await act(() => apiClient.post(`/fg-quality-checks/receipt/${id}`, body), "Decision saved", "Not saved");
     if (done) setInspecting(false);
   };
+  // Its next step (owner 2026-11-17: the one button on top while its pieces wait for their check)
+  const primary = mayChange && !cancelled && !prd.check && !skipsQc ? { label: "Quality Check", onClick: () => setInspecting(true) } : undefined;
+  const statusMenu = mayChange ? [{ label: "Cancel…", danger: true, hidden: cancelled || !!prd.check, onClick: () => setCancelling(true) }] : [];
+
+  const gone = cancelled ? cancelledIn(trail) : null;
+  const steps = cancelled
+    ? [{ step: 1, label: "Received", status: "posted" }, { step: 2, label: "Cancelled", status: "cancelled" }]
+    : [{ step: 1, label: "Received", status: "posted" }, { step: 2, label: skipsQc ? "Usable (no QC)" : "Inspected", status: "inspected" }];
+  const current = cancelled || prd.check || skipsQc ? 2 : 1;
+  const info = {
+    1: (
+      <Box data-testid="prd-step-received">
+        <Text fontSize="sm" color="fg.muted">{`Received ${formatDate(prd.receiptDate)}${prd.by ? ` by ${prd.by}` : ""}: ${formatNumber(pieces)} pieces into the finished goods store${prd.final ? ", the job's last receipt" : ""}.`}</Text>
+        {scrapKg > 0 && <Text fontSize="sm" color="fg.muted" mt={1}>{`${formatNumber(scrapKg)} Kg of scrap to the scrap yard.`}</Text>}
+      </Box>
+    ),
+    2: cancelled ? (
+      <Box data-testid="prd-step-cancelled">
+        <Text fontSize="sm" color="fg.muted">{`Cancelled${gone?.at ? ` ${formatDate(gone.at)}` : ""}${gone?.by ? ` by ${gone.by}` : ""}: its pieces left the finished goods store and its material went back into the job's work in process.`}</Text>
+        {gone?.reason && <Text fontSize="sm" color="fg.muted" mt={1}>{`Why: ${gone.reason}`}</Text>}
+      </Box>
+    ) : prd.check ? (
+      <Box data-testid="prd-step-inspected">
+        <Text fontSize="sm" color="fg.muted">Inspected on <DocLink to={`/admin/manufacturing/quality/${checkId}`}>{prd.check.number}</DocLink>: its accepted pieces are usable, its rejected ones in quarantine.</Text>
+      </Box>
+    ) : skipsQc ? (
+      <Box data-testid="prd-step-inspected">
+        <Text fontSize="sm" color="fg.muted">Its category skips QC: its pieces went straight to usable stock.</Text>
+      </Box>
+    ) : null,
+  };
+
+  const headline = cancelled ? { color: "red", text: "Cancelled: its postings are reversed." }
+    : prd.check ? { color: "green", text: `Inspected on ${prd.check.number}.` }
+      : skipsQc ? { color: "green", text: "Usable: its category skips QC." }
+        : { color: "blue", text: `${formatNumber(prd.awaitingQc)} pieces wait for their quality check.` };
+
   return (
     <Box bg="bg.subtle" minH="100%">
       <Helmet><title>{`${prd.number} | Parthoffset`}</title></Helmet>
@@ -58,70 +101,41 @@ export default function ProductionReceiptDoc() {
         title={prd.number}
         indicator={<span data-testid="prd-status"><IndicatorPill type="productionReceipt" doc={prd} /></span>}
         subtitle={`${prd.job.number} · ${formatDate(prd.receiptDate)}${prd.final ? " · the job's last receipt" : ""}`}
-        primary={mayInspect ? { label: "Quality Check", onClick: () => setInspecting(true) } : undefined}
-        menus={[{ label: "Status", items: [{ label: "Cancel…", danger: true, hidden: !hasPermission("jobcardgenerate_update") || prd.status !== "posted" || !!prd.check, onClick: () => setCancelling(true) }] }]}
-        more={[{ label: "Open the job", onClick: () => navigate(`/admin/manufacturing/jobs/${jobId}`) }, { label: "Reload", onClick: reload }]}
+        primary={editing ? primary : undefined}
+        secondary={!editing && mayEdit ? [{ label: "Edit", onClick: () => navigate(`/admin/manufacturing/receipts/edit/${id}`) }] : []}
+        menus={editing ? [{ label: "Status", items: statusMenu }] : []}
         busy={busy}
       />
-      <Flex gap={6} px={{ base: 3, md: 5 }} py={4} direction={{ base: "column", lg: "row" }} align="start">
-        <ErpSidebar side="right" testId="prd-sidebar" groups={[
-          { label: "Job", items: [{ label: prd.job.number, sub: "Production Job", status: { type: "job", doc: prd.job }, to: `/admin/manufacturing/jobs/${jobId}` }] },
-          { label: "Quality", items: prd.check ? [{ label: prd.check.number, sub: "FG Quality Check", to: `/admin/manufacturing/quality/${checkId}` }] : [], empty: prd.awaitingQc > 0 ? `${formatNumber(prd.awaitingQc)} pieces wait for their QC` : "Its category skips QC",
-            action: mayInspect ? { label: "+ Check", onClick: () => setInspecting(true) } : undefined },
-          { label: "Rework", items: prd.rework ? [{ label: prd.rework.number, sub: "The rework card it took in", to: `/admin/manufacturing/operation-cards/${prd.rework._id ?? prd.rework.id}` }] : [] },
-          { label: "Scrap", items: c.scrapKg > 0 ? [{ label: `${formatNumber(c.scrapKg)} Kg to the scrap yard`, sub: formatMoney(c.scrap), to: "/admin/manufacturing/scrap" }] : [] },
-        ]}
-          meta={[{ key: "by", text: `Made by ${prd.by || "System"}${prd.at ? ` · ${timeAgo(prd.at)}` : ""}` }]} />
-        <Box flex="1" minW={0} w="100%">
-          <ErpCard mb={4} p={{ base: 3, md: 5 }} testId="prd-dashboard">
-            <Box mb={4}>
-              <ErpHeadline color={prd.status === "cancelled" ? "red" : "green"}>
-                {prd.status === "cancelled" ? "Cancelled: its postings are reversed." : prd.check ? `${formatNumber(c.pieces)} pieces in the finished goods store, inspected on ${prd.check.number}.` : prd.awaitingQc > 0 ? `${formatNumber(prd.awaitingQc)} pieces in the finished goods store, waiting for their QC.` : `${formatNumber(c.pieces)} pieces in the finished goods store, usable (their category skips QC).`}
-              </ErpHeadline>
-            </Box>
-            <Grid templateColumns={{ base: "1fr 1fr", md: "repeat(5, 1fr)" }} gap={6}>
-              <Figure label="Pieces" value={formatNumber(c.pieces)} testId="prd-pieces" />
-              <Figure label="Material" value={formatMoney(c.material)} />
-              <Figure label="Machine and labour" value={formatMoney(c.operating)} />
-              {c.scrapKg > 0 && <Figure label={`Scrap (${formatNumber(c.scrapKg)} Kg)`} value={`− ${formatMoney(c.scrapCredit ?? 0)}`} testId="prd-scrap" />}
-              <Figure label="Per piece" value={formatMoney(c.perPiece)} testId="prd-per-piece" />
-            </Grid>
-          </ErpCard>
-          <ErpCard>
-            <DocTabs stickyTop="64px" tabs={[
-              { key: "received", label: "Received", content: (
-                <ErpSection title="Finished goods">
-                  <ErpGrid testId="prd-lines" rows={prd.lines} rowKey={(l) => l.lineNo} columns={[
-                    { key: "itemName", label: "Finished goods item" }, { key: "orderNumber", label: "Order" }, { key: "batch", label: "Batch" },
-                    { key: "quantity", label: "Pieces", isNumeric: true, render: (l) => formatNumber(l.quantity) },
-                    { key: "rate", label: "Rate", isNumeric: true, render: (l) => formatMoney(l.rate) },
-                    { key: "value", label: "Value", isNumeric: true, render: (l) => formatMoney(l.value) },
-                  ]} />
-                </ErpSection>
-              ) },
-              { key: "used", label: "Material used", content: (
-                <ErpSection title="Out of the job's work in process">
-                  <ErpGrid testId="prd-used" rows={prd.used} rowKey={(u, i) => `${u.itemName}-${u.batch}-${i}`} empty="No material was in its work in process" columns={[
-                    { key: "itemName", label: "Material" }, { key: "batch", label: "Batch", render: (u) => u.batch || "—" },
-                    { key: "quantity", label: "Quantity", isNumeric: true, render: (u) => `${formatNumber(u.quantity)} ${u.uom}` },
-                    { key: "value", label: "Value", isNumeric: true, render: (u) => formatMoney(u.value) },
-                  ]} />
-                </ErpSection>
-              ) },
-              { key: "cost", label: "Cost", content: (
-                <ErpSection title="Its value">
-                  <ErpFields columns={[
-                    [{ label: "Material used", value: formatMoney(c.material) }, { label: "Machine and labour time", value: formatMoney(c.operating) }],
-                    [{ label: "Total", value: formatMoney(c.total) }, { label: "Per piece", value: formatMoney(c.perPiece) }],
-                  ]} />
-                  {prd.note && <Text fontSize="sm" color="fg.muted" mt={4}>{prd.note}</Text>}
-                </ErpSection>
-              ) },
+      <Box px={{ base: 3, md: 5 }} py={4} maxW="1200px">
+        <ErpCard mb={4} p={{ base: 3, md: 5 }}>
+          <DocSteps steps={steps} current={current} info={info} testId="prd-steps" stopped={cancelled} />
+          <Box mt={4}><ErpHeadline color={headline.color} testId="prd-headline">{headline.text}</ErpHeadline></Box>
+        </ErpCard>
+        <ErpCard testId="prd-details">
+          <ErpSection title="Production Receipt details">
+            <ErpFields columns={[
+              [
+                { label: "Job Card", value: <DocLink to={`/admin/manufacturing/jobs/${jobId}`} testId="prd-job">{prd.job.number}</DocLink> },
+                { label: "Received", value: formatDate(prd.receiptDate) },
+                { label: "Kind", value: [prd.final ? "The job's last receipt" : null, prd.rework ? "Rework" : null].filter(Boolean).join(" · ") },
+                { label: "Rework card", value: prd.rework ? <DocLink to={`/admin/manufacturing/operation-cards/${prd.rework._id ?? prd.rework.id}`}>{prd.rework.number}</DocLink> : null },
+              ],
+              [
+                { label: "Pieces", value: formatNumber(pieces), testId: "prd-pieces" },
+                { label: "Scrap", value: scrapKg > 0 ? `${formatNumber(scrapKg)} Kg` : null, testId: "prd-scrap" },
+                { label: "Quality Check", value: prd.check ? <DocLink to={`/admin/manufacturing/quality/${checkId}`} testId="prd-check">{prd.check.number}</DocLink> : skipsQc ? "Its category skips QC" : cancelled ? null : `${formatNumber(prd.awaitingQc)} pieces wait for it` },
+                { label: "Note", value: prd.note },
+              ],
             ]} />
-          </ErpCard>
-          <ErpCard mt={4}><DocTimeline docId={id} testId="prd-activity" /></ErpCard>
-        </Box>
-      </Flex>
+          </ErpSection>
+          <ErpSection title="Pieces per product">
+            <ErpGrid testId="prd-lines" rows={prd.lines} rowKey={(l) => l.lineNo} columns={[
+              { key: "itemName", label: "Finished goods item" }, { key: "orderNumber", label: "Order" }, { key: "batch", label: "Batch" },
+              { key: "quantity", label: "Pieces", isNumeric: true, render: (l) => formatNumber(l.quantity) },
+            ]} />
+          </ErpSection>
+        </ErpCard>
+      </Box>
       <QualityCheckDialog isOpen={inspecting} onClose={() => setInspecting(false)} receiptId={id} onSave={decide} busy={busy} />
       <ReasonDialog isOpen={cancelling} title={`Cancel ${prd.number}?`} prompt="Its pieces leave the finished goods store and its material goes back into the job's work in process. Only the job's latest receipt, while its goods are untouched."
         placeholder="Why (e.g. cartons counted twice)" confirmLabel="Cancel receipt" colorScheme="red" closeLabel="Keep it" onConfirm={cancel} onClose={() => setCancelling(false)} />

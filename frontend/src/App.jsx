@@ -9,6 +9,7 @@ import {
   ForgotPassword,
   ResetPassword,
   ArtWorkApprovalPage,
+  SupplierQuotePage,
   FullPageLoader,
 } from "./Admin/utils/lazyLoad.jsx";
 import ErrorBoundary from "./components/feedback/ErrorBoundary";
@@ -43,6 +44,10 @@ function App() {
         path="/public/art-work/approval/:id"
         element={<ArtWorkApprovalPage />}
       />
+      {/* The supplier's quote page: the RFQ email / WhatsApp link opens it directly, no sign-in */}
+      <Route path="/public/supplier-quote/:company/:token" element={<SupplierQuotePage />} />
+      {/* The same page at the address the approved WhatsApp button opens (…/vendor-quote/<company>/<token>) */}
+      <Route path="/vendor-quote/:company/:token" element={<SupplierQuotePage />} />
       <Route path="*" element={<AppRoutes />} />
     </Routes>
     </Suspense>

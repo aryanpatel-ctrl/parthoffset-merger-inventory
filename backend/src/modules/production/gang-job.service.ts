@@ -21,6 +21,7 @@ import { GANGED_AS, gangChecks, GangFacts, gangFailures, GangSide, GJ, outputOf,
 import { InkSide } from './domain/ink-rules';
 import { JobSheetService } from './job-sheet.service';
 import { ARTWORK_APPROVED, JC } from './production-types';
+import { OperationTypesService } from '../masters/operation-types.service';
 
 const SIDES: InkSide[] = ['front', 'back'];
 const sideOf = (side: { colors?: Record<string, boolean>; pantoneInkIds?: string[] }) => ({ colours: side.colors ?? {}, spots: (side.pantoneInkIds ?? []).length });
@@ -48,6 +49,7 @@ export class GangJobService {
     private readonly orders: OrdersService,
     private readonly items: ItemsService,
     private readonly machines: MachinesService,
+    private readonly opTypes: OperationTypesService,
   ) {}
 
   /** A Gang Job of this sheet that is not cancelled */
@@ -84,6 +86,7 @@ export class GangJobService {
 
   /** The sheet's facts as the checks read them, and each product's stream */
   private async factsOf(ctx: Ctx, sheet: Sheet) {
+    const kinds = await this.opTypes.catalogue(ctx);
     const paper = await this.items.get(ctx, sheet.paperItemId);
     const a = paper.attributes as { widthIn?: number; lengthIn?: number; gsm?: number };
     const processes = [];
@@ -102,8 +105,8 @@ export class GangJobService {
         colours: Object.fromEntries(sides.map((s) => [s, sideOf(sob[s]).colours])), spots: Math.max(...sides.map((s) => sideOf(sob[s]).spots)),
         separatedWidthIn: r.separatedWidthIn, separatedLengthIn: r.separatedLengthIn, separatedSheetsPerParent: r.separatedSheetsPerParent,
       });
-      const asked = operationsAsked({ paperCut: 1, sobs: [process] }).operations.map((o) => o.operation);
-      streams.push({ orderNumber: r.orderNumber, productName: r.productName, artworkNumber: r.artworkNumber, ups: r.ups, productionQty: r.productionQty, outputQty: outputOf(sheet.sheetQuantity, r.ups), steps: streamOf(asked) });
+      const asked = operationsAsked({ paperCut: 1, sobs: [process] }, kinds).operations.map((o) => o.operation);
+      streams.push({ orderNumber: r.orderNumber, productName: r.productName, artworkNumber: r.artworkNumber, ups: r.ups, productionQty: r.productionQty, outputQty: outputOf(sheet.sheetQuantity, r.ups), steps: streamOf(asked, kinds) });
     }
     const machine = sheet.machineId ? await this.machines.get(ctx, sheet.machineId) : null;
     const num = (v: unknown) => (v === null || v === undefined ? null : Number(v));
@@ -115,7 +118,7 @@ export class GangJobService {
     const facts: GangFacts = {
       paperName: paper.name, size: a.widthIn && a.lengthIn ? { widthIn: a.widthIn, lengthIn: a.lengthIn } : null, gsm: a.gsm ?? null, paperCut: sheet.paperCut, sheetQuantity: sheet.sheetQuantity,
       machine: machine ? { name: machine.name, maxColours: num(machine.maxColours), maxLengthIn: num(machine.maxSheetLengthIn), maxWidthIn: num(machine.maxSheetWidthIn), minLengthIn: num(machine.minSheetLengthIn), minWidthIn: num(machine.minSheetWidthIn) } : null,
-      sides, rows, clashes: operationsAsked({ paperCut: sheet.paperCut, sobs: processes }).clashes,
+      sides, rows, clashes: operationsAsked({ paperCut: sheet.paperCut, sobs: processes }, kinds).clashes,
     };
     return { facts, streams };
   }

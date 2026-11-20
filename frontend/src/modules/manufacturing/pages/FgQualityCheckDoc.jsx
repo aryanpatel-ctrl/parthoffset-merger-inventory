@@ -1,31 +1,41 @@
 import { useState } from "react";
-import { useNavigate, useParams } from "react-router-dom";
+import { Link as RouterLink, useNavigate, useParams } from "react-router-dom";
 import { Helmet } from "react-helmet";
-import { Box, Flex, Grid, Text } from "@chakra-ui/react";
+import { Box, Link, Text } from "@chakra-ui/react";
 import apiClient from "../../../api/client";
 import { usePermission } from "../../../hooks/usePermission";
 import { ReasonDialog } from "../../../shared/doc";
-import DocTabs from "../../../shared/doc/DocTabs";
 import DocLoading from "../../../shared/doc/DocLoading";
 import DocNotFound from "../../../shared/doc/DocNotFound";
 import { useDocAction, useFlowDoc } from "../../../shared/doc/useFlowDoc";
 import { openPdf } from "../../../shared/doc/openPdf";
-import { formatDate, formatNumber, timeAgo } from "../../../shared/doc/format.js";
-import { ErpCard, ErpGrid, ErpHeadline, ErpPageHead, ErpSection, ErpSidebar, IndicatorPill } from "../../../shared/erp";
-import DocTimeline from "../../../shared/doc/DocTimeline";
+import { formatDate, formatNumber } from "../../../shared/doc/format.js";
+import { ErpCard, ErpFields, ErpGrid, ErpHeadline, ErpPageHead, ErpSection, IndicatorPill } from "../../../shared/erp";
+import { useDocTrail } from "../../order/components/DocTrail";
 import FieldsDialog from "../components/FieldsDialog";
+import { DocSteps, useEditing } from "../components/JobSheetParts";
 
 const RESULT = { pass: ["Pass", "green"], fail: ["Fail", "red"], na: ["Not applicable", "gray"] };
 
+/** A plain link to another document's page */
+const DocLink = ({ to, children, testId }) => <Link as={RouterLink} to={to} color="fg.link" data-testid={testId}>{children}</Link>;
+/** Its move to cancelled in its history: who, when, why */
+const cancelledIn = (trail) => [...(trail?.history ?? [])].reverse().find((h) => (h.changes ?? []).some((c) => c?.field === "status" && c?.to === "cancelled"));
+
 /**
  * An FG Quality Check (backend/docs/manufacturing-erp-flow.md F6; ERPNext: the Quality Inspection form): its checks and
- * its decision, each product's lot accepted to usable stock or rejected to quarantine. Status ▾: Cancel
+ * its decision, each product's lot accepted to usable stock or rejected to quarantine. Owner 2026-11-17, as the Work
+ * Order page: View (its plain address) reads only, with Edit while it can still change; Edit shows Status ▾ (Cancel) and
+ * Create ▾ (a rework card of its rejected pieces, F11). Print QC report is a plain button. Its own steps: Decided
+ * (a cancelled one: Cancelled in red). Only its own details: its receipt and its job as plain links, its lots, its readings
  */
 export default function FgQualityCheckDoc() {
   const { id } = useParams();
+  const editing = useEditing();
   const navigate = useNavigate();
   const { hasPermission } = usePermission();
   const { doc: fqc, error: failed, reload } = useFlowDoc(`/fg-quality-checks/${id}`);
+  const { trail } = useDocTrail(id);
   const { busy, act } = useDocAction();
   const [cancelling, setCancelling] = useState(false);
   const [reworking, setReworking] = useState(false);
@@ -34,9 +44,14 @@ export default function FgQualityCheckDoc() {
   const t = fqc.totals;
   const jobId = fqc.job._id ?? fqc.job.id;
   const receiptId = fqc.receipt._id ?? fqc.receipt.id;
+  const cancelled = fqc.status === "cancelled";
+  const mayUpdate = hasPermission("jobcardgenerate_update");
+  // Nothing changes on a cancelled check, nor on a closed job's (its figures are frozen)
+  const mayEdit = mayUpdate && !cancelled && fqc.job.status !== "closed";
+  const mayChange = editing && mayUpdate;
   // F11: rejected pieces reworked (a rework card on the job)
   const rejectedLines = (fqc.lines ?? []).filter((l) => l.rejected > 0);
-  const mayRework = hasPermission("jobcardgenerate_update") && fqc.status === "decided" && rejectedLines.length > 0 && !["closed", "cancelled"].includes(fqc.job.status);
+  const mayRework = mayChange && !cancelled && rejectedLines.length > 0 && !["closed", "cancelled"].includes(fqc.job.status);
   const rework = async (v) => {
     const made = await act(() => apiClient.post(`/fg-quality-checks/${id}/rework`, { lineNo: Number(v.lineNo), quantity: Number(v.quantity), note: v.note }), "Rework card made", "Not made");
     if (made) { setReworking(false); navigate(`/admin/manufacturing/operation-cards/${made.data._id}`); }
@@ -45,65 +60,98 @@ export default function FgQualityCheckDoc() {
     await act(() => apiClient.post(`/fg-quality-checks/${id}/cancel`, { reason }), `${fqc.number} is cancelled`, "Not cancelled", { rethrow: true });
     setCancelling(false);
   };
+  const print = { label: "Print QC report", onClick: () => act(() => openPdf(`/fg-quality-checks/${id}/pdf`, `${fqc.number}.pdf`), null, "Not printed") };
+  const menus = editing ? [
+    { label: "Status", items: [{ label: "Cancel…", danger: true, hidden: !mayChange || cancelled, onClick: () => setCancelling(true) }] },
+    { label: "Create", items: [{ label: "Rework card…", hidden: !mayRework, onClick: () => setReworking(true) }] },
+  ] : [];
+
+  const gone = cancelled ? cancelledIn(trail) : null;
+  // Its steps (owner 2026-11-17: the work's, not what may go wrong): the pieces received, then the decision; a cancelled
+  // check ends at Cancelled (red) instead of Decided
+  const steps = [{ step: 1, label: "Received", status: "received" }, { step: 2, label: cancelled ? "Cancelled" : "Decided", status: cancelled ? "cancelled" : "decided" }];
+  const current = 2;
+  const info = {
+    1: (
+      <Box data-testid="fqc-step-received">
+        <Text fontSize="sm" color="fg.muted">{`${formatNumber(t.accepted + t.rejected)} pieces received on ${fqc.receipt.number} for ${fqc.job.number}, waiting for their check.`}</Text>
+      </Box>
+    ),
+    2: cancelled ? (
+      <Box data-testid="fqc-step-cancelled">
+        <Text fontSize="sm" color="fg.muted">{`Cancelled${gone?.at ? ` ${formatDate(gone.at)}` : ""}${gone?.by ? ` by ${gone.by}` : ""}: its pieces wait for their QC again.`}</Text>
+        {gone?.reason && <Text fontSize="sm" color="fg.muted" mt={1}>{`Why: ${gone.reason}`}</Text>}
+      </Box>
+    ) : (
+      <Box data-testid="fqc-step-decided">
+        <Text fontSize="sm" color="fg.muted">{`Inspected ${formatDate(fqc.inspectionDate)}${fqc.inspector ? ` by ${fqc.inspector}` : ""}, a sample of ${fqc.sampleSize ?? "—"}: ${formatNumber(t.accepted)} accepted to usable stock${t.rejected ? `, ${formatNumber(t.rejected)} rejected to quarantine` : ""}.`}</Text>
+      </Box>
+    ),
+  };
+  const reworks = fqc.reworks ?? [];
+
   return (
     <Box bg="bg.subtle" minH="100%">
       <Helmet><title>{`${fqc.number} | Parthoffset`}</title></Helmet>
       <ErpPageHead title={fqc.number} indicator={<span data-testid="fqc-status"><IndicatorPill type="fgQualityCheck" doc={fqc} /></span>}
         subtitle={`${fqc.receipt.number} · ${fqc.job.number} · ${formatDate(fqc.inspectionDate)}`}
-        primary={mayRework ? { label: "Rework rejected", onClick: () => setReworking(true) } : undefined}
-        menus={[{ label: "Status", items: [{ label: "Cancel…", danger: true, hidden: !hasPermission("jobcardgenerate_update") || fqc.status !== "decided", onClick: () => setCancelling(true) }] }]}
-        more={[{ label: "Print QC report", onClick: () => act(() => openPdf(`/fg-quality-checks/${id}/pdf`, `${fqc.number}.pdf`), null, "Not printed") }, { label: "Open the receipt", onClick: () => navigate(`/admin/manufacturing/receipts/${receiptId}`) }, { label: "Open the job", onClick: () => navigate(`/admin/manufacturing/jobs/${jobId}`) }]} busy={busy} />
-      <Flex gap={6} px={{ base: 3, md: 5 }} py={4} direction={{ base: "column", lg: "row" }} align="start">
-        <ErpSidebar side="right" testId="fqc-sidebar" groups={[
-          { label: "Inspected", items: [{ label: fqc.receipt.number, sub: "Production Receipt", to: `/admin/manufacturing/receipts/${receiptId}` }] },
-          { label: "Job", items: [{ label: fqc.job.number, sub: "Production Job", status: { type: "job", doc: fqc.job }, to: `/admin/manufacturing/jobs/${jobId}` }] },
-          { label: "Rework", count: (fqc.reworks ?? []).length || undefined, items: (fqc.reworks ?? []).map((r) => ({ key: r._id ?? r.id, label: r.number, sub: `${formatNumber(r.quantity)} pieces reworked`, status: { type: "operationCard", doc: r }, to: `/admin/manufacturing/operation-cards/${r._id ?? r.id}` })),
-            empty: rejectedLines.length ? "Its rejected pieces are in quarantine" : undefined, action: mayRework ? { label: "+ Rework", onClick: () => setReworking(true) } : undefined },
-        ]} meta={[{ key: "by", text: `Inspected by ${fqc.inspector || "System"}${fqc.at ? ` · ${timeAgo(fqc.at)}` : ""}` }]} />
-        <Box flex="1" minW={0} w="100%">
-          <ErpCard mb={4} p={{ base: 3, md: 5 }}>
-            <Box mb={4}><ErpHeadline color={fqc.status === "cancelled" ? "red" : t.rejected ? "yellow" : "green"}>
-              {fqc.status === "cancelled" ? "Cancelled: its pieces wait for their QC again." : `${formatNumber(t.accepted)} accepted (usable, ready to dispatch)${t.rejected ? `, ${formatNumber(t.rejected)} rejected to quarantine` : ""}.`}
-            </ErpHeadline></Box>
-            <Grid templateColumns={{ base: "1fr 1fr", md: "repeat(4, 1fr)" }} gap={6}>
-              {[["Inspected", t.quantity], ["Accepted", t.accepted], ["Rejected", t.rejected], ["Sample", fqc.sampleSize ?? "—"]].map(([l, v]) => (
-                <Box key={l} data-testid={`fqc-${String(l).toLowerCase()}`}><Text fontSize="xs" color="fg.subtle">{l}</Text><Text fontSize="xl" fontWeight="semibold">{typeof v === "number" ? formatNumber(v) : v}</Text></Box>
-              ))}
-            </Grid>
-          </ErpCard>
-          <ErpCard>
-            <DocTabs stickyTop="64px" tabs={[
-              { key: "decision", label: "Decision", content: (
-                <ErpSection title="Each product's lot">
-                  <ErpGrid testId="fqc-lines" rows={fqc.lines} rowKey={(l) => l.lineNo} columns={[
-                    { key: "itemName", label: "Finished goods" }, { key: "orderNumber", label: "Order" }, { key: "batch", label: "Batch" },
-                    { key: "quantity", label: "Inspected", isNumeric: true, render: (l) => formatNumber(l.quantity) },
-                    { key: "accepted", label: "Accepted", isNumeric: true, render: (l) => formatNumber(l.accepted) },
-                    { key: "rejected", label: "Rejected", isNumeric: true, render: (l) => formatNumber(l.rejected) },
-                    { key: "reason", label: "Reject reason", render: (l) => l.rejectReason || "" },
-                  ]} />
-                  {fqc.note && <Text fontSize="sm" color="fg.muted" mt={3}>{fqc.note}</Text>}
-                </ErpSection>
-              ) },
-              { key: "checks", label: "Checks", content: (
-                <Box data-testid="fqc-checks">
-                  {fqc.lines.map((l) => (
-                    <ErpSection key={l.lineNo} title={`${l.itemName} · ${l.checkListName ? `check list ${l.checkListName}` : "the default carton checks"}`}>
-                      <ErpGrid testId={`fqc-checks-${l.lineNo}`} rows={l.checks ?? []} rowKey={(c) => c.parameter} empty="No checks recorded" columns={[
-                        { key: "parameter", label: "Parameter", render: (c) => <><Text fontSize="sm">{c.parameter}</Text>{c.spec && c.spec !== "Judged by hand" && <Text fontSize="xs" color="fg.subtle">{c.spec}</Text>}</> },
-                        { key: "reading", label: "Reading", render: (c) => (c.numeric ? (c.readings ?? []).map((x) => formatNumber(x)).join(", ") : c.value || (c.manual ? "By hand" : "")) },
-                        { key: "result", label: "Result", render: (c) => <IndicatorPill label={RESULT[c.result]?.[0]} color={RESULT[c.result]?.[1]} /> },
-                        { key: "note", label: "Note", render: (c) => c.note || "" },
-                      ]} />
-                    </ErpSection>
-                  ))}
-                </Box>
-              ) },
+        secondary={[print, ...(!editing && mayEdit ? [{ label: "Edit", onClick: () => navigate(`/admin/manufacturing/quality/edit/${id}`) }] : [])]}
+        menus={menus} busy={busy} />
+      <Box px={{ base: 3, md: 5 }} py={4} maxW="1200px">
+        <ErpCard mb={4} p={{ base: 3, md: 5 }}>
+          <DocSteps steps={steps} current={current} info={info} testId="fqc-steps" stopped={cancelled} />
+          <Box mt={4}><ErpHeadline color={cancelled ? "red" : t.rejected ? "yellow" : "green"} testId="fqc-headline">
+            {cancelled ? "Cancelled: its pieces wait for their QC again." : `${formatNumber(t.accepted)} accepted (usable, ready to dispatch)${t.rejected ? `, ${formatNumber(t.rejected)} rejected to quarantine` : ""}.`}
+          </ErpHeadline></Box>
+        </ErpCard>
+        <ErpCard testId="fqc-details">
+          <ErpSection title="FG Quality Check details">
+            <ErpFields columns={[
+              [
+                { label: "Production Receipt", value: <DocLink to={`/admin/manufacturing/receipts/${receiptId}`} testId="fqc-receipt">{fqc.receipt.number}</DocLink> },
+                { label: "Job Card", value: <DocLink to={`/admin/manufacturing/jobs/${jobId}`} testId="fqc-job">{fqc.job.number}</DocLink> },
+                { label: "Inspected on", value: formatDate(fqc.inspectionDate) },
+                { label: "Inspector", value: fqc.inspector },
+              ],
+              [
+                { label: "Inspected", value: formatNumber(t.quantity), testId: "fqc-inspected" },
+                { label: "Accepted", value: formatNumber(t.accepted), testId: "fqc-accepted" },
+                { label: "Rejected", value: formatNumber(t.rejected), testId: "fqc-rejected" },
+                { label: "Sample", value: fqc.sampleSize ?? "—", testId: "fqc-sample" },
+              ],
             ]} />
-          </ErpCard>
-          <ErpCard mt={4}><DocTimeline docId={id} testId="fqc-activity" /></ErpCard>
-        </Box>
-      </Flex>
+          </ErpSection>
+          <ErpSection title="Each product's lot">
+            <ErpGrid testId="fqc-lines" rows={fqc.lines} rowKey={(l) => l.lineNo} columns={[
+              { key: "itemName", label: "Finished goods" }, { key: "orderNumber", label: "Order" }, { key: "batch", label: "Batch" },
+              { key: "quantity", label: "Inspected", isNumeric: true, render: (l) => formatNumber(l.quantity) },
+              { key: "accepted", label: "Accepted", isNumeric: true, render: (l) => formatNumber(l.accepted) },
+              { key: "rejected", label: "Rejected", isNumeric: true, render: (l) => formatNumber(l.rejected) },
+              { key: "reason", label: "Reject reason", render: (l) => l.rejectReason || "" },
+            ]} />
+            {fqc.note && <Text fontSize="sm" color="fg.muted" mt={3}>{fqc.note}</Text>}
+          </ErpSection>
+          <ErpSection title="Rework cards" hidden={!reworks.length}>
+            <ErpGrid testId="fqc-reworks" rows={reworks} rowKey={(r) => r._id ?? r.id} columns={[
+              { key: "number", label: "Rework card", render: (r) => <DocLink to={`/admin/manufacturing/operation-cards/${r._id ?? r.id}`}>{r.number}</DocLink> },
+              { key: "quantity", label: "Pieces reworked", isNumeric: true, render: (r) => formatNumber(r.quantity) },
+              { key: "status", label: "Status", render: (r) => <IndicatorPill type="operationCard" doc={r} /> },
+            ]} />
+          </ErpSection>
+          <Box data-testid="fqc-checks">
+            {fqc.lines.map((l) => (
+              <ErpSection key={l.lineNo} title={`Checks: ${l.itemName} · ${l.checkListName ? `check list ${l.checkListName}` : "the default carton checks"}`}>
+                <ErpGrid testId={`fqc-checks-${l.lineNo}`} rows={l.checks ?? []} rowKey={(c) => c.parameter} empty="No checks recorded" columns={[
+                  { key: "parameter", label: "Parameter", render: (c) => <><Text fontSize="sm">{c.parameter}</Text>{c.spec && c.spec !== "Judged by hand" && <Text fontSize="xs" color="fg.subtle">{c.spec}</Text>}</> },
+                  { key: "reading", label: "Reading", render: (c) => (c.numeric ? (c.readings ?? []).map((x) => formatNumber(x)).join(", ") : c.value || (c.manual ? "By hand" : "")) },
+                  { key: "result", label: "Result", render: (c) => <IndicatorPill label={RESULT[c.result]?.[0]} color={RESULT[c.result]?.[1]} /> },
+                  { key: "note", label: "Note", render: (c) => c.note || "" },
+                ]} />
+              </ErpSection>
+            ))}
+          </Box>
+        </ErpCard>
+      </Box>
       <FieldsDialog isOpen={reworking} onClose={() => setReworking(false)} title={`Rework the rejected pieces of ${fqc.number}`} testId="rework-dialog" busy={busy} saveLabel="Make rework card"
         prompt="They come out of quarantine into the job's work in process, on a rework card; reworked, they come in again and wait for their QC."
         initial={{ lineNo: String(rejectedLines[0]?.lineNo ?? ""), quantity: String(rejectedLines[0]?.rejected ?? "") }}

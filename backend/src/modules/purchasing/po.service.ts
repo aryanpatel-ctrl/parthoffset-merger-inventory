@@ -11,7 +11,8 @@ import { OutboxService } from '../../core/events/outbox.service';
 import { calculateDocument } from '../../core/money/gst-engine';
 import { SettingsService } from '../../core/settings/settings.service';
 import { Ctx } from '../../db/db.service';
-import { companies, items, outboxEvents, poLines, poVersions, purchaseOrders, rfqs, suppliers } from '../../db/schema';
+import { approvalRequests, companies, items, outboxEvents, poLines, poVersions, purchaseOrders, rfqs, suppliers } from '../../db/schema';
+import { WorkflowService } from '../../core/workflow/workflow.service';
 import { inUnitDecimals, UNITS } from '../masters/domain/units';
 import { ItemsService } from '../masters/items.service';
 import { itcEligible, landedLines } from './domain/landed-cost';
@@ -59,7 +60,7 @@ const ccOf = (value: unknown, own: (string | null)[]): string[] => {
   return out;
 };
 /** The steps a PO can be held at (it keeps its step while held) */
-const HOLDABLE = ['draft', 'sent', 'partially_received'];
+const HOLDABLE = ['draft', 'pending_approval', 'approved', 'sent', 'partially_received'];
 
 /**
  * The PO's buyer (owner decision 2026-10-31: who hears a supplier's WhatsApp reply about it): the buyer who sent its
@@ -126,6 +127,7 @@ export class PoService {
     private readonly settings: SettingsService,
     private readonly receipts: ReceiptHooks,
     private readonly mrs: MrService,
+    private readonly workflow: WorkflowService,
   ) {}
 
   /**
@@ -388,6 +390,27 @@ export class PoService {
    * Send to the supplier: needs its delivery date and mode of transport; the supplier's and our details are frozen now.
    * `cc`: addresses copied on its email (the send popup, as the current app), told to the mailer in the event PO.send
    */
+  /**
+   * The approver's decision on a PO waiting for its approval (its rule's step right, never their own PO, four eyes):
+   * approved, it is sent with Send; rejected (with the reason), back to draft to be corrected
+   */
+  async decide(ctx: Ctx, actor: Principal, poId: string, decision: 'approve' | 'reject', comment?: string) {
+    const po = await this.get(ctx, poId);
+    const [request] = await ctx.tx.select({ id: approvalRequests.id }).from(approvalRequests).where(and(eq(approvalRequests.docId, poId), eq(approvalRequests.status, 'pending'))).limit(1);
+    if (!request) throw new DomainError(`${po.label} is ${po.status.replace(/_/g, ' ')}: it is not waiting for approval`, 409);
+    await this.workflow.decide(ctx, actor, { requestId: request.id, decision, comment });
+    return this.get(ctx, poId);
+  }
+
+  /** The step a PO waiting for its approval waits for (its label and who decides it); null when none */
+  async approvalOf(ctx: Ctx, poId: string) {
+    const [request] = await ctx.tx.select({ steps: approvalRequests.steps, currentStep: approvalRequests.currentStep, amount: approvalRequests.amount }).from(approvalRequests)
+      .where(and(eq(approvalRequests.docId, poId), eq(approvalRequests.status, 'pending'))).limit(1);
+    if (!request) return null;
+    const steps = request.steps as { label: string; permission: string }[];
+    return { step: steps[request.currentStep]?.label ?? null, permission: steps[request.currentStep]?.permission ?? null, stepNo: request.currentStep + 1, steps: steps.length, amount: request.amount === null ? null : Number(request.amount) };
+  }
+
   async send(ctx: Ctx, poId: string, via: string, actor?: Principal, options: { cc?: unknown } = {}) {
     const po = await this.get(ctx, poId);
     if (actor) assertCan(actor, 'purchaseOrder_send', { companyId: po.companyId, plantId: po.plantId }, `send ${po.label}`);
@@ -409,6 +432,12 @@ export class PoService {
       await this.audit.record(ctx, { docType: PO, docId: poId, action: 'update', changes: [{ field: 'revision sent', from: po.revision - 1, to: po.revision }], reason: po.revisionReason });
       return this.get(ctx, poId);
     }
+    // An Approval Rule for this PO (its amount, company, plant): it waits for the approval first, sent once approved
+    if (po.status === 'draft' && (await this.workflow.stepsFor(ctx, poId, po.totalAmount)).length) {
+      await this.workflow.submit(ctx, { docId: poId, amount: po.totalAmount });
+      return this.get(ctx, poId);
+    }
+    if (po.status === 'pending_approval') throw new DomainError(`${po.label} is waiting for its approval: it is sent once approved`, 409);
     await this.docs.transition(ctx, { id: poId, action: 'send', payload: { via, cc } });
     await ctx.tx.update(purchaseOrders).set({
       supplierSnapshot: { name: s.name, code: s.code, gstin: s.gstin, gstRegistrationType: s.gstRegistrationType, stateCode: s.stateCode, address: s.address, city: s.city, pincode: s.pincode, email: s.email, phone: s.phone },

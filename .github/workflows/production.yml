@@ -1,28 +1,25 @@
-# The new ParthOffset ERP on the production server (147.79.66.182, /root/new_parth_offset only).
+# The ParthOffset platform (NestJS + Postgres) on the live server 147.79.66.182, /root/new_parth_offset only
+# (owner 2026-11-20). Nothing else on that server is touched. See deploy/README.md.
 #
-#   push to branch "production"            build only (nothing goes live)
-#   push a tag deploy-<anything>           build + put live (the tag is the approval)
-#   No tests here (owner's decision 2026-10-28): run them locally before a deploy, above all after pulling someone
-#   else's changes (cd backend && npx jest --forceExit)
-#   push a tag restart-<anything>          start the app again, e.g. after a server reboot (the settings key is not on the server)
-#   push a tag verify-<anything>           is the live code exactly what was built?
-#   Actions → Run workflow (deploy / restart / verify) and the daily 08:00 IST verify work the same once this file is
-#   also on the default branch (GitHub only offers "Run workflow" and schedules from there).
+#   push a tag deploy-<anything>     build + put live (the tag is the approval)
+#   push a tag restart-<anything>    start the live release again
+#   push a tag verify-<anything>     is the live code exactly what was built? (also daily, 08:00 IST)
+#   Actions → Production → Run workflow (deploy / restart / verify) once this file is on the default branch
+#   Pushing a branch does nothing here. Tests run locally before a deploy (backend: npx vitest run; screens: npx playwright test)
 #
 # Secrets (Settings → Secrets and variables → Actions):
-#   PROD_SSH_KEY      private key of the deploy key (its public line is in the server's /root/.ssh/authorized_keys)
-#   PROD_KNOWN_HOSTS  the server's host key line (ssh-keyscan -t ed25519 147.79.66.182)
-#   PROD_ENV_KEY      key of shared/.env.enc (backend/scripts/env-crypt.js); never stored on the server
-name: Production (new_parth_offset)
+#   PLATFORM_SSH_KEY       private key of the deploy key (its public line is in the server's /root/.ssh/authorized_keys)
+#   PLATFORM_KNOWN_HOSTS   the server's host key line (ssh-keyscan -t ed25519 147.79.66.182)
+# The app's settings live on the server only (/root/new_parth_offset/shared/.env), never here
+name: Production (platform)
 
 on:
   push:
-    branches: [production]
     tags: ["deploy-*", "restart-*", "verify-*"]
   workflow_dispatch:
     inputs:
       action:
-        description: "deploy = build and put live · restart = start again (e.g. after a server reboot) · verify = live code unchanged?"
+        description: "deploy = build and put live · restart = start again · verify = live code unchanged?"
         type: choice
         options: [deploy, restart, verify]
         default: deploy
@@ -30,22 +27,21 @@ on:
     - cron: "30 2 * * *"
 
 concurrency:
-  group: production
+  group: production-platform
   cancel-in-progress: false
 
 env:
   SERVER: root@147.79.66.182
   APP: /root/new_parth_offset
-  # Where the website calls the API (the https name once its DNS record exists)
   API_URL: https://newerpapi.parthoffset.shridaay.com
 
 jobs:
   build:
     if: >-
-      (github.event_name == 'push' && (github.ref_type == 'branch' || startsWith(github.ref_name, 'deploy-')))
+      (github.event_name == 'push' && startsWith(github.ref_name, 'deploy-'))
       || (github.event_name == 'workflow_dispatch' && inputs.action == 'deploy')
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -59,17 +55,18 @@ jobs:
         run: |
           (cd backend && npm ci --no-audit --no-fund)
           (cd frontend && npm ci --no-audit --no-fund)
-      - name: Build the release (compiled backend, built website, server scripts, fingerprint)
+      - name: Build the release (compiled backend + migrations, built screens, server scripts, fingerprint)
         run: |
           set -euo pipefail
-          V="${GITHUB_SHA::7}"
-          node backend/scripts/build-release.js release/backend
-          (cd frontend && VITE_SERVER_URL="$API_URL/admin" VITE_PHOTO_URL="$API_URL/uploads" npx vite build --outDir ../release/web --emptyOutDir)
-          # No source maps on the server
+          V="${GITHUB_SHA::8}"
+          (cd backend && npx tsc -p tsconfig.build.json)
+          mkdir -p release/backend
+          cp -R backend/dist backend/drizzle backend/package.json backend/package-lock.json release/backend/
+          (cd frontend && VITE_SERVER_URL="$API_URL/compat/admin" VITE_PHOTO_URL="$API_URL/uploads" npx vite build --outDir ../release/web --emptyOutDir)
           find release/web -name '*.map' -delete
           cp -R deploy release/deploy
           echo "$V" > release/VERSION
-          (cd release && find backend web deploy -type f -print0 | sort -z | xargs -0 sha256sum > MANIFEST.sha256)
+          (cd release && find backend web deploy VERSION -type f -print0 | sort -z | xargs -0 sha256sum > MANIFEST.sha256)
           tar -czf "release-$V.tgz" -C release .
       - uses: actions/upload-artifact@v4
         with:
@@ -79,16 +76,11 @@ jobs:
 
   deploy:
     needs: build
-    if: >-
-      (github.event_name == 'push' && startsWith(github.ref_name, 'deploy-'))
-      || (github.event_name == 'workflow_dispatch' && inputs.action == 'deploy')
     runs-on: ubuntu-latest
-    environment: production
     timeout-minutes: 20
     env:
-      SSH_KEY: ${{ secrets.PROD_SSH_KEY }}
-      KNOWN_HOSTS: ${{ secrets.PROD_KNOWN_HOSTS }}
-      ENV_KEY: ${{ secrets.PROD_ENV_KEY }}
+      SSH_KEY: ${{ secrets.PLATFORM_SSH_KEY }}
+      KNOWN_HOSTS: ${{ secrets.PLATFORM_KNOWN_HOSTS }}
     steps:
       - uses: actions/download-artifact@v4
         with:
@@ -98,25 +90,23 @@ jobs:
           install -m 700 -d ~/.ssh
           printf '%s\n' "$SSH_KEY" > ~/.ssh/deploy && chmod 600 ~/.ssh/deploy
           printf '%s\n' "$KNOWN_HOSTS" > ~/.ssh/known_hosts
-      - name: Upload the release into new_parth_offset/releases
+      - name: Upload into new_parth_offset/releases
         run: |
           set -euo pipefail
           FILE="$(ls release-*.tgz)"; V="${FILE#release-}"; V="${V%.tgz}"
           echo "V=$V" >> "$GITHUB_ENV"
           ssh -i ~/.ssh/deploy -o IdentitiesOnly=yes "$SERVER" "set -e; D=$APP/releases/$V; rm -rf \"\$D\"; mkdir -p \"\$D\"; tar -xzf - -C \"\$D\"" < "$FILE"
-      - name: Put it live (health check, rollback on failure)
-        run: printf '%s\n' "$ENV_KEY" | ssh -i ~/.ssh/deploy -o IdentitiesOnly=yes "$SERVER" "bash $APP/releases/$V/deploy/activate.sh $V"
+      - name: Put it live (health check, back to the release before on failure)
+        run: ssh -i ~/.ssh/deploy -o IdentitiesOnly=yes "$SERVER" "bash $APP/releases/$V/deploy/activate.sh $V"
 
   restart:
     if: >-
       (github.event_name == 'push' && startsWith(github.ref_name, 'restart-'))
       || (github.event_name == 'workflow_dispatch' && inputs.action == 'restart')
     runs-on: ubuntu-latest
-    environment: production
     env:
-      SSH_KEY: ${{ secrets.PROD_SSH_KEY }}
-      KNOWN_HOSTS: ${{ secrets.PROD_KNOWN_HOSTS }}
-      ENV_KEY: ${{ secrets.PROD_ENV_KEY }}
+      SSH_KEY: ${{ secrets.PLATFORM_SSH_KEY }}
+      KNOWN_HOSTS: ${{ secrets.PLATFORM_KNOWN_HOSTS }}
     steps:
       - name: SSH
         run: |
@@ -124,7 +114,7 @@ jobs:
           printf '%s\n' "$SSH_KEY" > ~/.ssh/deploy && chmod 600 ~/.ssh/deploy
           printf '%s\n' "$KNOWN_HOSTS" > ~/.ssh/known_hosts
       - name: Start again
-        run: printf '%s\n' "$ENV_KEY" | ssh -i ~/.ssh/deploy -o IdentitiesOnly=yes "$SERVER" "bash $APP/current/deploy/restart.sh"
+        run: ssh -i ~/.ssh/deploy -o IdentitiesOnly=yes "$SERVER" "bash $APP/current/deploy/restart.sh"
 
   verify:
     if: >-
@@ -133,8 +123,8 @@ jobs:
       || (github.event_name == 'workflow_dispatch' && inputs.action == 'verify')
     runs-on: ubuntu-latest
     env:
-      SSH_KEY: ${{ secrets.PROD_SSH_KEY }}
-      KNOWN_HOSTS: ${{ secrets.PROD_KNOWN_HOSTS }}
+      SSH_KEY: ${{ secrets.PLATFORM_SSH_KEY }}
+      KNOWN_HOSTS: ${{ secrets.PLATFORM_KNOWN_HOSTS }}
     steps:
       - name: SSH
         run: |

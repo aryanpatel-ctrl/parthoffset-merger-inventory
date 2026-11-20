@@ -1,3 +1,4 @@
+/* global process */
 /**
  * The supplier's own pages (no login): the RFQ quote link and the purchase-return link. What the supplier enters
  * there must land on the buyer's documents, and the money that follows (the debit note) must settle to the rupee.
@@ -7,6 +8,8 @@ import { test, expect, pillOf, noticeOf } from "./fixtures";
 const day = (n) => new Date(Date.now() + n * 864e5).toLocaleDateString("en-CA", { timeZone: "Asia/Kolkata" });
 const idOf = (d) => d.data?._id || d._id;
 const PORTAL = `http://localhost:${Number(process.env.PW_API_PORT || 4104)}`;
+// The screens (the supplier's quote page is one of them since 2026-11-18)
+const WEB = `http://localhost:${Number(process.env.PW_API_PORT || 4104) - 1000}`;
 
 test("quote link: an over-quantity quote is refused, a correct one reaches the buyer's RFQ", async ({ page, browser, api, apiAs, seed }) => {
   const mr = await api.post("/inventory/material-requisition", { origin: "advance_purchase", purpose: { category: "safety_stock", text: "buffer" }, requestingDepartment: "production", requiredDate: day(10), items: [{ itemType: "other", itemName: "Kraft paper", quantity: 100, unit: "Kg" }] });
@@ -21,25 +24,23 @@ test("quote link: an over-quantity quote is refused, a correct one reaches the b
   const entry = (await api.get(`/inventory/rfq/${rfqId}`)).suppliers[0];
   const link = await api.get(`/inventory/rfq/${rfqId}/suppliers/${entry._id}/link`);
 
-  const supplierContext = await browser.newContext();
+  // The supplier opens its link on the screens (public page, no sign-in: a fresh browser)
+  const supplierContext = await browser.newContext({ baseURL: WEB });
   const supplier = await supplierContext.newPage();
-  await supplier.goto(`${PORTAL}${link.url.replace(/^https?:\/\/[^/]+/, "")}`);
-  await expect(supplier.locator("main")).toContainText("Submit Quote from Shree Paper Mart");
-  await supplier.getByRole("textbox", { name: "Supplier Ref. No." }).fill("SPM-Q-91");
-  await supplier.getByRole("textbox", { name: /Valid Until/ }).fill(day(30));
-  const row = supplier.getByRole("row", { name: /Kraft paper/ });
-  await row.getByRole("spinbutton", { name: "Rate" }).fill("11");
+  await supplier.goto(new URL(link.url).pathname);
+  const form = supplier.getByTestId("supplier-quote-page");
+  await expect(form).toContainText("Shree Paper Mart", { timeout: 30_000 });
+  await supplier.getByLabel("Quote valid until").fill(day(30));
+  await supplier.getByLabel("Rate Kraft paper").fill("11");
   // More than asked for: refused, nothing reaches the buyer
-  await row.getByRole("spinbutton", { name: "Quote quantity" }).fill("120");
-  await supplier.getByRole("button", { name: "Submit Quote" }).click();
-  await expect(supplier.locator("main")).toContainText(/more than|cannot quote|only 100|exceed/i);
+  await supplier.getByLabel("Quantity Kraft paper").fill("120");
+  await supplier.getByTestId("submit-quote").click();
+  await expect(supplier.getByTestId("quote-error")).toContainText(/more than|cannot quote|only 100|exceed/i);
   expect((await api.get(`/inventory/rfq/${rfqId}`)).suppliers[0].quoteId || null).toBeNull();
-  await row.getByRole("spinbutton", { name: "Quote quantity" }).fill("100");
-  await supplier.getByRole("button", { name: "Submit Quote" }).first().click();
-  // The page asks once more, with the totals
-  await expect(supplier.locator("body")).toContainText("Submit this quote?");
-  await supplier.getByRole("button", { name: "Submit Quote" }).last().click();
-  await expect(supplier.getByRole("button", { name: "Change Quote" })).toBeVisible();     // the page now shows the sent quote
+  await supplier.getByLabel("Quantity Kraft paper").fill("100");
+  await supplier.getByTestId("submit-quote").click();
+  await expect(supplier.getByTestId("quote-done")).toContainText("your quote has been sent");
+  await expect(supplier.getByRole("button", { name: "Change my quote" })).toBeVisible();     // the page now shows the sent quote
 
   // The buyer's RFQ page: the quote is in, at the supplier's rate, with its reference
   await page.goto(`/admin/inventory/vendor-rfq/${rfqId}`);

@@ -166,9 +166,11 @@ describe('PO document', () => {
     // Submit needs no approval on the platform: the draft answers as it stands
     const submitted = await post(`${P}/${id}/submit`);
     expect([submitted.status, submitted.body.data.poStatus]).toEqual([200, 'draft']);
-    for (const action of ['revise', 'discard-revision', 'reopen', 'short-close', 'approve']) {
+    for (const action of ['revise', 'discard-revision', 'reopen', 'short-close']) {
       expect((await post(`${P}/${id}/${action}`, { reason: 'a reason long enough' })).status).toBe(400);
     }
+    // Approving a PO (an Approval Rule stopped it, owner 2026-11-17) needs Approve POs: Nita has it not
+    expect((await post(`${P}/${id}/approve`)).status).toBe(403);
     expect((await post(`${P}/${id}/amend`)).status).toBe(400);
     // A draft is deleted (kept with its deletion flag): gone from the screens
     expect((await http().delete(`${P}/${id}?reason=made twice`).set(as('nita'))).body.message).toBe('Purchase order deleted successfully');

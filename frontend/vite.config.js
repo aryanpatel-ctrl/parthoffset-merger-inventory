@@ -23,8 +23,15 @@ export default defineConfig(({ mode }) => ({
     port: 3004,
     allowedHosts: [
       'erpuat.parthoffset.shridaay.com',
-      'erp.parthoffset.shridaay.com'
+      'erp.parthoffset.shridaay.com',
+      // A supplier opening its quote link through this machine's ngrok address (as the current app's PUBLIC_APP_URL)
+      '.ngrok-free.dev',
     ],
+    // Only the supplier's public pages reach the API through these screens' own address (a link opened through
+    // ngrok on a phone can't reach localhost); every admin call still goes to VITE_SERVER_URL as before
+    proxy: {
+      '/api/public': { target: (() => { try { return new URL(process.env.VITE_SERVER_URL).origin; } catch { return 'http://localhost:4004'; } })(), changeOrigin: true },
+    },
     // hmr: {
     //   protocol: 'wss',
     //   host: 'erpuat.parthoffset.shridaay.com',

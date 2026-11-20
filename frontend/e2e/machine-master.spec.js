@@ -60,7 +60,7 @@ test("hours a day are set on the Machine form: blank and 25 are refused, what is
   expect(saved?.data?.capacityHoursPerDay ?? saved?.capacityHoursPerDay).toBe("16");
 });
 
-test("the Process Master: one row per process; tick Outsource, pick the job worker, it stays; nothing but real machines on the Machine master", async ({ page, api }) => {
+test("the Process Master: one row per process; Foil stamping opened, Outsource ticked, its job worker picked, saved and kept; nothing but real machines on the Machine master", async ({ page, api }) => {
   await api.post("/machine", { machineName: "Komori 640 Process", machineType: "Printing Machine" });
   await api.post("/vendor", { vendorCode: "PARV0901", vendorName: "Sharma Foil Works", phoneNo: "9876543210", email: "patelaryan2707+jw@gmail.com", officeAddress: "Naroda", status: 1 });
 
@@ -68,21 +68,27 @@ test("the Process Master: one row per process; tick Outsource, pick the job work
   const foil = page.getByTestId("process-foil");
   await expect(foil).toContainText("Foil stamping", { timeout: 30000 });
   await expect(page.getByTestId("process-printing")).toContainText("Chosen per job");
-  await expect(page.getByTestId("process-printing")).toContainText("Komori 640 Process");
+  await expect(page.getByTestId("process-printing")).toContainText("Paper, Ink & chemical, Printing plate");
 
-  await foil.getByRole("checkbox", { name: "Outsource Foil stamping" }).check({ force: true });
-  await expect(foil.getByRole("button", { name: "Save" })).toBeDisabled();
-  await foil.getByText("Select Job Workers").click({ force: true });
+  await foil.getByRole("button", { name: "Edit Foil stamping" }).click();
+  const form = page.getByTestId("process-form-foil");
+  await form.getByText("Outsourced to job workers").click();
+  await expect(form.getByRole("checkbox", { name: "Outsource" })).toBeChecked();
+  // Outsourced with no job worker: said, not saved
+  await form.getByRole("button", { name: "Save" }).click();
+  await expect(page.locator(".chakra-alert").filter({ hasText: "Choose its job workers" }).first()).toBeVisible();
+  await form.getByTestId("process-job-workers").getByText("Select Job Workers").click({ force: true });
   await page.getByRole("menuitem", { name: "Sharma Foil Works" }).click();
   await page.keyboard.press("Escape");
-  await foil.getByRole("combobox", { name: "Foil stamping normally done at" }).selectOption({ label: "Sharma Foil Works (outside)" });
-  await foil.getByRole("button", { name: "Save" }).click();
-  await expect(foil.getByRole("button", { name: "Save" })).toHaveCount(0, { timeout: 15000 });
+  await form.getByRole("combobox", { name: "Normally done at" }).selectOption({ label: "Sharma Foil Works (outside)" });
+  await form.getByRole("button", { name: "Save" }).click();
+  await expect(form).toHaveCount(0, { timeout: 15000 });
+  await expect(foil).toContainText("Sharma Foil Works");
 
   await page.reload();
-  await expect(foil.getByRole("checkbox", { name: "Outsource Foil stamping" })).toBeChecked({ timeout: 30000 });
-  await expect(foil).toContainText("Sharma Foil Works");
-  await expect(foil.getByRole("combobox", { name: "Foil stamping normally done at" })).toHaveValue(/^jobWorker:/);
+  await page.getByTestId("process-foil").getByRole("button", { name: "Edit Foil stamping" }).click();
+  await expect(page.getByTestId("process-form-foil").getByRole("checkbox", { name: "Outsource" })).toBeChecked({ timeout: 30000 });
+  await expect(page.getByTestId("process-form-foil").getByRole("combobox", { name: "Normally done at" })).toHaveValue(/^jobWorker:/);
 
   await page.goto("/admin/machine");
   await expect(page.getByText("Komori 640 Process")).toBeVisible({ timeout: 30000 });

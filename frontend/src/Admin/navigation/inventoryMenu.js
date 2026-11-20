@@ -52,7 +52,6 @@ export const INVENTORY_SECTIONS = [
     name: "Stores",
     icon: FiArchive,
     items: [
-      { link: "/inventory/material-issue", name: "Material Issue", icon: FiTruck },
       { link: "/inventory/stock-transfer", name: "Stock Transfer", icon: FiRepeat },
       { link: "/inventory/stock-adjustment", name: "Stock Adjustment", icon: FiEdit3 },
     ],
@@ -81,7 +80,7 @@ const allowed = (permission, permissionSet, isSuperAdmin) => {
  * @returns {Array<{ name, icon, link, subComponents }>} the sections (with at least one permitted page) for the sidebar
  */
 /** Links the user may open; a folder with none left is dropped */
-const permittedItems = (items, permissionSet, isSuperAdmin) => items
+export const permittedItems = (items, permissionSet, isSuperAdmin) => items
   .map((item) => {
     if (item.folder) {
       const children = permittedItems(item.items, permissionSet, isSuperAdmin);

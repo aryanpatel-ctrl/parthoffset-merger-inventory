@@ -1,5 +1,5 @@
 import { Injectable } from '@nestjs/common';
-import { and, asc, eq, isNull, or, sql } from 'drizzle-orm';
+import { and, asc, eq, inArray, isNull, or, sql } from 'drizzle-orm';
 import { AuditService } from '../../core/audit/audit.service';
 import { assertCan, Principal, scopesFor } from '../../core/authz/authz';
 import { DomainError } from '../../core/domain-error';
@@ -8,6 +8,7 @@ import { operationStandards, plants } from '../../db/schema';
 import { idOf, optionalText, textOf } from '../../common/fields';
 import { OPERATION_KINDS, operationKindOf, OperationKind } from './domain/operations';
 import { STANDARD_FIGURES, StandardFigure, standardFiguresOf, StandardRow, StandardSource, standardSourceOf } from './domain/standard-values';
+import { OperationTypesService } from './operation-types.service';
 
 export interface OperationStandardInput {
   /** None: every plant's */
@@ -34,7 +35,7 @@ const num = (v: string | number | null) => (v === null ? null : Number(v));
  */
 @Injectable()
 export class OperationStandardsService {
-  constructor(private readonly audit: AuditService) {}
+  constructor(private readonly audit: AuditService, private readonly opTypes: OperationTypesService) {}
 
   private async plantOf(ctx: Ctx, given: unknown) {
     if (given === undefined || given === null || given === '') return null;
@@ -53,11 +54,12 @@ export class OperationStandardsService {
 
   /** Sets an operation's figures for every plant or one plant: a new row, or the active one edited */
   async set(ctx: Ctx, actor: Principal, input: OperationStandardInput) {
+    const kinds = await this.opTypes.catalogue(ctx);
     const plant = await this.plantOf(ctx, input.plantId);
     this.assertRight(actor, plant);
-    const operation = operationKindOf(input.operation);
+    const operation = operationKindOf(input.operation, kinds);
     const figures = standardFiguresOf(input);
-    if (STANDARD_FIGURES.every((f) => figures[f] === null)) throw new DomainError(`${OPERATION_KINDS[operation].label}: give at least one figure (speed, make-ready time, make-ready waste, running waste)`, 422);
+    if (STANDARD_FIGURES.every((f) => figures[f] === null)) throw new DomainError(`${kinds.label(operation)}: give at least one figure (speed, make-ready time, make-ready waste, running waste)`, 422);
     const source = standardSourceOf(input.source);
     const notes = optionalText(input.notes, 'Notes', 1000);
     const [before] = await ctx.tx.select().from(operationStandards).where(and(
@@ -101,9 +103,10 @@ export class OperationStandardsService {
   }
 
   async get(ctx: Ctx, id: string) {
+    const kinds = await this.opTypes.catalogue(ctx);
     const [r] = await ctx.tx.select().from(operationStandards).where(eq(operationStandards.id, id)).limit(1);
     if (!r) throw new DomainError('Standard values not found', 404);
-    const kind = OPERATION_KINDS[r.operation as OperationKind];
+    const kind = kinds.def(r.operation);
     const [p] = r.plantId ? await ctx.tx.select({ name: plants.name }).from(plants).where(eq(plants.id, r.plantId)) : [null];
     return {
       id: r.id, plantId: r.plantId, plantName: p?.name ?? null, operation: r.operation as OperationKind, label: kind.label,
@@ -111,12 +114,21 @@ export class OperationStandardsService {
     };
   }
 
-  /** Every row (every plant's, then each plant's own); with ?plantId=, every plant's and that plant's only; in the floor's order */
-  async list(ctx: Ctx, query: { plantId?: string }) {
+  /**
+   * Every row (every plant's, then each plant's own); with ?plantId=, every plant's and that plant's only, or with
+   * everyPlant every plant's alone; in the floor's order. The active rows, or those of `statuses` (0: removed)
+   */
+  async list(ctx: Ctx, query: { plantId?: string; everyPlant?: boolean; statuses?: number[] }) {
+    const kinds = await this.opTypes.catalogue(ctx);
     const plantId = textOf(query.plantId) ? idOf(query.plantId, 'plant') : null;
+    // `statuses` only as a list (a route passing its query on gives text): else the active rows
+    const statuses = Array.isArray(query.statuses) && query.statuses.length ? query.statuses.map(Number) : [1];
     const rows = await ctx.tx.select({ id: operationStandards.id }).from(operationStandards).where(and(
-      eq(operationStandards.status, 1), plantId ? or(isNull(operationStandards.plantId), eq(operationStandards.plantId, plantId)) : undefined,
-    )).orderBy(sql`array_position(${sql.raw(`array[${Object.keys(OPERATION_KINDS).map((k) => `'${k}'`).join(', ')}]::text[]`)}, ${operationStandards.operation})`, sql`${operationStandards.plantId} nulls first`);
+      inArray(operationStandards.status, statuses),
+      query.everyPlant === true ? isNull(operationStandards.plantId) : plantId ? or(isNull(operationStandards.plantId), eq(operationStandards.plantId, plantId)) : undefined,
+    )).orderBy(sql`array_position(${sql.raw(`array[${kinds.codes().map((k) => `'${k.replace(/'/g, "''")}'`).join(', ')}]::text[]`)}, ${operationStandards.operation})`, sql`${operationStandards.plantId} nulls first`,
+      // The active row before the ones removed, the last removed first
+      sql`${operationStandards.status} desc`, sql`${operationStandards.updatedAt} desc`);
     return Promise.all(rows.map((r) => this.get(ctx, r.id)));
   }
 

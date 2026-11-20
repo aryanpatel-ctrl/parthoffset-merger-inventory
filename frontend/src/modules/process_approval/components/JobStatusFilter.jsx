@@ -8,6 +8,8 @@ const TABS = [
   ["all", "All"], ["open", "Open"], ["not_started", "Not started"], ["in_process", "In process"], ["stopped", "Stopped"],
   ["completed", "Completed"], ["closed", "Closed"], ["cancelled", "Cancelled"],
 ];
+/** Each tab's colour when chosen, as the ArtWork and Job Sheet lists' tabs (owner 2026-11-18: one look) */
+const COLOUR = { all: "#275B9B", open: "#DD6B20", not_started: "#3182CE", in_process: "#9857FF", stopped: "#E53E3E", completed: "#1BC5BD", closed: "#4A5568", cancelled: "#E53E3E" };
 
 /**
  * The one status filter of the Job Card lists: the flow's own statuses, each with how many jobs stand there. Kept in the
@@ -41,16 +43,16 @@ export default function JobStatusFilter({ filter }) {
     return counts.byStatus?.[key] ?? 0;
   };
   return (
-    <HStack spacing={0} bg="gray.50" p="2px" borderRadius="md" border="1px solid" borderColor="border.strong" data-testid="job-status-filter" flexWrap="wrap">
+    <HStack spacing={0} bg="gray.50" p="2px" borderRadius="md" border="1px solid" borderColor="#4C585B" data-testid="job-status-filter" flexWrap="wrap">
       {TABS.map(([key, label]) => {
         const on = tab === key;
         return (
           <Box
             key={key} as="button" type="button" aria-pressed={on} onClick={() => choose(key)} data-testid={`job-status-${key}`}
-            h="22px" px={2} fontSize="xs" borderRadius="sm" whiteSpace="nowrap" bg={on ? "white" : "transparent"} boxShadow={on ? "xs" : "none"}
-            color={on ? "fg.heading" : "fg.subtle"} fontWeight={on ? "semibold" : "normal"} _hover={{ bg: on ? "white" : "gray.100" }}
+            h="22px" px={2.5} fontSize="11px" borderRadius="sm" whiteSpace="nowrap" bg={on ? "white" : "transparent"} boxShadow={on ? "xs" : "none"}
+            color={on ? COLOUR[key] : "gray.600"} fontWeight="700" _hover={{ bg: on ? "white" : "gray.100" }}
           >
-            {label}{count(key) !== "" && <Text as="span" color="fg.subtle" fontWeight="normal"> {count(key)}</Text>}
+            {label}{count(key) !== "" && <Text as="span" fontSize="10px" fontWeight="600" opacity={0.7}> {count(key)}</Text>}
           </Box>
         );
       })}

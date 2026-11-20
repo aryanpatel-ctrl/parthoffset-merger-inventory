@@ -1,7 +1,7 @@
 /**
  * Organisation and Shifts (feature 1 of the audit, owner 2026-11-06): every control of both screens used in a real browser:
  * edit the company, add and change a plant, add, change, deactivate and activate a location, a refusal shown, add and
- * change a shift, deactivate it, and Show inactive.
+ * change a shift, deactivate it, see it under the Inactive tab, and activate it.
  */
 import { test, expect } from "./fixtures";
 
@@ -53,25 +53,34 @@ test("Organisation: company, plant and location edited on the screen; deactivati
   await saved(page, "Give a reason");
 });
 
-test("Shifts: added, changed, deactivated, seen with Show inactive, activated", async ({ page }) => {
+test("Shifts: added, changed, deactivated, seen under Inactive, activated", async ({ page }) => {
+  // The Job Sheet Preparation list (owner 2026-11-17): Create, the row's Actions ⋮ › Edit, the All / Active / Inactive tabs
+  const modal = page.locator(".chakra-modal__content");
+  const tab = (name) => page.getByTestId("shifts-tabs").getByRole("button", { name, exact: true }).click();
   await page.goto("/admin/shifts");
-  await page.getByRole("button", { name: "Add shift" }).click();
-  await dialog(page).getByLabel("Name").fill("General");
-  await dialog(page).getByLabel("Starts").fill("09:00");
-  await dialog(page).getByLabel("Ends").fill("18:00");
-  await dialog(page).getByRole("button", { name: "Save" }).click();
+  await page.getByRole("button", { name: "Create" }).click();
+  await expect(modal.getByText("Add shift")).toBeVisible();
+  await modal.getByLabel("Name").fill("General");
+  await modal.getByLabel("Starts").fill("09:00");
+  await modal.getByLabel("Ends").fill("18:00");
+  await modal.getByRole("button", { name: "Save" }).click();
   const row = page.getByRole("row").filter({ hasText: "General" });
   await expect(row).toContainText("09:00");
 
-  await row.getByRole("button", { name: "Change" }).click();
-  await dialog(page).getByLabel("Ends").fill("17:30");
-  await dialog(page).getByRole("button", { name: "Save" }).click();
+  await row.getByRole("button", { name: "Actions" }).click();
+  await page.locator(".chakra-popover__content:visible").getByRole("button", { name: "Edit", exact: true }).click();
+  await modal.getByLabel("Ends").fill("17:30");
+  await modal.getByRole("button", { name: "Save" }).click();
   await expect(row).toContainText("17:30");
 
   await row.getByRole("button", { name: "Deactivate" }).click();
+  await saved(page, "General is inactive");
   await expect(row).toHaveCount(0);
-  await page.getByText("Show inactive").click();
-  await expect(row).toContainText("Inactive");
+  await tab("Inactive");
+  await expect(row.locator('[data-status="inactive"]')).toHaveText("Inactive");
   await row.getByRole("button", { name: "Activate" }).click();
-  await expect(row).toContainText("Active");
+  await saved(page, "General is active");
+  await expect(row).toHaveCount(0);
+  await tab("Active");
+  await expect(row.locator('[data-status="active"]')).toHaveText("Active");
 });

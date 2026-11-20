@@ -38,8 +38,10 @@ export class HeldInService {
       const [itemId, plantId] = key.split('|');
       const { issueLocationId } = await this.storage.of(ctx, { plantId, item: { id: itemId, itemType: types.get(itemId) ?? '' } });
       const ordered = issueOrderOf(lots.get(key) ?? [], { askedLocationId: null, askedBatch: null, issueLocationId });
+      const chosen = await this.reservations.chosenLotsOf(ctx, a.demands.map((d) => d.lineId));
       const placed = placeHolds(ordered, a.demands.map((d) => ({
         lineId: d.lineId, number: d.number, reserved: a.reserved.get(d.lineId) ?? 0, quantity: d.quantity, own: d.own, ownBatches: (ownLots.get(d.lineId) ?? []).map((l) => l.batch),
+        chosen: (chosen.get(d.lineId) ?? []).map((l) => l.batch),
       })));
       for (const p of placed) {
         if (p.reserved <= 0) continue;

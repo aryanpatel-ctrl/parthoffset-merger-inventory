@@ -3,9 +3,7 @@
  * advance purchase's purpose, the same item twice, a rejected line accepted by its requester.
  */
 import { describe, expect, test } from 'vitest';
-import {
-  allocate, assertNoRepeatedLine, checkAcceptRejection, checkPurpose, checkReview, lineFigures, mrOutcome, rejectionOpen, repeatedLine, specificationKey, stillToIssue, URGENCY_RANK, urgencyOf,
-} from '../../src/modules/stock/domain/mr-rules';
+import { allocate, assertNoRepeatedLine, checkAcceptRejection, checkPurpose, checkReview, issueRoomOf, lineFigures, mrOutcome, rejectionOpen, repeatedLine, specificationKey, stillToIssue, URGENCY_RANK, urgencyOf, stockCapOf } from '../../src/modules/stock/domain/mr-rules';
 
 describe('urgency (the current app\'s urgencyLevel, owner decision 2026-10-31)', () => {
   test('normal, high or critical (any case); none given: normal; critical first in the buying queue', () => {
@@ -111,5 +109,41 @@ describe('accepting a rejected line', () => {
     expect(() => checkAcceptRejection(mr('approved'), ['b', 'b'])).toThrow('Line 2 is given twice');
     expect(() => checkAcceptRejection(mr('approved'), ['a'])).toThrow('Line 1 (Art Card) is not a rejected line waiting for you');
     expect(() => checkAcceptRejection(mr('approved'), ['c'])).toThrow('Line 3 (Process Cyan) is not a rejected line waiting for you');
+  });
+});
+
+describe('the over-issue allowance (owner 2026-11-17: a whole ream, a whole tin)', () => {
+  const line = { quantity: 1000, decision: 'approved' as const, approvedQty: null, issuedQty: 0, reorderedQty: 0 };
+  test('0%: never more than the line still needs; 5%: its still to issue and 5% of what it asks', () => {
+    expect(issueRoomOf(line, 0)).toBe(1000);
+    expect(issueRoomOf(line, 5)).toBe(1050);
+    // 980 issued: 20 still needed, 70 with 5%; an approved quantity is what it asks
+    expect(issueRoomOf({ ...line, issuedQty: 980 }, 5)).toBe(70);
+    expect(issueRoomOf({ ...line, approvedQty: 800, issuedQty: 300 }, 10)).toBe(580);
+    // Already over: nothing more
+    expect(issueRoomOf({ ...line, issuedQty: 1060 }, 5)).toBe(0);
+  });
+  test('a line not approved takes nothing; a negative % counts as 0', () => {
+    expect(issueRoomOf({ ...line, decision: 'pending' as never }, 5)).toBe(0);
+    expect(issueRoomOf({ ...line, decision: 'rejected' as never }, 5)).toBe(0);
+    expect(issueRoomOf(line, -10)).toBe(1000);
+  });
+});
+
+describe('the reviewer\'s choice of stock (owner 2026-11-19): a line holds free stock only up to what it needs less what is still to be bought', () => {
+  test('its cap: none chosen, no limit; bought goods received count against what is still to be bought', () => {
+    expect(stockCapOf(1200, null, 0)).toBeNull();
+    expect(stockCapOf(1200, 300, 0)).toBe(900);
+    expect(stockCapOf(1200, 300, 100)).toBe(1000);
+    expect(stockCapOf(1200, 300, 500)).toBe(1200);
+    expect(stockCapOf(100, 300, 0)).toBe(0);
+  });
+
+  test('allocate: a capped line takes its own goods, then free stock up to its cap; the stock left goes on down the queue', () => {
+    const { reserved, free } = allocate(1500, [{ lineId: 'a', quantity: 1200, cap: 900 }, { lineId: 'b', quantity: 400 }]);
+    expect([reserved.get('a'), reserved.get('b'), free]).toEqual([900, 400, 200]);
+    const own = allocate(1500, [{ lineId: 'a', quantity: 1200, own: 1000, cap: 900 }, { lineId: 'b', quantity: 400 }]);
+    expect([own.reserved.get('a'), own.reserved.get('b'), own.free]).toEqual([1000, 400, 100]);
+    expect(allocate(500, [{ lineId: 'a', quantity: 1200, cap: 0 }]).reserved.get('a')).toBe(0);
   });
 });

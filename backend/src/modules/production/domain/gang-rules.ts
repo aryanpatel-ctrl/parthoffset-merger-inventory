@@ -1,5 +1,5 @@
 import type { GangCheck as StoredCheck } from '../../../db/schema/production';
-import { OPERATION_KINDS, OperationKind } from '../../masters/domain/operations';
+import { OPERATION_KINDS, OperationCatalogue, OperationKind } from '../../masters/domain/operations';
 import { InkPlate, InkSide, plateWarnings, platesAgainstCard } from './ink-rules';
 import { ProcessColour } from './production-rules';
 import { pageAgainstSheet, Separated, separatedAgainstSheet, SheetSize } from './sheet-checks';
@@ -135,7 +135,7 @@ export const gangChecks = (f: GangFacts): GangCheck[] => [substrate(f), sheet(f)
 export const gangFailures = (checks: GangCheck[]) => checks.filter((c) => c.state === 'fail').flatMap((c) => c.notes.map((n) => `${c.label}: ${n}`));
 
 /** A product's way after shared printing, in words: its own steps, in the operations' order */
-export const streamOf = (asked: OperationKind[]) => {
-  const own = (Object.keys(OPERATION_KINDS) as OperationKind[]).filter((k) => asked.includes(k) && !['printing', 'sheeting', 'gang_separation'].includes(k));
-  return ['Printing', OPERATION_KINDS.gang_separation.label, ...own.map((k) => OPERATION_KINDS[k].label)];
+export const streamOf = (asked: OperationKind[], kinds: OperationCatalogue) => {
+  const own = kinds.codes().filter((k) => asked.includes(k) && !['printing', 'sheeting', 'gang_separation'].includes(k));
+  return ['Printing', OPERATION_KINDS.gang_separation.label, ...own.map((k) => kinds.label(k))];
 };

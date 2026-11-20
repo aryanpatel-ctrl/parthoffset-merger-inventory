@@ -842,7 +842,7 @@ export default function PurchaseOrderForm({ id: propId, isReadOnly, onClose, onS
   const canAmend = isCancelled && !!poData?._id && hasPermission("purchaseOrder_create");
   // Approved, not sent yet, nothing received: still editable; saving sends it back to draft (submit again)
   const canEditApproved = isApprovedPoEditable(poData) && hasPermission("purchaseOrder_update");
-  const canShortClose = poData?.poStatus === "partially_received" && hasPermission("purchaseOrder_approve")
+  const canShortClose = poData?.poStatus === "partially_received" && hasPermission("purchaseOrder_update")
     && (poData.items || []).some((line) => openQtyOf(line) > 0);
   const [shortCloseOpen, setShortCloseOpen] = useState(false);
   const [shortClosing, setShortClosing] = useState(false);

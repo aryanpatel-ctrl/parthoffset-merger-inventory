@@ -80,17 +80,8 @@ const LISTS = [
       { key: "cancelled", label: "Cancelled", statuses: ["cancelled"] },
     ],
   },
-  {
-    name: "material issue", path: "/admin/inventory/material-issue", api: "/inventory/material-issue", group: "Material issue status", model: "MaterialIssue", field: "issueStatus", number: "issueNumber", prefix: "LFMI",
-    docs: [{ status: "draft", n: 2 }, { status: "issued", n: 1 }, { status: "partially_returned", n: 1 }, { status: "returned", n: 2 }, { status: "cancelled", n: 1 }],
-    views: [
-      { key: "draft", label: "Draft", statuses: ["draft"] },
-      { key: "issued", label: "Issued", statuses: ["issued"] },
-      { key: "partly_returned", label: "Partly returned", statuses: ["partially_returned"] },
-      { key: "returned", label: "Returned", statuses: ["returned"] },
-      { key: "cancelled", label: "Cancelled", statuses: ["cancelled"] },
-    ],
-  },
+  // Material Issue left Stores (owner 2026-11-17): its list is Manufacturing's 2 Issue Material, as the Job Sheet list
+  // (its tabs, search and View / Edit are in production-jobs.spec.js and manufacturing-home.spec.js)
   {
     name: "stock transfer", path: "/admin/inventory/stock-transfer", api: "/inventory/stock-transfers", group: "Stock transfer status", model: "StockTransfer", field: "transferStatus", number: "transferNumber", prefix: "LFST",
     docs: [{ status: "draft", n: 2 }, { status: "submitted", n: 3 }, { status: "cancelled", n: 1 }],

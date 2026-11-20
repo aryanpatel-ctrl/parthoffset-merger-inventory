@@ -8,6 +8,7 @@ import type { INestApplication } from '@nestjs/common';
 import { Pool } from 'pg';
 import { afterAll, beforeAll, beforeEach, describe, expect, inject, test } from 'vitest';
 import { OrgService } from '../src/core/org/org.service';
+import { SettingsService } from '../src/core/settings/settings.service';
 import { ItemsService } from '../src/modules/masters/items.service';
 import { GrnService } from '../src/modules/receiving/grn.service';
 import { MrService } from '../src/modules/stock/mr.service';
@@ -116,6 +117,24 @@ describe('material issue slips', () => {
     const mr = await s.approvedMr();
     return s.inT((ctx) => app.get(MrService).get(ctx, mr.id));
   };
+
+  test('the over-issue allowance (owner 2026-11-17: a whole ream): 0% refuses more than the line needs; at 10% the last issue may round up, and the line needs nothing more', async () => {
+    await opening('K1', 5000);
+    const mr = await approved();
+    const paper = mr.lines[0];
+    const slip = (quantity: number) => http().post(MI).set(as('ravi')).send({ mrId: mr.id, issuedTo: s.t.users.ravi.id, lines: [{ mrLineId: paper.id, quantity }] });
+    expect((await slip(3200)).body.message).toBe(`"Art Card - 300 GSM - ITC": only 3000 Sheets requested (still to issue on ${mr.number}); 3200 asked`);
+    await s.inT((ctx) => app.get(SettingsService).set(ctx, 'stock.over_issue_percent', 10));
+    expect((await s.inT((ctx) => app.get(MrService).get(ctx, mr.id))).lines[0]).toMatchObject({ stillToIssue: 3000, issueRoom: 3300 });
+    expect((await slip(3400)).body.message).toBe(`"Art Card - 300 GSM - ITC": only 3000 Sheets requested (still to issue on ${mr.number}), 3300 with the over-issue allowance; 3400 asked`);
+    const made = await slip(3200);
+    expect(made.status).toBe(201);
+    const issued = await http().post(`${MI}/${made.body.data.id}/issue`).set(as('ravi'));
+    expect(issued.status).toBe(201);
+    const after = await s.inT((ctx) => app.get(MrService).get(ctx, mr.id));
+    expect([after.lines[0].issuedQty, after.lines[0].stillToIssue, after.lines[0].issueRoom]).toEqual([3200, 0, 100]);
+    expect(await lots()).toEqual([['Main store', 'K1', 'unrestricted', 1800, 16200]]);
+  });
 
   test('issued lot by lot (the earliest expiry first), never more than the line needs; 5 back to stock; the MR needs them again; cancel refused once something is back', async () => {
     await opening('LATE', 2000, 9, '2027-12-31');

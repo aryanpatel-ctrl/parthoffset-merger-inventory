@@ -87,6 +87,8 @@ export const ForgotPassword = lazyPage(() => import("../../modules/auth/pages/Fo
 export const ResetPassword = lazyPage(() => import("../../modules/auth/pages/ResetPassword"));
 // Artwork approval page opened by the client from the emailed link (public) and the in-app preview
 export const ArtWorkApprovalPage = lazyPage(() => import("../../modules/production/pages/ArtWork/ArtWorkApprovalPage"));
+// The supplier's quote page, opened from the RFQ's email / WhatsApp link (public, no sign-in)
+export const SupplierQuotePage = lazyPage(() => import("../../modules/public/SupplierQuotePage"));
 
 // ---------------- Admin pages ----------------
 // 404 / 403 screens (rarely needed: kept out of the app shell)
@@ -108,11 +110,11 @@ export const PlanningPolicy = lazyPage(() => import("../../modules/master/pages/
 export const StoragePolicy = lazyPage(() => import("../../modules/master/pages/StoragePolicy/StoragePolicy"));
 export const OtherMaterials = lazyPage(() => import("../../modules/master/pages/OtherMaterials/OtherMaterials"));
 export const Reasons = lazyPage(() => import("../../modules/master/pages/Reasons/Reasons"));
+export const NumberSeries = lazyPage(() => import("../../modules/master/pages/NumberSeries/NumberSeries"));
+export const Tools = lazyPage(() => import("../../modules/master/pages/Tools/Tools"));
 export const FloorPeople = lazyPage(() => import("../../modules/master/pages/FloorPeople/FloorPeople"));
-export const OperationStandards = lazyPage(() => import("../../modules/master/pages/OperationStandards/OperationStandards"));
 export const ApprovalRules = lazyPage(() => import("../../modules/master/pages/ApprovalRules/ApprovalRules"));
 export const Routings = lazyPage(() => import("../../modules/master/pages/Routings/Routings"));
-export const MaterialRules = lazyPage(() => import("../../modules/master/pages/MaterialRules/MaterialRules"));
 export const Organisation = lazyPage(() => import("../../modules/master/pages/Organisation/Organisation"));
 export const Shifts = lazyPage(() => import("../../modules/master/pages/Shifts/Shifts"));
 export const SystemSettings = lazyPage(() => import("../../modules/master/pages/SystemSettings/SystemSettings"));
@@ -164,6 +166,8 @@ export const PrintingPlate = lazyPage(() => import("../../modules/process_approv
 export const PrintingPlateForm = lazyPage(() => import("../../modules/process_approval/pages/PrintingPlateUpdateForm"));
 export const CoatingPlateForm = lazyPage(() => import("../../modules/process_approval/pages/CoatingPlateUpdateForm"));
 export const CoatingPlate = lazyPage(() => import("../../modules/process_approval/pages/CoatingPlate"));
+export const ProductionPlanning = lazyPage(() => import("../../modules/manufacturing/pages/ProductionPlanning"));
+export const ProductionPlanDoc = lazyPage(() => import("../../modules/manufacturing/pages/ProductionPlanDoc"));
 export const JobCardGenerate = lazyPage(() => import("../../modules/process_approval/pages/JobCardGenerate"));
 export const JobCardGenerateForm = lazyPage(() => import("../../modules/process_approval/pages/JobCardGenerateForm"));
 export const PendingListing = lazyPage(() => import("../../modules/audit/pages/PendingViews/PendingListing"));
@@ -223,6 +227,11 @@ export const StockLotRedirect = lazyPage(() => import("../../modules/inventory/p
 export const QualityCheck = lazyPage(() => import("../../modules/inventory/pages/QualityCheck"));
 export const QualityCheckDoc = lazyPage(() => import("../../modules/inventory/pages/QualityCheckDoc"));
 export const ProductionJobs = lazyPage(() => import("../../modules/manufacturing/pages/ProductionJobs"));
+export const ManufacturingHome = lazyPage(() => import("../../modules/manufacturing/pages/ManufacturingHome"));
+export const IssueMaterial = lazyPage(() => import("../../modules/manufacturing/pages/IssueMaterial"));
+export const Leftovers = lazyPage(() => import("../../modules/manufacturing/pages/Leftovers"));
+export const ProductionReceipts = lazyPage(() => import("../../modules/manufacturing/pages/ProductionReceipts"));
+export const MachineScreens = lazyPage(() => import("../../modules/manufacturing/pages/MachineScreens"));
 export const ProductionJobDoc = lazyPage(() => import("../../modules/manufacturing/pages/ProductionJobDoc"));
 export const FgQualityChecks = lazyPage(() => import("../../modules/manufacturing/pages/FgQualityChecks"));
 export const FgQualityCheckDoc = lazyPage(() => import("../../modules/manufacturing/pages/FgQualityCheckDoc"));
@@ -231,7 +240,6 @@ export const DowntimeEntryDoc = lazyPage(() => import("../../modules/manufacturi
 export const DowntimeAnalysis = lazyPage(() => import("../../modules/manufacturing/pages/DowntimeAnalysis"));
 export const ManufacturingReports = lazyPage(() => import("../../modules/manufacturing/pages/ManufacturingReports"));
 export const MachinePlanning = lazyPage(() => import("../../modules/manufacturing/pages/MachinePlanning"));
-export const PlantFloor = lazyPage(() => import("../../modules/manufacturing/pages/PlantFloor"));
 export const ScrapYard = lazyPage(() => import("../../modules/manufacturing/pages/ScrapYard"));
 export const QcCheckLists = lazyPage(() => import("../../modules/manufacturing/pages/QcCheckLists"));
 export const ProcessQcDoc = lazyPage(() => import("../../modules/manufacturing/pages/ProcessQcDoc"));

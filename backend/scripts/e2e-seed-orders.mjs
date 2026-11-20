@@ -40,9 +40,9 @@ export const orderSeeds = ({ requirePlatform, app, asAdmin, legacyId }) => {
     routings: get('./dist/modules/masters/routings.service.js', 'RoutingsService'),
     steps: get('./dist/modules/process-steps/process-steps.service.js', 'ProcessStepsService'),
     mrs: get('./dist/modules/stock/mr.service.js', 'MrService'),
-    rules: get('./dist/modules/masters/material-rules.service.js', 'MaterialRulesService'),
     ledger: get('./dist/modules/stock/stock-ledger.service.js', 'StockLedgerService'),
     docs: get('./dist/core/documents/documents.service.js', 'DocumentService'),
+    opTypes: get('./dist/modules/masters/operation-types.service.js', 'OperationTypesService'),
   };
   const L = legacyId;
   const named = (list, name) => list.data.find((r) => String(r.name).trim().toLowerCase() === name.toLowerCase());
@@ -126,10 +126,10 @@ export const orderSeeds = ({ requirePlatform, app, asAdmin, legacyId }) => {
       const otherPress = await svc.machines.create(ctx, { name: 'Komori E2E', machineType: 'Printing', operationKinds: ['printing'], maxColours: 6, speedPerHour: 4000, makeReadyMinutes: 60 });
       const bench = await svc.machines.create(ctx, { name: 'Finishing Bench E2E', machineType: 'Finishing', operationKinds: ['guillotine', 'pasting', 'folding', 'packing'], speedPerHour: 6000, makeReadyMinutes: 10 });
       const step = (operation) => ({ operation, workCentreId: bench.id, required: true });
-      // Its routing always pastes: an approved rule says what glue that uses, or its demand stays incomplete and Release stops
+      // Its routing always pastes: the glue is typed on its Job Card (owner 2026-11-17), 2.5 Kg per 1,000 pieces
       const glue = await svc.items.create(ctx, { itemType: 'other', name: `Carton Glue E2E ${Date.now() % 100000}`, stockUom: 'Kg' });
-      const rule = await svc.rules.create(ctx, { operation: 'pasting', itemId: glue.id, basis: 'per_piece', quantity: 2.5, ratePer: 1000, uom: 'Kg' });
-      await svc.rules.approve(ctx, rule.id);
+      // This factory keeps its glue as Other: its Process Master says pasting needs Other (owner 2026-11-19, a setting)
+      await svc.opTypes.setNeeds(ctx, 'pasting', { materials: ['other'] });
       await svc.ledger.post(ctx, { lines: [{ movementType: 'opening', itemId: glue.id, storageLocationId, quantity: 100, rate: 1 }] });
       await svc.routings.create(ctx, who, { categoryId: m.box.id, plantId, steps: [{ operation: 'printing' }, step('guillotine'), step('pasting'), step('folding'), step('packing')] });
       const [order] = await svc.orders.create(ctx, { plantId, orderModeId: m.email.id, clientId: m.client.id, productId: m.product.id, paperTypeId: m.artCard.id, quantity, artworkNumber: `AWF-${Date.now() % 100000000}` });
@@ -146,6 +146,7 @@ export const orderSeeds = ({ requirePlatform, app, asAdmin, legacyId }) => {
       await svc.sheets.complete(ctx, sheet.id, { withoutPdfReason: 'E2E seed: no imposed PDF, inks at 1 Kg a colour' });
       cards += 1;
       const card = await svc.cards.generate(ctx, { jobSheetId: sheet.id, number: `JC-E2E-${cards}` });
+      await svc.cards.addMaterial(ctx, card.id, { itemId: glue.id, quantity: Math.ceil(quantity * 2.5) / 1000, remark: 'Pasting' });
       const plate = await svc.steps.makeFromSheet(ctx, { jobSheetId: sheet.id, kind: 'printing_plate' });
       await ctx.tx.execute(sql`update documents set status = 'done' where id = ${plate.steps[0].id}`);
       // The job's demand: made with the card and approved, it holds the stock as it comes. With its MR made from Material

@@ -536,14 +536,16 @@ describe('reusable tools', () => {
     const first = await fullOrder({ artworkNumber: 'PNT-40' });
     const foils = await one((await plan([{ artworkId: first.aw, ups: 6, productionQty: 10000 }])).id, 'foils');
     await send(foils.id, { fileUrl: DRIVE });
-    await inT((ctx) => steps().markDone(ctx, foils.id, { note: 'block received' }));
-    const { tool } = await inT((ctx) => steps().registerTool(ctx, foils.id, { code: 'FB-7', ups: null }));
-    expect([tool.kind, tool.ups, tool.productId]).toEqual(['foils_block', null, t.product]);
+    // Received: its block goes into the Tool master by itself, coded with the step's number (owner 2026-11-19)
+    const received = await inT((ctx) => steps().markDone(ctx, foils.id, { note: 'block received' }));
+    const tool = await inT((ctx) => app.get(ToolsService).get(ctx, received.toolId as string));
+    expect([tool.kind, tool.code, tool.ups, tool.productId, tool.sourceStepId]).toEqual(['foils_block', foils.number, null, t.product, foils.id]);
+    expect(await refusal(inT((ctx) => steps().registerTool(ctx, foils.id, { code: 'FB-7' })))).toBe(`${foils.number} already has its tool ${foils.number}`);
     const repeat = await fullOrder({ artworkKind: 'repeat', artworkNumber: 'PNT-40' });
     const sheet = await plan([{ artworkId: repeat.aw, ups: 2, productionQty: 10000 }]);
     // Reused: a repeat (its side with foils; the side without stays new)
     const reused = await one(sheet.id, 'foils');
-    expect([reused.status, reused.tool?.code, reused.details.kind === 'foils' && [reused.details.front.mode, reused.details.back.mode]]).toEqual(['reused', 'FB-7', ['repeat', 'new']]);
+    expect([reused.status, reused.tool?.code, reused.details.kind === 'foils' && [reused.details.front.mode, reused.details.back.mode]]).toEqual(['reused', foils.number, ['repeat', 'new']]);
     // A new block after all: new again, recorded
     const again = await inT((ctx) => steps().makeNew(ctx, reused.id, 'block cracked'));
     expect([again.status, again.toolId, again.details.kind === 'foils' && again.details.front.mode]).toEqual(['pending', null, 'new']);
@@ -551,9 +553,28 @@ describe('reusable tools', () => {
     expect(logged.map((c: { field: string }) => c.field)).toEqual(['toolId', 'details']);
     const emboss = await one(sheet.id, 'emboss');
     expect(emboss.status).toBe('pending');
-    expect(await refusal(inT((ctx) => steps().reuse(ctx, emboss.id, { toolId: tool.id })))).toBe(`FB-7 is a foils block: ${emboss.number} needs a emboss block`);
+    expect(await refusal(inT((ctx) => steps().reuse(ctx, emboss.id, { toolId: tool.id })))).toBe(`${foils.number} is a foils block: ${emboss.number} needs a emboss block`);
     const plate = await one(sheet.id, 'printing_plate');
-    expect(await refusal(inT((ctx) => steps().reuse(ctx, plate.id, { toolId: tool.id })))).toBe(`A printing plate has no reusable tool (${plate.number})`);
+    expect(await refusal(inT((ctx) => steps().reuse(ctx, plate.id, { toolId: tool.id })))).toBe(`${foils.number} is a foils block: ${plate.number} needs a printing plate`);
+  });
+
+  test('a printing plate received goes into the Tool master by itself (owner 2026-11-19); taken back it leaves use, received again it is back; a repeat order reuses it; a ganged sheet\'s shared plate is entered by hand', async () => {
+    const first = await fullOrder({ artworkNumber: 'PNT-41' });
+    const plate = await one((await plan([{ artworkId: first.aw, ups: 6, productionQty: 10000 }])).id, 'printing_plate');
+    const done = await inT((ctx) => steps().markDone(ctx, plate.id, { note: 'plates received' }));
+    const tool = await inT((ctx) => app.get(ToolsService).get(ctx, done.toolId as string));
+    expect([tool.kind, tool.code, tool.ups, tool.productId, tool.artworkNumber, tool.status]).toEqual(['printing_plate', plate.number, 6, t.product, 'PNT-41', 1]);
+    // A wrong Received taken back: its plate leaves use; received again: the same plate, active
+    const back = await inT((ctx) => steps().undoDone(ctx, plate.id, 'wrong job, not in yet'));
+    expect([back.status, back.toolId]).toEqual(['pending', null]);
+    expect((await inT((ctx) => app.get(ToolsService).get(ctx, tool.id))).status).toBe(0);
+    const again = await inT((ctx) => steps().markDone(ctx, plate.id, {}));
+    expect([again.toolId, (await inT((ctx) => app.get(ToolsService).get(ctx, tool.id))).status]).toEqual([tool.id, 1]);
+    // A repeat order of the design at the same UPS reuses the plate (no vendor); then its Received can't be taken back
+    const repeat = await fullOrder({ artworkKind: 'repeat', artworkNumber: 'PNT-41' });
+    const reused = await make((await plan([{ artworkId: repeat.aw, ups: 6, productionQty: 10000 }])).id, 'printing_plate');
+    expect([reused.steps[0].status, reused.steps[0].tool?.code]).toEqual(['reused', plate.number]);
+    expect(await refusal(inT((ctx) => steps().undoDone(ctx, plate.id, 'checking the undo')))).toBe(`Can't take back ${plate.number}: its tool ${plate.number} is reused by another step`);
   });
 });
 

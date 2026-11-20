@@ -239,7 +239,8 @@ export class PurchasingListsService {
     const overdueFlag = flagOf(query.overdue, 'Overdue');
     const holdFlag = flagOf(query.onHold, 'On hold');
     const views = {
-      draft: and(eq(status, 'draft'), not(held)), sent: and(eq(status, 'sent'), not(held)), partly_received: and(eq(status, 'partially_received'), not(held)),
+      // Not sent yet: a draft, or one waiting for (or given) its approval
+      draft: and(inArray(status, ['draft', 'pending_approval', 'approved']), not(held)), sent: and(eq(status, 'sent'), not(held)), partly_received: and(eq(status, 'partially_received'), not(held)),
       on_hold: held, overdue, received: inArray(status, ['received', 'closed']),
     };
     const common = and(
@@ -328,7 +329,7 @@ export class PurchasingListsService {
       select distinct on (hpl.item_id, hp.company_id) hpl.item_id, hp.company_id, hp.supplier_id, coalesce(hp.supplier_snapshot->>'name', sp.name) as supplier_name, hpd.number as po_number, hpl.rate, hpl.uom,
         (coalesce(hp.sent_at, hp.created_at) at time zone c.time_zone)::date::text as bought_on
       from po_lines hpl join purchase_orders hp on hp.id = hpl.po_id join documents hpd on hpd.id = hp.id join suppliers sp on sp.id = hp.supplier_id join companies c on c.id = hp.company_id
-      where hpl.item_id in ${[...new Set(rows.map((r) => r.item_id))]} and hp.company_id in ${[...new Set(rows.map((r) => r.company_id))]} and hpd.status not in ('draft', 'cancelled') and hpl.status <> 'cancelled'
+      where hpl.item_id in ${[...new Set(rows.map((r) => r.item_id))]} and hp.company_id in ${[...new Set(rows.map((r) => r.company_id))]} and hpd.status not in ('draft', 'pending_approval', 'approved', 'cancelled') and hpl.status <> 'cancelled'
       order by hpl.item_id, hp.company_id, coalesce(hp.sent_at, hp.created_at) desc, hpd.number desc`);
     return new Map(found.map((x) => [`${x.item_id}|${x.company_id}`, x]));
   }

@@ -1,5 +1,7 @@
 import { Injectable } from '@nestjs/common';
-import { and, asc, eq, ne } from 'drizzle-orm';
+import { and, asc, eq, ilike, inArray, ne, or } from 'drizzle-orm';
+import { sortOf } from '../../common/list-sort';
+import { likeText } from '../../common/like';
 import { AuditService } from '../../core/audit/audit.service';
 import { diff } from '../../core/audit/diff';
 import { DomainError } from '../../core/domain-error';
@@ -88,13 +90,18 @@ export class ReasonsService {
     return { ...rest, kindLabel: REASON_KINDS[r.kind as keyof typeof REASON_KINDS] };
   }
 
-  /** ?kind=waste: one kind's (active unless ?status=all), by code */
-  async list(ctx: Ctx, query: { kind?: string; status?: string }) {
+  /**
+   * ?kind=waste: one kind's (active unless ?status=all), by code. `statuses` (the list's tab: 1, 0) in place of ?status=;
+   * `q` a code or its words; `sort` one of the list's columns
+   */
+  async list(ctx: Ctx, query: { kind?: string; status?: string; statuses?: number[]; q?: string | null; sort?: string | null }) {
+    const q = textOf(query.q);
     const rows = await ctx.tx.select({ id: reasons.id, kind: reasons.kind, code: reasons.code, label: reasons.label, needsNote: reasons.needsNote, status: reasons.status })
       .from(reasons).where(and(
-        query.status === 'all' ? undefined : eq(reasons.status, query.status === '0' ? 0 : 1),
+        query.statuses?.length ? inArray(reasons.status, query.statuses) : query.status === 'all' ? undefined : eq(reasons.status, query.status === '0' ? 0 : 1),
         textOf(query.kind) ? eq(reasons.kind, reasonKindOf(query.kind)) : undefined,
-      )).orderBy(asc(reasons.kind), asc(reasons.code));
+        q ? or(ilike(reasons.code, likeText(q)), ilike(reasons.label, likeText(q))) : undefined,
+      )).orderBy(...sortOf(query.sort, { kind: reasons.kind, kindLabel: reasons.kind, code: reasons.code, label: reasons.label, needsNote: reasons.needsNote, status: reasons.status }, [asc(reasons.kind), asc(reasons.code)]));
     return rows.map((r) => ({ ...r, kindLabel: REASON_KINDS[r.kind as keyof typeof REASON_KINDS] }));
   }
 }

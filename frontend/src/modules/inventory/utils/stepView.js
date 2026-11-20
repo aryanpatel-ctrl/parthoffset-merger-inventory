@@ -389,7 +389,8 @@ export const poPageStepsOf = (po) => {
     { step: 2, label: "Sent to supplier", status: "sent_to_vendor" },
   ];
   if (status === "cancelled") return { steps, currentStep: 0, maxStep: 2, reachedStep: po?.sentToVendorAt ? 2 : 1 };
-  if (["draft", "pending_approval"].includes(status)) return { steps, currentStep: 1, maxStep: 2, reachedStep: 1 };
+  // Waiting for its approval, or approved and not sent yet (an Approval Rule, owner 2026-11-17): still the Draft PO step
+  if (["draft", "pending_approval"].includes(status) || (status === "approved" && !po?.sentToVendorAt)) return { steps, currentStep: 1, maxStep: 2, reachedStep: 1 };
   if (["received", "closed"].includes(status)) return { steps, currentStep: 3, maxStep: 2, reachedStep: 2 };
   return { steps, currentStep: 2, maxStep: 2, reachedStep: 2 };
 };

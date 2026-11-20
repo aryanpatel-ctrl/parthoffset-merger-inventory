@@ -317,6 +317,32 @@ describe('sales order bookings', () => {
     expect((await owner.query(`select status from documents where id = $1`, [aw])).rows[0].status).toBe('cancelled');
   });
 
+  test('a product\'s usual specs (owner 2026-11-17): set on the master, wrong ones refused; a first SOB takes its style and grain; its approved SOB fills what is empty; a repeat order\'s SOB starts as the last approved one', async () => {
+    const products = app.get(ProductsService);
+    const setSpecs = (input: Parameters<ProductsService['update']>[2]) => inT((ctx) => products.update(ctx, t.boxProduct2, input));
+    expect(await refusal(setSpecs({ boxStyle: 'Pillow' }))).toBe('The box style is one of: RTI, Auto Lock Bottom, Crash Lock Bottom, Universal, Mailer Box, Other');
+    expect(await refusal(setSpecs({ boardDirection: 'diagonal' }))).toBe('The grain is along the length or along the width');
+    expect(await refusal(setSpecs({ ups: 0 }))).toBe('The usual UPS is a whole number from 1 to 500');
+    await setSpecs({ boardDirection: 'along_width' });
+    // A first SOB: its style and grain from the product (the style not set yet)
+    const first = (await complete((await one({ productId: t.boxProduct2 })).id)).sob;
+    expect(first).toMatchObject({ boardDirection: 'along_width', boxStyle: null, dieCut: false });
+    await inT((ctx) => sobs().update(ctx, first.id, { processSide: 'front', front, boxStyle: 'Mailer Box', boardDirection: 'along_length', dieCut: true, folding: true }));
+    await inT((ctx) => flow().completeSob(ctx, first.id));
+    // Approved: the product learns what it had not (the style); its own grain is kept
+    expect(await inT((ctx) => products.get(ctx, t.boxProduct2))).toMatchObject({ boxStyle: 'Mailer Box', boardDirection: 'along_width', ups: null });
+    const learnt = await owner.query(`select changes from change_log where doc_id = $1 and reason = $2`, [t.boxProduct2, `Its usual specs, from ${first.number}`]);
+    expect(learnt.rows.map((r) => r.changes)).toEqual([[{ field: 'boxStyle', from: null, to: 'Mailer Box' }]]);
+    // A repeat order: its SOB starts as the last approved one, the whole process
+    const repeat = (await complete((await one({ productId: t.boxProduct2, artworkKind: 'repeat', artworkNumber: 'DS-REP-1' })).id)).sob;
+    expect(repeat).toMatchObject({ status: 'pending', processSide: 'front', boxStyle: 'Mailer Box', boardDirection: 'along_length', dieCut: true, folding: true, front: { colors: { c: true, m: true, y: true, k: true } } });
+    const made = await owner.query(`select reason from change_log where doc_id = $1 and action = 'create'`, [repeat.id]);
+    expect(made.rows[0].reason).toBe(`A repeat order: its process from ${first.number}`);
+    // A new design: from the product, not from the last SOB
+    const fresh = (await complete((await one({ productId: t.boxProduct2 })).id)).sob;
+    expect(fresh).toMatchObject({ boxStyle: 'Mailer Box', boardDirection: 'along_width', dieCut: false, processSide: null });
+  });
+
   test('Update Quantity: a reason; one batch takes the new quantity, several are each given and add up to it; the documents made from the order follow (hook) and it is announced (event)', async () => {
     const plain = await complete((await one()).id);
     const uq = (sobId: string, input: { quantity?: number; batches?: { id?: string; name: string; quantity: number }[]; reason?: string }) => inT((ctx) => flow().updateQuantity(ctx, sobId, input));
@@ -711,7 +737,7 @@ describe('the Customer PO record (final flow, step 1)', () => {
 });
 
 describe('a job\'s material on its SOB', () => {
-  test('a process no material rule answers stops nothing: the SOB completes, the Job Sheet says it', async () => {
+  test('a laminated process with nothing set up for its film stops nothing: the SOB completes (owner 2026-11-17: the film is typed on its Job Card)', async () => {
     const order = await one();
     await complete(order.id);
     const id = (await inT((ctx) => sobs().openOfOrder(ctx, order.id)))!.id;

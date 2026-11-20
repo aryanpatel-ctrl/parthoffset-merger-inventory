@@ -135,6 +135,17 @@ describe('WhatsApp', () => {
     await expect(refusing.send({ ...W.poHoldNotice({ supplierName: 'x', number: 'PO-1', companyName: 'y', kind: 'held' }), to: '919825012345', language: 'en' })).rejects.toMatchObject({ temporary: false });
   });
 
+  test('another approved version of a template (WHATSAPP_TEMPLATE_NAMES): sent under its name, the rest as they are', async () => {
+    expect(env({ WHATSAPP_TEMPLATE_NAMES: 'rfq_request=rfq_request_v2, rfq_reminder=rfq_reminder_v2' }).WHATSAPP_TEMPLATE_NAMES).toEqual({ rfq_request: 'rfq_request_v2', rfq_reminder: 'rfq_reminder_v2' });
+    expect(() => env({ WHATSAPP_TEMPLATE_NAMES: 'rfq_request' })).toThrow(/not a template name pair: rfq_request/);
+    const sent: string[] = [];
+    const fake = async (_url: string, init: { body: string | FormData }) => { sent.push(JSON.parse(String(init.body)).template.name); return { ok: true, status: 200, json: async () => ({ messages: [{ id: 'wamid.2' }] }) }; };
+    const meta = new MetaCloudWhatsApp({ phoneNumberId: '123', token: 't', version: 'v23.0', base: 'http://127.0.0.1:9', names: { rfq_request: 'rfq_request_v2' } }, fake);
+    await meta.send({ ...W.rfqRequest({ supplierName: 's', companyName: 'c', number: 'RFQ-1', lines: [], quoteDeadline: '2026-11-04', linkPath: '/public/supplier-quote/acme/abc' }), to: '919825012345', language: 'en' });
+    await meta.send({ ...W.poHoldNotice({ supplierName: 'x', number: 'PO-1', companyName: 'y', kind: 'held' }), to: '919825012345', language: 'en' });
+    expect(sent).toEqual(['rfq_request_v2', 'po_on_hold']);
+  });
+
   test('the eleven approved templates: each builder fits its shape; values without new lines', () => {
     const link = '/public/supplier-quote/acme/abc';
     const built = [

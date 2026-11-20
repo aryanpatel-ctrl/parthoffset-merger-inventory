@@ -6,13 +6,14 @@ import { WorkflowService } from '../../../core/workflow/workflow.service';
 import { Ctx, DbService } from '../../../db/db.service';
 import { approvalRules, categories, companies, machines, plants, products, routings } from '../../../db/schema';
 import { Auth, RequirePermission } from '../../../modules/auth/auth.guard';
-import { OPERATION_KIND_LIST, OPERATION_KINDS } from '../../../modules/masters/domain/operations';
+import { OperationTypesService } from '../../../modules/masters/operation-types.service';
 import { RoutingsService } from '../../../modules/masters/routings.service';
 import { catalogueByModule, rightOf } from '../../../modules/users/domain/permission-catalogue';
 import { CompatController, CompatError, oldOk } from '../../compat-http';
 import { platformId } from '../../compat-ids';
 import { mongoIds, OldPage } from '../../compat-shapes';
 import { idIn, optionalIdIn, pageOf, read, run } from '../shared';
+import { masterListAsk } from './master-list-ask';
 
 const NOT_FOUND = 'Not found (removed in the meantime?). Reload the page.';
 const text = (v: unknown) => (typeof v === 'string' ? v : undefined);
@@ -94,7 +95,7 @@ export class CompatApprovalRulesController {
 /** The Routings screen, on RoutingsService: its rights per plant and its step rules (domain/operations) are the service's. It shows the plant's standard routing and leaves it to the Process Master */
 @CompatController('inventory/routings')
 export class CompatRoutingsController {
-  constructor(private readonly db: DbService, private readonly routings: RoutingsService) {}
+  constructor(private readonly db: DbService, private readonly routings: RoutingsService, private readonly opTypes: OperationTypesService) {}
 
   /** Steps as the screen sends them: an operation's work centre, if it has one, as the platform's id */
   private steps = async (ctx: Ctx, value: unknown) => {
@@ -104,14 +105,14 @@ export class CompatRoutingsController {
     return out;
   };
 
-  /** What the form chooses from: the plants, the fixed list of operations in the floor's order, the categories */
+  /** What the form chooses from: the plants, the process types in the floor's order (the factory's own too), the categories */
   @Get('options')
   @RequirePermission('routing_read')
   async options(@Auth() who: Principal) {
     return oldOk('Routing options', await read(this.db, who, async (ctx) => mongoIds({
       plants: await ctx.tx.select({ id: plants.id, name: plants.name }).from(plants).where(eq(plants.status, 1)).orderBy(asc(plants.code)),
       mainPlantId: (await mainPlant(ctx))?.plantId ?? null,
-      operations: OPERATION_KIND_LIST.map((code) => ({ code, label: OPERATION_KINDS[code].label, stage: OPERATION_KINDS[code].stage, askedWhen: OPERATION_KINDS[code].askedWhen })),
+      operations: (await this.opTypes.catalogue(ctx)).list({ activeOnly: true }).map((k) => ({ code: k.code, label: k.label, stage: k.stage, askedWhen: k.askedWhen, builtIn: k.builtIn })),
       categories: await ctx.tx.select({ id: categories.id, name: categories.name }).from(categories).where(eq(categories.status, 1)).orderBy(asc(categories.name)),
     })));
   }
@@ -124,17 +125,31 @@ export class CompatRoutingsController {
       .where(and(eq(products.categoryId, await idIn(ctx.tx, categories, categoryId, 'Category not found')), eq(products.status, 1))).orderBy(asc(products.name)))));
   }
 
-  /** Every routing with its steps; ?status=all: inactive ones too */
+  /**
+   * Every routing with its steps; ?status=all: inactive ones too. The Job Sheet style list's words (owner 2026-11-17):
+   * its tab as ?filter= on routingStatus (active, inactive), ?search= (its plant's, category's or product's name), a page of them
+   */
   @Get()
   @RequirePermission('routing_read')
-  async list(@Auth() who: Principal, @Query('status') status?: string) {
+  async list(@Auth() who: Principal, @Query() query: Record<string, unknown>) {
+    const ask = masterListAsk(query, 'routingStatus');
     return oldOk('Routings', await read(this.db, who, async (ctx) => {
-      const page = await pageOf<{ id: string }>({ page: 1, limit: 5000 }, (p, limit) => this.routings.list(ctx, { status: status === 'all' ? 'all' : undefined, page: String(p), limit: String(limit) }) as Promise<OldPage<{ id: string }>>);
+      const status = ask.status === 'all' ? 'all' : undefined;
+      const page = await pageOf<{ id: string }>(ask.layout ? query : { page: 1, limit: 5000 }, (p, limit) => this.routings.list(ctx, ask.layout
+        ? { statuses: ask.statuses.length ? ask.statuses : [0, 1], q: ask.q ?? undefined, page: String(p), limit: String(limit) }
+        : { status, page: String(p), limit: String(limit) }) as Promise<OldPage<{ id: string }>>);
       // One after the other: the reads share the request's transaction
       const rows = [];
       for (const r of page.data) rows.push(await this.routings.get(ctx, r.id));
-      return mongoIds(rows);
+      return ask.layout ? { data: mongoIds(rows), pagination: page.pagination } : mongoIds(rows);
     }));
+  }
+
+  /** One routing with its steps (the list's View) */
+  @Get(':id')
+  @RequirePermission('routing_read')
+  async one(@Auth() who: Principal, @Param('id') id: string) {
+    return oldOk('Routing', await read(this.db, who, async (ctx) => mongoIds(await this.routings.get(ctx, await platformId(ctx.tx, routings, id, NOT_FOUND)))));
   }
 
   @Post()

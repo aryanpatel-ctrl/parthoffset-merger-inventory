@@ -4,7 +4,7 @@ import { tenants, users } from './core';
 import { documents } from './documents';
 import { items } from './masters';
 import { plants } from './org';
-import { machines } from './production-masters';
+import { floorPeople, machines } from './production-masters';
 import { orderBatches, ordersReceived, salesOrderBookings } from './sales';
 import type { PrintSide } from './sales';
 
@@ -389,7 +389,7 @@ export const jobMaterialDemandLines = pgTable('job_material_demand_lines', {
   uom: text('uom').notNull(),
   requiredStock: numeric('required_stock', { precision: 18, scale: 6 }).notNull(),
   method: text('method').notNull(),
-  // The rule, the Job Sheet or the Ink Calculator, and how it was worked out
+  // The Job Sheet, the Ink Calculator or the Job Card (typed), and how it was worked out
   source: text('source').notNull(),
   how: text('how').notNull(),
 }, (t) => [
@@ -448,6 +448,68 @@ export const jobCardRowBatches = pgTable('job_card_row_batches', {
   index('job_card_row_batches_batch').on(t.tenantId, t.batchId),
   check('job_card_row_batches_figures', sql`${t.ups} >= 0 and (${t.orderQuantity} is null or ${t.orderQuantity} >= 0) and ${t.productionQty} >= 0`),
   foreignKey({ name: 'job_card_row_batches_row_fk', columns: [t.tenantId, t.rowId], foreignColumns: [jobCardRows.tenantId, jobCardRows.id] }),
+]);
+
+/**
+ * What a Job Card uses besides its paper and inks, typed on it (owner 2026-11-17, in place of the material rules): film,
+ * foil, varnish, glue, plates, packing, each a quantity in one of the item's units. Its calculation asks them as they
+ * stand, once for the job; changed only while the card is open.
+ */
+export const jobCardMaterials = pgTable('job_card_materials', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  tenantId: uuid('tenant_id').notNull().references(() => tenants.id),
+  cardId: uuid('card_id').notNull(),
+  itemId: uuid('item_id').notNull(),
+  quantity: numeric('quantity', { precision: 18, scale: 6 }).notNull(),
+  uom: text('uom').notNull(),
+  remark: text('remark'),
+  // The process it is for (Production Planning, owner 2026-11-19): what that process needs before it can start; none
+  // chosen, the first of the job's processes that takes its type
+  operation: text('operation'),
+  createdBy: uuid('created_by'),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+}, (t) => [
+  unique('job_card_materials_tenant_id').on(t.tenantId, t.id),
+  index('job_card_materials_card').on(t.tenantId, t.cardId),
+  index('job_card_materials_item').on(t.tenantId, t.itemId),
+  check('job_card_materials_quantity', sql`${t.quantity} > 0`),
+  foreignKey({ name: 'job_card_materials_card_fk', columns: [t.tenantId, t.cardId], foreignColumns: [jobCards.tenantId, jobCards.id] }),
+  foreignKey({ name: 'job_card_materials_item_fk', columns: [t.tenantId, t.itemId], foreignColumns: [items.tenantId, items.id] }),
+]);
+
+/**
+ * A Job Card's own operations (Production Planning, owner 2026-11-19; ERPNext: the Work Order's Operations table,
+ * copied from the routing and changed while it is a draft): its routing's steps, copied the first time the planner
+ * changes the plan, in the planner's order, with the processes the planner added, the machine and operator chosen for
+ * each and the tools picked. A sheet's step is the whole sheet's (no SOB); a pieces' step is one product's (its SOB).
+ * With no rows the routing is the plan. Changed only while the card is open: the Operation Cards freeze it
+ */
+export const jobCardPlanSteps = pgTable('job_card_plan_steps', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  tenantId: uuid('tenant_id').notNull().references(() => tenants.id),
+  cardId: uuid('card_id').notNull(),
+  seq: integer('seq').notNull(),
+  operation: text('operation').notNull(),
+  sobId: uuid('sob_id'),
+  // From the routing: required there (always planned); added: the planner's own (always planned, may be removed)
+  required: boolean('required').notNull().default(false),
+  added: boolean('added').notNull().default(false),
+  mayRunOutside: boolean('may_run_outside').notNull().default(false),
+  machineId: uuid('machine_id'),
+  operatorId: uuid('operator_id'),
+  toolIds: uuid('tool_ids').array().notNull().default(sql`'{}'::uuid[]`),
+  updatedBy: uuid('updated_by'),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+}, (t) => [
+  unique('job_card_plan_steps_tenant_id').on(t.tenantId, t.id),
+  uniqueIndex('job_card_plan_steps_seq').on(t.cardId, t.seq),
+  index('job_card_plan_steps_card').on(t.tenantId, t.cardId),
+  check('job_card_plan_steps_seq_positive', sql`${t.seq} > 0`),
+  foreignKey({ name: 'job_card_plan_steps_card_fk', columns: [t.tenantId, t.cardId], foreignColumns: [jobCards.tenantId, jobCards.id] }).onDelete('cascade'),
+  foreignKey({ name: 'job_card_plan_steps_sob_fk', columns: [t.tenantId, t.sobId], foreignColumns: [salesOrderBookings.tenantId, salesOrderBookings.id] }),
+  foreignKey({ name: 'job_card_plan_steps_machine_fk', columns: [t.tenantId, t.machineId], foreignColumns: [machines.tenantId, machines.id] }),
+  foreignKey({ name: 'job_card_plan_steps_operator_fk', columns: [t.tenantId, t.operatorId], foreignColumns: [floorPeople.tenantId, floorPeople.id] }),
 ]);
 
 /**

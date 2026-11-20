@@ -170,7 +170,7 @@ export default function CustomerPos() {
       ),
     },
     { key: "due", header: "First due", sort: "delivery", render: (r) => <Text whiteSpace="nowrap">{r.firstDueOn ? formatDate(r.firstDueOn) : ""}</Text> },
-    { key: "status", header: "Status", sort: "status", render: (r) => <ListStatus type="cpo" doc={r} /> },
+    { key: "status", header: "PO Status", sort: "status", render: (r) => <ListStatus type="cpo" doc={r} /> },
   ];
 
   return (
@@ -179,7 +179,7 @@ export default function CustomerPos() {
       <ListReport
         report={report} testId="cpo-list" tabs={TABS} tabsLabel="Customer POs by status"
         search={{ placeholder: "Search PO, client, product or order", label: "Search customer POs" }}
-        actions={mayAdd && <Button size="sm" variant="primary" onClick={() => setForm(blank(choices.plants[0]?._id || ""))}>Add customer PO</Button>}
+        actions={mayAdd && <Button size="xs" h="1.75rem" px={3} bg="#275B9B" color="white" _hover={{ bg: "#1f4a7f" }} onClick={() => setForm(blank(choices.plants[0]?._id || ""))}>Add customer PO</Button>}
         columns={columns} rowTestId={(r) => `po-${r.poNo}`} onRowClick={toggle}
         rowActions={(r) => r.status === "received" && mayAdd && <Button size="xs" variant="primary" isLoading={accepting === r._id} isDisabled={!!accepting && accepting !== r._id} onClick={() => accept(r)}>Accept</Button>}
         rowMenu={(r) => [

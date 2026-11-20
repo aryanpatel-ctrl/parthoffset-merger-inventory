@@ -40,6 +40,7 @@ type Body = Record<string, unknown>;
 const NOT_FOUND = 'Purchase Order not found';
 
 /** A feature of the current app's PO the platform does not have: refused with what to do instead (docs/compat-routes.md) */
+import { inr } from '../rfq/old-rfq';
 const notOnPlatform = (text: string): never => { throw new CompatError(400, text); };
 
 /** The platform's refusal in the current app's words and code (409 / 422 → 400; its own 403 / 404 kept) */
@@ -172,7 +173,10 @@ export class CompatPoController {
       amendedFrom: (await ctx.tx.execute<{ id: string; number: string | null }>(sql`
         select d.id, d.number from document_links k join documents d on d.id = k.from_id where k.to_id = ${po.id} and k.relation = 'amended_as' limit 1`)).rows[0] ?? null,
     };
-    return oldPo(po as unknown as Parameters<typeof oldPo>[0], extras);
+    const shaped = oldPo(po as unknown as Parameters<typeof oldPo>[0], extras);
+    // Waiting for its approval (an Approval Rule stopped it, owner 2026-11-17): the step and why, as its notice says
+    const approval = po.status === 'pending_approval' ? await this.pos.approvalOf(ctx, po.id) : null;
+    return { ...shaped, approval, approvalReason: !approval ? null : `${approval.step}${approval.steps > 1 ? ` (step ${approval.stepNo} of ${approval.steps})` : ''}, an Approval Rule for a PO of ${inr(approval.amount ?? 0)}` };
   }
 
   /** The PO again after an action, in the current shape */
@@ -396,6 +400,8 @@ export class CompatPoController {
       await inOldWords(current, () => this.pos.send(ctx, current.id, via, who, { cc: body?.cc ?? undefined }));
       return this.after(ctx, current.id);
     });
+    // An Approval Rule stopped it: it waits for its approval, not sent
+    if (po.poStatus === 'pending_approval') return oldOk(`Sent for approval: ${po.approvalReason ?? 'an Approval Rule asks it'}. It goes to the supplier once approved.`, { ...po, emailResult: null, whatsappResult: null, sending: false });
     const message = via === 'manual'
       ? 'Purchase order marked as sent. Share it with the supplier.'
       : `${po.poNumber || 'Purchase order'} sent. The ${via === 'whatsapp' ? 'WhatsApp is' : 'email is'} going out now; the status shows on the page.`;
@@ -529,16 +535,35 @@ export class CompatPoController {
       if (current.status !== 'draft') throw new CompatError(400, `Only a draft PO is submitted; ${current.label} is ${String(current.status).replace(/_/g, ' ')}`);
       return this.full(ctx, current);
     });
-    return oldOk('No approval is needed: the PO is ready to send to the supplier (it gets its PO number when sent)', po);
+    return oldOk('The PO is ready: Send to supplier sends it (it gets its PO number then), or has it wait for its approval first when an Approval Rule asks it', po);
   }
 
+  /** Approve a PO an Approval Rule stopped (Approve POs, and its step's right checked by the approval workflow; never one's own PO) */
   @Post(':id/approve')
-  @RequirePermission('purchaseOrder_update')
-  approve() { return notOnPlatform('PO approval is not on the platform: a PO is sent without an approval step'); }
+  @RequirePermission('purchaseOrder_approve')
+  @HttpCode(200)
+  async approve(@Auth() who: Principal, @Param('id') id: string, @Body() body: Body) {
+    const po = await run(this.db, who, async (ctx) => {
+      const current = await this.owned(ctx, who, id, 'purchaseOrder_read');
+      await inOldWords(current, () => this.pos.decide(ctx, who, current.id, 'approve', typeof body?.comment === 'string' ? body.comment : undefined));
+      return this.after(ctx, current.id);
+    });
+    return oldOk(po.poStatus === 'approved' ? `${po.label} is approved: send it to the supplier` : `Approved: ${po.label} waits for its next approval step`, po);
+  }
 
+  /** Reject it: { reason } → back to draft, to be corrected and sent again */
   @Post(':id/reject')
-  @RequirePermission('purchaseOrder_update')
-  reject() { return notOnPlatform('PO approval is not on the platform: a PO is sent without an approval step'); }
+  @RequirePermission('purchaseOrder_approve')
+  @HttpCode(200)
+  async reject(@Auth() who: Principal, @Param('id') id: string, @Body() body: Body) {
+    const reason = typeof body?.reason === 'string' ? body.reason : typeof body?.rejectionReason === 'string' ? body.rejectionReason : '';
+    const po = await run(this.db, who, async (ctx) => {
+      const current = await this.owned(ctx, who, id, 'purchaseOrder_read');
+      await inOldWords(current, () => this.pos.decide(ctx, who, current.id, 'reject', reason));
+      return this.after(ctx, current.id);
+    });
+    return oldOk(`${po.label} is back to draft: ${reason.trim()}`, po);
+  }
 
   /** Revise PO: { reason } → a revision prepared on the PO (the platform's revise; sent with Send to supplier) */
   @Post(':id/revise')

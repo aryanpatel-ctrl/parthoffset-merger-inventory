@@ -1,9 +1,10 @@
 import { Injectable } from '@nestjs/common';
-import { sql } from 'drizzle-orm';
+import { asc, inArray, sql } from 'drizzle-orm';
+import { mrLineLots } from '../../db/schema';
 import { DomainError } from '../../core/domain-error';
 import { SettingsService } from '../../core/settings/settings.service';
 import { Ctx } from '../../db/db.service';
-import { allocate, stillToIssue } from './domain/mr-rules';
+import { allocate, stockCapOf, stillToIssue } from './domain/mr-rules';
 import { roundTo } from '../../common/numbers';
 import { CLOSED_REORDER, MR_RESERVING } from './domain/mr-rules';
 import { inReceiptOrder } from './domain/lot-claims';
@@ -171,8 +172,8 @@ export class ReservationService {
     const dated = byDate.length ? sql`m.plant_id in ${byDate}` : sql`false`;
     // What the line's re-order MRs cover is derived from their lines (the original line is never edited), and a job's
     // re-order line holds in its place: the job's need stays whole, on the two lines together
-    const res = await ctx.tx.execute<{ submitted: boolean; own_only: boolean; line_id: string; mr_id: string; item_id: string; plant_id: string; number: string; quantity: string; decision: string; approved_qty: string | null; issued_qty: string; issued_own_qty: string; reordered_qty: string; held_since: Date | null }>(sql`
-      select l.id as line_id, m.id as mr_id, l.item_id, m.plant_id, d.number, l.quantity, l.decision, l.approved_qty, l.issued_qty, l.issued_own_qty, coalesce(cover.q, 0) as reordered_qty,
+    const res = await ctx.tx.execute<{ submitted: boolean; own_only: boolean; line_id: string; mr_id: string; item_id: string; plant_id: string; number: string; quantity: string; decision: string; approved_qty: string | null; issued_qty: string; issued_own_qty: string; reordered_qty: string; held_since: Date | null; buy_qty: string | null }>(sql`
+      select l.id as line_id, m.id as mr_id, l.item_id, m.plant_id, d.number, l.quantity, l.decision, l.approved_qty, l.issued_qty, l.issued_own_qty, coalesce(cover.q, 0) as reordered_qty, l.buy_qty,
         coalesce(job.status in ${SUBMITTED}, false) as submitted, coalesce(job.status in ${OWN_ONLY}, false) as own_only, coalesce(l.held_since, l.decided_at) as held_since
       from mr_lines l
       join material_requisitions m on m.id = l.mr_id
@@ -204,6 +205,8 @@ export class ReservationService {
         quantity: r.own_only ? Math.min(toIssue, mine) : toIssue,
         // What it bought and received and has not taken yet comes to it first (allocate)
         own: mine,
+        // The reviewer's choice (owner 2026-11-19): the rest still to be bought is not taken from stock
+        cap: stockCapOf(toIssue, r.buy_qty === null ? null : Number(r.buy_qty), mine + Number(r.issued_own_qty)),
       };
     });
   }
@@ -268,6 +271,16 @@ export class ReservationService {
     return out;
   }
 
+  /** The lots reviewers chose for these lines (owner 2026-11-19), each line's in its order */
+  async chosenLotsOf(ctx: Ctx, lineIds: string[]): Promise<Map<string, { storageLocationId: string; batch: string; quantity: number }[]>> {
+    const out = new Map<string, { storageLocationId: string; batch: string; quantity: number }[]>();
+    const ids = [...new Set(lineIds)];
+    if (!ids.length) return out;
+    const rows = await ctx.tx.select().from(mrLineLots).where(inArray(mrLineLots.lineId, ids)).orderBy(asc(mrLineLots.lineId), asc(mrLineLots.seq));
+    for (const r of rows) out.set(r.lineId, [...(out.get(r.lineId) ?? []), { storageLocationId: r.storageLocationId, batch: r.batch, quantity: Number(r.quantity) }]);
+    return out;
+  }
+
   /**
    * What an issue of an item at a plant for an MR line knows of the lots (owner 2026-11-17): the line's own batches
    * while it still has own goods (received for it, not yet issued), and the batches of the other lines holding own goods
@@ -279,11 +292,18 @@ export class ReservationService {
     if (lineId && !own.has(lineId)) own.set(lineId, { own: (await this.ownOfLines(ctx, [lineId])).get(lineId) ?? 0, number: '' });
     const holding = [...own].filter(([, o]) => o.own > 0).map(([id]) => id);
     const lots = await this.ownLotsOf(ctx, holding);
-    const mine = lineId && (own.get(lineId)?.own ?? 0) > 0 ? (lots.get(lineId) ?? []).map((l) => l.batch) : [];
+    // The lots a reviewer chose (owner 2026-11-19): the line's own claim first; another line's taken last
+    const chosen = await this.chosenLotsOf(ctx, [...own.keys(), ...(lineId ? [lineId] : [])]);
+    const chosenMine = lineId ? (chosen.get(lineId) ?? []).map((l) => l.batch) : [];
+    const mine = [...new Set([...chosenMine, ...(lineId && (own.get(lineId)?.own ?? 0) > 0 ? (lots.get(lineId) ?? []).map((l) => l.batch) : [])])];
     const others = new Map<string, string>();
     for (const id of holding) {
       if (id === lineId) continue;
       for (const l of lots.get(id) ?? []) if (!mine.includes(l.batch) && !others.has(l.batch)) others.set(l.batch, own.get(id)?.number ?? '');
+    }
+    for (const [id, list] of chosen) {
+      if (id === lineId) continue;
+      for (const l of list) if (!mine.includes(l.batch) && !others.has(l.batch)) others.set(l.batch, own.get(id)?.number ?? '');
     }
     return { mine, others };
   }

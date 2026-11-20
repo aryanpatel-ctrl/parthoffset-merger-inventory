@@ -1,0 +1,136 @@
+import { Body, Get, HttpCode, Param, Post, Put, Query } from '@nestjs/common';
+import { asc, eq } from 'drizzle-orm';
+import { Principal } from '../../../core/authz/authz';
+import { DomainError } from '../../../core/domain-error';
+import { Ctx, DbService } from '../../../db/db.service';
+import { machines, operationTypes, plants, suppliers } from '../../../db/schema';
+import { Auth, RequirePermission } from '../../../modules/auth/auth.guard';
+import { STANDARD_SOURCES } from '../../../modules/masters/domain/standard-values';
+import { OperationStandardsService } from '../../../modules/masters/operation-standards.service';
+import { OperationTypesService } from '../../../modules/masters/operation-types.service';
+import { ProcessMasterService } from '../../../modules/masters/process-master.service';
+import { platformId, platformIds } from '../../compat-ids';
+import { CompatController, oldOk } from '../../compat-http';
+import { mongoIds } from '../../compat-shapes';
+import { readAs, runAs } from '../orders-shared';
+
+type Row = Record<string, unknown>;
+const activePlants = (ctx: Ctx) => ctx.tx.select({ id: plants.id, name: plants.name }).from(plants).where(eq(plants.status, 1)).orderBy(asc(plants.name));
+const FIGURES = ['speedPerHour', 'makeReadyMinutes', 'makeReadyWaste', 'runningWastePct'] as const;
+
+/**
+ * The Process Master (owner 2026-11-05; one page since 2026-11-19: Process Types and Operation Standards folded in, in
+ * the Master menu): one row per process; a process opened shows all of it: its basics (a process of the factory's own:
+ * its name and per side), what it needs before it can start, the machines and job workers that run it, and its standard
+ * figures (speed, make-ready, waste) for every plant or one. Saved at once. The machines' rights; the figures are kept
+ * under their own right (operationStandard_update), checked by their service
+ */
+@CompatController('process-master')
+export class CompatProcessMasterController {
+  constructor(
+    private readonly db: DbService,
+    private readonly processes: ProcessMasterService,
+    private readonly types: OperationTypesService,
+    private readonly standards: OperationStandardsService,
+  ) {}
+
+  /** Its standard figures, each process's (every plant's first, then each plant's) */
+  private async figures(ctx: Ctx) {
+    return (await this.standards.list(ctx, {})).map((r) => ({ id: r.id, operation: r.operation, plantId: r.plantId, plantName: r.plantName, speedUnit: r.speedUnit,
+      speedPerHour: r.speedPerHour, makeReadyMinutes: r.makeReadyMinutes, makeReadyWaste: r.makeReadyWaste, runningWastePct: r.runningWastePct, source: r.source, notes: r.notes }));
+  }
+
+  private async view(ctx: Ctx, opts: { all?: boolean } = {}) {
+    const { rows, options } = await this.processes.list(ctx, opts);
+    const figures = await this.figures(ctx);
+    const own = await ctx.tx.select({ id: operationTypes.id, code: operationTypes.code }).from(operationTypes);
+    return {
+      rows: rows.map((r) => ({ ...r, typeId: own.find((o) => o.code === r.code)?.id ?? null, standards: figures.filter((f) => f.operation === r.code) })),
+      options: { ...options, plants: await activePlants(ctx), sources: STANDARD_SOURCES },
+    };
+  }
+
+  private async one(ctx: Ctx, code: string) {
+    const row = (await this.view(ctx, { all: true })).rows.find((r) => r.code === code);
+    if (!row) throw new DomainError(`There is no process "${code}"`, 404);
+    return row;
+  }
+
+  /** The list (?all=1: the factory's own inactive ones too), what its form chooses from */
+  @Get()
+  @RequirePermission('machine_read')
+  async list(@Auth() who: Principal, @Query() query: Row) {
+    return oldOk('Processes fetched successfully', mongoIds(await readAs(this.db, who, (ctx) => this.view(ctx, { all: query.all === '1' || query.all === 'true' }))));
+  }
+
+  @Get(':code')
+  @RequirePermission('machine_read')
+  async get(@Auth() who: Principal, @Param('code') code: string) {
+    return oldOk('Process', mongoIds(await readAs(this.db, who, (ctx) => this.one(ctx, code))));
+  }
+
+  /** A process of the factory's own: its name, where it runs, per side (then its form for the rest) */
+  @Post()
+  @RequirePermission('machine_create')
+  async create(@Auth() who: Principal, @Body() body: Row) {
+    const made = await runAs(this.db, who, async (ctx) => {
+      const t = await this.types.create(ctx, { label: body?.label, stage: body?.stage, perSide: body?.perSide });
+      return this.one(ctx, t.code);
+    });
+    return oldOk(`${made.label} added: choose what it needs and who runs it, then tick it on the SOBs that need it`, mongoIds(made));
+  }
+
+  /**
+   * Everything of one process, saved at once: its name and per side (the factory's own), its needs, its machines and
+   * job workers and where it normally runs, and its standard figures (`standards`: every row kept; a plant's row left
+   * out is removed). A section not sent stays
+   */
+  @Put(':code')
+  @RequirePermission('machine_update')
+  async save(@Auth() who: Principal, @Param('code') code: string, @Body() body: Row) {
+    const saved = await runAs(this.db, who, async (ctx) => {
+      const before = await this.one(ctx, code);
+      if (!before.builtIn && (body?.label !== undefined || body?.perSide !== undefined)) {
+        await this.types.update(ctx, before.typeId as string, { label: body?.label ?? before.label, perSide: body?.perSide ?? before.perSide });
+      }
+      if (['machineIds', 'jobWorkerIds', 'normallyAt', 'needsMaterials', 'needsTools'].some((k) => body?.[k] !== undefined)) {
+        const at = (body?.normallyAt ?? before.normallyAt ?? {}) as Row;
+        await this.processes.set(ctx, code, {
+          needsMaterials: body?.needsMaterials, needsTools: body?.needsTools,
+          machineIds: body?.machineIds === undefined ? before.machines.map((m) => m.id) : await platformIds(ctx.tx, machines, body.machineIds, 'Machine not found'),
+          jobWorkerIds: body?.jobWorkerIds === undefined ? before.jobWorkers.map((v) => v.id) : await platformIds(ctx.tx, suppliers, body.jobWorkerIds, 'Job worker not found'),
+          normallyAt: {
+            kind: at.kind as string,
+            id: !at.id ? null : body?.normallyAt === undefined ? at.id as string : await platformId(ctx.tx, at.kind === 'machine' ? machines : suppliers, at.id, 'Not found'),
+          },
+        });
+      }
+      if (Array.isArray(body?.standards)) {
+        const keep: (string | null)[] = [];
+        for (const f of body.standards as Row[]) {
+          const plantId = f?.plantId ? await platformId(ctx.tx, plants, f.plantId, 'Plant not found') : null;
+          keep.push(plantId);
+          if (FIGURES.every((k) => f?.[k] === null || f?.[k] === undefined || f?.[k] === '')) continue;
+          await this.standards.set(ctx, who, { operation: code, plantId, ...Object.fromEntries(FIGURES.map((k) => [k, f[k] === '' ? null : f[k]])), source: f.source as string | undefined, notes: f.notes as string | null | undefined });
+        }
+        for (const old of before.standards) if (!keep.includes(old.plantId)) await this.standards.remove(ctx, who, old.id, 'Taken off on the Process Master');
+      }
+      return this.one(ctx, code);
+    });
+    return oldOk(`${saved.label} saved`, mongoIds(saved));
+  }
+
+  /** A process of the factory's own made inactive (not offered for new work) or active again */
+  @Post(':code/status')
+  @HttpCode(200)
+  @RequirePermission('machine_update')
+  async status(@Auth() who: Principal, @Param('code') code: string, @Body() body: Row) {
+    const saved = await runAs(this.db, who, async (ctx) => {
+      const before = await this.one(ctx, code);
+      if (before.builtIn) throw new DomainError(`${before.label} is built in: it stays active`, 422);
+      await this.types.setStatus(ctx, before.typeId as string, Number(body?.status));
+      return this.one(ctx, code);
+    });
+    return oldOk(`${saved.label} ${saved.status ? 'is active' : 'is inactive'}`, mongoIds(saved));
+  }
+}

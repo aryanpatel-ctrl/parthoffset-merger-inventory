@@ -22,7 +22,7 @@ import { CompatController, CompatError, oldOk } from '../../compat-http';
 import { mongoIds } from '../../compat-shapes';
 import { parsePaging } from '../../../common/paging';
 import { docOfType, oldPaging, ownedDoc, plantFor, readAs, runAs, listAsked } from '../orders-shared';
-import { batchesOf, loadMasters, orderInputOf, reasonOf, SalesMasters, sobInputOf, timeZoneOf } from './sales-input';
+import { batchesOf, loadMasters, orderInputOf, reasonOf, SalesMasters, sobInputOf, sobRateOf, timeZoneOf } from './sales-input';
 import { orderListAsk, sobListAsk } from './sales-lists';
 import { oldOrder, oldSob, orderMasterIds, PlatformOrder, PlatformSob, quantityLogsOf, sobMasterIds } from './sales-shapes';
 import { asc, eq } from 'drizzle-orm';
@@ -322,6 +322,12 @@ export class CompatSobController extends SalesBase {
           const sob = await this.sobs.get(ctx, uuid);
           const number = typeof body.artWorkNumber === 'string' ? body.artWorkNumber.trim() : '';
           if (number && !sob.order.artworkNumber) await this.orders.update(ctx, sob.order.id, { artworkNumber: number });
+          // The rate is the order's too: one typed on the SOB is saved on its order (2026-11-18: an order with no rate
+          // took none from the SOB, which said "saved"), with its reason when it differs from the product's rate
+          const rate = sobRateOf(body);
+          if (rate !== undefined && rate !== sob.order.rate) {
+            await this.orders.update(ctx, sob.order.id, { rate, ...(typeof body.rateChangeReason === 'string' && body.rateChangeReason.trim() ? { rateChangeReason: body.rateChangeReason.trim() } : {}) });
+          }
           const input = await sobInputOf(ctx, body, await this.sobs.get(ctx, uuid));
           if (Object.keys(input).length) await this.sobs.update(ctx, uuid, input, who);
         }

@@ -33,7 +33,7 @@ const q3 = (n: number) => roundTo(n, 3);
 export interface IssueLineInput { mrLineId?: string; quantity?: number; uom?: string; storageLocationId?: string | null; batch?: string | null; remarks?: string | null }
 export interface IssueInput { mrId?: string; issueDate?: string | null; issuedTo?: string; operatorId?: string | null; departmentId?: string | null; remarks?: string | null; lines?: IssueLineInput[] }
 export interface IssueReturnInput { returnDate?: string | null; lines?: { lineId: string; quantity: number; uom?: string; returnTo?: 'stock' | 'quarantine'; reason?: string }[] }
-export interface IssueListQuery { q?: string; status?: string; mrId?: string }
+export interface IssueListQuery { q?: string; status?: string; mrId?: string; jobsOnly?: boolean }
 
 /**
  * Material issue slips, as the current app (materialIssue.service.js; SAP: goods issue 261 to the order's reservation
@@ -113,7 +113,7 @@ export class MaterialIssueService {
       if (!(typeof l.quantity === 'number' && Number.isFinite(l.quantity) && l.quantity > 0)) throw new DomainError(`"${line.itemName}": the quantity to issue must be more than 0`, 422);
       assertUnitDecimals(l.quantity, unitOf(l.uom || line.uom), `"${line.itemName}"`);
       const quantity = q3(roundTo(await this.items.toStockUnits(ctx, line.itemId, l.quantity, l.uom || line.uom), UNITS[line.uom].decimals));
-      if (q3(quantity - line.stillToIssue) > 0) throw new DomainError(`"${line.itemName}": only ${line.stillToIssue} ${line.uom} requested (still to issue on ${mr.number}); ${quantity} asked`, 422);
+      if (q3(quantity - line.issueRoom) > 0) throw new DomainError(`"${line.itemName}": only ${line.stillToIssue} ${line.uom} requested (still to issue on ${mr.number})${line.issueRoom > line.stillToIssue ? `, ${line.issueRoom} with the over-issue allowance` : ''}; ${quantity} asked`, 422);
       if (l.storageLocationId) {
         const [loc] = await ctx.tx.select({ plantId: storageLocations.plantId, name: storageLocations.name, kind: storageLocations.kind, status: storageLocations.status }).from(storageLocations).where(eq(storageLocations.id, l.storageLocationId)).limit(1);
         if (!loc || loc.plantId !== mr.plantId) throw new DomainError(`"${line.itemName}": issue from ${mr.number}'s own plant's store`, 422);
@@ -550,6 +550,8 @@ export class MaterialIssueService {
     const statuses = (query.status || '').split(',').map((s) => s.trim()).filter(Boolean);
     if (statuses.length) parts.push(inArray(documents.status, statuses));
     if (query.mrId) parts.push(eq(materialIssues.mrId, query.mrId));
+    // A job's issues only (manufacturing's Issue Material, owner 2026-11-17): its MR is a job's
+    if (query.jobsOnly) parts.push(sql`exists (select 1 from material_requisitions jm where jm.id = ${materialIssues.mrId} and jm.job_doc_id is not null)`);
     if (query.q?.trim()) {
       const like = `%${query.q.trim().replace(/[\\%_]/g, (c) => `\\${c}`)}%`;
       parts.push(or(ilike(documents.number, like), sql`exists (select 1 from material_issue_lines il join items i on i.id = il.item_id where il.issue_id = ${materialIssues.id} and i.name ilike ${like})`,

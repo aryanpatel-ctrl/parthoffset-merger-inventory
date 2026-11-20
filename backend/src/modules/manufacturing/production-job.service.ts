@@ -30,7 +30,9 @@ import { sortOf } from '../../common/list-sort';
 import { DateRange, onLocalDays } from '../../common/list-filters';
 import { likeText } from '../../common/like';
 import { EXPORT_PAGING } from '../../common/paging';
+import { OperationTypesService } from '../masters/operation-types.service';
 import { ProductionReceiptService } from './production-receipt.service';
+import { OperationReadinessService } from './operation-readiness.service';
 
 /** The Operation Card's document type (ERPNext: Job Card) */
 export const OPC = 'OPC';
@@ -77,6 +79,8 @@ export class ProductionJobService {
     private readonly planning: MachinePlanningService,
     private readonly holds: JobHoldsService,
     private readonly holdHistory: HoldHistoryService,
+    private readonly opTypes: OperationTypesService,
+    private readonly readiness: OperationReadinessService,
   ) {}
 
   /** The plates, die and blocks its steps need, each made or reused */
@@ -110,6 +114,7 @@ export class ProductionJobService {
 
   /** The check now: what stops Submit to Production, what only warns, and the steps it would make Operation Cards of */
   async check(ctx: Ctx, id: string) {
+    const kinds = await this.opTypes.catalogue(ctx);
     const card = await this.cards.get(ctx, id);
     const plan = await this.plans.of(ctx, card);
     const sheet = await this.sheets.get(ctx, card.sheetId);
@@ -125,21 +130,35 @@ export class ProductionJobService {
     const causes = shortItems.length
       ? await this.holdHistory.shortCauses(ctx, jobMrs.filter((m) => m.status !== 'cancelled').flatMap((m) => m.lines.filter((l) => shortItems.some((x) => x.itemId === l.itemId)).map((l) => ({ id: l.id, itemId: l.itemId }))), card.plantId)
       : new Map<string, string[]>();
+    // Owner 2026-11-19: a material only a later step takes doesn't hold the job back (that step waits for it)
+    const laterOf = new Map<string, string>();
+    const missingTypes: string[] = [];
+    if (plan.operations.length && await this.readiness.eachOperation(ctx, { companyId: card.companyId, plantId: card.plantId })) {
+      const ready = await this.readiness.of(ctx, id, plan.operations.map((o) => ({ key: String(o.seq), seq: o.seq, operation: o.operation, toolSteps: o.toolSteps })));
+      for (const r of ready.values()) missingTypes.push(...r.missing);
+      const first = Math.min(...plan.operations.map((o) => o.seq));
+      const firstShort = new Set(ready.get(String(first))?.shortItems ?? []);
+      for (const o of [...plan.operations].sort((a, b) => a.seq - b.seq)) {
+        if (o.seq === first) continue;
+        for (const itemId of ready.get(String(o.seq))?.shortItems ?? []) if (!firstShort.has(itemId) && !laterOf.has(itemId)) laterOf.set(itemId, kinds.label(o.operation));
+      }
+    }
     const facts: SubmitFacts = {
       artworks: sheet.rows.map((r) => ({ number: r.artworkNumber, status: r.artworkStatus })),
       tools: await this.toolsOf(ctx, card, plan.operations),
       mr: main ? { number: main.number as string, status: main.status, stockComplete } : null,
       mrNotMadeYet: ['draft', 'in_planning'].includes(demand?.status ?? ''),
-      short: shortItems.map((m) => ({ name: m.itemName, short: m.short, uom: m.uom, forStock: forStock.has(m.itemId), causes: causes.get(m.itemId) ?? [] })),
+      short: shortItems.map((m) => ({ name: m.itemName, short: m.short, uom: m.uom, forStock: forStock.has(m.itemId), causes: causes.get(m.itemId) ?? [], laterStep: laterOf.get(m.itemId) ?? null })),
       output: this.outputOf(card, plan.operations),
-      notes: skipped,
+      // A material type the Process Master says a step needs, with none on the job: said, and the job may still go
+      notes: [...skipped, ...missingTypes],
       planBlocks: [...plan.blocks, ...await this.orderBlocks(ctx, card)],
       demand: demand ? { number: demand.number, completeness: demand.completeness, unanswered: demand.unanswered } : null,
       stockMustBeComplete: (await this.settings.get<boolean>(ctx, SUBMIT_NEEDS_STOCK_COMPLETE, { companyId: card.companyId, plantId: card.plantId })).value !== false,
     };
     return {
       jobCardId: id, number: card.number, status: card.status, ...submitCheckOf(facts),
-      operations: plan.operations.map((o) => ({ ...o, label: OPERATION_KINDS[o.operation].label, machineName: o.workCentreId ? plan.machineNames.get(o.workCentreId) ?? null : null })),
+      operations: plan.operations.map((o) => ({ ...o, label: kinds.label(o.operation), machineName: o.workCentreId ? plan.machineNames.get(o.workCentreId) ?? null : null })),
     };
   }
 
@@ -186,6 +205,8 @@ export class ProductionJobService {
         plannedIn: String(o.plannedIn), allowance: String(o.allowance), plannedOut: String(o.plannedOut),
         setupMinutes: o.setupMinutes === null ? null : String(o.setupMinutes), runMinutes: o.runMinutes === null ? null : String(o.runMinutes),
         toolSteps: o.toolSteps, estimates: o.estimates,
+        // Production Planning's choices (owner 2026-11-19): its operator and tools, frozen with its order
+        plannedOperatorId: o.operatorId ?? null, toolIds: o.toolIds ?? [],
       });
     }
     // What it is planned to cost, frozen now (F10): its cost sheet's planned side
@@ -193,7 +214,34 @@ export class ProductionJobService {
     await this.docs.transition(ctx, { id, action: 'submit', ...(reason ? { reason } : {}) });
     // Its steps booked on their machines (F12; ERPNext: capacity planning at the Work Order's submit), when the plant says so
     if ((await this.settings.get<boolean>(ctx, PLAN_ON_SUBMIT, { companyId: card.companyId, plantId: card.plantId })).value !== false) await this.planning.planJob(ctx, id);
+    // Send for material issue (owner 2026-11-17): its material waits for the store as a draft Material Issue
+    await this.draftIssue(ctx, id, card.number as string);
     return this.job(ctx, id);
+  }
+
+  /**
+   * The job's draft Material Issue (owner 2026-11-17: the Work Order's last step makes it; it waits on 2 Issue Material):
+   * every approved line of its main MR still to issue, at what it still needs, floor stock left out (used at its step).
+   * Issued to the person who sent it until the store changes it. None when nothing is left to issue or a draft waits already
+   */
+  async draftIssue(ctx: Ctx, id: string, number: string) {
+    const main = (await this.mrs.ofJob(ctx, id)).find((m) => m.mrType === 'job' && m.status === 'approved');
+    if (!main) return null;
+    if ((await this.docs.flow(ctx, main.id)).some((f) => f.depth === 1 && f.docType === 'MI' && f.status === 'draft')) return null;
+    const mr = await this.mrs.get(ctx, main.id);
+    const atStep = await this.issues.usedAtStep(ctx, mr);
+    const lines = mr.lines.filter((l) => l.decision === 'approved' && l.stillToIssue > 0 && !atStep.has(l.itemId)).map((l) => ({ mrLineId: l.id, quantity: l.stillToIssue, uom: l.uom }));
+    if (!lines.length) return null;
+    return this.issues.create(ctx, { mrId: mr.id, issuedTo: ctx.userId as string, lines, remarks: `Sent for material issue from ${number}` });
+  }
+
+  /** Its Material Issues not issued yet (drafts), cancelled with the reason: the job went back to open */
+  private async cancelDraftIssues(ctx: Ctx, id: string, reason: string) {
+    for (const m of await this.mrs.ofJob(ctx, id)) {
+      for (const f of await this.docs.flow(ctx, m.id)) {
+        if (f.depth === 1 && f.docType === 'MI' && f.status === 'draft') await this.issues.cancel(ctx, f.id, reason);
+      }
+    }
   }
 
   /**
@@ -208,6 +256,7 @@ export class ProductionJobService {
     const submission = await this.openSubmission(ctx, id);
     if (submission && await this.opcs.anyEntry(ctx, submission.id)) throw new DomainError(`${card.number} has entries on its Operation Cards: reverse them first`, 409);
     await this.docs.transition(ctx, { id, action: 'withdraw', reason });
+    await this.cancelDraftIssues(ctx, id, `${card.number} back to open: ${reason}`);
     if (submission) {
       await ctx.tx.update(jobCardSubmissions).set({ withdrawnBy: ctx.userId, withdrawnAt: new Date(), withdrawReason: reason }).where(eq(jobCardSubmissions.id, submission.id));
       for (const o of await ctx.tx.select({ id: operationCards.id }).from(operationCards).where(eq(operationCards.submissionId, submission.id))) {
@@ -408,6 +457,7 @@ export class ProductionJobService {
 
   /** The job's Operation Cards, in their order, with their machines and statuses */
   async operationsOf(ctx: Ctx, cardId: string) {
+    const kinds = await this.opTypes.catalogue(ctx);
     const submission = await this.openSubmission(ctx, cardId);
     if (!submission) return [];
     const rows = await ctx.tx.select({ op: operationCards, number: documents.number, status: documents.status, machineName: machines.name }).from(operationCards)
@@ -419,7 +469,7 @@ export class ProductionJobService {
       kind: op.kind, correctsId: op.correctsId,
       // F12: booked on its machine from-to
       plannedStart: op.plannedStart, plannedEnd: op.plannedEnd,
-      id: op.id, number, status, seq: op.seq, operation: op.operation, label: OPERATION_KINDS[op.operation as OperationKind].label, side: op.side, passNo: op.passNo,
+      id: op.id, number, status, seq: op.seq, operation: op.operation, label: kinds.label(op.operation), side: op.side, passNo: op.passNo,
       colours: op.colours, sobId: op.sobId, sobNumber: op.sobId ? sobNumbers.get(op.sobId) ?? null : null, required: op.required,
       machineId: op.machineId, machineName, outside: op.outside, unitIn: op.unitIn, unitOut: op.unitOut,
       plannedIn: Number(op.plannedIn), allowance: Number(op.allowance), plannedOut: Number(op.plannedOut), setupMinutes: num(op.setupMinutes), runMinutes: num(op.runMinutes),
@@ -514,10 +564,80 @@ export class ProductionJobService {
     };
   }
 
+  /**
+   * The Manufacturing home board (owner 2026-11-17; the ERPNext flow's stages): every job that needs something, by where
+   * it stands. To submit (open) → waiting for material (submitted, not started) → on the floor (in process, or stopped)
+   * → to finish (every step completed, pieces still to receive) → QC (received pieces not inspected) → to close (done,
+   * leftovers still in its work in process). A job done with nothing left to do is not on the board
+   */
+  async board(ctx: Ctx, plantIds: string[] | 'all') {
+    const scope = plantIds === 'all' ? sql`true` : plantIds.length ? sql`c.plant_id in (${sql.join(plantIds.map((p) => sql`${p}`), sql`, `)})` : sql`false`;
+    const rows = (await ctx.tx.execute<{
+      id: string; number: string; status: string; press: string | null; created_at: Date; customers: string[] | null; products: string[] | null; pieces: string;
+      steps: number; steps_done: number; steps_running: number; produced: string; waiting_qc: string; leftovers: number; mr_id: string | null; mr_number: string | null; mr_status: string | null;
+      draft_issue_id: string | null; draft_issue_number: string | null;
+    }>(sql`
+      select c.id, d.number, d.status, c.machine_name as press, d.created_at,
+        (select array_agg(distinct r.client_name) from job_card_rows r where r.card_id = c.id) as customers,
+        (select array_agg(distinct r.product_name) from job_card_rows r where r.card_id = c.id) as products,
+        (select coalesce(sum(r.production_qty), 0) from job_card_rows r where r.card_id = c.id) as pieces,
+        (select count(*)::int from operation_cards o join documents od on od.id = o.id join job_card_submissions s on s.id = o.submission_id and s.withdrawn_at is null where o.card_id = c.id and od.status <> 'cancelled') as steps,
+        (select count(*)::int from operation_cards o join documents od on od.id = o.id join job_card_submissions s on s.id = o.submission_id and s.withdrawn_at is null where o.card_id = c.id and od.status = 'completed') as steps_done,
+        (select count(*)::int from operation_cards o join documents od on od.id = o.id join job_card_submissions s on s.id = o.submission_id and s.withdrawn_at is null where o.card_id = c.id and od.status = 'work_in_progress') as steps_running,
+        (select coalesce(sum(l.quantity), 0) from production_receipts r join documents rd on rd.id = r.id and rd.status <> 'cancelled' join production_receipt_lines l on l.receipt_id = r.id where r.card_id = c.id and r.rework_card_id is null) as produced,
+        (select coalesce(sum(l.quantity), 0) from production_receipts r join documents rd on rd.id = r.id and rd.status = 'posted' join production_receipt_lines l on l.receipt_id = r.id
+          where r.card_id = c.id
+            and not exists (select 1 from fg_quality_checks q join documents qd on qd.id = q.id where q.receipt_id = r.id and qd.status <> 'cancelled')
+            and exists (select 1 from stock_movements m where m.material_doc_id = r.receipt_doc_id and m.stock_type = 'quality')) as waiting_qc,
+        (select count(*)::int from stock_balances b join storage_locations sl on sl.id = b.storage_location_id where sl.kind = 'wip' and b.special_stock = 'job' and b.special_ref = c.id and b.quantity > 0) as leftovers,
+        mr.id as mr_id, mr.number as mr_number, mr.status as mr_status, di.id as draft_issue_id, di.number as draft_issue_number
+      from job_cards c join documents d on d.id = c.id
+      left join lateral (select m.id, md.number, md.status from material_requisitions m join documents md on md.id = m.id
+        where m.job_doc_id = c.id and m.mr_type = 'job' and md.status <> 'cancelled' order by md.created_at limit 1) mr on true
+      left join lateral (select mi.id, mid.number from material_issues mi join documents mid on mid.id = mi.id
+        where mi.mr_id = mr.id and mid.status = 'draft' order by mid.created_at limit 1) di on true
+      where d.doc_type = ${JC} and d.status in ('open', 'not_started', 'in_process', 'stopped', 'completed', 'closed') and ${scope}
+      order by d.created_at`)).rows;
+    const jobs = rows.flatMap((r) => {
+      const pieces = Number(r.pieces);
+      const produced = Number(r.produced);
+      const waitingQc = Number(r.waiting_qc);
+      const done = ['completed', 'closed'].includes(r.status);
+      const stage = r.status === 'open' ? 'to_submit'
+        : r.status === 'not_started' ? 'waiting_material'
+          : r.status === 'stopped' ? 'on_floor'
+            : r.status === 'in_process' ? (r.steps > 0 && r.steps_done === r.steps && produced < pieces ? 'to_finish' : 'on_floor')
+              : waitingQc > 0 ? 'qc' : r.leftovers > 0 ? 'to_close' : null;
+      if (!stage) return [];
+      const mrWords = !r.mr_status ? 'MR not made yet' : r.mr_status === 'approved' ? null : `${r.mr_number} ${r.mr_status.replace(/_/g, ' ')}`;
+      const note = stage === 'to_submit' ? (mrWords ?? 'Ready for its check')
+        : stage === 'waiting_material' ? (mrWords ?? (r.draft_issue_number ? `${r.draft_issue_number} waits in Issue Material` : 'Waits in Issue Material'))
+          : stage === 'on_floor' ? (r.status === 'stopped' ? 'Stopped' : `${r.steps_done} of ${r.steps} steps done${r.steps_running ? `, ${r.steps_running} running` : ''}`)
+            : stage === 'to_finish' ? `${produced.toLocaleString('en-IN')} of ${pieces.toLocaleString('en-IN')} pieces received`
+              : stage === 'qc' ? `${waitingQc.toLocaleString('en-IN')} pieces to inspect`
+                : `${r.leftovers} ${r.leftovers > 1 ? 'materials' : 'material'} left in its work in process`;
+      return [{
+        id: r.id, number: r.number, status: r.status, stage, press: r.press, createdAt: r.created_at, customers: r.customers ?? [], products: r.products ?? [], pieces, produced,
+        steps: r.steps, stepsDone: r.steps_done, waitingQc, leftovers: r.leftovers, done, note,
+        // Its pieces can be received (Finish & Quality): in process, and a step has given something (as the Work Order's Finish)
+        canFinish: r.status === 'in_process' && r.steps_done + r.steps_running > 0,
+        // Start is made from its approved main MR (the Material Issue into its work in process)
+        mainMrId: r.mr_status === 'approved' ? r.mr_id : null,
+        // The draft Material Issue its Send for material issue made (owner 2026-11-17), waiting on Issue Material
+        draftIssue: r.draft_issue_id ? { id: r.draft_issue_id, number: r.draft_issue_number } : null,
+      }];
+    });
+    const stages = ['to_submit', 'waiting_material', 'on_floor', 'to_finish', 'qc', 'to_close'] as const;
+    return { jobs, counts: Object.fromEntries(stages.map((s) => [s, jobs.filter((j) => j.stage === s).length])) };
+  }
+
   /** Production Jobs: the Job Cards by what they are doing, open ones first in need of submit; counts per status */
-  async list(ctx: Ctx, input: { plantIds: string[] | 'all'; status?: string | null; q?: string | null; page?: number; limit?: number; sort?: string | null; range?: DateRange; all?: boolean }) {
-    const shown = ['open', ...JOB_CARD_SUBMITTED, 'completed', 'closed'];
-    const statuses = input.status && shown.includes(input.status) ? [input.status] : shown;
+  async list(ctx: Ctx, input: { plantIds: string[] | 'all'; status?: string | null; statuses?: string[] | null; q?: string | null; page?: number; limit?: number; sort?: string | null; range?: DateRange; all?: boolean }) {
+    // Cancelled too (owner 2026-11-17: its own tab, as ERPNext's Work Order list)
+    const shown = ['open', ...JOB_CARD_SUBMITTED, 'completed', 'closed', 'cancelled'];
+    // One status (?status=), or several (the Job Sheet style list's tabs); none: all of them
+    const several = (input.statuses ?? []).filter((x) => shown.includes(x));
+    const statuses = several.length ? several : input.status && shown.includes(input.status) ? [input.status] : shown;
     const scope = input.plantIds === 'all' ? sql`true` : input.plantIds.length ? inArray(jobCards.plantId, input.plantIds) : sql`false`;
     const page = Math.max(1, Math.floor(input.page ?? 1));
     // The export takes every row (common/paging EXPORT_PAGING)

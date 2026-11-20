@@ -1214,6 +1214,7 @@ const ActionsRow = ({
               }
             }}
             border={0}
+            aria-label="Edit"
             isDisabled={
               updateurl?.split("/").includes("reviews") ||
               (disableEditCondition && disableEditCondition(row))

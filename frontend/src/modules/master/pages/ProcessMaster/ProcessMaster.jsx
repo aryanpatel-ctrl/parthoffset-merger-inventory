@@ -1,44 +1,88 @@
 /**
- * The Process Master (owner 2026-11-05): one row per process, the one place that says which machines run it, whether it
- * is outsourced and to which job workers, and where it normally runs. Each row saves on its own.
+ * The Process Master, one page (owner 2026-11-19: Process Types and Operation Standards folded in; in the Master menu).
+ * The list: one row per process, Active and Inactive tabs, a search box, Add process. A process opened shows all of it
+ * in one form, saved at once:
+ *   1. Basics: its name, where it runs, per printed side (a built-in one's are the platform's; the factory's own change)
+ *   2. Needs before it can start: the material types it takes and the tools it needs (printing: paper, ink, a plate)
+ *   3. Machines: the machines that run it, outsourced to which job workers, where it normally runs
+ *   4. Standard figures: speed, make-ready time and waste, for every plant or one (used where a machine has none)
  */
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { Helmet } from "react-helmet";
-import { Box, Button, Checkbox, Flex, Select, Spinner, Table, Tbody, Td, Text, Th, Thead, Tr, useToast } from "@chakra-ui/react";
+import {
+  Box, Checkbox, Flex, FormControl, IconButton, Input, Modal, ModalBody, ModalCloseButton, ModalContent, ModalFooter, ModalHeader, ModalOverlay, Select, SimpleGrid,
+  Spinner, Table, Tbody, Td, Text, Th, Thead, Tr, useToast,
+} from "@chakra-ui/react";
+import { FiTrash2 } from "react-icons/fi";
 import apiClient from "../../../../api/client";
-import { CustomMultiSelect } from "../../../../shared/components/forms";
+import { CustomButton, CustomFormLabel, CustomMultiSelect } from "../../../../shared/components/forms";
 import { usePermission } from "../../../../hooks/usePermission";
+import { StatusBadge, StatusTabs } from "../../../manufacturing/components/JobSheetParts";
 
-const atOf = (a) => `${a?.kind || "factory"}:${a?.id || ""}`;
-const stateOf = (r) => ({
-  machineIds: r.machines.map((m) => m._id || m.id), outsource: r.outsource, jobWorkerIds: r.jobWorkers.map((v) => v._id || v.id), normallyAt: atOf(r.normallyAt),
+const TABS = {
+  active: { label: "Active", color: "#1BC5BD" },
+  inactive: { label: "Inactive", color: "#4A5568" },
+};
+const STAGES = [
+  { value: "sheet", label: "On the sheet (before die-cut / cutting)" },
+  { value: "piece", label: "On the pieces (after die-cut / cutting)" },
+];
+const FIGURES = [
+  { key: "speedPerHour", label: "Speed / hour", step: "1" },
+  { key: "makeReadyMinutes", label: "Make-ready (min)", step: "0.01" },
+  { key: "makeReadyWaste", label: "Make-ready waste", step: "1" },
+  { key: "runningWastePct", label: "Running waste %", step: "0.01" },
+];
+const small = { height: "1.25rem", fontSize: "0.7rem" };
+const main = { height: "1.5rem", fontSize: "0.75rem" };
+const idOf = (x) => (x && typeof x === "object" ? x._id || x.id : x) || "";
+const atOf = (a) => `${a?.kind || "factory"}:${idOf(a?.id)}`;
+const blankFigure = (plantId = "") => ({ plantId, speedPerHour: "", makeReadyMinutes: "", makeReadyWaste: "", runningWastePct: "", source: "factory", notes: "" });
+const namesOf = (list, ids) => ids.map((id) => list.find((x) => idOf(x) === id || x.value === id)?.label || list.find((x) => idOf(x) === id)?.name).filter(Boolean);
+
+const formOf = (r) => ({
+  code: r.code, builtIn: r.builtIn, label: r.label, stage: r.stage, stageLabel: r.stageLabel, perSide: r.perSide, askedWhen: r.askedWhen,
+  needsMaterials: r.needsMaterials || [], needsTools: r.needsTools || [],
+  machineIds: r.machines.map(idOf), outsource: r.outsource, jobWorkerIds: r.jobWorkers.map(idOf), normallyAt: atOf(r.normallyAt),
+  standards: (r.standards || []).map((f) => ({
+    plantId: idOf(f.plantId), source: f.source, notes: f.notes || "",
+    ...Object.fromEntries(FIGURES.map(({ key }) => [key, f[key] === null || f[key] === undefined ? "" : String(f[key])])),
+  })),
 });
 
-function ProcessRow({ row, options, canEdit, onSaved }) {
+/** One process's form: its four sections, saved at once */
+function ProcessForm({ row, options, canEdit, onClose, onSaved }) {
   const toast = useToast();
-  const [form, setForm] = useState(() => stateOf(row));
+  const [form, setForm] = useState(() => formOf(row));
   const [busy, setBusy] = useState(false);
-  useEffect(() => setForm(stateOf(row)), [row]);
-
+  const set = (key, value) => setForm((f) => ({ ...f, [key]: value }));
   const isPress = row.code === "printing";
-  const nameOf = (list, id) => list.find((x) => (x._id || x.id) === id)?.name || "";
+  const nameOf = (list, id) => list.find((x) => idOf(x) === id)?.name || "";
   const places = [
     ...form.machineIds.map((id) => ({ value: `machine:${id}`, label: nameOf(options.machines, id) })),
-    ...form.jobWorkerIds.map((id) => ({ value: `jobWorker:${id}`, label: `${nameOf(options.vendors, id)} (outside)` })),
+    ...(form.outsource ? form.jobWorkerIds : []).map((id) => ({ value: `jobWorker:${id}`, label: `${nameOf(options.vendors, id)} (outside)` })),
     ...(form.machineIds.length ? [] : [{ value: "factory:", label: "In the factory" }]),
   ];
   const normallyAt = places.some((p) => p.value === form.normallyAt) ? form.normallyAt : places[0]?.value || "factory:";
-  const changed = JSON.stringify({ ...form, normallyAt: isPress ? "" : normallyAt }) !== JSON.stringify({ ...stateOf(row), normallyAt: isPress ? "" : stateOf(row).normallyAt });
-  const noWorker = form.outsource && !form.jobWorkerIds.length;
+  const plantName = (id) => (id ? options.plants.find((p) => idOf(p) === id)?.name || "A plant" : "Every plant");
+  const freePlants = [{ id: "", name: "Every plant" }, ...options.plants.map((p) => ({ id: idOf(p), name: p.name }))].filter((p) => !form.standards.some((f) => f.plantId === p.id));
+  const setFigure = (i, key, value) => setForm((f) => ({ ...f, standards: f.standards.map((x, j) => (j === i ? { ...x, [key]: value } : x)) }));
 
   const save = async () => {
+    if (form.outsource && !form.jobWorkerIds.length) {
+      toast({ title: "Choose its job workers", description: "Outsourced: say which job workers do it, or untick Outsource.", status: "warning", duration: 6000, isClosable: true });
+      return;
+    }
     setBusy(true);
     try {
       const [kind, id] = (isPress ? "job:" : normallyAt).split(":");
       const res = await apiClient.put(`/process-master/${row.code}`, {
+        ...(row.builtIn ? {} : { label: form.label, perSide: form.perSide }),
+        needsMaterials: form.needsMaterials, needsTools: form.needsTools,
         machineIds: form.machineIds, jobWorkerIds: form.outsource ? form.jobWorkerIds : [], normallyAt: { kind, id: id || null },
+        standards: form.standards.map((f) => ({ ...f, plantId: f.plantId || null })),
       });
-      onSaved(res?.data?.data || res?.data);
+      onSaved(res?.data, res?.message);
     } catch (error) {
       toast({ title: `${row.label} not saved`, description: error?.message, status: "error", duration: 7000, isClosable: true });
     } finally {
@@ -46,94 +90,239 @@ function ProcessRow({ row, options, canEdit, onSaved }) {
     }
   };
 
+  const section = (title, hint, children) => (
+    <Box mb={5}>
+      <Text fontSize="sm" fontWeight="600" color="#4C585B">{title}</Text>
+      {hint && <Text fontSize="xs" color="gray.500" mb={2}>{hint}</Text>}
+      {children}
+    </Box>
+  );
+
   return (
-    <Tr data-testid={`process-${row.code}`}>
-      <Td fontWeight="medium" whiteSpace="nowrap">{row.label}</Td>
-      <Td minW="240px">
-        <CustomMultiSelect
-          placeholder="No machine"
-          value={form.machineIds}
-          options={options.machines.map((m) => ({ value: m._id || m.id, label: m.name }))}
-          isReadOnly={!canEdit}
-          hideSelectAll
-          onChange={(v) => setForm((f) => ({ ...f, machineIds: Array.isArray(v) ? v.filter(Boolean) : [] }))}
-        />
-      </Td>
-      <Td textAlign="center">
-        <Checkbox
-          aria-label={`Outsource ${row.label}`}
-          isChecked={form.outsource}
-          isDisabled={!canEdit}
-          onChange={(e) => setForm((f) => ({ ...f, outsource: e.target.checked, jobWorkerIds: e.target.checked ? f.jobWorkerIds : [] }))}
-        />
-      </Td>
-      <Td minW="280px">
-        {form.outsource ? (
-          <CustomMultiSelect
-            placeholder="Select Job Workers"
-            value={form.jobWorkerIds}
-            options={options.vendors.map((v) => ({ value: v._id || v.id, label: v.name }))}
-            isReadOnly={!canEdit}
-            hideSelectAll
-            onChange={(v) => setForm((f) => ({ ...f, jobWorkerIds: Array.isArray(v) ? v.filter(Boolean) : [] }))}
-          />
-        ) : <Text fontSize="xs" color="fg.subtle">-</Text>}
-      </Td>
-      <Td minW="210px">
-        {isPress ? <Text fontSize="xs" color="fg.subtle">Chosen per job</Text> : (
-          <Select
-            size="xs"
-            aria-label={`${row.label} normally done at`}
-            value={normallyAt}
-            isDisabled={!canEdit || places.length < 2}
-            onChange={(e) => setForm((f) => ({ ...f, normallyAt: e.target.value }))}
-          >
-            {places.map((p) => <option key={p.value} value={p.value}>{p.label}</option>)}
-          </Select>
-        )}
-      </Td>
-      <Td w="84px">
-        {canEdit && changed && <Button size="xs" colorScheme="blue" isLoading={busy} isDisabled={noWorker} onClick={save}>Save</Button>}
-      </Td>
-    </Tr>
+    <Modal isOpen onClose={onClose} size="4xl" scrollBehavior="inside">
+      <ModalOverlay />
+      <ModalContent data-testid={`process-form-${row.code}`}>
+        <ModalHeader fontSize="md">{canEdit ? `${row.label}` : `${row.label} (read only)`}</ModalHeader>
+        <ModalCloseButton isDisabled={busy} />
+        <ModalBody>
+          {section("1. Basics", row.builtIn ? "A built-in process: its name and where it runs are the platform's." : "Where it runs stays once it is made (routings and jobs keep it).",
+            <SimpleGrid columns={{ base: 1, md: 3 }} spacing={3}>
+              <FormControl>
+                <CustomFormLabel>Name</CustomFormLabel>
+                <Input size="sm" aria-label="Name" value={form.label} isReadOnly={row.builtIn || !canEdit} onChange={(e) => set("label", e.target.value)} />
+              </FormControl>
+              <FormControl>
+                <CustomFormLabel>Runs</CustomFormLabel>
+                <Text fontSize="sm" mt={1}>{form.stageLabel}</Text>
+              </FormControl>
+              <FormControl>
+                <CustomFormLabel>Per printed side</CustomFormLabel>
+                <Checkbox size="sm" mt={1} isChecked={form.perSide} isDisabled={row.builtIn || !canEdit || form.stage !== "sheet"} onChange={(e) => set("perSide", e.target.checked)}>Runs on each side</Checkbox>
+              </FormControl>
+              {row.builtIn && <Text fontSize="xs" color="gray.500" gridColumn={{ md: "span 3" }}>Asked on a job when {form.askedWhen}.</Text>}
+            </SimpleGrid>)}
+
+          {section("2. Needs before it can start", "An operation starts only when what it needs is with the job (Production Planning and the Operation Cards check it).",
+            <SimpleGrid columns={{ base: 1, md: 2 }} spacing={3}>
+              <FormControl data-testid="process-needs-materials">
+                <CustomFormLabel>Materials</CustomFormLabel>
+                <CustomMultiSelect placeholder="No material" value={form.needsMaterials} options={options.materialTypes || []} isReadOnly={!canEdit} hideSelectAll
+                  onChange={(v) => set("needsMaterials", Array.isArray(v) ? v.filter(Boolean) : [])} />
+              </FormControl>
+              <FormControl data-testid="process-needs-tools">
+                <CustomFormLabel>Tools</CustomFormLabel>
+                <CustomMultiSelect placeholder="No tool" value={form.needsTools} options={options.toolTypes || []} isReadOnly={!canEdit} hideSelectAll
+                  onChange={(v) => set("needsTools", Array.isArray(v) ? v.filter(Boolean) : [])} />
+              </FormControl>
+            </SimpleGrid>)}
+
+          {section("3. Machines", isPress ? "Printing's press is chosen for each job (Production Planning)." : null,
+            <SimpleGrid columns={{ base: 1, md: 2 }} spacing={3}>
+              <FormControl data-testid="process-machines">
+                <CustomFormLabel>Machines that do it</CustomFormLabel>
+                <CustomMultiSelect placeholder="No machine" value={form.machineIds} options={options.machines.map((m) => ({ value: idOf(m), label: m.name }))} isReadOnly={!canEdit} hideSelectAll
+                  onChange={(v) => set("machineIds", Array.isArray(v) ? v.filter(Boolean) : [])} />
+              </FormControl>
+              <FormControl>
+                <CustomFormLabel>Normally done at</CustomFormLabel>
+                {isPress ? <Text fontSize="sm" mt={1}>Chosen per job</Text> : (
+                  <Select size="sm" aria-label="Normally done at" value={normallyAt} isDisabled={!canEdit || places.length < 2} onChange={(e) => set("normallyAt", e.target.value)}>
+                    {places.map((p) => <option key={p.value} value={p.value}>{p.label}</option>)}
+                  </Select>
+                )}
+              </FormControl>
+              <FormControl>
+                <Checkbox size="sm" aria-label="Outsource" isChecked={form.outsource} isDisabled={!canEdit} onChange={(e) => set("outsource", e.target.checked)}>Outsourced to job workers</Checkbox>
+              </FormControl>
+              {form.outsource && (
+                <FormControl data-testid="process-job-workers">
+                  <CustomFormLabel>Job workers</CustomFormLabel>
+                  <CustomMultiSelect placeholder="Select Job Workers" value={form.jobWorkerIds} options={options.vendors.map((v) => ({ value: idOf(v), label: v.name }))} isReadOnly={!canEdit} hideSelectAll
+                    onChange={(v) => set("jobWorkerIds", Array.isArray(v) ? v.filter(Boolean) : [])} />
+                </FormControl>
+              )}
+            </SimpleGrid>)}
+
+          {section("4. Standard figures", "Used where a machine has no figure of its own: for every plant, or one plant (a plant's row comes first).",
+            <Box overflowX="auto">
+              <Table size="sm" data-testid="process-standards">
+                <Thead><Tr><Th>Plant</Th>{FIGURES.map((f) => <Th key={f.key} isNumeric>{f.label}</Th>)}<Th>Source</Th>{canEdit && <Th />}</Tr></Thead>
+                <Tbody>
+                  {form.standards.map((f, i) => (
+                    <Tr key={f.plantId || "every"} data-testid={`standard-${f.plantId || "every"}`}>
+                      <Td whiteSpace="nowrap">{plantName(f.plantId)}</Td>
+                      {FIGURES.map(({ key, label, step }) => (
+                        <Td key={key} isNumeric>
+                          <Input size="xs" type="number" min="0" step={step} textAlign="right" w="90px" aria-label={`${plantName(f.plantId)} ${label}`} value={f[key]} isReadOnly={!canEdit} onChange={(e) => setFigure(i, key, e.target.value)} />
+                        </Td>
+                      ))}
+                      <Td>
+                        <Select size="xs" w="110px" aria-label={`${plantName(f.plantId)} source`} value={f.source} isDisabled={!canEdit} onChange={(e) => setFigure(i, "source", e.target.value)}>
+                          {(options.sources || []).map((s) => <option key={s} value={s}>{s === "factory" ? "Factory's" : "Estimate"}</option>)}
+                        </Select>
+                      </Td>
+                      {canEdit && <Td><IconButton size="xs" variant="ghost" colorScheme="red" icon={<FiTrash2 />} aria-label={`Remove ${plantName(f.plantId)} figures`} onClick={() => set("standards", form.standards.filter((_, j) => j !== i))} /></Td>}
+                    </Tr>
+                  ))}
+                  {!form.standards.length && <Tr><Td colSpan={7}><Text fontSize="sm" color="gray.500">No standard figures: the machine&apos;s own are used, else the platform&apos;s estimate.</Text></Td></Tr>}
+                </Tbody>
+              </Table>
+              {canEdit && freePlants.length > 0 && (
+                <Select size="xs" mt={2} w="16rem" value="-" aria-label="Add figures for" onChange={(e) => e.target.value !== "-" && set("standards", [...form.standards, blankFigure(e.target.value === "every" ? "" : e.target.value)])}>
+                  <option value="-">+ Add figures for…</option>
+                  {freePlants.map((p) => <option key={p.id || "every"} value={p.id || "every"}>{p.name}</option>)}
+                </Select>
+              )}
+            </Box>)}
+        </ModalBody>
+        <ModalFooter gap={2}>
+          <CustomButton variant="outline" style={main} onClick={onClose} isDisabled={busy}>{canEdit ? "Cancel" : "Close"}</CustomButton>
+          {canEdit && <CustomButton style={main} onClick={save} isLoading={busy} isDisabled={!form.label.trim()}>Save</CustomButton>}
+        </ModalFooter>
+      </ModalContent>
+    </Modal>
   );
 }
 
 export default function ProcessMaster() {
   const toast = useToast();
   const { hasPermission } = usePermission();
-  const [data, setData] = useState(null);
   const canEdit = hasPermission("machine_update");
+  const canAdd = hasPermission("machine_create");
+  const [data, setData] = useState(null);
+  const [tab, setTab] = useState("active");
+  const [q, setQ] = useState("");
+  const [open, setOpen] = useState(null);
+  const [adding, setAdding] = useState(null);
+  const [busy, setBusy] = useState(false);
 
-  useEffect(() => {
-    apiClient.get("/process-master").then((res) => setData(res?.data?.data || res?.data))
-      .catch((error) => toast({ title: "Processes not loaded", description: error?.message, status: "error", duration: 7000, isClosable: true }));
-  }, [toast]);
+  const load = useCallback(() => apiClient.get("/process-master?all=1").then((res) => setData(res?.data))
+    .catch((error) => toast({ title: "Processes not loaded", description: error?.message, status: "error", duration: 7000, isClosable: true })), [toast]);
+  useEffect(() => { load(); }, [load]);
+
+  const rows = useMemo(() => (data?.rows || []).filter((r) => (tab === "active" ? r.status === 1 : r.status !== 1) && (!q.trim() || r.label.toLowerCase().includes(q.trim().toLowerCase()))), [data, tab, q]);
+  const tabs = { active: { ...TABS.active, label: `Active (${(data?.rows || []).filter((r) => r.status === 1).length})` }, inactive: { ...TABS.inactive, label: `Inactive (${(data?.rows || []).filter((r) => r.status !== 1).length})` } };
+  const saved = (row, words) => {
+    toast({ title: words || `${row.label} saved`, status: "success", duration: 4000, isClosable: true });
+    setOpen(null);
+    load();
+  };
+  const addProcess = async () => {
+    setBusy(true);
+    try {
+      const res = await apiClient.post("/process-master", adding);
+      setAdding(null);
+      await load();
+      setOpen(res?.data);
+      toast({ title: res?.message || `${res?.data?.label} added`, status: "success", duration: 6000, isClosable: true });
+    } catch (error) {
+      toast({ title: "Not added", description: error?.message, status: "error", duration: 7000, isClosable: true });
+    } finally {
+      setBusy(false);
+    }
+  };
+  const setStatus = async (r, status) => {
+    try {
+      const res = await apiClient.post(`/process-master/${r.code}/status`, { status });
+      toast({ title: res?.message, status: "success", duration: 4000, isClosable: true });
+      load();
+    } catch (error) {
+      toast({ title: "Not changed", description: error?.message, status: "error", duration: 7000, isClosable: true });
+    }
+  };
+  const options = data?.options;
+  const needsWords = (r) => [...namesOf(options?.materialTypes || [], r.needsMaterials || []), ...namesOf(options?.toolTypes || [], r.needsTools || [])].join(", ") || "-";
+  const speedOf = (r) => {
+    const every = (r.standards || []).find((f) => !f.plantId) || (r.standards || [])[0];
+    return every?.speedPerHour ? `${every.speedPerHour} ${every.speedUnit}/h` : "-";
+  };
 
   return (
     <Box p={4} bg="bg.surface" borderRadius="md">
       <Helmet><title>Process Master | Parthoffset</title></Helmet>
-      <Flex align="baseline" justify="space-between" mb={3}>
-        <Text fontSize="sm" color="fg.subtle">Each process of a job: which machines run it, and whether it is outsourced.</Text>
+      <Flex gap={2} mb={3} align="center" wrap="wrap">
+        <Input size="xs" w="200px" placeholder="Search" aria-label="Search" value={q} onChange={(e) => setQ(e.target.value)} borderColor="#4C585B" borderRadius="md" />
+        <StatusTabs tabs={tabs} tab={tab} onTab={setTab} testId="process-tabs" />
+        <Box flex="1" />
+        {canAdd && <CustomButton style={main} onClick={() => setAdding({ label: "", stage: "piece", perSide: false })}>Add process</CustomButton>}
       </Flex>
+      <Text fontSize="xs" color="gray.500" mb={2}>Each process of a job: what it is, what it needs before it can start, which machines run it, and its standard figures. Open one to see or change all of it.</Text>
       {!data ? <Spinner size="sm" /> : (
-        <Table size="sm" data-testid="process-master">
-          <Thead>
-            <Tr><Th>Process</Th><Th>Machines</Th><Th textAlign="center">Outsource</Th><Th>Job Workers</Th><Th>Normally Done At</Th><Th /></Tr>
-          </Thead>
-          <Tbody>
-            {data.rows.map((row) => (
-              <ProcessRow
-                key={row.code}
-                row={row}
-                options={data.options}
-                canEdit={canEdit}
-                onSaved={(saved) => setData((d) => ({ ...d, rows: d.rows.map((r) => (r.code === row.code ? saved : r)) }))}
-              />
-            ))}
-          </Tbody>
-        </Table>
+        <Box overflowX="auto">
+          <Table size="sm" data-testid="process-master">
+            <Thead bg="#E8F0FE">
+              <Tr><Th>Process</Th><Th>Runs</Th><Th>Needs</Th><Th>Machines</Th><Th>Outsourced to</Th><Th>Standard speed</Th><Th>Kind</Th><Th>Process Status</Th><Th>Actions</Th></Tr>
+            </Thead>
+            <Tbody>
+              {rows.map((r) => (
+                <Tr key={r.code} data-testid={`process-${r.code}`}>
+                  <Td fontWeight="semibold" whiteSpace="nowrap">{r.label}</Td>
+                  <Td fontSize="xs">{r.stageLabel}</Td>
+                  <Td fontSize="xs" maxW="14rem">{needsWords(r)}</Td>
+                  <Td fontSize="xs" maxW="14rem">{r.code === "printing" ? "Chosen per job" : r.machines.map((m) => m.name).join(", ") || "-"}</Td>
+                  <Td fontSize="xs" maxW="12rem">{r.jobWorkers.map((v) => v.name).join(", ") || "-"}</Td>
+                  <Td fontSize="xs" whiteSpace="nowrap">{speedOf(r)}</Td>
+                  <Td fontSize="xs">{r.builtIn ? "Built in" : "Own"}</Td>
+                  <Td><StatusBadge tabs={TABS} status={r.status === 1 ? "active" : "inactive"} /></Td>
+                  <Td whiteSpace="nowrap">
+                    <CustomButton variant="outline" style={small} onClick={() => setOpen(r)} aria-label={`${canEdit && r.status === 1 ? "Edit" : "View"} ${r.label}`}>{canEdit && r.status === 1 ? "Edit" : "View"}</CustomButton>
+                    {canEdit && !r.builtIn && (
+                      <CustomButton ml={1} variant="outline" style={small} onClick={() => setStatus(r, r.status === 1 ? 0 : 1)}>{r.status === 1 ? "Deactivate" : "Activate"}</CustomButton>
+                    )}
+                  </Td>
+                </Tr>
+              ))}
+              {!rows.length && <Tr><Td colSpan={9}><Text fontSize="sm" color="gray.500">No process here.</Text></Td></Tr>}
+            </Tbody>
+          </Table>
+        </Box>
       )}
+
+      {open && options && <ProcessForm row={open} options={options} canEdit={canEdit && open.status === 1} onClose={() => setOpen(null)} onSaved={saved} />}
+
+      <Modal isOpen={!!adding} onClose={() => setAdding(null)}>
+        <ModalOverlay />
+        {adding && (
+          <ModalContent>
+            <ModalHeader fontSize="md">Add a process</ModalHeader>
+            <ModalCloseButton isDisabled={busy} />
+            <ModalBody>
+              <SimpleGrid columns={1} spacing={3}>
+                <Text fontSize="sm" color="gray.600">A process of the factory&apos;s own (window patching, braille…). Then its form opens for what it needs, its machines and its figures; a SOB ticks it under Other processes.</Text>
+                <FormControl><CustomFormLabel>Name</CustomFormLabel><Input size="sm" aria-label="Name" placeholder="e.g. Window patching" value={adding.label} onChange={(e) => setAdding((a) => ({ ...a, label: e.target.value }))} /></FormControl>
+                <FormControl>
+                  <CustomFormLabel>Runs</CustomFormLabel>
+                  <Select size="sm" aria-label="Runs" value={adding.stage} onChange={(e) => setAdding((a) => ({ ...a, stage: e.target.value, perSide: e.target.value === "sheet" ? a.perSide : false }))}>
+                    {STAGES.map((s) => <option key={s.value} value={s.value}>{s.label}</option>)}
+                  </Select>
+                </FormControl>
+                <Checkbox size="sm" isDisabled={adding.stage !== "sheet"} isChecked={adding.perSide} onChange={(e) => setAdding((a) => ({ ...a, perSide: e.target.checked }))}>Runs on each printed side (front and back)</Checkbox>
+              </SimpleGrid>
+            </ModalBody>
+            <ModalFooter><CustomButton onClick={addProcess} isLoading={busy} isDisabled={!adding.label.trim()} style={main}>Add</CustomButton></ModalFooter>
+          </ModalContent>
+        )}
+      </Modal>
     </Box>
   );
 }

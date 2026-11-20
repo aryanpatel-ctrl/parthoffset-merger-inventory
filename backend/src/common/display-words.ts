@@ -74,7 +74,7 @@ export const DISPLAY_WORDS = {
   quotationReview: { pending: 'Pending Review', pending_review: 'Pending Review', supplier_selected: 'Selected', sent_for_po: 'Sent for PO', sent_back: 'Returned', cancelled: 'Cancelled' },
   // POs (poStatus; on hold is a flag there, "On hold" on its pill), by the list's stage
   po: {
-    draft: 'Draft', sent: 'Sent to Vendor', partially_received: 'Partially Received', received: 'Received', closed: 'Closed', cancelled: 'Cancelled', on_hold: 'On Hold',
+    draft: 'Draft', pending_approval: 'Pending Approval', approved: 'Approved', sent: 'Sent to Vendor', partially_received: 'Partially Received', received: 'Received', closed: 'Closed', cancelled: 'Cancelled', on_hold: 'On Hold',
   },
   // GRNs (grnStatus: pending_qc; a QC posted is Posted, one waiting for its stock posting QC Passed / QC Failed)
   grn: { draft: 'Draft', sent_to_qc: 'Pending QC', qc_passed: 'QC Passed', qc_failed: 'QC Failed', qc_done: 'Posted', cancelled: 'Cancelled' },

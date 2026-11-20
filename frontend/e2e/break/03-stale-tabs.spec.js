@@ -9,7 +9,7 @@ import { draftMr, pendingQcGrn, supplierOf, approvedMr, quotedRfq } from "./help
 test.use({ actionTimeout: 15_000 });
 const field = (page, name) => page.locator(`[data-field="${name}"]`);
 const firstLine = (page) => page.locator("#po-items tbody tr").first();
-const errorToasts = async (p) => (await toastTexts(p)).filter((t) => /could not|not saved|changed|reload|already|cannot|not allowed|refused|error/i.test(t));
+const errorToasts = async (p) => (await toastTexts(p)).filter((t) => /could not|not saved|changed|reload|already|cannot|not allowed|refused|error|is fulfilled/i.test(t));
 
 test("MR draft edited in two windows: the stale Save must not silently overwrite the other window's change", async ({ team }) => {
   const ravi = await team.api("requester");

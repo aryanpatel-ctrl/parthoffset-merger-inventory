@@ -113,6 +113,8 @@ describe('MRs from a Job Card', () => {
     expect(plan.skipped).toEqual(['Black (K): no ink is set for it (Settings, Process Inks)']);
     // The same ink set for two colours: one line, both quantities
     expect(inkLinesOf({ c: true, m: true, y: false, k: false, pantoneInkIds: [] }, { c: 'x', m: 'x' }).lines).toEqual([{ itemId: 'x', quantity: 2, for: ['Cyan (C)', 'Magenta (M)'] }]);
+    // The Kg a colour is the production.ink_kg_unread setting (owner 2026-11-17: was fixed at 1 Kg)
+    expect(inkLinesOf({ c: true, m: true, y: false, k: false, pantoneInkIds: ['p186'] }, { c: 'x', m: 'x' }, 0.35).lines).toEqual([{ itemId: 'x', quantity: 0.7, for: ['Cyan (C)', 'Magenta (M)'] }, { itemId: 'p186', quantity: 0.35, for: ['Pantone'] }]);
   });
 
   test('order increase: the card grows only as far as a grown position needs more sheets than it prints; the wastage stays, the paper sheets follow', () => {

@@ -1,3 +1,4 @@
+import { BUILT_IN_CATALOGUE } from '../../src/modules/masters/domain/operations';
 /** A Job Card's operations planned from its routing and its SOBs (no database; M1b) */
 import { describe, expect, test } from 'vitest';
 import { PlanInput, placedSteps, planOperations, PlanStep, PlanWorkCentre } from '../../src/modules/production/domain/operations-plan';
@@ -15,7 +16,7 @@ const carton = (): PlanInput => {
     step(4, 'die_cut', { workCentreId: 'bobst' }), step(5, 'stripping', { workCentreId: 'strip' }), step(6, 'pasting', { workCentreId: 'gluer' }), step(7, 'packing', { workCentreId: 'pack', required: true }),
   ];
   return {
-    cardNumber: 'JC-1', paperCut: 2, paperSheets: 1300, printingSheets: 2600,
+    cardNumber: 'JC-1', paperCut: 2, paperSheets: 1300, printingSheets: 2600, kinds: BUILT_IN_CATALOGUE,
     process: {
       paperCut: 2,
       sobs: [

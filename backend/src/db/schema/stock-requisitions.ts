@@ -3,7 +3,7 @@ import { boolean, check, date, foreignKey, index, integer, jsonb, numeric, pgTab
 import { departments, tenants } from './core';
 import { documents } from './documents';
 import { items } from './masters';
-import { companies, plants } from './org';
+import { companies, plants, storageLocations } from './org';
 
 /**
  * Material requisitions (SAP: purchase requisitions / reservations; Dynamics 365: purchase requisitions). The MR's
@@ -91,6 +91,9 @@ export const mrLines = pgTable('mr_lines', {
   // What of the issued quantity came from the line's own goods (received for it): an issue takes its own goods first,
   // so its own goods left are received − this, and an issue from free stock never eats them (owner 2026-11-17)
   issuedOwnQty: numeric('issued_own_qty', { precision: 18, scale: 3 }).notNull().default('0'),
+  // The reviewer's choice (owner 2026-11-19, the Review line's Stock ▸): how much of it is bought rather than taken from
+  // stock. The line holds free stock only up to what it needs less what is still to come of this; none: as much as it needs
+  buyQty: numeric('buy_qty', { precision: 18, scale: 3 }),
   // When the line first held stock (first approved): with the hold order "first held keeps it" (owner 2026-11-17) the
   // queue goes by it. Kept through a re-approval and a change of quantity; Move hold sets it earlier, with a reason
   heldSince: timestamp('held_since', { withTimezone: true }),
@@ -102,6 +105,7 @@ export const mrLines = pgTable('mr_lines', {
   // Sent to buying (Send for RFQ) by the approver
   sentForRfqAt: timestamp('sent_for_rfq_at', { withTimezone: true }),
 }, (t) => [
+  check('mr_lines_buy_qty', sql`${t.buyQty} is null or ${t.buyQty} >= 0`),
   unique('mr_lines_tenant_id').on(t.tenantId, t.id),
   uniqueIndex('mr_lines_no').on(t.mrId, t.lineNo),
   uniqueIndex('mr_lines_item_spec').on(t.mrId, t.itemId, t.specification),
@@ -132,4 +136,28 @@ export const mrLinePegs = pgTable('mr_line_pegs', {
   check('mr_line_pegs_quantity', sql`${t.quantity} > 0`),
   foreignKey({ name: 'mr_line_pegs_supply_fk', columns: [t.tenantId, t.supplyLineId], foreignColumns: [mrLines.tenantId, mrLines.id] }).onDelete('cascade'),
   foreignKey({ name: 'mr_line_pegs_demand_fk', columns: [t.tenantId, t.demandLineId], foreignColumns: [mrLines.tenantId, mrLines.id] }).onDelete('cascade'),
+]);
+
+/**
+ * The lots the reviewer chose for a job line (owner 2026-11-19, the Review line's Stock ▸): where its stock is taken
+ * from, in the reviewer's order. Its hold sits on them and its issue takes them first; another job takes them last.
+ * Holds stay quantities (ReservationService): a chosen lot guides which lots, never more than the line holds
+ */
+export const mrLineLots = pgTable('mr_line_lots', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  tenantId: uuid('tenant_id').notNull().references(() => tenants.id),
+  lineId: uuid('line_id').notNull(),
+  seq: integer('seq').notNull(),
+  storageLocationId: uuid('storage_location_id').notNull(),
+  batch: text('batch').notNull().default(''),
+  quantity: numeric('quantity', { precision: 18, scale: 3 }).notNull(),
+  createdBy: uuid('created_by'),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+}, (t) => [
+  unique('mr_line_lots_tenant_id').on(t.tenantId, t.id),
+  uniqueIndex('mr_line_lots_lot').on(t.lineId, t.storageLocationId, t.batch),
+  index('mr_line_lots_line').on(t.tenantId, t.lineId),
+  check('mr_line_lots_quantity', sql`${t.quantity} > 0`),
+  foreignKey({ name: 'mr_line_lots_line_fk', columns: [t.tenantId, t.lineId], foreignColumns: [mrLines.tenantId, mrLines.id] }).onDelete('cascade'),
+  foreignKey({ name: 'mr_line_lots_location_fk', columns: [t.tenantId, t.storageLocationId], foreignColumns: [storageLocations.tenantId, storageLocations.id] }),
 ]);

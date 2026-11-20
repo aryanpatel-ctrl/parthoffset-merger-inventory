@@ -53,3 +53,26 @@ test("an item of a Job Card's MR rejected with its reason sends it back; the oth
   expect(decisionOf(first.itemName)).toBe("rejected");
   for (const item of rest) expect(decisionOf(item.itemName)).toBe("approved");
 });
+
+test("Review: each line's Stock ▸ opens what the reviewer needs to decide (owner 2026-11-19): where the item is, coming, other jobs, usage; it holds nothing", async ({ page, api, seed }) => {
+  const { demand, items } = await jobCardMr(api, seed);
+  await page.goto(`/admin/inventory/review/${demand._id}`);
+  await page.getByRole("button", { name: `Stock of ${items[0].itemName}` }).click({ timeout: 30_000 });
+  const popup = page.getByTestId("line-stock-popup");
+  await expect(popup.getByTestId("line-stock-head")).toContainText(demand.requisitionNo);
+  await expect(popup.getByTestId("line-stock-totals")).toContainText("Free now");
+  for (const part of ["line-stock-lots", "line-stock-coming", "line-stock-others", "line-stock-usage"]) await expect(popup.getByTestId(part)).toBeVisible();
+  await expect(popup.getByTestId("line-stock-lots")).toContainText(/Store|None of it in stock/);
+  // 5. The reviewer's decision: all of it bought (none from stock); the buy fills in; saved, it is kept
+  const choice = popup.getByTestId("line-stock-choice");
+  await choice.getByLabel("Take from stock").fill("0");
+  await expect(choice.getByTestId("line-stock-buy")).toContainText(Number(items[0].quantity).toLocaleString("en-IN"));
+  await popup.getByRole("button", { name: "Use this" }).click();
+  await expect(page.locator(".chakra-alert").filter({ hasText: "Your choice is saved" }).first()).toBeVisible();
+  await expect(popup).toHaveCount(0);
+  await page.getByRole("button", { name: `Stock of ${items[0].itemName}` }).click();
+  await expect(page.getByTestId("line-stock-choice").getByLabel("Take from stock")).toHaveValue("0");
+  await page.getByTestId("line-stock-popup").getByRole("button", { name: "Cancel" }).click();
+  // Looking and choosing held nothing: the MR is still waiting for its review
+  expect((await api.get(`/inventory/material-requisition/${demand._id}`)).mrStatus).toBe("pending_approval");
+});

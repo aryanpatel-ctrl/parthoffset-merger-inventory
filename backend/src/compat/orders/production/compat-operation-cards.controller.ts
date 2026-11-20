@@ -16,6 +16,7 @@ import { OPC } from '../../../modules/manufacturing/production-job.service';
 import { platformId } from '../../compat-ids';
 import { CompatController, oldOk } from '../../compat-http';
 import { mongoIds } from '../../compat-shapes';
+import { listAsk } from './list-ask';
 import { dateRangeOf } from '../../../common/list-filters';
 import { sendXlsx, XlsxColumn } from '../../../integration/excel/xlsx';
 
@@ -48,14 +49,17 @@ export class CompatOperationCardsController {
     return query.plantId ? [await plantFor(ctx, who, READ, query.plantId)] : (await plantsFor(ctx, who, READ)).map((p) => p.id);
   }
 
-  /** ?status= open, work_in_progress, completed (none: all), ?machineId=, ?q=, paging */
+  /**
+   * ?status= open, work_in_progress, on_hold, completed, cancelled (none: all but cancelled), ?machineId=, ?q=, paging; or the Job Sheet style
+   * list's words (owner 2026-11-17: ?search=, its tab as ?filter= on opcStatus, ?sort=)
+   */
   @Get()
   @RequirePermission(READ)
   async list(@Auth() who: Principal, @Query() query: Record<string, unknown>) {
     const out = await readAs(this.db, who, async (ctx) => {
       const { page, limit } = oldPaging(query, 25);
       const machineId = textOf(query.machineId) ? await platformId(ctx.tx, machines, query.machineId, 'Machine not found') : null;
-      const r = await this.cards.list(ctx, { plantIds: await this.plantIdsOf(ctx, who, query), status: textOf(query.status), machineId, q: textOf(query.q), page, limit, sort: textOf(query.sort), range: dateRangeOf(query) });
+      const r = await this.cards.list(ctx, { plantIds: await this.plantIdsOf(ctx, who, query), ...listAsk(query, 'opcStatus'), machineId, page, limit, range: dateRangeOf(query) });
       return { data: r.data, pagination: r.pagination, machines: r.machines };
     });
     return oldOk('Operation Cards', mongoIds(out));

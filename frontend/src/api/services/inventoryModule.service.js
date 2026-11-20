@@ -618,7 +618,17 @@ export const vendorRFQService = {
   cancel: async (id, data) => apiClient.post(ENDPOINTS.VENDOR_RFQ.CANCEL(id), data),
   getStats: async (options) => apiClient.get('/inventory/rfq/stats', options),
   // Supplier communication (email, quotation links, reminders, deadline)
-  getEmailStatus: async () => apiClient.get('/inventory/rfq/email-status'),
+  // Asked again (3 tries, 1.5 s apart) before giving up: a server restarting for a moment must not read as "email is not set up"
+  getEmailStatus: async () => {
+    for (let attempt = 1; ; attempt += 1) {
+      try {
+        return await apiClient.get('/inventory/rfq/email-status');
+      } catch (err) {
+        if (attempt >= 3) throw err;
+        await new Promise((resolve) => setTimeout(resolve, 1500));
+      }
+    }
+  },
   remind: async (id, entryIds = []) => apiClient.post(`/inventory/rfq/${id}/remind`, { entryIds }),
   resendEmail: async (id, entryId) => apiClient.post(`/inventory/rfq/${id}/suppliers/${entryId}/resend`),
   getSupplierLink: async (id, entryId) => apiClient.get(`/inventory/rfq/${id}/suppliers/${entryId}/link`),

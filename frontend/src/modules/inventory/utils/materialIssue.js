@@ -20,6 +20,12 @@ const same = (a, b) => String(a || "").trim().toLowerCase() === String(b || "").
 export const remainingOf = (mrLine) =>
   round(Math.max(0, num(mrLine?.quantity) - num(mrLine?.replacedQty) - num(mrLine?.issuedQty)));
 
+/**
+ * The most an issue may give the line, in its unit: the server's figure (what it still needs and the over-issue
+ * allowance, System Settings › Stock), else what remains
+ */
+export const issueMaxOf = (mrLine) => (mrLine?.issueMax === undefined || mrLine?.issueMax === null ? remainingOf(mrLine) : round(Math.max(0, num(mrLine.issueMax))));
+
 /** "= 1,000 Sheets": what a quantity in the MR line's unit takes from stock, when the stock unit differs ("" otherwise) */
 export const stockHint = (qty, mrLine) => {
   const factor = num(mrLine?.conversionFactor);

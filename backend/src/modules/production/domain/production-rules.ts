@@ -111,16 +111,16 @@ export type ProcessColour = keyof typeof PROCESS_COLOURS;
 export const INK_KG_PER_COLOUR = 1;
 
 /**
- * The ink lines an MR from a Job Card asks: 1 Kg per process colour printed on either side (its ink from the
- * production.process_inks setting; a colour with none set is skipped, and said) and 1 Kg per Pantone ink; the same
- * ink twice is one line with both quantities
+ * The ink lines an MR from a Job Card asks for a side with no PDF read: `kg` (the production.ink_kg_unread setting,
+ * 1 Kg unless set) per process colour printed on either side (its ink from the production.process_inks setting; a
+ * colour with none set is skipped, and said) and per Pantone ink; the same ink twice is one line with both quantities
  */
-export const inkLinesOf = (colours: { c: boolean; m: boolean; y: boolean; k: boolean; pantoneInkIds: string[] }, processInks: Partial<Record<ProcessColour, string | null>>) => {
+export const inkLinesOf = (colours: { c: boolean; m: boolean; y: boolean; k: boolean; pantoneInkIds: string[] }, processInks: Partial<Record<ProcessColour, string | null>>, kg: number = INK_KG_PER_COLOUR) => {
   const lines: { itemId: string; quantity: number; for: string[] }[] = [];
   const skipped: string[] = [];
   const add = (itemId: string, label: string) => {
     const same = lines.find((l) => l.itemId === itemId);
-    if (same) { same.quantity += INK_KG_PER_COLOUR; same.for.push(label); } else lines.push({ itemId, quantity: INK_KG_PER_COLOUR, for: [label] });
+    if (same) { same.quantity = Math.round((same.quantity + kg) * 1000) / 1000; same.for.push(label); } else lines.push({ itemId, quantity: kg, for: [label] });
   };
   for (const key of Object.keys(PROCESS_COLOURS) as ProcessColour[]) {
     if (!colours[key]) continue;

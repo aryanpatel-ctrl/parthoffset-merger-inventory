@@ -20,7 +20,7 @@ import { useDebounce } from "../../hooks/useDebounce";
 const SEARCH_DELAY = 300;
 const FRESH = 15_000;
 
-export const PAGE_SIZES = [20, 50, 100];
+export const PAGE_SIZES = [5, 10, 20, 50, 100];
 
 export function useListReport({ name, path, countsPath, tabs, filters = [], tabOf = (t) => t, limit: usualLimit = 25, extra = "", initial = tabs[0].key }) {
   const location = useLocation();

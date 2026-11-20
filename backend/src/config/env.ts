@@ -73,6 +73,31 @@ const schema = z.object({
   WHATSAPP_API_VERSION: z.string().min(1).default('v23.0'),
   WHATSAPP_API_BASE: z.url().default('https://graph.facebook.com'),
   WHATSAPP_TEMPLATE_LANGUAGE: z.string().min(2).default('en'),
+  // Another approved version of a template on this account ("rfq_request=rfq_request_v2,rfq_reminder=rfq_reminder_v2"):
+  // the same words, e.g. a button that opens another address. Not given: each template by its own name
+  WHATSAPP_TEMPLATE_NAMES: z.string().optional().transform((v, issue) => {
+    const names: Record<string, string> = {};
+    for (const pair of String(v ?? '').split(',').map((p) => p.trim()).filter(Boolean)) {
+      const [from = '', to = ''] = pair.split('=').map((s) => s.trim());
+      if (!/^[a-z0-9_]+$/.test(from) || !/^[a-z0-9_]+$/.test(to)) issue.addIssue({ code: 'custom', message: `not a template name pair: ${pair}` });
+      else names[from] = to;
+    }
+    return names;
+  }),
+  // Test servers: WhatsApp goes only to these numbers (comma-separated, any spacing; a 10-digit Indian mobile gets 91);
+  // every other number is recorded as not sent, nothing reaches Meta. Not set (the real factory): no change
+  WHATSAPP_ALLOWED_RECIPIENTS: z.string().optional().transform((v, issue) => {
+    const list: string[] = [];
+    for (const raw of String(v ?? '').split(',').map((a) => a.trim()).filter(Boolean)) {
+      let digits = raw.replace(/\D/g, '');
+      if (digits.startsWith('00')) digits = digits.slice(2);
+      if (digits.length === 11 && digits.startsWith('0')) digits = digits.slice(1);
+      if (digits.length === 10) digits = `91${digits}`;
+      if (digits.length < 11 || digits.length > 15) issue.addIssue({ code: 'custom', message: `not a phone number: ${raw}` });
+      else if (!list.includes(digits)) list.push(digits);
+    }
+    return list;
+  }),
   // Meta's webhook (POST /webhooks/whatsapp: delivery reports and suppliers' replies): every delivery is signed with the
   // app's secret (X-Hub-Signature-256), refused without it; the verify token is what Meta's webhook settings were
   // given (GET /webhooks/whatsapp answers its check only with it). Not set: the webhook refuses everything

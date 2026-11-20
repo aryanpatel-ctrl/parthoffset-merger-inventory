@@ -13,7 +13,8 @@ import { OPC } from '../../../modules/manufacturing/production-job.service';
 import { platformId } from '../../compat-ids';
 import { CompatController, oldOk } from '../../compat-http';
 import { mongoIds } from '../../compat-shapes';
-import { ownedDoc, plantFor, plantsFor, readAs, runAs, textOf } from '../orders-shared';
+import { oldPaging, ownedDoc, plantFor, plantsFor, readAs, runAs, textOf } from '../orders-shared';
+import { listAsk } from './list-ask';
 import { fileNameOf, headOf, sendPdf, supplierParty } from './manufacturing-prints';
 
 const READ = 'jobcardgenerate_read';
@@ -30,13 +31,17 @@ type Body = Record<string, unknown> | undefined;
 export class CompatJobWorkController {
   constructor(private readonly db: DbService, private readonly docs: DocumentService, private readonly work: JobWorkService, private readonly profiles: CompanyProfileService, private readonly audit: AuditService) {}
 
-  /** ?status= out (at the job worker), received, cancelled (none: all), ?q=, ?plantId= */
+  /**
+   * ?status= out (at the job worker), sent, partly_received, received, cancelled (none: all), ?q=, ?plantId=, paging; or the
+   * Job Sheet style list's words (owner 2026-11-17: its tab's statuses on challanStatus, its ?search=, a column's ?sort=)
+   */
   @Get()
   @RequirePermission(READ)
   async list(@Auth() who: Principal, @Query() query: Record<string, unknown>) {
     const out = await readAs(this.db, who, async (ctx) => {
       const plantIds = query.plantId ? [await plantFor(ctx, who, READ, query.plantId)] : (await plantsFor(ctx, who, READ)).map((p) => p.id);
-      return this.work.list(ctx, { plantIds, status: textOf(query.status), q: textOf(query.q) });
+      const { page, limit } = oldPaging(query, 25);
+      return this.work.list(ctx, { plantIds, ...listAsk(query, 'challanStatus'), page, limit });
     });
     return oldOk('Job Work Challans', mongoIds(out));
   }

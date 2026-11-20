@@ -6,7 +6,7 @@ import { DomainError } from '../../core/domain-error';
 import { addDays, localToday } from '../../common/local-dates';
 import { roundTo } from '../../common/numbers';
 import { Ctx } from '../../db/db.service';
-import { companies, documents, items, materialRequisitions, mrLinePegs, mrLines, mrpProposals, mrpRuns, plants, users } from '../../db/schema';
+import { companies, documents, items, materialRequisitions, mrpProposals, mrpRuns, plants, users } from '../../db/schema';
 import { ItemsService } from '../masters/items.service';
 import { UNITS } from '../masters/domain/units';
 import { DEFAULT_LEAD_TIME_DAYS } from '../stock/domain/reorder-rules';
@@ -189,14 +189,10 @@ export class PlanningService {
       lines: list.map((p) => ({ itemId: p.itemId, quantity: num(p.quantity), uom: p.uom })), departmentId: await this.departmentFor(ctx, options.departmentId),
     }, actor, { docType: PRQ });
     // Its lines pegged to the job lines each proposal was for (owner 2026-11-17, decision 3): what it receives is theirs
-    const pegs = list.flatMap((p) => {
+    await this.mrs.pegSupply(ctx, list.flatMap((p) => {
       const line = prq.lines.find((l) => l.itemId === p.itemId);
-      return line ? (p.covers ?? []).map((c, seq) => ({ tenantId: ctx.tenantId, supplyLineId: line.id, demandLineId: c.lineId, seq, quantity: String(c.quantity) })) : [];
-    });
-    // A job line gone since the run (its Job Card asks it no more) is left out
-    const still = pegs.length ? new Set((await ctx.tx.select({ id: mrLines.id }).from(mrLines).where(inArray(mrLines.id, pegs.map((x) => x.demandLineId)))).map((r) => r.id)) : new Set<string>();
-    const kept = pegs.filter((x) => still.has(x.demandLineId));
-    if (kept.length) await ctx.tx.insert(mrLinePegs).values(kept).onConflictDoNothing();
+      return line ? (p.covers ?? []).map((c, seq) => ({ supplyLineId: line.id, demandLineId: c.lineId, seq, quantity: Number(c.quantity) })) : [];
+    }));
     if (options.submit !== false) await this.mrs.submit(ctx, prq.id);
     const taken = await ctx.tx.update(mrpProposals).set({ status: 'requisitioned', prqId: prq.id, decidedBy: ctx.userId, decidedAt: new Date() })
       .where(and(inArray(mrpProposals.id, ids), eq(mrpProposals.status, 'open'))).returning({ id: mrpProposals.id });

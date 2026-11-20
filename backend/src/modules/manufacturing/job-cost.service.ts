@@ -4,6 +4,7 @@ import type { Ctx } from '../../db/db.service';
 import { items, jobCardSubmissions, PlannedCost } from '../../db/schema';
 import { OPERATION_KINDS, OperationKind } from '../masters/domain/operations';
 import { ItemsService } from '../masters/items.service';
+import { OperationTypesService } from '../masters/operation-types.service';
 import { JobCardService } from '../production/job-card.service';
 
 const q2 = (n: number) => Math.round(n * 100) / 100;
@@ -14,14 +15,14 @@ const RATE = sql`(coalesce(m.cost_per_hour, 0) + coalesce(m.labour_rate_per_hour
 
 /**
  * A job's cost (backend/docs/manufacturing-erp-flow.md F10; ERPNext: the Work Order's costing, planned and actual).
- * Planned, frozen at its submit: the material it needs (its Job Sheet's paper, its inks, its material rules, what its MRs
+ * Planned, frozen at its submit: the material it needs (its Job Sheet's paper, its inks, what is typed on its Job Card, what its MRs
  * ask more) at the plant's stock rate then (else the item's standard rate), and each planned step's minutes at its
  * machine's rate. Actual, from the ledger and the Operation Cards: the material used out of its work in process and the
  * floor stock used at its steps, at the value they left with, and each live entry's minutes at its machine's rate
  */
 @Injectable()
 export class JobCostService {
-  constructor(private readonly cards: JobCardService, private readonly items: ItemsService) {}
+  constructor(private readonly cards: JobCardService, private readonly items: ItemsService, private readonly opTypes: OperationTypesService) {}
 
   /** What one stock unit of each item is worth at the plant now: its usable stock's average, else its standard rate */
   private async ratesOf(ctx: Ctx, plantId: string, itemIds: string[]) {
@@ -48,6 +49,7 @@ export class JobCostService {
 
   /** The planned cost of the job as it stands now (frozen at its submit by `freeze`) */
   async plannedNow(ctx: Ctx, cardId: string, submissionId: string | null): Promise<PlannedCost> {
+    const kinds = await this.opTypes.catalogue(ctx);
     const card = await this.cards.get(ctx, cardId);
     const { materials } = await this.cards.materials(ctx, cardId);
     const rates = await this.ratesOf(ctx, card.plantId, materials.map((m) => m.itemId));
@@ -59,7 +61,7 @@ export class JobCostService {
       select o.seq, o.operation, o.side, o.machine_id, m.name as machine_name, coalesce(o.setup_minutes, 0) + coalesce(o.run_minutes, 0) as minutes, ${RATE} as rate
       from operation_cards o left join machines m on m.id = o.machine_id where o.submission_id = ${submissionId} order by o.seq`)).rows : [];
     const operations = ops.map((o) => ({
-      seq: o.seq, label: [OPERATION_KINDS[o.operation as OperationKind]?.label ?? o.operation, o.side].filter(Boolean).join(' · '), machineId: o.machine_id, machineName: o.machine_name,
+      seq: o.seq, label: [kinds.label(o.operation), o.side].filter(Boolean).join(' · '), machineId: o.machine_id, machineName: o.machine_name,
       minutes: q2(Number(o.minutes)), ratePerHour: q2(Number(o.rate)), value: q2((Number(o.minutes) / 60) * Number(o.rate)),
     }));
     const material = q2(mats.reduce((t, m) => t + m.value, 0));
