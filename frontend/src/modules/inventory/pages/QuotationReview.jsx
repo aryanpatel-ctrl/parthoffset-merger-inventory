@@ -21,6 +21,7 @@ import { StatusIndicator, formatDateTime } from "../../../shared/doc";
 import { formatMoney } from "../utils/quoteCompare.js";
 import { poLabelOf } from "../utils/docLifecycle";
 import { CS_VIEWS } from "../utils/quotationReview.js";
+import StatusTabs from "../../../shared/list/StatusTabs";
 
 const LIST = INVENTORY_LISTS.quotationReview;
 const nameOf = (u) => (u && typeof u === "object" ? u.name || u.userName : u) || "";
@@ -120,21 +121,8 @@ export default function QuotationReview() {
           columns={columns}
           url={LIST.url(listParams)}
           extraButtons={(
-            <HStack spacing={1.5} flexWrap="wrap" rowGap={1.5} minW={0} role="group" aria-label="Quotation review status">
-              {CS_VIEWS.map((view) => (
-                <Button
-                  key={view.key}
-                  size="xs"
-                  colorScheme="blue"
-                  variant={activeView === view.key ? "solid" : "outline"}
-                  aria-pressed={activeView === view.key}
-                  onClick={() => changeView(view.key)}
-                >
-                  {view.label}
-                  {counts ? ` (${counts[view.key] || 0})` : ""}
-                </Button>
-              ))}
-            </HStack>
+            <StatusTabs label="Quotation review status" active={activeView} onChange={changeView}
+              tabs={CS_VIEWS.map((view) => ({ key: view.key, label: view.label, count: counts ? counts[view.key] || 0 : undefined }))} />
           )}
           viewurl={LIST.path}
           selectedRows={selectedRows}

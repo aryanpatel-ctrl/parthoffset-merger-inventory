@@ -64,8 +64,9 @@ test("a ganged sheet's checks: refused in part, saved whole, Complete warns and 
 
   await open();
   await expect(block).toContainText("At Complete");
-  await expect(block).toContainText("Lamination");
-  await expect(block).toContainText("never stop Complete");
+  // No material rules since 2026-11-17 (owner): a laminated sheet no longer warns that no rule says what it uses; as
+  // saved this sheet has nothing to look at, and Complete warns of its unread PDF (below)
+  await expect(block).toContainText("Nothing to look at on this sheet as it is saved");
   await page.getByLabel("Pieces in one pack row 1").fill("250");
 
   // One box of the three: refused, the reason shown, and the page stays
@@ -99,6 +100,6 @@ test("a ganged sheet's checks: refused in part, saved whole, Complete warns and 
 
   await open();
   await expect(block).toContainText(/R\d\d/);
-  await expect(block).toContainText("Lamination");
+  await expect(block).toContainText("no PDF read");
   await expect(page.getByLabel("Separated width row 1")).toHaveAttribute("readonly", "");
 });

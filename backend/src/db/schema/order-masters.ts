@@ -1,5 +1,5 @@
 import { sql } from 'drizzle-orm';
-import { boolean, date, foreignKey, index, integer, numeric, pgTable, primaryKey, text, timestamp, unique, uniqueIndex, uuid } from 'drizzle-orm/pg-core';
+import { check, boolean, date, foreignKey, index, integer, numeric, pgTable, primaryKey, text, timestamp, unique, uniqueIndex, uuid } from 'drizzle-orm/pg-core';
 import { tenants } from './core';
 
 /**
@@ -141,6 +141,11 @@ export const products = pgTable('products', {
   // "L x B" or "L x B x H", as the current app keeps it
   size: text('size'),
   artwork: text('artwork'),
+  // Its usual specs (owner 2026-11-17: a repeat order starts from them): the box style and the board's grain as its SOB
+  // keeps them, and the UPS its Job Sheet usually prints; filled from its first approved SOB and Job Sheet when empty
+  boxStyle: text('box_style'),
+  boardDirection: text('board_direction'),
+  ups: integer('ups'),
   // The agreed rate per piece, and the last change of it (why, from when, made where)
   // Up to 4 decimals: per-piece rates such as ₹0.185 (owner decision 2026-11-03)
   rate: numeric('rate', { precision: 18, scale: 4 }),
@@ -159,6 +164,7 @@ export const products = pgTable('products', {
 }, (t) => [
   unique('products_tenant_id').on(t.tenantId, t.id),
   uniqueIndex('products_tenant_code').on(t.tenantId, t.code),
+  check('products_ups', sql`${t.ups} is null or ${t.ups} between 1 and 500`),
   foreignKey({ name: 'products_category_fk', columns: [t.tenantId, t.categoryId], foreignColumns: [categories.tenantId, categories.id] }),
   foreignKey({ name: 'products_client_fk', columns: [t.tenantId, t.clientId], foreignColumns: [clients.tenantId, clients.id] }),
   index('products_tenant_client').on(t.tenantId, t.clientId),

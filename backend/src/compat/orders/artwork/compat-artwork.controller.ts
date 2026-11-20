@@ -3,7 +3,7 @@ import type { Request, Response } from 'express';
 import { Principal } from '../../../core/authz/authz';
 import { DocumentService } from '../../../core/documents/documents.service';
 import { Ctx, DbService } from '../../../db/db.service';
-import { inArray } from 'drizzle-orm';
+import { eq, inArray } from 'drizzle-orm';
 import { artworks, categories, clients, ordersReceived, paperTypes, products, salesOrderBookings, users } from '../../../db/schema';
 import { PendingQtyService } from '../../../modules/reports/pending-qty.service';
 import { ArtworkApprovalService } from '../../../modules/artwork/artwork-approval.service';
@@ -91,7 +91,9 @@ export class CompatArtworkController {
     const ids = sobMasterIds(sob);
     if (a.createdBy) ids.users.push(a.createdBy);
     const m = await loadMasters(ctx, this.masters, [ids]);
-    return { ...oldArtwork(a, oldSob(sob, m)), createdBy: userRef(m, a.createdBy) };
+    // The UPS its product usually prints (owner 2026-11-17): the Job Sheet row starts with it
+    const [usual] = a.order.productId ? await ctx.tx.select({ ups: products.ups }).from(products).where(eq(products.id, a.order.productId)).limit(1) : [];
+    return { ...oldArtwork(a, oldSob(sob, m)), ups: usual?.ups ?? null, createdBy: userRef(m, a.createdBy) };
   }
 
   /** The current form's details as the platform's (only what is sent) */

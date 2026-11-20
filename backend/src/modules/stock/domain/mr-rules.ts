@@ -50,6 +50,17 @@ export const stillToIssue = (l: LineState): number => {
   return Math.max(0, base - l.issuedQty - l.reorderedQty);
 };
 
+/**
+ * What an approved line may still take at an issue: what it still needs and the over-issue allowance on what it asks
+ * (owner 2026-11-17: paper goes in reams and ink in tins, so the last issue may round up; ERPNext: Over Transfer
+ * Allowance). 0%: never more than it still needs
+ */
+export const issueRoomOf = (l: LineState, overPercent: number): number => {
+  if (l.decision !== 'approved') return 0;
+  const base = l.approvedQty ?? l.quantity;
+  return Math.max(0, Math.round((base * (1 + Math.max(0, overPercent) / 100) - l.issuedQty - l.reorderedQty) * 1000) / 1000);
+};
+
 export interface LineFigures {
   stillToIssue: number;
   reserved: number;
@@ -119,9 +130,17 @@ export const coverFromSupply = (lines: { lineId: string; short: number; own: num
 
 /**
  * Usable stock given to the open demands in order; what is left is free. What a line bought and received comes to it
- * first (`own`; SAP: individual requirements, D365: marking): a job's own paper is not taken by another job in the queue
+ * first (`own`; SAP: individual requirements, D365: marking): a job's own paper is not taken by another job in the queue.
+ * A line the reviewer chose to buy part of (owner 2026-11-19) takes free stock only up to its `cap`
  */
-export const allocate = (onHand: number, demands: { lineId: string; quantity: number; own?: number }[]) => {
+/**
+ * What a line still means to buy rather than take from stock (owner 2026-11-19): the reviewer's buy quantity less what
+ * was received for it; the most it holds is then what it still needs less that. None chosen: no limit
+ */
+export const stockCapOf = (toIssue: number, buyQty: number | null | undefined, received: number): number | null =>
+  (buyQty === null || buyQty === undefined ? null : Math.max(0, toIssue - Math.max(0, buyQty - received)));
+
+export const allocate = (onHand: number, demands: { lineId: string; quantity: number; own?: number; cap?: number | null }[]) => {
   let left = Math.max(0, onHand);
   const reserved = new Map<string, number>();
   for (const d of demands) {
@@ -129,9 +148,11 @@ export const allocate = (onHand: number, demands: { lineId: string; quantity: nu
     reserved.set(d.lineId, r);
     left -= r;
   }
+  // `cap`: the most the line holds in all (the reviewer's choice: what it needs less what is still to be bought for it)
   for (const d of demands) {
     const has = reserved.get(d.lineId) ?? 0;
-    const r = Math.min(left, Math.max(0, d.quantity - has));
+    const limit = d.cap === undefined || d.cap === null ? d.quantity : Math.min(d.quantity, Math.max(has, d.cap));
+    const r = Math.min(left, Math.max(0, limit - has));
     reserved.set(d.lineId, has + r);
     left -= r;
   }

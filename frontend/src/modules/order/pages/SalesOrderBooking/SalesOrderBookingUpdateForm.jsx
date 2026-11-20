@@ -63,6 +63,7 @@ import CustomInput from "../../../../shared/components/forms/CustomInput";
 import CustomSelect from "../../../../shared/components/forms/CustomSelect";
 import ButtonsLayout from "../../../../Admin/layouts/ButtonsLayout";
 import SobApprovalPanel from "./components/SobApprovalPanel";
+import OtherProcesses from "./components/OtherProcesses";
 import CustomButton from "../../../../shared/components/forms/CustomButton";
 import CustomModal from "../../../../shared/components/modals/CustomModel";
 import StatusSelect from "../../../../Admin/components/StatusSelect";
@@ -83,11 +84,15 @@ const formatRate = (val) => {
   if (val === undefined || val === null || val === "") return "";
   const num = Number(val);
   if (isNaN(num)) return String(val);
+  // Up to 4 decimals, as the order keeps its rate (₹0.185): never rounded to 2, which the order then refused
   if (String(val).includes(".") || num % 1 !== 0) {
-    return num.toFixed(2);
+    const four = num.toFixed(4).replace(/0+$/, "");
+    return four.split(".")[1]?.length >= 2 ? four : num.toFixed(2);
   }
   return String(val);
 };
+/** The order's reasons for a rate other than the product's (the server's RATE_CHANGE_REASONS) */
+const RATE_REASONS = ["Price Hike", "GSM Change", "Paper Change", "Process Change", "Other"];
 
 const LAMINATION_PARENT_NAMES = ["Silver", "3D Silver"];
 const LAMINATION_DEPENDENT_NAMES = ["Gloss Thermal", "Matte Thermal", "Velvet"];
@@ -153,6 +158,7 @@ export default function SalesOrderBookingUpdateForm({ id: propId, isReadOnly = f
       const res = await salesOrderBookingService.getById(id);
       if (res && res.data) {
         const respData = res.data;
+        if (respData.salesOrderBookingStatus) setSavedSobStatus(respData.salesOrderBookingStatus);
         setSalesOrderBooking((prev) => ({
           ...prev,
           totalQuantity: respData.totalQuantity,
@@ -315,6 +321,14 @@ export default function SalesOrderBookingUpdateForm({ id: propId, isReadOnly = f
   const [pendingProcessReasonInfo, setPendingProcessReasonInfo] = useState(null);
   // Why an approved SOB changes (owner 2026-11-09, the ERP check): asked once for any change, sent with the save
   const [changeReason, setChangeReason] = useState("");
+  // The rate is its order's: the rate it opened with, and the reason when it is changed (saved on the order)
+  const loadedRate = useRef("");
+  const [rateReason, setRateReason] = useState("");
+  const [rateReasonOther, setRateReasonOther] = useState("");
+  // The status the SOB is saved with: the reason is asked only when an SOB already approved (saved Complete) changes,
+  // not when a pending one is completed for the first time (the server asks it only then too)
+  const [savedSobStatus, setSavedSobStatus] = useState("");
+  const savedComplete = ["complete", "completed", "done"].includes(String(savedSobStatus || "").toLowerCase().trim());
   useEffect(() => { if (pendingProcessReasonInfo?.reasonText && !changeReason) setChangeReason(pendingProcessReasonInfo.reasonText); }, [pendingProcessReasonInfo]); // eslint-disable-line react-hooks/exhaustive-deps
   const [previousProcessSnapshot, setPreviousProcessSnapshot] = useState([]);
   const [expandedLogIndexes, setExpandedLogIndexes] = useState({});
@@ -592,6 +606,11 @@ export default function SalesOrderBookingUpdateForm({ id: propId, isReadOnly = f
     id,
     fetchFn: salesOrderBookingService.getById,
     setFormData: (respData) => {
+      setSavedSobStatus(respData.salesOrderBookingStatus || "");
+      {
+        const r = respData.rate ?? respData.orderReceivedId?.rate;
+        loadedRate.current = r === undefined || r === null || r === "" ? "" : String(Number(r));
+      }
       // Normalize frontCoating and backCoating arrays
       const frontCoatingNorm = normalizeCoatingArray(respData.frontCoating);
       const backCoatingNorm = normalizeCoatingArray(respData.backCoating);
@@ -892,6 +911,11 @@ export default function SalesOrderBookingUpdateForm({ id: propId, isReadOnly = f
   const isDirty = id ? !_.isEqual(salesOrderBooking, initialSalesOrderBooking) : true;
 
   // Validation function
+  // The rate moved from the one it opened with (saved on the order); a rate the order had, changed, needs its reason
+  const typedRate = salesOrderBooking.rate === undefined || salesOrderBooking.rate === null || salesOrderBooking.rate === "" ? "" : String(Number(salesOrderBooking.rate));
+  const rateMoved = typedRate !== "" && typedRate !== loadedRate.current;
+  const rateChanged = rateMoved && loadedRate.current !== "";
+
   const validate = () => {
     let newErrors = {};
 
@@ -919,6 +943,10 @@ export default function SalesOrderBookingUpdateForm({ id: propId, isReadOnly = f
       newErrors.rate = "Rate is required.";
     } else if (isNaN(salesOrderBooking.rate) || String(salesOrderBooking.rate).length > 9) {
       newErrors.rate = isNaN(salesOrderBooking.rate) ? "Rate must be a number." : "Rate cannot exceed 9 digits.";
+    } else if (rateChanged && !rateReason) {
+      newErrors.rate = "Choose the reason for the rate change.";
+    } else if (rateChanged && rateReason === "Other" && !rateReasonOther.trim()) {
+      newErrors.rate = "Type the reason for the rate change.";
     }
 
     const currentSobStatus = String(salesOrderBooking?.salesOrderBookingStatus || "").toLowerCase().trim();
@@ -1025,7 +1053,7 @@ export default function SalesOrderBookingUpdateForm({ id: propId, isReadOnly = f
       }
     }
 
-    if (id && isSobStatusComplete && changeReason.trim().length < 5) {
+    if (id && isSobStatusComplete && savedComplete && changeReason.trim().length < 5) {
       newErrors.changeReason = "Say why the approved SOB changes (at least 5 characters).";
     }
 
@@ -1089,6 +1117,8 @@ export default function SalesOrderBookingUpdateForm({ id: propId, isReadOnly = f
       delete payload.batchCreationMode;
       // An approved SOB's change carries its reason (the server refuses it without one)
       if (changeReason.trim()) payload.reason = changeReason.trim();
+      // A changed rate is saved on the order, with its reason
+      if (rateChanged && rateReason) payload.rateChangeReason = rateReason === "Other" ? `Other: ${rateReasonOther.trim()}` : rateReason;
 
       return payload;
     },
@@ -1757,7 +1787,7 @@ export default function SalesOrderBookingUpdateForm({ id: propId, isReadOnly = f
                           value={salesOrderBooking.rate}
                           onChange={(e) => {
                             const val = e.target.value;
-                            if (val === "" || /^\d*\.?\d{0,2}$/.test(val)) {
+                            if (val === "" || /^\d*\.?\d{0,4}$/.test(val)) {
                               if (val.length <= 9) {
                                 setSalesOrderBooking({
                                   ...salesOrderBooking,
@@ -1777,6 +1807,17 @@ export default function SalesOrderBookingUpdateForm({ id: propId, isReadOnly = f
                           isReadOnly={isReadOnly}
                           style={{ height: "1.5rem", fontSize: "0.75rem", ...readOnlyStyle }}
                         />
+                        {rateChanged && !isReadOnly && (
+                          <HStack mt={1} spacing={1}>
+                            <Select size="xs" aria-label="Reason for the rate change" placeholder="Reason for the change" value={rateReason} onChange={(e) => setRateReason(e.target.value)}>
+                              {RATE_REASONS.map((r) => <option key={r} value={r}>{r}</option>)}
+                            </Select>
+                            {rateReason === "Other" && (
+                              <Input size="xs" aria-label="Other reason" placeholder="Which reason" value={rateReasonOther} onChange={(e) => setRateReasonOther(e.target.value)} />
+                            )}
+                          </HStack>
+                        )}
+                        {rateMoved && !isReadOnly && <Text fontSize="10px" color="gray.500" mt={0.5}>Saved on the order {loadedRate.current ? `(was ₹${loadedRate.current})` : "(it had no rate)"}</Text>}
                         {errors.rate && (
                           <FormErrorMessage fontSize="xs" whiteSpace="nowrap">{errors.rate}</FormErrorMessage>
                         )}
@@ -2613,7 +2654,7 @@ export default function SalesOrderBookingUpdateForm({ id: propId, isReadOnly = f
         {id && <OrderIncreasePanel key={`oi-${salesOrderBooking.totalQuantity ?? ""}`} sobId={id} />}
         {/* An approval rule set: who the SOB waits for, and Approve or Reject for that person (nothing waits without one) */}
         {id && <SobApprovalPanel sobId={id} isReadOnly={isReadOnly} onDecided={fetchFreshSobData} />}
-        {id && !isReadOnly && ["complete", "completed", "done"].includes(String(salesOrderBooking?.salesOrderBookingStatus || "").toLowerCase().trim()) && (
+        {id && !isReadOnly && savedComplete && ["complete", "completed", "done"].includes(String(salesOrderBooking?.salesOrderBookingStatus || "").toLowerCase().trim()) && (
           <SectionLayout>
             <FormControl isRequired isInvalid={!!errors.changeReason} maxW="40rem">
               <CustomFormLabel>Why does the approved SOB change?</CustomFormLabel>
@@ -3482,6 +3523,13 @@ export default function SalesOrderBookingUpdateForm({ id: propId, isReadOnly = f
                             </Box>
                           </>
                         )}
+
+                        {/* The factory's own process types (Setup › Process Types, owner 2026-11-17), every category */}
+                        <OtherProcesses
+                          value={salesOrderBooking.otherOperations}
+                          onChange={(otherOperations) => setSalesOrderBooking({ ...salesOrderBooking, otherOperations })}
+                          isDisabled={isReadOnly}
+                        />
 
                         {/* Box + conditional categories layout — Back to Back Pesting + Window Pesting (+ Binding for conditional categories) */}
                         {(selectedCategory?.name === "Box" || showConditionalBinding) && (

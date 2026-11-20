@@ -5,21 +5,30 @@ import { DomainError } from '../../core/domain-error';
 import { mainPlant } from '../../core/org/main-plant';
 import { Ctx } from '../../db/db.service';
 import { machines, routings, routingSteps, suppliers } from '../../db/schema';
-import { OPERATION_KIND_LIST, OPERATION_KINDS, OperationKind, operationKindOf } from './domain/operations';
+import { NEEDED_MATERIALS, NEEDED_TOOLS, neededMaterialLabel, OperationCatalogue, OperationKind, operationKindOf } from './domain/operations';
 import { BASELINE_WORK_AREAS, JOB_WORKER_TYPE, standardRoutingSteps, WORK_AREA_TYPE } from './domain/standard-values';
 import { MachinesService } from './machines.service';
 import { SuppliersService } from './suppliers.service';
+import { OperationTypesService } from './operation-types.service';
 
 /** Where a process normally runs: a machine, a job worker, the factory with no machine, or the job's own press */
 export type NormallyAt = { kind: 'machine' | 'jobWorker'; id: string } | { kind: 'factory' | 'job'; id?: null };
 
 export interface ProcessInput {
+  /** What it needs before it can start: material types and tools (not sent: they stay) */
+  needsMaterials?: unknown;
+  needsTools?: unknown;
   machineIds?: string[];
   jobWorkerIds?: string[];
   normallyAt?: { kind?: string; id?: string | null };
 }
 
 type Place = typeof machines.$inferSelect;
+
+/** Where a process runs, in the factory's words */
+const STAGE_LABELS: Record<string, string> = {
+  cut: 'Paper cut into printing sheets', sheet: 'On the sheet (before die-cut / cutting)', convert: 'Sheets made into pieces', piece: 'On the pieces (after die-cut / cutting)', pack: 'Packing',
+};
 
 /**
  * The Process Master (owner 2026-11-05; SAP: an operation's control key, internal or external processing; D365: a route
@@ -29,7 +38,7 @@ type Place = typeof machines.$inferSelect;
  */
 @Injectable()
 export class ProcessMasterService {
-  constructor(private readonly machinesSvc: MachinesService, private readonly suppliersSvc: SuppliersService, private readonly audit: AuditService) {}
+  constructor(private readonly machinesSvc: MachinesService, private readonly suppliersSvc: SuppliersService, private readonly audit: AuditService, private readonly opTypes: OperationTypesService) {}
 
   private async plantId(ctx: Ctx) {
     const main = await mainPlant(ctx);
@@ -50,24 +59,26 @@ export class ProcessMasterService {
 
   /** The plant's standard routing, made the first time it is needed: every process, packing always */
   private async routed(ctx: Ctx, plantId: string) {
+    const kinds = await this.opTypes.catalogue(ctx);
     const have = await this.stepsOf(ctx, plantId);
-    if (have.routingId) return this.withEveryProcess(ctx, have as { routingId: string; steps: typeof have.steps });
+    if (have.routingId) return this.withEveryProcess(ctx, have as { routingId: string; steps: typeof have.steps }, kinds);
     const places = (await this.placesOf(ctx, plantId)).filter((m) => m.status === 1);
     const [made] = await ctx.tx.insert(routings).values({ tenantId: ctx.tenantId, plantId, notes: 'Standard routing, kept by the Process Master', createdBy: ctx.userId }).returning({ id: routings.id });
-    await ctx.tx.insert(routingSteps).values(standardRoutingSteps(places).map((s, i) => ({ tenantId: ctx.tenantId, routingId: made.id, seq: i + 1, operation: s.operation as string, required: s.required as boolean, workCentreId: s.workCentreId as string | null, mayRunOutside: s.mayRunOutside as boolean })));
-    await this.audit.record(ctx, { docType: 'ROUTING', docId: made.id, action: 'create', changes: [{ field: 'steps', from: null, to: OPERATION_KIND_LIST }] });
+    await ctx.tx.insert(routingSteps).values(standardRoutingSteps(places, kinds).map((s, i) => ({ tenantId: ctx.tenantId, routingId: made.id, seq: i + 1, operation: s.operation as string, required: s.required as boolean, workCentreId: s.workCentreId as string | null, mayRunOutside: s.mayRunOutside as boolean })));
+    await this.audit.record(ctx, { docType: 'ROUTING', docId: made.id, action: 'create', changes: [{ field: 'steps', from: null, to: kinds.codes({ activeOnly: true }) }] });
     return this.stepsOf(ctx, plantId) as Promise<{ routingId: string; steps: typeof have.steps }>;
   }
 
   /**
-   * A process added to the ERP after the routing was made (Gang separation) gets its step here, only when the job asks it,
-   * in the floor's order: the Process Master keeps every process. Other steps keep their order; jobs released earlier
-   * keep the steps they froze
+   * A process added to the ERP after the routing was made (Gang separation; a process type of the factory's own, owner
+   * 2026-11-17) gets its step here, only when the job asks it, in the floor's order: the Process Master keeps every
+   * active process. Other steps keep their order; jobs released earlier keep the steps they froze
    */
-  private async withEveryProcess(ctx: Ctx, have: { routingId: string; steps: (typeof routingSteps.$inferSelect)[] }) {
-    const missing = OPERATION_KIND_LIST.filter((k) => !have.steps.some((s) => s.operation === k));
+  private async withEveryProcess(ctx: Ctx, have: { routingId: string; steps: (typeof routingSteps.$inferSelect)[] }, kinds: OperationCatalogue) {
+    const missing = kinds.codes({ activeOnly: true }).filter((k) => !have.steps.some((s) => s.operation === k));
     if (!missing.length) return have;
-    const placeOf = (k: string) => OPERATION_KIND_LIST.indexOf(k as OperationKind);
+    const order = kinds.codes();
+    const placeOf = (k: string) => order.indexOf(k);
     const ordered = [...have.steps].sort((a, b) => a.seq - b.seq).map((s) => ({ id: s.id as string | null, operation: s.operation }));
     for (const op of missing) {
       const after = ordered.reduce((at, s, i) => (placeOf(s.operation) < placeOf(op) ? i + 1 : at), 0);
@@ -77,13 +88,13 @@ export class ProcessMasterService {
     await ctx.tx.update(routingSteps).set({ seq: sql`${routingSteps.seq} + 10000` }).where(eq(routingSteps.routingId, have.routingId));
     for (const [i, s] of ordered.entries()) {
       if (s.id) await ctx.tx.update(routingSteps).set({ seq: i + 1 }).where(eq(routingSteps.id, s.id));
-      else await ctx.tx.insert(routingSteps).values({ tenantId: ctx.tenantId, routingId: have.routingId, seq: i + 1, operation: s.operation, required: false, mayRunOutside: false });
+      else await ctx.tx.insert(routingSteps).values({ tenantId: ctx.tenantId, routingId: have.routingId, seq: i + 1, operation: s.operation, required: false, mayRunOutside: !kinds.def(s.operation).builtIn });
     }
     await this.audit.record(ctx, { docType: 'ROUTING', docId: have.routingId, action: 'update', changes: [{ field: 'steps', from: null, to: missing }] });
     return { routingId: have.routingId, steps: await ctx.tx.select().from(routingSteps).where(eq(routingSteps.routingId, have.routingId)) };
   }
 
-  private rowOf(op: OperationKind, places: Place[], workCentreId: string | null | undefined, workers: Map<string, string>) {
+  private rowOf(op: OperationKind, places: Place[], workCentreId: string | null | undefined, workers: Map<string, string>, kinds: OperationCatalogue) {
     const runs = places.filter((m) => m.status === 1 && m.operationKinds.includes(op));
     const own = runs.filter((m) => !m.outside && m.machineType !== WORK_AREA_TYPE);
     const outside = runs.filter((m) => m.outside);
@@ -92,8 +103,12 @@ export class ProcessMasterService {
     const normallyAt: NormallyAt = op === 'printing' ? { kind: 'job' }
       : !chosen || chosen.machineType === WORK_AREA_TYPE ? { kind: 'factory' }
         : chosen.outside ? { kind: 'jobWorker', id: chosen.supplierId as string } : { kind: 'machine', id: chosen.id };
+    const def = kinds.def(op);
     return {
-      code: op, label: OPERATION_KINDS[op].label,
+      code: op, label: kinds.label(op), builtIn: def.builtIn,
+      // Its basics (one Process Master, owner 2026-11-19: Process Types folded in): where it runs, per side, active
+      stage: def.stage, stageLabel: STAGE_LABELS[def.stage], perSide: def.perSide, askedWhen: def.askedWhen, status: def.active ? 1 : 0,
+      needsMaterials: [...def.materials], needsTools: [...def.tools],
       machines: own.map((m) => ({ id: m.id, name: m.name })),
       outsource: outside.length > 0,
       jobWorkers: outside.map((m) => ({ id: m.supplierId as string, name: workers.get(m.supplierId as string) ?? m.name })),
@@ -101,33 +116,40 @@ export class ProcessMasterService {
     };
   }
 
-  async list(ctx: Ctx) {
+  /** Every process (`all`: the inactive ones of the factory's own too), with its row */
+  async list(ctx: Ctx, opts: { all?: boolean } = {}) {
+    const kinds = await this.opTypes.catalogue(ctx);
     const plantId = await this.plantId(ctx);
     const [places, { steps }] = [await this.placesOf(ctx, plantId), await this.stepsOf(ctx, plantId)];
     const vendors = await ctx.tx.select({ id: suppliers.id, name: suppliers.name }).from(suppliers)
       .where(and(eq(suppliers.status, 1), sql`${suppliers.roles} && array['tooling', 'job_work']::text[]`)).orderBy(asc(suppliers.name));
     const names = new Map(vendors.map((v) => [v.id, v.name]));
     return {
-      rows: OPERATION_KIND_LIST.map((op) => this.rowOf(op, places, steps.find((s) => s.operation === op)?.workCentreId, names)),
+      // Every active process type, the factory's own too (owner 2026-11-17)
+      rows: kinds.codes({ activeOnly: !opts.all }).map((op) => this.rowOf(op, places, steps.find((s) => s.operation === op)?.workCentreId, names, kinds)),
       options: {
         machines: places.filter((m) => m.status === 1 && !m.outside && m.machineType !== WORK_AREA_TYPE).map((m) => ({ id: m.id, name: m.name })),
         vendors,
+        materialTypes: NEEDED_MATERIALS.map((t) => ({ value: t, label: neededMaterialLabel(t) })),
+        toolTypes: Object.entries(NEEDED_TOOLS).map(([value, label]) => ({ value, label })),
       },
     };
   }
 
   /** The process as the row says: each machine and job worker in or out, the plain place only when it is needed */
   async set(ctx: Ctx, code: string, input: ProcessInput) {
-    const op = operationKindOf(code);
+    const kinds = await this.opTypes.catalogue(ctx);
+    const op = operationKindOf(code, kinds);
+    if (input.needsMaterials !== undefined || input.needsTools !== undefined) await this.opTypes.setNeeds(ctx, op, { materials: input.needsMaterials, tools: input.needsTools });
     const plantId = await this.plantId(ctx);
     const { routingId, steps } = await this.routed(ctx, plantId);
     const step = steps.find((s) => s.operation === op);
-    if (!step) throw new DomainError(`${OPERATION_KINDS[op].label} is not on the plant's standard routing`, 422);
+    if (!step) throw new DomainError(`${kinds.label(op)} is not on the plant's standard routing`, 422);
     const machineIds = [...new Set(input.machineIds ?? [])];
     const jobWorkerIds = [...new Set(input.jobWorkerIds ?? [])];
     const at = input.normallyAt ?? { kind: 'factory' };
-    if (at.kind === 'machine' && !machineIds.includes(at.id as string)) throw new DomainError(`${OPERATION_KINDS[op].label}: it normally runs on a machine of this process`, 422);
-    if (at.kind === 'jobWorker' && !jobWorkerIds.includes(at.id as string)) throw new DomainError(`${OPERATION_KINDS[op].label}: it normally goes to a job worker of this process`, 422);
+    if (at.kind === 'machine' && !machineIds.includes(at.id as string)) throw new DomainError(`${kinds.label(op)}: it normally runs on a machine of this process`, 422);
+    if (at.kind === 'jobWorker' && !jobWorkerIds.includes(at.id as string)) throw new DomainError(`${kinds.label(op)}: it normally goes to a job worker of this process`, 422);
 
     const places = await this.placesOf(ctx, plantId);
     const unknown = machineIds.find((id) => !places.some((m) => m.id === id && m.status === 1 && !m.outside && m.machineType !== WORK_AREA_TYPE));
@@ -167,7 +189,7 @@ export class ProcessMasterService {
     const needsArea = op !== 'printing' && (at.kind === 'factory' || (!machineIds.length && !jobWorkerIds.length));
     const areas = places.filter((m) => m.machineType === WORK_AREA_TYPE);
     if (needsArea) {
-      const named = BASELINE_WORK_AREAS.find((a) => a.operations.includes(op))?.name ?? OPERATION_KINDS[op].label;
+      const named = BASELINE_WORK_AREAS.find((a) => (a.operations as string[]).includes(op))?.name ?? kinds.label(op);
       let area = areas.find((m) => m.operationKinds.includes(op)) ?? areas.find((m) => m.name.toLowerCase() === named.toLowerCase());
       if (area) {
         if (area.status !== 1) await this.machinesSvc.setStatus(ctx, area.id, 1, 'A process runs here again');
@@ -185,7 +207,7 @@ export class ProcessMasterService {
     const mayRunOutside = jobWorkerIds.length > 0;
     if (step.workCentreId !== workCentreId || step.mayRunOutside !== mayRunOutside) {
       await ctx.tx.update(routingSteps).set({ workCentreId, mayRunOutside }).where(eq(routingSteps.id, step.id));
-      await this.audit.record(ctx, { docType: 'ROUTING', docId: routingId, action: 'update', changes: [{ field: OPERATION_KINDS[op].label, from: { workCentreId: step.workCentreId, outsource: step.mayRunOutside }, to: { workCentreId, outsource: mayRunOutside } }] });
+      await this.audit.record(ctx, { docType: 'ROUTING', docId: routingId, action: 'update', changes: [{ field: kinds.label(op), from: { workCentreId: step.workCentreId, outsource: step.mayRunOutside }, to: { workCentreId, outsource: mayRunOutside } }] });
     }
     return (await this.list(ctx)).rows.find((r) => r.code === op);
   }

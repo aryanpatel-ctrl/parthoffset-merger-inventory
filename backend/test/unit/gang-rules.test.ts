@@ -1,3 +1,4 @@
+import { BUILT_IN_CATALOGUE } from '../../src/modules/masters/domain/operations';
 /**
  * A Gang Job's seven checks. A good job passes all of them; each physical wrong fails its own check and stops it; what
  * needs an eye warns and lets it go on. The owner's Melaclean / Eye Glow example gives each product its own stream.
@@ -80,6 +81,6 @@ describe('the seven checks', () => {
 });
 
 test('each product has its own stream after shared printing, as the owner\'s example', () => {
-  expect(streamOf(['printing', 'lamination', 'die_cut', 'pasting', 'packing'])).toEqual(['Printing', 'Gang separation', 'Lamination', 'Die-cut', 'Pasting', 'Packing']);
-  expect(streamOf(['printing', 'die_cut', 'pasting', 'packing'])).toEqual(['Printing', 'Gang separation', 'Die-cut', 'Pasting', 'Packing']);
+  expect(streamOf(['printing', 'lamination', 'die_cut', 'pasting', 'packing'], BUILT_IN_CATALOGUE)).toEqual(['Printing', 'Gang separation', 'Lamination', 'Die-cut', 'Pasting', 'Packing']);
+  expect(streamOf(['printing', 'die_cut', 'pasting', 'packing'], BUILT_IN_CATALOGUE)).toEqual(['Printing', 'Gang separation', 'Die-cut', 'Pasting', 'Packing']);
 });

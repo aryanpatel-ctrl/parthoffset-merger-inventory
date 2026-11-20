@@ -1,7 +1,7 @@
 import { useState } from "react";
-import { useNavigate, useParams } from "react-router-dom";
+import { Link as RouterLink, useNavigate, useParams } from "react-router-dom";
 import { Helmet } from "react-helmet";
-import { Box, Flex, Grid, Text } from "@chakra-ui/react";
+import { Box, Link, Text } from "@chakra-ui/react";
 import apiClient from "../../../api/client";
 import { usePermission } from "../../../hooks/usePermission";
 import { ReasonDialog } from "../../../shared/doc";
@@ -9,21 +9,30 @@ import DocLoading from "../../../shared/doc/DocLoading";
 import DocNotFound from "../../../shared/doc/DocNotFound";
 import { useDocAction, useFlowDoc } from "../../../shared/doc/useFlowDoc";
 import { openPdf } from "../../../shared/doc/openPdf";
-import { formatDate, formatNumber, timeAgo } from "../../../shared/doc/format.js";
+import { formatDate, formatNumber } from "../../../shared/doc/format.js";
 import DocTimeline from "../../../shared/doc/DocTimeline";
-import { ErpCard, ErpGrid, ErpHeadline, ErpPageHead, ErpSection, ErpSidebar, IndicatorPill } from "../../../shared/erp";
+import { ErpCard, ErpFields, ErpGrid, ErpHeadline, ErpPageHead, ErpSection, IndicatorPill } from "../../../shared/erp";
+import { useDocTrail } from "../../order/components/DocTrail";
+import { DocSteps, useEditing } from "../components/JobSheetParts";
 
 const RESULT = { pass: ["Pass", "green"], fail: ["Fail", "red"], na: ["Not applicable", "gray"] };
+/** A plain link to another page */
+const Go = ({ to, children }) => <Link as={RouterLink} to={to} color="fg.link">{children}</Link>;
 
 /**
  * An in-process quality check (backend/docs/erpnext-gap-review.md J5; ERPNext: Quality Inspection, In Process, against a
- * Job Card): its card, its check list's readings and their results, accepted or rejected; cancelled with a reason
+ * Job Card): its card, its check list's readings and their results, accepted or rejected; cancelled with a reason. View
+ * (its plain address) reads only, with Edit while it counts; Edit (owner 2026-11-17: as the Work Order) has its one rare
+ * step in Status ▾ (Cancel). Its own status bar: Recorded → Accepted or Rejected (rejected drawn red), or Recorded →
+ * Cancelled
  */
 export default function ProcessQcDoc() {
   const { id } = useParams();
+  const editing = useEditing();
   const navigate = useNavigate();
   const { hasPermission } = usePermission();
   const { doc: q, error: failed, reload } = useFlowDoc(`/process-quality-checks/${id}`);
+  const { trail } = useDocTrail(id);
   const { busy, act } = useDocAction();
   const [cancelling, setCancelling] = useState(false);
   if (failed) return <DocNotFound name="In-process Quality Check" backTo="/admin/manufacturing/operation-cards" backLabel="Back to Operation Cards" error={failed} onRetry={reload} />;
@@ -31,47 +40,68 @@ export default function ProcessQcDoc() {
   const opcId = q.opc._id ?? q.opc.id;
   const jobId = q.job._id ?? q.job.id;
   const failedRows = (q.checks ?? []).filter((c) => c.result === "fail");
+  const cancelled = q.status === "cancelled";
+  const mayUpdate = hasPermission("jobcardgenerate_update") && !cancelled;
   const cancel = async (reason) => {
     await act(() => apiClient.post(`/process-quality-checks/${id}/cancel`, { reason }), `${q.number} is cancelled`, "Not cancelled", { rethrow: true });
     setCancelling(false);
   };
+  const resultWords = q.result === "rejected" ? "Rejected" : "Accepted";
+  // Its cancelling, from its history: who, when, why
+  const cancelledHow = [...(trail?.history ?? [])].reverse().find((h) => (h.changes ?? []).some((c) => c.field === "status" && c.to === "cancelled")) ?? null;
+  const recorded = `Recorded by ${q.inspector || "System"}${q.at ? ` · ${formatDate(q.at)}` : ""} on ${q.opc.number}${q.checkListName ? `, against ${q.checkListName}` : ""}.`;
+  const print = { label: "Print", onClick: () => act(() => openPdf(`/process-quality-checks/${id}/pdf`, `${q.number}.pdf`), null, "Not printed") };
+
   return (
     <Box bg="bg.subtle" minH="100%">
       <Helmet><title>{`${q.number} | Parthoffset`}</title></Helmet>
       <ErpPageHead title={q.number} subtitle={`${q.opc.number} · ${q.job.number} · ${formatDate(q.inspectionDate)}`}
-        indicator={<span data-testid="pqc-status"><IndicatorPill label={q.status === "cancelled" ? "Cancelled" : q.result === "rejected" ? "Rejected" : "Accepted"} color={q.status === "cancelled" ? "gray" : q.result === "rejected" ? "red" : "green"} /></span>}
-        menus={[{ label: "Status", items: [{ label: "Cancel…", danger: true, hidden: !hasPermission("jobcardgenerate_update") || q.status === "cancelled", onClick: () => setCancelling(true) }] }]}
-        more={[{ label: "Print", onClick: () => act(() => openPdf(`/process-quality-checks/${id}/pdf`, `${q.number}.pdf`), null, "Not printed") }, { label: "Open the Operation Card", onClick: () => navigate(`/admin/manufacturing/operation-cards/${opcId}`) }]} busy={busy} />
-      <Flex gap={6} px={{ base: 3, md: 5 }} py={4} direction={{ base: "column", lg: "row" }} align="start">
-        <ErpSidebar side="right" testId="pqc-sidebar" groups={[
-          { label: "Checked", items: [{ label: q.opc.number, sub: "Operation Card", to: `/admin/manufacturing/operation-cards/${opcId}` }] },
-          { label: "Job", items: [{ label: q.job.number, sub: "Production Job", to: `/admin/manufacturing/jobs/${jobId}` }] },
-          { label: "Check list", items: [{ label: q.checkListName ?? "—", to: "/admin/manufacturing/qc-check-lists" }] },
-        ]} meta={[{ key: "by", text: `Checked by ${q.inspector || "System"}${q.at ? ` · ${timeAgo(q.at)}` : ""}` }]} />
-        <Box flex="1" minW={0} w="100%">
-          <ErpCard mb={4} p={{ base: 3, md: 5 }}>
-            <Box mb={4}><ErpHeadline color={q.status === "cancelled" ? "gray" : q.result === "rejected" ? "red" : "green"} testId="pqc-headline">
-              {q.status === "cancelled" ? "Cancelled." : q.result === "rejected" ? `Rejected: ${failedRows.map((c) => c.parameter).join(", ")} out of what it asks.${q.note ? ` ${q.note}` : ""}` : "Accepted: every reading within what it asks."}
-            </ErpHeadline></Box>
-            <Grid templateColumns={{ base: "1fr 1fr", md: "repeat(3, 1fr)" }} gap={6}>
-              {[["Parameters", (q.checks ?? []).length], ["Failed", failedRows.length], ["Sample", q.sampleSize]].map(([l, v]) => (
-                <Box key={l}><Text fontSize="xs" color="fg.subtle">{l}</Text><Text fontSize="xl" fontWeight="semibold">{formatNumber(v)}</Text></Box>
-              ))}
-            </Grid>
-          </ErpCard>
-          <ErpCard>
-            <ErpSection title="Readings">
-              <ErpGrid testId="pqc-readings" rows={q.checks ?? []} rowKey={(c) => c.parameter} columns={[
-                { key: "parameter", label: "Parameter" },
-                { key: "reading", label: "Reading", render: (c) => (c.numeric ? (c.readings ?? []).map((x) => formatNumber(x)).join(", ") : c.value || (c.manual ? "By hand" : "")) },
-                { key: "result", label: "Result", render: (c) => <IndicatorPill label={RESULT[c.result]?.[0]} color={RESULT[c.result]?.[1]} /> },
-                { key: "note", label: "Note", render: (c) => c.note || "" },
-              ]} />
-            </ErpSection>
-          </ErpCard>
-          <ErpCard mt={4}><DocTimeline docId={id} testId="pqc-activity" /></ErpCard>
-        </Box>
-      </Flex>
+        indicator={<span data-testid="pqc-status"><IndicatorPill label={cancelled ? "Cancelled" : resultWords} color={cancelled ? "gray" : q.result === "rejected" ? "red" : "green"} /></span>}
+        menus={editing && mayUpdate ? [{ label: "Status", items: [{ label: "Cancel…", danger: true, onClick: () => setCancelling(true) }] }] : []}
+        secondary={[print, { label: "Edit", hidden: editing || !mayUpdate, onClick: () => navigate(`/admin/manufacturing/in-process-checks/edit/${id}`) }]} busy={busy} />
+      <Box px={{ base: 3, md: 5 }} py={4} maxW="1200px">
+        <ErpCard mb={4} p={{ base: 3, md: 5 }}>
+          {/* Its own status bar (owner 2026-11-17): Recorded, then its result (rejected drawn red), or Cancelled */}
+          <Box mb={4}>
+            <DocSteps testId="pqc-steps" current={2} stopped={cancelled || q.result === "rejected"}
+              steps={[{ step: 1, label: "Recorded", status: "submitted" }, cancelled ? { step: 2, label: "Cancelled", status: "cancelled" } : { step: 2, label: resultWords, status: q.result === "rejected" ? "rejected" : "accepted" }]} info={{
+                1: <Text fontSize="sm" color="fg.muted">{recorded}</Text>,
+                2: <Text fontSize="sm" color="fg.muted">{cancelled
+                  ? `Cancelled${cancelledHow?.by ? ` by ${cancelledHow.by}` : ""}${cancelledHow?.at ? ` · ${formatDate(cancelledHow.at)}` : ""}${cancelledHow?.reason ? `: ${cancelledHow.reason}` : "."} It no longer counts on its card.`
+                  : q.result === "rejected" ? `${failedRows.length} of ${(q.checks ?? []).length} readings out of what it asks: ${failedRows.map((c) => c.parameter).join(", ")}.` : `All ${(q.checks ?? []).length} readings within what it asks.`}</Text>,
+              }} />
+          </Box>
+          <ErpHeadline color={cancelled ? "gray" : q.result === "rejected" ? "red" : "green"} testId="pqc-headline">
+            {cancelled ? "Cancelled." : q.result === "rejected" ? `Rejected: ${failedRows.map((c) => c.parameter).join(", ")} out of what it asks.${q.note ? ` ${q.note}` : ""}` : "Accepted: every reading within what it asks."}
+          </ErpHeadline>
+        </ErpCard>
+        <ErpCard>
+          <ErpSection title="Check details">
+            <ErpFields columns={[
+              [
+                { label: "Operation Card", value: <Go to={`/admin/manufacturing/operation-cards/${opcId}`}>{q.opc.number}</Go> },
+                { label: "Job", value: <Go to={`/admin/manufacturing/jobs/${jobId}`}>{q.job.number}</Go> },
+                { label: "Check list", value: q.checkListName ? <Go to="/admin/manufacturing/qc-check-lists">{q.checkListName}</Go> : null },
+              ],
+              [
+                { label: "Inspection date", value: formatDate(q.inspectionDate) },
+                { label: "Checked by", value: q.inspector || "System" },
+                { label: "Sample size", value: q.sampleSize === null || q.sampleSize === undefined ? null : formatNumber(q.sampleSize) },
+                { label: "Note", value: q.note },
+              ],
+            ]} />
+          </ErpSection>
+          <ErpSection title="Readings">
+            <ErpGrid testId="pqc-readings" rows={q.checks ?? []} rowKey={(c) => c.parameter} columns={[
+              { key: "parameter", label: "Parameter" },
+              { key: "reading", label: "Reading", render: (c) => (c.numeric ? (c.readings ?? []).map((x) => formatNumber(x)).join(", ") : c.value || (c.manual ? "By hand" : "")) },
+              { key: "result", label: "Result", render: (c) => <IndicatorPill label={RESULT[c.result]?.[0]} color={RESULT[c.result]?.[1]} /> },
+              { key: "note", label: "Note", render: (c) => c.note || "" },
+            ]} />
+          </ErpSection>
+        </ErpCard>
+        <ErpCard mt={4}><DocTimeline docId={id} testId="pqc-activity" /></ErpCard>
+      </Box>
       <ReasonDialog isOpen={cancelling} title={`Cancel ${q.number}?`} prompt="The check no longer counts on its card."
         placeholder="Why (e.g. read on the wrong sheet)" confirmLabel="Cancel check" colorScheme="red" closeLabel="Keep it" onConfirm={cancel} onClose={() => setCancelling(false)} />
     </Box>

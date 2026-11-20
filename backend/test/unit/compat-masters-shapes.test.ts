@@ -89,6 +89,8 @@ describe('suppliers', () => {
     expect(r.warnings[0].reason).toContain('same GST No (24AAACA1234A1ZQ) on an inactive supplier');
     const w = findDuplicates({ supplierName: 'Alpha Paper House Ltd', phoneNo: '9876543210', email: 'PATELARYAN2707+a@gmail.com' }, [base]);
     expect(w).toEqual({ blocking: [], warnings: [{ reason: 'very similar name, same phone (9876543210), same email (patelaryan2707+a@gmail.com)', supplier: { _id: 'a1', supplierName: 'Alpha Paper House Pvt. Ltd.', supplierCode: 'SUP0001' } }] });
+    // 0000000000 ("not known", where the old data had no phone) is nobody's: never a duplicate
+    expect(findDuplicates({ supplierName: 'Other Name', phoneNo: '0000000000' }, [{ ...base, phone: '0000000000', contactPhone: '0000000000' }])).toEqual({ blocking: [], warnings: [] });
   });
 
   test('dropdown words: every word, filler words left out, × as x', () => {

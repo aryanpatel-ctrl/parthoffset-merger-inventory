@@ -8,28 +8,13 @@
  *   <ListingLayout key={sv.activeView || "all"} url={sv.url} preFilters={sv.preFilters}
  *     extraButtons={<StatusViewButtons {...sv} />} … />
  */
-import { Button, HStack } from "@chakra-ui/react";
+import StatusTabs from "../../../shared/list/StatusTabs";
 import { statusViewCount } from "../listConfigs";
 
+/** In the ArtWork list's tab look since 2026-11-18 (StatusTabs) */
 export default function StatusViewButtons({ views, label, activeView, changeView, counts }) {
   return (
-    <HStack spacing={1.5} flexWrap="wrap" rowGap={1.5} minW={0} role="group" aria-label={label}>
-      {views.map((view) => {
-        const count = statusViewCount(view, counts);
-        return (
-          <Button
-            key={view.key}
-            size="xs"
-            colorScheme="blue"
-            variant={activeView === view.key ? "solid" : "outline"}
-            aria-pressed={activeView === view.key}
-            onClick={() => changeView(view.key)}
-          >
-            {view.label}
-            {count !== undefined ? ` (${count})` : ""}
-          </Button>
-        );
-      })}
-    </HStack>
+    <StatusTabs label={label} active={activeView} onChange={changeView}
+      tabs={views.map((view) => ({ key: view.key, label: view.label, count: statusViewCount(view, counts) }))} />
   );
 }

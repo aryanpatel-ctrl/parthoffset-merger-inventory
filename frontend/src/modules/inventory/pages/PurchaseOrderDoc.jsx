@@ -92,7 +92,7 @@ const poNotice = (po, { canSend, canApprove }) => {
     const why = po.approvalReason ? ` Needs approval: ${po.approvalReason}.` : "";
     return { color: "orange", text: canApprove ? `Waiting for your approval.${why}` : `Waiting for approval.${why}` };
   }
-  if (s === "approved") return { color: "blue", text: canSend ? `${po.poNumber} is not sent yet. Click Edit, then Send to supplier.` : `${po.poNumber} is not sent to the supplier yet.` };
+  if (s === "approved") return { color: "blue", text: canSend ? `${poLabelOf(po)} is approved, not sent yet. Click Edit, then Send to supplier.` : `${poLabelOf(po)} is approved, not sent to the supplier yet.` };
   // Sent = accepted: the price and terms were agreed in the quotation (no confirmation step)
   if (s === "sent_to_vendor") return { color: "blue", text: `Sent to ${supplierNameOf(po) || "the supplier"}${po.sentToVendorAt ? ` on ${formatDate(po.sentToVendorAt)}` : ""}. Goods can be received against it.` };
   if (s === "acknowledged") {
@@ -122,7 +122,9 @@ const poNotice = (po, { canSend, canApprove }) => {
 /**
  * Purchase Order document page: /admin/inventory/purchase-order/:id (user decisions 2026-10-23).
  * Two steps: Draft PO (no number; checked and changed here) → Sent to supplier (it gets its PO number when sent).
- * No approval and no confirmation step: the supplier, rates and terms were agreed in the RFQ quotation. Like the
+ * No confirmation step: the supplier, rates and terms were agreed in the RFQ quotation. Approval only when an Approval
+ * Rule asks it (owner 2026-11-17, e.g. a PO of ₹1,00,000 or more): Send makes it wait for approval on the Draft PO
+ * step (Approve / Reject there, for the right's holders); approved, Send sends it. Like the
  * MR / Review / RFQ pages: view mode first with only Edit (greyed out with the reason when nothing can be done; only
  * Resume while on hold), edit mode with Cancel and the step's buttons, no tabs or menus, Connections in the side
  * panel. Cancel PO and Amend are on the PO list. Receiving (GRN, close short) is unchanged.
@@ -187,15 +189,15 @@ export default function PurchaseOrderDoc({ preview = false } = {}) {
   // What can be done on each step (the server checks every rule again)
   const SENT = ["sent_to_vendor", "acknowledged", "supplier_rejected", "partially_received"];
   const declined = status === "supplier_rejected" || (status === "partially_received" && po?.supplierResponse?.status === "declined");
-  const canHold = !!po && HOLDABLE.includes(status) && (can.update || can.approve);
+  const canHold = !!po && HOLDABLE.includes(status) && can.update;
   const canRevise = SENT.includes(status) && can.send;
-  const canShortClose = status === "partially_received" && can.approve && (po?.items || []).some((l) => openQtyOf(l) > 0);
+  const canShortClose = status === "partially_received" && can.update && (po?.items || []).some((l) => openQtyOf(l) > 0);
   const canReceive = openForReceipt(po) && can.grn;
   // New GRN: the draft is made at once and opens (owner 2026-11-16)
   const grnDraft = useGrnDraft();
   const stepCanAct = !po || onHold ? {} : {
-    1: (status === "draft" && (can.update || can.send || canHold)) || (status === "pending_approval" && can.approve),
-    2: (status === "approved" && can.send) || canRevise || canShortClose || (SENT.includes(status) && canHold),
+    1: (status === "draft" && (can.update || can.send || canHold)) || (status === "pending_approval" && can.approve) || (status === "approved" && (can.send || canHold)),
+    2: canRevise || canShortClose || (SENT.includes(status) && canHold),
   };
   const fieldsEditable = status === "draft" && can.update;
 
@@ -267,7 +269,7 @@ export default function PurchaseOrderDoc({ preview = false } = {}) {
     if (sendOpen && !["draft", "approved"].includes(status)) setSendOpen(false);
   }, [sendOpen, status]);
 
-  // An old PO still waiting for approval (before the no-approval rule) is decided here
+  // A PO an Approval Rule stopped is decided here (owner 2026-11-17), by the holders of its step's right
   const approve = () => run("approve", () => act(purchaseOrderService.approve, id), { success: ["Approved", `${poLabelOf(po)} is approved: send it to the supplier`], done: () => setEditParam(false) }).catch(toastError("Could not approve"));
   const reject = (reason) => run("reject", () => act(purchaseOrderService.reject, id, { reason }), { success: ["Rejected", `${poLabelOf(po)} goes back to draft`], done: close });
   // A revision opens straight in edit mode on the Draft PO step
@@ -286,7 +288,9 @@ export default function PurchaseOrderDoc({ preview = false } = {}) {
   const send = (sendVia, { cc = [] } = {}) => run("send", () => act(purchaseOrderService.sendToVendor, id, { sendVia, cc }), {
     done: (r) => {
       const number = r?.data?.poNumber || r?.data?.po?.poNumber;
-      if (r?.data?.emailResult && !r.data.emailResult.success) showWarning("Sent, email failed", r.message);
+      // An Approval Rule stopped it: it waits for its approval (not sent)
+      if (r?.data?.poStatus === "pending_approval") showSuccess("Sent for approval", r.message || "It goes to the supplier once approved");
+      else if (r?.data?.emailResult && !r.data.emailResult.success) showWarning("Sent, email failed", r.message);
       else showSuccess("PO sent", number ? `${number} sent to the supplier` : r?.message || "PO sent to the supplier");
       setSendOpen(false);
       setSearchParams((prev) => { const next = new URLSearchParams(prev); next.delete(EDIT_PARAM); next.delete(STEP_PARAM); return next; }, { replace: true });
@@ -416,15 +420,19 @@ export default function PurchaseOrderDoc({ preview = false } = {}) {
       if (can.send) primaryAction = { label: "Send to supplier…", onClick: trySend, isLoading: busyKey === "save", shortcut: "mod+s" };
     } else if (bodyStep === 1 && status === "pending_approval") {
       if (holdButton) extraActions.push(holdButton);
-      extraActions.push({ label: "Reject…", onClick: () => setDialog("reject") });
-      primaryAction = { label: "Approve", onClick: approve, isLoading: busyKey === "approve", shortcut: "mod+s" };
+      if (can.approve) {
+        extraActions.push({ label: "Reject…", onClick: () => setDialog("reject") });
+        primaryAction = { label: "Approve", onClick: approve, isLoading: busyKey === "approve", shortcut: "mod+s" };
+      }
+    } else if (bodyStep === 1 && status === "approved") {
+      if (holdButton) extraActions.push(holdButton);
+      if (can.send) primaryAction = { label: "Send to supplier…", onClick: () => setSendOpen(true), shortcut: "mod+s" };
     } else if (bodyStep === 2) {
       if (holdButton) extraActions.push(holdButton);
       if (canRevise) extraActions.push({ label: "Revise…", onClick: () => setDialog("revise") });
       if (declined && can.send) extraActions.push({ label: "Send again unchanged…", onClick: () => setDialog("reopen") });
       if (canShortClose) extraActions.push({ label: "Close short…", onClick: () => setShortCloseOpen(true) });
       if (po.overdue && can.send && !onHold) extraActions.push({ label: "Remind supplier…", onClick: () => setDialog("remind"), isDisabled: dirty });
-      if (status === "approved" && can.send) primaryAction = { label: "Send to supplier…", onClick: () => setSendOpen(true), shortcut: "mod+s" };
     }
   }
 

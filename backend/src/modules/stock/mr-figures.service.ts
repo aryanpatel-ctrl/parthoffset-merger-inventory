@@ -1,6 +1,8 @@
 import { Injectable } from '@nestjs/common';
+import { inArray } from 'drizzle-orm';
 import { Ctx } from '../../db/db.service';
-import { coverFromSupply, LineDecision, lineFigures, LineFigures, LineState, MrType, reservesStock } from './domain/mr-rules';
+import { mrLines } from '../../db/schema';
+import { coverFromSupply, LineDecision, lineFigures, LineFigures, LineState, MrType, reservesStock, stillToIssue, stockCapOf } from './domain/mr-rules';
 import { PlanningPolicyService } from './planning-policy.service';
 import { ProcurementHooks } from './procurement-hooks';
 import { ReservationService } from './reservation.service';
@@ -59,6 +61,9 @@ export class MrFiguresService {
     const cover = await this.coverAt(ctx, unique((l) => l.itemId, jobLines), unique((l) => l.plantId, jobLines), allocations);
     // Bought for stock (common stock, replenishment, or the Floor tick): a job's short line goes on the Low stock list
     const onFloor = await this.policies.boughtForStock(ctx, itemIds, plantIds);
+    // The reviewer's buy quantity of each line (owner 2026-11-19): the free stock it counts stops at its cap
+    const buys = new Map((await ctx.tx.select({ id: mrLines.id, buyQty: mrLines.buyQty }).from(mrLines).where(inArray(mrLines.id, ids)))
+      .map((r) => [r.id, r.buyQty === null ? null : Number(r.buyQty)]));
     // A Job Card's MR holds and is issued, and what it lacks is sent for RFQ from its review as any MR's (owner 2026-11-11:
     // Material Planning gone); a floor item is on the buying list instead (lineFigures)
     for (const l of lines) {
@@ -68,8 +73,10 @@ export class MrFiguresService {
       // A line not approved yet is not in the queue: it can count what the queue leaves
       const coming = c ? c.coming.get(l.lineId) ?? (l.state.decision === 'approved' ? 0 : c.left) : 0;
       const state = NEEDS_NOTHING.includes(l.mrStatus) ? { ...l.state, decision: 'rejected' as LineDecision } : l.state;
+      const reserved = a?.reserved.get(l.lineId) ?? 0;
+      const cap = stockCapOf(stillToIssue(l.state), buys.get(l.lineId), received.get(l.lineId) ?? 0);
       out.set(l.lineId, lineFigures(state, l.mrType, {
-        reserved: a?.reserved.get(l.lineId) ?? 0, free: a?.free ?? 0, coming, comingOn: coming > 0 ? c?.on ?? [] : [], floor: onFloor.has(l.itemId),
+        reserved, free: cap === null ? a?.free ?? 0 : Math.min(a?.free ?? 0, Math.max(0, cap - reserved)), coming, comingOn: coming > 0 ? c?.on ?? [] : [], floor: onFloor.has(l.itemId),
         inRfq: inRfq.get(l.lineId) ?? 0, onOrder: onOrder.get(l.lineId) ?? 0, received: received.get(l.lineId) ?? 0,
       }));
     }

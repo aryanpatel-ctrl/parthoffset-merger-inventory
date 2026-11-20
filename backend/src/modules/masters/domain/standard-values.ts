@@ -1,6 +1,6 @@
 import { DomainError } from '../../../core/domain-error';
 import { GRN_REJECT_BUILT_IN, ReasonKind } from './floor';
-import { OPERATION_KIND_LIST, OPERATION_KINDS, OperationKind, RoutingStepInput } from './operations';
+import { BuiltInKind, OperationCatalogue, OperationKind, RoutingStepInput } from './operations';
 import { minutesOf, percentOf, speedOf, wholeOf } from './production-masters';
 
 /**
@@ -73,7 +73,7 @@ export const resolveFigures = (operation: OperationKind, machine: Partial<Standa
  * from stripping on); make-ready waste per plate change on printing (and the coating plate), else per make-ready.
  * Colours in one pass have no estimate: a machine fact, a wrong guess would split the printing passes wrongly.
  */
-export const ESTIMATED_STANDARDS: Record<OperationKind, StandardFigures> = {
+export const ESTIMATED_STANDARDS: Record<BuiltInKind, StandardFigures> = {
   sheeting: { speedPerHour: 5000, makeReadyMinutes: 10, makeReadyWaste: 0, runningWastePct: 0 },
   printing: { speedPerHour: 7000, makeReadyMinutes: 30, makeReadyWaste: 25, runningWastePct: 1 },
   coating: { speedPerHour: 4000, makeReadyMinutes: 20, makeReadyWaste: 20, runningWastePct: 0.5 },
@@ -93,19 +93,23 @@ export const ESTIMATED_STANDARDS: Record<OperationKind, StandardFigures> = {
 };
 
 /** The operations the owner sends to job workers (decision 8, 2026-11-02): their steps may run outside */
-export const MAY_RUN_OUTSIDE: readonly OperationKind[] = ['lamination', 'foil', 'die_cut', 'die_cut_emboss'];
+export const MAY_RUN_OUTSIDE: readonly BuiltInKind[] = ['lamination', 'foil', 'die_cut', 'die_cut_emboss'];
+/** A step that may run at a job worker: those, and the factory's own process types (often done outside) */
+export const mayRunOutside = (operation: OperationKind, kinds: OperationCatalogue) => !kinds.def(operation).builtIn || (MAY_RUN_OUTSIDE as readonly string[]).includes(operation);
 
 /**
  * The plant's standard routing (SAP: a reference routing; D365: a route for all items), for a category with none of
  * its own: every operation in the floor's order, each only when the job asks it, packing always; a step's default work
- * centre the one machine of the plant that runs it (none when none or several: the planner then asks for it)
+ * centre the one machine of the plant that runs it (none when none or several: the planner then asks for it). The
+ * factory's own active process types too, each only when the job asks it
  */
-export const standardRoutingSteps = (machines: { id: string; operationKinds: string[]; outside: boolean }[]): RoutingStepInput[] =>
-  OPERATION_KIND_LIST.map((operation) => {
-    const runs = machines.filter((m) => m.operationKinds.includes(operation) && (!m.outside || MAY_RUN_OUTSIDE.includes(operation)));
+export const standardRoutingSteps = (machines: { id: string; operationKinds: string[]; outside: boolean }[], kinds: OperationCatalogue): RoutingStepInput[] =>
+  kinds.codes({ activeOnly: true }).map((operation) => {
+    const outsideOk = mayRunOutside(operation, kinds);
+    const runs = machines.filter((m) => m.operationKinds.includes(operation) && (!m.outside || outsideOk));
     const inside = runs.filter((m) => !m.outside);
     const only = inside.length === 1 ? inside[0] : inside.length === 0 && runs.length === 1 ? runs[0] : null;
-    return { operation, required: OPERATION_KINDS[operation].stage === 'pack', workCentreId: only?.id ?? null, mayRunOutside: MAY_RUN_OUTSIDE.includes(operation) };
+    return { operation, required: kinds.def(operation).stage === 'pack', workCentreId: only?.id ?? null, mayRunOutside: outsideOk };
   });
 
 /** The rows of the machines table that are no machine: what the Process Master keeps behind its screen */

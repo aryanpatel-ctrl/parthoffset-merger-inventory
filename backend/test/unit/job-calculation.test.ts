@@ -1,93 +1,69 @@
+import { BUILT_IN_CATALOGUE } from '../../src/modules/masters/domain/operations';
 /**
- * A job's material calculation. The golden case is the owner's Melaclean example: 1,200 laminated sheets of 300 × 200 mm on
- * one side is 72 SQM of film, 2.5 Kg of glue per 1,000 cartons is 2.5 Kg, and 10 boxes per 1,000 is 10, each from its
- * approved material rule. Paper and ink are counted once for the whole sheet; a product's film follows its own stream;
- * what no rule answers is said.
+ * A job's material calculation (owner 2026-11-17: no material rules). Paper comes from the Job Sheet and ink from the
+ * Ink Calculator, counted once for the whole sheet; everything else is what is typed on the Job Card, asked as typed,
+ * once for the job. A step that uses a bought material with nothing typed is said, and stops nothing.
  */
 import { describe, expect, test } from 'vitest';
-import { calculateJob, CalcInput, CalcRow, sharesOf } from '../../src/modules/production/domain/job-calculation';
-import type { MaterialRule } from '../../src/modules/masters/domain/material-norms';
+import { calculateJob, CalcInput, CalcRow, enteredReminder, sharesOf } from '../../src/modules/production/domain/job-calculation';
 
 const MM = 1 / 25.4;
-const side = (over: Record<string, unknown> = {}) => ({ colors: { c: true, m: true, y: true, k: true, pantone: false }, pantoneInkIds: [], coatingIds: [], laminationIds: [], foils: false, spotUv: false, ...over });
-const sob = (sobId: string, laminated: boolean) => ({ sobId, sobNumber: sobId, processSide: 'front', front: side(laminated ? { laminationIds: ['bopp'] } : {}), back: side({ colors: {} }), finishing: { dieCut: true, pestingId: 'side' } }) as unknown as CalcInput['sobs'][number];
-const rule = (id: string, over: Partial<MaterialRule>): MaterialRule => ({ id, operation: 'printing', processOptionId: null, optionName: null, itemId: id, itemName: id, basis: 'per_piece', quantity: 1, uom: 'Kg', ratePer: 1, wastePct: null, ...over });
-const FILM = rule('film', { itemName: 'BOPP Film', operation: 'lamination', basis: 'per_sqm', quantity: 1, uom: 'Sqm' });
-const GLUE = rule('glue', { itemName: 'Carton Glue', operation: 'pasting', basis: 'per_piece', quantity: 2.5, ratePer: 1000, uom: 'Kg' });
-const BOX = rule('box', { itemName: 'Packing Box', operation: 'packing', basis: 'per_piece', quantity: 10, ratePer: 1000, uom: 'Pcs' });
 const row = (rowId: string, over: Partial<CalcRow> = {}): CalcRow => ({
   rowId, sobId: rowId, orderNumber: `OR-${rowId}`, productName: rowId, ups: 4, productionQty: 1000, piecesPerPack: 100, separatedWidthIn: 300 * MM, separatedLengthIn: 200 * MM, ...over,
 });
+const FILM = { itemId: 'film', itemName: 'BOPP Film', quantity: 72, uom: 'Sqm', remark: 'Front, Melaclean only' };
+const GLUE = { itemId: 'glue', itemName: 'Carton Glue', quantity: 5, uom: 'Kg', remark: null };
 const input = (over: Partial<CalcInput> = {}): CalcInput => ({
-  paper: { itemId: 'paper', name: 'FBB 350 GSM', gsm: 350 }, paperSheets: 300, printingSheets: 300, sheetAreaSqm: 0.3, paperCut: 1, coloursPerPass: 4,
-  sobs: [sob('mel', true), sob('eye', false)],
+  paper: { itemId: 'paper', name: 'FBB 350 GSM' }, paperSheets: 300, printingSheets: 330, kinds: BUILT_IN_CATALOGUE,
   rows: [row('mel'), row('eye')],
   steps: [
-    { operation: 'printing', sobId: null, plannedIn: 300 }, { operation: 'gang_separation', sobId: null, plannedIn: 300 },
-    { operation: 'lamination', sobId: 'mel', plannedIn: 1200 }, { operation: 'die_cut', sobId: 'mel', plannedIn: 1200 }, { operation: 'pasting', sobId: 'mel', plannedIn: 1000 }, { operation: 'packing', sobId: 'mel', plannedIn: 1000 },
-    { operation: 'die_cut', sobId: 'eye', plannedIn: 1200 }, { operation: 'pasting', sobId: 'eye', plannedIn: 1000 }, { operation: 'packing', sobId: 'eye', plannedIn: 1000 },
+    { operation: 'printing', sobId: null, plannedIn: 330 }, { operation: 'lamination', sobId: 'mel', plannedIn: 1200 }, { operation: 'die_cut', sobId: 'mel', plannedIn: 1200 },
+    { operation: 'pasting', sobId: 'mel', plannedIn: 1000 }, { operation: 'pasting', sobId: 'eye', plannedIn: 1000 },
   ],
-  planned: true, planBlocks: [], rules: [FILM, GLUE, BOX], ink: [{ itemId: 'cyan', itemName: 'Cyan Ink', quantity: 0.12, for: ['Cyan'] }, { itemId: 'black', itemName: 'Black Ink', quantity: 0.11, for: ['Black'] }],
-  roundUp: (q) => Math.ceil(q * 1000 - 1e-9) / 1000, ...over,
+  entered: [FILM, GLUE],
+  ink: [{ itemId: 'cyan', itemName: 'Cyan Ink', quantity: 0.12, for: ['Cyan'] }, { itemId: 'black', itemName: 'Black Ink', quantity: 0.11, for: ['Black'] }],
+  ...over,
 });
-const of = (d: ReturnType<typeof calculateJob>, itemId: string, order?: string) => d.lines.filter((l) => l.itemId === itemId && (!order || l.orderNumber === order));
+const of = (d: ReturnType<typeof calculateJob>, itemId: string) => d.lines.filter((l) => l.itemId === itemId);
 
-describe('the owner\'s Melaclean example', () => {
-  test('72 SQM of film, 2.5 Kg of glue, 10 boxes, each with its method and source', () => {
-    const d = calculateJob(input());
-    expect(of(d, 'film').map((l) => [l.quantity, l.uom, l.scope, l.orderNumber, l.methodLabel, l.source])).toEqual([[72, 'Sqm', 'product', 'OR-mel', 'Area-based calculator', 'Material rule']]);
-    expect(of(d, 'glue', 'OR-mel').map((l) => [l.quantity, l.methodLabel])).toEqual([[2.5, 'Consumption rate']]);
-    expect(of(d, 'box', 'OR-mel').map((l) => [l.quantity, l.methodLabel])).toEqual([[10, 'Consumption rate']]);
-    expect(d.unanswered).toEqual([]);
-  });
-
+describe('what a job asks', () => {
   test('paper and ink are the sheet\'s, counted once however many products share it', () => {
     const d = calculateJob(input());
-    expect(of(d, 'paper').map((l) => [l.quantity, l.scope, l.methodLabel, l.source])).toEqual([[300, 'shared', 'Parent-sheet calculator', 'Job Sheet']]);
+    expect(of(d, 'paper').map((l) => [l.quantity, l.uom, l.scope, l.methodLabel, l.source, l.how])).toEqual([[300, 'Sheets', 'shared', 'Parent-sheet calculator', 'Job Sheet', '300 parent sheets for 330 printing sheets']]);
     expect(of(d, 'cyan').map((l) => [l.quantity, l.scope, l.methodLabel])).toEqual([[0.12, 'shared', 'Ink Calculator']]);
   });
 
-  test('film follows only the product laminated; each product\'s glue and box stay its own', () => {
+  test('what is typed on the Job Card is asked as typed, once, in its own unit, its remark saying what it is for', () => {
     const d = calculateJob(input());
-    expect(of(d, 'film', 'OR-eye')).toEqual([]);
-    expect(of(d, 'glue').map((l) => l.orderNumber)).toEqual(['OR-mel', 'OR-eye']);
+    expect(of(d, 'film').map((l) => [l.quantity, l.uom, l.scope, l.orderNumber, l.operation, l.method, l.methodLabel, l.source, l.how]))
+      .toEqual([[72, 'Sqm', 'shared', null, null, 'entered', 'Entered on the Job Card', 'Job Card', 'Front, Melaclean only']]);
+    // No remark: the line says where it came from
+    expect(of(d, 'glue').map((l) => [l.quantity, l.uom, l.how])).toEqual([[5, 'Kg', 'Entered on the Job Card']]);
+    expect(d.lines.map((l) => l.itemId)).toEqual(['paper', 'cyan', 'black', 'film', 'glue']);
+    expect(d.unanswered).toEqual([]);
+    expect(d.notes).toEqual([]);
   });
 });
 
-describe('where a quantity comes from', () => {
-  test('a material at a shared step is counted once for the whole sheet', () => {
-    const wash = rule('wash', { itemName: 'Wash', operation: 'printing', basis: 'fixed_setup', quantity: 2, uom: 'Ltr' });
-    const d = calculateJob(input({ rules: [wash, FILM, GLUE, BOX] }));
-    expect(of(d, 'wash').map((l) => [l.quantity, l.scope, l.source])).toEqual([[2, 'shared', 'Material rule']]);
+describe('what is said, and stops nothing', () => {
+  test('a step that uses a material with nothing typed on the card is a note, never a stop (owner 2026-11-17)', () => {
+    const d = calculateJob(input({ entered: [] }));
+    expect(d.notes).toEqual(['Lamination, Pasting are on this job: no other material is entered']);
+    expect(d.unanswered).toEqual([]);
+    expect(d.lines.map((l) => l.itemId)).toEqual(['paper', 'cyan', 'black']);
   });
 
-  test('the approved rule answers; no rule, it is said and not guessed', () => {
-    const film = rule('rule-film', { itemName: 'Rule Film', operation: 'lamination', basis: 'per_sqm', quantity: 1.1, uom: 'Sqm' });
-    expect(of(calculateJob(input({ rules: [film, GLUE, BOX] })), 'rule-film').map((l) => [l.quantity, l.source])).toEqual([[79.2, 'Material rule']]);
-    expect(calculateJob(input({ rules: [GLUE, BOX] })).unanswered).toEqual(['OR-mel: no material rule says what Lamination uses']);
+  test('the reminder names only the steps that use a material, and goes once anything is typed', () => {
+    expect(enteredReminder(['printing', 'die_cut', 'packing'], 0, BUILT_IN_CATALOGUE)).toBeNull();
+    expect(enteredReminder(['printing', 'coating'], 0, BUILT_IN_CATALOGUE)).toBe('Coating is on this job: no other material is entered');
+    expect(enteredReminder(['printing', 'coating', 'foil'], 1, BUILT_IN_CATALOGUE)).toBeNull();
   });
 
   test('a printed job with no ink worked out is said, and does not stop it (owner 2026-11-04)', () => {
     const none = calculateJob(input({ ink: [] }));
     expect(none.notes).toContain('Printing: no ink could be worked out. Read the imposed PDF, or set the process inks');
     expect(none.unanswered).toEqual([]);
-    expect(calculateJob(input()).unanswered).toEqual([]);
-    expect(calculateJob(input({ planned: false, planBlocks: ['Box has no active routing at this plant'] })).unanswered).toContain("The job's steps are not planned, so its materials are not all known: Box has no active routing at this plant");
   });
-
-  test('a rule\'s waste is added', () => {
-    const wasted = calculateJob(input({ rules: [{ ...FILM, wastePct: 5 }, GLUE, BOX] }));
-    expect(of(wasted, 'film')[0].quantity).toBe(75.6);
-  });
-});
-
-test('a step its routing always runs is calculated though no SOB asks it: its rule answers it, and without one it is said', () => {
-  const glue = rule('rule-glue', { itemName: 'Rule Glue', operation: 'pasting', basis: 'per_piece', quantity: 2.5, ratePer: 1000, uom: 'Kg' });
-  const plain = (sobId: string) => ({ ...sob(sobId, false), finishing: { dieCut: true } }) as unknown as CalcInput['sobs'][number];
-  const steps = [{ operation: 'printing' as const, sobId: null, plannedIn: 300 }, { operation: 'pasting' as const, sobId: 'a', plannedIn: 1000 }];
-  const d = calculateJob(input({ sobs: [plain('a')], rows: [row('a')], steps, rules: [glue] }));
-  expect(d.lines.filter((l) => l.itemId === 'rule-glue').map((l) => [l.quantity, l.orderNumber, l.source])).toEqual([[2.5, 'OR-a', 'Material rule']]);
-  expect(calculateJob(input({ sobs: [plain('a')], rows: [row('a')], steps, rules: [] })).unanswered).toEqual(['OR-a: no material rule says what Pasting uses']);
 });
 
 test('a product\'s share of what is shared is its positions on the sheet', () => {

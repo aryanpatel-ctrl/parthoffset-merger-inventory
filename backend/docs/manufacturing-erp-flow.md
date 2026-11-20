@@ -300,7 +300,7 @@ Until F2, a job is simply `open`. Material Issue needs only an approved MR.
 ### F10. Job cost and reports (ERPNext: costing and manufacturing reports)
 **Status: built 2026-11-15, not committed.** Migration `0134_planned_cost` adds `job_card_submissions.planned_cost`. `job-cost.service.ts` (planned cost frozen at Submit; the cost sheet), `manufacturing-reports.service.ts`, compat `/production-jobs/:id/cost` and `/manufacturing-reports/:report` (jobs, operations, waste, material, wip). Screens: the job page's Cost tab, Manufacturing → Manufacturing Reports (one page, the reports in its sidebar, Downtime Analysis among them).
 - **Planned (frozen at Submit):**
-  - material: the job's materials (Job Sheet paper, inks, material rules, what its MRs ask more), each at the plant's usable stock rate then (else the item's standard rate per stock unit, else no rate, said);
+  - material: the job's materials (Job Sheet paper, inks, what is typed on its Job Card, what its MRs ask more), each at the plant's usable stock rate then (else the item's standard rate per stock unit, else no rate, said);
   - time: each Operation Card's planned minutes at its machine's rate (machine cost + labour × crew).
   - A job submitted before F10 shows its plan as it stands now, marked so.
 - **Actual:**

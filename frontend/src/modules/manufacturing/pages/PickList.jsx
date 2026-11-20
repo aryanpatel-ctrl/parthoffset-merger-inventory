@@ -15,20 +15,32 @@ import { ErpCard, ErpGrid, ErpHeadline, ErpPageHead, ErpSection, ErpSidebar, Ind
  * A job's Pick List (backend/docs/erpnext-gap-review.md Q3; ERPNext: Pick List for Material Transfer for Manufacture,
  * Get Item Locations): what its MRs still have to issue, where to pick each from (the bin and batch the Material Issue
  * will take: earliest expiry, then the oldest), sorted by bin for the store's walk; what is short. Printed for the
- * store; Make the Material Issue then issues what was picked
+ * store. Its one button opens the job's draft Material Issue (owner 2026-11-17: the Work Order's Send for material
+ * issue made it; one way to the step, a new issue is never made here). Reached from that draft's page (Actions › Pick List)
  */
 export default function PickList() {
   const { id } = useParams();
   const navigate = useNavigate();
   const { hasPermission } = usePermission();
-  const mayIssue = hasPermission("materialIssue_create");
   const { showError } = useCustomToast();
   const [data, setData] = useState(null);
   const [failed, setFailed] = useState(false);
+  // The MR's draft Material Issue (Send for material issue made it): the button opens it, never a second one
+  const [draft, setDraft] = useState(null);
   const read = useCallback(() => {
     apiClient.get(`/production-jobs/${id}/pick-list`).then((res) => { setData(res.data); setFailed(false); }).catch((e) => setFailed(e || true));
   }, [id]);
   useEffect(() => { read(); }, [read]);
+  const mainMrId = data?.mrs?.[0] ? (data.mrs[0]._id ?? data.mrs[0].id) : null;
+  useEffect(() => {
+    setDraft(null);
+    if (!mainMrId) return undefined;
+    let live = true;
+    apiClient.get(`/inventory/material-issue?materialRequisition=${mainMrId}&issueStatus=draft&limit=1`)
+      .then((res) => { if (live) setDraft(res.data?.data?.[0] ?? null); }).catch(() => {});
+    return () => { live = false; };
+  }, [mainMrId]);
+  const mayIssue = hasPermission(draft ? "materialIssue_update" : "materialIssue_create");
   if (failed && !data) return <LoadProblem what="the job's Pick List" error={failed === true ? null : failed} onRetry={read} p={6} />;
   if (!data) return <Box p={6}><Skeleton h="200px" /></Box>;
   const jobId = data.job._id ?? data.job.id;
@@ -40,11 +52,10 @@ export default function PickList() {
       <Helmet><title>{`Pick List ${data.job.number} | Parthoffset`}</title></Helmet>
       <ErpPageHead title={`Pick List · ${data.job.number}`} indicator={<IndicatorPill type="job" doc={data.job} />}
         subtitle={`For the store, ${formatDate(data.today)}: where each of the job's materials is picked from`}
-        primary={mayIssue && mainMr && toPick ? { label: "Make the Material Issue", onClick: () => navigate(`/admin/inventory/material-issue/new?mrId=${mainMr._id ?? mainMr.id}`) } : undefined}
-        more={[{ label: "Print", onClick: () => openPdf(`/production-jobs/${id}/pick-list/pdf`, `Pick-List-${data.job.number}.pdf`).catch((e) => showError("Not printed", getErrorMessage(e, "Could not make the PDF"))) }, { label: "Open the job", onClick: () => navigate(`/admin/manufacturing/jobs/${jobId}`) }, { label: "Reload", onClick: read }]} />
+        primary={mayIssue && mainMr && toPick && draft ? { label: `Open ${draft.issueNumber}`, onClick: () => navigate(`/admin/inventory/material-issue/edit/${draft._id ?? draft.id}`) } : undefined} secondary={[{ label: "Print", onClick: () => openPdf(`/production-jobs/${id}/pick-list/pdf`, `Pick-List-${data.job.number}.pdf`).catch((e) => showError("Not printed", getErrorMessage(e, "Could not make the PDF"))) }]} />
       <Flex gap={6} px={{ base: 3, md: 5 }} py={4} direction={{ base: "column", lg: "row" }} align="start">
         <ErpSidebar side="right" testId="pick-sidebar" groups={[
-          { label: "Job", items: [{ label: data.job.number, sub: "Production Job", status: { type: "job", doc: data.job }, to: `/admin/manufacturing/jobs/${jobId}` }] },
+          { label: "Job", items: [{ label: data.job.number, sub: "Work Order", status: { type: "job", doc: data.job }, to: `/admin/manufacturing/jobs/${jobId}` }] },
           { label: "Its MRs", items: data.mrs.map((m) => ({ key: m._id ?? m.id, label: m.number, sub: `${m.lines.length} ${m.lines.length === 1 ? "line" : "lines"} to issue`, to: `/admin/inventory/material-requisition/${m._id ?? m.id}` })), empty: "Nothing left to issue" },
         ]} />
         <Box flex="1" minW={0} w="100%">

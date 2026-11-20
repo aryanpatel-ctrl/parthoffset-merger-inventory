@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { MIN_REASON } from '../../core/documents/lifecycle';
 import { likeText } from '../../common/like';
 import { Injectable } from '@nestjs/common';
-import { and, desc, eq, ilike, inArray, isNotNull, or, sql } from 'drizzle-orm';
+import { and, desc, eq, ilike, inArray, isNotNull, ne, or, sql } from 'drizzle-orm';
 import { dateRangeOf, documentNumbersOf, idsOf, ListFilterQuery, localDayOf, oneOf, onLocalDays, statusesOf } from '../../common/list-filters';
 import { statusCountsOf, TabCounts } from '../../common/list-counts';
 import { paged, Paging, parsePaging } from '../../common/paging';
@@ -22,6 +22,7 @@ import { inScope, DataScope } from '../../core/authz/data-scope';
 import { BOARD_DIRECTIONS, BOX_STYLES, emptySide, PROCESS_SIDES, PrintSideInput, printSideOf, prints, revisionLabel } from './domain/order-rules';
 import { OrderFlowHooks, SOB } from './order-flow-hooks';
 import { OrdersService } from './orders.service';
+import { OperationTypesService } from '../masters/operation-types.service';
 
 export interface SobInput {
   sizeInMm?: string | null;
@@ -40,12 +41,14 @@ export interface SobInput {
   pestingId?: string | null;
   backToBackPesting?: boolean;
   windowPesting?: boolean;
+  /** The factory's own process types it asks (Setup › Process Types: their codes) */
+  otherOperations?: string[];
   comment?: string | null;
   reason?: string;
 }
 
 const FIELDS = ['sizeInMm', 'boxStyle', 'boardDirection', 'processSide', 'referenceId', 'front', 'back', 'dieCut', 'emboss', 'dieCutEmboss', 'cutting', 'folding', 'bindingId', 'pestingId',
-  'backToBackPesting', 'windowPesting', 'comment'] as const;
+  'backToBackPesting', 'windowPesting', 'otherOperations', 'comment'] as const;
 const FLAGS = ['dieCut', 'emboss', 'dieCutEmboss', 'cutting', 'folding', 'backToBackPesting', 'windowPesting'] as const;
 
 /** The SOB list's tabs for its counts: its statuses */
@@ -74,23 +77,40 @@ export class SobService {
     private readonly options: ProcessOptionsService,
     private readonly hooks: OrderFlowHooks,
     private readonly workflow: WorkflowService,
+    private readonly opTypes: OperationTypesService,
   ) {}
 
   /**
    * The order's SOB, pending (called by the order flow when the order is completed; the order is locked). Its size
-   * starts as the product's (the current app's SOB took the product master's size; edited on the SOB after)
+   * starts as the product's (the current app's SOB took the product master's size; edited on the SOB after), with its
+   * box style and grain (owner 2026-11-17). A repeat order's SOB starts as the product's last approved SOB: its whole
+   * process (sides, colours, finishes, other processes, size, style, grain), still checked and completed as any SOB
    */
   async createForOrder(ctx: Ctx, order: Awaited<ReturnType<OrdersService['get']>>) {
     const open = (await this.docs.openSuccessors(ctx, order.id)).filter((f) => f.docType === SOB);
     if (open.length) throw new DomainError(`${order.number} already has ${open[0].label}`, 409);
     const id = randomUUID();
-    const [product] = await ctx.tx.select({ size: products.size }).from(products).where(eq(products.id, order.productId)).limit(1);
-    await this.docs.register(ctx, { id, docType: SOB, companyId: order.companyId, plantId: order.plantId, from: { id: order.id, relation: 'booked_as' } });
-    await ctx.tx.insert(salesOrderBookings).values({
-      id, tenantId: ctx.tenantId, companyId: order.companyId, plantId: order.plantId, orderId: order.id, sizeInMm: product?.size?.trim().slice(0, 50) || null,
-      front: emptySide(), back: emptySide(), createdBy: ctx.userId,
-    });
+    const [product] = await ctx.tx.select({ size: products.size, boxStyle: products.boxStyle, boardDirection: products.boardDirection }).from(products).where(eq(products.id, order.productId)).limit(1);
+    const last = order.artworkKind === 'repeat' ? await this.lastApprovedOf(ctx, order.productId, order.id) : null;
+    await this.docs.register(ctx, { id, docType: SOB, companyId: order.companyId, plantId: order.plantId, from: { id: order.id, relation: 'booked_as' }, ...(last ? { reason: `A repeat order: its process from ${last.number}` } : {}) });
+    const process = last
+      ? {
+        sizeInMm: last.sizeInMm, boxStyle: last.boxStyle, boardDirection: last.boardDirection, processSide: last.processSide, front: last.front, back: last.back,
+        dieCut: last.dieCut, emboss: last.emboss, dieCutEmboss: last.dieCutEmboss, cutting: last.cutting, folding: last.folding, bindingId: last.bindingId, pestingId: last.pestingId,
+        backToBackPesting: last.backToBackPesting, windowPesting: last.windowPesting, otherOperations: last.otherOperations,
+      }
+      : { sizeInMm: product?.size?.trim().slice(0, 50) || null, boxStyle: product?.boxStyle ?? null, boardDirection: product?.boardDirection ?? null, front: emptySide(), back: emptySide() };
+    await ctx.tx.insert(salesOrderBookings).values({ id, tenantId: ctx.tenantId, companyId: order.companyId, plantId: order.plantId, orderId: order.id, ...process, createdBy: ctx.userId });
     return this.get(ctx, id);
+  }
+
+  /** The product's last approved SOB (another order's), as a repeat order takes it */
+  private async lastApprovedOf(ctx: Ctx, productId: string, exceptOrderId: string) {
+    const [row] = await ctx.tx.select({ id: salesOrderBookings.id }).from(salesOrderBookings)
+      .innerJoin(ordersReceived, eq(ordersReceived.id, salesOrderBookings.orderId)).innerJoin(documents, eq(documents.id, salesOrderBookings.id))
+      .where(and(eq(ordersReceived.productId, productId), eq(documents.status, 'complete'), ne(salesOrderBookings.orderId, exceptOrderId)))
+      .orderBy(desc(salesOrderBookings.completedAt), desc(documents.createdAt)).limit(1);
+    return row ? this.get(ctx, row.id) : null;
   }
 
   /** The SOB and its order locked, order first (as every step on an order takes them) */
@@ -139,6 +159,7 @@ export class SobService {
     const pestingId = pick('pestingId', sob.pestingId) as string | null;
     if (bindingId && bindingId !== sob.bindingId) await this.options.activeOfKind(ctx, 'binding', [bindingId], 'The binding');
     if (pestingId && pestingId !== sob.pestingId) await this.options.activeOfKind(ctx, 'pesting', [pestingId], 'The pesting');
+    const otherOperations = input.otherOperations === undefined ? sob.otherOperations : await this.otherOperationsOf(ctx, input.otherOperations, sob.otherOperations);
     const flags = Object.fromEntries(FLAGS.map((f) => {
       const v = pick(f, sob[f]);
       if (typeof v !== 'boolean') throw new DomainError(`${f} is true or false`, 422);
@@ -146,7 +167,7 @@ export class SobService {
     })) as Record<(typeof FLAGS)[number], boolean>;
     const after = {
       sizeInMm: optionalText(pick('sizeInMm', sob.sizeInMm), 'Size in mm', 50), boxStyle, processSide, boardDirection, referenceId: optionalText(pick('referenceId', sob.referenceId), 'Reference', 50),
-      front, back, ...flags, bindingId, pestingId, comment: optionalText(pick('comment', sob.comment), 'Comment', 2000),
+      front, back, ...flags, bindingId, pestingId, otherOperations, comment: optionalText(pick('comment', sob.comment), 'Comment', 2000),
     };
     const changes = diff(sob, { ...sob, ...after }, [...FIELDS]);
     if (!changes.length) return sob;
@@ -157,6 +178,21 @@ export class SobService {
     if (sob.status === 'complete') await this.nextRevision(ctx, id, sob.revision, optionalText(input.reason, 'Reason'));
     await this.hooks.runSobChanged(ctx, { sobId: id, sobNumber: sob.number as string, orderId: order.id, orderNumber: order.number as string, fields: changes.map((c) => c.field) });
     return this.get(ctx, id);
+  }
+
+  /**
+   * The factory's own process types ticked (owner 2026-11-17): each a code of an active one of its own (a built-in one
+   * comes from its own field); one it already had stays even when made inactive since. Each once, in the floor's order
+   */
+  private async otherOperationsOf(ctx: Ctx, value: unknown, had: string[]): Promise<string[]> {
+    if (!Array.isArray(value)) throw new DomainError('Other processes are a list of process types', 422);
+    const kinds = await this.opTypes.catalogue(ctx);
+    const asked = [...new Set(value.map((v) => String(v).trim()).filter(Boolean))];
+    for (const code of asked) {
+      if (!kinds.has(code) || kinds.def(code).builtIn) throw new DomainError(`"${code}" is not one of the factory's own process types (Setup › Process Types)`, 422);
+      if (!kinds.def(code).active && !had.includes(code)) throw new DomainError(`${kinds.label(code)} is inactive (Setup › Process Types)`, 422);
+    }
+    return kinds.codes().filter((c) => asked.includes(c));
   }
 
   private async assertMayChangeApproved(ctx: Ctx, sob: { id: string; number: unknown }, reason: unknown, actor?: Principal) {

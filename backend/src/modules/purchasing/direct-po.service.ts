@@ -8,7 +8,8 @@ import { idOf, optionalText } from '../../common/fields';
 import { UNITS, unitOf } from '../masters/domain/units';
 import { assertBought } from '../masters/domain/item-types';
 import { ItemsService } from '../masters/items.service';
-import { directLineValues, mrLineBlock, mrOrderableRefusal, overPlanRefusal } from './domain/direct-po-rules';
+import { DEFAULT_GST, directLineValues, mrLineBlock, mrOrderableRefusal, overPlanRefusal } from './domain/direct-po-rules';
+import { SettingsService } from '../../core/settings/settings.service';
 import { chargesGst } from './domain/landed-cost';
 import { purchaseIsInterState } from '../../core/tax/place-of-supply';
 import { reservesStock } from '../stock/domain/mr-rules';
@@ -54,6 +55,7 @@ export class DirectPoService {
     private readonly pos: PoService,
     private readonly mrs: MrService,
     private readonly items: ItemsService,
+    private readonly settings: SettingsService,
   ) {}
 
   /**
@@ -107,8 +109,9 @@ export class DirectPoService {
     const out = [];
     for (const [i, l] of lines.entries()) {
       const at = `Line ${i + 1}`;
-      const v = directLineValues(l, at);
+      // A line with no GST takes its item's GST rate, else the set default (owner 2026-11-17: no silent 18%)
       const item = await this.items.get(ctx, idOf(l.itemId, 'item'));
+      const v = directLineValues(l, at, item.gstRate !== null && item.gstRate !== undefined ? Number(item.gstRate) : (await this.settings.get<number>(ctx, DEFAULT_GST, { companyId: org.companyId, plantId: org.plantId })).value);
       assertBought(item, at);
       if (item.status !== 1) throw new DomainError(`${at}: ${item.name} is inactive`, 422);
       const uom = unitOf(l.uom || item.stockUom);

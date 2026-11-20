@@ -8,8 +8,9 @@ import { Ctx, DbService } from '../../../db/db.service';
 import { categories, companies, plants } from '../../../db/schema';
 import { ARTWORK_LINK_DAYS, ARTWORK_PREPRESS_REQUIRED } from '../../../modules/artwork/artwork.service';
 import { Auth, RequirePermission } from '../../../modules/auth/auth.guard';
-import { INK_RATES, MAX_OVER_ORDER, PROCESS_INKS } from '../../../modules/production/production-types';
+import { INK_KG_UNREAD, INK_RATES, MAX_OVER_ORDER, PROCESS_INKS } from '../../../modules/production/production-types';
 import { REOPEN_CLOSED, SUBMIT_NEEDS_STOCK_COMPLETE } from '../../../modules/manufacturing/production-job.service';
+import { START_EACH_OPERATION } from '../../../modules/manufacturing/operation-readiness.service';
 import { WASTE_OVER_ALLOWANCE } from '../../../modules/manufacturing/operation-card.service';
 import { FG_QC_SKIP_CATEGORIES, OVER_PRODUCTION_PCT, REWORK_COST_IN_FG } from '../../../modules/manufacturing/production-receipt.service';
 import { ALLOW_OVERTIME, MINS_BETWEEN_OPERATIONS, PLANNING_DAYS, PLAN_ON_SUBMIT, PRODUCTION_ON_HOLIDAYS, WORKING_DAYS } from '../../../modules/manufacturing/machine-planning.service';
@@ -19,13 +20,14 @@ import { VALUE_INCLUDES_CHARGES, GST_INPUT_CREDIT } from '../../../modules/purch
 import { QUOTE_LINK_GRACE_DAYS } from '../../../modules/purchasing/quote-link.service';
 import { DEFAULT_TRANSPORT } from '../../../modules/purchasing/po.service';
 import { RFQ_BY_ITEM_TYPE } from '../../../modules/purchasing/rfq.service';
+import { DEFAULT_GST } from '../../../modules/purchasing/domain/direct-po-rules';
 import { CHARGES_GST } from '../../../modules/receiving/debit-note.service';
 import { BATCH_REQUIRED, COUNT_TOLERANCE_PERCENT, OVER_RECEIPT_PERCENT } from '../../../modules/receiving/grn.service';
 import { AGING_RETEST_DAYS } from '../../../modules/reports/stock-reports.service';
 import { ORDER_LEAD_DAYS, ORDER_MAX_DAYS_BACK } from '../../../modules/sales/orders.service';
 import { OVER_DELIVERY_PCT } from '../../../modules/dispatch/dispatch.service';
 import { JOB_DEMAND_BUTTON, JOB_DEMAND_REVIEW } from '../../../modules/production/domain/job-demand';
-import { PURPOSE_REQUIRED } from '../../../modules/stock/mr.service';
+import { OVER_ISSUE_PERCENT, PURPOSE_REQUIRED } from '../../../modules/stock/mr.service';
 import { OPEN_MONTHS_BACK } from '../../../modules/stock/stock-ledger.service';
 import { HOLD_ORDER } from '../../../modules/stock/reservation.service';
 import { LETTERHEAD, MAIL_ALERTS, MAIL_REPLY_TO, PO_HOLD_REMINDER_DAYS, WHATSAPP_MONTHLY_LIMIT } from '../../../integration/integration-settings';
@@ -64,6 +66,8 @@ const GENERAL = 'General';
 export const SHOWN: Record<string, Shown> = {
   // Acted on at Submit to Production (manufacturing F2): short material stops it, or only warns
   [SUBMIT_NEEDS_STOCK_COMPLETE]: { group: PRODUCTION },
+  // Owner 2026-11-19: each operation starts on its own material and tools (cutting while the ink is still coming)
+  [START_EACH_OPERATION]: { group: PRODUCTION },
   // Acted on at an Operation Card's entry (manufacturing F4, D6)
   [WASTE_OVER_ALLOWANCE]: { group: PRODUCTION, words: { warn: 'Warn and ask a reason', block: 'Block it' } },
   // Acted on at a Production Receipt (manufacturing F5)
@@ -88,7 +92,11 @@ export const SHOWN: Record<string, Shown> = {
     group: PRODUCTION,
     form: [{ key: 'coatedGsm', label: 'Coated paper (g/m²)', type: 'number' }, { key: 'uncoatedGsm', label: 'Uncoated paper (g/m²)', type: 'number' }, { key: 'uncoatedQualities', label: 'Uncoated paper qualities, with commas', type: 'list' }, { key: 'spotMinimumKg', label: 'Least Pantone for a job (Kg)', type: 'number' }],
   },
+  // Acted on at a Job Card's MR for a side with no PDF read (owner 2026-11-17: was fixed at 1 Kg)
+  [INK_KG_UNREAD]: { group: PRODUCTION },
   [RFQ_BY_ITEM_TYPE]: { group: PURCHASING },
+  // A purchase line with no GST and an item with no GST rate (owner 2026-11-17: no silent 18%)
+  [DEFAULT_GST]: { group: PURCHASING },
   [QUOTE_LINK_GRACE_DAYS]: { group: PURCHASING },
   'stock.floor_top_up': { group: STOCK, words: { off: 'Off: the store is asked by hand', request: 'Ask the store by itself (draft transfer)' } },
   [DEFAULT_TRANSPORT]: { group: PURCHASING, words: { road: 'Road', rail: 'Rail', air: 'Air', sea: 'Sea', courier: 'Courier', other: 'Other' } },
@@ -101,6 +109,8 @@ export const SHOWN: Record<string, Shown> = {
   [GST_INPUT_CREDIT]: { group: STOCK },
   [OPEN_MONTHS_BACK]: { group: STOCK },
   [PURPOSE_REQUIRED]: { group: STOCK },
+  // Acted on at a Material Issue (owner 2026-11-17: reams and tins round up)
+  [OVER_ISSUE_PERCENT]: { group: STOCK },
   // Which job gets the stock first (owner 2026-11-17: firm holds by default)
   [HOLD_ORDER]: { group: STOCK, words: { first_held: 'The job that held it first keeps it (Move hold gives it to another, with a reason)', need_date: 'The job needing it soonest (jobs in production first)' } },
   [AGING_RETEST_DAYS]: { group: STOCK },

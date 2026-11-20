@@ -1044,6 +1044,69 @@
       "when": 1794982646623,
       "tag": "0148_hold_history",
       "breakpoints": true
+    },
+    {
+      "idx": 149,
+      "version": "7",
+      "when": 1794982746623,
+      "tag": "0149_job_card_materials",
+      "breakpoints": true
+    },
+    {
+      "idx": 150,
+      "version": "7",
+      "when": 1795069146623,
+      "tag": "0150_operation_types",
+      "breakpoints": true
+    },
+    {
+      "idx": 151,
+      "version": "7",
+      "when": 1795155546623,
+      "tag": "0151_product_specs",
+      "breakpoints": true
+    },
+    {
+      "idx": 152,
+      "version": "7",
+      "when": 1795242000000,
+      "tag": "0152_operation_requirements",
+      "breakpoints": true
+    },
+    {
+      "idx": 153,
+      "version": "7",
+      "when": 1795242600000,
+      "tag": "0153_employees",
+      "breakpoints": true
+    },
+    {
+      "idx": 154,
+      "version": "7",
+      "when": 1795243200000,
+      "tag": "0154_plate_tools",
+      "breakpoints": true
+    },
+    {
+      "idx": 155,
+      "version": "7",
+      "when": 1795243800000,
+      "tag": "0155_production_planning",
+      "breakpoints": true
+    },
+    {
+      "idx": 156,
+      "version": "7",
+      "when": 1795244400000,
+      "tag": "0156_mr_line_buy_qty",
+      "breakpoints": true
+    },
+    {
+      "idx": 157,
+      "version": "7",
+      "when": 1795245000000,
+      "tag": "0157_mr_line_lots",
+      "breakpoints": true
     }
   ]
 }

@@ -1,12 +1,13 @@
-import { Body, Get, HttpCode, Param, Patch, Post, Put, Query, Res, UploadedFile, UseInterceptors } from '@nestjs/common';
+import { Body, Delete, Get, HttpCode, Param, Patch, Post, Put, Query, Res, UploadedFile, UseInterceptors } from '@nestjs/common';
 import { FileInterceptor } from '@nestjs/platform-express';
 import type { Response } from 'express';
-import { and, desc, eq, inArray, ne } from 'drizzle-orm';
+import { and, asc, desc, eq, ilike, inArray, ne, or } from 'drizzle-orm';
+import { likeText } from '../../../common/like';
 import { assertCan, Principal } from '../../../core/authz/authz';
 import { DocumentService } from '../../../core/documents/documents.service';
 import { DomainError } from '../../../core/domain-error';
 import { Ctx, DbService } from '../../../db/db.service';
-import { artworks, categories, documents, gangJobs, inkReadings, items, jobMaterialDemands, machines, orderBatches, paperTypes } from '../../../db/schema';
+import { artworks, categories, documents, gangJobs, inkReadings, items, jobCardMaterials, jobMaterialDemands, machines, orderBatches, paperTypes } from '../../../db/schema';
 import { FilesService } from '../../../integration/files/files.service';
 import { Auth, RequirePermission, RightInService } from '../../../modules/auth/auth.guard';
 import { MrService } from '../../../modules/stock/mr.service';
@@ -41,6 +42,7 @@ const SHEET = 'jobSheetPreparation';
 const CARD = 'jobcardgenerate';
 const SHEET_NOT_FOUND = 'Job Sheet not found';
 const CARD_NOT_FOUND = 'Job Card not found';
+const LINE_NOT_FOUND = 'That material is not on this Job Card';
 /** A list page this long or shorter is answered with whole documents (the screens' pages of 10 … 100); longer ones (the dashboard's counts) with list rows */
 const DETAILED = 100;
 /** send-to-process-approval: the step kind's create right for the sheet's plant, as the platform's POST /admin/process-steps */
@@ -538,6 +540,18 @@ export class CompatJobCardController extends ProductionBase {
     return oldOk('Job Card counts', counts);
   }
 
+  /** ?search: the materials a Job Card can have typed on it (active, not a finished good), first matches, with their stock unit */
+  @Get('material-options')
+  @RequirePermission(`${CARD}_read`)
+  async materialOptions(@Auth() who: Principal, @Query('search') search?: string) {
+    return oldOk('Materials', await readAs(this.db, who, async (ctx) => {
+      const q = typeof search === 'string' ? search.trim() : '';
+      const rows = await ctx.tx.select({ id: items.id, code: items.code, name: items.name, itemType: items.itemType, uom: items.stockUom }).from(items)
+        .where(and(eq(items.status, 1), ne(items.itemType, 'finished'), q ? or(ilike(items.name, likeText(q)), ilike(items.code, likeText(q))) : undefined)).orderBy(asc(items.name)).limit(30);
+      return mongoIds(rows);
+    }));
+  }
+
   /** The press of a job: the Job Sheet's, or chosen here for a card made without one */
   @Post(':id/press')
   @HttpCode(200)
@@ -557,6 +571,53 @@ export class CompatJobCardController extends ProductionBase {
   async createMr(@Auth() who: Principal, @Param('id') id: string) {
     const done = await runAs(this.db, who, async (ctx) => this.demands.createMr(ctx, await ownedDoc(this.docs, ctx, who, id, JOB_CARD, `${CARD}_update`, CARD_NOT_FOUND)));
     return oldOk(`${done.number} made: it waits on Review`, mongoIds(done));
+  }
+
+  /** "Material for this job" (owner 2026-11-17): paper and inks calculated, the rest typed on the card */
+  @Get(':id/material-list')
+  @RequirePermission(`${CARD}_read`)
+  async materialList(@Auth() who: Principal, @Param('id') id: string) {
+    return oldOk('Material for this job', await readAs(this.db, who, async (ctx) => mongoIds(await this.cards.materialList(ctx, await ownedDoc(this.docs, ctx, who, id, JOB_CARD, `${CARD}_read`, CARD_NOT_FOUND)))));
+  }
+
+  /** A material typed on the card: itemId, quantity, uom (none: the item's stock unit), remark */
+  @Post(':id/materials')
+  @HttpCode(200)
+  @RequirePermission(`${CARD}_update`)
+  async addMaterial(@Auth() who: Principal, @Param('id') id: string, @Body() body: Body) {
+    const out = await runAs(this.db, who, async (ctx) => {
+      const uuid = await ownedDoc(this.docs, ctx, who, id, JOB_CARD, `${CARD}_update`, CARD_NOT_FOUND);
+      return mongoIds(await this.cards.addMaterial(ctx, uuid, await this.materialAsk(ctx, body)));
+    });
+    return oldOk('Material added', out);
+  }
+
+  @Put(':id/materials/:lineId')
+  @RequirePermission(`${CARD}_update`)
+  async changeMaterial(@Auth() who: Principal, @Param('id') id: string, @Param('lineId') lineId: string, @Body() body: Body) {
+    const out = await runAs(this.db, who, async (ctx) => {
+      const uuid = await ownedDoc(this.docs, ctx, who, id, JOB_CARD, `${CARD}_update`, CARD_NOT_FOUND);
+      return mongoIds(await this.cards.changeMaterial(ctx, uuid, await platformId(ctx.tx, jobCardMaterials, lineId, LINE_NOT_FOUND), await this.materialAsk(ctx, body)));
+    });
+    return oldOk('Material changed', out);
+  }
+
+  @Delete(':id/materials/:lineId')
+  @RequirePermission(`${CARD}_update`)
+  async removeMaterial(@Auth() who: Principal, @Param('id') id: string, @Param('lineId') lineId: string) {
+    const out = await runAs(this.db, who, async (ctx) => {
+      const uuid = await ownedDoc(this.docs, ctx, who, id, JOB_CARD, `${CARD}_update`, CARD_NOT_FOUND);
+      return mongoIds(await this.cards.removeMaterial(ctx, uuid, await platformId(ctx.tx, jobCardMaterials, lineId, LINE_NOT_FOUND)));
+    });
+    return oldOk('Material removed', out);
+  }
+
+  private async materialAsk(ctx: Ctx, body: Body) {
+    const b = body || {};
+    const ask: { itemId?: unknown; quantity?: unknown; uom?: unknown; remark?: unknown; operation?: unknown } = {};
+    if (b.itemId !== undefined) ask.itemId = blank(refOf(b.itemId)) ? '' : await platformId(ctx.tx, items, refOf(b.itemId), 'Material not found');
+    for (const k of ['quantity', 'uom', 'remark', 'operation'] as const) if (b[k] !== undefined) ask[k] = b[k];
+    return ask;
   }
 
   /** What the card's PDFs ask of each ink: none when no PDF was read */

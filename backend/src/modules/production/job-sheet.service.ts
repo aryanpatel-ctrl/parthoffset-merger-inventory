@@ -18,9 +18,7 @@ import { Ctx } from '../../db/db.service';
 import { artworks, documents, items, jobSheetBatches, jobSheetPendingClosures, jobSheetRows, jobSheets, plants } from '../../db/schema';
 import { idOf, optionalText } from '../../common/fields';
 import { ItemsService } from '../masters/items.service';
-import { MaterialRulesService } from '../masters/material-rules.service';
-import { unanswered } from '../masters/domain/material-norms';
-import { OPERATION_KINDS, operationsAsked } from '../masters/domain/operations';
+import { operationsAsked } from '../masters/domain/operations';
 import { MachinesService } from '../masters/machines.service';
 import { inScope, DataScope } from '../../core/authz/data-scope';
 import { QuantityChange } from '../sales/order-flow-hooks';
@@ -36,6 +34,8 @@ import { JobSheetHooks } from './job-sheet-hooks';
 import { ARTWORK, ARTWORK_APPROVED, JC, JS, MAX_OVER_ORDER, ORDER_CLOSED, SOB_TYPE } from './production-types';
 import { toolPicture, toolWarnings } from './domain/tool-needs';
 import { ToolsService } from '../masters/tools.service';
+import { OperationTypesService } from '../masters/operation-types.service';
+import { ProductsService } from '../masters/products.service';
 
 export interface JobSheetBatchInput { batchId?: string; ups?: number; productionQty?: number }
 export interface JobSheetRowInput {
@@ -129,13 +129,14 @@ export class JobSheetService {
     private readonly items: ItemsService,
     private readonly machines: MachinesService,
     private readonly orders: OrdersService,
+    private readonly products: ProductsService,
     private readonly sobs: SobService,
     private readonly hooks: JobSheetHooks,
     private readonly outbox: OutboxService,
     private readonly ink: InkCalculatorService,
     private readonly toolMaster: ToolsService,
-    private readonly rules: MaterialRulesService,
     private readonly plans: JobPlanService,
+    private readonly opTypes: OperationTypesService,
   ) {}
 
   /**
@@ -471,9 +472,9 @@ export class JobSheetService {
     const unread = await this.unreadSidesOf(ctx, sheet);
     const why = optionalText(input.withoutPdfReason, 'The reason to complete it without the PDF');
     if (unread.length && (!why || why.length < MIN_REASON)) {
-      throw new DomainError(`${sheet.number} can't be completed: ${unreadWords(unread)}, so its ink would be asked at 1 Kg a colour. Upload that side's imposed PDF, or complete it with the reason (at least 5 characters)`, 422);
+      throw new DomainError(`${sheet.number} can't be completed: ${unreadWords(unread)}, so its ink would be asked at a fixed Kg a colour (System Settings › Production). Upload that side's imposed PDF, or complete it with the reason (at least 5 characters)`, 422);
     }
-    if (unread.length) warnings.unshift(`Completed without the PDF: ${unreadWords(unread)}; its inks are asked at 1 Kg a colour. Reason: ${why}`);
+    if (unread.length) warnings.unshift(`Completed without the PDF: ${unreadWords(unread)}; its inks are asked at a fixed Kg a colour (System Settings › Production). Reason: ${why}`);
     await this.docs.transition(ctx, { id, action: 'complete' });
     await ctx.tx.update(jobSheetRows).set({ completedQty: sql`${jobSheetRows.productionQty}` }).where(eq(jobSheetRows.sheetId, id));
     for (const r of sheet.rows) await ctx.tx.update(jobSheetRows).set({ artworkVersion: r.artworkCurrentVersion }).where(eq(jobSheetRows.id, r.id));
@@ -481,15 +482,21 @@ export class JobSheetService {
       .where(inArray(jobSheetBatches.rowId, ctx.tx.select({ id: jobSheetRows.id }).from(jobSheetRows).where(eq(jobSheetRows.sheetId, id))));
     await ctx.tx.update(jobSheets).set({ completedAt: new Date(), completionWarnings: warnings, updatedAt: new Date() }).where(eq(jobSheets.id, id));
     if (warnings.length) await this.audit.record(ctx, { docType: JS, docId: id, action: 'update', changes: [{ field: 'completionWarnings', from: null, to: warnings }], ...(unread.length && why ? { reason: why } : {}) });
+    // Each row's product learns the UPS it prints, when it has none yet (owner 2026-11-17: the next sheet starts with it)
+    for (const r of sheet.rows) {
+      const order = await this.orders.get(ctx, r.orderId);
+      if (order.productId) await this.products.learnSpecs(ctx, order.productId, { ups: r.ups }, sheet.number as string);
+    }
     return this.get(ctx, id);
   }
 
   /**
    * What a person should look at on this sheet, worked out from what is saved now: the PDFs against the sheet and their
-   * plates, what the process asks that no material rule answers, and the separated sheets. Nothing here stops the sheet:
+   * plates, the separated sheets and the tools. Nothing here stops the sheet:
    * Complete records what it said.
    */
   async checks(ctx: Ctx, sheet: Awaited<ReturnType<JobSheetService['get']>>): Promise<string[]> {
+    const kinds = await this.opTypes.catalogue(ctx);
     const paper = await this.paperFacts(ctx, sheet.paperItemId);
     const out: string[] = [];
     for (const [side, ink] of [['front', sheet.frontInk], ['back', sheet.backInk]] as [InkSide, typeof sheet.frontInk][]) {
@@ -497,18 +504,15 @@ export class JobSheetService {
       const page = ink.pageWidthIn && ink.pageLengthIn ? { widthIn: ink.pageWidthIn, lengthIn: ink.pageLengthIn } : null;
       out.push(...pageAgainstSheet(side, page, paper.size, sheet.paperCut), ...plateWarnings(side, ink.plates), ...(ink.warnings as string[]));
     }
-    const answered = (await this.rules.active(ctx)).map((x) => x.operation);
     const laminating = [];
     for (const r of sheet.rows) {
       const asked = await this.askedBy(ctx, r.sobId);
-      const forReview = unanswered(asked, answered).map((op) => OPERATION_KINDS[op].label);
-      if (forReview.length) out.push(`${r.orderNumber}: nothing says what ${forReview.join(', ')} uses. Add it to a material rule, or its material demand stays incomplete`);
       out.push(...separatedAgainstSheet(`${r.orderNumber} ${r.productName}`, r, paper.size, sheet.paperCut));
       laminating.push({ orderNumber: r.orderNumber, laminated: asked.includes('lamination'), separated: r.separatedWidthIn !== null });
       // Its tools: a repeat order should find its die and blocks in the Tool master
       const order = await this.orders.get(ctx, r.orderId);
       const held = await this.toolMaster.heldFor(ctx, { productIds: order.productId ? [order.productId] : [], artworkNumbers: order.artworkNumber ? [order.artworkNumber] : [] });
-      out.push(...toolWarnings(r.orderNumber, toolPicture(asked, held.map((t) => ({ id: t.id, kind: t.kind, code: t.code, name: t.name, ups: t.ups, artworkNumber: t.artworkNumber }))).needs, order.artworkKind === 'repeat'));
+      out.push(...toolWarnings(r.orderNumber, toolPicture(asked, held.map((t) => ({ id: t.id, kind: t.kind, code: t.code, name: t.name, ups: t.ups, artworkNumber: t.artworkNumber })), kinds).needs, order.artworkKind === 'repeat'));
     }
     const output = await this.outputOf(ctx, sheet);
     if (output.short.length) {
@@ -529,9 +533,10 @@ export class JobSheetService {
 
   /** The operations a row's SOB asks, from its process */
   private async askedBy(ctx: Ctx, sobId: string) {
+    const kinds = await this.opTypes.catalogue(ctx);
     const sob = await this.sobs.get(ctx, sobId);
     const process = { paperCut: 1, sobs: [{ sobId, sobNumber: sob.number as string, processSide: sob.processSide, front: sob.front, back: sob.back, finishing: sob as unknown as Record<string, unknown> }] };
-    return operationsAsked(process).operations.map((o) => o.operation);
+    return operationsAsked(process, kinds).operations.map((o) => o.operation);
   }
 
   /** The paper's size and GSM, as the master holds them; either may be missing */

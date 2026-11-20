@@ -27,9 +27,9 @@ function Figure({ label, value, testId }) {
  */
 const REPORTS = {
   jobs: {
-    label: "Production Jobs summary", hint: "Each job submitted in the days: what it made and what it cost", dates: true, statuses: JOB_STATUSES,
+    label: "Production Jobs summary", hint: "Each job submitted in the days: what it made", dates: true, statuses: JOB_STATUSES,
     open: (r) => `/admin/manufacturing/jobs/${idOf(r)}`,
-    figures: (d) => [["Jobs", n(d.totals.jobs)], ["Pieces to make", n(d.totals.toMake)], ["Received", n(d.totals.received)], ["Actual cost", money(d.totals.actualTotal)]],
+    figures: (d) => [["Jobs", n(d.totals.jobs)], ["Pieces to make", n(d.totals.toMake)], ["Received", n(d.totals.received)]],
     // ERPNext's Work Order Summary chart: the jobs by status
     chart: (d) => ({ title: "Jobs by status", bars: Object.entries(STATUS_WORDS).map(([k, [l, c]]) => ({ label: l, value: d.data.filter((r) => r.status === k).length, color: c })).filter((b) => b.value > 0) }),
     columns: [
@@ -42,9 +42,6 @@ const REPORTS = {
       { key: "processLoss", label: "Process loss", isNumeric: true, render: (r) => (r.processLoss ? <Text as="span" color="indicator.red.fg">{n(r.processLoss)}</Text> : "") },
       { key: "age", label: "Age / lead time", isNumeric: true, render: (r) => (r.leadDays !== null && r.leadDays !== undefined ? `${days(r.leadDays)} lead` : `${days(r.ageDays)} old`) },
       { key: "qc", label: "Accepted / rejected", isNumeric: true, render: (r) => `${n(r.accepted)} / ${n(r.rejected)}` },
-      { key: "plannedTotal", label: "Planned cost", isNumeric: true, render: (r) => money(r.plannedTotal) },
-      { key: "actualTotal", label: "Actual cost", isNumeric: true, render: (r) => money(r.actualTotal) },
-      { key: "perPiece", label: "Per piece (planned)", isNumeric: true, render: (r) => `${money(r.actualPerPiece)} (${money(r.plannedPerPiece)})` },
     ],
   },
   operations: {
@@ -88,15 +85,13 @@ const REPORTS = {
   material: {
     label: "Material planned vs used", hint: "Per job submitted in the days and item: what its submit planned and what it used", dates: true, statuses: JOB_STATUSES,
     open: (r) => `/admin/manufacturing/jobs/${idOf(r.jobId)}`,
-    figures: (d) => [["Rows", n(d.data.length)], ["Planned value", money(d.totals.plannedValue)], ["Used value", money(d.totals.usedValue)], ["Variance", signed(d.totals.usedValue - d.totals.plannedValue, formatMoney)]],
+    figures: (d) => [["Rows", n(d.data.length)]],
     columns: [
       { key: "jobNumber", label: "Job", render: (r) => <><Text fontSize="sm" fontWeight="medium">{r.jobNumber}</Text>{r.noPlan && <Text fontSize="xs" color="fg.subtle">submitted before plans were kept</Text>}</> },
       { key: "itemName", label: "Item" },
       { key: "plannedQty", label: "Planned", isNumeric: true, render: (r) => `${n(r.plannedQty)} ${r.uom}` },
       { key: "usedQty", label: "Used", isNumeric: true, render: (r) => `${n(r.usedQty)} ${r.uom}` },
       { key: "varianceQty", label: "Variance", isNumeric: true, render: (r) => <>{signed(r.varianceQty)}{r.variancePct !== null && <Text as="span" fontSize="xs" color="fg.subtle">{` (${r.variancePct}%)`}</Text>}</> },
-      { key: "plannedValue", label: "Planned value", isNumeric: true, render: (r) => money(r.plannedValue) },
-      { key: "usedValue", label: "Used value", isNumeric: true, render: (r) => money(r.usedValue) },
     ],
   },
   itc04: {
@@ -122,9 +117,9 @@ const REPORTS = {
     },
   },
   loss: {
-    label: "Process loss", hint: "Each job submitted in the days: the pieces its last receipt found short of what it makes, and what they cost", dates: true, statuses: JOB_STATUSES,
+    label: "Process loss", hint: "Each job submitted in the days: the pieces its last receipt found short of what it makes", dates: true, statuses: JOB_STATUSES,
     open: (r) => `/admin/manufacturing/jobs/${idOf(r)}`,
-    figures: (d) => [["Jobs with a loss", n(d.totals.jobs)], ["Pieces lost", n(d.totals.processLoss)], ["Their value", money(d.totals.lossValue)], ["Of what was made", `${d.totals.lossPct}%`]],
+    figures: (d) => [["Jobs with a loss", n(d.totals.jobs)], ["Pieces lost", n(d.totals.processLoss)], ["Of what was made", `${d.totals.lossPct}%`]],
     chart: (d) => ({ title: "The largest losses (pieces)", bars: [...d.data].sort((a, b) => b.processLoss - a.processLoss).slice(0, 10).map((r) => ({ label: r.number, value: r.processLoss, color: "red" })) }),
     columns: [
       { key: "number", label: "Job", render: (r) => <><Text fontSize="sm" fontWeight="medium">{r.number}</Text><Text fontSize="xs" color="fg.subtle">{r.products}</Text></> },
@@ -132,8 +127,6 @@ const REPORTS = {
       { key: "toMake", label: "To make", isNumeric: true, render: (r) => n(r.toMake) },
       { key: "received", label: "Received", isNumeric: true, render: (r) => n(r.received) },
       { key: "processLoss", label: "Lost", isNumeric: true, render: (r) => `${n(r.processLoss)} (${r.lossPct}%)` },
-      { key: "perPiece", label: "Cost a piece", isNumeric: true, render: (r) => money(r.perPiece) },
-      { key: "lossValue", label: "Value lost", isNumeric: true, render: (r) => money(r.lossValue) },
       { key: "waste", label: "Steps' waste", isNumeric: true, render: (r) => n(r.waste) },
     ],
   },
@@ -154,29 +147,6 @@ const REPORTS = {
       { key: "rejected", label: "Rejected", isNumeric: true, render: (r) => (r.rejected ? <Text as="span" color="indicator.red.fg">{`${n(r.rejected)} (${r.rejectionPct}%)`}</Text> : "0") },
     ],
   },
-  poorQuality: {
-    label: "Cost of poor quality", hint: "The rework of the days: corrective and rework cards, their time and cost, and the sheets reprinted", dates: true,
-    open: (r) => `/admin/manufacturing/operation-cards/${idOf(r)}`,
-    figures: (d) => [["Rework cards", n(d.totals.cards)], ["Their minutes", n(d.totals.minutes)], ["Their cost", money(d.totals.cost)], ["Sheets reprinted", n(d.totals.reprintSheets)]],
-    chart: (d) => ({ title: "Rework cost by operation", bars: Object.values(d.data.reduce((t, r) => { t[r.operation] = t[r.operation] ?? { label: r.operation, value: 0, color: "red" }; t[r.operation].value += r.cost; return t; }, {})) }),
-    columns: [
-      { key: "number", label: "Card", render: (r) => <><Text fontSize="sm" fontWeight="medium">{r.number}</Text><Text fontSize="xs" color="fg.subtle">{`${r.jobNumber} · ${r.kind === "rework" ? "rework of rejected goods" : "corrective"}`}</Text></> },
-      { key: "status", label: "Status", render: (r) => <IndicatorPill type="operationCard" doc={r} /> },
-      { key: "operation", label: "Operation" },
-      { key: "machineName", label: "Workstation", render: (r) => r.machineName || "—" },
-      { key: "good", label: "Reworked", isNumeric: true, render: (r) => n(r.good) },
-      { key: "minutes", label: "Minutes", isNumeric: true, render: (r) => n(r.minutes) },
-      { key: "cost", label: "Cost", isNumeric: true, render: (r) => money(r.cost) },
-      { key: "note", label: "Why", render: (r) => <Text fontSize="xs" color="fg.muted" noOfLines={2}>{r.note || ""}</Text> },
-    ],
-    second: {
-      title: "Reprints", key: "reprints",
-      columns: [
-        { key: "jobNumber", label: "Job" }, { key: "at", label: "Asked", render: (r) => formatDate(r.at) },
-        { key: "sheets", label: "Sheets", isNumeric: true, render: (r) => n(r.sheets) }, { key: "reason", label: "Reason" },
-      ],
-    },
-  },
   production: {
     label: "Production analytics", hint: "Week by week or month by month: jobs submitted and completed, pieces received, lost and rejected", dates: true,
     statuses: [["monthly", "Monthly"], ["weekly", "Weekly"]],
@@ -194,14 +164,13 @@ const REPORTS = {
   wip: {
     label: "WIP by job", hint: "What each job's work in process holds now", dates: false,
     open: (r) => `/admin/manufacturing/jobs/${idOf(r.jobId)}`,
-    figures: (d) => [["Jobs", n(d.totals.jobs)], ["Lots", n(d.totals.lots)], ["Value", money(d.totals.value)]],
+    figures: (d) => [["Jobs", n(d.totals.jobs)], ["Lots", n(d.totals.lots)]],
     columns: [
       { key: "jobNumber", label: "Job" },
       { key: "status", label: "Status", render: (r) => <IndicatorPill type="job" doc={r} /> },
       { key: "itemName", label: "Item" },
       { key: "batch", label: "Batch", render: (r) => r.batch || "—" },
       { key: "quantity", label: "Quantity", isNumeric: true, render: (r) => `${n(r.quantity)} ${r.uom}` },
-      { key: "value", label: "Value", isNumeric: true, render: (r) => money(r.value) },
     ],
   },
 };

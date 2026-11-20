@@ -401,8 +401,9 @@ export default function SupplierUpdateForm({ id: propId, isReadOnly = false, onC
     const emojiRegex = /(\u00a9|\u00ae|[\u2000-\u3300]|\ud83c[\ud000-\udfff]|\ud83d[\ud000-\udfff]|\ud83e[\ud000-\udfff])/;
 
     const supplierCode = String(supplier.supplierCode || "").trim();
-    if (supplierCode && !/^PARS\d{4}$/.test(supplierCode)) {
-      newErrors.supplierCode = "Format must be PARSXXXX (e.g. PARS0001).";
+    // PARS0001 for a material supplier, PARV0001 for a tooling / job-work vendor (the old app's two series, both kept)
+    if (supplierCode && !/^PAR[SV]\d{4}$/.test(supplierCode)) {
+      newErrors.supplierCode = "Format must be PARSXXXX or PARVXXXX (e.g. PARS0001).";
     }
     if (!supplier.supplierName) {
       newErrors.supplierName = "Supplier Name is required.";
@@ -457,21 +458,26 @@ export default function SupplierUpdateForm({ id: propId, isReadOnly = false, onC
       }
     }
 
-    const nameRegex = /^[a-zA-Z\s]*$/;
-   if (!nameRegex.test(supplier.concernPersonName)) {
-      newErrors.concernPersonName =
-        "Concern Person Name should not allow symbols and numbers.";
+    // A person's name as the factory writes it: "Mr. Dhaval, & Mr. Sumit", "Viren(shrenik)" (2026-11-18: the old rule
+    // refused every name with "Mr.", so a supplier could not be saved as it stands); no digits
+    const nameRegex = /^[a-zA-Z\s.,&()'/-]*$/;
+    if (!String(supplier.concernPersonName || "").trim()) {
+      newErrors.concernPersonName = "Concern Person Name is required.";
+    } else if (!nameRegex.test(supplier.concernPersonName)) {
+      newErrors.concernPersonName = "Concern Person Name takes letters and . , & ( ) ' / - only.";
     }
 
     if (!supplier.concernPersonPhoneNo) {
       newErrors.concernPersonPhoneNo = "Concern Person Phone No is required.";
     }
 
-    if (!supplier.paymentTerms) {
+    // Payment terms: a number of days ("90", as the suppliers have them) or words of 3 to 50 characters ("Net 30")
+    const terms = String(supplier.paymentTerms ?? "").trim();
+    if (!terms) {
       newErrors.paymentTerms = "Payment Terms is required.";
-    } else if (supplier.paymentTerms.length < 3) {
-      newErrors.paymentTerms = "Minimum 3 characters required";
-    } else if (supplier.paymentTerms.length > 50) {
+    } else if (!/^\d{1,3}$/.test(terms) && terms.length < 3) {
+      newErrors.paymentTerms = "Give the days (e.g. 90) or the terms in words (e.g. Net 30).";
+    } else if (terms.length > 50) {
       newErrors.paymentTerms = "Maximum 50 characters allowed";
     }
 

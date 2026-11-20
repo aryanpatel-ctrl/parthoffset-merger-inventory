@@ -3,14 +3,13 @@ import { ok } from '../../common/http';
 import { Principal } from '../../core/authz/authz';
 import { Ctx, DbService } from '../../db/db.service';
 import { Auth, RequirePermission, SignedIn } from '../auth/auth.guard';
-import { OPERATION_KIND_LIST, OPERATION_KINDS } from './domain/operations';
+import { OperationTypesService } from './operation-types.service';
 import { ManufacturingBaselineService } from './manufacturing-baseline.service';
-import { MaterialRuleInput, MaterialRulesService } from './material-rules.service';
 import { OperationStandardInput, OperationStandardsService } from './operation-standards.service';
 import { RoutingInput, RoutingsService } from './routings.service';
 
 /**
- * Routings, the operations jobs run through, their material rules and standard values, and the manufacturing baseline
+ * Routings, the operations jobs run through, their standard values, and the manufacturing baseline
  * (manufacturing masters); a routing's own plant's right on writes
  */
 @Controller('admin')
@@ -18,20 +17,20 @@ export class RoutingsController {
   constructor(
     private readonly db: DbService,
     private readonly routings: RoutingsService,
-    private readonly materialRules: MaterialRulesService,
     private readonly standards: OperationStandardsService,
     private readonly baseline: ManufacturingBaselineService,
+    private readonly opTypes: OperationTypesService,
   ) {}
 
   private run<T>(who: Principal, work: (ctx: Ctx) => Promise<T>) {
     return this.db.inContext({ tenantId: who.tenantId, userId: who.userId }, work);
   }
 
-  /** The fixed list of operations, in the floor's order (for the machines' and routings' forms): a code list like the units, no company's data */
+  /** The process types, in the floor's order (for the machines' and routings' forms): the built-in ones and the factory's own */
   @Get('operation-kinds')
   @SignedIn()
-  operationKinds() {
-    return ok('Operations', OPERATION_KIND_LIST.map((code) => ({ code, ...OPERATION_KINDS[code] })));
+  async operationKinds(@Auth() who: Principal) {
+    return ok('Operations', await this.run(who, async (ctx) => (await this.opTypes.catalogue(ctx)).list({ activeOnly: true })));
   }
 
   @Get('routings')
@@ -69,42 +68,6 @@ export class RoutingsController {
   @RequirePermission('routing_update')
   async status(@Auth() who: Principal, @Param('id', ParseUUIDPipe) id: string, @Body() body: { status: number; reason?: string }) {
     return ok('Routing status changed', await this.run(who, (ctx) => this.routings.setStatus(ctx, who, id, Number(body?.status), body?.reason)));
-  }
-
-  @Get('material-rules')
-  @RequirePermission('materialRule_read')
-  async listRules(@Auth() who: Principal, @Query() query: { operation?: string; status?: string; search?: string }) {
-    return ok('Material rules', await this.run(who, (ctx) => this.materialRules.list(ctx, query)));
-  }
-
-  @Get('material-rules/:id')
-  @RequirePermission('materialRule_read')
-  async getRule(@Auth() who: Principal, @Param('id', ParseUUIDPipe) id: string) {
-    return ok('Material rule', await this.run(who, (ctx) => this.materialRules.get(ctx, id)));
-  }
-
-  @Post('material-rules')
-  @RequirePermission('materialRule_create')
-  async createRule(@Auth() who: Principal, @Body() body: MaterialRuleInput) {
-    return ok('Material rule created', await this.run(who, (ctx) => this.materialRules.create(ctx, body || {})));
-  }
-
-  @Patch('material-rules/:id')
-  @RequirePermission('materialRule_update')
-  async updateRule(@Auth() who: Principal, @Param('id', ParseUUIDPipe) id: string, @Body() body: MaterialRuleInput) {
-    return ok('Material rule updated', await this.run(who, (ctx) => this.materialRules.update(ctx, id, body || {})));
-  }
-
-  @Post('material-rules/:id/approve')
-  @RequirePermission('materialRule_approve')
-  async approveRule(@Auth() who: Principal, @Param('id', ParseUUIDPipe) id: string) {
-    return ok('Material rule approved', await this.run(who, (ctx) => this.materialRules.approve(ctx, id)));
-  }
-
-  @Post('material-rules/:id/status')
-  @RequirePermission('materialRule_update')
-  async ruleStatus(@Auth() who: Principal, @Param('id', ParseUUIDPipe) id: string, @Body() body: { status: number; reason?: string }) {
-    return ok('Material rule status changed', await this.run(who, (ctx) => this.materialRules.setStatus(ctx, id, Number(body?.status), body?.reason)));
   }
 
   /** Every plant's standard values per operation and, with ?plantId=, that plant's own */

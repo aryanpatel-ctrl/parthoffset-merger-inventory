@@ -32,3 +32,5 @@ export const MAX_OVER_ORDER = 'production.max_over_order';
 export const PROCESS_INKS = 'production.process_inks';
 /** The g/m² jobs lay down, by paper, and a Pantone's press minimum: { coatedGsm, uncoatedGsm, uncoatedQualities, spotMinimumKg } */
 export const INK_RATES = 'production.ink_rates';
+/** The Kg of each ink a Job Card's MR asks for a printed side with no PDF read (owner 2026-11-17: was fixed at 1 Kg) */
+export const INK_KG_UNREAD = 'production.ink_kg_unread';

@@ -10,7 +10,7 @@ const when = (at) => new Date(at).toLocaleDateString("en-IN", { day: "2-digit", 
  * The prepress team's checks on the design being prepared, and the revisions so far. Each check keeps who did it and when,
  * goes with the version when it is sent, and starts fresh for the next. A setting decides whether all are needed first.
  */
-export default function PrepressChecks({ artworkId, isReadOnly = false }) {
+export default function PrepressChecks({ artworkId, isReadOnly = false, onSaved }) {
   const { showError } = useCustomToast();
   const { hasPermission } = usePermission();
   const [state, setState] = useState(null);
@@ -32,6 +32,8 @@ export default function PrepressChecks({ artworkId, isReadOnly = false }) {
     setBusy(true);
     try {
       setState((await apiClient.post(path, { checks: { [key]: on } })).data);
+      // A tick is saved at once and moves the ArtWork's version: the form around it takes the new one
+      onSaved?.();
     } catch (err) {
       showError("Not saved", err.message || "Could not save the check");
     } finally {

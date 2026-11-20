@@ -13,8 +13,9 @@ import { TOOL_KINDS, ToolKind } from '../../masters/domain/production-masters';
  * someone it goes to has an email and the file is given; reusable tools for repeat orders.
  */
 export const STEP_KINDS = {
-  printing_plate: { label: 'Printing Plate', right: 'printingPlate', perArtwork: false, tool: null, cdrOrPdf: true },
-  coating_plate: { label: 'Coating Plate', right: 'coatingPlate', perArtwork: false, tool: null, cdrOrPdf: true },
+  // Plates are tools too (owner 2026-11-19, the Tool master): a repeat order reuses the plate kept for it
+  printing_plate: { label: 'Printing Plate', right: 'printingPlate', perArtwork: false, tool: 'printing_plate', cdrOrPdf: true },
+  coating_plate: { label: 'Coating Plate', right: 'coatingPlate', perArtwork: false, tool: 'coating_plate', cdrOrPdf: true },
   die_drawing: { label: 'Die Drawing', right: 'dieDrawing', perArtwork: false, tool: 'offset_die', cdrOrPdf: true },
   foils: { label: 'Foils', right: 'foils', perArtwork: true, tool: 'foils_block', cdrOrPdf: false },
   emboss: { label: 'Emboss', right: 'emboss', perArtwork: true, tool: 'emboss_block', cdrOrPdf: false },
@@ -385,7 +386,8 @@ export const reviewOf = (value: unknown): ReviewDecision => {
 /** What the kind allows of an action (the one lifecycle serves the five kinds): refused, saying why */
 export const assertKindAllows = (kind: StepKind, action: 'review' | 'tool', label: string) => {
   if (action === 'review' && kind !== 'die_drawing') throw new DomainError(`Only a die drawing is approved by the designer: mark ${label} done instead`, 422);
-  if (action === 'tool' && !STEP_KINDS[kind].tool) throw new DomainError(`A ${STEP_KINDS[kind].label.toLowerCase()} has no reusable tool (${label})`, 422);
+  const def: { label: string; tool: ToolKind | null } = STEP_KINDS[kind];
+  if (action === 'tool' && !def.tool) throw new DomainError(`A ${def.label.toLowerCase()} has no reusable tool (${label})`, 422);
 };
 
 export interface ToolCandidate { id: string; code: string; productId: string | null; artworkNumber: string | null; ups: number | null }

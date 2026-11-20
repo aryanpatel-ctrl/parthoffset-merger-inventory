@@ -10,6 +10,10 @@
  *   rowActions (row) => a button or two beside it (a PO's Accept)
  *   below     (row) => what opens under a row (a PO's products), or nothing
  *   empty     what an empty list says; a function of the search when the list words a search of its own
+ *
+ * Drawn as the Job Sheet Preparation / ArtWork lists (owner 2026-11-18: one look for every list): the same small search
+ * box, filters and tabs in one toolbar row, the same table styles (the theme's table / th / td), the same Rows per page
+ * bar (Pagination) under it
  */
 import { Fragment, memo } from "react";
 import {
@@ -20,8 +24,10 @@ import { FaSort, FaSortDown, FaSortUp } from "react-icons/fa";
 import { FiMoreVertical } from "react-icons/fi";
 import { formatNumber } from "../doc/format.js";
 import { getIndicator } from "../doc/statusRegistry.js";
+import Pagination from "../../Admin/components/Pagination";
+import { useTheme } from "../../Admin/context/ThemeContext";
 
-const LINE = "border.control";
+const LINE = "#4C585B";
 /** The registry's colours as text: the same tokens as the document pages' status pills */
 const TONES = { orange: "indicator.orange.fg", yellow: "indicator.yellow.fg", green: "indicator.green.fg", blue: "indicator.blue.fg", teal: "indicator.cyan.fg", cyan: "indicator.cyan.fg", red: "indicator.red.fg", purple: "indicator.purple.fg", gray: "fg.subtle" };
 
@@ -29,11 +35,14 @@ const TONES = { orange: "indicator.orange.fg", yellow: "indicator.yellow.fg", gr
  * A status in coloured words, as the current app's lists show it. Give the document type and the row (its words and
  * colour from the status registry, the one place they live), or a label and tone for words of the list's own
  */
+/** The solid badge colours of the Job Sheet / ArtWork lists, by the registry's tone */
+const SOLID = { orange: "#FFA800", yellow: "#D69E2E", green: "#1BC5BD", blue: "#0073e9", teal: "#1BC5BD", cyan: "#1BC5BD", red: "#E53E3E", purple: "#9857FF", gray: "#6c757d" };
 export const ListStatus = ({ type, doc, label, tone = "gray", ...rest }) => {
   const ind = type ? getIndicator(type, doc) : null;
   const word = ind?.label ?? label;
   const colour = ind?.color ?? tone;
-  return <Text as="span" fontSize="sm" fontWeight="medium" color={TONES[colour] || colour} {...rest}>{word}</Text>;
+  // A solid badge, as every other list shows a status (owner 2026-11-18: one look)
+  return <Text as="span" display="inline-block" fontSize="xs" fontWeight="600" color="white" bg={SOLID[colour] || colour} px={2} py={0.5} borderRadius="md" whiteSpace="nowrap" {...rest}>{word}</Text>;
 };
 
 const Toggle = memo(function Toggle({ tabs, active, counts, onChange, label }) {
@@ -44,7 +53,7 @@ const Toggle = memo(function Toggle({ tabs, active, counts, onChange, label }) {
         const n = counts ? t.count?.(counts) : undefined;
         return (
           <Button
-            key={t.key} role="tab" aria-selected={on} data-testid={t.testId} size="xs" h="26px" px={3} variant="ghost" borderRadius="sm" flexShrink={0} fontWeight={on ? "semibold" : "medium"}
+            key={t.key} role="tab" aria-selected={on} data-testid={t.testId} size="xs" h="22px" px={2.5} fontSize="11px" variant="ghost" borderRadius="sm" flexShrink={0} fontWeight="700"
             bg={on ? "white" : "transparent"} color={on ? TONES[t.tone] || TONES.orange : "gray.600"} boxShadow={on ? "xs" : "none"} _hover={{ bg: on ? "white" : "gray.100" }}
             onClick={() => onChange(t.key)}
           >
@@ -79,22 +88,25 @@ export default function ListReport({
   const withMenu = !!rowMenu || !!rowActions;
   const span = columns.length + (withMenu ? 1 : 0);
   const { paging } = report;
+  const { getStyles } = useTheme();
+  const th = getStyles(["table", "th"]);
+  const td = getStyles(["table", "td"]);
 
   return (
-    <Box px={{ base: 3, md: 5 }} py={4} data-testid={testId}>
+    <Box px={0} py={1} data-testid={testId} w="100%">
       {above}
-      <Flex gap={3} mb={3} align="center" wrap="wrap">
-        <InputGroup size="sm" w={{ base: "100%", md: "18rem" }}>
-          <InputLeftElement pointerEvents="none" color="fg.subtle"><Icon as={BiSearchAlt} /></InputLeftElement>
+      <Flex gap={2} mb={2} align="center" wrap="wrap">
+        <InputGroup size="xs" w={{ base: "100%", md: "164px" }}>
+          <InputLeftElement pointerEvents="none" height="100%"><Icon as={BiSearchAlt} color={LINE} fontSize="16px" /></InputLeftElement>
           <Input
-            placeholder={search.placeholder || "Search"} aria-label={search.label || "Search"} value={report.typed} onChange={(e) => report.setTyped(e.target.value)}
-            bg="white" border="1px solid" borderColor={LINE} borderRadius="md" _hover={{ borderColor: LINE }}
+            placeholder="Search" title={search.placeholder} aria-label={search.label || "Search"} value={report.typed} onChange={(e) => report.setTyped(e.target.value)}
+            pl="2rem" bg="white" border="1px solid" borderColor={LINE} borderRadius="md" _hover={{ borderColor: LINE }}
           />
         </InputGroup>
         {filters.map((f) => (
           <Select
-            key={f.key} size="sm" w={{ base: "calc(50% - 6px)", md: "11rem" }} aria-label={f.label || f.placeholder} placeholder={f.placeholder} value={f.value || ""} onChange={(e) => f.onChange(e.target.value)}
-            bg="white" border="1px solid" borderColor={f.value ? LINE : "border.strong"} borderRadius="md" color={f.value ? "fg.heading" : "fg.subtle"} isDisabled={f.isDisabled}
+            key={f.key} size="xs" fontSize="xs" w={{ base: "calc(50% - 6px)", lg: "150px" }} aria-label={f.label || f.placeholder} placeholder={f.placeholder} value={f.value || ""} onChange={(e) => f.onChange(e.target.value)}
+            bg="white" border="1px solid" borderColor={LINE} borderRadius="md" isDisabled={f.isDisabled}
           >
             {f.options.map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}
           </Select>
@@ -103,15 +115,15 @@ export default function ListReport({
         {actions && <HStack spacing={2} ml="auto">{actions}</HStack>}
       </Flex>
 
-      <Box overflowX="auto" borderRadius="md" border="1px solid" borderColor="border.default" opacity={report.isFetching && !report.isLoading ? 0.75 : 1} transition="opacity 0.15s">
-        <Table size="sm">
+      <Box overflowX="auto" opacity={report.isFetching && !report.isLoading ? 0.75 : 1} transition="opacity 0.15s">
+        <Table {...getStyles("table")} fontSize="11px" minW="100%">
           <Thead>
             <Tr>
               {columns.map((c) => {
                 const dir = c.sort ? dirOf(c.sort) : null;
                 return (
                   <Th
-                    key={c.key} isNumeric={c.isNumeric} w={c.w} py={3} fontSize="xs" color="fg.heading" textTransform="none" letterSpacing="normal" whiteSpace="nowrap"
+                    {...th} key={c.key} isNumeric={c.isNumeric} w={c.w} fontSize="12px" fontWeight="600" textTransform="capitalize" letterSpacing="normal" whiteSpace="nowrap"
                     aria-sort={dir === "asc" ? "ascending" : dir === "desc" ? "descending" : c.sort ? "none" : undefined}
                     cursor={c.sort ? "pointer" : undefined} userSelect="none" onClick={c.sort ? () => sortBy(c.sort) : undefined}
                   >
@@ -119,7 +131,7 @@ export default function ListReport({
                   </Th>
                 );
               })}
-              {withMenu && <Th w="56px" fontSize="xs" color="fg.heading" textTransform="none" letterSpacing="normal">Actions</Th>}
+              {withMenu && <Th {...th} w="56px" bg="white" fontSize="12px" fontWeight="600" textTransform="capitalize" letterSpacing="normal">Actions</Th>}
             </Tr>
           </Thead>
           <Tbody>
@@ -134,7 +146,7 @@ export default function ListReport({
                   data-testid={rowTestId?.(r)} cursor={open ? "pointer" : undefined} _hover={open ? { bg: "bg.subtle" } : undefined} onClick={open} tabIndex={open ? 0 : undefined}
                   onKeyDown={open ? (e) => { if (e.key === "Enter" && e.target === e.currentTarget) open(); } : undefined}
                 >
-                  {columns.map((c) => <Td key={c.key} isNumeric={c.isNumeric} py={2.5}>{c.render(r)}</Td>)}
+                  {columns.map((c) => <Td {...td} key={c.key} isNumeric={c.isNumeric} fontSize="12px">{c.render(r)}</Td>)}
                   {withMenu && (
                     <Td py={1.5} onClick={(e) => e.stopPropagation()}>
                       <HStack spacing={1} justify="flex-end">{rowActions?.(r)}{menu.length > 0 && <RowMenu items={menu} name={r.number || ""} />}</HStack>
@@ -160,12 +172,11 @@ export default function ListReport({
         </Table>
       </Box>
 
-      {paging && paging.totalPages > 1 && (
-        <HStack justify="flex-end" mt={3} spacing={3} fontSize="sm">
-          <Text color="fg.subtle">{`Page ${paging.page} of ${paging.totalPages} · ${formatNumber(paging.total)} in all`}</Text>
-          <Button size="xs" variant="secondary" isDisabled={report.page <= 1} onClick={() => report.setPage(report.page - 1)}>Previous</Button>
-          <Button size="xs" variant="secondary" isDisabled={report.page >= paging.totalPages} onClick={() => report.setPage(report.page + 1)}>Next</Button>
-        </HStack>
+      {/* The Rows per page bar of every list */}
+      {paging && (
+        <Box mt={2}>
+          <Pagination page={report.page} setPage={report.setPage} lastPage={Math.max(paging.totalPages || 1, 1)} totalDocs={paging.total || 0} limit={report.limit} setLimit={report.setLimit} />
+        </Box>
       )}
     </Box>
   );

@@ -7,6 +7,8 @@ import type { SubmitCheckItem } from '../../../db/schema/manufacturing';
  * - the plates printing needs made or reused (a tool only a later step needs warns: printing can start before it);
  * - its MR Stock Complete, everything on it held for the job (D2, setting manufacturing.submit_needs_stock_complete,
  *   default on: off, a shortage only warns, as ERPNext lets a Work Order start short);
+ * - a material only a later step needs (owner 2026-11-19, setting manufacturing.start_each_operation): warns, as a
+ *   tool after printing does: the first step starts on its own material, the later one when its material comes;
  * - its material demand answered for every process;
  * - nothing missing from its plan (a routing step, a machine for each step).
  */
@@ -19,7 +21,7 @@ export interface SubmitFacts {
   /** The job's MR is made by the Job Card's Create MR button: none yet */
   mrNotMadeYet: boolean;
   /** What is short of what the job needs (its paper included); causes: stock it held that was lost (owner 2026-11-17) */
-  short: { name: string; short: number; uom: string; forStock: boolean; causes?: string[] }[];
+  short: { name: string; short: number; uom: string; forStock: boolean; causes?: string[]; laterStep?: string | null }[];
   /** Each SOB's last step against the pieces its rows make: the allowed waste comes out of it */
   output: { sob: string; planned: number; asked: number }[];
   notes: string[];
@@ -51,17 +53,27 @@ export const submitCheckOf = (f: SubmitFacts): { items: SubmitCheckItem[]; block
     const words = ({ pending_approval: 'is waiting for its review: approve it on the Review page', sent_back: 'was sent back at its review: correct the Job Card' } as Record<string, string>)[f.mr.status];
     add('mr', 'MR Stock Complete', 'block', `${f.mr.number} ${words ?? `is ${f.mr.status.replace(/_/g, ' ')}`}`);
   } else {
-    const complete = f.mr.stockComplete && !f.short.length;
-    add('mr', 'MR Stock Complete', complete ? 'ok' : shortState, complete ? `${f.mr.number}: all stock held` : `${f.mr.number}: stock not complete${f.stockMustBeComplete ? '' : ' (the plant lets a job start short)'}`);
+    // A shortage only a later step has: that step waits for it, the job goes (owner 2026-11-19)
+    const now = f.short.filter((s) => !s.laterStep);
+    const later = f.short.filter((s) => s.laterStep);
+    const complete = (f.mr.stockComplete || (!now.length && later.length > 0)) && !now.length;
+    add('mr', 'MR Stock Complete', complete ? (later.length ? 'warn' : 'ok') : shortState,
+      complete ? (later.length ? `${f.mr.number}: the first steps have their stock; ${[...new Set(later.map((s) => s.laterStep))].join(', ')} wait for theirs` : `${f.mr.number}: all stock held`)
+        : `${f.mr.number}: stock not complete${f.stockMustBeComplete ? '' : ' (the plant lets a job start short)'}`);
   }
 
-  if (f.short.length) {
-    const stockOnes = f.short.filter((s) => s.forStock).map((s) => s.name);
+  const cause = (s: SubmitFacts['short'][number]) => (s.causes?.length ? ` (${s.causes.join('; ')})` : '');
+  const now = f.short.filter((s) => !s.laterStep);
+  const later = f.short.filter((s) => s.laterStep);
+  if (now.length) {
+    const stockOnes = now.filter((s) => s.forStock).map((s) => s.name);
     const where = stockOnes.length ? `. ${stockOnes.join(', ')}: bought for stock, on the Low stock list (MR page): create an MR for stock` : '';
     // A shortage caused by held stock lost says so: "Art Card 200 Sheets (200 Sheets lost: batch B12 expired on 15 Nov 2026)"
-    const cause = (s: SubmitFacts['short'][number]) => (s.causes?.length ? ` (${s.causes.join('; ')})` : '');
-    add('materials', 'Material held', shortState, `Short: ${f.short.map((s) => `${s.name} ${number(s.short)} ${s.uom}${cause(s)}`).join(', ')}${where}`);
-  } else add('materials', 'Material held', 'ok', 'Everything held for this job');
+    add('materials', 'Material held', shortState, `Short: ${now.map((s) => `${s.name} ${number(s.short)} ${s.uom}${cause(s)}`).join(', ')}${where}`);
+  } else add('materials', 'Material held', 'ok', later.length ? 'The first steps\' material is held' : 'Everything held for this job');
+  if (later.length) {
+    add('materials:later', 'Material for later steps', 'warn', `${later.map((s) => `${s.laterStep} waits for ${s.name} ${number(s.short)} ${s.uom}${cause(s)}`).join(', ')}: it starts when it comes`);
+  }
 
   const under = f.output.filter((o) => o.planned < o.asked);
   add('output', 'Enough sheets for the order', under.length ? 'warn' : 'ok', under.length

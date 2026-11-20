@@ -17,11 +17,13 @@ import { reasons, salesOrderBookings, ordersReceived } from '../../../db/schema'
 import { JOB_CARD } from '../../../modules/sales/order-flow-hooks';
 import { CompatController, oldOk } from '../../compat-http';
 import { mongoIds } from '../../compat-shapes';
+import { listAsk } from './list-ask';
 import { oldPaging, ownedDoc, plantFor, plantsFor, readAs, runAs, textOf } from '../orders-shared';
 import { dateRangeOf } from '../../../common/list-filters';
 import { sendXlsx, XlsxColumn } from '../../../integration/excel/xlsx';
 
 type JobRow = Awaited<ReturnType<ProductionJobService['list']>>['data'][number];
+
 /** The Production Jobs list's columns in its Excel file */
 const JOB_SHEET: XlsxColumn<JobRow>[] = [
   { header: 'Job', value: 'number' }, { header: 'Status', value: (r) => String(r.status).replace(/_/g, ' ') }, { header: 'Customers', value: (r) => r.customers.join(', ') },
@@ -50,9 +52,35 @@ export class CompatProductionJobsController {
     const out = await readAs(this.db, who, async (ctx) => {
       const plantIds = query.plantId ? [await plantFor(ctx, who, `${CARD}_read`, query.plantId)] : (await plantsFor(ctx, who, `${CARD}_read`)).map((p) => p.id);
       const { page, limit } = oldPaging(query, 25);
-      return this.jobs.list(ctx, { plantIds, status: textOf(query.status), q: textOf(query.q), page, limit, sort: textOf(query.sort), range: dateRangeOf(query) });
+      return this.jobs.list(ctx, { plantIds, ...listAsk(query, 'jobStatus'), page, limit, range: dateRangeOf(query) });
     });
     return oldOk('Production jobs', mongoIds(out));
+  }
+
+  /** The Manufacturing home board: every job that needs something, by its stage (?plantId= one plant) */
+  @Get('board')
+  @RequirePermission(`${CARD}_read`)
+  async board(@Auth() who: Principal, @Query() query: Record<string, unknown>) {
+    const out = await readAs(this.db, who, async (ctx) => {
+      const plantIds = query.plantId ? [await plantFor(ctx, who, `${CARD}_read`, query.plantId)] : (await plantsFor(ctx, who, `${CARD}_read`)).map((p) => p.id);
+      return this.jobs.board(ctx, plantIds);
+    });
+    return oldOk('Manufacturing board', mongoIds(out));
+  }
+
+  /**
+   * Production Receipts, newest first: ?q= (its number or its job's), ?page=, ?limit=; the Job Sheet style list's words too
+   * (owner 2026-11-17: ?search=, its tab as ?filter= on receiptStatus, ?sort=)
+   */
+  @Get('receipts')
+  @RequirePermission(`${CARD}_read`)
+  async receiptList(@Auth() who: Principal, @Query() query: Record<string, unknown>) {
+    const out = await readAs(this.db, who, async (ctx) => {
+      const plantIds = (await plantsFor(ctx, who, `${CARD}_read`)).map((p) => p.id);
+      const { page, limit } = oldPaging(query, 25);
+      return this.receipts.list(ctx, { plantIds, ...listAsk(query, 'receiptStatus'), page, limit });
+    });
+    return oldOk('Production receipts', mongoIds(out));
   }
 
   /** The list as an Excel file: the same tab, search, dates and sort, every row (ERPNext: the list's Export) */

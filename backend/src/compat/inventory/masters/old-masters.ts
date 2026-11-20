@@ -466,7 +466,8 @@ export const findDuplicates = (data: Body, others: DuplicateCandidate[]) => {
   const gst = upper(data.gstNo);
   const pan = upper(data.pan);
   const name = nameKey(data.supplierName);
-  const phones = [data.phoneNo, data.concernPersonPhoneNo].map(phoneKey).filter((p) => p.length === 10);
+  // A number of one digit repeated (0000000000: "not known", kept where the old data had none) is nobody's phone
+  const phones = [data.phoneNo, data.concernPersonPhoneNo].map(phoneKey).filter((p) => p.length === 10 && !/^(\d)\1+$/.test(p));
   const emails = [data.email, data.concernPersonEmail].map(emailKey).filter(Boolean);
   const blocking: { field: string; reason: string; supplier: ReturnType<typeof brief> }[] = [];
   const warnings: { reason: string; supplier: ReturnType<typeof brief> }[] = [];

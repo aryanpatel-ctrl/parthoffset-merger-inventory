@@ -39,7 +39,11 @@ export const claimOrderOf = <L extends { batch: string }>(lots: L[], claims: Lot
 };
 
 export interface HoldLot { storageLocationId: string; locationName: string; batch: string; quantity: number }
-export interface HoldLine { lineId: string; number: string; reserved: number; quantity: number; own: number; ownBatches: string[] }
+export interface HoldLine {
+  lineId: string; number: string; reserved: number; quantity: number; own: number; ownBatches: string[];
+  /** The batches the reviewer chose for it (owner 2026-11-19), in order: its hold sits on them first, another line's last */
+  chosen?: string[];
+}
 export interface HeldPick { storageLocationId: string; locationName: string; batch: string; quantity: number; boughtFor: string | null }
 export interface HeldIn { lineId: string; reserved: number; own: HeldPick[]; ownQty: number; fromFree: { quantity: number; lots: HeldPick[] } }
 
@@ -53,9 +57,12 @@ export const placeHolds = (lots: HoldLot[], lines: HoldLine[]): HeldIn[] => {
   const left = lots.map((l) => ({ ...l }));
   const owners = new Map<string, string>();
   for (const l of lines) if (l.own > 0) for (const b of l.ownBatches) if (!owners.has(b)) owners.set(b, l.number);
+  // The lots chosen for a line on its review: its own claim, others take them last
+  const chosenBy = new Map<string, string>();
+  for (const l of lines) for (const b of l.chosen ?? []) if (!chosenBy.has(b)) chosenBy.set(b, l.number);
   const claimsOf = (l: HoldLine): LotClaims => {
-    const mine = l.own > 0 ? l.ownBatches : [];
-    return { mine, others: new Map([...owners].filter(([b]) => !mine.includes(b))) };
+    const mine = [...new Set([...(l.chosen ?? []), ...(l.own > 0 ? l.ownBatches : [])])];
+    return { mine, others: new Map([...owners, ...chosenBy].filter(([b]) => !mine.includes(b))) };
   };
   const picks = new Map<string, HeldPick[]>(lines.map((l) => [l.lineId, []]));
   const take = (l: HoldLine, from: typeof left, quantity: number) => {

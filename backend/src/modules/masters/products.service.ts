@@ -16,6 +16,18 @@ import { handCode } from './domain/fields';
 import { idOf, masterName, optionalText, statusOf, textOf } from '../../common/fields';
 import { CHANGE_SOURCES, ChangeSource, checkGsm, checkGsmReason, checkRate, checkRateReason, effectiveDate, isRealChange, localToday, parseSize } from './domain/products';
 import { MasterCodesService } from './master-codes.service';
+import { BOARD_DIRECTIONS, BOX_STYLES } from '../sales/domain/order-rules';
+
+/** A product's usual specs as given (a field not sent keeps what it had) */
+const specsOf = (input: ProductInput, before?: { boxStyle: string | null; boardDirection: string | null; ups: number | null }) => {
+  const boxStyle = input.boxStyle === undefined ? before?.boxStyle ?? null : optionalText(input.boxStyle, 'Box style', 40);
+  if (boxStyle && !(BOX_STYLES as readonly string[]).includes(boxStyle)) throw new DomainError(`The box style is one of: ${BOX_STYLES.join(', ')}`, 422);
+  const boardDirection = input.boardDirection === undefined ? before?.boardDirection ?? null : optionalText(input.boardDirection, 'Grain', 20);
+  if (boardDirection && !(BOARD_DIRECTIONS as readonly string[]).includes(boardDirection)) throw new DomainError('The grain is along the length or along the width', 422);
+  const ups = input.ups === undefined ? before?.ups ?? null : input.ups === null || (input.ups as unknown) === '' ? null : Number(input.ups);
+  if (ups !== null && !(Number.isInteger(ups) && ups >= 1 && ups <= 500)) throw new DomainError('The usual UPS is a whole number from 1 to 500', 422);
+  return { boxStyle, boardDirection, ups };
+};
 
 export interface ProductInput {
   code?: string;
@@ -26,6 +38,10 @@ export interface ProductInput {
   size?: string | null;
   artwork?: string | null;
   rate?: number | null;
+  /** Its usual specs (owner 2026-11-17): box style, the board's grain, the UPS its Job Sheet usually prints */
+  boxStyle?: string | null;
+  boardDirection?: string | null;
+  ups?: number | null;
 }
 
 /** An edit; a change of rate or GSM says why (and, from an order document, from when) */
@@ -110,7 +126,7 @@ export class ProductsService {
     const client = await this.activeClient(ctx, input.clientId);
     const v = {
       name, categoryId: category.id, clientId: client.id, gsm: checkGsm(input.gsm), size: parseSize(input.size, category.sizeDimensions),
-      artwork: optionalText(input.artwork, 'Artwork', 200), rate: checkRate(input.rate),
+      artwork: optionalText(input.artwork, 'Artwork', 200), rate: checkRate(input.rate), ...specsOf(input),
     };
     await this.assertUnique(ctx, v, { category: category.name, client: client.name });
     let code: string;
@@ -148,6 +164,23 @@ export class ProductsService {
     await this.update(ctx, productId, { artwork: design, reason: `Design number of ${from}` });
   }
 
+  /**
+   * Its usual specs learnt from an order's document (owner 2026-11-17): only those still empty are filled (what the
+   * product master says is kept), recorded with where they came from. A size that does not fit the category is left
+   */
+  async learnSpecs(ctx: Ctx, productId: string, seen: { size?: string | null; boxStyle?: string | null; boardDirection?: string | null; ups?: number | null }, from: string) {
+    const before = await this.get(ctx, productId);
+    const fill: ProductUpdate = {};
+    if (!before.size && seen.size) {
+      try { parseSize(seen.size, before.category.sizeDimensions); fill.size = seen.size; } catch { /* not the category's measures: left to the master */ }
+    }
+    if (!before.boxStyle && seen.boxStyle && (BOX_STYLES as readonly string[]).includes(seen.boxStyle)) fill.boxStyle = seen.boxStyle;
+    if (!before.boardDirection && seen.boardDirection && (BOARD_DIRECTIONS as readonly string[]).includes(seen.boardDirection)) fill.boardDirection = seen.boardDirection;
+    if (!before.ups && seen.ups && Number.isInteger(seen.ups) && seen.ups > 0) fill.ups = seen.ups;
+    if (!Object.keys(fill).length) return;
+    await this.update(ctx, productId, { ...fill, reason: `Its usual specs, from ${from}` });
+  }
+
   async update(ctx: Ctx, id: string, input: ProductUpdate, origin: ChangeOrigin = {}) {
     const source: ChangeSource = origin.source ?? 'product_master';
     if (!CHANGE_SOURCES.includes(source)) throw new DomainError(`Unknown source of a product change: ${source}`, 422);
@@ -165,6 +198,7 @@ export class ProductsService {
       size: input.size === undefined ? before.size : parseSize(input.size, before.category.sizeDimensions),
       artwork: input.artwork === undefined ? before.artwork : optionalText(input.artwork, 'Artwork', 200),
       rate: input.rate === undefined ? before.rate : checkRate(input.rate),
+      ...specsOf(input, before),
     };
     if (name.toLowerCase() !== before.name.toLowerCase() || v.clientId !== before.clientId) {
       await this.assertUnique(ctx, { ...v, categoryId: before.categoryId }, { category: before.category.name, client: client?.name ?? before.client.name }, id);
@@ -186,7 +220,7 @@ export class ProductsService {
       if (!change) continue;
       for (const [field, to] of Object.entries(change)) forced.push({ field, from: tracked[field as keyof typeof tracked] ?? null, to });
     }
-    const changes = [...diff(before, { ...before, ...v }, ['name', 'clientId', 'gsm', 'size', 'artwork', 'rate']), ...forced];
+    const changes = [...diff(before, { ...before, ...v }, ['name', 'clientId', 'gsm', 'size', 'artwork', 'rate', 'boxStyle', 'boardDirection', 'ups']), ...forced];
     if (!changes.length) return before;
     await ctx.tx.update(products).set({ ...v, rate: v.rate === null ? null : String(v.rate), ...(rateChange ?? {}), ...(gsmChange ?? {}), updatedAt: new Date() })
       .where(eq(products.id, id));
@@ -249,6 +283,7 @@ export class ProductsService {
     const rows = await ctx.tx.select({
       id: products.id, code: products.code, name: products.name, categoryId: products.categoryId, categoryName: categories.name,
       clientId: products.clientId, clientName: clients.name, gsm: products.gsm, size: products.size, artwork: products.artwork, rate: products.rate, status: products.status,
+      boxStyle: products.boxStyle, boardDirection: products.boardDirection, ups: products.ups,
     }).from(products)
       .innerJoin(categories, eq(categories.id, products.categoryId))
       .innerJoin(clients, eq(clients.id, products.clientId))

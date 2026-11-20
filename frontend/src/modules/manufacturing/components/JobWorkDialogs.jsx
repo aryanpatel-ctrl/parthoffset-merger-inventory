@@ -13,13 +13,13 @@ const n = (v) => (v === "" || v === null || v === undefined ? 0 : Number(v));
 /**
  * A Job Work Challan (GST Rule 55; ERPNext: Subcontracting Order) from an outside step: what of the job's work in process
  * goes; the store material the job worker works with (ERPNext: supplied items, e.g. the lamination film); the job
- * worker's charge a unit of the step's good (ERPNext: the service item's rate); the vehicle, when it is due back
+ * the vehicle, when it is due back. No charge asked (owner 2026-11-17: no cost for now)
  */
 export function ChallanDialog({ isOpen, onClose, opcId, onSave, busy }) {
   const [form, setForm] = useState(null);
   const [qty, setQty] = useState({});
   const [supplied, setSupplied] = useState({});
-  const [head, setHead] = useState({ challanDate: "", dueBack: "", vehicleNo: "", note: "", rate: "" });
+  const [head, setHead] = useState({ challanDate: "", dueBack: "", vehicleNo: "", note: "" });
   useEffect(() => {
     if (!isOpen) return undefined;
     let live = true;
@@ -29,7 +29,7 @@ export function ChallanDialog({ isOpen, onClose, opcId, onSave, busy }) {
       setForm(res.data);
       setQty(Object.fromEntries(res.data.lots.map((l, i) => [i, String(l.quantity)])));
       setSupplied({});
-      setHead({ challanDate: res.data.today, dueBack: res.data.dueBack, vehicleNo: "", note: "", rate: res.data.rate ? String(res.data.rate) : "" });
+      setHead({ challanDate: res.data.today, dueBack: res.data.dueBack, vehicleNo: "", note: "" });
     }).catch(() => live && setForm({ failed: true }));
     return () => { live = false; };
   }, [isOpen, opcId]);
@@ -38,7 +38,7 @@ export function ChallanDialog({ isOpen, onClose, opcId, onSave, busy }) {
   const over = lots.some((l, i) => n(qty[i]) > l.quantity) || store.some((l, i) => n(supplied[i]) > l.quantity);
   const total = lots.reduce((t, l, i) => t + n(qty[i]), 0);
   const save = () => onSave({
-    ...head, rate: head.rate === "" ? null : n(head.rate),
+    ...head, rate: null,
     lines: [
       ...lots.map((l, i) => ({ itemId: l.itemId, batch: l.batch, quantity: n(qty[i]) })),
       ...store.map((l, i) => ({ source: "store", itemId: l.itemId, batch: l.batch, storageLocationId: l.storageLocationId, quantity: n(supplied[i]) })),
@@ -68,13 +68,12 @@ export function ChallanDialog({ isOpen, onClose, opcId, onSave, busy }) {
                   { key: "send", label: "Sends", isNumeric: true, render: (l) => { const i = store.indexOf(l); return <Input type="number" min={0} {...field} w="8rem" textAlign="right" value={supplied[i] ?? ""} aria-label={`Supply ${l.itemName}`} onChange={(e) => setSupplied((q) => ({ ...q, [i]: e.target.value }))} />; } },
                 ]} />
               </Box>
-              <Grid templateColumns={{ base: "1fr", md: "repeat(4, 1fr)" }} gap={4}>
-                <FormControl><FormLabel {...label}>{`Charge a ${form.opc.unitOut ?? "unit"} good (₹)`}</FormLabel><Input type="number" min={0} step="0.01" {...field} value={head.rate} onChange={(e) => setHead((h) => ({ ...h, rate: e.target.value }))} aria-label="Charge a unit" placeholder="The job worker's rate" /></FormControl>
+              <Grid templateColumns={{ base: "1fr", md: "repeat(3, 1fr)" }} gap={4}>
                 <FormControl><FormLabel {...label}>Challan date</FormLabel><Input type="date" {...field} value={head.challanDate} max={form.today} onChange={(e) => setHead((h) => ({ ...h, challanDate: e.target.value }))} /></FormControl>
                 <FormControl><FormLabel {...label}>Due back by</FormLabel><Input type="date" {...field} value={head.dueBack} onChange={(e) => setHead((h) => ({ ...h, dueBack: e.target.value }))} /></FormControl>
                 <FormControl><FormLabel {...label}>Vehicle</FormLabel><Input {...field} value={head.vehicleNo} onChange={(e) => setHead((h) => ({ ...h, vehicleNo: e.target.value }))} aria-label="Vehicle" /></FormControl>
               </Grid>
-              <Text fontSize="sm" color={over ? "indicator.red.fg" : "fg.subtle"}>{over ? "More than there is" : `${formatNumber(total)} of the job's work going${head.rate ? `, charged ${head.rate} a ${form.opc.unitOut ?? "unit"} good at each inward` : ""}`}</Text>
+              <Text fontSize="sm" color={over ? "indicator.red.fg" : "fg.subtle"}>{over ? "More than there is" : `${formatNumber(total)} of the job's work going`}</Text>
             </Box>
           )}
     </ErpDialog>
@@ -85,7 +84,7 @@ export function ChallanDialog({ isOpen, onClose, opcId, onSave, busy }) {
  * An inward from the job worker (ERPNext: Subcontracting Receipt): per line of the job's work what came back and what was
  * used up there; per line of store material what was used in the work (into the job's work in process, its value with
  * it: ERPNext's consumed supplied items, in proportion by default) and what came back to the store; the outside step's
- * entry (good, final), its good charged at the challan's rate
+ * entry (good, final)
  */
 export function InwardDialog({ isOpen, onClose, challan, onSave, busy }) {
   const [rows, setRows] = useState({});
@@ -139,7 +138,7 @@ export function InwardDialog({ isOpen, onClose, challan, onSave, busy }) {
                   {reasons.map((r) => <option key={r._id ?? r.id} value={r._id ?? r.id}>{r.label}</option>)}
                 </Select></FormControl>
             )}
-            <Text fontSize="sm" color={over ? "indicator.red.fg" : "fg.subtle"}>{over ? "More than is still at the job worker" : `The job's work that came back goes into its work in process; store material used goes in with it, the rest back to the store.${challan.rate ? ` Charged ${challan.rate} a ${challan.unitOut ?? "unit"} good: ₹${formatNumber(Math.round(n(head.good) * challan.rate * 100) / 100)}.` : ""}`}</Text>
+            <Text fontSize="sm" color={over ? "indicator.red.fg" : "fg.subtle"}>{over ? "More than is still at the job worker" : `The job's work that came back goes into its work in process; store material used goes in with it, the rest back to the store.`}</Text>
           </Box>
     </ErpDialog>
   );

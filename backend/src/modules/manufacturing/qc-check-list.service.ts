@@ -3,7 +3,8 @@ import { and, asc, eq, inArray, sql } from 'drizzle-orm';
 import { DomainError } from '../../core/domain-error';
 import type { Ctx } from '../../db/db.service';
 import { categories, qcCheckListParameters, qcCheckLists } from '../../db/schema';
-import { OPERATION_KINDS, OperationKind } from '../masters/domain/operations';
+import { OperationCatalogue } from '../masters/domain/operations';
+import { OperationTypesService } from '../masters/operation-types.service';
 import { QcParameter, specOf } from './domain/qc-readings';
 
 export interface CheckListInput {
@@ -24,10 +25,12 @@ const num = (v: unknown) => (v === null || v === undefined || v === '' ? null : 
  */
 @Injectable()
 export class QcCheckListService {
-  /** What the form chooses from: the categories and the operations */
+  constructor(private readonly opTypes: OperationTypesService) {}
+
+  /** What the form chooses from: the categories and the operations (the factory's own process types too) */
   async form(ctx: Ctx) {
     const cats = await ctx.tx.select({ id: categories.id, name: categories.name }).from(categories).where(eq(categories.status, 1)).orderBy(asc(categories.name));
-    return { categories: cats, operations: Object.entries(OPERATION_KINDS).map(([key, k]) => ({ key, label: k.label })) };
+    return { categories: cats, operations: (await this.opTypes.catalogue(ctx)).list({ activeOnly: true }).map((k) => ({ key: k.code, label: k.label })) };
   }
 
   private async paramsOf(ctx: Ctx, listIds: string[]) {
@@ -46,14 +49,48 @@ export class QcCheckListService {
       .where(and(input.stage ? eq(qcCheckLists.stage, input.stage as 'final') : undefined, input.all ? undefined : eq(qcCheckLists.status, 1))).orderBy(asc(qcCheckLists.stage), asc(qcCheckLists.name));
     const params = await this.paramsOf(ctx, rows.map((r) => r.id));
     const names = new Map((await ctx.tx.select({ id: categories.id, name: categories.name }).from(categories)).map((c) => [c.id, c.name]));
-    return rows.map((r) => this.shape(r, params.get(r.id) ?? [], names));
+    const kinds = await this.opTypes.catalogue(ctx);
+    return rows.map((r) => this.shape(r, params.get(r.id) ?? [], names, kinds));
   }
 
-  private shape(r: typeof qcCheckLists.$inferSelect, params: QcParameter[], names: Map<string, string>) {
+  private shape(r: typeof qcCheckLists.$inferSelect, params: QcParameter[], names: Map<string, string>, kinds: OperationCatalogue) {
     return {
-      id: r.id, name: r.name, stage: r.stage, operation: r.operation, operationLabel: r.operation ? OPERATION_KINDS[r.operation as OperationKind]?.label ?? r.operation : null,
+      id: r.id, name: r.name, stage: r.stage, operation: r.operation, operationLabel: r.operation ? kinds.label(r.operation) : null,
       categoryIds: r.categoryIds, categoryNames: r.categoryIds.map((c) => names.get(c) ?? 'A removed category'), active: r.status === 1,
+      // Its tab on the QC Check Lists page (owner 2026-11-17): in use, or taken off
+      listStatus: r.status === 1 ? 'in_use' : 'taken_off',
       parameters: params.map((p) => ({ ...p, spec: specOf(p) })), updatedAt: r.updatedAt,
+    };
+  }
+
+  /**
+   * The QC Check Lists page (owner 2026-11-17: the Job Sheet Preparation list): its tab's lists (in_use, taken_off; none:
+   * both), a search on the name, the step, a category or a parameter, in the order asked (name, stage, listStatus,
+   * updatedAt; none: the last changed first), one page. A plant keeps a handful of lists: they are paged here, not in SQL
+   */
+  async page(ctx: Ctx, input: { statuses?: string[] | null; q?: string | null; sort?: string | null; page?: number; limit?: number }) {
+    const tabs: string[] = (input.statuses ?? []).filter((s) => s === 'in_use' || s === 'taken_off');
+    const q = input.q?.trim().toLowerCase();
+    const found = (await this.list(ctx, { all: true }))
+      .filter((l) => !tabs.length || tabs.includes(l.listStatus))
+      .filter((l) => !q || [l.name, l.operationLabel ?? '', ...l.categoryNames, ...l.parameters.map((p) => p.parameter)].some((t) => t.toLowerCase().includes(q)));
+    const field = (input.sort ?? '').replace(/^[-+]/, '');
+    const keyOf: Record<string, (l: (typeof found)[number]) => string | number> = {
+      name: (l) => l.name.toLowerCase(), stage: (l) => l.stage, listStatus: (l) => l.listStatus, updatedAt: (l) => new Date(l.updatedAt).getTime(),
+    };
+    const key = keyOf[field] ?? keyOf.updatedAt;
+    const desc = field in keyOf ? (input.sort ?? '').startsWith('-') : true;
+    found.sort((a, b) => {
+      const [x, y] = [key(a), key(b)];
+      const by = x < y ? -1 : x > y ? 1 : a.name.localeCompare(b.name);
+      return desc ? -by : by;
+    });
+    const page = Math.max(1, Math.floor(input.page ?? 1));
+    const limit = Math.min(200, Math.max(1, Math.floor(input.limit ?? 25)));
+    const total = found.length;
+    return {
+      data: found.slice((page - 1) * limit, page * limit),
+      pagination: { total, page, limit, totalPages: Math.ceil(total / limit), hasNextPage: page * limit < total, hasPrevPage: page > 1 },
     };
   }
 
@@ -61,7 +98,7 @@ export class QcCheckListService {
     const [r] = await ctx.tx.select().from(qcCheckLists).where(eq(qcCheckLists.id, id)).limit(1);
     if (!r) throw new DomainError('QC check list not found', 404);
     const names = new Map((await ctx.tx.select({ id: categories.id, name: categories.name }).from(categories).where(inArray(categories.id, r.categoryIds.length ? r.categoryIds : ['00000000-0000-0000-0000-000000000000']))).map((c) => [c.id, c.name]));
-    return this.shape(r, (await this.paramsOf(ctx, [id])).get(id) ?? [], names);
+    return this.shape(r, (await this.paramsOf(ctx, [id])).get(id) ?? [], names, await this.opTypes.catalogue(ctx));
   }
 
   private async valid(ctx: Ctx, input: CheckListInput, id: string | null) {
@@ -71,8 +108,9 @@ export class QcCheckListService {
     if (taken && taken.id !== id) throw new DomainError(`A check list is already called ${name}`, 409);
     const stage = input.stage === 'in_process' ? 'in_process' : input.stage === 'final' || !input.stage ? 'final' : null;
     if (!stage) throw new DomainError('A check list is for the final check or an in-process one', 422);
+    const kinds = await this.opTypes.catalogue(ctx);
     const operation = stage === 'in_process' ? String(input.operation ?? '') : null;
-    if (stage === 'in_process' && !(operation && operation in OPERATION_KINDS)) throw new DomainError('An in-process check list names its operation', 422);
+    if (stage === 'in_process' && !(operation && kinds.has(operation))) throw new DomainError('An in-process check list names its operation', 422);
     const categoryIds = [...new Set((input.categoryIds ?? []).map(String))];
     if (categoryIds.length) {
       const found = await ctx.tx.select({ id: categories.id }).from(categories).where(inArray(categories.id, categoryIds));
@@ -88,7 +126,7 @@ export class QcCheckListService {
       if (min !== null && max !== null && min > max) throw new DomainError(`Row ${i + 1}: the min (${min}) is above the max (${max})`, 422);
       // Asked only of a job with one of these steps (none: every job)
       const whenOperations = [...new Set(Array.isArray(p?.whenOperations) ? p.whenOperations.map((x) => String(x)) : [])];
-      const unknown = whenOperations.find((x) => !(x in OPERATION_KINDS));
+      const unknown = whenOperations.find((x) => !kinds.has(x));
       if (unknown) throw new DomainError(`Row ${i + 1}: "${unknown}" is not an operation`, 422);
       return { parameter, numeric, min, max, expected: numeric ? null : String(p?.expected ?? '').trim().slice(0, 200) || null, unit: numeric ? String(p?.unit ?? '').trim().slice(0, 20) || null : null, whenOperations };
     });

@@ -1,0 +1,224 @@
+import { useEffect, useMemo, useState } from "react";
+import { Helmet } from "react-helmet";
+import {
+  FormControl, Input, Modal, ModalBody, ModalCloseButton, ModalContent, ModalFooter, ModalHeader, ModalOverlay, SimpleGrid, Text,
+} from "@chakra-ui/react";
+import ListingLayout from "../../../../Admin/layouts/ListingLayout";
+import { CustomButton, CustomFormLabel, CustomSelect } from "../../../../shared/components/forms";
+import apiClient from "../../../../api/client";
+import { useCustomToast } from "../../../../hooks/useCustomToast";
+import { usePermission } from "../../../../hooks/usePermission";
+import { StatusBadge, StatusTabs } from "../../../manufacturing/components/JobSheetParts";
+
+const serverUrl = import.meta.env.VITE_SERVER_URL;
+const PATH = "/inventory/tools";
+const small = { height: "1.25rem", fontSize: "0.7rem" };
+const main = { height: "1.5rem", fontSize: "0.75rem" };
+
+/** A tab per kind (its active tools) and one for the inactive ones; each in its colour */
+const TABS = {
+  all: { label: "All", color: "#275B9B", statuses: [] },
+  printing_plate: { label: "Printing Plate", color: "#3182CE", statuses: ["printing_plate"] },
+  coating_plate: { label: "Coating Plate", color: "#805AD5", statuses: ["coating_plate"] },
+  offset_die: { label: "Offset Die", color: "#DD6B20", statuses: ["offset_die"] },
+  emboss_block: { label: "Emboss Block", color: "#1BC5BD", statuses: ["emboss_block"] },
+  foils_block: { label: "Foils Block", color: "#D69E2E", statuses: ["foils_block"] },
+  inactive: { label: "Inactive", color: "#4A5568", statuses: ["inactive"] },
+};
+const STATE = { active: { label: "Active", color: "#1BC5BD" }, inactive: { label: "Inactive", color: "#4A5568" } };
+const FIELDS = ["name", "clientId", "productId", "artworkNumber", "supplierId", "ups", "dieType", "reference", "remark"];
+const blank = (kind) => ({ kind, code: "", name: "", clientId: "", productId: "", artworkNumber: "", supplierId: "", ups: "", dieType: "", reference: "", remark: "" });
+const idOf = (v) => (v && typeof v === "object" ? v._id || v.id || "" : v || "");
+
+/**
+ * The Tool master (Manufacturing › Setup, owner 2026-11-19: "die, plate, emboss block …"): every reusable tool in one
+ * list, a tab per kind, one form for each. A tool is for a product and / or a design number, so a repeat order finds
+ * it; a process needs its tools before it can start (the Process Master). The Job Sheet Preparation list: the search
+ * box, the tabs, each row's Actions (Edit; Deactivate / Activate beside)
+ */
+export default function Tools() {
+  const { showSuccess, showError } = useCustomToast();
+  const { hasPermission } = usePermission();
+  const mayAdd = hasPermission("machine_create");
+  const mayChange = hasPermission("machine_update");
+  const [query, setQuery] = useState("");
+  const [filters, setFilters] = useState([{ columnName: "", searchType: "", searchValue: "" }]);
+  const [tab, setTab] = useState("all");
+  const [reload, setReload] = useState(0);
+  const [choices, setChoices] = useState({ kinds: [], products: [], clients: [], vendors: [] });
+  const [form, setForm] = useState(null);
+  const [saving, setSaving] = useState(false);
+
+  useEffect(() => {
+    (async () => {
+      try {
+        const [options, products, clients, vendors] = await Promise.all([
+          apiClient.get(`${PATH}/options`), apiClient.get("/product/dropdown"), apiClient.get("/client/dropdown"), apiClient.get("/vendor/dropdown"),
+        ]);
+        setChoices({ kinds: options.data.kinds, products: products.data || [], clients: clients.data || [], vendors: vendors.data || [] });
+      } catch (err) {
+        showError("Error", err.message || "Could not load the lists to choose from");
+      }
+    })();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  const set = (key, value) => setForm((f) => {
+    const next = { ...f, [key]: value };
+    // A product is its client's: choosing it sets the client
+    if (key === "productId" && value) next.clientId = idOf(choices.products.find((p) => p._id === value)?.client) || f.clientId;
+    return next;
+  });
+  const products = useMemo(() => (form?.clientId ? choices.products.filter((p) => idOf(p.client) === form.clientId || p._id === form.productId) : choices.products), [choices.products, form?.clientId, form?.productId]);
+  const send = async (action, words) => {
+    setSaving(true);
+    try {
+      const res = await action();
+      showSuccess("Saved", words(res.data));
+      setForm(null);
+      setReload((n) => n + 1);
+    } catch (err) {
+      showError("Not saved", err.message || "Could not save the tool");
+    } finally {
+      setSaving(false);
+    }
+  };
+  const openChange = async (r) => {
+    try {
+      const { data: t } = await apiClient.get(`${PATH}/${r._id}`);
+      const values = Object.fromEntries(FIELDS.map((k) => [k, t[k] === null || t[k] === undefined ? "" : String(t[k])]));
+      setForm({ id: t._id, kind: t.kind, kindLabel: t.kindLabel, code: t.code, madeBy: t.madeBy, ...values, was: values });
+    } catch (err) {
+      showError("Error", err.message || "Could not open the tool");
+    }
+  };
+  const save = () => {
+    const { id, was, kind, code } = form;
+    const value = (k) => (k === "ups" ? (form.ups === "" ? null : Number(form.ups)) : form[k] === "" ? null : form[k]);
+    if (!id) return send(() => apiClient.post(PATH, { kind, code, ...Object.fromEntries(FIELDS.map((k) => [k, value(k)])) }), (t) => `${t.kindLabel} ${t.code} saved`);
+    const changes = Object.fromEntries(FIELDS.filter((k) => form[k] !== was[k]).map((k) => [k, value(k)]));
+    if (!Object.keys(changes).length) return setForm(null);
+    return send(() => apiClient.put(`${PATH}/${id}`, changes), (t) => `${t.kindLabel} ${t.code} saved`);
+  };
+  const setStatus = (r, status) => send(() => apiClient.post(`${PATH}/${r._id}/status`, { status }), (t) => `${t.kindLabel} ${t.code} ${t.status ? "is active" : "is inactive"}`);
+  const kindLabel = (k) => choices.kinds.find((x) => x.value === k)?.label || k;
+
+  return (
+    <>
+      <Helmet><title>Tools | Parthoffset</title></Helmet>
+      <ListingLayout
+        url={`${serverUrl}${PATH}`}
+        jobSheetStyle
+        searchFields={["code", "name", "artworkNumber"]}
+        preFilters={TABS[tab].statuses.length ? { toolTab: { $in: TABS[tab].statuses } } : {}}
+        query={query}
+        setQuery={setQuery}
+        filters={filters}
+        setFilters={setFilters}
+        status="all"
+        reload={reload}
+        columns={[
+          { name: "Code", value: "code", sortValue: null, render: (r) => <Text as="span" fontWeight="semibold" data-testid={`tool-${r.code}`}>{r.code}</Text> },
+          { name: "Name", value: "name", sortValue: null, render: (r) => <Text as="span" noOfLines={1} maxW="14rem" title={r.name}>{r.name}</Text> },
+          { name: "Kind", value: "kind", sortValue: null, render: (r) => r.kindLabel || kindLabel(r.kind) },
+          { name: "Client", value: "clientName", sortValue: null, render: (r) => <Text as="span" noOfLines={1} maxW="11rem" title={r.clientName || ""}>{r.clientName || "-"}</Text> },
+          { name: "Product", value: "productName", sortValue: null, render: (r) => <Text as="span" noOfLines={1} maxW="12rem" title={r.productName || ""}>{r.productName || "-"}</Text> },
+          { name: "Design No.", value: "artworkNumber", sortValue: null, render: (r) => r.artworkNumber || "-" },
+          { name: "UPS", value: "ups", sortValue: null, render: (r) => r.ups ?? "-" },
+          { name: "Vendor", value: "supplierName", sortValue: null, render: (r) => r.supplierName || "-" },
+          { name: "Made By", value: "madeBy", sortValue: null, render: (r) => r.madeBy || "By hand" },
+          { name: "Tool Status", value: (r) => r.status, sortValue: null, render: (r) => <StatusBadge tabs={STATE} status={r.status === 1 ? "active" : "inactive"} /> },
+        ]}
+        extraButtons={<StatusTabs tabs={TABS} tab={tab} onTab={setTab} testId="tools-tabs" />}
+        createPermission={mayAdd}
+        onCreateClick={() => setForm(blank(TABS[tab].statuses[0] && TABS[tab].statuses[0] !== "inactive" ? TABS[tab].statuses[0] : "printing_plate"))}
+        updatePermission={mayChange}
+        onEditClick={(r) => openChange(r)}
+        deletePermission={false}
+        actionsWidth={mayChange ? "160px" : null}
+        renderExtraActions={mayChange ? (r) => (
+          <CustomButton variant="outline" style={small} isDisabled={saving} onClick={() => setStatus(r, r.status === 1 ? 0 : 1)}>{r.status === 1 ? "Deactivate" : "Activate"}</CustomButton>
+        ) : null}
+        moduleName="tools"
+      />
+
+      <Modal isOpen={!!form} onClose={() => setForm(null)} size="lg">
+        <ModalOverlay />
+        {form && (
+          <ModalContent>
+            <ModalHeader fontSize="md">{form.id ? `Change ${form.kindLabel} ${form.code}` : "Add a tool"}</ModalHeader>
+            <ModalCloseButton isDisabled={saving} />
+            <ModalBody>
+              <SimpleGrid columns={{ base: 1, md: 2 }} spacing={3}>
+                <Text fontSize="sm" color="gray.600" gridColumn={{ md: "span 2" }}>
+                  {form.id
+                    ? `Its kind and code stay. ${form.madeBy ? `Made by ${form.madeBy}.` : "Entered by hand."}`
+                    : "A tool is for a product and / or a design number, so a repeat order finds it. Its kind and code stay once it is added."}
+                </Text>
+                {!form.id && (
+                  <>
+                    <FormControl isRequired>
+                      <CustomFormLabel>Kind</CustomFormLabel>
+                      <CustomSelect aria-label="Kind" value={form.kind} onChange={(e) => setForm((f) => ({ ...f, kind: e.target.value, dieType: e.target.value === "offset_die" ? f.dieType : "" }))}>
+                        {choices.kinds.map((k) => <option key={k.value} value={k.value}>{k.label}</option>)}
+                      </CustomSelect>
+                    </FormControl>
+                    <FormControl isRequired>
+                      <CustomFormLabel>Code</CustomFormLabel>
+                      <Input size="sm" aria-label="Code" placeholder="e.g. PP-1024" value={form.code} onChange={(e) => set("code", e.target.value.toUpperCase())} />
+                    </FormControl>
+                  </>
+                )}
+                <FormControl isRequired gridColumn={{ md: "span 2" }}>
+                  <CustomFormLabel>Name</CustomFormLabel>
+                  <Input size="sm" aria-label="Name" value={form.name} onChange={(e) => set("name", e.target.value)} />
+                </FormControl>
+                <FormControl>
+                  <CustomFormLabel>Client</CustomFormLabel>
+                  <CustomSelect isSearchable placeholder="No client" value={form.clientId} onChange={(e) => set("clientId", e.target.value)}>
+                    {choices.clients.map((c) => <option key={c._id} value={c._id}>{c.clientName}</option>)}
+                  </CustomSelect>
+                </FormControl>
+                <FormControl>
+                  <CustomFormLabel>Product</CustomFormLabel>
+                  <CustomSelect isSearchable placeholder="No product" value={form.productId} onChange={(e) => set("productId", e.target.value)}>
+                    {products.map((p) => <option key={p._id} value={p._id}>{p.productName}</option>)}
+                  </CustomSelect>
+                </FormControl>
+                <FormControl>
+                  <CustomFormLabel>Design No.</CustomFormLabel>
+                  <Input size="sm" aria-label="Design No." value={form.artworkNumber} onChange={(e) => set("artworkNumber", e.target.value)} />
+                </FormControl>
+                <FormControl>
+                  <CustomFormLabel>UPS</CustomFormLabel>
+                  <Input size="sm" aria-label="UPS" inputMode="numeric" value={form.ups} onChange={(e) => set("ups", e.target.value.replace(/[^0-9]/g, "").slice(0, 4))} />
+                </FormControl>
+                <FormControl>
+                  <CustomFormLabel>Vendor</CustomFormLabel>
+                  <CustomSelect isSearchable placeholder="No vendor" value={form.supplierId} onChange={(e) => set("supplierId", e.target.value)}>
+                    {choices.vendors.map((v) => <option key={v._id} value={v._id}>{v.vendorName}</option>)}
+                  </CustomSelect>
+                </FormControl>
+                {form.kind === "offset_die" && (
+                  <FormControl>
+                    <CustomFormLabel>Die Type</CustomFormLabel>
+                    <Input size="sm" aria-label="Die Type" value={form.dieType} onChange={(e) => set("dieType", e.target.value)} />
+                  </FormControl>
+                )}
+                <FormControl>
+                  <CustomFormLabel>Reference</CustomFormLabel>
+                  <Input size="sm" aria-label="Reference" placeholder="e.g. rack or drawer" value={form.reference} onChange={(e) => set("reference", e.target.value)} />
+                </FormControl>
+                <FormControl gridColumn={{ md: "span 2" }}>
+                  <CustomFormLabel>Remark</CustomFormLabel>
+                  <Input size="sm" aria-label="Remark" value={form.remark} onChange={(e) => set("remark", e.target.value)} />
+                </FormControl>
+              </SimpleGrid>
+            </ModalBody>
+            <ModalFooter><CustomButton onClick={save} isLoading={saving} isDisabled={!form.name.trim() || (!form.id && !form.code.trim())} style={main}>Save</CustomButton></ModalFooter>
+          </ModalContent>
+        )}
+      </Modal>
+    </>
+  );
+}

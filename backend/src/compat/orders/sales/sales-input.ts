@@ -233,6 +233,9 @@ const sideOf = async (ctx: Ctx, body: Body, side: 'Front' | 'Back', current: Pri
 
 const prints = (s: PrintSideInput | PrintSide) => Object.values(s.colors ?? {}).some(Boolean);
 
+/** The rate an SOB's form sends (it is its order's): undefined when it sends none */
+export const sobRateOf = (body: Body): number | undefined => (blank(body.rate) ? undefined : numberOf(body.rate, 'Rate'));
+
 /**
  * An SOB body as the platform's SobInput (over the SOB as it is). The order's figures sent with it (rate, GSM, total
  * quantity, artwork number) are the order's on the platform: the same values pass, another one is refused with where
@@ -262,6 +265,8 @@ export const sobInputOf = async (ctx: Ctx, body: Body, sob: PlatformSob): Promis
   if (front) input.front = front;
   if (back) input.back = back;
   for (const f of ['dieCut', 'dieCutEmboss', 'cutting', 'folding', 'backToBackPesting', 'windowPesting'] as const) if (given(body, f)) input[f] = yes(body[f]);
+  // Other processes: the factory's own process types ticked (their codes; owner 2026-11-17)
+  if (given(body, 'otherOperations')) input.otherOperations = Array.isArray(body.otherOperations) ? body.otherOperations.map(String) : blank(body.otherOperations) ? [] : String(body.otherOperations).split(',').map((x) => x.trim()).filter(Boolean);
   // Emboss: the current app keeps its kinds ("Emboss, Deboss") or yes / no; the platform whether there is one
   if (given(body, 'emboss')) input.emboss = anyValue(body.emboss);
   if (given(body, 'binding')) {

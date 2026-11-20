@@ -308,6 +308,36 @@ describe('Order Received → SOB → ArtWork → Job Sheet → Job Card, with th
     expect((await api().put(`/sales-order-booking/${sob._id}`, { artWorkNumber: 'AW-OTHER' })).body.message).toBe(`The artwork number is ${order.orderNo}'s: change it on the order`);
   });
 
+  test('the rate typed on the SOB is saved on its order (2026-11-18): an order with none takes it; a changed one needs its reason', async () => {
+    const sobBody = { sizeInMm: '125x60x70', boxStyle: 'Crash Lock Bottom', artWork: 'new', processSide: 'front', printingFrontSide: { ...front, pantoneInkCodes: [ids.p186] }, printingBackSide: back, frontLamination: [], backLamination: [], foilsFrontSide: 'no', foilsBackSide: 'no', dieCut: 'yes', emboss: 'no' };
+    const orderOf = async (product: string, poNo: string) => {
+      const made = await ok(api().post('/order-received', {
+        date: new Date(Date.now() - 60e3).toISOString(), orderMode: ids.email, client: ids.client, products: [product], category: ids.box, paperType: ids.artCard,
+        poNo, poDate: new Date(Date.now() - 864e5).toISOString(), gsm: 300, totalQuantity: 1000, deliveryAt: 'office', deliveryAtAddress: 'Mehta Pharma, Ahmedabad', isBatchRequired: 'false',
+      }), 201);
+      const order = Array.isArray(made) ? made[0] : made;
+      await ok(api().patch(`/order-received/${order._id}`, { orderReceivedStatus: 'complete' }));
+      return { order, sob: await ok(api().get(`/sales-order-booking/by-order/${order._id}`)) };
+    };
+    // An order with no rate (as one whose product has none): the SOB's rate is saved on the order (it used to be dropped while the SOB said saved)
+    const a = await orderOf(ids.product, 'MPPL/PO/RATE1');
+    await owner.query('update orders_received set rate = null where id = (select id from documents where number = $1)', [a.order.orderNo]);
+    expect((await ok(api().get(`/order-received/${a.order._id}`))).rate ?? null).toBeNull();
+    await ok(api().put(`/sales-order-booking/${a.sob._id}`, { ...sobBody, rate: 2.5 }));
+    expect((await ok(api().get(`/order-received/${a.order._id}`))).rate).toBe(2.5);
+    expect((await ok(api().get(`/sales-order-booking/${a.sob._id}`))).rate).toBe(2.5);
+    // An order with the product's rate (2.5): another rate needs its reason, then it is the order's; four decimals kept
+    const b = await orderOf(ids.product, 'MPPL/PO/RATE2');
+    const refused = await api().put(`/sales-order-booking/${b.sob._id}`, { ...sobBody, rate: 2.8 });
+    expect(refused.status).toBe(400);
+    expect(refused.body.message).toMatch(/Give the reason for the rate change/);
+    expect((await ok(api().get(`/order-received/${b.order._id}`))).rate).toBe(2.5);
+    await ok(api().put(`/sales-order-booking/${b.sob._id}`, { ...sobBody, rate: 2.8125, rateChangeReason: 'Price Hike' }));
+    expect((await ok(api().get(`/order-received/${b.order._id}`))).rate).toBe(2.8125);
+    // The same rate sent again changes nothing
+    await ok(api().put(`/sales-order-booking/${b.sob._id}`, { ...sobBody, rate: 2.8125 }));
+  });
+
   test('an ArtWork approved with an image uploaded here: the upload is kept on it and comes back to its reader', async () => {
     const { artWork } = await orderToArtwork('UPLOADED');
     const uploaded = await http().post('/compat/admin/upload?folderName=artWork').set('Authorization', `Bearer ${token}`).attach('files', Buffer.from('\xff\xd8\xff', 'latin1'), { filename: 'final.jpg', contentType: 'image/jpeg' });

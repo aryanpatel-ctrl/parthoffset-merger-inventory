@@ -17,13 +17,14 @@ import JobStatusFilter, { useJobStatus } from "../components/JobStatusFilter";
 
 // The Job Card's status: the flow sets it, nobody picks it
 const STATUS_CONFIG = {
-  open: { color: "gray", label: "Open" },
-  not_started: { color: "blue", label: "Not started" },
-  in_process: { color: "yellow", label: "In process" },
-  stopped: { color: "red", label: "Stopped" },
-  completed: { color: "green", label: "Completed" },
-  closed: { color: "gray", label: "Closed" },
-  cancelled: { color: "red", label: "Cancelled" },
+  // Solid, in the colours of the ArtWork / Job Sheet lists' badges (owner 2026-11-18: one look)
+  open: { color: "#DD6B20", label: "Open" },
+  not_started: { color: "#3182CE", label: "Not started" },
+  in_process: { color: "#9857FF", label: "In process" },
+  stopped: { color: "#E53E3E", label: "Stopped" },
+  completed: { color: "#1BC5BD", label: "Completed" },
+  closed: { color: "#4A5568", label: "Closed" },
+  cancelled: { color: "#E53E3E", label: "Cancelled" },
 };
 
 
@@ -94,7 +95,11 @@ const resolveJobCardPaperTypes = (row) => {
   );
 };
 
-export default function JobCardGenerate() {
+/**
+ * The Job Card list. As Production Planning (owner 2026-11-19: Job Card Scheduling becomes Production Planning, a stage
+ * of Manufacturing): View and Edit open the job's plan, and its MR is made there (the row only opens it once made)
+ */
+export default function JobCardGenerate({ planning = false }) {
   const { permission, isSuperAdmin } = useUser();
   // Whoever may read MRs opens a Job Card's from its row
   const { hasPermission } = usePermission();
@@ -177,7 +182,7 @@ export default function JobCardGenerate() {
         </Tooltip>
       ) : null;
     }
-    if (["draft", "in_planning"].includes(row.demandStatus) && mayUpdate && row.jobCardStatus === "open") {
+    if (!planning && ["draft", "in_planning"].includes(row.demandStatus) && mayUpdate && row.jobCardStatus === "open") {
       return (
         <Tooltip label="Create MR: all the material this Job Card needs, sent to Review" placement="top" hasArrow>
           <IconButton icon={<FiFilePlus />} size="xs" variant="ghost" colorScheme="green" isLoading={sending === row._id} onClick={() => createMr(row)} aria-label="Create MR" />
@@ -190,7 +195,7 @@ export default function JobCardGenerate() {
   return (
     <>
       <Helmet>
-        <title>Job Card Scheduling | Parthoffset</title>
+        <title>{planning ? "Production Planning" : "Job Card Scheduling"} | Parthoffset</title>
       </Helmet>
 
       <ListingLayout
@@ -226,6 +231,11 @@ export default function JobCardGenerate() {
               const details = row.artWorkDetails || [];
               const sobNos = [...new Set(details.map((d) => d.sobNo).filter(Boolean))];
               return sobNos.join(", ") || "-";
+            },
+            // A gang job's five SOBs: two lines at most, the rest on hover, so the status stays on screen
+            render: (row) => {
+              const sobNos = [...new Set((row.artWorkDetails || []).map((d) => d.sobNo).filter(Boolean))].join(", ") || "-";
+              return <Text fontSize="11px" noOfLines={2} maxW="16rem" whiteSpace="normal" title={sobNos}>{sobNos}</Text>;
             },
           },
           {
@@ -273,12 +283,15 @@ export default function JobCardGenerate() {
               const config = STATUS_CONFIG[row.jobCardStatus] || STATUS_CONFIG.open;
               return (
                 <Badge
-                  colorScheme={config.color}
-                  variant="subtle"
+                  variant="solid"
+                  bg={config.color}
+                  color="white"
                   fontSize="10px"
                   px={2}
                   py={0.5}
-                  borderRadius="full"
+                  borderRadius="md"
+                  textTransform="none"
+                  data-status={row.jobCardStatus}
                 >
                   {config.label}
                 </Badge>
@@ -297,7 +310,9 @@ export default function JobCardGenerate() {
           },
         ]}
         url={`${serverUrl}/job-card-generate?join=jobCardNo,category,paperType`}
-        updateurl={"/job-card-generate/update"}
+        updateurl={planning ? "/manufacturing/production-planning/edit" : "/job-card-generate/update"}
+        viewurl={planning ? "/manufacturing/production-planning" : null}
+        jobSheetStyle
         createurl={"/job-card-generate/create"}
         deleteurl={`${serverUrl}/job-card-generate`}
         deleteMessage="Deleting this job card may affect related records. Proceed?"
@@ -318,32 +333,32 @@ export default function JobCardGenerate() {
         setFilters={setFilters}
         preFilters={preFilters}
         status={statusFilter.listStatus}
-        extraButtonsLeft={
-          <Select 
-            size="xs" 
-            fontSize="xs"
-            w={{ base: "120px", lg: "150px" }}
-            placeholder="All Categories" 
-            value={categoryId} 
-            onChange={(e) => {
-              setCategoryId(e.target.value);
-            }}
-            bg="white"
-            borderRadius="md"
-            borderColor="#4C585B"
-          >
-            {categories.map((c) => <option key={c._id} value={c._id}>{c.name}</option>)}
-          </Select>
+        extraButtons={
+          // As the ArtWork list: search, then All Categories, then the status tabs
+          <HStack spacing={2} w="auto">
+            <Select
+              size="xs"
+              fontSize="xs"
+              w={{ base: "120px", lg: "150px" }}
+              placeholder="All Categories"
+              value={categoryId}
+              onChange={(e) => setCategoryId(e.target.value)}
+              bg="white"
+              borderRadius="md"
+              borderColor="#4C585B"
+            >
+              {categories.map((c) => <option key={c._id} value={c._id}>{c.name}</option>)}
+            </Select>
+            <JobStatusFilter filter={statusFilter} />
+          </HStack>
         }
-        extraButtons={<JobStatusFilter filter={statusFilter} />}
         createPermission={false}
         updatePermission={permission?.includes("jobcardgenerate_update")}
         deletePermission={permission?.includes("jobcardgenerate_delete")}
         viewPermission={true}
-        ViewComponent={JobCardForm}
-        disableEditCondition={(row) =>
-          ["completed", "closed"].includes(row.jobCardStatus?.toLowerCase())
-        }
+        ViewComponent={planning ? undefined : JobCardForm}
+        // Its plan changes while it is open (then its Operation Cards keep it)
+        disableEditCondition={(row) => (planning ? row.jobCardStatus?.toLowerCase() !== "open" : ["completed", "closed"].includes(row.jobCardStatus?.toLowerCase()))}
         disableDeleteCondition={() => false}
         moduleName="jobCardGenerate"
         renderExtraActions={materialAction}

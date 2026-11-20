@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
-import { useNavigate, useParams } from "react-router-dom";
+import { useParams } from "react-router-dom";
 import { Helmet } from "react-helmet";
 import { Box, Button, Flex, Grid, Skeleton, Text } from "@chakra-ui/react";
 import apiClient from "../../../api/client";
@@ -36,7 +36,6 @@ function useElapsed(timer) {
  */
 export default function MachineScreen() {
   const { id } = useParams();
-  const navigate = useNavigate();
   const { hasPermission } = usePermission();
   const mayRun = hasPermission("jobcardgenerate_update");
   const { busy, act } = useDocAction();
@@ -83,14 +82,12 @@ export default function MachineScreen() {
     <Box bg="bg.subtle" minH="100%" data-testid="machine-screen">
       <Helmet><title>{`${data.machine.name} | Parthoffset`}</title></Helmet>
       <ErpPageHead title={data.machine.name} subtitle="The machine screen: start a card, pause it, complete it with what it gave"
-        indicator={<span data-testid="machine-state"><IndicatorPill label={data.down ? "Down" : r ? "Running" : "Idle"} color={data.down ? "red" : r ? "green" : "gray"} /></span>}
-        more={[{ label: "Plant Floor", onClick: () => navigate("/admin/manufacturing/floor") }, { label: "Reload", onClick: read }]} busy={busy} />
+        indicator={<span data-testid="machine-state"><IndicatorPill label={data.down ? "Down" : r ? "Running" : "Idle"} color={data.down ? "red" : r ? "green" : "gray"} /></span>} busy={busy} />
       <Flex gap={6} px={{ base: 3, md: 5 }} py={4} direction={{ base: "column", lg: "row" }} align="start">
+      {/* Its links only (owner 2026-11-17): what it does now is the page itself; a downtime is made on Downtime Entries */}
       <ErpSidebar side="right" testId="machine-sidebar" groups={[
-        { label: "Now", items: [{ label: data.down ? "Down" : r ? `Running ${r.number}` : "Idle", sub: data.down ? data.down.reason : r ? r.jobNumber : data.queue.length ? `${data.queue.length} ${data.queue.length === 1 ? "card waits" : "cards wait"}` : "No card waits" }] },
-        { label: "Downtime", items: data.down ? [{ label: data.down.number, sub: `Since ${when(data.down.from)}`, to: `/admin/manufacturing/downtime/${data.down._id ?? data.down.id}` }] : [], empty: "Not down",
-          action: mayRun && !data.down ? { label: "+ Downtime", to: "/admin/manufacturing/downtime/new" } : undefined },
-        { label: "Related", items: [{ label: "Plant Floor", to: "/admin/manufacturing/floor" }, { label: "Machine Planning", to: "/admin/manufacturing/planning" }, { label: "Downtime Entries", to: "/admin/manufacturing/downtime" }] },
+        { label: "Downtime", items: data.down ? [{ label: data.down.number, sub: `Since ${when(data.down.from)}`, to: `/admin/manufacturing/downtime/${data.down._id ?? data.down.id}` }] : [], empty: "Not down" },
+        { label: "Related", items: [{ label: "Shop Floor", to: "/admin/manufacturing/machines" }, { label: "Machine Planning", to: "/admin/manufacturing/planning" }, { label: "Downtime Entries", to: "/admin/manufacturing/downtime" }] },
       ]} />
       <Box flex="1" minW={0} w="100%" display="grid" gap={4}>
         {data.down && <ErpHeadline color="red" testId="machine-down">{`Down since ${when(data.down.from)}: ${data.down.reason} (${data.down.number}). End its downtime to start a card.`}</ErpHeadline>}

@@ -20,15 +20,21 @@ export const rolesOf = (value: unknown): SupplierRole[] => {
   return SUPPLIER_ROLES.filter((r) => list.includes(r));
 };
 
+/**
+ * The kinds of tool (owner 2026-11-19, the Tool master: die, plate, emboss block …): the plates came with Production
+ * Planning (a process needs its tools); each kind under the rights of the screens that already had it
+ */
 export const TOOL_KINDS = {
+  printing_plate: { label: 'Printing Plate', right: 'printingPlate' },
+  coating_plate: { label: 'Coating Plate', right: 'coatingPlate' },
   offset_die: { label: 'Offset Die', right: 'offsetDie' },
   emboss_block: { label: 'Emboss Block', right: 'embossBlock' },
   foils_block: { label: 'Foils Block', right: 'foilsBlock' },
 } as const;
 export type ToolKind = keyof typeof TOOL_KINDS;
 
-/** Every tool kind's read right (offsetDie_read, embossBlock_read, foilsBlock_read): the readers of tools */
-export const TOOL_READ_RIGHTS: string[] = Object.values(TOOL_KINDS).map((k) => `${k.right}_read`);
+/** Every tool kind's read right (printingPlate_read … foilsBlock_read), and the Tools page's (machine_read): the readers of tools */
+export const TOOL_READ_RIGHTS: string[] = [...Object.values(TOOL_KINDS).map((k) => `${k.right}_read`), 'machine_read'];
 
 /** A tool kind, in our words or the current app's (offsetDie, emboss-block …) */
 export const toolKindOf = (value: unknown): ToolKind => {

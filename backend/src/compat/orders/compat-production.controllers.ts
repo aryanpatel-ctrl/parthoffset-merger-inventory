@@ -1,8 +1,8 @@
 import type { Type } from '@nestjs/common';
 import { CompatDocumentTrailController } from './compat-document-trail.controller';
 import { CompatGangJobsController } from './production/compat-gang-jobs.controller';
-import { CompatMaterialRulesController } from './production/compat-material-rules.controller';
 import { CompatProductionJobsController } from './production/compat-production-jobs.controller';
+import { CompatProductionPlanningController } from './production/compat-production-planning.controller';
 import { CompatOperationCardsController } from './production/compat-operation-cards.controller';
 import { CompatFgQualityController } from './production/compat-fg-quality.controller';
 import { CompatDowntimeController } from './production/compat-downtime.controller';
@@ -16,4 +16,4 @@ import { CompatScrapController } from './production/compat-scrap.controller';
 import { CompatJobCardController, CompatJobSheetController } from './production/compat-production.controller';
 
 /** Phase S3, production: Job Sheet and Job Card (listed in compat-orders.module.ts) */
-export const COMPAT_PRODUCTION_CONTROLLERS: Type[] = [CompatDocumentTrailController, CompatGangJobsController, CompatJobSheetController, CompatJobCardController, CompatProductionJobsController, CompatOperationCardsController, CompatFgQualityController, CompatDowntimeController, CompatManufacturingReportsController, CompatMachinePlanningController, CompatMachineScreenController, CompatJobWorkController, CompatScrapController, CompatMaterialRulesController, CompatQcCheckListsController, CompatProcessQualityController];
+export const COMPAT_PRODUCTION_CONTROLLERS: Type[] = [CompatDocumentTrailController, CompatGangJobsController, CompatJobSheetController, CompatJobCardController, CompatProductionPlanningController, CompatProductionJobsController, CompatOperationCardsController, CompatFgQualityController, CompatDowntimeController, CompatManufacturingReportsController, CompatMachinePlanningController, CompatMachineScreenController, CompatJobWorkController, CompatScrapController, CompatQcCheckListsController, CompatProcessQualityController];

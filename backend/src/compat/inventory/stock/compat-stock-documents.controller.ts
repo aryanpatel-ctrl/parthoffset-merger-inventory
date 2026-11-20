@@ -297,7 +297,7 @@ export class CompatMaterialIssueController {
 
   /**
    * ?issueStatus=<one or a list> or the list buttons' filter ({"issueStatus":{"$in":[…]}}, as the other lists), ?search
-   * (number, item, MR), ?materialRequisition, page, limit; the newest first
+   * (number, item, MR), ?materialRequisition, ?jobs=1 (a job's issues only: manufacturing's Issue Material), page, limit; the newest first
    */
   @Get()
   @RequirePermission(READ)
@@ -307,7 +307,7 @@ export class CompatMaterialIssueController {
       const st = conditionsOn(oldListQuery(q).filter, 'issueStatus');
       const filtered = st.in ?? (st.eq !== undefined ? [st.eq] : undefined);
       const status = q.issueStatus || (filtered ? filtered.map(String).join(',') : undefined);
-      const page = await pageOf({ page: q.page, limit: q.limit }, (p, limit) => this.issues.list(ctx, { q: q.search || undefined, status, mrId }, scopeOfAny(who, [READ]), parsePaging({ page: p, limit })));
+      const page = await pageOf({ page: q.page, limit: q.limit }, (p, limit) => this.issues.list(ctx, { q: q.search || undefined, status, mrId, jobsOnly: q.jobs === '1' }, scopeOfAny(who, [READ]), parsePaging({ page: p, limit })));
       const data = [];
       for (const mi of page.data) data.push(await this.old(ctx, mi));
       return mongoIds({ data, pagination: { ...page.pagination, pages: page.pagination.totalPages } });

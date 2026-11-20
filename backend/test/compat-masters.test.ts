@@ -394,4 +394,60 @@ describe('the Process Master (owner 2026-11-05)', () => {
     expect((await save('dancing', {})).status).toBeGreaterThanOrEqual(400);
     expect((await as(admin).get('/vendor/' + parth._id)).body.data.roles).toEqual(['tooling', 'job_work']);
   });
+
+  test('the Machine form\'s Processes It Does (owner 2026-11-19): none chosen, its type\'s usual ones; chosen ones kept; a save without them keeps them; an unknown one refused', async () => {
+    const made = await machine('Bobst 102', 'Die Cutting Machine');
+    expect(made.operationKinds).toEqual(['die_cut', 'die_cut_emboss']);
+    const chosen = (await as(admin).put(`/machine/${made._id}`, { operationKinds: ['emboss', 'die_cut'] })).body.data;
+    expect(chosen.operationKinds).toEqual(['emboss', 'die_cut']);
+    expect((await as(admin).put(`/machine/${made._id}`, { machineSpeed: '4000' })).body.data.operationKinds).toEqual(['emboss', 'die_cut']);
+    expect((await rowOf('emboss')).machines.map((m: { name: string }) => m.name)).toContain('Bobst 102');
+    expect((await as(admin).put(`/machine/${made._id}`, { operationKinds: ['dancing'] })).status).toBe(400);
+  });
+
+  test('one Process Master (owner 2026-11-19): a process added here, then its name, needs, machines and standard figures saved at once; a plant\'s figures taken off; made inactive and back; a built-in one stays active', async () => {
+    const press = await machine('Heidelberg XL', 'Printing Machine');
+    const made = await as(admin).post('/process-master', { label: 'Window patching', stage: 'piece' });
+    expect([made.status, made.body.data]).toEqual([201, expect.objectContaining({ code: 'window_patching', builtIn: false, stage: 'piece', perSide: false, status: 1, standards: [] })]);
+    const plantId = (await processes()).options.plants[0]._id;
+    const saved = (await as(admin).put('/process-master/window_patching', {
+      label: 'Window patching (PET)', needsMaterials: ['films'], machineIds: [press._id], normallyAt: { kind: 'machine', id: press._id },
+      standards: [{ plantId: null, speedPerHour: 3000, makeReadyMinutes: 20 }, { plantId, speedPerHour: 3500, runningWastePct: 1.5, source: 'factory' }],
+    })).body.data;
+    expect(saved).toMatchObject({ label: 'Window patching (PET)', needsMaterials: ['films'], machines: [expect.objectContaining({ name: 'Heidelberg XL' })] });
+    expect(saved.standards.map((f: { plantId: string | null; speedPerHour: number }) => [f.plantId === null ? 'every' : 'one', f.speedPerHour])).toEqual([['every', 3000], ['one', 3500]]);
+    // The plant's row left out: taken off; a section not sent stays
+    const fewer = (await as(admin).put('/process-master/window_patching', { standards: [{ plantId: null, speedPerHour: 3200 }] })).body.data;
+    expect([fewer.standards.map((f: { speedPerHour: number }) => f.speedPerHour), fewer.machines.length, fewer.needsMaterials]).toEqual([[3200], 1, ['films']]);
+    // Inactive: out of the list unless asked; active again
+    expect((await as(admin).post('/process-master/window_patching/status', { status: 0 })).body.data.status).toBe(0);
+    expect((await processes()).rows.map((r: { code: string }) => r.code)).not.toContain('window_patching');
+    expect((await as(admin).get('/process-master?all=1')).body.data.rows.find((r: { code: string }) => r.code === 'window_patching')).toMatchObject({ status: 0 });
+    expect((await as(admin).post('/process-master/window_patching/status', { status: 1 })).body.data.status).toBe(1);
+    const builtIn = await as(admin).post('/process-master/printing/status', { status: 0 });
+    expect([builtIn.status, builtIn.body.message]).toEqual([400, 'Printing is built in: it stays active']);
+  });
+
+  test('what a process needs before it can start (owner 2026-11-19): materials and tools on its row, saved with the rest, a custom type\'s too; refused in words', async () => {
+    const keep = (r: { machines: { _id: string }[]; jobWorkers: { _id: string }[]; normallyAt: unknown }) => ({ machineIds: r.machines.map((m) => m._id), jobWorkerIds: r.jobWorkers.map((v) => v._id), normallyAt: r.normallyAt });
+    const options = (await processes()).options;
+    expect(options.materialTypes.map((t: { value: string }) => t.value)).toEqual(['paper', 'ink', 'films', 'packing', 'other']);
+    expect(options.toolTypes.map((t: { label: string }) => t.label)).toEqual(['Printing plate', 'Coating plate', 'Die', 'Foils block', 'Emboss block']);
+    expect(await rowOf('printing')).toMatchObject({ needsMaterials: ['paper', 'ink'], needsTools: ['printing_plate'] });
+
+    const die = await rowOf('die_cut');
+    const saved = (await save('die_cut', { ...keep(die), needsMaterials: [], needsTools: ['emboss', 'die_drawing'] })).body.data;
+    expect(saved).toMatchObject({ needsMaterials: [], needsTools: ['die_drawing', 'emboss'] });
+    expect((await rowOf('die_cut')).machines).toEqual(die.machines);
+
+    const wrong = await save('die_cut', { ...keep(die), needsMaterials: ['glue'] });
+    expect([wrong.status, wrong.body.message]).toEqual([400, 'The materials a process needs: one of Paper, Ink & chemical, Films, Packing material, Other (not glue)']);
+
+    const made = (await as(admin).post('/inventory/process-types', { label: 'Braille dots', stage: 'piece' })).body.data;
+    expect(made.usesMaterial).toBe(false);
+    await save('braille_dots', { ...keep(await rowOf('braille_dots')), needsMaterials: ['ink'], needsTools: [] });
+    const listed = (await as(admin).get('/inventory/process-types')).body.data.find((t: { code: string }) => t.code === 'braille_dots');
+    expect(listed).toMatchObject({ usesMaterial: true });
+    expect(await rowOf('braille_dots')).toMatchObject({ needsMaterials: ['ink'], needsTools: [] });
+  });
 });

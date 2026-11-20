@@ -460,7 +460,33 @@ export class ProcessStepsService {
     const note = optionalText(input.note, 'Note', 500);
     await this.docs.transition(ctx, { id, action: 'mark_done', reason: note ?? undefined });
     await ctx.tx.update(processSteps).set({ updatedAt: new Date() }).where(eq(processSteps.id, id));
+    await this.toolFromStep(ctx, id);
     return this.get(ctx, id);
+  }
+
+  /**
+   * The tool a received step made goes into the Tool master by itself (owner 2026-11-19: the plate, die or block, coded
+   * with the step's number), so a repeat order finds it: when the step is for one product (a ganged sheet's shared tool
+   * is entered on the Tools page, saying which product it is for). The one it made before (its Received taken back)
+   * comes back active
+   */
+  private async toolFromStep(ctx: Ctx, id: string) {
+    const { row, doc } = await this.state(ctx, id);
+    const toolKind = STEP_KINDS[row.kind].tool;
+    if (!toolKind || row.toolId) return;
+    const [before] = await ctx.tx.select({ id: tools.id, status: tools.status }).from(tools).where(eq(tools.sourceStepId, id)).limit(1);
+    if (before) {
+      if (before.status !== 1) await this.tools.setStatus(ctx, before.id, 1, `${doc.label} received again`);
+      await ctx.tx.update(processSteps).set({ toolId: before.id, updatedAt: new Date() }).where(eq(processSteps.id, id));
+      return;
+    }
+    const { rows } = await this.stepRows(ctx, row);
+    if (new Set(rows.map((r) => r.productId)).size !== 1) return;
+    // A code taken by hand already: left to the Tools page
+    const [taken] = await ctx.tx.select({ id: tools.id }).from(tools).where(and(eq(tools.kind, toolKind), sql`lower(${tools.code}) = lower(${doc.label})`)).limit(1);
+    if (taken) return;
+    // A block (foils, emboss) is the ArtWork's, whatever the sheet prints at a time; a plate or die is the sheet's layout
+    await this.registerTool(ctx, id, { code: doc.label as string, ...(STEP_KINDS[row.kind].perArtwork ? { ups: null } : {}) });
   }
 
   /**
@@ -474,7 +500,14 @@ export class ProcessStepsService {
       .where(and(eq(jobCards.sheetId, row.sheetId), inArray(documents.status, ['not_started', 'in_process', 'stopped', 'completed', 'closed'])));
     const job = jobs.find((j) => ['completed', 'closed'].includes(j.status) || j.checks?.find((c) => c.key === `tool:${STEP_KINDS[row.kind as StepKind].label}`)?.state !== 'warn');
     if (job) throw new DomainError(`Can't take back ${doc.label}: Job Card ${job.number} is ${label(job.status)}`, 409);
-    if (row.toolId) throw new DomainError(`Can't take back ${doc.label}: its tool is registered`, 409);
+    if (row.toolId) {
+      // The tool it made by itself goes back out of use with it, unless another step reused it since
+      const [t] = await ctx.tx.select({ id: tools.id, code: tools.code, sourceStepId: tools.sourceStepId }).from(tools).where(eq(tools.id, row.toolId));
+      const reused = await ctx.tx.select({ id: processSteps.id }).from(processSteps).where(and(eq(processSteps.toolId, row.toolId), sql`${processSteps.id} <> ${id}`)).limit(1);
+      if (t?.sourceStepId !== id || reused.length) throw new DomainError(`Can't take back ${doc.label}: its tool ${t?.code ?? ''} is ${reused.length ? 'reused by another step' : 'registered'}`.replace(/ {2}/g, ' '), 409);
+      await ctx.tx.update(processSteps).set({ toolId: null }).where(eq(processSteps.id, id));
+      await this.tools.setStatus(ctx, t.id, 0, `${doc.label}: its Received taken back`);
+    }
     await this.docs.transition(ctx, { id, action: row.currentRound ? 'undo_done' : 'undo_done_unsent', reason });
     await ctx.tx.update(processSteps).set({ updatedAt: new Date() }).where(eq(processSteps.id, id));
     return this.get(ctx, id);

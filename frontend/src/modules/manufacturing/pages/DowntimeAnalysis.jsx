@@ -52,7 +52,7 @@ export default function DowntimeAnalysis() {
   return (
     <Box bg="bg.subtle" minH="100%" data-testid="downtime-analysis">
       <Helmet><title>Downtime Analysis | Parthoffset</title></Helmet>
-      <ErpPageHead title="Downtime Analysis" subtitle="How long each machine was down, and why" more={[{ label: "Downtime Entries", onClick: () => navigate("/admin/manufacturing/downtime") }]} />
+      <ErpPageHead title="Downtime Analysis" subtitle="How long each machine was down, and why" />
       <Flex gap={6} px={{ base: 3, md: 5 }} py={4} direction={{ base: "column", lg: "row" }} align="start">
         <ErpSidebar testId="dta-sidebar" groups={[{ label: "Related", items: [{ label: "Downtime Entries", to: "/admin/manufacturing/downtime" }, { label: "Operation Cards", to: "/admin/manufacturing/operation-cards" }] }]} />
         <Box flex="1" minW={0} w="100%">

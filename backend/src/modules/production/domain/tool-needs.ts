@@ -1,4 +1,4 @@
-import { OPERATION_KINDS, OperationKind } from '../../masters/domain/operations';
+import { OperationCatalogue, OperationKind } from '../../masters/domain/operations';
 import { TOOL_KINDS, ToolKind } from '../../masters/domain/production-masters';
 import { STEP_KINDS } from '../../process-steps/domain/process-step-rules';
 
@@ -9,8 +9,8 @@ import { STEP_KINDS } from '../../process-steps/domain/process-step-rules';
  * Die-cut → Die Drawing → offset die, Emboss → emboss block, Foil stamping → foils block. Plates are made per job and
  * have no tool master
  */
-export const toolKindsOf = (operation: OperationKind): ToolKind[] => [...new Set(OPERATION_KINDS[operation].tools
-  .map((step) => STEP_KINDS[step].tool)
+export const toolKindsOf = (operation: OperationKind, kinds: OperationCatalogue): ToolKind[] => [...new Set(kinds.def(operation).tools
+  .map((step): ToolKind | null => STEP_KINDS[step].tool)
   .filter((t): t is ToolKind => t !== null))];
 
 /** A tool in the master, as the Job Sheet shows it */
@@ -27,9 +27,9 @@ export interface ToolNeed {
 }
 
 /** Each tool kind the steps need, with what the master holds of it; and the product's other tools, which this process doesn't ask */
-export const toolPicture = (operations: OperationKind[], held: ToolHeld[]) => {
+export const toolPicture = (operations: OperationKind[], held: ToolHeld[], catalogue: OperationCatalogue) => {
   const kinds = new Map<ToolKind, string[]>();
-  for (const op of operations) for (const kind of toolKindsOf(op)) kinds.set(kind, [...(kinds.get(kind) ?? []), OPERATION_KINDS[op].label]);
+  for (const op of operations) for (const kind of toolKindsOf(op, catalogue)) kinds.set(kind, [...(kinds.get(kind) ?? []), catalogue.label(op)]);
   const needs: ToolNeed[] = [...kinds.entries()].map(([kind, steps]) => {
     const tools = held.filter((t) => t.kind === kind);
     return { kind, label: TOOL_KINDS[kind].label, for: steps, tools, ready: tools.length > 0 };

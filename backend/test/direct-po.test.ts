@@ -11,8 +11,12 @@ import { Pool } from 'pg';
 import { afterAll, beforeAll, beforeEach, describe, expect, inject, test } from 'vitest';
 import { AccessService } from '../src/core/authz/access.service';
 import { DbService } from '../src/db/db.service';
+import { SettingsService } from '../src/core/settings/settings.service';
 import { MrService } from '../src/modules/stock/mr.service';
 import { PoService } from '../src/modules/purchasing/po.service';
+import { WorkflowService } from '../src/core/workflow/workflow.service';
+import { AuthService } from '../src/modules/auth/auth.service';
+import { GrnService } from '../src/modules/receiving/grn.service';
 import { buyingSetup, inDays, registerTestJob } from './fixtures/purchasing';
 import { startApp } from './helpers';
 
@@ -68,6 +72,15 @@ describe('direct PO', () => {
     }
   });
 
+  test('a line with no GST takes its item\'s GST rate, else the set default (owner 2026-11-17: no silent 18%)', async () => {
+    const line = { itemId: s.t.paper, quantity: 10, rate: 9 };
+    const po = (await make({ supplierId: s.t.mumbai, plantId: s.t.ahd, deliveryDate: inDays(5), lines: [line] })).body.data;
+    expect(po.lines[0].gstPercent).toBe(12);
+    await owner.query(`update items set gst_rate = null where id = $1`, [s.t.paper]);
+    await s.inT((ctx) => app.get(SettingsService).set(ctx, 'purchasing.default_gst_percent', 5));
+    expect((await make({ supplierId: s.t.mumbai, plantId: s.t.ahd, deliveryDate: inDays(5), lines: [line] })).body.data.lines[0].gstPercent).toBe(5);
+  });
+
   test("the current app's checks, in its words: supplier, lines, quantity, rate, GST, discount, delivery date", async () => {
     const base = { supplierId: s.t.local, plantId: s.t.ahd, deliveryDate: inDays(3) };
     const line = { itemId: s.t.ink, quantity: 5, rate: 400 };
@@ -117,5 +130,44 @@ describe('direct PO', () => {
     await s.inT((ctx) => mrs.submit(ctx, mr.id), 'ravi');
     await s.inT(async (ctx) => mrs.review(ctx, await s.who('meena'), mr.id, [{ lineId: mr.lines[0].id, decision: 'approve' }]), 'meena');
     expect((await make(base)).body.message).toBe(`"${mr.lines[0].itemName}" on ${mr.number} is approved but not sent for RFQ yet (Inventory › Review).`);
+  });
+});
+
+describe('PO approval (owner 2026-11-17: only when an Approval Rule asks it)', () => {
+  test('a PO of ₹10,000 or more waits at Send for the Purchase head; not received, still on order; never approved by its maker; approved, Send sends it; rejected, back to draft; a smaller PO goes at once', async () => {
+    await s.inT((ctx) => app.get(WorkflowService).createRule(ctx, { docType: 'PO', name: 'POs from 10,000', minAmount: 10000, steps: [{ label: 'Purchase head', permission: 'purchaseOrder_approve' }] }));
+    const [{ id: roleId }] = (await owner.query(`insert into roles (tenant_id, name, permissions) values ($1, 'purchase head', $2) returning id`, [s.t.tenantId, ['purchaseOrder_read', 'purchaseOrder_approve']])).rows;
+    const [{ id: amitId }] = (await owner.query(`insert into users (tenant_id, user_name, name, password_hash) values ($1, 'amit', 'amit', $2) returning id`, [s.t.tenantId, await bcrypt.hash('pw', 4)])).rows;
+    await app.get(DbService).inContext({ tenantId: s.t.tenantId }, (ctx) => app.get(AccessService).assignRole(ctx, { userId: amitId, roleId, plantId: s.t.ahd }));
+    const amit = await app.get(AuthService).principal((await http().post('/admin/auth/login').send({ userName: 'amit', password: 'pw' })).body.accessToken);
+    const pos = app.get(PoService);
+    const draft = async (rate: number) => (await make({ supplierId: s.t.mumbai, plantId: s.t.ahd, deliveryDate: inDays(5), modeOfTransport: 'road', lines: [{ itemId: s.t.paper, quantity: 2, uom: 'Ream', rate, gstPercent: 12 }] })).body.data;
+    const send = async (id: string) => s.inT(async (ctx) => pos.send(ctx, id, 'manual', await s.who('nita')), 'nita');
+    const decide = (id: string, decision: 'approve' | 'reject', comment?: string) => app.get(DbService).inContext({ tenantId: s.t.tenantId, userId: amitId }, (ctx) => pos.decide(ctx, amit, id, decision, comment));
+    const refusal = (p: Promise<unknown>) => p.then(() => null, (e: Error) => e.message);
+
+    // ₹10,080 (9,000 + 12% IGST): Send waits for the approval, no number yet
+    const big = await draft(4500);
+    expect(big.totalAmount).toBe(10080);
+    const waiting = await send(big.id);
+    expect([waiting.status, waiting.number]).toEqual(['pending_approval', null]);
+    expect(await s.inT((ctx) => pos.approvalOf(ctx, big.id))).toMatchObject({ step: 'Purchase head', permission: 'purchaseOrder_approve', stepNo: 1, steps: 1, amount: 10080 });
+    expect(await refusal(send(big.id))).toBe('Draft PO is waiting for its approval: it is sent once approved');
+    expect(await refusal(s.inT(async (ctx) => app.get(GrnService).create(ctx, { poId: big.id, storageLocationId: s.t.store, lines: [{ poLineId: big.lines[0].id, quantity: 1 }] }, await s.who('sunil')), 'sunil'))).toBe('Draft PO is not sent yet: goods are received against a sent PO');
+    // Nita has no approve right
+    expect(await refusal(s.inT(async (ctx) => pos.decide(ctx, await s.who('nita'), big.id, 'approve'), 'nita'))).toMatch(/purchaseOrder_approve/);
+    // The Purchase head approves; Send sends it, numbered
+    expect((await decide(big.id, 'approve')).status).toBe('approved');
+    const sent = await send(big.id);
+    expect([sent.status, sent.number]).toEqual(['sent', expect.stringMatching(/^PO-\d{4}-\d{4}$/)]);
+
+    // Another: rejected with a reason, back to draft to be corrected
+    const again = await draft(5000);
+    await send(again.id);
+    expect(await refusal(decide(again.id, 'reject'))).toBe('A reason is required to reject');
+    expect((await decide(again.id, 'reject', 'rate above the last purchase')).status).toBe('draft');
+    // Below ₹10,000: sent at once, as before
+    const small = await draft(400);
+    expect((await send(small.id)).status).toBe('sent');
   });
 });

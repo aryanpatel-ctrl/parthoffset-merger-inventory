@@ -5,7 +5,7 @@
  * shop floor's reasons, a plant's shifts (night shifts past midnight) and its people (no login, the work centres
  * they may run). M0d: the manufacturing places (work in process, finished goods, a job worker's) and the stock ledger
  * refusing every plain movement there. M0e: one finished goods item per product, made by the platform, never bought.
- * M0f: material rules (decision 18), an operation's or one option's material and its quantity. M0g: the manufacturing
+ * M0g: the manufacturing
  * movements (their places and special stock, posted and undone only by their documents) and settings. Standard
  * values per operation, a plant's standard routing and the manufacturing baseline (the starting values).
  */
@@ -84,7 +84,7 @@ beforeEach(async () => {
   const role = async (name: string, perms: string[]) => (await owner.query(`insert into roles (tenant_id, name, permissions) values ($1, $2, $3) returning id`, [tenantId, name, perms])).rows[0].id;
   const head = ['routing_read', 'routing_create', 'routing_update', 'machine_read', 'machine_create', 'machine_update', 'reason_read', 'reason_create', 'reason_update',
     'shift_read', 'shift_create', 'shift_update', 'floorPerson_read', 'floorPerson_create', 'floorPerson_update', 'item_read', 'product_update', 'supplier_create',
-    'materialRule_read', 'materialRule_create', 'materialRule_update', 'operationStandard_read', 'operationStandard_update'];
+    'operationStandard_read', 'operationStandard_update'];
   const assignments: [string, string, string | null][] = [
     ['head', await role('Production head', head), null],
     ['vapiHead', await role('Vapi production head', head), made.vapi],
@@ -136,9 +136,9 @@ describe('work centres: their operations and job workers', () => {
     const kinds = (await get('viewer', '/operation-kinds')).body.data;
     expect(kinds.map((k: { code: string }) => k.code)).toEqual(['sheeting', 'printing', 'coating', 'gang_separation', 'lamination', 'foil', 'spot_uv', 'emboss', 'die_cut', 'die_cut_emboss', 'guillotine', 'stripping', 'pasting', 'folding', 'binding', 'packing']);
     expect(kinds.find((k: { code: string }) => k.code === 'die_cut')).toMatchObject({ stage: 'convert', unitIn: 'Sheets', unitOut: 'Pcs', tools: ['die_drawing'] });
-    // The database refuses an unknown operation, an outside machine without its supplier
+    // The database refuses an outside machine without its supplier; an operation's code is the service's to check (the
+    // tenant's process types, owner 2026-11-17: no fixed list in the database)
     const bad = (sql: string) => owner.query(sql, [t.tenantId, t.ahd]).then(() => null, (e: Error) => e.message);
-    expect(await bad(`insert into machines (tenant_id, plant_id, code, name, operation_kinds) values ($1, $2, 'X1', 'X1', '{gluing}')`)).toMatch(/machines_operations/);
     expect(await bad(`insert into machines (tenant_id, plant_id, code, name, outside) values ($1, $2, 'X2', 'X2', true)`)).toMatch(/machines_outside/);
   });
 });
@@ -218,9 +218,8 @@ describe('routings', () => {
     expect((await patch('vapiHead', `/routings/${ahd.id}`, { notes: 'x' })).status).toBe(403);
     expect((await post('viewer', '/routings', { categoryId: t.label, steps: [{ operation: 'printing' }] })).status).toBe(403);
     expect((await get('viewer', `/routings/${ahd.id}`)).status).toBe(200);
-    // The database: an unknown operation, a second active routing of a key
+    // The database: a second active routing of a key (an operation's code is the service's to check, owner 2026-11-17)
     const bad = (sql: string, p: unknown[]) => owner.query(sql, p).then(() => null, (e: Error) => e.message);
-    expect(await bad(`insert into routing_steps (tenant_id, routing_id, seq, operation) values ($1, $2, 9, 'gluing')`, [t.tenantId, ahd.id])).toMatch(/routing_steps_operation_known/);
     expect(await bad(`insert into routings (tenant_id, plant_id, category_id) values ($1, $2, $3)`, [t.tenantId, t.ahd, t.box])).toMatch(/routings_one_active/);
   });
 });
@@ -415,41 +414,6 @@ describe('finished goods items (M0e, decision 6)', () => {
   });
 });
 
-describe('material rules (M0f, decision 18)', () => {
-  test('an operation\'s, or one of its options\', material and quantity: the option of that kind, a bought item in one of its units, plates for printing and coating only, one active per material', async () => {
-    const inT = <T>(work: (ctx: Parameters<Parameters<DbService['inContext']>[1]>[0]) => Promise<T>) => app.get(DbService).inContext({ tenantId: t.tenantId }, work);
-    const made = await inT(async (ctx) => ({
-      gloss: (await app.get(ProcessOptionsService).create(ctx, { kind: 'lamination', name: 'Gloss BOPP' })).id,
-      dripOff: (await app.get(ProcessOptionsService).create(ctx, { kind: 'coating', name: 'Drip Off' })).id,
-      film: (await app.get(ItemsService).create(ctx, { itemType: 'films', name: 'BOPP gloss film', stockUom: 'Sqm', purchaseUoms: [{ uom: 'Roll', factor: 2000 }] })).id,
-    }));
-    const fg = (await owner.query(`select id from items where item_type = 'finished' limit 1`)).rows[0].id;
-    const film = await post('head', '/material-rules', { operation: 'lamination', processOptionId: made.gloss, itemId: made.film, basis: 'per_sqm', quantity: '1.05', uom: 'Sqm', notes: '5 % overlap' });
-    expect([film.status, film.body.data]).toEqual([201, expect.objectContaining({ operation: 'lamination', operationLabel: 'Lamination', optionName: 'Gloss BOPP', itemName: 'BOPP gloss film', basis: 'per_sqm', basisLabel: 'per m² of printing sheet', quantity: 1.05, uom: 'Sqm' })]);
-    const refused = async (body: Record<string, unknown>) => (await post('head', '/material-rules', { operation: 'lamination', itemId: made.film, basis: 'per_sqm', quantity: 1, ...body })).body.message;
-    expect(await refused({ processOptionId: made.gloss })).toBe('That operation already has an active rule for that material: edit it');
-    expect(await refused({ processOptionId: made.dripOff })).toBe('Drip Off is not a lamination option');
-    expect(await refused({ operation: 'foil', processOptionId: made.gloss })).toBe('Foil stamping has no options: the rule is for the operation');
-    expect(await refused({ itemId: fg })).toMatch(/is a finished goods item: it is made by production, never asked for on an MR or bought$/);
-    expect(await refused({ uom: 'Kg' })).toBe('Kg is not one of BOPP gloss film\'s units (Sqm, Roll)');
-    expect(await refused({ basis: 'per_plate' })).toBe('Lamination makes no plates: its quantity is per sheet, per m² or per piece');
-    expect(await refused({ quantity: 0 })).toBe('The quantity per basis is a number above 0');
-    // The same film for the lamination whatever its option is another rule; in rolls too
-    expect((await post('head', '/material-rules', { operation: 'lamination', itemId: made.film, basis: 'per_sqm', quantity: 0.0005, uom: 'Roll' })).status).toBe(201);
-    // Edited: the quantity and its change document; the operation, option and material stay
-    const id = film.body.data.id;
-    expect((await patch('head', `/material-rules/${id}`, { quantity: 1.08, reason: 'thicker film' })).body.data.quantity).toBe(1.08);
-    expect((await owner.query(`select changes from change_log where doc_id = $1 and action = 'update'`, [id])).rows[0].changes).toEqual([{ field: 'quantity', from: 1.05, to: 1.08 }]);
-    expect((await patch('head', `/material-rules/${id}`, { operation: 'coating' })).body.message).toBe('A rule\'s operation, option and material stay: make another rule, and make this one inactive');
-    expect((await get('viewer', '/material-rules')).status).toBe(403);
-    expect((await get('head', '/material-rules?operation=lamination')).body.data.map((r: { optionName: string | null; uom: string }) => [r.optionName, r.uom])).toEqual([['Gloss BOPP', 'Sqm'], [null, 'Roll']]);
-    // The database: an unknown basis, a quantity of 0
-    const bad = (sql: string, p: unknown[]) => owner.query(sql, p).then(() => null, (e: Error) => e.message);
-    expect(await bad(`insert into material_rules (tenant_id, operation, item_id, basis, quantity, uom) values ($1, 'foil', $2, 'per_year', 1, 'Sqm')`, [t.tenantId, made.film])).toMatch(/material_rules_basis/);
-    expect(await bad(`insert into material_rules (tenant_id, operation, item_id, basis, quantity, uom) values ($1, 'foil', $2, 'per_sheet', 0, 'Sqm')`, [t.tenantId, made.film])).toMatch(/material_rules_quantity/);
-  });
-});
-
 describe('the manufacturing movements (M0g)', () => {
   const inT = <T>(work: (ctx: Parameters<Parameters<DbService['inContext']>[1]>[0]) => Promise<T>) => app.get(DbService).inContext({ tenantId: t.tenantId }, work);
   const refusal = (work: Promise<unknown>) => work.then(() => null, (e: Error) => e.message);
@@ -578,7 +542,6 @@ describe('standard values, the standard routing and the starting values', () => 
       .toEqual([['sheeting', 'Cutting'], ['printing', 'Heidelberg CD 102'], ['coating', 'Coating'], ['gang_separation', 'Cutting'], ['lamination', 'Thermal Laminator'], ['foil', 'Foil Stamping'], ['spot_uv', 'Spot UV'], ['emboss', 'Emboss'],
         ['die_cut', 'Bobst SP 102'], ['die_cut_emboss', 'Bobst SP 102'], ['guillotine', 'Cutting'], ['stripping', 'Stripping'], ['pasting', 'Pasting'], ['folding', 'Folding'], ['binding', 'Binding'], ['packing', 'Packing']]);
     expect([r.reasons.added.length, r.reasons.kept, r.shifts.added]).toEqual([33, [], ['Day', 'Night']]);
-    expect(r.materialRules).toMatch(/^Not loaded/);
     // Its manufacturing places, made as they were missing
     expect([r.places.added, r.places.kept]).toEqual([['Work in process', 'Finished goods store', 'Scrap yard'], []]);
     // The estimates are marked so, the factory's printing figure untouched

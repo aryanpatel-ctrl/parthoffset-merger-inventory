@@ -21,7 +21,8 @@ test("Settings, Process Inks: a colour is linked to its ink, saved and kept afte
 
 test("a Job Card's calculation says a printed colour with no ink, never skipped silently", async ({ page, seed }) => {
   const card = await seed.seedJobCard({ sheets: 500 });
-  // A job's material is calculated with its Job Card (its demand follows): the Job Card's page says what was not asked
-  await page.goto(`/admin/job-card-generate/view/${card.id}`);
-  await expect(page.getByTestId("calculation-notes")).toContainText(/no ink is set for it \(Settings, Process Inks\)/, { timeout: 30000 });
+  // A job's material is calculated with its Job Card (its demand follows): its Material for this job box says what was
+  // not asked (the calculation box went with the material rules, 2026-11-17)
+  await page.goto(`/admin/job-card-generate/update/${card.id}`);
+  await expect(page.getByTestId("job-material-warning").filter({ hasText: /no ink is set for it \(Settings, Process Inks\)/ }).first()).toBeVisible({ timeout: 30000 });
 });

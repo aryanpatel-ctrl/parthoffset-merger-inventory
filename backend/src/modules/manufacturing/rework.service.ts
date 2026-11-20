@@ -13,6 +13,7 @@ import {
 import { OPERATION_KINDS, OperationKind } from '../masters/domain/operations';
 import { JobCardService } from '../production/job-card.service';
 import { JOB_CARD } from '../sales/order-flow-hooks';
+import { OperationTypesService } from '../masters/operation-types.service';
 import { StockLedgerService } from '../stock/stock-ledger.service';
 
 /** The Operation Card's document type (as production-job.service's OPC: kept here so this service needs no job service) */
@@ -39,6 +40,7 @@ export class ReworkService {
     private readonly cards: JobCardService,
     private readonly ledger: StockLedgerService,
     private readonly audit: AuditService,
+    private readonly opTypes: OperationTypesService,
   ) {}
 
   private async openSubmission(ctx: Ctx, cardId: string) {
@@ -51,12 +53,13 @@ export class ReworkService {
   private async newCard(ctx: Ctx, job: { id: string; companyId: string; plantId: string }, card: {
     kind: 'corrective' | 'rework'; operation: string; machineId: string | null; sobId: string | null; unit: 'Sheets' | 'Pcs'; quantity: number; correctsId?: string | null; reworkOf?: typeof operationCards.$inferInsert['reworkOf']; note: string;
   }) {
+    const kinds = await this.opTypes.catalogue(ctx);
     const submission = await this.openSubmission(ctx, job.id);
-    if (!(card.operation in OPERATION_KINDS)) throw new DomainError(`"${card.operation}" is not an operation`, 422);
+    if (!kinds.has(card.operation)) throw new DomainError(`"${card.operation}" is not an operation`, 422);
     if (card.machineId) {
       const [m] = await ctx.tx.select({ plantId: machines.plantId, kinds: machines.operationKinds, name: machines.name }).from(machines).where(eq(machines.id, card.machineId)).limit(1);
       if (!m || m.plantId !== job.plantId) throw new DomainError('That machine is not at the job\'s plant', 422);
-      if (!m.kinds.includes(card.operation)) throw new DomainError(`${m.name} does not run ${OPERATION_KINDS[card.operation as OperationKind].label}`, 422);
+      if (!m.kinds.includes(card.operation)) throw new DomainError(`${m.name} does not run ${kinds.label(card.operation)}`, 422);
     }
     const [{ next }] = (await ctx.tx.execute<{ next: number }>(sql`select coalesce(max(seq), 0) + 1 as next from operation_cards where submission_id = ${submission.id}`)).rows;
     const id = randomUUID();

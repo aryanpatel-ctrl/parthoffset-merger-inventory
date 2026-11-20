@@ -1,23 +1,29 @@
-import { useCallback, useEffect, useState } from "react";
+import { useEffect, useState } from "react";
 import { Helmet } from "react-helmet";
 import {
-  Badge, Box, Checkbox, FormControl, HStack, Modal, ModalBody, ModalCloseButton, ModalContent, ModalFooter, ModalHeader, ModalOverlay,
-  SimpleGrid, Table, Tbody, Td, Text, Th, Thead, Tr, VStack,
+  Box, FormControl, HStack, Modal, ModalBody, ModalCloseButton, ModalContent, ModalFooter, ModalHeader, ModalOverlay,
+  SimpleGrid, Text, VStack,
 } from "@chakra-ui/react";
-import FormLayout from "../../../../Admin/layouts/FormLayout";
-import SectionLayout from "../../../../Admin/layouts/SectionLayout";
+import ListingLayout from "../../../../Admin/layouts/ListingLayout";
 import { CustomButton, CustomFormLabel, CustomSelect } from "../../../../shared/components/forms";
 import apiClient from "../../../../api/client";
 import { useCustomToast } from "../../../../hooks/useCustomToast";
 import { usePermission } from "../../../../hooks/usePermission";
+import { StatusBadge, StatusTabs } from "../../../manufacturing/components/JobSheetParts";
+import RoutingView from "./RoutingView";
+import { forOf, PATH, REQUIRED, WHEN_ASKED } from "./routingShared";
 
-const PATH = "/inventory/routings";
+const serverUrl = import.meta.env.VITE_SERVER_URL;
 const small = { height: "1.25rem", fontSize: "0.7rem" };
 const stepButton = { ...small, flexShrink: 0, padding: "0 0.5rem" };
 const main = { height: "1.5rem", fontSize: "0.75rem" };
-const REQUIRED = "Required";
-const WHEN_ASKED = "When the SOB asks";
-const forOf = (r) => (r.productName ? `${r.productName} (${r.categoryName})` : r.categoryName);
+/** The tabs (owner 2026-11-17: the Job Sheet Preparation list on the Setup masters; the Inactive tab in place of Show inactive) */
+const TABS = {
+  all: { label: "All", color: "#275B9B", statuses: ["active", "inactive"] },
+  active: { label: "Active", color: "#1BC5BD", statuses: ["active"] },
+  inactive: { label: "Inactive", color: "#4A5568", statuses: ["inactive"] },
+};
+const stateOf = (r) => (r.status === 1 ? "active" : "inactive");
 const moved = (list, i, by) => {
   const out = [...list];
   [out[i], out[i + by]] = [out[i + by], out[i]];
@@ -29,31 +35,25 @@ const stepOf = (s) => ({ operation: s.operation, required: s.required, workCentr
 /**
  * Which operations a category's or product's jobs run through, when they differ from the plant's standard routing, in
  * what order and whether each is required or only when the SOB asks. The standard routing is only shown here: what runs
- * each process and where is the Process Master's
+ * each process and where is the Process Master's. The Job Sheet Preparation list (owner 2026-11-17): the search box, the
+ * tabs, and each row's Actions: View (the routing and its steps, read only) and Edit (its steps, in the form);
+ * Deactivate / Activate beside them. A standard routing's row is only viewed
  */
 export default function Routings() {
   const { showSuccess, showError } = useCustomToast();
   const { hasPermission } = usePermission();
   const mayAdd = hasPermission("routing_create");
   const mayChange = hasPermission("routing_update");
-  const [rows, setRows] = useState([]);
+  const [query, setQuery] = useState("");
+  const [filters, setFilters] = useState([{ columnName: "", searchType: "", searchValue: "" }]);
+  const [tab, setTab] = useState("active");
+  const [reload, setReload] = useState(0);
   const [options, setOptions] = useState({ plants: [], mainPlantId: null, operations: [], categories: [] });
   const [products, setProducts] = useState([]);
-  const [all, setAll] = useState(false);
+  const [standards, setStandards] = useState([]);
   const [form, setForm] = useState(null);
   const [saving, setSaving] = useState(false);
 
-  const load = useCallback(async () => {
-    try {
-      const res = await apiClient.get(all ? `${PATH}?status=all` : PATH);
-      setRows(res.data);
-    } catch (err) {
-      showError("Error", err.response?.data?.message || err.message || "Could not load the routings");
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [all]);
-
-  useEffect(() => { load(); }, [load]);
   useEffect(() => {
     apiClient.get(`${PATH}/options`).then((res) => setOptions(res.data)).catch((err) => showError("Error", err.response?.data?.message || err.message || "Could not load the lists"));
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -65,7 +65,7 @@ export default function Routings() {
       await action();
       showSuccess("Saved", words);
       setForm(null);
-      await load();
+      setReload((n) => n + 1);
     } catch (err) {
       showError("Not saved", err.response?.data?.message || err.message || "Could not save the routing");
     } finally {
@@ -80,10 +80,20 @@ export default function Routings() {
   };
   const setStatus = (r, status) => send(() => apiClient.post(`${PATH}/${r._id}/status`, { status }), `Routing of ${forOf(r)} ${status ? "is active" : "is inactive"}`);
 
-  const standards = rows.filter((r) => r.standard && r.status === 1);
-  const overrides = rows.filter((r) => !r.standard);
   /** A new override starts from its plant's standard steps: the operations and when they run, never where */
-  const standardSteps = (plantId) => (standards.find((r) => r.plantId === plantId)?.steps || []).map((s) => ({ operation: s.operation, required: s.required }));
+  const standardSteps = (plantId, list = standards) => (list.find((r) => r.plantId === plantId)?.steps || []).map((s) => ({ operation: s.operation, required: s.required }));
+  /** Add: the plants' standard routings read as they are now (the active ones), then the form from the main plant's */
+  const openAdd = async () => {
+    let list = [];
+    try {
+      list = (await apiClient.get(PATH)).data.filter((r) => r.standard);
+    } catch (err) {
+      showError("Error", err.response?.data?.message || err.message || "Could not load the standard routings");
+    }
+    setStandards(list);
+    setProducts([]);
+    setForm({ plantId: options.mainPlantId || "", categoryId: "", productId: "", steps: standardSteps(options.mainPlantId, list) });
+  };
 
   const set = (key, value) => setForm((f) => ({ ...f, [key]: value }));
   const setStep = (i, value) => setForm((f) => ({ ...f, steps: f.steps.map((s, n) => (n === i ? { ...s, ...value } : s)) }));
@@ -100,56 +110,43 @@ export default function Routings() {
 
   return (
     <>
-      <Helmet><title>Routings | Parthoffset</title></Helmet>
-      <FormLayout>
-        <SectionLayout>
-          <VStack w="100%" alignItems="flex-start" spacing={4}>
-            <Text fontSize="sm" color="gray.600">
-              A job takes its product&apos;s routing, else its category&apos;s, else the plant&apos;s standard one. An operation its SOB asks that the routing lacks stops the job&apos;s release.
-              Which machine or job worker runs a process, and where it normally runs, is set in the Process Master.
-            </Text>
-            {standards.map((r) => (
-              <Box key={r._id} w="100%" data-testid="standard-routing">
-                <Text fontSize="sm" fontWeight="semibold">Standard routing: {r.plantName}</Text>
-                <Table size="sm">
-                  <Thead><Tr>{["#", "Operation", "Runs"].map((h) => <Th key={h}>{h}</Th>)}</Tr></Thead>
-                  <Tbody>{r.steps.map((s) => <Tr key={s.seq}><Td>{s.seq}</Td><Td>{s.label}</Td><Td>{s.required ? REQUIRED : WHEN_ASKED}</Td></Tr>)}</Tbody>
-                </Table>
-              </Box>
-            ))}
-            {!standards.length && <Text fontSize="sm" color="gray.500">No standard routing yet: saving a process in the Process Master makes it.</Text>}
-
-            <Text fontSize="sm" fontWeight="semibold">Category and product routings</Text>
-            <HStack w="100%" justify="space-between">
-              <Checkbox size="sm" isChecked={all} onChange={(e) => setAll(e.target.checked)}>Show inactive</Checkbox>
-              {mayAdd && (
-                <CustomButton style={main} onClick={() => { setProducts([]); setForm({ plantId: options.mainPlantId || "", categoryId: "", productId: "", steps: standardSteps(options.mainPlantId) }); }}>Add routing</CustomButton>
-              )}
-            </HStack>
-            <Table size="sm">
-              <Thead><Tr>{["For", "Plant", "Operations", "State", ""].map((h) => <Th key={h}>{h}</Th>)}</Tr></Thead>
-              <Tbody>
-                {overrides.map((r) => (
-                  <Tr key={r._id}>
-                    <Td>{forOf(r)}</Td><Td>{r.plantName}</Td>
-                    <Td>{r.steps.map((s) => (s.required ? s.label : `${s.label} (if asked)`)).join(", ")}</Td>
-                    <Td><Badge colorScheme={r.status === 1 ? "green" : "gray"}>{r.status === 1 ? "Active" : "Inactive"}</Badge></Td>
-                    <Td>
-                      {mayChange && (
-                        <HStack justify="flex-end">
-                          <CustomButton variant="outline" style={small} onClick={() => setForm({ id: r._id, title: forOf(r), steps: r.steps })}>Change</CustomButton>
-                          <CustomButton variant="outline" style={small} onClick={() => setStatus(r, r.status === 1 ? 0 : 1)}>{r.status === 1 ? "Deactivate" : "Activate"}</CustomButton>
-                        </HStack>
-                      )}
-                    </Td>
-                  </Tr>
-                ))}
-              </Tbody>
-            </Table>
-            {!overrides.length && <Text fontSize="sm" color="gray.500">No category or product has its own routing here.</Text>}
-          </VStack>
-        </SectionLayout>
-      </FormLayout>
+      <Helmet><title>Process Route | Parthoffset</title></Helmet>
+      <ListingLayout
+        url={`${serverUrl}${PATH}`}
+        jobSheetStyle
+        searchFields={["plantName", "categoryName", "productName"]}
+        preFilters={{ routingStatus: { $in: TABS[tab].statuses } }}
+        query={query}
+        setQuery={setQuery}
+        filters={filters}
+        setFilters={setFilters}
+        status="all"
+        reload={reload}
+        columns={[
+          { name: "For", value: "categoryName", render: (r) => <Text as="span" fontWeight="semibold" data-testid={r.standard ? "standard-routing-row" : undefined}>{forOf(r)}</Text> },
+          { name: "Plant", value: "plantName", render: (r) => r.plantName || "-" },
+          {
+            name: "Operations", value: "steps", sortValue: null,
+            render: (r) => <Text as="span" noOfLines={2} maxW="32rem" whiteSpace="normal">{r.steps.map((s) => (s.required ? s.label : `${s.label} (if asked)`)).join(", ")}</Text>,
+          },
+          { name: "Routing Status", value: "status", render: (r) => <StatusBadge tabs={TABS} status={stateOf(r)} /> },
+        ]}
+        extraButtons={<StatusTabs tabs={TABS} tab={tab} onTab={setTab} testId="routings-tabs" />}
+        createPermission={mayAdd}
+        onCreateClick={openAdd}
+        updatePermission={mayChange}
+        onEditClick={(r) => setForm({ id: r._id, title: forOf(r), steps: r.steps })}
+        // The standard routing is the Process Master's: viewed here, never changed
+        disableEditCondition={(r) => r.standard}
+        deletePermission={false}
+        viewPermission
+        ViewComponent={RoutingView}
+        actionsWidth={mayChange ? "160px" : null}
+        renderExtraActions={mayChange ? (r) => (r.standard ? null : (
+          <CustomButton variant="outline" style={small} isDisabled={saving} onClick={() => setStatus(r, r.status === 1 ? 0 : 1)}>{r.status === 1 ? "Deactivate" : "Activate"}</CustomButton>
+        )) : null}
+        moduleName="routings"
+      />
 
       <Modal isOpen={!!form} onClose={() => setForm(null)} size="3xl" scrollBehavior="inside">
         <ModalOverlay />
@@ -158,6 +155,10 @@ export default function Routings() {
             <ModalHeader fontSize="md">{form.id ? `Change routing of ${form.title}` : "Add routing"}</ModalHeader>
             <ModalCloseButton isDisabled={saving} />
             <ModalBody>
+              <Text fontSize="sm" color="gray.600" mb={3}>
+                A job takes its product&apos;s routing, else its category&apos;s, else the plant&apos;s standard one. An operation its SOB asks that the routing lacks stops the job&apos;s release.
+                Which machine or job worker runs a process, and where it normally runs, is set in the Process Master.
+              </Text>
               {!form.id && (
                 <SimpleGrid columns={options.plants.length > 1 ? 3 : 2} spacing={3} mb={3}>
                   {options.plants.length > 1 && (

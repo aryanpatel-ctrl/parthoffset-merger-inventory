@@ -4,6 +4,7 @@ import { ItemUsageHooks, rowsNaming } from '../masters/item-usage-hooks';
 import { z } from 'zod';
 import { DocumentTypeRegistry } from '../../core/documents/document-types';
 import { defineLifecycle } from '../../core/documents/lifecycle';
+import { DEFAULT_GST, DEFAULT_GST_PERCENT } from './domain/direct-po-rules';
 import { SettingsService } from '../../core/settings/settings.service';
 import { MastersModule } from '../masters/masters.module';
 import { ProcurementHooks } from '../stock/procurement-hooks';
@@ -60,6 +61,7 @@ export class PurchasingModule implements OnModuleInit {
       schema: z.enum(TRANSPORT_MODES as [string, ...string[]]).nullable(), default: 'road', scopes: ['tenant', 'company', 'plant'],
     });
     // Owner decision 2026-10-20 (the current app): one RFQ per item type, asked only of that type's suppliers
+    this.settings.define({ key: DEFAULT_GST, label: 'GST % on a purchase line when neither the line nor its item has a GST rate', schema: z.number().min(0).max(28), default: DEFAULT_GST_PERCENT, scopes: ['tenant', 'company', 'plant'] });
     this.settings.define({ key: RFQ_BY_ITEM_TYPE, label: 'An RFQ is for one item type (paper, ink …) and goes only to the suppliers of that type', schema: z.boolean(), default: true, scopes: ['tenant', 'company'] });
     this.settings.define({
       key: QUOTE_LINK_GRACE_DAYS, label: 'A supplier\'s quote link works this many days after the RFQ\'s quote deadline (read-only after the deadline)', schema: z.number().int().min(0).max(365), default: 30, scopes: ['tenant', 'company'],
@@ -120,7 +122,9 @@ export class PurchasingModule implements OnModuleInit {
     });
     // POs: draft (no number yet: "Draft PO") → sent (numbered now) → partly received → received → closed; cancelled
     // before anything is received and while no GRN (or a return made from one) is still open on it. On hold is a flag
-    // on an open PO, not a status (it keeps its step, as the current app)
+    // on an open PO, not a status (it keeps its step, as the current app). Approval (owner 2026-11-17): only when an
+    // Approval Rule (Setup › Approval Rules, e.g. a PO of ₹1,00,000 or more) asks it, Send waits for it (pending
+    // approval → approved, then Send); rejected, back to draft. No rule: Send sends it, as before
     this.types.register({
       type: PO,
       label: 'PO',
@@ -131,16 +135,21 @@ export class PurchasingModule implements OnModuleInit {
         initial: 'draft',
         closed: ['received', 'closed', 'cancelled'],
         actions: {
-          send: { from: ['draft'], to: 'sent', label: 'send' },
+          submit: { from: ['draft'], to: 'pending_approval', label: 'send for approval' },
+          approve: { from: ['pending_approval'], to: 'approved', label: 'approve' },
+          reject: { from: ['pending_approval'], to: 'draft', label: 'send back', requiresReason: true },
+          send: { from: ['draft', 'approved'], to: 'sent', label: 'send' },
           receive_part: { from: ['sent', 'partially_received'], to: 'partially_received', label: 'receive' },
           receive_all: { from: ['sent', 'partially_received'], to: 'received', label: 'receive' },
           // A debit note cancelled after a dispute (S5b): what it closed short is due again
           reopen_receipt: { from: ['received', 'closed'], to: 'partially_received', label: 'open again' },
           reopen_sent: { from: ['received', 'closed', 'partially_received'], to: 'sent', label: 'open again' },
           close: { from: ['partially_received', 'received'], to: 'closed', label: 'close', requiresReason: true },
-          cancel: { from: ['draft', 'sent'], to: 'cancelled', label: 'cancel', requiresReason: true, requiresNoOpenSuccessors: true },
+          cancel: { from: ['draft', 'pending_approval', 'approved', 'sent'], to: 'cancelled', label: 'cancel', requiresReason: true, requiresNoOpenSuccessors: true },
         },
       }),
+      // No approval unless a rule asks it (an empty default: Send sends at once)
+      approval: { submit: 'submit', approve: 'approve', reject: 'reject', defaultSteps: [] },
     });
   }
 }

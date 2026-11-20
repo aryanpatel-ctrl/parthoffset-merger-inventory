@@ -63,7 +63,7 @@ export class MetaCloudWhatsApp implements WhatsAppTransport {
   readonly kind = 'meta' as const;
 
   constructor(
-    private readonly settings: { phoneNumberId: string; token: string; version: string; base: string },
+    private readonly settings: { phoneNumberId: string; token: string; version: string; base: string; names?: Readonly<Record<string, string>> },
     private readonly fetchImpl: Fetch = fetch as unknown as Fetch,
     private readonly timeoutMs = 20000,
   ) {}
@@ -110,7 +110,8 @@ export class MetaCloudWhatsApp implements WhatsAppTransport {
     if (m.buttonParam) components.push({ type: 'button', sub_type: 'url', index: '0', parameters: [{ type: 'text', text: m.buttonParam }] });
     const answer = await this.call(`${this.settings.phoneNumberId}/messages`, JSON.stringify({
       messaging_product: 'whatsapp', recipient_type: 'individual', to: m.to, type: 'template',
-      template: { name: m.template, language: { code: m.language }, components },
+      // The template's name on this account (WHATSAPP_TEMPLATE_NAMES: another approved version, e.g. one whose button opens another address)
+      template: { name: this.settings.names?.[m.template] ?? m.template, language: { code: m.language }, components },
     }), true);
     const messages = answer.messages as { id?: string }[] | undefined;
     return { messageId: messages?.[0]?.id ?? null };
@@ -143,12 +144,31 @@ export class InMemoryWhatsApp implements WhatsAppTransport {
   }
 }
 
-/** Off unless WHATSAPP_ENABLED=true; then Meta, the tests' double, or nothing (not set up) */
+/** Why a number off the test server's list got nothing */
+export const notAllowedReason = (to: string) => `Not sent: ${to} is not on this server's allowed list (WHATSAPP_ALLOWED_RECIPIENTS)`;
+
+/**
+ * Test servers only (as MAIL_ALLOWED_RECIPIENTS for email): a message goes out only to a number on the list; any other
+ * is refused before Meta, never retried, and recorded as not sent with the reason. An empty list lets everyone through
+ */
+export class GuardedWhatsApp implements WhatsAppTransport {
+  constructor(private readonly inner: WhatsAppTransport, private readonly allowed: readonly string[]) {}
+  get kind() { return this.inner.kind; }
+  get offReason() { return this.inner.offReason; }
+  async send(message: OutgoingWhatsApp): Promise<{ messageId: string | null }> {
+    const to = normalizePhone(message.to);
+    if (!this.allowed.includes(to)) throw new SendError(notAllowedReason(to || String(message.to)), false);
+    return this.inner.send(message);
+  }
+}
+
+/** Off unless WHATSAPP_ENABLED=true; then Meta, the tests' double, or nothing (not set up); a test server's allowed list around it */
 export const whatsAppTransportFor = (env: Env): WhatsAppTransport => {
+  const guarded = (t: WhatsAppTransport) => ((env.WHATSAPP_ALLOWED_RECIPIENTS ?? []).length ? new GuardedWhatsApp(t, env.WHATSAPP_ALLOWED_RECIPIENTS) : t);
   if (env.WHATSAPP_ENABLED !== 'true') return new DisabledWhatsApp(WHATSAPP_OFF);
   if (env.WHATSAPP_TRANSPORT === 'meta') {
-    return new MetaCloudWhatsApp({ phoneNumberId: env.WHATSAPP_PHONE_NUMBER_ID as string, token: env.WHATSAPP_ACCESS_TOKEN as string, version: env.WHATSAPP_API_VERSION, base: env.WHATSAPP_API_BASE });
+    return guarded(new MetaCloudWhatsApp({ phoneNumberId: env.WHATSAPP_PHONE_NUMBER_ID as string, token: env.WHATSAPP_ACCESS_TOKEN as string, version: env.WHATSAPP_API_VERSION, base: env.WHATSAPP_API_BASE, names: env.WHATSAPP_TEMPLATE_NAMES }));
   }
-  if (env.WHATSAPP_TRANSPORT === 'memory') return new InMemoryWhatsApp();
+  if (env.WHATSAPP_TRANSPORT === 'memory') return guarded(new InMemoryWhatsApp());
   return new DisabledWhatsApp();
 };

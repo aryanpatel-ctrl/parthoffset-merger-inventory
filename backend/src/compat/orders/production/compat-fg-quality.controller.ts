@@ -15,7 +15,8 @@ import type { QcReading, QcResult } from '../../../modules/manufacturing/domain/
 import { platformId } from '../../compat-ids';
 import { CompatController, oldOk } from '../../compat-http';
 import { mongoIds } from '../../compat-shapes';
-import { ownedDoc, plantFor, plantsFor, readAs, runAs, textOf } from '../orders-shared';
+import { oldPaging, ownedDoc, plantFor, plantsFor, readAs, runAs, textOf } from '../orders-shared';
+import { listAsk } from './list-ask';
 import { fileNameOf, headOf, sendPdf } from './manufacturing-prints';
 
 const READ = 'jobcardgenerate_read';
@@ -37,12 +38,17 @@ export const readingsOf = (v: unknown): Partial<QcReading>[] | undefined => (Arr
 export class CompatFgQualityController {
   constructor(private readonly db: DbService, private readonly docs: DocumentService, private readonly checks: FgQualityService, private readonly reworks: ReworkService, private readonly profiles: CompanyProfileService, private readonly audit: AuditService) {}
 
+  /**
+   * The receipts waiting for a check, and a page of the checks made: ?q=, ?status=, ?page=, ?limit=, ?plantId=; the Job
+   * Sheet style list's words too (owner 2026-11-17: ?search=, its tab as ?filter= on checkStatus, ?sort=)
+   */
   @Get()
   @RequirePermission(READ)
   async list(@Auth() who: Principal, @Query() query: Record<string, unknown>) {
     const out = await readAs(this.db, who, async (ctx) => {
       const plantIds = query.plantId ? [await plantFor(ctx, who, READ, query.plantId)] : (await plantsFor(ctx, who, READ)).map((p) => p.id);
-      return this.checks.list(ctx, { plantIds, q: textOf(query.q) });
+      const { page, limit } = oldPaging(query, 25);
+      return this.checks.list(ctx, { plantIds, ...listAsk(query, 'checkStatus'), page, limit });
     });
     return oldOk('FG Quality Checks', mongoIds(out));
   }

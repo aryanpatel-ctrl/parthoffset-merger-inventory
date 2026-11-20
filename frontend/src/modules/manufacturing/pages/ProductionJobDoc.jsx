@@ -1,44 +1,29 @@
-import { useState } from "react";
-import { useNavigate, useParams } from "react-router-dom";
+import { useEffect, useState } from "react";
+import { useLocation, useNavigate, useParams } from "react-router-dom";
 import { Helmet } from "react-helmet";
 import { Box, Flex, FormControl, FormLabel, Grid, Select, Text } from "@chakra-ui/react";
 import apiClient from "../../../api/client";
 import { usePermission } from "../../../hooks/usePermission";
-import { ProgressBar, ReasonDialog } from "../../../shared/doc";
-import DocTabs from "../../../shared/doc/DocTabs";
+import { useCustomToast } from "../../../hooks/useCustomToast";
+import { ReasonDialog } from "../../../shared/doc";
 import DocLoading from "../../../shared/doc/DocLoading";
 import DocNotFound from "../../../shared/doc/DocNotFound";
 import { useDocAction, useFlowDoc } from "../../../shared/doc/useFlowDoc";
-import { formatDate, formatNumber, timeAgo } from "../../../shared/doc/format.js";
-import { ErpCard, ErpFields, ErpGrid, ErpHeadline, ErpPageHead, ErpSection, ErpSidebar, IndicatorPill } from "../../../shared/erp";
-import { FLOW_STEPS, metaOf, useDocTrail } from "../../order/components/DocTrail";
-import JobMaterials from "../../process_approval/components/JobMaterials";
+import { formatDate, formatNumber } from "../../../shared/doc/format.js";
+import { ErpCard, ErpFields, ErpGrid, ErpHeadline, ErpPageHead, ErpSection, IndicatorPill } from "../../../shared/erp";
+import { metaOf, useDocTrail } from "../../order/components/DocTrail";
 import CloseJobDialog, { ClosureFigures } from "../components/CloseJobDialog";
-import FinishDialog from "../components/FinishDialog";
-import JobCostSheet from "../components/JobCostSheet";
-import DocTimeline from "../../../shared/doc/DocTimeline";
 import FieldsDialog from "../components/FieldsDialog";
-
-/** One figure of the dashboard: its label small, its value large */
-function Figure({ label, value, tone, testId }) {
-  return (
-    <Box data-testid={testId}>
-      <Text fontSize="xs" color="fg.subtle">{label}</Text>
-      <Text fontSize="lg" fontWeight="semibold" color={tone ?? "fg.heading"}>{value}</Text>
-    </Box>
-  );
-}
+import StatusFlowStepper from "../../inventory/components/StatusFlowStepper";
 
 const STATE = { block: ["✕", "indicator.red.fg", 0], warn: ["!", "indicator.orange.fg", 1], ok: ["✓", "indicator.green.fg", 2] };
 const ASKS = {
-  submit: { title: "Submit it as it stands?", placeholder: "Why it goes as it stands (e.g. the die comes before printing ends)", confirm: "Submit to production", color: "blue" },
+  submit: { title: "Send it as it stands?", placeholder: "Why it goes as it stands (e.g. the die comes before printing ends)", confirm: "Send for material issue", color: "blue" },
   withdraw: { title: "Take it back to open?", placeholder: "Why (e.g. press 1 is down this week)", confirm: "Back to open", color: "red", prompt: "Its Operation Cards are cancelled; it can be corrected and submitted again. Refused while material is out with it." },
   stop: { title: "Stop this job?", placeholder: "Why (e.g. client payment pending)", confirm: "Stop", color: "red", prompt: "No material goes to it and none of its steps is entered until it is opened again. What its MRs hold in the store is freed meanwhile, and held again when it is opened." },
   reopenClosed: { title: "Re-open this closed job?", placeholder: "Why (e.g. the client wants 2,000 more)", confirm: "Re-open", color: "blue", prompt: "Its MRs hold their stock again and its cancelled Operation Cards are open again. A job closed short comes back stopped: Re-open it from there." },
   leftovers: { title: "Return its leftovers?", placeholder: "Why (e.g. job closed short, 40 sheets not needed)", confirm: "Return", color: "blue", prompt: "Everything still in its work in process goes back to the store on the issue slip it came on. While the job goes on its MR asks for it again; a completed or closed job's asks for nothing more." },
 };
-/** A booking's time, short (F12) */
-const shortWhen = (at) => new Date(at).toLocaleString("en-IN", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit", hour12: false });
 /** The statuses a job closes from (ERPNext: Close) */
 // Close ends a job short (ERPNext: Close); a completed job is done and needs none
 const CLOSABLE = ["not_started", "in_process", "stopped"];
@@ -64,36 +49,45 @@ function CheckList({ items, testId }) {
  * A Job Card in production (backend/docs/manufacturing-erp-flow.md F2/F3; ERPNext: the Work Order form, owner 2026-11-13:
  * the global ERP's screens). The page head: the job, its status pill, Status ▾ (Stop, Back to open), Create ▾ (Material
  * Issue) and the one primary action (Submit to production, Start, Re-open). On the left its connections and where it came
- * from. The form: its dashboard (what stands, its progress, its linked documents), then Details (the job, what it makes,
- * its work in process, its check), Operations (its Operation Cards), Required Items (its material) and Activity
+ * from. The form: its dashboard (its stage bar, what stands, its progress), then the tabs in the order of the work (owner
+ * 2026-11-17): Overview (the job, what it makes, its check), Material (required items, its work in process, its MRs and
+ * issues), Operation Cards, Output & Quality (its receipts and checks), Cost and Activity
  */
 export default function ProductionJobDoc() {
   const { id } = useParams();
+  // View reads only; Edit shows the next-step button on top (owner 2026-11-17: as the Job Sheet list's View and Edit)
+  const editing = useLocation().pathname.includes("/manufacturing/jobs/edit/");
   const navigate = useNavigate();
   const { hasPermission } = usePermission();
+  const { showError } = useCustomToast();
   const { doc: job, error: failed, reload } = useFlowDoc(`/production-jobs/${id}`);
   const { trail } = useDocTrail(id);
   const { busy, act } = useDocAction();
   const [asking, setAsking] = useState(null);
-  const [finishing, setFinishing] = useState(false);
   const [closing, setClosing] = useState(false);
   const [returnTo, setReturnTo] = useState("stock");
   const [reprinting, setReprinting] = useState(null);
   const [stopping, setStopping] = useState(null);
+  // The step whose story is shown (none: where it stands now)
+  const [viewedStep, setViewedStep] = useState(null);
+  // A step reached or undone (sent, back to open): its story shows where it stands now
+  useEffect(() => { setViewedStep(null); }, [job?.status]);
 
-  if (failed) return <DocNotFound name="Job" backTo="/admin/manufacturing/jobs" backLabel="Back to Production Jobs" error={failed} onRetry={reload} />;
+  if (failed) return <DocNotFound name="Job" backTo="/admin/manufacturing/jobs" backLabel="Back to Work Orders" error={failed} onRetry={reload} />;
   if (!job) return <DocLoading name="job" />;
 
-  const mayChange = hasPermission("jobcardgenerate_update");
+  // Nothing is left to change on a completed or closed job (its Re-open is a rare step, in Edit's Status ▾)
+  const mayEdit = hasPermission("jobcardgenerate_update") && (!["completed", "closed"].includes(job.status) || (job.status === "closed" && !!job.reopenClosedAllowed));
+  const mayChange = editing && hasPermission("jobcardgenerate_update");
   const { status } = job;
   const check = job.check;
   const blocked = !!check && check.blocks.length > 0;
   const warns = !!check && check.warnings.length > 0;
   const post = (path, body, done, words, opts) => act(() => apiClient.post(`/production-jobs/${id}/${path}`, body ?? {}), done, words, opts);
-  const submit = (reason) => post("submit", reason ? { reason } : {}, `${job.number} submitted to production`, "Not submitted");
+  const submit = (reason) => post("submit", reason ? { reason } : {}, `${job.number} sent: its draft Material Issue waits on Issue Material`, "Not sent");
   const answer = async (reason) => {
     const kind = asking;
-    if (kind === "submit") await post("submit", { reason }, `${job.number} submitted to production`, "Not submitted", { rethrow: true });
+    if (kind === "submit") await post("submit", { reason }, `${job.number} sent: its draft Material Issue waits on Issue Material`, "Not sent", { rethrow: true });
     else if (kind === "withdraw") await post("withdraw", { reason }, `${job.number} is open again`, "Not taken back", { rethrow: true });
     else if (kind === "stop") await post("stop", { reason }, `${job.number} stopped`, "Not stopped", { rethrow: true });
     else if (kind === "reopenClosed") await post("reopen-closed", { reason }, `${job.number} re-opened`, "Not re-opened", { rethrow: true });
@@ -123,167 +117,81 @@ export default function ProductionJobDoc() {
   const mayReopenClosed = mayChange && status === "closed" && !!job.reopenClosedAllowed;
   const mayClose = mayChange && CLOSABLE.includes(status);
 
-  // Start (ERPNext: the Work Order's Start): the store's Material Issue of the job's MR, into its work in process
-  const mayIssue = hasPermission("materialIssue_create") && !!job.mainMrId && ["not_started", "in_process"].includes(status);
-  const start = () => navigate(`/admin/inventory/material-issue/new?mrId=${job.mainMrId}`);
-  // Finish (ERPNext: the Work Order's Finish): once its steps gave something, its pieces received
-  const stepsDone = job.steps?.byStatus ?? {};
-  const mayFinish = mayChange && status === "in_process" && ((stepsDone.work_in_progress ?? 0) + (stepsDone.completed ?? 0)) > 0;
-  const finish = async (body) => {
-    if (await act(() => apiClient.post(`/production-jobs/${id}/finish`, body), "Pieces received", "Not received")) setFinishing(false);
-  };
-  const primary = mayChange && status === "open" && !blocked ? { label: "Submit to production", onClick: () => (warns ? setAsking("submit") : submit()), isLoading: busy }
+  // On an open job its next step is always there (owner 2026-11-17); not ready, it says what is missing and shows the check
+  const notReady = () => { setViewedStep(1); showError("Not ready to send", check.blocks.join(". ")); };
+  const primary = mayChange && status === "open" ? { label: "Send for material issue", onClick: () => (blocked ? notReady() : warns ? setAsking("submit") : submit()), isLoading: busy }
     : mayChange && status === "stopped" ? { label: "Re-open", onClick: () => post("reopen", {}, `${job.number} opened again`, "Not opened"), isLoading: busy }
-      : mayFinish ? { label: "Finish", onClick: () => setFinishing(true) }
-        : mayIssue ? { label: status === "not_started" ? "Start" : "Send more material", onClick: start }
-          : mayReturn && ["completed", "closed"].includes(status) ? { label: "Return leftovers", onClick: () => setAsking("leftovers") }
-            : mayReopenClosed ? { label: "Re-open", onClick: () => setAsking("reopenClosed") }
-              : undefined;
+      : undefined;
   const statusMenu = mayChange ? [
     { label: "Stop…", danger: true, hidden: !["not_started", "in_process"].includes(status), onClick: () => setAsking("stop") },
     { label: "Back to open…", danger: true, hidden: !["not_started", "in_process"].includes(status), onClick: () => setAsking("withdraw") },
     { label: "Reprint…", hidden: status !== "in_process", onClick: openReprint },
     { label: "Plan on machines", hidden: !["not_started", "in_process"].includes(status), onClick: () => post("plan", {}, "Its steps are booked on their machines", "Not booked") },
     { label: "Close…", danger: true, hidden: !mayClose, onClick: () => setClosing(true) },
-    { label: "Re-open…", hidden: !mayReopenClosed || !hasLeftovers, onClick: () => setAsking("reopenClosed") },
+    // Material sent back while it still runs (rare); a finished job's leftovers go back from 5 Close-out
+    { label: "Return material to the store…", hidden: !(mayReturn && status === "in_process"), onClick: () => setAsking("leftovers") },
+    { label: "Re-open…", hidden: !mayReopenClosed, onClick: () => setAsking("reopenClosed") },
   ] : [];
-  const createMenu = [
-    { label: "Pick List", hidden: !["not_started", "in_process"].includes(status) || !job.mainMrId, onClick: () => navigate(`/admin/manufacturing/jobs/${id}/pick-list`) },
-    { label: "Material Issue", hidden: !mayIssue, onClick: start }, { label: "Production Receipt", hidden: !mayFinish, onClick: () => setFinishing(true) },
-    { label: "Return of leftovers", hidden: !mayReturn, onClick: () => setAsking("leftovers") },
-  ];
-
-  // What its last receipt found short, and leftovers still in its work in process once it is done
-  const lossWords = job.processLoss > 0 ? ` (${formatNumber(job.processLoss)} short: its process loss)` : "";
-  const leftoverWords = hasLeftovers ? " Its work in process still holds leftovers: Return leftovers sends them back to the store." : "";
-  // Pieces received and not inspected yet (a category that skips QC has none)
-  const waitingQc = Math.max(0, (job.received ?? 0) - (job.qc?.accepted ?? 0) - (job.qc?.rejected ?? 0));
-  const headline = status === "open"
-    ? (blocked ? { color: "orange", text: `Not ready to submit: ${check.blocks.join(". ")}` } : { color: "blue", text: warns ? "Ready to submit, with a warning: see its check below." : "Ready to submit to production." })
-    : status === "stopped" ? { color: "red", text: `Stopped${job.stopped?.reason ? `: ${job.stopped.reason}` : ""}. Re-open it to go on.` }
-      : status === "not_started" ? { color: "blue", text: "Submitted to production. Next: Start sends its material from the store to the job." }
-        : status === "in_process" ? { color: "yellow", text: `In production: ${formatNumber(job.received ?? 0)} of ${formatNumber(job.pieces)} pieces received. Enter each step on its Operation Card; Finish receives the pieces.` }
-          : status === "completed" ? (waitingQc > 0
-            ? { color: "orange", text: `Completed: ${formatNumber(job.received ?? 0)} pieces received${lossWords}, ${formatNumber(waitingQc)} waiting for their QC. Inspect them (FG Quality Checks).${leftoverWords}` }
-            : { color: "green", text: `Completed: ${formatNumber(job.received ?? 0)} pieces received${lossWords}, ${formatNumber(job.qc?.accepted ?? 0)} accepted${job.qc?.rejected ? `, ${formatNumber(job.qc.rejected)} rejected` : ""}. They are dispatched from the order's finished goods.${leftoverWords}` })
-            : status === "closed" ? { color: "blue", text: `Closed${job.closure?.reason ? `: ${job.closure.reason}` : ""}. Its figures are frozen as they stood.${leftoverWords}${job.reopenClosedAllowed ? " Re-open it to change anything." : ""}` } : null;
-
-  const byStatus = job.steps?.byStatus ?? {};
   const conn = job.connections ?? { mrs: [], issues: [], operationCards: 0 };
-  const live = (xs) => (xs ?? []).filter((x) => x.status !== "cancelled");
   const idOf = (x) => x._id ?? x.id;
-  // Where it came from in the order flow (the job itself left out), each opening its page
-  const flow = (trail?.flow || []).filter((d) => d.depth !== 0 && FLOW_STEPS.some((s) => s.type === d.docType))
-    // Each once (the flow reaches an order by more than one path), in the flow's order
-    .filter((d, i, all) => all.findIndex((x) => (x._id ?? x.id) === (d._id ?? d.id)) === i)
-    .sort((a, b) => FLOW_STEPS.findIndex((s) => s.type === a.docType) - FLOW_STEPS.findIndex((s) => s.type === b.docType));
-  const stepOf = (type) => FLOW_STEPS.find((s) => s.type === type);
-  const checks = status === "open" ? check?.items : job.submitted?.checks;
   const productNames = [...new Set(job.products.map((p) => p.productName))].join(", ");
+  // A cancelled Job Card never went to the floor: it stands at its first step, drawn cancelled
+  const cancelled = status === "cancelled";
+  const sent = status !== "open" && !cancelled;
+  const made = metaOf(trail, { by: null, at: null }).find((m) => m.key === "created") ?? metaOf(trail, { by: null, at: null })[0];
 
-  const dashboard = (
-    <ErpCard mb={4} p={{ base: 3, md: 5 }} testId="job-dashboard">
-      {headline && <Box mb={4}><ErpHeadline color={headline.color} testId="job-headline">{headline.text}</ErpHeadline></Box>}
-      <Grid templateColumns={{ base: "1fr", md: "1fr 1fr" }} gap={6} mb={4}>
-        <ProgressBar label="Pieces" unit="Pcs" total={job.pieces} testId="job-progress" parts={[
-          { key: "received", label: "received", value: job.received ?? 0, color: "green" },
-          { key: "lost", label: "process loss", value: job.processLoss ?? 0, color: "red" },
-        ]} />
-        <ProgressBar label="Operation Cards" total={job.steps.total} testId="steps-progress" parts={[
-          { key: "completed", label: "completed", value: byStatus.completed ?? 0, color: "green" },
-          { key: "running", label: "in progress", value: byStatus.work_in_progress ?? 0, color: "orange" },
-          { key: "held", label: "on hold", value: byStatus.on_hold ?? 0, color: "yellow" },
-        ]} />
-      </Grid>
-      <Grid templateColumns={{ base: "1fr 1fr", md: "repeat(5, 1fr)" }} gap={6} pt={4} borderTop="1px solid" borderColor="border.default" data-testid="job-figures">
-        <Figure label="To make" value={`${formatNumber(job.pieces)} Pcs`} />
-        <Figure label="Received" value={formatNumber(job.received ?? 0)} />
-        <Figure label="Process loss" value={formatNumber(job.processLoss ?? 0)} tone={job.processLoss ? "indicator.red.fg" : undefined} testId="job-loss" />
-        <Figure label="Accepted by QC" value={formatNumber(job.qc?.accepted ?? 0)} />
-        <Figure label="Rejected by QC" value={formatNumber(job.qc?.rejected ?? 0)} tone={job.qc?.rejected ? "indicator.red.fg" : undefined} />
-      </Grid>
-    </ErpCard>
-  );
+  // Its three steps (owner 2026-11-17): Open, Ready (its check passes), Sent for material issue (the last; a draft
+  // Material Issue then waits on 2 Issue Material). What happens after is on the stage pages, not here
+  const current = sent ? 3 : blocked || cancelled ? 1 : 2;
+  const steps = [
+    cancelled ? { step: 1, label: "Cancelled", status: "rejected" } : { step: 1, label: "Open", status: "open" },
+    { step: 2, label: "Ready", status: "ready" },
+    { step: 3, label: "Sent for material issue", status: "sent" },
+  ];
+  const viewed = viewedStep ?? current;
+  const issues = (conn.issues ?? []).filter((i) => i.status !== "cancelled");
+  const stepInfo = {
+    1: (
+      <Box data-testid="step-info-open">
+        <Text fontSize="sm" color="fg.muted">{made?.text ? `${made.text}${made.at ? ` · ${formatDate(made.at)}` : ""}` : "Made from its Job Card."}</Text>
+        <Text fontSize="sm" color={blocked ? "indicator.orange.fg" : "fg.muted"} mt={1} mb={blocked ? 2 : 0}>{blocked ? "Not ready yet: what is missing is marked ✕ below." : "Its check passes."}</Text>
+        {blocked && check?.items && <CheckList items={check.items} testId="submit-check" />}
+      </Box>
+    ),
+    2: (
+      <Box data-testid="step-info-ready">
+        {!sent && check?.items && <CheckList items={check.items} testId="submit-check" />}
+        {sent && (
+          <>
+            {job.submitted?.warningReason && <Text fontSize="sm" color="fg.muted" mb={2}>{`Sent with a warning: ${job.submitted.warningReason}`}</Text>}
+            {job.submitted?.checks && <CheckList items={job.submitted.checks} testId="submitted-check" />}
+          </>
+        )}
+      </Box>
+    ),
+    3: (
+      <Box data-testid="step-info-sent">
+        {!sent ? <Text fontSize="sm" color="fg.muted">Not sent yet. Send for material issue makes a draft Material Issue of its MR; it waits on 2 Issue Material for the store.</Text> : (
+          <>
+            <Text fontSize="sm" color="fg.muted" mb={2}>{`Sent${job.submitted?.at ? ` ${formatDate(job.submitted.at)}` : ""}${job.submitted?.by ? ` by ${job.submitted.by}` : ""}.`}</Text>
+            {issues.length === 0 ? <Text fontSize="sm" color="fg.subtle">No Material Issue: nothing was left to send from the store.</Text> : (
+              <ErpGrid testId="job-issues" rows={issues} rowKey={idOf} onRowClick={(i) => navigate(`/admin/inventory/material-issue/${idOf(i)}`)} columns={[
+                { key: "number", label: "Material Issue", render: (i) => <Text as="span" fontWeight="medium">{i.number}</Text> },
+                { key: "status", label: "Status", render: (i) => <IndicatorPill type="issue" doc={{ issueStatus: i.status }} /> },
+              ]} />
+            )}
+          </>
+        )}
+      </Box>
+    ),
+  };
 
-  const details = (
-    <Box>
-      <ErpSection title="Job">
-        <ErpFields columns={[
-          [
-            { label: "Job Card", value: job.number },
-            { label: "Customer", value: job.customers.join(", ") },
-            { label: "Product", value: productNames },
-            { label: "Press", value: job.press },
-          ],
-          [
-            { label: "Pieces to make", value: `${formatNumber(job.pieces)} Pcs` },
-            { label: "Good sheets", value: formatNumber(job.sheets) },
-            { label: "Sheets from store", value: `${formatNumber(job.paperSheets)} (cut ${job.paperCut})` },
-            { label: "Paper", value: job.paperName },
-            { label: "Actual start", value: job.actualStart ? shortWhen(job.actualStart) : "Not started", testId: "job-actual-start" },
-            { label: "Actual end", value: job.actualEnd ? shortWhen(job.actualEnd) : "" },
-            { label: "Lead time", value: job.leadMinutes ? (job.leadMinutes >= 1440 ? `${formatNumber(Math.round(job.leadMinutes / 144) / 10)} days` : `${formatNumber(Math.round(job.leadMinutes / 6) / 10)} hours`) : "" },
-          ],
-        ]} />
-      </ErpSection>
-      <ErpSection title="What it makes">
-        <ErpGrid testId="job-products" rows={job.products} rowKey={(p, i) => `${p.sobNumber}-${i}`} columns={[
-          { key: "sobNumber", label: "SOB" }, { key: "orderNumber", label: "Order" }, { key: "productName", label: "Product" },
-          { key: "ups", label: "UPS", isNumeric: true }, { key: "pieces", label: "Pieces", isNumeric: true, render: (p) => formatNumber(p.pieces) },
-          { key: "stopped", label: "", render: (p) => (
-            <Flex gap={2} align="center" justify="flex-end">
-              {p.stopped && <Text as="span" fontSize="xs" color="indicator.red.fg">{`Stopped: ${p.stopped.reason}`}</Text>}
-              {mayChange && job.products.length > 1 && ["not_started", "in_process", "stopped"].includes(status) && (
-                <Text as="button" type="button" fontSize="xs" color="fg.link" onClick={() => setStopping(p)} data-testid={`product-${p.stopped ? "resume" : "stop"}-${p.sobNumber}`}>{p.stopped ? "Resume" : "Stop…"}</Text>
-              )}
-            </Flex>
-          ) },
-        ]} />
-      </ErpSection>
-      <ErpSection title="Reprints" hidden={!job.reprints?.length}>
-        <ErpGrid testId="job-reprints" rows={job.reprints ?? []} rowKey={(r) => r._id ?? r.id} columns={[
-          { key: "at", label: "Asked", render: (r) => formatDate(r.at) }, { key: "sheets", label: "Sheets", isNumeric: true, render: (r) => formatNumber(r.sheets) },
-          { key: "reason", label: "Reason", render: (r) => `${r.reason}${r.note ? ` (${r.note})` : ""}` },
-          { key: "mr", label: "Its MR", render: (r) => (r.mrNumber ? `${r.mrNumber} · ${String(r.mrStatus ?? "").replace(/_/g, " ")}` : "") },
-        ]} />
-      </ErpSection>
-      <ErpSection title="Frozen at close" hidden={!job.closure}
-        right={job.closure && <Text fontSize="xs" color="fg.subtle">{`Closed ${formatDate(job.closure.at)}${job.closure.by ? ` by ${job.closure.by}` : ""}`}</Text>}>
-        <ClosureFigures figures={job.closure?.figures} testId="job-closure" />
-      </ErpSection>
-      <ErpSection title="In its work in process" hidden={!job.wip?.length}>
-        <ErpGrid testId="job-wip" rows={job.wip ?? []} rowKey={(w, i) => `${w.itemName}-${w.batch}-${i}`} columns={[
-          { key: "itemName", label: "Material" }, { key: "batch", label: "Batch", render: (w) => w.batch || "—" },
-          { key: "quantity", label: "Quantity", isNumeric: true, render: (w) => `${formatNumber(w.quantity)} ${w.uom}` },
-        ]} />
-      </ErpSection>
-      <ErpSection title={status === "open" ? "Ready to submit?" : "Check at submit"} collapsible defaultOpen
-        right={job.submitted && <Text fontSize="xs" color="fg.subtle">{`Submitted ${formatDate(job.submitted.at)}${job.submitted.by ? ` by ${job.submitted.by}` : ""}`}</Text>}>
-        {job.submitted?.warningReason && status !== "open" && <Text fontSize="sm" color="fg.muted" mb={2}>{`Warning accepted: ${job.submitted.warningReason}`}</Text>}
-        {checks && <CheckList items={checks} testId={status === "open" ? "submit-check" : "submitted-check"} />}
-      </ErpSection>
-    </Box>
-  );
-
-  const operations = (
-    <Box px={{ base: 3, md: 5 }} py={4} data-testid="operation-cards">
-      {job.operations.length === 0 ? <Text fontSize="sm" color="fg.subtle">Its Operation Cards are made when it is submitted to production, one for each step of its routing.</Text> : (
-        <ErpGrid rows={job.operations} rowTestId={(o) => `opc-${o.seq}`} onRowClick={(o) => navigate(`/admin/manufacturing/operation-cards/${o._id ?? o.id}`)} columns={[
-          { key: "number", label: "Operation Card", render: (o) => <Text as="span" fontWeight="medium">{o.number}</Text> },
-          { key: "label", label: "Operation", render: (o) => [o.label, o.side, o.sobNumber, o.kind === "corrective" ? "corrective" : o.kind === "rework" ? "rework" : null].filter(Boolean).join(" · ") },
-          { key: "machine", label: "Workstation", render: (o) => o.machineName || (o.outside ? "Outside" : "—") },
-          { key: "in", label: "For quantity", isNumeric: true, render: (o) => `${formatNumber(o.plannedIn)} ${o.unitIn}` },
-          { key: "allowance", label: "Waste allowed", isNumeric: true, render: (o) => formatNumber(o.allowance) },
-          { key: "out", label: "Gives", isNumeric: true, render: (o) => `${formatNumber(o.plannedOut)} ${o.unitOut}` },
-          { key: "minutes", label: "Minutes", isNumeric: true, render: (o) => (o.setupMinutes || o.runMinutes ? formatNumber(Math.round((o.setupMinutes ?? 0) + (o.runMinutes ?? 0))) : "") },
-          { key: "booked", label: "Booked", render: (o) => (o.plannedStart ? <Text as="span" fontSize="xs" whiteSpace="nowrap">{`${shortWhen(o.plannedStart)} – ${shortWhen(o.plannedEnd)}`}</Text> : <Text as="span" fontSize="xs" color="fg.subtle">—</Text>) },
-          { key: "status", label: "Status", render: (o) => <IndicatorPill type="operationCard" doc={o} /> },
-        ]} />
-      )}
-    </Box>
-  );
-
-  const activity = <DocTimeline docId={id} testId="job-activity" />;
+  const headline = status === "open"
+    ? (blocked ? { color: "orange", text: `Not ready: ${check.blocks.join(". ")}` } : { color: "blue", text: warns ? "Ready, with a warning: see step 2." : "Ready: send it for material issue." })
+    : status === "stopped" ? { color: "red", text: `Stopped${job.stopped?.reason ? `: ${job.stopped.reason}` : ""}. Re-open it to go on.` }
+      : cancelled ? { color: "gray", text: "Cancelled on its Job Card: it never went to the floor." }
+      : status === "closed" ? { color: "blue", text: `Closed${job.closure?.reason ? `: ${job.closure.reason}` : ""}.${(job.wip ?? []).length ? " Its leftovers are returned from Close-out › Leftovers to Return." : ""}` }
+        : { color: "green", text: "Sent for material issue. The job goes on from 2 Issue Material, then the Shop Floor." };
 
   const ask = asking ? ASKS[asking] : null;
   return (
@@ -293,53 +201,68 @@ export default function ProductionJobDoc() {
         title={job.number}
         indicator={<span data-testid="job-status"><IndicatorPill type="job" doc={job} /></span>}
         subtitle={[job.customers.join(", "), productNames].filter(Boolean).join(" · ")}
-        primary={primary}
-        menus={[{ label: "Status", items: statusMenu }, { label: "Create", items: createMenu }]}
-        more={[{ label: "Open Job Card", onClick: () => navigate(`/admin/job-card-generate/view/${id}`) }, { label: "Reload", onClick: reload }]}
+        primary={editing ? primary : undefined}
+        secondary={!editing && mayEdit ? [{ label: "Edit", onClick: () => navigate(`/admin/manufacturing/jobs/edit/${id}`) }] : []}
+        menus={editing ? [{ label: "Status", items: statusMenu }] : []}
         busy={busy}
       />
-      <Flex gap={6} px={{ base: 3, md: 5 }} py={4} direction={{ base: "column", lg: "row" }} align="start">
-        <ErpSidebar side="right" testId="job-sidebar"
-          groups={[
-            { label: "Material", count: conn.mrs.length + conn.issues.length, empty: "No MR yet",
-              action: mayIssue ? { label: "+ Issue", onClick: start } : undefined,
-              items: [
-                ...conn.mrs.map((m) => ({ key: idOf(m), label: m.number, sub: "Material Requisition", status: { type: "mr", doc: { mrStatus: m.status } }, to: `/admin/inventory/material-requisition/${idOf(m)}` })),
-                ...conn.issues.map((i) => ({ key: idOf(i), label: i.number, sub: "Material Issue", status: { type: "issue", doc: { issueStatus: i.status } }, to: `/admin/inventory/material-issue/${idOf(i)}` })),
-              ] },
-            { label: "Production", count: conn.operationCards + live(conn.receipts).length, empty: "Its Operation Cards come with Submit to production",
-              action: mayFinish ? { label: "+ Receipt", onClick: () => setFinishing(true) } : undefined,
-              items: [
-                ...(conn.operationCards ? [{ key: "opc", label: "Operation Cards", count: conn.operationCards, to: `/admin/manufacturing/operation-cards?q=${encodeURIComponent(job.number)}` }] : []),
-                ...(conn.receipts ?? []).map((r) => ({ key: idOf(r), label: r.number, sub: `Production Receipt · ${formatNumber(r.pieces)} pcs`, status: { type: "productionReceipt", doc: r }, to: `/admin/manufacturing/receipts/${idOf(r)}` })),
-              ] },
-            { label: "Quality", count: live(job.qc?.checks).length, empty: "Nothing inspected yet",
-              items: (job.qc?.checks ?? []).map((c) => ({ key: idOf(c), label: c.number, sub: `${formatNumber(c.accepted)} accepted · ${formatNumber(c.rejected)} rejected`, status: { type: "fgQualityCheck", doc: c }, to: `/admin/manufacturing/quality/${idOf(c)}` })) },
-            { label: "Job work", count: (conn.challans ?? []).length || undefined,
-              items: (conn.challans ?? []).map((c) => ({ key: idOf(c), label: c.number, sub: "Job Work Challan", status: { type: "jobWork", doc: c }, to: `/admin/manufacturing/job-work/${idOf(c)}` })) },
-            { label: "Downtime", count: (conn.downtime ?? []).length || undefined,
-              items: (conn.downtime ?? []).map((d) => ({ key: idOf(d), label: d.number, status: { type: "downtime", doc: d }, to: `/admin/manufacturing/downtime/${idOf(d)}` })) },
-            { label: "Came from", items: [
-              ...flow.map((d) => ({ key: idOf(d), label: `${d.label || d.number || ""}`, sub: stepOf(d.docType)?.name ?? d.docType, to: stepOf(d.docType)?.page ? stepOf(d.docType).page(idOf(d)) : undefined })),
-              { key: "jc", label: job.number, sub: "Job Card (its plan)", to: `/admin/job-card-generate/view/${id}` },
-            ] },
-          ]}
-          meta={metaOf(trail, { by: null, at: null }).map((m) => ({ key: m.key, text: `${m.text}${m.at ? ` · ${timeAgo(m.at)}` : ""}` }))}
-        />
-        <Box flex="1" minW={0} w="100%">
-          {dashboard}
-          <ErpCard>
-            <DocTabs stickyTop="64px" tabs={[
-              { key: "details", label: "Details", content: details },
-              { key: "operations", label: `Operation Cards${job.operations.length ? ` (${job.operations.length})` : ""}`, content: operations },
-              { key: "material", label: "Required Items", content: <Box px={{ base: 3, md: 5 }} py={4}><JobMaterials jobCardId={id} /></Box> },
-              { key: "cost", label: "Cost", content: <JobCostSheet jobId={id} jobStatus={status} /> },
-              { key: "activity", label: "Activity", content: activity },
+      <Box px={{ base: 3, md: 5 }} py={4} maxW="1200px">
+        <ErpCard mb={4} p={{ base: 3, md: 5 }} testId="job-dashboard">
+          {/* Its own steps; each opens what happened there (owner 2026-11-17: the bar is touchable) */}
+          <Box data-testid="job-steps" data-step={current} data-viewed={viewed}>
+            <StatusFlowStepper steps={steps} currentStep={current} currentStatus={status === "cancelled" ? "cancelled" : status}
+              onStepClick={(st) => setViewedStep(st.step)} isStepClickable={(n) => n <= current} activeViewStep={viewedStep} />
+          </Box>
+          <Box mt={3} p={3} bg="bg.subtle" borderRadius="md" data-testid="step-info">
+            <Text fontSize="xs" fontWeight="semibold" color="fg.subtle" textTransform="uppercase" mb={2}>{steps[viewed - 1].label}</Text>
+            {stepInfo[viewed]}
+          </Box>
+          {headline && <Box mt={4}><ErpHeadline color={headline.color} testId="job-headline">{headline.text}</ErpHeadline></Box>}
+        </ErpCard>
+        <ErpCard>
+          <ErpSection title="Work Order details">
+            <ErpFields columns={[
+              [
+                { label: "Job Card", value: job.number },
+                { label: "Customer", value: job.customers.join(", ") },
+                { label: "Product", value: productNames },
+                { label: "Press", value: job.press },
+              ],
+              [
+                { label: "Pieces to make", value: `${formatNumber(job.pieces)} Pcs` },
+                { label: "Good sheets", value: formatNumber(job.sheets) },
+                { label: "Sheets from store", value: `${formatNumber(job.paperSheets)} (cut ${job.paperCut})` },
+                { label: "Paper", value: job.paperName },
+              ],
             ]} />
-          </ErpCard>
-        </Box>
-      </Flex>
-      <FinishDialog isOpen={finishing} onClose={() => setFinishing(false)} job={job} onSave={finish} busy={busy} />
+          </ErpSection>
+          <ErpSection title="What it makes">
+            <ErpGrid testId="job-products" rows={job.products} rowKey={(p, i) => `${p.sobNumber}-${i}`} columns={[
+              { key: "sobNumber", label: "SOB" }, { key: "orderNumber", label: "Order" }, { key: "productName", label: "Product" },
+              { key: "ups", label: "UPS", isNumeric: true }, { key: "pieces", label: "Pieces", isNumeric: true, render: (p) => formatNumber(p.pieces) },
+              { key: "stopped", label: "", render: (p) => (
+                <Flex gap={2} align="center" justify="flex-end">
+                  {p.stopped && <Text as="span" fontSize="xs" color="indicator.red.fg">{`Stopped: ${p.stopped.reason}`}</Text>}
+                  {mayChange && job.products.length > 1 && ["not_started", "in_process", "stopped"].includes(status) && (
+                    <Text as="button" type="button" fontSize="xs" color="fg.link" onClick={() => setStopping(p)} data-testid={`product-${p.stopped ? "resume" : "stop"}-${p.sobNumber}`}>{p.stopped ? "Resume" : "Stop…"}</Text>
+                  )}
+                </Flex>
+              ) },
+            ]} />
+          </ErpSection>
+          <ErpSection title="Reprints" hidden={!job.reprints?.length}>
+            <ErpGrid testId="job-reprints" rows={job.reprints ?? []} rowKey={(r) => r._id ?? r.id} columns={[
+              { key: "at", label: "Asked", render: (r) => formatDate(r.at) }, { key: "sheets", label: "Sheets", isNumeric: true, render: (r) => formatNumber(r.sheets) },
+              { key: "reason", label: "Reason", render: (r) => `${r.reason}${r.note ? ` (${r.note})` : ""}` },
+              { key: "mr", label: "Its MR", render: (r) => (r.mrNumber ? `${r.mrNumber} · ${String(r.mrStatus ?? "").replace(/_/g, " ")}` : "") },
+            ]} />
+          </ErpSection>
+          <ErpSection title="Frozen at close" hidden={!job.closure}
+            right={job.closure && <Text fontSize="xs" color="fg.subtle">{`Closed ${formatDate(job.closure.at)}${job.closure.by ? ` by ${job.closure.by}` : ""}`}</Text>}>
+            <ClosureFigures figures={job.closure?.figures} testId="job-closure" />
+          </ErpSection>
+        </ErpCard>
+      </Box>
       <FieldsDialog isOpen={!!reprinting} onClose={() => setReprinting(null)} title={`Reprint on ${job.number}`} testId="reprint-dialog" busy={busy} saveLabel="Ask the reprint"
         prompt="Their paper and inks go on a supplementary MR for the store's review; its finished steps open again for their second pass, keeping what they counted."
         fields={[

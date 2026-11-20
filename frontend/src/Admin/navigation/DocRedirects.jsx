@@ -6,6 +6,15 @@ import { Navigate, useLocation, useParams } from "react-router-dom";
  *   <base>/edit/:id -> <base>/:id
  * Used by the route registry (inventoryDoc with docPage: true). `?viewId=` on the list is redirected by the list page.
  */
+/** A page that moved: its old address goes to its new one (the search kept) */
+export const redirectTo = (to) => {
+  function RedirectTo() {
+    const { search } = useLocation();
+    return <Navigate to={`/admin${to}${search}`} replace />;
+  }
+  return RedirectTo;
+};
+
 export const redirectToNew = (base) => {
   function RedirectToNew() {
     const { search } = useLocation();

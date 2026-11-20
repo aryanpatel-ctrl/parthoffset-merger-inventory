@@ -241,6 +241,7 @@ export const oldSob = (s: PlatformSob, m: Masters, quantityLogs: QuantityLog[] =
     pesting: s.pestingId ? (m.options.get(s.pestingId)?.name ?? '') : '',
     backToBackPesting: yesNo(s.backToBackPesting),
     windowPesting: yesNo(s.windowPesting),
+    otherOperations: s.otherOperations ?? [],
     deliveryAt: order.deliveryAt,
     deliveryAtAddress: order.deliveryAtAddress,
     extraNotes: order.extraNotes,

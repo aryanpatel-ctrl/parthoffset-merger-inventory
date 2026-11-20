@@ -164,6 +164,9 @@ export default function ListingLayout({
   // (?page=3&q=steel), so Back / reload / a link shows the same view, and the list's last URL is
   // remembered for the session (the sidebar and the route reopen it). Off: state lives in memory only.
   urlState = false,
+  // The Job Sheet Preparation look whatever the list's address (owner 2026-11-17: the manufacturing lists, some of which
+  // read an /inventory address): its toolbar, Actions ⋮, no ID column
+  jobSheetStyle = false,
   ...props
 }) {
   const { pathname } = useLocation();
@@ -182,7 +185,7 @@ export default function ListingLayout({
   const queryMode = Array.isArray(queryKey) && queryKey.length > 0;
   // Inventory / manufacturing lists (OUR branch: query mode / URL state / an inventory endpoint) keep their own
   // list look and behaviour; every other list gets the TEAM's
-  const ownListStyle = queryMode || urlState || /\/(inventory|manufacturing)(\/|\?|$)/.test(String(url || ""));
+  const ownListStyle = !jobSheetStyle && (queryMode || urlState || /\/(inventory|manufacturing)(\/|\?|$)/.test(String(url || "")));
   // TEAM lists never show the ID column (TEAM's ListingLayout stopped passing showId on, even where a page asks)
   const finalShowId = ownListStyle ? showId ?? true : false;
   const finalShowEmpty = showEmpty ?? ownListStyle;

@@ -9,6 +9,7 @@ import { CompatController, oldOk } from '../../compat-http';
 import { platformId } from '../../compat-ids';
 import { mongoIds } from '../../compat-shapes';
 import { optionalIdIn, read, run } from '../shared';
+import { masterListAsk, pageOfRows } from './master-list-ask';
 
 const ORG = 'org_manage';
 const text = (v: unknown) => (typeof v === 'string' ? v : undefined);
@@ -85,11 +86,18 @@ export class CompatShiftsController {
     plantId: (await optionalIdIn(ctx.tx, plants, body?.plantId || null, 'Plant not found')) ?? undefined, name: text(body?.name), startsAt: text(body?.startsAt), endsAt: text(body?.endsAt), reason: text(body?.reason),
   });
 
-  /** ?status=all: inactive ones too */
+  /**
+   * ?status=all: inactive ones too (every row, as the old screen read them). The Job Sheet style list's words (owner
+   * 2026-11-17): its tab as ?filter= on shiftStatus (active, inactive), ?search= (a name or plant), ?sort=, a page of them
+   */
   @Get()
   @RequirePermission('shift_read')
-  async list(@Auth() who: Principal, @Query('status') status?: string) {
-    return oldOk('Shifts', await read(this.db, who, async (ctx) => mongoIds(await this.shifts.list(ctx, status ? { status } : {}))));
+  async list(@Auth() who: Principal, @Query() query: Record<string, unknown>) {
+    const ask = masterListAsk(query, 'shiftStatus');
+    const status = text(query.status);
+    return oldOk('Shifts', await read(this.db, who, async (ctx) => mongoIds(ask.layout
+      ? pageOfRows(await this.shifts.list(ctx, { status, statuses: ask.statuses, q: ask.q, sort: ask.sort }), query)
+      : await this.shifts.list(ctx, status ? { status } : {}))));
   }
 
   @Post()

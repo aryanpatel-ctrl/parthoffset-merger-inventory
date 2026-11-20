@@ -2,6 +2,9 @@ import { TOOL_KINDS } from '../../masters/domain/production-masters';
 import { PROCESS_OPTION_KINDS } from '../../masters/process-options.service';
 import { STEP_KINDS } from '../../process-steps/domain/process-step-rules';
 
+/** The tool kinds with rights of their own: the plates' are their process steps' (printingPlate_*, coatingPlate_*) */
+const MASTER_TOOL_KINDS = Object.values(TOOL_KINDS).filter((k) => !Object.values(STEP_KINDS).some((st) => st.right === k.right));
+
 /**
  * The rights the platform checks (domain: no database), for the role screens: each with its module and what it
  * allows, and an "_own" right with the right it goes with (acting on your own document: approving the MR you raised,
@@ -31,7 +34,7 @@ const own = (module: string, base: string, label: string): RightDef => ({ key: `
 export const MASTER_PICK_RIGHTS: readonly [string, string][] = [
   ['paperType', 'paper types'], ['category', 'categories'], ['orderMode', 'order modes'], ['client', 'clients'], ['product', 'products'], ['machine', 'machines'],
   ...Object.entries(PROCESS_OPTION_KINDS).map(([kind, label]): [string, string] => [kind, `${label.toLowerCase()}s`]),
-  ...Object.values(TOOL_KINDS).map((k): [string, string] => [k.right, `${k.label.toLowerCase()}s`]),
+  ...MASTER_TOOL_KINDS.map((k): [string, string] => [k.right, `${k.label.toLowerCase()}s`]),
 ];
 
 export const RIGHTS: RightDef[] = [
@@ -76,12 +79,11 @@ export const RIGHTS: RightDef[] = [
     ['reason_read', 'See the shop floor\'s reasons (waste, downtime, QC reject, close short, reprint)'], ['reason_create', 'Create reasons'], ['reason_update', 'Edit reasons'],
     ['shift_read', 'See shifts'], ['shift_create', 'Create shifts'], ['shift_update', 'Edit shifts'],
     ['floorPerson_read', 'See shop-floor people'], ['floorPerson_create', 'Add shop-floor people'], ['floorPerson_update', 'Edit shop-floor people'],
-    ['materialRule_read', 'See material rules (the film, foil, varnish, glue and plates an operation uses)'], ['materialRule_create', 'Create material rules'], ['materialRule_update', 'Edit material rules'], ['materialRule_approve', 'Approve material rules, so jobs read them'],
     ['operationStandard_read', 'See the standard values per operation (speed, make-ready time and waste, running waste)'],
     ['operationStandard_update', 'Set the standard values per operation and load the manufacturing starting values'],
   ]),
   ...Object.entries(PROCESS_OPTION_KINDS).flatMap(([kind, label]) => kindRights('Masters', kind, `${label.toLowerCase()}s`, ['read', 'create', 'update'])),
-  ...Object.values(TOOL_KINDS).flatMap((k) => kindRights('Masters', k.right, `${k.label.toLowerCase()}s`, ['read', 'create', 'update'])),
+  ...MASTER_TOOL_KINDS.flatMap((k) => kindRights('Masters', k.right, `${k.label.toLowerCase()}s`, ['read', 'create', 'update'])),
   // The masters the screens' app shell loads for everyone signed in (lead decision 2026-11-01, as item_pick and
   // supplier_pick): every role holds them; they give the active rows' names and codes only, the records still need _read
   ...MASTER_PICK_RIGHTS.map(([right, label]): RightDef => ({ key: `${right}_pick`, module: 'Masters', label: `Pick ${label} in forms: the names of active ones` })),
@@ -111,6 +113,7 @@ export const RIGHTS: RightDef[] = [
     ['quotationReview_read', 'See quotation reviews'], ['quotationReview_approve', 'Choose suppliers in quotation reviews'],
     ['purchaseOrder_read', 'See POs'], ['purchaseOrder_create', 'Make a PO from an earlier quote (no new RFQ)'], ['purchaseOrder_update', 'Edit, hold and cancel POs'],
     ['purchaseOrder_send', 'Send POs, send them again, remind the supplier of an overdue delivery'],
+    ['purchaseOrder_approve', 'Approve POs an Approval Rule stops (e.g. above an amount)'],
     ['grn_read', 'See GRNs and gate entries'], ['grn_create', 'Receive goods (GRNs) and record deliveries at the gate'], ['grn_qc', 'Record QC (and reset a QC not posted), retests and expiry extensions'],
     ['grn_post', 'Post GRNs to stock after their QC'],
     ['purchaseReturn_read', 'See purchase returns'], ['purchaseReturn_update', 'Send purchase returns'], ['purchaseReturn_resolve', "Review rejected goods, record the supplier's decision"],

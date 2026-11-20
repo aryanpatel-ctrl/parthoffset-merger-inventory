@@ -1,60 +1,69 @@
-import { useEffect, useState } from "react";
-import { useNavigate } from "react-router-dom";
+import { useState } from "react";
 import { Helmet } from "react-helmet";
-import { Box, Flex, Icon, Input, InputGroup, InputLeftElement, Skeleton, Text } from "@chakra-ui/react";
-import { BiSearchAlt } from "react-icons/bi";
-import apiClient from "../../../api/client";
+import { Text } from "@chakra-ui/react";
+import ListingLayout from "../../../Admin/layouts/ListingLayout";
+import { usePermission } from "../../../hooks/usePermission";
 import { formatDate, formatMoney, formatNumber } from "../../../shared/doc/format.js";
-import { ErpCard, ErpGrid, ErpPageHead, ErpStatusFilter, IndicatorPill } from "../../../shared/erp";
+import { StatusBadge, StatusTabs } from "../components/JobSheetParts";
 
-const TABS = [["out", "At job workers"], ["received", "Received"], ["cancelled", "Cancelled"], ["", "All"]];
+const serverUrl = import.meta.env.VITE_SERVER_URL;
+
+/** One tab per status (owner 2026-11-17: the tabs a Job Work Challan needs, no status dropdown), in the order of the work */
+const TABS = {
+  all: { label: "All", color: "#275B9B", statuses: ["sent", "partly_received", "received"] },
+  sent: { label: "At job worker", color: "#3182CE", statuses: ["sent"] },
+  partly_received: { label: "Partly received", color: "#805AD5", statuses: ["partly_received"] },
+  received: { label: "Received", color: "#1BC5BD", statuses: ["received"] },
+  cancelled: { label: "Cancelled", color: "#4A5568", statuses: ["cancelled"] },
+};
 
 /**
- * Job Work Challans (backend/docs/manufacturing-erp-flow.md section 5): what went to job workers and is still there
- * (overdue first: section 143's year), received, cancelled. A row opens the challan; a challan is made from an outside
- * step's Operation Card
+ * Job Work Challans (backend/docs/manufacturing-erp-flow.md section 5; owner 2026-11-17: as Work Orders, the Job Sheet
+ * Preparation list): what went to job workers for an outside step and what came back, overdue first (section 143's year).
+ * The search box, one tab per status, the table, and each row's Actions: View (the challan, read only) and Edit (the
+ * challan with its next step on top: Record inward). Edit is greyed out once it is cancelled. No Create here: a challan is
+ * made from an outside step's Operation Card (Create ▾ Job Work Challan). Its value is the GST taxable value (ITC-04)
  */
 export default function JobWorkChallans() {
-  const navigate = useNavigate();
-  const [tab, setTab] = useState("out");
-  const [q, setQ] = useState("");
-  const [data, setData] = useState(null);
-  useEffect(() => {
-    let live = true;
-    const t = setTimeout(() => apiClient.get(`/job-work?${[tab && `status=${tab}`, q.trim() && `q=${encodeURIComponent(q.trim())}`].filter(Boolean).join("&")}`)
-      .then((res) => live && setData(res.data)).catch(() => live && setData({ data: [], counts: {} })), 250);
-    return () => { live = false; clearTimeout(t); };
-  }, [tab, q]);
+  const { hasPermission } = usePermission();
+  const [query, setQuery] = useState("");
+  const [filters, setFilters] = useState([{ columnName: "", searchType: "", searchValue: "" }]);
+  const [tab, setTab] = useState("all");
+
   return (
-    <Box bg="bg.subtle" minH="100%" data-testid="job-work-list">
+    <>
       <Helmet><title>Job Work Challans | Parthoffset</title></Helmet>
-      <ErpPageHead title="Job Work Challans" subtitle={`What went to job workers for an outside step, and what came back${data?.counts?.overdue ? ` · ${data.counts.overdue} overdue (due back within a year)` : ""}`}
-        more={[{ label: "ITC-04", onClick: () => navigate("/admin/manufacturing/reports/itc04") }, { label: "Operation Cards", onClick: () => navigate("/admin/manufacturing/operation-cards") }]} />
-      <Flex gap={6} px={{ base: 3, md: 5 }} py={4} direction={{ base: "column", lg: "row" }} align="start">
-        <ErpCard flex="1" minW={0} w="100%">
-          <Flex px={4} py={3} gap={3} align="center" wrap="wrap" borderBottom="1px solid" borderColor="border.default">
-            <InputGroup size="sm" w={{ base: "100%", md: "20rem" }}>
-              <InputLeftElement pointerEvents="none" color="fg.subtle"><Icon as={BiSearchAlt} /></InputLeftElement>
-              <Input placeholder="Challan, job, job worker" aria-label="Search challans" value={q} onChange={(e) => setQ(e.target.value)} />
-            </InputGroup>
-            <ErpStatusFilter testId="jwc-status" items={TABS.map(([k, l]) => ({ key: k || "all", label: l, active: tab === k, count: k === "out" ? data?.counts?.out : k ? data?.counts?.[k] : undefined, onClick: () => setTab(k), testId: `jwc-tab-${k || "all"}` }))} />
-          </Flex>
-          {!data ? <Box p={4}><Skeleton h="60px" /></Box> : (
-            <Box px={{ base: 3, md: 4 }} py={3}>
-              <ErpGrid testId="jwc-rows" rows={data.data} rowKey={(c) => c._id ?? c.id} onRowClick={(c) => navigate(`/admin/manufacturing/job-work/${c._id ?? c.id}`)}
-                empty="No challan here. An outside step's Operation Card sends its work: Create ▾ Job Work Challan." columns={[
-                  { key: "number", label: "Challan", render: (c) => <><Text fontSize="sm" fontWeight="semibold">{c.number}</Text><Text fontSize="xs" color="fg.subtle">{`${c.jobNumber} · ${c.operation}`}</Text></> },
-                  { key: "status", label: "Status", render: (c) => <IndicatorPill type="jobWork" doc={c} /> },
-                  { key: "supplier", label: "Job worker", render: (c) => c.supplierName },
-                  { key: "date", label: "Date", render: (c) => formatDate(c.challanDate) },
-                  { key: "due", label: "Due back", render: (c) => <Text as="span" color={c.overdue ? "indicator.red.fg" : undefined}>{`${formatDate(c.dueBack)}${c.overdue ? " (overdue)" : ""}`}</Text> },
-                  { key: "outstanding", label: "Still there", isNumeric: true, render: (c) => formatNumber(c.outstanding) },
-                  { key: "value", label: "Value", isNumeric: true, render: (c) => formatMoney(c.value) },
-                ]} />
-            </Box>
-          )}
-        </ErpCard>
-      </Flex>
-    </Box>
+      <ListingLayout
+        url={`${serverUrl}/job-work`}
+        viewurl="/manufacturing/job-work"
+        updateurl="/manufacturing/job-work/edit"
+        searchFields={["number"]}
+        preFilters={{ challanStatus: { $in: TABS[tab].statuses } }}
+        query={query}
+        setQuery={setQuery}
+        filters={filters}
+        setFilters={setFilters}
+        status="all"
+        columns={[
+          { name: "Challan No", value: "number", render: (r) => <Text as="span" fontWeight="semibold" data-testid={`jwc-${r.number}`}>{r.number}</Text> },
+          { name: "Job Card No", value: "jobNumber", render: (r) => r.jobNumber || "-" },
+          { name: "Step", value: "operation", sortValue: null, render: (r) => r.operation || "-" },
+          { name: "Job Worker", value: "supplierName", render: (r) => <Text as="span" noOfLines={1} maxW="14rem">{r.supplierName || "-"}</Text> },
+          { name: "Date", value: "challanDate", render: (r) => (r.challanDate ? formatDate(r.challanDate) : "-") },
+          { name: "Due Back", value: "dueBack", render: (r) => <Text as="span" whiteSpace="nowrap" color={r.overdue ? "indicator.red.fg" : undefined}>{`${r.dueBack ? formatDate(r.dueBack) : "-"}${r.overdue ? " (overdue)" : ""}`}</Text> },
+          { name: "Still There", value: "outstanding", render: (r) => formatNumber(r.outstanding ?? 0) },
+          // The goods' taxable value on the challan (GST ITC-04), kept on purpose (owner 2026-11-17)
+          { name: "Value", value: "value", render: (r) => formatMoney(r.value ?? 0) },
+          { name: "Challan Status", value: "challanStatus", sortValue: "status", render: (r) => <StatusBadge tabs={TABS} status={r.status} /> },
+        ]}
+        extraButtons={<StatusTabs tabs={TABS} tab={tab} onTab={setTab} testId="jwc-tabs" />}
+        createPermission={false}
+        updatePermission={hasPermission("jobcardgenerate_update")}
+        deletePermission={false}
+        viewPermission
+        disableEditCondition={(r) => r.status === "cancelled"}
+        moduleName="jobWorkChallans"
+      />
+    </>
   );
 }

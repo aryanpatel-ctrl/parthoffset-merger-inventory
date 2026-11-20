@@ -7,7 +7,8 @@ const figure = (n, uom) => `${formatNumber(n)} ${uom}`;
 
 /**
  * What a job needs from the store, live (owner 2026-11-05): needed, issued, held for it, free in the store, and what is
- * short. Paper, inks and whatever a material rule names; nothing here is worked out on the screen.
+ * short. Paper, inks and what is typed on its Job Card; nothing here is worked out on the screen. The Production Job's
+ * Required Items; the Job Card itself shows JobCardMaterials (no stock figures, owner 2026-11-17)
  */
 export default function JobMaterials({ jobCardId }) {
   const [materials, setMaterials] = useState(null);

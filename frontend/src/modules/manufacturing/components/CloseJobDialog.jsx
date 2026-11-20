@@ -1,11 +1,11 @@
 import { useEffect, useState } from "react";
 import { Box, FormControl, FormLabel, Text, Textarea } from "@chakra-ui/react";
 import apiClient from "../../../api/client";
-import { formatMoney, formatNumber } from "../../../shared/doc/format.js";
+import { formatNumber } from "../../../shared/doc/format.js";
 import ErpDialog from "../../../shared/erp/ErpDialog";
 import { ErpFields } from "../../../shared/erp";
 
-/** A closed job's figures, as its close freezes them (also shown on a closed job's page) */
+/** A closed job's figures, as its close freezes them (also shown on a closed job's page); no cost for now (owner 2026-11-17) */
 export function ClosureFigures({ figures, testId }) {
   if (!figures) return null;
   return (
@@ -16,14 +16,6 @@ export function ClosureFigures({ figures, testId }) {
           { label: "Received", value: formatNumber(figures.received) },
           { label: "Accepted by QC", value: formatNumber(figures.accepted) },
           { label: "Rejected by QC", value: formatNumber(figures.rejected) },
-        ],
-        [
-          { label: "Material issued", value: formatMoney(figures.materialIssued) },
-          { label: "Material returned", value: formatMoney(figures.materialReturned) },
-          { label: "Material used", value: formatMoney(figures.materialUsed) },
-          { label: "Machine and labour", value: formatMoney(figures.operating) },
-          { label: "Total", value: formatMoney(figures.total) },
-          { label: "Per piece", value: formatMoney(figures.perPiece) },
         ],
       ]} />
     </Box>
@@ -65,7 +57,7 @@ export default function CloseJobDialog({ isOpen, onClose, job, onSave, busy }) {
                   Close ends the job short: nothing more is made on it, and a closed job is final.
                   {check.cancels.length > 0 && ` Its untouched Operation Cards are cancelled (${check.cancels.join(", ")}).`}
                   {check.frees.length > 0 && ` What its MRs still hold is freed (${check.frees.join(", ")}).`}
-                  {(check.leftovers ?? []).length > 0 && ` Its work in process still holds ${check.leftovers.join(", ")}: after the close, Return leftovers sends it back to the store.`}
+                  {(check.leftovers ?? []).length > 0 && ` Its work in process still holds ${check.leftovers.join(", ")}: after the close, Close-out › Leftovers to Return sends it back to the store.`}
                 </Box>
               )}
               <Box>

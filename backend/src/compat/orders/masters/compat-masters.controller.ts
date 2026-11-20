@@ -11,7 +11,6 @@ import { ClientsService } from '../../../modules/masters/clients.service';
 import { MachinesService } from '../../../modules/masters/machines.service';
 import { OrderModesService } from '../../../modules/masters/order-modes.service';
 import { PaperTypesService } from '../../../modules/masters/paper-types.service';
-import { ProcessMasterService } from '../../../modules/masters/process-master.service';
 import { ProcessOptionsService } from '../../../modules/masters/process-options.service';
 import { ProductsService } from '../../../modules/masters/products.service';
 import { ToolsService } from '../../../modules/masters/tools.service';
@@ -331,29 +330,9 @@ export class CompatMasterExtrasController {
     private readonly categoriesSvc: CategoriesService,
     private readonly clientsSvc: ClientsService,
     private readonly productsSvc: ProductsService,
-    private readonly processes: ProcessMasterService,
   ) {}
 
-  /** The Process Master: one row per process, what runs it, whether it is outsourced and to whom */
-  @Get('process-master')
-  @RequirePermission('machine_read')
-  async processMaster(@Auth() who: Principal) {
-    return oldOk('Processes fetched successfully', mongoIds(await readAs(this.db, who, (ctx) => this.processes.list(ctx))));
-  }
-
-  @Put('process-master/:code')
-  @RequirePermission('machine_update')
-  async setProcess(@Auth() who: Principal, @Param('code') code: string, @Body() body: Row) {
-    const row = await runAs(this.db, who, async (ctx) => {
-      const at = (body?.normallyAt ?? {}) as Row;
-      return this.processes.set(ctx, code, {
-        machineIds: await platformIds(ctx.tx, machines, body?.machineIds, 'Machine not found'),
-        jobWorkerIds: await platformIds(ctx.tx, suppliers, body?.jobWorkerIds, 'Job worker not found'),
-        normallyAt: { kind: at.kind as string, id: !at.id ? null : await platformId(ctx.tx, at.kind === 'machine' ? machines : suppliers, at.id, 'Not found') },
-      });
-    });
-    return oldOk('Process saved', mongoIds(row));
-  }
+  // The Process Master's routes: compat-process-master.controller.ts (owner 2026-11-19: one Process Master)
 
   @Get('category/all')
   @RequirePermission('category_read')

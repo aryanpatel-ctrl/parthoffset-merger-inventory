@@ -1,4 +1,4 @@
-import { AskedOperation, OPERATION_KINDS, OperationKind, operationsAsked, ProcessAsked, Side } from '../../masters/domain/operations';
+import { AskedOperation, OperationCatalogue, OperationKind, operationsAsked, ProcessAsked, Side } from '../../masters/domain/operations';
 import { resolveFigures, STANDARD_FIGURE_LABELS, StandardRow } from '../../masters/domain/standard-values';
 
 /**
@@ -27,7 +27,11 @@ export const timeOf = (f: { makeReadyMinutes: number | null; speedPerHour: numbe
   runMinutes: f.speedPerHour ? Math.round((plannedIn / f.speedPerHour) * 60 * 100) / 100 : null,
 });
 
-export interface PlanStep { seq: number; operation: OperationKind; required: boolean; workCentreId: string | null; mayRunOutside: boolean }
+export interface PlanStep {
+  seq: number; operation: OperationKind; required: boolean; workCentreId: string | null; mayRunOutside: boolean;
+  /** Production Planning's (owner 2026-11-19): the card's own step it is, its operator and the tools picked */
+  planStepId?: string | null; operatorId?: string | null; toolIds?: string[];
+}
 
 /**
  * Where a routing's steps run (D365: a resource found by its capability; the Machine master says what each place does): a
@@ -65,6 +69,8 @@ export interface PlanInput {
   /** The card's plant and the standard values its operations take (its own and every plant's) */
   plantId?: string | null;
   standards?: StandardRow[];
+  /** The tenant's process types (the built-in ones and the factory's own) */
+  kinds: OperationCatalogue;
 }
 
 export interface PlannedOperation {
@@ -92,6 +98,10 @@ export interface PlannedOperation {
   colours: number | null;
   /** The figures taken from the ERP's estimates, not the factory's (speed, make-ready time, make-ready waste, running waste) */
   estimates: string[];
+  /** The card's own step it comes from (Production Planning), its planned operator and the tools picked for it */
+  planStepId: string | null;
+  operatorId: string | null;
+  toolIds: string[];
 }
 
 const SHEET_STAGES = ['cut', 'sheet', 'convert'];
@@ -105,21 +115,22 @@ const round = (n: number) => Math.round(n);
 
 export const planOperations = (input: PlanInput): { operations: PlannedOperation[]; blocks: string[] } => {
   const blocks: string[] = [];
-  const { operations: asked } = operationsAsked(input.process);
+  const { kinds } = input;
+  const { operations: asked } = operationsAsked(input.process, kinds);
   const askedOf = (k: OperationKind) => asked.find((a) => a.operation === k);
   const first = input.rows[0];
   for (const r of input.rows) if (!r.routing) blocks.push(`${r.sobNumber}: ${r.routingName} has no active routing at this plant`);
   if (!first?.routing) return { operations: [], blocks };
 
   // An operation the job asks that the routings lack (owner: the release is refused)
-  const sheetSteps = first.routing.steps.filter((s) => SHEET_STAGES.includes(OPERATION_KINDS[s.operation].stage));
+  const sheetSteps = first.routing.steps.filter((s) => SHEET_STAGES.includes(kinds.def(s.operation).stage));
   for (const a of asked) {
-    const stage = OPERATION_KINDS[a.operation].stage;
+    const stage = kinds.def(a.operation).stage;
     if (SHEET_STAGES.includes(stage)) {
-      if (!sheetSteps.some((s) => s.operation === a.operation)) blocks.push(`${first.routingName}'s routing has no step for ${OPERATION_KINDS[a.operation].label} (asked by its SOB): add it to the routing first`);
+      if (!sheetSteps.some((s) => s.operation === a.operation)) blocks.push(`${first.routingName}'s routing has no step for ${kinds.label(a.operation)} (asked by its SOB): add it to the routing first`);
     } else {
       for (const r of input.rows.filter((x) => a.sobIds.includes(x.sobId) && x.routing)) {
-        if (!(r.routing as { steps: PlanStep[] }).steps.some((s) => s.operation === a.operation)) blocks.push(`${r.routingName}'s routing has no step for ${OPERATION_KINDS[a.operation].label} (asked by ${r.sobNumber}): add it to the routing first`);
+        if (!(r.routing as { steps: PlanStep[] }).steps.some((s) => s.operation === a.operation)) blocks.push(`${r.routingName}'s routing has no step for ${kinds.label(a.operation)} (asked by ${r.sobNumber}): add it to the routing first`);
       }
     }
   }
@@ -136,7 +147,7 @@ export const planOperations = (input: PlanInput): { operations: PlannedOperation
     round((f.makeReadyWaste ?? 0) * Math.max(1, plates) + (plannedIn * (f.runningWastePct ?? 0)) / 100);
   const push = (step: PlanStep, o: { side: Side | null; pass: number; sobId: string | null; plannedIn: number; plates: number; colours: number | null; unitOut?: 'Sheets' | 'Pcs'; outOf?: (good: number) => number }) => {
     const wc = wcOf(step);
-    const named = `${OPERATION_KINDS[step.operation].label}${o.side ? ` (${o.side})` : ''}`;
+    const named = `${kinds.label(step.operation)}${o.side ? ` (${o.side})` : ''}`;
     if (!wc) blocks.push(step.operation === 'printing' ? `${named}: no press (choose it on the Job Card, its Press field)` : `${named}: no machine or job worker (set it on the Process Master)`);
     // A routing's machine was checked when it was saved; the Job Sheet's press only here
     else if (step.operation === 'printing' && wc.id === input.printingMachineId && !wc.operationKinds.includes('printing')) blocks.push(`${named}: ${wc.name} does not run it (add it to the machine's operations)`);
@@ -146,9 +157,10 @@ export const planOperations = (input: PlanInput): { operations: PlannedOperation
     out.push({
       seq: out.length + 1, operation: step.operation, side: o.side, pass: o.pass, sobId: o.sobId, required: step.required, routingStepSeq: step.seq,
       workCentreId: wc?.id ?? null, outside: wc?.outside ?? false, supplierId: wc?.supplierId ?? null, mayRunOutside: step.mayRunOutside,
-      unitIn: OPERATION_KINDS[step.operation].unitIn, unitOut: o.unitOut ?? OPERATION_KINDS[step.operation].unitOut,
+      unitIn: kinds.def(step.operation).unitIn, unitOut: o.unitOut ?? kinds.def(step.operation).unitOut,
       plannedIn: o.plannedIn, allowance, plannedOut: o.outOf ? o.outOf(good) : good, ...timeOf(figures, o.plannedIn),
-      toolSteps: [...OPERATION_KINDS[step.operation].tools], colours: o.colours, estimates: figures.estimates.map((f) => STANDARD_FIGURE_LABELS[f]),
+      toolSteps: [...kinds.def(step.operation).tools], colours: o.colours, estimates: figures.estimates.map((f) => STANDARD_FIGURE_LABELS[f]),
+      planStepId: step.planStepId ?? null, operatorId: step.operatorId ?? null, toolIds: step.toolIds ?? [],
     });
     return o.outOf ? o.outOf(good) : good;
   };
@@ -163,7 +175,7 @@ export const planOperations = (input: PlanInput): { operations: PlannedOperation
     let sheets = from;
     let goodAtCut: number | null = null;
     for (const step of steps) {
-      const kind = OPERATION_KINDS[step.operation];
+      const kind = kinds.def(step.operation);
       const a = stepAsked(step.operation);
       if (!a && !step.required) continue;
       if (kind.stage === 'cut') {
@@ -196,15 +208,15 @@ export const planOperations = (input: PlanInput): { operations: PlannedOperation
 
   const upsOnSheet = input.rows.reduce((t, r) => t + r.ups, 0);
   const separateAt = (steps: PlanStep[]) => steps.findIndex((s) => s.operation === 'gang_separation');
-  const sheetStepsOf = (r: PlanRow) => (r.routing as { steps: PlanStep[] }).steps.filter((s) => SHEET_STAGES.includes(OPERATION_KINDS[s.operation].stage));
+  const sheetStepsOf = (r: PlanRow) => (r.routing as { steps: PlanStep[] }).steps.filter((s) => SHEET_STAGES.includes(kinds.def(s.operation).stage));
   const ganged = input.rows.length > 1 && input.rows.every((r) => r.separatedPerParent);
-  if (ganged && separateAt(sheetSteps) === -1) blocks.push(`${first.routingName}'s routing has no step for ${OPERATION_KINDS.gang_separation.label}`);
+  if (ganged && separateAt(sheetSteps) === -1) blocks.push(`${first.routingName}'s routing has no step for ${kinds.label('gang_separation')}`);
   const separates = ganged && separateAt(sheetSteps) !== -1;
 
   // The pieces: each row's SOB from its own routing, on its pieces
   const runPieces = (r: PlanRow, from: number) => {
     let pieces = from;
-    for (const step of (r.routing as { steps: PlanStep[] }).steps.filter((s) => !SHEET_STAGES.includes(OPERATION_KINDS[s.operation].stage))) {
+    for (const step of (r.routing as { steps: PlanStep[] }).steps.filter((s) => !SHEET_STAGES.includes(kinds.def(s.operation).stage))) {
       const a = askedOf(step.operation);
       if (!(a?.sobIds.includes(r.sobId)) && !step.required) continue;
       pieces = push(step, { side: null, pass: 1, sobId: r.sobId, plannedIn: pieces, plates: 0, colours: null });
@@ -222,7 +234,7 @@ export const planOperations = (input: PlanInput): { operations: PlannedOperation
       const steps = sheetStepsOf(r);
       const perParent = r.separatedPerParent as number;
       const upsEach = r.ups / perParent;
-      const { sheets, goodAtCut } = runSheetSteps(steps.slice(separateAt(steps) + 1), parted * perParent, { row: r, asks: operationsAsked({ paperCut: 1, sobs: own }).operations, upsOnSheet: upsEach });
+      const { sheets, goodAtCut } = runSheetSteps(steps.slice(separateAt(steps) + 1), parted * perParent, { row: r, asks: operationsAsked({ paperCut: 1, sobs: own }, kinds).operations, upsOnSheet: upsEach });
       runPieces(r, (goodAtCut ?? sheets) * upsEach);
     }
   } else {

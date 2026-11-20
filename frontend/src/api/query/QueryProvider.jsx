@@ -35,7 +35,8 @@ export default function QueryProvider({ children }) {
       <VersionConflictDialog />
       <SignInAgainDialog />
       {children}
-      {Devtools && (
+      {/* Never on a supplier's own page (its quote link): the developer button is ours, not theirs */}
+      {Devtools && !/^\/(public|vendor-quote)\//.test(window.location.pathname) && (
         <Suspense fallback={null}>
           <Devtools initialIsOpen={false} buttonPosition="bottom-left" />
         </Suspense>

@@ -13,6 +13,7 @@ import { MastersModule } from '../masters/masters.module';
 import { OrderFlowHooks } from '../sales/order-flow-hooks';
 import { SalesModule } from '../sales/sales.module';
 import { DEFAULT_INK_RATES } from './domain/ink-rules';
+import { INK_KG_PER_COLOUR } from './domain/production-rules';
 import { DEFAULT_MAX_OVER_ORDER } from './domain/production-rules';
 import { InkCalculatorService } from './ink-calculator.service';
 import { InkReaderService } from './ink-reader.service';
@@ -27,8 +28,7 @@ import { JobAvailabilityService } from './job-availability.service';
 import { JobDemandService } from './job-demand.service';
 import { JMD, JOB_DEMAND_BUTTON, JOB_DEMAND_REVIEW } from './domain/job-demand';
 import { JobPlanService } from './job-plan.service';
-import { INK_RATES, JC, JS, MAX_OVER_ORDER, PROCESS_INKS } from './production-types';
-import { MaterialRuleHooks } from '../masters/material-rule-hooks';
+import { INK_KG_UNREAD, INK_RATES, JC, JS, MAX_OVER_ORDER, PROCESS_INKS } from './production-types';
 
 /**
  * Production (SAP PP): Job Sheets (the plan that gangs artworks on one paper), Job Cards made from them, and the
@@ -51,7 +51,6 @@ export class ProductionModule implements OnModuleInit {
     private readonly sheets: JobSheetService,
     private readonly cards: JobCardService,
     private readonly usage: ItemUsageHooks,
-    private readonly ruleHooks: MaterialRuleHooks,
     private readonly sheetHooks: JobSheetHooks,
     private readonly gangs: GangJobService,
   ) {}
@@ -74,6 +73,9 @@ export class ProductionModule implements OnModuleInit {
       key: INK_RATES, label: 'The ink calculator: g/m² on coated and uncoated paper, the uncoated qualities, and a Pantone\'s press minimum (Kg)',
       schema: z.object({ coatedGsm: gsm, uncoatedGsm: gsm, uncoatedQualities: z.array(z.string().min(1)), spotMinimumKg: z.number().min(0).max(100) }).strict(),
       default: DEFAULT_INK_RATES, scopes: ['tenant', 'company', 'plant'],
+    });
+    this.settings.define({
+      key: INK_KG_UNREAD, label: 'Ink asked for a printed side with no PDF read: Kg of each colour', schema: z.number().positive().max(100), default: INK_KG_PER_COLOUR, scopes: ['tenant', 'company', 'plant'],
     });
     // Job Sheets: pending (planned, edited) → complete (every artwork approved) ⇄ back to pending; cancelled. Neither
     // while a Job Card made from it is open
@@ -200,7 +202,6 @@ export class ProductionModule implements OnModuleInit {
     });
     this.orderFlow.onQuantityChanged((ctx, change) => this.sheets.followQuantity(ctx, change));
     this.orderFlow.onSobChanged((ctx, e) => this.cards.followSob(ctx, e));
-    this.ruleHooks.onChanged((ctx) => this.cards.followRules(ctx));
     this.mrHooks.onCheck(JC, (ctx, e) => this.cards.checkMr(ctx, e));
     this.mrHooks.onCancelled(JC, (ctx, e) => this.cards.mrCancelled(ctx, e));
     this.mrHooks.onChanging(JC, (ctx, e) => this.cards.mrChanging(ctx, e));

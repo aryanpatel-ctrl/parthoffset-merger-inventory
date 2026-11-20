@@ -12,10 +12,11 @@ import { OrgService } from '../../core/org/org.service';
 import { machines, plants, suppliers } from '../../db/schema';
 import { handCode } from './domain/fields';
 import { idOf, masterName, optionalText, statusOf, textOf } from '../../common/fields';
-import { kindsForMachineType, operationKindOf, operationKindsOf } from './domain/operations';
+import { kindsForMachineType, OperationCatalogue, operationKindOf, operationKindsOf } from './domain/operations';
 import { JOB_WORKER_TYPE, WORK_AREA_TYPE } from './domain/standard-values';
 import { costPerHourOf, hoursPerDayOf, minutesOf, mmOf, percentOf, plateSizeOf, rupeesPerHourOf, sheetSizesOf, speedOf, speedUnitOf, wholeOf } from './domain/production-masters';
 import { MasterCodesService } from './master-codes.service';
+import { OperationTypesService } from './operation-types.service';
 
 export interface MachineInput {
   serialNumber?: string | null;
@@ -106,9 +107,10 @@ export class MachinesService {
     private readonly codes: MasterCodesService,
     private readonly audit: AuditService,
     private readonly org: OrgService,
+    private readonly opTypes: OperationTypesService,
   ) {}
 
-  private values(input: MachineInput) {
+  private values(input: MachineInput, kinds: OperationCatalogue) {
     const machineType = optionalText(input.machineType, 'Machine type', 50);
     return {
       name: masterName(input.name, 'A machine'),
@@ -125,7 +127,7 @@ export class MachinesService {
       changeOverMinutes: minutesOf(input.changeOverMinutes, 'The job change-over time'),
       costPerHour: costPerHourOf(input.costPerHour),
       ...sheetSizesOf(input),
-      operationKinds: operationKindsOf(input.operationKinds),
+      operationKinds: operationKindsOf(input.operationKinds, kinds),
       maxColours: wholeOf(input.maxColours, 'The most colours in one pass', 1, 12),
       makeReadyWasteSheets: wholeOf(input.makeReadyWasteSheets, 'The make-ready waste (sheets at each plate change)', 0, 100000),
       runningWastePct: percentOf(input.runningWastePct, 'The running waste'),
@@ -177,7 +179,8 @@ export class MachinesService {
   }
 
   async create(ctx: Ctx, input: MachineInput) {
-    const v = this.values(input);
+    const kinds = await this.opTypes.catalogue(ctx);
+    const v = this.values(input, kinds);
     if (input.operationKinds === undefined) v.operationKinds = kindsForMachineType(v.machineType);
     const worker = await this.jobWorkerOf(ctx, input.supplierId);
     const plantId = await this.plantOf(ctx, input.plantId);
@@ -198,12 +201,13 @@ export class MachinesService {
   }
 
   async update(ctx: Ctx, id: string, input: MachineInput) {
+    const kinds = await this.opTypes.catalogue(ctx);
     const before = await this.get(ctx, id);
     if (input.code !== undefined && textOf(input.code).toUpperCase() !== before.code) throw new DomainError('A machine\'s code can\'t change', 422);
     // A plant's Job Sheets and steps name its machines: one standing elsewhere is a new machine
     if (input.plantId !== undefined && input.plantId !== before.plantId) throw new DomainError('A machine\'s plant can\'t change: make the machine in the other plant', 422);
     // The unit follows the type until it is set (sent as it was: kept)
-    const v = this.values({ ...before, ...input, speedUnit: input.speedUnit !== undefined ? input.speedUnit : input.machineType !== undefined ? null : before.speedUnit });
+    const v = this.values({ ...before, ...input, speedUnit: input.speedUnit !== undefined ? input.speedUnit : input.machineType !== undefined ? null : before.speedUnit }, kinds);
     const worker = input.supplierId === undefined ? { supplierId: before.supplierId, outside: before.outside } : await this.jobWorkerOf(ctx, input.supplierId);
     if (v.name.toLowerCase() !== before.name.toLowerCase()) await this.assertNameFree(ctx, v.name, id);
     const extraDetails = keptExtras(before.extraDetails, input.keptOperators);
@@ -264,12 +268,13 @@ export class MachinesService {
   }
 
   async list(ctx: Ctx, query: { q?: string; machineType?: string; plantId?: string; operation?: string; status?: string; page?: string; limit?: string; realOnly?: boolean }) {
+    const kinds = await this.opTypes.catalogue(ctx);
     const paging = parsePaging(query);
     const q = textOf(query.q);
     const where = and(
       query.status === 'all' ? undefined : eq(machines.status, query.status === '0' ? 0 : 1),
       textOf(query.plantId) ? eq(machines.plantId, idOf(query.plantId, 'plant')) : undefined,
-      textOf(query.operation) ? sql`${operationKindOf(query.operation)} = any(${machines.operationKinds})` : undefined,
+      textOf(query.operation) ? sql`${operationKindOf(query.operation, kinds, { forNew: false })} = any(${machines.operationKinds})` : undefined,
       textOf(query.machineType) ? sql`lower(${machines.machineType}) = lower(${textOf(query.machineType)})` : undefined,
       // The Machine master's own list: what the Process Master keeps behind its screen is no machine
       query.realOnly ? sql`coalesce(${machines.machineType}, '') not in (${WORK_AREA_TYPE}, ${JOB_WORKER_TYPE})` : undefined,

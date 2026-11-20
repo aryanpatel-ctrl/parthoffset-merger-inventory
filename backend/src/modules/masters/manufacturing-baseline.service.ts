@@ -14,6 +14,7 @@ import { OperationStandardsService } from './operation-standards.service';
 import { ReasonsService } from './reasons.service';
 import { RoutingsService } from './routings.service';
 import { ShiftsService } from './shifts.service';
+import { OperationTypesService } from './operation-types.service';
 
 const ESTIMATE_NOTE = 'ERP estimate (manufacturing baseline), not measured at the factory: replace it with the factory\'s figure';
 
@@ -23,7 +24,7 @@ const ESTIMATE_NOTE = 'ERP estimate (manufacturing baseline), not measured at th
  * document): the estimated standard values per operation for every plant (source estimate), the plant's standard
  * routing, the starting reasons, the plant's two shifts and its manufacturing places (work in process, finished goods
  * store, scrap yard: OrgService.manufacturingPlaces). It only adds what is missing, never changes a value the
- * factory has (loading it again adds nothing). Material rules are not loaded: they name the store's own items.
+ * factory has (loading it again adds nothing).
  */
 @Injectable()
 export class ManufacturingBaselineService {
@@ -34,9 +35,11 @@ export class ManufacturingBaselineService {
     private readonly shifts: ShiftsService,
     private readonly machinesSvc: MachinesService,
     private readonly org: OrgService,
+    private readonly opTypes: OperationTypesService,
   ) {}
 
   async load(ctx: Ctx, actor: Principal, input: { plantId?: string }) {
+    const kinds = await this.opTypes.catalogue(ctx);
     const plant = await this.plantOf(ctx, input.plantId);
     const org = { companyId: plant.companyId, plantId: plant.id };
     // Every right first, so nothing is half loaded
@@ -57,7 +60,6 @@ export class ManufacturingBaselineService {
       reasons: { added: [] as string[], kept: [] as string[] },
       shifts: { added: [] as string[], kept: [] as string[] },
       places: { added: [] as string[], kept: [] as string[] },
-      materialRules: 'Not loaded: a material rule names the store\'s own item (film, foil, glue, plates); add them under material rules',
     };
 
     const haveStandards = new Set((await ctx.tx.select({ operation: operationStandards.operation }).from(operationStandards)
@@ -81,7 +83,7 @@ export class ManufacturingBaselineService {
       const ofPlant = await ctx.tx.select({ id: machines.id, operationKinds: machines.operationKinds, outside: machines.outside }).from(machines)
         .where(and(eq(machines.plantId, plant.id), eq(machines.status, 1)));
       const made = await this.routings.create(ctx, actor, {
-        plantId: plant.id, standard: true, steps: standardRoutingSteps(ofPlant),
+        plantId: plant.id, standard: true, steps: standardRoutingSteps(ofPlant, kinds),
         notes: 'Standard routing (manufacturing baseline): every operation when the job asks it, packing always; a category with its own routing takes that one',
       });
       report.routing = { added: true, id: made.id, stepsWithoutMachine: made.steps.filter((s) => !s.workCentreId).map((s) => s.label) };

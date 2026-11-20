@@ -131,7 +131,7 @@ export const oldMrLine = (l: PlatformMrLine, index: number, c: LineContext) => {
     itemType, item: L(l.itemId), itemModel: itemType === 'paper' ? 'Paper' : itemType === 'ink' ? 'InkAndChemical' : undefined,
     itemCode: l.itemCode, itemName: l.itemName, hsnCode: l.hsnCode, specification: l.specification || '',
     quantity: l.entryQuantity, unit: l.entryUom, stockUom: l.uom, conversionFactor: l.entryQuantity > 0 ? r6(l.quantity / l.entryQuantity) : 1,
-    issuedQty: inLineUnit(l, l.issuedQty), reorderedQty: inLineUnit(l, l.reorderedQty), replacedQty: inLineUnit(l, l.reorderedQty),
+    issueMax: inLineUnit(l, l.issueRoom ?? l.stillToIssue), issuedQty: inLineUnit(l, l.issuedQty), reorderedQty: inLineUnit(l, l.reorderedQty), replacedQty: inLineUnit(l, l.reorderedQty),
     reorderedOn: (l.reorderedOn ?? []).map((r) => ({ ...r, quantity: inLineUnit(l, r.quantity) })),
     poQty: f ? inLineUnit(l, f.onOrder + f.received) : 0,
     ...(f ? { availableStock: inLineUnit(l, f.available), comingQty: inLineUnit(l, f.coming), comingOn: f.comingOn, onBuyingList: inLineUnit(l, f.onBuyingList) } : {}),

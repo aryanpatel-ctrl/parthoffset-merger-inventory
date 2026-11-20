@@ -1,7 +1,7 @@
 /** Standard values per operation and the manufacturing baseline (no database): which figure an operation takes, the starting values valid */
 import { describe, expect, test } from 'vitest';
 import { REASON_KIND_LIST, reasonCodeOf, shiftTimesOf } from '../../src/modules/masters/domain/floor';
-import { OPERATION_KIND_LIST, routingStepsOf } from '../../src/modules/masters/domain/operations';
+import { BUILT_IN_CATALOGUE, OPERATION_KIND_LIST, routingStepsOf } from '../../src/modules/masters/domain/operations';
 import {
   BASELINE_REASONS, BASELINE_SHIFTS, ESTIMATED_STANDARDS, resolveFigures, standardFiguresOf, standardRoutingSteps, StandardRow,
 } from '../../src/modules/masters/domain/standard-values';
@@ -45,9 +45,9 @@ describe('the starting values', () => {
       { id: 'cutA', operationKinds: ['sheeting', 'guillotine'], outside: false }, { id: 'cutB', operationKinds: ['sheeting', 'guillotine'], outside: false },
       // A job worker's printing (not an operation that goes outside): never the default
       { id: 'printOut', operationKinds: ['printing', 'coating'], outside: true },
-    ]);
+    ], BUILT_IN_CATALOGUE);
     // The routing's own rules accept it
-    expect(routingStepsOf(steps).map((s) => s.operation)).toEqual(OPERATION_KIND_LIST);
+    expect(routingStepsOf(steps, BUILT_IN_CATALOGUE).map((s) => s.operation)).toEqual(OPERATION_KIND_LIST);
     const of = (op: string) => steps.find((s) => s.operation === op);
     expect(steps.filter((s) => s.required).map((s) => s.operation)).toEqual(['packing']);
     expect(steps.filter((s) => s.mayRunOutside).map((s) => s.operation)).toEqual(['lamination', 'foil', 'die_cut', 'die_cut_emboss']);

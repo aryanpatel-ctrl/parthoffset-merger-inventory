@@ -890,6 +890,7 @@ export default function MaterialRequisitionDoc({ reviewMode = false } = {}) {
               mode="read"
               items={items}
               plan={plan}
+              mrId={id}
               showStock
               decisionColumn={bodyStep === 2}
               rowFilter={bodyStep === 3 ? isApprovedRow : null}
@@ -904,6 +905,7 @@ export default function MaterialRequisitionDoc({ reviewMode = false } = {}) {
                 mode="read"
                 items={items}
                 plan={plan}
+                mrId={id}
                 showStock
                 decisionColumn
                 rowFilter={isHeldRow}
@@ -918,6 +920,7 @@ export default function MaterialRequisitionDoc({ reviewMode = false } = {}) {
                 mode="read"
                 items={items}
                 plan={plan}
+                mrId={id}
                 showStock
                 decisionColumn
                 rowFilter={isRejectedLine}

@@ -190,6 +190,8 @@ export const salesOrderBookings = pgTable('sales_order_bookings', {
   pestingId: uuid('pesting_id'),
   backToBackPesting: boolean('back_to_back_pesting').notNull().default(false),
   windowPesting: boolean('window_pesting').notNull().default(false),
+  // The factory's own process types it asks (Setup › Process Types: their codes; owner 2026-11-17)
+  otherOperations: text('other_operations').array().notNull().default(sql`'{}'::text[]`),
   comment: text('comment'),
   completedAt: timestamp('completed_at', { withTimezone: true }),
   cancelReason: text('cancel_reason'),

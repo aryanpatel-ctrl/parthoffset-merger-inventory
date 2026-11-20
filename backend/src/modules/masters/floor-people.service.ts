@@ -2,6 +2,7 @@ import { Injectable } from '@nestjs/common';
 import { likeText } from '../../common/like';
 import { and, asc, eq, ilike, inArray, ne, or, sql } from 'drizzle-orm';
 import { paged, parsePaging } from '../../common/paging';
+import { sortOf } from '../../common/list-sort';
 import { AuditService } from '../../core/audit/audit.service';
 import { diff } from '../../core/audit/diff';
 import { assertCan, Principal } from '../../core/authz/authz';
@@ -22,8 +23,28 @@ export interface FloorPersonInput {
   userId?: string | null;
   /** The work centres they may run (machines of their plant) */
   workCentreIds?: string[];
+  /** Employees (owner 2026-11-19): their mobile and their role on the floor */
+  mobile?: unknown;
+  role?: unknown;
   reason?: string;
 }
+
+/** An employee's role on the floor (the operator runs the machine; planning offers operators first) */
+export const FLOOR_ROLES = { operator: 'Operator', assistant: 'Assistant operator', helper: 'Helper', supervisor: 'Supervisor' } as const;
+export type FloorRole = keyof typeof FLOOR_ROLES;
+const roleOf = (value: unknown): FloorRole => {
+  if (value === undefined || value === null || value === '') return 'operator';
+  const v = typeof value === 'string' ? value.trim().toLowerCase() : '';
+  if (!(v in FLOOR_ROLES)) throw new DomainError(`A role is one of: ${Object.values(FLOOR_ROLES).join(', ')}`, 422);
+  return v as FloorRole;
+};
+/** A mobile number: 10 digits (spaces, dashes and a leading +91 or 0 aside); none is allowed */
+export const mobileOf = (value: unknown): string | null => {
+  if (value === undefined || value === null || value === '') return null;
+  const digits = String(value).replace(/[\s-]/g, '').replace(/^(\+?91|0)(?=\d{10}$)/, '');
+  if (!/^[6-9]\d{9}$/.test(digits)) throw new DomainError('A mobile number is 10 digits, starting 6 to 9', 422);
+  return digits;
+};
 
 /**
  * A plant's shop-floor people (spec, masters; decision 11: a people list without login): a code (by hand or the
@@ -103,7 +124,7 @@ export class FloorPeopleService {
     } else {
       code = await this.codes.next(ctx, 'floorPerson', (c) => this.taken(ctx, c));
     }
-    const [row] = await ctx.tx.insert(floorPeople).values({ tenantId: ctx.tenantId, plantId: plant.id, code, name, departmentId, userId, createdBy: ctx.userId }).returning({ id: floorPeople.id });
+    const [row] = await ctx.tx.insert(floorPeople).values({ tenantId: ctx.tenantId, plantId: plant.id, code, name, departmentId, userId, mobile: mobileOf(input.mobile), role: roleOf(input.role), createdBy: ctx.userId }).returning({ id: floorPeople.id });
     await this.saveWorkCentres(ctx, row.id, workCentreIds);
     await this.audit.record(ctx, { docType: 'FLOOR_PERSON', docId: row.id, action: 'create', changes: [{ field: 'code', from: null, to: code }, { field: 'name', from: null, to: name }] });
     return this.get(ctx, row.id);
@@ -120,8 +141,10 @@ export class FloorPeopleService {
       departmentId: input.departmentId === undefined ? before.departmentId : await this.departmentOf(ctx, input.departmentId),
       userId: input.userId === undefined ? before.userId : await this.userOf(ctx, input.userId, id),
       workCentreIds: input.workCentreIds === undefined ? before.workCentreIds : await this.workCentresOf(ctx, before.plantId, input.workCentreIds),
+      mobile: input.mobile === undefined ? before.mobile : mobileOf(input.mobile),
+      role: input.role === undefined ? before.role : roleOf(input.role),
     };
-    const changes = diff(before, { ...before, ...after }, ['name', 'departmentId', 'userId', 'workCentreIds']);
+    const changes = diff(before, { ...before, ...after }, ['name', 'departmentId', 'userId', 'workCentreIds', 'mobile', 'role']);
     if (!changes.length) return before;
     const { workCentreIds, ...head } = after;
     await ctx.tx.update(floorPeople).set({ ...head, updatedAt: new Date() }).where(eq(floorPeople.id, id));
@@ -144,6 +167,7 @@ export class FloorPeopleService {
     const [p] = await ctx.tx.select({
       id: floorPeople.id, plantId: floorPeople.plantId, companyId: plants.companyId, plantName: plants.name, code: floorPeople.code, name: floorPeople.name,
       departmentId: floorPeople.departmentId, departmentName: departments.name, userId: floorPeople.userId, userName: users.userName, status: floorPeople.status,
+      mobile: floorPeople.mobile, role: floorPeople.role,
       createdAt: floorPeople.createdAt, updatedAt: floorPeople.updatedAt,
     }).from(floorPeople).innerJoin(plants, eq(plants.id, floorPeople.plantId)).leftJoin(departments, eq(departments.id, floorPeople.departmentId))
       .leftJoin(users, eq(users.id, floorPeople.userId)).where(eq(floorPeople.id, id)).limit(1);
@@ -153,12 +177,15 @@ export class FloorPeopleService {
     return { ...p, workCentreIds: wcs.map((w) => w.id), workCentres: [...wcs].sort((a, b) => a.name.localeCompare(b.name)) };
   }
 
-  /** A plant's people (?plantId), those who may run a work centre (?workCentreId), by name or code (?q) */
-  async list(ctx: Ctx, query: { plantId?: string; workCentreId?: string; q?: string; status?: string; page?: string; limit?: string }) {
+  /**
+   * A plant's people (?plantId), those who may run a work centre (?workCentreId), by name or code (?q). `statuses` (the
+   * list's tab: 1, 0) in place of ?status=; `sort` one of the list's columns
+   */
+  async list(ctx: Ctx, query: { plantId?: string; workCentreId?: string; q?: string | null; status?: string; statuses?: number[]; sort?: string | null; page?: string; limit?: string }) {
     const paging = parsePaging(query);
     const q = textOf(query.q);
     const where = and(
-      query.status === 'all' ? undefined : eq(floorPeople.status, query.status === '0' ? 0 : 1),
+      query.statuses?.length ? inArray(floorPeople.status, query.statuses) : query.status === 'all' ? undefined : eq(floorPeople.status, query.status === '0' ? 0 : 1),
       textOf(query.plantId) ? eq(floorPeople.plantId, idOf(query.plantId, 'plant')) : undefined,
       textOf(query.workCentreId)
         ? sql`exists (select 1 from floor_person_work_centres w where w.person_id = ${floorPeople.id} and w.machine_id = ${idOf(query.workCentreId, 'work centre')})` : undefined,
@@ -166,10 +193,12 @@ export class FloorPeopleService {
     );
     const rows = await ctx.tx.select({
       id: floorPeople.id, plantId: floorPeople.plantId, plantName: plants.name, code: floorPeople.code, name: floorPeople.name, departmentName: departments.name,
-      status: floorPeople.status,
+      status: floorPeople.status, mobile: floorPeople.mobile, role: floorPeople.role,
       workCentres: sql<string[]>`(select coalesce(array_agg(m.name order by m.name), '{}') from floor_person_work_centres w join machines m on m.id = w.machine_id where w.person_id = ${floorPeople.id})`,
     }).from(floorPeople).innerJoin(plants, eq(plants.id, floorPeople.plantId)).leftJoin(departments, eq(departments.id, floorPeople.departmentId))
-      .where(where).orderBy(asc(floorPeople.name)).limit(paging.limit).offset(paging.offset);
+      .where(where)
+      .orderBy(...sortOf(query.sort, { code: floorPeople.code, name: floorPeople.name, plantName: plants.name, departmentName: departments.name, status: floorPeople.status, role: floorPeople.role }, [asc(floorPeople.name), asc(floorPeople.id)]))
+      .limit(paging.limit).offset(paging.offset);
     const [{ total }] = await ctx.tx.select({ total: sql<number>`count(*)::int` }).from(floorPeople).where(where);
     return paged(rows, total, paging);
   }

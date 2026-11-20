@@ -1,5 +1,6 @@
 import { Injectable } from '@nestjs/common';
-import { and, asc, eq, inArray, isNull, ne, sql } from 'drizzle-orm';
+import { and, asc, eq, ilike, inArray, isNull, ne, or, sql } from 'drizzle-orm';
+import { likeText } from '../../common/like';
 import { paged, parsePaging } from '../../common/paging';
 import { AuditService } from '../../core/audit/audit.service';
 import { assertCan, Principal } from '../../core/authz/authz';
@@ -9,6 +10,7 @@ import { Ctx } from '../../db/db.service';
 import { categories, machines, plants, products, routings, routingSteps } from '../../db/schema';
 import { idOf, optionalText, statusOf, textOf } from '../../common/fields';
 import { OPERATION_KINDS, OperationKind, routingStepsOf, RoutingStepInput } from './domain/operations';
+import { OperationTypesService } from './operation-types.service';
 
 export interface RoutingInput {
   plantId?: string;
@@ -33,7 +35,7 @@ export interface RoutingInput {
  */
 @Injectable()
 export class RoutingsService {
-  constructor(private readonly audit: AuditService) {}
+  constructor(private readonly audit: AuditService, private readonly opTypes: OperationTypesService) {}
 
   private async plantOf(ctx: Ctx, given: unknown) {
     if (given !== undefined && given !== null && given !== '') {
@@ -75,13 +77,14 @@ export class RoutingsService {
 
   /** The steps checked (order, once each) and each default work centre: active, of the plant, running that operation */
   private async stepsOf(ctx: Ctx, plantId: string, value: unknown) {
-    const steps = routingStepsOf(value);
+    const kinds = await this.opTypes.catalogue(ctx);
+    const steps = routingStepsOf(value, kinds);
     const ids = [...new Set(steps.map((s) => s.workCentreId).filter((v) => v !== null && v !== undefined && v !== '').map((v) => idOf(v, 'work centre')))];
     const found = ids.length ? await ctx.tx.select({ id: machines.id, name: machines.name, plantId: machines.plantId, status: machines.status, operationKinds: machines.operationKinds, outside: machines.outside })
       .from(machines).where(inArray(machines.id, ids)) : [];
     return steps.map((s) => {
       if (s.workCentreId === null || s.workCentreId === undefined || s.workCentreId === '') return { ...s, workCentreId: null };
-      const label = OPERATION_KINDS[s.operation].label;
+      const label = kinds.label(s.operation);
       const m = found.find((x) => x.id === idOf(s.workCentreId, 'work centre'));
       if (!m) throw new DomainError(`${label}: work centre not found`, 404);
       if (m.plantId !== plantId) throw new DomainError(`${label}: ${m.name} stands in another plant`, 422);
@@ -159,6 +162,7 @@ export class RoutingsService {
   }
 
   async get(ctx: Ctx, id: string) {
+    const kinds = await this.opTypes.catalogue(ctx);
     const [r] = await ctx.tx.select({
       id: routings.id, plantId: routings.plantId, companyId: plants.companyId, plantName: plants.name, categoryId: routings.categoryId, categoryName: categories.name,
       productId: routings.productId, productName: products.name, notes: routings.notes, status: routings.status, createdAt: routings.createdAt, updatedAt: routings.updatedAt,
@@ -173,7 +177,7 @@ export class RoutingsService {
       ...r,
       standard: r.categoryId === null,
       steps: steps.map((s) => {
-        const kind = OPERATION_KINDS[s.operation as OperationKind];
+        const kind = kinds.def(s.operation);
         return { ...s, operation: s.operation as OperationKind, label: kind.label, stage: kind.stage, unitIn: kind.unitIn, unitOut: kind.unitOut, perSide: kind.perSide };
       }),
     };
@@ -209,13 +213,21 @@ export class RoutingsService {
     return { ...(await this.get(ctx, pick.id)), takenFrom: pick === product ? 'product' : pick === category ? 'category' : 'standard' };
   }
 
-  async list(ctx: Ctx, query: { plantId?: string; categoryId?: string; productId?: string; status?: string; page?: string; limit?: string }) {
+  /**
+   * ?status=all: inactive ones too (0: those alone); `statuses` (the code's, a list's tab) in its place. ?q=: a word of
+   * its plant's, category's or product's name, or "standard" for the plants' standard routings
+   */
+  async list(ctx: Ctx, query: { plantId?: string; categoryId?: string; productId?: string; status?: string; statuses?: number[]; q?: string; page?: string; limit?: string }) {
     const paging = parsePaging(query);
+    const word = textOf(query.q).trim();
+    const like = likeText(word);
     const where = and(
-      query.status === 'all' ? undefined : eq(routings.status, query.status === '0' ? 0 : 1),
+      Array.isArray(query.statuses) ? inArray(routings.status, query.statuses.length ? query.statuses.map(Number) : [-1])
+        : query.status === 'all' ? undefined : eq(routings.status, query.status === '0' ? 0 : 1),
       textOf(query.plantId) ? eq(routings.plantId, idOf(query.plantId, 'plant')) : undefined,
       textOf(query.categoryId) ? eq(routings.categoryId, idOf(query.categoryId, 'category')) : undefined,
       textOf(query.productId) ? eq(routings.productId, idOf(query.productId, 'product')) : undefined,
+      word ? or(ilike(plants.name, like), ilike(categories.name, like), ilike(products.name, like), word.length >= 3 && 'standard'.startsWith(word.toLowerCase()) ? isNull(routings.categoryId) : undefined) : undefined,
     );
     const rows = await ctx.tx.select({
       id: routings.id, plantId: routings.plantId, plantName: plants.name, categoryId: routings.categoryId, categoryName: categories.name, productId: routings.productId,
@@ -224,7 +236,9 @@ export class RoutingsService {
     }).from(routings).innerJoin(plants, eq(plants.id, routings.plantId)).leftJoin(categories, eq(categories.id, routings.categoryId))
       .leftJoin(products, eq(products.id, routings.productId)).where(where)
       .orderBy(asc(plants.code), sql`${categories.name} nulls first`, sql`${products.name} nulls first`).limit(paging.limit).offset(paging.offset);
-    const [{ total }] = await ctx.tx.select({ total: sql<number>`count(*)::int` }).from(routings).where(where);
+    // Counted over the same joins: the search reads the names
+    const [{ total }] = await ctx.tx.select({ total: sql<number>`count(*)::int` }).from(routings).innerJoin(plants, eq(plants.id, routings.plantId))
+      .leftJoin(categories, eq(categories.id, routings.categoryId)).leftJoin(products, eq(products.id, routings.productId)).where(where);
     return paged(rows, total, paging);
   }
 }

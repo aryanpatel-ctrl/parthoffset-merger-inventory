@@ -982,6 +982,9 @@ Screens that had none before; every path **mapped**. Added after the list above 
 | GET | `/job-card-generate/:id/calculation` | Job Card: Job Calculation |
 | GET | `/job-card-generate/:id/demand` | Job Card: Material Demand |
 | GET | `/job-card-generate/:id/availability` | Job Card: Material Availability |
+| GET | `/job-card-generate/:id/material-list` | Job Card: Material for this job (owner 2026-11-17: paper and inks calculated, the rest typed on the card; no stock figures) |
+| GET | `/job-card-generate/material-options` | Job Card: the material picker (`?search=`; active items, not finished goods, with their stock unit) |
+| POST, PUT, DELETE | `/job-card-generate/:id/materials`, `/:id/materials/:lineId` | Job Card: a material typed on the card (`itemId`, `quantity`, `uom`, `remark`), while it is open; its demand and MR follow. The Material Rules routes are gone (owner 2026-11-17) |
 | GET | `/inventory/material-planning`, `/requisitions`, `/count` | Material Planning; `count`: the menu badge, open Buy, Expedite and Transfer proposals of the latest run |
 | POST | `/inventory/material-planning/run`, `/proposals/:id/dismiss`, `/requisitions`, `/requisitions/:id/decide` | Material Planning; a requisition takes `department`, else the department of the person making it |
 | POST | `/job-card-generate/:id/mr` | The Job Card's Create MR (owner 2026-11-11): its MR made with all the material the Job Card works out, one per Job Card, waiting on Review (decided item by item there, its quantities the Job Card's); the Job Card's `demandStatus` says where it stands (`draft`: not made yet, then its MR's status). Material Planning's page is gone; its routes stay for the older tests until they move |
@@ -1000,7 +1003,10 @@ Screens that had none before; every path **mapped**. Added after the list above 
 | GET | `/inventory/reasons/options`, `/inventory/reasons` | Reasons |
 | POST, PUT | `/inventory/reasons`, `/:id`, `/:id/status` | Reasons |
 | GET | `/inventory/floor-people/options`, `/inventory/floor-people`, `/:id` | Floor People |
-| POST, PUT | `/inventory/floor-people`, `/:id`, `/:id/status` | Floor People |
+| POST, PUT | `/inventory/floor-people`, `/:id`, `/:id/status` | Employees (was Floor People; mobile and role since 2026-11-19) |
+| GET | `/inventory/tools/options`, `/inventory/tools`, `/:id` | Tools (the Tool master: plates, dies, blocks; tab `toolTab` = a kind or `inactive`; machine rights) |
+| POST, PUT | `/inventory/tools`, `/:id`, `/:id/status` | Tools |
+| GET, PUT | `/production-planning/:id` | Production Planning: a job's operations, machines, operators, tools and needs (jobcardgenerate rights; PUT `steps` in order: `{ id \| operation + sobId, machineId?, operatorId?, toolIds? }`) |
 | GET, POST | `/inventory/operation-standards`, GET `/options` | Operation Standards |
 | GET | `/inventory/approval-rules/options`, `/inventory/approval-rules` | Approval Rules |
 | POST, PUT | `/inventory/approval-rules`, `/:id`, `/:id/status` | Approval Rules |
@@ -1010,7 +1016,6 @@ Screens that had none before; every path **mapped**. Added after the list above 
 | GET, POST | `/art-work/:id/prepress` | ArtWork page, prepress checks |
 | GET, POST | `/sales-order-booking/:id/approval`, `/:id/decide` | SOB page, approval panel |
 | GET, PUT, DELETE | `/inventory/system-settings`, `/:key` | System Settings |
-| GET, POST, PUT | `/inventory/material-rules`, `/options`, `/export`, `/:id`, `/:id/approve`, `/:id/status` | Material Rules |
 
 ## Manufacturing F2: Production Jobs (2026-11-13)
 
@@ -1019,6 +1024,8 @@ Screens that had none before; every path **mapped**. Added after the list above 
 | Method | Path | Screen |
 |---|---|---|
 | GET | `/production-jobs` | The list: `?status=` open, not_started, in_process, stopped (none: all), `?q=`, `?plantId=`, `?page=`, `?limit=`; `{ data, pagination, counts }` |
+| GET | `/production-jobs/board` | Manufacturing › Home (owner 2026-11-17): every job that needs something by its stage (`to_submit`, `waiting_material`, `on_floor`, `to_finish`, `qc`, `to_close`), `{ jobs, counts }`; also read by Issue Material and Leftovers to Return |
+| GET | `/production-jobs/receipts` | Production Receipts list, newest first: `?q=` (its number or its job's), `?page=`, `?limit=` |
 | GET | `/production-jobs/counts` | The tabs' counts with the same search: `{ open, not_started, in_process, stopped, all }` |
 | GET | `/production-jobs/:id` | A job's page: figures, products, its check (open) or the check frozen at submit, why it is stopped, its Operation Cards |
 | POST | `/production-jobs/:id/submit` | Submit to production `{ reason }` (asked when the check warns); refused while it blocks |
@@ -1224,3 +1231,6 @@ Paths in `frontend/src` that no screen reaches (service methods without a caller
 | ANY | `<searchUrl>/?search=` | Admin/components/SearchAndSelect.jsx:43 - component never rendered |
 | POST | `<uploadUrl prop>` | Admin/components/ImportCSV.jsx:574 (never rendered) |
 | GET | `undefined` | roleService.getAllPermissionsFlat uses ENDPOINTS.PERMISSION.FLAT, which is not defined (would request `<base>undefined`) |
+
+| GET | `/process-master` (`?all=1`: inactive own ones too), `/process-master/:code` | Process Master (one page, 2026-11-19): basics, needs, machines, standard figures |
+| POST, PUT | `/process-master` (add a process), `/process-master/:code` (save all its sections), `/process-master/:code/status` | Process Master |

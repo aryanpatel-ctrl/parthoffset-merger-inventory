@@ -22,7 +22,7 @@
 import { matchPath } from "react-router-dom";
 import { qk } from "../api/query/keys";
 import * as P from "./utils/lazyLoad.jsx";
-import { redirectToDoc, redirectToDocEdit, redirectToNew } from "./navigation/DocRedirects";
+import { redirectTo, redirectToDoc, redirectToDocEdit, redirectToNew } from "./navigation/DocRedirects";
 
 const I = qk.inventory;
 
@@ -35,9 +35,9 @@ const crud = (base, List, Form, perm) => [
 
 const INVENTORY = { name: "Inventory", path: "/inventory/dashboard" };
 // The Stores and Stock sections of the sidebar (inventoryMenu.js): the breadcrumb names the section a page is in
-const STORES = { name: "Stores", path: "/inventory/material-issue" };
+const STORES = { name: "Stores", path: "/inventory/stock-transfer" };
 const STOCK = { name: "Stock", path: "/manufacturing/tracking" };
-const MANUFACTURING = { name: "Manufacturing", path: "/manufacturing/jobs" };
+const MANUFACTURING = { name: "Manufacturing", path: "/manufacturing/home" };
 
 /**
  * list + create + edit(/view) routes of an inventory document.
@@ -116,22 +116,31 @@ export const ROUTES = [
   ...crud("die-drawing", P.DieDrawing, P.DieDrawingForm, "dieDrawing"),
   ...crud("printing-plate", P.PrintingPlate, P.PrintingPlateForm, "printingPlate"),
   ...crud("coating-plate", P.CoatingPlate, P.CoatingPlateForm, "coatingPlate"),
-  ...crud("job-card-generate", P.JobCardGenerate, P.JobCardGenerateForm, "jobcardgenerate"),
+  // Job Card Scheduling became Production Planning (owner 2026-11-19): its list opens there; the Job Card form stays
+  { path: "/job-card-generate", component: redirectTo("/manufacturing/production-planning"), permission: "jobcardgenerate_read" },
+  { path: "/job-card-generate/create", component: P.JobCardGenerateForm, permission: ["jobcardgenerate_read", "jobcardgenerate_create"] },
+  { path: "/job-card-generate/update/:id", component: P.JobCardGenerateForm, permission: ["jobcardgenerate_read", "jobcardgenerate_update"] },
 
   { path: "/audit-logs", component: P.AuditLogs, permission: "deletelogs_read" },
   { path: "/process-inks", component: P.ProcessInks, permission: "inventorySettings_read", title: "Process Inks" },
   { path: "/system-settings", component: P.SystemSettings, permission: "inventorySettings_read", title: "System Settings" },
+  // Each document's number pattern (owner 2026-11-17: SAP number ranges, ERPNext Naming Series)
+  { path: "/number-series", component: P.NumberSeries, permission: "inventorySettings_read", title: "Number Series" },
   { path: "/planning-policy", component: P.PlanningPolicy, permission: "inventoryStock_read", title: "Planning Policy" },
   { path: "/storage-policy", component: P.StoragePolicy, permission: "inventoryStock_read", title: "Storage Policy" },
   { path: "/other-materials", component: P.OtherMaterials, permission: ["paper_read", "inkAndChemical_read"], title: "Other Materials" },
   { path: "/organisation", component: P.Organisation, permission: "inventoryLocation_read", title: "Organisation" },
   { path: "/shifts", component: P.Shifts, permission: "shift_read", title: "Shifts" },
   { path: "/reasons", component: P.Reasons, permission: "reason_read", title: "Reasons" },
-  { path: "/floor-people", component: P.FloorPeople, permission: "floorPerson_read", title: "Floor People" },
-  { path: "/operation-standards", component: P.OperationStandards, permission: "operationStandard_read", title: "Operation Standards" },
+  // Process types of the factory's own (owner 2026-11-17): with the routings, their rights
+  // One Process Master (owner 2026-11-19): Process Types and Operation Standards are its sections now
+  { path: "/process-types", component: redirectTo("/process-master"), permission: "machine_read", title: "Process Master" },
+  { path: "/floor-people", component: P.FloorPeople, permission: "floorPerson_read", title: "Employees" },
+  // The Tool master (owner 2026-11-19): plates, dies and blocks in one list, with the machines' rights
+  { path: "/tools", component: P.Tools, permission: "machine_read", title: "Tools" },
+  { path: "/operation-standards", component: redirectTo("/process-master"), permission: "machine_read", title: "Process Master" },
   { path: "/approval-rules", component: P.ApprovalRules, permission: "workflow_manage", title: "Approval Rules" },
-  { path: "/routings", component: P.Routings, permission: "routing_read", title: "Routings" },
-  { path: "/material-rules", component: P.MaterialRules, permission: "materialRule_read", title: "Material Rules" },
+  { path: "/routings", component: P.Routings, permission: "routing_read", title: "Process Route" },
   { path: "/pending/:type", component: P.PendingListing },
 
   // Reports
@@ -203,8 +212,9 @@ export const ROUTES = [
   }),
 
   ...inventoryDocWithForm({
-    base: "/inventory/material-issue", list: "issue", title: "Material Issues", singular: "Material Issue",
-    List: P.MaterialIssue, Form: P.MaterialIssueForm, Doc: P.MaterialIssueDoc, perm: "materialIssue", doc: docOf(I.issue, "issueNumber"), module: STORES,
+    // Owner 2026-11-17: Material Issue left Stores; it is Manufacturing's 2 Issue Material (every issue, a job's or not)
+    base: "/inventory/material-issue", list: "issue", title: "Issue Material", singular: "Material Issue",
+    List: P.IssueMaterial, Form: P.MaterialIssueForm, Doc: P.MaterialIssueDoc, perm: "materialIssue", doc: docOf(I.issue, "issueNumber"), module: MANUFACTURING,
     extra: [
       { path: "/inventory/material-issue/return/:id", component: P.MaterialIssueForm, permission: ["materialIssue_read", "materialIssue_update"], permissionAll: true, title: "Return Material" },
     ],
@@ -262,26 +272,43 @@ export const ROUTES = [
   { path: "/inventory/debit-note/:id", component: P.DebitNoteDoc, permission: "debitNote_read", title: "Debit Note", module: INVENTORY, parent: "/inventory/debit-note", doc: docOf(I.debitNote, "debitNoteNumber"), docPage: true },
 
   // ---------------- Manufacturing: rebuilt on the ERPNext flow (backend/docs/manufacturing-erp-flow.md) ----------------
-  { path: "/manufacturing/jobs", component: P.ProductionJobs, permission: "jobcardgenerate_read", title: "Production Jobs", module: MANUFACTURING },
+  { path: "/manufacturing/home", component: P.ManufacturingHome, permission: "jobcardgenerate_read", title: "Manufacturing Home", module: MANUFACTURING },
+  // Production Planning (owner 2026-11-19: Job Card Scheduling's place): the list, each job's plan (View reads, Edit plans)
+  { path: "/manufacturing/production-planning", component: P.ProductionPlanning, permission: "jobcardgenerate_read", title: "Production Planning", module: MANUFACTURING },
+  { path: "/manufacturing/production-planning/edit/:id", component: P.ProductionPlanDoc, permission: ["jobcardgenerate_read", "jobcardgenerate_update"], permissionAll: true, title: "Production Plan", module: MANUFACTURING, parent: "/manufacturing/production-planning", docPage: true },
+  { path: "/manufacturing/production-planning/:id", component: P.ProductionPlanDoc, permission: "jobcardgenerate_read", title: "Production Plan", module: MANUFACTURING, parent: "/manufacturing/production-planning", docPage: true },
+  { path: "/manufacturing/issue-material", component: redirectTo("/inventory/material-issue"), permission: "materialIssue_read", title: "Issue Material", module: MANUFACTURING },
+  { path: "/manufacturing/leftovers", component: P.Leftovers, permission: "jobcardgenerate_read", title: "Leftovers to Return", module: MANUFACTURING },
+  { path: "/manufacturing/receipts", component: P.ProductionReceipts, permission: "jobcardgenerate_read", title: "Production Receipts", module: MANUFACTURING },
+  { path: "/manufacturing/machines", component: P.MachineScreens, permission: "jobcardgenerate_read", title: "Shop Floor", module: MANUFACTURING },
+  { path: "/manufacturing/jobs", component: P.ProductionJobs, permission: "jobcardgenerate_read", title: "Work Orders", module: MANUFACTURING },
+  { path: "/manufacturing/jobs/edit/:id", component: P.ProductionJobDoc, permission: ["jobcardgenerate_read", "jobcardgenerate_update"], permissionAll: true, title: "Work Order", module: MANUFACTURING, parent: "/manufacturing/jobs", docPage: true },
   { path: "/manufacturing/jobs/:id/pick-list", component: P.PickList, permission: "jobcardgenerate_read", title: "Pick List", module: MANUFACTURING, parent: "/manufacturing/jobs" },
-  { path: "/manufacturing/jobs/:id", component: P.ProductionJobDoc, permission: "jobcardgenerate_read", title: "Production Job", module: MANUFACTURING, parent: "/manufacturing/jobs", docPage: true },
+  { path: "/manufacturing/jobs/:id", component: P.ProductionJobDoc, permission: "jobcardgenerate_read", title: "Work Order", module: MANUFACTURING, parent: "/manufacturing/jobs", docPage: true },
   { path: "/manufacturing/quality", component: P.FgQualityChecks, permission: "jobcardgenerate_read", title: "FG Quality Checks", module: MANUFACTURING },
+  { path: "/manufacturing/quality/edit/:id", component: P.FgQualityCheckDoc, permission: ["jobcardgenerate_read", "jobcardgenerate_update"], permissionAll: true, title: "FG Quality Check", module: MANUFACTURING, parent: "/manufacturing/quality", docPage: true },
   { path: "/manufacturing/quality/:id", component: P.FgQualityCheckDoc, permission: "jobcardgenerate_read", title: "FG Quality Check", module: MANUFACTURING, parent: "/manufacturing/quality", docPage: true },
   { path: "/manufacturing/downtime", component: P.DowntimeEntries, permission: "jobcardgenerate_read", title: "Downtime Entries", module: MANUFACTURING },
+  { path: "/manufacturing/downtime/edit/:id", component: P.DowntimeEntryDoc, permission: ["jobcardgenerate_read", "jobcardgenerate_update"], permissionAll: true, title: "Downtime Entry", module: MANUFACTURING, parent: "/manufacturing/downtime", docPage: true },
   { path: "/manufacturing/downtime/:id", component: P.DowntimeEntryDoc, permission: "jobcardgenerate_read", title: "Downtime Entry", module: MANUFACTURING, parent: "/manufacturing/downtime", docPage: true },
   { path: "/manufacturing/downtime-analysis", component: P.DowntimeAnalysis, permission: "jobcardgenerate_read", title: "Downtime Analysis", module: MANUFACTURING },
   { path: "/manufacturing/job-work", component: P.JobWorkChallans, permission: "jobcardgenerate_read", title: "Job Work Challans", module: MANUFACTURING },
+  { path: "/manufacturing/job-work/edit/:id", component: P.JobWorkChallanDoc, permission: ["jobcardgenerate_read", "jobcardgenerate_update"], permissionAll: true, title: "Job Work Challan", module: MANUFACTURING, parent: "/manufacturing/job-work", docPage: true },
   { path: "/manufacturing/job-work/:id", component: P.JobWorkChallanDoc, permission: "jobcardgenerate_read", title: "Job Work Challan", module: MANUFACTURING, parent: "/manufacturing/job-work", docPage: true },
   { path: "/manufacturing/scrap", component: P.ScrapYard, permission: "jobcardgenerate_read", title: "Scrap Yard", module: MANUFACTURING },
+  { path: "/manufacturing/in-process-checks/edit/:id", component: P.ProcessQcDoc, permission: ["jobcardgenerate_read", "jobcardgenerate_update"], permissionAll: true, title: "In-process Quality Check", module: MANUFACTURING, parent: "/manufacturing/operation-cards", docPage: true },
   { path: "/manufacturing/in-process-checks/:id", component: P.ProcessQcDoc, permission: "jobcardgenerate_read", title: "In-process Quality Check", module: MANUFACTURING, parent: "/manufacturing/operation-cards", docPage: true },
   { path: "/manufacturing/qc-check-lists", component: P.QcCheckLists, permission: "jobcardgenerate_read", title: "QC Check Lists", module: MANUFACTURING },
-  { path: "/manufacturing/floor", component: P.PlantFloor, permission: "jobcardgenerate_read", title: "Plant Floor", module: MANUFACTURING },
-  { path: "/manufacturing/machines/:id", component: P.MachineScreen, permission: "jobcardgenerate_read", title: "Machine", module: MANUFACTURING, parent: "/manufacturing/floor" },
+  // Owner 2026-11-17: one floor screen, Shop Floor (each machine, what it runs now and its queue); Plant Floor went
+  { path: "/manufacturing/floor", component: redirectTo("/manufacturing/machines"), permission: "jobcardgenerate_read", title: "Shop Floor", module: MANUFACTURING },
+  { path: "/manufacturing/machines/:id", component: P.MachineScreen, permission: "jobcardgenerate_read", title: "Machine", module: MANUFACTURING, parent: "/manufacturing/machines" },
   { path: "/manufacturing/planning", component: P.MachinePlanning, permission: "jobcardgenerate_read", title: "Machine Planning", module: MANUFACTURING },
   { path: "/manufacturing/reports", component: P.ManufacturingReports, permission: "jobcardgenerate_read", title: "Manufacturing Reports", module: MANUFACTURING },
   { path: "/manufacturing/reports/:report", component: P.ManufacturingReports, permission: "jobcardgenerate_read", title: "Manufacturing Reports", module: MANUFACTURING },
-  { path: "/manufacturing/receipts/:id", component: P.ProductionReceiptDoc, permission: "jobcardgenerate_read", title: "Production Receipt", module: MANUFACTURING, parent: "/manufacturing/jobs", docPage: true },
+  { path: "/manufacturing/receipts/edit/:id", component: P.ProductionReceiptDoc, permission: ["jobcardgenerate_read", "jobcardgenerate_update"], permissionAll: true, title: "Production Receipt", module: MANUFACTURING, parent: "/manufacturing/receipts", docPage: true },
+  { path: "/manufacturing/receipts/:id", component: P.ProductionReceiptDoc, permission: "jobcardgenerate_read", title: "Production Receipt", module: MANUFACTURING, parent: "/manufacturing/receipts", docPage: true },
   { path: "/manufacturing/operation-cards", component: P.OperationCards, permission: "jobcardgenerate_read", title: "Operation Cards", module: MANUFACTURING },
+  { path: "/manufacturing/operation-cards/edit/:id", component: P.OperationCardDoc, permission: ["jobcardgenerate_read", "jobcardgenerate_update"], permissionAll: true, title: "Operation Card", module: MANUFACTURING, parent: "/manufacturing/operation-cards", docPage: true },
   { path: "/manufacturing/operation-cards/:id", component: P.OperationCardDoc, permission: "jobcardgenerate_read", title: "Operation Card", module: MANUFACTURING, parent: "/manufacturing/operation-cards", docPage: true },
   // The stock list lives in the Inventory menu ("Stock"); the path stays for old links and bookmarks
   { path: "/manufacturing/tracking", component: P.InventoryTracking, permission: "inventoryStock_read", title: "Stock Balance", module: STOCK },

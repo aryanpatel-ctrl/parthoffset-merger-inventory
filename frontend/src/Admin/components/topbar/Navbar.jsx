@@ -27,7 +27,7 @@ import {
   GiNewspaper,
   GiOfficeChair,
 } from "react-icons/gi";
-import { TbShoppingCartDown, TbTools } from "react-icons/tb";
+import { TbShoppingCartDown } from "react-icons/tb";
 import { SiMaterialformkdocs } from "react-icons/si";
 import { FaRegMoneyBill1 } from "react-icons/fa6";
 import { BsFileEarmarkSpreadsheet, BsPersonVcard, BsShop, BsFillInboxesFill, BsPrinter, BsBrush } from "react-icons/bs";
@@ -39,6 +39,7 @@ import { RiShapesLine, RiTextBlock } from "react-icons/ri";
 import { MdDraw, MdPrecisionManufacturing } from "react-icons/md";
 import Navitem from "../Navitem";
 import { inventorySections } from "../../navigation/inventoryMenu";
+import { manufacturingSections } from "../../navigation/manufacturingMenu";
 import GlobalSearch from "../GlobalSearch";
 import { useIconOnly } from "../../context/IconOnlyContext";
 import { NavLink } from "react-router-dom";
@@ -150,15 +151,7 @@ function Navbar({ isOpen, onClose, isMobile = false }) {
             },
           ]
           : []),
-        ...(checkPerms("jobcardgenerate")
-          ? [
-            {
-              name: "Job Card Scheduling",
-              icon: AiOutlineFileDone,
-              link: "/job-card-generate",
-            },
-          ]
-          : []),
+        // Job Card Scheduling became Manufacturing › 1 Production Planning (owner 2026-11-19)
       ],
     },
 
@@ -283,28 +276,17 @@ function Navbar({ isOpen, onClose, isMobile = false }) {
             },
           ]
           : []),
+        // The factory's masters (owner 2026-11-19: master data in Master, not in Manufacturing › Setup): its machines, one
+        // Process Master (what each process is, needs, runs on and its standard figures), its tools and its employees
         ...(checkPerms("machine")
           ? [
-            {
-              name: "Machine",
-              icon: TbTools,
-              link: "/machine",
-            },
-            {
-              name: "Process Master",
-              icon: TbTools,
-              link: "/process-master",
-            },
+            { name: "Machines", icon: MdPrecisionManufacturing, link: "/machine" },
+            { name: "Process Master", icon: FiSliders, link: "/process-master" },
+            { name: "Tools", icon: LuBlocks, link: "/tools" },
           ]
           : []),
-        ...(checkPerms("materialRule")
-          ? [
-            {
-              name: "Material Rules",
-              icon: FiSliders,
-              link: "/material-rules",
-            },
-          ]
+        ...(checkPerms("floorPerson")
+          ? [{ name: "Employees", icon: LuUsers, link: "/floor-people" }]
           : []),
         ...(checkPerms("category")
           ? [
@@ -358,33 +340,7 @@ function Navbar({ isOpen, onClose, isMobile = false }) {
             },
           ]
           : []),
-        ...(checkPerms("offsetDie")
-          ? [
-            {
-              name: "Offset Die",
-              icon: RiShapesLine,
-              link: "/offset-die",
-            },
-          ]
-          : []),
-        ...(checkPerms("embossBlock")
-          ? [
-            {
-              name: "Emboss Block",
-              icon: LuBlocks,
-              link: "/emboss-block",
-            },
-          ]
-          : []),
-        ...(checkPerms("foilsBlock")
-          ? [
-            {
-              name: "Foils Block",
-              icon: RiTextBlock,
-              link: "/foils-block",
-            },
-          ]
-          : []),
+        // Offset Die, Emboss Block and Foils Block are tabs of Master › Tools (owner 2026-11-19: one Tool master, plates too)
       ],
     },
 
@@ -517,15 +473,9 @@ function Navbar({ isOpen, onClose, isMobile = false }) {
     // (src/Admin/navigation/inventoryMenu.js)
     ...inventorySections({ permissionSet, isSuperAdmin }),
 
-    // Manufacturing (backend/docs/manufacturing-erp-flow.md): the jobs in production, ERPNext's Work Orders
-    {
-      name: "Manufacturing",
-      icon: MdPrecisionManufacturing,
-      link: "/admin",
-      subComponents: [
-        ...(checkPerms("jobcardgenerate") ? [{ name: "Production Jobs", icon: FiActivity, link: "/manufacturing/jobs" }, { name: "Operation Cards", icon: FiClipboard, link: "/manufacturing/operation-cards" }, { name: "FG Quality Checks", icon: FiCheckSquare, link: "/manufacturing/quality" }, { name: "QC Check Lists", icon: FiCheckSquare, link: "/manufacturing/qc-check-lists" }, { name: "Downtime Entries", icon: FiSlash, link: "/manufacturing/downtime" }, { name: "Downtime Analysis", icon: FiBarChart2, link: "/manufacturing/downtime-analysis" }, { name: "Plant Floor", icon: FiLayers, link: "/manufacturing/floor" }, { name: "Job Work Challans", icon: FiCornerDownLeft, link: "/manufacturing/job-work" }, { name: "Scrap Yard", icon: FiTrash2, link: "/manufacturing/scrap" }, { name: "Machine Planning", icon: FiCalendar, link: "/manufacturing/planning" }, { name: "Manufacturing Reports", icon: FiFileText, link: "/manufacturing/reports/jobs" }] : []),
-      ],
-    },
+    // Manufacturing, in the order of the work (src/Admin/navigation/manufacturingMenu.js); its setup pages are in its
+    // Setup folder (they were under Settings)
+    ...manufacturingSections({ permissionSet, isSuperAdmin }),
 
     {
       name: "Settings",
@@ -580,6 +530,11 @@ function Navbar({ isOpen, onClose, isMobile = false }) {
               icon: FiSliders,
               link: "/system-settings",
             },
+            {
+              name: "Number Series",
+              icon: FiSliders,
+              link: "/number-series",
+            },
           ]
           : []),
         ...(checkPerms("inventoryStock")
@@ -602,51 +557,6 @@ function Navbar({ isOpen, onClose, isMobile = false }) {
               name: "Organisation",
               icon: FiLayers,
               link: "/organisation",
-            },
-          ]
-          : []),
-        ...(checkPerms("shift")
-          ? [
-            {
-              name: "Shifts",
-              icon: FiCalendar,
-              link: "/shifts",
-            },
-          ]
-          : []),
-        ...(checkPerms("reason")
-          ? [
-            {
-              name: "Reasons",
-              icon: FiClipboard,
-              link: "/reasons",
-            },
-          ]
-          : []),
-        ...(checkPerms("floorPerson")
-          ? [
-            {
-              name: "Floor People",
-              icon: FiLayers,
-              link: "/floor-people",
-            },
-          ]
-          : []),
-        ...(checkPerms("operationStandard")
-          ? [
-            {
-              name: "Operation Standards",
-              icon: FiSliders,
-              link: "/operation-standards",
-            },
-          ]
-          : []),
-        ...(checkPerms("routing")
-          ? [
-            {
-              name: "Routings",
-              icon: FiLayers,
-              link: "/routings",
             },
           ]
           : []),

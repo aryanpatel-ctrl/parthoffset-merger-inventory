@@ -1,6 +1,6 @@
 /**
- * The Orders list and an order's page (owner 2026-11-09: clarity over complexity, action-oriented): tabs by status with
- * their counts, the key columns, search; a row opens the order's page. There: its number, status and key facts on top;
+ * The Orders list and an order's page (owner 2026-11-09: clarity over complexity, action-oriented): in the ArtWork / Job
+ * Sheet list look since 2026-11-18 (tabs by status, the key columns, search, the row's Actions: View and Edit). There: its number, status and key facts on top;
  * Complete order is the main action while it is pending (it makes the SOB, shown in the flow); Edit opens the form;
  * Cancel order asks a reason; its history in words.
  */
@@ -16,43 +16,31 @@ const newOrder = async (api, m, tag, quantity = 2500) => {
   return Array.isArray(created) ? created[0] : created;
 };
 
-test("the list: tabs with counts, key columns, search; a row opens the order; Complete order makes its SOB; history; Edit", async ({ page, api, seed }) => {
+test("the list: status tabs, key columns, search; View opens the order; Complete order makes its SOB; history; Edit", async ({ page, api, seed }) => {
   const m = await seed.seedOrderMasters();
   const tag = `${Date.now() % 100000}`;
   const order = await newOrder(api, m, tag);
 
   await page.goto("/admin/order-received");
-  const list = page.getByTestId("order-list");
-  // Pending first, with its count
-  await expect(list.getByRole("tab", { name: /^Pending \d+/ })).toHaveAttribute("aria-selected", "true");
-  await expect(list.getByRole("columnheader")).toHaveText(["Order No", "PO No", "Date", "Client", "Product", "Category", "Quantity", "Job Type", "Due", "Status", "Actions"]);
-  await page.getByLabel("Search orders").fill(`OD/${tag}`);
-  const row = list.getByTestId(`order-row-${order.orderNo}`);
+  const tabs = page.getByRole("tablist", { name: "Orders by status" });
+  // Pending first
+  await expect(tabs.getByRole("tab", { name: "Pending" })).toHaveAttribute("aria-selected", "true");
+  await expect(page.locator("thead th")).toHaveText(["Order No", "PO No", "Date", "Client", "Product", "Category", "Quantity", "Job Type", "Due", "Order Status", "Actions"]);
+  await page.getByPlaceholder("Search").fill(`OD/${tag}`);
+  const row = page.locator("tbody tr").filter({ has: page.getByTestId(`order-row-${order.orderNo}`) });
   await expect(row).toBeVisible({ timeout: 30_000 });
   await expect(row).toContainText(`OD/${tag}`);
   await expect(row).toContainText("New Job");
-  // The one list look (owner 2026-11-09): a header sorts, the second click turns it, the third leaves it; a filter is kept in the address
-  const quantity = list.getByRole("columnheader", { name: "Quantity" });
-  await quantity.click();
-  await expect(quantity).toHaveAttribute("aria-sort", "ascending");
-  await expect(page).toHaveURL(/sort=quantity/);
-  await quantity.click();
-  await expect(quantity).toHaveAttribute("aria-sort", "descending");
-  await quantity.click();
-  await expect(quantity).toHaveAttribute("aria-sort", "none");
-  await list.getByLabel("Category").selectOption({ label: "Box" });
-  await expect(page).toHaveURL(/categoryId=/);
-  await expect(row).toBeVisible();
-  await page.reload();
-  await expect(list.getByLabel("Category")).not.toHaveValue("");
-  await expect(row).toBeVisible({ timeout: 30_000 });
-  // Its ⋯ opens it, or its form while pending
-  await row.getByRole("button", { name: "More" }).click();
-  await expect(page.getByRole("menuitem", { name: "Edit" })).toBeVisible();
-  await page.keyboard.press("Escape");
   await expect(row).toContainText("2,500");
   await expect(row).toContainText("Pending");
-  await row.click();
+  // A category narrows it
+  await page.getByLabel("Category").selectOption({ label: "Box" });
+  await expect(row).toBeVisible({ timeout: 30_000 });
+  // Its Actions: Edit while pending, View opens its page
+  await row.getByRole("button", { name: "Actions" }).click();
+  const actions = page.locator(".chakra-popover__content:visible");
+  await expect(actions.getByRole("button", { name: "Edit" })).toBeVisible();
+  await actions.getByRole("button", { name: "View" }).click();
   await expect(page).toHaveURL(new RegExp(`/admin/order-received/view/${idOf(order)}$`));
 
   // The order's page: head, key facts, the next step as its main action
@@ -79,9 +67,9 @@ test("the list: tabs with counts, key columns, search; a row opens the order; Co
   await page.getByRole("button", { name: "Edit", exact: true }).click();
   await expect(page).toHaveURL(new RegExp(`/admin/order-received/update/${idOf(order)}$`));
   await page.goto("/admin/order-received");
-  await list.getByRole("tab", { name: /^Complete \d+/ }).click();
-  await page.getByLabel("Search orders").fill(`OD/${tag}`);
-  await expect(list.getByTestId(`order-row-${order.orderNo}`)).toContainText("Complete");
+  await page.getByRole("tablist", { name: "Orders by status" }).getByRole("tab", { name: "Complete" }).click();
+  await page.getByPlaceholder("Search").fill(`OD/${tag}`);
+  await expect(page.locator("tbody tr").filter({ has: page.getByTestId(`order-row-${order.orderNo}`) })).toContainText("Complete", { timeout: 30_000 });
 });
 
 test("an order is cancelled from its page with a reason; the list shows it under Cancelled", async ({ page, api, seed }) => {
@@ -105,7 +93,7 @@ test("an order is cancelled from its page with a reason; the list shows it under
   await expect(page.getByRole("button", { name: "Edit", exact: true })).toHaveCount(0);
 
   await page.goto("/admin/order-received");
-  await page.getByTestId("order-list").getByRole("tab", { name: /^Cancelled \d+/ }).click();
-  await page.getByLabel("Search orders").fill(`OD/X${tag}`);
-  await expect(page.getByTestId(`order-row-${order.orderNo}`)).toContainText("Cancelled");
+  await page.getByRole("tablist", { name: "Orders by status" }).getByRole("tab", { name: "Cancelled" }).click();
+  await page.getByPlaceholder("Search").fill(`OD/X${tag}`);
+  await expect(page.locator("tbody tr").filter({ has: page.getByTestId(`order-row-${order.orderNo}`) })).toContainText("Cancelled", { timeout: 30_000 });
 });

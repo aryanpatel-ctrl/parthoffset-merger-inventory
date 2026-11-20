@@ -19,6 +19,7 @@ const DOWNTIME_SHEET: XlsxColumn<DowntimeRow>[] = [
   { header: 'From', value: 'from' }, { header: 'To', value: 'to' }, { header: 'Minutes', value: 'minutes' }, { header: 'Operator', value: 'operatorName' }, { header: 'Operation Card', value: 'opcNumber' },
 ];
 import { oldPaging, ownedDoc, plantFor, plantsFor, readAs, runAs, textOf } from '../orders-shared';
+import { listAsk } from './list-ask';
 
 const READ = 'jobcardgenerate_read';
 const ENTER = 'jobcardgenerate_update';
@@ -50,14 +51,17 @@ export class CompatDowntimeController {
     };
   }
 
-  /** ?status= running, ended, cancelled (none: every live one), ?machineId=, ?q=, paging */
+  /**
+   * ?status= running, ended, cancelled (none: every live one), ?machineId=, ?q=, paging; or the Job Sheet style list's
+   * words (owner 2026-11-17: its tab's statuses on downtimeStatus, its ?search=)
+   */
   @Get()
   @RequirePermission(READ)
   async list(@Auth() who: Principal, @Query() query: Record<string, unknown>) {
     const out = await readAs(this.db, who, async (ctx) => {
       const { page, limit } = oldPaging(query, 25);
       const machineId = textOf(query.machineId) ? await platformId(ctx.tx, machines, query.machineId, 'Machine not found') : null;
-      return this.downtime.list(ctx, { plantIds: await this.plantIdsOf(ctx, who, query), status: textOf(query.status), machineId, q: textOf(query.q), page, limit, sort: textOf(query.sort), range: dateRangeOf(query) });
+      return this.downtime.list(ctx, { plantIds: await this.plantIdsOf(ctx, who, query), ...listAsk(query, 'downtimeStatus'), machineId, page, limit, range: dateRangeOf(query) });
     });
     return oldOk('Downtime Entries', mongoIds(out));
   }
@@ -68,7 +72,7 @@ export class CompatDowntimeController {
   async export(@Auth() who: Principal, @Query() query: Record<string, unknown>, @Res() res: Response) {
     const rows = await readAs(this.db, who, async (ctx) => {
       const machineId = textOf(query.machineId) ? await platformId(ctx.tx, machines, query.machineId, 'Machine not found') : null;
-      return (await this.downtime.list(ctx, { plantIds: await this.plantIdsOf(ctx, who, query), status: textOf(query.status), machineId, q: textOf(query.q), sort: textOf(query.sort), range: dateRangeOf(query), all: true })).data;
+      return (await this.downtime.list(ctx, { plantIds: await this.plantIdsOf(ctx, who, query), ...listAsk(query, 'downtimeStatus'), machineId, range: dateRangeOf(query), all: true })).data;
     });
     await sendXlsx(res, 'DowntimeEntries.xlsx', DOWNTIME_SHEET, rows, { sheetName: 'Downtime' });
   }

@@ -7,7 +7,8 @@ import { CheckListInput, QcCheckListService } from '../../../modules/manufacturi
 import { platformId, platformIds } from '../../compat-ids';
 import { CompatController, oldOk } from '../../compat-http';
 import { mongoIds } from '../../compat-shapes';
-import { readAs, runAs, textOf } from '../orders-shared';
+import { oldPaging, readAs, runAs, textOf } from '../orders-shared';
+import { listAsk } from './list-ask';
 
 const READ = 'jobcardgenerate_read';
 const CHANGE = 'jobcardgenerate_update';
@@ -28,13 +29,24 @@ export class CompatQcCheckListsController {
       categoryIds: Array.isArray(body?.categoryIds) ? await platformIds(ctx.tx, categories, body?.categoryIds as unknown[], 'Category not found') : [],
       parameters: Array.isArray(body?.parameters) ? (body?.parameters as Record<string, unknown>[]).map((p) => ({
         parameter: textOf(p.parameter), numeric: p.numeric === true || p.numeric === 'true', min: p.min as number | null, max: p.max as number | null, expected: textOf(p.expected) || null, unit: textOf(p.unit) || null,
+        // Asked only of a job with one of these steps (none: every job)
+        whenOperations: Array.isArray(p.whenOperations) ? (p.whenOperations as unknown[]).map(String) : [],
       })) : [],
     };
   }
 
+  /**
+   * The lists: ?stage=, ?all=true (taken off too), as an array. Asked with ?page= / ?limit= (owner 2026-11-17: the Job
+   * Sheet style list): its words (?search=, its tab as ?filter= on listStatus, ?sort=), one page as { data, pagination }
+   */
   @Get()
   @RequirePermission(READ)
   async list(@Auth() who: Principal, @Query() query: Record<string, unknown>) {
+    if (query.page !== undefined || query.limit !== undefined) {
+      const { page, limit } = oldPaging(query, 25);
+      const { statuses, q, sort } = listAsk(query, 'listStatus');
+      return oldOk('QC check lists', mongoIds(await readAs(this.db, who, (ctx) => this.lists.page(ctx, { statuses, q, sort, page, limit }))));
+    }
     return oldOk('QC check lists', mongoIds(await readAs(this.db, who, (ctx) => this.lists.list(ctx, { stage: textOf(query.stage) || null, all: query.all === 'true' }))));
   }
 

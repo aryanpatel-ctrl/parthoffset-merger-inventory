@@ -13,6 +13,7 @@ import { ITEM_TYPES, canUndoSend, itemSpecOf, itemTypeLabel } from "../../utils/
 import useInventoryEnums from "../../hooks/useInventoryEnums";
 import { docUrlOf } from "../../utils/docLifecycle";
 import { DecisionCell, DecisionEditor, SelectCell } from "./MrLineDecisions";
+import LineStockPopup from "./LineStockPopup";
 import { askedAtDecision, figuresWhen, isCutAtDecision, projectedFigure, reviewFigures, substitutedQty } from "./reviewFigures";
 import {
   FILM_TYPES, UNITS_BY_TYPE, duplicateLines, idOf, inkLabel, isProcessColour, newItem, paperLabel, withInk, withPaper,
@@ -163,6 +164,11 @@ function RfqCell({ row, rfq }) {
   if (row.rfqSendPending === false && !row.rfqSentAt && row.stockAtReview && Number(row.stockAtReview.toRfq) === 0 && row.stockAtReview.toRfq !== null) {
     return muted("Nothing to buy (in stock)");
   }
+  // The same when the review's figures were not kept: never sent, nothing in an RFQ or on a PO for it, nothing to buy now
+  // (2026-11-18: a Job Card's MR whose stock was all held read "Sent" on every line)
+  if (row.rfqSendPending === false && !row.rfqSentAt && !row.stockAtReview && Number(row.toBuy || 0) === 0 && Number(row.rfqQty || 0) === 0 && Number(row.poQty || 0) === 0 && Number(row.onOrder || 0) === 0) {
+    return muted("Nothing to buy (in stock)");
+  }
   const sent = <Text as="span" fontSize="sm" color="indicator.blue.fg" whiteSpace="nowrap">{row.rfqSentAt ? `Sent · ${formatDate(row.rfqSentAt)}` : "Sent"}</Text>;
   // Edit mode: take a send back while nothing was raised from it yet (the server checks again and names any RFQ / PO)
   if (!rfq?.canUndo || !canUndoSend(row)) return sent;
@@ -190,7 +196,9 @@ function RfqCell({ row, rfq }) {
  *    else "Sent" (or "Nothing to buy" for an unsent line stock covers)
  * The MR's own page passes none of these (No. · Item · Qty only).
  */
-function MrItemsRead({ items, plan, review = null, showStock = false, decisionColumn = false, rowFilter = null, rfqColumn = null }) {
+function MrItemsRead({ items, plan, review = null, showStock = false, decisionColumn = false, rowFilter = null, rfqColumn = null, mrId = null }) {
+  // The Stock ▸ popup (owner 2026-11-19): where the item is, coming, other jobs, usage
+  const [stockOf, setStockOf] = useState(null);
   const rows = useMemo(() => {
     const byIndex = new Map((plan?.items || []).map((p) => [p.index, p]));
     const merged = (items || []).map((item, i) => ({ ...item, ...(byIndex.get(i) || {}), _id: item._id, review: item.review, itemName: item.itemName, unit: item.unit, quantity: item.quantity }));
@@ -211,8 +219,11 @@ function MrItemsRead({ items, plan, review = null, showStock = false, decisionCo
       key: "stock", label: <FiguresHeader label="Available" />, align: "right", hidden: !showStock,
       render: (r) => {
         const f = reviewFigures(r, advance);
-        if (f.available === null) return dash;
-        return <FigureWithWhen f={f}>{num(f.available)}</FigureWithWhen>;
+        const button = mrId && r._id ? (
+          <Button size="xs" variant="link" colorScheme="blue" fontSize="2xs" onClick={() => setStockOf(r)} aria-label={`Stock of ${r.itemName}`} data-testid="line-stock-open">Stock ▸</Button>
+        ) : null;
+        if (f.available === null) return button || dash;
+        return <><FigureWithWhen f={f}>{num(f.available)}</FigureWithWhen>{button}</>;
       },
     },
     // Projected stock of the item without this MR (user decision 2026-10-26): frozen "at review" with the decision
@@ -260,13 +271,16 @@ function MrItemsRead({ items, plan, review = null, showStock = false, decisionCo
     },
   ];
   return (
-    <ItemsGrid
-      mode="read"
-      columns={columns}
-      rows={rows}
-      rowKey={(r, i) => r._id || i}
-      renderExpand={(r) => <ReadDetail row={r} />}
-    />
+    <>
+      <ItemsGrid
+        mode="read"
+        columns={columns}
+        rows={rows}
+        rowKey={(r, i) => r._id || i}
+        renderExpand={(r) => <ReadDetail row={r} />}
+      />
+      {stockOf && <LineStockPopup mrId={mrId} line={stockOf} onClose={() => setStockOf(null)} />}
+    </>
   );
 }
 

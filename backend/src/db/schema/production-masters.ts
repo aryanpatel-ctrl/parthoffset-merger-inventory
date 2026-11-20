@@ -3,7 +3,7 @@ import { date, boolean, check, foreignKey, index, integer, jsonb, numeric, pgTab
 import { departments, tenants, users } from './core';
 import { documents } from './documents';
 import { items, suppliers } from './masters';
-import { categories, clients, processOptions, products } from './order-masters';
+import { categories, clients, products } from './order-masters';
 import { plants } from './org';
 
 /**
@@ -13,10 +13,59 @@ import { plants } from './org';
  * inactive.
  */
 
-/** The operation kinds' codes (modules/masters/domain/operations OPERATION_KINDS; a test keeps the two the same) */
+/**
+ * The built-in operation kinds' codes (modules/masters/domain/operations OPERATION_KINDS; a test keeps the two the
+ * same). The factory's own are operation_types rows (owner 2026-11-17), so no column checks against this list: the
+ * services check a code against the tenant's catalogue
+ */
 export const OPERATION_CODES = ['sheeting', 'printing', 'coating', 'gang_separation', 'lamination', 'foil', 'spot_uv', 'emboss', 'die_cut', 'die_cut_emboss', 'guillotine', 'stripping',
   'pasting', 'folding', 'binding', 'packing'] as const;
-const codes = sql.raw(`array[${OPERATION_CODES.map((c) => `'${c}'`).join(', ')}]::text[]`);
+
+/**
+ * The factory's own process types (Setup › Process Types, owner 2026-11-17: window patching, braille … without a
+ * developer): a sheet's operation (on sheets, per printed side or not) or the pieces' (on pieces), asked by the SOB's
+ * Other processes or made required by a routing. Its code is made from its name, never a built-in one's. Status 1
+ * active, 0 inactive (not offered for new work; old jobs keep reading it)
+ */
+export const operationTypes = pgTable('operation_types', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  tenantId: uuid('tenant_id').notNull().references(() => tenants.id),
+  code: text('code').notNull(),
+  label: text('label').notNull(),
+  stage: text('stage').notNull(),
+  perSide: boolean('per_side').notNull().default(false),
+  usesMaterial: boolean('uses_material').notNull().default(false),
+  status: integer('status').notNull().default(1),
+  createdBy: uuid('created_by'),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+}, (t) => [
+  unique('operation_types_tenant_id').on(t.tenantId, t.id),
+  uniqueIndex('operation_types_code').on(t.tenantId, t.code),
+  uniqueIndex('operation_types_label').on(t.tenantId, sql`lower(${t.label})`),
+  check('operation_types_stage', sql`${t.stage} in ('sheet', 'piece') and (${t.stage} = 'sheet' or not ${t.perSide})`),
+  check('operation_types_code_form', sql`${t.code} ~ '^[a-z][a-z0-9_]{1,40}$' and not (${t.code} = any(${sql.raw(`array[${OPERATION_CODES.map((c) => `'${c}'`).join(', ')}]::text[]`)}))`),
+]);
+
+/**
+ * What a process needs before it can start, as the factory set it on the Process Master (owner 2026-11-19): the
+ * material types it takes (item types) and the tools it needs (the process steps that make them). One row per process
+ * the factory changed, a built-in one or its own; a process with no row keeps the platform's defaults
+ * (modules/masters/domain/operations OPERATION_KINDS materials / tools)
+ */
+export const operationRequirements = pgTable('operation_requirements', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  tenantId: uuid('tenant_id').notNull().references(() => tenants.id),
+  code: text('code').notNull(),
+  materialTypes: text('material_types').array().notNull().default(sql`'{}'::text[]`),
+  tools: text('tools').array().notNull().default(sql`'{}'::text[]`),
+  updatedBy: uuid('updated_by'),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+}, (t) => [
+  uniqueIndex('operation_requirements_code').on(t.tenantId, t.code),
+  check('operation_requirements_materials', sql`${t.materialTypes} <@ array['paper', 'ink', 'films', 'packing', 'other']::text[]`),
+  check('operation_requirements_tools', sql`${t.tools} <@ array['printing_plate', 'coating_plate', 'die_drawing', 'foils', 'emboss']::text[]`),
+]);
 
 /**
  * Machines, the work centres (SAP: work centre of a plant; the current app's Machine master: code, name, type, plate
@@ -85,7 +134,6 @@ export const machines = pgTable('machines', {
   check('machines_cost', sql`coalesce(${t.costPerHour}, 0) >= 0`),
   check('machines_sheet_size', sql`coalesce(${t.minSheetLengthIn}, 1) > 0 and coalesce(${t.minSheetWidthIn}, 1) > 0 and coalesce(${t.maxSheetLengthIn}, 1) > 0 and coalesce(${t.maxSheetWidthIn}, 1) > 0
     and coalesce(${t.minSheetLengthIn} <= ${t.maxSheetLengthIn}, true) and coalesce(${t.minSheetWidthIn} <= ${t.maxSheetWidthIn}, true)`),
-  check('machines_operations', sql`${t.operationKinds} <@ ${codes}`),
   check('machines_calibration', sql`${t.calibrationDueOn} is null or ${t.lastCalibratedOn} is null or ${t.calibrationDueOn} >= ${t.lastCalibratedOn}`),
   check('machines_outside', sql`${t.outside} = (${t.supplierId} is not null)`),
   check('machines_resources', sql`coalesce(${t.maxColours}, 1) between 1 and 12 and coalesce(${t.makeReadyWasteSheets}, 0) >= 0 and coalesce(${t.runningWastePct}, 0) between 0 and 100
@@ -140,7 +188,6 @@ export const routingSteps = pgTable('routing_steps', {
   // An operation may come more than once (a second coat): the routing's rules say which (masters/domain/operations)
   index('routing_steps_operation').on(t.routingId, t.operation),
   check('routing_steps_seq_positive', sql`${t.seq} > 0`),
-  check('routing_steps_operation_known', sql`${t.operation} = any(${codes})`),
   foreignKey({ name: 'routing_steps_routing_fk', columns: [t.tenantId, t.routingId], foreignColumns: [routings.tenantId, routings.id] }).onDelete('cascade'),
   foreignKey({ name: 'routing_steps_work_centre_fk', columns: [t.tenantId, t.workCentreId], foreignColumns: [machines.tenantId, machines.id] }),
 ]);
@@ -180,7 +227,7 @@ export const tools = pgTable('tools', {
   uniqueIndex('tools_source_step').on(t.tenantId, t.sourceStepId),
   index('tools_tenant_product').on(t.tenantId, t.kind, t.productId),
   index('tools_tenant_artwork').on(t.tenantId, t.kind, sql`lower(${t.artworkNumber})`),
-  check('tools_kind', sql`${t.kind} in ('offset_die', 'emboss_block', 'foils_block')`),
+  check('tools_kind', sql`${t.kind} in ('printing_plate', 'coating_plate', 'offset_die', 'emboss_block', 'foils_block')`),
   check('tools_for', sql`${t.productId} is not null or ${t.artworkNumber} is not null`),
   check('tools_ups', sql`${t.ups} is null or ${t.ups} > 0`),
   check('tools_die_type', sql`${t.dieType} is null or ${t.kind} = 'offset_die'`),
@@ -249,6 +296,9 @@ export const floorPeople = pgTable('floor_people', {
   name: text('name').notNull(),
   departmentId: uuid('department_id'),
   userId: uuid('user_id'),
+  // Employees (owner 2026-11-19): their mobile (10 digits) and their role on the floor
+  mobile: text('mobile'),
+  role: text('role').notNull().default('operator'),
   status: integer('status').notNull().default(1),
   createdBy: uuid('created_by'),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
@@ -258,6 +308,8 @@ export const floorPeople = pgTable('floor_people', {
   uniqueIndex('floor_people_code').on(t.tenantId, t.code),
   uniqueIndex('floor_people_user').on(t.tenantId, t.userId).where(sql`${t.userId} is not null`),
   index('floor_people_plant').on(t.tenantId, t.plantId),
+  check('floor_people_role', sql`${t.role} in ('operator', 'assistant', 'helper', 'supervisor')`),
+  check('floor_people_mobile', sql`${t.mobile} is null or ${t.mobile} ~ '^[0-9]{10}$'`),
   foreignKey({ name: 'floor_people_plant_fk', columns: [t.tenantId, t.plantId], foreignColumns: [plants.tenantId, plants.id] }),
   foreignKey({ name: 'floor_people_department_fk', columns: [t.tenantId, t.departmentId], foreignColumns: [departments.tenantId, departments.id] }),
   foreignKey({ name: 'floor_people_user_fk', columns: [t.tenantId, t.userId], foreignColumns: [users.tenantId, users.id] }),
@@ -273,51 +325,6 @@ export const floorPersonWorkCentres = pgTable('floor_person_work_centres', {
   index('floor_person_work_centres_machine').on(t.tenantId, t.machineId),
   foreignKey({ name: 'floor_person_work_centres_person_fk', columns: [t.tenantId, t.personId], foreignColumns: [floorPeople.tenantId, floorPeople.id] }).onDelete('cascade'),
   foreignKey({ name: 'floor_person_work_centres_machine_fk', columns: [t.tenantId, t.machineId], foreignColumns: [machines.tenantId, machines.id] }),
-]);
-
-/**
- * Material rules (decision 18; review M14): the material an operation (or one of its options) uses and its quantity
- * per printing sheet, m² of printing sheet, piece or plate, in one of the item's units; a Job Card's MR asks them with
- * its paper and inks. One active rule per operation, option and item. Kept by the production head; tenant-wide
- */
-export const materialRules = pgTable('material_rules', {
-  id: uuid('id').primaryKey().defaultRandom(),
-  tenantId: uuid('tenant_id').notNull().references(() => tenants.id),
-  operation: text('operation').notNull(),
-  // One option of the operation (a lamination, a coating, a pasting, a binding); none: the operation whatever its option
-  processOptionId: uuid('process_option_id'),
-  itemId: uuid('item_id').notNull(),
-  // per_sheet / per_sqm / per_piece / per_plate / per_impression / fixed_setup / per_kg
-  basis: text('basis').notNull(),
-  quantity: numeric('quantity', { precision: 18, scale: 6 }).notNull(),
-  uom: text('uom').notNull(),
-  // The quantity is for this many of the basis: 1, or 1000 (2.5 Kg per 1,000 pieces)
-  ratePer: integer('rate_per').notNull().default(1),
-  // An allowance on top of the quantity (none: 0)
-  wastePct: numeric('waste_pct', { precision: 6, scale: 3 }),
-  notes: text('notes'),
-  // Only an approved rule is read for a job; a change of an approved one is a new draft, the old one closed when it is approved
-  approvalStatus: text('approval_status').notNull().default('draft'),
-  approvedBy: uuid('approved_by'),
-  approvedAt: timestamp('approved_at', { withTimezone: true }),
-  effectiveFrom: date('effective_from').notNull().default(sql`current_date`),
-  effectiveTo: date('effective_to'),
-  status: integer('status').notNull().default(1),
-  createdBy: uuid('created_by'),
-  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
-  updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
-}, (t) => [
-  unique('material_rules_tenant_id').on(t.tenantId, t.id),
-  uniqueIndex('material_rules_one_active').on(t.tenantId, t.operation, sql`coalesce(${t.processOptionId}, '00000000-0000-0000-0000-000000000000'::uuid)`, t.itemId, t.effectiveFrom, t.approvalStatus).where(sql`${t.status} = 1`),
-  check('material_rules_operation', sql`${t.operation} = any(${codes})`),
-  check('material_rules_basis', sql`${t.basis} in ('per_sheet', 'per_sqm', 'per_piece', 'per_plate', 'per_impression', 'fixed_setup', 'per_kg')`),
-  check('material_rules_quantity', sql`${t.quantity} > 0`),
-  check('material_rules_rate_per', sql`${t.ratePer} in (1, 1000)`),
-  check('material_rules_waste', sql`coalesce(${t.wastePct}, 0) between 0 and 100`),
-  check('material_rules_approval', sql`${t.approvalStatus} in ('draft', 'approved')`),
-  check('material_rules_dates', sql`${t.effectiveTo} is null or ${t.effectiveTo} >= ${t.effectiveFrom}`),
-  foreignKey({ name: 'material_rules_option_fk', columns: [t.tenantId, t.processOptionId], foreignColumns: [processOptions.tenantId, processOptions.id] }),
-  foreignKey({ name: 'material_rules_item_fk', columns: [t.tenantId, t.itemId], foreignColumns: [items.tenantId, items.id] }),
 ]);
 
 /**
@@ -346,7 +353,6 @@ export const operationStandards = pgTable('operation_standards', {
 }, (t) => [
   unique('operation_standards_tenant_id').on(t.tenantId, t.id),
   uniqueIndex('operation_standards_one_active').on(t.tenantId, sql`coalesce(${t.plantId}, '00000000-0000-0000-0000-000000000000'::uuid)`, t.operation).where(sql`${t.status} = 1`),
-  check('operation_standards_operation', sql`${t.operation} = any(${codes})`),
   check('operation_standards_source', sql`${t.source} in ('estimate', 'factory')`),
   check('operation_standards_figures', sql`coalesce(${t.speedPerHour}, 1) > 0 and coalesce(${t.makeReadyMinutes}, 0) >= 0 and coalesce(${t.makeReadyWaste}, 0) >= 0
     and coalesce(${t.runningWastePct}, 0) between 0 and 100`),

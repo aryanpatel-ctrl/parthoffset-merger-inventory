@@ -15,14 +15,16 @@ import { LineDecision } from '../../stock/domain/mr-rules';
  */
 export const MAX_LINE_QUANTITY = 1e7;
 export const MAX_RATE = 1e8;
+/** GST on a purchase line when neither the line nor its item says (the purchasing.default_gst_percent setting's default) */
 export const DEFAULT_GST_PERCENT = 18;
+export const DEFAULT_GST = 'purchasing.default_gst_percent';
 
 export interface DirectLineValues { quantity: number; rate: number; gstPercent: number; discountPercent: number }
 
 const num = (v: unknown): number | null => (typeof v === 'number' && Number.isFinite(v) ? v : typeof v === 'string' && v.trim() !== '' && Number.isFinite(Number(v)) ? Number(v) : null);
 
 /** A typed line's figures, checked with the current app's words */
-export const directLineValues = (line: { quantity?: unknown; rate?: unknown; gstPercent?: unknown; discountPercent?: unknown }, at: string): DirectLineValues => {
+export const directLineValues = (line: { quantity?: unknown; rate?: unknown; gstPercent?: unknown; discountPercent?: unknown }, at: string, gstWhenEmpty: number = DEFAULT_GST_PERCENT): DirectLineValues => {
   const quantity = num(line.quantity);
   if (quantity === null) throw new DomainError(`${at}: Quantity is required`, 422);
   if (!(quantity > 0)) throw new DomainError(`${at}: Quantity must be a positive number`, 422);
@@ -31,7 +33,7 @@ export const directLineValues = (line: { quantity?: unknown; rate?: unknown; gst
   if (rate === null) throw new DomainError(`${at}: Rate is required`, 422);
   if (rate < 0) throw new DomainError(`${at}: Rate cannot be negative`, 422);
   if (rate > MAX_RATE) throw new DomainError(`${at}: Rate cannot be more than ₹100,000,000; check the rate`, 422);
-  const gstPercent = line.gstPercent === undefined || line.gstPercent === null || line.gstPercent === '' ? DEFAULT_GST_PERCENT : num(line.gstPercent);
+  const gstPercent = line.gstPercent === undefined || line.gstPercent === null || line.gstPercent === '' ? gstWhenEmpty : num(line.gstPercent);
   if (gstPercent === null || gstPercent < 0) throw new DomainError(`${at}: GST percent cannot be negative`, 422);
   if (gstPercent > 100) throw new DomainError(`${at}: GST percent cannot exceed 100`, 422);
   assertGstRate(gstPercent, at);
