@@ -73,6 +73,9 @@ const calculateExpDateStr = (mfgStr, durationMonths) => {
   return "";
 };
 
+/** What the most a reduce can be says, in the quantity's own words (the order keeps at least 1) */
+const reduceLimitMessage = (base) => (base > 1 ? `You can reduce by at most ${(base - 1).toLocaleString()} (the order keeps at least 1).` : "This order has only 1, so nothing can be reduced.");
+
 export default function UpdateQuantityModal({ isOpen, onClose, sobData, isReadOnly = false, onSuccess }) {
   const toast = useToast();
   const { callApi } = useApiCall();
@@ -83,7 +86,7 @@ export default function UpdateQuantityModal({ isOpen, onClose, sobData, isReadOn
   const [batchMismatchError, setBatchMismatchError] = useState("");
   const [reasonError, setReasonError] = useState("");
   const [newQuantity, setNewQuantity] = useState("");
-  const [reason, setReason] = useState("Client Change Request");
+  const [reason, setReason] = useState("");
   const [customReason, setCustomReason] = useState("");
   const [remark, setRemark] = useState("");
   const [batches, setBatches] = useState([]);
@@ -96,7 +99,7 @@ export default function UpdateQuantityModal({ isOpen, onClose, sobData, isReadOn
       setNewQuantity(sobData.totalQuantity || "");
       setUpdateMode("add");
       setDeltaQty("");
-      setReason("Client Change Request");
+      setReason("");
       setCustomReason("");
       setDeltaQtyError("");
       setBatchMismatchError("");
@@ -147,7 +150,9 @@ export default function UpdateQuantityModal({ isOpen, onClose, sobData, isReadOn
 
     if (cleanVal && numDelta > 0) {
       if (mode === "reduce" && baseQty - numDelta <= 0) {
-        setDeltaQtyError("Computed total quantity must be greater than zero.");
+        setDeltaQtyError(reduceLimitMessage(baseQty));
+      } else if (mode === "add" && String(baseQty + numDelta).length > 8) {
+        setDeltaQtyError("Total Quantity must not exceed 8 digits.");
       } else {
         setDeltaQtyError("");
       }
@@ -349,21 +354,32 @@ export default function UpdateQuantityModal({ isOpen, onClose, sobData, isReadOn
       });
 
     // 1. Require quantity adjustment input (deltaQty) or batch changes
+    const verb = updateMode === "add" ? "add" : "reduce";
     if (!hasDelta && !batchesChanged) {
-      setDeltaQtyError(`Please enter Quantity to ${updateMode === "add" ? "Add" : "Reduce"} first.`);
-      return;
+      setDeltaQtyError(deltaQty === "" ? `Quantity to ${verb} is required.` : "Quantity must be more than 0.");
     }
 
-    const finalQty = Number(newQuantity) || Number(sobData?.totalQuantity || 0);
-    if (!finalQty || finalQty <= 0) {
-      setDeltaQtyError("Computed total quantity must be greater than zero.");
-      return;
+    const baseQty = Number(sobData?.totalQuantity || 0);
+    const finalQty = newQuantity === "" || newQuantity === null || newQuantity === undefined ? baseQty : Number(newQuantity);
+    if (hasDelta && updateMode === "reduce" && baseQty - Number(deltaQty) <= 0) {
+      setDeltaQtyError(reduceLimitMessage(baseQty));
+    } else if (hasDelta && String(finalQty).length > 8) {
+      setDeltaQtyError("Total Quantity must not exceed 8 digits.");
     }
 
     // 2. Reason required validation
     const finalReason = reason === "Other" ? customReason.trim() : reason;
     if (!finalReason) {
-      setReasonError("Please select or specify a reason for updating quantity.");
+      setReasonError(reason === "Other" ? "Specify the reason." : "Reason for change is required.");
+    }
+
+    // Every message above is shown together; nothing is sent while one stands
+    const quantityProblem = (!hasDelta && !batchesChanged)
+      || (hasDelta && updateMode === "reduce" && baseQty - Number(deltaQty) <= 0)
+      || (hasDelta && String(finalQty).length > 8)
+      || !finalQty || finalQty <= 0;
+    if (quantityProblem || !finalReason) {
+      if (finalQty <= 0 && !hasDelta && batchesChanged) setDeltaQtyError("Total quantity must be more than 0.");
       return;
     }
 
@@ -542,7 +558,7 @@ export default function UpdateQuantityModal({ isOpen, onClose, sobData, isReadOn
                       />
                       {deltaQtyError && (
                         <Text fontSize="xs" color="red.500" fontWeight="bold" mt={1}>
-                          ⚠️ {deltaQtyError}
+                          {deltaQtyError}
                         </Text>
                       )}
                     </FormControl>
@@ -579,7 +595,7 @@ export default function UpdateQuantityModal({ isOpen, onClose, sobData, isReadOn
                       />
                       {deltaQtyError && (
                         <Text fontSize="xs" color="red.500" fontWeight="bold" mt={1}>
-                          ⚠️ {deltaQtyError}
+                          {deltaQtyError}
                         </Text>
                       )}
                     </FormControl>
@@ -598,7 +614,7 @@ export default function UpdateQuantityModal({ isOpen, onClose, sobData, isReadOn
               {batchMismatchError && (
                 <Box bg="red.50" p={2} borderRadius="md" border="1px solid" borderColor="red.300" mb={3}>
                   <Text fontSize="xs" color="red.600" fontWeight="bold">
-                    ⚠️ {batchMismatchError}
+                    {batchMismatchError}
                   </Text>
                 </Box>
               )}
@@ -888,7 +904,7 @@ export default function UpdateQuantityModal({ isOpen, onClose, sobData, isReadOn
             </Box>
 
             {/* Reason Selection */}
-            <FormControl isRequired={!isReadOnly} isInvalid={!!reasonError}>
+            <FormControl isRequired={!isReadOnly} isInvalid={!!reasonError && reason !== "Other"}>
               <FormLabel fontSize="xs" fontWeight="bold" color="gray.700">
                 Reason for Change
               </FormLabel>
@@ -904,18 +920,19 @@ export default function UpdateQuantityModal({ isOpen, onClose, sobData, isReadOn
                   }
                 }}
                 borderRadius="md"
-                borderColor={reasonError ? "red.500" : "gray.300"}
+                borderColor={reasonError && reason !== "Other" ? "red.500" : "gray.300"}
                 focusBorderColor="#275B9B"
               >
+                <option value="">Select reason</option>
                 <option value="Client Change Request">Client Change Request</option>
                 <option value="Order Quantity Expansion">Order Quantity Expansion</option>
                 <option value="Specification / Production Adjustment">Specification / Production Adjustment</option>
                 <option value="Correction / Data Fix">Correction / Data Fix</option>
                 <option value="Other">Other (Specify below)</option>
               </Select>
-              {reasonError && (
+              {reasonError && reason !== "Other" && (
                 <Text fontSize="xs" color="red.500" fontWeight="bold" mt={1}>
-                  ⚠️ {reasonError}
+                  {reasonError}
                 </Text>
               )}
             </FormControl>
@@ -942,7 +959,7 @@ export default function UpdateQuantityModal({ isOpen, onClose, sobData, isReadOn
                 />
                 {reasonError && (
                   <Text fontSize="xs" color="red.500" fontWeight="bold" mt={1}>
-                    ⚠️ {reasonError}
+                    {reasonError}
                   </Text>
                 )}
               </FormControl>

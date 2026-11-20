@@ -1,7 +1,7 @@
 //salesorderbookingupdateform.jsx
 
 import { Helmet } from "react-helmet";
-import { salesOrderBookingService, laminationService, bindingService, pestingService, inkAndChemicalService } from "../../../../api/services";
+import { salesOrderBookingService, bindingService, pestingService, inkAndChemicalService } from "../../../../api/services";
 import { useFormState } from "../../../../hooks/useFormState.jsx";
 import { useFormData } from "../../../../hooks/useFormData";
 import { useFormSubmit } from "../../../../hooks/useFormSubmit";
@@ -93,6 +93,11 @@ const formatRate = (val) => {
 };
 /** The order's reasons for a rate other than the product's (the server's RATE_CHANGE_REASONS) */
 const RATE_REASONS = ["Price Hike", "GSM Change", "Paper Change", "Process Change", "Other"];
+
+// The process names offered on the form (owner 2026-11-21: fixed here for now; the masters can drive them later).
+// The server keeps each by name and creates it in its master the first time a booking uses it.
+const SOB_COATINGS = ["Dripoff", "Uv-Matte", "Uv-GLOSS", "Matt Aqvas", "Gloss Aqvas"];
+const SOB_LAMINATIONS = ["Gloss", "Gloss Thermal", "Matte", "Matte Thermal", "Silver", "Golden", "Pearl", "3D Silver", "3D Transparent", "Velvet"];
 
 const LAMINATION_PARENT_NAMES = ["Silver", "3D Silver"];
 const LAMINATION_DEPENDENT_NAMES = ["Gloss Thermal", "Matte Thermal", "Velvet"];
@@ -233,7 +238,6 @@ export default function SalesOrderBookingUpdateForm({ id: propId, isReadOnly = f
     return uniqueCategories.sort((a, b) => (a.name || "").toLowerCase().localeCompare((b.name || "").toLowerCase()));
   }, [rawCategories]);
 
-  const [isLaminationOpen, setIsLaminationOpen] = useState(false);
   const [isPestingOpen, setIsPestingOpen] = useState(false);
   const [salesOrderBooking, setSalesOrderBooking] = useState({
     status: "1",
@@ -591,7 +595,7 @@ export default function SalesOrderBookingUpdateForm({ id: propId, isReadOnly = f
     const labels = [];
     coatings.forEach((c) => {
       if (typeof c === "object" && c !== null) {
-        ids.push(normalizeId(c._id || c));
+        ids.push(c.name || normalizeId(c._id || c));
         labels.push(c.name || "");
       } else if (c) {
         ids.push(String(c));
@@ -916,6 +920,16 @@ export default function SalesOrderBookingUpdateForm({ id: propId, isReadOnly = f
   const rateMoved = typedRate !== "" && typedRate !== loadedRate.current;
   const rateChanged = rateMoved && loadedRate.current !== "";
 
+
+  // A process's name ticks its box (a click on the name used to do nothing; only the small box answered). Where one name
+  // has a Front and a Back box showing together, the name does not say which one, so it is left to the boxes.
+  const tickFromName = (e) => {
+    const name = e.target?.closest?.("[data-process-label]");
+    if (!name || isReadOnly) return;
+    const boxes = [...(name.parentElement?.querySelectorAll("input[type=checkbox]:not(:disabled)") || [])].filter((b) => b.closest("label")?.offsetParent !== null);
+    if (boxes.length === 1) boxes[0].click();
+  };
+
   const validate = () => {
     let newErrors = {};
 
@@ -938,11 +952,22 @@ export default function SalesOrderBookingUpdateForm({ id: propId, isReadOnly = f
         }
       }
     }
+    // Each side is a real length: more than 0, at most 5 digits before the point (99,999 mm)
+    if (!newErrors.sizeInMm) {
+      const sides = (isThreeDimensional ? [l, w, h] : [l, w]).filter((x) => x !== "");
+      if (sides.some((x) => !Number.isFinite(Number(x)) || Number(x) <= 0)) {
+        newErrors.sizeInMm = "Each side of the size must be more than 0.";
+      } else if (sides.some((x) => Number(x) > 99999)) {
+        newErrors.sizeInMm = "Each side of the size cannot be more than 99,999 mm.";
+      }
+    }
 
     if (salesOrderBooking.rate === undefined || salesOrderBooking.rate === null || String(salesOrderBooking.rate).trim() === "") {
       newErrors.rate = "Rate is required.";
     } else if (isNaN(salesOrderBooking.rate) || String(salesOrderBooking.rate).length > 9) {
       newErrors.rate = isNaN(salesOrderBooking.rate) ? "Rate must be a number." : "Rate cannot exceed 9 digits.";
+    } else if (Number(salesOrderBooking.rate) <= 0) {
+      newErrors.rate = "Rate must be more than 0.";
     } else if (rateChanged && !rateReason) {
       newErrors.rate = "Choose the reason for the rate change.";
     } else if (rateChanged && rateReason === "Other" && !rateReasonOther.trim()) {
@@ -981,13 +1006,13 @@ export default function SalesOrderBookingUpdateForm({ id: propId, isReadOnly = f
 
     if (salesOrderBooking.printingFrontSide?.colors?.pantone) {
       if (!salesOrderBooking.printingFrontSide.pantoneInkCodes || salesOrderBooking.printingFrontSide.pantoneInkCodes.length === 0) {
-        newErrors.frontPantoneInkCodes = "please select ink chemical";
+        newErrors.frontPantoneInkCodes = "Ink Chemical is required.";
       }
     }
 
     if (salesOrderBooking.printingBackSide?.colors?.pantone) {
       if (!salesOrderBooking.printingBackSide.pantoneInkCodes || salesOrderBooking.printingBackSide.pantoneInkCodes.length === 0) {
-        newErrors.backPantoneInkCodes = "please select ink chemical";
+        newErrors.backPantoneInkCodes = "Ink Chemical is required.";
       }
     }
 
@@ -1164,8 +1189,7 @@ export default function SalesOrderBookingUpdateForm({ id: propId, isReadOnly = f
 
     const coatingsNames = (salesOrderBooking.frontCoating || []).map(id => {
       if (typeof id === "object" && id !== null) return id.name || "";
-      const found = (coatings || []).find(c => String(c._id) === String(id));
-      return found?.name || "";
+      return String(id || "");
     }).filter(Boolean);
     if (coatingsNames.length > 0) list.push({ label: "Coating", value: coatingsNames.join(", ") });
 
@@ -1205,8 +1229,7 @@ export default function SalesOrderBookingUpdateForm({ id: propId, isReadOnly = f
 
     const coatingsNames = (salesOrderBooking.backCoating || []).map(id => {
       if (typeof id === "object" && id !== null) return id.name || "";
-      const found = (coatings || []).find(c => String(c._id) === String(id));
-      return found?.name || "";
+      return String(id || "");
     }).filter(Boolean);
     if (coatingsNames.length > 0) list.push({ label: "Coating", value: coatingsNames.join(", ") });
 
@@ -2696,25 +2719,6 @@ export default function SalesOrderBookingUpdateForm({ id: propId, isReadOnly = f
 
       {/* ---- All Modals ---- */}
       <CustomModal
-        isOpen={isLaminationOpen}
-        onClose={() => setIsLaminationOpen(false)}
-        onSubmit={async (name) => {
-          try {
-            const response = await laminationService.create({ name, status: 1 });
-            if (response.status === true) {
-              setLaminationsState((prev) => [...prev, response.data.data]);
-              setIsLaminationOpen(false);
-            }
-          } catch (error) {
-            // Silently handled
-          }
-        }}
-        modelName="Lamination"
-        textLabel="Lamination Name"
-        placeHolder="Enter Lamination Name"
-      />
-
-      <CustomModal
         isOpen={isPestingOpen}
         onClose={() => setIsPestingOpen(false)}
         onSubmit={async (name) => {
@@ -2726,7 +2730,7 @@ export default function SalesOrderBookingUpdateForm({ id: propId, isReadOnly = f
               setIsPestingOpen(false);
             }
           } catch (error) {
-            // Silently handled
+            showError("Pesting not added", error?.response?.data?.message || error?.message);
           }
         }}
         modelName="Pesting"
@@ -2745,7 +2749,7 @@ export default function SalesOrderBookingUpdateForm({ id: propId, isReadOnly = f
               setIsBindingOpen(false);
             }
           } catch (error) {
-            // Silently handled
+            showError("Binding not added", error?.response?.data?.message || error?.message);
           }
         }}
         modelName="Binding"
@@ -2833,7 +2837,7 @@ export default function SalesOrderBookingUpdateForm({ id: propId, isReadOnly = f
             Select Process Side
           </ModalHeader>
           <ModalCloseButton color="white" />
-          <ModalBody py={6}>
+          <ModalBody py={6} onClick={tickFromName}>
             <Stack spacing={4}>
               <HStack spacing={2} align="center" width="fit-content">
                 <Checkbox
@@ -2870,7 +2874,7 @@ export default function SalesOrderBookingUpdateForm({ id: propId, isReadOnly = f
                     setIsBackOtherChecked(false); // reset Back "Other foils" UI flag
                   }}
                 />
-                <Text fontSize="sm" fontWeight="medium" color="gray.700" cursor="default" userSelect="none">
+                <Text data-process-label fontSize="sm" fontWeight="medium" color="gray.700" cursor="default" userSelect="none">
                   Front Process
                 </Text>
               </HStack>
@@ -2909,7 +2913,7 @@ export default function SalesOrderBookingUpdateForm({ id: propId, isReadOnly = f
                     setIsFrontOtherChecked(false); // reset Front "Other foils" UI flag
                   }}
                 />
-                <Text fontSize="sm" fontWeight="medium" color="gray.700" cursor="default" userSelect="none">
+                <Text data-process-label fontSize="sm" fontWeight="medium" color="gray.700" cursor="default" userSelect="none">
                   Back Process
                 </Text>
               </HStack>
@@ -2934,7 +2938,7 @@ export default function SalesOrderBookingUpdateForm({ id: propId, isReadOnly = f
                     // "Both" retains all Front and Back process data — no cleanup needed
                   }))}
                 />
-                <Text fontSize="sm" fontWeight="medium" color="gray.700" cursor="default" userSelect="none">
+                <Text data-process-label fontSize="sm" fontWeight="medium" color="gray.700" cursor="default" userSelect="none">
                   Both
                 </Text>
               </HStack>
@@ -2995,7 +2999,7 @@ export default function SalesOrderBookingUpdateForm({ id: propId, isReadOnly = f
           </ModalHeader>
           <ModalCloseButton color="white" />
 
-          <ModalBody py={4} sx={{ overflowAnchor: "none" }}>
+          <ModalBody py={4} sx={{ overflowAnchor: "none" }} onClick={tickFromName}>
             {(() => {
               const renderSection = (title, showFront, showBack) => (
                 <Box mb={8}>
@@ -3054,7 +3058,7 @@ export default function SalesOrderBookingUpdateForm({ id: propId, isReadOnly = f
                           borderBottom="1px solid #E2E8F0"
                           mb={1}
                         >
-                          <Text fontSize="sm" fontWeight="medium" color="gray.700">{colorKey === "pantone" ? "Pantone" : colorKey.toUpperCase()}</Text>
+                          <Text data-process-label fontSize="sm" fontWeight="medium" color="gray.700">{colorKey === "pantone" ? "Pantone" : colorKey.toUpperCase()}</Text>
                           <Box display={showFront ? "flex" : "none"} justifyContent="center">
                             <Checkbox
                               onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); e.currentTarget.querySelector("input")?.click(); } }}
@@ -3184,12 +3188,12 @@ export default function SalesOrderBookingUpdateForm({ id: propId, isReadOnly = f
                       {/* ===== Coating ===== */}
                       <Box mb={2}>
                         <Text fontWeight="bold" fontSize="md" color="#275B9B" mb={2} mt={2}>Coating</Text>
-                        {(coatings || []).filter(c => c.name?.toLowerCase() !== "no").map(coating => {
+                        {SOB_COATINGS.map(name => ({ _id: name, name })).map(coating => {
                           const fc = (salesOrderBooking.frontCoating || []).includes(coating._id);
                           const bc = (salesOrderBooking.backCoating || []).includes(coating._id);
                           return (
                             <Grid key={`coat-row-${coating._id}`} templateColumns={showFront && showBack ? "260px 110px 110px" : "260px 110px"} gap={2} alignItems="center" py={1} px={2} borderBottom="1px solid #E2E8F0" mb={1}>
-                              <Text fontSize="sm" fontWeight="medium" color="gray.700">{coating.name}</Text>
+                              <Text data-process-label fontSize="sm" fontWeight="medium" color="gray.700">{coating.name}</Text>
                               <Box display={showFront ? "flex" : "none"} justifyContent="center">
                                 <Checkbox
                                   onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); e.currentTarget.querySelector("input")?.click(); } }}
@@ -3226,13 +3230,9 @@ export default function SalesOrderBookingUpdateForm({ id: propId, isReadOnly = f
                       <Box mb={2}>
                         <Text fontWeight="bold" fontSize="md" color="#275B9B" mb={2} mt={2}>Lamination</Text>
                         {(() => {
-                          const STATIC = ["Gloss", "Gloss Thermal", "Matte", "Matte Thermal", "Silver", "Golden", "Pearl", "3D Silver", "3D Transparent", "Velvet"];
+                          const STATIC = SOB_LAMINATIONS;
                           const isStaticBackCat = ["Brochure", "Catch Cover", "Box", "Label"].includes(selectedCategory?.name) || showConditionalBinding;
-                          const dynLam = (laminationsState || []).filter(l => l?.name);
-                          const rows = [
-                            ...STATIC.map(name => ({ name, _id: dynLam.find(l => l.name === name)?._id })),
-                            ...dynLam.filter(l => !STATIC.includes(l.name)).map(l => ({ name: l.name, _id: l._id })),
-                          ];
+                          const rows = SOB_LAMINATIONS.map(name => ({ name, _id: undefined }));
                           return rows.map(row => {
                             const frontValues = toArray(salesOrderBooking.frontLamination);
                             const backValues = toArray(salesOrderBooking.backLamination);
@@ -3286,7 +3286,7 @@ export default function SalesOrderBookingUpdateForm({ id: propId, isReadOnly = f
 
                             return (
                               <Grid key={`lam-row-${row.name}`} templateColumns={showFront && showBack ? "260px 110px 110px" : "260px 110px"} gap={2} alignItems="center" py={1} px={2} borderBottom="1px solid #E2E8F0" mb={1}>
-                                <Text fontSize="sm" fontWeight="medium" color="gray.700">{row.name}</Text>
+                                <Text data-process-label fontSize="sm" fontWeight="medium" color="gray.700">{row.name}</Text>
                                 <Box display={showFront ? "flex" : "none"} justifyContent="center">
                                   <Checkbox
                                     onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); e.currentTarget.querySelector("input")?.click(); } }}
@@ -3311,15 +3311,6 @@ export default function SalesOrderBookingUpdateForm({ id: propId, isReadOnly = f
                             );
                           });
                         })()}
-                        {!isReadOnly && !["Brochure", "Catch Cover", "Box", "Label"].includes(selectedCategory?.name) && (
-                          <CustomButton
-                            style={{ height: "1.5rem", fontSize: "0.75rem" }}
-                            mt={2}
-                            onClick={() => setIsLaminationOpen(true)}
-                          >
-                            + Add New Lamination
-                          </CustomButton>
-                        )}
                         {errors.frontLamination && (
                           <Text color="red.500" fontSize="xs" mt={1}>{errors.frontLamination}</Text>
                         )}
@@ -3333,7 +3324,7 @@ export default function SalesOrderBookingUpdateForm({ id: propId, isReadOnly = f
                         <Text fontWeight="bold" fontSize="md" color="#275B9B" mb={2} mt={2}>Foils</Text>
                         {FOIL_DETAIL_OPTIONS.map(opt => (
                           <Grid key={`foil-row-${opt}`} templateColumns={showFront && showBack ? "260px 110px 110px" : "260px 110px"} gap={2} alignItems="center" py={1} px={2} borderBottom="1px solid #E2E8F0" mb={1}>
-                            <Text fontSize="sm" fontWeight="medium" color="gray.700">{opt.charAt(0).toUpperCase() + opt.slice(1)}</Text>
+                            <Text data-process-label fontSize="sm" fontWeight="medium" color="gray.700">{opt.charAt(0).toUpperCase() + opt.slice(1)}</Text>
                             <Box display={showFront ? "flex" : "none"} justifyContent="center">
                               <Checkbox
                                 onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); e.currentTarget.querySelector("input")?.click(); } }}
@@ -3356,7 +3347,7 @@ export default function SalesOrderBookingUpdateForm({ id: propId, isReadOnly = f
                         ))}
                         {/* Other row */}
                         <Grid templateColumns={showFront && showBack ? "260px 110px 110px" : "260px 110px"} gap={2} alignItems="center" py={1} px={2} borderBottom="1px solid #E2E8F0" mb={1}>
-                          <Text fontSize="sm" fontWeight="medium" color="gray.700">Other</Text>
+                          <Text data-process-label fontSize="sm" fontWeight="medium" color="gray.700">Other</Text>
                           <Box display={showFront ? "flex" : "none"} justifyContent="center">
                             <Checkbox
                               onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); e.currentTarget.querySelector("input")?.click(); } }}
@@ -3426,7 +3417,7 @@ export default function SalesOrderBookingUpdateForm({ id: propId, isReadOnly = f
                       <Box mb={2}>
                         <Text fontWeight="bold" fontSize="md" color="#275B9B" mb={2} mt={2}>Spot UV</Text>
                         <Grid templateColumns={showFront && showBack ? "260px 110px 110px" : "260px 110px"} gap={2} alignItems="center" py={1} px={2} borderBottom="1px solid #E2E8F0" mb={1}>
-                          <Text fontSize="sm" fontWeight="medium" color="gray.700">Spot UV</Text>
+                          <Text data-process-label fontSize="sm" fontWeight="medium" color="gray.700">Spot UV</Text>
                           <Box display={showFront ? "flex" : "none"} justifyContent="center">
                             <Checkbox
                               onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); e.currentTarget.querySelector("input")?.click(); } }}
@@ -3499,7 +3490,7 @@ export default function SalesOrderBookingUpdateForm({ id: propId, isReadOnly = f
                                   })}
                                   isDisabled={isReadOnly}
                                 />
-                                <Text fontSize="sm" fontWeight="medium" color="gray.700" cursor="default" userSelect="none">
+                                <Text data-process-label fontSize="sm" fontWeight="medium" color="gray.700" cursor="default" userSelect="none">
                                   Cutting
                                 </Text>
                               </HStack>
@@ -3516,7 +3507,7 @@ export default function SalesOrderBookingUpdateForm({ id: propId, isReadOnly = f
                                   })}
                                   isDisabled={isReadOnly}
                                 />
-                                <Text fontSize="sm" fontWeight="medium" color="gray.700" cursor="default" userSelect="none">
+                                <Text data-process-label fontSize="sm" fontWeight="medium" color="gray.700" cursor="default" userSelect="none">
                                   Folding
                                 </Text>
                               </HStack>
@@ -3546,7 +3537,7 @@ export default function SalesOrderBookingUpdateForm({ id: propId, isReadOnly = f
                                   })}
                                   isDisabled={isReadOnly}
                                 />
-                                <Text fontSize="sm" fontWeight="medium" color="gray.700" cursor="default" userSelect="none">
+                                <Text data-process-label fontSize="sm" fontWeight="medium" color="gray.700" cursor="default" userSelect="none">
                                   Back to Back Pesting
                                 </Text>
                               </HStack>
@@ -3561,7 +3552,7 @@ export default function SalesOrderBookingUpdateForm({ id: propId, isReadOnly = f
                                   })}
                                   isDisabled={isReadOnly}
                                 />
-                                <Text fontSize="sm" fontWeight="medium" color="gray.700" cursor="default" userSelect="none">
+                                <Text data-process-label fontSize="sm" fontWeight="medium" color="gray.700" cursor="default" userSelect="none">
                                   Window Pesting
                                 </Text>
                               </HStack>
@@ -3603,7 +3594,7 @@ export default function SalesOrderBookingUpdateForm({ id: propId, isReadOnly = f
                                             }}
                                             isDisabled={isReadOnly}
                                           />
-                                          <Text fontSize="sm" fontWeight="medium" color="gray.700" cursor="default" userSelect="none">
+                                          <Text data-process-label fontSize="sm" fontWeight="medium" color="gray.700" cursor="default" userSelect="none">
                                             {opt}
                                           </Text>
                                         </HStack>
@@ -3630,7 +3621,7 @@ export default function SalesOrderBookingUpdateForm({ id: propId, isReadOnly = f
                                   })}
                                   isDisabled={isReadOnly}
                                 />
-                                <Text fontSize="sm" fontWeight="medium" color="gray.700" cursor="default" userSelect="none">
+                                <Text data-process-label fontSize="sm" fontWeight="medium" color="gray.700" cursor="default" userSelect="none">
                                   Die Cut
                                 </Text>
                               </HStack>
@@ -3646,7 +3637,7 @@ export default function SalesOrderBookingUpdateForm({ id: propId, isReadOnly = f
                                         onChange={(e) => handleEmbossTypeToggle(type, e.target.checked)}
                                         isDisabled={isReadOnly}
                                       />
-                                      <Text fontSize="sm" fontWeight="medium" color="gray.700" cursor="default" userSelect="none">
+                                      <Text data-process-label fontSize="sm" fontWeight="medium" color="gray.700" cursor="default" userSelect="none">
                                         {type}
                                       </Text>
                                     </HStack>
@@ -3673,7 +3664,7 @@ export default function SalesOrderBookingUpdateForm({ id: propId, isReadOnly = f
                                     })}
                                     isDisabled={isReadOnly}
                                   />
-                                  <Text fontSize="sm" fontWeight="medium" color="gray.700" cursor="default" userSelect="none">
+                                  <Text data-process-label fontSize="sm" fontWeight="medium" color="gray.700" cursor="default" userSelect="none">
                                     {opt}
                                   </Text>
                                 </HStack>
@@ -3697,7 +3688,7 @@ export default function SalesOrderBookingUpdateForm({ id: propId, isReadOnly = f
                                   })}
                                   isDisabled={isReadOnly}
                                 />
-                                <Text fontSize="sm" fontWeight="medium" color="gray.700" cursor="default" userSelect="none">
+                                <Text data-process-label fontSize="sm" fontWeight="medium" color="gray.700" cursor="default" userSelect="none">
                                   Die Cut
                                 </Text>
                               </HStack>
@@ -3714,7 +3705,7 @@ export default function SalesOrderBookingUpdateForm({ id: propId, isReadOnly = f
                                       onChange={(e) => handleEmbossTypeToggle(type, e.target.checked)}
                                       isDisabled={isReadOnly}
                                     />
-                                    <Text fontSize="sm" fontWeight="medium" color="gray.700" cursor="default" userSelect="none">
+                                    <Text data-process-label fontSize="sm" fontWeight="medium" color="gray.700" cursor="default" userSelect="none">
                                       {type}
                                     </Text>
                                   </HStack>
@@ -3742,7 +3733,7 @@ export default function SalesOrderBookingUpdateForm({ id: propId, isReadOnly = f
                                     })}
                                     isDisabled={isReadOnly}
                                   />
-                                  <Text fontSize="sm" fontWeight="medium" color="gray.700" cursor="default" userSelect="none">
+                                  <Text data-process-label fontSize="sm" fontWeight="medium" color="gray.700" cursor="default" userSelect="none">
                                     {opt}
                                   </Text>
                                 </HStack>
@@ -3768,7 +3759,7 @@ export default function SalesOrderBookingUpdateForm({ id: propId, isReadOnly = f
                                     })}
                                     isDisabled={isReadOnly}
                                   />
-                                  <Text fontSize="sm" fontWeight="medium" color="gray.700" cursor="default" userSelect="none">
+                                  <Text data-process-label fontSize="sm" fontWeight="medium" color="gray.700" cursor="default" userSelect="none">
                                     {opt}
                                   </Text>
                                 </HStack>
@@ -3806,7 +3797,7 @@ export default function SalesOrderBookingUpdateForm({ id: propId, isReadOnly = f
                   if (salesOrderBooking.printingFrontSide?.colors?.pantone
                     && (!salesOrderBooking.printingFrontSide.pantoneInkCodes
                       || salesOrderBooking.printingFrontSide.pantoneInkCodes.length === 0)) {
-                    next.frontPantoneInkCodes = "please select ink chemical";
+                    next.frontPantoneInkCodes = "Ink Chemical is required.";
                     hasError = true;
                   } else {
                     delete next.frontPantoneInkCodes;
@@ -3814,7 +3805,7 @@ export default function SalesOrderBookingUpdateForm({ id: propId, isReadOnly = f
                   if (salesOrderBooking.printingBackSide?.colors?.pantone
                     && (!salesOrderBooking.printingBackSide.pantoneInkCodes
                       || salesOrderBooking.printingBackSide.pantoneInkCodes.length === 0)) {
-                    next.backPantoneInkCodes = "please select ink chemical";
+                    next.backPantoneInkCodes = "Ink Chemical is required.";
                     hasError = true;
                   } else {
                     delete next.backPantoneInkCodes;

@@ -263,6 +263,77 @@ Date: 2026-11-21. Changes: 5. Tested end to end in Chrome: open the Client dropd
 
 ---
 
+## Sales Order Booking (SOB) form and its popups
+
+Tested in real Chrome on a throwaway server; every number below was seen on screen. Order-form checks that already hold here through the shared dropdowns: Tab leaves an open list, blue focus border, no hover hints, required messages only after **Update** (not from tabbing), the success toast at the top.
+
+### 1. Size accepted `0` and `99999999`
+
+- **Field:** Size in mm (L x B x H)
+- **Before:** Only "Size is required." was checked. `0 x 60 x 70` and `99999999 x 60 x 70` were saved (the server answered 200).
+- **After:** Each side must be more than 0 and at most 99,999 mm; the message is under the field: "Each side of the size must be more than 0." / "Each side of the size cannot be more than 99,999 mm." A stray `12.3.4` also gets the first message.
+- **Why:** Owner asked for the checks of the Order Received form here too.
+- **Safety check done:** Real Chrome: `0x60x70`, `100000x60x70`, `125x60x0`, `12.3.4x60x70` refused with no request sent; `125x60x70` saves.
+
+### 2. Rate accepted `0`
+
+- **Field:** Rate
+- **Before:** `0` passed (a reason was then asked and it was saved).
+- **After:** "Rate must be more than 0." under the field (owner: a rate of 0 is not valid).
+- **Safety check done:** `0` and `0.0` refused; `2.5` saves as before (four decimals still kept).
+
+### 3. Update Quantity popup (completed bookings): messages
+
+- **Fields:** Quantity to Add / Reduce, Reason for Change
+- **Before:** An empty quantity said "Please enter Quantity to Add first." with a warning symbol; `0` gave the same words. A total of 100,000,000,999 pieces was accepted.
+- **After:** "Quantity to add is required." (or "reduce"), "Quantity must be more than 0.", "Total Quantity must not exceed 8 digits." (the same limit as the Order Received form). The warning symbols in front of the messages were removed (plain red text under the field).
+- **Safety check done:** Real Chrome: empty, `0`, `99999999` added, each message shown and nothing sent.
+
+### 4. Reducing more than the order has: refused on the form, not by the server
+
+- **Field:** Quantity to Reduce
+- **Before:** `5000` from an order of 1000 showed a red sum "1,000 - 5,000 = 0", but pressing **Update Quantity** wiped the message and sent the old total (1000), and the server answered with a grey "Failed / OR-1 already has 1000" message that explained nothing.
+- **After:** "You can reduce by at most 999 (the order keeps at least 1)." under the field, while typing and again on Update; nothing is sent. Reducing `100` with a reason saves.
+- **Safety check done:** Reduce 5000 and 1000 (of 1000) refused with no request; reduce 100 saved (PUT 200).
+
+### 5. "Reason for Change" was pre-filled although required
+
+- **Field:** Reason for Change
+- **Before:** It started as "Client Change Request", so the reason could be sent without anyone choosing it.
+- **After:** It starts on "Select reason"; **Update Quantity** shows "Reason for change is required." under the field. Choosing "Other" and leaving the box empty shows "Specify the reason." under that box only (before, the same message was shown under both).
+- **Safety check done:** Empty reason refused; "Other" with and without text; a saved reduce carried "Client called".
+
+### 6. Clicking a process name did nothing (Process Selection popups)
+
+- **Fields:** Every process name in the side chooser (Front / Back / Both) and in Process Selection (Pantone, Gloss, Foils, Pesting, Emboss and the rest)
+- **Before:** Only the small box answered a click; clicking "Pantone" did nothing.
+- **After:** Clicking the name ticks / unticks its box. Where one name has a Front box and a Back box showing together, the name does not say which, so only the boxes answer.
+- **Safety check done:** Clicking "Pantone" ticked it (the ink picker appeared) and clicking again cleared it; the box still works.
+
+### 7. Wording of the ink message
+
+- **Field:** Select Ink Chemical (Pantone)
+- **Before:** "please select ink chemical" (small letters, no full stop, unlike every other message).
+- **After:** "Ink Chemical is required." (form check, Process Selection **Save**, front and back).
+- **Safety check done:** Pantone ticked and Save pressed: the new text appears in red under the field.
+
+### 8. "Lamination not found: add it to the lamination master first"
+
+- **Field:** Coating and Lamination (Process Selection), Pesting (Box), Binding
+- **Before:** Lamination always listed ten fixed names, coatings and the rest came partly from the masters. The server keeps only names that are in the master, so ticking a lamination the master lacked and pressing **Update** was refused: "Lamination Velvet not found: add it to the lamination master first" (confirmed: the server answers 400 with that text). Coating rows showed nothing at all while the Coating master was empty. A "+ Add New Lamination" button existed (hidden for Box, Brochure, Catch Cover and Label), and a name it added did not show until the page was reloaded.
+- **After (owner 2026-11-21: fixed lists for now, masters later):**
+  - Coating: Dripoff, Uv-Matte, Uv-GLOSS, Matt Aqvas, Gloss Aqvas.
+  - Lamination: Gloss, Gloss Thermal, Matte, Matte Thermal, Silver, Golden, Pearl, 3D Silver, 3D Transparent, Velvet.
+  - These lists are in the form (`SOB_COATINGS`, `SOB_LAMINATIONS`), always shown, with no dependence on the masters. Pesting and Binding stay as their fixed lists.
+  - **+ Add New Lamination** is removed (the button, its popup and its state).
+  - Backend (`compat/orders/sales/sales-input.ts`): a standard coating, lamination, pesting or binding name that the tenant's master does not hold yet is created in the master the first time a booking uses it (Dripoff is marked as needing its plate, as the master already does for "Drip Off"). Any other name is still refused with "add it to the … master first".
+  - Coatings are now kept by name on the form (as laminations already were), so a saved coating is ticked again after a reload.
+- **Why:** Owner asked for fixed coating and lamination lists and no add button, with the masters to drive them in the future.
+- **Safety check done:** Real Chrome with an empty Coating master: all 5 coatings and 10 laminations listed, no add button, no "No laminations" hint; ticked Dripoff, Uv-GLOSS, Velvet and Side+Bottom, Update saved (PUT 200), the master then held them, and after a reload they were still ticked. The existing specs that tick process options on a booking (process-types, sob-rate, sob-approval, product-specs, order-increase) pass. Four Job Sheet PDF-upload specs (gang-jobs 49 and 112, job-sheet-ink 49 and 79) fail both with and without this change.
+- **To do later (owner):** when the masters should drive these lists, read the names from the Lamination / Coating masters again and give the master pages the add buttons.
+
+---
+
 ## All forms (shared)
 
 ### 1. Success toast shown at the top

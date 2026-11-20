@@ -187,12 +187,29 @@ export const orderInputOf = async (ctx: Ctx, m: SalesMasters, body: Body, timeZo
   return input;
 };
 
+/**
+ * The names the SOB form offers (owner 2026-11-21: fixed on the form for now, the masters drive them later). One of
+ * these that the tenant's master does not hold yet is created there when a booking first uses it, so ticking it never
+ * stops at "add it to the master first"; any other name still must be in the master.
+ */
+const STANDARD_OPTIONS: Record<string, string[]> = {
+  coating: ['Dripoff', 'Uv-Matte', 'Uv-GLOSS', 'Matt Aqvas', 'Gloss Aqvas'],
+  lamination: ['Gloss', 'Gloss Thermal', 'Matte', 'Matte Thermal', 'Silver', 'Golden', 'Pearl', '3D Silver', '3D Transparent', 'Velvet'],
+  pesting: ['Side', 'Bottom', 'Side+Bottom', 'Four Corner', 'Pocket Type'],
+  binding: ['Spiral Binding', 'Wire-O Binding', 'Hard Board Binding', 'Tin Patti Binding', 'Back to Back', 'Center Pin', 'Side Pin', 'Stiching'],
+};
+
 /** The current app's process options are kept by name (laminations, binding, pesting): its option of that kind */
 const optionByName = async (ctx: Ctx, kind: string, name: string): Promise<string> => {
   const rows = await ctx.tx.select({ id: processOptions.id, name: processOptions.name }).from(processOptions).where(eq(processOptions.kind, kind));
   const found = rows.find((r) => r.name.trim().toLowerCase() === name.trim().toLowerCase());
-  if (!found) throw new CompatError(400, `${kind.charAt(0).toUpperCase()}${kind.slice(1)} ${name} not found: add it to the ${kind} master first`);
-  return found.id;
+  if (found) return found.id;
+  const standard = (STANDARD_OPTIONS[kind] ?? []).find((n) => n.toLowerCase() === name.trim().toLowerCase());
+  if (!standard) throw new CompatError(400, `${kind.charAt(0).toUpperCase()}${kind.slice(1)} ${name} not found: add it to the ${kind} master first`);
+  const [row] = await ctx.tx.insert(processOptions)
+    .values({ tenantId: ctx.tenantId, kind, name: standard, needsPlate: kind === 'coating' && /drip\s*off/i.test(standard), createdBy: ctx.userId })
+    .returning({ id: processOptions.id });
+  return row.id;
 };
 
 const optionIds = async (ctx: Ctx, kind: string, list: unknown): Promise<string[]> => {
