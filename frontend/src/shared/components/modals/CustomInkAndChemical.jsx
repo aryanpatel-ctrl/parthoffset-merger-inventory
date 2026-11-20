@@ -27,6 +27,7 @@ import CustomFormLabel from "../forms/CustomFormLabel";
 import CustomInput from "../forms/CustomInput";
 import CustomSupplierModel from "./CustomSupplierModel";
 import CustomSelect from "../forms/CustomSelect";
+import DropdownEmpty from "../forms/DropdownEmpty";
 import FormLayout from "../../../Admin/layouts/FormLayout";
 import SectionLayout from "../../../Admin/layouts/SectionLayout";
 import ButtonsLayout from "../../../Admin/layouts/ButtonsLayout";
@@ -259,9 +260,7 @@ const InlineSearchSelect = ({
                 </MenuItem>
               ))
             ) : (
-              <Box p={2} fontSize="xs">
-                No results found
-              </Box>
+              <DropdownEmpty />
             )}
           </Box>
         </MenuList>

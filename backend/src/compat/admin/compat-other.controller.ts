@@ -35,8 +35,10 @@ type Body = { collection?: unknown; field?: unknown; value?: unknown; objectId?:
  *                                   exists in <collection>" } or { status: true }. Other collections, or without the
  *                                   right, are not looked up ({ status: true }): the platform refuses a duplicate when
  *                                   the record is saved (its own rule, 409)
- *   GET  /location/pincode/:pincode the address forms' pincode lookup: the platform makes no outside calls, so it answers
- *                                   the current app's "not found" (the form asks for the state and city by hand)
+ *   GET  /location/pincode/:pincode the address forms' pincode lookup: asks the public India Post service
+ *                                   (api.postalpincode.in, only the 6-digit pincode is sent, 3 s limit, kept 24 h) and answers
+ *                                   state, district and the post-office areas as cities; unknown pincode: "not_found"; service
+ *                                   down: "error" (the form then asks for the state and city by hand)
  *   GET  /location/countries, /location/states/:country, /location/cities/:country/:state  the address forms' lists
  *                                   (robustness check 2026-11-03: they called a website from the browser, which failed):
  *                                   countries and India's states as system data (core/geo), a state's cities those the
@@ -109,10 +111,40 @@ export class CompatOtherController {
 
   @Get('location/pincode/:pincode')
   @SignedIn()
-  pincode(@Param('pincode') pincode: string) {
-    return {
-      status: true,
-      data: { found: false, reason: 'not_found', pincode: String(pincode ?? ''), message: 'Pincode lookup is not on the platform: select the state and enter the city' },
-    };
+  async pincode(@Param('pincode') pincode: string) {
+    const pin = String(pincode ?? '').trim();
+    if (!/^[1-9]\d{5}$/.test(pin)) {
+      return { status: true, data: { found: false, reason: 'not_found', pincode: pin, message: 'Not a valid 6-digit pincode' } };
+    }
+    const hit = PIN_CACHE.get(pin);
+    if (hit && hit.until > Date.now()) return { status: true, data: hit.data };
+    try {
+      const res = await fetch(`https://api.postalpincode.in/pincode/${pin}`, { signal: AbortSignal.timeout(3000) });
+      const body: any = await res.json();
+      const offices: any[] = body?.[0]?.Status === 'Success' ? body[0].PostOffice ?? [] : [];
+      if (offices.length === 0) {
+        // The service answered: this pincode does not exist. Cached, so a wrong pincode is not asked again.
+        const data = { found: false, reason: 'not_found', pincode: pin, message: 'Pincode not found' };
+        PIN_CACHE.set(pin, { until: Date.now() + PIN_TTL_MS, data });
+        return { status: true, data };
+      }
+      const names = [...new Set(offices.map((o) => String(o.Name ?? '').trim()).filter(Boolean))];
+      const data = {
+        found: true,
+        pincode: pin,
+        state: String(offices[0].State ?? '').trim(),
+        district: String(offices[0].District ?? '').trim(),
+        cities: names.map((n) => ({ id: n, name: n })),
+        source: 'postalpincode',
+      };
+      PIN_CACHE.set(pin, { until: Date.now() + PIN_TTL_MS, data });
+      return { status: true, data };
+    } catch {
+      // Service down or slow: the form falls back to choosing the state and typing the city.
+      return { status: true, data: { found: false, reason: 'error', pincode: pin, message: 'Pincode service unreachable' } };
+    }
   }
 }
+
+const PIN_TTL_MS = 24 * 60 * 60 * 1000;
+const PIN_CACHE = new Map<string, { until: number; data: Record<string, unknown> }>();
