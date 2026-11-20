@@ -77,6 +77,10 @@ const resolveAnnotationUrl = (path) => {
   return /^https?:\/\//i.test(path) ? path : `${PUBLIC_API_BASE_URL}${path}`;
 };
 
+// The links the server accepts for a design (the same pattern as the backend's checkDesign): Drive files and folders, Docs, Sheets, Slides
+const DRIVE_LINK = /^https?:\/\/((drive\.google\.com\/(file\/d\/|drive\/folders\/|drive\/u\/\d+\/folders\/|open))|(docs\.google\.com\/(document\/d\/|spreadsheets\/d\/|presentation\/d\/)))/i;
+const DRIVE_LINK_MESSAGE = "Enter a Google Drive file or folder link (https://drive.google.com/...).";
+
 export default function ArtWorkUpdateForm({ id: propId, isReadOnly = false, onClose }) {
   const labelStyle = {
     fontSize: "10.5px",
@@ -1009,6 +1013,16 @@ export default function ArtWorkUpdateForm({ id: propId, isReadOnly = false, onCl
     }
 
 
+    // Client Artwork Number - optional: the client's own code (letters, numbers and - . _ / & @ # ( )), Max: 30 characters
+    const clientArtNo = String(artWork.clientArtWorkNumber || "").trim();
+    if (clientArtNo) {
+      if (!/^[A-Za-z0-9\s\-._/&@#()]+$/.test(clientArtNo)) {
+        newErrors.clientArtWorkNumber = "Client Artwork Number allows only letters, numbers, spaces, and special characters (- . _ / & @ # ( )).";
+      } else if (clientArtNo.length > 30) {
+        newErrors.clientArtWorkNumber = "Maximum 30 characters allowed.";
+      }
+    }
+
     if (!artWork.status && artWork.status !== 0)
       newErrors.status = "Status is required.";
 
@@ -1503,8 +1517,11 @@ export default function ArtWorkUpdateForm({ id: propId, isReadOnly = false, onCl
                       hasError = true;
                     }
 
-                    if (!link) {
+                    if (!link || !String(link).trim()) {
                       newErrors.sendForApproval_googleDriveLink = "Link is required.";
+                      hasError = true;
+                    } else if (!DRIVE_LINK.test(String(link).trim())) {
+                      newErrors.sendForApproval_googleDriveLink = DRIVE_LINK_MESSAGE;
                       hasError = true;
                     }
 
@@ -1628,19 +1645,17 @@ export default function ArtWorkUpdateForm({ id: propId, isReadOnly = false, onCl
             <GridItem colSpan={poColSpan}>
               <FormControl>
                 <Text sx={labelStyle}>P.O. NO</Text>
-                <Tooltip label={artWork.poNo || ""} placement="top" hasArrow isDisabled={!artWork.poNo}>
-                  <Box
-                    sx={inputStyle(true)}
-                    display="block"
-                    overflow="hidden"
-                    textOverflow="ellipsis"
-                    whiteSpace="nowrap"
-                    lineHeight="30px"
-                    fontSize="11.5px"
-                  >
-                    {artWork.poNo || "-"}
-                  </Box>
-                </Tooltip>
+                <Box
+                  sx={inputStyle(true)}
+                  display="block"
+                  overflow="hidden"
+                  textOverflow="ellipsis"
+                  whiteSpace="nowrap"
+                  lineHeight="30px"
+                  fontSize="11.5px"
+                >
+                  {artWork.poNo || "-"}
+                </Box>
               </FormControl>
             </GridItem>
 
@@ -1775,18 +1790,22 @@ export default function ArtWorkUpdateForm({ id: propId, isReadOnly = false, onCl
             )}
 
             <GridItem colSpan={4}>
-              <FormControl>
+              <FormControl isInvalid={!!errors.clientArtWorkNumber}>
                 <Text sx={labelStyle}>Client Artwork Number</Text>
                 <CustomInput
                   placeholder={effectiveIsReadOnly ? "Enter Client Artwork Num" : "Enter Client Artwork Num"}
                   value={artWork.clientArtWorkNumber || ""}
                   onChange={(e) => {
                     setArtWork({ ...artWork, clientArtWorkNumber: e.target.value });
+                    if (errors.clientArtWorkNumber) setErrors((prev) => { const next = { ...prev }; delete next.clientArtWorkNumber; return next; });
                   }}
                   isReadOnly={effectiveIsReadOnly}
                   {...inputStyle(effectiveIsReadOnly)}
                   border={effectiveIsReadOnly ? "1px solid #CBD5E1" : "1px solid #E2E8F0"}
                 />
+                {errors.clientArtWorkNumber && (
+                  <FormErrorMessage>{errors.clientArtWorkNumber}</FormErrorMessage>
+                )}
               </FormControl>
             </GridItem>
 
@@ -2474,13 +2493,16 @@ export default function ArtWorkUpdateForm({ id: propId, isReadOnly = false, onCl
                                         hasError = true;
                                       }
 
-                                      if (hasError) {
-                                        setErrors(newErrors);
-                                        return;
+                                      if (!link || !String(link).trim()) {
+                                        newErrors.sendForApproval_googleDriveLink = "Link is required.";
+                                        hasError = true;
+                                      } else if (!DRIVE_LINK.test(String(link).trim())) {
+                                        newErrors.sendForApproval_googleDriveLink = DRIVE_LINK_MESSAGE;
+                                        hasError = true;
                                       }
 
-                                      if (!link) {
-                                        setErrors({ ...newErrors, sendForApproval_googleDriveLink: "Link is required." });
+                                      if (hasError) {
+                                        setErrors(newErrors);
                                         return;
                                       }
 
@@ -2935,7 +2957,7 @@ export default function ArtWorkUpdateForm({ id: propId, isReadOnly = false, onCl
                                 {displayClientDecision}
                               </Box>
                             </Td>
-                            <Td maxW="200px" isTruncated title={v.clientNotes}>{v.clientNotes || "-"}</Td>
+                            <Td maxW="200px" isTruncated>{v.clientNotes || "-"}</Td>
                             <Td>
                               {v.clientAnnotations && Array.isArray(v.clientAnnotations) && v.clientAnnotations.length > 0 ? (
                                 <Button
@@ -3591,13 +3613,21 @@ export default function ArtWorkUpdateForm({ id: propId, isReadOnly = false, onCl
                           onChange={async (e) => {
                             const file = e.target.files[0];
                             if (!file) return;
+                            // The refusals are said under the field (red), not as a toast; "accept" only steers the picker, it does not stop a text file
+                            if (!/^image\/(jpeg|png|webp|gif)$/i.test(file.type)) {
+                              setErrors((prev) => ({ ...prev, artworkImage: "Choose an image file (JPG, PNG, WebP or GIF)." }));
+                              e.target.value = null;
+                              return;
+                            }
                             if (file.size > 2 * 1024 * 1024) {
-                              showError("File too large", "Image size must be less than 2MB.");
+                              setErrors((prev) => ({ ...prev, artworkImage: "Image size must be less than 2MB." }));
+                              e.target.value = null;
                               return;
                             }
                             try {
                               const uploaded = await fileUpload(file, "artWork");
                               setArtWork((prev) => ({ ...prev, artworkImage: uploaded[0] }));
+                              setErrors((prev) => { const next = { ...prev }; delete next.artworkImage; return next; });
                             } catch (err) {
                               console.error("Error uploading artwork image", err);
                               showError("Upload failed", err?.message || "Failed to upload image.");

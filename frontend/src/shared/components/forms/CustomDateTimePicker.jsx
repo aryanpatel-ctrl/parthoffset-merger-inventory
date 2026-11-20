@@ -35,6 +35,9 @@ const CustomDateTimePicker = ({
   const [selectedDate, setSelectedDate] = useState(new Date());
   const [viewDate, setViewDate] = useState(new Date());
   const [inputValue, setInputValue] = useState("");
+  // A typed day that does not exist (31/02, 31/04, 29/02 in a common year): said under the box, never moved to another date
+  const [notReal, setNotReal] = useState(false);
+  const notRealRef = useRef(false);
 
   const minDateObj = (() => {
     if (!minDate) return null;
@@ -85,7 +88,7 @@ const CustomDateTimePicker = ({
         setViewDate(new Date(d));
         setInputValue(formatDisplay(d));
       }
-    } else {
+    } else if (!notRealRef.current) {
       setInputValue("");
     }
   }, [value]);
@@ -113,6 +116,8 @@ const CustomDateTimePicker = ({
 
   const handleDateClick = (day) => {
     if (!isInteractive) return;
+    notRealRef.current = false;
+    setNotReal(false);
     const newDate = new Date(selectedDate);
     newDate.setFullYear(viewDate.getFullYear());
     newDate.setMonth(viewDate.getMonth());
@@ -163,6 +168,8 @@ const CustomDateTimePicker = ({
     if (!isInteractive) return;
     const val = e.target.value;
     setInputValue(val);
+    notRealRef.current = false;
+    setNotReal(false);
 
     if (!val.includes("_")) {
       const [datePart, timePart] = val.split(" ");
@@ -172,6 +179,13 @@ const CustomDateTimePicker = ({
 
       if (d > 0 && d <= 31 && m > 0 && m <= 12 && y > 1900 && h >= 0 && h < 24 && min >= 0 && min < 60) {
         const newDate = new Date(y, m - 1, d, h, min);
+        if (newDate.getDate() !== d || newDate.getMonth() !== m - 1 || newDate.getFullYear() !== y) {
+          notRealRef.current = true;
+          setNotReal(true);
+          onChange("");
+          onInvalid && onInvalid("", "not-a-date");
+          return;
+        }
         if (!isNaN(newDate.getTime())) {
           setSelectedDate(newDate);
           setViewDate(new Date(newDate));
@@ -268,6 +282,7 @@ const CustomDateTimePicker = ({
   const minutes = Array.from({ length: 60 }, (_, i) => String(i).padStart(2, "0"));
 
   return (
+    <>
     <Popover
       isOpen={isInteractive ? isOpen : false}
       onOpen={isInteractive ? onOpen : undefined}
@@ -354,12 +369,14 @@ const CustomDateTimePicker = ({
               <HStack justify="space-between" pt={2}>
                 <Button size="xs" variant="link" onClick={() => {
                   const now = new Date();
+                  notRealRef.current = false;
+                  setNotReal(false);
                   onChange(now.toISOString());
                   if (isOutOfRange(now)) {
                     onInvalid && onInvalid(now.toISOString());
                   }
                 }}>Today</Button>
-                <Button size="xs" variant="link" colorScheme="red" onClick={() => onChange("")}>Clear</Button>
+                <Button size="xs" variant="link" colorScheme="red" onClick={() => { notRealRef.current = false; setNotReal(false); onChange(""); }}>Clear</Button>
               </HStack>
             </VStack>
 
@@ -467,6 +484,10 @@ const CustomDateTimePicker = ({
         </PopoverBody>
       </PopoverContent>
     </Popover>
+    {notReal && (
+      <Text color="red.500" fontSize="12px" mt={1}>Enter a real date, for example 28/02/2026.</Text>
+    )}
+    </>
   );
 };
 

@@ -184,15 +184,21 @@ export default function ArtWorkApprovalPage() {
   const [validationErrors, setValidationErrors] = useState({ signature: "", notes: "" });
   const validateSignature = (val) => {
     if (!val) return "";
-    const emojiRegex = /(\u00a9|\u00ae|[\u2000-\u3300]|\ud83c[\ud000-\udfff]|\ud83d[\ud000-\udfff]|\ud83e[\ud000-\udfff])/;
+    // Emoji and pictograms only (the old range \u2000-\u3300 also caught curly quotes, dashes and "..." that phones type by themselves)
+    const emojiRegex = /[\u00a9\u00ae]|\p{Extended_Pictographic}/u;
     if (emojiRegex.test(val)) {
       return "Emojis are not allowed.";
     }
+    // The signature is the client's name: letters, spaces and . ' - only, 2 to 60 characters
+    const name = val.trim();
+    if (name.length > 60) return "Maximum 60 characters allowed.";
+    if (name.length < 2 || !/^[\p{L}][\p{L}\s.'\u2019-]*$/u.test(name)) return "Enter your full name (letters only).";
     return "";
   };
   const validateNotes = (val) => {
     if (!val) return "";
-    const emojiRegex = /(\u00a9|\u00ae|[\u2000-\u3300]|\ud83c[\ud000-\udfff]|\ud83d[\ud000-\udfff]|\ud83e[\ud000-\udfff])/;
+    // Emoji and pictograms only (the old range \u2000-\u3300 also caught curly quotes, dashes and "..." that phones type by themselves)
+    const emojiRegex = /[\u00a9\u00ae]|\p{Extended_Pictographic}/u;
     if (emojiRegex.test(val)) {
       return "Emojis are not allowed.";
     }
@@ -2729,6 +2735,12 @@ export default function ArtWorkApprovalPage() {
         status: "error",
         duration: 3000,
       });
+      return;
+    }
+
+    // Asking for changes or rejecting must say what or why: a decision with no words sends the designer nothing to act on
+    if ((userDecision === 'Need Correction' || userDecision === 'Reject') && !String(notes || '').trim()) {
+      setValidationErrors(prev => ({ ...prev, notes: userDecision === 'Reject' ? "Say why you reject the design." : "Say what needs to change." }));
       return;
     }
 

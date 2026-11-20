@@ -18,6 +18,7 @@ import { ChevronDownIcon, ChevronRightIcon } from "@chakra-ui/icons";
 import { useTheme } from "../../../Admin/context/ThemeContext";
 import CustomInput from "./CustomInput";
 import DropdownEmpty from "./DropdownEmpty";
+import { focusNeighbour } from "../../../utils/focusMove";
 
 const PortalWrapper = ({ children, usePortal }) => {
   return usePortal ? <Portal>{children}</Portal> : <>{children}</>;
@@ -156,6 +157,10 @@ const CustomMultiSelect = React.forwardRef(({
   // Automatically get isInvalid from FormControl
   const formControl = useFormControlContext();
   const isInvalid = formControl?.isInvalid ?? false;
+  const themeStyles = getStyles("select");
+  const focusColor = themeStyles.focusBorderColor;
+  const isEditable = !isdisabled && !isReadOnly;
+  const focusRing = { borderColor: focusColor, boxShadow: `0 0 0 1px ${focusColor}` };
 
   const filteredOptions = useMemo(() => {
     if (!options) return [];
@@ -453,14 +458,24 @@ const CustomMultiSelect = React.forwardRef(({
     );
   };
 
+  const leaveByTab = (e) => {
+    e.preventDefault();
+    const trigger = containerRef.current?.querySelector("[aria-haspopup]");
+    focusNeighbour(trigger, e.shiftKey);
+    setIsOpen(false);
+    setSearch("");
+  };
+
   return (
     <Box position="relative" width={w} maxW={maxW} minW={minW} ref={containerRef}>
         <Box
         position="relative"
         width="100%"
-        borderRadius="md"
+        borderRadius={themeStyles.borderRadius || "md"}
         border={isInvalid ? "1px solid red" : (isReadOnly || isdisabled ? "1px solid #CBD5E1" : "1px solid #e2e8f0")}
         boxShadow={isInvalid ? "0px 0px 0px 1px #E53E3E" : ""}
+        {...(isOpen && isEditable && !isInvalid ? focusRing : {})}
+        sx={isEditable && !isInvalid ? { "&:has([aria-haspopup]:focus-visible)": focusRing } : undefined}
         bg={isReadOnly || isdisabled ? "#E8F0F7" : (buttonProps.bg || "white")}
         height="auto"
         minH={buttonProps.minH || minH}
@@ -505,6 +520,10 @@ const CustomMultiSelect = React.forwardRef(({
             cursor={isdisabled || isReadOnly ? "not-allowed" : "pointer"}
             ref={ref}
             tabIndex={isdisabled || isReadOnly ? -1 : 0}
+            borderRadius="inherit"
+            outline="none"
+            _focus={{ outline: "none", boxShadow: "none" }}
+            _focusVisible={{ outline: "none", boxShadow: "none" }}
             aria-invalid={isInvalid}
             onKeyDown={(e) => {
               if (e.key === "Enter" || e.key === " ") {
@@ -537,6 +556,7 @@ const CustomMultiSelect = React.forwardRef(({
               onMouseMove={(e) => e.stopPropagation()}
               onWheel={(e) => e.stopPropagation()}
               onScroll={handleMenuListScroll}
+              onKeyDown={(e) => { if (e.key === "Tab") leaveByTab(e); }}
               p={2}
               minW="250px"
               zIndex={1600}
@@ -570,12 +590,7 @@ const CustomMultiSelect = React.forwardRef(({
                 mb={2}
                 onKeyDownCapture={(e) => {
                   if (e.key === "Tab") {
-                    const menuBtn = containerRef.current?.querySelector('button');
-                    if (menuBtn) {
-                      menuBtn.focus();
-                    }
-                    setIsOpen(false);
-                    setSearch("");
+                    leaveByTab(e);
                   } else if (e.key === "ArrowDown") {
                     e.preventDefault();
                     e.stopPropagation();
@@ -1026,6 +1041,7 @@ const CustomMultiSelect = React.forwardRef(({
                               onOtherValueChange(e.target.value);
                             }}
                             onKeyDown={(e) => {
+                              if (e.key === "Tab") { leaveByTab(e); return; }
                               e.stopPropagation();
                             }}
                           />

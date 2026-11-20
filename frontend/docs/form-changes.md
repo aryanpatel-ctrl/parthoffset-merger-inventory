@@ -334,6 +334,66 @@ Tested in real Chrome on a throwaway server; every number below was seen on scre
 
 ---
 
+## Art Work form
+
+Tested in real Chrome on a throwaway server. Held already through the shared parts: no premature errors from tabbing, Update disabled until something changes, required messages in red under the field after **Update**, no hover hints on dropdowns. Left as it is on purpose: the hints on icon buttons (Send artwork link, View viewer emails, zoom, the reason a reminder is disabled, the status dot in the list), and the rule that "Mark As Final Revision" is mandatory when Send For Approval is "No" (the workflow).
+
+### 1. Client Artwork Number accepted anything
+
+- **Field:** Client Artwork Number
+- **Before:** No rule: 60 characters, `<script>` and an emoji were all accepted and saved.
+- **After:** Optional, but when typed: letters, numbers, spaces and `- . _ / & @ # ( )` only, up to 30 characters (the same rule as the Client ID). The message is red under the field after **Update**; clearing or editing the box removes it.
+- **Safety check done:** 31 characters, `<script>` and `😀x` refused; 30 characters and `CA-1/2 (new)` accepted.
+
+### 2. Send to Client showed its problems in two rounds
+
+- **Field:** Google Drive Link (File or Folder), beside Designer Name and Email
+- **Before:** With the designer missing and the link empty, **Send to Client** said only "Designer Name is required."; once the designer was chosen, "Link is required." appeared on the next press. A link such as `hello` or `javascript:alert(1)` passed the form and was refused later.
+- **After:** Designer, Email and the link are checked together: "Link is required." for an empty one and "Enter a Google Drive file or folder link (https://drive.google.com/...)." for one that is not a Drive, Docs, Sheets or Slides link (the same pattern the server accepts). Both Send buttons do the same.
+- **Safety check done:** Nothing filled, `hello` and `javascript:alert(1)`: each shows the link message beside the designer one, nothing is sent; a `https://drive.google.com/file/d/…` link shows no link message.
+
+### 3. Hover hints on a field and on table cells
+
+- **Fields:** P.O. NO (the box) and the client's notes cell in the viewers table
+- **Before:** Resting the mouse on them showed a tooltip / browser hint repeating their text.
+- **After:** No hint. The long value is still cut with "…".
+- **Safety check done:** Hovering the P.O. NO box shows no tooltip.
+
+### 4. Client's signature accepted anything (client approval page)
+
+- **Field:** Authorized Signature (Type Name), on the page the client opens from the emailed link
+- **Before:** Only emoji were refused: `a`, `12345`, `<b>x</b>` and a 150-character text were all taken as the client's name and stamped on the approved design.
+- **After:** A name: letters, spaces and `. ' -` (accented letters and the curly apostrophe allowed), 2 to 60 characters. The message is red under the box and the decision button stays grey until it is a name: "Enter your full name (letters only)." / "Maximum 60 characters allowed."
+- **Safety check done:** `a`, `12345`, `<b>x</b>` and 61 characters refused; `José Núñez`, `Mary-Anne O’Neil Jr.` and `John Doe` accepted; approving with a valid name saved (POST 200).
+
+### 5. "Ask for changes" and "Reject" went through with no words (client approval page)
+
+- **Field:** Revision Notes
+- **Before:** The client could pick "Ask for changes", type nothing and press **Send my changes**: "Feedback submitted successfully", and the designer received a correction request with nothing in it. Rejecting without a reason did the same.
+- **After:** Both need notes: "Say what needs to change." / "Say why you reject the design." in red under the notes box; the button is grey until something is typed. Approving still needs no notes.
+- **Safety check done:** Both refused with no request sent; typing a note enables the button; the existing client-approval spec passes.
+
+### 6. Curly quotes, dashes and "..." were refused as "Emojis are not allowed." (client approval page)
+
+- **Fields:** Signature and Revision Notes
+- **Before:** The emoji check covered the whole punctuation block (U+2000 to U+3300), so a phone's automatic "don’t", “quotes”, – and … were refused (a client typing "O’Neil" could not sign).
+- **After:** Only emoji and pictograms (and © ®) are refused.
+- **Note, not changed:** the same pattern is in 18 other files (Master and other popups); they refuse those characters too. Say if they should be changed the same way.
+
+### 7. Artwork image: any file was uploaded, and the refusals were toasts
+
+- **Field:** Artwork Image (Mark As Final Revision)
+- **Before:** The file picker said "image" but a text file (`notes.txt`) was uploaded to the server (200) as the artwork image; a file over 2 MB was refused with a toast, not under the field; after a good upload "Artwork Image is required." stayed on screen.
+- **After:** Only JPG, PNG, WebP or GIF: "Choose an image file (JPG, PNG, WebP or GIF)."; over 2 MB: "Image size must be less than 2MB." Both in red under the field, nothing uploaded; a good upload clears the message. A real upload failure from the server is still a toast.
+- **Safety check done:** `.txt`, fake and 13 MB files in Chrome (the text file was uploaded before this change; the refusal itself is read from the code and the build, then covered by the type and size checks, not re-run after the last edit).
+
+### Checked, works as it should
+
+- **List:** status tabs, row actions (view, edit, cancel as icons), the status-dot hint kept.
+- **Cancel Approval popup:** "Please select a cancellation reason." and, for "Other", "Please enter the reason for 'Other'." under the field; Tab from the Other box (inside the list) now moves on instead of dropping focus (see shared change 7).
+
+---
+
 ## All forms (shared)
 
 ### 1. Success toast shown at the top
@@ -408,6 +468,20 @@ Tested in real Chrome on a throwaway server; every number below was seen on scre
 - **After:** No hover hint appears on dropdowns, their options, or the History buttons. A long value is still cut with "…" in the box and is read in full when opened. The code that tracked the hovered option, which only fed the tooltip, was removed with it.
 - **Why:** Owner asked for no hover hints on the Order Received page.
 - **Safety check done:** Search of the Order Received folder and the shared dropdown files shows no `Tooltip` or `title=` left; the production build passes. Selecting by mouse and keyboard is unchanged, since the removed handlers only set the hint.
+
+### 7. Multi-select dropdowns (NVZ and the rest) behave like the single dropdown (`CustomMultiSelect`)
+
+- **Fields:** Every multi-select in the app (NVZ on the Art Work form, and others)
+- **Before:** Tab from an open list sent focus back to the NVZ box (a second Tab was needed). The border changed radius when the box was active: the hidden button laid over it drew its own square outline, and there was no blue border like the other dropdowns.
+- **After:** One Tab (or Shift+Tab) from the search box, from "Select All" or from any option closes the list and goes to the next (previous) field. The box gets the same blue border and ring as the single dropdown, with the same radius, when it is reached by keyboard or open; the square outline is gone. An invalid box stays red.
+- **Safety check done:** Real Chrome: focused by Tab and open: radius 8px, border and ring `rgb(39, 91, 155)`; one Tab from the open list lands on Send For Approval; Shift+Tab lands on Client Artwork Number; Tab from the "Select All" row works; the inline "Other" text box inside the list (Cancel Approval popup) also hands focus on with Tab.
+
+### 8. A typed date that does not exist was moved to another date (`CustomDateTimePicker`)
+
+- **Fields:** Every Date & Time box (Art Work, Emboss, Coating Plate, Die Drawing, Job Card forms)
+- **Before:** Typing `31/02/2026 10:00` became `03/03/2026 10:00` without a word (the day rolled into the next month), and the form then said "Past date more than 1 month is not allowed." about a date nobody typed.
+- **After:** The typed text stays as typed, the date is not stored, and the box says "Enter a real date, for example 28/02/2026." under it; typing a real date, or picking from the calendar, Today or Clear, removes it.
+- **Safety check done:** `31/02/2026 10:00` shows the message and keeps the text; `28/02/2026 10:00` accepted, message gone.
 
 ---
 
