@@ -18,8 +18,8 @@ import {
   Divider,
   Radio,
   RadioGroup,
-  useToast,
 } from "@chakra-ui/react";
+import { useStyledToast as useToast } from "../../../hooks/useCustomToast";
 import { useNavigate, useParams, useLocation } from "react-router-dom";
 import { BiPackage } from "react-icons/bi";
 import axios from "axios";

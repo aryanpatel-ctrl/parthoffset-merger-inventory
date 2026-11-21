@@ -3,7 +3,8 @@
  * ordered by phone, which is what Release waits for; a wrong click is taken back with a reason.
  */
 import { useState } from "react";
-import { Button, HStack, Input, Text, useToast } from "@chakra-ui/react";
+import { Button, HStack, Input, Text} from "@chakra-ui/react";
+import { useStyledToast as useToast } from "../../../hooks/useCustomToast";
 import apiClient from "../../../api/client";
 
 const WAITING = ["Not Sent", "Sent to Vendor", "Viewed", "Vendor Response Received"];

@@ -888,6 +888,14 @@ Files: `modules/process_approval/pages/CoatingPlateUpdateForm.jsx`, `CoatingPlat
 - **After:** The typed text stays as typed, the date is not stored, and the box says "Enter a real date, for example 28/02/2026." under it; typing a real date, or picking from the calendar, Today or Clear, removes it.
 - **Safety check done:** `31/02/2026 10:00` shows the message and keeps the text; `28/02/2026 10:00` accepted, message gone.
 
+### 9. One toast look for the whole site: the original one (teal, top right)
+
+- **Before:** the app's shared toast (`hooks/useCustomToast`) was dark green at the top centre for a success, red or amber at the bottom for the rest; the server-call toasts of `ApiCallContext` were teal at the top right with the title "Success" and the server's words under it; about ten pages (Dispatch, Shipping Label, Process Master, Art Work approval, Cancelled Records, Pending Qty report, Step Received, Cancel Approval) made their own Chakra toast in its default look. One screen could show three looks.
+- **After (owner 2026-11-22, from the original code `erp-software-new-invt`):** every toast is the original look: **teal** success, **dark grey** error, **orange** warning, **purple** information, at the **top right**, white text, the bold title with the words under it, the icon at the left. A success lasts 3 s, a warning 8 s, an error 10 s (the two longer ones can be closed). `useCustomToast` and the server-call toasts are the same look; the pages that made their own toast now call the shared `useStyledToast` (the same call as Chakra's `toast({...})`, `close` and `update` included), so nothing else in those pages changed.
+- **Not changed:** the words of each message; the loading toast of the Art Work approval page (it still closes as before; it now shows in the same look).
+- **Safety check done:** real Chrome: a save shows the teal "Updated successfully" at the top right and "Completed with warnings" in orange below it; 22 specs (order, booking, art work, job sheet, gang jobs, process pages, paper picker, home) pass.
+- **Note:** at the top right a toast sits over the top bar (the user's name, the page's Create button) for its 3 to 10 seconds, as in the original.
+
 ---
 
 ## Template for the next entry

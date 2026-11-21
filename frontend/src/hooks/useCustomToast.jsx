@@ -1,71 +1,82 @@
 /**
- * The one toast of the app (frontend/docs/ui-standard.md; Frappe: frappe.show_alert with its indicator colour):
- * bottom centre; success and information 4 s, a warning 8 s, an error 10 s; every toast can be closed.
+ * The one toast of the app, in the original look (owner 2026-11-22, from the first version of the app: teal success,
+ * dark grey error, orange warning, purple information; top right; the title in bold with the words under it; the
+ * server's own message as the description):
  *
- *   showSuccess("GRN-2026-0004 saved")
+ *   showSuccess("Success", "Updated successfully")   // two lines, as the list's own messages
+ *   showSuccess("GRN-2026-0004 saved")               // one line
  *   showError("GRN not saved", "<the server's reason>")
  *
- * The title is what happened; the description is only the reason or the next step. A title that says nothing
- * ("Success", "Error", "Failed", "Validation Error") gives way to its description, so "Error" / "<reason>" shows the
- * reason as the alert, as Frappe does.
+ * Every page's toast, the server-call toasts of `ApiCallContext` and the raw `toast({...})` calls of the pages that
+ * still make their own (through `useStyledToast`) come out in this one look. A success lasts 3 s; a warning 8 s and an
+ * error 10 s, and those two can be closed.
  */
 import { useMemo } from "react";
 import { Alert, AlertDescription, AlertIcon, AlertTitle, Box, CloseButton, useToast } from "@chakra-ui/react";
 
-// The theme's status colours (owner 2026-11-09): green done, red refused, amber warning, blue information
-const TOAST_COLORS = {
-  success: "#16794c",
-  error: "#b52a2a",
-  warning: "#ab6e05",
-  info: "#0070cc",
+export const TOAST_COLORS = {
+  success: "#1BC5BD", // teal
+  error: "#3F4254", // dark grey
+  warning: "#FFA800", // orange
+  info: "#8950FC", // purple
+  loading: "#8950FC",
 };
 
-// An error stays long enough to be read, and can be closed (Fiori: a refusal is never a passing note)
 const DURATIONS = { error: 10000, warning: 8000 };
+const POSITION = "top-right";
 
-/** Titles that say nothing: their description becomes the title */
-export const GENERIC_TITLES = new Set(["Success", "Error", "Failed", "Warning", "Validation Error", "Info", "Information"]);
+const ToastAlert = ({ status, title, description, closable, onClose }) => (
+  <Alert status={status} bg={TOAST_COLORS[status] || TOAST_COLORS.info} borderRadius="md" color="white" variant="solid" padding={1} paddingLeft={2} position="relative">
+    <AlertIcon />
+    <Box flex="1" pr={closable ? 6 : 0}>
+      {title && <AlertTitle>{title}</AlertTitle>}
+      {description && <AlertDescription>{description}</AlertDescription>}
+    </Box>
+    {closable && <CloseButton size="sm" color="white" position="absolute" right={1} top={1} onClick={onClose} aria-label="Close" />}
+  </Alert>
+);
 
-/** The words a toast shows: a generic title gives way to its description */
-export const toastWords = (title, description) => (GENERIC_TITLES.has(String(title || "").trim()) && description
-  ? { title: String(description), description: undefined }
-  : { title, description });
+/**
+ * A drop-in for Chakra's `useToast()` where a page makes its own `toast({ title, description, status, duration })`:
+ * the same call, in the app's one look (close / update / isActive are Chakra's own)
+ */
+export const useStyledToast = () => {
+  const toast = useToast();
+  return useMemo(() => {
+    const styled = (options = {}) => {
+      // A page that draws its own toast (render) is left as it is
+      if (options.render) return toast({ position: POSITION, ...options });
+      const { status = "info", title, description, duration, isClosable = true, position, ...rest } = options;
+      const closable = isClosable && (status === "error" || status === "warning");
+      return toast({
+        ...rest,
+        position: position || POSITION,
+        duration: duration === undefined ? (DURATIONS[status] ?? 3000) : duration,
+        isClosable,
+        render: ({ onClose }) => <ToastAlert status={status} title={title} description={description} closable={closable} onClose={onClose} />,
+      });
+    };
+    Object.assign(styled, { close: toast.close, closeAll: toast.closeAll, update: toast.update, isActive: toast.isActive });
+    return styled;
+  }, [toast]);
+};
 
 export const useCustomToast = () => {
-  const toast = useToast();
+  const toast = useStyledToast();
 
   return useMemo(() => {
     /**
      * @param {string} options.title - what happened
-     * @param {string} options.description - the reason or the next step
+     * @param {string} options.description - the reason or the server's words
      * @param {string} options.status - success | error | warning | info
      * @param {number} options.duration - ms (default by status)
-     * @param {boolean} options.isClosable - default true
-     * @param {string} options.position - default bottom
+     * @param {boolean} options.isClosable - default true (shown for an error and a warning)
+     * @param {string} options.position - default top right
      */
-    const showToast = ({ title: asked, description: told, status = "success", duration, isClosable = true, position = "bottom" }) => {
-      const bgColor = TOAST_COLORS[status] || TOAST_COLORS.info;
-      const { title, description } = toastWords(asked, told);
-      toast({
-        position,
-        duration: duration === undefined ? (status in DURATIONS ? DURATIONS[status] : 4000) : duration,
-        isClosable,
-        render: ({ onClose }) => (
-          <Alert status={status} bg={bgColor} borderRadius="md" color="white" variant="solid" padding={2} paddingLeft={3} boxShadow="lg" position="relative">
-            <AlertIcon color="white" />
-            <Box flex="1" pr={isClosable ? 6 : 0}>
-              <AlertTitle fontSize="sm" fontWeight="600">{title}</AlertTitle>
-              {description && <AlertDescription fontSize="xs" display="block">{description}</AlertDescription>}
-            </Box>
-            {isClosable && <CloseButton size="sm" color="white" position="absolute" right={1} top={1} onClick={onClose} aria-label="Close" />}
-          </Alert>
-        ),
-      });
-    };
+    const showToast = (options) => toast({ status: "success", ...options });
     return {
       showToast,
-      // A success toast is at the top of the screen (owner 2026-11-20); errors and the rest stay where they were
-      showSuccess: (title, description) => showToast({ title, description, status: "success", position: "top" }),
+      showSuccess: (title, description) => showToast({ title, description, status: "success" }),
       showError: (title, description) => showToast({ title, description, status: "error" }),
       showWarning: (title, description) => showToast({ title, description, status: "warning" }),
       showInfo: (title, description) => showToast({ title, description, status: "info" }),

@@ -1,6 +1,7 @@
 import React, { useState } from "react";
 import { Helmet } from "react-helmet";
-import { Box, Tooltip, useToast } from "@chakra-ui/react";
+import { Box, Tooltip} from "@chakra-ui/react";
+import { useStyledToast as useToast } from "../../../hooks/useCustomToast";
 import { FiDownload } from "react-icons/fi";
 import axios from "axios";
 import ListingLayout from "../../../Admin/layouts/ListingLayout";

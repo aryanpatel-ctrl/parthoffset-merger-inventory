@@ -14,7 +14,6 @@ import {
   VStack,
   HStack,
   Image,
-  useToast,
   Divider,
   Spinner,
   IconButton,
@@ -49,6 +48,7 @@ import {
   MenuItem,
   MenuDivider
 } from "@chakra-ui/react";
+import { useStyledToast as useToast } from "../../../../hooks/useCustomToast";
 import {
   FaEraser, FaCheck, FaTimes, FaExclamationTriangle,
   FaExternalLinkAlt, FaInfoCircle, FaChevronLeft, FaChevronRight, FaChevronDown,

@@ -13,7 +13,6 @@ import {
   AlertDialogContent,
   AlertDialogOverlay,
   useDisclosure,
-  useToast,
   Tooltip,
   Text,
   Tag,
@@ -36,6 +35,7 @@ import {
   MenuGroup,
   MenuDivider,
 } from "@chakra-ui/react";
+import { useStyledToast as useToast } from "../../../hooks/useCustomToast";
 import { RepeatIcon, ChevronDownIcon } from "@chakra-ui/icons";
 import { useApiCall } from "../../../Admin/context/ApiCallContext";
 import { useUser } from "../../../Admin/context/UserContext";
