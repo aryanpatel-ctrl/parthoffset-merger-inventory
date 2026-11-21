@@ -103,6 +103,9 @@ const isMongoId = (val) => typeof val === "string" && /^[0-9a-fA-F]{24}$/.test(v
  * total UPS under-plans a sheet whose artworks need different counts (10,000 at 4 UPS with 6,000 at 1 UPS needs 6,000).
  */
 const MAX_PDF_MB = 100;
+const DUPLICATE_JOB_CARD_MESSAGE = "A Job Card with this number already exists.";
+// Letters, numbers, spaces and - . _ / & @ # ( ) (as the Client Artwork Number)
+const JOB_CARD_NO_PATTERN = /^[A-Za-z0-9\s\-._/&@#()]+$/;
 const isPdf = (file) => file.type === "application/pdf" || /\.pdf$/i.test(file.name);
 
 const printingSheetsOf = (rows) =>
@@ -386,6 +389,8 @@ export default function JobSheetPreparationUpdateForm({ id: propId, isReadOnly =
   const frontImageInputRef = useRef(null);
   const backImageInputRef = useRef(null);
   const duplicateJobCardTimeoutRef = useRef(null);
+  // No duplicate check left running after the form is closed
+  useEffect(() => () => { if (duplicateJobCardTimeoutRef.current) clearTimeout(duplicateJobCardTimeoutRef.current); }, []);
   const artWorkFetchSeqRef = useRef(0);
 
   const normalizeNvzList = (value) => {
@@ -1688,7 +1693,9 @@ export default function JobSheetPreparationUpdateForm({ id: propId, isReadOnly =
     const trimmedValue = String(value || "").trim();
 
     if (!trimmedValue) {
+      // Only the duplicate message goes: a "required" message shown by a press of Update stays (this runs on a timer)
       setErrors((prev) => {
+        if (prev.jobCardNo !== DUPLICATE_JOB_CARD_MESSAGE) return prev;
         const next = { ...prev };
         delete next.jobCardNo;
         return next;
@@ -1712,14 +1719,14 @@ export default function JobSheetPreparationUpdateForm({ id: propId, isReadOnly =
       if (duplicate) {
         setErrors((prev) => ({
           ...prev,
-          jobCardNo: "A Job Card with this number already exists.",
+          jobCardNo: DUPLICATE_JOB_CARD_MESSAGE,
         }));
         return true;
       }
 
       setErrors((prev) => {
         const next = { ...prev };
-        if (next.jobCardNo === "A Job Card with this number already exists.") {
+        if (next.jobCardNo === DUPLICATE_JOB_CARD_MESSAGE) {
           delete next.jobCardNo;
         }
         return next;
@@ -1734,14 +1741,17 @@ export default function JobSheetPreparationUpdateForm({ id: propId, isReadOnly =
   const validate = () => {
     let newErrors = {};
 
-    if (!jobSheetPreparation.jobCardNo) {
-      newErrors.jobCardNo = "Job Card No is required";
-    } else if (String(jobSheetPreparation.jobCardNo).length > 20) {
-      newErrors.jobCardNo = "Maximum 20 characters allowed";
+    const jobCardNo = String(jobSheetPreparation.jobCardNo || "").trim();
+    if (!jobCardNo) {
+      newErrors.jobCardNo = "Job Card No is required.";
+    } else if (jobCardNo.length > 20) {
+      newErrors.jobCardNo = "Maximum 20 characters allowed.";
+    } else if (!JOB_CARD_NO_PATTERN.test(jobCardNo)) {
+      newErrors.jobCardNo = "Job Card No can have only letters, numbers, spaces and - . _ / & @ # ( ).";
     }
 
     if (!jobSheetPreparation.category) {
-      newErrors.category = "Category is required";
+      newErrors.category = "Category is required.";
     }
 
     const selectedPtCount =
@@ -1749,15 +1759,24 @@ export default function JobSheetPreparationUpdateForm({ id: propId, isReadOnly =
         ? jobSheetPreparation.paperTypes.length
         : (jobSheetPreparation.paperType ? 1 : 0);
     if (selectedPtCount === 0) {
-      newErrors.paperType = "Paper Type is required";
+      newErrors.paperType = "Paper Type is required.";
     }
 
     if (!jobSheetPreparation.artWork || !Array.isArray(jobSheetPreparation.artWork) || jobSheetPreparation.artWork.length === 0) {
-      newErrors.artWork = "At least one Artwork is required";
+      newErrors.artWork = "Artwork is required.";
     }
 
     if (!jobSheetPreparation.paperItemId) {
-      newErrors.jobPaperSize = "Choose the paper from the list";
+      newErrors.jobPaperSize = "Paper is required.";
+    } else {
+      // A paper of another Paper Type than the sheet's is not saved (it stays shown, in red, until chosen again)
+      const labels = (Array.isArray(jobSheetPreparation.paperTypesLabels) && jobSheetPreparation.paperTypesLabels.length > 0
+        ? jobSheetPreparation.paperTypesLabels
+        : [jobSheetPreparation.paperTypeLabel]).map((l) => String(l || "").trim().toLowerCase()).filter(Boolean);
+      const paperQuality = String(jobSheetPreparation.quality || "").trim().toLowerCase();
+      if (labels.length > 0 && paperQuality && !labels.includes(paperQuality)) {
+        newErrors.jobPaperSize = `The chosen paper is ${jobSheetPreparation.quality}, not the Paper Type: choose the paper again.`;
+      }
     }
 
     if (
@@ -1765,72 +1784,92 @@ export default function JobSheetPreparationUpdateForm({ id: propId, isReadOnly =
       jobSheetPreparation.jobSheetQuantity === null ||
       jobSheetPreparation.jobSheetQuantity === ""
     ) {
-      newErrors.jobSheetQuantity = "Job Sheet Quantity comes from the rows: enter each row's UPS and production";
+      newErrors.jobSheetQuantity = "Job Sheet Quantity is required: fill UPS and Production Quantity in each row.";
     } else if (!/^\d+$/.test(String(jobSheetPreparation.jobSheetQuantity))) {
-      newErrors.jobSheetQuantity = "Only numbers allowed";
+      newErrors.jobSheetQuantity = "Only numbers allowed.";
     } else if (String(jobSheetPreparation.jobSheetQuantity).length > 9) {
-      newErrors.jobSheetQuantity = "Maximum 9 digits allowed";
+      newErrors.jobSheetQuantity = "Maximum 9 digits allowed.";
     }
 
     if (!jobSheetPreparation.frontImage) {
-      newErrors.frontImage = "Front PDF Is Required";
+      newErrors.frontImage = "Front PDF is required.";
     }
 
     if (hasAnyBackProcess && !jobSheetPreparation.backImage) {
-      newErrors.backImage = "Back PDF Is Required";
+      newErrors.backImage = "Back PDF is required.";
     }
 
     // Ups validation in table
     let hasAnyUps = false;
-    let errorUpsLength = false;
 
     artWorkDetails.forEach((aw) => {
       if (Array.isArray(aw.artWorkBatches) && aw.artWorkBatches.length > 0) {
         aw.artWorkBatches.forEach(b => {
           if (b.ups !== undefined && b.ups !== null && b.ups !== "" && Number(b.ups) !== 0) hasAnyUps = true;
-          if (b.ups && String(b.ups).length > 5) errorUpsLength = true;
         });
       } else {
         if (aw.ups !== undefined && aw.ups !== null && aw.ups !== "" && Number(aw.ups) !== 0) hasAnyUps = true;
-        if (aw.ups && String(aw.ups).length > 5) errorUpsLength = true;
       }
     });
-
-    if (errorUpsLength) {
-      showError("UPS value cannot exceed 5 digits");
-      return false;
-    }
 
     artWorkDetails.forEach((aw, index) => {
       if (Array.isArray(aw.artWorkBatches) && aw.artWorkBatches.length > 0) {
         aw.artWorkBatches.forEach((b, bIndex) => {
           const hasUps = b.ups !== undefined && b.ups !== null && b.ups !== "" && Number(b.ups) !== 0;
           if (!hasUps) {
-            newErrors[`ups_${index}_${bIndex}`] = "UPS is Required";
+            newErrors[`ups_${index}_${bIndex}`] = "UPS is required.";
+          } else if (String(b.ups).length > 5) {
+            newErrors[`ups_${index}_${bIndex}`] = "UPS can have at most 5 digits.";
           }
           const prodQty = typeof b.productionQty === 'string' ? b.productionQty.trim() : b.productionQty;
           if (prodQty === undefined || prodQty === null || prodQty === "") {
-            newErrors[`productionQty_${index}_${bIndex}`] = "Pro.Qty is Required";
+            newErrors[`productionQty_${index}_${bIndex}`] = "Production Quantity is required.";
           } else if (Number(prodQty) === 0) {
-            newErrors[`productionQty_${index}_${bIndex}`] = "Pro.Qty cannot be 0";
+            newErrors[`productionQty_${index}_${bIndex}`] = "Production Quantity must be more than 0.";
           }
         });
       } else {
         const hasUps = aw.ups !== undefined && aw.ups !== null && aw.ups !== "" && Number(aw.ups) !== 0;
         if (!hasUps) {
-          newErrors[`ups_${index}`] = "UPS is Required";
+          newErrors[`ups_${index}`] = "UPS is required.";
+        } else if (String(aw.ups).length > 5) {
+          newErrors[`ups_${index}`] = "UPS can have at most 5 digits.";
         }
         const prodQty = typeof aw.productionQty === 'string' ? aw.productionQty.trim() : aw.productionQty;
         if (prodQty === undefined || prodQty === null || prodQty === "") {
-          newErrors[`productionQty_${index}`] = "Pro.Qty is Required";
+          newErrors[`productionQty_${index}`] = "Production Quantity is required.";
         } else if (Number(prodQty) === 0) {
-          newErrors[`productionQty_${index}`] = "Pro.Qty cannot be 0";
+          newErrors[`productionQty_${index}`] = "Production Quantity must be more than 0.";
         }
       }
     });
 
+    // Technical Checks: the pieces in a pack, and a ganged row's separated sheet (all three or none)
+    artWorkDetails.forEach((aw, index) => {
+      const given = (v) => v !== undefined && v !== null && String(v).trim() !== "";
+      const pieces = aw.piecesPerPack;
+      if (given(pieces)) {
+        if (!/^\d+$/.test(String(pieces).trim()) || Number(pieces) < 1) newErrors[`check_${index}_pieces`] = "Pieces in one pack must be a whole number, more than 0.";
+        else if (Number(pieces) > 1000000000) newErrors[`check_${index}_pieces`] = "Pieces in one pack cannot be more than 1,000,000,000.";
+      }
+      if (artWorkDetails.length < 2) return;
+      const parts = [["width", aw.separatedWidthIn], ["length", aw.separatedLengthIn], ["sheets", aw.separatedSheetsPerParent]];
+      const filled = parts.filter(([, v]) => given(v));
+      if (filled.length === 0) return;
+      if (filled.length < 3) {
+        parts.filter(([, v]) => !given(v)).forEach(([key]) => { newErrors[`check_${index}_${key}`] = "Give all three, or leave all three empty."; });
+      }
+      ["width", "length"].forEach((key, k) => {
+        const v = k === 0 ? aw.separatedWidthIn : aw.separatedLengthIn;
+        if (given(v) && !(Number.isFinite(Number(v)) && Number(v) > 0 && Number(v) <= 200)) newErrors[`check_${index}_${key}`] = `${key === "width" ? "Width" : "Length"} must be more than 0 and at most 200 inches.`;
+      });
+      if (given(aw.separatedSheetsPerParent) && !(/^\d+$/.test(String(aw.separatedSheetsPerParent).trim()) && Number(aw.separatedSheetsPerParent) >= 1 && Number(aw.separatedSheetsPerParent) <= 100)) {
+        newErrors[`check_${index}_sheets`] = "Sheets from one printed sheet must be a whole number from 1 to 100.";
+      }
+    });
+
     if (!jobSheetPreparation.status) {
-      newErrors.status = "Status is required";
+      newErrors.status = "Status is required.";
     }
 
     // Status validation removed to allow flexible deactivation/deletion
@@ -1851,7 +1890,7 @@ export default function JobSheetPreparationUpdateForm({ id: propId, isReadOnly =
         return !(isComplete && (isSent ? isFinal : true));
       });
       if (pending) {
-        newErrors.jobSheetStatus = "Cannot mark Complete — all artworks must be approved and (if sent) approved as final.";
+        newErrors.jobSheetStatus = "Cannot mark Complete: all artworks must be approved, and approved as final if sent.";
       }
     }
 
@@ -1967,6 +2006,8 @@ export default function JobSheetPreparationUpdateForm({ id: propId, isReadOnly =
   });
 
   const handleSubmit = async () => {
+    // The duplicate check runs now: a timer left from typing must not run after the checks below
+    if (duplicateJobCardTimeoutRef.current) clearTimeout(duplicateJobCardTimeoutRef.current);
     const hasDuplicate = await checkDuplicateJobCardNo(jobSheetPreparation?.jobCardNo);
     if (hasDuplicate) return;
 
@@ -2002,7 +2043,6 @@ export default function JobSheetPreparationUpdateForm({ id: propId, isReadOnly =
 
     if (Object.keys(validationErrors).length > 0) {
       setErrors((prev) => ({ ...prev, ...validationErrors }));
-      showError("Please correct production quantity limit errors before saving.");
       return;
     }
 
@@ -2706,7 +2746,14 @@ export default function JobSheetPreparationUpdateForm({ id: propId, isReadOnly =
                     paperType: "", // Keep legacy single-value field in sync
                     paperTypeLabel: "",
                     artWork: [], // Clear artwork on category change
+                    // The paper was of the old Paper Type: chosen again for the new one
+                    paperItemId: "",
+                    paperCode: "",
+                    jobPaperSize: "",
+                    quality: "",
+                    mill: "",
                   });
+                  setJobPaperSizeDimensions({ length: "", width: "" });
                   setArtWorkDetails([]); // Clear details on category change
                   setSelectedArtWorkBatches([]);
                 }}
@@ -2926,7 +2973,6 @@ export default function JobSheetPreparationUpdateForm({ id: propId, isReadOnly =
                 placeholder="From UPS and production"
                 value={jobSheetPreparation.jobSheetQuantity || ""}
                 isReadOnly
-                title="The most sheets any row (or batch) needs: its production ÷ its UPS, rounded up"
                 type="number"
                 style={{ height: "1.5rem", fontSize: "0.75rem" }}
                 collection={"jobSheetPreparation"}
@@ -2961,7 +3007,7 @@ export default function JobSheetPreparationUpdateForm({ id: propId, isReadOnly =
 
                     if (value === "complete") {
                       if (!isAllArtworkReady || isApprovalPending) {
-                        showWarning("Cannot Complete Job Sheet", "all artworks must be approved");
+                        setErrors((prev) => ({ ...prev, jobSheetStatus: "Cannot mark Complete: all artworks must be approved." }));
                         return;
                       }
                     }
@@ -3024,7 +3070,6 @@ export default function JobSheetPreparationUpdateForm({ id: propId, isReadOnly =
                     onClick={hasValidImage(jobSheetPreparation?.frontImage) ? () => openJobSheetImageWithDetails(jobSheetPreparation?.frontImage, "Front Image") : undefined}
                     bg="gray.50"
                     opacity={hasValidImage(jobSheetPreparation?.frontImage) ? 1 : 0.5}
-                    title={hasValidImage(jobSheetPreparation?.frontImage) ? ((id || isReadOnly) ? "Click to preview and print" : "Click to preview") : "No image uploaded"}
                   >
                     <Image
                       src={getImageSrc(jobSheetPreparation?.frontImage)}
@@ -3100,7 +3145,6 @@ export default function JobSheetPreparationUpdateForm({ id: propId, isReadOnly =
                     onClick={hasValidImage(jobSheetPreparation?.backImage) ? () => openJobSheetImageWithDetails(jobSheetPreparation?.backImage, "Back Image") : undefined}
                     bg="gray.50"
                     opacity={hasValidImage(jobSheetPreparation?.backImage) ? 1 : 0.5}
-                    title={hasValidImage(jobSheetPreparation?.backImage) ? ((id || isReadOnly) ? "Click to preview and print" : "Click to preview") : "No image uploaded"}
                   >
                     <Image
                       src={getImageSrc(jobSheetPreparation?.backImage)}
@@ -3253,7 +3297,7 @@ export default function JobSheetPreparationUpdateForm({ id: propId, isReadOnly =
                 </Th>
 
                 {permission?.some(p => p.startsWith("pendingQty_") || p.startsWith("pendingQtyReportUpdated_")) && (
-                  <Th {...compactThStyle} title="- = Pending (needs more production), + = Exceeded (over-produced)">
+                  <Th {...compactThStyle}>
                     Pend/<br />Exceed
                   </Th>
                 )}
@@ -3417,7 +3461,8 @@ export default function JobSheetPreparationUpdateForm({ id: propId, isReadOnly =
                               type="number"
                               value={batch.ups !== undefined && batch.ups !== null && batch.ups !== "-" ? batch.ups : ""}
                               onChange={(e) => {
-                                const val = e.target.value.replace(/[^0-9]/g, "");
+                                const val = e.target.value;
+                                if (/[^0-9]/.test(val)) return;
                                 if (val.length <= 5) {
                                   const updatedValue = val === "" ? "" : Number(val);
                                   const newDetails = [...artWorkDetails];
@@ -3454,7 +3499,8 @@ export default function JobSheetPreparationUpdateForm({ id: propId, isReadOnly =
                           type="number"
                           value={row.ups !== undefined && row.ups !== null && row.ups !== "-" ? row.ups : ""}
                           onChange={(e) => {
-                            const val = e.target.value.replace(/[^0-9]/g, "");
+                            const val = e.target.value;
+                            if (/[^0-9]/.test(val)) return;
                             if (val.length <= 5) {
                               const updatedValue = val === "" ? "" : Number(val);
                               const newDetails = [...artWorkDetails];
@@ -3582,7 +3628,8 @@ export default function JobSheetPreparationUpdateForm({ id: propId, isReadOnly =
                                 }
                               }}
                               onChange={(e) => {
-                                const val = e.target.value.replace(/[^0-9]/g, '');
+                                const val = e.target.value;
+                                if (/[^0-9]/.test(val)) return;
                                 const numVal = Number(val);
                                 const orderQty = Number(batch.orderQty ?? batch.totalQuantity ?? batch.qty ?? batch.orderQuantity ?? 0);
                                 const pendingQty = Number(batch.pendingQty ?? batch.remainingPendingQty ?? 0);
@@ -3635,7 +3682,8 @@ export default function JobSheetPreparationUpdateForm({ id: propId, isReadOnly =
                             }
                           }}
                           onChange={(e) => {
-                            const val = e.target.value.replace(/[^0-9]/g, '');
+                            const val = e.target.value;
+                            if (/[^0-9]/.test(val)) return;
                             const numVal = Number(val);
                             const availableQty = Number(row.orderQuantity || row.totalQuantity || row.orderQty || row.originalQty || 0);
                             const pendingQty = Number(row.pendingQty ?? row.remainingPendingQty ?? 0);
@@ -4065,7 +4113,16 @@ export default function JobSheetPreparationUpdateForm({ id: propId, isReadOnly =
             rows={artWorkDetails}
             readOnly={isReadOnly || isCompleteStatus(initialJobSheetPreparation?.jobSheetStatus)}
             watch={`${normalizeId(jobSheetPreparation.frontInkReading)}-${normalizeId(jobSheetPreparation.backInkReading)}`}
-            onChange={(index, key, value) => setArtWorkDetails((prev) => prev.map((row, i) => (i === index ? { ...row, [key]: value } : row)))}
+            errors={errors}
+            onChange={(index, key, value) => {
+              setArtWorkDetails((prev) => prev.map((row, i) => (i === index ? { ...row, [key]: value } : row)));
+              // The row's checks are looked at again on the next Update: its messages go (all three of a separated sheet go together)
+              setErrors((prev) => {
+                const next = { ...prev };
+                ["pieces", "width", "length", "sheets"].forEach((k) => delete next[`check_${index}_${k}`]);
+                return next;
+              });
+            }}
           />
         )}
 

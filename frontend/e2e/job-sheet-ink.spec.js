@@ -101,5 +101,5 @@ test("a new Job Sheet can't be made without its Front PDF", async ({ page }) => 
   await page.goto("/admin/job-sheet-preparation/create");
   await expect(page.getByTestId("ink-calculator")).toHaveCount(0);
   await page.getByRole("button", { name: /Create Job Sheet Preparation/ }).click();
-  await expect(page.getByText("Front PDF Is Required")).toBeVisible();
+  await expect(page.getByText("Front PDF is required.")).toBeVisible();
 });

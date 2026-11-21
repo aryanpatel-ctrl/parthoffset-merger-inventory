@@ -72,7 +72,8 @@ test("a ganged sheet's checks: refused in part, saved whole, Complete warns and 
   // One box of the three: refused, the reason shown, and the page stays
   await page.getByLabel("Separated width row 1").fill("11.5");
   await update.click();
-  await expect(page.locator(".chakra-alert").filter({ hasText: "give the separated sheet's width" }).first()).toBeVisible();
+  // Said under the empty boxes (the form checks it before it asks the server)
+  await expect(page.getByText("Give all three, or leave all three empty.").first()).toBeVisible();
 
   await page.getByLabel("Separated length row 1").fill("18");
   await page.getByLabel("Sheets from one printed sheet row 1").fill("2");

@@ -29,7 +29,6 @@ import {
     Tooltip,
 } from "@chakra-ui/react";
 import { ChevronDownIcon, ChevronRightIcon, CloseIcon, ChevronLeftIcon as ArrowLeft, ChevronRightIcon as ArrowRight } from "@chakra-ui/icons";
-import { useCustomToast } from "../../hooks/useCustomToast";
 import { artWorkService } from "../../api/services";
 import {
     formatBatchSelectionKey,
@@ -77,10 +76,12 @@ const ArtworkSelectionModal = ({
         return String(id);
     };
 
-    const { showWarning } = useCustomToast();
 
     const [searchTerm, setSearchTerm] = useState("");
     const [tempSelected, setTempSelected] = useState([]);
+    // The message of a Confirm with nothing chosen: under the buttons, gone once something is chosen
+    const [selectionError, setSelectionError] = useState("");
+    useEffect(() => { if (!isOpen) setSelectionError(""); }, [isOpen]);
     const [expandedProductIds, setExpandedProductIds] = useState(() => new Set());
     const [highlightedIndex, setHighlightedIndex] = useState(-1);
     const scrollContainerRef = useRef(null);
@@ -553,7 +554,7 @@ const ArtworkSelectionModal = ({
     const handleConfirm = () => {
         if (viewOnly) return;
         if (tempSelected.length === 0) {
-            showWarning("Selection Required", "Please select at least one artwork batch to continue.");
+            setSelectionError("Select at least one artwork batch.");
             return;
         }
 
@@ -672,7 +673,6 @@ const ArtworkSelectionModal = ({
 
         return (
             <Text
-                title={cleanName}
                 fontSize="0.85rem"
                 lineHeight="shorter"
                 whiteSpace="nowrap"
@@ -952,7 +952,6 @@ const ArtworkSelectionModal = ({
                                                         whiteSpace="normal"
                                                     >
                                                         <Text
-                                                            title={sob.client?.clientName || aw.client?.clientName || "-"}
                                                             noOfLines={2}
                                                             whiteSpace="normal"
                                                             wordBreak="break-word"
@@ -1166,6 +1165,7 @@ const ArtworkSelectionModal = ({
                     </VStack>
                 </ModalBody>
                 <ModalFooter py={3} px={5} borderTop="1px solid" borderColor="gray.100" bg="gray.50" borderBottomRadius="xl" flexShrink={0}>
+                    {selectionError && tempSelected.length === 0 && <Text color="red.500" fontSize="xs" mr={3}>{selectionError}</Text>}
                     <Button variant="ghost" size="sm" mr={3} onClick={onClose} borderRadius="md">
                         Cancel
                     </Button>

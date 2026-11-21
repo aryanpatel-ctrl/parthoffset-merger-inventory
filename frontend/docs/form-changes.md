@@ -420,6 +420,80 @@ Owner asked for Order Received to look and read like the other pages (screenshot
 
 ---
 
+## Job Sheet Preparation form and Gang Jobs (2026-11-22)
+
+Files: `modules/production/pages/JobSheetPreparation/JobSheetPreparationUpdateForm.jsx`, `SheetChecks.jsx`, `JobSheetPreparation.jsx` (list), `modules/production/pages/GangJobs/GangJobs.jsx`, `GangJobDoc.jsx`, `Admin/components/ArtworkSelectionModal.jsx`. Changes: 9 (and the Art Work designer list, below).
+
+### 1. Update with an empty Job Card No did nothing and said nothing
+
+- **Field:** Job Card No.
+- **Before:** Clear the box and press Update: nothing was saved and no message showed (Create showed "Job Card No is required"). A 400 ms duplicate check, started by the typing, ran after the press and wiped the message. Example: clear "JC-1001", press Update at once: no message.
+- **After:** "Job Card No is required." stays under the box. The timer only removes its own "already exists" message, is stopped when Update is pressed, and is stopped when the form closes.
+- **Safety check done:** Real Chrome: empty and spaces-only show the message and send nothing.
+
+### 2. Technical Checks accepted any number and the refusal was never shown
+
+- **Field:** Pieces In One Pack; Separated Width, Separated Length, From One Printed Sheet (ganged sheets).
+- **Before:** 0, -3, 1.5, 1e5 and 99999999 went to the server, which refused with a clear reason ("Row 1: the separated sheet's width is a size in inches, more than 0 and at most 200") and the page showed nothing: no toast, no red text. The boxes also took `e`, `+` and `-`.
+- **After:** the server's own rules are checked first and said in red under the box: Pieces a whole number, more than 0, at most 1,000,000,000; Width and Length more than 0 and at most 200 inches; Sheets from one printed sheet a whole number from 1 to 100; the three separated boxes all given or all empty ("Give all three, or leave all three empty."). The message goes when that row is changed. `e`, `+`, `-` are not accepted (and `.` only in the two sizes).
+- **Safety check done:** Real Chrome with 0, -3, 1.5, 99999999, 1e5 and a part-filled row: each said under its box, nothing sent; 250 / 5.5 / 7.25 / 3 saved (PUT 200). `job-sheet-checks.spec.js` now expects the message under the boxes.
+
+### 3. Job Card No took anything
+
+- **Before:** spaces only, `JC#@!` and an emoji were saved.
+- **After:** letters, numbers, spaces and `- . _ / & @ # ( )`, at most 20 (the Client Artwork Number rule). Spaces only counts as empty. "Job Card No can have only letters, numbers, spaces and - . _ / & @ # ( )."
+
+### 4. One wording for "required"
+
+- **Before:** "Front PDF Is Required", "UPS is Required", "Pro.Qty is Required", "Pro.Qty cannot be 0", "Choose the paper from the list", "At least one Artwork is required", "Job Sheet Quantity comes from the rows: enter each row's UPS and production".
+- **After:** "Front PDF is required.", "Back PDF is required.", "UPS is required.", "Production Quantity is required.", "Production Quantity must be more than 0.", "Paper is required.", "Artwork is required.", "Job Sheet Quantity is required: fill UPS and Production Quantity in each row." Every message ends with a full stop. The spec for the Front PDF message is updated.
+
+### 5. Pasted text was changed silently
+
+- **Before:** Pasting "1.5" into UPS or Production Quantity gave 15, "-5" gave 5.
+- **After:** a value with anything but digits is not taken (the box keeps what it had).
+
+### 6. Hover hints removed (icon-button hints kept)
+
+- Job Sheet list: the Complete and Job Card buttons (the button words already say "Approval Pending"); the form: Job Sheet Quantity, the front and back image boxes, the Pend/Exceed header; Gang Jobs list: Client and Products cells; the artwork popup: the name and client cells. The zoom buttons of the printed sheet view and the Previous / Next page icons keep theirs.
+
+### 7. Messages that were toasts are under the field
+
+- "Please correct production quantity limit errors before saving." is gone (each row already says "Max limit is N ..." under its box).
+- Choosing Complete with artworks not approved: "Cannot mark Complete: all artworks must be approved." under Job Sheet Status, no toast.
+- Artwork popup, Confirm with nothing chosen: "Select at least one artwork batch." beside the buttons, no toast.
+- Gang Job Send back and Cancel: a refusal from the server shows inside the dialog with the typed reason kept (it was a toast behind the dialog).
+- **Safety check done:** Real Chrome: Cancel with 2 characters says "Reason must be at least 3 characters", with a reason the Gang Job is cancelled and the dialog closes.
+
+### 8. A save check that could let a bad UPS through
+
+- **Before:** the UPS length check showed a toast and returned `false`, which the save code read as "no errors".
+- **After:** it is a normal message under the UPS box ("UPS can have at most 5 digits.").
+
+### 9. A wrong paper could be saved
+
+- **Before:** changing Category kept the old paper; a paper of another Paper Type showed a red note but saved.
+- **After:** changing Category clears the paper (and its size); a paper whose type is not among the sheet's Paper Types is refused: "The chosen paper is X, not the Paper Type: choose the paper again."
+
+### 10. Wording
+
+- "Pro.Qty" is "Production Quantity" in the messages. "✓ Ready to Sent" is kept as it is (owner 2026-11-22).
+
+### Checked, no change needed
+
+- Tab leaves every dropdown; PDF upload type error ("Only a PDF can be uploaded") shows; the Complete-without-PDF dialog asks a reason of at least 5 characters and says so inside the dialog; the Gang Job Cancel dialog (reason of at least 3).
+- Not run: the Gang Job approval path, because its checks need the PDFs read (Ghostscript is not installed on this Mac); `gang-jobs.spec.js`, `job-sheet-ink.spec.js` (49, 79) and `job-sheet-quantity.spec.js` (101) fail for that reason only.
+
+---
+
+## Art Work: the Designer list
+
+- **Before:** the Designer dropdown on Art Work was empty for a user whose role is named "Designer".
+- **Cause (not a bug in the page):** the list is the users whose role holds the **Art Work Update** right, not users whose role is named Designer (owner decision 2026-10-31). A role named Designer with only Art Work Read gives no designer; with Update it does (checked: both cases, in the Users picker the server answers).
+- **After:** an empty list now says "No designer yet: give a role the Art Work Update right, then assign it to a user." in all four Designer dropdowns. The rule itself is unchanged.
+
+---
+
 ## All forms (shared)
 
 ### 1. Success toast shown at the top
