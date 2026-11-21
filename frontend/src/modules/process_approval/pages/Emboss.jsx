@@ -974,9 +974,9 @@ export default function Emboss() {
         extraButtons={
           <StatusTabs activeTab={activeTab} onTabChange={(tab) => { setActiveTab(tab); }} />
         }
-        createPermission={activeTab === "pending" && (permission?.includes("emboss_create") || isSuperAdmin || true)}
-        updatePermission={activeTab !== "pending" && (permission?.includes("emboss_update") || isSuperAdmin || true)}
-        deletePermission={permission?.includes("emboss_delete") || isSuperAdmin || true}
+        createPermission={activeTab === "pending" && (isSuperAdmin || permission?.includes("emboss_create"))}
+        updatePermission={activeTab !== "pending" && (isSuperAdmin || permission?.includes("emboss_update"))}
+        deletePermission={isSuperAdmin || permission?.includes("emboss_delete")}
         ViewComponent={EmbossForm}
         moduleName="emboss"
       />

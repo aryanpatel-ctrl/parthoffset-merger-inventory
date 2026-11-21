@@ -912,9 +912,9 @@ export default function Foils() {
         extraButtons={
           <StatusTabs activeTab={activeTab} onTabChange={(tab) => { setActiveTab(tab); }} />
         }
-        createPermission={activeTab === "pending" && (permission?.includes("foils_create") || isSuperAdmin || true)}
-        updatePermission={activeTab !== "pending" && (permission?.includes("foils_update") || isSuperAdmin || true)}
-        deletePermission={permission?.includes("foils_delete") || isSuperAdmin || true}
+        createPermission={activeTab === "pending" && (isSuperAdmin || permission?.includes("foils_create"))}
+        updatePermission={activeTab !== "pending" && (isSuperAdmin || permission?.includes("foils_update"))}
+        deletePermission={isSuperAdmin || permission?.includes("foils_delete")}
         ViewComponent={FoilsForm}
         moduleName="foils"
       />

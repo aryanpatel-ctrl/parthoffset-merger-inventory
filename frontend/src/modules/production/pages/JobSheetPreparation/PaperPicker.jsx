@@ -68,6 +68,8 @@ export default function PaperPicker({ quality, gsm, value, code, onPick, isReadO
         placeholder={waiting ? "Choose the Paper Type and an ArtWork first" : shown.length ? "Select Paper" : `No ${quality} ${gsm} GSM paper with a size in the paper master`}
         value={chosen ? idOf(chosen) : ""}
         isReadOnly={isReadOnly}
+        // The open list says the same as the closed box: which Paper Type and GSM have no paper in the master
+        noOptionsMessage={waiting ? "Choose the Paper Type and an ArtWork first" : `No ${quality} ${gsm} GSM paper with a size in the paper master: add it, or check its Quality, GSM, size and that it is Active`}
         isDisabled={isDisabled || isReadOnly || (waiting && !chosen)}
         onChange={(e) => {
           const p = papers.find((x) => idOf(x) === e.target.value);

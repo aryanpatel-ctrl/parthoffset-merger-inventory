@@ -44,6 +44,7 @@ export default function StepReceived({ path, id, plateStatus, words, vendor, onC
       {undoing ? (
         <>
           <Input size="xs" maxW="260px" placeholder="Why take it back?" value={reason} onChange={(e) => setReason(e.target.value)} aria-label="Why take it back" />
+          {reason.trim().length > 0 && reason.trim().length < 5 && <Text fontSize="xs" color="red.500">At least 5 characters.</Text>}
           <Button size="xs" isLoading={busy} isDisabled={reason.trim().length < 5} onClick={() => call("undo-received", { reason })}>Take Back</Button>
         </>
       ) : (

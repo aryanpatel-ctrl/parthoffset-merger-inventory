@@ -479,6 +479,12 @@ Files: `modules/production/pages/JobSheetPreparation/JobSheetPreparationUpdateFo
 
 - "Pro.Qty" is "Production Quantity" in the messages. "✓ Ready to Sent" is kept as it is (owner 2026-11-22).
 
+### 11. The Paper dropdown said "No results found" when no paper matched
+
+- **Before:** the Paper box lists only the papers of the Paper Master that match the sheet (Quality equal to the first Paper Type, GSM equal to the first Artwork's, a size, Active). When none matched, the closed box said why ("No Art Card 300 GSM paper with a size in the paper master") but the opened list just said "No results found": it looked empty for no reason.
+- **After:** the opened list says the same, and what to check: "... add it, or check its Quality, GSM, size and that it is Active". Before a Paper Type and an Artwork are chosen it says "Choose the Paper Type and an ArtWork first".
+- **Safety check done:** real Chrome: with a matching paper the list shows it; with the paper's GSM changed the new message shows; paper-picker and job-sheet-checks specs.
+
 ### Checked, no change needed
 
 - Tab leaves every dropdown; PDF upload type error ("Only a PDF can be uploaded") shows; the Complete-without-PDF dialog asks a reason of at least 5 characters and says so inside the dialog; the Gang Job Cancel dialog (reason of at least 3).
@@ -491,6 +497,305 @@ Files: `modules/production/pages/JobSheetPreparation/JobSheetPreparationUpdateFo
 - **Before:** the Designer dropdown on Art Work was empty for a user whose role is named "Designer".
 - **Cause (not a bug in the page):** the list is the users whose role holds the **Art Work Update** right, not users whose role is named Designer (owner decision 2026-10-31). A role named Designer with only Art Work Read gives no designer; with Update it does (checked: both cases, in the Users picker the server answers).
 - **After:** an empty list now says "No designer yet: give a role the Art Work Update right, then assign it to a user." in all four Designer dropdowns. The rule itself is unchanged.
+
+---
+
+## Process Approval: Foils form and list (2026-11-22)
+
+Files: `modules/process_approval/pages/FoilsUpdateForm.jsx`, `Foils.jsx`, `modules/process_approval/components/StepReceived.jsx`, `shared/components/modals/CustomVendorModel.jsx`. Changes: 12. The Designer list was checked and left as it is (owner 2026-11-22).
+
+### 1. Creating a Foils draft from the Pending tab was always refused
+
+- **Before:** pick a pending Job Card, a Vendor, a Designer and the UPS, press Create: the server answered "A foils step has foils on the front, the back or both" and nothing was made. The form sent the foils sides as empty text, which the server read as "no foils on either side".
+- **After:** the form sends the record's own Yes / No for Front and Back (and leaves them out when unknown). "Draft Foils entry created successfully" and the draft shows under Draft.
+- **Safety check done:** real Chrome, from Pending to Draft; the Update form of that draft opens.
+
+### 2. Date accepted 31/02/2026
+
+- **Before:** typed 31/02/2026, no message, sent as `2026-02-31`. A date after today typed by hand was accepted too (only the picker had a limit).
+- **After:** "Enter a real date, for example 28/02/2026." or "Date cannot be in the future." under the box when Create is pressed; the message goes when the date is changed. An empty date is still allowed.
+
+### 3. Foils Image took any file
+
+- **Before:** a `.txt` file was accepted and uploaded; a file over 2 MB was refused with a toast ("File too large"), an upload failure with a toast.
+- **After:** only JPG, PNG, WebP or GIF; the refusals ("Foils Image must be a JPG, PNG, WebP or GIF picture.", "Image size must be less than 2MB.", the upload failure) are red text under the field, no toast, nothing uploaded for a refused file.
+
+### 4. Google Drive link accepted text before the link
+
+- **Before:** "foo https://drive.google.com/x" was accepted.
+- **After:** the whole text must be one drive.google.com link: "Enter a valid Google Drive link." ("Google Drive link is required." when empty).
+
+### 5. One wording for "required"
+
+- "At least one Job Card No must be selected." is "Job Card No is required."; "Designer Name must be selected." and "Vendor Name must be selected." are "... is required." (as the same fields on Create); "Select at least one recipient (Vendor or Any Other(CC))." is "Recipient is required: choose Vendor or Any Other(CC)."; "Email address is required when Any Other(CC) is selected." is "Email address is required."
+
+### 6. Checks that blocked Create or Update with no message
+
+- The rules for Status (the box is not on the form), "At least one Foil", and "UPS Foils Front/Back" (boxes that are not on the form) are removed: they could stop a save and show nothing. The two checks on a record's own Art Work and Product are now said under Job Card No.
+
+### 7. Hover hint
+
+- The image thumbnail's "Click to preview" is removed (the Zoom buttons of the preview keep theirs).
+
+### 8. Tabbing through the CC email box
+
+- **Before:** Tab through an empty "Any Other(CC)" email box showed "Email address is required ...".
+- **After:** nothing on Tab; a wrong address ("Invalid email address.") still shows on leaving, and the Send press says "Email address is required."
+
+### 9. Pending Job Cards that could not load showed an empty list
+
+- **Before:** the list was read with a plain fetch: a session that ran out, or a server refusal, showed "No pending Job Cards available".
+- **After:** it goes through the API client (a session is renewed) and a failure says "Could not load the pending Job Cards: <reason>".
+
+### 10. Take Back reason (all process pages: Plate, Coating Plate, Foils, Emboss, Die)
+
+- "Why take it back?" under 5 characters showed only a greyed-out Take Back; it now says "At least 5 characters." in red.
+
+### 11. Add New Vendor popup and the Foils list
+
+- Vendor Name: the emoji check refused curly apostrophes, dashes and ellipses ("Vendor’s"); only pictures are refused now (as the other forms).
+- The Foils list's Create, Edit and Delete showed to everyone (`|| true`); they follow the user's rights now (Super Admin, or foils_create / foils_update / foils_delete). The server already checked them.
+- An unused function (`handleAddVendor`, which called a missing `setVendors`) is removed.
+
+### 12. Vendor Name dropdown looked and behaved unlike the others
+
+- **Before:** the Foils Vendor Name box was its own menu: a grey 1 px border on a transparent box, no blue focus ring the way the other dropdowns have, its own Tab handling.
+- **After:** the shared dropdown (the same as Designer Name and every other form): same box and radius, the blue border and ring on focus and when open, Tab and Shift+Tab move to the next and previous field from an open list, search by typing, "Add New Vendor" at the top (opens the same popup), a vendor already on the record stays shown even if the list no longer holds it, red when required and empty. The email under each vendor name in the list is not shown any more (the Vendor Email is in the Send section).
+- **Safety check done:** real Chrome: border, radius and focus ring read the same as the Designer box (8 px, blue 1 px ring), Tab goes to Designer Name, Shift+Tab to Job Card No, choosing a vendor and the required message work, Add New Vendor opens its popup; process-types, process-inks specs.
+
+### Checked, no change needed
+
+- The Designer list (a user with the Art Work Update right shows), the UPS box (one digit 1 to 9), Tab out of every dropdown, the empty-submit messages (inline, no toast), specs: process-types, process-inks, job-sheet-checks, gang-jobs, artwork-prepress, form-bar.
+- Same `|| true` was in Emboss (done below) and may be in the other Process Approval lists: to be done with those pages.
+
+---
+
+## Process Approval: Emboss form and list (2026-11-22)
+
+Files: `modules/process_approval/pages/EmbossUpdateForm.jsx`, `Emboss.jsx`; backend (the Emboss Type): `db/schema/process-steps.ts`, `modules/process-steps/domain/process-step-rules.ts`, `compat/orders/process-steps/step-shapes.ts`. Changes: 11. The Foils fixes of the same day (items 2 to 9 of that section) are applied here too.
+
+### 1. The Emboss Type was never saved, and a draft could not be updated
+
+- **Before:** Emboss Type is required on the form (Brand Name, Brail, Picture), but the server kept only the description and the mode of an Emboss step, so the choice was thrown away: the saved record always came back with no type. On Update the form then asked for it again, and read the saved (empty) list instead of the row's own choice: whatever was chosen, Update did nothing and said nothing. Example: create a draft with Brand Name, open it with Edit, change the vendor, press Update: no request, no message.
+- **After:** the server keeps the chosen kinds with the Emboss step (optional: a step without any is as before). The Emboss Type of each row is kept on Create and Update and shown again on Edit; Update checks each row's own choice, as Create does. The server refuses a word that is not Brand Name, Brail or Picture.
+- **Why:** a required field has to be kept, and a save that does nothing is worse than a refusal.
+- **Safety check done:** real Chrome: create with Brand Name and Picture on two rows, both are on the records; Edit shows them; Update with another vendor saves (PUT 200, "Updated successfully"). Backend tests (process-steps, compat-orders, order-flow-lists: 45) pass. Emboss steps saved before this have no type: the form asks for it once on their next Update.
+
+### 2. Update sent the vendor and the designer by name
+
+- **Before:** the Update sent `vendorName` and `designerName` as the person's name; the server reads an id there (a vendor name was refused as "Vendor not found", a designer name was ignored and the old designer kept).
+- **After:** both go by id (as Create does).
+
+### 3. Emboss Type chooser
+
+- **Before:** a menu of its own for each row, with its own keyboard handling (Tab went to a box that is not on the page).
+- **After:** the shared multi-select (the one Art Work uses): chips, blue focus, Tab and Shift+Tab, Escape.
+
+### 4. Vendor Name dropdown
+
+- Replaced by the shared dropdown (as Foils item 12): the same box, radius and blue focus ring as Designer Name, search, "Add New Vendor", Tab and Shift+Tab.
+
+### 5. Date (Create)
+
+- 31/02/2026 and a date after today were accepted. Now "Enter a real date, for example 28/02/2026." or "Date cannot be in the future." under the box.
+
+### 6. Emboss Image, Google Drive link, wording
+
+- The image: only JPG, PNG, WebP or GIF; refusals (type, over 2 MB, upload failure) are red text under the field, not toasts.
+- The link must be one whole drive.google.com link ("Enter a valid Google Drive link."); "Google Drive link is required.".
+- "Job Card No is required.", "Designer Name is required.", "Vendor Name is required.", "Recipient is required: choose Vendor or Any Other(CC).", "Email address is required.".
+
+### 7. Silent and hidden checks
+
+- "Status is required." (the box is not on the form) is removed; the record's own "Art Work ID is required." check is said under Job Card No; the image thumbnail's hover hint is removed.
+
+### 8. Tabbing through the CC email box
+
+- Nothing is said on Tab through an empty box (a wrong address still says "Invalid email address."; the Send press says "Email address is required.").
+
+### 9. Pending Job Cards that could not load
+
+- Through the API client now; a failure says "Could not load the pending Job Cards: <reason>" instead of an empty list.
+
+### 10. The list's rights
+
+- Create, Edit and Delete showed to everyone (`|| true`); they follow the user's rights now (Super Admin, or emboss_create / emboss_update / emboss_delete).
+
+### 11. Cleanup
+
+- The old vendor menu's state, the unused add-vendor function and the old Emboss Type handlers are removed.
+
+### Checked, no change needed
+
+- The create-from-Pending payload (it did not send empty values the server reads as "off", unlike Foils), Send Emboss to Vendor with a valid image, link and recipient ("Plate sent to vendor successfully."), the Take Back message (shared, Foils item 10).
+- Specs: process-types, process-inks, gang-jobs, job-sheet-checks.
+
+---
+
+## Process Approval: Die Drawing form (2026-11-22)
+
+File: `modules/process_approval/pages/DieDrawingUpdateForm.jsx`. Changes: 9. The list had no problems (its Create, Edit and Delete already follow the user's rights).
+
+### 1. Send Die Drawing to Vendor was always refused for a Google Drive link
+
+- **Before:** with a normal Drive link ("https://drive.google.com/file/d/.../view") the server answered "A die drawing file is a CDR (.cdr) or PDF (.pdf): give the file's name with its Google Drive link", shown only as a toast, and the form had no box for a file name: a die drawing could not be sent.
+- **After:** a **File Name (.cdr / .pdf)** box under the link (required for a Drive link, sent with it): "File Name is required." and "File Name must end in .cdr or .pdf."; a link that itself ends in .cdr or .pdf needs none. It is cleared after a send, like the link.
+- **Safety check done:** real Chrome: with the link and "die-1001.cdr", the send goes through ("Die Plate sent to vendor successfully."); the three refusals show under their boxes.
+
+### 2. The Designer chosen on Update was not saved
+
+- **Before:** the form sent `designer`; the server reads `designerName`: the record always came back with no designer, and the Designer box was empty again on the next open.
+- **After:** the designer goes as `designerName` (an id): saved, and shown when the record is opened again.
+
+### 3. Vendor Name dropdown
+
+- Replaced by the shared dropdown (as Foils item 12): the same box and blue focus ring as Designer, search, "Add New Vendor", Tab and Shift+Tab. The Enter key in its old search box did not clear a red "required" message.
+
+### 4. Die Drawing Status
+
+- **Before:** a Pending / Complete choice that Update never kept (the server sets it when the designer approves).
+- **After:** shown only (read-only).
+
+### 5. Wording
+
+- "Designer must be selected." is "Designer is required."; "Vendor Name must be selected." is "Vendor Name is required."; "Select at least one recipient ..." is "Recipient is required: choose Vendor or Any Other(CC)."; "Email address is required when Any Other(CC) is selected." is "Email address is required."; "Google Drive file link is required." is "Google Drive link is required."
+
+### 6. Google Drive link
+
+- The whole text must be one drive.google.com link ("Enter a valid Google Drive link."); text before the link was accepted.
+
+### 7. Tabbing through the CC email box
+
+- Nothing is said on Tab through an empty box; a wrong address still says "Invalid email address.".
+
+### 8. Reference Die Drawing ID (Repeat)
+
+- A curly apostrophe, a dash or an ellipsis was silently removed as it was typed (the old wide emoji range); only pictures are removed now. At most 100 characters (the server's limit).
+
+### 9. Cleanup
+
+- The old vendor menu's state, the unused add-vendor function, a leftover `console.log` and the unused `plateFile` state are removed.
+
+### Found, not changed (owner to decide)
+
+- The **Approval / Correction Details** section (Correction Required, revision rows, Mark as Final Revision, Received Approval Date and Received By) never shows: its switch (`sendForApproval`) is never turned on and the server does not return it. The server keeps the revisions, but this form can neither show nor edit them, and does not keep Mark as Final Revision, Received Date or Received By.
+- Create is not reachable (the form cannot pick a Job Card); die drawings are made from the Job Sheet.
+- Not run: the designer's Approve / Need Corrections / Reject (they need the vendor's reply).
+- The Printing Plate and Coating Plate pages will have the same file-name need for a Drive link (the server's CDR / PDF rule).
+
+---
+
+## Process Approval: Printing Plate form and list (2026-11-22)
+
+Files: `modules/process_approval/pages/PrintingPlateUpdateForm.jsx`, `PrintingPlate.jsx`. Changes: 10.
+
+### 1. The machine was never saved
+
+- **Before:** the form kept and sent the machine's name; the server reads an id there and, finding no machine of that name, left it empty. Choose a machine, press Update: "Updated successfully", and the machine was empty when the record was opened again (so was the plate size, which comes from the machine).
+- **After:** the machine goes by id (the form still shows its name). It is saved, and shown when the record is opened again.
+- **Safety check done:** real Chrome: vendor and machine chosen, Update, reopened: both there; the plate size shows 20 x 30 from the machine.
+
+### 2. Send Printing Plate to Vendor was refused for a Google Drive link
+
+- Same as Die Drawing item 1: the server needs a file name with a Drive link (a plate is a CDR or PDF). A **File Name (.cdr / .pdf)** box under the link ("File Name is required.", "File Name must end in .cdr or .pdf."), sent with the plate; with "plate-1001.cdr" the send goes through ("Printing Plate sent to vendor successfully.").
+
+### 3. The designer of an extra plate was lost
+
+- A new extra plate entry carried the designer's name, which the server does not read: every extra plate was saved with no designer. The entry now carries the designer's id too.
+
+### 4. Vendor Name dropdown
+
+- The shared dropdown (as Foils item 12), the same box and blue focus ring as the machine box, search, "Add New Vendor", Tab and Shift+Tab.
+
+### 5. Entry Date of an extra plate
+
+- A day that does not exist (31/02/2026) or a half-typed date passed the form and the server refused it in a toast. Now "Enter a real date, for example 28/02/2026." under the box; a later date says "Date cannot be in the future."
+
+### 6. Google Drive link and wording
+
+- The whole text must be one drive.google.com link ("Enter a valid Google Drive link."), "Google Drive link is required."; "Vendor Name must be selected." is "Vendor Name is required."; "Select at least one recipient ..." is "Recipient is required: choose Vendor or Any Other(CC)."; "Email address is required when Any Other(CC) is selected." is "Email address is required."; "At least one color (Front or Back) must be selected." is "Extra plate color is required."
+
+### 7. Tabbing through the CC email box
+
+- Nothing is said on Tab through an empty box; a wrong address still says "Invalid email address.".
+
+### 8. Hover hint on the list
+
+- The "Sent 1, Sent 2" badges had a hover hint ("Plate sent to vendor N time(s)"); removed (the badges say it).
+
+### 9. A crash on a new record
+
+- A reference to a name that did not exist (`plate._id`) would have crashed the page on Create; fixed (Create is not offered from the list).
+
+### 10. Cleanup
+
+- The old vendor menu's state, the unused add-vendor function and the unused "Add New Ink and Chemical" popup (it could never open and called a missing function) are removed.
+
+### Found, not changed
+
+- Not run here: the extra plate entry itself (colours, quantities, reasons, Entry Designer) and the colour code and plate count boxes, because the test job sheet carried no print colours; the Designer Name field and its check are commented out in the code.
+- The server keeps the plate counts as 0 to 99 ("The front plates is a whole number from 0 to 99") while the form checks up to 9 digits; the counts are calculated and read-only.
+- Coating Plate will have the same file-name need for a Drive link.
+
+---
+
+## Process Approval: Coating Plate form and list (2026-11-22)
+
+Files: `modules/process_approval/pages/CoatingPlateUpdateForm.jsx`, `CoatingPlate.jsx`. Changes: 11. Printing Plate (same day) is its closest sibling: items 1 to 4 and 7 to 10 there apply here too.
+
+### 1. The machine and the designer were never saved
+
+- **Before:** the form sent both by name; the server reads an id for each: the machine was left empty and the designer ignored, whatever was chosen and whatever "Updated successfully" said. Reopened, the Machine, Plate Size and Designer were empty again.
+- **After:** both go by id (the form still shows names), on Update and on Send. Saved and shown when the record is opened again.
+- **Safety check done:** real Chrome: vendor, machine "Coater 1668" and designer chosen, Update, reopened: all three there.
+
+### 2. Send Coating Plate to Vendor was refused for a Google Drive link
+
+- A **File Name (.cdr / .pdf)** box under the link (as Die Drawing item 1 and Printing Plate item 2); "plate-1001.cdr" style names; a send with a Drive link and "coating-1001.cdr" goes through ("Plate sent to vendor successfully.").
+
+### 3. Vendor Name dropdown
+
+- The shared dropdown (as Foils item 12): the same box and blue focus ring as the machine box, search, "Add New Vendor", Tab and Shift+Tab.
+
+### 4. Numbers
+
+- **No. of Plate:** "0", "2.5" and a negative number were accepted or called "required": now "No. of Plate must be a whole number, more than 0." and "No. of Plate cannot be more than 99." (the server's limit).
+- **No. of Extra Plates (Extra Plate? = Yes):** no check at all; now "No. of Extra Plates is required.", "... must be a whole number, more than 0.", "... cannot be more than 99."
+- **Extra Plate Color Code:** at most 50 characters (the server's limit).
+
+### 5. Errors that were set and never shown
+
+- "Extra Plate Reason is required." and "Other reason is required." now show under the Reason box; "Color Code is required." under its box (a silent block before). "Please specify the other reason." is "Other reason is required.".
+
+### 6. Tabbing through the Extra Plate Date & Time
+
+- Leaving the box ran the whole form's checks and turned every other empty required field red; it no longer does.
+
+### 7. Google Drive link, wording
+
+- The whole text must be one drive.google.com link ("Enter a valid Google Drive link."); "Designer Name must be selected." and "Vendor Name must be selected." are "... is required."; "Select at least one recipient ..." is "Recipient is required: choose Vendor or Any Other(CC)."; "Email address is required when Any Other(CC) is selected." is "Email address is required."
+
+### 8. Tabbing through the CC email box
+
+- Nothing is said on Tab through an empty box; a wrong address still says "Invalid email address.".
+
+### 9. Hover hint on the list
+
+- The "Sent 1, Sent 2" badges' hover hint is removed.
+
+### 10. A crash on a new record
+
+- `coating._id` (not defined) would have crashed Create; fixed (Create is not offered from the list).
+
+### 11. Cleanup
+
+- The old vendor menu's state and the unused add-vendor function (it called a missing function) are removed.
+
+### Found, not changed
+
+- With several reasons ticked, the server keeps the typed "Other" text only when "Other" is the only reason: with "Wrong Gripper" and "Other" together the typed text is dropped.
+- The Colour Code box is fixed at "K" (read-only); the create-only Date box can never show (create is not offered) and the server ignores it.
+- Not run: saving an extra plate end to end (the test record lacked the other required fields in the last run); the earlier run saved the plate itself.
 
 ---
 

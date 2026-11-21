@@ -64,6 +64,7 @@ import CustomMultiSelect from "../../../shared/components/forms/CustomMultiSelec
 import CustomDateTimePicker from "../../../shared/components/forms/CustomDateTimePicker";
 import StatusSelect from "../../../Admin/components/StatusSelect";
 import { embossService } from "../../../api/services";
+import apiClient from "../../../api/client";
 import { useFormState } from "../../../hooks/useFormState.jsx";
 import { useMultipleDropdowns } from "../../../hooks/useDropdownData";
 import { useFormData } from "../../../hooks/useFormData";
@@ -112,6 +113,12 @@ const getCleanJcNo = (val) => {
   return null;
 };
 
+// The whole text is one Google Drive link (a word before it was accepted)
+const DRIVE_LINK = /^https?:\/\/(?:www\.)?drive\.google\.com\/\S+$/i;
+const DRIVE_LINK_MESSAGE = "Enter a valid Google Drive link.";
+// The Emboss image: a picture, at most 2 MB
+const IMAGE_TYPES = ["image/jpeg", "image/png", "image/webp", "image/gif"];
+
 export default function EmbossForm({ id: propId, isReadOnly = false, initialEditReasons, onClose, initialSelectedRows: propInitialSelectedRows = [] }) {
   const location = useLocation();
   const editReasons = initialEditReasons || location?.state?.editReasons;
@@ -142,6 +149,7 @@ export default function EmbossForm({ id: propId, isReadOnly = false, initialEdit
   const [rowReferenceIds, setRowReferenceIds] = useState({});
   const [pendingJobCards, setPendingJobCards] = useState([]);
   const [pendingJobCardsLoading, setPendingJobCardsLoading] = useState(false);
+  const [pendingError, setPendingError] = useState("");
   const [selectedJobCardIds, setSelectedJobCardIds] = useState([]);
 
   const getJobCardLabel = (j) => {
@@ -278,12 +286,9 @@ export default function EmbossForm({ id: propId, isReadOnly = false, initialEdit
               status: 1,
             })
           );
-          const embossRes = await fetch(`${serverUrl}/emboss?filter=${pendingFilter}&join=productId,artWorkId,jobCardNo,jobCardNos&limit=500`, {
-            headers: {
-              Authorization: `Bearer ${localStorage.getItem("admin_accessToken")}`,
-            },
-          });
-          const embossJson = await embossRes.json();
+          // Through the API client (a session that ran out is renewed, a refusal is thrown, not read as an empty list)
+          setPendingError("");
+          const embossJson = await apiClient.get(`/emboss?filter=${pendingFilter}&join=productId,artWorkId,jobCardNo,jobCardNos&limit=500`);
 
           const pendingMap = new Map();
           if (embossJson.status && embossJson.data) {
@@ -377,6 +382,7 @@ export default function EmbossForm({ id: propId, isReadOnly = false, initialEdit
           setPendingJobCards(Array.from(pendingMap.values()));
         } catch (err) {
           console.error("Failed to fetch pending job cards:", err);
+          setPendingError(err?.message || "The pending Job Cards could not be loaded.");
         } finally {
           setPendingJobCardsLoading(false);
         }
@@ -1125,7 +1131,6 @@ export default function EmbossForm({ id: propId, isReadOnly = false, initialEdit
                     ? row.embossType
                     : (Array.isArray(emboss.embossType) ? emboss.embossType : (typeof emboss.embossType === "string" && emboss.embossType ? [emboss.embossType] : [])));
               const rValues = Array.isArray(rawRowTypes) ? rawRowTypes : (typeof rawRowTypes === "string" && rawRowTypes ? [rawRowTypes] : []);
-              const rLabel = rValues.length ? rValues.join(", ") : "Select Emboss Type";
               const savedUpsVal = id
                 ? (
                     (row.childSavedUps && row.childSavedUps !== "-" ? String(row.childSavedUps).trim() : null) ||
@@ -1134,20 +1139,6 @@ export default function EmbossForm({ id: propId, isReadOnly = false, initialEdit
                   )
                 : "";
               const rRowUps = rowUpsValues[rKey] !== undefined ? rowUpsValues[rKey] : savedUpsVal;
-
-              const toggleRowOption = (option) => {
-                if (isEmbossTypeDisabled) return;
-                setRowEmbossTypes((prev) => {
-                  const existing = prev[rKey] !== undefined
-                    ? prev[rKey]
-                    : (Array.isArray(row.embossType) ? [...row.embossType] : []);
-                  const next = existing.includes(option)
-                    ? existing.filter((item) => item !== option)
-                    : [...existing, option];
-                  return { ...prev, [rKey]: next };
-                });
-                clearError("embossType");
-              };
 
               return (
                 <Tr key={idx} bg={idx % 2 === 0 ? "white" : "#F8FAFC"} borderBottom={idx === rows.length - 1 ? "none" : "1px solid #EDF2F7"} _hover={{ bg: "#F1F5F9" }}>
@@ -1193,84 +1184,19 @@ export default function EmbossForm({ id: propId, isReadOnly = false, initialEdit
                   <Td fontSize="0.75rem" py={2} px={4} color="#1E293B" fontWeight="500">{row.productName}</Td>
                   <Td fontSize="0.75rem" py={1.5} px={4} minW="auto" w="max-content">
                     <FormControl isInvalid={!rValues.length && !!errors.embossType} isRequired={emboss.mode !== "repeat"}>
-                      <Menu closeOnSelect={false} matchWidth>
-                        <MenuButton
-                          ref={embossTypeMenuButtonRef}
-                          as={Button}
-                          isDisabled={isEmbossTypeDisabled}
-                          tabIndex={isEmbossTypeDisabled ? -1 : 0}
-                          onKeyDown={handleEmbossTypeButtonKeyDown}
-                          width="fit-content"
-                          minW="130px"
-                          maxW="280px"
-                          size="xs"
-                          variant="outline"
-                          borderColor={!rValues.length && errors.embossType ? "red.500" : "#CBD5E1"}
-                          boxShadow={!rValues.length && errors.embossType ? "0 0 0 1px #E53E3E" : "none"}
-                          rightIcon={<ChevronDownIcon color="gray.500" />}
-                          textAlign="left"
-                          fontWeight="normal"
-                          borderRadius="md"
-                          h="1.6rem"
-                          px={2.5}
-                          bg={isEmbossTypeDisabled ? "#F8FAFC" : "white"}
-                          color={rValues.length || isEmbossTypeDisabled ? "black" : "gray.400"}
-                          _hover={{ bg: isEmbossTypeDisabled ? "#F8FAFC" : "white" }}
-                          _active={{ bg: isEmbossTypeDisabled ? "#F8FAFC" : "white" }}
-                        >
-                          <Text isTruncated fontSize="0.75rem" textAlign="left">
-                            {rLabel}
-                          </Text>
-                        </MenuButton>
-                        {!isEmbossTypeDisabled && (
-                          <Portal>
-                            <MenuList zIndex={1600} minW="200px" p={1} onKeyDown={handleEmbossTypeMenuKeyDown}>
-                              <MenuItem
-                                key="select-placeholder"
-                                ref={(el) => (embossTypeItemRefs.current[0] = el)}
-                                fontSize="xs"
-                                minH="28px"
-                                borderRadius="sm"
-                                closeOnSelect={false}
-                                tabIndex={0}
-                                onClick={(e) => {
-                                  e.stopPropagation();
-                                  setRowEmbossTypes((prev) => ({ ...prev, [rKey]: [] }));
-                                  clearError("embossType");
-                                }}
-                              >
-                                Select Emboss Type
-                              </MenuItem>
-                              {EMBOSS_TYPE_OPTIONS.map((option, index) => {
-                                const isChecked = rValues.includes(option);
-                                return (
-                                  <MenuItem
-                                    key={option}
-                                    ref={(el) => (embossTypeItemRefs.current[index + 1] = el)}
-                                    fontSize="xs"
-                                    minH="28px"
-                                    borderRadius="sm"
-                                    closeOnSelect={false}
-                                    tabIndex={0}
-                                    onClick={(e) => {
-                                      e.stopPropagation();
-                                      toggleRowOption(option);
-                                    }}
-                                  >
-                                    <Checkbox
-                                      isChecked={isChecked}
-                                      pointerEvents="none"
-                                      size="sm"
-                                      mr={2}
-                                    />
-                                    {option}
-                                  </MenuItem>
-                                );
-                              })}
-                            </MenuList>
-                          </Portal>
-                        )}
-                      </Menu>
+                      <CustomMultiSelect
+                        placeholder="Select Emboss Type"
+                        options={EMBOSS_TYPE_OPTIONS.map((o) => ({ value: o, label: o }))}
+                        value={rValues}
+                        hideSelectAll
+                        isReadOnly={isEmbossTypeDisabled}
+                        minW="170px"
+                        maxW="280px"
+                        onChange={(selected) => {
+                          setRowEmbossTypes((prev) => ({ ...prev, [rKey]: Array.isArray(selected) ? selected : [] }));
+                          if (Array.isArray(selected) && selected.length > 0) clearError("embossType");
+                        }}
+                      />
                       {!rValues.length && errors.embossType && (
                         <FormErrorMessage fontSize="10px">{errors.embossType}</FormErrorMessage>
                       )}
@@ -1359,17 +1285,7 @@ export default function EmbossForm({ id: propId, isReadOnly = false, initialEdit
   };
 
 
-  const [isVendorOpen, setIsVendorOpen] = useState(false);
-  const [newVendorName, setNewVendorName] = useState("");
-  const [vendorMenuOpen, setVendorMenuOpen] = useState(false);
-  const [embossTypeMenuOpen, setEmbossTypeMenuOpen] = useState(false);
-  const [vendorSearch, setVendorSearch] = useState("");
-  const searchInputRef = useRef(null);
-  const vendorMenuButtonRef = useRef(null);
-  const embossTypeMenuButtonRef = useRef(null);
   const sendForBlockRef = useRef(null);
-  const itemRefs = useRef([]);
-  const embossTypeItemRefs = useRef([]);
   const dateInputRef = useRef(null);
 
   const [initialEmboss, setInitialEmboss] = useState(null);
@@ -1447,93 +1363,8 @@ export default function EmbossForm({ id: propId, isReadOnly = false, initialEdit
     }
   }, [users, user, emboss.designerName, emboss.designerId, emboss.mode, isReadOnly, id]);
 
-  const filteredVendors = vendors.filter((v) =>
-    v.vendorName && (v.vendorName || "").toLowerCase().includes(vendorSearch.toLowerCase())
-  );
 
-  const embossTypeValues = Array.isArray(emboss.embossType) ? emboss.embossType : [];
   const isEmbossTypeDisabled = isReadOnly;
-  const embossTypeLabel = embossTypeValues.length ? embossTypeValues.join(", ") : (isEmbossTypeDisabled ? "-" : "Select Emboss Type");
-
-  const toggleEmbossType = (option) => {
-    if (isEmbossTypeDisabled) return;
-    setEmboss((prev) => {
-      const current = Array.isArray(prev.embossType) ? prev.embossType : [];
-      const next = current.includes(option)
-        ? current.filter((item) => item !== option)
-        : [...current, option];
-      if (next.length > 0) clearError("embossType");
-      return { ...prev, embossType: next };
-    });
-  };
-
-  const openEmbossTypeMenu = () => {
-    if (isEmbossTypeDisabled) return;
-    setEmbossTypeMenuOpen(true);
-    setTimeout(() => embossTypeItemRefs.current[0]?.focus(), 0);
-  };
-
-  const handleEmbossTypeButtonKeyDown = (e) => {
-    if (isEmbossTypeDisabled) return;
-    if (["Enter", " ", "ArrowDown"].includes(e.key)) {
-      e.preventDefault();
-      openEmbossTypeMenu();
-    } else if (e.key === "Tab") {
-      setEmbossTypeMenuOpen(false);
-    }
-  };
-
-  const handleEmbossTypeMenuKeyDown = (e) => {
-    const currentIndex = embossTypeItemRefs.current.indexOf(document.activeElement);
-    const totalItems = EMBOSS_TYPE_OPTIONS.length + 1; // 1 placeholder + 4 options
-
-    if (e.key === "Tab") {
-      e.preventDefault();
-      setEmbossTypeMenuOpen(false);
-      const nextFocus = e.shiftKey ? embossTypeMenuButtonRef.current : sendForBlockRef.current;
-      setTimeout(() => nextFocus?.focus(), 0);
-      return;
-    }
-
-    if (e.key === "Escape") {
-      e.preventDefault();
-      setEmbossTypeMenuOpen(false);
-      embossTypeMenuButtonRef.current?.focus();
-      return;
-    }
-
-    if (e.key === "ArrowDown") {
-      e.preventDefault();
-      const nextIndex = currentIndex < totalItems - 1 ? currentIndex + 1 : 0;
-      embossTypeItemRefs.current[nextIndex]?.focus();
-      return;
-    }
-
-    if (e.key === "ArrowUp") {
-      e.preventDefault();
-      const previousIndex = currentIndex > 0 ? currentIndex - 1 : totalItems - 1;
-      embossTypeItemRefs.current[previousIndex]?.focus();
-      return;
-    }
-
-    if (["Enter", " "].includes(e.key) && currentIndex >= 0) {
-      e.preventDefault();
-      e.stopPropagation();
-      if (currentIndex === 0) {
-        setEmboss((prev) => ({ ...prev, embossType: [] }));
-      } else {
-        toggleEmbossType(EMBOSS_TYPE_OPTIONS[currentIndex - 1]);
-      }
-    }
-  };
-
-  useEffect(() => {
-    if (vendorMenuOpen) {
-      setTimeout(() => {
-        searchInputRef.current?.focus();
-      }, 0);
-    }
-  }, [vendorMenuOpen]);
 
   // Use centralized form data loading hook
   useFormData({
@@ -1621,12 +1452,9 @@ export default function EmbossForm({ id: propId, isReadOnly = false, initialEdit
   const validate = (options = {}) => {
     const newErrors = {};
     if (id && emboss.mode !== "repeat" && !emboss.artWorkId) newErrors.artWorkId = "Art Work ID is required.";
-    if (!id && selectedJobCardIds.length === 0) newErrors.jobCardNo = "At least one Job Card No must be selected.";
+    if (!id && selectedJobCardIds.length === 0) newErrors.jobCardNo = "Job Card No is required.";
     if (emboss.mode !== "repeat") {
-      if (id) {
-        const embossTypeValues = Array.isArray(emboss.embossType) ? emboss.embossType : [];
-        if (embossTypeValues.length === 0) newErrors.embossType = "Emboss Type is required.";
-      } else {
+      {
         const rows = getJobCardRows();
         let missing = false;
         rows.forEach((row, idx) => {
@@ -1642,8 +1470,6 @@ export default function EmbossForm({ id: propId, isReadOnly = false, initialEdit
           newErrors.embossType = "Emboss Type is required.";
         }
       }
-      if (id && !emboss.artWorkId) newErrors.artWorkId = "Art Work ID is required.";
-      if (id && !emboss.productId) newErrors.productId = "Product is required.";
 
       if (!emboss.vendorName) newErrors.vendorName = "Vendor Name is required.";
       if (!emboss.designerName)
@@ -1698,8 +1524,13 @@ export default function EmbossForm({ id: propId, isReadOnly = false, initialEdit
       newErrors.upsEmboss = invalidUpsMsg;
     }
 
-    if (!emboss.status)
-      newErrors.status = "Status is required.";
+    // The Date (typed or picked): a real day, not after today
+    if (!id && emboss.date) {
+      const day = String(emboss.date).slice(0, 10);
+      const real = /^\d{4}-\d{2}-\d{2}$/.test(day) && new Date(`${day}T00:00:00Z`).toISOString().slice(0, 10) === day;
+      if (!real) newErrors.date = "Enter a real date, for example 28/02/2026.";
+      else if (day > today) newErrors.date = "Date cannot be in the future.";
+    }
 
     // Trigger Send to Vendor validation when Send to Vendor = Yes
     const sendPlateOverride = (options && typeof options === 'object' && !options.nativeEvent && !options._reactName)
@@ -1717,15 +1548,6 @@ export default function EmbossForm({ id: propId, isReadOnly = false, initialEdit
 
     setErrors(newErrors);
     return newErrors;
-  };
-
-  const handleAddVendor = () => {
-    if (!newVendorName.trim()) return;
-    const newVendor = { _id: newVendorName, vendorName: newVendorName };
-    // Note: This adds to local state but vendors comes from hook, so this won't persist
-    setEmboss({ ...emboss, vendorName: newVendorName });
-    setNewVendorName("");
-    setIsVendorOpen(false);
   };
 
   useEffect(() => {
@@ -1818,10 +1640,10 @@ export default function EmbossForm({ id: propId, isReadOnly = false, initialEdit
         jobCardNo: extractId(data.jobCardNo),
         productId: extractId(data.productId),
         userId: extractId(data.userId) || (user?._id ? extractId(user._id) : null),
-        vendorName: resolvedVendorName,
+        vendorName: resolvedVendorId || resolvedVendorName,
         vendorId: resolvedVendorId,
         designerId: resolvedDesignerId,
-        designerName: resolvedDesignerName,
+        designerName: resolvedDesignerId || resolvedDesignerName,
         selectedEmbossIds: extractIdArray(data.selectedEmbossIds),
         secondaryEmbossIds: extractIdArray(data.secondaryEmbossIds),
         jobCardNos: extractIdArray(data.jobCardNos),
@@ -1876,7 +1698,7 @@ export default function EmbossForm({ id: propId, isReadOnly = false, initialEdit
         return;
       }
       if (selectedJobCardIds.length === 0) {
-        setErrors({ jobCardNo: "At least one Job Card No must be selected." });
+        setErrors({ jobCardNo: "Job Card No is required." });
         return;
       }
 
@@ -2050,11 +1872,11 @@ export default function EmbossForm({ id: propId, isReadOnly = false, initialEdit
     const topErrors = {};
 
     if (!emboss.designerName) {
-      topErrors.designerName = "Designer Name must be selected.";
+      topErrors.designerName = "Designer Name is required.";
       hasTopErrors = true;
     }
     if (!emboss.vendorName) {
-      topErrors.vendorName = "Vendor Name must be selected.";
+      topErrors.vendorName = "Vendor Name is required.";
       hasTopErrors = true;
     }
 
@@ -2066,14 +1888,14 @@ export default function EmbossForm({ id: propId, isReadOnly = false, initialEdit
     });
 
     if (!emboss.emailRecipients?.sendToManual && !emboss.emailRecipients?.sendToVendor) {
-      newErrors.emailRecipients = "Select at least one recipient (Vendor or Any Other(CC)).";
+      newErrors.emailRecipients = "Recipient is required: choose Vendor or Any Other(CC).";
     }
 
     if (emboss.emailRecipients?.sendToManual) {
       const manualEmailVal = (emboss.emailRecipients?.manualEmail || "").trim();
       const emailRegexStrict = /^[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}$/i;
       if (!manualEmailVal) {
-        newErrors.manualEmail = "Email address is required when Any Other(CC) is selected.";
+        newErrors.manualEmail = "Email address is required.";
       } else if (!emailRegexStrict.test(manualEmailVal)) {
         newErrors.manualEmail = "Invalid email address.";
       } else if (emboss.emailRecipients?.sendToVendor) {
@@ -2096,9 +1918,9 @@ export default function EmbossForm({ id: propId, isReadOnly = false, initialEdit
 
     const driveUrl = emboss.plateFileUrl?.trim();
     if (!driveUrl) {
-      newErrors.plateFileUrl = "Google Drive file link is required.";
-    } else if (!/https?:\/\/(?:www\.)?drive\.google\.com\//i.test(driveUrl)) {
-      newErrors.plateFileUrl = "Please enter a valid Google Drive file link.";
+      newErrors.plateFileUrl = "Google Drive link is required.";
+    } else if (!DRIVE_LINK.test(driveUrl)) {
+      newErrors.plateFileUrl = DRIVE_LINK_MESSAGE;
     }
 
     setSendPlateErrors(newErrors);
@@ -2371,13 +2193,13 @@ export default function EmbossForm({ id: propId, isReadOnly = false, initialEdit
         <SectionLayout>
           <VStack align="stretch" spacing={3} w="100%">
             {/* Job Card No Selection Field */}
-            <FormControl isRequired={!id} isInvalid={errors.jobCardNo} maxW={{ base: "100%", md: "480px" }}>
+            <FormControl isRequired={!id} isInvalid={errors.jobCardNo || errors.artWorkId} maxW={{ base: "100%", md: "480px" }}>
               <CustomFormLabel>Job Card No</CustomFormLabel>
               {!id ? (
                 <CustomMultiSelect
                   placeholder={pendingJobCardsLoading ? "Loading Job Cards..." : "Select Job Card No"}
                   isLoading={pendingJobCardsLoading}
-                  noOptionsMessage="No pending Job Cards available"
+                  noOptionsMessage={pendingError ? `Could not load the pending Job Cards: ${pendingError}` : "No pending Job Cards available"}
                   options={(pendingJobCards || []).filter(Boolean).map((j) => {
                     const parentId = String(j._id || j.id || "");
                     const details = Array.isArray(j.artWorkDetails) && j.artWorkDetails.length > 0
@@ -2484,7 +2306,7 @@ export default function EmbossForm({ id: propId, isReadOnly = false, initialEdit
                   }}
                 />
               )}
-              {errors.jobCardNo && <FormErrorMessage>{errors.jobCardNo}</FormErrorMessage>}
+              {(errors.jobCardNo || errors.artWorkId) && <FormErrorMessage>{errors.jobCardNo || errors.artWorkId}</FormErrorMessage>}
             </FormControl>
 
             {/* Selected Job Cards Compact Details Table */}
@@ -2496,180 +2318,30 @@ export default function EmbossForm({ id: propId, isReadOnly = false, initialEdit
 
             <FormControl isRequired isInvalid={errors.vendorName}>
               <CustomFormLabel>Vendor Name</CustomFormLabel>
-              <Menu
-                isOpen={vendorMenuOpen}
-                onClose={() => {
-                  setVendorMenuOpen(false);
-                  setVendorSearch("");
+              <CustomSelect
+                isLoading={dropdownsLoading}
+                isSearchable
+                placeholder="Select Vendor Name"
+                value={typeof emboss.vendorName === "object" ? (emboss.vendorName?._id || "") : (emboss.vendorName || "")}
+                onChange={(e) => {
+                  const picked = vendors.find((v) => v._id === e.target.value);
+                  setEmboss((prev) => ({ ...prev, vendorName: picked?._id || "", vendorLabel: picked?.vendorName || "", vendorEmail: picked?.vendorEmail || picked?.email || "" }));
+                  if (picked) clearError("vendorName");
                 }}
-                isLazy
-                matchWidth
+                onAddNew={() => vendorModal.onOpen()}
+                addNewLabel="Add New Vendor"
+                isReadOnly={isReadOnly || emboss.mode === "repeat"}
+                isDisabled={emboss.mode === "repeat"}
+                style={{ height: "1.5rem", fontSize: "0.75rem" }}
               >
-                <MenuButton
-                  ref={vendorMenuButtonRef}
-                  as={Button}
-                  isDisabled={isReadOnly || emboss.mode === "repeat"}
-                  width="100%"
-                  bg="transparent"
-                  _hover={{ bg: "transparent" }}
-                  _active={{ bg: "transparent" }}
-                  _expanded={{ bg: "transparent" }}
-                  _disabled={{
-                    opacity: 1,
-                    color: "black",
-                    bg: "gray.50",
-                    cursor: "not-allowed",
-                    borderColor: "#e2e8f0",
-                  }}
-                  rightIcon={<ChevronDownIcon color="gray.500" />}
-                  onClick={() => !(isReadOnly || emboss.mode === "repeat") && setVendorMenuOpen((p) => !p)}
-                  onKeyDown={(e) => {
-                    if (e.key === "Enter" || e.key === " ") {
-                      e.preventDefault();
-                      !(isReadOnly || emboss.mode === "repeat") && setVendorMenuOpen(true);
-                    }
-                  }}
-                  borderRadius="md"
-                  size="xs"
-                  border={errors.vendorName ? "1px solid red" : "1px solid #e2e8f0"}
-                  boxShadow={errors.vendorName ? "0px 0px 0px 1px #E53E3E" : ""}
-                  h="1.5rem"
-                  textAlign="left"
-                  justifyContent="flex-start"
-                  fontWeight="normal"
-                  fontSize="0.75rem"
-                  color={emboss.vendorName ? "black" : "gray.400"}
-                  px={3}
-                >
-                  <Text noOfLines={1} flex={1} textAlign="left">
-                    {vendors.find((o) => o._id === (typeof emboss.vendorName === 'object' ? emboss.vendorName?._id : emboss.vendorName))?.vendorName ||
-                      emboss.vendorLabel ||
-                      "Select Vendor Name"}
-                  </Text>
-                </MenuButton>
-                <Portal>
-                  <MenuList
-                    p={2}
-                    zIndex={1600}
-                    maxH="300px"
-                    overflowY="auto"
-                    minW="260px"
-                    sx={{
-                      "&::-webkit-scrollbar": { width: "4px" },
-                      "&::-webkit-scrollbar-thumb": {
-                        background: "#CBD5E0",
-                        borderRadius: "10px",
-                      },
-                    }}
-                  >
-                    <Input
-                      ref={searchInputRef}
-                      placeholder="Search vendor..."
-                      size="xs"
-                      mb={2}
-                      borderRadius="md"
-                      value={vendorSearch}
-                      autoFocus
-                      onClick={(e) => e.stopPropagation()}
-                      onChange={(e) => setVendorSearch(e.target.value)}
-                      onKeyDown={(e) => {
-                        if (e.key === "Tab") {
-                          vendorMenuButtonRef.current?.focus();
-                          setVendorMenuOpen(false);
-                        } else if (e.key === "ArrowDown") {
-                          e.preventDefault();
-                          e.stopPropagation();
-                          if (filteredVendors.length > 0) {
-                            itemRefs.current[0]?.focus();
-                          }
-                          } else if (e.key === "Enter") {
-                            if (filteredVendors.length > 0) {
-                              const selected = filteredVendors[0];
-                              setEmboss((prev) => ({ ...prev, vendorName: selected._id, vendorLabel: selected.vendorName, vendorEmail: selected.vendorEmail || selected.email || "" }));
-                              clearError("vendorName");
-                              setVendorMenuOpen(false);
-                              setVendorSearch("");
-                            }
-                          }
-                      }}
-                    />
-                    <MenuItem
-                      fontSize="xs"
-                      color="blue.500"
-                      fontWeight="medium"
-                      _hover={{ bg: "#275B9B", color: "white" }}
-                      _focus={{ bg: "#275B9B", color: "white" }}
-                      onClick={() => {
-                        setVendorMenuOpen(false);
-                        vendorModal.onOpen();
-                      }}
-                      onKeyDown={(e) => {
-                        if (e.key === "Enter" || e.key === " ") {
-                          e.preventDefault();
-                          setVendorMenuOpen(false);
-                          vendorModal.onOpen();
-                        }
-                      }}
-                    >
-                      ➕ Add New Vendor
-                    </MenuItem>
-                    {filteredVendors.length === 0 && vendorSearch && (
-                      <Box p={2}>
-                        <Text fontSize="xs" color="gray.500">No vendors found</Text>
-                      </Box>
-                    )}
-                    {filteredVendors.map((v, index) => (
-                      <MenuItem
-                        key={v._id}
-                        ref={(el) => (itemRefs.current[index] = el)}
-                        fontSize="xs"
-                        borderRadius="sm"
-                        bg={v._id === emboss.vendorName ? "blue.50" : undefined}
-                        fontWeight={v._id === emboss.vendorName ? "semibold" : "normal"}
-                        color={v._id === emboss.vendorName ? "blue.700" : "inherit"}
-                        _hover={{ bg: "#275B9B", color: "white" }}
-                        _focus={{ bg: "#275B9B", color: "white" }}
-                        onClick={() => {
-                          setEmboss((prev) => ({ ...prev, vendorId: v._id, vendorName: v._id, vendorLabel: v.vendorName, vendorEmail: v.vendorEmail || v.email || "" }));
-                          clearError("vendorName");
-                          setVendorMenuOpen(false);
-                          setVendorSearch("");
-                        }}
-                        onKeyDown={(e) => {
-                          if (e.key === "Enter" || e.key === " ") {
-                            e.preventDefault();
-                            setEmboss((prev) => ({ ...prev, vendorId: v._id, vendorName: v._id, vendorLabel: v.vendorName, vendorEmail: v.vendorEmail || v.email || "" }));
-                            clearError("vendorName");
-                            setVendorMenuOpen(false);
-                            setVendorSearch("");
-                          } else if (e.key === "ArrowDown") {
-                            e.preventDefault();
-                            if (index < filteredVendors.length - 1) {
-                              itemRefs.current[index + 1]?.focus();
-                            }
-                          } else if (e.key === "ArrowUp") {
-                            e.preventDefault();
-                            if (index === 0) {
-                              searchInputRef.current?.focus();
-                            } else {
-                              itemRefs.current[index - 1]?.focus();
-                            }
-                          }
-                        }}
-                      >
-                        <Box>
-                          <Text>{v.vendorName}</Text>
-                          {(v.vendorEmail || v.email) && (
-                            <Text fontSize="10px" opacity={0.8} mt="-2px">
-                              {v.vendorEmail || v.email}
-                            </Text>
-                          )}
-                        </Box>
-                      </MenuItem>
-                    ))}
-                  </MenuList>
-                </Portal>
-              </Menu>
+                {vendors.filter((v) => v.vendorName).map((v) => (
+                  <option key={v._id} value={v._id}>{v.vendorName}</option>
+                ))}
+                {/* A vendor already on the record stays shown even when the list no longer holds it */}
+                {emboss.vendorName && emboss.vendorLabel && !vendors.some((v) => v._id === (typeof emboss.vendorName === "object" ? emboss.vendorName?._id : emboss.vendorName)) && (
+                  <option value={typeof emboss.vendorName === "object" ? emboss.vendorName?._id : emboss.vendorName}>{emboss.vendorLabel}</option>
+                )}
+              </CustomSelect>
               {errors.vendorName && (
                 <FormErrorMessage>{errors.vendorName}</FormErrorMessage>
               )}
@@ -2709,7 +2381,7 @@ export default function EmbossForm({ id: propId, isReadOnly = false, initialEdit
             </FormControl>
 
             {!id || isReadOnly ? (
-              <FormControl>
+              <FormControl isInvalid={!!errors.date}>
                 <CustomFormLabel>Date</CustomFormLabel>
                 <InputGroup>
                   <InputMask
@@ -2718,6 +2390,7 @@ export default function EmbossForm({ id: propId, isReadOnly = false, initialEdit
                     onChange={(e) => {
                       const stateVal = toStateDate(e.target.value);
                       setEmboss({ ...emboss, date: stateVal });
+                      if (errors.date) setErrors((prev) => { const next = { ...prev }; delete next.date; return next; });
                     }}
                     disabled={isReadOnly || emboss.mode === "repeat"}
                   >
@@ -2769,10 +2442,14 @@ export default function EmbossForm({ id: propId, isReadOnly = false, initialEdit
                         pointerEvents: "none",
                         zIndex: -1,
                       }}
-                      onChange={(e) => setEmboss({ ...emboss, date: e.target.value })}
+                      onChange={(e) => {
+                        setEmboss({ ...emboss, date: e.target.value });
+                        if (errors.date) setErrors((prev) => { const next = { ...prev }; delete next.date; return next; });
+                      }}
                     />
                   </InputRightElement>
                 </InputGroup>
+                {errors.date && <FormErrorMessage>{errors.date}</FormErrorMessage>}
               </FormControl>
             ) : null}
 
@@ -2901,7 +2578,6 @@ export default function EmbossForm({ id: propId, isReadOnly = false, initialEdit
                                 document.getElementById("embossImageInput")?.click();
                               }}
                               bg="gray.50"
-                              title={emboss.embossImage ? "Click to preview" : "Click to select image"}
                             >
                               <Image
                                 src={emboss.embossImage ? `${photoUrl}/${emboss.embossImage}` : noImage}
@@ -2952,22 +2628,21 @@ export default function EmbossForm({ id: propId, isReadOnly = false, initialEdit
                           <Input
                             id="embossImageInput"
                             type="file"
-                            accept="image/*"
+                            accept="image/jpeg,image/png,image/webp,image/gif"
                             display="none"
                             onChange={async (e) => {
                               const file = e.target.files[0];
                               if (!file) return;
-                              if (file.size > 2 * 1024 * 1024) {
-                                showError("File too large", "Image size must be less than 2MB.");
-                                return;
-                              }
+                              const refuse = (text) => { setSendPlateErrors((prev) => ({ ...prev, embossImage: text })); e.target.value = null; };
+                              if (!IMAGE_TYPES.includes(file.type)) return refuse("Emboss Image must be a JPG, PNG, WebP or GIF picture.");
+                              if (file.size > 2 * 1024 * 1024) return refuse("Image size must be less than 2MB.");
                               try {
                                 const uploaded = await fileUpload(file, "emboss");
                                 setEmboss((prev) => ({ ...prev, embossImage: uploaded[0] }));
                                 clearSendPlateError("embossImage");
                               } catch (err) {
                                 console.error("Error uploading emboss image", err);
-                                showError("Upload failed", err?.message || "Failed to upload image.");
+                                setSendPlateErrors((prev) => ({ ...prev, embossImage: err?.message || "The image could not be uploaded." }));
                               }
                               e.target.value = null;
                             }}
@@ -2990,7 +2665,7 @@ export default function EmbossForm({ id: propId, isReadOnly = false, initialEdit
                                 const val = e.target.value;
                                 setEmboss((prev) => ({ ...prev, plateFileUrl: val }));
                                 setIsEmailSentSuccess(false);
-                                if (val.trim() && /https?:\/\/(?:www\.)?drive\.google\.com\//i.test(val.trim())) {
+                                if (val.trim() && DRIVE_LINK.test(val.trim())) {
                                   clearSendPlateError("plateFileUrl");
                                 }
                               }}
@@ -3121,7 +2796,7 @@ export default function EmbossForm({ id: propId, isReadOnly = false, initialEdit
                                   if (manualEmailVal && !emailRegexStrict.test(manualEmailVal)) {
                                     setSendPlateErrors((prev) => ({ ...prev, manualEmail: "Invalid email address." }));
                                   } else if (!manualEmailVal) {
-                                    setSendPlateErrors((prev) => ({ ...prev, manualEmail: "Email address is required when Any Other(CC) is selected." }));
+                                    // Empty: nothing said on Tab; the Send press says "Email address is required."
                                   } else {
                                     const vendorId = typeof emboss.vendorName === 'object' ? emboss.vendorName?._id : emboss.vendorName;
                                     const selectedVendorFromList = vendors.find((v) => v._id === vendorId);
