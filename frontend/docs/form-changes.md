@@ -403,7 +403,8 @@ Owner asked for Order Received to look and read like the other pages (screenshot
 - **Before:** four headed groups ("Customer and PO", "Product", "Quantity and delivery", "Notes") with the labels Order date, Product, Client, PO number, PO date, Received by, Category, Paper type, GSM, Artwork number, Quantity (pieces), In batches?, Deliver to, Extra notes, and a Delivery date line under ETC and a hint under Artwork number.
 - **After:** one grid in this order and with these names: Date, Products, Client Name, P.O. NO, P.O. Date, Order Mode, Category, Total Quantity, Is batch required?, Paper Type, Gsm, ArtWork Number, Delivery At, Extra Notes, ETC (Estimated Time of Completion), Comment; when editing or viewing, then Order Status, Created Date & Time, Created By. The two extra lines under the fields are gone. ETC is shown to everyone; only the Super Admin can change it (as the server already decides).
 - **Why:** the same field names and order as the other pages.
-- **Safety check done:** every required message is still under its own field in red, no toast; Tab from an open dropdown goes to the next field. These were re-checked after the move.
+- **Tab order** follows the new grid, so item 6 above now reads: Client Name → P.O. NO, Products → Client Name (Shift+Tab → Date).
+- **Safety check done (re-run 2026-11-22, real Chrome):** quantity 0 shows "Total Quantity must be more than 0."; the required messages are under their fields in red with no toast; Tab / Shift+Tab out of an open dropdown go to the neighbouring field; a focused dropdown has the blue border; a saved order shows "Created successfully" at the top.
 
 ### 3. Order Status back on the Update and View form
 
