@@ -145,7 +145,8 @@ export default function CustomVendorModel({ isOpen, onClose, onSuccess }) {
     const gstRegex =
       /^[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z]{1}[1-9A-Z]{1}Z[0-9A-Z]{1}$/;
     const emailRegex = /^[a-zA-Z0-9._%+!-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}$/;
-    const emojiRegex = /(\u00a9|\u00ae|[\u2000-\u3300]|\ud83c[\ud000-\udfff]|\ud83d[\ud000-\udfff]|\ud83e[\ud000-\udfff])/;
+    // Only pictures (emoji) are refused: a curly apostrophe, a dash or an ellipsis from a phone is an ordinary character
+    const emojiRegex = /\p{Extended_Pictographic}/u;
 
     // Safely coerce and trim all string inputs
     const vendorCode = String(vendor.vendorCode || "").trim();

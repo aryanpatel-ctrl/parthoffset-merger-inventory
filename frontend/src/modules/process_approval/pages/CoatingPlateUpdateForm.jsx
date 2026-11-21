@@ -60,6 +60,19 @@ import { useUser } from "../../../Admin/context/UserContext";
 
 import { useLocation } from "react-router-dom";
 
+// The whole text is one Google Drive link (a word before it was accepted)
+const DRIVE_LINK = /^https?:\/\/(?:www\.)?drive\.google\.com\/\S+$/i;
+const DRIVE_LINK_MESSAGE = "Enter a valid Google Drive link.";
+const CDR_PDF = /\.(cdr|pdf)$/i;
+// A Drive link has no file name in it: the plate's name says it is a CDR or PDF (a link that itself ends so needs none)
+const fileNameError = (name, link) => {
+  const given = String(name || "").trim();
+  let path = "";
+  try { path = decodeURIComponent(new URL(link).pathname); } catch { path = ""; }
+  if (given) return CDR_PDF.test(given) ? "" : "File Name must end in .cdr or .pdf.";
+  return CDR_PDF.test(path) ? "" : "File Name is required.";
+};
+
 export default function CoatingPlateForm({ id: propId, isReadOnly = false, initialEditReasons, onClose }) {
   const location = useLocation();
   const editReasons = initialEditReasons || location?.state?.editReasons;
@@ -109,14 +122,7 @@ export default function CoatingPlateForm({ id: propId, isReadOnly = false, initi
     otherReason: "",
     extraPlateDate: "",
   });
-  const [isVendorOpen, setIsVendorOpen] = useState(false);
-  const [newVendorName, setNewVendorName] = useState("");
-  const [vendorMenuOpen, setVendorMenuOpen] = useState(false);
-  const [vendorSearch, setVendorSearch] = useState("");
   const [initialCoatingPlate, setInitialCoatingPlate] = useState(null);
-  const searchInputRef = useRef(null);
-  const vendorMenuButtonRef = useRef(null);
-  const itemRefs = useRef([]);
 
   const normalizeComment = (c) => {
     if (!c) return "";
@@ -244,9 +250,6 @@ export default function CoatingPlateForm({ id: propId, isReadOnly = false, initi
       }
     }
   }, [users, user, coatingPlate.designerName, isReadOnly]);
-  const filteredVendors = vendors.filter((v) =>
-    v.vendorName && (v.vendorName || "").toLowerCase().includes(vendorSearch.toLowerCase())
-  );
 
   const coatingMachines = useMemo(() => {
     return machines.filter((m) => m.machineType?.toLowerCase() === "coating machine");
@@ -265,14 +268,6 @@ export default function CoatingPlateForm({ id: propId, isReadOnly = false, initi
     if (wid) return wid;
     return "N/A";
   }, [selectedMachineObj]);
-
-  useEffect(() => {
-    if (vendorMenuOpen) {
-      setTimeout(() => {
-        searchInputRef.current?.focus();
-      }, 0);
-    }
-  }, [vendorMenuOpen]);
 
   // Use centralized form data loading hook
   useFormData({
@@ -364,6 +359,10 @@ export default function CoatingPlateForm({ id: propId, isReadOnly = false, initi
     });
   };
 
+  // The server takes the machine and the designer by id; the form keeps their names
+  const machineIdOf = (name) => machines.find((m) => m.machineName === name || m.machineIdentifier === name)?._id || name || "";
+  const designerIdOf = (name) => users.find((u) => u.name === name)?._id || "";
+
   const validate = () => {
     const newErrors = {};
     // if (!coatingPlate.jobCardNo) newErrors.jobCardNo = "Job Card is required.";
@@ -377,17 +376,28 @@ export default function CoatingPlateForm({ id: propId, isReadOnly = false, initi
       newErrors.plateSize = "Plate Size is required. Please select a valid machine.";
     }
 
-    if (!coatingPlate.noOfPlate)
+    if (coatingPlate.noOfPlate === "" || coatingPlate.noOfPlate === undefined || coatingPlate.noOfPlate === null)
       newErrors.noOfPlate = "No. of Plate is required.";
+    else if (!Number.isInteger(Number(coatingPlate.noOfPlate)) || Number(coatingPlate.noOfPlate) < 1)
+      newErrors.noOfPlate = "No. of Plate must be a whole number, more than 0.";
+    else if (Number(coatingPlate.noOfPlate) > 99)
+      newErrors.noOfPlate = "No. of Plate cannot be more than 99.";
     if (coatingPlate.extraPlate) {
-      if (!coatingPlate.colorCode) newErrors.colorCode = "Color Code is required.";
+      if (!String(coatingPlate.colorCode || "").trim()) newErrors.colorCode = "Color Code is required.";
+      else if (String(coatingPlate.colorCode).length > 50) newErrors.colorCode = "Color Code cannot be more than 50 characters.";
+      if (coatingPlate.noOfExtraPlates === "" || coatingPlate.noOfExtraPlates === undefined || coatingPlate.noOfExtraPlates === null)
+        newErrors.noOfExtraPlates = "No. of Extra Plates is required.";
+      else if (!Number.isInteger(Number(coatingPlate.noOfExtraPlates)) || Number(coatingPlate.noOfExtraPlates) < 1)
+        newErrors.noOfExtraPlates = "No. of Extra Plates must be a whole number, more than 0.";
+      else if (Number(coatingPlate.noOfExtraPlates) > 99)
+        newErrors.noOfExtraPlates = "No. of Extra Plates cannot be more than 99.";
       if (!coatingPlate.extraPlateReason)
         newErrors.extraPlateReason = "Extra Plate Reason is required.";
       else if (
         coatingPlate.extraPlateReason.split(", ").includes("Other") &&
         !coatingPlate.otherReason?.trim()
       ) {
-        newErrors.otherReason = "Please specify the other reason.";
+        newErrors.otherReason = "Other reason is required.";
       }
       if (!coatingPlate.extraPlateDate) {
         newErrors.extraPlateDate = "Extra Plate Date & Time is required.";
@@ -434,6 +444,8 @@ export default function CoatingPlateForm({ id: propId, isReadOnly = false, initi
           typeof data.jobCardNo === "object"
             ? data.jobCardNo._id
             : data.jobCardNo,
+        coatingPlateMachine: machineIdOf(data.coatingPlateMachine),
+        designerName: designerIdOf(data.designerName) || data.designerName,
         status: Number(data.status),
         date: data.date ? formatForServer(data.date) : null,
         extraPlateDate: data.extraPlateDate ? formatForServer(data.extraPlateDate) : null,
@@ -451,15 +463,6 @@ export default function CoatingPlateForm({ id: propId, isReadOnly = false, initi
 
   const handleSubmit = () => submit(coatingPlate);
 
-  const handleAddVendor = () => {
-    if (!newVendorName.trim()) return;
-    const newVendor = { _id: newVendorName, vendorName: newVendorName };
-    setVendors([...vendors, newVendor]);
-    setCoatingPlate({ ...coatingPlate, vendorName: newVendorName, vendorLabel: newVendorName });
-    setNewVendorName("");
-    setIsVendorOpen(false);
-  };
-
   const [sendPlateErrors, setSendPlateErrors] = useState({});
   const [sendPlateLoading, setSendPlateLoading] = useState(false);
 
@@ -469,15 +472,15 @@ export default function CoatingPlateForm({ id: propId, isReadOnly = false, initi
     const topErrors = {};
 
     if (!coatingPlate.designerName) {
-      topErrors.designerName = "Designer Name must be selected.";
+      topErrors.designerName = "Designer Name is required.";
       hasTopErrors = true;
     }
     if (!coatingPlate.vendorName) {
-      topErrors.vendorName = "Vendor Name must be selected.";
+      topErrors.vendorName = "Vendor Name is required.";
       hasTopErrors = true;
     }
     if (!coatingPlate.coatingPlateMachine) {
-      topErrors.coatingPlateMachine = "Machine Name is required.";
+      topErrors.coatingPlateMachine = "Machine is required.";
       hasTopErrors = true;
     }
 
@@ -490,14 +493,14 @@ export default function CoatingPlateForm({ id: propId, isReadOnly = false, initi
     });
 
     if (!coatingPlate.emailRecipients?.sendToManual && !coatingPlate.emailRecipients?.sendToVendor) {
-      newErrors.emailRecipients = "Select at least one recipient (Vendor or Any Other(CC)).";
+      newErrors.emailRecipients = "Recipient is required: choose Vendor or Any Other(CC).";
     }
 
     if (coatingPlate.emailRecipients?.sendToManual) {
       const manualEmailVal = (coatingPlate.emailRecipients?.manualEmail || "").trim();
       const emailRegexStrict = /^[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}$/i;
       if (!manualEmailVal) {
-        newErrors.manualEmail = "Email address is required when Any Other(CC) is selected.";
+        newErrors.manualEmail = "Email address is required.";
       } else if (!emailRegexStrict.test(manualEmailVal)) {
         newErrors.manualEmail = "Invalid email address.";
       } else if (coatingPlate.emailRecipients?.sendToVendor) {
@@ -518,9 +521,12 @@ export default function CoatingPlateForm({ id: propId, isReadOnly = false, initi
 
     const driveUrl = coatingPlate.plateFileUrl?.trim();
     if (!driveUrl) {
-      newErrors.plateFileUrl = "Google Drive file link is required.";
-    } else if (!/https?:\/\/(?:www\.)?drive\.google\.com\//i.test(driveUrl)) {
-      newErrors.plateFileUrl = "Please enter a valid Google Drive file link.";
+      newErrors.plateFileUrl = "Google Drive link is required.";
+    } else if (!DRIVE_LINK.test(driveUrl)) {
+      newErrors.plateFileUrl = DRIVE_LINK_MESSAGE;
+    } else {
+      const nameError = fileNameError(coatingPlate.plateFileName, driveUrl);
+      if (nameError) newErrors.plateFileName = nameError;
     }
 
     setSendPlateErrors(newErrors);
@@ -560,8 +566,10 @@ export default function CoatingPlateForm({ id: propId, isReadOnly = false, initi
         plateFileUrl: coatingPlate.plateFileUrl,
         vendorName: typeof coatingPlate.vendorName === 'object' ? coatingPlate.vendorName?._id : coatingPlate.vendorName,
         vendorEmail: coatingPlate.vendorEmail,
-        designerName: coatingPlate.designerName,
-        coatingPlateMachine: coatingPlate.coatingPlateMachine || "",
+        designerName: designerIdOf(coatingPlate.designerName) || coatingPlate.designerName,
+        coatingPlateMachine: machineIdOf(coatingPlate.coatingPlateMachine),
+        // A Google Drive link carries no file name: the server needs it to know the file is a CDR or PDF
+        fileName: coatingPlate.plateFileName?.trim() || undefined,
         _editReasons: editReasons || coatingPlate._editReasons,
       };
 
@@ -590,6 +598,7 @@ export default function CoatingPlateForm({ id: propId, isReadOnly = false, initi
         plateStatus: res.data?.plateStatus || prev.plateStatus,
         sendPlate: res.data?.sendPlate || prev.sendPlate,
         plateFileUrl: res.data?.plateFileUrl || prev.plateFileUrl,
+        plateFileName: "",
         plateRequirements: res.data?.plateRequirements !== undefined ? res.data.plateRequirements : (prev.plateRequirements || ""),
         vendorEmail: res.data?.vendorName?.email || res.data?.vendorName?.concernPersonEmail || prev.vendorEmail,
         emailRecipients: {
@@ -682,186 +691,29 @@ export default function CoatingPlateForm({ id: propId, isReadOnly = false, initi
             {/* Vendor Name */}
             <FormControl isRequired isInvalid={Boolean(errors.vendorName)}>
               <CustomFormLabel>Vendor Name</CustomFormLabel>
-              <Menu
-                isOpen={vendorMenuOpen}
-                onClose={() => {
-                  setVendorMenuOpen(false);
-                  setVendorSearch("");
+              <CustomSelect
+                isLoading={dropdownsLoading}
+                isSearchable
+                placeholder="Select Vendor Name"
+                value={typeof coatingPlate.vendorName === "object" ? (coatingPlate.vendorName?._id || "") : (coatingPlate.vendorName || "")}
+                onChange={(e) => {
+                  const picked = vendors.find((v) => v._id === e.target.value);
+                  setCoatingPlate((prev) => ({ ...prev, vendorName: picked?._id || "", vendorLabel: picked?.vendorName || "", vendorEmail: picked?.vendorEmail || picked?.email || "" }));
+                  if (picked) clearError("vendorName");
                 }}
-                isLazy
-                matchWidth
+                onAddNew={() => vendorModal.onOpen()}
+                addNewLabel="Add New Vendor"
+                isReadOnly={isReadOnly}
+                style={{ height: "1.5rem", fontSize: "0.75rem" }}
               >
-                <MenuButton
-                  ref={vendorMenuButtonRef}
-                  as={Button}
-                  isDisabled={isReadOnly}
-                  width="100%"
-                  bg="transparent"
-                  _hover={{ bg: "transparent" }}
-                  _active={{ bg: "transparent" }}
-                  _expanded={{ bg: "transparent" }}
-                  _disabled={{
-                    opacity: 1,
-                    color: "black",
-                    bg: "gray.50",
-                    cursor: "not-allowed",
-                    borderColor: "#e2e8f0",
-                  }}
-                  rightIcon={<ChevronDownIcon color="gray.500" />}
-                  onClick={() => !isReadOnly && setVendorMenuOpen((prev) => !prev)}
-                  onKeyDown={(e) => {
-                    if (e.key === "Enter" || e.key === " ") {
-                      e.preventDefault();
-                      setVendorMenuOpen(true);
-                    }
-                  }}
-                  borderRadius="md"
-                  size="xs"
-                  border={errors.vendorName ? "1px solid red" : "1px solid #e2e8f0"}
-                  boxShadow={errors.vendorName ? "0px 0px 0px 1px #E53E3E" : ""}
-                  h="1.5rem"
-                  textAlign="left"
-                  justifyContent="flex-start"
-                  fontWeight="normal"
-                  fontSize="0.75rem"
-                  color={coatingPlate.vendorName ? "black" : "gray.400"}
-                  px={3}
-                >
-                  <Text noOfLines={1} flex={1} textAlign="left">
-                    {vendors.find((o) => o._id === (typeof coatingPlate.vendorName === 'object' ? coatingPlate.vendorName?._id : coatingPlate.vendorName))?.vendorName ||
-                      coatingPlate.vendorLabel ||
-                      "Select Vendor Name"}
-                  </Text>
-                </MenuButton>
-                <Portal>
-                  <MenuList
-                    p={2}
-                    zIndex={1600}
-                    maxH="300px"
-                    overflowY="auto"
-                    minW="260px"
-                    sx={{
-                      "&::-webkit-scrollbar": { width: "4px" },
-                      "&::-webkit-scrollbar-thumb": {
-                        background: "#CBD5E0",
-                        borderRadius: "10px",
-                      },
-                    }}
-                  >
-                    <Input
-                      ref={searchInputRef}
-                      placeholder="Search vendor..."
-                      size="xs"
-                      mb={2}
-                      borderRadius="md"
-                      value={vendorSearch}
-                      autoFocus
-                      onClick={(e) => e.stopPropagation()}
-                      onChange={(e) => setVendorSearch(e.target.value)}
-                      onKeyDown={(e) => {
-                        if (e.key === "Tab") {
-                          vendorMenuButtonRef.current?.focus();
-                          setVendorMenuOpen(false);
-                        } else if (e.key === "ArrowDown") {
-                          e.preventDefault();
-                          e.stopPropagation();
-                          if (filteredVendors.length > 0) {
-                            itemRefs.current[0]?.focus();
-                          }
-                        } else if (e.key === "Enter") {
-                          if (filteredVendors.length > 0) {
-                            const selected = filteredVendors[0];
-                            setCoatingPlate((prev) => ({
-                              ...prev,
-                              vendorName: selected._id,
-                              vendorLabel: selected.vendorName,
-                              vendorEmail: selected.vendorEmail || selected.email || ""
-                            }));
-                            setVendorMenuOpen(false);
-                            setVendorSearch("");
-                          }
-                        }
-                      }}
-                    />
-                    <MenuItem
-                      fontSize="xs"
-                      color="blue.500"
-                      fontWeight="medium"
-                      _hover={{ bg: "#275B9B", color: "white" }}
-                      _focus={{ bg: "#275B9B", color: "white" }}
-                      onClick={() => {
-                        setVendorMenuOpen(false);
-                        vendorModal.onOpen();
-                      }}
-                    >
-                      ➕ Add New Vendor
-                    </MenuItem>
-                    {filteredVendors.length === 0 && vendorSearch && (
-                      <Box p={2}>
-                        <Text fontSize="xs" color="gray.500">No vendors found</Text>
-                      </Box>
-                    )}
-                    {filteredVendors.map((v, index) => (
-                      <MenuItem
-                        key={v._id}
-                        ref={(el) => (itemRefs.current[index] = el)}
-                        fontSize="xs"
-                        borderRadius="sm"
-                        bg={v._id === coatingPlate.vendorName ? "blue.50" : undefined}
-                        fontWeight={v._id === coatingPlate.vendorName ? "semibold" : "normal"}
-                        color={v._id === coatingPlate.vendorName ? "blue.700" : "inherit"}
-                        _hover={{ bg: "#275B9B", color: "white" }}
-                        _focus={{ bg: "#275B9B", color: "white" }}
-                        onClick={() => {
-                          setCoatingPlate((prev) => ({
-                            ...prev,
-                            vendorName: v._id,
-                            vendorLabel: v.vendorName,
-                            vendorEmail: v.email || v.concernPersonEmail || ""
-                          }));
-                          clearError("vendorName");
-                          setVendorMenuOpen(false);
-                          setVendorSearch("");
-                        }}
-                        onKeyDown={(e) => {
-                          if (e.key === "Enter" || e.key === " ") {
-                            e.preventDefault();
-                            setCoatingPlate((prev) => ({
-                              ...prev,
-                              vendorName: v._id,
-                              vendorLabel: v.vendorName,
-                              vendorEmail: v.vendorEmail || v.email || ""
-                            }));
-                            setVendorMenuOpen(false);
-                            setVendorSearch("");
-                          } else if (e.key === "ArrowDown") {
-                            e.preventDefault();
-                            if (index < filteredVendors.length - 1) {
-                              itemRefs.current[index + 1]?.focus();
-                            }
-                          } else if (e.key === "ArrowUp") {
-                            e.preventDefault();
-                            if (index === 0) {
-                              searchInputRef.current?.focus();
-                            } else {
-                              itemRefs.current[index - 1]?.focus();
-                            }
-                          }
-                        }}
-                      >
-                        <Box>
-                          <Text>{v.vendorName}</Text>
-                          {(v.vendorEmail || v.email) && (
-                            <Text fontSize="10px" opacity={0.8} mt="-2px">
-                              {v.vendorEmail || v.email}
-                            </Text>
-                          )}
-                        </Box>
-                      </MenuItem>
-                    ))}
-                  </MenuList>
-                </Portal>
-              </Menu>
+                {vendors.filter((v) => v.vendorName).map((v) => (
+                  <option key={v._id} value={v._id}>{v.vendorName}</option>
+                ))}
+                {/* A vendor already on the record stays shown even when the list no longer holds it */}
+                {coatingPlate.vendorName && coatingPlate.vendorLabel && !vendors.some((v) => v._id === (typeof coatingPlate.vendorName === "object" ? coatingPlate.vendorName?._id : coatingPlate.vendorName)) && (
+                  <option value={typeof coatingPlate.vendorName === "object" ? coatingPlate.vendorName?._id : coatingPlate.vendorName}>{coatingPlate.vendorLabel}</option>
+                )}
+              </CustomSelect>
               {errors.vendorName && <FormErrorMessage>{errors.vendorName}</FormErrorMessage>}
             </FormControl>
 
@@ -968,14 +820,19 @@ export default function CoatingPlateForm({ id: propId, isReadOnly = false, initi
                   <CustomFormLabel>Extra Plate Color Code</CustomFormLabel>
                   <CustomInput
                     value={coatingPlate.colorCode || ""}
-                    onChange={(e) => setCoatingPlate({ ...coatingPlate, colorCode: e.target.value })}
+                    maxLength={50}
+                    onChange={(e) => {
+                      setCoatingPlate({ ...coatingPlate, colorCode: e.target.value });
+                      if (errors.colorCode && e.target.value.trim()) clearError("colorCode");
+                    }}
                     isReadOnly={isReadOnly}
                     style={{ height: "1.5rem", fontSize: "0.75rem" }}
                   />
+                  {errors.colorCode && <FormErrorMessage>{errors.colorCode}</FormErrorMessage>}
                 </FormControl>
 
                 <GridItem colSpan={{ base: 1, md: 2 }}>
-                  <FormControl isRequired isInvalid={Boolean(errors.extraPlateReason)} >
+                  <FormControl isRequired isInvalid={Boolean(errors.extraPlateReason || errors.otherReason)} >
                     <CustomFormLabel>Extra Plate Reason</CustomFormLabel>
                     <CustomMultiSelect isLoading={dropdownsLoading}
                       placeholder="Select reasons"
@@ -997,6 +854,7 @@ export default function CoatingPlateForm({ id: propId, isReadOnly = false, initi
                         if (errors.extraPlateReason) setErrors((prev) => { const next = { ...prev }; delete next.extraPlateReason; return next; });
                       }}
                     />
+                    {(errors.extraPlateReason || errors.otherReason) && <FormErrorMessage>{errors.extraPlateReason || errors.otherReason}</FormErrorMessage>}
                   </FormControl>
                 </GridItem>
 
@@ -1005,10 +863,14 @@ export default function CoatingPlateForm({ id: propId, isReadOnly = false, initi
                   <CustomInput
                     type="number"
                     value={coatingPlate.noOfExtraPlates ?? ""}
-                    onChange={(e) => setCoatingPlate({ ...coatingPlate, noOfExtraPlates: e.target.value === "" ? "" : Number(e.target.value) })}
+                    onChange={(e) => {
+                      setCoatingPlate({ ...coatingPlate, noOfExtraPlates: e.target.value === "" ? "" : Number(e.target.value) });
+                      if (errors.noOfExtraPlates && e.target.value !== "") clearError("noOfExtraPlates");
+                    }}
                     isReadOnly={isReadOnly}
                     style={{ height: "1.5rem", fontSize: "0.75rem" }}
                   />
+                  {errors.noOfExtraPlates && <FormErrorMessage>{errors.noOfExtraPlates}</FormErrorMessage>}
                 </FormControl>
 
                 {/* Extra Plate Date */}
@@ -1025,7 +887,6 @@ export default function CoatingPlateForm({ id: propId, isReadOnly = false, initi
                       const isFutureDate = new Date(iso).setHours(0, 0, 0, 0) > new Date().setHours(0, 0, 0, 0);
                       setErrors((prev) => ({ ...prev, extraPlateDate: isFutureDate ? "Future dates are not allowed." : "Future times are not allowed." }));
                     }}
-                    onBlur={() => validate()}
                     isDisabled={isReadOnly}
                     isReadOnly={isReadOnly}
                     placeholder="DD/MM/YYYY HH:MM"
@@ -1199,7 +1060,7 @@ export default function CoatingPlateForm({ id: propId, isReadOnly = false, initi
                             onChange={(e) => {
                               const val = e.target.value;
                               setCoatingPlate((prev) => ({ ...prev, plateFileUrl: val }));
-                              if (val.trim() && /https?:\/\/(?:www\.)?drive\.google\.com\//i.test(val.trim())) {
+                              if (val.trim() && DRIVE_LINK.test(val.trim())) {
                                 clearSendPlateError("plateFileUrl");
                               }
                             }}
@@ -1246,6 +1107,27 @@ export default function CoatingPlateForm({ id: propId, isReadOnly = false, initi
                         </HStack>
                         {sendPlateErrors.plateFileUrl && (
                           <FormErrorMessage>{sendPlateErrors.plateFileUrl}</FormErrorMessage>
+                        )}
+                      </FormControl>
+
+                      <FormControl isInvalid={sendPlateErrors.plateFileName}>
+                        <CustomFormLabel>
+                          File Name (.cdr / .pdf) <Text as="span" color="red.500">*</Text>
+                        </CustomFormLabel>
+                        <CustomInput
+                          placeholder="For example: coating-1001.cdr"
+                          maxLength={200}
+                          value={coatingPlate.plateFileName || ""}
+                          onChange={(e) => {
+                            const val = e.target.value;
+                            setCoatingPlate((prev) => ({ ...prev, plateFileName: val }));
+                            if (CDR_PDF.test(val.trim())) clearSendPlateError("plateFileName");
+                          }}
+                          isReadOnly={isReadOnly}
+                          style={{ height: "1.5rem", fontSize: "0.75rem" }}
+                        />
+                        {sendPlateErrors.plateFileName && (
+                          <FormErrorMessage>{sendPlateErrors.plateFileName}</FormErrorMessage>
                         )}
                       </FormControl>
                     </VStack>
@@ -1343,7 +1225,7 @@ export default function CoatingPlateForm({ id: propId, isReadOnly = false, initi
                                   if (manualEmailVal && !emailRegexStrict.test(manualEmailVal)) {
                                     setSendPlateErrors((prev) => ({ ...prev, manualEmail: "Invalid email address." }));
                                   } else if (!manualEmailVal) {
-                                    setSendPlateErrors((prev) => ({ ...prev, manualEmail: "Email address is required when Any Other(CC) is selected." }));
+                                    // Empty: nothing said on Tab; the Send press says "Email address is required."
                                   } else {
                                     const vendorId = typeof coatingPlate.vendorName === 'object' ? coatingPlate.vendorName?._id : coatingPlate.vendorName;
                                     const selectedVendorFromList = vendors.find((v) => v._id === vendorId);
@@ -1381,7 +1263,7 @@ export default function CoatingPlateForm({ id: propId, isReadOnly = false, initi
         )}
 
         {/* Plate History & Tracking */}
-        {(id || coating._id) && displayPlateLogs.length > 0 && (
+        {id && displayPlateLogs.length > 0 && (
           <>
             <Divider mt={6} mb={2} />
             <Text fontSize="md" fontWeight="bold" color={"#4C585B"} mb={4}>

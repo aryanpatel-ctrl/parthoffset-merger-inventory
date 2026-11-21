@@ -57,7 +57,6 @@ import CustomSelect from "../../../shared/components/forms/CustomSelect";
 import CustomButton from "../../../shared/components/forms/CustomButton";
 import AutoResizeTextarea from "../../../components/common/AutoResizeTextarea";
 import CustomMultiSelect from "../../../shared/components/forms/CustomMultiSelect";
-import CustomInkAndChemical from "../../../shared/components/modals/CustomInkAndChemical";
 import StatusSelect from "../../../Admin/components/StatusSelect";
 import { getToday, toDisplayDate, toStateDate } from "../../../utils/dateUtils";
 import { getSobIdDisplay } from "../../../utils/dataUtils";
@@ -65,6 +64,19 @@ import { useUser } from "../../../Admin/context/UserContext";
 
 
 import { useLocation } from "react-router-dom";
+
+// The whole text is one Google Drive link (a word before it was accepted)
+const DRIVE_LINK = /^https?:\/\/(?:www\.)?drive\.google\.com\/\S+$/i;
+const DRIVE_LINK_MESSAGE = "Enter a valid Google Drive link.";
+const CDR_PDF = /\.(cdr|pdf)$/i;
+// A Drive link has no file name in it: the plate's name says it is a CDR or PDF (a link that itself ends so needs none)
+const fileNameError = (name, link) => {
+  const given = String(name || "").trim();
+  let path = "";
+  try { path = decodeURIComponent(new URL(link).pathname); } catch { path = ""; }
+  if (given) return CDR_PDF.test(given) ? "" : "File Name must end in .cdr or .pdf.";
+  return CDR_PDF.test(path) ? "" : "File Name is required.";
+};
 
 export default function PrintingPlateForm({ id: propId, isReadOnly = false, initialEditReasons, onClose }) {
   const location = useLocation();
@@ -173,9 +185,6 @@ export default function PrintingPlateForm({ id: propId, isReadOnly = false, init
     status: "1",
   });
 
-  const [isInkAndChemicalOpen, setIsInkAndChemicalOpen] = useState(false);
-  const [isVendorOpen, setIsVendorOpen] = useState(false);
-  const [newVendorName, setNewVendorName] = useState("");
   const EXTRA_PLATE_REASON_OPTIONS = [
     { value: "Vendor Mistake", label: "Vendor Mistake" },
     { value: "Manufacturing Defect", label: "Manufacturing Defect" },
@@ -217,11 +226,6 @@ export default function PrintingPlateForm({ id: propId, isReadOnly = false, init
       })
       .join(", ");
   };
-  const [vendorMenuOpen, setVendorMenuOpen] = useState(false);
-  const [vendorSearch, setVendorSearch] = useState("");
-  const searchInputRef = useRef(null);
-  const vendorMenuButtonRef = useRef(null);
-  const itemRefs = useRef([]);
 
   const [initialPrintingPlate, setInitialPrintingPlate] = useState(null);
   const dateInputRef = useRef(null);
@@ -366,9 +370,6 @@ export default function PrintingPlateForm({ id: propId, isReadOnly = false, init
     }
   }, [users, user, printingPlate.extraEntryDesignerName, isReadOnly]);
 
-  const filteredVendors = vendors.filter((v) =>
-    v.vendorName && (v.vendorName || "").toLowerCase().includes(vendorSearch.toLowerCase())
-  );
 
   const printingMachines = useMemo(() => {
     return machines.filter((m) => m.machineType?.toLowerCase() === "printing machine");
@@ -389,6 +390,7 @@ export default function PrintingPlateForm({ id: propId, isReadOnly = false, init
 
   const buildExtraPlateEntry = (plate) => ({
     entryDesignerName: plate.extraEntryDesignerName || "",
+    entryDesignerId: users.find((u) => u.name === plate.extraEntryDesignerName)?._id || null,
     entryDate: plate.extraPlateDate || "",
     extraFrontSide: _.cloneDeep(plate.extraFrontSide || { colors: { c: false, m: false, y: false, k: false, pantone: false }, pantoneInkCodes: [] }),
     extraBackSide: _.cloneDeep(plate.extraBackSide || { colors: { c: false, m: false, y: false, k: false, pantone: false }, pantoneInkCodes: [] }),
@@ -499,14 +501,6 @@ export default function PrintingPlateForm({ id: propId, isReadOnly = false, init
     printingPlate.extraBackSide?.pantoneInkCodes,
     printingPlate.extraPlateEntries,
   ]);
-
-  useEffect(() => {
-    if (vendorMenuOpen) {
-      setTimeout(() => {
-        searchInputRef.current?.focus();
-      }, 0);
-    }
-  }, [vendorMenuOpen]);
 
   // Use centralized form data loading hook
   useFormData({
@@ -814,8 +808,11 @@ export default function PrintingPlateForm({ id: propId, isReadOnly = false, init
         }
         if (!printingPlate.extraPlateDate) {
           newErrors.extraPlateDate = "Entry Date is required.";
+        } else if (!(/^\d{4}-\d{2}-\d{2}$/.test(String(printingPlate.extraPlateDate)) && new Date(`${printingPlate.extraPlateDate}T00:00:00Z`).toISOString().slice(0, 10) === printingPlate.extraPlateDate)) {
+          // Typed by hand: an impossible day (31/02) or one left half-typed
+          newErrors.extraPlateDate = "Enter a real date, for example 28/02/2026.";
         } else if (printingPlate.extraPlateDate > today) {
-          newErrors.extraPlateDate = "Future dates are not allowed.";
+          newErrors.extraPlateDate = "Date cannot be in the future.";
         }
 
         // Per-color reasons are required for selected colors in the current entry
@@ -858,8 +855,8 @@ export default function PrintingPlateForm({ id: propId, isReadOnly = false, init
 
       // Allow save even if current entry is empty only when there is already at least one saved entry.
       if (!hasExtraFrontColor && !hasExtraBackColor && !hasExistingEntries) {
-        newErrors.extraFrontColors = "At least one color (Front or Back) must be selected.";
-        newErrors.extraBackColors = "At least one color (Front or Back) must be selected.";
+        newErrors.extraFrontColors = "Extra plate color is required.";
+        newErrors.extraBackColors = "Extra plate color is required.";
       }
     }
 
@@ -912,6 +909,7 @@ export default function PrintingPlateForm({ id: propId, isReadOnly = false, init
 
       const payload = {
         ...data,
+        printingPlateMachine: machineIdOf(data.printingPlateMachine),
         _editReasons: editReasons || location?.state?.editReasons || data._editReasons,
         date: formatForServer(data.date),
         status: Number(data.status),
@@ -1030,15 +1028,6 @@ export default function PrintingPlateForm({ id: propId, isReadOnly = false, init
     }));
   };
 
-  const handleAddVendor = () => {
-    if (!newVendorName.trim()) return;
-    const newVendor = { _id: newVendorName, vendorName: newVendorName };
-    setVendors([...vendors, newVendor]);
-    setPrintingPlate({ ...printingPlate, vendorName: newVendorName });
-    setNewVendorName("");
-    setIsVendorOpen(false);
-  };
-
   const [sendPlateErrors, setSendPlateErrors] = useState({});
   const [sendPlateLoading, setSendPlateLoading] = useState(false);
 
@@ -1048,7 +1037,7 @@ export default function PrintingPlateForm({ id: propId, isReadOnly = false, init
     const topErrors = {};
 
     if (!printingPlate.vendorName) {
-      topErrors.vendorName = "Vendor Name must be selected.";
+      topErrors.vendorName = "Vendor Name is required.";
       hasTopErrors = true;
     }
 
@@ -1065,14 +1054,14 @@ export default function PrintingPlateForm({ id: propId, isReadOnly = false, init
     });
 
     if (!printingPlate.emailRecipients?.sendToManual && !printingPlate.emailRecipients?.sendToVendor) {
-      newErrors.emailRecipients = "Select at least one recipient (Vendor or Any Other(CC)).";
+      newErrors.emailRecipients = "Recipient is required: choose Vendor or Any Other(CC).";
     }
 
     if (printingPlate.emailRecipients?.sendToManual) {
       const manualEmailVal = (printingPlate.emailRecipients?.manualEmail || "").trim();
       const emailRegexStrict = /^[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}$/i;
       if (!manualEmailVal) {
-        newErrors.manualEmail = "Email address is required when Any Other(CC) is selected.";
+        newErrors.manualEmail = "Email address is required.";
       } else if (!emailRegexStrict.test(manualEmailVal)) {
         newErrors.manualEmail = "Invalid email address.";
       } else if (printingPlate.emailRecipients?.sendToVendor) {
@@ -1093,9 +1082,12 @@ export default function PrintingPlateForm({ id: propId, isReadOnly = false, init
 
     const driveUrl = printingPlate.plateFileUrl?.trim();
     if (!driveUrl) {
-      newErrors.plateFileUrl = "Google Drive file link is required.";
-    } else if (!/https?:\/\/(?:www\.)?drive\.google\.com\//i.test(driveUrl)) {
-      newErrors.plateFileUrl = "Please enter a valid Google Drive file link.";
+      newErrors.plateFileUrl = "Google Drive link is required.";
+    } else if (!DRIVE_LINK.test(driveUrl)) {
+      newErrors.plateFileUrl = DRIVE_LINK_MESSAGE;
+    } else {
+      const nameError = fileNameError(printingPlate.plateFileName, driveUrl);
+      if (nameError) newErrors.plateFileName = nameError;
     }
 
     setSendPlateErrors(newErrors);
@@ -1124,6 +1116,9 @@ export default function PrintingPlateForm({ id: propId, isReadOnly = false, init
     }
   }, [printingPlate.vendorName, printingPlate.emailRecipients, sendPlateErrors.emailRecipients, vendors]);
 
+  // The server takes the machine by id; the form keeps its name
+  const machineIdOf = (name) => machines.find((m) => m.machineName === name)?._id || name || "";
+
   const handleSendPlate = async () => {
     if (!validateSendPlate()) return;
     setSendPlateLoading(true);
@@ -1136,8 +1131,10 @@ export default function PrintingPlateForm({ id: propId, isReadOnly = false, init
         vendorName: typeof printingPlate.vendorName === 'object' ? printingPlate.vendorName?._id : printingPlate.vendorName,
         vendorEmail: printingPlate.vendorEmail,
         designerName: printingPlate.designerName,
-        printingPlateMachine: printingPlate.printingPlateMachine || "",
+        printingPlateMachine: machineIdOf(printingPlate.printingPlateMachine),
         mode: printingPlate.mode || "new",
+        // A Google Drive link carries no file name: the server needs it to know the file is a CDR or PDF
+        fileName: printingPlate.plateFileName?.trim() || undefined,
       };
 
       const res = await printingPlateService.sendPlate(id, payload);
@@ -1165,6 +1162,7 @@ export default function PrintingPlateForm({ id: propId, isReadOnly = false, init
         plateStatus: res.data?.plateStatus || prev.plateStatus,
         sendPlate: res.data?.sendPlate || prev.sendPlate,
         plateFileUrl: res.data?.plateFileUrl || prev.plateFileUrl,
+        plateFileName: "",
         plateRequirements: res.data?.plateRequirements !== undefined ? res.data.plateRequirements : (prev.plateRequirements || ""),
         vendorEmail: res.data?.vendorName?.email || res.data?.vendorName?.concernPersonEmail || prev.vendorEmail,
         emailRecipients: {
@@ -1260,177 +1258,29 @@ export default function PrintingPlateForm({ id: propId, isReadOnly = false, init
 
             <FormControl isRequired isInvalid={errors.vendorName}>
               <CustomFormLabel>Vendor Name</CustomFormLabel>
-              <Menu
-                isOpen={vendorMenuOpen}
-                onClose={() => {
-                  setVendorMenuOpen(false);
-                  setVendorSearch("");
+              <CustomSelect
+                isLoading={dropdownsLoading}
+                isSearchable
+                placeholder="Select Vendor Name"
+                value={typeof printingPlate.vendorName === "object" ? (printingPlate.vendorName?._id || "") : (printingPlate.vendorName || "")}
+                onChange={(e) => {
+                  const picked = vendors.find((v) => v._id === e.target.value);
+                  setPrintingPlate((prev) => ({ ...prev, vendorName: picked?._id || "", vendorLabel: picked?.vendorName || "", vendorEmail: picked?.vendorEmail || picked?.email || "" }));
+                  if (picked) clearError("vendorName");
                 }}
-                isLazy
-                matchWidth
-                initialFocusRef={searchInputRef}
+                onAddNew={() => vendorModal.onOpen()}
+                addNewLabel="Add New Vendor"
+                isReadOnly={isReadOnly}
+                style={{ height: "1.5rem", fontSize: "0.75rem" }}
               >
-                <MenuButton
-                  ref={vendorMenuButtonRef}
-                  as={Button}
-                  isDisabled={isReadOnly}
-                  width="100%"
-                  bg="transparent"
-                  _hover={{ bg: "transparent" }}
-                  _active={{ bg: "transparent" }}
-                  _expanded={{ bg: "transparent" }}
-                  _disabled={{
-                    opacity: 1,
-                    color: "black",
-                    bg: "gray.50",
-                    cursor: "not-allowed",
-                    borderColor: "#e2e8f0",
-                  }}
-                  rightIcon={<ChevronDownIcon color="gray.500" />}
-                  onClick={() => !isReadOnly && setVendorMenuOpen((p) => !p)}
-                  onKeyDown={(e) => {
-                    if (e.key === "Enter" || e.key === " ") {
-                      e.preventDefault();
-                      setVendorMenuOpen(true);
-                    }
-                  }}
-                  borderRadius="md"
-                  size="xs"
-                  border={errors.vendorName ? "1px solid red" : "1px solid #e2e8f0"}
-                  boxShadow={errors.vendorName ? "0px 0px 0px 1px #E53E3E" : ""}
-                  h="1.5rem"
-                  textAlign="left"
-                  justifyContent="flex-start"
-                  fontWeight="normal"
-                  fontSize="0.75rem"
-                  color={printingPlate.vendorName ? "black" : "gray.400"}
-                  px={3}
-                >
-                  <Text noOfLines={1} flex={1} textAlign="left">
-                    {vendors.find((o) => o._id === (typeof printingPlate.vendorName === 'object' ? printingPlate.vendorName?._id : printingPlate.vendorName))?.vendorName ||
-                      printingPlate.vendorLabel ||
-                      "Select Vendor Name"}
-                  </Text>
-                </MenuButton>
-                <MenuList
-                  p={2}
-                  zIndex={1600}
-                  maxH="300px"
-                  overflowY="auto"
-                  minW="260px"
-                  sx={{
-                    "&::-webkit-scrollbar": { width: "4px" },
-                    "&::-webkit-scrollbar-thumb": {
-                      background: "#CBD5E0",
-                      borderRadius: "10px",
-                    },
-                  }}
-                >
-                  <Input
-                    ref={searchInputRef}
-                    placeholder="Search vendor..."
-                    size="xs"
-                    mb={2}
-                    borderRadius="md"
-                    value={vendorSearch}
-                    onClick={(e) => e.stopPropagation()}
-                    onChange={(e) => setVendorSearch(e.target.value)}
-                    onKeyDown={(e) => {
-                      if (e.key === "Tab") {
-                        vendorMenuButtonRef.current?.focus();
-                        setVendorMenuOpen(false);
-                      } else if (e.key === "ArrowDown") {
-                        e.preventDefault();
-                        e.stopPropagation();
-                        if (filteredVendors.length > 0) {
-                          itemRefs.current[0]?.focus();
-                        }
-                      } else if (e.key === "Enter") {
-                        if (filteredVendors.length > 0) {
-                          const selected = filteredVendors[0];
-                          setPrintingPlate((prev) => ({ ...prev, vendorName: selected._id, vendorLabel: selected.vendorName, vendorEmail: selected.vendorEmail || selected.email || "" }));
-                          setVendorMenuOpen(false);
-                          setVendorSearch("");
-                        }
-                      }
-                    }}
-                  />
-                  <MenuItem
-                    fontSize="xs"
-                    color="blue.500"
-                    fontWeight="medium"
-                    _hover={{ bg: "#275B9B", color: "white" }}
-                    _focus={{ bg: "#275B9B", color: "white" }}
-                    onClick={() => {
-                      setVendorMenuOpen(false);
-                      vendorModal.onOpen();
-                    }}
-                    onKeyDown={(e) => {
-                      if (e.key === "Enter" || e.key === " ") {
-                        e.preventDefault();
-                        setVendorMenuOpen(false);
-                        vendorModal.onOpen();
-                      }
-                    }}
-                  >
-                    ➕ Add New Vendor
-                  </MenuItem>
-                  {filteredVendors.length === 0 && vendorSearch && (
-                    <Box p={2}>
-                      <Text fontSize="xs" color="gray.500">No vendors found</Text>
-                    </Box>
-                  )}
-                  {filteredVendors.map((v, index) => (
-                    <MenuItem
-                      key={v._id}
-                      ref={(el) => (itemRefs.current[index] = el)}
-                      fontSize="xs"
-                      borderRadius="sm"
-                      bg={v._id === printingPlate.vendorName ? "blue.50" : undefined}
-                      fontWeight={v._id === printingPlate.vendorName ? "semibold" : "normal"}
-                      color={v._id === printingPlate.vendorName ? "blue.700" : "inherit"}
-                      _hover={{ bg: "#275B9B", color: "white" }}
-                      _focus={{ bg: "#275B9B", color: "white" }}
-                      onClick={() => {
-                        setPrintingPlate((prev) => ({ ...prev, vendorName: v._id, vendorLabel: v.vendorName, vendorEmail: v.vendorEmail || v.email || "" }));
-                        clearError("vendorName");
-                        setVendorMenuOpen(false);
-                        setVendorSearch("");
-                      }}
-                      onKeyDown={(e) => {
-                        if (e.key === "Enter" || e.key === " ") {
-                          e.preventDefault();
-                          setPrintingPlate((prev) => ({ ...prev, vendorName: v._id, vendorLabel: v.vendorName, vendorEmail: v.vendorEmail || v.email || "" }));
-                          clearError("vendorName");
-                          setVendorMenuOpen(false);
-                          setVendorSearch("");
-                        } else if (e.key === "ArrowDown") {
-                          e.preventDefault();
-                          if (index < filteredVendors.length - 1) {
-                            itemRefs.current[index + 1]?.focus();
-                          }
-                        } else if (e.key === "ArrowUp") {
-                          e.preventDefault();
-                          if (index === 0) {
-                            searchInputRef.current?.focus();
-                          } else {
-                            itemRefs.current[index - 1]?.focus();
-                          }
-                        }
-                      }}
-                    >
-                      <Box>
-                        <Text>{v.vendorName}</Text>
-                        {(v.vendorEmail || v.email) && (
-                          <Text fontSize="10px" opacity={0.8} mt="-2px">
-                            {v.vendorEmail || v.email}
-                          </Text>
-                        )}
-                      </Box>
-                    </MenuItem>
-                  ))}
-                </MenuList>
-              </Menu>
+                {vendors.filter((v) => v.vendorName).map((v) => (
+                  <option key={v._id} value={v._id}>{v.vendorName}</option>
+                ))}
+                {/* A vendor already on the record stays shown even when the list no longer holds it */}
+                {printingPlate.vendorName && printingPlate.vendorLabel && !vendors.some((v) => v._id === (typeof printingPlate.vendorName === "object" ? printingPlate.vendorName?._id : printingPlate.vendorName)) && (
+                  <option value={typeof printingPlate.vendorName === "object" ? printingPlate.vendorName?._id : printingPlate.vendorName}>{printingPlate.vendorLabel}</option>
+                )}
+              </CustomSelect>
               {errors.vendorName && (
                 <FormErrorMessage>{errors.vendorName}</FormErrorMessage>
               )}
@@ -2693,7 +2543,7 @@ export default function PrintingPlateForm({ id: propId, isReadOnly = false, init
                             onChange={(e) => {
                               const val = e.target.value;
                               setPrintingPlate((prev) => ({ ...prev, plateFileUrl: val }));
-                              if (val.trim() && /https?:\/\/(?:www\.)?drive\.google\.com\//i.test(val.trim())) {
+                              if (val.trim() && DRIVE_LINK.test(val.trim())) {
                                 clearSendPlateError("plateFileUrl");
                               }
                             }}
@@ -2740,6 +2590,27 @@ export default function PrintingPlateForm({ id: propId, isReadOnly = false, init
                         </HStack>
                         {sendPlateErrors.plateFileUrl && (
                           <FormErrorMessage>{sendPlateErrors.plateFileUrl}</FormErrorMessage>
+                        )}
+                      </FormControl>
+
+                      <FormControl isInvalid={sendPlateErrors.plateFileName}>
+                        <CustomFormLabel>
+                          File Name (.cdr / .pdf) <Text as="span" color="red.500">*</Text>
+                        </CustomFormLabel>
+                        <CustomInput
+                          placeholder="For example: plate-1001.cdr"
+                          maxLength={200}
+                          value={printingPlate.plateFileName || ""}
+                          onChange={(e) => {
+                            const val = e.target.value;
+                            setPrintingPlate((prev) => ({ ...prev, plateFileName: val }));
+                            if (CDR_PDF.test(val.trim())) clearSendPlateError("plateFileName");
+                          }}
+                          isReadOnly={isReadOnly}
+                          style={{ height: "1.5rem", fontSize: "0.75rem" }}
+                        />
+                        {sendPlateErrors.plateFileName && (
+                          <FormErrorMessage>{sendPlateErrors.plateFileName}</FormErrorMessage>
                         )}
                       </FormControl>
                     </VStack>
@@ -2837,7 +2708,7 @@ export default function PrintingPlateForm({ id: propId, isReadOnly = false, init
                                   if (manualEmailVal && !emailRegexStrict.test(manualEmailVal)) {
                                     setSendPlateErrors((prev) => ({ ...prev, manualEmail: "Invalid email address." }));
                                   } else if (!manualEmailVal) {
-                                    setSendPlateErrors((prev) => ({ ...prev, manualEmail: "Email address is required when Any Other(CC) is selected." }));
+                                    // Empty: nothing said on Tab; the Send press says "Email address is required."
                                   } else {
                                     const vendorId = typeof printingPlate.vendorName === 'object' ? printingPlate.vendorName?._id : printingPlate.vendorName;
                                     const selectedVendorFromList = vendors.find((v) => v._id === vendorId);
@@ -2875,7 +2746,7 @@ export default function PrintingPlateForm({ id: propId, isReadOnly = false, init
         )}
 
         {/* Plate History & Tracking */}
-        {(id || plate._id) && displayPlateLogs.length > 0 && (
+        {id && displayPlateLogs.length > 0 && (
           <>
             <Divider mt={6} mb={2} />
             <Text fontSize="md" fontWeight="bold" color={"#4C585B"} mb={4}>
@@ -3003,23 +2874,6 @@ export default function PrintingPlateForm({ id: propId, isReadOnly = false, init
           )}
         </ButtonsLayout>
 
-        {/* Add New Ink and Chemical Modal */}
-        <CustomInkAndChemical
-          isOpen={isInkAndChemicalOpen}
-          onClose={() => setIsInkAndChemicalOpen(false)}
-          onSuccess={async () => {
-            try {
-              const res = await inkAndChemicalService.getAll();
-              if (res.status) {
-                const respData = res?.data?.data?.data || res?.data?.data || res?.data || [];
-                setInkAndChemicals(Array.isArray(respData) ? respData : []);
-              }
-            } catch (err) {
-              console.error("Error fetching ink and chemicals:", err);
-            }
-            setIsInkAndChemicalOpen(false);
-          }}
-        />
 
         {/* Add New Vendor Modal */}
         <CustomVendorModel

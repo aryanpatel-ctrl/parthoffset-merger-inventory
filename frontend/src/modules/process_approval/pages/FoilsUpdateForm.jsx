@@ -7,15 +7,10 @@ import {
   FormControl,
   FormErrorMessage,
   SimpleGrid,
-  Menu,
-  MenuButton,
-  MenuList,
-  MenuItem,
   Button,
   Input,
   InputGroup,
   InputRightElement,
-  Portal,
   Text,
   Radio,
   RadioGroup,
@@ -48,7 +43,7 @@ import {
   ModalBody,
 } from "@chakra-ui/react";
 import CustomVendorModel from "../../../shared/components/modals/CustomVendorModel";
-import { CalendarIcon, ChevronDownIcon, DownloadIcon, DeleteIcon, CloseIcon } from "@chakra-ui/icons";
+import { CalendarIcon, DownloadIcon, DeleteIcon, CloseIcon } from "@chakra-ui/icons";
 import { fileUpload } from "../../../Admin/utils/fileUpload";
 import noImage from "../../../assets/noimage.png";
 import InputMask from "react-input-mask";
@@ -65,6 +60,7 @@ import CustomMultiSelect from "../../../shared/components/forms/CustomMultiSelec
 import AutoResizeTextarea from "../../../components/common/AutoResizeTextarea";
 import StatusSelect from "../../../Admin/components/StatusSelect";
 import { foilsService } from "../../../api/services";
+import apiClient from "../../../api/client";
 import { useMultipleDropdowns } from "../../../hooks/useDropdownData";
 import { toDisplayDate, toStateDate, getToday } from "../../../utils/dateUtils";
 import { useFormSubmit } from "../../../hooks/useFormSubmit";
@@ -109,6 +105,13 @@ const getCleanJcNo = (val) => {
   }
   return null;
 };
+
+// The whole text is one Google Drive link (a word before it was accepted)
+const DRIVE_LINK = /^https?:\/\/(?:www\.)?drive\.google\.com\/\S+$/i;
+const DRIVE_LINK_MESSAGE = "Enter a valid Google Drive link.";
+// The Foils image: a picture, at most 2 MB
+const IMAGE_TYPES = ["image/jpeg", "image/png", "image/webp", "image/gif"];
+const yesNoOnly = (v) => (typeof v === "string" && /^(yes|no)$/i.test(v.trim()) ? v.trim() : undefined);
 
 export default function FoilsForm({ id: propId, isReadOnly = false, initialEditReasons, onClose, initialSelectedRows: propInitialSelectedRows = [] }) {
   const location = useLocation();
@@ -221,6 +224,7 @@ export default function FoilsForm({ id: propId, isReadOnly = false, initialEditR
   const [rowReferenceIds, setRowReferenceIds] = useState({});
   const [pendingJobCards, setPendingJobCards] = useState([]);
   const [pendingJobCardsLoading, setPendingJobCardsLoading] = useState(false);
+  const [pendingError, setPendingError] = useState("");
   const [selectedJobCardIds, setSelectedJobCardIds] = useState([]);
   const serverUrl = import.meta.env.VITE_SERVER_URL;
   const photoUrl = import.meta.env.VITE_PHOTO_URL || `${(serverUrl || '').replace(/\/(admin|api)\/?$/, '')}/uploads`;
@@ -280,12 +284,9 @@ export default function FoilsForm({ id: propId, isReadOnly = false, initialEditR
               status: 1,
             })
           );
-          const foilsRes = await fetch(`${serverUrl}/foils?filter=${pendingFilter}&join=productId,artWorkId,jobCardNo,jobCardNos&limit=500`, {
-            headers: {
-              Authorization: `Bearer ${localStorage.getItem("admin_accessToken")}`,
-            },
-          });
-          const foilsJson = await foilsRes.json();
+          // Through the API client (a session that ran out is renewed, a refusal is thrown, not read as an empty list)
+          setPendingError("");
+          const foilsJson = await apiClient.get(`/foils?filter=${pendingFilter}&join=productId,artWorkId,jobCardNo,jobCardNos&limit=500`);
 
           const pendingMap = new Map();
           if (foilsJson.status && foilsJson.data) {
@@ -332,7 +333,8 @@ export default function FoilsForm({ id: propId, isReadOnly = false, initialEditR
                 : null;
 
               if (matchedDetail) {
-                matchedDetail = { ...matchedDetail, _pendingRecordId: item._id };
+                // The pending record knows its own foils sides: the sheet's row may not carry them
+                matchedDetail = { ...matchedDetail, _pendingRecordId: item._id, foilsFront: matchedDetail.foilsFront || item.foilsFront, foilsBack: matchedDetail.foilsBack || item.foilsBack };
               } else {
                 matchedDetail = {
                   _pendingRecordId: item._id,
@@ -340,6 +342,8 @@ export default function FoilsForm({ id: propId, isReadOnly = false, initialEditR
                   productName: matchedProd,
                   artWorkId: item.artWorkId,
                   productId: item.productId,
+                  foilsFront: item.foilsFront,
+                  foilsBack: item.foilsBack,
                 };
               }
 
@@ -379,6 +383,7 @@ export default function FoilsForm({ id: propId, isReadOnly = false, initialEditR
           setPendingJobCards(Array.from(pendingMap.values()));
         } catch (err) {
           console.error("Failed to fetch pending job cards:", err);
+          setPendingError(err?.message || "The pending Job Cards could not be loaded.");
         } finally {
           setPendingJobCardsLoading(false);
         }
@@ -1171,11 +1176,6 @@ export default function FoilsForm({ id: propId, isReadOnly = false, initialEditR
   }, [allUsers, user, isReadOnly]);
   const [isVendorOpen, setIsVendorOpen] = useState(false);
   const [newVendorName, setNewVendorName] = useState("");
-  const [vendorMenuOpen, setVendorMenuOpen] = useState(false);
-  const [vendorSearch, setVendorSearch] = useState("");
-  const searchInputRef = useRef(null);
-  const vendorMenuButtonRef = useRef(null);
-  const itemRefs = useRef([]);
 
   const [initialFoils, setInitialFoils] = useState(null);
   const isRowUpsDirty = Object.keys(rowUpsValues).length > 0;
@@ -1244,16 +1244,6 @@ export default function FoilsForm({ id: propId, isReadOnly = false, initialEditR
   // disabled; Status and Foils Status stay editable regardless.
   const isRepeat = foils.modeFront === "repeat" || foils.modeBack === "repeat";
   // ΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇ
-
-  const filteredVendors = vendors.filter((v) =>
-    v.vendorName && (v.vendorName || "").toLowerCase().includes(vendorSearch.toLowerCase())
-  );
-
-  useEffect(() => {
-    if (vendorMenuOpen) {
-      setTimeout(() => searchInputRef.current?.focus(), 0);
-    }
-  }, [vendorMenuOpen]);
 
   // Add New Vendor modal
   const vendorModal = useDisclosure();
@@ -1394,7 +1384,7 @@ export default function FoilsForm({ id: propId, isReadOnly = false, initialEditR
   const validate = (activeSendPlate = false) => {
     const newErrors = {};
     if (id && !foils.artWorkId && !foils.jobCardNo) newErrors.artWorkId = "Art Work ID is required.";
-    if (!id && selectedJobCardIds.length === 0) newErrors.jobCardNo = "At least one Job Card No must be selected.";
+    if (!id && selectedJobCardIds.length === 0) newErrors.jobCardNo = "Job Card No is required.";
     if (!isRepeat) {
       if (!foils.vendorName) newErrors.vendorName = "Vendor Name is required.";
       if (!foils.designerName) newErrors.designerName = "Designer Name is required.";
@@ -1420,28 +1410,13 @@ export default function FoilsForm({ id: propId, isReadOnly = false, initialEditR
       }
     }
     if (id && !foils.productId && !foils.jobCardNo) newErrors.productId = "Product is required.";
-    if (!id && !foils.foilsFront && !foils.foilsBack && selectedJobCardIds.length === 0)
-      newErrors.foils = "At least one Foil (Front/Back) must be selected.";
 
-    // UPS is mandatory only when creating (not in update mode since fields are hidden)
-    if (!id) {
-      const effectiveFrontUps = String(foils.upsFoilsFront || foils.ups || "").trim();
-      const effectiveBackUps = String(foils.upsFoilsBack || foils.ups || "").trim();
-
-      if (foils.foilsFront) {
-        if (!effectiveFrontUps) {
-          newErrors.upsFoilsFront = "UPS Foils Front is required.";
-        } else if (!/^\d+$/.test(effectiveFrontUps)) {
-          newErrors.upsFoilsFront = "UPS Foils Front must be a valid number (e.g., 1, 2, 3).";
-        }
-      }
-      if (foils.foilsBack) {
-        if (!effectiveBackUps) {
-          newErrors.upsFoilsBack = "UPS Foils Back is required.";
-        } else if (!/^\d+$/.test(effectiveBackUps)) {
-          newErrors.upsFoilsBack = "UPS Foils Back must be a valid number (e.g., 1, 2, 3).";
-        }
-      }
+    // The Date (typed or picked): a real day, not after today
+    if (!id && foils.date) {
+      const day = String(foils.date).slice(0, 10);
+      const real = /^\d{4}-\d{2}-\d{2}$/.test(day) && new Date(`${day}T00:00:00Z`).toISOString().slice(0, 10) === day;
+      if (!real) newErrors.date = "Enter a real date, for example 28/02/2026.";
+      else if (day > today) newErrors.date = "Date cannot be in the future.";
     }
     // UPS validation for all modes when creating/updating
     let missingUps = false;
@@ -1472,8 +1447,6 @@ export default function FoilsForm({ id: propId, isReadOnly = false, initialEditR
       newErrors.ups = invalidUpsMsg;
     }
 
-    if (!foils.status) newErrors.status = "Status is required.";
-
     // Trigger Send to Vendor validation when Send to Vendor = Yes
     if (activeSendPlate && !isRepeat) {
       const sendPlateValid = validateSendPlate();
@@ -1486,15 +1459,6 @@ export default function FoilsForm({ id: propId, isReadOnly = false, initialEditR
 
     setErrors(newErrors);
     return newErrors; // Return errors object for useFormSubmit
-  };
-
-  const handleAddVendor = () => {
-    if (!newVendorName.trim()) return;
-    const newVendor = { _id: newVendorName, vendorName: newVendorName };
-    setVendors([...vendors, newVendor]);
-    setFoils({ ...foils, vendorName: newVendorName });
-    setNewVendorName("");
-    setIsVendorOpen(false);
   };
 
   // Clean helper for ObjectId fields
@@ -1633,7 +1597,7 @@ export default function FoilsForm({ id: propId, isReadOnly = false, initialEditR
         return;
       }
       if (selectedJobCardIds.length === 0) {
-        setErrors({ jobCardNo: "At least one Job Card No must be selected." });
+        setErrors({ jobCardNo: "Job Card No is required." });
         return;
       }
 
@@ -1701,6 +1665,9 @@ export default function FoilsForm({ id: propId, isReadOnly = false, initialEditR
             ? { ...foils.emailRecipients, sendToVendor: true }
             : foils.emailRecipients,
           foilsStatus: "draft",
+          // Yes / No as the record has them; unknown is left out (an empty "" switched both sides off)
+          foilsFront: yesNoOnly(items[0]?.foilsFront) ?? yesNoOnly(foils.foilsFront),
+          foilsBack: yesNoOnly(items[0]?.foilsBack) ?? yesNoOnly(foils.foilsBack),
           jobCardNo: primaryJcId,
           pendingJobCardNo: items[0]?.pendingJobCardNo || (typeof firstRow?.jobCardNo === "string" && firstRow.jobCardNo !== "-" ? firstRow.jobCardNo : undefined),
           jobCardNos: allJobCardIds,
@@ -1810,11 +1777,11 @@ export default function FoilsForm({ id: propId, isReadOnly = false, initialEditR
     const topErrors = {};
 
     if (!foils.designerName) {
-      topErrors.designerName = "Designer Name must be selected.";
+      topErrors.designerName = "Designer Name is required.";
       hasTopErrors = true;
     }
     if (!foils.vendorName) {
-      topErrors.vendorName = "Vendor Name must be selected.";
+      topErrors.vendorName = "Vendor Name is required.";
       hasTopErrors = true;
     }
 
@@ -1826,14 +1793,14 @@ export default function FoilsForm({ id: propId, isReadOnly = false, initialEditR
     });
 
     if (!foils.emailRecipients?.sendToManual && !foils.emailRecipients?.sendToVendor) {
-      newErrors.emailRecipients = "Select at least one recipient (Vendor or Any Other(CC)).";
+      newErrors.emailRecipients = "Recipient is required: choose Vendor or Any Other(CC).";
     }
 
     if (foils.emailRecipients?.sendToManual) {
       const manualEmailVal = (foils.emailRecipients?.manualEmail || "").trim();
       const emailRegexStrict = /^[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}$/i;
       if (!manualEmailVal) {
-        newErrors.manualEmail = "Email address is required when Any Other(CC) is selected.";
+        newErrors.manualEmail = "Email address is required.";
       } else if (!emailRegexStrict.test(manualEmailVal)) {
         newErrors.manualEmail = "Invalid email address.";
       } else if (foils.emailRecipients?.sendToVendor) {
@@ -1858,9 +1825,9 @@ export default function FoilsForm({ id: propId, isReadOnly = false, initialEditR
 
     const driveUrl = foils.plateFileUrl?.trim();
     if (!driveUrl) {
-      newErrors.plateFileUrl = "Google Drive file link is required.";
-    } else if (!/https?:\/\/(?:www\.)?drive\.google\.com\//i.test(driveUrl)) {
-      newErrors.plateFileUrl = "Please enter a valid Google Drive file link.";
+      newErrors.plateFileUrl = "Google Drive link is required.";
+    } else if (!DRIVE_LINK.test(driveUrl)) {
+      newErrors.plateFileUrl = DRIVE_LINK_MESSAGE;
     }
 
     setSendPlateErrors(newErrors);
@@ -2120,13 +2087,13 @@ export default function FoilsForm({ id: propId, isReadOnly = false, initialEditR
           <SectionLayout>
             <VStack align="stretch" spacing={3} w="100%">
               {/* Job Card No Selection Field */}
-              <FormControl isRequired={!id} isInvalid={errors.jobCardNo} maxW={{ base: "100%", md: "480px" }}>
+              <FormControl isRequired={!id} isInvalid={errors.jobCardNo || errors.artWorkId || errors.productId} maxW={{ base: "100%", md: "480px" }}>
                 <CustomFormLabel>Job Card No</CustomFormLabel>
                 {!id ? (
                   <CustomMultiSelect
                     placeholder={pendingJobCardsLoading ? "Loading Job Cards..." : "Select Job Card No"}
                     isLoading={pendingJobCardsLoading}
-                    noOptionsMessage="No pending Job Cards available"
+                    noOptionsMessage={pendingError ? `Could not load the pending Job Cards: ${pendingError}` : "No pending Job Cards available"}
                     options={(pendingJobCards || []).filter(Boolean).map((j) => {
                       const parentId = String(j._id || j.id || "");
                       const details = Array.isArray(j.artWorkDetails) && j.artWorkDetails.length > 0
@@ -2230,7 +2197,7 @@ export default function FoilsForm({ id: propId, isReadOnly = false, initialEditR
                     }}
                   />
                 )}
-                {errors.jobCardNo && <FormErrorMessage>{errors.jobCardNo}</FormErrorMessage>}
+                {(errors.jobCardNo || errors.artWorkId || errors.productId) && <FormErrorMessage>{errors.jobCardNo || errors.artWorkId || errors.productId}</FormErrorMessage>}
               </FormControl>
 
               {/* Selected Job Cards Compact Details Table */}
@@ -2242,145 +2209,30 @@ export default function FoilsForm({ id: propId, isReadOnly = false, initialEditR
               {/* Vendor Name ΓÇö disabled when repeat */}
               <FormControl isRequired={!isRepeat} isInvalid={errors.vendorName}>
                 <CustomFormLabel>Vendor Name</CustomFormLabel>
-                <Menu
-                  isOpen={vendorMenuOpen && !isRepeat}
-                  onClose={() => { setVendorMenuOpen(false); setVendorSearch(""); }}
-                  isLazy
-                  matchWidth
+                <CustomSelect
+                  isLoading={dropdownsLoading}
+                  isSearchable
+                  placeholder="Select Vendor Name"
+                  value={typeof foils.vendorName === "object" ? (foils.vendorName?._id || "") : (foils.vendorName || "")}
+                  onChange={(e) => {
+                    const picked = vendors.find((v) => v._id === e.target.value);
+                    setFoils((prev) => ({ ...prev, vendorName: picked?._id || "", vendorLabel: picked?.vendorName || "", vendorEmail: picked?.vendorEmail || picked?.email || "" }));
+                    if (picked) clearError("vendorName");
+                  }}
+                  onAddNew={() => vendorModal.onOpen()}
+                  addNewLabel="Add New Vendor"
+                  isReadOnly={isReadOnly || isRepeat}
+                  isDisabled={isRepeat}
+                  style={{ height: "1.5rem", fontSize: "0.75rem" }}
                 >
-                  <MenuButton
-                    ref={vendorMenuButtonRef}
-                    as={Button}
-                    isDisabled={isReadOnly || isRepeat}   // ΓåÉ disabled on repeat
-                    width="100%"
-                    bg="transparent"
-                    _hover={{ bg: "transparent" }}
-                    _active={{ bg: "transparent" }}
-                    _expanded={{ bg: "transparent" }}
-                    _disabled={{
-                      opacity: 1, color: "black", bg: "gray.50",
-                      cursor: "not-allowed", borderColor: "#e2e8f0",
-                    }}
-                    rightIcon={<ChevronDownIcon color="gray.500" />}
-                    onClick={() => !isReadOnly && !isRepeat && setVendorMenuOpen((p) => !p)}
-                    onKeyDown={(e) => {
-                      if (e.key === "Enter" || e.key === " ") {
-                        e.preventDefault();
-                        !isReadOnly && !isRepeat && setVendorMenuOpen(true);
-                      }
-                    }}
-                    borderRadius="md"
-                    size="xs"
-                    border={errors.vendorName ? "1px solid red" : "1px solid #e2e8f0"}
-                    boxShadow={errors.vendorName ? "0px 0px 0px 1px #E53E3E" : ""}
-                    h="1.5rem"
-                    textAlign="left"
-                    justifyContent="flex-start"
-                    fontWeight="normal"
-                    fontSize="0.75rem"
-                    color={foils.vendorName ? "black" : "gray.400"}
-                    px={3}
-                  >
-                    <Text noOfLines={1} flex={1} textAlign="left">
-                      {vendors.find((o) => o._id === (typeof foils.vendorName === 'object' ? foils.vendorName?._id : foils.vendorName))?.vendorName ||
-                        foils.vendorLabel ||
-                        "Select Vendor Name"}
-                    </Text>
-                  </MenuButton>
-                  <Portal>
-                    <MenuList
-                      p={2} zIndex={1600} maxH="300px" overflowY="auto" minW="260px"
-                      sx={{
-                        "&::-webkit-scrollbar": { width: "4px" },
-                        "&::-webkit-scrollbar-thumb": { background: "#CBD5E0", borderRadius: "10px" },
-                      }}
-                    >
-                      <Input
-                        ref={searchInputRef}
-                        placeholder="Search vendor..."
-                        size="xs" mb={2} borderRadius="md"
-                        value={vendorSearch}
-                        autoFocus
-                        onClick={(e) => e.stopPropagation()}
-                        onChange={(e) => setVendorSearch(e.target.value)}
-                        onKeyDown={(e) => {
-                          if (e.key === "Tab") {
-                            vendorMenuButtonRef.current?.focus();
-                            setVendorMenuOpen(false);
-                          } else if (e.key === "ArrowDown") {
-                            e.preventDefault(); e.stopPropagation();
-                            if (filteredVendors.length > 0) itemRefs.current[0]?.focus();
-                          } else if (e.key === "Enter") {
-                            if (filteredVendors.length > 0) {
-                              const selected = filteredVendors[0];
-                              setFoils((prev) => ({ ...prev, vendorName: selected._id, vendorLabel: selected.vendorName, vendorEmail: selected.vendorEmail || selected.email || "" }));
-                              clearError("vendorName");
-                              setVendorMenuOpen(false); setVendorSearch("");
-                            }
-                          }
-                        }}
-                      />
-                      <MenuItem fontSize="xs" color="blue.500" fontWeight="medium"
-                        _hover={{ bg: "#275B9B", color: "white" }}
-                        _focus={{ bg: "#275B9B", color: "white" }}
-                        onClick={() => { setVendorMenuOpen(false); vendorModal.onOpen(); }}
-                        onKeyDown={(e) => {
-                          if (e.key === "Enter" || e.key === " ") {
-                            e.preventDefault();
-                            setVendorMenuOpen(false);
-                            vendorModal.onOpen();
-                          }
-                        }}
-                      >
-                        ➕ Add New Vendor
-                      </MenuItem>
-                      {filteredVendors.length === 0 && vendorSearch && (
-                        <Box p={2}><Text fontSize="xs" color="gray.500">No vendors found</Text></Box>
-                      )}
-                      {filteredVendors.map((v, index) => (
-                        <MenuItem
-                          key={v._id}
-                          ref={(el) => (itemRefs.current[index] = el)}
-                          fontSize="xs" borderRadius="sm"
-                          bg={v._id === foils.vendorName ? "blue.50" : undefined}
-                          fontWeight={v._id === foils.vendorName ? "semibold" : "normal"}
-                          color={v._id === foils.vendorName ? "blue.700" : "inherit"}
-                          _hover={{ bg: "#275B9B", color: "white" }}
-                          _focus={{ bg: "#275B9B", color: "white" }}
-                          onClick={() => {
-                            setFoils((prev) => ({ ...prev, vendorName: v._id, vendorLabel: v.vendorName, vendorEmail: v.vendorEmail || v.email || "" }));
-                            clearError("vendorName");
-                            setVendorMenuOpen(false); setVendorSearch("");
-                          }}
-                          onKeyDown={(e) => {
-                            if (e.key === "Enter" || e.key === " ") {
-                              e.preventDefault();
-                              setFoils((prev) => ({ ...prev, vendorName: v._id, vendorLabel: v.vendorName, vendorEmail: v.vendorEmail || v.email || "" }));
-                              clearError("vendorName");
-                              setVendorMenuOpen(false); setVendorSearch("");
-                            } else if (e.key === "ArrowDown") {
-                              e.preventDefault();
-                              if (index < filteredVendors.length - 1) itemRefs.current[index + 1]?.focus();
-                            } else if (e.key === "ArrowUp") {
-                              e.preventDefault();
-                              if (index === 0) searchInputRef.current?.focus();
-                              else itemRefs.current[index - 1]?.focus();
-                            }
-                          }}
-                        >
-                          <Box>
-                            <Text>{v.vendorName}</Text>
-                            {(v.vendorEmail || v.email) && (
-                              <Text fontSize="10px" opacity={0.8} mt="-2px">
-                                {v.vendorEmail || v.email}
-                              </Text>
-                            )}
-                          </Box>
-                        </MenuItem>
-                      ))}
-                    </MenuList>
-                  </Portal>
-                </Menu>
+                  {vendors.filter((v) => v.vendorName).map((v) => (
+                    <option key={v._id} value={v._id}>{v.vendorName}</option>
+                  ))}
+                  {/* A vendor already on the record stays shown even when the list no longer holds it */}
+                  {foils.vendorName && foils.vendorLabel && !vendors.some((v) => v._id === (typeof foils.vendorName === "object" ? foils.vendorName?._id : foils.vendorName)) && (
+                    <option value={typeof foils.vendorName === "object" ? foils.vendorName?._id : foils.vendorName}>{foils.vendorLabel}</option>
+                  )}
+                </CustomSelect>
                 {errors.vendorName && <FormErrorMessage>{errors.vendorName}</FormErrorMessage>}
               </FormControl>
 
@@ -2406,7 +2258,7 @@ export default function FoilsForm({ id: propId, isReadOnly = false, initialEditR
               </FormControl>
 
               {!id || isReadOnly ? (
-                <FormControl>
+                <FormControl isInvalid={!!errors.date}>
                   <CustomFormLabel>Date</CustomFormLabel>
                   <InputGroup>
                     <InputMask
@@ -2415,6 +2267,7 @@ export default function FoilsForm({ id: propId, isReadOnly = false, initialEditR
                       onChange={(e) => {
                         const stateVal = toStateDate(e.target.value);
                         setFoils({ ...foils, date: stateVal });
+                        if (errors.date) setErrors((prev) => { const next = { ...prev }; delete next.date; return next; });
                       }}
                       disabled={isReadOnly || isRepeat}
                     >
@@ -2466,10 +2319,14 @@ export default function FoilsForm({ id: propId, isReadOnly = false, initialEditR
                           pointerEvents: "none",
                           zIndex: -1,
                         }}
-                        onChange={(e) => setFoils({ ...foils, date: e.target.value })}
+                        onChange={(e) => {
+                          setFoils({ ...foils, date: e.target.value });
+                          if (errors.date) setErrors((prev) => { const next = { ...prev }; delete next.date; return next; });
+                        }}
                       />
                     </InputRightElement>
                   </InputGroup>
+                  {errors.date && <FormErrorMessage>{errors.date}</FormErrorMessage>}
                 </FormControl>
               ) : null}
 
@@ -2626,7 +2483,6 @@ export default function FoilsForm({ id: propId, isReadOnly = false, initialEditR
                                 document.getElementById("foilsImageInput")?.click();
                               }}
                               bg="gray.50"
-                              title={foils.foilsImage ? "Click to preview" : "Click to select image"}
                             >
                               <Image
                                 src={foils.foilsImage ? `${photoUrl}/${foils.foilsImage}` : noImage}
@@ -2677,22 +2533,21 @@ export default function FoilsForm({ id: propId, isReadOnly = false, initialEditR
                           <Input
                             id="foilsImageInput"
                             type="file"
-                            accept="image/*"
+                            accept="image/jpeg,image/png,image/webp,image/gif"
                             display="none"
                             onChange={async (e) => {
                               const file = e.target.files[0];
                               if (!file) return;
-                              if (file.size > 2 * 1024 * 1024) {
-                                showError("File too large", "Image size must be less than 2MB.");
-                                return;
-                              }
+                              const refuse = (text) => { setSendPlateErrors((prev) => ({ ...prev, foilsImage: text })); e.target.value = null; };
+                              if (!IMAGE_TYPES.includes(file.type)) return refuse("Foils Image must be a JPG, PNG, WebP or GIF picture.");
+                              if (file.size > 2 * 1024 * 1024) return refuse("Image size must be less than 2MB.");
                               try {
                                 const uploaded = await fileUpload(file, "foils");
                                 setFoils((prev) => ({ ...prev, foilsImage: uploaded[0] }));
                                 clearSendPlateError("foilsImage");
                               } catch (err) {
                                 console.error("Error uploading foils image", err);
-                                showError("Upload failed", err?.message || "Failed to upload image.");
+                                setSendPlateErrors((prev) => ({ ...prev, foilsImage: err?.message || "The image could not be uploaded." }));
                               }
                               e.target.value = null;
                             }}
@@ -2714,7 +2569,7 @@ export default function FoilsForm({ id: propId, isReadOnly = false, initialEditR
                               onChange={(e) => {
                                 const val = e.target.value;
                                 setFoils((prev) => ({ ...prev, plateFileUrl: val }));
-                                if (val.trim() && /https?:\/\/(?:www\.)?drive\.google\.com\//i.test(val.trim())) {
+                                if (val.trim() && DRIVE_LINK.test(val.trim())) {
                                   clearSendPlateError("plateFileUrl");
                                 }
                               }}
@@ -2845,7 +2700,7 @@ export default function FoilsForm({ id: propId, isReadOnly = false, initialEditR
                                   if (manualEmailVal && !emailRegexStrict.test(manualEmailVal)) {
                                     setSendPlateErrors((prev) => ({ ...prev, manualEmail: "Invalid email address." }));
                                   } else if (!manualEmailVal) {
-                                    setSendPlateErrors((prev) => ({ ...prev, manualEmail: "Email address is required when Any Other(CC) is selected." }));
+                                    // Empty: nothing said on Tab; the Send press says "Email address is required."
                                   } else {
                                     const vendorId = typeof foils.vendorName === 'object' ? foils.vendorName?._id : foils.vendorName;
                                     const selectedVendorFromList = vendors.find((v) => v._id === vendorId);

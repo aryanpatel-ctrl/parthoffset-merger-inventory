@@ -1,6 +1,6 @@
 import { useState, useEffect } from "react";
 import { useLocation } from "react-router-dom";
-import { HStack, Button, Tooltip } from "@chakra-ui/react";
+import { HStack, Button } from "@chakra-ui/react";
 import { useUser } from "../../../Admin/context/UserContext";
 import ListingLayout from "../../../Admin/layouts/ListingLayout";
 import { Helmet } from "react-helmet";
@@ -136,7 +136,6 @@ export default function PrintingPlate() {
                             }
                             const sentBadges = Array.from({ length: sentLogsCount }, (_, i) => `Sent ${i + 1}`);
                             return (
-                                <Tooltip label={`Plate sent to vendor ${sentLogsCount} time(s)`} hasArrow placement="top">
                                     <div className="flex flex-wrap gap-1 items-center">
                                         {sentBadges.map((label) => (
                                             <span key={label} style={{ color: "#38A169", fontSize: "11px", fontWeight: "bold", backgroundColor: "#E6FFFA", padding: "1px 6px", borderRadius: "4px" }}>
@@ -144,7 +143,6 @@ export default function PrintingPlate() {
                                             </span>
                                         ))}
                                     </div>
-                                </Tooltip>
                             );
                         },
                     },

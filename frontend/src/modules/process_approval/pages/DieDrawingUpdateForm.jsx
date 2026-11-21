@@ -1,5 +1,5 @@
 import _ from "../../../utils/lodashLite";
-import { useEffect, useState, useRef, useMemo } from "react";
+import { useEffect, useState, useMemo } from "react";
 import { useFormState } from "../../../hooks/useFormState.jsx";
 import { useMultipleDropdowns } from "../../../hooks/useDropdownData";
 import { useFormData } from "../../../hooks/useFormData";
@@ -185,6 +185,19 @@ const calculateTotalUps = (jobCardObj) => {
 };
 
 
+// The whole text is one Google Drive link (a word before it was accepted)
+const DRIVE_LINK = /^https?:\/\/(?:www\.)?drive\.google\.com\/\S+$/i;
+const DRIVE_LINK_MESSAGE = "Enter a valid Google Drive link.";
+const CDR_PDF = /\.(cdr|pdf)$/i;
+// A Drive link has no file name in it: the die drawing's name says it is a CDR or PDF (a link that itself ends so needs none)
+const fileNameError = (name, link) => {
+  const given = String(name || "").trim();
+  let path = "";
+  try { path = decodeURIComponent(new URL(link).pathname); } catch { path = ""; }
+  if (given) return CDR_PDF.test(given) ? "" : "File Name must end in .cdr or .pdf.";
+  return CDR_PDF.test(path) ? "" : "File Name is required.";
+};
+
 export default function DieDrawingForm({ id: propId, isReadOnly = false, initialEditReasons, onClose }) {
   const location = useLocation();
   const editReasons = initialEditReasons || location?.state?.editReasons;
@@ -265,13 +278,6 @@ export default function DieDrawingForm({ id: propId, isReadOnly = false, initial
   // Local state for vendors added inline (combined with hook data)
   const [addedVendors, setAddedVendors] = useState([]);
   const vendors = useMemo(() => [...rawVendors, ...addedVendors], [rawVendors, addedVendors]);
-  const [isVendorOpen, setIsVendorOpen] = useState(false);
-  const [newVendorName, setNewVendorName] = useState("");
-  const [vendorMenuOpen, setVendorMenuOpen] = useState(false);
-  const [vendorSearch, setVendorSearch] = useState("");
-  const searchInputRef = useRef(null);
-  const vendorMenuButtonRef = useRef(null);
-  const itemRefs = useRef([]);
   const [initialDieDrawing, setInitialDieDrawing] = useState(null);
   const isDirty = initialDieDrawing ? !_.isEqual(dieDrawing, initialDieDrawing) : false;
 
@@ -339,7 +345,6 @@ export default function DieDrawingForm({ id: propId, isReadOnly = false, initial
   }, [users, user, dieDrawing.designer, isReadOnly]);
 
   // === NEW: Send Plate action-specific state (separate from main form save) ===
-  const [plateFile, setPlateFile] = useState(null);
   const [sendPlateLoading, setSendPlateLoading] = useState(false);
   const [sendPlateErrors, setSendPlateErrors] = useState({});
 
@@ -347,9 +352,6 @@ export default function DieDrawingForm({ id: propId, isReadOnly = false, initial
   const [designerActionLoadingType, setDesignerActionLoadingType] = useState(null);
   const [designerActionErrors, setDesignerActionErrors] = useState({});
 
-  const filteredVendors = vendors.filter((v) =>
-    v.vendorName && (v.vendorName || "").toLowerCase().includes(vendorSearch.toLowerCase())
-  );
 
   const ensureCorrectionInfo = (info) => {
     return {
@@ -394,20 +396,11 @@ export default function DieDrawingForm({ id: propId, isReadOnly = false, initial
     return `${day}/${month}/${year} ${hours}:${minutes}`;
   };
 
-  useEffect(() => {
-    if (vendorMenuOpen) {
-      setTimeout(() => {
-        searchInputRef.current?.focus();
-      }, 0);
-    }
-  }, [vendorMenuOpen]);
-
   useFormData({
     id,
     fetchFn: dieDrawingService.getById,
     setLoading,
     setFormData: (respData) => {
-      console.log("VENDOR DATA CHECK:", respData.vendorName);
       const getArtworkNumberDisplay = (jobSheet) => {
         if (!jobSheet) return "-";
         const numbers = [];
@@ -685,6 +678,8 @@ export default function DieDrawingForm({ id: propId, isReadOnly = false, initial
         status: Number(data.status),
         vendorName: data.vendorName ? data.vendorName : null,
         designer: data.designer ? data.designer : null,
+        // The server reads the designer as designerName (an id); `designer` alone was never saved
+        designerName: data.designer ? (typeof data.designer === "object" ? data.designer._id : data.designer) : null,
         sendingDate: formatForServer(data.date),
 
         correctionInformation: {
@@ -725,15 +720,6 @@ export default function DieDrawingForm({ id: propId, isReadOnly = false, initial
   });
 
   const handleSubmit = () => submit(dieDrawing);
-
-  const handleAddVendor = () => {
-    if (!newVendorName.trim()) return;
-    const newVendor = { _id: newVendorName, vendorName: newVendorName };
-    setAddedVendors((prev) => [...prev, newVendor]);
-    setDieDrawing((prev) => ({ ...prev, vendorName: newVendorName, vendorLabel: newVendorName }));
-    setNewVendorName("");
-    setIsVendorOpen(false);
-  };
 
   const clearError = (field) => {
     setErrors((prev) => {
@@ -781,7 +767,7 @@ export default function DieDrawingForm({ id: propId, isReadOnly = false, initial
     const topErrors = {};
 
     if (!dieDrawing.designer) {
-      topErrors.designer = "Designer must be selected.";
+      topErrors.designer = "Designer is required.";
       hasTopErrors = true;
     } else {
       topErrors.designer = null;
@@ -790,7 +776,7 @@ export default function DieDrawingForm({ id: propId, isReadOnly = false, initial
 
 
     if (!dieDrawing.vendorName) {
-      topErrors.vendorName = "Vendor Name must be selected.";
+      topErrors.vendorName = "Vendor Name is required.";
       hasTopErrors = true;
     } else {
       topErrors.vendorName = null;
@@ -810,14 +796,14 @@ export default function DieDrawingForm({ id: propId, isReadOnly = false, initial
     });
 
     if (!dieDrawing.emailRecipients.sendToManual && !dieDrawing.emailRecipients.sendToVendor) {
-      newErrors.emailRecipients = "Select at least one recipient (Vendor or Any Other(CC)).";
+      newErrors.emailRecipients = "Recipient is required: choose Vendor or Any Other(CC).";
     }
 
     if (dieDrawing.emailRecipients?.sendToManual) {
       const manualEmailVal = (dieDrawing.emailRecipients?.manualEmail || "").trim();
       const emailRegexStrict = /^[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}$/i;
       if (!manualEmailVal) {
-        newErrors.manualEmail = "Email address is required when Any Other(CC) is selected.";
+        newErrors.manualEmail = "Email address is required.";
       } else if (!emailRegexStrict.test(manualEmailVal)) {
         newErrors.manualEmail = "Invalid email address.";
       } else if (dieDrawing.emailRecipients?.sendToVendor) {
@@ -838,9 +824,12 @@ export default function DieDrawingForm({ id: propId, isReadOnly = false, initial
 
     const driveUrl = dieDrawing.plateFileUrl?.trim();
     if (!driveUrl) {
-      newErrors.plateFileUrl = "Google Drive file link is required.";
-    } else if (!/https?:\/\/(?:www\.)?drive\.google\.com\//i.test(driveUrl)) {
-      newErrors.plateFileUrl = "Please enter a valid Google Drive file link.";
+      newErrors.plateFileUrl = "Google Drive link is required.";
+    } else if (!DRIVE_LINK.test(driveUrl)) {
+      newErrors.plateFileUrl = DRIVE_LINK_MESSAGE;
+    } else {
+      const nameError = fileNameError(dieDrawing.plateFileName, driveUrl);
+      if (nameError) newErrors.plateFileName = nameError;
     }
 
     setSendPlateErrors(newErrors);
@@ -857,6 +846,8 @@ export default function DieDrawingForm({ id: propId, isReadOnly = false, initial
         plateRequirements: dieDrawing.plateRequirements || "",
         emailRecipients: dieDrawing.emailRecipients,
         plateFileUrl: dieDrawing.plateFileUrl,
+        // A Google Drive link carries no file name: the server needs it to know the file is a CDR or PDF
+        fileName: dieDrawing.plateFileName?.trim() || undefined,
         vendorName: typeof dieDrawing.vendorName === 'object' ? dieDrawing.vendorName?._id : dieDrawing.vendorName,
         vendorEmail: dieDrawing.vendorEmail,
         designer: typeof dieDrawing.designer === 'object' ? dieDrawing.designer?._id : dieDrawing.designer,
@@ -886,6 +877,7 @@ export default function DieDrawingForm({ id: propId, isReadOnly = false, initial
         plateStatus: res.data?.plateStatus || prev.plateStatus,
         sendPlate: res.data?.sendPlate || prev.sendPlate,
         plateFileUrl: "", // Reset to empty after sending as requested
+        plateFileName: "",
         plateRequirements: "", // Reset to empty after sending
         vendorEmail: res.data?.vendorName?.email || res.data?.vendorName?.concernPersonEmail || prev.vendorEmail,
         emailRecipients: {
@@ -966,14 +958,14 @@ export default function DieDrawingForm({ id: propId, isReadOnly = false, initial
       const topErrors = {};
 
       if (!dieDrawing.designer) {
-        topErrors.designer = "Designer must be selected.";
+        topErrors.designer = "Designer is required.";
         hasTopErrors = true;
       } else {
         topErrors.designer = null;
       }
 
       if (!dieDrawing.vendorName) {
-        topErrors.vendorName = "Vendor Name must be selected.";
+        topErrors.vendorName = "Vendor Name is required.";
         hasTopErrors = true;
       } else {
         topErrors.vendorName = null;
@@ -995,8 +987,11 @@ export default function DieDrawingForm({ id: propId, isReadOnly = false, initial
         errors.plateRequirements = `Comments are required in the Requirements box for ${action.toLowerCase()}.`;
       }
       const driveUrl = dieDrawing.plateFileUrl?.trim();
-      if (driveUrl && !/https?:\/\/(?:www\.)?drive\.google\.com\//i.test(driveUrl)) {
-        errors.plateFileUrl = "Please enter a valid Google Drive file link.";
+      if (driveUrl && !DRIVE_LINK.test(driveUrl)) {
+        errors.plateFileUrl = DRIVE_LINK_MESSAGE;
+      } else if (driveUrl) {
+        const nameError = fileNameError(dieDrawing.plateFileName, driveUrl);
+        if (nameError) errors.plateFileName = nameError;
       }
 
       if (hasTopErrors || Object.keys(errors).length > 0) {
@@ -1083,10 +1078,11 @@ export default function DieDrawingForm({ id: propId, isReadOnly = false, initial
             <CustomFormLabel>Reference Die Drawing ID</CustomFormLabel>
             <CustomInput
               placeholder="Enter Reference ID"
+              maxLength={100}
               isEmojiBlocked={false}
               value={dieDrawing.reference || ""}
               onChange={(e) => {
-                const val = e.target.value.replace(/(\u00a9|\u00ae|[\u2000-\u3300]|\ud83c[\ud000-\udfff]|\ud83d[\ud000-\udfff]|\ud83e[\ud000-\udfff])/g, "");
+                const val = e.target.value.replace(/\p{Extended_Pictographic}/gu, "");
                 setDieDrawing((prev) => ({ ...prev, reference: val }));
               }}
               isReadOnly={isReadOnly}
@@ -1160,178 +1156,30 @@ export default function DieDrawingForm({ id: propId, isReadOnly = false, initial
 
           <FormControl isRequired={dieDrawing.mode !== "repeat"} isInvalid={errors.vendorName}>
             <CustomFormLabel>Vendor Name</CustomFormLabel>
-            <Menu
-              isOpen={vendorMenuOpen}
-              onOpen={() => !(isReadOnly || dieDrawing.mode === "repeat") && setVendorMenuOpen(true)}
-              onClose={() => {
-                setVendorMenuOpen(false);
-                setVendorSearch("");
+            <CustomSelect
+              isLoading={dropdownsLoading}
+              isSearchable
+              placeholder="Select Vendor Name"
+              value={typeof dieDrawing.vendorName === "object" ? (dieDrawing.vendorName?._id || "") : (dieDrawing.vendorName || "")}
+              onChange={(e) => {
+                const picked = vendors.find((v) => v._id === e.target.value);
+                setDieDrawing((prev) => ({ ...prev, vendorName: picked?._id || "", vendorLabel: picked?.vendorName || "", vendorEmail: picked?.vendorEmail || picked?.email || "" }));
+                if (picked) clearError("vendorName");
               }}
-              isLazy
-              matchWidth
+              onAddNew={() => vendorModal.onOpen()}
+              addNewLabel="Add New Vendor"
+              isReadOnly={isReadOnly || dieDrawing.mode === "repeat"}
+              isDisabled={dieDrawing.mode === "repeat"}
+              style={{ height: "1.5rem", fontSize: "0.75rem" }}
             >
-              <MenuButton
-                ref={vendorMenuButtonRef}
-                as={Button}
-                isDisabled={isReadOnly || dieDrawing.mode === "repeat"}
-                width="100%"
-                bg="transparent"
-                _hover={{ bg: "transparent" }}
-                _active={{ bg: "transparent" }}
-                _expanded={{ bg: "transparent" }}
-                _disabled={{
-                  opacity: 1,
-                  color: "black",
-                  bg: "gray.50",
-                  cursor: "not-allowed",
-                  borderColor: "#e2e8f0",
-                }}
-                rightIcon={<ChevronDownIcon color="gray.500" />}
-                borderRadius="md"
-                size="xs"
-                border={errors.vendorName ? "1px solid red" : "1px solid #e2e8f0"}
-                boxShadow={errors.vendorName ? "0px 0px 0px 1px #E53E3E" : ""}
-                h="1.5rem"
-                textAlign="left"
-                justifyContent="flex-start"
-                fontWeight="normal"
-                fontSize="0.75rem"
-                color={dieDrawing.vendorName ? "black" : "gray.400"}
-                px={3}
-              >
-                <Text noOfLines={1} flex={1} textAlign="left">
-                  {vendors.find((o) => o._id === (typeof dieDrawing.vendorName === 'object' ? dieDrawing.vendorName?._id : dieDrawing.vendorName))?.vendorName ||
-                    dieDrawing.vendorLabel ||
-                    "Select Vendor Name"}
-                </Text>
-              </MenuButton>
-              <Portal>
-                <MenuList
-                  p={2}
-                  zIndex={1600}
-                  maxH="300px"
-                  overflowY="auto"
-                  minW="260px"
-                  sx={{
-                    "&::-webkit-scrollbar": { width: "4px" },
-                    "&::-webkit-scrollbar-thumb": {
-                      background: "#CBD5E0",
-                      borderRadius: "10px",
-                    },
-                  }}
-                >
-                  <Input
-                    ref={searchInputRef}
-                    placeholder="Search vendor..."
-                    size="xs"
-                    mb={2}
-                    borderRadius="md"
-                    value={vendorSearch}
-                    autoFocus
-                    onClick={(e) => e.stopPropagation()}
-                    onChange={(e) => setVendorSearch(e.target.value)}
-                    onKeyDown={(e) => {
-                      if (e.key === "Tab") {
-                        vendorMenuButtonRef.current?.focus();
-                        setVendorMenuOpen(false);
-                      } else if (e.key === "ArrowDown") {
-                        e.preventDefault();
-                        e.stopPropagation();
-                        if (filteredVendors.length > 0) {
-                          itemRefs.current[0]?.focus();
-                        }
-                      } else if (e.key === "Enter") {
-                        if (filteredVendors.length > 0) {
-                          const selected = filteredVendors[0];
-                          setDieDrawing((prev) => ({
-                            ...prev,
-                            vendorName: selected._id,
-                            vendorLabel: selected.vendorName,
-                            vendorEmail: selected.vendorEmail || selected.email || ""
-                          }));
-                          setVendorMenuOpen(false);
-                          setVendorSearch("");
-                        }
-                      }
-                    }}
-                  />
-                  <MenuItem
-                    fontSize="xs"
-                    color="blue.500"
-                    fontWeight="medium"
-                    _hover={{ bg: "#275B9B", color: "white" }}
-                    _focus={{ bg: "#275B9B", color: "white" }}
-                    onClick={() => {
-                      setVendorMenuOpen(false);
-                      vendorModal.onOpen();
-                    }}
-                    onKeyDown={(e) => {
-                      if (e.key === "Enter" || e.key === " ") {
-                        e.preventDefault();
-                        setVendorMenuOpen(false);
-                        vendorModal.onOpen();
-                      }
-                    }}
-                  >
-                    ➕ Add New Vendor
-                  </MenuItem>
-                  {filteredVendors.length === 0 && vendorSearch && (
-                    <Box p={2}>
-                      <Text fontSize="xs" color="gray.500">No vendors found</Text>
-                    </Box>
-                  )}
-                  {filteredVendors.map((v, index) => (
-                    <MenuItem
-                      key={v._id}
-                      ref={(el) => (itemRefs.current[index] = el)}
-                      fontSize="xs"
-                      borderRadius="sm"
-                      bg={v._id === dieDrawing.vendorName ? "blue.50" : undefined}
-                      fontWeight={v._id === dieDrawing.vendorName ? "semibold" : "normal"}
-                      color={v._id === dieDrawing.vendorName ? "blue.700" : "inherit"}
-                      _hover={{ bg: "#275B9B", color: "white" }}
-                      _focus={{ bg: "#275B9B", color: "white" }}
-                      onClick={() => {
-                        setDieDrawing((prev) => ({ ...prev, vendorName: v._id, vendorLabel: v.vendorName, vendorEmail: v.vendorEmail || v.email || "" }));
-                        clearError("vendorName");
-                        setVendorMenuOpen(false);
-                        setVendorSearch("");
-                      }}
-                      onKeyDown={(e) => {
-                        if (e.key === "Enter" || e.key === " ") {
-                          e.preventDefault();
-                          setDieDrawing((prev) => ({ ...prev, vendorName: v._id, vendorLabel: v.vendorName, vendorEmail: v.vendorEmail || v.email || "" }));
-                          clearError("vendorName");
-                          setVendorMenuOpen(false);
-                          setVendorSearch("");
-                        } else if (e.key === "ArrowDown") {
-                          e.preventDefault();
-                          if (index < filteredVendors.length - 1) {
-                            itemRefs.current[index + 1]?.focus();
-                          }
-                        } else if (e.key === "ArrowUp") {
-                          e.preventDefault();
-                          if (index === 0) {
-                            searchInputRef.current?.focus();
-                          } else {
-                            itemRefs.current[index - 1]?.focus();
-                          }
-                        }
-                      }}
-                    >
-                      <Box>
-                        <Text>{v.vendorName}</Text>
-                        {(v.vendorEmail || v.email) && (
-                          <Text fontSize="10px" opacity={0.8} mt="-2px">
-                            {v.vendorEmail || v.email}
-                          </Text>
-                        )}
-                      </Box>
-                    </MenuItem>
-                  ))}
-                </MenuList>
-              </Portal>
-            </Menu>
+              {vendors.filter((v) => v.vendorName).map((v) => (
+                <option key={v._id} value={v._id}>{v.vendorName}</option>
+              ))}
+              {/* A vendor already on the record stays shown even when the list no longer holds it */}
+              {dieDrawing.vendorName && dieDrawing.vendorLabel && !vendors.some((v) => v._id === (typeof dieDrawing.vendorName === "object" ? dieDrawing.vendorName?._id : dieDrawing.vendorName)) && (
+                <option value={typeof dieDrawing.vendorName === "object" ? dieDrawing.vendorName?._id : dieDrawing.vendorName}>{dieDrawing.vendorLabel}</option>
+              )}
+            </CustomSelect>
             {errors.vendorName && (
               <FormErrorMessage>{errors.vendorName}</FormErrorMessage>
             )}
@@ -1392,7 +1240,8 @@ export default function DieDrawingForm({ id: propId, isReadOnly = false, initial
                     dieDrawingStatus: e.target.value,
                   }))
                 }
-                isReadOnly={isReadOnly}
+                // Shown only: the server sets it (Complete when the designer approves); a choice here was never kept
+                 isReadOnly
                 style={{ height: "1.5rem", fontSize: "0.75rem" }}
               >
                 <option value="pending">Pending</option>
@@ -1494,7 +1343,7 @@ export default function DieDrawingForm({ id: propId, isReadOnly = false, initial
                           onChange={(e) => {
                             const val = e.target.value;
                             setDieDrawing((prev) => ({ ...prev, plateFileUrl: val }));
-                            if (val.trim() && /https?:\/\/(?:www\.)?drive\.google\.com\//i.test(val.trim())) {
+                            if (val.trim() && DRIVE_LINK.test(val.trim())) {
                               clearSendPlateError("plateFileUrl");
                             }
                           }}
@@ -1503,6 +1352,30 @@ export default function DieDrawingForm({ id: propId, isReadOnly = false, initial
                         />
                         {sendPlateErrors.plateFileUrl && (
                           <FormErrorMessage>{sendPlateErrors.plateFileUrl}</FormErrorMessage>
+                        )}
+                      </FormControl>
+
+                      <FormControl isInvalid={sendPlateErrors.plateFileName}>
+                        <CustomFormLabel>
+                          File Name (.cdr / .pdf){" "}
+                          {!["Approved", "Rejected", "Vendor Response Received", "Need Corrections"].includes(dieDrawing.plateStatus) && (
+                            <Text as="span" color="red.500">*</Text>
+                          )}
+                        </CustomFormLabel>
+                        <CustomInput
+                          placeholder="For example: die-1001.cdr"
+                          maxLength={200}
+                          value={dieDrawing.plateFileName || ""}
+                          onChange={(e) => {
+                            const val = e.target.value;
+                            setDieDrawing((prev) => ({ ...prev, plateFileName: val }));
+                            if (CDR_PDF.test(val.trim())) clearSendPlateError("plateFileName");
+                          }}
+                          isReadOnly={isReadOnly}
+                          style={{ height: "1.5rem", fontSize: "0.75rem" }}
+                        />
+                        {sendPlateErrors.plateFileName && (
+                          <FormErrorMessage>{sendPlateErrors.plateFileName}</FormErrorMessage>
                         )}
                       </FormControl>
                     </VStack>
@@ -1601,7 +1474,7 @@ export default function DieDrawingForm({ id: propId, isReadOnly = false, initial
                                   if (manualEmailVal && !emailRegexStrict.test(manualEmailVal)) {
                                     setSendPlateErrors((prev) => ({ ...prev, manualEmail: "Invalid email address." }));
                                   } else if (!manualEmailVal) {
-                                    setSendPlateErrors((prev) => ({ ...prev, manualEmail: "Email address is required when Any Other(CC) is selected." }));
+                                    // Empty: nothing said on Tab; the Send press says "Email address is required."
                                   } else {
                                     const vendorId = typeof dieDrawing.vendorName === 'object' ? dieDrawing.vendorName?._id : dieDrawing.vendorName;
                                     const selectedVendorFromList = vendors.find((v) => v._id === vendorId);
