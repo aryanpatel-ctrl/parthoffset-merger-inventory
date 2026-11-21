@@ -64,11 +64,11 @@ export default function GangJobDoc() {
     const cardId = made?.data?.jobCard?._id;
     if (cardId) navigate(`/admin/job-card-generate/view/${cardId}`);
   };
+  // A refusal is said inside the dialog, with what was typed kept (rethrow), not as a toast behind it
   const answer = async (reason) => {
-    const done = asking === "reject"
-      ? await post("decide", { decision: "reject", comment: reason }, `${job.number} is sent back`, "Not sent back")
-      : await post("cancel", { reason }, `${job.number} is cancelled`, "Not cancelled");
-    if (done) setAsking(null);
+    if (asking === "reject") await act(() => apiClient.post(`/gang-jobs/${id}/decide`, { decision: "reject", comment: reason }), `${job.number} is sent back`, "Not sent back", { rethrow: true });
+    else await act(() => apiClient.post(`/gang-jobs/${id}/cancel`, { reason }), `${job.number} is cancelled`, "Not cancelled", { rethrow: true });
+    setAsking(null);
   };
 
   const draft = job.status === "draft";

@@ -11,7 +11,6 @@ import {
   ModalHeader,
   ModalBody,
   ModalFooter,
-  Tooltip,
   Box,
   Text,
   Table,
@@ -653,18 +652,6 @@ export default function JobSheetPreparation() {
               });
 
               return (
-                <Tooltip
-                  label={
-                    !isComplete && row.status !== 2
-                      ? !isAllReady
-                        ? "all artworks must be approved"
-                        : isApprovalPending
-                          ? "all artworks must be approved"
-                          : ""
-                      : ""
-                  }
-                  isDisabled={isComplete || (isAllReady && !isApprovalPending)}
-                >
                   <Box>
                     <CustomButton
                       size="xs"
@@ -688,7 +675,6 @@ export default function JobSheetPreparation() {
                       {isComplete ? "Complete" : "Pending"}
                     </CustomButton>
                   </Box>
-                </Tooltip>
               );
             },
           },
@@ -738,22 +724,6 @@ export default function JobSheetPreparation() {
               // Show "Create Job Card" button if not already done
               if (!isDone && row.status !== 2) {
                 return (
-                  <Tooltip
-                    label={
-                      !isComplete
-                        ? "Job Sheet Status must be Complete"
-                        : isApprovalPending
-                          ? "Approval Pending for associated ArtWorks"
-                          : !isAllReady
-                            ? "All Artworks must be approved"
-                            : ""
-                    }
-                    isDisabled={
-                      isComplete &&
-                      !isApprovalPending &&
-                      isAllReady
-                    }
-                  >
                     <Box>
                       <CustomButton
                         size="xs"
@@ -776,7 +746,6 @@ export default function JobSheetPreparation() {
                         {isApprovalPending ? "Approval Pending" : "Job Card"}
                       </CustomButton>
                     </Box>
-                  </Tooltip>
                 );
               }
 

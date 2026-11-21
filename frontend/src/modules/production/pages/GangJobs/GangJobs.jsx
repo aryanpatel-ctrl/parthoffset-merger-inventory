@@ -102,10 +102,10 @@ export default function GangJobs() {
                 : r.sheetNumber),
             },
             { name: "Date", value: "createdAt", width: "85px", render: (r) => formatDate(r.createdAt) },
-            { name: "Client", value: (r) => (r.clientNames || []).join(", "), render: (r) => <Text fontSize="11px" noOfLines={2} maxW="18rem" whiteSpace="normal" title={(r.clientNames || []).join(", ")}>{(r.clientNames || []).join(", ") || "-"}</Text> },
+            { name: "Client", value: (r) => (r.clientNames || []).join(", "), render: (r) => <Text fontSize="11px" noOfLines={2} maxW="18rem" whiteSpace="normal">{(r.clientNames || []).join(", ") || "-"}</Text> },
             {
               name: "Products", value: "products", render: (r) => (
-                <Text fontSize="11px" noOfLines={2} maxW="18rem" whiteSpace="normal" title={(r.productNames || []).join(", ")}>{`${r.products} products: ${(r.productNames || []).join(", ")}`}</Text>
+                <Text fontSize="11px" noOfLines={2} maxW="18rem" whiteSpace="normal">{`${r.products} products: ${(r.productNames || []).join(", ")}`}</Text>
               ),
             },
             {

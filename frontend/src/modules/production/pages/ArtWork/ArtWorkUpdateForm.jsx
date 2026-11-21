@@ -79,6 +79,8 @@ const resolveAnnotationUrl = (path) => {
 
 // The links the server accepts for a design (the same pattern as the backend's checkDesign): Drive files and folders, Docs, Sheets, Slides
 const DRIVE_LINK = /^https?:\/\/((drive\.google\.com\/(file\/d\/|drive\/folders\/|drive\/u\/\d+\/folders\/|open))|(docs\.google\.com\/(document\/d\/|spreadsheets\/d\/|presentation\/d\/)))/i;
+// A designer is a user whose role holds Art Work > Update (not a role named "Designer"): an empty list says how to fill it
+const DESIGNER_EMPTY = "No designer yet: give a role the Art Work Update right, then assign it to a user.";
 const DRIVE_LINK_MESSAGE = "Enter a Google Drive file or folder link (https://drive.google.com/...).";
 
 export default function ArtWorkUpdateForm({ id: propId, isReadOnly = false, onClose }) {
@@ -2207,6 +2209,7 @@ export default function ArtWorkUpdateForm({ id: propId, isReadOnly = false, onCl
                     <CustomFormLabel>Designer Name</CustomFormLabel>
                     <CustomSelect isLoading={dropdownsLoading}
                       placeholder="Select Designer Name"
+                      noOptionsMessage={DESIGNER_EMPTY}
                       value={artWork.sendForApproval?.designerName || ""}
                       isReadOnly={effectiveIsReadOnly}
                       onChange={(e) => {
@@ -2388,6 +2391,7 @@ export default function ArtWorkUpdateForm({ id: propId, isReadOnly = false, onCl
                       <CustomFormLabel>Designer Name</CustomFormLabel>
                       <CustomSelect isLoading={dropdownsLoading}
                         placeholder="Select Designer Name"
+                        noOptionsMessage={DESIGNER_EMPTY}
                         value={artWork.sendForApproval?.designerName || ""}
                         isReadOnly={effectiveIsReadOnly}
                         onChange={(e) => {
@@ -3219,6 +3223,7 @@ export default function ArtWorkUpdateForm({ id: propId, isReadOnly = false, onCl
                             <CustomFormLabel>Designer Name</CustomFormLabel>
                             <CustomSelect isLoading={dropdownsLoading}
                               placeholder="Select Designer Name"
+                              noOptionsMessage={DESIGNER_EMPTY}
                               value={info.designerName || ""}
                               isReadOnly={effectiveIsReadOnly}
                               onChange={(e) => {
@@ -3505,6 +3510,7 @@ export default function ArtWorkUpdateForm({ id: propId, isReadOnly = false, onCl
                             <CustomFormLabel>Designer Name</CustomFormLabel>
                             <CustomSelect isLoading={dropdownsLoading}
                               placeholder="Select Designer Name"
+                              noOptionsMessage={DESIGNER_EMPTY}
                               value={
                                 artWork.correctionInformation?.receivedDesinerName ||
                                 ""
