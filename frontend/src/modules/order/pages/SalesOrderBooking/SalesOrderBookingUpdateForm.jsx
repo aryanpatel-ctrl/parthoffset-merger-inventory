@@ -1,7 +1,7 @@
 //salesorderbookingupdateform.jsx
 
 import { Helmet } from "react-helmet";
-import { salesOrderBookingService, bindingService, pestingService, inkAndChemicalService } from "../../../../api/services";
+import { salesOrderBookingService, laminationService, bindingService, pestingService, inkAndChemicalService } from "../../../../api/services";
 import { useFormState } from "../../../../hooks/useFormState.jsx";
 import { useFormData } from "../../../../hooks/useFormData";
 import { useFormSubmit } from "../../../../hooks/useFormSubmit";
@@ -93,11 +93,6 @@ const formatRate = (val) => {
 };
 /** The order's reasons for a rate other than the product's (the server's RATE_CHANGE_REASONS) */
 const RATE_REASONS = ["Price Hike", "GSM Change", "Paper Change", "Process Change", "Other"];
-
-// The process names offered on the form (owner 2026-11-21: fixed here for now; the masters can drive them later).
-// The server keeps each by name and creates it in its master the first time a booking uses it.
-const SOB_COATINGS = ["Dripoff", "Uv-Matte", "Uv-GLOSS", "Matt Aqvas", "Gloss Aqvas"];
-const SOB_LAMINATIONS = ["Gloss", "Gloss Thermal", "Matte", "Matte Thermal", "Silver", "Golden", "Pearl", "3D Silver", "3D Transparent", "Velvet"];
 
 const LAMINATION_PARENT_NAMES = ["Silver", "3D Silver"];
 const LAMINATION_DEPENDENT_NAMES = ["Gloss Thermal", "Matte Thermal", "Velvet"];
@@ -238,6 +233,7 @@ export default function SalesOrderBookingUpdateForm({ id: propId, isReadOnly = f
     return uniqueCategories.sort((a, b) => (a.name || "").toLowerCase().localeCompare((b.name || "").toLowerCase()));
   }, [rawCategories]);
 
+  const [isLaminationOpen, setIsLaminationOpen] = useState(false);
   const [isPestingOpen, setIsPestingOpen] = useState(false);
   const [salesOrderBooking, setSalesOrderBooking] = useState({
     status: "1",
@@ -595,7 +591,7 @@ export default function SalesOrderBookingUpdateForm({ id: propId, isReadOnly = f
     const labels = [];
     coatings.forEach((c) => {
       if (typeof c === "object" && c !== null) {
-        ids.push(c.name || normalizeId(c._id || c));
+        ids.push(normalizeId(c._id || c));
         labels.push(c.name || "");
       } else if (c) {
         ids.push(String(c));
@@ -1189,7 +1185,8 @@ export default function SalesOrderBookingUpdateForm({ id: propId, isReadOnly = f
 
     const coatingsNames = (salesOrderBooking.frontCoating || []).map(id => {
       if (typeof id === "object" && id !== null) return id.name || "";
-      return String(id || "");
+      const found = (coatings || []).find(c => String(c._id) === String(id));
+      return found?.name || "";
     }).filter(Boolean);
     if (coatingsNames.length > 0) list.push({ label: "Coating", value: coatingsNames.join(", ") });
 
@@ -1229,7 +1226,8 @@ export default function SalesOrderBookingUpdateForm({ id: propId, isReadOnly = f
 
     const coatingsNames = (salesOrderBooking.backCoating || []).map(id => {
       if (typeof id === "object" && id !== null) return id.name || "";
-      return String(id || "");
+      const found = (coatings || []).find(c => String(c._id) === String(id));
+      return found?.name || "";
     }).filter(Boolean);
     if (coatingsNames.length > 0) list.push({ label: "Coating", value: coatingsNames.join(", ") });
 
@@ -2719,6 +2717,25 @@ export default function SalesOrderBookingUpdateForm({ id: propId, isReadOnly = f
 
       {/* ---- All Modals ---- */}
       <CustomModal
+        isOpen={isLaminationOpen}
+        onClose={() => setIsLaminationOpen(false)}
+        onSubmit={async (name) => {
+          try {
+            const response = await laminationService.create({ name, status: 1 });
+            if (response.status === true) {
+              setLaminationsState((prev) => [...prev, response.data.data]);
+              setIsLaminationOpen(false);
+            }
+          } catch (error) {
+            // Silently handled
+          }
+        }}
+        modelName="Lamination"
+        textLabel="Lamination Name"
+        placeHolder="Enter Lamination Name"
+      />
+
+      <CustomModal
         isOpen={isPestingOpen}
         onClose={() => setIsPestingOpen(false)}
         onSubmit={async (name) => {
@@ -3188,7 +3205,7 @@ export default function SalesOrderBookingUpdateForm({ id: propId, isReadOnly = f
                       {/* ===== Coating ===== */}
                       <Box mb={2}>
                         <Text fontWeight="bold" fontSize="md" color="#275B9B" mb={2} mt={2}>Coating</Text>
-                        {SOB_COATINGS.map(name => ({ _id: name, name })).map(coating => {
+                        {(coatings || []).filter(c => c.name?.toLowerCase() !== "no").map(coating => {
                           const fc = (salesOrderBooking.frontCoating || []).includes(coating._id);
                           const bc = (salesOrderBooking.backCoating || []).includes(coating._id);
                           return (
@@ -3230,9 +3247,13 @@ export default function SalesOrderBookingUpdateForm({ id: propId, isReadOnly = f
                       <Box mb={2}>
                         <Text fontWeight="bold" fontSize="md" color="#275B9B" mb={2} mt={2}>Lamination</Text>
                         {(() => {
-                          const STATIC = SOB_LAMINATIONS;
+                          const STATIC = ["Gloss", "Gloss Thermal", "Matte", "Matte Thermal", "Silver", "Golden", "Pearl", "3D Silver", "3D Transparent", "Velvet"];
                           const isStaticBackCat = ["Brochure", "Catch Cover", "Box", "Label"].includes(selectedCategory?.name) || showConditionalBinding;
-                          const rows = SOB_LAMINATIONS.map(name => ({ name, _id: undefined }));
+                          const dynLam = (laminationsState || []).filter(l => l?.name);
+                          const rows = [
+                            ...STATIC.map(name => ({ name, _id: dynLam.find(l => l.name === name)?._id })),
+                            ...dynLam.filter(l => !STATIC.includes(l.name)).map(l => ({ name: l.name, _id: l._id })),
+                          ];
                           return rows.map(row => {
                             const frontValues = toArray(salesOrderBooking.frontLamination);
                             const backValues = toArray(salesOrderBooking.backLamination);
@@ -3311,6 +3332,15 @@ export default function SalesOrderBookingUpdateForm({ id: propId, isReadOnly = f
                             );
                           });
                         })()}
+                        {!isReadOnly && !["Brochure", "Catch Cover", "Box", "Label"].includes(selectedCategory?.name) && (
+                          <CustomButton
+                            style={{ height: "1.5rem", fontSize: "0.75rem" }}
+                            mt={2}
+                            onClick={() => setIsLaminationOpen(true)}
+                          >
+                            + Add New Lamination
+                          </CustomButton>
+                        )}
                         {errors.frontLamination && (
                           <Text color="red.500" fontSize="xs" mt={1}>{errors.frontLamination}</Text>
                         )}

@@ -317,20 +317,13 @@ Tested in real Chrome on a throwaway server; every number below was seen on scre
 - **After:** "Ink Chemical is required." (form check, Process Selection **Save**, front and back).
 - **Safety check done:** Pantone ticked and Save pressed: the new text appears in red under the field.
 
-### 8. "Lamination not found: add it to the lamination master first"
+### 8. Coating, Lamination, Pesting and Binding lists (put back as they were)
 
 - **Field:** Coating and Lamination (Process Selection), Pesting (Box), Binding
-- **Before:** Lamination always listed ten fixed names, coatings and the rest came partly from the masters. The server keeps only names that are in the master, so ticking a lamination the master lacked and pressing **Update** was refused: "Lamination Velvet not found: add it to the lamination master first" (confirmed: the server answers 400 with that text). Coating rows showed nothing at all while the Coating master was empty. A "+ Add New Lamination" button existed (hidden for Box, Brochure, Catch Cover and Label), and a name it added did not show until the page was reloaded.
-- **After (owner 2026-11-21: fixed lists for now, masters later):**
-  - Coating: Dripoff, Uv-Matte, Uv-GLOSS, Matt Aqvas, Gloss Aqvas.
-  - Lamination: Gloss, Gloss Thermal, Matte, Matte Thermal, Silver, Golden, Pearl, 3D Silver, 3D Transparent, Velvet.
-  - These lists are in the form (`SOB_COATINGS`, `SOB_LAMINATIONS`), always shown, with no dependence on the masters. Pesting and Binding stay as their fixed lists.
-  - **+ Add New Lamination** is removed (the button, its popup and its state).
-  - Backend (`compat/orders/sales/sales-input.ts`): a standard coating, lamination, pesting or binding name that the tenant's master does not hold yet is created in the master the first time a booking uses it (Dripoff is marked as needing its plate, as the master already does for "Drip Off"). Any other name is still refused with "add it to the … master first".
-  - Coatings are now kept by name on the form (as laminations already were), so a saved coating is ticked again after a reload.
-- **Why:** Owner asked for fixed coating and lamination lists and no add button, with the masters to drive them in the future.
-- **Safety check done:** Real Chrome with an empty Coating master: all 5 coatings and 10 laminations listed, no add button, no "No laminations" hint; ticked Dripoff, Uv-GLOSS, Velvet and Side+Bottom, Update saved (PUT 200), the master then held them, and after a reload they were still ticked. The existing specs that tick process options on a booking (process-types, sob-rate, sob-approval, product-specs, order-increase) pass. Four Job Sheet PDF-upload specs (gang-jobs 49 and 112, job-sheet-ink 49 and 79) fail both with and without this change.
-- **To do later (owner):** when the masters should drive these lists, read the names from the Lamination / Coating masters again and give the master pages the add buttons.
+- **Before / After:** Owner 2026-11-21 asked for these lists to be fixed in the form, then asked for them back exactly as they were so the masters can drive them later. They are as they were: Coating comes from the Coating master, Lamination shows its ten standard names plus any the Lamination master adds, **+ Add New Lamination** is there again (hidden for Box, Brochure, Catch Cover and Label), and the server again keeps only names that are in the master ("add it to the … master first" for any other).
+- **Kept from this round:** clicking a process name ticks its box (item 6) and "Ink Chemical is required." (item 7); these do not depend on where the lists come from.
+- **Why:** Owner wants to build the masters for these later and keep this part untouched until then.
+- **Safety check done:** the form and the server file match their state before the fixed-list change; see the build result.
 
 ---
 
