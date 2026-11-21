@@ -11,8 +11,9 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { Helmet } from "react-helmet";
 import {
   Box, Checkbox, Flex, FormControl, IconButton, Input, Modal, ModalBody, ModalCloseButton, ModalContent, ModalFooter, ModalHeader, ModalOverlay, Select, SimpleGrid,
-  Spinner, Table, Tbody, Td, Text, Th, Thead, Tr, useToast,
+  Spinner, Table, Tbody, Td, Text, Th, Thead, Tr,
 } from "@chakra-ui/react";
+import { useStyledToast as useToast } from "../../../../hooks/useCustomToast";
 import { FiTrash2 } from "react-icons/fi";
 import apiClient from "../../../../api/client";
 import { CustomButton, CustomFormLabel, CustomMultiSelect } from "../../../../shared/components/forms";

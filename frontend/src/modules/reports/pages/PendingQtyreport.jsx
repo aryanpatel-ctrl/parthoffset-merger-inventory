@@ -32,11 +32,11 @@ import {
     InputGroup,
     InputRightElement,
     useDisclosure,
-    useToast,
     Radio,
     RadioGroup,
     Stack,
 } from "@chakra-ui/react";
+import { useStyledToast as useToast } from "../../../hooks/useCustomToast";
 import { CalendarIcon } from "@chakra-ui/icons";
 import InputMask from "react-input-mask";
 import CustomFormLabel from "../../../shared/components/forms/CustomFormLabel";

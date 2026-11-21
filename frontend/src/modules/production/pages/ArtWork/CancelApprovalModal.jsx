@@ -16,9 +16,9 @@ import {
   FormLabel,
   FormErrorMessage,
   Badge,
-  useToast,
   Divider,
 } from "@chakra-ui/react";
+import { useStyledToast as useToast } from "../../../../hooks/useCustomToast";
 import { FaExclamationTriangle } from "react-icons/fa";
 import CustomMultiSelect from "../../../../shared/components/forms/CustomMultiSelect";
 import { artWorkService } from "../../../../api/services";

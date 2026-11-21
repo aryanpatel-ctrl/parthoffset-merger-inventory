@@ -5,8 +5,8 @@ import {
   AlertIcon,
   AlertTitle,
   Box,
-  useToast,
 } from "@chakra-ui/react";
+import { useStyledToast as useToast } from "../../hooks/useCustomToast";
 import { useLoaderActions } from "./LaderContext";
 import { errorMessageFor, isNetworkError, NETWORK_ERROR_MESSAGE } from "../../api/httpErrors";
 

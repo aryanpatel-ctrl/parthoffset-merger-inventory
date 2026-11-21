@@ -23,11 +23,11 @@ import {
   Badge,
   SimpleGrid,
   Divider,
-  useToast,
   Image,
   Spinner,
   Button,
 } from "@chakra-ui/react";
+import { useStyledToast as useToast } from "../../../hooks/useCustomToast";
 import {
   FiPlus,
   FiTrash2,
