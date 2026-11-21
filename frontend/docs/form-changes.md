@@ -387,6 +387,38 @@ Tested in real Chrome on a throwaway server. Held already through the shared par
 
 ---
 
+## Order Received: the same look as Sales Order Booking and Art Work (2026-11-22)
+
+Owner asked for Order Received to look and read like the other pages (screenshots of the Create, Update, View and list pages were the reference). The server, the checks and the messages are unchanged: only where things sit and what they are called.
+
+### 1. The list
+
+- **Before:** Pending, Complete, Dispatched, Cancelled and All tabs; columns Order No, PO No, Date, Client, Product, Category, Quantity, Job Type, Due, Order Status; View opened the order's own page; a "Repeat an order" button beside Create.
+- **After:** the Sales Order Booking / Art Work list: search, All Categories, All Paper Types, **Pending | Completed** (Completed also holds the dispatched orders, shown as "Dispatched"), Create. Columns in this order: Order No, Date, Client, Product, PO, Category, Qty, Job Type, Or Status. Each row's actions: View (the form, read-only, in a popup titled "View Details"), Edit (while pending) and Cancel. Create asks "New Job or Repeat Job" in a popup, as before the redesign.
+- **Why:** one list look for every order page.
+- **Safety check done:** Real Chrome: Pending and Completed show their own order each, the columns read as above. Cancelled orders are in neither tab (they were under Cancelled).
+
+### 2. The form: one grid, the same names and order as the screenshots
+
+- **Before:** four headed groups ("Customer and PO", "Product", "Quantity and delivery", "Notes") with the labels Order date, Product, Client, PO number, PO date, Received by, Category, Paper type, GSM, Artwork number, Quantity (pieces), In batches?, Deliver to, Extra notes, and a Delivery date line under ETC and a hint under Artwork number.
+- **After:** one grid in this order and with these names: Date, Products, Client Name, P.O. NO, P.O. Date, Order Mode, Category, Total Quantity, Is batch required?, Paper Type, Gsm, ArtWork Number, Delivery At, Extra Notes, ETC (Estimated Time of Completion), Comment; when editing or viewing, then Order Status, Created Date & Time, Created By. The two extra lines under the fields are gone. ETC is shown to everyone; only the Super Admin can change it (as the server already decides).
+- **Why:** the same field names and order as the other pages.
+- **Safety check done:** every required message is still under its own field in red, no toast; Tab from an open dropdown goes to the next field. These were re-checked after the move.
+
+### 3. Order Status back on the Update and View form
+
+- **Before:** the Update and View form had no Order Status (it was taken out on 2026-11-11), so an order could only be completed from its own page.
+- **After:** a Pending / Complete dropdown, as before 2026-11-11; it is locked in View and once the order is complete. The Active / Inactive box stays out. Choosing Complete and saving makes the Sales Order Booking, as the server does for the order's page.
+
+### 4. Buttons
+
+- **Before:** a bar fixed at the bottom with "Save", an unsaved-changes note, a list of problems after a refused Save, Ctrl+S, and "Discard changes?" when leaving with edits.
+- **After:** **Create Order** / **Update Order** and **Cancel** under the form, as on Sales Order Booking and Art Work. A refused press shows the messages under the fields. Not kept: the problems list in the bar, Ctrl+S and the "Discard changes?" question.
+- **Not changed:** after a saved change the page still goes to the order's own page (it opens from the flow links too); Cancel goes to the list.
+- **Specs:** `order-doc.spec.js` and `form-bar.spec.js` now check these screens.
+
+---
+
 ## All forms (shared)
 
 ### 1. Success toast shown at the top

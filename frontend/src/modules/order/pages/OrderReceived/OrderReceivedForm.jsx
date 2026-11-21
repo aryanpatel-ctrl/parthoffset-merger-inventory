@@ -6,7 +6,7 @@ import { useFormData } from "../../../../hooks/useFormData";
 import { useMultipleDropdowns } from "../../../../hooks/useDropdownData";
 import { useSearchParams } from "react-router-dom";
 import { Helmet } from "react-helmet";
-import { FormBar } from "../../../../shared/form";
+import { CreatedInfoFields } from "../../../../shared/components/forms";
 import FormLayout from "../../../../Admin/layouts/FormLayout";
 import SectionLayout from "../../../../Admin/layouts/SectionLayout";
 import {
@@ -73,15 +73,6 @@ import _ from "../../../../utils/lodashLite";
 import { useTheme } from "../../../../Admin/context/ThemeContext";
 import { useUser } from "../../../../Admin/context/UserContext";
 import { toDisplayDate, toStateDate, getToday, dayInIndia } from "../../../../utils/dateUtils";
-import { formatDate } from "../../../../shared/doc/format.js";
-
-/** An order is due its date plus its ETC days: worked out, on the server too, never kept */
-const deliveryDayOf = (date, etc) => {
-  const day = String(date || "").slice(0, 10);
-  const days = Number(etc);
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(day) || !days) return null;
-  return new Date(new Date(`${day}T00:00:00Z`).getTime() + days * 864e5).toISOString().slice(0, 10);
-};
 import { cleanNum } from "../../../../utils/numberUtils";
 import { focusNeighbour } from "../../../../utils/focusMove";
 import DropdownEmpty from "../../../../shared/components/forms/DropdownEmpty";
@@ -1674,168 +1665,9 @@ export default function OrderReceivedForm({ id: propId, isReadOnly: isReadOnlyPr
       </Helmet>
       <FormLayout>
         <SectionLayout>
-          <VStack align="stretch" spacing={0} w="100%">
-          <Text as="h2" fontSize="sm" fontWeight="semibold" color="fg.heading" w="100%" mt={1} mb={1} data-testid="order-form-customer">Customer and PO</Text>
           <SimpleGrid columns={{ base: 1, sm: 2, md: 3, lg: 4 }} spacing={2} w="100%">
-            <FormControl isRequired isInvalid={errors.client}>
-              <CustomFormLabel>Client</CustomFormLabel>
-              <InlineSearchSelect
-                isLoading={dropdownsLoading}
-                ref={clientsRef}
-                placeholder="Select Client Name"
-                value={orderReceived.client || ""}
-                populatedLabel={orderReceived.clientLabel || ""}
-                options={clientOptions}
-                isLoading={dropdownsLoading}
-                onChange={(value) => {
-                  setIsClientDisabled(false);
-                  setOrderReceived({
-                    ...orderReceived,
-                    client: value,
-                    // Reset delivery fields when client changes
-                    deliveryAt: "",
-                    deliveryAtAddress: "",
-                    consigneeName: "",
-                    consigneeAddress: "",
-                    consigneeGst: "",
-                  });
-                  // Reset factory selection state
-                  setSelectedFactoryName("");
-                  setSelectedFactoryOption("main");
-                }}
-                onAddNew={() => setIsClientOpen(true)}
-                addNewLabel="Add New Client Name"
-                isReadOnly={isReadOnly || isClientDisabled || (isRepeatJobMode && Boolean(orderReceived.client))}
-                isInvalid={!!errors.client}
-              />
-              {errors.client && (
-                <FormErrorMessage>{errors.client}</FormErrorMessage>
-              )}
-            </FormControl>
-            <FormControl isRequired isInvalid={errors.poNo}>
-              <CustomFormLabel>PO number</CustomFormLabel>
-              <CustomInput
-                placeholder="Enter P.O. NO"
-                value={orderReceived.poNo}
-                onChange={(e) => {
-                  const val = e.target.value.replace(/(\u00a9|\u00ae|[\u2000-\u3300]|\ud83c[\ud000-\udfff]|\ud83d[\ud000-\udfff]|\ud83e[\ud000-\udfff])/g, "");
-                  if (val.length <= 50) {
-                    setOrderReceived({
-                      ...orderReceived,
-                      poNo: val,
-                    });
-                    if (errors.poNo) setErrors({ ...errors, poNo: "" });
-                  }
-                }}
-                maxLength={50}
-                isReadOnly={isReadOnly}
-              />
-              {errors.poNo && (
-                <FormErrorMessage>{errors.poNo}</FormErrorMessage>
-              )}
-            </FormControl>
-            <FormControl isRequired isInvalid={errors.poDate}>
-              <CustomFormLabel>PO date</CustomFormLabel>
-              <InputGroup>
-                <InputMask
-                  mask="99/99/9999"
-                  value={toDisplayDate(orderReceived.poDate)}
-                  onChange={(e) => {
-                    const stateVal = toStateDate(e.target.value);
-                    setOrderReceived({
-                      ...orderReceived,
-                      poDate: stateVal,
-                    });
-                  }}
-                  disabled={isReadOnly}
-                >
-                  {(inputProps) => (
-                    <CustomInput
-                      {...inputProps}
-                      placeholder="DD/MM/YYYY"
-                      isReadOnly={isReadOnly}
-                      onKeyDown={(e) => {
-                        if (e.key === "Enter") {
-                          e.preventDefault();
-                          poDateInputRef.current?.showPicker();
-                        }
-                      }}
-                    />
-                  )}
-                </InputMask>
-                <InputRightElement h="1.5rem">
-                  <Box
-                    onClick={() => !isReadOnly && poDateInputRef.current?.showPicker()}
-                    cursor={isReadOnly ? "default" : "pointer"}
-                    display="flex"
-                    alignItems="center"
-                    justifyContent="center"
-                    h="100%"
-                    px={2}
-                    tabIndex={-1}
-                    aria-hidden="true"
-                  >
-                    <CalendarIcon color="gray.600" focusable={false} />
-                  </Box>
-                  <input
-                    type="date"
-                    ref={poDateInputRef}
-                    max={!id && /^\d{4}-\d{2}-\d{2}$/.test(orderReceived.date || "") && orderReceived.date < today ? orderReceived.date : today}
-                    min={threeMonthsAgoStr}
-                    tabIndex={-1}
-                    aria-hidden="true"
-                    style={{
-                      position: "absolute",
-                      top: 0,
-                      left: 0,
-                      opacity: 0,
-                      width: "100%",
-                      height: "100%",
-                      cursor: "pointer",
-                      pointerEvents: "none",
-                      zIndex: -1,
-                    }}
-                    onChange={(e) => {
-                      setOrderReceived({
-                        ...orderReceived,
-                        poDate: e.target.value,
-                      });
-                    }}
-                  />
-                </InputRightElement>
-              </InputGroup>
-              {errors.poDate && (
-                <FormErrorMessage color="red">{errors.poDate}</FormErrorMessage>
-              )}
-            </FormControl>
-            <FormControl isRequired isInvalid={errors.orderMode}>
-              <CustomFormLabel>Received by</CustomFormLabel>
-              <CustomSelect isLoading={dropdownsLoading}
-                placeholder="Select Order Mode"
-                value={orderReceived.orderMode || ""}
-                onChange={(e) => {
-                  setOrderReceived({
-                    ...orderReceived,
-                    orderMode: e.target.value,
-                  });
-                }}
-                isReadOnly={isReadOnly}
-              >
-                {orderModes?.map((o) => (
-                  <option key={o._id} value={o._id}>
-                    {o.name}
-                  </option>
-                ))}
-                {orderReceived.orderMode && !orderModes?.find(o => o._id === orderReceived.orderMode) && (
-                  <option value={orderReceived.orderMode}>{orderReceived.orderModeLabel || "Unknown Mode"}</option>
-                )}
-              </CustomSelect>
-              {errors.orderMode && (
-                <FormErrorMessage>{errors.orderMode}</FormErrorMessage>
-              )}
-            </FormControl>
             <FormControl isRequired isInvalid={errors.date}>
-              <CustomFormLabel>Order date</CustomFormLabel>
+              <CustomFormLabel>Date</CustomFormLabel>
               <InputGroup>
                 <InputMask
                   mask="99/99/9999"
@@ -1927,11 +1759,9 @@ export default function OrderReceivedForm({ id: propId, isReadOnly: isReadOnlyPr
                 <FormErrorMessage color="red">{errors.date}</FormErrorMessage>
               )}
             </FormControl>
-          </SimpleGrid>
-          <Text as="h2" fontSize="sm" fontWeight="semibold" color="fg.heading" w="100%" mt={3} mb={1} data-testid="order-form-product">Product</Text>
-          <SimpleGrid columns={{ base: 1, sm: 2, md: 3, lg: 4 }} spacing={2} w="100%">
+
             <FormControl isRequired isInvalid={errors.products}>
-              <CustomFormLabel>Product</CustomFormLabel>
+              <CustomFormLabel>Products</CustomFormLabel>
               <InlineSearchSelect
                 isLoading={dropdownsLoading}
                 ref={productsRef}
@@ -1988,6 +1818,168 @@ export default function OrderReceivedForm({ id: propId, isReadOnly: isReadOnlyPr
                 <FormErrorMessage>{errors.products}</FormErrorMessage>
               )}
             </FormControl>
+
+            <FormControl isRequired isInvalid={errors.client}>
+              <CustomFormLabel>Client Name</CustomFormLabel>
+              <InlineSearchSelect
+                isLoading={dropdownsLoading}
+                ref={clientsRef}
+                placeholder="Select Client Name"
+                value={orderReceived.client || ""}
+                populatedLabel={orderReceived.clientLabel || ""}
+                options={clientOptions}
+                isLoading={dropdownsLoading}
+                onChange={(value) => {
+                  setIsClientDisabled(false);
+                  setOrderReceived({
+                    ...orderReceived,
+                    client: value,
+                    // Reset delivery fields when client changes
+                    deliveryAt: "",
+                    deliveryAtAddress: "",
+                    consigneeName: "",
+                    consigneeAddress: "",
+                    consigneeGst: "",
+                  });
+                  // Reset factory selection state
+                  setSelectedFactoryName("");
+                  setSelectedFactoryOption("main");
+                }}
+                onAddNew={() => setIsClientOpen(true)}
+                addNewLabel="Add New Client Name"
+                isReadOnly={isReadOnly || isClientDisabled || (isRepeatJobMode && Boolean(orderReceived.client))}
+                isInvalid={!!errors.client}
+              />
+              {errors.client && (
+                <FormErrorMessage>{errors.client}</FormErrorMessage>
+              )}
+            </FormControl>
+
+            <FormControl isRequired isInvalid={errors.poNo}>
+              <CustomFormLabel>P.O. NO</CustomFormLabel>
+              <CustomInput
+                placeholder="Enter P.O. NO"
+                value={orderReceived.poNo}
+                onChange={(e) => {
+                  const val = e.target.value.replace(/(\u00a9|\u00ae|[\u2000-\u3300]|\ud83c[\ud000-\udfff]|\ud83d[\ud000-\udfff]|\ud83e[\ud000-\udfff])/g, "");
+                  if (val.length <= 50) {
+                    setOrderReceived({
+                      ...orderReceived,
+                      poNo: val,
+                    });
+                    if (errors.poNo) setErrors({ ...errors, poNo: "" });
+                  }
+                }}
+                maxLength={50}
+                isReadOnly={isReadOnly}
+              />
+              {errors.poNo && (
+                <FormErrorMessage>{errors.poNo}</FormErrorMessage>
+              )}
+            </FormControl>
+
+            <FormControl isRequired isInvalid={errors.poDate}>
+              <CustomFormLabel>P.O. Date</CustomFormLabel>
+              <InputGroup>
+                <InputMask
+                  mask="99/99/9999"
+                  value={toDisplayDate(orderReceived.poDate)}
+                  onChange={(e) => {
+                    const stateVal = toStateDate(e.target.value);
+                    setOrderReceived({
+                      ...orderReceived,
+                      poDate: stateVal,
+                    });
+                  }}
+                  disabled={isReadOnly}
+                >
+                  {(inputProps) => (
+                    <CustomInput
+                      {...inputProps}
+                      placeholder="DD/MM/YYYY"
+                      isReadOnly={isReadOnly}
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter") {
+                          e.preventDefault();
+                          poDateInputRef.current?.showPicker();
+                        }
+                      }}
+                    />
+                  )}
+                </InputMask>
+                <InputRightElement h="1.5rem">
+                  <Box
+                    onClick={() => !isReadOnly && poDateInputRef.current?.showPicker()}
+                    cursor={isReadOnly ? "default" : "pointer"}
+                    display="flex"
+                    alignItems="center"
+                    justifyContent="center"
+                    h="100%"
+                    px={2}
+                    tabIndex={-1}
+                    aria-hidden="true"
+                  >
+                    <CalendarIcon color="gray.600" focusable={false} />
+                  </Box>
+                  <input
+                    type="date"
+                    ref={poDateInputRef}
+                    max={!id && /^\d{4}-\d{2}-\d{2}$/.test(orderReceived.date || "") && orderReceived.date < today ? orderReceived.date : today}
+                    min={threeMonthsAgoStr}
+                    tabIndex={-1}
+                    aria-hidden="true"
+                    style={{
+                      position: "absolute",
+                      top: 0,
+                      left: 0,
+                      opacity: 0,
+                      width: "100%",
+                      height: "100%",
+                      cursor: "pointer",
+                      pointerEvents: "none",
+                      zIndex: -1,
+                    }}
+                    onChange={(e) => {
+                      setOrderReceived({
+                        ...orderReceived,
+                        poDate: e.target.value,
+                      });
+                    }}
+                  />
+                </InputRightElement>
+              </InputGroup>
+              {errors.poDate && (
+                <FormErrorMessage color="red">{errors.poDate}</FormErrorMessage>
+              )}
+            </FormControl>
+
+            <FormControl isRequired isInvalid={errors.orderMode}>
+              <CustomFormLabel>Order Mode</CustomFormLabel>
+              <CustomSelect isLoading={dropdownsLoading}
+                placeholder="Select Order Mode"
+                value={orderReceived.orderMode || ""}
+                onChange={(e) => {
+                  setOrderReceived({
+                    ...orderReceived,
+                    orderMode: e.target.value,
+                  });
+                }}
+                isReadOnly={isReadOnly}
+              >
+                {orderModes?.map((o) => (
+                  <option key={o._id} value={o._id}>
+                    {o.name}
+                  </option>
+                ))}
+                {orderReceived.orderMode && !orderModes?.find(o => o._id === orderReceived.orderMode) && (
+                  <option value={orderReceived.orderMode}>{orderReceived.orderModeLabel || "Unknown Mode"}</option>
+                )}
+              </CustomSelect>
+              {errors.orderMode && (
+                <FormErrorMessage>{errors.orderMode}</FormErrorMessage>
+              )}
+            </FormControl>
+
             <FormControl isRequired isInvalid={errors.category}>
               <CustomFormLabel>Category</CustomFormLabel>
               <CustomSelect isLoading={dropdownsLoading}
@@ -2026,105 +2018,9 @@ export default function OrderReceivedForm({ id: propId, isReadOnly: isReadOnlyPr
                 <FormErrorMessage>{errors.category}</FormErrorMessage>
               )}
             </FormControl>
-            <FormControl isRequired isInvalid={errors.paperType}>
-              <CustomFormLabel>Paper type</CustomFormLabel>
-              <CustomSelect isLoading={dropdownsLoading}
-                placeholder={orderReceived.category ? "Select Paper Type" : "Select Category first"}
-                value={orderReceived.paperType || ""}
-                isDisabled={!orderReceived.category}
-                onChange={(e) => {
-                  const value = e.target.value;
-                  const selectedPt = allPaperTypes.find((pt) => String(pt._id) === String(value));
-                  setOrderReceived({
-                    ...orderReceived,
-                    paperType: value,
-                    paperTypeLabel: selectedPt?.name || "",
-                  });
-                }}
-                isReadOnly={isReadOnly || (isRepeatJobMode && Boolean(orderReceived.paperType))}
-              >
 
-                {paperTypes?.map((o) => (
-                  <option key={o._id} value={o._id}>
-                    {o.name}
-                  </option>
-                ))}
-                {orderReceived.paperType &&
-                  !paperTypes?.some(
-                    (o) =>
-                      String(o._id) === String(orderReceived.paperType) ||
-                      (o.name || "").toLowerCase().trim() === String(orderReceived.paperType).toLowerCase().trim()
-                  ) && (
-                    <option value={orderReceived.paperType}>
-                      {(() => {
-                        const isHexId = (str) => /^[0-9a-fA-F]{24}$/.test(String(str || "").trim());
-                        if (orderReceived.paperTypeLabel && !isHexId(orderReceived.paperTypeLabel)) {
-                          return orderReceived.paperTypeLabel;
-                        }
-                        const matched = allPaperTypes.find(
-                          (pt) =>
-                            String(pt._id) === String(orderReceived.paperType) ||
-                            (pt.name || "").toLowerCase().trim() === String(orderReceived.paperType).toLowerCase().trim()
-                        );
-                        if (matched?.name) return matched.name;
-                        if (!isHexId(orderReceived.paperType)) return orderReceived.paperType;
-                        return "";
-                      })()}
-                    </option>
-                  )}
-              </CustomSelect>
-              {errors.paperType && (
-                <FormErrorMessage>{errors.paperType}</FormErrorMessage>
-              )}
-            </FormControl>
-            <FormControl isRequired isInvalid={errors.gsm}>
-              <CustomFormLabel>GSM</CustomFormLabel>
-              <CustomInput
-                placeholder="Enter gsm"
-                type="number"
-                value={orderReceived.gsm}
-                onKeyDown={(e) => {
-                  if ([".", "e", "E", "+", "-"].includes(e.key)) e.preventDefault();
-                }}
-                onChange={(e) => {
-                  const val = e.target.value.replace(/[^0-9]/g, "");
-                  if (val.length > 3) return;
-                  setOrderReceived({
-                    ...orderReceived,
-                    gsm: val,
-                  });
-                }}
-                maxLength={7} // Max 3 digits + dot + some decimals
-                style={{ height: "1.5rem", fontSize: "0.75rem" }}
-                isReadOnly={isReadOnly || isGsmDisabled || (isRepeatJobMode && Boolean(orderReceived.gsm))}
-              />
-              {errors.gsm && <FormErrorMessage>{errors.gsm}</FormErrorMessage>}
-            </FormControl>
-            <FormControl isInvalid={errors.artWorkNumber}>
-              <CustomFormLabel>Artwork number</CustomFormLabel>
-              <CustomInput
-                placeholder="Enter ArtWork Number"
-                value={orderReceived.artWorkNumber || ""}
-                onChange={(e) => {
-                  setOrderReceived({
-                    ...orderReceived,
-                    artWorkNumber: e.target.value,
-                  });
-                }}
-                maxLength={20}
-                style={{ height: "1.5rem", fontSize: "0.75rem" }}
-                isReadOnly={isReadOnly || (isRepeatJobMode && Boolean(orderReceived.artWorkNumber))}
-              />
-              {errors.artWorkNumber && <FormErrorMessage>{errors.artWorkNumber}</FormErrorMessage>}
-              {!isReadOnly && !orderReceived.artWorkNumber && (
-                <Text fontSize="xs" color="gray.500" mt={1}>Needed before its SOB can be completed</Text>
-              )}
-            </FormControl>
-          </SimpleGrid>
-          <Text as="h2" fontSize="sm" fontWeight="semibold" color="fg.heading" w="100%" mt={3} mb={1} data-testid="order-form-delivery">Quantity and delivery</Text>
-          <SimpleGrid columns={{ base: 1, sm: 2, md: 3, lg: 4 }} spacing={2} w="100%">
             <FormControl isRequired isInvalid={errors.totalQuantity}>
-              <CustomFormLabel>Quantity (pieces)</CustomFormLabel>
+              <CustomFormLabel>Total Quantity</CustomFormLabel>
               <CustomInput
                 placeholder="Enter total quantity"
                 type="number"
@@ -2184,8 +2080,9 @@ export default function OrderReceivedForm({ id: propId, isReadOnly: isReadOnlyPr
                 <FormErrorMessage>{errors.totalQuantity}</FormErrorMessage>
               )}
             </FormControl>
+
             <FormControl isInvalid={errors.noOfBatches}>
-              <CustomFormLabel>In batches?</CustomFormLabel>
+              <CustomFormLabel>Is batch required?</CustomFormLabel>
               <Flex align="center" gap={4}>
                 <RadioGroup
                   onChange={(val) => handleBatchRequiredToggle(val)}
@@ -2222,51 +2119,102 @@ export default function OrderReceivedForm({ id: propId, isReadOnly: isReadOnlyPr
               <FormErrorMessage fontSize="11px">{errors.noOfBatches}</FormErrorMessage>
             </FormControl>
 
-             <FormControl isInvalid={errors.etc}>
-              <CustomFormLabel>{isSuperAdmin ? "Days to deliver (ETC)" : "Delivery"}</CustomFormLabel>
-              {/* Only who may change it sees the days; everyone sees the delivery date they give */}
-              {isSuperAdmin && <CustomInput
+            <FormControl isRequired isInvalid={errors.paperType}>
+              <CustomFormLabel>Paper Type</CustomFormLabel>
+              <CustomSelect isLoading={dropdownsLoading}
+                placeholder={orderReceived.category ? "Select Paper Type" : "Select Category first"}
+                value={orderReceived.paperType || ""}
+                isDisabled={!orderReceived.category}
+                onChange={(e) => {
+                  const value = e.target.value;
+                  const selectedPt = allPaperTypes.find((pt) => String(pt._id) === String(value));
+                  setOrderReceived({
+                    ...orderReceived,
+                    paperType: value,
+                    paperTypeLabel: selectedPt?.name || "",
+                  });
+                }}
+                isReadOnly={isReadOnly || (isRepeatJobMode && Boolean(orderReceived.paperType))}
+              >
+
+                {paperTypes?.map((o) => (
+                  <option key={o._id} value={o._id}>
+                    {o.name}
+                  </option>
+                ))}
+                {orderReceived.paperType &&
+                  !paperTypes?.some(
+                    (o) =>
+                      String(o._id) === String(orderReceived.paperType) ||
+                      (o.name || "").toLowerCase().trim() === String(orderReceived.paperType).toLowerCase().trim()
+                  ) && (
+                    <option value={orderReceived.paperType}>
+                      {(() => {
+                        const isHexId = (str) => /^[0-9a-fA-F]{24}$/.test(String(str || "").trim());
+                        if (orderReceived.paperTypeLabel && !isHexId(orderReceived.paperTypeLabel)) {
+                          return orderReceived.paperTypeLabel;
+                        }
+                        const matched = allPaperTypes.find(
+                          (pt) =>
+                            String(pt._id) === String(orderReceived.paperType) ||
+                            (pt.name || "").toLowerCase().trim() === String(orderReceived.paperType).toLowerCase().trim()
+                        );
+                        if (matched?.name) return matched.name;
+                        if (!isHexId(orderReceived.paperType)) return orderReceived.paperType;
+                        return "";
+                      })()}
+                    </option>
+                  )}
+              </CustomSelect>
+              {errors.paperType && (
+                <FormErrorMessage>{errors.paperType}</FormErrorMessage>
+              )}
+            </FormControl>
+
+            <FormControl isRequired isInvalid={errors.gsm}>
+              <CustomFormLabel>Gsm</CustomFormLabel>
+              <CustomInput
+                placeholder="Enter gsm"
                 type="number"
-                placeholder="Enter ETC in days (1-99)"
-                value={orderReceived.etc !== undefined && orderReceived.etc !== null ? orderReceived.etc : 15}
+                value={orderReceived.gsm}
                 onKeyDown={(e) => {
                   if ([".", "e", "E", "+", "-"].includes(e.key)) e.preventDefault();
                 }}
                 onChange={(e) => {
-                  if (!isSuperAdmin) return;
                   const val = e.target.value.replace(/[^0-9]/g, "");
-                  if (val === "") {
-                    setOrderReceived((prev) => ({ ...prev, etc: "" }));
-                    if (errors.etc) setErrors((prev) => ({ ...prev, etc: "" }));
-                    return;
-                  }
-                  if (val.length <= 3) {
-                    const num = parseInt(val, 10);
-                    setOrderReceived((prev) => ({ ...prev, etc: num }));
-                    if (num < 1 || num > 365) {
-                      setErrors((prev) => ({ ...prev, etc: "ETC must be between 1 and 365." }));
-                    } else if (errors.etc) {
-                      setErrors((prev) => ({ ...prev, etc: "" }));
-                    }
-                  }
+                  if (val.length > 3) return;
+                  setOrderReceived({
+                    ...orderReceived,
+                    gsm: val,
+                  });
                 }}
-                min={1}
-                max={365}
-                style={{
-                  height: "1.5rem",
-                  fontSize: "0.75rem",
-                  cursor: (isReadOnlyProp || !isSuperAdmin) ? "not-allowed" : "text",
-                  // No background of its own: the theme's filled box (inputs have no border, the fill is the box), as
-                  // every other field; a white background made the box invisible on the white form
+                maxLength={7} // Max 3 digits + dot + some decimals
+                style={{ height: "1.5rem", fontSize: "0.75rem" }}
+                isReadOnly={isReadOnly || isGsmDisabled || (isRepeatJobMode && Boolean(orderReceived.gsm))}
+              />
+              {errors.gsm && <FormErrorMessage>{errors.gsm}</FormErrorMessage>}
+            </FormControl>
+
+            <FormControl isInvalid={errors.artWorkNumber}>
+              <CustomFormLabel>ArtWork Number</CustomFormLabel>
+              <CustomInput
+                placeholder="Enter ArtWork Number"
+                value={orderReceived.artWorkNumber || ""}
+                onChange={(e) => {
+                  setOrderReceived({
+                    ...orderReceived,
+                    artWorkNumber: e.target.value,
+                  });
                 }}
-                isReadOnly={isReadOnlyProp || !isSuperAdmin}
-                isDisabled={isReadOnlyProp || !isSuperAdmin}
-              />}
-              {errors.etc && <FormErrorMessage>{errors.etc}</FormErrorMessage>}
-              {deliveryDayOf(orderReceived.date, orderReceived.etc) && <Text fontSize="xs" color="fg.subtle" mt={1} data-testid="order-delivery-date">Delivery date {formatDate(deliveryDayOf(orderReceived.date, orderReceived.etc))}</Text>}
-            </FormControl> 
+                maxLength={20}
+                style={{ height: "1.5rem", fontSize: "0.75rem" }}
+                isReadOnly={isReadOnly || (isRepeatJobMode && Boolean(orderReceived.artWorkNumber))}
+              />
+              {errors.artWorkNumber && <FormErrorMessage>{errors.artWorkNumber}</FormErrorMessage>}
+            </FormControl>
+
             <FormControl isRequired isInvalid={errors.deliveryAt || errors.deliveryAtAddress || errors.consigneeName || errors.consigneeAddress}>
-              <CustomFormLabel>Deliver to</CustomFormLabel>
+              <CustomFormLabel>Delivery At</CustomFormLabel>
 
               {/* Dropdown */}
               <CustomSelect isLoading={dropdownsLoading}
@@ -2496,11 +2444,9 @@ export default function OrderReceivedForm({ id: propId, isReadOnly: isReadOnlyPr
                 <FormErrorMessage>{errors.consigneeAddress}</FormErrorMessage>
               )}
             </FormControl>
-          </SimpleGrid>
-          <Text as="h2" fontSize="sm" fontWeight="semibold" color="fg.heading" w="100%" mt={3} mb={1} data-testid="order-form-notes">Notes</Text>
-          <SimpleGrid columns={{ base: 1, sm: 2, md: 3, lg: 4 }} spacing={2} w="100%">
+
             <FormControl isInvalid={errors.extraNotes}>
-              <CustomFormLabel>Extra notes</CustomFormLabel>
+              <CustomFormLabel>Extra Notes</CustomFormLabel>
               <CustomInput
                 placeholder="Enter extra notes"
                 as={"textarea"}
@@ -2516,7 +2462,51 @@ export default function OrderReceivedForm({ id: propId, isReadOnly: isReadOnlyPr
                 isReadOnly={isReadOnly}
               />
               {errors.extraNotes && <FormErrorMessage>{errors.extraNotes}</FormErrorMessage>}
-            </FormControl> 
+            </FormControl>
+
+            <FormControl isInvalid={errors.etc}>
+              <CustomFormLabel>ETC (Estimated Time of Completion)</CustomFormLabel>
+              {/* Everyone sees the days; only the Super Admin may change them */}
+              <CustomInput
+                type="number"
+                placeholder="Enter ETC in days (1-99)"
+                value={orderReceived.etc !== undefined && orderReceived.etc !== null ? orderReceived.etc : 15}
+                onKeyDown={(e) => {
+                  if ([".", "e", "E", "+", "-"].includes(e.key)) e.preventDefault();
+                }}
+                onChange={(e) => {
+                  if (!isSuperAdmin) return;
+                  const val = e.target.value.replace(/[^0-9]/g, "");
+                  if (val === "") {
+                    setOrderReceived((prev) => ({ ...prev, etc: "" }));
+                    if (errors.etc) setErrors((prev) => ({ ...prev, etc: "" }));
+                    return;
+                  }
+                  if (val.length <= 3) {
+                    const num = parseInt(val, 10);
+                    setOrderReceived((prev) => ({ ...prev, etc: num }));
+                    if (num < 1 || num > 365) {
+                      setErrors((prev) => ({ ...prev, etc: "ETC must be between 1 and 365." }));
+                    } else if (errors.etc) {
+                      setErrors((prev) => ({ ...prev, etc: "" }));
+                    }
+                  }
+                }}
+                min={1}
+                max={365}
+                style={{
+                  height: "1.5rem",
+                  fontSize: "0.75rem",
+                  cursor: (isReadOnlyProp || !isSuperAdmin) ? "not-allowed" : "text",
+                  // No background of its own: the theme's filled box (inputs have no border, the fill is the box), as
+                  // every other field; a white background made the box invisible on the white form
+                }}
+                isReadOnly={isReadOnlyProp || !isSuperAdmin}
+                isDisabled={isReadOnlyProp || !isSuperAdmin}
+              />
+              {errors.etc && <FormErrorMessage>{errors.etc}</FormErrorMessage>}
+            </FormControl>
+
             {id && (
               <FormControl>
                 <CustomFormLabel>Comment</CustomFormLabel>
@@ -2536,8 +2526,31 @@ export default function OrderReceivedForm({ id: propId, isReadOnly: isReadOnlyPr
                 />
               </FormControl>
             )}
+            {id && (
+              <FormControl>
+                <CustomFormLabel>Order Status</CustomFormLabel>
+                <CustomSelect
+                  value={orderReceived.orderReceivedStatus || ""}
+                  onChange={(e) => {
+                    const value = e.target.value;
+                    setOrderReceived((prev) => ({ ...prev, orderReceivedStatus: value }));
+                  }}
+                  // Changeable while the order is open (pending <-> complete); a viewed or already complete order is locked
+                  isReadOnly={isQuantityFieldReadOnly || isCompleteStatus(initialOrderReceived?.orderReceivedStatus)}
+                >
+                  <option value="pending">Pending</option>
+                  <option value="complete">Complete</option>
+                </CustomSelect>
+              </FormControl>
+            )}
+            {id && (
+              <CreatedInfoFields
+                createdAt={orderReceived.createdAt}
+                createdBy={orderReceived.createdBy}
+                colSpan={2}
+              />
+            )}
           </SimpleGrid>
-          </VStack>
         </SectionLayout>
         {/* <Text mt={2}>Remaining Quantity: {remainingQty}</Text> */}
         {orderReceived.isBatchRequired === "true" && orderReceived?.batches?.length > 0 && (
@@ -2687,17 +2700,35 @@ export default function OrderReceivedForm({ id: propId, isReadOnly: isReadOnlyPr
           </Box>
         )}
 
-        <FormBar
-          readOnly={isFormFullyReadOnly}
-          onClose={onClose || (() => navigate(-1))}
-          dirty={isDirty}
-          saving={loading}
-          errors={errors}
-          onSave={handleSubmit}
-          saveLabel={id ? "Save" : "Create Order"}
-          saveDisabled={id ? !isDirty : false}
-          onCancel={() => navigate(id ? `/admin/order-received/view/${id}` : "/order-received")}
-        />
+        <ButtonsLayout>
+          {isFormFullyReadOnly ? (
+            <CustomButton
+              designType={3}
+              onClick={onClose || (() => navigate(-1))}
+              style={{ height: "1.5rem", fontSize: "0.75rem" }}
+            >
+              Close
+            </CustomButton>
+          ) : (
+            <>
+              <CustomButton
+                onClick={handleSubmit}
+                isLoading={loading}
+                isDisabled={id ? !isDirty : false}
+                style={{ height: "1.5rem", fontSize: "0.75rem" }}
+              >
+                {id ? "Update Order" : "Create Order"}
+              </CustomButton>
+              <CustomButton
+                designType={3}
+                onClick={onClose || (() => navigate("/order-received"))}
+                style={{ height: "1.5rem", fontSize: "0.75rem" }}
+              >
+                Cancel
+              </CustomButton>
+            </>
+          )}
+        </ButtonsLayout>
       </FormLayout >
       <CustomProductModel
         isOpen={isProductOpen}
