@@ -333,7 +333,7 @@ const kindFields = (v: StepView): Doc => {
     case 'emboss':
       return {
         artWorkId, productId: product, salesOrderBookingId: sob, sobNo: row0?.sobNumber ?? null, productName: row0?.productName ?? null,
-        emboss: 'Yes', embossDesc: d.description ?? '', mode: d.mode, upsEmboss: ups === null ? '' : String(ups), embossType: [],
+        emboss: 'Yes', embossDesc: d.description ?? '', mode: d.mode, upsEmboss: ups === null ? '' : String(ups), embossType: d.types ?? [],
         items: [{ artWorkId: v.artwork?.id ?? null, jobCardNo: v.sheet.id, productId: row0?.productId ?? null, productName: row0?.productName ?? null, sobNo: row0?.sobNumber ?? null, ups: ups === null ? '' : String(ups) }],
         jobCardNos: [], selectedEmbossIds: [], secondaryEmbossIds: [], vendorId: v.supplier?.id ?? null, designerId: v.designer?.id ?? null,
       };
@@ -475,6 +475,8 @@ export const detailsIn = (kind: StepKind, body: Doc, designer: (name: unknown) =
     case 'emboss':
       if (has(body, 'embossDesc')) out.description = typeof body.embossDesc === 'string' ? body.embossDesc : null;
       if (body.mode === 'new' || body.mode === 'repeat') out.mode = body.mode;
+      // The kinds chosen (Brand Name, Brail, Picture): a list; the step's rules refuse any other word
+      if (Array.isArray(body.embossType)) out.types = body.embossType;
       break;
   }
   return Object.keys(out).length ? out : undefined;

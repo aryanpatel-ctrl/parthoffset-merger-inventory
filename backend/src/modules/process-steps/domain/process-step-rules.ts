@@ -107,6 +107,16 @@ export const modeOf = (value: unknown, what: string): StepMode => {
   return v as StepMode;
 };
 
+export const EMBOSS_TYPES = ['Brand Name', 'Brail', 'Picture'] as const;
+/** An emboss step's kinds (the form's list: what is embossed), each once, in the list's order; none is allowed (a step made from a Job Sheet has none yet) */
+export const embossTypesOf = (value: unknown): string[] => {
+  const list = Array.isArray(value) ? value : value === undefined || value === null || value === '' ? [] : [value];
+  const picked = list.map((v) => String(v).trim()).filter(Boolean);
+  const unknown = picked.find((v) => !(EMBOSS_TYPES as readonly string[]).includes(v));
+  if (unknown) throw new DomainError(`The emboss type is one of: ${EMBOSS_TYPES.join(', ')}`, 422);
+  return EMBOSS_TYPES.filter((t) => picked.includes(t));
+};
+
 export const DRAWING_TYPES = ['auto', 'manual'] as const;
 /** A die drawing's type: auto or manual, as the current app's die drawing (auto when made from the Job Sheet) */
 export const drawingTypeOf = (value: unknown): DrawingType => {
@@ -275,6 +285,8 @@ export const checkDetails = (before: StepDetails, input: Record<string, unknown>
       return {
         kind: before.kind, description: has('description') ? text(input.description, 'The description', 500) : before.description,
         mode: has('mode') ? modeOf(input.mode, 'The emboss mode') : before.mode,
+        // The kinds are kept only once chosen (a step made from a Job Sheet has none: its details are as they were)
+        ...(has('types') ? { types: embossTypesOf(input.types) } : before.types ? { types: before.types } : {}),
       };
   }
 };
