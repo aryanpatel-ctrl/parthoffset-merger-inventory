@@ -32,7 +32,7 @@ export type StepDetails =
   | { kind: 'coating_plate'; plates: number; colourCode: string | null; extras: ExtraCoatingPlates[] }
   | { kind: 'die_drawing'; reference: string | null; revisions: CorrectionRevision[]; drawingType: DrawingType }
   | { kind: 'foils'; front: FoilSide; back: FoilSide }
-  | { kind: 'emboss'; description: string | null; mode: StepMode };
+  | { kind: 'emboss'; description: string | null; mode: StepMode; types?: string[] };
 
 /**
  * Process steps (doc type PS, PS-{YYYY}-{####}): the five preparations a Job Sheet may need before it is printed, in
