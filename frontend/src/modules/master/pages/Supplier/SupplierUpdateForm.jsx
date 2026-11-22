@@ -32,17 +32,19 @@ import ButtonsLayout from "../../../../Admin/layouts/ButtonsLayout";
 import CustomButton from "../../../../shared/components/forms/CustomButton";
 import CustomSelect from "../../../../shared/components/forms/CustomSelect";
 import CustomCombobox from "../../../../shared/components/forms/CustomCombobox";
-import StatusSelect from "../../../../Admin/components/StatusSelect";
 import cloneDeep from "lodash/cloneDeep";
 import isEqual from "lodash/isEqual";
 import { useFormState } from "../../../../hooks/useFormState";
 import { useFormData } from "../../../../hooks/useFormData";
 import { useFormSubmit } from "../../../../hooks/useFormSubmit";
 import { usePincodeLookup, matchStateName } from "../../../../hooks/usePincodeLookup";
-import { formatDateTimeForDisplay } from "../../../../utils/dateHelpers";
 import { CreatedInfoFields } from "../../../../shared/components/forms";
+import { EMOJI, EMAIL, PHONE, PHONE_MESSAGE, PERSON_NAME, PINCODE, PINCODE_MESSAGE, gstPanIssues } from "../../../../utils/partyValidation";
 
 
+
+// GST registration types that must have a GST No, and those that must not
+const GST_REQUIRED = ["registered", "composition", "sez"];
 
 // Helper to check if country is India
 const isIndia = (country) => country?.iso2 === "IN" || country?.name === "India";
@@ -89,9 +91,8 @@ export default function SupplierUpdateForm({ id: propId, isReadOnly = false, onC
   const [captchaInput, setCaptchaInput] = useState("");
   const [isVerifying, setIsVerifying] = useState(false);
   const [isDetailsVisible, setIsDetailsVisible] = useState(id ? true : false);
-  const [isGstVerified, setIsGstVerified] = useState(false);
   const [isCaptchaLoading, setIsCaptchaLoading] = useState(false);
-  const { isPincodeLoading, isManualFallback, setManualFallback, handlePincodeChange } = usePincodeLookup();
+  const { isPincodeLoading, setManualFallback, handlePincodeChange } = usePincodeLookup();
   const [pincodeHelpMessage, setPincodeHelpMessage] = useState("");
   const [duplicateWarnings, setDuplicateWarnings] = useState(null); // possible duplicates to confirm
   const [checkingDuplicates, setCheckingDuplicates] = useState(false);
@@ -117,6 +118,19 @@ export default function SupplierUpdateForm({ id: propId, isReadOnly = false, onC
     };
     getAllCountries();
   }, [id]);
+
+  // The server keeps the country by name and gives its code (iso2) for India only: a saved Overseas supplier's country
+  // (e.g. United States) is matched to the list by name, so the box shows it and its states can be loaded
+  useEffect(() => {
+    const saved = supplier.country;
+    if (!countries.length || !saved?.name || saved.iso2) return;
+    const match = countries.find((c) => String(c.name).toLowerCase() === String(saved.name).toLowerCase());
+    if (!match) return;
+    const country = { name: match.name, iso2: match.iso2 };
+    setSupplier((prev) => ({ ...prev, country }));
+    // The match is not a change by the person: the saved copy gets it too, so Update stays disabled until a real edit
+    setInitialSupplier((prev) => (prev && prev.country?.name === saved.name && !prev.country?.iso2 ? { ...prev, country } : prev));
+  }, [countries, supplier.country]);
 
   useEffect(() => {
     const getAllStatesByCountry = async () => {
@@ -342,7 +356,6 @@ export default function SupplierUpdateForm({ id: propId, isReadOnly = false, onC
         setCaptchaData(null);
         setCaptchaInput("");
         showSuccess("Verified", "GST Verified Successfully!");
-        setIsGstVerified(true);
         setIsDetailsVisible(true);
       } else {
         showError("Error", serverData?.message || res.message || "Invalid Captcha or GST No.");
@@ -386,50 +399,53 @@ export default function SupplierUpdateForm({ id: propId, isReadOnly = false, onC
   const validate = () => {
     let newErrors = {};
 
-    // Regex patterns
-    const panRegex = /^[A-Z]{5}[0-9]{4}[A-Z]{1}$/;
-    const gstRegex =
-      /^[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z]{1}[1-9A-Z]{1}Z[0-9A-Z]{1}$/;
-    const emailRegex = /^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{3,}$/;
+    const text = (value) => String(value ?? "").trim();
+
+    // Phone: the server's rule (6 to 20 characters; digits, spaces, -, a leading +)
+    const phoneIssue = (value) => (PHONE.test(text(value)) ? "" : PHONE_MESSAGE);
 
     const waDigits = String(supplier.whatsappNumber || "").replace(/\D/g, "");
-    if (supplier.whatsappNumber && !(waDigits.length === 10 || (waDigits.length >= 11 && waDigits.length <= 15))) {
+    if (supplier.whatsappNumber && !(waDigits.length === 10 || (waDigits.length >= 11 && waDigits.length <= 15)) || (supplier.whatsappNumber && !/^\+?[0-9][0-9 -]*$/.test(text(supplier.whatsappNumber)))) {
       newErrors.whatsappNumber = "Enter a valid WhatsApp number, e.g. +91 98250 12345.";
     } else if (supplier.whatsappConsent?.given && !waDigits) {
       newErrors.whatsappNumber = "Enter the WhatsApp number the supplier agreed to.";
     }
-    const emojiRegex = /(\u00a9|\u00ae|[\u2000-\u3300]|\ud83c[\ud000-\udfff]|\ud83d[\ud000-\udfff]|\ud83e[\ud000-\udfff])/;
 
-    const supplierCode = String(supplier.supplierCode || "").trim();
-    // PARS0001 for a material supplier, PARV0001 for a tooling / job-work vendor (the old app's two series, both kept)
-    if (supplierCode && !/^PAR[SV]\d{4}$/.test(supplierCode)) {
-      newErrors.supplierCode = "Format must be PARSXXXX or PARVXXXX (e.g. PARS0001).";
-    }
-    if (!supplier.supplierName) {
+    const name = text(supplier.supplierName);
+    if (!name) {
       newErrors.supplierName = "Supplier Name is required.";
-    } else if (supplier.supplierName.length < 1) {
-      newErrors.supplierName = "Minimum 1 character required.";
-    } else if (supplier.supplierName.length > 50) {
+    } else if (name.length > 50) {
       newErrors.supplierName = "Maximum 50 characters allowed.";
-    } else if (emojiRegex.test(supplier.supplierName)) {
+    } else if (EMOJI.test(name)) {
       newErrors.supplierName = "Emojis are not allowed.";
     }
-    if (!supplier.mailingName) {
+    const mailing = text(supplier.mailingName);
+    if (!mailing) {
       newErrors.mailingName = "Mailing Name is required.";
+    } else if (EMOJI.test(mailing)) {
+      newErrors.mailingName = "Emojis are not allowed.";
     }
 
-    if (!supplier.phoneNo) {
+    if (!text(supplier.phoneNo)) {
       newErrors.phoneNo = "Phone No. is required.";
+    } else if (phoneIssue(supplier.phoneNo)) {
+      newErrors.phoneNo = phoneIssue(supplier.phoneNo);
     }
 
-    if (!supplier.officeAddress) {
+    if (!text(supplier.officeAddress)) {
       newErrors.officeAddress = "Office Address is required.";
+    } else if (EMOJI.test(supplier.officeAddress)) {
+      newErrors.officeAddress = "Emojis are not allowed.";
+    }
+    if (EMOJI.test(supplier.factoryAddress || "")) {
+      newErrors.factoryAddress = "Emojis are not allowed.";
     }
 
     if (!supplier.country) {
       newErrors.country = "Country is required.";
     }
-    if (!supplier.state) {
+    // State, City and Pincode are required for India only (other countries may leave them empty)
+    if (!supplier.state && isIndia(supplier.country)) {
       newErrors.state = "State is required.";
     }
     // City and Pincode only required for India
@@ -439,63 +455,68 @@ export default function SupplierUpdateForm({ id: propId, isReadOnly = false, onC
       }
       if (!supplier.pincode) {
         newErrors.pincode = "Pincode is required.";
-      } else if (!/^\d{6}$/.test(supplier.pincode)) {
-        newErrors.pincode = "Pincode must be exactly 6 digits.";
+      } else if (!PINCODE.test(supplier.pincode)) {
+        newErrors.pincode = PINCODE_MESSAGE;
       }
     }
 
-    // PAN is optional, but if provided must be valid
-    if (supplier.pan && !panRegex.test(supplier.pan)) {
-      newErrors.pan = "Invalid PAN format (e.g., ABCDE1234F).";
-    }
+    // PAN and GST No: format, the GST's last character, and the PAN must be the one inside the GST No
+    const gst = text(supplier.gstNo).toUpperCase();
+    const issues = gstPanIssues(supplier.gstNo, supplier.pan);
+    if (issues.pan) newErrors.pan = issues.pan;
 
-    // GST is optional, but if provided must be valid
-    if (supplier.gstNo) {
-      if (supplier.gstNo.length !== 15) {
-        newErrors.gstNo = "GST No must be exactly 15 characters.";
-      } else if (!gstRegex.test(supplier.gstNo)) {
-        newErrors.gstNo = "Invalid GST No format (e.g., 22AAAAA0000A1Z5).";
+    // GST No: a registered, composition or SEZ supplier must have one; an unregistered or overseas supplier must not
+    const registration = supplier.gstRegistrationType || "registered";
+    if (gst) {
+      if (issues.gstNo) {
+        newErrors.gstNo = issues.gstNo;
+      } else if (!GST_REQUIRED.includes(registration)) {
+        newErrors.gstNo = "An unregistered or overseas supplier has no GST No: remove it or change the GST Registration.";
       }
+    } else if (GST_REQUIRED.includes(registration)) {
+      newErrors.gstNo = "GST No is required for this GST Registration. Choose Unregistered if the supplier has none.";
     }
 
-    // A person's name as the factory writes it: "Mr. Dhaval, & Mr. Sumit", "Viren(shrenik)" (2026-11-18: the old rule
-    // refused every name with "Mr.", so a supplier could not be saved as it stands); no digits
-    const nameRegex = /^[a-zA-Z\s.,&()'/-]*$/;
-    if (!String(supplier.concernPersonName || "").trim()) {
+    // A person's name as the factory writes it: "Mr. Dhaval, & Mr. Sumit", "Viren(shrenik)"; no digits
+    if (!text(supplier.concernPersonName)) {
       newErrors.concernPersonName = "Concern Person Name is required.";
-    } else if (!nameRegex.test(supplier.concernPersonName)) {
+    } else if (!PERSON_NAME.test(supplier.concernPersonName)) {
       newErrors.concernPersonName = "Concern Person Name takes letters and . , & ( ) ' / - only.";
     }
 
-    if (!supplier.concernPersonPhoneNo) {
+    if (!text(supplier.concernPersonPhoneNo)) {
       newErrors.concernPersonPhoneNo = "Concern Person Phone No is required.";
+    } else if (phoneIssue(supplier.concernPersonPhoneNo)) {
+      newErrors.concernPersonPhoneNo = phoneIssue(supplier.concernPersonPhoneNo);
     }
 
     // Payment terms: a number of days ("90", as the suppliers have them) or words of 3 to 50 characters ("Net 30")
-    const terms = String(supplier.paymentTerms ?? "").trim();
+    const terms = text(supplier.paymentTerms);
     if (!terms) {
       newErrors.paymentTerms = "Payment Terms is required.";
     } else if (!/^\d{1,3}$/.test(terms) && terms.length < 3) {
       newErrors.paymentTerms = "Give the days (e.g. 90) or the terms in words (e.g. Net 30).";
     } else if (terms.length > 50) {
-      newErrors.paymentTerms = "Maximum 50 characters allowed";
+      newErrors.paymentTerms = "Maximum 50 characters allowed.";
+    } else if (EMOJI.test(terms)) {
+      newErrors.paymentTerms = "Emojis are not allowed.";
     }
 
     // Email validation (required & valid format)
-    if (!supplier.email) {
+    if (!text(supplier.email)) {
       newErrors.email = "Email is required.";
-    } else if (!emailRegex.test(supplier.email)) {
+    } else if (!EMAIL.test(text(supplier.email))) {
       newErrors.email = "Please enter a valid email address.";
     }
 
-    if (!supplier.concernPersonEmail) {
+    if (!text(supplier.concernPersonEmail)) {
       newErrors.concernPersonEmail = "Concern Person Email is required.";
-    } else if (!emailRegex.test(supplier.concernPersonEmail)) {
+    } else if (!EMAIL.test(text(supplier.concernPersonEmail))) {
       newErrors.concernPersonEmail = "Please enter a valid email address.";
     }
 
     // Website validation - (optional) - must be valid URL
-    const website = String(supplier.website || "").trim();
+    const website = text(supplier.website);
     if (website) {
       if (website.length > 250) {
         newErrors.website = "URL must not exceed 250 characters.";
@@ -503,7 +524,7 @@ export default function SupplierUpdateForm({ id: propId, isReadOnly = false, onC
         try {
           new URL(website);
         } catch {
-          newErrors.website = "Enter a valid URL (e.g., https://example.com)";
+          newErrors.website = "Enter a valid URL (e.g., https://example.com).";
         }
       }
     }
@@ -513,15 +534,13 @@ export default function SupplierUpdateForm({ id: propId, isReadOnly = false, onC
       newErrors.itemType = "Item Type is required.";
     }
 
-    if (!supplier.status) {
-      newErrors.status = "Status is required.";
-    }
-
     setErrors(newErrors);
     return newErrors;
   };
 
   const isDirty = id ? !isEqual(supplier, initialSupplier) : true;
+
+  const clearError = (name) => setErrors((prev) => (prev[name] ? { ...prev, [name]: "" } : prev));
 
   const handleChange = (name, value) => {
     let updates = { [name]: value };
@@ -532,15 +551,22 @@ export default function SupplierUpdateForm({ id: propId, isReadOnly = false, onC
       updates.dist = "";
       updates.pincode = "";
     } else if (name === "state") {
+      // The pincode typed stays: a pincode the lookup does not know is typed first, then the state is chosen
       updates.city = null;
       updates.dist = "";
-      updates.pincode = "";
     }
 
     setSupplier((prev) => ({
       ...prev,
       ...updates,
     }));
+    clearError(name);
+  };
+
+  // Set one box and clear its red message (the person is correcting it)
+  const setField = (name, value) => {
+    setSupplier((prev) => ({ ...prev, [name]: value }));
+    clearError(name);
   };
 
   // Use centralized form submit hook (using pure service - no double toast)
@@ -553,10 +579,28 @@ export default function SupplierUpdateForm({ id: propId, isReadOnly = false, onC
     setSubmitting: setLoading,
     setErrors,
     validate: () => validate(),
-    transformData: (data) => ({
-      ...data,
-      status: Number(data.status),
-    }),
+    transformData: (data) => {
+      // The server keeps names, not the places' codes; Office Address is the address (the separate "Address" is gone)
+      const { address: _address, dist: _dist, ...rest } = data; 
+      const trim = (v) => (typeof v === "string" ? v.trim() : v);
+      return {
+        ...rest,
+        supplierName: trim(data.supplierName),
+        mailingName: trim(data.mailingName),
+        officeAddress: trim(data.officeAddress),
+        factoryAddress: trim(data.factoryAddress),
+        phoneNo: trim(data.phoneNo),
+        concernPersonName: trim(data.concernPersonName),
+        concernPersonPhoneNo: trim(data.concernPersonPhoneNo),
+        paymentTerms: trim(data.paymentTerms),
+        website: trim(data.website),
+        email: String(data.email || "").trim().toLowerCase(),
+        concernPersonEmail: String(data.concernPersonEmail || "").trim().toLowerCase(),
+        gstNo: String(data.gstNo || "").trim().toUpperCase(),
+        pan: String(data.pan || "").trim().toUpperCase(),
+        status: Number(data.status),
+      };
+    },
     onSuccess: (res, msg) => {
       const code = res?.data?.supplierCode;
       showSuccess("Success", code ? `${id ? "Supplier updated" : "Supplier created"} · Code ${code}` : msg);
@@ -601,7 +645,6 @@ export default function SupplierUpdateForm({ id: propId, isReadOnly = false, onC
       const s = blocking[0].supplier;
       const message = `GST No already used by ${s.supplierName}${s.supplierCode ? ` (${s.supplierCode})` : ""}. Edit that supplier instead.`;
       setErrors((prev) => ({ ...prev, gstNo: message }));
-      showError("Duplicate supplier", message);
       return;
     }
     const warnings = [...(result?.warnings || []), ...(gstChanged ? [] : (result?.blocking || []))];
@@ -633,7 +676,7 @@ export default function SupplierUpdateForm({ id: propId, isReadOnly = false, onC
                 <CustomSelect
                   value={supplier.gstRegistrationType || "registered"}
                   isDisabled={isReadOnly}
-                  onChange={(e) => setSupplier((prev) => ({ ...prev, gstRegistrationType: e.target.value }))}
+                  onChange={(e) => { setField("gstRegistrationType", e.target.value); clearError("gstNo"); }}
                   style={{ height: "1.5rem", fontSize: "0.75rem" }}
                 >
                   <option value="registered">Registered (regular)</option>
@@ -658,8 +701,6 @@ export default function SupplierUpdateForm({ id: propId, isReadOnly = false, onC
                       const updates = { gstNo: val };
                       if (val.length >= 12) {
                         updates.pan = val.substring(2, 12);
-                      } else {
-                        updates.pan = "";
                       }
                       setSupplier((prev) => ({
                         ...prev,
@@ -678,10 +719,6 @@ export default function SupplierUpdateForm({ id: propId, isReadOnly = false, onC
                       fetchCaptcha();
                     }
                   }}
-                  collection={"supplier"}
-                  validationField={"gstNo"}
-                  validationValue={supplier.gstNo}
-                  objectId={id}
                   style={{ height: "1.5rem", fontSize: "0.75rem" }}
                 />
                 {errors.gstNo && (
@@ -771,30 +808,14 @@ export default function SupplierUpdateForm({ id: propId, isReadOnly = false, onC
           <>
             <SectionLayout>
               <SimpleGrid columns={{ base: 1, md: 4 }} spacing={4} w="100%">
-                <FormControl isRequired isInvalid={errors.supplierCode}>
+                <FormControl>
                   <CustomFormLabel>Supplier ID</CustomFormLabel>
                   <CustomInput
                     placeholder="Auto-generated (e.g. PARS0001)"
                     value={supplier.supplierCode}
                     isReadOnly={true}
-                    onChange={(e) => {
-                      const val = e.target.value.toUpperCase();
-                      setSupplier({
-                        ...supplier,
-                        supplierCode: val,
-                      });
-                      if (errors.supplierCode) setErrors({ ...errors, supplierCode: "" });
-                    }}
-                    collection={"supplier"}
-                    validationField={"supplierCode"}
-                    validationValue={supplier.supplierCode}
-                    objectId={id}
-                    maxLength={8}
                     style={{ height: "1.5rem", fontSize: "0.75rem" }}
                   />
-                  {errors.supplierCode && (
-                    <FormErrorMessage>{errors.supplierCode}</FormErrorMessage>
-                  )}
                 </FormControl>
                 <FormControl isRequired isInvalid={errors.supplierName}>
                   <CustomFormLabel>Supplier Name</CustomFormLabel>
@@ -802,19 +823,8 @@ export default function SupplierUpdateForm({ id: propId, isReadOnly = false, onC
                     placeholder="Enter Supplier Name"
                     value={supplier.supplierName}
                     isReadOnly={isReadOnly}
-                    onChange={(e) => {
-                      const val = e.target.value.replace(/[\uD800-\uDBFF][\uDC00-\uDFFF]/g, "");
-                      if (val.length <= 50) {
-                        setSupplier({
-                          ...supplier,
-                          supplierName: val,
-                        });
-                      }
-                    }}
-                    collection={"supplier"}
-                    validationField={"supplierName"}
-                    validationValue={supplier.supplierName}
-                    objectId={id}
+                    onChange={(e) => setField("supplierName", e.target.value)}
+                    maxLength={50}
                     style={{ height: "1.5rem", fontSize: "0.75rem" }}
                   />
                   {errors.supplierName && (
@@ -827,19 +837,8 @@ export default function SupplierUpdateForm({ id: propId, isReadOnly = false, onC
                     placeholder="Enter Mailing Name"
                     value={supplier.mailingName}
                     isReadOnly={isReadOnly}
-                    onChange={(e) => {
-                      const val = e.target.value.replace(/[\uD800-\uDBFF][\uDC00-\uDFFF]/g, "");
-                      if (val.length <= 50) {
-                        setSupplier({
-                          ...supplier,
-                          mailingName: val,
-                        });
-                      }
-                    }}
-                    collection={"supplier"}
-                    validationField={"mailingName"}
-                    validationValue={supplier.mailingName}
-                    objectId={id}
+                    onChange={(e) => setField("mailingName", e.target.value)}
+                    maxLength={50}
                     style={{ height: "1.5rem", fontSize: "0.75rem" }}
                   />
                   {errors.mailingName && (
@@ -853,17 +852,7 @@ export default function SupplierUpdateForm({ id: propId, isReadOnly = false, onC
                     type="text"
                     value={supplier.phoneNo || ""}
                     isReadOnly={isReadOnly}
-                    onChange={(e) => {
-                      const val = e.target.value.replace(/[^0-9+ ]/g, "").slice(0, 15);
-                      setSupplier({
-                        ...supplier,
-                        phoneNo: val,
-                      });
-                    }}
-                    collection={"supplier"}
-                    validationField={"phoneNo"}
-                    validationValue={supplier.phoneNo}
-                    objectId={id}
+                    onChange={(e) => setField("phoneNo", e.target.value.replace(/[^0-9+ -]/g, "").slice(0, 20))}
                     style={{ height: "1.5rem", fontSize: "0.75rem" }}
                   />
                   {errors.phoneNo && (
@@ -881,69 +870,28 @@ export default function SupplierUpdateForm({ id: propId, isReadOnly = false, onC
                     as="textarea"
                     value={supplier.officeAddress}
                     isReadOnly={isReadOnly}
-                    onChange={(e) => {
-                      const val = e.target.value.replace(/[\uD800-\uDBFF][\uDC00-\uDFFF]/g, "");
-                      if (val.length <= 100) {
-                        setSupplier({
-                          ...supplier,
-                          officeAddress: val,
-                        });
-                      }
-                    }}
+                    onChange={(e) => setField("officeAddress", e.target.value.slice(0, 100))}
                     isAddress={true}
-                    collection={"supplier"}
-                    validationField={"officeAddress"}
-                    validationValue={supplier.officeAddress}
-                    objectId={id}
                     style={{ fontSize: "0.75rem", minHeight: "1.5rem" }}
                   />
                   {errors.officeAddress && (
                     <FormErrorMessage>{errors.officeAddress}</FormErrorMessage>
                   )}
                 </FormControl>
-                <FormControl>
+                <FormControl isInvalid={errors.factoryAddress}>
                   <CustomFormLabel>Factory Address</CustomFormLabel>
                   <CustomInput
                     placeholder="Enter Factory Address"
                     as="textarea"
                     value={supplier.factoryAddress}
                     isReadOnly={isReadOnly}
-                    onChange={(e) => {
-                      const val = e.target.value.replace(/[\uD800-\uDBFF][\uDC00-\uDFFF]/g, "");
-                      if (val.length <= 100) {
-                        setSupplier({
-                          ...supplier,
-                          factoryAddress: val,
-                        });
-                      }
-                    }}
+                    onChange={(e) => setField("factoryAddress", e.target.value.slice(0, 100))}
                     isAddress={true}
-                    collection={"supplier"}
-                    objectId={id}
                     style={{ fontSize: "0.75rem", minHeight: "1.5rem" }}
                   />
-                </FormControl>
-                <FormControl>
-                  <CustomFormLabel>Address</CustomFormLabel>
-                  <CustomInput
-                    placeholder="Enter Address"
-                    as="textarea"
-                    value={supplier.address}
-                    isReadOnly={isReadOnly}
-                    onChange={(e) => {
-                      const val = e.target.value.replace(/[\uD800-\uDBFF][\uDC00-\uDFFF]/g, "");
-                      if (val.length <= 100) {
-                        setSupplier({
-                          ...supplier,
-                          address: val,
-                        });
-                      }
-                    }}
-                    isAddress={true}
-                    collection={"supplier"}
-                    objectId={id}
-                    style={{ fontSize: "0.75rem", minHeight: "1.5rem" }}
-                  />
+                  {errors.factoryAddress && (
+                    <FormErrorMessage>{errors.factoryAddress}</FormErrorMessage>
+                  )}
                 </FormControl>
               </SimpleGrid>
             </SectionLayout>
@@ -1050,10 +998,6 @@ export default function SupplierUpdateForm({ id: propId, isReadOnly = false, onC
                           },
                         });
                       }}
-                      collection={"supplier"}
-                      validationField={"pincode"}
-                      validationValue={supplier.pincode}
-                      objectId={id}
                       style={{ height: "1.5rem", fontSize: "0.75rem" }}
                     />
                     {isPincodeLoading("supplier") && (
@@ -1071,7 +1015,7 @@ export default function SupplierUpdateForm({ id: propId, isReadOnly = false, onC
                     <FormErrorMessage>{errors.pincode}</FormErrorMessage>
                   )}
                 </FormControl>
-                <FormControl isRequired isInvalid={errors.state}>
+                <FormControl isRequired={isIndia(supplier.country)} isInvalid={errors.state}>
                   <CustomFormLabel>State</CustomFormLabel>
                   <CustomSelect
                     placeholder="Select State"
@@ -1107,7 +1051,7 @@ export default function SupplierUpdateForm({ id: propId, isReadOnly = false, onC
                     value={supplier.city?.name || (typeof supplier.city === "string" ? supplier.city : (supplier.city?.id || ""))}
                     options={cities || []}
                     isReadOnly={isReadOnly}
-                    isDisabled={!supplier.state || isReadOnly}
+                    isDisabled={(!supplier.state && isIndia(supplier.country)) || isReadOnly}
                     onChange={(val) => {
                       if (!val) {
                         handleChange("city", null);
@@ -1135,17 +1079,7 @@ export default function SupplierUpdateForm({ id: propId, isReadOnly = false, onC
                     type="email"
                     value={supplier.email}
                     isReadOnly={isReadOnly}
-                    onChange={(e) => {
-                      setSupplier({
-                        ...supplier,
-                        email: e.target.value,
-                      });
-                      if (errors.email) {
-                        setErrors({ ...errors, email: "" });
-                      }
-                    }}
-                    collection={"supplier"}
-                    objectId={id}
+                    onChange={(e) => setField("email", e.target.value)}
                     style={{ height: "1.5rem", fontSize: "0.75rem" }}
                   />
                   {errors.email && (
@@ -1159,14 +1093,7 @@ export default function SupplierUpdateForm({ id: propId, isReadOnly = false, onC
                     type="url"
                     value={supplier.website}
                     isReadOnly={isReadOnly}
-                    onChange={(e) =>
-                      setSupplier({
-                        ...supplier,
-                        website: e.target.value,
-                      })
-                    }
-                    collection={"supplier"}
-                    objectId={id}
+                    onChange={(e) => setField("website", e.target.value)}
                     style={{ height: "1.5rem", fontSize: "0.75rem" }}
                   />
                   {errors.website && (
@@ -1179,16 +1106,7 @@ export default function SupplierUpdateForm({ id: propId, isReadOnly = false, onC
                     placeholder="Enter PAN"
                     value={supplier.pan}
                     isReadOnly={isReadOnly}
-                    onChange={(e) =>
-                      setSupplier({
-                        ...supplier,
-                        pan: e.target.value,
-                      })
-                    }
-                    collection={"supplier"}
-                    validationField={"pan"}
-                    validationValue={supplier.pan}
-                    objectId={id}
+                    onChange={(e) => setField("pan", e.target.value.toUpperCase().replace(/[^A-Z0-9]/g, "").slice(0, 10))}
                     style={{ height: "1.5rem", fontSize: "0.75rem" }}
                   />
                   {errors.pan && <FormErrorMessage>{errors.pan}</FormErrorMessage>}
@@ -1199,22 +1117,7 @@ export default function SupplierUpdateForm({ id: propId, isReadOnly = false, onC
                     placeholder="Enter Concern Person Name"
                     value={supplier.concernPersonName}
                     isReadOnly={isReadOnly}
-                    onChange={(e) => {
-                      const val = e.target.value.replace(/[^a-zA-Z\s]/g, "");
-                      if (val.length <= 50) {
-                        setSupplier({
-                          ...supplier,
-                          concernPersonName: val,
-                        });
-                        if (errors.concernPersonName) {
-                          setErrors({ ...errors, concernPersonName: "" });
-                        }
-                      }
-                    }}
-                    collection={"supplier"}
-                    validationField={"concernPersonName"}
-                    validationValue={supplier.concernPersonName}
-                    objectId={id}
+                    onChange={(e) => setField("concernPersonName", e.target.value.slice(0, 50))}
                     style={{ height: "1.5rem", fontSize: "0.75rem" }}
                   />
                   {errors.concernPersonName && (
@@ -1228,20 +1131,7 @@ export default function SupplierUpdateForm({ id: propId, isReadOnly = false, onC
                     type="text"
                     value={supplier.concernPersonPhoneNo || ""}
                     isReadOnly={isReadOnly}
-                    onChange={(e) => {
-                      const val = e.target.value.replace(/[^0-9+ ]/g, "").slice(0, 15);
-                      setSupplier({
-                        ...supplier,
-                        concernPersonPhoneNo: val,
-                      });
-                      if (errors.concernPersonPhoneNo) {
-                        setErrors({ ...errors, concernPersonPhoneNo: "" });
-                      }
-                    }}
-                    collection={"supplier"}
-                    validationField={"concernPersonPhoneNo"}
-                    validationValue={supplier.concernPersonPhoneNo}
-                    objectId={id}
+                    onChange={(e) => setField("concernPersonPhoneNo", e.target.value.replace(/[^0-9+ -]/g, "").slice(0, 20))}
                     style={{ height: "1.5rem", fontSize: "0.75rem" }}
                   />
                   {errors.concernPersonPhoneNo && (
@@ -1257,17 +1147,7 @@ export default function SupplierUpdateForm({ id: propId, isReadOnly = false, onC
                     type="email"
                     value={supplier.concernPersonEmail}
                     isReadOnly={isReadOnly}
-                    onChange={(e) => {
-                      setSupplier({
-                        ...supplier,
-                        concernPersonEmail: e.target.value,
-                      });
-                      if (errors.concernPersonEmail) {
-                        setErrors({ ...errors, concernPersonEmail: "" });
-                      }
-                    }}
-                    collection={"supplier"}
-                    objectId={id}
+                    onChange={(e) => setField("concernPersonEmail", e.target.value)}
                     style={{ height: "1.5rem", fontSize: "0.75rem" }}
                   />
                   {errors.concernPersonEmail && (
@@ -1280,19 +1160,7 @@ export default function SupplierUpdateForm({ id: propId, isReadOnly = false, onC
                     placeholder="Enter Payment Terms"
                     value={supplier.paymentTerms}
                     isReadOnly={isReadOnly}
-                    onChange={(e) => {
-                      const val = e.target.value.replace(/[\uD800-\uDBFF][\uDC00-\uDFFF]/g, "");
-                      if (val.length <= 50) {
-                        setSupplier({
-                          ...supplier,
-                          paymentTerms: val,
-                        });
-                      }
-                    }}
-                    collection={"supplier"}
-                    validationField={"paymentTerms"}
-                    validationValue={supplier.paymentTerms}
-                    objectId={id}
+                    onChange={(e) => setField("paymentTerms", e.target.value)}
                     maxLength={50}
                     style={{ height: "1.5rem", fontSize: "0.75rem" }}
                   />
@@ -1306,7 +1174,7 @@ export default function SupplierUpdateForm({ id: propId, isReadOnly = false, onC
                     placeholder="e.g. +91 98250 12345"
                     value={supplier.whatsappNumber || ""}
                     isReadOnly={isReadOnly}
-                    onChange={(e) => setSupplier({ ...supplier, whatsappNumber: e.target.value.replace(/[^\d+\s-]/g, "").slice(0, 20) })}
+                    onChange={(e) => setField("whatsappNumber", e.target.value.replace(/[^\d+\s-]/g, "").slice(0, 20))}
                     style={{ height: "1.5rem", fontSize: "0.75rem" }}
                   />
                   {errors.whatsappNumber ? (
@@ -1338,10 +1206,8 @@ export default function SupplierUpdateForm({ id: propId, isReadOnly = false, onC
                     value={supplier.itemTypes?.[0] || ""}
                     isReadOnly={isReadOnly}
                     onChange={(e) => {
-                      setSupplier({
-                        ...supplier,
-                        itemTypes: e.target.value ? [e.target.value] : [],
-                      });
+                      setField("itemTypes", e.target.value ? [e.target.value] : []);
+                      clearError("itemType");
                     }}
                     style={{ height: "1.5rem", fontSize: "0.75rem" }}
                   >
@@ -1355,12 +1221,6 @@ export default function SupplierUpdateForm({ id: propId, isReadOnly = false, onC
                     <FormErrorMessage>{errors.itemType}</FormErrorMessage>
                   )}
                 </FormControl>
-                <StatusSelect
-                  formData={supplier}
-                  setFormData={setSupplier}
-                  errors={errors}
-                  isReadOnly={isReadOnly}
-                />
                 {id && (
                   <CreatedInfoFields
                     createdAt={supplier.createdAt}

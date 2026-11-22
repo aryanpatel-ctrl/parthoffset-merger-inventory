@@ -22,7 +22,6 @@ import ButtonsLayout from "../../../../Admin/layouts/ButtonsLayout";
 import CustomButton from "../../../../shared/components/forms/CustomButton";
 import CustomSelect from "../../../../shared/components/forms/CustomSelect";
 import CustomCombobox from "../../../../shared/components/forms/CustomCombobox";
-import StatusSelect from "../../../../Admin/components/StatusSelect";
 import { vendorService, locationService, gstService, machineService } from "../../../../api/services";
 import cloneDeep from "lodash/cloneDeep";
 import isEqual from "lodash/isEqual";
@@ -30,7 +29,7 @@ import { useFormState } from "../../../../hooks/useFormState";
 import { useFormData } from "../../../../hooks/useFormData";
 import { useFormSubmit } from "../../../../hooks/useFormSubmit";
 import { usePincodeLookup, matchStateName } from "../../../../hooks/usePincodeLookup";
-import { formatDateTimeForDisplay } from "../../../../utils/dateHelpers";
+import { EMOJI, EMAIL, PHONE, PHONE_MESSAGE, PERSON_NAME, PINCODE, PINCODE_MESSAGE, gstPanIssues } from "../../../../utils/partyValidation";
 import { CreatedInfoFields } from "../../../../shared/components/forms";
 
 
@@ -62,9 +61,8 @@ export default function VendorUpdateForm({ id: propId, isReadOnly = false, onClo
   const [captchaInput, setCaptchaInput] = useState("");
   const [isVerifying, setIsVerifying] = useState(false);
   const [isDetailsVisible, setIsDetailsVisible] = useState(id ? true : false);
-  const [isGstVerified, setIsGstVerified] = useState(false);
   const [isCaptchaLoading, setIsCaptchaLoading] = useState(false);
-  const { isPincodeLoading, isManualFallback, setManualFallback, handlePincodeChange } = usePincodeLookup();
+  const { isPincodeLoading, setManualFallback, handlePincodeChange } = usePincodeLookup();
   const [pincodeHelpMessage, setPincodeHelpMessage] = useState("");
 
   const fetchCaptcha = async () => {
@@ -217,7 +215,6 @@ export default function VendorUpdateForm({ id: propId, isReadOnly = false, onClo
         setCaptchaData(null);
         setCaptchaInput("");
         showSuccess("Verified", "GST Verified Successfully!");
-        setIsGstVerified(true);
         setIsDetailsVisible(true);
       } else {
         showError("Error", serverData?.message || res.message || "Invalid Captcha or GST No.");
@@ -274,6 +271,19 @@ export default function VendorUpdateForm({ id: propId, isReadOnly = false, onClo
     };
     getAllCountries();
   }, [id]);
+
+  // The server keeps the country by name and gives its code (iso2) for India only: a saved overseas vendor's country
+  // is matched to the list by name, so the box shows it
+  useEffect(() => {
+    const saved = vendor.country;
+    if (!countries.length || !saved?.name || saved.iso2) return;
+    const match = countries.find((c) => String(c.name).toLowerCase() === String(saved.name).toLowerCase());
+    if (!match) return;
+    const country = { name: match.name, iso2: match.iso2 };
+    setVendor((prev) => ({ ...prev, country }));
+    // Not a change by the person: the saved copy gets it too, so Update stays disabled until a real edit
+    setInitialVendor((prev) => (prev && prev.country?.name === saved.name && !prev.country?.iso2 ? { ...prev, country } : prev));
+  }, [countries, vendor.country]);
 
   useEffect(() => {
     const getAllStatesByCountry = async () => {
@@ -380,115 +390,94 @@ export default function VendorUpdateForm({ id: propId, isReadOnly = false, onClo
   const validate = () => {
     let newErrors = {};
 
-    // Regex patterns
-    const panRegex = /^[A-Z]{5}[0-9]{4}[A-Z]{1}$/;
-    const gstRegex =
-      /^[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z]{1}[1-9A-Z]{1}Z[0-9A-Z]{1}$/;
-    const emailRegex = /^[a-zA-Z0-9._%+!-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}$/;
+    const text = (value) => String(value ?? "").trim();
+    const phoneIssue = (value) => (PHONE.test(text(value)) ? "" : PHONE_MESSAGE);
 
-    const vendorCode = String(vendor.vendorCode || "").trim();
-    const vendorName = String(vendor.vendorName || "").trim();
-    const mailingName = String(vendor.mailingName || "").trim();
-    const phoneNo = String(vendor.phoneNo || "").trim();
-    const officeAddress = String(vendor.officeAddress || "").trim();
-    const pincode = String(vendor.pincode || "").trim();
-    const pan = String(vendor.pan || "").trim();
-    const gstNo = String(vendor.gstNo || "").trim();
-    const concernPersonName = String(vendor.concernPersonName || "").trim();
-    const concernPersonPhoneNo = String(vendor.concernPersonPhoneNo || "").trim();
-    const paymentTerms = String(vendor.paymentTerms || "").trim();
-    const email = String(vendor.email || "").trim();
-    const concernPersonEmail = String(vendor.concernPersonEmail || "").trim();
-    const website = String(vendor.website || "").trim();
-
-    if (vendorCode && !/^PARV\d{4}$/.test(vendorCode)) {
-      newErrors.vendorCode = "Format must be PARVXXXX (e.g. PARV0001).";
-    }
-
-    const emojiRegex = /(\u00a9|\u00ae|[\u2000-\u3300]|\ud83c[\ud000-\udfff]|\ud83d[\ud000-\udfff]|\ud83e[\ud000-\udfff])/;
+    const vendorName = text(vendor.vendorName);
     if (!vendorName) {
       newErrors.vendorName = "Vendor Name is required.";
-    } else if (vendorName.length < 1) {
-      newErrors.vendorName = "Minimum 1 character required.";
     } else if (vendorName.length > 50) {
       newErrors.vendorName = "Maximum 50 characters allowed.";
-    } else if (emojiRegex.test(vendorName)) {
+    } else if (EMOJI.test(vendorName)) {
       newErrors.vendorName = "Emojis are not allowed.";
     }
+    const mailingName = text(vendor.mailingName);
     if (!mailingName) {
       newErrors.mailingName = "Mailing Name is required.";
+    } else if (EMOJI.test(mailingName)) {
+      newErrors.mailingName = "Emojis are not allowed.";
     }
 
-    if (!phoneNo) {
-      newErrors.phoneNo = "Phone Number is required.";
-    } else if (!/^[0-9+\s]+$/.test(phoneNo)) {
-      newErrors.phoneNo = "Phone Number must be numeric, '+', and spaces only.";
-    } else if (phoneNo.length < 10) {
-      newErrors.phoneNo = "Enter Valid Phone No.";
+    if (!text(vendor.phoneNo)) {
+      newErrors.phoneNo = "Phone No. is required.";
+    } else if (phoneIssue(vendor.phoneNo)) {
+      newErrors.phoneNo = phoneIssue(vendor.phoneNo);
     }
 
-    if (!officeAddress) {
+    if (!text(vendor.officeAddress)) {
       newErrors.officeAddress = "Office Address is required.";
+    } else if (EMOJI.test(vendor.officeAddress)) {
+      newErrors.officeAddress = "Emojis are not allowed.";
+    }
+    if (EMOJI.test(vendor.factoryAddress || "")) {
+      newErrors.factoryAddress = "Emojis are not allowed.";
     }
     if (!vendor.country) {
       newErrors.country = "Country is required.";
     }
-    if (!vendor.state) {
-      newErrors.state = "State is required.";
-    }
-    // City and Pincode only required for India
+    // State, City and Pincode are required for India only (other countries may leave them empty)
     if (isIndia(vendor.country)) {
+      if (!vendor.state) {
+        newErrors.state = "State is required.";
+      }
       if (!vendor.city) {
         newErrors.city = "City is required.";
       }
-      if (!pincode) {
+      if (!text(vendor.pincode)) {
         newErrors.pincode = "Pincode is required.";
-      } else if (!/^\d{6}$/.test(pincode)) {
-        newErrors.pincode = "Pincode must be exactly 6 digits.";
+      } else if (!PINCODE.test(text(vendor.pincode))) {
+        newErrors.pincode = PINCODE_MESSAGE;
       }
     }
 
-    // PAN is optional, but if provided must be valid
-    if (pan && !panRegex.test(pan)) {
-      newErrors.pan = "Invalid PAN format (e.g., ABCDE1234F).";
+    // GST No and PAN: format, the GST's last character, and the PAN must be the one inside the GST No
+    // (both optional: the server makes a vendor with a GST No registered, without one unregistered)
+    const issues = gstPanIssues(vendor.gstNo, vendor.pan);
+    if (issues.gstNo) newErrors.gstNo = issues.gstNo;
+    if (issues.pan) newErrors.pan = issues.pan;
+
+    // A person's name as the factory writes it: letters and . , & ( ) ' / -
+    if (!PERSON_NAME.test(text(vendor.concernPersonName))) {
+      newErrors.concernPersonName = "Concern Person Name takes letters and . , & ( ) ' / - only.";
     }
 
-    // GST is optional, but if provided must be valid
-    if (gstNo) {
-      if (gstNo.length !== 15) {
-        newErrors.gstNo = "GST No must be exactly 15 characters.";
-      } else if (!gstRegex.test(gstNo)) {
-        newErrors.gstNo = "Invalid GST No format (e.g., 22AAAAA0000A1Z5).";
-      }
-    }
-
-    const nameRegex = /^[a-zA-Z\s]*$/;
-     if (!nameRegex.test(concernPersonName)) {
-      newErrors.concernPersonName =
-        "Concern Person Name should not allow symbols and numbers.";
-    }
-
-    if (!concernPersonPhoneNo) {
+    if (!text(vendor.concernPersonPhoneNo)) {
       newErrors.concernPersonPhoneNo = "Concern Person Phone No is required.";
-    } else if (concernPersonPhoneNo.length < 10) {
-      newErrors.concernPersonPhoneNo = "Enter Valid Phone No.";
+    } else if (phoneIssue(vendor.concernPersonPhoneNo)) {
+      newErrors.concernPersonPhoneNo = phoneIssue(vendor.concernPersonPhoneNo);
     }
 
+    const paymentTerms = text(vendor.paymentTerms);
     if (!paymentTerms) {
       newErrors.paymentTerms = "Payment Terms is required.";
+    } else if (paymentTerms.length > 50) {
+      newErrors.paymentTerms = "Maximum 50 characters allowed.";
+    } else if (EMOJI.test(paymentTerms)) {
+      newErrors.paymentTerms = "Emojis are not allowed.";
     }
 
-    if (!email) {
+    if (!text(vendor.email)) {
       newErrors.email = "Email is required.";
-    } else if (!emailRegex.test(email)) {
+    } else if (!EMAIL.test(text(vendor.email))) {
       newErrors.email = "Please enter a valid email address.";
     }
 
-    if (concernPersonEmail && !emailRegex.test(concernPersonEmail)) {
+    if (text(vendor.concernPersonEmail) && !EMAIL.test(text(vendor.concernPersonEmail))) {
       newErrors.concernPersonEmail = "Please enter a valid email address.";
     }
 
     // Website validation - (optional) - must be valid URL
+    const website = text(vendor.website);
     if (website) {
       if (website.length > 250) {
         newErrors.website = "URL must not exceed 250 characters.";
@@ -496,13 +485,9 @@ export default function VendorUpdateForm({ id: propId, isReadOnly = false, onClo
         try {
           new URL(website);
         } catch {
-          newErrors.website = "Enter a valid URL (e.g., https://example.com)";
+          newErrors.website = "Enter a valid URL (e.g., https://example.com).";
         }
       }
-    }
-
-    if (!vendor.status) {
-      newErrors.status = "Status is required.";
     }
 
     setErrors(newErrors);
@@ -510,6 +495,8 @@ export default function VendorUpdateForm({ id: propId, isReadOnly = false, onClo
   };
 
   const isDirty = id ? !isEqual(vendor, initialVendor) : true;
+
+  const clearError = (name) => setErrors((prev) => (prev[name] ? { ...prev, [name]: "" } : prev));
 
   const handleChange = (name, value) => {
     let updates = { [name]: value };
@@ -520,15 +507,22 @@ export default function VendorUpdateForm({ id: propId, isReadOnly = false, onClo
       updates.dist = "";
       updates.pincode = "";
     } else if (name === "state") {
+      // The pincode typed stays: a pincode the lookup does not know is typed first, then the state is chosen
       updates.city = null;
       updates.dist = "";
-      updates.pincode = "";
     }
 
     setVendor((prev) => ({
       ...prev,
       ...updates,
     }));
+    clearError(name);
+  };
+
+  // Set one box and clear its red message (the person is correcting it)
+  const setField = (name, value) => {
+    setVendor((prev) => ({ ...prev, [name]: value }));
+    clearError(name);
   };
 
   // Use centralized form submit hook
@@ -567,8 +561,25 @@ export default function VendorUpdateForm({ id: propId, isReadOnly = false, onClo
       if (!cleanData.state || typeof cleanData.state !== 'object') cleanData.state = cleanData.state || null;
       if (!cleanData.city || typeof cleanData.city !== 'object') cleanData.city = cleanData.city || null;
 
+      // The server keeps Office Address as the address and the places' names only
+      delete cleanData.address;
+      delete cleanData.dist;
+      const trim = (v) => (typeof v === "string" ? v.trim() : v);
       return {
         ...cleanData,
+        vendorName: trim(cleanData.vendorName),
+        mailingName: trim(cleanData.mailingName),
+        officeAddress: trim(cleanData.officeAddress),
+        factoryAddress: trim(cleanData.factoryAddress),
+        phoneNo: trim(cleanData.phoneNo),
+        concernPersonName: trim(cleanData.concernPersonName),
+        concernPersonPhoneNo: trim(cleanData.concernPersonPhoneNo),
+        paymentTerms: trim(cleanData.paymentTerms),
+        website: trim(cleanData.website),
+        email: String(cleanData.email || "").trim().toLowerCase(),
+        concernPersonEmail: String(cleanData.concernPersonEmail || "").trim().toLowerCase(),
+        gstNo: String(cleanData.gstNo || "").trim().toUpperCase(),
+        pan: String(cleanData.pan || "").trim().toUpperCase(),
         status: Number(cleanData.status),
       };
     },
@@ -576,7 +587,8 @@ export default function VendorUpdateForm({ id: propId, isReadOnly = false, onClo
       showSuccess("Success", msg);
       navigate("/admin/vendor");
     },
-    onError: (msg) => showError("Error", msg),
+    // A GST No another supplier or vendor already has is a mistake in that box: shown under it, not as a toast
+    onError: (msg) => (/^GSTIN .* is already /.test(String(msg)) ? setErrors((prev) => ({ ...prev, gstNo: msg })) : showError("Error", msg)),
   });
 
   const handleSubmit = () => submit(vendor);
@@ -604,8 +616,6 @@ export default function VendorUpdateForm({ id: propId, isReadOnly = false, onClo
                       const updates = { gstNo: val };
                       if (val.length >= 12) {
                         updates.pan = val.substring(2, 12);
-                      } else {
-                        updates.pan = "";
                       }
                       setVendor((prev) => ({
                         ...prev,
@@ -624,10 +634,6 @@ export default function VendorUpdateForm({ id: propId, isReadOnly = false, onClo
                       fetchCaptcha();
                     }
                   }}
-                  collection={"vendor"}
-                  validationField={"gstNo"}
-                  validationValue={vendor.gstNo}
-                  objectId={id}
                   style={{ height: "1.5rem", fontSize: "0.75rem" }}
                 />
                 {errors.gstNo && (
@@ -717,30 +723,14 @@ export default function VendorUpdateForm({ id: propId, isReadOnly = false, onClo
           <>
             <SectionLayout>
               <SimpleGrid columns={{ base: 1, md: 4 }} spacing={4} w="100%">
-                <FormControl isRequired isInvalid={errors.vendorCode}>
+                <FormControl>
                   <CustomFormLabel>Vendor ID</CustomFormLabel>
                   <CustomInput
-                    placeholder="Auto-generated (e.g. PARV0001)"
+                    placeholder="Auto-generated"
                     value={vendor.vendorCode}
                     isReadOnly={true}
-                    onChange={(e) => {
-                      const val = e.target.value.toUpperCase();
-                      setVendor({
-                        ...vendor,
-                        vendorCode: val,
-                      });
-                      if (errors.vendorCode) setErrors({ ...errors, vendorCode: "" });
-                    }}
-                    collection={"vendor"}
-                    validationField={"vendorCode"}
-                    validationValue={vendor.vendorCode}
-                    objectId={id}
-                    maxLength={8}
                     style={{ height: "1.5rem", fontSize: "0.75rem" }}
                   />
-                  {errors.vendorCode && (
-                    <FormErrorMessage>{errors.vendorCode}</FormErrorMessage>
-                  )}
                 </FormControl>
                 <FormControl isRequired isInvalid={errors.vendorName}>
                   <CustomFormLabel>Vendor Name</CustomFormLabel>
@@ -748,19 +738,8 @@ export default function VendorUpdateForm({ id: propId, isReadOnly = false, onClo
                     placeholder="Enter Vendor Name"
                     value={vendor.vendorName}
                     isReadOnly={isReadOnly}
-                    onChange={(e) => {
-                      const val = e.target.value.replace(/(\u00a9|\u00ae|[\u2000-\u3300]|\ud83c[\ud000-\udfff]|\ud83d[\ud000-\udfff]|\ud83e[\ud000-\udfff])/g, "");
-                      if (val.length <= 50) {
-                        setVendor({
-                          ...vendor,
-                          vendorName: val,
-                        });
-                      }
-                    }}
-                    collection={"vendor"}
-                    validationField={"vendorName"}
-                    validationValue={vendor.vendorName}
-                    objectId={id}
+                    onChange={(e) => setField("vendorName", e.target.value)}
+                    maxLength={50}
                     style={{ height: "1.5rem", fontSize: "0.75rem" }}
                   />
                   {errors.vendorName && (
@@ -773,16 +752,8 @@ export default function VendorUpdateForm({ id: propId, isReadOnly = false, onClo
                     placeholder="Enter Mailing Name"
                     value={vendor.mailingName}
                     isReadOnly={isReadOnly}
-                    onChange={(e) =>
-                      setVendor({
-                        ...vendor,
-                        mailingName: e.target.value,
-                      })
-                    }
-                    collection={"vendor"}
-                    validationField={"mailingName"}
-                    validationValue={vendor.mailingName}
-                    objectId={id}
+                    onChange={(e) => setField("mailingName", e.target.value)}
+                    maxLength={50}
                     style={{ height: "1.5rem", fontSize: "0.75rem" }}
                   />
                   {errors.mailingName && (
@@ -795,19 +766,7 @@ export default function VendorUpdateForm({ id: propId, isReadOnly = false, onClo
                     placeholder="Enter Phone No."
                     value={vendor.phoneNo}
                     isReadOnly={isReadOnly}
-                    onChange={(e) => {
-                      const val = e.target.value.replace(/[^0-9+\s]/g, "");
-                      if (val.length <= 15) {
-                        setVendor({
-                          ...vendor,
-                          phoneNo: val,
-                        });
-                      }
-                    }}
-                    collection={"vendor"}
-                    validationField={"phoneNo"}
-                    validationValue={vendor.phoneNo}
-                    objectId={id}
+                    onChange={(e) => setField("phoneNo", e.target.value.replace(/[^0-9+ -]/g, "").slice(0, 20))}
                     style={{ height: "1.5rem", fontSize: "0.75rem" }}
                   />
                   {errors.phoneNo && (
@@ -830,15 +789,8 @@ export default function VendorUpdateForm({ id: propId, isReadOnly = false, onClo
                     as="textarea"
                     value={vendor.officeAddress}
                     isReadOnly={isReadOnly}
-                    onChange={(e) =>
-                      setVendor({
-                        ...vendor,
-                        officeAddress: e.target.value,
-                      })
-                    }
+                    onChange={(e) => setField("officeAddress", e.target.value.slice(0, 100))}
                     isAddress={true}
-                    collection={"vendor"}
-                    objectId={id}
                     style={{ fontSize: "0.75rem", minHeight: "1.5rem" }}
                   />
                   {errors.officeAddress && (
@@ -847,47 +799,19 @@ export default function VendorUpdateForm({ id: propId, isReadOnly = false, onClo
                     </FormErrorMessage>
                   )}
                 </FormControl>
-                <FormControl>
+                <FormControl isInvalid={errors.factoryAddress}>
                   <CustomFormLabel>Factory Address</CustomFormLabel>
                   <CustomInput
                     placeholder="Enter Factory Address"
                     as="textarea"
                     value={vendor.factoryAddress}
                     isReadOnly={isReadOnly}
-                    onChange={(e) =>
-                      setVendor({
-                        ...vendor,
-                        factoryAddress: e.target.value,
-                      })
-                    }
+                    onChange={(e) => setField("factoryAddress", e.target.value.slice(0, 100))}
                     isAddress={true}
-                    collection={"vendor"}
-                    objectId={id}
                     style={{ fontSize: "0.75rem", minHeight: "1.5rem" }}
                   />
-                </FormControl>
-                <FormControl isInvalid={errors.address}>
-                  <CustomFormLabel>Address</CustomFormLabel>
-                  <CustomInput
-                    placeholder="Enter Address"
-                    as="textarea"
-                    value={vendor.address}
-                    isReadOnly={isReadOnly}
-                    onChange={(e) =>
-                      setVendor({
-                        ...vendor,
-                        address: e.target.value,
-                      })
-                    }
-                    isAddress={true}
-                    collection={"vendor"}
-                    validationField={"address"}
-                    validationValue={vendor.address}
-                    objectId={id}
-                    style={{ fontSize: "0.75rem", minHeight: "1.5rem" }}
-                  />
-                  {errors.address && (
-                    <FormErrorMessage>{errors.address}</FormErrorMessage>
+                  {errors.factoryAddress && (
+                    <FormErrorMessage>{errors.factoryAddress}</FormErrorMessage>
                   )}
                 </FormControl>
               </SimpleGrid>
@@ -995,10 +919,6 @@ export default function VendorUpdateForm({ id: propId, isReadOnly = false, onClo
                           },
                         });
                       }}
-                      collection={"vendor"}
-                      validationField={"pincode"}
-                      validationValue={vendor.pincode}
-                      objectId={id}
                       style={{ height: "1.5rem", fontSize: "0.75rem" }}
                     />
                     {isPincodeLoading("vendor") && (
@@ -1016,7 +936,7 @@ export default function VendorUpdateForm({ id: propId, isReadOnly = false, onClo
                     <FormErrorMessage>{errors.pincode}</FormErrorMessage>
                   )}
                 </FormControl>
-                <FormControl isRequired isInvalid={errors.state}>
+                <FormControl isRequired={isIndia(vendor.country)} isInvalid={errors.state}>
                   <CustomFormLabel>State</CustomFormLabel>
                   <CustomSelect
                     placeholder="Select State"
@@ -1048,7 +968,7 @@ export default function VendorUpdateForm({ id: propId, isReadOnly = false, onClo
                     value={vendor.city?.name || (typeof vendor.city === "string" ? vendor.city : (vendor.city?.id || ""))}
                     options={cities || []}
                     isReadOnly={isReadOnly}
-                    isDisabled={!vendor.state || isReadOnly}
+                    isDisabled={(!vendor.state && isIndia(vendor.country)) || isReadOnly}
                     onChange={(val) => {
                       if (!val) {
                         handleChange("city", null);
@@ -1076,17 +996,7 @@ export default function VendorUpdateForm({ id: propId, isReadOnly = false, onClo
                     type="email"
                     value={vendor.email}
                     isReadOnly={isReadOnly}
-                    onChange={(e) => {
-                      setVendor({
-                        ...vendor,
-                        email: e.target.value,
-                      });
-                      if (errors.email) {
-                        setErrors({ ...errors, email: "" });
-                      }
-                    }}
-                    collection={"vendor"}
-                    objectId={id}
+                    onChange={(e) => setField("email", e.target.value)}
                     style={{ height: "1.5rem", fontSize: "0.75rem" }}
                   />
                   {errors.email && (
@@ -1100,14 +1010,7 @@ export default function VendorUpdateForm({ id: propId, isReadOnly = false, onClo
                     type="url"
                     value={vendor.website}
                     isReadOnly={isReadOnly}
-                    onChange={(e) =>
-                      setVendor({
-                        ...vendor,
-                        website: e.target.value,
-                      })
-                    }
-                    collection={"vendor"}
-                    objectId={id}
+                    onChange={(e) => setField("website", e.target.value)}
                     style={{ height: "1.5rem", fontSize: "0.75rem" }}
                   />
                   {errors.website && (
@@ -1120,16 +1023,7 @@ export default function VendorUpdateForm({ id: propId, isReadOnly = false, onClo
                     placeholder="Enter PAN"
                     value={vendor.pan}
                     isReadOnly={isReadOnly}
-                    onChange={(e) =>
-                      setVendor({
-                        ...vendor,
-                        pan: e.target.value,
-                      })
-                    }
-                    collection={"vendor"}
-                    validationField={"pan"}
-                    validationValue={vendor.pan}
-                    objectId={id}
+                    onChange={(e) => setField("pan", e.target.value.toUpperCase().replace(/[^A-Z0-9]/g, "").slice(0, 10))}
                     style={{ height: "1.5rem", fontSize: "0.75rem" }}
                   />
                   {errors.pan && (
@@ -1147,19 +1041,7 @@ export default function VendorUpdateForm({ id: propId, isReadOnly = false, onClo
                     placeholder="Enter Concern Person Name"
                     value={vendor.concernPersonName}
                     isReadOnly={isReadOnly}
-                    onChange={(e) => {
-                      setVendor({
-                        ...vendor,
-                        concernPersonName: e.target.value,
-                      });
-                      if (errors.concernPersonName) {
-                        setErrors({ ...errors, concernPersonName: "" });
-                      }
-                    }}
-                    collection={"vendor"}
-                    validationField={"concernPersonName"}
-                    validationValue={vendor.concernPersonName}
-                    objectId={id}
+                    onChange={(e) => setField("concernPersonName", e.target.value.slice(0, 50))}
                     style={{ height: "1.5rem", fontSize: "0.75rem" }}
                   />
                   {errors.concernPersonName && (
@@ -1174,22 +1056,7 @@ export default function VendorUpdateForm({ id: propId, isReadOnly = false, onClo
                     placeholder="Enter Concern Person Phone No"
                     value={vendor.concernPersonPhoneNo}
                     isReadOnly={isReadOnly}
-                    onChange={(e) => {
-                      const val = e.target.value.replace(/[^0-9+\s]/g, "");
-                      if (val.length <= 15) {
-                        setVendor({
-                          ...vendor,
-                          concernPersonPhoneNo: val,
-                        });
-                        if (errors.concernPersonPhoneNo) {
-                          setErrors({ ...errors, concernPersonPhoneNo: "" });
-                        }
-                      }
-                    }}
-                    collection={"vendor"}
-                    validationField={"concernPersonPhoneNo"}
-                    validationValue={vendor.concernPersonPhoneNo}
-                    objectId={id}
+                    onChange={(e) => setField("concernPersonPhoneNo", e.target.value.replace(/[^0-9+ -]/g, "").slice(0, 20))}
                     style={{ height: "1.5rem", fontSize: "0.75rem" }}
                   />
                   {errors.concernPersonPhoneNo && (
@@ -1205,17 +1072,7 @@ export default function VendorUpdateForm({ id: propId, isReadOnly = false, onClo
                     type="email"
                     value={vendor.concernPersonEmail}
                     isReadOnly={isReadOnly}
-                    onChange={(e) => {
-                      setVendor({
-                        ...vendor,
-                        concernPersonEmail: e.target.value,
-                      });
-                      if (errors.concernPersonEmail) {
-                        setErrors({ ...errors, concernPersonEmail: "" });
-                      }
-                    }}
-                    collection={"vendor"}
-                    objectId={id}
+                    onChange={(e) => setField("concernPersonEmail", e.target.value)}
                     style={{ height: "1.5rem", fontSize: "0.75rem" }}
                   />
                   {errors.concernPersonEmail && (
@@ -1228,16 +1085,8 @@ export default function VendorUpdateForm({ id: propId, isReadOnly = false, onClo
                     placeholder="Enter Payment Terms"
                     value={vendor.paymentTerms}
                     isReadOnly={isReadOnly}
-                    onChange={(e) =>
-                      setVendor({
-                        ...vendor,
-                        paymentTerms: e.target.value,
-                      })
-                    }
-                    collection={"vendor"}
-                    validationField={"paymentTerms"}
-                    validationValue={vendor.paymentTerms}
-                    objectId={id}
+                    onChange={(e) => setField("paymentTerms", e.target.value)}
+                    maxLength={50}
                     style={{ height: "1.5rem", fontSize: "0.75rem" }}
                   />
                   {errors.paymentTerms && (
@@ -1268,12 +1117,6 @@ export default function VendorUpdateForm({ id: propId, isReadOnly = false, onClo
                     <FormErrorMessage>{errors.machineId}</FormErrorMessage>
                   )}
                 </FormControl>
-                <StatusSelect
-                  formData={vendor}
-                  setFormData={setVendor}
-                  errors={errors}
-                  isReadOnly={isReadOnly}
-                />
                 {id && (
                   <CreatedInfoFields
                     createdAt={vendor.createdAt}

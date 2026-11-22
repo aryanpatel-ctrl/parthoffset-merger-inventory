@@ -25,7 +25,7 @@ import CustomFormLabel from "../forms/CustomFormLabel";
 import CustomInput from "../forms/CustomInput";
 import CustomSelect from "../forms/CustomSelect";
 import CustomCombobox from "../forms/CustomCombobox";
-import StatusSelect from "../../../Admin/components/StatusSelect";
+import { EMOJI, EMAIL, PHONE, PHONE_MESSAGE, PERSON_NAME, PINCODE, PINCODE_MESSAGE, gstPanIssues } from "../../../utils/partyValidation";
 import ButtonsLayout from "../../../Admin/layouts/ButtonsLayout";
 import CustomButton from "../forms/CustomButton";
 
@@ -57,7 +57,7 @@ export default function CustomVendorModel({ isOpen, onClose, onSuccess }) {
     onCityChange: (city) => setVendor(prev => ({ ...prev, city })),
   });
 
-  const { isPincodeLoading, isManualFallback, setManualFallback, handlePincodeChange } = usePincodeLookup();
+  const { isPincodeLoading, setManualFallback, handlePincodeChange } = usePincodeLookup();
   const [pincodeHelpMessage, setPincodeHelpMessage] = useState("");
 
   // GST Verification Handler
@@ -139,120 +139,97 @@ export default function CustomVendorModel({ isOpen, onClose, onSuccess }) {
 
   const validate = () => {
     let newErrors = {};
+    const text = (value) => String(value ?? "").trim();
+    const phoneIssue = (value) => (PHONE.test(text(value)) ? "" : PHONE_MESSAGE);
 
-    // Regex patterns
-    const panRegex = /^[A-Z]{5}[0-9]{4}[A-Z]{1}$/;
-    const gstRegex =
-      /^[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z]{1}[1-9A-Z]{1}Z[0-9A-Z]{1}$/;
-    const emailRegex = /^[a-zA-Z0-9._%+!-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}$/;
-    // Only pictures (emoji) are refused: a curly apostrophe, a dash or an ellipsis from a phone is an ordinary character
-    const emojiRegex = /\p{Extended_Pictographic}/u;
-
-    // Safely coerce and trim all string inputs
-    const vendorCode = String(vendor.vendorCode || "").trim();
-    const vendorName = String(vendor.vendorName || "").trim();
-    const mailingName = String(vendor.mailingName || "").trim();
-    const phoneNo = String(vendor.phoneNo || "").trim();
-    const officeAddress = String(vendor.officeAddress || "").trim();
-    const pincode = String(vendor.pincode || "").trim();
-    const pan = String(vendor.pan || "").trim();
-    const gstNo = String(vendor.gstNo || "").trim();
-    const concernPersonName = String(vendor.concernPersonName || "").trim();
-    const concernPersonPhoneNo = String(vendor.concernPersonPhoneNo || "").trim();
-    const paymentTerms = String(vendor.paymentTerms || "").trim();
-    const email = String(vendor.email || "").trim();
-    const concernPersonEmail = String(vendor.concernPersonEmail || "").trim();
-    const website = String(vendor.website || "").trim();
-
-    if (!vendorCode) {
+    if (!text(vendor.vendorCode)) {
       newErrors.vendorCode = "Vendor ID is required.";
     }
 
-    // Vendor Name - Required, Min: 1, Max: 50, No Emojis
+    const vendorName = text(vendor.vendorName);
     if (!vendorName) {
       newErrors.vendorName = "Vendor Name is required.";
-    } else if (vendorName.length < 1) {
-      newErrors.vendorName = "Minimum 1 character required.";
     } else if (vendorName.length > 50) {
       newErrors.vendorName = "Maximum 50 characters allowed.";
-    } else if (emojiRegex.test(vendorName)) {
+    } else if (EMOJI.test(vendorName)) {
       newErrors.vendorName = "Emojis are not allowed.";
     }
 
+    const mailingName = text(vendor.mailingName);
     if (!mailingName) {
       newErrors.mailingName = "Mailing Name is required.";
+    } else if (EMOJI.test(mailingName)) {
+      newErrors.mailingName = "Emojis are not allowed.";
     }
 
-    if (!phoneNo) {
-      newErrors.phoneNo = "Phone Number is required.";
-    } else if (!/^[0-9+\s]+$/.test(phoneNo)) {
-      newErrors.phoneNo = "Phone Number must be numeric, '+', and spaces only.";
-    } else if (phoneNo.length < 10) {
-      newErrors.phoneNo = "Enter Valid Phone No.";
+    if (!text(vendor.phoneNo)) {
+      newErrors.phoneNo = "Phone No. is required.";
+    } else if (phoneIssue(vendor.phoneNo)) {
+      newErrors.phoneNo = phoneIssue(vendor.phoneNo);
     }
 
-    if (!officeAddress) {
+    if (!text(vendor.officeAddress)) {
       newErrors.officeAddress = "Office Address is required.";
+    } else if (EMOJI.test(vendor.officeAddress)) {
+      newErrors.officeAddress = "Emojis are not allowed.";
+    }
+    if (EMOJI.test(vendor.factoryAddress || "")) {
+      newErrors.factoryAddress = "Emojis are not allowed.";
     }
     if (!vendor.country) {
       newErrors.country = "Country is required.";
     }
-    if (!vendor.state) {
-      newErrors.state = "State is required.";
-    }
-    // City and Pincode only required for India
+    // State, City and Pincode are required for India only (other countries may leave them empty)
     if (isIndia(vendor.country)) {
+      if (!vendor.state) {
+        newErrors.state = "State is required.";
+      }
       if (!vendor.city) {
         newErrors.city = "City is required.";
       }
-      if (!pincode) {
+      if (!text(vendor.pincode)) {
         newErrors.pincode = "Pincode is required.";
-      } else if (!/^\d{6}$/.test(pincode)) {
-        newErrors.pincode = "Pincode must be exactly 6 digits.";
+      } else if (!PINCODE.test(text(vendor.pincode))) {
+        newErrors.pincode = PINCODE_MESSAGE;
       }
     }
 
-    // PAN is optional, but if provided must be valid
-    if (pan && !panRegex.test(pan)) {
-      newErrors.pan = "Invalid PAN format (e.g., ABCDE1234F).";
+    // GST No and PAN: format, the GST's last character, and the PAN must be the one inside the GST No
+    const issues = gstPanIssues(vendor.gstNo, vendor.pan);
+    if (issues.gstNo) newErrors.gstNo = issues.gstNo;
+    if (issues.pan) newErrors.pan = issues.pan;
+
+    if (!PERSON_NAME.test(text(vendor.concernPersonName))) {
+      newErrors.concernPersonName = "Concern Person Name takes letters and . , & ( ) ' / - only.";
     }
 
-    // GST is optional, but if provided must be valid
-    if (gstNo) {
-      if (gstNo.length !== 15) {
-        newErrors.gstNo = "GST No must be exactly 15 characters.";
-      } else if (!gstRegex.test(gstNo)) {
-        newErrors.gstNo = "Invalid GST No format (e.g., 22AAAAA0000A1Z5).";
-      }
-    }
-
-    const nameRegex = /^[a-zA-Z\s]*$/;
-    if (concernPersonName && !nameRegex.test(concernPersonName)) {
-      newErrors.concernPersonName =
-        "Concern Person Name should not allow symbols and numbers.";
-    }
-
-    if (!concernPersonPhoneNo) {
+    if (!text(vendor.concernPersonPhoneNo)) {
       newErrors.concernPersonPhoneNo = "Concern Person Phone No is required.";
-    } else if (concernPersonPhoneNo.length < 10) {
-      newErrors.concernPersonPhoneNo = "Enter Valid Phone No.";
+    } else if (phoneIssue(vendor.concernPersonPhoneNo)) {
+      newErrors.concernPersonPhoneNo = phoneIssue(vendor.concernPersonPhoneNo);
     }
 
+    const paymentTerms = text(vendor.paymentTerms);
     if (!paymentTerms) {
       newErrors.paymentTerms = "Payment Terms is required.";
+    } else if (paymentTerms.length > 50) {
+      newErrors.paymentTerms = "Maximum 50 characters allowed.";
+    } else if (EMOJI.test(paymentTerms)) {
+      newErrors.paymentTerms = "Emojis are not allowed.";
     }
 
-    if (!email) {
+    if (!text(vendor.email)) {
       newErrors.email = "Email is required.";
-    } else if (!emailRegex.test(email)) {
+    } else if (!EMAIL.test(text(vendor.email))) {
       newErrors.email = "Please enter a valid email address.";
     }
 
-    if (concernPersonEmail && !emailRegex.test(concernPersonEmail)) {
+    if (text(vendor.concernPersonEmail) && !EMAIL.test(text(vendor.concernPersonEmail))) {
       newErrors.concernPersonEmail = "Please enter a valid email address.";
     }
 
     // Website validation - (optional) - must be valid URL
+    const website = text(vendor.website);
     if (website) {
       if (website.length > 250) {
         newErrors.website = "URL must not exceed 250 characters.";
@@ -260,17 +237,21 @@ export default function CustomVendorModel({ isOpen, onClose, onSuccess }) {
         try {
           new URL(website);
         } catch {
-          newErrors.website = "Enter a valid URL (e.g., https://example.com)";
+          newErrors.website = "Enter a valid URL (e.g., https://example.com).";
         }
       }
     }
 
-    if (!vendor.status) {
-      newErrors.status = "Status is required.";
-    }
-
     setErrors(newErrors);
     return Object.keys(newErrors).length === 0;
+  };
+
+  const clearError = (name) => setErrors((prev) => (prev[name] ? { ...prev, [name]: "" } : prev));
+
+  // Set one box and clear its red message (the person is correcting it)
+  const setField = (name, value) => {
+    setVendor((prev) => ({ ...prev, [name]: value }));
+    clearError(name);
   };
 
   const handleChange = (name, value) => {
@@ -282,21 +263,41 @@ export default function CustomVendorModel({ isOpen, onClose, onSuccess }) {
       updates.dist = "";
       updates.pincode = "";
     } else if (name === "state") {
+      // The pincode typed stays: a pincode the lookup does not know is typed first, then the state is chosen
       updates.city = null;
       updates.dist = "";
-      updates.pincode = "";
     }
 
     setVendor((prev) => ({
       ...prev,
       ...updates,
     }));
+    clearError(name);
   };
 
   const create = async () => {
     if (!validate()) return;
     try {
-      const response = await vendorService.create(vendor);
+      // Spaces trimmed; the server keeps Office Address as the address and the places' names only
+      const { address: _address, dist: _dist, ...rest } = vendor;
+      const trim = (v) => (typeof v === "string" ? v.trim() : v);
+      const response = await vendorService.create({
+        ...rest,
+        vendorName: trim(vendor.vendorName),
+        mailingName: trim(vendor.mailingName),
+        officeAddress: trim(vendor.officeAddress),
+        factoryAddress: trim(vendor.factoryAddress),
+        phoneNo: trim(vendor.phoneNo),
+        concernPersonName: trim(vendor.concernPersonName),
+        concernPersonPhoneNo: trim(vendor.concernPersonPhoneNo),
+        paymentTerms: trim(vendor.paymentTerms),
+        website: trim(vendor.website),
+        email: String(vendor.email || "").trim().toLowerCase(),
+        concernPersonEmail: String(vendor.concernPersonEmail || "").trim().toLowerCase(),
+        gstNo: String(vendor.gstNo || "").trim().toUpperCase(),
+        pan: String(vendor.pan || "").trim().toUpperCase(),
+        status: Number(vendor.status),
+      });
       if (response.status === true) {
         setVendor({ status: "1" });
         setErrors({});
@@ -305,11 +306,15 @@ export default function CustomVendorModel({ isOpen, onClose, onSuccess }) {
         if (onSuccess) onSuccess();
       } else {
         const errorMsg = typeof response.message === 'string' ? response.message : JSON.stringify(response.message || "Failed to create vendor.");
-        showError(errorMsg);
+        // A GST No another supplier or vendor already has is a mistake in that box: shown under it, not as a toast
+        if (/^GSTIN .* is already /.test(errorMsg)) setErrors((prev) => ({ ...prev, gstNo: errorMsg }));
+        else showError(errorMsg);
       }
     } catch (error) {
       console.error("Error creating vendor:", error);
-      showError("An error occurred while creating the vendor.");
+      const message = String(error?.message || "");
+      if (/^GSTIN .* is already /.test(message)) setErrors((prev) => ({ ...prev, gstNo: message }));
+      else showError(message || "An error occurred while creating the vendor.");
     }
   };
   return (
@@ -340,8 +345,6 @@ export default function CustomVendorModel({ isOpen, onClose, onSuccess }) {
                           const updates = { gstNo: val };
                           if (val.length >= 12) {
                             updates.pan = val.substring(2, 12);
-                          } else {
-                            updates.pan = "";
                           }
                           setVendor((prev) => ({
                             ...prev,
@@ -360,9 +363,6 @@ export default function CustomVendorModel({ isOpen, onClose, onSuccess }) {
                           fetchCaptcha();
                         }
                       }}
-                      collection={"vendor"}
-                      validationField={"gstNo"}
-                      validationValue={vendor.gstNo}
                       style={{ height: "1.5rem", fontSize: "0.75rem" }}
                     />
                   </Flex>
@@ -476,9 +476,6 @@ export default function CustomVendorModel({ isOpen, onClose, onSuccess }) {
                         value={vendor.vendorCode}
                         isReadOnly={true}
                         isDisabled={true}
-                        collection={"vendor"}
-                        validationField={"vendorCode"}
-                        validationValue={vendor.vendorCode}
                       />
                       {errors.vendorCode && (
                         <FormErrorMessage mt={0} fontSize="12px" lineHeight="short" color="red">{errors.vendorCode}</FormErrorMessage>
@@ -489,15 +486,7 @@ export default function CustomVendorModel({ isOpen, onClose, onSuccess }) {
                       <CustomInput
                         placeholder="Enter Vendor Name"
                         value={vendor.vendorName}
-                        onChange={(e) =>
-                          setVendor({
-                            ...vendor,
-                            vendorName: e.target.value,
-                          })
-                        }
-                        collection={"vendor"}
-                        validationField={"vendorName"}
-                        validationValue={vendor.vendorName}
+                        onChange={(e) => setField("vendorName", e.target.value)}
 
                       />
                       {errors.vendorName && (
@@ -509,15 +498,7 @@ export default function CustomVendorModel({ isOpen, onClose, onSuccess }) {
                       <CustomInput
                         placeholder="Enter Mailing Name"
                         value={vendor.mailingName}
-                        onChange={(e) =>
-                          setVendor({
-                            ...vendor,
-                            mailingName: e.target.value,
-                          })
-                        }
-                        collection={"vendor"}
-                        validationField={"mailingName"}
-                        validationValue={vendor.mailingName}
+                        onChange={(e) => setField("mailingName", e.target.value)}
 
                       />
                       {errors.mailingName && (
@@ -529,18 +510,7 @@ export default function CustomVendorModel({ isOpen, onClose, onSuccess }) {
                       <CustomInput
                         placeholder="Enter Phone No."
                         value={vendor.phoneNo}
-                        onChange={(e) => {
-                          const val = e.target.value.replace(/[^0-9+\s]/g, "");
-                          if (val.length <= 15) {
-                            setVendor({
-                              ...vendor,
-                              phoneNo: val,
-                            });
-                          }
-                        }}
-                        collection={"vendor"}
-                        validationField={"phoneNo"}
-                        validationValue={vendor.phoneNo}
+                        onChange={(e) => setField("phoneNo", e.target.value.replace(/[^0-9+ -]/g, "").slice(0, 20))}
 
                       />
                       {errors.phoneNo && (
@@ -561,50 +531,21 @@ export default function CustomVendorModel({ isOpen, onClose, onSuccess }) {
                       <CustomInput
                         placeholder="Enter Office Address"
                         value={vendor.officeAddress}
-                        onChange={(e) =>
-                          setVendor({
-                            ...vendor,
-                            officeAddress: e.target.value,
-                          })
-                        }
-                        collection={"vendor"}
+                        onChange={(e) => setField("officeAddress", e.target.value.slice(0, 100))}
                       />
                       {errors.officeAddress && (
                         <FormErrorMessage mt={0} fontSize="12px" lineHeight="short" color="red">{errors.officeAddress}</FormErrorMessage>
                       )}
                     </FormControl>
-                    <FormControl>
+                    <FormControl isInvalid={errors.factoryAddress}>
                       <CustomFormLabel>Factory Address</CustomFormLabel>
                       <CustomInput
                         placeholder="Enter Factory Address"
                         value={vendor.factoryAddress}
-                        onChange={(e) =>
-                          setVendor({
-                            ...vendor,
-                            factoryAddress: e.target.value,
-                          })
-                        }
-                        collection={"vendor"}
+                        onChange={(e) => setField("factoryAddress", e.target.value.slice(0, 100))}
                       />
-                    </FormControl>
-                    <FormControl isInvalid={errors.address}>
-                      <CustomFormLabel>Address</CustomFormLabel>
-                      <CustomInput
-                        placeholder="Enter Address"
-                        as="textarea"
-                        value={vendor.address}
-                        onChange={(e) =>
-                          setVendor({
-                            ...vendor,
-                            address: e.target.value,
-                          })
-                        }
-                        collection={"vendor"}
-                        validationField={"address"}
-                        validationValue={vendor.address}
-                      />
-                      {errors.address && (
-                        <FormErrorMessage mt={0} fontSize="12px" lineHeight="short" color="red">{errors.address}</FormErrorMessage>
+                      {errors.factoryAddress && (
+                        <FormErrorMessage mt={0} fontSize="12px" lineHeight="short" color="red">{errors.factoryAddress}</FormErrorMessage>
                       )}
                     </FormControl>
                   </SimpleGrid>
@@ -701,9 +642,6 @@ export default function CustomVendorModel({ isOpen, onClose, onSuccess }) {
                               },
                             });
                           }}
-                          collection={"vendor"}
-                          validationField={"pincode"}
-                          validationValue={vendor.pincode}
                           maxLength={6}
                         />
                         {isPincodeLoading("vendor") && (
@@ -721,7 +659,7 @@ export default function CustomVendorModel({ isOpen, onClose, onSuccess }) {
                         <FormErrorMessage mt={0} fontSize="12px" lineHeight="short" color="red">{errors.pincode}</FormErrorMessage>
                       )}
                     </FormControl>
-                    <FormControl isRequired isInvalid={errors.state}>
+                    <FormControl isRequired={isIndia(vendor.country)} isInvalid={errors.state}>
                       <CustomFormLabel>State</CustomFormLabel>
                       <CustomSelect
                         placeholder="Select State"
@@ -751,7 +689,7 @@ export default function CustomVendorModel({ isOpen, onClose, onSuccess }) {
                         placeholder="Select or enter City"
                         value={vendor.city?.name || (typeof vendor.city === "string" ? vendor.city : (vendor.city?.id || ""))}
                         options={cities || []}
-                        isDisabled={!vendor.state}
+                        isDisabled={!vendor.state && isIndia(vendor.country)}
                         onChange={(val) => {
                           if (!val) {
                             handleChange("city", null);
@@ -778,16 +716,7 @@ export default function CustomVendorModel({ isOpen, onClose, onSuccess }) {
                         placeholder="Enter Email"
                         type="email"
                         value={vendor.email}
-                        onChange={(e) => {
-                          setVendor({
-                            ...vendor,
-                            email: e.target.value,
-                          });
-                          if (errors.email) {
-                            setErrors({ ...errors, email: "" });
-                          }
-                        }}
-                        collection={"vendor"}
+                        onChange={(e) => setField("email", e.target.value)}
 
                       />
                       {errors.email && (
@@ -800,13 +729,7 @@ export default function CustomVendorModel({ isOpen, onClose, onSuccess }) {
                         placeholder="Enter Website (e.g., https://example.com)"
                         type="url"
                         value={vendor.website}
-                        onChange={(e) =>
-                          setVendor({
-                            ...vendor,
-                            website: e.target.value,
-                          })
-                        }
-                        collection={"vendor"}
+                        onChange={(e) => setField("website", e.target.value)}
                       />
                       {errors.website && (
                         <FormErrorMessage mt={0} fontSize="12px" lineHeight="short" color="red">{errors.website}</FormErrorMessage>
@@ -817,15 +740,7 @@ export default function CustomVendorModel({ isOpen, onClose, onSuccess }) {
                       <CustomInput
                         placeholder="Enter PAN"
                         value={vendor.pan}
-                        onChange={(e) =>
-                          setVendor({
-                            ...vendor,
-                            pan: e.target.value,
-                          })
-                        }
-                        collection={"vendor"}
-                        validationField={"pan"}
-                        validationValue={vendor.pan}
+                        onChange={(e) => setField("pan", e.target.value.toUpperCase().replace(/[^A-Z0-9]/g, "").slice(0, 10))}
                       />
                       {errors.pan && (
                         <FormErrorMessage mt={0} fontSize="12px" lineHeight="short" color="red">{errors.pan}</FormErrorMessage>
@@ -840,19 +755,7 @@ export default function CustomVendorModel({ isOpen, onClose, onSuccess }) {
                       <CustomInput
                         placeholder="Enter Concern Person Name"
                         value={vendor.concernPersonName}
-                        onChange={(e) => {
-                          const val = e.target.value.replace(/[^a-zA-Z\s]/g, "");
-                          setVendor({
-                            ...vendor,
-                            concernPersonName: val,
-                          });
-                          if (errors.concernPersonName) {
-                            setErrors({ ...errors, concernPersonName: "" });
-                          }
-                        }}
-                        collection={"vendor"}
-                        validationField={"concernPersonName"}
-                        validationValue={vendor.concernPersonName}
+                        onChange={(e) => setField("concernPersonName", e.target.value.slice(0, 50))}
 
                       />
                       {errors.concernPersonName && (
@@ -864,21 +767,7 @@ export default function CustomVendorModel({ isOpen, onClose, onSuccess }) {
                       <CustomInput
                         placeholder="Enter Concern Person Phone No"
                         value={vendor.concernPersonPhoneNo}
-                        onChange={(e) => {
-                          const val = e.target.value.replace(/[^0-9+\s]/g, "");
-                          if (val.length <= 15) {
-                            setVendor({
-                              ...vendor,
-                              concernPersonPhoneNo: val,
-                            });
-                            if (errors.concernPersonPhoneNo) {
-                              setErrors({ ...errors, concernPersonPhoneNo: "" });
-                            }
-                          }
-                        }}
-                        collection={"vendor"}
-                        validationField={"concernPersonPhoneNo"}
-                        validationValue={vendor.concernPersonPhoneNo}
+                        onChange={(e) => setField("concernPersonPhoneNo", e.target.value.replace(/[^0-9+ -]/g, "").slice(0, 20))}
 
                       />
                       {errors.concernPersonPhoneNo && (
@@ -891,16 +780,7 @@ export default function CustomVendorModel({ isOpen, onClose, onSuccess }) {
                         placeholder="Enter Concern Person Email"
                         type="email"
                         value={vendor.concernPersonEmail}
-                        onChange={(e) => {
-                          setVendor({
-                            ...vendor,
-                            concernPersonEmail: e.target.value,
-                          });
-                          if (errors.concernPersonEmail) {
-                            setErrors({ ...errors, concernPersonEmail: "" });
-                          }
-                        }}
-                        collection={"vendor"}
+                        onChange={(e) => setField("concernPersonEmail", e.target.value)}
 
                       />
                       {errors.concernPersonEmail && (
@@ -912,15 +792,7 @@ export default function CustomVendorModel({ isOpen, onClose, onSuccess }) {
                       <CustomInput
                         placeholder="Enter Payment Terms"
                         value={vendor.paymentTerms}
-                        onChange={(e) =>
-                          setVendor({
-                            ...vendor,
-                            paymentTerms: e.target.value,
-                          })
-                        }
-                        collection={"vendor"}
-                        validationField={"paymentTerms"}
-                        validationValue={vendor.paymentTerms}
+                        onChange={(e) => setField("paymentTerms", e.target.value)}
 
                       />
                       {errors.paymentTerms && (
@@ -951,11 +823,6 @@ export default function CustomVendorModel({ isOpen, onClose, onSuccess }) {
                         </FormErrorMessage>
                       )}
                     </FormControl>
-                    <StatusSelect
-                      formData={vendor}
-                      setFormData={setVendor}
-                      errors={errors}
-                    />
                   </SimpleGrid>
                 </SectionLayout>
               </>
