@@ -1,10 +1,11 @@
 import { useState } from "react";
-import { Button } from "@chakra-ui/react";
 import { useUser } from "../../../../Admin/context/UserContext";
 import ListingLayout from "../../../../Admin/layouts/ListingLayout";
-import PageHeader from "../../../../Admin/components/PageHeader";
 import { Helmet } from "react-helmet";
 import PaperUpdateForm from "./PaperUpdateForm";
+import ActiveInactiveTabs from "../../../../Admin/components/ActiveInactiveTabs";
+import ActivateRowButton from "../../../../Admin/components/ActivateRowButton";
+import { paperService } from "../../../../api/services";
 const serverUrl = import.meta.env.VITE_SERVER_URL;
 
 export default function Paper() {
@@ -18,35 +19,18 @@ export default function Paper() {
   ]);
   const [statusTab, setStatusTab] = useState("active");
 
-  const preFilters = statusTab === "deleted" ? { status: { $ne: 1 } } : {};
+  const preFilters = statusTab === "inactive" ? { status: { $ne: 1 } } : {};
 
   return (
     <>
       <Helmet>
         <title>Paper | Parthoffset</title>
       </Helmet>
-      {/* <PageHeader title="Permissions" subtitle="" pageTitle="Permissions" /> */}
       <ListingLayout
-        status={statusTab === "deleted" ? "deleted" : "all"}
+        moduleName="paper"
+        status={statusTab === "inactive" ? "deleted" : "all"}
         preFilters={preFilters}
-        extraButtons={
-          <Button
-            size="xs"
-            variant={statusTab === "deleted" ? "solid" : "ghost"}
-            bg={statusTab === "deleted" ? "#E53E3E" : "gray.50"}
-            color={statusTab === "deleted" ? "white" : "gray.600"}
-            border="1px solid"
-            borderColor={statusTab === "deleted" ? "#E53E3E" : "#4C585B"}
-            onClick={() => setStatusTab(statusTab === "deleted" ? "active" : "deleted")}
-            _hover={{ bg: statusTab === "deleted" ? "#C53030" : "gray.100" }}
-            fontWeight="700"
-            px={3}
-            h="22px"
-            fontSize="11px"
-          >
-            Deleted
-          </Button>
-        }
+        extraButtons={<ActiveInactiveTabs tab={statusTab} onTab={setStatusTab} testId="paper-tabs" />}
         columns={[
           { name: "Quality", value: "quality" },
           { name: "GSM", value: "gsm" },
@@ -59,21 +43,27 @@ export default function Paper() {
         createurl={"/paper/create"}
         deleteurl={`${serverUrl}/paper`}
         deleteMessage={
-          "Deleting this paper will cause errors in the backend. Do you want to proceed ? "
+          "This paper will be deactivated and can no longer be chosen on new requisitions. Do you want to proceed?"
         }
         selectedRows={selectedRows}
         setSelectedRows={setSelectedRows}
         reload={reload}
         query={query}
-        searchFields={["quality", "mill"]}
+        searchFields={["quality", "mill", "finish"]}
         setQuery={setQuery}
         filters={filters}
         setFilters={setFilters}
         createPermission={permission?.includes("paper_create")}
         updatePermission={permission?.includes("paper_update")}
-        deletePermission={permission?.includes("paper_delete")}
+        deletePermission={permission?.includes("paper_update")}
         viewPermission={true}
         ViewComponent={PaperUpdateForm}
+        hideDeleteCondition={(row) => Number(row.status) !== 1}
+        renderExtraActions={(row) =>
+          Number(row.status) === 0 && permission?.includes("paper_update") ? (
+            <ActivateRowButton row={row} noun="Paper" activate={(id) => paperService.update(id, { status: 1 })} onDone={() => setReload((n) => n + 1)} />
+          ) : null
+        }
       />
     </>
   );
