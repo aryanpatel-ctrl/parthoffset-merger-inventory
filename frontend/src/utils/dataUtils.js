@@ -240,7 +240,8 @@ export const capitalizeStatus = (status) => {
  */
 export const formatName = (str) => {
   if (!str || typeof str !== "string") return str || "";
-  return str.replace(/\b([a-zA-Z])([a-zA-Z]*)\b/g, (match, first, rest) => {
+  // A letter right after an apostrophe stays small: Plant's, O'neil (not Plant'S)
+  return str.replace(/(?<!['\u2019])\b([a-zA-Z])([a-zA-Z]*)\b/g, (match, first, rest) => {
     return first.toUpperCase() + rest.toLowerCase();
   });
 };

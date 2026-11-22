@@ -37,6 +37,16 @@ const MODULE_REASONS = {
   stockAdjustment: ["Counting Error", "Damage/Wastage", "System Error", "Theft/Loss", "Expired Items", "Other"],
   jobWorkChallan: ["Vendor Issue", "Quality Problem", "Delivery Delay", "Process Changed", "Job Cancelled", "Other"],
   inventoryAudit: ["Audit Rescheduled", "Incorrect Count", "System Issue", "Audit Cancelled", "Other"],
+  user: ["Left the company", "Role changed", "On leave", "Account no longer needed", "Other"],
+  category: ["No longer used", "Replaced by another category", "Created by mistake", "Other"],
+  paperType: ["No longer used", "Replaced by another paper type", "Created by mistake", "Other"],
+  machine: ["Sold or scrapped", "Out of service", "Created by mistake", "Other"],
+  product: ["No longer made", "Replaced by another product", "Created by mistake", "Other"],
+  client: ["No longer our client", "Merged with another client", "Created by mistake", "Other"],
+  vendor: ["No longer works with us", "Merged with another vendor", "Created by mistake", "Other"],
+  supplier: ["No longer supplies us", "Merged with another supplier", "Created by mistake", "Other"],
+  department: ["No longer used", "Replaced by another department", "Created by mistake", "Other"],
+  designation: ["No longer used", "Replaced by another designation", "Created by mistake", "Other"],
   default: [
     "The same record was created more than once.",
     "Wrong information was entered (e.g., wrong quantity, amount, customer name).",
@@ -105,7 +115,7 @@ const CustomAlertDialog = ({
               <Text mb={4}>{description}</Text>
 
               <Box mb={2}>
-                <Text fontWeight="semibold" mb={1} fontSize="sm">Reason for deletion:</Text>
+                <Text fontWeight="semibold" mb={1} fontSize="sm">{["user", "department", "designation", "supplier", "vendor", "client", "product", "machine", "category", "paperType"].includes(moduleName) ? "Reason for deactivation:" : "Reason for deletion:"}</Text>
                 <Menu closeOnSelect={false}>
                   <MenuButton
                     as={Button}
