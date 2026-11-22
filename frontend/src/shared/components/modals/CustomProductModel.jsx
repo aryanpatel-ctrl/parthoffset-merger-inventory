@@ -120,6 +120,18 @@ export default function CustomProductModel({
     }
   }, [category]);
  
+  // A refusal that belongs to one box is shown under it, not as a toast
+  const refuse = (message) => {
+    const text = String(message || "");
+    if (/ already has .* in .*: use that product/i.test(text)) {
+      setErrors((prev) => ({ ...prev, productName: "This product already exists in the selected category for this client. Use that product, or another name." }));
+    } else if (/^GSM is /i.test(text)) {
+      setErrors((prev) => ({ ...prev, gsm: text }));
+    } else {
+      showError(text);
+    }
+  };
+
   const handleSubmit = async () => {
     const newErrors = {};
  
@@ -127,8 +139,9 @@ export default function CustomProductModel({
     if (!trimmedName) {
       newErrors.productName = "Product Name is required.";
     } else {
-      const emojiRegex = /(\u00a9|\u00ae|[\u2000-\u3300]|\ud83c[\ud000-\udfff]|\ud83d[\ud000-\udfff]|\ud83e[\ud000-\udfff])/;
-      if (emojiRegex.test(trimmedName)) {
+      if (trimmedName.length > 100) {
+        newErrors.productName = "Maximum 100 characters allowed.";
+      } else if (/\p{Extended_Pictographic}/u.test(trimmedName)) {
         newErrors.productName = "Emojis are not allowed.";
       } else {
         const normalizedInput = normalizeProductName(trimmedName);
@@ -174,8 +187,8 @@ export default function CustomProductModel({
  
     if (!gsm || String(gsm).trim() === "") {
       newErrors.gsm = "GSM is required.";
-    } else if (isNaN(Number(gsm)) || Number(gsm) <= 0) {
-      newErrors.gsm = "GSM must be a valid positive number.";
+    } else if (!/^\d{1,3}$/.test(String(gsm).trim()) || Number(gsm) <= 0) {
+      newErrors.gsm = "GSM must be a whole number from 1 to 999.";
     }
  
     if (!client) {
@@ -194,7 +207,7 @@ export default function CustomProductModel({
         category: category,
         gsm: Number(gsm),
         client: client,
-        productCode: productCode || undefined,
+        // The code shown is a preview: the server gives the real one (sending it would clash if another product was saved first)
         status: 1,
       });
  
@@ -207,10 +220,10 @@ export default function CustomProductModel({
         }
         onClose();
       } else {
-        showError(response?.message || "Failed to create product");
+        refuse(response?.message || "Failed to create product");
       }
     } catch (error) {
-      showError(error?.message || "Failed to create product");
+      refuse(error?.message || "Failed to create product");
     } finally {
       setSubmitting(false);
     }
@@ -236,7 +249,7 @@ export default function CustomProductModel({
               value={productName}
               onChange={(e) => {
                 const val = e.target.value;
-                if (val.length <= 50) {
+                if (val.length <= 100) {
                   setProductName(val);
                 }
                 if (errors.productName) setErrors((prev) => ({ ...prev, productName: "" }));
@@ -246,7 +259,7 @@ export default function CustomProductModel({
                   handleSubmit();
                 }
               }}
-              maxLength={50}
+              maxLength={100}
             />
             {errors.productName && <FormErrorMessage>{errors.productName}</FormErrorMessage>}
           </FormControl>

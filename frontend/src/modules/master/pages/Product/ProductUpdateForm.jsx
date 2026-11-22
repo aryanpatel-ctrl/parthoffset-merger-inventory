@@ -1,17 +1,14 @@
 import { productService, categoryService, clientService } from "../../../../api/services";
-import { useEffect, useState, useRef } from "react";
+import { Fragment, useEffect, useState, useRef } from "react";
 import { Helmet } from "react-helmet";
 import FormLayout from "../../../../Admin/layouts/FormLayout";
 import SectionLayout from "../../../../Admin/layouts/SectionLayout";
-import { FormControl, FormErrorMessage, SimpleGrid, HStack } from "@chakra-ui/react";
+import { FormControl, FormErrorMessage, SimpleGrid, HStack, Text } from "@chakra-ui/react";
 import CustomFormLabel from "../../../../shared/components/forms/CustomFormLabel";
 import CustomInput from "../../../../shared/components/forms/CustomInput";
 import CustomSelect from "../../../../shared/components/forms/CustomSelect";
-import CustomModal from "../../../../shared/components/modals/CustomModel";
-import StatusSelect from "../../../../Admin/components/StatusSelect";
 import ButtonsLayout from "../../../../Admin/layouts/ButtonsLayout";
 import CustomButton from "../../../../shared/components/forms/CustomButton";
-import CustomCategoryModel from "../../../../shared/components/modals/CustomCategoryModel";
 import CustomClientModel from "../../../../shared/components/modals/CustomClientModel";
 import { RateGsmChangeReasonModal } from "../../../../shared/components/modals";
 import cloneDeep from "lodash/cloneDeep";
@@ -22,9 +19,7 @@ import { useFormSubmit } from "../../../../hooks/useFormSubmit";
 import { useFormValidation } from "../../../../hooks/useFormValidation";
 import { clearCacheByEndpoint } from "../../../../hooks/useDropdownData";
 import { required, maxLength, noEmoji } from "../../../../utils/validationRules";
-import { formatDateTimeForDisplay } from "../../../../utils/dateHelpers";
 import CreatedInfoFields from "../../../../shared/components/forms/CreatedInfoFields";
-import { getCategoryCodePreview } from "../Category/CategoryUpdateForm";
  
  
 export default function ProductUpdateForm({ id: propId, isReadOnly = false, onClose }) {
@@ -43,10 +38,11 @@ export default function ProductUpdateForm({ id: propId, isReadOnly = false, onCl
   });
   const [categories, setCategories] = useState([]);
   const [clients, setClients] = useState([]);
-  const [isCategoryOpen, setIsCategoryOpen] = useState(false);
   const [isClientOpen, setIsClientOpen] = useState(false);
   const [dimensions, setDimensions] = useState({ length: "", breadth: "", height: "" });
   const [initialProduct, setInitialProduct] = useState(null);
+  // A short note under a box (not an error): the saved value was put back when a change reason was cancelled
+  const [notes, setNotes] = useState({});
   const [existingProducts, setExistingProducts] = useState([]);
   const [isRateModalOpen, setIsRateModalOpen] = useState(false);
   const [isGsmModalOpen, setIsGsmModalOpen] = useState(false);
@@ -56,24 +52,37 @@ export default function ProductUpdateForm({ id: propId, isReadOnly = false, onCl
   const normalizeId = (field) => (field && typeof field === "object" && field._id ? field._id : field);
   const normalizeName = (v) => (v || "").toLowerCase().replace(/\s+/g, " ").trim();
  
-  const formatSizeString = (dims, catName) => {
-    const isThreeDims = ["box", "catch cover"].includes((catName || "").toLowerCase().trim());
-    if (isThreeDims) {
-      return `${dims.length} x ${dims.breadth} x ${dims.height}`;
-    }
-    return `${dims.length} x ${dims.breadth}`;
+  // How many parts a size has: the category's own setting (L x B, or L x B x H); older categories without one by name
+  const sizePartsOf = (categoryId) => {
+    const cat = categories.find((c) => c._id === categoryId);
+    const set = Number(cat?.sizeDimensions);
+    if (set === 2 || set === 3) return set;
+    const name = (cat?.name || product.categoryName || "").toLowerCase().trim();
+    return ["box", "catch cover"].includes(name) ? 3 : 2;
   };
- 
+
+  const formatSizeString = (dims, parts) => {
+    if (!dims.length && !dims.breadth && !dims.height) return "";
+    return parts === 3 ? `${dims.length} x ${dims.breadth} x ${dims.height}` : `${dims.length} x ${dims.breadth}`;
+  };
+
+  // A saved size is "L x B" or "L x B x H" (the server writes x; an older one may have × or *)
   const parseSizeString = (sizeStr) => {
     if (!sizeStr) return { length: "", breadth: "", height: "" };
-    const parts = sizeStr.toLowerCase().split("x").map((s) => s.trim());
+    const parts = String(sizeStr).toLowerCase().split(/[x×*]/).map((s) => s.trim());
     return {
       length: parts[0] || "",
       breadth: parts[1] || "",
       height: parts[2] || "",
     };
   };
- 
+
+  // Rate with up to 4 decimals (the server's rule): at least 2 shown, 0.185 stays 0.185
+  const formatRate = (n) => {
+    const decimals = (String(n).split(".")[1] || "").length;
+    return Number(n).toFixed(Math.max(2, Math.min(4, decimals)));
+  };
+
   const getAllCategory = async () => {
     try {
       const response = await categoryService.getAll({ limit: 10000 });
@@ -175,6 +184,8 @@ export default function ProductUpdateForm({ id: propId, isReadOnly = false, onCl
       const selectedCat = categories.find((c) => c._id === product.category);
       if (selectedCat) {
         setProduct((prev) => ({ ...prev, categoryName: selectedCat.name }));
+        // Not a change by the person: the saved copy gets it too, so Update stays disabled until a real edit
+        setInitialProduct((prev) => (prev && prev.categoryName !== selectedCat.name ? { ...prev, categoryName: selectedCat.name } : prev));
       }
     }
   }, [categories, product.category]);
@@ -206,90 +217,34 @@ export default function ProductUpdateForm({ id: propId, isReadOnly = false, onCl
     return isDuplicate ? "This product already exists in the selected category.\nPlease use a different product name or category." : null;
   };
  
-  const validateSize = () => (value, formData) => {
-    const categoryId = formData?.category || product.category;
-    if (!categoryId) {
-      return null;
-    }
- 
-    const selectedCat = categories.find((c) => c._id === categoryId);
-    const categoryName = selectedCat ? selectedCat.name : (formData?.categoryName || product.categoryName);
- 
-    const isThreeDims = ["box", "catch cover"].includes((categoryName || "").toLowerCase().trim());
- 
-    if (!value || typeof value !== "string" || value.trim() === "") {
-      return "Size is required";
-    }
- 
-    const parts = value.toLowerCase().split("x").map((s) => s.trim());
-    const length = parts[0] || "";
-    const breadth = parts[1] || "";
-    const height = parts[2] || "";
- 
-    if (isThreeDims) {
-      if (!length || !breadth || !height) {
-        return "Size is required";
-      }
-    } else {
-      if (!length || !breadth) {
-        return "Size is required";
-      }
-    }
+  // Size is optional (the server keeps a product without one, and the Add New Product popup makes one); when any part
+  // is typed every part is needed, each above 0 and at most 100000
+  const validateSize = () => () => {
+    const parts = sizePartsOf(product.category);
+    const values = [dimensions.length, dimensions.breadth, ...(parts === 3 ? [dimensions.height] : [])].map((v) => String(v ?? "").trim());
+    if (values.every((v) => v === "")) return null;
+    if (values.some((v) => v === "")) return parts === 3 ? "Enter all three parts of the size (L x B x H)." : "Enter both parts of the size (L x B).";
+    if (values.some((v) => !Number.isFinite(Number(v)) || Number(v) <= 0)) return "Each part of the size must be more than 0.";
+    if (values.some((v) => Number(v) > 100000)) return "Each part of the size can be at most 100000.";
     return null;
   };
- 
-  const getCategorySuffix = (categoryObjOrId) => {
-    if (!categoryObjOrId) return '';
-    let selectedCat = null;
-    if (typeof categoryObjOrId === 'object') {
-      selectedCat = categoryObjOrId;
-    } else {
-      selectedCat = categories.find((c) => c._id === categoryObjOrId || c.name === categoryObjOrId);
-    }
-    const catName = selectedCat?.name || product?.categoryLabel || product?.categoryName || '';
-    const isObjectId = typeof categoryObjOrId === 'string' && /^[0-9a-fA-F]{24}$/.test(categoryObjOrId);
-    const rawCode = selectedCat?.code || (catName ? getCategoryCodePreview(catName) : (!isObjectId && typeof categoryObjOrId === 'string' ? getCategoryCodePreview(categoryObjOrId) : ''));
-    if (!rawCode) return '';
-    return String(rawCode).replace(/^PARC[\s-]+/i, '').trim().toUpperCase();
-  };
- 
+
   const DUPLICATE_PRODUCT_MSG = "This product already exists in the selected category.\nPlease use a different product name or category.";
  
   // Centralized validation using useFormValidation hook
   const { validate, validateSingle, clearError, errors: validationErrors } = useFormValidation({
     rules: {
-      productCode: [
-        (value, formData) => {
-          const code = String(value || '').trim();
-          // A saved product's code never changes (it is read only on its form): only a new one's typed code is checked.
-          // The code pattern itself is a setting (code_pattern.product); the server checks a typed code the same way
-          if (!code || id) return null;
-          let expectedSuffix = '';
-          const categoryId = formData?.category || product.category;
-          if (categoryId) {
-            expectedSuffix = getCategorySuffix(categoryId);
-          }
-         
-          const codeFormat = expectedSuffix ? new RegExp(`^P\\d{5}${expectedSuffix}$`, 'i') : /^P\d{5}$/i;
-          if (!codeFormat.test(code)) {
-             return expectedSuffix
-               ? `Format must be PXXXXX${expectedSuffix} (e.g. P00001${expectedSuffix}).`
-               : `Format must be PXXXXX (e.g. P00001).`;
-          }
-          return null;
-        }
-      ],
-      productName: [required("Product Name is required."), maxLength(50), noEmoji(), duplicateProductName()],
+      productName: [required("Product Name is required."), maxLength(100, "Maximum 100 characters allowed."), noEmoji("Emojis are not allowed."), duplicateProductName()],
       category: [required("Category is required.")],
       gsm: [
         required("GSM is required."),
         (val) => {
           const str = String(val || '').trim();
           if (!/^\d{1,3}$/.test(str)) {
-            return "GSM must be a valid number with up to 3 digits.";
+            return "GSM must be a whole number from 1 to 999.";
           }
           const num = Number(val);
-          if (isNaN(num) || num <= 0) return "GSM must be a valid positive number.";
+          if (isNaN(num) || num <= 0) return "GSM must be a whole number from 1 to 999.";
           return null;
         }
       ],
@@ -297,21 +252,42 @@ export default function ProductUpdateForm({ id: propId, isReadOnly = false, onCl
         (val) => {
           if (val === "" || val === null || val === undefined) return null;
           const str = String(val).trim();
-          if (!/^\d+(\.\d{1,2})?$/.test(str)) {
-            return "Rate must have at most 2 decimal places.";
+          if (!/^\d+(\.\d{1,4})?$/.test(str)) {
+            return "Rate must be a number of 0 or more with at most 4 decimals.";
           }
+          if (Number(str) >= 1e10) return "Rate is too large.";
           return null;
         }
       ],
       client: [required("Client Name is required.")],
       size: [validateSize()],
-      status: [required("Status is required.")],
+      artWork: [
+        (val) => {
+          const text = String(val || "").trim();
+          if (text.length > 200) return "Maximum 200 characters allowed.";
+          return /\p{Extended_Pictographic}/u.test(text) ? "Emojis are not allowed." : null;
+        },
+      ],
+      ups: [
+        (val) => {
+          const text = String(val ?? "").trim();
+          if (!text) return null;
+          const n = Number(text);
+          return Number.isInteger(n) && n >= 1 && n <= 500 ? null : "Usual UPS is a whole number from 1 to 500.";
+        },
+      ],
     },
     data: product,
   });
  
   // Merge validation errors with form state errors
   const mergedErrors = { ...errors, ...validationErrors };
+
+  // The red message of a box the person is correcting goes (the rule's own and a server message)
+  const clearField = (name) => {
+    clearError(name);
+    setErrors((prev) => (prev[name] ? { ...prev, [name]: "" } : prev));
+  };
  
   const isDirty = id ? !isEqual(product, initialProduct) : true;
  
@@ -353,7 +329,7 @@ export default function ProductUpdateForm({ id: propId, isReadOnly = false, onCl
     if (product.rate !== null && product.rate !== undefined && product.rate !== "") {
       const num = Number(product.rate);
       if (!isNaN(num)) {
-        setProduct((prev) => ({ ...prev, rate: num.toFixed(2) }));
+        setProduct((prev) => ({ ...prev, rate: formatRate(num) }));
       }
     }
  
@@ -382,6 +358,7 @@ export default function ProductUpdateForm({ id: propId, isReadOnly = false, onCl
       rate: initialProduct?.rate !== null && initialProduct?.rate !== undefined ? initialProduct.rate : "",
     }));
     setRateChangeInfo(null);
+    setNotes((prev) => ({ ...prev, rate: "Change cancelled: the saved rate is kept." }));
     setTimeout(() => {
       isClosingModalRef.current = false;
     }, 200);
@@ -401,7 +378,8 @@ export default function ProductUpdateForm({ id: propId, isReadOnly = false, onCl
   };
  
   const handleGsmBlur = () => {
-    validateSingle("gsm");
+    // Only a typed GSM is checked on leaving the box: "is required" is said when the form is saved
+    if (String(product.gsm ?? "").trim()) validateSingle("gsm");
     if (!id || isReadOnly || isClosingModalRef.current) return;
  
     const initGsm = getInitialGsmNum();
@@ -429,6 +407,7 @@ export default function ProductUpdateForm({ id: propId, isReadOnly = false, onCl
       gsm: initialProduct?.gsm !== null && initialProduct?.gsm !== undefined ? initialProduct.gsm : "",
     }));
     setGsmChangeInfo(null);
+    setNotes((prev) => ({ ...prev, gsm: "Change cancelled: the saved GSM is kept." }));
     setTimeout(() => {
       isClosingModalRef.current = false;
     }, 200);
@@ -471,6 +450,13 @@ export default function ProductUpdateForm({ id: propId, isReadOnly = false, onCl
       const isGsmChanged = hasInitialGsm && hasCurrentGsm && (initGsm !== currGsm);
  
       const cleanData = { ...data };
+      // Not sent: shown-only labels and fields the server keeps for itself
+      ["categoryLabel", "categoryName", "clientLabel", "createdAt", "createdBy", "updatedAt", "updatedBy"].forEach((k) => delete cleanData[k]);
+      // A new product's code is the server's to give (the one shown is a preview; sending it would clash if another product
+      // was saved first)
+      if (!id) delete cleanData.productCode;
+      cleanData.productName = String(data.productName || "").trim();
+      cleanData.artWork = String(data.artWork || "").trim();
       delete cleanData.rateChangeSource;
       delete cleanData.rateChangeRef;
       delete cleanData.gsmChangeSource;
@@ -502,7 +488,20 @@ export default function ProductUpdateForm({ id: propId, isReadOnly = false, onCl
     },
     onError: (msg) => {
       if (msg === DUPLICATE_PRODUCT_MSG) return;
-      showError("Error", msg);
+      // A refusal that belongs to one box is shown under it, not as a toast
+      const text = String(msg || "");
+      const own = [
+        [/ already has .* in .*: use that product/i, "productName"],
+        [/usual UPS/i, "ups"],
+        [/^A size is |sizes are L x B/i, "size"],
+        [/^Rate /i, "rate"],
+        [/^GSM is /i, "gsm"],
+      ].find(([re]) => re.test(text));
+      if (own) {
+        setErrors((prev) => ({ ...prev, [own[1]]: own[1] === "productName" ? DUPLICATE_PRODUCT_MSG : text }));
+        return;
+      }
+      showError("Error", text);
     },
   });
  
@@ -543,29 +542,14 @@ export default function ProductUpdateForm({ id: propId, isReadOnly = false, onCl
       <FormLayout>
         <SectionLayout>
           <SimpleGrid columns={{ base: 1, md: 4 }} spacing={4} w="100%">
-            <FormControl isRequired isInvalid={mergedErrors.productCode}>
+            <FormControl>
               <CustomFormLabel>Product ID</CustomFormLabel>
               <CustomInput
-                placeholder="Auto-generated (e.g. P00001BO)"
+                placeholder="Auto-generated"
                 value={product.productCode}
                 isReadOnly={true}
-                onChange={(e) => {
-                  setProduct({
-                    ...product,
-                    productCode: e.target.value.toUpperCase(),
-                  });
-                  clearError("productCode");
-                }}
-                collection={"product"}
-                validationField={"productCode"}
-                validationValue={product.productCode}
-                objectId={id}
-                maxLength={10}
                 style={{ height: "1.5rem", fontSize: "0.75rem" }}
               />
-              {mergedErrors.productCode && (
-                <FormErrorMessage>{mergedErrors.productCode}</FormErrorMessage>
-              )}
             </FormControl>
             <FormControl isRequired isInvalid={mergedErrors.productName}>
               <CustomFormLabel>Product Name</CustomFormLabel>
@@ -574,15 +558,13 @@ export default function ProductUpdateForm({ id: propId, isReadOnly = false, onCl
                 value={product.productName}
                 isReadOnly={isReadOnly}
                 onChange={(e) => {
-                  const val = e.target.value.replace(/(\u00a9|\u00ae|[\u2000-\u3300]|\ud83c[\ud000-\udfff]|\ud83d[\ud000-\udfff]|\ud83e[\ud000-\udfff])/g, "");
-                  if (val.length <= 50) {
-                    setProduct({
-                      ...product,
-                      productName: val,
-                    });
-                  }
+                  const val = e.target.value;
+                  setProduct((prev) => ({ ...prev, productName: val }));
+                  clearField("productName");
                 }}
-                onBlur={() => validateSingle("productName")}
+                maxLength={100}
+                // Only a typed name is checked on leaving the box (a used name, an emoji): "is required" is said when saved
+                onBlur={() => { if (String(product.productName || "").trim()) validateSingle("productName"); }}
                 style={{ height: "1.5rem", fontSize: "0.75rem" }}
               />
               {mergedErrors.productName && (
@@ -599,14 +581,15 @@ export default function ProductUpdateForm({ id: propId, isReadOnly = false, onCl
                 onChange={(e) => {
                   const val = e.target.value;
                   const selectedCat = categories.find((c) => c._id === val);
-                  setProduct({
-                    ...product,
+                  setProduct((prev) => ({
+                    ...prev,
                     category: val,
                     categoryName: selectedCat ? selectedCat.name : "",
                     size: "",
-                  });
+                  }));
                   setDimensions({ length: "", breadth: "", height: "" });
-                  clearError("size");
+                  clearField("category");
+                  clearField("size");
                   // Re-validate productName whenever category changes so the
                   // duplicate (Name + Category) check fires with the fresh category
                   if (product.productName) {
@@ -639,11 +622,9 @@ export default function ProductUpdateForm({ id: propId, isReadOnly = false, onCl
                 isReadOnly={isReadOnly}
                 onChange={(e) => {
                   const val = e.target.value.replace(/\D/g, "").slice(0, 3);
-                  setProduct({
-                    ...product,
-                    gsm: val,
-                  });
-                  clearError("gsm");
+                  setProduct((prev) => ({ ...prev, gsm: val }));
+                  clearField("gsm");
+                  setNotes((prev) => (prev.gsm ? { ...prev, gsm: "" } : prev));
                 }}
                 onBlur={handleGsmBlur}
                 style={{ height: "1.5rem", fontSize: "0.75rem" }}
@@ -651,6 +632,7 @@ export default function ProductUpdateForm({ id: propId, isReadOnly = false, onCl
               {mergedErrors.gsm && (
                 <FormErrorMessage>{mergedErrors.gsm}</FormErrorMessage>
               )}
+              {notes.gsm && !mergedErrors.gsm && <Text fontSize="11px" color="gray.600" mt={1}>{notes.gsm}</Text>}
             </FormControl>
  
             <FormControl isRequired isInvalid={mergedErrors.client}>
@@ -666,12 +648,14 @@ export default function ProductUpdateForm({ id: propId, isReadOnly = false, onCl
                 onChange={(e) => {
                   const val = e.target.value;
                   const selectedCl = clients.find((c) => c._id === val);
-                  setProduct({
-                    ...product,
+                  setProduct((prev) => ({
+                    ...prev,
                     client: val,
                     clientLabel: selectedCl ? selectedCl.clientName : "",
-                  });
-                  clearError("client");
+                  }));
+                  clearField("client");
+                  // The duplicate check (name + category + client) runs again with the new client
+                  if (product.productName) setTimeout(() => validateSingle("productName"), 0);
                 }}
                 style={{ height: "1.5rem", fontSize: "0.75rem" }}
               >
@@ -689,89 +673,53 @@ export default function ProductUpdateForm({ id: propId, isReadOnly = false, onCl
               )}
             </FormControl>
  
-            <FormControl isRequired isInvalid={mergedErrors.size}>
+            <FormControl isInvalid={mergedErrors.size}>
               <CustomFormLabel>
-                Size {["box", "catch cover"].includes((product.categoryName || "").toLowerCase().trim()) ? "(L x B x H)" : "(L x B)"}
+                Size {sizePartsOf(product.category) === 3 ? "(L x B x H)" : "(L x B)"}
               </CustomFormLabel>
               <HStack>
-                <CustomInput
-                  placeholder="L"
-                  type="number"
-                  value={dimensions.length}
-                  isReadOnly={isReadOnly}
-                  onChange={(e) => {
-                    const val = e.target.value.replace(/[^0-9.]/g, "");
-                    setDimensions((prev) => {
-                      const newDims = { ...prev, length: val };
-                      const sizeStr = formatSizeString(newDims, product.categoryName);
-                      setProduct((p) => ({ ...p, size: sizeStr }));
-                      return newDims;
-                    });
-                  }}
-                  onBlur={() => validateSingle("size")}
-                  style={{ height: "1.5rem", fontSize: "0.75rem" }}
-                />
-                <span style={{ fontSize: "1rem" }}>X</span>
-                <CustomInput
-                  placeholder="B"
-                  type="number"
-                  value={dimensions.breadth}
-                  isReadOnly={isReadOnly}
-                  onChange={(e) => {
-                    const val = e.target.value.replace(/[^0-9.]/g, "");
-                    setDimensions((prev) => {
-                      const newDims = { ...prev, breadth: val };
-                      const sizeStr = formatSizeString(newDims, product.categoryName);
-                      setProduct((p) => ({ ...p, size: sizeStr }));
-                      return newDims;
-                    });
-                  }}
-                  onBlur={() => validateSingle("size")}
-                  style={{ height: "1.5rem", fontSize: "0.75rem" }}
-                />
-                {["box", "catch cover"].includes((product.categoryName || "").toLowerCase().trim()) && (
-                  <>
-                    <span style={{ fontSize: "1rem" }}>X</span>
+                {[["length", "L"], ["breadth", "B"], ["height", "H"]].slice(0, sizePartsOf(product.category)).map(([key, label], index) => (
+                  <Fragment key={key}>
+                    {index > 0 && <span style={{ fontSize: "1rem" }}>X</span>}
                     <CustomInput
-                      placeholder="H"
+                      placeholder={label}
                       type="number"
-                      value={dimensions.height}
+                      min={0}
+                      value={dimensions[key]}
                       isReadOnly={isReadOnly}
                       onChange={(e) => {
                         const val = e.target.value.replace(/[^0-9.]/g, "");
-                        setDimensions((prev) => {
-                          const newDims = { ...prev, height: val };
-                          const sizeStr = formatSizeString(newDims, product.categoryName);
-                          setProduct((p) => ({ ...p, size: sizeStr }));
-                          return newDims;
-                        });
+                        const newDims = { ...dimensions, [key]: val };
+                        setDimensions(newDims);
+                        setProduct((p) => ({ ...p, size: formatSizeString(newDims, sizePartsOf(p.category)) }));
+                        clearField("size");
                       }}
-                      onBlur={() => validateSingle("size")}
                       style={{ height: "1.5rem", fontSize: "0.75rem" }}
                     />
-                  </>
-                )}
+                  </Fragment>
+                ))}
               </HStack>
               {mergedErrors.size && (
                 <FormErrorMessage>{mergedErrors.size}</FormErrorMessage>
               )}
             </FormControl>
-            <FormControl>
+            <FormControl isInvalid={mergedErrors.artWork}>
               <CustomFormLabel>Artwork</CustomFormLabel>
               <CustomInput
                 placeholder="Enter Artwork"
                 value={product.artWork}
                 isReadOnly={isReadOnly || !!id}
-                onChange={(e) =>
-                  setProduct({
-                    ...product,
-                    artWork: e.target.value,
-                  })
-                }
-                collection={"product"}
-                objectId={id}
+                onChange={(e) => {
+                  const val = e.target.value.slice(0, 200);
+                  setProduct((prev) => ({ ...prev, artWork: val }));
+                  clearField("artWork");
+                }}
+                maxLength={200}
                 style={{ height: "1.5rem", fontSize: "0.75rem" }}
               />
+              {mergedErrors.artWork && (
+                <FormErrorMessage>{mergedErrors.artWork}</FormErrorMessage>
+              )}
             </FormControl>
             <FormControl isInvalid={mergedErrors.rate}>
               <CustomFormLabel>Rate</CustomFormLabel>
@@ -792,13 +740,13 @@ export default function ProductUpdateForm({ id: propId, isReadOnly = false, onCl
                   }
                   if (val.includes(".")) {
                     const [intPart, decPart] = val.split(".");
-                    val = `${intPart}.${decPart.slice(0, 2)}`;
+                    val = `${intPart.slice(0, 9)}.${decPart.slice(0, 4)}`;
+                  } else {
+                    val = val.slice(0, 9);
                   }
-                  setProduct({
-                    ...product,
-                    rate: val,
-                  });
-                  clearError("rate");
+                  setProduct((prev) => ({ ...prev, rate: val }));
+                  clearField("rate");
+                  setNotes((prev) => (prev.rate ? { ...prev, rate: "" } : prev));
                 }}
                 onBlur={handleRateBlur}
                 style={{ height: "1.5rem", fontSize: "0.75rem" }}
@@ -806,37 +754,38 @@ export default function ProductUpdateForm({ id: propId, isReadOnly = false, onCl
               {mergedErrors.rate && (
                 <FormErrorMessage>{mergedErrors.rate}</FormErrorMessage>
               )}
+              {notes.rate && !mergedErrors.rate && <Text fontSize="11px" color="gray.600" mt={1}>{notes.rate}</Text>}
             </FormControl>
             {/* Its usual specs (owner 2026-11-17): a first SOB takes the style and grain, a Job Sheet row the UPS; filled from its first approved SOB and Job Sheet when empty */}
             <FormControl data-testid="product-box-style">
               <CustomFormLabel>Box Style</CustomFormLabel>
               <CustomSelect placeholder="Select Box Style" aria-label="Box Style" value={product.boxStyle || ""} isReadOnly={isReadOnly}
-                onChange={(e) => setProduct({ ...product, boxStyle: e.target.value })} style={{ height: "1.5rem", fontSize: "0.75rem" }}>
+                onChange={(e) => setProduct((prev) => ({ ...prev, boxStyle: e.target.value }))} style={{ height: "1.5rem", fontSize: "0.75rem" }}>
                 {["RTI", "Auto Lock Bottom", "Crash Lock Bottom", "Universal", "Mailer Box", "Other"].map((v) => <option key={v} value={v}>{v}</option>)}
               </CustomSelect>
             </FormControl>
             <FormControl data-testid="product-grain">
               <CustomFormLabel>Grain</CustomFormLabel>
               <CustomSelect placeholder="Select Grain" aria-label="Grain" value={product.boardDirection || ""} isReadOnly={isReadOnly}
-                onChange={(e) => setProduct({ ...product, boardDirection: e.target.value })} style={{ height: "1.5rem", fontSize: "0.75rem" }}>
+                onChange={(e) => setProduct((prev) => ({ ...prev, boardDirection: e.target.value }))} style={{ height: "1.5rem", fontSize: "0.75rem" }}>
                 <option value="along_length">Grain along length</option>
                 <option value="along_width">Grain along width</option>
               </CustomSelect>
             </FormControl>
-            <FormControl>
+            <FormControl isInvalid={mergedErrors.ups}>
               <CustomFormLabel>Usual UPS</CustomFormLabel>
               <CustomInput placeholder="e.g. 8" type="text" aria-label="Usual UPS" isReadOnly={isReadOnly}
                 value={product.ups === null || product.ups === undefined ? "" : String(product.ups)}
-                onChange={(e) => setProduct({ ...product, ups: e.target.value.replace(/[^0-9]/g, "").slice(0, 3) })}
+                onChange={(e) => {
+                  const val = e.target.value.replace(/[^0-9]/g, "").slice(0, 3);
+                  setProduct((prev) => ({ ...prev, ups: val }));
+                  clearField("ups");
+                }}
                 style={{ height: "1.5rem", fontSize: "0.75rem" }} />
+              {mergedErrors.ups && (
+                <FormErrorMessage>{mergedErrors.ups}</FormErrorMessage>
+              )}
             </FormControl>
-            <StatusSelect
-              formData={product}
-              setFormData={setProduct}
-              errors={mergedErrors}
-              isReadOnly={isReadOnly || !!id}
-              isDisabled={isReadOnly || !!id}
-            />
             {id && (
               <CreatedInfoFields
                 createdAt={product.createdAt}

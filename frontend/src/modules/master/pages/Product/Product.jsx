@@ -1,7 +1,6 @@
 //Product.jsx//
 import { useState, useEffect } from "react";
 import {
-  Button,
   HStack,
   Text,
   Box,
@@ -17,11 +16,17 @@ import {
 import { useNavigate } from "react-router-dom";
 import { useUser } from "../../../../Admin/context/UserContext";
 import ListingLayout from "../../../../Admin/layouts/ListingLayout";
+import ActiveInactiveTabs from "../../../../Admin/components/ActiveInactiveTabs";
 import { Helmet } from "react-helmet";
 import ProductUpdateForm from "./ProductUpdateForm";
+import ActivateRowButton from "../../../../Admin/components/ActivateRowButton";
+import { productService } from "../../../../api/services";
 import apiClient from "../../../../api/client";
 
 const serverUrl = import.meta.env.VITE_SERVER_URL;
+
+// A rate shows 2 to 4 decimals (the rate has up to 4: 0.185 stays 0.185)
+const rateText = (n) => Number(n).toFixed(Math.max(2, Math.min(4, (String(n).split(".")[1] || "").length)));
 
 function ProductHistoryExpandedRow({ row, navigate }) {
   const [history, setHistory] = useState([]);
@@ -176,11 +181,11 @@ function ProductHistoryExpandedRow({ row, navigate }) {
             </Tr>
           </Thead>
           <Tbody>
-            {history.map((h) => {
+            {history.map((h, rowIndex) => {
               const hasOldRate = h.oldRate !== null && h.oldRate !== undefined && h.oldRate !== "" && !isNaN(Number(h.oldRate));
               const hasNewRate = h.newRate !== null && h.newRate !== undefined && h.newRate !== "" && !isNaN(Number(h.newRate));
-              const oldRateStr = hasOldRate ? Number(h.oldRate).toFixed(2) : null;
-              const newRateStr = hasNewRate ? Number(h.newRate).toFixed(2) : "-";
+              const oldRateStr = hasOldRate ? rateText(h.oldRate) : null;
+              const newRateStr = hasNewRate ? rateText(h.newRate) : "-";
 
               const hasOldGsm = h.oldGsm !== null && h.oldGsm !== undefined && h.oldGsm !== "";
               const hasNewGsm = h.newGsm !== null && h.newGsm !== undefined && h.newGsm !== "";
@@ -237,7 +242,7 @@ function ProductHistoryExpandedRow({ row, navigate }) {
 
 
               return (
-                <Tr key={h._id || Math.random()}>
+                <Tr key={h._id || rowIndex}>
                   <Td fontSize="11px" py={1.5}>{formatDateTime(h.createdAt)}</Td>
                   <Td fontSize="11px" py={1.5}>
                     {hasOldRate && hasNewRate && Number(h.oldRate) !== Number(h.newRate) ? (
@@ -298,7 +303,7 @@ export default function Product() {
   ]);
   const [statusTab, setStatusTab] = useState("active");
 
-  const preFilters = statusTab === "deleted" ? { status: { $ne: 1 } } : {};
+  const preFilters = statusTab === "inactive" ? { status: { $ne: 1 } } : {};
 
   return (
     <>
@@ -306,28 +311,12 @@ export default function Product() {
         <title>Product | Parthoffset</title>
       </Helmet>
       <ListingLayout
-        status={statusTab === "deleted" ? "deleted" : "all"}
+        moduleName="product"
+        status={statusTab === "inactive" ? "deleted" : "all"}
         preFilters={preFilters}
         expandableRows={true}
         renderExpandedRow={(row) => <ProductHistoryExpandedRow row={row} navigate={navigate} />}
-        extraButtons={
-          <Button
-            size="xs"
-            variant={statusTab === "deleted" ? "solid" : "ghost"}
-            bg={statusTab === "deleted" ? "#E53E3E" : "gray.50"}
-            color={statusTab === "deleted" ? "white" : "gray.600"}
-            border="1px solid"
-            borderColor={statusTab === "deleted" ? "#E53E3E" : "#4C585B"}
-            onClick={() => setStatusTab(statusTab === "deleted" ? "active" : "deleted")}
-            _hover={{ bg: statusTab === "deleted" ? "#C53030" : "gray.100" }}
-            fontWeight="700"
-            px={3}
-            h="22px"
-            fontSize="11px"
-          >
-            Deleted
-          </Button>
-        }
+        extraButtons={<ActiveInactiveTabs tab={statusTab} onTab={setStatusTab} testId="product-tabs" />}
         columns={[
           { name: "Product ID", value: "productCode", width: "110px", minW: "110px" },
           { 
@@ -337,7 +326,6 @@ export default function Product() {
             minW: "220px",
             render: (row) => (
               <Text 
-                title={row.productName || ""} 
                 noOfLines={2} 
                 style={{ whiteSpace: "normal", wordBreak: "break-word", lineHeight: "1.3" }}
               >
@@ -352,7 +340,6 @@ export default function Product() {
             minW: "180px",
             render: (row) => (
               <Text 
-                title={row.client?.clientName || ""} 
                 noOfLines={2} 
                 style={{ whiteSpace: "normal", wordBreak: "break-word", lineHeight: "1.3" }}
               >
@@ -366,7 +353,7 @@ export default function Product() {
             value: "rate",
             width: "80px",
             minW: "80px",
-            render: (row) => (row.rate !== null && row.rate !== undefined && row.rate !== "" && !isNaN(Number(row.rate)) ? Number(row.rate).toFixed(2) : "-")
+            render: (row) => (row.rate !== null && row.rate !== undefined && row.rate !== "" && !isNaN(Number(row.rate)) ? rateText(row.rate) : "-")
           },
           { name: "GSM", value: "gsm", width: "70px", minW: "70px" },
           { name: "Size", value: "size", width: "100px", minW: "100px" },
@@ -378,7 +365,7 @@ export default function Product() {
         createurl={"/product/create"}
         deleteurl={`${serverUrl}/product`}
         deleteMessage={
-          "Deleting this product will cause errors in the backend. Do you want to proceed ? "
+          "This product will be deactivated and can no longer be chosen on new orders. Do you want to proceed?"
         }
         selectedRows={selectedRows}
         setSelectedRows={setSelectedRows}
@@ -390,9 +377,15 @@ export default function Product() {
         setFilters={setFilters}
         createPermission={permission?.includes("product_create")}
         updatePermission={permission?.includes("product_update")}
-        deletePermission={permission?.includes("product_delete")}
+        deletePermission={permission?.includes("product_update")}
         viewPermission={true}
         ViewComponent={ProductUpdateForm}
+        hideDeleteCondition={(row) => Number(row.status) !== 1}
+        renderExtraActions={(row) =>
+          Number(row.status) === 0 && permission?.includes("product_update") ? (
+            <ActivateRowButton row={row} noun="Product" activate={(id) => productService.update(id, { status: 1 })} onDone={() => setReload((n) => n + 1)} />
+          ) : null
+        }
       />
     </>
   );
