@@ -18,6 +18,7 @@ const CustomInput = forwardRef(
       validationField,
       validationValue,
       objectId,
+      duplicateMessage,
       // Not passed on to the input element
       regex: _regex, // eslint-disable-line no-unused-vars
       isAddress = false,
@@ -236,8 +237,10 @@ const CustomInput = forwardRef(
                 needsLoader: false,
               });
 
-              if (!response.status) {
-                setError(response.message || "value already exists");
+              // The server answers 200 with status:false when the value is taken (older servers: an error status)
+              const taken = !response.status || response.data?.status === false;
+              if (taken) {
+                setError(duplicateMessage || response.data?.message || response.message || "value already exists");
               } else setError("");
             }
           }}

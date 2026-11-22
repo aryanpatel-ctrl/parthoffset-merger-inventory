@@ -35,7 +35,17 @@ const CustomModal = ({
     }
   }, [isOpen]);
 
-  const handleSubmit = () => {
+  // The caller may answer with a message (the server refused): shown under the box and the popup stays open
+  const submitName = async (val) => {
+    const refusal = await onSubmit(val);
+    if (typeof refusal === "string" && refusal) {
+      setError(refusal);
+      return;
+    }
+    onClose();
+  };
+
+  const handleSubmit = async () => {
     if (!name.trim()) {
       setError(`${textLabel} is required.`);
       return;
@@ -46,7 +56,7 @@ const CustomModal = ({
     const isProduct = modelLower.includes("product");
 
     // Emoji check for all (but specifically requested for product)
-    const emojiRegex = /(\u00a9|\u00ae|[\u2000-\u3300]|\ud83c[\ud000-\udfff]|\ud83d[\ud000-\udfff]|\ud83e[\ud000-\udfff])/;
+    const emojiRegex = /\p{Extended_Pictographic}/u;
     if (emojiRegex.test(val)) {
       setError("Emojis are not allowed.");
       return;
@@ -62,8 +72,7 @@ const CustomModal = ({
         }
       }
       setError("");
-      onSubmit(val);
-      onClose();
+      await submitName(val);
       return;
     }
 
@@ -109,8 +118,7 @@ const CustomModal = ({
     }
 
     setError("");
-    onSubmit(val);
-    onClose();
+    await submitName(val);
   };
 
   return (

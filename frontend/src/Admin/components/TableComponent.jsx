@@ -44,6 +44,7 @@ import { formatTo24HourTime, formatToDDMMMYYYY } from "dtf_package";
 import MiniViewer from "./MiniViewer";
 import { useTheme } from "../context/ThemeContext";
 import { useApiCall } from "../context/ApiCallContext";
+import { useCustomToast } from "../../hooks/useCustomToast";
 import CustomIconButton from "../../shared/components/forms/CustomIconButton";
 import miniLogo from "../../assets/logo.svg";
 import { ViewIcon, ChevronDownIcon, ChevronRightIcon } from "@chakra-ui/icons";
@@ -1123,6 +1124,7 @@ const ActionsRow = ({
   const { updateBreadCumb } = useBreadCumb();
   const navigate = useNavigate();
   const { callApi } = useApiCall();
+  const { showSuccess } = useCustomToast();
   const [reason, setReason] = useState("");
   const { isOpen, onClose, onToggle } = useDisclosure();
   const cancelTriggerRef = useRef();
@@ -1158,21 +1160,26 @@ const ActionsRow = ({
     }
   };
 
+  // Records that are never deleted, only deactivated (the server keeps them): the row action reads Deactivate
+  const deactivateNoun = { user: "User", department: "Department", designation: "Designation", supplier: "Supplier", vendor: "Vendor", client: "Client", product: "Product", machine: "Machine", category: "Category", paperType: "Paper Type" }[moduleName];
+  const isUserModule = Boolean(deactivateNoun);
+
   const cancelRow = async (reasonArg) => {
     const finalReason = reasonArg || reason;
     const response = await callApi({
       url: `${deleteurl}/${row._id}`,
       method: "PUT",
-      body: JSON.stringify({ status: 3, editReasons: finalReason, cancelReason: finalReason })
+      body: JSON.stringify({ status: 3, editReasons: finalReason, cancelReason: finalReason }),
+      // The server's own words for a deactivation can read "deleted": the page says what happened
+      showSuccessToast: !deactivateNoun,
     });
 
     if (response && response.status) {
+      if (deactivateNoun) showSuccess("Success", `${deactivateNoun} deactivated`);
       clearDropdownCache();
       toggleDeletedRow(row);
     }
   };
-
-  const isUserModule = moduleName === "user";
 
   const renderButtons = () => (
     <HStack align="center" justifyContent={actionMenu ? "center" : "left"} spacing={compact ? 1 : 2} w="100%">
@@ -1263,7 +1270,7 @@ const ActionsRow = ({
               ? "Cannot cancel"
               : row.artWorkStatus?.toLowerCase() === "approved"
                 ? "Revert to Approval Pending"
-                : "Cancel"
+                : isUserModule ? "Deactivate" : "Cancel"
           }
           closeOnClick={true}
           shouldWrapChildren
@@ -1314,13 +1321,13 @@ const ActionsRow = ({
     canCancel && (
       <CustomAlertDialog
         button={<span ref={cancelTriggerRef} style={{ display: "none" }} />}
-        title={"Cancel This Record"}
-        description={"Are you sure you want to cancel this record?"}
+        title={isUserModule ? `Deactivate This ${deactivateNoun}` : "Cancel This Record"}
+        description={isUserModule ? deleteMessage : "Are you sure you want to cancel this record?"}
         setReason={setReason}
         confirmFunction={(r) => {
           cancelRow(r);
         }}
-        confirmButton={"Submit"}
+        confirmButton={isUserModule ? "Deactivate" : "Submit"}
         cancelButton={"Close"}
         moduleName={moduleName}
         confirmColorScheme={"blue"}

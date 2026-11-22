@@ -266,7 +266,7 @@ export const noSpecialChars = (message = "Special characters not allowed") =>
 export const noEmoji = (message = "Emojis are not allowed") =>
   (value) => {
     if (!value) return null;
-    const emojiRegex = /(\ud83c[\ud000-\udfff]|\ud83d[\ud000-\udfff]|\ud83e[\ud000-\udfff])/;
+    const emojiRegex = /\p{Extended_Pictographic}/u;
     return emojiRegex.test(value) ? message : null;
   };
 
