@@ -10,12 +10,17 @@ import SectionLayout from "../../../../Admin/layouts/SectionLayout";
 import { FormControl, FormErrorMessage, FormHelperText, SimpleGrid, HStack, Button } from "@chakra-ui/react";
 import { CustomFormLabel, CustomInput, CustomSelect, CustomButton, CreatedInfoFields } from "../../../../shared/components/forms";
 import ButtonsLayout from "../../../../Admin/layouts/ButtonsLayout";
-import StatusSelect from "../../../../Admin/components/StatusSelect";
 import { useFormState } from "../../../../hooks/useFormState.jsx";
 import { useFormData } from "../../../../hooks/useFormData";
 import { useFormSubmit } from "../../../../hooks/useFormSubmit";
 import { useFormValidation } from "../../../../hooks/useFormValidation";
-import { required, maxLength, number, custom, noSpecialChars } from "../../../../utils/validationRules";
+import { required, maxLength, custom, noEmoji } from "../../../../utils/validationRules";
+
+// The units the server keeps stock and purchases in (the stock unit and a purchase unit are one of these)
+const UNITS = ["Sheets", "Ream", "Kg", "g", "Ltr", "ml", "Nos", "Pcs", "Box", "Pkt", "Roll", "Mtr", "Sqm", "Set"];
+const unitOptions = (current) => (current && !UNITS.some((u) => u.toLowerCase() === String(current).toLowerCase()) ? [...UNITS, current] : UNITS);
+// The server's largest sheet side: 200 inches
+const MAX_SIDE_INCH = 200;
 
 /**
  * The sheet size's unit (owner 2026-11-03: some papers come in cm): the size is typed and shown in it, with the other
@@ -71,34 +76,77 @@ export default function PaperUpdateForm({ id: propId, isReadOnly = false, onClos
     enabled: !!id,
   });
 
-  // Custom validator for numeric fields with inch/mm format
-  const numericWithFormat = (maxDigits, fieldLabel) => custom((value) => {
-    const numPart = value?.includes("(") ? value.split("(")[0].trim() : value;
-    if (!numPart) return `${fieldLabel} is required.`;
-    if (isNaN(numPart)) return "Only numbers allowed";
-    if (String(numPart).length > maxDigits) return `Maximum ${maxDigits} digits allowed`;
+  // A size side (typed in the paper's unit; may also show "23.00 (584.20 mm)"): a number above 0, at most 200 inches
+  const sizeRule = (label) => custom((value) => {
+    const text = String(value ?? "").split("(")[0].trim();
+    if (!text) return `${label} is required.`;
+    if (!/^\d+(\.\d+)?$/.test(text)) return `${label} must be a number.`;
+    const n = Number(text);
+    if (n <= 0) return `${label} must be more than 0.`;
+    const cm = sizeUnitOf(paper) === "cm";
+    const inches = cm ? n / 2.54 : n;
+    if (inches > MAX_SIDE_INCH) return `${label} can be at most ${cm ? `${(MAX_SIDE_INCH * 2.54).toFixed(0)} cm` : `${MAX_SIDE_INCH} inches`}.`;
     return null;
   });
+  const textRule = (max = 100) => [maxLength(max, `Maximum ${max} characters allowed.`), noEmoji("Emojis are not allowed.")];
+  // Re-order level and minimum stock: a number of 0 or more
+  const levelRule = (label) => custom((value) => {
+    const text = String(value ?? "").trim();
+    if (!text) return null;
+    return /^\d{1,9}$/.test(text) ? null : `${label} must be a whole number of 0 or more.`;
+  });
 
-  // Custom validator for decimal numbers
   // Centralized validation using useFormValidation hook
-  const { validate, errors: validationErrors } = useFormValidation({
+  const { validate, clearError, errors: validationErrors } = useFormValidation({
     rules: {
       // Only what the master needs and keeps: the rest is optional, so a paper moved from the old app can be saved
-      quality: [required("Quality is required."), maxLength(50), noSpecialChars("Only alphanumeric and spaces allowed")],
-      gsm: [required("GSM is required."), number("Only numbers allowed"), maxLength(3, "Maximum 3 digits allowed")],
-      mill: [maxLength(50), noSpecialChars("Only alphanumeric and spaces allowed")],
-      finish: [maxLength(50), noSpecialChars("Only alphanumeric and spaces allowed")],
-      sizeWidth: [numericWithFormat(10, "Size Width")],
-      sizeLength: [numericWithFormat(10, "Size Length")],
-      caliper: [maxLength(50), noSpecialChars("Only alphanumeric and spaces allowed")],
-      packing: [maxLength(50), noSpecialChars("Only alphanumeric and spaces allowed")],
-      unitPerPacking: [maxLength(7, "Maximum 7 digits allowed")],
-      purchaseRate: [number("Only numbers allowed"), maxLength(9, "Maximum 9 digits allowed")],
+      quality: [required("Quality is required."), ...textRule(100)],
+      gsm: [
+        required("GSM is required."),
+        custom((value) => {
+          const text = String(value ?? "").trim();
+          if (!text) return null;
+          return /^\d+$/.test(text) && Number(text) >= 1 && Number(text) <= 2000 ? null : "GSM must be a whole number from 1 to 2000.";
+        }),
+      ],
+      hsnCode: [custom((value) => (!value || /^\d{4}(\d{2}(\d{2})?)?$/.test(String(value)) ? null : "HSN Code is 4, 6 or 8 digits."))],
+      mill: textRule(100),
+      finish: textRule(100),
+      sizeWidth: [sizeRule("Size Width")],
+      sizeLength: [sizeRule("Size Length")],
+      caliper: textRule(100),
+      packing: textRule(100),
+      unitPerPacking: [maxLength(7, "Maximum 7 digits allowed.")],
+      purchaseRate: [custom((value) => {
+        const text = String(value ?? "").trim();
+        if (!text) return null;
+        if (!/^\d+(\.\d+)?$/.test(text)) return "Purchase Rate must be a number of 0 or more.";
+        return Number(text) >= 1e10 ? "Purchase Rate is too large." : null;
+      })],
       // The item's reorder level (the one place for its minimum): optional, as a reorder point is
-      reOrderQty: [number("Only numbers allowed")],
-      minimumStockLevel: [number("Only numbers allowed")],
-      status: [required("Status is required.")],
+      reOrderQty: [levelRule("Re Order Qty")],
+      minimumStockLevel: [levelRule("Minimum Stock Level")],
+      // The purchase units: each a unit of the list (not the stock unit, not twice) with a factor above 0
+      purchaseUoms: [custom((rows) => {
+        const stock = String(paper.stockUom || "Sheets").toLowerCase();
+        const seen = new Set();
+        for (const row of rows || []) {
+          const unit = String(row?.uom || "").trim().toLowerCase();
+          if (!unit) return "Choose the unit of each purchase unit row, or remove the row.";
+          if (unit === stock) return `${row.uom} is the stock unit: it needs no conversion.`;
+          if (seen.has(unit)) return "A purchase unit is listed twice.";
+          seen.add(unit);
+          const factor = Number(row?.conversionFactor);
+          if (!(factor > 0)) return `1 ${row.uom} must be more than 0 ${paper.stockUom || "Sheets"}: give its factor.`;
+        }
+        return null;
+      })],
+      // Priced per Kg: Kg is one of the paper's own units when it has purchase units (the server refuses a rate unit it does not hold)
+      purchaseRateUom: [custom((value) => {
+        const names = (paper.purchaseUoms || []).map((r) => String(r.uom || "").toLowerCase()).filter(Boolean);
+        return value === "Kg" && names.length && !names.includes("kg") && String(paper.stockUom || "Sheets").toLowerCase() !== "kg"
+          ? "Add Kg to the purchase units (with its factor) to price per Kg." : null;
+      })],
     },
     data: paper,
   });
@@ -107,6 +155,16 @@ export default function PaperUpdateForm({ id: propId, isReadOnly = false, onClos
   const mergedErrors = { ...errors, ...validationErrors };
 
   const isDirty = id ? !isEqual(paper, initialPaper) : true;
+
+  // The red message of a box the person is correcting goes (the rule's own and a server message)
+  const clearField = (field) => {
+    clearError(field);
+    setErrors((prev) => (prev[field] ? { ...prev, [field]: "" } : prev));
+  };
+  const setField = (field, value) => {
+    setPaper((prev) => ({ ...prev, [field]: value }));
+    clearField(field);
+  };
 
   const handleBlur = (field) => {
     const n = parseFloat(paper[field]);
@@ -148,15 +206,22 @@ export default function PaperUpdateForm({ id: propId, isReadOnly = false, onClos
     setSubmitting: setLoading,
     setErrors,
     validate: () => validate(),
-    transformData: (data) => ({
-      ...data,
-      // The older free-text "rate type" keeps the same unit, for screens that still read it (letters, digits and
-      // spaces only, the team's rule for that field: a purchase unit like "Box-100" is saved there as "Box 100")
-      purchaseRateType: String(data.purchaseRateUom || data.purchaseRateType || "").replace(/[^a-zA-Z0-9 ]+/g, " ").replace(/\s+/g, " ").trim(),
-      status: data.status !== undefined && data.status !== "" ? Number(data.status) : 1,
-      gsm: data.gsm ? Number(data.gsm) : null,
-      sizeUnit: sizeUnitOf(data),
-    }),
+    transformData: (data) => {
+      const trim = (v) => (typeof v === "string" ? v.trim() : v);
+      // The older free-text "rate type" is not kept by the server: not sent
+      const { purchaseRateType: _rateType, ...rest } = data; // eslint-disable-line no-unused-vars
+      return {
+        ...rest,
+        quality: trim(data.quality),
+        mill: trim(data.mill),
+        finish: trim(data.finish),
+        caliper: trim(data.caliper),
+        packing: trim(data.packing),
+        status: data.status !== undefined && data.status !== "" ? Number(data.status) : 1,
+        gsm: data.gsm ? Number(data.gsm) : null,
+        sizeUnit: sizeUnitOf(data),
+      };
+    },
     onSuccess: (res, msg) => {
       showSuccess("Success", msg);
       if (isQuickAdd) {
@@ -165,7 +230,27 @@ export default function PaperUpdateForm({ id: propId, isReadOnly = false, onClos
       }
       navigate(-1);
     },
-    onError: (msg) => showError("Error", msg),
+    onError: (msg) => {
+      // A refusal that belongs to one box is shown under it, not as a toast
+      const text = String(msg || "");
+      const own = [
+        [/HSN code/i, "hsnCode"],
+        [/gsm/i, "gsm"],
+        [/widthIn|width/i, "sizeWidth"],
+        [/lengthIn|length/i, "sizeLength"],
+        [/stock unit stays/i, "stockUom"],
+        [/rate.s unit/i, "purchaseRateUom"],
+        [/Unknown unit|purchase unit|needs no conversion|listed twice|must be more than/i, "purchaseUoms"],
+        [/Rate must/i, "purchaseRate"],
+        [/Minimum stock level/i, "minimumStockLevel"],
+        [/quality/i, "quality"],
+      ].find(([re]) => re.test(text));
+      if (own) {
+        setErrors((prev) => ({ ...prev, [own[1]]: text }));
+        return;
+      }
+      showError("Error", text);
+    },
   });
 
   const handleSubmit = () => submit(paper);
@@ -173,7 +258,6 @@ export default function PaperUpdateForm({ id: propId, isReadOnly = false, onClos
   // Units the purchase rate may be for: the stock unit, the purchase units listed above, and Kg (by weight)
   const purchaseUnitNames = (paper.purchaseUoms || []).map((r) => r.uom).filter(Boolean);
   const rateUnitOptions = [...new Set([paper.stockUom || "Sheets", ...purchaseUnitNames, "Kg"])];
-  // An older free-text rate type that names one of these units ("Per Kg") is taken over once
   useEffect(() => {
     const typed = paper.quality?.trim();
     if (!typed) { setSameAs(null); return undefined; }
@@ -189,12 +273,6 @@ export default function PaperUpdateForm({ id: propId, isReadOnly = false, onClos
     return () => clearTimeout(timer);
   }, [paper.quality]);
 
-  useEffect(() => {
-    if (paper.purchaseRateUom || !paper.purchaseRateType) return;
-    const text = String(paper.purchaseRateType).replace(/^\s*(per|\/)\s*/i, "").trim().toLowerCase();
-    const hit = rateUnitOptions.find((u) => u.toLowerCase() === text || u.toLowerCase().replace(/s$/, "") === text.replace(/s$/, ""));
-    if (hit) setPaper((prev) => ({ ...prev, purchaseRateUom: hit }));
-  }, [paper.purchaseRateType, paper.purchaseRateUom]); // eslint-disable-line react-hooks/exhaustive-deps
   const handleCancel = () => (isQuickAdd ? onCancel?.() : navigate(-1));
 
   return (
@@ -213,19 +291,7 @@ export default function PaperUpdateForm({ id: propId, isReadOnly = false, onClos
                 placeholder="Enter Quality"
                 value={paper.quality}
                 isReadOnly={isReadOnly}
-                onChange={(e) => {
-                  const val = e.target.value.replace(/[^a-zA-Z0-9\s]/g, "");
-                  if (val.length <= 50) {
-                    setPaper({
-                      ...paper,
-                      quality: val,
-                    });
-                  }
-                }}
-                collection={"paper"}
-                validationField={"quality"}
-                validationValue={paper.quality}
-                objectId={id}
+                onChange={(e) => setField("quality", e.target.value.slice(0, 100))}
                 style={{ height: "1.5rem", fontSize: "0.75rem" }}
               />
               {mergedErrors.quality && (
@@ -247,58 +313,48 @@ export default function PaperUpdateForm({ id: propId, isReadOnly = false, onClos
                 onKeyDown={(e) => {
                   if ([".", "e", "E", "+", "-"].includes(e.key)) e.preventDefault();
                 }}
-                onChange={(e) => {
-                  const val = e.target.value.replace(/[^0-9]/g, "");
-                  if (val.length <= 3) {
-                    setPaper({
-                      ...paper,
-                      gsm: val,
-                    });
-                  }
-                }}
-                collection={"paper"}
-                validationField={"gsm"}
-                validationValue={paper.gsm}
-                objectId={id}
+                onChange={(e) => setField("gsm", e.target.value.replace(/[^0-9]/g, "").slice(0, 4))}
                 style={{ height: "1.5rem", fontSize: "0.75rem" }}
               />
               {mergedErrors.gsm && <FormErrorMessage>{mergedErrors.gsm}</FormErrorMessage>}
             </FormControl>
-            <FormControl>
+            <FormControl isInvalid={mergedErrors.hsnCode}>
               <CustomFormLabel>HSN Code</CustomFormLabel>
               <CustomInput
                 placeholder="e.g. 48109200"
                 value={paper.hsnCode || ""}
                 isReadOnly={isReadOnly}
-                onChange={(e) => {
-                  const raw = e.target.value.replace(/[^0-9]/g, "");
-                  if (raw.length <= 8) setPaper({ ...paper, hsnCode: raw });
-                }}
+                onChange={(e) => setField("hsnCode", e.target.value.replace(/[^0-9]/g, "").slice(0, 8))}
                 style={{ height: "1.5rem", fontSize: "0.75rem" }}
               />
+              {mergedErrors.hsnCode && <FormErrorMessage>{mergedErrors.hsnCode}</FormErrorMessage>}
             </FormControl>
             {/* Units (#36): stock is kept in one unit; purchase units carry their factor to it */}
-            <FormControl>
+            <FormControl isInvalid={mergedErrors.stockUom}>
               <CustomFormLabel>Stock Unit</CustomFormLabel>
-              <CustomInput
+              <CustomSelect
                 placeholder="Sheets (default)"
                 value={paper.stockUom || ""}
                 isReadOnly={isReadOnly}
-                onChange={(e) => setPaper({ ...paper, stockUom: e.target.value })}
-                style={{ height: "1.5rem", fontSize: "0.75rem" }}
-              />
+                onChange={(e) => { setField("stockUom", e.target.value); clearField("purchaseUoms"); }}
+              >
+                {unitOptions(paper.stockUom).map((u) => <option key={u} value={u}>{u}</option>)}
+              </CustomSelect>
+              {mergedErrors.stockUom && <FormErrorMessage>{mergedErrors.stockUom}</FormErrorMessage>}
             </FormControl>
-            <FormControl gridColumn={{ base: "span 1", md: "span 2" }}>
+            <FormControl gridColumn={{ base: "span 1", md: "span 2" }} isInvalid={mergedErrors.purchaseUoms}>
               <CustomFormLabel>Purchase Units (1 unit = factor × stock unit)</CustomFormLabel>
               {(paper.purchaseUoms || []).map((row, idx) => (
                 <HStack key={idx} spacing={2} mb={1}>
-                  <CustomInput
+                  <CustomSelect
                     placeholder="Unit, e.g. Ream"
                     value={row.uom || ""}
                     isReadOnly={isReadOnly}
-                    onChange={(e) => setPaper({ ...paper, purchaseUoms: paper.purchaseUoms.map((r, k) => (k === idx ? { ...r, uom: e.target.value } : r)) })}
-                    style={{ height: "1.5rem", fontSize: "0.75rem", width: "140px" }}
-                  />
+                    onChange={(e) => setField("purchaseUoms", paper.purchaseUoms.map((r, k) => (k === idx ? { ...r, uom: e.target.value } : r)))}
+                    w="140px"
+                  >
+                    {unitOptions(row.uom).map((u) => <option key={u} value={u}>{u}</option>)}
+                  </CustomSelect>
                   <CustomInput
                     type="number"
                     min="0"
@@ -306,17 +362,18 @@ export default function PaperUpdateForm({ id: propId, isReadOnly = false, onClos
                     placeholder="Factor, e.g. 500"
                     value={row.conversionFactor ?? ""}
                     isReadOnly={isReadOnly}
-                    onChange={(e) => setPaper({ ...paper, purchaseUoms: paper.purchaseUoms.map((r, k) => (k === idx ? { ...r, conversionFactor: e.target.value === "" ? "" : Number(e.target.value) } : r)) })}
+                    onChange={(e) => setField("purchaseUoms", paper.purchaseUoms.map((r, k) => (k === idx ? { ...r, conversionFactor: e.target.value === "" ? "" : Number(e.target.value) } : r)))}
                     style={{ height: "1.5rem", fontSize: "0.75rem", width: "140px" }}
                   />
                   {!isReadOnly && (
-                    <Button size="xs" variant="ghost" colorScheme="red" onClick={() => setPaper({ ...paper, purchaseUoms: paper.purchaseUoms.filter((_, k) => k !== idx) })}>Remove</Button>
+                    <Button size="xs" variant="ghost" colorScheme="red" onClick={() => setField("purchaseUoms", paper.purchaseUoms.filter((_, k) => k !== idx))}>Remove</Button>
                   )}
                 </HStack>
               ))}
               {!isReadOnly && (
-                <Button size="xs" variant="outline" onClick={() => setPaper({ ...paper, purchaseUoms: [...(paper.purchaseUoms || []), { uom: "", conversionFactor: "" }] })}>Add purchase unit</Button>
+                <Button size="xs" variant="outline" onClick={() => setField("purchaseUoms", [...(paper.purchaseUoms || []), { uom: "", conversionFactor: "" }])}>Add purchase unit</Button>
               )}
+              {mergedErrors.purchaseUoms && <FormErrorMessage>{mergedErrors.purchaseUoms}</FormErrorMessage>}
             </FormControl>
             <FormControl isInvalid={mergedErrors.mill}>
               <CustomFormLabel>Mill</CustomFormLabel>
@@ -324,19 +381,7 @@ export default function PaperUpdateForm({ id: propId, isReadOnly = false, onClos
                 placeholder="Enter Mill"
                 value={paper.mill}
                 isReadOnly={isReadOnly}
-                onChange={(e) => {
-                  const val = e.target.value.replace(/[^a-zA-Z0-9\s]/g, "");
-                  if (val.length <= 50) {
-                    setPaper({
-                      ...paper,
-                      mill: val,
-                    });
-                  }
-                }}
-                collection={"paper"}
-                validationField={"mill"}
-                validationValue={paper.mill}
-                objectId={id}
+                onChange={(e) => setField("mill", e.target.value.slice(0, 100))}
                 style={{ height: "1.5rem", fontSize: "0.75rem" }}
               />
               {mergedErrors.mill && (
@@ -349,19 +394,7 @@ export default function PaperUpdateForm({ id: propId, isReadOnly = false, onClos
                 placeholder="Enter Finish"
                 value={paper.finish}
                 isReadOnly={isReadOnly}
-                onChange={(e) => {
-                  const val = e.target.value.replace(/[^a-zA-Z0-9\s]/g, "");
-                  if (val.length <= 50) {
-                    setPaper({
-                      ...paper,
-                      finish: val,
-                    });
-                  }
-                }}
-                collection={"paper"}
-                validationField={"finish"}
-                validationValue={paper.finish}
-                objectId={id}
+                onChange={(e) => setField("finish", e.target.value.slice(0, 100))}
                 style={{ height: "1.5rem", fontSize: "0.75rem" }}
               />
               {mergedErrors.finish && (
@@ -383,20 +416,13 @@ export default function PaperUpdateForm({ id: propId, isReadOnly = false, onClos
                 isReadOnly={isReadOnly}
                 onChange={(e) => {
                   const rawVal = e.target.value.includes("(") ? e.target.value.split("(")[0].trim() : e.target.value;
-                  const val = rawVal.replace(/[^0-9.]/g, "");
-                  if (val.length <= 10) {
-                    setPaper({
-                      ...paper,
-                      sizeWidth: val,
-                    });
-                  }
+                  const val = rawVal.replace(/[^0-9.]/g, "").slice(0, 10);
+                  // A second dot is not a number: the keystroke is ignored
+                  if (val.split(".").length > 2) return;
+                  setField("sizeWidth", val);
                 }}
                 onBlur={() => handleBlur("sizeWidth")}
                 onFocus={() => handleFocus("sizeWidth")}
-                collection={"paper"}
-                validationField={"sizeWidth"}
-                validationValue={paper.sizeWidth}
-                objectId={id}
                 style={{ height: "1.5rem", fontSize: "0.75rem" }}
               />
               {mergedErrors.sizeWidth && (
@@ -411,20 +437,13 @@ export default function PaperUpdateForm({ id: propId, isReadOnly = false, onClos
                 isReadOnly={isReadOnly}
                 onChange={(e) => {
                   const rawVal = e.target.value.includes("(") ? e.target.value.split("(")[0].trim() : e.target.value;
-                  const val = rawVal.replace(/[^0-9.]/g, "");
-                  if (val.length <= 10) {
-                    setPaper({
-                      ...paper,
-                      sizeLength: val,
-                    });
-                  }
+                  const val = rawVal.replace(/[^0-9.]/g, "").slice(0, 10);
+                  // A second dot is not a number: the keystroke is ignored
+                  if (val.split(".").length > 2) return;
+                  setField("sizeLength", val);
                 }}
                 onBlur={() => handleBlur("sizeLength")}
                 onFocus={() => handleFocus("sizeLength")}
-                collection={"paper"}
-                validationField={"sizeLength"}
-                validationValue={paper.sizeLength}
-                objectId={id}
                 style={{ height: "1.5rem", fontSize: "0.75rem" }}
               />
               {mergedErrors.sizeLength && (
@@ -437,17 +456,7 @@ export default function PaperUpdateForm({ id: propId, isReadOnly = false, onClos
                 placeholder="Enter Caliper"
                 value={paper.caliper}
                 isReadOnly={isReadOnly}
-                onChange={(e) => {
-                  const val = e.target.value.replace(/[^a-zA-Z0-9\s]/g, "");
-                  if (val.length <= 50) {
-                    setPaper({
-                      ...paper,
-                      caliper: val,
-                    });
-                  }
-                }}
-                collection={"paper"}
-                objectId={id}
+                onChange={(e) => setField("caliper", e.target.value.slice(0, 100))}
                 style={{ height: "1.5rem", fontSize: "0.75rem" }}
               />
               {mergedErrors.caliper && (
@@ -460,19 +469,7 @@ export default function PaperUpdateForm({ id: propId, isReadOnly = false, onClos
                 placeholder="Enter Packing"
                 value={paper.packing}
                 isReadOnly={isReadOnly}
-                onChange={(e) => {
-                  const val = e.target.value.replace(/[^a-zA-Z0-9\s]/g, "");
-                  if (val.length <= 50) {
-                    setPaper({
-                      ...paper,
-                      packing: val,
-                    });
-                  }
-                }}
-                collection={"paper"}
-                validationField={"packing"}
-                validationValue={paper.packing}
-                objectId={id}
+                onChange={(e) => setField("packing", e.target.value.slice(0, 100))}
                 style={{ height: "1.5rem", fontSize: "0.75rem" }}
               />
               {mergedErrors.packing && (
@@ -495,15 +492,8 @@ export default function PaperUpdateForm({ id: propId, isReadOnly = false, onClos
                   // Allow only digits
                   if (!/^\d*$/.test(raw)) return;
 
-                  setPaper({
-                    ...paper,
-                    unitPerPacking: raw.slice(0, 7),
-                  });
+                  setField("unitPerPacking", raw.slice(0, 7));
                 }}
-                collection={"paper"}
-                validationField={"unitPerPacking"}
-                validationValue={paper.unitPerPacking}
-                objectId={id}
                 style={{ height: "1.5rem", fontSize: "0.75rem" }}
               />
               {mergedErrors.unitPerPacking && (
@@ -516,18 +506,7 @@ export default function PaperUpdateForm({ id: propId, isReadOnly = false, onClos
                 placeholder="Enter Purchase Rate"
                 value={paper.purchaseRate}
                 isReadOnly={isReadOnly}
-                onChange={(e) => {
-                  const val = e.target.value.replace(/[^0-9.]/g, "");
-                  setPaper({
-                    ...paper,
-                    purchaseRate: val,
-                  })
-                }
-                }
-                collection={"paper"}
-                validationField={"purchaseRate"}
-                validationValue={paper.purchaseRate}
-                objectId={id}
+                onChange={(e) => { const val = e.target.value.replace(/[^0-9.]/g, "").slice(0, 14); if (val.split(".").length <= 2) setField("purchaseRate", val); }}
                 style={{ height: "1.5rem", fontSize: "0.75rem" }}
               />
               {mergedErrors.purchaseRate && (
@@ -542,7 +521,7 @@ export default function PaperUpdateForm({ id: propId, isReadOnly = false, onClos
                 placeholder="Select unit"
                 value={paper.purchaseRateUom || ""}
                 isReadOnly={isReadOnly}
-                onChange={(e) => setPaper({ ...paper, purchaseRateUom: e.target.value })}
+                onChange={(e) => setField("purchaseRateUom", e.target.value)}
               >
                 {rateUnitOptions.map((u) => <option key={u} value={u}>{u}{u === "Kg" && !purchaseUnitNames.includes("Kg") ? " (by weight: GSM × size)" : ""}</option>)}
               </CustomSelect>
@@ -566,15 +545,8 @@ export default function PaperUpdateForm({ id: propId, isReadOnly = false, onClos
                   // Allow only digits
                   if (!/^\d*$/.test(raw)) return;
 
-                  setPaper({
-                    ...paper,
-                    reOrderQty: raw,
-                  });
+                  setField("reOrderQty", raw.slice(0, 9));
                 }}
-                collection={"paper"}
-                validationField={"reOrderQty"}
-                validationValue={paper.reOrderQty}
-                objectId={id}
                 style={{ height: "1.5rem", fontSize: "0.75rem" }}
               />
               {mergedErrors.reOrderQty && (
@@ -587,12 +559,7 @@ export default function PaperUpdateForm({ id: propId, isReadOnly = false, onClos
                 placeholder="Select"
                 value={paper.isStandardPaper || ""}
                 isReadOnly={isReadOnly}
-                onChange={(e) =>
-                  setPaper({
-                    ...paper,
-                    isStandardPaper: e.target.value,
-                  })
-                }
+                onChange={(e) => setField("isStandardPaper", e.target.value)}
                 style={{ height: "1.5rem", fontSize: "0.75rem" }}
               >
                 <option value="Yes">Yes</option>
@@ -617,27 +584,14 @@ export default function PaperUpdateForm({ id: propId, isReadOnly = false, onClos
                   const raw = e.target.value.replace(/,/g, "");
                   // Allow only digits
                   if (!/^\d*$/.test(raw)) return;
-                  setPaper({
-                    ...paper,
-                    minimumStockLevel: raw,
-                  });
+                  setField("minimumStockLevel", raw.slice(0, 9));
                 }}
-                collection={"paper"}
-                validationField={"minimumStockLevel"}
-                validationValue={paper.minimumStockLevel}
-                objectId={id}
                 style={{ height: "1.5rem", fontSize: "0.75rem" }}
               />
               {mergedErrors.minimumStockLevel && (
                 <FormErrorMessage>{mergedErrors.minimumStockLevel}</FormErrorMessage>
               )}
             </FormControl>
-            <StatusSelect
-              formData={paper}
-              setFormData={setPaper}
-              errors={mergedErrors}
-              isReadOnly={isReadOnly}
-            />
             {id && (
               <CreatedInfoFields
                 createdAt={paper.createdAt}
