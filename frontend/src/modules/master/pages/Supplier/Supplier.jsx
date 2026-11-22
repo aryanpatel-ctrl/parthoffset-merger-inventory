@@ -1,9 +1,10 @@
 import { useState } from "react";
-import { Button } from "@chakra-ui/react";
 import { useUser } from "../../../../Admin/context/UserContext";
 import ListingLayout from "../../../../Admin/layouts/ListingLayout";
-import PageHeader from "../../../../Admin/components/PageHeader";
+import ActiveInactiveTabs from "../../../../Admin/components/ActiveInactiveTabs";
 import SupplierUpdateForm from "./SupplierUpdateForm";
+import ActivateRowButton from "../../../../Admin/components/ActivateRowButton";
+import { supplierService } from "../../../../api/services";
 import { Helmet } from "react-helmet";
 const serverUrl = import.meta.env.VITE_SERVER_URL;
 
@@ -17,6 +18,8 @@ const ITEM_TYPE_LABELS = {
 
 export default function Supplier() {
   const { permission } = useUser();
+  // A vendor is a supplier of tooling (one master): the server gives the create right as vendor_create, so either key opens the page's actions
+  const can = (action) => Boolean(permission?.includes(`supplier_${action}`) || permission?.includes(`vendor_${action}`));
 
   const [selectedRows, setSelectedRows] = useState([]);
   const [reload, setReload] = useState(0);
@@ -26,35 +29,18 @@ export default function Supplier() {
   ]);
   const [statusTab, setStatusTab] = useState("active");
 
-  const preFilters = statusTab === "deleted" ? { status: { $ne: 1 } } : {};
+  const preFilters = statusTab === "inactive" ? { status: { $ne: 1 } } : {};
 
   return (
     <>
       <Helmet>
         <title>Supplier | Parthoffset</title>
       </Helmet>
-      {/* <PageHeader title="Permissions" subtitle="" pageTitle="Permissions" /> */}
       <ListingLayout
-        status={statusTab === "deleted" ? "deleted" : "all"}
+        moduleName="supplier"
+        status={statusTab === "inactive" ? "deleted" : "all"}
         preFilters={preFilters}
-        extraButtons={
-          <Button
-            size="xs"
-            variant={statusTab === "deleted" ? "solid" : "ghost"}
-            bg={statusTab === "deleted" ? "#E53E3E" : "gray.50"}
-            color={statusTab === "deleted" ? "white" : "gray.600"}
-            border="1px solid"
-            borderColor={statusTab === "deleted" ? "#E53E3E" : "#4C585B"}
-            onClick={() => setStatusTab(statusTab === "deleted" ? "active" : "deleted")}
-            _hover={{ bg: statusTab === "deleted" ? "#C53030" : "gray.100" }}
-            fontWeight="700"
-            px={3}
-            h="22px"
-            fontSize="11px"
-          >
-            Deleted
-          </Button>
-        }
+        extraButtons={<ActiveInactiveTabs tab={statusTab} onTab={setStatusTab} testId="supplier-tabs" />}
         columns={[
           {name:"Supplier ID", value:"supplierCode"},
           { name: "Supplier Name", value: "supplierName" },
@@ -73,21 +59,27 @@ export default function Supplier() {
         createurl={"/supplier/create"}
         deleteurl={`${serverUrl}/supplier`}
         deleteMessage={
-          "Deleting this supplier will cause errors in the backend. Do you want to proceed ? "
+          "This supplier will be deactivated and can no longer be chosen on new orders. Do you want to proceed?"
         }
         selectedRows={selectedRows}
         setSelectedRows={setSelectedRows}
         reload={reload}
         query={query}
-        searchFields={["supplierName", "email"]}
+        searchFields={["supplierName", "supplierCode", "gstNo", "email"]}
         setQuery={setQuery}
         filters={filters}
         setFilters={setFilters}
-        createPermission={permission?.includes("supplier_create")}
-        updatePermission={permission?.includes("supplier_update")}
-        deletePermission={permission?.includes("supplier_delete")}
+        createPermission={can("create")}
+        updatePermission={can("update")}
+        deletePermission={can("update") || can("delete")}
         viewPermission={true}
         ViewComponent={SupplierUpdateForm}
+        hideDeleteCondition={(row) => Number(row.status) !== 1}
+        renderExtraActions={(row) =>
+          Number(row.status) === 0 && can("update") ? (
+            <ActivateRowButton row={row} noun="Supplier" activate={(id) => supplierService.update(id, { status: 1 })} onDone={() => setReload((n) => n + 1)} />
+          ) : null
+        }
       />
     </>
   );
