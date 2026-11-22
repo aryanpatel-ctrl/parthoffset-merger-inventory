@@ -29,7 +29,6 @@ import CustomFormLabel from "../../../../shared/components/forms/CustomFormLabel
 import CustomInput from "../../../../shared/components/forms/CustomInput";
 import CustomSelect from "../../../../shared/components/forms/CustomSelect";
 import CustomCombobox from "../../../../shared/components/forms/CustomCombobox";
-import StatusSelect from "../../../../Admin/components/StatusSelect";
 import { CreatedInfoFields } from "../../../../shared/components/forms";
 import ButtonsLayout from "../../../../Admin/layouts/ButtonsLayout";
 import CustomButton from "../../../../shared/components/forms/CustomButton";
@@ -37,7 +36,7 @@ import { useFormState } from "../../../../hooks/useFormState";
 import { useFormData } from "../../../../hooks/useFormData";
 import { useFormSubmit } from "../../../../hooks/useFormSubmit";
 import { usePincodeLookup, matchStateName } from "../../../../hooks/usePincodeLookup";
-import { formatDateTimeForDisplay } from "../../../../utils/dateHelpers";
+import { EMOJI, GSTIN, PHONE, PHONE_MESSAGE, PINCODE, PINCODE_MESSAGE, gstPanIssues } from "../../../../utils/partyValidation";
 
 export default function ClientUpdateForm({ id: propId, isReadOnly = false, onClose }) {
   const {
@@ -45,7 +44,7 @@ export default function ClientUpdateForm({ id: propId, isReadOnly = false, onClo
     navigate,
     loading, setLoading,
     errors, setErrors,
-    showSuccess, showError,
+    showSuccess, showError, showWarning,
   } = useFormState({ propId, isReadOnly });
 
 
@@ -113,15 +112,10 @@ export default function ClientUpdateForm({ id: propId, isReadOnly = false, onClo
   const [captchaInput, setCaptchaInput] = useState("");
   const [isVerifying, setIsVerifying] = useState(false);
   const [isDetailsVisible, setIsDetailsVisible] = useState(id ? true : false);
-  const [isGstVerified, setIsGstVerified] = useState(false);
   const [isCaptchaLoading, setIsCaptchaLoading] = useState(false);
-  const [isSkipped, setIsSkipped] = useState(false);
-  const { isPincodeLoading, isManualFallback, setManualFallback, handlePincodeChange } = usePincodeLookup();
+  const { isPincodeLoading, setManualFallback, handlePincodeChange } = usePincodeLookup();
   const [pincodeHelpMessages, setPincodeHelpMessages] = useState({});
   const isIndia = (country) => country?.iso2 === "IN" || country?.name === "India";
-
-  const panRegex = /^[A-Z]{5}[0-9]{4}[A-Z]{1}$/;
-  const gstRegex = /^[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z]{1}[1-9A-Z]{1}Z[0-9A-Z]{1}$/;
 
   const fetchCaptcha = async () => {
     try {
@@ -311,7 +305,7 @@ export default function ClientUpdateForm({ id: propId, isReadOnly = false, onClo
             officeState: targetState || prev.officeState,
             officeCity: targetCity || null,
           };
-          if (gstRegex.test(client.gstNo)) {
+          if (GSTIN.test(client.gstNo)) {
             updates.pan = client.gstNo.substring(2, 12);
           } else {
             updates.pan = "";
@@ -322,7 +316,6 @@ export default function ClientUpdateForm({ id: propId, isReadOnly = false, onClo
         setCaptchaData(null);
         setCaptchaInput("");
         showSuccess("Verified", "GST Verified Successfully!");
-        setIsGstVerified(true);
         setIsDetailsVisible(true);
       } else {
         showError("Error", serverData?.message || res.message || "Invalid Captcha or GST No.");
@@ -337,7 +330,6 @@ export default function ClientUpdateForm({ id: propId, isReadOnly = false, onClo
   };
 
   const handleSkip = () => {
-    setIsSkipped(true);
     setIsDetailsVisible(true);
     setCaptchaData(null);
     setCaptchaInput("");
@@ -541,12 +533,42 @@ export default function ClientUpdateForm({ id: propId, isReadOnly = false, onClo
     } else if (fieldName === "state") {
       updates.city = null;
       updates.dist = "";
-      updates.pincode = "";
     }
+
+    // The red message of a box the person is correcting goes
+    setErrors((prev) => {
+      const next = { ...prev };
+      Object.keys(updates).forEach((key) => delete next[`factoryUnit_${index}_${key}`]);
+      return next;
+    });
 
     // Update each field
     Object.entries(updates).forEach(([field, val]) => {
       updateFactoryUnitField(index, field, val);
+    });
+  };
+
+  // Remove a unit: its place lists and messages go with it, and the unit after it takes its place
+  const handleRemoveUnit = (index) => {
+    removeFactoryUnit(index);
+    setUnitLocationData((prev) => {
+      const next = {};
+      Object.entries(prev).forEach(([key, value]) => {
+        const n = Number(key.replace("unit_", ""));
+        if (n < index) next[key] = value;
+        else if (n > index) next[`unit_${n - 1}`] = value;
+      });
+      return next;
+    });
+    setErrors((prev) => {
+      const next = {};
+      Object.entries(prev).forEach(([key, value]) => {
+        const m = key.match(/^factoryUnit_(\d+)_(.*)$/);
+        if (!m) next[key] = value;
+        else if (Number(m[1]) < index) next[key] = value;
+        else if (Number(m[1]) > index) next[`factoryUnit_${Number(m[1]) - 1}_${m[2]}`] = value;
+      });
+      return next;
     });
   };
 
@@ -557,6 +579,30 @@ export default function ClientUpdateForm({ id: propId, isReadOnly = false, onClo
       addFactoryUnit(emptyFactoryUnit);
     }
   };
+
+  // The server keeps a country by name and gives its code (iso2) for India only: a saved overseas country is matched to
+  // the list by name, so the Country box shows it
+  useEffect(() => {
+    if (!countries.length) return;
+    const byName = (c) => {
+      if (!c?.name || c.iso2) return c;
+      const match = countries.find((x) => String(x.name).toLowerCase() === String(c.name).toLowerCase());
+      return match ? { name: match.name, iso2: match.iso2 } : c;
+    };
+    const fix = (prev) => {
+      if (!prev) return prev;
+      const next = {
+        ...prev,
+        officeCountry: byName(prev.officeCountry),
+        factoryCountry: byName(prev.factoryCountry),
+        factoryUnits: Array.isArray(prev.factoryUnits) ? prev.factoryUnits.map((u) => ({ ...u, country: byName(u.country) })) : prev.factoryUnits,
+      };
+      return isEqual(next, prev) ? prev : next;
+    };
+    setClient(fix);
+    // Not a change by the person: the saved copy gets it too, so Update stays disabled until a real edit
+    setInitialClient(fix);
+  }, [countries, client.officeCountry, client.factoryCountry, client.factoryUnits]);
 
   // Use centralized form data loading hook
   useFormData({
@@ -702,12 +748,11 @@ export default function ClientUpdateForm({ id: propId, isReadOnly = false, onClo
       ? isIndia(client.officeCountry)
       : isIndia(client.factoryCountry);
 
-    if (isPincodeIndia && !value) {
-      error = `${fieldName === "officePincode" ? "Office" : "Factory"} Pincode is required.`;
-    } else if (value) {
+    // An empty box says nothing when the person only tabs through it: "is required" is said when the form is saved
+    if (value) {
       if (isPincodeIndia) {
-        if (!/^\d{6}$/.test(value)) {
-          error = "Pincode must be exactly 6 digits.";
+        if (!PINCODE.test(value)) {
+          error = PINCODE_MESSAGE;
         }
       } else {
         if (!/^[a-zA-Z0-9-]+$/.test(value)) {
@@ -719,8 +764,6 @@ export default function ClientUpdateForm({ id: propId, isReadOnly = false, onClo
     }
     setErrors((prev) => ({ ...prev, [fieldName]: error }));
   };
-
-  const emailRegex = /^[a-zA-Z0-9._%+-]+@([a-zA-Z0-9-]+\.)+[a-zA-Z]{3,}$/;
 
   const validateEmail = (val) => {
     const email = String(val || "").trim();
@@ -736,7 +779,7 @@ export default function ClientUpdateForm({ id: propId, isReadOnly = false, onClo
   const validateWebsite = (val) => {
     const website = String(val || "").trim();
     if (!website) return null;
-    if (website.length < 3 || website.length > 250) return "Website must be between 3 and 250 characters.";
+    if (website.length < 3 || website.length > 200) return "Website must be between 3 and 200 characters.";
     if (website.toLowerCase().includes("http//") || website.toLowerCase().includes("https//")) return "Enter a valid website URL (missing ':' after protocol).";
     if (website.includes("..")) return "Website URL cannot contain consecutive dots.";
     const regex = /^(?:https?:\/\/)?(?:www\.)?[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?(?:\.[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?)*\.[a-zA-Z]{2,}(?:\/.*)?$/;
@@ -763,12 +806,7 @@ export default function ClientUpdateForm({ id: propId, isReadOnly = false, onClo
   const validate = () => {
     let newErrors = {};
 
-    // Regex patterns
-    const panRegex = /^[A-Z]{5}[0-9]{4}[A-Z]{1}$/;
-    const gstRegex =
-      /^[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z]{1}[1-9A-Z]{1}Z[0-9A-Z]{1}$/;
     // Safely coerce and trim all string inputs correctly
-    const clientCode = String(client.clientCode || "").trim();
     const clientName = String(client.clientName || "").trim();
     const mailingName = String(client.mailingName || "").trim();
     const companyNumber = String(client.companyNumber || "").trim();
@@ -789,40 +827,34 @@ export default function ClientUpdateForm({ id: propId, isReadOnly = false, onClo
     const email = String(client.email || "").trim();
     const website = String(client.website || "").trim();
 
-    // Client ID - issued by the server from the company's own code pattern (CLI0001, PARC0001 ...), so the prefix is not fixed here
-    if (clientCode && !/^[A-Za-z0-9\s\-._/&@#()]+$/.test(clientCode)) {
-      newErrors.clientCode = "Client ID allows only letters, numbers, spaces, and special characters (- . _ / & @ # ( )).";
-    } else if (clientCode.length > 30) {
-      newErrors.clientCode = "Maximum 30 characters allowed.";
-    }
+    // Phone: the server's rule (optional +, digits, spaces and -, 6 to 20 characters)
+    const phoneIssue = (value) => (PHONE.test(value) ? "" : PHONE_MESSAGE);
 
-    const emojiRegex = /(\u00a9|\u00ae|[\u2000-\u3300]|\ud83c[\ud000-\udfff]|\ud83d[\ud000-\udfff]|\ud83e[\ud000-\udfff])/;
     if (!clientName) {
       newErrors.clientName = "Client Name is required.";
-    } else if (clientName.length < 1) {
-      newErrors.clientName = "Minimum 1 character required.";
-    } else if (clientName.length > 50) {
-      newErrors.clientName = "Maximum 50 characters allowed.";
-    } else if (emojiRegex.test(clientName)) {
+    } else if (clientName.length > 100) {
+      newErrors.clientName = "Maximum 100 characters allowed.";
+    } else if (EMOJI.test(clientName)) {
       newErrors.clientName = "Emojis are not allowed.";
     }
-    if (!mailingName) newErrors.mailingName = "Mailing Name is required.";
+    if (!mailingName) {
+      newErrors.mailingName = "Mailing Name is required.";
+    } else if (EMOJI.test(mailingName)) {
+      newErrors.mailingName = "Emojis are not allowed.";
+    }
 
     if (!companyNumber) {
       newErrors.companyNumber = "Company phone no. is required.";
-    } else if (!/^[0-9+\s]+$/.test(companyNumber)) {
-      newErrors.companyNumber = "Company phone no. must be numeric, '+', and spaces only.";
-    } else {
-      const strippedCompanyNumber = companyNumber.replace(/\s+/g, "");
-      if (strippedCompanyNumber.length > 15) {
-        newErrors.companyNumber = "Maximum 15 characters allowed.";
-      } else if (strippedCompanyNumber.length < 10) {
-        newErrors.companyNumber = "Please enter a valid mobile number (min 10 digits).";
-      }
+    } else if (phoneIssue(companyNumber)) {
+      newErrors.companyNumber = phoneIssue(companyNumber);
     }
     if (!email) newErrors.email = "Email is required.";
 
-    if (!officeAddress) newErrors.officeAddress = "Office Address is required.";
+    if (!officeAddress) {
+      newErrors.officeAddress = "Office Address is required.";
+    } else if (EMOJI.test(officeAddress)) {
+      newErrors.officeAddress = "Emojis are not allowed.";
+    }
     if (!client.officeCountry) newErrors.officeCountry = "Office Country is required.";
 
     // State, City, Dist, Pincode - Only required for India
@@ -832,8 +864,8 @@ export default function ClientUpdateForm({ id: propId, isReadOnly = false, onClo
       if (!officeDist) newErrors.officeDist = "Office Dist is required.";
       if (!officePincode) {
         newErrors.officePincode = "Office Pincode is required.";
-      } else if (!/^\d{6}$/.test(officePincode)) {
-        newErrors.officePincode = "Pincode must be exactly 6 digits.";
+      } else if (!PINCODE.test(officePincode)) {
+        newErrors.officePincode = PINCODE_MESSAGE;
       }
     } else if (officePincode) {
       if (!/^[a-zA-Z0-9-]+$/.test(officePincode)) {
@@ -844,7 +876,11 @@ export default function ClientUpdateForm({ id: propId, isReadOnly = false, onClo
     }
 
     if (client.isFactory === "true") {
-      if (!factoryAddress) newErrors.factoryAddress = "Factory Address is required.";
+      if (!factoryAddress) {
+        newErrors.factoryAddress = "Factory Address is required.";
+      } else if (EMOJI.test(factoryAddress)) {
+        newErrors.factoryAddress = "Emojis are not allowed.";
+      }
       if (!client.factoryCountry) newErrors.factoryCountry = "Factory Country is required.";
 
       // State, City, Dist, Pincode - Only required for India
@@ -854,8 +890,8 @@ export default function ClientUpdateForm({ id: propId, isReadOnly = false, onClo
         if (!factoryDist) newErrors.factoryDist = "Factory Dist is required.";
         if (!factoryPincode) {
           newErrors.factoryPincode = "Factory Pincode is required.";
-        } else if (!/^\d{6}$/.test(factoryPincode)) {
-          newErrors.factoryPincode = "Pincode must be exactly 6 digits.";
+        } else if (!PINCODE.test(factoryPincode)) {
+          newErrors.factoryPincode = PINCODE_MESSAGE;
         }
       } else if (factoryPincode) {
         if (!/^[a-zA-Z0-9-]+$/.test(factoryPincode)) {
@@ -866,26 +902,23 @@ export default function ClientUpdateForm({ id: propId, isReadOnly = false, onClo
       }
     }
 
-    // GST is optional and now allows unlimited length/any format
-
-
-    // PAN is optional, but if provided must be valid
-    if (pan && !panRegex.test(pan)) {
-      newErrors.pan = "Invalid PAN format (e.g., ABCDE1234F).";
+    // GST No (an Indian one): format and last character; PAN: the one inside the GST No. An overseas client's tax
+    // number is free text (the server keeps it as its tax id)
+    if (isIndia(client.officeCountry)) {
+      const issues = gstPanIssues(gstNo, pan);
+      if (issues.gstNo) newErrors.gstNo = issues.gstNo;
+      if (issues.pan) newErrors.pan = issues.pan;
     }
 
-    if (!officeConcernPersonName) newErrors.officeConcernPersonName = "Concern Person Name is required.";
+    if (!officeConcernPersonName) {
+      newErrors.officeConcernPersonName = "Concern Person Name is required.";
+    } else if (EMOJI.test(officeConcernPersonName)) {
+      newErrors.officeConcernPersonName = "Emojis are not allowed.";
+    }
     if (!officeConcernPersonPhoneNo) {
       newErrors.officeConcernPersonPhoneNo = "Concern Person Phone No is required.";
-    } else if (!/^[0-9+\s]+$/.test(officeConcernPersonPhoneNo)) {
-      newErrors.officeConcernPersonPhoneNo = "Concern Person Phone No must be numeric, '+', and spaces only.";
-    } else {
-      const strippedOfficePhone = officeConcernPersonPhoneNo.replace(/\s+/g, "");
-      if (strippedOfficePhone.length > 15) {
-        newErrors.officeConcernPersonPhoneNo = "Maximum 15 characters allowed.";
-      } else if (strippedOfficePhone.length < 10) {
-        newErrors.officeConcernPersonPhoneNo = "Please enter a valid mobile number (min 10 digits).";
-      }
+    } else if (phoneIssue(officeConcernPersonPhoneNo)) {
+      newErrors.officeConcernPersonPhoneNo = phoneIssue(officeConcernPersonPhoneNo);
     }
 
     const officeEmailErr = validateEmail(officeConcernPersonEmail);
@@ -894,18 +927,15 @@ export default function ClientUpdateForm({ id: propId, isReadOnly = false, onClo
     }
 
     if (client.isFactory === "true") {
-      if (!factoryConcernPersonName) newErrors.factoryConcernPersonName = "Concern Person Name is required.";
+      if (!factoryConcernPersonName) {
+        newErrors.factoryConcernPersonName = "Concern Person Name is required.";
+      } else if (EMOJI.test(factoryConcernPersonName)) {
+        newErrors.factoryConcernPersonName = "Emojis are not allowed.";
+      }
       if (!factoryConcernPersonPhoneNo) {
         newErrors.factoryConcernPersonPhoneNo = "Concern Person Phone No is required.";
-      } else if (!/^[0-9+\s]+$/.test(factoryConcernPersonPhoneNo)) {
-        newErrors.factoryConcernPersonPhoneNo = "Concern Person Phone No must be numeric, '+', and spaces only.";
-      } else {
-        const strippedFactoryPhone = factoryConcernPersonPhoneNo.replace(/\s+/g, "");
-        if (strippedFactoryPhone.length > 15) {
-          newErrors.factoryConcernPersonPhoneNo = "Maximum 15 characters allowed.";
-        } else if (strippedFactoryPhone.length < 10) {
-          newErrors.factoryConcernPersonPhoneNo = "Please enter a valid mobile number (min 10 digits).";
-        }
+      } else if (phoneIssue(factoryConcernPersonPhoneNo)) {
+        newErrors.factoryConcernPersonPhoneNo = phoneIssue(factoryConcernPersonPhoneNo);
       }
       const factoryEmailErr = validateEmail(factoryConcernPersonEmail);
       if (factoryEmailErr) {
@@ -916,6 +946,11 @@ export default function ClientUpdateForm({ id: propId, isReadOnly = false, onClo
       if (client.addMoreFactories === "true" && client.factoryUnits.length > 0) {
         client.factoryUnits.forEach((unit, index) => {
           const unitName = String(unit.unitName || "").trim();
+          if (unitName.length > 50) {
+            newErrors[`factoryUnit_${index}_unitName`] = "Maximum 50 characters allowed.";
+          } else if (EMOJI.test(unitName)) {
+            newErrors[`factoryUnit_${index}_unitName`] = "Emojis are not allowed.";
+          }
           const unitAddress = String(unit.address || "").trim();
           const unitPincode = String(unit.pincode || "").trim();
           const unitConcernPersonName = String(unit.concernPersonName || "").trim();
@@ -924,6 +959,8 @@ export default function ClientUpdateForm({ id: propId, isReadOnly = false, onClo
 
           if (!unitAddress) {
             newErrors[`factoryUnit_${index}_address`] = "Address is required.";
+          } else if (EMOJI.test(unitAddress)) {
+            newErrors[`factoryUnit_${index}_address`] = "Emojis are not allowed.";
           }
           if (!unit.country) {
             newErrors[`factoryUnit_${index}_country`] = "Country is required.";
@@ -943,8 +980,8 @@ export default function ClientUpdateForm({ id: propId, isReadOnly = false, onClo
             }
             if (!unitPincode) {
               newErrors[`factoryUnit_${index}_pincode`] = "Pincode is required.";
-            } else if (!/^\d{6}$/.test(unitPincode)) {
-              newErrors[`factoryUnit_${index}_pincode`] = "Pincode must be exactly 6 digits.";
+            } else if (!PINCODE.test(unitPincode)) {
+              newErrors[`factoryUnit_${index}_pincode`] = PINCODE_MESSAGE;
             }
           } else if (unitPincode) {
             if (!/^[a-zA-Z0-9-]+$/.test(unitPincode)) {
@@ -956,18 +993,13 @@ export default function ClientUpdateForm({ id: propId, isReadOnly = false, onClo
 
           if (!unitConcernPersonName) {
             newErrors[`factoryUnit_${index}_concernPersonName`] = "Concern Person Name is required.";
+          } else if (EMOJI.test(unitConcernPersonName)) {
+            newErrors[`factoryUnit_${index}_concernPersonName`] = "Emojis are not allowed.";
           }
           if (!unitConcernPersonPhoneNo) {
             newErrors[`factoryUnit_${index}_concernPersonPhoneNo`] = "Concern Person Phone No is required.";
-          } else if (!/^[0-9+\s]+$/.test(unitConcernPersonPhoneNo)) {
-            newErrors[`factoryUnit_${index}_concernPersonPhoneNo`] = "Phone must be numeric, '+', and spaces only.";
-          } else {
-            const strippedUnitPhone = unitConcernPersonPhoneNo.replace(/\s+/g, "");
-            if (strippedUnitPhone.length > 15) {
-              newErrors[`factoryUnit_${index}_concernPersonPhoneNo`] = "Maximum 15 characters allowed.";
-            } else if (strippedUnitPhone.length < 10) {
-              newErrors[`factoryUnit_${index}_concernPersonPhoneNo`] = "Please enter a valid mobile number (min 10 digits).";
-            }
+          } else if (phoneIssue(unitConcernPersonPhoneNo)) {
+            newErrors[`factoryUnit_${index}_concernPersonPhoneNo`] = phoneIssue(unitConcernPersonPhoneNo);
           }
           const unitEmailErr = validateEmail(unitConcernPersonEmail);
           if (unitEmailErr) {
@@ -987,7 +1019,14 @@ export default function ClientUpdateForm({ id: propId, isReadOnly = false, onClo
       newErrors.website = websiteErr;
     }
 
-    if (!client.status) newErrors.status = "Status is required.";
+    // Credit limit: empty (no limit), or an amount of 0 or more with up to 2 decimals
+    const credit = client.creditLimit;
+    if (credit !== "" && credit !== null && credit !== undefined) {
+      const amount = Number(credit);
+      if (!Number.isFinite(amount) || amount < 0 || amount > 1e15 || Math.abs(amount * 100 - Math.round(amount * 100)) > 1e-6) {
+        newErrors.creditLimit = "Credit limit is an amount of 0 or more, with up to 2 decimals (or empty for no limit).";
+      }
+    }
     setErrors(newErrors);
     return newErrors;
   };
@@ -996,10 +1035,8 @@ export default function ClientUpdateForm({ id: propId, isReadOnly = false, onClo
     const emailVal = String(emailValue || "").trim();
     const checkSeq = ++emailDuplicateCheckSeqRef.current;
 
-    if (!emailVal) {
-      setErrors((prev) => ({ ...prev, email: "Email is required." }));
-      return false;
-    }
+    // An empty box is the form's "required" rule (shown on Save), not a message from leaving the box
+    if (!emailVal) return false;
 
     const emailErr = validateEmail(emailVal);
     if (emailErr) {
@@ -1007,16 +1044,17 @@ export default function ClientUpdateForm({ id: propId, isReadOnly = false, onClo
       return false;
     }
 
-    const escapeRegex = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-    const filterObj = { email: { $regex: `^${escapeRegex(emailVal)}$`, $options: 'i' } };
-    if (id) filterObj._id = { $ne: id };
-
     try {
-      const checkRes = await clientService.getAll({ filter: JSON.stringify(filterObj), limit: 1 });
+      // The list answers a search (it ignores filters): active and inactive clients whose email is exactly this one
+      const checkRes = await clientService.getAll({ search: emailVal, searchFields: "email", status: "all", limit: 50 });
       if (checkSeq !== emailDuplicateCheckSeqRef.current) return false;
 
-      const existing = checkRes?.data?.data?.data || checkRes?.data?.data || checkRes?.data || [];
-      if (Array.isArray(existing) && existing.length > 0) {
+      const rows = checkRes?.data?.data?.data || checkRes?.data?.data || checkRes?.data || [];
+      const wanted = emailVal.toLowerCase();
+      const taken = Array.isArray(rows) && rows.some(
+        (r) => String(r?.email || "").trim().toLowerCase() === wanted && String(r?._id || r?.id || "") !== String(id || "")
+      );
+      if (taken) {
         setErrors((prev) => ({ ...prev, email: "Email already exists." }));
         return true;
       }
@@ -1034,6 +1072,12 @@ export default function ClientUpdateForm({ id: propId, isReadOnly = false, onClo
     }
   };
 
+  // Set one box and clear its red message (the person is correcting it)
+  const setField = (name, value) => {
+    setClient((prev) => ({ ...prev, [name]: value }));
+    setErrors((prev) => (prev[name] ? { ...prev, [name]: "" } : prev));
+  };
+
   const handleChange = (name, value) => {
     let updates = { [name]: value };
 
@@ -1044,9 +1088,9 @@ export default function ClientUpdateForm({ id: propId, isReadOnly = false, onClo
       updates.officeDist = "";
       updates.officePincode = "";
     } else if (name === "officeState") {
+      // The pincode typed stays: a pincode the lookup does not know is typed first, then the state is chosen
       updates.officeCity = null;
       updates.officeDist = "";
-      updates.officePincode = "";
     } else if (name === "factoryCountry") {
       updates.factoryState = null;
       updates.factoryCity = null;
@@ -1055,7 +1099,6 @@ export default function ClientUpdateForm({ id: propId, isReadOnly = false, onClo
     } else if (name === "factoryState") {
       updates.factoryCity = null;
       updates.factoryDist = "";
-      updates.factoryPincode = "";
     }
 
     setClient((prev) => ({
@@ -1067,32 +1110,10 @@ export default function ClientUpdateForm({ id: propId, isReadOnly = false, onClo
     setErrors((prev) => {
       const next = { ...prev };
 
-      const currentOfficeCountry = updates.officeCountry !== undefined ? updates.officeCountry : client.officeCountry;
-      const currentFactoryCountry = updates.factoryCountry !== undefined ? updates.factoryCountry : client.factoryCountry;
-
-      const isOfficeIndia = isIndia(currentOfficeCountry);
-      const isFactoryIndia = isIndia(currentFactoryCountry);
-
-      const officeLocationFields = ["officeState", "officeCity", "officeDist", "officePincode"];
-      const factoryLocationFields = ["factoryState", "factoryCity", "factoryDist", "factoryPincode"];
-
       Object.keys(updates).forEach((key) => {
-        const val = updates[key];
-        const isValEmpty = val === null || val === undefined || String(val).trim() === "";
 
-        if (isValEmpty) {
-          if (isOfficeIndia && officeLocationFields.includes(key)) {
-            const label = key.replace("office", "Office ");
-            next[key] = `${label} is required.`;
-          } else if (isFactoryIndia && factoryLocationFields.includes(key)) {
-            const label = key.replace("factory", "Factory ");
-            next[key] = `${label} is required.`;
-          } else {
-            delete next[key];
-          }
-        } else {
-          delete next[key];
-        }
+        // A field the cascade emptied shows no message: "is required" appears when the form is saved
+        delete next[key];
       });
       return next;
     });
@@ -1153,10 +1174,35 @@ export default function ClientUpdateForm({ id: propId, isReadOnly = false, onClo
       return valErrors;
     },
     transformData: (data) => {
+      const trim = (v) => (typeof v === "string" ? v.trim() : v);
       const payload = {
         ...data,
+        clientName: trim(data.clientName),
+        mailingName: trim(data.mailingName),
+        companyNumber: trim(data.companyNumber),
+        website: trim(data.website),
+        officeAddress: trim(data.officeAddress),
+        factoryAddress: trim(data.factoryAddress),
+        officeConcernPersonName: trim(data.officeConcernPersonName),
+        officeConcernPersonPhoneNo: trim(data.officeConcernPersonPhoneNo),
+        factoryConcernPersonName: trim(data.factoryConcernPersonName),
+        factoryConcernPersonPhoneNo: trim(data.factoryConcernPersonPhoneNo),
+        email: String(data.email || "").trim().toLowerCase(),
+        officeConcernPersonEmail: String(data.officeConcernPersonEmail || "").trim().toLowerCase(),
+        factoryConcernPersonEmail: String(data.factoryConcernPersonEmail || "").trim().toLowerCase(),
+        gstNo: String(data.gstNo || "").trim().toUpperCase(),
         status: Number(data.status),
       };
+      if (Array.isArray(payload.factoryUnits)) {
+        payload.factoryUnits = payload.factoryUnits.map((u) => ({
+          ...u,
+          unitName: trim(u.unitName),
+          address: trim(u.address),
+          concernPersonName: trim(u.concernPersonName),
+          concernPersonPhoneNo: trim(u.concernPersonPhoneNo),
+          concernPersonEmail: String(u.concernPersonEmail || "").trim().toLowerCase(),
+        }));
+      }
 
       // Removed space stripping to preserve original formatting for phone numbers
       // if (payload.companyNumber) payload.companyNumber = payload.companyNumber.replace(/\\s+/g, "");
@@ -1202,6 +1248,11 @@ export default function ClientUpdateForm({ id: propId, isReadOnly = false, onClo
     },
     onSuccess: (res, msg) => {
       showSuccess("Success", msg);
+      // The server saves a client whose GST No or email another active client has, and says so
+      const warnings = res?.data?.warnings || res?.data?.data?.warnings;
+      if (Array.isArray(warnings) && warnings.length) {
+        showWarning("Please check", warnings.map((w) => (typeof w === "string" ? w : w?.message || w?.reason || "")).filter(Boolean).join(" "));
+      }
       navigate(-1);
     },
     onError: (msg) => showError("Error", msg),
@@ -1238,8 +1289,7 @@ export default function ClientUpdateForm({ id: propId, isReadOnly = false, onClo
                       const updates = { gstNo: val };
                       // Auto-fill PAN only for India GST format
                       if (isIndia(client.officeCountry)) {
-                        const gstRegex = /^[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z]{1}[1-9A-Z]{1}Z[0-9A-Z]{1}$/;
-                        if (gstRegex.test(val)) {
+                        if (GSTIN.test(val)) {
                           updates.pan = val.substring(2, 12);
                         } else {
                           updates.pan = "";
@@ -1261,10 +1311,6 @@ export default function ClientUpdateForm({ id: propId, isReadOnly = false, onClo
                         fetchCaptcha();
                       }
                     }}
-                    collection={"client"}
-                    validationField={"gstNo"}
-                    validationValue={client.gstNo}
-                    objectId={id}
                     style={{ height: "1.5rem", fontSize: "0.75rem" }}
                   />
                   {errors.gstNo && (
@@ -1354,32 +1400,14 @@ export default function ClientUpdateForm({ id: propId, isReadOnly = false, onClo
             <SectionLayout>
               <SimpleGrid columns={{ base: 1, md: 3 }} spacingX={4} spacingY={2} w="100%">
 
-                <FormControl isRequired isInvalid={errors.clientCode}>
+                <FormControl>
                   <CustomFormLabel mb={0} fontSize="0.7rem" fontWeight="bold">Client ID</CustomFormLabel>
                   <CustomInput
                     placeholder="Auto-generated"
                     value={client.clientCode}
                     isReadOnly={true}
-                    onChange={(e) => {
-                      const val = e.target.value.replace(/[^a-zA-Z0-9]/g, "").toUpperCase();
-                      if (val.length <= 15) {
-                        setClient((prev) => ({
-                          ...prev,
-                          clientCode: val,
-                        }));
-                        if (errors.clientCode) setErrors({ ...errors, clientCode: "" });
-                      }
-                    }}
-                    collection={"client"}
-                    validationField={"clientCode"}
-                    validationValue={client.clientCode}
-                    objectId={id}
-                    maxLength={8}
                     style={{ height: "1.5rem", fontSize: "0.75rem" }}
                   />
-                  {errors.clientCode && (
-                    <FormErrorMessage mt={0} fontSize="12px" lineHeight="short" color="red">{errors.clientCode}</FormErrorMessage>
-                  )}
                 </FormControl>
                 <FormControl isRequired isInvalid={errors.clientName}>
                   <CustomFormLabel mb={0} fontSize="0.7rem" fontWeight="bold">Client Name</CustomFormLabel>
@@ -1387,21 +1415,8 @@ export default function ClientUpdateForm({ id: propId, isReadOnly = false, onClo
                     placeholder="Enter Client Name"
                     value={client.clientName}
                     isReadOnly={isReadOnly}
-                    onChange={(e) => {
-                      const val = e.target.value.replace(/(\u00a9|\u00ae|[\u2000-\u3300]|\ud83c[\ud000-\udfff]|\ud83d[\ud000-\udfff]|\ud83e[\ud000-\udfff])/g, "");
-                      if (val.length <= 50) {
-                        setClient((prev) => ({
-                          ...prev,
-                          clientName: val,
-                        }));
-                        if (errors.clientName) setErrors({ ...errors, clientName: "" });
-                      }
-                    }}
-                    collection={"client"}
-                    validationField={"clientName"}
-                    validationValue={client.clientName}
-                    objectId={id}
-                    maxLength={50}
+                    onChange={(e) => setField("clientName", e.target.value.slice(0, 100))}
+                    maxLength={100}
                     style={{ height: "1.5rem", fontSize: "0.75rem" }}
                   />
                   {errors.clientName && (
@@ -1414,21 +1429,8 @@ export default function ClientUpdateForm({ id: propId, isReadOnly = false, onClo
                     placeholder="Enter Mailing Name"
                     value={client.mailingName}
                     isReadOnly={isReadOnly}
-                    onChange={(e) => {
-                      const val = e.target.value.replace(/(\u00a9|\u00ae|[\u2000-\u3300]|\ud83c[\ud000-\udfff]|\ud83d[\ud000-\udfff]|\ud83e[\ud000-\udfff])/g, "");
-                      if (val.length <= 50) {
-                        setClient((prev) => ({
-                          ...prev,
-                          mailingName: val,
-                        }));
-                        if (errors.mailingName) setErrors({ ...errors, mailingName: "" });
-                      }
-                    }}
-                    collection={"client"}
-                    validationField={"mailingName"}
-                    validationValue={client.mailingName}
-                    objectId={id}
-                    maxLength={50}
+                    onChange={(e) => setField("mailingName", e.target.value.slice(0, 200))}
+                    maxLength={200}
                     style={{ height: "1.5rem", fontSize: "0.75rem" }}
                   />
                   {errors.mailingName && (
@@ -1441,26 +1443,7 @@ export default function ClientUpdateForm({ id: propId, isReadOnly = false, onClo
                     placeholder="Enter Company Phone no."
                     value={client.companyNumber || ""}
                     isReadOnly={isReadOnly}
-                    onChange={(e) => {
-                      let val = e.target.value.replace(/[^0-9+\s]/g, ""); // Allow only digits, spaces, and +
-                      if (val.includes('+')) {
-                        const hasLeadingPlus = val.startsWith('+');
-                        val = val.replace(/\+/g, ""); // Remove all +
-                        if (hasLeadingPlus) {
-                          val = '+' + val;
-                        }
-                      }
-                      if (val.length <= 15) {
-                        setClient((prev) => ({
-                          ...prev,
-                          companyNumber: val,
-                        }));
-                      }
-                    }}
-                    collection={"client"}
-                    validationField={"companyNumber"}
-                    validationValue={client.companyNumber}
-                    objectId={id}
+                    onChange={(e) => setField("companyNumber", e.target.value.replace(/[^0-9+ -]/g, "").slice(0, 20))}
                     style={{ height: "1.5rem", fontSize: "0.75rem" }}
                   />
                   {errors.companyNumber && (
@@ -1473,10 +1456,6 @@ export default function ClientUpdateForm({ id: propId, isReadOnly = false, onClo
                     placeholder="Auto-generated from GST"
                     value={client.pan}
                     isReadOnly={true}
-                    collection={"client"}
-                    validationField={"pan"}
-                    validationValue={client.pan}
-                    objectId={id}
                     style={{ height: "1.5rem", fontSize: "0.75rem", backgroundColor: isReadOnly ? "#EDF2F7" : "#f0f0f0", cursor: "not-allowed" }}
                   />
                   {errors.pan && <FormErrorMessage mt={0} fontSize="12px" lineHeight="short" color="red">{errors.pan}</FormErrorMessage>}
@@ -1488,20 +1467,10 @@ export default function ClientUpdateForm({ id: propId, isReadOnly = false, onClo
                     type="email"
                     value={client.email}
                     isReadOnly={isReadOnly}
-                    onChange={(e) => {
-                      setClient((prev) => ({
-                        ...prev,
-                        email: e.target.value,
-                      }));
-                      if (errors.email) {
-                        setErrors({ ...errors, email: "" });
-                      }
-                    }}
+                    onChange={(e) => setField("email", e.target.value)}
                     onBlur={(e) => {
                       if (!isReadOnly) checkDuplicateEmail(e.target.value);
                     }}
-                    collection={"client"}
-                    objectId={id}
                     style={{ height: "1.5rem", fontSize: "0.75rem" }}
                   />
                   {errors.email && (
@@ -1515,14 +1484,7 @@ export default function ClientUpdateForm({ id: propId, isReadOnly = false, onClo
                     type="url"
                     value={client.website}
                     isReadOnly={isReadOnly}
-                    onChange={(e) =>
-                      setClient((prev) => ({
-                        ...prev,
-                        website: e.target.value,
-                      }))
-                    }
-                    collection={"client"}
-                    objectId={id}
+                    onChange={(e) => setField("website", e.target.value)}
                     style={{ height: "1.5rem", fontSize: "0.75rem" }}
                   />
                   {errors.website && (
@@ -1530,7 +1492,7 @@ export default function ClientUpdateForm({ id: propId, isReadOnly = false, onClo
                   )}
                 </FormControl>
                 {/* Its open orders' value may not pass it without a release (as SAP's credit limit); empty: no limit */}
-                <FormControl>
+                <FormControl isInvalid={errors.creditLimit}>
                   <CustomFormLabel mb={0} fontSize="0.7rem" fontWeight="bold">Credit limit (₹)</CustomFormLabel>
                   <CustomInput
                     placeholder="Empty: no limit"
@@ -1539,9 +1501,12 @@ export default function ClientUpdateForm({ id: propId, isReadOnly = false, onClo
                     aria-label="Credit limit"
                     value={client.creditLimit ?? ""}
                     isReadOnly={isReadOnly}
-                    onChange={(e) => setClient((prev) => ({ ...prev, creditLimit: e.target.value === "" ? "" : Number(e.target.value) }))}
+                    onChange={(e) => setField("creditLimit", e.target.value === "" ? "" : Number(e.target.value))}
                     style={{ height: "1.5rem", fontSize: "0.75rem" }}
                   />
+                  {errors.creditLimit && (
+                    <FormErrorMessage mt={0} fontSize="12px" lineHeight="short" color="red">{errors.creditLimit}</FormErrorMessage>
+                  )}
                 </FormControl>
               </SimpleGrid>
             </SectionLayout>
@@ -1557,16 +1522,7 @@ export default function ClientUpdateForm({ id: propId, isReadOnly = false, onClo
                     placeholder="Enter Concern Person Name"
                     value={client.officeConcernPersonName}
                     isReadOnly={isReadOnly}
-                    onChange={(e) => {
-                      const val = e.target.value.replace(/(\u00a9|\u00ae|[\u2000-\u3300]|\ud83c[\ud000-\udfff]|\ud83d[\ud000-\udfff]|\ud83e[\ud000-\udfff])/g, "");
-                      if (val.length <= 50) {
-                        setClient((prev) => ({
-                          ...prev,
-                          officeConcernPersonName: val,
-                        }));
-                        if (errors.officeConcernPersonName) setErrors({ ...errors, officeConcernPersonName: "" });
-                      }
-                    }}
+                    onChange={(e) => setField("officeConcernPersonName", e.target.value.slice(0, 100))}
                     style={{ height: "1.5rem", fontSize: "0.75rem" }}
                   />
                   {errors.officeConcernPersonName && (
@@ -1579,16 +1535,7 @@ export default function ClientUpdateForm({ id: propId, isReadOnly = false, onClo
                     placeholder="Enter Concern Person Phone No"
                     value={client.officeConcernPersonPhoneNo || ""}
                     isReadOnly={isReadOnly}
-                    onChange={(e) => {
-                      const val = e.target.value.replace(/[^0-9+\s]/g, "");
-                      if (val.length <= 15) {
-                        setClient((prev) => ({
-                          ...prev,
-                          officeConcernPersonPhoneNo: val,
-                        }));
-                        if (errors.officeConcernPersonPhoneNo) setErrors({ ...errors, officeConcernPersonPhoneNo: "" });
-                      }
-                    }}
+                    onChange={(e) => setField("officeConcernPersonPhoneNo", e.target.value.replace(/[^0-9+ -]/g, "").slice(0, 20))}
                     style={{ height: "1.5rem", fontSize: "0.75rem" }}
                   />
                   {errors.officeConcernPersonPhoneNo && (
@@ -1602,12 +1549,7 @@ export default function ClientUpdateForm({ id: propId, isReadOnly = false, onClo
                     type="email"
                     value={client.officeConcernPersonEmail}
                     isReadOnly={isReadOnly}
-                    onChange={(e) => {
-                      setClient((prev) => ({
-                        ...prev,
-                        officeConcernPersonEmail: e.target.value,
-                      }));
-                    }}
+                    onChange={(e) => setField("officeConcernPersonEmail", e.target.value)}
                     style={{ height: "1.5rem", fontSize: "0.75rem" }}
                   />
                   {errors.officeConcernPersonEmail && (
@@ -1621,23 +1563,10 @@ export default function ClientUpdateForm({ id: propId, isReadOnly = false, onClo
                     as="textarea"
                     value={client.officeAddress}
                     isReadOnly={isReadOnly}
-                    onChange={(e) => {
-                      const val = e.target.value.replace(/(\u00a9|\u00ae|[\u2000-\u3300]|\ud83c[\ud000-\udfff]|\ud83d[\ud000-\udfff]|\ud83e[\ud000-\udfff])/g, "");
-                      if (val.length <= 100) {
-                        setClient((prev) => ({
-                          ...prev,
-                          officeAddress: val,
-                        }));
-                        if (errors.officeAddress) setErrors({ ...errors, officeAddress: "" });
-                      }
-                    }}
+                    onChange={(e) => setField("officeAddress", e.target.value.slice(0, 500))}
                     isAddress={true}
-                    collection={"client"}
-                    validationField={"officeAddress"}
-                    validationValue={client.officeAddress}
-                    objectId={id}
                     style={{ fontSize: "0.75rem", minHeight: "1.5rem" }}
-                    maxLength={100}
+                    maxLength={500}
                   />
                   {errors.officeAddress && (
                     <FormErrorMessage mt={0} fontSize="12px" lineHeight="short" color="red">{errors.officeAddress}</FormErrorMessage>
@@ -1749,10 +1678,6 @@ export default function ClientUpdateForm({ id: propId, isReadOnly = false, onClo
                         });
                       }}
                       onBlur={() => validatePincode("officePincode", client.officePincode)}
-                      collection={"client"}
-                      validationField={"officePincode"}
-                      validationValue={client.officePincode}
-                      objectId={id}
                       style={{ height: "1.5rem", fontSize: "0.75rem" }}
                     />
                     {isPincodeLoading("office") && (
@@ -1830,21 +1755,8 @@ export default function ClientUpdateForm({ id: propId, isReadOnly = false, onClo
                     placeholder="Enter Dist"
                     value={client.officeDist}
                     isReadOnly={isReadOnly}
-                    onChange={(e) => {
-                      const val = e.target.value.replace(/(\u00a9|\u00ae|[\u2000-\u3300]|\ud83c[\ud000-\udfff]|\ud83d[\ud000-\udfff]|\ud83e[\ud000-\udfff])/g, "");
-                      if (val.length <= 50) {
-                        setClient((prev) => ({
-                          ...prev,
-                          officeDist: val,
-                        }));
-                        if (errors.officeDist) setErrors({ ...errors, officeDist: "" });
-                      }
-                    }}
-                    collection={"client"}
-                    validationField={"officeDist"}
-                    validationValue={client.officeDist}
-                    objectId={id}
-                    maxLength={50}
+                    onChange={(e) => setField("officeDist", e.target.value.slice(0, 60))}
+                    maxLength={60}
                     style={{ height: "1.5rem", fontSize: "0.75rem" }}
                   />
                   {errors.officeDist && (
@@ -1885,7 +1797,7 @@ export default function ClientUpdateForm({ id: propId, isReadOnly = false, onClo
                         setClient((prev) => ({
                           ...prev,
                           factoryAddress: "",
-                          factoryCountry: null,
+                          factoryCountry: { name: "India", iso2: "IN" },
                           factoryState: null,
                           factoryCity: null,
                           factoryDist: "",
@@ -1927,16 +1839,7 @@ export default function ClientUpdateForm({ id: propId, isReadOnly = false, onClo
                         placeholder="Enter Concern Person Name"
                         value={client.factoryConcernPersonName}
                         isReadOnly={isSameAddress || isReadOnly}
-                        onChange={(e) => {
-                          const val = e.target.value.replace(/(\u00a9|\u00ae|[\u2000-\u3300]|\ud83c[\ud000-\udfff]|\ud83d[\ud000-\udfff]|\ud83e[\ud000-\udfff])/g, "");
-                          if (val.length <= 50) {
-                            setClient((prev) => ({
-                              ...prev,
-                              factoryConcernPersonName: val,
-                            }));
-                            if (errors.factoryConcernPersonName) setErrors({ ...errors, factoryConcernPersonName: "" });
-                          }
-                        }}
+                        onChange={(e) => setField("factoryConcernPersonName", e.target.value.slice(0, 100))}
                         style={{ height: "1.5rem", fontSize: "0.75rem" }}
                       />
                       {errors.factoryConcernPersonName && (
@@ -1949,16 +1852,7 @@ export default function ClientUpdateForm({ id: propId, isReadOnly = false, onClo
                         placeholder="Enter Concern Person Phone No"
                         value={client.factoryConcernPersonPhoneNo || ""}
                         isReadOnly={isSameAddress || isReadOnly}
-                        onChange={(e) => {
-                          const val = e.target.value.replace(/[^0-9+\s]/g, "");
-                          if (val.length <= 15) {
-                            setClient((prev) => ({
-                              ...prev,
-                              factoryConcernPersonPhoneNo: val,
-                            }));
-                            if (errors.factoryConcernPersonPhoneNo) setErrors({ ...errors, factoryConcernPersonPhoneNo: "" });
-                          }
-                        }}
+                        onChange={(e) => setField("factoryConcernPersonPhoneNo", e.target.value.replace(/[^0-9+ -]/g, "").slice(0, 20))}
                         style={{ height: "1.5rem", fontSize: "0.75rem" }}
                       />
                       {errors.factoryConcernPersonPhoneNo && (
@@ -1972,12 +1866,7 @@ export default function ClientUpdateForm({ id: propId, isReadOnly = false, onClo
                         type="email"
                         value={client.factoryConcernPersonEmail}
                         isReadOnly={isSameAddress || isReadOnly}
-                        onChange={(e) => {
-                          setClient((prev) => ({
-                            ...prev,
-                            factoryConcernPersonEmail: e.target.value,
-                          }));
-                        }}
+                        onChange={(e) => setField("factoryConcernPersonEmail", e.target.value)}
                         style={{ height: "1.5rem", fontSize: "0.75rem" }}
                       />
                       {errors.factoryConcernPersonEmail && (
@@ -1991,21 +1880,10 @@ export default function ClientUpdateForm({ id: propId, isReadOnly = false, onClo
                         as="textarea"
                         value={client.factoryAddress}
                         isReadOnly={isSameAddress || isReadOnly}
-                        onChange={(e) => {
-                          const val = e.target.value.replace(/(\u00a9|\u00ae|[\u2000-\u3300]|\ud83c[\ud000-\udfff]|\ud83d[\ud000-\udfff]|\ud83e[\ud000-\udfff])/g, "");
-                          if (val.length <= 100) {
-                            setClient({
-                              ...client,
-                              factoryAddress: val,
-                            });
-                            if (errors.factoryAddress) setErrors({ ...errors, factoryAddress: "" });
-                          }
-                        }}
+                        onChange={(e) => setField("factoryAddress", e.target.value.slice(0, 500))}
                         isAddress={true}
-                        collection={"client"}
-                        objectId={id}
                         style={{ fontSize: "0.75rem", minHeight: "1.5rem" }}
-                        maxLength={100}
+                        maxLength={500}
                       />
                       {errors.factoryAddress && (
                         <FormErrorMessage mt={0} fontSize="12px" lineHeight="short" color="red">{errors.factoryAddress}</FormErrorMessage>
@@ -2122,10 +2000,6 @@ export default function ClientUpdateForm({ id: propId, isReadOnly = false, onClo
                             });
                           }}
                           onBlur={() => validatePincode("factoryPincode", client.factoryPincode)}
-                          collection={"client"}
-                          validationField={"factoryPincode"}
-                          validationValue={client.factoryPincode}
-                          objectId={id}
                           style={{ height: "1.5rem", fontSize: "0.75rem" }}
                         />
                         {isPincodeLoading("factory") && (
@@ -2203,20 +2077,7 @@ export default function ClientUpdateForm({ id: propId, isReadOnly = false, onClo
                         placeholder="Enter Dist"
                         value={client.factoryDist}
                         isReadOnly={isSameAddress || isReadOnly}
-                        onChange={(e) => {
-                          const val = e.target.value.replace(/(\u00a9|\u00ae|[\u2000-\u3300]|\ud83c[\ud000-\udfff]|\ud83d[\ud000-\udfff]|\ud83e[\ud000-\udfff])/g, "");
-                          if (val.length <= 50) {
-                            setClient((prev) => ({
-                              ...prev,
-                              factoryDist: val,
-                            }));
-                            if (errors.factoryDist) {
-                              setErrors((prevErrors) => ({ ...prevErrors, factoryDist: "" }));
-                            }
-                          }
-                        }}
-                        collection={"client"}
-                        objectId={id}
+                        onChange={(e) => setField("factoryDist", e.target.value.slice(0, 60))}
                         style={{ height: "1.5rem", fontSize: "0.75rem" }}
                       />
                       {errors.factoryDist && (
@@ -2271,7 +2132,7 @@ export default function ClientUpdateForm({ id: propId, isReadOnly = false, onClo
                                 size="xs"
                                 colorScheme="red"
                                 variant="outline"
-                                onClick={() => removeFactoryUnit(index)}
+                                onClick={() => handleRemoveUnit(index)}
                               >
                                 Remove
                               </CustomButton>
@@ -2279,6 +2140,21 @@ export default function ClientUpdateForm({ id: propId, isReadOnly = false, onClo
                           </Flex>
 
                           <SimpleGrid columns={{ base: 1, md: 3 }} spacingX={4} spacingY={2}>
+                            <FormControl isInvalid={errors[`factoryUnit_${index}_unitName`]}>
+                              <CustomFormLabel mb={0} fontSize="0.7rem" fontWeight="bold">Unit Name</CustomFormLabel>
+                              <CustomInput
+                                placeholder="Enter Unit Name"
+                                value={unit.unitName || ""}
+                                isReadOnly={isReadOnly}
+                                onChange={(e) => handleUnitFieldChange(index, "unitName", e.target.value.slice(0, 50))}
+                                maxLength={50}
+                                style={{ height: "1.5rem", fontSize: "0.75rem" }}
+                              />
+                              {errors[`factoryUnit_${index}_unitName`] && (
+                                <FormErrorMessage mt={0} fontSize="12px" lineHeight="short" color="red">{errors[`factoryUnit_${index}_unitName`]}</FormErrorMessage>
+                              )}
+                            </FormControl>
+
                             <FormControl isRequired isInvalid={errors[`factoryUnit_${index}_concernPersonName`]}>
                               <CustomFormLabel mb={0} fontSize="0.7rem" fontWeight="bold">Concern Person Name</CustomFormLabel>
                               <CustomInput
@@ -2299,12 +2175,7 @@ export default function ClientUpdateForm({ id: propId, isReadOnly = false, onClo
                                 placeholder="Enter Phone No"
                                 value={unit.concernPersonPhoneNo || ""}
                                 isReadOnly={isReadOnly}
-                                onChange={(e) => {
-                                  const val = e.target.value.replace(/[^0-9+\s]/g, "");
-                                  if (val.length <= 15) {
-                                    handleUnitFieldChange(index, "concernPersonPhoneNo", val);
-                                  }
-                                }}
+                                onChange={(e) => handleUnitFieldChange(index, "concernPersonPhoneNo", e.target.value.replace(/[^0-9+ -]/g, "").slice(0, 20))}
                                 style={{ height: "1.5rem", fontSize: "0.75rem" }}
                               />
                               {errors[`factoryUnit_${index}_concernPersonPhoneNo`] && (
@@ -2544,12 +2415,7 @@ export default function ClientUpdateForm({ id: propId, isReadOnly = false, onClo
                                 placeholder="Enter Dist"
                                 value={unit.dist || ""}
                                 isReadOnly={isReadOnly}
-                                onChange={(e) => {
-                                  const val = e.target.value.replace(/(\u00a9|\u00ae|[\u2000-\u3300]|\ud83c[\ud000-\udfff]|\ud83d[\ud000-\udfff]|\ud83e[\ud000-\udfff])/g, "");
-                                  if (val.length <= 50) {
-                                    handleUnitFieldChange(index, "dist", val);
-                                  }
-                                }}
+                                onChange={(e) => handleUnitFieldChange(index, "dist", e.target.value.slice(0, 60))}
                                 style={{ height: "1.5rem", fontSize: "0.75rem" }}
                               />
                               {errors[`factoryUnit_${index}_dist`] && (
@@ -2580,12 +2446,6 @@ export default function ClientUpdateForm({ id: propId, isReadOnly = false, onClo
             )}
             <SectionLayout>
               <SimpleGrid columns={{ base: 1, md: 3 }} spacingX={4} spacingY={2} w="100%">
-                <StatusSelect
-                  formData={client}
-                  setFormData={setClient}
-                  errors={errors}
-                  isReadOnly={isReadOnly}
-                />
                 {id && (
                   <CreatedInfoFields
                     createdAt={client.createdAt}

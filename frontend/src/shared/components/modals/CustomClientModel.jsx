@@ -31,7 +31,7 @@ import CustomFormLabel from "../forms/CustomFormLabel";
 import CustomInput from "../forms/CustomInput";
 import CustomSelect from "../forms/CustomSelect";
 import CustomCombobox from "../forms/CustomCombobox";
-import StatusSelect from "../../../Admin/components/StatusSelect";
+import { EMOJI, GSTIN, PHONE, PHONE_MESSAGE, PINCODE, PINCODE_MESSAGE, gstPanIssues } from "../../../utils/partyValidation";
 import ButtonsLayout from "../../../Admin/layouts/ButtonsLayout";
 import { getErrorMessage } from "../../../api/query/queryClient";
 import CustomButton from "../forms/CustomButton";
@@ -95,9 +95,6 @@ export default function CustomClientModel({ isOpen, onClose, onSuccess }) {
   const [isDetailsVisible, setIsDetailsVisible] = useState(false);
   const emailDuplicateCheckSeqRef = useRef(0);
 
-  const panRegex = /^[A-Z]{5}[0-9]{4}[A-Z]{1}$/;
-  const gstRegex = /^[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z]{1}[1-9A-Z]{1}Z[0-9A-Z]{1}$/;
-  const emailRegex = /^[a-zA-Z0-9._%+-]+@([a-zA-Z0-9-]+\.)+[a-zA-Z]{3,}$/;
 
   const validateEmail = (val) => {
     const email = String(val || "").trim();
@@ -113,7 +110,7 @@ export default function CustomClientModel({ isOpen, onClose, onSuccess }) {
   const validateWebsite = (val) => {
     const website = String(val || "").trim();
     if (!website) return null;
-    if (website.length < 3 || website.length > 250) return "Website must be between 3 and 250 characters.";
+    if (website.length < 3 || website.length > 200) return "Website must be between 3 and 200 characters.";
     if (website.toLowerCase().includes("http//") || website.toLowerCase().includes("https//")) return "Enter a valid website URL (missing ':' after protocol).";
     if (website.includes("..")) return "Website URL cannot contain consecutive dots.";
     const regex = /^(?:https?:\/\/)?(?:www\.)?[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?(?:\.[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?)*\.[a-zA-Z]{2,}(?:\/.*)?$/;
@@ -263,7 +260,7 @@ export default function CustomClientModel({ isOpen, onClose, onSuccess }) {
         officeState: state || prev.officeState,
         officeCity: city || prev.officeCity,
       };
-      if (gstRegex.test(client.gstNo)) {
+      if (GSTIN.test(client.gstNo)) {
         updates.pan = client.gstNo.substring(2, 12);
       } else {
         updates.pan = "";
@@ -442,8 +439,8 @@ export default function CustomClientModel({ isOpen, onClose, onSuccess }) {
     if (!value) return;
     if (value) {
       if (isPincodeIndia) {
-        if (!/^\d{6}$/.test(value)) {
-          error = "Pincode must be exactly 6 digits.";
+        if (!PINCODE.test(value)) {
+          error = PINCODE_MESSAGE;
         }
       } else {
         if (!/^[a-zA-Z0-9-]+$/.test(value)) {
@@ -481,11 +478,8 @@ export default function CustomClientModel({ isOpen, onClose, onSuccess }) {
   const validate = () => {
     let newErrors = {};
 
-    // Regex patterns
-    const panRegex = /^[A-Z]{5}[0-9]{4}[A-Z]{1}$/;
-    const gstRegex =
-      /^[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z]{1}[1-9A-Z]{1}Z[0-9A-Z]{1}$/;
-    const emojiRegex = /(\u00a9|\u00ae|[\u2000-\u3300]|\ud83c[\ud000-\udfff]|\ud83d[\ud000-\udfff]|\ud83e[\ud000-\udfff])/;
+    // Phone: the server's rule (optional +, digits, spaces and -, 6 to 20 characters)
+    const phoneIssue = (value) => (PHONE.test(String(value).trim()) ? "" : PHONE_MESSAGE);
 
     // Safely coerce and trim all string inputs
     const clientCode = String(client.clientCode || "").trim();
@@ -521,34 +515,33 @@ export default function CustomClientModel({ isOpen, onClose, onSuccess }) {
     // Client Name - Required, Max: 50, No Emojis
     if (!clientName) {
       newErrors.clientName = "Client Name is required.";
-    } else if (clientName.length < 1) {
-      newErrors.clientName = "Minimum 1 character required.";
-    } else if (clientName.length > 50) {
-      newErrors.clientName = "Maximum 50 characters allowed.";
-    } else if (emojiRegex.test(clientName)) {
+    } else if (clientName.length > 100) {
+      newErrors.clientName = "Maximum 100 characters allowed.";
+    } else if (EMOJI.test(clientName)) {
       newErrors.clientName = "Emojis are not allowed.";
     }
 
     if (!email) newErrors.email = "Email is required.";
 
     // Mailing Name - Required
-    if (!mailingName) newErrors.mailingName = "Mailing Name is required.";
+    if (!mailingName) {
+      newErrors.mailingName = "Mailing Name is required.";
+    } else if (EMOJI.test(mailingName)) {
+      newErrors.mailingName = "Emojis are not allowed.";
+    }
 
     if (!companyNumber) {
       newErrors.companyNumber = "Company phone no. is required.";
-    } else if (!/^[0-9+\s]+$/.test(companyNumber)) {
-      newErrors.companyNumber = "Company phone no. must be numeric, '+', and spaces only.";
-    } else {
-      const strippedCompanyNumber = companyNumber.replace(/\s+/g, "");
-      if (strippedCompanyNumber.length > 15) {
-        newErrors.companyNumber = "Maximum 15 characters allowed.";
-      } else if (strippedCompanyNumber.length < 10) {
-        newErrors.companyNumber = "Please enter a valid mobile number (min 10 digits).";
-      }
+    } else if (phoneIssue(companyNumber)) {
+      newErrors.companyNumber = phoneIssue(companyNumber);
     }
 
     // Office Address - Required
-    if (!officeAddress) newErrors.officeAddress = "Office Address is required.";
+    if (!officeAddress) {
+      newErrors.officeAddress = "Office Address is required.";
+    } else if (EMOJI.test(officeAddress)) {
+      newErrors.officeAddress = "Emojis are not allowed.";
+    }
     if (!client.officeCountry) newErrors.officeCountry = "Office Country is required.";
 
     // State, City, Dist, Pincode - Only required for India
@@ -558,8 +551,8 @@ export default function CustomClientModel({ isOpen, onClose, onSuccess }) {
       if (!officeDist) newErrors.officeDist = "Office Dist is required.";
       if (!officePincode) {
         newErrors.officePincode = "Office Pincode is required.";
-      } else if (!/^\d{6}$/.test(officePincode)) {
-        newErrors.officePincode = "Pincode must be exactly 6 digits.";
+      } else if (!PINCODE.test(officePincode)) {
+        newErrors.officePincode = PINCODE_MESSAGE;
       }
     } else if (officePincode) {
       if (!/^[a-zA-Z0-9-]+$/.test(officePincode)) {
@@ -581,8 +574,8 @@ export default function CustomClientModel({ isOpen, onClose, onSuccess }) {
         if (!factoryDist) newErrors.factoryDist = "Factory Dist is required.";
         if (!factoryPincode) {
           newErrors.factoryPincode = "Factory Pincode is required.";
-        } else if (!/^\d{6}$/.test(factoryPincode)) {
-          newErrors.factoryPincode = "Pincode must be exactly 6 digits.";
+        } else if (!PINCODE.test(factoryPincode)) {
+          newErrors.factoryPincode = PINCODE_MESSAGE;
         }
       } else if (factoryPincode) {
         if (!/^[a-zA-Z0-9-]+$/.test(factoryPincode)) {
@@ -593,26 +586,24 @@ export default function CustomClientModel({ isOpen, onClose, onSuccess }) {
       }
     }
 
-    // GST is optional and now allows unlimited length/any format
-
-    // PAN is optional, but if provided must be valid
-    if (pan && !panRegex.test(pan)) {
-      newErrors.pan = "Invalid PAN format (e.g., ABCDE1234F).";
+    // GST No (an Indian one): format and last character; PAN: the one inside the GST No. An overseas client's tax number is
+    // free text (the server keeps it as its tax id)
+    if (isIndia(client.officeCountry)) {
+      const issues = gstPanIssues(gstNo, pan);
+      if (issues.gstNo) newErrors.gstNo = issues.gstNo;
+      if (issues.pan) newErrors.pan = issues.pan;
     }
 
     // Office Concern Person Validation
-    if (!officeConcernPersonName) newErrors.officeConcernPersonName = "Concern Person Name is required.";
+    if (!officeConcernPersonName) {
+      newErrors.officeConcernPersonName = "Concern Person Name is required.";
+    } else if (EMOJI.test(officeConcernPersonName)) {
+      newErrors.officeConcernPersonName = "Emojis are not allowed.";
+    }
     if (!officeConcernPersonPhoneNo) {
       newErrors.officeConcernPersonPhoneNo = "Concern Person Phone No is required.";
-    } else if (!/^[0-9+\s]+$/.test(officeConcernPersonPhoneNo)) {
-      newErrors.officeConcernPersonPhoneNo = "Concern Person Phone No must be numeric, '+', and spaces only.";
-    } else {
-      const strippedOfficePhone = officeConcernPersonPhoneNo.replace(/\s+/g, "");
-      if (strippedOfficePhone.length > 15) {
-        newErrors.officeConcernPersonPhoneNo = "Maximum 15 characters allowed.";
-      } else if (strippedOfficePhone.length < 10) {
-        newErrors.officeConcernPersonPhoneNo = "Please enter a valid mobile number (min 10 digits).";
-      }
+    } else if (phoneIssue(officeConcernPersonPhoneNo)) {
+      newErrors.officeConcernPersonPhoneNo = phoneIssue(officeConcernPersonPhoneNo);
     }
 
     const officeEmailErr = validateEmail(officeConcernPersonEmail);
@@ -622,18 +613,15 @@ export default function CustomClientModel({ isOpen, onClose, onSuccess }) {
 
     // Factory Concern Person Validation (if factory exists)
     if (client.isFactory === "true") {
-      if (!factoryConcernPersonName) newErrors.factoryConcernPersonName = "Concern Person Name is required.";
+      if (!factoryConcernPersonName) {
+        newErrors.factoryConcernPersonName = "Concern Person Name is required.";
+      } else if (EMOJI.test(factoryConcernPersonName)) {
+        newErrors.factoryConcernPersonName = "Emojis are not allowed.";
+      }
       if (!factoryConcernPersonPhoneNo) {
         newErrors.factoryConcernPersonPhoneNo = "Concern Person Phone No is required.";
-      } else if (!/^[0-9+\s]+$/.test(factoryConcernPersonPhoneNo)) {
-        newErrors.factoryConcernPersonPhoneNo = "Concern Person Phone No must be numeric, '+', and spaces only.";
-      } else {
-        const strippedFactoryPhone = factoryConcernPersonPhoneNo.replace(/\s+/g, "");
-        if (strippedFactoryPhone.length > 15) {
-          newErrors.factoryConcernPersonPhoneNo = "Maximum 15 characters allowed.";
-        } else if (strippedFactoryPhone.length < 10) {
-          newErrors.factoryConcernPersonPhoneNo = "Please enter a valid mobile number (min 10 digits).";
-        }
+      } else if (phoneIssue(factoryConcernPersonPhoneNo)) {
+        newErrors.factoryConcernPersonPhoneNo = phoneIssue(factoryConcernPersonPhoneNo);
       }
 
       const factoryEmailErr = validateEmail(factoryConcernPersonEmail);
@@ -644,7 +632,11 @@ export default function CustomClientModel({ isOpen, onClose, onSuccess }) {
       // Validate additional factory units (only if addMoreFactories is "true")
       if (client.addMoreFactories === "true") {
         (client.factoryUnits || []).forEach((unit, index) => {
-          if (!unit.address) newErrors[`unit_${index}_address`] = "Address is required.";
+          if (!unit.address) {
+            newErrors[`unit_${index}_address`] = "Address is required.";
+          } else if (EMOJI.test(unit.address)) {
+            newErrors[`unit_${index}_address`] = "Emojis are not allowed.";
+          }
           if (!unit.country) newErrors[`unit_${index}_country`] = "Country is required.";
 
           // State, City, Dist, Pincode - Only required for India
@@ -654,8 +646,8 @@ export default function CustomClientModel({ isOpen, onClose, onSuccess }) {
             if (!unit.dist) newErrors[`unit_${index}_dist`] = "Dist is required.";
             if (!unit.pincode) {
               newErrors[`unit_${index}_pincode`] = "Pincode is required.";
-            } else if (!/^\d{6}$/.test(String(unit.pincode))) {
-              newErrors[`unit_${index}_pincode`] = "Pincode must be exactly 6 digits.";
+            } else if (!PINCODE.test(String(unit.pincode))) {
+              newErrors[`unit_${index}_pincode`] = PINCODE_MESSAGE;
             }
           } else if (unit.pincode) {
             const unitPincode = String(unit.pincode || "").trim();
@@ -666,18 +658,15 @@ export default function CustomClientModel({ isOpen, onClose, onSuccess }) {
             }
           }
 
-          if (!unit.concernPersonName) newErrors[`unit_${index}_concernPersonName`] = "Name is required.";
+          if (!unit.concernPersonName) {
+            newErrors[`unit_${index}_concernPersonName`] = "Name is required.";
+          } else if (EMOJI.test(unit.concernPersonName)) {
+            newErrors[`unit_${index}_concernPersonName`] = "Emojis are not allowed.";
+          }
           if (!unit.concernPersonPhoneNo) {
             newErrors[`unit_${index}_concernPersonPhoneNo`] = "Concern Person Phone No is required.";
-          } else if (!/^[0-9+\s]+$/.test(unit.concernPersonPhoneNo)) {
-            newErrors[`unit_${index}_concernPersonPhoneNo`] = "Phone must be numeric, '+', and spaces only.";
-          } else {
-            const strippedUnitPhone = unit.concernPersonPhoneNo.replace(/\s+/g, "");
-            if (strippedUnitPhone.length > 15) {
-              newErrors[`unit_${index}_concernPersonPhoneNo`] = "Maximum 15 characters allowed.";
-            } else if (strippedUnitPhone.length < 10) {
-              newErrors[`unit_${index}_concernPersonPhoneNo`] = "Please enter a valid mobile number (min 10 digits).";
-            }
+          } else if (phoneIssue(unit.concernPersonPhoneNo)) {
+            newErrors[`unit_${index}_concernPersonPhoneNo`] = phoneIssue(unit.concernPersonPhoneNo);
           }
           const unitEmailErr = validateEmail(unit.concernPersonEmail);
           if (unitEmailErr) {
@@ -699,8 +688,6 @@ export default function CustomClientModel({ isOpen, onClose, onSuccess }) {
       newErrors.website = websiteErr;
     }
 
-    if (!client.status) newErrors.status = "Status is required.";
-    console.log("Validation errors:", newErrors);
     setErrors(newErrors);
     return newErrors;
   };
@@ -736,8 +723,7 @@ export default function CustomClientModel({ isOpen, onClose, onSuccess }) {
       const val = value.toUpperCase();
       updates.gstNo = val;
       if (isIndia(client.officeCountry)) {
-        const gstRegex = /^[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z]{1}[1-9A-Z]{1}Z[0-9A-Z]{1}$/;
-        if (gstRegex.test(val)) {
+        if (GSTIN.test(val)) {
           updates.pan = val.substring(2, 12);
         } else {
           updates.pan = "";
@@ -854,10 +840,8 @@ export default function CustomClientModel({ isOpen, onClose, onSuccess }) {
   };
 
   const create = async () => {
-    console.log("Create triggered with client:", client);
     const valErrors = validate();
     if (Object.keys(valErrors).length > 0) {
-      console.log("Validation failed:", valErrors);
       // alert("Please fix the following errors:\n" + Object.values(valErrors).join("\n"));
       return;
     }
@@ -906,7 +890,6 @@ export default function CustomClientModel({ isOpen, onClose, onSuccess }) {
 
     try {
       const response = await clientService.create(payload);
-      console.log("Create Response:", response);
       if (response.status == true) {
         const createdClient = response?.data?.data || response?.data || null;
         // As the product popup says it: a success toast at the top
@@ -1013,9 +996,6 @@ export default function CustomClientModel({ isOpen, onClose, onSuccess }) {
                             fetchCaptcha();
                           }
                         }}
-                        collection={"client"}
-                        validationField={"gstNo"}
-                        validationValue={client.gstNo}
                         style={{ height: "1.5rem", fontSize: "0.75rem" }}
                       />
                     </Flex>
@@ -1110,9 +1090,6 @@ export default function CustomClientModel({ isOpen, onClose, onSuccess }) {
                           value={client.clientCode}
                           isReadOnly={true}
                           isDisabled={true}
-                          collection={"client"}
-                          validationField={"clientCode"}
-                          validationValue={client.clientCode}
                           style={{ height: "1.5rem", fontSize: "0.75rem" }}
                         />
                         {errors.clientCode && (
@@ -1125,16 +1102,8 @@ export default function CustomClientModel({ isOpen, onClose, onSuccess }) {
                           placeholder="Enter Client Name"
                           value={client.clientName}
                           autoComplete="one-time-code"
-                          onChange={(e) => {
-                            const val = e.target.value.replace(/(\u00a9|\u00ae|[\u2000-\u3300]|\ud83c[\ud000-\udfff]|\ud83d[\ud000-\udfff]|\ud83e[\ud000-\udfff])/g, "");
-                            if (val.length <= 150) {
-                              handleChange("clientName", val);
-                            }
-                          }}
-                          maxLength={150}
-                          collection={"client"}
-                          validationField={"clientName"}
-                          validationValue={client.clientName}
+                          onChange={(e) => handleChange("clientName", e.target.value.slice(0, 100))}
+                          maxLength={60}
                           style={{ height: "1.5rem", fontSize: "0.75rem" }}
                         />
                         {errors.clientName && (
@@ -1147,16 +1116,8 @@ export default function CustomClientModel({ isOpen, onClose, onSuccess }) {
                           placeholder="Enter Mailing Name"
                           value={client.mailingName}
                           autoComplete="one-time-code"
-                          onChange={(e) => {
-                            const val = e.target.value.replace(/(\u00a9|\u00ae|[\u2000-\u3300]|\ud83c[\ud000-\udfff]|\ud83d[\ud000-\udfff]|\ud83e[\ud000-\udfff])/g, "");
-                            if (val.length <= 150) {
-                              handleChange("mailingName", val);
-                            }
-                          }}
-                          maxLength={150}
-                          collection={"client"}
-                          validationField={"mailingName"}
-                          validationValue={client.mailingName}
+                          onChange={(e) => handleChange("mailingName", e.target.value.slice(0, 200))}
+                          maxLength={200}
                           style={{ height: "1.5rem", fontSize: "0.75rem" }}
                         />
                         {errors.mailingName && (
@@ -1169,15 +1130,7 @@ export default function CustomClientModel({ isOpen, onClose, onSuccess }) {
                           placeholder="Enter Company Phone no."
                           value={client.companyNumber || ""}
                           autoComplete="one-time-code"
-                          onChange={(e) => {
-                            const val = e.target.value.replace(/[^0-9+\s]/g, "");
-                            if (val.length <= 15) {
-                              handleChange("companyNumber", val);
-                            }
-                          }}
-                          collection={"client"}
-                          validationField={"companyNumber"}
-                          validationValue={client.companyNumber}
+                          onChange={(e) => handleChange("companyNumber", e.target.value.replace(/[^0-9+ -]/g, "").slice(0, 20))}
                           style={{ height: "1.5rem", fontSize: "0.75rem" }}
                         />
                         {errors.companyNumber && (
@@ -1191,9 +1144,6 @@ export default function CustomClientModel({ isOpen, onClose, onSuccess }) {
                           value={client.pan}
                           isReadOnly={true}
                           autoComplete="one-time-code"
-                          collection={"client"}
-                          validationField={"pan"}
-                          validationValue={client.pan}
                           style={{ height: "1.5rem", fontSize: "0.75rem", backgroundColor: "#f0f0f0", cursor: "not-allowed" }}
                         />
                         {errors.pan && (
@@ -1213,7 +1163,6 @@ export default function CustomClientModel({ isOpen, onClose, onSuccess }) {
                           onBlur={(e) => {
                             checkDuplicateEmail(e.target.value);
                           }}
-                          collection={"client"}
                           style={{ height: "1.5rem", fontSize: "0.75rem" }}
                         />
                         {errors.email && (
@@ -1230,7 +1179,6 @@ export default function CustomClientModel({ isOpen, onClose, onSuccess }) {
                           onChange={(e) =>
                             handleChange("website", e.target.value)
                           }
-                          collection={"client"}
                           style={{ height: "1.5rem", fontSize: "0.75rem" }}
                         />
                         {errors.website && (
@@ -1251,12 +1199,7 @@ export default function CustomClientModel({ isOpen, onClose, onSuccess }) {
                           placeholder="Enter Concern Person Name"
                           value={client.officeConcernPersonName}
                           autoComplete="one-time-code"
-                          onChange={(e) => {
-                            const val = e.target.value.replace(/(\u00a9|\u00ae|[\u2000-\u3300]|\ud83c[\ud000-\udfff]|\ud83d[\ud000-\udfff]|\ud83e[\ud000-\udfff])/g, "");
-                            if (val.length <= 50) {
-                              handleChange("officeConcernPersonName", val);
-                            }
-                          }}
+                          onChange={(e) => handleChange("officeConcernPersonName", e.target.value.slice(0, 100))}
                           style={{ height: "1.5rem", fontSize: "0.75rem" }}
                         />
                         {errors.officeConcernPersonName && (
@@ -1269,12 +1212,7 @@ export default function CustomClientModel({ isOpen, onClose, onSuccess }) {
                           placeholder="Enter Concern Person Phone No"
                           value={client.officeConcernPersonPhoneNo || ""}
                           autoComplete="one-time-code"
-                          onChange={(e) => {
-                            const val = e.target.value.replace(/[^0-9+\s]/g, "");
-                            if (val.length <= 15) {
-                              handleChange("officeConcernPersonPhoneNo", val);
-                            }
-                          }}
+                          onChange={(e) => handleChange("officeConcernPersonPhoneNo", e.target.value.replace(/[^0-9+ -]/g, "").slice(0, 20))}
                           style={{ height: "1.5rem", fontSize: "0.75rem" }}
                         />
                         {errors.officeConcernPersonPhoneNo && (
@@ -1304,16 +1242,8 @@ export default function CustomClientModel({ isOpen, onClose, onSuccess }) {
                           as="textarea"
                           value={client.officeAddress}
                           autoComplete="one-time-code"
-                          onChange={(e) => {
-                            const val = e.target.value.replace(/(\u00a9|\u00ae|[\u2000-\u3300]|\ud83c[\ud000-\udfff]|\ud83d[\ud000-\udfff]|\ud83e[\ud000-\udfff])/g, "");
-                            if (val.length <= 500) {
-                              handleChange("officeAddress", val);
-                            }
-                          }}
+                          onChange={(e) => handleChange("officeAddress", e.target.value.slice(0, 500))}
                           isAddress={true}
-                          collection={"client"}
-                          validationField={"officeAddress"}
-                          validationValue={client.officeAddress}
                           style={{ fontSize: "0.75rem", minHeight: "1.5rem" }}
                           maxLength={500}
                         />
@@ -1423,9 +1353,6 @@ export default function CustomClientModel({ isOpen, onClose, onSuccess }) {
                               }
                             }}
                             onBlur={() => validatePincode("officePincode", client.officePincode)}
-                            collection={"client"}
-                            validationField={"officePincode"}
-                            validationValue={client.officePincode}
                             style={{ height: "1.5rem", fontSize: "0.75rem" }}
                           />
                           {isPincodeLoading("office") && (
@@ -1506,16 +1433,8 @@ export default function CustomClientModel({ isOpen, onClose, onSuccess }) {
                           placeholder="Enter Dist"
                           value={client.officeDist}
                           autoComplete="one-time-code"
-                          onChange={(e) => {
-                            const val = e.target.value.replace(/(\u00a9|\u00ae|[\u2000-\u3300]|\ud83c[\ud000-\udfff]|\ud83d[\ud000-\udfff]|\ud83e[\ud000-\udfff])/g, "");
-                            if (val.length <= 100) {
-                              handleChange("officeDist", val);
-                            }
-                          }}
-                          maxLength={100}
-                          collection={"client"}
-                          validationField={"officeDist"}
-                          validationValue={client.officeDist}
+                          onChange={(e) => handleChange("officeDist", e.target.value.slice(0, 60))}
+                          maxLength={60}
                           style={{ height: "1.5rem", fontSize: "0.75rem" }}
                         />
                         {errors.officeDist && (
@@ -1598,12 +1517,7 @@ export default function CustomClientModel({ isOpen, onClose, onSuccess }) {
                               isReadOnly={isSameAddress}
                               autoComplete="one-time-code"
                               tabIndex={isSameAddress ? -1 : 0}
-                              onChange={(e) => {
-                                const val = e.target.value.replace(/(\u00a9|\u00ae|[\u2000-\u3300]|\ud83c[\ud000-\udfff]|\ud83d[\ud000-\udfff]|\ud83e[\ud000-\udfff])/g, "");
-                                if (val.length <= 50) {
-                                  handleChange("factoryConcernPersonName", val);
-                                }
-                              }}
+                              onChange={(e) => handleChange("factoryConcernPersonName", e.target.value.slice(0, 100))}
                               style={{ height: "1.5rem", fontSize: "0.75rem" }}
                             />
                             {errors.factoryConcernPersonName && (
@@ -1618,12 +1532,7 @@ export default function CustomClientModel({ isOpen, onClose, onSuccess }) {
                               isReadOnly={isSameAddress}
                               autoComplete="one-time-code"
                               tabIndex={isSameAddress ? -1 : 0}
-                              onChange={(e) => {
-                                const val = e.target.value.replace(/[^0-9+\s]/g, "");
-                                if (val.length <= 15) {
-                                  handleChange("factoryConcernPersonPhoneNo", val);
-                                }
-                              }}
+                              onChange={(e) => handleChange("factoryConcernPersonPhoneNo", e.target.value.replace(/[^0-9+ -]/g, "").slice(0, 20))}
                               style={{ height: "1.5rem", fontSize: "0.75rem" }}
                             />
                             {errors.factoryConcernPersonPhoneNo && (
@@ -1657,14 +1566,8 @@ export default function CustomClientModel({ isOpen, onClose, onSuccess }) {
                               isReadOnly={isSameAddress}
                               autoComplete="one-time-code"
                               tabIndex={isSameAddress ? -1 : 0}
-                              onChange={(e) => {
-                                const val = e.target.value.replace(/(\u00a9|\u00ae|[\u2000-\u3300]|\ud83c[\ud000-\udfff]|\ud83d[\ud000-\udfff]|\ud83e[\ud000-\udfff])/g, "");
-                                if (val.length <= 500) {
-                                  handleChange("factoryAddress", val);
-                                }
-                              }}
+                              onChange={(e) => handleChange("factoryAddress", e.target.value.slice(0, 500))}
                               isAddress={true}
-                              collection={"client"}
                               style={{ fontSize: "0.75rem", minHeight: "1.5rem" }}
                               maxLength={500}
                             />
@@ -1778,7 +1681,6 @@ export default function CustomClientModel({ isOpen, onClose, onSuccess }) {
                                   }
                                 }}
                                 onBlur={() => validatePincode("factoryPincode", client.factoryPincode)}
-                                collection={"client"}
                                 style={{ height: "1.5rem", fontSize: "0.75rem" }}
                               />
                               {isPincodeLoading("factory") && (
@@ -1863,14 +1765,8 @@ export default function CustomClientModel({ isOpen, onClose, onSuccess }) {
                               isReadOnly={isSameAddress}
                               autoComplete="one-time-code"
                               tabIndex={isSameAddress ? -1 : 0}
-                              onChange={(e) => {
-                                const val = e.target.value.replace(/(\u00a9|\u00ae|[\u2000-\u3300]|\ud83c[\ud000-\udfff]|\ud83d[\ud000-\udfff]|\ud83e[\ud000-\udfff])/g, "");
-                                if (val.length <= 100) {
-                                  handleChange("factoryDist", val);
-                                }
-                              }}
-                              maxLength={100}
-                              collection={"client"}
+                              onChange={(e) => handleChange("factoryDist", e.target.value.slice(0, 60))}
+                              maxLength={60}
                               style={{ height: "1.5rem", fontSize: "0.75rem" }}
                             />
                             {errors.factoryDist && (
@@ -1957,23 +1853,8 @@ export default function CustomClientModel({ isOpen, onClose, onSuccess }) {
                                       placeholder="Enter Concern Person Phone No"
                                       value={unit.concernPersonPhoneNo || ""}
                                       autoComplete="one-time-code"
-                                      maxLength={15}
-                                      onChange={(e) => {
-                                        const cleaned = (e.target.value || "").replace(/[^0-9+\s]/g, "");
-                                        const next = cleaned.length > 15 ? cleaned.slice(0, 15) : cleaned;
-
-                                        // Inline validation (no toast): show only max-length error here.
-                                        // Other validations (required/min length) remain handled by validate() on submit.
-                                        setErrors((prev) => {
-                                          const key = `unit_${index}_concernPersonPhoneNo`;
-                                          const nextErrors = { ...(prev || {}) };
-                                          if (cleaned.length > 15) nextErrors[key] = "Maximum 15 characters allowed.";
-                                          else delete nextErrors[key];
-                                          return nextErrors;
-                                        });
-
-                                        updateFactoryUnitField(index, "concernPersonPhoneNo", next);
-                                      }}
+                                      maxLength={20}
+                                      onChange={(e) => handleUnitFieldChange(index, "concernPersonPhoneNo", e.target.value.replace(/[^0-9+ -]/g, "").slice(0, 20))}
                                       style={{ height: "1.5rem", fontSize: "0.75rem" }}
                                     />
                                     {errors[`unit_${index}_concernPersonPhoneNo`] && (
@@ -2227,9 +2108,6 @@ export default function CustomClientModel({ isOpen, onClose, onSuccess }) {
                           }));
                         }
                       }}
-                      collection={"client"}
-                      validationField={"paperProfitMargin"}
-                      validationValue={client.paperProfitMargin}
                       style={{ height: "1.5rem", fontSize: "0.75rem" }}
                     />
                     {errors.paperProfitMargin && (
@@ -2238,20 +2116,6 @@ export default function CustomClientModel({ isOpen, onClose, onSuccess }) {
                       </FormErrorMessage>
                     )}
                   </FormControl> */}
-                      <StatusSelect
-                        formData={client}
-                        setFormData={setClient}
-                        errors={errors}
-                        validate={(val) => {
-                          if (errors.status) {
-                            setErrors((prev) => {
-                              const next = { ...prev };
-                              delete next.status;
-                              return next;
-                            });
-                          }
-                        }}
-                      />
                     </SimpleGrid>
                   </SectionLayout>
                 </>
