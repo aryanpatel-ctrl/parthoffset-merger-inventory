@@ -1161,7 +1161,7 @@ const ActionsRow = ({
   };
 
   // Records that are never deleted, only deactivated (the server keeps them): the row action reads Deactivate
-  const deactivateNoun = { user: "User", department: "Department", designation: "Designation", supplier: "Supplier", vendor: "Vendor", client: "Client", product: "Product", machine: "Machine", category: "Category", paperType: "Paper Type" }[moduleName];
+  const deactivateNoun = { user: "User", department: "Department", designation: "Designation", supplier: "Supplier", vendor: "Vendor", client: "Client", product: "Product", machine: "Machine", category: "Category", paperType: "Paper Type", paper: "Paper", inkAndChemical: "Ink and chemical" }[moduleName];
   const isUserModule = Boolean(deactivateNoun);
 
   const cancelRow = async (reasonArg) => {
