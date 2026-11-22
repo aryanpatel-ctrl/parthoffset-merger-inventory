@@ -38,6 +38,8 @@ const MODULE_REASONS = {
   jobWorkChallan: ["Vendor Issue", "Quality Problem", "Delivery Delay", "Process Changed", "Job Cancelled", "Other"],
   inventoryAudit: ["Audit Rescheduled", "Incorrect Count", "System Issue", "Audit Cancelled", "Other"],
   user: ["Left the company", "Role changed", "On leave", "Account no longer needed", "Other"],
+  inkAndChemical: ["No longer used", "Replaced by another material", "Created by mistake", "Other"],
+  paper: ["No longer bought", "Replaced by another paper", "Created by mistake", "Other"],
   category: ["No longer used", "Replaced by another category", "Created by mistake", "Other"],
   paperType: ["No longer used", "Replaced by another paper type", "Created by mistake", "Other"],
   machine: ["Sold or scrapped", "Out of service", "Created by mistake", "Other"],
@@ -115,7 +117,7 @@ const CustomAlertDialog = ({
               <Text mb={4}>{description}</Text>
 
               <Box mb={2}>
-                <Text fontWeight="semibold" mb={1} fontSize="sm">{["user", "department", "designation", "supplier", "vendor", "client", "product", "machine", "category", "paperType"].includes(moduleName) ? "Reason for deactivation:" : "Reason for deletion:"}</Text>
+                <Text fontWeight="semibold" mb={1} fontSize="sm">{["user", "department", "designation", "supplier", "vendor", "client", "product", "machine", "category", "paperType", "paper", "inkAndChemical"].includes(moduleName) ? "Reason for deactivation:" : "Reason for deletion:"}</Text>
                 <Menu closeOnSelect={false}>
                   <MenuButton
                     as={Button}
