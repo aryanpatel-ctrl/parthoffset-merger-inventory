@@ -1,9 +1,11 @@
 import { Helmet } from "react-helmet";
-import { Button } from "@chakra-ui/react";
 import ListingLayout from "../../../../Admin/layouts/ListingLayout";
 import { useUser } from "../../../../Admin/context/UserContext";
 import { useState } from "react";
 import CategoryUpdateForm from "./CategoryUpdateForm";
+import ActiveInactiveTabs from "../../../../Admin/components/ActiveInactiveTabs";
+import ActivateRowButton from "../../../../Admin/components/ActivateRowButton";
+import { categoryService } from "../../../../api/services";
 
 const serverUrl = import.meta.env.VITE_SERVER_URL;
 
@@ -18,7 +20,7 @@ export default function Category() {
   ]);
   const [statusTab, setStatusTab] = useState("active");
 
-  const preFilters = statusTab === "deleted" ? { status: { $ne: 1 } } : {};
+  const preFilters = statusTab === "inactive" ? { status: { $ne: 1 } } : {};
 
   const columns = [
     { name: "Category Name", value: "name" },
@@ -52,33 +54,17 @@ export default function Category() {
         <title>Category & Paper Type | Parthoffset</title>
       </Helmet>
       <ListingLayout
-        status={statusTab === "deleted" ? "deleted" : "all"}
+        moduleName="category"
+        status={statusTab === "inactive" ? "deleted" : "all"}
         preFilters={preFilters}
-        extraButtons={
-          <Button
-            size="xs"
-            variant={statusTab === "deleted" ? "solid" : "ghost"}
-            bg={statusTab === "deleted" ? "#E53E3E" : "gray.50"}
-            color={statusTab === "deleted" ? "white" : "gray.600"}
-            border="1px solid"
-            borderColor={statusTab === "deleted" ? "#E53E3E" : "#4C585B"}
-            onClick={() => setStatusTab(statusTab === "deleted" ? "active" : "deleted")}
-            _hover={{ bg: statusTab === "deleted" ? "#C53030" : "gray.100" }}
-            fontWeight="700"
-            px={3}
-            h="22px"
-            fontSize="11px"
-          >
-            Deleted
-          </Button>
-        }
+        extraButtons={<ActiveInactiveTabs tab={statusTab} onTab={setStatusTab} testId="category-tabs" />}
         columns={columns}
         url={`${serverUrl}/category`}
         updateurl={"/category/update"}
         createurl={"/category/create"}
         deleteurl={`${serverUrl}/category`}
         deleteMessage={
-          "Deleting this category will affect related orders and product mappings. Do you want to proceed?"
+          "This category will be deactivated and can no longer be chosen on new products. Do you want to proceed?"
         }
         showId={true}
         selectedRows={selectedRows}
@@ -91,9 +77,15 @@ export default function Category() {
         setFilters={setFilters}
         createPermission={isSuperAdmin || permission?.includes("category_create") || permission?.includes("Category_paper_type_create")}
         updatePermission={isSuperAdmin || permission?.includes("category_update") || permission?.includes("Category_paper_type_update")}
-        deletePermission={isSuperAdmin || permission?.includes("category_delete") || permission?.includes("Category_paper_type_delete")}
+        deletePermission={isSuperAdmin || permission?.includes("category_update") || permission?.includes("Category_paper_type_update")}
         viewPermission={true}
         ViewComponent={CategoryUpdateForm}
+        hideDeleteCondition={(row) => Number(row.status) !== 1}
+        renderExtraActions={(row) =>
+          Number(row.status) === 0 && (isSuperAdmin || permission?.includes("category_update") || permission?.includes("Category_paper_type_update")) ? (
+            <ActivateRowButton row={row} noun="Category" activate={(id) => categoryService.update(id, { status: 1 })} onDone={() => setReload((n) => n + 1)} />
+          ) : null
+        }
       />
     </>
   );

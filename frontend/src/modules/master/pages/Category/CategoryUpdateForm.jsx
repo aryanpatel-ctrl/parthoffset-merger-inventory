@@ -2,9 +2,8 @@ import { Helmet } from "react-helmet";
 import FormLayout from "../../../../Admin/layouts/FormLayout";
 import { FormControl, FormErrorMessage, Grid, GridItem } from "@chakra-ui/react";
 import SectionLayout from "../../../../Admin/layouts/SectionLayout";
-import StatusSelect from "../../../../Admin/components/StatusSelect";
 import { useState, useEffect, useMemo } from "react";
-import { CustomFormLabel, CustomInput, CustomMultiSelect, CreatedInfoFields } from "../../../../shared/components/forms";
+import { CustomFormLabel, CustomInput, CustomMultiSelect, CustomSelect, CreatedInfoFields } from "../../../../shared/components/forms";
 import ButtonsLayout from "../../../../Admin/layouts/ButtonsLayout";
 import CustomButton from "../../../../shared/components/forms/CustomButton";
 import _ from "../../../../utils/lodashLite";
@@ -63,8 +62,11 @@ export default function CategoryUpdateForm({ id: propId, isReadOnly = false, onC
     name: "",
     code: "",
     allowedPaperTypes: [],
+    sizeDimensions: 2,
     status: "1",
   });
+  // The person chose the size format: the name no longer sets it
+  const [sizeChosen, setSizeChosen] = useState(false);
   const [initialCategory, setInitialCategory] = useState(null);
   const [paperTypes, setPaperTypes] = useState([]);
 
@@ -109,28 +111,42 @@ export default function CategoryUpdateForm({ id: propId, isReadOnly = false, onC
         ...data,
         allowedPaperTypes: formattedPaperTypes,
         status: String(data.status ?? "1"),
+        sizeDimensions: Number(data.sizeDimensions) === 3 ? 3 : 2,
         code: data.code || getCategoryCodePreview(data.name),
       };
       setCategory(_.cloneDeep(formattedData));
       setInitialCategory(_.cloneDeep(formattedData));
+      setSizeChosen(true);
     },
     enabled: !!id,
   });
 
   // Validation rules
-  const { validate, errors: validationErrors } = useFormValidation({
+  const { validate, clearError, errors: validationErrors } = useFormValidation({
     rules: {
-      name: [required("Category Name is required."), maxLength(50), noEmoji()],
-      allowedPaperTypes: [
-        {
-          validate: (val) => Array.isArray(val) && val.length > 0,
-          message: "Map Paper Type is required.",
+      name: [
+        required("Category Name is required."),
+        maxLength(100, "Maximum 100 characters allowed."),
+        noEmoji("Emojis are not allowed."),
+        // The code is made from the name (and never changes): the name must give one (starting with a letter)
+        (value) => {
+          const text = String(value || "").trim();
+          if (!text || id) return null;
+          return /^PARC-[A-Z][A-Z0-9]{0,5}$/.test(getCategoryCodePreview(text)) ? null : "Category Name must start with a letter, so its code can be made (e.g. Table Calendar: TC).";
         },
       ],
-      status: [required("Status is required.")],
+      allowedPaperTypes: [
+        (val) => (Array.isArray(val) && val.length > 0 ? null : "Map Paper Type is required."),
+      ],
     },
     data: category,
   });
+
+  // The red message of a box the person is correcting goes (the rule's own and a server message)
+  const clearField = (field) => {
+    clearError(field);
+    setErrors((prev) => (prev[field] ? { ...prev, [field]: "" } : prev));
+  };
 
   const mergedErrors = { ...errors, ...validationErrors };
   const isDirty = id ? !_.isEqual(category, initialCategory) : true;
@@ -143,22 +159,40 @@ export default function CategoryUpdateForm({ id: propId, isReadOnly = false, onC
     setSubmitting: setLoading,
     setErrors,
     validate: () => validate(),
-    transformData: (data) => ({
-      ...data,
-      code: getCategoryCodePreview(data.name),
-      status: Number(data.status),
-    }),
+    // The code is the server's to give (made from the name) and never changes: it is not sent (a rename used to send a
+    // new one, which the server refuses)
+    transformData: (data) => {
+      const { code: _code, ...rest } = data; // eslint-disable-line no-unused-vars
+      return {
+        ...rest,
+        name: String(data.name || "").trim(),
+        sizeDimensions: Number(data.sizeDimensions) === 3 ? 3 : 2,
+        status: Number(data.status),
+      };
+    },
     onSuccess: (res, msg) => {
       showSuccess("Success", msg);
       navigate(-1, { replace: true });
     },
-    onError: (msg) => showError("Error", msg),
+    onError: (msg) => {
+      // A refusal that belongs to one box is shown under it, not as a toast
+      const text = String(msg || "");
+      const own = [
+        [/already exists|needs a name|name is at most|give category|code/i, "name"],
+        [/paper type|inactive/i, "allowedPaperTypes"],
+      ].find(([re]) => re.test(text));
+      if (own) {
+        setErrors((prev) => ({ ...prev, [own[1]]: text }));
+        return;
+      }
+      showError("Error", text);
+    },
   });
 
   const handleSubmit = () => submit(category);
 
-  // Computed live category code preview
-  const liveCode = getCategoryCodePreview(category.name);
+  // The code shown: a saved category's own; a new one's as the name will make it
+  const liveCode = id ? category.code : getCategoryCodePreview(category.name);
 
   return (
     <>
@@ -178,23 +212,17 @@ export default function CategoryUpdateForm({ id: propId, isReadOnly = false, onC
                   placeholder="Enter Category Name"
                   value={category.name}
                   isReadOnly={isReadOnly}
+                  maxLength={100}
                   onChange={(e) => {
-                    const val = e.target.value.replace(
-                      /(\u00a9|\u00ae|[\u2000-\u3300]|\ud83c[\ud000-\udfff]|\ud83d[\ud000-\udfff]|\ud83e[\ud000-\udfff])/g,
-                      ""
-                    );
-                    if (val.length <= 50) {
-                      setCategory({
-                        ...category,
-                        name: val,
-                        code: getCategoryCodePreview(val),
-                      });
-                    }
+                    const val = e.target.value;
+                    setCategory((prev) => ({
+                      ...prev,
+                      name: val,
+                      // A new category's size format follows its name (box, catch cover: 3 measures) until chosen
+                      ...(sizeChosen ? {} : { sizeDimensions: ["box", "catch cover"].includes(val.trim().toLowerCase()) ? 3 : 2 }),
+                    }));
+                    clearField("name");
                   }}
-                  collection={"category"}
-                  validationField={"name"}
-                  validationValue={category.name}
-                  objectId={id}
                   style={{ height: "1.5rem", fontSize: "0.75rem" }}
                 />
                 {mergedErrors.name && (
@@ -211,10 +239,8 @@ export default function CategoryUpdateForm({ id: propId, isReadOnly = false, onC
                   options={paperTypeOptions}
                   value={category.allowedPaperTypes}
                   onChange={(selectedValues) => {
-                    setCategory({
-                      ...category,
-                      allowedPaperTypes: selectedValues,
-                    });
+                    setCategory((prev) => ({ ...prev, allowedPaperTypes: selectedValues }));
+                    clearField("allowedPaperTypes");
                   }}
                   placeholder="Select Mapped Paper Types"
                   isReadOnly={isReadOnly}
@@ -241,14 +267,24 @@ export default function CategoryUpdateForm({ id: propId, isReadOnly = false, onC
               </FormControl>
             </GridItem>
 
-            {/* 4. Status (Mandatory Dropdown) - 2 Columns (Compact!) */}
+            {/* 4. Size format: how many measures a product's size of this category has */}
             <GridItem colSpan={{ base: 12, md: 2 }}>
-              <StatusSelect
-                formData={category}
-                setFormData={setCategory}
-                errors={mergedErrors}
-                isReadOnly={isReadOnly}
-              />
+              <FormControl>
+                <CustomFormLabel>Size Format</CustomFormLabel>
+                <CustomSelect
+                  aria-label="Size Format"
+                  value={String(category.sizeDimensions)}
+                  isReadOnly={isReadOnly}
+                  isDisabled={isReadOnly}
+                  onChange={(e) => {
+                    setSizeChosen(true);
+                    setCategory((prev) => ({ ...prev, sizeDimensions: Number(e.target.value) }));
+                  }}
+                >
+                  <option value="2">L x B</option>
+                  <option value="3">L x B x H</option>
+                </CustomSelect>
+              </FormControl>
             </GridItem>
             {id && (
               <CreatedInfoFields

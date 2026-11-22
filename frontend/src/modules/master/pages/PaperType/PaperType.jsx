@@ -3,6 +3,9 @@ import ListingLayout from "../../../../Admin/layouts/ListingLayout";
 import { useUser } from "../../../../Admin/context/UserContext";
 import { useState } from "react";
 import PaperTypeUpdateForm, { getPaperTypeCodePreview } from "./PaperTypeUpdateForm";
+import ActiveInactiveTabs from "../../../../Admin/components/ActiveInactiveTabs";
+import ActivateRowButton from "../../../../Admin/components/ActivateRowButton";
+import { paperTypeService } from "../../../../api/services";
 
 const serverUrl = import.meta.env.VITE_SERVER_URL;
 
@@ -15,6 +18,7 @@ export default function PaperType() {
   const [filters, setFilters] = useState([
     { columnName: "", searchType: "", searchValue: "" },
   ]);
+  const [statusTab, setStatusTab] = useState("active");
 
   const columns = [
     {
@@ -47,13 +51,17 @@ export default function PaperType() {
         <title>Paper Type | Parthoffset</title>
       </Helmet>
       <ListingLayout
+        moduleName="paperType"
+        status={statusTab === "inactive" ? "deleted" : "all"}
+        preFilters={statusTab === "inactive" ? { status: { $ne: 1 } } : {}}
+        extraButtons={<ActiveInactiveTabs tab={statusTab} onTab={setStatusTab} testId="paper-type-tabs" />}
         columns={columns}
         url={`${serverUrl}/paper-type`}
         updateurl={"/paper-type/update"}
         createurl={"/paper-type/create"}
         deleteurl={`${serverUrl}/paper-type`}
         deleteMessage={
-          "Deleting this paper type will affect related products and categories. Do you want to proceed?"
+          "This paper type will be deactivated and can no longer be chosen on new categories. Do you want to proceed?"
         }
         showId={true}
         selectedRows={selectedRows}
@@ -66,9 +74,15 @@ export default function PaperType() {
         setFilters={setFilters}
         createPermission={isSuperAdmin || permission?.includes("paperType_create")}
         updatePermission={isSuperAdmin || permission?.includes("paperType_update")}
-        deletePermission={isSuperAdmin || permission?.includes("paperType_delete")}
+        deletePermission={isSuperAdmin || permission?.includes("paperType_update")}
         viewPermission={true}
         ViewComponent={PaperTypeUpdateForm}
+        hideDeleteCondition={(row) => Number(row.status) !== 1}
+        renderExtraActions={(row) =>
+          Number(row.status) === 0 && (isSuperAdmin || permission?.includes("paperType_update")) ? (
+            <ActivateRowButton row={row} noun="Paper Type" activate={(id) => paperTypeService.update(id, { status: 1 })} onDone={() => setReload((n) => n + 1)} />
+          ) : null
+        }
       />
     </>
   );
