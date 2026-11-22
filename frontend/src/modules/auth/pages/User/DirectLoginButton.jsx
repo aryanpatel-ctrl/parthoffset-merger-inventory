@@ -22,9 +22,9 @@ import CustomIconButton from "../../../../shared/components/forms/CustomIconButt
 /**
  * DirectLoginButton — shown in the User table Actions column.
  *
- * Visibility rules (enforced in User.jsx + here for defence-in-depth):
- *  • Only rendered when logged-in user is Super Admin (User.jsx gate)
- *  • Hidden for rows whose status === 2 (Deleted)
+ * Visibility rules (the server decides who may impersonate; here the button is hidden for rows that cannot be signed in as):
+ *  • Hidden for a deactivated user (status 0, or 2 in older data)
+ *  • Hidden for yourself and for a Super Admin
  */
 export default function DirectLoginButton({ targetUser }) {
   const { isOpen, onOpen, onClose } = useDisclosure();
@@ -34,8 +34,8 @@ export default function DirectLoginButton({ targetUser }) {
   const { startImpersonation, user: currentUser } = useUser();
   const [isLoading, setIsLoading] = useState(false);
 
-  // Hide for deleted users
-  if (targetUser?.status === 2) return null;
+  // Hide for deactivated users
+  if ([0, 2].includes(Number(targetUser?.status))) return null;
 
   // Hide if trying to impersonate yourself
   if (String(targetUser?._id) === String(currentUser?._id)) return null;
@@ -133,7 +133,6 @@ export default function DirectLoginButton({ targetUser }) {
                 Continue
               </Button>
 
-              {/* direct login button */}
             </AlertDialogFooter>
           </AlertDialogContent>
         </AlertDialogOverlay>

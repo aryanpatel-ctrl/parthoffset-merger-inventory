@@ -1,20 +1,21 @@
 import { useEffect, useState } from "react";
 import cloneDeep from "lodash/cloneDeep";
 import isEqual from "lodash/isEqual";
-import { FormControl, FormErrorMessage, SimpleGrid, Text, VStack, Stack, Box, Alert, AlertIcon } from "@chakra-ui/react";
+import {
+  FormControl, FormErrorMessage, SimpleGrid,
+  Modal, ModalOverlay, ModalContent, ModalHeader, ModalBody, ModalFooter, Text, Box, useClipboard,
+} from "@chakra-ui/react";
 import { userService, departmentService, designationService, authService } from "../../../../api/services";
 import { useUser } from "../../../../Admin/context/UserContext";
 import FormLayout from "../../../../Admin/layouts/FormLayout";
 import CustomFormLabel from "../../../../shared/components/forms/CustomFormLabel";
 import CustomInput from "../../../../shared/components/forms/CustomInput";
 import CustomSelect from "../../../../shared/components/forms/CustomSelect";
-import StatusSelect from "../../../../Admin/components/StatusSelect";
 import SectionLayout from "../../../../Admin/layouts/SectionLayout";
 import ManagePermissions from "../../../../Admin/components/ManagePermissions";
 import ButtonsLayout from "../../../../Admin/layouts/ButtonsLayout";
 import CustomButton from "../../../../shared/components/forms/CustomButton";
 import CreatedInfoFields from "../../../../shared/components/forms/CreatedInfoFields";
-import CustomModel from "../../../../shared/components/modals/CustomModel";
 import CustomModal from "../../../../shared/components/modals/CustomModel";
 import { Helmet } from "react-helmet";
 import { normalizeId } from "../../../../utils/dataUtils";
@@ -22,6 +23,7 @@ import { useFormState } from "../../../../hooks/useFormState";
 import { useMultipleDropdowns } from "../../../../hooks/useDropdownData";
 import { useFormData } from "../../../../hooks/useFormData";
 import { useFormSubmit } from "../../../../hooks/useFormSubmit";
+import { useDuplicateCheck } from "../../../../hooks/useDuplicateCheck";
 
 
 // user update form
@@ -36,18 +38,21 @@ export default function UserUpdateForm({ id: propId, isReadOnly = false, onClose
   } = useFormState({ propId, isReadOnly });
 
   const { user: contextUser, updateUser } = useUser();
+  const isTaken = useDuplicateCheck();
 
   // Fetch dropdowns using centralized hook with caching
-  const { data: dropdowns, loading: dropdownsLoading } = useMultipleDropdowns({
+  const { data: dropdowns, loading: dropdownsLoading, refetch: refetchDropdowns } = useMultipleDropdowns({
     roles: { endpoint: "/role", params: { status: 1, limit: 500 } },
     departments: { endpoint: "/department", params: { status: 1, limit: 500 } },
     designations: { endpoint: "/designation", params: { status: 1, limit: 500 } },
   });
 
   const { roles = [], departments = [], designations = [] } = dropdowns;
-  const [permissions, setPermissions] = useState([]);
   const [isDepartmentOpen, setIsDepartmentOpen] = useState(false);
   const [isDesignationOpen, setIsDesignationOpen] = useState(false);
+  // Shown once after Create: { userName, password }
+  const [createdLogin, setCreatedLogin] = useState(null);
+  const { hasCopied, onCopy } = useClipboard(createdLogin?.password || "");
 
   const [user, setUser] = useState({
     name: "",
@@ -99,7 +104,8 @@ export default function UserUpdateForm({ id: propId, isReadOnly = false, onClose
       // Remove password if it exists to avoid double-hashing on update
       const cleanData = { ...data };
       if (cleanData.password) delete cleanData.password;
-      cleanData.roles = Array.isArray(cleanData.roles) ? cleanData.roles.slice(0, 1) : [];
+      // A user may hold several roles (set elsewhere): all are kept until a role is picked here
+      cleanData.roles = Array.isArray(cleanData.roles) ? cleanData.roles : [];
       setUser(cloneDeep(cleanData));
       setInitialUser(cloneDeep(cleanData));
     },
@@ -112,55 +118,45 @@ export default function UserUpdateForm({ id: propId, isReadOnly = false, onClose
   // Validation function - returns errors object
   const validate = (data) => {
     const newErrors = {};
-    const emojiRegex = /(\u00a9|\u00ae|[\u2000-\u3300]|\ud83c[\ud000-\udfff]|\ud83d[\ud000-\udfff]|\ud83e[\ud000-\udfff])/;
+    // Emoji only (curly quotes, dashes, ₹ and the like are ordinary text)
+    const emojiRegex = /\p{Extended_Pictographic}/u;
+    const name = String(data.name || "").trim();
 
-    if (!data.name) {
+    if (!name) {
       newErrors.name = "Name is required.";
-    } else if (data.name.length < 1) {
-      newErrors.name = "Minimum 1 character required";
-    } else if (data.name.length > 50) {
-      newErrors.name = "Maximum 50 characters allowed";
-    } else if (emojiRegex.test(data.name)) {
+    } else if (name.length > 50) {
+      newErrors.name = "Maximum 50 characters allowed.";
+    } else if (emojiRegex.test(name)) {
       newErrors.name = "Emojis are not allowed.";
     }
 
-    if (!id && !data.userName) {
-      // Username is auto-generated in backend on create
-    } else if (id && !data.userName) {
-      newErrors.userName = "User name is required.";
-    } else if (data.userName && data.userName.length < 3) {
-      newErrors.userName = "Minimum 3 characters required";
-    } else if (data.userName && data.userName.length > 50) {
-      newErrors.userName = "Maximum 50 characters allowed";
-    } else if (data.userName && emojiRegex.test(data.userName)) {
-      newErrors.userName = "Emojis are not allowed";
+    // The user name is made by the server on Create; on Edit it is shown read-only
+    const userName = String(data.userName || "").trim();
+    if (id && userName && emojiRegex.test(userName)) {
+      newErrors.userName = "Emojis are not allowed.";
     }
 
+    // Mobile: optional leading +, then digits (spaces allowed between), 10 to 15 digits
     const number = String(data.number || "").trim();
+    const digits = number.replace(/\D/g, "");
     if (!number) {
-      newErrors.number = "Mobile number is required.";
-    } else if (!/^[0-9+\s]+$/.test(number)) {
-      newErrors.number = "Mobile number must be numeric, '+', and spaces only.";
-    } else if (number.length < 10) {
-      newErrors.number = "Enter Valid Phone No.";
+      newErrors.number = "Mobile Number is required.";
+    } else if (!/^\+?[0-9][0-9 ]*$/.test(number) || digits.length < 10 || digits.length > 15) {
+      newErrors.number = "Enter a valid mobile number (10 to 15 digits).";
     }
 
-    // Email Validation (required & valid format)
-    const emailRegex = /^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{3,}$/;
-    if (!data.email) {
+    // Email: required, a real address (every part after the last dot may be 2 or more letters)
+    const emailRegex = /^[A-Za-z0-9!#$%&'*+/=?^_`{|}~-]+(\.[A-Za-z0-9!#$%&'*+/=?^_`{|}~-]+)*@([A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?\.)+[A-Za-z]{2,}$/;
+    const email = String(data.email || "").trim();
+    if (!email) {
       newErrors.email = "Email is required.";
-    } else if (!emailRegex.test(data.email)) {
+    } else if (email.length > 200 || !emailRegex.test(email)) {
       newErrors.email = "Please enter a valid email address.";
     }
 
     if (!data.department) newErrors.department = "Department is required.";
     if (!data.designation) newErrors.designation = "Designation is required.";
-    if (!data.roles || data.roles.length === 0) {
-      newErrors.roles = "Role is required.";
-    } else if (data.roles.length > 1) {
-      newErrors.roles = "Only one role can be selected.";
-    }
-    if (!data.status) newErrors.status = "Status is required.";
+    if (!data.roles || data.roles.length === 0) newErrors.roles = "Role is required.";
 
     return newErrors;
   };
@@ -186,15 +182,24 @@ export default function UserUpdateForm({ id: propId, isReadOnly = false, onClose
     validate,
     transformData: (data) => ({
       ...data,
+      name: String(data.name || "").trim(),
+      email: String(data.email || "").trim().toLowerCase(),
+      number: String(data.number || "").trim().replace(/\s+/g, " "),
       status: Number(data.status),
       // Normalize ObjectId fields - they might be populated objects from fetch
       department: normalizeId(data.department) || null,
       designation: normalizeId(data.designation) || null,
       companyId: normalizeId(data.companyId) || null,
-      roles: (data.roles || []).slice(0, 1).map(r => normalizeId(r)).filter(Boolean),
+      roles: (data.roles || []).map(r => normalizeId(r)).filter(Boolean),
     }),
     onSuccess: async (res, msg) => {
       showSuccess("Success", msg);
+      // Create: the server answers the temporary password once; show it before leaving the form
+      const generated = res?.data?._generatedPassword ?? res?.data?.data?._generatedPassword;
+      if (!id && generated) {
+        setCreatedLogin({ userName: res?.data?.userName ?? res?.data?.data?.userName, password: generated });
+        return;
+      }
       // If editing self, refresh user context
       if (id && String(id) === String(contextUser?._id)) {
         try {
@@ -211,7 +216,24 @@ export default function UserUpdateForm({ id: propId, isReadOnly = false, onClose
     onError: (msg) => showError("Error", msg),
   });
 
-  const handleSubmit = () => submit(user);
+  // An email is one user's login contact: a second user with the same one is refused. True when it is free
+  const checkEmailFree = async () => {
+    const email = String(user.email || "").trim();
+    if (!email || validate(user).email) return true;
+    if (await isTaken("user", "email", email, id)) {
+      setErrors((prev) => ({ ...prev, email: "This email is already used by another user." }));
+      return false;
+    }
+    return true;
+  };
+
+  const handleSubmit = async () => {
+    if (!(await checkEmailFree())) {
+      setErrors({ ...validate(user), email: "This email is already used by another user." });
+      return;
+    }
+    return submit(user);
+  };
 
   return (
     <>
@@ -243,10 +265,6 @@ export default function UserUpdateForm({ id: propId, isReadOnly = false, onClose
                   }
                 }}
                 maxLength={50}
-                collection={"user"}
-                validationField={"name"}
-                validationValue={user.name}
-                objectId={id}
               />
               {errors.name && (
                 <FormErrorMessage>{errors.name}</FormErrorMessage>
@@ -258,18 +276,13 @@ export default function UserUpdateForm({ id: propId, isReadOnly = false, onClose
                 placeholder="Select Department"
                 value={normalizeId(user.department) || ""}
                 onChange={(e) => {
-                  const value = e.target.value;
-                  if (value === "__add_new__") {
-                    setIsDepartmentOpen(true);
-                  } else {
-                    handleChange("department", value);
-                  }
+                  handleChange("department", e.target.value);
+                  if (errors.department) setErrors({ ...errors, department: "" });
                 }}
                 isReadOnly={isReadOnly}
+                onAddNew={() => setIsDepartmentOpen(true)}
+                addNewLabel="Add New Department"
               >
-                {!isReadOnly && (
-                  <option value="__add_new__">➕ Add New Department</option>
-                )}
                 {departments?.map((o) => (
                   <option key={o._id} value={o._id}>
                     {o.name}
@@ -287,13 +300,17 @@ export default function UserUpdateForm({ id: propId, isReadOnly = false, onClose
               onSubmit={async (name) => {
                 try {
                   const response = await departmentService.create({ name, status: 1 });
-                  if (response.status === true || response.data) {
+                  const created = response?.data?.data || response?.data;
+                  if (response?.status === true || created?._id) {
+                    await refetchDropdowns();
+                    if (created?._id) handleChange("department", created._id);
+                    if (errors.department) setErrors({ ...errors, department: "" });
                     showSuccess("Success", "Department created");
-                    setIsDepartmentOpen(false);
-                    // Dropdown will refresh on next render via useMultipleDropdowns
+                    return;
                   }
+                  return response?.message || "Could not create the department.";
                 } catch (error) {
-                  showError("Error", "Failed to create department");
+                  return error?.message || "Could not create the department.";
                 }
               }}
               modelName="Department"
@@ -307,19 +324,13 @@ export default function UserUpdateForm({ id: propId, isReadOnly = false, onClose
                 placeholder="Select Designation"
                 value={normalizeId(user.designation) || ""}
                 onChange={(e) => {
-                  const value = e.target.value;
-                  if (value === "__add_new__") {
-                    setIsDesignationOpen(true);
-                  } else {
-                    handleChange("designation", value);
-                  }
+                  handleChange("designation", e.target.value);
+                  if (errors.designation) setErrors({ ...errors, designation: "" });
                 }}
                 isReadOnly={isReadOnly}
+                onAddNew={() => setIsDesignationOpen(true)}
+                addNewLabel="Add New Designation"
               >
-                {!isReadOnly && (
-                  <option value="__add_new__">➕ Add New Designation</option>
-                )}
-
                 {designations?.map((o) => (
                   <option key={o._id} value={o._id}>
                     {o.name}
@@ -337,13 +348,17 @@ export default function UserUpdateForm({ id: propId, isReadOnly = false, onClose
               onSubmit={async (name) => {
                 try {
                   const response = await designationService.create({ name, status: 1 });
-                  if (response.status === true || response.data) {
+                  const created = response?.data?.data || response?.data;
+                  if (response?.status === true || created?._id) {
+                    await refetchDropdowns();
+                    if (created?._id) handleChange("designation", created._id);
+                    if (errors.designation) setErrors({ ...errors, designation: "" });
                     showSuccess("Success", "Designation created");
-                    setIsDesignationOpen(false);
-                    // Dropdown will refresh on next render via useMultipleDropdowns
+                    return;
                   }
+                  return response?.message || "Could not create the designation.";
                 } catch (error) {
-                  showError("Error", "Failed to create designation");
+                  return error?.message || "Could not create the designation.";
                 }
               }}
               modelName="Designation"
@@ -396,10 +411,6 @@ export default function UserUpdateForm({ id: propId, isReadOnly = false, onClose
                       }
                     }
                   }}
-                  collection={"user"}
-                  validationField={"userName"}
-                  validationValue={user.userName}
-                  objectId={id}
                 />
                 {errors.userName && (
                   <FormErrorMessage>{errors.userName}</FormErrorMessage>
@@ -432,6 +443,7 @@ export default function UserUpdateForm({ id: propId, isReadOnly = false, onClose
                 collection={"user"}
                 validationField={"number"}
                 validationValue={user.number}
+                duplicateMessage="This mobile number is already used by another user."
                 objectId={id}
               />
               {errors.number && (
@@ -454,21 +466,13 @@ export default function UserUpdateForm({ id: propId, isReadOnly = false, onClose
                     setErrors({ ...errors, email: "" });
                   }
                 }}
-                collection={"user"}
-                validationField={"email"}
-                validationValue={user.email}
+                onBlur={checkEmailFree}
                 objectId={id}
               />
               {errors.email && (
                 <FormErrorMessage>{errors.email}</FormErrorMessage>
               )}
             </FormControl>
-            <StatusSelect
-              formData={user}
-              setFormData={setUser}
-              errors={errors}
-              isReadOnly={isReadOnly}
-            />
             {id && (
               <CreatedInfoFields
                 createdAt={user.createdAt}
@@ -479,31 +483,6 @@ export default function UserUpdateForm({ id: propId, isReadOnly = false, onClose
           </SimpleGrid>
         </SectionLayout>
 
-        {/* Unified Permission Management
-        <VStack spacing={6} align="stretch" mt={8}>
-          <SectionLayout divider={true}>
-            <VStack align="stretch" spacing={4}>
-              <Box>
-                <Text fontSize="xl" fontWeight="bold" color="blue.600">
-                  Unified Permission Management
-                </Text>
-                <Text fontSize="sm" color="gray.600" mt={1}>
-                  Manage all user permissions in one place. Inherited permissions from roles are shown alongside manual overrides.
-                </Text>
-              </Box>
-
-              <Alert status="info" borderRadius="md" variant="subtle" py={2}>
-                <AlertIcon />
-                <VStack align="stretch" spacing={0}>
-                  <Text fontSize="xs">
-                    • <strong>Inherited (from Role):</strong> Toggling an inherited permission will add it to <strong>Revoked Permissions</strong>.
-                  </Text>
-                  <Text fontSize="xs">
-                    • <strong>Manual override:</strong> Toggling a non-inherited permission will add it to <strong>Extra Permissions</strong>.
-                  </Text>
-                </VStack>
-              </Alert> */}
-
               <ManagePermissions
                 title="Permissions Matrix"
                 inheritedPermissions={inheritedPermissions} // Permissions calculated from roles in the useEffect above
@@ -513,9 +492,6 @@ export default function UserUpdateForm({ id: propId, isReadOnly = false, onClose
                 updateRevokedPermissions={(p) => setUser({ ...user, revokedPermissions: p })}
                 isReadOnly={isPermissionMatrixReadOnly}
               />
-            {/* </VStack>
-          </SectionLayout>
-        </VStack> */}
 
         <ButtonsLayout>
           {!isReadOnly ? (
@@ -559,6 +535,42 @@ export default function UserUpdateForm({ id: propId, isReadOnly = false, onClose
           )}
         </ButtonsLayout>
       </FormLayout>
+
+      <Modal
+        isOpen={!!createdLogin}
+        onClose={() => { setCreatedLogin(null); navigate(-1); }}
+        closeOnOverlayClick={false}
+        isCentered
+        size="md"
+      >
+        <ModalOverlay />
+        <ModalContent>
+          <ModalHeader fontSize="md">User created</ModalHeader>
+          <ModalBody>
+            <Text fontSize="sm" mb={3}>
+              Give these login details to the user. The password is shown only now; the user must change it at first sign-in.
+            </Text>
+            {createdLogin?.userName && (
+              <Text fontSize="sm" mb={2}>User Name: <b>{createdLogin.userName}</b></Text>
+            )}
+            <Box as="code" display="block" p={2} bg="gray.100" borderRadius="md" fontSize="sm" wordBreak="break-all">
+              {createdLogin?.password}
+            </Box>
+          </ModalBody>
+          <ModalFooter>
+            <CustomButton onClick={onCopy} me={2} size="sm" h="32px" px={4} fontSize="sm" borderRadius="md">
+              {hasCopied ? "Copied" : "Copy Password"}
+            </CustomButton>
+            <CustomButton
+              designType={3}
+              onClick={() => { setCreatedLogin(null); navigate(-1); }}
+              size="sm" h="32px" px={4} fontSize="sm" borderRadius="md"
+            >
+              Close
+            </CustomButton>
+          </ModalFooter>
+        </ModalContent>
+      </Modal>
     </>
   );
 }

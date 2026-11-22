@@ -1,8 +1,10 @@
 import { Helmet } from "react-helmet";
-import { Button } from "@chakra-ui/react";
+import ActivateRowButton from "../../../../Admin/components/ActivateRowButton";
+import { userService } from "../../../../api/services";
 import { useUser } from "../../../../Admin/context/UserContext";
 import { useState } from "react";
 import ListingLayout from "../../../../Admin/layouts/ListingLayout";
+import ActiveInactiveTabs from "../../../../Admin/components/ActiveInactiveTabs";
 import UserUpdateForm from "./UserUpdateForm";
 import DirectLoginButton from "./DirectLoginButton";
 import { useMultipleDropdowns } from "../../../../hooks/useDropdownData";
@@ -20,7 +22,7 @@ export default function User() {
   ]);
   const [statusTab, setStatusTab] = useState("active");
 
-  const preFilters = statusTab === "deleted" ? { status: { $ne: 1 } } : {};
+  const preFilters = statusTab === "inactive" ? { status: { $ne: 1 } } : {};
 
   // Fetch all roles to resolve role IDs to names
   const { data: dropdownData = {} } = useMultipleDropdowns({
@@ -42,6 +44,15 @@ export default function User() {
     return roleNames.length > 0 ? roleNames.join(", ") : "-";
   };
 
+  const renderRowActions = (row) => (
+    <>
+      {Number(row.status) === 0 && permission?.includes("user_update") && (
+        <ActivateRowButton row={row} noun="User" activate={(id) => userService.updateStatus(id, 1)} onDone={() => setReload((n) => n + 1)} />
+      )}
+      <DirectLoginButton targetUser={row} />
+    </>
+  );
+
   return (
     <>
 
@@ -51,26 +62,9 @@ export default function User() {
       </Helmet>
       <ListingLayout
         moduleName="user"
-        status={statusTab === "deleted" ? "deleted" : "all"}
+        status={statusTab === "inactive" ? "deleted" : "all"}
         preFilters={preFilters}
-        extraButtons={
-          <Button
-            size="xs"
-            variant={statusTab === "deleted" ? "solid" : "ghost"}
-            bg={statusTab === "deleted" ? "#E53E3E" : "gray.50"}
-            color={statusTab === "deleted" ? "white" : "gray.600"}
-            border="1px solid"
-            borderColor={statusTab === "deleted" ? "#E53E3E" : "#4C585B"}
-            onClick={() => setStatusTab(statusTab === "deleted" ? "active" : "deleted")}
-            _hover={{ bg: statusTab === "deleted" ? "#C53030" : "gray.100" }}
-            fontWeight="700"
-            px={3}
-            h="22px"
-            fontSize="11px"
-          >
-            Deleted
-          </Button>
-        }
+        extraButtons={<ActiveInactiveTabs tab={statusTab} onTab={setStatusTab} testId="user-tabs" />}
         columns={[
           { name: "Name", value: "name" },
           { name: "Username", value: "userName" },
@@ -88,7 +82,7 @@ export default function User() {
         createurl={"/user/create"}
         deleteurl={`${serverUrl}/user`}
         deleteMessage={
-          "Deleting this user will cause errors in the backend. Do you want to proceed ? "
+          "This user will be deactivated and can no longer sign in. Do you want to proceed?"
         }
         selectedRows={selectedRows}
         setSelectedRows={setSelectedRows}
@@ -103,7 +97,8 @@ export default function User() {
         deletePermission={permission?.includes("user_delete")}
         viewPermission={true}
         ViewComponent={UserUpdateForm}
-        renderExtraActions={(row) => <DirectLoginButton targetUser={row} />}
+        hideDeleteCondition={(row) => Number(row.status) !== 1}
+        renderExtraActions={renderRowActions}
       />
     </>
   );

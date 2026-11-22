@@ -13,6 +13,7 @@ import { useFormState } from "../../../../hooks/useFormState";
 import { useFormData } from "../../../../hooks/useFormData";
 import { useFormSubmit } from "../../../../hooks/useFormSubmit";
 import { useFormValidation } from "../../../../hooks/useFormValidation";
+import { useDuplicateCheck } from "../../../../hooks/useDuplicateCheck";
 import { required, maxLength, noEmoji } from "../../../../utils/validationRules";
 
 export default function DepartmentUpdateForm({ id: propId, isReadOnly = false, onClose }) {
@@ -41,10 +42,9 @@ export default function DepartmentUpdateForm({ id: propId, isReadOnly = false, o
   });
 
   // Centralized validation using useFormValidation hook
-  const { validate, errors: validationErrors } = useFormValidation({
+  const { validate, clearError, errors: validationErrors } = useFormValidation({
     rules: {
-      name: [required("Name is required."), maxLength(50), noEmoji()],
-      status: [required("Status is required.")],
+      name: [required("Name is required."), maxLength(50, "Maximum 50 characters allowed."), noEmoji("Emojis are not allowed.")],
     },
     data: department,
   });
@@ -66,6 +66,7 @@ export default function DepartmentUpdateForm({ id: propId, isReadOnly = false, o
     validate: () => validate(), // Returns errors object from useFormValidation
     transformData: (data) => ({
       ...data,
+      name: String(data.name || "").trim(),
       status: Number(data.status),
     }),
     onSuccess: (res, msg) => {
@@ -76,7 +77,20 @@ export default function DepartmentUpdateForm({ id: propId, isReadOnly = false, o
   });
 
   // Handle form submission
-  const handleSubmit = () => submit(department);
+  // A second department with the same name (capitals and spaces aside) is refused before anything is sent
+  const isTaken = useDuplicateCheck();
+  const checkNameFree = async () => {
+    if (!department.name?.trim() || validate().name) return true;
+    if (await isTaken("department", "name", department.name, id)) {
+      setErrors((prev) => ({ ...prev, name: "This department already exists." }));
+      return false;
+    }
+    return true;
+  };
+  const handleSubmit = async () => {
+    if (Object.keys(validate()).length === 0 && !(await checkNameFree())) return;
+    return submit(department);
+  };
   return (
     <>
       <Helmet>
@@ -102,18 +116,13 @@ export default function DepartmentUpdateForm({ id: propId, isReadOnly = false, o
                     value={department.name}
                     isReadOnly={isReadOnly}
                     onChange={(e) => {
-                      const val = e.target.value.replace(/(\u00a9|\u00ae|[\u2000-\u3300]|\ud83c[\ud000-\udfff]|\ud83d[\ud000-\udfff]|\ud83e[\ud000-\udfff])/g, "");
-                      if (val.length <= 50) {
-                        setDepartment({
-                          ...department,
-                          name: val,
-                        });
-                      }
+                      setDepartment({ ...department, name: e.target.value });
+                      clearError("name");
+                      if (errors.name) setErrors({ ...errors, name: "" });
                     }}
-                    collection={"department"}
-                    validationField={"name"}
-                    validationValue={department.name}
-                    objectId={id}
+                    maxLength={50}
+                    duplicateMessage="This department already exists."
+                    onBlur={checkNameFree}
                     style={{ height: "1.5rem", fontSize: "0.75rem" }}
                   />
                   {mergedErrors.name && (
