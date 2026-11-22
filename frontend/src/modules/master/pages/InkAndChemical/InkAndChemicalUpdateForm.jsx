@@ -9,12 +9,19 @@ import { FormControl, FormErrorMessage, SimpleGrid, Button, HStack } from "@chak
 import { CustomFormLabel, CustomInput, CustomButton, CustomSelect, CreatedInfoFields } from "../../../../shared/components/forms";
 import { STOCK_SECTIONS } from "../../../inventory/stockSections";
 import ButtonsLayout from "../../../../Admin/layouts/ButtonsLayout";
-import StatusSelect from "../../../../Admin/components/StatusSelect";
 import { useFormState } from "../../../../hooks/useFormState.jsx";
 import { useFormData } from "../../../../hooks/useFormData";
 import { useFormSubmit } from "../../../../hooks/useFormSubmit";
 import { useFormValidation } from "../../../../hooks/useFormValidation";
-import { required, maxLength, custom } from "../../../../utils/validationRules";
+import { required, maxLength, custom, noEmoji } from "../../../../utils/validationRules";
+
+// The units the server keeps stock and purchases in (an ink or chemical is counted in one of the first five)
+const UNITS = ["Sheets", "Ream", "Kg", "g", "Ltr", "ml", "Nos", "Pcs", "Box", "Pkt", "Roll", "Mtr", "Sqm", "Set"];
+const SYMBOLS = ["Kg", "Ltr", "g", "ml", "Nos"];
+// Older records may carry the older spellings (Liter, Gram, ML): shown as the server's unit
+const SERVER_UNIT = { liter: "Ltr", litre: "Ltr", gram: "g", ml: "ml" };
+const asServerUnit = (u) => (u ? (SERVER_UNIT[String(u).toLowerCase()] || u) : u);
+const unitOptions = (list, current) => (current && !list.some((u) => u.toLowerCase() === String(current).toLowerCase()) ? [...list, current] : list);
 
 export default function InkAndChemicalUpdateForm({ id: propId, isReadOnly = false, onClose }) {
   const {
@@ -37,31 +44,56 @@ export default function InkAndChemicalUpdateForm({ id: propId, isReadOnly = fals
     id,
     fetchFn: inkAndChemicalService.getById,
     setFormData: (data) => {
-      setInkAndChemical(cloneDeep(data));
-      setInitialInkAndChemical(cloneDeep(data));
+      const shown = { ...data, unitSymbol: asServerUnit(data.unitSymbol), stockUom: asServerUnit(data.stockUom) };
+      setInkAndChemical(cloneDeep(shown));
+      setInitialInkAndChemical(cloneDeep(shown));
     },
     enabled: !!id,
   });
 
-  // Custom validator for decimal numbers
-  const decimalNumber = (maxDigits) => custom((value) => {
-    if (!value) return null; // Optional field
-    if (!/^\d+(\.\d+)?$/.test(value)) return "Only numbers allowed";
-    if (String(value).length > maxDigits) return `Maximum ${maxDigits} digits allowed`;
+  const textRule = (max = 100) => [maxLength(max, `Maximum ${max} characters allowed.`), noEmoji("Emojis are not allowed.")];
+  // A number of 0 or more, up to the given decimals (a blank box is fine)
+  const numberRule = (label, decimals, maxInt = 9) => custom((value) => {
+    const text = String(value ?? "").trim();
+    if (!text) return null;
+    if (!new RegExp(`^\\d{1,${maxInt}}(\\.\\d{1,${decimals}})?$`).test(text)) return `${label} must be a number of 0 or more${decimals ? `, up to ${decimals} decimals` : ""}.`;
     return null;
   });
 
   // Centralized validation using useFormValidation hook
-  const { validate, errors: validationErrors } = useFormValidation({
+  const { validate, clearError, errors: validationErrors } = useFormValidation({
     rules: {
       // Only what the master needs and keeps: the rest is optional, so an ink moved from the old app can be saved
-      materialName: [required("Material Name is required.")],
-      materialQuality: [maxLength(25)],
+      materialName: [required("Material Name is required."), ...textRule(100)],
+      materialQuality: textRule(100),
+      hsnCode: [custom((value) => (!value || /^\d{4}(\d{2}(\d{2})?)?$/.test(String(value)) ? null : "HSN Code is 4, 6 or 8 digits."))],
+      packing: textRule(100),
       unitSymbol: [required("Unit Symbol is required.")],
-      density: [decimalNumber(9)],
-      itemCode: [required("Item Code is required.")],
+      density: [numberRule("Density", 4, 5)],
+      // The item's code is the server's to give when none is typed (INK00001 …); a typed one: capital letters, digits, / _ or -
+      itemCode: [custom((value) => {
+        const text = String(value ?? "").trim();
+        if (!text || id) return null;
+        return /^[A-Z0-9][A-Z0-9/_-]{0,29}$/.test(text.toUpperCase()) ? null : "Item Code: capital letters, digits, / _ or - (up to 30 characters).";
+      })],
+      purchaseRate: [numberRule("Purchase Rate", 4, 9)],
       // reOrderQuantity and minimumStockLevel: the item's reorder level (the one place for its minimum), optional
-      status: [required("Status is required.")],
+      reOrderQuantity: [numberRule("Reorder Quantity", 0, 9)],
+      minimumStockLevel: [numberRule("Minimum Stock Level", 3, 9)],
+      // The purchase units: each a unit of the list (not the stock unit, not twice) with a factor above 0
+      purchaseUoms: [custom((rows) => {
+        const stock = String(inkAndChemical.stockUom || inkAndChemical.unitSymbol || "Kg").toLowerCase();
+        const seen = new Set();
+        for (const row of rows || []) {
+          const unit = String(row?.uom || "").trim().toLowerCase();
+          if (!unit) return "Choose the unit of each purchase unit row, or remove the row.";
+          if (unit === stock) return `${row.uom} is the stock unit: it needs no conversion.`;
+          if (seen.has(unit)) return "A purchase unit is listed twice.";
+          seen.add(unit);
+          if (!(Number(row?.conversionFactor) > 0)) return `1 ${row.uom} must be more than 0 ${inkAndChemical.stockUom || inkAndChemical.unitSymbol || "Kg"}: give its factor.`;
+        }
+        return null;
+      })],
     },
     data: inkAndChemical,
   });
@@ -70,6 +102,16 @@ export default function InkAndChemicalUpdateForm({ id: propId, isReadOnly = fals
   const mergedErrors = { ...errors, ...validationErrors };
 
   const isDirty = id ? !isEqual(inkAndChemical, initialInkAndChemical) : true;
+
+  // The red message of a box the person is correcting goes (the rule's own and a server message)
+  const clearField = (field) => {
+    clearError(field);
+    setErrors((prev) => (prev[field] ? { ...prev, [field]: "" } : prev));
+  };
+  const setField = (field, value) => {
+    setInkAndChemical((prev) => ({ ...prev, [field]: value }));
+    clearField(field);
+  };
 
   // Use centralized form submit hook (using pure service - no double toast)
   const { submit } = useFormSubmit({
@@ -81,15 +123,43 @@ export default function InkAndChemicalUpdateForm({ id: propId, isReadOnly = fals
     setSubmitting: setLoading,
     setErrors,
     validate: () => validate(),
-    transformData: (data) => ({
-      ...data,
-      status: Number(data.status),
-    }),
+    transformData: (data) => {
+      const trim = (v) => (typeof v === "string" ? v.trim() : v);
+      const payload = {
+        ...data,
+        materialName: trim(data.materialName),
+        materialQuality: trim(data.materialQuality),
+        packing: trim(data.packing),
+        status: Number(data.status),
+      };
+      // No code typed: the server gives the next one (a code cannot change once given)
+      if (!trim(data.itemCode)) delete payload.itemCode;
+      return payload;
+    },
     onSuccess: (res, msg) => {
       showSuccess("Success", msg);
       navigate(-1);
     },
-    onError: (msg) => showError("Error", msg),
+    onError: (msg) => {
+      // A refusal that belongs to one box is shown under it, not as a toast
+      const text = String(msg || "");
+      const own = [
+        [/Item code/i, "itemCode"],
+        [/HSN code/i, "hsnCode"],
+        [/Unknown unit/i, "unitSymbol"],
+        [/stock unit stays/i, "unitSymbol"],
+        [/rate.s unit/i, "purchaseRateUom"],
+        [/purchase unit|needs no conversion|listed twice|must be more than/i, "purchaseUoms"],
+        [/Rate must/i, "purchaseRate"],
+        [/Minimum stock level/i, "minimumStockLevel"],
+        [/needs a name|name is at most/i, "materialName"],
+      ].find(([re]) => re.test(text));
+      if (own) {
+        setErrors((prev) => ({ ...prev, [own[1]]: text }));
+        return;
+      }
+      showError("Error", text);
+    },
   });
 
   const handleSubmit = () => submit(inkAndChemical);
@@ -112,19 +182,8 @@ export default function InkAndChemicalUpdateForm({ id: propId, isReadOnly = fals
                 placeholder="Enter Material Name"
                 value={inkAndChemical.materialName}
                 isReadOnly={isReadOnly}
-                onChange={(e) => {
-                  const val = e.target.value.replace(/[\uD800-\uDBFF][\uDC00-\uDFFF]/g, "");
-                  if (val.length <= 50) {
-                    setInkAndChemical({
-                      ...inkAndChemical,
-                      materialName: val,
-                    });
-                  }
-                }}
-                collection={"inkAndChemical"}
-                validationField={"materialName"}
-                validationValue={inkAndChemical.materialName}
-                objectId={id}
+                maxLength={100}
+                onChange={(e) => setField("materialName", e.target.value)}
                 style={{ height: "1.5rem", fontSize: "0.75rem" }}
               />
               {mergedErrors.materialName && (
@@ -138,98 +197,78 @@ export default function InkAndChemicalUpdateForm({ id: propId, isReadOnly = fals
                 placeholder="Enter Material Quality"
                 value={inkAndChemical.materialQuality || ""}
                 isReadOnly={isReadOnly}
-                onChange={(e) => {
-                  const raw = e.target.value.replace(/[^a-zA-Z0-9]/g, "");
-                  if (raw.length <= 25) {
-                    setInkAndChemical({
-                      ...inkAndChemical,
-                      materialQuality: raw,
-                    });
-                  }
-                }}
-                collection={"inkAndChemical"}
-                validationField={"materialQuality"}
-                validationValue={inkAndChemical.materialQuality}
-                objectId={id}
+                maxLength={100}
+                onChange={(e) => setField("materialQuality", e.target.value)}
                 style={{ height: "1.5rem", fontSize: "0.75rem" }}
               />
               {mergedErrors.materialQuality && (
                 <FormErrorMessage>{mergedErrors.materialQuality}</FormErrorMessage>
               )}
             </FormControl>
-            <FormControl>
+            <FormControl isInvalid={mergedErrors.hsnCode}>
               <CustomFormLabel>HSN Code</CustomFormLabel>
               <CustomInput
                 placeholder="e.g. 32151190"
                 value={inkAndChemical.hsnCode || ""}
                 isReadOnly={isReadOnly}
-                onChange={(e) => {
-                  const raw = e.target.value.replace(/[^0-9]/g, "");
-                  if (raw.length <= 8) setInkAndChemical({ ...inkAndChemical, hsnCode: raw });
-                }}
+                onChange={(e) => setField("hsnCode", e.target.value.replace(/[^0-9]/g, "").slice(0, 8))}
                 style={{ height: "1.5rem", fontSize: "0.75rem" }}
               />
+              {mergedErrors.hsnCode && <FormErrorMessage>{mergedErrors.hsnCode}</FormErrorMessage>}
             </FormControl>
             {/* Units (#36): stock is kept in one unit; purchase units carry their factor to it */}
             <FormControl>
               <CustomFormLabel>Stock Unit</CustomFormLabel>
-              <CustomInput
+              <CustomSelect
                 placeholder="Same as unit symbol (e.g. Kg)"
                 value={inkAndChemical.stockUom || ""}
                 isReadOnly={isReadOnly}
-                onChange={(e) => setInkAndChemical({ ...inkAndChemical, stockUom: e.target.value })}
-                style={{ height: "1.5rem", fontSize: "0.75rem" }}
-              />
+                onChange={(e) => { setField("stockUom", e.target.value); clearField("purchaseUoms"); }}
+              >
+                {unitOptions(UNITS, inkAndChemical.stockUom).map((u) => <option key={u} value={u}>{u}</option>)}
+              </CustomSelect>
             </FormControl>
-            <FormControl gridColumn={{ base: "span 1", md: "span 2" }}>
+            <FormControl gridColumn={{ base: "span 1", md: "span 2" }} isInvalid={mergedErrors.purchaseUoms}>
               <CustomFormLabel>Purchase Units (1 unit = factor × stock unit)</CustomFormLabel>
               {(inkAndChemical.purchaseUoms || []).map((row, idx) => (
                 <HStack key={idx} spacing={2} mb={1}>
-                  <CustomInput
-                    placeholder="Unit, e.g. Ream"
+                  <CustomSelect
+                    placeholder="Unit, e.g. Pkt"
                     value={row.uom || ""}
                     isReadOnly={isReadOnly}
-                    onChange={(e) => setInkAndChemical({ ...inkAndChemical, purchaseUoms: inkAndChemical.purchaseUoms.map((r, k) => (k === idx ? { ...r, uom: e.target.value } : r)) })}
-                    style={{ height: "1.5rem", fontSize: "0.75rem", width: "140px" }}
-                  />
+                    onChange={(e) => setField("purchaseUoms", inkAndChemical.purchaseUoms.map((r, k) => (k === idx ? { ...r, uom: e.target.value } : r)))}
+                    w="140px"
+                  >
+                    {unitOptions(UNITS, row.uom).map((u) => <option key={u} value={u}>{u}</option>)}
+                  </CustomSelect>
                   <CustomInput
                     type="number"
                     min="0"
                     step="any"
-                    placeholder="Factor, e.g. 500"
+                    placeholder="Factor, e.g. 20"
                     value={row.conversionFactor ?? ""}
                     isReadOnly={isReadOnly}
-                    onChange={(e) => setInkAndChemical({ ...inkAndChemical, purchaseUoms: inkAndChemical.purchaseUoms.map((r, k) => (k === idx ? { ...r, conversionFactor: e.target.value === "" ? "" : Number(e.target.value) } : r)) })}
+                    onChange={(e) => setField("purchaseUoms", inkAndChemical.purchaseUoms.map((r, k) => (k === idx ? { ...r, conversionFactor: e.target.value === "" ? "" : Number(e.target.value) } : r)))}
                     style={{ height: "1.5rem", fontSize: "0.75rem", width: "140px" }}
                   />
                   {!isReadOnly && (
-                    <Button size="xs" variant="ghost" colorScheme="red" onClick={() => setInkAndChemical({ ...inkAndChemical, purchaseUoms: inkAndChemical.purchaseUoms.filter((_, k) => k !== idx) })}>Remove</Button>
+                    <Button size="xs" variant="ghost" colorScheme="red" onClick={() => setField("purchaseUoms", inkAndChemical.purchaseUoms.filter((_, k) => k !== idx))}>Remove</Button>
                   )}
                 </HStack>
               ))}
               {!isReadOnly && (
-                <Button size="xs" variant="outline" onClick={() => setInkAndChemical({ ...inkAndChemical, purchaseUoms: [...(inkAndChemical.purchaseUoms || []), { uom: "", conversionFactor: "" }] })}>Add purchase unit</Button>
+                <Button size="xs" variant="outline" onClick={() => setField("purchaseUoms", [...(inkAndChemical.purchaseUoms || []), { uom: "", conversionFactor: "" }])}>Add purchase unit</Button>
               )}
+              {mergedErrors.purchaseUoms && <FormErrorMessage>{mergedErrors.purchaseUoms}</FormErrorMessage>}
             </FormControl>
             <FormControl isInvalid={mergedErrors.packing}>
               <CustomFormLabel>Packing</CustomFormLabel>
               <CustomInput
-                placeholder="Enter Packing"
+                placeholder="What one pack holds, e.g. 20"
                 value={inkAndChemical.packing}
                 isReadOnly={isReadOnly}
-                onChange={(e) => {
-                  const val = e.target.value.replace(/[\uD800-\uDBFF][\uDC00-\uDFFF]/g, "");
-                  if (val.length <= 50) {
-                    setInkAndChemical({
-                      ...inkAndChemical,
-                      packing: val,
-                    });
-                  }
-                }}
-                collection={"inkAndChemical"}
-                validationField={"packing"}
-                validationValue={inkAndChemical.packing}
-                objectId={id}
+                maxLength={100}
+                onChange={(e) => setField("packing", e.target.value)}
                 style={{ height: "1.5rem", fontSize: "0.75rem" }}
               />
               {mergedErrors.packing && (
@@ -242,22 +281,9 @@ export default function InkAndChemicalUpdateForm({ id: propId, isReadOnly = fals
                 placeholder="Select Unit Symbol"
                 value={inkAndChemical.unitSymbol || ""}
                 isReadOnly={isReadOnly}
-                onChange={(e) =>
-                  setInkAndChemical({
-                    ...inkAndChemical,
-                    unitSymbol: e.target.value,
-                  })
-                }
+                onChange={(e) => setField("unitSymbol", e.target.value)}
               >
-
-
-
-
-                <option value="Kg">Kg</option>
-                <option value="Liter">Liter</option>
-                <option value="Nos">Nos</option>
-                <option value="Gram">Gram</option>
-                <option value="ML">ML</option>
+                {unitOptions(SYMBOLS, inkAndChemical.unitSymbol).map((u) => <option key={u} value={u}>{u}</option>)}
               </CustomSelect>
               {mergedErrors.unitSymbol && (
                 <FormErrorMessage>{mergedErrors.unitSymbol}</FormErrorMessage>
@@ -268,7 +294,7 @@ export default function InkAndChemicalUpdateForm({ id: propId, isReadOnly = fals
               <CustomSelect
                 value={inkAndChemical.stockSection || "floor"}
                 isReadOnly={isReadOnly}
-                onChange={(e) => setInkAndChemical({ ...inkAndChemical, stockSection: e.target.value })}
+                onChange={(e) => setField("stockSection", e.target.value)}
               >
                 {STOCK_SECTIONS.map((s) => <option key={s.value} value={s.value}>{s.label}</option>)}
               </CustomSelect>
@@ -280,40 +306,24 @@ export default function InkAndChemicalUpdateForm({ id: propId, isReadOnly = fals
                 value={inkAndChemical.density}
                 isReadOnly={isReadOnly}
                 onChange={(e) => {
-                  const val = e.target.value.replace(/[^0-9.]/g, "");
-                  if (val.length <= 9) {
-                    setInkAndChemical({
-                      ...inkAndChemical,
-                      density: val,
-                    });
-                  }
+                  const val = e.target.value.replace(/[^0-9.]/g, "").slice(0, 10);
+                  // A second dot is not a number: the keystroke is ignored
+                  if (val.split(".").length <= 2) setField("density", val);
                 }}
-                collection={"inkAndChemical"}
-                validationField={"density"}
-                validationValue={inkAndChemical.density}
-                objectId={id}
                 style={{ height: "1.5rem", fontSize: "0.75rem" }}
               />
               {mergedErrors.density && (
                 <FormErrorMessage>{mergedErrors.density}</FormErrorMessage>
               )}
             </FormControl>
-            <FormControl isRequired isInvalid={mergedErrors.itemCode}>
+            <FormControl isInvalid={mergedErrors.itemCode}>
               <CustomFormLabel>Item Code</CustomFormLabel>
               <CustomInput
-                placeholder="Enter Item Code"
+                placeholder={id ? "" : "Left blank: the next code"}
                 value={inkAndChemical.itemCode}
-                isReadOnly={isReadOnly}
-                onChange={(e) =>
-                  setInkAndChemical({
-                    ...inkAndChemical,
-                    itemCode: e.target.value,
-                  })
-                }
-                collection={"inkAndChemical"}
-                validationField={"itemCode"}
-                validationValue={inkAndChemical.itemCode}
-                objectId={id}
+                isReadOnly={isReadOnly || !!id}
+                maxLength={30}
+                onChange={(e) => setField("itemCode", e.target.value.toUpperCase())}
                 style={{ height: "1.5rem", fontSize: "0.75rem" }}
               />
               {mergedErrors.itemCode && (
@@ -327,18 +337,9 @@ export default function InkAndChemicalUpdateForm({ id: propId, isReadOnly = fals
                 value={inkAndChemical.purchaseRate}
                 isReadOnly={isReadOnly}
                 onChange={(e) => {
-                  const val = e.target.value.replace(/[^0-9.]/g, "");
-                  if (val.replace(".", "").length <= 10) {
-                    setInkAndChemical({
-                      ...inkAndChemical,
-                      purchaseRate: val,
-                    });
-                  }
+                  const val = e.target.value.replace(/[^0-9.]/g, "").slice(0, 14);
+                  if (val.split(".").length <= 2) setField("purchaseRate", val);
                 }}
-                collection={"inkAndChemical"}
-                validationField={"purchaseRate"}
-                validationValue={inkAndChemical.purchaseRate}
-                objectId={id}
                 style={{ height: "1.5rem", fontSize: "0.75rem" }}
               />
               {mergedErrors.purchaseRate && (
@@ -353,7 +354,7 @@ export default function InkAndChemicalUpdateForm({ id: propId, isReadOnly = fals
                 placeholder="Stock unit"
                 value={inkAndChemical.purchaseRateUom || ""}
                 isReadOnly={isReadOnly}
-                onChange={(e) => setInkAndChemical({ ...inkAndChemical, purchaseRateUom: e.target.value })}
+                onChange={(e) => setField("purchaseRateUom", e.target.value)}
               >
                 {[...new Set([inkAndChemical.stockUom || inkAndChemical.unitSymbol || "Kg", ...(inkAndChemical.purchaseUoms || []).map((r) => r.uom).filter(Boolean)])]
                   .map((u) => <option key={u} value={u}>{u}</option>)}
@@ -365,19 +366,7 @@ export default function InkAndChemicalUpdateForm({ id: propId, isReadOnly = fals
                 placeholder="Enter Reorder Quantity"
                 value={inkAndChemical.reOrderQuantity || ""}
                 isReadOnly={isReadOnly}
-                onChange={(e) => {
-                  const val = e.target.value.replace(/[^0-9]/g, "");
-                  if (val.length <= 7) {
-                    setInkAndChemical({
-                      ...inkAndChemical,
-                      reOrderQuantity: val,
-                    });
-                  }
-                }}
-                collection={"inkAndChemical"}
-                validationField={"reOrderQuantity"}
-                validationValue={inkAndChemical.reOrderQuantity}
-                objectId={id}
+                onChange={(e) => setField("reOrderQuantity", e.target.value.replace(/[^0-9]/g, "").slice(0, 9))}
                 style={{ height: "1.5rem", fontSize: "0.75rem" }}
               />
               {mergedErrors.reOrderQuantity && (
@@ -391,30 +380,15 @@ export default function InkAndChemicalUpdateForm({ id: propId, isReadOnly = fals
                 value={inkAndChemical.minimumStockLevel}
                 isReadOnly={isReadOnly}
                 onChange={(e) => {
-                  const val = e.target.value.replace(/[^0-9.]/g, "");
-                  if (val.replace(".", "").length <= 7) {
-                    setInkAndChemical({
-                      ...inkAndChemical,
-                      minimumStockLevel: val,
-                    });
-                  }
+                  const val = e.target.value.replace(/[^0-9.]/g, "").slice(0, 13);
+                  if (val.split(".").length <= 2) setField("minimumStockLevel", val);
                 }}
-                collection={"inkAndChemical"}
-                validationField={"minimumStockLevel"}
-                validationValue={inkAndChemical.minimumStockLevel}
-                objectId={id}
                 style={{ height: "1.5rem", fontSize: "0.75rem" }}
               />
               {mergedErrors.minimumStockLevel && (
                 <FormErrorMessage>{mergedErrors.minimumStockLevel}</FormErrorMessage>
               )}
             </FormControl>
-            <StatusSelect
-              formData={inkAndChemical}
-              setFormData={setInkAndChemical}
-              errors={mergedErrors}
-              isReadOnly={isReadOnly}
-            />
             {id && (
               <CreatedInfoFields
                 createdAt={inkAndChemical.createdAt}
