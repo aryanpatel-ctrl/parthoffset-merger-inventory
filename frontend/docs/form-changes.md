@@ -1359,6 +1359,82 @@ Files: `modules/process_approval/pages/CoatingPlateUpdateForm.jsx`, `CoatingPlat
 
 ---
 
+## Master: Paper (list, form, and the Add New Paper popup)
+
+(Files: `modules/master/pages/Paper/Paper.jsx`, `PaperUpdateForm.jsx` (the popup `PaperFormModal`, used by the Material Requisition screens, is this same form), `Admin/components/TableComponent.jsx`, `CustomAlertDialog.jsx`.)
+
+### 1. Typing deleted characters
+
+- **Before:** Quality, Mill, Finish, Caliper and Packing deleted everything but letters, digits and spaces as you typed (`NS-1`, `A/B`, `S.B.S`, `O’Neil` lost their `- / . ’`), and stopped at 50 characters.
+- **After:** nothing is deleted; up to 100 characters (the server's); only a real emoji is refused ("Emojis are not allowed."). `NS-1 A/B O’Neil` as a Quality and `Star-Paper & Co. Ltd` as a Mill are saved.
+
+### 2. Numbers as the server checks them (before: a toast, or a value that was changed)
+
+- **GSM:** a whole number from 1 to 2000 ("GSM must be a whole number from 1 to 2000."); `0` was accepted and the box stopped at 3 digits.
+- **HSN Code:** 4, 6 or 8 digits ("HSN Code is 4, 6 or 8 digits."); 5 and 7 digits passed.
+- **Size Width / Length (kept required, owner 2026-11-22):** more than 0 and at most 200 inches (508 cm when the paper is in cm): "Size Width must be more than 0.", "Size Width can be at most 200 inches." Before `0` was accepted; typing `1.2.3` was cut on leaving the box to `1.20` without a word, now a second dot is not typed.
+- **Purchase Rate:** a number of 0 or more ("Purchase Rate must be a number of 0 or more."; a second dot is not typed).
+- **Re Order Qty / Minimum Stock Level:** a whole number of 0 or more, up to 9 digits.
+
+### 3. Units
+
+- **Stock Unit and each Purchase Unit are now lists** of the units the server knows (Sheets, Ream, Kg, g, Ltr, ml, Nos, Pcs, Box, Pkt, Roll, Mtr, Sqm, Set); before they were free text and an unknown one came back as a toast.
+- **Purchase unit rows** are checked before sending: "Choose the unit of each purchase unit row, or remove the row.", "Sheets is the stock unit: it needs no conversion.", "A purchase unit is listed twice.", "1 Ream must be more than 0 Sheets: give its factor."
+- **Purchase Rate per "Kg":** Kg was always offered, but the server refuses a rate unit the paper does not hold; now "Add Kg to the purchase units (with its factor) to price per Kg." is said under the box (when the paper has purchase units but no Kg).
+
+### 4. Messages under their boxes, and tidy-up
+
+- The server's refusals that belong to one box (HSN, GSM, a size side, a unit, the rate, the stock level) show under it, not as a toast; red messages go as the person types.
+- The values are trimmed; the hidden "Status is required." rule, the unused properties on the boxes and the unused older "rate type" (the server does not keep it) are removed.
+- **Left as it is:** the soft orange "Saved already as … Use that spelling" note for a spelling variant of the Quality (the server has no duplicate rule on quality, GSM, size and mill).
+
+### 5. List
+
+- **Before:** the old "Deleted" button and "Deleting this paper will cause errors in the backend" (the server only deactivates and has no delete); search by quality and mill; the button needed `paper_delete`.
+- **After:** **Active | Inactive** tabs, **Deactivate** (reasons: No longer bought, Replaced by another paper, Created by mistake, Other), the green **Activate** icon on the Inactive tab, search by quality, mill and finish, the update right for the button.
+
+- **Safety check done:** real Chrome: create (every case above: odd characters kept, emoji, GSM 0 / 2001 / 2000, HSN 12345 / 4810, size 0 / 1.2.3 / 201, rate, the four purchase-unit mistakes and a good Ream row, Kg rate without a Kg unit), tab-through (no message), edit (Update disabled at load, mill saved with `/`), Deactivate → Inactive → Activate, search. Specs paper-size-unit, paper-picker, other-materials, mr-page-edit, zz-screen-sweep pass.
+
+---
+
+## Master: Ink And Chemical (list and form)
+
+(Files: `modules/master/pages/InkAndChemical/InkAndChemical.jsx`, `InkAndChemicalUpdateForm.jsx`, `Admin/components/TableComponent.jsx`, `CustomAlertDialog.jsx`.)
+
+### 1. Two of the Unit Symbol choices were refused by the server
+
+- **Before:** the Unit Symbol list offered **Liter** and **Gram** (and ML); the server's units are `Ltr`, `g` and `ml`, so choosing Liter or Gram and saving gave a red toast `Unknown unit "Liter" (use one of: …)`. An ink counted in litres or grams could not be created.
+- **After:** the list is Kg, **Ltr**, **g**, **ml**, Nos (the server's own spelling); a saved ink with the older spelling opens as the server's unit, and Update stays disabled until a real change. Tested in Chrome: an ink in Kg, Ltr, g, ml and Nos was created; an ink in ml was opened and saved.
+
+### 2. Item Code is the server's to give
+
+- **Before:** Item Code was required (a person had to invent one) and stayed editable on Edit, where the server refuses any change ("An item's code can't change").
+- **After:** **optional** on a new ink ("Left blank: the next code": the server gives INK00010 …); a typed one: capital letters, digits, / _ or - up to 30 characters ("Item Code: capital letters, digits, / _ or - (up to 30 characters).") and a used one shows under the box ("Item code INKX… is already used"); read-only on Edit.
+
+### 3. Typing no longer deletes characters; limits as the server's
+
+- **Before:** Material Quality deleted everything but letters and digits (`Cyan-5/Pro. 1` became `Cyan5Pro1`) and stopped at 25; Material Name and Packing stopped at 50 and only deleted emoji pairs.
+- **After:** nothing is deleted; Material Name, Material Quality and Packing up to 100 characters (the server's); only a real emoji is refused ("Emojis are not allowed."). The Packing box now says what it takes: "What one pack holds, e.g. 20".
+
+### 4. Numbers and units
+
+- **HSN Code:** 4, 6 or 8 digits ("HSN Code is 4, 6 or 8 digits."); 5 and 7 passed.
+- **Density / Purchase Rate / Minimum Stock Level / Reorder Quantity:** a number of 0 or more (a second dot is not typed; "Density must be a number of 0 or more, up to 4 decimals."); a number cannot be longer than the field allows.
+- **Stock Unit and each Purchase Unit are lists** of the server's units (free text before; an unknown one came back as a toast); the purchase unit rows are checked before sending: a blank unit, the stock unit itself, a unit twice, a factor of 0, each with its own message under the box.
+
+### 5. Other
+
+- The server's refusals that belong to one box show under it (not a toast); red messages go as the person types; values are trimmed; the hidden Status rule and the unused properties are removed.
+
+### 6. List
+
+- **Before:** the "Deleted" button, "Deleting this Ink And Chemical will cause errors in the backend" (the server only deactivates), search by id, name and supplier, the button needed `inkAndChemical_delete`.
+- **After:** **Active | Inactive** tabs, **Deactivate** (reasons: No longer used, Replaced by another material, Created by mistake, Other), the green **Activate** icon on the Inactive tab, search by material name and item code, the update right for the button.
+
+- **Safety check done:** real Chrome: create (all cases above, a typed code and its duplicate, bad code, HSN, density, rate, three purchase-unit mistakes and a good Pkt row), tab-through (no message), edit (read-only code, quality saved with `/`), Deactivate → Inactive → Activate, search by code. Specs stock-sections, zz-screen-sweep, other-materials, list-filters pass.
+
+---
+
 ---
 
 ## Template for the next entry
