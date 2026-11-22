@@ -8,6 +8,9 @@ import ListingLayout from "../../../../Admin/layouts/ListingLayout";
 
 const serverUrl = import.meta.env.VITE_SERVER_URL;
 
+// A rate shows 2 to 4 decimals (the rate has up to 4: 0.185 stays 0.185)
+const rateText = (n) => Number(n).toFixed(Math.max(2, Math.min(4, (String(n).split(".")[1] || "").length)));
+
 export default function ProductHistory() {
   const navigate = useNavigate();
   const [selectedRows, setSelectedRows] = useState([]);
@@ -76,8 +79,8 @@ export default function ProductHistory() {
             render: (row) => {
               const hasOld = row.oldRate !== null && row.oldRate !== undefined && row.oldRate !== "" && !isNaN(Number(row.oldRate));
               const hasNew = row.newRate !== null && row.newRate !== undefined && row.newRate !== "" && !isNaN(Number(row.newRate));
-              const oldStr = hasOld ? Number(row.oldRate).toFixed(2) : null;
-              const newStr = hasNew ? Number(row.newRate).toFixed(2) : "-";
+              const oldStr = hasOld ? rateText(row.oldRate) : null;
+              const newStr = hasNew ? rateText(row.newRate) : "-";
 
               if (hasOld && hasNew && Number(row.oldRate) !== Number(row.newRate)) {
                 return (
