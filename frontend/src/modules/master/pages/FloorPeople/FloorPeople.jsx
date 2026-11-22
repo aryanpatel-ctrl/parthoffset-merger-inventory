@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { Helmet } from "react-helmet";
 import {
-  Checkbox, FormControl, Input, Modal, ModalBody, ModalCloseButton, ModalContent, ModalFooter, ModalHeader, ModalOverlay, Select,
+  Checkbox, FormControl, FormErrorMessage, Input, Modal, ModalBody, ModalCloseButton, ModalContent, ModalFooter, ModalHeader, ModalOverlay, Select,
   SimpleGrid, Text, VStack,
 } from "@chakra-ui/react";
 import ListingLayout from "../../../../Admin/layouts/ListingLayout";
@@ -11,11 +11,32 @@ import { useCustomToast } from "../../../../hooks/useCustomToast";
 import { usePermission } from "../../../../hooks/usePermission";
 import { StatusBadge, StatusTabs } from "../../../manufacturing/components/JobSheetParts";
 import FloorPersonView from "./FloorPersonView";
+import { EMOJI } from "../../../../utils/partyValidation";
 
 const serverUrl = import.meta.env.VITE_SERVER_URL;
 const PATH = "/inventory/floor-people";
 const small = { height: "1.25rem", fontSize: "0.7rem" };
 const main = { height: "1.5rem", fontSize: "0.75rem" };
+// The server's rules for a person, caught before sending
+const CODE = /^[A-Z0-9][A-Z0-9/_-]{0,29}$/;
+/** A mobile number: 10 digits starting 6 to 9 (spaces, dashes and a leading +91 or 0 aside); none is fine */
+const mobileIssue = (value) => {
+  const text = String(value ?? "").trim();
+  if (!text) return "";
+  const digits = text.replace(/[\s-]/g, "").replace(/^(\+?91|0)(?=\d{10}$)/, "");
+  return /^[6-9]\d{9}$/.test(digits) ? "" : "A mobile number is 10 digits, starting 6 to 9.";
+};
+const checkPerson = (form) => {
+  const found = {};
+  const name = String(form.name ?? "").trim();
+  if (!name) found.name = "Name is required.";
+  else if (name.length > 100) found.name = "Maximum 100 characters allowed.";
+  else if (EMOJI.test(name)) found.name = "Emojis are not allowed.";
+  const code = String(form.code ?? "").trim();
+  if (!form.id && code && !CODE.test(code.toUpperCase())) found.code = "Code: capital letters, digits, / _ or - (up to 30 characters).";
+  if (mobileIssue(form.mobile)) found.mobile = mobileIssue(form.mobile);
+  return found;
+};
 const sameList = (a, b) => a.length === b.length && [...a].sort().join() === [...b].sort().join();
 
 /** The tabs (owner 2026-11-17: the Job Sheet Preparation list on the Setup masters; the Inactive tab in place of Show inactive) */
@@ -47,6 +68,8 @@ export default function FloorPeople() {
   const [choices, setChoices] = useState({ plants: [], workCentres: [], departments: [], users: [], roles: [] });
   const [form, setForm] = useState(null);
   const [saving, setSaving] = useState(false);
+  // Messages under the boxes (nothing is said until Save is pressed; a box's goes when it is edited)
+  const [errors, setErrors] = useState({});
 
   useEffect(() => {
     (async () => {
@@ -60,7 +83,7 @@ export default function FloorPeople() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  const set = (key, value) => setForm((f) => ({ ...f, [key]: value }));
+  const set = (key, value) => { setForm((f) => ({ ...f, [key]: value })); setErrors((e) => (e[key] ? { ...e, [key]: "" } : e)); };
   const send = async (action, words) => {
     setSaving(true);
     try {
@@ -69,7 +92,17 @@ export default function FloorPeople() {
       setForm(null);
       setReload((n) => n + 1);
     } catch (err) {
-      showError("Not saved", err.message || "Could not save the person");
+      // A refusal that belongs to one box is shown under it, not as a toast
+      const message = String(err?.message || "Could not save the person");
+      const own = [
+        [/code .* is already used|person.s code/i, "code"],
+        [/mobile/i, "mobile"],
+        [/needs a name|name is at most/i, "name"],
+        [/is already shop-floor person|User not found/i, "userId"],
+        [/Department not found|department/i, "departmentId"],
+      ].find(([re]) => re.test(message));
+      if (own) setErrors((e) => ({ ...e, [own[1]]: message }));
+      else showError("Not saved", message);
     } finally {
       setSaving(false);
     }
@@ -77,9 +110,11 @@ export default function FloorPeople() {
   // The form needs a plant to choose: not before the plants are in
   const openAdd = () => {
     if (!choices.plants.length) return showError("Not yet", "The plants are not loaded yet (or none is active): try again in a moment");
+    setErrors({});
     return setForm({ code: "", name: "", plantId: choices.plants[0]._id, departmentId: "", userId: "", workCentreIds: [], mobile: "", role: "operator" });
   };
   const openChange = async (r) => {
+    setErrors({});
     try {
       const { data: p } = await apiClient.get(`${PATH}/${r._id}`);
       const values = { name: p.name, departmentId: p.departmentId || "", userId: p.userId || "", workCentreIds: p.workCentreIds, mobile: p.mobile || "", role: p.role || "operator" };
@@ -89,6 +124,9 @@ export default function FloorPeople() {
     }
   };
   const save = () => {
+    const found = checkPerson(form);
+    setErrors(found);
+    if (Object.keys(found).length) return undefined;
     const { id, was, code, name, plantId: plant, departmentId, userId, workCentreIds, mobile, role } = form;
     if (!id) {
       return send(() => apiClient.post(PATH, { code, name, plantId: plant, departmentId: departmentId || null, userId: userId || null, workCentreIds, mobile: mobile.trim() || null, role }), (p) => `${p.name} (${p.code}) saved`);
@@ -176,9 +214,10 @@ export default function FloorPeople() {
                 <Text fontSize="sm" color="gray.600">The factory&apos;s workers: Production Planning offers a machine&apos;s operators from here, and production entries name them. They need no login. An employee&apos;s code and plant stay once they are added.</Text>
                 {!form.id && (
                   <>
-                    <FormControl>
+                    <FormControl isInvalid={!!errors.code}>
                       <CustomFormLabel>Code</CustomFormLabel>
-                      <Input size="sm" aria-label="Code" placeholder="Left blank: the next number" value={form.code} onChange={(e) => set("code", e.target.value.toUpperCase())} />
+                      <Input size="sm" aria-label="Code" placeholder="Left blank: the next number" maxLength={30} value={form.code} onChange={(e) => set("code", e.target.value.toUpperCase())} />
+                      {errors.code && <FormErrorMessage>{errors.code}</FormErrorMessage>}
                     </FormControl>
                     <FormControl>
                       <CustomFormLabel>Plant</CustomFormLabel>
@@ -189,12 +228,17 @@ export default function FloorPeople() {
                   </>
                 )}
                 {form.id && <Text fontSize="sm">Plant: {form.plantName}</Text>}
-                <FormControl><CustomFormLabel>Name</CustomFormLabel><Input size="sm" aria-label="Name" value={form.name} onChange={(e) => set("name", e.target.value)} /></FormControl>
-                <FormControl>
+                <FormControl isRequired isInvalid={!!errors.name}>
+                  <CustomFormLabel>Name</CustomFormLabel>
+                  <Input size="sm" aria-label="Name" maxLength={100} value={form.name} onChange={(e) => set("name", e.target.value)} />
+                  {errors.name && <FormErrorMessage>{errors.name}</FormErrorMessage>}
+                </FormControl>
+                <FormControl isInvalid={!!errors.departmentId}>
                   <CustomFormLabel>Department</CustomFormLabel>
                   <CustomSelect placeholder="No department" value={form.departmentId} onChange={(e) => set("departmentId", e.target.value)}>
                     {departments.map((d) => <option key={d._id} value={d._id}>{d.name}</option>)}
                   </CustomSelect>
+                  {errors.departmentId && <FormErrorMessage>{errors.departmentId}</FormErrorMessage>}
                 </FormControl>
                 <FormControl>
                   <CustomFormLabel>Role</CustomFormLabel>
@@ -202,15 +246,17 @@ export default function FloorPeople() {
                     {choices.roles.map((r) => <option key={r.value} value={r.value}>{r.label}</option>)}
                   </CustomSelect>
                 </FormControl>
-                <FormControl>
+                <FormControl isInvalid={!!errors.mobile}>
                   <CustomFormLabel>Mobile</CustomFormLabel>
-                  <Input size="sm" aria-label="Mobile" inputMode="numeric" placeholder="10 digits" value={form.mobile} onChange={(e) => set("mobile", e.target.value.replace(/[^0-9+\s-]/g, "").slice(0, 15))} />
+                  <Input size="sm" aria-label="Mobile" inputMode="numeric" placeholder="10 digits" value={form.mobile} onChange={(e) => set("mobile", e.target.value.replace(/[^0-9+\s-]/g, "").slice(0, 16))} />
+                  {errors.mobile && <FormErrorMessage>{errors.mobile}</FormErrorMessage>}
                 </FormControl>
-                <FormControl>
+                <FormControl isInvalid={!!errors.userId}>
                   <CustomFormLabel>Also signs in as</CustomFormLabel>
                   <CustomSelect isSearchable placeholder="No login" value={form.userId} onChange={(e) => set("userId", e.target.value)}>
                     {users.map((u) => <option key={u._id} value={u._id}>{u.name}</option>)}
                   </CustomSelect>
+                  {errors.userId && <FormErrorMessage>{errors.userId}</FormErrorMessage>}
                 </FormControl>
                 <FormControl>
                   <CustomFormLabel>Machines they run</CustomFormLabel>

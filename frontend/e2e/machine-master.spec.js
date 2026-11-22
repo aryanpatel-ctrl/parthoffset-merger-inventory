@@ -76,7 +76,8 @@ test("the Process Master: one row per process; Foil stamping opened, Outsource t
   await expect(form.getByRole("checkbox", { name: "Outsource" })).toBeChecked();
   // Outsourced with no job worker: said, not saved
   await form.getByRole("button", { name: "Save" }).click();
-  await expect(page.locator(".chakra-alert").filter({ hasText: "Choose its job workers" }).first()).toBeVisible();
+  // Said under the Job workers box (a validation message is not a toast)
+  await expect(form.getByText("Choose its job workers")).toBeVisible();
   await form.getByTestId("process-job-workers").getByText("Select Job Workers").click({ force: true });
   await page.getByRole("menuitem", { name: "Sharma Foil Works" }).click();
   await page.keyboard.press("Escape");

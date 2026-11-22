@@ -172,7 +172,8 @@ test("Employees (was Floor People): added with department, role, mobile, login a
   await pick(page, dialog(page), "Operator", "Assistant operator");
   await dialog(page).getByLabel("Mobile").fill("12345");
   await save(page);
-  await saved(page, "A mobile number is 10 digits, starting 6 to 9");
+  // Said under the Mobile box (a validation message is not a toast)
+  await expect(dialog(page).getByText("A mobile number is 10 digits, starting 6 to 9")).toBeVisible();
   await dialog(page).getByLabel("Mobile").fill("+91 97237 38044");
   await save(page);
   await expect(dialog(page)).toHaveCount(0);
@@ -198,7 +199,7 @@ test("Employees (was Floor People): added with department, role, mobile, login a
   await dialog(page).getByLabel("Code").fill("SITA1");
   await dialog(page).getByLabel("Name").fill("Sita Again");
   await save(page);
-  await saved(page, "Shop-floor person code SITA1 is already used");
+  await expect(dialog(page).getByText("Shop-floor person code SITA1 is already used")).toBeVisible();
   await expect(dialog(page)).toBeVisible();
   await close(page);
 
@@ -338,7 +339,8 @@ test("Standard figures (owner 2026-11-19: Operation Standards are a section of t
   form = await openPrinting();
   await form.getByTestId("process-standards").getByLabel("Vapi Works Speed / hour").fill("0");
   await form.getByRole("button", { name: "Save" }).click();
-  await saved(page, "The speed is a whole number");
+  // Said under the figure (a validation message is not a toast)
+  await expect(form.getByText("A whole number from 1 to 1,00,000.")).toBeVisible();
   await form.getByRole("button", { name: "Cancel" }).click();
 
   // A plant's row taken off

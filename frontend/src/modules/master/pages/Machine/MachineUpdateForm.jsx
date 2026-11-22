@@ -17,12 +17,11 @@ import {
 } from "@chakra-ui/react";
 import { CustomFormLabel, CustomInput, CustomMultiSelect, CustomSelect, CustomButton, CreatedInfoFields } from "../../../../shared/components/forms";
 import ButtonsLayout from "../../../../Admin/layouts/ButtonsLayout";
-import StatusSelect from "../../../../Admin/components/StatusSelect";
 import { useFormState } from "../../../../hooks/useFormState";
 import { useFormData } from "../../../../hooks/useFormData";
 import { useFormSubmit } from "../../../../hooks/useFormSubmit";
 import { useFormValidation } from "../../../../hooks/useFormValidation";
-import { required, minLength, maxLength, custom } from "../../../../utils/validationRules";
+import { required, maxLength, custom } from "../../../../utils/validationRules";
 
 export default function MachineUpdateForm({ id: propId, isReadOnly = false, onClose }) {
   const {
@@ -36,10 +35,6 @@ export default function MachineUpdateForm({ id: propId, isReadOnly = false, onCl
     status: "1",
   });
   const [initialMachine, setInitialMachine] = useState(null);
-  const [plateType, setPlateType] = useState([
-    { name: "Printing Plate", _id: "685e3adef8e574f189d4669c" },
-    { name: "Coating Plate", _id: "685e3aedf8e574f189d4669f" },
-  ]);
   const [departments, setDepartments] = useState([]);
   const [processTypes, setProcessTypes] = useState([]);
   const [operators, setOperators] = useState(null);
@@ -114,13 +109,13 @@ export default function MachineUpdateForm({ id: propId, isReadOnly = false, onCl
           "Plate Making Machine", 
           "Die Cutting Machine", 
           "Lamination Machine", 
-          "Pesting Machine", 
+          "Pasting Machine", 
           "Coating Machine"
         ];
         
         // Handle common typos and legacy values
         if (normalized === "die cuting machine") cloned.machineType = "Die Cutting Machine";
-        else if (normalized === "pesting machine") cloned.machineType = "Pesting Machine";
+        else if (normalized === "pesting machine" || normalized === "pasting machine") cloned.machineType = "Pasting Machine";
         else {
            const match = validTypes.find(t => t.toLowerCase() === normalized);
            if (match) cloned.machineType = match;
@@ -138,7 +133,7 @@ export default function MachineUpdateForm({ id: propId, isReadOnly = false, onCl
       }
       
       // Strip any existing " (xxx mm)" formatting so user just sees the inch value,
-      // EXCEPT for Pesting Machine's maximum/minimum sheet sizes and Coating Machine's gripper.
+      // EXCEPT for Pasting Machine's maximum/minimum sheet sizes and Coating Machine's gripper.
       const isPasting = ["pasting machine", "pesting machine"].includes(cloned.machineType?.toLowerCase());
       const isCoating = cloned.machineType?.toLowerCase() === "coating machine";
       const isPrinting = cloned.machineType?.toLowerCase() === "printing machine";
@@ -180,65 +175,98 @@ export default function MachineUpdateForm({ id: propId, isReadOnly = false, onCl
         });
       }
       
+      // An older machine with no name shows its code as the name
+      if (!cloned.machineName && cloned.machineIdentifier) cloned.machineName = cloned.machineIdentifier;
+
       setMachine(cloned);
       setInitialMachine(cloned);
     },
     enabled: !!id,
   });
 
-  // Custom validator to prevent emojis
+  // Only a real emoji is refused (curly quotes, dashes and the like are ordinary text)
   const noEmojis = custom((value) => {
     if (!value) return null;
-    const emojiRegex = /[\p{Emoji_Presentation}\p{Extended_Pictographic}]/u;
-    if (emojiRegex.test(value)) return "Emojis are not allowed";
-    return null;
+    return /\p{Extended_Pictographic}/u.test(String(value)) ? "Emojis are not allowed." : null;
   });
 
-  // Custom validator for numeric fields with inch/mm format
-  const numericWithFormat = (maxDigits, fieldLabel, isRequiredFlag = true) => custom((value) => {
-    const numPart = value?.includes("(") ? value.split("(")[0].trim() : value;
-    if (!numPart) return isRequiredFlag ? `${fieldLabel} is required.` : null;
-    if (isNaN(numPart)) return "Only numbers allowed";
-    if (String(numPart).length > maxDigits) return `Maximum ${maxDigits} digits allowed`;
+  // The number typed in a box that may also show "28.00 (711.20 mm)": the inch part
+  const inchPart = (value) => String(value ?? "").split("(")[0].trim();
+
+  // A number box: required (unless optional), up to 2 decimals, within the server's range
+  //   min: smallest allowed (inclusive when minInclusive), max: largest allowed
+  const numberRule = (label, { min = 0, minInclusive = true, max, unit = "", required: isRequiredFlag = true, rangeMessage } = {}) => custom((value) => {
+    const text = inchPart(value);
+    if (!text) return isRequiredFlag ? `${label} is required.` : null;
+    if (!/^\d+(\.\d{1,2})?$/.test(text)) return `${label} must be a number with up to 2 decimals.`;
+    const n = Number(text);
+    if (rangeMessage && ((minInclusive ? n < min : n <= min) || (max !== undefined && n > max))) return rangeMessage;
+    if (minInclusive ? n < min : n <= min) return minInclusive ? `${label} must be ${min} or more.` : `${label} must be more than ${min}.`;
+    if (max !== undefined && n > max) return `${label} can be at most ${max}${unit ? ` ${unit}` : ""}.`;
     return null;
   });
+  // The server converts inches to mm and refuses more than 10000 mm
+  const MAX_PLATE_INCH = 393.7;
+
+  const sizeBox = (isPlateMaking) => (isPlateMaking ? "Plate" : "Box");
 
   // Centralized validation using useFormValidation hook
   // machineIdentifier is required only for new records, optional for existing ones
   // Validation rules are conditional based on machine type
-  const { validate, errors: validationErrors } = useFormValidation({
+  const { validate, clearError, errors: validationErrors } = useFormValidation({
     rules: {
-      machineIdentifier: [maxLength(100)],
-      machineName: id ? [maxLength(100)] : [required("Machine Name is required."), minLength(2), maxLength(100)],
+      machineIdentifier: [maxLength(100, "Maximum 100 characters allowed.")],
+      machineName: [required("Machine Name is required."), maxLength(100, "Maximum 100 characters allowed."), noEmojis],
       machineType: [required("Machine Type is required.")],
-      underDepartment: [required("Department List is required."), noEmojis],
-      machineSpeed: [required("Machine Speed is required."), maxLength(25)],
+      underDepartment: [required("Department List is required.")],
+      machineSpeed: [
+        required("Machine Speed is required."),
+        custom((value) => {
+          const text = String(value ?? "").trim();
+          if (!text) return null;
+          const n = Number(text);
+          return /^\d+$/.test(text) && n >= 1 && n <= 100000 ? null : "Machine Speed is a whole number from 1 to 1,00,000.";
+        }),
+      ],
       // For Printing and Coating machines: plate size fields are required
       ...(isPrintingOrCoating ? {
-        plateSizeLength: [required("Plate Size is required."), numericWithFormat(5, "Plate Size Length")],
-        plateSizeWidth: [required("Plate Size is required."), numericWithFormat(5, "Plate Size Width")],
+        plateSizeLength: [numberRule("Plate Size length", { min: 0, minInclusive: false, max: MAX_PLATE_INCH, unit: "inches" })],
+        plateSizeWidth: [numberRule("Plate Size width", { min: 0, minInclusive: false, max: MAX_PLATE_INCH, unit: "inches" })],
       } : {}),
       // Gripper - not required for Plate making, die cutting, lamination, pasting machines
       ...(!hidePlateTypeAndGripper ? {
-        gripper: [required("Gripper is required."), numericWithFormat(5, "Gripper")],
+        gripper: [numberRule("Gripper", { min: 0, max: MAX_PLATE_INCH, unit: "inches" })],
       } : {}),
-      makeReadyTime: [required("Make Ready Time is required."), numericWithFormat(5, "Make Ready Time")],
-      jobChangeOverTime: [required("Job Change Over Time is required."), numericWithFormat(5, "Job Change Over Time")],
-      costPerHour: [required("Cost Per Hour is required."), maxLength(10)],
-      capacityHoursPerDay: [required("Hours A Day is required."), custom((value) => (Number(value) > 0 && Number(value) <= 24 ? null : "More than 0 and at most 24 hours"))],
-      maximumSheetSizeLength: isPastingMachine 
-        ? [numericWithFormat(5, "Maximum Box Size", false)]
-        : [required(`Maximum ${isPlateMakingMachine ? "Plate" : "Box"} Size is required.`), numericWithFormat(5, `Maximum ${isPlateMakingMachine ? "Plate" : "Box"} Size Length`)],
+      makeReadyTime: [numberRule("Make Ready Time", { min: 0, max: 1440, unit: "minutes" })],
+      jobChangeOverTime: [numberRule("Job Change Over Time", { min: 0, max: 1440, unit: "minutes" })],
+      costPerHour: [numberRule("Cost Per Hour", { min: 0, max: 999999999 })],
+      capacityHoursPerDay: [numberRule("Hours A Day", { min: 0, minInclusive: false, max: 24, unit: "hours", rangeMessage: "More than 0 and at most 24 hours" })],
+      maximumSheetSizeLength: [numberRule(`Maximum ${sizeBox(isPlateMakingMachine)} Size${isPastingMachine ? "" : " length"}`, { min: 0, minInclusive: false, max: 200, unit: "inches", required: !isPastingMachine })],
       ...(isPastingMachine ? {} : {
-        maximumSheetSizeWidth: [required(`Maximum ${isPlateMakingMachine ? "Plate" : "Box"} Size is required.`), numericWithFormat(5, `Maximum ${isPlateMakingMachine ? "Plate" : "Box"} Size Width`)]
+        maximumSheetSizeWidth: [numberRule(`Maximum ${sizeBox(isPlateMakingMachine)} Size width`, { min: 0, minInclusive: false, max: 200, unit: "inches" })],
       }),
-      minimumSheetSizeLength: isPastingMachine
-        ? [numericWithFormat(5, "Minimum Box Size", false)]
-        : [required(`Minimum ${isPlateMakingMachine ? "Plate" : "Box"} Size is required.`), numericWithFormat(5, `Minimum ${isPlateMakingMachine ? "Plate" : "Box"} Size Length`)],
+      minimumSheetSizeLength: [
+        numberRule(`Minimum ${sizeBox(isPlateMakingMachine)} Size${isPastingMachine ? "" : " length"}`, { min: 0, minInclusive: false, max: 200, unit: "inches", required: !isPastingMachine }),
+        custom((value, data) => {
+          const small = Number(inchPart(value));
+          const large = Number(inchPart(data?.maximumSheetSizeLength));
+          return small && large && small > large ? "The smallest size must not be above the largest." : null;
+        }),
+      ],
       ...(isPastingMachine ? {} : {
-        minimumSheetSizeWidth: [required(`Minimum ${isPlateMakingMachine ? "Plate" : "Box"} Size is required.`), numericWithFormat(5, `Minimum ${isPlateMakingMachine ? "Plate" : "Box"} Size Width`)]
+        minimumSheetSizeWidth: [
+          numberRule(`Minimum ${sizeBox(isPlateMakingMachine)} Size width`, { min: 0, minInclusive: false, max: 200, unit: "inches" }),
+          custom((value, data) => {
+            const small = Number(inchPart(value));
+            const large = Number(inchPart(data?.maximumSheetSizeWidth));
+            return small && large && small > large ? "The smallest size must not be above the largest." : null;
+          }),
+        ],
       }),
-      status: [required("Status is required.")],
+      serialNumber: [maxLength(100, "Maximum 100 characters allowed."), noEmojis],
+      calibrationDueOn: [
+        custom((value, data) => (value && data?.lastCalibratedOn && value < data.lastCalibratedOn ? "The next calibration can't be before the last one." : null)),
+      ],
     },
     data: machine,
   });
@@ -248,12 +276,19 @@ export default function MachineUpdateForm({ id: propId, isReadOnly = false, onCl
 
   const isDirty = id ? !isEqual(machine, initialMachine) : true;
 
+  // The red message of a box the person is correcting goes (the rule's own and a server message)
+  const clearField = (field) => {
+    clearError(field);
+    setErrors((prev) => (prev[field] ? { ...prev, [field]: "" } : prev));
+  };
+
   const handleChange = (field, value) => {
     // Allow only the inch part to be typed
     setMachine((prev) => ({
       ...prev,
       [field]: value,
     }));
+    clearField(field);
   };
 
   const handleBlur = (field) => {
@@ -304,6 +339,8 @@ export default function MachineUpdateForm({ id: propId, isReadOnly = false, onCl
       ...data,
       // No code typed: the platform gives the next one (a name with spaces is no code)
       machineIdentifier: data.machineIdentifier || undefined,
+      machineName: String(data.machineName || "").trim(),
+      serialNumber: String(data.serialNumber || "").trim(),
       // A new machine with none chosen takes its type's usual processes
       operationKinds: !id && !(data.operationKinds || []).length ? undefined : data.operationKinds,
       status: Number(data.status),
@@ -313,7 +350,28 @@ export default function MachineUpdateForm({ id: propId, isReadOnly = false, onCl
       showSuccess("Success", msg);
       navigate(-1, { replace: true });
     },
-    onError: (msg) => showError("Error", msg),
+    onError: (msg) => {
+      // A refusal that belongs to one box is shown under it, not as a toast
+      const text = String(msg || "");
+      const own = [
+        [/is already called|needs a name|name is at most/i, "machineName"],
+        [/speed/i, "machineSpeed"],
+        [/make-?ready/i, "makeReadyTime"],
+        [/change-?over/i, "jobChangeOverTime"],
+        [/cost/i, "costPerHour"],
+        [/hours/i, "capacityHoursPerDay"],
+        [/plate size/i, "plateSizeLength"],
+        [/gripper/i, "gripper"],
+        [/smallest sheet width|largest sheet width/i, "minimumSheetSizeWidth"],
+        [/smallest sheet|largest sheet|sheet length|sheet width/i, "minimumSheetSizeLength"],
+        [/calibration/i, "calibrationDueOn"],
+      ].find(([re]) => re.test(text));
+      if (own) {
+        setErrors((prev) => ({ ...prev, [own[1]]: text }));
+        return;
+      }
+      showError("Error", text);
+    },
   });
 
   const handleSubmit = () => submit(machine);
@@ -332,20 +390,10 @@ export default function MachineUpdateForm({ id: propId, isReadOnly = false, onCl
               <CustomFormLabel>Machine Name</CustomFormLabel>
               <CustomInput
                 placeholder="Enter Machine Name"
-                value={machine.machineName || machine.machineIdentifier || ""}
+                value={machine.machineName || ""}
                 isReadOnly={isReadOnly}
-                onChange={(e) => {
-                  if (e.target.value.length <= 100) {
-                    setMachine({
-                      ...machine,
-                      machineName: e.target.value,
-                    });
-                  }
-                }}
-                collection={"machine"}
-                validationField={"machineName"}
-                validationValue={machine.machineName || machine.machineIdentifier}
-                objectId={id}
+                maxLength={100}
+                onChange={(e) => handleChange("machineName", e.target.value)}
                 style={{ height: "1.5rem", fontSize: "0.75rem" }}
               />
               {mergedErrors.machineName && (
@@ -359,17 +407,23 @@ export default function MachineUpdateForm({ id: propId, isReadOnly = false, onCl
                 value={machine.machineType || ""}
                 isReadOnly={isReadOnly}
                 onChange={(e) => {
-                  setMachine({
-                    ...machine,
-                    machineType: e.target.value,
-                  });
+                  const type = e.target.value;
+                  const lower = type.toLowerCase();
+                  // Boxes the new type does not show are emptied (they were still sent and saved)
+                  setMachine((prev) => ({
+                    ...prev,
+                    machineType: type,
+                    ...(["printing machine", "coating machine"].includes(lower) ? {} : { plateSizeLength: "", plateSizeWidth: "" }),
+                    ...(["plate making machine", "die cutting machine", "lamination machine", "pasting machine"].includes(lower) ? { gripper: "" } : {}),
+                  }));
+                  clearField("machineType");
                 }}
               >
                 <option value="Printing Machine">Printing Machine</option>
                 <option value="Plate Making Machine">Plate Making Machine</option>
                 <option value="Die Cutting Machine">Die Cutting Machine</option>
                 <option value="Lamination Machine">Lamination Machine</option>
-                <option value="Pesting Machine">Pesting Machine</option>
+                <option value="Pasting Machine">Pasting Machine</option>
                 <option value="Coating Machine">Coating Machine</option>
               </CustomSelect>
               {mergedErrors.machineType && (
@@ -389,7 +443,7 @@ export default function MachineUpdateForm({ id: propId, isReadOnly = false, onCl
                       isReadOnly={isReadOnly}
                       onChange={(e) => {
                         const val = e.target.value.replace(/[^0-9.]/g, "");
-                        if (val.length <= 5) {
+                        if (val.length <= 7) {
                           handleChange("plateSizeLength", val);
                         }
                       }}
@@ -406,7 +460,7 @@ export default function MachineUpdateForm({ id: propId, isReadOnly = false, onCl
                       isReadOnly={isReadOnly}
                       onChange={(e) => {
                         const val = e.target.value.replace(/[^0-9.]/g, "");
-                        if (val.length <= 5) {
+                        if (val.length <= 7) {
                           handleChange("plateSizeWidth", val);
                         }
                       }}
@@ -429,10 +483,7 @@ export default function MachineUpdateForm({ id: propId, isReadOnly = false, onCl
                 isReadOnly={isReadOnly}
                 isDisabled={isReadOnly}
                 onChange={(e) => {
-                  setMachine({
-                    ...machine,
-                    underDepartment: e.target.value,
-                  });
+                  handleChange("underDepartment", e.target.value);
                 }}
               >
                 {departments?.map((dept) => (
@@ -455,18 +506,11 @@ export default function MachineUpdateForm({ id: propId, isReadOnly = false, onCl
                 value={machine.machineSpeed}
                 isReadOnly={isReadOnly}
                 onChange={(e) => {
-                  const val = e.target.value.replace(/[^0-9./]/g, "");
-                  if (val.length <= 25) {
-                    setMachine({
-                      ...machine,
-                      machineSpeed: val,
-                    });
+                  const val = e.target.value.replace(/[^0-9]/g, "");
+                  if (val.length <= 6) {
+                    handleChange("machineSpeed", val);
                   }
                 }}
-                collection={"machine"}
-                validationField={"machineSpeed"}
-                validationValue={machine.machineSpeed}
-                objectId={id}
                 style={{ height: "1.5rem", fontSize: "0.75rem" }}
               />
               {mergedErrors.machineSpeed && (
@@ -491,7 +535,7 @@ export default function MachineUpdateForm({ id: propId, isReadOnly = false, onCl
             {id && (
               <FormControl>
                 <CustomFormLabel>Operators</CustomFormLabel>
-                <Text fontSize="0.75rem" data-testid="machine-operators" title="Set on Manufacturing › Setup › Employees">
+                <Text fontSize="0.75rem" data-testid="machine-operators">
                   {operators === null ? "…" : operators.length ? operators.map((p) => p.name).join(", ") : "No one yet (Setup › Employees)"}
                 </Text>
               </FormControl>
@@ -507,16 +551,12 @@ export default function MachineUpdateForm({ id: propId, isReadOnly = false, onCl
                   isReadOnly={isReadOnly}
                   onChange={(e) => {
                     const val = e.target.value.replace(/[^0-9.]/g, "");
-                    if (val.length <= 5) {
+                    if (val.length <= 7) {
                       handleChange("gripper", val);
                     }
                   }}
                   onBlur={() => handleBlur("gripper")}
                   onFocus={() => handleFocus("gripper")}
-                  collection="machine"
-                  validationField="gripper"
-                  validationValue={machine.gripper}
-                  objectId={id}
                   style={{ height: "1.5rem", fontSize: "0.75rem" }}
                 />
                 {mergedErrors.gripper && (
@@ -533,17 +573,10 @@ export default function MachineUpdateForm({ id: propId, isReadOnly = false, onCl
                 isReadOnly={isReadOnly}
                 onChange={(e) => {
                   const val = e.target.value.replace(/[^0-9.]/g, "");
-                  if (val.length <= 5) {
-                    setMachine({
-                      ...machine,
-                      makeReadyTime: val,
-                    });
+                  if (val.length <= 7) {
+                    handleChange("makeReadyTime", val);
                   }
                 }}
-                collection={"machine"}
-                validationField={"makeReadyTime"}
-                validationValue={machine.makeReadyTime}
-                objectId={id}
                 style={{ height: "1.5rem", fontSize: "0.75rem" }}
               />
               {mergedErrors.makeReadyTime && (
@@ -560,17 +593,10 @@ export default function MachineUpdateForm({ id: propId, isReadOnly = false, onCl
                 isReadOnly={isReadOnly}
                 onChange={(e) => {
                   const val = e.target.value.replace(/[^0-9.]/g, "");
-                  if (val.length <= 5) {
-                    setMachine({
-                      ...machine,
-                      jobChangeOverTime: val,
-                    });
+                  if (val.length <= 7) {
+                    handleChange("jobChangeOverTime", val);
                   }
                 }}
-                collection={"machine"}
-                validationField={"jobChangeOverTime"}
-                validationValue={machine.jobChangeOverTime}
-                objectId={id}
                 style={{ height: "1.5rem", fontSize: "0.75rem" }}
               />
               {mergedErrors.jobChangeOverTime && (
@@ -584,35 +610,30 @@ export default function MachineUpdateForm({ id: propId, isReadOnly = false, onCl
                 value={machine.costPerHour}
                 isReadOnly={isReadOnly}
                 onChange={(e) => {
-                  const val = e.target.value.replace(/[^0-9./]/g, "");
-                  if (val.length <= 10) {
-                    setMachine({
-                      ...machine,
-                      costPerHour: val,
-                    });
+                  const val = e.target.value.replace(/[^0-9.]/g, "");
+                  if (val.length <= 12) {
+                    handleChange("costPerHour", val);
                   }
                 }}
-                collection={"machine"}
-                validationField={"costPerHour"}
-                validationValue={machine.costPerHour}
-                objectId={id}
                 style={{ height: "1.5rem", fontSize: "0.75rem" }}
               />
               {mergedErrors.costPerHour && (
                 <FormErrorMessage>{mergedErrors.costPerHour}</FormErrorMessage>
               )}
             </FormControl>
-            <FormControl>
+            <FormControl isInvalid={mergedErrors.serialNumber}>
               <CustomFormLabel>Serial Number</CustomFormLabel>
-              <CustomInput placeholder="Enter Serial Number" value={machine.serialNumber || ""} isReadOnly={isReadOnly} onChange={(e) => setMachine({ ...machine, serialNumber: e.target.value })} style={{ height: "1.5rem", fontSize: "0.75rem" }} />
+              <CustomInput placeholder="Enter Serial Number" value={machine.serialNumber || ""} isReadOnly={isReadOnly} maxLength={100} onChange={(e) => handleChange("serialNumber", e.target.value)} style={{ height: "1.5rem", fontSize: "0.75rem" }} />
+              {mergedErrors.serialNumber && <FormErrorMessage>{mergedErrors.serialNumber}</FormErrorMessage>}
             </FormControl>
             <FormControl>
               <CustomFormLabel>Last Calibrated</CustomFormLabel>
-              <Input size="sm" type="date" aria-label="Last Calibrated" value={machine.lastCalibratedOn || ""} isReadOnly={isReadOnly} onChange={(e) => setMachine({ ...machine, lastCalibratedOn: e.target.value })} style={{ height: "1.5rem", fontSize: "0.75rem" }} />
+              <Input size="sm" type="date" aria-label="Last Calibrated" value={machine.lastCalibratedOn || ""} isReadOnly={isReadOnly} onChange={(e) => { handleChange("lastCalibratedOn", e.target.value); clearField("calibrationDueOn"); }} style={{ height: "1.5rem", fontSize: "0.75rem" }} />
             </FormControl>
-            <FormControl>
+            <FormControl isInvalid={mergedErrors.calibrationDueOn}>
               <CustomFormLabel>Next Calibration Due</CustomFormLabel>
-              <Input size="sm" type="date" aria-label="Next Calibration Due" value={machine.calibrationDueOn || ""} isReadOnly={isReadOnly} onChange={(e) => setMachine({ ...machine, calibrationDueOn: e.target.value })} style={{ height: "1.5rem", fontSize: "0.75rem" }} />
+              <Input size="sm" type="date" aria-label="Next Calibration Due" value={machine.calibrationDueOn || ""} isReadOnly={isReadOnly} onChange={(e) => handleChange("calibrationDueOn", e.target.value)} style={{ height: "1.5rem", fontSize: "0.75rem" }} />
+              {mergedErrors.calibrationDueOn && <FormErrorMessage>{mergedErrors.calibrationDueOn}</FormErrorMessage>}
             </FormControl>
             <FormControl isRequired isInvalid={mergedErrors.capacityHoursPerDay}>
               <CustomFormLabel>Hours A Day</CustomFormLabel>
@@ -622,11 +643,8 @@ export default function MachineUpdateForm({ id: propId, isReadOnly = false, onCl
                 isReadOnly={isReadOnly}
                 onChange={(e) => {
                   const val = e.target.value.replace(/[^0-9.]/g, "");
-                  if (val.length <= 5) {
-                    setMachine({
-                      ...machine,
-                      capacityHoursPerDay: val,
-                    });
+                  if (val.length <= 7) {
+                    handleChange("capacityHoursPerDay", val);
                   }
                 }}
                 style={{ height: "1.5rem", fontSize: "0.75rem" }}
@@ -646,7 +664,7 @@ export default function MachineUpdateForm({ id: propId, isReadOnly = false, onCl
                     isReadOnly={isReadOnly}
                     onChange={(e) => {
                       const val = e.target.value.replace(/[^0-9.]/g, "");
-                      if (val.length <= 5) {
+                      if (val.length <= 7) {
                         handleChange("maximumSheetSizeLength", val);
                       }
                     }}
@@ -668,7 +686,7 @@ export default function MachineUpdateForm({ id: propId, isReadOnly = false, onCl
                     isReadOnly={isReadOnly}
                     onChange={(e) => {
                       const val = e.target.value.replace(/[^0-9.]/g, "");
-                      if (val.length <= 5) {
+                      if (val.length <= 7) {
                         handleChange("minimumSheetSizeLength", val);
                       }
                     }}
@@ -694,7 +712,7 @@ export default function MachineUpdateForm({ id: propId, isReadOnly = false, onCl
                         isReadOnly={isReadOnly}
                         onChange={(e) => {
                           const val = e.target.value.replace(/[^0-9.]/g, "");
-                          if (val.length <= 5) {
+                          if (val.length <= 7) {
                             handleChange("maximumSheetSizeLength", val);
                           }
                         }}
@@ -711,7 +729,7 @@ export default function MachineUpdateForm({ id: propId, isReadOnly = false, onCl
                         isReadOnly={isReadOnly}
                         onChange={(e) => {
                           const val = e.target.value.replace(/[^0-9.]/g, "");
-                          if (val.length <= 5) {
+                          if (val.length <= 7) {
                             handleChange("maximumSheetSizeWidth", val);
                           }
                         }}
@@ -737,7 +755,7 @@ export default function MachineUpdateForm({ id: propId, isReadOnly = false, onCl
                         isReadOnly={isReadOnly}
                         onChange={(e) => {
                           const val = e.target.value.replace(/[^0-9.]/g, "");
-                          if (val.length <= 5) {
+                          if (val.length <= 7) {
                             handleChange("minimumSheetSizeLength", val);
                           }
                         }}
@@ -754,7 +772,7 @@ export default function MachineUpdateForm({ id: propId, isReadOnly = false, onCl
                         isReadOnly={isReadOnly}
                         onChange={(e) => {
                           const val = e.target.value.replace(/[^0-9.]/g, "");
-                          if (val.length <= 5) {
+                          if (val.length <= 7) {
                             handleChange("minimumSheetSizeWidth", val);
                           }
                         }}
@@ -770,12 +788,6 @@ export default function MachineUpdateForm({ id: propId, isReadOnly = false, onCl
                 </FormControl>
               </>
             )}
-            <StatusSelect
-              formData={machine}
-              setFormData={setMachine}
-              errors={mergedErrors}
-              isReadOnly={isReadOnly}
-            />
             {id && (
               <CreatedInfoFields
                 createdAt={machine.createdAt}
