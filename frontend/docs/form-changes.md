@@ -896,6 +896,469 @@ Files: `modules/process_approval/pages/CoatingPlateUpdateForm.jsx`, `CoatingPlat
 - **Safety check done:** real Chrome: a save shows the teal "Updated successfully" at the top right and "Completed with warnings" in orange below it; 22 specs (order, booking, art work, job sheet, gang jobs, process pages, paper picker, home) pass.
 - **Note:** at the top right a toast sits over the top bar (the user's name, the page's Create button) for its 3 to 10 seconds, as in the original.
 
+## Masters: Users (list and form)
+
+(Files: `modules/auth/pages/User/UserUpdateForm.jsx`, `User.jsx`, `DirectLoginButton.jsx`, shared `modals/CustomModel.jsx`.)
+
+### 1. The temporary password is shown once after Create
+
+- **Before:** the server made a password for the new user and answered it once, but no screen showed it; the admin never learned the login details.
+- **After:** after Create a small popup "User created" shows the user name and the password with a **Copy Password** button; Close returns to the list. The password is shown only at this moment.
+- **Safety check done:** Create in Chrome shows the popup (`pwcase_sales901` and the password); the success toast still appears.
+
+### 2. Editing a deactivated user was blocked silently
+
+- **Before:** the form asked for a Status that is never shown ("Status is required."), so saving any deactivated user failed with no visible message.
+- **After:** the hidden Status rule is gone; the saved status is sent back unchanged.
+
+### 3. "Add New Department / Designation" works like the other dropdowns
+
+- **Before:** a fake first option with an emoji; the popup closed at once, a refused name (duplicate) only said "Failed to create department", and the new item was neither listed nor chosen.
+- **After:** the standard "➕ Add New ..." row at the bottom of the list (`onAddNew`); the list refreshes and the new item is **selected**; a refused name stays in the popup with the server's words under the box ("Department Sales already exists"). Picking a value clears its red message.
+- **Shared change:** `CustomModel` lets the caller answer with a message (the popup then stays open and shows it); callers that answer nothing behave as before.
+
+### 4. Name: curly quotes and dashes are ordinary text; spaces only is caught
+
+- **Before:** `O’Neil` and `A–B C` were refused as "Emojis" (the old wide pattern, here and in the Add New popup); a name of only spaces went to the server and came back as a toast.
+- **After:** only real emoji are refused (`\p{Extended_Pictographic}`); the name is trimmed first, so spaces only shows "Name is required." under the field. The "name already exists" check on this box is gone (the server allows two users with one name).
+
+### 5. Email: short endings, spaces, capitals
+
+- **Before:** `a@b.in`, `.co`, `.io` were refused (ending had to be 3+ letters); `a..b@x.com` passed and came back as a toast; a trailing space failed.
+- **After:** a proper address pattern (ending 2+ letters, no double dots); trimmed and sent in lower case.
+
+### 6. Mobile Number matches the server
+
+- **Before:** `++++++++++` and `0123456789` passed the check by length alone; spaces went to the server untrimmed.
+- **After:** optional leading `+`, digits with spaces, 10 to 15 digits, else "Enter a valid mobile number (10 to 15 digits)."; trimmed and spaces tidied before sending. The required message now reads "Mobile Number is required." like its label.
+
+### 7. A user with several roles keeps them
+
+- **Before:** the form loaded only the first role, so saving removed the others.
+- **After:** all roles are kept until a role is picked here (the box shows the first).
+
+### 8. Clean-up
+
+- Dead rules removed (unreachable length / "only one role" / hidden User Name length checks), the commented-out block, unused imports; messages end with a full stop.
+- User list: the delete text now says "This user will be deactivated and can no longer sign in. Do you want to proceed?" and the toggle reads "Deactivated" (it always showed deactivated users). Direct Login is also hidden for a deactivated user; its header comment now matches the code.
+
+- **Safety check done:** Chrome on the Create form: O’Neil created; `Het 🙂` refused; `   ` inline; `12345` and `++++++++++` refused; `+91 98765 43210`, `a@b.in`, ` MIXED@Example.COM ` created; `a..b@x.com` inline; duplicate department shown in the popup; Tab leaves the open Role list for Mobile Number. Specs create-forms (known PO failure only), own-rights, organisation, floor-masters, home pass.
+
+### 9. Users: Cancel is now "Deactivate", and a deactivated user can be activated from the list
+
+- **Before:** the row action was called Cancel (popup "Cancel This Record", "Reason for deletion", reasons about records created twice); a deactivated user still showed the Cancel icon and could only be brought back from Cancelled Records.
+- **After:** the icon says **Deactivate**; the popup is "Deactivate This User" with the button **Deactivate**, "Reason for deactivation:" and user reasons (Left the company, Role changed, On leave, Account no longer needed, Other). A deactivated user (in the **Deactivated** list) shows a green **Activate** icon instead and one click makes them active at once (toast "User activated"); the Deactivate icon is hidden on rows that are not active.
+- **Only for users:** other pages keep the Cancel / Delete wording.
+- **Safety check done:** real Chrome: Deactivate → row moves to the Deactivated list; Activate → row leaves it, toast shown. own-rights and list-filters specs pass.
+
+---
+
+### 10. Users: a second user with the same email is refused; the "already exists" warning now shows
+
+- **Before:** two users could be created with one email (`dupcase@example.com` twice, both "Created successfully"). The "already exists" check on leaving a box was built in (`CustomInput`) but never showed: the server answers 200 with `status:false` and the box only looked for an error status. This held for every box that uses it (User, Role, Department, Designation names).
+- **After:**
+  - **Email:** leaving the box, or pressing Create / Update, asks the server; a used email shows **"This email is already used by another user."** under the field and nothing is sent. Capitals and spaces are ignored (`  DupCase@Example.com ` is the same email); a user's own email on Edit is not a duplicate.
+  - **Mobile Number:** leaving the box shows "This mobile number is already used by another user." as a warning only (family members may share a number); Save still works.
+  - **All boxes with this check:** the server's words ("name already exists in role") now show as intended.
+- **Shared change:** `CustomInput` reads `status:false` as "taken" and takes an optional `duplicateMessage`.
+- **Edit form tested in Chrome:** opens with the saved name, user name (read-only), mobile, email (lower case), department and role; Update starts disabled; empty Name / Mobile / Email show the three "is required." messages and nothing is sent; changing name, mobile and email saves ("Updated successfully") and the server holds the new values; a deactivated user can be edited and stays deactivated; another user's email is refused.
+- **Safety check done:** create-forms (known PO failure only), organisation, floor-masters, home, own-rights, list-filters pass.
+
+## Masters: Department (list and form)
+
+(Files: `modules/master/pages/Department/Department.jsx`, `DepartmentUpdateForm.jsx`; shared `hooks/useDuplicateCheck.js`, `Admin/components/ActivateRowButton.jsx`, `utils/dataUtils.js` (`formatName`), `utils/validationRules.js` (`noEmoji`).)
+
+### 1. Typing silently changed the name
+
+- **Before:** the Name box deleted, as you typed, every character in a wide range: `Plant’s Team` became `Plants Team`, `A–B` became `Ab`, and an emoji just vanished, so the saved name was not what the person typed.
+- **After:** nothing is deleted while typing. A real emoji is refused with "Emojis are not allowed." under the box; curly quotes, dashes, `&`, brackets and digits are kept. The emoji check (`noEmoji`, shared) now looks for real emoji only.
+
+### 2. A second department with the same name is refused inline (no error toast)
+
+- **Before:** saving `Sales` again went to the server and came back as a red error toast "Department Sales already exists"; the box under it said "name already exists in department" in different words (only after the shared warning fix).
+- **After:** leaving the box or pressing Create / Update shows **"This department already exists."** under Name and nothing is sent; capitals and spaces are ignored (`  sales ` is `Sales`). It also works on Edit (changing `Packing` to `Sales`).
+- **Shared:** one helper `useDuplicateCheck` (Users uses it for the email too).
+
+### 3. Name rules
+
+- Spaces only: "Name is required." (the name is trimmed before it is sent); more than 50: "Maximum 50 characters allowed."; the red message goes as soon as the person types again. The unreachable "Status is required." rule on a hidden field is removed.
+
+### 4. Apostrophes no longer capitalise the next letter (all name boxes)
+
+- **Before:** `Plant's` became `Plant'S`.
+- **After:** `Plant's`, `O’neil` (a letter right after an apostrophe stays small). Shared `formatName`, so every name box that capitalises words gets this.
+
+### 5. Cancel is "Deactivate", with Activate on a deactivated row (same as Users)
+
+- **Before:** "Cancel" icon and popup ("Cancel This Record", "Reason for deletion", reasons about records created twice); the toggle read "Deleted"; the delete text said it "will cause errors in the backend". The server never deletes a department: it makes it inactive.
+- **After:** Deactivate icon, popup "Deactivate This Department", "Reason for deactivation:" with department reasons (No longer used, Replaced by another department, Created by mistake, Other); toggle **Deactivated**; a deactivated row shows the green **Activate** icon (toast "Department activated"); Deactivate is hidden on rows that are not active.
+- **Shared:** `ActivateRowButton` (Users now uses it too); the Deactivate wording is shared by Users, Department and Designation.
+
+- **Safety check done:** real Chrome: create `Q… Plant’s Team`, `A–B`, `R&D (2)`, digits, two spaces saved as typed; emoji refused; `Sales` / ` sales ` refused inline with no request; edit opens with the name (Update disabled until a change), duplicate refused, rename saved; Deactivate → row in the Deactivated list → Activate → gone from it. Specs create-forms (known PO failure only), organisation, floor-masters, home, list-filters, own-rights, product-specs, customer-pos pass.
+
+---
+
+## Masters: Designation (list and form)
+
+(Files: `modules/master/pages/Designation/Designation.jsx`, `DesignationUpdateForm.jsx`.) The same page as Department, so the same fixes, in the same words with "designation":
+
+1. **Typing no longer changes the name** (`Plant’s Team`, `A–B`, `R&D (2)` are kept; a real emoji is refused with "Emojis are not allowed.").
+2. **A second designation with the same name is refused inline** ("This designation already exists."; capitals and spaces ignored; on Create, Update and when leaving the box; nothing is sent, no error toast).
+3. **Name rules:** spaces only = "Name is required." (name trimmed before sending); over 50 = "Maximum 50 characters allowed."; the red message goes when the person types again; the hidden "Status is required." rule is removed.
+4. **Cancel is "Deactivate"** (popup "Deactivate This Designation", reasons: No longer used, Replaced by another designation, Created by mistake, Other), the toggle reads **Deactivated**, and a deactivated row has the green **Activate** icon (toast "Designation activated").
+- **Safety check done:** real Chrome: names saved as typed; emoji refused; `Sales` / ` sales ` refused inline with no request; edit opens with the name, duplicate refused, rename saved; Deactivate → Deactivated list → Activate. The shared specs listed under Department pass (nothing shared changed after them).
+
+---
+
+## Masters: Supplier (list and form)
+
+(Files: `modules/master/pages/Supplier/Supplier.jsx`, `SupplierUpdateForm.jsx` (also the Add New Supplier popup `SupplierFormModal`, which is this same form), `Admin/routesRegistry.js`.)
+
+### 1. The list had no Create button
+
+- **Before:** the page asked for the right `supplier_create`, but the server gives that right to a user under the name `vendor_create` (a vendor is a supplier of tooling: one master), so nobody saw Create; the Create and Edit pages asked for the same names.
+- **After:** either name works (`supplier_*` or `vendor_*`) for the Create button, Edit, Deactivate and the three pages. Checked in Chrome: Create is back.
+
+### 2. A supplier could not be created without a GST No, and nothing said so
+
+- **Before:** GST Registration shows "Registered (regular)" by default, but the default was not sent; skipping the GST step and saving gave a red error toast "A registered supplier needs its GSTIN". A wrong last character of a GST No also came back only as a toast.
+- **After:** inline under **GST No**: "GST No is required for this GST Registration. Choose Unregistered if the supplier has none." for Registered / Composition / SEZ; "An unregistered or overseas supplier has no GST No: remove it or change the GST Registration." for the other two; a wrong last (check) character is caught ("The last character of this GST No is wrong: check it for a typing mistake."); the PAN must be the one inside the GST No ("The PAN must be the one inside the GST No (AAACC1206D)."). Changing GST Registration clears the message.
+- **Also:** typing a GST No no longer erases a PAN typed before; a PAN is made capital and 10 characters as you type (lower case was refused).
+
+### 3. Names and text
+
+- **Before:** `O’Neil – Sons` was refused as an "Emoji"; emoji in Name, Mailing Name, addresses and Payment Terms were silently deleted; a Supplier Name of only spaces went to the server (toast "A supplier needs a name"); Concern Person Name deleted `. , & ( ) ' / -` as you typed although the rule allows them (`R. Shah & Co`, `Ravi O’Neil` could not be typed).
+- **After:** only real emoji are refused, with "Emojis are not allowed." under the box (nothing is deleted while typing); the name is trimmed first ("Supplier Name is required." for spaces); Concern Person Name keeps letters of any language and `. , & ( ) ' ’ / -`.
+
+### 4. Email, phone, pincode, website
+
+- **Email / Concern Person Email:** `x@b.in` (ending of 2 letters) is accepted; `a..b@x.com` is refused inline; trimmed and saved in lower case.
+- **Phone No. / Concern Person Phone No:** the server's rule: optional `+`, digits, spaces and `-`, 6 to 20 characters (`079-2550-1234`, `+91 98765 43210` accepted; `1` refused inline: "Enter a valid phone number (6 to 20 digits; spaces and - allowed)."). Before, `-` was deleted as you typed, the length stopped at 15 and `1` went to the server.
+- **WhatsApp Number:** a leading `-` or letters-like input is refused inline too.
+- **Pincode:** cannot start with 0 ("Pincode must be 6 digits and cannot start with 0."); before, it passed here and failed on the server. Choosing a State no longer wipes a pincode typed before it (a pincode the lookup does not know is typed first, then the State is chosen).
+- **Website:** message ends with a full stop.
+
+### 5. The Address box is gone; inactive suppliers can be edited
+
+- **Before:** the form had Office Address, Factory Address and a third **Address**; the server keeps Office Address and throws the third away. A deactivated supplier could not be updated at all (a hidden Status was "required" and the form silently did nothing).
+- **After:** the third box is removed; the hidden Status rule is removed; Update works on an inactive supplier (it stays inactive).
+
+### 6. Smaller clean-ups
+
+- Messages end with a full stop; a red message goes as soon as the person types in that box (it stayed before in Supplier Name, Phone, Office Address, PAN, Website, Item Type and State / City); unused Supplier ID properties and the Supplier ID rule (the box is read-only, no star), dead "already exists" checks (the server does not know suppliers there), unused code removed; the duplicate **GST** message shows inline only (no extra toast). The "may already exist" popup (similar name / phone / email / PAN) is unchanged.
+- Spaces are trimmed and the places' codes are not sent (the server keeps names).
+
+### 7. List
+
+- **Before:** toggle "Deleted"; delete text "will cause errors in the backend"; Cancel on a supplier (it only deactivates); search by name and email only.
+- **After:** same as Users / Department: **Deactivate** icon and popup ("Deactivate This Supplier", reasons: No longer supplies us, Merged with another supplier, Created by mistake, Other), toggle **Deactivated**, green **Activate** icon on a deactivated row (re-checks the GST No on the server), and search also by Supplier ID (code) and GST No.
+
+- **Safety check done:** real Chrome: all of the above on Create (Registered with a valid GST: created; the same GST again: refused inline; unregistered with GST refused; names, emails, phones, pincode, PAN, website cases), Edit (opens with the saved values, Update disabled until a change, rename saved), Deactivate → Deactivated list → edit an inactive supplier (saved) → Activate. Specs zz-screen-sweep, rfq, create-forms (known PO failure only), own-rights, list-filters, po-edit pass; supplier-links `return link` fails because the server answers "The supplier's return page is not on the platform yet" (a server answer, nothing on this page).
+
+### 8. Follow-up checks of the Supplier form (Add New Supplier popup, overseas, WhatsApp, View)
+
+- **Add New Supplier popup** (Vendor RFQ, Purchase Order): opens with the same form (GST step, Skip), starts with the Item Type the host asked for, shows the inline messages on an empty Create, creates the supplier and hands it back to the host page (code PARS0012); Cancel closes it. Tested through a throw-away test page (removed afterwards), because the demo has no material requisition to reach it from the RFQ.
+- **WhatsApp Number:** empty is fine; ticking the consent with no number shows "Enter the WhatsApp number the supplier agreed to."; `-9876543210` and `12345` are refused inline; `+91 98250 12345` and `98250 12345` are saved.
+- **A supplier outside India could not be created:** the server's state list has India's states only, so State (required for every country) was an empty list and Create was blocked ("State is required."). Now **State, City and Pincode are required for India only** (owner 2026-11-22); for every other country they may be left empty (City can still be typed, State and Pincode filled if wanted). A supplier in Germany with none of the three is created. An overseas supplier (United States, City New York, GST Registration Overseas) is created.
+- **A saved overseas supplier showed an empty Country** in View and Edit (the server gives a country code for India only). The country is now matched to the list by name, so "United States" shows; Update stays disabled until a real change.
+- **View popup:** opens with every box read-only and Close works.
+
+---
+
+## Masters: Vendor (list, form, and the Add New Vendor popup)
+
+(Files: `modules/master/pages/Vendor/Vendor.jsx`, `VendorUpdateForm.jsx`, the popup `shared/components/modals/CustomVendorModel.jsx` (used by Foils, Emboss, Die Drawing, Coating Plate, Printing Plate, Offset Die, Foils Block and Emboss Block forms), `Admin/routesRegistry.js`, and the new shared `utils/partyValidation.js` that Supplier, Vendor and the popup now use.)
+
+### 1. A vendor could not be created at all
+
+- **Before:** the server gives every new vendor a code like `PARS0019`, but the form (read-only Vendor ID) insisted on `PARV####`; a correctly filled form was refused with "Format must be PARVXXXX (e.g. PARV0001)." and nothing was sent.
+- **After:** the Vendor ID is shown (read-only, no star, no format rule). A valid vendor is created.
+
+### 2. Rules now the same as the server's, caught before sending (the Supplier fixes)
+
+- **Vendor Name / Mailing Name / Office / Factory Address / Payment Terms:** only a real emoji is refused ("Emojis are not allowed."), nothing is deleted while typing (`O’Neil – Sons` is kept); spaces only = "Vendor Name is required."; the name is trimmed.
+- **Email / Concern Person Email:** `x@b.in` accepted; `a..b@x.com` refused inline; trimmed and saved in lower case.
+- **Phone No. / Concern Person Phone No:** the server's rule (optional `+`, digits, spaces, `-`, 6 to 20): `079-2550-1234` accepted, `1` refused inline (before: `-` deleted, 10 digits needed, a short number went to the server).
+- **GST No and PAN:** a wrong last character of the GST No and a PAN that is not the one inside the GST No are caught inline; PAN is made capital and 10 characters as you type; typing a GST No no longer erases a PAN typed before. (A vendor with a GST No is registered, without one unregistered: the server decides, so GST stays optional here.)
+- **A GST No another supplier or vendor already has** (server answer "GSTIN … is already supplier PARS0011 …") now shows under the GST No box, not as a toast.
+- **Pincode:** cannot start with 0 (before it passed here and failed on the server).
+- **State, City, Pincode:** required for **India only** (State was required for every country).
+- **Concern Person Name:** letters of any language and `. , & ( ) ' ’ / -` (before only A-Z and spaces: `R. Shah & Co` was refused).
+- **Website:** message ends with a full stop.
+
+### 3. Inactive vendors can be edited; other leftovers
+
+- **Before:** a deactivated vendor could not be updated (a hidden Status was "required", Update silently did nothing); a saved overseas vendor showed an empty Country (the server gives the country code for India only); a separate "Address" box was thrown away by the server; red messages stayed after typing; dead "already exists" checks and unused code.
+- **After:** the hidden Status rule is gone (Update works on an inactive vendor, it stays inactive); the country is matched to the list by name; the Address box is removed (Office Address is the address); a red message goes as soon as the person types in that box; dead properties and unused imports removed; choosing a State no longer wipes a pincode typed before it.
+
+### 4. List: Deactivate / Activate, search, rights
+
+- **Before:** toggle "Deleted"; "Deleting this vendor will cause errors in the backend"; Cancel (the server only deactivates, there is no delete); a deactivated vendor could not be activated again from the list; search by name and email only; the list asked for `vendor_*` rights only.
+- **After:** **Deactivate** icon and popup ("Deactivate This Vendor", reasons: No longer works with us, Merged with another vendor, Created by mistake, Other), toggle **Deactivated**, a green **Activate** icon on a deactivated row, search also by Vendor ID and GST No, and the page and its Create / Edit pages accept `vendor_*` or `supplier_*` rights.
+
+### 5. The Add New Vendor popup (a separate copy of the form)
+
+- The same fixes as the page: the same rules (shared `utils/partyValidation.js`), inline messages (a Factory Address message was not even shown before), inline duplicate-GST message instead of a toast, no Address box, State / City / Pincode for India only, trimmed and lower-cased values. Tested through a throw-away test page (removed): empty Create shows the inline messages, an emoji name is refused, a valid vendor (O’Neil name, `079-2550-1234`, `.in` email) is created and the host page is told, a GST No already used shows under the GST box.
+
+### 6. Not changed (for the owner)
+
+- **Machine:** the form and list still have the Machine box and column, but the server does not keep a vendor's machine (it always answers none), so the list's Machine column shows "-" and a chosen machine is gone after saving. Left as it is until you decide (remove it, or keep it for a later server change).
+- GST verification (captcha) is switched off on the server: unchanged.
+
+- **Safety check done:** real Chrome on the page: create with all the cases above, edit (opens with the saved values, Update disabled until a change, rename saved), Deactivate → Deactivated list → edit an inactive vendor (saved) → Activate, View popup read-only; Supplier re-tested after moving its rules into the shared file (same results). Specs zz-screen-sweep, rfq, create-forms (known PO failure only), own-rights, list-filters, po-edit, machine-master pass.
+
+---
+
+## Masters: Client (list, form, and the Add New Client popup)
+
+(Files: `modules/master/pages/Client/Client.jsx`, `ClientUpdateForm.jsx`, the popup `shared/components/modals/CustomClientModel.jsx` (opened from the order forms), `Admin/components/TableComponent.jsx`; the shared rules are in `utils/partyValidation.js`. The popup's own earlier fixes are in the "Add New Client" section above.)
+
+### 1. The page's email duplicate check refused every new email once any client existed
+
+- **Before:** leaving the Email box asked the server for a client with that email using a filter the server ignores, so it always got the first active client back and said **"Email already exists."** Real result in Chrome: a brand-new email was refused and no client could be created; on Edit a client's own email was refused too. (The popup's copy was fixed earlier.)
+- **After:** the check asks by search, compares the email exactly (capitals ignored), looks at active and inactive clients, and leaves out the client being edited. A used email shows **"Email already exists."** under the box and on Create / Update nothing is sent; a new email passes. Leaving an empty Email box no longer shows "Email is required." (it is said on Save).
+
+### 2. Rules the same as the server's, caught before sending (the Supplier / Vendor fixes)
+
+- **Names, addresses, concern person, unit boxes:** nothing is deleted while typing any more (before: curly quotes, dashes, `₹`, `©` vanished from Client Name, Mailing Name, Concern Person Name, Address and Dist; the "Emojis are not allowed." message could never show). Only a real emoji is refused, under the box. `O’Neil 6524 – Sons ₹` is kept and saved.
+- **Lengths as the server's:** Client Name 100, Mailing Name 200, Address 500, Dist 60, Website 200 (before 50 / 50 / 100 / 50 / 250, and the popup's 150 was refused by the server above 100).
+- **Phones (company, concern person, factory, units):** the server's rule: `079-2550-1234` accepted, `1` refused inline (before `-` was deleted, 10 digits needed, a short number went to the server).
+- **GST No and PAN (an Indian client):** a wrong last character ("The last character of this GST No is wrong …") and a PAN that is not the one inside the GST No are caught inline before sending; the server's "Not a valid GSTIN" toast is no longer the first sign. (An overseas client's tax number stays free text.)
+- **Pincode:** cannot start with 0 ("Pincode must be 6 digits and cannot start with 0."); choosing a State no longer wipes a pincode typed before it (office and factory).
+- **Credit limit:** an inline message for a negative amount or more than 2 decimals ("Credit limit is an amount of 0 or more, with up to 2 decimals (or empty for no limit)."); `5000.50` saved. Before it was only checked by the server.
+- **Trimmed and tidied:** spaces are trimmed, emails are saved in lower case, the GST No in capitals.
+
+### 3. Smaller fixes
+
+- A hidden Status rule ("Status is required.") is removed (it could block a record with no visible field); the Client ID has no star and no dead rules.
+- Red messages go as soon as the person types in that box (before they stayed in Email, Website, Company Phone, the concern-person emails and the factory-unit boxes).
+- **"Office State is required." and its like no longer appear from a reset** (for instance right after choosing another country): they are said when Create / Update is pressed.
+- **A saved overseas client showed an empty Country** on Edit (the server gives a country code for India only): the office, factory and unit countries are matched to the list by name; Update stays disabled until a real edit.
+- **Unticking "factory address same as office"** no longer leaves the factory Country empty (it goes back to India).
+- **Factory units:** a **Unit Name** box is added (the server keeps it; there was no way to type one); removing a unit takes its place lists and messages with it (before, removing Unit 1 of 2 left Unit 2 with the wrong lists).
+- **The server's duplicate warning** (another active client has the same GST No or email) is now shown after the save as a "Please check" warning; before it was never shown.
+- Dead properties, unused imports and old console messages removed.
+
+- **Tabbing through an empty Pincode no longer shows "Office Pincode is required."** (owner 2026-11-22): leaving the empty Office or Factory Pincode box said "is required" on its own; now an empty box says nothing and the message appears when Create / Update is pressed (a wrong pincode, such as one starting with 0, is still said on leaving the box). Checked by tabbing through every box of the Client form (with a factory and a unit), the Supplier, Vendor, User, Department and Designation forms in Chrome: no message and no toast appeared.
+
+### 4. List
+
+- **Before:** toggle "Deleted", "Deleting this client will cause errors in the backend", Cancel (the server only deactivates), no way to activate again, search by ID, name and email, the Cancel button shown to a role with `client_delete` only (the server needs `client_update`).
+- **After:** **Deactivate** icon and popup ("Deactivate This Client", reasons: No longer our client, Merged with another client, Created by mistake, Other), toggle **Deactivated**, a green **Activate** icon on a deactivated row, search also by GST No; the button needs `client_update`.
+- **Shared (all deactivate pages: Users, Department, Designation, Supplier, Vendor, Client):** the success toast now says "Client deactivated" (the server's own words were "Client deleted successfully").
+
+### 5. The Add New Client popup
+
+- The same rules and fixes as the page (shared file), inline: emoji refused not deleted, server phone rule, GST / PAN checks, pincode without 0, the server's lengths, Status rule and console messages removed. Tested through a throw-away test page (removed): empty Add shows the 11 inline messages, an emoji name is refused, a client with an `O’Neil … –₹` name, `079-2550-1234` and a `.in` email is created ("Client created successfully") and handed back to the host, a wrong GST check character and a used email show under their boxes.
+
+- **Safety check done:** real Chrome on the page: create (all the cases above), used email blocked (also in a different case), own email on Edit not flagged, edit saved, Deactivate → Deactivated list → edit an inactive client (saved) → Activate, factory block (same-address untick, units add / remove). Specs zz-screen-sweep, create-forms (known PO failure only), list-filters, artwork-client, customer-pos, home pass; own-rights `Stock adjustment` fails also on the unchanged code (it fails with all today's work set aside), so it is not caused by this page.
+
+---
+
+## Masters: Product (list, form, and the Add New Product popup)
+
+(Files: `modules/master/pages/Product/Product.jsx`, `ProductUpdateForm.jsx`, `ProductHistory.jsx`, the popup `shared/components/modals/CustomProductModel.jsx` (opened from the Order Received form), `Admin/components/TableComponent.jsx`, `CustomAlertDialog.jsx`. The Order popups' own earlier fixes (GSM rules, inline messages) are in the Order Received sections above.)
+
+### 1. Tabbing through empty boxes showed "is required"
+
+- **Before:** tabbing through Product Name, GSM or any Size box (nothing typed) turned them red with "Product Name is required." / "GSM is required." / "Size is required".
+- **After:** leaving an empty box says nothing; "is required" is said when Create / Update is pressed. A **typed** name or GSM is still checked on leaving the box (a used name, an emoji). Checked by tabbing through the whole form in Chrome: no message.
+
+### 2. The Product ID check and a clash on create
+
+- **Before:** the check expected `P` + 5 digits (`Format must be PXXXXX …`) while the server gives codes like `PRD00001`; the box is read-only, so the person could not fix it. The code shown (a preview) was also **sent** with the new product: if another person saved a product first, the server answered "Product code … is already used".
+- **After:** no format rule; a new product is sent **without** a code (the server gives the next one, also from the Add New Product popup). The Product ID box has no star.
+
+### 3. Nothing is deleted while typing; emoji refused
+
+- **Before:** typing in Product Name deleted `’ “ ” – — ₹ © ®` and emoji silently (the popup flagged `©` and curly quotes as "emoji"); Artwork had no check.
+- **After:** nothing is deleted; only a real emoji is refused ("Emojis are not allowed."), in Product Name, Artwork and the popup. `O’Neil ₹` is kept and saved.
+
+### 4. Numbers and lengths as the server's
+
+- **Product Name:** up to 100 characters (before 50; the popup too).
+- **Rate:** up to **4 decimals** (before 2, so `0.185` could not be typed; the saved value was cut to 2 on leaving the box). Rates show 2 to 4 decimals in the box, the list and the history rows (0.185 stays 0.185); a rate above 9 digits is refused.
+- **Usual UPS:** a whole number from 1 to 500, inline ("Usual UPS is a whole number from 1 to 500."); before `0` and `600` went to the server and came back as a toast.
+- **Artwork:** up to 200 characters.
+- **Size:** each part must be more than 0 and at most 100000 ("Each part of the size must be more than 0.").
+- **GSM:** the message reads "GSM must be a whole number from 1 to 999."
+
+### 5. Size: how many parts, and optional
+
+- **Before:** the form decided between "L x B" and "L x B x H" from the category's **name** ("box", "catch cover"); a category set up with 3 parts under another name got 2 boxes. Size was required on the form, although the server keeps a product without one and the Add New Product popup creates one without.
+- **After:** the number of parts follows the category's own setting (the name rule stays only for an older category without one). **Size is optional** (decision: the server and the popup already make products without it, so the master form must not be stricter); when any part is typed, all parts are needed: "Enter both parts of the size (L x B)." / "Enter all three parts of the size (L x B x H)." A size saved with `×` or `*` also loads.
+
+### 6. Messages that belong to one box are shown under it
+
+- **Before:** the server's refusals (a used name in this category for this client, a bad size, UPS, rate, GSM) came back as red error toasts; the used-name check ran only when the category changed.
+- **After:** they show under their box; the used-name check also runs when the Client changes; the popup shows the server's duplicate message under the name. Red messages go as soon as the person types in that box (they stayed in Name, Category and Size before).
+
+### 7. Smaller fixes
+
+- A cancelled rate or GSM change reason put the saved value back **silently**; now a short note says "Change cancelled: the saved rate is kept."
+- Update stays disabled until a real edit (the category name added on load made the form "changed").
+- The hidden Status rule, the unused Category popup and imports, and dead properties are removed; only the needed fields are sent (labels and dates the server keeps for itself are not).
+- The list's Product Name / Client Name cells no longer show a hover hint on the text.
+
+### 8. List
+
+- **Before:** toggle "Deleted", "Deleting this product will cause errors in the backend", Cancel (the server only deactivates), no way to activate again, the Deactivate button shown to `product_delete`-only roles (the server needs `product_update`).
+- **After:** **Deactivate** icon and popup ("Deactivate This Product", reasons: No longer made, Replaced by another product, Created by mistake, Other), toggle **Deactivated**, a green **Activate** icon on a deactivated row (the server re-checks the category, client and a used name and says so if it refuses); the button needs `product_update`; the toast says "Product deactivated". The history rows no longer use a random key.
+
+### 9. The Add New Product popup
+
+- Same rules: emoji only, 100 characters, GSM 1 to 999, no code sent, the server's used-name message under the name. **Left as it is on purpose:** its "same or similar name" check (it treats `bx`/`box`, punctuation and word order alike), which is stricter than the server and was set by the owner for the order form.
+
+- **Safety check done:** real Chrome (a category with 3 parts and one with 2 were used): create with all the cases above, a used name refused inline (also on leaving the box), tab-through, edit (opens with Update disabled; a rate change asks its reason; cancel keeps the saved rate and says so; rename saved), Deactivate → Deactivated list → edit an inactive product (saved) → Activate; the popup through a throw-away test page (removed). Specs product-specs, zz-screen-sweep, list-filters, customer-pos, artwork-client, home pass; create-forms has only its known PO failure.
+
+---
+
+## Master lists: Active | Inactive tabs (owner 2026-11-22)
+
+(Files: new shared `Admin/components/ActiveInactiveTabs.jsx` (the same tabs as Machine); `User.jsx`, `Department.jsx`, `Designation.jsx`, `Supplier.jsx`, `Vendor.jsx`, `Client.jsx`, `Product.jsx`.)
+
+### 1. One look for the status switch on every master list
+
+- **Before:** the master lists had a single grey/red button, **"Deactivated"** (before this branch "Deleted"), to switch to the deactivated records; Machine had two tabs, Active and Inactive.
+- **After:** User, Department, Designation, Supplier, Vendor, Client and Product show the **Active | Inactive** tabs, the same as Machine. **Active** lists the records in use (a deactivated record is not shown there); **Inactive** lists the deactivated ones, each with the green **Activate** icon. The wording in the entries above that says "Deactivated toggle" now means these tabs.
+- **Unchanged:** Deactivate (icon, popup and reasons) on the Active tab; Activate on the Inactive tab.
+- **Safety check done:** real Chrome: all seven lists show the two tabs and no "Deactivated" button; a deactivated department is not in the Active tab, is in the Inactive tab with Activate, and Activate returned it ("Department activated").
+
+---
+
+## Masters: Machine (list and form)
+
+(Files: `modules/master/pages/Machine/Machine.jsx`, `MachineUpdateForm.jsx`, `Admin/components/TableComponent.jsx`, `CustomAlertDialog.jsx`.) The Machine form had no code box (the server gives the code) and no message from tabbing through, so those were already right.
+
+### 1. Numbers checked as the server checks them (no more red error toasts)
+
+- **Before:** the boxes took `/`, `0`, `1.234`, and any value up to 5 characters; the server then refused them and the answer came back as a red toast (for example a speed of `0` or `123456`, a make-ready time of `99999`, hours `25`, plate size `0`).
+- **After:** inline, under the box, the server's own ranges:
+  - **Machine Speed:** a whole number from 1 to 1,00,000 (digits only while typing).
+  - **Make Ready Time / Job Change Over Time:** 0 to 1440 minutes, up to 2 decimals.
+  - **Cost Per Hour:** 0 to 999999999, up to 2 decimals.
+  - **Hours A Day:** more than 0 and at most 24 ("More than 0 and at most 24 hours", as before), up to 2 decimals.
+  - **Plate Size (length and width):** more than 0, at most 393.7 inches (the server's 10000 mm).
+  - **Gripper:** 0 or more, at most 393.7 inches.
+  - **Maximum / Minimum Box (or Plate) Size:** more than 0, at most 200 inches; the smallest must not be above the largest ("The smallest size must not be above the largest.").
+  - **Next Calibration Due:** not before Last Calibrated ("The next calibration can't be before the last one.").
+- The inch boxes now take values like `393.70` (the old limit of 5 characters cut `100.25`).
+
+### 2. Machine Name
+
+- **Before:** on Update a blank name passed the form and the server refused it as a toast; the form wanted at least 2 characters (the server does not); an emoji was not checked; a name was shown as the code again when the box was cleared; a name already used by another machine came back as a toast.
+- **After:** "Machine Name is required." on Create and Update; up to 100 characters; only a real emoji is refused ("Emojis are not allowed."; `O’Neil ₹` is saved); the name is trimmed; a used name shows under the box ("Machine MCH003 is already called …"). Serial Number: up to 100 characters, emoji refused.
+
+### 3. Other fixes
+
+- **Red messages go as soon as the person types in that box** (they stayed until the next Save).
+- **Changing the Machine Type empties the boxes the new type does not show** (plate size, gripper); before they were kept and still saved.
+- **Spelling:** "Pesting Machine" is now **"Pasting Machine"** (the owner, 2026-11-22) in the type list, the list and the form; a machine saved with the old spelling opens as "Pasting Machine" (the server accepts both).
+- The hidden "Status is required." rule, unused code and dead properties are removed; the hover hints on Operators and on the Processes cell are removed.
+- The server's refusals that belong to one box (speed, times, cost, hours, sizes, calibration, name) show under that box.
+
+### 4. List
+
+- **Before:** wording "Cancel" and "Deleting this machine will cause errors in the backend"; the server's toast "Machine deleted successfully"; no way to activate a machine again; Cancel also shown on an inactive row; the button needed `machine_delete` (the server needs `machine_update`).
+- **After:** **Deactivate** icon and popup ("Deactivate This Machine", reasons: Sold or scrapped, Out of service, Created by mistake, Other), toast "Machine deactivated"; the Inactive tab (kept: Active | Inactive) has the green **Activate** icon; Deactivate is hidden on an inactive row; search by code, name, type and department (the server's own).
+- **Left as it is:** the server's other machine settings (maximum colours, crew size, labour rate, speed unit, job-worker) are not on this form; the Deactivate icon is shown to admins only, as on every master list.
+
+- **Safety check done:** real Chrome: create (all cases above, Printing / Pasting / Die Cutting), a used name inline, tab-through (no message), edit (Update disabled at load; switch to Lamination removes plate size and gripper; blank name refused; save works), Deactivate → Inactive tab → Activate. Specs machine-master, zz-screen-sweep, list-filters, production-planning, floor-masters pass.
+
+---
+
+## Master: Process Master (list and the process forms)
+
+(File: `modules/master/pages/ProcessMaster/ProcessMaster.jsx`; spec `e2e/machine-master.spec.js` updated for item 2.)
+
+### 1. The list looked smaller than the other master lists
+
+- **Before:** the page sat in its own padded box (16px all round and a background), so it started 16px in from the left and top and was narrower than every other master list; its search box, tabs and "Add process" button were plain Chakra boxes (a square grey search box, a differently shaped button), and its table used the default size text (13px) with other row heights.
+- **After:** it starts flush like Machine / Client / Product (same left edge and top, measured in Chrome: the table now starts at x = 216 like theirs), with **the same search bar, the Active | Inactive tabs right after it and the same blue "Add process" button** at the right, the shared table look (header colour, 11px text, row height, left-aligned columns, empty-list text). The rows' **Edit / Deactivate / Activate** keep their buttons (this page's own row actions).
+
+### 2. Validation messages under their boxes (no toast)
+
+- **Outsourced with no job worker:** "Choose its job workers: say which job workers do it, or untick Outsource." under **Job workers** (it was a warning toast); unticking Outsource removes it.
+- **Add a process / a process's Name:** "Name is required." (the Add button is no longer greyed out), up to 60 characters, "Emojis are not allowed.", "A process name starts with a letter (e.g. Window patching)."; the server's refusals of the name ("Pasting is a built-in process type already: use it as it is", a name already used) show under the Name box, not as a toast.
+- **Standard figures**, the server's ranges, under the box (before they went to the server and came back as a "not saved" toast): Speed a whole number 1 to 1,00,000; Make-ready 0 to 1440 minutes, up to 2 decimals; Make-ready waste a whole number 0 to 1,00,000; Running waste 0 to 100, up to 2 decimals; a figures row needs at least one figure ("Every plant: Give at least one figure."). The messages go when the box is edited.
+
+### 3. Not changed
+
+- The windows' native selects ("Normally done at", the figures' Source, "Add figures for…") stay as they are (the specs drive them); success toasts keep their words.
+
+- **Safety check done:** real Chrome: the page's measurements against Machine, the add-process checks (empty, `1abc`, emoji, a built-in name, a new name added), the process form (outsource with no worker, untick, figure row empty, out-of-range figures, good figures saved), Deactivate and Activate of the new process. Specs machine-master, process-types, rules-routings, zz-screen-sweep pass.
+
+---
+
+## Master: Tools (list and the tool form)
+
+(File: `modules/master/pages/Tools/Tools.jsx`.) The list already shared the other lists' layout and Active/Inactive handling (tabs per kind and Inactive, text Deactivate / Activate on each row), so only the form and a hover hint changed.
+
+### 1. The Save button was greyed out instead of saying what is missing
+
+- **Before:** Save stayed disabled until Code and Name were filled, so the person got no message; every other refusal (a code with spaces, a tool for nothing, UPS `0`, a code already used) came back from the server as a red "Not saved" toast.
+- **After:** Save is always available; the messages are under the boxes (nothing is said until Save is pressed; a box's goes when it is edited):
+  - **Code** (a new tool): "Code is required."; "Code: capital letters, digits, / _ or - (up to 30 characters)."; a code already used shows under Code ("Printing Plate PP-… already exists").
+  - **Name:** "Name is required." (spaces only too), up to 100 characters, no emoji.
+  - **Product / Design No.:** "Choose its product and / or give the design number." (a tool is for a product and / or a design number, as the server says).
+  - **UPS:** "UPS is a whole number from 1 to 99999." (before `0` went to the server; the box took 4 digits and now 5).
+  - **Design No.** up to 50, **Die Type** up to 50, **Reference** up to 100, **Remark** up to 500 characters; emoji refused in each.
+- `O’Neil ₹ plate` is kept and saved.
+
+### 2. Hover hints on the list
+
+- The Name, Client and Product cells no longer show a hover hint on the text.
+
+- **Safety check done:** real Chrome: empty Save, bad code, emoji name, spaces-only name, no product / design number, UPS `0`, a valid tool saved, a used code (inline), edit (blank name refused, rename saved), Deactivate and Activate. Specs zz-screen-sweep, process-types, list-filters pass.
+
+---
+
+## Master: Employees (Floor People) (list and the employee form)
+
+(File: `modules/master/pages/FloorPeople/FloorPeople.jsx`; specs `e2e/floor-masters.spec.js` updated for items 1 and the Process Master figures.) The list already shared the other lists' layout and tabs (All | Active | Inactive, text Deactivate / Activate on each row, View popup).
+
+### 1. Validation messages under the boxes, not as toasts
+
+- **Before:** pressing Save on an empty form gave a red toast "Not saved: A person needs a name"; a wrong mobile, a code with odd characters, a code already used all came back from the server as the same toast.
+- **After:** under the box (nothing is said until Save is pressed; a box's message goes when it is edited):
+  - **Name:** "Name is required." (spaces only too), up to 100 characters, "Emojis are not allowed."
+  - **Code** (a new employee, optional): "Code: capital letters, digits, / _ or - (up to 30 characters)."; a code already used shows under Code ("Shop-floor person code … is already used").
+  - **Mobile:** "A mobile number is 10 digits, starting 6 to 9." (`+91 97237 38044` and `9723738044` are fine; `12345` and `5123456789` are refused); the box takes up to 16 characters (a +91 number with spaces).
+  - A login user already linked to another employee, or an inactive department, is said under that box.
+- `O’Neil` is kept and saved.
+
+- **Safety check done:** real Chrome: empty Save, spaces-only name, emoji name, bad code, two wrong mobiles, a valid employee with a code and one without (next number), a used code (inline), View, edit (blank name and a wrong mobile refused, rename and mobile saved), Deactivate and Activate. Specs floor-masters (the mobile, used-code and standard-figures steps now look under the box), machine-master, zz-screen-sweep pass.
+
+---
+
+## Masters: Category and Paper Type (lists and forms)
+
+(Files: `modules/master/pages/Category/Category.jsx`, `CategoryUpdateForm.jsx`, `PaperType/PaperType.jsx`, `PaperTypeUpdateForm.jsx`; shared `Admin/components/TableComponent.jsx`, `CustomAlertDialog.jsx`.)
+
+### 1. Renaming a category could be refused ("A category's code can't change")
+
+- **Before:** on every save the form sent a code worked out from the **name**; the server's code never changes once given, so renaming a saved category (for example `Label` to `Labels`) sent a different code and the server refused it as a red toast. The code box also changed while the name was edited.
+- **After:** the code is not sent (the server makes it from the name when the category is created, and keeps it); a saved category's code box shows its own code and stays when the name is changed. Same for a Paper Type (its code follows the name only when the name is changed, as the server does it).
+
+### 2. Size Format: a category now says how many measures its sizes have
+
+- **Before:** the Category form had no way to set it (the server keeps 2 measures "L x B" or 3 "L x B x H"; only "Box" and "Catch Cover" got 3 from their name), although the Product form takes the number of size boxes from it.
+- **After:** a **Size Format** box (L x B / L x B x H). A new category's follows its name (Box, Catch Cover: 3) until the person chooses; a saved category shows its own.
+
+### 3. Names and messages
+
+- **Before:** typing deleted `’ “ ” – ₹ © ®` and emoji from the name; the name limit was 50 (Category) while the server allows 100; "Map Paper Type is required." never showed (the rule was in a form the checker did not read, so the server answered with a toast); a name already used came back as a toast; the code needs a letter first ("Give category 123 a code…" from the server); a hidden Status rule.
+- **After:** nothing is deleted while typing; only a real emoji is refused ("Emojis are not allowed."); up to 100 characters; the name is trimmed; **"Map Paper Type is required."** shows under the box; a used name shows under the Name box ("Category Box already exists", "Paper type … already exists"); a category name must start with a letter so its code can be made ("Category Name must start with a letter, so its code can be made (e.g. Table Calendar: TC)."); red messages go as the person types; dead properties and the hidden Status are removed. `O’Neil` is saved.
+
+### 4. Lists: Active | Inactive tabs, Deactivate and Activate
+
+- **Before:** Category had a "Deleted" button ("Deleting this category will affect related orders and product mappings"), Paper Type had no way to see or bring back a deactivated one; the server only deactivates.
+- **After:** both lists have the **Active | Inactive** tabs, **Deactivate** (popup "Deactivate This Category / Paper Type", reasons: No longer used, Replaced by another …, Created by mistake, Other) and the green **Activate** icon on the Inactive tab; the button needs the update right.
+
+- **Safety check done:** real Chrome: Category create (empty, emoji, a name starting with a digit, no paper type, a used name, Catch Cover with 3 measures, an `O’Neil` name), tab-through (no message), edit (opens with Update disabled and its own code; a rename keeps the code and saves; size format changed), Deactivate → Inactive → Activate; the same for Paper Type (empty, emoji, spaces, used name, rename, tab-through, Deactivate / Activate). Specs zz-screen-sweep, product-specs, list-filters, create-forms (known PO failure only) pass.
+
+---
+
 ---
 
 ## Template for the next entry
