@@ -89,11 +89,11 @@ export default function MaterialIssue() {
     try {
       const response = await materialIssueService.confirmIssue(id);
       if (response?.status) {
-        showSuccess("Material issued successfully");
+        showSuccess("Issued", "Material issued successfully");
         invalidate("issue");
       }
     } catch (error) {
-      showError(error.message || "Failed to confirm issue");
+      showError("Not issued", error.message || "Failed to confirm issue");
     } finally {
       setActionLoading(null);
     }

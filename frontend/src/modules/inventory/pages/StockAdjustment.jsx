@@ -102,11 +102,11 @@ export default function StockAdjustment() {
     try {
       const response = await stockAdjustmentService.submit(id);
       if (response?.status) {
-        showSuccess("Adjustment submitted for approval");
+        showSuccess("Submitted", "Adjustment submitted for approval");
         invalidate("adjustment");
       }
     } catch (error) {
-      showError(error.message || "Failed to submit adjustment");
+      showError("Not submitted", error.message || "Failed to submit adjustment");
     } finally {
       setActionLoading(null);
     }
@@ -117,11 +117,11 @@ export default function StockAdjustment() {
     try {
       const response = await stockAdjustmentService.approve(id);
       if (response?.status) {
-        showSuccess("Adjustment approved successfully");
+        showSuccess("Approved", "Adjustment approved successfully");
         invalidate("adjustment");
       }
     } catch (error) {
-      showError(error.message || "Failed to approve adjustment");
+      showError("Not approved", error.message || "Failed to approve adjustment");
     } finally {
       setActionLoading(null);
     }
@@ -129,20 +129,20 @@ export default function StockAdjustment() {
 
   const handleReject = async () => {
     if (!rejectionReason.trim()) {
-      showError("Please provide a rejection reason");
+      showError("Reason needed", "Please provide a rejection reason");
       return;
     }
     setActionLoading(rejectDialogId);
     try {
       const response = await stockAdjustmentService.reject(rejectDialogId, { reason: rejectionReason.trim() });
       if (response?.status) {
-        showSuccess("Adjustment rejected");
+        showSuccess("Rejected", "Adjustment rejected");
         setRejectDialogId(null);
         setRejectionReason("");
         invalidate("adjustment");
       }
     } catch (error) {
-      showError(error.message || "Failed to reject adjustment");
+      showError("Not rejected", error.message || "Failed to reject adjustment");
     } finally {
       setActionLoading(null);
     }
@@ -153,11 +153,11 @@ export default function StockAdjustment() {
     try {
       const response = await stockAdjustmentService.post(id);
       if (response?.status) {
-        showSuccess("Adjustment posted to stock");
+        showSuccess("Posted", "Adjustment posted to stock");
         invalidate("adjustment");
       }
     } catch (error) {
-      showError(error.message || "Failed to post adjustment");
+      showError("Not posted", error.message || "Failed to post adjustment");
     } finally {
       setActionLoading(null);
     }
