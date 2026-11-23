@@ -1435,6 +1435,169 @@ Files: `modules/process_approval/pages/CoatingPlateUpdateForm.jsx`, `CoatingPlat
 
 ---
 
+## Inventory: Material Requisition (owner 2026-11-22)
+
+Files: `MaterialRequisitionForm.jsx` (new MR), `MaterialRequisitionDoc.jsx` (the MR's page), `components/mr/mrForm.js` (shared checks).
+
+### 1. Lines of an un-ticked Item Type
+
+- **Before:** un-ticking an Item Type only hid its tab; its lines stayed in the MR, were **saved**, and could block Save with an error nobody could see.
+- **After:** un-ticking removes the type's lines. If a line has something typed in it, a confirmation asks first ("Remove Paper? The line you filled in under Paper will be removed", Cancel / Remove); empty rows go without asking.
+- **Also:** one click on an Item Type toggles it once (the box and the row no longer both react).
+
+### 2. Quantity
+
+- **Before:** only "more than 0" was checked; Sheets `2999.5` and `20000000` went to the server and came back as a toast.
+- **After:** the server's rules, before sending: more than 0, at most 1,00,00,000, and the decimals the unit keeps (Sheets, g, ml, Nos, Pcs, Box, Pkt, Roll, Set whole; Mtr 2; Ream, Kg, Ltr, Sqm 3). Shared (`quantityProblem`): the new MR form and the MR page. Example: "Qty must be a whole number in Sheets".
+
+### 3. Messages of a line
+
+- **Before:** a line's problem showed only in one red alert above the grid ("Maplitho: Quantity must be greater than 0 (and 2 more)"); it stayed after the fix and, after a row was removed, pointed at the wrong row.
+- **After:** the message is under that line's Qty box; it goes when the lines change (edit, add, remove, tick/un-tick). The alert above the lines is only for "At least one complete item is required".
+
+### 4. Extra material (supplementary) reason
+
+- **Before:** Reason and "Why is it needed?" were marked required but not checked; blank went to the server.
+- **After:** both are checked on Save, with a message under each ("Choose why extra material is needed", "Say why it is needed").
+
+### 5. Server refusals
+
+- **Before:** a past date, a duplicate line or a quantity the server refused came as a toast.
+- **After:** a date refusal shows under Required Date; a line refusal shows in the alert above the lines (new MR form, and the MR page while editing). Anything else stays a toast.
+
+### 6. Required by, typed in the past (MR page)
+
+- **Before:** the picker greyed past days, but a typed one passed the check and the server refused it with a toast.
+- **After:** "Required by can't be in the past" under the date on Save / Submit.
+
+### 7. Leaving the new MR form
+
+- **Before:** Cancel / Back / a link dropped everything typed without asking.
+- **After:** "Discard changes?" when something was entered (nothing asked on an empty form, or after the MR is saved).
+
+### 8. Fields the server does not keep (new MR form and MR page)
+
+- **Before:** the server keeps only a line's item, quantity, unit and specification. A line's **Remarks**, a film's **type** and **width** and an "other" item's **description** were accepted and then lost (an MR saved with them came back empty).
+- **After:** a film's type and width and an "other" item's description go into the line's **specification** (e.g. "BOPP · 500 mm"), which is kept and shown; the dead **Remarks** column is removed from the Ink, Films, Packing and Other tables of the new MR form.
+- The line "Remarks" box in the MR page's row detail was removed in the second round (section 13).
+
+### 9. Department list
+
+- **Before:** with no departments in the master, the form offered a built-in list (Pre-Press, Printing …); a name with no department of that name was dropped by the server, so the MR was saved with no department.
+- **After:** only the Department master's departments are offered.
+
+### 10. Required Date typed in the past (new MR form)
+
+- **Before:** the picker greyed past days; a typed one reached the server and came back as a toast.
+- **After:** "Required Date can't be in the past" under the date on Save.
+
+### 11. Rows keep their own state
+
+- **Before:** rows were keyed by their place, so after removing a row the typed state (open search text) of the rows below could shift.
+- **After:** each new row has its own key (new MR form).
+
+### 12. Smaller
+
+- Item name, specification and description boxes of the new MR form stop at 200 characters; the line's decision reason (Review) stops at 500.
+- The "Locked · from Job Card" badge no longer has a hover hint (its text says it).
+- **Submit from the MR list:** the success toast no longer depends on the response's shape (it could be skipped).
+
+### 13. MR page: the second round (owner 2026-11-22, items 1 to 10 of the remaining list)
+
+- **Cancel while editing (done):** with something changed and not saved, Cancel asks "Discard changes?" (Keep editing / Discard); with nothing changed it just closes. Specs journey/01-mr and mr-page-edit click Discard.
+- **Decision messages (done):** a line's problem in the Review decisions (reason too short, approve more than asked …) shows under that line only; the "Check the decisions" toast is gone and the page scrolls to the lines. Specs journey/02-review and 11-edit-decisions look for the text on the line.
+- **Line Remarks in the grid's row detail (done):** the box is removed (the server keeps no line remarks). The pencil opens only for rows that have something to edit: a paper with no master (type, length, width, GSM) and an ink (item code, specification); films, packing and other rows have no pencil.
+- **Row keys in the MR page's grid (done):** a new row has its own key, like the new MR form.
+- **Dead code (done):** the whole-MR Approve/Reject handler of the MR page was never reached (the dialog only opens as "lines"); removed. The line-by-line decision is the only one, as before.
+- **Submit from the MR list (no change needed):** a missing item, department, date or urgency there is a toast because the list has no field to show it under.
+- **Rejected count on the list (checked):** each status button's count equals its list (Draft 3 = 3 rows; the others 0 = 0 on the demo data); a partly rejected MR is covered by the spec "status buttons after the search bar show only that status".
+
+- **Item Type box (new MR form) is now the shared multi-select (`CustomMultiSelect`):** it was a hand-built menu. (1) **Tab did not work:** after choosing a type the list stayed open and Tab did nothing; the shared dropdowns close on Tab and move on (Tab then goes to the chip's ×, then Remarks, as on the Category page). (2) **Look:** its border, red error ring, focus ring and the blue row highlight are the other dropdowns'. Un-ticking still asks first when the type has lines with data (one question when several are removed). Checked in Chrome: Enter opens, click or arrow keys pick, Tab closes and moves on; the colours of Department, Urgency and Item Type match; specs (47 MR / screen-sweep specs) pass.
+- **Remarks (new MR form)** still has its own white bordered look; its border colours now follow the shared select (`#e2e8f0`, hover `#cbd5e0`, theme focus ring). Whether it should be the grey-filled `CustomInput as="textarea"` like the other text boxes is open (the "Why is it needed?" box has the same question).
+
+### 14. Toasts of the MR pages: two lines like the other modules (owner 2026-11-22)
+
+- **Before:** several MR toasts were one bold line with no description ("MR submitted for approval", "Saved", "Material Requisition created successfully", "Job Card data loaded …"); the other modules show a title and the message under it. An error toast on the MR list and on the new form showed only the reason as its title.
+- **After:** every MR toast is a short title (what happened) and a description (the detail, with the MR number):
+  - MR list, Submit: **Submitted** / "MR-2026-0002 was sent for approval"; failure: **Not submitted** / the reason.
+  - New MR form: **Saved** / "MR-… was saved as a draft"; **Job Card loaded** / "Review the items, then save the requisition."; **Job Card not loaded** / the reason; a refusal: **Not saved** / the reason.
+  - MR page: **Saved** / "MR-… was saved"; the decisions, review and rejected-items toasts always have a description (the server's words, else a fallback).
+- **Look:** unchanged (it is the app's one toast: teal success, dark grey error, orange warning, top right, 13px). Measured in Chrome: solid `rgb(27,197,189)`, fully opaque, 300 px, title 600 weight; the toast in the owner's screenshot is the same toast seen zoomed and mid-fade.
+- **Title wording:** titles say what happened, as the project's lint rule (`eslint.config.js`, messages standard) requires for inventory; never "Success" / "Error".
+- **Not done yet:** the one-line toasts of the other inventory pages (PO, GRN, Issue, Adjustment, RFQ …) and whether inventory should use Master's generic "Success" / "Error" titles: waiting for the owner's decision.
+- **Safety check done:** Chrome (list Submit, measured the toast); specs journey/01-mr, 02-review, mr-page-edit, supplementary-mr, job-card-mr, aggr-mr-to-grn-journey, mr-line-review pass (34).
+
+### 15. Toasts of the other inventory pages: two lines too (owner 2026-11-22)
+
+- **Before:** 52 toasts on the PO, GRN, Material Issue, Stock Adjustment, Vendor RFQ forms and lists, the PO / RFQ supplier panels and the Purchase Return page were one bold line ("Adjustment approved successfully", "Failed to save GRN", the server's reason alone …).
+- **After:** each has a short title that says what happened and the old wording as the description: **Submitted / Approved / Rejected / Posted / Issued / Recorded / Uploaded / Saved / Created / Updated** for successes; **GRN not saved, Not issued, Not submitted for QC, PO not sent, MR not loaded, PO not loaded, RFQ not saved, Adjustment not loaded, Not done** … for refusals; **Nothing left to issue / Nothing left to order / Add an item** for warnings. Nothing in the app now shows an inventory toast without a title (checked by a scan of every `showSuccess / showError / showWarning` call in `modules/inventory`).
+- **Not done:** the "Success" / "Error" titles of Master (the project's lint rule forbids them in inventory); no page's behaviour changed, only the words of its toast.
+- **Specs:** `create-forms:13` and `break/05-roles:182` pick the Item Type with a forced click on the shared multi-select (it draws its label over the box; a real mouse click works). 100 of 104 related specs passed; of the other 4, `create-forms:61` (PO form) and `supplier-links:55` (return link) fail on the unchanged code too, `journey/03-rfq:75` passes when run alone (it was a slow run), and `create-forms:13` is the one fixed above.
+
+### Not changed, for discussion (a doubt remained after reading the code)
+
+- **Cancel a draft asks for a reason of 5 characters** (the server needs none for a draft): a reason is useful in the activity, and a spec expects it. Say if the owner wants it optional.
+- **Native selects in the MR page's grid (Type, Unit, Film type) and the row reset when the Type changes:** the grid is a shared design; an item belongs to its type so the row must start again (the quantity is kept). Replacing the selects is a design change, not a fix.
+- **Hover hints on the MR page's column headings (Available, Projected, To RFQ):** the owner's rule is to remove hover hints, but these explain figures that are explained nowhere else.
+- **Approved quantity of a review decision and the unit's decimals** (2.5 Sheets): the server accepts it; refusing it here would be a new business rule on the Review screen.
+
+### Not changed (decided)
+
+- **Header Remarks** has no length limit: the server has none, and a pasted long text must be kept whole (a spec checks it).
+- Messages keep their wording without full stops ("Requesting Department is required"): a spec checks them.
+
+- **Safety check done:** real Chrome: tick/un-tick with and without data (Cancel keeps, Remove removes), quantity 0 / -5 / 2999.5 / 20000000 / 100, errors going on edit, a real Save, leave guard (Keep editing / clean form), MR page: past date, 2999.5, fixed save. Specs journey/01-mr, 02-review, 11-edit-decisions, mr-line-review, backward-to-review, supplementary-mr, job-card-mr, mr-page-edit, break/04-forms, low-stock-mr, order-increase, jmd-review, issue pass (create-forms:61, the PO form, fails on the unchanged code too); after the second round also rfq and zz-screen-sweep. In Chrome: Cancel with a change (Keep editing keeps the typing), no pencil on a films row.
+
+---
+
+## Inventory: Review (Inventory › Review, the approver's list and the MR in review mode) (owner 2026-11-23)
+
+Reviewed in Chrome (list, tabs, decisions, reasons, bulk actions, Tab order) and against the server. No code changed.
+
+### Decided: kept as it is
+
+- **The approved quantity is the approver's final call (owner decision).** The approver may approve less than asked (even a part of a unit such as 12.5 Pcs) and send only that for RFQ, and raise it later from the same screen if it is not enough. This is flexible on purpose; the Review page does not apply the "whole number for this unit" rule that the new MR form applies to what the requester types. (Checked: the server accepts it and carries it to the RFQ.)
+- **Submit decision stays disabled until every line has a decision** (by design; "Tick items to decide them together" is on the page).
+
+### Works well (checked)
+
+- List: tabs and counts equal the rows; empty tabs say "No records found"; the department shows for fixed values; same columns as the MR list.
+- Decisions: errors under the line only (no toast, since section 13), cleared as the person types; more than asked, 0 and negative are caught; bulk "Select all" then "Reject selected" gives each line its own reason box; the confirm dialog gives the summary ("1 approved, 2 rejected"); Tab order goes Approve, Hold, Reject, row details, next line.
+
+### Left open (small; waiting for the owner)
+
+- The reason messages ("Give the reason for rejecting it" / "… for approving less") do not say the rule is **at least 5 characters**, so "ab" looks like no reason was given.
+- The reason box accepts emoji (the master forms do not) and cuts text over 500 characters silently.
+
+---
+
+## Open questions for the owner (kept here, not decided; 2026-11-23)
+
+These came up while working on the Inventory module. Nothing below is changed in the code yet.
+
+### Q1. Toast titles: Master's "Success" / "Error" or what-happened titles?
+
+- Master, Order Received and Sales Order Booking show a generic title and the message under it ("Success" / "Created successfully", "Error" / the reason).
+- Inventory shows a title that says what happened ("GRN not saved", "Submitted") and the detail under it. The project's lint rule (`eslint.config.js`, messages standard in `backend/docs/erp-ui-analytics-plan.md` section 4b) forbids "Success" / "Error" in inventory, manufacturing, production and shared.
+- **Done meanwhile:** every inventory toast now has a title and a description (sections 14 and 15), so they have the same two-line shape as Master.
+- **Decision needed:** keep what-happened titles (nothing to change), or use Master's generic titles in inventory (relax the lint rule, update the doc, change the titles).
+- **Other modules** (process approval, shared popups) still have some one-line toasts; they were not touched.
+
+### Q2. View and edit of the Inventory pages, like Order Received / Sales Order Booking / Job Card Scheduling
+
+- **Wanted by the owner:** View = a read-only popup with no actions; Edit = opens straight to the page with every action button; the action buttons in exactly the same colours and style as Order Received and Sales Order Booking (Update / Cancel in a bar at the bottom); for every inventory page.
+- **How it is now:** the 10 document pages (MR, Vendor RFQ, Quotation Review, PO, GRN, Quality Check, Material Issue, Stock Adjustment, Purchase Return, Debit Note) open full screen from the list; Edit is a button on that page which then shows Cancel / Save / Submit; workflow actions (Submit for approval, Cancel this MR, Send for RFQ, Take back, Approve, Reject, Post …) are in the page header and menus (`DocHeader`, "UI standard §3.1"). Many specs click those buttons.
+- **How the reference pages work:** `ListingLayout` has a `ViewComponent` (a form shown in a "View Details" popup, read-only, `onClose`, `onSaved`); Edit navigates to the form page (`updateurl`) with the form's own buttons.
+- **Proposed plan (not started):** page by page, MR first as a pilot: (1) a read-only popup for the View icon, no actions; (2) Edit opens the MR page with all actions in one bar at the bottom, styled as Order Received; (3) update the MR specs; show the owner; then the other nine pages, each with its specs.
+- **Questions to answer first:**
+  1. **Review and Quotation Review** are approval screens (the approver decides line by line). Should Approve, Reject and the line decisions move into an edit page too, or stay on those screens?
+  2. **Links from other pages** (the Connections panel, a Job Card's MR, notifications) open the document page now. Should they open the read-only popup, or go to the edit page?
+  3. **What the popup shows:** the fields and lines only, or also the workflow bar, the timeline / activity and the connections?
+  4. **Who sees Edit:** a document that is no longer editable (approved, closed, cancelled) has no Edit. Where then do its actions (Cancel, Close, Re-open, Send for RFQ, Issue, Create PO …) go?
+  5. **Specs:** a large part of the e2e specs click the document page's header buttons; they would be rewritten page by page with the change.
+
+---
+
 ---
 
 ## Template for the next entry
