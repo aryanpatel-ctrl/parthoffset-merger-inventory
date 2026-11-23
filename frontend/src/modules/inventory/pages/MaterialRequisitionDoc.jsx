@@ -31,6 +31,7 @@ import {
 import { mrLateNote, withLateNote } from "../utils/lateDelivery";
 import useStepView from "../hooks/useStepView";
 import useUnsavedChanges from "../hooks/useUnsavedChanges";
+import { useConfirm } from "../../../shared/doc/useConfirm";
 import { snapshotOf } from "../utils/unsavedChanges.js";
 import { mrPageStepsOf, mrReviewStepsOf, reachedStepOf } from "../utils/stepView.js";
 import { gridErrorLine, itemsPayload, validateMr } from "../components/mr/mrForm";
@@ -238,7 +239,8 @@ export default function MaterialRequisitionDoc({ reviewMode = false } = {}) {
   const act = useDocActions(qk.inventory.mr, id, "mr");
   const invalidate = useInvalidate();
   const [busyKey, setBusyKey] = useState(null);
-  const [decision, setDecision] = useState(null); // "approve" | "reject"
+  const [decision, setDecision] = useState(null); // "lines": the line-by-line decision dialog
+  const [confirm, confirmDialog] = useConfirm();
   const [cancelOpen, setCancelOpen] = useState(false);
   // Per-line review (Inventory › Review): { [lineId]: { decision, approvedQty, reason } }, the ticked
   // lines (one decision for many at once) and each line's problem
@@ -268,8 +270,21 @@ export default function MaterialRequisitionDoc({ reviewMode = false } = {}) {
     el?.scrollIntoView({ block: "center", behavior: "smooth" });
   };
 
+  // A refusal of the server that belongs to the date or to the lines is shown there (inline), not only as a toast.
+  // Not editing (a Submit from the read-only page): the date or lines are not on screen as boxes, so it stays a toast.
+  const serverRefusal = (error, title, fallback) => {
+    const text = getErrorMessage(error, fallback);
+    if (editable) {
+      if (/required (by )?date|required by|in the past/i.test(text)) { showErrors({ requiredDate: text }); return; }
+      if (/^Line \d+|repeats line|quantity|is inactive/i.test(text)) { showErrors({ items: text.replace(/\.$/, "") }); return; }
+    }
+    showError(title, text);
+  };
+
   // Cancel in edit mode: the saved values come back and the page is read-only again
-  const discardEdits = () => {
+  // Something typed that is not saved: asked first (the button is Cancel, but a click by mistake loses the typing)
+  const discardEdits = async () => {
+    if (dirty && !(await confirm({ title: "Discard changes?", text: "What you changed on this page and did not save will be lost.", action: "Discard", cancel: "Keep editing", danger: true }))) return;
     if (snapshot) setForm(snapshotOf(snapshot));
     setDirty(false);
     setErrors({});
@@ -286,7 +301,7 @@ export default function MaterialRequisitionDoc({ reviewMode = false } = {}) {
         return c.action === "resubmit" ? { lineId: String(l._id), action: "resubmit", quantity: Number(c.quantity) } : { lineId: String(l._id), action: "accept" };
       });
       const response = await act(materialRequisitionService.resolveRejectedLines, id, lines);
-      showSuccess(lines.some((l) => l.action === "resubmit") ? "Sent back for review" : "Rejection accepted", response?.message);
+      showSuccess(lines.some((l) => l.action === "resubmit") ? "Sent back for review" : "Rejection accepted", response?.message || (lines.some((l) => l.action === "resubmit") ? "The items are waiting in Review again" : "The rejected items were dropped"));
       setRejectedChoices({});
       setEditing(false);
     } catch (error) {
@@ -312,10 +327,10 @@ export default function MaterialRequisitionDoc({ reviewMode = false } = {}) {
         await act(materialRequisitionService.update, id, payload());
         setDirty(false);
         // Stays in edit mode: the button now offers Submit for approval (Cancel goes back to view mode)
-        showSuccess("Saved");
+        showSuccess("Saved", `${mr?.requisitionNo || "The MR"} was saved`);
       }
     } catch (error) {
-      showError("Could not save", getErrorMessage(error, "Failed to save"));
+      serverRefusal(error, "Could not save", "Failed to save");
     } finally {
       setBusyKey(null);
     }
@@ -323,7 +338,11 @@ export default function MaterialRequisitionDoc({ reviewMode = false } = {}) {
 
   const handleSubmitForApproval = async () => {
     const errs = validateMr(form);
-    if (Object.keys(errs).length) return showErrors(errs);
+    if (Object.keys(errs).length) {
+      // Read-only page: the boxes are not shown, so say it
+      if (!editable) return showError("Could not submit", gridErrorLine(errs) || Object.values(errs)[0]);
+      return showErrors(errs);
+    }
     setBusyKey("submit");
     try {
       // From edit mode: unsaved changes are saved first, so nothing typed is lost
@@ -335,7 +354,7 @@ export default function MaterialRequisitionDoc({ reviewMode = false } = {}) {
       setEditing(false);
       showSuccess("Submitted", `${mr?.requisitionNo || "The MR"} was sent for approval`);
     } catch (error) {
-      showError("Could not submit", getErrorMessage(error, "Failed to submit"));
+      serverRefusal(error, "Could not submit", "Failed to submit");
     } finally {
       setBusyKey(null);
     }
@@ -344,22 +363,6 @@ export default function MaterialRequisitionDoc({ reviewMode = false } = {}) {
   // The review version the page decided on (review steps so far): another approver's decision since is refused by
   // the server ("changed in the meantime, reload") and the refusal reloads the MR (useDocMutation)
   const reviewVersion = (mr?.reviewHistory || []).length;
-  // Approve / Reject (ReviewDecisionDialog): errors are thrown back so the dialog shows them
-  const handleDecision = async (comment) => {
-    setBusyKey("decision");
-    try {
-      const response = decision === "approve" || decision === "demand_approve"
-        ? await act(materialRequisitionService.approve, id, { comment, reviewVersion })
-        : await act(materialRequisitionService.reject, id, { reason: comment, reviewVersion });
-      showSuccess(decision === "approve" || decision === "demand_approve" ? "Approved" : decision === "demand_send_back" ? "Sent back" : "Rejected", response?.message);
-      setDecision(null);
-      // Decided from the review queue: back to the queue for the next MR
-      if (reviewMode) navigate("/admin/inventory/review");
-    } finally {
-      setBusyKey(null);
-    }
-  };
-
   // Line by line (ReviewDecisionDialog "lines" / "release"): the decision of each line that can be decided
   const openLineDecision = () => {
     const errs = {};
@@ -370,8 +373,7 @@ export default function MaterialRequisitionDoc({ reviewMode = false } = {}) {
     setLineErrors(errs);
     const first = Object.keys(errs)[0];
     if (first) {
-      const row = decidableRows.find((r) => String(r._id) === first);
-      showError("Check the decisions", `${row?.itemName}: ${errs[first]}${Object.keys(errs).length > 1 ? ` (and ${Object.keys(errs).length - 1} more)` : ""}`);
+      // Each line says what is wrong under it (no toast as well); the page goes to the lines
       document.getElementById("mr-items")?.scrollIntoView({ block: "center", behavior: "smooth" });
       return;
     }
@@ -393,7 +395,7 @@ export default function MaterialRequisitionDoc({ reviewMode = false } = {}) {
     try {
       const lines = decidableRows.map((row) => decisionPayload(String(row._id), lineDecisions[String(row._id)], row));
       const response = await act(materialRequisitionService.reviewLines, id, { comment, lines, reviewVersion });
-      showSuccess("Reviewed", response?.message);
+      showSuccess("Reviewed", response?.message || `${mr?.requisitionNo || "The MR"} was reviewed`);
       setDecision(null);
       stopReviewEditing();
       // Something approved: the page stays and moves to step 3 (Send for RFQ); all held / all rejected: back to the list
@@ -611,15 +613,14 @@ export default function MaterialRequisitionDoc({ reviewMode = false } = {}) {
     setLineErrors(errs);
     const first = Object.keys(errs)[0];
     if (first) {
-      const row = changedRows.find((r) => String(r._id) === first);
-      showError("Check the decisions", `${row?.itemName}: ${errs[first]}${Object.keys(errs).length > 1 ? ` (and ${Object.keys(errs).length - 1} more)` : ""}`);
+      document.getElementById("mr-items")?.scrollIntoView({ block: "center", behavior: "smooth" });
       return;
     }
     setBusyKey("decision");
     try {
       const lines = changedRows.map((row) => editDecisionPayload(String(row._id), lineDecisions[String(row._id)], row));
       const response = await act(materialRequisitionService.editDecisions, id, { lines, reviewVersion });
-      showSuccess("Saved", response?.message);
+      showSuccess("Saved", response?.message || "The decisions were saved");
       stopReviewEditing();
       invalidate("rfq");
       // Every item rejected: the MR went back to the requester; back to the queue
@@ -1077,7 +1078,7 @@ export default function MaterialRequisitionDoc({ reviewMode = false } = {}) {
         requisitionNo={mr?.requisitionNo}
         isLoading={busyKey === "decision"}
         summary={["lines", "release"].includes(decision) ? decisionSummary(decidableRows, lineDecisions) : ""}
-        onConfirm={["lines", "release"].includes(decision) ? handleLineDecision : handleDecision}
+        onConfirm={handleLineDecision}
         onClose={() => busyKey !== "decision" && setDecision(null)}
       />
 
@@ -1095,6 +1096,7 @@ export default function MaterialRequisitionDoc({ reviewMode = false } = {}) {
         onClose={() => setCancelOpen(false)}
       />
 
+      {confirmDialog}
       <JobCardDetailsPopup isOpen={!!jobCardPopupId} onClose={() => setJobCardPopupId(null)} jobCardId={jobCardPopupId} />
     </>
   );

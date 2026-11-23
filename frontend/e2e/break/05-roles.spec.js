@@ -190,7 +190,7 @@ test("Viewer who reaches the New MR form and saves: refused by the server with a
   await viewer.getByRole("button", { name: "Select Department" }).click();
   await viewer.getByRole("menuitem", { name: "Printing" }).click();
   await viewer.getByRole("textbox", { name: "Required Date" }).fill(new Date(Date.now() + 10 * 864e5).toLocaleDateString("en-GB", { timeZone: "Asia/Kolkata" }));
-  await viewer.getByRole("button", { name: "Select Item Types" }).click();
+  await viewer.locator(".chakra-form-control", { hasText: "Item Type" }).locator("[aria-haspopup]").click({ force: true }); // the shared multi-select draws its label over the box: a real click lands on that
   await viewer.getByRole("menuitem", { name: "Other" }).click();
   await viewer.keyboard.press("Escape");
   const row = viewer.getByRole("tabpanel").getByRole("row").nth(1);

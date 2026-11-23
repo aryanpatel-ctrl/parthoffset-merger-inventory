@@ -20,7 +20,7 @@ test("MR form: an advance purchase is typed, submitted and approved; the saved l
   // The department list must be closed before the item-type list opens (both have an "Other" entry)
   await expect(page.getByRole("menuitem", { name: "Printing" })).toBeHidden();
   await page.getByRole("textbox", { name: "Required Date" }).fill(ddmmyyyy(day(10)));
-  await page.getByRole("button", { name: "Select Item Types" }).click();
+  await page.locator(".chakra-form-control", { hasText: "Item Type" }).locator("[aria-haspopup]").click({ force: true }); // the shared multi-select draws its label over the box: a real click lands on that
   await page.getByRole("menuitem", { name: "Other" }).click();
   await page.keyboard.press("Escape");
   const row = page.getByRole("tabpanel").getByRole("row").nth(1);

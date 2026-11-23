@@ -127,6 +127,7 @@ export const DecisionEditor = memo(function DecisionEditor({ row, lineId, value 
           placeholder={value.decision === "rejected" ? "Why reject? e.g. not needed for this build"
             : value.decision === "hold" ? "Why hold? e.g. client payment pending" : "Why less? e.g. only 300 needed this month"}
           value={value.reason || ""}
+          maxLength={500}
           isInvalid={!!error}
           onChange={(e) => set({ reason: e.target.value })}
         />

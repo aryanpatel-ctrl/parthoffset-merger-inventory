@@ -65,7 +65,9 @@ test("Approved MR: Edit → current decisions active → Hold with a reason → 
     await page.getByRole("button", { name: "Hold Edit tape" }).click();
     await expect(page.getByRole("button", { name: "Hold Edit tape" })).toHaveAttribute("aria-pressed", "true");
     await headBtn(page, "Save").click();
-    await expect(toast(page, "Give the reason for putting it on hold")).toBeVisible();
+    // Said under the line (no toast as well)
+    await expect(page.getByText("Give the reason for putting it on hold", { exact: true })).toBeVisible();
+    await expect(toast(page, "Check the decisions")).toHaveCount(0);
     expect((await ashaApi.get(`/inventory/material-requisition/${mrId}`)).items.find((l) => l.itemName === "Edit tape").review.decision).toBe("approved");
     await page.getByRole("textbox", { name: "Reason Edit tape" }).fill("client payment pending");
     await headBtn(page, "Save").click();

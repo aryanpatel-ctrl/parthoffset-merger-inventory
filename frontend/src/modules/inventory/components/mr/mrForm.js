@@ -4,6 +4,7 @@
  */
 
 import { STOCK_UNITS } from "../../../../config/inventoryConstants";
+import { getTodayForInput } from "../../../../utils/dateHelpers";
 
 // Empty item per type (the unit default follows the type: paper Sheets, ink Kg, others Pcs; the stock spellings)
 export const ITEM_TEMPLATES = {
@@ -26,7 +27,9 @@ export const UNITS_BY_TYPE = {
 export const FILM_TYPES = ["Gloss", "Matte"];
 
 /** A new row of a type; the quantity carries over when the type of an existing row changes */
-export const newItem = (type = "paper", keep = {}) => ({ ...ITEM_TEMPLATES[type] || ITEM_TEMPLATES.other, ...keep });
+// A new row has its own key (_k, never sent): rows keyed by their place hand a removed row's typed state to the one below
+let rowSeq = 0;
+export const newItem = (type = "paper", keep = {}) => ({ ...ITEM_TEMPLATES[type] || ITEM_TEMPLATES.other, ...keep, _k: `n${++rowSeq}` });
 
 /** C / M / Y / K made from a Job Card: no master record, shown as text */
 export const isProcessColour = (item) => item?.itemType === "ink" && !item.item && item.specification === "Process Color";
@@ -175,6 +178,23 @@ export const itemsFromJobCard = (jobCard) => {
   return items;
 };
 
+// Decimals each unit keeps and the largest quantity a line may ask: the server's (masters/domain/units.ts, mr-rules)
+const UNIT_DECIMALS = { Sheets: 0, Ream: 3, Kg: 3, g: 0, Ltr: 3, ml: 0, Nos: 0, Pcs: 0, Box: 0, Pkt: 0, Roll: 0, Mtr: 2, Sqm: 3, Set: 0 };
+const MAX_LINE_QUANTITY = 10000000;
+
+/** What is wrong with a typed quantity for its unit ("" when fine): the server refuses these, never rounds them */
+export const quantityProblem = (quantity, unit) => {
+  if (quantity === "" || quantity === null || quantity === undefined) return "Qty is required";
+  const n = Number(quantity);
+  if (!Number.isFinite(n) || !(n > 0)) return "Qty must be more than 0";
+  if (n > MAX_LINE_QUANTITY) return "Qty can't be more than 1,00,00,000";
+  const decimals = UNIT_DECIMALS[unit];
+  if (decimals === undefined) return "";
+  const places = (String(quantity).trim().split(".")[1] || "").replace(/0+$/, "").length;
+  if (places > decimals) return decimals ? `Qty can have at most ${decimals} decimals in ${unit}` : `Qty must be a whole number in ${unit}`;
+  return "";
+};
+
 /** A line is filled in enough to be saved (blank rows are dropped) */
 export const isFilledLine = (item) => !!(item.itemType && (item.item || item.itemName || item.paperType) && item.quantity);
 
@@ -203,9 +223,11 @@ export const itemsPayload = (items) => items.filter(isFilledLine).map((item) => 
     });
   }
   if (item.itemType === "ink") Object.assign(line, { itemCode: item.itemCode || "", specification: item.specification || "" });
-  if (item.itemType === "films") Object.assign(line, { filmType: item.filmType || "", width: item.width || "" });
+  // The server keeps a line's item, quantity, unit and specification only: a film's type and width, and an "other"
+  // item's description, go in the specification (typed ones; a saved line keeps the specification it has)
+  if (item.itemType === "films") Object.assign(line, { filmType: item.filmType || "", width: item.width || "", ...(item.filmType || item.width ? { specification: [item.filmType, item.width ? `${item.width} mm` : ""].filter(Boolean).join(" · ") } : {}) });
   if (item.itemType === "packing") Object.assign(line, { specification: item.specification || "" });
-  if (item.itemType === "other") Object.assign(line, { description: item.description || "" });
+  if (item.itemType === "other") Object.assign(line, { description: item.description || "", ...(String(item.description || "").trim() ? { specification: String(item.description).trim() } : {}) });
   return line;
 });
 
@@ -254,6 +276,8 @@ export const duplicateLines = (items = [], numberOf = (i) => i + 1) => {
 export const validateMr = (form, { allowOnSubmit = false } = {}) => {
   const errors = {};
   if (!form.requiredDate) errors.requiredDate = "Required by is required";
+  // A typed or pasted past day passes the picker's min: the server refuses it (also for a remarks-only save)
+  else if (String(form.requiredDate).slice(0, 10) < getTodayForInput()) errors.requiredDate = "Required by can't be in the past";
   if (allowOnSubmit) return errors;
   if (!form.requestingDepartment) errors.requestingDepartment = "Department is required";
   if (!form.urgencyLevel) errors.urgencyLevel = "Urgency is required";
@@ -263,8 +287,8 @@ export const validateMr = (form, { allowOnSubmit = false } = {}) => {
     const touched = item.item || item.itemName || item.paperType || item.quantity;
     if (!touched) return;
     if (!item.item && !item.itemName && !item.paperType) errors[`row_${i}_item`] = "Item is required";
-    if (item.quantity === "" || item.quantity === null || item.quantity === undefined) errors[`row_${i}_quantity`] = "Qty is required";
-    else if (!(Number(item.quantity) > 0)) errors[`row_${i}_quantity`] = "Qty must be more than 0";
+    const qtyProblem = quantityProblem(item.quantity, item.unit);
+    if (qtyProblem) errors[`row_${i}_quantity`] = qtyProblem;
     if (!item.unit) errors[`row_${i}_unit`] = "Unit is required";
   });
   // The same item twice: the later line says where the item already is
