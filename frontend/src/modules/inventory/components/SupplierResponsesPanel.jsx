@@ -158,7 +158,7 @@ export default function SupplierResponsesPanel({ rfq, readOnly = false, onEnterQ
     try {
       await fn();
     } catch (error) {
-      showError(error.message || "Something went wrong");
+      showError("Not done", error.message || "Something went wrong");
     } finally {
       setBusy(null);
     }

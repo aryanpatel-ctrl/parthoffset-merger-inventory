@@ -218,7 +218,7 @@ export default function PurchaseReturnDoc() {
       await fn();
     } catch (error) {
       if (dialog) setDialog((d) => (d ? { ...d, error: errorText(error) } : d));
-      else showError(errorText(error));
+      else showError("Not done", errorText(error));
     } finally {
       setBusy(null);
     }

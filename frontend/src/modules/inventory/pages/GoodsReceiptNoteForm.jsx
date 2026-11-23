@@ -312,7 +312,7 @@ export default function GoodsReceiptNoteForm({ id: propId, isReadOnly, onClose, 
     setFormData,
     setInitialData: (values) => setSnapshot(snapshotOf(values)),
     setLoading,
-    onError: (msg) => showError(msg),
+    onError: (msg) => showError("GRN not loaded", msg),
     fieldMap,
     enabled: !!id,
   });
@@ -438,7 +438,7 @@ export default function GoodsReceiptNoteForm({ id: propId, isReadOnly, onClose, 
         }));
       }
     } catch {
-      showError("Failed to load Purchase Order details");
+      showError("PO not loaded", "Failed to load Purchase Order details");
     } finally {
       setLoading(false);
     }
@@ -656,7 +656,7 @@ export default function GoodsReceiptNoteForm({ id: propId, isReadOnly, onClose, 
     // Validate
     const errors = validateForm(formData);
     if (Object.keys(errors).length > 0) {
-      showError(Object.values(errors)[0]);
+      showError("Not saved", Object.values(errors)[0]);
       return;
     }
 
@@ -684,15 +684,15 @@ export default function GoodsReceiptNoteForm({ id: propId, isReadOnly, onClose, 
           navigate(docUrlOf("grn", grnId), { replace: !id });
           return;
         }
-        showSuccess("GRN submitted for QC");
+        showSuccess("Submitted", "GRN submitted for QC");
       } else {
-        showSuccess(id ? "GRN updated" : "GRN saved as draft");
+        showSuccess(id ? "Updated" : "Saved", id ? "GRN updated" : "GRN saved as draft");
       }
 
       // Stay on the GRN (UI standard §3.11): its document page shows the next step
       if (grnId) navigate(docUrlOf("grn", grnId), { replace: !id });
     } catch (error) {
-      showError(error.message || "Failed to save GRN");
+      showError("GRN not saved", error.message || "Failed to save GRN");
     } finally {
       setSaving(false);
     }
@@ -1085,7 +1085,7 @@ export default function GoodsReceiptNoteForm({ id: propId, isReadOnly, onClose, 
                           ...prev,
                           dcChallan: { name: file.name, path: uploaded[0] },
                         }));
-                        showSuccess("DC Challan uploaded");
+                        showSuccess("Uploaded", "DC Challan uploaded");
                       } catch (err) {
                         showError("Upload failed", err?.message || "Failed to upload DC Challan");
                       }

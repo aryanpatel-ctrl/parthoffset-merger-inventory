@@ -125,7 +125,7 @@ export default function PoSupplierPanel({ po, onChanged, showEdit = false, readO
     try {
       await fn();
     } catch (error) {
-      showError(error.message || "Something went wrong");
+      showError("Not done", error.message || "Something went wrong");
     } finally {
       setBusy(null);
     }

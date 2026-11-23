@@ -68,7 +68,7 @@ export default function GoodsReceiptNote() {
         invalidate("grn");
       }
     } catch (error) {
-      showError(error.message || "Failed to submit for QC");
+      showError("Not submitted for QC", error.message || "Failed to submit for QC");
     } finally {
       setActionLoading(null);
     }
