@@ -36,6 +36,8 @@ test("MR page: read-only until Edit; Cancel discards, Save keeps; then Submit fo
   await expect(button("Save")).toBeVisible();
   await expect(button("Submit for approval")).toHaveCount(0);
   await button("Cancel").click();
+  // Something typed and not saved: asked first (Keep editing keeps it, Discard drops it)
+  await page.getByRole("alertdialog").getByRole("button", { name: "Discard" }).click();
   await expect(remarks).toHaveCount(0);
   await expect(button("Edit")).toBeVisible();
   expect((await api.get(`/inventory/material-requisition/${mrId}`)).remarks || "").toBe("");

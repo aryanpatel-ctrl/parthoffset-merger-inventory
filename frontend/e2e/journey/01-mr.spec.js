@@ -106,6 +106,8 @@ test("Draft MR: Cancel drops an edit, a refresh mid-edit keeps only what was sav
     await expect(pillOf(page)).toHaveText("Not saved");
     expect(await headButtons(page)).toEqual(["Cancel", "Save"]);
     await headBtn(page, "Cancel").click();
+    // Something typed and not saved: asked first (Keep editing keeps it, Discard drops it)
+    await page.getByRole("alertdialog").getByRole("button", { name: "Discard" }).click();
     await expect(remarks).toHaveCount(0);
     expect((await raviApi.get(`/inventory/material-requisition/${mrId}`)).remarks || "").toBe("");
   });

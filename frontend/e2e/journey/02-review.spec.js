@@ -64,7 +64,8 @@ test("Per line: approve, approve less (reason), hold, reject (reason) → one de
     await headBtn(page, "Submit decision").click();
     await expect(page.getByText("Give the reason for approving less", { exact: true })).toBeVisible();
     await expect(page.getByText("Give the reason for rejecting it", { exact: true })).toBeVisible();
-    await expect(toast(page, "Check the decisions")).toBeVisible();
+    // Said under the lines only: no toast as well
+    await expect(toast(page, "Check the decisions")).toHaveCount(0);
     await expect(page.getByRole("alertdialog")).toHaveCount(0);
     expect((await ashaApi.get(`/inventory/material-requisition/${mrId}`)).mrStatus).toBe("pending_approval");
     await page.getByRole("textbox", { name: "Reason Review tape" }).fill("thirty covers this job");

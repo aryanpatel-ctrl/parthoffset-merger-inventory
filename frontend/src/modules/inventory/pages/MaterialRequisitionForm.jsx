@@ -24,32 +24,29 @@ import {
   TabPanels,
   Tab,
   TabPanel,
-  Menu,
-  MenuButton,
-  MenuList,
-  MenuItem,
-  Checkbox,
-  Button,
   Icon,
-  Tooltip,
 } from "@chakra-ui/react";
 import { useFormState } from "../../../hooks/useFormState";
+import { useTheme } from "../../../Admin/context/ThemeContext";
 import { qk, useDocActions } from "../../../api/query";
 import { useMultipleDropdowns, clearDropdownCache } from "../../../hooks/useDropdownData";
 import { useRemoteSearch, mergeById } from "../../../hooks/useRemoteSearch";
-import { FiPlus, FiTrash2, FiChevronDown, FiFileText, FiDroplet, FiFilm, FiPackage, FiTool } from "react-icons/fi";
+import { FiPlus, FiTrash2, FiFileText, FiDroplet, FiFilm, FiPackage, FiTool } from "react-icons/fi";
 import FormLayout from "../../../Admin/layouts/FormLayout";
 import SectionLayout from "../../../Admin/layouts/SectionLayout";
 import ButtonsLayout from "../../../Admin/layouts/ButtonsLayout";
 import CustomFormLabel from "../../../shared/components/forms/CustomFormLabel";
 import CustomInput from "../../../shared/components/forms/CustomInput";
 import CustomSelect from "../../../shared/components/forms/CustomSelect";
+import CustomMultiSelect from "../../../shared/components/forms/CustomMultiSelect";
 import CustomButton from "../../../shared/components/forms/CustomButton";
 import DateInputField from "../../../components/forms/DateInputField";
 import { materialRequisitionService } from "../../../api/services/inventoryModule.service";
 import { FALLBACK_DEPARTMENTS } from "../../../config/inventoryConstants";
 import useInventoryEnums from "../hooks/useInventoryEnums";
 import { useFormSubmit } from "../../../hooks/useFormSubmit";
+import { useConfirm } from "../../../shared/doc/useConfirm";
+import { useLeaveGuard } from "../../../shared/doc/useLeaveGuard";
 import { StatusFlowStepper } from "../components";
 import { usePermission } from "../../../hooks/usePermission";
 import PaperFormModal from "../../master/pages/Paper/PaperFormModal";
@@ -57,7 +54,7 @@ import CustomInkAndChemical from "../../../shared/components/modals/CustomInkAnd
 import { mrStepOf } from "../utils/stepView.js";
 import { docUrlOf } from "../utils/docLifecycle";
 import { inchToCm } from "../utils/materialRequisition";
-import { duplicateLines } from "../components/mr/mrForm";
+import { duplicateLines, quantityProblem } from "../components/mr/mrForm";
 import { ProjectedHint } from "../components/reorder/ProjectedStock";
 import { getTodayForInput, formatDateForInput } from "../../../utils/dateHelpers";
 
@@ -87,6 +84,10 @@ const sameText = (a, b) => String(a || "").trim().toLowerCase() === String(b || 
 // Fixed department value for a saved text ("Printing" / "printing" -> "printing"), else null
 const fixedDepartmentOf = (value) =>
   FALLBACK_DEPARTMENTS.find((d) => sameText(d.value, value) || sameText(d.label, value))?.value || null;
+
+// A new row's own key: rows keyed by their place would hand a removed row's typed state to the one below it
+let rowSeq = 0;
+const newRow = (itemType) => ({ ...emptyItemTemplates[itemType], _k: `r${++rowSeq}` });
 
 // Empty item templates per type
 const emptyItemTemplates = {
@@ -173,6 +174,9 @@ const PURPOSE_OPTIONS = [
  */
 export default function MaterialRequisitionForm() {
   const { options: enumOptions, unitOptions } = useInventoryEnums();
+  // The Item Type box and Remarks take the colours of the shared select / text boxes (not their own greys)
+  const { getStyles } = useTheme();
+  const focusColor = getStyles("select").focusBorderColor;
 
   // Use centralized form state hook
   const {
@@ -323,10 +327,10 @@ export default function MaterialRequisitionForm() {
           // Auto-select item types
           setSelectedItemTypes(selectedTypes);
 
-          showSuccess("Job Card data loaded. Review and submit the requisition.");
+          showSuccess("Job Card loaded", "Review the items, then save the requisition.");
         } catch (error) {
           console.error("Failed to fetch job card data:", error);
-          showError(error?.message || "Failed to load Job Card data");
+          showError("Job Card not loaded", error?.message || "Failed to load Job Card data");
           // Still set the jobCard ID even if fetch fails
           setFormData((prev) => ({ ...prev, jobCard: jobCardIdFromUrl }));
         } finally {
@@ -338,32 +342,43 @@ export default function MaterialRequisitionForm() {
     }
   }, [jobCardIdFromUrl]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  // Handle item type selection toggle
-  const handleItemTypeToggle = (typeKey) => {
-    setSelectedItemTypes((prev) => {
-      if (prev.includes(typeKey)) {
-        // Remove type
-        const newTypes = prev.filter((t) => t !== typeKey);
-        // Reset active tab if current tab is being removed
-        const visibleTabs = ITEM_TYPE_TABS.filter((tab) => newTypes.includes(tab.key));
-        if (activeTabIndex >= visibleTabs.length) {
-          setActiveTabIndex(Math.max(0, visibleTabs.length - 1));
-        }
-        return newTypes;
-      } else {
-        // Add type and add one default row for this type
-        const existingItems = formData.items.filter((item) => item.itemType === typeKey);
-        if (existingItems.length === 0) {
-          // Add one default empty row for this type
-          const newItem = { ...emptyItemTemplates[typeKey] };
-          setFormData((prevData) => ({
-            ...prevData,
-            items: [...prevData.items, newItem],
-          }));
-        }
-        return [...prev, typeKey];
+  // A line the person has typed something into (an untouched row is nothing to lose)
+  const lineHasData = (it) => !!(it.item || it.itemName || it.paperType || it.quantity || it.remarks || it.specification || it.description || it.filmType || it.colour || it.length || it.width || it.gsm);
+  const [confirm, confirmDialog] = useConfirm();
+  const togglingRef = useRef(false);
+
+  // The Item Type box (the shared multi-select) gives the new list of types. Un-ticking a type takes its lines out of the
+  // MR (they used to stay in it, hidden, and were saved): lines with something typed in them are asked about first.
+  const handleItemTypesChange = async (newTypes) => {
+    if (togglingRef.current) return;
+    const removed = selectedItemTypes.filter((t) => !newTypes.includes(t));
+    const added = newTypes.filter((t) => !selectedItemTypes.includes(t));
+    togglingRef.current = true;
+    try {
+      const filled = formData.items.filter((it) => removed.includes(it.itemType) && lineHasData(it));
+      if (filled.length) {
+        const labels = removed.map((t) => ITEM_TYPE_OPTIONS.find((o) => o.key === t)?.label || t).join(", ");
+        const yes = await confirm({
+          title: `Remove ${labels}?`,
+          text: `The ${filled.length === 1 ? "line" : `${filled.length} lines`} you filled in under ${labels} will be removed from this requisition.`,
+          action: "Remove",
+          danger: true,
+        });
+        if (!yes) return;
       }
-    });
+      clearItemErrors();
+      setFormData((prev) => {
+        const kept = prev.items.filter((it) => !removed.includes(it.itemType));
+        // A type just ticked gets one empty row to start with
+        const fresh = added.filter((t) => kept.every((it) => it.itemType !== t)).map((t) => newRow(t));
+        return { ...prev, items: [...kept, ...fresh] };
+      });
+      const shownTabs = ITEM_TYPE_TABS.filter((tab) => newTypes.includes(tab.key));
+      if (activeTabIndex >= shownTabs.length) setActiveTabIndex(Math.max(0, shownTabs.length - 1));
+      setSelectedItemTypes(newTypes);
+    } finally {
+      togglingRef.current = false;
+    }
   };
 
   // Get visible tabs based on selection
@@ -371,15 +386,6 @@ export default function MaterialRequisitionForm() {
     if (selectedItemTypes.length === 0) return [];
     return ITEM_TYPE_TABS.filter((tab) => selectedItemTypes.includes(tab.key));
   }, [selectedItemTypes]);
-
-  // Get display text for selected item types
-  const getSelectedItemTypesText = () => {
-    if (selectedItemTypes.length === 0) return "Select Item Types";
-    if (selectedItemTypes.length === 1) {
-      return ITEM_TYPE_OPTIONS.find((o) => o.key === selectedItemTypes[0])?.label || "";
-    }
-    return `${selectedItemTypes.length} types selected`;
-  };
 
   // Handle form field changes
   const handleChange = (field, value) => {
@@ -456,16 +462,27 @@ export default function MaterialRequisitionForm() {
     const rowInTab = (i) => formData.items.slice(0, i + 1).filter((it) => it.itemType === formData.items[i].itemType).length;
     return duplicateLines(formData.items.map((it) => (wanted(it) ? it : null)), rowInTab);
   }, [formData.items, isSupplementary]); // eslint-disable-line react-hooks/exhaustive-deps
-  /** The duplicate message of the idx-th line of a type, or "" */
-  const duplicateOf = (itemType, idx) => {
+  // A line's red messages go as soon as the lines change (they are keyed by the line's place, which a removal shifts)
+  const clearItemErrors = () => setErrors((prev) => {
+    const keys = Object.keys(prev || {}).filter((k) => k === "items" || /^item_\d+_/.test(k));
+    if (!keys.length) return prev;
+    const next = { ...prev };
+    keys.forEach((k) => delete next[k]);
+    return next;
+  });
+
+  /** The red message of the idx-th line of a type: the same item twice, else its own problem (shown under its Qty) */
+  const lineMessage = (itemType, idx) => {
     let n = -1;
     const flat = formData.items.findIndex((it) => it.itemType === itemType && (n += 1) === idx);
-    return flat === -1 ? "" : duplicates[flat] || "";
+    if (flat === -1) return "";
+    return duplicates[flat] || ["item", "itemName", "quantity", "unit"].map((f) => errors[`item_${flat}_${f}`]).find(Boolean) || "";
   };
 
   // Add new item row for a specific type
   const addItemRow = (itemType) => {
-    const newItem = { ...emptyItemTemplates[itemType] };
+    clearItemErrors();
+    const newItem = newRow(itemType);
     setFormData((prev) => ({
       ...prev,
       items: [...prev.items, newItem],
@@ -480,6 +497,7 @@ export default function MaterialRequisitionForm() {
   // Remove item row
   const removeItemRow = (itemType, indexInType) => {
     if (!canRemoveItem(itemType)) return;
+    clearItemErrors();
 
     // Find the actual index in the flat array
     let count = 0;
@@ -518,6 +536,7 @@ export default function MaterialRequisitionForm() {
     }
 
     if (actualIndex === -1) return;
+    if (errors.items || Object.keys(errors).some((k) => /^item_\d+_/.test(k))) clearItemErrors();
 
     const newItems = [...formData.items];
     newItems[actualIndex] = { ...newItems[actualIndex], [field]: value };
@@ -597,11 +616,18 @@ export default function MaterialRequisitionForm() {
 
     if (!formData.requiredDate) {
       newErrors.requiredDate = "Required Date is required";
+    } else if (String(formData.requiredDate).slice(0, 10) < getTodayForInput()) {
+      // A typed past day passes the picker's min; the server refuses it
+      newErrors.requiredDate = "Required Date can't be in the past";
     }
 
     if (selectedItemTypes.length === 0) {
       newErrors.itemTypes = "Please select at least one item type";
     }
+
+    // Extra material for a Job Card that has its main MR: why (both boxes are marked required)
+    if (mainMrOfJobCard && !suppReason.category) newErrors.suppCategory = "Choose why extra material is needed";
+    if (mainMrOfJobCard && !suppReason.text.trim()) newErrors.suppText = "Say why it is needed";
 
     // No Job Card: why the material is bought in advance
     if (needsOrigin && !purpose.category) {
@@ -637,12 +663,9 @@ export default function MaterialRequisitionForm() {
         if (item.itemType && item.itemType !== "paper" && item.itemType !== "ink" && !item.itemName) {
           newErrors[`item_${index}_itemName`] = "Item name is required";
         }
-        // Quantity validation
-        if (!item.quantity) {
-          newErrors[`item_${index}_quantity`] = "Quantity is required";
-        } else if (parseFloat(item.quantity) <= 0) {
-          newErrors[`item_${index}_quantity`] = "Quantity must be greater than 0";
-        }
+        // Quantity validation (the server's: more than 0, at most 1,00,00,000, the decimals its unit keeps)
+        const qtyProblem = quantityProblem(item.quantity, item.unit);
+        if (qtyProblem) newErrors[`item_${index}_quantity`] = qtyProblem;
         // Unit validation
         if (!item.unit) {
           newErrors[`item_${index}_unit`] = "Unit is required";
@@ -650,22 +673,10 @@ export default function MaterialRequisitionForm() {
       }
     });
 
-    // A line's own problem (no paper, quantity 0 …): the alert above the lines says it with the line's item, since the
-    // rows show no message of their own and a field check gets no toast (it was refused silently)
-    const lineProblems = formData.items
-      .map((item, index) => [item, ["item", "itemName", "quantity", "unit"].map((f) => newErrors[`item_${index}_${f}`]).find(Boolean)])
-      .filter(([, message]) => message);
-    if (lineProblems.length) {
-      const [[item, message]] = lineProblems;
-      const name = item.itemName || item.paperType;
-      newErrors.items = newErrors.items || `${name ? `${name}: ` : ""}${message}${lineProblems.length > 1 ? ` (and ${lineProblems.length - 1} more)` : ""}`;
-    }
-
     // The same item twice: refused (the line says where the item already is)
     const repeated = Object.entries(duplicates);
     if (repeated.length) {
       repeated.forEach(([index, message]) => { newErrors[`item_${index}_item`] = message; });
-      newErrors.items = newErrors.items || `${repeated[0][1]}${repeated.length > 1 ? ` (and ${repeated.length - 1} more)` : ""}`;
     }
 
     setErrors(newErrors);
@@ -730,12 +741,15 @@ export default function MaterialRequisitionForm() {
         if (item.itemType === 'films') {
           cleanItem.filmType = item.filmType || '';
           cleanItem.width = item.width || '';
+          // The server keeps a line's item, quantity, unit and specification: the film's type and width go in the specification
+          cleanItem.specification = [item.filmType, item.width ? `${item.width} mm` : ""].filter(Boolean).join(" · ");
         }
         if (item.itemType === 'packing') {
           cleanItem.specification = item.specification || '';
         }
         if (item.itemType === 'other') {
           cleanItem.description = item.description || '';
+          cleanItem.specification = String(item.description || "").trim();
         }
 
         return cleanItem;
@@ -768,18 +782,32 @@ export default function MaterialRequisitionForm() {
     validate: () => validateForm(),
     transformData,
     onSuccess: (res, msg, mode) => {
-      showSuccess(mode === "submit"
-        ? "Material Requisition submitted for approval"
-        : "Material Requisition created successfully");
+      const mrNo = res?.data?.data?.requisitionNo || res?.data?.requisitionNo;
+      showSuccess(mode === "submit" ? "Submitted" : "Saved", `${mrNo ? `${mrNo} was` : "The Material Requisition was"} ${mode === "submit" ? "sent for approval" : "saved as a draft"}`);
 
       // The saved MR opens on its own page
+      savedRef.current = true;
       const createdMrId = res?.data?.data?._id || res?.data?._id || res?._id;
       navigate(createdMrId ? docUrlOf("mr", createdMrId) : "/admin/inventory/material-requisition");
     },
     // Saved but the submit-for-approval call failed: continue on the saved MR's page so a retry doesn't duplicate it
     onCreated: (newId) => navigate(docUrlOf("mr", newId), { replace: true }),
-    onError: (msg) => showError(msg),
+    onError: (msg) => {
+      // A refusal that belongs to the date or to the lines is shown there (the alert above the lines), not as a toast
+      const text = String(msg || "");
+      if (/required (by )?date|required by|in the past/i.test(text)) { setErrors((prev) => ({ ...prev, requiredDate: text })); return; }
+      if (/^Line \d+|repeats line|quantity|is inactive/i.test(text)) { setErrors((prev) => ({ ...prev, items: text })); return; }
+      showError("Not saved", text);
+    },
   });
+
+  // Anything typed here is lost on Cancel / Back / a link: asked first (a saved MR goes on to its own page unasked)
+  const savedRef = useRef(false);
+  const dirty = !!(
+    formData.requestingDepartment || (formData.requiredDate && !isJobCardLinked) || selectedItemTypes.length > 0 && !isJobCardLinked ||
+    (formData.remarks && formData.remarks !== "Auto-generated from Job Card") || purpose.category || purpose.text || suppReason.category || suppReason.text
+  );
+  const leaveDialog = useLeaveGuard(dirty && !submitting, { passing: () => savedRef.current });
 
   const handleSave = () => submitDraft(formData);
 
@@ -845,7 +873,7 @@ export default function MaterialRequisitionForm() {
                 </Tr>
               ) : (
                 items.map((item, idx) => (
-                  <Tr key={idx}>
+                  <Tr key={item._k ?? idx}>
                     <Td py={1} fontSize="xs">{idx + 1}</Td>
                     <Td py={1}>
                       {/* Papers come from Master > Material > Paper; picking one fills size and GSM */}
@@ -925,10 +953,10 @@ export default function MaterialRequisitionForm() {
                         value={item.quantity}
                         onChange={(e) => handleItemChange("paper", idx, "quantity", e.target.value)}
                         isReadOnly={quantityLocked}
-                        isInvalid={!!duplicateOf("paper", idx)}
+                        isInvalid={!!lineMessage("paper", idx)}
                         style={{ height: "1.5rem", fontSize: "0.75rem", width: "80px" }}
                       />
-                      <LineHints line={item} duplicate={duplicateOf("paper", idx)} />
+                      <LineHints line={item} duplicate={lineMessage("paper", idx)} />
                     </Td>
                     <Td py={1}>
                       <CustomSelect
@@ -994,20 +1022,19 @@ export default function MaterialRequisitionForm() {
                 <Th fontSize="xs" py={2} whiteSpace="nowrap">SPECIFICATION</Th>
                 <Th fontSize="xs" py={2} whiteSpace="nowrap">QTY *</Th>
                 <Th fontSize="xs" py={2} whiteSpace="nowrap">UNIT</Th>
-                <Th fontSize="xs" py={2} whiteSpace="nowrap">REMARKS</Th>
                 <Th fontSize="xs" py={2} whiteSpace="nowrap">ACTION</Th>
               </Tr>
             </Thead>
             <Tbody>
               {items.length === 0 ? (
                 <Tr>
-                  <Td colSpan={8} textAlign="center" py={4}>
+                  <Td colSpan={7} textAlign="center" py={4}>
                     <Text fontSize="sm" color="gray.500">No ink/chemical items added. Click "+ Add Row" to add items.</Text>
                   </Td>
                 </Tr>
               ) : (
                 items.map((item, idx) => (
-                  <Tr key={idx}>
+                  <Tr key={item._k ?? idx}>
                     <Td py={1} fontSize="xs">{idx + 1}</Td>
                     <Td py={1}>
                       {/* Static colors (C,M,Y,K) show as text, Pantone colors show as dropdown */}
@@ -1058,7 +1085,7 @@ export default function MaterialRequisitionForm() {
                     </Td>
                     <Td py={1}>
                       <CustomInput
-                        placeholder="Specification"
+                        placeholder="Specification" maxLength={200}
                         value={item.specification}
                         onChange={(e) => handleItemChange("ink", idx, "specification", e.target.value)}
                         isReadOnly={isJobCardLinked}
@@ -1072,10 +1099,10 @@ export default function MaterialRequisitionForm() {
                         value={item.quantity}
                         onChange={(e) => handleItemChange("ink", idx, "quantity", e.target.value)}
                         isReadOnly={quantityLocked}
-                        isInvalid={!!duplicateOf("ink", idx)}
+                        isInvalid={!!lineMessage("ink", idx)}
                         style={{ height: "1.5rem", fontSize: "0.75rem", width: "80px" }}
                       />
-                      <LineHints line={item} duplicate={duplicateOf("ink", idx)} />
+                      <LineHints line={item} duplicate={lineMessage("ink", idx)} />
                     </Td>
                     <Td py={1}>
                       <CustomSelect
@@ -1088,15 +1115,6 @@ export default function MaterialRequisitionForm() {
                           <option key={u.value} value={u.value}>{u.label}</option>
                         ))}
                       </CustomSelect>
-                    </Td>
-                    <Td py={1}>
-                      <CustomInput
-                        placeholder="Remarks"
-                        value={item.remarks}
-                        onChange={(e) => handleItemChange("ink", idx, "remarks", e.target.value)}
-                        isReadOnly={isJobCardLinked}
-                        style={{ height: "1.5rem", fontSize: "0.75rem", width: "100px" }}
-                      />
                     </Td>
                     <Td py={1}>
                       <IconButton
@@ -1145,24 +1163,23 @@ export default function MaterialRequisitionForm() {
                 <Th fontSize="xs" py={2}>WIDTH (MM)</Th>
                 <Th fontSize="xs" py={2}>QTY *</Th>
                 <Th fontSize="xs" py={2}>UNIT</Th>
-                <Th fontSize="xs" py={2}>REMARKS</Th>
                 <Th fontSize="xs" py={2}>ACTION</Th>
               </Tr>
             </Thead>
             <Tbody>
               {items.length === 0 ? (
                 <Tr>
-                  <Td colSpan={8} textAlign="center" py={4}>
+                  <Td colSpan={7} textAlign="center" py={4}>
                     <Text fontSize="sm" color="gray.500">No films items added. Click "+ Add Row" to add items.</Text>
                   </Td>
                 </Tr>
               ) : (
                 items.map((item, idx) => (
-                  <Tr key={idx}>
+                  <Tr key={item._k ?? idx}>
                     <Td py={1} fontSize="xs">{idx + 1}</Td>
                     <Td py={1}>
                       <CustomInput
-                        placeholder="Enter item name"
+                        placeholder="Enter item name" maxLength={200}
                         // An item is named as typed ("Binding glue", "Board 23×36", "Form  GLUE"): no title case, only its first letter a capital
                         isName={false}
                         value={item.itemName}
@@ -1200,10 +1217,10 @@ export default function MaterialRequisitionForm() {
                         value={item.quantity}
                         onChange={(e) => handleItemChange("films", idx, "quantity", e.target.value)}
                         isReadOnly={quantityLocked}
-                        isInvalid={!!duplicateOf("films", idx)}
+                        isInvalid={!!lineMessage("films", idx)}
                         style={{ height: "1.5rem", fontSize: "0.75rem", width: "80px" }}
                       />
-                      <LineHints line={item} duplicate={duplicateOf("films", idx)} />
+                      <LineHints line={item} duplicate={lineMessage("films", idx)} />
                     </Td>
                     <Td py={1}>
                       <CustomSelect
@@ -1216,15 +1233,6 @@ export default function MaterialRequisitionForm() {
                           <option key={u.value} value={u.value}>{u.label}</option>
                         ))}
                       </CustomSelect>
-                    </Td>
-                    <Td py={1}>
-                      <CustomInput
-                        placeholder="Remarks"
-                        value={item.remarks}
-                        onChange={(e) => handleItemChange("films", idx, "remarks", e.target.value)}
-                        isReadOnly={isJobCardLinked}
-                        style={{ height: "1.5rem", fontSize: "0.75rem", width: "100px" }}
-                      />
                     </Td>
                     <Td py={1}>
                       <IconButton
@@ -1272,24 +1280,23 @@ export default function MaterialRequisitionForm() {
                 <Th fontSize="xs" py={2}>SPECIFICATION</Th>
                 <Th fontSize="xs" py={2}>QTY *</Th>
                 <Th fontSize="xs" py={2}>UNIT</Th>
-                <Th fontSize="xs" py={2}>REMARKS</Th>
                 <Th fontSize="xs" py={2}>ACTION</Th>
               </Tr>
             </Thead>
             <Tbody>
               {items.length === 0 ? (
                 <Tr>
-                  <Td colSpan={7} textAlign="center" py={4}>
+                  <Td colSpan={6} textAlign="center" py={4}>
                     <Text fontSize="sm" color="gray.500">No packing material items added. Click "+ Add Row" to add items.</Text>
                   </Td>
                 </Tr>
               ) : (
                 items.map((item, idx) => (
-                  <Tr key={idx}>
+                  <Tr key={item._k ?? idx}>
                     <Td py={1} fontSize="xs">{idx + 1}</Td>
                     <Td py={1}>
                       <CustomInput
-                        placeholder="Enter item name"
+                        placeholder="Enter item name" maxLength={200}
                         // An item is named as typed ("Binding glue", "Board 23×36", "Form  GLUE"): no title case, only its first letter a capital
                         isName={false}
                         value={item.itemName}
@@ -1300,7 +1307,7 @@ export default function MaterialRequisitionForm() {
                     </Td>
                     <Td py={1}>
                       <CustomInput
-                        placeholder="Specification"
+                        placeholder="Specification" maxLength={200}
                         value={item.specification}
                         onChange={(e) => handleItemChange("packing", idx, "specification", e.target.value)}
                         isReadOnly={isJobCardLinked}
@@ -1314,10 +1321,10 @@ export default function MaterialRequisitionForm() {
                         value={item.quantity}
                         onChange={(e) => handleItemChange("packing", idx, "quantity", e.target.value)}
                         isReadOnly={quantityLocked}
-                        isInvalid={!!duplicateOf("packing", idx)}
+                        isInvalid={!!lineMessage("packing", idx)}
                         style={{ height: "1.5rem", fontSize: "0.75rem", width: "80px" }}
                       />
-                      <LineHints line={item} duplicate={duplicateOf("packing", idx)} />
+                      <LineHints line={item} duplicate={lineMessage("packing", idx)} />
                     </Td>
                     <Td py={1}>
                       <CustomSelect
@@ -1330,15 +1337,6 @@ export default function MaterialRequisitionForm() {
                           <option key={u.value} value={u.value}>{u.label}</option>
                         ))}
                       </CustomSelect>
-                    </Td>
-                    <Td py={1}>
-                      <CustomInput
-                        placeholder="Remarks"
-                        value={item.remarks}
-                        onChange={(e) => handleItemChange("packing", idx, "remarks", e.target.value)}
-                        isReadOnly={isJobCardLinked}
-                        style={{ height: "1.5rem", fontSize: "0.75rem", width: "100px" }}
-                      />
                     </Td>
                     <Td py={1}>
                       <IconButton
@@ -1386,24 +1384,23 @@ export default function MaterialRequisitionForm() {
                 <Th fontSize="xs" py={2}>DESCRIPTION</Th>
                 <Th fontSize="xs" py={2}>QTY *</Th>
                 <Th fontSize="xs" py={2}>UNIT</Th>
-                <Th fontSize="xs" py={2}>REMARKS</Th>
                 <Th fontSize="xs" py={2}>ACTION</Th>
               </Tr>
             </Thead>
             <Tbody>
               {items.length === 0 ? (
                 <Tr>
-                  <Td colSpan={7} textAlign="center" py={4}>
+                  <Td colSpan={6} textAlign="center" py={4}>
                     <Text fontSize="sm" color="gray.500">No other items added. Click "+ Add Row" to add items.</Text>
                   </Td>
                 </Tr>
               ) : (
                 items.map((item, idx) => (
-                  <Tr key={idx}>
+                  <Tr key={item._k ?? idx}>
                     <Td py={1} fontSize="xs">{idx + 1}</Td>
                     <Td py={1}>
                       <CustomInput
-                        placeholder="Enter item name"
+                        placeholder="Enter item name" maxLength={200}
                         // An item is named as typed ("Binding glue", "Board 23×36", "Form  GLUE"): no title case, only its first letter a capital
                         isName={false}
                         value={item.itemName}
@@ -1414,7 +1411,7 @@ export default function MaterialRequisitionForm() {
                     </Td>
                     <Td py={1}>
                       <CustomInput
-                        placeholder="Description"
+                        placeholder="Description" maxLength={200}
                         value={item.description}
                         onChange={(e) => handleItemChange("other", idx, "description", e.target.value)}
                         isReadOnly={isJobCardLinked}
@@ -1428,10 +1425,10 @@ export default function MaterialRequisitionForm() {
                         value={item.quantity}
                         onChange={(e) => handleItemChange("other", idx, "quantity", e.target.value)}
                         isReadOnly={quantityLocked}
-                        isInvalid={!!duplicateOf("other", idx)}
+                        isInvalid={!!lineMessage("other", idx)}
                         style={{ height: "1.5rem", fontSize: "0.75rem", width: "80px" }}
                       />
-                      <LineHints line={item} duplicate={duplicateOf("other", idx)} />
+                      <LineHints line={item} duplicate={lineMessage("other", idx)} />
                     </Td>
                     <Td py={1}>
                       <CustomSelect
@@ -1444,15 +1441,6 @@ export default function MaterialRequisitionForm() {
                           <option key={u.value} value={u.value}>{u.label}</option>
                         ))}
                       </CustomSelect>
-                    </Td>
-                    <Td py={1}>
-                      <CustomInput
-                        placeholder="Remarks"
-                        value={item.remarks}
-                        onChange={(e) => handleItemChange("other", idx, "remarks", e.target.value)}
-                        isReadOnly={isJobCardLinked}
-                        style={{ height: "1.5rem", fontSize: "0.75rem", width: "100px" }}
-                      />
                     </Td>
                     <Td py={1}>
                       <IconButton
@@ -1492,9 +1480,8 @@ export default function MaterialRequisitionForm() {
 
   // Department options; a saved value that is not one of them (inactive department, older free text such as
   // "Production") is kept as an extra option so it still shows
-  const deptOptions = departments.length > 0
-    ? departments.map((d) => ({ value: d._id, label: d.name }))
-    : FALLBACK_DEPARTMENTS;
+  // Only the Department master's: a built-in name with no department of that name saved nothing (the department was lost)
+  const deptOptions = departments.map((d) => ({ value: d._id, label: d.name }));
   const savedDept = formData.requestingDepartment;
   const savedDeptOption = savedDept && !deptOptions.some((o) => String(o.value) === String(savedDept))
     ? {
@@ -1534,28 +1521,30 @@ export default function MaterialRequisitionForm() {
               <Text fontSize="sm" fontWeight="600">This Job Card already has {mainMrOfJobCard.requisitionNo} ({String(mainMrOfJobCard.mrStatus || "").replace(/_/g, " ")}).</Text>
               <Text fontSize="sm" mb={3}>This MR will be a supplementary MR for extra material, linked to {mainMrOfJobCard.requisitionNo} and approved like any MR. Say why it is needed.</Text>
               <SimpleGrid columns={{ base: 1, md: 3 }} spacing={3}>
-                <FormControl isRequired>
+                <FormControl isRequired isInvalid={!!errors.suppCategory}>
                   <CustomFormLabel>Reason</CustomFormLabel>
                   <CustomSelect
                     placeholder="Select reason"
                     value={suppReason.category}
-                    onChange={(e) => setSuppReason((r) => ({ ...r, category: e.target.value }))}
+                    onChange={(e) => { setSuppReason((r) => ({ ...r, category: e.target.value })); setErrors((prev) => ({ ...prev, suppCategory: null })); }}
                   >
                     {enumOptions("supplementaryReasons").map((o) => (
                       <option key={o.value} value={o.value}>{o.label}</option>
                     ))}
                   </CustomSelect>
+                  {errors.suppCategory && <FormErrorMessage>{errors.suppCategory}</FormErrorMessage>}
                 </FormControl>
-                <FormControl isRequired gridColumn={{ md: "span 2" }}>
+                <FormControl isRequired isInvalid={!!errors.suppText} gridColumn={{ md: "span 2" }}>
                   <CustomFormLabel>Why is it needed?</CustomFormLabel>
                   <Textarea
                     size="sm"
                     rows={2}
                     maxLength={500}
                     value={suppReason.text}
-                    onChange={(e) => setSuppReason((r) => ({ ...r, text: e.target.value }))}
+                    onChange={(e) => { setSuppReason((r) => ({ ...r, text: e.target.value })); setErrors((prev) => ({ ...prev, suppText: null })); }}
                     placeholder="e.g. 300 sheets spoiled in make-ready on the press"
                   />
+                  {errors.suppText && <FormErrorMessage>{errors.suppText}</FormErrorMessage>}
                 </FormControl>
               </SimpleGrid>
             </Box>
@@ -1635,49 +1624,17 @@ export default function MaterialRequisitionForm() {
               <CustomFormLabel>
                 Item Type
                 {isJobCardLinked && (
-                  <Tooltip label={isSupplementary ? "Items come from the Job Card. Enter only the extra quantity; a line left blank is not requested." : "Items come from the linked Job Card and can't be changed here."} placement="top">
-                    <Badge ml={2} colorScheme="orange" fontSize="xs">{isSupplementary ? "From Job Card · enter the extra quantity" : "Locked · from Job Card"}</Badge>
-                  </Tooltip>
+                  <Badge ml={2} colorScheme="orange" fontSize="xs">{isSupplementary ? "From Job Card · enter the extra quantity" : "Locked · from Job Card"}</Badge>
                 )}
               </CustomFormLabel>
-              <Menu closeOnSelect={false}>
-                <MenuButton
-                  as={Button}
-                  rightIcon={<FiChevronDown />}
-                  w="100%"
-                  h="1.5rem"
-                  fontSize="0.75rem"
-                  fontWeight="normal"
-                  textAlign="left"
-                  bg={isJobCardLinked ? "gray.50" : "white"}
-                  border="1px solid"
-                  borderColor={errors.itemTypes ? "red.500" : "gray.300"}
-                  _hover={{ borderColor: isJobCardLinked ? "gray.300" : "gray.400" }}
-                  _active={{ bg: isJobCardLinked ? "gray.50" : "white" }}
-                  isDisabled={isJobCardLinked}
-                  cursor={isJobCardLinked ? "not-allowed" : "pointer"}
-                >
-                  <Text isTruncated>{getSelectedItemTypesText()}</Text>
-                </MenuButton>
-                <MenuList minW="200px" zIndex={10}>
-                  {ITEM_TYPE_OPTIONS.map((option) => (
-                    <MenuItem
-                      key={option.key}
-                      onClick={() => handleItemTypeToggle(option.key)}
-                      closeOnSelect={false}
-                    >
-                      <Checkbox
-                        isChecked={selectedItemTypes.includes(option.key)}
-                        onChange={() => handleItemTypeToggle(option.key)}
-                        mr={2}
-                        size="sm"
-                      >
-                        <Text fontSize="sm">{option.label}</Text>
-                      </Checkbox>
-                    </MenuItem>
-                  ))}
-                </MenuList>
-              </Menu>
+              <CustomMultiSelect
+                options={ITEM_TYPE_OPTIONS.map((o) => ({ label: o.label, value: o.key }))}
+                value={selectedItemTypes}
+                onChange={handleItemTypesChange}
+                placeholder="Select Item Types"
+                isdisabled={isJobCardLinked}
+                hideSelectAll
+              />
               {errors.itemTypes && (
                 <FormErrorMessage>{errors.itemTypes}</FormErrorMessage>
               )}
@@ -1695,9 +1652,9 @@ export default function MaterialRequisitionForm() {
                 fontSize="0.75rem"
                 size="sm"
                 bg="white"
-                borderColor="gray.300"
-                _hover={{ borderColor: "gray.400" }}
-                _focus={{ borderColor: "blue.500", boxShadow: "0 0 0 1px blue.500" }}
+                borderColor="#e2e8f0"
+                _hover={{ borderColor: "#cbd5e0" }}
+                _focus={{ borderColor: focusColor, boxShadow: `0 0 0 1px ${focusColor}` }}
               />
             </FormControl>
           </SimpleGrid>
@@ -1802,6 +1759,9 @@ export default function MaterialRequisitionForm() {
             Cancel
           </CustomButton>
         </ButtonsLayout>
+
+        {confirmDialog}
+        {leaveDialog}
 
         {/* Quick-add modals for the item tables (mounted only while open) */}
         {quickAdd?.type === "paper" && (

@@ -485,12 +485,10 @@ function MrItemsEdit({ items, onChange, errors = {}, errorLine, mrId = null }) {
 
   const renderExpand = (row, i) => {
     const noMasterPaper = row.itemType === "paper" && !idOf(row.item);
+    if (!noMasterPaper && row.itemType !== "ink") return null;
     return (
+      // Only what the server keeps is edited here (a line's Remarks are not kept); nothing to edit: no pencil
       <HStack spacing={3} align="flex-end" flexWrap="wrap">
-        <Box flex="1" minW="200px">
-          <Text fontSize="xs" color="fg.muted" mb="6px">Remarks</Text>
-          <Input value={row.remarks || ""} onChange={(e) => setField(i, "remarks", e.target.value)} placeholder="Remarks" />
-        </Box>
         {noMasterPaper && [
           ["paperType", "Paper type", "text", "160px"],
           ["length", "Length", "number", "90px"],
@@ -521,7 +519,7 @@ function MrItemsEdit({ items, onChange, errors = {}, errorLine, mrId = null }) {
         mode="edit"
         columns={columns}
         rows={items}
-        rowKey={(r, i) => r._id || `new-${i}`}
+        rowKey={(r, i) => r._id || r._k || `new-${i}`}
         onAdd={() => onChange([...items, newItem(items[items.length - 1]?.itemType || "paper")])}
         onDelete={(indices) => onChange(items.filter((_, k) => !indices.includes(k)))}
         renderExpand={renderExpand}

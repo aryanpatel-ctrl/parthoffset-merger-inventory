@@ -142,16 +142,16 @@ export default function MaterialRequisition() {
 
 
   // Action Handlers
-  const handleSubmitForApproval = async (id) => {
+  const handleSubmitForApproval = async (row) => {
+    const id = row._id;
     setActionLoading(id);
     try {
-      const response = await materialRequisitionService.submit(id);
-      if (response?.status) {
-        showSuccess("MR submitted for approval");
-        invalidate("mr");
-      }
+      // The client throws on a refusal: reaching here means the MR was submitted (the success toast no longer depends on the response's shape)
+      await materialRequisitionService.submit(id);
+      showSuccess("Submitted", `${row.requisitionNo || "The MR"} was sent for approval`);
+      invalidate("mr");
     } catch (error) {
-      showError(error.message || "Failed to submit MR");
+      showError("Not submitted", getErrorMessage(error, "Could not submit the MR"));
     } finally {
       setActionLoading(null);
     }
@@ -189,7 +189,7 @@ export default function MaterialRequisition() {
             <CustomIconButton
               designType={1}
               icon={<FiSend color={canSubmit ? "#3182CE" : "#A0AEC0"} />}
-              onClick={() => canSubmit && handleSubmitForApproval(row._id)}
+              onClick={() => canSubmit && handleSubmitForApproval(row)}
               isLoading={actionLoading === row._id}
               isDisabled={!canSubmit}
               size="xs"
