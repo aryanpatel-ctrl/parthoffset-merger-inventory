@@ -1,6 +1,7 @@
+import { DEFAULT_TIME_ZONE } from '../../../common/local-dates';
 import { Body, Controller, Get, HttpCode, Param, Patch, Post, Put, Query, Req, Res, UseFilters, UseInterceptors } from '@nestjs/common';
 import type { Request, Response } from 'express';
-import { Principal } from '../../../core/authz/authz';
+import { can, Principal } from '../../../core/authz/authz';
 import { DocumentService } from '../../../core/documents/documents.service';
 import { Ctx, DbService } from '../../../db/db.service';
 import { eq, inArray } from 'drizzle-orm';
@@ -58,7 +59,7 @@ const dayOf = (v: unknown): string => {
   const s = typeof v === 'string' ? v.trim() : v instanceof Date ? v.toISOString() : '';
   if (/^\d{4}-\d{2}-\d{2}$/.test(s)) return s;
   const d = new Date(s || Date.now());
-  return (Number.isNaN(d.getTime()) ? new Date() : d).toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' });
+  return (Number.isNaN(d.getTime()) ? new Date() : d).toLocaleDateString('en-CA', { timeZone: DEFAULT_TIME_ZONE });
 };
 
 /**
@@ -335,7 +336,17 @@ export class CompatArtworkController {
         return this.doc(ctx, uuid);
       }
       const input = await this.inputOf(ctx, body);
-      if (Object.keys(input).some((k) => k !== 'reason')) await this.artworks.update(ctx, uuid, input);
+      if (Object.keys(input).some((k) => k !== 'reason')) {
+        // Owner 2026-11-21: what a role's name used to allow is a right the server checks too
+        const current = await this.artworks.get(ctx, uuid);
+        if (current.status === 'approved' && !can(who, 'completedOrder_edit')) {
+          throw new CompatError(403, `${current.number} is approved: it is changed by who may change completed ArtWorks (completedOrder_edit)`);
+        }
+        if (input.designerId && input.designerId !== who.userId && input.designerId !== current.designerId && !can(who, 'designer_chooseAny')) {
+          throw new CompatError(403, 'You may name only yourself as the designer (designer_chooseAny)');
+        }
+        await this.artworks.update(ctx, uuid, input);
+      }
       const send = (body.sendForApproval ?? {}) as Body;
       const correction = (body.correctionInformation ?? {}) as Body;
       const wanted = textOf(body.artWorkStatus).trim().toLowerCase();

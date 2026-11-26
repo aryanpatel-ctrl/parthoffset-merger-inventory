@@ -1,3 +1,4 @@
+import { defaultGst } from "../../utils/gstEngine";
 /**
  * Purchase Order editing on its document page (pages/PurchaseOrderDoc.jsx): the saved PO as form values, the
  * checks before saving and the payload for purchaseOrderService.update. Pure (no React); the same rules as the
@@ -7,6 +8,8 @@
 import { transformFormData } from "../../../../hooks/useFormData";
 
 /** A new line of a direct PO (no MR, no RFQ) */
+/** A new line: its GST % starts at the company's default (the item's own, once chosen) */
+export const newLine = () => ({ ...EMPTY_LINE, taxPercent: defaultGst() });
 export const EMPTY_LINE = {
   itemType: "",
   item: "", // Paper / InkAndChemical id
@@ -17,7 +20,7 @@ export const EMPTY_LINE = {
   unit: "Pcs",
   unitPrice: "",
   discount: 0,
-  taxPercent: 18,
+  taxPercent: "", // the item's GST or the company's default (newLine)
   deliverySchedule: [],
 };
 
@@ -29,7 +32,7 @@ const FIELD_MAP = {
   linkedRfq: { type: "id" },
   authorizedSignatory: { type: "id" },
   expectedDeliveryDate: { type: "date" },
-  paymentTerms: { default: "net_30" },
+  paymentTerms: { default: "" },
   deliveryAddress: { default: "" },
   modeOfTransport: { default: "" },
   supplierGstNo: { default: "" },
@@ -38,7 +41,7 @@ const FIELD_MAP = {
   contactPhone: { default: "" },
   specialInstructions: { default: "" },
   termsAndConditions: { default: "" },
-  poValidity: { type: "number", default: 30 },
+  poValidity: { type: "number", default: "" },
   remarks: { default: "" },
   freightCharges: { type: "number", default: 0 },
   packingCharges: { type: "number", default: 0 },
@@ -117,7 +120,8 @@ export const withMasterItem = (line, record) => {
       item: record._id,
       itemName: paperDisplayName(record),
       specification: `${record.mill || ""} ${record.quality || ""}`.trim(),
-      unit: "Sheets",
+      // Owner 2026-11-21: the unit its rate is for, else its stock unit (the item master's), never a typed one
+      unit: record.purchaseRateUom || record.stockUom || "",
       unitPrice: record.purchaseRate || "",
     };
   }
@@ -127,7 +131,7 @@ export const withMasterItem = (line, record) => {
       item: record._id,
       itemName: inkDisplayName(record),
       specification: record.materialQuality || "",
-      unit: record.unitSymbol || record.purchaseUnit || "Kg",
+      unit: record.purchaseUnit || record.purchaseRateUom || record.unitSymbol || record.stockUom || "",
       unitPrice: record.purchaseRate || "",
     };
   }

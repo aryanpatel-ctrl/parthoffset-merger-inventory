@@ -35,8 +35,21 @@ export const NEEDED_TOOLS = {
   die_drawing: 'Die',
   foils: 'Foils block',
   emboss: 'Emboss block',
+  spot_uv_film: 'Spot UV film',
 } as const;
 export type NeededTool = keyof typeof NEEDED_TOOLS;
+/**
+ * The tools no pre-press step makes (owner 2026-11-26: Spot UV's film): kept in the Tool master under the same code
+ * (a tool kind), chosen for the step on Production Planning; the step waits until one is chosen
+ */
+export const KEPT_TOOLS: readonly NeededTool[] = ['spot_uv_film'];
+
+/**
+ * The factory's own Back to Back process (owner 2026-11-26: done outside, its own step): while it is on the list, the
+ * SOB's "back to back pesting" asks it instead of Pasting. Its code comes from its name (Back to Back) and never changes
+ */
+export const BACK_TO_BACK = 'back_to_back';
+export const isKeptTool = (t: string): boolean => (KEPT_TOOLS as readonly string[]).includes(t);
 export const neededMaterialLabel = (t: string): string => (ITEM_TYPES as Record<string, { label: string }>)[t]?.label ?? t;
 export const neededToolLabel = (t: string): string => (NEEDED_TOOLS as Record<string, string>)[t] ?? t;
 
@@ -88,13 +101,35 @@ export interface OperationDef extends KindDef {
   active: boolean;
   /** It takes a material (glue, film, foil): the Job Card reminds to type it in its Material for this job box */
   usesMaterial: boolean;
+  /**
+   * Its output passes to the next step only once an in-process quality check of it is accepted (owner 2026-11-21;
+   * ERPNext: the operation's Quality Inspection Required). Off unless the Process Master ticks it
+   */
+  inProcessCheck: boolean;
 }
 
 /** One of the factory's own process types, as stored (OperationTypesService) */
 export interface CustomOperationType { code: string; label: string; stage: CustomStage; perSide: boolean; usesMaterial: boolean; active: boolean }
 
-/** What the factory changed of a process's needs (the Process Master); a process with none keeps its defaults */
-export interface OperationNeeds { code: string; materials: readonly string[]; tools: readonly string[] }
+/**
+ * What the factory changed of a process (the Process Master); a process with none keeps its defaults. A built-in one
+ * may also carry the factory's own name for it (label: "Cutting" for Sheeting) and be off its list (active false,
+ * owner 2026-11-26: "use this one process list"); the factory's own keep their name and status in Process Types
+ */
+export interface OperationNeeds { code: string; materials: readonly string[]; tools: readonly string[]; inProcessCheck?: boolean; label?: string | null; active?: boolean | null }
+
+/**
+ * The built-in processes the job flow can't do without, so they stay on the Process Master's list: the paper cut
+ * (asked when a paper sheet gives 2 or more printing sheets), printing, the die-cut that makes pieces, the gang
+ * separation of a Gang Job, and packing. Each says why
+ */
+export const ALWAYS_ON: Partial<Record<BuiltInKind, string>> = {
+  sheeting: 'it cuts the paper sheets into printing sheets whenever a paper sheet gives 2 or more',
+  printing: 'every job is printed',
+  die_cut: 'it makes the pieces of a die-cut job',
+  gang_separation: 'a Gang Job parts its shared sheet with it',
+  packing: 'every job is packed',
+};
 
 /**
  * Material types a job's own figures give a process (no one types them on the Job Card): the paper, and the inks of
@@ -116,18 +151,20 @@ export class OperationCatalogue {
       const n = changed.get(d.code);
       if (!n) return d;
       const materials = NEEDED_MATERIALS.filter((m) => n.materials.includes(m));
-      return { ...d, materials, tools: (Object.keys(NEEDED_TOOLS) as NeededTool[]).filter((t) => n.tools.includes(t)), usesMaterial: typesMaterial(d.code, materials) };
+      // A built-in one's own name and place on the list, as the factory keeps them (one that can't be off stays on)
+      const named = d.builtIn ? { label: n.label?.trim() || d.label, active: n.active === false && !(d.code in ALWAYS_ON) ? false : d.active } : {};
+      return { ...d, ...named, materials, inProcessCheck: !!n.inProcessCheck, tools: (Object.keys(NEEDED_TOOLS) as NeededTool[]).filter((t) => n.tools.includes(t)), usesMaterial: typesMaterial(d.code, materials) };
     };
     for (const k of OPERATION_KIND_LIST) {
       const d = OPERATION_KINDS[k];
-      this.defs.set(k, withNeeds({ ...d, code: k, builtIn: true, active: true, usesMaterial: typesMaterial(k, d.materials) }));
+      this.defs.set(k, withNeeds({ ...d, code: k, builtIn: true, active: true, usesMaterial: typesMaterial(k, d.materials), inProcessCheck: false }));
     }
     for (const c of custom) {
       if (this.defs.has(c.code)) continue;
       const unit = c.stage === 'sheet' ? 'Sheets' : 'Pcs';
       this.defs.set(c.code, withNeeds({
-        code: c.code, label: c.label, stage: c.stage, unitIn: unit, unitOut: unit, perSide: c.stage === 'sheet' && c.perSide, materials: [], tools: [], builtIn: false, active: c.active, usesMaterial: c.usesMaterial,
-        askedWhen: 'the SOB ticks it (Other processes), or the routing makes it required',
+        code: c.code, label: c.label, stage: c.stage, unitIn: unit, unitOut: unit, perSide: c.stage === 'sheet' && c.perSide, materials: [], tools: [], builtIn: false, active: c.active, usesMaterial: c.usesMaterial, inProcessCheck: false,
+        askedWhen: c.code === BACK_TO_BACK ? 'the SOB ticks back to back pesting (or Other processes)' : 'the SOB ticks it (Other processes), or the routing makes it required',
       }));
     }
   }
@@ -270,9 +307,19 @@ const SIDE_ASKS: Partial<Record<BuiltInKind, (s: SideAsked) => string | null>> =
  * artwork). The piece operations run for the rows whose SOB asks them. The factory's own process types: those its SOB
  * ticks (finishing.otherOperations), a sheet's one on the sides it prints and for the whole sheet
  */
-export const operationsAsked = (job: ProcessAsked, kinds: OperationCatalogue): { operations: AskedOperation[]; clashes: string[] } => {
+export const operationsAsked = (job: ProcessAsked, kinds: OperationCatalogue): { operations: AskedOperation[]; clashes: string[]; off: string[] } => {
   const asked = new Map<OperationKind, { sides: Set<Side>; sobIds: Set<string> }>();
-  const ask = (k: OperationKind, sobId: string | null, side?: Side) => {
+  // A built-in process off the Process Master's list (owner 2026-11-26) isn't run: die-cut with emboss is then the
+  // die-cut and the emboss, stripping is left out (the die-cut asks it by itself), any other one the SOB asks is named
+  // in `off` (the SOB refuses it: untick it, or put it back on the list)
+  const off = new Set<string>();
+  const ask = (k: OperationKind, sobId: string | null, side?: Side): void => {
+    const d = kinds.has(k) ? kinds.def(k) : null;
+    if (d?.builtIn && !d.active) {
+      if (k === 'die_cut_emboss') { ask('die_cut', sobId); ask('emboss', sobId); return; }
+      if (k !== 'stripping') off.add(d.label);
+      return;
+    }
     const a = asked.get(k) ?? { sides: new Set<Side>(), sobIds: new Set<string>() };
     if (side) a.sides.add(side);
     if (sobId) a.sobIds.add(sobId);
@@ -300,7 +347,13 @@ export const operationsAsked = (job: ProcessAsked, kinds: OperationCatalogue): {
     else if (finishing(sob, 'emboss')) ask('emboss', sob.sobId);
     if (finishing(sob, 'cutting') && !finishing(sob, 'dieCut') && !finishing(sob, 'dieCutEmboss')) ask('guillotine', sob.sobId);
     if (finishing(sob, 'dieCut') || finishing(sob, 'dieCutEmboss')) ask('stripping', sob.sobId);
-    if (finishing(sob, 'pestingId') || finishing(sob, 'backToBackPesting') || finishing(sob, 'windowPesting')) ask('pasting', sob.sobId);
+    // Back to back: the factory's own Back to Back step while it is on the list, else a pasting as before
+    const backToBack = finishing(sob, 'backToBackPesting') && kinds.has(BACK_TO_BACK) && !kinds.def(BACK_TO_BACK).builtIn && kinds.def(BACK_TO_BACK).active;
+    if (finishing(sob, 'pestingId') || finishing(sob, 'windowPesting') || (finishing(sob, 'backToBackPesting') && !backToBack)) ask('pasting', sob.sobId);
+    if (backToBack) {
+      if (kinds.def(BACK_TO_BACK).perSide) sidesOf(sob.processSide).forEach((side) => ask(BACK_TO_BACK, sob.sobId, side));
+      else ask(BACK_TO_BACK, sob.sobId);
+    }
     if (finishing(sob, 'folding')) ask('folding', sob.sobId);
     if (finishing(sob, 'bindingId')) ask('binding', sob.sobId);
     // The factory's own, ticked on the SOB (a type since removed is no longer asked)
@@ -327,5 +380,5 @@ export const operationsAsked = (job: ProcessAsked, kinds: OperationCatalogue): {
     const a = asked.get(k) as { sides: Set<Side>; sobIds: Set<string> };
     return { operation: k, sides: kinds.def(k).perSide ? (['front', 'back'] as Side[]).filter((s) => a.sides.has(s)) : [], sobIds: job.sobs.filter((s) => a.sobIds.has(s.sobId)).map((s) => s.sobId) };
   });
-  return { operations, clashes };
+  return { operations, clashes, off: [...off] };
 };

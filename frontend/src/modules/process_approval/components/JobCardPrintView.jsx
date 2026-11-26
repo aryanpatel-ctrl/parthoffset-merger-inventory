@@ -1,10 +1,12 @@
 
 
+import { coatingNeedsPlate } from "../../../shared/processOptionRules";
 import { useMemo } from "react";
 import { createPortal } from "react-dom";
 import { Box, Image, Table, Tbody, Td, Text, Th, Thead, Tr } from "@chakra-ui/react";
 import defaultLogo from "../../../assets/defualtLogo.png";
 import { formatDateForDisplay as formatDate } from "../../../utils/dateHelpers";
+import useCompanyProfile from "../../../hooks/useCompanyProfile";
 
 const CMYK_COLORS = { c: "#00aeef", m: "#ec008c", y: "#fff200", k: "#231f20" };
 
@@ -459,6 +461,8 @@ export default function JobCardPrintView({
   sheetSizeDimensions,
   jobSizeDimensions,
 }) {
+  // Our company: its letterhead logo and name (owner 2026-11-22: the built-in logo only when none is set)
+  const company = useCompanyProfile();
   const sourceItems = jobCard?.artworkDetails || jobCard?.artWorkDetails || jobCard?.products || [];
   const resolvedPaperType = useMemo(() => resolveJobCardPaperTypes(jobCard), [jobCard]);
 
@@ -494,12 +498,10 @@ export default function JobCardPrintView({
       }
     });
 
+    // Owner 2026-11-21: a coating whose master says it needs its own plate, never its name
     let count = 0;
     uniqueNames.forEach((name) => {
-      const normalized = name.replace(/[^a-z0-9]/g, "");
-      if (normalized === "dripoff" || normalized === "uvmatte" || normalized === "uvgloss") {
-        count++;
-      }
+      if (coatingNeedsPlate(coatings, name)) count++;
     });
     return count;
   };
@@ -691,7 +693,7 @@ export default function JobCardPrintView({
 
       {/* HEADER */}
       <div className="jcp-header">
-        <Image src={defaultLogo} alt="Parth Offset" h="25px" w="auto" />
+        <Image src={company?.logoUrl || defaultLogo} alt={company?.name || ""} h="25px" w="auto" />
         <div className="jcp-header-center">
           <span className="jcp-jc-label">Job Card</span>
           <div className="jcp-jc-num">{jobCardNo}</div>

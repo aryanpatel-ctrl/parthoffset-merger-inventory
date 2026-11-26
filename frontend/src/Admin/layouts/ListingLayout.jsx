@@ -170,7 +170,7 @@ export default function ListingLayout({
   ...props
 }) {
   const { pathname } = useLocation();
-  const { user, isSuperAdmin } = useUser();
+  const { isSuperAdmin } = useUser();
   // The URL's params (or, for a list reopened from the sidebar with a bare URL, the remembered ones)
   const [searchParams, setSearchParams] = useListSearchParams();
   const restoredSearch = useRestoredSearch();
@@ -192,14 +192,10 @@ export default function ListingLayout({
   const finalActionMenu = actionMenu ?? !ownListStyle;
   const finalShowReload = showReload ?? ownListStyle;
 
-  // TEAM: an Admin / Super Admin may create / edit / remove unless the page says false
-  const isAdmin = user?.roles?.some((r) => {
-    const name = (typeof r === "object" ? r?.roleName : r) || "";
-    return name.toLowerCase().replace(/\s/g, "").includes("admin");
-  });
-  const finalCreatePermission = createPermission === false ? false : (createPermission || isAdmin || isSuperAdmin || Boolean(customOnCreateClick));
-  const finalUpdatePermission = updatePermission === false ? false : (updatePermission || isAdmin || isSuperAdmin);
-  const finalDeletePermission = deletePermission === false ? false : (deletePermission || isAdmin || isSuperAdmin);
+  // Owner 2026-11-21: create / edit / remove follow the rights the page passes (and Super Admin), never a role's name
+  const finalCreatePermission = createPermission === false ? false : (createPermission || isSuperAdmin || Boolean(customOnCreateClick));
+  const finalUpdatePermission = updatePermission === false ? false : (updatePermission || isSuperAdmin);
+  const finalDeletePermission = deletePermission === false ? false : (deletePermission || isSuperAdmin);
   // Per-list storage keys (route + list): the page size chosen on one list no longer leaks into every other list
   const limitKey = limitStorageKey(pathname, moduleName, url);
   const [limit, setLimit] = useState(() => readStoredLimit(limitKey));

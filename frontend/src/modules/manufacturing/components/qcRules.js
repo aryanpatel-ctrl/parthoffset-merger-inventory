@@ -16,3 +16,6 @@ export const judgeRow = (r) => {
 /** The rows as the server takes them */
 export const readingsBody = (rows) => rows.map((r) => ({ parameter: r.parameter, readings: r.numeric ? (r.readings ?? []).filter((x) => x !== "") : undefined, value: r.value ?? null, manual: !!r.manual, result: r.result, note: r.note || null }));
 
+
+/** The checks by hand still unmarked (owner 2026-11-26: never a Pass nobody gave) */
+export const unmarkedOf = (rows) => (rows ?? []).filter((r) => r.manual && !r.result).map((r) => r.parameter);

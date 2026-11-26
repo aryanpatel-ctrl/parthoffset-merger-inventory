@@ -8,12 +8,20 @@ import { fileOrUrlOf, urlOf } from '../../../common/fields';
  * have them, with the fixes agreed for the platform: a decision only through a link that may decide, once, on the
  * design that went out last; reminders 1 to 5 in order, only while the client has not decided.
  */
-export const NVZ_OPTIONS = ['No', 'Batch No', 'Side Pesting', 'Bottom Pesting', 'Flap Overseal', 'Other'] as const;
+/**
+ * The NVZ areas a company starts with (Master › Process Options › NVZ area holds its own; owner 2026-11-21); "No" (none)
+ * and "Other" (typed) are the choices around them, never a master's. The data move reads the current app's by them
+ */
+export const NVZ_AREAS = ['Batch No', 'Side Pesting', 'Bottom Pesting', 'Flap Overseal'] as const;
+export const NVZ_NONE = 'No';
+export const NVZ_OTHER = 'Other';
 export const TOKEN_KINDS = ['client', 'artwork', 'viewer'] as const;
 export type TokenKind = (typeof TOKEN_KINDS)[number];
 export const DECISIONS = ['approved', 'correction_required', 'rejected'] as const;
 export type Decision = (typeof DECISIONS)[number];
 export const MAX_REMINDERS = 5;
+/** The setting (owner 2026-11-22: the 5 was typed): how many reminders a version sent may get */
+export const ARTWORK_MAX_REMINDERS = 'artwork.max_reminders';
 /** The prepress team's checks on a design, before it goes to the customer's proof */
 export const PREPRESS_CHECKS = {
   dieline: 'Dieline',
@@ -42,19 +50,24 @@ const text = (value: unknown, what: string, max: number): string | null => {
   return t || null;
 };
 
-/** The NVZ: at least one choice, each once; "No" stands alone; "Other" needs its text, and only then is there one */
-export const checkNvz = (nvz: unknown, otherNvz: unknown): { nvz: string[]; otherNvz: string | null } => {
-  if (!Array.isArray(nvz)) throw new DomainError(`The NVZ is a list of: ${NVZ_OPTIONS.join(', ')}`, 422);
-  const list = [...new Set(nvz.map((v) => (typeof v === 'string' ? v.trim() : v)))];
-  const wrong = list.find((v) => !(NVZ_OPTIONS as readonly unknown[]).includes(v));
-  if (wrong !== undefined) throw new DomainError(`The NVZ is one or more of: ${NVZ_OPTIONS.join(', ')} (not ${String(wrong)})`, 422);
+/**
+ * The NVZ: at least one choice, each once: "No", the master's areas (`areas`: the active ones, and those the ArtWork
+ * already has), "Other"; "No" stands alone; "Other" needs its text, and only then is there one
+ */
+export const checkNvz = (nvz: unknown, otherNvz: unknown, areas: readonly string[]): { nvz: string[]; otherNvz: string | null } => {
+  const options = [NVZ_NONE, ...areas, NVZ_OTHER];
+  if (!Array.isArray(nvz)) throw new DomainError(`The NVZ is a list of: ${options.join(', ')}`, 422);
+  // Any case: kept in the master's spelling
+  const list = [...new Set(nvz.map((v) => (typeof v === 'string' ? options.find((o) => o.toLowerCase() === v.trim().toLowerCase()) ?? v.trim() : v)))];
+  const wrong = list.find((v) => !options.includes(v as string));
+  if (wrong !== undefined) throw new DomainError(`The NVZ is one or more of: ${options.join(', ')} (not ${String(wrong)}: an area is added on Master › Process Options › NVZ area)`, 422);
   if (!list.length) throw new DomainError('The NVZ is required: choose at least one (No when there is none)', 422);
   if (list.includes('No') && list.length > 1) throw new DomainError('NVZ "No" can\'t be chosen with others', 422);
   const other = text(otherNvz, 'Other NVZ', 100);
   if (list.includes('Other') && !other) throw new DomainError('Say what the other NVZ is (Other NVZ)', 422);
   if (!list.includes('Other') && other) throw new DomainError('Other NVZ is given only when the NVZ includes Other', 422);
   // In the order of the choices, as the form shows them
-  return { nvz: NVZ_OPTIONS.filter((o) => list.includes(o)), otherNvz: other };
+  return { nvz: options.filter((o) => list.includes(o)), otherNvz: other };
 };
 
 /** The designers' revisions (date, designer, revision number, reason), checked */
@@ -188,9 +201,9 @@ export const checkFeedback = (input: { notes?: unknown; clientName?: unknown; an
   };
 };
 
-/** Reminder n may go now: 1 to 5, each once, in order */
-export const checkReminder = (n: unknown, sent: number[]): number => {
-  if (!(typeof n === 'number' && Number.isInteger(n) && n >= 1 && n <= MAX_REMINDERS)) throw new DomainError(`The reminder is a number from 1 to ${MAX_REMINDERS}`, 422);
+/** Reminder n may go now: 1 to the most (the setting, 5 to start), each once, in order */
+export const checkReminder = (n: unknown, sent: number[], most: number = MAX_REMINDERS): number => {
+  if (!(typeof n === 'number' && Number.isInteger(n) && n >= 1 && n <= most)) throw new DomainError(`The reminder is a number from 1 to ${most}`, 422);
   if (sent.includes(n)) throw new DomainError(`Reminder ${n} has already been sent`, 409);
   const missing = Array.from({ length: n - 1 }, (_, i) => i + 1).find((i) => !sent.includes(i));
   if (missing) throw new DomainError(`Reminder ${n} can't be sent before Reminder ${missing}`, 409);

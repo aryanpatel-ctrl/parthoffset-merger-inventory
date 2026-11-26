@@ -1,3 +1,4 @@
+import { DEFAULT_LEAD_DAYS, DEFAULT_LEAD_TIME_DAYS } from './domain/reorder-rules';
 import { Module, OnModuleInit } from '@nestjs/common';
 import { materialPlanningPolicies, materialIssueLines, mrLines, stockAdjustmentLines, stockBatches, stockCountLines, stockMovements, stockTransferLines } from '../../db/schema';
 import { ItemUsageHooks, rowsNaming } from '../masters/item-usage-hooks';
@@ -101,6 +102,7 @@ export class StockModule implements OnModuleInit {
       ['material issues', materialIssueLines, materialIssueLines.itemId], ['stock transfers', stockTransferLines, stockTransferLines.itemId],
       ['reorder levels', materialPlanningPolicies, materialPlanningPolicies.itemId],
     ] as const) this.usage.provide(where, rowsNaming(table, column));
+    this.settings.define({ key: DEFAULT_LEAD_DAYS, label: 'Days a supplier takes when nothing says otherwise (no lead time on the planning policy, an MR with no required date, a quote with no delivery days)', schema: z.number().int().min(0).max(365), default: DEFAULT_LEAD_TIME_DAYS, scopes: ['tenant', 'company', 'plant'] });
     this.settings.define({
       key: OPEN_MONTHS_BACK, label: 'Stock may be posted this many months back (0: this month only)', schema: z.number().int().min(0).max(12), default: 1, scopes: ['tenant', 'company'],
     });

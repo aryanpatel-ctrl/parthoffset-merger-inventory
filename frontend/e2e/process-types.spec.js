@@ -1,6 +1,6 @@
 /**
- * A process of the factory's own (owner 2026-11-17), added on the one Process Master (2026-11-19). The built-in ones'
- * basics are read only;
+ * A process of the factory's own (owner 2026-11-17), added on the one Process Master (2026-11-19). A built-in one takes the
+ * factory's name and may go off the list (2026-11-26), except the ones the flow needs (printing);
  * the factory adds its own (a name, where it runs, per side; what it needs is on the Process Master), and a SOB ticks it under Other
  * processes, kept when saved. Made inactive, it leaves the Active tab.
  */
@@ -8,21 +8,40 @@ import { test, expect } from "./fixtures";
 
 const idOf = (x) => x?._id ?? x?.id;
 
-test("Process Master (one page, owner 2026-11-19): a built-in process opens read-only basics; one of the factory's own added there, ticked on a SOB and kept; made inactive, it leaves the Active tab", async ({ page, api, seed }) => {
+test("Process Master (one page, owner 2026-11-19): a built-in process renamed and taken off the list and back (2026-11-26), printing stays; one of the factory's own added there, ticked on a SOB and kept; made inactive, it leaves the Active tab", async ({ page, api, seed }) => {
   const tag = `${Date.now() % 100000}`;
   const name = `Window patching ${tag}`;
   // The old Process Types address opens the Process Master
   await page.goto("/admin/process-types");
   await expect(page).toHaveURL(/\/admin\/process-master$/);
-  // A built-in one: its name is the platform's, no Deactivate
+  // A built-in one the flow needs (printing): no Deactivate
+  await page.getByPlaceholder("Search", { exact: true }).fill("Printing");
+  await expect(page.getByTestId("process-printing")).toContainText("Built in", { timeout: 30_000 });
+  await expect(page.getByTestId("process-printing").getByRole("button", { name: "Deactivate" })).toHaveCount(0);
+  // Another built-in one (owner 2026-11-26): the factory's name for it, blank gives the platform's back; off the list and back
   await page.getByPlaceholder("Search", { exact: true }).fill("Pasting");
   const pasting = page.getByTestId("process-pasting");
   await expect(pasting).toContainText("Built in", { timeout: 30_000 });
-  await expect(pasting.getByRole("button", { name: "Deactivate" })).toHaveCount(0);
   await pasting.getByRole("button", { name: "Edit Pasting" }).click();
   const form = page.getByTestId("process-form-pasting");
-  await expect(form.getByLabel("Name")).toHaveAttribute("readonly", "");
-  await form.getByRole("button", { name: "Cancel" }).click();
+  await form.getByLabel("Name").fill(`Gluing ${tag}`);
+  await form.getByRole("button", { name: "Save" }).click();
+  await expect(form).toBeHidden({ timeout: 30_000 });
+  await page.getByPlaceholder("Search", { exact: true }).fill(`Gluing ${tag}`);
+  await expect(pasting).toContainText(`Gluing ${tag}`, { timeout: 30_000 });
+  await pasting.getByRole("button", { name: "Deactivate" }).click();
+  await expect(pasting).toHaveCount(0, { timeout: 30_000 });
+  await page.getByTestId("process-tabs").getByRole("button", { name: /^Inactive/ }).click();
+  await pasting.getByRole("button", { name: "Activate" }).click();
+  await expect(pasting).toHaveCount(0, { timeout: 30_000 });
+  await page.getByTestId("process-tabs").getByRole("button", { name: /^Active/ }).click();
+  await pasting.getByRole("button", { name: `Edit Gluing ${tag}` }).click();
+  await expect(form.getByText("Built in as Pasting.")).toBeVisible();
+  await form.getByLabel("Name").fill("");
+  await form.getByRole("button", { name: "Save" }).click();
+  await expect(form).toBeHidden({ timeout: 30_000 });
+  await page.getByPlaceholder("Search", { exact: true }).fill("Pasting");
+  await expect(pasting).toContainText("Pasting", { timeout: 30_000 });
   await page.getByPlaceholder("Search", { exact: true }).fill("");
   // Add one of the factory's own: its form opens next
   await page.getByRole("button", { name: "Add process" }).click();

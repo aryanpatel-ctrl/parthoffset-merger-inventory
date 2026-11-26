@@ -55,6 +55,7 @@ import { useQuery } from "@tanstack/react-query";
 import EarlierRfqPanel from "../components/EarlierRfqPanel";
 import { supplierService } from "../../../api/services";
 import { useFormSubmit } from "../../../hooks/useFormSubmit";
+import { useFormDefaults } from "../../../hooks/useFormDefaults";
 
 // MR RFQ plan line -> RFQ item. Quantity is what still needs an RFQ (computed by the backend).
 const inKg = (value) => Math.round(value * 1000) / 1000;
@@ -198,9 +199,10 @@ export default function VendorRFQForm() {
     materialRequisition: "",
     responseDeadline: "",
     expectedDeliveryDate: "",
-    quotationValidity: 30, // Days the quote should be valid for
-    // Our payment terms, one for every supplier (they quote on them and cannot change them)
-    paymentTerms: "net_30",
+    // Days the quote should be valid for, and our payment terms, one for every supplier (they quote on them and cannot
+    // change them): the factory's settings (purchasing.quote_validity_days, purchasing.default_payment_terms) once loaded
+    quotationValidity: "",
+    paymentTerms: "",
     deliveryTerms: "",
     specialInstructions: "",
     remarks: "",
@@ -209,6 +211,16 @@ export default function VendorRFQForm() {
     items: [],
     rfqStatus: "draft",
   });
+  // A new RFQ starts on the factory's validity and payment terms (owner 2026-11-22: were a typed 30 days and net_30)
+  const formDefaults = useFormDefaults();
+  useEffect(() => {
+    if (isEditMode || !formDefaults) return;
+    setFormData((prev) => ({
+      ...prev,
+      paymentTerms: prev.paymentTerms || formDefaults.paymentTerms || "",
+      quotationValidity: prev.quotationValidity === "" ? (formDefaults.quoteValidityDays ?? "") : prev.quotationValidity,
+    }));
+  }, [formDefaults, isEditMode]);
 
   // Step bar (1 Draft, 2 Sent, 3 Responses, 4 Compare, 5 PO created): on this form the RFQ is always a draft
   const rfqStatus = formData.rfqStatus || "draft";
@@ -325,7 +337,7 @@ export default function VendorRFQForm() {
       },
     },
     expectedDeliveryDate: { type: "date" },
-    quotationValidity: { type: "number", default: 30 },
+    quotationValidity: { type: "number", default: "" },
     paymentTerms: { default: "" },
     deliveryTerms: { default: "" },
     specialInstructions: { default: "" },
@@ -537,8 +549,8 @@ export default function VendorRFQForm() {
     const terms = earlierRfq?.rfq?.paymentTerms;
     if (isEditMode || !terms || termsFromEarlier.current === formData.materialRequisition) return;
     termsFromEarlier.current = formData.materialRequisition;
-    setFormData((prev) => (prev.paymentTerms && prev.paymentTerms !== "net_30" ? prev : { ...prev, paymentTerms: terms }));
-  }, [earlierRfq, isEditMode, formData.materialRequisition]);
+    setFormData((prev) => (prev.paymentTerms && prev.paymentTerms !== formDefaults?.paymentTerms ? prev : { ...prev, paymentTerms: terms }));
+  }, [earlierRfq, isEditMode, formData.materialRequisition, formDefaults]);
   // Valid quotes are ticked by default when they arrive (the buyer can untick)
   useEffect(() => {
     const usable = (carrySourcing?.options || []).filter((o) => !o.expired && o.enough).map((o) => String(o.quoteId));
@@ -585,7 +597,7 @@ export default function VendorRFQForm() {
       remarks: data.remarks || null,
       rfqStatus: mode === "draft" ? "draft" : "sent",
       // Days the supplier's quote must stay valid
-      quotationValidity: parseInt(data.quotationValidity, 10) || 30,
+      quotationValidity: parseInt(data.quotationValidity, 10) || formDefaults?.quoteValidityDays || null,
       // The suppliers chosen below plus those of the carried-over quotes (each once)
       suppliers: [...new Set([...data.suppliers, ...carriedChosen.map((o) => String(o.supplier?._id))])].map((supplierId) => ({ supplier: supplierId })),
       ...(!isEditMode && carriedChosen.length ? { carriedQuotes: carriedChosen.map((o) => ({ fromQuote: String(o.quoteId) })) } : {}),
@@ -794,9 +806,9 @@ export default function VendorRFQForm() {
               <CustomFormLabel>Quotation Validity (Days)</CustomFormLabel>
               <CustomInput
                 type="number"
-                placeholder="30"
+                placeholder={formDefaults?.quoteValidityDays ? String(formDefaults.quoteValidityDays) : ""}
                 value={formData.quotationValidity}
-                onChange={(e) => setFormData((prev) => ({ ...prev, quotationValidity: parseInt(e.target.value) || 30 }))}
+                onChange={(e) => setFormData((prev) => ({ ...prev, quotationValidity: parseInt(e.target.value) || "" }))}
                 min={1}
                 style={{ height: "1.5rem", fontSize: "0.75rem" }}
               />

@@ -41,6 +41,11 @@ const whatsappReply = (what: string) => (p: Record<string, unknown>): Built => (
 });
 
 export const RULES: NotificationRule[] = [
+  // Owner 2026-11-23: incoming material promised to this MR's job was taken for a more urgent job (Review › Stock ▸)
+  {
+    event: 'MR.supply_taken', to: 'document_owner',
+    build: (p) => ({ kind: 'System Notification', message: text(p.message) ?? 'Incoming material for this job was taken for another job: it is to be bought again', actor: null }),
+  },
   {
     event: 'AW.decision', to: 'artwork_designer',
     build: (p) => {

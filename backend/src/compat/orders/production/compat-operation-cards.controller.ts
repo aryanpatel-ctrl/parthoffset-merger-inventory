@@ -145,6 +145,18 @@ export class CompatOperationCardsController {
     };
   }
 
+  /**
+   * Ask the store for the job's floor items the Production Floor lacks (owner 2026-11-23): a draft Store → Floor
+   * transfer the store moves; who makes the entries asks. Answers the drafts and the entry form as it stands now
+   */
+  @Post(':id/ask-store')
+  @HttpCode(200)
+  @RequirePermission(ENTER)
+  async askStore(@Auth() who: Principal, @Param('id') id: string) {
+    const done = await runAs(this.db, who, async (ctx) => this.cards.askStore(ctx, await ownedDoc(this.docs, ctx, who, id, OPC, ENTER, NOT_FOUND)));
+    return oldOk(`Asked the store: ${done.transfers.map((t) => t.number).join(', ')}`, mongoIds(done));
+  }
+
   /** The latest entry reversed: { reason } */
   @Post(':id/reverse')
   @HttpCode(200)
@@ -213,8 +225,14 @@ export class CompatOperationCardsController {
   @Post(':id/pause')
   @HttpCode(200)
   @RequirePermission(ENTER)
-  async pause(@Auth() who: Principal, @Param('id') id: string) {
-    return oldOk('Paused', mongoIds(await runAs(this.db, who, async (ctx) => this.screen.pause(ctx, await ownedDoc(this.docs, ctx, who, id, OPC, ENTER, NOT_FOUND)))));
+  async pause(@Auth() who: Principal, @Param('id') id: string, @Body() body: Body) {
+    // { reasonId?, note? }: a downtime reason makes the machine down from now (a Downtime Entry), ended by Resume
+    const done = await runAs(this.db, who, async (ctx) => {
+      const uuid = await ownedDoc(this.docs, ctx, who, id, OPC, ENTER, NOT_FOUND);
+      const reasonId = textOf(body?.reasonId) ? await platformId(ctx.tx, reasons, body?.reasonId, 'Reason not found') : null;
+      return this.screen.pause(ctx, uuid, { reasonId, note: textOf(body?.note) || null });
+    });
+    return oldOk('Paused', mongoIds(done));
   }
 
   /** Completed for now: its run becomes its entry (the entry's fields, its minutes measured unless given) */

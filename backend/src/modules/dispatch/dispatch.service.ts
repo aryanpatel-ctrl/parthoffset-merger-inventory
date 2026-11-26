@@ -11,7 +11,7 @@ import { DocumentService } from '../../core/documents/documents.service';
 import { DomainError } from '../../core/domain-error';
 import { OutboxService } from '../../core/events/outbox.service';
 import { Ctx } from '../../db/db.service';
-import { clients, companies, dispatches, dispatchLines, documents, items, ordersReceived, plants, products, stockBalances, storageLocations } from '../../db/schema';
+import { clients, companies, customerReturnLines, dispatches, dispatchLines, documents, items, ordersReceived, plants, products, stockBalances, storageLocations } from '../../db/schema';
 import { localToday } from '../../common/local-dates';
 import { idOf, optionalText } from '../../common/fields';
 import { JobCardService } from '../production/job-card.service';
@@ -27,11 +27,14 @@ import {
 
 /** The dispatch's document type (named with production, which finds an order's dispatches through the flow) */
 export const DSP = DISPATCH;
+/** The setting (owner 2026-11-22: was typed in the dispatch form): the dispatch form offers orders booked from this day (none: every one) */
+export const DISPATCH_ORDERS_FROM = 'dispatch.orders_from_date';
 /** A dispatch has gone out (for the mailer and the notifications: the client's dispatch advice) */
 export const DSP_DISPATCHED = 'DSP.dispatched';
 export type Scope = 'all' | { companyIds: string[]; plantIds: string[] };
 
-export interface DispatchLineInput { orderId?: string; batchId?: string | null; dispatchQty?: number }
+/** fgBatch: the finished goods batch to send (owner 2026-11-22: the job's batch; none: the oldest first) */
+export interface DispatchLineInput { orderId?: string; batchId?: string | null; dispatchQty?: number; fgBatch?: string | null }
 export interface DispatchInput {
   plantId?: string;
   clientId?: string;
@@ -100,7 +103,13 @@ export class DispatchService {
       .from(dispatchLines).innerJoin(documents, eq(documents.id, dispatchLines.dispatchId))
       .where(and(inArray(dispatchLines.orderId, orderIds), eq(documents.status, 'dispatched'), except ? ne(dispatchLines.dispatchId, except) : undefined))
       .groupBy(dispatchLines.orderId, dispatchLines.batchId) : [];
+    // What customers sent back counts against what went (owner 2026-11-22: a Customer Return; a cancelled one not)
+    const back = orderIds.length ? await ctx.tx.select({ orderId: customerReturnLines.orderId, batchId: customerReturnLines.batchId, qty: sql<number>`sum(${customerReturnLines.quantity})::int` })
+      .from(customerReturnLines).innerJoin(documents, eq(documents.id, customerReturnLines.returnId))
+      .where(and(inArray(customerReturnLines.orderId, orderIds), eq(documents.status, 'posted')))
+      .groupBy(customerReturnLines.orderId, customerReturnLines.batchId) : [];
     const went = new Map(rows.map((r) => [key(r.orderId, r.batchId), r.qty]));
+    for (const r of back) went.set(key(r.orderId, r.batchId), (went.get(key(r.orderId, r.batchId)) ?? 0) - r.qty);
     const stock = orderIds.length ? await ctx.tx.select({ orderId: stockBalances.specialRef, stockType: stockBalances.stockType, qty: sql<string>`sum(${stockBalances.quantity})` })
       .from(stockBalances).innerJoin(storageLocations, eq(storageLocations.id, stockBalances.storageLocationId))
       .where(and(eq(storageLocations.kind, 'fg'), eq(stockBalances.specialStock, 'order'), inArray(stockBalances.specialRef, orderIds), inArray(stockBalances.stockType, ['unrestricted', 'quality'])))
@@ -134,6 +143,21 @@ export class DispatchService {
     });
   }
 
+  /**
+   * The orders follow what went (owner 2026-11-22: after a customer's return or its cancel): a closed one no longer fully
+   * dispatched opens for dispatch again; a complete one fully dispatched closes
+   */
+  async settleOrders(ctx: Ctx, orderIds: string[], reason: string) {
+    await this.lockOrders(ctx, orderIds);
+    const f = await this.figures(ctx, orderIds);
+    for (const id of orderIds) {
+      const order = await this.orders.get(ctx, id);
+      const full = this.fully(order, f);
+      if (order.status === 'closed' && !full) await this.orders.reopenForDispatch(ctx, id, reason);
+      else if (order.status === 'complete' && full) await this.orders.close(ctx, id, reason);
+    }
+  }
+
   private fully(order: Order, f: Awaited<ReturnType<DispatchService['figures']>>) {
     return dispatchStatusOf(this.positions(order, f)) === 'fully_dispatched';
   }
@@ -150,6 +174,7 @@ export class DispatchService {
       orderId: idOf(l?.orderId, `order of line ${i + 1}`),
       batchId: l?.batchId ? idOf(l.batchId, `batch of line ${i + 1}`) : null,
       quantity: dispatchQtyOf(l?.dispatchQty, i + 1),
+      fgBatch: typeof l?.fgBatch === 'string' && l.fgBatch.trim() ? l.fgBatch.trim() : null,
     }));
     parsed.forEach((p, i) => {
       const j = parsed.findIndex((x) => x.orderId === p.orderId && x.batchId === p.batchId);
@@ -167,7 +192,7 @@ export class DispatchService {
     const overPct = (await this.settings.get<number | null>(ctx, OVER_DELIVERY_PCT, { companyId: plant?.companyId, plantId: head.plantId })).value ?? null;
     const fromStore = new Map<string, number>();
     const taken = new Map<string, number>();
-    return parsed.map((p, i) => {
+    const checked = parsed.map((p, i) => {
       const o = orders.get(p.orderId) as Order;
       const at = `Line ${i + 1}`;
       if (o.status === 'cancelled' || o.status === 'pending') throw new DomainError(`${at}: ${o.number} is ${o.status}: an order is dispatched once it is complete (its SOB made)`, 409);
@@ -198,8 +223,22 @@ export class DispatchService {
       fromStore.set(o.id, (fromStore.get(o.id) ?? 0) + p.quantity);
       taken.set(key(o.id, p.batchId), p.quantity);
       const sob = sobs.get(o.id);
-      return { order: o, sobId: sob?.id ?? null, sobNumber: sob?.number ?? null, batchId: p.batchId, batchName: batch?.name ?? null, quantity: p.quantity, figures };
+      return { order: o, sobId: sob?.id ?? null, sobNumber: sob?.number ?? null, batchId: p.batchId, batchName: batch?.name ?? null, quantity: p.quantity, fgBatch: p.fgBatch, figures };
     });
+    // A batch chosen: its usable pieces of the order at the plant must be there (said now, not only at dispatch)
+    const chosen = new Map<string, { at: string; orderNumber: string; orderId: string; fgBatch: string; quantity: number }>();
+    checked.forEach((l, i) => {
+      if (!l.fgBatch) return;
+      const k = `${l.order.id}|${l.fgBatch}`;
+      chosen.set(k, { at: chosen.get(k)?.at ?? `Line ${i + 1}`, orderNumber: l.order.number as string, orderId: l.order.id, fgBatch: l.fgBatch, quantity: (chosen.get(k)?.quantity ?? 0) + l.quantity });
+    });
+    for (const c of chosen.values()) {
+      const [{ q }] = (await ctx.tx.execute<{ q: string }>(sql`
+        select coalesce(sum(b.quantity), 0) as q from stock_balances b join storage_locations l on l.id = b.storage_location_id
+        where l.kind = 'fg' and l.plant_id = ${head.plantId} and b.special_stock = 'order' and b.special_ref = ${c.orderId} and b.stock_type = 'unrestricted' and b.batch = ${c.fgBatch}`)).rows;
+      if (Math.floor(Number(q)) < c.quantity) throw new DomainError(`${c.at}: ${c.orderNumber} has ${Math.floor(Number(q))} usable pieces of batch ${c.fgBatch}, not ${c.quantity}`, 422);
+    }
+    return checked;
   }
 
   /** The challan number may be saved once per company (letter case aside) while not cancelled; checked with it locked */
@@ -240,7 +279,7 @@ export class DispatchService {
     await ctx.tx.delete(dispatchLines).where(eq(dispatchLines.dispatchId, dispatchId));
     await ctx.tx.insert(dispatchLines).values(lines.map((l, i) => ({
       tenantId: ctx.tenantId, dispatchId, lineNo: i + 1, orderId: l.order.id, sobId: l.sobId, batchId: l.batchId, batchName: l.batchName, productName: l.order.productName,
-      quantity: l.quantity, ...l.figures,
+      quantity: l.quantity, fgBatch: l.fgBatch, ...l.figures,
     })));
   }
 
@@ -337,7 +376,7 @@ export class DispatchService {
     if (head.challanNo.toLowerCase() !== before.challanNo.toLowerCase()) await this.assertChallanFree(ctx, before.companyId, head.challanNo, id);
     const changes = diff(before as unknown as Record<string, unknown>, { ...before, ...head }, [...HEADER_FIELDS]);
     if (before.status === 'draft') {
-      const lineInput = input.lines ?? before.lines.map((l) => ({ orderId: l.orderId, batchId: l.batchId, dispatchQty: l.dispatchQty }));
+      const lineInput = input.lines ?? before.lines.map((l) => ({ orderId: l.orderId, batchId: l.batchId, dispatchQty: l.dispatchQty, fgBatch: l.fgBatch }));
       const lines = await this.checkLines(ctx, { plantId: before.plantId, clientId: head.clientId }, lineInput, id);
       const was = before.lines.map((l) => ({ orderId: l.orderId, batchId: l.batchId, dispatchQty: l.dispatchQty }));
       const now = lines.map((l) => ({ orderId: l.order.id, batchId: l.batchId, dispatchQty: l.quantity }));
@@ -358,7 +397,7 @@ export class DispatchService {
     const d = await this.locked(ctx, id);
     if (d.status !== 'draft') throw new DomainError(`Can't dispatch ${d.number}: it is ${d.status}`, 409);
     await this.lockOrders(ctx, d.lines.map((l) => l.orderId));
-    const lines = await this.checkLines(ctx, { plantId: d.plantId, clientId: d.clientId }, d.lines.map((l) => ({ orderId: l.orderId, batchId: l.batchId, dispatchQty: l.dispatchQty })), id);
+    const lines = await this.checkLines(ctx, { plantId: d.plantId, clientId: d.clientId }, d.lines.map((l) => ({ orderId: l.orderId, batchId: l.batchId, dispatchQty: l.dispatchQty, fgBatch: l.fgBatch })), id);
     for (const [i, l] of lines.entries()) await ctx.tx.update(dispatchLines).set(l.figures).where(eq(dispatchLines.id, d.lines[i].id));
     await this.docs.transition(ctx, { id, action: 'dispatch' });
     const materialDocId = await this.deliver(ctx, d, lines);
@@ -390,25 +429,36 @@ export class DispatchService {
    * dispatch's plant, the oldest batch first, as one delivery posted on the challan date
    */
   private async deliver(ctx: Ctx, d: Awaited<ReturnType<DispatchService['get']>>, lines: Awaited<ReturnType<DispatchService['checkLines']>>) {
-    const wanted = new Map<string, number>();
-    for (const l of lines) wanted.set(l.order.id, (wanted.get(l.order.id) ?? 0) + l.quantity);
+    // Per order and the batch chosen (none: any, the oldest first); the chosen ones first, so "any" takes what is left
+    const wanted = new Map<string, { orderId: string; fgBatch: string | null; quantity: number }>();
+    for (const l of lines) {
+      const k = `${l.order.id}|${l.fgBatch ?? ''}`;
+      wanted.set(k, { orderId: l.order.id, fgBatch: l.fgBatch ?? null, quantity: (wanted.get(k)?.quantity ?? 0) + l.quantity });
+    }
     const out: { movementType: string; itemId: string; storageLocationId: string; batch: string; specialStock: 'order'; specialRef: string; quantity: number; uom: string }[] = [];
-    for (const [orderId, quantity] of wanted) {
+    const used = new Map<string, number>();
+    for (const w of [...wanted.values()].sort((x, y) => Number(!x.fgBatch) - Number(!y.fgBatch))) {
       const lots = await ctx.tx.select({ itemId: stockBalances.itemId, storageLocationId: stockBalances.storageLocationId, batch: stockBalances.batch, quantity: stockBalances.quantity, uom: items.stockUom })
         .from(stockBalances).innerJoin(storageLocations, eq(storageLocations.id, stockBalances.storageLocationId)).innerJoin(items, eq(items.id, stockBalances.itemId))
-        .where(and(eq(storageLocations.kind, 'fg'), eq(storageLocations.plantId, d.plantId), eq(stockBalances.specialStock, 'order'), eq(stockBalances.specialRef, orderId),
-          eq(stockBalances.stockType, 'unrestricted'), sql`${stockBalances.quantity} > 0`))
+        .where(and(eq(storageLocations.kind, 'fg'), eq(storageLocations.plantId, d.plantId), eq(stockBalances.specialStock, 'order'), eq(stockBalances.specialRef, w.orderId),
+          eq(stockBalances.stockType, 'unrestricted'), sql`${stockBalances.quantity} > 0`, w.fgBatch ? eq(stockBalances.batch, w.fgBatch) : undefined))
         .orderBy(asc(stockBalances.batch), asc(storageLocations.code));
-      let left = quantity;
+      let left = w.quantity;
       for (const lot of lots) {
         if (left <= 0) break;
-        const take = Math.min(left, Math.floor(Number(lot.quantity)));
+        const lotKey = `${lot.itemId}|${lot.storageLocationId}|${lot.batch}|${w.orderId}`;
+        const take = Math.min(left, Math.floor(Number(lot.quantity)) - (used.get(lotKey) ?? 0));
         if (take <= 0) continue;
-        out.push({ movementType: 'delivery', itemId: lot.itemId, storageLocationId: lot.storageLocationId, batch: lot.batch, specialStock: 'order', specialRef: orderId, quantity: take, uom: lot.uom });
+        out.push({ movementType: 'delivery', itemId: lot.itemId, storageLocationId: lot.storageLocationId, batch: lot.batch, specialStock: 'order', specialRef: w.orderId, quantity: take, uom: lot.uom });
+        used.set(lotKey, (used.get(lotKey) ?? 0) + take);
         left -= take;
       }
-      const order = lines.find((l) => l.order.id === orderId)?.order;
-      if (left > 0) throw new DomainError(`${order?.number}: only ${quantity - left} usable pieces are in the finished goods store at ${d.plantName}, not ${quantity}`, 409);
+      const order = lines.find((l) => l.order.id === w.orderId)?.order;
+      if (left > 0) {
+        throw new DomainError(w.fgBatch
+          ? `${order?.number}: only ${w.quantity - left} usable pieces of batch ${w.fgBatch} are in the finished goods store at ${d.plantName}, not ${w.quantity}`
+          : `${order?.number}: only ${w.quantity - left} usable pieces are in the finished goods store at ${d.plantName}, not ${w.quantity}`, 409);
+      }
     }
     const doc = await this.ledger.post(ctx, {
       postingDate: d.challanDate, reference: { docId: d.id }, idempotencyKey: `DSP:${d.id}:delivery`, reason: `${d.number}: challan ${d.challanNo} to ${d.clientName}`, lines: out,
@@ -423,6 +473,10 @@ export class DispatchService {
    */
   async cancel(ctx: Ctx, id: string, reason: string) {
     const d = await this.locked(ctx, id);
+    // Pieces came back on it (a Customer Return): that is cancelled first, or the delivery would be undone twice
+    const [returned] = (await ctx.tx.execute<{ number: string }>(sql`
+      select d.number from customer_returns r join documents d on d.id = r.id where r.dispatch_id = ${id} and d.status = 'posted' order by d.number limit 1`)).rows;
+    if (returned) throw new DomainError(`${d.number} has pieces back on ${returned.number}: cancel that return first`, 409);
     const orderIds = [...new Set(d.lines.map((l) => l.orderId))];
     await this.lockOrders(ctx, orderIds);
     await this.docs.transition(ctx, { id, action: 'cancel', reason });
@@ -538,7 +592,7 @@ export class DispatchService {
       totalQty: lines.reduce((t, l) => t + l.line.quantity, 0),
       lines: lines.map(({ line: l, orderNo, sobNo }) => ({
         id: l.id, lineNo: l.lineNo, orderId: l.orderId, orderNo, sobId: l.sobId, sobNo, batchId: l.batchId, batchNo: l.batchName, productName: l.productName,
-        ordered: l.ordered, produced: l.produced, alreadyDisp: l.alreadyDispatched, balance: l.balance, dispatchQty: l.quantity, uom: 'PCS', status: l.lineStatus,
+        ordered: l.ordered, produced: l.produced, alreadyDisp: l.alreadyDispatched, balance: l.balance, dispatchQty: l.quantity, uom: 'PCS', status: l.lineStatus, fgBatch: l.fgBatch,
       })),
     };
   }

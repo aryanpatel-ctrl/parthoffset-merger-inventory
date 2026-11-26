@@ -1,4 +1,5 @@
 import { Injectable } from '@nestjs/common';
+import { activeReasonsOf } from './reason-views';
 import { likeText } from '../../common/like';
 import { and, asc, eq, ilike, ne, or, sql } from 'drizzle-orm';
 import { paged, parsePaging } from '../../common/paging';
@@ -16,12 +17,13 @@ import { handCode } from './domain/fields';
 import { idOf, masterName, optionalText, statusOf, textOf } from '../../common/fields';
 import { CHANGE_SOURCES, ChangeSource, checkGsm, checkGsmReason, checkRate, checkRateReason, effectiveDate, isRealChange, localToday, parseSize } from './domain/products';
 import { MasterCodesService } from './master-codes.service';
-import { BOARD_DIRECTIONS, BOX_STYLES } from '../sales/domain/order-rules';
+import { BOARD_DIRECTIONS } from '../sales/domain/order-rules';
+import { offeredName, optionNamesOf } from './process-option-views';
 
 /** A product's usual specs as given (a field not sent keeps what it had) */
-const specsOf = (input: ProductInput, before?: { boxStyle: string | null; boardDirection: string | null; ups: number | null }) => {
-  const boxStyle = input.boxStyle === undefined ? before?.boxStyle ?? null : optionalText(input.boxStyle, 'Box style', 40);
-  if (boxStyle && !(BOX_STYLES as readonly string[]).includes(boxStyle)) throw new DomainError(`The box style is one of: ${BOX_STYLES.join(', ')}`, 422);
+const specsOf = (input: ProductInput, boxStyles: readonly string[], before?: { boxStyle: string | null; boardDirection: string | null; ups: number | null }) => {
+  // The box style: one of Master › Process Options › Box style (owner 2026-11-21: was a list in the code); the one it has stays
+  const boxStyle = input.boxStyle === undefined ? before?.boxStyle ?? null : offeredName(optionalText(input.boxStyle, 'Box style', 40), boxStyles, before?.boxStyle ?? null, 'Box style', 'box_style');
   const boardDirection = input.boardDirection === undefined ? before?.boardDirection ?? null : optionalText(input.boardDirection, 'Grain', 20);
   if (boardDirection && !(BOARD_DIRECTIONS as readonly string[]).includes(boardDirection)) throw new DomainError('The grain is along the length or along the width', 422);
   const ups = input.ups === undefined ? before?.ups ?? null : input.ups === null || (input.ups as unknown) === '' ? null : Number(input.ups);
@@ -126,7 +128,7 @@ export class ProductsService {
     const client = await this.activeClient(ctx, input.clientId);
     const v = {
       name, categoryId: category.id, clientId: client.id, gsm: checkGsm(input.gsm), size: parseSize(input.size, category.sizeDimensions),
-      artwork: optionalText(input.artwork, 'Artwork', 200), rate: checkRate(input.rate), ...specsOf(input),
+      artwork: optionalText(input.artwork, 'Artwork', 200), rate: checkRate(input.rate), ...specsOf(input, await optionNamesOf(ctx, 'box_style')),
     };
     await this.assertUnique(ctx, v, { category: category.name, client: client.name });
     let code: string;
@@ -174,7 +176,10 @@ export class ProductsService {
     if (!before.size && seen.size) {
       try { parseSize(seen.size, before.category.sizeDimensions); fill.size = seen.size; } catch { /* not the category's measures: left to the master */ }
     }
-    if (!before.boxStyle && seen.boxStyle && (BOX_STYLES as readonly string[]).includes(seen.boxStyle)) fill.boxStyle = seen.boxStyle;
+    if (!before.boxStyle && seen.boxStyle) {
+      const style = (await optionNamesOf(ctx, 'box_style')).find((n) => n.toLowerCase() === seen.boxStyle!.toLowerCase());
+      if (style) fill.boxStyle = style;
+    }
     if (!before.boardDirection && seen.boardDirection && (BOARD_DIRECTIONS as readonly string[]).includes(seen.boardDirection)) fill.boardDirection = seen.boardDirection;
     if (!before.ups && seen.ups && Number.isInteger(seen.ups) && seen.ups > 0) fill.ups = seen.ups;
     if (!Object.keys(fill).length) return;
@@ -198,7 +203,7 @@ export class ProductsService {
       size: input.size === undefined ? before.size : parseSize(input.size, before.category.sizeDimensions),
       artwork: input.artwork === undefined ? before.artwork : optionalText(input.artwork, 'Artwork', 200),
       rate: input.rate === undefined ? before.rate : checkRate(input.rate),
-      ...specsOf(input, before),
+      ...specsOf(input, input.boxStyle === undefined ? [] : await optionNamesOf(ctx, 'box_style'), before),
     };
     if (name.toLowerCase() !== before.name.toLowerCase() || v.clientId !== before.clientId) {
       await this.assertUnique(ctx, { ...v, categoryId: before.categoryId }, { category: before.category.name, client: client?.name ?? before.client.name }, id);
@@ -209,11 +214,11 @@ export class ProductsService {
     const tracked = { ...before };
     const today = isRealChange(before.rate, v.rate) || isRealChange(before.gsm, v.gsm) ? await this.today(ctx) : '';
     const rateChange = isRealChange(before.rate, v.rate) ? {
-      rateChangeReason: checkRateReason(input.rateChangeReason), rateEffectiveDate: effectiveDate(input.rateEffectiveDate, source, today, 'rate'),
+      rateChangeReason: checkRateReason(input.rateChangeReason, await activeReasonsOf(ctx, 'rate_change')), rateEffectiveDate: effectiveDate(input.rateEffectiveDate, source, today, 'rate'),
       rateChangeSource: source, rateChangeRef: optionalText(origin.ref, 'Reference', 50),
     } : null;
     const gsmChange = isRealChange(before.gsm, v.gsm) ? {
-      gsmChangeReason: checkGsmReason(input.gsmChangeReason), gsmEffectiveDate: effectiveDate(input.gsmEffectiveDate, source, today, 'GSM'),
+      gsmChangeReason: checkGsmReason(input.gsmChangeReason, await activeReasonsOf(ctx, 'gsm_change')), gsmEffectiveDate: effectiveDate(input.gsmEffectiveDate, source, today, 'GSM'),
       gsmChangeSource: source, gsmChangeRef: optionalText(origin.ref, 'Reference', 50),
     } : null;
     for (const change of [rateChange, gsmChange]) {

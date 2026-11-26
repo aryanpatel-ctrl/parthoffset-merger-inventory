@@ -108,6 +108,8 @@ export const oldRole = (r: PlatformRole) => ({
   id: r.id,
   roleId: null,
   roleName: r.name,
+  // The system's own all-rights role (owner 2026-11-21: the screens read this flag, never the role's name)
+  isSuperAdmin: r.name === SUPER_ADMIN_ROLE,
   permissions: roleKeys(r),
   status: r.status,
   createdAt: r.createdAt ?? null,

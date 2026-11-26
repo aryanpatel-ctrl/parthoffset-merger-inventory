@@ -64,8 +64,6 @@ export const DISPLAY_WORDS = {
   },
   // Where an MR's need comes from (origin job_card / advance_purchase, mrType supplementary, isReorder: "Re-order")
   mrType: { job: 'Job Card', advance: 'Advance Purchase', supplementary: 'Supplementary', reorder: 'Re-order' },
-  // Why an advance purchase is bought ahead (purpose.category)
-  mrPurpose: { price_increase: 'Price Increase', bulk_discount: 'Bulk Discount', safety_stock: 'Safety Stock', long_lead_time: 'Long Lead Time', reorder_level: 'Reorder Level', other: 'Other' },
   // The MR Review queue's tabs (its review words)
   mrReview: { pending: 'Pending Review', in_process: 'In Process', approved: 'Approved', rejected: 'Rejected', ended: 'Ended' },
   // RFQs (rfqStatus); a sent RFQ's words come from its quotes (rfqWord); closed: its review sent for PO (po_generated)
@@ -90,20 +88,14 @@ export const DISPLAY_WORDS = {
   stockCount: { draft: 'Draft', in_progress: 'In Progress', pending_review: 'Pending Review', completed: 'Completed', cancelled: 'Cancelled' },
   // Item types, as the current app's screens name them (enums.js LABELS.itemType)
   itemType: { paper: 'Paper', ink: 'Ink & chemicals', films: 'Films & plates', packing: 'Packing', other: 'Other' },
-  // Stock adjustments' types and reasons, as the current app's form names them (enums.js ADJUSTMENT_TYPE_LABELS,
-  // LABELS.adjustmentReason); audit: made by a stock count (its "Physical count")
+  // Stock adjustments' types, as the current app's form names them (enums.js ADJUSTMENT_TYPE_LABELS); audit: made by a
+  // stock count (its "Physical count"). Their reasons are the Reasons master's (owner 2026-11-22)
   adjustmentType: {
     increase: 'Increase (add stock)', decrease: 'Decrease (remove stock)', write_off: 'Write off (damage / loss)', correction: 'Correction', opening: 'Opening balance',
     audit: 'Physical count',
   },
-  adjustmentReason: {
-    damaged: 'Damaged stock', lost: 'Lost / stolen', found: 'Found / recovered', expired: 'Expired stock', correction: 'Stock correction', opening: 'Opening balance',
-    transfer: 'Transfer between bins', audit: 'Inventory audit', other: 'Other',
-  },
   // The stock ledger's stock types (the platform's: usable, in quality inspection, blocked)
   stockType: { unrestricted: 'Unrestricted', quality: 'Quality Inspection', blocked: 'Blocked' },
-  // Stock aging buckets (the current app's agingBuckets)
-  agingBucket: { '0_30': '0–30 days', '31_60': '31–60 days', '61_90': '61–90 days', '91_180': '91–180 days', over_180: 'Over 180 days' },
   // The message log (the platform's): a message's status, its channel, WhatsApp's delivery report
   message: { queued: 'Queued', sent: 'Sent', failed: 'Failed', skipped: 'Not Sent' },
   messageChannel: { email: 'Email', whatsapp: 'WhatsApp' },

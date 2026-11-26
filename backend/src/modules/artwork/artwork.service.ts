@@ -22,7 +22,8 @@ import { ClientsService } from '../masters/clients.service';
 import { ProductsService } from '../masters/products.service';
 import { inScope, DataScope } from '../../core/authz/data-scope';
 import { SobService } from '../sales/sob.service';
-import { checkDesign, checkNvz, checkReminder, checkRevisions, hasDesign, MAX_REMINDERS, missingChecks, nextVersion, PREPRESS_CHECKS, recipientsOf, revisionOf, TokenKind } from './domain/artwork-rules';
+import { optionNamesOf } from '../masters/process-option-views';
+import { ARTWORK_MAX_REMINDERS, checkDesign, checkNvz, checkReminder, checkRevisions, hasDesign, MAX_REMINDERS, missingChecks, nextVersion, PREPRESS_CHECKS, recipientsOf, revisionOf, TokenKind } from './domain/artwork-rules';
 import type { PrepressChecks } from '../../db/schema/artwork';
 import { emailOf } from '../../common/fields';
 import { linkPathOf, newSecret } from './domain/tokens';
@@ -165,7 +166,9 @@ export class ArtworkService {
       const raw = input.nvz === undefined ? row.nvz : input.nvz;
       // Other NVZ goes with "Other": cleared when Other is taken off and no text is given
       const other = input.otherNvz !== undefined ? input.otherNvz : Array.isArray(raw) && raw.includes('Other') ? row.otherNvz : null;
-      const checked = checkNvz(raw, other);
+      // The areas: Master › Process Options › NVZ area's active ones, and those it already has
+      const had = Array.isArray(row.nvz) ? row.nvz : [];
+      const checked = checkNvz(raw, other, [...new Set([...(await optionNamesOf(ctx, 'nvz')), ...had.filter((v) => v !== 'No' && v !== 'Other')])]);
       after.nvz = checked.nvz;
       after.otherNvz = checked.otherNvz;
       if (doc.status === 'approved' && diff(row, after, ['nvz', 'otherNvz']).length) throw new DomainError(`${doc.label} is approved: its NVZ can't change (revert the approval first)`, 409);
@@ -251,14 +254,20 @@ export class ArtworkService {
    * a new entry starts again at 1). Each recipient's link is replaced by a new one, bound to the device the old one
    * was, valid again for the company's days; the old one stops working.
    */
+  /** How many reminders a version may get (setting artwork.max_reminders) */
+  private async maxReminders(ctx: Ctx, row: { companyId: string; plantId: string }) {
+    return (await this.settings.get<number>(ctx, ARTWORK_MAX_REMINDERS, { companyId: row.companyId, plantId: row.plantId })).value ?? MAX_REMINDERS;
+  }
+
   async sendReminder(ctx: Ctx, id: string, input: { reminderNo?: unknown }) {
     const { row, doc, latest } = await this.locked(ctx, id);
     if (doc.status !== 'approval_pending' || !latest || latest.kind !== 'sent' || latest.decided) {
       throw new DomainError(`Reminders go only while ${doc.label} waits for the client's decision on the version sent (it is ${label(doc.status)})`, 409);
     }
     const sent = (await ctx.tx.select({ n: artworkReminders.reminderNo }).from(artworkReminders).where(eq(artworkReminders.versionId, latest.id))).map((r) => r.n);
-    if (sent.length >= MAX_REMINDERS) throw new DomainError(`All ${MAX_REMINDERS} reminders have been sent for version ${latest.versionNumber}`, 409);
-    const n = checkReminder(input.reminderNo ?? sent.length + 1, sent);
+    const most = await this.maxReminders(ctx, row);
+    if (sent.length >= most) throw new DomainError(`All ${most} reminders have been sent for version ${latest.versionNumber}`, 409);
+    const n = checkReminder(input.reminderNo ?? sent.length + 1, sent, most);
     const live = await ctx.tx.select().from(artworkTokens).where(and(eq(artworkTokens.versionId, latest.id), isNull(artworkTokens.revokedAt))).orderBy(asc(artworkTokens.createdAt));
     const { value: days } = await this.settings.get<number>(ctx, ARTWORK_LINK_DAYS, { companyId: row.companyId, plantId: row.plantId });
     const expiresAt = new Date(Date.now() + days * 864e5);
@@ -436,6 +445,7 @@ export class ArtworkService {
     const { tenantId: _t, ...rest } = row;
     const { order } = sob;
     const latestReminders = latest ? reminders.filter((r) => r.versionId === latest.id).length : 0;
+    const most = await this.maxReminders(ctx, row);
     const waiting = doc.status === 'approval_pending' && !!latest && latest.kind === 'sent' && !latest.decided;
     return {
       ...rest, number: doc.label, status: doc.status,
@@ -456,7 +466,8 @@ export class ArtworkService {
           reminders: reminders.filter((r) => r.versionId === e.id).map((r) => ({ reminderNo: r.reminderNo, recipients: r.recipients, sentBy: r.sentBy, sentAt: r.sentAt })),
         };
       }),
-      nextReminder: waiting && latestReminders < MAX_REMINDERS ? latestReminders + 1 : null,
+      nextReminder: waiting && latestReminders < most ? latestReminders + 1 : null,
+      maxReminders: most,
       flow: await this.docs.flow(ctx, id),
     };
   }

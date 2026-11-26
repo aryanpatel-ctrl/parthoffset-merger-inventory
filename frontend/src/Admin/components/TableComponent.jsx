@@ -50,7 +50,6 @@ import miniLogo from "../../assets/logo.svg";
 import { ViewIcon, ChevronDownIcon, ChevronRightIcon } from "@chakra-ui/icons";
 import { capitalizeStatus, formatName } from "../../utils";
 import { clearDropdownCache } from "../../hooks/useDropdownData";
-import { useUser } from "../context/UserContext";
 import { useScrollMemory } from "../navigation/scrollMemory";
 import { PageLoader } from "../utils/lazyLoad.jsx";
 
@@ -1130,21 +1129,14 @@ const ActionsRow = ({
   const cancelTriggerRef = useRef();
   const deleteTriggerRef = useRef();
 
-  const { user, isSuperAdmin } = useUser();
-  const isAdmin = Boolean(
-    isSuperAdmin ||
-    user?.roles?.some((r) => {
-      const name = (typeof r === "object" ? (r?.roleName || r?.name) : r) || "";
-      return String(name).toLowerCase().replace(/\s/g, "").includes("admin");
-    }) ||
-    (typeof user?.roleName === "string" && user.roleName.toLowerCase().includes("admin"))
-  );
+
+  // Owner 2026-11-21: cancelling follows the page's delete right (as the server checks it), never a role's name
 
   // Remove = cancel (TEAM: PUT status 3 with a reason, admins only) or delete (inventory / manufacturing
   // documents: DELETE with a reason, by the delete permission). Hidden for rows whose standard actions are hidden
   const removeMode = removeAction || (/\/(inventory|manufacturing)\//.test(String(deleteurl || "")) ? "delete" : "cancel");
   const canDelete = !hideStandardActions && removeMode === "delete" && Boolean(deleteurl) && Boolean(deletePermission);
-  const canCancel = !hideStandardActions && removeMode === "cancel" && Boolean(deleteurl) && deletePermission && isAdmin;
+  const canCancel = !hideStandardActions && removeMode === "cancel" && Boolean(deleteurl) && deletePermission;
 
   const deleteRow = async (reasonArg) => {
     const finalReason = reasonArg || reason;

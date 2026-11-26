@@ -7,7 +7,7 @@ import { Auth, RequirePermission } from '../../../modules/auth/auth.guard';
 import { PlanningService } from '../../../modules/planning/planning.service';
 import { PRQ } from '../../../modules/stock/mr.service';
 import { and, eq } from 'drizzle-orm';
-import { CompatController, oldOk } from '../../compat-http';
+import { CompatController, oldOk, decisionOf } from '../../compat-http';
 import { platformId } from '../../compat-ids';
 import { mongoIds } from '../../compat-shapes';
 import { defaultOrg, idIn, read, run } from '../shared';
@@ -83,7 +83,7 @@ export class CompatPlanningController {
       const uuid = await platformId(ctx.tx, materialRequisitions, id, 'Purchase Requisition not found');
       const [doc] = await ctx.tx.select({ id: documents.id }).from(documents).where(and(eq(documents.id, uuid), eq(documents.docType, PRQ))).limit(1);
       if (!doc) throw new DomainError('Purchase Requisition not found', 404);
-      return mongoIds(await this.planning.decide(ctx, who, uuid, body?.decision === 'reject' ? 'reject' : 'approve', typeof body?.comment === 'string' ? body.comment : undefined));
+      return mongoIds(await this.planning.decide(ctx, who, uuid, decisionOf(body?.decision), typeof body?.comment === 'string' ? body.comment : undefined));
     }));
   }
 }

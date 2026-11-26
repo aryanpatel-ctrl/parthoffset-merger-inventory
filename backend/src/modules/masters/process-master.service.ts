@@ -5,7 +5,7 @@ import { DomainError } from '../../core/domain-error';
 import { mainPlant } from '../../core/org/main-plant';
 import { Ctx } from '../../db/db.service';
 import { machines, routings, routingSteps, suppliers } from '../../db/schema';
-import { NEEDED_MATERIALS, NEEDED_TOOLS, neededMaterialLabel, OperationCatalogue, OperationKind, operationKindOf } from './domain/operations';
+import { ALWAYS_ON, NEEDED_MATERIALS, NEEDED_TOOLS, neededMaterialLabel, OPERATION_KINDS, OperationCatalogue, OperationKind, operationKindOf } from './domain/operations';
 import { BASELINE_WORK_AREAS, JOB_WORKER_TYPE, standardRoutingSteps, WORK_AREA_TYPE } from './domain/standard-values';
 import { MachinesService } from './machines.service';
 import { SuppliersService } from './suppliers.service';
@@ -18,6 +18,8 @@ export interface ProcessInput {
   /** What it needs before it can start: material types and tools (not sent: they stay) */
   needsMaterials?: unknown;
   needsTools?: unknown;
+  /** Its output waits for an accepted in-process quality check (owner 2026-11-21) */
+  inProcessCheck?: unknown;
   machineIds?: string[];
   jobWorkerIds?: string[];
   normallyAt?: { kind?: string; id?: string | null };
@@ -96,19 +98,22 @@ export class ProcessMasterService {
 
   private rowOf(op: OperationKind, places: Place[], workCentreId: string | null | undefined, workers: Map<string, string>, kinds: OperationCatalogue) {
     const runs = places.filter((m) => m.status === 1 && m.operationKinds.includes(op));
-    const own = runs.filter((m) => !m.outside && m.machineType !== WORK_AREA_TYPE);
+    const own = runs.filter((m) => !m.outside && m.placeKind !== 'work_area');
     const outside = runs.filter((m) => m.outside);
-    const area = runs.find((m) => m.machineType === WORK_AREA_TYPE);
+    const area = runs.find((m) => m.placeKind === 'work_area');
     const chosen = runs.find((m) => m.id === workCentreId) ?? own[0] ?? area ?? outside[0];
     const normallyAt: NormallyAt = op === 'printing' ? { kind: 'job' }
-      : !chosen || chosen.machineType === WORK_AREA_TYPE ? { kind: 'factory' }
+      : !chosen || chosen.placeKind === 'work_area' ? { kind: 'factory' }
         : chosen.outside ? { kind: 'jobWorker', id: chosen.supplierId as string } : { kind: 'machine', id: chosen.id };
     const def = kinds.def(op);
     return {
       code: op, label: kinds.label(op), builtIn: def.builtIn,
       // Its basics (one Process Master, owner 2026-11-19: Process Types folded in): where it runs, per side, active
       stage: def.stage, stageLabel: STAGE_LABELS[def.stage], perSide: def.perSide, askedWhen: def.askedWhen, status: def.active ? 1 : 0,
-      needsMaterials: [...def.materials], needsTools: [...def.tools],
+      // A built-in one may be renamed and, unless the flow needs it, taken off the list (owner 2026-11-26)
+      platformLabel: def.builtIn ? OPERATION_KINDS[op as keyof typeof OPERATION_KINDS].label : null,
+      staysOn: def.builtIn ? (ALWAYS_ON as Record<string, string>)[op] ?? null : null,
+      needsMaterials: [...def.materials], needsTools: [...def.tools], inProcessCheck: def.inProcessCheck,
       machines: own.map((m) => ({ id: m.id, name: m.name })),
       outsource: outside.length > 0,
       jobWorkers: outside.map((m) => ({ id: m.supplierId as string, name: workers.get(m.supplierId as string) ?? m.name })),
@@ -128,7 +133,7 @@ export class ProcessMasterService {
       // Every active process type, the factory's own too (owner 2026-11-17)
       rows: kinds.codes({ activeOnly: !opts.all }).map((op) => this.rowOf(op, places, steps.find((s) => s.operation === op)?.workCentreId, names, kinds)),
       options: {
-        machines: places.filter((m) => m.status === 1 && !m.outside && m.machineType !== WORK_AREA_TYPE).map((m) => ({ id: m.id, name: m.name })),
+        machines: places.filter((m) => m.status === 1 && !m.outside && m.placeKind !== 'work_area').map((m) => ({ id: m.id, name: m.name })),
         vendors,
         materialTypes: NEEDED_MATERIALS.map((t) => ({ value: t, label: neededMaterialLabel(t) })),
         toolTypes: Object.entries(NEEDED_TOOLS).map(([value, label]) => ({ value, label })),
@@ -140,7 +145,7 @@ export class ProcessMasterService {
   async set(ctx: Ctx, code: string, input: ProcessInput) {
     const kinds = await this.opTypes.catalogue(ctx);
     const op = operationKindOf(code, kinds);
-    if (input.needsMaterials !== undefined || input.needsTools !== undefined) await this.opTypes.setNeeds(ctx, op, { materials: input.needsMaterials, tools: input.needsTools });
+    if (input.needsMaterials !== undefined || input.needsTools !== undefined || input.inProcessCheck !== undefined) await this.opTypes.setNeeds(ctx, op, { materials: input.needsMaterials, tools: input.needsTools, inProcessCheck: input.inProcessCheck });
     const plantId = await this.plantId(ctx);
     const { routingId, steps } = await this.routed(ctx, plantId);
     const step = steps.find((s) => s.operation === op);
@@ -152,7 +157,7 @@ export class ProcessMasterService {
     if (at.kind === 'jobWorker' && !jobWorkerIds.includes(at.id as string)) throw new DomainError(`${kinds.label(op)}: it normally goes to a job worker of this process`, 422);
 
     const places = await this.placesOf(ctx, plantId);
-    const unknown = machineIds.find((id) => !places.some((m) => m.id === id && m.status === 1 && !m.outside && m.machineType !== WORK_AREA_TYPE));
+    const unknown = machineIds.find((id) => !places.some((m) => m.id === id && m.status === 1 && !m.outside && m.placeKind !== 'work_area'));
     if (unknown) throw new DomainError('That machine is not an active machine of this plant', 422);
     const withOp = (m: Place) => this.machinesSvc.update(ctx, m.id, { operationKinds: [...m.operationKinds, op] });
     const withoutOp = async (m: Place, retire: boolean) => {
@@ -161,7 +166,7 @@ export class ProcessMasterService {
       if (retire && !left.length) await this.machinesSvc.setStatus(ctx, m.id, 0, `No process runs on ${m.name} any more`);
     };
 
-    for (const m of places.filter((x) => !x.outside && x.machineType !== WORK_AREA_TYPE)) {
+    for (const m of places.filter((x) => !x.outside && x.placeKind !== 'work_area')) {
       const has = m.operationKinds.includes(op);
       if (machineIds.includes(m.id) && !has) await withOp(m);
       if (!machineIds.includes(m.id) && has) await withoutOp(m, false);
@@ -179,7 +184,7 @@ export class ProcessMasterService {
       } else {
         // A vendor may carry a machine's name (Art Effect, Midas Print): its line on the schedule says it is outside
         const taken = places.some((m) => m.name.toLowerCase() === supplier.name.toLowerCase());
-        const made = await this.machinesSvc.create(ctx, { name: taken ? `${supplier.name} (outside)` : supplier.name, machineType: JOB_WORKER_TYPE, operationKinds: [op], supplierId, plantId });
+        const made = await this.machinesSvc.create(ctx, { name: taken ? `${supplier.name} (outside)` : supplier.name, machineType: JOB_WORKER_TYPE, placeKind: 'job_worker', operationKinds: [op], supplierId, plantId });
         place = made as unknown as Place;
       }
       if (at.kind === 'jobWorker' && at.id === supplierId) defaultId.value = place.id;
@@ -187,7 +192,7 @@ export class ProcessMasterService {
     for (const m of places.filter((x) => x.outside && x.operationKinds.includes(op) && !jobWorkerIds.includes(x.supplierId as string))) await withoutOp(m, true);
 
     const needsArea = op !== 'printing' && (at.kind === 'factory' || (!machineIds.length && !jobWorkerIds.length));
-    const areas = places.filter((m) => m.machineType === WORK_AREA_TYPE);
+    const areas = places.filter((m) => m.placeKind === 'work_area');
     if (needsArea) {
       const named = BASELINE_WORK_AREAS.find((a) => (a.operations as string[]).includes(op))?.name ?? kinds.label(op);
       let area = areas.find((m) => m.operationKinds.includes(op)) ?? areas.find((m) => m.name.toLowerCase() === named.toLowerCase());
@@ -195,7 +200,7 @@ export class ProcessMasterService {
         if (area.status !== 1) await this.machinesSvc.setStatus(ctx, area.id, 1, 'A process runs here again');
         if (!area.operationKinds.includes(op)) await withOp(area);
       } else {
-        area = await this.machinesSvc.create(ctx, { name: named, machineType: WORK_AREA_TYPE, operationKinds: [op], plantId }) as unknown as Place;
+        area = await this.machinesSvc.create(ctx, { name: named, machineType: WORK_AREA_TYPE, placeKind: 'work_area', operationKinds: [op], plantId }) as unknown as Place;
       }
       defaultId.value = area.id;
     } else {

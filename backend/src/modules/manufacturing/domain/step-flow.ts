@@ -23,6 +23,8 @@ export interface StepFacts {
   waste: number;
   notAccounted: number;
   final: boolean;
+  /** Its output waits for its in-process quality check (domain/in-process-check.ts): it gives the next step nothing yet */
+  held?: boolean;
 }
 
 const q3 = (n: number) => Math.round(n * 1000) / 1000;
@@ -52,7 +54,8 @@ export const givenBy = (s: StepFacts) => q3(s.good * conversionOf(s));
 export const availableTo = (steps: StepFacts[], step: StepFacts, job: { paperIssued: number; paperSheets: number }) => {
   if (step.final) return 0;
   const source = sourceOf(steps, step);
-  const reach = source
+  const reach = source?.held ? 0
+    : source
     ? givenBy(source) * (source.plannedOut > 0 ? step.plannedIn / source.plannedOut : 1)
     : job.paperIssued * (job.paperSheets > 0 ? step.plannedIn / job.paperSheets : 1);
   return Math.max(0, Math.floor(q3(reach - takenBy(step)) * 1000) / 1000);

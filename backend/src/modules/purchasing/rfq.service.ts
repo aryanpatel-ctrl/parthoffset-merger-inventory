@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { rfqGroups } from './domain/rfq-groups';
 import { Injectable } from '@nestjs/common';
 import { and, asc, eq, inArray, notInArray, sql } from 'drizzle-orm';
 import { AuditService } from '../../core/audit/audit.service';
@@ -296,7 +297,7 @@ export class RfqService {
       type: RFQ_QUOTE_LINK, docType: RFQ, docId: rfq.id,
       payload: {
         number: rfq.number, why, ...link, quoteDeadline: rfq.quoteDeadline, paymentTerms: rfq.paymentTerms, paymentTermsLabel: PAYMENT_TERMS.find((p) => p.value === rfq.paymentTerms)?.label ?? null,
-        deliveryTerms: rfq.deliveryTerms, lines: rfq.lines.map((l) => ({ lineNo: l.lineNo, itemName: l.itemName, specification: l.specification, quantity: l.askedQuantity, uom: l.askedUom })),
+        deliveryTerms: rfq.deliveryTerms, lines: rfqGroups(rfq.lines).map(({ first: l, askedQuantity }, i) => ({ lineNo: i + 1, itemName: l.itemName, specification: l.specification, quantity: askedQuantity, uom: l.askedUom })),
       },
     });
     return link;

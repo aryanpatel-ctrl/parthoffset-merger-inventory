@@ -292,6 +292,20 @@ describe('rights: the platform route\'s (the current app let any signed-in user 
 });
 
 describe('the paper and ink forms\' reorder level and paper sizes (owner 2026-11-02 and 2026-11-03)', () => {
+  test('a paper has its Paper Type (owner 2026-11-22): chosen by id or by name, shown back, changed, taken off; one the master has not is refused; an inactive one is not chosen', async () => {
+    const fbb = (await as(admin).post('/paper-type', { name: 'FBB' })).body.data;
+    const gbd = (await as(admin).post('/paper-type', { name: 'GBD', uncoated: false })).body.data;
+    const map = (await as(admin).post('/paper-type', { name: 'Maplitho', uncoated: true })).body.data;
+    expect(map.uncoated).toBe(true);
+    const made = (await as(admin).post('/paper', { paperType: 'fbb', quality: 'Cyber XL', gsm: 350, mill: 'ITC', hsnCode: '4810', status: '1' })).body.data;
+    expect(made.paperType).toBe(fbb._id);
+    expect((await as(admin).put(`/paper/${made._id}`, { paperType: gbd._id })).body.data.paperType).toBe(gbd._id);
+    expect((await as(admin).put(`/paper/${made._id}`, { paperType: 'Silk Board' })).body).toMatchObject({ status: false, message: 'Paper type Silk Board is not in Master › Paper Type: add it there first' });
+    await as(admin).put(`/paper-type/${map._id}`, { status: 0 });
+    expect((await as(admin).put(`/paper/${made._id}`, { paperType: map._id })).body.message).toBe('Paper type Maplitho is inactive: choose an active one');
+    expect((await as(admin).put(`/paper/${made._id}`, { paperType: '' })).body.data.paperType).toBeNull();
+  });
+
   test('the form\'s minimum stock level and reorder qty are the item\'s reorder level (one place, owner 2026-11-02): set, shown on the Reorder Levels page, edited from either, cleared', async () => {
     const levelOf = async (id: string) => (await as(admin).get('/inventory/reorder/rules')).body.data.data.find((r: { item: string }) => r.item === id) ?? null;
     // Made with a minimum: the reorder level is set (its quantity the form's)
@@ -345,7 +359,9 @@ describe('the address forms\' lists from the platform (robustness check 2026-11-
 
 describe('the Process Master (owner 2026-11-05)', () => {
   const vendor = async (vendorName: string) => (await as(admin).post('/vendor', { vendorName, phoneNo: '9876543212', email: 'patelaryan2707+jw@gmail.com', officeAddress: 'Naroda', status: 1 })).body.data;
-  const machine = async (machineName: string, machineType: string) => (await as(admin).post('/machine', { machineName, machineType })).body.data;
+  // Each made with its processes (owner 2026-11-21: never guessed from the typed type)
+  const RUNS: Record<string, string[]> = { 'Printing Machine': ['printing'], 'Lamination Machine': ['lamination'], 'Die Cutting Machine': ['die_cut', 'die_cut_emboss'] };
+  const machine = async (machineName: string, machineType: string) => (await as(admin).post('/machine', { machineName, machineType, operationKinds: RUNS[machineType] ?? [] })).body.data;
   const processes = async () => (await as(admin).get('/process-master')).body.data;
   const rowOf = async (code: string) => (await processes()).rows.find((r: { code: string }) => r.code === code);
   const save = (code: string, body: Record<string, unknown>) => as(admin).put(`/process-master/${code}`, body);
@@ -395,7 +411,15 @@ describe('the Process Master (owner 2026-11-05)', () => {
     expect((await as(admin).get('/vendor/' + parth._id)).body.data.roles).toEqual(['tooling', 'job_work']);
   });
 
-  test('the Machine form\'s Processes It Does (owner 2026-11-19): none chosen, its type\'s usual ones; chosen ones kept; a save without them keeps them; an unknown one refused', async () => {
+  test('a machine\'s department from the Department master by id (owner 2026-11-21): its name shown; an unknown one refused', async () => {
+    const dept = (await as(admin).post('/department', { name: `Press dept ${Date.now() % 100000}`, status: 1 })).body.data;
+    const made = (await as(admin).post('/machine', { machineName: 'Dept press', machineType: 'Offset press', operationKinds: ['printing'], departmentId: dept._id })).body.data;
+    expect([made.departmentId, made.underDepartment, made.placeKind]).toEqual([dept._id, dept.name, 'machine']);
+    expect((await as(admin).put(`/machine/${made._id}`, { departmentId: '0123456789abcdef01234567' })).status).toBe(404);
+  });
+
+  test('the Machine form\'s Processes It Does (owner 2026-11-19): none chosen, none (2026-11-21: never guessed from its type); chosen ones kept; a save without them keeps them; an unknown one refused', async () => {
+    expect((await as(admin).post('/machine', { machineName: 'Typed only', machineType: 'Die Cutting Machine' })).body.data.operationKinds).toEqual([]);
     const made = await machine('Bobst 102', 'Die Cutting Machine');
     expect(made.operationKinds).toEqual(['die_cut', 'die_cut_emboss']);
     const chosen = (await as(admin).put(`/machine/${made._id}`, { operationKinds: ['emboss', 'die_cut'] })).body.data;
@@ -425,14 +449,33 @@ describe('the Process Master (owner 2026-11-05)', () => {
     expect((await as(admin).get('/process-master?all=1')).body.data.rows.find((r: { code: string }) => r.code === 'window_patching')).toMatchObject({ status: 0 });
     expect((await as(admin).post('/process-master/window_patching/status', { status: 1 })).body.data.status).toBe(1);
     const builtIn = await as(admin).post('/process-master/printing/status', { status: 0 });
-    expect([builtIn.status, builtIn.body.message]).toEqual([400, 'Printing is built in: it stays active']);
+    expect([builtIn.status, builtIn.body.message]).toEqual([400, 'Printing stays on the list: every job is printed']);
+  });
+
+  test('the factory\'s own process list (owner 2026-11-26): a built-in one renamed (blank: the platform\'s name again), taken off the list and back; the ones the flow needs stay on; a name taken refused', async () => {
+    const named = (await save('sheeting', { label: 'Cutting' })).body.data;
+    expect([named.label, named.platformLabel, named.staysOn]).toEqual(['Cutting', 'Sheeting', expect.stringContaining('printing sheets')]);
+    const taken = await save('foil', { label: 'cutting' });
+    expect([taken.status, taken.body.message]).toEqual([409, 'A process Cutting already exists']);
+    expect((await as(admin).post('/process-master', { label: 'Cutting', stage: 'piece' })).body.message).toBe('A process Cutting already exists (built in)');
+
+    const off = await as(admin).post('/process-master/folding/status', { status: 0 });
+    expect([off.status, off.body.data.status]).toEqual([200, 0]);
+    expect((await processes()).rows.map((r: { code: string }) => r.code)).not.toContain('folding');
+    expect((await as(admin).get('/process-master?all=1')).body.data.rows.find((r: { code: string }) => r.code === 'folding')).toMatchObject({ status: 0, builtIn: true });
+    const stays = await as(admin).post('/process-master/die_cut/status', { status: 0 });
+    expect([stays.status, stays.body.message]).toEqual([400, 'Die-cut stays on the list: it makes the pieces of a die-cut job']);
+
+    // Back as they were
+    expect((await as(admin).post('/process-master/folding/status', { status: 1 })).body.data.status).toBe(1);
+    expect((await save('sheeting', { label: '' })).body.data.label).toBe('Sheeting');
   });
 
   test('what a process needs before it can start (owner 2026-11-19): materials and tools on its row, saved with the rest, a custom type\'s too; refused in words', async () => {
     const keep = (r: { machines: { _id: string }[]; jobWorkers: { _id: string }[]; normallyAt: unknown }) => ({ machineIds: r.machines.map((m) => m._id), jobWorkerIds: r.jobWorkers.map((v) => v._id), normallyAt: r.normallyAt });
     const options = (await processes()).options;
     expect(options.materialTypes.map((t: { value: string }) => t.value)).toEqual(['paper', 'ink', 'films', 'packing', 'other']);
-    expect(options.toolTypes.map((t: { label: string }) => t.label)).toEqual(['Printing plate', 'Coating plate', 'Die', 'Foils block', 'Emboss block']);
+    expect(options.toolTypes.map((t: { label: string }) => t.label)).toEqual(['Printing plate', 'Coating plate', 'Die', 'Foils block', 'Emboss block', 'Spot UV film']);
     expect(await rowOf('printing')).toMatchObject({ needsMaterials: ['paper', 'ink'], needsTools: ['printing_plate'] });
 
     const die = await rowOf('die_cut');

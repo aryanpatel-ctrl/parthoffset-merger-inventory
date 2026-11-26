@@ -73,7 +73,8 @@ export class CompatUsersController {
   private async picked(ctx: Ctx, query: { search?: string; limit?: string | number }) {
     const picked = await this.users.pick(ctx, { q: query.search, limit: query.limit === undefined ? undefined : String(query.limit) });
     const designers = new Set((await this.users.pick(ctx, { right: 'artWork_update' })).map((u) => u.id));
-    return picked.map((u) => ({ id: u.id, name: u.name, userName: u.userName, status: 1, roles: designers.has(u.id) ? [{ roleName: 'Designer' }] : [] }));
+    // A designer: one who holds artWork_update (owner 2026-11-21: the screens read isDesigner, never a role's name)
+    return picked.map((u) => ({ id: u.id, name: u.name, userName: u.userName, status: 1, isDesigner: designers.has(u.id), roles: designers.has(u.id) ? [{ roleName: 'Designer' }] : [] }));
   }
 
   /**
@@ -98,7 +99,8 @@ export class CompatUsersController {
       if (status === null) return emptyPage(q.page, q.limit);
       const byId = await rolesById(ctx, this.roles);
       const got = await collectPages(q, (p, l) => this.users.list(ctx, { q: q.search, status, page: String(p), limit: String(l) }));
-      return { data: got.data.map((r) => oldUserRow(r as unknown as PlatformUserRow, byId)), pagination: got.pagination };
+      const designers = new Set((await this.users.pick(ctx, { right: 'artWork_update' })).map((u) => u.id));
+      return { data: got.data.map((r) => ({ ...oldUserRow(r as unknown as PlatformUserRow, byId), isDesigner: designers.has((r as { id: string }).id) })), pagination: got.pagination };
     }, { read: true });
     return oldOk('Users fetched successfully', mongoIds(page));
   }

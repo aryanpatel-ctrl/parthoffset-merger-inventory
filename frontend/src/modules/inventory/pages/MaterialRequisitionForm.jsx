@@ -1,4 +1,5 @@
 import { useState, useEffect, useMemo, useRef } from "react";
+import { useMasterData } from "../../../Admin/context/MasterDataContext";
 import {
   FormControl,
   FormErrorMessage,
@@ -42,7 +43,6 @@ import CustomMultiSelect from "../../../shared/components/forms/CustomMultiSelec
 import CustomButton from "../../../shared/components/forms/CustomButton";
 import DateInputField from "../../../components/forms/DateInputField";
 import { materialRequisitionService } from "../../../api/services/inventoryModule.service";
-import { FALLBACK_DEPARTMENTS } from "../../../config/inventoryConstants";
 import useInventoryEnums from "../hooks/useInventoryEnums";
 import { useFormSubmit } from "../../../hooks/useFormSubmit";
 import { useConfirm } from "../../../shared/doc/useConfirm";
@@ -58,32 +58,14 @@ import { duplicateLines, quantityProblem } from "../components/mr/mrForm";
 import { ProjectedHint } from "../components/reorder/ProjectedStock";
 import { getTodayForInput, formatDateForInput } from "../../../utils/dateHelpers";
 
-// Item type options for multi-select dropdown
-const ITEM_TYPE_OPTIONS = [
-  { key: "paper", label: "Paper" },
-  { key: "ink", label: "Ink & Chemicals" },
-  { key: "films", label: "Films" },
-  { key: "packing", label: "Packing Material" },
-  { key: "other", label: "Other" },
-];
-
-// Item type tabs configuration (with Chakra/Feather icons)
-const ITEM_TYPE_TABS = [
-  { key: "paper", label: "Paper", Icon: FiFileText },
-  { key: "ink", label: "Ink & Chemicals", Icon: FiDroplet },
-  { key: "films", label: "Films", Icon: FiFilm },
-  { key: "packing", label: "Packing Material", Icon: FiPackage },
-  { key: "other", label: "Other", Icon: FiTool },
-];
+// An item type's icon on its tab (display only; the types and their words are the server's, owner 2026-11-22)
+const ITEM_TYPE_ICONS = { paper: FiFileText, ink: FiDroplet, films: FiFilm, packing: FiPackage };
 
 // Select value for a paper row's saved name when the row isn't linked to an active Paper
 const SAVED_PAPER_OPTION = "__saved_paper__";
 
 const OBJECT_ID = /^[0-9a-fA-F]{24}$/;
 const sameText = (a, b) => String(a || "").trim().toLowerCase() === String(b || "").trim().toLowerCase();
-// Fixed department value for a saved text ("Printing" / "printing" -> "printing"), else null
-const fixedDepartmentOf = (value) =>
-  FALLBACK_DEPARTMENTS.find((d) => sameText(d.value, value) || sameText(d.label, value))?.value || null;
 
 // A new row's own key: rows keyed by their place would hand a removed row's typed state to the one below it
 let rowSeq = 0;
@@ -157,14 +139,6 @@ const LineHints = ({ line, duplicate }) => (
   </>
 );
 
-// Why an advance purchase (an MR without a Job Card or Sales Order) is needed
-const PURPOSE_OPTIONS = [
-  { value: "price_increase", label: "Price increase expected" },
-  { value: "bulk_discount", label: "Bulk discount" },
-  { value: "safety_stock", label: "Safety stock" },
-  { value: "long_lead_time", label: "Long lead time" },
-  { value: "other", label: "Other" },
-];
 
 /**
  * New Material Requisition (classic create form). Routed only at /admin/inventory/material-requisition/new
@@ -173,10 +147,14 @@ const PURPOSE_OPTIONS = [
  * The requester is the signed-in user (the server sets it; there is no "Requested By" field).
  */
 export default function MaterialRequisitionForm() {
+  const filmTypes = (useMasterData().get("laminations") || []).filter((l) => l?.name).map((l) => l.name);
   const { options: enumOptions, unitOptions } = useInventoryEnums();
   // The Item Type box and Remarks take the colours of the shared select / text boxes (not their own greys)
   const { getStyles } = useTheme();
   const focusColor = getStyles("select").focusBorderColor;
+  // The item types an MR asks for, and their tabs: the server's list (never typed here)
+  const ITEM_TYPE_OPTIONS = enumOptions("itemTypes").map((t) => ({ key: t.value, label: t.label }));
+  const ITEM_TYPE_TABS = ITEM_TYPE_OPTIONS.map((o) => ({ ...o, Icon: ITEM_TYPE_ICONS[o.key] || FiTool }));
 
   // Use centralized form state hook
   const {
@@ -579,7 +557,8 @@ export default function MaterialRequisitionForm() {
             itemName: getInkShortName(selectedItem), // Short name without code
             itemCode: selectedItem.itemCode || "",
             specification: selectedItem.materialQuality || "",
-            unit: selectedItem.unitSymbol || "Kg",
+            // Owner 2026-11-21: its stock unit from the item master, never a typed one
+            unit: selectedItem.unitSymbol || selectedItem.stockUom || "",
             availableStock: 0, // Will be updated async
           };
           // Set state first, then fetch stock asynchronously
@@ -632,6 +611,8 @@ export default function MaterialRequisitionForm() {
     // No Job Card: why the material is bought in advance
     if (needsOrigin && !purpose.category) {
       newErrors.purpose = "Choose why this material is bought in advance";
+    } else if (needsOrigin && enumOptions("mrPurposes").find((o) => o.value === purpose.category)?.needsNote && !purpose.text.trim()) {
+      newErrors.purpose = "Say what it is in the purpose note";
     }
 
     // Validate items - at least one complete item across all types
@@ -683,17 +664,14 @@ export default function MaterialRequisitionForm() {
     return newErrors;
   };
 
-  // Department for the API: a Department master id goes as `department`, a fixed value (pre-press, printing...)
-  // as `requestingDepartment`. Older MRs made from a Job Card saved free text ("Production"), which the API
-  // rejects: it is matched to a department by name, else "other".
+  // Department for the API (owner 2026-11-21: only from the Department master): its id; an older MR's saved text
+  // ("Production") is matched to a department by name, else sent as it is and the server says it is not in the master
   const departmentPayload = (value) => {
     if (!value) return { department: undefined, requestingDepartment: undefined };
     if (OBJECT_ID.test(value)) return { department: value, requestingDepartment: undefined };
-    const fixed = fixedDepartmentOf(value);
-    if (fixed) return { department: undefined, requestingDepartment: fixed };
     const byName = departments.find((d) => sameText(d.name, value));
     if (byName) return { department: byName._id, requestingDepartment: undefined };
-    return { department: undefined, requestingDepartment: "other" };
+    return { department: undefined, requestingDepartment: value };
   };
 
   // Transform form data for API
@@ -1196,8 +1174,8 @@ export default function MaterialRequisitionForm() {
                         isReadOnly={isJobCardLinked}
                         style={{ minWidth: "100px" }}
                       >
-                        <option value="Gloss">Gloss</option>
-                        <option value="Matte">Matte</option>
+                        {/* Owner 2026-11-21: a film's type is a lamination of the Lamination master, never a list in code */}
+                        {[...filmTypes, ...(item.filmType && !filmTypes.includes(item.filmType) ? [item.filmType] : [])].map((t) => <option key={t} value={t}>{t}</option>)}
                       </CustomSelect>
                     </Td>
                     <Td py={1}>
@@ -1484,11 +1462,7 @@ export default function MaterialRequisitionForm() {
   const deptOptions = departments.map((d) => ({ value: d._id, label: d.name }));
   const savedDept = formData.requestingDepartment;
   const savedDeptOption = savedDept && !deptOptions.some((o) => String(o.value) === String(savedDept))
-    ? {
-        value: savedDept,
-        label: FALLBACK_DEPARTMENTS.find((d) => d.value === savedDept)?.label
-          || savedDept,
-      }
+    ? { value: savedDept, label: departments.find((d) => sameText(d.name, savedDept))?.name || savedDept }
     : null;
 
   // Get item count for each type (for tab badges)
@@ -1560,7 +1534,7 @@ export default function MaterialRequisitionForm() {
                 <FormControl isRequired isInvalid={!!errors.purpose}>
                   <CustomFormLabel>Purpose</CustomFormLabel>
                   <CustomSelect placeholder="Why buy in advance?" value={purpose.category} onChange={(e) => { setPurpose((p) => ({ ...p, category: e.target.value })); setErrors((prev) => ({ ...prev, purpose: null })); }}>
-                    {PURPOSE_OPTIONS.map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}
+                    {enumOptions("mrPurposes").map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}
                   </CustomSelect>
                   {errors.purpose && <FormErrorMessage>{errors.purpose}</FormErrorMessage>}
                 </FormControl>

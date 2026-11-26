@@ -37,6 +37,7 @@ import { useFormData } from "../../../../hooks/useFormData";
 import { useFormSubmit } from "../../../../hooks/useFormSubmit";
 import { usePincodeLookup, matchStateName } from "../../../../hooks/usePincodeLookup";
 import { EMOJI, GSTIN, PHONE, PHONE_MESSAGE, PINCODE, PINCODE_MESSAGE, gstPanIssues } from "../../../../utils/partyValidation";
+import { useFormDefaults } from "../../../../hooks/useFormDefaults";
 
 export default function ClientUpdateForm({ id: propId, isReadOnly = false, onClose }) {
   const {
@@ -79,6 +80,10 @@ export default function ClientUpdateForm({ id: propId, isReadOnly = false, onClo
     concernPersonEmail: "",
   };
 
+  // Other factory units besides the main factory: the factory's setting (masters.client_max_factories; owner
+  // 2026-11-22: was a typed 3) less the main one; none until it loads
+  const formDefaults = useFormDefaults();
+  const maxOtherUnits = Math.max(0, (formDefaults?.clientMaxFactories ?? 1) - 1);
   // useArrayField hook for factory units
   const {
     addItem: addFactoryUnit,
@@ -91,7 +96,7 @@ export default function ClientUpdateForm({ id: propId, isReadOnly = false, onClo
     fieldName: "factoryUnits",
     emptyItem: emptyFactoryUnit,
     minItems: 0,
-    maxItems: 2,
+    maxItems: maxOtherUnits,
   });
 
   // State for factory unit locations (states and cities per unit)
@@ -199,14 +204,14 @@ export default function ClientUpdateForm({ id: propId, isReadOnly = false, onClo
 
         // GST State Code Map
         const GST_STATE_CODE_MAP = {
-          "01": "Jammu and Kashmir", "02": " हिमाचल Pradesh", "03": "Punjab", "04": "Chandigarh",
+          "01": "Jammu and Kashmir", "02": "Himachal Pradesh", "03": "Punjab", "04": "Chandigarh",
           "05": "Uttarakhand", "06": "Haryana", "07": "Delhi", "08": "Rajasthan", "09": "Uttar Pradesh",
           "10": "Bihar", "11": "Sikkim", "12": "Arunachal Pradesh", "13": "Nagaland", "14": "Manipur",
           "15": "Mizoram", "16": "Tripura", "17": "Meghalaya", "18": "Assam", "19": "West Bengal",
           "20": "Jharkhand", "21": "Odisha", "22": "Chhattisgarh", "23": "Madhya Pradesh", "24": "Gujarat",
           "26": "Dadra and Nagar Haveli and Daman and Diu", "27": "Maharashtra", "29": "Karnataka",
           "30": "Goa", "31": "Lakshadweep", "32": "Kerala", "33": "Tamil Nadu", "34": "Puducherry",
-          "35": "Andaman and Nicobar Islands", "36": "Telangana", "37": "Andhra Pradesh", "38": "Ladakh"
+          "35": "Andaman and Nicobar Islands", "36": "Telangana", "37": "Andhra Pradesh", "38": "Ladakh", "97": "Other Territory"
         };
 
         const gstStateCode = client.gstNo.substring(0, 2);
@@ -2428,7 +2433,7 @@ export default function ClientUpdateForm({ id: propId, isReadOnly = false, onClo
                     })}
 
                     {/* Add More Button */}
-                    {client.factoryUnits.length < 2 && !isReadOnly && (
+                    {client.factoryUnits.length < maxOtherUnits && !isReadOnly && (
                       <Box mt={4}>
                         <CustomButton
                           size="xs"

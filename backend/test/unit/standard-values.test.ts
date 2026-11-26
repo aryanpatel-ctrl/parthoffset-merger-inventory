@@ -3,7 +3,7 @@ import { describe, expect, test } from 'vitest';
 import { REASON_KIND_LIST, reasonCodeOf, shiftTimesOf } from '../../src/modules/masters/domain/floor';
 import { BUILT_IN_CATALOGUE, OPERATION_KIND_LIST, routingStepsOf } from '../../src/modules/masters/domain/operations';
 import {
-  BASELINE_REASONS, BASELINE_SHIFTS, ESTIMATED_STANDARDS, resolveFigures, standardFiguresOf, standardRoutingSteps, StandardRow,
+  BASELINE_REASONS, BASELINE_SHIFTS, ESTIMATED_STANDARDS, LISTED_REASONS, resolveFigures, standardFiguresOf, standardRoutingSteps, StandardRow,
 } from '../../src/modules/masters/domain/standard-values';
 
 const row = (over: Partial<StandardRow>): StandardRow => ({ operation: 'printing', plantId: null, source: 'factory', speedPerHour: null, makeReadyMinutes: null, makeReadyWaste: null, runningWastePct: null, ...over });
@@ -61,7 +61,16 @@ describe('the starting values', () => {
     for (const r of BASELINE_REASONS) expect(reasonCodeOf(r.code)).toBe(r.code);
     const keys = BASELINE_REASONS.map((r) => `${r.kind} ${r.code}`);
     expect(new Set(keys).size).toBe(keys.length);
-    for (const kind of REASON_KIND_LIST) expect(BASELINE_REASONS.find((r) => r.kind === kind && r.code === 'OTHER')?.needsNote).toBe(true);
+    for (const kind of new Set(BASELINE_REASONS.map((r) => r.kind))) expect(BASELINE_REASONS.find((r) => r.kind === kind && r.code === 'OTHER')?.needsNote).toBe(true);
+    // The lists that were in the code (owner 2026-11-21): valid codes once per kind, every kind but grn_reject's (its own
+    // ten) listed, each with an Other; a note needed where the code asked for one (a stock adjustment's and a GRN
+    // difference's Other never did)
+    for (const r of LISTED_REASONS) expect(reasonCodeOf(r.code)).toBe(r.code);
+    const listed = LISTED_REASONS.map((r) => `${r.kind} ${r.code}`);
+    expect(new Set(listed).size).toBe(listed.length);
+    for (const kind of REASON_KIND_LIST.filter((k) => !BASELINE_REASONS.some((r) => r.kind === k) && k !== 'grn_reject')) {
+      expect([kind, LISTED_REASONS.find((r) => r.kind === kind && r.code === 'OTHER')?.needsNote]).toEqual([kind, !['stock_adjustment', 'grn_variance'].includes(kind)]);
+    }
     expect(BASELINE_SHIFTS.map((s) => shiftTimesOf(s.startsAt, s.endsAt))).toMatchObject([{ startsAt: '08:00', endsAt: '20:00' }, { startsAt: '20:00', endsAt: '08:00' }]);
   });
 });

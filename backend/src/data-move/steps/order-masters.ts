@@ -637,7 +637,8 @@ export const productionMastersStep: Step = {
         id, tenantId: m.tenantId, plantId: m.plantId, code, name, machineType: text(x.machineType), plateType: text(x.plateType),
         plateLengthMm: plate.plateLengthMm === null ? null : String(plate.plateLengthMm), plateWidthMm: plate.plateWidthMm === null ? null : String(plate.plateWidthMm),
         gripperMm: gripper === null ? null : String(gripper), department: text(x.underDepartment), status, ...st,
-        ...figures, speedUnit: speedUnitOf(undefined, text(x.machineType)),
+        // The old app kept a typed type only: its pasting / folder-gluer machines counted pieces (a one-time import)
+        ...figures, speedUnit: speedUnitOf(undefined, /past|pest|fold|glu/i.test(text(x.machineType) ?? '') ? 'pieces' : 'sheets'),
         // The Day shift's 12 hours, a starting value the factory corrects on the Machine master (rule machines.hours)
         capacityHoursPerDay: STARTING_MACHINE_HOURS,
         // The operations its type usually runs, a first guess (the production head checks them; listed below)

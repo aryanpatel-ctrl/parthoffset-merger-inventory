@@ -9,16 +9,17 @@ import { usePermission } from "../../../../hooks/usePermission";
 import { useCustomToast } from "../../../../hooks/useCustomToast";
 import PaperFormModal from "../../../master/pages/Paper/PaperFormModal";
 import CustomInkAndChemical from "../../../../shared/components/modals/CustomInkAndChemical";
-import { ITEM_TYPES, canUndoSend, itemSpecOf, itemTypeLabel } from "../../utils/materialRequisition";
+import { canUndoSend, itemSpecOf } from "../../utils/materialRequisition";
 import useInventoryEnums from "../../hooks/useInventoryEnums";
 import { docUrlOf } from "../../utils/docLifecycle";
 import { DecisionCell, DecisionEditor, SelectCell } from "./MrLineDecisions";
 import LineStockPopup from "./LineStockPopup";
 import { askedAtDecision, figuresWhen, isCutAtDecision, projectedFigure, reviewFigures, substitutedQty } from "./reviewFigures";
 import {
-  FILM_TYPES, UNITS_BY_TYPE, duplicateLines, idOf, inkLabel, isProcessColour, newItem, paperLabel, withInk, withPaper,
+  duplicateLines, idOf, inkLabel, isProcessColour, newItem, paperLabel, withInk, withPaper,
 } from "./mrForm";
 import { ProjectedBreakdown, ProjectedHint } from "../reorder/ProjectedStock";
+import { useMasterData } from "../../../../Admin/context/MasterDataContext";
 
 // Select value for a paper row's saved name when the row isn't linked to an active Paper
 const SAVED_PAPER_OPTION = "__saved_paper__";
@@ -27,11 +28,13 @@ const dash = "—";
 
 /** Item name with "{Type} · {spec}" under it */
 const ItemCell = ({ row }) => {
+  const { labelOf: labelOfEnum } = useInventoryEnums();
+  const labelOfItemType = (t) => labelOfEnum("itemTypes", t) || t;
   const spec = itemSpecOf(row);
   return (
     <Box minW="180px">
       <Text color="fg.default" fontWeight="medium">{row.itemName || row.paperType || dash}</Text>
-      <Text fontSize="xs" color="fg.subtle">{[itemTypeLabel(row.itemType), spec].filter(Boolean).join(" · ")}</Text>
+      <Text fontSize="xs" color="fg.subtle">{[labelOfItemType(row.itemType), spec].filter(Boolean).join(" · ")}</Text>
       {/* A line split off another one: the material taken instead (MR "Accept substitute") */}
       {row.substituteOf && (
         <Text fontSize="xs" color={row.signOff?.status === "refused" ? "red.600" : "orange.700"}>
@@ -160,14 +163,17 @@ function RfqCell({ row, rfq }) {
       </Button>
     );
   }
+  // Short, but a stock item: its shortfall is bought for stock from the Low stock list, not through this MR's RFQ
+  // (2026-11-26: it read "Nothing to buy (in stock)" while the stock did not cover it)
+  const viaLowStock = Number(row.onBuyingList) > 0 ? muted("Bought for stock (Low stock list)") : null;
   // Never sent because the stock covered it at the review (nothing to RFQ then): not "Sent"
   if (row.rfqSendPending === false && !row.rfqSentAt && row.stockAtReview && Number(row.stockAtReview.toRfq) === 0 && row.stockAtReview.toRfq !== null) {
-    return muted("Nothing to buy (in stock)");
+    return viaLowStock ?? muted("Nothing to buy (in stock)");
   }
   // The same when the review's figures were not kept: never sent, nothing in an RFQ or on a PO for it, nothing to buy now
   // (2026-11-18: a Job Card's MR whose stock was all held read "Sent" on every line)
   if (row.rfqSendPending === false && !row.rfqSentAt && !row.stockAtReview && Number(row.toBuy || 0) === 0 && Number(row.rfqQty || 0) === 0 && Number(row.poQty || 0) === 0 && Number(row.onOrder || 0) === 0) {
-    return muted("Nothing to buy (in stock)");
+    return viaLowStock ?? muted("Nothing to buy (in stock)");
   }
   const sent = <Text as="span" fontSize="sm" color="indicator.blue.fg" whiteSpace="nowrap">{row.rfqSentAt ? `Sent · ${formatDate(row.rfqSentAt)}` : "Sent"}</Text>;
   // Edit mode: take a send back while nothing was raised from it yet (the server checks again and names any RFQ / PO)
@@ -219,7 +225,7 @@ function MrItemsRead({ items, plan, review = null, showStock = false, decisionCo
       key: "stock", label: <FiguresHeader label="Available" />, align: "right", hidden: !showStock,
       render: (r) => {
         const f = reviewFigures(r, advance);
-        const button = mrId && r._id ? (
+        const button = mrId && r._id && !r.alternativeOf ? (
           <Button size="xs" variant="link" colorScheme="blue" fontSize="2xs" onClick={() => setStockOf(r)} aria-label={`Stock of ${r.itemName}`} data-testid="line-stock-open">Stock ▸</Button>
         ) : null;
         if (f.available === null) return button || dash;
@@ -254,7 +260,7 @@ function MrItemsRead({ items, plan, review = null, showStock = false, decisionCo
       key: "decision",
       label: "Decision",
       hidden: !reviewing && !decisionColumn,
-      render: (r) => (editing(r)
+      render: (r) => (editing(r) && !r.alternativeOf
         ? (
           <DecisionEditor
             row={r}
@@ -267,7 +273,7 @@ function MrItemsRead({ items, plan, review = null, showStock = false, decisionCo
             fixedQty={!!review.fixedQty}
           />
         )
-        : <DecisionCell row={r} />),
+        : <DecisionCell row={r} rows={items || []} />),
     },
   ];
   return (
@@ -279,7 +285,7 @@ function MrItemsRead({ items, plan, review = null, showStock = false, decisionCo
         rowKey={(r, i) => r._id || i}
         renderExpand={(r) => <ReadDetail row={r} />}
       />
-      {stockOf && <LineStockPopup mrId={mrId} line={stockOf} onClose={() => setStockOf(null)} />}
+      {stockOf && <LineStockPopup mrId={mrId} line={stockOf} onClose={() => setStockOf(null)} onChosen={review?.onDecision && review?.editableIds?.has?.(String(stockOf._id)) ? review.onDecision : null} />}
     </>
   );
 }
@@ -290,7 +296,9 @@ function MrItemsRead({ items, plan, review = null, showStock = false, decisionCo
  * line without a master paper.
  */
 function MrItemsEdit({ items, onChange, errors = {}, errorLine, mrId = null }) {
-  const { unitOptions: enumUnits } = useInventoryEnums();
+  const { unitOptions: enumUnits, options: itemTypeEnums } = useInventoryEnums();
+  // The item types: the server's (owner 2026-11-22: never typed here)
+  const itemTypeOptions = itemTypeEnums("itemTypes");
   const { hasPermission } = usePermission();
   const { showWarning } = useCustomToast();
   const canAddPaper = hasPermission("paper_create");
@@ -301,6 +309,10 @@ function MrItemsEdit({ items, onChange, errors = {}, errorLine, mrId = null }) {
     paperItems: { endpoint: "/paper", params: { status: 1 } },
     inkAndChemicalItems: { endpoint: "/ink-and-chemical", params: { status: 1, limit: 100 } },
   });
+  // Owner 2026-11-21: a film's type is a lamination of the Lamination master (Master › Process Options), not a list in
+  // code: the app's preloaded masters (read with the pick right every role holds)
+  const laminations = useMasterData().get("laminations");
+  const filmTypes = useMemo(() => (laminations || []).filter((l) => l?.name && Number(l.status ?? 1) === 1).map((l) => l.name), [laminations]);
   const { found: foundPapers, search: searchPapers } = useRemoteSearch("/paper/dropdown");
   const { found: foundInks, search: searchInks } = useRemoteSearch("/ink-and-chemical/dropdown");
   const [addedPapers, setAddedPapers] = useState([]);
@@ -419,7 +431,7 @@ function MrItemsEdit({ items, onChange, errors = {}, errorLine, mrId = null }) {
       return (
         <HStack spacing={1} minW="190px">
           <Select placeholder="Film type" value={row.filmType || ""} onChange={(e) => setField(i, "filmType", e.target.value)} w="110px">
-            {FILM_TYPES.map((t) => <option key={t} value={t}>{t}</option>)}
+            {[...filmTypes, ...(row.filmType && !filmTypes.includes(row.filmType) ? [row.filmType] : [])].map((t) => <option key={t} value={t}>{t}</option>)}
           </Select>
           <Input type="number" placeholder="Width" value={row.width || ""} onChange={(e) => setField(i, "width", e.target.value)} w="80px" />
         </HStack>
@@ -447,7 +459,7 @@ function MrItemsEdit({ items, onChange, errors = {}, errorLine, mrId = null }) {
           onChange={(e) => replaceRow(i, newItem(e.target.value, { quantity: row.quantity, remarks: row.remarks }))}
           minW="140px"
         >
-          {ITEM_TYPES.map((t) => <option key={t.value} value={t.value}>{t.label}</option>)}
+          {itemTypeOptions.map((t) => <option key={t.value} value={t.value}>{t.label}</option>)}
         </Select>
       ),
     },

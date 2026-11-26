@@ -1,13 +1,13 @@
+import { IncomingSupplyService } from '../../../modules/purchasing/incoming-supply.service';
+import { activeReasonsOf } from '../../../modules/masters/reason-views';
 import { Injectable } from '@nestjs/common';
-import { inArray, sql } from 'drizzle-orm';
+import { inArray } from 'drizzle-orm';
 import type { Ctx } from '../../../db/db.service';
-import { documents, items, materialRequisitions } from '../../../db/schema';
+import { documents, items } from '../../../db/schema';
 import { DomainError } from '../../../core/domain-error';
 import { HeldInService } from '../../../modules/stock/held-in.service';
 import { MrService } from '../../../modules/stock/mr.service';
-import { PlanningPolicyService } from '../../../modules/stock/planning-policy.service';
 import { ProcurementHooks } from '../../../modules/stock/procurement-hooks';
-import { ProjectedStockService } from '../../../modules/stock/projected-stock.service';
 import { ReservationService } from '../../../modules/stock/reservation.service';
 import { StockViewService } from './stock-view.service';
 
@@ -15,14 +15,14 @@ const q3 = (n: number) => Math.round(n * 1000) / 1000;
 type Scope = Parameters<StockViewService['lots']>[1];
 
 /**
- * The Stock ▸ popup of a Review line (owner 2026-11-19: the reviewer sees where the stock is before deciding; nothing is
- * held by looking). For one MR line, at its MR's plant:
- *   - the line: the item, the MR and its job, what it needs and by when, what it holds now;
- *   - in stock: each lot (store › location, batch, received, expiry, its state), what jobs hold of it, what is free;
- *   - coming in: open POs (due date), RFQs, receipts still in quality inspection;
- *   - other jobs needing it: the lines that hold it or wait for review, each with its need date (earlier ones marked);
- *   - usage: what left the stores in the last 30 and 90 days, the reorder level, what taking it would leave free.
- * Read only, from the figures the platform keeps (holds are worked out live: StockViewService, HeldInService)
+ * The Stock ▸ popup of a Review line (owner 2026-11-19; simplified 2026-11-23: only this item's stock and the decision,
+ * never other jobs). For one MR line, at its MR's plant:
+ *   - the line: the item, the MR and its job, what was asked and by when, what it holds now, what is issued or being
+ *     bought for it already, the reviewer's choice (approve so much, so much from stock, the rest bought);
+ *   - the store: how much is in stock, how much of it is free to take for this line (free stock and what it holds), and
+ *     its lots (store › location, batch, received, expiry, free) for an optional choice of lots;
+ *   - the reasons a reviewer gives to approve less than asked (Master › Reasons › Approved less than asked).
+ * Read only; nothing is held by looking (holds are worked out live: StockViewService, HeldInService)
  */
 @Injectable()
 export class LineStockService {
@@ -30,10 +30,9 @@ export class LineStockService {
     private readonly view: StockViewService,
     private readonly heldIn: HeldInService,
     private readonly mrs: MrService,
-    private readonly projected: ProjectedStockService,
     private readonly procurement: ProcurementHooks,
-    private readonly policies: PlanningPolicyService,
     private readonly reservations: ReservationService,
+    private readonly incoming: IncomingSupplyService,
   ) {}
 
   async of(ctx: Ctx, scope: Scope, mrId: string, lineId: string) {
@@ -45,87 +44,63 @@ export class LineStockService {
     const chosenLots = (await this.reservations.chosenLotsOf(ctx, [lineId])).get(lineId) ?? [];
     const job = mr.jobDocId ? (await ctx.tx.select({ number: documents.number }).from(documents).where(inArray(documents.id, [mr.jobDocId])))[0]?.number ?? null : null;
 
-    // In stock: the MR's plant's lots (quality inspection ones under coming in)
-    const { lots, allocations } = await this.view.lots(ctx, scope, { itemIds: [itemId], includeQc: true });
+    // The store: the MR's plant's usable lots (store and production floor), what is held of each (a number only) and free
+    const { lots, allocations } = await this.view.lots(ctx, scope, { itemIds: [itemId], includeQc: false });
     const here = lots.filter((l) => l.plantId === mr.plantId);
-    const alloc: { reserved: number; free: number; holders: { mrId: string; requisitionNo: string; lineId: string; reserved: number }[] } = allocations.get(`${itemId}|${mr.plantId}`) ?? { reserved: 0, free: 0, holders: [] };
+    const alloc: { reserved: number; free: number } = allocations.get(`${itemId}|${mr.plantId}`) ?? { reserved: 0, free: 0 };
     const sits = await this.heldIn.of(ctx, [itemId], [mr.plantId]);
-    // Who holds what of each lot (their own received lots, then the free lots they would most likely take)
-    const heldOn = new Map<string, { mrId: string; number: string; quantity: number; own: boolean }[]>();
+    const heldOn = new Map<string, number>();
     for (const h of sits.values()) {
-      for (const [list, own] of [[h.own, true], [h.fromFree.lots, false]] as const) {
-        for (const p of list) {
-          const key = `${p.storageLocationId}|${p.batch}`;
-          heldOn.set(key, [...(heldOn.get(key) ?? []), { mrId: h.mrId, number: h.number, quantity: q3(p.quantity), own }]);
-        }
+      for (const p of [...h.own, ...h.fromFree.lots]) {
+        const key = `${p.storageLocationId}|${p.batch}`;
+        heldOn.set(key, q3((heldOn.get(key) ?? 0) + p.quantity));
       }
     }
-    const stockLots = here.filter((l) => l.state !== 'in_qc').map((l) => {
-      const holders = heldOn.get(`${l.storageLocationId}|${l.batch}`) ?? [];
-      const held = q3(holders.reduce((t, h) => t + h.quantity, 0));
-      const usable = l.state === 'usable' && ['store', 'production'].includes(l.locationKind);
-      return {
-        lotId: l.lotId, storageLocationId: l.storageLocationId, location: l.locationName, locationKind: l.locationKind, batch: l.batch, receivedOn: l.firstIn, expiryDate: l.expiryDate,
-        state: usable ? 'usable' : l.state, quantity: q3(l.quantity), heldBy: holders, free: usable ? q3(Math.max(0, l.quantity - held)) : 0,
-      };
-    }).sort((a, b) => Number(b.free > 0) - Number(a.free > 0) || String(a.expiryDate ?? '9999').localeCompare(String(b.expiryDate ?? '9999')) || String(a.receivedOn ?? '').localeCompare(String(b.receivedOn ?? '')));
-
-    // Coming in: open POs with their due date, RFQs, receipts in quality inspection
-    const pos = (await this.procurement.onOrderOfItems(ctx, mr.companyId, [itemId])).filter((p) => p.q > 0);
-    const projection = (await this.projected.projectedFor(ctx, mr.companyId, [itemId])).get(itemId);
-    const inQc = here.filter((l) => l.state === 'in_qc');
-    const coming = {
-      purchaseOrders: pos.map((p) => ({ id: p.docId, number: p.number, quantity: q3(p.q), dueOn: p.expectedOn })),
-      rfqs: (projection?.docs.inRfq ?? []).map((d) => ({ id: d.docId, number: d.number, quantity: q3(d.qty) })),
-      inQc: inQc.map((l) => ({ batch: l.batch, location: l.locationName, quantity: q3(l.quantity), receivedOn: l.firstIn })),
-    };
-
-    // Other jobs needing it: the lines holding it (in their order) and those waiting for review; each MR's need date
-    const others = [
-      ...alloc.holders.filter((h) => h.lineId !== lineId).map((h) => ({ mrId: h.mrId, number: h.requisitionNo, quantity: h.reserved, state: 'holds' as const })),
-      ...(projection?.docs.waiting ?? []).filter((d) => d.docId !== mrId).map((d) => ({ mrId: d.docId, number: d.number, quantity: q3(d.qty), state: 'waiting' as const })),
-    ];
-    const heads = others.length ? await ctx.tx.select({ id: materialRequisitions.id, requiredBy: materialRequisitions.requiredBy, jobDocId: materialRequisitions.jobDocId })
-      .from(materialRequisitions).where(inArray(materialRequisitions.id, [...new Set(others.map((o) => o.mrId))])) : [];
-    const jobIds = heads.map((h) => h.jobDocId).filter((x): x is string => !!x);
-    const jobs = jobIds.length ? await ctx.tx.select({ id: documents.id, number: documents.number }).from(documents).where(inArray(documents.id, jobIds)) : [];
-    const otherJobs = others.map((o) => {
-      const h = heads.find((x) => x.id === o.mrId);
-      const needBy = h?.requiredBy ?? null;
-      return { ...o, job: jobs.find((j) => j.id === h?.jobDocId)?.number ?? null, needBy, earlier: !!(needBy && mr.requiredBy && needBy < mr.requiredBy) };
-    });
-
-    // Usage: what left the plant's stores (issued to a job or out), net of returns, in the last 30 and 90 days
-    const used = (await ctx.tx.execute<{ d30: string | null; d90: string | null }>(sql`
-      select -sum(m.quantity) filter (where m.moment >= now() - interval '30 days') as d30, -sum(m.quantity) filter (where m.moment >= now() - interval '90 days') as d90
-      from stock_movements m join storage_locations sl on sl.id = m.storage_location_id
-      where m.item_id = ${itemId} and m.plant_id = ${mr.plantId} and sl.kind in ('store', 'production') and m.special_stock = ''
-        and m.movement_type in ('issue', 'issue_to_job', 'issue_return', 'return_from_job') and m.moment >= now() - interval '90 days'`)).rows[0];
-    const policy = item ? await this.policies.of(ctx, { companyId: mr.companyId, plantId: mr.plantId, item: { id: item.id, itemType: item.itemType } }) : null;
-    const reorderLevel = policy?.reorderPoint ?? null;
-    const freeNow = q3(alloc.free);
+    const stockLots = here.filter((l) => l.state === 'usable' && ['store', 'production'].includes(l.locationKind)).map((l) => ({
+      lotId: l.lotId, storageLocationId: l.storageLocationId, location: l.locationName, locationKind: l.locationKind, batch: l.batch, receivedOn: l.firstIn, expiryDate: l.expiryDate,
+      quantity: q3(l.quantity), free: q3(Math.max(0, l.quantity - (heldOn.get(`${l.storageLocationId}|${l.batch}`) ?? 0))),
+    })).sort((a, b) => Number(b.free > 0) - Number(a.free > 0) || String(a.expiryDate ?? '9999').localeCompare(String(b.expiryDate ?? '9999')) || String(a.receivedOn ?? '').localeCompare(String(b.receivedOn ?? '')));
+    const inStore = q3(stockLots.reduce((t, l) => t + l.quantity, 0));
     const holdsNow = q3(sits.get(lineId)?.reserved ?? 0);
-    const wouldTake = q3(Math.min(Math.max(0, line.stillToIssue - holdsNow), freeNow));
-    const freeAfter = q3(freeNow - wouldTake);
+    const freeToTake = q3(alloc.free + holdsNow);
+
+    // What is issued or being bought for it already: the least it can be approved for, the least it buys
+    const figures = (await this.mrs.figures(ctx, mrId)).find((x) => x.lineId === lineId)?.figures;
+    const received = (await this.procurement.received(ctx, [lineId])).get(lineId) ?? 0;
+    const issued = q3(line.issuedQty + line.reorderedQty);
+    const buying = q3((figures?.inRfq ?? 0) + (figures?.onOrder ?? 0));
+    // Other papers of its Paper Type (owner 2026-11-23): the list, and what this line takes of each
+    const others = await this.mrs.otherPapers(ctx, mr, lineId);
+    const altTotal = q3(others.papers.reduce((t, p) => t + p.taken, 0));
+    const own = line.decision === 'approved' ? (line.approvedQty ?? line.quantity) : (line.reviewQty ?? line.quantity);
+    const approvedQty = q3(own + altTotal);
+    const toIssue = q3(Math.max(0, own - issued));
+    const chosenStock = line.buyQty === null ? null : q3(Math.max(0, toIssue - Math.max(0, line.buyQty - received)));
 
     return {
       line: {
         mrId: mr.id, mrNumber: mr.number, mrStatus: mr.status, job, lineId: line.id, itemId, itemCode: line.itemCode, itemName: line.itemName, uom: line.uom, stockSection: item?.stockSection ?? 'store',
-        quantity: line.quantity, stillToIssue: line.stillToIssue, decision: line.decision, needBy: mr.requiredBy, holdsNow,
-        // The reviewer's choice (none: all of it from stock, as far as there is)
-        choice: line.buyQty === null && !chosenLots.length ? null : {
-          fromStock: line.buyQty === null ? line.stillToIssue : q3(Math.max(0, line.stillToIssue - Math.max(0, line.buyQty - ((await this.procurement.received(ctx, [line.id])).get(line.id) ?? 0)))),
-          lots: chosenLots,
+        asked: line.quantity, quantity: line.quantity, approvedQty, issued, buying, received: q3(received), stillToIssue: line.stillToIssue, decision: line.decision, decisionReason: line.decisionReason ?? null,
+        needBy: mr.requiredBy, holdsNow,
+        // The reviewer's choice (none: all it still needs from stock, as far as there is)
+        choice: line.buyQty === null && !chosenLots.length && line.reviewQty === null && !altTotal ? null : {
+          approvedQty, fromStock: chosenStock ?? toIssue, buy: q3(toIssue - (chosenStock ?? toIssue)), lots: chosenLots,
+          alternatives: others.papers.filter((p) => p.taken > 0).map((p) => ({ itemId: p.itemId, quantity: p.taken })),
         },
+        // A line that stands in for another line's paper: it is chosen there
+        alternativeOf: line.alternativeOf ?? null,
+        // Decided already: its quantity changes with Edit decisions, only its stock and lots here
+        approvedFixed: line.decision === 'approved',
         mayMoveHold: mr.status === 'approved' && line.decision === 'approved',
       },
-      stock: { lots: stockLots, onHand: q3(stockLots.reduce((t, l) => t + (l.state === 'usable' ? l.quantity : 0), 0)), held: q3(alloc.reserved), free: freeNow },
-      coming,
-      otherJobs,
-      usage: {
-        last30: q3(Math.max(0, Number(used?.d30 ?? 0))), last90: q3(Math.max(0, Number(used?.d90 ?? 0))), reorderLevel, wouldTake, freeAfter,
-        belowReorder: reorderLevel !== null && reorderLevel !== undefined && freeAfter < Number(reorderLevel),
-      },
+      stock: { inStore, heldForOthers: q3(Math.max(0, inStore - freeToTake)), freeToTake, free: q3(alloc.free), lots: stockLots },
+      cutReasons: (await activeReasonsOf(ctx, 'mr_cut')).map((r) => ({ code: r.code, label: r.label, needsNote: r.needsNote })),
+      // Other papers of the same Paper Type with stock (paper lines only); why one is used
+      otherPapers: { paperTypeName: others.paperTypeName, papers: others.papers.map(({ lineId: _l, ...p }) => p) },
+      altReasons: (await activeReasonsOf(ctx, 'paper_alternative')).map((r) => ({ code: r.code, label: r.label, needsNote: r.needsNote })),
+      // Coming in (owner 2026-11-23): open POs of the item due within the days set, by who each part is promised to
+      comingIn: await this.incoming.forLine(ctx, mrId, lineId),
+      takeReasons: (await activeReasonsOf(ctx, 'supply_reassign')).map((r) => ({ code: r.code, label: r.label, needsNote: r.needsNote })),
     };
   }
 }

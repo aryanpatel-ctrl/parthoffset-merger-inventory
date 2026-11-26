@@ -8,13 +8,16 @@ import { checkQc, checkVariance } from '../../src/modules/receiving/domain/recei
 import { openOnLine, poLineStatus, poReceiptAction } from '../../src/modules/purchasing/domain/po-receipt-rules';
 import { allocateReplacements, checkRetest, checkReview, checkSettlement, inBlocked, owed, toReturn } from '../../src/modules/receiving/domain/return-rules';
 
+// The Reasons master's grn_variance codes (owner 2026-11-21: was a list in the code)
+const VARIANCE = ['transit_shortage', 'transit_damage', 'excess_supplied', 'counting_error', 'other'];
+
 describe('GRN lines', () => {
   test('counted ≠ challan needs one of the variance reasons; equal or no challan needs none', () => {
-    expect(checkVariance('Line 1', { quantity: 6 })).toBeNull();
-    expect(checkVariance('Line 1', { quantity: 6, challanQuantity: 6 })).toBeNull();
-    expect(() => checkVariance('Line 1', { quantity: 5.5, challanQuantity: 6 })).toThrow('Line 1: the challan says 6, 5.5 were counted: give the reason (transit_shortage, transit_damage, excess_supplied, counting_error, other)');
-    expect(() => checkVariance('Line 1', { quantity: 5.5, challanQuantity: 6, varianceReason: 'lost' })).toThrow('Line 1: the variance reason is one of: transit_shortage, transit_damage, excess_supplied, counting_error, other');
-    expect(checkVariance('Line 1', { quantity: 5.5, challanQuantity: 6, varianceReason: 'transit_damage' })).toBe('transit_damage');
+    expect(checkVariance('Line 1', { quantity: 6 }, VARIANCE)).toBeNull();
+    expect(checkVariance('Line 1', { quantity: 6, challanQuantity: 6 }, VARIANCE)).toBeNull();
+    expect(() => checkVariance('Line 1', { quantity: 5.5, challanQuantity: 6 }, VARIANCE)).toThrow('Line 1: the challan says 6, 5.5 were counted: give the reason (transit_shortage, transit_damage, excess_supplied, counting_error, other)');
+    expect(() => checkVariance('Line 1', { quantity: 5.5, challanQuantity: 6, varianceReason: 'lost' }, VARIANCE)).toThrow('Line 1: the variance reason is one of: transit_shortage, transit_damage, excess_supplied, counting_error, other');
+    expect(checkVariance('Line 1', { quantity: 5.5, challanQuantity: 6, varianceReason: 'transit_damage' }, VARIANCE)).toBe('transit_damage');
   });
 
   test('open on a line: ordered − received − closed short − in GRNs not yet checked, never below 0', () => {

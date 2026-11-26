@@ -19,6 +19,11 @@ export const STOCK_UPDATE = 'stock_update';
 export const REORDER_RULE = 'ITEM_REORDER';
 export const MAX_REORDER_QUANTITY = 10_000_000;
 export const DEFAULT_LEAD_TIME_DAYS = 7;
+/**
+ * The setting (owner 2026-11-22: 7 was typed in each place): the days a supplier takes when nothing says otherwise (no
+ * planning policy lead time, an MR with no required date, a quote with no delivery days); DEFAULT_LEAD_TIME_DAYS its start
+ */
+export const DEFAULT_LEAD_DAYS = 'stock.default_lead_days';
 
 export interface ReorderRuleValues {
   reorderLevel: number;

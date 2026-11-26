@@ -445,7 +445,8 @@ describe('debit notes', () => {
 
     const pdf = await http().get(`/admin/debit-notes/${dn.id}/pdf`).set('Authorization', `Bearer ${s.t.users.mohan.token}`).buffer(true).parse(binary);
     expect([pdf.status, pdf.headers['content-type']]).toEqual([200, 'application/pdf']);
-    const text = pdfText(pdf.body as Buffer);
+    // A long item name wraps in its column, so the lines are read as one run of words
+    const text = pdfText(pdf.body as Buffer).replace(/\s+/g, ' ');
     for (const piece of [dn.number, d.purchaseReturn.number, po.number as string, 'Gujarat Board House', 'CGST', 'GSM not matching', '300 Sheets', 'Please issue a matching credit note', 'Freight and charges on rejected goods', '43.67']) expect(text).toContain(piece);
   });
 });

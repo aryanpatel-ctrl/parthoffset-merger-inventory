@@ -81,19 +81,7 @@ export class FloorTopUpService {
       const group = short.filter((s) => `${s.sourceLocationId}|${s.floorLocationId}` === key);
       const lines = [];
       for (const s of group) {
-        let left = s.toMove;
-        const lots = await ctx.tx.execute<{ batch: string; q: string }>(sql`
-          select b.batch, b.quantity as q from stock_balances b left join stock_batches sb on sb.item_id = b.item_id and sb.batch = b.batch and sb.company_id = b.company_id
-          where b.item_id = ${s.itemId} and b.storage_location_id = ${s.sourceLocationId} and b.stock_type = 'unrestricted' and b.special_stock = '' and b.quantity > 0
-            and (sb.id is null or (sb.status = 'usable' and (sb.expiry_date is null or sb.expiry_date >= current_date)))
-          order by sb.expiry_date nulls last, sb.created_at nulls last, b.batch`);
-        for (const lot of lots.rows) {
-          if (left <= 0) break;
-          const q = roundTo(Math.min(left, Number(lot.q)), UNITS[s.uom]?.decimals ?? 3);
-          if (q <= 0) continue;
-          lines.push({ itemId: s.itemId, storageLocationId: s.sourceLocationId as string, batch: lot.batch, stockType: 'unrestricted', quantity: q, uom: s.uom, remarks: `Floor top-up: ${s.onFloor} ${s.uom} on the floor, Min ${s.floorMin}, Max ${s.floorMax}` });
-          left = roundTo(left - q, 6);
-        }
+        lines.push(...await this.lotLines(ctx, s.itemId, s.sourceLocationId as string, s.toMove, s.uom, `Floor top-up: ${s.onFloor} ${s.uom} on the floor, Min ${s.floorMin}, Max ${s.floorMax}`));
       }
       if (!lines.length) continue;
       const [source, floor] = key.split('|');
@@ -115,6 +103,105 @@ export class FloorTopUpService {
         plantId, purpose: 'transfer', fromLocationId: source, toLocationId: floor,
         reason: `Floor top-up: ${group.map((s) => s.itemName).join(', ')} below the floor Min`, lines,
       }, actor));
+    }
+    return made;
+  }
+
+  /**
+   * A line per lot of the store (the earliest expiry first, usable batches only) up to the quantity: what a draft transfer
+   * to the floor moves
+   */
+  private async lotLines(ctx: Ctx, itemId: string, sourceId: string, quantity: number, uom: string, remarks: string) {
+    const lines = [];
+    let left = quantity;
+    const lots = await ctx.tx.execute<{ batch: string; q: string }>(sql`
+      select b.batch, b.quantity as q from stock_balances b left join stock_batches sb on sb.item_id = b.item_id and sb.batch = b.batch and sb.company_id = b.company_id
+      where b.item_id = ${itemId} and b.storage_location_id = ${sourceId} and b.stock_type = 'unrestricted' and b.special_stock = '' and b.quantity > 0
+        and (sb.id is null or (sb.status = 'usable' and (sb.expiry_date is null or sb.expiry_date >= current_date)))
+      order by sb.expiry_date nulls last, sb.created_at nulls last, b.batch`);
+    for (const lot of lots.rows) {
+      if (left <= 0) break;
+      const q = roundTo(Math.min(left, Number(lot.q)), UNITS[uom]?.decimals ?? 3);
+      if (q <= 0) continue;
+      lines.push({ itemId, storageLocationId: sourceId, batch: lot.batch, stockType: 'unrestricted', quantity: q, uom, remarks });
+      left = roundTo(left - q, 6);
+    }
+    return lines;
+  }
+
+  /**
+   * Where each floor item of a plant stands (owner 2026-11-23: the Production Floor is the production house; a floor item
+   * is used there, never issued): its free stock on the floor, in its store (where the store keeps it: its storage
+   * policy's replenish-from or receiving place, else the plant's first store) and on draft transfers to the floor
+   */
+  async floorFigures(ctx: Ctx, plantId: string, itemIds: string[]) {
+    const out = new Map<string, { floorId: string | null; floorName: string | null; sourceId: string | null; sourceName: string | null; onFloor: number; inStore: number; coming: number }>();
+    if (!itemIds.length) return out;
+    const res = await ctx.tx.execute<{ item_id: string; floor_id: string | null; floor_name: string | null; source_id: string | null; source_name: string | null; on_floor: string; in_store: string; coming: string }>(sql`
+      with places as (
+        select i.id as item_id,
+          coalesce((select l.id from material_storage_policies p join storage_locations l on l.id = p.issue_location_id
+                     where p.plant_id = ${plantId} and p.status = 'active' and (p.item_id = i.id or (p.item_id is null and p.item_type = i.item_type)) and l.kind = 'production' order by (p.item_id is null) limit 1),
+                   (select l.id from storage_locations l where l.plant_id = ${plantId} and l.kind = 'production' and l.status = 1 order by l.code limit 1)) as floor_id,
+          coalesce((select coalesce(p.replenish_from_location_id, p.receiving_location_id) from material_storage_policies p
+                     where p.plant_id = ${plantId} and p.status = 'active' and (p.item_id = i.id or (p.item_id is null and p.item_type = i.item_type)) and coalesce(p.replenish_from_location_id, p.receiving_location_id) is not null order by (p.item_id is null) limit 1),
+                   (select l.id from storage_locations l where l.plant_id = ${plantId} and l.kind = 'store' and l.status = 1 order by l.code limit 1)) as source_id
+        from items i where i.id in ${itemIds}
+      )
+      select pl.item_id, pl.floor_id, fl.name as floor_name, pl.source_id, sl.name as source_name,
+        coalesce((select sum(b.quantity) from stock_balances b where b.item_id = pl.item_id and b.storage_location_id = pl.floor_id and b.stock_type = 'unrestricted' and b.special_stock = ''), 0) as on_floor,
+        coalesce((select sum(b.quantity) from stock_balances b where b.item_id = pl.item_id and b.storage_location_id = pl.source_id and b.stock_type = 'unrestricted' and b.special_stock = ''), 0) as in_store,
+        coalesce((select sum(tl.quantity) from stock_transfers t join documents d on d.id = t.id join stock_transfer_lines tl on tl.transfer_id = t.id
+          where t.to_location_id = pl.floor_id and tl.item_id = pl.item_id and d.status = 'draft'), 0) as coming
+      from places pl left join storage_locations fl on fl.id = pl.floor_id left join storage_locations sl on sl.id = pl.source_id`);
+    for (const r of res.rows) {
+      out.set(r.item_id, { floorId: r.floor_id, floorName: r.floor_name, sourceId: r.source_id, sourceName: r.source_name, onFloor: Number(r.on_floor), inStore: Number(r.in_store), coming: Number(r.coming) });
+    }
+    return out;
+  }
+
+  /**
+   * A job's floor items brought to the floor (owner 2026-11-23; ERPNext: Material Transfer for Manufacture): what its
+   * lines still need beyond what the floor has and what is on its way, from the store as far as the store has it, on
+   * a draft transfer the store moves by submitting it (one per job: a later ask adds to its open draft). Returns the
+   * drafts made or added to; an item the store has none of is left for buying
+   */
+  async requestForJob(ctx: Ctx, plantId: string, label: string, needs: { itemId: string; itemName: string; uom: string; quantity: number }[], actor?: Principal) {
+    const total = new Map<string, { itemName: string; uom: string; quantity: number }>();
+    for (const n of needs) {
+      const had = total.get(n.itemId);
+      total.set(n.itemId, { itemName: n.itemName, uom: n.uom, quantity: roundTo((had?.quantity ?? 0) + n.quantity, 6) });
+    }
+    const figures = await this.floorFigures(ctx, plantId, [...total.keys()]);
+    const groups = new Map<string, { floorId: string; sourceId: string; lines: Awaited<ReturnType<FloorTopUpService['lotLines']>>; names: string[] }>();
+    for (const [itemId, n] of total) {
+      const f = figures.get(itemId);
+      if (!f?.floorId || !f.sourceId) continue;
+      const decimals = UNITS[n.uom]?.decimals ?? 3;
+      const toMove = roundTo(Math.max(0, Math.min(n.quantity - f.onFloor - f.coming, f.inStore)), decimals);
+      if (toMove <= 0) continue;
+      const key = `${f.sourceId}|${f.floorId}`;
+      const g = groups.get(key) ?? { floorId: f.floorId, sourceId: f.sourceId, lines: [], names: [] };
+      g.lines.push(...await this.lotLines(ctx, itemId, f.sourceId, toMove, n.uom, `${label} needs ${n.quantity} ${n.uom}: ${f.onFloor} on the floor${f.coming ? `, ${f.coming} coming` : ''}`));
+      g.names.push(n.itemName);
+      groups.set(key, g);
+    }
+    const made = [];
+    for (const g of groups.values()) {
+      if (!g.lines.length) continue;
+      const reason = `Floor supply: ${label}`;
+      const [open] = (await ctx.tx.execute<{ id: string }>(sql`
+        select t.id from stock_transfers t join documents d on d.id = t.id
+        where t.from_location_id = ${g.sourceId} and t.to_location_id = ${g.floorId} and d.status = 'draft' and t.reason = ${reason}
+        order by d.created_at desc limit 1`)).rows;
+      if (open) {
+        const had = await this.transfers.get(ctx, open.id);
+        made.push(await this.transfers.update(ctx, open.id, {
+          reason, lines: [...had.lines.map((l) => ({ itemId: l.itemId, storageLocationId: l.storageLocationId, batch: l.batch, stockType: l.stockType, quantity: l.quantity, remarks: l.remarks })), ...g.lines],
+        }, actor));
+        continue;
+      }
+      made.push(await this.transfers.create(ctx, { plantId, purpose: 'transfer', fromLocationId: g.sourceId, toLocationId: g.floorId, reason, lines: g.lines }, actor));
     }
     return made;
   }

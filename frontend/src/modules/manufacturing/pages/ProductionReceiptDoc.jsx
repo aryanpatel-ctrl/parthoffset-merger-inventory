@@ -46,8 +46,10 @@ export default function ProductionReceiptDoc() {
   // Its category skips QC: nothing of it waits for a check, and none was made
   const skipsQc = !prd.check && !(prd.awaitingQc > 0);
   const mayUpdate = hasPermission("jobcardgenerate_update");
+  // Its QC is decided with its own right (owner 2026-11-22: the one who makes the pieces is not the one who passes them)
+  const mayInspect = hasPermission("fgQc_decide");
   // Something can still change while it is posted and not inspected: its check, or its cancel
-  const mayEdit = mayUpdate && !cancelled && !prd.check;
+  const mayEdit = (mayUpdate || mayInspect) && !cancelled && !prd.check;
   const mayChange = editing && mayUpdate;
   const cancel = async (reason) => {
     await act(() => apiClient.post(`/production-jobs/receipts/${id}/cancel`, { reason }), `${prd.number} is cancelled`, "Not cancelled", { rethrow: true });
@@ -58,7 +60,7 @@ export default function ProductionReceiptDoc() {
     if (done) setInspecting(false);
   };
   // Its next step (owner 2026-11-17: the one button on top while its pieces wait for their check)
-  const primary = mayChange && !cancelled && !prd.check && !skipsQc ? { label: "Quality Check", onClick: () => setInspecting(true) } : undefined;
+  const primary = editing && mayInspect && !cancelled && !prd.check && !skipsQc ? { label: "Quality Check", onClick: () => setInspecting(true) } : undefined;
   const statusMenu = mayChange ? [{ label: "Cancel…", danger: true, hidden: cancelled || !!prd.check, onClick: () => setCancelling(true) }] : [];
 
   const gone = cancelled ? cancelledIn(trail) : null;

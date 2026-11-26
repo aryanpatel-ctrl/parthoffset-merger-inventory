@@ -10,6 +10,7 @@ import { JobCardService } from '../production/job-card.service';
 import { QcParameter, QcReading, failedOf, judgeAll } from './domain/qc-readings';
 import { OperationCardService } from './operation-card.service';
 import { QcCheckListService } from './qc-check-list.service';
+import { sourceOf, takenBy } from './domain/step-flow';
 
 /** The in-process quality check's document type (ERPNext: Quality Inspection, Inspection Type In Process) */
 export const PQC = 'PQC';
@@ -41,7 +42,8 @@ export class ProcessQualityService {
     return {
       today: localToday(company.timeZone), card: { id: opcId, number: card.number, label: card.label, status: card.status },
       checkList: list ? { id: list.id, name: list.name } : null,
-      checks: (list?.parameters ?? []).map((p) => ({ ...p, readings: p.numeric ? [] : null, value: null, manual: !p.numeric && !p.expected, result: 'pass' as const })),
+      checks: (list?.parameters ?? []).map((p) => ({ ...p, readings: p.numeric ? [] : null, value: null, // A check by hand starts unmarked (owner 2026-11-26: an untouched one was saved as Pass)
+        manual: !p.numeric && !p.expected, result: (!p.numeric && !p.expected ? undefined : 'pass') as 'pass' | undefined })),
       hint: list ? null : `No in-process check list for ${card.label}: set one up under Masters › QC Check Lists`,
     };
   }
@@ -91,6 +93,27 @@ export class ProcessQualityService {
     if (why.length < MIN_REASON) throw new DomainError(`Say why the check is cancelled (at least ${MIN_REASON} characters)`, 422);
     const doc = await this.docs.get(ctx, id);
     if (doc.status === 'cancelled') throw new DomainError(`${doc.label} is already cancelled`, 409);
+    // Not once what it let go on was used (owner 2026-11-22, the ERPNext check): the job completed or closed, the next
+    // step took from the step it checked, or (the last step) pieces of it were received
+    const opcId = await this.opcOf(ctx, id);
+    const [opc] = (await ctx.tx.execute<{ submission_id: string; card_id: string; number: string; job_status: string; job_number: string }>(sql`
+      select o.submission_id, o.card_id, d.number, jd.status as job_status, jd.number as job_number
+      from operation_cards o join documents d on d.id = o.id join documents jd on jd.id = o.card_id where o.id = ${opcId}`)).rows;
+    if (opc && ['completed', 'closed'].includes(opc.job_status)) throw new DomainError(`${doc.label} can't be cancelled: ${opc.job_number} is ${opc.job_status}`, 409);
+    if (opc) {
+      const steps = await this.opcs.stepsOf(ctx, opc.submission_id);
+      const next = steps.filter((st) => sourceOf(steps, st)?.id === opcId);
+      const used = next.filter((st) => takenBy(st) > 0);
+      if (used.length) {
+        const numbers = (await ctx.tx.select({ number: documents.number }).from(documents).where(inArray(documents.id, used.map((st) => st.id)))).map((r) => r.number);
+        throw new DomainError(`${doc.label} can't be cancelled: ${numbers.join(', ')} already took what ${opc.number} gave after it`, 409);
+      }
+      if (!next.length) {
+        const [received] = (await ctx.tx.execute<{ number: string }>(sql`
+          select d.number from production_receipts r join documents d on d.id = r.id where r.card_id = ${opc.card_id} and d.status <> 'cancelled' limit 1`)).rows;
+        if (received && steps.some((st) => st.id === opcId)) throw new DomainError(`${doc.label} can't be cancelled: pieces of ${opc.number} were received on ${received.number}`, 409);
+      }
+    }
     await this.docs.transition(ctx, { id, action: 'cancel', reason: why });
     return this.get(ctx, id);
   }

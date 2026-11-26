@@ -95,6 +95,7 @@ export const oldArtwork = (a: PlatformArtwork, sob: SobDoc | null) => {
     versions: a.versions.map(entryOf),
     currentVersion: a.currentVersion,
     nextReminder: a.nextReminder,
+    maxReminders: a.maxReminders,
     reminders: a.versions.flatMap((v) => v.reminders.map((r) => ({ reminderNumber: r.reminderNo, versionNumber: v.versionNumber, status: 'Sent', sentAt: r.sentAt, sentBy: r.sentBy, recipients: r.recipients }))),
     salesOrderBookingId: sob ?? { _id: a.sob.id, sobNo: a.sob.number },
     isApprovalCancelled: false,

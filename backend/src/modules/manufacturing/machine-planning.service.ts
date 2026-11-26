@@ -14,6 +14,8 @@ import { sourceOf } from './domain/step-flow';
 export const WORKING_DAYS = 'manufacturing.working_days';
 /** The setting (F12; ERPNext: capacity planning on): a job's steps are booked on their machines at its submit */
 export const PLAN_ON_SUBMIT = 'manufacturing.plan_on_submit';
+/** Owner 2026-11-23: a job sent to production asks the store for the floor items the Production Floor lacks (a draft transfer) */
+export const FLOOR_SUPPLY_ON_SUBMIT = 'manufacturing.floor_supply_on_submit';
 /** The setting (ERPNext: Time Between Operations (Mins)): the gap a job's next step is booked after the one it takes from */
 export const MINS_BETWEEN_OPERATIONS = 'manufacturing.mins_between_operations';
 /** The setting (ERPNext: Allow Overtime): booking ignores the working hours, a card runs round the clock */

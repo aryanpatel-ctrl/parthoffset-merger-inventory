@@ -1,3 +1,4 @@
+import { DEFAULT_TIME_ZONE } from '../../common/local-dates';
 import { day, dayTime, inr, itemSummary } from '../mail/format';
 
 /**
@@ -45,7 +46,7 @@ export interface TemplateMessage { template: TemplateName; bodyParams: string[];
  */
 export const buttonParamOf = (linkPath: string): string => linkPath.split('/').filter(Boolean).slice(-2).join('/');
 
-const tz = 'Asia/Kolkata';
+const tz = DEFAULT_TIME_ZONE;
 
 export const rfqRequest = ({ supplierName, companyName, number, lines, quoteDeadline, linkPath, timeZone = tz }: { supplierName: string; companyName: string; number: string; lines: { itemName: string; quantity: number; uom: string }[]; quoteDeadline: string | null; linkPath: string; timeZone?: string }): TemplateMessage => ({
   template: TEMPLATE_NAMES.rfqRequest,

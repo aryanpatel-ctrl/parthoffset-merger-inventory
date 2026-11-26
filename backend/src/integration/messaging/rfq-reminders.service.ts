@@ -1,3 +1,5 @@
+import { SettingsService } from '../../core/settings/settings.service';
+import { RFQ_AUTO_REMINDER, RfqAutoReminderSetting } from '../integration-settings';
 import { Injectable } from '@nestjs/common';
 import { and, desc, eq, gte, inArray, isNull, lte, sql } from 'drizzle-orm';
 import { assertCan, Principal } from '../../core/authz/authz';
@@ -16,9 +18,11 @@ export const RFQ_REMINDER_PURPOSE = 'rfq_reminder';
 
 /** A reminder by hand to the same supplier is refused within this time (double clicks, impatient retries) */
 export const MANUAL_REMINDER_GAP_MS = 10 * 60 * 1000;
-/** The automatic reminder: once, in the last 24 hours before the deadline, to suppliers reached 12 or more hours before */
-export const AUTO_REMINDER_WINDOW_MS = 24 * 60 * 60 * 1000;
-export const AUTO_REMINDER_MIN_AGE_MS = 12 * 60 * 60 * 1000;
+/**
+ * The automatic reminder: once, in the last hours before the deadline, to suppliers reached long enough before (the
+ * setting rfq.auto_reminder: 24 and 12 hours to start)
+ */
+const HOUR_MS = 60 * 60 * 1000;
 
 export interface ReminderTarget { supplierId: string; linkPath: string }
 export interface ReminderPayload { number: string; automatic: boolean; reminders: ReminderTarget[] }
@@ -38,7 +42,14 @@ export class RfqReminderService {
     private readonly rfqs: RfqService,
     private readonly outbox: OutboxService,
     private readonly outbound: OutboundService,
+    private readonly settings: SettingsService,
   ) {}
+
+  /** The tenant's automatic reminder timing, in milliseconds */
+  private async timing(ctx: Ctx) {
+    const { value } = await this.settings.get<RfqAutoReminderSetting>(ctx, RFQ_AUTO_REMINDER);
+    return { window: (value?.hoursBefore ?? 24) * HOUR_MS, minAge: (value?.minHoursAfterInvite ?? 12) * HOUR_MS };
+  }
 
   /**
    * The supplier's quote link as it was last sent, while it still works (null: stopped, replaced or expired). The raw
@@ -119,13 +130,15 @@ export class RfqReminderService {
 
   /** The RFQs of this tenant that may need their automatic reminder now (deadline within 24 hours, waiting for quotes) */
   async autoCandidates(ctx: Ctx, now: Date): Promise<string[]> {
+    const { window } = await this.timing(ctx);
+    if (window <= 0) return [];
     const res = await ctx.tx.execute<{ id: string; quote_deadline: string; time_zone: string }>(sql`
       select r.id, r.quote_deadline::text as quote_deadline, c.time_zone from rfqs r
       join documents d on d.id = r.id join companies c on c.id = r.company_id
       where d.status = 'sent' and r.quote_deadline between (${now.toISOString()}::timestamptz - interval '2 days')::date and (${now.toISOString()}::timestamptz + interval '3 days')::date`);
     return res.rows.filter((r) => {
       const at = endOfLocalDay(r.quote_deadline, r.time_zone).getTime();
-      return at > now.getTime() && at <= now.getTime() + AUTO_REMINDER_WINDOW_MS;
+      return at > now.getTime() && at <= now.getTime() + window;
     }).map((r) => r.id);
   }
 
@@ -142,7 +155,7 @@ export class RfqReminderService {
     const [done] = await ctx.tx.select({ at: scheduledReminders.claimedAt }).from(scheduledReminders)
       .where(and(eq(scheduledReminders.kind, 'rfq_auto'), eq(scheduledReminders.docId, rfqId), eq(scheduledReminders.cycle, rfq.quoteDeadline))).limit(1);
     if (done) return false;
-    const oldEnough = new Date(now.getTime() - AUTO_REMINDER_MIN_AGE_MS);
+    const oldEnough = new Date(now.getTime() - (await this.timing(ctx)).minAge);
     const due: ReminderTarget[] = [];
     for (const s of rfq.suppliers.filter((x) => x.status === 'invited' && x.response === 'pending')) {
       const [reached] = await ctx.tx.select({ id: outboundMessages.id }).from(outboundMessages)

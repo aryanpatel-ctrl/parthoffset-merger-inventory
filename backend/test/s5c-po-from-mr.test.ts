@@ -49,8 +49,9 @@ describe('Create PO from the RFQ list (platform)', () => {
     expect(fingerprint).toMatch(/^[0-9a-f]{16}$/);
     expect(po).toMatchObject({ status: 'draft', supplierId: s.t.local, source: 'supplier_master', paymentTerms: 'net_30', termsLocked: false });
     expect(po.lines).toHaveLength(1);
-    // No earlier purchase and no master rate: 0; GST from the item master (12%)
-    expect(po.lines[0]).toMatchObject({ itemId: s.t.paper, mrLineId: mr.lines[0].id, quantity: 3000, uom: 'Sheets', rate: 0, gstPercent: 12, rateLocked: false });
+    // No earlier purchase and no master rate: 0; GST from the item master (12%). Paper never bought before: by the Kg, as the
+    // RFQ screen asks it (owner 2026-11-26), the MR's 3,000 sheets kept
+    expect(po.lines[0]).toMatchObject({ itemId: s.t.paper, mrLineId: mr.lines[0].id, quantity: 480.773, uom: 'Kg', quantityStock: 3000, rate: 0, gstPercent: 12, rateLocked: false });
     expect(await counts()).toEqual(before);
     // The same draft twice: the same fingerprint
     expect((await post('/admin/purchase-orders/from-mr/preview', { mrId: mr.id, itemType: 'paper' })).body.data.fingerprint).toBe(fingerprint);
@@ -71,7 +72,7 @@ describe('Create PO from the RFQ list (platform)', () => {
     const made = await post('/admin/purchase-orders/from-mr', { mrId: mr.id, expected: again.fingerprint });
     expect(made.status).toBe(201);
     expect(made.body.data.po).toMatchObject({ status: 'draft', number: null, source: 'supplier_master', remarks: expect.stringContaining('(Create PO on the RFQ list). Supplier: set up for paper, ink in the supplier master.') });
-    expect(made.body.data.po.lines.map((l: { quantity: number }) => l.quantity)).toEqual([3000, 5]);
+    expect(made.body.data.po.lines.map((l: { quantity: number; uom: string }) => [l.quantity, l.uom])).toEqual([[480.773, 'Kg'], [5, 'Kg']]);
     const second = await post('/admin/purchase-orders/from-mr', { mrId: mr.id, expected: again.fingerprint });
     expect(second.status).toBe(422);
     expect(second.body.message).toMatch(/has nothing left to buy: it is in stock, in an RFQ or already ordered\.$/);
@@ -110,7 +111,7 @@ describe('Create PO from the RFQ list (compat, the current screens)', () => {
     expect(pre.body.data).toMatchObject({ supplierName: 'Gujarat Board House', supplierReason: 'set up for paper in the supplier master', fingerprint: expect.stringMatching(/^[0-9a-f]{16}$/) });
     expect(pre.body.data.po).toMatchObject({ poStatus: 'draft', expectedDeliveryDate: expect.any(String), supplier: { supplierName: 'Gujarat Board House' }, source: { kind: 'supplier_master' } });
     expect(pre.body.data.po.items).toHaveLength(1);
-    expect(pre.body.data.po.items[0]).toMatchObject({ quantity: 3000, unit: 'Sheets' });
+    expect(pre.body.data.po.items[0]).toMatchObject({ quantity: 480.773, unit: 'Kg' });
     expect((await counts()).pos).toBe(0);
     expect((await post(`${C}/from-mr`, { materialRequisition: mrId, itemType: 'paper' })).status).toBe(400);
     expect((await post(`${C}/from-mr`, { materialRequisition: mrId, itemType: 'paper', expected: '0000000000000000' })).status).toBe(409);

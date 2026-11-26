@@ -1,4 +1,5 @@
 import { useState, useEffect } from "react";
+import { coatingNeedsPlate } from "../../../shared/processOptionRules";
 import {
   Modal,
   ModalOverlay,
@@ -329,12 +330,10 @@ export default function JobCardDetailsPopup({ isOpen, onClose, jobCardId }) {
       }
     });
 
+    // Owner 2026-11-21: a coating whose master says it needs its own plate, never its name
     let count = 0;
     uniqueNames.forEach((name) => {
-      const normalized = name.replace(/[^a-z0-9]/g, "");
-      if (normalized === "dripoff" || normalized === "uvmatte" || normalized === "uvgloss") {
-        count++;
-      }
+      if (coatingNeedsPlate(coatings, name)) count++;
     });
     return count;
   };

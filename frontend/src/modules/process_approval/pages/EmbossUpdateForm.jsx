@@ -1,4 +1,5 @@
 import _ from "../../../utils/lodashLite";
+import { isDesignerUser, useDesignerChoice } from "../../../shared/roleRules";
 import { useEffect, useState, useRef, useMemo } from "react";
 import { Helmet } from "react-helmet";
 import {
@@ -72,7 +73,6 @@ import { useFormSubmit } from "../../../hooks/useFormSubmit";
 import { useUser } from "../../../Admin/context/UserContext";
 import { getToday, toDisplayDate, toStateDate } from "../../../utils/dateUtils";
 
-const EMBOSS_TYPE_OPTIONS = ["Brand Name", "Brail", "Picture"];
 
 
 import { useLocation } from "react-router-dom";
@@ -120,6 +120,13 @@ const DRIVE_LINK_MESSAGE = "Enter a valid Google Drive link.";
 const IMAGE_TYPES = ["image/jpeg", "image/png", "image/webp", "image/gif"];
 
 export default function EmbossForm({ id: propId, isReadOnly = false, initialEditReasons, onClose, initialSelectedRows: propInitialSelectedRows = [] }) {
+  // Owner 2026-11-21: the emboss types are the Emboss type master's active ones (Master › Process Options), not a list in code
+  const [embossTypeOptions, setEmbossTypeOptions] = useState([]);
+  useEffect(() => {
+    apiClient.get("/emboss-type?status=1&limit=500")
+      .then((res) => setEmbossTypeOptions((Array.isArray(res?.data) ? res.data : res?.data?.data || []).filter((t) => t?.name && Number(t.status ?? 1) === 1).map((t) => t.name)))
+      .catch(() => setEmbossTypeOptions([]));
+  }, []);
   const location = useLocation();
   const editReasons = initialEditReasons || location?.state?.editReasons;
   const initialSelectedRows = propInitialSelectedRows.length > 0 ? propInitialSelectedRows : (location?.state?.selectedRows || []);
@@ -1186,7 +1193,7 @@ export default function EmbossForm({ id: propId, isReadOnly = false, initialEdit
                     <FormControl isInvalid={!rValues.length && !!errors.embossType} isRequired={emboss.mode !== "repeat"}>
                       <CustomMultiSelect
                         placeholder="Select Emboss Type"
-                        options={EMBOSS_TYPE_OPTIONS.map((o) => ({ value: o, label: o }))}
+                        options={embossTypeOptions.map((o) => ({ value: o, label: o }))}
                         value={rValues}
                         hideSelectAll
                         isReadOnly={isEmbossTypeDisabled}
@@ -1258,14 +1265,18 @@ export default function EmbossForm({ id: propId, isReadOnly = false, initialEdit
 
   const { vendors = [], allUsers = [] } = dropdowns;
 
+  // Owner 2026-11-21: designers as the server marks them; a designer without designer_chooseAny chooses only themselves
+
+  const chooseAnyDesigner = useDesignerChoice();
+
   // Filter users to only designers
   const users = useMemo(() => {
-    const allDesigners = allUsers.filter((u) => u.roles?.some((r) => r.roleName === "Designer"));
-    if (!isReadOnly && user && user.roles?.some((r) => r.roleName === "Designer")) {
+    const allDesigners = allUsers.filter(isDesignerUser);
+    if (!isReadOnly && user && !chooseAnyDesigner && allUsers.some((u) => u.isDesigner && u._id === user._id)) {
       return allDesigners.filter((u) => u._id === user._id || u.name === user.name);
     }
     return allDesigners;
-  }, [allUsers, user, isReadOnly]);
+  }, [allUsers, user, isReadOnly, chooseAnyDesigner]);
 
   const today = getToday();
 

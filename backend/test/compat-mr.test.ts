@@ -93,6 +93,8 @@ describe('MR page (01-mr)', () => {
     expect(mr).toMatchObject({ mrStatus: 'draft', origin: 'job_card', mrType: 'supplementary', isReorder: false, urgencyLevel: 'normal', supplementaryReason: { category: 'wastage', text: 'spoiled in printing' } });
     expect(mr.requisitionNo).toMatch(/^MR-/);
     expect(mr.department).toMatchObject({ name: 'Production' });
+    // Owner 2026-11-21: a department only from its master; one it doesn't have is refused, never dropped in silence
+    expect((await as(ravi.token).post(MR, extraMr([other('Binding glue', 1)], { requestingDepartment: 'pre-press' }))).body.message).toBe('Department pre-press is not in Master › Department: choose one from the list');
     expect(mr.requestedBy).toMatchObject({ _id: L(ravi.id), name: 'Ravi Requester' });
     expect(mr.items).toHaveLength(1);
     expect(mr.items[0]).toMatchObject({ itemType: 'other', itemName: 'Binding glue', quantity: 10000000, unit: 'Kg', review: {} });

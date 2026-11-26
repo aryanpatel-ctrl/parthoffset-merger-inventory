@@ -133,7 +133,9 @@ beforeEach(async () => {
       labelProduct: (await products.create(ctx, { name: 'Pantop label', categoryId: label.id, clientId: client.id, gsm: 90, rate: 2 })).id,
       paper: (await items.create(ctx, { itemType: 'paper', attributes: { quality: 'Art Card', gsm: 300, mill: 'ITC', widthIn: 20, lengthIn: 30 } })).id,
       pantone: (await items.create(ctx, { itemType: 'ink', name: 'Pantone 186 C' })).id,
-      dripOff: (await app.get(ProcessOptionsService).create(ctx, { kind: 'coating', name: 'Drip Off' })).id,
+      // The foil the orders name (owner 2026-11-21: a foil from the Foil type master)
+      gold: (await app.get(ProcessOptionsService).create(ctx, { kind: 'foil_type', name: 'Gold' })).id,
+      dripOff: (await app.get(ProcessOptionsService).create(ctx, { kind: 'coating', name: 'Drip Off', needsPlate: true })).id,
       ajanta: (await app.get(SuppliersService).create(ctx, { name: 'Ajanta Plates', gstRegistrationType: 'unregistered', email: 'patelaryan2707+orders-ajantaplates-in@gmail.com', roles: ['tooling'] })).id,
       machine: (await app.get(MachinesService).create(ctx, { name: 'Heidelberg CD 102', machineType: 'Printing', plateType: 'CTP', plateLengthMm: 790, plateWidthMm: 1030, gripperMm: 10 })).id,
     };

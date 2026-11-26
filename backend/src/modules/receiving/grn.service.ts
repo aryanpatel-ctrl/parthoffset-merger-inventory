@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { activeReasonsOf } from '../masters/reason-views';
 import { Injectable } from '@nestjs/common';
 import { and, asc, eq, sql } from 'drizzle-orm';
 import { AuditService } from '../../core/audit/audit.service';
@@ -150,6 +151,8 @@ export class GrnService {
     const countTolerance = (await this.settings.get<number>(ctx, COUNT_TOLERANCE_PERCENT, { companyId: po.companyId, plantId: po.plantId })).value;
     const seen = new Map<string, number>();
     const out = [];
+    // The quantity-difference reasons: the Reasons master's (owner 2026-11-21)
+    const varianceCodes = (await activeReasonsOf(ctx, 'grn_variance')).map((r) => r.code);
     for (const [i, l] of input.entries()) {
       const at = `Line ${i + 1}`;
       const pl = po.lines.find((x) => x.id === l?.poLineId);
@@ -169,7 +172,7 @@ export class GrnService {
       if (roundTo(l.quantity - open, 3) > 0) {
         throw new DomainError(`${at}: only ${open} ${pl.uom} ${open === 1 ? 'is' : 'are'} still open on ${po.number}${over > 0 ? ` (with ${over}% over-receipt allowed)` : ''}${other ? ` (${other.orderQuantity} ${pl.uom} in ${other.numbers}, not checked yet)` : ''}`, 409);
       }
-      const varianceReason = checkVariance(at, { quantity: l.quantity, challanQuantity: l.challanQuantity, varianceReason: l.varianceReason });
+      const varianceReason = checkVariance(at, { quantity: l.quantity, challanQuantity: l.challanQuantity, varianceReason: l.varianceReason }, varianceCodes);
       const countedStock = checkCount(at, { counted: l.countedQuantity, expected: receivedStock, boughtIn: pl.uom, stockUom: pl.stockUom, decimals, tolerancePercent: countTolerance });
       const supplierBatch = (l.batch || '').trim();
       if (batchRequired && !supplierBatch) throw new DomainError(`${at}: a batch / lot number is required on every receipt (setting ${BATCH_REQUIRED})`, 422);

@@ -6,7 +6,10 @@ import { isDate } from '../../../common/fields';
  * Order rules (domain: no database), as the current app's Order Received and SOB forms and services have them, with
  * the fixes agreed on 2026-10-30: batches always add up to the order's quantity; a cancelled order goes nowhere.
  */
+/** The box styles a company starts with (Master › Process Options › Box style holds its own; owner 2026-11-21); the data move reads the current app's by them */
 export const BOX_STYLES = ['RTI', 'Auto Lock Bottom', 'Crash Lock Bottom', 'Universal', 'Mailer Box', 'Other'] as const;
+/** A label SOB's types a company starts with (Master › Process Options › Label type) */
+export const LABEL_TYPES = ['Normal', 'Sticker'] as const;
 export const PROCESS_SIDES = ['front', 'back', 'both'] as const;
 export const BOARD_DIRECTIONS = ['along_length', 'along_width'] as const;
 /** V01, V02 …: an SOB's revision as the screens name it; none before its first approval */
@@ -41,12 +44,12 @@ const monthsBack = (today: string, n: number) => {
  * The order and PO dates: never in the future; a new order is dated within `maxDaysBack` days and its PO at most
  * three months back (the current form's limits); an edit only refuses the future
  */
-export const checkOrderDates = (orderDate: string, poDate: string | null, today: string, { creating, maxDaysBack }: { creating: boolean; maxDaysBack: number }) => {
+export const checkOrderDates = (orderDate: string, poDate: string | null, today: string, { creating, maxDaysBack, poMonthsBack = 3 }: { creating: boolean; maxDaysBack: number; poMonthsBack?: number }) => {
   if (orderDate > today) throw new DomainError(`The order date can't be in the future (${orderDate})`, 422);
   if (poDate && poDate > today) throw new DomainError(`The PO date can't be in the future (${poDate})`, 422);
   if (!creating) return;
   if (daysBetween(orderDate, today) > maxDaysBack) throw new DomainError(`The order date ${orderDate} is more than ${maxDaysBack} days back: a new order is dated within the last ${maxDaysBack} days`, 422);
-  if (poDate && poDate < monthsBack(today, 3)) throw new DomainError(`The PO date ${poDate} is more than 3 months back`, 422);
+  if (poDate && poDate < monthsBack(today, poMonthsBack)) throw new DomainError(`The PO date ${poDate} is more than ${poMonthsBack} months back`, 422);
   if (poDate && poDate > orderDate) throw new DomainError(`The PO date ${poDate} is after the order date ${orderDate}: the client's PO comes first`, 422);
 };
 

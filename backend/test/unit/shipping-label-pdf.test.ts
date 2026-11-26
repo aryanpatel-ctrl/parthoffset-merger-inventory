@@ -5,7 +5,7 @@
  */
 import { PDFDocument } from 'pdf-lib';
 import { describe, expect, test } from 'vitest';
-import { labelBoxes } from '../../src/modules/dispatch/domain/shipping-label-rules';
+import { fitsA4, labelBoxes, labelLayoutOf } from '../../src/modules/dispatch/domain/shipping-label-rules';
 import { LabelPrint, renderShippingLabels } from '../../src/modules/dispatch/shipping-label-pdf';
 
 const print = (totalBoxes: number, over: Partial<LabelPrint> = {}): LabelPrint => ({
@@ -15,6 +15,7 @@ const print = (totalBoxes: number, over: Partial<LabelPrint> = {}): LabelPrint =
   productName: 'Demo 40 carton 300 GSM with a long name that has to wrap on the label',
   batchNo: 'B-2611', shipperSize: '30x20x15 Cm', netWt: '12 Kg', grossWt: '12.8 Kg', totalBoxes,
   boxes: labelBoxes({ quantity: totalBoxes * 500 - 250, nos: 100, bundle: 5, packing: '100 Nos x 5 Bundle', totalBoxes, partialShipperHandling: 'separate' }),
+  layout: labelLayoutOf(null),
   ...over,
 });
 const at = new Date('2026-10-31T06:30:00Z');
@@ -37,5 +38,14 @@ describe('the shipping labels\' PDF', () => {
     expect((await renderShippingLabels(print(9), at)).equals(a)).toBe(true);
     const odd = await renderShippingLabels(print(2, { receiver: { name: 'Mehta ₹ “Pharma” – Unit 2', address: 'अहमदाबाद, Gujarat' }, batchNo: null, shipperSize: null, netWt: null, grossWt: null }), at);
     expect((await PDFDocument.load(odd)).getPageCount()).toBe(1);
+  });
+
+  test('the sheet is the setting\'s (dispatch.label_layout): 3 × 7 smaller labels give fewer pages; one that does not fit A4 falls back', async () => {
+    const small = labelLayoutOf({ columns: 3, rows: 7, labelWidthMm: 63, labelHeightMm: 38, gapMm: 2 });
+    expect(small.perPage).toBe(21);
+    const pdf = await PDFDocument.load(await renderShippingLabels(print(30, { layout: small }), at));
+    expect(pdf.getPageCount()).toBe(2);
+    expect(fitsA4({ columns: 3, rows: 4, labelWidthMm: 95, labelHeightMm: 67, gapMm: 5 })).toBe(false);
+    expect(labelLayoutOf({ columns: 3, rows: 4, labelWidthMm: 95, labelHeightMm: 67, gapMm: 5 }).perPage).toBe(8);
   });
 });

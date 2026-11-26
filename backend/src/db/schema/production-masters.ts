@@ -59,12 +59,17 @@ export const operationRequirements = pgTable('operation_requirements', {
   code: text('code').notNull(),
   materialTypes: text('material_types').array().notNull().default(sql`'{}'::text[]`),
   tools: text('tools').array().notNull().default(sql`'{}'::text[]`),
+  /** Its output waits for an accepted in-process quality check (owner 2026-11-21; ERPNext: Quality Inspection Required) */
+  inProcessCheck: boolean('in_process_check').notNull().default(false),
+  /** A built-in process's name in the factory's words (null: the platform's) and whether it is on the list (owner 2026-11-26) */
+  label: text('label'),
+  active: boolean('active').notNull().default(true),
   updatedBy: uuid('updated_by'),
   updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
 }, (t) => [
   uniqueIndex('operation_requirements_code').on(t.tenantId, t.code),
   check('operation_requirements_materials', sql`${t.materialTypes} <@ array['paper', 'ink', 'films', 'packing', 'other']::text[]`),
-  check('operation_requirements_tools', sql`${t.tools} <@ array['printing_plate', 'coating_plate', 'die_drawing', 'foils', 'emboss']::text[]`),
+  check('operation_requirements_tools', sql`${t.tools} <@ array['printing_plate', 'coating_plate', 'die_drawing', 'foils', 'emboss', 'spot_uv_film']::text[]`),
 ]);
 
 /**
@@ -86,6 +91,10 @@ export const machines = pgTable('machines', {
   plateWidthMm: numeric('plate_width_mm', { precision: 10, scale: 2 }),
   gripperMm: numeric('gripper_mm', { precision: 10, scale: 2 }),
   department: text('department'),
+  /** Its department from the Department master (owner 2026-11-21); `department` keeps its name for display */
+  departmentId: uuid('department_id'),
+  /** A real machine, a factory work area, or a job worker's place (owner 2026-11-21: never told by its typed type) */
+  placeKind: text('place_kind').notNull().default('machine'),
   serialNumber: text('serial_number'),
   // When it was last calibrated and when that falls due. A machine's breakdowns are its downtime entries, with their reason
   lastCalibratedOn: date('last_calibrated_on'),
@@ -227,7 +236,7 @@ export const tools = pgTable('tools', {
   uniqueIndex('tools_source_step').on(t.tenantId, t.sourceStepId),
   index('tools_tenant_product').on(t.tenantId, t.kind, t.productId),
   index('tools_tenant_artwork').on(t.tenantId, t.kind, sql`lower(${t.artworkNumber})`),
-  check('tools_kind', sql`${t.kind} in ('printing_plate', 'coating_plate', 'offset_die', 'emboss_block', 'foils_block')`),
+  check('tools_kind', sql`${t.kind} in ('printing_plate', 'coating_plate', 'offset_die', 'emboss_block', 'foils_block', 'spot_uv_film')`),
   check('tools_for', sql`${t.productId} is not null or ${t.artworkNumber} is not null`),
   check('tools_ups', sql`${t.ups} is null or ${t.ups} > 0`),
   check('tools_die_type', sql`${t.dieType} is null or ${t.kind} = 'offset_die'`),
@@ -238,7 +247,8 @@ export const tools = pgTable('tools', {
 ]);
 
 /** The reason kinds' codes (modules/masters/domain/floor REASON_KINDS; a test keeps the two the same) */
-export const REASON_CODES = ['waste', 'downtime', 'qc_reject', 'close_short', 'reprint', 'grn_reject'] as const;
+export const REASON_CODES = ['waste', 'downtime', 'qc_reject', 'close_short', 'reprint', 'grn_reject', 'rate_change', 'gsm_change', 'stock_adjustment', 'grn_variance',
+  'mr_purpose', 'mr_supplementary', 'order_close', 'quantity_change', 'process_change', 'artwork_change', 'approval_cancel', 'step_edit', 'die_drawing_change', 'extra_plate', 'record_cancel', 'fg_write_off', 'customer_return', 'mr_cut', 'paper_alternative', 'supply_reassign'] as const;
 
 /**
  * Reasons an entry gives (spec, masters: waste, downtime, QC reject, close short, reprint): a code and its words per
@@ -251,6 +261,10 @@ export const reasons = pgTable('reasons', {
   code: text('code').notNull(),
   label: text('label').notNull(),
   needsNote: boolean('needs_note').notNull().default(false),
+  /** The documents it is offered on (a cancel reason: an order's, a PO's …; "default": those with none of their own); none: every one */
+  appliesTo: text('applies_to').array().notNull().default(sql`'{}'::text[]`),
+  /** The entry names who ("Over Quantity Printed Mistake" by a user): a person chosen with it */
+  needsPerson: boolean('needs_person').notNull().default(false),
   status: integer('status').notNull().default(1),
   createdBy: uuid('created_by'),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),

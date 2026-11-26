@@ -18,6 +18,7 @@ import { AccessService } from '../src/core/authz/access.service';
 import { DocumentService } from '../src/core/documents/documents.service';
 import { DomainError } from '../src/core/domain-error';
 import { OrgService } from '../src/core/org/org.service';
+import { CustomerReturnService } from '../src/modules/dispatch/customer-return.service';
 import { SettingsService } from '../src/core/settings/settings.service';
 import { gstinCheckChar } from '../src/core/tax/gstin';
 import { Ctx, DbService } from '../src/db/db.service';
@@ -181,7 +182,7 @@ describe('a draft dispatch', () => {
     });
     expect(d.lines).toEqual([{
       id: expect.any(String), lineNo: 1, orderId: o.order.id, orderNo: o.order.number, sobId: o.sob.id, sobNo: o.sob.number, batchId: null, batchNo: null, productName: 'Demo 40 carton',
-      ordered: 10000, produced: 10500, alreadyDisp: 0, balance: 6000, dispatchQty: 4000, uom: 'PCS', status: 'Partial',
+      ordered: 10000, produced: 10500, alreadyDisp: 0, balance: 6000, dispatchQty: 4000, uom: 'PCS', status: 'Partial', fgBatch: null,
     }]);
     const docFlow = await inT((ctx) => app.get(DocumentService).flow(ctx, d.id));
     expect(docFlow.filter((f) => f.depth === -1).map((f) => [f.id, f.relation])).toEqual([[o.order.id, 'dispatched_as']]);
@@ -224,6 +225,63 @@ describe('a draft dispatch', () => {
 });
 
 describe('dispatching', () => {
+  test('a customer return (owner 2026-11-22, the ERPNext check): pieces of a line back into quarantine, with a reason; the order counts them back and opens for dispatch again; cancelled, it closes again; the dispatch is not cancelled while it stands', async () => {
+    const o = await produced({}, 10000);
+    const sent = await send([{ orderId: o.order.id, dispatchQty: 10000 }]);
+    expect((await orderOf(o.order.id)).status).toBe('closed');
+    const returns = app.get(CustomerReturnService);
+    const line = sent.lines[0];
+    // A quarantine to take them in
+    await inT((ctx) => app.get(OrgService).createStorageLocation(ctx, { plantId: t.ahd, code: 'QC', name: 'QC area', kind: 'quarantine' }));
+    expect(await refusal(inT((ctx) => returns.create(ctx, sent.id, { lines: [{ lineId: line.id, quantity: 10 }] })))).toMatch(/^Why did the pieces come back\? \(one of: Damaged in transit, Quality complaint, Wrong product or artwork, More than ordered, Other;/);
+    expect(await refusal(inT((ctx) => returns.create(ctx, sent.id, { reasonCode: 'transit_damage', lines: [{ lineId: line.id, quantity: 10001 }] })))).toMatch(/at most 10000 can come back \(10000 sent, 0 back already\)/);
+    const back = await inT((ctx) => returns.create(ctx, sent.id, { reasonCode: 'TRANSIT_DAMAGE', note: 'crushed in the truck', lines: [{ lineId: line.id, quantity: 300 }] }));
+    expect([back.number, back.status, back.quantity, back.reason]).toEqual([expect.stringMatching(/^CRT-\d{4}-\d{4}$/), 'posted', 300, 'Damaged in transit']);
+    // Blocked in quarantine as the order's, in the batch they left in; the order counts them back and is open again
+    const lots = (await owner.query(`select l.kind, b.stock_type, b.batch, b.quantity::float as q from stock_balances b join storage_locations l on l.id = b.storage_location_id where b.special_ref = $1 and b.quantity <> 0 and l.kind = 'quarantine'`, [o.order.id])).rows;
+    expect(lots).toEqual([{ kind: 'quarantine', stock_type: 'blocked', batch: o.card.number, q: 300 }]);
+    expect(await status(o.order.id)).toMatchObject({ status: 'complete', dispatched: 9700, pending: 300 });
+    expect((await inT((ctx) => returns.returnable(ctx, sent.id))).lines[0]).toMatchObject({ sent: 10000, returned: 300, returnable: 9700 });
+    // The dispatch stands while its return does
+    expect(await refusal(inT((ctx) => dispatches().cancel(ctx, sent.id, 'vehicle came back')))).toBe(`${sent.number} has pieces back on ${back.number}: cancel that return first`);
+    // The return cancelled: the pieces out of quarantine, the order fully dispatched and closed again
+    await inT((ctx) => returns.cancel(ctx, back.id, 'counted at the gate: none came back'));
+    expect(await status(o.order.id)).toMatchObject({ status: 'closed', dispatched: 10000, pending: 0 });
+  });
+
+  test('a line sends the finished goods batch chosen (owner 2026-11-22), else the oldest first; a batch without the pieces is refused', async () => {
+    const o = await produced({}, 10000);
+    // A second lot of the order in another batch
+    await inT(async (ctx) => {
+      const fg = (await app.get(OrgService).manufacturingPlaces(ctx, t.ahd)).fg;
+      const [lot] = (await owner.query(`select item_id from stock_balances where special_ref = $1 and quantity > 0 limit 1`, [o.order.id])).rows;
+      await app.get(StockLedgerService).post(ctx, { idempotencyKey: `TEST-FG2:${o.order.id}`, lines: [{ movementType: 'production_receipt', itemId: lot.item_id, storageLocationId: fg.id, stockType: 'unrestricted', specialStock: 'order', specialRef: o.order.id, batch: 'ZZ-LATER', quantity: 500, rate: 1 }] }, { fromDocument: true });
+    });
+    // The screen's list of them (2026-11-26: its route sat after ':id', which answered "Dispatch record not found")
+    const lots = await http().get(`/compat/admin/dispatch/fg-lots?sobNo=${encodeURIComponent(o.sob.number as string)}`).set(as('dispatcher'));
+    expect([lots.status, lots.body.message, lots.body.data.find((l: { batch: string }) => l.batch === 'ZZ-LATER')]).toEqual([200, 'Usable finished goods by batch', { batch: 'ZZ-LATER', quantity: 500 }]);
+    expect(lots.body.data).toHaveLength(2);
+    expect(await refusal(draft([{ orderId: o.order.id, dispatchQty: 600, fgBatch: 'ZZ-LATER' }]))).toBe(`Line 1: ${o.order.number} has 500 usable pieces of batch ZZ-LATER, not 600`);
+    const d = await send([{ orderId: o.order.id, dispatchQty: 400, fgBatch: 'ZZ-LATER' }]);
+    expect(d.lines[0].fgBatch).toBe('ZZ-LATER');
+    const doc = await inT((ctx) => app.get(StockLedgerService).get(ctx, d.materialDocId as string));
+    expect(doc.movements.map((m) => [m.batch, m.quantity])).toEqual([['ZZ-LATER', -400]]);
+  });
+
+  test('an order closed short by hand (owner 2026-11-22, ERPNext: a Sales Order\'s Close): with a reason, not while its job is in production; reopened for dispatch', async () => {
+    const o = await produced({}, 10000);
+    await send([{ orderId: o.order.id, dispatchQty: 6000 }]);
+    const orders = app.get(OrdersService);
+    expect(await refusal(inT((ctx) => orders.closeShort(ctx, o.order.id, 'no')))).toBe('Say why the order is closed short (at least 5 characters)');
+    await setStatus(o.card.id, 'in_process');
+    expect(await refusal(inT((ctx) => orders.closeShort(ctx, o.order.id, 'client needs no more')))).toMatch(new RegExp(`^Can't close ${o.order.number}: .* is still in production for it`));
+    await setStatus(o.card.id, 'completed');
+    const closed = await inT((ctx) => orders.closeShort(ctx, o.order.id, 'client needs no more'));
+    expect(closed.status).toBe('closed');
+    expect(await refusal(draft([{ orderId: o.order.id, dispatchQty: 1 }]))).toMatch(/is closed \(fully dispatched\): reopen it for dispatch first/);
+    expect((await inT((ctx) => orders.reopenForDispatch(ctx, o.order.id, 'client wants the rest after all'))).status).toBe('complete');
+  });
+
   test('in parts: each line keeps its figures; the order closes once fully dispatched (no more goes, no edit, no cancel); a cancelled dispatch opens it again', async () => {
     const o = await produced({}, 10500);
     const d1 = await send([{ orderId: o.order.id, dispatchQty: 4000 }], { challanNo: 'DC/201' });
@@ -336,6 +394,27 @@ describe('dispatching', () => {
 });
 
 describe('production after dispatch (owner decisions 2026-10-30)', () => {
+  test('an order fully dispatched while its Job Card is still in production is closed, and the job goes on (owner 2026-11-22): a gang job\'s other product, overs beyond the order', async () => {
+    // A gang job: A received and sent in full while the job still runs for B
+    const a = await order();
+    const b = await order({ productId: t.product2 });
+    const gang = await card([{ artworkId: a.aw, ups: 2, productionQty: 10000 }, { artworkId: b.aw, ups: 2, productionQty: 10000 }], [a.aw, b.aw]);
+    await setStatus(gang.id, 'in_process');
+    const sent = await send([{ orderId: a.order.id, dispatchQty: 10000 }]);
+    expect(sent.status).toBe('dispatched');
+    expect((await orderOf(a.order.id)).status).toBe('closed');
+    expect((await orderOf(b.order.id)).status).toBe('complete');
+    expect((await owner.query('select status from documents where id = $1', [gang.id])).rows[0].status).toBe('in_process');
+    // B goes in part: its order stays open
+    await send([{ orderId: b.order.id, dispatchQty: 4000 }]);
+    expect((await orderOf(b.order.id)).status).toBe('complete');
+    // A job making more than its order: the order's quantity sent, closed, while the job still makes the overs
+    const c = await produced({}, 12000);
+    await setStatus(c.card.id, 'in_process');
+    await send([{ orderId: c.order.id, dispatchQty: 10000 }]);
+    expect(await status(c.order.id)).toMatchObject({ status: 'closed', pending: 0, dispatchStatus: 'fully_dispatched' });
+  });
+
   test('a Job Card is not cancelled once an order it produces for has gone out (dispatched): the message names each order and dispatch; a draft or a cancelled one does not hold it', async () => {
     const a = await order();
     const b = await order({ productId: t.product2 });

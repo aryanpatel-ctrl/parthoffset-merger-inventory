@@ -20,13 +20,6 @@ const RedirectToManufacturing = () => {
   return <Navigate to={pathname.replace("/admin/inventory/", "/admin/manufacturing/") + search} replace />;
 };
 
-// A role named Admin or Super Admin (TEAM: the "ADMIN_OR_SUPER_ADMIN" routes, e.g. the product-wise progress report)
-const hasAdminRole = (user) =>
-  !!user?.roles?.some((role) => {
-    const name = typeof role === "object" ? role?.roleName : role;
-    const lower = typeof name === "string" ? name.toLowerCase().trim() : "";
-    return lower === "admin" || lower === "super admin";
-  });
 
 // "materialRequisition_create" -> "create"; a permission without an action suffix ("dashboard") -> ""
 const FORM_ACTIONS = ["create", "update", "edit"];
@@ -40,12 +33,11 @@ const actionOf = (p) => (typeof p === "string" && p.includes("_") ? p.slice(p.la
  *   one of the aliases of that action is enough (["orderreceivedreport_read", "orderReceived_read",
  *   "orderreceivedreport_create", "orderReceived_create"] = a read one AND a create one)
  * - otherwise any of them (list / document pages, alias lists like ["dashboard_read", "dashboard"])
- * Special values: "SUPER_ADMIN_ONLY" (Super Admin is let through before this check) and "ADMIN_OR_SUPER_ADMIN".
+ * Special value: "SUPER_ADMIN_ONLY" (Super Admin is let through before this check).
  */
-const hasRoutePermission = (requiredPermission, permissionSet, { requireAll = false, isAdmin = false } = {}) => {
+const hasRoutePermission = (requiredPermission, permissionSet, { requireAll = false } = {}) => {
   if (!requiredPermission) return true;
   if (requiredPermission === "SUPER_ADMIN_ONLY") return false;
-  if (requiredPermission === "ADMIN_OR_SUPER_ADMIN") return isAdmin;
   if (!Array.isArray(requiredPermission)) return permissionSet.has(requiredPermission);
   if (requireAll) return requiredPermission.every((p) => permissionSet.has(p));
   if (requiredPermission.some((p) => FORM_ACTIONS.includes(actionOf(p)))) {
@@ -61,7 +53,7 @@ const hasRoutePermission = (requiredPermission, permissionSet, { requireAll = fa
 };
 
 const AdminProtectedRoute = ({ element, requiredPermission, requireAll = false }) => {
-  const { permission, permissionSet, isSuperAdmin, user } = useUser();
+  const { permission, permissionSet, isSuperAdmin } = useUser();
 
   // Still loading permissions
   if (permission === null) {
@@ -74,7 +66,7 @@ const AdminProtectedRoute = ({ element, requiredPermission, requireAll = false }
 
   // Check permission (exact match, O(1) via the Set built once in UserContext). No permission
   // listed = every signed-in user.
-  const hasPermission = isSuperAdmin || hasRoutePermission(requiredPermission, permissionSet, { requireAll, isAdmin: hasAdminRole(user) });
+  const hasPermission = isSuperAdmin || hasRoutePermission(requiredPermission, permissionSet, { requireAll });
 
   // Permission denied: a real 403 page (it used to jump silently to the profile)
   if (!hasPermission) return <ForbiddenPage />;
@@ -128,8 +120,9 @@ const TEAM_ROUTES = [
 
   // Reports
   { path: "/jobcardschedullingreport", component: P.JobCardSchedullingreport, permission: ["jobcardgenerate_read", "jobcardgeneratereport_read"] },
-  { path: "/detailedproductwiseprogressreport", component: P.DetailedProductWiseProgressReport, permission: "ADMIN_OR_SUPER_ADMIN" },
-  { path: "/detailedproductwiseprogressreport/detail", component: P.ProductDetailReport, permission: "ADMIN_OR_SUPER_ADMIN" },
+  // Owner 2026-11-21: the report's own right (the server's productWiseProgress_read), never a role's name
+  { path: "/detailedproductwiseprogressreport", component: P.DetailedProductWiseProgressReport, permission: "productWiseProgress_read" },
+  { path: "/detailedproductwiseprogressreport/detail", component: P.ProductDetailReport, permission: "productWiseProgress_read" },
   {
     path: "/reports/cancelled-records",
     component: P.CancelledRecords,

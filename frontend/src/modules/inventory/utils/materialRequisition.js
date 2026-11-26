@@ -55,14 +55,12 @@ export const customerOf = (mr) =>
 
 // ---------------------------------------------------------------- items
 
-export const ITEM_TYPES = [
-  { value: "paper", label: "Paper" },
-  { value: "ink", label: "Ink & chemicals" },
-  { value: "films", label: "Films" },
-  { value: "packing", label: "Packing material" },
-  { value: "other", label: "Other" },
-];
-export const itemTypeLabel = (type) => ITEM_TYPES.find((t) => t.value === type)?.label || "Other";
+// An item type in words: the server's (its lists, owner 2026-11-22: never typed here), set as soon as they arrive
+let itemTypeWords = {};
+export const setItemTypeWords = (list) => {
+  if (Array.isArray(list)) itemTypeWords = Object.fromEntries(list.map((t) => [t.value, t.label]));
+};
+export const itemTypeLabel = (type) => itemTypeWords[type] || (type ? String(type).replace(/_/g, " ") : "");
 
 /** One line describing an MR item beyond its name: paper "300 GSM · 23×36 · Maplitho", ink spec / colour, ... */
 // Paper sizes are entered in inches (as in the paper master): the same size in cm, for display (1 in = 2.54 cm)

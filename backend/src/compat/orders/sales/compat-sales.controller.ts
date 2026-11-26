@@ -1,5 +1,6 @@
 import { Body, Get, HttpCode, Param, Patch, Post, Put, Query } from '@nestjs/common';
-import { Principal } from '../../../core/authz/authz';
+import { DomainError } from '../../../core/domain-error';
+import { Principal, assertCan } from '../../../core/authz/authz';
 import { DocumentService } from '../../../core/documents/documents.service';
 import { Ctx, DbService } from '../../../db/db.service';
 import { WorkflowService } from '../../../core/workflow/workflow.service';
@@ -18,7 +19,7 @@ import { OrderFlowService } from '../../../modules/sales/order-flow.service';
 import { OrdersService } from '../../../modules/sales/orders.service';
 import { SobService } from '../../../modules/sales/sob.service';
 import { UsersService } from '../../../modules/users/users.service';
-import { CompatController, CompatError, oldOk } from '../../compat-http';
+import { CompatController, CompatError, oldOk, decisionOf } from '../../compat-http';
 import { mongoIds } from '../../compat-shapes';
 import { parsePaging } from '../../../common/paging';
 import { docOfType, oldPaging, ownedDoc, plantFor, readAs, runAs, listAsked } from '../orders-shared';
@@ -155,6 +156,32 @@ export class CompatOrderReceivedController extends SalesBase {
     return this.edit(who, id, body || {});
   }
 
+  /** Closed short by hand (owner 2026-11-22, ERPNext: a Sales Order's Close): { reason } */
+  @Post(':id/close-short')
+  @HttpCode(200)
+  @RequirePermission(`${ORDER}_close`)
+  async closeShort(@Auth() who: Principal, @Param('id') id: string, @Body() body: Body) {
+    const doc = await runAs(this.db, who, async (ctx) => {
+      const uuid = await ownedDoc(this.docs, ctx, who, id, OR, `${ORDER}_close`, ORDER_NOT_FOUND);
+      return (await this.orderDocs(ctx, [await this.orders.closeShort(ctx, uuid, reasonOf(body) ?? '')]))[0];
+    });
+    return oldOk(`${doc.orderNo} is closed`, mongoIds(doc));
+  }
+
+  /** A closed order open for dispatch again (owner decision 2026-10-31, on the screens 2026-11-22): { reason } */
+  @Post(':id/reopen-for-dispatch')
+  @HttpCode(200)
+  @RequirePermission(`${ORDER}_close`)
+  async reopenForDispatch(@Auth() who: Principal, @Param('id') id: string, @Body() body: Body) {
+    const doc = await runAs(this.db, who, async (ctx) => {
+      const uuid = await ownedDoc(this.docs, ctx, who, id, OR, `${ORDER}_close`, ORDER_NOT_FOUND);
+      const reason = reasonOf(body) ?? '';
+      if (reason.trim().length < 5) throw new DomainError('Say why the order is opened for dispatch again (at least 5 characters)', 422);
+      return (await this.orderDocs(ctx, [await this.orders.reopenForDispatch(ctx, uuid, reason)]))[0];
+    });
+    return oldOk(`${doc.orderNo} is open for dispatch again`, mongoIds(doc));
+  }
+
   @Patch(':id')
   @RequirePermission(`${ORDER}_update`)
   async patch(@Auth() who: Principal, @Param('id') id: string, @Body() body: Body) {
@@ -179,6 +206,8 @@ export class CompatOrderReceivedController extends SalesBase {
         if (editFields(body, 'orderReceivedStatus').length) {
           const before = await this.orders.get(ctx, uuid);
           const input = await orderInputOf(ctx, this.masters, body, await timeZoneOf(ctx, before.plantId), before);
+          // Its days to deliver change with their own right (owner 2026-11-22: was the Super Admin's on the form only)
+          if (input.etcDays !== undefined && input.etcDays !== before.etcDays) assertCan(who, `${ORDER}_etc`, { companyId: before.companyId, plantId: before.plantId }, `change ${before.number}'s days to deliver`);
           await this.flow.updateOrder(ctx, uuid, input);
         }
         const wanted = typeof body.orderReceivedStatus === 'string' ? body.orderReceivedStatus.trim().toLowerCase() : '';
@@ -360,7 +389,7 @@ export class CompatSobController extends SalesBase {
   async decide(@Auth() who: Principal, @Param('id') id: string, @Body() body: Body) {
     return oldOk('SOB decided', mongoIds(await runAs(this.db, who, async (ctx) => {
       const uuid = await ownedDoc(this.docs, ctx, who, id, SOB, `${BOOKING}_read`, SOB_NOT_FOUND);
-      const decision = body?.decision === 'reject' ? 'reject' : 'approve';
+      const decision = decisionOf(body?.decision);
       await this.flow.decideSob(ctx, who, uuid, decision, typeof body?.comment === 'string' ? body.comment : undefined);
       return { status: (await this.sobs.get(ctx, uuid)).status };
     })));

@@ -1,4 +1,5 @@
 //RepeatJobSetupModal.jsx//
+import { isThreeDimensional as categoryHasHeight } from "../../../../../shared/categoryRules";
 import React, { useState, useEffect, useMemo, useRef, useCallback, forwardRef } from "react";
 import {
   Modal,
@@ -542,15 +543,8 @@ export default function RepeatJobSetupModal({ isOpen, onClose, onProceed }) {
 
     // 3. Category based determination:
     const cat = categories.find((c) => String(c._id || c.id) === String(selectedCategoryId));
-    const catName = (cat?.categoryName || cat?.name || "").toLowerCase();
-
-    if (["label", "sticker", "leaflet", "paper", "sheet", "poster"].some((k) => catName.includes(k))) {
-      return false;
-    }
-    if (["box", "catch cover", "carton", "corrugated", "pouch", "3d"].some((k) => catName.includes(k))) {
-      return true;
-    }
-
+    // Owner 2026-11-21: the category's Size measures (Master › Category), never words in its name; unknown: ask the height
+    if (cat && cat.sizeDimensions !== undefined && cat.sizeDimensions !== null) return categoryHasHeight(cat);
     return true;
   }, [size, dimensions.height, categories, selectedCategoryId]);
 

@@ -66,18 +66,20 @@ const dates = (r: Row) => ({ createdAt: r.createdAt, updatedAt: r.updatedAt });
 export const withPrefix = (prefix: string, code: unknown) => (str(code) ? `${prefix}${str(code)}` : '');
 export const withoutPrefix = (prefix: string, code: unknown) => str(code).trim().replace(new RegExp(`^${prefix.replace('-', '')}[\\s-]*`, 'i'), '');
 
-export const oldPaperType = (p: Row) => ({ id: p.id, name: p.name, code: withPrefix('PARPT-', p.code), status: p.status, ...dates(p) });
+export const oldPaperType = (p: Row) => ({ id: p.id, name: p.name, code: withPrefix('PARPT-', p.code), allowsBinding: p.allowsBinding === true, uncoated: p.uncoated === true, status: p.status, ...dates(p) });
 
 export const paperTypeInput = (body: Row) => ({
   ...(has(body, 'name') ? { name: body.name ?? body.paperTypeName } : has(body, 'paperTypeName') ? { name: body.paperTypeName } : {}),
   ...(has(body, 'code') ? { code: withoutPrefix('PARPT-', body.code) || null } : {}),
+  ...(has(body, 'allowsBinding') ? { allowsBinding: body.allowsBinding === true || body.allowsBinding === 'true' } : {}),
+  ...(has(body, 'uncoated') ? { uncoated: body.uncoated === true || body.uncoated === 'true' } : {}),
 });
 
 /** A category: its paper types populated (list and page) or as ids (the dropdown, as the current getDropdown) */
 export const oldCategory = (c: Row, { populated = true } = {}) => {
   const types = (Array.isArray(c.paperTypes) ? c.paperTypes : []) as Row[];
   return {
-    id: c.id, name: c.name, code: withPrefix('PARC-', c.code), sizeDimensions: c.sizeDimensions,
+    id: c.id, name: c.name, code: withPrefix('PARC-', c.code), sizeDimensions: c.sizeDimensions, processForm: c.processForm ?? 'general',
     allowedPaperTypes: populated ? types.map(oldPaperType) : types.map((p) => p.id),
     status: c.status, ...dates(c),
   };
@@ -91,7 +93,10 @@ export const oldOrderMode = (m: Row) => ({ id: m.id, name: m.name, status: m.sta
 // ─── Production options ──────────────────────────────────────────────────────────────────────────────────────────
 
 /** A coating / lamination / binding / pesting: { _id, name, status } (a coating also says whether it needs its own plate) */
-export const oldOption = (o: Row) => ({ id: o.id, name: o.name, ...(o.kind === 'coating' ? { needsPlate: o.needsPlate } : {}), status: o.status, ...dates(o) });
+export const oldOption = (o: Row) => ({
+  id: o.id, name: o.name, ...(o.kind === 'coating' ? { needsPlate: o.needsPlate } : {}), ...(o.kind === 'lamination' ? { role: o.role ?? null } : {}),
+  categoryIds: Array.isArray(o.categoryIds) ? o.categoryIds : [], status: o.status, ...dates(o),
+});
 
 // ─── Clients ─────────────────────────────────────────────────────────────────────────────────────────────────────
 
@@ -371,6 +376,8 @@ export const oldMachine = (m: Row) => ({
   operationKinds: m.operationKinds ?? [],
   plateType: m.plateType ?? '',
   underDepartment: m.department ?? '',
+  // Its department from the Department master (owner 2026-11-21), and what kind of place it is
+  departmentId: m.departmentId ?? null, placeKind: m.placeKind ?? 'machine',
   plateSizeLength: inchesOf(m.plateLengthMm),
   plateSizeWidth: inchesOf(m.plateWidthMm),
   gripper: inchesOf(m.gripperMm),

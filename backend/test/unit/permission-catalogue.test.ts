@@ -39,6 +39,10 @@ const DERIVED: Record<string, string[]> = {
   // The Planning Policy and Supplier Terms screens' item search and item terms, for whoever keeps either master
   "compat/inventory/stock/compat-planning-policies.controller.ts: [STOCK_READ, 'supplier_read']": ['stock_read', 'supplier_read'],
   "compat/inventory/po/compat-po-extras.controller.ts: ['purchaseOrder_read', 'supplier_read']": ['purchaseOrder_read', 'supplier_read'],
+  // The reasons a form offers (owner 2026-11-21): the master's readers, or anyone choosing from it (reason_pick)
+  "compat/inventory/stock/compat-floor-masters.controller.ts: ['reason_read', 'reason_pick']": ['reason_read', 'reason_pick'],
+  // Finished Goods Stock (owner 2026-11-22): read by the store's readers or production's
+  "compat/orders/production/compat-fg-stock.controller.ts: ['stock_read', 'jobcardgenerate_read']": ['stock_read', 'jobcardgenerate_read'],
   // The job PDF's reader: either planning right
   'compat/orders/production/compat-production.controller.ts: [`${SHEET}_create`, `${SHEET}_update`]': ['jobSheetPreparation_create', 'jobSheetPreparation_update'],
   // A right of a production option kind: coating_create, lamination_read …

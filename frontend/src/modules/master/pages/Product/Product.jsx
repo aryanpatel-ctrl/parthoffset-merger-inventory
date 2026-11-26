@@ -280,7 +280,7 @@ function ProductHistoryExpandedRow({ row, navigate }) {
                       <Text color="gray.400">-</Text>
                     )}
                   </Td>
-                  <Td fontSize="11px" py={1.5}>{h.userName || "Admin"}</Td>
+                  <Td fontSize="11px" py={1.5}>{h.userName || "Unknown"}</Td>
                 </Tr>
               );
             })}

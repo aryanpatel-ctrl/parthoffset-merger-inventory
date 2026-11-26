@@ -1,3 +1,4 @@
+import { dayIn } from "./companyTime";
 /**
  * Date Utility Functions
  * Common date conversion helpers used across form components
@@ -78,7 +79,8 @@ export const formatToMonthYear = (dateString) => {
  * @param {Date} [at] The moment (now)
  * @returns {string} The day
  */
-export const dayInIndia = (at = new Date()) => new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Kolkata" }).format(at);
+// (the company's own time zone: utils/companyTime; owner 2026-11-22, was a typed Asia/Kolkata)
+export const dayInIndia = (at = new Date()) => dayIn(at);
 
 /**
  * Get today's date in YYYY-MM-DD format

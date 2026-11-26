@@ -21,42 +21,8 @@ import {
   Textarea,
 } from "@chakra-ui/react";
 import { ChevronDownIcon } from "@chakra-ui/icons";
+import useReasons from "../../hooks/useReasons";
 
-const MODULE_REASONS = {
-  orderReceived: ["Order Hold", "Quantity Update", "Order Cancel", "Other"],
-  salesOrderBooking: ["Order Hold", "Quantity Update", "Order Cancel", "Artwork Not Received", "Payment Issue", "Other"],
-  artWork: ["Order Hold", "Quantity Update", "Order Cancel", "Artwork Changed", "Other"],
-  jobSheetPreparation: ["Order Hold", "Quantity Update", "Order Cancel", "Artwork Changed", "Other"],
-  jobCardGenerate: ["Order Hold", "Quantity Update", "Order Cancel", "Artwork Changed", "Other"],
-  // Inventory Module
-  materialRequisition: ["Requirements Changed", "Duplicate Entry", "Job Card Cancelled", "Wrong Item Selected", "Quantity Error", "Other"],
-  purchaseOrder: ["Vendor Issue", "Price Mismatch", "Delivery Delay", "Order Cancelled", "Duplicate PO", "Budget Constraint", "Other"],
-  vendorRFQ: ["No Response from Vendor", "Better Quote Received", "Requirements Changed", "RFQ Expired", "Other"],
-  grn: ["Quality Issue", "Wrong Items Received", "Quantity Mismatch", "Damaged Goods", "PO Cancelled", "Other"],
-  materialIssue: ["Wrong Material Issued", "Quantity Error", "Job Cancelled", "Material Returned", "Other"],
-  stockAdjustment: ["Counting Error", "Damage/Wastage", "System Error", "Theft/Loss", "Expired Items", "Other"],
-  jobWorkChallan: ["Vendor Issue", "Quality Problem", "Delivery Delay", "Process Changed", "Job Cancelled", "Other"],
-  inventoryAudit: ["Audit Rescheduled", "Incorrect Count", "System Issue", "Audit Cancelled", "Other"],
-  user: ["Left the company", "Role changed", "On leave", "Account no longer needed", "Other"],
-  inkAndChemical: ["No longer used", "Replaced by another material", "Created by mistake", "Other"],
-  paper: ["No longer bought", "Replaced by another paper", "Created by mistake", "Other"],
-  category: ["No longer used", "Replaced by another category", "Created by mistake", "Other"],
-  paperType: ["No longer used", "Replaced by another paper type", "Created by mistake", "Other"],
-  machine: ["Sold or scrapped", "Out of service", "Created by mistake", "Other"],
-  product: ["No longer made", "Replaced by another product", "Created by mistake", "Other"],
-  client: ["No longer our client", "Merged with another client", "Created by mistake", "Other"],
-  vendor: ["No longer works with us", "Merged with another vendor", "Created by mistake", "Other"],
-  supplier: ["No longer supplies us", "Merged with another supplier", "Created by mistake", "Other"],
-  department: ["No longer used", "Replaced by another department", "Created by mistake", "Other"],
-  designation: ["No longer used", "Replaced by another designation", "Created by mistake", "Other"],
-  default: [
-    "The same record was created more than once.",
-    "Wrong information was entered (e.g., wrong quantity, amount, customer name).",
-    "Recreating the record with correct details.",
-    "The order or transaction was cancelled.",
-    "Record was created for testing purposes.",
-  ]
-};
 
 const CustomAlertDialog = ({
   button,
@@ -73,15 +39,20 @@ const CustomAlertDialog = ({
   const [selectedReasons, setSelectedReasons] = useState([]);
   const [otherReasonText, setOtherReasonText] = useState("");
 
-  const reasons = MODULE_REASONS[moduleName] || MODULE_REASONS.default;
+  // The document's cancel reasons: Master › Reasons › Record cancelled, those for this document (owner 2026-11-21:
+  // never a list typed here); a document with none of its own: the "Any other document" ones
+  const { options, find } = useReasons("record_cancel", { document: moduleName || "default" });
+  const reasons = options.map((o) => o.label);
+  // A reason that needs a note ("Other"): the text typed in its place
+  const noteNeeded = selectedReasons.some((r) => find(r)?.needsNote);
 
   const handleConfirm = () => {
     let reasonString = selectedReasons.join(" | ");
 
-    if (selectedReasons.includes("Other")) {
-      // If "Other" is selected, append the text WITHOUT prepending "Other: "
+    if (noteNeeded) {
+      // A reason needing a note is replaced by the text typed (WITHOUT "Other: " in front)
       reasonString = selectedReasons
-        .filter((r) => r !== "Other")
+        .filter((r) => !find(r)?.needsNote)
         .concat(otherReasonText)
         .join(" | ");
     }
@@ -182,7 +153,7 @@ const CustomAlertDialog = ({
                 </Menu>
               </Box>
 
-              {selectedReasons.includes("Other") && (
+              {noteNeeded && (
                 <Box mt={3}>
                   <Textarea
                     placeholder="Type the reason..."
@@ -218,7 +189,7 @@ const CustomAlertDialog = ({
                   onClick={handleConfirm}
                   isDisabled={
                     selectedReasons.length === 0 ||
-                    (selectedReasons.includes("Other") && !otherReasonText.trim())
+                    (noteNeeded && !otherReasonText.trim())
                   }
                 >
                   {confirmButton}

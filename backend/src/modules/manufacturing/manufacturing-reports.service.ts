@@ -1,7 +1,7 @@
 import { Injectable } from '@nestjs/common';
 import { sql } from 'drizzle-orm';
 import { DomainError } from '../../core/domain-error';
-import { addDays, fromLocalDateTime, localToday } from '../../common/local-dates';
+import { addDays, fromLocalDateTime, localToday, DEFAULT_TIME_ZONE } from '../../common/local-dates';
 import type { Ctx } from '../../db/db.service';
 import { OperationTypesService } from '../masters/operation-types.service';
 import { LIVE_CARD } from './operation-card.service';
@@ -27,7 +27,7 @@ export class ManufacturingReportsService {
   /** The days asked, as instants at the plants' time zone: [start, end) */
   private async range(ctx: Ctx, q: ReportQuery) {
     const [tz] = q.plantIds.length ? (await ctx.tx.execute<{ time_zone: string }>(sql`select c.time_zone from plants p join companies c on c.id = p.company_id where p.id in ${q.plantIds} limit 1`)).rows : [];
-    const timeZone = tz?.time_zone ?? 'Asia/Kolkata';
+    const timeZone = tz?.time_zone ?? DEFAULT_TIME_ZONE;
     const day = (v: string | null | undefined, fallback: string) => (v && /^\d{4}-\d{2}-\d{2}$/.test(v) ? v : fallback);
     const to = day(q.to, localToday(timeZone));
     const from = day(q.from, addDays(to, -29));
@@ -318,7 +318,7 @@ export class ManufacturingReportsService {
     const r = q.from ? base : await this.range(ctx, { ...q, from: addDays(base.to, weekly ? -83 : -182) });
     const unit = weekly ? 'week' : 'month';
     const [tz] = q.plantIds.length ? (await ctx.tx.execute<{ time_zone: string }>(sql`select c.time_zone from plants p join companies c on c.id = p.company_id where p.id in ${q.plantIds} limit 1`)).rows : [];
-    const zone = tz?.time_zone ?? 'Asia/Kolkata';
+    const zone = tz?.time_zone ?? DEFAULT_TIME_ZONE;
     const bucket = (col: string) => sql`date_trunc(${unit}, ${sql.raw(col)} at time zone ${zone})::date`;
     const per = async (query: ReturnType<typeof sql>) => new Map((await ctx.tx.execute<{ p: string; n: string }>(query)).rows.map((x) => [String(x.p).slice(0, 10), Number(x.n)]));
     const submitted = await per(sql`select ${bucket('s.submitted_at')} as p, count(*) as n from job_card_submissions s join job_cards jc on jc.id = s.card_id

@@ -77,7 +77,9 @@ export default function ProductionJobDoc() {
   if (!job) return <DocLoading name="job" />;
 
   // Nothing is left to change on a completed or closed job (its Re-open is a rare step, in Edit's Status ▾)
-  const mayEdit = hasPermission("jobcardgenerate_update") && (!["completed", "closed"].includes(job.status) || (job.status === "closed" && !!job.reopenClosedAllowed));
+  // Closing and re-opening a closed job have their own right (owner 2026-11-22)
+  const mayCloseJobs = hasPermission("productionJob_close");
+  const mayEdit = (hasPermission("jobcardgenerate_update") || mayCloseJobs) && (!["completed", "closed"].includes(job.status) || (job.status === "closed" && !!job.reopenClosedAllowed && mayCloseJobs));
   const mayChange = editing && hasPermission("jobcardgenerate_update");
   const { status } = job;
   const check = job.check;
@@ -114,8 +116,8 @@ export default function ProductionJobDoc() {
   const hasLeftovers = (job.wip ?? []).length > 0;
   // Return Components (ERPNext): while it is in process, and after it is completed or closed; never while stopped
   const mayReturn = mayChange && hasLeftovers && ["in_process", "completed", "closed"].includes(status);
-  const mayReopenClosed = mayChange && status === "closed" && !!job.reopenClosedAllowed;
-  const mayClose = mayChange && CLOSABLE.includes(status);
+  const mayReopenClosed = editing && mayCloseJobs && status === "closed" && !!job.reopenClosedAllowed;
+  const mayClose = editing && mayCloseJobs && CLOSABLE.includes(status);
 
   // On an open job its next step is always there (owner 2026-11-17); not ready, it says what is missing and shows the check
   const notReady = () => { setViewedStep(1); showError("Not ready to send", check.blocks.join(". ")); };
@@ -191,6 +193,9 @@ export default function ProductionJobDoc() {
     : status === "stopped" ? { color: "red", text: `Stopped${job.stopped?.reason ? `: ${job.stopped.reason}` : ""}. Re-open it to go on.` }
       : cancelled ? { color: "gray", text: "Cancelled on its Job Card: it never went to the floor." }
       : status === "closed" ? { color: "blue", text: `Closed${job.closure?.reason ? `: ${job.closure.reason}` : ""}.${(job.wip ?? []).length ? " Its leftovers are returned from Close-out › Leftovers to Return." : ""}` }
+        // Its pieces received for good (2026-11-26: it still said "goes on from 2 Issue Material" once done)
+        : status === "completed" ? { color: "green", text: `Completed: its pieces are received; they go on from 5 Finish & Quality, then Dispatch.${(job.wip ?? []).length ? " Its leftovers are returned from Close-out › Leftovers to Return." : ""}` }
+        : status === "in_process" ? { color: "green", text: "In production: its material is issued; it goes on at 4 Shop Floor." }
         : { color: "green", text: "Sent for material issue. The job goes on from 2 Issue Material, then the Shop Floor." };
 
   const ask = asking ? ASKS[asking] : null;

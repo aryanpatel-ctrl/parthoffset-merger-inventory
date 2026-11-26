@@ -130,7 +130,7 @@ export class ManufacturingBaselineService {
         report.kept.push(area.name);
         continue;
       }
-      await this.machinesSvc.create(ctx, { name: area.name, machineType: WORK_AREA_TYPE, operationKinds: missing, plantId });
+      await this.machinesSvc.create(ctx, { name: area.name, machineType: WORK_AREA_TYPE, placeKind: 'work_area', operationKinds: missing, plantId });
       report.added.push(area.name);
     }
   }

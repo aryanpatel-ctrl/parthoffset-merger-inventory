@@ -1,10 +1,11 @@
+import { DEFAULT_LEAD_DAYS, DEFAULT_LEAD_TIME_DAYS } from '../stock/domain/reorder-rules';
 import { createHash } from 'node:crypto';
 import { Injectable } from '@nestjs/common';
 import { and, desc, eq, inArray, isNull, notInArray, sql } from 'drizzle-orm';
 import { assertCan, Principal } from '../../core/authz/authz';
 import { DomainError } from '../../core/domain-error';
 import { Ctx } from '../../db/db.service';
-import { companies, documents, items, poLines, purchaseOrders, suppliers } from '../../db/schema';
+import { companies, documents, itemUoms, items, poLines, purchaseOrders, suppliers } from '../../db/schema';
 import { idOf } from '../../common/fields';
 import { ItemsService } from '../masters/items.service';
 import { DirectPoInput, DirectPoService } from './direct-po.service';
@@ -12,8 +13,8 @@ import { DEFAULT_GST, mrOrderableRefusal } from './domain/direct-po-rules';
 import { SettingsService } from '../../core/settings/settings.service';
 import { chargesGst } from './domain/landed-cost';
 import { roundTo } from '../../common/numbers';
-import { PAYMENT_TERMS } from './domain/payment-terms';
-import { localToday } from '../../common/local-dates';
+import { DEFAULT_PAYMENT_TERMS, DEFAULT_PAYMENT_TERMS_VALUE, PAYMENT_TERMS } from './domain/payment-terms';
+import { localToday, DEFAULT_TIME_ZONE } from '../../common/local-dates';
 import { MrService } from '../stock/mr.service';
 import { PoService } from './po.service';
 
@@ -43,7 +44,9 @@ const addDays = (day: string, n: number) => new Date(Date.parse(`${day}T00:00:00
  * the same create in a savepoint rolled back, so nothing is written, not even a change document); Confirm creates it
  * with the preview's fingerprint and is refused 409 when the draft would now be different (another PO, a new rate,
  * the supplier's GST details or terms, the MR changed).
- *  - lines: each approved line sent for RFQ with something left to buy (the RFQ plan's toRfq), in the stock unit
+ *  - lines: each approved line sent for RFQ with something left to buy (the RFQ plan's toRfq), in the stock unit, or
+ *    in the unit it was last bought in; never bought, in Kg when it is bought by the Kg (paper: as the RFQ screen asks it,
+ *    owner 2026-11-26)
  *  - supplier: (rate contracts are not on the platform) the supplier these items were last bought from (the most
  *    lines, then the newest PO); else an active supplier set up for the item type in the supplier master (the one
  *    ordered from most recently, else by name)
@@ -82,9 +85,9 @@ export class PoProposalService {
     const types = [...new Set(wanted.map((x) => x.m?.itemType ?? 'other'))];
 
     // The newest purchase of each item (a PO sent or later, not cancelled or deleted, a rate above 0)
-    const last = new Map<string, { supplierId: string; poNumber: string; at: number; ratePerStock: number; gstPercent: number }>();
+    const last = new Map<string, { supplierId: string; poNumber: string; at: number; ratePerStock: number; gstPercent: number; uom: string }>();
     const bought = await ctx.tx.select({
-      itemId: poLines.itemId, rate: poLines.rate, quantity: poLines.quantity, quantityStock: poLines.quantityStock, gstPercent: poLines.gstPercent,
+      itemId: poLines.itemId, rate: poLines.rate, quantity: poLines.quantity, quantityStock: poLines.quantityStock, gstPercent: poLines.gstPercent, uom: poLines.uom,
       supplierId: purchaseOrders.supplierId, number: documents.number, sentAt: purchaseOrders.sentAt, createdAt: purchaseOrders.createdAt,
     }).from(poLines).innerJoin(purchaseOrders, eq(purchaseOrders.id, poLines.poId)).innerJoin(documents, eq(documents.id, purchaseOrders.id))
       .where(and(inArray(poLines.itemId, wanted.map((x) => x.l.itemId)), notInArray(documents.status, ['draft', 'cancelled']), isNull(purchaseOrders.deletedAt), sql`${poLines.rate} > 0`))
@@ -93,7 +96,7 @@ export class PoProposalService {
       if (last.has(b.itemId) || !(Number(b.quantityStock) > 0)) continue;
       last.set(b.itemId, {
         supplierId: b.supplierId, poNumber: b.number ?? '', at: (b.sentAt ?? b.createdAt).getTime(),
-        ratePerStock: roundTo(Number(b.rate) * Number(b.quantity) / Number(b.quantityStock), 4), gstPercent: Number(b.gstPercent),
+        ratePerStock: roundTo(Number(b.rate) * Number(b.quantity) / Number(b.quantityStock), 4), gstPercent: Number(b.gstPercent), uom: b.uom,
       });
     }
 
@@ -132,13 +135,18 @@ export class PoProposalService {
     }
 
     const [company] = await ctx.tx.select({ timeZone: companies.timeZone }).from(companies).where(eq(companies.id, mr.companyId));
-    const today = localToday(company?.timeZone ?? 'Asia/Kolkata');
+    const today = localToday(company?.timeZone ?? DEFAULT_TIME_ZONE);
     const required = mr.requiredBy ? String(mr.requiredBy).slice(0, 10) : null;
-    const deliveryDate = required && required >= today ? required : addDays(today, 7);
+    // No required date: the supplier's usual days (the setting stock.default_lead_days)
+    const leadDays = (await this.settings.get<number>(ctx, DEFAULT_LEAD_DAYS, { companyId: mr.companyId, plantId: mr.plantId })).value ?? DEFAULT_LEAD_TIME_DAYS;
+    const deliveryDate = required && required >= today ? required : addDays(today, leadDays);
     // The supplier master as it is now: what the draft is taxed on, and (no RFQ here) the terms agreed with them
     const [full] = await ctx.tx.select({ gstin: suppliers.gstin, stateCode: suppliers.stateCode, country: suppliers.country, paymentTerms: suppliers.paymentTerms, gstRegistrationType: suppliers.gstRegistrationType }).from(suppliers).where(eq(suppliers.id, supplier.id));
     const ownTerms = String(full?.paymentTerms ?? '').trim();
-    const paymentTerms = PAYMENT_TERMS.some((t) => t.value === ownTerms) ? ownTerms : 'net_30';
+    const paymentTerms = PAYMENT_TERMS.some((t) => t.value === ownTerms) ? ownTerms : (await this.settings.get<string>(ctx, DEFAULT_PAYMENT_TERMS, { companyId: mr.companyId, plantId: mr.plantId })).value || DEFAULT_PAYMENT_TERMS_VALUE;
+    // Each item's Kg (its stock units in one Kg), when it is bought by the Kg
+    const kgOf = new Map((await ctx.tx.select({ itemId: itemUoms.itemId, factor: itemUoms.factor }).from(itemUoms)
+      .where(and(inArray(itemUoms.itemId, wanted.map((x) => x.l.itemId)), eq(itemUoms.uom, 'Kg')))).map((r) => [r.itemId, Number(r.factor)]));
     const lines = [];
     for (const x of wanted) {
       const p = last.get(x.l.itemId);
@@ -149,7 +157,11 @@ export class PoProposalService {
       }
       // A supplier that charges no GST bills 0% (the current app's applyTaxProfile)
       const gstPercent = !chargesGst(full?.gstRegistrationType) ? 0 : p ? p.gstPercent : x.m?.gstRate !== null && x.m?.gstRate !== undefined ? Number(x.m.gstRate) : (await this.settings.get<number>(ctx, DEFAULT_GST, { plantId: mr.plantId })).value;
-      lines.push({ itemId: x.l.itemId, mrLineId: x.l.id, quantity: roundTo(x.toRfq, 3), uom: x.l.uom as string, rate, gstPercent });
+      // In the unit it was last bought in; never bought, by the Kg when the item is (owner 2026-11-26: paper went by the Kg
+      // through an RFQ and in Sheets here), as the RFQ screen opens it. The sheets it comes to stay the MR's
+      const kg = kgOf.get(x.l.itemId);
+      if (kg && x.l.uom !== 'Kg' && (p ? p.uom === 'Kg' : true)) lines.push({ itemId: x.l.itemId, mrLineId: x.l.id, quantity: roundTo(x.toRfq / kg, 3), uom: 'Kg', rate: roundTo(rate * kg, 4), gstPercent });
+      else lines.push({ itemId: x.l.itemId, mrLineId: x.l.id, quantity: roundTo(x.toRfq, 3), uom: x.l.uom as string, rate, gstPercent });
     }
     const draft: DirectPoInput = {
       supplierId: supplier.id, mrId: mr.id, deliveryDate, paymentTerms,

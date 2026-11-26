@@ -1,46 +1,51 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import {
-  Alert, AlertIcon, Badge, Box, Button, Checkbox, Flex, HStack, Input, Modal, ModalBody, ModalCloseButton, ModalContent, ModalFooter, ModalHeader, ModalOverlay, SimpleGrid, Spinner, Table, Tbody, Td, Text, Th, Thead, Tr,
+  Badge, Box, Button, Flex, HStack, Input, Modal, ModalBody, ModalCloseButton, ModalContent, ModalFooter, ModalHeader, ModalOverlay, Select, SimpleGrid, Spinner, Text,
 } from "@chakra-ui/react";
 import { useQueryClient } from "@tanstack/react-query";
 import apiClient from "../../../../api/client";
-import { qk } from "../../../../api/query";
+import { getErrorMessage, qk } from "../../../../api/query";
 import { formatDate, formatNumber } from "../../../../shared/doc";
 import { usePermission } from "../../../../hooks/usePermission";
 import { useCustomToast } from "../../../../hooks/useCustomToast";
 
 const num = (v) => formatNumber(Number(v) || 0);
-const STATE = {
-  usable: ["green", "Usable"], quarantine: ["red", "Quarantine"], expired: ["red", "Expired"], blocked: ["red", "Blocked"], in_qc: ["orange", "In QC"],
-};
+const n3 = (v) => Math.round((Number(v) || 0) * 1000) / 1000;
+const isNum = (v) => v !== "" && v !== null && v !== undefined && Number.isFinite(Number(v));
 
-function Part({ title, hint, children, testId }) {
+function Figure({ label, value, unit, tone = "gray.800", testId }) {
   return (
-    <Box mb={5} data-testid={testId}>
-      <Flex align="baseline" gap={2} mb={1.5}>
-        <Text fontSize="sm" fontWeight="700" color="#4C585B" textTransform="uppercase" letterSpacing="0.03em">{title}</Text>
-        {hint && <Text fontSize="xs" color="gray.500">{hint}</Text>}
-      </Flex>
-      {children}
+    <Box border="1px solid" borderColor="gray.200" borderRadius="md" px={3} py={2} data-testid={testId}>
+      <Text fontSize="xs" color="gray.500">{label}</Text>
+      <Text fontSize="lg" fontWeight="700" color={tone}>{num(value)} <Text as="span" fontSize="xs" fontWeight="normal">{unit}</Text></Text>
     </Box>
   );
 }
 
-function Empty({ children }) {
-  return <Text fontSize="sm" color="gray.500" py={1}>{children}</Text>;
-}
-
 /**
- * The Stock ▸ popup of an MR line (owner 2026-11-19, the Review page): before deciding, the reviewer sees where the item
- * is (store, location, lot, received, expiry, who holds it, what is free), what is coming in, which other jobs need it
- * and when, and its usage against its reorder level. Reading it holds nothing
+ * The Stock ▸ popup of an MR line (owner 2026-11-19; made simple 2026-11-23): this item's stock in the store and the
+ * line's decision, nothing of other jobs. The reviewer approves so much of what was asked (800 of 1000: enough for the
+ * job), takes so much from stock and buys the rest (sent for RFQ); the two always add up to what is approved. Every
+ * figure is checked as it is typed and again by the server; Use this saves it and sets the line's decision on the
+ * Review page (onChosen). Reading it holds nothing: approving the line does
  */
-export default function LineStockPopup({ mrId, line, onClose }) {
+export default function LineStockPopup({ mrId, line, onClose, onChosen = null }) {
   const [data, setData] = useState(null);
   const [failed, setFailed] = useState(null);
+  const [approve, setApprove] = useState("");
   const [fromStock, setFromStock] = useState("");
-  // The lots chosen (step 3): key → quantity; none ticked, the oldest first (the store's rule)
-  const [picked, setPicked] = useState({});
+  const [buy, setBuy] = useState("");
+  const [reasonId, setReasonId] = useState("");
+  const [note, setNote] = useState("");
+  // Other papers of the same Paper Type taken instead (owner 2026-11-23): itemId → quantity, and why
+  const [alts, setAlts] = useState({});
+  const [altReasonId, setAltReasonId] = useState("");
+  const [altNote, setAltNote] = useState("");
+  // Coming in (owner 2026-11-23): per incoming part, the quantity to take; why, when it is another job's
+  const [takes, setTakes] = useState({});
+  const [takeReasonId, setTakeReasonId] = useState("");
+  const [takeNote, setTakeNote] = useState("");
+  const [taking, setTaking] = useState(null);
   const [moving, setMoving] = useState(false);
   const [why, setWhy] = useState("");
   const [busy, setBusy] = useState(false);
@@ -48,16 +53,20 @@ export default function LineStockPopup({ mrId, line, onClose }) {
   const { hasPermission } = usePermission();
   const { showSuccess, showError } = useCustomToast();
   const queryClient = useQueryClient();
-  // The suggestion: what it holds now and what is free, up to what it still needs (the reviewer changes it)
-  const suggest = (d) => {
-    if (d.line.choice) return String(d.line.choice.fromStock);
-    return String(Math.min(d.line.stillToIssue, d.line.holdsNow + d.stock.free));
-  };
-  const keyOf = (l) => `${l.storageLocationId}|${l.batch}`;
+
+  // What it starts with: the choice saved, else all it needs approved, from stock as far as it is free, the rest bought
   const show = (d) => {
     setData(d);
-    setFromStock(d ? suggest(d) : "");
-    setPicked(Object.fromEntries((d?.line.choice?.lots ?? []).map((l) => [keyOf(l), String(l.quantity)])));
+    if (!d) return;
+    const approved = d.line.choice?.approvedQty ?? d.line.approvedQty;
+    const taken = Object.fromEntries((d.line.choice?.alternatives ?? []).map((a) => [String(a.itemId), String(a.quantity)]));
+    setAlts(taken);
+    const takenTotal = n3(Object.values(taken).reduce((t, q) => t + (Number(q) || 0), 0));
+    const need = n3(Math.max(0, approved - d.line.issued - takenTotal));
+    const stock = d.line.choice ? d.line.choice.fromStock : Math.min(need, d.stock.freeToTake);
+    setApprove(String(approved));
+    setFromStock(String(n3(stock)));
+    setBuy(String(n3(need - stock)));
   };
 
   useEffect(() => {
@@ -66,50 +75,127 @@ export default function LineStockPopup({ mrId, line, onClose }) {
     setFailed(null);
     apiClient.get(`/inventory/material-requisition/${mrId}/lines/${lineId}/stock`)
       .then((res) => { if (live) show(res?.data ?? null); })
-      .catch((err) => { if (live) setFailed(err?.message || "Could not read the stock"); });
+      .catch((err) => { if (live) setFailed(getErrorMessage(err, "Could not read the stock")); });
     return () => { live = false; };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [mrId, lineId]);
 
   const u = data?.line?.uom || line?.unit || "";
-  // The reviewer decides while the MR is reviewed or approved, the line not rejected and still needing something
+  // The reviewer decides while the MR is reviewed or approved and the line is not rejected
   const mayChoose = !!data && hasPermission("materialRequisition_approve") && ["pending_approval", "under_review", "approved"].includes(data.line.mrStatus)
-    && data.line.decision !== "rejected" && data.line.stillToIssue > 0;
-  const pickedLots = Object.entries(picked).filter(([, q]) => q !== "");
-  // Lots ticked: what comes from stock is what they add up to
-  const lotTotal = pickedLots.reduce((t, [, q]) => t + (Number(q) || 0), 0);
-  const taking = pickedLots.length ? lotTotal : Number(fromStock);
-  const valid = (pickedLots.length || fromStock !== "") && Number.isFinite(taking) && taking >= 0 && taking <= (data?.line.stillToIssue ?? 0) + 1e-9;
-  const buy = valid ? Math.max(0, (data?.line.stillToIssue ?? 0) - taking) : null;
-  const canTake = data ? data.line.holdsNow + data.stock.free : 0;
-  // The lots it would come from, oldest first: its own hold's, then the free ones
-  const fromLots = (() => {
-    if (!data || !valid) return [];
-    let left = taking;
+    && data.line.decision !== "rejected";
+  const approved = isNum(approve) ? n3(approve) : null;
+  const altTotal = n3(Object.values(alts).reduce((t, q) => t + (Number(q) || 0), 0));
+  // What this paper itself still needs: what is approved less what is issued and what the other papers give
+  const need = approved === null || !data ? null : n3(approved - data.line.issued - altTotal);
+  const altReasons = data?.altReasons ?? [];
+  const altReason = altReasons.find((r) => r.code === altReasonId);
+  const papers = useMemo(() => data?.otherPapers?.papers ?? [], [data]);
+  const cut = !!data && approved !== null && approved < data.line.asked - 1e-9;
+  const reasons = data?.cutReasons ?? [];
+  const reason = reasons.find((r) => r.code === reasonId);
+
+  // Approve changed: what comes from stock stays as far as it can, the rest is bought (they always add up)
+  const onApprove = (v) => {
+    setApprove(v);
+    if (!isNum(v) || !data) return;
+    const nd = n3(Math.max(0, Number(v) - data.line.issued - altTotal));
+    const s = Math.min(isNum(fromStock) ? Number(fromStock) : 0, nd);
+    setFromStock(String(n3(s)));
+    setBuy(String(n3(nd - s)));
+  };
+  const onStock = (v) => {
+    setFromStock(v);
+    if (isNum(v) && need !== null) setBuy(String(n3(Math.max(0, need - Number(v)))));
+  };
+  // Another paper's quantity changed: this paper's own part follows (buy first, then from stock)
+  const onAlt = (itemId, v) => {
+    const next = { ...alts, [itemId]: v };
+    if (v === "") delete next[itemId];
+    setAlts(next);
+    if (approved === null || !data) return;
+    const own = n3(approved - data.line.issued - Object.values(next).reduce((t, q) => t + (Number(q) || 0), 0));
+    const s = Math.min(isNum(fromStock) ? Number(fromStock) : 0, Math.max(0, own));
+    setFromStock(String(n3(s)));
+    setBuy(String(n3(Math.max(0, own - s))));
+  };
+  const onBuy = (v) => {
+    setBuy(v);
+    if (isNum(v) && need !== null) setFromStock(String(n3(Math.max(0, need - Number(v)))));
+  };
+
+  // Every check the server makes, in words, before Use this (the server checks them again)
+  const problems = useMemo(() => {
+    if (!data) return [];
     const out = [];
-    for (const l of data.stock.lots) {
-      if (left <= 1e-9) break;
-      const mine = l.heldBy.filter((h) => h.number === data.line.mrNumber).reduce((t, h) => t + h.quantity, 0);
-      const q = Math.min(left, mine + l.free);
-      if (q > 1e-9) { out.push({ lot: l.batch || l.location, quantity: q }); left -= q; }
+    const l = data.line;
+    if (approved === null || approved <= 0) out.push("Approve: a quantity more than 0 (to approve none of it, reject it)");
+    else {
+      if (approved > l.asked + 1e-9) out.push(`Approve: no more than the ${num(l.asked)} ${u} asked (for more, change the MR or raise a supplementary MR)`);
+      if (approved < l.issued - 1e-9) out.push(`Approve: ${num(l.issued)} ${u} is issued already: no less than that`);
     }
+    if (!isNum(fromStock) || Number(fromStock) < 0) out.push("From stock: a number, 0 or more");
+    if (!isNum(buy) || Number(buy) < 0) out.push("Buy: a number, 0 or more");
+    if (need !== null && need < -1e-9) out.push(`The other papers come to ${num(altTotal)} ${u}: more than the ${num(approved)} approved`);
+    else if (need !== null && isNum(fromStock) && isNum(buy) && Math.abs(Number(fromStock) + Number(buy) - need) > 1e-6) out.push(`From stock + ${altTotal ? "Other papers + " : ""}Buy must come to ${num(need + altTotal)} ${u} (what it still needs at ${num(approved)} approved)`);
+    for (const [id, q] of Object.entries(alts)) {
+      const p = papers.find((x) => String(x.itemId) === id);
+      if (!isNum(q) || Number(q) < 0) out.push(`${p?.name ?? "Other paper"}: a number, 0 or more`);
+      else if (p && Number(q) > p.freeToTake + 1e-9) out.push(`${p.name}: only ${num(p.freeToTake)} ${p.uom} is free to take`);
+    }
+    if (altTotal > 0 && !altReason) out.push("Why another paper? Choose a reason");
+    if (altTotal > 0 && altReason?.needsNote && altNote.trim().length < 3) out.push(`"${altReason.label}" needs a note`);
+    if (isNum(fromStock) && Number(fromStock) > data.stock.freeToTake + 1e-9) out.push(`From stock: only ${num(data.stock.freeToTake)} ${u} is free to take now: buy the rest`);
+    if (isNum(buy) && Number(buy) < l.buying - 1e-9) out.push(`Buy: ${num(l.buying)} ${u} is in an RFQ or on order already: buy at least that (undo the RFQ to buy less)`);
+    if (cut && !reason) out.push(`Why ${num(approved)} of the ${num(l.asked)} ${u} asked? Choose a reason`);
+    if (cut && reason?.needsNote && note.trim().length < 3) out.push(`"${reason.label}" needs a note`);
+    if (l.approvedFixed && approved !== null && Math.abs(approved - l.approvedQty) > 1e-9) out.push(`It is approved for ${num(l.approvedQty)} ${u} already: change that with Edit decisions`);
     return out;
-  })();
+  }, [data, approved, fromStock, buy, need, cut, reason, note, u, alts, altTotal, papers, altReason, altNote]);
+
   const refreshPage = () => queryClient.invalidateQueries({ queryKey: qk.inventory.mr.detail(mrId) });
+  // Incoming material taken for this line: saved at once (the other job is told), the popup read again
+  const partKey = (p) => `${p.poLineId}|${p.holderLineId || "free"}`;
+  const takeReason = (data?.takeReasons ?? []).find((r) => r.code === takeReasonId);
+  const takeIncoming = async (p) => {
+    const q = Number(takes[partKey(p)]);
+    if (!(q > 0)) return showError("Not taken", "Type how much to take");
+    if (q > p.quantity + 1e-9) return showError("Not taken", `Only ${num(p.quantity)} ${u} of ${p.poNumber || "that PO"} is there to take`);
+    if (!p.free && !takeReason) return showError("Not taken", `Say why it is taken from ${p.holder?.job || p.holder?.mrNumber}`);
+    if (!p.free && takeReason?.needsNote && takeNote.trim().length < 3) return showError("Not taken", `"${takeReason.label}" needs a note`);
+    setTaking(partKey(p));
+    try {
+      const res = await apiClient.post(`/inventory/material-requisition/${mrId}/lines/${lineId}/take-incoming`, {
+        poLineId: p.poLineId, holderLineId: p.holderLineId || null, quantity: q, ...(p.free ? {} : { reasonId: takeReasonId, note: takeNote }),
+      });
+      showSuccess("Taken", res?.message || "Taken for this job");
+      setTakes((t) => { const n = { ...t }; delete n[partKey(p)]; return n; });
+      show(res?.data ?? null);
+      await refreshPage();
+    } catch (err) {
+      showError("Not taken", getErrorMessage(err, "The incoming material could not be taken"));
+    } finally {
+      setTaking(null);
+    }
+  };
   const useThis = async () => {
+    if (problems.length) return;
     setBusy(true);
     try {
-      const lots = pickedLots.map(([key, q]) => {
-        const [storageLocationId, batch] = key.split("|");
-        return { storageLocationId, batch, quantity: Number(q) };
+      const res = await apiClient.put(`/inventory/material-requisition/${mrId}/lines/${lineId}/stock-choice`, {
+        approvedQty: approved, fromStock: Number(fromStock), buy: Number(buy), lots: [], ...(cut ? { reasonId, note } : {}),
+        alternatives: Object.entries(alts).filter(([, q]) => Number(q) > 0).map(([itemId, q]) => ({ itemId, quantity: Number(q) })),
+        ...(altTotal > 0 ? { altReasonId, altNote } : {}),
       });
-      const res = await apiClient.put(`/inventory/material-requisition/${mrId}/lines/${lineId}/stock-choice`, { fromStock: taking, lots });
-      show(res?.data ?? null);
+      const saved = res?.data?.saved;
+      // The line's decision on the Review page follows: approved for what was chosen, with why when less
+      // This line approved for its own part (the other papers are lines of their own, following it), with why when less
+      const own = n3(approved - altTotal);
+      if (onChosen && !data.line.approvedFixed) onChosen(String(lineId), { decision: "approved", approvedQty: own, reason: own < data.line.asked - 1e-9 ? (saved?.reason ?? reason?.label ?? "") : "" });
       showSuccess("Saved", res?.message || "Your choice is saved");
       await refreshPage();
       onClose();
     } catch (err) {
-      showError("Not saved", err?.message || "Your choice could not be saved");
+      showError("Not saved", getErrorMessage(err, "Your choice could not be saved"));
     } finally {
       setBusy(false);
     }
@@ -125,186 +211,207 @@ export default function LineStockPopup({ mrId, line, onClose }) {
       show(res?.data ?? null);
       await refreshPage();
     } catch (err) {
-      showError("Not moved", err?.message || "The hold could not be moved");
+      showError("Not moved", getErrorMessage(err, "The hold could not be moved"));
     } finally {
       setBusy(false);
     }
   };
+
+  const row = { fontSize: "sm", fontWeight: "600", w: "9.5rem" };
   return (
-    <Modal isOpen onClose={onClose} size="5xl" scrollBehavior="inside">
+    <Modal isOpen onClose={onClose} size="3xl" scrollBehavior="inside">
       <ModalOverlay />
       <ModalContent data-testid="line-stock-popup">
         <ModalHeader pb={1}>
           <Text fontSize="md">{data?.line?.itemName || line?.itemName}</Text>
           {data && (
             <Text fontSize="sm" fontWeight="normal" color="gray.600" data-testid="line-stock-head">
-              {[data.line.mrNumber, data.line.job].filter(Boolean).join(" / ")} · Needed: <b>{num(data.line.stillToIssue)} {u}</b>
-              {data.line.needBy ? ` by ${formatDate(data.line.needBy)}` : ""}{data.line.holdsNow > 0 ? ` · holds ${num(data.line.holdsNow)} ${u} now` : ""}
+              {`${data.line.mrNumber}${data.line.job ? ` · ${data.line.job}` : ""} · asked ${num(data.line.asked)} ${u}${data.line.needBy ? ` · needed by ${formatDate(data.line.needBy)}` : ""}`}
+              {data.line.issued > 0 ? ` · ${num(data.line.issued)} ${u} issued` : ""}
+              {data.line.buying > 0 ? ` · ${num(data.line.buying)} ${u} in RFQ / on order` : ""}
             </Text>
           )}
         </ModalHeader>
         <ModalCloseButton />
         <ModalBody>
-          {failed && <Alert status="error" borderRadius="md"><AlertIcon />{failed}</Alert>}
-          {!data && !failed && <Spinner size="sm" />}
+          {!data && !failed && <Flex justify="center" py={10}><Spinner /></Flex>}
+          {failed && <Text color="red.600">{failed}</Text>}
           {data && (
             <>
-              <SimpleGrid columns={{ base: 2, md: 4 }} spacing={3} mb={5} data-testid="line-stock-totals">
-                {[["In stock", data.stock.onHand], ["Held for jobs", data.stock.held], ["Free now", data.stock.free], ["Coming in", data.coming.purchaseOrders.reduce((t, p) => t + p.quantity, 0) + data.coming.inQc.reduce((t, l) => t + l.quantity, 0)]].map(([label, value]) => (
-                  <Box key={label} border="1px solid" borderColor="gray.200" borderRadius="md" px={3} py={2}>
-                    <Text fontSize="xs" color="gray.500">{label}</Text>
-                    <Text fontSize="lg" fontWeight="700" color={label === "Free now" ? (value > 0 ? "green.600" : "orange.600") : "gray.800"}>{num(value)} <Text as="span" fontSize="xs" fontWeight="normal">{u}</Text></Text>
-                  </Box>
-                ))}
+              {/* This item in the store: how much there is and how much of it this line can take (no other jobs shown) */}
+              <SimpleGrid columns={{ base: 1, sm: 3 }} spacing={3} mb={5} data-testid="line-stock-totals">
+                <Figure label="In the store" value={data.stock.inStore} unit={u} testId="line-stock-in-store" />
+                <Figure label="Free to take for this line" value={data.stock.freeToTake} unit={u} tone={data.stock.freeToTake > 0 ? "green.600" : "orange.600"} testId="line-stock-free" />
+                <Figure label="It holds now" value={data.line.holdsNow} unit={u} testId="line-stock-holds" />
               </SimpleGrid>
+              {data.line.stockSection === "floor" && (
+                <Text fontSize="xs" color="purple.700" mb={3}>A floor item: used on the Production Floor (the store tops the floor up).</Text>
+              )}
 
-              <Part title="1. In stock now" hint="by store and lot, oldest first" testId="line-stock-lots">
-                {!data.stock.lots.length ? <Empty>None of it in stock at this plant.</Empty> : (
-                  <Box overflowX="auto">
-                    <Table size="sm">
-                      <Thead bg="#E8F0FE"><Tr><Th>Store › Location</Th><Th>Lot / Batch</Th><Th>Received</Th><Th>Expiry</Th><Th isNumeric>Qty</Th><Th>Held by</Th><Th isNumeric>Free</Th></Tr></Thead>
-                      <Tbody>
-                        {data.stock.lots.map((l) => {
-                          const [color, word] = STATE[l.state] ?? ["gray", l.state];
-                          return (
-                            <Tr key={l.lotId} data-testid="line-stock-lot">
-                              <Td>{l.location}{l.locationKind === "production" ? <Badge ml={2} colorScheme="purple" variant="subtle">Floor</Badge> : null}</Td>
-                              <Td>{l.batch || "-"}{l.state !== "usable" && <Badge ml={2} colorScheme={color} variant="subtle">{word}</Badge>}</Td>
-                              <Td>{l.receivedOn ? formatDate(l.receivedOn) : "-"}</Td>
-                              <Td>{l.expiryDate ? formatDate(l.expiryDate) : "-"}</Td>
-                              <Td isNumeric>{num(l.quantity)}</Td>
-                              <Td fontSize="xs">
-                                {!l.heldBy.length ? "-" : l.heldBy.map((h, i) => (
-                                  <Text as="span" key={`${h.number}-${i}`} fontWeight={h.number === data.line.mrNumber ? "700" : "normal"} color={h.number === data.line.mrNumber ? "blue.700" : undefined}>
-                                    {i ? ", " : ""}{`${h.number === data.line.mrNumber ? "This job" : h.number} ${num(h.quantity)}${h.own ? " (bought for it)" : ""}`}
-                                  </Text>
-                                ))}
-                              </Td>
-                              <Td isNumeric fontWeight="600" color={l.free > 0 ? "green.600" : "gray.400"}>{num(l.free)}</Td>
-                            </Tr>
-                          );
-                        })}
-                      </Tbody>
-                    </Table>
-                  </Box>
-                )}
-              </Part>
-
-              <Part title="2. Coming in" testId="line-stock-coming">
-                {!data.coming.purchaseOrders.length && !data.coming.inQc.length && !data.coming.rfqs.length ? <Empty>Nothing ordered or in QC.</Empty> : (
-                  <Table size="sm">
-                    <Tbody>
-                      {data.coming.purchaseOrders.map((p) => <Tr key={p.id}><Td w="40%">{p.number}</Td><Td isNumeric>{num(p.quantity)} {u}</Td><Td>{p.dueOn ? `due ${formatDate(p.dueOn)}` : "ordered"}</Td></Tr>)}
-                      {data.coming.inQc.map((l) => <Tr key={`${l.batch}-${l.location}`}><Td>{`Received, in QC${l.batch ? ` · lot ${l.batch}` : ""}`}</Td><Td isNumeric>{num(l.quantity)} {u}</Td><Td>{l.receivedOn ? `received ${formatDate(l.receivedOn)}` : ""}</Td></Tr>)}
-                      {data.coming.rfqs.map((r) => <Tr key={r.id}><Td>{r.number}</Td><Td isNumeric>{num(r.quantity)} {u}</Td><Td>asked suppliers (RFQ)</Td></Tr>)}
-                    </Tbody>
-                  </Table>
-                )}
-              </Part>
-
-              <Part title="3. Other jobs needing it" testId="line-stock-others">
-                {!data.otherJobs.length ? <Empty>No other job needs it.</Empty> : (
-                  <Table size="sm">
-                    <Thead><Tr><Th>MR</Th><Th>Job</Th><Th isNumeric>Qty</Th><Th>Need date</Th><Th /></Tr></Thead>
-                    <Tbody>
-                      {data.otherJobs.map((o) => (
-                        <Tr key={`${o.mrId}-${o.state}`} data-testid="line-stock-other">
-                          <Td>{o.number}</Td><Td>{o.job || "-"}</Td><Td isNumeric>{num(o.quantity)} {u}</Td>
-                          <Td>{o.needBy ? formatDate(o.needBy) : "-"}{o.earlier && <Badge ml={2} colorScheme="orange" variant="subtle">earlier than this job</Badge>}</Td>
-                          <Td fontSize="xs" color="gray.600">{o.state === "holds" ? "holds it now" : "waiting for review"}</Td>
-                        </Tr>
-                      ))}
-                    </Tbody>
-                  </Table>
-                )}
-              </Part>
-
-              <Part title="4. Usage" testId="line-stock-usage">
-                <SimpleGrid columns={{ base: 1, md: 3 }} spacing={2} fontSize="sm">
-                  <Text>Used last 30 days: <b>{num(data.usage.last30)} {u}</b></Text>
-                  <Text>Used last 90 days: <b>{num(data.usage.last90)} {u}</b></Text>
-                  <Text>Reorder level: <b>{data.usage.reorderLevel === null || data.usage.reorderLevel === undefined ? "not set" : `${num(data.usage.reorderLevel)} ${u}`}</b></Text>
-                </SimpleGrid>
-                {data.usage.wouldTake > 0 && (
-                  <Alert status={data.usage.belowReorder ? "warning" : "info"} variant="subtle" borderRadius="md" mt={2} py={2} fontSize="sm" data-testid="line-stock-after">
-                    <AlertIcon />
-                    {`If this job takes ${num(data.usage.wouldTake)} ${u} from stock, ${num(data.usage.freeAfter)} ${u} stay free`}{data.usage.belowReorder ? ": below the reorder level" : ""}.
-                  </Alert>
-                )}
-              </Part>
-              {mayChoose && (
-                <Part title="5. Your decision" hint="nothing is held until the item is approved" testId="line-stock-choice">
-                  <Box border="1px solid" borderColor="blue.100" bg="blue.50" borderRadius="md" p={3}>
-                    <HStack spacing={3} wrap="wrap" mb={2}>
-                      <Text fontSize="sm" fontWeight="600" w="9rem">Take from stock</Text>
-                      <Input size="sm" w="120px" type="number" min="0" step="any" bg="white" textAlign="right" aria-label="Take from stock" value={pickedLots.length ? String(lotTotal) : fromStock}
-                        isReadOnly={pickedLots.length > 0} title={pickedLots.length ? "The lots ticked add up to this" : undefined} onChange={(e) => setFromStock(e.target.value)} />
-                      <Text fontSize="sm">{u}</Text>
-                      <Text fontSize="xs" color="gray.600">{`(free for it now: ${num(canTake)} ${u})`}</Text>
+              {mayChoose ? (
+                <Box border="1px solid" borderColor="blue.100" bg="blue.50" borderRadius="md" p={3} data-testid="line-stock-choice">
+                  <HStack spacing={3} mb={2}>
+                    <Text {...row}>Approve</Text>
+                    <Input size="sm" w="120px" type="number" min="0" step="any" bg="white" textAlign="right" aria-label="Approve" data-testid="line-stock-approve"
+                      value={approve} isReadOnly={data.line.approvedFixed} onChange={(e) => onApprove(e.target.value)} />
+                    <Text fontSize="sm">{`${u} of ${num(data.line.asked)} asked`}</Text>
+                  </HStack>
+                  {cut && (
+                    <HStack spacing={3} mb={2} align="start" data-testid="line-stock-reason">
+                      <Text {...row}>Why less</Text>
+                      <Select size="sm" w="240px" bg="white" aria-label="Why less" placeholder="Choose a reason" value={reasonId} onChange={(e) => setReasonId(e.target.value)}>
+                        {reasons.map((r) => <option key={r.code} value={r.code}>{r.label}</option>)}
+                      </Select>
+                      {(reason?.needsNote || reasonId) && (
+                        <Input size="sm" w="240px" bg="white" aria-label="Note" placeholder={reason?.needsNote ? "Say why (needed)" : "A note (optional)"} value={note} onChange={(e) => setNote(e.target.value)} />
+                      )}
                     </HStack>
-                    {valid && !pickedLots.length && fromLots.length > 0 && (
-                      <Text fontSize="xs" color="gray.600" ml={{ md: "9.75rem" }} mb={2} data-testid="line-stock-from-lots">
-                        {`From: ${fromLots.map((f) => `${f.lot} ${num(f.quantity)}`).join(", ")} (oldest first, or tick the lots below)`}
-                      </Text>
-                    )}
-                    {data.stock.lots.some((l) => l.state === "usable") && (
-                      <Box ml={{ md: "9.75rem" }} mb={2} data-testid="line-stock-pick-lots">
-                        <Text fontSize="xs" fontWeight="600" color="gray.700" mb={1}>From lots</Text>
-                        {data.stock.lots.filter((l) => l.state === "usable").map((l) => {
-                          const k = keyOf(l);
-                          const mine = l.heldBy.filter((h) => h.number === data.line.mrNumber).reduce((t, h) => t + h.quantity, 0);
-                          const room = mine + l.free;
-                          const on = picked[k] !== undefined;
-                          const name = `${l.location}${l.batch ? ` · ${l.batch}` : ""}`;
-                          return (
-                            <HStack key={k} spacing={2} mb={1}>
-                              <Checkbox size="sm" isChecked={on} isDisabled={!on && room <= 0}
-                                onChange={(e) => setPicked((p) => {
-                                  const next = { ...p };
-                                  if (e.target.checked) next[k] = String(Math.min(room, Math.max(0, data.line.stillToIssue - lotTotal)));
-                                  else delete next[k];
-                                  return next;
-                                })}>
-                                <Text fontSize="xs">{name}</Text>
-                              </Checkbox>
-                              {on && <Input size="xs" w="90px" type="number" min="0" step="any" bg="white" textAlign="right" aria-label={`From ${name}`} value={picked[k]} onChange={(e) => setPicked((p) => ({ ...p, [k]: e.target.value }))} />}
-                              <Text fontSize="2xs" color="gray.500">{`free for it ${num(room)} ${u}`}{l.heldBy.some((h) => h.number !== data.line.mrNumber) ? " · another job holds some" : ""}</Text>
-                            </HStack>
-                          );
-                        })}
-                      </Box>
-                    )}
+                  )}
+                  <HStack spacing={3} mb={2}>
+                    <Text {...row}>From stock</Text>
+                    <Input size="sm" w="120px" type="number" min="0" step="any" bg="white" textAlign="right" aria-label="From stock" data-testid="line-stock-from"
+                      value={fromStock} onChange={(e) => onStock(e.target.value)} />
+                    <Text fontSize="sm">{u}</Text>
+                    <Text fontSize="xs" color="gray.600">{`free to take ${num(data.stock.freeToTake)} ${u}`}</Text>
+                  </HStack>
+                  <HStack spacing={3} mb={2}>
+                    <Text {...row}>Buy (send to RFQ)</Text>
+                    <Input size="sm" w="120px" type="number" min="0" step="any" bg="white" textAlign="right" aria-label="Buy" data-testid="line-stock-buy"
+                      value={buy} onChange={(e) => onBuy(e.target.value)} />
+                    <Text fontSize="sm">{u}</Text>
+                  </HStack>
+                  {papers.length > 0 && (
                     <HStack spacing={3} mb={2}>
-                      <Text fontSize="sm" fontWeight="600" w="9rem">Buy (send to RFQ)</Text>
-                      <Text fontSize="sm" fontWeight="700" data-testid="line-stock-buy">{buy === null ? "-" : `${num(buy)} ${u}`}</Text>
+                      <Text {...row}>{`Other ${data.otherPapers.paperTypeName || "paper"}`}</Text>
+                      <Text fontSize="sm" fontWeight="700" data-testid="line-stock-alt-total">{`${num(altTotal)} ${u}`}</Text>
+                      <Text fontSize="xs" color="gray.600">(from the list below)</Text>
                     </HStack>
-                    {!valid && fromStock !== "" && <Text fontSize="xs" color="red.600">{`From 0 to ${num(data.line.stillToIssue)} ${u}.`}</Text>}
-                    {valid && taking > canTake + 1e-9 && (
-                      <Text fontSize="xs" color="orange.700" data-testid="line-stock-more-than-free">{`Only ${num(canTake)} ${u} is free for it now: approving is refused unless more is free then, or it is taken ahead of other jobs.`}</Text>
-                    )}
-                    <Text fontSize="xs" color="gray.600" mt={1}>{`Total: ${valid ? num(taking) : "-"} + ${buy === null ? "-" : num(buy)} = ${num(data.line.stillToIssue)} ${u}`}</Text>
-                    {data.line.mayMoveHold && data.otherJobs.some((o) => o.state === "holds") && (
-                      <Box mt={3} pt={2} borderTop="1px dashed" borderColor="blue.200">
-                        {!moving ? (
-                          <Button size="xs" variant="link" colorScheme="orange" onClick={() => setMoving(true)}>Take it ahead of other jobs (Move hold)…</Button>
-                        ) : (
-                          <HStack spacing={2} wrap="wrap">
-                            <Input size="sm" w="320px" bg="white" placeholder="Why (e.g. urgent order for the client)" aria-label="Why move the hold" value={why} onChange={(e) => setWhy(e.target.value)} />
-                            <Button size="sm" colorScheme="orange" isLoading={busy} isDisabled={why.trim().length < 3} onClick={moveHold}>Move hold</Button>
-                            <Button size="sm" variant="ghost" onClick={() => setMoving(false)}>Not now</Button>
-                          </HStack>
-                        )}
+                  )}
+                  <Text fontSize="xs" color="gray.600" data-testid="line-stock-sum">{`${num(fromStock)} from stock + ${altTotal ? `${num(altTotal)} other paper + ` : ""}${num(buy)} bought = ${need === null ? "-" : num(need + altTotal)} ${u}${data.line.issued > 0 ? ` (plus ${num(data.line.issued)} issued)` : ""}`}</Text>
+
+                  {/* Other papers of the same Paper Type in the store (owner 2026-11-23: all FBB for an FBB line), closest first */}
+                  {papers.length > 0 && (
+                    <Box mt={3} pt={2} borderTop="1px dashed" borderColor="blue.200" data-testid="line-stock-others-paper">
+                      <Text fontSize="sm" fontWeight="700" color="#4C585B" mb={1}>{`Other ${data.otherPapers.paperTypeName} in the store`}</Text>
+                      <Box overflowX="auto">
+                        <Box as="table" w="100%" fontSize="xs">
+                          <Box as="thead"><Box as="tr" color="gray.600" textAlign="left">
+                            <Box as="th" py={1}>Paper</Box><Box as="th">GSM</Box><Box as="th">Size</Box><Box as="th">Mill</Box><Box as="th" textAlign="right">Free</Box><Box as="th" textAlign="right">Take</Box>
+                          </Box></Box>
+                          <Box as="tbody">
+                            {papers.map((p) => (
+                              <Box as="tr" key={p.itemId} data-testid="line-stock-other-paper">
+                                <Box as="td" py={1}>{p.name}</Box>
+                                <Box as="td">{p.gsm ?? "-"}</Box>
+                                <Box as="td">{p.widthIn && p.lengthIn ? `${p.widthIn} × ${p.lengthIn}` : "-"}</Box>
+                                <Box as="td">{p.mill || "-"}</Box>
+                                <Box as="td" textAlign="right">{`${num(p.freeToTake)} ${p.uom}`}</Box>
+                                <Box as="td" textAlign="right">
+                                  <Input size="xs" w="90px" type="number" min="0" step="any" bg="white" textAlign="right" aria-label={`Take ${p.name}`}
+                                    value={alts[String(p.itemId)] ?? ""} isReadOnly={data.line.approvedFixed} onChange={(e) => onAlt(String(p.itemId), e.target.value)} />
+                                </Box>
+                              </Box>
+                            ))}
+                          </Box>
+                        </Box>
                       </Box>
-                    )}
-                  </Box>
-                </Part>
+                      {altTotal > 0 && (
+                        <HStack spacing={3} mt={2} align="start" data-testid="line-stock-alt-reason">
+                          <Text {...row}>Why another paper</Text>
+                          <Select size="sm" w="240px" bg="white" aria-label="Why another paper" placeholder="Choose a reason" value={altReasonId} onChange={(e) => setAltReasonId(e.target.value)}>
+                            {altReasons.map((r) => <option key={r.code} value={r.code}>{r.label}</option>)}
+                          </Select>
+                          {(altReason?.needsNote || altReasonId) && (
+                            <Input size="sm" w="220px" bg="white" aria-label="Another paper note" placeholder={altReason?.needsNote ? "Say why (needed)" : "A note (optional)"} value={altNote} onChange={(e) => setAltNote(e.target.value)} />
+                          )}
+                        </HStack>
+                      )}
+                    </Box>
+                  )}
+
+                  {/* Coming in (owner 2026-11-23): open POs of this item due soon, by who each part is for; one taken counts as bought for this line */}
+                  {(data.comingIn?.parts ?? []).length > 0 && (
+                    <Box mt={3} pt={2} borderTop="1px dashed" borderColor="blue.200" data-testid="line-stock-coming-in">
+                      <Text fontSize="sm" fontWeight="700" color="#4C585B" mb={1}>{`Coming in (next ${data.comingIn.days} days)`}</Text>
+                      <Box as="table" w="100%" fontSize="xs">
+                        <Box as="thead"><Box as="tr" color="gray.600" textAlign="left">
+                          <Box as="th" py={1}>PO</Box><Box as="th">Due</Box><Box as="th" textAlign="right">Qty</Box><Box as="th">For</Box><Box as="th" textAlign="right">Take</Box><Box as="th" />
+                        </Box></Box>
+                        <Box as="tbody">
+                          {data.comingIn.parts.map((p) => (
+                            <Box as="tr" key={partKey(p)} data-testid="line-stock-incoming">
+                              <Box as="td" py={1}>{p.poNumber || "Draft PO"}</Box>
+                              <Box as="td">{p.dueOn ? formatDate(p.dueOn) : "-"}</Box>
+                              <Box as="td" textAlign="right">{`${num(p.quantity)} ${u}`}</Box>
+                              <Box as="td">
+                                {p.mine ? <Badge colorScheme="green" variant="subtle">for this job</Badge>
+                                  : p.free ? <Badge colorScheme="blue" variant="subtle">free (no job)</Badge>
+                                    : (
+                                      <Text as="span">
+                                        {`${p.holder?.job || p.holder?.mrNumber}${p.holder?.needBy ? ` · needed ${formatDate(p.holder.needBy)}` : ""}${p.holder?.urgency && p.holder.urgency !== "normal" ? ` · ${p.holder.urgency}` : ""}`}
+                                        {p.moreUrgent ? <Badge ml={1} colorScheme="orange" variant="subtle">this job is more urgent</Badge> : null}
+                                      </Text>
+                                    )}
+                              </Box>
+                              <Box as="td" textAlign="right">
+                                {!p.mine && <Input size="xs" w="80px" type="number" min="0" step="any" bg="white" textAlign="right" aria-label={`Take from ${p.poNumber || "PO"} ${p.free ? "free" : (p.holder?.job || p.holder?.mrNumber)}`}
+                                  value={takes[partKey(p)] ?? ""} onChange={(e) => setTakes((t) => ({ ...t, [partKey(p)]: e.target.value }))} />}
+                              </Box>
+                              <Box as="td" textAlign="right">
+                                {!p.mine && <Button size="xs" colorScheme="blue" variant="outline" isLoading={taking === partKey(p)} onClick={() => takeIncoming(p)}>Take for this job</Button>}
+                              </Box>
+                            </Box>
+                          ))}
+                        </Box>
+                      </Box>
+                      {data.comingIn.parts.some((p) => !p.mine && !p.free) && (
+                        <HStack spacing={3} mt={2} align="start">
+                          <Text {...row}>Why take it</Text>
+                          <Select size="sm" w="240px" bg="white" aria-label="Why take it" placeholder="Choose a reason (when it is another job's)" value={takeReasonId} onChange={(e) => setTakeReasonId(e.target.value)}>
+                            {(data.takeReasons ?? []).map((r) => <option key={r.code} value={r.code}>{r.label}</option>)}
+                          </Select>
+                          {(takeReason?.needsNote || takeReasonId) && (
+                            <Input size="sm" w="220px" bg="white" aria-label="Take note" placeholder={takeReason?.needsNote ? "Say why (needed)" : "A note (optional)"} value={takeNote} onChange={(e) => setTakeNote(e.target.value)} />
+                          )}
+                        </HStack>
+                      )}
+                      <Text fontSize="2xs" color="gray.500" mt={1}>Taken material counts in Buy for this job (it is already being bought); the other job buys it again and is told.</Text>
+                    </Box>
+                  )}
+
+                  {problems.length > 0 && (
+                    <Box mt={3} data-testid="line-stock-problems">
+                      {problems.map((p) => <Text key={p} fontSize="xs" color="red.600">{p}</Text>)}
+                    </Box>
+                  )}
+                  {data.line.mayMoveHold && data.stock.freeToTake < (need ?? 0) && (
+                    <Box mt={3} pt={2} borderTop="1px dashed" borderColor="blue.200">
+                      {!moving ? (
+                        <Button size="xs" variant="link" colorScheme="orange" onClick={() => setMoving(true)}>Take the held stock first (Move hold)…</Button>
+                      ) : (
+                        <HStack spacing={2} wrap="wrap">
+                          <Input size="sm" w="320px" bg="white" placeholder="Why (e.g. urgent order for the client)" aria-label="Why move the hold" value={why} onChange={(e) => setWhy(e.target.value)} />
+                          <Button size="sm" colorScheme="orange" isLoading={busy} isDisabled={why.trim().length < 3} onClick={moveHold}>Move hold</Button>
+                          <Button size="sm" variant="ghost" onClick={() => setMoving(false)}>Not now</Button>
+                        </HStack>
+                      )}
+                    </Box>
+                  )}
+                </Box>
+              ) : (
+                <Box data-testid="line-stock-decided">
+                  <Text fontSize="sm">{data.line.choice
+                    ? `Approved ${num(data.line.choice.approvedQty)} of ${num(data.line.asked)} ${u}: ${num(data.line.choice.fromStock)} from stock, ${num(data.line.choice.buy)} bought`
+                    : `Asked ${num(data.line.asked)} ${u}${data.line.decision === "approved" ? `, approved ${num(data.line.approvedQty)}` : ""}`}</Text>
+                  {data.line.decisionReason && <Text fontSize="xs" color="gray.600">{data.line.decisionReason.replace(/^Approved less:\s*/, "")}</Text>}
+                </Box>
               )}
             </>
           )}
         </ModalBody>
         <ModalFooter gap={2}>
           <Button size="sm" variant="outline" onClick={onClose}>{mayChoose ? "Cancel" : "Close"}</Button>
-          {mayChoose && <Button size="sm" colorScheme="blue" onClick={useThis} isLoading={busy} isDisabled={!valid}>Use this</Button>}
+          {mayChoose && <Button size="sm" colorScheme="blue" onClick={useThis} isLoading={busy} data-testid="line-stock-use">Use this</Button>}
         </ModalFooter>
       </ModalContent>
     </Modal>

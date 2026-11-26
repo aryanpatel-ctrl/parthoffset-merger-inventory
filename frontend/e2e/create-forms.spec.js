@@ -83,21 +83,53 @@ test("PO form: an approved MR for stock is ordered directly; the saved PO carrie
   await page.getByRole("button", { name: "Select Mode" }).click();
   await page.getByRole("menuitem", { name: /Road/i }).first().click();
   await line.getByRole("spinbutton", { name: "Price" }).fill("12");
-  await expect(line).toContainText("₹566.40");          // 40 × ₹12 = ₹480 + 18% GST (₹43.20 + ₹43.20)
+  // An unregistered supplier charges no GST: the form shows what the server saves (2026-11-26: it showed ₹566.40 with
+  // 18% GST, and the PO was saved at ₹480)
+  await expect(line).toContainText("₹480.00");          // 40 × ₹12, no GST
+  await expect(line.getByTestId("po-line-no-gst")).toHaveText("0%");
+  await expect(page.getByText("Grand Total").locator("..")).toContainText("₹480.00");
   await page.getByRole("button", { name: "Submit for Approval" }).click();
 
   await expect(page).toHaveURL(/\/inventory\/purchase-order\/[0-9a-f]{24}$/, { timeout: 15_000 });
   const poId = page.url().split("/").pop();
   // No PO approval (owner decision, test/parity/intended-changes.json): the saved PO is a draft, ready to send
   await expect(pillOf(page)).toHaveText("Draft");
-  // (linked in the details and in the side panel's Connections)
-  await expect(page.getByRole("link", { name: mrNumber }).first()).toBeVisible();
+  // Its MR is read from the saved PO below (owner 2026-11-16: the PO page has no MR link or connections box)
   const po = await api.get(`/inventory/purchase-order/${poId}`);
   expect(po).toMatchObject({ poStatus: "draft", modeOfTransport: expect.any(String) });
   expect(String(po.supplier?._id || po.supplier)).toBe(seed.supplier.id);
   expect(po.items[0]).toMatchObject({ itemName: "Kraft paper", quantity: 40, unit: "Kg", rate: 12 });
+  expect(po.totalAmount).toBe(480);
   expect(String(po.items[0].mrItemId)).toBe(String((await api.get(`/inventory/material-requisition/${mrId}`)).items[0]._id));
   expect((await api.get(`/inventory/material-requisition/${mrId}`)).items[0].poQty).toBe(40);
   const plan = await api.get(`/inventory/material-requisition/${mrId}/rfq-plan`);
   expect(plan.items[0]).toMatchObject({ toRfq: 0 });
+});
+
+test("a typed date is checked as typed (owner 2026-11-26: an RFQ deadline typed over became 29/12/2601): before its first day, a far year and a day that doesn't exist are said and not taken; a good one clears it", async ({ page }) => {
+  await page.goto("/admin/inventory/material-requisition/new");
+  const date = page.getByRole("textbox", { name: "Required Date" });
+  const box = page.locator(".chakra-form-control", { has: date });
+  await expect(date).toBeVisible({ timeout: 30_000 });
+  await date.fill(ddmmyyyy(day(-3)));
+  await expect(box).toContainText(`Not before ${ddmmyyyy(day(0))}`);
+  // What was typed stays on screen to be corrected
+  await expect(date).toHaveValue(ddmmyyyy(day(-3)));
+  await date.fill("29/12/2601");
+  await expect(box).toContainText("Check the year (2601)");
+  await date.fill(`31/02/${day(400).getFullYear()}`);
+  await expect(box).toContainText("Not a date: check the day and month");
+  // Typed key by key, slashes too (as a person does): the date as typed (it became 01/22/2601: the caret was left
+  // one place back after each slash put in)
+  await date.fill("");
+  for (const key of ddmmyyyy(day(12))) await date.press(key === "/" ? "Slash" : key);
+  await expect(date).toHaveValue(ddmmyyyy(day(12)));
+  await expect(box).not.toContainText("Check the year");
+  await date.fill("");
+  await date.pressSequentially(ddmmyyyy(day(12)).replace(/\//g, ""));
+  await expect(date).toHaveValue(ddmmyyyy(day(12)));
+  await date.fill(ddmmyyyy(day(10)));
+  await expect(box).not.toContainText("Not a date");
+  await expect(box).not.toContainText("Check the year");
+  await expect(date).toHaveValue(ddmmyyyy(day(10)));
 });

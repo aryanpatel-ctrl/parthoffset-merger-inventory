@@ -1,4 +1,5 @@
 import { useNavigate, useParams } from "react-router-dom";
+import { isDesignerUser, useDesignerChoice } from "../../../shared/roleRules";
 import _ from "../../../utils/lodashLite";
 import { useEffect, useState, useRef, useMemo } from "react";
 import { Helmet } from "react-helmet";
@@ -1167,13 +1168,17 @@ export default function FoilsForm({ id: propId, isReadOnly = false, initialEditR
   });
   const { vendors = [], allUsers = [] } = dropdowns;
 
+  // Owner 2026-11-21: designers as the server marks them; a designer without designer_chooseAny chooses only themselves
+
+  const chooseAnyDesigner = useDesignerChoice();
+
   const users = useMemo(() => {
-    const allDesigners = allUsers.filter((u) => u.roles?.some((r) => r.roleName === "Designer"));
-    if (!isReadOnly && user && user.roles?.some((r) => r.roleName === "Designer")) {
+    const allDesigners = allUsers.filter(isDesignerUser);
+    if (!isReadOnly && user && !chooseAnyDesigner && allUsers.some((u) => u.isDesigner && u._id === user._id)) {
       return allDesigners.filter((u) => u._id === user._id || u.name === user.name);
     }
     return allDesigners;
-  }, [allUsers, user, isReadOnly]);
+  }, [allUsers, user, isReadOnly, chooseAnyDesigner]);
   const [isVendorOpen, setIsVendorOpen] = useState(false);
   const [newVendorName, setNewVendorName] = useState("");
 

@@ -1,4 +1,5 @@
 import React, { useState, useRef } from "react";
+import { useMasterData } from "../../../Admin/context/MasterDataContext";
 import { Helmet } from "react-helmet";
 import ListingLayout from "../../../Admin/layouts/ListingLayout";
 import {
@@ -43,6 +44,9 @@ import { formatDateForDisplay as formatDate } from "../../../utils/dateHelpers";
 import { capitalizeStatus } from "../../../utils";
 import { getSobIdDisplayForDieDrawing, getCoatingPlateSobIdDisplay, getSobIdDisplay } from "../../../utils/dataUtils";
 import { useMultipleDropdowns } from "../../../hooks/useDropdownData";
+
+/** The Coating master's coatings (set by the page from the app shell's preload): whether a coating needs its own plate */
+let masterCoatings = [];
 
 const serverUrl = import.meta.env.VITE_SERVER_URL;
 
@@ -1218,7 +1222,7 @@ const MODULES_CONFIG = {
       { name: "Job Card No", value: ["jobCardNo", "jobCardNo"], render: (row) => renderCancelledRecordInfo(row.jobCardNo?.jobCardNo || row.jobCardNo || "-", row) },
       {
         name: "SOB ID",
-        render: (row) => getCoatingPlateSobIdDisplay(row.jobCardNo),
+        render: (row) => getCoatingPlateSobIdDisplay(row.jobCardNo, masterCoatings),
       },
       {
         name: "Extra Plates",
@@ -1228,8 +1232,9 @@ const MODULES_CONFIG = {
       {
         name: "Plate Size",
         render: (row) => {
+          // Owner 2026-11-21: its machine by id (an older record by its name)
           const machineName = row.coatingPlateMachine;
-          const machine = globalMachines.find(
+          const machine = globalMachines.find((m) => row.coatingPlateMachineId && m._id === row.coatingPlateMachineId) || globalMachines.find(
             (m) => m.machineName === machineName || m.machineIdentifier === machineName
           );
           if (!machine) return "-";
@@ -1286,8 +1291,9 @@ const MODULES_CONFIG = {
       {
         name: "Plate Size",
         render: (row) => {
+          // Owner 2026-11-21: its machine by id (an older record by its name)
           const machineName = row.printingPlateMachine;
-          const machine = globalMachines.find(
+          const machine = globalMachines.find((m) => row.printingPlateMachineId && m._id === row.printingPlateMachineId) || globalMachines.find(
             (m) => m.machineName === machineName || m.machineIdentifier === machineName
           );
           if (!machine) return "-";
@@ -1331,6 +1337,7 @@ const MODULES_CONFIG = {
 let globalMachines = [];
 
 export default function CancelledRecords() {
+  masterCoatings = useMasterData().get("coatings");
   const { data: dropdowns = {} } = useMultipleDropdowns({
     machines: { endpoint: "/machine", params: { status: 1, limit: 500 } },
   });
@@ -1344,8 +1351,6 @@ export default function CancelledRecords() {
   const { callApi } = useApiCall();
   const { user, isSuperAdmin } = useUser();
 
-  const isAdmin = user?.roles?.some((r) => r?.roleName === "Admin" || r === "Admin");
-  const isAuthorizedToRevoke = !!(isAdmin || isSuperAdmin);
 
   // Modal State for Viewing Record details
   const [viewingRecord, setViewingRecord] = useState(null);
@@ -1367,6 +1372,9 @@ export default function CancelledRecords() {
   };
 
   const currentConfig = MODULES_CONFIG[selectedModule];
+  // Owner 2026-11-21: Revoke reopens a record through its own update, so its module's update right (never a role's name)
+  const moduleUpdateRight = `${String(currentConfig?.url || "").replace(/^\//, "").replace(/-/g, "").toLowerCase()}_update`;
+  const isAuthorizedToRevoke = !!isSuperAdmin || (user?.permissions || []).some((p) => String(p).toLowerCase() === moduleUpdateRight);
 
   // Dynamically append the "VIEW" and "ACTIONS" columns before the actions column
   const columnsWithView = React.useMemo(() => {

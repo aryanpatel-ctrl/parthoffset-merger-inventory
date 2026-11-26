@@ -1,3 +1,4 @@
+import { coatingNeedsPlate } from "../shared/processOptionRules";
 /**
  * Data Utility Functions
  * Common data manipulation helpers for API responses and form data
@@ -283,15 +284,12 @@ export const getSobIdDisplayForDieDrawing = (jobSheet) => {
   return [...new Set(sobIds.map((val) => String(val).trim()).filter(Boolean))].join(", ") || "-";
 };
 
-export const getCoatingPlateSobIdDisplay = (jobSheet) => {
+/** The SOBs of a Job Sheet whose coating needs its own plate (the Coating master's setting: pass its coatings) */
+export const getCoatingPlateSobIdDisplay = (jobSheet, coatings = []) => {
   if (!jobSheet) return "-";
   const sobIds = [];
 
-  const isDripOff = (c) => {
-    if (!c) return false;
-    const name = (typeof c === "object" ? (c.name || c.coatingName || "") : String(c)).toLowerCase().replace(/\s+/g, "");
-    return name === "dripoff" || name === "drip-off";
-  };
+  const isDripOff = (c) => coatingNeedsPlate(coatings, c);
 
   // Check in artWorkDetails
   (jobSheet.artWorkDetails || []).forEach((detail) => {

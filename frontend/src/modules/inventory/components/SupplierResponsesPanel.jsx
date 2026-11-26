@@ -70,9 +70,10 @@ const waLine = (entry, shortDate) => {
 };
 import { useCustomToast } from "../../../hooks/useCustomToast";
 import { usePermission } from "../../../hooks/usePermission";
+import { companyTimeZone, zoneLabel } from "../../../utils/companyTime";
 
-const IST = new Intl.DateTimeFormat("en-IN", {
-  timeZone: "Asia/Kolkata",
+const IST = () => new Intl.DateTimeFormat("en-IN", {
+  timeZone: companyTimeZone(),
   day: "2-digit",
   month: "short",
   year: "numeric",
@@ -80,7 +81,7 @@ const IST = new Intl.DateTimeFormat("en-IN", {
   minute: "2-digit",
   hour12: true,
 });
-const ist = (v) => (v ? `${IST.format(new Date(v))} IST` : "-");
+const ist = (v) => (v ? `${IST().format(new Date(v))} ${zoneLabel()}` : "-");
 const inr = formatMoney;
 
 const timeLeft = (deadline, now) => {
@@ -293,7 +294,7 @@ export default function SupplierResponsesPanel({ rfq, readOnly = false, onEnterQ
   // "Lowest" = same rule as the comparison: the cheapest quote that prices every item (utils/quoteCompare.js)
   const quotesIn = suppliers.map((s) => (s.quoteId && typeof s.quoteId === "object" ? s.quoteId : null)).filter(Boolean);
   const lowestTotal = lowestCompleteTotal(quotesIn, rfq?.items || []);
-  const shortDate = (v) => ist(v).replace(/, \d{4}/, "").replace(" IST", "");
+  const shortDate = (v) => ist(v).replace(/, \d{4}/, "").replace(` ${zoneLabel()}`, "");
 
   return (
     <Box w="100%">

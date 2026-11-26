@@ -4,10 +4,10 @@ import { Principal } from '../../../core/authz/authz';
 import { DocumentService } from '../../../core/documents/documents.service';
 import type { Ctx } from '../../../db/db.service';
 import { DbService } from '../../../db/db.service';
-import { documents, floorPeople, jobCardPlanSteps, jobMaterialDemands, machines, salesOrderBookings, tools } from '../../../db/schema';
+import { documents, floorPeople, items, jobCardPlanSteps, jobMaterialDemands, machines, salesOrderBookings, tools } from '../../../db/schema';
 import { MrService } from '../../../modules/stock/mr.service';
 import { Auth, RequirePermission } from '../../../modules/auth/auth.guard';
-import { PlanStepInput, ProductionPlanService } from '../../../modules/manufacturing/production-plan.service';
+import { PlanJobInput, PlanStepInput, ProductionPlanService } from '../../../modules/manufacturing/production-plan.service';
 import { JOB_CARD } from '../../../modules/sales/order-flow-hooks';
 import { platformId, platformIds } from '../../compat-ids';
 import { CompatController, oldOk } from '../../compat-http';
@@ -44,6 +44,18 @@ export class CompatProductionPlanningController {
     return { mr: main ? { id: main.id, number: main.number, status: main.status } : null, demandStatus: demand?.status ?? null };
   }
 
+  /** The Job Card's own figures the page changed (owner 2026-11-23: the Job Card page merged into Production Planning); only those sent */
+  private async jobOf(ctx: Ctx, j: Row): Promise<PlanJobInput> {
+    const out: PlanJobInput = {};
+    if (j.paperItemId !== undefined) out.paperItemId = await platformId(ctx.tx, items, j.paperItemId, 'Paper not found');
+    if (j.paperCut !== undefined) out.paperCut = j.paperCut as number;
+    if (j.wastage !== undefined) out.wastage = j.wastage as number;
+    if (j.jobSize !== undefined) out.jobSize = j.jobSize as string | null;
+    if (j.notes !== undefined) out.notes = j.notes as string | null;
+    if (!blank(j.pressId)) out.pressId = await platformId(ctx.tx, machines, j.pressId, 'Machine not found');
+    return out;
+  }
+
   /** The step's ids from the screens' (a copied step's new:1 and a new process as they are) */
   private async stepOf(ctx: Ctx, s: Row): Promise<PlanStepInput> {
     const id = typeof s.id === 'string' && /^new:\d+$/.test(s.id) ? s.id : blank(s.id) ? null : await platformId(ctx.tx, jobCardPlanSteps, s.id, 'That step is not on this job (reload the page)');
@@ -68,7 +80,8 @@ export class CompatProductionPlanningController {
         // One at a time: the transaction's queries are not run side by side
         for (const s of body.steps as Row[]) steps.push(await this.stepOf(ctx, s ?? {}));
       }
-      const saved = await this.plans.save(ctx, cardId, { steps, reason: typeof body?.reason === 'string' ? body.reason : undefined });
+      const job = body?.job && typeof body.job === 'object' ? await this.jobOf(ctx, body.job as Row) : undefined;
+      const saved = await this.plans.save(ctx, cardId, { steps, job, reason: typeof body?.reason === 'string' ? body.reason : undefined });
       return { ...saved, ...(await this.material(ctx, cardId)) };
     });
     return oldOk(`${out.number}: production plan saved`, mongoIds(out));

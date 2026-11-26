@@ -1,10 +1,13 @@
+import { DEFAULT_PAYMENT_TERMS, DEFAULT_PAYMENT_TERMS_VALUE, QUOTE_VALIDITY_DAYS } from '../../../modules/purchasing/domain/payment-terms';
+import { SettingsService } from '../../../core/settings/settings.service';
+import { DEFAULT_GST } from '../../../modules/purchasing/domain/direct-po-rules';
 import { Body, Delete, Get, HttpCode, Inject, Param, Patch, Post, Put, Query } from '@nestjs/common';
 import { and, asc, desc, eq, inArray, isNull, sql } from 'drizzle-orm';
 import { assertCan, Principal } from '../../../core/authz/authz';
 import { hashOf } from '../../../core/links/secrets';
 import { Env, ENV } from '../../../config/env';
 import { Ctx, DbService } from '../../../db/db.service';
-import { localToday } from '../../../common/local-dates';
+import { localToday, DEFAULT_TIME_ZONE } from '../../../common/local-dates';
 import { companies, documents, items, materialRequisitions, mrLines, outboxEvents, quotes, rfqs, rfqSupplierLinks, suppliers } from '../../../db/schema';
 import { MAIL_TRANSPORT, MailTransport } from '../../../integration/mail/mail-transport';
 import { OutboundService } from '../../../integration/messaging/outbound.service';
@@ -29,20 +32,19 @@ type Body = Record<string, unknown>;
 type QuoteBodyLine = { rfqItemIndex?: unknown; rfqItemId?: unknown; quotedQty?: unknown; quantity?: unknown; unit?: unknown; rate?: unknown; gstPercent?: unknown; gstRate?: unknown; taxPercent?: unknown; discountPercent?: unknown; deliveryDays?: unknown; isAvailable?: unknown; itemName?: unknown };
 
 const plural = (n: number, word = 'supplier') => `${n} ${word}${n === 1 ? '' : 's'}`;
-/** The current app's quote GST when the line gives none (vendorQuote.model items.gstPercent default) */
-const DEFAULT_GST = 18;
 
 /**
  * A quote line's GST %: the screens send gstPercent; gstRate (the item master's name) and taxPercent (the PO form's)
  * are taken as the same. Given but not a number, or given twice as different figures, it is refused: a GST given is
  * never replaced by the default, which is only for a line that gives none
  */
-export const quoteGstOf = (item: { gstPercent?: unknown; gstRate?: unknown; taxPercent?: unknown }, at: string): number => {
+export const quoteGstOf = (item: { gstPercent?: unknown; gstRate?: unknown; taxPercent?: unknown }, at: string, whenNone: number): number => {
   const given = (['gstPercent', 'gstRate', 'taxPercent'] as const).filter((k) => num(item[k]) !== undefined).map((k) => ({ k, v: num(item[k]) as number }));
   const bad = given.find((g) => !Number.isFinite(g.v));
   if (bad) throw new CompatError(400, `${at}: the GST % is to be a number (given ${bad.k} ${JSON.stringify(item[bad.k])})`);
   if (new Set(given.map((g) => g.v)).size > 1) throw new CompatError(400, `${at}: two different GST % given (${given.map((g) => `${g.k} ${g.v}`).join(', ')}): give one`);
-  return given[0]?.v ?? DEFAULT_GST;
+  // None given: the item's own GST rate, else the company's setting (owner 2026-11-22: was a typed 18)
+  return given[0]?.v ?? whenNone;
 };
 const WAITING_PAGE = 200;
 
@@ -68,6 +70,7 @@ export class CompatRfqController {
     private readonly outbound: OutboundService,
     @Inject(MAIL_TRANSPORT) private readonly mail: MailTransport,
     @Inject(ENV) private readonly env: Env,
+    private readonly settings: SettingsService,
   ) {}
 
   private async owned(ctx: Ctx, who: Principal, id: unknown, permission: string) {
@@ -175,10 +178,14 @@ export class CompatRfqController {
   }
 
   /** The current quote lines ({ rfqItemIndex, quotedQty, unit, rate, gstPercent … }) as the platform's (by RFQ line id) */
-  private quoteLines(rfq: Awaited<ReturnType<RfqService['get']>>, list: unknown) {
+  private async quoteLines(ctx: Ctx, rfq: Awaited<ReturnType<RfqService['get']>>, list: unknown) {
     if (!Array.isArray(list) || !list.length) throw new CompatError(400, 'At least one item is required');
     const lines: QuoteInput['lines'] = [];
     const named: { itemName: string; quantity: number; unit: string }[] = [];
+    // A line with no GST: its item's GST rate, else the purchasing setting (purchasing.default_gst_percent)
+    const fallbackGst = (await this.settings.get<number>(ctx, DEFAULT_GST, { companyId: rfq.companyId, plantId: rfq.plantId })).value;
+    const itemGst = new Map((await ctx.tx.select({ id: items.id, gstRate: items.gstRate }).from(items).where(inArray(items.id, [...new Set(rfq.lines.map((l) => l.itemId))])))
+      .map((r) => [r.id, r.gstRate === null ? null : Number(r.gstRate)]));
     (list as QuoteBodyLine[]).forEach((item, position) => {
       // By the RFQ line's id (the quote form sends it), else its index, else the position
       const byId = refId(item.rfqItemId) ? rfq.lines.findIndex((l) => L(l.id) === String(refId(item.rfqItemId)).toLowerCase() || l.id === refId(item.rfqItemId)) : -1;
@@ -188,7 +195,7 @@ export class CompatRfqController {
       const quantity = num(item.quotedQty ?? item.quantity);
       if (item.isAvailable === false || !(Number(quantity) > 0)) return;
       lines.push({
-        rfqLineId: line.id, quantity, uom: sameCountUnit(text(item.unit), line.askedUom) ?? line.askedUom, rate: Number(item.rate), gstPercent: quoteGstOf(item, line.itemName),
+        rfqLineId: line.id, quantity, uom: sameCountUnit(text(item.unit), line.askedUom) ?? line.askedUom, rate: Number(item.rate), gstPercent: quoteGstOf(item, line.itemName, itemGst.get(line.itemId) ?? fallbackGst),
         ...(num(item.discountPercent) !== undefined ? { discountPercent: num(item.discountPercent) } : {}), ...(num(item.deliveryDays) !== undefined ? { deliveryDays: num(item.deliveryDays) } : {}),
       });
       named.push({ itemName: line.itemName, quantity: line.askedQuantity, unit: line.askedUom });
@@ -218,7 +225,7 @@ export class CompatRfqController {
       if (removed) throw new CompatError(400, 'This quotation was removed: enter a new one for the supplier');
       const current = rfq.quotes.find((q) => q.supplierId === supplierId && q.status === 'current');
       if (!current) throw new CompatError(404, 'Supplier quote not found');
-      const given = body.items !== undefined ? this.quoteLines(rfq, body.items) : null;
+      const given = body.items !== undefined ? await this.quoteLines(ctx, rfq, body.items) : null;
       const lines = given?.lines ?? current.lines.map((l) => ({ rfqLineId: l.rfqLineId, quantity: l.quantity, uom: l.uom, rate: l.rate, gstPercent: l.gstPercent, discountPercent: l.discountPercent ?? 0, deliveryDays: l.deliveryDays ?? undefined }));
       const named = given?.named ?? current.lines.map((l) => { const rl = rfq.lines.find((x) => x.id === l.rfqLineId); return { itemName: rl?.itemName ?? '', quantity: rl?.askedQuantity ?? 0, unit: rl?.askedUom ?? '' }; });
       const input: QuoteInput = {
@@ -303,10 +310,13 @@ export class CompatRfqController {
       const ids = (Array.isArray(body.suppliers) ? body.suppliers : []).map((s) => refId((s as Body)?.supplier ?? s));
       input.suppliers = await platformIds(ctx.tx, suppliers, ids, 'Supplier not found');
     }
-    if (creating || body.paymentTerms !== undefined) input.paymentTerms = (text(body.paymentTerms) ?? (creating ? 'net_30' : null));
+    // A new RFQ with no terms or validity given: the plant's settings (owner 2026-11-22: were a typed net_30 and 30 days)
+    const at = input.plantId ? { plantId: input.plantId } : {};
+    if (creating || body.paymentTerms !== undefined) input.paymentTerms = (text(body.paymentTerms) ?? (creating ? (await this.settings.get<string>(ctx, DEFAULT_PAYMENT_TERMS, at)).value || DEFAULT_PAYMENT_TERMS_VALUE : null));
     if (body.deliveryTerms !== undefined) input.deliveryTerms = text(body.deliveryTerms) ?? null;
     if (body.validUntil !== undefined) input.quoteDeadline = dayOf(body.validUntil);
     if (body.quotationValidity !== undefined) input.validityDays = num(body.quotationValidity) ?? null;
+    else if (creating) input.validityDays = (await this.settings.get<number>(ctx, QUOTE_VALIDITY_DAYS, at)).value ?? null;
     if (body.remarks !== undefined || body.specialInstructions !== undefined) input.remarks = [text(body.remarks), text(body.specialInstructions)].filter(Boolean).join('\n') || null;
     return { input, named };
   }
@@ -589,7 +599,7 @@ export class CompatRfqController {
       const supplierId = await idIn(ctx.tx, suppliers, body.supplier, 'Supplier is not in the RFQ supplier list');
       if (!rfq.suppliers.some((s) => s.supplierId === supplierId)) throw new CompatError(400, 'Supplier is not in the RFQ supplier list');
       if (!body.validUntil) throw new CompatError(400, 'Quote valid until date is required');
-      const { lines, named } = this.quoteLines(rfq, body.items);
+      const { lines, named } = await this.quoteLines(ctx, rfq, body.items);
       const input: QuoteInput = {
         supplierId, validUntil: dayOf(body.validUntil) as string, lines,
         ...(num(body.freightCharges) !== undefined ? { freightCharges: num(body.freightCharges) } : {}), ...(num(body.packingCharges) !== undefined ? { packingCharges: num(body.packingCharges) } : {}),
@@ -601,7 +611,7 @@ export class CompatRfqController {
       // Already past its validity when entered: recorded (the supplier's real offer) with the current app's warning
       const [c] = await ctx.tx.select({ timeZone: companies.timeZone }).from(companies).where(eq(companies.id, rfq.companyId));
       const day = input.validUntil;
-      const warning = day < localToday(c?.timeZone ?? 'Asia/Kolkata')
+      const warning = day < localToday(c?.timeZone ?? DEFAULT_TIME_ZONE)
         ? `${quote?.quoteNumber ?? 'The quotation'} is already past its validity (valid until ${new Date(`${day}T00:00:00Z`).toLocaleDateString('en-IN', { timeZone: 'UTC' })}): it cannot be awarded until the supplier extends it.`
         : undefined;
       return { rfq: doc, quote, ...(warning ? { warning } : {}) };

@@ -1,12 +1,15 @@
 import { Body, Get, HttpCode, Param, Post, Put, Query, Res, StreamableFile } from '@nestjs/common';
+import { sql } from 'drizzle-orm';
 import type { Response } from 'express';
 import { assertCan, Principal, scopesFor } from '../../../core/authz/authz';
 import { DocumentService } from '../../../core/documents/documents.service';
 import { Ctx, DbService } from '../../../db/db.service';
-import { clients, shippingLabels } from '../../../db/schema';
+import { clients, dispatchLines, products, shippingLabels } from '../../../db/schema';
 import { Auth, RequirePermission } from '../../../modules/auth/auth.guard';
 import { DispatchInput, DispatchLineInput, DispatchService, DSP } from '../../../modules/dispatch/dispatch.service';
 import { ShippingLabelInput, ShippingLabelService } from '../../../modules/dispatch/shipping-label.service';
+import { CRT, CustomerReturnService } from '../../../modules/dispatch/customer-return.service';
+import { activeReasonsOf } from '../../../modules/masters/reason-views';
 import { ClientsService } from '../../../modules/masters/clients.service';
 import { OrdersService } from '../../../modules/sales/orders.service';
 import { SobService } from '../../../modules/sales/sob.service';
@@ -22,6 +25,8 @@ type Body = Record<string, unknown>;
 
 const DISPATCH_READ = 'dispatch_read';
 const DISPATCH_CREATE = 'dispatch_create';
+/** A dispatch cancelled (its delivery reversed, its order open for dispatch again): the _delete right, as the platform's */
+const DISPATCH_CANCEL = 'dispatch_delete';
 const LABEL_READ = 'shippingLabel_read';
 const LABEL_CREATE = 'shippingLabel_create';
 const LABEL_UPDATE = 'shippingLabel_update';
@@ -61,6 +66,7 @@ export class CompatDispatchController {
     private readonly orders: OrdersService,
     private readonly sobs: SobService,
     private readonly clients: ClientsService,
+    private readonly returns: CustomerReturnService,
   ) {}
 
   /** Dispatches with their lines, in the current shape; each line's order quantity (the list's orderTotalQty) */
@@ -88,11 +94,85 @@ export class CompatDispatchController {
     return oldOk('Dispatches fetched successfully', mongoIds(page));
   }
 
+  /**
+   * An SOB's order's usable finished goods by batch (?sobNo=): what a dispatch line may choose to send (owner 2026-11-22). Declared before
+   * ':id' (2026-11-26: after it, ':id' took 'fg-lots' and the screen got "Dispatch record not found")
+   */
+  @Get('fg-lots')
+  @RequirePermission(DISPATCH_READ)
+  async fgLots(@Auth() who: Principal, @Query('sobNo') sobNo: string) {
+    const out = await readAs(this.db, who, async (ctx) => {
+      const no = trimmed(sobNo);
+      if (!no) return [];
+      const orderId = await this.orderOfSob(ctx, no, 1);
+      const rows = (await ctx.tx.execute<{ batch: string; quantity: string }>(sql`
+        select b.batch, sum(b.quantity) as quantity from stock_balances b join storage_locations l on l.id = b.storage_location_id
+        where l.kind = 'fg' and b.special_stock = 'order' and b.special_ref = ${orderId} and b.stock_type = 'unrestricted' and b.quantity > 0
+        group by b.batch order by b.batch`)).rows;
+      return rows.map((r) => ({ batch: r.batch, quantity: Math.floor(Number(r.quantity)) }));
+    });
+    return oldOk('Usable finished goods by batch', out);
+  }
+
   @Get(':id')
   @RequirePermission(DISPATCH_READ)
   async get(@Auth() who: Principal, @Param('id') id: string) {
     const [d] = await readAs(this.db, who, async (ctx) => this.oldDispatches(ctx, [await ownedDoc(this.docs, ctx, who, id, DSP, DISPATCH_READ, 'Dispatch record not found')]));
     return oldOk('Dispatch fetched successfully', mongoIds(d));
+  }
+
+  /**
+   * Cancelled with a reason (owner 2026-11-22: the screens had no way; the platform's route had it): its pieces come back
+   * into the finished goods store, its order is open for dispatch again
+   */
+  @Post(':id/cancel')
+  @HttpCode(200)
+  @RequirePermission(DISPATCH_CANCEL)
+  async cancel(@Auth() who: Principal, @Param('id') id: string, @Body() body: Body) {
+    const reason = textOf(body?.reason).trim();
+    if (reason.length < 5) throw new CompatError(400, 'Say why the dispatch is cancelled (at least 5 characters)');
+    const [d] = await runAs(this.db, who, async (ctx) => {
+      const uuid = await ownedDoc(this.docs, ctx, who, id, DSP, DISPATCH_CANCEL, 'Dispatch record not found');
+      await this.dispatches.cancel(ctx, uuid, reason);
+      return this.oldDispatches(ctx, [uuid]);
+    });
+    return oldOk('Dispatch cancelled', mongoIds(d));
+  }
+
+  /** What a dispatch's lines sent and what came back of them, its returns, and the reasons a return takes (owner 2026-11-22) */
+  @Get(':id/returns')
+  @RequirePermission(DISPATCH_READ)
+  async returnsOf(@Auth() who: Principal, @Param('id') id: string) {
+    const out = await readAs(this.db, who, async (ctx) => ({
+      ...(await this.returns.returnable(ctx, await ownedDoc(this.docs, ctx, who, id, DSP, DISPATCH_READ, 'Dispatch record not found'))),
+      reasons: (await activeReasonsOf(ctx, 'customer_return')).map((r) => ({ code: r.code, label: r.label, needsNote: r.needsNote })),
+    }));
+    return oldOk('Returns of the dispatch', mongoIds(out));
+  }
+
+  /** A customer's return against it: { returnDate?, reasonCode, note?, lines: [{ lineId, quantity }] } */
+  @Post(':id/returns')
+  @HttpCode(201)
+  @RequirePermission('customerReturn_create')
+  async returnTo(@Auth() who: Principal, @Param('id') id: string, @Body() body: Body) {
+    const done = await runAs(this.db, who, async (ctx) => {
+      const uuid = await ownedDoc(this.docs, ctx, who, id, DSP, 'customerReturn_create', 'Dispatch record not found');
+      const lines = Array.isArray(body?.lines) ? body.lines as Record<string, unknown>[] : [];
+      return this.returns.create(ctx, uuid, {
+        returnDate: textOf(body?.returnDate) || null, reasonCode: textOf(body?.reasonCode) || null, note: textOf(body?.note) || null,
+        lines: await Promise.all(lines.map(async (l) => ({ lineId: await platformId(ctx.tx, dispatchLines, l.lineId, 'Line not found'), quantity: Number(l.quantity) }))),
+      });
+    });
+    return oldOk(`${done.number}: ${done.quantity} back from the customer`, mongoIds(done));
+  }
+
+  /** A return cancelled: { reason } */
+  @Post('returns/:id/cancel')
+  @HttpCode(200)
+  @RequirePermission('customerReturn_create')
+  async cancelReturn(@Auth() who: Principal, @Param('id') id: string, @Body() body: Body) {
+    const done = await runAs(this.db, who, async (ctx) => this.returns.cancel(ctx, await ownedDoc(this.docs, ctx, who, id, CRT, 'customerReturn_create', 'Customer Return not found'), textOf(body?.reason)));
+    return oldOk(`${done.number} is cancelled`, mongoIds(done));
   }
 
   /** The SOB numbered `sobNo` (not cancelled): its order */
@@ -130,7 +210,9 @@ export class CompatDispatchController {
         if (!b) throw new CompatError(400, `Line ${i + 1}: batch ${batchNo} is not one of ${o.number}'s`);
         batchId = b.id;
       }
-      lines.push({ orderId, batchId, dispatchQty: qty as number });
+      // The finished goods batch to send (owner 2026-11-22: the job's batch; none: the oldest first)
+      const fgBatch = trimmed(l?.fgBatch);
+      lines.push({ orderId, batchId, dispatchQty: qty as number, fgBatch: fgBatch && fgBatch !== '-' ? fgBatch : null });
     }
     const named = await this.clientNamed(ctx, trimmed(body.client));
     const clientId = named ?? (lines[0] ? (await order(lines[0].orderId as string)).clientId : undefined);
@@ -179,6 +261,12 @@ const labelInput = (body: Body): ShippingLabelInput => {
   if (typeof out.senderCompanyName === 'string' && !out.senderCompanyName.trim()) delete out.senderCompanyName;
   return out as ShippingLabelInput;
 };
+
+/** The receiver's client and the product as the form sends them (legacy ids), only those given (owner 2026-11-21) */
+const labelIds = async (ctx: Ctx, b: Body) => ({
+  ...(b?.client !== undefined ? { clientId: b.client ? await platformId(ctx.tx, clients, b.client, 'Client not found') : null } : {}),
+  ...(b?.product !== undefined ? { productId: b.product ? await platformId(ctx.tx, products, b.product, 'Product not found') : null } : {}),
+});
 
 /** The label's PDF as the current app streams it (attachment, its file name) */
 const pdfFile = (res: Response, file: { fileName: string; content: Buffer }, extra: Record<string, string> = {}) => {
@@ -259,7 +347,7 @@ export class CompatShippingLabelController {
     }
     const made = await runAs(this.db, who, async (ctx) => {
       const plantId = await plantFor(ctx, who, LABEL_CREATE, b.plantId);
-      const l = await this.labels.create(ctx, { ...labelInput(b), plantId }, (org) => assertCan(who, LABEL_CREATE, org, 'make shipping labels for this plant'));
+      const l = await this.labels.create(ctx, { ...labelInput(b), ...(await labelIds(ctx, b)), plantId }, (org) => assertCan(who, LABEL_CREATE, org, 'make shipping labels for this plant'));
       return { doc: await this.oldOne(ctx, l), pdf: textOf(download) === 'true' ? await this.labels.pdf(ctx, l.id) : null };
     });
     // With ?download=true the current app streams the PDF (200) with the new label's id in a header
@@ -274,7 +362,7 @@ export class CompatShippingLabelController {
   async update(@Auth() who: Principal, @Param('id') id: string, @Body() body: Body, @Query('download') download: unknown, @Res({ passthrough: true }) res: Response) {
     const done = await runAs(this.db, who, async (ctx) => {
       const before = await this.owned(ctx, who, id, LABEL_UPDATE);
-      const l = await this.labels.update(ctx, before.id, labelInput(body || {}));
+      const l = await this.labels.update(ctx, before.id, { ...labelInput(body || {}), ...(await labelIds(ctx, body || {})) });
       return { doc: await this.oldOne(ctx, l), pdf: textOf(download) === 'true' ? await this.labels.pdf(ctx, l.id) : null };
     });
     if (done.pdf) return pdfFile(res, done.pdf);

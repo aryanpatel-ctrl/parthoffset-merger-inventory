@@ -23,9 +23,12 @@ const TABS = {
   inactive: { label: "Inactive", color: "#4A5568", statuses: ["inactive"] },
 };
 const stateOf = (r) => (r.status === 1 ? "active" : "inactive");
+/** The documents a reason is for, in words; none: every one */
+const documentWords = (appliesTo, documents) => (appliesTo?.length ? appliesTo.map((v) => documents.find((d) => d.value === v)?.label || v).join(", ") : "Every document");
 
 /**
- * The reasons an entry gives: per kind a code, its words, and whether the entry must add a note. The whole company's.
+ * The reasons an entry gives: per kind a code, its words, whether the entry must add a note or name who, and the
+ * documents it is offered on (owner 2026-11-21: every reason list a form offers is here, none typed in the code). The whole company's.
  * The Job Sheet Preparation list (owner 2026-11-17): the kind on the left (as Job Sheet's All Categories), the search
  * box, the tabs, and each row's Actions: View (the reason, read only) and Edit (its form); Deactivate / Activate beside them
  */
@@ -39,12 +42,14 @@ export default function Reasons() {
   const [tab, setTab] = useState("active");
   const [reload, setReload] = useState(0);
   const [kinds, setKinds] = useState([]);
+  // The documents a reason can be limited to (a cancel reason: an order's, a PO's …)
+  const [documents, setDocuments] = useState([]);
   const [kind, setKind] = useState("");
   const [form, setForm] = useState(null);
   const [saving, setSaving] = useState(false);
 
   useEffect(() => {
-    apiClient.get(`${PATH}/options`).then((res) => setKinds(res.data.kinds)).catch((err) => showError("Error", err.message || "Could not load the reason kinds"));
+    apiClient.get(`${PATH}/options`).then((res) => { setKinds(res.data.kinds); setDocuments(res.data.documents || []); }).catch((err) => showError("Error", err.message || "Could not load the reason kinds"));
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
@@ -66,8 +71,9 @@ export default function Reasons() {
     const { id, was, ...v } = form;
     if (!id) return send(() => apiClient.post(PATH, v), (r) => `Reason ${r.code} saved`);
     // Nothing changed: nothing to save, and no word of a save
-    if (v.label.trim() === was.label && v.needsNote === was.needsNote) return setForm(null);
-    return send(() => apiClient.put(`${PATH}/${id}`, { label: v.label, needsNote: v.needsNote }), (r) => `Reason ${r.code} saved`);
+    const sameDocuments = [...v.appliesTo].sort().join() === [...(was.appliesTo || [])].sort().join();
+    if (v.label.trim() === was.label && v.needsNote === was.needsNote && v.needsPerson === !!was.needsPerson && sameDocuments) return setForm(null);
+    return send(() => apiClient.put(`${PATH}/${id}`, { label: v.label, needsNote: v.needsNote, needsPerson: v.needsPerson, appliesTo: v.appliesTo }), (r) => `Reason ${r.code} saved`);
   };
   const setStatus = (r, status) => send(() => apiClient.post(`${PATH}/${r._id}/status`, { status }), (saved) => `${saved.code} ${saved.status ? "is active" : "is inactive"}`);
 
@@ -90,6 +96,7 @@ export default function Reasons() {
           { name: "Code", value: "code", render: (r) => <Text as="span" fontWeight="semibold">{r.code}</Text> },
           { name: "Reason", value: "label", render: (r) => <Text as="span" noOfLines={1} maxW="20rem">{r.label}</Text> },
           { name: "Note needed", value: "needsNote", render: (r) => (r.needsNote ? "Yes" : "No") },
+          { name: "For documents", value: "appliesTo", render: (r) => <Text as="span" noOfLines={1} maxW="14rem">{documentWords(r.appliesTo, documents)}</Text> },
           { name: "Reason Status", value: "status", render: (r) => <StatusBadge tabs={TABS} status={stateOf(r)} /> },
         ]}
         extraButtonsLeft={
@@ -100,9 +107,9 @@ export default function Reasons() {
         }
         extraButtons={<StatusTabs tabs={TABS} tab={tab} onTab={setTab} testId="reasons-tabs" />}
         createPermission={mayAdd}
-        onCreateClick={() => setForm({ kind: "", code: "", label: "", needsNote: false })}
+        onCreateClick={() => setForm({ kind: kind || "", code: "", label: "", needsNote: false, needsPerson: false, appliesTo: [] })}
         updatePermission={mayChange}
-        onEditClick={(r) => setForm({ id: r._id, kindLabel: r.kindLabel, code: r.code, label: r.label, needsNote: r.needsNote, was: r })}
+        onEditClick={(r) => setForm({ id: r._id, kindLabel: r.kindLabel, code: r.code, label: r.label, needsNote: r.needsNote, needsPerson: !!r.needsPerson, appliesTo: r.appliesTo || [], was: r })}
         deletePermission={false}
         viewPermission
         actionsWidth={mayChange ? "160px" : null}
@@ -112,7 +119,7 @@ export default function Reasons() {
         moduleName="reasons"
       />
 
-      <Modal isOpen={!!form} onClose={() => setForm(null)}>
+      <Modal isOpen={!!form} onClose={() => setForm(null)} size="lg">
         <ModalOverlay />
         {form && (
           <ModalContent>
@@ -134,6 +141,17 @@ export default function Reasons() {
                 )}
                 <FormControl><CustomFormLabel>Reason</CustomFormLabel><Input size="sm" aria-label="Reason" value={form.label} onChange={(e) => set("label", e.target.value)} /></FormControl>
                 <Checkbox size="sm" isChecked={form.needsNote} onChange={(e) => set("needsNote", e.target.checked)}>The entry must add a note</Checkbox>
+                <Checkbox size="sm" isChecked={form.needsPerson} onChange={(e) => set("needsPerson", e.target.checked)}>The entry must name who (a user is chosen with it)</Checkbox>
+                <FormControl>
+                  <CustomFormLabel>For documents</CustomFormLabel>
+                  <Text fontSize="xs" color="gray.600" mb={1}>None ticked: offered on every document. &quot;Any other document&quot;: on those with no reasons of their own.</Text>
+                  <SimpleGrid columns={2} spacingX={3} spacingY={1} data-testid="reason-documents">
+                    {documents.map((d) => (
+                      <Checkbox key={d.value} size="sm" isChecked={form.appliesTo.includes(d.value)}
+                        onChange={(e) => set("appliesTo", e.target.checked ? [...form.appliesTo, d.value] : form.appliesTo.filter((x) => x !== d.value))}>{d.label}</Checkbox>
+                    ))}
+                  </SimpleGrid>
+                </FormControl>
               </SimpleGrid>
             </ModalBody>
             <ModalFooter><CustomButton onClick={save} isLoading={saving} style={main}>Save</CustomButton></ModalFooter>

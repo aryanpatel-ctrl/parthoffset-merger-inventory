@@ -1,4 +1,5 @@
 import { useState, useEffect, useMemo, useCallback } from "react";
+import { useMayEditCompleted } from "../../../../shared/roleRules";
 import { HStack, Select, Button, IconButton, Tooltip, Modal, ModalOverlay, ModalContent, ModalHeader, ModalCloseButton, ModalBody, Text } from "@chakra-ui/react";
 import { BiRevision, BiPlus } from "react-icons/bi";
 import { useUser } from "../../../../Admin/context/UserContext";
@@ -11,15 +12,10 @@ import { capitalizeStatus } from "../../../../utils";
 const serverUrl = import.meta.env.VITE_SERVER_URL;
 
 export default function SalesOrderBooking() {
-  const { permission, isSuperAdmin, user } = useUser();
+  const { permission } = useUser();
 
-  const isAdminOrSuperAdmin = useMemo(() => {
-    if (isSuperAdmin) return true;
-    return user?.roles?.some(role => {
-      const name = typeof role === "object" ? role?.roleName : role;
-      return name && (name.toLowerCase().includes("admin") || name.toLowerCase().includes("super admin"));
-    });
-  }, [user, isSuperAdmin]);
+  // Owner 2026-11-21: a completed document is changed by who holds completedOrder_edit (never a role's name)
+  const isAdminOrSuperAdmin = useMayEditCompleted("order");
 
   const disableEditCondition = useCallback((row) => {
     const isComplete = ["complete", "done", "Done", "Complete"].includes(row?.salesOrderBookingStatus);

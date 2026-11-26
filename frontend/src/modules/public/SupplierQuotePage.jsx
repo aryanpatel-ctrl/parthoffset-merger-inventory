@@ -23,8 +23,6 @@ const API = (() => {
     return "";
   }
 })();
-// The rate slabs the server accepts (core/tax/gst-rates.ts)
-const GST_RATES = [0, 0.25, 3, 5, 12, 18, 28, 40];
 const money = (n) => `₹${Number(n || 0).toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 const qty = (n) => Number(n || 0).toLocaleString("en-IN", { maximumFractionDigits: 3 });
 const day = (iso) => (iso ? new Date(`${String(iso).slice(0, 10)}T00:00:00`).toLocaleDateString("en-GB", { day: "2-digit", month: "short", year: "numeric" }) : "-");
@@ -53,7 +51,8 @@ export default function SupplierQuotePage() {
   const [declining, setDeclining] = useState(false);
   const [declineReason, setDeclineReason] = useState("");
 
-  // The form from the page: the sent quote's figures, or a fresh one (asked quantity, GST 18 %, 7 days, valid 30 days)
+  // The form from the page: the sent quote's figures, or a fresh one (asked quantity, the line's GST, the factory's usual
+  // days to deliver and to stay valid: p.defaults, its settings)
   const fill = useCallback((p) => {
     const q = p.quote;
     const byLine = new Map((q?.lines || []).map((l) => [l.rfqLineId, l]));
@@ -62,11 +61,11 @@ export default function SupplierQuotePage() {
       return {
         rfqLineId: l.rfqLineId, available: q ? !!mine : true,
         quantity: String(mine?.quantity ?? l.quantity), rate: mine ? String(mine.rate) : "",
-        gstPercent: String(mine?.gstPercent ?? (p.gst?.chargesGst === false ? 0 : 18)), deliveryDays: String(mine?.deliveryDays ?? 7),
+        gstPercent: String(mine?.gstPercent ?? (p.gst?.chargesGst === false ? 0 : l.gstPercent ?? "")), deliveryDays: String(mine?.deliveryDays ?? p.defaults?.deliveryDays ?? ""),
       };
     }));
     setHead({
-      validUntil: q?.validUntil ? String(q.validUntil).slice(0, 10) : addDays(Number(p.rfq.validityDays) || 30),
+      validUntil: q?.validUntil ? String(q.validUntil).slice(0, 10) : (Number(p.rfq.validityDays) || Number(p.defaults?.validityDays) ? addDays(Number(p.rfq.validityDays) || Number(p.defaults?.validityDays)) : ""),
       freightCharges: q?.freightCharges ? String(q.freightCharges) : "", packingCharges: q?.packingCharges ? String(q.packingCharges) : "",
       otherCharges: q?.otherCharges ? String(q.otherCharges) : "", contactName: q?.contactName || "",
     });
@@ -215,7 +214,7 @@ export default function SupplierQuotePage() {
                     {chargesGst && (
                       <Td>
                         <Select size="sm" w="90px" value={f.gstPercent} isDisabled={readOnly || !f.available} aria-label={`GST ${l.itemName}`} onChange={(e) => setLine(i, { gstPercent: e.target.value })}>
-                          {GST_RATES.map((r) => <option key={r} value={r}>{r}%</option>)}
+                          {(page?.gst?.rates || []).map((r) => <option key={r} value={r}>{r}%</option>)}
                         </Select>
                       </Td>
                     )}
@@ -257,7 +256,7 @@ export default function SupplierQuotePage() {
                     <FormControl>
                       <FormLabel fontSize="xs" mb={1}>GST %</FormLabel>
                       <Select size="sm" value={f.gstPercent} isDisabled={readOnly || !f.available} onChange={(e) => setLine(i, { gstPercent: e.target.value })}>
-                        {GST_RATES.map((r) => <option key={r} value={r}>{r}%</option>)}
+                        {(page?.gst?.rates || []).map((r) => <option key={r} value={r}>{r}%</option>)}
                       </Select>
                     </FormControl>
                   )}
@@ -349,7 +348,7 @@ function Shell({ company, children }) {
           <HStack spacing={3}>
             <img src={logo} alt="" style={{ height: 34 }} />
             <Box>
-              <Heading size="sm" color="#275B9B">{company?.legalName || company?.name || "Parth Offset"}</Heading>
+              <Heading size="sm" color="#275B9B">{company?.legalName || company?.name || ""}</Heading>
               {company?.gstin && <Text fontSize="xs" color="gray.500">GSTIN {company.gstin}</Text>}
             </Box>
           </HStack>

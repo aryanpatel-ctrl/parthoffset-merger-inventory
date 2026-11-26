@@ -20,7 +20,7 @@ import { PoProposalService } from '../../../modules/purchasing/po-proposal.servi
 import { MrService } from '../../../modules/stock/mr.service';
 import { ItemsService } from '../../../modules/masters/items.service';
 import { PurchasingListsService } from '../../../modules/purchasing/purchasing-lists.service';
-import { localToday } from '../../../common/local-dates';
+import { localToday, DEFAULT_TIME_ZONE } from '../../../common/local-dates';
 import { overdueOf, stillDue } from '../../../modules/purchasing/domain/po-receipt-rules';
 import { PoService } from '../../../modules/purchasing/po.service';
 import { scopeOfAny } from '../../../core/authz/data-scope';
@@ -157,7 +157,7 @@ export class CompatPoController {
       openGrns: new Map(openGrns.map((r) => [r.po_line_id, { quantity: Number(r.q), numbers: r.numbers }])),
       createdBy: person(users, head?.createdBy), createdAt: head?.createdAt ?? null, updatedAt: head?.updatedAt ?? null, heldBy: person(users, po.heldBy),
       cancelled: cancel ? { by: person(users, cancel.userId), at: cancel.at, reason: cancel.reason } : null,
-      overdue: overdueOf(po, stillDue(po.lines).length, localToday(c?.timeZone ?? 'Asia/Kolkata')),
+      overdue: overdueOf(po, stillDue(po.lines).length, localToday(c?.timeZone ?? DEFAULT_TIME_ZONE)),
       messages,
       versions: await this.pos.versions(ctx, po.id),
       // The delivery reminders (its change documents), as the current app's communicationLog delivery_reminder_*

@@ -14,16 +14,16 @@ import { useFormData } from "../../../../hooks/useFormData";
 import { useFormSubmit } from "../../../../hooks/useFormSubmit";
 import { useFormValidation } from "../../../../hooks/useFormValidation";
 import { required, maxLength, custom, noEmoji } from "../../../../utils/validationRules";
+import useInventoryEnums from "../../../inventory/hooks/useInventoryEnums";
 
-// The units the server keeps stock and purchases in (an ink or chemical is counted in one of the first five)
-const UNITS = ["Sheets", "Ream", "Kg", "g", "Ltr", "ml", "Nos", "Pcs", "Box", "Pkt", "Roll", "Mtr", "Sqm", "Set"];
-const SYMBOLS = ["Kg", "Ltr", "g", "ml", "Nos"];
-// Older records may carry the older spellings (Liter, Gram, ML): shown as the server's unit
+// Older records may carry the older spellings (Liter, Gram, ML): shown as the server's unit; the units offered are the
+// server's (owner 2026-11-22: never typed here)
 const SERVER_UNIT = { liter: "Ltr", litre: "Ltr", gram: "g", ml: "ml" };
 const asServerUnit = (u) => (u ? (SERVER_UNIT[String(u).toLowerCase()] || u) : u);
-const unitOptions = (list, current) => (current && !list.some((u) => u.toLowerCase() === String(current).toLowerCase()) ? [...list, current] : list);
 
 export default function InkAndChemicalUpdateForm({ id: propId, isReadOnly = false, onClose }) {
+  // The units: the server's lists (owner 2026-11-22: the form offered Liter and Gram, which the server refuses)
+  const { unitOptions } = useInventoryEnums();
   const {
     id,
     navigate,
@@ -221,11 +221,12 @@ export default function InkAndChemicalUpdateForm({ id: propId, isReadOnly = fals
               <CustomFormLabel>Stock Unit</CustomFormLabel>
               <CustomSelect
                 placeholder="Same as unit symbol (e.g. Kg)"
+                aria-label="Stock Unit"
                 value={inkAndChemical.stockUom || ""}
                 isReadOnly={isReadOnly}
                 onChange={(e) => { setField("stockUom", e.target.value); clearField("purchaseUoms"); }}
               >
-                {unitOptions(UNITS, inkAndChemical.stockUom).map((u) => <option key={u} value={u}>{u}</option>)}
+                {unitOptions("ink", inkAndChemical.stockUom).map((u) => <option key={u.value} value={u.value}>{u.label}</option>)}
               </CustomSelect>
             </FormControl>
             <FormControl gridColumn={{ base: "span 1", md: "span 2" }} isInvalid={mergedErrors.purchaseUoms}>
@@ -234,12 +235,13 @@ export default function InkAndChemicalUpdateForm({ id: propId, isReadOnly = fals
                 <HStack key={idx} spacing={2} mb={1}>
                   <CustomSelect
                     placeholder="Unit, e.g. Pkt"
+                    aria-label="Purchase unit"
                     value={row.uom || ""}
                     isReadOnly={isReadOnly}
                     onChange={(e) => setField("purchaseUoms", inkAndChemical.purchaseUoms.map((r, k) => (k === idx ? { ...r, uom: e.target.value } : r)))}
                     w="140px"
                   >
-                    {unitOptions(UNITS, row.uom).map((u) => <option key={u} value={u}>{u}</option>)}
+                    {unitOptions("other", row.uom).map((u) => <option key={u.value} value={u.value}>{u.label}</option>)}
                   </CustomSelect>
                   <CustomInput
                     type="number"
@@ -283,7 +285,8 @@ export default function InkAndChemicalUpdateForm({ id: propId, isReadOnly = fals
                 isReadOnly={isReadOnly}
                 onChange={(e) => setField("unitSymbol", e.target.value)}
               >
-                {unitOptions(SYMBOLS, inkAndChemical.unitSymbol).map((u) => <option key={u} value={u}>{u}</option>)}
+                {/* The units an ink & chemical is kept in: the server's (owner 2026-11-22: never typed here) */}
+                {unitOptions("ink", inkAndChemical.unitSymbol).map((u) => <option key={u.value} value={u.value}>{u.label}</option>)}
               </CustomSelect>
               {mergedErrors.unitSymbol && (
                 <FormErrorMessage>{mergedErrors.unitSymbol}</FormErrorMessage>
@@ -356,7 +359,7 @@ export default function InkAndChemicalUpdateForm({ id: propId, isReadOnly = fals
                 isReadOnly={isReadOnly}
                 onChange={(e) => setField("purchaseRateUom", e.target.value)}
               >
-                {[...new Set([inkAndChemical.stockUom || inkAndChemical.unitSymbol || "Kg", ...(inkAndChemical.purchaseUoms || []).map((r) => r.uom).filter(Boolean)])]
+                {[...new Set([inkAndChemical.stockUom || inkAndChemical.unitSymbol || "", ...(inkAndChemical.purchaseUoms || []).map((r) => r.uom).filter(Boolean)])]
                   .map((u) => <option key={u} value={u}>{u}</option>)}
               </CustomSelect>
             </FormControl>

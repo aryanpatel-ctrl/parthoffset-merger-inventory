@@ -1,5 +1,7 @@
 //artworkapproval.jsx
 
+import { isThreeDimensional, processFormOf, useCategoryLookup } from "../../../../shared/categoryRules";
+import apiClient from "../../../../api/client";
 import { useState, useEffect, useRef } from "react";
 import { useLocation, useParams } from "react-router-dom";
 import {
@@ -163,6 +165,13 @@ const getOutputAuthLabel = (decision) => {
   return "Reviewed by";
 };
 export default function ArtWorkApprovalPage() {
+  const categoryOf = useCategoryLookup();
+  const [foilTypeNames, setFoilTypeNames] = useState([]);
+  useEffect(() => {
+    apiClient.get("/foil-type?status=1&limit=500")
+      .then((res) => setFoilTypeNames((Array.isArray(res?.data) ? res.data : res?.data?.data || []).filter((f) => f?.name).map((f) => f.name.trim().toLowerCase())))
+      .catch(() => setFoilTypeNames([]));
+  }, []);
   const { id } = useParams();
   const location = useLocation();
   const [artWork, setArtWork] = useState(null);
@@ -2835,8 +2844,8 @@ export default function ArtWorkApprovalPage() {
         if (trimmed.includes(',')) {
           return trimmed.split(',').map(s => formatFoilItem(s.trim())).filter(Boolean).join(", ");
         }
-        const stdOptions = ["silver", "golden", "dotted", "red", "pink", "blue", "green"];
-        if (stdOptions.includes(lower)) {
+        // Owner 2026-11-21: the foils of the Foil type master (Master › Process Options), not a list in code
+        if (foilTypeNames.includes(lower)) {
           return trimmed.charAt(0).toUpperCase() + trimmed.slice(1);
         }
         if (/^other\s*\(/i.test(trimmed)) {
@@ -2969,11 +2978,12 @@ export default function ArtWorkApprovalPage() {
       (typeof artWork.category === 'string' ? artWork.category : '') ||
       (typeof sob.category === 'string' ? sob.category : '') ||
       "";
-    const catLower = categoryName.trim().toLowerCase();
-    const isLeaflet = catLower === "leaflet";
-    const isBrochure = catLower === "brochure";
-    const isConditionalBinding = ["wall calendar", "table calendar", "visual - ad", "visual-ad", "visual ad"].includes(catLower);
-    const is3D = ["box", "catch cover"].includes(catLower);
+    // Owner 2026-11-21: the category's own Process form and Size measures (Master › Category), never its name
+    const categoryRow = categoryOf(artWork.product?.category || artWork.category || sob.category, categoryName);
+    const isLeaflet = processFormOf(categoryRow) === "leaflet";
+    const isBrochure = processFormOf(categoryRow) === "brochure";
+    const isConditionalBinding = processFormOf(categoryRow) === "calendar";
+    const is3D = isThreeDimensional(categoryRow);
     let rawSize = safeStr(artWork.size) || safeStr(artWork.salesOrderBooking?.sizeInMm) || artWork.product?.size || "";
     if (rawSize && !is3D) {
       const parts = rawSize.split(/x/i).map(s => s.trim());

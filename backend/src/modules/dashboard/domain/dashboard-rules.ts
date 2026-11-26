@@ -1,3 +1,4 @@
+import { DEFAULT_TIME_ZONE } from '../../../common/local-dates';
 /**
  * The dashboard's figures (domain: no database): which documents in which statuses each one counts, and under which
  * read right, as the current app's Dashboard summary (pending / total per stage, the charts) and its inventory
@@ -7,7 +8,7 @@ import { JOB_CARD_RUNNING } from '../../production/production-types';
 import { OPEN_RFQ } from '../../purchasing/domain/open-statuses';
 import { MR_IN_REVIEW } from '../../stock/domain/mr-rules';
 
-export const DEFAULT_TIME_ZONE = 'Asia/Kolkata';
+export { DEFAULT_TIME_ZONE };
 /** The orders chart offers 7 / 15 / 30 days: the summary always carries 30 (as the current app) */
 export const CHART_DAYS = 30;
 
@@ -147,3 +148,5 @@ export const HOME_CARDS: readonly HomeCardDef[] = [
 
 /** An order's due date: its order date and its days to deliver */
 export const DUE_SOON_DAYS = 7;
+/** The setting (owner 2026-11-22: was the typed 7): an order due within this many days counts as due soon on the home page */
+export const DUE_SOON_SETTING = 'dashboard.due_soon_days';

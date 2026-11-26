@@ -1,4 +1,5 @@
 import { Injectable } from '@nestjs/common';
+import { reasonsOf } from '../masters/reason-views';
 import { likeText } from '../../common/like';
 import { and, desc, eq, ilike, inArray, not, notInArray, or, SQL, sql } from 'drizzle-orm';
 import {
@@ -9,7 +10,7 @@ import { paged, Paging } from '../../common/paging';
 import { DataScope, inScope } from '../../core/authz/data-scope';
 import { Ctx } from '../../db/db.service';
 import { documents, materialRequisitions, plants, stockAdjustments, stockCounts } from '../../db/schema';
-import { ADJUSTMENT_REASONS, ADJUSTMENT_TYPES, COUNT_TYPES } from './domain/adjustment-rules';
+import { ADJUSTMENT_TYPES, COUNT_TYPES } from './domain/adjustment-rules';
 import { MR_IN_REVIEW, MR_TYPES, URGENCIES, URGENCY_LABELS } from './domain/mr-rules';
 import { MrJobHooks } from './mr-job-hooks';
 
@@ -121,7 +122,9 @@ export class StockListsService {
     // or approved with a line held or a rejection the requester has not accepted; approved: every line done; rejected;
     // ended: closed, or cancelled once submitted
     const decided = sql`exists (select 1 from mr_lines l where l.mr_id = ${mr.id} and l.decision <> 'pending')`;
-    const unfinished = sql`exists (select 1 from mr_lines l where l.mr_id = ${mr.id} and (l.decision in ('held', 'pending') or (l.decision = 'rejected' and l.rejection_accepted_at is null)))`;
+    // A Job Card's approved line its Job Card now asks more of (owner 2026-11-23: the MR stays approved, the extra waits)
+    const unfinished = sql`exists (select 1 from mr_lines l where l.mr_id = ${mr.id} and (l.decision in ('held', 'pending') or (l.decision = 'rejected' and l.rejection_accepted_at is null)
+      or (${mr.systemDemand} and l.decision = 'approved' and l.quantity > coalesce(l.approved_qty, 0) + 0.0005 and coalesce(l.decision_reason, '') not like 'Extra rejected:%' and coalesce(l.decision_reason, '') not like 'Approved less:%')))`;
     const waitingReview = inArray(status, MR_IN_REVIEW);
     const approvedOnce = inArray(status, ['approved', 'fulfilled']);
     const review: Record<string, SQL | undefined> = {
@@ -168,7 +171,8 @@ export class StockListsService {
   /** Stock adjustments: posting date (the list's Adjustment Date), status, type, reason, item, location, stock count, plant */
   async adjustments(ctx: Ctx, query: AdjustmentListQuery, scope: DataScope, paging: Paging) {
     const a = stockAdjustments;
-    const { common, statusOf, countNo } = this.adjustmentConditions(query, scope);
+    const reasonList = await reasonsOf(ctx, 'stock_adjustment');
+    const { common, statusOf, countNo } = this.adjustmentConditions(query, scope, reasonList.map((r) => r.code));
     const where = and(common, statusOf(query.status));
     const rows = await ctx.tx.select({
       id: a.id, number: documents.number, status: documents.status, companyId: a.companyId, plantId: a.plantId, plantName: plants.name, adjustmentType: a.adjustmentType,
@@ -177,20 +181,20 @@ export class StockListsService {
     }).from(a).innerJoin(documents, eq(documents.id, a.id)).innerJoin(plants, eq(plants.id, a.plantId)).where(where)
       .orderBy(desc(a.postingDate), desc(a.createdAt), desc(documents.number)).limit(paging.limit).offset(paging.offset);
     const [{ n }] = await ctx.tx.select({ n: total }).from(a).innerJoin(documents, eq(documents.id, a.id)).where(where);
-    return paged(rows.map((x) => ({ ...x, typeLabel: ADJUSTMENT_TYPES[x.adjustmentType] ?? x.adjustmentType, reasonLabel: ADJUSTMENT_REASONS[x.reasonCode] ?? x.reasonCode })), n, paging);
+    return paged(rows.map((x) => ({ ...x, typeLabel: ADJUSTMENT_TYPES[x.adjustmentType] ?? x.adjustmentType, reasonLabel: reasonList.find((r) => r.code === x.reasonCode)?.label ?? x.reasonCode })), n, paging);
   }
 
   /** The stock adjustment list's counts per status, as the list gives each */
   async adjustmentCounts(ctx: Ctx, query: AdjustmentListQuery, scope: DataScope): Promise<TabCounts> {
     const a = stockAdjustments;
-    const { common, statusOf } = this.adjustmentConditions(query, scope);
+    const { common, statusOf } = this.adjustmentConditions(query, scope, (await reasonsOf(ctx, 'stock_adjustment')).map((r) => r.code));
     const { tabs, views } = STOCK_LIST_TABS.stockAdjustment;
     const [row] = await ctx.tx.select(tabCountColumns([...tabs, ...views].map((t) => statusOf(t)))).from(a).innerJoin(documents, eq(documents.id, a.id)).where(common);
     return tabCountsOf(row, tabs, views);
   }
 
   /** The stock adjustment list's conditions but its status, and how each status word reads */
-  private adjustmentConditions(query: AdjustmentListQuery, scope: DataScope) {
+  private adjustmentConditions(query: AdjustmentListQuery, scope: DataScope, reasonCodes: string[]) {
     const a = stockAdjustments;
     const q = searchOf(query.q);
     const itemIds = idsOf(query.itemId, 'item');
@@ -199,7 +203,7 @@ export class StockListsService {
     const common = and(
       inScope(scope, a.companyId, a.plantId),
       oneOf(a.adjustmentType, codesOf(query.adjustmentType, Object.keys(ADJUSTMENT_TYPES), 'The adjustment type')),
-      oneOf(a.reasonCode, codesOf(query.reasonCode, Object.keys(ADJUSTMENT_REASONS), 'The reason')),
+      oneOf(a.reasonCode, codesOf(query.reasonCode, reasonCodes, 'The reason')),
       oneOf(a.countId, idsOf(query.countId, 'stock count')),
       itemIds.length ? sql`exists (select 1 from stock_adjustment_lines l where l.adjustment_id = ${a.id} and l.item_id in ${itemIds})` : undefined,
       locationIds.length ? sql`exists (select 1 from stock_adjustment_lines l where l.adjustment_id = ${a.id} and l.storage_location_id in ${locationIds})` : undefined,

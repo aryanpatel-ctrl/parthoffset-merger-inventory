@@ -1,10 +1,11 @@
+import { SettingsService } from '../../core/settings/settings.service';
 import { Injectable } from '@nestjs/common';
 import { SQL, sql } from 'drizzle-orm';
 import { Principal, scopesFor } from '../../core/authz/authz';
 import { Ctx } from '../../db/db.service';
 import { localToday } from '../../common/local-dates';
 import { companiesWith, ReorderService, STOCK_READ } from '../stock/reorder.service';
-import { addDays, anyScope, CHART_DAYS, DUE_SOON_DAYS, HOME_CARDS, HomeTone, PIPELINE, PROCESS_KINDS, safeTimeZone, StatusRow, STATUS_FIGURES, sumOf, tally } from './domain/dashboard-rules';
+import { addDays, anyScope, CHART_DAYS, DUE_SOON_DAYS, DUE_SOON_SETTING, HOME_CARDS, HomeTone, PIPELINE, PROCESS_KINDS, safeTimeZone, StatusRow, STATUS_FIGURES, sumOf, tally } from './domain/dashboard-rules';
 import { MR_IN_REVIEW } from '../stock/domain/mr-rules';
 
 type Scope = ReturnType<typeof scopesFor>;
@@ -25,7 +26,7 @@ const D = { company: sql.raw('d.company_id'), plant: sql.raw('d.plant_id') };
  */
 @Injectable()
 export class DashboardService {
-  constructor(private readonly reorder: ReorderService) {}
+  constructor(private readonly reorder: ReorderService, private readonly settings: SettingsService) {}
 
   /** Every document type's statuses, by company and plant, in one query */
   private async statusRows(ctx: Ctx, types: readonly string[]) {
@@ -237,7 +238,7 @@ export class DashboardService {
       // Not dispatched yet (pending, or complete with its SOB made), due by its order date and days to deliver
       const [r] = (await ctx.tx.execute<{ late: number; soon: number }>(sql`
         select count(*) filter (where o.order_date + o.etc_days < ${today}::date)::int as late,
-               count(*) filter (where o.order_date + o.etc_days >= ${today}::date and o.order_date + o.etc_days <= ${addDays(today, DUE_SOON_DAYS)}::date)::int as soon
+               count(*) filter (where o.order_date + o.etc_days >= ${today}::date and o.order_date + o.etc_days <= ${addDays(today, (await this.settings.get<number>(ctx, DUE_SOON_SETTING)).value ?? DUE_SOON_DAYS)}::date)::int as soon
         from orders_received o join documents d on d.id = o.id
         where d.doc_type = 'OR' and d.status in ('pending', 'complete') and ${inScope(orders, D.company, D.plant)}`)).rows;
       counts.ordersLate = r.late;

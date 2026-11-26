@@ -2,7 +2,7 @@
 import { describe, expect, test } from 'vitest';
 import { DomainError } from '../../src/core/domain-error';
 import { OPERATION_CODES } from '../../src/db/schema/production-masters';
-import { BUILT_IN_CATALOGUE, calculatedMaterial, kindsForMachineType, OperationCatalogue, OPERATION_KIND_LIST, OPERATION_KINDS, operationKindOf, operationsAsked, ProcessAsked, routingStepsOf } from '../../src/modules/masters/domain/operations';
+import { BACK_TO_BACK, BUILT_IN_CATALOGUE, calculatedMaterial, isKeptTool, kindsForMachineType, OperationCatalogue, OPERATION_KIND_LIST, OPERATION_KINDS, operationKindOf, operationsAsked, ProcessAsked, routingStepsOf } from '../../src/modules/masters/domain/operations';
 import { STEP_KINDS } from '../../src/modules/process-steps/domain/process-step-rules';
 
 const refusal = (work: () => unknown) => {
@@ -76,6 +76,7 @@ describe('what a job asks (its SOBs: the Job Card\'s process)', () => {
         { operation: 'packing', sides: [], sobIds: ['sob-1'] },
       ],
       clashes: [],
+      off: [],
     });
   });
 
@@ -170,5 +171,46 @@ describe('what a process needs before it can start (owner 2026-11-19: printing n
     expect(kinds.def('die_cut').tools).toEqual(['die_drawing', 'emboss']);
     expect([kinds.def('pasting').usesMaterial, kinds.def('window_patching').materials, kinds.def('window_patching').usesMaterial]).toEqual([false, ['ink', 'films'], true]);
     expect([kinds.def('printing').tools, kinds.def('printing').usesMaterial, kinds.def('lamination').materials]).toEqual([[], false, ['films']]);
+  });
+});
+
+describe('the factory\'s own process list (owner 2026-11-26: "use this one process list")', () => {
+  const kinds = new OperationCatalogue([], [
+    { code: 'sheeting', materials: ['paper'], tools: [], label: 'Cutting', active: false },
+    { code: 'die_cut', materials: ['other'], tools: ['die_drawing'], label: 'Die cutting' },
+    { code: 'die_cut_emboss', materials: [], tools: ['die_drawing', 'emboss'], active: false },
+    { code: 'stripping', materials: [], tools: [], active: false },
+    { code: 'folding', materials: [], tools: [], active: false },
+  ]);
+
+  test('a built-in one under the factory\'s name; one the flow needs stays on the list though it was taken off', () => {
+    expect([kinds.label('sheeting'), kinds.def('sheeting').active, kinds.label('die_cut'), kinds.def('die_cut').materials]).toEqual(['Cutting', true, 'Die cutting', ['other']]);
+    expect([kinds.def('folding').active, kinds.def('stripping').active, kinds.codes({ activeOnly: true })]).toEqual([false, false, expect.not.arrayContaining(['folding', 'stripping', 'die_cut_emboss'])]);
+    expect(refusal(() => operationKindOf('folding', kinds))).toBe('Folding is inactive (Setup › Process Types): it is not used for new work');
+  });
+
+  test('off the list: die-cut with emboss runs as the die-cut and the emboss, stripping is left out, folding is named for the SOB to refuse', () => {
+    const asked = operationsAsked({ paperCut: 2, sobs: [sob(1, { finishing: { dieCutEmboss: true, folding: true, pestingId: 'side' } })] }, kinds);
+    expect(asked.operations.map((o) => o.operation)).toEqual(['sheeting', 'printing', 'emboss', 'die_cut', 'pasting', 'packing']);
+    expect(asked.off).toEqual(['Folding']);
+    // The built-in list as it was: nothing off
+    expect(operationsAsked({ paperCut: 1, sobs: [sob(1, { finishing: { dieCutEmboss: true, folding: true } })] }, BUILT_IN_CATALOGUE).off).toEqual([]);
+  });
+
+  test('the SOB\'s back to back asks the factory\'s own Back to Back while it is on the list, else a pasting as before', () => {
+    const job = { paperCut: 1, sobs: [sob(1, { finishing: { dieCut: true, backToBackPesting: true } })] };
+    const withIt = new OperationCatalogue([{ code: BACK_TO_BACK, label: 'Back to Back', stage: 'sheet', perSide: false, usesMaterial: false, active: true }]);
+    expect(operationsAsked(job, withIt).operations.map((o) => o.operation)).toEqual(['printing', 'back_to_back', 'die_cut', 'stripping', 'packing']);
+    // A side pasting too: both
+    expect(operationsAsked({ paperCut: 1, sobs: [sob(1, { finishing: { dieCut: true, backToBackPesting: true, pestingId: 'side' } })] }, withIt).operations.map((o) => o.operation)).toContain('pasting');
+    expect(withIt.def(BACK_TO_BACK).askedWhen).toBe('the SOB ticks back to back pesting (or Other processes)');
+    const inactive = new OperationCatalogue([{ code: BACK_TO_BACK, label: 'Back to Back', stage: 'sheet', perSide: false, usesMaterial: false, active: false }]);
+    for (const kinds of [BUILT_IN_CATALOGUE, inactive]) expect(operationsAsked(job, kinds).operations.map((o) => o.operation)).toEqual(['printing', 'die_cut', 'stripping', 'pasting', 'packing']);
+  });
+
+  test('Spot UV\'s film is a kept tool (no pre-press step makes it); the plates, die and blocks are made by their steps', () => {
+    expect([isKeptTool('spot_uv_film'), isKeptTool('die_drawing'), isKeptTool('printing_plate')]).toEqual([true, false, false]);
+    const kinds = new OperationCatalogue([], [{ code: 'spot_uv', materials: [], tools: ['spot_uv_film'] }]);
+    expect(kinds.def('spot_uv').tools).toEqual(['spot_uv_film']);
   });
 });

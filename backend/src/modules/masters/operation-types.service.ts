@@ -6,7 +6,7 @@ import { DomainError } from '../../core/domain-error';
 import { masterName, optionalText, statusOf, textOf } from '../../common/fields';
 import { Ctx } from '../../db/db.service';
 import { operationRequirements, operationTypes } from '../../db/schema';
-import { calculatedMaterial, CUSTOM_STAGES, CustomStage, isBuiltInKind, NEEDED_MATERIALS, NEEDED_TOOLS, neededMaterialLabel, neededToolLabel, OperationCatalogue, OperationDef, operationKindOf } from './domain/operations';
+import { ALWAYS_ON, BUILT_IN_CATALOGUE, calculatedMaterial, CUSTOM_STAGES, CustomStage, isBuiltInKind, NEEDED_MATERIALS, NEEDED_TOOLS, neededMaterialLabel, neededToolLabel, OperationCatalogue, OperationDef, operationKindOf } from './domain/operations';
 
 export interface OperationTypeInput { label?: unknown; stage?: unknown; perSide?: unknown; usesMaterial?: unknown; reason?: string }
 
@@ -46,7 +46,7 @@ export class OperationTypesService {
   async catalogue(ctx: Ctx): Promise<OperationCatalogue> {
     const rows = await ctx.tx.select({ code: operationTypes.code, label: operationTypes.label, stage: operationTypes.stage, perSide: operationTypes.perSide, usesMaterial: operationTypes.usesMaterial, status: operationTypes.status })
       .from(operationTypes).orderBy(asc(operationTypes.label));
-    const needs = await ctx.tx.select({ code: operationRequirements.code, materials: operationRequirements.materialTypes, tools: operationRequirements.tools }).from(operationRequirements);
+    const needs = await ctx.tx.select({ code: operationRequirements.code, materials: operationRequirements.materialTypes, tools: operationRequirements.tools, inProcessCheck: operationRequirements.inProcessCheck, label: operationRequirements.label, active: operationRequirements.active }).from(operationRequirements);
     return new OperationCatalogue(rows.map((r) => ({ code: r.code, label: r.label, stage: r.stage as CustomStage, perSide: r.perSide, usesMaterial: r.usesMaterial, active: r.status === 1 })), needs);
   }
 
@@ -55,7 +55,7 @@ export class OperationTypesService {
    * a list of each (empty: it needs none). Saved as one row per process the factory changed; the Job Card's reminder
    * (it takes a material) follows from it
    */
-  async setNeeds(ctx: Ctx, code: string, input: { materials?: unknown; tools?: unknown; reason?: string }) {
+  async setNeeds(ctx: Ctx, code: string, input: { materials?: unknown; tools?: unknown; inProcessCheck?: unknown; reason?: string }) {
     const kinds = await this.catalogue(ctx);
     const op = operationKindOf(code, kinds, { forNew: false });
     const before = kinds.def(op);
@@ -69,9 +69,11 @@ export class OperationTypesService {
     const materials = listOf(input.materials, NEEDED_MATERIALS, 'The materials a process needs', neededMaterialLabel, before.materials);
     const tools = listOf(input.tools, Object.keys(NEEDED_TOOLS) as (keyof typeof NEEDED_TOOLS)[], 'The tools a process needs', neededToolLabel, before.tools);
     const same = (a: readonly string[], b: readonly string[]) => a.length === b.length && a.every((x) => b.includes(x));
-    if (same(materials, before.materials) && same(tools, before.tools)) return;
-    const [row] = await ctx.tx.insert(operationRequirements).values({ tenantId: ctx.tenantId, code: op, materialTypes: materials, tools, updatedBy: ctx.userId })
-      .onConflictDoUpdate({ target: [operationRequirements.tenantId, operationRequirements.code], set: { materialTypes: materials, tools, updatedBy: ctx.userId, updatedAt: new Date() } })
+    if (input.inProcessCheck !== undefined && typeof input.inProcessCheck !== 'boolean') throw new DomainError('In-process check required is yes or no', 422);
+    const inProcessCheck = input.inProcessCheck === undefined ? before.inProcessCheck : input.inProcessCheck;
+    if (same(materials, before.materials) && same(tools, before.tools) && inProcessCheck === before.inProcessCheck) return;
+    const [row] = await ctx.tx.insert(operationRequirements).values({ tenantId: ctx.tenantId, code: op, materialTypes: materials, tools, inProcessCheck, updatedBy: ctx.userId })
+      .onConflictDoUpdate({ target: [operationRequirements.tenantId, operationRequirements.code], set: { materialTypes: materials, tools, inProcessCheck, updatedBy: ctx.userId, updatedAt: new Date() } })
       .returning({ id: operationRequirements.id });
     if (!before.builtIn) await ctx.tx.update(operationTypes).set({ usesMaterial: materials.some((m) => !calculatedMaterial(op, m)), updatedAt: new Date() }).where(eq(operationTypes.code, op));
     await this.audit.record(ctx, {
@@ -79,6 +81,7 @@ export class OperationTypesService {
       changes: [
         ...(same(materials, before.materials) ? [] : [{ field: `${before.label}: materials`, from: before.materials.map(neededMaterialLabel), to: materials.map(neededMaterialLabel) }]),
         ...(same(tools, before.tools) ? [] : [{ field: `${before.label}: tools`, from: before.tools.map(neededToolLabel), to: tools.map(neededToolLabel) }]),
+        ...(inProcessCheck === before.inProcessCheck ? [] : [{ field: `${before.label}: in-process check required`, from: before.inProcessCheck ? 'Yes' : 'No', to: inProcessCheck ? 'Yes' : 'No' }]),
       ],
     });
   }
@@ -87,6 +90,43 @@ export class OperationTypesService {
     const [other] = await ctx.tx.select({ label: operationTypes.label }).from(operationTypes)
       .where(and(sql`(lower(${operationTypes.label}) = lower(${label}) or ${operationTypes.code} = ${code})`, exceptId ? ne(operationTypes.id, exceptId) : undefined)).limit(1);
     if (other) throw new DomainError(`A process type ${other.label} already exists`, 409);
+    // A built-in one under the factory's name (Cutting) is taken too
+    const builtIn = (await this.catalogue(ctx)).list().find((d) => d.builtIn && d.label.toLowerCase() === label.toLowerCase());
+    if (builtIn) throw new DomainError(`A process ${builtIn.label} already exists (built in)`, 409);
+  }
+
+  /**
+   * A built-in process as the factory keeps it (owner 2026-11-26: "use this one process list"): its name in the
+   * factory's words (Cutting for Sheeting; blank: the platform's) and whether it is on the list. Off the list it is not
+   * used for new work: a SOB can't ask it, a die-cut with emboss runs as the die-cut and the emboss, and stripping is
+   * left out; jobs that have it keep it. The ones the flow can't do without stay on (ALWAYS_ON). Kept with its needs
+   */
+  async setBuiltIn(ctx: Ctx, code: string, input: { label?: unknown; active?: unknown; reason?: string }) {
+    const kinds = await this.catalogue(ctx);
+    const op = operationKindOf(code, kinds, { forNew: false });
+    const before = kinds.def(op);
+    if (!before.builtIn) throw new DomainError(`${before.label} is the factory's own: change it in its basics`, 422);
+    const platform = BUILT_IN_CATALOGUE.def(op);
+    const blank = input.label === null || (typeof input.label === 'string' && !input.label.trim());
+    const label = input.label === undefined ? before.label : blank ? platform.label : masterName(input.label, 'A process\'s name', 60);
+    const active = flagOf(input.active, 'On the list', before.active);
+    if (!active && op in ALWAYS_ON) throw new DomainError(`${before.label} stays on the list: ${ALWAYS_ON[op as keyof typeof ALWAYS_ON]}`, 422);
+    if (label.toLowerCase() !== before.label.toLowerCase()) {
+      const taken = kinds.list().find((d) => d.code !== op && d.label.toLowerCase() === label.toLowerCase());
+      if (taken) throw new DomainError(`A process ${taken.label} already exists`, 409);
+    }
+    if (label === before.label && active === before.active) return;
+    const own = label === platform.label ? null : label;
+    const [row] = await ctx.tx.insert(operationRequirements).values({ tenantId: ctx.tenantId, code: op, materialTypes: [...before.materials], tools: [...before.tools], inProcessCheck: before.inProcessCheck, label: own, active, updatedBy: ctx.userId })
+      .onConflictDoUpdate({ target: [operationRequirements.tenantId, operationRequirements.code], set: { label: own, active, updatedBy: ctx.userId, updatedAt: new Date() } })
+      .returning({ id: operationRequirements.id });
+    await this.audit.record(ctx, {
+      docType: 'OPERATION_NEEDS', docId: row.id, action: 'update', reason: optionalText(input.reason, 'Reason'),
+      changes: [
+        ...(label === before.label ? [] : [{ field: `${platform.label}: name`, from: before.label, to: label }]),
+        ...(active === before.active ? [] : [{ field: `${label}: on the list`, from: before.active ? 'Yes' : 'No', to: active ? 'Yes' : 'No' }]),
+      ],
+    });
   }
 
   async create(ctx: Ctx, input: OperationTypeInput) {
@@ -136,7 +176,7 @@ export class OperationTypesService {
 
   /**
    * Every process type, the built-in ones (read only) and the factory's own, in the floor's order: `statuses` (the
-   * list's tab: 1, 0), `q` its name or code. The built-in ones are active
+   * list's tab: 1, 0), `q` its name or code. A built-in one is active unless the Process Master took it off the list
    */
   async list(ctx: Ctx, query: { statuses?: number[]; q?: string | null } = {}) {
     const own = await ctx.tx.select().from(operationTypes);

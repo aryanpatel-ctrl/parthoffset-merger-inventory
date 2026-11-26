@@ -308,6 +308,75 @@ describe('Order Received → SOB → ArtWork → Job Sheet → Job Card, with th
     expect((await api().put(`/sales-order-booking/${sob._id}`, { artWorkNumber: 'AW-OTHER' })).body.message).toBe(`The artwork number is ${order.orderNo}'s: change it on the order`);
   });
 
+  test('the order form\'s choices come from the masters (owner 2026-11-21): emboss types saved and read back by name; a lamination not in the master names where to add it; the masters carry a category\'s process form, a paper type\'s binding, a lamination\'s role and an option\'s categories', async () => {
+    // The masters' new fields, over the API the screens use
+    const brand = await ok(api().post('/emboss-type', { name: 'Brand Name' }), 201);
+    await ok(api().post('/emboss-type', { name: 'Brail' }), 201);
+    const silver = await ok(api().post('/lamination', { name: 'Silver E2E', role: 'base', categoryIds: [ids.box] }), 201);
+    expect([silver.role, silver.categoryIds]).toEqual(['base', [ids.box]]);
+    expect((await api().post('/coating').send({ name: 'Odd', role: 'base' })).body.message).toBe('Only a lamination is a base or a finish');
+    expect((await ok(api().put(`/category/${ids.box}`, { processForm: 'box' }))).processForm).toBe('box');
+    expect((await api().put(`/category/${ids.box}`).send({ processForm: 'carton' })).body.message).toMatch(/^The process form is one of: General, Box/);
+    expect((await ok(api().put(`/paper-type/${ids.artCard}`, { allowsBinding: true }))).allowsBinding).toBe(true);
+    // An SOB's emboss types: saved by name, read back by name; none: no emboss
+    const order = await ok(api().post('/order-received', {
+      date: new Date(Date.now() - 60e3).toISOString(), orderMode: ids.email, client: ids.client, products: [ids.product], category: ids.box, paperType: ids.artCard,
+      poNo: 'MPPL/PO/EMB', poDate: new Date(Date.now() - 864e5).toISOString(), gsm: 300, totalQuantity: 1000, deliveryAt: 'office', deliveryAtAddress: 'Mehta Pharma, Ahmedabad', isBatchRequired: 'false',
+    }), 201);
+    await ok(api().patch(`/order-received/${order._id}`, { orderReceivedStatus: 'complete' }));
+    const sob = await ok(api().get(`/sales-order-booking/by-order/${order._id}`));
+    expect((await ok(api().put(`/sales-order-booking/${sob._id}`, { emboss: 'Brand Name, Brail' }))).emboss).toBe('Brand Name, Brail');
+    expect((await ok(api().get(`/sales-order-booking/${sob._id}`))).emboss).toBe('Brand Name, Brail');
+    expect((await ok(api().put(`/sales-order-booking/${sob._id}`, { emboss: 'no' }))).emboss).toBe('no');
+    // A label's Type (owner 2026-11-22: was typed Normal / Sticker in the form, and not kept): Process Options › Label type
+    const labelTypes = await ok(api().get('/label-type?status=all&limit=50'));
+    expect((Array.isArray(labelTypes) ? labelTypes : labelTypes.data).map((o: { name: string }) => o.name)).toEqual(['Normal', 'Sticker']);
+    expect((await ok(api().put(`/sales-order-booking/${sob._id}`, { type: 'sticker' }))).type).toBe('Sticker');
+    expect((await ok(api().get(`/sales-order-booking/${sob._id}`))).type).toBe('Sticker');
+    expect((await api().put(`/sales-order-booking/${sob._id}`).send({ type: 'Foil label' })).body.message).toMatch(/^Label type Foil label is not in Master › Process Options › Label type/);
+    // A choice not in its master: where to add it
+    expect((await api().put(`/sales-order-booking/${sob._id}`).send({ frontLamination: ['Pearl'] })).body.message).toBe('Lamination Pearl is not in Master › Process Options › Lamination: add it there first');
+    expect((await api().put(`/sales-order-booking/${sob._id}`).send({ emboss: 'Picture' })).body.message).toBe('Emboss type Picture is not in Master › Process Options › Emboss type: add it there first');
+    expect(brand.name).toBe('Brand Name');
+    await ok(api().put(`/category/${ids.box}`, { processForm: 'general' }));
+    await ok(api().put(`/paper-type/${ids.artCard}`, { allowsBinding: false }));
+  });
+
+  test('the server keeps an order\'s new choices to the masters (owner 2026-11-21): an option for another category, a foil not in the Foil type master, two laminations that do not combine are refused; a base with a finish is taken', async () => {
+    const cat = await ok(api().post('/category', { name: `Leaflet only ${Date.now() % 100000}`, allowedPaperTypes: [ids.artCard], processForm: 'leaflet' }), 201);
+    const elsewhere = await ok(api().post('/lamination', { name: 'Holo E2E', categoryIds: [cat._id] }), 201);
+    await ok(api().post('/lamination', { name: 'Silver base', role: 'base' }), 201);
+    await ok(api().post('/lamination', { name: 'Matte finish', role: 'finish' }), 201);
+    await ok(api().post('/lamination', { name: 'Plain gloss' }), 201);
+    await ok(api().post('/foil-type', { name: 'golden' }), 201);
+    const order = await ok(api().post('/order-received', {
+      date: new Date(Date.now() - 60e3).toISOString(), orderMode: ids.email, client: ids.client, products: [ids.product], category: ids.box, paperType: ids.artCard,
+      poNo: 'MPPL/PO/MST', poDate: new Date(Date.now() - 864e5).toISOString(), gsm: 300, totalQuantity: 1000, deliveryAt: 'office', deliveryAtAddress: 'Mehta Pharma, Ahmedabad', isBatchRequired: 'false',
+    }), 201);
+    await ok(api().patch(`/order-received/${order._id}`, { orderReceivedStatus: 'complete' }));
+    const sob = await ok(api().get(`/sales-order-booking/by-order/${order._id}`));
+    const put = (body: Record<string, unknown>) => api().put(`/sales-order-booking/${sob._id}`).send(body);
+    expect((await put({ frontLamination: [elsewhere.name] })).body.message).toBe('The front laminations: Holo E2E is not offered for this order\'s category (Master › Process Options › Lamination)');
+    expect((await put({ frontLamination: ['Plain gloss', 'Matte finish'] })).body.message).toMatch(/^The front laminations: one lamination, or one base/);
+    expect((await ok(put({ frontLamination: ['Silver base', 'Matte finish'] }))).frontLamination).toEqual(['Silver base', 'Matte finish']);
+    expect((await put({ foilsFrontSide: 'yes', foilsFrontSideDetails: ['pink'] })).body.message).toBe('Foil pink is not in Master › Process Options › Foil type: add it there first');
+    expect((await ok(put({ foilsFrontSide: 'yes', foilsFrontSideDetails: ['golden'] }))).foilsFrontSideDetails).toEqual(['golden']);
+  });
+
+  test('what a role\'s name used to allow is a right the server checks (owner 2026-11-21): a completed SOB without completedOrder_edit, another designer without designer_chooseAny, are refused', async () => {
+    const { sob } = await orderToArtwork('RGT');
+    const rights = ['salesOrderBooking_read', 'salesOrderBooking_update', 'printingPlate_read', 'printingPlate_update', 'jobSheetPreparation_read'];
+    const [role] = (await owner.query(`insert into roles (tenant_id, name, permissions) values ($1, 'Desk only', $2) returning id`, [tenantId, rights])).rows;
+    const [user] = (await owner.query(`insert into users (tenant_id, user_name, name, email, password_hash) values ($1, 'desk', 'Desk', 'patelaryan2707+desk@gmail.com', 'x') returning id, token_version`, [tenantId])).rows;
+    await owner.query('insert into user_roles (tenant_id, user_id, role_id) values ($1, $2, $3)', [tenantId, user.id, role.id]);
+    const desk = as((await app.get(DbService).forTenant(tenantId, (tx) => app.get(AuthService).openSession(tx, tenantId, { id: user.id, tokenVersion: user.token_version }))).accessToken);
+    const changed = await desk.put(`/sales-order-booking/${sob._id}`).send({ comment: 'packed in fives', editReason: 'as the client asked' });
+    expect([changed.status, changed.body.message]).toEqual([403, expect.stringMatching(/is complete: it is changed by who may change completed SOBs and ArtWorks \(completedOrder_edit\)/)]);
+    await owner.query(`update roles set permissions = permissions || '{completedOrder_edit}' where id = $1`, [role.id]);
+    const desk2 = as((await app.get(DbService).forTenant(tenantId, (tx) => app.get(AuthService).openSession(tx, tenantId, { id: user.id, tokenVersion: user.token_version }))).accessToken);
+    expect((await desk2.put(`/sales-order-booking/${sob._id}`).send({ comment: 'packed in fives', editReason: 'as the client asked' })).status).toBe(200);
+  });
+
   test('the rate typed on the SOB is saved on its order (2026-11-18): an order with none takes it; a changed one needs its reason', async () => {
     const sobBody = { sizeInMm: '125x60x70', boxStyle: 'Crash Lock Bottom', artWork: 'new', processSide: 'front', printingFrontSide: { ...front, pantoneInkCodes: [ids.p186] }, printingBackSide: back, frontLamination: [], backLamination: [], foilsFrontSide: 'no', foilsBackSide: 'no', dieCut: 'yes', emboss: 'no' };
     const orderOf = async (product: string, poNo: string) => {
@@ -378,6 +447,13 @@ describe('Order Received → SOB → ArtWork → Job Sheet → Job Card, with th
     expect(await ok(api().get(`/printing-plate/${step._id}`))).toMatchObject({ _id: step._id });
     // Another kind's path does not show it
     expect((await api().get(`/die-drawing/${step._id}`)).status).toBe(404);
+    // Its machine by id, kept on a save (owner 2026-11-21: the form sent the name where the id is read, and lost it)
+    const press = await ok(api().post('/machine', { machineName: 'Plate Press', machineType: 'Offset press', operationKinds: ['printing'] }), 201);
+    const set = await ok(api().put(`/printing-plate/${step._id}`, { printingPlateMachine: press._id }));
+    expect([set.printingPlateMachine, set.printingPlateMachineId]).toEqual(['Plate Press', press._id]);
+    expect((await ok(api().put(`/printing-plate/${step._id}`, { printingPlateMachine: 'plate press' }))).printingPlateMachineId).toBe(press._id);
+    expect((await api().put(`/printing-plate/${step._id}`).send({ printingPlateMachine: 'No Such Press' })).body.message).toBe('Machine No Such Press not found: choose one from the list');
+    expect((await ok(api().get(`/printing-plate/${step._id}`))).printingPlateMachineId).toBe(press._id);
     const cancelled = await ok(api().put(`/printing-plate/cancel-pending/${step._id}`, { cancelReason: 'not needed' }));
     expect(cancelled.status).toBe(3);
     expect(await ok(api().put(`/printing-plate/${step._id}`, { status: 1, isRevoked: true }))).toMatchObject({ status: 1 });
@@ -474,7 +550,7 @@ describe('the app shell\'s master preload (lead decision 2026-11-01: <master>_pi
     const clients = await ok(picker.get('/client?status=all&limit=10000'));
     expect(clients.data).toEqual([{ _id: ids.client, id: ids.client, clientName: 'Mehta Pharma Pvt Ltd', clientCode: expect.any(String), status: 1 }]);
     expect((await ok(picker.get('/product?status=1&limit=15000'))).data[0]).toEqual({ _id: ids.product, id: ids.product, productName: 'Paracetamol 500 mg Carton', productCode: expect.any(String), client: ids.client, category: ids.box, status: 1 });
-    expect((await ok(picker.get('/category?status=1&limit=500'))).data.find((c: { _id: string }) => c._id === ids.box)).toEqual({ _id: ids.box, id: ids.box, name: 'Box', code: 'PARC-BO', allowedPaperTypes: [ids.artCard], status: 1 });
+    expect((await ok(picker.get('/category?status=1&limit=500'))).data.find((c: { _id: string }) => c._id === ids.box)).toEqual({ _id: ids.box, id: ids.box, name: 'Box', code: 'PARC-BO', allowedPaperTypes: [ids.artCard], sizeDimensions: 3, processForm: 'general', status: 1 });
     for (const path of ['/paper-type', '/order-mode', '/machine', '/coating', '/lamination', '/pesting', '/binding', '/offset-die', '/emboss-block', '/foils-block', '/paper', '/ink-and-chemical', '/supplier', '/vendor']) {
       const res = await picker.get(`${path}?status=1&limit=500`);
       expect([path, res.status]).toEqual([path, 200]);

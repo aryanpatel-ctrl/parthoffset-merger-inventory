@@ -88,7 +88,7 @@ const POPrintTemplate = ({ data }) => {
           <Text as="span" fontWeight="semibold">
             Payment Terms:
           </Text>{" "}
-          {PAYMENT_TERMS[data?.paymentTerms] || data?.paymentTerms || "Net 30 days"}
+          {PAYMENT_TERMS[data?.paymentTerms] || data?.paymentTerms || "-"}
         </Text>
       </HStack>
 

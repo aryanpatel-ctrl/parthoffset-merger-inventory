@@ -30,6 +30,8 @@ import {
 } from "@chakra-ui/react";
 import { BiLayer, BiRevision, BiPlus, BiTrash, BiMinus, BiEditAlt } from "react-icons/bi";
 import { useApiCall } from "../../../../../Admin/context/ApiCallContext";
+import useReasons from "../../../../../hooks/useReasons";
+import { useFormDefaults } from "../../../../../hooks/useFormDefaults";
 import CustomMonthYearMask from "../../../../../shared/components/forms/CustomMonthYearMask";
 
 const serverUrl = import.meta.env.VITE_SERVER_URL;
@@ -86,6 +88,10 @@ export default function UpdateQuantityModal({ isOpen, onClose, sobData, isReadOn
   const [batchMismatchError, setBatchMismatchError] = useState("");
   const [reasonError, setReasonError] = useState("");
   const [newQuantity, setNewQuantity] = useState("");
+  // Why the quantity changes: Master › Reasons › Quantity change (owner 2026-11-21: never typed here); none is picked
+  // until the person chooses (Het 2026-11-21: "Select reason" first); one that needs a note ("Other") takes the text typed
+  const quantityReasons = useReasons("quantity_change");
+  const reasonNoteNeeded = (r) => !!quantityReasons.find(r)?.needsNote;
   const [reason, setReason] = useState("");
   const [customReason, setCustomReason] = useState("");
   const [remark, setRemark] = useState("");
@@ -232,10 +238,15 @@ export default function UpdateQuantityModal({ isOpen, onClose, sobData, isReadOn
     setBatchErrors(newErrors);
   };
 
+  // The batch validity months offered and how far back a batch may be made: the factory's settings (owner 2026-11-22:
+  // were a typed 12–36 and 3 months); until they load, only Custom and no limit
+  const batchRules = useFormDefaults();
+  const validityChoices = (batchRules?.batchValidityMonths ?? []).map(String);
+  const mfgMonthsBack = batchRules?.batchMfgMonthsBack ?? null;
   const validateBatchRow = (b, index, currentErrors = {}) => {
     const errs = { ...(currentErrors[index] || {}) };
     const limitDate = new Date();
-    limitDate.setMonth(limitDate.getMonth() - 3);
+    limitDate.setMonth(limitDate.getMonth() - (mfgMonthsBack ?? 1200));
     limitDate.setDate(1);
     limitDate.setHours(0, 0, 0, 0);
 
@@ -250,7 +261,7 @@ export default function UpdateQuantityModal({ isOpen, onClose, sobData, isReadOn
     if (b.mfgDate) {
       const mfg = parseMonthYear(b.mfgDate);
       if (mfg && mfg < limitDate) {
-        errs.mfgDate = "Max 3 months old";
+        errs.mfgDate = `Max ${mfgMonthsBack} months old`;
       } else {
         delete errs.mfgDate;
       }
@@ -368,9 +379,9 @@ export default function UpdateQuantityModal({ isOpen, onClose, sobData, isReadOn
     }
 
     // 2. Reason required validation
-    const finalReason = reason === "Other" ? customReason.trim() : reason;
+    const finalReason = reasonNoteNeeded(reason) ? (quantityReasons.find(reason)?.code === "OTHER" ? customReason.trim() : (customReason.trim() ? `${reason}: ${customReason.trim()}` : "")) : reason;
     if (!finalReason) {
-      setReasonError(reason === "Other" ? "Specify the reason." : "Reason for change is required.");
+      setReasonError(reasonNoteNeeded(reason) ? "Specify the reason." : "Reason for change is required.");
     }
 
     // Every message above is shown together; nothing is sent while one stands
@@ -806,7 +817,7 @@ export default function UpdateQuantityModal({ isOpen, onClose, sobData, isReadOn
                                   fontSize="xs"
                                   w="95px"
                                   isDisabled={isReadOnly}
-                                  value={["12", "18", "24", "30", "36"].includes(String(b.duration)) ? b.duration : "custom"}
+                                  value={validityChoices.includes(String(b.duration)) ? b.duration : "custom"}
                                   onChange={(e) => {
                                     const val = e.target.value;
                                     if (val === "custom") {
@@ -818,14 +829,10 @@ export default function UpdateQuantityModal({ isOpen, onClose, sobData, isReadOn
                                   borderColor={batchErrors[idx]?.customDuration ? "red.500" : "gray.300"}
                                   borderRadius="md"
                                 >
-                                  <option value="12">12 M</option>
-                                  <option value="18">18 M</option>
-                                  <option value="24">24 M</option>
-                                  <option value="30">30 M</option>
-                                  <option value="36">36 M</option>
+                                  {validityChoices.map((m) => <option key={m} value={m}>{m} M</option>)}
                                   <option value="custom">Custom</option>
                                 </Select>
-                                {(!["12", "18", "24", "30", "36"].includes(String(b.duration)) || b.duration === "custom") && (
+                                {(!validityChoices.includes(String(b.duration)) || b.duration === "custom") && (
                                   <Input
                                     size="xs"
                                     w="95px"
@@ -836,7 +843,7 @@ export default function UpdateQuantityModal({ isOpen, onClose, sobData, isReadOn
                                     placeholder="Months"
                                     isReadOnly={isReadOnly}
                                     isDisabled={isReadOnly}
-                                    value={b.customDuration || (b.duration !== "custom" && !["12", "18", "24", "30", "36"].includes(String(b.duration)) ? b.duration : "")}
+                                    value={b.customDuration || (b.duration !== "custom" && !validityChoices.includes(String(b.duration)) ? b.duration : "")}
                                     onChange={(e) => {
                                       const val = e.target.value.replace(/[^0-9]/g, "").slice(0, 2);
                                       const updated = [...batches];
@@ -904,7 +911,7 @@ export default function UpdateQuantityModal({ isOpen, onClose, sobData, isReadOn
             </Box>
 
             {/* Reason Selection */}
-            <FormControl isRequired={!isReadOnly} isInvalid={!!reasonError && reason !== "Other"}>
+            <FormControl isRequired={!isReadOnly} isInvalid={!!reasonError && !reasonNoteNeeded(reason)}>
               <FormLabel fontSize="xs" fontWeight="bold" color="gray.700">
                 Reason for Change
               </FormLabel>
@@ -915,29 +922,27 @@ export default function UpdateQuantityModal({ isOpen, onClose, sobData, isReadOn
                 value={reason}
                 onChange={(e) => {
                   setReason(e.target.value);
-                  if (e.target.value && e.target.value !== "Other") {
+                  if (e.target.value && !reasonNoteNeeded(e.target.value)) {
                     setReasonError("");
                   }
                 }}
                 borderRadius="md"
-                borderColor={reasonError && reason !== "Other" ? "red.500" : "gray.300"}
+                borderColor={reasonError && !reasonNoteNeeded(reason) ? "red.500" : "gray.300"}
                 focusBorderColor="#275B9B"
               >
                 <option value="">Select reason</option>
-                <option value="Client Change Request">Client Change Request</option>
-                <option value="Order Quantity Expansion">Order Quantity Expansion</option>
-                <option value="Specification / Production Adjustment">Specification / Production Adjustment</option>
-                <option value="Correction / Data Fix">Correction / Data Fix</option>
-                <option value="Other">Other (Specify below)</option>
+                {quantityReasons.options.map((o) => (
+                  <option key={o.code} value={o.label}>{o.needsNote ? `${o.label} (Specify below)` : o.label}</option>
+                ))}
               </Select>
-              {reasonError && reason !== "Other" && (
+              {reasonError && !reasonNoteNeeded(reason) && (
                 <Text fontSize="xs" color="red.500" fontWeight="bold" mt={1}>
                   {reasonError}
                 </Text>
               )}
             </FormControl>
 
-            {reason === "Other" && (
+            {reasonNoteNeeded(reason) && (
               <FormControl isRequired={!isReadOnly} isInvalid={!!reasonError}>
                 <FormLabel fontSize="xs" fontWeight="bold" color="gray.700">
                   Specify Reason

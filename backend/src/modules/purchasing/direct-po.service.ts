@@ -14,7 +14,7 @@ import { chargesGst } from './domain/landed-cost';
 import { purchaseIsInterState } from '../../core/tax/place-of-supply';
 import { reservesStock } from '../stock/domain/mr-rules';
 import { roundTo } from '../../common/numbers';
-import { paymentTermsOf } from './domain/payment-terms';
+import { DEFAULT_PAYMENT_TERMS, DEFAULT_PAYMENT_TERMS_VALUE, paymentTermsOf } from './domain/payment-terms';
 import { localToday } from '../../common/local-dates';
 import { MrService } from '../stock/mr.service';
 import { PoService, TRANSPORT_MODES } from './po.service';
@@ -99,7 +99,7 @@ export class DirectPoService {
     if (deliveryDate < today) throw new DomainError('Expected delivery date cannot be in the past', 422);
     const modeOfTransport = optionalText(input.modeOfTransport, 'mode of transport');
     if (modeOfTransport && !TRANSPORT_MODES.includes(modeOfTransport)) throw new DomainError(`Mode of transport is one of: ${TRANSPORT_MODES.join(', ')}`, 422);
-    const paymentTerms = paymentTermsOf(optionalText(input.paymentTerms, 'payment terms') || 'net_30');
+    const paymentTerms = paymentTermsOf(optionalText(input.paymentTerms, 'payment terms') || (await this.settings.get<string>(ctx, DEFAULT_PAYMENT_TERMS, { companyId: org.companyId, plantId: org.plantId })).value || DEFAULT_PAYMENT_TERMS_VALUE);
     const discountPercent = charge(input.discountPercent, 'Discount');
     if (discountPercent > 100) throw new DomainError('Discount cannot exceed 100%', 422);
 

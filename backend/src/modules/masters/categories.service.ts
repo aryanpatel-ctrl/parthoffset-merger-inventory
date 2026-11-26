@@ -10,13 +10,30 @@ import { categories, categoryPaperTypes, paperTypes } from '../../db/schema';
 import { categoryCode, categoryCodeFromName, defaultSizeDimensions, paperTypeIdsOf, sizeDimensionsOf } from './domain/categories';
 import { idOf, masterName, optionalText, statusOf, textOf } from '../../common/fields';
 import { PaperTypesService } from './paper-types.service';
+import { seedStartingOptions, STARTING_OPTIONS } from './process-option-views';
 
 export interface CategoryInput {
   code?: string | null;
   name?: string;
   sizeDimensions?: number;
   paperTypeIds?: string[];
+  processForm?: string;
 }
+
+/**
+ * Which process selection a category's order shows (owner 2026-11-21: set on the category, never read from its name):
+ * a box's (pesting, window and back-to-back pesting, die-cut with emboss), a label's, a brochure's (binding), a
+ * leaflet's (folding, no coating or lamination), a catch cover's, a calendar's (binding on a paper that allows it), or
+ * the general one
+ */
+export const PROCESS_FORMS = {
+  general: 'General', box: 'Box', catch_cover: 'Catch cover', label: 'Label', brochure: 'Brochure', leaflet: 'Leaflet', calendar: 'Calendar (binding)',
+} as const;
+export type ProcessForm = keyof typeof PROCESS_FORMS;
+const processFormOf = (value: unknown): ProcessForm => {
+  if (typeof value !== 'string' || !(value in PROCESS_FORMS)) throw new DomainError(`The process form is one of: ${Object.values(PROCESS_FORMS).join(', ')}`, 422);
+  return value as ProcessForm;
+};
 
 /**
  * Product categories (Box, Label, Leaflet …) and the paper types an order of each may be printed on (at least one).
@@ -61,8 +78,11 @@ export class CategoriesService {
     const [sameCode] = await ctx.tx.select({ name: categories.name }).from(categories).where(eq(categories.code, code)).limit(1);
     if (sameCode) throw new DomainError(`Category code ${code} is already used by ${sameCode.name}: give this category a code of its own`, 409);
     const paperTypeIds = await this.checkPaperTypes(ctx, input.paperTypeIds);
-    const [row] = await ctx.tx.insert(categories).values({ tenantId: ctx.tenantId, code, name, sizeDimensions, createdBy: ctx.userId }).returning({ id: categories.id });
+    const processForm = input.processForm === undefined ? 'general' : processFormOf(input.processForm);
+    const [row] = await ctx.tx.insert(categories).values({ tenantId: ctx.tenantId, code, name, sizeDimensions, processForm, createdBy: ctx.userId }).returning({ id: categories.id });
     await ctx.tx.insert(categoryPaperTypes).values(paperTypeIds.map((paperTypeId) => ({ tenantId: ctx.tenantId, categoryId: row.id, paperTypeId })));
+    // A company's first order master: its starting box styles and NVZ areas (Master › Process Options; owner 2026-11-21)
+    for (const kind of Object.keys(STARTING_OPTIONS) as (keyof typeof STARTING_OPTIONS)[]) await seedStartingOptions(ctx, kind);
     await this.audit.record(ctx, {
       docType: 'CATEGORY', docId: row.id, action: 'create',
       changes: [{ field: 'code', from: null, to: code }, { field: 'name', from: null, to: name }, { field: 'paperTypeIds', from: null, to: paperTypeIds }],
@@ -78,9 +98,10 @@ export class CategoriesService {
     const sizeDimensions = input.sizeDimensions === undefined ? before.sizeDimensions : sizeDimensionsOf(input.sizeDimensions);
     // Paper types it had may stay even when inactive now; a newly added one must be active
     const paperTypeIds = input.paperTypeIds === undefined ? before.paperTypeIds : await this.checkPaperTypes(ctx, input.paperTypeIds, before.paperTypeIds);
-    const changes = diff(before, { ...before, name, sizeDimensions, paperTypeIds }, ['name', 'sizeDimensions', 'paperTypeIds']);
+    const processForm = input.processForm === undefined ? before.processForm : processFormOf(input.processForm);
+    const changes = diff(before, { ...before, name, sizeDimensions, paperTypeIds, processForm }, ['name', 'sizeDimensions', 'paperTypeIds', 'processForm']);
     if (!changes.length) return before;
-    await ctx.tx.update(categories).set({ name, sizeDimensions, updatedAt: new Date() }).where(eq(categories.id, id));
+    await ctx.tx.update(categories).set({ name, sizeDimensions, processForm, updatedAt: new Date() }).where(eq(categories.id, id));
     if (changes.some((c) => c.field === 'paperTypeIds')) {
       await ctx.tx.delete(categoryPaperTypes).where(eq(categoryPaperTypes.categoryId, id));
       await ctx.tx.insert(categoryPaperTypes).values(paperTypeIds.map((paperTypeId) => ({ tenantId: ctx.tenantId, categoryId: id, paperTypeId })));
@@ -111,7 +132,7 @@ export class CategoriesService {
     if (!row) throw new DomainError('Category not found', 404);
     const types = (await this.paperTypesOf(ctx, [id])).map(({ categoryId: _c, ...p }) => p);
     return {
-      id: row.id, code: row.code, name: row.name, sizeDimensions: row.sizeDimensions as 2 | 3,
+      id: row.id, code: row.code, name: row.name, sizeDimensions: row.sizeDimensions as 2 | 3, processForm: row.processForm as ProcessForm,
       paperTypeIds: types.map((p) => p.id).sort(), paperTypes: types,
       status: row.status, createdAt: row.createdAt, updatedAt: row.updatedAt,
     };
@@ -142,7 +163,7 @@ export class CategoriesService {
       q ? or(ilike(categories.name, likeText(q)), ilike(categories.code, likeText(q))) : undefined,
       query.paperTypeId ? sql`exists (select 1 from ${categoryPaperTypes} where ${categoryPaperTypes.categoryId} = ${categories.id} and ${categoryPaperTypes.paperTypeId} = ${idOf(query.paperTypeId, 'paper type')})` : undefined,
     );
-    const rows = await ctx.tx.select({ id: categories.id, code: categories.code, name: categories.name, sizeDimensions: categories.sizeDimensions, status: categories.status })
+    const rows = await ctx.tx.select({ id: categories.id, code: categories.code, name: categories.name, sizeDimensions: categories.sizeDimensions, processForm: categories.processForm, status: categories.status })
       .from(categories).where(where).orderBy(asc(categories.name)).limit(paging.limit).offset(paging.offset);
     const [{ total }] = await ctx.tx.select({ total: sql<number>`count(*)::int` }).from(categories).where(where);
     const types = await this.paperTypesOf(ctx, rows.map((r) => r.id));

@@ -17,7 +17,7 @@ export const ITEM_TYPES = {
     codePattern: 'PAP{#####}',
     attributes: z.object({
       quality: z.string().trim().min(1).max(100),
-      gsm: z.number().int().min(1).max(2000),
+      gsm: z.number().int().min(1).max(2000), // MAX_GSM (masters/domain/products)
       mill: text,
       finish: text,
       // Sheet size in inches, as the current paper master keeps it (23 × 36), whatever unit it was given in; sizeUnit
@@ -29,6 +29,8 @@ export const ITEM_TYPES = {
       packing: text,
       unitPerPacking: text,
       isStandardPaper: z.boolean().optional(),
+      // Its Paper Type (owner 2026-11-22: the order's paper type, Master › Paper Type; the quality is its brand or grade)
+      paperTypeId: z.string().uuid().optional(),
     }).strict(),
   },
   ink: {

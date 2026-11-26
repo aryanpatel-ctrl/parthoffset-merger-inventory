@@ -16,7 +16,8 @@ import { fileNameOf, headOf, sendPdf } from './manufacturing-prints';
 import { readingsOf } from './compat-fg-quality.controller';
 
 const READ = 'jobcardgenerate_read';
-const CHECK = 'jobcardgenerate_update';
+/** A step's check decided or cancelled: its own right (owner 2026-11-22: apart from entering production) */
+const CHECK = 'processQc_decide';
 type Body = Record<string, unknown> | undefined;
 
 /**

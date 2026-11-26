@@ -300,13 +300,19 @@ export class GateEntryService {
     const others = refs.length ? await ctx.tx.select({ id: documents.id, number: documents.number, status: documents.status }).from(documents).where(inArray(documents.id, refs)) : [];
     const ref = (rid: string | null) => others.find((o) => o.id === rid) ?? null;
     const lines = await ctx.tx.select().from(gateEntryLines).where(eq(gateEntryLines.gateEntryId, id)).orderBy(asc(gateEntryLines.lineNo));
+    // Left open on a PO that takes nothing more (owner 2026-11-26: a second lorry's entry stayed open after the GRN of the
+    // first took the whole PO): said, with what to do, on the entry and in the list
+    const po = ref(h.poId);
+    const stranded = doc.status === 'open' && !h.unordered && po && !WITH_SUPPLIER.includes(po.status)
+      ? `${po.number} is ${po.status.replace(/_/g, ' ')}: nothing more is taken in on it. Send these goods back (Return at gate) or cancel this entry, with the reason`
+      : null;
     return {
       id, number: doc.label, status: doc.status, companyId: h.companyId, plantId: h.plantId, poId: h.poId, poNumber: ref(h.poId)?.number ?? null, poStatus: ref(h.poId)?.status ?? null,
       supplierId: h.supplierId, supplierName: h.supplierName, supplierSnapshot: h.supplierSnapshot as Record<string, unknown> | null, gateInAt: h.gateInAt,
       vehicleNo: h.vehicleNo, driverName: h.driverName, driverPhone: h.driverPhone, transporterName: h.transporterName, lrNo: h.lrNo, challanNo: h.challanNo, challanDate: h.challanDate,
       supplierInvoiceNo: h.supplierInvoiceNo, supplierInvoiceDate: h.supplierInvoiceDate, packages: h.packages, unordered: h.unordered, grnId: h.grnId,
       grnNumber: ref(h.grnId)?.number ?? null, grnStatus: ref(h.grnId)?.status ?? null, returnReason: h.returnReason, returnedAt: h.returnedAt, returnedBy: h.returnedBy, remarks: h.remarks,
-      createdBy: h.createdBy, createdAt: h.createdAt, updatedAt: h.updatedAt,
+      createdBy: h.createdBy, createdAt: h.createdAt, updatedAt: h.updatedAt, stranded,
       lines: lines.map((l) => ({ id: l.id, lineNo: l.lineNo, poLineId: l.poLineId, itemName: l.itemName, uom: l.uom, challanQuantity: Number(l.challanQuantity) })),
     };
   }

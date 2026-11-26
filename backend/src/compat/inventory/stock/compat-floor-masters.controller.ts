@@ -1,10 +1,11 @@
 import { Body, Get, HttpCode, Param, Post, Put, Query } from '@nestjs/common';
 import { asc, eq } from 'drizzle-orm';
-import { Principal } from '../../../core/authz/authz';
+import { can, Principal } from '../../../core/authz/authz';
 import { Ctx, DbService } from '../../../db/db.service';
 import { departments, floorPeople, machines, operationStandards, operationTypes, plants, reasons, users } from '../../../db/schema';
 import { Auth, RequirePermission } from '../../../modules/auth/auth.guard';
-import { REASON_KIND_LIST, REASON_KINDS } from '../../../modules/masters/domain/floor';
+import { REASON_DOCUMENTS, REASON_KIND_LIST, REASON_KINDS, reasonKindOf } from '../../../modules/masters/domain/floor';
+import { activeReasonsOf } from '../../../modules/masters/reason-views';
 import { OperationTypeInput, OperationTypesService } from '../../../modules/masters/operation-types.service';
 import { STANDARD_SOURCES } from '../../../modules/masters/domain/standard-values';
 import { FLOOR_ROLES, FloorPeopleService, FloorPersonInput } from '../../../modules/masters/floor-people.service';
@@ -24,11 +25,11 @@ const activePlants = (ctx: Ctx) => ctx.tx.select({ id: plants.id, name: plants.n
 export class CompatReasonsController {
   constructor(private readonly db: DbService, private readonly reasons: ReasonsService) {}
 
-  /** The kinds a reason is for (a code list, like the units) */
+  /** The kinds a reason is for (a code list, like the units), and the documents a cancel reason may be limited to */
   @Get('options')
   @RequirePermission('reason_read')
   options() {
-    return oldOk('Reason kinds', { kinds: REASON_KIND_LIST.map((code) => ({ code, label: REASON_KINDS[code] })) });
+    return oldOk('Reason kinds', { kinds: REASON_KIND_LIST.map((code) => ({ code, label: REASON_KINDS[code] })), documents: REASON_DOCUMENTS });
   }
 
   /**
@@ -37,11 +38,17 @@ export class CompatReasonsController {
    * words), ?sort=, a page of them
    */
   @Get()
-  @RequirePermission('reason_read')
+  @RequirePermission(['reason_read', 'reason_pick'])
   async list(@Auth() who: Principal, @Query() query: Record<string, unknown>) {
     const ask = masterListAsk(query, 'reasonStatus');
     const kind = typeof query.kind === 'string' ? query.kind : undefined;
     const status = typeof query.status === 'string' ? query.status : undefined;
+    // A form choosing from a kind (owner 2026-11-21: reason_pick, every role): its active reasons; a company with none of
+    // the kind yet, its starting list
+    if (!can(who, 'reason_read') || query.pick === '1' || query.pick === 'true') {
+      if (!kind) return oldOk('Reasons', []);
+      return oldOk('Reasons', await read(this.db, who, async (ctx) => (await activeReasonsOf(ctx, reasonKindOf(kind))).map((r) => ({ code: r.code.toUpperCase(), label: r.label, needsNote: r.needsNote, needsPerson: r.needsPerson, appliesTo: r.appliesTo }))));
+    }
     return oldOk('Reasons', await read(this.db, who, async (ctx) => mongoIds(ask.layout
       ? pageOfRows(await this.reasons.list(ctx, { kind, status, statuses: ask.statuses, q: ask.q, sort: ask.sort }), query)
       : await this.reasons.list(ctx, { kind, status }))));

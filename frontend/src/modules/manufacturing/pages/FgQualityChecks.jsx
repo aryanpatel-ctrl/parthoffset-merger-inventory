@@ -31,7 +31,8 @@ const TABS = {
 export default function FgQualityChecks() {
   const navigate = useNavigate();
   const { hasPermission } = usePermission();
-  const mayChange = hasPermission("jobcardgenerate_update");
+  // Inspecting is its own right (owner 2026-11-22)
+  const mayChange = hasPermission("fgQc_decide");
   // The receipts waiting (the list's own page of checks is the layout's: one is enough here)
   const waitingList = useQuery({ queryKey: ["fg-quality-waiting"], queryFn: async () => (await apiClient.get("/fg-quality-checks?limit=1"))?.data ?? null });
   const waiting = waitingList.data?.waiting ?? [];

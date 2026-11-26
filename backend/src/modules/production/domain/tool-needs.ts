@@ -10,7 +10,7 @@ import { STEP_KINDS } from '../../process-steps/domain/process-step-rules';
  * have no tool master
  */
 export const toolKindsOf = (operation: OperationKind, kinds: OperationCatalogue): ToolKind[] => [...new Set(kinds.def(operation).tools
-  .map((step): ToolKind | null => STEP_KINDS[step].tool)
+  .map((step): ToolKind | null => (step in STEP_KINDS ? STEP_KINDS[step as keyof typeof STEP_KINDS].tool : step in TOOL_KINDS ? step as ToolKind : null))
   .filter((t): t is ToolKind => t !== null))];
 
 /** A tool in the master, as the Job Sheet shows it */

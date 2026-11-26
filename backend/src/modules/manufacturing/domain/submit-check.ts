@@ -15,7 +15,7 @@ import type { SubmitCheckItem } from '../../../db/schema/manufacturing';
 export interface SubmitFacts {
   artworks: { number: string; status: string }[];
   /** laterStep: only steps after printing need it */
-  tools: { label: string; ready: boolean; open: string[]; laterStep: boolean }[];
+  tools: { label: string; ready: boolean; open: string[]; laterStep: boolean; notReady?: string }[];
   /** stockComplete: every approved MR of the job has all it asks held */
   mr: { number: string; status: string; stockComplete: boolean } | null;
   /** The job's MR is made by the Job Card's Create MR button: none yet */
@@ -44,21 +44,22 @@ export const submitCheckOf = (f: SubmitFacts): { items: SubmitCheckItem[]; block
   add('artworks', 'Artworks approved', waiting.length ? 'block' : 'ok', waiting.length ? `${waiting.map((a) => a.number).join(', ')} not approved yet` : `${f.artworks.length} approved`);
 
   for (const t of f.tools) {
-    const missing = t.open.length ? `Still open: ${t.open.join(', ')}` : 'Not made yet';
+    const missing = t.notReady ?? (t.open.length ? `Still open: ${t.open.join(', ')}` : 'Not made yet');
     add(`tool:${t.label}`, t.label, t.ready ? 'ok' : t.laterStep ? 'warn' : 'block', t.ready ? 'Ready' : t.laterStep ? `${missing}. Needed after printing` : missing);
   }
 
-  if (!f.mr) add('mr', 'MR Stock Complete', 'block', f.mrNotMadeYet ? 'Its MR is not made yet: press Create MR on the Job Card' : 'No MR raised yet');
+  if (!f.mr) add('mr', 'MR Stock Complete', 'block', f.mrNotMadeYet ? 'Its MR is not made yet: press Create MR on Production Planning' : 'No MR raised yet');
   else if (!MR_READY.includes(f.mr.status)) {
-    const words = ({ pending_approval: 'is waiting for its review: approve it on the Review page', sent_back: 'was sent back at its review: correct the Job Card' } as Record<string, string>)[f.mr.status];
+    const words = ({ pending_approval: 'is waiting for its review: approve it on the Review page', sent_back: 'was sent back at its review: correct it on Production Planning' } as Record<string, string>)[f.mr.status];
     add('mr', 'MR Stock Complete', 'block', `${f.mr.number} ${words ?? `is ${f.mr.status.replace(/_/g, ' ')}`}`);
   } else {
     // A shortage only a later step has: that step waits for it, the job goes (owner 2026-11-19)
     const now = f.short.filter((s) => !s.laterStep);
     const later = f.short.filter((s) => s.laterStep);
     const complete = (f.mr.stockComplete || (!now.length && later.length > 0)) && !now.length;
+    const laterSteps = [...new Set(later.map((s) => s.laterStep))];
     add('mr', 'MR Stock Complete', complete ? (later.length ? 'warn' : 'ok') : shortState,
-      complete ? (later.length ? `${f.mr.number}: the first steps have their stock; ${[...new Set(later.map((s) => s.laterStep))].join(', ')} wait for theirs` : `${f.mr.number}: all stock held`)
+      complete ? (later.length ? `${f.mr.number}: the first steps have their stock; ${laterSteps.join(', ')} ${laterSteps.length === 1 ? 'waits for its material' : 'wait for theirs'}` : `${f.mr.number}: all stock held`)
         : `${f.mr.number}: stock not complete${f.stockMustBeComplete ? '' : ' (the plant lets a job start short)'}`);
   }
 
@@ -77,7 +78,7 @@ export const submitCheckOf = (f: SubmitFacts): { items: SubmitCheckItem[]; block
 
   const under = f.output.filter((o) => o.planned < o.asked);
   add('output', 'Enough sheets for the order', under.length ? 'warn' : 'ok', under.length
-    ? `${under.map((o) => `${o.sob}: the steps give ${number(o.planned)} of ${number(o.asked)} pieces`).join(', ')}. Add Extra Sheet on the Job Card, or go on knowing it will fall short`
+    ? `${under.map((o) => `${o.sob}: the steps give ${number(o.planned)} of ${number(o.asked)} pieces`).join(', ')}. Add Extra Sheet on Production Planning, or go on knowing it will fall short`
     : 'The steps give at least what the job makes');
   // Each note once (the calculation may say one twice: a colour asked on both sides)
   for (const [i, note] of [...new Set(f.notes)].entries()) add(`note:${i}`, 'To check', 'warn', note);

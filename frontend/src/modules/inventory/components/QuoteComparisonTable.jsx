@@ -65,6 +65,7 @@ import {
 import { formatNumber, formatQty, inStockWords } from "../../../shared/doc/format.js";
 import { liveHintsOf } from "../utils/quotationReview.js";
 import { FiMoreVertical } from "react-icons/fi";
+import { defaultGst } from "../utils/gstEngine";
 
 const ITEM_COL_W = { base: "180px", md: "260px" };
 const SUPPLIER_COL_MIN_W = "184px";
@@ -178,7 +179,7 @@ export default function QuoteComparisonTable({
       rfqItems.map((rfqItem, index) => {
         const lines = columns.map(({ quote }) => findQuoteItem(quote, index, rfqItem));
         const rates = lines.filter(isLineQuoted).map((line) => Number(line.rate));
-        const gsts = new Set(lines.filter(isLineQuoted).map((line) => Number(line.gstPercent ?? 18)));
+        const gsts = new Set(lines.filter(isLineQuoted).map((line) => Number(line.gstPercent ?? defaultGst())));
         return {
           rfqItem,
           index,
@@ -423,7 +424,7 @@ export default function QuoteComparisonTable({
           );
         })()}
         {row.gstDiffers && (
-          <Text fontSize="xs" color="fg.subtle">GST {formatNumber(line.gstPercent ?? 18)}%</Text>
+          <Text fontSize="xs" color="fg.subtle">GST {formatNumber(line.gstPercent ?? defaultGst())}%</Text>
         )}
         {alt && (
           <Tooltip label={alt} openDelay={300}>

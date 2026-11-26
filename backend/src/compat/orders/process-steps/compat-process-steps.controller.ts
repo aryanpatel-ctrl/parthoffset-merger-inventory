@@ -1,6 +1,6 @@
 import { Body, Controller, Get, HttpCode, Param, Post, Put, Query, Type, UseFilters, UseInterceptors } from '@nestjs/common';
-import { inArray } from 'drizzle-orm';
-import { assertCan, Principal } from '../../../core/authz/authz';
+import { eq, inArray, sql } from 'drizzle-orm';
+import { assertCan, can, Principal } from '../../../core/authz/authz';
 import { DocumentService } from '../../../core/documents/documents.service';
 import { Ctx, DbService } from '../../../db/db.service';
 import { jobSheets, machines, processSteps, suppliers, users } from '../../../db/schema';
@@ -34,7 +34,7 @@ const viewOf = async (ctx: Ctx, s: PlatformStep): Promise<StepView> => {
     rows: s.rows.map((r) => ({ artworkId: r.artworkId, artworkNumber: r.artworkNumber, sobNumber: r.sobNumber, productName: r.productName, clientName: r.clientName, ups: r.ups })),
     artwork: s.artwork ? { id: s.artwork.id, number: s.artwork.number } : null,
     supplier: s.supplier ? { id: s.supplier.id, name: s.supplier.name, email: s.supplier.email ?? null } : null,
-    machineName: s.machine?.name ?? null,
+    machineName: s.machine?.name ?? null, machineId: s.machine?.id ?? null,
     designer: s.designerId ? { id: s.designerId, name: userNames[s.designerId] ?? '' } : null,
     details, fileUrl: s.fileUrl, requirements: s.requirements,
     rounds: s.rounds.map((r) => ({
@@ -51,7 +51,7 @@ const rowView = (r: Doc): StepView => ({
   id: r.id as string, number: r.number as string, kind: r.kind as StepKind, status: r.status as string, currentRound: Number(r.currentRound) || 0, cancelReason: (r.cancelReason as string) ?? null,
   createdAt: r.createdAt as Date, updatedAt: r.updatedAt as Date, sheet: { id: r.sheetId as string, number: r.sheetNumber as string, jobSize: null },
   rows: [], artwork: r.artworkId ? { id: r.artworkId as string, number: (r.artworkNumber as string) ?? '' } : null,
-  supplier: r.supplierId ? { id: r.supplierId as string, name: (r.supplierName as string) ?? '' } : null, machineName: (r.machineName as string) ?? null,
+  supplier: r.supplierId ? { id: r.supplierId as string, name: (r.supplierName as string) ?? '' } : null, machineName: (r.machineName as string) ?? null, machineId: (r.machineId as string) ?? null,
   designer: r.designerId ? { id: r.designerId as string, name: '' } : null, details: (r.details ?? {}) as StepView['details'], fileUrl: (r.fileUrl as string) ?? null,
   requirements: null, rounds: null, tool: r.toolId ? { id: r.toolId as string, code: (r.toolCode as string) ?? '' } : null, userNames: {}, inks: {},
 });
@@ -95,7 +95,15 @@ const stepController = (kind: StepKind): Type => {
       }
       if (k.machineField && body[k.machineField] !== undefined) {
         const ref = idIn(body[k.machineField]);
-        input.machineId = ref ? await platformId(ctx.tx, machines, ref, 'Machine not found').catch(() => null) : null;
+        // Its machine by id (an older screen's machine name is found by that exact name); one not found is refused, never
+        // silently cleared (owner 2026-11-21: a plate's save wiped its machine)
+        if (!ref) input.machineId = null;
+        else if (/^[0-9a-f]{24}$|^[0-9a-f-]{36}$/i.test(String(ref).trim())) input.machineId = await platformId(ctx.tx, machines, ref, 'Machine not found');
+        else {
+          const [m] = await ctx.tx.select({ id: machines.id }).from(machines).where(sql`lower(${machines.name}) = lower(${String(ref).trim()})`).limit(1);
+          if (!m) throw new CompatError(404, `Machine ${String(ref).trim()} not found: choose one from the list`);
+          input.machineId = m.id;
+        }
       }
       if (body.designerName !== undefined) {
         const ref = idIn(body.designerName);
@@ -196,7 +204,18 @@ const stepController = (kind: StepKind): Type => {
         else if (revoke) await this.steps.reinstate(ctx, uuid, reasonIn(b) ?? null);
         else {
           const input = await this.editOf(ctx, uuid, b);
-          if (Object.keys(input).some((x) => x !== 'reason')) await this.steps.update(ctx, uuid, input);
+          if (Object.keys(input).some((x) => x !== 'reason')) {
+            // Owner 2026-11-21: what a role's name used to allow is a right the server checks too
+            const head = await this.steps.head(ctx, uuid);
+            if (['done', 'approved', 'reused'].includes(head.doc.status) && !can(who, 'completedStep_edit')) {
+              throw new CompatError(403, `${head.doc.label} is complete: it is changed by who may change completed steps (completedStep_edit)`);
+            }
+            const [had] = await ctx.tx.select({ designerId: processSteps.designerId }).from(processSteps).where(eq(processSteps.id, uuid)).limit(1);
+            if (input.designerId && input.designerId !== who.userId && input.designerId !== had?.designerId && !can(who, 'designer_chooseAny')) {
+              throw new CompatError(403, 'You may name only yourself as the designer (designer_chooseAny)');
+            }
+            await this.steps.update(ctx, uuid, input);
+          }
         }
         return this.doc(ctx, uuid);
       });

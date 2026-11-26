@@ -22,7 +22,6 @@ import { getSobNumbers, mrItemsAsAsked } from "../utils/materialRequisition";
 import { DOCSTATUS, docstatusOf, docUrlOf, isMrCancellable, RFQ_CANCEL_REASON_MIN } from "../utils/docLifecycle";
 import { ReasonDialog } from "../components";
 import { StatusIndicator, urgencyOf, plural, mrPageIndicator } from "../../../shared/doc";
-import { FALLBACK_DEPARTMENTS } from "../../../config/inventoryConstants";
 import StatusTabs from "../../../shared/list/StatusTabs";
 
 const serverUrl = import.meta.env.VITE_SERVER_URL;
@@ -300,12 +299,8 @@ export default function MaterialRequisition() {
     {
       name: "Department",
       value: "requestingDepartment",
-      // Department master name, else the fixed value's label, else the saved text (older Job Card MRs: "Production")
-      render: (row) =>
-        row.department?.name
-        || FALLBACK_DEPARTMENTS.find((d) => d.value === row.requestingDepartment)?.label
-        || row.requestingDepartment
-        || "-",
+      // The Department master's name (owner 2026-11-21), else the saved text (older Job Card MRs: "Production")
+      render: (row) => row.department?.name || row.requestingDepartment || "-",
     },
     {
       name: "Customer",

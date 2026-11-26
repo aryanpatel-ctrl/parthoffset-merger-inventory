@@ -75,9 +75,9 @@ describe('work-centre figures (owner 2026-11-02): per hour, minutes, rupees, inc
       .toEqual({ minSheetLengthIn: 14, minSheetWidthIn: null, maxSheetLengthIn: 40, maxSheetWidthIn: 28 });
     expect(refusal(() => sheetSizesOf({ minSheetWidthIn: 30, maxSheetWidthIn: 20 }))).toBe('The smallest sheet width (30 in) is above the largest (20 in)');
   });
-  test('speed unit: sheets, or pieces for a pasting / folder-gluer machine, unless said', () => {
-    expect([speedUnitOf(undefined, 'Printing Machine'), speedUnitOf(null, 'Pasting'), speedUnitOf(null, 'Pesting Machine'), speedUnitOf('', 'Folder Gluer'), speedUnitOf('sheets', 'Pasting'), speedUnitOf('Pieces', null)])
-      .toEqual(['sheets', 'pieces', 'pieces', 'pieces', 'sheets', 'pieces']);
-    expect(refusal(() => speedUnitOf('boxes', 'Printing'))).toBe('The speed is counted in sheets or pieces');
+  test('speed unit: as said, else the one its processes give (owner 2026-11-21: never guessed from the machine type\'s words)', () => {
+    expect([speedUnitOf(undefined, 'sheets'), speedUnitOf(null, 'pieces'), speedUnitOf('', 'pieces'), speedUnitOf('sheets', 'pieces'), speedUnitOf(' Pieces ', 'sheets')])
+      .toEqual(['sheets', 'pieces', 'pieces', 'sheets', 'pieces']);
+    expect(refusal(() => speedUnitOf('boxes', 'sheets'))).toBe('The speed is counted in sheets or pieces');
   });
 });

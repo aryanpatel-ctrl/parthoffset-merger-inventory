@@ -147,6 +147,13 @@ describe('the team\'s modes, drafts and the die drawing\'s type (owner decision 
     const emboss = defaultDetails('emboss', [row({ emboss: true })]);
     expect([emboss, checkDetails(emboss, { mode: 'repeat' })]).toEqual([{ kind: 'emboss', description: null, mode: 'new' }, { kind: 'emboss', description: null, mode: 'repeat' }]);
     expect(refusal(() => checkDetails(emboss, { mode: 'later' }))).toBe('The emboss mode is new or repeat');
+    // Its kinds (Het 2026-11-21: kept on the step): the master's names (Process Options › Emboss type), any case, each once, in the master's order
+    const types = ['Brand Name', 'Brail', 'Picture'];
+    expect(checkDetails(emboss, { types: ['picture', 'Brand Name', 'Picture'] }, types)).toMatchObject({ types: ['Brand Name', 'Picture'] });
+    expect(refusal(() => checkDetails(emboss, { types: ['Hologram'] }, types))).toBe('The emboss type is one of: Brand Name, Brail, Picture');
+    expect(refusal(() => checkDetails(emboss, { types: ['Brail'] }, []))).toBe('Add the emboss types in Master › Process Options › Emboss type first');
+    // One it already has stays offered, made inactive in the master since
+    expect(checkDetails({ ...emboss, types: ['Old Kind'] } as typeof emboss, { types: ['Old Kind', 'Brail'] }, types)).toMatchObject({ types: ['Brail', 'Old Kind'] });
     expect([modesOf(repeat), modesOf(emboss), modesOf(defaultDetails('die_drawing', [row({ dieCut: true })]))]).toEqual(['repeat/new', 'new', '']);
   });
 

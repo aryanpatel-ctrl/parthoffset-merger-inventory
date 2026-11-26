@@ -1,9 +1,11 @@
 import _ from "../../../utils/lodashLite";
+import { isDesignerUser, useDesignerChoice } from "../../../shared/roleRules";
 import { useEffect, useState, useMemo } from "react";
 import { useFormState } from "../../../hooks/useFormState.jsx";
 import { useMultipleDropdowns } from "../../../hooks/useDropdownData";
 import { useFormData } from "../../../hooks/useFormData";
 import { useFormSubmit } from "../../../hooks/useFormSubmit";
+import useReasons from "../../../hooks/useReasons";
 import { getSobIdDisplayForDieDrawing } from "../../../utils/dataUtils";
 import { dieDrawingService } from "../../../api/services";
 import { Helmet } from "react-helmet";
@@ -227,19 +229,22 @@ export default function DieDrawingForm({ id: propId, isReadOnly = false, initial
     showSuccess("Success", "Vendor created successfully");
   };
 
+  // Owner 2026-11-21: designers as the server marks them; a designer without designer_chooseAny chooses only themselves
+
+  const chooseAnyDesigner = useDesignerChoice();
+
   const users = useMemo(() => {
-    const allDesigners = allUsers.filter((u) => u.roles?.some((r) => r.roleName === "Designer"));
-    if (!isReadOnly && user && user.roles?.some((r) => r.roleName === "Designer")) {
+    const allDesigners = allUsers.filter(isDesignerUser);
+    if (!isReadOnly && user && !chooseAnyDesigner && allUsers.some((u) => u.isDesigner && u._id === user._id)) {
       return allDesigners.filter((u) => u._id === user._id || u.name === user.name);
     }
     return allDesigners;
-  }, [allUsers, user, isReadOnly]);
+  }, [allUsers, user, isReadOnly, chooseAnyDesigner]);
 
-  const REASON_OPTIONS = [
-    { value: "Mistake by Designer", label: "Mistake by Designer" },
-    { value: "Mistake by Client", label: "Mistake by Client" },
-    { value: "Other", label: "Other" },
-  ];
+  // Why a die drawing is corrected: Master › Reasons › Die drawing change (owner 2026-11-21: never typed here)
+  const dieReasons = useReasons("die_drawing_change");
+  const REASON_OPTIONS = dieReasons.options;
+  const noteNeeded = (r) => !!dieReasons.find(r)?.needsNote;
 
   const [dieDrawing, setDieDrawing] = useState({
     status: "1",
@@ -558,7 +563,7 @@ export default function DieDrawingForm({ id: propId, isReadOnly = false, initial
           if (reasons.length === 0) {
             error.reason = "Reason is required.";
           } else if (
-            reasons.includes("Other") &&
+            reasons.some(noteNeeded) &&
             (!info.otherReason || String(info.otherReason).trim() === "")
           ) {
             error.reason = "Please specify the other reason.";
@@ -1886,14 +1891,14 @@ export default function DieDrawingForm({ id: propId, isReadOnly = false, initial
                           onChange={(selected) => {
                             const nextString = selected.join(", ");
                             const updates = { reason: nextString };
-                            if (!selected.includes("Other")) {
+                            if (!selected.some(noteNeeded)) {
                               updates.otherReason = "";
                             }
                             updateCorrectionRow(index, updates);
                           }}
                         />
                         <Box>
-                          {info.reason && info.reason.split(", ").includes("Other") ? (
+                          {info.reason && info.reason.split(", ").some(noteNeeded) ? (
                             <Box mt={2}>
                               <CustomInput
                                 as="textarea"

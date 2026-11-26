@@ -1,3 +1,4 @@
+import { isApprovedLess } from '../stock/domain/mr-rules';
 import { randomUUID } from 'node:crypto';
 import { likeText } from '../../common/like';
 import { Injectable } from '@nestjs/common';
@@ -226,6 +227,11 @@ export class JobCardService {
 
   private async openMrs(ctx: Ctx, id: string) {
     return (await this.docs.openSuccessors(ctx, id)).filter((f) => f.docType === 'MR' && f.depth === 1);
+  }
+
+  /** Its open MRs (Production Planning says its paper and cut are fixed while one is) */
+  openMrsOf(ctx: Ctx, id: string) {
+    return this.openMrs(ctx, id);
   }
 
   /**
@@ -480,7 +486,7 @@ export class JobCardService {
     if (!sheet?.front && !sheet?.back) return null;
     const paper = await this.items.get(ctx, card.paperItemId);
     const plan = await this.ink.plan(ctx, {
-      plantId: card.plantId, sheets, paperQuality: (paper.attributes as { quality?: string }).quality, readings: { front: sheet.front, back: sheet.back },
+      plantId: card.plantId, sheets, paperQuality: (paper.attributes as { quality?: string }).quality, paperItemId: card.paperItemId, readings: { front: sheet.front, back: sheet.back },
       namedPantones: card.process.colours.pantoneInkIds, noPressMinimum: more,
     });
     return { sheet, plan };
@@ -628,7 +634,7 @@ export class JobCardService {
     }
     const main = (await this.mrs.ofJob(ctx, id)).find((m) => m.mrType === 'job' && m.status !== 'cancelled');
     // Made from Material Planning (owner 2026-11-11): none until it is created there
-    if (!main) throw new DomainError(`${card.number} has no MR yet: press Create MR on the Job Card`, 409);
+    if (!main) throw new DomainError(`${card.number} has no MR yet: press Create MR on Production Planning`, 409);
     const demand = await this.demand.required(ctx, id);
     return { mr: await this.mrs.get(ctx, main.id), skipped: demand?.notes ?? (await this.inkPlan(ctx, card)).skipped };
   }
@@ -657,8 +663,18 @@ export class JobCardService {
     for (const l of rules.lines) needs.push({ itemId: l.itemId, needed: roundTo(await this.items.toStockUnits(ctx, l.itemId, l.quantity, l.uom), 3), for: l.for });
     // What its MRs ask beyond the plan (a re-order MR only replaces a line, it asks nothing more)
     const asking = mrs.filter((m) => m.mrType !== 'reorder').flatMap((m) => m.lines.map((l) => ({ l, closed: ['closed', 'fulfilled'].includes(m.status) })));
+    // Another paper taken instead of one (owner 2026-11-23, Review › Stock ▸): said so, and which it stands in for
+    const allLines = mrs.flatMap((m) => m.lines);
+    const insteadOf = new Map<string, string>();
+    for (const l of allLines) {
+      const parent = l.alternativeOf ? allLines.find((p) => p.id === l.alternativeOf) : null;
+      if (parent) insteadOf.set(l.itemId, parent.itemId);
+    }
     for (const itemId of new Set(asking.map((x) => x.l.itemId))) {
-      if (!needs.some((n) => n.itemId === itemId)) needs.push({ itemId, needed: roundTo(asking.filter((x) => x.l.itemId === itemId).reduce((t, x) => t + askedOf(x.l, x.closed), 0), 3), for: ['MR'] });
+      if (needs.some((n) => n.itemId === itemId)) continue;
+      const parent = insteadOf.get(itemId);
+      const words = parent ? `Instead of ${(await this.items.get(ctx, parent)).name}` : 'MR';
+      needs.push({ itemId, needed: roundTo(asking.filter((x) => x.l.itemId === itemId).reduce((t, x) => t + askedOf(x.l, x.closed), 0), 3), for: [words] });
     }
     // Every material's holds in one read (gap 8: not one per item)
     const itemIds = [...new Set(needs.map((n) => n.itemId))];
@@ -673,10 +689,14 @@ export class JobCardService {
       const requested = roundTo(mine.reduce((t, x) => t + askedOf(x.l, x.closed), 0), 3);
       const issued = roundTo(mine.reduce((t, x) => t + x.l.issuedQty, 0), 3);
       const reserved = roundTo(mine.reduce((t, x) => t + (a.reserved.get(x.l.id) ?? 0), 0), 3);
+      // Approved for less by the reviewer (owner 2026-11-23): the job needs what was approved, not what was calculated
+      const cut = mine.some((x) => isApprovedLess(x.l));
+      const needed = cut ? Math.min(n.needed, requested) : n.needed;
       out.push({
-        itemId: item.id, itemCode: item.code, itemName: item.name, uom: item.stockUom, for: n.for.join(', '), specification: 'specification' in n ? n.specification : undefined, needed: n.needed, requested, issued,
+        itemId: item.id, itemCode: item.code, itemName: item.name, uom: item.stockUom, for: n.for.join(', '), specification: 'specification' in n ? n.specification : undefined, needed, requested, issued,
         onHand: roundTo(a.onHand, 3), reserved, reservedForOthers: roundTo(Math.max(0, a.onHand - a.free - reserved), 3), free: roundTo(a.free, 3),
-        short: roundTo(Math.max(0, n.needed - issued - reserved), 3),
+        approvedLess: cut, calculated: n.needed, insteadOf: insteadOf.get(n.itemId) ?? null,
+        short: roundTo(Math.max(0, needed - issued - reserved), 3),
         heldIn: mine.flatMap((x) => {
           const h = sits.get(x.l.id);
           return h ? [{ mrLineId: h.lineId, mrId: h.mrId, mrNumber: h.number, reserved: h.reserved, own: h.own, ownQty: h.ownQty, fromFree: h.fromFree }] : [];

@@ -33,6 +33,8 @@ const own = (module: string, base: string, label: string): RightDef => ({ key: `
 /** The masters with a pick right (their platform right and what they are): MASTER_PICK_RIGHTS */
 export const MASTER_PICK_RIGHTS: readonly [string, string][] = [
   ['paperType', 'paper types'], ['category', 'categories'], ['orderMode', 'order modes'], ['client', 'clients'], ['product', 'products'], ['machine', 'machines'],
+  // Owner 2026-11-21: the reasons a form offers (rate change, cancel …) are the Reasons master's
+  ['reason', 'reasons'],
   ...Object.entries(PROCESS_OPTION_KINDS).map(([kind, label]): [string, string] => [kind, `${label.toLowerCase()}s`]),
   ...MASTER_TOOL_KINDS.map((k): [string, string] => [k.right, `${k.label.toLowerCase()}s`]),
 ];
@@ -91,10 +93,18 @@ export const RIGHTS: RightDef[] = [
     ['orderreceivedreport_read', 'See orders received'], ['orderreceivedreport_create', 'Take orders'],
     // Edit and complete orders, and reopen one fully dispatched ("Reopen for dispatch", owner decision 2026-10-31)
     ['orderreceivedreport_update', 'Edit, complete and reopen orders'], ['orderreceivedreport_delete', 'Cancel orders'],
+    // Owner 2026-11-22 (the ERPNext check: a Sales Order's Close): an order the customer needs no more of
+    ['orderreceivedreport_close', 'Close an order short, or reopen a closed one for dispatch'],
+    // Owner 2026-11-22: was the Super Admin's only, on the form (an order's ETC: its days to deliver)
+    ['orderreceivedreport_etc', 'Change an order\'s days to deliver (ETC) once it is saved'],
     ['orderreceivedreport_credit', 'Release an order over its client\'s credit limit'],
     ['salesOrderBooking_read', 'See SOBs'], ['salesOrderBooking_update', 'Edit and complete SOBs, update quantities'], ['salesOrderBooking_approve', 'Approve SOBs, when an approval rule asks it'], ['salesOrderBooking_delete', 'Cancel SOBs'],
     ['artWork_read', 'See ArtWorks'], ['artWork_create', 'Make ArtWorks'], ['artWork_update', 'Send ArtWorks and record decisions'],
     ['artWork_delete', 'Cancel ArtWorks'], ['artWork_revert', 'Revert an ArtWork approval'],
+    // Owner 2026-11-21: what was given by a role's name (Admin, Designer) is a right of its own
+    ['completedOrder_edit', 'Change a completed SOB or ArtWork (with a reason)'],
+    ['completedStep_edit', 'Change a completed plate, die, foils or emboss step'],
+    ['designer_chooseAny', 'Choose any designer on an ArtWork or a process step (without it, a designer chooses only themselves)'],
   ]),
   ...rights('Production', [
     ['jobSheetPreparation_read', 'See Job Sheets'], ['jobSheetPreparation_create', 'Plan Job Sheets'],
@@ -102,6 +112,12 @@ export const RIGHTS: RightDef[] = [
     ['gangJob_approve', 'Approve Gang Jobs, when an approval rule asks it'],
     ['jobcardgenerate_read', 'See Job Cards'], ['jobcardgenerate_create', 'Make Job Cards'],
     ['jobcardgenerate_update', 'Edit and complete Job Cards'], ['jobcardgenerate_delete', 'Cancel and revoke Job Cards'],
+    // Owner 2026-11-22: finished goods written off or moved to another order (Finished Goods Stock), apart from production
+    ['fgStock_adjust', 'Write off finished goods, or move them to another order'],
+    // Owner 2026-11-22 (the ERPNext check: Quality Inspection on its own role): checking and closing apart from production
+    ['fgQc_decide', 'Pass or reject finished goods at their QC (and cancel a check)'],
+    ['processQc_decide', 'Pass or reject a step\'s in-process quality check (and cancel it)'],
+    ['productionJob_close', 'Close a job short, or re-open a closed one'],
   ]),
   ...Object.values(STEP_KINDS).flatMap((k) => kindRights('Production', k.right, `${k.label.toLowerCase()} steps`, ['read', 'create', 'update', 'delete'])),
   ...rights('Inventory', [
@@ -109,6 +125,8 @@ export const RIGHTS: RightDef[] = [
     ['stockPeriod_close', 'Close a stock period (month)'], ['stockPeriod_reopen', 'Reopen a closed stock period'],
     ['materialRequisition_read', 'See MRs'], ['materialRequisition_create', 'Raise MRs'], ['materialRequisition_update', 'Edit, submit, cancel and close MRs'],
     ['materialRequisition_approve', 'Review MRs and send them for RFQ'],
+    // Owner 2026-11-23: incoming material taken for a job no more urgent than the one it was promised to (Review › Stock ▸)
+    ['supply_reassign', 'Take incoming material promised to another job, whatever its urgency'],
     ['rfq_read', 'See RFQs'], ['rfq_create', 'Make RFQs'], ['rfq_send', 'Send RFQs and quote links, remind suppliers, change the quote deadline'], ['rfq_quote', 'Record quotes'],
     ['quotationReview_read', 'See quotation reviews'], ['quotationReview_approve', 'Choose suppliers in quotation reviews'],
     ['purchaseOrder_read', 'See POs'], ['purchaseOrder_create', 'Make a PO from an earlier quote (no new RFQ)'], ['purchaseOrder_update', 'Edit, hold and cancel POs'],
@@ -131,6 +149,8 @@ export const RIGHTS: RightDef[] = [
   ...rights('Dispatch', [
     ['dispatch_read', 'See dispatches'], ['dispatch_create', 'Make dispatches and dispatch them'],
     ['dispatch_update', 'Edit dispatches (a dispatched one: its transport only)'], ['dispatch_delete', 'Cancel dispatches'],
+    // Owner 2026-11-22 (the ERPNext check: a Delivery Note's return): pieces a customer sent back, and their cancel
+    ['customerReturn_create', 'Record and cancel customer returns'],
     ['shippingLabel_read', 'See and print shipping labels'], ['shippingLabel_create', 'Make shipping labels'],
     ['shippingLabel_update', 'Edit shipping labels'], ['shippingLabel_delete', 'Withdraw shipping labels (kept, read only)'],
   ]),

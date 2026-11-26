@@ -44,6 +44,14 @@ export interface LineState {
   reorderedQty: number;
 }
 
+/**
+ * A line the reviewer approved for less than it asks (owner 2026-11-23: approve 800 of 1000, enough for the job): its
+ * decision reason starts so. The job then needs what was approved, and a Job Card's line approved for less is no extra
+ * asked of it
+ */
+export const APPROVED_LESS = 'Approved less:';
+export const isApprovedLess = (l: { decision: string; decisionReason?: string | null }) => l.decision === 'approved' && (l.decisionReason ?? '').startsWith(APPROVED_LESS);
+
 export const stillToIssue = (l: LineState): number => {
   if (l.decision === 'rejected') return 0;
   const base = l.decision === 'approved' ? (l.approvedQty ?? l.quantity) : l.quantity;
@@ -172,7 +180,27 @@ export interface ReviewDecision {
  * stay held), a decided line is never decided again, approve less needs a reason and a quantity below the one asked,
  * reject needs a reason
  */
-export const checkReview = (lines: { id: string; lineNo: number; quantity: number; decision: LineDecision }[], decisions: ReviewDecision[]): Map<string, ReviewDecision> => {
+/**
+ * The other papers taken for a line follow its decision (owner 2026-11-23, Review › Stock ▸): approved for what was
+ * taken of them, held or rejected with it. Added to the reviewer's decisions for each one not decided itself
+ */
+export const withAlternatives = (lines: { id: string; alternativeOf?: string | null; decision: LineDecision; quantity: number }[], decisions: ReviewDecision[]): ReviewDecision[] => {
+  if (!Array.isArray(decisions)) return decisions;
+  const out = [...decisions];
+  const given = new Set(decisions.map((d) => d?.lineId));
+  for (const l of lines) {
+    if (!l.alternativeOf || given.has(l.id) || !(l.decision === 'pending' || l.decision === 'held')) continue;
+    const p = decisions.find((d) => d?.lineId === l.alternativeOf);
+    if (!p) continue;
+    out.push(p.decision === 'approve' ? { lineId: l.id, decision: 'approve', quantity: l.quantity }
+      : { lineId: l.id, decision: p.decision, reason: p.decision === 'reject' ? `The line it stands in for is rejected${p.reason ? `: ${p.reason}` : ''}` : p.reason });
+  }
+  return out;
+};
+
+export const checkReview = (lines: { id: string; lineNo: number; quantity: number; decision: LineDecision; alternativeOf?: string | null }[], decisions: ReviewDecision[]): Map<string, ReviewDecision> => {
+  // A line whose other papers cover it may be approved for none of its own paper (owner 2026-11-23)
+  const covered = new Set(lines.map((l) => l.alternativeOf).filter(Boolean) as string[]);
   if (!Array.isArray(decisions)) throw new DomainError('The decisions are a list: one for each line decided', 422);
   const byId = new Map(lines.map((l) => [l.id, l]));
   const chosen = new Map<string, ReviewDecision>();
@@ -186,7 +214,7 @@ export const checkReview = (lines: { id: string; lineNo: number; quantity: numbe
     if (!['approve', 'hold', 'reject'].includes(d.decision)) throw new DomainError(`${at}: the decision is approve, hold or reject`, 422);
     if (d.decision === 'reject' && !d.reason?.trim()) throw new DomainError(`${at}: a reason is required to reject`, 422);
     if (d.decision === 'approve' && d.quantity !== undefined && d.quantity !== line.quantity) {
-      if (!(typeof d.quantity === 'number' && d.quantity > 0)) throw new DomainError(`${at}: to approve none of it, reject it`, 422);
+      if (!(typeof d.quantity === 'number' && (d.quantity > 0 || (d.quantity === 0 && covered.has(line.id))))) throw new DomainError(`${at}: to approve none of it, reject it`, 422);
       if (d.quantity > line.quantity) throw new DomainError(`${at}: can't approve more than asked (${line.quantity})`, 422);
       if (!d.reason?.trim()) throw new DomainError(`${at}: a reason is required to approve less than asked`, 422);
     }
@@ -249,15 +277,8 @@ export const mrOutcome = (decisions: LineDecision[]): 'approved' | 'under_review
   return 'rejected';
 };
 
-/**
- * Why an advance purchase is bought ahead (the current app's purpose categories): reorder_level is the one an MR made
- * from the low-stock list carries; "other" says what it is in the purpose text
- */
-export const PURPOSE_CATEGORIES = ['price_increase', 'bulk_discount', 'safety_stock', 'long_lead_time', 'reorder_level', 'other'] as const;
-export type PurposeCategory = (typeof PURPOSE_CATEGORIES)[number];
-export const PURPOSE_LABELS: Record<PurposeCategory, string> = {
-  price_increase: 'Price increase expected', bulk_discount: 'Bulk discount', safety_stock: 'Safety stock', long_lead_time: 'Long lead time', reorder_level: 'Reorder level', other: 'Other',
-};
+/** Why an advance purchase is bought ahead: a code of the Reasons master's mr_purpose kind (owner 2026-11-21) */
+export type PurposeCategory = string;
 
 /**
  * How urgent an MR is (the current app's urgencyLevel: normal, high, critical; normal unless said), and the order the
@@ -280,26 +301,41 @@ export const urgencyOf = (value: unknown): Urgency => {
  * An MR's purpose category, checked: only an advance purchase has one; it needs one when the company's setting says
  * so (mr.advance_purchase_purpose_required, on by default, as the current app); "other" needs its text
  */
-/** Why a supplementary MR asks more for its job (S5c, the current app's supplementaryReason.category) */
-export const SUPPLEMENTARY_REASONS = ['wastage', 'other', 'order_increase'] as const;
 
-export const checkPurpose = (type: MrType, category: string | null | undefined, text: string | null | undefined, required: boolean): PurposeCategory | null => {
-  const c = typeof category === 'string' ? category.trim() : category ?? null;
-  if (type === 'supplementary' && c) {
-    if (!(SUPPLEMENTARY_REASONS as readonly string[]).includes(c)) throw new DomainError(`A supplementary MR's reason is one of: ${SUPPLEMENTARY_REASONS.join(', ')}`, 422);
-    return c as unknown as PurposeCategory;
-  }
+
+/** A reason of the Reasons master as this rule reads it (its code, as the MR keeps it, and whether it needs a note) */
+export interface PurposeReason { code: string; needsNote: boolean }
+/** Set by the platform itself (a low-stock MR's, an order increase's): taken even when not offered on the form */
+/**
+ * Purposes the platform gives (a reorder MR, an order increase's extra, Material Planning's requisitions), never picked
+ * on a form: taken whatever the company keeps in its Reasons master (owner 2026-11-22: MRP sent "other", refused once a
+ * company had no active Other)
+ */
+export const MADE_BY_THE_PLATFORM = ['reorder_level', 'order_increase', 'mrp'];
+
+/**
+ * An advance purchase's purpose and a supplementary MR's reason: one of the Reasons master's (kinds mr_purpose and
+ * mr_supplementary; owner 2026-11-21, were lists in the code), by code; one needing a note says what in the text
+ */
+export const checkPurpose = (type: MrType, category: string | null | undefined, text: string | null | undefined, required: boolean,
+  reasons: { purposes: readonly PurposeReason[]; supplementary: readonly PurposeReason[] }): PurposeCategory | null => {
+  const c = typeof category === 'string' ? category.trim().toLowerCase() : category ?? null;
+  const pick = (list: readonly PurposeReason[], what: string) => {
+    const r = list.find((x) => x.code === c);
+    if (!r && !MADE_BY_THE_PLATFORM.includes(c as string)) throw new DomainError(`${what} is one of: ${list.map((x) => x.code).join(', ')}`, 422);
+    if (r?.needsNote && !text?.trim()) throw new DomainError(`${what === 'The purpose category' ? 'Purpose' : 'Reason'} "${c}": say what it is in the ${what === 'The purpose category' ? 'purpose' : 'reason'}`, 422);
+    return c as PurposeCategory;
+  };
+  if (type === 'supplementary' && c) return pick(reasons.supplementary, 'A supplementary MR\'s reason');
   if (type !== 'advance') {
     if (c) throw new DomainError('Only an advance purchase has a purpose category', 422);
     return null;
   }
   if (!c) {
-    if (required) throw new DomainError(`An advance purchase needs its purpose: why is it bought ahead? (${PURPOSE_CATEGORIES.join(', ')})`, 422);
+    if (required) throw new DomainError(`An advance purchase needs its purpose: why is it bought ahead? (${reasons.purposes.map((x) => x.code).join(', ')})`, 422);
     return null;
   }
-  if (!PURPOSE_CATEGORIES.includes(c as PurposeCategory)) throw new DomainError(`The purpose category is one of: ${PURPOSE_CATEGORIES.join(', ')}`, 422);
-  if (c === 'other' && !text?.trim()) throw new DomainError('Purpose "other": say what it is in the purpose', 422);
-  return c as PurposeCategory;
+  return pick(reasons.purposes, 'The purpose category');
 };
 
 /** A specification as two lines are compared by: spaces and case aside, "23" and "23.00" the same (the current app) */

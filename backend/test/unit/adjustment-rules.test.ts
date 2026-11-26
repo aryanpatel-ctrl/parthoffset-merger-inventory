@@ -12,8 +12,8 @@ describe('adjustments', () => {
     expect(() => adjustmentTypeOf('audit')).toThrow('A stock count adjustment is made by its stock count, not by hand');
     expect(adjustmentTypeOf('audit', true)).toBe('audit');
     expect(() => adjustmentTypeOf('theft')).toThrow('The adjustment type is one of: increase, decrease, write_off, correction, opening');
-    expect(() => adjustmentReasonOf(undefined)).toThrow('Why is the stock adjusted? (reason: damaged, lost, found, expired, correction, opening, transfer, audit, other)');
-    expect(adjustmentReasonOf('damaged')).toBe('damaged');
+    expect(() => adjustmentReasonOf(undefined, ['damaged', 'lost', 'found', 'expired', 'correction', 'opening', 'transfer', 'audit', 'other'])).toThrow('Why is the stock adjusted? (reason: damaged, lost, found, expired, correction, opening, transfer, audit, other)');
+    expect(adjustmentReasonOf('damaged', ['damaged', 'lost', 'found', 'expired', 'correction', 'opening', 'transfer', 'audit', 'other'])).toBe('damaged');
     expect(countTypeOf(undefined)).toBe('full');
     expect(() => countTypeOf('yearly')).toThrow('The count type is one of: full, partial, cycle, spot');
   });

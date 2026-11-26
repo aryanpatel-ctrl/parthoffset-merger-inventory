@@ -209,8 +209,9 @@ export class CompatMrController {
     const words = fixed.trim().toLowerCase().replace(/[-_]+/g, ' ');
     const [d] = await ctx.tx.select({ id: departments.id }).from(departments)
       .where(and(eq(departments.status, 1), sql`lower(regexp_replace(trim(${departments.name}), '[-_\\s]+', ' ', 'g')) = ${words}`)).limit(1);
-    // A fixed value with no department of that name: the platform keeps a department only from its master
-    return d?.id;
+    // Owner 2026-11-21: a department only from its master; one it doesn't have is refused, never dropped in silence
+    if (!d) throw new CompatError(400, `Department ${fixed.trim()} is not in Master › Department: choose one from the list`);
+    return d.id;
   }
 
   /** The current app's create / edit body as the platform's MrInput (only what is given: an edit keeps the rest) */
@@ -550,7 +551,7 @@ export class CompatMrController {
     const reason = text(body?.reason)?.trim();
     if (!reason) throw new CompatError(400, 'Rejection reason is required');
     const { old, demand } = await this.decideAll(who, id, body ?? {}, 'reject', reason);
-    return oldOk(demand ? 'Job Card\'s MR sent back: correct the Job Card and it waits for review again' : 'Material requisition rejected', old);
+    return oldOk(demand ? 'Job Card\'s MR sent back: correct it on Production Planning and it waits for review again' : 'Material requisition rejected', old);
   }
 
   /** The platform's decisions for the current app's lines ({ lineId, decision, approvedQty?, reason? }) */
@@ -602,7 +603,9 @@ export class CompatMrController {
       const decisions = chosen.map((c) => c.decision);
       // A decision already taken is changed while nothing holds its line (the platform's changeDecisions); held and
       // pending lines are decided as a review does
-      await inOldWords('decide', () => this.mrs.changeDecisions(ctx, who, mr.id, decisions));
+      // A Job Card's approved MR (owner 2026-11-23): the item its Job Card added, or the extra it asks, is decided; it stays approved
+      if (mr.systemDemand) await inOldWords('decide', () => this.demands.reviewLines(ctx, mr.id, decisions));
+      else await inOldWords('decide', () => this.mrs.changeDecisions(ctx, who, mr.id, decisions));
       const after = await this.mrs.get(ctx, mr.id);
       return { mr: await this.old(ctx, after), outcome: after.status === 'rejected' ? 'rejected' : 'changed', counts: decisionCounts(decisions), changed: decisions.length };
     });

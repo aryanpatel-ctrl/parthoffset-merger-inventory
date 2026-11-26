@@ -22,13 +22,8 @@ import { useStyledToast as useToast } from "../../../../hooks/useCustomToast";
 import { FaExclamationTriangle } from "react-icons/fa";
 import CustomMultiSelect from "../../../../shared/components/forms/CustomMultiSelect";
 import { artWorkService } from "../../../../api/services";
+import useReasons from "../../../../hooks/useReasons";
 
-export const CANCEL_REASON_OPTIONS = [
-  { label: "Order Cancel", value: "Order Cancel" },
-  { label: "Client Need Corrections", value: "Client Need Corrections" },
-  { label: "Artwork Changed", value: "Artwork Changed" },
-  { label: "Other", value: "Other" },
-];
 
 const CancelApprovalModal = ({
   isOpen,
@@ -37,6 +32,9 @@ const CancelApprovalModal = ({
   onSuccess,
 }) => {
   const toast = useToast();
+  // Why the approval is taken back: Master › Reasons › ArtWork approval taken back (owner 2026-11-21: never typed here)
+  const { options: CANCEL_REASON_OPTIONS, find } = useReasons("approval_cancel");
+  const noteNeeded = (r) => !!find(r)?.needsNote;
   const [reasons, setReasons] = useState([]);
   const [otherReason, setOtherReason] = useState("");
   const [loading, setLoading] = useState(false);
@@ -61,7 +59,7 @@ const CancelApprovalModal = ({
       next = newlyAdded.length > 0 ? [newlyAdded[newlyAdded.length - 1]] : [list[list.length - 1]];
     }
     setReasons(next);
-    if (!next.includes("Other")) {
+    if (!next.some(noteNeeded)) {
       setOtherReason("");
     }
     if (errors.reasons && next.length > 0) {
@@ -89,9 +87,9 @@ const CancelApprovalModal = ({
     const newErrors = {};
     if (!reasons || reasons.length === 0) {
       newErrors.reasons = "Please select a cancellation reason.";
-    } else if (reasons.includes("Other") && !otherReason.trim()) {
-      newErrors.otherReason = "Please enter the reason for 'Other'.";
-      newErrors.reasons = "Please enter the reason for 'Other'.";
+    } else if (reasons.some(noteNeeded) && !otherReason.trim()) {
+      newErrors.otherReason = `Please enter the reason for '${reasons.find(noteNeeded)}'.`;
+      newErrors.reasons = newErrors.otherReason;
     }
     setErrors(newErrors);
     return Object.keys(newErrors).length === 0;
@@ -103,11 +101,11 @@ const CancelApprovalModal = ({
 
     setLoading(true);
     try {
-      const isOrderCancel = reasons.includes("Order Cancel");
       const payload = {
         reasons,
-        reason: reasons[0] || "",
-        otherReason: reasons.includes("Other") ? otherReason.trim() : "",
+        // The server keeps `reason`: a reason needing a note keeps it ("Other: client changed the size")
+        reason: reasons[0] ? (noteNeeded(reasons[0]) ? `${reasons[0]}: ${otherReason.trim()}` : reasons[0]) : "",
+        otherReason: reasons.some(noteNeeded) ? otherReason.trim() : "",
       };
 
       const response = await artWorkService.cancelApproval(artwork._id, payload);
@@ -117,9 +115,7 @@ const CancelApprovalModal = ({
 
       toast({
         title: "Cancellation Successful",
-        description: isOrderCancel
-          ? "Artwork cancelled and moved to Cancelled Records in Reports module."
-          : isPendingTarget
+        description: isPendingTarget
           ? "Artwork status has been reverted to Pending."
           : "Artwork status has been reverted to Approval Pending.",
         status: "success",
@@ -161,7 +157,6 @@ const CancelApprovalModal = ({
     artwork?.clientLabel ||
     "-";
 
-  const isOrderCancelSelected = reasons.includes("Order Cancel");
 
   return (
     <Modal isOpen={isOpen} onClose={loading ? () => {} : onClose} isCentered={false} size="md">
@@ -242,7 +237,8 @@ const CancelApprovalModal = ({
                 otherValue={otherReason}
                 onOtherValueChange={handleOtherValueChange}
                 otherPlaceholder="Enter other cancellation reason..."
-                customDisplayLabel={(val) => (val === "Other" && otherReason ? `Other: ${otherReason}` : undefined)}
+                isOtherOption={noteNeeded}
+                customDisplayLabel={(val) => (noteNeeded(val) && otherReason ? `${val}: ${otherReason}` : undefined)}
                 menuListProps={{ zIndex: 1600, maxH: "300px" }}
                 w="100%"
                 buttonProps={{

@@ -1,4 +1,5 @@
 import { useState, useEffect } from "react";
+import { useMayEditCompleted } from "../../../shared/roleRules";
 import { useLocation } from "react-router-dom";
 import { HStack, Button } from "@chakra-ui/react";
 import { useUser } from "../../../Admin/context/UserContext";
@@ -11,7 +12,8 @@ import DieDrawingForm from "./DieDrawingUpdateForm";
 import { getSobIdDisplayForDieDrawing } from "../../../utils/dataUtils";
 
 export default function DieDrawing() {
-    const { permission, user, isSuperAdmin } = useUser();
+  const mayEditCompletedStep = useMayEditCompleted("step");
+    const { permission } = useUser();
     const location = useLocation();
     const [selectedRows, setSelectedRows] = useState([]);
     const [reload] = useState(0);
@@ -192,9 +194,8 @@ export default function DieDrawing() {
                 hideDeleteCondition={() => statusTab === "completed"}
                 viewPermission={permission?.includes("dieDrawing_read")}
                 disableEditCondition={(row) => {
-                    const isAdmin = user?.roles?.some(r => r?.roleName === "Admin" || r === "Admin");
-                    const isDesigner = user?.roles?.some(r => r?.roleName === "Designer" || r === "Designer");
-                    if (isSuperAdmin || isAdmin || isDesigner) return false;
+                    // Owner 2026-11-21: a completed step is changed by who holds completedStep_edit (never a role's name)
+                    if (mayEditCompletedStep) return false;
                     return (row.dieDrawingStatus || "").toLowerCase() === "complete";
                 }}
                 ViewComponent={DieDrawingForm}

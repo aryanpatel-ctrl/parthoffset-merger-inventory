@@ -8,7 +8,7 @@ import { DomainError } from '../../core/domain-error';
 import { SettingsService } from '../../core/settings/settings.service';
 import { assertGstRate } from '../../core/tax/gst-rates';
 import { Ctx } from '../../db/db.service';
-import { clients, items, itemUoms, products } from '../../db/schema';
+import { clients, items, itemUoms, paperTypes, products } from '../../db/schema';
 import { shelfLifeOf } from './domain/fields';
 import { defaultPurchaseUoms, defaultStockSection, ITEM_TYPES, ItemType, itemTypeOf, PaperAttributes, paperName, parseAttributes, stockSectionOf } from './domain/item-types';
 import { unitOf } from './domain/units';
@@ -154,6 +154,7 @@ export class ItemsService {
   private async insert(ctx: Ctx, type: ItemType, input: ItemInput) {
     const v = this.values(type, input);
     await this.assertHsnDigits(ctx, v.hsnCode);
+    await this.assertPaperType(ctx, v.attributes);
     let code: string;
     if (input.code) {
       code = input.code.trim().toUpperCase();
@@ -169,6 +170,15 @@ export class ItemsService {
     if (v.uoms.length) await ctx.tx.insert(itemUoms).values(v.uoms.map((u) => ({ tenantId: ctx.tenantId, itemId: row.id, uom: u.uom, factor: String(u.factor) })));
     await this.audit.record(ctx, { docType: 'ITEM', docId: row.id, action: 'create', changes: [{ field: 'code', from: null, to: code }, { field: 'name', from: null, to: v.name }, { field: 'itemType', from: null, to: type }], reason: input.reason?.trim() || null });
     return this.get(ctx, row.id);
+  }
+
+  /** A paper's Paper Type (owner 2026-11-22): an active one of Master › Paper Type, when it has one */
+  private async assertPaperType(ctx: Ctx, attributes: Record<string, unknown>) {
+    const id = attributes.paperTypeId;
+    if (typeof id !== 'string') return;
+    const [pt] = await ctx.tx.select({ status: paperTypes.status, name: paperTypes.name }).from(paperTypes).where(eq(paperTypes.id, id)).limit(1);
+    if (!pt) throw new DomainError('Paper type not found', 404);
+    if (pt.status !== 1) throw new DomainError(`Paper type ${pt.name} is inactive: choose an active one`, 422);
   }
 
   async update(ctx: Ctx, id: string, input: ItemInput) {
@@ -191,6 +201,7 @@ export class ItemsService {
       attributes,
     }, before);
     if (input.hsnCode !== undefined && v.hsnCode !== stored.hsnCode) await this.assertHsnDigits(ctx, v.hsnCode);
+    if (type === 'paper' && v.attributes.paperTypeId !== before.attributes.paperTypeId) await this.assertPaperType(ctx, v.attributes);
     const after = { ...before, ...v, purchaseUoms: v.uoms };
     // Every document keeps the item's quantities in its stock unit (SAP: the base unit can't change once used)
     if (v.stockUom !== before.stockUom) {

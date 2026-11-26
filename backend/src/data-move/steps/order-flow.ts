@@ -3,7 +3,7 @@ import { artworks, jobCardRowBatches, jobCardRows, jobCards, jobSheetBatches, jo
 import type { JobCardProcess, JobCardRow } from '../../db/schema/production';
 import type { PrintSide } from '../../db/schema/sales';
 import { normaliseGstin } from '../../core/tax/gstin';
-import { checkNvz, checkRevisions } from '../../modules/artwork/domain/artwork-rules';
+import { checkNvz, checkRevisions, NVZ_AREAS } from '../../modules/artwork/domain/artwork-rules';
 import { emailOf } from '../../common/fields';
 import { optionalText } from '../../common/fields';
 import { checkRate } from '../../modules/masters/domain/products';
@@ -576,7 +576,7 @@ export const artworksStep: Step = {
         // "Other: <text>" in the list (an older form): Other, with that text as the other NVZ
         const others = nvzList.filter((v) => typeof v === 'string' && /^other\s*:/i.test(v)).map((v) => v.replace(/^other\s*:\s*/i, '').trim()).filter(Boolean);
         const cleaned = others.length ? [...new Set(nvzList.map((v) => (typeof v === 'string' && /^other\s*:/i.test(v) ? 'Other' : v)))] : nvzList;
-        const nvz = cleaned.length ? checkNvz(cleaned, text(aw.otherNvz) ?? (others.join(', ') || null)) : { nvz: [], otherNvz: null };
+        const nvz = cleaned.length ? checkNvz(cleaned, text(aw.otherNvz) ?? (others.join(', ') || null), NVZ_AREAS) : { nvz: [], otherNvz: null };
         const revisions = checkRevisions(((aw.correctionInformation?.information ?? []) as Doc[]).map((r) => ({
           date: localDay(r.date, m.cfg.timeZone), designerId: m.user(r.designerName, `${at}'s revision`), revisionNo: typeof r.revisionNo === 'number' ? r.revisionNo : Number(r.revisionNo),
           reason: text(r.reason), otherReason: text(r.otherReason),

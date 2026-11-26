@@ -30,6 +30,8 @@ export const TOOL_KINDS = {
   offset_die: { label: 'Offset Die', right: 'offsetDie' },
   emboss_block: { label: 'Emboss Block', right: 'embossBlock' },
   foils_block: { label: 'Foils Block', right: 'foilsBlock' },
+  // Spot UV's film (owner 2026-11-26): kept like a die, under the Tool master's own rights (no screen had it before)
+  spot_uv_film: { label: 'Spot UV Film', right: 'machine' },
 } as const;
 export type ToolKind = keyof typeof TOOL_KINDS;
 
@@ -169,15 +171,17 @@ export const sheetSizesOf = (v: { minSheetLengthIn?: unknown; minSheetWidthIn?: 
   return out;
 };
 
-/** Sheets or pieces: as given, else by its type (a pasting / folder-gluer machine runs boxes, so pieces) */
-export const speedUnitOf = (value: unknown, machineType: string | null | undefined): SpeedUnit => {
+/**
+ * Sheets or pieces: as given, else `fallback` (owner 2026-11-21: the machine's processes say it, never its typed type: a
+ * machine whose processes take pieces, a pasting or folding one, counts pieces)
+ */
+export const speedUnitOf = (value: unknown, fallback: SpeedUnit): SpeedUnit => {
   if (!blank(value)) {
     const v = String(value).trim().toLowerCase();
     if (!(SPEED_UNITS as readonly string[]).includes(v)) throw new DomainError(`The speed is counted in ${SPEED_UNITS.join(' or ')}`, 422);
     return v as SpeedUnit;
   }
-  // The current form's type is "Pesting Machine" (its spelling); "pasting", folder-gluers too
-  return /past|pest|fold|glu/i.test(machineType ?? '') ? 'pieces' : 'sheets';
+  return fallback;
 };
 
 /** A tool's UPS: a whole number from 1 (the current app: "Total Ups must be a positive whole number"), or none */

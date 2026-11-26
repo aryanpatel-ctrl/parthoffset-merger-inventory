@@ -1,3 +1,4 @@
+import { ARTWORK_MAX_REMINDERS, MAX_REMINDERS } from './domain/artwork-rules';
 import { Module, OnModuleInit } from '@nestjs/common';
 import { z } from 'zod';
 import { DocumentTypeRegistry } from '../../core/documents/document-types';
@@ -27,6 +28,7 @@ export class ArtworkModule implements OnModuleInit {
 
   onModuleInit(): void {
     this.settings.define({ key: ARTWORK_PREPRESS_REQUIRED, label: 'A design goes to the customer only with every prepress check done', schema: z.boolean(), default: false, scopes: ['tenant', 'company', 'plant'] });
+    this.settings.define({ key: ARTWORK_MAX_REMINDERS, label: 'How many reminders an ArtWork version sent to the client may get (the last goes from the designer)', schema: z.number().int().min(1).max(10), default: MAX_REMINDERS, scopes: ['tenant', 'company', 'plant'] });
     this.settings.define({ key: ARTWORK_LINK_DAYS, label: 'An ArtWork approval link works this many days after it is sent', schema: z.number().int().min(1).max(365), default: 30, scopes: ['tenant', 'company'] });
     // pending → (sent) approval pending → approved / correction required / rejected → sent again …; approved by us
     // without the client; the link withdrawn, an approval reverted; cancelled while nothing made from it is open.

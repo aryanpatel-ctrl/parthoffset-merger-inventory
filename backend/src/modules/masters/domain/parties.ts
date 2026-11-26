@@ -58,6 +58,8 @@ export const ADDRESS_KINDS = ['office', 'factory'] as const;
 export type AddressKind = (typeof ADDRESS_KINDS)[number];
 /** One office; a main factory and up to two more units, as the current app's client form */
 export const MAX_FACTORIES = 3;
+/** The setting (owner 2026-11-22: the 3 was typed): how many factory addresses a client may have */
+export const CLIENT_MAX_FACTORIES = 'masters.client_max_factories';
 
 export interface AddressInput {
   id?: string | null;
@@ -114,13 +116,13 @@ export const checkAddress = (input: AddressInput, n: number): Address => {
   };
 };
 
-/** A client's addresses, checked: at most one office and three factories */
-export const checkAddresses = (list: unknown): Address[] => {
+/** A client's addresses, checked: at most one office and the factories the setting allows (3 to start) */
+export const checkAddresses = (list: unknown, maxFactories: number = MAX_FACTORIES): Address[] => {
   if (list === null || list === undefined) return [];
   if (!Array.isArray(list)) throw new DomainError('Addresses are a list', 422);
   const addresses = list.map((a, i) => checkAddress((a ?? {}) as AddressInput, i + 1));
   if (addresses.filter((a) => a.kind === 'office').length > 1) throw new DomainError('A client has one office address', 422);
-  if (addresses.filter((a) => a.kind === 'factory').length > MAX_FACTORIES) throw new DomainError(`A client has at most ${MAX_FACTORIES} factory addresses`, 422);
+  if (addresses.filter((a) => a.kind === 'factory').length > maxFactories) throw new DomainError(`A client has at most ${maxFactories} factory addresses`, 422);
   const ids = addresses.map((a) => a.id).filter(Boolean);
   if (new Set(ids).size !== ids.length) throw new DomainError('An address is listed twice', 422);
   return addresses;

@@ -4,7 +4,7 @@ import { DocumentService } from '../../../core/documents/documents.service';
 import { Ctx, DbService } from '../../../db/db.service';
 import { eq } from 'drizzle-orm';
 import { companies, documents, purchaseOrders, quotationReviews, quotes } from '../../../db/schema';
-import { localToday } from '../../../common/local-dates';
+import { localToday, DEFAULT_TIME_ZONE } from '../../../common/local-dates';
 import { Auth, RequirePermission } from '../../../modules/auth/auth.guard';
 import { assertUnitDecimals, inUnitDecimals, unitOf } from '../../../modules/masters/domain/units';
 import { PurchasingListsService } from '../../../modules/purchasing/purchasing-lists.service';
@@ -122,7 +122,7 @@ export class CompatQuotationReviewController {
       const rfq = await this.rfqs.get(ctx, review.rfqId);
       const lines = await this.reader.lines(ctx, rfq);
       const [c] = await ctx.tx.select({ timeZone: companies.timeZone }).from(companies).where(eq(companies.id, rfq.companyId));
-      const today = localToday(c?.timeZone ?? 'Asia/Kolkata');
+      const today = localToday(c?.timeZone ?? DEFAULT_TIME_ZONE);
       const quoteOf = async (value: unknown) => {
         const docId = await platformId(ctx.tx, documents, refId(value) ?? '', 'Quotation not found on this RFQ');
         const q = rfq.quotes.find((x) => (x.docId === docId || x.id === docId) && x.status === 'current');

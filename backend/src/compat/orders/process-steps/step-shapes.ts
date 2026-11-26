@@ -1,3 +1,4 @@
+import { DEFAULT_TIME_ZONE } from '../../../common/local-dates';
 import type { StepDetails } from '../../../db/schema/process-steps';
 import type { StepKind } from '../../../modules/process-steps/domain/process-step-rules';
 import { oldWord } from '../../compat-shapes';
@@ -165,6 +166,8 @@ export interface StepView {
   artwork: { id: string; number: string } | null;
   supplier: { id: string; name: string; email?: string | null } | null;
   machineName: string | null;
+  /** Its machine's id (owner 2026-11-21: the plate forms choose the machine by id, never by its name) */
+  machineId?: string | null;
   designer: { id: string; name: string } | null;
   details: StepDetails;
   fileUrl: string | null;
@@ -277,14 +280,14 @@ const kindFields = (v: StepView): Doc => {
       } : {};
       return {
         noOfFrontPlate: d.frontPlates, noOfBackPlate: d.backPlates, extraPlate: d.extras.length > 0, noOfExtraPlates: d.extras.length,
-        extraPlateEntries: list, extraFrontSide: union('extraFrontSide'), extraBackSide: union('extraBackSide'), printingPlateMachine: v.machineName ?? '', ...sides,
+        extraPlateEntries: list, extraFrontSide: union('extraFrontSide'), extraBackSide: union('extraBackSide'), printingPlateMachine: v.machineName ?? '', printingPlateMachineId: v.machineId ?? null, ...sides,
       };
     }
     case 'coating_plate': {
       const last = d.extras.at(-1);
       return {
         noOfPlate: d.plates, colorCode: d.colourCode, extraPlate: d.extras.length > 0, noOfExtraPlates: d.extras.reduce((t, e) => t + e.count, 0),
-        extraPlateReason: last?.reason ?? '', extraPlateDate: last?.date ?? null, extraPlates: d.extras, coatingPlateMachine: v.machineName ?? '',
+        extraPlateReason: last?.reason ?? '', extraPlateDate: last?.date ?? null, extraPlates: d.extras, coatingPlateMachine: v.machineName ?? '', coatingPlateMachineId: v.machineId ?? null,
       };
     }
     case 'die_drawing': {
@@ -399,7 +402,7 @@ export const dayIn = (v: unknown): string | null => {
   if (v === null || v === undefined || v === '') return null;
   if (typeof v === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(v.trim())) return v.trim();
   const d = new Date(v as string);
-  return Number.isNaN(d.getTime()) ? null : d.toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' });
+  return Number.isNaN(d.getTime()) ? null : d.toLocaleDateString('en-CA', { timeZone: DEFAULT_TIME_ZONE });
 };
 
 const has = (body: Doc, k: string) => body[k] !== undefined;
@@ -445,7 +448,11 @@ export const detailsIn = (kind: StepKind, body: Doc, designer: (name: unknown) =
       if (has(body, 'colorCode')) out.colourCode = typeof body.colorCode === 'string' ? body.colorCode : null;
       if (has(body, 'extraPlate') || has(body, 'noOfExtraPlates')) {
         const n = Number(body.noOfExtraPlates) || 0;
-        const reason = body.extraPlateReason === 'Other' && typeof body.otherReason === 'string' ? body.otherReason : body.extraPlateReason;
+        // The reasons chosen (Master › Reasons › Extra plate) and the note typed for the one that needs it (owner 2026-11-22:
+        // kept whatever the reason is called; only "Other" kept its note, and only when it was the only reason)
+        const note = typeof body.otherReason === 'string' && body.otherReason.trim() ? body.otherReason.trim() : null;
+        const chosen = typeof body.extraPlateReason === 'string' && body.extraPlateReason.trim() ? body.extraPlateReason.trim() : null;
+        const reason = chosen && note ? `${chosen}: ${note}` : chosen ?? note;
         out.extras = truthy(body.extraPlate) && n > 0 ? [{ date: dayIn(body.extraPlateDate), designerId: null, count: n, reason: typeof reason === 'string' ? reason : null }] : [];
       }
       break;

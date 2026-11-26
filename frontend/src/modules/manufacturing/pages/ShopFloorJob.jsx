@@ -1,0 +1,116 @@
+import { useNavigate, useParams } from "react-router-dom";
+import { Helmet } from "react-helmet";
+import { Box, Flex, Text } from "@chakra-ui/react";
+import { usePermission } from "../../../hooks/usePermission";
+import DocLoading from "../../../shared/doc/DocLoading";
+import DocNotFound from "../../../shared/doc/DocNotFound";
+import { useFlowDoc } from "../../../shared/doc/useFlowDoc";
+import { formatNumber } from "../../../shared/doc/format.js";
+import { ErpCard, ErpFields, ErpGrid, ErpHeadline, ErpPageHead, ErpSection, ErpSidebar, IndicatorPill } from "../../../shared/erp";
+import { Progress } from "./ShopFloor";
+
+/** Each operation's state (owner 2026-11-21): its pill's words and colour; the unlocked ones open */
+const LANE = {
+  done: ["Done", "green"], running: ["Running", "orange"], on_hold: ["On hold", "red"], qc: ["Waiting for QC", "yellow"], qc_rejected: ["QC rejected", "red"], started: ["Started", "blue"],
+  ready: ["Ready", "blue"], waiting: ["Waiting", "gray"], cancelled: ["Cancelled", "gray"],
+};
+const UNLOCKED = ["ready", "started", "running", "on_hold", "qc", "qc_rejected"];
+const HEADLINE = { running: "orange", on_hold: "red", qc: "yellow", qc_rejected: "red", started: "blue", ready: "blue", waiting: "yellow", done: "green" };
+const idOf = (x) => x._id ?? x.id;
+const words = (s) => String(s ?? "").replace(/_/g, " ");
+
+/**
+ * A job on the Shop Floor (owner 2026-11-21: the job card's inner page after Issue Material): where it is now and its
+ * operations done; its operations in the planned order, each with its machine, operator, state and what it gave. An
+ * operation opens (its machine console: Start, Pause with why, Resume, Complete, Report downtime) once the step before
+ * gave some of its output and its own material and tools are here; the others say what they wait for. On the right what
+ * it is linked to: its Work Order, Material Issues, downtime, job work and receipts
+ */
+export default function ShopFloorJob() {
+  const { id } = useParams();
+  const navigate = useNavigate();
+  const { hasPermission } = usePermission();
+  const { doc: job, error: failed, reload } = useFlowDoc(`/production-jobs/${id}`);
+
+  if (failed) return <DocNotFound name="Job" backTo="/admin/manufacturing/shop-floor" backLabel="Back to Shop Floor" error={failed} onRetry={reload} />;
+  if (!job) return <DocLoading name="job" />;
+
+  const lane = job.lane ?? [];
+  const sum = job.laneSummary ?? { done: 0, total: 0, nowAt: null, nowState: null };
+  const mayRun = hasPermission("jobcardgenerate_update");
+  const products = [...new Set(job.products.map((p) => p.productName))].join(", ");
+  const conn = job.connections ?? {};
+  const headline = job.status === "stopped" ? { color: "red", text: `Stopped${job.stopped?.reason ? `: ${job.stopped.reason}` : ""}. Re-open it on its Work Order to go on.` }
+    : job.status === "not_started" ? { color: "orange", text: "Its material is not issued yet (3 Issue Material): no operation starts before." }
+      : job.status === "open" ? { color: "gray", text: "Not sent to production yet (2 Work Orders)." }
+        : sum.nowAt ? { color: HEADLINE[sum.nowState] ?? "blue", text: `Now at ${sum.nowAt}.` } : null;
+  const open = (o) => navigate(`/admin/manufacturing/operation-cards/${mayRun ? "edit/" : ""}${idOf(o)}`);
+
+  return (
+    <Box bg="bg.subtle" minH="100%">
+      <Helmet><title>{`${job.number} · Shop Floor | Parthoffset`}</title></Helmet>
+      <ErpPageHead
+        title={job.number}
+        indicator={<span data-testid="floor-job-status"><IndicatorPill type="job" doc={job} /></span>}
+        subtitle={[job.customers.join(", "), products].filter(Boolean).join(" · ")}
+      />
+      <Flex px={{ base: 3, md: 5 }} py={4} gap={5} direction={{ base: "column", lg: "row" }} align="flex-start">
+        <Box flex="1" minW={0} maxW="1200px">
+          <ErpCard mb={4} p={{ base: 3, md: 5 }} testId="floor-job-dashboard">
+            <Flex justify="space-between" align="center" gap={4} wrap="wrap">
+              <Box>
+                <Text fontSize="xs" fontWeight="semibold" color="fg.subtle" textTransform="uppercase">Operations done</Text>
+                <Box mt={1} w="16rem"><Progress done={sum.done} total={sum.total} testId="floor-job-progress" /></Box>
+              </Box>
+              <Box textAlign={{ base: "left", md: "right" }}>
+                <Text fontSize="xs" fontWeight="semibold" color="fg.subtle" textTransform="uppercase">Finished pieces</Text>
+                <Text fontSize="sm" color="fg.heading">{`${formatNumber(job.received ?? 0)} of ${formatNumber(job.pieces)} pcs received`}</Text>
+              </Box>
+            </Flex>
+            {headline && <Box mt={4}><ErpHeadline color={headline.color} testId="floor-job-headline">{headline.text}</ErpHeadline></Box>}
+          </ErpCard>
+
+          <ErpCard mb={4} testId="job-operations">
+            <ErpSection title="Operations">
+              <ErpGrid rows={lane} rowKey={idOf} rowTestId={(o) => `lane-${o.number}`} empty="No operations yet: they are made when the job is sent to production." columns={[
+                { key: "label", label: "Operation", render: (o) => <Text as="span" fontWeight="medium" color={o.state === "waiting" || o.state === "cancelled" ? "fg.subtle" : "fg.heading"}>{o.label}</Text> },
+                { key: "machine", label: "Machine", render: (o) => (o.outside ? "Outside" : o.machineName || "-") },
+                { key: "operator", label: "Operator", render: (o) => o.operatorName || "-" },
+                { key: "state", label: "State", render: (o) => { const [label, color] = LANE[o.state] ?? [o.state, "gray"]; return <span data-state={o.state}><IndicatorPill label={label} color={color} /></span>; } },
+                { key: "done", label: "Gave / planned", isNumeric: true, render: (o) => `${formatNumber(o.given ?? o.good)} / ${formatNumber(o.plannedOut)} ${o.unitOut ?? ""}` },
+                { key: "reason", label: "", render: (o) => (o.reason ? <Text as="span" fontSize="xs" color={o.state === "waiting" ? "indicator.orange.fg" : "fg.muted"} data-testid="lane-reason">{o.reason}</Text> : "") },
+                { key: "open", label: "", render: (o) => (UNLOCKED.includes(o.state)
+                  ? <Text as="button" type="button" fontSize="sm" fontWeight="semibold" color="fg.link" onClick={() => open(o)} data-testid="lane-open">Open</Text>
+                  : o.state === "done" ? <Text as="button" type="button" fontSize="sm" color="fg.muted" onClick={() => navigate(`/admin/manufacturing/operation-cards/${idOf(o)}`)} data-testid="lane-view">View</Text> : "") },
+              ]} />
+            </ErpSection>
+          </ErpCard>
+
+          <ErpCard>
+            <ErpSection title="The job">
+              <ErpFields columns={[
+                [
+                  { label: "Customer", value: job.customers.join(", ") },
+                  { label: "Product", value: products },
+                  { label: "Press", value: job.press },
+                ],
+                [
+                  { label: "Pieces to make", value: `${formatNumber(job.pieces)} Pcs` },
+                  { label: "Good sheets", value: formatNumber(job.sheets) },
+                  { label: "Paper", value: job.paperName },
+                ],
+              ]} />
+            </ErpSection>
+          </ErpCard>
+        </Box>
+        <ErpSidebar side="right" testId="floor-job-connections" groups={[
+          { label: "Work Order", items: [{ key: "wo", label: job.number, sub: words(job.status), to: `/admin/manufacturing/jobs/${id}` }] },
+          { label: "Material Issues", empty: "None yet", items: (conn.issues ?? []).filter((i) => i.status !== "cancelled").map((i) => ({ key: idOf(i), label: i.number, sub: words(i.status), to: `/admin/inventory/material-issue/${idOf(i)}` })) },
+          { label: "Downtime", empty: "None", items: (conn.downtime ?? []).map((d) => ({ key: idOf(d), label: d.number, sub: d.status === "running" ? "down now" : words(d.status), to: `/admin/manufacturing/downtime/${idOf(d)}` })) },
+          { label: "Job Work", items: (conn.challans ?? []).map((c) => ({ key: idOf(c), label: c.number, sub: words(c.status), to: `/admin/manufacturing/job-work/${idOf(c)}` })) },
+          { label: "Receipts", items: (conn.receipts ?? []).map((r) => ({ key: idOf(r), label: r.number, sub: words(r.status), to: `/admin/manufacturing/receipts/${idOf(r)}` })) },
+        ]} />
+      </Flex>
+    </Box>
+  );
+}

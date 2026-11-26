@@ -4,21 +4,26 @@
  * order, tokens kept only as hashes.
  */
 import { describe, expect, test } from 'vitest';
-import { checkDesign, checkFeedback, checkNvz, checkOpen, checkReminder, checkRevisions, decisionOf, mailWords, nextVersion, recipientsOf, whyNotDecide } from '../../src/modules/artwork/domain/artwork-rules';
+import { checkDesign, checkFeedback, checkNvz, NVZ_AREAS, checkOpen, checkReminder, checkRevisions, decisionOf, mailWords, nextVersion, recipientsOf, whyNotDecide } from '../../src/modules/artwork/domain/artwork-rules';
 import { hashOf, isSecret, linkPathOf, newSecret, sameDevice } from '../../src/modules/artwork/domain/tokens';
 
 const DRIVE = 'https://drive.google.com/file/d/1AbC_def/view';
 
+// The NVZ areas a company starts with (Master › Process Options › NVZ area; owner 2026-11-21)
+const AREAS = [...NVZ_AREAS];
+
 describe('details', () => {
   test('NVZ: at least one, each once, "No" alone, "Other" with its text and only then; kept in the form\'s order', () => {
-    expect(checkNvz(['Flap Overseal', 'Batch No', 'Batch No'], null)).toEqual({ nvz: ['Batch No', 'Flap Overseal'], otherNvz: null });
-    expect(checkNvz(['Other'], ' Top flap ')).toEqual({ nvz: ['Other'], otherNvz: 'Top flap' });
-    expect(() => checkNvz([], null)).toThrow('The NVZ is required: choose at least one (No when there is none)');
-    expect(() => checkNvz(['No', 'Batch No'], null)).toThrow('NVZ "No" can\'t be chosen with others');
-    expect(() => checkNvz(['Other'], '  ')).toThrow('Say what the other NVZ is (Other NVZ)');
-    expect(() => checkNvz(['Batch No'], 'x')).toThrow('Other NVZ is given only when the NVZ includes Other');
-    expect(() => checkNvz(['Front'], null)).toThrow('The NVZ is one or more of: No, Batch No, Side Pesting, Bottom Pesting, Flap Overseal, Other (not Front)');
-    expect(() => checkNvz('No', null)).toThrow(/is a list of/);
+    expect(checkNvz(['Flap Overseal', 'Batch No', 'Batch No'], null, AREAS)).toEqual({ nvz: ['Batch No', 'Flap Overseal'], otherNvz: null });
+    expect(checkNvz(['Other'], ' Top flap ', AREAS)).toEqual({ nvz: ['Other'], otherNvz: 'Top flap' });
+    expect(() => checkNvz([], null, AREAS)).toThrow('The NVZ is required: choose at least one (No when there is none)');
+    expect(() => checkNvz(['No', 'Batch No'], null, AREAS)).toThrow('NVZ "No" can\'t be chosen with others');
+    expect(() => checkNvz(['Other'], '  ', AREAS)).toThrow('Say what the other NVZ is (Other NVZ)');
+    expect(() => checkNvz(['Batch No'], 'x', AREAS)).toThrow('Other NVZ is given only when the NVZ includes Other');
+    expect(() => checkNvz(['Front'], null, AREAS)).toThrow('The NVZ is one or more of: No, Batch No, Side Pesting, Bottom Pesting, Flap Overseal, Other (not Front: an area is added on Master › Process Options › NVZ area)');
+    // An area the company added is offered; any case, kept in the master's spelling
+    expect(checkNvz(['top FLAP'], null, [...AREAS, 'Top Flap'])).toEqual({ nvz: ['Top Flap'], otherNvz: null });
+    expect(() => checkNvz('No', null, AREAS)).toThrow(/is a list of/);
   });
 
   test('revisions: a date, a revision number from 0, an optional designer and reasons of the current form\'s lengths', () => {

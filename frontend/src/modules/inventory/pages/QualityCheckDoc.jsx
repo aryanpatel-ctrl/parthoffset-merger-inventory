@@ -84,6 +84,8 @@ export default function QualityCheckDoc() {
   const { hasPermission } = usePermission();
   const { showSuccess, showError, showWarning } = useCustomToast();
   const { labelOf, options: enumOptions } = useInventoryEnums();
+  // Owner 2026-11-21: a reason needs a note when the Reasons master says so (never by its code)
+  const needsNote = (code) => !!code && !!enumOptions("rejectionReasons").find((o) => o.value === code)?.needsNote;
   // The inspection (complete / skip / reset QC) is its own right, grn_qc (user decision 2026-10-24); like the server
   // (grn.routes QC_RIGHT), grn_update still allows it until the inspector roles are given grn_qc. Whoever received
   // the GRN is refused by the server anyway. The retest result: the server's rule (purchaseReturn.routes: grn_qc,
@@ -203,9 +205,9 @@ export default function QualityCheckDoc() {
   };
 
   const completeQC = async () => {
-    // A line with anything rejected needs its reason ("Other" also needs the words)
+    // A line with anything rejected needs its reason; a reason the Reasons master says needs a note needs the words too
     const missing = items.filter((_, i) => entry.lines[i]?.rejected > 0
-      && (!entry.lines[i].code || (entry.lines[i].code === "other" && !entry.lines[i].reason.trim())));
+      && (!entry.lines[i].code || (needsNote(entry.lines[i].code) && !entry.lines[i].reason.trim())));
     if (missing.length) {
       setLineError(`Choose the rejection reason for ${missing.map((l) => l.itemName).join(", ")}.`);
       return;
@@ -353,7 +355,7 @@ export default function QualityCheckDoc() {
           >
             {enumOptions("rejectionReasons").map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}
           </Select>
-          {entry.lines[i]?.code === "other" && (
+          {needsNote(entry.lines[i]?.code) && (
             <Input size="sm" placeholder="Describe the reason" value={entry.lines[i]?.reason || ""} onChange={(e) => setLine(i, { reason: e.target.value })} />
           )}
         </VStack>

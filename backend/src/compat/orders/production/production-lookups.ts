@@ -44,7 +44,7 @@ const parseSize = (value: unknown): [number, number] | null => {
  * the quality and mill from the paper master. Exactly one active paper must match (the size in either order), else
  * the current app's 400 with what was looked for.
  */
-export const paperByWords = async (ctx: Ctx, words: { quality?: unknown; gsm?: unknown; mill?: unknown; size?: unknown }): Promise<string> => {
+export const paperByWords = async (ctx: Ctx, words: { quality?: unknown; paperTypeId?: string; gsm?: unknown; mill?: unknown; size?: unknown }): Promise<string> => {
   const quality = typeof words.quality === 'string' ? words.quality.trim() : '';
   const gsm = Number(words.gsm);
   const mill = typeof words.mill === 'string' ? words.mill.trim() : '';
@@ -53,7 +53,10 @@ export const paperByWords = async (ctx: Ctx, words: { quality?: unknown; gsm?: u
   if (!quality || !(Number.isInteger(gsm) && gsm > 0)) throw new CompatError(400, `Which paper is it printed on? Give its quality and GSM (${label})`);
   const rows = await ctx.tx.select({ id: items.id, attributes: items.attributes }).from(items).where(and(
     eq(items.itemType, 'paper'), eq(items.status, 1),
-    sql`lower(${items.attributes}->>'quality') = lower(${quality})`,
+    // By its Paper Type when the form names one (a paper of no type yet: by a quality of the type's name)
+    words.paperTypeId
+      ? sql`(${items.attributes}->>'paperTypeId' = ${words.paperTypeId} or (not (${items.attributes} ? 'paperTypeId') and lower(${items.attributes}->>'quality') = lower(${quality})))`
+      : sql`lower(${items.attributes}->>'quality') = lower(${quality})`,
     sql`(${items.attributes}->>'gsm')::numeric = ${gsm}`,
     mill ? sql`lower(coalesce(${items.attributes}->>'mill', '')) = lower(${mill})` : undefined,
   ));

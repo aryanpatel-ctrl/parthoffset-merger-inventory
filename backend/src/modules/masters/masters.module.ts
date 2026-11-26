@@ -1,3 +1,5 @@
+import { CLIENT_MAX_FACTORIES, MAX_FACTORIES } from './domain/parties';
+import { DEFAULT_TIME_ZONE } from '../../common/local-dates';
 import { Module, OnModuleInit } from '@nestjs/common';
 import { jobCardMaterials } from '../../db/schema';
 import { z } from 'zod';
@@ -86,13 +88,14 @@ export class MastersModule implements OnModuleInit {
     this.codes.defineKind('product', 'Product', 'PRD{#####}', ['CAT']);
     this.codes.defineKind('machine', 'Machine', 'MCH{###}');
     this.codes.defineKind('floorPerson', 'Shop-floor person', 'OPR{###}');
+    this.settings.define({ key: CLIENT_MAX_FACTORIES, label: 'How many factory addresses a client may have (the main factory and its other units)', schema: z.number().int().min(1).max(20), default: MAX_FACTORIES, scopes: ['tenant'] });
     this.settings.define({ key: FINISHED_GOODS_HSN, label: 'HSN of the finished goods (a product\'s item is made with it; 481920: folding cartons)', schema: z.string().regex(/^\d{4}(\d{2}(\d{2})?)?$/).nullable(), default: '481920', scopes: ['tenant', 'company'] });
     this.settings.define({ key: HSN_MIN_DIGITS, label: 'HSN digits: the least an item\'s HSN code has (4, 6 or 8; 6 from ₹5 crore turnover)', schema: z.union([z.literal(4), z.literal(6), z.literal(8)]), default: 4, scopes: ['tenant'] });
     this.settings.define({
       key: 'masters.time_zone',
       label: 'Time zone of master-data dates (the day a product rate or GSM change takes effect)',
       schema: z.string().refine((tz) => { try { new Intl.DateTimeFormat('en', { timeZone: tz }); return true; } catch { return false; } }, 'must be a time zone such as Asia/Kolkata'),
-      default: 'Asia/Kolkata',
+      default: DEFAULT_TIME_ZONE,
       scopes: ['tenant'],
     });
   }

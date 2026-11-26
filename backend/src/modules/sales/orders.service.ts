@@ -22,11 +22,18 @@ import { inScope, DataScope } from '../../core/authz/data-scope';
 import { ARTWORK_KINDS, BATCH_MODES, Batch, BatchInput, checkBatches, checkOrderDates, quantityOf } from './domain/order-rules';
 import { dateOf } from '../../common/fields';
 import { CPO, JOB_CARD, OR, QuantityChange } from './order-flow-hooks';
-import { checkGsmReason, checkRateReason, isRealChange } from '../masters/domain/products';
+import { checkGsmReason, checkRateReason, isRealChange, MAX_GSM } from '../masters/domain/products';
+import { activeReasonsOf } from '../masters/reason-views';
 
 export const ORDER_MAX_DAYS_BACK = 'orders.max_days_back';
 /** The plant's standard lead time in days (owner 2026-11-09, a first delivery promise): empty, no check */
 export const ORDER_LEAD_DAYS = 'orders.standard_lead_days';
+/** Owner 2026-11-22 (were typed in code): a new order's days to deliver when none is given, and how far back its PO may be dated */
+export const ORDER_DEFAULT_DAYS = 'orders.default_days_to_deliver';
+/** The batch forms' choices (owner 2026-11-22: were typed): the validity months offered, how many months back a batch may be made */
+export const BATCH_VALIDITY_MONTHS = 'orders.batch_validity_months';
+export const BATCH_MFG_MONTHS_BACK = 'orders.batch_mfg_months_back';
+export const ORDER_PO_MONTHS_BACK = 'orders.po_max_months_back';
 
 export interface OrderInput {
   plantId?: string;
@@ -45,6 +52,11 @@ export interface OrderInput {
   gsmChangeReason?: string;
   rate?: number | null;
   rateChangeReason?: string;
+  /**
+   * The rate comes from a document the platform made the order from (a Customer PO's agreed rate, owner 2026-11-22):
+   * that is its reason, kept in its history, never a reason of the master's (one named "Other" may not be there)
+   */
+  rateFrom?: string;
   /** The same client, PO and product as an open order, taken again on purpose (the duplicate PO warning confirmed) */
   confirmDuplicate?: boolean;
   quantity?: number;
@@ -117,9 +129,10 @@ export class OrdersService {
     const orderDate = dateOf(pick('orderDate', before?.orderDate ?? today), 'The order date') as string;
     const poDate = dateOf(pick('poDate', before?.poDate ?? null), 'The PO date');
     const maxDaysBack = (await this.settings.get<number>(ctx, ORDER_MAX_DAYS_BACK)).value;
+    const poMonthsBack = (await this.settings.get<number>(ctx, ORDER_PO_MONTHS_BACK)).value;
     // An edit checks the dates again only when they change
     const datesChanged = !before || orderDate !== before.orderDate || poDate !== before.poDate;
-    if (datesChanged) checkOrderDates(orderDate, poDate, today, { creating: !before, maxDaysBack });
+    if (datesChanged) checkOrderDates(orderDate, poDate, today, { creating: !before, maxDaysBack, poMonthsBack });
 
     const orderModeId = pick('orderModeId', before?.orderModeId) as string | undefined;
     if (!orderModeId) throw new DomainError('How did the order come? (orderModeId)', 422);
@@ -143,7 +156,7 @@ export class OrdersService {
       if (!allowed) throw new DomainError(`That paper type is not one of the ${product.category.name} category's`, 422);
     }
     const gsm = pick('gsm', before?.gsm ?? product.gsm) as number;
-    if (!(Number.isInteger(gsm) && gsm > 0 && gsm < 1000)) throw new DomainError('The GSM is a whole number from 1 to 999', 422);
+    if (!(Number.isInteger(gsm) && gsm > 0 && gsm <= MAX_GSM)) throw new DomainError(`The GSM is a whole number from 1 to ${MAX_GSM}`, 422);
     const rate = pick('rate', before?.rate ?? product.rate) as number | null;
     // Up to 4 decimals: per-piece rates such as ₹0.185 (owner decision 2026-11-03)
     if (rate !== null && !(typeof rate === 'number' && Number.isFinite(rate) && rate >= 0 && Math.abs(rate * 10000 - Math.round(rate * 10000)) < 1e-6)) throw new DomainError('The rate is 0 or more, at most 4 decimals', 422);
@@ -176,7 +189,7 @@ export class OrdersService {
     if (!(ARTWORK_KINDS as readonly string[]).includes(artworkKind)) throw new DomainError(`The artwork is ${ARTWORK_KINDS.join(' or ')}`, 422);
     const artworkNumber = optionalText(pick('artworkNumber', before?.artworkNumber ?? null), 'Artwork number', 20);
     if (artworkKind === 'repeat' && !artworkNumber) throw new DomainError('A repeat order names the artwork number it repeats', 422);
-    const etcDays = pick('etcDays', before?.etcDays ?? 15) as number;
+    const etcDays = pick('etcDays', before?.etcDays ?? (await this.settings.get<number>(ctx, ORDER_DEFAULT_DAYS)).value) as number;
     if (!(Number.isInteger(etcDays) && etcDays >= 1 && etcDays <= 365)) throw new DomainError('The ETC (estimated days to complete) is a whole number from 1 to 365', 422);
 
     return {
@@ -217,11 +230,11 @@ export class OrdersService {
     const rateMoved = !before || v.row.rate !== before.rate;
     const gsmMoved = !before || v.row.gsm !== before.gsm;
     if (rateMoved && isRealChange(v.product.rate, v.row.rate)) {
-      reasons.push(`Rate: ${checkRateReason(input.rateChangeReason)}`);
+      reasons.push(`Rate: ${input.rateFrom?.trim() ? input.rateFrom.trim() : checkRateReason(input.rateChangeReason, await activeReasonsOf(ctx, 'rate_change'))}`);
       changes.push({ field: 'rateAgainstProduct', from: v.product.rate, to: v.row.rate });
     }
     if (gsmMoved && isRealChange(v.product.gsm, v.row.gsm)) {
-      reasons.push(`GSM: ${checkGsmReason(input.gsmChangeReason)}`);
+      reasons.push(`GSM: ${checkGsmReason(input.gsmChangeReason, await activeReasonsOf(ctx, 'gsm_change'))}`);
       changes.push({ field: 'gsmAgainstProduct', from: v.product.gsm, to: v.row.gsm });
     }
     if (changes.length) await this.audit.record(ctx, { docType: OR, docId: orderId, action: 'update', changes, reason: reasons.join('; ') });
@@ -388,12 +401,14 @@ export class OrdersService {
     return this.get(ctx, id);
   }
 
-  /** Fully dispatched (the dispatch module asks, in its own step): closed, nothing more goes against it */
+  /**
+   * Fully dispatched (the dispatch module asks, in its own step): closed, nothing more goes against it. Its Job Card may
+   * still be in production (owner 2026-11-22, the ERPNext check: a Sales Order is completed once delivered, its Work
+   * Order runs on): a gang job's other products, or overs beyond the order's quantity. The job goes on; only a new
+   * submit for the closed order is refused (production-job orderBlocks)
+   */
   async close(ctx: Ctx, id: string, reason: string) {
     await this.lock(ctx, id);
-    // Back one stage at a time: its job comes out of production first (a job submitted to production, manufacturing F2)
-    const running = (await this.docs.openSuccessors(ctx, id)).filter((o) => ['not_started', 'in_process', 'stopped'].includes(o.status));
-    if (running.length) throw new DomainError(`Can't close this order: ${running.map((o) => `${o.label} (${o.status.replace(/_/g, ' ')})`).join(', ')} is in production. Take it back to open first`, 409);
     await this.docs.transition(ctx, { id, action: 'close', reason });
     return this.get(ctx, id);
   }
@@ -406,6 +421,24 @@ export class OrdersService {
   async reopenForDispatch(ctx: Ctx, id: string, reason: string) {
     await this.lock(ctx, id);
     await this.docs.transition(ctx, { id, action: 'reopen_dispatch', reason: reason.trim() });
+    return this.get(ctx, id);
+  }
+
+  /**
+   * Closed short by hand (owner 2026-11-22, the ERPNext check: a Sales Order's Close): a complete order the customer
+   * needs no more of, with a reason (at least 5 characters); refused while a job for it is still in production (closed or
+   * stopped there first). What it has left in finished goods stays its own (Finished Goods Stock moves or writes it off);
+   * "Reopen for dispatch" undoes it
+   */
+  async closeShort(ctx: Ctx, id: string, reason: string) {
+    await this.lock(ctx, id);
+    const why = String(reason ?? '').trim();
+    if (why.length < 5) throw new DomainError('Say why the order is closed short (at least 5 characters)', 422);
+    const order = await this.get(ctx, id);
+    if (order.status !== 'complete') throw new DomainError(`${order.number} is ${order.status}: an order is closed short while it is complete`, 409);
+    const running = (await this.docs.openSuccessors(ctx, id)).filter((o) => ['not_started', 'in_process', 'stopped'].includes(o.status));
+    if (running.length) throw new DomainError(`Can't close ${order.number}: ${running.map((o) => `${o.label} (${o.status.replace(/_/g, ' ')})`).join(', ')} is still in production for it. Close that job first`, 409);
+    await this.docs.transition(ctx, { id, action: 'close', reason: `Closed short: ${why}` });
     return this.get(ctx, id);
   }
 

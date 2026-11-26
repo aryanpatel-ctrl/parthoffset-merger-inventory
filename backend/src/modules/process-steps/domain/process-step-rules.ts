@@ -107,14 +107,17 @@ export const modeOf = (value: unknown, what: string): StepMode => {
   return v as StepMode;
 };
 
-export const EMBOSS_TYPES = ['Brand Name', 'Brail', 'Picture'] as const;
-/** An emboss step's kinds (the form's list: what is embossed), each once, in the list's order; none is allowed (a step made from a Job Sheet has none yet) */
-export const embossTypesOf = (value: unknown): string[] => {
+/**
+ * An emboss step's kinds (what is embossed: Brand Name, Brail …), each once, in the master's order, the master's
+ * spelling: Master › Process Options › Emboss type (owner 2026-11-21; Het's 2026-11-21 list was typed); none is allowed
+ * (a step made from a Job Sheet has none yet). `allowed`: the active names, with those the step already has
+ */
+export const embossTypesOf = (value: unknown, allowed: readonly string[]): string[] => {
   const list = Array.isArray(value) ? value : value === undefined || value === null || value === '' ? [] : [value];
-  const picked = list.map((v) => String(v).trim()).filter(Boolean);
-  const unknown = picked.find((v) => !(EMBOSS_TYPES as readonly string[]).includes(v));
-  if (unknown) throw new DomainError(`The emboss type is one of: ${EMBOSS_TYPES.join(', ')}`, 422);
-  return EMBOSS_TYPES.filter((t) => picked.includes(t));
+  const picked = list.map((v) => String(v).trim().toLowerCase()).filter(Boolean);
+  const unknown = picked.find((v) => !allowed.some((a) => a.toLowerCase() === v));
+  if (unknown) throw new DomainError(allowed.length ? `The emboss type is one of: ${allowed.join(', ')}` : 'Add the emboss types in Master › Process Options › Emboss type first', 422);
+  return allowed.filter((t) => picked.includes(t.toLowerCase()));
 };
 
 export const DRAWING_TYPES = ['auto', 'manual'] as const;
@@ -252,7 +255,7 @@ const foilSideOf = (value: unknown, before: FoilSide, side: string): FoilSide =>
 };
 
 /** A step's own details edited: only what its kind has, checked; what is not given stays */
-export const checkDetails = (before: StepDetails, input: Record<string, unknown>): StepDetails => {
+export const checkDetails = (before: StepDetails, input: Record<string, unknown>, embossTypes: readonly string[] = []): StepDetails => {
   const has = (k: string) => input[k] !== undefined;
   switch (before.kind) {
     case 'printing_plate':
@@ -286,7 +289,7 @@ export const checkDetails = (before: StepDetails, input: Record<string, unknown>
         kind: before.kind, description: has('description') ? text(input.description, 'The description', 500) : before.description,
         mode: has('mode') ? modeOf(input.mode, 'The emboss mode') : before.mode,
         // The kinds are kept only once chosen (a step made from a Job Sheet has none: its details are as they were)
-        ...(has('types') ? { types: embossTypesOf(input.types) } : before.types ? { types: before.types } : {}),
+        ...(has('types') ? { types: embossTypesOf(input.types, [...embossTypes, ...(before.types ?? []).filter((t) => !embossTypes.some((a) => a.toLowerCase() === t.toLowerCase()))]) } : before.types ? { types: before.types } : {}),
       };
   }
 };

@@ -11,7 +11,7 @@ import apiClient from "../../../../api/client";
 import { useCustomToast } from "../../../../hooks/useCustomToast";
 import { usePermission } from "../../../../hooks/usePermission";
 import { useRemoteSearch, mergeById } from "../../../../hooks/useRemoteSearch";
-import { ITEM_TYPES, itemTypeLabel } from "../../../inventory/utils/materialRequisition";
+import useInventoryEnums from "../../../inventory/hooks/useInventoryEnums";
 
 const PATH = "/inventory/storage-policies";
 const small = { height: "1.25rem", fontSize: "0.7rem" };
@@ -29,6 +29,10 @@ const formOf = (r) => ({
  * comes from its type's row. The forms do not read this yet: they keep asking the place.
  */
 export default function StoragePolicy() {
+  // The item types: the server's (owner 2026-11-22: never typed here)
+  const { options: itemTypeEnums, labelOf: labelOfEnum } = useInventoryEnums();
+  const itemTypeOptions = itemTypeEnums("itemTypes");
+  const labelOfItemType = (t) => labelOfEnum("itemTypes", t) || t;
   const { showSuccess, showError } = useCustomToast();
   const { hasPermission } = usePermission();
   const mayChange = hasPermission("inventoryStock_update");
@@ -138,7 +142,7 @@ export default function StoragePolicy() {
                 <Tbody>
                   {rows.map((r) => (
                     <Tr key={r._id}>
-                      <Td>{r.itemName || `All ${itemTypeLabel(r.itemType)}`}</Td><Td>{r.plantName}</Td><Td>{r.receivingLocationName || ""}</Td><Td>{r.issueLocationName || ""}</Td>
+                      <Td>{r.itemName || `All ${labelOfItemType(r.itemType)}`}</Td><Td>{r.plantName}</Td><Td>{r.receivingLocationName || ""}</Td><Td>{r.issueLocationName || ""}</Td>
                       <Td>{(r.allowedLocationNames || []).join(", ")}</Td><Td>{r.storageConditions || ""}</Td><Td>{shown(r.floorMin)}</Td><Td>{shown(r.floorMax)}</Td><Td>{r.replenishFromLocationName || ""}</Td>
                       <Td>
                         {mayChange && (
@@ -162,7 +166,7 @@ export default function StoragePolicy() {
         <ModalOverlay />
         {form && (
           <ModalContent>
-            <ModalHeader fontSize="md">{fixed ? `Change ${form.itemName || `All ${itemTypeLabel(form.itemType)}`}` : "Add storage policy"}</ModalHeader>
+            <ModalHeader fontSize="md">{fixed ? `Change ${form.itemName || `All ${labelOfItemType(form.itemType)}`}` : "Add storage policy"}</ModalHeader>
             <ModalCloseButton isDisabled={saving} />
             <ModalBody>
               <VStack alignItems="flex-start" spacing={3}>
@@ -176,7 +180,7 @@ export default function StoragePolicy() {
                     <FormControl data-testid="storage-type">
                       <CustomFormLabel>Item type</CustomFormLabel>
                       <CustomSelect value={form.itemType} onChange={(e) => setForm((f) => ({ ...f, itemType: e.target.value, itemId: "" }))}>
-                        {ITEM_TYPES.map((t) => <option key={t.value} value={t.value}>{t.label}</option>)}
+                        {itemTypeOptions.map((t) => <option key={t.value} value={t.value}>{t.label}</option>)}
                       </CustomSelect>
                     </FormControl>
                   )}

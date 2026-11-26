@@ -1,3 +1,4 @@
+import { optionNamesOf } from '../masters/process-option-views';
 import { randomUUID } from 'node:crypto';
 import { likeText } from '../../common/like';
 import { Injectable } from '@nestjs/common';
@@ -351,7 +352,9 @@ export class ProcessStepsService {
     }
     if (input.details !== undefined) {
       if (typeof input.details !== 'object' || input.details === null || Array.isArray(input.details)) throw new DomainError('The details are an object', 422);
-      after.details = checkDetails(row.details, input.details);
+      // An emboss step's kinds: Master › Process Options › Emboss type
+      const embossTypes = row.details?.kind === 'emboss' && input.details && 'types' in input.details ? await optionNamesOf(ctx, 'emboss_type') : [];
+      after.details = checkDetails(row.details, input.details, embossTypes);
       if (modesOf(after.details as StepDetails) !== modesOf(row.details) && !NOT_SENT_YET.includes(doc.status)) {
         throw new DomainError(`${doc.label} is ${label(doc.status)}: its mode (new or repeat) is set before it is sent`, 409);
       }

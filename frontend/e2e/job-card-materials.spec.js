@@ -15,10 +15,11 @@ test("a material is typed on the Job Card, changed and removed; the demand follo
   await api.post("/inventory/other-items", { itemType: "films", name: film, stockUom: "Kg" });
   const card = await seed.seedJobCard();
 
-  await page.goto(`/admin/job-card-generate/update/${card.id}`);
+  // On Production Planning (owner 2026-11-23: the Job Card page merged into it)
+  await page.goto(`/admin/manufacturing/production-planning/edit/${card.id}`);
   const box = page.getByTestId("job-materials");
   await expect(box).toBeVisible({ timeout: 30_000 });
-  await expect(box.getByText("Material for this job")).toBeVisible();
+  await expect(page.getByText("Material for this job", { exact: true }).first()).toBeVisible();
   // No stock figures here (they are on the MR)
   for (const heading of ["Issued", "Held For This Job", "Free Stock", "Short"]) await expect(box.getByRole("columnheader", { name: heading })).toHaveCount(0);
   // The paper is calculated, read only

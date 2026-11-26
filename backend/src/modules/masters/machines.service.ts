@@ -9,11 +9,10 @@ import { DomainError } from '../../core/domain-error';
 import { Ctx } from '../../db/db.service';
 import { mainPlant } from '../../core/org/main-plant';
 import { OrgService } from '../../core/org/org.service';
-import { machines, plants, suppliers } from '../../db/schema';
+import { departments, machines, plants, suppliers } from '../../db/schema';
 import { handCode } from './domain/fields';
 import { idOf, masterName, optionalText, statusOf, textOf } from '../../common/fields';
-import { kindsForMachineType, OperationCatalogue, operationKindOf, operationKindsOf } from './domain/operations';
-import { JOB_WORKER_TYPE, WORK_AREA_TYPE } from './domain/standard-values';
+import { OperationCatalogue, operationKindOf, operationKindsOf } from './domain/operations';
 import { costPerHourOf, hoursPerDayOf, minutesOf, mmOf, percentOf, plateSizeOf, rupeesPerHourOf, sheetSizesOf, speedOf, speedUnitOf, wholeOf } from './domain/production-masters';
 import { MasterCodesService } from './master-codes.service';
 import { OperationTypesService } from './operation-types.service';
@@ -30,6 +29,10 @@ export interface MachineInput {
   plateWidthMm?: number | string | null;
   gripperMm?: number | string | null;
   department?: string | null;
+  /** Its department, from the Department master (owner 2026-11-21: never a typed name) */
+  departmentId?: string | null;
+  /** A real machine, a factory work area, or a job worker's place (owner 2026-11-21: never told by its typed type) */
+  placeKind?: 'machine' | 'work_area' | 'job_worker' | string;
   /** The plant it stands in (none given: the main plant); it can't change */
   plantId?: string;
   speedPerHour?: number | string | null;
@@ -82,7 +85,7 @@ const calibrationOf = (last: unknown, due: unknown) => {
   if (lastCalibratedOn && calibrationDueOn && calibrationDueOn < lastCalibratedOn) throw new DomainError('The next calibration can\'t be before the last one', 422);
   return { lastCalibratedOn, calibrationDueOn };
 };
-const FIELDS = ['name', 'machineType', 'plateType', 'plateLengthMm', 'plateWidthMm', 'gripperMm', 'department', 'serialNumber', 'lastCalibratedOn', 'calibrationDueOn', 'speedPerHour', 'speedUnit',
+const FIELDS = ['name', 'machineType', 'plateType', 'plateLengthMm', 'plateWidthMm', 'gripperMm', 'department', 'departmentId', 'serialNumber', 'lastCalibratedOn', 'calibrationDueOn', 'speedPerHour', 'speedUnit',
   'makeReadyMinutes', 'changeOverMinutes', 'costPerHour', 'minSheetLengthIn', 'minSheetWidthIn', 'maxSheetLengthIn', 'maxSheetWidthIn', 'operationKinds', 'outside',
   'supplierId', 'maxColours', 'makeReadyWasteSheets', 'runningWastePct', 'crewSize', 'labourRatePerHour', 'capacityHoursPerDay', 'extraDetails'] as const;
 const NUMERIC = ['plateLengthMm', 'plateWidthMm', 'gripperMm', 'makeReadyMinutes', 'changeOverMinutes', 'costPerHour', 'minSheetLengthIn', 'minSheetWidthIn',
@@ -122,7 +125,8 @@ export class MachinesService {
       serialNumber: optionalText(input.serialNumber, 'Serial number', 100),
       ...calibrationOf(input.lastCalibratedOn, input.calibrationDueOn),
       speedPerHour: speedOf(input.speedPerHour),
-      speedUnit: speedUnitOf(input.speedUnit, machineType),
+      // Its processes say how it counts: one whose processes take pieces counts pieces
+      speedUnit: speedUnitOf(input.speedUnit, operationKindsOf(input.operationKinds, kinds).some((k) => kinds.def(k).unitIn === 'Pcs') ? 'pieces' : 'sheets'),
       makeReadyMinutes: minutesOf(input.makeReadyMinutes, 'The make-ready time'),
       changeOverMinutes: minutesOf(input.changeOverMinutes, 'The job change-over time'),
       costPerHour: costPerHourOf(input.costPerHour),
@@ -138,6 +142,16 @@ export class MachinesService {
   }
 
   /** A job worker's work centre: an active supplier with the job work role (none: our own machine) */
+  /** Its department from the Department master: an active one (one it had stays when made inactive since); none: null */
+  private async departmentOf(ctx: Ctx, given: unknown, had?: string | null): Promise<{ id: string; name: string } | null> {
+    const id = typeof given === 'string' ? given.trim() : '';
+    if (!id) return null;
+    const [d] = await ctx.tx.select({ id: departments.id, name: departments.name, status: departments.status }).from(departments).where(eq(departments.id, id)).limit(1);
+    if (!d) throw new DomainError('Department not found', 404);
+    if (d.status !== 1 && d.id !== had) throw new DomainError(`Department ${d.name} is inactive`, 422);
+    return { id: d.id, name: d.name };
+  }
+
   private async jobWorkerOf(ctx: Ctx, given: unknown): Promise<{ supplierId: string | null; outside: boolean }> {
     if (given === undefined || given === null || given === '') return { supplierId: null, outside: false };
     const id = idOf(given, 'supplier');
@@ -181,8 +195,9 @@ export class MachinesService {
   async create(ctx: Ctx, input: MachineInput) {
     const kinds = await this.opTypes.catalogue(ctx);
     const v = this.values(input, kinds);
-    if (input.operationKinds === undefined) v.operationKinds = kindsForMachineType(v.machineType);
     const worker = await this.jobWorkerOf(ctx, input.supplierId);
+    const placeKind = worker.supplierId ? 'job_worker' : input.placeKind === 'work_area' ? 'work_area' : 'machine';
+    const dept = await this.departmentOf(ctx, input.departmentId);
     const plantId = await this.plantOf(ctx, input.plantId);
     await this.assertNameFree(ctx, v.name);
     let code: string;
@@ -193,7 +208,7 @@ export class MachinesService {
       code = await this.codes.next(ctx, 'machine', (c) => this.taken(ctx, c));
     }
     const [row] = await ctx.tx.insert(machines).values({
-      tenantId: ctx.tenantId, plantId, code, ...v, ...asText(v), ...worker, extraDetails: keptExtras(null, input.keptOperators), createdBy: ctx.userId,
+      tenantId: ctx.tenantId, plantId, code, ...v, ...asText(v), ...worker, placeKind, ...(dept ? { departmentId: dept.id, department: dept.name } : {}), extraDetails: keptExtras(null, input.keptOperators), createdBy: ctx.userId,
     }).returning({ id: machines.id });
     await this.audit.record(ctx, { docType: 'MACHINE', docId: row.id, action: 'create', changes: [{ field: 'code', from: null, to: code }, { field: 'name', from: null, to: v.name }, { field: 'plant', from: null, to: plantId }] });
     await this.placeFor(ctx, plantId, worker.supplierId);
@@ -207,7 +222,11 @@ export class MachinesService {
     // A plant's Job Sheets and steps name its machines: one standing elsewhere is a new machine
     if (input.plantId !== undefined && input.plantId !== before.plantId) throw new DomainError('A machine\'s plant can\'t change: make the machine in the other plant', 422);
     // The unit follows the type until it is set (sent as it was: kept)
-    const v = this.values({ ...before, ...input, speedUnit: input.speedUnit !== undefined ? input.speedUnit : input.machineType !== undefined ? null : before.speedUnit }, kinds);
+    // The unit follows its processes until it is set (sent as it was: kept)
+    const v = this.values({ ...before, ...input, speedUnit: input.speedUnit !== undefined ? input.speedUnit : input.operationKinds !== undefined ? null : before.speedUnit }, kinds);
+    const dept = input.departmentId === undefined ? undefined : await this.departmentOf(ctx, input.departmentId, before.departmentId);
+    const deptFields = dept === undefined ? { departmentId: before.departmentId } : { department: dept?.name ?? null, departmentId: dept?.id ?? null };
+    Object.assign(v, deptFields);
     const worker = input.supplierId === undefined ? { supplierId: before.supplierId, outside: before.outside } : await this.jobWorkerOf(ctx, input.supplierId);
     if (v.name.toLowerCase() !== before.name.toLowerCase()) await this.assertNameFree(ctx, v.name, id);
     const extraDetails = keptExtras(before.extraDetails, input.keptOperators);
@@ -277,7 +296,8 @@ export class MachinesService {
       textOf(query.operation) ? sql`${operationKindOf(query.operation, kinds, { forNew: false })} = any(${machines.operationKinds})` : undefined,
       textOf(query.machineType) ? sql`lower(${machines.machineType}) = lower(${textOf(query.machineType)})` : undefined,
       // The Machine master's own list: what the Process Master keeps behind its screen is no machine
-      query.realOnly ? sql`coalesce(${machines.machineType}, '') not in (${WORK_AREA_TYPE}, ${JOB_WORKER_TYPE})` : undefined,
+      // Real machines only: not a factory work area, not a job worker's place (its kind, never its typed type)
+      query.realOnly ? eq(machines.placeKind, 'machine') : undefined,
       q ? or(ilike(machines.code, likeText(q)), ilike(machines.name, likeText(q)), ilike(machines.department, likeText(q))) : undefined,
     );
     const rows = await ctx.tx.select({

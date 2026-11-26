@@ -131,7 +131,7 @@ export const EXPORT_SHEETS = {
   },
   stockAdjustment: {
     list: 'GET /admin/stock-adjustments', currentRoute: null, fileName: 'StockAdjustmentReport.xlsx', sheetName: 'Stock Adjustment',
-    columns: [c('Adjustment No.', 'number'), w('Type', 'adjustmentType', 'adjustmentType'), w('Reason', 'reasonCode', 'adjustmentReason'), c('Items', 'items', 'number'), c('Adjustment Date', 'postingDate', 'date'),
+    columns: [c('Adjustment No.', 'number'), w('Type', 'adjustmentType', 'adjustmentType'), c('Reason', 'reasonLabel'), c('Items', 'items', 'number'), c('Adjustment Date', 'postingDate', 'date'),
       c('Audit Reference', 'countNumber'), w('Status', 'status', 'stockAdjustment')],
   },
   stockCount: {

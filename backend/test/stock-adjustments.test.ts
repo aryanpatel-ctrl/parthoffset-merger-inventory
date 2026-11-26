@@ -2,7 +2,7 @@
  * Stock adjustments on the database, as the current app: made as a draft and valued at the lots (stock found in an
  * empty lot at the rate given), the type giving the signs; submitted to the approval workflow at its value (deciding
  * your own needs stockAdjustment_approve_own); posted only once approved, on its posting date, as count differences:
- * never below zero, a decrease only from free stock (the MR holding it named), never goods a purchase return holds;
+ * never below zero, a decrease of stock really gone even from what a job holds (owner 2026-11-26), never goods a purchase return holds;
  * edited as a draft or after a rejection; cancelled with a reason, a posted one by reversing its posting (needs
  * stockAdjustment_post, refused when its stock was used since or is reserved); each line keeps its figures as
  * approved and as posted.
@@ -12,6 +12,7 @@ import type { INestApplication } from '@nestjs/common';
 import bcrypt from 'bcryptjs';
 import { Pool } from 'pg';
 import { afterAll, beforeAll, beforeEach, describe, expect, inject, test } from 'vitest';
+import { ReservationService } from '../src/modules/stock/reservation.service';
 import { AccessService } from '../src/core/authz/access.service';
 import { DocumentService } from '../src/core/documents/documents.service';
 import { WorkflowService } from '../src/core/workflow/workflow.service';
@@ -166,16 +167,19 @@ describe('approval and posting', () => {
 });
 
 describe('what a decrease may take', () => {
-  test('only free stock: the refusal names the MR holding it, nothing moves and the adjustment stays approved; the free part can go; never below zero', async () => {
+  test('stock really gone leaves even when a job holds it (owner 2026-11-26: water damage must be recorded); the job then holds what is left; never below zero', async () => {
     await opening(s.t.paper, 2500, 4, 'OPEN-P1');
     await opening(s.t.ink, 5, 450, 'C-1');
-    const mr = await jobMr(2000);
+    await jobMr(2000);
     const damaged = await approved({ adjustmentType: 'decrease', lines: [paperLine(-600)] });
-    expect(await refusal(postAdj(damaged.id))).toBe(`Only 500 Sheets of Art Card - 300 GSM - ITC can be taken here: 2000 Sheets are reserved for ${mr.number}`);
-    expect([(await get(damaged.id)).status, await lot(s.t.paper, 'OPEN-P1')]).toEqual(['approved', 2500]);
-    const freeGone = await approved({ adjustmentType: 'write_off', lines: [paperLine(-500)] });
+    await postAdj(damaged.id);
+    expect([(await get(damaged.id)).status, await lot(s.t.paper, 'OPEN-P1')]).toEqual(['posted', 1900]);
+    // The job's hold is what is left: 1,900 of the 2,000 it asks (short 100)
+    const a = await s.inT((ctx) => app.get(ReservationService).allocation(ctx, s.t.paper, s.t.ahd));
+    expect([[...a.reserved.values()].reduce((x, y) => x + y, 0), a.free]).toEqual([1900, 0]);
+    const freeGone = await approved({ adjustmentType: 'write_off', lines: [paperLine(-400)] });
     await postAdj(freeGone.id);
-    expect(await lot(s.t.paper, 'OPEN-P1')).toBe(2000);
+    expect(await lot(s.t.paper, 'OPEN-P1')).toBe(1500);
     const tooMuch = await approved({ adjustmentType: 'decrease', reasonCode: 'lost', lines: [{ itemId: s.t.ink, storageLocationId: s.t.store, batch: 'C-1', quantity: -6 }] });
     expect(await refusal(postAdj(tooMuch.id))).toBe('Not enough stock of Process Cyan in Main store, batch C-1: 5 Kg there, 6 needed');
   });

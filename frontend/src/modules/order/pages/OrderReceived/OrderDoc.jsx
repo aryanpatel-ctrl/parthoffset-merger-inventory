@@ -30,6 +30,8 @@ export default function OrderDoc() {
   const navigate = useNavigate();
   const { hasPermission } = usePermission();
   const [cancelling, setCancelling] = useState(false);
+  // Owner 2026-11-22 (ERPNext: a Sales Order's Close): closed short by hand, or a closed one opened for dispatch again
+  const [closing, setClosing] = useState(null);
   const [asking, setAsking] = useState(null);
   const { doc: order, error: failed, reload } = useFlowDoc(`/order-received/${id}`);
   const { busy, act } = useDocAction();
@@ -68,6 +70,11 @@ export default function OrderDoc() {
     if (await act(() => apiClient.patch(`/order-received/${id}`, { status: 3, cancelReason: reason }), `${order.orderNo} is cancelled`, "Not cancelled")) setCancelling(false);
   };
 
+  const mayClose = hasPermission("orderreceivedreport_close");
+  const closeOrReopen = async (reason) => {
+    const reopen = closing === "reopen";
+    if (await act(() => apiClient.post(`/order-received/${id}/${reopen ? "reopen-for-dispatch" : "close-short"}`, { reason }), reopen ? `${order.orderNo} is open for dispatch again` : `${order.orderNo} is closed`, reopen ? "Not reopened" : "Not closed")) setClosing(null);
+  };
   const mayCancel = (hasPermission("orderreceivedreport_delete") || hasPermission("orderReceived_delete") || hasPermission("orderreceivedreport_update")) && ["pending", "complete"].includes(status);
   const facts = [
     { label: "Quantity", value: `${formatNumber(order.totalQuantity)} pieces` },
@@ -114,7 +121,11 @@ export default function OrderDoc() {
         primaryAction={mayEdit && status === "pending" ? { label: "Complete order", onClick: () => complete(), isLoading: busy } : mayEdit ? { label: "Edit", onClick: () => navigate(`/admin/order-received/update/${id}`) } : undefined}
         secondaryAction={mayEdit && status === "pending" ? { label: "Edit", onClick: () => navigate(`/admin/order-received/update/${id}`) } : undefined}
         busy={busy}
-        menu={mayCancel ? [{ label: "Cancel order…", danger: true, onClick: () => setCancelling(true) }] : []}
+        menu={[
+          ...(mayClose && status === "complete" ? [{ label: "Close short…", onClick: () => setClosing("close") }] : []),
+          ...(mayClose && status === "closed" ? [{ label: "Reopen for dispatch…", onClick: () => setClosing("reopen") }] : []),
+          ...(mayCancel ? [{ label: "Cancel order…", danger: true, onClick: () => setCancelling(true) }] : []),
+        ]}
         notice={late
           ? { color: "red", text: `Past its due date (${formatDate(due)}) and not dispatched yet.` }
           : status === "pending" ? { color: "blue", text: `${due ? `Due ${formatDate(due)}. ` : ""}Complete the order to make its SOB.` } : null}
@@ -125,6 +136,11 @@ export default function OrderDoc() {
         ]}
         meta={metaOf(trail, { by: order.createdBy?.name, at: order.createdAt })}
       />
+      <ReasonDialog isOpen={!!closing} title={closing === "reopen" ? `Reopen ${order.orderNo} for dispatch?` : `Close ${order.orderNo} short?`}
+        prompt={closing === "reopen" ? "It may go on a new Job Sheet or a new dispatch again." : "Nothing more is made or dispatched for it. What it has left in finished goods stays its own: move it to another order or write it off on Finished Goods Stock."}
+        placeholder={closing === "reopen" ? "Why (e.g. the client wants 2,000 more)" : "Why (e.g. the client needs no more)"}
+        confirmLabel={closing === "reopen" ? "Reopen" : "Close short"} colorScheme={closing === "reopen" ? "blue" : "red"} closeLabel="Not now" busy={busy}
+        onConfirm={closeOrReopen} onClose={() => setClosing(null)} />
       <ReasonDialog
         isOpen={!!asking} title={asking ? ASKS[asking.code].title : ""} prompt={asking?.message} colorScheme="blue"
         placeholder={asking ? ASKS[asking.code].placeholder : ""} confirmLabel="Complete order" closeLabel="Not now" onConfirm={answer} onClose={() => setAsking(null)}

@@ -56,7 +56,7 @@ export class CompatGateEntryController {
       challanNumber: e.challanNo, challanDate: e.challanDate, supplierInvoiceNo: e.supplierInvoiceNo, supplierInvoiceDate: e.supplierInvoiceDate, numberOfPackages: e.packages,
       items: e.lines.map((l) => ({ _id: L(l.id), poItemId: l.poLineId ? L(l.poLineId) : null, itemName: l.itemName, unit: l.uom, challanQty: l.challanQuantity })),
       grn: e.grnId ? { _id: L(e.grnId), grnNumber: e.grnNumber, grnStatus: e.grnStatus } : null,
-      returnReason: e.returnReason, returnedAt: e.returnedAt, returnedBy: person(who, e.returnedBy), remarks: e.remarks, status: 1,
+      returnReason: e.returnReason, returnedAt: e.returnedAt, returnedBy: person(who, e.returnedBy), remarks: e.remarks, status: 1, stranded: e.stranded,
       createdBy: person(who, e.createdBy), createdAt: e.createdAt, updatedAt: e.updatedAt, __v: versionOf(e.updatedAt),
     };
   }

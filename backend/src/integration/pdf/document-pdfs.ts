@@ -1,5 +1,5 @@
 import { day, inWords, qty, TRANSPORT_LABELS } from '../mail/format';
-import { Letterhead } from '../mail/letterhead';
+import { Letterhead, wordOf } from '../mail/letterhead';
 import { clean, GREY, PAGE, PdfWriter, plain } from './pdf-writer';
 
 /**
@@ -37,6 +37,8 @@ export interface PoPdfData {
   company: Letterhead; logo: Logo | null; timeZone: string;
   number: string | null; draft: boolean; date: Date; supplier: Party;
   deliveryDate: string | null; paymentTermsLabel: string | null; modeOfTransport: string | null; requisitions: string[]; rfqNumber: string | null; quoteNumbers: string[];
+  /** The plant the goods go to (its name and address); none: the letterhead's */
+  deliverTo?: { name: string; address: string | null } | null;
   /** inStock: what it comes to in the unit it is stocked in, for a line bought in another ("= 3,000 Sheets") */
   lines: { itemName: string; hsnCode: string | null; quantity: number; uom: string; rate: number; gstPercent: number; taxableAmount: number; inStock?: string | null }[];
   subtotal: number; discountAmount: number; taxableAmount: number; cgstAmount: number; sgstAmount: number; igstAmount: number; isInterState: boolean;
@@ -60,10 +62,12 @@ export const poPdf = async (d: PoPdfData): Promise<Buffer> => {
     ...(d.rfqNumber ? [['RFQ', d.rfqNumber] as [string, string]] : []),
     ...(d.quoteNumbers.length ? [['Your quotation', d.quoteNumbers.join(', ')] as [string, string]] : []),
   ]);
-  if (d.company.address) {
+  // Where the goods go: the PO's plant (owner 2026-11-22: a second plant's PO said the head office), else the letterhead's
+  const deliverTo = d.deliverTo?.address ? `${d.deliverTo.name}, ${d.deliverTo.address}` : d.company.address ? `${d.company.name}, ${d.company.address}` : null;
+  if (deliverTo) {
     w.text('Deliver to', PAGE.margin, w.y, { size: 9, color: GREY });
     w.y -= 12;
-    for (const l of w.wrap(`${d.company.name}, ${d.company.address}`, w.width, 9)) { w.text(l, PAGE.margin, w.y); w.y -= 12; }
+    for (const l of w.wrap(deliverTo, w.width, 9)) { w.text(l, PAGE.margin, w.y); w.y -= 12; }
     w.y -= 8;
   }
   w.table([
@@ -83,7 +87,7 @@ export const poPdf = async (d: PoPdfData): Promise<Buffer> => {
   w.y -= 8;
   w.notes([
     ...(d.remarks ? [['Special instructions', d.remarks] as [string, string]] : []),
-    ['Please note', `Quote our PO number on your invoice and delivery challan. Goods are accepted subject to inspection at our store.`],
+    ['Please note', wordOf(d.company, 'poNote')],
   ]);
   w.signature(d.company.name);
   return w.save(`${clean(label)}  |  This is a computer generated purchase order.`);
@@ -111,7 +115,7 @@ export const rfqPdf = async (d: RfqPdfData): Promise<Buffer> => {
   w.notes([
     ...(d.deliveryTerms ? [['Delivery terms', d.deliveryTerms] as [string, string]] : []),
     ...(d.remarks ? [['Instructions from the buyer', d.remarks] as [string, string]] : []),
-    ['Please note', 'Please quote your best rates for the items listed above, with GST and delivery time, on the payment terms shown, before the due date. If you are unable to supply these items, please let us know.'],
+    ['Please note', wordOf(d.company, 'rfqNote')],
   ]);
   w.signature(d.company.name);
   return w.save(`${clean(d.number)}  |  This is a computer generated request for quotation.`);
@@ -149,7 +153,7 @@ export const debitNotePdf = async (d: DebitNotePdfData): Promise<Buffer> => {
   ], ['Total', d.totalAmount]);
   w.paragraph(`Amount in words: ${inWords(d.totalAmount)}`);
   w.y -= 8;
-  w.notes([['Please note', `As agreed for return ${d.returnNumber ?? '-'}, we have raised this debit note. Please issue a matching credit note; we will adjust it against your next invoice or payment.`]]);
+  w.notes([['Please note', wordOf(d.company, 'debitNoteNote', { return: d.returnNumber ?? '-' })]]);
   w.signature(d.company.name);
   return w.save(`${clean(d.number)}  |  This is a computer generated debit note.`);
 };

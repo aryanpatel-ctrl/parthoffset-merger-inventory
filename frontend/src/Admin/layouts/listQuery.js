@@ -13,7 +13,7 @@ export const DEFAULT_SORT = "-updatedAt";
 export const DEFAULT_LIMIT = 10;
 
 /** Default status filter of a list (orders lists start on "Placed") */
-export const defaultStatusFor = (statusItems) => (statusItems == "orders" ? "Placed" : "all");
+export const defaultStatusFor = () => "all";
 
 /** The list request URL (search, status, paging, sort and filters as query params) */
 export const buildListUrl = ({ url, query, searchFields = [], preFilters = {}, postFilters = {}, sort, status, page, limit }) => {

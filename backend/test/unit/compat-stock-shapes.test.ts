@@ -10,7 +10,7 @@ import { inventoryEnums } from '../../src/compat/inventory/stock/old-enums';
 import {
   adjustmentActivity, Holder, holdersOfSection, itemStatusOf, lotStateOf, oldItemRow, oldMovementType, oldProjection, oldReorderRule, oldSectionRow, PlatformAdjustment, PlatformRule, shareReservations, ViewLot,
 } from '../../src/compat/inventory/stock/old-stock';
-import { ADJUSTMENT_REASONS, ADJUSTMENT_TYPES } from '../../src/modules/stock/domain/adjustment-rules';
+import { ADJUSTMENT_TYPES } from '../../src/modules/stock/domain/adjustment-rules';
 import { PURCHASED_ITEM_TYPES } from '../../src/modules/masters/domain/item-types';
 import { UNITS } from '../../src/modules/masters/domain/units';
 
@@ -165,8 +165,8 @@ describe('the enums', () => {
     expect(Object.values(e.unitsByItemType).flat().every((u) => u && UNITS[u.value])).toBe(true);
     expect(Object.values(e.unitAliases).every((u) => UNITS[u])).toBe(true);
     expect(e.adjustmentTypes.map((o) => o.value)).toEqual(Object.keys(ADJUSTMENT_TYPES));
-    expect(e.adjustmentReasons.map((o) => o.value)).toEqual(Object.keys(ADJUSTMENT_REASONS));
-    expect(e.adjustmentReasons.find((o) => o.value === 'damaged')?.label).toBe('Damaged stock');
+    // The reasons are the Reasons master's (owner 2026-11-21): the settings controller adds them, never a list here
+    expect(['adjustmentReasons', 'varianceReasons', 'supplementaryReasons'].filter((k) => k in e)).toEqual([]);
     expect(e.statuses.adjustment.map((o) => o.value)).toEqual(['draft', 'pending_approval', 'approved', 'rejected', 'posted', 'cancelled']);
   });
 });

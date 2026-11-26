@@ -8,6 +8,7 @@
  *   - a direct PO with no MR may pick a Job Card: its MR's lines still to buy are loaded (server prefill)
  * The lists (suppliers, papers, inks, users, MRs) load only while editing.
  */
+import useCompanyProfile from "../../../../hooks/useCompanyProfile";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { useMultipleDropdowns } from "../../../../hooks/useDropdownData";
@@ -16,9 +17,9 @@ import { supplierService } from "../../../../api/services/master.service";
 import { purchaseOrderService, supplierTermsService, inventorySettingsService } from "../../../../api/services/inventoryModule.service";
 import useUnsavedChanges from "../../hooks/useUnsavedChanges";
 import { snapshotOf } from "../../utils/unsavedChanges.js";
-import { calculatePoTotals, isInterStateSupplier } from "../../utils/poCalc";
+import { calculatePoTotals, companyStateOf, isInterStateSupplier } from "../../utils/poCalc";
 import {
-  EMPTY_LINE, poToForm, supplierDetailsOf, withItemType, withMasterItem, lineFromPrefill, jobCardNoOf, validatePo,
+  EMPTY_LINE, newLine, poToForm, supplierDetailsOf, withItemType, withMasterItem, lineFromPrefill, jobCardNoOf, validatePo,
 } from "./poForm";
 
 const idOf = (v) => String((v && typeof v === "object" ? v._id : v) || "");
@@ -142,6 +143,8 @@ export default function usePoEditor({ po, editing }) {
     if (supplierToLoad) fetchSuppliersByIds([supplierToLoad]);
   }, [supplierToLoad, fetchSuppliersByIds]);
 
+  // Our GST state from the company master (owner 2026-11-21)
+  const companyState = companyStateOf(useCompanyProfile());
   // IGST when the place of supply is another state, decided as the server prices the PO (#9): the GSTIN on the PO
   // first, then the PO's own place of supply (same supplier), then the supplier master's state
   const isInterState = useMemo(() => {
@@ -149,10 +152,10 @@ export default function usePoEditor({ po, editing }) {
     const supplier = supplierById(key);
     const samePo = po && idOf(po.supplier) === key;
     const own = { gstNo: form?.supplierGstNo, placeOfSupply: samePo && String(form?.supplierGstNo || "") === String(po.supplierGstNo || "") ? po.placeOfSupply : undefined };
-    if (supplier && supplier.state !== undefined) return isInterStateSupplier(supplier, own);
-    if (samePo) return own.gstNo && own.gstNo !== po.supplierGstNo ? isInterStateSupplier(null, own) : !!po.isInterState;
+    if (supplier && supplier.state !== undefined) return isInterStateSupplier(supplier, own, companyState);
+    if (samePo) return own.gstNo && own.gstNo !== po.supplierGstNo ? isInterStateSupplier(null, own, companyState) : !!po.isInterState;
     return false;
-  }, [form?.supplier, form?.supplierGstNo, supplierById, po]);
+  }, [form?.supplier, form?.supplierGstNo, supplierById, po, companyState]);
 
   // ---------------------------------------------------------------- other lists
   const { data: lists, loading: listsLoading } = useMultipleDropdowns(
@@ -252,7 +255,7 @@ export default function usePoEditor({ po, editing }) {
       }),
     }));
   }, [papers, inks]);
-  const addLine = useCallback(() => changeItems([...(form?.items || []), { ...EMPTY_LINE }]), [form?.items, changeItems]);
+  const addLine = useCallback(() => changeItems([...(form?.items || []), newLine()]), [form?.items, changeItems]);
 
   // Job Card -> its MR's lines still to buy (one MR: at once; several: the MR is picked next)
   const loadMr = useCallback(async (mr) => {
@@ -263,7 +266,7 @@ export default function usePoEditor({ po, editing }) {
       const prefill = res?.data?.data || res?.data || {};
       const lines = (prefill.lines || []).map(lineFromPrefill);
       setPickedMr({ _id: mr._id, requisitionNo: mr.requisitionNo || mr.mrNumber, jobCardNo: jobCardNoOf(mr.jobCard) });
-      setForm((prev) => ({ ...prev, materialRequisition: mr._id, items: lines.length ? lines : [{ ...EMPTY_LINE }] }));
+      setForm((prev) => ({ ...prev, materialRequisition: mr._id, items: lines.length ? lines : [newLine()] }));
       return lines.length;
     } finally {
       setLoadingMr(false);

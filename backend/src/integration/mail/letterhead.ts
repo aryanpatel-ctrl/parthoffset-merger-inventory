@@ -20,7 +20,38 @@ export interface Letterhead {
   website?: string | null;
   /** What the email's <img> loads: a public URL, or cid:… of the logo attached to the email; none: the name in blue */
   logoSrc?: string | null;
+  /** The company's own words on documents and emails (setting documents.wording); none: the starting ones */
+  wording?: Partial<DocumentWording> | null;
 }
+
+/**
+ * The words documents and emails sign off and close with (owner 2026-11-22: were typed). {return} in the debit note's
+ * note is the return's number, {challan} and {dueBack} in the job-work challan's its number and the day it comes back
+ */
+export interface DocumentWording {
+  purchaseDepartment: string;
+  purchaseTeam: string;
+  productionDepartment: string;
+  poNote: string;
+  rfqNote: string;
+  debitNoteNote: string;
+  jobWorkNote: string;
+}
+export const DEFAULT_WORDING: DocumentWording = {
+  purchaseDepartment: 'Purchase Department',
+  purchaseTeam: 'Purchase Team',
+  productionDepartment: 'Production Department',
+  poNote: 'Quote our PO number on your invoice and delivery challan. Goods are accepted subject to inspection at our store.',
+  rfqNote: 'Please quote your best rates for the items listed above, with GST and delivery time, on the payment terms shown, before the due date. If you are unable to supply these items, please let us know.',
+  debitNoteNote: 'As agreed for return {return}, we have raised this debit note. Please issue a matching credit note; we will adjust it against your next invoice or payment.',
+  jobWorkNote: 'These goods are sent to you for job work only and stay ours. Send the processed goods back, with what is left of the material and any waste, quoting challan {challan}, by {dueBack}.',
+};
+/** One of the company's words (its setting's, else the starting one), with {placeholders} filled */
+export const wordOf = (company: Pick<Letterhead, 'wording'>, key: keyof DocumentWording, fill: Record<string, string> = {}) => {
+  const said = company.wording?.[key];
+  const text = typeof said === 'string' && said.trim() ? said.trim() : DEFAULT_WORDING[key];
+  return text.replace(/\{(\w+)\}/g, (all, k: string) => (k in fill ? fill[k] : all));
+};
 
 export const COLORS = {
   brand: '#275B9B', text: '#1A202C', muted: '#4C585B', soft: '#718096', border: '#B8C2D1', head: '#E8ECF2',
@@ -193,8 +224,9 @@ export const button = (url: string, label: string, { showLink = true } = {}) => 
 
 export interface Signer { name?: string | null; email?: string | null }
 /** "For any query … contact <buyer> at <email> or <phone>. Regards, <buyer>, <department>, <company>" */
-export const signOff = ({ buyer, company, about = '', department = 'Purchase Department' }: { buyer?: Signer | null; company: Letterhead; about?: string; department?: string }) => {
-  const name = buyer?.name || 'Purchase Team';
+export const signOff = ({ buyer, company, about = '', department }: { buyer?: Signer | null; company: Letterhead; about?: string; department?: string }) => {
+  department = department || wordOf(company, 'purchaseDepartment');
+  const name = buyer?.name || wordOf(company, 'purchaseTeam');
   const email = buyer?.email || company.email || '';
   const reach = [email ? `<a href="mailto:${esc(email)}" style="color:${C.brand};">${esc(email)}</a>` : '', company.phone ? esc(company.phone) : ''].filter(Boolean).join(' or ');
   const query = reach ? `For any query${about ? ` regarding ${esc(about)}` : ''}, contact ${esc(name)} at ${reach}.<br><br>` : '';

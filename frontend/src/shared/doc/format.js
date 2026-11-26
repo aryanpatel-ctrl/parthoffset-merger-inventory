@@ -1,3 +1,4 @@
+import { companyTimeZone } from "../../utils/companyTime";
 /**
  * Display formatting for document pages (UI standard §3.12). Pure functions (no React), so node smoke
  * tests can import them. Imports elsewhere use explicit ".js" paths for the same reason.
@@ -10,12 +11,13 @@
  *   plural(2, "item")            "2 items"
  */
 
-const TIME_ZONE = "Asia/Kolkata";
 
 const NUMBER = new Intl.NumberFormat("en-IN", { maximumFractionDigits: 3 });
-const DATE = new Intl.DateTimeFormat("en-IN", { timeZone: TIME_ZONE, day: "2-digit", month: "short", year: "numeric" });
-const DATE_TIME = new Intl.DateTimeFormat("en-IN", {
-  timeZone: TIME_ZONE, day: "2-digit", month: "short", year: "numeric", hour: "numeric", minute: "2-digit", hour12: true,
+// In the company's own time zone (owner 2026-11-22: was a typed Asia/Kolkata); a calendar date (YYYY-MM-DD) as it is
+const DATE = () => new Intl.DateTimeFormat("en-IN", { timeZone: companyTimeZone(), day: "2-digit", month: "short", year: "numeric" });
+const CALENDAR = new Intl.DateTimeFormat("en-IN", { timeZone: "UTC", day: "2-digit", month: "short", year: "numeric" });
+const DATE_TIME = () => new Intl.DateTimeFormat("en-IN", {
+  timeZone: companyTimeZone(), day: "2-digit", month: "short", year: "numeric", hour: "numeric", minute: "2-digit", hour12: true,
 });
 
 const isBlank = (value) => value === null || value === undefined || value === "";
@@ -59,21 +61,21 @@ export const inStockWords = ({ quantity, unit, stockUom, conversionFactor }) => 
 
 const toDate = (value) => {
   if (isBlank(value)) return null;
-  // A plain YYYY-MM-DD (form value) is a calendar date: read it at noon so no time zone moves it
-  const d = typeof value === "string" && /^\d{4}-\d{2}-\d{2}$/.test(value) ? new Date(`${value}T12:00:00+05:30`) : new Date(value);
+  // A plain YYYY-MM-DD (form value) is a calendar date: read at noon UTC and shown in UTC, so no time zone moves it
+  const d = typeof value === "string" && /^\d{4}-\d{2}-\d{2}$/.test(value) ? new Date(`${value}T12:00:00Z`) : new Date(value);
   return Number.isNaN(d.getTime()) ? null : d;
 };
 
 /** "16 Oct 2026" */
 export const formatDate = (value) => {
   const d = toDate(value);
-  return d ? DATE.format(d) : "";
+  return d ? (typeof value === "string" && /^\d{4}-\d{2}-\d{2}$/.test(value) ? CALENDAR : DATE()).format(d) : "";
 };
 
 /** "16 Oct 2026, 3:40 pm" */
 export const formatDateTime = (value) => {
   const d = toDate(value);
-  return d ? DATE_TIME.format(d).replace(/\b(AM|PM)\b/, (m) => m.toLowerCase()) : "";
+  return d ? DATE_TIME().format(d).replace(/\b(AM|PM)\b/, (m) => m.toLowerCase()) : "";
 };
 
 /**

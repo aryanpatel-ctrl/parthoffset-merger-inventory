@@ -41,11 +41,12 @@ import { useCustomToast } from "../../../hooks/useCustomToast";
 import { usePermission } from "../../../hooks/usePermission";
 import { buildHeaders } from "../../../api/client";
 import { API_BASE_URL } from "../../../config/constants";
+import { companyTimeZone, zoneLabel } from "../../../utils/companyTime";
 
-const IST = new Intl.DateTimeFormat("en-IN", { timeZone: "Asia/Kolkata", day: "2-digit", month: "short", year: "numeric", hour: "numeric", minute: "2-digit", hour12: true });
-const DAY = new Intl.DateTimeFormat("en-IN", { timeZone: "Asia/Kolkata", day: "2-digit", month: "short", year: "numeric" });
-const ist = (v) => (v ? `${IST.format(new Date(v))} IST` : "-");
-const day = (v) => (v ? DAY.format(new Date(v)) : "-");
+const IST = () => new Intl.DateTimeFormat("en-IN", { timeZone: companyTimeZone(), day: "2-digit", month: "short", year: "numeric", hour: "numeric", minute: "2-digit", hour12: true });
+const DAY = () => new Intl.DateTimeFormat("en-IN", { timeZone: companyTimeZone(), day: "2-digit", month: "short", year: "numeric" });
+const ist = (v) => (v ? `${IST().format(new Date(v))} ${zoneLabel()}` : "-");
+const day = (v) => (v ? DAY().format(new Date(v)) : "-");
 
 const WITH_SUPPLIER = ["sent_to_vendor", "acknowledged", "supplier_rejected", "partially_received", "received"];
 // A sent PO can be revised (change order) until goods arrive

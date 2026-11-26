@@ -4,8 +4,8 @@ import { randomUUID } from 'node:crypto';
 import { AuditService } from '../../core/audit/audit.service';
 import { DomainError } from '../../core/domain-error';
 import type { Ctx } from '../../db/db.service';
-import { floorPeople, floorPersonWorkCentres, machines, ordersReceived } from '../../db/schema';
-import { calculatedMaterial, neededMaterialLabel, neededToolLabel, NeededTool, OperationCatalogue, OperationKind, operationKindOf } from '../masters/domain/operations';
+import { floorPeople, floorPersonWorkCentres, items, machines, ordersReceived } from '../../db/schema';
+import { calculatedMaterial, isKeptTool, neededMaterialLabel, neededToolLabel, NeededTool, OperationCatalogue, OperationKind, operationKindOf } from '../masters/domain/operations';
 import { TOOL_KINDS, ToolKind } from '../masters/domain/production-masters';
 import { FLOOR_ROLES } from '../masters/floor-people.service';
 import { OperationTypesService } from '../masters/operation-types.service';
@@ -16,6 +16,7 @@ import { PlannedOperation } from '../production/domain/operations-plan';
 import { CardStep, checkOrder, reordered } from '../production/domain/plan-steps';
 import { JobCardService } from '../production/job-card.service';
 import { JobPlanService } from '../production/job-plan.service';
+import { paperSheetsOf } from '../production/domain/production-rules';
 import { JC } from '../production/production-types';
 
 type Card = Awaited<ReturnType<JobCardService['get']>>;
@@ -24,9 +25,11 @@ const CLOSED_STEP = ['done', 'approved', 'reused'];
 const words = (s: string) => s.replace(/_/g, ' ');
 
 /** The tool kind a needed tool is (the plates are their own; a die is the die drawing's offset die) */
-export const toolKindOfNeed = (need: NeededTool): ToolKind => STEP_KINDS[need].tool ?? (need as ToolKind);
+export const toolKindOfNeed = (need: NeededTool): ToolKind => (need in STEP_KINDS ? STEP_KINDS[need as keyof typeof STEP_KINDS].tool : null) ?? (need as ToolKind);
 
 /** One step the planner sends: an existing one by its id (the view's), or a new process (operation, and its product) */
+/** The Job Card's own figures saved with its plan (Production Planning, owner 2026-11-23) */
+export interface PlanJobInput { paperItemId?: string; paperCut?: number; wastage?: number; jobSize?: string | null; notes?: string | null; pressId?: string | null }
 export interface PlanStepInput { id?: string | null; operation?: unknown; sobId?: string | null; machineId?: string | null; operatorId?: string | null; toolIds?: string[] }
 
 /**
@@ -46,6 +49,25 @@ export class ProductionPlanService {
     private readonly steps: ProcessStepsService,
     private readonly toolsSvc: ToolsService,
   ) {}
+
+  /**
+   * The job's own figures and process as the Job Card page showed them (owner 2026-11-23: that page merged into
+   * Production Planning): what may change (paper, cut, extra sheets, job size, notes; the press) and why not while its MR
+   * is open; its products and artworks
+   */
+  private async jobOf(ctx: Ctx, card: Card) {
+    const open = card.status === 'open' ? await this.cards.openMrsOf(ctx, card.id as string) : [];
+    // Its paper's size: the cut's picture divides it into the printing sheet (the job size)
+    const [paper] = await ctx.tx.select({ attributes: items.attributes }).from(items).where(eq(items.id, card.paperItemId)).limit(1);
+    const size = (paper?.attributes ?? {}) as { widthIn?: number | string; lengthIn?: number | string };
+    return {
+      paperItemId: card.paperItemId, paperName: card.paperName, paperWidthIn: Number(size.widthIn) || null, paperLengthIn: Number(size.lengthIn) || null, paperSheets: card.paperSheets, paperCut: card.paperCut, sheets: card.sheetQuantity, wastage: card.wastage,
+      jobSize: card.jobSize, notes: card.notes ?? null, sheetNumber: card.sheetNumber, sheetId: card.sheetId,
+      // Its paper, cut, extra sheets and job size give its MR's paper: they change only while no MR of it is open
+      fixedBy: open.length ? `${open.map((o) => `${o.label} (${o.status.replace(/_/g, ' ')})`).join(', ')} ${open.length > 1 ? 'are' : 'is'} open: only the notes change` : null,
+      products: card.rows.map((r) => ({ sobId: r.sobId, sobNumber: r.sobNumber, orderNumber: r.orderNumber, artworkNumber: r.artworkNumber, clientName: r.clientName, productName: r.productName, ups: r.ups, orderQuantity: r.orderQuantity, pieces: r.productionQty })),
+    };
+  }
 
   /** The steps the planner starts from, a copied one with an id the view and the save share (new:1 …) */
   private async starting(ctx: Ctx, card: Card) {
@@ -70,6 +92,34 @@ export class ProductionPlanService {
     const orderIds = [...new Set(card.rows.map((r) => r.orderId))];
     const orders = orderIds.length ? await ctx.tx.select({ productId: ordersReceived.productId }).from(ordersReceived).where(inArray(ordersReceived.id, orderIds)) : [];
     return this.toolsSvc.heldFor(ctx, { productIds: orders.map((o) => o.productId).filter((x): x is string => !!x), artworkNumbers: card.rows.map((r) => r.artworkNumber) });
+  }
+
+  /**
+   * The products the steps give fewer pieces of than the job makes, with its extra sheets now, and about how many extra
+   * sheets would give them all (up to the sheets printed again: beyond that, none said); null when none falls short
+   */
+  private async shortOutput(ctx: Ctx, card: Awaited<ReturnType<JobCardService['get']>>, steps: CardStep[], ops: PlannedOperation[]) {
+    const givesOf = (operations: PlannedOperation[]) => [...new Set(card.rows.map((r) => r.sobId))].flatMap((sobId) => {
+      const last = operations.filter((o) => o.sobId === sobId || o.sobId === null).at(-1);
+      const rows = card.rows.filter((r) => r.sobId === sobId);
+      return last ? [{ sobNumber: rows[0].sobNumber, gives: Math.floor(last.plannedOut), asks: rows.reduce((t, r) => t + r.productionQty, 0) }] : [];
+    });
+    const short = givesOf(ops).filter((o) => o.gives < o.asks);
+    if (!short.length) return null;
+    const fallsShort = async (wastage: number) => givesOf((await this.plans.of(ctx, { ...card, wastage, paperSheets: paperSheetsOf({ ...card, wastage }) }, steps)).operations as PlannedOperation[])
+      .some((o) => o.gives < o.asks);
+    let lo = card.wastage;
+    let hi = card.wastage + Math.max(card.sheetQuantity, 1);
+    let enough: number | null = null;
+    if (!(await fallsShort(hi))) {
+      while (hi - lo > 1) {
+        const mid = Math.floor((lo + hi) / 2);
+        if (await fallsShort(mid)) lo = mid; else hi = mid;
+      }
+      enough = hi;
+    }
+    const n = (x: number) => x.toLocaleString('en-IN');
+    return `${short.map((o) => `${o.sobNumber}: the steps give ${n(o.gives)} of ${n(o.asks)} pieces`).join(', ')} with ${n(card.wastage)} extra sheets${enough !== null ? `. About ${n(enough)} extra sheets would give them all` : ''}`;
   }
 
   /** The job's plan as the Production Planning page shows it */
@@ -106,7 +156,8 @@ export class ProductionPlanService {
         const lines = materials.lines.filter((l) => l.itemType === type && lineStep(l) === s.id);
         // Paper the step before gave: it comes from that step, not the store
         const fromBefore = !lines.length && type === 'paper' && firstTaking('paper') !== s.id;
-        if (!lines.length && !fromBefore) warnings.push(`${label} needs ${neededMaterialLabel(type)}: add it in Material for this job`);
+        // At a job worker (owner 2026-11-26): the job worker brings what it works with (the laminator's film): not asked
+        if (!lines.length && !fromBefore && !machine?.outside) warnings.push(`${label} needs ${neededMaterialLabel(type)}: add it in Material for this job`);
         return { type, label: neededMaterialLabel(type), fromBefore, lines: lines.map((l) => ({ itemName: l.itemName, quantity: l.quantity, uom: l.uom, from: l.from })) };
       });
       // A line chosen for this step whose type it doesn't list (glue kept as Other): shown with it all the same
@@ -117,12 +168,17 @@ export class ProductionPlanService {
         const asked = sheet.needs.find((n) => n.kind === need);
         const made = sheet.steps.filter((x) => x.kind === need && x.status !== 'cancelled');
         const closed = made.filter((x) => CLOSED_STEP.includes(x.status));
-        const state = !asked?.needed ? 'not_needed' : closed.length ? 'ready' : made.length ? 'being_made' : 'not_started';
+        const options = held.filter((t) => t.kind === kind).map((t) => ({ id: t.id, code: t.code, name: t.name, ups: t.ups }));
+        const chosen = s.toolIds.filter((id) => held.some((t) => t.id === id && t.kind === kind));
+        // A kept tool (owner 2026-11-26: Spot UV's film): no step makes it; ready once one of the Tool master is chosen here
+        const kept = isKeptTool(need);
+        const state = kept ? (chosen.length ? 'ready' : options.length ? 'not_chosen' : 'none_in_master')
+          : !asked?.needed ? 'not_needed' : closed.length ? 'ready' : made.length ? 'being_made' : 'not_started';
+        if (kept && !chosen.length) warnings.push(`${label} needs a ${neededToolLabel(need).toLowerCase()}: ${options.length ? 'choose it on this step' : `add this product's in the Tool master (${TOOL_KINDS[kind].label}), then choose it here`}`);
         return {
-          need, kind, label: neededToolLabel(need), state,
+          need, kind, label: neededToolLabel(need), state, kept,
           steps: made.map((x) => ({ number: x.number, status: words(x.status) })),
-          options: held.filter((t) => t.kind === kind).map((t) => ({ id: t.id, code: t.code, name: t.name, ups: t.ups })),
-          chosen: s.toolIds.filter((id) => held.some((t) => t.id === id && t.kind === kind)),
+          options, chosen,
         };
       });
       return {
@@ -138,15 +194,19 @@ export class ProductionPlanService {
       };
     });
 
+    // Each product's pieces against its order, said here where Extra Sheet still changes (owner 2026-11-26: the Job
+    // Sheet said it at its completion; the Work Order said it once the MR had fixed the paper, too late)
+    const short = await this.shortOutput(ctx, card, steps, ops);
+    if (short) warnings.push(short);
+
     const groups = [{ key: 'sheet', label: 'The sheet', sobId: null }, ...[...new Map(card.rows.map((r) => [r.sobId, r])).values()].map((r) => ({ key: r.sobId, label: sobLabel(r.sobId), sobId: r.sobId }))];
     const active = kinds.list({ activeOnly: true });
     return {
       jobCardId: card.id, number: card.number, status: card.status, editable: card.status === 'open', own,
       press: card.machineId ? { id: card.machineId, name: card.machineName } : null,
-      job: {
-        paperName: card.paperName, paperSheets: card.paperSheets, paperCut: card.paperCut, sheets: card.sheetQuantity, wastage: card.wastage, jobSize: card.jobSize,
-        products: card.rows.map((r) => ({ sobId: r.sobId, sobNumber: r.sobNumber, orderNumber: r.orderNumber, clientName: r.clientName, productName: r.productName, ups: r.ups, pieces: r.productionQty })),
-      },
+      // The plant's printing machines: the job's Press (the Job Card page's)
+      presses: places.filter((m) => m.operationKinds.includes('printing') && !m.outside).map((m) => ({ id: m.id, name: m.name })),
+      job: await this.jobOf(ctx, card),
       // Who runs which machine: the page offers a machine's operators as soon as the machine is chosen
       people: people.map((p) => ({ id: p.id, code: p.code, name: p.name, role: FLOOR_ROLES[p.role as keyof typeof FLOOR_ROLES] ?? p.role, machineIds: p.machineIds })),
       steps: rows, groups,
@@ -165,9 +225,17 @@ export class ProductionPlanService {
    * moved, never removed); the floor's order holds; the machine does the process; the operator runs that machine; a
    * tool is one of the job's of the kind the process needs. Only while the job is open
    */
-  async save(ctx: Ctx, cardId: string, input: { steps?: PlanStepInput[]; reason?: string }) {
+  async save(ctx: Ctx, cardId: string, input: { steps?: PlanStepInput[]; job?: PlanJobInput; reason?: string }) {
     const locked = await this.cards.locked(ctx, cardId);
     if (locked.status !== 'open') throw new DomainError(`${locked.number} is ${words(locked.status)}: its plan is locked once it goes to production (its Operation Cards keep it)`, 409);
+    // The Job Card's own figures with the plan, one Save (owner 2026-11-23): its paper, cut, extra sheets, job size, notes
+    const jobGiven = !!input.job && Object.keys(input.job).length > 0;
+    const { pressId: chosenPress, ...figures } = input.job ?? {};
+    // Its press (the Job Card page's Press): chosen any time while open, an open MR doesn't stop it
+    if (chosenPress && chosenPress !== locked.machineId) await this.cards.setPress(ctx, cardId, chosenPress);
+    if (Object.keys(figures).length) await this.cards.update(ctx, cardId, { ...figures, ...(input.reason ? { reason: input.reason } : {}) });
+    // Only the job's figures changed: its steps stay as they are (one following its routing keeps following it)
+    if (jobGiven && input.steps === undefined) return this.view(ctx, cardId);
     if (!Array.isArray(input.steps) || !input.steps.length) throw new DomainError('The plan is a list of its steps, in order', 422);
     let card = await this.cards.get(ctx, cardId);
     const kinds = await this.opTypes.catalogue(ctx);

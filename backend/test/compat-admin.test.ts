@@ -6,7 +6,7 @@
 import type { INestApplication } from '@nestjs/common';
 import bcrypt from 'bcryptjs';
 import { Pool } from 'pg';
-import { afterAll, beforeAll, beforeEach, describe, expect, inject, test } from 'vitest';
+import { afterAll, beforeAll, beforeEach, describe, expect, inject, test, vi } from 'vitest';
 import { rightId } from '../src/compat/admin/admin-shapes';
 import { NO_PERMISSION } from '../src/compat/compat-http';
 import { legacyId } from '../src/compat/compat-ids';
@@ -88,8 +88,8 @@ describe('users, as the current Users screen reads and writes them', () => {
     expect(res.status).toBe(200);
     expect(res.body.data.pagination).toMatchObject({ total: 4, page: 1, limit: 2, totalPages: 2, hasNextPage: true });
     expect(res.body.data.data).toEqual([
-      { _id: L(ids.bina), id: L(ids.bina), name: 'Bina Buyer', userName: 'bina', status: 1, roles: [] },
-      { _id: L(ids.dev), id: L(ids.dev), name: 'Dev Designer', userName: 'dev', status: 1, roles: [{ roleName: 'Designer' }] },
+      { _id: L(ids.bina), id: L(ids.bina), name: 'Bina Buyer', userName: 'bina', status: 1, isDesigner: false, roles: [] },
+      { _id: L(ids.dev), id: L(ids.dev), name: 'Dev Designer', userName: 'dev', status: 1, isDesigner: true, roles: [{ roleName: 'Designer' }] },
     ]);
     expect((await as('bina').get('/user?status=1&search=lara')).body.data.data.map((r: { userName: string }) => r.userName)).toEqual(['lara']);
     expect((await as('bina').get('/user?status=deleted')).status).toBe(403);
@@ -102,7 +102,8 @@ describe('users, as the current Users screen reads and writes them', () => {
     const res = await as('bina').get('/user/dropdown');
     expect(res.body.message).toBe('Users fetched for dropdown');
     const dev = res.body.data.find((r: { userName: string }) => r.userName === 'dev');
-    expect(dev).toEqual({ _id: L(ids.dev), id: L(ids.dev), name: 'Dev Designer', userName: 'dev', status: 1, roles: [{ roleName: 'Designer' }] });
+    // Owner 2026-11-21: the screens read isDesigner (the role name stays for older screens)
+    expect(dev).toEqual({ _id: L(ids.dev), id: L(ids.dev), name: 'Dev Designer', userName: 'dev', status: 1, isDesigner: true, roles: [{ roleName: 'Designer' }] });
     expect(res.body.data.find((r: { userName: string }) => r.userName === 'bina').roles).toEqual([]);
     expect((await as('lara').get('/user/dropdown')).status).toBe(403);
     // The read right serves the pickers too, as in the current app
@@ -266,6 +267,25 @@ describe('dashboard, reports and the small shared routes', () => {
     // Without the collection's read right, nothing is looked up
     expect((await check({ collection: 'users', field: 'userName', value: 'root' }, 'bina')).body.status).toBe(true);
     expect((await check({ collection: 'users', field: 'userName' })).body).toMatchObject({ status: false, message: 'Missing required parameters: value' });
-    expect((await as('bina').get('/location/pincode/380001')).body).toMatchObject({ status: true, data: { found: false, reason: 'not_found', pincode: '380001' } });
+    // The pincode lookup (Het 2026-11-21): India Post's public service, faked here (no outside call from a test)
+    const post = vi.spyOn(globalThis, 'fetch').mockImplementation(async (url) => {
+      const pin = String(url).split('/').pop();
+      if (pin === '110099') throw new Error('down');
+      const body = pin === '380001'
+        ? [{ Status: 'Success', PostOffice: [{ Name: 'Navrangpura', State: 'Gujarat', District: 'Ahmedabad' }, { Name: 'Ellisbridge', State: 'Gujarat', District: 'Ahmedabad' }] }]
+        : [{ Status: 'Error', PostOffice: null }];
+      return new Response(JSON.stringify(body), { headers: { 'content-type': 'application/json' } });
+    });
+    try {
+      expect((await as('bina').get('/location/pincode/380001')).body).toEqual({ status: true, data: { found: true, pincode: '380001', state: 'Gujarat', district: 'Ahmedabad', cities: [{ id: 'Navrangpura', name: 'Navrangpura' }, { id: 'Ellisbridge', name: 'Ellisbridge' }], source: 'postalpincode' } });
+      expect((await as('bina').get('/location/pincode/999999')).body.data).toMatchObject({ found: false, reason: 'not_found', pincode: '999999' });
+      expect((await as('bina').get('/location/pincode/110099')).body.data).toMatchObject({ found: false, reason: 'error' });
+      // Not a pincode: never asked
+      const asked = post.mock.calls.length;
+      expect((await as('bina').get('/location/pincode/12ab')).body.data).toMatchObject({ found: false, reason: 'not_found' });
+      expect(post.mock.calls.length).toBe(asked);
+    } finally {
+      post.mockRestore();
+    }
   });
 });

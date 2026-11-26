@@ -72,11 +72,11 @@ beforeEach(async () => {
     const worker = await sup.create(ctx, { name: 'Shree Laminators', ...unregistered, roles: ['job_work'] });
     const paperMill = await sup.create(ctx, { name: 'Shree Paper Mart', ...unregistered });
     const m = app.get(MachinesService);
-    const press = await m.create(ctx, { name: 'Heidelberg CD 102', machineType: 'Printing Machine', maxColours: 6 });
-    const vapiPress = await m.create(ctx, { name: 'Komori LS 40', machineType: 'Printing Machine', plantId: vapi.id });
-    const dieCutter = await m.create(ctx, { name: 'Bobst SP 102', machineType: 'Die Cutting Machine' });
-    const laminator = await m.create(ctx, { name: 'Thermal Laminator', machineType: 'Lamination Machine' });
-    const outsideLam = await m.create(ctx, { name: 'Shree Laminators (job work)', machineType: 'Lamination', supplierId: worker.id });
+    const press = await m.create(ctx, { name: 'Heidelberg CD 102', machineType: 'Printing Machine', operationKinds: ['printing'], maxColours: 6 });
+    const vapiPress = await m.create(ctx, { name: 'Komori LS 40', machineType: 'Printing Machine', operationKinds: ['printing'], plantId: vapi.id });
+    const dieCutter = await m.create(ctx, { name: 'Bobst SP 102', machineType: 'Die Cutting Machine', operationKinds: ['die_cut', 'die_cut_emboss'] });
+    const laminator = await m.create(ctx, { name: 'Thermal Laminator', machineType: 'Lamination Machine', operationKinds: ['lamination'] });
+    const outsideLam = await m.create(ctx, { name: 'Shree Laminators (job work)', machineType: 'Lamination', operationKinds: ['lamination'], supplierId: worker.id });
     return { ahd: ahd.id, vapi: vapi.id, box: box.id, label: label.id, carton: carton.id, otherCarton: otherCarton.id, worker: worker.id, paperMill: paperMill.id,
       press: press.id, vapiPress: vapiPress.id, dieCutter: dieCutter.id, laminator: laminator.id, outsideLam: outsideLam.id };
   });
@@ -109,7 +109,8 @@ describe('work centres: their operations and job workers', () => {
     await expect(inT((ctx) => m().update(ctx, made.id, { lastCalibratedOn: 'soon' }))).rejects.toThrow(/must be a date/);
   });
 
-  test('a new machine runs its type\'s usual operations (to be checked), or the ones given; a job worker\'s work centre is that supplier\'s (role job work)', async () => {
+  test('a machine runs the operations given (owner 2026-11-21: never guessed from its typed type); a job worker\'s work centre is that supplier\'s (role job work)', async () => {
+    expect((await post('head', '/machines', { name: 'Typed only', machineType: 'Printing Machine' })).body.data.operationKinds).toEqual([]);
     const press = (await get('head', `/machines/${t.press}`)).body.data;
     expect([press.operationKinds, press.maxColours, press.outside]).toEqual([['printing'], 6, false]);
     expect((await get('head', `/machines/${t.dieCutter}`)).body.data.operationKinds).toEqual(['die_cut', 'die_cut_emboss']);
@@ -233,7 +234,7 @@ describe('the shop floor: reasons, shifts and people (M0c)', () => {
     // The same code in another kind is another reason; twice in one kind refused
     expect((await post('head', '/reasons', { kind: 'qc_reject', code: 'OTHER', label: 'Other' })).status).toBe(201);
     expect((await post('head', '/reasons', { kind: 'waste', code: 'other', label: 'Again' })).body.message).toBe('Waste reason OTHER already exists');
-    expect((await post('head', '/reasons', { kind: 'breakdown', code: 'X', label: 'X' })).body.message).toBe('A reason is for one of: waste, downtime, qc_reject, close_short, reprint, grn_reject (not breakdown)');
+    expect((await post('head', '/reasons', { kind: 'breakdown', code: 'X', label: 'X' })).body.message).toBe('A reason is for one of: waste, downtime, qc_reject, close_short, reprint, grn_reject, rate_change, gsm_change, stock_adjustment, grn_variance, mr_purpose, mr_supplementary, order_close, quantity_change, process_change, artwork_change, approval_cancel, step_edit, die_drawing_change, extra_plate, record_cancel, fg_write_off, customer_return, mr_cut, paper_alternative, supply_reassign (not breakdown)');
     expect((await post('head', '/reasons', { kind: 'waste', code: 'tear!', label: 'X' })).body.message).toBe('A reason\'s code: capital letters, digits, - or _, up to 20 characters');
     expect((await get('viewer', '/reasons?kind=waste')).body.data.map((r: { code: string; needsNote: boolean }) => [r.code, r.needsNote])).toEqual([['OTHER', true], ['PAPER_TEAR', false]]);
     expect((await patch('head', `/reasons/${tear.body.data.id}`, { label: 'Paper torn at the feeder', needsNote: true })).body.data).toMatchObject({ label: 'Paper torn at the feeder', needsNote: true });

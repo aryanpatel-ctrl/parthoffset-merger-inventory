@@ -24,6 +24,7 @@ import { ItemsService } from '../src/modules/masters/items.service';
 import { OrderModesService } from '../src/modules/masters/order-modes.service';
 import { PaperTypesService } from '../src/modules/masters/paper-types.service';
 import { ProductsService } from '../src/modules/masters/products.service';
+import { ReasonsService } from '../src/modules/masters/reasons.service';
 import { ProcessStepsService } from '../src/modules/process-steps/process-steps.service';
 import { JobCardService } from '../src/modules/production/job-card.service';
 import { jobComplete } from './fixtures/jobs';
@@ -211,6 +212,16 @@ describe('Pending Qty', () => {
     expect((await setZero({ jobSheetId: s2.id, orderId: a.order.id })).body.message).toBe('Please select a reason.');
     expect((await setZero({ jobSheetId: s2.id, orderId: a.order.id, setToZeroReason: 'Other', setToZeroReasonText: ' ' })).body.message).toBe('Please enter a reason.');
     expect((await setZero({ jobSheetId: s2.id, orderId: a.order.id, setToZeroReason: 'Over Quantity Printed Mistake' })).body.message).toBe('Please select a user.');
+    // The reasons are the Reasons master's (owner 2026-11-21: was a list in the code): one not there is refused; one the
+    // company adds that names who asks for the user, one that needs a note for its text, by its words or its code
+    expect((await setZero({ jobSheetId: s2.id, orderId: a.order.id, setToZeroReason: 'Machine broke' })).body.message)
+      .toBe('The reason is one of: Over Quantity Printed Mistake, Production Adjustment, Material / Operational Loss, System Migration, Testing, Other (Master › Reasons › Pending quantity set to 0)');
+    await inT((ctx) => app.get(ReasonsService).create(ctx, { kind: 'order_close', code: 'SHORT_RUN', label: 'Short run on press', needsPerson: true }));
+    await inT((ctx) => app.get(ReasonsService).create(ctx, { kind: 'order_close', code: 'CLIENT_OK', label: 'Client accepted less', needsNote: true }));
+    expect((await setZero({ jobSheetId: s2.id, orderId: a.order.id, setToZeroReason: 'short run on press' })).body.message).toBe('Please select a user.');
+    expect((await setZero({ jobSheetId: s2.id, orderId: a.order.id, setToZeroReason: 'CLIENT_OK' })).body.message).toBe('Please enter a reason.');
+    expect((await setZero({ jobSheetId: s2.id, orderId: a.order.id, setToZeroReason: 'Testing', previousPendingQty: 400 })).body.message)
+      .toMatch(/is now 500 \(not 400\)/);
     expect((await setZero({ jobSheetId: s2.id, orderId: a.order.id, setToZeroReason: 'Testing', previousPendingQty: 400 })).body.message)
       .toBe(`The pending quantity of ${a.order.number} is now 500 (not 400): look at it again before setting it to 0`);
     // Without orderId (the current page sends the sheet and the row's SOB number): the sheet's order with that SOB, or its only order

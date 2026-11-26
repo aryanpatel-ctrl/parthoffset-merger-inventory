@@ -239,6 +239,9 @@ export const productionReceipts = pgTable('production_receipts', {
   consumptionDocId: uuid('consumption_doc_id'),
   receiptDocId: uuid('receipt_doc_id'),
   note: text('note'),
+  // The Operation Cards its completing the job cancelled (nobody started them) and completed (owner 2026-11-22): back when it is cancelled
+  cancelledOpcIds: uuid('cancelled_opc_ids').array().notNull().default(sql`'{}'::uuid[]`),
+  completedOpcIds: uuid('completed_opc_ids').array().notNull().default(sql`'{}'::uuid[]`),
   createdBy: uuid('created_by'),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
 }, (t) => [
@@ -519,10 +522,18 @@ export const jobWorkChallans = pgTable('job_work_challans', {
   materialDocId: uuid('material_doc_id'),
   // The job worker's charge a unit of the step's good (ERPNext: the subcontracted service's rate); none: not charged
   rate: numeric('rate', { precision: 14, scale: 4 }),
+  // Owner 2026-11-26: the step's pieces it carries (its input unit); a rework challan takes rejected pieces back
+  pieces: numeric('pieces', { precision: 18, scale: 3 }),
+  kind: text('kind').notNull().default('send').$type<'send' | 'rework'>(),
+  parentId: uuid('parent_id'),
+  // A draft moves nothing; its Submit sends the goods
+  submittedAt: timestamp('submitted_at', { withTimezone: true }),
   createdBy: uuid('created_by'),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
 }, (t) => [
   unique('job_work_challans_tenant_id').on(t.tenantId, t.id),
+  check('job_work_challans_kind', sql`${t.kind} in ('send', 'rework')`),
+  check('job_work_challans_pieces', sql`${t.pieces} is null or ${t.pieces} > 0`),
   check('job_work_challans_rate', sql`${t.rate} is null or ${t.rate} >= 0`),
   index('job_work_challans_card').on(t.tenantId, t.cardId),
   index('job_work_challans_supplier').on(t.tenantId, t.supplierId, t.challanDate),
@@ -575,6 +586,17 @@ export const jobWorkInwards = pgTable('job_work_inwards', {
   usedDocId: uuid('used_doc_id'),
   // The job worker's charge for its good: the challan's rate × the step's good on its entry
   serviceAmount: numeric('service_amount', { precision: 14, scale: 2 }).notNull().default('0'),
+  // Owner 2026-11-26: the pieces that came back wait for their QC; accepted are the step's good, rejected go back to
+  // the job worker (rework) or are waste
+  received: numeric('received', { precision: 18, scale: 3 }),
+  qcStatus: text('qc_status').notNull().default('accepted').$type<'pending' | 'accepted' | 'rejected' | 'partly'>(),
+  accepted: numeric('accepted', { precision: 18, scale: 3 }),
+  rejected: numeric('rejected', { precision: 18, scale: 3 }),
+  rejectedAs: text('rejected_as').$type<'rework' | 'waste'>(),
+  qcReason: text('qc_reason'),
+  qcBy: uuid('qc_by'),
+  qcAt: timestamp('qc_at', { withTimezone: true }),
+  reworkId: uuid('rework_id'),
   cancelledAt: timestamp('cancelled_at', { withTimezone: true }),
   cancelReason: text('cancel_reason'),
   createdBy: uuid('created_by'),
@@ -625,6 +647,39 @@ export const scrapSales = pgTable('scrap_sales', {
   index('scrap_sales_plant').on(t.tenantId, t.plantId, t.saleDate),
   foreignKey({ name: 'scrap_sales_doc_fk', columns: [t.tenantId, t.id], foreignColumns: [documents.tenantId, documents.id] }),
   foreignKey({ name: 'scrap_sales_plant_fk', columns: [t.tenantId, t.plantId], foreignColumns: [plants.tenantId, plants.id] }),
+]);
+
+/**
+ * Finished goods written off or moved to another order of the same product (owner 2026-11-22; SAP 551 / 413): one lot of
+ * an order's finished goods, how much, why. Its stock moves on its posting; cancelled with a reason, the posting reversed
+ */
+export const fgMoves = pgTable('fg_moves', {
+  id: uuid('id').primaryKey(),
+  tenantId: uuid('tenant_id').notNull().references(() => tenants.id),
+  companyId: uuid('company_id').notNull(),
+  plantId: uuid('plant_id').notNull(),
+  // write_off | to_order | release (from quarantine to usable)
+  kind: text('kind').notNull(),
+  itemId: uuid('item_id').notNull(),
+  storageLocationId: uuid('storage_location_id').notNull(),
+  batch: text('batch').notNull(),
+  stockType: text('stock_type').notNull(),
+  orderId: uuid('order_id').notNull(),
+  toOrderId: uuid('to_order_id'),
+  quantity: numeric('quantity', { precision: 14, scale: 3 }).notNull(),
+  moveDate: date('move_date').notNull(),
+  // A write-off's reason: the Reasons master's (kind fg_write_off) code
+  reasonCode: text('reason_code'),
+  note: text('note'),
+  materialDocId: uuid('material_doc_id'),
+  createdBy: uuid('created_by'),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+}, (t) => [
+  unique('fg_moves_tenant_id').on(t.tenantId, t.id),
+  index('fg_moves_plant').on(t.tenantId, t.plantId, t.moveDate),
+  check('fg_moves_kind', sql`${t.kind} in ('write_off', 'to_order', 'release') and ${t.quantity} > 0 and (${t.kind} = 'to_order') = (${t.toOrderId} is not null)`),
+  foreignKey({ name: 'fg_moves_doc_fk', columns: [t.tenantId, t.id], foreignColumns: [documents.tenantId, documents.id] }),
+  foreignKey({ name: 'fg_moves_plant_fk', columns: [t.tenantId, t.plantId], foreignColumns: [plants.tenantId, plants.id] }),
 ]);
 
 /** A scrap item sold: how much, at what price, and the book value it left the yard with */

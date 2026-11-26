@@ -1,3 +1,4 @@
+import useCompanyProfile from "../../../hooks/useCompanyProfile";
 import {
   Box,
   VStack,
@@ -27,14 +28,17 @@ const BasePrintTemplate = ({
   showSignatures = true,
   signatureLabels = ["Prepared By", "Approved By", "Received By"],
 }) => {
+  // Owner 2026-11-21: our company from its master and letterhead (never a placeholder typed here)
+  const company = useCompanyProfile();
+  const contact = [company?.gstin ? `GST: ${company.gstin}` : "", company?.phone ? `Ph: ${company.phone}` : "", company?.email ? `Email: ${company.email}` : ""].filter(Boolean).join(" | ");
   return (
     <Box className="print-template" p={8} bg="white" minH="100%">
       {/* Company Header */}
       <VStack spacing={1} mb={6} textAlign="center">
         <Image
-          src="/logo.png"
+          src={company?.logoUrl || "/logo.png"}
           h="60px"
-          alt="Company Logo"
+          alt={company?.name || "Company Logo"}
           fallback={
             <Box
               h="60px"
@@ -52,14 +56,18 @@ const BasePrintTemplate = ({
           }
         />
         <Heading size="md" color="gray.800">
-          PARTHOFFSET PVT LTD
+          {company?.legalName || company?.name || ""}
         </Heading>
-        <Text fontSize="sm" color="gray.600">
-          123 Industrial Area, Ahmedabad, Gujarat - 380001
-        </Text>
-        <Text fontSize="sm" color="gray.600">
-          GST: 24XXXXX1234X1ZX | Ph: 079-12345678 | Email: info@parthoffset.com
-        </Text>
+        {company?.address && (
+          <Text fontSize="sm" color="gray.600">
+            {company.address}
+          </Text>
+        )}
+        {contact && (
+          <Text fontSize="sm" color="gray.600">
+            {contact}
+          </Text>
+        )}
       </VStack>
 
       <Divider borderColor="gray.400" borderWidth={1} />

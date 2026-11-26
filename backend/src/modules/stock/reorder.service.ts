@@ -1,3 +1,4 @@
+import { SettingsService } from '../../core/settings/settings.service';
 import { MR_RESERVING } from './domain/mr-rules';
 import { assertMaxAbove } from './domain/planning-policy-rules';
 import { LIVE_REORDER_RULE, PlanningPolicyService, policyRowOf } from './planning-policy.service';
@@ -16,7 +17,7 @@ import { ItemsService } from '../masters/items.service';
 import { assertBought, buyLot } from '../masters/domain/item-types';
 import { roundTo } from '../../common/numbers';
 import { addDays } from '../../common/local-dates';
-import { checkRuleValues, DEFAULT_LEAD_TIME_DAYS, REORDER_RULE, STOCK_READ, STOCK_UPDATE, isLow, lotQty, lowStockOrder, MAX_REORDER_QUANTITY, severityOf } from './domain/reorder-rules';
+import { checkRuleValues, DEFAULT_LEAD_DAYS, DEFAULT_LEAD_TIME_DAYS, REORDER_RULE, STOCK_READ, STOCK_UPDATE, isLow, lotQty, lowStockOrder, MAX_REORDER_QUANTITY, severityOf } from './domain/reorder-rules';
 import { MrService } from './mr.service';
 import { ItemProjection, ProjectedStockService } from './projected-stock.service';
 
@@ -71,7 +72,13 @@ export class ReorderService {
     private readonly projected: ProjectedStockService,
     private readonly mrs: MrService,
     private readonly policies: PlanningPolicyService,
+    private readonly settings: SettingsService,
   ) {}
+
+  /** The company's lead days when no policy says (its setting stock.default_lead_days) */
+  private async leadDays(ctx: Ctx, companyId: string) {
+    return (await this.settings.get<number>(ctx, DEFAULT_LEAD_DAYS, { companyId })).value ?? DEFAULT_LEAD_TIME_DAYS;
+  }
 
   private async company(ctx: Ctx, companyId: string | undefined, ask = 'Which company is the reorder level for?') {
     if (!companyId) throw new DomainError(ask, 422);
@@ -189,9 +196,11 @@ export class ReorderService {
       byCompany.set(companyId, await this.projected.projectedFor(ctx, companyId, own.map((r) => r.rule.itemId)));
       policies.set(companyId, await this.policies.forItems(ctx, companyId, own.map((r) => ({ id: r.rule.itemId, itemType: r.itemType }))));
     }
+    const leads = new Map<string, number>();
+    for (const companyId of new Set(rows.map((r) => r.rule.companyId))) leads.set(companyId, await this.leadDays(ctx, companyId));
     return rows.map(({ rule, itemCode, itemName, itemType, uom }) => {
       const policy = policies.get(rule.companyId)?.get(rule.itemId);
-      const v = { ...this.values(rule), leadTimeDays: policy?.leadTimeDays ?? DEFAULT_LEAD_TIME_DAYS };
+      const v = { ...this.values(rule), leadTimeDays: policy?.leadTimeDays ?? leads.get(rule.companyId) ?? DEFAULT_LEAD_TIME_DAYS };
       const p = byCompany.get(rule.companyId)?.get(rule.itemId) as ItemProjection;
       const low = isLow(v, p.projected);
       const { openReorderMrs, ...projected } = p;
@@ -235,7 +244,7 @@ export class ReorderService {
         const lot = await this.mrs.lotOf(ctx, companyId, r.item_id);
         const f = 10 ** UNITS[r.uom].decimals;
         out.push({
-          id: r.item_id, companyId, itemId: r.item_id, itemCode: r.code, itemName: r.name, itemType: r.item_type, uom: r.uom, reorderLevel: 0, reorderQty: 0, leadTimeDays: DEFAULT_LEAD_TIME_DAYS,
+          id: r.item_id, companyId, itemId: r.item_id, itemCode: r.code, itemName: r.name, itemType: r.item_type, uom: r.uom, reorderLevel: 0, reorderQty: 0, leadTimeDays: await this.leadDays(ctx, companyId),
           projected, isLow: true, severity: 'critical' as const, suggestedQty: Math.ceil(roundTo(buyLot(-p.projected, lot) * f, 6)) / f, openReorderMrs, fromJobs: true,
         });
       }
@@ -285,7 +294,7 @@ export class ReorderService {
     const [rule] = await ctx.tx.select().from(materialPlanningPolicies)
       .where(and(eq(materialPlanningPolicies.companyId, company.id), eq(materialPlanningPolicies.itemId, item.id), LIVE_REORDER_RULE)).limit(1);
     const policy = rule ? await this.policies.of(ctx, { companyId: company.id, item: { id: item.id, itemType: item.itemType } }) : undefined;
-    const v = rule ? { ...this.values(rule), leadTimeDays: policy?.leadTimeDays ?? DEFAULT_LEAD_TIME_DAYS } : null;
+    const v = rule ? { ...this.values(rule), leadTimeDays: policy?.leadTimeDays ?? await this.leadDays(ctx, company.id) } : null;
     return {
       itemId: item.id, itemName: item.name, uom: item.stockUom, companyId: company.id, ...p,
       rule: rule && v ? { id: rule.id, ...v, isLow: isLow(v, p.projected), suggestedQty: suggestionOf(v, p.projected, UNITS[item.stockUom].decimals, policy) } : null,

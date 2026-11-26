@@ -223,6 +223,7 @@ export const oldSob = (s: PlatformSob, m: Masters, quantityLogs: QuantityLog[] =
     paperType: order.paperType,
     category: order.category,
     boxStyle: s.boxStyle ?? '',
+    type: s.labelType ?? '',
     boardDirection: s.boardDirection ?? '',
     processSide: s.processSide ?? '',
     artWork: o.artworkKind,
@@ -233,7 +234,8 @@ export const oldSob = (s: PlatformSob, m: Masters, quantityLogs: QuantityLog[] =
     ...oldSide(s.front, m, 'Front'),
     ...oldSide(s.back, m, 'Back'),
     dieCut: yesNo(s.dieCut),
-    emboss: yesNo(s.emboss),
+    // Its emboss types by name, as the form keeps them ("Brand Name, Picture"); an emboss with none named: yes
+    emboss: s.emboss && (s.embossTypeIds ?? []).length ? (s.embossTypeIds ?? []).map((id) => m.options.get(id)?.name ?? id).join(', ') : yesNo(s.emboss),
     dieCutEmboss: yesNo(s.dieCutEmboss),
     cutting: yesNo(s.cutting),
     folding: yesNo(s.folding),
@@ -295,7 +297,7 @@ export const sobMasterIds = (s: PlatformSob) => {
   return {
     ...ids,
     users: [...ids.users, ...(s.createdBy ? [s.createdBy] : [])],
-    options: [...sides.flatMap((x) => [...x.coatingIds, ...x.laminationIds]), ...(s.bindingId ? [s.bindingId] : []), ...(s.pestingId ? [s.pestingId] : [])],
+    options: [...sides.flatMap((x) => [...x.coatingIds, ...x.laminationIds]), ...(s.bindingId ? [s.bindingId] : []), ...(s.pestingId ? [s.pestingId] : []), ...(s.embossTypeIds ?? [])],
     inks: sides.flatMap((x) => x.pantoneInkIds),
   };
 };

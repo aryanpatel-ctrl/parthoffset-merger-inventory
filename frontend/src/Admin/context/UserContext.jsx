@@ -275,13 +275,8 @@ export const UserProvider = ({ children }) => {
     }
   }, []);
 
-  const isSuperAdmin = useMemo(() => {
-    return user?.roles?.some(
-      (role) =>
-        (typeof role === "object" && role?.roleName === "Super Admin") ||
-        role === "Super Admin"
-    );
-  }, [user]);
+  // Owner 2026-11-21: the server says who is Super Admin (its system role), never a role name typed here
+  const isSuperAdmin = useMemo(() => !!user?.isSuperAdmin || !!user?.roles?.some((role) => typeof role === "object" && role?.isSuperAdmin), [user]);
 
   const isImpersonating = !!impersonationMeta;
 

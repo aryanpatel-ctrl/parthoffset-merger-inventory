@@ -10,11 +10,12 @@ import { CustomButton, CustomFormLabel, CustomSelect } from "../../../../shared/
 import apiClient from "../../../../api/client";
 import { useCustomToast } from "../../../../hooks/useCustomToast";
 import { usePermission } from "../../../../hooks/usePermission";
+import useInventoryEnums from "../../../inventory/hooks/useInventoryEnums";
 
 const PATH = "/inventory/other-items";
-const TYPES = [["films", "Film"], ["packing", "Packing material"], ["other", "Other"]];
-const typeLabel = Object.fromEntries(TYPES);
-const UNITS = ["Kg", "g", "Ltr", "ml", "Nos", "Pcs", "Box", "Pkt", "Roll", "Mtr", "Sqm", "Set"];
+// The item types this screen keeps (paper and ink & chemical have their own screens); their words and the units are the
+// server's (owner 2026-11-21: never typed here)
+const OWN_TYPES = ["films", "packing", "other"];
 const small = { height: "1.25rem", fontSize: "0.7rem" };
 const main = { height: "1.5rem", fontSize: "0.75rem" };
 const blank = () => ({ itemType: "films", name: "", stockUom: "Kg", buyUom: "", buyFactor: "", hsnCode: "", gstRate: "", stockSection: "store", shelfLifeDays: "" });
@@ -31,6 +32,10 @@ const formOf = (r) => ({
 export default function OtherMaterials() {
   const { showSuccess, showError } = useCustomToast();
   const { hasPermission } = usePermission();
+  const { options: enumOptions, labelOf } = useInventoryEnums();
+  const TYPES = OWN_TYPES.map((k) => [k, labelOf("itemTypes", k)]);
+  const typeLabel = (k) => labelOf("itemTypes", k);
+  const UNITS = enumOptions("units").map((u) => u.value);
   const mayAdd = hasPermission("paper_create") || hasPermission("inkAndChemical_create");
   const mayChange = hasPermission("paper_update") || hasPermission("inkAndChemical_update");
   const [rows, setRows] = useState([]);
@@ -98,7 +103,7 @@ export default function OtherMaterials() {
               <Tbody>
                 {rows.map((r) => (
                   <Tr key={r._id}>
-                    <Td>{r.code}</Td><Td>{r.name}</Td><Td>{typeLabel[r.itemType]}</Td><Td>{r.stockUom}</Td>
+                    <Td>{r.code}</Td><Td>{r.name}</Td><Td>{typeLabel(r.itemType)}</Td><Td>{r.stockUom}</Td>
                     <Td>{(r.purchaseUoms || []).map((u) => `1 ${u.uom} = ${u.factor} ${r.stockUom}`).join(", ")}</Td>
                     <Td>{r.stockSection === "floor" ? "Floor" : "Store"}</Td><Td>{r.hsnCode || ""}</Td><Td>{r.gstRate ?? ""}</Td><Td>{r.shelfLifeDays ? `${r.shelfLifeDays} days` : ""}</Td>
                     <Td><Badge colorScheme={r.status === 1 ? "green" : "gray"}>{r.status === 1 ? "Active" : "Inactive"}</Badge></Td>

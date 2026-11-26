@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { activeReasonsOf, reasonsOf } from '../masters/reason-views';
 import { Injectable } from '@nestjs/common';
 import { and, asc, eq, sql } from 'drizzle-orm';
 import { AuditService } from '../../core/audit/audit.service';
@@ -12,7 +13,7 @@ import { approvalRequests, companies, items, plants, stockAdjustmentLines, stock
 import { UNITS, unitOf } from '../masters/domain/units';
 import { ItemsService } from '../masters/items.service';
 import { BatchService } from './batch.service';
-import { ADJUSTMENT_REASONS, adjustmentReasonOf, adjustmentTypeOf, checkSigns, lineValue, otherCorrections } from './domain/adjustment-rules';
+import { adjustmentReasonOf, adjustmentTypeOf, checkSigns, lineValue, otherCorrections } from './domain/adjustment-rules';
 import { stockTypeOf } from './domain/movement-types';
 import { roundTo } from '../../common/numbers';
 import { postingMoment } from './domain/posting-date';
@@ -149,7 +150,7 @@ export class StockAdjustmentService {
     const plant = await this.plant(ctx, input.plantId);
     if (actor) assertCan(actor, CREATE, { companyId: plant.companyId, plantId: plant.id }, 'adjust stock');
     const type = adjustmentTypeOf(input.adjustmentType);
-    const reasonCode = adjustmentReasonOf(input.reasonCode);
+    const reasonCode = adjustmentReasonOf(input.reasonCode, (await activeReasonsOf(ctx, 'stock_adjustment')).map((r) => r.code));
     const postingDate = await this.postingDateOf(ctx, plant, input.postingDate);
     const lines = await this.lineValues(ctx, plant, type, input.lines);
     const id = randomUUID();
@@ -193,7 +194,8 @@ export class StockAdjustmentService {
     const plant = await this.plant(ctx, adj.plantId);
     const head = {
       adjustmentType: adj.countId ? adj.adjustmentType : adjustmentTypeOf(input.adjustmentType ?? adj.adjustmentType),
-      reasonCode: adj.countId ? adj.reasonCode : adjustmentReasonOf(input.reasonCode ?? adj.reasonCode),
+      reasonCode: adj.countId ? adj.reasonCode : input.reasonCode === undefined || input.reasonCode === adj.reasonCode ? adj.reasonCode
+        : adjustmentReasonOf(input.reasonCode, (await activeReasonsOf(ctx, 'stock_adjustment')).map((r) => r.code)),
       reasonText: input.reasonText === undefined ? adj.reasonText : input.reasonText?.trim() || null,
       remarks: input.remarks === undefined ? adj.remarks : input.remarks?.trim() || null,
       postingDate: await this.postingDateOf(ctx, plant, input.postingDate === undefined ? adj.postingDate : input.postingDate),
@@ -317,13 +319,14 @@ export class StockAdjustmentService {
     await this.assertNotHeldByReturns(ctx, adj);
     const posted = await this.ledger.post(ctx, {
       postingDate: adj.postingDate, reference: { docId: id }, idempotencyKey: `ADJ:${id}:post`,
-      reason: `${adj.number}: ${ADJUSTMENT_REASONS[adj.reasonCode]}${adj.reasonText ? `: ${adj.reasonText}` : ''}`,
+      reason: `${adj.number}: ${(await reasonsOf(ctx, 'stock_adjustment')).find((r) => r.code === adj.reasonCode)?.label ?? adj.reasonCode}${adj.reasonText ? `: ${adj.reasonText}` : ''}`,
       lines: adj.lines.map((l) => ({
         movementType: l.quantity > 0 ? 'adjustment_in' : 'adjustment_out', itemId: l.itemId, storageLocationId: l.storageLocationId, batch: l.batch, stockType: l.stockType,
         // As entered (5 Ream), the rate given per that unit
         quantity: Math.abs(l.entryQuantity), uom: l.entryUom, ...(l.quantity > 0 && l.givenRate !== null ? { rate: (l.givenRate * Math.abs(l.quantity)) / Math.abs(l.entryQuantity) } : {}),
       })),
-    }, { fromDocument: true });
+      // Stock really gone (owner 2026-11-26: water damage in the store) leaves even when a job held it: the job shows short
+    }, { fromDocument: true, physicalLoss: ['write_off', 'decrease', 'audit', 'correction'].includes(adj.adjustmentType) });
     for (const [i, m] of posted.movements.entries()) {
       const l = adj.lines[i];
       const [lot] = await ctx.tx.select({ quantity: stockBalances.quantity }).from(stockBalances).where(and(

@@ -4,8 +4,8 @@ import { SettingsService } from '../core/settings/settings.service';
 import { Ctx } from '../db/db.service';
 import { companies, storedFiles } from '../db/schema';
 import { FILE_STORE, FileStore } from './files/file-store';
-import { LETTERHEAD, LetterheadSetting } from './integration-settings';
-import { Letterhead } from './mail/letterhead';
+import { DOCUMENT_WORDING, LETTERHEAD, LetterheadSetting } from './integration-settings';
+import { DocumentWording, Letterhead } from './mail/letterhead';
 
 /** The name, legal name and GSTIN a document froze for our company (a PO's companySnapshot) */
 export interface CompanyCopy { name?: unknown; legalName?: unknown; gstin?: unknown }
@@ -43,6 +43,7 @@ export class CompanyProfileService {
       if (f && ['image/png', 'image/jpeg'].includes(f.mime) && this.files.kind !== 'disabled') logoFileId = f.id;
     }
     const logoSrc = value.logoUrl || (logoFileId ? 'cid:logo' : null);
+    const { value: wording } = await this.settings.get<Partial<DocumentWording>>(ctx, DOCUMENT_WORDING, { companyId });
     return {
       letterhead: {
         name: str(copy?.name) || c.name,
@@ -53,6 +54,7 @@ export class CompanyProfileService {
         email: value.email || null,
         website: value.website || null,
         logoSrc,
+        wording,
       },
       timeZone: c.timeZone,
       logoFileId,

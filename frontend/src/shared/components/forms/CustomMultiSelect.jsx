@@ -51,6 +51,8 @@ const CustomMultiSelect = React.forwardRef(({
   otherValue = "",
   onOtherValueChange,
   otherPlaceholder = "",
+  // The option(s) that take a typed note (default: the one called "Other"); a reasons master's "needs a note" flag
+  isOtherOption = (val) => String(val || "").toLowerCase() === "other",
   customDisplayLabel,
   isLoading = false,
   noOptionsMessage = "No results found",
@@ -218,7 +220,7 @@ const CustomMultiSelect = React.forwardRef(({
       if (custom !== undefined && custom !== null && custom !== "") return custom;
     }
     const resolvedLabel = optionsMap.get(String(val)) || initialLabels[idx] || "Unknown";
-    if (String(val).toLowerCase() === "other" && otherValue) {
+    if (isOtherOption(val) && otherValue) {
       return `${resolvedLabel}: ${otherValue}`;
     }
     return resolvedLabel;
@@ -823,7 +825,7 @@ const CustomMultiSelect = React.forwardRef(({
               {displayedOptions?.length > 0 ? (
                 displayedOptions.map((opt, index) => {
                     const optVal = typeof opt === "object" && opt !== null ? opt.value : opt;
-                    const isOther = String(optVal || "").toLowerCase() === "other";
+                    const isOther = isOtherOption(optVal);
                     const subOptions = Array.isArray(opt?.subOptions) ? opt.subOptions : [];
                     const hasSub = subOptions.length > 0;
                     const isExpanded = expandedValues.has(String(opt.value));

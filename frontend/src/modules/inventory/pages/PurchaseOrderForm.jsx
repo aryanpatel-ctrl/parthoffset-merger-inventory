@@ -1,4 +1,5 @@
 import { formatRate } from "../../../shared/doc";
+import useCompanyProfile from "../../../hooks/useCompanyProfile";
 import { useState, useEffect, useMemo, useRef } from "react";
 import {
   FormControl,
@@ -26,7 +27,7 @@ import { useArrayField } from "../../../hooks/useArrayField";
 import { useMultipleDropdowns } from "../../../hooks/useDropdownData";
 import { qk, useFormDocQuery, useDocActions, useInvalidate } from "../../../api/query";
 import { FiPlus, FiTrash2, FiSend, FiTruck, FiPackage, FiCopy, FiSlash } from "react-icons/fi";
-import { calculatePoTotals, priceLine, isInterStateSupplier, openQtyOf } from "../utils/poCalc";
+import { calculatePoTotals, companyStateOf, priceLine, isInterStateSupplier, openQtyOf } from "../utils/poCalc";
 import FormLayout from "../../../Admin/layouts/FormLayout";
 import SectionLayout from "../../../Admin/layouts/SectionLayout";
 import ButtonsLayout from "../../../Admin/layouts/ButtonsLayout";
@@ -52,6 +53,8 @@ import { usePermission } from "../../../hooks/usePermission";
 import { getTodayForInput } from "../../../utils/dateHelpers";
 import { isApprovedPoEditable, isCancelledDoc, poSubmitMessage, docUrlOf, viewUrlOf, returnedDocId, isPoOpenForReceipt } from "../utils/docLifecycle";
 import { useAmend } from "../utils/useAmend";
+import { defaultGst } from "../utils/gstEngine";
+import { useFormDefaults } from "../../../hooks/useFormDefaults";
 
 // Empty item template
 const emptyItem = {
@@ -66,7 +69,7 @@ const emptyItem = {
   unit: "Pcs",
   unitPrice: "",
   discount: 0,
-  taxPercent: 18,
+  taxPercent: "", // the company's default GST (newItem)
   cgstAmount: 0,
   sgstAmount: 0,
   igstAmount: 0,
@@ -151,7 +154,8 @@ export default function PurchaseOrderForm({ id: propId, isReadOnly, onClose, onS
     materialRequisition: "",
     linkedRfq: "",
     expectedDeliveryDate: "",
-    paymentTerms: "net_30",
+    // The factory's starting terms (setting purchasing.default_payment_terms), filled once the settings load
+    paymentTerms: "",
     deliveryAddress: "",
     modeOfTransport: "",
     supplierGstNo: "",
@@ -161,10 +165,16 @@ export default function PurchaseOrderForm({ id: propId, isReadOnly, onClose, onS
     specialInstructions: "",
     termsAndConditions: "",
     authorizedSignatory: "",
-    poValidity: 30,
+    poValidity: "",
     remarks: "",
-    items: [{ ...emptyItem }],
+    items: [{ ...emptyItem, taxPercent: defaultGst() }],
   });
+  // A new PO starts on the factory's payment terms (owner 2026-11-22: was a typed net_30)
+  const formDefaults = useFormDefaults();
+  useEffect(() => {
+    if (isEditRoute || isViewRoute || !formDefaults?.paymentTerms) return;
+    setFormData((prev) => (prev.paymentTerms ? prev : { ...prev, paymentTerms: formDefaults.paymentTerms }));
+  }, [formDefaults, isEditRoute, isViewRoute]);
 
   // Array field management for items
   const {
@@ -252,7 +262,7 @@ export default function PurchaseOrderForm({ id: propId, isReadOnly, onClose, onS
     linkedRfq: { type: "id" },
     authorizedSignatory: { type: "id" },
     expectedDeliveryDate: { type: "date" },
-    paymentTerms: { default: "net_30" },
+    paymentTerms: { default: "" },
     deliveryAddress: { default: "" },
     modeOfTransport: { default: "" },
     supplierGstNo: { default: "" },
@@ -261,14 +271,14 @@ export default function PurchaseOrderForm({ id: propId, isReadOnly, onClose, onS
     contactPhone: { default: "" },
     specialInstructions: { default: "" },
     termsAndConditions: { default: "" },
-    poValidity: { type: "number", default: 30 },
+    poValidity: { type: "number", default: "" },
     remarks: { default: "" },
     freightCharges: { type: "number", default: 0 },
     packingCharges: { type: "number", default: 0 },
     otherCharges: { type: "number", default: 0 },
     items: {
       type: "array",
-      default: [{ ...emptyItem }],
+      default: [{ ...emptyItem, taxPercent: defaultGst() }],
       itemMap: {
         item: { type: "id" },
         itemType: { default: "" },
@@ -445,18 +455,20 @@ export default function PurchaseOrderForm({ id: propId, isReadOnly, onClose, onS
     if (supplierToLoad) fetchSuppliersByIds([supplierToLoad]);
   }, [supplierToLoad, fetchSuppliersByIds]);
 
+  // Our GST state from the company master (owner 2026-11-21)
+  const companyState = companyStateOf(useCompanyProfile());
   // IGST when the supplier is in another state (from the supplier master; the saved PO knows it too)
   const isInterState = useMemo(() => {
     const supplierId = formData.supplier?._id || formData.supplier;
     const supplier = [...filteredSuppliers, ...suppliers].find((s) => String(s._id) === String(supplierId));
     // GSTIN first (the one on the form, which is what the PO saves and is priced on), as the server decides it
     const own = { gstNo: formData.supplierGstNo };
-    if (supplier && supplier.state !== undefined) return isInterStateSupplier(supplier, own);
+    if (supplier && supplier.state !== undefined) return isInterStateSupplier(supplier, own, companyState);
     if (poData && String(poData.supplier?._id || poData.supplier) === String(supplierId)) {
-      return poData.supplier?.state !== undefined ? isInterStateSupplier(poData.supplier, { ...own, placeOfSupply: poData.placeOfSupply }) : !!poData.isInterState;
+      return poData.supplier?.state !== undefined ? isInterStateSupplier(poData.supplier, { ...own, placeOfSupply: poData.placeOfSupply }, companyState) : !!poData.isInterState;
     }
     return false;
-  }, [formData.supplier, formData.supplierGstNo, filteredSuppliers, suppliers, poData]);
+  }, [formData.supplier, formData.supplierGstNo, filteredSuppliers, suppliers, poData, companyState]);
 
   // An unregistered, composition or overseas supplier charges no GST: the server saves every line at 0 %
   // (supplierTax applyTaxProfile), so the live total does the same instead of showing GST that is never billed
@@ -521,7 +533,9 @@ export default function PurchaseOrderForm({ id: propId, isReadOnly, onClose, onS
       };
     }
     // Creating or editing: the same formula the server uses, live
-    const lines = chargesGst ? formData.items || [] : (formData.items || []).map((l) => ({ ...l, gstPercent: 0 }));
+    // Both fields (2026-11-26: the totals read taxPercent first, so an unregistered supplier's form showed 18% GST the
+    // server never saved)
+    const lines = chargesGst ? formData.items || [] : (formData.items || []).map((l) => ({ ...l, gstPercent: 0, taxPercent: 0 }));
     return calculatePoTotals(lines, {
       // PO-level discount: not on the form; an existing PO keeps its stored one (as the server does)
       discountPercent: formData.discountPercent ?? poData?.discountPercent,
@@ -584,7 +598,8 @@ export default function PurchaseOrderForm({ id: propId, isReadOnly, onClose, onS
           unitPrice: line.rate != null ? line.rate : "", // Master's purchase rate; editable
           lastPurchase: line.lastPurchase || null,
           discount: 0,
-          taxPercent: 18,
+          // The item's own GST, else the company's default (owner 2026-11-22: was a typed 18)
+          taxPercent: line.gstPercent ?? line.gstRate ?? defaultGst(),
           cgstAmount: 0,
           sgstAmount: 0,
           igstAmount: 0,
@@ -600,7 +615,7 @@ export default function PurchaseOrderForm({ id: propId, isReadOnly, onClose, onS
           setFormData((prev) => ({
             ...prev,
             materialRequisition: mrId,
-            items: [{ ...emptyItem }],
+            items: [{ ...emptyItem, taxPercent: defaultGst() }],
           }));
         } else {
           setFormData((prev) => ({
@@ -657,7 +672,7 @@ export default function PurchaseOrderForm({ id: propId, isReadOnly, onClose, onS
       setFormData((prev) => ({
         ...prev,
         materialRequisition: "",
-        items: [{ ...emptyItem }],
+        items: [{ ...emptyItem, taxPercent: defaultGst() }],
       }));
     }
   };
@@ -708,7 +723,8 @@ export default function PurchaseOrderForm({ id: propId, isReadOnly, onClose, onS
             ...newItems[index],
             itemName: getPaperDisplayName(selectedPaper),
             specification: `${selectedPaper.mill || ""} ${selectedPaper.quality || ""}`.trim(),
-            unit: "Sheets",
+            // Owner 2026-11-21: the unit its rate is for, else its stock unit (the item master's), never a typed one
+            unit: selectedPaper.purchaseRateUom || selectedPaper.stockUom || "",
             unitPrice: selectedPaper.purchaseRate || "",
           };
         }
@@ -719,7 +735,7 @@ export default function PurchaseOrderForm({ id: propId, isReadOnly, onClose, onS
             ...newItems[index],
             itemName: getInkDisplayName(selectedItem),
             specification: selectedItem.materialQuality || "",
-            unit: selectedItem.unitSymbol || selectedItem.purchaseUnit || "Kg",
+            unit: selectedItem.purchaseUnit || selectedItem.purchaseRateUom || selectedItem.unitSymbol || selectedItem.stockUom || "",
             unitPrice: selectedItem.purchaseRate || "",
           };
         }
@@ -805,8 +821,8 @@ export default function PurchaseOrderForm({ id: propId, isReadOnly, onClose, onS
           itemModel: item.itemType === "paper" ? "Paper" :
                      item.itemType === "ink" ? "InkAndChemical" : null,
           rate: parseFloat(item.unitPrice) || parseFloat(item.rate) || 0,
-          // 0% GST is a valid rate; only an empty value becomes 18%
-          gstPercent: Number.isFinite(parseFloat(item.taxPercent)) ? parseFloat(item.taxPercent) : (Number.isFinite(parseFloat(item.gstPercent)) ? parseFloat(item.gstPercent) : 18),
+          // 0% GST is a valid rate; only an empty value takes the company's default
+          gstPercent: Number.isFinite(parseFloat(item.taxPercent)) ? parseFloat(item.taxPercent) : (Number.isFinite(parseFloat(item.gstPercent)) ? parseFloat(item.gstPercent) : defaultGst()),
           discountPercent: parseFloat(item.discount) || 0,
           mrItemIndex: Number.isInteger(item.mrItemIndex) ? item.mrItemIndex : null,
           // MR line id (the server matches by it first)
@@ -1020,7 +1036,7 @@ export default function PurchaseOrderForm({ id: propId, isReadOnly, onClose, onS
                     setFormData((prev) => ({
                       ...prev,
                       materialRequisition: "",
-                      items: [{ ...emptyItem }],
+                      items: [{ ...emptyItem, taxPercent: defaultGst() }],
                     }));
                     setLinkedMRInfo(null);
                     setLinkedJobCardInfo(null);
@@ -1664,6 +1680,9 @@ export default function PurchaseOrderForm({ id: propId, isReadOnly, onClose, onS
                       )}
                     </Td>
                     <Td py={1}>
+                      {!chargesGst && !isViewMode ? (
+                        <Text fontSize="xs" title="This supplier charges no GST (unregistered, composition or overseas): the PO is saved at 0%" data-testid="po-line-no-gst">0%</Text>
+                      ) : (
                       <CustomSelect
                         value={String(item.taxPercent ?? item.gstPercent ?? "")}
                         onChange={(e) => handleItemChange(index, "taxPercent", e.target.value)}
@@ -1672,6 +1691,7 @@ export default function PurchaseOrderForm({ id: propId, isReadOnly, onClose, onS
                       >
                         {gstOptions(item.taxPercent ?? item.gstPercent).map((r) => <option key={r.value} value={String(r.value)}>{r.label}</option>)}
                       </CustomSelect>
+                      )}
                     </Td>
                     <Td py={1} fontSize="xs">₹{(isInterState ? (shown.igstAmount || 0) : (shown.cgstAmount || 0)).toFixed(2)}</Td>
                     <Td py={1} fontSize="xs">₹{(isInterState ? 0 : (shown.sgstAmount || 0)).toFixed(2)}</Td>

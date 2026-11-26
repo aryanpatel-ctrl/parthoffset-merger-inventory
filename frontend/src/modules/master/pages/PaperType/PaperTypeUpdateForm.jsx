@@ -1,6 +1,6 @@
 import { Helmet } from "react-helmet";
 import FormLayout from "../../../../Admin/layouts/FormLayout";
-import { FormControl, FormErrorMessage, Grid, GridItem } from "@chakra-ui/react";
+import { Checkbox, FormControl, FormErrorMessage, Grid, GridItem, Text } from "@chakra-ui/react";
 import SectionLayout from "../../../../Admin/layouts/SectionLayout";
 import { useState } from "react";
 import { CustomFormLabel, CustomInput, CustomButton, CreatedInfoFields } from "../../../../shared/components/forms";
@@ -47,6 +47,8 @@ export default function PaperTypeUpdateForm({ id: propId, isReadOnly = false, on
   const [paperType, setPaperType] = useState({
     name: "",
     code: "",
+    allowsBinding: false,
+    uncoated: false,
     status: "1",
   });
   const [initialPaperType, setInitialPaperType] = useState(null);
@@ -162,6 +164,17 @@ export default function PaperTypeUpdateForm({ id: propId, isReadOnly = false, on
                     color: "#275B9B",
                   }}
                 />
+              </FormControl>
+            </GridItem>
+
+            {/* Owner 2026-11-21: a calendar's binding is offered on this paper (was a list of paper names in the order form) */}
+            <GridItem colSpan={{ base: 12, md: 4 }}>
+              <FormControl>
+                <CustomFormLabel>Binding</CustomFormLabel>
+                <Checkbox size="sm" isChecked={!!paperType.allowsBinding} isDisabled={isReadOnly} onChange={(e) => setPaperType({ ...paperType, allowsBinding: e.target.checked })}>Binding allowed</Checkbox>
+                {/* Owner 2026-11-22: the ink calculator lays more ink on uncoated paper (was a list of quality names) */}
+                <Checkbox size="sm" ml={4} isChecked={!!paperType.uncoated} isDisabled={isReadOnly} onChange={(e) => setPaperType({ ...paperType, uncoated: e.target.checked })} data-testid="paper-type-uncoated">Uncoated (more ink)</Checkbox>
+                <Text fontSize="xs" color="gray.500" mt={1}>A calendar&apos;s order on this paper offers its binding.</Text>
               </FormControl>
             </GridItem>
 
