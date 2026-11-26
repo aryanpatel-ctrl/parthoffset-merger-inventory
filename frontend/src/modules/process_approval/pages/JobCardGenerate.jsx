@@ -310,7 +310,7 @@ export default function JobCardGenerate({ planning = false }) {
           },
         ]}
         url={`${serverUrl}/job-card-generate?join=jobCardNo,category,paperType`}
-        updateurl={planning ? "/manufacturing/production-planning/edit" : "/job-card-generate/update"}
+        updateurl="/manufacturing/production-planning/edit"
         viewurl={planning ? "/manufacturing/production-planning" : null}
         jobSheetStyle
         createurl={"/job-card-generate/create"}

@@ -503,8 +503,9 @@ export default function PrintingPlatereport() {
           {
             name: "Plate Size",
             render: (row) => {
+              // Owner 2026-11-21: its machine by id (an older record by its name)
               const machineName = row.printingPlateMachine;
-              const machine = machines.find(m => m.machineName === machineName || m.machineIdentifier === machineName);
+              const machine = machines.find(m => row.printingPlateMachineId && m._id === row.printingPlateMachineId) || machines.find(m => m.machineName === machineName || m.machineIdentifier === machineName);
               if (!machine) return "-";
               const len = machine.plateSizeLength || "";
               const wid = machine.plateSizeWidth || "";

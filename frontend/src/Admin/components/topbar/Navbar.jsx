@@ -57,17 +57,11 @@ const photoUrl = import.meta.env.VITE_PHOTO_URL;
 // re-render the whole sidebar (and the sidebar does not re-render the page)
 function Navbar({ isOpen, onClose, isMobile = false }) {
   const { getStyles } = useTheme();
-  const { permissionSet, lowerPermissionSet, isSuperAdmin, user } = useUser();
+  const { permissionSet, lowerPermissionSet, isSuperAdmin } = useUser();
   const { iconOnly, updateIconOnly } = useIconOnly();
 
-  // A role named Admin or Super Admin (TEAM: the Detailed Product-Wise Progress report)
-  const isAdminOrSuperAdmin = useMemo(() => {
-    const isAdmin = user?.roles?.some((role) => {
-      const name = typeof role === "object" ? role?.roleName : role;
-      return name && (name.toLowerCase().trim() === "admin" || name.toLowerCase().trim() === "super admin");
-    });
-    return Boolean(isSuperAdmin || isAdmin);
-  }, [user, isSuperAdmin]);
+  // The Detailed Product-Wise Progress report: its own right (owner 2026-11-21: never a role's name)
+  const isAdminOrSuperAdmin = Boolean(isSuperAdmin || permissionSet.has("productWiseProgress_read"));
 
   // One top-level group open at a time (TEAM, "Fix Submenu Behavior in Sidebar"): opening a group closes the
   // others; the group holding the current page opens itself (Navitem reports it through onToggle)
@@ -305,6 +299,10 @@ function Navbar({ isOpen, onClose, isMobile = false }) {
               link: "/paper-type",
             },
           ]
+          : []),
+        // Owner 2026-11-21: what the order's Process Selection offers (laminations, coatings, bindings, pestings, emboss types)
+        ...(["lamination", "coating", "binding", "pesting", "emboss_type", "foil_type"].some((k) => checkPerms(k))
+          ? [{ name: "Process Options", icon: FiSliders, link: "/process-options" }]
           : []),
       ],
     },

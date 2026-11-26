@@ -1,3 +1,4 @@
+import { DEFAULT_TIME_ZONE } from '../../../common/local-dates';
 import { eq } from 'drizzle-orm';
 import type { Ctx } from '../../../db/db.service';
 import { clients, companies, items, orderBatches, orderModes, paperTypes, plants, processOptions, products } from '../../../db/schema';
@@ -7,7 +8,7 @@ import type { ClientsService } from '../../../modules/masters/clients.service';
 import type { ItemsService } from '../../../modules/masters/items.service';
 import type { OrderModesService } from '../../../modules/masters/order-modes.service';
 import type { PaperTypesService } from '../../../modules/masters/paper-types.service';
-import type { ProcessOptionsService } from '../../../modules/masters/process-options.service';
+import { PROCESS_OPTION_KINDS, type ProcessOptionsService } from '../../../modules/masters/process-options.service';
 import type { ProductsService } from '../../../modules/masters/products.service';
 import type { UsersService } from '../../../modules/users/users.service';
 import type { BatchInput, PrintSideInput } from '../../../modules/sales/domain/order-rules';
@@ -56,7 +57,7 @@ const numberOf = (v: unknown, what: string): number | undefined => {
 /** The company's time zone of a plant (the day a date sent as an instant falls on) */
 export const timeZoneOf = async (ctx: Ctx, plantId: string): Promise<string> => {
   const [row] = await ctx.tx.select({ tz: companies.timeZone }).from(plants).innerJoin(companies, eq(companies.id, plants.companyId)).where(eq(plants.id, plantId)).limit(1);
-  return row?.tz ?? 'Asia/Kolkata';
+  return row?.tz ?? DEFAULT_TIME_ZONE;
 };
 
 /**
@@ -72,14 +73,19 @@ export const dayOf = (v: unknown, timeZone: string): string | null => {
   return d.toLocaleDateString('en-CA', { timeZone });
 };
 
-/** A paper type sent by id or, as the current app accepts, by its name (an unknown name: none, as there) */
+/**
+ * A paper type sent by id or, as the current app accepts, by its name; one the master has not is refused (owner
+ * 2026-11-22: it was dropped in silence, the order then had no paper type), as a paper's own
+ */
 const paperTypeOf = async (ctx: Ctx, m: SalesMasters, v: unknown): Promise<string | null> => {
   const raw = refOf(v);
   if (blank(raw)) return null;
   const s = String(raw).trim();
   if (LEGACY_ID.test(s) || UUID.test(s)) return platformId(ctx.tx, paperTypes, s, 'Paper type not found');
   const page = await m.paperTypes.list(ctx, { q: s, status: 'all', limit: '200' });
-  return page.data.find((p) => p.name.trim().toLowerCase() === s.toLowerCase())?.id ?? null;
+  const found = page.data.find((p) => p.name.trim().toLowerCase() === s.toLowerCase());
+  if (!found) throw new CompatError(400, `Paper type ${s} is not in Master › Paper Type: add it there first`);
+  return found.id;
 };
 
 /** The order's batches as the platform's: the current app's batchName / qty, months as sent; a batch's own id kept */
@@ -191,7 +197,8 @@ export const orderInputOf = async (ctx: Ctx, m: SalesMasters, body: Body, timeZo
 const optionByName = async (ctx: Ctx, kind: string, name: string): Promise<string> => {
   const rows = await ctx.tx.select({ id: processOptions.id, name: processOptions.name }).from(processOptions).where(eq(processOptions.kind, kind));
   const found = rows.find((r) => r.name.trim().toLowerCase() === name.trim().toLowerCase());
-  if (!found) throw new CompatError(400, `${kind.charAt(0).toUpperCase()}${kind.slice(1)} ${name} not found: add it to the ${kind} master first`);
+  const label = PROCESS_OPTION_KINDS[kind as keyof typeof PROCESS_OPTION_KINDS] ?? kind;
+  if (!found) throw new CompatError(400, `${label} ${name} is not in Master › Process Options › ${label}: add it there first`);
   return found.id;
 };
 
@@ -256,6 +263,8 @@ export const sobInputOf = async (ctx: Ctx, body: Body, sob: PlatformSob): Promis
   const input: SobInput = {};
   if (given(body, 'sizeInMm')) input.sizeInMm = text(body.sizeInMm);
   if (given(body, 'boxStyle')) input.boxStyle = text(body.boxStyle);
+  // The current app's label "type" (Normal / Sticker)
+  if (given(body, 'type')) input.labelType = text(body.type);
   if (given(body, 'boardDirection')) input.boardDirection = text(body.boardDirection);
   if (given(body, 'processSide')) input.processSide = text(body.processSide);
   if (given(body, 'referenceId')) input.referenceId = text(body.referenceId);
@@ -267,8 +276,14 @@ export const sobInputOf = async (ctx: Ctx, body: Body, sob: PlatformSob): Promis
   for (const f of ['dieCut', 'dieCutEmboss', 'cutting', 'folding', 'backToBackPesting', 'windowPesting'] as const) if (given(body, f)) input[f] = yes(body[f]);
   // Other processes: the factory's own process types ticked (their codes; owner 2026-11-17)
   if (given(body, 'otherOperations')) input.otherOperations = Array.isArray(body.otherOperations) ? body.otherOperations.map(String) : blank(body.otherOperations) ? [] : String(body.otherOperations).split(',').map((x) => x.trim()).filter(Boolean);
-  // Emboss: the current app keeps its kinds ("Emboss, Deboss") or yes / no; the platform whether there is one
-  if (given(body, 'emboss')) input.emboss = anyValue(body.emboss);
+  // Emboss: its types by name ("Brand Name, Picture": the Emboss type master, owner 2026-11-21), or yes / no
+  if (given(body, 'emboss')) {
+    const raw = Array.isArray(body.emboss) ? body.emboss.map(String) : String(body.emboss ?? '').split(',');
+    const names = raw.map((s) => s.trim()).filter((s) => s && !['yes', 'no', 'na', '-', 'true', 'false', '0', '1'].includes(s.toLowerCase()));
+    if (names.length) input.embossTypeIds = await optionIds(ctx, 'emboss_type', names);
+    else if (!anyValue(body.emboss)) input.embossTypeIds = [];
+    input.emboss = names.length > 0 || anyValue(body.emboss);
+  }
   if (given(body, 'binding')) {
     const names = blank(body.binding) || !anyValue(body.binding) ? [] : String(body.binding).split(',').map((s) => s.trim()).filter(Boolean);
     if (names.length > 1) throw new CompatError(400, 'An SOB has one binding on the platform: choose one');

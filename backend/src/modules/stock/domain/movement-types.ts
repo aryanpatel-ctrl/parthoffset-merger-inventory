@@ -88,6 +88,23 @@ export const MOVEMENT_TYPES: Record<string, MovementType> = {
   scrap_receipt: { label: 'Scrap from production', direction: 'in', needsRate: true, fromDocument: true, sap: '531', manufacturing: { from: ['scrap'], fromSpecial: '' } },
   // Scrap sold out of the scrap yard (a Scrap Sale)
   scrap_sale: { label: 'Scrap sale', direction: 'out', needsRate: false, fromDocument: true, sap: '601 (scrap)', manufacturing: { from: ['scrap'], fromSpecial: '' } },
+  // Finished goods written off with a reason (owner 2026-11-22; SAP 551, scrapping from sales order stock): rejected
+  // cartons that will not be reworked, damaged or obsolete ones, a count short: out of the order's stock
+  fg_write_off: { label: 'Finished goods written off', direction: 'out', needsRate: false, fromDocument: true, sap: '551 (order)', manufacturing: { from: ['fg', 'quarantine', 'scrap'], fromSpecial: 'order' } },
+  // Finished goods moved from one order to another of the same product (SAP 413, sales order to sales order): overs
+  // kept for a repeat order
+  fg_to_order: {
+    label: 'Finished goods to another order', direction: 'transfer', needsRate: false, fromDocument: true, sap: '413 (order to order)',
+    manufacturing: { from: ['fg', 'quarantine'], fromSpecial: 'order', to: ['fg', 'quarantine'], toSpecial: 'order' },
+  },
+  // A customer's return (owner 2026-11-22; SAP 651, returns from the customer to blocked stock): the pieces back into
+  // quarantine as their order's, at the value they left with
+  customer_return: { label: 'Customer return', direction: 'in', needsRate: true, fromDocument: true, sap: '651 (order)', manufacturing: { from: ['quarantine'], fromSpecial: 'order' } },
+  // Finished goods in quarantine (a return found fine) released to usable stock of their order (SAP 343 / 321)
+  fg_release: {
+    label: 'Finished goods released to usable', direction: 'transfer', needsRate: false, fromDocument: true, sap: '343 (order)',
+    manufacturing: { from: ['quarantine'], fromSpecial: 'order', to: ['fg'], toSpecial: 'order' },
+  },
   // Rejected finished goods taken back into a job's work in process to be reworked (manufacturing F11)
   to_rework: {
     label: 'To rework', direction: 'transfer', needsRate: false, fromDocument: true, sap: '311 (rework)',
@@ -101,7 +118,8 @@ export const MOVEMENT_TYPES: Record<string, MovementType> = {
 };
 
 /** Movements that bring new stock in at their own rate (opening, receipt, production receipt): a batch's age starts with them */
-export const AGE_STARTERS = Object.entries(MOVEMENT_TYPES).filter(([, t]) => t.direction === 'in' && t.needsRate).map(([code]) => code);
+// (a customer's return brings back pieces already made: their batch keeps its age)
+export const AGE_STARTERS = Object.entries(MOVEMENT_TYPES).filter(([code, t]) => t.direction === 'in' && t.needsRate && code !== 'customer_return').map(([code]) => code);
 /** Movements that move stock from one lot to another (a transfer, an issue to a job, sent to a job worker …) */
 export const TRANSFERS = Object.entries(MOVEMENT_TYPES).filter(([, t]) => t.direction === 'transfer').map(([code]) => code);
 

@@ -1,4 +1,5 @@
 import { useState, useEffect } from "react";
+import { isThreeDimensional, useCategoryLookup } from "../../../../shared/categoryRules";
 import { useUser } from "../../../../Admin/context/UserContext";
 import ListingLayout from "../../../../Admin/layouts/ListingLayout";
 import { Helmet } from "react-helmet";
@@ -1560,6 +1561,7 @@ const formatValue = (value, fieldKey = "", masterNamesCache = {}, otherValue = n
 };
 
 export default function AuditLogs() {
+  const categoryOf = useCategoryLookup();
   const { permission } = useUser();
   const [selectedRows, setSelectedRows] = useState([]);
   const [query, setQuery] = useState("");
@@ -1769,7 +1771,8 @@ export default function AuditLogs() {
       // Normalize sizeInMm to 2D (LxW) if category is 2D (e.g. Leaflet)
       const rawCat1 = normalized.category || normalized['Category'];
       const catStr1 = typeof rawCat1 === 'object' ? (rawCat1.categoryName || rawCat1.name || '') : String(rawCat1 || '');
-      const is3DCat1 = ['box', 'catch cover'].includes(catStr1.toLowerCase().trim());
+      // Owner 2026-11-21: the category's Size measures (Master › Category), never its name
+      const is3DCat1 = isThreeDimensional(categoryOf(rawCat1, catStr1));
       const rawSize1 = normalized.sizeInMm || normalized['Size in mm'] || normalized['Size In Mm'];
       if (!is3DCat1 && typeof rawSize1 === 'string' && rawSize1.toLowerCase().includes('x')) {
         const parts = rawSize1.toLowerCase().split('x').map(p => p.trim()).filter(Boolean);
@@ -2303,7 +2306,8 @@ export default function AuditLogs() {
       // Normalize sizeInMm to 2D (LxW) if category is 2D (e.g. Leaflet)
       const rawCat2 = normalized.category || normalized['Category'];
       const catStr2 = typeof rawCat2 === 'object' ? (rawCat2.categoryName || rawCat2.name || '') : String(rawCat2 || '');
-      const is3DCat2 = ['box', 'catch cover'].includes(catStr2.toLowerCase().trim());
+      // Owner 2026-11-21: the category's Size measures (Master › Category), never its name
+      const is3DCat2 = isThreeDimensional(categoryOf(rawCat2, catStr2));
       const rawSize2 = normalized.sizeInMm || normalized['Size in mm'] || normalized['Size In Mm'];
       if (!is3DCat2 && typeof rawSize2 === 'string' && rawSize2.toLowerCase().includes('x')) {
         const parts = rawSize2.toLowerCase().split('x').map(p => p.trim()).filter(Boolean);

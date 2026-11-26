@@ -3,8 +3,9 @@ import { Badge, Box, Checkbox, HStack, SimpleGrid, Text, VStack } from "@chakra-
 import apiClient from "../../../../../api/client";
 import { useCustomToast } from "../../../../../hooks/useCustomToast";
 import { usePermission } from "../../../../../hooks/usePermission";
+import { companyTimeZone } from "../../../../../utils/companyTime";
 
-const when = (at) => new Date(at).toLocaleDateString("en-IN", { day: "2-digit", month: "short", year: "numeric", timeZone: "Asia/Kolkata" });
+const when = (at) => new Date(at).toLocaleDateString("en-IN", { day: "2-digit", month: "short", year: "numeric", timeZone: companyTimeZone() });
 
 /**
  * The prepress team's checks on the design being prepared, and the revisions so far. Each check keeps who did it and when,

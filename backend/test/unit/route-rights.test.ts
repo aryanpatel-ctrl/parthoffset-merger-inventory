@@ -138,7 +138,7 @@ describe('who may call each route', () => {
       // Phase S2: the storage locations (the organisation structure), the inventory forms' settings (the form settings)
       // and whether WhatsApp is on (the send dialogs), as the platform's org/structure and form-settings
       "SignedIn() /compat/admin/inventory/locations Get('dropdown')", "SignedIn() /compat/admin/inventory/locations Get()",
-      "SignedIn() /compat/admin/inventory/settings Get('approval-rules')", "SignedIn() /compat/admin/inventory/settings Get('enums')",
+      "SignedIn() /compat/admin/inventory/settings Get('approval-rules')", "SignedIn() /compat/admin/inventory/settings Get('company')", "SignedIn() /compat/admin/inventory/settings Get('enums')", "SignedIn() /compat/admin/inventory/settings Get('order-form')",
       "SignedIn() /compat/admin/inventory/settings Get('gst')", "SignedIn() /compat/admin/inventory/whatsapp Get('enabled')",
       // The address forms' pincode lookup: the current app's 'not found' (the platform makes no outside calls)
       "SignedIn() /compat/admin Get('location/pincode/:pincode')",

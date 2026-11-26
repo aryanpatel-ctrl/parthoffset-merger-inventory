@@ -19,7 +19,7 @@ import { EXPORT_SHEETS } from '../../src/modules/reports/domain/export-columns';
 import { activeGroupsOf, matchesSearch, orderPendingOf, pendingDisplayOf, pendingGroupsOf, stillToPlanOf } from '../../src/modules/reports/domain/pending-rules';
 import { daysCounted, paperSpecOf, stageOf, stageOfInput, stagesOf, stepTrackOf, timingOf, Trail } from '../../src/modules/reports/domain/progress-rules';
 import { LEDGER_CHECK_SHEET, pendingExportRows, pendingSheet, progressSheet, STOCK_AGING_SHEET, stockBalanceSheet } from '../../src/modules/reports/domain/report-exports';
-import { bucketOf, isBucket, ledgerDifferenceOf } from '../../src/modules/reports/domain/stock-report-rules';
+import { agingBucketLabel, agingBucketsOf, bucketOf, isBucket, ledgerDifferenceOf } from '../../src/modules/reports/domain/stock-report-rules';
 
 const at = (s: string) => new Date(`${s}Z`);
 const sheet = (n: number, when: string, productionQty: number, extra: Partial<{ batchId: string | null; completedQty: number; cards: string[] }> = {}) => ({
@@ -149,8 +149,12 @@ describe('Product-Wise Progress', () => {
 
 describe('stock reports and list filters', () => {
   test('aging buckets at their edges; the ledger check\'s differences', () => {
-    expect([0, 30, 31, 60, 61, 90, 91, 180, 181].map(bucketOf)).toEqual(['0_30', '0_30', '31_60', '31_60', '61_90', '61_90', '91_180', '91_180', 'over_180']);
+    expect([0, 30, 31, 60, 61, 90, 91, 180, 181].map((d) => bucketOf(d))).toEqual(['0_30', '0_30', '31_60', '31_60', '61_90', '61_90', '91_180', '91_180', 'over_180']);
     expect([isBucket('31_60'), isBucket('1_2')]).toEqual([true, false]);
+    // The tenant's own limits (setting reports.stock_aging_limits, owner 2026-11-22): sorted, each once; none: the starting ones
+    expect(agingBucketsOf([90, 45, 45])).toEqual([{ key: '0_45', label: '0–45 days', maxDays: 45 }, { key: '46_90', label: '46–90 days', maxDays: 90 }, { key: 'over_90', label: 'Over 90 days', maxDays: null }]);
+    expect([bucketOf(46, [45, 90]), bucketOf(91, [45, 90]), isBucket('31_60', [45, 90]), agingBucketsOf([]).length]).toEqual(['46_90', 'over_90', false, 5]);
+    expect([agingBucketLabel('31_60'), agingBucketLabel('over_180')]).toEqual(['31–60 days', 'Over 180 days']);
     expect(ledgerDifferenceOf({ balanceQty: 100, ledgerQty: 90.5, balanceValue: 1000, ledgerValue: 905 })).toEqual({ quantityDifference: 9.5, valueDifference: 95, missingBalance: false });
     expect(ledgerDifferenceOf({ balanceQty: null, ledgerQty: 4, balanceValue: null, ledgerValue: 40 })).toEqual({ quantityDifference: -4, valueDifference: -40, missingBalance: true });
   });
@@ -233,7 +237,7 @@ describe('the list buttons\' words and the exports', () => {
       orderReceived: ['order'], salesOrderBooking: ['sob'], artWork: ['artwork'], foils: ['processStepReport'], emboss: ['processStepReport'], dieDrawing: ['dieDrawingType', 'processStepReport'],
       printingPlate: ['processStepReport'], coatingPlate: ['processStepReport'], processSteps: ['processStep'], jobSheet: ['jobSheet'], jobCard: ['jobCard'], materialRequisition: ['mr'],
       rfq: ['itemType', 'rfqProgress'], waitingToBuy: [], quotationReview: ['quotationReview'], purchaseOrder: ['po'], grn: ['grn'], purchaseReturn: ['returnDecision', 'purchaseReturn'], debitNote: ['debitNote'],
-      stockAdjustment: ['adjustmentType', 'adjustmentReason', 'stockAdjustment'], stockCount: ['stockCount'],
+      stockAdjustment: ['adjustmentType', 'stockAdjustment'], stockCount: ['stockCount'],
     });
     const cols = exportColumnsOf(EXPORT_SHEETS.debitNote);
     const row = { number: 'DN-2026-0001', returnNumber: 'PR-2026-0001', supplierName: 'Shree Paper Mart', createdOn: '2026-10-31', totalAmount: 2860.8, settledAmount: 0, status: 'raised' };
@@ -248,8 +252,8 @@ describe('the list buttons\' words and the exports', () => {
     expect(EXPORT_SHEETS.materialRequisition.columns.map((c) => c.header)).toEqual(['MR number', 'Job Card', 'SOB No.', 'Department', 'Customer', 'Items', 'Urgency', 'Status', 'Required by']);
     // A row's other fields in its words: a PO's stage, an RFQ's quotes, a step's kind
     const statusOf = (key: keyof typeof EXPORT_SHEETS, row: object, header = 'Status') => (exportColumnsOf(EXPORT_SHEETS[key]).find((c) => c.header.endsWith(header))?.value as (r: object) => unknown)(row);
-    // Names too: an RFQ's item types, an adjustment's type and reason, as the current app's screens name them
-    expect([statusOf('rfq', { itemTypes: ['ink', 'paper'] }, 'Item type'), statusOf('stockAdjustment', { adjustmentType: 'write_off' }, 'Type'), statusOf('stockAdjustment', { reasonCode: 'found' }, 'Reason')])
+    // Names too: an RFQ's item types, an adjustment's type, as the current app's screens name them; its reason the Reasons master's label (the row's)
+    expect([statusOf('rfq', { itemTypes: ['ink', 'paper'] }, 'Item type'), statusOf('stockAdjustment', { adjustmentType: 'write_off' }, 'Type'), statusOf('stockAdjustment', { reasonCode: 'found', reasonLabel: 'Found / recovered' }, 'Reason')])
       .toEqual(['Ink & chemicals, Paper', 'Write off (damage / loss)', 'Found / recovered']);
     expect([statusOf('purchaseOrder', { stage: 'sent' }), statusOf('purchaseOrder', { stage: 'on_hold' }), statusOf('quotationReview', { stage: 'sent_back' })]).toEqual(['Sent to Vendor', 'On Hold', 'Returned']);
     expect([statusOf('rfq', { status: 'sent', suppliers: 2, quotes: 1, responses: 1 }), statusOf('rfq', { status: 'sent', suppliers: 2, quotes: 1, responses: 2 })]).toEqual(['Partially Received', 'All Received']);

@@ -22,17 +22,6 @@ export const ADJUSTMENT_TYPES: Record<string, string> = {
   audit: 'Stock count',
 };
 
-export const ADJUSTMENT_REASONS: Record<string, string> = {
-  damaged: 'Damaged',
-  lost: 'Lost',
-  found: 'Found',
-  expired: 'Expired',
-  correction: 'Correction',
-  opening: 'Opening stock',
-  transfer: 'Transfer',
-  audit: 'Stock count',
-  other: 'Other',
-};
 
 export const COUNT_TYPES: Record<string, string> = { full: 'Full', partial: 'Partial', cycle: 'Cycle count', spot: 'Spot check' };
 
@@ -45,10 +34,15 @@ export const adjustmentTypeOf = (value: string | undefined, fromCount = false): 
   return type;
 };
 
-export const adjustmentReasonOf = (value: string | undefined): string => {
-  if (!value) throw new DomainError(`Why is the stock adjusted? (reason: ${Object.keys(ADJUSTMENT_REASONS).join(', ')})`, 422);
-  if (!ADJUSTMENT_REASONS[value]) throw new DomainError(`The reason is one of: ${Object.keys(ADJUSTMENT_REASONS).join(', ')}`, 422);
-  return value;
+/**
+ * Why the stock is adjusted: one of the Reasons master's (kind stock_adjustment; owner 2026-11-21, was a list in the
+ * code), by its code (lower case, as the adjustment keeps it). `allowed`: the active ones' codes
+ */
+export const adjustmentReasonOf = (value: string | undefined, allowed: readonly string[]): string => {
+  const v = String(value ?? '').trim().toLowerCase();
+  if (!v) throw new DomainError(`Why is the stock adjusted? (reason: ${allowed.join(', ')})`, 422);
+  if (!allowed.includes(v)) throw new DomainError(`The reason is one of: ${allowed.join(', ')}`, 422);
+  return v;
 };
 
 export const countTypeOf = (value: string | undefined): string => {

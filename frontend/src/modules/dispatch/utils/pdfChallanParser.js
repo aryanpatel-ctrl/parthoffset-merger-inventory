@@ -627,6 +627,21 @@ function cleanAlphanumeric(str) {
 }
 
 /**
+ * The masters' own words (owner 2026-11-21): category names (Box, Catch Cover, a factory's own "Sleeve") and process
+ * option names (coatings, laminations, pestings, bindings, foil and emboss types) are never a product's brand, so they
+ * are left out when names are compared, with the generic packaging words below. The dispatch screen sets them from the
+ * masters the app shell loads (setMasterVocabulary)
+ */
+let MASTER_WORDS = new Set();
+export function setMasterVocabulary(names = []) {
+  MASTER_WORDS = new Set((names || []).flatMap((n) => {
+    const words = String(n || "").toLowerCase().replace(/[^a-z0-9]+/g, " ").trim().split(/\s+/).filter((w) => w.length >= 2);
+    return words.length > 1 ? [...words, words.join("")] : words;
+  }));
+}
+const isMasterWord = (w) => MASTER_WORDS.has(w);
+
+/**
  * Extracts distinguishing keyword tokens from a product name
  */
 function extractKeywords(str) {
@@ -640,7 +655,7 @@ function extractKeywords(str) {
   ]);
   return cleanAlphanumeric(str)
     .split(" ")
-    .filter((w) => w.length >= 2 && !ignoreWords.has(w));
+    .filter((w) => w.length >= 2 && !ignoreWords.has(w) && !isMasterWord(w));
 }
 
 /**
@@ -873,7 +888,7 @@ export function extractProductSearchKeywords(productName) {
   ]);
   const tokens = clean
     .split(/\s+/)
-    .filter((w) => w.length >= 3 && !ignore.has(w) && !/^\d+$/.test(w));
+    .filter((w) => w.length >= 3 && !ignore.has(w) && !isMasterWord(w) && !/^\d+$/.test(w));
   return tokens;
 }
 
@@ -1038,7 +1053,7 @@ export function extractDistinctBrandTokens(productName, clientName = "") {
     .filter((w) => {
       if (!w || w.length < 2) return false;
       if (/\d/.test(w)) return false; // Any token containing digits (e.g. 10x30ml, 10x3gm, 30ml, a16) is NEVER a brand token
-      if (PHARMA_PACKAGING_STOP_WORDS.has(w)) return false;
+      if (PHARMA_PACKAGING_STOP_WORDS.has(w) || isMasterWord(w)) return false;
       if (clientTokens.has(w)) return false;
       // Filter out common English stop words of length 2
       if (w.length === 2 && /^(?:in|on|at|to|by|of|or|an|as|is|it|if|no|do|up)$/i.test(w)) return false;
@@ -1157,8 +1172,8 @@ export function computeProductNameSimilarity(rawA, rawB, clientName = "") {
   }
 
   // Fallback for short generic names without distinct brand words
-  const rawTokensA = normA.split(/\s+/).filter((w) => w.length >= 2 && !PHARMA_PACKAGING_STOP_WORDS.has(w));
-  const rawTokensB = normB.split(/\s+/).filter((w) => w.length >= 2 && !PHARMA_PACKAGING_STOP_WORDS.has(w));
+  const rawTokensA = normA.split(/\s+/).filter((w) => w.length >= 2 && !PHARMA_PACKAGING_STOP_WORDS.has(w) && !isMasterWord(w));
+  const rawTokensB = normB.split(/\s+/).filter((w) => w.length >= 2 && !PHARMA_PACKAGING_STOP_WORDS.has(w) && !isMasterWord(w));
   if (rawTokensA.length === 0 || rawTokensB.length === 0) return { match: false, score: 0 };
 
   let commonTokens = 0;

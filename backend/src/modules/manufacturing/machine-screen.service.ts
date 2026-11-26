@@ -5,6 +5,7 @@ import type { Ctx } from '../../db/db.service';
 import { documents, downtimeEntries, floorPeople, machines, operationCardRows, operationCards, operationCardTimers, reasons } from '../../db/schema';
 import { OPERATION_KINDS, OperationKind } from '../masters/domain/operations';
 import { OperationTypesService } from '../masters/operation-types.service';
+import { DowntimeService } from './downtime.service';
 import { EntryInput, LIVE_CARD, OperationCardService } from './operation-card.service';
 
 const words = (s: string) => s.replace(/_/g, ' ');
@@ -18,7 +19,7 @@ const minutesBetween = (a: Date, b: Date) => Math.max(0, (b.getTime() - a.getTim
  */
 @Injectable()
 export class MachineScreenService {
-  constructor(private readonly opcs: OperationCardService, private readonly opTypes: OperationTypesService) {}
+  constructor(private readonly opcs: OperationCardService, private readonly opTypes: OperationTypesService, private readonly downtime: DowntimeService) {}
 
   private async card(ctx: Ctx, opcId: string) {
     const [c] = await ctx.tx.select({ op: operationCards, number: documents.number, status: documents.status, machineName: machines.name, jobStatus: sql<string>`(select status from documents jd where jd.id = ${operationCards.cardId})`, jobNumber: sql<string>`(select number from documents jd where jd.id = ${operationCards.cardId})` })
@@ -48,9 +49,12 @@ export class MachineScreenService {
     if (!c.op.machineId) throw new DomainError(`${c.number} has no workstation: it is entered at the desk`, 422);
     await this.opcs.assertCanStart(ctx, { ...c.op, number: c.number as string, status: c.status });
     await ctx.tx.execute(sql`select pg_advisory_xact_lock(hashtextextended(${`machine-timer:${ctx.tenantId}:${c.op.machineId}`}, 0))`);
-    const [down] = await ctx.tx.select({ number: documents.number, reason: reasons.label }).from(downtimeEntries).innerJoin(documents, eq(documents.id, downtimeEntries.id)).innerJoin(reasons, eq(reasons.id, downtimeEntries.reasonId))
+    const [down] = await ctx.tx.select({ id: downtimeEntries.id, opcId: downtimeEntries.opcId, fromAt: downtimeEntries.fromAt, number: documents.number, reason: reasons.label }).from(downtimeEntries).innerJoin(documents, eq(documents.id, downtimeEntries.id)).innerJoin(reasons, eq(reasons.id, downtimeEntries.reasonId))
       .where(and(eq(downtimeEntries.machineId, c.op.machineId), eq(documents.status, 'running'))).limit(1);
-    if (down) throw new DomainError(`${c.machineName} is down (${down.number}: ${down.reason}): end its downtime first`, 409);
+    // Resume ends the downtime its own Pause opened (owner 2026-11-21); one entered for the machine is ended on its page
+    // (at this instant, a second after it began at least: a pause of moments is still an entry)
+    if (down && down.opcId === opcId) await this.downtime.end(ctx, down.id, { to: new Date(Math.max(Date.now(), down.fromAt.getTime() + 1000)).toISOString() });
+    else if (down) throw new DomainError(`${c.machineName} is down (${down.number}: ${down.reason}): end its downtime first`, 409);
     const [other] = await ctx.tx.select({ opcId: operationCardTimers.opcId, number: documents.number }).from(operationCardTimers).innerJoin(documents, eq(documents.id, operationCardTimers.opcId))
       .where(and(eq(operationCardTimers.machineId, c.op.machineId), isNull(operationCardTimers.endedAt))).limit(1);
     if (other?.opcId === opcId) throw new DomainError(`${c.number} is running already`, 409);
@@ -76,10 +80,21 @@ export class MachineScreenService {
   }
 
   /** Paused: its run ends now; the card is on hold until it is resumed or its runs entered */
-  async pause(ctx: Ctx, opcId: string) {
+  /**
+   * Paused, and why (owner 2026-11-21): given a downtime reason (a breakdown, no material) the machine is down from now,
+   * a running Downtime Entry of this card and its operator (the Downtime page and its analysis count it), ended by
+   * Resume; none (a tea break, a shift change) only pauses
+   */
+  async pause(ctx: Ctx, opcId: string, input: { reasonId?: string | null; note?: string | null } = {}) {
     const c = await this.card(ctx, opcId);
-    const [run] = await ctx.tx.select({ id: operationCardTimers.id }).from(operationCardTimers).where(and(eq(operationCardTimers.opcId, opcId), isNull(operationCardTimers.endedAt))).limit(1);
+    const [run] = await ctx.tx.select({ id: operationCardTimers.id, operatorId: operationCardTimers.operatorId }).from(operationCardTimers).where(and(eq(operationCardTimers.opcId, opcId), isNull(operationCardTimers.endedAt))).limit(1);
     if (!run) throw new DomainError(`${c.number} is not running`, 409);
+    if (input.reasonId) {
+      if (!c.op.machineId) throw new DomainError(`${c.number} has no machine to be down`, 422);
+      // The entry ends the run (what runs on a machine that goes down is paused)
+      await this.downtime.create(ctx, { plantId: c.op.plantId, machineId: c.op.machineId, reasonId: input.reasonId, from: new Date().toISOString(), operatorId: run.operatorId, opcId, note: input.note ?? null });
+      return this.timerOf(ctx, opcId);
+    }
     await ctx.tx.update(operationCardTimers).set({ endedAt: new Date() }).where(eq(operationCardTimers.id, run.id));
     await this.opcs.settle(ctx, opcId);
     return this.timerOf(ctx, opcId);

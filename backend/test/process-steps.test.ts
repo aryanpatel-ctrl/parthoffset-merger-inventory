@@ -124,7 +124,9 @@ beforeEach(async () => {
       product3: (await products.create(ctx, { name: 'Pantop 10 carton', categoryId: cat.id, clientId: client.id, gsm: 300, rate: 7 })).id,
       paper: (await items.create(ctx, { itemType: 'paper', attributes: { quality: 'Art Card', gsm: 300, mill: 'ITC', widthIn: 20, lengthIn: 30 } })).id,
       pantone: (await items.create(ctx, { itemType: 'ink', name: 'Pantone 186 C' })).id,
-      dripOff: (await options.create(ctx, { kind: 'coating', name: 'Drip Off' })).id,
+      // The foils the orders name (owner 2026-11-21: a foil from the Foil type master)
+      foils: await Promise.all(['Gold', 'Silver'].map((name) => options.create(ctx, { kind: 'foil_type', name }))),
+      dripOff: (await options.create(ctx, { kind: 'coating', name: 'Drip Off', needsPlate: true })).id,
       varnish: (await options.create(ctx, { kind: 'coating', name: 'Gloss Varnish' })).id,
       ajanta: (await sup.create(ctx, { name: 'Ajanta Plates', ...unregistered, email: 'patelaryan2707+orders-ajantaplates-in@gmail.com', roles: ['tooling'] })).id,
       shiv: (await sup.create(ctx, { name: 'Shiv Dies', ...unregistered, roles: ['tooling'] })).id,

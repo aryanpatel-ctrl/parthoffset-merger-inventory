@@ -210,7 +210,7 @@ export default function PendingListing() {
       title: "Job Card Generation",
       statusField: "jobCardStatus",
       url: `${serverUrl}/job-card-generate?join=jobCardNo,category,paperType`,
-      updateurl: "/job-card-generate/update",
+      updateurl: "/manufacturing/production-planning/edit",
       createurl: "/job-card-generate/create",
       deleteurl: `${serverUrl}/job-card-generate`,
       moduleName: "jobCardGenerate",

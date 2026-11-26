@@ -1,7 +1,8 @@
-import { Body, Get, Param, Put } from '@nestjs/common';
+import { IncomingSupplyService } from '../../../modules/purchasing/incoming-supply.service';
+import { Body, Get, Param, Post, Put } from '@nestjs/common';
 import { Principal, scopesFor } from '../../../core/authz/authz';
 import { DbService } from '../../../db/db.service';
-import { materialRequisitions, mrLines, storageLocations } from '../../../db/schema';
+import { items, materialRequisitions, mrLines, poLines, storageLocations } from '../../../db/schema';
 import { Auth, RequirePermission } from '../../../modules/auth/auth.guard';
 import { CompatController, oldOk } from '../../compat-http';
 import { platformId } from '../../compat-ids';
@@ -19,7 +20,7 @@ const RIGHT = 'materialRequisition_read';
  */
 @CompatController('inventory/material-requisition')
 export class CompatLineStockController {
-  constructor(private readonly db: DbService, private readonly lineStock: LineStockService, private readonly mrs: MrService) {}
+  constructor(private readonly db: DbService, private readonly lineStock: LineStockService, private readonly mrs: MrService, private readonly incoming: IncomingSupplyService) {}
 
   @Get(':id/lines/:lineId/stock')
   @RequirePermission(RIGHT)
@@ -34,14 +35,34 @@ export class CompatLineStockController {
    */
   @Put(':id/lines/:lineId/stock-choice')
   @RequirePermission('materialRequisition_approve')
-  async choose(@Auth() who: Principal, @Param('id') id: string, @Param('lineId') lineId: string, @Body() body: { fromStock?: unknown; lots?: { storageLocationId?: string; batch?: string | null; quantity?: unknown }[]; reason?: string }) {
-    return oldOk('Your choice is saved: approving the item holds that much stock', await run(this.db, who, async (ctx) => {
+  async choose(@Auth() who: Principal, @Param('id') id: string, @Param('lineId') lineId: string, @Body() body: { alternatives?: { itemId?: string; quantity?: unknown }[]; altReasonId?: string | null; altNote?: string | null; approvedQty?: unknown; buy?: unknown; reasonId?: string | null; note?: string | null; fromStock?: unknown; lots?: { storageLocationId?: string; batch?: string | null; quantity?: unknown }[]; reason?: string }) {
+    return oldOk('Saved: approve the item to hold that stock; what is bought goes to the RFQ', await run(this.db, who, async (ctx) => {
       const mrId = await platformId(ctx.tx, materialRequisitions, id, 'MR not found');
       const line = await platformId(ctx.tx, mrLines, lineId, 'That line is not on this MR');
       const lots = [];
       // One at a time: the transaction's queries are not run side by side
       for (const l of Array.isArray(body?.lots) ? body.lots : []) lots.push({ storageLocationId: await platformId(ctx.tx, storageLocations, l?.storageLocationId, 'Store not found'), batch: l?.batch ?? '', quantity: l?.quantity });
-      await this.mrs.setStockChoice(ctx, who, mrId, line, { fromStock: body?.fromStock, lots, reason: body?.reason });
+      // The other papers taken: their old ids made the platform's
+      const alternatives = Array.isArray(body?.alternatives) ? [] as { itemId: string; quantity: unknown }[] : null;
+      for (const a of Array.isArray(body?.alternatives) ? body.alternatives : []) alternatives?.push({ itemId: await platformId(ctx.tx, items, a?.itemId, 'Paper not found'), quantity: a?.quantity });
+      const chosen = await this.mrs.setStockChoice(ctx, who, mrId, line, { alternatives, altReasonId: body?.altReasonId ?? null, altNote: body?.altNote ?? null, approvedQty: body?.approvedQty, fromStock: body?.fromStock, buy: body?.buy, lots, reasonId: body?.reasonId ?? null, note: body?.note ?? null, reason: body?.reason });
+      return mongoIds({ ...(await this.lineStock.of(ctx, scopesFor(who, RIGHT), mrId, line)), saved: { approvedQty: chosen.approvedQty, ownQty: chosen.ownQty, fromStock: chosen.fromStock, buy: chosen.buy, reason: chosen.reason, alternatives: chosen.alternatives } });
+    }));
+  }
+
+  /**
+   * Take incoming material for the line (owner 2026-11-23, Stock ▸ "Coming in"): { poLineId, holderLineId (none: free),
+   * quantity, reasonId, note }. Answers the popup again
+   */
+  @Post(':id/lines/:lineId/take-incoming')
+  @RequirePermission('materialRequisition_approve')
+  async takeIncoming(@Auth() who: Principal, @Param('id') id: string, @Param('lineId') lineId: string, @Body() body: { poLineId?: string; holderLineId?: string | null; quantity?: unknown; reasonId?: string | null; note?: string | null }) {
+    return oldOk('Taken for this job: the other job buys it again', await run(this.db, who, async (ctx) => {
+      const mrId = await platformId(ctx.tx, materialRequisitions, id, 'MR not found');
+      const line = await platformId(ctx.tx, mrLines, lineId, 'That line is not on this MR');
+      const poLineId = await platformId(ctx.tx, poLines, body?.poLineId, 'That PO line is not found');
+      const holderLineId = body?.holderLineId ? await platformId(ctx.tx, mrLines, body.holderLineId, 'That MR line is not found') : null;
+      await this.incoming.take(ctx, who, mrId, line, { poLineId, holderLineId, quantity: body?.quantity, reasonId: body?.reasonId, note: body?.note });
       return mongoIds(await this.lineStock.of(ctx, scopesFor(who, RIGHT), mrId, line));
     }));
   }

@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { activeReasonsOf } from '../masters/reason-views';
 import { MIN_REASON } from '../../core/documents/lifecycle';
 import { Injectable } from '@nestjs/common';
 import { and, asc, eq, inArray, sql } from 'drizzle-orm';
@@ -16,9 +17,7 @@ import { assertUnitDecimals, UNITS, unitOf } from '../masters/domain/units';
 import { ItemsService } from '../masters/items.service';
 import { assertBought, BuyLot, packSizeOf } from '../masters/domain/item-types';
 import { roundTo } from '../../common/numbers';
-import {
-  assertNoRepeatedLine, isStockComplete, issueRoomOf, checkAcceptRejection, checkPurpose, checkReview, isJobDemand, LineDecision, LineState, mrOutcome, MR_RESERVING, MrType, mrTypeOf, rejectionLogOf, rejectionOpen, ReviewDecision, reviewNote, stillToIssue, urgencyOf, LineFigures, reservesStock, stockCapOf,
-} from './domain/mr-rules';
+import { APPROVED_LESS, LineDecision, LineFigures, LineState, MR_RESERVING, MrType, ReviewDecision, assertNoRepeatedLine, checkAcceptRejection, checkPurpose, checkReview, isApprovedLess, isJobDemand, isStockComplete, issueRoomOf, mrOutcome, mrTypeOf, rejectionLogOf, rejectionOpen, reservesStock, reviewNote, stillToIssue, stockCapOf, urgencyOf, withAlternatives } from './domain/mr-rules';
 import { StockProjection } from './domain/reorder-rules';
 import { localToday } from '../../common/local-dates';
 import { MrJobHooks } from './mr-job-hooks';
@@ -78,6 +77,12 @@ export interface MrInput {
  * review, decided line by line at the last approval step, then sent to buying line by line; figures derived per
  * line; the figures a decision was made on frozen with it; stock issued to its lines against their reservations.
  */
+/** One other paper of a line's Paper Type (Review › Stock ▸, owner 2026-11-23) */
+export interface OtherPaper {
+  itemId: string; code: string | null; name: string; uom: string; gsm: number | null; widthIn: number | null; lengthIn: number | null; mill: string | null;
+  inStore: number; freeToTake: number; taken: number; lineId: string | null;
+}
+
 @Injectable()
 export class MrService {
   constructor(
@@ -206,7 +211,8 @@ export class MrService {
   private async checkHeader(ctx: Ctx, type: MrType, input: MrInput, plantId: string, today: string) {
     if ((type === 'job' || type === 'supplementary') && !input.jobDocId) throw new DomainError(`A ${type} MR is for a job: which one?`, 422);
     const required = type === 'advance' && (await this.settings.get<boolean>(ctx, PURPOSE_REQUIRED, { plantId })).value;
-    const category = checkPurpose(type, input.purposeCategory, input.purpose, required);
+    const category = checkPurpose(type, input.purposeCategory, input.purpose, required,
+      { purposes: await activeReasonsOf(ctx, 'mr_purpose'), supplementary: await activeReasonsOf(ctx, 'mr_supplementary') });
     // A real calendar day (31 Feb is refused, never turned into 3 Mar), as the current app's strictDate
     if (input.requiredBy && !isRealDay(input.requiredBy)) throw new DomainError('Required date must be a real date (YYYY-MM-DD)', 422);
     if (input.requiredBy && input.requiredBy < today) throw new DomainError(`Required by can't be in the past (${input.requiredBy})`, 422);
@@ -305,38 +311,176 @@ export class MrService {
    * rest bought. Saved on the line; it holds (on approval) only that much of the free stock. While the MR is being
    * reviewed or approved and the line still needs something; the approver's right
    */
-  async setStockChoice(ctx: Ctx, actor: Principal, mrId: string, lineId: string, input: { fromStock?: unknown; lots?: { storageLocationId: string; batch?: string | null; quantity: unknown }[] | null; reason?: string | null }) {
+  /**
+   * The other papers of a paper line's Paper Type with stock at the MR's plant (owner 2026-11-23: an FBB line lists every
+   * FBB in the store), the closest first (same GSM, then the nearest size): each with what it has, what is free to take
+   * for this line (free stock, and what its own linked line holds already) and what this line takes of it now. None for a
+   * line that is not paper, or a paper with no Paper Type
+   */
+  async otherPapers(ctx: Ctx, mr: { id: string; plantId: string; lines: { id: string; itemId: string; alternativeOf: string | null; quantity: number }[] }, lineId: string) {
+    const line = mr.lines.find((l) => l.id === lineId);
+    if (!line) return { paperTypeName: null as string | null, papers: [] as OtherPaper[] };
+    const [it] = await ctx.tx.select({ itemType: items.itemType, attributes: items.attributes }).from(items).where(eq(items.id, line.itemId)).limit(1);
+    const attrs = (it?.attributes ?? {}) as { paperTypeId?: string; gsm?: number; widthIn?: number; lengthIn?: number };
+    if (it?.itemType !== 'paper' || !attrs.paperTypeId) return { paperTypeName: null as string | null, papers: [] as OtherPaper[] };
+    const [type] = (await ctx.tx.execute<{ name: string }>(sql`select name from paper_types where id = ${attrs.paperTypeId}`)).rows;
+    const rows = await ctx.tx.select({ id: items.id, name: items.name, code: items.code, uom: items.stockUom, attributes: items.attributes }).from(items)
+      .where(and(eq(items.itemType, 'paper'), eq(items.status, 1), sql`${items.attributes}->>'paperTypeId' = ${attrs.paperTypeId}`, sql`${items.id} <> ${line.itemId}`));
+    if (!rows.length) return { paperTypeName: type?.name ?? null, papers: [] as OtherPaper[] };
+    const alloc = await this.reservations.allocations(ctx, rows.map((r) => r.id), [mr.plantId]);
+    const mine = new Map(mr.lines.filter((l) => l.alternativeOf === lineId).map((l) => [l.itemId, l]));
+    const area = (a: { widthIn?: number | null; lengthIn?: number | null }) => (Number(a.widthIn) || 0) * (Number(a.lengthIn) || 0);
+    const papers: OtherPaper[] = rows.map((r) => {
+      const a = (r.attributes ?? {}) as { gsm?: number; widthIn?: number; lengthIn?: number; mill?: string };
+      const got = alloc.get(`${r.id}|${mr.plantId}`);
+      const own = mine.get(r.id);
+      const free = round3((got?.free ?? 0) + (own ? got?.reserved.get(own.id) ?? 0 : 0));
+      return {
+        itemId: r.id, code: r.code, name: r.name, uom: r.uom, gsm: a.gsm ?? null, widthIn: a.widthIn ?? null, lengthIn: a.lengthIn ?? null, mill: a.mill ?? null,
+        inStore: round3(got?.onHand ?? 0), freeToTake: free, taken: own ? own.quantity : 0, lineId: own?.id ?? null,
+      };
+    }).filter((p) => p.freeToTake > 0 || p.taken > 0)
+      .sort((x, y) => Math.abs((x.gsm ?? 0) - (attrs.gsm ?? 0)) - Math.abs((y.gsm ?? 0) - (attrs.gsm ?? 0))
+        || Math.abs(area(x) - area(attrs)) - Math.abs(area(y) - area(attrs)) || x.name.localeCompare(y.name));
+    return { paperTypeName: type?.name ?? null, papers };
+  }
+
+  async setStockChoice(ctx: Ctx, actor: Principal, mrId: string, lineId: string, input: { approvedQty?: unknown; fromStock?: unknown; buy?: unknown; lots?: { storageLocationId: string; batch?: string | null; quantity: unknown }[] | null; reasonId?: string | null; note?: string | null; reason?: string | null; alternatives?: { itemId: string; quantity: unknown }[] | null; altReasonId?: string | null; altNote?: string | null }) {
     const mr = await this.get(ctx, mrId);
     assertCan(actor, APPROVE, { companyId: mr.companyId, plantId: mr.plantId }, `choose the stock of ${mr.number}`);
     if (!['pending_approval', 'under_review', 'approved'].includes(mr.status)) throw new DomainError(`${mr.number} is ${mr.status.replace(/_/g, ' ')}: its stock is chosen while it is reviewed or approved`, 409);
     if (!reservesStock(mr.mrType as MrType)) throw new DomainError(`${mr.number} buys for stock: it holds nothing, so there is no stock to choose`, 422);
     const line = mr.lines.find((l) => l.id === lineId);
     if (!line) throw new DomainError('That line is not on this MR', 404);
+    if (line.alternativeOf) throw new DomainError(`${line.itemName} is taken instead of another line's paper: choose it on that line (Stock ▸)`, 409);
     if (line.decision === 'rejected') throw new DomainError(`${line.itemName} is rejected: nothing to choose`, 409);
-    const toIssue = line.stillToIssue;
-    const raw = typeof input.fromStock === 'string' && input.fromStock.trim() ? Number(input.fromStock) : input.fromStock;
-    if (!(typeof raw === 'number' && Number.isFinite(raw) && raw >= 0)) throw new DomainError('How much comes from stock: a number, 0 or more', 422);
-    if (raw > toIssue + 1e-9) throw new DomainError(`${line.itemName} still needs ${round3(toIssue)} ${line.uom}: no more than that comes from stock`, 422);
-    const fromStock = round3(raw);
+    const num = (v: unknown) => (typeof v === 'string' && v.trim() ? Number(v) : v);
+    const unit = unitOf(line.uom);
+    const at = `${line.itemName}`;
+    const existing = mr.lines.filter((l) => l.alternativeOf === lineId);
+    const altBefore = round3(existing.reduce((t, l) => t + (l.decision === 'approved' ? (l.approvedQty ?? l.quantity) : l.quantity), 0));
+    // 1. What is approved for the job in all (owner 2026-11-23: approve 800 of the 1000 asked, enough for the job), this
+    // paper and the other papers taken for it together: more than 0, never more than asked, never less than issued
+    const decided = line.decision === 'approved' ? (line.approvedQty ?? line.quantity) : (line.reviewQty ?? line.quantity);
+    const decidedTotal = round3(decided + altBefore);
+    const rawApproved = input.approvedQty === undefined || input.approvedQty === null || input.approvedQty === '' ? decidedTotal : num(input.approvedQty);
+    if (!(typeof rawApproved === 'number' && Number.isFinite(rawApproved) && rawApproved > 0)) throw new DomainError(`${at}: the quantity to approve is a number more than 0 (to approve none of it, reject it)`, 422);
+    const approvedQty = round3(rawApproved);
+    assertUnitDecimals(approvedQty, unit, `${at}: the quantity to approve`);
+    if (approvedQty > line.quantity + 1e-9) throw new DomainError(`${at}: no more than the ${round3(line.quantity)} ${line.uom} asked can be approved (for more, change the MR or raise a supplementary MR)`, 422);
+    // 2. The other papers taken (same Paper Type, owner 2026-11-23): each one of the list, no more than is free to take of it
+    const others = await this.otherPapers(ctx, mr, lineId);
+    const givenAlts = input.alternatives === undefined || input.alternatives === null
+      ? existing.map((l) => ({ itemId: l.itemId, quantity: l.decision === 'approved' ? (l.approvedQty ?? l.quantity) : l.quantity }))
+      : input.alternatives;
+    if (!Array.isArray(givenAlts)) throw new DomainError(`${at}: the other papers are a list`, 422);
+    const alts: { itemId: string; quantity: number; name: string; uom: string; lineId: string | null }[] = [];
+    for (const [i, g] of givenAlts.entries()) {
+      const q = num(g?.quantity);
+      if (q === undefined || q === null || q === '' || q === 0) continue;
+      const paper = others.papers.find((p) => p.itemId === g?.itemId);
+      if (!paper) throw new DomainError(`Other paper ${i + 1}: not a ${others.paperTypeName ?? 'paper of this Paper Type'} with stock at this plant (reload the stock)`, 422);
+      if (alts.some((a) => a.itemId === paper.itemId)) throw new DomainError(`${paper.name} is taken twice`, 422);
+      if (!(typeof q === 'number' && Number.isFinite(q) && q > 0)) throw new DomainError(`${paper.name}: a quantity more than 0`, 422);
+      const quantity = round3(q);
+      assertUnitDecimals(quantity, unitOf(paper.uom), paper.name);
+      if (quantity > paper.freeToTake + 1e-9) throw new DomainError(`${paper.name}: only ${paper.freeToTake} ${paper.uom} is free to take now, not ${quantity}`, 409);
+      const had = existing.find((l) => l.itemId === paper.itemId);
+      if (had && had.issuedQty > quantity + 1e-9) throw new DomainError(`${paper.name}: ${had.issuedQty} ${paper.uom} is issued already: no less than that`, 409);
+      alts.push({ itemId: paper.itemId, quantity, name: paper.name, uom: paper.uom, lineId: had?.id ?? null });
+    }
+    const altTotal = round3(alts.reduce((t, a) => t + a.quantity, 0));
+    // A taken paper given up: never once issued or bought for it
+    const dropped = existing.filter((l) => !alts.some((a) => a.itemId === l.itemId));
+    const allFigures = await this.figures(ctx, mrId);
+    for (const d of dropped) {
+      const f = allFigures.find((x) => x.lineId === d.id)?.figures;
+      if (d.issuedQty > 0 || (f?.inRfq ?? 0) + (f?.onOrder ?? 0) > 0) throw new DomainError(`${d.itemName} is issued or being bought for this job already: it can't be given up`, 409);
+    }
+    // This paper's own part: what is approved less what the other papers give
+    const ownQty = round3(approvedQty - altTotal);
+    if (ownQty < -1e-9) throw new DomainError(`${at}: the other papers come to ${altTotal} ${line.uom}, more than the ${approvedQty} ${line.uom} approved`, 422);
+    const figures = allFigures.find((x) => x.lineId === lineId)?.figures;
     const received = (await this.procurement.received(ctx, [lineId])).get(lineId) ?? 0;
-    const buyQty = fromStock >= toIssue - 1e-9 ? null : round3(received + toIssue - fromStock);
+    const buying = round3((figures?.inRfq ?? 0) + (figures?.onOrder ?? 0));
+    const done = round3(line.issuedQty + line.reorderedQty);
+    if (ownQty < done - 1e-9) throw new DomainError(`${at}: ${done} ${line.uom} of it is issued already: the other papers can cover only the rest`, 422);
+    const toIssue = round3(Math.max(0, ownQty - done));
+    // 3. From stock and Buy: this paper's own part, split
+    const rawStock = input.fromStock === undefined || input.fromStock === null || input.fromStock === '' ? null : num(input.fromStock);
+    const rawBuy = input.buy === undefined || input.buy === null || input.buy === '' ? null : num(input.buy);
+    if (rawStock === null && rawBuy === null) throw new DomainError(`${at}: say how much comes from stock (the rest is bought)`, 422);
+    if (rawStock !== null && !(typeof rawStock === 'number' && Number.isFinite(rawStock) && rawStock >= 0)) throw new DomainError(`${at}: how much comes from stock is a number, 0 or more`, 422);
+    if (rawBuy !== null && !(typeof rawBuy === 'number' && Number.isFinite(rawBuy) && rawBuy >= 0)) throw new DomainError(`${at}: how much is bought is a number, 0 or more`, 422);
+    const fromStock = round3(rawStock !== null ? rawStock as number : toIssue - (rawBuy as number));
+    const buy = round3(rawBuy !== null ? rawBuy as number : toIssue - fromStock);
+    if (fromStock < -1e-9) throw new DomainError(`${at}: ${buy} ${line.uom} to buy is more than the ${toIssue} ${line.uom} it still needs`, 422);
+    if (buy < -1e-9) throw new DomainError(`${at}: ${fromStock} ${line.uom} from stock is more than the ${toIssue} ${line.uom} it still needs`, 422);
+    if (Math.abs(fromStock + buy - toIssue) > 1e-6) {
+      throw new DomainError(`${at}: from stock ${fromStock} + ${altTotal ? `other papers ${altTotal} + ` : ''}buy ${buy} must come to the ${round3(toIssue + altTotal)} ${line.uom} it still needs at ${approvedQty} ${line.uom} approved`, 422);
+    }
+    assertUnitDecimals(fromStock, unit, `${at}: from stock`);
+    const a = await this.reservations.allocation(ctx, line.itemId, mr.plantId);
+    const freeToTake = round3(a.free + (a.reserved.get(lineId) ?? 0));
+    if (fromStock > freeToTake + 1e-9) throw new DomainError(`${at}: only ${freeToTake} ${line.uom} is free to take from stock now, not ${fromStock}: buy the rest`, 409);
+    // 4. Buy: never less than what is in an RFQ or on order for it already (undo that RFQ to buy less)
+    if (buy < buying - 1e-9) throw new DomainError(`${at}: ${buying} ${line.uom} is in an RFQ or on order for it already: buy at least that (undo the RFQ to buy less)`, 409);
+    // 5. Why: less than asked (Approved less than asked), another paper (Other paper used)
+    const why = async (kind: 'mr_cut' | 'paper_alternative', reasonId: unknown, noteIn: unknown, what: string) => {
+      const reasons = await activeReasonsOf(ctx, kind);
+      const chosen = reasons.find((r) => r.code === String(reasonId ?? '').toLowerCase());
+      const note = typeof noteIn === 'string' ? noteIn.trim() : '';
+      if (!chosen) throw new DomainError(`${at}: say why ${what} (${reasons.map((r) => r.label).join(', ') || `Master › Reasons › ${kind === 'mr_cut' ? 'Approved less than asked' : 'Other paper used'}`})`, 422);
+      if (chosen.needsNote && note.length < 3) throw new DomainError(`${at}: "${chosen.label}" needs a note`, 422);
+      return chosen.needsNote ? note : note ? `${chosen.label}: ${note}` : chosen.label;
+    };
+    const cutWhy = approvedQty < line.quantity - 1e-9 ? await why('mr_cut', input.reasonId, input.note, `${approvedQty} of the ${round3(line.quantity)} ${line.uom} asked is approved`) : null;
+    const altWhy = altTotal > 0 ? await why('paper_alternative', input.altReasonId, input.altNote, 'another paper is used') : null;
+    const altWords = alts.length ? `${alts.map((x) => `${x.name} ${x.quantity} ${x.uom}`).join(', ')} instead${altWhy ? ` (${altWhy})` : ''}` : null;
+    const reasonText = [cutWhy, altWords].filter(Boolean).join('; ') || null;
+    if (line.decision === 'approved' && Math.abs(approvedQty - decidedTotal) > 1e-9) {
+      throw new DomainError(`${at} is approved for ${decidedTotal} ${line.uom} already: change that with Edit decisions, then its stock here`, 409);
+    }
+    if (line.decision === 'approved' && Math.abs(altTotal - altBefore) > 1e-9) {
+      throw new DomainError(`${at} is approved already: the other papers are chosen before it is approved`, 409);
+    }
+    const buyQty = buy <= 1e-9 ? null : round3(received + buy);
+    const reviewQty = line.decision === 'approved' || Math.abs(ownQty - line.quantity) < 1e-9 ? null : ownQty;
     const was = stockCapOf(toIssue, line.buyQty, received);
-    // The lots chosen (step 3): usable stock of the item at the MR's plant, none more than it has, together what comes from stock
     const lots = await this.checkedLots(mr.plantId, line, fromStock, input.lots ?? [], ctx);
     const before = (await this.reservations.chosenLotsOf(ctx, [lineId])).get(lineId) ?? [];
     const sameLots = before.length === lots.length && before.every((b, i) => b.storageLocationId === lots[i].storageLocationId && b.batch === lots[i].batch && Math.abs(b.quantity - lots[i].quantity) < 1e-9);
-    if ((was ?? toIssue) === fromStock && (line.buyQty === null) === (buyQty === null) && sameLots) return { lineId, fromStock, buy: round3(toIssue - fromStock), lots };
-    await ctx.tx.update(mrLines).set({ buyQty: buyQty === null ? null : String(buyQty) }).where(eq(mrLines.id, lineId));
+    const sameQty = (line.reviewQty ?? null) === reviewQty;
+    const sameAlts = dropped.length === 0 && alts.every((x) => { const h = existing.find((l) => l.itemId === x.itemId); return h && Math.abs(h.quantity - x.quantity) < 1e-9; });
+    const result = { lineId, approvedQty, ownQty, fromStock, buy, lots, alternatives: alts.map(({ itemId, quantity, name }) => ({ itemId, quantity, name })), reason: reasonText };
+    if ((was ?? toIssue) === fromStock && (line.buyQty === null) === (buyQty === null) && sameLots && sameQty && sameAlts) return result;
+    await ctx.tx.update(mrLines).set({ buyQty: buyQty === null ? null : String(buyQty), reviewQty: reviewQty === null ? null : String(reviewQty) }).where(eq(mrLines.id, lineId));
     await ctx.tx.delete(mrLineLots).where(eq(mrLineLots.lineId, lineId));
     if (lots.length) await ctx.tx.insert(mrLineLots).values(lots.map((l, i) => ({ tenantId: ctx.tenantId, lineId, seq: i + 1, storageLocationId: l.storageLocationId, batch: l.batch, quantity: String(l.quantity), createdBy: ctx.userId })));
+    // The other papers' own lines: each linked to this line, following its decision (pending until it is decided)
+    for (const d of dropped) await ctx.tx.delete(mrLines).where(eq(mrLines.id, d.id));
+    let lineNo = mr.lines.reduce((t, l) => Math.max(t, l.lineNo), 0);
+    for (const x of alts) {
+      if (x.lineId) {
+        await ctx.tx.update(mrLines).set({ quantity: String(x.quantity), entryQuantity: String(x.quantity), entryUom: x.uom }).where(eq(mrLines.id, x.lineId));
+        continue;
+      }
+      lineNo += 1;
+      await ctx.tx.insert(mrLines).values({
+        tenantId: ctx.tenantId, mrId, lineNo, itemId: x.itemId, specification: `Instead of ${line.itemName}`.slice(0, 200), quantity: String(x.quantity), entryQuantity: String(x.quantity), entryUom: x.uom,
+        decision: 'pending', alternativeOf: lineId,
+      });
+    }
     await this.audit.record(ctx, {
-      docType: MR, docId: mrId, action: 'update', reason: typeof input.reason === 'string' && input.reason.trim() ? input.reason.trim() : null,
+      docType: MR, docId: mrId, action: 'update', reason: reasonText ?? (typeof input.reason === 'string' && input.reason.trim() ? input.reason.trim() : null),
       changes: [
-        { field: `line ${line.lineNo} ${line.itemName}: from stock`, from: `${round3(was ?? toIssue)} ${line.uom}`, to: `${fromStock} ${line.uom}, ${round3(toIssue - fromStock)} ${line.uom} bought` },
+        ...(sameQty ? [] : [{ field: `line ${line.lineNo} ${line.itemName}: to approve`, from: `${round3((line.reviewQty ?? line.quantity) + altBefore)} ${line.uom}`, to: `${approvedQty} of ${round3(line.quantity)} ${line.uom} asked` }]),
+        ...(sameAlts ? [] : [{ field: `line ${line.lineNo} ${line.itemName}: other papers`, from: existing.map((l) => `${l.itemName} ${l.quantity}`).join(', ') || 'none', to: alts.map((x) => `${x.name} ${x.quantity}`).join(', ') || 'none' }]),
+        { field: `line ${line.lineNo} ${line.itemName}: from stock`, from: `${round3(was ?? toIssue)} ${line.uom}`, to: `${fromStock} ${line.uom}, ${buy} ${line.uom} bought` },
         ...(sameLots ? [] : [{ field: `line ${line.lineNo} ${line.itemName}: lots`, from: before.map((b) => `${b.batch || 'no batch'} ${b.quantity}`).join(', ') || 'oldest first', to: lots.map((l) => `${l.batch || 'no batch'} ${l.quantity}`).join(', ') || 'oldest first' }]),
       ],
     });
-    return { lineId, fromStock, buy: round3(toIssue - fromStock), lots };
+    return result;
   }
 
   /** The lots a reviewer chose: each a usable lot of the item at the plant, not more than it has, all of them what comes from stock */
@@ -366,7 +510,7 @@ export class MrService {
     const mr = await this.get(ctx, mrId);
     assertNoRepeatedLine(mr.lines);
     await ctx.tx.update(mrLines).set({
-      decision: 'pending', approvedQty: null, decisionReason: null, decidedBy: null, decidedAt: null, heldSince: null, atReview: null, sentForRfqAt: null, rejectionAcceptedBy: null, rejectionAcceptedAt: null,
+      decision: 'pending', approvedQty: null, reviewQty: null, decisionReason: null, decidedBy: null, decidedAt: null, heldSince: null, atReview: null, sentForRfqAt: null, rejectionAcceptedBy: null, rejectionAcceptedAt: null,
     }).where(eq(mrLines.mrId, mrId));
     await ctx.tx.update(materialRequisitions).set({ submittedAt: new Date(), updatedAt: new Date() }).where(eq(materialRequisitions.id, mrId));
     await this.workflow.submit(ctx, { docId: mrId, amount: null });
@@ -411,7 +555,7 @@ export class MrService {
       throw new DomainError(`${mr.number} is ${mr.status.replace(/_/g, ' ')}: nothing to review`, 409);
     }
 
-    const chosen = checkReview(mr.lines, decisions || []);
+    const chosen = checkReview(mr.lines, withAlternatives(mr.lines, decisions || []));
     if (chosen.size === 0) throw new DomainError('Nothing to decide', 422);
     // The reviewer chose how much comes from stock (owner 2026-11-19): approved only while that much is still free
     await this.assertChosenStock(ctx, mr, [...chosen].filter(([, d]) => d.decision === 'approve').map(([lineId, d]) => ({ lineId, quantity: d.quantity ?? null })));
@@ -431,7 +575,8 @@ export class MrService {
       const decision: LineDecision = d.decision === 'approve' ? 'approved' : d.decision === 'hold' ? 'held' : 'rejected';
       const approvedQty = decision === 'approved' ? (d.quantity ?? line.quantity) : null;
       await ctx.tx.update(mrLines).set({
-        decision, approvedQty: approvedQty === null ? null : String(approvedQty), decisionReason: d.reason?.trim() || null, decidedBy: actor.userId,
+        decision, approvedQty: approvedQty === null ? null : String(approvedQty), reviewQty: null,
+        decisionReason: approvedQty !== null && approvedQty < line.quantity - 1e-9 && d.reason?.trim() ? `${APPROVED_LESS} ${d.reason.trim()}` : d.reason?.trim() || null, decidedBy: actor.userId,
         // Held from the first approval on, kept when approved again (owner 2026-11-17); held or rejected, it holds nothing
         heldSince: decision === 'approved' ? sql`coalesce(${mrLines.heldSince}, ${at.toISOString()}::timestamptz)` : null,
         decidedAt: at, atReview: decision === 'held' ? { available: f?.available ?? 0, toRfq: f?.toRfq ?? 0, at: at.toISOString(), ...projection(line.itemId) } : null,
@@ -558,7 +703,7 @@ export class MrService {
     }
     // Its lines back to pending hold nothing (the hold history, owner 2026-11-17)
     await this.holds.touchMrs(ctx, [mrId], { kind: 'approved', act: `Sent ${mr.number} back to Review`, lineIds: lines.map((l) => l.id), mrIds: undefined, by: { id: mrId, label: mr.number as string }, reason: why });
-    await ctx.tx.update(mrLines).set({ decision: 'pending', approvedQty: null, decisionReason: `Sent back by the buyer: ${why}`, sentForRfqAt: null, atReview: null })
+    await ctx.tx.update(mrLines).set({ decision: 'pending', approvedQty: null, reviewQty: null, decisionReason: `Sent back by the buyer: ${why}`, sentForRfqAt: null, atReview: null })
       .where(inArray(mrLines.id, lines.map((l) => l.id)));
     await this.audit.record(ctx, {
       docType: MR, docId: mrId, action: 'update', reason: `Sent back to Review: ${lines.map((l) => l.itemName).join(', ')} (${why})`,
@@ -649,7 +794,7 @@ export class MrService {
     if (reopened.length) {
       // Open again for the review below, which decides them with its own checks (the earlier decision stays in the
       // change documents)
-      await ctx.tx.update(mrLines).set({ decision: 'pending', approvedQty: null }).where(inArray(mrLines.id, reopened.map((l) => l.id)));
+      await ctx.tx.update(mrLines).set({ decision: 'pending', approvedQty: null, reviewQty: null }).where(inArray(mrLines.id, reopened.map((l) => l.id)));
       await this.audit.record(ctx, {
         docType: MR, docId: mrId, action: 'update', reason: 'Decisions changed', changes: reopened.map((l) => ({ field: `line ${l.lineNo} decision`, from: l.decision, to: 'pending' })),
       });
@@ -735,7 +880,7 @@ export class MrService {
         id: mr.id, number: mr.number, status: mr.status, mrType: mr.mrType as MrType, systemDemand: mr.systemDemand, purposeCategory: mr.purposeCategory ?? null,
         lines: mr.lines.map((l) => ({
           id: l.id, itemId: l.itemId, itemType: types.find((x) => x.id === l.itemId)?.itemType ?? null, uom: l.uom, quantity: l.quantity,
-          decision: l.decision, approvedQty: l.approvedQty, issuedQty: l.issuedQty,
+          decision: l.decision, approvedQty: l.approvedQty, issuedQty: l.issuedQty, decisionReason: l.decisionReason ?? null, alternativeOf: l.alternativeOf ?? null,
         })),
       });
     }
@@ -770,21 +915,25 @@ export class MrService {
     } else {
       await ctx.tx.update(materialRequisitions).set({ requiredBy: d.requiredBy, updatedAt: new Date() }).where(eq(materialRequisitions.id, d.id));
     }
-    const had = await ctx.tx.select().from(mrLines).where(eq(mrLines.mrId, d.id)).orderBy(asc(mrLines.lineNo));
+    // The other papers taken for a line (owner 2026-11-23) are the reviewer's, not the calculation's: kept as they are
+    const had = (await ctx.tx.select().from(mrLines).where(eq(mrLines.mrId, d.id)).orderBy(asc(mrLines.lineNo))).filter((l) => !l.alternativeOf);
     for (const l of had.filter((x) => !d.lines.some((n) => n.itemId === x.itemId))) {
       if (Number(l.issuedQty) > 0) await ctx.tx.update(mrLines).set({ quantity: l.issuedQty, entryQuantity: l.issuedQty, approvedQty: l.issuedQty }).where(eq(mrLines.id, l.id));
       else await ctx.tx.delete(mrLines).where(eq(mrLines.id, l.id));
     }
-    let lineNo = had.reduce((t, l) => Math.max(t, l.lineNo), 0);
+    let lineNo = (await ctx.tx.select({ n: sql<number>`coalesce(max(${mrLines.lineNo}), 0)::int` }).from(mrLines).where(eq(mrLines.mrId, d.id)))[0]?.n ?? 0;
     for (const n of d.lines) {
       const before = had.find((l) => l.itemId === n.itemId);
       const quantity = String(Math.max(n.quantity, Number(before?.issuedQty ?? 0)));
       if (before) {
         if (!review) {
           await ctx.tx.update(mrLines).set({ quantity, entryQuantity: quantity, approvedQty: quantity, specification: n.specification }).where(eq(mrLines.id, before.id));
+        } else if (before.decision === 'approved' && isApprovedLess(before) && Number(quantity) <= Number(before.quantity) + 1e-9) {
+          // Approved for less by the reviewer (owner 2026-11-23): the cut stays while the Job Card asks no more than before
+          await ctx.tx.update(mrLines).set({ quantity, entryQuantity: quantity, approvedQty: String(Math.min(Number(before.approvedQty ?? quantity), Number(quantity))), specification: n.specification }).where(eq(mrLines.id, before.id));
         } else if (before.decision === 'approved' && Number(quantity) > Number(before.approvedQty ?? 0) + 1e-9) {
-          // More than approved: the approved part stays held, the extra waits for the review
-          await ctx.tx.update(mrLines).set({ quantity, entryQuantity: quantity, specification: n.specification }).where(eq(mrLines.id, before.id));
+          // More than approved: the approved part stays held, the extra waits for the review (a reviewer's cut is decided again)
+          await ctx.tx.update(mrLines).set({ quantity, entryQuantity: quantity, specification: n.specification, ...(isApprovedLess(before) ? { decisionReason: null } : {}) }).where(eq(mrLines.id, before.id));
           grew = true;
         } else if (before.decision === 'approved') {
           await ctx.tx.update(mrLines).set({ quantity, entryQuantity: quantity, approvedQty: quantity, specification: n.specification }).where(eq(mrLines.id, before.id));
@@ -815,7 +964,20 @@ export class MrService {
   private async assertChosenStock(ctx: Ctx, mr: Awaited<ReturnType<MrService['get']>>, approving: { lineId: string; quantity: number | null }[]) {
     for (const { lineId, quantity } of approving) {
       const line = mr.lines.find((l) => l.id === lineId);
-      if (!line || line.buyQty === null) continue;
+      if (!line) continue;
+      // The quantity chosen in Stock ▸ (owner 2026-11-23): the approval is for it, so its stock and buy add up
+      if (line.reviewQty !== null && Math.abs((quantity ?? line.quantity) - line.reviewQty) > 1e-9) {
+        throw new DomainError(`${line.itemName}: its stock was chosen for ${round3(line.reviewQty)} ${line.uom} approved, not ${round3(quantity ?? line.quantity)}: approve ${round3(line.reviewQty)} or choose again (Stock ▸)`, 409);
+      }
+      // Another paper taken for a line: what was taken is free to take now
+      if (line.alternativeOf) {
+        const alt = await this.reservations.allocation(ctx, line.itemId, mr.plantId);
+        const can = alt.free + (alt.reserved.get(lineId) ?? 0);
+        const want = Math.max(0, (quantity ?? line.quantity) - line.issuedQty);
+        if (want > can + 1e-9) throw new DomainError(`${line.itemName}: ${round3(want)} ${line.uom} was taken instead, but only ${round3(can)} ${line.uom} is free now: change your choice (Stock ▸)`, 409);
+        continue;
+      }
+      if (line.buyQty === null) continue;
       const toIssue = Math.max(0, (quantity ?? line.quantity) - line.issuedQty);
       const received = (await this.procurement.received(ctx, [lineId])).get(lineId) ?? 0;
       const fromStock = stockCapOf(toIssue, line.buyQty, received) ?? toIssue;
@@ -835,7 +997,7 @@ export class MrService {
     const at = new Date();
     for (const d of decisions) {
       await ctx.tx.update(mrLines).set({
-        ...(d.decision ? { decision: d.decision, approvedQty: d.approvedQty === null || d.approvedQty === undefined ? null : String(d.approvedQty) } : {}),
+        ...(d.decision ? { decision: d.decision, approvedQty: d.approvedQty === null || d.approvedQty === undefined ? null : String(d.approvedQty), reviewQty: null } : {}),
         // Held from its first approval, kept when its extra is approved (owner 2026-11-17); held or rejected, nothing held
         ...(d.decision ? { heldSince: d.decision === 'approved' ? sql`coalesce(${mrLines.heldSince}, ${at.toISOString()}::timestamptz)` : null } : {}),
         decisionReason: d.reason, decidedBy: ctx.userId, decidedAt: at,
@@ -1135,6 +1297,10 @@ export class MrService {
           stillToIssue: stillToIssue(state),
           // The reviewer's choice (owner 2026-11-19): how much is bought rather than taken from stock (none: no limit)
           buyQty: l.buyQty === null ? null : Number(l.buyQty),
+          // The quantity the reviewer chose to approve in the Stock ▸ popup (owner 2026-11-23); none: as asked
+          reviewQty: l.reviewQty === null ? null : Number(l.reviewQty),
+          // Another paper taken for that line (owner 2026-11-23): this line stands in for it, following its decision
+          alternativeOf: l.alternativeOf ?? null,
           // The most an issue may give it now: what it still needs and the over-issue allowance (stock.over_issue_percent)
           issueRoom: issueRoomOf(state, overIssue),
         };

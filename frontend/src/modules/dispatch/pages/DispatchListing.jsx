@@ -27,6 +27,11 @@ import {
 import { BiPlus, BiSearchAlt } from "react-icons/bi";
 import { useNavigate, useLocation } from "react-router-dom";
 import TableComponent from "../../../Admin/components/TableComponent";
+import apiClient from "../../../api/client";
+import { usePermission } from "../../../hooks/usePermission";
+import { ReasonDialog } from "../../../shared/doc";
+import { useDocAction } from "../../../shared/doc/useFlowDoc";
+import FieldsDialog from "../../manufacturing/components/FieldsDialog";
 import Pagination from "../../../Admin/components/Pagination";
 import { dispatchService, clientService, salesOrderBookingService } from "../../../api/services";
 import { computeClientSimilarity } from "../utils/pdfChallanParser";
@@ -34,7 +39,7 @@ import { computeClientSimilarity } from "../utils/pdfChallanParser";
 export const isFromSept1OrLater = () => true;
 
 // Expanded Sub-table for Multi-Batch Products (Job Sheet Pattern)
-const DispatchExpandedBatchTable = ({ row }) => {
+const DispatchExpandedBatchTable = ({ row, onCancel, onReturn }) => {
   const batches = Array.isArray(row?.lines) ? row.lines : Array.isArray(row?.batches) ? row.batches : [];
 
   if (batches.length === 0) {
@@ -67,6 +72,7 @@ const DispatchExpandedBatchTable = ({ row }) => {
             <Th color="gray.700" fontSize="10px" textTransform="uppercase" fontStyle="italic" fontWeight="bold" py={1} px={2} whiteSpace="nowrap">Dispatched</Th>
             <Th color="gray.700" fontSize="10px" textTransform="uppercase" fontStyle="italic" fontWeight="bold" py={1} px={2} whiteSpace="nowrap">Balance</Th>
             <Th color="gray.700" fontSize="10px" textTransform="uppercase" fontStyle="italic" fontWeight="bold" py={1} px={2} whiteSpace="nowrap">Status</Th>
+            {(onCancel || onReturn) && <Th py={1} px={2} />}
           </Tr>
         </Thead>
         <Tbody>
@@ -132,6 +138,12 @@ const DispatchExpandedBatchTable = ({ row }) => {
                 >
                   {b.status || "Open"}
                 </Td>
+                {(onCancel || onReturn) && (
+                  <Td py={1} px={2} whiteSpace="nowrap">
+                    {b.dispatchId && onReturn && <Text as="button" type="button" fontSize="11px" color="blue.600" textDecoration="underline" mr={3} onClick={() => onReturn(b)} data-testid={`dispatch-return-${b.challanNo}`}>Return…</Text>}
+                    {b.dispatchId && onCancel && <Text as="button" type="button" fontSize="11px" color="red.600" textDecoration="underline" onClick={() => onCancel(b)} data-testid={`dispatch-cancel-${b.challanNo}`}>Cancel…</Text>}
+                  </Td>
+                )}
               </Tr>
             );
           })}
@@ -144,6 +156,22 @@ const DispatchExpandedBatchTable = ({ row }) => {
 export default function DispatchListing() {
   const navigate = useNavigate();
   const location = useLocation();
+  // Owner 2026-11-22: a dispatch cancelled from the screen (its pieces back in finished goods, its order open again)
+  const { hasPermission } = usePermission();
+  const mayCancel = hasPermission("dispatch_delete");
+  const { busy: cancelBusy, act } = useDocAction();
+  const [cancelling, setCancelling] = useState(null);
+  // A customer's return against a challan (owner 2026-11-22): its lines, what each may still take back, the reasons
+  const mayReturn = hasPermission("customerReturn_create");
+  const [returning, setReturning] = useState(null);
+  const openReturn = async (b) => {
+    try {
+      const res = await apiClient.get(`/dispatch/${b.dispatchId}/returns`);
+      setReturning({ ...b, info: res.data });
+    } catch (err) {
+      await act(() => Promise.reject(err), "", "Can't open the return");
+    }
+  };
 
   const [selectedRows, setSelectedRows] = useState([]);
   const [selectedClient, setSelectedClient] = useState("all");
@@ -709,7 +737,8 @@ export default function DispatchListing() {
         batches: lines,
         lines: lines,
         ordered: totalOrderQty != null ? totalOrderQty : (hasOrdered ? sumOrdered : (latestLine.ordered ?? "-")),
-        alreadyDisp: 0,
+        // What went before the latest challan the row names (2026-11-26: it read 0 with 6,000 gone before)
+        alreadyDisp: Math.max(0, Number(sumDispatched || 0) - (Number(latestLine.dispatched) || 0)),
         produced: hasProduced ? sumProduced : (latestLine.produced ?? "-"),
         dispatched: sumDispatched,
         challanNo: latestLine.challanNo || "-",
@@ -952,7 +981,7 @@ export default function DispatchListing() {
                 (Array.isArray(row.lines) && row.lines.length > 1) ||
                 (Array.isArray(row.batches) && row.batches.length > 1)
               }
-              renderExpandedRow={(row) => <DispatchExpandedBatchTable row={row} />}
+              renderExpandedRow={(row) => <DispatchExpandedBatchTable row={row} onCancel={mayCancel ? setCancelling : null} onReturn={mayReturn ? openReturn : null} />}
             />
           )}
         </Box>
@@ -967,6 +996,36 @@ export default function DispatchListing() {
           setLimit={setLimit}
         />
       </VStack>
+      {returning && (
+        <FieldsDialog isOpen onClose={() => setReturning(null)} title={`Customer return on challan ${returning.challanNo}`} testId="customer-return" busy={cancelBusy} saveLabel="Record return"
+          prompt="The pieces come back into quarantine as their order's blocked stock; the order counts them as not dispatched. Release, rework or write them off from Finished Goods Stock."
+          initial={{ reasonCode: "" }}
+          fields={[
+            ...returning.info.lines.filter((l) => l.returnable > 0).map((l) => ({ key: `q_${l.lineId}`, label: `${l.orderNo} · ${l.productName} (up to ${l.returnable})`, type: "number", min: 0, max: l.returnable, whole: true })),
+            { key: "reasonCode", label: "Reason", type: "select", required: true, options: (returning.info.reasons || []).map((r) => [r.code, r.label]) },
+            { key: "note", label: "Note", type: "textarea" },
+          ]}
+          check={(v) => {
+            const any = returning.info.lines.some((l) => Number(v[`q_${l.lineId}`]) > 0);
+            const needsNote = (returning.info.reasons || []).find((r) => r.code === v.reasonCode)?.needsNote;
+            return !any ? "How many pieces came back?" : needsNote && !String(v.note ?? "").trim() ? "Say what it is (a note)" : "";
+          }}
+          onSave={async (v) => {
+            const lines = returning.info.lines.filter((l) => Number(v[`q_${l.lineId}`]) > 0).map((l) => ({ lineId: l.lineId, quantity: Number(v[`q_${l.lineId}`]) }));
+            if (await act(() => apiClient.post(`/dispatch/${returning.dispatchId}/returns`, { reasonCode: v.reasonCode, note: v.note, lines }), "Return recorded", "Not recorded")) {
+              setReturning(null);
+              fetchDispatches(true);
+            }
+          }} />
+      )}
+      <ReasonDialog isOpen={!!cancelling} title={`Cancel challan ${cancelling?.challanNo}?`} prompt="Its pieces go back into the finished goods store, and its order is open for dispatch again."
+        placeholder="Why (e.g. the vehicle did not leave)" confirmLabel="Cancel dispatch" colorScheme="red" closeLabel="Keep it" busy={cancelBusy}
+        onConfirm={async (reason) => {
+          await act(() => apiClient.post(`/dispatch/${cancelling.dispatchId}/cancel`, { reason }), `Challan ${cancelling.challanNo} cancelled`, "Not cancelled", { rethrow: true });
+          setCancelling(null);
+          fetchDispatches(true);
+        }}
+        onClose={() => setCancelling(null)} />
     </Box>
   );
 }

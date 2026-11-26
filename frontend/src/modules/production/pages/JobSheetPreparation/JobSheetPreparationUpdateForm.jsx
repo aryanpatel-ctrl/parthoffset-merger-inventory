@@ -1,4 +1,6 @@
 import _ from "../../../../utils/lodashLite";
+import { coatingNeedsPlate } from "../../../../shared/processOptionRules";
+import { processFormOf } from "../../../../shared/categoryRules";
 import { fetchCachedDropdown } from "../../../../hooks/useDropdownData";
 import { jobSheetService } from "../../../../api/services";
 import apiClient from "../../../../api/client";
@@ -2068,10 +2070,11 @@ export default function JobSheetPreparationUpdateForm({ id: propId, isReadOnly =
   };
 
   const selectedCategory = categories.find((c) => c._id === jobSheetPreparation.category);
-  const isLeaflet = selectedCategory?.name === "Leaflet";
-  const isBox = selectedCategory?.name === "Box";
-  const isBrochure = selectedCategory?.name === "Brochure";
-  const isConditionalBindingCategory = ["Wall Calendar", "Table Calendar", "Visual - Ad"].includes(selectedCategory?.name);
+  // Owner 2026-11-21: the category's Process form (Master › Category), never its name
+  const isLeaflet = processFormOf(selectedCategory) === "leaflet";
+  const isBox = processFormOf(selectedCategory) === "box";
+  const isBrochure = processFormOf(selectedCategory) === "brochure";
+  const isConditionalBindingCategory = processFormOf(selectedCategory) === "calendar";
 
   // Check if any artwork has boxStyle data - only show column if Box category AND at least one has boxStyle
   const hasAnyBoxStyle = isBox && artWorkDetails.some((row) => row.boxStyle && row.boxStyle !== "-");
@@ -4026,10 +4029,8 @@ export default function JobSheetPreparationUpdateForm({ id: propId, isReadOnly =
                       <Th textAlign="center" fontSize="xs" fontWeight="semibold" color="gray.600" border="1px solid" borderColor="black" px={4} py={3} whiteSpace="normal" maxW="90px" lineHeight="1.2">Printing Plate</Th>
                     )}
                   {artWorkDetails.some(row => {
-                    const frontCoatings = (resolveCoatingIds(row.frontCoating) || []).map(c => c?.name?.toLowerCase());
-                    const backCoatings = (resolveCoatingIds(row.backCoating) || []).map(c => c?.name?.toLowerCase());
-                    const targets = ["dripoff"];
-                    return frontCoatings.some(n => targets.includes(n)) || backCoatings.some(n => targets.includes(n));
+                    // Owner 2026-11-21: a coating whose master says it needs its own plate, never its name
+                    return [...(resolveCoatingIds(row.frontCoating) || []), ...(resolveCoatingIds(row.backCoating) || [])].some((c) => coatingNeedsPlate(allCoatings, c));
                   }) && (
                       <Th textAlign="center" fontSize="xs" fontWeight="semibold" color="gray.600" border="1px solid" borderColor="black" px={4} py={3} whiteSpace="normal" maxW="90px" lineHeight="1.2">Coating Plate</Th>
                     )}
@@ -4086,10 +4087,8 @@ export default function JobSheetPreparationUpdateForm({ id: propId, isReadOnly =
                       </Td>
                     )}
                   {artWorkDetails.some(row => {
-                    const frontCoatings = (resolveCoatingIds(row.frontCoating) || []).map(c => c?.name?.toLowerCase());
-                    const backCoatings = (resolveCoatingIds(row.backCoating) || []).map(c => c?.name?.toLowerCase());
-                    const targets = ["dripoff"];
-                    return frontCoatings.some(n => targets.includes(n)) || backCoatings.some(n => targets.includes(n));
+                    // Owner 2026-11-21: a coating whose master says it needs its own plate, never its name
+                    return [...(resolveCoatingIds(row.frontCoating) || []), ...(resolveCoatingIds(row.backCoating) || [])].some((c) => coatingNeedsPlate(allCoatings, c));
                   }) && (
                       <Td textAlign="center" border="1px solid" borderColor="black" px={4} py={3}>
                         {jobSheetPreparation.isCoatingPlateSent ? (

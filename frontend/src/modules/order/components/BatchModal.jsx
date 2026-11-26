@@ -24,6 +24,7 @@ import ButtonsLayout from "../../../Admin/layouts/ButtonsLayout";
 import CustomButton from "../../../shared/components/forms/CustomButton";
 import CustomMonthYearMask from "../../../shared/components/forms/CustomMonthYearMask";
 import { cleanNum } from "../../../utils/numberUtils";
+import { useFormDefaults } from "../../../hooks/useFormDefaults";
 
 // Helper: MM/YYYY to Date
 const parseMonthYear = (str) => {
@@ -80,6 +81,11 @@ export default function BatchModal({
         customDuration: "",
     });
     const [errors, setErrors] = useState({});
+  // The batch validity months offered and how far back a batch may be made: the factory's settings (owner 2026-11-22:
+  // were a typed 12–36 and 3 months); until they load, only Custom and no limit
+  const batchRules = useFormDefaults();
+  const validityChoices = (batchRules?.batchValidityMonths ?? []).map(String);
+  const mfgMonthsBack = batchRules?.batchMfgMonthsBack ?? null;
 
     useEffect(() => {
         if (isOpen) {
@@ -94,14 +100,14 @@ export default function BatchModal({
                     const [eM, eY] = expClean.split("/").map(Number);
                     // Mfg month counts as month 1, so duration = diff + 1
                     const diff = (eY - mY) * 12 + (eM - mM) + 1;
-                    if (["12", "18", "24", "30", "36"].includes(String(diff))) {
+                    if (validityChoices.includes(String(diff))) {
                         resolvedDuration = String(diff);
                     } else if (diff >= 1 && diff <= 99) {
                         resolvedDuration = "custom";
                         resolvedCustomDuration = String(diff);
                     }
                 }
-            } else if (initialDuration && !["12", "18", "24", "30", "36"].includes(String(initialDuration))) {
+            } else if (initialDuration && !validityChoices.includes(String(initialDuration))) {
                 resolvedDuration = "custom";
                 resolvedCustomDuration = String(initialDuration);
             }
@@ -208,12 +214,12 @@ export default function BatchModal({
                     const mfg = parseMonthYear(mfgCleaned);
                     if (mfg) {
                         const limitDate = new Date();
-                        limitDate.setMonth(limitDate.getMonth() - 3);
+                        limitDate.setMonth(limitDate.getMonth() - (mfgMonthsBack ?? 1200));
                         limitDate.setDate(1);
                         limitDate.setHours(0, 0, 0, 0);
 
                         if (mfg < limitDate) {
-                            newErrors.mfgDate = "MFG date should not be more than 3 months old.";
+                            newErrors.mfgDate = `MFG date should not be more than ${mfgMonthsBack} months old.`;
                         } else {
                             delete newErrors.mfgDate;
                         }
@@ -281,12 +287,12 @@ export default function BatchModal({
             const mfg = parseMonthYear(mfgCleaned);
             if (mfg) {
                 const limitDate = new Date();
-                limitDate.setMonth(limitDate.getMonth() - 3);
+                limitDate.setMonth(limitDate.getMonth() - (mfgMonthsBack ?? 1200));
                 limitDate.setDate(1);
                 limitDate.setHours(0, 0, 0, 0);
 
                 if (mfg < limitDate) {
-                    newErrors.mfgDate = "MFG date should not be more than 3 months old.";
+                    newErrors.mfgDate = `MFG date should not be more than ${mfgMonthsBack} months old.`;
                 }
             }
         }
@@ -431,7 +437,7 @@ export default function BatchModal({
 
                                                 if (mfg && exp) {
                                                     const diffMonths = (exp.getFullYear() - mfg.getFullYear()) * 12 + (exp.getMonth() - mfg.getMonth()) + 1;
-                                                    const validOptions = ["12", "18", "24", "30", "36"];
+                                                    const validOptions = validityChoices;
 
                                                     if (validOptions.includes(String(diffMonths))) {
                                                         newFormData.duration = String(diffMonths);
@@ -481,11 +487,7 @@ export default function BatchModal({
                                         borderRadius="md"
                                         isDisabled={!formData.mfgDate || formData.mfgDate.includes("_") || formData.mfgDate.includes(" ") || formData.mfgDate === "" || !/^\d{2}\/\d{4}$/.test(formData.mfgDate)}
                                     >
-                                        <option value="12">12 Months</option>
-                                        <option value="18">18 Months</option>
-                                        <option value="24">24 Months</option>
-                                        <option value="30">30 Months</option>
-                                        <option value="36">36 Months</option>
+                                        {validityChoices.map((m) => <option key={m} value={m}>{m} Months</option>)}
                                         <option value="custom">Custom</option>
                                     </Select>
                                 </FormControl>
@@ -525,7 +527,7 @@ export default function BatchModal({
                                             if (mfg && exp) {
                                                 // Mfg month counts as month 1, so duration = diff + 1
                                                 const diffMonths = (exp.getFullYear() - mfg.getFullYear()) * 12 + (exp.getMonth() - mfg.getMonth()) + 1;
-                                                const validOptions = ["12", "18", "24", "30", "36"];
+                                                const validOptions = validityChoices;
 
                                                 if (validOptions.includes(String(diffMonths))) {
                                                     newFormData.duration = String(diffMonths);

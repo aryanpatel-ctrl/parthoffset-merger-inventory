@@ -1,3 +1,14 @@
+import { FLOOR_SUPPLY_ON_SUBMIT } from '../../../modules/manufacturing/machine-planning.service';
+import { CLIENT_MAX_FACTORIES } from '../../../modules/masters/domain/parties';
+import { LABEL_LAYOUT_SETTING } from '../../../modules/dispatch/domain/shipping-label-rules';
+import { ARTWORK_MAX_REMINDERS } from '../../../modules/artwork/domain/artwork-rules';
+import { DUE_SOON_SETTING } from '../../../modules/dashboard/domain/dashboard-rules';
+import { AT_RISK_SETTING } from '../../../modules/reports/domain/progress-rules';
+import { AGING_LIMITS } from '../../../modules/reports/domain/stock-report-rules';
+import { DEFAULT_PAYMENT_TERMS, PAYMENT_TERMS, QUOTE_VALIDITY_DAYS } from '../../../modules/purchasing/domain/payment-terms';
+import { COMING_IN_DAYS } from '../../../modules/purchasing/incoming-supply.service';
+import { DEFAULT_LEAD_DAYS } from '../../../modules/stock/domain/reorder-rules';
+import { PAPER_TYPE_MATCH } from '../../../modules/production/job-sheet.service';
 import { Delete, Body, Get, Param, Put, Query } from '@nestjs/common';
 import { asc, eq, inArray } from 'drizzle-orm';
 import { z } from 'zod';
@@ -11,8 +22,10 @@ import { Auth, RequirePermission } from '../../../modules/auth/auth.guard';
 import { INK_KG_UNREAD, INK_RATES, MAX_OVER_ORDER, PROCESS_INKS } from '../../../modules/production/production-types';
 import { REOPEN_CLOSED, SUBMIT_NEEDS_STOCK_COMPLETE } from '../../../modules/manufacturing/production-job.service';
 import { START_EACH_OPERATION } from '../../../modules/manufacturing/operation-readiness.service';
-import { WASTE_OVER_ALLOWANCE } from '../../../modules/manufacturing/operation-card.service';
+import { CHECK_MISSING, CHECK_REJECTED } from '../../../modules/manufacturing/domain/in-process-check';
+import { DESK_TIME_CHECK, WASTE_OVER_ALLOWANCE } from '../../../modules/manufacturing/operation-card.service';
 import { FG_QC_SKIP_CATEGORIES, OVER_PRODUCTION_PCT, REWORK_COST_IN_FG } from '../../../modules/manufacturing/production-receipt.service';
+import { FG_QC_NOT_BY_RECEIVER } from '../../../modules/manufacturing/fg-quality.service';
 import { ALLOW_OVERTIME, MINS_BETWEEN_OPERATIONS, PLANNING_DAYS, PLAN_ON_SUBMIT, PRODUCTION_ON_HOLIDAYS, WORKING_DAYS } from '../../../modules/manufacturing/machine-planning.service';
 import { SCRAP_ITEM } from '../../../modules/manufacturing/scrap.service';
 import { PS_LINK_DAYS } from '../../../modules/process-steps/process-steps.service';
@@ -24,13 +37,13 @@ import { DEFAULT_GST } from '../../../modules/purchasing/domain/direct-po-rules'
 import { CHARGES_GST } from '../../../modules/receiving/debit-note.service';
 import { BATCH_REQUIRED, COUNT_TOLERANCE_PERCENT, OVER_RECEIPT_PERCENT } from '../../../modules/receiving/grn.service';
 import { AGING_RETEST_DAYS } from '../../../modules/reports/stock-reports.service';
-import { ORDER_LEAD_DAYS, ORDER_MAX_DAYS_BACK } from '../../../modules/sales/orders.service';
-import { OVER_DELIVERY_PCT } from '../../../modules/dispatch/dispatch.service';
+import { BATCH_MFG_MONTHS_BACK, BATCH_VALIDITY_MONTHS, ORDER_DEFAULT_DAYS, ORDER_LEAD_DAYS, ORDER_MAX_DAYS_BACK, ORDER_PO_MONTHS_BACK } from '../../../modules/sales/orders.service';
+import { OVER_DELIVERY_PCT, DISPATCH_ORDERS_FROM } from '../../../modules/dispatch/dispatch.service';
 import { JOB_DEMAND_BUTTON, JOB_DEMAND_REVIEW } from '../../../modules/production/domain/job-demand';
 import { OVER_ISSUE_PERCENT, PURPOSE_REQUIRED } from '../../../modules/stock/mr.service';
 import { OPEN_MONTHS_BACK } from '../../../modules/stock/stock-ledger.service';
 import { HOLD_ORDER } from '../../../modules/stock/reservation.service';
-import { LETTERHEAD, MAIL_ALERTS, MAIL_REPLY_TO, PO_HOLD_REMINDER_DAYS, WHATSAPP_MONTHLY_LIMIT } from '../../../integration/integration-settings';
+import { DOCUMENT_WORDING, LETTERHEAD, RFQ_AUTO_REMINDER, MAIL_ALERTS, MAIL_REPLY_TO, PO_HOLD_REMINDER_DAYS, WHATSAPP_MONTHLY_LIMIT } from '../../../integration/integration-settings';
 import { CompatController, CompatError, oldOk } from '../../compat-http';
 import { platformId, platformIds } from '../../compat-ids';
 import { mongoIds } from '../../compat-shapes';
@@ -68,12 +81,17 @@ export const SHOWN: Record<string, Shown> = {
   [SUBMIT_NEEDS_STOCK_COMPLETE]: { group: PRODUCTION },
   // Owner 2026-11-19: each operation starts on its own material and tools (cutting while the ink is still coming)
   [START_EACH_OPERATION]: { group: PRODUCTION },
+  // Owner 2026-11-21: a step's output and its in-process quality check (ERPNext: Stop or Warn)
+  [CHECK_MISSING]: { group: PRODUCTION, words: { stop: 'Wait for the check (next step locked)', warn: 'Warn only' } },
+  [CHECK_REJECTED]: { group: PRODUCTION, words: { stop: 'Wait for a new accepted check (next step locked)', warn: 'Warn only' } },
   // Acted on at an Operation Card's entry (manufacturing F4, D6)
   [WASTE_OVER_ALLOWANCE]: { group: PRODUCTION, words: { warn: 'Warn and ask a reason', block: 'Block it' } },
   // Acted on at a Production Receipt (manufacturing F5)
   [OVER_PRODUCTION_PCT]: { group: PRODUCTION },
   // Acted on at a Production Receipt (manufacturing F6, D7): these categories' pieces skip their QC
   [FG_QC_SKIP_CATEGORIES]: { group: PRODUCTION },
+  [FG_QC_NOT_BY_RECEIVER]: { group: PRODUCTION },
+  [DESK_TIME_CHECK]: { group: PRODUCTION, words: { stop: 'Refuse more time than the shift has', off: 'Let it be' } },
   [REWORK_COST_IN_FG]: { group: PRODUCTION },
   [PLAN_ON_SUBMIT]: { group: PRODUCTION },
   // Acted on at a closed job's Re-open (backend/docs/erpnext-gap-review.md W3)
@@ -90,17 +108,26 @@ export const SHOWN: Record<string, Shown> = {
   [JOB_DEMAND_BUTTON]: { group: PRODUCTION },
   [INK_RATES]: {
     group: PRODUCTION,
-    form: [{ key: 'coatedGsm', label: 'Coated paper (g/m²)', type: 'number' }, { key: 'uncoatedGsm', label: 'Uncoated paper (g/m²)', type: 'number' }, { key: 'uncoatedQualities', label: 'Uncoated paper qualities, with commas', type: 'list' }, { key: 'spotMinimumKg', label: 'Least Pantone for a job (Kg)', type: 'number' }],
+    form: [{ key: 'coatedGsm', label: 'Coated paper (g/m²)', type: 'number' }, { key: 'uncoatedGsm', label: 'Uncoated paper (g/m²)', type: 'number' }, { key: 'uncoatedQualities', label: 'Uncoated qualities, for a paper with no Paper Type (a type says it itself: Master › Paper Type › Uncoated)', type: 'list' }, { key: 'spotMinimumKg', label: 'Least Pantone for a job (Kg)', type: 'number' }],
   },
+  // Owner 2026-11-23: a job sent to production asks the store for the floor items the floor lacks
+  [FLOOR_SUPPLY_ON_SUBMIT]: { group: PRODUCTION },
+  [PAPER_TYPE_MATCH]: { group: PRODUCTION, words: { warn: 'Warn', stop: 'Stop completing the Job Sheet' } },
   // Acted on at a Job Card's MR for a side with no PDF read (owner 2026-11-17: was fixed at 1 Kg)
   [INK_KG_UNREAD]: { group: PRODUCTION },
   [RFQ_BY_ITEM_TYPE]: { group: PURCHASING },
   // A purchase line with no GST and an item with no GST rate (owner 2026-11-17: no silent 18%)
   [DEFAULT_GST]: { group: PURCHASING },
   [QUOTE_LINK_GRACE_DAYS]: { group: PURCHASING },
+  // A new RFQ / PO's starting terms and validity (owner 2026-11-22: were typed net_30 and 30 days)
+  [DEFAULT_PAYMENT_TERMS]: { group: PURCHASING, words: Object.fromEntries(PAYMENT_TERMS.map((t) => [t.value, t.label])) },
+  [QUOTE_VALIDITY_DAYS]: { group: PURCHASING },
+  [COMING_IN_DAYS]: { group: PURCHASING },
   'stock.floor_top_up': { group: STOCK, words: { off: 'Off: the store is asked by hand', request: 'Ask the store by itself (draft transfer)' } },
   [DEFAULT_TRANSPORT]: { group: PURCHASING, words: { road: 'Road', rail: 'Rail', air: 'Air', sea: 'Sea', courier: 'Courier', other: 'Other' } },
   [PO_HOLD_REMINDER_DAYS]: { group: PURCHASING },
+  // The RFQ's automatic reminder (owner 2026-11-22: were typed 24 and 12 hours)
+  [RFQ_AUTO_REMINDER]: { group: PURCHASING, wholeBusiness: true, form: [{ key: 'hoursBefore', label: 'Hours before the quote deadline (0: no automatic reminder)', type: 'number' }, { key: 'minHoursAfterInvite', label: 'At least hours after the supplier was invited', type: 'number' }] },
   [OVER_RECEIPT_PERCENT]: { group: RECEIVING },
   [COUNT_TOLERANCE_PERCENT]: { group: RECEIVING },
   [BATCH_REQUIRED]: { group: RECEIVING },
@@ -114,14 +141,44 @@ export const SHOWN: Record<string, Shown> = {
   // Which job gets the stock first (owner 2026-11-17: firm holds by default)
   [HOLD_ORDER]: { group: STOCK, words: { first_held: 'The job that held it first keeps it (Move hold gives it to another, with a reason)', need_date: 'The job needing it soonest (jobs in production first)' } },
   [AGING_RETEST_DAYS]: { group: STOCK },
+  // The stock aging buckets (owner 2026-11-22: were typed 30, 60, 90, 180)
+  [AGING_LIMITS]: { group: STOCK, wholeBusiness: true },
+  // A supplier's days when nothing says (owner 2026-11-22: was a typed 7)
+  [DEFAULT_LEAD_DAYS]: { group: STOCK },
   [ORDER_MAX_DAYS_BACK]: { group: LINKS, wholeBusiness: true },
+  [CLIENT_MAX_FACTORIES]: { group: LINKS, wholeBusiness: true },
   [ORDER_LEAD_DAYS]: { group: LINKS },
+  [ORDER_DEFAULT_DAYS]: { group: LINKS },
+  [BATCH_VALIDITY_MONTHS]: { group: LINKS },
+  [BATCH_MFG_MONTHS_BACK]: { group: LINKS },
+  // Reports (owner 2026-11-22: were typed 7 and 2 days)
+  [DUE_SOON_SETTING]: { group: LINKS, wholeBusiness: true },
+  [AT_RISK_SETTING]: { group: LINKS, wholeBusiness: true },
+  [ORDER_PO_MONTHS_BACK]: { group: LINKS, wholeBusiness: true },
   // Acted on at a dispatch's lines (ERPNext: over delivery allowance)
   [OVER_DELIVERY_PCT]: { group: LINKS },
+  [DISPATCH_ORDERS_FROM]: { group: LINKS },
+  // The shipping label sheet (owner 2026-11-22: was typed 2 × 4 of 95 × 67 mm)
+  [LABEL_LAYOUT_SETTING]: {
+    group: LINKS,
+    form: [{ key: 'columns', label: 'Labels across', type: 'number' }, { key: 'rows', label: 'Labels down', type: 'number' }, { key: 'labelWidthMm', label: 'Label width (mm)', type: 'number' }, { key: 'labelHeightMm', label: 'Label height (mm)', type: 'number' }, { key: 'gapMm', label: 'Gap (mm)', type: 'number' }],
+  },
   [ARTWORK_LINK_DAYS]: { group: LINKS },
+  [ARTWORK_MAX_REMINDERS]: { group: LINKS },
   [ARTWORK_PREPRESS_REQUIRED]: { group: LINKS },
   [PS_LINK_DAYS]: { group: LINKS },
   [MAIL_REPLY_TO]: { group: MESSAGES },
+  // Owner 2026-11-22: the sign-offs and each PDF's note were typed
+  [DOCUMENT_WORDING]: {
+    group: MESSAGES,
+    form: [
+      { key: 'purchaseDepartment', label: 'Purchase emails: department signing off', type: 'text' }, { key: 'purchaseTeam', label: 'Purchase emails: name when the buyer is not known', type: 'text' },
+      { key: 'productionDepartment', label: 'Job-work emails: department signing off', type: 'text' },
+      { key: 'poNote', label: 'PO PDF: Please note', type: 'text' }, { key: 'rfqNote', label: 'RFQ PDF: Please note', type: 'text' },
+      { key: 'debitNoteNote', label: 'Debit note PDF: Please note ({return} is the return number)', type: 'text' },
+      { key: 'jobWorkNote', label: 'Job-work challan PDF: Please note ({challan} its number, {dueBack} the day it comes back)', type: 'text' },
+    ],
+  },
   [MAIL_ALERTS]: {
     group: MESSAGES,
     form: [{ key: 'purchase', label: 'Purchase alerts, emails with commas', type: 'list' }, { key: 'artwork', label: 'ArtWork alerts, emails with commas', type: 'list' }, { key: 'processSteps', label: 'Process step alerts, emails with commas', type: 'list' }],
@@ -169,6 +226,8 @@ const controlOf = (def: SettingDefinition, shown: Shown) => {
   if (schema instanceof z.ZodEnum) return { control: 'choice', choices: (schema.options as string[]).map((value) => ({ value, label: shown.words?.[value] ?? value })) };
   if (schema instanceof z.ZodBoolean) return { control: 'yesNo' };
   if (schema instanceof z.ZodNumber) return { control: 'number', min: schema.minValue, max: schema.maxValue, whole: schema.isInt };
+  // Numbers, as many as wanted (the stock aging limits): typed with commas
+  if (schema instanceof z.ZodArray && schema.element instanceof z.ZodNumber) return { control: 'numberList' };
   if (schema instanceof z.ZodArray) return { control: 'multiPick' };
   return { control: 'text', nullable };
 };

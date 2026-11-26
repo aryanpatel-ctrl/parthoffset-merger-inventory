@@ -161,9 +161,10 @@ describe('clients: the GST state and the place of supply (owner decision 2026-10
 });
 
 describe('products', () => {
-  test('GSM is a whole number from 1 to 999; a rate has at most 4 decimals (owner 2026-11-03: ₹0.185 a piece)', () => {
+  test('GSM is a whole number from 1 to 2000 (owner 2026-11-22: one limit with paper); a rate has at most 4 decimals (owner 2026-11-03: ₹0.185 a piece)', () => {
     expect(checkGsm('300')).toBe(300);
-    expect(() => checkGsm(1000)).toThrow(/1 to 999/);
+    expect(checkGsm(1000)).toBe(1000);
+    expect(() => checkGsm(2001)).toThrow(/1 to 2000/);
     expect(() => checkGsm(250.5)).toThrow(/whole number/);
     expect(() => checkGsm(null)).toThrow('A product needs its GSM');
     expect([checkRate(12.5), checkRate('0.07'), checkRate(null), checkRate(10.07)]).toEqual([12.5, 0.07, null, 10.07]);
@@ -186,14 +187,18 @@ describe('products', () => {
     expect([isRealChange(10, 12), isRealChange(null, 12), isRealChange(0, 12), isRealChange(10, null), isRealChange(10, 10)]).toEqual([true, false, false, false, false]);
   });
 
-  test('reasons from the current app\'s lists; "Other" says what', () => {
-    expect(checkRateReason('Price Hike, other:  supplier raised board rates')).toBe('Price Hike, Other: supplier raised board rates');
-    expect(() => checkRateReason('')).toThrow(/Give the reason for the rate change/);
-    expect(() => checkRateReason('Other')).toThrow(/Say what the other reason/);
-    expect(() => checkRateReason('Price Hike, Festival')).toThrow('"Festival" is not a reason for a rate change (use: Price Hike, GSM Change, Paper Change, Process Change, Other)');
-    expect(checkGsmReason('Client Request')).toBe('Client Request');
-    expect(checkGsmReason('Other: stronger box')).toBe('Other: stronger box');
-    expect(() => checkGsmReason('Price Hike')).toThrow(/not a reason for a GSM change/);
+  test('reasons from the Reasons master (owner 2026-11-21: was a list in the code); one needing a note says what', () => {
+    const rate = ['Price Hike', 'GSM Change', 'Paper Change', 'Process Change'].map((label) => ({ label, needsNote: false })).concat([{ label: 'Other', needsNote: true }]);
+    const gsm = [{ label: 'Client Request', needsNote: false }, { label: 'Other', needsNote: true }];
+    expect(checkRateReason('Price Hike, other:  supplier raised board rates', rate)).toBe('Price Hike, Other: supplier raised board rates');
+    expect(() => checkRateReason('', rate)).toThrow(/Give the reason for the rate change/);
+    expect(() => checkRateReason('Other', rate)).toThrow(/Say what the other reason/);
+    expect(() => checkRateReason('Price Hike, Festival', rate)).toThrow('"Festival" is not a reason for a rate change (use: Price Hike, GSM Change, Paper Change, Process Change, Other)');
+    expect(checkGsmReason('Client Request', gsm)).toBe('Client Request');
+    expect(checkGsmReason('Other: stronger box', gsm)).toBe('Other: stronger box');
+    expect(() => checkGsmReason('Price Hike', gsm)).toThrow(/not a reason for a GSM change/);
+    // A company's own reason is taken; one it took off is not
+    expect(checkRateReason('Festival', [{ label: 'Festival', needsNote: false }])).toBe('Festival');
   });
 
   test('made in the product master a change takes effect today; from an order document, its date (never the future)', () => {

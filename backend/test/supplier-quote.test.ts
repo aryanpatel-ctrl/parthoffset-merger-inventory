@@ -1,3 +1,4 @@
+import { GST_RATES } from '../src/core/tax/gst-rates';
 /**
  * Supplier quote links and quote numbers on the database and over HTTP: one hashed link per invited supplier when the
  * RFQ is sent (in the answer and the mailer's event only), one for a supplier added later, a withdrawn supplier's link
@@ -189,9 +190,11 @@ describe('the supplier\'s page', () => {
       supplier: { name: 'Shree Paper Mart' },
       rfq: {
         number: rfq.number, quoteDeadline: inDays(5), deliveryTerms: null, validityDays: null, paymentTerms: 'net_30', paymentTermsLabel: 'Net 30 days', paymentTermsLocked: true,
-        lines: [{ rfqLineId: paper.id, lineNo: 1, itemName: PAPER, specification: '', quantity: 6, uom: 'Ream', inStock: { quantity: 3000, uom: 'Sheets' } }, { rfqLineId: ink.id, lineNo: 2, itemName: 'Process Cyan', specification: '', quantity: 5, uom: 'Kg' }],
+        lines: [{ rfqLineId: paper.id, lineNo: 1, itemName: PAPER, specification: '', quantity: 6, uom: 'Ream', gstPercent: 12, inStock: { quantity: 3000, uom: 'Sheets' } }, { rfqLineId: ink.id, lineNo: 2, itemName: 'Process Cyan', specification: '', quantity: 5, uom: 'Kg', gstPercent: 18 }],
       },
-      gst: { chargesGst: true, isInterState: true },
+      // A fresh quote's starting days (stock.default_lead_days, purchasing.quote_validity_days) and the GST rates offered
+      defaults: { deliveryDays: 7, validityDays: 30 },
+      gst: { rates: GST_RATES, chargesGst: true, isInterState: true },
       response: { status: 'pending', declineReason: null },
       quote: null,
       link: { expiresAt: linkExpiry(inDays(5), 30, 'Asia/Kolkata').toISOString() },
@@ -261,7 +264,7 @@ describe('the supplier\'s page', () => {
     const [paper, ink] = rfq.lines;
     await owner.query(`update suppliers set gst_registration_type = 'unregistered', gstin = null where id = $1`, [s.t.local]);
     const token = linkOf(links, s.t.local);
-    expect((await page(token)).body.data.gst).toEqual({ chargesGst: false, isInterState: false });
+    expect((await page(token)).body.data.gst).toEqual({ rates: GST_RATES, chargesGst: false, isInterState: false });
 
     expect((await decline(token, { reason: 'no' })).body.message).toBe('Please give a short reason (at least 5 characters)');
     const d = await decline(token, { reason: 'no stock of 300 GSM this month', contactName: 'Ramesh' });
@@ -344,5 +347,36 @@ describe('landed cost', () => {
     const review = await s.inT(async (ctx) => reviews().sendRfqForReview(ctx, rfq.id, await s.who('nita')), 'nita');
     expect(review.comparison.suppliers).toEqual(now.suppliers);
     expect(review.comparison.lines[0].offers.map((o) => [o.supplierName, o.landedPerStockUnit, o.lowest])).toEqual([['Gujarat Board House', 9.240113, true], ['Shree Paper Mart', 10.08, false]]);
+  });
+});
+
+describe('an RFQ of several MRs (owner 2026-11-26: the supplier saw the same item twice)', () => {
+  test('the supplier sees each item once, its quantity the MRs\' sum; its answer goes to each MR\'s line in proportion; its quote is shown as it was asked', async () => {
+    const first = await s.approvedMr();
+    const second = await s.approvedMr();
+    const lines = [...first.lines, ...second.lines].map((l) => ({ mrLineId: l.id }));
+    const made = await s.inT(async (ctx) => rfqs().create(ctx, { plantId: s.t.ahd, lines, suppliers: [s.t.local], paymentTerms: 'net_30', quoteDeadline: inDays(5) }, await s.who('nita')), 'nita');
+    const { links } = await s.inT(async (ctx) => rfqs().send(ctx, made.id, await s.who('nita')), 'nita');
+    const rfq = await get(made.id);
+    expect(rfq.lines).toHaveLength(4);
+    // Its link's message and the page: two lines
+    expect((await events('RFQ.quote_link')).at(-1).lines).toEqual([
+      { lineNo: 1, itemName: PAPER, specification: '', quantity: 6000, uom: 'Sheets' }, { lineNo: 2, itemName: 'Process Cyan', specification: '', quantity: 10, uom: 'Kg' },
+    ]);
+    const token = linkOf(links, s.t.local);
+    const shown = (await page(token)).body.data.rfq.lines;
+    expect(shown.map((l: { lineNo: number; itemName: string; quantity: number; rfqLineId: string }) => [l.lineNo, l.itemName, l.quantity])).toEqual([[1, PAPER, 6000], [2, 'Process Cyan', 10]]);
+
+    // Less paper offered than asked: shared in proportion; the ink as asked
+    const [paper, ink] = shown;
+    const sent = await sendQuote(token, { validUntil: inDays(20), lines: [{ rfqLineId: paper.rfqLineId, quantity: 4500, rate: 8, gstPercent: 12, deliveryDays: 7 }, { rfqLineId: ink.rfqLineId, quantity: 10, rate: 800, gstPercent: 18, deliveryDays: 5 }] });
+    expect([sent.status, sent.body.status]).toEqual([200, true]);
+    const q = (await get(made.id)).quotes.find((x) => x.status === 'current');
+    const byLine = new Map(rfq.lines.map((l) => [l.id, l.mrLineId]));
+    expect(q?.lines.map((l) => [byLine.get(l.rfqLineId), l.quantity, l.rate])).toEqual(expect.arrayContaining([
+      [first.lines[0].id, 2250, 8], [second.lines[0].id, 2250, 8], [first.lines[1].id, 5, 800], [second.lines[1].id, 5, 800],
+    ]));
+    // Its page shows its quote as asked: one line per item, summed
+    expect(sent.body.data.quote.lines.map((l: { rfqLineId: string; quantity: number; rate: number }) => [l.rfqLineId, l.quantity, l.rate])).toEqual([[paper.rfqLineId, 4500, 8], [ink.rfqLineId, 10, 800]]);
   });
 });

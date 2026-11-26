@@ -355,7 +355,7 @@ export default function JobCardSchedullingreport() {
         ])}
         url={`${serverUrl}/job-card-generate?join=jobCardNo,category,paperType`}
         actionsShow={false}
-        updateurl={"/job-card-generate/update"}
+        updateurl={"/manufacturing/production-planning/edit"}
         createurl={"/job-card-generate/create"}
         deleteurl={`${serverUrl}/job-card-generate`}
         deleteMessage="Deleting this job card record may affect related records. Proceed?"

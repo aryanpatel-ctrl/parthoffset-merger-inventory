@@ -4,8 +4,9 @@ import {
   Radio, RadioGroup, Stack, Text, Textarea,
 } from "@chakra-ui/react";
 import { formatDate } from "../../../shared/doc";
+import { companyTimeZone } from "../../../utils/companyTime";
 
-const todayIst = () => new Date().toLocaleDateString("en-CA", { timeZone: "Asia/Kolkata" });
+const todayIst = () => new Date().toLocaleDateString("en-CA", { timeZone: companyTimeZone() });
 
 /**
  * A batch's Retest or Extend expiry by QC, from the item page's lot (the owner's list 2026-10-26: "Retest / Extend

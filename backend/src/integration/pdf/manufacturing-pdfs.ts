@@ -1,5 +1,5 @@
 import { day, inWords, qty } from '../mail/format';
-import { Letterhead } from '../mail/letterhead';
+import { Letterhead, wordOf } from '../mail/letterhead';
 import { clean, GREY, PAGE, PdfWriter, plain, RED } from './pdf-writer';
 import { Logo, Party, partyLines } from './document-pdfs';
 
@@ -51,7 +51,7 @@ export const jobWorkChallanPdf = async (d: JobWorkChallanPdfData): Promise<Buffe
   w.y -= 8;
   w.notes([
     ...(d.note ? [['Note', d.note] as [string, string]] : []),
-    ['Please note', `These goods are sent to you for job work only and stay ours. Send the processed goods back, with what is left of the material and any waste, quoting challan ${d.number}, by ${day(d.dueBack, d.timeZone)}.`],
+    ['Please note', wordOf(d.company, 'jobWorkNote', { challan: String(d.number ?? '-'), dueBack: day(d.dueBack, d.timeZone) })],
   ]);
   w.signLines(['Received by (job worker)', 'Date']);
   w.signature(d.company.name);
@@ -95,7 +95,7 @@ export const fgQcPdf = async (d: FgQcPdfData): Promise<Buffer> => {
     { key: '#', w: 20 }, { key: 'Finished goods', w: 170 }, { key: 'Order', w: 75 }, { key: 'Inspected', w: 60, align: 'right' }, { key: 'Accepted', w: 60, align: 'right' }, { key: 'Rejected', w: 55, align: 'right' }, { key: 'Reason', w: w.width - 440 },
   ], d.lines.map((l, i) => ({ cells: [String(i + 1), l.itemName, l.orderNumber || '-', qty(l.quantity), qty(l.accepted), qty(l.rejected), l.rejectReason || ''], sub: l.batch ? `batch ${l.batch}` : undefined })));
   for (const l of d.lines) {
-    w.heading(`${l.itemName}: ${l.checkListName ? `check list ${l.checkListName}` : 'the default carton checks'}`);
+    w.heading(`${l.itemName}: ${l.checkListName ? `check list ${l.checkListName}` : 'the standard checks'}`);
     checksTable(w, l.checks);
   }
   if (d.note) w.notes([['Note', d.note]]);

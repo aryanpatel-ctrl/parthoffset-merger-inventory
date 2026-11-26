@@ -1,3 +1,4 @@
+import { DEFAULT_TIME_ZONE } from '../../common/local-dates';
 /**
  * How values are written in messages and PDFs (the current app's formats): dates in the company's time zone
  * ("30 Oct 2026"), rupees with Indian grouping ("₹49,790.50"), quantities as the current app shows them.
@@ -10,7 +11,7 @@ const dayTimeFormat = new Map<string, Intl.DateTimeFormat>();
 const asDate = (v: Date | string): Date => (typeof v === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(v) ? new Date(`${v}T12:00:00Z`) : new Date(v));
 
 /** "30 Oct 2026" ('-' for none) */
-export const day = (v: Date | string | null | undefined, timeZone = 'Asia/Kolkata'): string => {
+export const day = (v: Date | string | null | undefined, timeZone = DEFAULT_TIME_ZONE): string => {
   if (!v) return '-';
   const isDateOnly = typeof v === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(v);
   const tz = isDateOnly ? 'UTC' : timeZone;
@@ -19,11 +20,11 @@ export const day = (v: Date | string | null | undefined, timeZone = 'Asia/Kolkat
 };
 
 /** "16 Oct 2026, 6:00 pm IST" for a moment; a date-only value is that day */
-export const dayTime = (v: Date | string | null | undefined, timeZone = 'Asia/Kolkata'): string => {
+export const dayTime = (v: Date | string | null | undefined, timeZone = DEFAULT_TIME_ZONE): string => {
   if (!v) return '-';
   if (typeof v === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(v)) return day(v);
   if (!dayTimeFormat.has(timeZone)) dayTimeFormat.set(timeZone, new Intl.DateTimeFormat('en-IN', { timeZone, day: '2-digit', month: 'short', year: 'numeric', hour: 'numeric', minute: '2-digit', hour12: true }));
-  const zone = timeZone === 'Asia/Kolkata' ? 'IST' : timeZone;
+  const zone = timeZone === DEFAULT_TIME_ZONE ? 'IST' : timeZone;
   return `${(dayTimeFormat.get(timeZone) as Intl.DateTimeFormat).format(asDate(v))} ${zone}`;
 };
 

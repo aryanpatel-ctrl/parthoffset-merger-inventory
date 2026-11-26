@@ -14,19 +14,22 @@ import { DomainError } from '../../core/domain-error';
 import { can, Principal } from '../../core/authz/authz';
 import { WorkflowService } from '../../core/workflow/workflow.service';
 import { Ctx } from '../../db/db.service';
-import { changeLog, clients, documents, items, ordersReceived, products, salesOrderBookings, sobRevisions, users } from '../../db/schema';
+import { categories, changeLog, clients, documents, items, ordersReceived, paperTypes, products, salesOrderBookings, sobRevisions, users } from '../../db/schema';
 import type { PrintSide } from '../../db/schema/sales';
 import { optionalText } from '../../common/fields';
 import { ProcessOptionsService } from '../masters/process-options.service';
 import { inScope, DataScope } from '../../core/authz/data-scope';
-import { BOARD_DIRECTIONS, BOX_STYLES, emptySide, PROCESS_SIDES, PrintSideInput, printSideOf, prints, revisionLabel } from './domain/order-rules';
+import { offeredName, optionNamesOf } from '../masters/process-option-views';
+import { BOARD_DIRECTIONS, emptySide, PROCESS_SIDES, PrintSideInput, printSideOf, prints, revisionLabel } from './domain/order-rules';
 import { OrderFlowHooks, SOB } from './order-flow-hooks';
 import { OrdersService } from './orders.service';
 import { OperationTypesService } from '../masters/operation-types.service';
+import { operationsAsked } from '../masters/domain/operations';
 
 export interface SobInput {
   sizeInMm?: string | null;
   boxStyle?: string | null;
+  labelType?: string | null;
   boardDirection?: string | null;
   processSide?: string | null;
   referenceId?: string | null;
@@ -34,6 +37,8 @@ export interface SobInput {
   back?: PrintSideInput;
   dieCut?: boolean;
   emboss?: boolean;
+  /** The emboss types chosen (Masters › Process Options › Emboss type; owner 2026-11-21): emboss is whether any */
+  embossTypeIds?: string[];
   dieCutEmboss?: boolean;
   cutting?: boolean;
   folding?: boolean;
@@ -47,11 +52,14 @@ export interface SobInput {
   reason?: string;
 }
 
-const FIELDS = ['sizeInMm', 'boxStyle', 'boardDirection', 'processSide', 'referenceId', 'front', 'back', 'dieCut', 'emboss', 'dieCutEmboss', 'cutting', 'folding', 'bindingId', 'pestingId',
+const FIELDS = ['sizeInMm', 'boxStyle', 'labelType', 'boardDirection', 'processSide', 'referenceId', 'front', 'back', 'dieCut', 'emboss', 'embossTypeIds', 'dieCutEmboss', 'cutting', 'folding', 'bindingId', 'pestingId',
   'backToBackPesting', 'windowPesting', 'otherOperations', 'comment'] as const;
 const FLAGS = ['dieCut', 'emboss', 'dieCutEmboss', 'cutting', 'folding', 'backToBackPesting', 'windowPesting'] as const;
 
 /** The SOB list's tabs for its counts: its statuses */
+/** A SOB asking processes off the Process Master's list, in words */
+const offWords = (off: string[], number: string) => `${off.join(', ')} ${off.length > 1 ? 'are' : 'is'} off the Process Master's list: untick ${off.length > 1 ? 'them' : 'it'} on ${number}, or put ${off.length > 1 ? 'them' : 'it'} back on the list (Master › Process Master)`;
+
 export const SOB_TABS = ['pending', 'pending_approval', 'complete', 'cancelled'] as const;
 /** What a revision keeps: the process as it was approved */
 const SNAPSHOT = FIELDS;
@@ -96,7 +104,7 @@ export class SobService {
     const process = last
       ? {
         sizeInMm: last.sizeInMm, boxStyle: last.boxStyle, boardDirection: last.boardDirection, processSide: last.processSide, front: last.front, back: last.back,
-        dieCut: last.dieCut, emboss: last.emboss, dieCutEmboss: last.dieCutEmboss, cutting: last.cutting, folding: last.folding, bindingId: last.bindingId, pestingId: last.pestingId,
+        dieCut: last.dieCut, emboss: last.emboss, embossTypeIds: last.embossTypeIds, dieCutEmboss: last.dieCutEmboss, cutting: last.cutting, folding: last.folding, bindingId: last.bindingId, pestingId: last.pestingId,
         backToBackPesting: last.backToBackPesting, windowPesting: last.windowPesting, otherOperations: last.otherOperations,
       }
       : { sizeInMm: product?.size?.trim().slice(0, 50) || null, boxStyle: product?.boxStyle ?? null, boardDirection: product?.boardDirection ?? null, front: emptySide(), back: emptySide() };
@@ -122,6 +130,53 @@ export class SobService {
     return { order, sob: await this.get(ctx, id) };
   }
 
+  /**
+   * What is newly chosen kept to the masters (owner 2026-11-21: "all the thing from the master"; the server holds what
+   * the order form offers): options offered for the order's category; foils from the Foil type master; laminations
+   * combined only as one base with finishes over it (else one alone); a binding only where the category's Process form
+   * asks one (a brochure's; a calendar's on a paper type that allows binding). What it already had stays
+   */
+  private async checkAgainstMasters(ctx: Ctx, order: { categoryId: string | null; paperTypeId: string | null }, sob: { front: PrintSide; back: PrintSide; bindingId: string | null; pestingId: string | null; embossTypeIds: string[] },
+    after: { front: PrintSide; back: PrintSide; bindingId: string | null; pestingId: string | null; embossTypeIds: string[] }) {
+    const cat = order.categoryId;
+    const added = (now: string[], had: string[]) => now.filter((x) => !had.includes(x));
+    for (const [key, label] of [['front', 'front'], ['back', 'back']] as const) {
+      const now = after[key];
+      const had = sob[key];
+      await this.options.assertOffered(ctx, 'coating', added(now.coatingIds, had.coatingIds), cat, `The ${label} coatings`);
+      await this.options.assertOffered(ctx, 'lamination', added(now.laminationIds, had.laminationIds), cat, `The ${label} laminations`);
+      if (now.laminationIds.length > 1 && added(now.laminationIds, had.laminationIds).length) {
+        const rows = await this.options.activeOfKind(ctx, 'lamination', now.laminationIds, `The ${label} laminations`).catch(() => []);
+        const bases = rows.filter((r) => r.role === 'base').length;
+        if (bases !== 1 || rows.some((r) => r.role !== 'base' && r.role !== 'finish')) {
+          throw new DomainError(`The ${label} laminations: one lamination, or one base (Silver …) with finishes over it (Master › Process Options › Lamination: Combines as)`, 422);
+        }
+      }
+      const newFoils = now.foilsDetails.filter((f) => !had.foilsDetails.some((h) => h.trim().toLowerCase() === f.trim().toLowerCase()));
+      if (newFoils.length) {
+        const foils = await this.options.byNames(ctx, 'foil_type');
+        for (const f of newFoils) {
+          const hit = foils.find((x) => x.name.trim().toLowerCase() === f.trim().toLowerCase());
+          if (!hit) throw new DomainError(`Foil ${f} is not in Master › Process Options › Foil type: add it there first`, 422);
+          if (hit.categoryIds.length && (!cat || !hit.categoryIds.includes(cat))) throw new DomainError(`Foil ${hit.name} is not offered for this order's category`, 422);
+        }
+      }
+    }
+    if (after.pestingId && after.pestingId !== sob.pestingId) await this.options.assertOffered(ctx, 'pesting', [after.pestingId], cat, 'The pesting');
+    await this.options.assertOffered(ctx, 'emboss_type', added(after.embossTypeIds, sob.embossTypeIds), cat, 'The emboss');
+    if (after.bindingId && after.bindingId !== sob.bindingId) {
+      await this.options.assertOffered(ctx, 'binding', [after.bindingId], cat, 'The binding');
+      const [c] = cat ? await ctx.tx.select({ form: categories.processForm, name: categories.name }).from(categories).where(eq(categories.id, cat)).limit(1) : [];
+      const [p] = order.paperTypeId ? await ctx.tx.select({ allows: paperTypes.allowsBinding, name: paperTypes.name }).from(paperTypes).where(eq(paperTypes.id, order.paperTypeId)).limit(1) : [];
+      const ok = c?.form === 'brochure' || (c?.form === 'calendar' && !!p?.allows);
+      if (!ok) {
+        throw new DomainError(c?.form === 'calendar'
+          ? `A binding is offered on a paper type that allows binding: ${p?.name ?? 'this paper'} does not (Master › Paper Type)`
+          : `${c?.name ?? 'This category'} asks no binding (Master › Category: Process form)`, 422);
+      }
+    }
+  }
+
   private async checkSide(ctx: Ctx, side: PrintSide, label: string) {
     await this.options.activeOfKind(ctx, 'coating', side.coatingIds, `The ${label} coatings`);
     await this.options.activeOfKind(ctx, 'lamination', side.laminationIds, `The ${label} laminations`);
@@ -145,8 +200,10 @@ export class SobService {
     if (sob.status === 'cancelled') throw new DomainError(`${sob.number} is cancelled`, 409);
     if (sob.status === 'pending_approval') throw new DomainError(`${sob.number} is waiting for approval: take it back to change it`, 409);
     const pick = <K extends keyof SobInput>(k: K, fallback: unknown) => (input[k] === undefined ? fallback : input[k]);
-    const boxStyle = optionalText(pick('boxStyle', sob.boxStyle), 'Box style', 40);
-    if (boxStyle && !(BOX_STYLES as readonly string[]).includes(boxStyle)) throw new DomainError(`The box style is one of: ${BOX_STYLES.join(', ')}`, 422);
+    // The box style: one of Master › Process Options › Box style (owner 2026-11-21: was a list in the code); the one it has stays
+    const boxStyle = offeredName(optionalText(pick('boxStyle', sob.boxStyle), 'Box style', 40), input.boxStyle === undefined ? [] : await optionNamesOf(ctx, 'box_style'), sob.boxStyle, 'Box style', 'box_style');
+    // A label's type: one of Master › Process Options › Label type; the one it has stays
+    const labelType = offeredName(optionalText(pick('labelType', sob.labelType), 'Label type', 40), input.labelType === undefined ? [] : await optionNamesOf(ctx, 'label_type'), sob.labelType, 'Label type', 'label_type');
     const boardDirection = optionalText(pick('boardDirection', sob.boardDirection), 'Board direction', 20);
     if (boardDirection && !(BOARD_DIRECTIONS as readonly string[]).includes(boardDirection)) throw new DomainError(`The board direction is one of: ${BOARD_DIRECTIONS.join(', ')}`, 422);
     const processSide = optionalText(pick('processSide', sob.processSide), 'Process side', 10);
@@ -160,17 +217,27 @@ export class SobService {
     if (bindingId && bindingId !== sob.bindingId) await this.options.activeOfKind(ctx, 'binding', [bindingId], 'The binding');
     if (pestingId && pestingId !== sob.pestingId) await this.options.activeOfKind(ctx, 'pesting', [pestingId], 'The pesting');
     const otherOperations = input.otherOperations === undefined ? sob.otherOperations : await this.otherOperationsOf(ctx, input.otherOperations, sob.otherOperations);
+    // Its emboss types: each an active one (one it had stays when made inactive since); chosen, it has an emboss
+    const embossTypeIds = input.embossTypeIds === undefined ? sob.embossTypeIds : [...new Set(input.embossTypeIds)];
+    const newTypes = embossTypeIds.filter((t) => !sob.embossTypeIds.includes(t));
+    if (newTypes.length) await this.options.activeOfKind(ctx, 'emboss_type', newTypes, 'The emboss');
+    if (input.embossTypeIds !== undefined) input = { ...input, emboss: embossTypeIds.length > 0 || (input.emboss ?? false) };
     const flags = Object.fromEntries(FLAGS.map((f) => {
       const v = pick(f, sob[f]);
       if (typeof v !== 'boolean') throw new DomainError(`${f} is true or false`, 422);
       return [f, v];
     })) as Record<(typeof FLAGS)[number], boolean>;
     const after = {
-      sizeInMm: optionalText(pick('sizeInMm', sob.sizeInMm), 'Size in mm', 50), boxStyle, processSide, boardDirection, referenceId: optionalText(pick('referenceId', sob.referenceId), 'Reference', 50),
-      front, back, ...flags, bindingId, pestingId, otherOperations, comment: optionalText(pick('comment', sob.comment), 'Comment', 2000),
+      sizeInMm: optionalText(pick('sizeInMm', sob.sizeInMm), 'Size in mm', 50), boxStyle, labelType, processSide, boardDirection, referenceId: optionalText(pick('referenceId', sob.referenceId), 'Reference', 50),
+      front, back, ...flags, embossTypeIds: flags.emboss ? embossTypeIds : [], bindingId, pestingId, otherOperations, comment: optionalText(pick('comment', sob.comment), 'Comment', 2000),
     };
     const changes = diff(sob, { ...sob, ...after }, [...FIELDS]);
     if (!changes.length) return sob;
+    await this.checkAgainstMasters(ctx, order, sob, after);
+    // A process newly asked that is off the Process Master's list (owner 2026-11-26); one it asked before stays
+    const was = await this.offAsked(ctx, sob);
+    const off = (await this.offAsked(ctx, { ...sob, ...after })).filter((x) => !was.includes(x));
+    if (off.length) throw new DomainError(offWords(off, sob.number as string), 422);
     if (sob.status === 'complete') await this.assertMayChangeApproved(ctx, sob, input.reason, actor);
     await ctx.tx.update(salesOrderBookings).set({ ...after, updatedAt: new Date() }).where(eq(salesOrderBookings.id, id));
     await this.audit.record(ctx, { docType: SOB, docId: id, action: 'update', changes, reason: optionalText(input.reason, 'Reason') });
@@ -199,6 +266,11 @@ export class SobService {
     const why = typeof reason === 'string' ? reason.trim() : '';
     if (why.length < MIN_REASON) throw new DomainError(`${sob.number} is approved: say why it changes (at least 5 characters)`, 422);
     if (!actor) return;
+    // Owner 2026-11-21: a completed SOB is changed by who holds completedOrder_edit (never by a role's name)
+    const docOf = await this.docs.get(ctx, sob.id);
+    if (!can(actor, 'completedOrder_edit', { companyId: docOf.companyId, plantId: docOf.plantId })) {
+      throw new DomainError(`${sob.number} is complete: it is changed by who may change completed SOBs and ArtWorks (completedOrder_edit)`, 403);
+    }
     const steps = await this.workflow.stepsFor(ctx, sob.id);
     if (!steps.length) return;
     const doc = await this.docs.get(ctx, sob.id);
@@ -249,8 +321,17 @@ export class SobService {
    * Sent for approval once its process is said (SAP: the order is complete, nothing missing): which side is processed,
    * and a processed side prints something. With no approval rule it is approved at once
    */
+  /** The built-in processes the SOB asks that are off the Process Master's list (operationsAsked's `off`) */
+  private async offAsked(ctx: Ctx, sob: { id: string; number: unknown; processSide: string | null; front: unknown; back: unknown }) {
+    const kinds = await this.opTypes.catalogue(ctx);
+    const process = { sobId: sob.id, sobNumber: String(sob.number ?? ''), processSide: sob.processSide, front: sob.front as never, back: sob.back as never, finishing: sob as unknown as Record<string, unknown> };
+    return operationsAsked({ paperCut: 1, sobs: [process] }, kinds).off;
+  }
+
   async submit(ctx: Ctx, id: string) {
     const { order, sob } = await this.locked(ctx, id);
+    const off = await this.offAsked(ctx, sob);
+    if (off.length) throw new DomainError(offWords(off, sob.number as string), 422);
     if (order.status !== 'complete') throw new DomainError(`${order.number} is ${order.status}: its SOB is completed while the order is complete`, 409);
     const missing = [];
     if (!sob.processSide) missing.push('the process side (front, back or both)');

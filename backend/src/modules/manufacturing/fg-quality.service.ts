@@ -5,6 +5,7 @@ import { MIN_REASON } from '../../core/documents/lifecycle';
 import { DomainError } from '../../core/domain-error';
 import { OrgService } from '../../core/org/org.service';
 import { localToday } from '../../common/local-dates';
+import { SettingsService } from '../../core/settings/settings.service';
 import { sortOf } from '../../common/list-sort';
 import type { Ctx } from '../../db/db.service';
 import {
@@ -19,8 +20,9 @@ export const FQC = 'FQC';
 
 /**
  * The checks a carton's final inspection asks when no check list covers its category (research_notes/…/
- * carton_qc_and_floor_ui.md: packing and final inspection), each judged by hand: pass, fail or not applicable. A QC check
- * list (Masters › QC Check Lists) replaces them for its categories
+ * carton_qc_and_floor_ui.md: packing and final inspection), each judged by hand: pass, fail or not applicable. Owner
+ * 2026-11-22: kept as Masters › QC Check Lists › "Standard final checks" (migration 0173, a list for every category);
+ * this list is only what a business with no final check list at all is asked
  */
 export const FG_CHECKS = [
   'Print and colour against the OK sheet',
@@ -53,9 +55,12 @@ const DEFAULT_PARAMS: QcParameter[] = FG_CHECKS.map((parameter) => ({ parameter,
  * plant's quarantine as blocked stock, still its order's, with a reason. One per receipt. Cancelled with a reason while
  * that stock is untouched: the pieces wait for their QC again
  */
+/** A setting (owner 2026-11-22): the one who made a Production Receipt may not decide its QC (off unless said) */
+export const FG_QC_NOT_BY_RECEIVER = 'manufacturing.fg_qc_not_by_receiver';
+
 @Injectable()
 export class FgQualityService {
-  constructor(private readonly docs: DocumentService, private readonly org: OrgService, private readonly ledger: StockLedgerService, private readonly lists: QcCheckListService) {}
+  constructor(private readonly docs: DocumentService, private readonly org: OrgService, private readonly ledger: StockLedgerService, private readonly lists: QcCheckListService, private readonly settings: SettingsService) {}
 
   /** The live check of a receipt (none: it waits for one) */
   async ofReceipt(ctx: Ctx, receiptId: string) {
@@ -90,13 +95,14 @@ export class FgQualityService {
         lineNo: x.l.lineNo, itemName: x.itemName, orderNumber: x.orderNumber, batch: x.l.batch, quantity: Number(x.l.quantity),
         checkList: list ? { id: list.id, name: list.name } : null,
         notApplicable: all.filter((p) => !applies(p)).map((p) => p.parameter),
-        checks: params.map((p) => ({ ...p, readings: p.numeric ? [] as number[] : null, value: null, manual: !p.numeric && !p.expected, result: 'pass' as const })),
+        checks: params.map((p) => ({ ...p, readings: p.numeric ? [] as number[] : null, value: null, // A check by hand starts unmarked (owner 2026-11-26: an untouched one was saved as Pass)
+        manual: !p.numeric && !p.expected, result: (!p.numeric && !p.expected ? undefined : 'pass') as 'pass' | undefined })),
       });
     }
     return {
       today: localToday(company.timeZone), receipt: { id: receiptId, number: r.number, status: r.status, jobId: r.r.cardId }, done: await this.ofReceipt(ctx, receiptId),
       lines: out,
-      checks: FG_CHECKS.map((parameter) => ({ parameter, result: 'pass' })),
+      checks: FG_CHECKS.map((parameter) => ({ parameter, result: undefined })),
       rejectReasons: await ctx.tx.select({ id: reasons.id, label: reasons.label }).from(reasons).where(and(eq(reasons.kind, 'qc_reject'), eq(reasons.status, 1))).orderBy(asc(reasons.label)),
     };
   }
@@ -109,6 +115,10 @@ export class FgQualityService {
     if (form.done) throw new DomainError(`${form.receipt.number} is already inspected on ${form.done.number}`, 409);
     if (!form.lines.length) throw new DomainError(`${form.receipt.number} has nothing waiting for its QC (its category skips it, or it received no pieces)`, 409);
     const [r] = await ctx.tx.select().from(productionReceipts).where(eq(productionReceipts.id, receiptId)).limit(1);
+    // Owner 2026-11-22 (a setting, off unless said): the one who received the pieces does not pass them
+    if (r.createdBy && r.createdBy === ctx.userId && (await this.settings.get<boolean>(ctx, FG_QC_NOT_BY_RECEIVER, { companyId: r.companyId, plantId: r.plantId })).value === true) {
+      throw new DomainError(`You received ${form.receipt.number}: its QC is made by someone else (setting: the receiver does not inspect)`, 403);
+    }
     const inspectionDate = String(input.inspectionDate || form.today).slice(0, 10);
     if (!/^\d{4}-\d{2}-\d{2}$/.test(inspectionDate) || inspectionDate > form.today || inspectionDate < r.receiptDate) throw new DomainError(`The inspection date is between the receipt (${r.receiptDate}) and today`, 422);
     // ERPNext: a sample of at least one piece, never more than was received

@@ -37,6 +37,8 @@ import { ToolsService } from '../masters/tools.service';
 import { OperationTypesService } from '../masters/operation-types.service';
 import { ProductsService } from '../masters/products.service';
 
+/** The setting (owner 2026-11-22): a Job Sheet's paper of another paper type than its orders' warns, or stops its completion */
+export const PAPER_TYPE_MATCH = 'production.paper_type_match';
 export interface JobSheetBatchInput { batchId?: string; ups?: number; productionQty?: number }
 export interface JobSheetRowInput {
   artworkId?: string; ups?: number; productionQty?: number; batches?: JobSheetBatchInput[];
@@ -469,6 +471,13 @@ export class JobSheetService {
     if (sheet.status === 'pending') await this.assertArtworksApproved(ctx, sheet, `${sheet.number} can't be completed`);
     if (sheet.sheetQuantity <= 0) throw new DomainError(`${sheet.number} has no printing sheets`, 422);
     const warnings = await this.checks(ctx, sheet);
+    // The paper against its orders' paper type (owner 2026-11-22): a warning, or refused when the setting says stop
+    const mismatched = await this.paperTypeMismatches(ctx, sheet.paperItemId, sheet.rows.map((r) => r.orderId));
+    if (mismatched.length) {
+      const rule = (await this.settings.get<string>(ctx, PAPER_TYPE_MATCH, { plantId: sheet.plantId })).value;
+      if (rule === 'stop') throw new DomainError(`${sheet.number} can't be completed: ${mismatched.join('; ')}. Choose a paper of that type (or change the setting)`, 422);
+      warnings.push(...mismatched);
+    }
     const unread = await this.unreadSidesOf(ctx, sheet);
     const why = optionalText(input.withoutPdfReason, 'The reason to complete it without the PDF');
     if (unread.length && (!why || why.length < MIN_REASON)) {
@@ -488,6 +497,20 @@ export class JobSheetService {
       if (order.productId) await this.products.learnSpecs(ctx, order.productId, { ups: r.ups }, sheet.number as string);
     }
     return this.get(ctx, id);
+  }
+
+  /**
+   * The orders whose paper type is not the paper's (owner 2026-11-22: a paper item has its Paper Type), in words; none
+   * when the paper has no type yet or the order names none
+   */
+  async paperTypeMismatches(ctx: Ctx, paperItemId: string, orderIds: string[]): Promise<string[]> {
+    if (!orderIds.length) return [];
+    const rows = (await ctx.tx.execute<{ number: string; order_type: string; paper_type: string; paper: string }>(sql`
+      select od.number, opt.name as order_type, ppt.name as paper_type, i.name as paper
+      from orders_received o join documents od on od.id = o.id join paper_types opt on opt.id = o.paper_type_id
+      join items i on i.id = ${paperItemId} join paper_types ppt on ppt.id = (i.attributes->>'paperTypeId')::uuid
+      where o.id in ${[...new Set(orderIds)]} and o.paper_type_id <> ppt.id order by od.number`)).rows;
+    return rows.map((r) => `${r.number} is for ${r.order_type}, but the paper ${r.paper} is ${r.paper_type}`);
   }
 
   /**
@@ -738,6 +761,7 @@ export class JobSheetService {
       const sob = await this.docs.get(ctx, r.sobId);
       const order = await this.orders.get(ctx, r.orderId);
       if (doc.status === 'pending' && order.status === ORDER_CLOSED) warnings.push(`${order.number} is closed (fully dispatched)`);
+      if (doc.status === 'pending') warnings.push(...await this.paperTypeMismatches(ctx, h.paperItemId, [r.orderId]));
       // Pending after every sheet not cancelled, this one included (what is left to plan)
       const counts = doc.status === 'cancelled' ? null : { productionQty: r.productionQty, completedQty: r.completedQty };
       const elsewhere = await this.plannedElsewhere(ctx, r.orderId, id);

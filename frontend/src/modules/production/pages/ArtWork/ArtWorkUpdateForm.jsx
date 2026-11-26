@@ -1,7 +1,11 @@
 import { artWorkService } from "../../../../api/services";
+import { useMayEditCompleted } from "../../../../shared/roleRules";
+import { isDesignerUser, useDesignerChoice } from "../../../../shared/roleRules";
 import apiClient from "../../../../api/client";
 import { useState, useRef, useMemo, Fragment, useEffect } from "react";
 import { useMultipleDropdowns } from "../../../../hooks/useDropdownData";
+import useReasons from "../../../../hooks/useReasons";
+import useOptionNames from "../../../../hooks/useOptionNames";
 import { useFormData } from "../../../../hooks/useFormData";
 import { useFormSubmit } from "../../../../hooks/useFormSubmit";
 import { Helmet } from "react-helmet";
@@ -134,17 +138,10 @@ export default function ArtWorkUpdateForm({ id: propId, isReadOnly = false, onCl
     errors, setErrors,
     showSuccess, showError,
   } = useFormState({ propId, isReadOnly });
-  const { user, isSuperAdmin } = useUser();
+  const { user } = useUser();
 
-  const isAdminOrSuperAdmin = useMemo(() => {
-    if (isSuperAdmin) return true;
-    if (!user || !user.roles) return false;
-    const userRoles = Array.isArray(user.roles) ? user.roles : [user.roles];
-    return userRoles.some((role) => {
-      const roleName = typeof role === "object" ? role?.roleName : role;
-      return String(roleName || "").toLowerCase().includes("admin");
-    });
-  }, [user, isSuperAdmin]);
+  // Owner 2026-11-21: a completed document is changed by who holds completedOrder_edit (never a role's name)
+  const isAdminOrSuperAdmin = useMayEditCompleted("order");
 
   // Image preview modal
   const { isOpen: isImageOpen, onOpen: onImageOpen, onClose: onImageClose } = useDisclosure();
@@ -177,14 +174,18 @@ export default function ArtWorkUpdateForm({ id: propId, isReadOnly = false, onCl
     allUsers = [],
   } = dropdowns;
 
+  // Owner 2026-11-21: designers as the server marks them; a designer without designer_chooseAny chooses only themselves
+
+  const chooseAnyDesigner = useDesignerChoice();
+
   // Filter users to only designers, and if a designer is logged in, only show themselves
   const users = useMemo(() => {
-    const allDesigners = allUsers.filter((u) => u.roles?.some((r) => r.roleName === "Designer"));
-    if (!isReadOnly && user && user.roles?.some((r) => r.roleName === "Designer")) {
+    const allDesigners = allUsers.filter(isDesignerUser);
+    if (!isReadOnly && user && !chooseAnyDesigner && allUsers.some((u) => u.isDesigner && u._id === user._id)) {
       return allDesigners.filter((u) => u._id === user._id || u.name === user.name);
     }
     return allDesigners;
-  }, [allUsers, user, isReadOnly]);
+  }, [allUsers, user, isReadOnly, chooseAnyDesigner]);
 
   // Process paper types (dedupe and sort) - fully dynamic from API
   const paperTypes = useMemo(() => {
@@ -250,6 +251,8 @@ export default function ArtWorkUpdateForm({ id: propId, isReadOnly = false, onCl
     },
     versions: [],
     reminders: [],
+    // How many reminders a version may get (the server's, setting artwork.max_reminders)
+    maxReminders: 0,
     reminderLogs: [],
     cancellationLogs: [],
   });
@@ -271,7 +274,7 @@ export default function ArtWorkUpdateForm({ id: propId, isReadOnly = false, onCl
       : (artWork.reminders || []).filter((r) => !r.versionNumber);
 
     let activeNum = null;
-    for (let n = 1; n <= 5; n++) {
+    for (let n = 1; n <= (artWork.maxReminders || 0); n++) {
       const remEntry = activeRemindersList.find(r => r.reminderNumber === n);
       if (!remEntry || remEntry.status !== "Sent") {
         activeNum = n;
@@ -343,34 +346,22 @@ export default function ArtWorkUpdateForm({ id: propId, isReadOnly = false, onCl
     return true;
   }, [artWork?.artWorkStatus, isAdminOrSuperAdmin, effectiveIsReadOnly]);
 
-  const REASON_OPTIONS = [
-    { value: "Wrong Artwork", label: "Wrong Artwork" },
-    { value: "Batch number Update", label: "Batch number Update" },
-    { value: "Size Change", label: "Size Change" },
-    { value: "Text Matter corrction", label: "Text Matter corrction" },
-    { value: "Other", label: "Other" },
-  ];
+  // Why the ArtWork is corrected: Master › Reasons › ArtWork change (owner 2026-11-21: never typed here)
+  const artworkReasons = useReasons("artwork_change");
+  const REASON_OPTIONS = artworkReasons.options;
+  const reasonNoteNeeded = (r) => !!artworkReasons.find(r)?.needsNote;
 
   const artworkSrc = useStoredFile(artWork.artworkImage);
 
-  const NVZ_OPTIONS = [
-    { value: "No", label: "No" },
-    { value: "Batch No", label: "Batch No" },
-    { value: "Side Pesting", label: "Side Pesting" },
-    { value: "Bottom Pesting", label: "Bottom Pesting" },
-    { value: "Flap Overseal", label: "Flap Overseal" },
-    { value: "Other", label: "Other" },
-  ];
+  // The NVZ: "No" (none), the areas of Master › Process Options › NVZ area (owner 2026-11-21: never typed here; those the
+  // ArtWork already has kept), "Other" (typed)
+  const nvzAreas = useOptionNames("/nvz-area", (artWork?.nvz || []).filter((v) => v !== "No" && v !== "Other"));
+  const NVZ_OPTIONS = ["No", ...nvzAreas, "Other"].map((v) => ({ value: v, label: v }));
 
   const isRepeatJob = useMemo(() => {
+    // Owner 2026-11-21: a repeat is the order's own artwork kind (New / Repeat), never a word in its order mode's name
     const artWorkVal = String(artWork?.artWork || "").toLowerCase();
     if (artWorkVal === "repeat") return true;
-
-    const modeVal = String(artWork?.orderMode || "").toLowerCase();
-    if (modeVal === "repeat" || modeVal.includes("repeat")) return true;
-
-    const labelVal = String(artWork?.orderModeLabel || artWork?.orderMode?.name || "").toLowerCase();
-    if (labelVal.includes("repeat")) return true;
 
     // Any existing record whose Artwork Number is unchanged from initial loaded record is allowed
     const initialNum = String(initialArtWork?.artWorkNumber || "").trim().toLowerCase();
@@ -500,7 +491,7 @@ export default function ArtWorkUpdateForm({ id: propId, isReadOnly = false, onCl
   };
 
   /**
-   * Handle sending a Reminder (1 to 5)
+   * Handle sending a Reminder (1 to the factory's most, setting artwork.max_reminders)
    */
   const handleSendReminder = async (reminderNumber) => {
     if (!id) return;
@@ -558,6 +549,7 @@ export default function ArtWorkUpdateForm({ id: propId, isReadOnly = false, onCl
           setArtWork((prev) => ({
             ...prev,
             reminders: updatedData.reminders || prev.reminders,
+            maxReminders: updatedData.maxReminders ?? prev.maxReminders,
             reminderLogs: updatedData.reminderLogs || prev.reminderLogs,
             versions: updatedData.versions || prev.versions,
             cancellationLogs: updatedData.cancellationLogs || prev.cancellationLogs,
@@ -934,6 +926,7 @@ export default function ArtWorkUpdateForm({ id: propId, isReadOnly = false, onCl
         clientArtWorkNumber: fetched.clientArtWorkNumber || "",
         sendForApproval: normalizeSendForApproval(fetched.sendForApproval),
         reminders: fetched.reminders || [],
+        maxReminders: fetched.maxReminders ?? 0,
         reminderLogs: fetched.reminderLogs || [],
         correctionInformation: ensureCorrectionInfo(
           fetched.correctionInformation
@@ -1133,7 +1126,7 @@ export default function ArtWorkUpdateForm({ id: propId, isReadOnly = false, onCl
         if (reasons.length === 0) {
           error.reason = "Reason is required.";
         } else if (
-          reasons.includes("Other") &&
+          reasons.some(reasonNoteNeeded) &&
           (!info.otherReason || String(info.otherReason).trim() === "")
         ) {
           error.reason = "Please specify the other reason.";
@@ -1232,6 +1225,7 @@ export default function ArtWorkUpdateForm({ id: propId, isReadOnly = false, onCl
       },
       versions: data.versions || [],
       reminders: data.reminders || [],
+      maxReminders: data.maxReminders ?? 0,
       reminderLogs: data.reminderLogs || [],
       cancellationLogs: data.cancellationLogs || [],
       correctionInformation: {
@@ -2085,7 +2079,7 @@ export default function ArtWorkUpdateForm({ id: propId, isReadOnly = false, onCl
                         const isReminderDisabledByDecision = isDecisionMadeOnCurrentVersion || artWork.artWorkStatus !== "approval_pending";
 
                         let activeReminderNum = null;
-                        for (let n = 1; n <= 5; n++) {
+                        for (let n = 1; n <= (artWork.maxReminders || 0); n++) {
                           const rem = activeRemindersList.find(r => r.reminderNumber === n);
                           if (!rem || rem.status !== "Sent") {
                             activeReminderNum = n;
@@ -2124,7 +2118,7 @@ export default function ArtWorkUpdateForm({ id: propId, isReadOnly = false, onCl
                               isDisabled={effectiveIsReadOnly || allRemindersSent || isReminderDisabledByDecision}
                               onChange={(e) => setSelectedReminderNum(Number(e.target.value))}
                             >
-                              {[1, 2, 3, 4, 5].map((n) => {
+                              {Array.from({ length: artWork.maxReminders || 0 }, (_, i) => i + 1).map((n) => {
                                 const remEntry = activeRemindersList.find(r => r.reminderNumber === n);
                                 const isSent = remEntry?.status === "Sent";
                                 const isOptionDisabled = isSent || (activeReminderNum !== null && n !== activeReminderNum) || allRemindersSent || isReminderDisabledByDecision;
@@ -2517,7 +2511,7 @@ export default function ArtWorkUpdateForm({ id: propId, isReadOnly = false, onCl
                                         const currentNum = String(artWork?.artWorkNumber || "").trim().toUpperCase();
                                         const inputNum = String(artWorkNumber || artWork?.artWorkNumber || "").trim().toUpperCase();
                                         const isUnchanged = currentNum !== "" && inputNum === currentNum;
-                                        const isRepeatJob = isUnchanged || artWork?.artWork === 'repeat' || artWork?.orderMode === 'repeat' || String(artWork?.orderModeLabel || artWork?.orderMode?.name || "").toLowerCase().includes("repeat");
+                                        const isRepeatJob = isUnchanged || artWork?.artWork === 'repeat';
                                         const exists = isRepeatJob ? false : await artWorkService.checkArtWorkNumberExists(artWorkNumber, id, isRepeatJob);
                                         if (exists) {
                                           setArtWorkNumberExists(true);
@@ -2553,6 +2547,7 @@ export default function ArtWorkUpdateForm({ id: propId, isReadOnly = false, onCl
                                               currentVersion: updated.currentVersion || prev.currentVersion,
                                               versions: updated.versions || prev.versions,
                                               reminders: updated.reminders || prev.reminders,
+                                              maxReminders: updated.maxReminders ?? prev.maxReminders,
                                               reminderLogs: updated.reminderLogs || prev.reminderLogs,
                                               cancellationLogs: updated.cancellationLogs || prev.cancellationLogs,
                                               artWorkStatus: updated.artWorkStatus || "approval_pending",
@@ -2847,7 +2842,7 @@ export default function ArtWorkUpdateForm({ id: propId, isReadOnly = false, onCl
                         const reminderDesigner =
                           remLog.designerName ||
                           remLog.actualDesignerName ||
-                          (remLog.reminderNumber === 5 && artWork.sendForApproval?.designerName ? artWork.sendForApproval.designerName : null) ||
+                          (remLog.reminderNumber === artWork.maxReminders && artWork.sendForApproval?.designerName ? artWork.sendForApproval.designerName : null) ||
                           v.actualDesignerName ||
                           v.designerName ||
                           remLog.sentBy;
@@ -3047,7 +3042,7 @@ export default function ArtWorkUpdateForm({ id: propId, isReadOnly = false, onCl
                           {log.cancelledAt ? formatDateTimeForDisplay(log.cancelledAt) : "-"}
                         </Td>
                         <Td fontSize="xs" fontWeight="medium">
-                          {log.cancelledBy?.name || log.cancelledBy?.email || "Admin"}
+                          {log.cancelledBy?.name || log.cancelledBy?.email || "Unknown"}
                         </Td>
                         <Td>
                           {isFromApproved ? (
@@ -3292,8 +3287,8 @@ export default function ArtWorkUpdateForm({ id: propId, isReadOnly = false, onCl
                                 const nextString = selected.join(", ");
                                 const updates = { reason: nextString };
 
-                                // If "Other" is DESELECTED, clear the custom text
-                                if (!selected.includes("Other")) {
+                                // A reason needing a note DESELECTED: clear the custom text
+                                if (!selected.some(reasonNoteNeeded)) {
                                   updates.otherReason = "";
                                 }
 
@@ -3316,7 +3311,7 @@ export default function ArtWorkUpdateForm({ id: propId, isReadOnly = false, onCl
                               }}
                             />
                             <Box>
-                              {info.reason && info.reason.split(", ").includes("Other") ? (
+                              {info.reason && info.reason.split(", ").some(reasonNoteNeeded) ? (
                                 <Box mt={2}>
                                   <CustomInput
                                     as="textarea"

@@ -25,7 +25,18 @@ export interface TraceLine {
   batch: string; kind: TraceKind; quantity: number; firstOn: string; lastOn: string; document: TraceDoc | null;
   purchaseOrder: TraceDoc | null; supplier: { id: string; name: string } | null; supplierBatch: string | null;
   requisition: TraceDoc | null; job: TraceDoc | null; otherBatch: string | null; otherStockType: string | null;
+  /** Finished goods: the order they are made for; a delivery: its customer and challan */
+  order: TraceDoc | null; client: { id: string; name: string } | null; challanNo: string | null;
 }
+/** What a job made (its finished goods batches, for their orders) and where they went (dispatches to customers) */
+export interface JobOutput {
+  job: TraceDoc;
+  made: { itemId: string; itemName: string; batch: string; quantity: number; order: TraceDoc | null }[];
+  dispatched: { itemId: string; itemName: string; batch: string; quantity: number; dispatch: TraceDoc; challanNo: string | null; challanDate: string | null; client: { id: string; name: string } | null; order: TraceDoc | null }[];
+}
+
+/** Movements that take store stock into a job's (or a job worker's for the job) and back: the job is the other leg's */
+const JOB_TRANSFERS = ['issue_to_job', 'return_from_job', 'supply_to_job_worker', 'supplied_back_to_store', 'to_rework', 'from_rework'];
 export interface TraceBatch {
   batch: string; level: number; record: { expiryDate: string | null; status: string; follows: string | null } | null;
   cameFrom: TraceLine[]; wentTo: TraceLine[]; now: { storageLocationId: string; location: string; plantId: string; stockType: string; quantity: number }[];
@@ -41,8 +52,13 @@ type Row = Record<string, string | null>;
  * turn), where it went (material issues to MRs and their Job Cards, net of what came back; returns to the supplier;
  * scrap; count differences; the batches it was moved into, and theirs in turn), what is left and where, and its own
  * check (in − out = now). A cancelled posting and its reversal cancel each other. Moves inside the batch (bin to bin,
- * into blocked stock) are its movements, not where it went. Backward from a job: the batches its MRs were issued and
- * where each came from. Only the plants where the user holds the right; it never writes.
+ * into blocked stock) are its movements, not where it went. Owner 2026-11-22 (the ERPNext check: batch traceability
+ * through the Manufacture entry): a batch taken by a job (issued to its work in process, used at an Operation Card's
+ * entry, supplied to its job worker) names the job, and what that job made (its finished goods batches, for their
+ * orders) and where they went (each dispatch, its challan and customer); a finished goods batch (its order's stock) is
+ * traced too: made by its job, reworked, delivered. Backward from a job: the batches it took (its MRs' issues, its work
+ * in process, its floor stock, its job worker's supply) and where each came from, and what it made. Only the plants
+ * where the user holds the right; it never writes.
  */
 @Injectable()
 export class BatchTraceService {
@@ -116,7 +132,7 @@ export class BatchTraceService {
       ctx.tx.execute<Row>(sql`select grn_id, batch, supplier_batch from grn_lines where item_id = ${item.id} and batch in ${names} and supplier_batch <> ''`),
       ctx.tx.execute<Row>(sql`
         select b.batch, b.storage_location_id, l.name as location, b.plant_id, b.stock_type, b.quantity from stock_balances b join storage_locations l on l.id = b.storage_location_id
-        where b.item_id = ${item.id} and b.batch in ${names} and b.special_stock = '' and b.quantity > 0 ${this.scoped(scope, sql`b.company_id`, sql`b.plant_id`)}
+        where b.item_id = ${item.id} and b.batch in ${names} and b.special_stock in ('', 'order') and b.quantity > 0 ${this.scoped(scope, sql`b.company_id`, sql`b.plant_id`)}
         order by l.name, b.stock_type`),
     ]);
     const recordOf = new Map(records.rows.map((r) => [r.batch as string, { expiryDate: r.root_expiry, status: (r.root_status ?? r.status) as string, follows: r.follows }]));
@@ -131,9 +147,11 @@ export class BatchTraceService {
       return { batch: name, level: f.level, record: recordOf.get(name) ?? null, cameFrom, wentTo, now, totals: { ...totals, matches: q3(totals.in - totals.out) === totals.now } };
     }).sort((a, b) => a.level - b.level || a.batch.localeCompare(b.batch));
 
+    // The jobs the batch went into (or came from): what each made and where it went
+    const jobIds = [...new Set(traced.flatMap((b) => [...b.cameFrom, ...b.wentTo]).map((l) => l.job?.id).filter(Boolean))] as string[];
     return {
       item: { id: item.id, name: item.name, itemType: item.itemType, uom: item.uom }, batch,
-      batches: traced, cut,
+      batches: traced, cut, jobs: await this.outputOf(ctx, scope, jobIds),
       movements: first.map((r) => ({
         id: r.id as string, at: r.moment, postingDate: r.posting_date, movementType: r.movement_type, stockType: r.stock_type, quantity: Number(r.quantity),
         storageLocationId: r.storage_location_id, location: r.location, document: r.matdoc_id ? { id: r.matdoc_id, type: 'MATDOC', number: r.matdoc_number } : null,
@@ -147,15 +165,25 @@ export class BatchTraceService {
   async job(ctx: Ctx, scope: DataScope, jobDocId: string) {
     const [job] = (await ctx.tx.execute<Row>(sql`select id, doc_type, number, company_id, plant_id from documents where id = ${jobDocId}`)).rows;
     if (!job) throw new DomainError('Job not found', 404);
+    // What it took out of the stores: its MRs' issues, its work in process (issued, returned), its floor stock used at
+    // its Operation Cards' entries, what its job worker was supplied (net of what came back)
     const used = await ctx.tx.execute<Row>(sql`
-      select m.item_id, i.name as item_name, i.item_type, i.stock_uom as uom, m.batch, -sum(m.quantity) as quantity, string_agg(distinct mrd.number, ', ') as mrs
+      select m.item_id, i.name as item_name, i.item_type, i.stock_uom as uom, m.batch, -sum(m.quantity) as quantity, string_agg(distinct coalesce(mrd.number, rd.number), ', ') as mrs
       from stock_movements m join items i on i.id = m.item_id
       join material_documents md on md.id = m.material_doc_id
       left join material_documents om on om.id = md.reversal_of
-      left join material_issues mi on mi.id = coalesce(om.reference_doc_id, md.reference_doc_id)
-      join material_requisitions mr on mr.id = coalesce(mi.mr_id, coalesce(om.reference_doc_id, md.reference_doc_id))
-      join documents mrd on mrd.id = mr.id
-      where mr.job_doc_id = ${job.id} and m.movement_type in ('issue', 'issue_return') and m.special_stock = '' ${this.scoped(scope, sql`m.company_id`, sql`m.plant_id`)}
+      left join documents rd on rd.id = coalesce(om.reference_doc_id, md.reference_doc_id)
+      left join material_issues mi on mi.id = rd.id
+      left join material_requisitions mr on mr.id = coalesce(mi.mr_id, rd.id)
+      left join documents mrd on mrd.id = mr.id
+      left join operation_cards oc on oc.id = rd.id
+      left join lateral (
+        select x.special_ref from stock_movements x
+        where m.movement_type in ${JOB_TRANSFERS} and x.material_doc_id = m.material_doc_id and x.item_id = m.item_id and x.movement_type = m.movement_type and x.quantity = -m.quantity and x.id <> m.id
+        order by abs(x.line_no - m.line_no) limit 1
+      ) p on true
+      where m.special_stock = '' and m.movement_type in ${['issue', 'issue_return', ...JOB_TRANSFERS]}
+        and coalesce(mr.job_doc_id, oc.card_id, p.special_ref) = ${job.id} ${this.scoped(scope, sql`m.company_id`, sql`m.plant_id`)}
       group by m.item_id, i.name, i.item_type, i.stock_uom, m.batch
       having sum(m.quantity) <> 0
       order by i.name, m.batch`);
@@ -164,7 +192,58 @@ export class BatchTraceService {
       const origin = u.batch ? (await this.trace(ctx, scope, u.item_id as string, u.batch)).batches.filter((b) => b.level <= 0).flatMap((b) => b.cameFrom.filter((l) => ['receipt', 'opening', 'production'].includes(l.kind))) : [];
       materials.push({ itemId: u.item_id as string, itemName: u.item_name as string, itemType: u.item_type as string, uom: u.uom as string, batch: u.batch || null, quantity: q3(Number(u.quantity)), requisitions: u.mrs, origin });
     }
-    return { job: { id: job.id as string, type: job.doc_type as string, number: job.number }, materials };
+    const [output] = await this.outputOf(ctx, scope, [job.id as string]);
+    return { job: { id: job.id as string, type: job.doc_type as string, number: job.number }, materials, made: output?.made ?? [], dispatched: output?.dispatched ?? [] };
+  }
+
+  /** What each job made (its production receipts' finished goods, net of cancels) and where those batches went (dispatches) */
+  private async outputOf(ctx: Ctx, scope: DataScope, jobIds: string[]): Promise<JobOutput[]> {
+    if (!jobIds.length) return [];
+    const [jobs, made] = await Promise.all([
+      ctx.tx.execute<Row>(sql`select id, doc_type, number from documents where id in ${jobIds}`),
+      ctx.tx.execute<Row>(sql`
+        select pr.card_id, m.item_id, i.name as item_name, m.batch, m.special_ref as order_id, od.number as order_number, od.doc_type as order_type, sum(m.quantity) as quantity
+        from stock_movements m join items i on i.id = m.item_id
+        join material_documents md on md.id = m.material_doc_id
+        left join material_documents om on om.id = md.reversal_of
+        join production_receipts pr on pr.id = coalesce(om.reference_doc_id, md.reference_doc_id)
+        left join documents od on od.id = m.special_ref
+        where m.movement_type = 'production_receipt' and pr.card_id in ${jobIds} ${this.scoped(scope, sql`m.company_id`, sql`m.plant_id`)}
+        group by pr.card_id, m.item_id, i.name, m.batch, m.special_ref, od.number, od.doc_type
+        having sum(m.quantity) <> 0
+        order by i.name, m.batch`),
+    ]);
+    const lots = made.rows.map((r) => sql`(${r.item_id}::uuid, ${r.batch}::text, ${r.order_id}::uuid)`);
+    const sent = lots.length ? (await ctx.tx.execute<Row>(sql`
+      select m.item_id, i.name as item_name, m.batch, m.special_ref as order_id, od.number as order_number, od.doc_type as order_type,
+             dd.id as dispatch_id, dd.doc_type as dispatch_type, dd.number as dispatch_number, dsp.challan_no, dsp.challan_date::text as challan_date,
+             c.id as client_id, c.name as client_name, -sum(m.quantity) as quantity
+      from stock_movements m join items i on i.id = m.item_id
+      join material_documents md on md.id = m.material_doc_id
+      left join material_documents om on om.id = md.reversal_of
+      join dispatches dsp on dsp.id = coalesce(om.reference_doc_id, md.reference_doc_id)
+      join documents dd on dd.id = dsp.id
+      left join clients c on c.id = dsp.client_id
+      left join documents od on od.id = m.special_ref
+      where m.movement_type = 'delivery' and (m.item_id, m.batch, m.special_ref) in (${sql.join(lots, sql`, `)}) ${this.scoped(scope, sql`m.company_id`, sql`m.plant_id`)}
+      group by m.item_id, i.name, m.batch, m.special_ref, od.number, od.doc_type, dd.id, dd.doc_type, dd.number, dsp.challan_no, dsp.challan_date, c.id, c.name
+      having sum(m.quantity) <> 0
+      order by dsp.challan_date, dd.number`)).rows : [];
+    const orderOf = (r: Row): TraceDoc | null => (r.order_id ? { id: r.order_id, type: r.order_type as string, number: r.order_number } : null);
+    return jobs.rows.map((j) => {
+      const mine = made.rows.filter((r) => r.card_id === j.id);
+      const key = (r: Row) => `${r.item_id}|${r.batch}|${r.order_id}`;
+      const lotsOfJob = new Set(mine.map(key));
+      return {
+        job: { id: j.id as string, type: j.doc_type as string, number: j.number },
+        made: mine.map((r) => ({ itemId: r.item_id as string, itemName: r.item_name as string, batch: r.batch as string, quantity: q3(Number(r.quantity)), order: orderOf(r) })),
+        dispatched: sent.filter((r) => lotsOfJob.has(key(r))).map((r) => ({
+          itemId: r.item_id as string, itemName: r.item_name as string, batch: r.batch as string, quantity: q3(Number(r.quantity)),
+          dispatch: { id: r.dispatch_id as string, type: r.dispatch_type as string, number: r.dispatch_number }, challanNo: r.challan_no, challanDate: r.challan_date,
+          client: r.client_id ? { id: r.client_id as string, name: r.client_name as string } : null, order: orderOf(r),
+        })),
+      };
+    });
   }
 
   private scoped(scope: DataScope, companyId: SQL, plantId: SQL) {
@@ -172,7 +251,7 @@ export class BatchTraceService {
     return seen ? sql`and ${seen}` : sql``;
   }
 
-  /** Every posting of one batch of the item (all its stock types; its own stock, not a job's), with what it names */
+  /** Every posting of one batch of the item (all its stock types; its own stock or its order's finished goods, not a job's work in process), with what it names */
   private async batchRows(ctx: Ctx, scope: DataScope, itemId: string, batch: string) {
     const res = await ctx.tx.execute<Row>(sql`
       select m.id, m.movement_type, m.storage_location_id, sl.name as location, m.plant_id, m.batch, m.stock_type, m.quantity, m.moment, m.reversal_of,
@@ -180,7 +259,8 @@ export class BatchTraceService {
              rd.id as ref_id, rd.doc_type as ref_type, rd.number as ref_number,
              p.batch as pair_batch, p.stock_type as pair_stock_type, p.special_ref as pair_special_ref,
              g.id as grn_id, pod.id as po_id, pod.doc_type as po_type, pod.number as po_number, s.id as supplier_id, s.name as supplier_name,
-             mrd.id as mr_id, mrd.doc_type as mr_type, mrd.number as mr_number, jd.id as job_id, jd.doc_type as job_type, jd.number as job_number
+             mrd.id as mr_id, mrd.doc_type as mr_type, mrd.number as mr_number, jd.id as job_id, jd.doc_type as job_type, jd.number as job_number,
+             od.id as order_id, od.doc_type as order_type, od.number as order_number, dsp.challan_no, c.id as client_id, c.name as client_name
       from stock_movements m
       join material_documents md on md.id = m.material_doc_id
       join documents d on d.id = md.id
@@ -198,8 +278,13 @@ export class BatchTraceService {
       left join material_issues mi on mi.id = rd.id
       left join material_requisitions mr on mr.id = coalesce(mi.mr_id, rd.id)
       left join documents mrd on mrd.id = mr.id
-      left join documents jd on jd.id = coalesce(mr.job_doc_id, case when m.movement_type = 'issue_to_job' or m.movement_type = 'return_from_job' then p.special_ref end)
-      where m.item_id = ${itemId} and m.batch = ${batch} and m.special_stock = '' ${this.scoped(scope, sql`m.company_id`, sql`m.plant_id`)}
+      left join operation_cards oc on oc.id = rd.id
+      left join production_receipts pr on pr.id = rd.id
+      left join documents jd on jd.id = coalesce(mr.job_doc_id, oc.card_id, pr.card_id, case when m.movement_type in ${JOB_TRANSFERS} then p.special_ref end)
+      left join documents od on od.id = case when m.special_stock = 'order' then m.special_ref end
+      left join dispatches dsp on dsp.id = rd.id
+      left join clients c on c.id = dsp.client_id
+      where m.item_id = ${itemId} and m.batch = ${batch} and m.special_stock in ('', 'order') ${this.scoped(scope, sql`m.company_id`, sql`m.plant_id`)}
       order by m.moment, m.created_at, m.material_doc_id, m.line_no`);
     return res.rows;
   }
@@ -237,6 +322,8 @@ export class BatchTraceService {
         requisition: r.mr_id ? { id: r.mr_id, type: r.mr_type as string, number: r.mr_number } : null,
         job: r.job_id ? { id: r.job_id, type: r.job_type as string, number: r.job_number } : null,
         otherBatch: kind === 'from_batch' || kind === 'to_batch' ? r.pair_batch : null, otherStockType: kind === 'from_batch' || kind === 'to_batch' ? r.pair_stock_type : null,
+        order: r.order_id ? { id: r.order_id, type: r.order_type as string, number: r.order_number } : null,
+        client: r.client_id ? { id: r.client_id, name: r.client_name as string } : null, challanNo: r.challan_no ?? null,
       };
       line.signed += q;
       if ((r.posting_date as string) < line.firstOn) line.firstOn = r.posting_date as string;
@@ -267,8 +354,9 @@ const kindOf = (r: Row, batch: string, dir: number): TraceKind | null => {
     case 'delivery': return 'delivery';
     case 'adjustment_in': case 'receipt_count_more': return 'count_more';
     case 'adjustment_out': case 'receipt_count_less': return 'count_less';
-    case 'issue_to_job': return dir < 0 ? 'to_job' : null;
-    case 'return_from_job': return dir > 0 ? 'back_from_job' : null;
+    // Into a job's work in process (or its job worker's) and back: the store's leg (the finished goods' leg, a rework)
+    case 'issue_to_job': case 'supply_to_job_worker': case 'to_rework': return dir < 0 ? 'to_job' : null;
+    case 'return_from_job': case 'supplied_back_to_store': case 'from_rework': return dir > 0 ? 'back_from_job' : null;
     case 'transfer': return r.pair_batch && r.pair_batch !== batch ? (dir > 0 ? 'from_batch' : 'to_batch') : null;
     default: return null;
   }

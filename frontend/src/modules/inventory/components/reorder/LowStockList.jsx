@@ -21,10 +21,12 @@ import { getErrorMessage } from "../../../../api/query";
 import { useCustomToast } from "../../../../hooks/useCustomToast";
 import CustomSelect from "../../../../shared/components/forms/CustomSelect";
 import { formatNumber } from "../../../../shared/doc";
+import { companyTimeZone } from "../../../../utils/companyTime";
+import { useFormDefaults } from "../../../../hooks/useFormDefaults";
 
 const rowsOf = (res) => (Array.isArray(res?.data) ? res.data : res?.data?.data || []);
 const qty = (n, unit) => `${formatNumber(Number(n) || 0)} ${unit || ""}`.trim();
-const inDays = (n) => new Date(Date.now() + n * 864e5).toLocaleDateString("en-CA", { timeZone: "Asia/Kolkata" });
+const inDays = (n) => new Date(Date.now() + n * 864e5).toLocaleDateString("en-CA", { timeZone: companyTimeZone() });
 
 export default function LowStockList({ onBack }) {
   const navigate = useNavigate();
@@ -34,6 +36,8 @@ export default function LowStockList({ onBack }) {
   const [form, setForm] = useState(null);
   const [departments, setDepartments] = useState([]);
   const [busy, setBusy] = useState(false);
+  // The MR's required date: today plus a supplier's usual days (setting stock.default_lead_days; was a typed 7)
+  const formDefaults = useFormDefaults();
 
   useEffect(() => {
     let live = true;
@@ -78,7 +82,7 @@ export default function LowStockList({ onBack }) {
           <Text fontSize="sm" fontWeight="semibold">Low stock</Text>
           <Text fontSize="xs" color="gray.600">Bought for stock, not for a job: at its reorder level, or common stock (inks, glue) jobs need more of than there is</Text>
         </HStack>
-        <Button size="xs" colorScheme="blue" isDisabled={!chosen.length} onClick={() => setForm({ department: "", requiredDate: inDays(7), reason: "Low stock" })}>
+        <Button size="xs" colorScheme="blue" isDisabled={!chosen.length} onClick={() => setForm({ department: "", requiredDate: formDefaults?.leadDays != null ? inDays(formDefaults.leadDays) : "", reason: "Low stock" })}>
           {`Create MR for stock${chosen.length ? ` (${chosen.length})` : ""}`}
         </Button>
       </HStack>

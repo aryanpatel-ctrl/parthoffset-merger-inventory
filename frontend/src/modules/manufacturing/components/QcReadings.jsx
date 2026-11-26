@@ -3,7 +3,7 @@ import { IndicatorPill } from "../../../shared/erp";
 import { judgeRow } from "./qcRules";
 
 const field = { size: "sm", bg: "bg.subtle", border: "1px solid", borderColor: "border.default" };
-const PILL = { pass: ["Pass", "green"], fail: ["Fail", "red"], na: ["Not applicable", "gray"] };
+const PILL = { pass: ["Pass", "green"], fail: ["Fail", "red"], na: ["Not applicable", "gray"], todo: ["Not checked", "orange"] };
 
 /**
  * A check's readings (ERPNext: the Quality Inspection's readings table): each parameter with what it asks; a number's
@@ -15,7 +15,8 @@ export default function QcReadings({ rows, onChange, testId }) {
   return (
     <Box data-testid={testId} border="1px solid" borderColor="border.default" borderRadius="md">
       {rows.map((r, i) => {
-        const result = judgeRow(r);
+        // A check by hand starts unmarked (owner 2026-11-26): never a Pass nobody gave
+        const result = r.manual && !r.result ? "todo" : judgeRow(r);
         const readings = r.readings ?? [];
         const boxes = Math.min(10, Math.max(3, readings.filter((x) => x !== "").length + 1));
         return (
@@ -26,7 +27,7 @@ export default function QcReadings({ rows, onChange, testId }) {
             </Box>
             <Flex gap={2} wrap="wrap">
               {r.manual ? (
-                <Select {...field} w="11rem" value={r.result || "pass"} onChange={(e) => set(i, { result: e.target.value })} aria-label={`Result: ${r.parameter}`}>
+                <Select {...field} w="11rem" value={r.result || ""} placeholder="Choose" onChange={(e) => set(i, { result: e.target.value || null })} aria-label={`Result: ${r.parameter}`}>
                   <option value="pass">Pass</option><option value="fail">Fail</option><option value="na">Not applicable</option>
                 </Select>
               ) : r.numeric ? Array.from({ length: boxes }, (_, k) => (

@@ -135,3 +135,12 @@ export const CompatController = (path = '') => applyDecorators(
 /** A success answer: { status: true, message, data } (data left out when undefined, as the current app) */
 export const oldOk = <T>(message: string, data?: T) => (data === undefined ? { status: true as const, message } : { status: true as const, message, data });
 
+
+/**
+ * An approver's decision as a body sends it: approve or reject only (owner 2026-11-22: any other word used to approve,
+ * so a mistyped decision approved in silence)
+ */
+export const decisionOf = (value: unknown): 'approve' | 'reject' => {
+  if (value === 'approve' || value === 'reject') return value;
+  throw new CompatError(400, 'The decision is approve or reject');
+};

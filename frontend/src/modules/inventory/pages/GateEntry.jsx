@@ -25,7 +25,9 @@ export default function GateEntry() {
     { name: "Gate Entry", value: "gateEntryNumber", render: (row) => row.gateEntryNumber },
     { name: "In at", value: "gateInAt", render: (row) => (row.gateInAt ? new Date(row.gateInAt).toLocaleString("en-IN", { dateStyle: "medium", timeStyle: "short" }) : "—") },
     { name: "Supplier", render: (row) => supplierNameOf(row) || "—" },
-    { name: "PO", render: (row) => (row.unordered ? <Badge colorScheme="red" fontSize="xs">Unordered</Badge> : row.purchaseOrder?.poNumber || "—") },
+    { name: "PO", render: (row) => (row.unordered ? <Badge colorScheme="red" fontSize="xs">Unordered</Badge> : (
+      <>{row.purchaseOrder?.poNumber || "—"}{row.stranded && <Badge ml={1} colorScheme="orange" fontSize="xs" title={row.stranded} data-testid="gate-stranded-row">Nothing left on PO</Badge>}</>
+    )) },
     { name: "Vehicle / Challan", render: (row) => <Text fontSize="sm">{row.vehicleNumber || "—"} · {row.challanNumber || "—"}</Text> },
     { name: "GRN", render: (row) => row.grn?.grnNumber || "—" },
     { name: "Status", value: "entryStatus", render: (row) => { const [c, l] = GATE_STATUS[row.entryStatus] || ["gray", row.entryStatus]; return <Badge colorScheme={c} fontSize="xs">{l}</Badge>; } },

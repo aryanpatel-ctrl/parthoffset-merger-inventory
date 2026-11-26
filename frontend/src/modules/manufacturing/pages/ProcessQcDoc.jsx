@@ -41,7 +41,8 @@ export default function ProcessQcDoc() {
   const jobId = q.job._id ?? q.job.id;
   const failedRows = (q.checks ?? []).filter((c) => c.result === "fail");
   const cancelled = q.status === "cancelled";
-  const mayUpdate = hasPermission("jobcardgenerate_update") && !cancelled;
+  // Its own right (owner 2026-11-22: apart from entering production)
+  const mayUpdate = hasPermission("processQc_decide") && !cancelled;
   const cancel = async (reason) => {
     await act(() => apiClient.post(`/process-quality-checks/${id}/cancel`, { reason }), `${q.number} is cancelled`, "Not cancelled", { rethrow: true });
     setCancelling(false);

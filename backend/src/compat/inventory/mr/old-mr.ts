@@ -1,3 +1,4 @@
+import { APPROVED_LESS } from '../../../modules/stock/domain/mr-rules';
 import { inWholePacks } from '../../../modules/masters/domain/item-types';
 import { isStockComplete, LineFigures, MrType } from '../../../modules/stock/domain/mr-rules';
 import type { StockProjection } from '../../../modules/stock/domain/reorder-rules';
@@ -96,7 +97,8 @@ export const oldReview = (l: PlatformMrLine, personOf: PersonOf): Row => {
     decision: l.decision === 'held' ? 'hold' : l.decision,
     ...(cut ? { approvedQty: inLineUnit(l, l.approvedQty) } : {}),
     askedQty: l.entryQuantity,
-    ...(l.decisionReason ? { reason: l.decisionReason } : {}),
+    // Approved for less (owner 2026-11-23): the reviewer's words, without the platform's marker
+    ...(l.decisionReason ? { reason: l.decisionReason.startsWith(APPROVED_LESS) ? l.decisionReason.slice(APPROVED_LESS.length).trim() : l.decisionReason } : {}),
     by: personOf(l.decidedBy),
     at: iso(l.decidedAt),
     ...(l.decision === 'rejected'
@@ -137,15 +139,20 @@ export const oldMrLine = (l: PlatformMrLine, index: number, c: LineContext) => {
     ...(f ? { availableStock: inLineUnit(l, f.available), comingQty: inLineUnit(l, f.coming), comingOn: f.comingOn, onBuyingList: inLineUnit(l, f.onBuyingList) } : {}),
     // A Job Card's MR waiting for its review: an approved item its Job Card now asks more of waits for a decision on the
     // extra, its approved part still held (owner 2026-11-11)
-    review: c.systemDemand && c.mrStatus === 'pending_approval' && l.decision === 'approved' && l.approvedQty !== null && l.approvedQty < l.quantity - EPS && !(l.decisionReason ?? '').startsWith('Extra rejected:')
-      ? { decision: 'pending', previousReason: `Approved ${inLineUnit(l, l.approvedQty)} ${l.entryUom}; the Job Card now asks ${l.entryQuantity}` }
-      : oldReview(l, c.personOf),
+    review: c.systemDemand && ['pending_approval', 'approved'].includes(c.mrStatus) && l.decision === 'approved' && l.approvedQty !== null && l.approvedQty < l.quantity - EPS && !(l.decisionReason ?? '').startsWith('Extra rejected:') && !(l.decisionReason ?? '').startsWith(APPROVED_LESS)
+      ? { decision: 'pending', jobCard: true, previousReason: `Approved ${inLineUnit(l, l.approvedQty)} ${l.entryUom}; the Job Card now asks ${l.entryQuantity}` }
+      // An item its Job Card added after the MR was approved (owner 2026-11-23: the MR stays approved, the item waits)
+      : c.systemDemand && c.mrStatus === 'approved' && l.decision === 'pending' && !l.alternativeOf && !/^(Sent back by the buyer|Resubmitted)/.test(l.decisionReason ?? '')
+        ? { decision: 'pending', jobCard: true, previousReason: 'Added on the Job Card after the MR was approved' }
+        : oldReview(l, c.personOf),
     rejectionLog: l.rejectionLog.map((e) => ({ event: e.event, at: iso(e.at), by: c.personOf(e.by), ...(e.reason ? { reason: e.reason } : {}) })),
     rfqSendPending: sendPendingOf(l, c.mrStatus, f),
     rfqSentAt: iso(l.sentForRfqAt),
     stockAtReview: oldStockAtReview(l),
     remarks: '',
     parentLineId: L(l.parentLineId),
+    // Another paper taken for that line (owner 2026-11-23): it follows that line's decision, never decided on its own
+    alternativeOf: L((l as { alternativeOf?: string | null }).alternativeOf ?? null),
   };
 };
 
@@ -615,7 +622,8 @@ export const decisionCounts = (decisions: { decision: string }[]) => ({
 export const reviewLinesMessage = (outcome: string, counts: { approved: number; hold: number; rejected: number }, shortItems: number) => {
   const parts = [counts.approved && `${counts.approved} approved`, counts.hold && `${counts.hold} on hold`, counts.rejected && `${counts.rejected} rejected`].filter(Boolean).join(', ');
   if (outcome === 'approved') return `Material requisition approved (${parts}).${shortItems ? ` ${shortItems} item(s) are short in stock: send them for RFQ in step 3 (Approved).` : ''}`;
-  if (outcome === 'held') return `Every item is on hold: the MR stays in review until they are released (${parts}).`;
+  // Some approved and some on hold (2026-11-26: it said "Every item is on hold" with 6 of 7 approved)
+  if (outcome === 'held') return counts.approved ? `${parts}: the MR stays in review until the items on hold are decided; the approved items hold their stock now.` : `Every item is on hold: the MR stays in review until they are released (${parts}).`;
   if (outcome === 'rejected') return 'Every item was rejected: the MR went back to the requester.';
   // A Job Card's MR with an item rejected goes back for its Job Card to be corrected; its approved items stay held
   if (outcome === 'sent_back') return `${parts}: the MR went back for its Job Card to be corrected; the approved items are held.`;

@@ -1,4 +1,5 @@
 import { productService, categoryService, clientService } from "../../../../api/services";
+import { findCategory, isThreeDimensional } from "../../../../shared/categoryRules";
 import { Fragment, useEffect, useState, useRef } from "react";
 import { Helmet } from "react-helmet";
 import FormLayout from "../../../../Admin/layouts/FormLayout";
@@ -20,6 +21,7 @@ import { useFormValidation } from "../../../../hooks/useFormValidation";
 import { clearCacheByEndpoint } from "../../../../hooks/useDropdownData";
 import { required, maxLength, noEmoji } from "../../../../utils/validationRules";
 import CreatedInfoFields from "../../../../shared/components/forms/CreatedInfoFields";
+import useOptionNames from "../../../../hooks/useOptionNames";
  
  
 export default function ProductUpdateForm({ id: propId, isReadOnly = false, onClose }) {
@@ -52,13 +54,10 @@ export default function ProductUpdateForm({ id: propId, isReadOnly = false, onCl
   const normalizeId = (field) => (field && typeof field === "object" && field._id ? field._id : field);
   const normalizeName = (v) => (v || "").toLowerCase().replace(/\s+/g, " ").trim();
  
-  // How many parts a size has: the category's own setting (L x B, or L x B x H); older categories without one by name
+  // How many parts a size has: the category's Size measures (Master › Category; owner 2026-11-21: never its name)
   const sizePartsOf = (categoryId) => {
     const cat = categories.find((c) => c._id === categoryId);
-    const set = Number(cat?.sizeDimensions);
-    if (set === 2 || set === 3) return set;
-    const name = (cat?.name || product.categoryName || "").toLowerCase().trim();
-    return ["box", "catch cover"].includes(name) ? 3 : 2;
+    return isThreeDimensional(cat || findCategory(categories, categoryId, product.categoryName)) ? 3 : 2;
   };
 
   const formatSizeString = (dims, parts) => {
@@ -149,6 +148,9 @@ export default function ProductUpdateForm({ id: propId, isReadOnly = false, onCl
     }
   };
  
+  // The box styles: Master › Process Options › Box style (owner 2026-11-21: never typed here; the product's own kept)
+  const boxStyleNames = useOptionNames("/box-style", product.boxStyle);
+
   useEffect(() => {
     getAllCategory();
     getAllProducts();
@@ -240,11 +242,11 @@ export default function ProductUpdateForm({ id: propId, isReadOnly = false, onCl
         required("GSM is required."),
         (val) => {
           const str = String(val || '').trim();
-          if (!/^\d{1,3}$/.test(str)) {
-            return "GSM must be a whole number from 1 to 999.";
+          if (!/^\d{1,4}$/.test(str) || Number(str) > 2000) {
+            return "GSM must be a whole number up to 2000.";
           }
           const num = Number(val);
-          if (isNaN(num) || num <= 0) return "GSM must be a whole number from 1 to 999.";
+          if (isNaN(num) || num <= 0) return "GSM must be a whole number up to 2000.";
           return null;
         }
       ],
@@ -761,7 +763,7 @@ export default function ProductUpdateForm({ id: propId, isReadOnly = false, onCl
               <CustomFormLabel>Box Style</CustomFormLabel>
               <CustomSelect placeholder="Select Box Style" aria-label="Box Style" value={product.boxStyle || ""} isReadOnly={isReadOnly}
                 onChange={(e) => setProduct((prev) => ({ ...prev, boxStyle: e.target.value }))} style={{ height: "1.5rem", fontSize: "0.75rem" }}>
-                {["RTI", "Auto Lock Bottom", "Crash Lock Bottom", "Universal", "Mailer Box", "Other"].map((v) => <option key={v} value={v}>{v}</option>)}
+                {boxStyleNames.map((v) => <option key={v} value={v}>{v}</option>)}
               </CustomSelect>
             </FormControl>
             <FormControl data-testid="product-grain">

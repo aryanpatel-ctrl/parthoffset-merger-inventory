@@ -30,9 +30,10 @@ import { FiSearch } from "react-icons/fi";
 import { supplierService } from "../../../api/services";
 import { vendorRFQService } from "../../../api/services/inventoryModule.service";
 import SendChannelOptions from "./SendChannelOptions";
+import { companyTimeZone, zoneLabel } from "../../../utils/companyTime";
 
-const IST = new Intl.DateTimeFormat("en-IN", { timeZone: "Asia/Kolkata", day: "2-digit", month: "short", year: "numeric", hour: "numeric", minute: "2-digit", hour12: true });
-const ist = (v) => (v ? `${IST.format(new Date(v))} IST` : "-");
+const IST = () => new Intl.DateTimeFormat("en-IN", { timeZone: companyTimeZone(), day: "2-digit", month: "short", year: "numeric", hour: "numeric", minute: "2-digit", hour12: true });
+const ist = (v) => (v ? `${IST().format(new Date(v))} ${zoneLabel()}` : "-");
 const emailOf = (s) => s?.email || s?.concernPersonEmail || "";
 const idOf = (v) => String(v?._id || v || "");
 

@@ -8,7 +8,7 @@ import { Auth, RequirePermission } from '../../../modules/auth/auth.guard';
 import { GANG_APPROVE, GJ } from '../../../modules/production/domain/gang-rules';
 import { GangJobService } from '../../../modules/production/gang-job.service';
 import { WorkflowService } from '../../../core/workflow/workflow.service';
-import { CompatController, oldOk } from '../../compat-http';
+import { CompatController, oldOk, decisionOf } from '../../compat-http';
 import { mongoIds } from '../../compat-shapes';
 import { idIn, read, run } from '../../inventory/shared';
 import { ownedDoc } from '../orders-shared';
@@ -80,7 +80,7 @@ export class CompatGangJobsController {
   async decide(@Auth() who: Principal, @Param('id') id: string, @Body() body: Row) {
     return oldOk('Gang Job decided', await run(this.db, who, async (ctx) => {
       const uuid = await ownedDoc(this.docs, ctx, who, id, GJ, READ, NOT_FOUND);
-      return mongoIds(await this.gangs.decide(ctx, who, uuid, body?.decision === 'reject' ? 'reject' : 'approve', typeof body?.comment === 'string' ? body.comment : undefined));
+      return mongoIds(await this.gangs.decide(ctx, who, uuid, decisionOf(body?.decision), typeof body?.comment === 'string' ? body.comment : undefined));
     }));
   }
 

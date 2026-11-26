@@ -1,6 +1,6 @@
 import { Helmet } from "react-helmet";
 import FormLayout from "../../../../Admin/layouts/FormLayout";
-import { FormControl, FormErrorMessage, Grid, GridItem } from "@chakra-ui/react";
+import { FormControl, FormErrorMessage, Grid, GridItem, Select, Text } from "@chakra-ui/react";
 import SectionLayout from "../../../../Admin/layouts/SectionLayout";
 import { useState, useEffect, useMemo } from "react";
 import { CustomFormLabel, CustomInput, CustomMultiSelect, CustomSelect, CreatedInfoFields } from "../../../../shared/components/forms";
@@ -13,6 +13,20 @@ import { useFormData } from "../../../../hooks/useFormData";
 import { useFormSubmit } from "../../../../hooks/useFormSubmit";
 import { useFormValidation } from "../../../../hooks/useFormValidation";
 import { required, maxLength, noEmoji } from "../../../../utils/validationRules";
+
+/** The order's Process Selection a category shows (the server's PROCESS_FORMS) */
+const PROCESS_FORMS = {
+  general: "General", box: "Box", catch_cover: "Catch cover", label: "Label", brochure: "Brochure", leaflet: "Leaflet", calendar: "Calendar (binding)",
+};
+const PROCESS_FORM_HINTS = {
+  general: "Coating, lamination, foils, die-cut, emboss and pesting.",
+  box: "A box's: its box style; back-to-back and window pesting, die-cut with emboss, and pesting.",
+  catch_cover: "As general, laid out for a catch cover.",
+  label: "A label's own fields; no pesting.",
+  brochure: "A brochure's: its pages, and its binding.",
+  leaflet: "A leaflet's: cutting and folding; no coating, lamination or foils.",
+  calendar: "A calendar's: on a paper type that allows binding, its binding and pesting; otherwise as general.",
+};
 
 /**
  * Helper function to calculate Category Code abbreviation for preview
@@ -62,6 +76,7 @@ export default function CategoryUpdateForm({ id: propId, isReadOnly = false, onC
     name: "",
     code: "",
     allowedPaperTypes: [],
+    processForm: "general",
     sizeDimensions: 2,
     status: "1",
   });
@@ -111,6 +126,7 @@ export default function CategoryUpdateForm({ id: propId, isReadOnly = false, onC
         ...data,
         allowedPaperTypes: formattedPaperTypes,
         status: String(data.status ?? "1"),
+        processForm: data.processForm || "general",
         sizeDimensions: Number(data.sizeDimensions) === 3 ? 3 : 2,
         code: data.code || getCategoryCodePreview(data.name),
       };
@@ -264,6 +280,17 @@ export default function CategoryUpdateForm({ id: propId, isReadOnly = false, onC
                   isDisabled={true}
                   style={{ height: "1.5rem", fontSize: "0.75rem", fontWeight: "bold", color: "#275B9B" }}
                 />
+              </FormControl>
+            </GridItem>
+
+            {/* Owner 2026-11-21: what its order's Process Selection shows, set here (never read from its name) */}
+            <GridItem colSpan={{ base: 12, md: 4 }}>
+              <FormControl>
+                <CustomFormLabel>Process form</CustomFormLabel>
+                <Select size="sm" value={category.processForm} isDisabled={isReadOnly} aria-label="Process form" onChange={(e) => setCategory({ ...category, processForm: e.target.value })}>
+                  {Object.entries(PROCESS_FORMS).map(([v, l]) => <option key={v} value={v}>{l}</option>)}
+                </Select>
+                <Text fontSize="xs" color="gray.500" mt={1}>{PROCESS_FORM_HINTS[category.processForm]}</Text>
               </FormControl>
             </GridItem>
 

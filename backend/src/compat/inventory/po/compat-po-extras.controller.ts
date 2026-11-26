@@ -1,6 +1,6 @@
 import { Body, Delete, Get, HttpCode, Param, Post, Put, Query, Res, UploadedFile, UseInterceptors } from '@nestjs/common';
 import { FileInterceptor } from '@nestjs/platform-express';
-import { eq } from 'drizzle-orm';
+import { and, asc, eq, inArray } from 'drizzle-orm';
 import type { Response } from 'express';
 import { assertCan, Principal } from '../../../core/authz/authz';
 import { AuditService } from '../../../core/audit/audit.service';
@@ -13,7 +13,7 @@ import { CompatController, CompatError, oldOk } from '../../compat-http';
 import { platformId } from '../../compat-ids';
 import { mongoIds } from '../../compat-shapes';
 import { localToday } from '../../../common/local-dates';
-import { companies, supplierMaterialTerms, suppliers } from '../../../db/schema';
+import { companies, items, itemUoms, supplierMaterialTerms, suppliers } from '../../../db/schema';
 import { SupplierTermsService } from '../../../modules/masters/supplier-terms.service';
 import { defaultOrg, idIn, itemByName, L, people, read, run } from '../shared';
 import { oldPoActivity } from './old-po';
@@ -77,6 +77,21 @@ export class CompatSupplierTermsController {
       effectiveFrom: r.effectiveFrom, effectiveTo: r.effectiveTo, state: r.state,
       _id: L(r.id), supplier: { _id: L(r.supplierId), supplierName: r.supplierName }, itemType: r.itemType, itemName: r.itemName, uom: r.purchaseUom ?? r.uom, moq: r.moq ?? 0, packSize: r.packSize ?? 0, leadTimeDays: r.leadTimeDays,
     }))));
+  }
+
+  /**
+   * The items a term is for, of a type (owner 2026-11-21: chosen from the item master, never typed), each with the
+   * units it is kept and bought in (its stock unit, then its other units): what the server accepts
+   */
+  @Get('item-options')
+  @RequirePermission(['purchaseOrder_read', 'supplier_read'])
+  async itemOptions(@Auth() who: Principal, @Query('itemType') itemType?: string) {
+    return oldOk('Items', await read(this.db, who, async (ctx) => {
+      const rows = await ctx.tx.select({ id: items.id, name: items.name, itemType: items.itemType, stockUom: items.stockUom }).from(items)
+        .where(and(eq(items.status, 1), itemType ? eq(items.itemType, itemType) : undefined)).orderBy(asc(items.name)).limit(2000);
+      const uoms = rows.length ? await ctx.tx.select({ itemId: itemUoms.itemId, uom: itemUoms.uom }).from(itemUoms).where(inArray(itemUoms.itemId, rows.map((r) => r.id))) : [];
+      return rows.map((r) => ({ _id: L(r.id), name: r.name, itemType: r.itemType, units: [...new Set([r.stockUom, ...uoms.filter((u) => u.itemId === r.id).map((u) => u.uom)])] }));
+    }));
   }
 
   /** ?suppliers=id1,id2: no supplier has a rating on the platform yet (owner: supplier scorecard later) */

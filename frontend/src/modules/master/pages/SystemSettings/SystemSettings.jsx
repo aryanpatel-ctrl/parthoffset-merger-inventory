@@ -27,6 +27,7 @@ const wordsOf = (row, value) => {
   if (row.control === "yesNo") return value ? "Yes" : "No";
   if (row.control === "choice") return row.choices.find((c) => c.value === value)?.label ?? String(value);
   if (row.control === "form") return row.fields.map((f) => [f.label, listed(value?.[f.key])]).filter(([, v]) => v !== "").map(([label, v]) => `${label}: ${v}`).join("; ") || "None";
+  if (row.control === "numberList") return value?.length ? value.join(", ") : "None";
   if (row.control === "multiPick") return value?.length ? value.map((v) => row.choices.find((c) => c.value === v)?.label ?? v).join(", ") : "None";
   return value === null || value === undefined || value === "" ? "None" : String(value);
 };
@@ -44,6 +45,7 @@ const toSend = (row, draft) => {
     return out;
   }
   if (row.control === "number") return draft === "" || draft === null ? null : Number(draft);
+  if (row.control === "numberList") return Array.isArray(draft) ? draft : String(draft ?? "").split(",").map((x) => x.trim()).filter(Boolean).map(Number);
   if (row.control === "text" && row.nullable && draft === "") return null;
   return draft;
 };
@@ -75,6 +77,9 @@ function Control({ row, draft, setDraft }) {
         <HStack><Radio value="yes">Yes</Radio><Radio value="no">No</Radio></HStack>
       </RadioGroup>
     );
+  }
+  if (row.control === "numberList") {
+    return <Input size="sm" aria-label={row.label} isDisabled={off} placeholder="e.g. 30, 60, 90" value={Array.isArray(draft) ? draft.join(", ") : draft ?? ""} onChange={(e) => setDraft(e.target.value)} />;
   }
   if (row.control === "multiPick") {
     return <CustomMultiSelect hideSelectAll isReadOnly={off} isdisabled={off} placeholder="None" options={row.choices} value={draft} onChange={setDraft} />;

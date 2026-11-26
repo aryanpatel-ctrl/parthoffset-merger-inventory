@@ -1,3 +1,4 @@
+import { agingBucketLabel } from './stock-report-rules';
 import { displayWord } from '../../../common/display-words';
 import type { XlsxColumn } from '../../../integration/excel/xlsx';
 import { HISTORY_COLUMNS, PENDING_COLUMNS } from './pending-rules';
@@ -104,7 +105,7 @@ export const STOCK_AGING_SHEET: ReportSheet = {
   columns: [
     col('Item', 'itemName'), col('Item Code', 'itemCode'), col('Item Type', (r) => itemTypeLabel(r.itemType)), col('Batch', (r) => r.batchNumber || null),
     col('Bin', 'locationName'), col('Stock Type', (r) => displayWord('stockType', r.stockType)), col('First Received', 'sinceOn', 'date'), col('Age (days)', 'ageDays', 'number'),
-    col('Age Bucket', (r) => displayWord('agingBucket', r.bucket)), col('Qty', 'quantity', 'number'), col('Unit', 'unit'), col('Rate', 'rate', 'number'), col('Value', 'value', 'money'),
+    col('Age Bucket', (r) => agingBucketLabel(r.bucket)), col('Qty', 'quantity', 'number'), col('Unit', 'unit'), col('Rate', 'rate', 'number'), col('Value', 'value', 'money'),
     col('Expiry Date', 'expiryDate', 'date'),
     // The screen's badges: expired, re-test (older than the company's days without an expiry date), held (not usable)
     col('Flags', (r) => [r.expired ? 'Expired' : null, r.retestDue ? 'Re-test due' : null, r.retestSuggested ? 'Re-test' : null, r.held ? 'Held' : null].filter(Boolean)),

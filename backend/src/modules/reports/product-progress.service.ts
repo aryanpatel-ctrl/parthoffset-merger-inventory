@@ -1,3 +1,5 @@
+import { SettingsService } from '../../core/settings/settings.service';
+import { ORDER_DEFAULT_DAYS } from '../sales/orders.service';
 import { Injectable } from '@nestjs/common';
 import { SQL, sql } from 'drizzle-orm';
 import { dateRangeOf, idsOf, onDates } from '../../common/list-filters';
@@ -5,13 +7,14 @@ import { parsePaging } from '../../common/paging';
 import { DocumentTypeRegistry } from '../../core/documents/document-types';
 import { DomainError } from '../../core/domain-error';
 import { Ctx } from '../../db/db.service';
-import { localToday } from '../../common/local-dates';
+import { localToday, DEFAULT_TIME_ZONE } from '../../common/local-dates';
 import { idOf } from '../../common/fields';
 import { JobSheetService } from '../production/job-sheet.service';
 import { ProcessStepsService } from '../process-steps/process-steps.service';
 import { PendingQtyService } from './pending-qty.service';
 import { matchesSearch } from './domain/pending-rules';
 import {
+  AT_RISK_DAYS, AT_RISK_SETTING, DEFAULT_ETC_DAYS,
   daysCounted, DISPATCH_TYPE, paperSpecOf, ProgressStatus, STAGES, stageOf, stageOfInput, stagesOf, StageStep, stepTrackOf, timingOf, Trail, TrailDoc,
 } from './domain/progress-rules';
 import { covers, inScope, DataScope } from '../../core/authz/data-scope';
@@ -52,7 +55,16 @@ export class ProductProgressService {
     private readonly pending: PendingQtyService,
     private readonly sheets: JobSheetService,
     private readonly steps: ProcessStepsService,
+    private readonly settings: SettingsService,
   ) {}
+
+  /** The factory's timing rules: an order's days to deliver when it has none, and how near its due date it is At Risk */
+  private async timingRules(ctx: Ctx) {
+    return {
+      etcDays: (await this.settings.get<number>(ctx, ORDER_DEFAULT_DAYS)).value ?? DEFAULT_ETC_DAYS,
+      atRiskDays: (await this.settings.get<number>(ctx, AT_RISK_SETTING)).value ?? AT_RISK_DAYS,
+    };
+  }
 
   private async orders(ctx: Ctx, scope: DataScope, query: ProgressQuery, orderIds?: string[]): Promise<OrderRow[]> {
     const clientIds = idsOf(query.clientId, 'client');
@@ -140,13 +152,13 @@ export class ProductProgressService {
   }
 
   /** One order as the current report's row (its stage, the documents behind it, its timing), with the trail */
-  private row(o: OrderRow, trail: Trail, designer: string | null) {
+  private row(o: OrderRow, trail: Trail, designer: string | null, rules: { etcDays?: number; atRiskDays?: number } = {}) {
     const today = localToday(o.time_zone);
     const localDate = localDateOf(o.time_zone);
     const current = stageOf(trail);
     const stage = STAGES[current.step - 1];
     const done = !!trail.dispatch.doneAt;
-    const timing = timingOf({ orderDate: o.order_date, etcDays: o.etc_days, today, doneOn: trail.dispatch.doneAt ? localDate(trail.dispatch.doneAt) : null });
+    const timing = timingOf({ orderDate: o.order_date, etcDays: o.etc_days, today, doneOn: trail.dispatch.doneAt ? localDate(trail.dispatch.doneAt) : null }, rules);
     const sinceDate = current.sinceDate ?? (current.since ? localDate(current.since) : o.order_date);
     const stageDays = daysCounted(sinceDate, today);
     const sob = trail.sob;
@@ -187,9 +199,10 @@ export class ProductProgressService {
   async stagesOf(ctx: Ctx, orderIds: string[]) {
     const orders = await this.orders(ctx, 'all', {}, orderIds);
     const trails = await this.trails(ctx, orders);
+    const rules = await this.timingRules(ctx);
     return new Map(orders.map((o) => {
       const t = trails.get(o.id) as { trail: Trail; designer: string | null };
-      const r = this.row(o, t.trail, t.designer);
+      const r = this.row(o, t.trail, t.designer, rules);
       return [o.id, { stage: r.currentStage, step: r.stageProgress.step, done: r.stageProgress.isDone, timing: r.status, dueOn: r.dueOn }];
     }));
   }
@@ -202,12 +215,13 @@ export class ProductProgressService {
   async list(ctx: Ctx, query: ProgressQuery, scope: DataScope) {
     const orders = await this.orders(ctx, scope, query);
     const trails = await this.trails(ctx, orders);
+    const rules = await this.timingRules(ctx);
     const rows = orders.map((o) => {
       const t = trails.get(o.id) as { trail: Trail; designer: string | null };
-      return this.row(o, t.trail, t.designer);
+      return this.row(o, t.trail, t.designer, rules);
     }).sort((a, b) => b.stageDate.localeCompare(a.stageDate) || b.orderNo.localeCompare(a.orderNo));
     const count = (step: StageStep) => rows.filter((r) => r.stageProgress.step === step && !r.stageProgress.isDone).length;
-    const thisMonth = localToday('Asia/Kolkata').slice(0, 7);
+    const thisMonth = localToday(orders[0]?.time_zone ?? DEFAULT_TIME_ZONE).slice(0, 7);
     const summary = {
       total: [1, 2, 3, 4, 5].reduce((t, s) => t + count(s as StageStep), 0),
       totalPending: [1, 2, 3, 4, 5].reduce((t, s) => t + count(s as StageStep), 0),
@@ -243,7 +257,7 @@ export class ProductProgressService {
     const [o] = await this.orders(ctx, 'all', {}, [idOf(orderId, 'order')]);
     if (!o || !covers(scope, o.company_id, o.plant_id)) throw new DomainError('Order not found', 404);
     const t = (await this.trails(ctx, [o])).get(o.id) as { trail: Trail; designer: string | null };
-    return { ...this.row(o, t.trail, t.designer), stages: stagesOf(t.trail, localToday(o.time_zone), localDateOf(o.time_zone)) };
+    return { ...this.row(o, t.trail, t.designer, await this.timingRules(ctx)), stages: stagesOf(t.trail, localToday(o.time_zone), localDateOf(o.time_zone)) };
   }
 
   /**

@@ -4,7 +4,7 @@ import { DomainError } from '../../core/domain-error';
 import { SettingsService } from '../../core/settings/settings.service';
 import type { Ctx } from '../../db/db.service';
 import { inkReadings, items } from '../../db/schema';
-import { gsmOfPaper, InkPlate, inkOfPlates, InkSide, InkRates, INK_SIDES, isUncoated, pantoneNameOf } from './domain/ink-rules';
+import { InkPlate, inkOfPlates, InkSide, InkRates, INK_SIDES, isUncoated, pantoneNameOf } from './domain/ink-rules';
 import type { ProcessColour } from './domain/production-rules';
 import { InkReaderService, PlateReading } from './ink-reader.service';
 import { INK_RATES, PROCESS_INKS } from './production-types';
@@ -14,6 +14,8 @@ export interface InkPlanInput {
   /** Printing sheets with their wastage */
   sheets: number;
   paperQuality?: string | null;
+  /** The paper item: its Paper Type's Uncoated tick decides (owner 2026-11-22); none (or a paper without a type): its quality's name */
+  paperItemId?: string | null;
   readings: Partial<Record<InkSide, string | null>>;
   /** The Pantone inks the job names (its SOBs'): a spot plate with a designer's own name is matched to the one left */
   namedPantones?: string[];
@@ -97,6 +99,14 @@ export class InkCalculatorService {
     return { inkOf, notes };
   }
 
+  /** Whether the paper is uncoated by its Paper Type (null: no paper given, or it has no type) */
+  private async uncoatedOf(ctx: Ctx, paperItemId: string | null | undefined): Promise<boolean | null> {
+    if (!paperItemId) return null;
+    const [r] = (await ctx.tx.execute<{ uncoated: boolean | null }>(sql`
+      select pt.uncoated from items i join paper_types pt on pt.id = (i.attributes->>'paperTypeId')::uuid where i.id = ${paperItemId}`)).rows;
+    return r ? !!r.uncoated : null;
+  }
+
   /** What a job's read sides need: the rows to show, the lines an MR asks, and what could not be asked, in words */
   async plan(ctx: Ctx, input: InkPlanInput) {
     const rates = (await this.settings.get<InkRates>(ctx, INK_RATES, { plantId: input.plantId })).value;
@@ -109,10 +119,11 @@ export class InkCalculatorService {
       warnings.push(...(reading.warnings as string[]));
     }
     const { inkOf, notes } = await this.inksOf(ctx, sides.flatMap((s) => s.plates), input);
-    const gsm = gsmOfPaper(input.paperQuality, rates);
+    const uncoated = await this.uncoatedOf(ctx, input.paperItemId) ?? isUncoated(input.paperQuality, rates);
+    const gsm = uncoated ? rates.uncoatedGsm : rates.coatedGsm;
     const done = inkOfPlates({ sheets: input.sheets, gsm, spotMinimumKg: input.noPressMinimum ? 0 : rates.spotMinimumKg, sides, inkOf });
     return {
-      sheets: input.sheets, gsm, paper: isUncoated(input.paperQuality, rates) ? 'uncoated' as const : 'coated' as const, spotMinimumKg: rates.spotMinimumKg, sidesRead: sides.map((s) => s.side),
+      sheets: input.sheets, gsm, paper: uncoated ? 'uncoated' as const : 'coated' as const, spotMinimumKg: rates.spotMinimumKg, sidesRead: sides.map((s) => s.side),
       rows: done.rows, lines: done.lines, skipped: [...warnings, ...notes, ...done.skipped], totalKg: done.lines.reduce((t, l) => Math.round((t + l.quantity) * 1000) / 1000, 0),
     };
   }

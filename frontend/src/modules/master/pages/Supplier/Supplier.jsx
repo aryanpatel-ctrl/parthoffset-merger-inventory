@@ -6,17 +6,12 @@ import SupplierUpdateForm from "./SupplierUpdateForm";
 import ActivateRowButton from "../../../../Admin/components/ActivateRowButton";
 import { supplierService } from "../../../../api/services";
 import { Helmet } from "react-helmet";
+import useInventoryEnums from "../../../inventory/hooks/useInventoryEnums";
 const serverUrl = import.meta.env.VITE_SERVER_URL;
 
-const ITEM_TYPE_LABELS = {
-  paper: "Paper",
-  ink: "Ink & Chemicals",
-  films: "Films",
-  packing: "Packing Material",
-  other: "Other",
-};
-
 export default function Supplier() {
+  // The item types' words: the server's (owner 2026-11-22: never typed here)
+  const { labelOf } = useInventoryEnums();
   const { permission } = useUser();
   // A vendor is a supplier of tooling (one master): the server gives the create right as vendor_create, so either key opens the page's actions
   const can = (action) => Boolean(permission?.includes(`supplier_${action}`) || permission?.includes(`vendor_${action}`));
@@ -48,7 +43,7 @@ export default function Supplier() {
             name: "Item Type",
             value: (row) => {
               const itemType = row?.itemTypes?.[0];
-              return itemType ? ITEM_TYPE_LABELS[itemType] || itemType : "-";
+              return itemType ? labelOf("itemTypes", itemType) || itemType : "-";
             },
           },
           { name: "Supplier Email", value: "email" },

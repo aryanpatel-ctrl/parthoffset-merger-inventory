@@ -16,6 +16,10 @@ export const paperTypes = pgTable('paper_types', {
   // A short label (AP for Art Paper), worked out from the name when none is given; not unique, as in the current app
   code: text('code'),
   name: text('name').notNull(),
+  /** A calendar's binding is offered on this paper (owner 2026-11-21: was a list of names in the form) */
+  allowsBinding: boolean('allows_binding').notNull().default(false),
+  // Uncoated paper (owner 2026-11-22): the ink calculator lays its uncoated g/m² on it (was a list of quality names)
+  uncoated: boolean('uncoated').notNull().default(false),
   status: integer('status').notNull().default(1),
   createdBy: uuid('created_by'),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
@@ -33,6 +37,8 @@ export const categories = pgTable('categories', {
   name: text('name').notNull(),
   // A product's size has 2 (L x B) or 3 (L x B x H: boxes, catch covers) measures
   sizeDimensions: integer('size_dimensions').notNull().default(2),
+  /** Which process selection its order shows (owner 2026-11-21: from the master, never from its name) */
+  processForm: text('process_form').notNull().default('general'),
   status: integer('status').notNull().default(1),
   createdBy: uuid('created_by'),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
@@ -180,10 +186,14 @@ export const products = pgTable('products', {
 export const processOptions = pgTable('process_options', {
   id: uuid('id').primaryKey().defaultRandom(),
   tenantId: uuid('tenant_id').notNull().references(() => tenants.id),
-  // coating / lamination / binding / pesting
+  // coating / lamination / binding / pesting / emboss
   kind: text('kind').notNull(),
   name: text('name').notNull(),
   needsPlate: boolean('needs_plate').notNull().default(false),
+  /** A lamination that is a base (Silver) or a finish laid over one (Thermal, Velvet); none: on its own */
+  role: text('role'),
+  /** The categories it is offered for (none: every category) */
+  categoryIds: uuid('category_ids').array().notNull().default(sql`'{}'::uuid[]`),
   status: integer('status').notNull().default(1),
   createdBy: uuid('created_by'),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),

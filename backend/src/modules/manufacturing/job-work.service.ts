@@ -13,12 +13,15 @@ import {
   companies, documents, items, jobWorkBills, jobWorkChallanLines, jobWorkChallans, jobWorkInwards, operationCardRows, operationCards, stockBalances, storageLocations, suppliers,
 } from '../../db/schema';
 import { OPERATION_KINDS, OperationKind } from '../masters/domain/operations';
+import { UNITS } from '../masters/domain/units';
 import { MrService } from '../stock/mr.service';
 import { ReservationService } from '../stock/reservation.service';
 import { claimOrderOf } from '../stock/domain/lot-claims';
 import { StockLedgerService } from '../stock/stock-ledger.service';
 import { OperationTypesService } from '../masters/operation-types.service';
 import { EntryInput, OperationCardService } from './operation-card.service';
+import { JobCardService } from '../production/job-card.service';
+import { OperationReadinessService } from './operation-readiness.service';
 
 /** The Job Work Challan's document type (GST Rule 55 delivery challan for job work) */
 export const JWC = 'JWC';
@@ -27,6 +30,11 @@ const RETURN_DAYS = 365;
 const qtyText = (n: number) => n.toLocaleString('en-IN', { maximumFractionDigits: 3 });
 const q3 = (n: number) => Math.round(n * 1000) / 1000;
 const words = (s: string) => s.replace(/_/g, ' ');
+/** A quantity in an item's unit: whole sheets and pieces (up), its decimals else */
+const inUnit = (v: number, uom: string, up = false) => {
+  const f = 10 ** (UNITS[uom]?.decimals ?? 3);
+  return (up ? Math.ceil(v * f - 1e-9) : Math.round(v * f)) / f;
+};
 
 export interface ChallanInput {
   challanDate?: string | null; dueBack?: string | null; vehicleNo?: string | null; note?: string | null;
@@ -36,7 +44,14 @@ export interface ChallanInput {
   lines?: { itemId?: string; batch?: string | null; quantity?: number; description?: string | null; source?: 'wip' | 'store' | null; storageLocationId?: string | null }[];
 }
 export interface BillInput { billNo?: string | null; billDate?: string | null; amount?: number | null; taxAmount?: number | null; note?: string | null }
-export interface InwardInput { inwardDate?: string | null; supplierDocNo?: string | null; lines?: { lineNo?: number; back?: number; used?: number }[]; entry?: EntryInput }
+export interface ChallanDraftInput extends ChallanInput {
+  /** The step's pieces it carries (its input unit: printed sheets, pieces); the work in process lines follow from them */
+  pieces?: number | null;
+}
+/** received: the step's pieces that came back (they wait for their QC); entry: an inward accepted at once (no QC) */
+export interface InwardInput { inwardDate?: string | null; supplierDocNo?: string | null; received?: number | null; lines?: { lineNo?: number; back?: number; used?: number }[]; entry?: EntryInput }
+/** QC of an inward: accepted are the step's good; rejected go back to the job worker (rework) or are waste (with its reason) */
+export interface InwardQcInput { accepted?: number; rejected?: number; rejectedAs?: 'rework' | 'waste'; reason?: string | null; wasteReasonId?: string | null; final?: boolean; notAccountedReasonId?: string | null; overWasteReasonId?: string | null; entryDate?: string | null }
 
 /**
  * Job work (backend/docs/manufacturing-erp-flow.md section 5; GST Rule 55, section 143, ITC-04; ERPNext: Subcontracting
@@ -61,6 +76,8 @@ export class JobWorkService {
     private readonly audit: AuditService,
     private readonly reservations: ReservationService,
     private readonly opTypes: OperationTypesService,
+    private readonly cards: JobCardService,
+    private readonly readiness: OperationReadinessService,
   ) {}
 
   /** The job's approved MR line for an item still to issue, the one with most to go (store material goes against it) */
@@ -120,15 +137,76 @@ export class JobWorkService {
       for (const l of claimOrderOf(lots, claims)) ordered.push({ ...l, ownLot: claims.mine.includes(l.batch), boughtFor: claims.others.get(l.batch) ?? null });
     }
     const today = await this.today(ctx, c.op.companyId);
+    // The step's pieces it may send now (owner 2026-11-26): what the step before gave for it, less what is out or waiting for QC
+    const may = c.op.outside ? q3(Math.max(0, (await this.opcs.get(ctx, opcId)).totals.available - (await this.busyOf(ctx, opcId)))) : 0;
     return {
-      opc: { id: opcId, number: c.number, operation: kinds.label(c.op.operation), jobNumber: c.jobNumber, unitOut: c.op.unitOut }, supplier: supplier ?? null,
+      may, unitIn: c.op.unitIn,
+      opc: { id: opcId, number: c.number, operation: kinds.label(c.op.operation), jobNumber: c.jobNumber, unitOut: c.op.unitOut, unitIn: c.op.unitIn }, supplier: supplier ?? null,
       today, dueBack: addDays(today, RETURN_DAYS), lots: lots.map((l) => ({ ...l, quantity: Number(l.quantity) })),
       storeLots: ordered.map((l) => ({ itemId: l.item_id, itemName: l.item_name, uom: l.uom, batch: l.batch, storageLocationId: l.storage_location_id, locationName: l.location_name, quantity: Number(l.quantity), ownLot: l.ownLot, boughtFor: l.boughtFor })),
     };
   }
 
-  /** A challan: the asked lots of the job's work in process out to the outside step's job worker */
-  async create(ctx: Ctx, opcId: string, input: ChallanInput) {
+  /** Paper sheets of the job a number of the step's pieces stand for (its input unit: printing sheets or pieces) */
+  private async paperOf(ctx: Ctx, cardId: string, pieces: number, unit: string) {
+    const card = await this.cards.get(ctx, cardId);
+    const cut = Number(card.paperCut) || 1;
+    const ups = card.rows.reduce((t, r) => t + Number(r.ups), 0) || 1;
+    return { paperItemId: card.paperItemId, sheets: unit === 'Pcs' ? pieces / ups / cut : pieces / cut };
+  }
+
+  /** The step's pieces not yet decided on its live challans (out, back waiting for QC, or on a draft) */
+  private async busyOf(ctx: Ctx, opcId: string, except?: string) {
+    const rows = (await ctx.tx.execute<{ busy: string }>(sql`
+      select coalesce(sum(c.pieces - coalesce((select sum(coalesce(w.accepted, 0) + coalesce(w.rejected, 0)) from job_work_inwards w where w.challan_id = c.id and w.cancelled_at is null), 0)), 0) as busy
+      from job_work_challans c join documents d on d.id = c.id
+      where c.opc_id = ${opcId} and c.pieces is not null and d.status <> 'cancelled' ${except ? sql`and c.id <> ${except}` : sql``}`)).rows;
+    return q3(Number(rows[0]?.busy ?? 0));
+  }
+
+  /**
+   * The lines a number of the step's pieces carry (owner 2026-11-26: what the step before gave, not the whole work in
+   * process): the job's paper in its work in process for those pieces, lot by lot; the work in process of the items
+   * this step uses (the lamination's film issued to the job); the store material of the job's MR lines this step uses
+   * that is still to issue (the film still in the store)
+   */
+  async linesFor(ctx: Ctx, opcId: string, pieces: number, withMaterial = true) {
+    const c = await this.opc(ctx, opcId);
+    const form = await this.form(ctx, opcId);
+    const { paperItemId, sheets } = await this.paperOf(ctx, c.op.cardId, pieces, c.op.unitIn);
+    const out: { itemId: string; itemName?: string; uom?: string; batch: string; quantity: number; source: 'wip' | 'store'; storageLocationId?: string; description?: string | null }[] = [];
+    // A sheet partly needed goes whole
+    const paperUom = form.lots.find((x) => x.itemId === paperItemId)?.uom ?? 'Sheets';
+    let left = inUnit(sheets, paperUom, true);
+    for (const l of form.lots.filter((x) => x.itemId === paperItemId)) {
+      if (left <= 0) break;
+      const q = q3(Math.min(left, l.quantity));
+      if (q > 0) out.push({ itemId: l.itemId, itemName: l.itemName, uom: l.uom, batch: l.batch, quantity: q, source: 'wip' });
+      left = q3(left - q);
+    }
+    if (!withMaterial) return out;
+    const usedHere = await this.readiness.stepsOfItems(ctx, c.op.cardId);
+    const mine = (itemId: string) => usedHere.get(itemId)?.has(c.op.operation) ?? false;
+    for (const l of form.lots.filter((x) => x.itemId !== paperItemId && mine(x.itemId))) out.push({ itemId: l.itemId, itemName: l.itemName, uom: l.uom, batch: l.batch, quantity: l.quantity, source: 'wip' });
+    for (const itemId of [...new Set(form.storeLots.map((l) => l.itemId))].filter(mine)) {
+      const line = await this.mrLineFor(ctx, c.op.cardId, itemId);
+      let want = q3(line?.still ?? 0);
+      for (const l of form.storeLots.filter((x) => x.itemId === itemId && !x.boughtFor)) {
+        if (want <= 0) break;
+        const q = q3(Math.min(want, l.quantity));
+        if (q > 0) out.push({ itemId, itemName: l.itemName, uom: l.uom, batch: l.batch, quantity: q, source: 'store', storageLocationId: l.storageLocationId });
+        want = q3(want - q);
+      }
+    }
+    return out;
+  }
+
+  /**
+   * Send to job worker (owner 2026-11-26): a DRAFT challan of the outside step, nothing moves yet. Its pieces (what the
+   * step before gave that it may take, less what is already out or waiting for QC) and its lines (the paper for them,
+   * the step's material) are worked out when not given; its Submit sends them
+   */
+  async draft(ctx: Ctx, opcId: string, input: ChallanDraftInput, opts: { kind?: 'send' | 'rework'; parentId?: string | null } = {}) {
     const c = await this.opc(ctx, opcId);
     if (!c.op.outside || !c.op.supplierId) throw new DomainError(`${c.number} is done in the plant: only an outside step goes to a job worker`, 422);
     if (['completed', 'cancelled'].includes(c.status)) throw new DomainError(`${c.number} is ${c.status}`, 409);
@@ -139,62 +217,138 @@ export class JobWorkService {
     const dueBack = this.day(input.dueBack, addDays(challanDate, RETURN_DAYS), 'Due back', today);
     if (dueBack < challanDate) throw new DomainError('Due back is before the challan date', 422);
     if (dueBack > addDays(challanDate, RETURN_DAYS)) throw new DomainError(`Inputs sent for job work come back within a year: due back by ${addDays(challanDate, RETURN_DAYS)} at the latest`, 422);
-    const asked = (input.lines ?? []).filter((l) => Number(l?.quantity) > 0);
-    if (!asked.some((l) => l.source !== 'store')) throw new DomainError('Enter what of the job\'s work goes to the job worker', 422);
     const rate = input.rate === undefined || input.rate === null || (input.rate as unknown) === '' ? null : Number(input.rate);
     if (rate !== null && !(Number.isFinite(rate) && rate >= 0)) throw new DomainError('The charge a unit is 0 or more', 422);
-    const form = await this.form(ctx, opcId);
-    const [supplier] = await ctx.tx.select({ id: suppliers.id, code: suppliers.code, name: suppliers.name }).from(suppliers).where(eq(suppliers.id, c.op.supplierId)).limit(1);
-    const vendor = await this.org.vendorPlaceOf(ctx, c.op.plantId, supplier);
-    const wipLots = await ctx.tx.select({ itemId: stockBalances.itemId, locationId: stockBalances.storageLocationId, batch: stockBalances.batch, quantity: stockBalances.quantity }).from(stockBalances)
-      .innerJoin(storageLocations, eq(storageLocations.id, stockBalances.storageLocationId))
-      .where(and(eq(storageLocations.kind, 'wip'), eq(stockBalances.specialStock, 'job'), eq(stockBalances.specialRef, c.op.cardId), sql`${stockBalances.quantity} > 0`));
-    const storeLots = form.storeLots;
-    // Store material goes against the job's MR line for it (issued to the job, taking that line's hold: ERPNext's supplied
-    // quantity on the Subcontracting Order); an item the job's MRs do not ask goes only from free stock
-    const mrLineOf = new Map<number, Awaited<ReturnType<JobWorkService['mrLineFor']>>>();
-    for (const [i, l] of asked.entries()) {
-      if (l.source !== 'store') continue;
-      const line = await this.mrLineFor(ctx, c.op.cardId, String(l.itemId));
-      if (line) {
-        await this.mrs.lock(ctx, line.mrId);
-        if (q3(Number(l.quantity) - line.still) > 0) throw new DomainError(`Line ${i + 1}: ${line.mrNumber} asks only ${line.still} more of it for the job`, 422);
+    const kind = opts.kind ?? 'send';
+    let pieces: number | null = input.pieces === undefined || input.pieces === null || (input.pieces as unknown) === '' ? null : q3(Number(input.pieces));
+    if (kind === 'send') {
+      const may = q3((await this.opcs.get(ctx, opcId)).totals.available - (await this.busyOf(ctx, opcId)));
+      if (pieces === null && !(input.lines ?? []).length) pieces = may;
+      if (pieces !== null) {
+        if (!(Number.isFinite(pieces) && pieces > 0)) throw new DomainError(may > 0 ? `Enter the ${c.op.unitIn} that go (up to ${qtyText(may)})` : `${c.number} has nothing to send now: the step before gave nothing more for it, or it is all out or waiting for QC`, 422);
+        if (q3(pieces - may) > 0) throw new DomainError(`${c.number} may send ${qtyText(Math.max(0, may))} ${c.op.unitIn} now (what the step before gave for it, less what is out or waiting for QC)`, 422);
       }
-      mrLineOf.set(i, line);
     }
-    const legs = asked.map((l, i) => {
+    const lines = (input.lines ?? []).length ? (input.lines ?? []).filter((l) => Number(l?.quantity) > 0).map((l) => ({ ...l, quantity: q3(Number(l.quantity)) }))
+      : await this.linesFor(ctx, opcId, pieces ?? 0, kind === 'send');
+    if (!lines.some((l) => l.source !== 'store')) throw new DomainError('Enter what of the job\'s work goes to the job worker', 422);
+    const form = await this.form(ctx, opcId);
+    for (const [i, l] of lines.entries()) {
       if (l.source === 'store') {
-        const lot = storeLots.find((w) => w.itemId === l.itemId && w.batch === (l.batch ?? '') && w.storageLocationId === l.storageLocationId);
+        const lot = form.storeLots.find((w) => w.itemId === l.itemId && w.batch === (l.batch ?? '') && w.storageLocationId === l.storageLocationId);
         if (!lot) throw new DomainError(`Line ${i + 1}: that store lot is not stock of the job's materials`, 422);
-        if (q3(Number(l.quantity) - lot.quantity) > 0) throw new DomainError(`Line ${i + 1}: only ${lot.quantity} ${lot.uom} of ${lot.itemName} is in ${lot.locationName}`, 422);
-        return { movementType: 'supply_to_job_worker', itemId: lot.itemId, storageLocationId: lot.storageLocationId, batch: lot.batch, specialStock: '' as const, specialRef: undefined as string | undefined, quantity: q3(Number(l.quantity)),
-          toStorageLocationId: vendor.id, toSpecialStock: 'job' as const, toSpecialRef: c.op.cardId, source: 'store' as const };
+      } else if (!form.lots.some((w) => w.itemId === l.itemId && w.batch === (l.batch ?? ''))) {
+        throw new DomainError(`Line ${i + 1}: ${form.lots.find((x) => x.itemId === l.itemId)?.itemName ?? 'that item'}${l.batch ? ` (${l.batch})` : ''} is not in the job's work in process`, 422);
       }
-      const lot = wipLots.find((w) => w.itemId === l.itemId && w.batch === (l.batch ?? ''));
-      const name = form.lots.find((x) => x.itemId === l.itemId)?.itemName ?? 'That item';
-      if (!lot) throw new DomainError(`Line ${i + 1}: ${name}${l.batch ? ` (${l.batch})` : ''} is not in the job's work in process`, 422);
-      if (q3(Number(l.quantity) - Number(lot.quantity)) > 0) throw new DomainError(`Line ${i + 1}: only ${Number(lot.quantity)} of ${name} is in the job's work in process`, 422);
-      return { movementType: 'to_job_worker', itemId: lot.itemId, storageLocationId: lot.locationId, batch: lot.batch, specialStock: 'job' as const, specialRef: c.op.cardId as string | undefined, quantity: q3(Number(l.quantity)),
-        toStorageLocationId: vendor.id, toSpecialStock: 'job' as const, toSpecialRef: c.op.cardId, source: 'wip' as const };
-    });
+    }
+    const [supplier] = await ctx.tx.select({ id: suppliers.id }).from(suppliers).where(eq(suppliers.id, c.op.supplierId)).limit(1);
     const id = randomUUID();
-    const reg = await this.docs.register(ctx, { id, docType: JWC, companyId: c.op.companyId, plantId: c.op.plantId, from: { id: opcId, relation: 'job_work' } });
-    const doc = await this.ledger.post(ctx, { postingDate: challanDate, reference: { docId: id }, idempotencyKey: `JWC:${id}:out`, reason: `${reg.label}: ${c.jobNumber}'s work to ${supplier.name} for ${form.opc.operation}`, lines: legs.map(({ source: _s, specialRef, ...l }) => (specialRef ? { ...l, specialRef } : l)) },
-      { fromDocument: true, forMrLineIds: [...mrLineOf.values()].filter(Boolean).map((x) => (x as { id: string }).id) });
-    for (const [i, line] of mrLineOf) if (line) await this.mrs.takeIssueAgain(ctx, line.mrId, line.id, q3(Number(asked[i].quantity)));
+    await this.docs.register(ctx, { id, docType: JWC, companyId: c.op.companyId, plantId: c.op.plantId, from: { id: opts.parentId ?? opcId, relation: opts.parentId ? 'rework' : 'job_work' } });
     await ctx.tx.insert(jobWorkChallans).values({
       id, tenantId: ctx.tenantId, companyId: c.op.companyId, plantId: c.op.plantId, cardId: c.op.cardId, opcId, supplierId: supplier.id, challanDate, dueBack,
-      vehicleNo: input.vehicleNo?.trim().toUpperCase() || null, note: input.note?.trim() || null, materialDocId: doc.id, rate: rate === null ? null : String(rate), createdBy: ctx.userId,
+      vehicleNo: input.vehicleNo?.trim().toUpperCase() || null, note: input.note?.trim() || null, rate: rate === null ? null : String(rate), createdBy: ctx.userId,
+      pieces: pieces === null ? null : String(pieces), kind, parentId: opts.parentId ?? null,
     });
-    for (const [i, l] of legs.entries()) {
-      // Its value: what the lot left the work in process with
-      const value = -doc.movements.filter((m) => m.itemId === l.itemId && m.batch === l.batch && m.storageLocationId === l.storageLocationId && m.quantity < 0).reduce((t, m) => t + m.value, 0);
+    for (const [i, l] of lines.entries()) {
       await ctx.tx.insert(jobWorkChallanLines).values({
-        tenantId: ctx.tenantId, challanId: id, lineNo: i + 1, itemId: l.itemId, batch: l.batch, quantity: String(l.quantity), value: String(Math.round(value * 10000) / 10000), description: asked[i].description?.trim() || null,
-        source: l.source, storeLocationId: l.source === 'store' ? l.storageLocationId : null, mrLineId: mrLineOf.get(i)?.id ?? null,
+        tenantId: ctx.tenantId, challanId: id, lineNo: i + 1, itemId: String(l.itemId), batch: l.batch ?? '', quantity: String(l.quantity), description: l.description?.trim() || null,
+        source: l.source === 'store' ? 'store' : 'wip', storeLocationId: l.source === 'store' ? (l.storageLocationId as string) : null,
       });
     }
     return this.get(ctx, id);
+  }
+
+  /** A draft changed (its date, vehicle, note, pieces, lines) before it is sent */
+  async updateDraft(ctx: Ctx, id: string, input: ChallanDraftInput) {
+    await this.lock(ctx, id);
+    const ch = await this.get(ctx, id);
+    if (ch.status !== 'draft') throw new DomainError(`${ch.number} is ${words(ch.status)}: only a draft changes`, 409);
+    const today = await this.today(ctx, ch.companyId);
+    const set: Partial<typeof jobWorkChallans.$inferInsert> = {};
+    if (input.challanDate !== undefined) { const d = this.day(input.challanDate, today, 'The challan date', today); if (d > today) throw new DomainError('The challan date cannot be in the future', 422); set.challanDate = d; }
+    if (input.dueBack !== undefined) set.dueBack = this.day(input.dueBack, ch.dueBack as string, 'Due back', today);
+    if (input.vehicleNo !== undefined) set.vehicleNo = input.vehicleNo?.trim().toUpperCase() || null;
+    if (input.note !== undefined) set.note = input.note?.trim() || null;
+    let lines = input.lines;
+    if (input.pieces !== undefined && input.pieces !== null && ch.kind === 'send') {
+      const pieces = q3(Number(input.pieces));
+      const may = q3((await this.opcs.get(ctx, ch.opcId)).totals.available - (await this.busyOf(ctx, ch.opcId, id)));
+      if (!(pieces > 0) || q3(pieces - may) > 0) throw new DomainError(`${ch.opcNumber} may send ${qtyText(Math.max(0, may))} ${ch.unitIn} now`, 422);
+      set.pieces = String(pieces);
+      if (!lines) lines = await this.linesFor(ctx, ch.opcId, pieces);
+    }
+    if (Object.keys(set).length) await ctx.tx.update(jobWorkChallans).set(set).where(eq(jobWorkChallans.id, id));
+    if (lines) {
+      const asked = lines.filter((l) => Number(l?.quantity) > 0);
+      if (!asked.some((l) => l.source !== 'store')) throw new DomainError('Enter what of the job\'s work goes to the job worker', 422);
+      await ctx.tx.delete(jobWorkChallanLines).where(eq(jobWorkChallanLines.challanId, id));
+      for (const [i, l] of asked.entries()) {
+        await ctx.tx.insert(jobWorkChallanLines).values({
+          tenantId: ctx.tenantId, challanId: id, lineNo: i + 1, itemId: String(l.itemId), batch: l.batch ?? '', quantity: String(q3(Number(l.quantity))), description: l.description?.trim() || null,
+          source: l.source === 'store' ? 'store' : 'wip', storeLocationId: l.source === 'store' ? (l.storageLocationId as string) : null,
+        });
+      }
+    }
+    await this.audit.event(ctx, { docType: JWC, docId: id, kind: 'update', text: 'changed the draft' });
+    return this.get(ctx, id);
+  }
+
+  /** Submit (owner 2026-11-26): the draft's goods go to the job worker; the step's lots out of the work in process, its store material issued to the job */
+  async submit(ctx: Ctx, id: string) {
+    await this.lock(ctx, id);
+    const ch = await this.get(ctx, id);
+    if (ch.status !== 'draft') throw new DomainError(`${ch.number} is ${words(ch.status)}: only a draft is sent`, 409);
+    const c = await this.opc(ctx, ch.opcId);
+    if (['completed', 'cancelled'].includes(c.status)) throw new DomainError(`${c.number} is ${c.status}`, 409);
+    if (c.jobStatus !== 'in_process') throw new DomainError(`${c.jobNumber} is ${words(c.jobStatus)}: its work goes out while it is in process`, 409);
+    if (ch.kind === 'send' && ch.pieces !== null) {
+      const may = q3((await this.opcs.get(ctx, ch.opcId)).totals.available - (await this.busyOf(ctx, ch.opcId, id)));
+      if (q3(ch.pieces - may) > 0) throw new DomainError(`${c.number} may send ${qtyText(Math.max(0, may))} ${c.op.unitIn} now: change the draft's pieces`, 422);
+    }
+    const form = await this.form(ctx, ch.opcId);
+    const [supplier] = await ctx.tx.select({ id: suppliers.id, code: suppliers.code, name: suppliers.name }).from(suppliers).where(eq(suppliers.id, ch.supplierId)).limit(1);
+    const vendor = await this.org.vendorPlaceOf(ctx, ch.plantId, supplier);
+    const wipLots = await ctx.tx.select({ itemId: stockBalances.itemId, locationId: stockBalances.storageLocationId, batch: stockBalances.batch, quantity: stockBalances.quantity }).from(stockBalances)
+      .innerJoin(storageLocations, eq(storageLocations.id, stockBalances.storageLocationId))
+      .where(and(eq(storageLocations.kind, 'wip'), eq(stockBalances.specialStock, 'job'), eq(stockBalances.specialRef, ch.cardId), sql`${stockBalances.quantity} > 0`));
+    // Store material goes against the job's MR line for it (issued to the job, taking that line's hold)
+    const mrLineOf = new Map<number, Awaited<ReturnType<JobWorkService['mrLineFor']>>>();
+    for (const l of ch.lines) {
+      if (l.source !== 'store') continue;
+      const line = await this.mrLineFor(ctx, ch.cardId, l.itemId);
+      if (line) {
+        await this.mrs.lock(ctx, line.mrId);
+        if (q3(l.quantity - line.still) > 0) throw new DomainError(`Line ${l.lineNo}: ${line.mrNumber} asks only ${line.still} more of it for the job`, 422);
+      }
+      mrLineOf.set(l.lineNo, line);
+    }
+    const legs = ch.lines.map((l) => {
+      if (l.source === 'store') {
+        const lot = form.storeLots.find((w) => w.itemId === l.itemId && w.batch === l.batch && w.storageLocationId === l.storeLocationId);
+        if (!lot || q3(l.quantity - lot.quantity) > 0) throw new DomainError(`Line ${l.lineNo}: only ${lot?.quantity ?? 0} ${l.uom} of ${l.itemName} is in the store now`, 422);
+        return { movementType: 'supply_to_job_worker', itemId: l.itemId, storageLocationId: lot.storageLocationId, batch: l.batch, specialStock: '' as const, quantity: l.quantity, toStorageLocationId: vendor.id, toSpecialStock: 'job' as const, toSpecialRef: ch.cardId };
+      }
+      const lot = wipLots.find((w) => w.itemId === l.itemId && w.batch === l.batch);
+      if (!lot || q3(l.quantity - Number(lot.quantity)) > 0) throw new DomainError(`Line ${l.lineNo}: only ${Number(lot?.quantity ?? 0)} of ${l.itemName} is in the job's work in process now`, 422);
+      return { movementType: 'to_job_worker', itemId: l.itemId, storageLocationId: lot.locationId, batch: l.batch, specialStock: 'job' as const, specialRef: ch.cardId, quantity: l.quantity, toStorageLocationId: vendor.id, toSpecialStock: 'job' as const, toSpecialRef: ch.cardId };
+    });
+    const doc = await this.ledger.post(ctx, { postingDate: ch.challanDate as string, reference: { docId: id }, idempotencyKey: `JWC:${id}:out`, reason: `${ch.number}: ${ch.jobNumber}'s work to ${supplier.name} for ${ch.operation}`, lines: legs },
+      { fromDocument: true, forMrLineIds: [...mrLineOf.values()].filter(Boolean).map((x) => (x as { id: string }).id) });
+    for (const l of ch.lines) {
+      const line = mrLineOf.get(l.lineNo);
+      if (line) await this.mrs.takeIssueAgain(ctx, line.mrId, line.id, l.quantity);
+      const value = -doc.movements.filter((m) => m.itemId === l.itemId && m.batch === l.batch && m.quantity < 0).reduce((t, m) => t + m.value, 0);
+      await ctx.tx.update(jobWorkChallanLines).set({ value: String(Math.round(value * 10000) / 10000), mrLineId: line?.id ?? null }).where(and(eq(jobWorkChallanLines.challanId, id), eq(jobWorkChallanLines.lineNo, l.lineNo)));
+    }
+    await ctx.tx.update(jobWorkChallans).set({ materialDocId: doc.id, submittedAt: new Date() }).where(eq(jobWorkChallans.id, id));
+    await this.docs.transition(ctx, { id, action: 'submit' });
+    return this.get(ctx, id);
+  }
+
+  /** A challan made and sent at once (a draft and its Submit) */
+  async create(ctx: Ctx, opcId: string, input: ChallanDraftInput) {
+    const d = await this.draft(ctx, opcId, input);
+    return this.submit(ctx, d.id);
   }
 
   private async lock(ctx: Ctx, id: string) {
@@ -206,7 +360,9 @@ export class JobWorkService {
   private async follow(ctx: Ctx, id: string) {
     const ch = await this.get(ctx, id);
     const back = ch.lines.reduce((t, l) => t + l.back + l.used, 0);
-    const want = back <= 0 ? 'sent' : ch.lines.every((l) => l.outstanding <= 0) ? 'received' : 'partly_received';
+    // Received once its goods are back and (owner 2026-11-26) all its pieces came back: a whole sheet back early is not all
+    const all = ch.lines.every((l) => l.outstanding <= 0) && (ch.piecesOut === null || ch.piecesOut <= 0);
+    const want = back <= 0 ? 'sent' : all ? 'received' : 'partly_received';
     if (want === ch.status) return;
     await this.docs.transition(ctx, { id, action: { sent: 'none_back', partly_received: 'part_back', received: 'all_back' }[want] as string });
   }
@@ -229,9 +385,26 @@ export class JobWorkService {
       if (!Number.isFinite(n)) throw new DomainError(`${at} is a number`, 422);
       return q3(n);
     };
-    const lines = (input.lines ?? []).map((l, i) => ({ lineNo: Number(l.lineNo), back: amount(l.back, `Line ${l.lineNo ?? i + 1}: what came back`), used: amount(l.used, `Line ${l.lineNo ?? i + 1}: what was used there`) }))
+    // The step's pieces that came back (owner 2026-11-26): they wait for their QC; never more than are still out
+    const piecesOut = ch.pieces === null ? null : q3(ch.pieces - ch.received);
+    const received = input.received === undefined || input.received === null || (input.received as unknown) === '' ? null : amount(input.received, `The ${ch.unitIn} that came back`);
+    if (ch.pieces !== null && !input.entry) {
+      if (!(received !== null && received > 0)) throw new DomainError(`Enter the ${ch.unitIn} that came back`, 422);
+      if (q3(received - (piecesOut as number)) > 0) throw new DomainError(`Only ${qtyText(piecesOut as number)} ${ch.unitIn} are still at ${ch.supplierName}`, 422);
+    }
+    // Its lines when none are given: the job's work back and the store material used, in the share of the pieces back
+    const share = received !== null && piecesOut ? Math.min(1, received / piecesOut) : 1;
+    // In each item's unit (whole sheets); all of what is out when the last pieces come back, at least one sheet else
+    const part = (l: (typeof ch.lines)[number]) => (share >= 1 ? l.outstanding : Math.min(l.outstanding, inUnit(l.outstanding * share, l.uom)));
+    const asked = (input.lines ?? []).length ? (input.lines ?? [])
+      : ch.lines.map((l) => (l.source === 'store' ? { lineNo: l.lineNo, used: part(l), back: 0 } : { lineNo: l.lineNo, back: part(l), used: 0 }));
+    if (!(input.lines ?? []).length && received && !asked.some((l) => Number(l.back ?? 0) + Number(l.used ?? 0) > 0)) {
+      const first = ch.lines.find((l) => l.source !== 'store' && l.outstanding > 0);
+      if (first) (asked.find((l) => l.lineNo === first.lineNo) as { back: number }).back = Math.min(first.outstanding, inUnit(1, first.uom));
+    }
+    const lines = asked.map((l, i) => ({ lineNo: Number(l.lineNo), back: amount(l.back, `Line ${l.lineNo ?? i + 1}: what came back`), used: amount(l.used, `Line ${l.lineNo ?? i + 1}: what was used there`) }))
       .filter((l) => l.back !== 0 || l.used !== 0);
-    if (!lines.length) throw new DomainError('Enter what came back (or was used up at the job worker)', 422);
+    if (!lines.length && !(received !== null && received > 0)) throw new DomainError('Enter what came back (or was used up at the job worker)', 422);
     for (const l of lines) {
       const line = ch.lines.find((x) => x.lineNo === l.lineNo);
       if (!line) throw new DomainError(`Line ${l.lineNo} is not on ${ch.number}`, 422);
@@ -260,19 +433,87 @@ export class JobWorkService {
     // What came back to the store is the job's MR line's again (it asks it again, as a return from the floor)
     for (const l of supplied.filter((x) => x.back > 0 && of(x).mrLineId)) await this.mrs.takeReturn(ctx, await this.mrOfLine(ctx, of(l).mrLineId as string), of(l).mrLineId as string, l.back);
     const usedDoc = usedLegs.length ? await this.ledger.post(ctx, { postingDate: inwardDate, reference: { docId: id }, idempotencyKey: `JWC:${id}:used-${next}`, reason: `${reason}: used up there`, lines: usedLegs }, { fromDocument: true }) : null;
-    // The outside step's entry: what it gave good and wasted, at the job worker's
-    await this.opcs.addEntry(ctx, ch.opcId, { ...(input.entry ?? {}), entryDate: input.entry?.entryDate ?? inwardDate, note: input.entry?.note ?? reason });
-    const [row] = await ctx.tx.select({ id: operationCardRows.id }).from(operationCardRows).where(eq(operationCardRows.cardId, ch.opcId)).orderBy(desc(operationCardRows.rowNo)).limit(1);
-    // The job worker's charge for the good it gave (the challan's rate)
-    const [entry] = await ctx.tx.select({ good: operationCardRows.good }).from(operationCardRows).where(eq(operationCardRows.id, row.id)).limit(1);
-    const serviceAmount = ch.rate ? Math.round(Number(entry?.good ?? 0) * ch.rate * 100) / 100 : 0;
+    // Accepted at once (an entry given: no QC asked), else waiting for its QC (owner 2026-11-26)
+    let rowId: string | null = null;
+    let serviceAmount = 0;
+    if (input.entry) {
+      await this.opcs.addEntry(ctx, ch.opcId, { ...input.entry, entryDate: input.entry.entryDate ?? inwardDate, note: input.entry.note ?? reason });
+      const [row] = await ctx.tx.select({ id: operationCardRows.id, good: operationCardRows.good }).from(operationCardRows).where(eq(operationCardRows.cardId, ch.opcId)).orderBy(desc(operationCardRows.rowNo)).limit(1);
+      rowId = row.id;
+      serviceAmount = ch.rate ? Math.round(Number(row.good ?? 0) * ch.rate * 100) / 100 : 0;
+    }
     await ctx.tx.insert(jobWorkInwards).values({
-      tenantId: ctx.tenantId, challanId: id, inwardNo: Number(next), inwardDate, supplierDocNo: input.supplierDocNo?.trim() || null, lines, rowId: row.id,
+      tenantId: ctx.tenantId, challanId: id, inwardNo: Number(next), inwardDate, supplierDocNo: input.supplierDocNo?.trim() || null, lines, rowId,
       backDocId: backDoc?.id ?? null, usedDocId: usedDoc?.id ?? null, serviceAmount: String(serviceAmount), createdBy: ctx.userId,
+      received: received === null ? null : String(received), qcStatus: input.entry || ch.pieces === null ? 'accepted' : 'pending',
+      accepted: input.entry && received !== null ? String(received) : null, rejected: input.entry && received !== null ? '0' : null,
     });
     await this.audit.event(ctx, { docType: JWC, docId: id, kind: 'inward', meta: { inward: Number(next) },
-      text: `recorded inward ${next}${input.supplierDocNo ? ` (${input.supplierDocNo.trim()})` : ''}: ${lines.map((l) => `line ${l.lineNo} ${qtyText(l.back)} back${l.used ? `, ${qtyText(l.used)} used there` : ''}`).join('; ')}` });
+      text: `recorded inward ${next}${input.supplierDocNo ? ` (${input.supplierDocNo.trim()})` : ''}: ${received !== null ? `${qtyText(received)} ${ch.unitIn} back${input.entry ? '' : ', waiting for QC'}; ` : ''}${lines.map((l) => `line ${l.lineNo} ${qtyText(l.back)} back${l.used ? `, ${qtyText(l.used)} used there` : ''}`).join('; ')}` });
     await this.follow(ctx, id);
+    return this.get(ctx, id);
+  }
+
+  /**
+   * An inward's QC (owner 2026-11-26): what came back is checked; the accepted pieces are the outside step's good (its
+   * entry, charged at the challan's rate); the rejected go back to the same job worker on a draft rework challan (Submit
+   * sends them), or are the step's waste with a reason when they can't be redone. A step with rejected pieces out for
+   * rework is not final
+   */
+  async qc(ctx: Ctx, id: string, inwardNo: number, input: InwardQcInput) {
+    await this.lock(ctx, id);
+    const ch = await this.get(ctx, id);
+    const [inward] = await ctx.tx.select().from(jobWorkInwards).where(and(eq(jobWorkInwards.challanId, id), eq(jobWorkInwards.inwardNo, inwardNo), isNull(jobWorkInwards.cancelledAt))).limit(1);
+    if (!inward) throw new DomainError(`${ch.number} has no inward ${inwardNo} standing`, 404);
+    if (inward.qcStatus !== 'pending') throw new DomainError(`Inward ${inwardNo}'s QC is decided already`, 409);
+    const received = Number(inward.received ?? 0);
+    const num = (v: unknown, what: string) => { const x = Number(v); if (!Number.isFinite(x) || x < 0) throw new DomainError(`${what} is 0 or more`, 422); return q3(x); };
+    const rejected = input.rejected === undefined || input.rejected === null ? q3(received - num(input.accepted ?? received, 'Accepted')) : num(input.rejected, 'Rejected');
+    const accepted = input.accepted === undefined || input.accepted === null ? q3(received - rejected) : num(input.accepted, 'Accepted');
+    if (Math.abs(accepted + rejected - received) > 0.0005) throw new DomainError(`Accepted and rejected make the ${qtyText(received)} ${ch.unitIn} that came back`, 422);
+    const rejectedAs = rejected > 0 ? (input.rejectedAs ?? 'rework') : null;
+    const why = String(input.reason ?? '').trim();
+    if (rejected > 0 && why.length < MIN_REASON) throw new DomainError(`Say why ${qtyText(rejected)} ${ch.unitIn} are rejected (at least ${MIN_REASON} characters)`, 422);
+    if (rejectedAs && !['rework', 'waste'].includes(rejectedAs)) throw new DomainError('Rejected pieces go back for rework or are waste', 422);
+    if (rejectedAs === 'rework' && input.final) throw new DomainError(`${qtyText(rejected)} ${ch.unitIn} go back to ${ch.supplierName} for rework: the step takes them when they come back, it is not final yet`, 422);
+    // Final only once nothing of the step is still out, on a draft, or waiting for another QC (2026-11-26: it asked a waste
+    // reason for 50 sheets still at the laminator)
+    if (input.final) {
+      const stillAway = q3((await this.busyOf(ctx, ch.opcId)) - received);
+      if (stillAway > 0) {
+        const where = (await ctx.tx.execute<{ number: string }>(sql`
+          select d.number from job_work_challans c join documents d on d.id = c.id where c.opc_id = ${ch.opcId} and c.pieces is not null and d.status not in ('cancelled', 'received')
+          union select d.number from job_work_inwards w join job_work_challans c on c.id = w.challan_id join documents d on d.id = c.id
+          where c.opc_id = ${ch.opcId} and w.cancelled_at is null and w.qc_status = 'pending' and w.id <> ${inward.id} order by 1`)).rows.map((r) => r.number);
+        throw new DomainError(`${qtyText(stillAway)} ${ch.unitIn} of ${ch.opcNumber} are still at ${ch.supplierName}, on a draft or waiting for QC (${where.join(', ')}): the step is final once they are in`, 422);
+      }
+    }
+    const inwardDate = String(inward.inwardDate);
+    let rowId: string | null = null;
+    if (accepted > 0 || rejectedAs === 'waste' || input.final) {
+      await this.opcs.addEntry(ctx, ch.opcId, {
+        good: accepted, final: !!input.final, entryDate: input.entryDate ?? inwardDate, notAccountedReasonId: input.notAccountedReasonId ?? undefined,
+        // Waste above the step's allowance: the rejected pieces' own reason says why, unless another is given
+        overWasteReasonId: input.overWasteReasonId ?? (rejectedAs === 'waste' ? input.wasteReasonId ?? undefined : undefined),
+        waste: rejectedAs === 'waste' ? [{ phase: 'running', reasonId: input.wasteReasonId ?? undefined, quantity: rejected }] : [],
+        note: `${ch.number} inward ${inwardNo}: QC ${qtyText(accepted)} accepted${rejected ? `, ${qtyText(rejected)} rejected (${why})` : ''}`,
+      } as EntryInput);
+      const [row] = await ctx.tx.select({ id: operationCardRows.id }).from(operationCardRows).where(eq(operationCardRows.cardId, ch.opcId)).orderBy(desc(operationCardRows.rowNo)).limit(1);
+      rowId = row.id;
+    }
+    // Rejected for rework: the same job worker takes them back (a draft rework challan of those pieces, from the work in process they came back to)
+    let reworkId: string | null = null;
+    if (rejectedAs === 'rework') {
+      const lines = await this.linesFor(ctx, ch.opcId, rejected, false);
+      const rework = await this.draft(ctx, ch.opcId, { pieces: rejected, lines, note: `Rework of ${ch.number} inward ${inwardNo}: ${why}`, rate: null }, { kind: 'rework', parentId: id });
+      reworkId = rework.id;
+    }
+    await ctx.tx.update(jobWorkInwards).set({
+      qcStatus: rejected <= 0 ? 'accepted' : accepted <= 0 ? 'rejected' : 'partly', accepted: String(accepted), rejected: String(rejected), rejectedAs, qcReason: why || null,
+      qcBy: ctx.userId, qcAt: new Date(), rowId, reworkId, serviceAmount: String(ch.rate ? Math.round(accepted * ch.rate * 100) / 100 : 0),
+    }).where(eq(jobWorkInwards.id, inward.id));
+    await this.audit.event(ctx, { docType: JWC, docId: id, kind: 'qc', meta: { inward: inwardNo },
+      text: `QC of inward ${inwardNo}: ${qtyText(accepted)} accepted${rejected ? `, ${qtyText(rejected)} rejected (${why}) ${rejectedAs === 'rework' ? 'back for rework' : 'as waste'}` : ''}` });
     return this.get(ctx, id);
   }
 
@@ -284,11 +525,19 @@ export class JobWorkService {
     const ch = await this.get(ctx, id);
     const [inward] = await ctx.tx.select().from(jobWorkInwards).where(and(eq(jobWorkInwards.challanId, id), eq(jobWorkInwards.inwardNo, inwardNo), isNull(jobWorkInwards.cancelledAt))).limit(1);
     if (!inward) throw new DomainError(`${ch.number} has no inward ${inwardNo} standing`, 404);
-    const [latest] = await ctx.tx.select({ id: operationCardRows.id }).from(operationCardRows).where(and(eq(operationCardRows.cardId, ch.opcId), isNull(operationCardRows.reversedAt))).orderBy(desc(operationCardRows.rowNo)).limit(1);
-    if (latest?.id !== inward.rowId) throw new DomainError(`Inward ${inwardNo}'s entry is not ${ch.opcNumber}'s latest: reverse the later one first`, 409);
+    if (inward.rowId) {
+      const [latest] = await ctx.tx.select({ id: operationCardRows.id }).from(operationCardRows).where(and(eq(operationCardRows.cardId, ch.opcId), isNull(operationCardRows.reversedAt))).orderBy(desc(operationCardRows.rowNo)).limit(1);
+      if (latest?.id !== inward.rowId) throw new DomainError(`Inward ${inwardNo}'s entry is not ${ch.opcNumber}'s latest: reverse the later one first`, 409);
+    }
+    // Its rejected pieces' rework challan: only while it is a draft (then cancelled with it)
+    if (inward.reworkId) {
+      const rework = await this.docs.get(ctx, inward.reworkId);
+      if (!['draft', 'cancelled'].includes(rework.status)) throw new DomainError(`Inward ${inwardNo}'s rejected pieces went back on ${rework.label}: cancel that first`, 409);
+      if (rework.status === 'draft') await this.docs.transition(ctx, { id: inward.reworkId, action: 'cancel', reason: `${ch.number} inward ${inwardNo} cancelled: ${why}` });
+    }
     await ctx.tx.update(jobWorkInwards).set({ cancelledAt: new Date(), cancelReason: why }).where(eq(jobWorkInwards.id, inward.id));
     await this.audit.event(ctx, { docType: JWC, docId: id, kind: 'inward_cancel', reason: why, meta: { inward: inwardNo }, text: `cancelled inward ${inwardNo}` });
-    await this.opcs.reverseLast(ctx, ch.opcId, `${ch.number} inward ${inwardNo} cancelled: ${why}`);
+    if (inward.rowId) await this.opcs.reverseLast(ctx, ch.opcId, `${ch.number} inward ${inwardNo} cancelled: ${why}`);
     if (inward.usedDocId) await this.ledger.reverse(ctx, inward.usedDocId, `${ch.number} inward ${inwardNo} cancelled: ${why}`, { fromDocument: true });
     if (inward.backDocId) await this.ledger.reverse(ctx, inward.backDocId, `${ch.number} inward ${inwardNo} cancelled: ${why}`, { fromDocument: true });
     // Store material it brought back to the store is out with the job worker again: issued on its MR line again
@@ -306,6 +555,11 @@ export class JobWorkService {
     if (why.length < MIN_REASON) throw new DomainError(`Say why the challan is cancelled (at least ${MIN_REASON} characters)`, 422);
     await this.lock(ctx, id);
     const ch = await this.get(ctx, id);
+    // A draft moved nothing: only its status
+    if (ch.status === 'draft') {
+      await this.docs.transition(ctx, { id, action: 'cancel', reason: why });
+      return this.get(ctx, id);
+    }
     if (ch.status !== 'sent') throw new DomainError(`${ch.number} is ${words(ch.status)}: cancel its inwards first`, 409);
     if (ch.materialDocId) await this.ledger.reverse(ctx, ch.materialDocId, `${ch.number} cancelled: ${why}`, { fromDocument: true });
     // Its store material back in the store: its MR lines ask it again
@@ -317,7 +571,8 @@ export class JobWorkService {
   async get(ctx: Ctx, id: string) {
     const kinds = await this.opTypes.catalogue(ctx);
     const doc = await this.docs.get(ctx, id);
-    const [h] = await ctx.tx.select({ c: jobWorkChallans, supplierName: suppliers.name, gstin: suppliers.gstin, opcNumber: sql<string>`(select number from documents od where od.id = ${jobWorkChallans.opcId})`, jobNumber: sql<string>`(select number from documents jd where jd.id = ${jobWorkChallans.cardId})`, operation: operationCards.operation, unitOut: operationCards.unitOut })
+    const [h] = await ctx.tx.select({ c: jobWorkChallans, supplierName: suppliers.name, gstin: suppliers.gstin, opcNumber: sql<string>`(select number from documents od where od.id = ${jobWorkChallans.opcId})`, jobNumber: sql<string>`(select number from documents jd where jd.id = ${jobWorkChallans.cardId})`, operation: operationCards.operation, unitOut: operationCards.unitOut, unitIn: operationCards.unitIn,
+      parentNumber: sql<string | null>`(select number from documents pd where pd.id = ${jobWorkChallans.parentId})` })
       .from(jobWorkChallans).innerJoin(suppliers, eq(suppliers.id, jobWorkChallans.supplierId)).innerJoin(operationCards, eq(operationCards.id, jobWorkChallans.opcId)).where(eq(jobWorkChallans.id, id)).limit(1);
     if (!h) throw new DomainError('Job Work Challan not found', 404);
     const lines = await ctx.tx.select({ l: jobWorkChallanLines, itemName: items.name, uom: items.stockUom, hsn: items.hsnCode }).from(jobWorkChallanLines).innerJoin(items, eq(items.id, jobWorkChallanLines.itemId))
@@ -336,12 +591,23 @@ export class JobWorkService {
       };
     });
     const outstanding = out.some((l) => l.outstanding > 0);
+    const reworks = live.filter((x) => x.reworkId).length
+      ? (await ctx.tx.select({ id: documents.id, number: documents.number, status: documents.status }).from(documents).where(inArray(documents.id, live.filter((x) => x.reworkId).map((x) => x.reworkId as string)))) : [];
+    const pieces = c.pieces === null ? null : Number(c.pieces);
+    const received = q3(live.reduce((t, x) => t + Number(x.received ?? 0), 0));
     return {
+      // Owner 2026-11-26: the step's pieces it carries, what came back of them, what waits for QC; a rework challan's parent
+      kind: c.kind, parentId: c.parentId, parentNumber: h.parentNumber, pieces, unitIn: h.unitIn, received, piecesOut: pieces === null ? null : q3(pieces - received),
+      waitingQc: live.filter((x) => x.qcStatus === 'pending').map((x) => x.inwardNo), submittedAt: c.submittedAt,
       id, number: doc.label, status: doc.status, companyId: c.companyId, plantId: c.plantId, cardId: c.cardId, jobNumber: h.jobNumber, opcId: c.opcId, opcNumber: h.opcNumber,
       operation: kinds.label(h.operation), supplierId: c.supplierId, supplierName: h.supplierName, gstin: h.gstin,
       challanDate: c.challanDate, dueBack: c.dueBack, overdue: doc.status !== 'cancelled' && outstanding && String(c.dueBack) < today, vehicleNo: c.vehicleNo, note: c.note, materialDocId: c.materialDocId,
       value: Math.round(out.reduce((t, l) => t + l.value, 0) * 100) / 100, lines: out,
-      inwards: inwards.map((x) => ({ inwardNo: x.inwardNo, inwardDate: x.inwardDate, supplierDocNo: x.supplierDocNo, lines: x.lines, serviceAmount: Number(x.serviceAmount), cancelledAt: x.cancelledAt, cancelReason: x.cancelReason, at: x.createdAt })),
+      inwards: inwards.map((x) => ({
+        inwardNo: x.inwardNo, inwardDate: x.inwardDate, supplierDocNo: x.supplierDocNo, lines: x.lines, serviceAmount: Number(x.serviceAmount), cancelledAt: x.cancelledAt, cancelReason: x.cancelReason, at: x.createdAt,
+        received: x.received === null ? null : Number(x.received), qcStatus: x.qcStatus, accepted: x.accepted === null ? null : Number(x.accepted), rejected: x.rejected === null ? null : Number(x.rejected),
+        rejectedAs: x.rejectedAs, qcReason: x.qcReason, qcAt: x.qcAt, rework: x.reworkId ? (reworks.find((r) => r.id === x.reworkId) ? { id: x.reworkId, number: reworks.find((r) => r.id === x.reworkId)?.number, status: reworks.find((r) => r.id === x.reworkId)?.status } : null) : null,
+      })),
       // The job worker's charge (ERPNext: the service item): its rate, what the inwards charged, its bills
       rate: c.rate === null ? null : Number(c.rate), unitOut: h.unitOut,
       serviceCharged: Math.round(live.reduce((t, x) => t + Number(x.serviceAmount), 0) * 100) / 100,
@@ -402,14 +668,14 @@ export class JobWorkService {
    */
   async list(ctx: Ctx, input: { plantIds: string[]; status?: string | null; statuses?: string[] | null; q?: string | null; sort?: string | null; page?: number; limit?: number }) {
     const page = Math.max(1, Math.floor(input.page ?? 1));
-    if (!input.plantIds.length) return { data: [], counts: { out: 0, received: 0, cancelled: 0, overdue: 0 }, pagination: { total: 0, page, limit: input.limit ?? 0, totalPages: 0, hasNextPage: false, hasPrevPage: false } };
+    if (!input.plantIds.length) return { data: [], counts: { draft: 0, waitingQc: 0, out: 0, received: 0, cancelled: 0, overdue: 0 }, pagination: { total: 0, page, limit: input.limit ?? 0, totalPages: 0, hasNextPage: false, hasPrevPage: false } };
     const rows = await ctx.tx.select({ id: jobWorkChallans.id, status: documents.status }).from(jobWorkChallans).innerJoin(documents, eq(documents.id, jobWorkChallans.id))
       .where(inArray(jobWorkChallans.plantId, input.plantIds)).orderBy(desc(jobWorkChallans.challanDate), desc(documents.createdAt)).limit(300);
     const all = await Promise.all(rows.map((r) => this.get(ctx, r.id)));
     const q = input.q?.trim().toLowerCase();
     const found = q ? all.filter((c) => [c.number, c.jobNumber, c.supplierName, c.opcNumber].some((x) => String(x ?? '').toLowerCase().includes(q))) : all;
     const isOut = (c: (typeof all)[number]) => ['sent', 'partly_received'].includes(c.status);
-    const known = ['sent', 'partly_received', 'received', 'cancelled'];
+    const known = ['draft', 'sent', 'partly_received', 'received', 'cancelled'];
     const several = (input.statuses ?? []).filter((x) => known.includes(x));
     const shown = several.length ? found.filter((c) => several.includes(c.status)) : input.status === 'out' ? found.filter(isOut)
       : input.status && known.includes(input.status) ? found.filter((c) => c.status === input.status) : found;
@@ -429,7 +695,7 @@ export class JobWorkService {
     const limit = input.limit ? Math.max(1, Math.floor(input.limit)) : Math.max(1, total);
     return {
       data: sorted.slice((page - 1) * limit, page * limit),
-      counts: { out: found.filter(isOut).length, received: found.filter((c) => c.status === 'received').length, cancelled: found.filter((c) => c.status === 'cancelled').length, overdue: found.filter((c) => c.overdue).length },
+      counts: { draft: found.filter((c) => c.status === 'draft').length, waitingQc: found.filter((c) => c.waitingQc.length).length, out: found.filter(isOut).length, received: found.filter((c) => c.status === 'received').length, cancelled: found.filter((c) => c.status === 'cancelled').length, overdue: found.filter((c) => c.overdue).length },
       pagination: { total, page, limit, totalPages: Math.ceil(total / limit), hasNextPage: page * limit < total, hasPrevPage: page > 1 },
     };
   }

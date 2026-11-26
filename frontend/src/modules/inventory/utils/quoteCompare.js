@@ -12,6 +12,7 @@
 
 import { formatDate, formatNumber } from "../../../shared/doc/format.js";
 import { itemTypeLabel } from "./materialRequisition.js";
+import { companyTimeZone, endOfDayIn } from "../../../utils/companyTime";
 
 // ---------------------------------------------------------------- money
 
@@ -210,8 +211,8 @@ export const isQuoteExpired = (validUntil, now = Date.now()) => {
   if (!validUntil) return false;
   const d = new Date(validUntil);
   if (Number.isNaN(d.getTime())) return false;
-  const day = d.toLocaleDateString("en-CA", { timeZone: "Asia/Kolkata" });
-  return new Date(`${day}T23:59:59.999+05:30`).getTime() < now;
+  const day = d.toLocaleDateString("en-CA", { timeZone: companyTimeZone() });
+  return endOfDayIn(day) < now;
 };
 
 export const validUntilText = (validUntil) => formatDate(validUntil);
@@ -228,7 +229,8 @@ const stateName = (supplier) => {
  * "Gujarat · CGST + SGST" / "Maharashtra · IGST" from the supplier's state against ours;
  * "" when the supplier's state is not known (nothing is guessed).
  */
-export const supplierTaxLine = (supplier, companyState = "Gujarat") => {
+// Owner 2026-11-21: our state is the company master's (poCalc companyStateOf), passed in; never a typed default
+export const supplierTaxLine = (supplier, companyState = null) => {
   const state = stateName(supplier);
   if (!state) return "";
   const inter = state.toLowerCase() !== String(companyState || "").trim().toLowerCase();

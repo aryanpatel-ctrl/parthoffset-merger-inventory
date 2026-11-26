@@ -10,8 +10,13 @@
  * settings the platform's forms are checked against:
  */
 export const FORM_SETTINGS: readonly string[] = [
-  // The order form: how many days back an order may be dated
+  // The order form: how many days back an order may be dated, how many months back its PO, its days to deliver
   'orders.max_days_back',
+  'orders.po_max_months_back',
+  'orders.default_days_to_deliver',
+  // The batch forms: validity months offered, months back a batch may be made (owner 2026-11-22)
+  'orders.batch_validity_months',
+  'orders.batch_mfg_months_back',
   // The MR form: an advance purchase must say why it is bought ahead
   'mr.advance_purchase_purpose_required',
   // The Job Sheet form: how many pieces a row may plan above what is pending

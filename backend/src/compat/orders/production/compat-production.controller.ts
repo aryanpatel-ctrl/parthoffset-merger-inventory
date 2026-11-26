@@ -198,14 +198,17 @@ export class CompatJobSheetController extends ProductionBase {
     super(db, docs, sheets, cards, sobs, steps, mrs);
   }
 
-  /** The paper's quality: the form names it by its Paper Type, the paper master's quality by the same name */
-  private async qualityOf(ctx: Ctx, body: Body, details: Body[] | null) {
-    if (!blank(body.quality)) return body.quality;
+  /**
+   * The paper's quality, or its Paper Type: the form names the paper by its Paper Type (owner 2026-11-22: a paper item
+   * has its type, so it is found by it; a paper with no type yet by a quality of the same name)
+   */
+  private async qualityOf(ctx: Ctx, body: Body, details: Body[] | null): Promise<{ quality: unknown; paperTypeId?: string }> {
+    if (!blank(body.quality)) return { quality: body.quality };
     const ref = [body.paperType, ...(Array.isArray(body.paperTypes) ? body.paperTypes : [])].map(refOf).find(isId);
-    if (!ref) return details?.[0]?.paper;
+    if (!ref) return { quality: details?.[0]?.paper };
     const id = await platformId(ctx.tx, paperTypes, ref, 'Paper type not found');
     const [type] = await ctx.tx.select({ name: paperTypes.name }).from(paperTypes).where(eq(paperTypes.id, id)).limit(1);
-    return type?.name;
+    return { quality: type?.name, paperTypeId: id };
   }
 
   /** The sheet's picture made from its PDF, staged as an upload; none where files are not set up */
@@ -233,7 +236,7 @@ export class CompatJobSheetController extends ProductionBase {
     const details = Array.isArray(body.artWorkDetails) ? (body.artWorkDetails as Body[]) : null;
     if (!blank(refOf(body.paperItemId))) input.paperItemId = await platformId(ctx.tx, items, refOf(body.paperItemId), 'Paper not found');
     else if (['quality', 'mill', 'jobPaperSize', 'gsm'].some((k) => !blank(body[k]))) {
-      input.paperItemId = await paperByWords(ctx, { quality: await this.qualityOf(ctx, body, details), gsm: body.gsm ?? details?.[0]?.gsm, mill: body.mill, size: body.jobPaperSize });
+      input.paperItemId = await paperByWords(ctx, { ...(await this.qualityOf(ctx, body, details)), gsm: body.gsm ?? details?.[0]?.gsm, mill: body.mill, size: body.jobPaperSize });
     }
     if (body.jobSize !== undefined) input.jobSize = blank(body.jobSize) ? null : String(body.jobSize);
     const cut = numberOf(body.paperCut, 'Paper cut');
@@ -331,7 +334,7 @@ export class CompatJobSheetController extends ProductionBase {
       const quality = paperItemId ? (await paperFacts(ctx, [paperItemId])).get(paperItemId)?.quality : textOf(body?.quality);
       return this.ink.plan(ctx, {
         plantId: await plantFor(ctx, who, `${SHEET}_read`, body?.plantId).catch(() => null),
-        sheets: (numberOf(body?.sheets, 'Sheets') ?? 0) + (numberOf(body?.wastage, 'Wastage') ?? 0), paperQuality: quality,
+        sheets: (numberOf(body?.sheets, 'Sheets') ?? 0) + (numberOf(body?.wastage, 'Wastage') ?? 0), paperQuality: quality, paperItemId,
         readings: { front: await this.readingOf(ctx, body?.frontInkReading), back: await this.readingOf(ctx, body?.backInkReading) },
         // As the Job Card does: a spot with a designer's own name is the one Pantone the job names
         namedPantones: await platformIds(ctx.tx, items, (Array.isArray(body?.pantones) ? body.pantones : []).filter(isId), 'Ink not found'),

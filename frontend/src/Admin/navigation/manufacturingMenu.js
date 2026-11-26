@@ -6,14 +6,14 @@
  *   1 Production Planning   each job's operations, machines, operators and tools; its MR (owner 2026-11-19)
  *   2 Work Orders           every Job Card from submit to close
  *   3 Issue Material        the jobs whose material the store still has to send
- *   4 Shop Floor            each step's card, the machines' screens, the floor, stops, work sent outside
+ *   4 Shop Floor            the jobs on the floor: each job's operations, their machine console, downtime, job work
  *   5 Finish & Quality      the receipts of finished pieces and their checks
  *   6 Close-out             leftovers to send back, the scrap yard
  *   Machine Planning, Reports, Setup (machines and what manufacturing runs on; was under Master and Settings)
  * Each link is shown only when the user holds the permission its route needs (inventoryMenu.js permittedItems).
  */
 import {
-  FiActivity, FiCalendar, FiCheckSquare, FiClipboard, FiCornerDownLeft, FiFileText, FiHome, FiLayers, FiMonitor, FiPackage, FiSettings, FiSlash, FiTool, FiTrash2, FiTruck,
+  FiActivity, FiCalendar, FiCheckSquare, FiClipboard, FiCornerDownLeft, FiFileText, FiHome, FiLayers, FiPackage, FiSettings, FiTool, FiTrash2, FiTruck,
 } from "react-icons/fi";
 import { MdPrecisionManufacturing } from "react-icons/md";
 import { permittedItems } from "./inventoryMenu";
@@ -28,16 +28,9 @@ export const MANUFACTURING_SECTION = {
     { link: "/manufacturing/production-planning", name: "1 Production Planning", icon: FiClipboard },
     { link: "/manufacturing/jobs", name: "2 Work Orders", icon: FiActivity },
     { link: "/inventory/material-issue", name: "3 Issue Material", icon: FiTruck },
-    {
-      folder: "4 Shop Floor",
-      icon: FiTool,
-      items: [
-        { link: "/manufacturing/operation-cards", name: "Operation Cards", icon: FiClipboard },
-        { link: "/manufacturing/machines", name: "Machine Screen", icon: FiMonitor },
-        { link: "/manufacturing/downtime", name: "Downtime", icon: FiSlash },
-        { link: "/manufacturing/job-work", name: "Job Work", icon: FiCornerDownLeft },
-      ],
-    },
+    // Owner 2026-11-21: one page, no folder: the jobs on the floor, each job's operations and their machine console (its
+    // Downtime and Job Work lists are buttons on it; the Machine Screen is off the menu for now)
+    { link: "/manufacturing/shop-floor", name: "4 Shop Floor", icon: FiTool },
     {
       folder: "5 Finish & Quality",
       icon: FiCheckSquare,
@@ -51,6 +44,7 @@ export const MANUFACTURING_SECTION = {
       icon: FiTrash2,
       items: [
         { link: "/manufacturing/leftovers", name: "Leftovers to Return", icon: FiCornerDownLeft },
+        { link: "/manufacturing/fg-stock", name: "Finished Goods Stock", icon: FiPackage },
         { link: "/manufacturing/scrap", name: "Scrap Yard", icon: FiTrash2 },
       ],
     },

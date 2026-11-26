@@ -230,7 +230,7 @@ export default function ProductHistory() {
           {
             name: "Changed By",
             value: "userName",
-            render: (row) => row.userName || "Admin",
+            render: (row) => row.userName || "Unknown",
           },
         ]}
         url={`${serverUrl}/product/rate-gsm-history`}

@@ -1,3 +1,4 @@
+import { useQuery } from "@tanstack/react-query";
 //DispatchForm.jsx//
 
 import { getToday } from "../../../utils/dateUtils";
@@ -65,10 +66,18 @@ import {
   extractDistinctBrandTokens,
   areBrandTokensMatching,
   extractPaperFormatTokens,
+  setMasterVocabulary,
 } from "../utils/pdfChallanParser";
+import { useMasterData } from "../../../Admin/context/MasterDataContext";
+import apiClient from "../../../api/client";
 import { salesOrderBookingService, dispatchService, jobCardService, jobSheetService, orderReceivedService } from "../../../api/services";
 
 export default function DispatchForm() {
+  // Owner 2026-11-21: the challan reader leaves the masters' category and finish names out of brand matching
+  const { get: masterGet } = useMasterData();
+  useEffect(() => {
+    setMasterVocabulary(["categories", "coatings", "laminations", "pestings", "bindings"].flatMap((k) => (masterGet(k) || []).map((x) => x?.name || x?.categoryName)));
+  }, [masterGet]);
   const navigate = useNavigate();
   const toast = useToast();
   const fileInputRef = useRef(null);
@@ -85,8 +94,19 @@ export default function DispatchForm() {
 
   const orDateMapRef = useRef(new Map());
 
-  // Cutoff: 1st September 2026 (In-memory filter for Dispatch Form only)
-  const CUTOFF_SEPT_1_2026 = useMemo(() => new Date(2026, 8, 1, 0, 0, 0, 0).getTime(), []);
+  // The orders offered: those booked from the company's go-live day (setting dispatch.orders_from_date; owner 2026-11-22:
+  // was a typed 1 Sep 2026 and SOB / OR number cut-offs); none set: every order
+  const { data: formSettings } = useQuery({
+    queryKey: ["order-form-settings"],
+    queryFn: async ({ signal }) => (await apiClient.get("/inventory/settings/order-form", { signal }))?.data ?? null,
+    staleTime: 10 * 60 * 1000,
+    meta: { silent: true },
+  });
+  const ordersFrom = formSettings?.dispatchOrdersFrom ?? null;
+  const CUTOFF_SEPT_1_2026 = useMemo(() => {
+    const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(ordersFrom || "");
+    return m ? new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]), 0, 0, 0, 0).getTime() : null;
+  }, [ordersFrom]);
 
   // Helper to parse dates supporting ISO, UTC, and DD/MM/YYYY formats
   const parseFlexibleDate = useCallback((val) => {
@@ -114,22 +134,10 @@ export default function DispatchForm() {
   const isSobOnOrAfterSept1 = useCallback((sob) => {
     if (!sob) return false;
 
-    // Strict number sequence check: In this ERP, SOB numbers < SOB-1900 were booked prior to Sept 1, 2026
-    const sobNumMatch = String(sob.sobNo || "").match(/SOB-(\d+)/i);
-    if (sobNumMatch) {
-      const sobSeq = parseInt(sobNumMatch[1], 10);
-      if (!isNaN(sobSeq) && sobSeq < 1900) return false;
-    }
-
     const orderNo = sob.orderNo || sob.orderReceivedId?.orderNo || "";
     const cleanOrderNo = orderNo ? String(orderNo).trim().toUpperCase() : "";
     const cleanSobNo = sob.sobNo ? String(sob.sobNo).trim().toUpperCase() : "";
 
-    const orNumMatch = cleanOrderNo.match(/OR-(\d+)/i);
-    if (orNumMatch) {
-      const orSeq = parseInt(orNumMatch[1], 10);
-      if (!isNaN(orSeq) && orSeq < 1700) return false;
-    }
 
     const orId =
       (typeof sob.orderReceivedId === "object" ? sob.orderReceivedId?._id : sob.orderReceivedId) ||
@@ -146,6 +154,8 @@ export default function DispatchForm() {
       sob.orderReceivedId?.date ||
       sob.orderReceived?.date;
 
+    // No go-live day set: every order is offered
+    if (CUTOFF_SEPT_1_2026 === null) return true;
     if (!rawDate) return false;
 
     const parsed = parseFlexibleDate(rawDate);
@@ -231,7 +241,9 @@ export default function DispatchForm() {
           if (lBatch === cleanBatch) {
             total += Number(line.dispatchQty) || 0;
           }
-        } else if (!cleanBatch) {
+        } else {
+          // A line kept with no batch is of an order not in batches: all of it went for this SOB (2026-11-26: a challan's
+          // B.No. made the earlier 6,000 read "Prev Disp 0", balance 6,940 instead of 940)
           total += Number(line.dispatchQty) || 0;
         }
       });
@@ -301,6 +313,15 @@ export default function DispatchForm() {
 
   const headerData = activeData.headerData;
   const lines = activeData.lines;
+  // Each SOB's usable finished goods by batch (owner 2026-11-22: a line may choose the batch that goes; none: the oldest first)
+  const [fgLots, setFgLots] = useState({});
+  const sobsOnLines = [...new Set((lines || []).map((l) => String(l.sobLine || "").trim()).filter((x) => x && x !== "-"))].sort().join("|");
+  useEffect(() => {
+    for (const sob of sobsOnLines ? sobsOnLines.split("|") : []) {
+      if (fgLots[sob]) continue;
+      apiClient.get(`/dispatch/fg-lots?sobNo=${encodeURIComponent(sob)}`).then((res) => setFgLots((m) => ({ ...m, [sob]: res.data || [] }))).catch(() => setFgLots((m) => ({ ...m, [sob]: [] })));
+    }
+  }, [sobsOnLines]); // eslint-disable-line react-hooks/exhaustive-deps
   const boxesCount = activeData.boxesCount;
   const grossWeight = activeData.grossWeight;
 
@@ -1487,6 +1508,7 @@ export default function DispatchForm() {
             alreadyDisp: already,
             balance: bal,
             dispatchQty: disp,
+            fgBatch: l.fgBatch || "",
             uom: l.uom || "PCS",
             status: lineStatus,
             source: l.source || "",
@@ -2273,6 +2295,13 @@ export default function DispatchForm() {
                                   }
                                   style={{ height: "1.5rem", fontSize: "0.75rem" }}
                                 />
+                                {(fgLots[String(line.sobLine || "").trim()] || []).length > 1 && (
+                                  <CustomSelect aria-label="Finished goods lot" value={line.fgBatch || ""} onChange={(e) => handleLineChange(line.id, "fgBatch", e.target.value)}
+                                    style={{ height: "1.4rem", fontSize: "0.7rem", marginTop: "4px" }}>
+                                    <option value="">Any lot (oldest first)</option>
+                                    {fgLots[String(line.sobLine || "").trim()].map((x) => <option key={x.batch} value={x.batch}>{`${x.batch || "No batch"} · ${x.quantity}`}</option>)}
+                                  </CustomSelect>
+                                )}
                               </Td>
                               <Td textAlign="center">
                                 <IconButton

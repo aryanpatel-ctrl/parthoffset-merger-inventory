@@ -84,6 +84,8 @@ export const dispatchLines = pgTable('dispatch_lines', {
   balance: integer('balance').notNull(),
   // Open / Partial / Completed / Completed (Extra)
   lineStatus: text('line_status').notNull(),
+  // The finished goods batch chosen to go (owner 2026-11-22: the job's batch; none: the oldest first)
+  fgBatch: text('fg_batch'),
 }, (t) => [
   unique('dispatch_lines_tenant_id').on(t.tenantId, t.id),
   // An order's batch once per dispatch (an order without batches once: checked by the service)
@@ -112,7 +114,9 @@ export const shippingLabels = pgTable('shipping_labels', {
   // The dispatch line it was filled from, if any
   dispatchId: uuid('dispatch_id'),
   dispatchLineId: uuid('dispatch_line_id'),
-  // The receiver
+  // The receiver, and its client and product records (owner 2026-11-21: found by id, never by name)
+  clientId: uuid('client_id'),
+  productId: uuid('product_id'),
   companyName: text('company_name').notNull(),
   senderCompanyName: text('sender_company_name').notNull(),
   // Printed as "Batch No"
@@ -154,4 +158,46 @@ export const shippingLabels = pgTable('shipping_labels', {
   foreignKey({ name: 'shipping_labels_plant_fk', columns: [t.tenantId, t.plantId], foreignColumns: [plants.tenantId, plants.id] }),
   foreignKey({ name: 'shipping_labels_dispatch_fk', columns: [t.tenantId, t.dispatchId], foreignColumns: [dispatches.tenantId, dispatches.id] }),
   foreignKey({ name: 'shipping_labels_dispatch_line_fk', columns: [t.tenantId, t.dispatchLineId], foreignColumns: [dispatchLines.tenantId, dispatchLines.id] }),
+]);
+
+/**
+ * A customer's return against a dispatch (owner 2026-11-22, the ERPNext check: a Delivery Note's sales return): pieces
+ * of its lines back, with a reason (Reasons kind customer_return), into the plant's quarantine as their order's blocked
+ * stock at the value they left with. The order's dispatched figure counts them back (a closed order opens for dispatch
+ * again). Posted; cancelled with a reason while the pieces are still there
+ */
+export const customerReturns = pgTable('customer_returns', {
+  id: uuid('id').primaryKey(),
+  tenantId: uuid('tenant_id').notNull().references(() => tenants.id),
+  companyId: uuid('company_id').notNull(),
+  plantId: uuid('plant_id').notNull(),
+  dispatchId: uuid('dispatch_id').notNull(),
+  returnDate: date('return_date').notNull(),
+  reasonCode: text('reason_code').notNull(),
+  note: text('note'),
+  materialDocId: uuid('material_doc_id'),
+  createdBy: uuid('created_by'),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+}, (t) => [
+  unique('customer_returns_tenant_id').on(t.tenantId, t.id),
+  index('customer_returns_dispatch').on(t.tenantId, t.dispatchId),
+  foreignKey({ name: 'customer_returns_doc_fk', columns: [t.tenantId, t.id], foreignColumns: [documents.tenantId, documents.id] }),
+  foreignKey({ name: 'customer_returns_dispatch_fk', columns: [t.tenantId, t.dispatchId], foreignColumns: [dispatches.tenantId, dispatches.id] }),
+]);
+
+/** A returned line: how many of the dispatch line came back */
+export const customerReturnLines = pgTable('customer_return_lines', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  tenantId: uuid('tenant_id').notNull().references(() => tenants.id),
+  returnId: uuid('return_id').notNull(),
+  dispatchLineId: uuid('dispatch_line_id').notNull(),
+  orderId: uuid('order_id').notNull(),
+  batchId: uuid('batch_id'),
+  quantity: integer('quantity').notNull(),
+}, (t) => [
+  unique('customer_return_lines_tenant_id').on(t.tenantId, t.id),
+  index('customer_return_lines_return').on(t.tenantId, t.returnId),
+  index('customer_return_lines_order').on(t.tenantId, t.orderId),
+  check('customer_return_lines_quantity', sql`${t.quantity} > 0`),
+  foreignKey({ name: 'customer_return_lines_return_fk', columns: [t.tenantId, t.returnId], foreignColumns: [customerReturns.tenantId, customerReturns.id] }).onDelete('cascade'),
 ]);

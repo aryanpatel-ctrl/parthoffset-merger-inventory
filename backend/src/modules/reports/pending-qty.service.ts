@@ -13,6 +13,7 @@ import {
   activeGroupsOf, ClosureEntry, matchesSearch, OrderQuantities, orderPendingOf, PendingGroup, pendingDisplayOf, pendingGroupsOf, PendingLine, PlannedEntry,
 } from './domain/pending-rules';
 import { inScope, DataScope } from '../../core/authz/data-scope';
+import { activeReasonsOf } from '../masters/reason-views';
 
 /** The current app's rights for the report (any one) and for Set to 0 (the current app: Super Admin only) */
 export const PENDING_READ = ['artWork_read', 'pendingQty_read', 'pendingQtyReportUpdated_read'];
@@ -34,9 +35,9 @@ export interface SetToZeroInput {
   batchName?: string | null;
   reason?: string;
   setToZeroReason?: string;
-  /** "Over Quantity Printed Mistake": by whom (a user id) */
+  /** A reason that names who (Needs person, e.g. "Over Quantity Printed Mistake"): the user id */
   setToZeroReasonUser?: string | null;
-  /** "Other": the reason typed */
+  /** A reason that needs a note ("Other"): the text typed */
   setToZeroReasonText?: string | null;
   /** The pending the person saw (the current page's previousPendingQty) */
   expectedPendingQty?: number | null;
@@ -49,8 +50,6 @@ type OrderHead = {
   sob_id: string; sob_number: string;
 };
 
-const OVER_PRINTED = 'Over Quantity Printed Mistake';
-const OTHER = 'Other';
 const latestOf = (dates: Date[]): Date | null => dates.reduce<Date | null>((m, d) => (!m || d > m ? d : m), null);
 
 /**
@@ -267,25 +266,31 @@ export class PendingQtyService {
   }
 
   /**
-   * The reason a Set to 0 keeps: the platform's `reason`, or the current page's (a reason from its list; "Over Quantity
-   * Printed Mistake" names the user, "Other" is the text typed), as the page showed it
+   * The reason a Set to 0 keeps: the platform's `reason`, or the current page's: one of the Reasons master's (kind
+   * order_close; owner 2026-11-21, was a list in the code), sent by its code or its words. One that names who (Needs
+   * person: "Over Quantity Printed Mistake") keeps "<words> by <user>"; one that needs a note keeps the text typed
+   * ("Other": just the text, as the page showed it; another: "<words>: <text>"); any other, its words
    */
   async reasonOf(ctx: Ctx, input: SetToZeroInput): Promise<string> {
     if (typeof input.reason === 'string' && input.reason.trim()) return input.reason;
     const picked = typeof input.setToZeroReason === 'string' ? input.setToZeroReason.trim() : '';
     if (!picked) throw new DomainError('Please select a reason.', 422);
-    if (picked === OVER_PRINTED) {
+    const listed = await activeReasonsOf(ctx, 'order_close');
+    const key = picked.toLowerCase();
+    const reason = listed.find((r) => r.code === key || r.label.toLowerCase() === key);
+    if (!reason) throw new DomainError(`The reason is one of: ${listed.map((r) => r.label).join(', ')} (Master › Reasons › Pending quantity set to 0)`, 422);
+    if (reason.needsPerson) {
       if (!input.setToZeroReasonUser) throw new DomainError('Please select a user.', 422);
       const res = await ctx.tx.execute<{ name: string }>(sql`select name from users where id = ${idOf(input.setToZeroReasonUser, 'user')}`);
       if (!res.rows.length) throw new DomainError('User not found', 404);
-      return `${OVER_PRINTED} by ${res.rows[0].name}`;
+      return `${reason.label} by ${res.rows[0].name}`;
     }
-    if (picked === OTHER) {
+    if (reason.needsNote) {
       const text = typeof input.setToZeroReasonText === 'string' ? input.setToZeroReasonText.trim() : '';
       if (!text) throw new DomainError('Please enter a reason.', 422);
-      return text;
+      return reason.code === 'other' ? text : `${reason.label}: ${text}`;
     }
-    return picked;
+    return reason.label;
   }
 
   /**

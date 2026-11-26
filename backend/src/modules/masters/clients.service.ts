@@ -1,3 +1,4 @@
+import { SettingsService } from '../../core/settings/settings.service';
 import { Injectable } from '@nestjs/common';
 import { likeText } from '../../common/like';
 import { and, asc, eq, ilike, inArray, ne, notInArray, or, sql } from 'drizzle-orm';
@@ -9,7 +10,7 @@ import { Ctx } from '../../db/db.service';
 import { clientAddresses, clients } from '../../db/schema';
 import { handCode } from './domain/fields';
 import { masterName, optionalText, statusOf, textOf } from '../../common/fields';
-import { Address, AddressInput, checkAddresses, clientStateCode, gstDetails } from './domain/parties';
+import { Address, AddressInput, checkAddresses, CLIENT_MAX_FACTORIES, clientStateCode, gstDetails, MAX_FACTORIES } from './domain/parties';
 import { checkEmail, checkPhone } from '../../common/fields';
 import { AddressUsageHooks } from './address-usage-hooks';
 import { MasterCodesService } from './master-codes.service';
@@ -62,7 +63,13 @@ export class ClientsService {
     private readonly codes: MasterCodesService,
     private readonly audit: AuditService,
     private readonly addressUsage: AddressUsageHooks,
+    private readonly settings: SettingsService,
   ) {}
+
+  /** How many factory addresses a client may have (setting masters.client_max_factories) */
+  private async maxFactories(ctx: Ctx) {
+    return (await this.settings.get<number>(ctx, CLIENT_MAX_FACTORIES)).value ?? MAX_FACTORIES;
+  }
 
   private values(input: ClientInput) {
     return {
@@ -117,7 +124,7 @@ export class ClientsService {
 
   async create(ctx: Ctx, input: ClientInput) {
     const v = this.values(input);
-    const addresses = checkAddresses(input.addresses).map((a) => ({ ...a, id: null }));
+    const addresses = checkAddresses(input.addresses, await this.maxFactories(ctx)).map((a) => ({ ...a, id: null }));
     // The place of supply: from the GSTIN, else the billing address's state (owner decision 2026-10-31)
     v.stateCode = clientStateCode(v, addresses);
     let code: string;
@@ -152,7 +159,7 @@ export class ClientsService {
     });
     let addresses: Address[] = before.addresses;
     if (input.addresses !== undefined) {
-      addresses = checkAddresses(input.addresses);
+      addresses = checkAddresses(input.addresses, await this.maxFactories(ctx));
       const unknown = addresses.filter((a) => a.id && !before.addresses.some((b) => b.id === a.id));
       if (unknown.length) throw new DomainError(`Address ${unknown[0].id} is not one of this client's: send a new address without an id`, 422);
       // An address an order delivers to stays on the client (the order names it; SAP: an address in use is kept)

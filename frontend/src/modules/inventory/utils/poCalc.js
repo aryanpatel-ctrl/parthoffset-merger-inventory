@@ -9,7 +9,6 @@ import { calculateDocument, round2, gstOf } from "./gstEngine";
 
 export { round2, gstOf };
 
-const COMPANY_STATE = (import.meta.env.VITE_COMPANY_STATE || "Gujarat").trim();
 
 // GST state codes (the first two digits of a GSTIN), as the server's supplierTax.js
 const STATE_CODES = {
@@ -23,6 +22,12 @@ const STATE_CODES = {
 const GSTIN_RE = /^\d{2}[A-Z]{5}\d{4}[A-Z][1-9A-Z]Z[0-9A-Z]$/;
 const norm = (name) => String(name || "").toLowerCase().replace(/&/g, "and").replace(/[^a-z]/g, "");
 
+/** The state of a GST state code ("24" → Gujarat), or null */
+export const stateOfCode = (code) => (code === undefined || code === null || code === "" ? null : STATE_CODES[String(code).padStart(2, "0")] || STATE_CODES[Number(code)] || null);
+
+/** Our company's GST state (owner 2026-11-21: from the company master's state code or GSTIN, never typed here) */
+export const companyStateOf = (company) => stateOfCode(company?.stateCode) || stateOfGstin(company?.gstin);
+
 /** The state a GSTIN belongs to (its first two digits), or null when it is not a valid GSTIN */
 export const stateOfGstin = (gstin) => {
   const g = String(gstin || "").trim().toUpperCase();
@@ -33,11 +38,11 @@ export const stateOfGstin = (gstin) => {
 /**
  * IGST applies when the place of supply is known and differs from our state. The place of supply is decided the way
  * the server decides it (supplierTax.js): the GSTIN first (the GSTIN on the PO when given, else the supplier's), then
- * the PO's own place of supply, then the state on the supplier master.
+ * the PO's own place of supply, then the state on the supplier master. Our state: the company master's (companyStateOf).
  * @param {Object} supplier - supplier master ({ state, gstNo })
  * @param {{ gstNo?: string, placeOfSupply?: string }} [own] - the PO's own GSTIN / place of supply
  */
-export const isInterStateSupplier = (supplier, own = {}) => {
+export const isInterStateSupplier = (supplier, own = {}, companyState = null) => {
   const gstNo = own.gstNo !== undefined && own.gstNo !== null ? own.gstNo : supplier?.gstNo;
   const raw = supplier?.state;
   const masterState = typeof raw === "string" ? raw : raw?.name;
@@ -45,8 +50,9 @@ export const isInterStateSupplier = (supplier, own = {}) => {
   if (supplier?.gstRegistrationType === "sez" || own.placeOfSupply === "SEZ") return true;
   if (supplier?.gstRegistrationType === "overseas" || own.placeOfSupply === "Import") return false;
   const name = stateOfGstin(gstNo) || ownPlace || masterState;
-  if (!name || !String(name).trim()) return false;
-  return norm(name) !== norm(COMPANY_STATE);
+  // Our own state unknown (still loading): the server decides on save
+  if (!name || !String(name).trim() || !companyState) return false;
+  return norm(name) !== norm(companyState);
 };
 
 const filled = (v) => v !== undefined && v !== null && v !== "";

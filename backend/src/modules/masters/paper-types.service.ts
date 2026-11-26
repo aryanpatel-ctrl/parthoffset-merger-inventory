@@ -13,6 +13,10 @@ import { masterName, optionalText, statusOf, textOf } from '../../common/fields'
 export interface PaperTypeInput {
   code?: string | null;
   name?: string;
+  /** A calendar's binding is offered on it (owner 2026-11-21) */
+  allowsBinding?: boolean;
+  /** Uncoated paper (owner 2026-11-22): the ink calculator lays more ink on it (its uncoated g/m²) */
+  uncoated?: boolean;
 }
 
 /** Paper types an order is printed on (Art Paper, Maplitho, FBB …): one per name */
@@ -30,7 +34,7 @@ export class PaperTypesService {
     const name = masterName(input.name, 'A paper type');
     const code = paperTypeCode(textOf(input.code) || null, name);
     await this.assertNameFree(ctx, name);
-    const [row] = await ctx.tx.insert(paperTypes).values({ tenantId: ctx.tenantId, code, name, createdBy: ctx.userId }).returning({ id: paperTypes.id });
+    const [row] = await ctx.tx.insert(paperTypes).values({ tenantId: ctx.tenantId, code, name, allowsBinding: input.allowsBinding === true, uncoated: input.uncoated === true, createdBy: ctx.userId }).returning({ id: paperTypes.id });
     await this.audit.record(ctx, { docType: 'PAPER_TYPE', docId: row.id, action: 'create', changes: [{ field: 'code', from: null, to: code }, { field: 'name', from: null, to: name }] });
     return this.get(ctx, row.id);
   }
@@ -41,9 +45,11 @@ export class PaperTypesService {
     // A new name brings its own code unless one is given (as the current app); otherwise the code stays
     const code = input.code !== undefined ? paperTypeCode(textOf(input.code) || null, name) : (name !== before.name ? paperTypeCode(null, name) : before.code);
     if (name.toLowerCase() !== before.name.toLowerCase()) await this.assertNameFree(ctx, name, id);
-    const changes = diff(before, { ...before, name, code }, ['name', 'code']);
+    const allowsBinding = input.allowsBinding === undefined ? before.allowsBinding : input.allowsBinding === true;
+    const uncoated = input.uncoated === undefined ? before.uncoated : input.uncoated === true;
+    const changes = diff(before, { ...before, name, code, allowsBinding, uncoated }, ['name', 'code', 'allowsBinding', 'uncoated']);
     if (!changes.length) return before;
-    await ctx.tx.update(paperTypes).set({ name, code, updatedAt: new Date() }).where(eq(paperTypes.id, id));
+    await ctx.tx.update(paperTypes).set({ name, code, allowsBinding, uncoated, updatedAt: new Date() }).where(eq(paperTypes.id, id));
     await this.audit.record(ctx, { docType: 'PAPER_TYPE', docId: id, action: 'update', changes, reason: optionalText(input.reason, 'Reason') });
     return this.get(ctx, id);
   }
@@ -61,7 +67,7 @@ export class PaperTypesService {
   async get(ctx: Ctx, id: string) {
     const [row] = await ctx.tx.select().from(paperTypes).where(eq(paperTypes.id, id)).limit(1);
     if (!row) throw new DomainError('Paper type not found', 404);
-    return { id: row.id, code: row.code, name: row.name, status: row.status, createdAt: row.createdAt, updatedAt: row.updatedAt };
+    return { id: row.id, code: row.code, name: row.name, allowsBinding: row.allowsBinding, uncoated: row.uncoated, status: row.status, createdAt: row.createdAt, updatedAt: row.updatedAt };
   }
 
   /** Several paper types by id (those of this tenant only: another's are simply not found) */
@@ -77,7 +83,7 @@ export class PaperTypesService {
       query.status === 'all' ? undefined : eq(paperTypes.status, query.status === '0' ? 0 : 1),
       q ? or(ilike(paperTypes.name, likeText(q)), ilike(paperTypes.code, likeText(q))) : undefined,
     );
-    const rows = await ctx.tx.select({ id: paperTypes.id, code: paperTypes.code, name: paperTypes.name, status: paperTypes.status })
+    const rows = await ctx.tx.select({ id: paperTypes.id, code: paperTypes.code, name: paperTypes.name, allowsBinding: paperTypes.allowsBinding, uncoated: paperTypes.uncoated, status: paperTypes.status })
       .from(paperTypes).where(where).orderBy(asc(paperTypes.name)).limit(paging.limit).offset(paging.offset);
     const [{ total }] = await ctx.tx.select({ total: sql<number>`count(*)::int` }).from(paperTypes).where(where);
     return paged(rows, total, paging);

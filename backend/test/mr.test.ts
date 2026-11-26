@@ -113,7 +113,7 @@ describe('making and editing an MR', () => {
     expect(flow.map((f) => [f.docType, f.relation])).toEqual([['MR', 'material_for']]);
 
     expect(await refusal(raise({ lines: [paperLine(10)] }))).toBe('A job MR is for a job: which one?');
-    expect(await refusal(raise({ mrType: 'advance', lines: [paperLine(10)] }))).toBe('An advance purchase needs its purpose: why is it bought ahead? (price_increase, bulk_discount, safety_stock, long_lead_time, reorder_level, other)');
+    expect(await refusal(raise({ mrType: 'advance', lines: [paperLine(10)] }))).toBe('An advance purchase needs its purpose: why is it bought ahead? (price_increase, bulk_discount, safety_stock, long_lead_time, reorder_level, mrp, other)');
     expect(await refusal(raise({ jobDocId: jobId, lines: [paperLine(10), paperLine(20)] }))).toBe('Line 2 repeats line 1 (same item and specification): change the quantity there instead');
     // The same item with another specification is a different line
     expect((await raise({ jobDocId: jobId, lines: [paperLine(10, { specification: '23x36' }), paperLine(20, { specification: '20x30' })] })).lines).toHaveLength(2);
@@ -394,7 +394,7 @@ describe('API and rights by plant', () => {
 describe('purpose, HSN and the same item twice', () => {
   test('an advance purchase says why (a category; "other" with its text) while the plant\'s setting is on; only an advance purchase has one; changed while a draft, in its history', async () => {
     const advance = (extra: Partial<MrInput>) => raise({ mrType: 'advance', lines: [paperLine(100)], ...extra });
-    expect(await refusal(advance({ purposeCategory: 'cheap' }))).toBe('The purpose category is one of: price_increase, bulk_discount, safety_stock, long_lead_time, reorder_level, other');
+    expect(await refusal(advance({ purposeCategory: 'cheap' }))).toBe('The purpose category is one of: price_increase, bulk_discount, safety_stock, long_lead_time, reorder_level, mrp, other');
     expect(await refusal(advance({ purposeCategory: 'other' }))).toBe('Purpose "other": say what it is in the purpose');
     expect(await refusal(raise({ jobDocId: await job(), purposeCategory: 'bulk_discount', lines: [paperLine(1)] }))).toBe('Only an advance purchase has a purpose category');
     const mr = await advance({ purposeCategory: 'other', purpose: 'trial run for a new client' });

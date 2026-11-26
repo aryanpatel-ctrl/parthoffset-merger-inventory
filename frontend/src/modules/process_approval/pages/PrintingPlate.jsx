@@ -1,4 +1,5 @@
 import { useState, useEffect } from "react";
+import { useMayEditCompleted } from "../../../shared/roleRules";
 import { useLocation } from "react-router-dom";
 import { HStack, Button } from "@chakra-ui/react";
 import { useUser } from "../../../Admin/context/UserContext";
@@ -12,7 +13,8 @@ import { getSobIdDisplay } from "../../../utils/dataUtils";
 import ExtraPlateQtyCell from "../components/ExtraPlateQtyCell";
 
 export default function PrintingPlate() {
-    const { permission, user, isSuperAdmin } = useUser();
+  const mayEditCompletedStep = useMayEditCompleted("step");
+    const { permission } = useUser();
     const location = useLocation();
     const [selectedRows, setSelectedRows] = useState([]);
     const [reload] = useState(0);
@@ -176,9 +178,8 @@ export default function PrintingPlate() {
                 hideDeleteCondition={() => statusTab === "completed"}
                 viewPermission={permission?.includes("printingPlate_read")}
                 disableEditCondition={(row) => {
-                    const isAdmin = user?.roles?.some(r => r?.roleName === "Admin" || r === "Admin");
-                    const isDesigner = user?.roles?.some(r => r?.roleName === "Designer" || r === "Designer");
-                    if (isSuperAdmin || isAdmin || isDesigner) return false;
+                    // Owner 2026-11-21: a completed step is changed by who holds completedStep_edit (never a role's name)
+                    if (mayEditCompletedStep) return false;
                     const s = (row.printingPlateStatus || "").toLowerCase();
                     return s === "complete" || /^sent\s+\d+$/i.test(s);
                 }}

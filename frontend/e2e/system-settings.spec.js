@@ -108,6 +108,41 @@ test("every control saves, a refusal is shown, a company's value reaches its pla
   await expect(min.getByTestId("from")).toHaveText("All companies");
 });
 
+test("the factory's numbers (owner 2026-11-22): the aging buckets typed with commas, a wrong list refused; the label sheet\'s boxes; the purchasing defaults", async ({ page, seed }) => {
+  await seed.seedOrderMasters();
+  await page.goto("/admin/system-settings");
+  await levelTo(page, "All companies");
+  // A list of numbers: typed with commas, saved and read back; one that is not numbers refused in the server's words
+  const aging = row(page, "reports.stock_aging_limits");
+  await expect(aging.getByTestId("default")).toHaveText("30, 60, 90, 180");
+  await aging.getByRole("textbox").fill("45, 90, x");
+  await save(aging);
+  await toast(page, "Stock aging buckets");
+  await aging.getByRole("textbox").fill("45, 90, 365");
+  await save(aging);
+  await expect(aging.getByTestId("from")).toHaveText("All companies");
+  await page.reload();
+  await levelTo(page, "All companies");
+  await expect(row(page, "reports.stock_aging_limits").getByRole("textbox")).toHaveValue("45, 90, 365");
+  // The label sheet: a box for each figure; labels that do not fit an A4 page refused
+  const sheet = row(page, "dispatch.label_layout");
+  await sheet.getByLabel("Labels across").fill("3");
+  await save(sheet);
+  await toast(page, "must fit on an A4 page");
+  await sheet.getByLabel("Labels across").fill("2");
+  await sheet.getByLabel("Labels down").fill("5");
+  await sheet.getByLabel("Label height (mm)").fill("55");
+  await save(sheet);
+  await expect(sheet.getByTestId("from")).toHaveText("All companies");
+  // A new RFQ's payment terms: a choice in words
+  const terms = row(page, "purchasing.default_payment_terms");
+  await expect(terms.getByTestId("default")).toHaveText("Net 30 days");
+  await terms.getByRole("button", { name: "Net 30 days" }).click();
+  await pick(page, "Net 45 days");
+  await save(terms);
+  await expect(terms.getByTestId("from")).toHaveText("All companies");
+});
+
 test("reached from the Settings menu", async ({ page }) => {
   await page.goto("/admin/shifts");
   // The Settings folder opened (it may sit low in a long sidebar), then its System Settings
@@ -141,7 +176,7 @@ test("a setting of several values is saved box by box, and Clear takes a level's
   const ink = row(page, "production.ink_rates");
   await expect(ink.getByLabel("Coated paper (g/m²)", { exact: true })).toHaveValue("1.2");
   await ink.getByLabel("Coated paper (g/m²)", { exact: true }).fill("1.5");
-  await ink.getByLabel("Uncoated paper qualities, with commas").fill("Maplitho, Bond");
+  await ink.getByLabel(/^Uncoated qualities, for a paper with no Paper Type/).fill("Maplitho, Bond");
   await save(ink);
   await toast(page, "Saved for");
   await expect(ink.getByTestId("from")).not.toHaveText("Default");

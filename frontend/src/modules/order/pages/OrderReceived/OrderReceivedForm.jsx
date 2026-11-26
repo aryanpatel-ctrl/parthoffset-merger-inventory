@@ -1,3 +1,5 @@
+import apiClient from "../../../../api/client";
+import { useQuery } from "@tanstack/react-query";
 //OrderReceivedForm.jsx//
 import * as React from "react";
 import { useEffect, useState, useRef, forwardRef, useMemo, useCallback } from "react";
@@ -73,6 +75,15 @@ import _ from "../../../../utils/lodashLite";
 import { useTheme } from "../../../../Admin/context/ThemeContext";
 import { useUser } from "../../../../Admin/context/UserContext";
 import { toDisplayDate, toStateDate, getToday, dayInIndia } from "../../../../utils/dateUtils";
+import { formatDate } from "../../../../shared/doc/format.js";
+
+/** An order is due its date plus its ETC days: worked out, on the server too, never kept */
+const deliveryDayOf = (date, etc) => {
+  const day = String(date || "").slice(0, 10);
+  const days = Number(etc);
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(day) || !days) return null;
+  return new Date(new Date(`${day}T00:00:00Z`).getTime() + days * 864e5).toISOString().slice(0, 10);
+};
 import { cleanNum } from "../../../../utils/numberUtils";
 import { focusNeighbour } from "../../../../utils/focusMove";
 import DropdownEmpty from "../../../../shared/components/forms/DropdownEmpty";
@@ -437,14 +448,30 @@ export default function OrderReceivedForm({ id: propId, isReadOnly: isReadOnlyPr
     showSuccess, showError,
   } = useFormState({ propId, isReadOnly: isReadOnlyProp });
   const today = getToday();
+  // The order form's limits are the company's settings (owner 2026-11-22: were typed here): how many days back an order
+  // may be dated, how many months back its PO, a new order's days to deliver; until they arrive the server checks alone
+  const { data: orderFormSettings } = useQuery({
+    queryKey: ["order-form-settings"],
+    queryFn: async ({ signal }) => (await apiClient.get("/inventory/settings/order-form", { signal }))?.data ?? null,
+    staleTime: 10 * 60 * 1000,
+    meta: { silent: true },
+  });
+  const maxDaysBack = orderFormSettings?.maxDaysBack ?? null;
+  const poMonthsBack = orderFormSettings?.poMonthsBack ?? null;
+  const defaultDaysToDeliver = orderFormSettings?.defaultDaysToDeliver ?? null;
+  // The batch validity months offered and how far back a batch may be made (owner 2026-11-22: were a typed 12–36 and 3)
+  const validityChoices = (orderFormSettings?.batchValidityMonths ?? []).map(String);
+  const mfgMonthsBack = orderFormSettings?.batchMfgMonthsBack ?? null;
   const threeMonthsAgoDate = new Date();
-  threeMonthsAgoDate.setMonth(threeMonthsAgoDate.getMonth() - 3);
-  const threeMonthsAgoStr = dayInIndia(threeMonthsAgoDate);
+  if (poMonthsBack !== null) threeMonthsAgoDate.setMonth(threeMonthsAgoDate.getMonth() - poMonthsBack);
+  const threeMonthsAgoStr = poMonthsBack !== null ? dayInIndia(threeMonthsAgoDate) : undefined;
   const sixDaysAgoDate = new Date();
-  sixDaysAgoDate.setDate(sixDaysAgoDate.getDate() - 5);
-  const sixDaysAgoStr = `${sixDaysAgoDate.getFullYear()}-${String(sixDaysAgoDate.getMonth() + 1).padStart(2, "0")}-${String(sixDaysAgoDate.getDate()).padStart(2, "0")}`;
+  if (maxDaysBack !== null) sixDaysAgoDate.setDate(sixDaysAgoDate.getDate() - maxDaysBack);
+  const sixDaysAgoStr = maxDaysBack !== null ? `${sixDaysAgoDate.getFullYear()}-${String(sixDaysAgoDate.getMonth() + 1).padStart(2, "0")}-${String(sixDaysAgoDate.getDate()).padStart(2, "0")}` : undefined;
   const { callApi } = useApiCall();
-  const { isSuperAdmin } = useUser();
+  const { isSuperAdmin, permission } = useUser();
+  // Its days to deliver (ETC) change with their own right (owner 2026-11-22: was the Super Admin's only)
+  const mayEditEtc = !!isSuperAdmin || (permission || []).includes("orderreceivedreport_etc");
 
   // True when any related Job Sheet has been converted to a Job Card.
   // While true, the order is permanently locked from editing.
@@ -612,7 +639,7 @@ export default function OrderReceivedForm({ id: propId, isReadOnly: isReadOnlyPr
     orderReceivedStatus: "pending",
     isBatchRequired: "false",
     artWorkNumber: "",
-    etc: 15,
+    etc: "",
   });
 
   const [initialOrderReceived, setInitialOrderReceived] = useState(null);
@@ -929,9 +956,9 @@ export default function OrderReceivedForm({ id: propId, isReadOnly: isReadOnlyPr
           if (!duration && mfgStr && expStr) {
             const mfgParts = mfgStr.split("/").map(Number);
             const expParts = expStr.split("/").map(Number);
-            const diffMonths = (expParts[1] - mfgParts[1]) * 12 + (expParts[0] - mfgParts[0]);
-            const validOptions = ["12", "18", "24", "30", "36"];
-            if (validOptions.includes(String(diffMonths))) {
+            // The manufacturing month counts as month 1 (as the batch window and the SOB form count it)
+            const diffMonths = (expParts[1] - mfgParts[1]) * 12 + (expParts[0] - mfgParts[0]) + 1;
+            if (validityChoices.includes(String(diffMonths))) {
               duration = String(diffMonths);
             }
           }
@@ -945,7 +972,7 @@ export default function OrderReceivedForm({ id: propId, isReadOnly: isReadOnlyPr
         }),
         isBatchRequired: (Array.isArray(data.batches) && data.batches.length > 0) || String(data.isBatchRequired).toLowerCase() === "true" || String(data.isBatchRequired).toLowerCase() === "yes" ? "true" : "false",
         batchCreationMode: data.batchCreationMode || "auto",
-        etc: data.etc !== undefined && data.etc !== null ? data.etc : 15,
+        etc: data.etc !== undefined && data.etc !== null ? data.etc : "",
       };
 
       setOrderReceived((prev) => {
@@ -1033,15 +1060,12 @@ export default function OrderReceivedForm({ id: propId, isReadOnly: isReadOnlyPr
             const todayEnd = new Date();
             todayEnd.setHours(23, 59, 59, 999);
             // compute local date for 6 days ago in YYYY-MM-DD format
-            const sixDaysAgo = new Date();
-            sixDaysAgo.setDate(sixDaysAgo.getDate() - 5);
-            const validationSixDaysAgoStr = `${sixDaysAgo.getFullYear()}-${String(sixDaysAgo.getMonth() + 1).padStart(2, '0')}-${String(sixDaysAgo.getDate()).padStart(2, '0')}`;
-            const sixDaysAgoStart = new Date(validationSixDaysAgoStr);
-            sixDaysAgoStart.setHours(0, 0, 0, 0);
+            const sixDaysAgoStart = sixDaysAgoStr ? new Date(sixDaysAgoStr) : null;
+            if (sixDaysAgoStart) sixDaysAgoStart.setHours(0, 0, 0, 0);
             if (dateObj > todayEnd) {
               newErrors.date = "Future dates are not allowed.";
-            } else if (dateObj < sixDaysAgoStart) {
-              newErrors.date = "Order Date must be within the last 6 days from the current date.";
+            } else if (sixDaysAgoStart && dateObj < sixDaysAgoStart) {
+              newErrors.date = `Order Date must be within the last ${maxDaysBack} days from the current date.`;
             }
           }
         }
@@ -1087,10 +1111,9 @@ export default function OrderReceivedForm({ id: propId, isReadOnly: isReadOnlyPr
             // The client's PO comes first (the server refuses a new order whose PO is dated after the order)
             newErrors.poDate = "PO Date cannot be after the Order Date.";
           } else {
-            // The same whole-day comparison for the 3-month limit (threeMonthsAgoStr: three months back, in India's calendar)
-            
-            if (orderReceived.poDate < threeMonthsAgoStr) {
-              newErrors.poDate = "PO Date cannot be older than 3 months.";
+            // The same whole-day comparison for the months-back limit (threeMonthsAgoStr: that many months back, in the company's calendar; the setting orders.po_max_months_back)
+            if (threeMonthsAgoStr && orderReceived.poDate < threeMonthsAgoStr) {
+              newErrors.poDate = `PO Date cannot be older than ${poMonthsBack} months.`;
             }
           }
         }
@@ -1122,8 +1145,8 @@ export default function OrderReceivedForm({ id: propId, isReadOnly: isReadOnlyPr
     } else if (Number(orderReceived.gsm) < 10) {
       // By value, not by characters: 001 and 05 have 3 and 2 characters but are the numbers 1 and 5
       newErrors.gsm = "GSM must be at least 2 digits.";
-    } else if (String(orderReceived.gsm).split(".")[0].length > 3) {
-      newErrors.gsm = "GSM must not exceed 3 digits.";
+    } else if (Number(orderReceived.gsm) > 2000) {
+      newErrors.gsm = "GSM is at most 2000.";
     }
 
     // etc - Numeric, Min: 1, Max: 99
@@ -1218,12 +1241,12 @@ export default function OrderReceivedForm({ id: propId, isReadOnly: isReadOnlyPr
             err.mfgDate = "Invalid format (MM/YYYY).";
           } else {
             const limitDate = new Date();
-            limitDate.setMonth(limitDate.getMonth() - 3);
+            limitDate.setMonth(limitDate.getMonth() - (mfgMonthsBack ?? 1200));
             limitDate.setDate(1);
             limitDate.setHours(0, 0, 0, 0);
 
             if (mfg < limitDate && batch.mfgDate !== initialOrderReceived?.batches?.[index]?.mfgDate) {
-              err.mfgDate = "MFG date should not be more than 3 months old.";
+              err.mfgDate = `MFG date should not be more than ${mfgMonthsBack} months old.`;
             }
           }
         }
@@ -1308,12 +1331,12 @@ export default function OrderReceivedForm({ id: propId, isReadOnly: isReadOnlyPr
               err.mfgDate = "Invalid format (MM/YYYY).";
             } else {
               const limitDate = new Date();
-              limitDate.setMonth(limitDate.getMonth() - 3);
+              limitDate.setMonth(limitDate.getMonth() - (mfgMonthsBack ?? 1200));
               limitDate.setDate(1);
               limitDate.setHours(0, 0, 0, 0);
 
               if (mfg < limitDate && batch.mfgDate !== initialOrderReceived?.batches?.[index]?.mfgDate) {
-                err.mfgDate = "MFG date should not be more than 3 months old.";
+                err.mfgDate = `MFG date should not be more than ${mfgMonthsBack} months old.`;
               }
             }
           }
@@ -1376,12 +1399,12 @@ export default function OrderReceivedForm({ id: propId, isReadOnly: isReadOnlyPr
             err.mfgDate = "Invalid format (MM/YYYY).";
           } else {
             const limitDate = new Date();
-            limitDate.setMonth(limitDate.getMonth() - 3);
+            limitDate.setMonth(limitDate.getMonth() - (mfgMonthsBack ?? 1200));
             limitDate.setDate(1);
             limitDate.setHours(0, 0, 0, 0);
 
             if (mfg < limitDate && value !== initialOrderReceived?.batches?.[index]?.mfgDate) {
-              err.mfgDate = "MFG date should not be more than 3 months old.";
+              err.mfgDate = `MFG date should not be more than ${mfgMonthsBack} months old.`;
             } else {
               delete err.mfgDate;
             }
@@ -1467,7 +1490,7 @@ export default function OrderReceivedForm({ id: propId, isReadOnly: isReadOnlyPr
           comment: data.comment,
           artWorkNumber: data.artWorkNumber,
         };
-        if (isSuperAdmin && data.etc !== undefined) {
+        if (mayEditEtc && data.etc !== undefined) {
           limitedPayload.etc = data.etc;
         }
         return limitedPayload;
@@ -1560,7 +1583,8 @@ export default function OrderReceivedForm({ id: propId, isReadOnly: isReadOnlyPr
       if (payload.etc !== undefined && payload.etc !== null && payload.etc !== "") {
         payload.etc = Number(payload.etc);
       } else {
-        payload.etc = 15;
+        // None given: the company's default days to deliver (its setting, applied by the server)
+        delete payload.etc;
       }
 
       delete payload.clientLabel;
@@ -1769,7 +1793,6 @@ export default function OrderReceivedForm({ id: propId, isReadOnly: isReadOnlyPr
                 options={productOptions}
                 value={orderReceived.product || ""}
                 populatedLabel={orderReceived.productLabel || ""}
-                isLoading={dropdownsLoading}
                 onChange={(selectedValue) => {
                   const match = products.find(
                     (p) => String(normalizeId(p._id)) === String(selectedValue)
@@ -1828,7 +1851,6 @@ export default function OrderReceivedForm({ id: propId, isReadOnly: isReadOnlyPr
                 value={orderReceived.client || ""}
                 populatedLabel={orderReceived.clientLabel || ""}
                 options={clientOptions}
-                isLoading={dropdownsLoading}
                 onChange={(value) => {
                   setIsClientDisabled(false);
                   setOrderReceived({
@@ -2465,17 +2487,17 @@ export default function OrderReceivedForm({ id: propId, isReadOnly: isReadOnlyPr
             </FormControl>
 
             <FormControl isInvalid={errors.etc}>
-              <CustomFormLabel>ETC (Estimated Time of Completion)</CustomFormLabel>
-              {/* Everyone sees the days; only the Super Admin may change them */}
-              <CustomInput
+              <CustomFormLabel>{mayEditEtc ? "Days to deliver (ETC)" : "Delivery"}</CustomFormLabel>
+              {/* Only who may change it sees the days; everyone sees the delivery date they give */}
+              {mayEditEtc && <CustomInput
                 type="number"
                 placeholder="Enter ETC in days (1-99)"
-                value={orderReceived.etc !== undefined && orderReceived.etc !== null ? orderReceived.etc : 15}
+                value={orderReceived.etc !== undefined && orderReceived.etc !== null && orderReceived.etc !== "" ? orderReceived.etc : (defaultDaysToDeliver ?? "")}
                 onKeyDown={(e) => {
                   if ([".", "e", "E", "+", "-"].includes(e.key)) e.preventDefault();
                 }}
                 onChange={(e) => {
-                  if (!isSuperAdmin) return;
+                  if (!mayEditEtc) return;
                   const val = e.target.value.replace(/[^0-9]/g, "");
                   if (val === "") {
                     setOrderReceived((prev) => ({ ...prev, etc: "" }));
@@ -2497,15 +2519,16 @@ export default function OrderReceivedForm({ id: propId, isReadOnly: isReadOnlyPr
                 style={{
                   height: "1.5rem",
                   fontSize: "0.75rem",
-                  cursor: (isReadOnlyProp || !isSuperAdmin) ? "not-allowed" : "text",
+                  cursor: (isReadOnlyProp || !mayEditEtc) ? "not-allowed" : "text",
                   // No background of its own: the theme's filled box (inputs have no border, the fill is the box), as
                   // every other field; a white background made the box invisible on the white form
                 }}
-                isReadOnly={isReadOnlyProp || !isSuperAdmin}
-                isDisabled={isReadOnlyProp || !isSuperAdmin}
-              />
+                isReadOnly={isReadOnlyProp || !mayEditEtc}
+                isDisabled={isReadOnlyProp || !mayEditEtc}
+              />}
               {errors.etc && <FormErrorMessage>{errors.etc}</FormErrorMessage>}
-            </FormControl>
+              {deliveryDayOf(orderReceived.date, orderReceived.etc) && <Text fontSize="xs" color="fg.subtle" mt={1} data-testid="order-delivery-date">Delivery date {formatDate(deliveryDayOf(orderReceived.date, orderReceived.etc))}</Text>}
+            </FormControl> 
 
             {id && (
               <FormControl>
@@ -2947,8 +2970,8 @@ export default function OrderReceivedForm({ id: propId, isReadOnly: isReadOnlyPr
           if (mfgStr && expStr && /^\d{2}\/\d{4}$/.test(mfgStr) && /^\d{2}\/\d{4}$/.test(expStr)) {
             const [mfgM, mfgY] = mfgStr.split("/").map(Number);
             const [expM, expY] = expStr.split("/").map(Number);
-            const diff = (expY - mfgY) * 12 + (expM - mfgM);
-            if (["12", "18", "24", "30", "36"].includes(String(diff))) return String(diff);
+            const diff = (expY - mfgY) * 12 + (expM - mfgM) + 1;
+            if (validityChoices.includes(String(diff))) return String(diff);
           }
           return "";
         })()}

@@ -10,7 +10,9 @@ const serverUrl = import.meta.env.VITE_SERVER_URL;
 
 /** One tab per status (owner 2026-11-17: the tabs a Job Work Challan needs, no status dropdown), in the order of the work */
 const TABS = {
-  all: { label: "All", color: "#275B9B", statuses: ["sent", "partly_received", "received"] },
+  all: { label: "All", color: "#275B9B", statuses: ["draft", "sent", "partly_received", "received"] },
+  // Owner 2026-11-26: a challan is a draft until its Submit sends it
+  draft: { label: "Draft", color: "#718096", statuses: ["draft"] },
   sent: { label: "At job worker", color: "#3182CE", statuses: ["sent"] },
   partly_received: { label: "Partly received", color: "#805AD5", statuses: ["partly_received"] },
   received: { label: "Received", color: "#1BC5BD", statuses: ["received"] },

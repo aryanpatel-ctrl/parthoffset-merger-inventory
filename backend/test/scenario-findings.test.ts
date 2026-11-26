@@ -128,7 +128,7 @@ describe('6. GRN reject reasons from the Reasons master', () => {
     expect(listed.map((r) => r.code)).toContain('MOISTURE_HIGH');
     expect(listed).toHaveLength(11);
     const after = await http().get('/compat/admin/inventory/settings/enums').set(as('sunil'));
-    expect(after.body.data.rejectionReasons).toContainEqual({ value: 'wavy', label: 'Wavy sheets' });
+    expect(after.body.data.rejectionReasons).toContainEqual({ value: 'wavy', label: 'Wavy sheets', needsNote: false });
     await s.inT((ctx) => reasons.setStatus(ctx, listed.find((r) => r.code === 'MOISTURE_HIGH')?.id as string, 0));
 
     const r = await rejected();

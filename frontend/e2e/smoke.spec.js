@@ -51,14 +51,16 @@ test("sidebar: Manufacturing in the owner's final form: Home, the six numbered s
   await expect(page.getByTestId("jobs-tabs")).toBeVisible({ timeout: 30_000 });
   // Its Home beside the app's own Home
   await expect(page.locator("a[href=\"/admin/manufacturing/home\"]")).toBeVisible();
-  for (const name of ["1 Production Planning", "2 Work Orders", "3 Issue Material", "Machine Planning"]) await expect(link(page, name)).toBeVisible();
+  for (const name of ["1 Production Planning", "2 Work Orders", "3 Issue Material", "4 Shop Floor", "Machine Planning"]) await expect(link(page, name)).toBeVisible();
+  // Owner 2026-11-21: Shop Floor is one page, no folder; the Machine Screen is off the menu for now
+  await expect(link(page, "Machine Screen")).toHaveCount(0);
+  await expect(folder(page, "4 Shop Floor")).toHaveCount(0);
   // Job Card Scheduling left the Job Card menu: it is Production Planning
   await expect(link(page, "Job Card Scheduling")).toHaveCount(0);
   await expect(page.locator("a[href=\"/admin/manufacturing/reports\"]")).toBeVisible();
   await expect(link(page, "Production Jobs")).toHaveCount(0);
   // Each folder closed until asked, then its pages
   const folders = {
-    "4 Shop Floor": ["Operation Cards", "Machine Screen", "Downtime", "Job Work"],
     "5 Finish & Quality": ["Production Receipts", "FG Quality Checks"],
     "6 Close-out": ["Leftovers to Return", "Scrap Yard"],
     // Owner 2026-11-19: the masters (Machines, Process Master, Tools, Employees) are in Master; Setup keeps what manufacturing runs by

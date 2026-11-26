@@ -30,6 +30,46 @@ export const heldByReviewsSql = (mrLine: SQL) => sql`coalesce((select sum(greate
 export class ProcurementQuantitiesService {
   constructor(private readonly receipts: ReceiptHooks) {}
 
+  /**
+   * The incoming material taken for an urgent job (owner 2026-11-23, supply_moves), split per PO line: the movers in the
+   * order they took it get the first goods to arrive (received), the rest is still on order; what each took leaves the
+   * PO line's own MR line (or its free part). For the PO lines touching these MR lines (taken from or for them)
+   */
+  async movedSplits(ctx: Ctx, mrLineIds: string[]) {
+    type Split = { poLineId: string; poId: string; number: string | null; baseLineId: string | null; toLineId: string; quantity: number; received: number; open: number };
+    if (!mrLineIds.length) return [] as Split[];
+    const res = await ctx.tx.execute<{ po_line_id: string; po_id: string; number: string | null; base: string | null; to_line_id: string; quantity: string; received: string; created_at: Date }>(sql`
+      select m.po_line_id, l.po_id, d.number, l.mr_line_id as base, m.to_line_id, m.quantity, l.received_stock as received, m.created_at
+      from supply_moves m join po_lines l on l.id = m.po_line_id join documents d on d.id = l.po_id
+      where m.undone_at is null and d.status <> 'cancelled' and l.status <> 'cancelled'
+        and m.po_line_id in (select m2.po_line_id from supply_moves m2 join po_lines l2 on l2.id = m2.po_line_id
+          where m2.undone_at is null and (m2.to_line_id in ${mrLineIds} or l2.mr_line_id in ${mrLineIds}))
+      order by m.po_line_id, m.created_at, m.id`);
+    const out: Split[] = [];
+    const given = new Map<string, number>();
+    for (const r of res.rows) {
+      const before = given.get(r.po_line_id) ?? 0;
+      const q = Number(r.quantity);
+      const received = Math.max(0, Math.min(q, Number(r.received) - before));
+      given.set(r.po_line_id, before + received);
+      out.push({ poLineId: r.po_line_id, poId: r.po_id, number: r.number, baseLineId: r.base, toLineId: r.to_line_id, quantity: q, received: Math.round(received * 1000) / 1000, open: Math.round((q - received) * 1000) / 1000 });
+    }
+    return out;
+  }
+
+  /** A per-line figure with the moves applied: what a move took leaves its PO line's line, and counts for the taker */
+  private applyMoves(base: Map<string, number>, mrLineIds: string[], splits: Awaited<ReturnType<ProcurementQuantitiesService['movedSplits']>>, part: (s: (typeof splits)[number]) => number) {
+    const out = new Map(base);
+    const ids = new Set(mrLineIds);
+    for (const sp of splits) {
+      const q = part(sp);
+      if (!q) continue;
+      if (sp.baseLineId && ids.has(sp.baseLineId)) out.set(sp.baseLineId, Math.max(0, Math.round(((out.get(sp.baseLineId) ?? 0) - q) * 1000) / 1000));
+      if (ids.has(sp.toLineId)) out.set(sp.toLineId, Math.round(((out.get(sp.toLineId) ?? 0) + q) * 1000) / 1000);
+    }
+    return out;
+  }
+
   /** MR line → quantity in open RFQs (optionally leaving one RFQ out: the one being edited) */
   async inRfq(ctx: Ctx, mrLineIds: string[], exceptRfqId?: string): Promise<Map<string, number>> {
     if (!mrLineIds.length) return new Map();
@@ -52,7 +92,8 @@ export class ProcurementQuantitiesService {
       select l.mr_line_id, sum(greatest(0, l.quantity_stock - l.received_stock - l.closed_short_stock)) as q from po_lines l join documents d on d.id = l.po_id
       where l.mr_line_id in ${mrLineIds} and d.status in ${OPEN_PO} and l.status not in ('cancelled', 'closed_short')
       group by l.mr_line_id`);
-    return new Map(res.rows.map((r) => [r.mr_line_id, Number(r.q)]));
+    // Incoming taken for an urgent job: on order for the taker, no longer for the line it was bought for
+    return this.applyMoves(new Map(res.rows.map((r) => [r.mr_line_id, Number(r.q)])), mrLineIds, await this.movedSplits(ctx, mrLineIds), (sp) => sp.open);
   }
 
   /** MR line → quantity received on its PO lines (stock units), on POs not cancelled */
@@ -62,7 +103,7 @@ export class ProcurementQuantitiesService {
       select l.mr_line_id, sum(l.received_stock) as q from po_lines l join documents d on d.id = l.po_id
       where l.mr_line_id in ${mrLineIds} and d.status <> 'cancelled' and l.status <> 'cancelled'
       group by l.mr_line_id`);
-    return new Map(res.rows.map((r) => [r.mr_line_id, Number(r.q)]));
+    return this.applyMoves(new Map(res.rows.map((r) => [r.mr_line_id, Number(r.q)])), mrLineIds, await this.movedSplits(ctx, mrLineIds), (sp) => sp.received);
   }
 
   /**
@@ -72,12 +113,30 @@ export class ProcurementQuantitiesService {
   async receivedLots(ctx: Ctx, mrLineIds: string[]): Promise<Map<string, LotReceived[]>> {
     const out = new Map<string, LotReceived[]>();
     if (!mrLineIds.length) return out;
+    const splits = (await this.movedSplits(ctx, mrLineIds)).filter((sp) => sp.received > 0);
     const res = await ctx.tx.execute<{ id: string; mr_line_id: string }>(sql`
       select l.id, l.mr_line_id from po_lines l join documents d on d.id = l.po_id
-      where l.mr_line_id in ${mrLineIds} and d.status <> 'cancelled' and l.status <> 'cancelled' and l.received_stock > 0`);
+      where (l.mr_line_id in ${mrLineIds} ${splits.length ? sql`or l.id in ${[...new Set(splits.map((sp) => sp.poLineId))]}` : sql``}) and d.status <> 'cancelled' and l.status <> 'cancelled' and l.received_stock > 0`);
     if (!res.rows.length) return out;
     const lots = await this.receipts.receivedLots(ctx, res.rows.map((r) => r.id));
-    for (const r of res.rows) out.set(r.mr_line_id, [...(out.get(r.mr_line_id) ?? []), ...(lots.get(r.id) ?? [])]);
+    const ids = new Set(mrLineIds);
+    for (const r of res.rows) {
+      // A PO line's goods: the first to arrive to whoever took them for an urgent job (in the order taken), the rest its own line's
+      let list = inReceiptOrder(lots.get(r.id) ?? []).map((l) => ({ ...l }));
+      for (const sp of splits.filter((x) => x.poLineId === r.id)) {
+        let want = sp.received;
+        const mine: LotReceived[] = [];
+        const rest: LotReceived[] = [];
+        for (const l of list) {
+          const q = Math.min(want, l.quantity);
+          if (q > 1e-9) { mine.push({ ...l, quantity: q }); want -= q; }
+          if (l.quantity - q > 1e-9) rest.push({ ...l, quantity: l.quantity - q });
+        }
+        list = rest;
+        if (ids.has(sp.toLineId)) out.set(sp.toLineId, [...(out.get(sp.toLineId) ?? []), ...mine]);
+      }
+      if (r.mr_line_id && ids.has(r.mr_line_id) && list.length) out.set(r.mr_line_id, [...(out.get(r.mr_line_id) ?? []), ...list]);
+    }
     for (const [id, list] of out) out.set(id, inReceiptOrder(list));
     return out;
   }
@@ -92,7 +151,7 @@ export class ProcurementQuantitiesService {
       select l.mr_line_id, sum(greatest(0, l.quantity_stock - l.closed_short_stock)) as q from po_lines l join documents d on d.id = l.po_id
       where l.mr_line_id in ${mrLineIds} and d.status <> 'cancelled' and l.status <> 'cancelled'
       group by l.mr_line_id`);
-    return new Map(res.rows.map((r) => [r.mr_line_id, Number(r.q)]));
+    return this.applyMoves(new Map(res.rows.map((r) => [r.mr_line_id, Number(r.q)])), mrLineIds, await this.movedSplits(ctx, mrLineIds), (sp) => sp.quantity);
   }
 
   /**
@@ -114,6 +173,9 @@ export class ProcurementQuantitiesService {
       select rl.mr_line_id, rd.number as label from review_awards a join rfq_lines rl on rl.id = a.rfq_line_id join documents rd on rd.id = a.review_id join documents fd on fd.id = rl.rfq_id
       where rl.mr_line_id in ${mrLineIds} and fd.status = 'closed' and rd.status in ('pending', 'sent_for_po') and a.quantity - ${awardOrderedSql('a')} > 0`);
     for (const r of res.rows) out.set(r.mr_line_id, [...new Set([...(out.get(r.mr_line_id) ?? []), r.label])]);
+    for (const sp of await this.movedSplits(ctx, mrLineIds)) {
+      if (sp.open > 0 && mrLineIds.includes(sp.toLineId)) out.set(sp.toLineId, [...new Set([...(out.get(sp.toLineId) ?? []), sp.number ?? 'Draft PO'])]);
+    }
     return out;
   }
 
@@ -174,6 +236,14 @@ export class ProcurementQuantitiesService {
       where p.plant_id = ${plantId} and l.item_id in ${itemIds} and d.status in ${OPEN_PO} and l.status not in ('cancelled', 'closed_short') and ${spare}
       group by l.item_id, d.id, d.number
       union all
+      -- Taken for an urgent job (owner 2026-11-23): no longer spare
+      select l.item_id, d.id as doc_id, d.number, -sum(greatest(0, m.quantity - greatest(0, l.received_stock))) as q
+      from supply_moves m join po_lines l on l.id = m.po_line_id join purchase_orders p on p.id = l.po_id join documents d on d.id = p.id
+      left join mr_lines ml on ml.id = l.mr_line_id left join material_requisitions m2 on m2.id = ml.mr_id
+      where m.undone_at is null and p.plant_id = ${plantId} and l.item_id in ${itemIds} and d.status in ${OPEN_PO} and l.status not in ('cancelled', 'closed_short')
+        and (ml.id is null or m2.mr_type = 'advance' or (m2.mr_type = 'reorder' and ml.parent_line_id is null))
+      group by l.item_id, d.id, d.number
+      union all
       select l.item_id, d.id as doc_id, d.number, sum(l.quantity) as q
       from rfq_lines l join rfqs r on r.id = l.rfq_id join documents d on d.id = r.id
       left join mr_lines ml on ml.id = l.mr_line_id left join material_requisitions m on m.id = ml.mr_id
@@ -185,7 +255,15 @@ export class ProcurementQuantitiesService {
       left join mr_lines ml on ml.id = l.mr_line_id left join material_requisitions m on m.id = ml.mr_id
       where r.plant_id = ${plantId} and l.item_id in ${itemIds} and d.status = 'closed' and rd.status in ('pending', 'sent_for_po') and ${spare}
       group by l.item_id, d.id, d.number having sum(greatest(0, a.quantity - ${awardOrderedSql('a')})) > 0`);
-    return res.rows.map((r) => ({ itemId: r.item_id, docId: r.doc_id, number: r.number ?? 'Draft PO', q: Number(r.q) })).filter((r) => r.q > 0);
+    // One figure per item and document (a move's minus folds into its PO's spare)
+    const sum = new Map<string, { itemId: string; docId: string; number: string; q: number }>();
+    for (const r of res.rows) {
+      const key = `${r.item_id}|${r.doc_id}`;
+      const had = sum.get(key) ?? { itemId: r.item_id, docId: r.doc_id, number: r.number ?? 'Draft PO', q: 0 };
+      had.q += Number(r.q);
+      sum.set(key, had);
+    }
+    return [...sum.values()].map((r) => ({ ...r, q: Math.round(r.q * 1000) / 1000 })).filter((r) => r.q > 0);
   }
 
   /**

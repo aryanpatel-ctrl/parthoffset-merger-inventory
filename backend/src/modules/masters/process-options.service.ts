@@ -6,15 +6,27 @@ import { AuditService } from '../../core/audit/audit.service';
 import { diff } from '../../core/audit/diff';
 import { DomainError } from '../../core/domain-error';
 import { Ctx } from '../../db/db.service';
-import { processOptions } from '../../db/schema';
+import { categories, processOptions } from '../../db/schema';
 import { masterName, optionalText, statusOf, textOf } from '../../common/fields';
+import { seedStartingOptions } from './process-option-views';
 
-export const PROCESS_OPTION_KINDS = { coating: 'Coating', lamination: 'Lamination', binding: 'Binding', pesting: 'Pesting' } as const;
+export const PROCESS_OPTION_KINDS = { coating: 'Coating', lamination: 'Lamination', binding: 'Binding', pesting: 'Pesting', emboss_type: 'Emboss type', foil_type: 'Foil type', box_style: 'Box style', nvz: 'NVZ area', label_type: 'Label type' } as const;
 export type ProcessOptionKind = keyof typeof PROCESS_OPTION_KINDS;
 /** Every option kind's read right (coating_read, lamination_read …): the readers of production options */
 export const OPTION_READ_RIGHTS: string[] = Object.keys(PROCESS_OPTION_KINDS).map((k) => `${k}_read`);
 
-export interface ProcessOptionInput { kind?: string; name?: string; needsPlate?: boolean; reason?: string }
+/** How a lamination combines (owner 2026-11-21: was a list of names in the order form): a base, a finish over a base */
+export const LAMINATION_ROLES = { base: 'Base (Silver: a finish may go over it)', finish: 'Finish (over a base, or alone)' } as const;
+export type LaminationRole = keyof typeof LAMINATION_ROLES;
+
+export interface ProcessOptionInput { kind?: string; name?: string; needsPlate?: boolean; role?: string | null; categoryIds?: string[]; reason?: string }
+
+const roleOf = (kind: ProcessOptionKind, value: unknown): LaminationRole | null => {
+  if (value === null || value === undefined || value === '') return null;
+  if (kind !== 'lamination') throw new DomainError('Only a lamination is a base or a finish', 422);
+  if (typeof value !== 'string' || !(value in LAMINATION_ROLES)) throw new DomainError(`A lamination is a base, a finish, or on its own (not ${String(value)})`, 422);
+  return value as LaminationRole;
+};
 
 const kindOf = (value: unknown): ProcessOptionKind => {
   if (typeof value !== 'string' || !(value in PROCESS_OPTION_KINDS)) throw new DomainError(`The kind is one of: ${Object.keys(PROCESS_OPTION_KINDS).join(', ')}`, 422);
@@ -22,9 +34,11 @@ const kindOf = (value: unknown): ProcessOptionKind => {
 };
 
 /**
- * The production options an SOB's process is chosen from: coatings, laminations, bindings, pestings (the current
- * app's four small masters, one list here). One per name within its kind. A coating may need its own coating plate
- * (the current app decided it from the name "Drip Off"; here it is said on the coating, and "Drip Off" says yes).
+ * The production options an SOB's process is chosen from: coatings, laminations, bindings, pestings, emboss types (the
+ * current app's small masters, one list here). One per name within its kind. A coating may need its own coating plate
+ * (the current app decided it from the name "Drip Off"; here it is said on the coating, and "Drip Off" says yes). Owner
+ * 2026-11-21: the order form offers exactly these (nothing written in its code): an option may be for some categories
+ * only (none: every one), and a lamination says whether it is a base or a finish over one
  */
 @Injectable()
 export class ProcessOptionsService {
@@ -39,10 +53,15 @@ export class ProcessOptionsService {
   async create(ctx: Ctx, input: ProcessOptionInput) {
     const kind = kindOf(input.kind);
     const name = masterName(input.name, `A ${PROCESS_OPTION_KINDS[kind].toLowerCase()}`);
+    // A kind that was a list in the code (box style, NVZ area): a company still on its starting list gets it as its own first
+    await seedStartingOptions(ctx, kind);
     await this.assertNameFree(ctx, kind, name);
     if (input.needsPlate !== undefined && kind !== 'coating') throw new DomainError('Only a coating may need its own plate', 422);
-    const needsPlate = kind === 'coating' && (input.needsPlate ?? /drip\s*off/i.test(name));
-    const [row] = await ctx.tx.insert(processOptions).values({ tenantId: ctx.tenantId, kind, name, needsPlate, createdBy: ctx.userId }).returning({ id: processOptions.id });
+    // Said on the coating (owner 2026-11-21: never guessed from its name)
+    const needsPlate = kind === 'coating' && input.needsPlate === true;
+    const role = roleOf(kind, input.role);
+    const categoryIds = await this.categoriesOf(ctx, input.categoryIds ?? []);
+    const [row] = await ctx.tx.insert(processOptions).values({ tenantId: ctx.tenantId, kind, name, needsPlate, role, categoryIds, createdBy: ctx.userId }).returning({ id: processOptions.id });
     await this.audit.record(ctx, { docType: 'PROCESS_OPTION', docId: row.id, action: 'create', changes: [{ field: 'kind', from: null, to: kind }, { field: 'name', from: null, to: name }] });
     return this.get(ctx, row.id);
   }
@@ -53,12 +72,25 @@ export class ProcessOptionsService {
     const name = input.name === undefined ? before.name : masterName(input.name, `A ${PROCESS_OPTION_KINDS[before.kind].toLowerCase()}`);
     if (name.toLowerCase() !== before.name.toLowerCase()) await this.assertNameFree(ctx, before.kind, name, id);
     if (input.needsPlate !== undefined && before.kind !== 'coating') throw new DomainError('Only a coating may need its own plate', 422);
-    const after = { ...before, name, needsPlate: input.needsPlate ?? before.needsPlate };
-    const changes = diff(before, after, ['name', 'needsPlate']);
+    const after = {
+      ...before, name, needsPlate: input.needsPlate ?? before.needsPlate,
+      role: input.role === undefined ? before.role : roleOf(before.kind, input.role),
+      categoryIds: input.categoryIds === undefined ? before.categoryIds : await this.categoriesOf(ctx, input.categoryIds),
+    };
+    const changes = diff(before, after, ['name', 'needsPlate', 'role', 'categoryIds']);
     if (!changes.length) return before;
-    await ctx.tx.update(processOptions).set({ name, needsPlate: after.needsPlate, updatedAt: new Date() }).where(eq(processOptions.id, id));
+    await ctx.tx.update(processOptions).set({ name, needsPlate: after.needsPlate, role: after.role, categoryIds: after.categoryIds, updatedAt: new Date() }).where(eq(processOptions.id, id));
     await this.audit.record(ctx, { docType: 'PROCESS_OPTION', docId: id, action: 'update', changes, reason: optionalText(input.reason, 'Reason') });
     return this.get(ctx, id);
+  }
+
+  /** The categories an option is for: each one of the Category master's */
+  private async categoriesOf(ctx: Ctx, ids: string[]) {
+    const wanted = [...new Set(ids.filter(Boolean))];
+    if (!wanted.length) return [];
+    const found = await ctx.tx.select({ id: categories.id }).from(categories).where(inArray(categories.id, wanted));
+    if (found.length !== wanted.length) throw new DomainError('A category the option is for is not in the Category master', 404);
+    return wanted;
   }
 
   async setStatus(ctx: Ctx, id: string, status: unknown, reason?: string) {
@@ -74,7 +106,7 @@ export class ProcessOptionsService {
   async get(ctx: Ctx, id: string) {
     const [row] = await ctx.tx.select().from(processOptions).where(eq(processOptions.id, id)).limit(1);
     if (!row) throw new DomainError('Process option not found', 404);
-    return { id: row.id, kind: row.kind as ProcessOptionKind, name: row.name, needsPlate: row.needsPlate, status: row.status, createdAt: row.createdAt, updatedAt: row.updatedAt };
+    return { id: row.id, kind: row.kind as ProcessOptionKind, name: row.name, needsPlate: row.needsPlate, role: row.role as LaminationRole | null, categoryIds: row.categoryIds, status: row.status, createdAt: row.createdAt, updatedAt: row.updatedAt };
   }
 
   /** Active options of a kind by id, for a document choosing them: every id must be one (refused with what is wrong) */
@@ -87,6 +119,27 @@ export class ProcessOptionsService {
       if (row.status !== 1) throw new DomainError(`${what}: ${row.name} is inactive`, 422);
     }
     return ids.map((id) => rows.find((r) => r.id === id) as (typeof rows)[number]);
+  }
+
+  /**
+   * Options newly chosen on an order of this category (owner 2026-11-21: the server keeps to the masters, as the form
+   * does): each of the kind, active, and offered for the category (an option for some categories only is refused on
+   * another's order). Returns the rows, for their role
+   */
+  async assertOffered(ctx: Ctx, kind: ProcessOptionKind, ids: string[], categoryId: string | null, what: string) {
+    const rows = await this.activeOfKind(ctx, kind, ids, what);
+    for (const r of rows) {
+      if (r.categoryIds.length && (!categoryId || !r.categoryIds.includes(categoryId))) {
+        throw new DomainError(`${what}: ${r.name} is not offered for this order's category (Master › Process Options › ${PROCESS_OPTION_KINDS[kind]})`, 422);
+      }
+    }
+    return rows;
+  }
+
+  /** The active options of a kind by name (any case), with what they are offered for */
+  async byNames(ctx: Ctx, kind: ProcessOptionKind) {
+    return ctx.tx.select({ id: processOptions.id, name: processOptions.name, categoryIds: processOptions.categoryIds, role: processOptions.role })
+      .from(processOptions).where(and(eq(processOptions.kind, kind), eq(processOptions.status, 1)));
   }
 
   /** Which of these coatings need their own plate (inactive ones too: an SOB keeps what it chose) */
@@ -105,7 +158,7 @@ export class ProcessOptionsService {
       query.status === 'all' ? undefined : eq(processOptions.status, query.status === '0' ? 0 : 1),
       q ? ilike(processOptions.name, likeText(q)) : undefined,
     );
-    const rows = await ctx.tx.select({ id: processOptions.id, kind: processOptions.kind, name: processOptions.name, needsPlate: processOptions.needsPlate, status: processOptions.status })
+    const rows = await ctx.tx.select({ id: processOptions.id, kind: processOptions.kind, name: processOptions.name, needsPlate: processOptions.needsPlate, role: processOptions.role, categoryIds: processOptions.categoryIds, status: processOptions.status })
       .from(processOptions).where(where).orderBy(asc(processOptions.kind), asc(processOptions.name)).limit(paging.limit).offset(paging.offset);
     const [{ total }] = await ctx.tx.select({ total: sql<number>`count(*)::int` }).from(processOptions).where(where);
     return paged(rows, total, paging);

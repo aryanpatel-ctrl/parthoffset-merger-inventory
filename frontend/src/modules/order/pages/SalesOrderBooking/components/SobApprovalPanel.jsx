@@ -4,9 +4,10 @@ import { CustomButton } from "../../../../../shared/components/forms";
 import apiClient from "../../../../../api/client";
 import { useCustomToast } from "../../../../../hooks/useCustomToast";
 import { usePermission } from "../../../../../hooks/usePermission";
+import { companyTimeZone } from "../../../../../utils/companyTime";
 
 const small = { height: "1.5rem", fontSize: "0.75rem" };
-const when = (at) => new Date(at).toLocaleDateString("en-IN", { day: "2-digit", month: "short", year: "numeric", timeZone: "Asia/Kolkata" });
+const when = (at) => new Date(at).toLocaleDateString("en-IN", { day: "2-digit", month: "short", year: "numeric", timeZone: companyTimeZone() });
 
 /**
  * An SOB's approved revisions, and the approval waiting: who it waits for, and Approve or Reject for that person. With no

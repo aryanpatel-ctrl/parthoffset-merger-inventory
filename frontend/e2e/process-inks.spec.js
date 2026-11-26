@@ -23,6 +23,6 @@ test("a Job Card's calculation says a printed colour with no ink, never skipped 
   const card = await seed.seedJobCard({ sheets: 500 });
   // A job's material is calculated with its Job Card (its demand follows): its Material for this job box says what was
   // not asked (the calculation box went with the material rules, 2026-11-17)
-  await page.goto(`/admin/job-card-generate/update/${card.id}`);
+  await page.goto(`/admin/manufacturing/production-planning/edit/${card.id}`);
   await expect(page.getByTestId("job-material-warning").filter({ hasText: /no ink is set for it \(Settings, Process Inks\)/ }).first()).toBeVisible({ timeout: 30000 });
 });

@@ -1,3 +1,4 @@
+import { SettingsService } from '../../core/settings/settings.service';
 import { Injectable } from '@nestjs/common';
 import { and, asc, desc, eq, inArray, sql } from 'drizzle-orm';
 import { Principal } from '../../core/authz/authz';
@@ -9,7 +10,7 @@ import { Ctx } from '../../db/db.service';
 import { companies, documents, items, materialRequisitions, mrpProposals, mrpRuns, plants, users } from '../../db/schema';
 import { ItemsService } from '../masters/items.service';
 import { UNITS } from '../masters/domain/units';
-import { DEFAULT_LEAD_TIME_DAYS } from '../stock/domain/reorder-rules';
+import { DEFAULT_LEAD_DAYS, DEFAULT_LEAD_TIME_DAYS } from '../stock/domain/reorder-rules';
 import { JOB_DEMAND, ReservationService, USABLE_KINDS } from '../stock/reservation.service';
 import { MR_RESERVING } from '../stock/domain/mr-rules';
 import { MrService, PRQ } from '../stock/mr.service';
@@ -39,11 +40,14 @@ export class PlanningService {
     private readonly policies: PlanningPolicyService,
     private readonly storage: StoragePolicyService,
     private readonly reorder: ReorderService,
+    private readonly settings: SettingsService,
   ) {}
 
   /** A full run for a company: what nobody acted on is replaced, and each material gets its decisions */
   async run(ctx: Ctx, input: { companyId: string; kind?: 'manual' | 'nightly' }) {
     const { companyId } = input;
+    // A supplier's days when no policy says (its setting, owner 2026-11-22: was a typed 7)
+    const leadDays = (await this.settings.get<number>(ctx, DEFAULT_LEAD_DAYS, { companyId })).value ?? DEFAULT_LEAD_TIME_DAYS;
     await ctx.tx.execute(sql`select pg_advisory_xact_lock(hashtextextended(${`mrp:${ctx.tenantId}:${companyId}`}, 0))`);
     const [company] = await ctx.tx.select({ timeZone: companies.timeZone }).from(companies).where(eq(companies.id, companyId)).limit(1);
     if (!company) throw new DomainError('Company not found', 404);
@@ -111,12 +115,12 @@ export class PlanningService {
         onHand: p.onHand, wanted: p.wanted + waitingReview(row.id), plantWanted: wantedAt(plantId), plantOnHand, otherPlants: usable.filter((l) => l.plantId !== plantId).reduce((t, l) => t + l.quantity, 0),
         issuePlace: issueAt ? { name: issueAt[0]?.locationName ?? 'Its issue place', quantity: issueAt.reduce((t, l) => t + l.quantity, 0), otherPlaces: here.filter((l) => l.locationId !== place?.issueLocationId).map((l) => ({ name: l.locationName, quantity: l.quantity })) } : null,
         coming, awaiting: pending, safetyStock: policy?.safetyStock ?? 0, moq: policy?.moq ?? null, packMultiple: policy?.packMultiple ?? null, decimals: UNITS[row.stockUom]?.decimals ?? 3,
-        requiredBy: asked.rows.find((r) => r.item_id === row.id)?.required_by ?? null, leadTimeDays: policy?.leadTimeDays ?? DEFAULT_LEAD_TIME_DAYS, today,
+        requiredBy: asked.rows.find((r) => r.item_id === row.id)?.required_by ?? null, leadTimeDays: policy?.leadTimeDays ?? leadDays, today,
       });
       // Nothing a job needs, only below its level: the reorder list's suggestion stands, ordered now and needed in its lead time (a reorder point)
       const levelled = low.find((l) => l.itemId === row.id);
       if (levelled && !decisions.some((d) => ['buy', 'wait_supply', 'wait_approval'].includes(d.action))) {
-        decisions.splice(0, decisions.length, ...decisions.filter((d) => d.action !== 'covered'), { action: 'buy', quantity: levelled.suggestedQty, shortage: levelled.suggestedQty, fromPlace: null, requiredBy: addDays(today, policy?.leadTimeDays ?? DEFAULT_LEAD_TIME_DAYS), orderBy: today, why: `At or below its reorder level ${levelled.reorderLevel}`, supply: [] });
+        decisions.splice(0, decisions.length, ...decisions.filter((d) => d.action !== 'covered'), { action: 'buy', quantity: levelled.suggestedQty, shortage: levelled.suggestedQty, fromPlace: null, requiredBy: addDays(today, policy?.leadTimeDays ?? leadDays), orderBy: today, why: `At or below its reorder level ${levelled.reorderLevel}`, supply: [] });
       }
       for (const d of decisions) {
         await ctx.tx.insert(mrpProposals).values({
@@ -185,7 +189,7 @@ export class PlanningService {
     const today = localToday(timeZone);
     const dates = list.flatMap((p) => (p.requiredBy && p.requiredBy >= today ? [p.requiredBy] : []));
     const prq = await this.mrs.create(ctx, {
-      mrType: 'advance', purposeCategory: 'other', purpose: `From MRP: ${list.map((p) => p.why).join('; ').slice(0, 400)}`, plantId: list[0].plantId, requiredBy: dates.sort()[0] ?? null,
+      mrType: 'advance', purposeCategory: 'mrp', purpose: `From MRP: ${list.map((p) => p.why).join('; ').slice(0, 400)}`, plantId: list[0].plantId, requiredBy: dates.sort()[0] ?? null,
       lines: list.map((p) => ({ itemId: p.itemId, quantity: num(p.quantity), uom: p.uom })), departmentId: await this.departmentFor(ctx, options.departmentId),
     }, actor, { docType: PRQ });
     // Its lines pegged to the job lines each proposal was for (owner 2026-11-17, decision 3): what it receives is theirs
@@ -204,7 +208,7 @@ export class PlanningService {
   async stockRequisition(ctx: Ctx, actor: Principal, input: { plantId: string; reason?: unknown; requiredBy?: string | null; departmentId?: string | null; lines: { itemId: string; quantity: number; uom?: string }[] }) {
     const reason = typeof input.reason === 'string' ? input.reason.trim() : '';
     if (!reason) throw new DomainError('Why is it bought for stock? A reason is needed', 422);
-    const prq = await this.mrs.create(ctx, { mrType: 'advance', purposeCategory: 'other', purpose: reason.slice(0, 500), plantId: input.plantId, requiredBy: input.requiredBy ?? null, lines: input.lines, departmentId: await this.departmentFor(ctx, input.departmentId) }, actor, { docType: PRQ });
+    const prq = await this.mrs.create(ctx, { mrType: 'advance', purposeCategory: 'mrp', purpose: reason.slice(0, 500), plantId: input.plantId, requiredBy: input.requiredBy ?? null, lines: input.lines, departmentId: await this.departmentFor(ctx, input.departmentId) }, actor, { docType: PRQ });
     await this.mrs.submit(ctx, prq.id);
     return this.mrs.get(ctx, prq.id);
   }

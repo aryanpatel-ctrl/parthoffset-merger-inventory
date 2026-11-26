@@ -186,7 +186,7 @@ describe("a master's history for its readers (owner decision 2026-10-31)", () =>
     expect(['ITEM', 'SUPPLIER', 'PAPER_TYPE', 'CATEGORY', 'ORDER_MODE', 'CLIENT', 'PRODUCT', 'MACHINE', 'TOOL', 'PROCESS_OPTION'].map((type) => [type, registry.recordType(type)?.readRights])).toEqual([
       ['ITEM', ['item_read']], ['SUPPLIER', ['supplier_read']], ['PAPER_TYPE', ['paperType_read']], ['CATEGORY', ['category_read']], ['ORDER_MODE', ['orderMode_read']],
       ['CLIENT', ['client_read']], ['PRODUCT', ['product_read']], ['MACHINE', ['machine_read']],
-      ['TOOL', ['printingPlate_read', 'coatingPlate_read', 'offsetDie_read', 'embossBlock_read', 'foilsBlock_read', 'machine_read']], ['PROCESS_OPTION', ['coating_read', 'lamination_read', 'binding_read', 'pesting_read']],
+      ['TOOL', ['printingPlate_read', 'coatingPlate_read', 'offsetDie_read', 'embossBlock_read', 'foilsBlock_read', 'machine_read']], ['PROCESS_OPTION', ['coating_read', 'lamination_read', 'binding_read', 'pesting_read', 'emboss_type_read', 'foil_type_read', 'box_style_read', 'nvz_read', 'label_type_read']],
     ]);
     expect(['USER', 'ROLE', 'DEPARTMENT', 'DESIGNATION', 'COMPANY', 'PLANT', 'STORAGE_LOCATION', 'SETTING', 'APPROVAL_RULE', 'MR']
       .filter((type) => registry.recordType(type))).toEqual([]);

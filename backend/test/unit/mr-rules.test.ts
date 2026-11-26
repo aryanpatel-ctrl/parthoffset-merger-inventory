@@ -61,18 +61,24 @@ describe('review checks', () => {
   });
 });
 
+// The Reasons master's mr_purpose and mr_supplementary (owner 2026-11-21: were lists in the code)
+const MR = {
+  purposes: ['price_increase', 'bulk_discount', 'safety_stock', 'long_lead_time', 'reorder_level'].map((code) => ({ code, needsNote: false })).concat([{ code: 'other', needsNote: true }]),
+  supplementary: [{ code: 'wastage', needsNote: false }, { code: 'order_increase', needsNote: false }, { code: 'other', needsNote: true }],
+};
+
 describe('purpose of an advance purchase', () => {
   test('a category from the list, required while the setting is on; "other" says what; only an advance purchase has one', () => {
-    expect(checkPurpose('advance', 'price_increase', null, true)).toBe('price_increase');
-    expect(checkPurpose('advance', ' safety_stock ', '', true)).toBe('safety_stock');
-    expect(() => checkPurpose('advance', null, 'the mill raises its price', true)).toThrow('An advance purchase needs its purpose: why is it bought ahead?');
+    expect(checkPurpose('advance', 'price_increase', null, true, MR)).toBe('price_increase');
+    expect(checkPurpose('advance', ' safety_stock ', '', true, MR)).toBe('safety_stock');
+    expect(() => checkPurpose('advance', null, 'the mill raises its price', true, MR)).toThrow('An advance purchase needs its purpose: why is it bought ahead?');
     // The setting off: none needed (a category given is still checked)
-    expect(checkPurpose('advance', null, null, false)).toBeNull();
-    expect(() => checkPurpose('advance', 'cheap', null, false)).toThrow('The purpose category is one of: price_increase, bulk_discount, safety_stock, long_lead_time, reorder_level, other');
-    expect(() => checkPurpose('advance', 'other', '  ', true)).toThrow('Purpose "other": say what it is in the purpose');
-    expect(checkPurpose('advance', 'other', 'trial run for a new client', true)).toBe('other');
-    expect(checkPurpose('job', null, null, true)).toBeNull();
-    expect(() => checkPurpose('reorder', 'bulk_discount', null, true)).toThrow('Only an advance purchase has a purpose category');
+    expect(checkPurpose('advance', null, null, false, MR)).toBeNull();
+    expect(() => checkPurpose('advance', 'cheap', null, false, MR)).toThrow('The purpose category is one of: price_increase, bulk_discount, safety_stock, long_lead_time, reorder_level, other');
+    expect(() => checkPurpose('advance', 'other', '  ', true, MR)).toThrow('Purpose "other": say what it is in the purpose');
+    expect(checkPurpose('advance', 'other', 'trial run for a new client', true, MR)).toBe('other');
+    expect(checkPurpose('job', null, null, true, MR)).toBeNull();
+    expect(() => checkPurpose('reorder', 'bulk_discount', null, true, MR)).toThrow('Only an advance purchase has a purpose category');
   });
 });
 

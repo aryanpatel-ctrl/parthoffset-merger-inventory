@@ -11,7 +11,6 @@ import { useMultipleDropdowns } from "../../../hooks/useDropdownData";
 import { usePermission } from "../../../hooks/usePermission";
 import { useCustomToast } from "../../../hooks/useCustomToast";
 import { useUser } from "../../../Admin/context/UserContext";
-import { FALLBACK_DEPARTMENTS } from "../../../config/inventoryConstants";
 import { getTodayForInput } from "../../../utils/dateHelpers";
 import { formatNumber } from "../../../shared/doc/format.js";
 import {
@@ -49,8 +48,6 @@ const isWaitingLine = (r) => ["hold", "pending"].includes(r.review?.decision);
 const isRejectedLine = (r) => r.review?.decision === "rejected";
 const OBJECT_ID = /^[0-9a-fA-F]{24}$/;
 const sameText = (a, b) => String(a || "").trim().toLowerCase() === String(b || "").trim().toLowerCase();
-const fixedDepartmentOf = (value) =>
-  FALLBACK_DEPARTMENTS.find((d) => sameText(d.value, value) || sameText(d.label, value))?.value || null;
 
 const EMPTY_FORM = { jobCard: "", requestingDepartment: "", urgencyLevel: "normal", requiredDate: "", remarks: "", items: [] };
 const URGENCY_OPTIONS = Object.entries(URGENCY).map(([value, u]) => ({ value, label: u.label }));
@@ -212,13 +209,11 @@ export default function MaterialRequisitionDoc({ reviewMode = false } = {}) {
     });
   }, []);
 
-  // Department for the API: a master id goes as `department`, a fixed value as `requestingDepartment`; older
-  // MRs from a Job Card saved free text ("Production"), matched to a department by name, else left as saved
+  // Department for the API (owner 2026-11-21: only from the Department master): its id; an older MR's saved text
+  // ("Production") matched to a department by name, else left as saved
   const departmentPayload = (value) => {
     if (!value) return {};
     if (OBJECT_ID.test(value)) return { department: value };
-    const fixed = fixedDepartmentOf(value);
-    if (fixed) return { requestingDepartment: fixed };
     const byName = departments.find((d) => sameText(d.name, value));
     if (byName) return { department: byName._id };
     return {};
@@ -539,7 +534,8 @@ export default function MaterialRequisitionDoc({ reviewMode = false } = {}) {
   }, [reviewMode, wantsEdit, mr, planQuery.isPending, approvalRules.isPending, locksLoading]); // eslint-disable-line react-hooks/exhaustive-deps
   // Every line is decided while waiting for review, and every line again when an approved MR's decisions are edited
   const reviewIds = useMemo(
-    () => new Set((canDecide || editingDecisions ? mr?.items || [] : []).map((l) => String(l._id))),
+    // Another paper taken for a line (owner 2026-11-23) follows that line's decision: never decided on its own
+    () => new Set((canDecide || editingDecisions ? mr?.items || [] : []).filter((l) => !l.alternativeOf).map((l) => String(l._id))),
     [canDecide, editingDecisions, mr],
   );
   const decidableRows = (mr?.items || []).filter((l) => reviewIds.has(String(l._id)));
@@ -752,7 +748,13 @@ export default function MaterialRequisitionDoc({ reviewMode = false } = {}) {
     const parts = [];
     let color = "blue";
     const byBuyer = resubmittedLines.filter((l) => l.review?.sentBack).length;
-    const byRequester = resubmittedLines.length - byBuyer;
+    // Added on the Job Card, or asked more of, after the MR was approved (owner 2026-11-23): the MR stays approved
+    const byJobCard = resubmittedLines.filter((l) => l.review?.jobCard).length;
+    const byRequester = resubmittedLines.length - byBuyer - byJobCard;
+    if (byJobCard) {
+      parts.push(`The Job Card added or asks more of ${byJobCard} item${byJobCard > 1 ? "s" : ""} after this MR was approved: decide ${byJobCard > 1 ? "them" : "it"} under "Waiting for your decision" (Edit). The approved items carry on.`);
+      color = "orange";
+    }
     if (byRequester) {
       parts.push(`${byRequester} rejected item${byRequester > 1 ? "s were" : " was"} changed and sent back by the requester.`);
       color = "orange";
@@ -814,13 +816,12 @@ export default function MaterialRequisitionDoc({ reviewMode = false } = {}) {
           ? `Raised for ${mr.sobNo || "the Sales Order"} before the Job Card`
           : jobCardLinked ? "" : `Advance purchase${mr?.purpose?.category ? ` · ${PURPOSE_LABELS[mr.purpose.category] || mr.purpose.category}${mr.purpose.text ? `: ${mr.purpose.text}` : ""}` : ""}`;
 
-  const deptOptions = departments.length ? departments.map((d) => ({ value: d._id, label: d.name })) : FALLBACK_DEPARTMENTS;
+  // Owner 2026-11-21: the Department master's departments only
+  const deptOptions = departments.map((d) => ({ value: d._id, label: d.name }));
   const savedDept = form.requestingDepartment;
-  const deptLabel = mr?.department?.name
-    || FALLBACK_DEPARTMENTS.find((d) => d.value === mr?.requestingDepartment)?.label
-    || mr?.requestingDepartment || "";
+  const deptLabel = mr?.department?.name || mr?.requestingDepartment || "";
   const deptOptionsWithSaved = savedDept && !deptOptions.some((o) => String(o.value) === String(savedDept))
-    ? [{ value: savedDept, label: deptLabel || FALLBACK_DEPARTMENTS.find((d) => d.value === savedDept)?.label || savedDept }, ...deptOptions]
+    ? [{ value: savedDept, label: deptLabel || savedDept }, ...deptOptions]
     : deptOptions;
 
   const requestedByName = mr?.requestedBy?.name || mr?.createdBy?.name || "";
@@ -870,7 +871,7 @@ export default function MaterialRequisitionDoc({ reviewMode = false } = {}) {
   const isHeldRow = isWaitingLine;
   const approvedRows = (mr?.items || []).filter(isApprovedLine);
   // A Job Card's MR is decided item by item as any MR, its quantities the Job Card's (owner 2026-11-11)
-  const reviewProps = { editableIds: reviewIds, decisions: lineDecisions, onDecision: setLineDecision, errors: lineErrors, selected: ticked, onToggle: toggleTicked, fixedQty: !!mr?.systemDemand };
+  const reviewProps = { editableIds: reviewIds, decisions: lineDecisions, onDecision: setLineDecision, errors: lineErrors, selected: ticked, onToggle: toggleTicked, fixedQty: false };
   // Step 3, Edit decisions: every line's editor starts from its decision as it stands; locked lines say why
   const editProps = editingDecisions && reviewIds.size > 0 ? { ...reviewProps, initial: initialDecisions, locks: decisionLocks } : null;
   const details = (

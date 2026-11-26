@@ -1,5 +1,6 @@
 import { inkAndChemicalService, supplierService } from "../../../api/services";
 import { useEffect, useState, useRef } from "react";
+import useInventoryEnums from "../../../modules/inventory/hooks/useInventoryEnums";
 import { useCustomToast } from "../../../hooks/useCustomToast";
 import {
   FormControl,
@@ -270,6 +271,7 @@ const InlineSearchSelect = ({
 };
 
 export default function CustomInkAndChemical({ isOpen, onClose, onSuccess, initialName = "" }) {
+  const { unitOptions: inkUnitOptions } = useInventoryEnums();
   const { showSuccess, showError } = useCustomToast();
   const initialInkAndChemical = {
     supplierLabel: "",
@@ -573,11 +575,8 @@ export default function CustomInkAndChemical({ isOpen, onClose, onSuccess, initi
                       })
                     }
                   >
-                    <option value="Kg">Kg</option>
-                    <option value="Liter">Liter</option>
-                    <option value="Nos">Nos</option>
-                    <option value="Gram">Gram</option>
-                    <option value="ML">ML</option>
+                    {/* Owner 2026-11-21: the units the server keeps an ink in, never a typed list */}
+                    {inkUnitOptions("ink", inkAndChemical.unitSymbol).map((u) => <option key={u.value} value={u.value}>{u.label}</option>)}
                   </CustomSelect>
                   {errors.unitSymbol && (
                     <FormErrorMessage mt={0} fontSize="12px" lineHeight="short" color="red">{errors.unitSymbol}</FormErrorMessage>

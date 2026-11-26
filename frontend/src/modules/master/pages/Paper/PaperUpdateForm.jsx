@@ -1,6 +1,7 @@
 import { paperService } from "../../../../api/services";
 import apiClient from "../../../../api/client";
 import { spellingClash } from "./paperSpelling";
+import { useMasterData } from "../../../../Admin/context/MasterDataContext";
 import { useEffect, useState } from "react";
 import cloneDeep from "lodash/cloneDeep";
 import isEqual from "lodash/isEqual";
@@ -59,6 +60,8 @@ export default function PaperUpdateForm({ id: propId, isReadOnly = false, onClos
   const id = isQuickAdd ? null : stateId;
   // The same quality spelt another way splits one paper in reports and planning: said, never refused
   const [sameAs, setSameAs] = useState(null);
+  // Its Paper Type (owner 2026-11-22): the order's paper type, from Master › Paper Type; the quality is its brand or grade
+  const paperTypes = (useMasterData().get("paperTypes") || []).filter((t) => t?.name);
   const [paper, setPaper] = useState(() => ({
     status: "1",
     ...(isQuickAdd ? initialValues : {}),
@@ -100,6 +103,8 @@ export default function PaperUpdateForm({ id: propId, isReadOnly = false, onClos
   const { validate, clearError, errors: validationErrors } = useFormValidation({
     rules: {
       // Only what the master needs and keeps: the rest is optional, so a paper moved from the old app can be saved
+      // A new paper says its type; one moved from the old app without it still saves (it is asked for, below)
+      ...(id ? {} : { paperType: [required("Paper Type is required.")] }),
       quality: [required("Quality is required."), ...textRule(100)],
       gsm: [
         required("GSM is required."),
@@ -253,7 +258,7 @@ export default function PaperUpdateForm({ id: propId, isReadOnly = false, onClos
     },
   });
 
-  const handleSubmit = () => submit(paper);
+  const handleSubmit = () => submit({ ...paper, paperType: (paper.paperType && (paper.paperType._id || paper.paperType)) || null });
 
   // Units the purchase rate may be for: the stock unit, the purchase units listed above, and Kg (by weight)
   const purchaseUnitNames = (paper.purchaseUoms || []).map((r) => r.uom).filter(Boolean);
@@ -285,6 +290,25 @@ export default function PaperUpdateForm({ id: propId, isReadOnly = false, onClos
       <FormLayout>
         <SectionLayout>
           <SimpleGrid columns={{ base: 1, md: 4 }} spacing={4} w="100%">
+            <FormControl isRequired={!id} isInvalid={mergedErrors.paperType} data-testid="paper-type">
+              <CustomFormLabel>Paper Type</CustomFormLabel>
+              <CustomSelect
+                placeholder="Select Paper Type"
+                aria-label="Paper Type"
+                value={(paper.paperType && (paper.paperType._id || paper.paperType)) || ""}
+                isReadOnly={isReadOnly}
+                onChange={(e) => setPaper((prev) => ({ ...prev, paperType: e.target.value }))}
+                style={{ height: "1.5rem", fontSize: "0.75rem" }}
+              >
+                {paperTypes
+                  .filter((t) => Number(t.status ?? 1) === 1 || String(t._id) === String(paper.paperType?._id || paper.paperType))
+                  .map((t) => <option key={t._id} value={t._id}>{t.name}{t.uncoated ? " (uncoated)" : ""}</option>)}
+              </CustomSelect>
+              {mergedErrors.paperType && <FormErrorMessage>{mergedErrors.paperType}</FormErrorMessage>}
+              {id && !paper.paperType && !isReadOnly && (
+                <FormHelperText color="orange.600" fontSize="xs">Choose its Paper Type: the Job Sheet checks it against the order's</FormHelperText>
+              )}
+            </FormControl>
             <FormControl isRequired isInvalid={mergedErrors.quality}>
               <CustomFormLabel>Quality</CustomFormLabel>
               <CustomInput

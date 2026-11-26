@@ -21,12 +21,14 @@ import { fileNameOf, headOf, sendPdf } from './manufacturing-prints';
 
 const READ = 'jobcardgenerate_read';
 const DECIDE = 'jobcardgenerate_update';
+/** The check's decision and its cancel: its own right (owner 2026-11-22: the one who makes the pieces is not the one who passes them) */
+const INSPECT = 'fgQc_decide';
 type Body = Record<string, unknown> | undefined;
 
 /**
  * FG Quality Checks (backend/docs/manufacturing-erp-flow.md F6; ERPNext: Quality Inspection): the receipts waiting for
  * one, the checks made, a check's page, its usage decision and its cancel. Read with jobcardgenerate_read, decided and
- * cancelled with jobcardgenerate_update, at the plant
+ * cancelled with fgQc_decide (owner 2026-11-22: apart from production), at the plant; a rework card with jobcardgenerate_update
  */
 /** Readings as the body gives them: [{ parameter, readings: [n…], value, manual, result, note }] */
 export const readingsOf = (v: unknown): Partial<QcReading>[] | undefined => (Array.isArray(v) ? (v as Record<string, unknown>[]).map((c) => ({
@@ -66,10 +68,10 @@ export class CompatFgQualityController {
    */
   @Post('receipt/:receiptId')
   @HttpCode(200)
-  @RequirePermission(DECIDE)
+  @RequirePermission(INSPECT)
   async decide(@Auth() who: Principal, @Param('receiptId') receiptId: string, @Body() body: Body) {
     const done = await runAs(this.db, who, async (ctx) => {
-      const uuid = await ownedDoc(this.docs, ctx, who, receiptId, PRD, DECIDE, 'Production Receipt not found');
+      const uuid = await ownedDoc(this.docs, ctx, who, receiptId, PRD, INSPECT, 'Production Receipt not found');
       const lines = Array.isArray(body?.lines) ? body?.lines as Record<string, unknown>[] : [];
       return this.checks.decide(ctx, uuid, {
         inspectionDate: textOf(body?.inspectionDate) || null,
@@ -115,9 +117,9 @@ export class CompatFgQualityController {
   /** Cancelled: { reason } */
   @Post(':id/cancel')
   @HttpCode(200)
-  @RequirePermission(DECIDE)
+  @RequirePermission(INSPECT)
   async cancel(@Auth() who: Principal, @Param('id') id: string, @Body() body: Body) {
-    const done = await runAs(this.db, who, async (ctx) => this.checks.cancel(ctx, await ownedDoc(this.docs, ctx, who, id, FQC, DECIDE, 'FG Quality Check not found'), textOf(body?.reason)));
+    const done = await runAs(this.db, who, async (ctx) => this.checks.cancel(ctx, await ownedDoc(this.docs, ctx, who, id, FQC, INSPECT, 'FG Quality Check not found'), textOf(body?.reason)));
     return oldOk(`${done.number} is cancelled`, mongoIds(done));
   }
 

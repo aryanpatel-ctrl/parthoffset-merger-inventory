@@ -1,5 +1,6 @@
 //salesorderbookingupdateform.jsx
 
+import { useMayEditCompleted } from "../../../../shared/roleRules";
 import { Helmet } from "react-helmet";
 import { salesOrderBookingService, laminationService, bindingService, pestingService, inkAndChemicalService } from "../../../../api/services";
 import { useFormState } from "../../../../hooks/useFormState.jsx";
@@ -7,6 +8,8 @@ import { useFormData } from "../../../../hooks/useFormData";
 import { useFormSubmit } from "../../../../hooks/useFormSubmit";
 import React, { useState, useMemo, useEffect, useCallback, useRef } from "react";
 import { useMultipleDropdowns } from "../../../../hooks/useDropdownData";
+import useReasons from "../../../../hooks/useReasons";
+import useOptionNames from "../../../../hooks/useOptionNames";
 import { useUser } from "../../../../Admin/context/UserContext";
 import { useSearchParams } from "react-router-dom";
 import { apiClient } from "../../../../api";
@@ -92,19 +95,15 @@ const formatRate = (val) => {
   return String(val);
 };
 /** The order's reasons for a rate other than the product's (the server's RATE_CHANGE_REASONS) */
-const RATE_REASONS = ["Price Hike", "GSM Change", "Paper Change", "Process Change", "Other"];
-
-const LAMINATION_PARENT_NAMES = ["Silver", "3D Silver"];
-const LAMINATION_DEPENDENT_NAMES = ["Gloss Thermal", "Matte Thermal", "Velvet"];
 
 const normalizeLaminationName = (value) =>
   String(value || "").trim().replace(/\s+/g, " ").toLowerCase();
 
-const isParentLaminationName = (name) =>
-  LAMINATION_PARENT_NAMES.some((parent) => normalizeLaminationName(parent) === normalizeLaminationName(name));
-
-const isDependentLaminationName = (name) =>
-  LAMINATION_DEPENDENT_NAMES.some((finish) => normalizeLaminationName(finish) === normalizeLaminationName(name));
+/** How a lamination combines, as its master says (owner 2026-11-21: never from its name): a base (Silver), a finish over one */
+const laminationRoleOf = (name, laminations = []) =>
+  (laminations || []).find((l) => normalizeLaminationName(l?.name) === normalizeLaminationName(name))?.role || null;
+const isParentLaminationName = (name, laminations) => laminationRoleOf(name, laminations) === "base";
+const isDependentLaminationName = (name, laminations) => laminationRoleOf(name, laminations) === "finish";
 
 const toArray = (value) => (Array.isArray(value) ? value : value ? [value] : []);
 
@@ -124,26 +123,21 @@ const getLaminationName = (value, laminations = []) => {
 };
 
 const hasLaminationParent = (values, laminations = []) =>
-  toArray(values).some((value) => isParentLaminationName(getLaminationName(value, laminations)));
+  toArray(values).some((value) => isParentLaminationName(getLaminationName(value, laminations), laminations));
 
 const hasLaminationDependent = (values, laminations = []) =>
-  toArray(values).some((value) => isDependentLaminationName(getLaminationName(value, laminations)));
+  toArray(values).some((value) => isDependentLaminationName(getLaminationName(value, laminations), laminations));
 
 const cleanLaminationSelection = (values, laminations = []) => {
   const list = toArray(values);
   return [...new Set(list)];
 };
 export default function SalesOrderBookingUpdateForm({ id: propId, isReadOnly = false, onClose }) {
-  const { isSuperAdmin, user } = useUser();
+  const { user } = useUser();
   const [isQtyModalOpen, setIsQtyModalOpen] = useState(false);
 
-  const isAdminOrSuperAdmin = useMemo(() => {
-    if (isSuperAdmin) return true;
-    return user?.roles?.some(role => {
-      const name = typeof role === "object" ? role?.roleName : role;
-      return name && (name.toLowerCase().includes("admin") || name.toLowerCase().includes("super admin"));
-    });
-  }, [user, isSuperAdmin]);
+  // Owner 2026-11-21: a completed document is changed by who holds completedOrder_edit (never a role's name)
+  const isAdminOrSuperAdmin = useMayEditCompleted("order");
   const {
     id,
     navigate,
@@ -186,6 +180,10 @@ export default function SalesOrderBookingUpdateForm({ id: propId, isReadOnly = f
     rawCategories: { endpoint: "/category/all", params: { status: "all", limit: 500 } },
     inkAndChemicals: { endpoint: "/ink-and-chemical", params: { status: "all", limit: 50000 } },
     bindings: { endpoint: "/binding", params: { status: "all", limit: 500 } },
+    // Owner 2026-11-21: every choice of the Process Selection from its master (Master › Process Options)
+    pestings: { endpoint: "/pesting", params: { status: "all", limit: 500 } },
+    embossTypes: { endpoint: "/emboss-type", params: { status: "all", limit: 500 } },
+    foilTypes: { endpoint: "/foil-type", params: { status: "all", limit: 500 } },
   }, { useCache: true });
   const {
     coatings = [],
@@ -197,6 +195,9 @@ export default function SalesOrderBookingUpdateForm({ id: propId, isReadOnly = f
     rawCategories = [],
     inkAndChemicals = [],
     bindings = [],
+    pestings = [],
+    embossTypes = [],
+    foilTypes = [],
   } = dropdowns;
 
   // Process paper types (dedupe and sort) - fully dynamic from API
@@ -489,12 +490,17 @@ export default function SalesOrderBookingUpdateForm({ id: propId, isReadOnly = f
     return list;
   }, [coatings, dropdowns?.coatings, laminationsState, laminations, inkAndChemicalsState, inkAndChemicals]);
 
-  const REASON_OPTIONS = useMemo(() => [
-    { value: "By Mistake Selected", label: "By Mistake Selected" },
-    { value: "Client Updated", label: "Client Updated" },
-    { value: "Received Wrong Information", label: "Received Wrong Information" },
-    { value: "Other", label: "Other" },
-  ], []);
+  // Why a completed SOB's processes change, and why its rate changes: Master › Reasons (owner 2026-11-21: never typed
+  // here); a reason needing a note ("Other") is sent as "<words>: <note>"
+  const processReasons = useReasons("process_change");
+  const REASON_OPTIONS = processReasons.options;
+  const processNoteNeeded = (val) => !!processReasons.find(val)?.needsNote;
+  const rateReasons = useReasons("rate_change");
+  // The box styles: Master › Process Options › Box style (the SOB's own kept)
+  const boxStyleNames = useOptionNames("/box-style", salesOrderBooking?.boxStyle);
+  // A label's type: Master › Process Options › Label type (owner 2026-11-22: was Normal / Sticker typed here)
+  const labelTypeNames = useOptionNames("/label-type", salesOrderBooking?.type);
+  const RATE_REASONS = rateReasons.options.map((o) => o.label);
 
   const handleProcessSelectionButtonClick = () => {
     // Capture previous process snapshot right when process selection is initiated
@@ -515,21 +521,21 @@ export default function SalesOrderBookingUpdateForm({ id: propId, isReadOnly = f
 
   const handleConfirmProcessReason = () => {
     const selectedArr = Array.isArray(selectedProcessReason) ? selectedProcessReason : (selectedProcessReason ? [selectedProcessReason] : []);
-    const reasonText = selectedArr.map(val => val === "Other" && otherProcessReasonText.trim() ? `Other: ${otherProcessReasonText.trim()}` : val).filter(Boolean).join(", ");
+    const reasonText = selectedArr.map(val => processNoteNeeded(val) && otherProcessReasonText.trim() ? `${val}: ${otherProcessReasonText.trim()}` : val).filter(Boolean).join(", ");
 
     if (!reasonText || selectedArr.length === 0) {
       setProcessReasonError("Please select at least one reason.");
       return;
     }
-    if (selectedArr.includes("Other") && !otherProcessReasonText.trim()) {
-      setProcessReasonError("Please enter details for Other reason.");
+    if (selectedArr.some(processNoteNeeded) && !otherProcessReasonText.trim()) {
+      setProcessReasonError(`Please enter details for the ${selectedArr.find(processNoteNeeded)} reason.`);
       return;
     }
     setProcessReasonError("");
 
     setPendingProcessReasonInfo({
       reasonText,
-      otherReasonText: selectedArr.includes("Other") ? otherProcessReasonText.trim() : ""
+      otherReasonText: selectedArr.some(processNoteNeeded) ? otherProcessReasonText.trim() : ""
     });
 
     setIsProcessReasonModalOpen(false);
@@ -560,8 +566,10 @@ export default function SalesOrderBookingUpdateForm({ id: propId, isReadOnly = f
     }
   }, [laminations]);
 
+  // Owner 2026-11-21: active inks only (the server refuses an inactive one), and any this order already has
   const inkAndChemicalOptions = useMemo(() => {
-    return inkAndChemicalsState?.map((chemical) => {
+    const had = new Set([...toArray(salesOrderBooking.printingFrontSide?.pantoneInkCodes), ...toArray(salesOrderBooking.printingBackSide?.pantoneInkCodes)].map((v) => String(normalizeId(v))));
+    return inkAndChemicalsState?.filter((chemical) => Number(chemical.status ?? 1) === 1 || had.has(String(normalizeId(chemical._id)))).map((chemical) => {
       const name = chemical.materialName || chemical.PANTONENAME || "";
       const code = chemical.itemCode ? String(chemical.itemCode).trim() : "";
       const label = name || code || "Unknown";
@@ -582,7 +590,7 @@ export default function SalesOrderBookingUpdateForm({ id: propId, isReadOnly = f
         searchText,
       };
     }) || [];
-  }, [inkAndChemicalsState]);
+  }, [inkAndChemicalsState, salesOrderBooking.printingFrontSide?.pantoneInkCodes, salesOrderBooking.printingBackSide?.pantoneInkCodes]);
 
   // Helper to normalize coating arrays (extract IDs and labels from populated objects)
   const normalizeCoatingArray = (coatings) => {
@@ -678,10 +686,6 @@ export default function SalesOrderBookingUpdateForm({ id: propId, isReadOnly = f
       if (!fetchedData.processSide) fetchedData.processSide = savedProcessSide(fetchedData);
 
       // Detect if "Other" foils exist and set checkbox states
-      const frontOther = (fetchedData.foilsFrontSideDetails || []).find(f => !FOIL_DETAIL_OPTIONS.includes(f));
-      const backOther = (fetchedData.foilsBackSideDetails || []).find(f => !FOIL_DETAIL_OPTIONS.includes(f));
-      setIsFrontOtherChecked(!!frontOther);
-      setIsBackOtherChecked(!!backOther);
 
       setSalesOrderBooking(_.cloneDeep(fetchedData));
       setInitialSalesOrderBooking(_.cloneDeep(fetchedData));
@@ -729,13 +733,12 @@ export default function SalesOrderBookingUpdateForm({ id: propId, isReadOnly = f
   // ─────────── Foil details "Other" option support ───────────
   // Lets a user pick from the standard list OR type a custom value.
   const FOIL_DETAIL_OTHER = "__other__";
+  // Owner 2026-11-21: the foils offered are the Foil type master's active ones (kept in lower case, as the order keeps them)
   const FOIL_DETAIL_OPTIONS = useMemo(
-    () => ["silver", "golden", "dotted", "red", "pink", "blue", "green"],
-    []
+    () => (foilTypes || []).filter((f) => f?.name && Number(f.status ?? 1) === 1).map((f) => f.name.trim().toLowerCase()),
+    [foilTypes]
   );
 
-  const [isFrontOtherChecked, setIsFrontOtherChecked] = useState(false);
-  const [isBackOtherChecked, setIsBackOtherChecked] = useState(false);
 
   const getFoilDetailSelectValue = useCallback(
     (detailValue) => {
@@ -764,36 +767,8 @@ export default function SalesOrderBookingUpdateForm({ id: propId, isReadOnly = f
     });
   };
 
-  const getOtherFoilValue = (side) => {
-    const current = Array.isArray(salesOrderBooking[side]) ? salesOrderBooking[side] : [];
-    return current.find(f => !FOIL_DETAIL_OPTIONS.includes(f)) || "";
-  };
 
-  const updateOtherFoilValue = (side, newValue) => {
-    const current = Array.isArray(salesOrderBooking[side]) ? salesOrderBooking[side] : [];
-    const otherValue = getOtherFoilValue(side);
-    let next;
-    if (otherValue) {
-      // IMPORTANT: don't trim on each keystroke, otherwise typing a trailing space feels "broken".
-      // We'll trim at submit time instead.
-      if (newValue.trim()) {
-        next = current.map(f => f === otherValue ? newValue : f);
-      } else {
-        next = current.filter(f => f !== otherValue);
-      }
-    } else if (newValue.trim()) {
-      next = [...current, newValue];
-    } else {
-      next = current;
-    }
 
-    const sideFlag = side === "foilsFrontSideDetails" ? "foilsFrontSide" : "foilsBackSide";
-    setSalesOrderBooking({
-      ...salesOrderBooking,
-      [side]: next,
-      [sideFlag]: next.length > 0 ? "yes" : "no"
-    });
-  };
 
   const [foilsFrontDetailsChoice, setFoilsFrontDetailsChoice] = useState("");
   const [foilsBackDetailsChoice, setFoilsBackDetailsChoice] = useState("");
@@ -888,25 +863,34 @@ export default function SalesOrderBookingUpdateForm({ id: propId, isReadOnly = f
   const frontPantoneInks = getPantoneLabels(salesOrderBooking.printingFrontSide?.pantoneInkCodes).join(", ") || null;
   const backPantoneInks = getPantoneLabels(salesOrderBooking.printingBackSide?.pantoneInkCodes).join(", ") || null;
 
-  const isThreeDimensional = ["box", "catch cover"].includes(
-    selectedCategory?.name?.toLowerCase()
-  );
-
-  // ─── Conditional SOB Binding (Spiral / Wire-O / Hard Board / Tin Patti) ───
-  const CONDITIONAL_BINDING_CATEGORIES = ["Wall Calendar", "Table Calendar", "Visual - Ad"];
-  const CONDITIONAL_BINDING_PAPER_TYPES = ["Art Card", "Art Paper", "FBB", "Texture Paper"];
+  // Owner 2026-11-21: what the selection shows is the category's own setting (Master › Category: Process form, Size
+  // measures), never its name; a calendar's binding is offered on a paper type that allows binding
+  const processForm = selectedCategory?.processForm || "general";
+  const isThreeDimensional = Number(selectedCategory?.sizeDimensions) === 3;
 
   const showConditionalBinding = useMemo(() => {
-    const catName = selectedCategory?.name || "";
     const selectedPaperType = allPaperTypes?.find(
       (pt) => pt._id === salesOrderBooking.paperType || pt._id === normalizeId(salesOrderBooking.paperType)
     );
-    const ptName = selectedPaperType?.name || "";
-    return (
-      CONDITIONAL_BINDING_CATEGORIES.includes(catName) &&
-      CONDITIONAL_BINDING_PAPER_TYPES.includes(ptName)
-    );
-  }, [selectedCategory, allPaperTypes, salesOrderBooking.paperType]);
+    return processForm === "calendar" && !!selectedPaperType?.allowsBinding;
+  }, [processForm, allPaperTypes, salesOrderBooking.paperType]);
+
+  /**
+   * The options of a master this order offers: its active ones for this category (none named: every category), and
+   * any the order already has (kept even when made inactive or limited since)
+   */
+  const categoryKey = String(normalizeId(selectedCategory?._id) || "");
+  const offeredOf = useCallback((list, chosen = []) => {
+    const had = toArray(chosen).map((c) => normalizeLaminationName(c));
+    return (list || []).filter((o) => o?.name && (had.includes(normalizeLaminationName(o.name))
+      || (Number(o.status ?? 1) === 1 && (!(o.categoryIds || []).length || (o.categoryIds || []).map((c) => String(normalizeId(c))).includes(categoryKey)))));
+  }, [categoryKey]);
+  const bindingChosen = typeof salesOrderBooking.binding === "string" && !["", "no"].includes(salesOrderBooking.binding) ? salesOrderBooking.binding : "";
+  const bindingOptions = offeredOf(bindings, bindingChosen ? [bindingChosen] : []).map((b) => b.name);
+  const pestingOptions = offeredOf(pestings, salesOrderBooking.pesting ? [salesOrderBooking.pesting] : []).map((p) => p.name);
+  const embossOptions = offeredOf(embossTypes, getEmbossTypes(salesOrderBooking.emboss)).map((e) => e.name);
+  const chosenFoils = [...toArray(salesOrderBooking.foilsFrontSideDetails), ...toArray(salesOrderBooking.foilsBackSideDetails)].map((f) => String(f).trim()).filter(Boolean);
+  const foilRowsOffered = [...new Set([...offeredOf(foilTypes, chosenFoils).map((f) => f.name.trim().toLowerCase()), ...chosenFoils])];
 
   const isDirty = id ? !_.isEqual(salesOrderBooking, initialSalesOrderBooking) : true;
 
@@ -966,7 +950,7 @@ export default function SalesOrderBookingUpdateForm({ id: propId, isReadOnly = f
       newErrors.rate = "Rate must be more than 0.";
     } else if (rateChanged && !rateReason) {
       newErrors.rate = "Choose the reason for the rate change.";
-    } else if (rateChanged && rateReason === "Other" && !rateReasonOther.trim()) {
+    } else if (rateChanged && rateReasons.find(rateReason)?.needsNote && !rateReasonOther.trim()) {
       newErrors.rate = "Type the reason for the rate change.";
     }
 
@@ -986,7 +970,7 @@ export default function SalesOrderBookingUpdateForm({ id: propId, isReadOnly = f
     }
 
     // Brochure specific validation
-    if (selectedCategory?.name?.toLowerCase() === "brochure") {
+    if (processForm === "brochure") {
       const alphanumericRegex = /^[a-zA-Z0-9]+$/;
       if (salesOrderBooking.frontPages) {
         if (!alphanumericRegex.test(salesOrderBooking.frontPages)) {
@@ -1139,7 +1123,7 @@ export default function SalesOrderBookingUpdateForm({ id: propId, isReadOnly = f
       // An approved SOB's change carries its reason (the server refuses it without one)
       if (changeReason.trim()) payload.reason = changeReason.trim();
       // A changed rate is saved on the order, with its reason
-      if (rateChanged && rateReason) payload.rateChangeReason = rateReason === "Other" ? `Other: ${rateReasonOther.trim()}` : rateReason;
+      if (rateChanged && rateReason) payload.rateChangeReason = rateReasons.find(rateReason)?.needsNote ? `${rateReason}: ${rateReasonOther.trim()}` : rateReason;
 
       return payload;
     },
@@ -1833,7 +1817,7 @@ export default function SalesOrderBookingUpdateForm({ id: propId, isReadOnly = f
                             <Select size="xs" aria-label="Reason for the rate change" placeholder="Reason for the change" value={rateReason} onChange={(e) => setRateReason(e.target.value)}>
                               {RATE_REASONS.map((r) => <option key={r} value={r}>{r}</option>)}
                             </Select>
-                            {rateReason === "Other" && (
+                            {rateReasons.find(rateReason)?.needsNote && (
                               <Input size="xs" aria-label="Other reason" placeholder="Which reason" value={rateReasonOther} onChange={(e) => setRateReasonOther(e.target.value)} />
                             )}
                           </HStack>
@@ -1914,7 +1898,7 @@ export default function SalesOrderBookingUpdateForm({ id: propId, isReadOnly = f
                       </FormControl>
 
                       {/* ---- Box Style (Box only) ---- */}
-                      {selectedCategory?.name === "Box" && (
+                      {processForm === "box" && (
                         <FormControl gridColumn={{ lg: "span 3" }}>
                           <CustomFormLabel>Box Style</CustomFormLabel>
                           <CustomSelect
@@ -1929,12 +1913,7 @@ export default function SalesOrderBookingUpdateForm({ id: propId, isReadOnly = f
                             isReadOnly={isReadOnly}
                             style={{ ...readOnlyStyle }}
                           >
-                            <option value="RTI">RTI</option>
-                            <option value="Auto Lock Bottom">Auto Lock Bottom</option>
-                            <option value="Crash Lock Bottom">Crash Lock Bottom</option>
-                            <option value="Universal">Universal</option>
-                            <option value="Mailer Box">Mailer Box</option>
-                            <option value="Other">Other</option>
+                            {boxStyleNames.map((v) => <option key={v} value={v}>{v}</option>)}
                           </CustomSelect>
                         </FormControl>
                       )}
@@ -1955,7 +1934,7 @@ export default function SalesOrderBookingUpdateForm({ id: propId, isReadOnly = f
                       </FormControl>
 
                       {/* ---- Type (Label only) ---- */}
-                      {selectedCategory?.name === "Label" && (
+                      {processForm === "label" && (
                         <FormControl gridColumn={{ lg: "span 3" }}>
                           <CustomFormLabel>Type</CustomFormLabel>
                           <CustomSelect
@@ -1971,14 +1950,13 @@ export default function SalesOrderBookingUpdateForm({ id: propId, isReadOnly = f
                             isReadOnly={isReadOnly}
                             style={{ ...readOnlyStyle }}
                           >
-                            <option value={"normal"}>Normal</option>
-                            <option value={"sticker"}>Sticker</option>
+                            {labelTypeNames.map((n) => <option key={n} value={n}>{n}</option>)}
                           </CustomSelect>
                         </FormControl>
                       )}
 
                       {/* ---- Brochure Pages ---- */}
-                      {selectedCategory?.name === "Brochure" && (
+                      {processForm === "brochure" && (
                         <>
                           <FormControl isInvalid={errors.frontPages} gridColumn={{ lg: "span 3" }}>
                             <CustomFormLabel>Front Pages</CustomFormLabel>
@@ -2366,7 +2344,7 @@ export default function SalesOrderBookingUpdateForm({ id: propId, isReadOnly = f
                             {log.updatedAt ? formatDateTimeWithSecondsForDisplay(log.updatedAt) : "-"}
                           </Td>
                           <Td fontSize="xs" fontWeight="semibold" color="gray.800">
-                            {log.updatedByName || "SuperAdmin"}
+                            {log.updatedByName || "Unknown"}
                           </Td>
                           <Td fontSize="xs" py={2}>
                             <VStack align="start" spacing={1.5}>
@@ -2585,7 +2563,7 @@ export default function SalesOrderBookingUpdateForm({ id: propId, isReadOnly = f
                               {log.updatedAt ? formatDateTimeWithSecondsForDisplay(log.updatedAt) : "-"}
                             </Td>
                             <Td fontSize="xs" fontWeight="semibold" color="gray.800" verticalAlign="middle">
-                              {log.updatedByName || "SuperAdmin"}
+                              {log.updatedByName || "Unknown"}
                             </Td>
                             <Td fontSize="xs" py={2} verticalAlign="middle">
                               {diffs.length > 0 ? (
@@ -2870,7 +2848,6 @@ export default function SalesOrderBookingUpdateForm({ id: propId, isReadOnly = f
                         foilsBackSideDetails: [],
                         foilsBackSide: "",
                       }));
-                      setIsBackOtherChecked(false);
                       setProcessSideError("");
                       setIsProcessSideModalOpen(false);
                       setTimeout(() => setIsProcessSelectionOpen(true), 50);
@@ -2888,7 +2865,6 @@ export default function SalesOrderBookingUpdateForm({ id: propId, isReadOnly = f
                       foilsBackSideDetails: [],
                       foilsBackSide: "",
                     }));
-                    setIsBackOtherChecked(false); // reset Back "Other foils" UI flag
                   }}
                 />
                 <Text data-process-label fontSize="sm" fontWeight="medium" color="gray.700" cursor="default" userSelect="none">
@@ -2909,7 +2885,6 @@ export default function SalesOrderBookingUpdateForm({ id: propId, isReadOnly = f
                         foilsFrontSideDetails: [],
                         foilsFrontSide: "",
                       }));
-                      setIsFrontOtherChecked(false);
                       setProcessSideError("");
                       setIsProcessSideModalOpen(false);
                       setTimeout(() => setIsProcessSelectionOpen(true), 50);
@@ -2927,7 +2902,6 @@ export default function SalesOrderBookingUpdateForm({ id: propId, isReadOnly = f
                       foilsFrontSideDetails: [],
                       foilsFrontSide: "",
                     }));
-                    setIsFrontOtherChecked(false); // reset Front "Other foils" UI flag
                   }}
                 />
                 <Text data-process-label fontSize="sm" fontWeight="medium" color="gray.700" cursor="default" userSelect="none">
@@ -3200,12 +3174,13 @@ export default function SalesOrderBookingUpdateForm({ id: propId, isReadOnly = f
                     </Box>
                   )}
 
-                  {selectedCategory?.name !== "Leaflet" && (
+                  {processForm !== "leaflet" && (
                     <>
                       {/* ===== Coating ===== */}
                       <Box mb={2}>
                         <Text fontWeight="bold" fontSize="md" color="#275B9B" mb={2} mt={2}>Coating</Text>
-                        {(coatings || []).filter(c => c.name?.toLowerCase() !== "no").map(coating => {
+                        {/* Owner 2026-11-21: the Coating master's active ones for this category (and any the order has); never by a name */}
+                        {offeredOf(coatings, (coatings || []).filter((c) => [...toArray(salesOrderBooking.frontCoating), ...toArray(salesOrderBooking.backCoating)].map(String).includes(String(c._id))).map((c) => c.name)).map(coating => {
                           const fc = (salesOrderBooking.frontCoating || []).includes(coating._id);
                           const bc = (salesOrderBooking.backCoating || []).includes(coating._id);
                           return (
@@ -3247,20 +3222,17 @@ export default function SalesOrderBookingUpdateForm({ id: propId, isReadOnly = f
                       <Box mb={2}>
                         <Text fontWeight="bold" fontSize="md" color="#275B9B" mb={2} mt={2}>Lamination</Text>
                         {(() => {
-                          const STATIC = ["Gloss", "Gloss Thermal", "Matte", "Matte Thermal", "Silver", "Golden", "Pearl", "3D Silver", "3D Transparent", "Velvet"];
-                          const isStaticBackCat = ["Brochure", "Catch Cover", "Box", "Label"].includes(selectedCategory?.name) || showConditionalBinding;
-                          const dynLam = (laminationsState || []).filter(l => l?.name);
-                          const rows = [
-                            ...STATIC.map(name => ({ name, _id: dynLam.find(l => l.name === name)?._id })),
-                            ...dynLam.filter(l => !STATIC.includes(l.name)).map(l => ({ name: l.name, _id: l._id })),
-                          ];
+                          // Owner 2026-11-21: the Lamination master's active ones for this category (and any the order has)
+                          const chosenLam = [...toArray(salesOrderBooking.frontLamination), ...toArray(salesOrderBooking.backLamination)].map((v) => getLaminationName(v, laminationsState));
+                          const rows = offeredOf(laminationsState, chosenLam).map((l) => ({ name: l.name, _id: l._id }));
+                          if (!rows.length) return <Text fontSize="sm" color="gray.500" px={2}>No lamination in Master › Process Options for this category.</Text>;
                           return rows.map(row => {
                             const frontValues = toArray(salesOrderBooking.frontLamination);
                             const backValues = toArray(salesOrderBooking.backLamination);
                             const fChecked = frontValues.includes(row.name);
-                            const bValue = (isStaticBackCat || STATIC.includes(row.name)) ? row.name : (row._id || row.name);
-                            const bChecked = backValues.includes(bValue);
-                            const isBackSupported = showBack && (STATIC.includes(row.name) || !!row._id || true);
+                            const bValue = row.name;
+                            const bChecked = backValues.some((v) => normalizeLaminationName(getLaminationName(v, laminationsState)) === normalizeLaminationName(row.name));
+                            const isBackSupported = showBack;
 
                             const handleLaminationChange = (side, checked, value, valueName) => {
                               let current = salesOrderBooking[side] || [];
@@ -3268,16 +3240,16 @@ export default function SalesOrderBookingUpdateForm({ id: propId, isReadOnly = f
 
                               let next = [];
                               if (checked) {
-                                if (isParentLaminationName(valueName)) {
+                                if (isParentLaminationName(valueName, laminationsState)) {
                                   // If a parent (e.g., Silver) is selected, remove any existing selection
                                   next = [value];
-                                } else if (isDependentLaminationName(valueName)) {
+                                } else if (isDependentLaminationName(valueName, laminationsState)) {
                                   if (hasLaminationParent(current, laminationsState)) {
                                     // If Parent is selected, allow multi-select for dependents (like it worked in the past)
                                     next = [
                                       ...current.filter((v) =>
-                                        isParentLaminationName(getLaminationName(v, laminationsState)) ||
-                                        isDependentLaminationName(getLaminationName(v, laminationsState))
+                                        isParentLaminationName(getLaminationName(v, laminationsState), laminationsState) ||
+                                        isDependentLaminationName(getLaminationName(v, laminationsState), laminationsState)
                                       ),
                                       value,
                                     ];
@@ -3290,11 +3262,11 @@ export default function SalesOrderBookingUpdateForm({ id: propId, isReadOnly = f
                                   next = [value];
                                 }
                               } else {
-                                if (isParentLaminationName(valueName)) {
+                                if (isParentLaminationName(valueName, laminationsState)) {
                                   // If parent is unchecked, clear the parent and all dependent laminations
                                   next = current.filter(v =>
                                     v !== value &&
-                                    !isDependentLaminationName(getLaminationName(v, laminationsState))
+                                    !isDependentLaminationName(getLaminationName(v, laminationsState), laminationsState)
                                   );
                                 } else {
                                   next = current.filter(v => v !== value);
@@ -3306,7 +3278,7 @@ export default function SalesOrderBookingUpdateForm({ id: propId, isReadOnly = f
                             };
 
                             return (
-                              <Grid key={`lam-row-${row.name}`} templateColumns={showFront && showBack ? "260px 110px 110px" : "260px 110px"} gap={2} alignItems="center" py={1} px={2} borderBottom="1px solid #E2E8F0" mb={1}>
+                              <Grid key={`lam-row-${row.name}`} data-testid={`lam-${row.name}`} templateColumns={showFront && showBack ? "260px 110px 110px" : "260px 110px"} gap={2} alignItems="center" py={1} px={2} borderBottom="1px solid #E2E8F0" mb={1}>
                                 <Text data-process-label fontSize="sm" fontWeight="medium" color="gray.700">{row.name}</Text>
                                 <Box display={showFront ? "flex" : "none"} justifyContent="center">
                                   <Checkbox
@@ -3332,7 +3304,7 @@ export default function SalesOrderBookingUpdateForm({ id: propId, isReadOnly = f
                             );
                           });
                         })()}
-                        {!isReadOnly && !["Brochure", "Catch Cover", "Box", "Label"].includes(selectedCategory?.name) && (
+                        {!isReadOnly && !["brochure", "catch_cover", "box", "label"].includes(processForm) && (
                           <CustomButton
                             style={{ height: "1.5rem", fontSize: "0.75rem" }}
                             mt={2}
@@ -3352,7 +3324,8 @@ export default function SalesOrderBookingUpdateForm({ id: propId, isReadOnly = f
                       {/* ===== Foils ===== */}
                       <Box mb={2}>
                         <Text fontWeight="bold" fontSize="md" color="#275B9B" mb={2} mt={2}>Foils</Text>
-                        {FOIL_DETAIL_OPTIONS.map(opt => (
+                        {/* Owner 2026-11-21: the Foil type master's foils for this category, and any foil the order already has */}
+                        {foilRowsOffered.map(opt => (
                           <Grid key={`foil-row-${opt}`} templateColumns={showFront && showBack ? "260px 110px 110px" : "260px 110px"} gap={2} alignItems="center" py={1} px={2} borderBottom="1px solid #E2E8F0" mb={1}>
                             <Text data-process-label fontSize="sm" fontWeight="medium" color="gray.700">{opt.charAt(0).toUpperCase() + opt.slice(1)}</Text>
                             <Box display={showFront ? "flex" : "none"} justifyContent="center">
@@ -3375,72 +3348,7 @@ export default function SalesOrderBookingUpdateForm({ id: propId, isReadOnly = f
                             </Box>
                           </Grid>
                         ))}
-                        {/* Other row */}
-                        <Grid templateColumns={showFront && showBack ? "260px 110px 110px" : "260px 110px"} gap={2} alignItems="center" py={1} px={2} borderBottom="1px solid #E2E8F0" mb={1}>
-                          <Text data-process-label fontSize="sm" fontWeight="medium" color="gray.700">Other</Text>
-                          <Box display={showFront ? "flex" : "none"} justifyContent="center">
-                            <Checkbox
-                              onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); e.currentTarget.querySelector("input")?.click(); } }}
-                              size="lg"
-                              isChecked={isFrontOtherChecked}
-                              onChange={(e) => {
-                                const checked = e.target.checked;
-                                setIsFrontOtherChecked(checked);
-                                if (!checked) updateOtherFoilValue("foilsFrontSideDetails", "");
-                              }}
-                              isDisabled={isReadOnly}
-                            />
-                          </Box>
-                          <Box display={showBack ? "flex" : "none"} justifyContent="center">
-                            <Checkbox
-                              onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); e.currentTarget.querySelector("input")?.click(); } }}
-                              size="lg"
-                              isChecked={isBackOtherChecked}
-                              onChange={(e) => {
-                                const checked = e.target.checked;
-                                setIsBackOtherChecked(checked);
-                                if (!checked) updateOtherFoilValue("foilsBackSideDetails", "");
-                              }}
-                              isDisabled={isReadOnly}
-                            />
-                          </Box>
-                        </Grid>
-
-                        {(isFrontOtherChecked || isBackOtherChecked) && (
-                          <Grid templateColumns={showFront && showBack ? "260px 110px 110px" : "260px 110px"} gap={2} alignItems="start" py={1} px={2} borderBottom="1px solid #E2E8F0" mb={1}>
-                            <Text fontSize="xs" fontWeight="bold" color="gray.700" pt={2}>Other Detail</Text>
-                            <Box display={showFront ? "block" : "none"}>
-                              {isFrontOtherChecked ? (
-                                <FormControl isInvalid={errors.foilsFrontSideDetails}>
-                                  <CustomInput
-                                    value={getOtherFoilValue("foilsFrontSideDetails")}
-                                    placeholder="Front Other"
-                                    onChange={(e) => updateOtherFoilValue("foilsFrontSideDetails", e.target.value)}
-                                    isReadOnly={isReadOnly}
-                                  />
-                                  {errors.foilsFrontSideDetails && (
-                                    <FormErrorMessage>{errors.foilsFrontSideDetails}</FormErrorMessage>
-                                  )}
-                                </FormControl>
-                              ) : (<Text fontSize="xs" color="#ccc" textAlign="center">—</Text>)}
-                            </Box>
-                            <Box display={showBack ? "block" : "none"}>
-                              {isBackOtherChecked ? (
-                                <FormControl isInvalid={errors.foilsBackSideDetails}>
-                                  <CustomInput
-                                    value={getOtherFoilValue("foilsBackSideDetails")}
-                                    placeholder="Back Other"
-                                    onChange={(e) => updateOtherFoilValue("foilsBackSideDetails", e.target.value)}
-                                    isReadOnly={isReadOnly}
-                                  />
-                                  {errors.foilsBackSideDetails && (
-                                    <FormErrorMessage>{errors.foilsBackSideDetails}</FormErrorMessage>
-                                  )}
-                                </FormControl>
-                              ) : (<Text fontSize="xs" color="#ccc" textAlign="center">—</Text>)}
-                            </Box>
-                          </Grid>
-                        )}
+                        <Text fontSize="xs" color="gray.500" px={2} pt={1}>Another foil? Add it in Master › Process Options › Foil type, then tick it here.</Text>
                       </Box>
 
                       {/* ===== Spot UV ===== */}
@@ -3496,9 +3404,9 @@ export default function SalesOrderBookingUpdateForm({ id: propId, isReadOnly = f
                         columns={{
                           base: 1,
                           md:
-                            selectedCategory?.name === "Box" ? 3 :
-                              selectedCategory?.name === "Brochure" ? 4 :
-                                selectedCategory?.name === "Catch Cover" ? 3 :
+                            processForm === "box" ? 3 :
+                              processForm === "brochure" ? 4 :
+                                processForm === "catch_cover" ? 3 :
                                   showConditionalBinding ? 3 :
                                     2,
                         }}
@@ -3506,7 +3414,7 @@ export default function SalesOrderBookingUpdateForm({ id: propId, isReadOnly = f
                         alignItems="start"
                       >
                         {/* Leaflet — Cutting + Folding only */}
-                        {selectedCategory?.name === "Leaflet" && (
+                        {processForm === "leaflet" && (
                           <>
                             <Box>
                               <HStack spacing={2} align="center" width="fit-content">
@@ -3553,7 +3461,7 @@ export default function SalesOrderBookingUpdateForm({ id: propId, isReadOnly = f
                         />
 
                         {/* Box + conditional categories layout — Back to Back Pesting + Window Pesting (+ Binding for conditional categories) */}
-                        {(selectedCategory?.name === "Box" || showConditionalBinding) && (
+                        {(processForm === "box" || showConditionalBinding) && (
                           <Box>
                             <VStack align="stretch" spacing={1}>
                               <HStack spacing={2} align="center" width="fit-content">
@@ -3592,11 +3500,9 @@ export default function SalesOrderBookingUpdateForm({ id: propId, isReadOnly = f
                                 <Box pt={4}>
                                   <Text fontWeight="bold" fontSize="md" color="#275B9B" mb={2}>Binding</Text>
                                   <VStack align="stretch" spacing={1}>
-                                    {["Spiral Binding", "Wire-O Binding", "Hard Board Binding", "Tin Patti Binding"].map((opt) => {
-                                      const currentBindingList = typeof salesOrderBooking.binding === "string" && salesOrderBooking.binding !== "no"
-                                        ? salesOrderBooking.binding.split(",").map((s) => s.trim()).filter(Boolean)
-                                        : (Array.isArray(salesOrderBooking.binding) ? salesOrderBooking.binding : []);
-                                      const isChecked = currentBindingList.includes(opt);
+                                    {bindingOptions.map((opt) => {
+                                      // One binding an order (the server keeps one): ticking one replaces the other
+                                      const isChecked = bindingChosen === opt;
 
                                       return (
                                         <HStack key={`binding-${opt}`} spacing={2} align="center" width="fit-content">
@@ -3604,24 +3510,10 @@ export default function SalesOrderBookingUpdateForm({ id: propId, isReadOnly = f
                                             onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); e.currentTarget.querySelector("input")?.click(); } }}
                                             size="lg"
                                             isChecked={isChecked}
-                                            onChange={(e) => {
-                                              let newList = typeof salesOrderBooking.binding === "string" && salesOrderBooking.binding !== "no"
-                                                ? salesOrderBooking.binding.split(",").map((s) => s.trim()).filter(Boolean)
-                                                : (Array.isArray(salesOrderBooking.binding) ? salesOrderBooking.binding : []);
-
-                                              if (e.target.checked) {
-                                                if (!newList.includes(opt)) {
-                                                  newList.push(opt);
-                                                }
-                                              } else {
-                                                newList = newList.filter((item) => item !== opt);
-                                              }
-
-                                              setSalesOrderBooking({
-                                                ...salesOrderBooking,
-                                                binding: newList.length > 0 ? newList.join(", ") : "",
-                                              });
-                                            }}
+                                            onChange={(e) => setSalesOrderBooking({
+                                              ...salesOrderBooking,
+                                              binding: e.target.checked ? opt : "",
+                                            })}
                                             isDisabled={isReadOnly}
                                           />
                                           <Text data-process-label fontSize="sm" fontWeight="medium" color="gray.700" cursor="default" userSelect="none">
@@ -3637,7 +3529,7 @@ export default function SalesOrderBookingUpdateForm({ id: propId, isReadOnly = f
                           </Box>
                         )}
 
-                        {(selectedCategory?.name === "Box" || showConditionalBinding) && (
+                        {(processForm === "box" || showConditionalBinding) && (
                           <Box>
                             <VStack align="stretch" spacing={1}>
                               <HStack spacing={2} align="center" width="fit-content">
@@ -3658,8 +3550,8 @@ export default function SalesOrderBookingUpdateForm({ id: propId, isReadOnly = f
                               <Box pt={4}>
                                 <Text fontWeight="bold" fontSize="md" color="#275B9B" mb={2}>Emboss</Text>
                                 <VStack align="stretch" spacing={1}>
-                                  {["Brand Name", "Brail", "Picture"].map((type) => (
-                                    <HStack key={`emboss-type-box-${type}`} spacing={2} align="center" width="fit-content">
+                                  {embossOptions.map((type) => (
+                                    <HStack key={`emboss-type-box-${type}`} data-testid={`emboss-${type}`} spacing={2} align="center" width="fit-content">
                                       <Checkbox
                                         onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); e.currentTarget.querySelector("input")?.click(); } }}
                                         size="lg"
@@ -3678,12 +3570,12 @@ export default function SalesOrderBookingUpdateForm({ id: propId, isReadOnly = f
                           </Box>
                         )}
 
-                        {selectedCategory?.name === "Box" && (
+                        {processForm === "box" && (
                           <Box>
                             <Text fontWeight="bold" fontSize="md" color="#275B9B" mb={2}>Pesting</Text>
                             <VStack align="stretch" spacing={1}>
-                              {["Side", "Bottom", "Side+Bottom", "Four Corner", "Pocket Type"].map(opt => (
-                                <HStack key={`pesting-${opt}`} spacing={2} align="center" width="fit-content">
+                              {pestingOptions.map(opt => (
+                                <HStack key={`pesting-${opt}`} data-testid={`pesting-${opt}`} spacing={2} align="center" width="fit-content">
                                   <Checkbox
                                     onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); e.currentTarget.querySelector("input")?.click(); } }}
                                     size="lg"
@@ -3704,7 +3596,7 @@ export default function SalesOrderBookingUpdateForm({ id: propId, isReadOnly = f
                         )}
 
                         {/* Non-Leaflet non-Box non-conditional: Die Cut + Emboss as separate cells */}
-                        {selectedCategory?.name !== "Leaflet" && selectedCategory?.name !== "Box" && !showConditionalBinding && (
+                        {processForm !== "leaflet" && processForm !== "box" && !showConditionalBinding && (
                           <>
                             <Box>
                               <HStack spacing={2} align="center" width="fit-content">
@@ -3726,8 +3618,8 @@ export default function SalesOrderBookingUpdateForm({ id: propId, isReadOnly = f
                             <Box>
                               <Text fontWeight="bold" fontSize="md" color="#275B9B" mb={2}>Emboss</Text>
                               <VStack align="stretch" spacing={1}>
-                                {["Brand Name", "Brail", "Picture"].map((type) => (
-                                  <HStack key={`emboss-type-other-${type}`} spacing={2} align="center" width="fit-content">
+                                {embossOptions.map((type) => (
+                                  <HStack key={`emboss-type-other-${type}`} data-testid={`emboss-${type}`} spacing={2} align="center" width="fit-content">
                                     <Checkbox
                                       onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); e.currentTarget.querySelector("input")?.click(); } }}
                                       size="lg"
@@ -3747,12 +3639,12 @@ export default function SalesOrderBookingUpdateForm({ id: propId, isReadOnly = f
                         )}
 
                         {/* Pesting — non-Leaflet, non-Box, non-Label */}
-                        {selectedCategory?.name !== "Leaflet" && selectedCategory?.name !== "Label" && selectedCategory?.name !== "Box" && (
+                        {processForm !== "leaflet" && processForm !== "label" && processForm !== "box" && (
                           <Box>
                             <Text fontWeight="bold" fontSize="md" color="#275B9B" mb={2}>Pesting</Text>
                             <VStack align="stretch" spacing={1}>
-                              {["Side", "Bottom", "Side+Bottom", "Four Corner", "Pocket Type"].map(opt => (
-                                <HStack key={`pesting-${opt}`} spacing={2} align="center" width="fit-content">
+                              {pestingOptions.map(opt => (
+                                <HStack key={`pesting-${opt}`} data-testid={`pesting-${opt}`} spacing={2} align="center" width="fit-content">
                                   <Checkbox
                                     onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); e.currentTarget.querySelector("input")?.click(); } }}
                                     size="lg"
@@ -3773,11 +3665,11 @@ export default function SalesOrderBookingUpdateForm({ id: propId, isReadOnly = f
                         )}
 
                         {/* Binding — Brochure only */}
-                        {selectedCategory?.name === "Brochure" && (
+                        {processForm === "brochure" && (
                           <Box>
                             <Text fontWeight="bold" fontSize="md" color="#275B9B" mb={2}>Binding</Text>
                             <VStack align="stretch" spacing={1}>
-                              {["Back to Back", "Center Pin", "Side Pin", "Stiching"].map((opt) => (
+                              {bindingOptions.map((opt) => (
                                 <HStack key={`binding-${opt}`} spacing={2} align="center" width="fit-content">
                                   <Checkbox
                                     onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); e.currentTarget.querySelector("input")?.click(); } }}
@@ -3863,7 +3755,7 @@ export default function SalesOrderBookingUpdateForm({ id: propId, isReadOnly = f
                       otherReasonText: otherReasonText,
                       previousSelection: prevSnapshot,
                       newSelection: newProcessSnapshot,
-                      updatedByName: user?.name || user?.userName || user?.username || "SuperAdmin",
+                      updatedByName: user?.name || user?.userName || user?.username || "",
                       updatedAt: new Date().toISOString()
                     };
 
@@ -3936,15 +3828,8 @@ export default function SalesOrderBookingUpdateForm({ id: propId, isReadOnly = f
                 placeholder="Select Reason"
                 options={REASON_OPTIONS}
                 value={Array.isArray(selectedProcessReason) ? selectedProcessReason : (selectedProcessReason ? [selectedProcessReason] : [])}
-                otherValue={otherProcessReasonText}
-                onOtherValueChange={(val) => {
-                  setOtherProcessReasonText(val);
-                  if (processReasonError) setProcessReasonError("");
-                }}
-                otherPlaceholder="Enter Other Reason"
-                customDisplayLabel={(val) => val === "Other" ? otherProcessReasonText : undefined}
                 onChange={(selected) => {
-                  const nextIncludesOther = Array.isArray(selected) && selected.includes("Other");
+                  const nextIncludesOther = Array.isArray(selected) && selected.some(processNoteNeeded);
                   setSelectedProcessReason(selected);
                   if (!nextIncludesOther) setOtherProcessReasonText("");
                   if (processReasonError) setProcessReasonError("");
@@ -3954,6 +3839,10 @@ export default function SalesOrderBookingUpdateForm({ id: propId, isReadOnly = f
                 placement="bottom-start"
                 menuListProps={{ maxH: "200px", overflowY: "auto" }}
               />
+              {(Array.isArray(selectedProcessReason) ? selectedProcessReason : [selectedProcessReason]).some(processNoteNeeded) && (
+                <Input size="sm" mt={2} aria-label="Other reason" placeholder="Enter the reason" maxLength={500} value={otherProcessReasonText}
+                  onChange={(e) => { setOtherProcessReasonText(e.target.value); if (processReasonError) setProcessReasonError(""); }} />
+              )}
 
               {processReasonError && (
                 <Text color="red.500" fontSize="11px" mt={2} fontWeight="bold">

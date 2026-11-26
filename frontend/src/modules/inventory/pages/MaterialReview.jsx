@@ -38,13 +38,6 @@ const UrgencyText = ({ urgency }) => {
   return <Text as="span" color={u.color ? `indicator.${u.color}.fg` : "fg.muted"}>{u.label}</Text>;
 };
 
-const DEPARTMENT_LABELS = {
-  "pre-press": "Pre-Press",
-  printing: "Printing",
-  "post-press": "Post-Press",
-  packing: "Packing",
-  other: "Other",
-};
 
 export default function MaterialReview() {
   const { hasPermission } = usePermission();
@@ -121,7 +114,8 @@ export default function MaterialReview() {
     {
       name: "Department",
       value: "requestingDepartment",
-      render: (row) => DEPARTMENT_LABELS[row.requestingDepartment] || row.department?.name || row.requestingDepartment || "-",
+      // The Department master's name (owner 2026-11-21), never a typed label
+      render: (row) => row.department?.name || row.requestingDepartment || "-",
     },
     {
       name: "Customer",

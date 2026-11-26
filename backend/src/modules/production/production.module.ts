@@ -19,7 +19,7 @@ import { InkCalculatorService } from './ink-calculator.service';
 import { InkReaderService } from './ink-reader.service';
 import { JobCardService } from './job-card.service';
 import { JobSheetHooks } from './job-sheet-hooks';
-import { JobSheetService } from './job-sheet.service';
+import { JobSheetService, PAPER_TYPE_MATCH } from './job-sheet.service';
 import { JobCardController, JobSheetController } from './production.controller';
 import { GJ, PJC } from './domain/gang-rules';
 import { GangJobService } from './gang-job.service';
@@ -70,9 +70,13 @@ export class ProductionModule implements OnModuleInit {
     });
     const gsm = z.number().positive().max(20);
     this.settings.define({
-      key: INK_RATES, label: 'The ink calculator: g/m² on coated and uncoated paper, the uncoated qualities, and a Pantone\'s press minimum (Kg)',
+      key: INK_RATES, label: 'The ink calculator: g/m² on coated and uncoated paper (a paper\'s Paper Type says if it is uncoated; these qualities for a paper with no type), and a Pantone\'s press minimum (Kg)',
       schema: z.object({ coatedGsm: gsm, uncoatedGsm: gsm, uncoatedQualities: z.array(z.string().min(1)), spotMinimumKg: z.number().min(0).max(100) }).strict(),
       default: DEFAULT_INK_RATES, scopes: ['tenant', 'company', 'plant'],
+    });
+    this.settings.define({
+      key: PAPER_TYPE_MATCH, label: 'A Job Sheet\'s paper of another paper type than its orders\' (owner 2026-11-22): warn, or stop its completion',
+      schema: z.enum(['warn', 'stop']), default: 'warn', scopes: ['tenant', 'company', 'plant'],
     });
     this.settings.define({
       key: INK_KG_UNREAD, label: 'Ink asked for a printed side with no PDF read: Kg of each colour', schema: z.number().positive().max(100), default: INK_KG_PER_COLOUR, scopes: ['tenant', 'company', 'plant'],

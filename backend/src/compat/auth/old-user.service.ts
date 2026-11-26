@@ -28,7 +28,7 @@ export class OldUserService {
     const roleIds = [...new Set(u.roles.map((a) => a.roleId))];
     const roleRows = await Promise.all(roleIds.map((id) => this.roles.get(ctx, id)));
     const roles = roleRows.filter((r) => r.status === 1).map((r) => ({
-      id: r.id, roleName: r.name, permissions: r.name === SUPER_ADMIN_ROLE ? allCurrentKeys() : toCurrentKeys(r.permissions), status: r.status,
+      id: r.id, roleName: r.name, isSuperAdmin: r.name === SUPER_ADMIN_ROLE, permissions: r.name === SUPER_ADMIN_ROLE ? allCurrentKeys() : toCurrentKeys(r.permissions), status: r.status,
       createdAt: r.createdAt, updatedAt: r.updatedAt,
     }));
     const superAdmin = who ? who.superAdmin : roles.some((r) => r.roleName === SUPER_ADMIN_ROLE);
@@ -45,6 +45,8 @@ export class OldUserService {
       status: u.status,
       // The current app's first-login flag: a temporary password still to change
       isFirstLogin: u.mustChangePassword,
+      // Whether the platform treats this user as Super Admin (owner 2026-11-21: the screens read this, never a role name)
+      isSuperAdmin: superAdmin,
       roles,
       department: person(u.department),
       designation: person(u.designation),

@@ -22,24 +22,14 @@ import {
 } from "@chakra-ui/react";
 
 import { formatDateForDisplay } from "../../../utils/dateHelpers";
+import useReasons from "../../../hooks/useReasons";
+import { companyTimeZone } from "../../../utils/companyTime";
 
-const RATE_REASONS = [
-  "Price Hike",
-  "GSM Change",
-  "Paper Change",
-  "Process Change",
-  "Other",
-];
-
-const GSM_REASONS = [
-  "Client Request",
-  "Other",
-];
 
 // Helper to get Today in IST (Asia/Kolkata) as YYYY-MM-DD
 export const getTodayISTString = () => {
   try {
-    return new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Kolkata" }).format(new Date());
+    return new Intl.DateTimeFormat("en-CA", { timeZone: companyTimeZone() }).format(new Date());
   } catch (e) {
     const d = new Date();
     return d.toISOString().split("T")[0];
@@ -65,6 +55,13 @@ export default function RateGsmChangeReasonModal({
   title,
 }) {
   const isRate = type === "rate";
+  // The reasons: Master › Reasons › Rate change / GSM change (owner 2026-11-21: never a list typed here); one that needs a
+  // note ("Other") is sent as "<words>: <note>", as the server reads it
+  const rate = useReasons("rate_change");
+  const gsm = useReasons("gsm_change");
+  const RATE_REASONS = rate.options.map((o) => o.label);
+  const GSM_REASONS = gsm.options.map((o) => o.label);
+  const needsNote = (reason) => !!(isRate ? rate : gsm).find(reason)?.needsNote;
   const modalTitle = title || (isRate ? "Reason for Rate Change" : "Reason for GSM Change");
   
   const [selectedReasons, setSelectedReasons] = useState([]); // for rate (multi)
@@ -89,7 +86,7 @@ export default function RateGsmChangeReasonModal({
     setSelectedReasons((prev) => {
       const isSelected = prev.includes(reason);
       if (isSelected) {
-        if (reason === "Other") {
+        if (needsNote(reason)) {
           setOtherReason("");
           setOtherReasonError("");
         }
@@ -102,7 +99,7 @@ export default function RateGsmChangeReasonModal({
 
   const handleGsmReasonChange = (val) => {
     setSelectedGsmReason(val);
-    if (val !== "Other") {
+    if (!needsNote(val)) {
       setOtherReason("");
       setOtherReasonError("");
     }
@@ -113,7 +110,7 @@ export default function RateGsmChangeReasonModal({
 
     if (isRate) {
       if (selectedReasons.length === 0) return;
-      if (selectedReasons.includes("Other")) {
+      if (selectedReasons.some(needsNote)) {
         const trimmedOther = otherReason.trim();
         if (!trimmedOther) {
           setOtherReasonError("Other reason description is required.");
@@ -121,18 +118,18 @@ export default function RateGsmChangeReasonModal({
         }
       }
       const parts = selectedReasons.map((r) =>
-        r === "Other" ? `Other: ${otherReason.trim()}` : r
+        needsNote(r) ? `${r}: ${otherReason.trim()}` : r
       );
       finalReasonStr = parts.join(", ");
     } else {
       if (!selectedGsmReason) return;
-      if (selectedGsmReason === "Other") {
+      if (needsNote(selectedGsmReason)) {
         const trimmedOther = otherReason.trim();
         if (!trimmedOther) {
           setOtherReasonError("Other reason description is required.");
           return;
         }
-        finalReasonStr = `Other: ${trimmedOther}`;
+        finalReasonStr = `${selectedGsmReason}: ${trimmedOther}`;
       } else {
         finalReasonStr = selectedGsmReason;
       }
@@ -145,12 +142,12 @@ export default function RateGsmChangeReasonModal({
   };
 
   const isOtherActive = isRate
-    ? selectedReasons.includes("Other")
-    : selectedGsmReason === "Other";
+    ? selectedReasons.some(needsNote)
+    : needsNote(selectedGsmReason);
 
   const isConfirmDisabled = isRate
-    ? selectedReasons.length === 0 || (selectedReasons.includes("Other") && !otherReason.trim())
-    : !selectedGsmReason || (selectedGsmReason === "Other" && !otherReason.trim());
+    ? selectedReasons.length === 0 || (selectedReasons.some(needsNote) && !otherReason.trim())
+    : !selectedGsmReason || (needsNote(selectedGsmReason) && !otherReason.trim());
 
   return (
     <AlertDialog

@@ -7,7 +7,7 @@ import { Ctx } from '../../../db/db.service';
 import {
   companies, documents, items, materialRequisitions, mrLines, outboundMessages, outboxEvents, purchaseOrders, quotationReviews, reviewAwards, rfqLines, rfqSuppliers, suppliers,
 } from '../../../db/schema';
-import { localToday } from '../../../common/local-dates';
+import { localToday, DEFAULT_TIME_ZONE } from '../../../common/local-dates';
 import { QuotationReviewService } from '../../../modules/purchasing/quotation-review.service';
 import { RfqService } from '../../../modules/purchasing/rfq.service';
 import { ItemsService } from '../../../modules/masters/items.service';
@@ -44,7 +44,7 @@ export class CompatRfqReader {
 
   async today(ctx: Ctx, companyId: string) {
     const [c] = await ctx.tx.select({ timeZone: companies.timeZone }).from(companies).where(eq(companies.id, companyId));
-    return localToday(c?.timeZone || 'Asia/Kolkata');
+    return localToday(c?.timeZone || DEFAULT_TIME_ZONE);
   }
 
   /** The RFQ's lines with their MR line (its index on the MR), item and the factor of the unit asked to the stock unit */

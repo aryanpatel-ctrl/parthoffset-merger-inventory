@@ -436,3 +436,30 @@ export const poVersions = pgTable('po_versions', {
   uniqueIndex('po_versions_po_revision').on(t.tenantId, t.poId, t.revision),
   foreignKey({ name: 'po_versions_po_fk', columns: [t.tenantId, t.poId], foreignColumns: [purchaseOrders.tenantId, purchaseOrders.id] }),
 ]);
+
+/**
+ * Incoming material taken for an urgent job (owner 2026-11-23, Review › Stock ▸ "Coming in"): so much of a PO line,
+ * promised to one MR line (fromLineId; none: free, bought for stock), now counted for another (toLineId). The PO the
+ * supplier holds never changes; the first of it to arrive is the taker's. Undone: undoneAt set (kept as history)
+ */
+export const supplyMoves = pgTable('supply_moves', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  tenantId: uuid('tenant_id').notNull().references(() => tenants.id),
+  poLineId: uuid('po_line_id').notNull(),
+  fromLineId: uuid('from_line_id'),
+  toLineId: uuid('to_line_id').notNull(),
+  quantity: numeric('quantity', { precision: 18, scale: 3 }).notNull(),
+  reason: text('reason'),
+  createdBy: uuid('created_by'),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  undoneAt: timestamp('undone_at', { withTimezone: true }),
+}, (t) => [
+  unique('supply_moves_tenant_id').on(t.tenantId, t.id),
+  index('supply_moves_po_line').on(t.tenantId, t.poLineId),
+  index('supply_moves_to').on(t.tenantId, t.toLineId),
+  index('supply_moves_from').on(t.tenantId, t.fromLineId),
+  check('supply_moves_quantity', sql`${t.quantity} > 0`),
+  foreignKey({ name: 'supply_moves_po_line_fk', columns: [t.tenantId, t.poLineId], foreignColumns: [poLines.tenantId, poLines.id] }).onDelete('cascade'),
+  foreignKey({ name: 'supply_moves_from_fk', columns: [t.tenantId, t.fromLineId], foreignColumns: [mrLines.tenantId, mrLines.id] }).onDelete('cascade'),
+  foreignKey({ name: 'supply_moves_to_fk', columns: [t.tenantId, t.toLineId], foreignColumns: [mrLines.tenantId, mrLines.id] }).onDelete('cascade'),
+]);

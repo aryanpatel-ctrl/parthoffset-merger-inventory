@@ -265,6 +265,7 @@ const REGISTRY = {
   jobWork: {
     field: "status",
     states: {
+      draft: { label: "Draft", color: "gray" },
       sent: { label: "At job worker", color: "orange" },
       partly_received: { label: "Partly received", color: "yellow" },
       received: { label: "Received", color: "green" },

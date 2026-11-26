@@ -15,7 +15,7 @@ import { ReservationService } from '../stock/reservation.service';
 import { CalcLine } from './domain/job-calculation';
 import { deliveryDates } from './delivery-dates';
 import { ItemFigures, JMD, JOB_DEMAND_BUTTON, JOB_DEMAND_REVIEW, NOT_ASKED, spreadOver } from './domain/job-demand';
-import { ReviewDecision } from '../stock/domain/mr-rules';
+import { APPROVED_LESS, ReviewDecision, withAlternatives } from '../stock/domain/mr-rules';
 
 const CLOSED_MR = ['closed', 'fulfilled'];
 /** An approved item whose extra was rejected at its review: what was approved stays, the extra waits for the Job Card's correction */
@@ -121,12 +121,15 @@ export class JobDemandService {
    */
   async reviewLines(ctx: Ctx, demandId: string, decisions: ReviewDecision[], comment?: string) {
     const { status, label } = await this.docs.get(ctx, demandId);
-    if (status !== 'pending_approval') throw new DomainError(`${label} is ${status.replace(/_/g, ' ')}: only an MR waiting for its review is decided`, 409);
+    // Waiting for its review, or approved with a new item or an extra waiting (owner 2026-11-23: it stays approved)
+    if (status !== 'pending_approval' && status !== 'approved') throw new DomainError(`${label} is ${status.replace(/_/g, ' ')}: only an MR waiting for its review is decided`, 409);
     if (!Array.isArray(decisions) || !decisions.length) throw new DomainError('Nothing to decide', 422);
+    // The other papers taken for a line follow its decision (owner 2026-11-23)
+    decisions = withAlternatives((await ctx.tx.select({ id: mrLines.id, alternativeOf: mrLines.alternativeOf, decision: mrLines.decision, quantity: mrLines.quantity }).from(mrLines).where(eq(mrLines.mrId, demandId))).map((l) => ({ ...l, decision: l.decision as never, quantity: Number(l.quantity) })), decisions);
     await this.mrs.lock(ctx, demandId);
     const lines = (await ctx.tx.select({ l: mrLines, itemName: items.name }).from(mrLines).innerJoin(items, eq(items.id, mrLines.itemId)).where(eq(mrLines.mrId, demandId)).orderBy(asc(mrLines.lineNo)))
       .map(({ l, itemName }) => ({ ...l, itemName, quantity: Number(l.quantity), approvedQty: l.approvedQty === null ? null : Number(l.approvedQty) }));
-    const more = (l: { decision: string; quantity: number; approvedQty: number | null; decisionReason: string | null }) => l.decision === 'approved' && l.quantity > (l.approvedQty ?? 0) + 1e-9 && !(l.decisionReason ?? '').startsWith(EXTRA_REJECTED);
+    const more = (l: { decision: string; quantity: number; approvedQty: number | null; decisionReason: string | null }) => l.decision === 'approved' && l.quantity > (l.approvedQty ?? 0) + 1e-9 && !(l.decisionReason ?? '').startsWith(EXTRA_REJECTED) && !(l.decisionReason ?? '').startsWith(APPROVED_LESS);
     const open = (l: (typeof lines)[number]) => l.decision === 'pending' || l.decision === 'held' || more(l);
     const chosen = new Map<string, ReviewDecision>();
     for (const d of decisions) {
@@ -134,11 +137,18 @@ export class JobDemandService {
       if (!line) throw new DomainError('A decision is for an item that is not on this MR', 422);
       const at = `Line ${line.lineNo} (${line.itemName})`;
       if (chosen.has(line.id)) throw new DomainError(`${at} has two decisions`, 422);
+      // The screen sends every line: one decided before and sent again as it stands is not a change (2026-11-26: a held
+      // item could not be released, "Line 1 is already approved")
+      const asNow = ({ approve: 'approved', hold: 'held', reject: 'rejected' } as Record<string, string>)[d.decision];
+      if (!open(line) && asNow === line.decision && (d.quantity === undefined || d.quantity === null || Math.abs(Number(d.quantity) - (line.approvedQty ?? line.quantity)) < 0.0005)) continue;
       if (!open(line)) throw new DomainError(`${at} is already ${line.decision}`, 409);
       if (!['approve', 'hold', 'reject'].includes(d.decision)) throw new DomainError(`${at}: the decision is approve, hold or reject`, 422);
       if (d.decision === 'reject' && (d.reason?.trim().length ?? 0) < 3) throw new DomainError(`${at}: say why it is rejected (at least 3 characters)`, 422);
+      // Approved for less (owner 2026-11-23: 800 of 1000 is enough for the job): more than 0, no more than asked, with why
       if (d.decision === 'approve' && d.quantity !== undefined && d.quantity !== null && Math.abs(Number(d.quantity) - line.quantity) > 0.0005) {
-        throw new DomainError(`${at}: a Job Card's MR is approved for what the Job Card asks (${line.quantity}); for less, change the Job Card`, 422);
+        if (!(Number(d.quantity) > 0 || (Number(d.quantity) === 0 && lines.some((x) => (x as { alternativeOf?: string | null }).alternativeOf === line.id)))) throw new DomainError(`${at}: to approve none of it, reject it`, 422);
+        if (Number(d.quantity) > line.quantity + 0.0005) throw new DomainError(`${at}: no more than the ${line.quantity} the Job Card asks can be approved (for more, change the Job Card)`, 422);
+        if ((d.reason?.trim().length ?? 0) < 3) throw new DomainError(`${at}: say why less than the Job Card asks is approved (Stock ▸)`, 422);
       }
       if (d.decision === 'hold' && more(line)) throw new DomainError(`${at}: what was approved is held already; approve or reject what it asks more`, 422);
       chosen.set(line.id, d);
@@ -159,7 +169,8 @@ export class JobDemandService {
         continue;
       }
       const decision = d.decision === 'approve' ? 'approved' as const : d.decision === 'hold' ? 'held' as const : 'rejected' as const;
-      writes.push({ lineId, decision, approvedQty: decision === 'approved' ? line.quantity : null, reason });
+      const less = decision === 'approved' && d.quantity !== undefined && d.quantity !== null && Number(d.quantity) < line.quantity - 0.0005;
+      writes.push({ lineId, decision, approvedQty: decision === 'approved' ? (less ? Number(d.quantity) : line.quantity) : null, reason: less ? `${APPROVED_LESS} ${reason}` : reason });
       if (decision === 'rejected') refused.push(`${line.itemName}: ${reason}`);
       changes.push({ field: `line ${line.lineNo}`, from: line.decision, to: decision });
     }
@@ -167,7 +178,13 @@ export class JobDemandService {
     await this.audit.record(ctx, { docType: JMD, docId: demandId, action: 'update', changes, reason: comment?.trim() || null });
     const after = (await ctx.tx.select().from(mrLines).where(eq(mrLines.mrId, demandId))).map((l) => ({ ...l, quantity: Number(l.quantity), approvedQty: l.approvedQty === null ? null : Number(l.approvedQty) }));
     const stillOpen = after.some((l) => l.decision === 'pending' || l.decision === 'held' || more(l));
-    if (stillOpen) return { status: 'pending_approval' };
+    // Approved already: it stays approved; a new item rejected is rejected there (its Job Card is corrected to ask again)
+    if (status === 'approved') return { status: 'approved' };
+    // Owner 2026-11-26 (was 2026-11-11: one on hold kept it all in review): every item decided and some on hold, it is
+    // approved as every MR is; the held ones wait on Review (step 3) and only the step that uses them waits, so the
+    // paper of a job is bought while its film's rate is checked
+    const onlyHeld = !after.some((l) => l.decision === 'pending' || more(l)) && after.some((l) => l.decision === 'approved');
+    if (stillOpen && !onlyHeld) return { status: 'pending_approval' };
     const rejected = after.some((l) => l.decision === 'rejected' || (l.decisionReason ?? '').startsWith(EXTRA_REJECTED));
     if (rejected) {
       await this.docs.transition(ctx, { id: demandId, action: 'send_back', reason: `Rejected at its review: ${refused.join('; ') || 'items rejected'}`.slice(0, 1000) });
@@ -209,7 +226,9 @@ export class JobDemandService {
       await this.mrs.reaskRejected(ctx, demandId, EXTRA_REJECTED);
       await this.docs.transition(ctx, { id: demandId, action: 'resubmit' });
     }
-    else if (status === 'approved' && grew) await this.docs.transition(ctx, { id: demandId, action: 'ask_more' });
+    // An approved MR that asks more (owner 2026-11-23): it stays approved, only the new item or the extra waits for review
+    // (its approved lines keep their stock, buying and issuing go on)
+    else if (status === 'approved' && grew) return;
   }
 
   /**
@@ -218,6 +237,12 @@ export class JobDemandService {
    */
   async review(ctx: Ctx, demandId: string, decision: 'approve' | 'send_back', reason?: string) {
     const { status, label } = await this.docs.get(ctx, demandId);
+    // Approved with an item added or asked more of (owner 2026-11-23): approving it approves what waits; it stays approved
+    if (status === 'approved' && decision === 'approve') {
+      await this.mrs.lock(ctx, demandId);
+      await this.mrs.approveDemandLines(ctx, demandId);
+      return;
+    }
     if (status !== 'pending_approval') throw new DomainError(`${label} is ${status.replace(/_/g, ' ')}: only an MR waiting for its review is approved or sent back`, 409);
     if (decision === 'send_back') {
       if (!reason || reason.trim().length < 3) throw new DomainError('Say why it is sent back (at least 3 characters)', 422);

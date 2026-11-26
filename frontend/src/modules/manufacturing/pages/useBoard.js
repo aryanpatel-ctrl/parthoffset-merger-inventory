@@ -12,4 +12,5 @@ export const useBoard = () => {
 };
 
 export const jobId = (j) => j._id ?? j.id;
-export const jobPage = (j) => `/admin/manufacturing/jobs/${jobId(j)}`;
+/** A job on the floor opens its Shop Floor page (owner 2026-11-21), any other its Work Order */
+export const jobPage = (j) => (["in_process", "stopped"].includes(j.status) ? `/admin/manufacturing/shop-floor/${jobId(j)}` : `/admin/manufacturing/jobs/${jobId(j)}`);

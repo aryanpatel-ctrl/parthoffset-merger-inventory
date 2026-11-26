@@ -1,10 +1,11 @@
 import { Injectable } from '@nestjs/common';
+import { rfqGroups } from '../../modules/purchasing/domain/rfq-groups';
 import { and, eq, inArray } from 'drizzle-orm';
 import { DocumentService } from '../../core/documents/documents.service';
 import { DomainError } from '../../core/domain-error';
 import { calculateDocument } from '../../core/money/gst-engine';
 import { Ctx } from '../../db/db.service';
-import { documents, items, mrLines, quotes, reviewAwards, suppliers } from '../../db/schema';
+import { documents, items, mrLines, plants, quotes, reviewAwards, suppliers } from '../../db/schema';
 import { DebitNoteService } from '../../modules/receiving/debit-note.service';
 import { PAYMENT_TERMS } from '../../modules/purchasing/domain/payment-terms';
 import { grnRejectReasons } from '../../modules/receiving/grn-reject-views';
@@ -116,7 +117,10 @@ export class DocumentPdfService {
       ...charges, isInterState: po.isInterState,
     });
     const number = (head?.number as string | null | undefined) ?? po.number;
+    // Delivered to the PO's own plant (its address), not the head office's letterhead
+    const [plant] = await ctx.tx.select({ name: plants.name, address: plants.address }).from(plants).where(eq(plants.id, po.plantId)).limit(1);
     const content = await poPdf({
+      deliverTo: plant?.address ? { name: `${profile.letterhead.name} (${plant.name})`, address: plant.address.replace(/\s*\n\s*/g, ', ') } : null,
       company: profile.letterhead, logo: await this.profiles.logo(ctx, profile.logoFileId), timeZone: profile.timeZone,
       number, draft, date: version?.sentAt ?? po.sentAt ?? doc.createdAt, supplier,
       deliveryDate: version ? (head?.deliveryDate as string | null) ?? null : po.deliveryDate,
@@ -157,7 +161,8 @@ export class DocumentPdfService {
       company: profile.letterhead, logo: await this.profiles.logo(ctx, profile.logoFileId), timeZone: profile.timeZone,
       number: rfq.number, draft: rfq.status === 'draft', date: rfq.sentAt ?? doc.createdAt, supplier, quoteDeadline: rfq.quoteDeadline,
       paymentTermsLabel: termsLabel(rfq.paymentTerms), deliveryTerms: rfq.deliveryTerms, validityDays: rfq.validityDays, remarks: rfq.remarks,
-      lines: rfq.lines.map((l) => ({ itemName: l.itemName, specification: l.specification || null, quantity: l.askedQuantity, uom: l.askedUom, inStock: inStockOf(l.askedUom, l.uom, l.quantity) })),
+      // An item several MRs ask, once (owner 2026-11-26), as the supplier's page shows it
+      lines: rfqGroups(rfq.lines).map(({ first: l, askedQuantity, quantity }) => ({ itemName: l.itemName, specification: l.specification || null, quantity: askedQuantity, uom: l.askedUom, inStock: inStockOf(l.askedUom, l.uom, quantity) })),
     });
     return { fileName: fileNameOf(rfq.number), content };
   }

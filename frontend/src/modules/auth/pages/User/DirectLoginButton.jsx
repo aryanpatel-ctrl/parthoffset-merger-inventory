@@ -41,11 +41,8 @@ export default function DirectLoginButton({ targetUser }) {
   if (String(targetUser?._id) === String(currentUser?._id)) return null;
 
   // Hide if target user is a Super Admin
-  const targetIsSuperAdmin = targetUser?.roles?.some(
-    (role) =>
-      (typeof role === "object" && role?.roleName === "Super Admin") ||
-      role === "Super Admin"
-  );
+  // The server marks the system's Super Admin role (owner 2026-11-21: never its name)
+  const targetIsSuperAdmin = !!targetUser?.isSuperAdmin || !!targetUser?.roles?.some((role) => typeof role === "object" && role?.isSuperAdmin);
   if (targetIsSuperAdmin) return null;
 
   const handleImpersonate = async () => {

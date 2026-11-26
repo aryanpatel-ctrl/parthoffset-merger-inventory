@@ -46,6 +46,8 @@ export const customerPoLines = pgTable('customer_po_lines', {
   deliveryDate: date('delivery_date'),
   // A client's PO names the product, not the board: entered here, it is the Order's, needed before the PO is accepted
   paperTypeId: uuid('paper_type_id'),
+  /** The client's artwork number, as on their PO (owner 2026-11-26): its Order's, so the SOB doesn't type it again */
+  artworkNumber: text('artwork_number'),
   orderId: uuid('order_id'),
 }, (t) => [
   foreignKey({ name: 'customer_po_lines_paper_type_fk', columns: [t.tenantId, t.paperTypeId], foreignColumns: [paperTypes.tenantId, paperTypes.id] }),
@@ -170,6 +172,8 @@ export const salesOrderBookings = pgTable('sales_order_bookings', {
   sizeInMm: text('size_in_mm'),
   // RTI / Auto Lock Bottom / Crash Lock Bottom / Universal / Mailer Box / Other
   boxStyle: text('box_style'),
+  // A label's type (Normal / Sticker …): Master › Process Options › Label type (owner 2026-11-22: was a list in the form, and not kept)
+  labelType: text('label_type'),
   // The board's grain against the carton: along its length or its width
   boardDirection: text('board_direction'),
   // V01 at its first approval, then one more with each approved change: the current one of sob_revisions
@@ -183,6 +187,8 @@ export const salesOrderBookings = pgTable('sales_order_bookings', {
   back: jsonb('back').$type<PrintSide>().notNull(),
   dieCut: boolean('die_cut').notNull().default(false),
   emboss: boolean('emboss').notNull().default(false),
+  /** The emboss types it chose (the Emboss master: Brand Name, Brail, Picture …); emboss is whether there is any */
+  embossTypeIds: uuid('emboss_type_ids').array().notNull().default(sql`'{}'::uuid[]`),
   dieCutEmboss: boolean('die_cut_emboss').notNull().default(false),
   cutting: boolean('cutting').notNull().default(false),
   folding: boolean('folding').notNull().default(false),

@@ -1,3 +1,4 @@
+import { DEFAULT_TIME_ZONE } from '../../common/local-dates';
 import { and, asc, eq, inArray, sql } from 'drizzle-orm';
 import type { AnyPgColumn, PgTable } from 'drizzle-orm/pg-core';
 import type { Principal } from '../../core/authz/authz';
@@ -125,11 +126,11 @@ export const pageOf = <T>(query: { page?: unknown; limit?: unknown }, fetch: (pa
 /** A date as the current app sends it ('2026-10-31', '2026-10-31T00:00:00.000Z', a Date): the local day 'YYYY-MM-DD' */
 export const dayOf = (value: unknown): string | null => {
   if (value === null || value === undefined || value === '') return null;
-  if (value instanceof Date) return value.toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' });
+  if (value instanceof Date) return value.toLocaleDateString('en-CA', { timeZone: DEFAULT_TIME_ZONE });
   const text = String(value);
   if (/^\d{4}-\d{2}-\d{2}$/.test(text)) return text;
   const d = new Date(text);
-  return Number.isNaN(d.getTime()) ? text : d.toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' });
+  return Number.isNaN(d.getTime()) ? text : d.toLocaleDateString('en-CA', { timeZone: DEFAULT_TIME_ZONE });
 };
 
 /** What a current-app document line says about its item: the master's id (Paper / InkAndChemical), its type, name, unit */

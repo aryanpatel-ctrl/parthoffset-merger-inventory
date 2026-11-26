@@ -3,7 +3,7 @@ import { asc, eq, sql } from 'drizzle-orm';
 import { Principal, scopesFor } from '../../../core/authz/authz';
 import type { Ctx } from '../../../db/db.service';
 import { BatchQualityService } from '../../../modules/stock/batch-quality.service';
-import { BatchTraceService, TraceDoc, TraceLine } from '../../../modules/reports/batch-trace.service';
+import { BatchTraceService, JobOutput, TraceDoc, TraceLine } from '../../../modules/reports/batch-trace.service';
 import { isManufacturingPlace } from '../../../core/org/location-kinds';
 import { OrgService } from '../../../core/org/org.service';
 import { DbService } from '../../../db/db.service';
@@ -34,6 +34,13 @@ const traceDoc = (d: TraceDoc | { id: string | null; type: string | null; number
 const traceLine = (l: TraceLine) => ({
   ...l, document: traceDoc(l.document), purchaseOrder: traceDoc(l.purchaseOrder), requisition: traceDoc(l.requisition), job: traceDoc(l.job),
   supplier: l.supplier ? { _id: L(l.supplier.id), name: l.supplier.name } : null,
+  order: traceDoc(l.order), client: l.client ? { _id: L(l.client.id), name: l.client.name } : null,
+});
+/** What a job made and where it went (owner 2026-11-22: the trace goes through the job to the customer) */
+const jobOutput = (o: JobOutput) => ({
+  job: traceDoc(o.job),
+  made: o.made.map(({ itemId, order, ...m }) => ({ ...m, item: L(itemId), order: traceDoc(order) })),
+  dispatched: o.dispatched.map(({ itemId, order, dispatch, client, ...d }) => ({ ...d, item: L(itemId), order: traceDoc(order), dispatch: traceDoc(dispatch), client: client ? { _id: L(client.id), name: client.name } : null })),
 });
 const NO_STOCK_EVER = 'No stock has ever been recorded for this item.';
 const text = (v: unknown) => (typeof v === 'string' ? v : '');
@@ -110,6 +117,7 @@ export class CompatStockController {
       return {
         job: traceDoc(used.job),
         materials: used.materials.map(({ itemId, origin, ...m }) => ({ ...m, item: L(itemId), origin: origin.map(traceLine) })),
+        ...(({ made, dispatched }) => ({ made, dispatched }))(jobOutput({ job: used.job, made: used.made, dispatched: used.dispatched })),
       };
     });
     return oldOk('Materials of the job', data);
@@ -123,7 +131,7 @@ export class CompatStockController {
       const t = await this.trace.trace(ctx, scopeOfAny(who, [STOCK_READ]), await this.itemOf(ctx, q.itemType, q.ref), String(q.batch ?? ''));
       const names = await people(ctx, t.movements.map((m) => m.by));
       return {
-        item: { _id: L(t.item.id), itemType: t.item.itemType, itemName: t.item.name, unit: t.item.uom }, batch: t.batch, cut: t.cut,
+        item: { _id: L(t.item.id), itemType: t.item.itemType, itemName: t.item.name, unit: t.item.uom }, batch: t.batch, cut: t.cut, jobs: t.jobs.map(jobOutput),
         batches: t.batches.map((b) => ({
           ...b, cameFrom: b.cameFrom.map(traceLine), wentTo: b.wentTo.map(traceLine),
           now: b.now.map((n) => ({ location: { _id: L(n.storageLocationId), name: n.location }, plant: L(n.plantId), stockType: n.stockType, quantity: n.quantity })),

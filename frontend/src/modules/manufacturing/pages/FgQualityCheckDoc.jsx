@@ -46,8 +46,10 @@ export default function FgQualityCheckDoc() {
   const receiptId = fqc.receipt._id ?? fqc.receipt.id;
   const cancelled = fqc.status === "cancelled";
   const mayUpdate = hasPermission("jobcardgenerate_update");
+  // The check is cancelled with its own right (owner 2026-11-22); its rework card is production's
+  const mayInspect = hasPermission("fgQc_decide");
   // Nothing changes on a cancelled check, nor on a closed job's (its figures are frozen)
-  const mayEdit = mayUpdate && !cancelled && fqc.job.status !== "closed";
+  const mayEdit = (mayUpdate || mayInspect) && !cancelled && fqc.job.status !== "closed";
   const mayChange = editing && mayUpdate;
   // F11: rejected pieces reworked (a rework card on the job)
   const rejectedLines = (fqc.lines ?? []).filter((l) => l.rejected > 0);
@@ -62,7 +64,7 @@ export default function FgQualityCheckDoc() {
   };
   const print = { label: "Print QC report", onClick: () => act(() => openPdf(`/fg-quality-checks/${id}/pdf`, `${fqc.number}.pdf`), null, "Not printed") };
   const menus = editing ? [
-    { label: "Status", items: [{ label: "Cancel…", danger: true, hidden: !mayChange || cancelled, onClick: () => setCancelling(true) }] },
+    { label: "Status", items: [{ label: "Cancel…", danger: true, hidden: !editing || !mayInspect || cancelled, onClick: () => setCancelling(true) }] },
     { label: "Create", items: [{ label: "Rework card…", hidden: !mayRework, onClick: () => setReworking(true) }] },
   ] : [];
 

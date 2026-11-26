@@ -1,4 +1,6 @@
 import React, { useEffect, useRef, useState, useMemo } from "react";
+import { coatingNeedsPlate } from "../../../shared/processOptionRules";
+import { processFormOf, useCategoryLookup } from "../../../shared/categoryRules";
 import { createPortal } from "react-dom";
 import { useParams, useLocation } from "react-router-dom";
 import _ from "../../../utils/lodashLite";
@@ -62,6 +64,7 @@ import SectionLayout from "../../../Admin/layouts/SectionLayout";
 import ButtonsLayout from "../../../Admin/layouts/ButtonsLayout";
 import JobCardInk from "./JobCardInk";
 import JobCardMaterials from "../components/JobCardMaterials";
+import PaperCutSelector, { sheetOfCut } from "../components/PaperCutSelector";
 import CustomInput from "../../../shared/components/forms/CustomInput";
 import CustomSelect from "../../../shared/components/forms/CustomSelect";
 import CustomButton from "../../../shared/components/forms/CustomButton";
@@ -78,6 +81,7 @@ import defaultLogo from "../../../assets/defualtLogo.png";
 import { toDisplayDate, toStateDate } from "../../../utils/dateUtils";
 import { normalizeId } from "../../../utils/dataUtils";
 import JobCardPrintView from "../components/JobCardPrintView";
+import useCompanyProfile from "../../../hooks/useCompanyProfile";
 
 /**
  * One look for the paper fields (owner 2026-11-17: Mill, Trim Waste, Extra Sheet had no box while editing): a field you
@@ -88,118 +92,11 @@ const fieldBox = (editable, extra = {}) => ({
   border: `1px solid ${editable ? "#CBD5E0" : "transparent"}`, ...extra,
 });
 
-/**
- * The printing sheet a cut gives (owner 2026-11-11: Sheet Size is the Paper Size divided as the cut's picture shows it):
- * its columns divide the paper's first size (L), its rows the second (B). The L-shape gives pieces of two sizes: no one
- * Sheet Size. Rounded to 2 decimals (23 ÷ 3 = 7.67).
- */
-const CUT_GRID = { "1x1": [1, 1], "1/2": [2, 1], "1x3": [3, 1], "2x2": [2, 2], "3rows": [1, 3], "2x3": [3, 2], "2x4": [4, 2], lshape: null };
-const sheetOfCut = (paper, patternId) => {
-  const grid = CUT_GRID[patternId];
-  const l = Number(paper?.length);
-  const b = Number(paper?.width);
-  if (!grid || !(l > 0) || !(b > 0)) return null;
-  const round = (n) => String(Math.round(n * 100) / 100);
-  return { length: round(l / grid[0]), width: round(b / grid[1]) };
-};
+const WHOLE_SHEETS_WORDS = "Extra Sheet is a whole number of sheets: no minus, no decimals";
+const WHOLE_SHEETS = /^Extra Sheet is a whole number/;
 
-const PaperCutSelector = ({ value, patternId, onChange, isReadOnly, error }) => {
-  const patterns = [
-    {
-      id: "1x1", cutValue: 1, label: "1/1 (No cut)",
-      render: () => <Flex h="100%" w="100%" border="1px solid" borderColor="inherit" borderRadius="sm" overflow="hidden"><Box flex={1} /></Flex>
-    },
-    {
-      id: "1/2", cutValue: 2, label: "1/2 (1 cut)",
-      render: () => <Flex h="100%" w="100%" border="1px solid" borderColor="inherit" borderRadius="sm" overflow="hidden"><Box flex={1} borderRight="1px solid" borderColor="inherit" /><Box flex={1} /></Flex>
-    },
-    {
-      id: "1x3", cutValue: 3, label: "1/3 (2 cuts)", subLabel: "Vertical",
-      render: () => <Flex h="100%" w="100%" border="1px solid" borderColor="inherit" borderRadius="sm" overflow="hidden"><Box flex={1} borderRight="1px solid" borderColor="inherit" /><Box flex={1} borderRight="1px solid" borderColor="inherit" /><Box flex={1} /></Flex>
-    },
-    {
-      id: "2x2", cutValue: 4, label: "1/4 (3 cuts)",
-      render: () => <Grid h="100%" w="100%" border="1px solid" borderColor="inherit" borderRadius="sm" templateColumns="1fr 1fr" templateRows="1fr 1fr"><Box borderRight="1px solid" borderBottom="1px solid" borderColor="inherit" /><Box borderBottom="1px solid" borderColor="inherit" /><Box borderRight="1px solid" borderColor="inherit" /><Box /></Grid>
-    },
-    {
-      id: "lshape", cutValue: 3, label: "1/3 (3 cuts)",
-      render: () => <Grid h="100%" w="100%" border="1px solid" borderColor="inherit" borderRadius="sm" templateColumns="1fr 1fr" templateRows="1fr 1fr"><Box borderRight="1px solid" borderBottom="1px solid" borderColor="inherit" /><Box gridRow="span 2" /><Box borderRight="1px solid" borderColor="inherit" /></Grid>
-    },
-    {
-      id: "3rows", cutValue: 3, label: "1/3 (3 cuts)", subLabel: "Horizontal",
-      render: () => <Flex direction="column" h="100%" w="100%" border="1px solid" borderColor="inherit" borderRadius="sm" overflow="hidden"><Box flex={1} borderBottom="1px solid" borderColor="inherit" /><Box flex={1} borderBottom="1px solid" borderColor="inherit" /><Box flex={1} /></Flex>
-    },
-    {
-      id: "2x3", cutValue: 6, label: "1/6 (5 cuts)",
-      render: () => <Grid h="100%" w="100%" border="1px solid" borderColor="inherit" borderRadius="sm" templateColumns="1fr 1fr 1fr" templateRows="1fr 1fr"><Box borderRight="1px solid" borderBottom="1px solid" borderColor="inherit" /><Box borderRight="1px solid" borderBottom="1px solid" borderColor="inherit" /><Box borderBottom="1px solid" borderColor="inherit" /><Box borderRight="1px solid" borderColor="inherit" /><Box borderRight="1px solid" borderColor="inherit" /><Box /></Grid>
-    },
-    {
-      id: "2x4", cutValue: 8, label: "1/8 (7 cuts)",
-      render: () => <Grid h="100%" w="100%" border="1px solid" borderColor="inherit" borderRadius="sm" templateColumns="repeat(4, 1fr)" templateRows="1fr 1fr"><Box borderRight="1px solid" borderBottom="1px solid" borderColor="inherit" /><Box borderRight="1px solid" borderBottom="1px solid" borderColor="inherit" /><Box borderRight="1px solid" borderBottom="1px solid" borderColor="inherit" /><Box borderBottom="1px solid" borderColor="inherit" /><Box borderRight="1px solid" borderColor="inherit" /><Box borderRight="1px solid" borderColor="inherit" /><Box borderRight="1px solid" borderColor="inherit" /><Box /></Grid>
-    },
-  ];
-
-  return (
-    <FormControl isInvalid={!!error} mb={4}>
-      <Box w="100%" border="1px solid" borderColor={error ? "red.500" : "#E2E8F0"} borderRadius="md" bg="white" overflow="hidden">
-        <Box px={4} py={3} bg="gray.50" borderBottom="1px solid #E2E8F0">
-          <Text fontSize="sm" fontWeight="bold" color="gray.500" textTransform="uppercase">
-            Paper Cut <Box as="span" color="red.500" ml={1}>*</Box>
-          </Text>
-        </Box>
-        <Flex p={4} gap={8} align="center" wrap={{ base: "wrap", md: "nowrap" }}>
-          <VStack align="flex-start" spacing={0} w="100px" flexShrink={0}>
-            <Text fontSize="xs" fontWeight="bold" color="gray.400" textTransform="uppercase">Cut Value</Text>
-            <Input
-              type="number"
-              value={value !== undefined && value !== null && value !== "" ? String(value) : ""}
-              onChange={(e) => {
-                const val = e.target.value.replace(/[^0-9]/g, "");
-                if (!isReadOnly) onChange(val, null);
-              }}
-              isReadOnly={true}
-              variant="unstyled"
-              fontSize="4xl"
-              fontWeight="bold"
-              color="black"
-              w="100%"
-              h="auto"
-              p={0}
-              _focus={{ boxShadow: "none" }}
-            />
-            <Text fontSize="xs" color="gray.400">pieces / sheet</Text>
-          </VStack>
-
-          <Box flex={1} overflowX="auto" pb={2}>
-            <Text fontSize="sm" color="gray.500" mb={3}>Select cut pattern to choose</Text>
-            <Flex gap={4} wrap="nowrap">
-              {patterns.map((p) => {
-                const isSelected = patternId
-                  ? patternId === p.id
-                  : (String(value) === String(p.cutValue) && patterns.findIndex(x => String(x.cutValue) === String(value)) === patterns.indexOf(p));
-
-                return (
-                  <VStack key={p.id} spacing={2} align="center" cursor={isReadOnly ? "default" : "pointer"} onClick={() => { if (!isReadOnly) onChange(p.cutValue, p.id); }} minW="60px">
-                    <Text fontSize="xs" fontWeight="bold" color="gray.600">{p.top}</Text>
-                    <Box w="50px" h="50px" p={2} bg="white" border="2px solid" borderColor={isSelected ? "blue.400" : "gray.200"} borderRadius="md" position="relative" boxShadow={isSelected ? "0 0 0 1px #4299E1" : "sm"} color={isSelected ? "blue.400" : "gray.300"} transition="all 0.2s" _hover={!isReadOnly && !isSelected ? { borderColor: "gray.300", color: "gray.400" } : {}}>
-                      {isSelected && <Box position="absolute" top="-4px" left="-4px" w="10px" h="10px" bg="red.500" borderRadius="full" border="2px solid white" />}
-                      {p.render()}
-                    </Box>
-                    <Text fontSize="10px" color={isSelected ? "blue.500" : "gray.400"} textAlign="center" fontWeight="bold">{p.label}</Text>
-                    {p.subLabel && <Text fontSize="9px" color={isSelected ? "blue.400" : "gray.500"} textAlign="center" mt={-1}>{p.subLabel}</Text>}
-                  </VStack>
-                );
-              })}
-            </Flex>
-          </Box>
-        </Flex>
-      </Box>
-      {error && <Text color="red.500" fontSize="xs" mt={1}>{error}</Text>}
-    </FormControl>
-  );
-};
-
-function JobCardGenerateHeaderSection({
+/** The Job Card's header (exported, owner 2026-11-23: Production Planning shows it as the floor knows it) */
+export function JobCardGenerateHeaderSection({
   jobCard,
   setJobCard,
   errors,
@@ -214,7 +111,10 @@ function JobCardGenerateHeaderSection({
   toggleError,
   setToggleError,
   pressField = null,
+  /** Production Planning (owner 2026-11-23): the paper is the Job Sheet's, Trim Waste is not kept: shown, not typed */
+  paperFixed = false,
 }) {
+  const paperReadOnly = isReadOnly || paperFixed;
 
   const resolvedPaperTypeDisplay = (() => {
     const isMongoId = (val) => typeof val === "string" && /^[0-9a-fA-F]{24}$/.test(val.trim());
@@ -413,8 +313,8 @@ function JobCardGenerateHeaderSection({
                           return newDims;
                         });
                       }}
-                      isReadOnly={isReadOnly}
-                      style={fieldBox(!isReadOnly, { maxWidth: "90px" })}
+                      isReadOnly={paperReadOnly}
+                      style={fieldBox(!paperReadOnly, { maxWidth: "90px" })}
                     />
                     <Box color="gray.400" fontSize="sm">
                       x
@@ -432,8 +332,8 @@ function JobCardGenerateHeaderSection({
                           return newDims;
                         });
                       }}
-                      isReadOnly={isReadOnly}
-                      style={fieldBox(!isReadOnly, { maxWidth: "90px" })}
+                      isReadOnly={paperReadOnly}
+                      style={fieldBox(!paperReadOnly, { maxWidth: "90px" })}
                     />
                   </HStack>
                 </FormControl>
@@ -542,8 +442,8 @@ function JobCardGenerateHeaderSection({
                   maxLength={20}
                   placeholder="—"
                   onChange={(e) => setJobCard({ ...jobCard, trimWaste: e.target.value })}
-                  isReadOnly={isReadOnly}
-                  style={fieldBox(!isReadOnly, { maxWidth: "140px" })}
+                  isReadOnly={paperReadOnly}
+                  style={fieldBox(!paperReadOnly, { maxWidth: "140px" })}
                 />
               </FormControl>
 
@@ -592,13 +492,26 @@ function JobCardGenerateHeaderSection({
                   type="number"
                   value={jobCard.wastage || ""}
                   maxLength={20}
+                  // Whole sheets only, refused in words (2026-11-26: "2.5" was kept as 25 and "-50" as 50, silently)
+                  onKeyDown={(e) => {
+                    if (["-", "+", ".", ",", "e", "E"].includes(e.key)) {
+                      e.preventDefault();
+                      setToggleError(WHOLE_SHEETS_WORDS);
+                    }
+                  }}
                   onChange={(e) => {
-                    const val = e.target.value.replace(/[^0-9]/g, "");
-                    setJobCard({ ...jobCard, wastage: val });
-                    if (val) {
+                    const raw = String(e.target.value ?? "");
+                    if (raw !== "" && !/^\d+$/.test(raw)) {
+                      setToggleError(WHOLE_SHEETS_WORDS);
+                      return;
+                    }
+                    setJobCard({ ...jobCard, wastage: raw });
+                    // A refused key stays said while typing goes on (else "2.5" ends as 25 with nothing said)
+                    if (raw && !WHOLE_SHEETS.test(toggleError ?? "")) {
                       setToggleError("");
                     }
                   }}
+                  onFocus={() => { if (WHOLE_SHEETS.test(toggleError ?? "")) setToggleError(""); }}
                   isReadOnly={jobCard.hasExtraSheet !== "Yes" || isReadOnly}
                   style={fieldBox(jobCard.hasExtraSheet === "Yes" && !isReadOnly, {
                     maxWidth: "140px",
@@ -677,9 +590,9 @@ function JobCardGenerateHeaderSection({
                   maxW="220px"
                   value={jobCard.quality}
                   onChange={(e) => setJobCard((prev) => ({ ...prev, quality: e.target.value }))}
-                  isReadOnly={isReadOnly}
+                  isReadOnly={paperReadOnly}
                   placeholder="—"
-                  style={fieldBox(!isReadOnly)}
+                  style={fieldBox(!paperReadOnly)}
                 />
               </FormControl>
 
@@ -689,9 +602,9 @@ function JobCardGenerateHeaderSection({
                   maxW="140px"
                   value={jobCard.mill}
                   onChange={(e) => setJobCard({ ...jobCard, mill: e.target.value })}
-                  isReadOnly={isReadOnly}
+                  isReadOnly={paperReadOnly}
                   placeholder="—"
-                  style={fieldBox(!isReadOnly)}
+                  style={fieldBox(!paperReadOnly)}
                 />
               </FormControl>
             </SimpleGrid>
@@ -735,6 +648,9 @@ const CompactReadOnlyField = ({ value, minW, color, bg, border, textAlign, white
 };
 
 export default function JobCardForm({ id: propId, isReadOnly = false, onClose, salesOrderId, jobCardId: propJobCardId, triggerPrint = false, onPrintComplete }) {
+  // Our company: its letterhead logo and name on the prints (owner 2026-11-22: the built-in logo only when none is set)
+  const companyProfile = useCompanyProfile();
+  const categoryOf = useCategoryLookup();
   const { permission, isSuperAdmin } = useUser();
   const { hasPermission } = usePermission();
   const { id: paramId } = useParams();
@@ -1490,8 +1406,9 @@ export default function JobCardForm({ id: propId, isReadOnly = false, onClose, s
       });
 
       // Logo handling
-      let base64Logo = `${window.location.origin}${defaultLogo}`;
-      if (defaultLogo.endsWith('.svg')) {
+      // The letterhead's logo when one is set (owner 2026-11-22: was always the built-in one)
+      let base64Logo = companyProfile?.logoUrl || `${window.location.origin}${defaultLogo}`;
+      if (!companyProfile?.logoUrl && defaultLogo.endsWith('.svg')) {
         try {
           const res = await fetch(base64Logo);
           const svgText = await res.text();
@@ -2667,12 +2584,10 @@ export default function JobCardForm({ id: propId, isReadOnly = false, onClose, s
       }
     });
 
+    // Owner 2026-11-21: a coating whose master says it needs its own plate, never its name
     let count = 0;
     uniqueNames.forEach((name) => {
-      const normalized = name.replace(/[^a-z0-9]/g, "");
-      if (normalized === "dripoff" || normalized === "uvmatte" || normalized === "uvgloss") {
-        count++;
-      }
+      if (coatingNeedsPlate(coatings, name)) count++;
     });
     return count;
   };
@@ -3509,8 +3424,8 @@ export default function JobCardForm({ id: propId, isReadOnly = false, onClose, s
           _print={{ display: "flex", justifyContent: "space-between", alignItems: "center", mb: 4, px: 2 }}
         >
           <Image
-            src={defaultLogo}
-            alt="Parth Offset"
+            src={companyProfile?.logoUrl || defaultLogo}
+            alt={companyProfile?.name || ""}
             h="30px"
             w="auto"
             fallbackSrc={defaultLogo}
@@ -4261,9 +4176,10 @@ export default function JobCardForm({ id: propId, isReadOnly = false, onClose, s
                 const hasCommonData = (field) =>
                   (jobCard?.products || []).some((p) => isValidVal(p[field]));
 
-                const categoryName = (jobCard?.categoryName || "").toLowerCase();
-                const isBox = categoryName === "box";
-                const isLeaflet = categoryName === "leaflet";
+                // Owner 2026-11-21: the category's Process form (Master › Category), never its name
+                const jobForm = processFormOf(categoryOf(jobCard?.category, jobCard?.category?.categoryName || jobCard?.category?.name || jobCard?.categoryName));
+                const isBox = jobForm === "box";
+                const isLeaflet = jobForm === "leaflet";
 
                 const showDieCut = hasCommonData("dieCut");
                 const showEmboss = hasCommonData("emboss");
@@ -4525,8 +4441,7 @@ export default function JobCardForm({ id: propId, isReadOnly = false, onClose, s
                   Product & Artwork Details
                 </Text>
                 {(() => {
-                  const categoryName = (jobCard?.category?.categoryName || jobCard?.category?.name || jobCard?.categoryName || "").toLowerCase();
-                  const isBox = categoryName === "box";
+                  const isBox = processFormOf(categoryOf(jobCard?.category, jobCard?.category?.categoryName || jobCard?.category?.name || jobCard?.categoryName)) === "box";
 
                   const hasAnyBoxStyle = isBox && jobCard.artworkDetails?.some((row) => {
                     const val = String(row.boxStyle || "").trim().toLowerCase();
@@ -4767,8 +4682,7 @@ export default function JobCardForm({ id: propId, isReadOnly = false, onClose, s
 
         {/* ── Product & Artwork Details: always starts on page 2 ── */}
         {(() => {
-          const categoryName = (jobCard?.category?.categoryName || jobCard?.category?.name || jobCard?.categoryName || "").toLowerCase();
-          const isBox = categoryName === "box";
+          const isBox = processFormOf(categoryOf(jobCard?.category, jobCard?.category?.categoryName || jobCard?.category?.name || jobCard?.categoryName)) === "box";
 
           const hasAnyBoxStyle = isBox && jobCard.artworkDetails?.some((row) => {
             const val = String(row.boxStyle || "").trim().toLowerCase();
@@ -4807,7 +4721,7 @@ export default function JobCardForm({ id: propId, isReadOnly = false, onClose, s
             <div className="print-page2">
               {/* Page 2 header */}
               <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "12px", padding: "0 8px" }}>
-                <img src={defaultLogo} alt="Parth Offset" style={{ height: "30px" }} />
+                <img src={companyProfile?.logoUrl || defaultLogo} alt={companyProfile?.name || ""} style={{ height: "30px" }} />
                 <h2 style={{ fontSize: "16px", fontWeight: "700", margin: 0 }}>Job Card</h2>
               </div>
 

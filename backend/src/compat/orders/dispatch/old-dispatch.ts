@@ -1,3 +1,4 @@
+import { DEFAULT_TIME_ZONE } from '../../../common/local-dates';
 import type { DispatchService } from '../../../modules/dispatch/dispatch.service';
 import type { ShippingLabelService } from '../../../modules/dispatch/shipping-label.service';
 import { recordStatus } from '../orders-shared';
@@ -69,6 +70,8 @@ export const oldDispatch = (d: Dispatch, orderQuantity: (orderId: string) => num
 /** A shipping label as the current app's: quantity as text (its form trims it), empty text as '', status 1 / 2 (deleted) */
 export const oldLabel = (l: Label, createdBy: { id: string; name: string; userName: string } | null = null) => ({
   id: l.id,
+  // Its client and product by id (owner 2026-11-21), beside the names as printed
+  client: l.clientId ?? null, product: l.productId ?? null,
   companyName: l.companyName,
   senderCompanyName: l.senderCompanyName,
   contact: text(l.contact),
@@ -129,7 +132,7 @@ export const challanDayOf = (value: unknown): unknown => {
   const v = value.trim();
   if (/^\d{4}-\d{2}-\d{2}$/.test(v)) return v;
   const at = new Date(v);
-  return Number.isNaN(at.getTime()) ? v : at.toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' });
+  return Number.isNaN(at.getTime()) ? v : at.toLocaleDateString('en-CA', { timeZone: DEFAULT_TIME_ZONE });
 };
 
 /** A whole number from the form (it sends Number(…) || 0, or a numeric text) */

@@ -1,17 +1,17 @@
 import { Body, Get, Param, Post, Put, Query, Type } from '@nestjs/common';
 import { ModuleRef } from '@nestjs/core';
-import { inArray } from 'drizzle-orm';
+import { and, eq, inArray, sql } from 'drizzle-orm';
 import type { AnyPgColumn, PgTable } from 'drizzle-orm/pg-core';
 import { Principal } from '../../../core/authz/authz';
 import { Ctx, DbService } from '../../../db/db.service';
-import { categories, clientAddresses, clients, machines, orderModes, paperTypes, processOptions, products, suppliers, tools, users } from '../../../db/schema';
+import { categories, clientAddresses, clients, departments, machines, orderModes, paperTypes, processOptions, products, suppliers, tools, users } from '../../../db/schema';
 import { Auth, RequirePermission } from '../../../modules/auth/auth.guard';
 import { CategoriesService } from '../../../modules/masters/categories.service';
 import { ClientsService } from '../../../modules/masters/clients.service';
 import { MachinesService } from '../../../modules/masters/machines.service';
 import { OrderModesService } from '../../../modules/masters/order-modes.service';
 import { PaperTypesService } from '../../../modules/masters/paper-types.service';
-import { ProcessOptionsService } from '../../../modules/masters/process-options.service';
+import { ProcessOptionsService, ProcessOptionKind } from '../../../modules/masters/process-options.service';
 import { ProductsService } from '../../../modules/masters/products.service';
 import { ToolsService } from '../../../modules/masters/tools.service';
 import { platformId, platformIds } from '../../compat-ids';
@@ -152,7 +152,7 @@ const idsFor = async (ctx: Ctx, table: WithId, values: unknown[], notFound: stri
 
 const PAPER_TYPE: MasterSpec = {
   path: 'paper-type', right: 'paperType', one: 'Paper type', many: 'Paper types', table: paperTypes, service: PaperTypesService,
-  pick: ['name', 'code'],
+  pick: ['name', 'code', 'allowsBinding', 'uncoated'],
   list: (s, ctx, q) => s.list(ctx, q), get: (s, ctx, id) => s.get(ctx, id),
   create: (s, ctx, b) => s.create(ctx, paperTypeInput(b)),
   update: (s, ctx, id, b, reason) => s.update(ctx, id, { ...paperTypeInput(b), reason }),
@@ -164,11 +164,12 @@ const categoryInput = async (ctx: Ctx, b: Row) => ({
   ...(b.name !== undefined ? { name: b.name as string } : {}),
   ...(b.code !== undefined && withoutPrefix('PARC-', b.code) ? { code: withoutPrefix('PARC-', b.code) } : {}),
   ...(b.sizeDimensions !== undefined ? { sizeDimensions: Number(b.sizeDimensions) } : {}),
+  ...(b.processForm !== undefined ? { processForm: String(b.processForm) } : {}),
   ...(b.allowedPaperTypes !== undefined ? { paperTypeIds: await idsFor(ctx, paperTypes, idsIn(b.allowedPaperTypes), 'Paper type not found') } : {}),
 });
 const CATEGORY: MasterSpec = {
   path: 'category', right: 'category', one: 'Category', many: 'Categories', table: categories, service: CategoriesService,
-  pick: ['name', 'code', 'allowedPaperTypes'],
+  pick: ['name', 'code', 'allowedPaperTypes', 'sizeDimensions', 'processForm'],
   list: (s, ctx, q) => s.list(ctx, q),
   // The list rows name their paper types by id: each category read for its paper types (the screens' pages are small)
   rows: async (ctx, rows) => rows,
@@ -189,17 +190,39 @@ const ORDER_MODE: MasterSpec = {
   shape: (r) => oldOrderMode(r),
 };
 
-const option = (kind: 'binding' | 'coating' | 'lamination' | 'pesting', one: string, many: string): MasterSpec => ({
-  path: kind, right: kind, one, many, table: processOptions, service: ProcessOptionsService,
-  pick: ['name'],
+/**
+ * A machine's department as the form sends it: its id from the Department master (owner 2026-11-21); an older body's
+ * underDepartment (its name) is found in the master, and one the master has not is refused, never dropped in silence
+ */
+const machineDepartment = async (ctx: Ctx, b: Row) => {
+  if (b.departmentId !== undefined) return { departmentId: b.departmentId ? await platformId(ctx.tx, departments, b.departmentId, 'Department not found') : null };
+  const name = typeof b.underDepartment === 'string' ? b.underDepartment.trim() : '';
+  if (!name) return {};
+  const words = name.toLowerCase().replace(/[-_\s]+/g, ' ');
+  const [d] = await ctx.tx.select({ id: departments.id }).from(departments)
+    .where(and(eq(departments.status, 1), sql`lower(regexp_replace(trim(${departments.name}), '[-_\\s]+', ' ', 'g')) = ${words}`)).limit(1);
+  if (!d) throw new CompatError(400, `Department ${name} is not in Master › Department: choose one from the list`);
+  return { departmentId: d.id };
+};
+
+/** What an option's form sends beyond its name: a coating's plate, a lamination's role, the categories it is for */
+const optionExtras = async (ctx: Ctx, kind: string, b: Row) => ({
+  ...(kind === 'coating' && b.needsPlate !== undefined ? { needsPlate: b.needsPlate === true || b.needsPlate === 'true' } : {}),
+  ...(b.role !== undefined ? { role: (b.role as string | null) || null } : {}),
+  ...(b.categoryIds !== undefined ? { categoryIds: await idsFor(ctx, categories, idsIn(b.categoryIds), 'Category not found') } : {}),
+});
+const option = (kind: ProcessOptionKind, one: string, many: string, path: string = kind): MasterSpec => ({
+  path, right: kind, one, many, table: processOptions, service: ProcessOptionsService,
+  // The order form's preload (pick right only): what it offers each option for, and a lamination's role
+  pick: ['name', 'role', 'categoryIds', 'needsPlate'],
   list: (s, ctx, q) => s.list(ctx, { ...q, kind }),
   get: async (s, ctx, id) => {
     const o = await s.get(ctx, id);
     if (o.kind !== kind) throw new CompatError(404, `${one} not found`);
     return o;
   },
-  create: (s, ctx, b) => s.create(ctx, { kind, name: b.name, ...(kind === 'coating' && b.needsPlate !== undefined ? { needsPlate: b.needsPlate === true || b.needsPlate === 'true' } : {}) }),
-  update: (s, ctx, id, b, reason) => s.update(ctx, id, { ...(b.name !== undefined ? { name: b.name } : {}), ...(kind === 'coating' && b.needsPlate !== undefined ? { needsPlate: b.needsPlate === true || b.needsPlate === 'true' } : {}), reason }),
+  create: async (s, ctx, b) => s.create(ctx, { kind, name: b.name, ...(await optionExtras(ctx, kind, b)) }),
+  update: async (s, ctx, id, b, reason) => s.update(ctx, id, { ...(b.name !== undefined ? { name: b.name } : {}), ...(await optionExtras(ctx, kind, b)), reason }),
   setStatus: (s, ctx, id, st, reason) => s.setStatus(ctx, id, st, reason),
   shape: (r) => oldOption(r),
 });
@@ -268,12 +291,13 @@ const PRODUCT: MasterSpec = {
 
 const MACHINE: MasterSpec = {
   path: 'machine', right: 'machine', one: 'Machine', many: 'Machines', table: machines, service: MachinesService,
-  pick: ['machineName', 'machineIdentifier'],
+  // Its processes and place: a form choosing a press (a plate's printing machine) offers those that do it
+  pick: ['machineName', 'machineIdentifier', 'operationKinds', 'placeKind'],
   list: (s, ctx, q) => s.list(ctx, q), get: (s, ctx, id) => s.get(ctx, id),
   // A press at a job worker is chosen on the Job Sheet too; the others list real machines only
   extra: async (_ctx, query) => (query.withOutside ? {} : { realOnly: true }),
-  create: (s, ctx, b) => s.create(ctx, machineInput(b)),
-  update: (s, ctx, id, b, reason) => s.update(ctx, id, { ...machineInput(b), reason }),
+  create: async (s, ctx, b) => s.create(ctx, { ...machineInput(b), ...(await machineDepartment(ctx, b)) }),
+  update: async (s, ctx, id, b, reason) => s.update(ctx, id, { ...machineInput(b), ...(await machineDepartment(ctx, b)), reason }),
   setStatus: (s, ctx, id, st, reason) => s.setStatus(ctx, id, st, reason),
   shape: (r) => oldMachine(r),
 };
@@ -316,6 +340,14 @@ const tool = (path: ToolPath, right: string, one: string, many: string): MasterS
 const SPECS = [
   PAPER_TYPE, CATEGORY, ORDER_MODE, CLIENT, PRODUCT, MACHINE,
   option('binding', 'Binding', 'Bindings'), option('coating', 'Coating', 'Coatings'), option('lamination', 'Lamination', 'Laminations'), option('pesting', 'Pesting', 'Pestings'),
+  // Owner 2026-11-21: the emboss types an SOB chooses (not /emboss: that is the Emboss step's)
+  option('emboss_type', 'Emboss type', 'Emboss types', 'emboss-type'),
+  // The foils an SOB's side names (silver, golden …: were written in the form)
+  option('foil_type', 'Foil type', 'Foil types', 'foil-type'),
+  // The box styles an SOB and a product name, and the ArtWork's NVZ areas (were lists in the code)
+  option('box_style', 'Box style', 'Box styles', 'box-style'), option('nvz', 'NVZ area', 'NVZ areas', 'nvz-area'),
+  // A label SOB's type (Normal / Sticker: was a list in the form)
+  option('label_type', 'Label type', 'Label types', 'label-type'),
   tool('offset-die', 'offsetDie', 'Offset die', 'Offset dies'), tool('emboss-block', 'embossBlock', 'Emboss Block', 'Emboss Blocks'), tool('foils-block', 'foilsBlock', 'Foils Block', 'Foils Blocks'),
 ];
 

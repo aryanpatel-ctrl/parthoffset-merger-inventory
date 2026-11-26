@@ -1,6 +1,8 @@
 import _ from "../../../utils/lodashLite";
+import { isDesignerUser, useDesignerChoice } from "../../../shared/roleRules";
 import { useEffect, useState, useMemo, useRef } from "react";
 import { useFormState } from "../../../hooks/useFormState.jsx";
+import useReasons from "../../../hooks/useReasons";
 import { useMultipleDropdowns } from "../../../hooks/useDropdownData";
 import { useFormData } from "../../../hooks/useFormData";
 import { useFormSubmit } from "../../../hooks/useFormSubmit";
@@ -111,14 +113,18 @@ export default function PrintingPlateForm({ id: propId, isReadOnly = false, init
     showSuccess("Success", "Vendor created successfully");
   };
 
+  // Owner 2026-11-21: designers as the server marks them; a designer without designer_chooseAny chooses only themselves
+
+  const chooseAnyDesigner = useDesignerChoice();
+
   // Filter users to only designers
   const users = useMemo(() => {
-    const allDesigners = allUsers.filter((u) => u.roles?.some((r) => r.roleName === "Designer"));
-    if (!isReadOnly && user && user.roles?.some((r) => r.roleName === "Designer")) {
+    const allDesigners = allUsers.filter(isDesignerUser);
+    if (!isReadOnly && user && !chooseAnyDesigner && allUsers.some((u) => u.isDesigner && u._id === user._id)) {
       return allDesigners.filter((u) => u._id === user._id || u.name === user.name);
     }
     return allDesigners;
-  }, [allUsers, user, isReadOnly]);
+  }, [allUsers, user, isReadOnly, chooseAnyDesigner]);
 
   const colorCodes = ["c", "m", "y", "k", "pantone"];
 
@@ -185,18 +191,11 @@ export default function PrintingPlateForm({ id: propId, isReadOnly = false, init
     status: "1",
   });
 
-  const EXTRA_PLATE_REASON_OPTIONS = [
-    { value: "Vendor Mistake", label: "Vendor Mistake" },
-    { value: "Manufacturing Defect", label: "Manufacturing Defect" },
-    { value: "Separation Problem", label: "Separation Problem" },
-    { value: "Wrong Gripper", label: "Wrong Gripper" },
-    { value: "Wrong Artwork", label: "Wrong Artwork" },
-    {
-      value: "Artwork Not Match With the Approval",
-      label: "Artwork Not Match With the Approval",
-    },
-    { value: "Other", label: "Other" },
-  ];
+  // Why an extra plate: Master › Reasons › Extra plate (owner 2026-11-21: never typed here); one that needs a note
+  // ("Other") is kept as "<words>: <note>"
+  const extraPlateReasons = useReasons("extra_plate", { document: "printingPlate" });
+  const EXTRA_PLATE_REASON_OPTIONS = extraPlateReasons.options;
+  const plateNoteNeeded = (r) => !!extraPlateReasons.find(r)?.needsNote;
 
   // Helper to parse stored reason string into selected options array and custom 'Other' text
   const parseColorReason = (rawReason = "") => {
@@ -204,11 +203,12 @@ export default function PrintingPlateForm({ id: propId, isReadOnly = false, init
     const parts = String(rawReason).split(", ").filter(Boolean);
     let otherText = "";
     const selected = parts.map((p) => {
-      if (p.startsWith("Other: ")) {
-        otherText = p.replace("Other: ", "").trim();
-        return "Other";
+      // "<words>: <note>" of a reason that needs a note
+      const at = p.indexOf(": ");
+      if (at > 0 && plateNoteNeeded(p.slice(0, at))) {
+        otherText = p.slice(at + 2).trim();
+        return p.slice(0, at);
       }
-      if (p === "Other") return "Other";
       return p;
     });
     return { selected, otherText };
@@ -219,8 +219,8 @@ export default function PrintingPlateForm({ id: propId, isReadOnly = false, init
     if (!Array.isArray(selected) || selected.length === 0) return "";
     return selected
       .map((item) => {
-        if (item === "Other") {
-          return otherText?.trim() ? `Other: ${otherText.trim()}` : "Other";
+        if (plateNoteNeeded(item)) {
+          return otherText?.trim() ? `${item}: ${otherText.trim()}` : item;
         }
         return item;
       })
@@ -372,7 +372,8 @@ export default function PrintingPlateForm({ id: propId, isReadOnly = false, init
 
 
   const printingMachines = useMemo(() => {
-    return machines.filter((m) => m.machineType?.toLowerCase() === "printing machine");
+    // Owner 2026-11-21: the machines that run printing (the Machine master's processes), never a typed machine type
+    return machines.filter((m) => (m.operationKinds || []).includes("printing"));
   }, [machines]);
 
   const calculatePlates = (side) => {
@@ -465,7 +466,7 @@ export default function PrintingPlateForm({ id: propId, isReadOnly = false, init
   };
 
   const selectedMachineObj = useMemo(() => {
-    return machines.find(m => m.machineName === printingPlate.printingPlateMachine);
+    return machines.find(m => m._id === printingPlate.printingPlateMachine || m.machineName === printingPlate.printingPlateMachine);
   }, [machines, printingPlate.printingPlateMachine]);
 
   const plateSizeDisplay = useMemo(() => {
@@ -598,7 +599,8 @@ export default function PrintingPlateForm({ id: propId, isReadOnly = false, init
             : typeof data.vendorName === "string"
               ? data.vendorName
               : "",
-        printingPlateMachine: data.printingPlateMachine || "",
+        // Its machine by id (a save never loses it: the name was sent where the id is read)
+        printingPlateMachine: data.printingPlateMachineId || data.printingPlateMachine || "",
         date: formatForInput(data.date),
         printingPlateStatus: data.printingPlateStatus || "pending",
         printingFrontSide: aggregatedFront,
@@ -1157,7 +1159,7 @@ export default function PrintingPlateForm({ id: propId, isReadOnly = false, init
         ...prev,
         vendorName: resVendorId || prev.vendorName,
         vendorLabel: resVendorLabel || prev.vendorLabel,
-        printingPlateMachine: res.data?.printingPlateMachine || prev.printingPlateMachine,
+        printingPlateMachine: res.data?.printingPlateMachineId || prev.printingPlateMachine,
         printingPlateStatus: res.data?.printingPlateStatus || prev.printingPlateStatus,
         plateStatus: res.data?.plateStatus || prev.plateStatus,
         sendPlate: res.data?.sendPlate || prev.sendPlate,
@@ -1302,7 +1304,7 @@ export default function PrintingPlateForm({ id: propId, isReadOnly = false, init
                 style={{ height: "1.2rem", fontSize: "0.75rem" }}
               >
                 {printingMachines.map((m) => (
-                  <option key={m._id} value={m.machineName}>
+                  <option key={m._id} value={m._id}>
                     {m.machineName}
                   </option>
                 ))}
@@ -2066,6 +2068,7 @@ export default function PrintingPlateForm({ id: propId, isReadOnly = false, init
                                             isReadOnly={isReadOnly}
                                             otherValue={currentOtherVal}
                                             otherPlaceholder="Type reason..."
+                                            isOtherOption={plateNoteNeeded}
                                             onOtherValueChange={(val) => {
                                               setPrintingPlate((prev) => {
                                                 const nextOtherReasons = {
@@ -2091,7 +2094,7 @@ export default function PrintingPlateForm({ id: propId, isReadOnly = false, init
                                             }}
                                             onChange={(newSelected) => {
                                               setPrintingPlate((prev) => {
-                                                const hasOther = (newSelected || []).includes("Other");
+                                                const hasOther = (newSelected || []).some(plateNoteNeeded);
                                                 const nextOtherVal = hasOther ? currentOtherVal : "";
                                                 const nextReasonStr = formatColorReason(newSelected, nextOtherVal);
                                                 return {
@@ -2276,6 +2279,7 @@ export default function PrintingPlateForm({ id: propId, isReadOnly = false, init
                                             isReadOnly={isReadOnly}
                                             otherValue={currentOtherVal}
                                             otherPlaceholder="Type reason..."
+                                            isOtherOption={plateNoteNeeded}
                                             onOtherValueChange={(val) => {
                                               setPrintingPlate((prev) => {
                                                 const nextOtherReasons = {
@@ -2301,7 +2305,7 @@ export default function PrintingPlateForm({ id: propId, isReadOnly = false, init
                                             }}
                                             onChange={(newSelected) => {
                                               setPrintingPlate((prev) => {
-                                                const hasOther = (newSelected || []).includes("Other");
+                                                const hasOther = (newSelected || []).some(plateNoteNeeded);
                                                 const nextOtherVal = hasOther ? currentOtherVal : "";
                                                 const nextReasonStr = formatColorReason(newSelected, nextOtherVal);
                                                 return {

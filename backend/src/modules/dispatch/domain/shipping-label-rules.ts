@@ -7,11 +7,24 @@ import { optionalText } from '../../../common/fields';
  * (bundles per shipper) both or neither, each at least 1; with both, the shippers are worked out from the quantity
  * (a part-filled last shipper kept separate, or its pieces added to the last full one: say which when the quantity
  * is not a whole number of shippers) and each box shows its own quantity and packing. The layout the PDF prints:
- * 95 × 67 mm labels, 2 × 4 on an A4 page.
+ * the setting dispatch.label_layout (95 × 67 mm labels, 2 × 4 on an A4 page to start).
  */
 export const PARTIAL_HANDLING = ['separate', 'add_to_last'] as const;
 export type PartialHandling = (typeof PARTIAL_HANDLING)[number];
 export const LABEL_LAYOUT = { page: 'A4', columns: 2, rows: 4, perPage: 8, labelWidthMm: 95, labelHeightMm: 67, gapMm: 5 } as const;
+/** The setting (owner 2026-11-22: the sheet was typed): labels across and down an A4 page, their size and the gap */
+export const LABEL_LAYOUT_SETTING = 'dispatch.label_layout';
+export interface LabelLayoutSetting { columns: number; rows: number; labelWidthMm: number; labelHeightMm: number; gapMm: number }
+export type LabelLayout = LabelLayoutSetting & { page: 'A4'; perPage: number };
+export const A4_MM = { width: 210, height: 297 };
+/** A layout that fits on an A4 page (the grid and its gaps) */
+export const fitsA4 = (l: LabelLayoutSetting) =>
+  l.columns * l.labelWidthMm + (l.columns - 1) * l.gapMm <= A4_MM.width && l.rows * l.labelHeightMm + (l.rows - 1) * l.gapMm <= A4_MM.height;
+/** The layout the PDF prints: the setting's, else the starting one */
+export const labelLayoutOf = (l: LabelLayoutSetting | null | undefined): LabelLayout => {
+  const v = l && fitsA4(l) ? l : LABEL_LAYOUT;
+  return { page: 'A4', columns: v.columns, rows: v.rows, labelWidthMm: v.labelWidthMm, labelHeightMm: v.labelHeightMm, gapMm: v.gapMm, perPage: v.columns * v.rows };
+};
 
 export interface LabelInput {
   companyName?: unknown; senderCompanyName?: unknown; contact?: unknown; productName?: unknown; packing?: unknown; quantity?: unknown;

@@ -27,6 +27,8 @@ export const DEFAULT_ETC_DAYS = 15;
 export const DISPATCH_TYPE = 'DSP';
 export const DISPATCH_NOT_BUILT = 'Dispatch is not built yet: the order waits here until a dispatch document (DSP) exists';
 export const AT_RISK_DAYS = 2;
+/** The setting (owner 2026-11-22: was the typed 2): an order this many days or fewer from its due date is At Risk */
+export const AT_RISK_SETTING = 'reports.at_risk_days';
 export type ProgressStatus = 'On Track' | 'At Risk' | 'Overdue' | 'Done';
 
 const DAY = 864e5;
@@ -45,14 +47,19 @@ export const stageOfInput = (value: unknown): StageStep | null => {
 };
 
 /** The order's timing: its age, due date, days left to it (0: due today) and status */
-export const timingOf = (f: { orderDate: string; etcDays: number | null | undefined; today: string; doneOn?: string | null }) => {
-  const etcDays = f.etcDays && f.etcDays > 0 ? f.etcDays : DEFAULT_ETC_DAYS;
+export const timingOf = (
+  f: { orderDate: string; etcDays: number | null | undefined; today: string; doneOn?: string | null },
+  // The factory's: an order's days to deliver when it has none (orders.default_days_to_deliver), the At Risk days
+  rules: { etcDays?: number; atRiskDays?: number } = {},
+) => {
+  const atRisk = rules.atRiskDays ?? AT_RISK_DAYS;
+  const etcDays = f.etcDays && f.etcDays > 0 ? f.etcDays : rules.etcDays ?? DEFAULT_ETC_DAYS;
   const ageDays = daysCounted(f.orderDate, f.doneOn ?? f.today);
   const dueDate = addDays(f.orderDate, etcDays);
   let status: ProgressStatus;
   if (f.doneOn) status = 'Done';
   else if (ageDays > etcDays) status = 'Overdue';
-  else if (etcDays - ageDays <= AT_RISK_DAYS) status = 'At Risk';
+  else if (etcDays - ageDays <= atRisk) status = 'At Risk';
   else status = 'On Track';
   return { etcDays, ageDays, dueDate, daysLeft: daysBetween(f.today, dueDate), status };
 };

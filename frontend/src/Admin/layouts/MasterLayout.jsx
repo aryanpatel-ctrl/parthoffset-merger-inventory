@@ -21,6 +21,7 @@ import { PageLoader } from "../utils/lazyLoad.jsx";
 import ErrorBoundary from "../../components/feedback/ErrorBoundary";
 import { NavProgress } from "../navigation/NavigationPending";
 import { useScrollMemory } from "../navigation/scrollMemory";
+import useCompanyProfile from "../../hooks/useCompanyProfile";
 
 /**
  * The page area. Navigations are transitions (React Router), so while the next page's code loads
@@ -61,6 +62,8 @@ function PageArea() {
 // No props from above: a navigation re-renders only what reads the location (page area,
 // breadcrumb, sidebar items), not the whole shell
 export const MasterLayout = memo(function MasterLayout() {
+  // The company's profile once at start: its time zone is every screen's "today" (utils/companyTime; owner 2026-11-22)
+  useCompanyProfile();
   const columnWidth = useBreakpointValue({ base: "50px", md: "200px" });
   // The mobile drawer copy of the sidebar is only mounted below md (desktop uses the grid sidebar)
   const isBelowMd = useBreakpointValue({ base: true, md: false }, { ssr: false });

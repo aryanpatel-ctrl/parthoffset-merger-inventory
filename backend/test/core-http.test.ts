@@ -82,7 +82,7 @@ test('settings: read with settings_read (the current app\'s inventorySettings_re
 
 test("the forms' own settings (owner decision 2026-10-31): anyone signed in reads them, for a company or plant; every other setting needs settings_read", async () => {
   // A fixed list: a setting is opened by a decision, never by being defined
-  expect(FORM_SETTINGS).toEqual(['orders.max_days_back', 'mr.advance_purchase_purpose_required', 'production.max_over_order', 'stock.open_months_back', 'stock.gst_input_credit', 'stock.value_includes_po_charges',
+  expect(FORM_SETTINGS).toEqual(['orders.max_days_back', 'orders.po_max_months_back', 'orders.default_days_to_deliver', 'orders.batch_validity_months', 'orders.batch_mfg_months_back', 'mr.advance_purchase_purpose_required', 'production.max_over_order', 'stock.open_months_back', 'stock.gst_input_credit', 'stock.value_includes_po_charges',
     'receiving.over_receipt_percent', 'masters.time_zone']);
   const as = (token: string) => (path: string) => http().get(`/admin${path}`).set('Authorization', `Bearer ${token}`);
   const company = (await http().post('/admin/org/companies').set('Authorization', `Bearer ${admin}`).send({ code: 'BETA', name: 'Beta Boxes' })).body.data;
@@ -93,7 +93,8 @@ test("the forms' own settings (owner decision 2026-10-31): anyone signed in read
   // The clerk holds no right at all: all of them at once, or one, as GET /admin/settings/:key answers
   const all = await as(clerk)(`/form-settings?plantId=${plant.id}`);
   expect([all.status, all.body.message, all.body.data]).toEqual([200, 'Form settings', {
-    'orders.max_days_back': { value: 3, from: 'tenant' }, 'mr.advance_purchase_purpose_required': { value: false, from: 'plant' }, 'production.max_over_order': { value: 5000, from: 'default' },
+    'orders.max_days_back': { value: 3, from: 'tenant' }, 'orders.po_max_months_back': { value: 3, from: 'default' }, 'orders.default_days_to_deliver': { value: 15, from: 'default' },
+    'orders.batch_validity_months': { value: [12, 18, 24, 30, 36], from: 'default' }, 'orders.batch_mfg_months_back': { value: 3, from: 'default' }, 'mr.advance_purchase_purpose_required': { value: false, from: 'plant' }, 'production.max_over_order': { value: 5000, from: 'default' },
     'stock.open_months_back': { value: 1, from: 'default' }, 'stock.gst_input_credit': { value: true, from: 'default' }, 'stock.value_includes_po_charges': { value: true, from: 'default' },
     'receiving.over_receipt_percent': { value: 0, from: 'default' }, 'masters.time_zone': { value: 'Asia/Kolkata', from: 'default' },
   }]);

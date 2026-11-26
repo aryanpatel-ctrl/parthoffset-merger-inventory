@@ -12,10 +12,11 @@ import {
 import { FiGitBranch, FiPlus, FiFileText, FiDollarSign, FiCheck, FiX, FiMail, FiAlertTriangle, FiBell, FiClock, FiLink, FiEye, FiUserMinus, FiUserPlus, FiEdit3, FiMessageCircle, FiRepeat, FiTruck } from "react-icons/fi";
 import { viewUrlOf } from "../utils/docLifecycle";
 import { apiClient } from "../../../api/client";
+import { companyTimeZone, zoneLabel } from "../../../utils/companyTime";
 
 // All times are shown in Indian Standard Time, whatever the browser's time zone
-const IST_FORMAT = new Intl.DateTimeFormat("en-IN", {
-  timeZone: "Asia/Kolkata",
+const IST_FORMAT = () => new Intl.DateTimeFormat("en-IN", {
+  timeZone: companyTimeZone(),
   day: "2-digit",
   month: "short",
   year: "numeric",
@@ -23,7 +24,7 @@ const IST_FORMAT = new Intl.DateTimeFormat("en-IN", {
   minute: "2-digit",
   hour12: true,
 });
-const formatIST = (iso) => (iso ? `${IST_FORMAT.format(new Date(iso))} IST` : "");
+const formatIST = (iso) => (iso ? `${IST_FORMAT().format(new Date(iso))} ${zoneLabel()}` : "");
 
 const relativeTime = (iso, now) => {
   if (!iso) return "";

@@ -65,11 +65,12 @@ test("the existing Supplier Terms screen saves an item's terms to the real table
   await seed.seedOrderMasters();
   await page.goto("/admin/inventory/supplier-terms");
   await page.getByRole("button", { name: "Add terms" }).click();
-  const form = page.locator("div").filter({ has: page.getByText("Item name", { exact: true }) }).last();
   await page.locator("select").first().selectOption({ index: 1 });
-  await page.locator("select").nth(1).selectOption("ink");
-  await page.locator("label").filter({ hasText: "Item name" }).locator("..").getByRole("textbox").fill("Process Cyan");
-  await expect(form).toBeVisible();
+  // The item from the item master (owner 2026-11-21: never typed), its unit from the item's own
+  await page.getByLabel("Type", { exact: true }).selectOption("ink");
+  const item = page.getByLabel("Item", { exact: true });
+  await expect(item.locator("option", { hasText: "Process Cyan" })).toHaveCount(1, { timeout: 30_000 });
+  await item.selectOption({ label: "Process Cyan" });
   await page.locator("label").filter({ hasText: "MOQ" }).locator("..").locator("input").fill("400");
   await page.locator("label").filter({ hasText: "Pack size" }).locator("..").locator("input").fill("200");
   await page.getByRole("button", { name: "Save" }).click();

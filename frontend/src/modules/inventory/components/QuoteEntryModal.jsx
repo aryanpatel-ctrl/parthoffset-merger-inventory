@@ -2,6 +2,7 @@
  * QuoteEntryModal Component
  * Modal for entering supplier quote details for an RFQ
  */
+import useCompanyProfile from "../../../hooks/useCompanyProfile";
 import { useState, useEffect, Fragment } from "react";
 import {
   Modal,
@@ -44,8 +45,10 @@ import { inStockWords } from "../../../shared/doc/format";
 import { useQuery } from "@tanstack/react-query";
 import { inventorySettingsService } from "../../../api/services/inventoryModule.service";
 import { calculateDocument } from "../utils/gstEngine";
-import { isInterStateSupplier } from "../utils/poCalc";
+import { companyStateOf, isInterStateSupplier } from "../utils/poCalc";
 import useInventoryEnums from "../hooks/useInventoryEnums";
+import { defaultGst } from "../utils/gstEngine";
+import { useFormDefaults } from "../../../hooks/useFormDefaults";
 
 const idOf = (v) => (v && typeof v === "object" ? v._id : v) || null;
 
@@ -70,6 +73,8 @@ export default function QuoteEntryModal({
   paymentTerms = "", // The RFQ's payment terms: every quote is on them (shown, not chosen)
 }) {
   const { gstOptions, labelOf } = useInventoryEnums();
+  // A line's days to deliver until the supplier says: the factory's usual (owner 2026-11-22: was a typed 7)
+  const leadDays = useFormDefaults()?.leadDays ?? "";
 
   const isEditing = !!editingQuote;
   // Same GST options as the server (round_off_gst_values) and the supplier's state (IGST or CGST + SGST)
@@ -79,9 +84,11 @@ export default function QuoteEntryModal({
   // first, so for a new quotation the figures are an estimate until it is saved
   const basis = editingQuote?.taxBasis?.at ? editingQuote.taxBasis : null;
   const gstEstimate = !basis;
+  // Our GST state from the company master (owner 2026-11-21)
+  const companyState = companyStateOf(useCompanyProfile());
   const roundOff = basis ? !!basis.roundOff : !!gstSettings.data?.data?.roundOff;
   const chargesGst = basis ? basis.chargesGst !== false : !["unregistered", "composition", "overseas"].includes(supplier?.gstRegistrationType);
-  const isInterState = basis ? !!basis.isInterState : supplier?.gstRegistrationType === "sez" || (supplier?.gstRegistrationType !== "overseas" && isInterStateSupplier(supplier));
+  const isInterState = basis ? !!basis.isInterState : supplier?.gstRegistrationType === "sez" || (supplier?.gstRegistrationType !== "overseas" && isInterStateSupplier(supplier, {}, companyState));
   const priceQuote = (data) => calculateDocument({
     items: (data.items || []).map((item) => ({
       quantity: item.isAvailable === false ? 0 : item.quotedQty,
@@ -138,11 +145,11 @@ export default function QuoteEntryModal({
               stockUom: rfqItem.stockUom,
               conversionFactor: rfqItem.conversionFactor,
               rate: item.rate || 0,
-              gstPercent: item.gstPercent ?? 18,
+              gstPercent: item.gstPercent ?? defaultGst(),
               amount: item.amount || 0,
               gstAmount: item.gstAmount || 0,
               totalAmount: item.totalAmount || 0,
-              deliveryDays: item.deliveryDays || 7,
+              deliveryDays: item.deliveryDays || leadDays,
               isAvailable: item.isAvailable !== false,
               remarks: item.remarks || "",
               // Requested specs (from RFQ)
@@ -181,11 +188,11 @@ export default function QuoteEntryModal({
             stockUom: item.stockUom,
             conversionFactor: item.conversionFactor,
             rate: 0,
-            gstPercent: 18, // Default GST
+            gstPercent: defaultGst(), // the company's default GST (its setting)
             amount: 0,
             gstAmount: 0,
             totalAmount: 0,
-            deliveryDays: 7,
+            deliveryDays: leadDays, // the factory's usual days (setting stock.default_lead_days)
             isAvailable: true,
             remarks: "",
             // Requested specs (from RFQ)
@@ -208,7 +215,17 @@ export default function QuoteEntryModal({
   const updateItemAmount = (index, field, value) => {
     setQuoteData((prev) => {
       const updatedItems = [...prev.items];
-      updatedItems[index] = { ...updatedItems[index], [field]: value };
+      updatedItems[index] = { ...updatedItems[index], [field]: value, ...(field === "rate" ? { rateFromSibling: false } : {}) };
+      // The same item asked for several jobs (an RFQ of several MRs): its rate and GST go to its other lines not typed yet
+      // (2026-11-26: the supplier quotes one paper once; the lines stay apart only for each job's pegging)
+      if (field === "rate" || field === "gstPercent") {
+        const me = updatedItems[index];
+        updatedItems.forEach((it, i) => {
+          if (i === index || it.itemName !== me.itemName || it.unit !== me.unit) return;
+          if (field === "rate" && Number(it.rate) > 0 && it.rateFromSibling !== true) return;
+          updatedItems[i] = { ...it, [field]: value, ...(field === "rate" ? { rateFromSibling: true } : {}) };
+        });
+      }
 
       // Line amounts: the whole quote through the GST engine (GST is rounded on the total and split over the lines)
       const money = priceQuote({ ...prev, items: updatedItems });
@@ -279,7 +296,7 @@ export default function QuoteEntryModal({
         quotedQty: parseFloat(item.quotedQty) || 0,
         unit: item.unit,
         rate: parseFloat(item.rate) || 0,
-        gstPercent: Number.isFinite(parseFloat(item.gstPercent)) ? parseFloat(item.gstPercent) : 18,
+        gstPercent: Number.isFinite(parseFloat(item.gstPercent)) ? parseFloat(item.gstPercent) : defaultGst(),
         amount: item.amount,
         gstAmount: item.gstAmount,
         totalAmount: item.totalAmount,

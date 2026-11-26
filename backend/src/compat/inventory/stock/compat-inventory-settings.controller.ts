@@ -1,8 +1,15 @@
+import { CLIENT_MAX_FACTORIES } from '../../../modules/masters/domain/parties';
+import { AGING_LIMITS, agingBucketsOf } from '../../../modules/reports/domain/stock-report-rules';
+import { DEFAULT_PAYMENT_TERMS, QUOTE_VALIDITY_DAYS } from '../../../modules/purchasing/domain/payment-terms';
+import { DEFAULT_LEAD_DAYS } from '../../../modules/stock/domain/reorder-rules';
+import { DISPATCH_ORDERS_FROM, OVER_DELIVERY_PCT } from '../../../modules/dispatch/dispatch.service';
+import { BATCH_MFG_MONTHS_BACK, BATCH_VALIDITY_MONTHS, ORDER_DEFAULT_DAYS, ORDER_MAX_DAYS_BACK, ORDER_PO_MONTHS_BACK } from '../../../modules/sales/orders.service';
+import { DEFAULT_GST } from '../../../modules/purchasing/domain/direct-po-rules';
 import { Body, Get, Put, Query } from '@nestjs/common';
 import { and, asc, eq, inArray } from 'drizzle-orm';
 import { assertCan, can, Principal } from '../../../core/authz/authz';
 import { Ctx, DbService } from '../../../db/db.service';
-import { items, plants, storageLocations } from '../../../db/schema';
+import { companies, items, plants, storageLocations } from '../../../db/schema';
 import { Auth, RequirePermission, SignedIn } from '../../../modules/auth/auth.guard';
 import { scopeOfAny } from '../../../core/authz/data-scope';
 import { INVENTORY_REPORT_READ, StockReportQuery, StockReportsService } from '../../../modules/reports/stock-reports.service';
@@ -14,7 +21,10 @@ import { PROCESS_INKS } from '../../../modules/production/production-types';
 import { OVER_RECEIPT_PERCENT } from '../../../modules/receiving/grn.service';
 import { lotIdOf } from './lot-id';
 import { inventoryEnums } from './old-enums';
+import { activeReasonsOf, ReasonView } from '../../../modules/masters/reason-views';
+import { MADE_BY_THE_PLATFORM } from '../../../modules/stock/domain/mr-rules';
 import { grnRejectReasons } from '../../../modules/receiving/grn-reject-views';
+import { LETTERHEAD } from '../../../integration/integration-settings';
 
 /** The current app's own-work rights' words (core/utils/hasPermission OWN_RIGHTS); the platform's right for each below */
 const OWN_RIGHT_LABELS = { mr: 'Approve own MR', quotationReview: 'Review own quotation', qc: 'QC own receipt', adjustment: 'Approve own adjustment' };
@@ -46,6 +56,30 @@ export class CompatInventorySettingsController {
     return oldOk('GST settings', { roundOff: false, overReceiptTolerance });
   }
 
+  /**
+   * Our company as the screens show and compute it (owner 2026-11-21: never a name, state or address typed in a screen):
+   * its name, legal name, GSTIN and GST state code (the code, else the GSTIN's first two digits), and its letterhead's
+   * address, phone and email (Settings › company letterhead). The GST state decides IGST against CGST + SGST
+   */
+  @Get('company')
+  @SignedIn()
+  async company(@Auth() who: Principal) {
+    return oldOk('Company', await read(this.db, who, async (ctx) => {
+      const org = await defaultOrg(ctx).catch(() => null);
+      if (!org) return null;
+      const [c] = await ctx.tx.select().from(companies).where(eq(companies.id, org.companyId)).limit(1);
+      const [p] = await ctx.tx.select({ address: plants.address }).from(plants).where(eq(plants.id, org.plantId)).limit(1);
+      const { value } = await this.settings.get<{ address?: string; phone?: string; email?: string; website?: string; logoUrl?: string }>(ctx, LETTERHEAD, { companyId: org.companyId });
+      return {
+        name: c.name, legalName: c.legalName ?? c.name, gstin: c.gstin ?? null,
+        stateCode: c.stateCode || (c.gstin && /^\d{2}/.test(c.gstin) ? c.gstin.slice(0, 2) : null),
+        address: value?.address || p?.address || null, phone: value?.phone || null, email: value?.email || null, website: value?.website || null,
+        // Owner 2026-11-22: every screen's "today" and time label, and the logo on the prints (were typed in the screens)
+        timeZone: c.timeZone ?? null, logoUrl: value?.logoUrl || null,
+      };
+    }));
+  }
+
   @Get('approval-rules')
   @SignedIn()
   async approvalRules(@Auth() who: Principal) {
@@ -60,12 +94,67 @@ export class CompatInventorySettingsController {
     });
   }
 
+  /**
+   * The order form's own settings (owner 2026-11-22: were typed in the form): how many days back an order may be
+   * dated, how many months back its PO, and a new order's days to deliver; anyone signed in, as the form needs them
+   */
+  @Get('order-form')
+  @SignedIn()
+  async orderForm(@Auth() who: Principal) {
+    return oldOk('Order form settings', await read(this.db, who, async (ctx) => {
+      const org = await defaultOrg(ctx).catch(() => null);
+      const at = org ? { companyId: org.companyId, plantId: org.plantId } : {};
+      const [company] = org ? await ctx.tx.select({ timeZone: companies.timeZone }).from(companies).where(eq(companies.id, org.companyId)).limit(1) : [];
+      return {
+        maxDaysBack: (await this.settings.get<number>(ctx, ORDER_MAX_DAYS_BACK, at)).value,
+        poMonthsBack: (await this.settings.get<number>(ctx, ORDER_PO_MONTHS_BACK, at)).value,
+        defaultDaysToDeliver: (await this.settings.get<number>(ctx, ORDER_DEFAULT_DAYS, at)).value,
+        // The batch forms: validity months offered, how far back a batch may be made
+        batchValidityMonths: (await this.settings.get<number[]>(ctx, BATCH_VALIDITY_MONTHS, at)).value,
+        batchMfgMonthsBack: (await this.settings.get<number>(ctx, BATCH_MFG_MONTHS_BACK, at)).value,
+        // The client form: how many factory addresses (the main factory and its other units)
+        clientMaxFactories: (await this.settings.get<number>(ctx, CLIENT_MAX_FACTORIES)).value,
+        // The dispatch form: the orders it offers are those booked from this day, and how far above ordered a line may go
+        dispatchOrdersFrom: (await this.settings.get<string | null>(ctx, DISPATCH_ORDERS_FROM, at)).value,
+        overDeliveryPct: (await this.settings.get<number | null>(ctx, OVER_DELIVERY_PCT, at)).value,
+        timeZone: company?.timeZone ?? null,
+        // New RFQ / PO / MR defaults (owner 2026-11-22: were typed net_30, 30 and 7 days on the forms)
+        paymentTerms: (await this.settings.get<string>(ctx, DEFAULT_PAYMENT_TERMS, at)).value,
+        quoteValidityDays: (await this.settings.get<number>(ctx, QUOTE_VALIDITY_DAYS, at)).value,
+        leadDays: (await this.settings.get<number>(ctx, DEFAULT_LEAD_DAYS, at)).value,
+      };
+    }));
+  }
+
   @Get('enums')
   @SignedIn()
   async enums(@Auth() who: Principal) {
     // The GRN QC's reject reasons are the tenant's own (Reasons master, kind grn_reject)
-    const reasons = await read(this.db, who, (ctx) => grnRejectReasons(ctx));
-    return oldOk('Inventory enums', { ...inventoryEnums(), rejectionReasons: reasons.active.map((value) => ({ value, label: reasons.labels[value] ?? value })) });
+    // and so are the adjustment, challan variance and MR purpose / extra reasons (owner 2026-11-21: were lists in the code)
+    const { reject, ...lists } = await read(this.db, who, async (ctx) => ({
+      reject: await grnRejectReasons(ctx),
+      adjustmentReasons: await activeReasonsOf(ctx, 'stock_adjustment'),
+      varianceReasons: await activeReasonsOf(ctx, 'grn_variance'),
+      // what a person picks: the ones the platform gives itself (reorder level, order increase) are not offered
+      mrPurposes: (await activeReasonsOf(ctx, 'mr_purpose')).filter((r) => !MADE_BY_THE_PLATFORM.includes(r.code)),
+      supplementaryReasons: (await activeReasonsOf(ctx, 'mr_supplementary')).filter((r) => !MADE_BY_THE_PLATFORM.includes(r.code)),
+    }));
+    const asOptions = (list: ReasonView[]) => list.map((r) => ({ value: r.code, label: r.label, needsNote: r.needsNote }));
+    // The GST % a purchase line takes when neither it nor its item has one (purchasing.default_gst_percent; owner
+    // 2026-11-22: the screens typed 18)
+    const defaultGstPercent = await read(this.db, who, async (ctx) => {
+      const org = await defaultOrg(ctx);
+      return (await this.settings.get<number>(ctx, DEFAULT_GST, { companyId: org.companyId, plantId: org.plantId })).value;
+    });
+    // The stock aging buckets of the tenant's limits (setting reports.stock_aging_limits)
+    const agingBuckets = await read(this.db, who, async (ctx) => agingBucketsOf((await this.settings.get<number[]>(ctx, AGING_LIMITS)).value));
+    return oldOk('Inventory enums', {
+      ...inventoryEnums(),
+      agingBuckets: agingBuckets.map((b) => ({ value: b.key, label: b.label, maxDays: b.maxDays })),
+      rejectionReasons: reject.active.map((value) => ({ value, label: reject.labels[value] ?? value, needsNote: reject.needsNote.has(value) })),
+      ...Object.fromEntries(Object.entries(lists).map(([key, list]) => [key, asOptions(list)])),
+      defaultGstPercent,
+    });
   }
 
   /** The plant the page is about: the one asked, else the main plant */

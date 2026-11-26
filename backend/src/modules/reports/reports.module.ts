@@ -1,3 +1,5 @@
+import { AT_RISK_DAYS, AT_RISK_SETTING } from './domain/progress-rules';
+import { AGING_LIMITS, DEFAULT_AGING_LIMITS } from './domain/stock-report-rules';
 import { Module, OnModuleInit } from '@nestjs/common';
 import { z } from 'zod';
 import { SettingsService } from '../../core/settings/settings.service';
@@ -33,6 +35,12 @@ export class ReportsModule implements OnModuleInit {
     this.settings.define({
       key: AGING_RETEST_DAYS, label: 'Stock aging flags lots without an expiry date older than this many days for a retest (0: never)',
       schema: z.number().int().min(0).max(3650), default: 0, scopes: ['tenant', 'company'],
+    });
+    this.settings.define({ key: AT_RISK_SETTING, label: 'Product progress: an order this many days or fewer from its due date is At Risk', schema: z.number().int().min(0).max(60), default: AT_RISK_DAYS, scopes: ['tenant'] });
+    // Owner 2026-11-22: the buckets were typed (ERPNext's Stock Ageing: ranges chosen)
+    this.settings.define({
+      key: AGING_LIMITS, label: 'Stock aging buckets: the upper limit of each in days (30, 60, 90, 180 gives 0–30 … over 180)',
+      schema: z.array(z.number().int().min(1).max(3650)).min(1).max(8), default: DEFAULT_AGING_LIMITS, scopes: ['tenant'],
     });
   }
 }

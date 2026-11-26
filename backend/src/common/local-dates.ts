@@ -1,5 +1,11 @@
 /** Local dates in a company's time zone (masters.time_zone, India: Asia/Kolkata): today there, and the end of a day there */
 
+/**
+ * The time zone a company starts with (the masters.time_zone setting's and the companies.time_zone column's default),
+ * and the one used only where no company's zone can be read (owner 2026-11-22: typed in one place, not in every file)
+ */
+export const DEFAULT_TIME_ZONE = 'Asia/Kolkata';
+
 /** Today's date in the time zone, 'YYYY-MM-DD' */
 export const localToday = (timeZone: string, now = new Date()): string => new Intl.DateTimeFormat('en-CA', { timeZone, year: 'numeric', month: '2-digit', day: '2-digit' }).format(now);
 

@@ -1,4 +1,5 @@
 import { useState, useEffect, useMemo, useRef } from "react";
+import { useMayEditCompleted } from "../../../../shared/roleRules";
 import { useLocation } from "react-router-dom";
 import {
   Box,
@@ -39,19 +40,12 @@ import ArtWorkUpdateForm from "./ArtWorkUpdateForm";
 import CancelApprovalModal from "./CancelApprovalModal";
 
 export default function ArtWork() {
-  const { permission, user, isSuperAdmin } = useUser();
+  const { permission } = useUser();
   const location = useLocation();
   const toast = useToast({ position: "top-right" });
 
-  const isAdminOrSuperAdmin = useMemo(() => {
-    if (isSuperAdmin) return true;
-    if (!user || !user.roles) return false;
-    const userRoles = Array.isArray(user.roles) ? user.roles : [user.roles];
-    return userRoles.some((role) => {
-      const roleName = typeof role === "object" ? role?.roleName : role;
-      return String(roleName || "").toLowerCase().includes("admin");
-    });
-  }, [user, isSuperAdmin]);
+  // Owner 2026-11-21: a completed document is changed by who holds completedOrder_edit (never a role's name)
+  const isAdminOrSuperAdmin = useMayEditCompleted("order");
 
   const [selectedRows, setSelectedRows] = useState([]);
   const [reload, setReload] = useState(0);

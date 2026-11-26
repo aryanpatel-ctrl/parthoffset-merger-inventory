@@ -10,7 +10,7 @@ import { AddressUsageHooks } from '../masters/address-usage-hooks';
 import { MastersModule } from '../masters/masters.module';
 import { CPO, OrderFlowHooks, OR, SOB } from './order-flow-hooks';
 import { OrderFlowService } from './order-flow.service';
-import { ORDER_LEAD_DAYS, ORDER_MAX_DAYS_BACK, OrdersService } from './orders.service';
+import { BATCH_MFG_MONTHS_BACK, BATCH_VALIDITY_MONTHS, ORDER_DEFAULT_DAYS, ORDER_LEAD_DAYS, ORDER_MAX_DAYS_BACK, ORDER_PO_MONTHS_BACK, OrdersService } from './orders.service';
 import { OrdersController, SobController } from './sales.controller';
 import { SobService } from './sob.service';
 
@@ -36,6 +36,10 @@ export class SalesModule implements OnModuleInit {
     this.settings.define({ key: ORDER_MAX_DAYS_BACK, label: 'A new order may be dated this many days back', schema: z.number().int().min(0).max(366), default: 6, scopes: ['tenant', 'company'] });
     // A first delivery promise (as SAP's ATP and Dynamics 365's delivery date control): an order due sooner than this many
     // days from today is completed only with a reason. Empty: no check
+    this.settings.define({ key: BATCH_VALIDITY_MONTHS, label: 'Batch validity choices on the order and SOB forms, in months (Custom is always offered too)', schema: z.array(z.number().int().min(1).max(99)).max(12), default: [12, 18, 24, 30, 36], scopes: ['tenant', 'company', 'plant'] });
+    this.settings.define({ key: BATCH_MFG_MONTHS_BACK, label: 'How many months back a batch\'s manufacturing month may be on the order and SOB forms', schema: z.number().int().min(0).max(60), default: 3, scopes: ['tenant', 'company', 'plant'] });
+    this.settings.define({ key: ORDER_DEFAULT_DAYS, label: 'A new order\'s days to deliver when none is given', schema: z.number().int().min(1).max(365), default: 15, scopes: ['tenant', 'company', 'plant'] });
+    this.settings.define({ key: ORDER_PO_MONTHS_BACK, label: 'A new order\'s PO may be dated this many months back', schema: z.number().int().min(1).max(60), default: 3, scopes: ['tenant', 'company'] });
     this.settings.define({ key: ORDER_LEAD_DAYS, label: 'Standard lead time in days: an order due sooner is completed only with a reason', schema: z.number().int().min(1).max(365).nullable(), default: null, scopes: ['tenant', 'company', 'plant'] });
     // Orders received: pending → complete (its SOB made) ⇄ back to pending while its SOB is cancelled; cancelled
     // while nothing made from it is open (a dispatch of it included). Fully dispatched it is closed (dispatch asks),

@@ -390,8 +390,9 @@ export default function CoatingPlatereport() {
           {
             name: "Plate Size",
             render: (row) => {
+              // Owner 2026-11-21: its machine by id (an older record by its name)
               const machineName = row.coatingPlateMachine;
-              const machine = machines.find(m => m.machineName === machineName || m.machineIdentifier === machineName);
+              const machine = machines.find(m => row.coatingPlateMachineId && m._id === row.coatingPlateMachineId) || machines.find(m => m.machineName === machineName || m.machineIdentifier === machineName);
               if (!machine) return "-";
               const len = machine.plateSizeLength || "";
               const wid = machine.plateSizeWidth || "";

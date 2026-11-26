@@ -127,8 +127,8 @@ describe('machines', () => {
       plantId: ahd, speedPerHour: 8000, speedUnit: 'sheets', makeReadyMinutes: 30, changeOverMinutes: 12.5, costPerHour: 1500,
       minSheetLengthIn: 14, minSheetWidthIn: 10, maxSheetLengthIn: 40, maxSheetWidthIn: 28,
     });
-    // A pasting machine runs boxes: pieces an hour, unless said
-    const gluer = (await as('planner').post('/machines', { name: 'Bobst Folder Gluer', machineType: 'Pasting', plantId: vapi, speedPerHour: 20000 })).body.data;
+    // A pasting machine runs boxes: pieces an hour, unless said (owner 2026-11-21: its processes say so, not its typed type)
+    const gluer = (await as('planner').post('/machines', { name: 'Bobst Folder Gluer', machineType: 'Pasting', operationKinds: ['pasting'], plantId: vapi, speedPerHour: 20000 })).body.data;
     expect([gluer.plantId, gluer.speedUnit]).toEqual([vapi, 'pieces']);
     expect((await as('planner').post('/machines', { name: 'Cutter 1', machineType: 'Pasting', speedUnit: 'sheets' })).body.data.speedUnit).toBe('sheets');
     // Refused: a speed that is no whole number above 0, more than a day of minutes, the smallest sheet above the largest

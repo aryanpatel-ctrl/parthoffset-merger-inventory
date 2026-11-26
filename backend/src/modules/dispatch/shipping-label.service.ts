@@ -1,3 +1,4 @@
+import { SettingsService } from '../../core/settings/settings.service';
 import { Injectable } from '@nestjs/common';
 import { likeText } from '../../common/like';
 import { and, desc, eq, ilike, or, sql } from 'drizzle-orm';
@@ -6,10 +7,10 @@ import { AuditService } from '../../core/audit/audit.service';
 import { diff } from '../../core/audit/diff';
 import { DomainError } from '../../core/domain-error';
 import { Ctx } from '../../db/db.service';
-import { companies, plants, shippingLabels } from '../../db/schema';
+import { clients, companies, plants, products, shippingLabels } from '../../db/schema';
 import { idOf, optionalText } from '../../common/fields';
 import { DispatchService, Scope } from './dispatch.service';
-import { addressLine, checkLabel, LABEL_LAYOUT, labelBoxes, LabelInput, shipperSizeText, weightText } from './domain/shipping-label-rules';
+import { addressLine, checkLabel, LABEL_LAYOUT_SETTING, labelBoxes, labelLayoutOf, LabelLayoutSetting, LabelInput, shipperSizeText, weightText } from './domain/shipping-label-rules';
 import { renderShippingLabels } from './shipping-label-pdf';
 
 /** Change documents of shipping labels (not a numbered document: a print record, as the current app's) */
@@ -21,6 +22,9 @@ const FIELDS = ['companyName', 'senderCompanyName', 'contact', 'productName', 'p
 
 export interface ShippingLabelInput extends LabelInput {
   plantId?: string;
+  /** The receiver's client and the product (owner 2026-11-21: kept by id beside the printed names) */
+  clientId?: string | null;
+  productId?: string | null;
   /** Filled from this line of a dispatched dispatch (its client, ship-to address, product, batch and pieces) */
   dispatchLineId?: string;
   reason?: string;
@@ -39,6 +43,7 @@ export class ShippingLabelService {
   constructor(
     private readonly audit: AuditService,
     private readonly dispatches: DispatchService,
+    private readonly settings: SettingsService,
   ) {}
 
   private async plant(ctx: Ctx, plantId: string) {
@@ -75,11 +80,12 @@ export class ShippingLabelService {
 
   async create(ctx: Ctx, input: ShippingLabelInput, authorize?: (org: { companyId: string; plantId: string }) => void) {
     const s = await this.start(ctx, input, authorize);
-    const { plantId: _p, dispatchLineId: _l, reason: _r, ...typed } = input;
+    const { plantId: _p, dispatchLineId: _l, reason: _r, clientId, productId, ...typed } = input;
+    const ids = await this.idsOf(ctx, { clientId, productId });
     const v = checkLabel({ senderCompanyName: s.plant.legalName ?? s.plant.company, billingAddress: s.plant.address, ...s.fields, ...given(typed) });
     // Delivered at the receiver's office unless said otherwise (the current app's default)
     const [row] = await ctx.tx.insert(shippingLabels).values({
-      tenantId: ctx.tenantId, companyId: s.plant.companyId, plantId: s.plant.id, dispatchId: s.dispatchId, dispatchLineId: s.dispatchLineId, ...v,
+      tenantId: ctx.tenantId, companyId: s.plant.companyId, plantId: s.plant.id, dispatchId: s.dispatchId, dispatchLineId: s.dispatchLineId, ...v, ...ids,
       deliveryAtType: v.deliveryAtType ?? 'office', createdBy: ctx.userId,
     }).returning({ id: shippingLabels.id });
     await this.audit.record(ctx, { docType: SHIPPING_LABEL, docId: row.id, action: 'create', changes: [{ field: 'totalBoxes', from: null, to: v.totalBoxes }] });
@@ -97,7 +103,8 @@ export class ShippingLabelService {
     await ctx.tx.execute(sql`select id from shipping_labels where id = ${id} for update`);
     const before = await this.row(ctx, id);
     if (before.status !== ACTIVE) throw new DomainError('This shipping label is deleted: it can\'t be edited', 409);
-    const { plantId: _p, dispatchLineId: _l, reason, ...typed } = input;
+    const { plantId: _p, dispatchLineId: _l, reason, clientId, productId, ...typed } = input;
+    const ids = await this.idsOf(ctx, { clientId, productId });
     // Quantity, NOS, Bundle or the leftover's handling changed without the shippers: with NOS and Bundle they are
     // worked out again
     const merged = { nos: typed.nos === undefined ? before.nos : typed.nos, bundle: typed.bundle === undefined ? before.bundle : typed.bundle };
@@ -108,11 +115,25 @@ export class ShippingLabelService {
     const moved = (k: 'nos' | 'bundle') => typed[k] !== undefined && String(typed[k] ?? '') !== String(before[k] ?? '');
     const packingFollows = typed.packing === undefined && [merged.nos, merged.bundle].every((x) => x !== null && x !== '') && (moved('nos') || moved('bundle'));
     const v = checkLabel({ ...before, ...(boxesFollow ? { totalBoxes: undefined } : {}), ...(packingFollows ? { packing: undefined } : {}), ...given(typed) });
-    const changes = diff(before as unknown as Record<string, unknown>, { ...before, ...v }, [...FIELDS]);
+    const changes = diff(before as unknown as Record<string, unknown>, { ...before, ...v, ...ids }, [...FIELDS, 'clientId', 'productId']);
     if (!changes.length) return this.get(ctx, id);
-    await ctx.tx.update(shippingLabels).set({ ...v, updatedAt: new Date() }).where(eq(shippingLabels.id, id));
+    await ctx.tx.update(shippingLabels).set({ ...v, ...ids, updatedAt: new Date() }).where(eq(shippingLabels.id, id));
     await this.audit.record(ctx, { docType: SHIPPING_LABEL, docId: id, action: 'update', changes, reason: optionalText(reason, 'Reason') });
     return this.get(ctx, id);
+  }
+
+  /** The client and product ids given (each a record of its master), only those sent */
+  private async idsOf(ctx: Ctx, input: { clientId?: string | null; productId?: string | null }) {
+    const out: { clientId?: string | null; productId?: string | null } = {};
+    if (input.clientId !== undefined) {
+      if (input.clientId && !(await ctx.tx.select({ id: clients.id }).from(clients).where(eq(clients.id, input.clientId)).limit(1)).length) throw new DomainError('Client not found', 404);
+      out.clientId = input.clientId || null;
+    }
+    if (input.productId !== undefined) {
+      if (input.productId && !(await ctx.tx.select({ id: products.id }).from(products).where(eq(products.id, input.productId)).limit(1)).length) throw new DomainError('Product not found', 404);
+      out.productId = input.productId || null;
+    }
+    return out;
   }
 
   /** Deleted: kept, read-only (the current app's soft delete) */
@@ -139,8 +160,9 @@ export class ShippingLabelService {
   async printData(ctx: Ctx, id: string) {
     const l = await this.row(ctx, id);
     const boxes = labelBoxes({ quantity: l.quantity, nos: l.nos, bundle: l.bundle, packing: l.packing, totalBoxes: l.totalBoxes, partialShipperHandling: l.partialShipperHandling });
+    const layout = labelLayoutOf((await this.settings.get<LabelLayoutSetting>(ctx, LABEL_LAYOUT_SETTING, { companyId: l.companyId, plantId: l.plantId })).value);
     return {
-      id: l.id, fileName: `shipping_labels_${l.totalBoxes}_boxes.pdf`, layout: LABEL_LAYOUT, pages: Math.ceil(l.totalBoxes / LABEL_LAYOUT.perPage),
+      id: l.id, fileName: `shipping_labels_${l.totalBoxes}_boxes.pdf`, layout, pages: Math.ceil(l.totalBoxes / layout.perPage),
       sender: { name: l.senderCompanyName, address: addressLine(l.billingAddress) },
       receiver: { name: l.companyName, address: addressLine(l.shippingAddress) },
       productName: l.productName, batchNo: l.contact, shipperSize: shipperSizeText(l.shipperDimension), netWt: weightText(l.netWt), grossWt: weightText(l.grossWt),

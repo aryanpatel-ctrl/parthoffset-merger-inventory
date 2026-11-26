@@ -1,4 +1,5 @@
 import { Inject, Injectable } from '@nestjs/common';
+import { rfqGroups } from '../../modules/purchasing/domain/rfq-groups';
 import { and, asc, eq, inArray, sql } from 'drizzle-orm';
 import { ENV, Env } from '../../config/env';
 import { StoredEvent } from '../../core/events/event-dispatcher';
@@ -205,7 +206,7 @@ export class NotificationPlanner {
   private rfqFacts(rfq: Awaited<ReturnType<RfqService['get']>>): T.RfqFacts {
     return {
       number: rfq.number, date: rfq.sentAt ?? new Date(), quoteDeadline: rfq.quoteDeadline, paymentTermsLabel: termsLabel(rfq.paymentTerms), deliveryTerms: rfq.deliveryTerms,
-      lines: rfq.lines.map((l) => ({ itemName: l.itemName, specification: l.specification, quantity: l.askedQuantity, uom: l.askedUom })),
+      lines: rfqGroups(rfq.lines).map(({ first: l, askedQuantity }) => ({ itemName: l.itemName, specification: l.specification, quantity: askedQuantity, uom: l.askedUom })),
     };
   }
 

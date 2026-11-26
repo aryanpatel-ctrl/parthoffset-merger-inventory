@@ -23,6 +23,7 @@ import { viewUrlOf } from "../utils/docLifecycle";
 import { priceTaxableLines, round2 } from "../utils/gstEngine";
 import useInventoryEnums from "../hooks/useInventoryEnums";
 import useWhatsAppOn, { WHATSAPP_OFF } from "../hooks/useWhatsAppOn";
+import { companyTimeZone } from "../../../utils/companyTime";
 
 const BASE = "/admin/inventory/purchase-return";
 const money = formatMoney;
@@ -30,8 +31,8 @@ const money = formatMoney;
 const sentence = (v) => (v ? v.charAt(0).toUpperCase() + v.slice(1) : "");
 const nameOf = (u) => (u && typeof u === "object" ? u.name || u.userName || u.email : "") || "";
 const idOf = (v) => (v && typeof v === "object" ? v._id : v) || null;
-const todayIso = () => new Date().toLocaleDateString("en-CA", { timeZone: "Asia/Kolkata" });
-const plusDaysIso = (n) => new Date(Date.now() + n * 864e5).toLocaleDateString("en-CA", { timeZone: "Asia/Kolkata" });
+const todayIso = () => new Date().toLocaleDateString("en-CA", { timeZone: companyTimeZone() });
+const plusDaysIso = (n) => new Date(Date.now() + n * 864e5).toLocaleDateString("en-CA", { timeZone: companyTimeZone() });
 const daysUntil = (v) => Math.round((new Date(String(v).slice(0, 10)) - new Date(todayIso())) / 864e5);
 /** "1,200 Sheets, 5 kg": the return quantity per unit */
 const qtyText = (items) => {

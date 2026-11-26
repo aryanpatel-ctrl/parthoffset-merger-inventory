@@ -68,7 +68,7 @@ const figureIssue = (key, value) => {
 
 const formOf = (r) => ({
   code: r.code, builtIn: r.builtIn, label: r.label, stage: r.stage, stageLabel: r.stageLabel, perSide: r.perSide, askedWhen: r.askedWhen,
-  needsMaterials: r.needsMaterials || [], needsTools: r.needsTools || [],
+  needsMaterials: r.needsMaterials || [], needsTools: r.needsTools || [], inProcessCheck: !!r.inProcessCheck,
   machineIds: r.machines.map(idOf), outsource: r.outsource, jobWorkerIds: r.jobWorkers.map(idOf), normallyAt: atOf(r.normallyAt),
   standards: (r.standards || []).map((f) => ({
     plantId: idOf(f.plantId), source: f.source, notes: f.notes || "",
@@ -77,7 +77,7 @@ const formOf = (r) => ({
 });
 
 /** One process's form: its four sections, saved at once */
-function ProcessForm({ row, options, canEdit, onClose, onSaved }) {
+function ProcessForm({ row, options, checkLists, canEdit, onClose, onSaved }) {
   const toast = useToast();
   const [form, setForm] = useState(() => formOf(row));
   const [busy, setBusy] = useState(false);
@@ -102,7 +102,8 @@ function ProcessForm({ row, options, canEdit, onClose, onSaved }) {
 
   const save = async () => {
     const found = {};
-    if (!row.builtIn && nameIssue(form.label)) found.label = nameIssue(form.label);
+    // A built-in one may carry the factory's name (blank: the platform's, owner 2026-11-26)
+    if ((!row.builtIn || form.label.trim()) && nameIssue(form.label)) found.label = nameIssue(form.label);
     if (form.outsource && !form.jobWorkerIds.length) found.jobWorkerIds = "Choose its job workers: say which job workers do it, or untick Outsource.";
     form.standards.forEach((f, i) => {
       const filled = FIGURES.filter(({ key }) => String(f[key] ?? "").trim());
@@ -115,8 +116,8 @@ function ProcessForm({ row, options, canEdit, onClose, onSaved }) {
     try {
       const [kind, id] = (isPress ? "job:" : normallyAt).split(":");
       const res = await apiClient.put(`/process-master/${row.code}`, {
-        ...(row.builtIn ? {} : { label: form.label, perSide: form.perSide }),
-        needsMaterials: form.needsMaterials, needsTools: form.needsTools,
+        ...(row.builtIn ? (form.label.trim() !== row.label ? { label: form.label.trim() } : {}) : { label: form.label, perSide: form.perSide }),
+        needsMaterials: form.needsMaterials, needsTools: form.needsTools, inProcessCheck: form.inProcessCheck,
         machineIds: form.machineIds, jobWorkerIds: form.outsource ? form.jobWorkerIds : [], normallyAt: { kind, id: id || null },
         standards: form.standards.map((f) => ({ ...f, plantId: f.plantId || null })),
       });
@@ -143,11 +144,11 @@ function ProcessForm({ row, options, canEdit, onClose, onSaved }) {
         <ModalHeader fontSize="md">{canEdit ? `${row.label}` : `${row.label} (read only)`}</ModalHeader>
         <ModalCloseButton isDisabled={busy} />
         <ModalBody>
-          {section("1. Basics", row.builtIn ? "A built-in process: its name and where it runs are the platform's." : "Where it runs stays once it is made (routings and jobs keep it).",
+          {section("1. Basics", row.builtIn ? `A built-in process: give it the factory's name (blank: ${row.platformLabel || row.label}); where it runs is the platform's.` : "Where it runs stays once it is made (routings and jobs keep it).",
             <SimpleGrid columns={{ base: 1, md: 3 }} spacing={3}>
               <FormControl isInvalid={!!errors.label}>
                 <CustomFormLabel>Name</CustomFormLabel>
-                <Input size="sm" aria-label="Name" value={form.label} maxLength={60} isReadOnly={row.builtIn || !canEdit} onChange={(e) => set("label", e.target.value)} />
+                <Input size="sm" aria-label="Name" value={form.label} maxLength={60} placeholder={row.platformLabel || ""} isReadOnly={!canEdit} onChange={(e) => set("label", e.target.value)} />
                 {errors.label && <FormErrorMessage>{errors.label}</FormErrorMessage>}
               </FormControl>
               <FormControl>
@@ -158,7 +159,7 @@ function ProcessForm({ row, options, canEdit, onClose, onSaved }) {
                 <CustomFormLabel>Per printed side</CustomFormLabel>
                 <Checkbox size="sm" mt={1} isChecked={form.perSide} isDisabled={row.builtIn || !canEdit || form.stage !== "sheet"} onChange={(e) => set("perSide", e.target.checked)}>Runs on each side</Checkbox>
               </FormControl>
-              {row.builtIn && <Text fontSize="xs" color="gray.500" gridColumn={{ md: "span 3" }}>Asked on a job when {form.askedWhen}.</Text>}
+              {row.builtIn && <Text fontSize="xs" color="gray.500" gridColumn={{ md: "span 3" }}>Asked on a job when {form.askedWhen}.{row.platformLabel && row.platformLabel !== row.label ? ` Built in as ${row.platformLabel}.` : ""}{row.staysOn ? ` It stays on the list: ${row.staysOn}.` : ""}</Text>}
             </SimpleGrid>)}
 
           {section("2. Needs before it can start", "An operation starts only when what it needs is with the job (Production Planning and the Operation Cards check it).",
@@ -172,6 +173,16 @@ function ProcessForm({ row, options, canEdit, onClose, onSaved }) {
                 <CustomFormLabel>Tools</CustomFormLabel>
                 <CustomMultiSelect placeholder="No tool" value={form.needsTools} options={options.toolTypes || []} isReadOnly={!canEdit} hideSelectAll
                   onChange={(v) => set("needsTools", Array.isArray(v) ? v.filter(Boolean) : [])} />
+              </FormControl>
+              {/* Owner 2026-11-21 (ERPNext: the operation's Quality Inspection Required): what it gives waits for an accepted check */}
+              <FormControl gridColumn={{ md: "span 2" }} data-testid="process-in-process-check">
+                <Checkbox size="sm" isChecked={form.inProcessCheck} isDisabled={!canEdit} onChange={(e) => set("inProcessCheck", e.target.checked)}>In-process check required</Checkbox>
+                <Text fontSize="xs" color="gray.500" mt={1}>
+                  {checkLists === null ? "Once it gives something, its Operation Card waits for an in-process quality check; the next step starts after the check is accepted."
+                    : checkLists.some((l) => l.operation === row.code && l.active !== false)
+                      ? `Once it gives something, its Operation Card waits for its check (${checkLists.filter((l) => l.operation === row.code).map((l) => l.name).join(", ")}); the next step starts after the check is accepted.`
+                      : "No in-process QC Check List for this process yet (Manufacturing › Setup › QC Check Lists): until one is made, nothing waits for a check."}
+                </Text>
               </FormControl>
             </SimpleGrid>)}
 
@@ -264,6 +275,9 @@ export default function ProcessMaster() {
   const load = useCallback(() => apiClient.get("/process-master?all=1").then((res) => setData(res?.data))
     .catch((error) => toast({ title: "Processes not loaded", description: error?.message, status: "error", duration: 7000, isClosable: true })), [toast]);
   useEffect(() => { load(); }, [load]);
+  // The in-process QC Check Lists (what a ticked process's check uses); none readable: no hint
+  const [checkLists, setCheckLists] = useState(null);
+  useEffect(() => { apiClient.get("/qc-check-lists?stage=in_process").then((res) => setCheckLists(Array.isArray(res?.data) ? res.data : null)).catch(() => setCheckLists(null)); }, []);
 
   const rows = useMemo(() => (data?.rows || []).filter((r) => (tab === "active" ? r.status === 1 : r.status !== 1) && (!q.trim() || r.label.toLowerCase().includes(q.trim().toLowerCase()))), [data, tab, q]);
   const tabs = { active: { ...TABS.active, label: `Active (${(data?.rows || []).filter((r) => r.status === 1).length})` }, inactive: { ...TABS.inactive, label: `Inactive (${(data?.rows || []).filter((r) => r.status !== 1).length})` } };
@@ -301,7 +315,7 @@ export default function ProcessMaster() {
     }
   };
   const options = data?.options;
-  const needsWords = (r) => [...namesOf(options?.materialTypes || [], r.needsMaterials || []), ...namesOf(options?.toolTypes || [], r.needsTools || [])].join(", ") || "-";
+  const needsWords = (r) => [...namesOf(options?.materialTypes || [], r.needsMaterials || []), ...namesOf(options?.toolTypes || [], r.needsTools || []), ...(r.inProcessCheck ? ["In-process check"] : [])].join(", ") || "-";
   const speedOf = (r) => {
     const every = (r.standards || []).find((f) => !f.plantId) || (r.standards || [])[0];
     return every?.speedPerHour ? `${every.speedPerHour} ${every.speedUnit}/h` : "-";
@@ -344,7 +358,7 @@ export default function ProcessMaster() {
                   <Td {...getStyles(["table", "td"])} fontSize="11px" textAlign="left" py={2} px={2}><StatusBadge tabs={TABS} status={r.status === 1 ? "active" : "inactive"} /></Td>
                   <Td {...getStyles(["table", "td"])} fontSize="11px" textAlign="left" py={2} px={2} whiteSpace="nowrap">
                     <CustomButton variant="outline" style={small} onClick={() => setOpen(r)} aria-label={`${canEdit && r.status === 1 ? "Edit" : "View"} ${r.label}`}>{canEdit && r.status === 1 ? "Edit" : "View"}</CustomButton>
-                    {canEdit && !r.builtIn && (
+                    {canEdit && !(r.builtIn && r.staysOn) && (
                       <CustomButton ml={1} variant="outline" style={small} onClick={() => setStatus(r, r.status === 1 ? 0 : 1)}>{r.status === 1 ? "Deactivate" : "Activate"}</CustomButton>
                     )}
                   </Td>
@@ -356,7 +370,7 @@ export default function ProcessMaster() {
         </Box>
       )}
 
-      {open && options && <ProcessForm row={open} options={options} canEdit={canEdit && open.status === 1} onClose={() => setOpen(null)} onSaved={saved} />}
+      {open && options && <ProcessForm row={open} options={options} checkLists={checkLists} canEdit={canEdit && open.status === 1} onClose={() => setOpen(null)} onSaved={saved} />}
 
       <Modal isOpen={!!adding} onClose={() => setAdding(null)}>
         <ModalOverlay />

@@ -5,8 +5,9 @@ import type { Principal } from '../../../core/authz/authz';
 import type { Ctx } from '../../../db/db.service';
 import { DbService } from '../../../db/db.service';
 import { mainPlant } from '../../../core/org/main-plant';
-import { materialPlanningPolicies, items } from '../../../db/schema';
-import { and, eq } from 'drizzle-orm';
+import { materialPlanningPolicies, items, paperTypes } from '../../../db/schema';
+import { and, eq, sql } from 'drizzle-orm';
+import { LEGACY_ID, UUID } from '../../compat-ids';
 import { ReorderService } from '../../../modules/stock/reorder.service';
 import { Auth, RequirePermission } from '../../../modules/auth/auth.guard';
 import type { ItemInput } from '../../../modules/masters/items.service';
@@ -79,14 +80,26 @@ class ItemRoutes {
   list = (who: Principal, query: Body) => read(this.db, who, (ctx) => itemPage(ctx, this.items, query, this.kind.type, this.kind.out));
   dropdown = (who: Principal, query: Body) => read(this.db, who, (ctx) => itemDropdown(ctx, this.items, query, this.kind.type, this.kind.out));
   get = (who: Principal, rawId: string) => read(this.db, who, async (ctx) => this.answer(ctx, (await this.itemOf(ctx, rawId)).id));
+  /** A paper's Paper Type as sent (its id, or its name; empty: none): the master's id, or refused (owner 2026-11-22) */
+  private async withPaperType(ctx: Ctx, body: Body): Promise<Body> {
+    const b = (body || {}) as Record<string, unknown>;
+    if (this.kind.type !== 'paper' || b.paperType === undefined) return b;
+    if (b.paperType === null || b.paperType === '') return { ...b, paperTypeId: null };
+    const given = String((b.paperType as { _id?: string })?._id ?? b.paperType).trim();
+    if (LEGACY_ID.test(given) || UUID.test(given)) return { ...b, paperTypeId: await idIn(ctx.tx, paperTypes, given, 'Paper type not found') };
+    const [byName] = await ctx.tx.select({ id: paperTypes.id }).from(paperTypes).where(sql`lower(trim(${paperTypes.name})) = ${given.toLowerCase()}`).limit(1);
+    if (!byName) throw new CompatError(400, `Paper type ${given} is not in Master › Paper Type: add it there first`);
+    return { ...b, paperTypeId: byName.id };
+  }
+
   create = (who: Principal, body: Body) => run(this.db, who, async (ctx) => {
-    const made = await this.items.create(ctx, this.kind.input(body || {}));
+    const made = await this.items.create(ctx, this.kind.input(await this.withPaperType(ctx, body)));
     await this.stockLevel(ctx, made.id, body || {});
     return this.answer(ctx, made.id);
   });
   update = (who: Principal, rawId: string, body: Body) => run(this.db, who, async (ctx) => {
     const before = await this.itemOf(ctx, rawId);
-    const input = this.kind.input(body || {}, before.attributes);
+    const input = this.kind.input(await this.withPaperType(ctx, body), before.attributes);
     if (Object.keys(input).length) await this.items.update(ctx, before.id, input);
     await this.stockLevel(ctx, before.id, body || {});
     const change = statusChange(body || {});

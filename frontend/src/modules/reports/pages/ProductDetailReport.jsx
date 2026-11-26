@@ -43,41 +43,18 @@ export default function ProductDetailReport() {
   const location = useLocation();
   const navigate = useNavigate();
   const { user, isSuperAdmin } = useUser();
-  const loggedInUserName = user?.name || user?.userName || user?.username || "Admin";
+  const loggedInUserName = user?.name || user?.userName || user?.username || "";
 
-  const isAdmin = user?.roles?.some((role) => {
-    const name = typeof role === "object" ? role?.roleName : role;
-    return name && (name.toLowerCase().trim() === "admin" || name.toLowerCase().trim() === "super admin");
-  });
-  const isAdminOrSuperAdmin = Boolean(isSuperAdmin || isAdmin);
+  // Owner 2026-11-21: the report's own right, never a role's name
+  const isAdminOrSuperAdmin = Boolean(isSuperAdmin || (user?.permissions || []).includes("productWiseProgress_read"));
 
   const [isExporting, setIsExporting] = useState(false);
   const reportContentRef = useRef(null);
 
-  // Selected product passed from table click, or fallback mock
-  const product = location.state?.product || {
-    id: "sample-1",
-    productName: "Bhoomi Pharma Box — 250ml",
-    productCode: "PRD-2025-00142",
-    orderId: "ORD-8821",
-    sobNo: "SOB-4521",
-    orderMode: "Email",
-    designer: "Ankit Desai",
-    signature: "Rajesh Sharma",
-    jobSheetNo: "JS-4521",
-    jobCardNo: "JC-4521",
-    paperType: "Art Card",
-    paperSpec: "300 GSM Art Card",
-    client: "Bhoomi",
-    category: "Box",
-    qty: 50000,
-    currentStage: "Job Card",
-    stageProgress: { step: 5, total: 5 },
-    daysElapsed: "14 days",
-    dueDate: "Jun 10, 2025",
-    orderPlacedDate: "2025-05-18T10:00:00.000Z",
-    status: "On Track",
-  };
+  // The product chosen on the Product Wise Progress report (owner 2026-11-21: never made-up sample data when there is none)
+  const chosen = location.state?.product || null;
+  const product = chosen || { id: null, productName: "", products: [], qty: 0, stageProgress: { step: 0, total: 5 } };
+
 
   const [loadedProducts, setLoadedProducts] = useState(
     Array.isArray(product.products) && product.products.length > 0 ? product.products : []
@@ -1182,6 +1159,17 @@ export default function ProductDetailReport() {
 
   if (user && !isAdminOrSuperAdmin) {
     return <Navigate to="/admin/profile" replace />;
+  }
+
+  // Opened without a product (a typed link, a reload): say so, and back to the report to choose one
+  if (!chosen) {
+    return (
+      <Box p={6} data-testid="product-detail-none">
+        <Helmet><title>Product Detail | Parthoffset</title></Helmet>
+        <Text fontSize="sm" mb={3}>No product is chosen. Open one from the Product Wise Progress report.</Text>
+        <Button size="sm" onClick={() => navigate("/admin/detailedproductwiseprogressreport")}>Product Wise Progress report</Button>
+      </Box>
+    );
   }
 
   return (

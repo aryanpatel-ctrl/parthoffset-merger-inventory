@@ -12,7 +12,8 @@ import downloadFile from "../../../../utils/downloadFile";
 import { useCustomToast } from "../../../../hooks/useCustomToast";
 import { usePermission } from "../../../../hooks/usePermission";
 import { useRemoteSearch, mergeById } from "../../../../hooks/useRemoteSearch";
-import { ITEM_TYPES, itemTypeLabel } from "../../../inventory/utils/materialRequisition";
+import useInventoryEnums from "../../../inventory/hooks/useInventoryEnums";
+import { companyTimeZone } from "../../../../utils/companyTime";
 
 const PATH = "/inventory/planning-policies";
 const BUYING_TYPES = [["job_specific", "Job-specific"], ["common_stock", "Common stock"], ["replenishment", "Replenishment"]];
@@ -24,7 +25,7 @@ const REVIEWS = [["continuous", "Continuous"], ["periodic", "Periodic"]];
 /** The figures only an item can have: on a whole type one number would fit no item */
 const ITEM_ONLY = ["reorderPoint", "reorderQty", "maxStock"];
 const FIGURES = [["reorderPoint", "Reorder point (Min)"], ["reorderQty", "Reorder quantity"], ["maxStock", "Max"], ["safetyStock", "Safety stock"], ["leadTimeDays", "Lead time (days)"], ["moq", "Minimum order quantity"], ["packMultiple", "Pack multiple"]];
-const today = () => new Date().toLocaleDateString("en-CA", { timeZone: "Asia/Kolkata" });
+const today = () => new Date().toLocaleDateString("en-CA", { timeZone: companyTimeZone() });
 const shown = (v) => (v === null || v === undefined ? "" : String(v));
 const blank = () => ({ scope: "item", itemType: "ink", itemId: "", itemName: "", plantId: "", buyingType: "", lotSizing: "", reviewMethod: "", reviewDays: "", preferredSupplierId: "", autoRequisition: false, effectiveFrom: today(), effectiveTo: "", ...Object.fromEntries(FIGURES.map(([k]) => [k, ""])) });
 
@@ -40,6 +41,10 @@ const formOf = (r) => ({
  * has it, so an empty figure here leaves the wider row's in force.
  */
 export default function PlanningPolicy() {
+  // The item types: the server's (owner 2026-11-22: never typed here)
+  const { options: itemTypeEnums, labelOf: labelOfEnum } = useInventoryEnums();
+  const itemTypeOptions = itemTypeEnums("itemTypes");
+  const labelOfItemType = (t) => labelOfEnum("itemTypes", t) || t;
   const { showSuccess, showError } = useCustomToast();
   const { hasPermission } = usePermission();
   const mayChange = hasPermission("inventoryStock_update");
@@ -150,7 +155,7 @@ export default function PlanningPolicy() {
                     const live = r.state === "in_force" || r.state === "waiting";
                     return (
                       <Tr key={r._id}>
-                        <Td>{r.itemName || `All ${itemTypeLabel(r.itemType)}`}</Td>
+                        <Td>{r.itemName || `All ${labelOfItemType(r.itemType)}`}</Td>
                         <Td>{r.plantName || "Whole company"}</Td>
                         <Td>{buyingLabel(r.buyingType)}</Td>
                         <Td>{shown(r.reorderPoint)}</Td>
@@ -188,7 +193,7 @@ export default function PlanningPolicy() {
         <ModalOverlay />
         {form && (
           <ModalContent>
-            <ModalHeader fontSize="md">{fixed ? `Change ${form.itemName || `All ${itemTypeLabel(form.itemType)}`}` : "Add planning policy"}</ModalHeader>
+            <ModalHeader fontSize="md">{fixed ? `Change ${form.itemName || `All ${labelOfItemType(form.itemType)}`}` : "Add planning policy"}</ModalHeader>
             <ModalCloseButton isDisabled={saving} />
             <ModalBody>
               <VStack alignItems="flex-start" spacing={3}>
@@ -202,7 +207,7 @@ export default function PlanningPolicy() {
                     <FormControl>
                       <CustomFormLabel>Item type</CustomFormLabel>
                       <CustomSelect value={form.itemType} onChange={(e) => setForm((f) => ({ ...f, itemType: e.target.value, itemId: "" }))}>
-                        {ITEM_TYPES.map((t) => <option key={t.value} value={t.value}>{t.label}</option>)}
+                        {itemTypeOptions.map((t) => <option key={t.value} value={t.value}>{t.label}</option>)}
                       </CustomSelect>
                     </FormControl>
                   )}

@@ -521,6 +521,16 @@ describe('locations, settings, reports, the documents not on the platform, right
     expect(enums.itemTypes.map((o: { value: string }) => o.value)).toEqual(['paper', 'ink', 'films', 'packing', 'other']);
     expect(enums.adjustmentTypes.find((o: { value: string }) => o.value === 'decrease').label).toBe('Decrease (remove stock)');
     expect(enums.units.map((o: { value: string }) => o.value)).toContain('Pcs');
+    // The reasons are the Reasons master's (owner 2026-11-21): its starting lists while the company has none of its own;
+    // what the platform gives itself (a reorder MR, an order increase) is not offered to pick
+    const values = (list: { value: string }[]) => list.map((o) => o.value);
+    expect(values(enums.adjustmentReasons)).toEqual(['damaged', 'lost', 'found', 'expired', 'correction', 'opening', 'transfer', 'audit', 'other']);
+    expect(values(enums.varianceReasons)).toEqual(['transit_shortage', 'transit_damage', 'excess_supplied', 'counting_error', 'other']);
+    expect(enums.mrPurposes).toEqual([
+      { value: 'price_increase', label: 'Price increase expected', needsNote: false }, { value: 'bulk_discount', label: 'Bulk discount', needsNote: false },
+      { value: 'safety_stock', label: 'Safety stock', needsNote: false }, { value: 'long_lead_time', label: 'Long lead time', needsNote: false }, { value: 'other', label: 'Other', needsNote: true },
+    ]);
+    expect(values(enums.supplementaryReasons)).toEqual(['wastage', 'other']);
     const gum = await opening('Gum', 20, 5, 'Kg', 'G1');
     const aging = (await admin().get('/inventory/reports/stock-aging')).body;
     expect(aging.message).toBe('Stock aging report generated');

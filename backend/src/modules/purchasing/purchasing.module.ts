@@ -5,6 +5,7 @@ import { z } from 'zod';
 import { DocumentTypeRegistry } from '../../core/documents/document-types';
 import { defineLifecycle } from '../../core/documents/lifecycle';
 import { DEFAULT_GST, DEFAULT_GST_PERCENT } from './domain/direct-po-rules';
+import { DEFAULT_PAYMENT_TERMS, DEFAULT_PAYMENT_TERMS_VALUE, PAYMENT_TERMS, QUOTE_VALIDITY_DAYS, QUOTE_VALIDITY_DAYS_VALUE } from './domain/payment-terms';
 import { SettingsService } from '../../core/settings/settings.service';
 import { MastersModule } from '../masters/masters.module';
 import { ProcurementHooks } from '../stock/procurement-hooks';
@@ -12,6 +13,7 @@ import { StockModule } from '../stock/stock.module';
 import { DirectPoService } from './direct-po.service';
 import { EarlierQuotePoService } from './earlier-quote-po.service';
 import { PoProposalService } from './po-proposal.service';
+import { COMING_IN_DAYS, IncomingSupplyService } from './incoming-supply.service';
 import { DEFAULT_TRANSPORT, GST_INPUT_CREDIT, PO, PoService, TRANSPORT_MODES, VALUE_INCLUDES_CHARGES } from './po.service';
 import { ProcurementQuantitiesService } from './procurement-quantities.service';
 import { PurchasingListsService } from './purchasing-lists.service';
@@ -26,7 +28,7 @@ import { SupplierQuotePageService } from './supplier-quote-page.service';
 
 const SERVICES = [
   ProcurementQuantitiesService, QuoteLinkService, RfqService, SupplierQuotePageService, QuoteExtensionService, QuotationReviewService, PoService, DirectPoService, PoProposalService,
-  EarlierQuotePoService, PurchasingListsService, ReceiptHooks,
+  EarlierQuotePoService, PurchasingListsService, ReceiptHooks, IncomingSupplyService,
 ];
 
 /**
@@ -62,6 +64,9 @@ export class PurchasingModule implements OnModuleInit {
     });
     // Owner decision 2026-10-20 (the current app): one RFQ per item type, asked only of that type's suppliers
     this.settings.define({ key: DEFAULT_GST, label: 'GST % on a purchase line when neither the line nor its item has a GST rate', schema: z.number().min(0).max(28), default: DEFAULT_GST_PERCENT, scopes: ['tenant', 'company', 'plant'] });
+    this.settings.define({ key: DEFAULT_PAYMENT_TERMS, label: 'Payment terms a new RFQ or PO starts with when the supplier has none of its own', schema: z.enum(PAYMENT_TERMS.map((t) => t.value) as [string, ...string[]]), default: DEFAULT_PAYMENT_TERMS_VALUE, scopes: ['tenant', 'company', 'plant'] });
+    this.settings.define({ key: COMING_IN_DAYS, label: 'Review › Stock ▸ shows incoming material (open POs) due within this many days, to take for an urgent job', schema: z.number().int().min(1).max(90), default: 7, scopes: ['tenant', 'company', 'plant'] });
+    this.settings.define({ key: QUOTE_VALIDITY_DAYS, label: 'Days a new RFQ asks the quotation to stay valid', schema: z.number().int().min(1).max(365), default: QUOTE_VALIDITY_DAYS_VALUE, scopes: ['tenant', 'company', 'plant'] });
     this.settings.define({ key: RFQ_BY_ITEM_TYPE, label: 'An RFQ is for one item type (paper, ink …) and goes only to the suppliers of that type', schema: z.boolean(), default: true, scopes: ['tenant', 'company'] });
     this.settings.define({
       key: QUOTE_LINK_GRACE_DAYS, label: 'A supplier\'s quote link works this many days after the RFQ\'s quote deadline (read-only after the deadline)', schema: z.number().int().min(0).max(365), default: 30, scopes: ['tenant', 'company'],

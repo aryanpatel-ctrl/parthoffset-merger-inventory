@@ -78,13 +78,15 @@ export class ProductionReceiptService {
       const mine = steps.filter((s) => s.sobId === null || s.sobId === r.sobId).sort((a, b) => b.seq - a.seq);
       const last = mine[0];
       // The last step's good in pieces: its own when it is the product's; a sheet-level one shared by the products' UPS
-      const given = last ? givenBy(last) : 0;
+      // Owner 2026-11-21: what it gave waiting for its in-process quality check is not received yet
+      const given = last && !last.held ? givenBy(last) : 0;
       const made = !last ? 0 : last.unitOut === 'Pcs' ? (last.sobId ? given : given * (r.ups / totalUps)) : given * r.ups;
       const received = q3(lines.filter((l) => l.sobId === r.sobId && l.orderId === r.orderId).reduce((t, l) => t + Number(l.quantity), 0));
       const cap = Math.floor(r.productionQty * (1 + pct / 100));
       return {
         sobId: r.sobId, sobNumber: r.sobNumber, orderId: r.orderId, orderNumber: r.orderNumber, productName: r.productName, ups: r.ups, productionQty: r.productionQty,
         lastStep: last ? `${last.seq}. ${last.operation.replace(/_/g, ' ')}` : null, made: Math.floor(q3(made)), received, stopped: stopped.has(r.sobId),
+        waitsForCheck: !!last?.held,
         max: stopped.has(r.sobId) ? 0 : Math.max(0, Math.min(Math.floor(q3(made)) - received, cap - received)),
       };
     });
@@ -218,6 +220,7 @@ export class ProductionReceiptService {
       if (!row) throw new DomainError('That product is not one this job makes', 422);
       const quantity = Number(a.quantity);
       if (!Number.isInteger(quantity)) throw new DomainError(`${row.productName}: pieces are whole`, 422);
+      if (quantity > row.max && row.waitsForCheck) throw new DomainError(`${row.productName} (${row.orderNumber}): its last step (${row.lastStep}) waits for its in-process quality check: its pieces are received once the check is accepted`, 422);
       if (quantity > row.max) {
         throw new DomainError(`${row.productName} (${row.orderNumber}): at most ${row.max} pieces now: its last step (${row.lastStep ?? 'none'}) gave ${row.made}, ${row.received} received, the job makes ${row.productionQty}`, 422);
       }
@@ -227,6 +230,17 @@ export class ProductionReceiptService {
       // Its last receipt uses all its work in process: none of it may still be at a job worker
       const out = (await ctx.tx.execute<{ number: string }>(sql`select d.number from job_work_challans c join documents d on d.id = c.id where c.card_id = ${cardId} and d.status in ('sent', 'partly_received') order by d.number`)).rows.map((r) => r.number);
       if (out.length) throw new DomainError(`${job.number}'s work is still at the job worker on ${out.join(', ')}: record its inward before the last receipt`, 409);
+    }
+    // Completing the job (its last receipt, or every product in): none of its Operation Cards may be running on a timer
+    // or paused (owner 2026-11-22, the ERPNext check: a timer left on a completed job could never be completed)
+    const completes = !!input.final || form.rows.every((r) => r.stopped || r.received + lines.filter((l) => l.sobId === r.sobId && l.orderId === r.orderId).reduce((t, l) => t + l.quantity, 0) >= r.productionQty);
+    if (completes) {
+      const live = (await ctx.tx.execute<{ number: string; status: string }>(sql`
+        select d.number, d.status from operation_cards o join documents d on d.id = o.id
+        where o.card_id = ${cardId} and (d.status = 'on_hold' or exists (select 1 from operation_card_timers t where t.opc_id = o.id and t.ended_at is null)) order by d.number`)).rows;
+      if (live.length) {
+        throw new DomainError(`${job.number} would be completed, but ${live.map((l) => `${l.number} (${l.status === 'on_hold' ? 'paused' : 'running'})`).join(', ')} ${live.length === 1 ? 'is' : 'are'} not done: complete ${live.length === 1 ? 'it' : 'them'} on the Shop Floor first`, 409);
+      }
     }
     const pieces = lines.reduce((t, l) => t + l.quantity, 0);
     const left = Math.max(1, form.toMake - form.received);
@@ -310,6 +324,15 @@ export class ProductionReceiptService {
       await this.docs.transition(ctx, { id: cardId, action: 'finish' });
       // Completed: what its MRs still hold is freed (ERPNext: the reservation released at Completed)
       await this.holds.release(ctx, cardId, 'completed', `${job.number} completed (${reg.label})`);
+      // Its Operation Cards follow (owner 2026-11-22): those worked on are completed (their entries stand), those nobody
+      // started cancelled; kept on the receipt, so its cancel puts them back
+      const cards = (await ctx.tx.execute<{ id: string; status: string }>(sql`
+        select o.id, d.status from operation_cards o join documents d on d.id = o.id where o.card_id = ${cardId} and d.status in ('open', 'work_in_progress')`)).rows;
+      const why = `${job.number} completed (${reg.label})`;
+      for (const c of cards) await this.docs.transition(ctx, c.status === 'open' ? { id: c.id, action: 'cancel', reason: why } : { id: c.id, action: 'complete' });
+      const cancelledOpcIds = cards.filter((c) => c.status === 'open').map((c) => c.id);
+      const completedOpcIds = cards.filter((c) => c.status === 'work_in_progress').map((c) => c.id);
+      if (cards.length) await ctx.tx.update(productionReceipts).set({ cancelledOpcIds, completedOpcIds }).where(eq(productionReceipts.id, prdId));
     }
     return this.get(ctx, prdId);
   }
@@ -402,6 +425,9 @@ export class ProductionReceiptService {
     if (job.status === 'completed') {
       await this.docs.transition(ctx, { id: r.cardId, action: 'resume', reason: `${doc.label} cancelled: ${why}` });
       await this.holds.restore(ctx, r.cardId, 'completed', `${job.number} in process again: ${doc.label} cancelled`);
+      // The Operation Cards its completing closed are as they were: cancelled ones open, completed ones in progress
+      for (const opcId of r.cancelledOpcIds ?? []) await this.docs.transition(ctx, { id: opcId, action: 'restore', reason: `${doc.label} cancelled: ${why}` });
+      for (const opcId of r.completedOpcIds ?? []) await this.docs.transition(ctx, { id: opcId, action: 'reopen', reason: `${doc.label} cancelled: ${why}` });
     }
     return this.get(ctx, id);
   }

@@ -1,6 +1,6 @@
 import { PDFDocument, PDFFont, PDFPage, rgb, StandardFonts } from 'pdf-lib';
 import { clean } from '../../integration/pdf/pdf-writer';
-import { LABEL_LAYOUT, LabelBox } from './domain/shipping-label-rules';
+import { LabelBox, LabelLayout } from './domain/shipping-label-rules';
 
 /**
  * The shipping labels' PDF (the current app's main:backend/modules/shippingLabel/utils/generateShippingLabelPdf.js, with
@@ -19,6 +19,8 @@ export interface LabelPrint {
   grossWt: string | null;
   totalBoxes: number;
   boxes: LabelBox[];
+  /** The sheet: labels across and down, their size and gap (setting dispatch.label_layout) */
+  layout: LabelLayout;
 }
 
 const MM = 72 / 25.4;
@@ -63,8 +65,8 @@ const hline = (page: PDFPage, x1: number, x2: number, y: number, dashed = false)
 
 /** One label: its top-left corner at (x, top) */
 const drawLabel = (page: PDFPage, f: Fonts, x: number, top: number, print: LabelPrint, box: LabelBox) => {
-  const width = LABEL_LAYOUT.labelWidthMm * MM;
-  const height = LABEL_LAYOUT.labelHeightMm * MM;
+  const width = print.layout.labelWidthMm * MM;
+  const height = print.layout.labelHeightMm * MM;
   const padX = 8;
   const inner = width - 2 * padX;
   const tx = x + 10;
@@ -126,7 +128,7 @@ export const renderShippingLabels = async (print: LabelPrint, at: Date): Promise
   doc.setCreator('ParthOffset platform');
   doc.setProducer('pdf-lib');
   const f: Fonts = { regular: await doc.embedFont(StandardFonts.Helvetica), bold: await doc.embedFont(StandardFonts.HelveticaBold) };
-  const { columns, rows, perPage, labelWidthMm, labelHeightMm, gapMm } = LABEL_LAYOUT;
+  const { columns, rows, perPage, labelWidthMm, labelHeightMm, gapMm } = print.layout;
   const gridW = columns * labelWidthMm * MM + (columns - 1) * gapMm * MM;
   const gridH = rows * labelHeightMm * MM + (rows - 1) * gapMm * MM;
   const marginX = (PAGE_W - gridW) / 2;

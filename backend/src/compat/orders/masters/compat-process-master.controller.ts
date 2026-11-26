@@ -93,10 +93,12 @@ export class CompatProcessMasterController {
       if (!before.builtIn && (body?.label !== undefined || body?.perSide !== undefined)) {
         await this.types.update(ctx, before.typeId as string, { label: body?.label ?? before.label, perSide: body?.perSide ?? before.perSide });
       }
-      if (['machineIds', 'jobWorkerIds', 'normallyAt', 'needsMaterials', 'needsTools'].some((k) => body?.[k] !== undefined)) {
+      // A built-in one: its name in the factory's words (owner 2026-11-26)
+      if (before.builtIn && body?.label !== undefined) await this.types.setBuiltIn(ctx, code, { label: body.label });
+      if (['machineIds', 'jobWorkerIds', 'normallyAt', 'needsMaterials', 'needsTools', 'inProcessCheck'].some((k) => body?.[k] !== undefined)) {
         const at = (body?.normallyAt ?? before.normallyAt ?? {}) as Row;
         await this.processes.set(ctx, code, {
-          needsMaterials: body?.needsMaterials, needsTools: body?.needsTools,
+          needsMaterials: body?.needsMaterials, needsTools: body?.needsTools, inProcessCheck: body?.inProcessCheck,
           machineIds: body?.machineIds === undefined ? before.machines.map((m) => m.id) : await platformIds(ctx.tx, machines, body.machineIds, 'Machine not found'),
           jobWorkerIds: body?.jobWorkerIds === undefined ? before.jobWorkers.map((v) => v.id) : await platformIds(ctx.tx, suppliers, body.jobWorkerIds, 'Job worker not found'),
           normallyAt: {
@@ -120,15 +122,21 @@ export class CompatProcessMasterController {
     return oldOk(`${saved.label} saved`, mongoIds(saved));
   }
 
-  /** A process of the factory's own made inactive (not offered for new work) or active again */
+  /**
+   * A process made inactive (not offered for new work) or active again: the factory's own, or a built-in one taken off
+   * the list (owner 2026-11-26; the ones the flow needs stay on)
+   */
   @Post(':code/status')
   @HttpCode(200)
   @RequirePermission('machine_update')
   async status(@Auth() who: Principal, @Param('code') code: string, @Body() body: Row) {
     const saved = await runAs(this.db, who, async (ctx) => {
       const before = await this.one(ctx, code);
-      if (before.builtIn) throw new DomainError(`${before.label} is built in: it stays active`, 422);
-      await this.types.setStatus(ctx, before.typeId as string, Number(body?.status));
+      if (before.builtIn) {
+        const status = Number(body?.status);
+        if (status !== 0 && status !== 1) throw new DomainError('The status is 1 (active) or 0 (inactive)', 422);
+        await this.types.setBuiltIn(ctx, code, { active: status === 1, reason: body?.reason as string | undefined });
+      } else await this.types.setStatus(ctx, before.typeId as string, Number(body?.status));
       return this.one(ctx, code);
     });
     return oldOk(`${saved.label} ${saved.status ? 'is active' : 'is inactive'}`, mongoIds(saved));

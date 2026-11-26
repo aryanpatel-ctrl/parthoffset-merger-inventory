@@ -1,4 +1,6 @@
 import { useState, useEffect } from "react";
+import { useMayEditCompleted } from "../../../shared/roleRules";
+import { useMasterData } from "../../../Admin/context/MasterDataContext";
 import { useLocation } from "react-router-dom";
 import { HStack, Button } from "@chakra-ui/react";
 import { useUser } from "../../../Admin/context/UserContext";
@@ -11,7 +13,9 @@ import { getCoatingPlateSobIdDisplay } from "../../../utils/dataUtils";
 const serverUrl = import.meta.env.VITE_SERVER_URL;
 
 export default function CoatingPlate() {
-  const { permission, user, isSuperAdmin } = useUser();
+  const mayEditCompletedStep = useMayEditCompleted("step");
+  const coatings = useMasterData().get("coatings");
+  const { permission } = useUser();
   const location = useLocation();
   const [selectedRows, setSelectedRows] = useState([]);
   const [reload] = useState(0);
@@ -96,7 +100,7 @@ export default function CoatingPlate() {
           {
             name: "SOB ID",
             sortValue: ["jobCardNo", "artWorkDetails"],
-            render: (row) => getCoatingPlateSobIdDisplay(row?.jobCardNo),
+            render: (row) => getCoatingPlateSobIdDisplay(row?.jobCardNo, coatings),
           },
 
           {
@@ -185,9 +189,8 @@ export default function CoatingPlate() {
         hideDeleteCondition={() => statusTab === "completed"}
         viewPermission={true}
         disableEditCondition={(row) => {
-          const isAdmin = user?.roles?.some(r => r?.roleName === "Admin" || r === "Admin");
-          const isDesigner = user?.roles?.some(r => r?.roleName === "Designer" || r === "Designer");
-          if (isSuperAdmin || isAdmin || isDesigner) return false;
+          // Owner 2026-11-21: a completed step is changed by who holds completedStep_edit (never a role's name)
+          if (mayEditCompletedStep) return false;
           const s = (row.coatingPlateStatus || "").toLowerCase();
           return s === "complete" || /^sent\s+\d+$/i.test(s);
         }}

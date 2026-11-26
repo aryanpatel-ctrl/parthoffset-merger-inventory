@@ -30,7 +30,7 @@ const TABS = [
   { key: "all", label: "All", query: "", count: (c) => c?.total, tone: "blue" },
 ];
 const tabOf = (asked) => (TABS.some((t) => t.key === asked) ? asked : "all");
-const NO_LINE = { productId: "", paperTypeId: "", quantity: "", rate: "", deliveryDate: "" };
+const NO_LINE = { productId: "", paperTypeId: "", quantity: "", rate: "", deliveryDate: "", artworkNumber: "" };
 const blank = (plantId) => ({ plantId, clientId: "", orderModeId: "", poNo: "", poDate: dayInIndia(), requestedDelivery: "", notes: "", lines: [NO_LINE] });
 
 /**
@@ -118,7 +118,7 @@ export default function CustomerPos() {
       const { data } = await apiClient.get(`${PATH}/${r._id}`);
       setForm({
         id: data._id, plantId: data.plantId, clientId: data.clientId, orderModeId: data.orderModeId, poNo: data.poNo, poDate: data.poDate, requestedDelivery: data.requestedDelivery, notes: data.notes,
-        known: data.lines.map((l) => ({ _id: l.productId, name: l.productName, code: l.productCode })), lines: data.lines.map((l) => ({ productId: l.productId, paperTypeId: l.paperTypeId || "", quantity: l.quantity, rate: l.rate, deliveryDate: l.deliveryDate })),
+        known: data.lines.map((l) => ({ _id: l.productId, name: l.productName, code: l.productCode })), lines: data.lines.map((l) => ({ productId: l.productId, paperTypeId: l.paperTypeId || "", quantity: l.quantity, rate: l.rate, deliveryDate: l.deliveryDate, artworkNumber: l.artworkNumber || "" })),
       });
       setClientsFound([{ _id: data.clientId, name: data.clientName }]);
     } catch (err) {
@@ -248,7 +248,7 @@ export default function CustomerPos() {
                 </SimpleGrid>
                 <Box overflowX="auto">
                 <Table size="sm">
-                  <Thead><Tr>{["Product", "Paper type", "Pieces", "Rate", "Delivery", ""].map((h) => <Th key={h}>{h}</Th>)}</Tr></Thead>
+                  <Thead><Tr>{["Product", "Paper type", "Pieces", "Rate", "Artwork no.", "Delivery", ""].map((h) => <Th key={h}>{h}</Th>)}</Tr></Thead>
                   <Tbody>
                     {form.lines.map((l, i) => (
                       <Tr key={i}>
@@ -264,6 +264,8 @@ export default function CustomerPos() {
                         </Td>
                         <Td><Input size="xs" w="6rem" type="number" min="1" aria-label={`Line ${i + 1} pieces`} value={l.quantity} onChange={(e) => setLine(i, { quantity: e.target.value })} /></Td>
                         <Td><Input size="xs" w="5rem" type="number" min="0" placeholder="Product's" aria-label={`Line ${i + 1} rate`} value={l.rate ?? ""} onChange={(e) => setLine(i, { rate: e.target.value })} /></Td>
+                        {/* The client's artwork number, as on their PO (owner 2026-11-26: its Order and SOB carry it, not typed again) */}
+                        <Td><Input size="xs" w="8rem" maxLength={20} placeholder="As on their PO" aria-label={`Line ${i + 1} artwork number`} value={l.artworkNumber ?? ""} onChange={(e) => setLine(i, { artworkNumber: e.target.value })} /></Td>
                         <Td><Input size="xs" w="9rem" type="date" aria-label={`Line ${i + 1} delivery`} value={l.deliveryDate || ""} onChange={(e) => setLine(i, { deliveryDate: e.target.value })} /></Td>
                         <Td>{form.lines.length > 1 && <CustomButton variant="outline" style={small} aria-label={`Remove line ${i + 1}`} onClick={() => set("lines", form.lines.filter((_, n) => n !== i))}>Remove</CustomButton>}</Td>
                       </Tr>

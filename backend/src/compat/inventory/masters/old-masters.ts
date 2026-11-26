@@ -327,6 +327,8 @@ export const oldPaper = (r: ItemRecord, createdBy: PersonRef | null = null) => {
     packing: textOut(a.packing),
     unitPerPacking: textOut(a.unitPerPacking),
     isStandardPaper: a.isStandardPaper === true ? 'Yes' : a.isStandardPaper === false ? 'No' : null,
+    // Its Paper Type (owner 2026-11-22): its id (the screens name it from the preloaded Paper Type master)
+    paperType: typeof a.paperTypeId === 'string' ? a.paperTypeId : null,
     // The sizes above are always inches ("23.00 (584.20 mm)": the MR, RFQ and PO screens read them so); the form shows
     // them in this unit
     sizeUnit: a.sizeUnit === 'cm' ? 'cm' : 'inch',
@@ -411,6 +413,8 @@ export const paperInput = (b: Body, before?: Record<string, unknown>): ItemInput
     packing: sentText(b.packing),
     unitPerPacking: sentText(b.unitPerPacking),
     isStandardPaper: boolOf(b.isStandardPaper),
+    // The paper type the route found from what was sent (its id or name; null: taken off)
+    paperTypeId: b.paperTypeId === undefined ? undefined : b.paperTypeId === null ? null : String(b.paperTypeId),
   }, before);
   return present({
     ...commonItemIn(b, !before),

@@ -9,9 +9,9 @@ import { Ctx } from '../../db/db.service';
 import { ITEM_TYPES, stockSectionOf } from '../masters/domain/item-types';
 import { STOCK_TYPES, stockTypeOf } from '../stock/domain/movement-types';
 import { roundTo } from '../../common/numbers';
-import { localToday } from '../../common/local-dates';
+import { localToday, DEFAULT_TIME_ZONE } from '../../common/local-dates';
 import { USABLE_KINDS } from '../stock/reservation.service';
-import { AGING_BUCKETS, AgingBucket, isBucket, ledgerDifferenceOf } from './domain/stock-report-rules';
+import { AGING_LIMITS, AgingBucket, agingBucketsOf, agingLimitsOf, isBucket, ledgerDifferenceOf } from './domain/stock-report-rules';
 import { inScope, DataScope } from '../../core/authz/data-scope';
 
 /** The current app's right for its inventory reports (stock aging, stock summary) */
@@ -44,12 +44,17 @@ const lotKey = (r: Record<string, unknown>) => `${String(r.storage_location_id)}
 export class StockReportsService {
   constructor(private readonly settings: SettingsService) {}
 
+  /** The aging buckets' limits (setting reports.stock_aging_limits, the tenant's) */
+  async agingLimits(ctx: Ctx): Promise<number[]> {
+    return agingLimitsOf((await this.settings.get<number[]>(ctx, AGING_LIMITS)).value);
+  }
+
   /** The "as on" date: a date, not after today (the company's) */
   private async asOfOf(ctx: Ctx, value: unknown): Promise<string | null> {
     const asOf = filterDateOf(value, 'The "as on" date');
     if (!asOf) return null;
     const res = await ctx.tx.execute<{ time_zone: string }>(sql`select distinct time_zone from companies`);
-    const latestToday = res.rows.map((r) => localToday(r.time_zone)).sort().pop() ?? localToday('Asia/Kolkata');
+    const latestToday = res.rows.map((r) => localToday(r.time_zone)).sort().pop() ?? localToday(DEFAULT_TIME_ZONE);
     if (asOf > latestToday) throw new DomainError('The "as on" date cannot be in the future', 422);
     return asOf;
   }
@@ -103,7 +108,9 @@ export class StockReportsService {
    */
   async aging(ctx: Ctx, query: StockReportQuery, scope: DataScope, paging: Paging = parsePaging({ page: query.page, limit: query.limit ?? 50 })) {
     const asOf = await this.asOfOf(ctx, query.asOf);
-    if (query.bucket && !isBucket(query.bucket)) throw new DomainError(`Bucket is one of: ${AGING_BUCKETS.join(', ')}`, 422);
+    const limits = await this.agingLimits(ctx);
+    const defs = agingBucketsOf(limits);
+    if (query.bucket && !isBucket(query.bucket, limits)) throw new DomainError(`Bucket is one of: ${defs.map((b) => b.key).join(', ')}`, 422);
     const bucket = (query.bucket || null) as AgingBucket | null;
     const retest = await this.retestDaysOf(ctx);
     const filters = this.lotFilters(scope, query);
@@ -157,7 +164,7 @@ export class StockReportsService {
         from dated d
       ),
       bucketed as (
-        select a.*, case when age_days <= 30 then '0_30' when age_days <= 60 then '31_60' when age_days <= 90 then '61_90' when age_days <= 180 then '91_180' else 'over_180' end as bucket,
+        select a.*, case ${sql.join(defs.filter((b) => b.maxDays !== null).map((b) => sql`when age_days <= ${b.maxDays} then ${b.key}`), sql` `)} else ${defs[defs.length - 1].key} end as bucket,
                (retest_days > 0 and expiry_date is null and age_days > retest_days) as retest_suggested
         from aged a
       ),
@@ -184,7 +191,7 @@ export class StockReportsService {
         retestDue: false, retestSuggested: r.retest_suggested, held: r.held, batchStatus: r.batch_status ?? null,
       };
     });
-    const buckets = Object.fromEntries(AGING_BUCKETS.map((b) => [b, { lots: 0, quantity: 0, value: 0 }])) as Record<AgingBucket, { lots: number; quantity: number; value: number }>;
+    const buckets = Object.fromEntries(defs.map((b) => [b.key, { lots: 0, quantity: 0, value: 0 }])) as Record<AgingBucket, { lots: number; quantity: number; value: number }>;
     const held = { lots: 0, quantity: 0, value: 0 };
     const flagged = { expired: 0, retestDue: 0, retestSuggested: 0, held: 0 };
     for (const s of out.summary ?? []) {

@@ -61,6 +61,12 @@ export default function GateEntryForm({ id: idProp, isReadOnly = false }) {
   const supplierList = (() => { const l = suppliers.data?.data || suppliers.data || []; return Array.isArray(l) ? l : []; })();
   const poOf = (poId) => poList.find((p) => String(p._id) === String(poId));
   const editable = !viewOnly && (!doc || doc.entryStatus === "open");
+  // What each PO line still has to come (2026-11-26: a gate entry took 10 Kg over, and one stayed open after its PO was all received)
+  const dueOf = (poItemId) => {
+    const pl = (poOf(form.purchaseOrder)?.items || []).find((x) => String(x._id) === String(poItemId));
+    return pl ? Math.max(0, (pl.quantity || 0) - (pl.receivedQty || 0) - (pl.shortClosedQty || 0)) : null;
+  };
+  const poDone = !!doc && doc.entryStatus === "open" && !!form.purchaseOrder && !pos.isLoading && !poOf(form.purchaseOrder);
   const { run: act } = useDocMutation((fn, ...args) => fn(...args), { entity: qk.inventory.gateEntry, id, invalidate: "gateEntry" });
 
   const choosePo = (poId) => {
@@ -129,6 +135,10 @@ export default function GateEntryForm({ id: idProp, isReadOnly = false }) {
           </HStack>
         </Alert>
       )}
+      {doc?.stranded && (viewOnly || !poDone) && <Alert status="warning" mb={3} fontSize="sm" data-testid="gate-stranded"><AlertIcon />{doc.stranded}</Alert>}
+      {poDone && !viewOnly && (
+        <Alert status="warning" mb={3} fontSize="sm" data-testid="gate-po-done"><AlertIcon />{`${doc.purchaseOrder?.poNumber ?? "Its PO"} has nothing left to receive: these goods are more than ordered. Send them back, or cancel this entry if they never came.`}</Alert>
+      )}
       {doc?.returnReason && <Alert status="info" mb={3} fontSize="sm"><AlertIcon />{doc.entryStatus === "returned" ? "Sent back" : "Cancelled"}: {doc.returnReason}</Alert>}
 
       <Flex gap={4} wrap="wrap" mb={4}>
@@ -164,7 +174,12 @@ export default function GateEntryForm({ id: idProp, isReadOnly = false }) {
               <Tr key={i}>
                 <Td>{form.purchaseOrder || !editable ? l.itemName : <Input size="sm" value={l.itemName} onChange={(e) => set({ itemName: e.target.value })} />}</Td>
                 <Td>{form.purchaseOrder || !editable ? l.unit : <Input size="sm" w="80px" value={l.unit || ""} onChange={(e) => set({ unit: e.target.value })} />}</Td>
-                <Td isNumeric><Input size="sm" type="number" min="0" w="110px" textAlign="right" value={l.challanQty} isReadOnly={!editable} onChange={(e) => set({ challanQty: e.target.value })} /></Td>
+                <Td isNumeric>
+                  <Input size="sm" type="number" min="0" w="110px" textAlign="right" value={l.challanQty} isReadOnly={!editable} onChange={(e) => set({ challanQty: e.target.value })} />
+                  {l.poItemId && dueOf(l.poItemId) !== null && Number(l.challanQty) > dueOf(l.poItemId) + 0.0005 && (
+                    <Text fontSize="xs" color="indicator.orange.fg" mt={1} data-testid="gate-over">{`${Math.round((Number(l.challanQty) - dueOf(l.poItemId)) * 1000) / 1000} more than still due (${dueOf(l.poItemId)}): the GRN takes at most ${dueOf(l.poItemId)}`}</Text>
+                  )}
+                </Td>
                 {editable && !form.purchaseOrder && <Td><IconButton size="xs" variant="ghost" colorScheme="red" icon={<FiTrash2 />} aria-label="Remove" onClick={() => setForm((f) => ({ ...f, items: f.items.filter((_, k) => k !== i) }))} /></Td>}
               </Tr>
             );

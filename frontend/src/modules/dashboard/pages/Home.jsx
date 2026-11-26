@@ -12,16 +12,17 @@ import { Helmet } from "react-helmet";
 import { Box, Button, Flex, Grid, Heading, Text } from "@chakra-ui/react";
 import apiClient from "../../../api/client";
 import { useUser } from "../../../Admin/context/UserContext";
+import { companyTimeZone } from "../../../utils/companyTime";
 
 const TONE_ORDER = { red: 0, orange: 1, blue: 2, green: 3 };
 const GROUP_ORDER = ["Sales", "Planning", "Store", "Purchase", "Quality", "Dispatch"];
 const number = (n) => new Intl.NumberFormat("en-IN").format(n);
 
 const greeting = () => {
-  const h = Number(new Intl.DateTimeFormat("en-IN", { hour: "numeric", hourCycle: "h23", timeZone: "Asia/Kolkata" }).format(new Date()));
+  const h = Number(new Intl.DateTimeFormat("en-IN", { hour: "numeric", hourCycle: "h23", timeZone: companyTimeZone() }).format(new Date()));
   return h < 12 ? "Good morning" : h < 17 ? "Good afternoon" : "Good evening";
 };
-const todayWords = () => new Intl.DateTimeFormat("en-IN", { weekday: "long", day: "numeric", month: "long", year: "numeric", timeZone: "Asia/Kolkata" }).format(new Date());
+const todayWords = () => new Intl.DateTimeFormat("en-IN", { weekday: "long", day: "numeric", month: "long", year: "numeric", timeZone: companyTimeZone() }).format(new Date());
 
 /** Open a card's list, its tab as page state */
 const openCard = (navigate, card) => (card.tab ? navigate(card.path, { state: { activeTab: card.tab } }) : navigate(card.path));

@@ -225,15 +225,13 @@ export const makeJobCard = async (page, api, job) => {
   // Extra sheets for the steps' waste (the check warns when the steps would give fewer pieces than the order): on the
   // Job Card's form, Extra Sheet on, its sheets, the paper cut chosen again, Update
   if (job.extraSheets) {
-    await page.goto(`/admin/job-card-generate/update/${job.cardId}`);
-    const extra = page.getByRole("group").filter({ has: page.getByRole("checkbox", { name: "Extra Sheet" }) }).first();
-    await expect(page.getByRole("spinbutton", { name: "Job Sheet Qty", exact: true })).not.toHaveValue("");
-    const sheets = Number(await page.getByRole("spinbutton", { name: "Job Sheet Qty", exact: true }).inputValue());
-    await extra.locator("label.chakra-switch").click();
-    await extra.getByRole("spinbutton").fill(String(job.extraSheets));
-    await page.getByText("1/1 (No cut)").click();
-    await expect(page.getByRole("spinbutton", { name: "Total Job Sheet Qty" })).toHaveValue(String(sheets + job.extraSheets));
-    await page.getByRole("button", { name: "Update", exact: true }).click();
+    // On Production Planning (owner 2026-11-23: the Job Card page merged into it): Extra sheets, Save plan
+    await page.goto(`/admin/manufacturing/production-planning/edit/${job.cardId}`);
+    const header = page.getByTestId("plan-job-header");
+    await header.locator("label.chakra-switch").click();
+    await header.getByText("Extra Sheet", { exact: false }).first().locator("xpath=ancestor::div[contains(@class,'chakra-form-control')][1]").locator("input[type=number]").fill(String(job.extraSheets));
+    await header.getByText("1/1 (No cut)", { exact: true }).locator("xpath=..").click();
+    await page.getByRole("button", { name: "Save plan" }).click();
     await expect.poll(async () => Number((await api.get(`/job-card-generate/${job.cardId}`)).wastage || 0), { timeout: 30_000 }).toBe(job.extraSheets);
   }
   // The Job Card list: its row's Create MR
@@ -450,6 +448,8 @@ export const inspectPieces = async (page, api, job) => {
       }
     }
   }
+  // Each check by hand marked (owner 2026-11-26: none passes by itself)
+  for (const box of await dialog.getByLabel(/^Result: /).all()) await box.selectOption("pass");
   await dialog.getByRole("button", { name: "Save decision" }).click();
   await expect(page).toHaveURL(/\/manufacturing\/quality\/[0-9a-f]{24}$/);
   job.qcId = page.url().split("/").pop();

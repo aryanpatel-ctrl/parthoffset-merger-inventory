@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useRef } from "react";
+import useCompanyProfile from "../../../hooks/useCompanyProfile";
 import { Helmet } from "react-helmet";
 import {
   Box,
@@ -31,8 +32,6 @@ import ConsigneeModal from "../../order/components/ConsigneeModal";
 
 const serverUrl = import.meta.env.VITE_SERVER_URL || "http://localhost:4004/admin";
 
-const DEFAULT_BILLING_ADDRESS = `Block no. 68/4, Nr. Gangotri Hotel,\nKhatraj Kalol Rd, Ta, Kalol, Gujarat 382722`;
-const DEFAULT_SENDER_COMPANY_NAME = "PARTHOFFSET";
 
 const MASTER_CACHE_TTL_MS = 5 * 60 * 1000;
 let _productCache = null;
@@ -46,10 +45,12 @@ export default function ShippingLabelForm({ id: propId, isReadOnly: propIsReadOn
 
   const id = propId || paramId;
   const isReadOnly = propIsReadOnly || location.pathname.includes("/view");
+  // Owner 2026-11-21: the sender is our company, its name and address from its master and letterhead (never typed here)
+  const company = useCompanyProfile();
 
   const [formData, setFormData] = useState({
     companyName: "",
-    senderCompanyName: DEFAULT_SENDER_COMPANY_NAME,
+    senderCompanyName: "",
     contact: "",
     productName: "",
     packing: "",
@@ -67,12 +68,16 @@ export default function ShippingLabelForm({ id: propId, isReadOnly: propIsReadOn
     grossWt1: "",
     grossWt2: "",
     shippingAddress: "",
-    billingAddress: DEFAULT_BILLING_ADDRESS,
+    billingAddress: "",
     totalBoxes: "",
     partialShipperHandling: "",
     createdAt: null,
     createdBy: null,
   });
+  useEffect(() => {
+    if (!company) return;
+    setFormData((f) => ({ ...f, senderCompanyName: f.senderCompanyName || company.name || "", billingAddress: f.billingAddress || company.address || "" }));
+  }, [company]);
 
   const [errors, setErrors] = useState({});
   const [loading, setLoading] = useState(false);
@@ -303,9 +308,11 @@ export default function ShippingLabelForm({ id: propId, isReadOnly: propIsReadOn
                 consigneeGst: doc.consigneeGst || "",
               });
             }
+            // Owner 2026-11-21: its product found by id (an older label by its name)
+            if (doc.product) setSelectedProductId(String(doc.product));
             setFormData({
               companyName: doc.companyName || "",
-              senderCompanyName: doc.senderCompanyName || DEFAULT_SENDER_COMPANY_NAME,
+              senderCompanyName: doc.senderCompanyName || company?.name || "",
               contact: doc.contact || "",
               productName: doc.productName || "",
               packing: doc.packing || "",
@@ -323,7 +330,7 @@ export default function ShippingLabelForm({ id: propId, isReadOnly: propIsReadOn
               grossWt1: grossParts[0] || "",
               grossWt2: grossParts[1] || "",
               shippingAddress: doc.shippingAddress || "",
-              billingAddress: doc.billingAddress || DEFAULT_BILLING_ADDRESS,
+              billingAddress: doc.billingAddress || company?.address || "",
               totalBoxes: doc.totalBoxes || 1,
               partialShipperHandling: doc.partialShipperHandling || "",
               createdAt: doc.createdAt,
@@ -658,6 +665,9 @@ export default function ShippingLabelForm({ id: propId, isReadOnly: propIsReadOn
       };
 
       const payload = {
+        // Owner 2026-11-21: the client and product by id, beside the names as printed
+        ...(selectedClient?._id ? { client: selectedClient._id } : {}),
+        ...(selectedProductId ? { product: selectedProductId } : {}),
         companyName: formData.companyName.trim(),
         senderCompanyName: formData.senderCompanyName ? formData.senderCompanyName.trim() : "",
         contact: formData.contact ? formData.contact.trim() : "",

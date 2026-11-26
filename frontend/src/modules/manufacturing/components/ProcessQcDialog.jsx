@@ -4,7 +4,7 @@ import apiClient from "../../../api/client";
 import QcReadings from "./QcReadings";
 import LoadProblem from "../../../shared/doc/LoadProblem";
 import ErpDialog from "../../../shared/erp/ErpDialog";
-import { judgeRow, readingsBody } from "./qcRules";
+import { judgeRow, readingsBody, unmarkedOf } from "./qcRules";
 
 const field = { size: "sm", bg: "bg.subtle", border: "1px solid", borderColor: "border.default" };
 const label = { fontSize: "xs", color: "fg.subtle", mb: 1 };
@@ -32,7 +32,7 @@ export default function ProcessQcDialog({ cardId, onClose, onSave, busy }) {
   return (
     <ErpDialog isOpen onClose={onClose} size="3xl" scroll testId="process-qc-dialog" title={`In-process check${form?.card ? `: ${form.card.number} · ${form.card.label}` : ""}`} cancelLabel="Close" busy={busy} danger={failed}
       showSave={!!form?.checkList} saveLabel={failed ? "Save as rejected" : "Save as accepted"}
-      problems={[failed && !head.note.trim() ? "A rejected check needs a note: what is wrong" : ""]} onSave={() => onSave({ ...head, sampleSize: Number(head.sampleSize || 1), checks: readingsBody(rows) })}>
+      problems={[unmarkedOf(rows).length ? `Mark each check by hand: ${unmarkedOf(rows).join(", ")}` : "", failed && !head.note.trim() ? "A rejected check needs a note: what is wrong" : ""]} onSave={() => onSave({ ...head, sampleSize: Number(head.sampleSize || 1), checks: readingsBody(rows) })}>
           {!form && <Text fontSize="sm" color="fg.subtle">Reading the card…</Text>}
           {form?.failed && <LoadProblem what="the card" />}
           {form?.hint && <Text fontSize="sm" color="indicator.orange.fg" data-testid="process-qc-hint">{form.hint}.</Text>}

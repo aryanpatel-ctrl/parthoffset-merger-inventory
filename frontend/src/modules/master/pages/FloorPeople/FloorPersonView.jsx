@@ -2,7 +2,6 @@ import { useEffect, useState } from "react";
 import { Box, SimpleGrid, Spinner, Text } from "@chakra-ui/react";
 import apiClient from "../../../../api/client";
 
-const ROLES = { operator: "Operator", assistant: "Assistant operator", helper: "Helper", supervisor: "Supervisor" };
 const PATH = "/inventory/floor-people";
 
 const Field = ({ label, children }) => (
@@ -19,6 +18,11 @@ const Field = ({ label, children }) => (
 export default function FloorPersonView({ id }) {
   const [person, setPerson] = useState(null);
   const [error, setError] = useState(null);
+  // The roles' words: the server's (its options), never typed here (owner 2026-11-21)
+  const [roles, setRoles] = useState([]);
+  useEffect(() => {
+    apiClient.get(`${PATH}/options`).then((res) => setRoles(res.data?.roles || [])).catch(() => setRoles([]));
+  }, []);
 
   useEffect(() => {
     let live = true;
@@ -38,7 +42,7 @@ export default function FloorPersonView({ id }) {
       <Field label="Name">{person.name}</Field>
       <Field label="Plant">{person.plantName}</Field>
       <Field label="Department">{person.departmentName}</Field>
-      <Field label="Role">{ROLES[person.role] || person.role}</Field>
+      <Field label="Role">{roles.find((r) => r.value === person.role)?.label || person.role}</Field>
       <Field label="Mobile">{person.mobile || "-"}</Field>
       <Field label="Also signs in as">{person.userName || "No login"}</Field>
       <Field label="Employee Status">{person.status === 1 ? "Active" : "Inactive"}</Field>

@@ -15,11 +15,52 @@ import { useCustomToast } from "../../../hooks/useCustomToast";
 import CustomFormLabel from "../../../shared/components/forms/CustomFormLabel";
 import { ReasonDialog } from "../components";
 import useInventoryEnums from "../hooks/useInventoryEnums";
+import apiClient from "../../../api/client";
+import { defaultGst } from "../utils/gstEngine";
 
 const fmt = (d) => (d ? new Date(d).toLocaleDateString("en-IN") : "—");
-const blankTerm = { supplier: "", itemType: "other", itemName: "", uom: "Kg", moq: "", packSize: "", leadTimeDays: "", supplierItemCode: "" };
+// Owner 2026-11-21: the item from the item master and its unit from that item's own units (never typed, never "Kg")
+const blankTerm = { supplier: "", itemType: "paper", itemName: "", uom: "", moq: "", packSize: "", leadTimeDays: "", supplierItemCode: "" };
 const TERM_STATES = { in_force: ["In force", "green"], waiting: ["Starts later", "blue"], ended: ["Ended", "gray"], removed: ["Removed", "red"] };
-const blankLine = { itemType: "other", itemName: "", unit: "Kg", rate: "", gstPercent: 18, maxQty: "" };
+// A new line: its GST % at the company's default (purchasing.default_gst_percent; owner 2026-11-22: was a typed 18)
+const blankLine = { itemType: "paper", itemName: "", unit: "", rate: "", gstPercent: "", maxQty: "" };
+
+/** The item master's active items of a type, each with its units (GET /inventory/supplier-terms/item-options) */
+function useItemOptions(itemType) {
+  return useQuery({
+    queryKey: ["inventory", "supplierTerms", "itemOptions", itemType],
+    queryFn: async ({ signal }) => {
+      const res = await apiClient.get(`/inventory/supplier-terms/item-options?itemType=${encodeURIComponent(itemType || "")}`, { signal });
+      return Array.isArray(res?.data) ? res.data : [];
+    },
+    enabled: !!itemType,
+  });
+}
+
+/** Type, item and unit chosen from the masters: the item from its type's items, the unit from that item's units */
+function ItemChoice({ itemType, itemName, unit, onChange, size = "sm" }) {
+  const { options } = useInventoryEnums();
+  const list = useItemOptions(itemType).data || [];
+  const item = list.find((x) => x.name === itemName);
+  const units = item?.units || (unit ? [unit] : []);
+  return (
+    <>
+      <Select size={size} aria-label="Type" value={itemType} onChange={(e) => onChange({ itemType: e.target.value, itemName: "", unit: "" })}>
+        {options("itemTypes").map((t) => <option key={t.value} value={t.value}>{t.label}</option>)}
+      </Select>
+      <Select size={size} aria-label="Item" placeholder="Choose the item" value={itemName} onChange={(e) => {
+        const chosen = list.find((x) => x.name === e.target.value);
+        onChange({ itemName: e.target.value, unit: chosen?.units?.[0] || "" });
+      }}>
+        {list.map((x) => <option key={x._id} value={x.name}>{x.name}</option>)}
+        {itemName && !item && <option value={itemName}>{itemName}</option>}
+      </Select>
+      <Select size={size} aria-label="Unit" value={unit} onChange={(e) => onChange({ unit: e.target.value })}>
+        {units.map((u) => <option key={u} value={u}>{u}</option>)}
+      </Select>
+    </>
+  );
+}
 
 export default function SupplierTerms() {
   const { hasPermission } = usePermission();
@@ -71,9 +112,10 @@ export default function SupplierTerms() {
               <Box borderWidth="1px" borderRadius="md" p={3} mb={3}>
                 <Flex gap={3} wrap="wrap">
                   <FormControl maxW="220px"><CustomFormLabel>Supplier</CustomFormLabel><Select size="sm" value={term.supplier?._id || term.supplier} placeholder="Choose" onChange={(e) => setTerm((t) => ({ ...t, supplier: e.target.value }))}>{supplierList.map((s) => <option key={s._id} value={s._id}>{s.supplierName}</option>)}</Select></FormControl>
-                  <FormControl maxW="120px"><CustomFormLabel>Type</CustomFormLabel><Select size="sm" value={term.itemType} onChange={(e) => setTerm((t) => ({ ...t, itemType: e.target.value }))}>{["paper", "ink", "films", "packing", "other"].map((x) => <option key={x}>{x}</option>)}</Select></FormControl>
-                  <FormControl maxW="220px"><CustomFormLabel>Item name</CustomFormLabel><Input size="sm" value={term.itemName} onChange={(e) => setTerm((t) => ({ ...t, itemName: e.target.value }))} /></FormControl>
-                  <FormControl maxW="90px"><CustomFormLabel>Unit</CustomFormLabel><Input size="sm" value={term.uom} onChange={(e) => setTerm((t) => ({ ...t, uom: e.target.value }))} /></FormControl>
+                  <FormControl maxW="460px"><CustomFormLabel>Type · Item · Unit</CustomFormLabel><HStack spacing={2}>
+                    <ItemChoice itemType={term.itemType} itemName={term.itemName} unit={term.uom}
+                      onChange={(p) => setTerm((t) => ({ ...t, ...(p.itemType !== undefined ? { itemType: p.itemType } : {}), ...(p.itemName !== undefined ? { itemName: p.itemName } : {}), ...(p.unit !== undefined ? { uom: p.unit } : {}) }))} />
+                  </HStack></FormControl>
                   <FormControl maxW="100px"><CustomFormLabel>MOQ</CustomFormLabel><Input size="sm" type="number" value={term.moq} onChange={(e) => setTerm((t) => ({ ...t, moq: e.target.value }))} /></FormControl>
                   <FormControl maxW="100px"><CustomFormLabel>Pack size</CustomFormLabel><Input size="sm" type="number" value={term.packSize} onChange={(e) => setTerm((t) => ({ ...t, packSize: e.target.value }))} /></FormControl>
                   <FormControl maxW="110px"><CustomFormLabel>Lead time (days)</CustomFormLabel><Input size="sm" type="number" value={term.leadTimeDays ?? ""} onChange={(e) => setTerm((t) => ({ ...t, leadTimeDays: e.target.value }))} /></FormControl>
@@ -97,7 +139,7 @@ export default function SupplierTerms() {
             </Table>
           </TabPanel>
           <TabPanel px={0}>
-            {canManage && <Button size="xs" leftIcon={<FiPlus />} mb={2} onClick={() => setContract({ supplier: "", supplierRef: "", validFrom: getTodayForInput(), validTo: "", items: [{ ...blankLine }] })}>New rate contract</Button>}
+            {canManage && <Button size="xs" leftIcon={<FiPlus />} mb={2} onClick={() => setContract({ supplier: "", supplierRef: "", validFrom: getTodayForInput(), validTo: "", items: [{ ...blankLine, gstPercent: defaultGst() }] })}>New rate contract</Button>}
             {contract && (
               <Box borderWidth="1px" borderRadius="md" p={3} mb={3}>
                 <Flex gap={3} wrap="wrap">
@@ -111,9 +153,7 @@ export default function SupplierTerms() {
                     const set = (patch) => setContract((c) => ({ ...c, items: c.items.map((x, k) => (k === i ? { ...x, ...patch } : x)) }));
                     return (
                       <Tr key={i}>
-                        <Td><Select size="xs" value={l.itemType} onChange={(e) => set({ itemType: e.target.value })}>{["paper", "ink", "films", "packing", "other"].map((x) => <option key={x}>{x}</option>)}</Select></Td>
-                        <Td><Input size="xs" value={l.itemName} onChange={(e) => set({ itemName: e.target.value })} /></Td>
-                        <Td><Input size="xs" w="70px" value={l.unit} onChange={(e) => set({ unit: e.target.value })} /></Td>
+                        <Td colSpan={3}><HStack spacing={1}><ItemChoice size="xs" itemType={l.itemType} itemName={l.itemName} unit={l.unit} onChange={(p) => set(p)} /></HStack></Td>
                         <Td isNumeric><Input size="xs" w="80px" type="number" value={l.rate} onChange={(e) => set({ rate: e.target.value })} /></Td>
                         <Td isNumeric><Select size="xs" w="80px" value={l.gstPercent} onChange={(e) => set({ gstPercent: e.target.value })}>{gstOptions(l.gstPercent).map((r) => <option key={r.value} value={r.value}>{r.label}</option>)}</Select></Td>
                         <Td isNumeric><Input size="xs" w="90px" type="number" placeholder="no limit" value={l.maxQty || ""} onChange={(e) => set({ maxQty: e.target.value })} /></Td>
@@ -122,7 +162,7 @@ export default function SupplierTerms() {
                     );
                   })}</Tbody>
                 </Table>
-                <HStack mt={2}><Button size="xs" variant="outline" leftIcon={<FiPlus />} onClick={() => setContract((c) => ({ ...c, items: [...c.items, { ...blankLine }] }))}>Add item</Button><Button size="xs" colorScheme="green" onClick={saveContract}>Save draft</Button><Button size="xs" variant="outline" onClick={() => setContract(null)}>Cancel</Button></HStack>
+                <HStack mt={2}><Button size="xs" variant="outline" leftIcon={<FiPlus />} onClick={() => setContract((c) => ({ ...c, items: [...c.items, { ...blankLine, gstPercent: defaultGst() }] }))}>Add item</Button><Button size="xs" colorScheme="green" onClick={saveContract}>Save draft</Button><Button size="xs" variant="outline" onClick={() => setContract(null)}>Cancel</Button></HStack>
               </Box>
             )}
             <Table size="sm"><Thead><Tr><Th>Contract</Th><Th>Supplier</Th><Th>Validity</Th><Th>Items (released / max)</Th><Th>Status</Th><Th /></Tr></Thead>

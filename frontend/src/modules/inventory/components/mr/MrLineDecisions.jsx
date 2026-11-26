@@ -10,15 +10,25 @@ import { askedAtDecision, isCutAtDecision } from "./reviewFigures";
  * on the MR page; the editor and the bulk bar are used in Inventory › Review.
  */
 /** Read: the decision saved on the line */
-export function DecisionCell({ row }) {
+export function DecisionCell({ row, rows = [] }) {
   const r = row.review;
+  // Another paper taken for a line (owner 2026-11-23): it follows that line
+  if (row.alternativeOf) {
+    const parent = rows.find((x) => String(x._id) === String(row.alternativeOf));
+    return (
+      <Box minW="140px" data-testid="decision-instead">
+        <Text as="span" fontSize="sm" fontWeight="medium">{r?.decision && r.decision !== "pending" ? (r.decision === "approved" ? "Approved" : r.decision === "held" ? "On hold" : "Rejected") : "Follows its line"}</Text>
+        {parent && <Text fontSize="xs" color="fg.muted">{`Instead of ${parent.itemName} (line ${parent.lineNo ?? ""})`}</Text>}
+      </Box>
+    );
+  }
   if (!r?.decision) return <Text as="span" color="fg.subtle">—</Text>;
   // Rejected before, changed and sent back by the requester: waiting for the approver again
   if (r.decision === "pending") {
     return (
       <Box minW="140px">
-        <Text as="span" fontWeight="medium" color="indicator.orange.fg" whiteSpace="nowrap">{r.sentBack ? "Sent back by buyer" : "Resubmitted"}</Text>
-        {r.previousReason && <Text fontSize="xs" color="fg.muted">{r.sentBack ? "Reason" : "Was rejected"}: {r.previousReason}</Text>}
+        <Text as="span" fontWeight="medium" color="indicator.orange.fg" whiteSpace="nowrap">{r.jobCard ? "From the Job Card" : r.sentBack ? "Sent back by buyer" : "Resubmitted"}</Text>
+        {r.previousReason && <Text fontSize="xs" color="fg.muted">{r.jobCard ? r.previousReason : `${r.sentBack ? "Reason" : "Was rejected"}: ${r.previousReason}`}</Text>}
       </Box>
     );
   }
@@ -79,7 +89,9 @@ export const DecisionEditor = memo(function DecisionEditor({ row, lineId, value 
     <VStack align="stretch" spacing={1} minW="230px">
       {row.review?.decision === "pending" && (
         <Text fontSize="xs" color="indicator.orange.fg">
-          {row.review.sentBack
+          {row.review.jobCard
+            ? `From the Job Card${row.review.previousReason ? ` · ${row.review.previousReason}` : ""}`
+            : row.review.sentBack
             ? `Sent back by buyer${row.review.previousReason ? ` · ${row.review.previousReason}` : ""}`
             : `Resubmitted${row.review.previousReason ? ` · was rejected: ${row.review.previousReason}` : ""}`}
         </Text>

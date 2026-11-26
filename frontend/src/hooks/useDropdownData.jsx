@@ -137,10 +137,8 @@ const DROPDOWN_ENDPOINTS = {
   "/order-mode": "/order-mode/dropdown",
   "/paper-type": "/paper-type/dropdown",
   "/category": "/category/dropdown",
-  "/coating": "/coating/dropdown",
-  "/lamination": "/lamination/dropdown",
-  "/binding": "/binding/dropdown",
-  "/pesting": "/pesting/dropdown",
+  // Not the process options (coating, lamination, binding, pesting …): a form choosing one reads their list, which
+  // answers every role's pick right (the dropdown needs the master's read right, lead decision 2026-11-01)
   "/user": "/user/dropdown",
 };
 // A caller asking for fewer rows than this means it on purpose (e.g. first 100 inks + server search)

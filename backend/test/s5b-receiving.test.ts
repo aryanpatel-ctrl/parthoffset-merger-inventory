@@ -141,6 +141,27 @@ describe('a posted GRN cancelled (SAP 102)', () => {
   });
 });
 
+describe('a gate entry left on a PO that takes nothing more (owner 2026-11-26)', () => {
+  test('a second lorry\'s entry, once the first one\'s GRN took the whole PO: said with what to do, on the entry and in the list; cancelled with the reason, no longer said', async () => {
+    const { po: p } = await s.sentPo('mumbai');
+    const lorry = () => http().post('/admin/gate-entries').set(as('sunil')).send({ poId: p.id, lines: [{ poLineId: p.lines[0].id, challanQuantity: 6 }] });
+    const first = (await lorry()).body.data;
+    const second = (await lorry()).body.data;
+    expect(second.stranded).toBeNull();
+    const grn = await create({ poId: p.id, gateEntryId: first.id, storageLocationId: s.t.store, lines: [{ poLineId: p.lines[0].id, quantity: 6 }] });
+    await sendToQc(grn.id);
+    await qc(grn.id, { lines: [{ lineId: grn.lines[0].id, accepted: 3000, rejected: 0 }] }, 'qadir');
+    const po2 = await po(p.id);
+    expect(po2.status).toBe('received');
+    const words = `${po2.number} is received: nothing more is taken in on it. Send these goods back (Return at gate) or cancel this entry, with the reason`;
+    expect((await http().get(`/admin/gate-entries/${second.id}`).set(as('sunil'))).body.data.stranded).toBe(words);
+    expect((await http().get(`/admin/gate-entries/${first.id}`).set(as('sunil'))).body.data.stranded).toBeNull();
+    expect((await s.inT((ctx) => gates().get(ctx, second.id))).stranded).toBe(words);
+    await s.inT(async (ctx) => gates().cancel(ctx, second.id, 'came twice: one lorry only', await s.who('sunil')), 'sunil');
+    expect((await s.inT((ctx) => gates().get(ctx, second.id)))).toMatchObject({ status: 'cancelled', stranded: null });
+  });
+});
+
 describe('receiving settings', () => {
   test('over-receipt tolerance: 10% lets a line receive 110% of what is open (the PO takes it), not more', async () => {
     const { po: p } = await s.sentPo('mumbai');

@@ -11,6 +11,7 @@ import { ErpCard, ErpHeadline, ErpPageHead, ErpSidebar, IndicatorPill } from "..
 import EntryDialog from "../components/EntryDialog";
 import LoadProblem from "../../../shared/doc/LoadProblem";
 import StartDialog from "../components/StartDialog";
+import PauseDialog from "../components/PauseDialog";
 
 /** HH:MM:SS of minutes (ERPNext: the workstation's job timer) */
 const clock = (minutes) => [Math.floor(minutes / 60), Math.floor(minutes % 60), Math.floor((minutes * 60) % 60)].map((n) => String(n).padStart(2, "0")).join(":");
@@ -43,6 +44,7 @@ export default function MachineScreen() {
   const [failed, setFailed] = useState(false);
   const [completing, setCompleting] = useState(null);
   const [starting, setStarting] = useState(null);
+  const [pausing, setPausing] = useState(null);
   const read = useCallback(() => {
     apiClient.get(`/machine-screen/${id}`).then((res) => {
       const readAt = Date.now();
@@ -87,7 +89,7 @@ export default function MachineScreen() {
       {/* Its links only (owner 2026-11-17): what it does now is the page itself; a downtime is made on Downtime Entries */}
       <ErpSidebar side="right" testId="machine-sidebar" groups={[
         { label: "Downtime", items: data.down ? [{ label: data.down.number, sub: `Since ${when(data.down.from)}`, to: `/admin/manufacturing/downtime/${data.down._id ?? data.down.id}` }] : [], empty: "Not down" },
-        { label: "Related", items: [{ label: "Shop Floor", to: "/admin/manufacturing/machines" }, { label: "Machine Planning", to: "/admin/manufacturing/planning" }, { label: "Downtime Entries", to: "/admin/manufacturing/downtime" }] },
+        { label: "Related", items: [{ label: "All machines", to: "/admin/manufacturing/machines" }, { label: "Machine Planning", to: "/admin/manufacturing/planning" }, { label: "Downtime Entries", to: "/admin/manufacturing/downtime" }] },
       ]} />
       <Box flex="1" minW={0} w="100%" display="grid" gap={4}>
         {data.down && <ErpHeadline color="red" testId="machine-down">{`Down since ${when(data.down.from)}: ${data.down.reason} (${data.down.number}). End its downtime to start a card.`}</ErpHeadline>}
@@ -103,7 +105,7 @@ export default function MachineScreen() {
               <Text fontSize="5xl" fontWeight="semibold" fontFamily="mono" color="indicator.green.fg" data-testid="machine-timer">{clock(elapsed)}</Text>
               {mayRun && (
                 <Flex gap={3}>
-                  <Button size="lg" variant="secondary" onClick={() => go(r._id ?? r.id, "pause", "Paused")} isLoading={busy}>Pause</Button>
+                  <Button size="lg" variant="secondary" onClick={() => setPausing(r)} isLoading={busy}>Pause</Button>
                   <Button size="lg" variant="primary" onClick={() => openComplete(r)} isLoading={busy}>Complete</Button>
                 </Flex>
               )}
@@ -136,10 +138,13 @@ export default function MachineScreen() {
         </ErpCard>
       </Box>
       </Flex>
+      {/* Pause asks why (owner 2026-11-21): a machine reason records the downtime, Resume ends it */}
+      {pausing && <PauseDialog card={{ ...pausing, machineName: data.machine.name, plantId: data.machine.plantId }} onClose={() => setPausing(null)} busy={busy}
+        onPause={async (body) => { const c = pausing; setPausing(null); await go(c._id ?? c.id, "pause", body.reasonId ? `Paused: ${data.machine.name} is down` : "Paused", body); }} />}
       {starting && <StartDialog card={{ ...starting, machineName: data.machine.name }} resume={starting.timer.runs > 0} operatorId={starting.timer.operatorId ?? ""} onClose={() => setStarting(null)} onStart={startIt} busy={busy} />}
       {completing && (
         <EntryDialog isOpen onClose={() => setCompleting(null)} card={completing.card} onSave={complete} busy={busy}
-          title={`Complete: ${completing.card.number} · ${completing.card.label}`} initial={{ runningMinutes: String(completing.minutes) }} />
+          title={`Complete: ${completing.card.number} · ${completing.card.label}`} fromTimer />
       )}
     </Box>
   );

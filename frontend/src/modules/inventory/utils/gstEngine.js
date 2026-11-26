@@ -24,7 +24,16 @@
  * All arithmetic is in paise (integers) so floating-point noise cannot creep in.
  */
 
-var DEFAULT_GST = 18;
+// The GST % a line takes when it gives none: the company's setting (purchasing.default_gst_percent, sent with the
+// server's lists; owner 2026-11-22: was a typed 18). Until the lists arrive, the setting's own starting value
+var defaultGstPercent = 18;
+function setDefaultGst(value) {
+  var n = Number(value);
+  if (value !== null && value !== undefined && value !== '' && isFinite(n)) defaultGstPercent = Math.min(Math.max(n, 0), 100);
+}
+function defaultGst() {
+  return defaultGstPercent;
+}
 
 function toNumber(value, fallback) {
   if (fallback === undefined) fallback = 0;
@@ -48,10 +57,10 @@ function fromPaise(paise) {
   return Math.round(paise) / 100;
 }
 
-/** GST % of a line: an explicit 0 stays 0; only a missing value falls back to 18; limited to 0-100 */
+/** GST % of a line: an explicit 0 stays 0; only a missing value falls back to the default; limited to 0-100 */
 function gstOf(value) {
   var n = toNumber(value, null);
-  if (n === null) return DEFAULT_GST;
+  if (n === null) return defaultGstPercent;
   return Math.min(Math.max(n, 0), 100);
 }
 
@@ -217,4 +226,4 @@ function priceTaxableLines(lines, options) {
   };
 }
 
-export { DEFAULT_GST, toNumber, round2, gstOf, splitGst, calculateDocument, priceTaxableLines };
+export { setDefaultGst, defaultGst, toNumber, round2, gstOf, splitGst, calculateDocument, priceTaxableLines };

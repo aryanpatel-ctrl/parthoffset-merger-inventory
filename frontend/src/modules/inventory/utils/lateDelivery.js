@@ -3,9 +3,10 @@
  * the date its MR needs the goods. Shown on the PO and on the MR as an extra sentence on the notice line.
  */
 import { formatDate, plural } from "../../../shared/doc/format.js";
+import { dayNumber } from "../../../utils/companyTime";
 
 // Whole calendar days in India time
-const istDay = (d) => Math.floor((new Date(d).getTime() + 5.5 * 36e5) / 864e5);
+const istDay = (d) => dayNumber(d);
 /** Days `a` is after `b` (0 when either is missing) */
 export const daysAfter = (a, b) => (a && b ? istDay(a) - istDay(b) : 0);
 

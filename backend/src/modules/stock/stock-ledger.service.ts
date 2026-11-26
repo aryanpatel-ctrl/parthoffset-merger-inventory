@@ -146,7 +146,11 @@ export class StockLedgerService {
   /**
    * Post a material document. `forMrLineId`: an issue to that MR line, which may also take the line's own reservation
    */
-  async post(ctx: Ctx, input: PostingInput, options: { actor?: Principal; fromDocument?: boolean; forMrLineId?: string; forMrLineIds?: string[]; direct?: boolean } = {}) {
+  /**
+   * physicalLoss (owner 2026-11-26): stock that is really gone (written off, counted short) leaves whoever holds it; the
+   * holds are worked out again from what is left, and a job that held it shows short with its cause
+   */
+  async post(ctx: Ctx, input: PostingInput, options: { actor?: Principal; fromDocument?: boolean; forMrLineId?: string; forMrLineIds?: string[]; direct?: boolean; physicalLoss?: boolean } = {}) {
     if (input.idempotencyKey) {
       // One posting per key, also when the same request comes twice at once (a double click, a retry): the second waits
       // here for the first and then answers with its document, never a second posting nor a database error
@@ -222,6 +226,7 @@ export class StockLedgerService {
     const localDay = localToday(company.timeZone);
     const doc = await this.write(ctx, {
       legs, companyId: companyId as string, plantId: plantsUsed.size === 1 ? [...plantsUsed][0] : null, postingDate, moment, today: postingDate === localDay, localDay, checkBatches: true, input, forMrLineId: options.forMrLineId, forMrLineIds: options.forMrLineIds,
+      physicalLoss: options.physicalLoss,
     });
     const moved = { itemIds: [...new Set(legs.map((l) => l.lot.itemId))], locationIds: [...new Set(legs.map((l) => l.lot.storageLocationId))], plantIds: [...plantsUsed] };
     for (const h of this.postedHandlers) await h(ctx, moved);
@@ -352,7 +357,7 @@ export class StockLedgerService {
   }
 
   /** Lock the lots (fixed order), check and value every leg, then write the document, its lines and the balances */
-  private async write(ctx: Ctx, w: { legs: Leg[]; companyId: string; plantId: string | null; postingDate: string; moment: Date; today: boolean; localDay: string; checkBatches: boolean; input: PostingInput; reversalOf?: string; forMrLineId?: string; forMrLineIds?: string[]; receiptReversal?: boolean }) {
+  private async write(ctx: Ctx, w: { legs: Leg[]; companyId: string; plantId: string | null; postingDate: string; moment: Date; today: boolean; localDay: string; checkBatches: boolean; input: PostingInput; reversalOf?: string; forMrLineId?: string; forMrLineIds?: string[]; receiptReversal?: boolean; physicalLoss?: boolean }) {
     // The hold locks before the batches' (a retest takes them in that order too: owner 2026-11-17, hold history)
     await this.touchHolds(ctx, w);
     const recordOf = await this.applyBatches(ctx, w);
@@ -412,7 +417,7 @@ export class StockLedgerService {
       e.quantity -= leg.quantity;
       usableOut.set(k, e);
     }
-    for (const e of [...usableOut.values()].filter((x) => roundTo(x.quantity, 3) > 0).sort((a, b) => `${a.itemId}${a.plantId}`.localeCompare(`${b.itemId}${b.plantId}`))) {
+    for (const e of [...usableOut.values()].filter((x) => !w.physicalLoss && roundTo(x.quantity, 3) > 0).sort((a, b) => `${a.itemId}${a.plantId}`.localeCompare(`${b.itemId}${b.plantId}`))) {
       const [item] = await ctx.tx.select({ name: items.name, uom: items.stockUom }).from(items).where(eq(items.id, e.itemId));
       await this.reservations.assertOutflow(ctx, { ...e, forMrLineId: w.forMrLineId, forMrLineIds: w.forMrLineIds, receiptReversal: w.receiptReversal, itemName: item.name, uom: item.uom });
     }

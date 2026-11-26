@@ -94,6 +94,9 @@ export const mrLines = pgTable('mr_lines', {
   // The reviewer's choice (owner 2026-11-19, the Review line's Stock ▸): how much of it is bought rather than taken from
   // stock. The line holds free stock only up to what it needs less what is still to come of this; none: as much as it needs
   buyQty: numeric('buy_qty', { precision: 18, scale: 3 }),
+  // The quantity the reviewer will approve (owner 2026-11-23, the Stock ▸ popup: approve 800 of 1000 asked), chosen before
+  // the approval: its from-stock and buy add up to it, and the approval must be for it; none: as asked
+  reviewQty: numeric('review_qty', { precision: 18, scale: 3 }),
   // When the line first held stock (first approved): with the hold order "first held keeps it" (owner 2026-11-17) the
   // queue goes by it. Kept through a re-approval and a change of quantity; Move hold sets it earlier, with a reason
   heldSince: timestamp('held_since', { withTimezone: true }),
@@ -102,6 +105,9 @@ export const mrLines = pgTable('mr_lines', {
   // A re-order MR's line: the original MR line it replaces goods for (that line is never edited; its cover is
   // derived from these lines)
   parentLineId: uuid('parent_line_id'),
+  // Another paper of the same Paper Type taken for the line (owner 2026-11-23, Review › Stock ▸ "Other FBB"): this line is
+  // that paper, for part of what the original line needs; it follows the original's decision
+  alternativeOf: uuid('alternative_of'),
   // Sent to buying (Send for RFQ) by the approver
   sentForRfqAt: timestamp('sent_for_rfq_at', { withTimezone: true }),
 }, (t) => [
@@ -114,6 +120,7 @@ export const mrLines = pgTable('mr_lines', {
   foreignKey({ name: 'mr_lines_mr_fk', columns: [t.tenantId, t.mrId], foreignColumns: [materialRequisitions.tenantId, materialRequisitions.id] }).onDelete('cascade'),
   foreignKey({ name: 'mr_lines_item_fk', columns: [t.tenantId, t.itemId], foreignColumns: [items.tenantId, items.id] }),
   foreignKey({ name: 'mr_lines_parent_fk', columns: [t.tenantId, t.parentLineId], foreignColumns: [t.tenantId, t.id] }),
+  foreignKey({ name: 'mr_lines_alternative_fk', columns: [t.tenantId, t.alternativeOf], foreignColumns: [t.tenantId, t.id] }).onDelete('cascade'),
 ]);
 
 /**

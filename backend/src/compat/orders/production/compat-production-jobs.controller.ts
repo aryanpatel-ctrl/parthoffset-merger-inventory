@@ -18,6 +18,7 @@ import { JOB_CARD } from '../../../modules/sales/order-flow-hooks';
 import { CompatController, oldOk } from '../../compat-http';
 import { mongoIds } from '../../compat-shapes';
 import { listAsk } from './list-ask';
+import { conditionsOn, oldListQuery } from '../../compat-shapes';
 import { oldPaging, ownedDoc, plantFor, plantsFor, readAs, runAs, textOf } from '../orders-shared';
 import { dateRangeOf } from '../../../common/list-filters';
 import { sendXlsx, XlsxColumn } from '../../../integration/excel/xlsx';
@@ -33,6 +34,8 @@ const JOB_SHEET: XlsxColumn<JobRow>[] = [
 import { fileNameOf, headOf, sendPdf } from './manufacturing-prints';
 
 const CARD = 'jobcardgenerate';
+/** A job closed short, or a closed one re-opened: its own right (owner 2026-11-22: apart from entering production) */
+const CLOSE = 'productionJob_close';
 const NOT_FOUND = 'Job Card not found';
 type Body = Record<string, unknown> | undefined;
 const reasonOf = (b: Body) => (typeof b?.reason === 'string' ? b.reason : null);
@@ -52,7 +55,9 @@ export class CompatProductionJobsController {
     const out = await readAs(this.db, who, async (ctx) => {
       const plantIds = query.plantId ? [await plantFor(ctx, who, `${CARD}_read`, query.plantId)] : (await plantsFor(ctx, who, `${CARD}_read`)).map((p) => p.id);
       const { page, limit } = oldPaging(query, 25);
-      return this.jobs.list(ctx, { plantIds, ...listAsk(query, 'jobStatus'), page, limit, range: dateRangeOf(query) });
+      // The Shop Floor's Waiting for QC tab (owner 2026-11-21): ?filter={"$and":[{"waitingQc":{"$eq":true}}]}
+      const qc = conditionsOn(oldListQuery(query).filter, 'waitingQc').eq;
+      return this.jobs.list(ctx, { plantIds, ...listAsk(query, 'jobStatus'), page, limit, range: dateRangeOf(query), waitingQc: qc === true || qc === 'true' });
     });
     return oldOk('Production jobs', mongoIds(out));
   }
@@ -241,18 +246,18 @@ export class CompatProductionJobsController {
   /** Close: { reason } */
   @Post(':id/close')
   @HttpCode(200)
-  @RequirePermission(`${CARD}_update`)
+  @RequirePermission(CLOSE)
   async close(@Auth() who: Principal, @Param('id') id: string, @Body() body: Body) {
-    const done = await runAs(this.db, who, async (ctx) => this.jobs.close(ctx, await ownedDoc(this.docs, ctx, who, id, JOB_CARD, `${CARD}_update`, NOT_FOUND), { reason: reasonOf(body) }));
+    const done = await runAs(this.db, who, async (ctx) => this.jobs.close(ctx, await ownedDoc(this.docs, ctx, who, id, JOB_CARD, CLOSE, NOT_FOUND), { reason: reasonOf(body) }));
     return oldOk(done.stillHolding.length ? `${done.number} closed. Still holding: ${done.stillHolding.join('; ')}` : `${done.number} closed`, mongoIds(done));
   }
 
   /** A closed job re-opened: { reason } */
   @Post(':id/reopen-closed')
   @HttpCode(200)
-  @RequirePermission(`${CARD}_update`)
+  @RequirePermission(CLOSE)
   async reopenClosed(@Auth() who: Principal, @Param('id') id: string, @Body() body: Body) {
-    const done = await runAs(this.db, who, async (ctx) => this.jobs.reopenClosed(ctx, await ownedDoc(this.docs, ctx, who, id, JOB_CARD, `${CARD}_update`, NOT_FOUND), { reason: reasonOf(body) }));
+    const done = await runAs(this.db, who, async (ctx) => this.jobs.reopenClosed(ctx, await ownedDoc(this.docs, ctx, who, id, JOB_CARD, CLOSE, NOT_FOUND), { reason: reasonOf(body) }));
     return oldOk(`${done.number} re-opened: ${done.status.replace(/_/g, ' ')}`, mongoIds(done));
   }
 

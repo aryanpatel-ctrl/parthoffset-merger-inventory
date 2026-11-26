@@ -11,27 +11,24 @@ import { roundTo } from '../../../common/numbers';
  * A PO line's progress (its status from what it received, what it can still receive) is purchasing's:
  * purchasing/domain/po-receipt-rules.ts
  */
-export const VARIANCE_REASONS: Record<string, string> = {
-  transit_shortage: 'Transit shortage',
-  transit_damage: 'Transit damage',
-  excess_supplied: 'Excess supplied',
-  counting_error: 'Challan counting error',
-  other: 'Other',
-};
 
 /** The ten built in (masters' GRN_REJECT_BUILT_IN): a company's Reasons master (kind grn_reject) replaces them */
 export const REJECTION_REASONS: Record<string, string> = GRN_REJECT_BUILT_IN;
 
 const isQuantity = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v);
 
-/** A counted quantity that differs from the supplier's challan needs one of the variance reasons */
-export const checkVariance = (at: string, l: { quantity: number; challanQuantity?: number | null; varianceReason?: string | null }): string | null => {
+/**
+ * A counted quantity that differs from the supplier's challan needs one of the variance reasons: the Reasons master's
+ * (kind grn_variance; owner 2026-11-21, was a list in the code), by code. `allowed`: the active ones' codes
+ */
+export const checkVariance = (at: string, l: { quantity: number; challanQuantity?: number | null; varianceReason?: string | null }, allowed: readonly string[]): string | null => {
   if (l.challanQuantity === undefined || l.challanQuantity === null) return null;
   if (!(isQuantity(l.challanQuantity) && l.challanQuantity >= 0)) throw new DomainError(`${at}: the challan quantity must be 0 or more`, 422);
   if (roundTo(l.challanQuantity - l.quantity, 3) === 0) return null;
-  if (!l.varianceReason) throw new DomainError(`${at}: the challan says ${l.challanQuantity}, ${l.quantity} were counted: give the reason (${Object.keys(VARIANCE_REASONS).join(', ')})`, 422);
-  if (!VARIANCE_REASONS[l.varianceReason]) throw new DomainError(`${at}: the variance reason is one of: ${Object.keys(VARIANCE_REASONS).join(', ')}`, 422);
-  return l.varianceReason;
+  const reason = String(l.varianceReason ?? '').trim().toLowerCase();
+  if (!reason) throw new DomainError(`${at}: the challan says ${l.challanQuantity}, ${l.quantity} were counted: give the reason (${allowed.join(', ')})`, 422);
+  if (!allowed.includes(reason)) throw new DomainError(`${at}: the variance reason is one of: ${allowed.join(', ')}`, 422);
+  return reason;
 };
 
 /**

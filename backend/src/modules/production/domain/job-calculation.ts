@@ -15,8 +15,6 @@ export type CalculationMethod = keyof typeof CALCULATION_METHODS;
 /** Where an entered line comes from, on the demand and the MR */
 export const ENTERED_SOURCE = 'Job Card';
 
-/** The operations that use up a bought material besides paper and ink (a die or a block is tooling, ink comes from the PDF) */
-export const USES_MATERIAL: readonly BuiltInKind[] = ['coating', 'lamination', 'foil', 'pasting'];
 
 /**
  * The soft reminder (owner 2026-11-17): a step on the job that uses a material, and nothing entered on the card. The

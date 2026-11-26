@@ -66,7 +66,34 @@ describe('reasons', () => {
     const res = await admin().get(`${R}/options`);
     expect(res.status).toBe(200);
     expect(res.body.data.kinds).toContainEqual({ code: 'qc_reject', label: 'QC reject' });
-    expect(res.body.data.kinds.map((k: { code: string }) => k.code)).toEqual(['waste', 'downtime', 'qc_reject', 'close_short', 'reprint', 'grn_reject']);
+    expect(res.body.data.kinds.map((k: { code: string }) => k.code)).toEqual(['waste', 'downtime', 'qc_reject', 'close_short', 'reprint', 'grn_reject', 'rate_change', 'gsm_change', 'stock_adjustment', 'grn_variance', 'mr_purpose', 'mr_supplementary', 'order_close', 'quantity_change', 'process_change', 'artwork_change', 'approval_cancel', 'step_edit', 'die_drawing_change', 'extra_plate', 'record_cancel', 'fg_write_off', 'customer_return', 'mr_cut', 'paper_alternative', 'supply_reassign']);
+    // The documents a reason can be limited to (a cancel reason: an order's, a PO's …)
+    expect(res.body.data.documents).toContainEqual({ value: 'purchaseOrder', label: 'Purchase Order' });
+  });
+
+  test('a form chooses a kind\'s reasons (owner 2026-11-21: the lists that were in the code): anyone, the active ones; the starting list until the company adds its own, which keeps it; asks who; for some documents', async () => {
+    // A user with only the pickers' right on the reasons (every role holds it: EVERY_ROLE_RIGHTS)
+    const nobody = await userWith('Picker', ['reason_pick']);
+    const pick = async (kind: string, token = nobody) => (await as(token).get(R, { kind, pick: '1' })).body.data as { code: string; label: string; needsNote: boolean; needsPerson: boolean; appliesTo: string[] }[];
+    // The starting list, for a user with no right on the master (the reason_pick every role has)
+    expect((await pick('order_close')).map((r) => [r.code, r.needsNote, r.needsPerson])).toEqual([
+      ['OVER_PRINTED', false, true], ['PRODUCTION_ADJUST', false, false], ['MATERIAL_LOSS', false, false], ['SYSTEM_MIGRATION', false, false], ['TESTING', false, false], ['OTHER', true, false],
+    ]);
+    expect((await as(nobody).get(R, { kind: 'order_close' })).body.data).toHaveLength(6);
+    // A cancel reason is for some documents ("default": those with none of their own)
+    const cancel = await pick('record_cancel');
+    expect(cancel.find((r) => r.code === 'DUPLICATE_PO')?.appliesTo).toEqual(['purchaseOrder']);
+    expect(cancel.filter((r) => r.appliesTo.includes('default'))).toHaveLength(5);
+    // The company's first own one: the starting list is brought in with it (nothing offered goes away), as it was given
+    const made = await admin().post(R, { kind: 'order_close', code: 'SHORT_RUN', label: 'Short run on press', needsPerson: true, appliesTo: ['jobSheetPreparation'] });
+    expect([made.status, made.body.data]).toEqual([201, expect.objectContaining({ code: 'SHORT_RUN', needsPerson: true, appliesTo: ['jobSheetPreparation'] })]);
+    // In the starting list's order, then the company's own (the screens put the one needing a note last)
+    expect((await pick('order_close')).map((r) => r.code)).toEqual(['OVER_PRINTED', 'PRODUCTION_ADJUST', 'MATERIAL_LOSS', 'SYSTEM_MIGRATION', 'TESTING', 'OTHER', 'SHORT_RUN']);
+    // Changed (asks who no more, for every document), made inactive: no longer offered
+    expect((await admin().put(`${R}/${made.body.data._id}`, { needsPerson: false, appliesTo: [] })).body.data).toMatchObject({ needsPerson: false, appliesTo: [] });
+    expect((await admin().put(`${R}/${made.body.data._id}`, { needsPerson: 'yes' })).body.message).toBe('needsPerson is true or false');
+    await admin().post(`${R}/${made.body.data._id}/status`, { status: 0 });
+    expect((await pick('order_close')).map((r) => r.code)).not.toContain('SHORT_RUN');
   });
 
   test('added, listed by kind, changed, deactivated and back; the code once per kind; kind and code stay', async () => {
@@ -332,7 +359,7 @@ describe('the Tool master (owner 2026-11-19: die, plate, emboss block … in one
   const codes = async (query: Record<string, unknown>) => (await admin().get(T, query)).body.data.data.map((t: { code: string }) => t.code);
 
   test('every kind added in one form; a tab per kind and one for the inactive; searched; a plate has no die type; its code once per kind', async () => {
-    expect((await admin().get(`${T}/options`)).body.data.kinds.map((k: { label: string }) => k.label)).toEqual(['Printing Plate', 'Coating Plate', 'Offset Die', 'Emboss Block', 'Foils Block']);
+    expect((await admin().get(`${T}/options`)).body.data.kinds.map((k: { label: string }) => k.label)).toEqual(['Printing Plate', 'Coating Plate', 'Offset Die', 'Emboss Block', 'Foils Block', 'Spot UV Film']);
     const plate = await admin().post(T, { kind: 'printing_plate', code: 'pp-1024', name: 'Kesar box plates', artworkNumber: 'A-12', ups: 4, reference: 'Rack 3' });
     expect([plate.status, plate.body.data]).toEqual([201, expect.objectContaining({ code: 'PP-1024', kind: 'printing_plate', kindLabel: 'Printing Plate', artworkNumber: 'A-12', ups: 4, status: 1 })]);
     await admin().post(T, { kind: 'offset_die', code: 'D-77', name: 'Kesar die', artworkNumber: 'A-12', dieType: 'Rotary' });

@@ -27,6 +27,7 @@ import useInventoryEnums from "../hooks/useInventoryEnums";
 import AttachmentsPanel from "../components/AttachmentsPanel";
 import useGrnDraft from "../hooks/useGrnDraft";
 import DocTimeline from "../../../shared/doc/DocTimeline";
+import { dayNumber } from "../../../utils/companyTime";
 
 const BASE = "/admin/inventory/purchase-order";
 // ?edit=1: the page is in edit mode (the old /purchase-order/edit/:id redirects here with it)
@@ -40,7 +41,7 @@ const SENT_TEXT = {
   manual: "Marked as sent to the supplier",
 };
 // Whole calendar days (India time) a promised date is after the date asked for; 0 when on time or unknown
-const istDay = (d) => Math.floor((new Date(d).getTime() + 5.5 * 36e5) / 864e5);
+const istDay = (d) => dayNumber(d);
 const daysLate = (promised, asked) => (promised && asked ? Math.max(0, istDay(promised) - istDay(asked)) : 0);
 const nameOf = (u) => (u && typeof u === "object" ? u.name || u.userName || u.email : "") || "";
 // Goods can be received (openForReceipt): the shared rule in utils/docLifecycle.js, also used by the PO list

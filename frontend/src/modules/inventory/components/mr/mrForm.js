@@ -3,10 +3,9 @@
  * and the API payload. Used by MaterialRequisitionDoc and MrItemsGrid.
  */
 
-import { STOCK_UNITS } from "../../../../config/inventoryConstants";
 import { getTodayForInput } from "../../../../utils/dateHelpers";
 
-// Empty item per type (the unit default follows the type: paper Sheets, ink Kg, others Pcs; the stock spellings)
+// Empty item per type (the unit default follows the type, one of the server's units; picking an item takes its own unit)
 export const ITEM_TEMPLATES = {
   paper: { itemType: "paper", item: "", itemName: "", paperType: "", length: "", width: "", gsm: "", quantity: "", unit: "Sheets", remarks: "" },
   ink: { itemType: "ink", item: "", itemName: "", itemCode: "", specification: "", colour: "", quantity: "", unit: "Kg", remarks: "" },
@@ -15,16 +14,7 @@ export const ITEM_TEMPLATES = {
   other: { itemType: "other", item: "", itemName: "", description: "", quantity: "", unit: "Pcs", remarks: "" },
 };
 
-export const UNITS_BY_TYPE = {
-  // Fallback only: the screens read these from the server (useInventoryEnums().unitOptions)
-  paper: ["Sheets", "Ream", "Kg"],
-  ink: ["Kg", "g", "Ltr", "ml", "Can", "Drum", "Pcs"],
-  films: ["Pcs", "Roll", "m", "sqm"],
-  packing: ["Pcs", "Box", "Bag", "Roll", "m", "Kg"],
-  other: STOCK_UNITS,
-};
 
-export const FILM_TYPES = ["Gloss", "Matte"];
 
 /** A new row of a type; the quantity carries over when the type of an existing row changes */
 // A new row has its own key (_k, never sent): rows keyed by their place hand a removed row's typed state to the one below
@@ -89,6 +79,8 @@ export const withPaper = (row, paper) => ({
   paperType: paper.quality || "",
   finish: paper.finish || "",
   packing: paper.packing || "",
+  // Owner 2026-11-21: its stock unit from the item master
+  unit: paper.stockUom || row.unit,
 });
 
 /** The row after picking an ink / chemical from the master */
@@ -98,7 +90,7 @@ export const withInk = (row, ink) => ({
   itemName: inkShortName(ink),
   itemCode: ink.itemCode || "",
   specification: ink.materialQuality || "",
-  unit: ink.unitSymbol || row.unit || "Kg",
+  unit: ink.unitSymbol || ink.stockUom || row.unit,
 });
 
 /** What the Job Card lookup populates to build the MR items */
@@ -109,74 +101,6 @@ export const JOB_CARD_POPULATE = [
   { path: "printingBackSide.pantoneInkCodes", select: "materialName materialQuality itemCode" },
 ];
 
-/**
- * MR items from a Job Card: its paper (type, GSM, sheet size, sheets) and the inks it prints with
- * (process colours C / M / Y / K and the Pantone inks of both sides, 1 Kg each).
- */
-export const itemsFromJobCard = (jobCard) => {
-  const items = [];
-  const paperTypeName = jobCard.paperType?.name || "Paper";
-  const gsm = jobCard.gsm || jobCard.artWorkDetails?.[0]?.gsm || "";
-  const sheetSize = jobCard.sheetSize || jobCard.jobCardNo?.jobPaperSize || jobCard.jobPaperSize || "";
-  let length = "";
-  let width = "";
-  if (sheetSize) {
-    const parts = String(sheetSize).split(/[xX×]/);
-    if (parts.length >= 2) {
-      length = parts[0].trim();
-      width = parts[1].trim();
-    }
-  }
-  items.push({
-    ...ITEM_TEMPLATES.paper,
-    item: null,
-    itemName: paperTypeName,
-    paperType: paperTypeName,
-    gsm,
-    length,
-    width,
-    quantity: jobCard.totalSheet || jobCard.jobSheetQuantity || jobCard.jobCardNo?.jobSheetQuantity || 0,
-    remarks: "Paper from Job Card",
-  });
-
-  const names = { c: "Cyan", m: "Magenta", y: "Yellow", k: "Black" };
-  const front = jobCard.printingFrontSide?.colors || {};
-  const back = jobCard.printingBackSide?.colors || {};
-  ["c", "m", "y", "k"].forEach((key) => {
-    if (!front[key] && !back[key]) return;
-    const sides = [front[key] && "Front", back[key] && "Back"].filter(Boolean).join(" & ");
-    items.push({
-      ...ITEM_TEMPLATES.ink,
-      item: null,
-      itemName: `${names[key]} (${key.toUpperCase()})`,
-      specification: "Process Color",
-      colour: names[key],
-      quantity: 1,
-      remarks: `Static color ink - ${sides} printing`,
-    });
-  });
-
-  const seen = new Set();
-  [["Front", jobCard.printingFrontSide?.pantoneInkCodes], ["Back", jobCard.printingBackSide?.pantoneInkCodes]].forEach(([side, list]) => {
-    (list || []).forEach((p) => {
-      const key = String(p?._id || "");
-      if (!p || seen.has(key)) return;
-      seen.add(key);
-      const name = p.materialName || p.PANTONENAME || "Pantone";
-      items.push({
-        ...ITEM_TEMPLATES.ink,
-        item: p._id || null,
-        itemName: name,
-        itemCode: p.itemCode || "",
-        specification: p.materialQuality || "Pantone Color",
-        colour: name,
-        quantity: 1,
-        remarks: `Pantone color - ${side} printing`,
-      });
-    });
-  });
-  return items;
-};
 
 // Decimals each unit keeps and the largest quantity a line may ask: the server's (masters/domain/units.ts, mr-rules)
 const UNIT_DECIMALS = { Sheets: 0, Ream: 3, Kg: 3, g: 0, Ltr: 3, ml: 0, Nos: 0, Pcs: 0, Box: 0, Pkt: 0, Roll: 0, Mtr: 2, Sqm: 3, Set: 0 };

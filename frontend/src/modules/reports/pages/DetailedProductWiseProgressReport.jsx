@@ -307,11 +307,8 @@ export default function DetailedProductWiseProgressReport() {
   const isFirstMount = useRef(true);
   const requestIdRef = useRef(0);
 
-  const isAdmin = user?.roles?.some((role) => {
-    const name = typeof role === "object" ? role?.roleName : role;
-    return name && (name.toLowerCase().trim() === "admin" || name.toLowerCase().trim() === "super admin");
-  });
-  const isAdminOrSuperAdmin = Boolean(isSuperAdmin || isAdmin);
+  // Owner 2026-11-21: the report's own right, never a role's name
+  const isAdminOrSuperAdmin = Boolean(isSuperAdmin || (user?.permissions || []).includes("productWiseProgress_read"));
 
   // State (initialized from cache if available)
   const [data, setData] = useState(() => reportCache.data || []);

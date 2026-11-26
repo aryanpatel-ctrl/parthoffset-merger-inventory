@@ -16,16 +16,13 @@ const PATH = "/inventory/tools";
 const small = { height: "1.25rem", fontSize: "0.7rem" };
 const main = { height: "1.5rem", fontSize: "0.75rem" };
 
-/** A tab per kind (its active tools) and one for the inactive ones; each in its colour */
-const TABS = {
+/** A tab per kind (its active tools: the server's kinds, in their words) and one for the inactive ones; each in a colour */
+const KIND_COLOURS = ["#3182CE", "#805AD5", "#DD6B20", "#1BC5BD", "#D69E2E", "#38A169", "#E53E3E"];
+const tabsOf = (kinds) => ({
   all: { label: "All", color: "#275B9B", statuses: [] },
-  printing_plate: { label: "Printing Plate", color: "#3182CE", statuses: ["printing_plate"] },
-  coating_plate: { label: "Coating Plate", color: "#805AD5", statuses: ["coating_plate"] },
-  offset_die: { label: "Offset Die", color: "#DD6B20", statuses: ["offset_die"] },
-  emboss_block: { label: "Emboss Block", color: "#1BC5BD", statuses: ["emboss_block"] },
-  foils_block: { label: "Foils Block", color: "#D69E2E", statuses: ["foils_block"] },
+  ...Object.fromEntries(kinds.map((k, i) => [k.value, { label: k.label, color: KIND_COLOURS[i % KIND_COLOURS.length], statuses: [k.value] }])),
   inactive: { label: "Inactive", color: "#4A5568", statuses: ["inactive"] },
-};
+});
 const STATE = { active: { label: "Active", color: "#1BC5BD" }, inactive: { label: "Inactive", color: "#4A5568" } };
 const FIELDS = ["name", "clientId", "productId", "artworkNumber", "supplierId", "ups", "dieType", "reference", "remark"];
 const blank = (kind) => ({ kind, code: "", name: "", clientId: "", productId: "", artworkNumber: "", supplierId: "", ups: "", dieType: "", reference: "", remark: "" });
@@ -70,6 +67,7 @@ export default function Tools() {
   const [tab, setTab] = useState("all");
   const [reload, setReload] = useState(0);
   const [choices, setChoices] = useState({ kinds: [], products: [], clients: [], vendors: [] });
+  const TABS = useMemo(() => tabsOf(choices.kinds), [choices.kinds]);
   const [form, setForm] = useState(null);
   const [saving, setSaving] = useState(false);
   // Messages under the boxes (nothing is said until Save is pressed; a box's goes when it is edited)
@@ -172,7 +170,7 @@ export default function Tools() {
         ]}
         extraButtons={<StatusTabs tabs={TABS} tab={tab} onTab={setTab} testId="tools-tabs" />}
         createPermission={mayAdd}
-        onCreateClick={() => { setErrors({}); setForm(blank(TABS[tab].statuses[0] && TABS[tab].statuses[0] !== "inactive" ? TABS[tab].statuses[0] : "printing_plate")); }}
+        onCreateClick={() => { setErrors({}); setForm(blank(TABS[tab].statuses[0] && TABS[tab].statuses[0] !== "inactive" ? TABS[tab].statuses[0] : (choices.kinds[0]?.value || "printing_plate"))); }}
         updatePermission={mayChange}
         onEditClick={(r) => openChange(r)}
         deletePermission={false}

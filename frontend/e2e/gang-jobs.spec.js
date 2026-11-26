@@ -51,7 +51,7 @@ test("an approved Gang Job makes one print run and a Job Card for each product, 
   const t = `PC${Date.now() % 100000}`;
   const a = await toArtWork(api, m, `${t}A`);
   const b = await toArtWork(api, m, `${t}B`);
-  await api.post("/machine", { machineName: `Komori ${t}`, machineType: "Printing Machine" });
+  await api.post("/machine", { machineName: `Komori ${t}`, machineType: "Printing Machine", operationKinds: ["printing"] });
   const sheet = await api.post("/job-sheet-preparation", {
     jobCardNo: `S-${t}`, category: m.box, paperType: m.artCard, artWork: [a, b].map((r) => idOf(r.artWork)), jobPaperSize: "23x36", quality: "Art Card", mill: "ITC", wastage: 100, machineName: `Komori ${t}`,
     frontImage: "https://res.cloudinary.com/demo/image/upload/job-sheet-front.jpg",
@@ -154,7 +154,7 @@ test("made from a complete sheet, its checks and streams shown; a Fail stops it;
   await expect(page).toHaveURL(gangUrl);
 
   // Fixed on the sheet, with an approval rule set
-  const machine = await api.post("/machine", { machineName: `Komori ${t}`, machineType: "Printing Machine" });
+  const machine = await api.post("/machine", { machineName: `Komori ${t}`, machineType: "Printing Machine", operationKinds: ["printing"] });
   await api.patch(`/job-sheet-preparation/${idOf(sheet)}`, { jobSheetStatus: "pending", reason: "Separated sheet size to fix" });
   await api.patch(`/job-sheet-preparation/${idOf(sheet)}`, { machineName: machine.machineName || `Komori ${t}`, artWorkDetails: details({ separatedWidthIn: 11, separatedLengthIn: 18, separatedSheetsPerParent: 1 }), jobSheetStatus: "complete", withoutPdfReason: "No imposed PDF in this test" });
   await api.post("/inventory/approval-rules", { docType: "GJ", name: `Planning head ${t}`, steps: [{ label: "Planning head", permission: "gangJob_approve" }] });

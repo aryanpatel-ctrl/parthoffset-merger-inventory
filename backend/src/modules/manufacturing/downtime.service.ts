@@ -10,7 +10,7 @@ import { diff } from '../../core/audit/diff';
 import { DocumentService } from '../../core/documents/documents.service';
 import { MIN_REASON } from '../../core/documents/lifecycle';
 import { DomainError } from '../../core/domain-error';
-import { addDays, fromLocalDateTime, localToday, toLocalDateTime } from '../../common/local-dates';
+import { addDays, fromLocalDateTime, localToday, toLocalDateTime, DEFAULT_TIME_ZONE } from '../../common/local-dates';
 import type { Ctx } from '../../db/db.service';
 import { companies, documents, downtimeEntries, floorPeople, jobCards, machines, operationCards, plants, reasons, shifts, users } from '../../db/schema';
 import { LIVE_CARD, OperationCardService } from './operation-card.service';
@@ -267,7 +267,7 @@ export class DowntimeService {
    */
   async analysis(ctx: Ctx, input: { plantIds: string[]; from?: string | null; to?: string | null; machineId?: string | null }) {
     const [tz] = input.plantIds.length ? await ctx.tx.select({ timeZone: companies.timeZone }).from(plants).innerJoin(companies, eq(companies.id, plants.companyId)).where(inArray(plants.id, input.plantIds)).limit(1) : [];
-    const timeZone = tz?.timeZone ?? 'Asia/Kolkata';
+    const timeZone = tz?.timeZone ?? DEFAULT_TIME_ZONE;
     const today = localToday(timeZone);
     const day = (v: string | null | undefined, fallback: string) => (v && /^\d{4}-\d{2}-\d{2}$/.test(v) ? v : fallback);
     const to = day(input.to, today);

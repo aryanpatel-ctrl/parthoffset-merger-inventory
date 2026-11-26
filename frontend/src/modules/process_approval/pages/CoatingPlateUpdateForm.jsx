@@ -1,4 +1,6 @@
 import _ from "../../../utils/lodashLite";
+import { isDesignerUser, useDesignerChoice } from "../../../shared/roleRules";
+import { useMasterData } from "../../../Admin/context/MasterDataContext";
 import { useEffect, useState, useMemo, useRef } from "react";
 import { Helmet } from "react-helmet";
 import {
@@ -50,6 +52,7 @@ import StatusSelect from "../../../Admin/components/StatusSelect";
 import CustomMultiSelect from "../../../shared/components/forms/CustomMultiSelect";
 import { coatingPlateService } from "../../../api/services";
 import { useFormState } from "../../../hooks/useFormState.jsx";
+import useReasons from "../../../hooks/useReasons";
 import { useMultipleDropdowns } from "../../../hooks/useDropdownData";
 import { useFormData } from "../../../hooks/useFormData";
 import { useFormSubmit } from "../../../hooks/useFormSubmit";
@@ -74,6 +77,7 @@ const fileNameError = (name, link) => {
 };
 
 export default function CoatingPlateForm({ id: propId, isReadOnly = false, initialEditReasons, onClose }) {
+  const masterCoatings = useMasterData().get("coatings");
   const location = useLocation();
   const editReasons = initialEditReasons || location?.state?.editReasons;
   const {
@@ -103,14 +107,18 @@ export default function CoatingPlateForm({ id: propId, isReadOnly = false, initi
     showSuccess("Success", "Vendor created successfully");
   };
 
+  // Owner 2026-11-21: designers as the server marks them; a designer without designer_chooseAny chooses only themselves
+
+  const chooseAnyDesigner = useDesignerChoice();
+
   // Filter users to only designers
   const users = useMemo(() => {
-    const allDesigners = allUsers.filter((u) => u.roles?.some((r) => r.roleName === "Designer"));
-    if (!isReadOnly && user && user.roles?.some((r) => r.roleName === "Designer")) {
+    const allDesigners = allUsers.filter(isDesignerUser);
+    if (!isReadOnly && user && !chooseAnyDesigner && allUsers.some((u) => u.isDesigner && u._id === user._id)) {
       return allDesigners.filter((u) => u._id === user._id || u.name === user.name);
     }
     return allDesigners;
-  }, [allUsers, user, isReadOnly]);
+  }, [allUsers, user, isReadOnly, chooseAnyDesigner]);
 
   const [coatingPlate, setCoatingPlate] = useState({
     plateType: "Coating Plate",
@@ -183,18 +191,11 @@ export default function CoatingPlateForm({ id: propId, isReadOnly = false, initi
     }
     return "pending";
   }, [coatingPlate.coatingPlateStatus, coatingPlate.plateLogs]);
-  const EXTRA_PLATE_REASON_OPTIONS = [
-    { value: "Vendor Mistake", label: "Vendor Mistake" },
-    { value: "Manufacturing Defect", label: "Manufacturing Defect" },
-    { value: "Separation Problem", label: "Separation Problem" },
-    { value: "Wrong Gripper", label: "Wrong Gripper" },
-    { value: "Wrong Artwork", label: "Wrong Artwork" },
-    {
-      value: "Artwork Not Match With the Approval",
-      label: "Artwork Not Match With the Approval",
-    },
-    { value: "Other", label: "Other" },
-  ];
+  // Why an extra plate: Master › Reasons › Extra plate (owner 2026-11-21: never typed here); one that needs a note
+  // ("Other") is kept as "<words>: <note>"
+  const extraPlateReasons = useReasons("extra_plate", { document: "coatingPlate" });
+  const EXTRA_PLATE_REASON_OPTIONS = extraPlateReasons.options;
+  const plateNoteNeeded = (r) => !!extraPlateReasons.find(r)?.needsNote;
 
   /**
    * DB/API (UTC ISO) -> Input Value (Local Wall Clock)
@@ -252,11 +253,12 @@ export default function CoatingPlateForm({ id: propId, isReadOnly = false, initi
   }, [users, user, coatingPlate.designerName, isReadOnly]);
 
   const coatingMachines = useMemo(() => {
-    return machines.filter((m) => m.machineType?.toLowerCase() === "coating machine");
+    // Owner 2026-11-21: the machines that run coating (the Machine master's processes), never a typed machine type
+    return machines.filter((m) => (m.operationKinds || []).includes("coating"));
   }, [machines]);
 
   const selectedMachineObj = useMemo(() => {
-    return machines.find(m => (m.machineName === coatingPlate.coatingPlateMachine) || (m.machineIdentifier === coatingPlate.coatingPlateMachine));
+    return machines.find(m => m._id === coatingPlate.coatingPlateMachine || m.machineName === coatingPlate.coatingPlateMachine);
   }, [machines, coatingPlate.coatingPlateMachine]);
 
   const plateSizeDisplay = useMemo(() => {
@@ -296,6 +298,8 @@ export default function CoatingPlateForm({ id: propId, isReadOnly = false, initi
 
       const updated = {
         ...data,
+        // Its machine by id (a save never loses it: the name was sent where the id is read)
+        coatingPlateMachine: data.coatingPlateMachineId || data.coatingPlateMachine || "",
         jobCardNo:
           typeof data.jobCardNo === "object"
             ? data.jobCardNo
@@ -394,7 +398,7 @@ export default function CoatingPlateForm({ id: propId, isReadOnly = false, initi
       if (!coatingPlate.extraPlateReason)
         newErrors.extraPlateReason = "Extra Plate Reason is required.";
       else if (
-        coatingPlate.extraPlateReason.split(", ").includes("Other") &&
+        coatingPlate.extraPlateReason.split(", ").some(plateNoteNeeded) &&
         !coatingPlate.otherReason?.trim()
       ) {
         newErrors.otherReason = "Other reason is required.";
@@ -593,7 +597,7 @@ export default function CoatingPlateForm({ id: propId, isReadOnly = false, initi
         ...prev,
         vendorName: resVendorId || prev.vendorName,
         vendorLabel: resVendorLabel || prev.vendorLabel,
-        coatingPlateMachine: res.data?.coatingPlateMachine || prev.coatingPlateMachine,
+        coatingPlateMachine: res.data?.coatingPlateMachineId || prev.coatingPlateMachine,
         coatingPlateStatus: res.data?.coatingPlateStatus || prev.coatingPlateStatus,
         plateStatus: res.data?.plateStatus || prev.plateStatus,
         sendPlate: res.data?.sendPlate || prev.sendPlate,
@@ -680,7 +684,7 @@ export default function CoatingPlateForm({ id: propId, isReadOnly = false, initi
               <CustomFormLabel>SOB ID</CustomFormLabel>
               <CustomInput
                 placeholder="SOB ID"
-                value={getCoatingPlateSobIdDisplay(typeof coatingPlate?.jobCardNo === "object" ? coatingPlate?.jobCardNo : null)}
+                value={getCoatingPlateSobIdDisplay(typeof coatingPlate?.jobCardNo === "object" ? coatingPlate?.jobCardNo : null, masterCoatings)}
                 isReadOnly={true}
                 style={{ height: "1.5rem", fontSize: "0.75rem", backgroundColor: "#E2E8F0", cursor: "not-allowed" }}
               />
@@ -737,7 +741,7 @@ export default function CoatingPlateForm({ id: propId, isReadOnly = false, initi
                   {coatingMachines.map((m) => {
                     const label = m.machineName || m.machineIdentifier || "Unknown";
                     return (
-                      <option key={m._id} value={label}>
+                      <option key={m._id} value={m._id}>
                         {label}
                       </option>
                     );
@@ -842,6 +846,7 @@ export default function CoatingPlateForm({ id: propId, isReadOnly = false, initi
                       isReadOnly={isReadOnly}
                       otherValue={coatingPlate.otherReason || ""}
                       otherPlaceholder="Type the reason..."
+                      isOtherOption={plateNoteNeeded}
                       onOtherValueChange={(val) => {
                         setCoatingPlate((prev) => ({ ...prev, otherReason: val }));
                         if (errors.otherReason) setErrors((prev) => { const next = { ...prev }; delete next.otherReason; return next; });
@@ -849,7 +854,7 @@ export default function CoatingPlateForm({ id: propId, isReadOnly = false, initi
                       onChange={(selected) => {
                         const nextString = selected.join(", ");
                         const updates = { extraPlateReason: nextString };
-                        if (!selected.includes("Other")) updates.otherReason = "";
+                        if (!selected.some(plateNoteNeeded)) updates.otherReason = "";
                         setCoatingPlate((prev) => ({ ...prev, ...updates }));
                         if (errors.extraPlateReason) setErrors((prev) => { const next = { ...prev }; delete next.extraPlateReason; return next; });
                       }}

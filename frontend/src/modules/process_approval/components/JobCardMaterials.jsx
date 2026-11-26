@@ -10,14 +10,15 @@ import { mergeById, useRemoteSearch } from "../../../hooks/useRemoteSearch";
 
 const PATH = "/job-card-generate";
 const OPTIONS = `${PATH}/material-options`;
-const blankForm = { itemId: "", quantity: "", remark: "", operation: "" };
+const blankForm = { itemId: "", quantity: "", remark: "" };
 const refusal = (err, words) => err?.response?.data?.message || err?.message || words;
 const itemLabel = (i) => `${i.name}${i.code ? ` (${i.code})` : ""}`;
 
 /**
  * The Job Card's "Material for this job" (owner 2026-11-17): what the job uses. Paper and inks are calculated (the Job
  * Sheet, the PDF) and read only; everything else (film, foil, varnish, glue, plates, packing) is typed here while the
- * card is open: an item, a quantity in its stock unit, the process it is for (Production Planning) and a remark. No stock figures: those are on its MR. A step that
+ * card is open: an item, a quantity in its stock unit and a remark. No process is chosen (owner 2026-11-23): a material goes
+ * to the step its type is for (the Process Master). No stock figures: those are on its MR. A step that
  * uses a material with nothing typed is said at the top, and stops nothing.
  */
 export default function JobCardMaterials({ jobCardId, onChanged, titled = true }) {
@@ -59,7 +60,7 @@ export default function JobCardMaterials({ jobCardId, onChanged, titled = true }
     remember([{ _id: line.itemId, name: line.itemName, code: line.itemCode, uom: line.uom }]);
     setAdding(false);
     setEditingId(line._id ?? line.id);
-    setForm({ itemId: line.itemId, quantity: String(line.quantity), remark: line.remark ?? "", operation: line.operation ?? "" });
+    setForm({ itemId: line.itemId, quantity: String(line.quantity), remark: line.remark ?? "" });
   };
 
   const save = async () => {
@@ -67,7 +68,8 @@ export default function JobCardMaterials({ jobCardId, onChanged, titled = true }
     if (!(Number(form.quantity) > 0)) return showError("Type the quantity");
     setSaving(true);
     try {
-      const body = { itemId: form.itemId, quantity: form.quantity, remark: form.remark, operation: form.operation || null };
+      // No process chosen here (owner 2026-11-23): null, so the line follows its type, a process chosen before cleared
+      const body = { itemId: form.itemId, quantity: form.quantity, remark: form.remark, operation: null };
       // A changed item takes its own unit; the same item keeps the line's unit
       const line = editingId ? list.lines.find((l) => (l._id ?? l.id) === editingId) : null;
       if (!line || line.itemId !== form.itemId) body.uom = chosen?.uom ?? "";
@@ -101,9 +103,6 @@ export default function JobCardMaterials({ jobCardId, onChanged, titled = true }
   };
 
   if (!list) return null;
-  // The process a line is for (Production Planning, owner 2026-11-19): chosen, else the first of the job's that takes its type
-  const labelOf = (code) => (list.processes ?? []).find((p) => p.code === code)?.label ?? code.replace(/_/g, " ");
-  const processName = (code, fallback) => (code ? labelOf(code) : fallback ? `${labelOf(fallback)} (by its type)` : "Not tied to a process");
 
   const formRow = (key) => (
     <Tr key={key} data-testid="job-material-form">
@@ -118,11 +117,6 @@ export default function JobCardMaterials({ jobCardId, onChanged, titled = true }
           <Input size="sm" type="number" min="0" step="any" textAlign="right" maxW="110px" value={form.quantity} onChange={(e) => setForm((f) => ({ ...f, quantity: e.target.value }))} data-testid="job-material-quantity" />
           <Text fontSize="sm" minW="40px" textAlign="left">{chosen?.uom ?? ""}</Text>
         </Flex>
-      </Td>
-      <Td minW="170px">
-        <CustomSelect aria-label="For process" placeholder="By its type" value={form.operation} onChange={(e) => setForm((f) => ({ ...f, operation: e.target.value }))}>
-          {(list.processes ?? []).map((p) => <option key={p.code} value={p.code}>{p.label}</option>)}
-        </CustomSelect>
       </Td>
       <Td minW="180px">
         <Input size="sm" maxLength={200} placeholder="Optional" value={form.remark} onChange={(e) => setForm((f) => ({ ...f, remark: e.target.value }))} data-testid="job-material-remark" />
@@ -144,7 +138,7 @@ export default function JobCardMaterials({ jobCardId, onChanged, titled = true }
       ))}
       <Table size="sm">
         <Thead>
-          <Tr><Th>Item</Th><Th>From</Th><Th isNumeric>Quantity</Th><Th>For process</Th><Th>Remark</Th>{editable && <Th w="90px" />}</Tr>
+          <Tr><Th>Item</Th><Th>From</Th><Th isNumeric>Quantity</Th><Th>Remark</Th>{editable && <Th w="90px" />}</Tr>
         </Thead>
         <Tbody>
           {list.lines.map((l, i) => {
@@ -158,7 +152,6 @@ export default function JobCardMaterials({ jobCardId, onChanged, titled = true }
                 </Td>
                 <Td><Badge colorScheme={l.from === "entered" ? "purple" : "gray"} variant="subtle">{l.from === "entered" ? "Entered" : "Calculated"}</Badge></Td>
                 <Td isNumeric>{formatNumber(l.quantity)} {l.uom}</Td>
-                <Td color={l.operation ? undefined : "fg.subtle"} data-testid="job-material-for">{processName(l.operation, l.defaultOperation)}</Td>
                 <Td color="fg.subtle">{l.remark || "-"}</Td>
                 {editable && (
                   <Td whiteSpace="nowrap">

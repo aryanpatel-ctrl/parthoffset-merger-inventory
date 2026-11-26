@@ -7,6 +7,7 @@ import { wrapColumnsForReport } from "../reportHelpers";
 import apiClient from "../../../api/client";
 import { pendingQtyReportService, userService } from "../../../api/services";
 import { normalizeId } from "../../../utils/dataUtils";
+import useReasons from "../../../hooks/useReasons";
 import CustomSelect from "../../../shared/components/forms/CustomSelect";
 import CustomMultiSelect from "../../../shared/components/forms/CustomMultiSelect";
 import {
@@ -58,14 +59,6 @@ const formatPendingExceedQty = (pendingQuantity) => {
     return { display: "0", color: "gray.600" }; // Exact
 };
 
-const SET_ZERO_REASON_OPTIONS = [
-    { label: "Over Quantity Printed Mistake", value: "Over Quantity Printed Mistake" },
-    { label: "Production Adjustment", value: "Production Adjustment" },
-    { label: "Material / Operational Loss", value: "Material / Operational Loss" },
-    { label: "System Migration", value: "System Migration" },
-    { label: "Testing", value: "Testing" },
-    { label: "Other", value: "Other" },
-];
 
 export default function PendingQtyreport() {
     // ✅ All hooks MUST be at the top, before any conditional returns (React Rules of Hooks)
@@ -73,6 +66,8 @@ export default function PendingQtyreport() {
     const toast = useToast();
     const { getStyles } = useTheme();
     const { isOpen: isCloseModalOpen, onOpen: onCloseModalOpen, onClose: onCloseModalClose } = useDisclosure();
+    // Set to 0's reasons: Master › Reasons › Pending quantity set to 0 (owner 2026-11-21: never a list typed here)
+    const { options: closeReasons, find: findCloseReason } = useReasons("order_close");
     const [pendingCloseRow, setPendingCloseRow] = useState(null);
     const [closingPending, setClosingPending] = useState(false);
     const [closeReason, setCloseReason] = useState("");        // single radio
@@ -326,11 +321,12 @@ export default function PendingQtyreport() {
             setReasonError("Please select a reason.");
             return;
         }
-        if (closeReason === "Over Quantity Printed Mistake" && !closeReasonUser) {
+        const picked = findCloseReason(closeReason);
+        if (picked?.needsPerson && !closeReasonUser) {
             setReasonError("Please select a user.");
             return;
         }
-        if (closeReason === "Other" && !otherCloseReason.trim()) {
+        if (picked?.needsNote && !otherCloseReason.trim()) {
             setReasonError("Please enter a reason.");
             return;
         }
@@ -338,10 +334,10 @@ export default function PendingQtyreport() {
 
         // Build display reason
         let displayReason = closeReason;
-        if (closeReason === "Over Quantity Printed Mistake") {
-            displayReason = `Over Quantity Printed Mistake by ${closeReasonUserName}`;
-        } else if (closeReason === "Other") {
-            displayReason = otherCloseReason.trim();
+        if (picked?.needsPerson) {
+            displayReason = `${picked.label} by ${closeReasonUserName}`;
+        } else if (picked?.needsNote) {
+            displayReason = picked.code === "OTHER" ? otherCloseReason.trim() : `${picked.label}: ${otherCloseReason.trim()}`;
         }
 
         if (!pendingCloseRow?.jobSheetId) {
@@ -359,7 +355,7 @@ export default function PendingQtyreport() {
                 batchName: pendingCloseRow.batchName || pendingCloseRow.batchNumber || "-",
                 setToZeroReason: closeReason,
                 setToZeroReasonUser: closeReasonUser || null,
-                setToZeroReasonText: closeReason === "Other" ? otherCloseReason.trim() : null,
+                setToZeroReasonText: picked?.needsNote ? otherCloseReason.trim() : null,
                 setToZeroDisplayReason: displayReason,
                 previousPendingQty: pendingCloseRow.pendingQuantity ?? null,
             });
@@ -912,7 +908,7 @@ export default function PendingQtyreport() {
                                     setReasonError("");
                                 }}>
                                     <Stack spacing={2}>
-                                        {SET_ZERO_REASON_OPTIONS.map((opt) => (
+                                        {closeReasons.map((opt) => (
                                             <Radio key={opt.value} value={opt.value} size="sm">
                                                 {opt.label}
                                             </Radio>
@@ -925,7 +921,7 @@ export default function PendingQtyreport() {
                             </FormControl>
 
                             {/* ✅ Over Quantity — User Dropdown */}
-                            {closeReason === "Over Quantity Printed Mistake" && (
+                            {findCloseReason(closeReason)?.needsPerson && (
                                <FormControl mb={3} isInvalid={reasonError === "Please select a user."}>
                                     <CustomFormLabel>Select User <Text as="span" color="red.500">*</Text></CustomFormLabel>
                                     <CustomSelect
@@ -950,9 +946,9 @@ export default function PendingQtyreport() {
                             )}
 
                             {/* ✅ Other — Textarea */}
-                            {closeReason === "Other" && (
+                            {findCloseReason(closeReason)?.needsNote && (
                                 <FormControl mb={3} isInvalid={reasonError === "Please enter a reason."}>
-                                    <CustomFormLabel>Other Reason <Text as="span" color="red.500">*</Text></CustomFormLabel>
+                                    <CustomFormLabel>{findCloseReason(closeReason)?.code === "OTHER" ? "Other Reason" : "Note"} <Text as="span" color="red.500">*</Text></CustomFormLabel>
                                     <CustomInput
                                         as="textarea"
                                         placeholder="Enter reason..."

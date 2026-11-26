@@ -13,7 +13,7 @@ export interface Ctx { company: L.Letterhead; timeZone: string }
 const PERSONAL = 'This link is issued to your company only. Please do not forward this email.';
 const NO_FORWARD = 'Please do not forward this email.';
 const internalFooter = (c: L.Letterhead) => `Internal notification. Not for distribution outside ${c.name}.`;
-const regards = (signer: string | null | undefined, c: L.Letterhead) => `Regards,\n${signer || 'Purchase Team'}\n${c.name}`;
+const regards = (signer: string | null | undefined, c: L.Letterhead) => `Regards,\n${signer || L.wordOf(c, 'purchaseTeam')}\n${c.name}`;
 
 // ------------------------------------------------------------------ RFQ (the current app's rfqEmail.templates.js)
 
@@ -629,7 +629,7 @@ export const processStepLink = (x: Ctx, { step, vendorName, url, fileName, requi
       requirements ? L.note('Requirements', esc(requirements).replace(/\r?\n/g, '<br>')) : '',
       L.button(url, fileName ? `Open ${fileName}` : 'Open the File'),
       L.paragraph('Use the same page to tell us when it is ready, or what needs to change.'),
-      L.signOff({ company: c, department: 'Production Department', buyer: { name: `${c.name} Team` } }),
+      L.signOff({ company: c, department: L.wordOf(c, 'productionDepartment'), buyer: { name: `${c.name} Team` } }),
     ].join(''),
   });
   const text = `Dear ${vendorName},\n\nPlease find the ${step.kindLabel} details for ${products}${sob ? ` - SOB ${sob}` : ''}.${requirements ? `\n\nRequirements:\n${requirements}` : ''}\n\nFile link: ${url}\n\nRegards,\n${c.name} Team`;
@@ -674,7 +674,7 @@ export const processStepDesignerAction = (x: Ctx, { step, vendorName, decision, 
       L.intro(vendorName, `Our designer has reviewed the ${esc(step.kindLabel)} you sent: ${L.b(label)}.`),
       comments ? L.note('Comments', esc(comments).replace(/\r?\n/g, '<br>')) : '',
       fileUrl ? L.button(fileUrl, 'Open the Marked File', { showLink: true }) : '',
-      L.signOff({ company: c, department: 'Production Department', buyer: { name: `${c.name} Team` } }),
+      L.signOff({ company: c, department: L.wordOf(c, 'productionDepartment'), buyer: { name: `${c.name} Team` } }),
     ].join(''),
   });
   const text = `Dear ${vendorName},\n\nOur designer has reviewed the ${step.kindLabel} you sent: ${label}.${comments ? `\n\nComments:\n${comments}` : ''}${fileUrl ? `\n\nFile: ${fileUrl}` : ''}\n\nRegards,\n${c.name} Team`;

@@ -1,9 +1,10 @@
+import { FloorTopUpService } from '../stock/floor-top-up.service';
 import { Injectable } from '@nestjs/common';
-import { and, eq, inArray } from 'drizzle-orm';
+import { and, eq, inArray, sql } from 'drizzle-orm';
 import type { Ctx } from '../../db/db.service';
-import { documents, jobCardSubmissions, operationCards } from '../../db/schema';
+import { documents, jobCardSubmissions, operationCards, tools } from '../../db/schema';
 import { SettingsService } from '../../core/settings/settings.service';
-import { neededMaterialLabel, OperationKind } from '../masters/domain/operations';
+import { isKeptTool, neededMaterialLabel, neededToolLabel, OperationKind } from '../masters/domain/operations';
 import { OperationTypesService } from '../masters/operation-types.service';
 import { STEP_KINDS, StepKind } from '../process-steps/domain/process-step-rules';
 import { ProcessStepsService } from '../process-steps/process-steps.service';
@@ -18,7 +19,8 @@ export const START_EACH_OPERATION = 'manufacturing.start_each_operation';
 const CLOSED_STEP = ['done', 'approved', 'reused'];
 
 /** One step of the job, planned or carded: `key` names it back (an Operation Card's id, or its planned seq) */
-export interface ReadyStep { key: string; seq: number; operation: OperationKind; toolSteps: string[] }
+/** outside: done at a job worker, who brings what the process works with (owner 2026-11-26: the laminator's film) */
+export interface ReadyStep { key: string; seq: number; operation: OperationKind; toolSteps: string[]; outside?: boolean; toolIds?: string[] }
 export interface Readiness {
   ready: boolean;
   /** What it waits for, in words ("Cyan (C): in the store, not issued yet") */
@@ -49,6 +51,7 @@ export class OperationReadinessService {
     private readonly opTypes: OperationTypesService,
     private readonly processSteps: ProcessStepsService,
     private readonly policies: PlanningPolicyService,
+    private readonly floorSupply: FloorTopUpService,
   ) {}
 
   /** Whether the plant starts each operation on its own needs (the setting; on unless the owner turns it off) */
@@ -61,12 +64,34 @@ export class OperationReadinessService {
    * not started yet are asked (a started one has what it needs)
    */
   async forCards(ctx: Ctx, cardId: string): Promise<Map<string, Readiness>> {
-    const rows = await ctx.tx.select({ id: operationCards.id, seq: operationCards.seq, operation: operationCards.operation, toolSteps: operationCards.toolSteps, status: documents.status })
+    const rows = await ctx.tx.select({ id: operationCards.id, seq: operationCards.seq, operation: operationCards.operation, toolSteps: operationCards.toolSteps, outside: operationCards.outside, toolIds: operationCards.toolIds, status: documents.status })
       .from(operationCards).innerJoin(documents, eq(documents.id, operationCards.id))
       .innerJoin(jobCardSubmissions, eq(jobCardSubmissions.id, operationCards.submissionId))
       .where(and(eq(operationCards.cardId, cardId), eq(operationCards.kind, 'step'), inArray(documents.status, ['open', 'work_in_progress', 'on_hold', 'completed'])));
-    const all = await this.of(ctx, cardId, rows.map((r) => ({ key: r.id, seq: r.seq, operation: r.operation, toolSteps: r.toolSteps })));
+    const all = await this.of(ctx, cardId, rows.map((r) => ({ key: r.id, seq: r.seq, operation: r.operation, toolSteps: r.toolSteps, outside: r.outside, toolIds: r.toolIds })));
     return new Map([...all].filter(([id]) => rows.find((r) => r.id === id)?.status === 'open'));
+  }
+
+  /**
+   * Which of the job's steps uses each of its items (owner 2026-11-23: the glue is the pasting's, never the printing's),
+   * as readiness gives each material line to its process (materialStepOf) over the job's live steps; an item no step
+   * takes has none
+   */
+  async stepsOfItems(ctx: Ctx, cardId: string): Promise<Map<string, Set<string>>> {
+    const kinds = await this.opTypes.catalogue(ctx);
+    const steps = (await ctx.tx.execute<{ operation: string }>(sql`
+      select o.operation from operation_cards o join documents d on d.id = o.id join job_card_submissions s on s.id = o.submission_id
+      where o.card_id = ${cardId} and o.kind = 'step' and s.withdrawn_at is null and d.status <> 'cancelled' order by o.seq`)).rows;
+    const operations = [...new Set(steps.map((s) => s.operation))];
+    const list = await this.cards.materialList(ctx, cardId);
+    const out = new Map<string, Set<string>>();
+    for (const l of list.lines.filter((x) => !x.inactive)) {
+      const set = out.get(l.itemId) ?? new Set<string>();
+      const step = materialStepOf(l, operations, kinds);
+      if (step) set.add(step);
+      out.set(l.itemId, set);
+    }
+    return out;
   }
 
   /** Each step's readiness, by its key */
@@ -76,20 +101,36 @@ export class OperationReadinessService {
     const list = await this.cards.materialList(ctx, cardId);
     const { materials } = await this.cards.materials(ctx, cardId);
     const floor = await this.policies.boughtForStock(ctx, [...new Set(list.lines.map((l) => l.itemId))], [card.plantId]);
+    // Where its floor items stand (owner 2026-11-23): a floor item is used on the Production Floor, so it is ready there only
+    const atFloor = await this.floorSupply.floorFigures(ctx, card.plantId, [...floor]);
     const sheet = await this.processSteps.ofSheet(ctx, card.sheetId);
     const ordered = [...steps].sort((a, b) => a.seq - b.seq);
     const operations = [...new Set(ordered.map((s) => s.operation))];
 
     const lineState = (itemId: string, name: string) => {
       const m = materials.find((x) => x.itemId === itemId);
-      const issued = m?.issued ?? 0;
-      const held = m?.reserved ?? 0;
-      if (floor.has(itemId)) return held > 0 || issued > 0 ? null : { text: `${name}: not in stock yet${(m?.requested ?? 0) > 0 ? ' (asked on its MR)' : ''}`, short: true };
+      // With any other paper taken instead of it (owner 2026-11-23): what that gives counts too
+      const alike = materials.filter((x) => x.itemId === itemId || x.insteadOf === itemId);
+      const issued = alike.reduce((t, x) => t + x.issued, 0);
+      const held = alike.reduce((t, x) => t + x.reserved, 0);
+      if (floor.has(itemId)) {
+        const f = atFloor.get(itemId);
+        // What the job may use of it (2026-11-26, the firm holds): its own share and the free stock; none, it waits, as the
+        // Work Order's check and the entry say (before: ready on another job's glue, then entered with none used)
+        const mayUse = held + (m?.free ?? 0);
+        if ((f?.onFloor ?? 0) > 0 && mayUse <= 0) return { text: `${name}: what the Production Floor has is held for other jobs; this job's is bought (Low stock list)`, short: true };
+        if ((f?.onFloor ?? 0) > 0) return null;
+        if ((f?.coming ?? 0) > 0) return { text: `${name}: on its way to the Production Floor (the store's transfer, not moved yet)`, short: false };
+        if ((f?.inStore ?? 0) > 0) return { text: `${name}: in ${f?.sourceName ?? 'the store'}, not on the Production Floor yet (Ask the store)`, short: false };
+        return { text: `${name}: not in stock yet${(m?.requested ?? 0) > 0 ? ' (asked on its MR)' : ''}`, short: true };
+      }
       if (issued > 0) return null;
       if (held > 0) return { text: `${name}: in the store, not issued to the job yet (Issue Material)`, short: false };
       return { text: `${name}: not in stock yet${(m?.requested ?? 0) > 0 ? ' (asked on its MR)' : ''}`, short: true };
     };
 
+    const chosenIds = [...new Set(ordered.flatMap((s) => s.toolIds ?? []))];
+    const chosen = chosenIds.length ? await ctx.tx.select({ id: tools.id, kind: tools.kind }).from(tools).where(inArray(tools.id, chosenIds)) : [];
     const out = new Map<string, Readiness>();
     for (const s of ordered) {
       const def = kinds.def(s.operation);
@@ -101,7 +142,8 @@ export class OperationReadinessService {
         const ofType = mine.filter((l) => l.itemType === type);
         // Paper the step before gave: not the store's
         if (!ofType.length && type === 'paper' && materialStepOf({ itemType: 'paper', operation: null, from: 'calculated' }, operations, kinds) !== s.operation) continue;
-        if (!ofType.length) missing.push(`${kinds.label(s.operation)} needs ${neededMaterialLabel(type)}: none on the job (Material for this job)`);
+        // At a job worker the job worker brings it (owner 2026-11-26: the laminator's film); sent from the store only when entered
+        if (!ofType.length && !s.outside) missing.push(`${kinds.label(s.operation)} needs ${neededMaterialLabel(type)}: none on the job (Material for this job)`);
       }
       for (const l of mine) {
         const state = lineState(l.itemId, l.itemName);
@@ -110,6 +152,11 @@ export class OperationReadinessService {
         if (state.short) shortItems.push(l.itemId);
       }
       for (const need of s.toolSteps) {
+        // A kept tool (owner 2026-11-26: Spot UV's film): one chosen for the step on Production Planning
+        if (isKeptTool(need)) {
+          if (!(s.toolIds ?? []).some((id) => chosen.some((t) => t.id === id && t.kind === need))) waiting.push(`${neededToolLabel(need)}: not chosen (Production Planning)`);
+          continue;
+        }
         const asked = sheet.needs.find((n) => n.kind === need);
         if (!asked?.needed) continue;
         const made = sheet.steps.filter((x) => x.kind === need && x.status !== 'cancelled');

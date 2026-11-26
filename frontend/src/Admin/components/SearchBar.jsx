@@ -19,7 +19,6 @@ const SearchBar = ({
   query,
   setQuery,
   showStatus = true,
-  statusItems = "",
   onlyStatus = false,
   onlySearch = false,
   // Shown right after the search box (e.g. the MR list's status buttons); the bar then takes the room it needs
@@ -46,22 +45,8 @@ const SearchBar = ({
             borderRadius={"md"}
           >
             {/* ... (rest of the options) ... */}
-            {statusItems === "orders" ? (
-              <>
-                <option value="Placed">Placed</option>
-                <option value="Failed">Failed</option>
-                <option value="Shipped">Shipped</option>
-                <option value="Out For Delivery">Out For Delivery</option>
-                <option value="Delivered">Delivered</option>
-                <option value="Cancelled">Cancelled</option>
-                <option value="Return Accepted">Return Accepted</option>
-                <option value="Return Rejected">Return Rejected</option>
-                <option value="Pickup Completed">Pickup Completed</option>
-                <option value="Refund Initiated">Refund Initiated</option>
-                <option value="Refund Completed">Refund Completed</option>
-                <option value="all">All</option>
-              </>
-            ) : (
+            {/* Owner 2026-11-22: a leftover shop-order status list (Placed, Shipped …) taken out: no list uses it */}
+            {(
               <>
                 <option value="1">Active</option>
                 <option value="0">Inactive</option>

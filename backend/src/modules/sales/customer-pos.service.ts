@@ -11,7 +11,7 @@ import { categoryPaperTypes, clients, companies, customerPoLines, customerPos, d
 import { CPO } from './order-flow-hooks';
 import { OrdersService } from './orders.service';
 
-export interface CustomerPoLineInput { productId?: string; paperTypeId?: string | null; quantity?: unknown; rate?: unknown; deliveryDate?: unknown }
+export interface CustomerPoLineInput { productId?: string; paperTypeId?: string | null; quantity?: unknown; rate?: unknown; deliveryDate?: unknown; artworkNumber?: unknown }
 export interface CustomerPoInput {
   plantId?: string; clientId?: string; orderModeId?: string; poNo?: unknown; poDate?: unknown; requestedDelivery?: unknown; notes?: unknown; lines?: CustomerPoLineInput[];
 }
@@ -29,7 +29,7 @@ export class CustomerPosService {
   constructor(private readonly docs: DocumentService, private readonly orders: OrdersService, private readonly audit: AuditService) {}
 
   /** The lines checked: each product the client's and active, a whole quantity above 0, its rate and date if given */
-  private async linesOf(ctx: Ctx, clientId: string, given: CustomerPoLineInput[] | undefined) {
+  private async linesOf(ctx: Ctx, clientId: string, given: CustomerPoLineInput[] | undefined, poDate: string | null = null) {
     if (!Array.isArray(given) || !given.length) throw new DomainError('A Customer PO has at least one product', 422);
     const out = [];
     for (const [i, l] of given.entries()) {
@@ -42,13 +42,18 @@ export class CustomerPosService {
       const quantity = Number(l.quantity);
       if (!Number.isInteger(quantity) || quantity <= 0) throw new DomainError(`${at}: the quantity is a whole number above 0`, 422);
       const rate = blank(l.rate) ? null : Number(l.rate);
-      if (rate !== null && !(Number.isFinite(rate) && rate >= 0)) throw new DomainError(`${at}: the rate must be a number`, 422);
+      if (rate !== null && !(Number.isFinite(rate) && rate >= 0)) throw new DomainError(`${at}: the rate is a number of 0 or more`, 422);
       const paperTypeId = l.paperTypeId || null;
       if (paperTypeId) {
         const [allowed] = await ctx.tx.select({ id: categoryPaperTypes.paperTypeId }).from(categoryPaperTypes).where(and(eq(categoryPaperTypes.categoryId, p.categoryId), eq(categoryPaperTypes.paperTypeId, paperTypeId))).limit(1);
         if (!allowed) throw new DomainError(`${at}: that paper type is not one of the ones ${p.name}'s category uses`, 422);
       }
-      out.push({ lineNo: i + 1, productId: l.productId, paperTypeId, quantity, rate, deliveryDate: blank(l.deliveryDate) ? null : dateOf(l.deliveryDate, `${at}: the delivery date`) });
+      const deliveryDate = blank(l.deliveryDate) ? null : dateOf(l.deliveryDate, `${at}: the delivery date`);
+      // As the PO's own delivery date (2026-11-26: a line's was taken before the PO date)
+      if (deliveryDate && poDate && deliveryDate < poDate) throw new DomainError(`${at}: the delivery date can't be before the PO date`, 422);
+      // The client's artwork number (owner 2026-11-26), as the Order keeps it
+      const artworkNumber = optionalText(l.artworkNumber, `${at}: the artwork number`, 20);
+      out.push({ lineNo: i + 1, productId: l.productId, paperTypeId, quantity, rate, deliveryDate, artworkNumber });
     }
     return out;
   }
@@ -70,6 +75,8 @@ export class CustomerPosService {
     const poDate = blank(input.poDate) ? null : dateOf(input.poDate, 'The PO date');
     const requestedDelivery = blank(input.requestedDelivery) ? null : dateOf(input.requestedDelivery, 'The delivery date');
     if (poDate && requestedDelivery && requestedDelivery < poDate) throw new DomainError('The delivery date can\'t be before the PO date', 422);
+    // A PO is dated when the client sent it (owner 2026-11-26: one dated 1 Mar 2027 was taken)
+    if (poDate && poDate > localToday(plant.timeZone)) throw new DomainError('The PO date can\'t be in the future: the date the client sent it', 422);
     return { plant, row: { plantId: plant.id, companyId: plant.companyId, clientId: input.clientId, orderModeId: input.orderModeId, poNo, poDate, requestedDelivery, notes: optionalText(input.notes, 'Notes', 2000) } };
   }
 
@@ -87,7 +94,7 @@ export class CustomerPosService {
 
   async create(ctx: Ctx, input: CustomerPoInput) {
     const { row } = await this.header(ctx, input);
-    const lines = await this.linesOf(ctx, row.clientId, input.lines);
+    const lines = await this.linesOf(ctx, row.clientId, input.lines, row.poDate);
     await this.assertFree(ctx, row.clientId, row.poNo);
     const id = randomUUID();
     await this.docs.register(ctx, { id, docType: CPO, companyId: row.companyId, plantId: row.plantId });
@@ -112,11 +119,11 @@ export class CustomerPosService {
     const before = await this.locked(ctx, id);
     if (before.status !== 'received') throw new DomainError(`${before.number} is ${before.status}: change its Orders instead`, 409);
     const { row } = await this.header(ctx, { ...before, ...input, lines: undefined });
-    const lines = await this.linesOf(ctx, row.clientId, input.lines ?? before.lines);
+    const lines = await this.linesOf(ctx, row.clientId, input.lines ?? before.lines, row.poDate);
     await this.assertFree(ctx, row.clientId, row.poNo, id);
     await ctx.tx.update(customerPos).set({ ...row, updatedAt: new Date() }).where(eq(customerPos.id, id));
     await this.putLines(ctx, id, lines);
-    const lineOf = (l: { productId: string; paperTypeId: string | null; quantity: number; rate: number | null; deliveryDate: string | null }) => ({ productId: l.productId, paperTypeId: l.paperTypeId, quantity: l.quantity, rate: l.rate, deliveryDate: l.deliveryDate });
+    const lineOf = (l: { productId: string; paperTypeId: string | null; quantity: number; rate: number | null; deliveryDate: string | null; artworkNumber?: string | null }) => ({ productId: l.productId, paperTypeId: l.paperTypeId, quantity: l.quantity, rate: l.rate, artworkNumber: l.artworkNumber ?? null, deliveryDate: l.deliveryDate });
     const changes = [
       ...(['poNo', 'poDate', 'requestedDelivery', 'notes', 'clientId', 'orderModeId', 'plantId'] as const)
         .filter((k) => String((before as Record<string, unknown>)[k] ?? '') !== String((row as Record<string, unknown>)[k] ?? ''))
@@ -140,8 +147,8 @@ export class CustomerPosService {
       // The Job Sheet finds an Order by its paper type
       if (!l.paperTypeId) throw new DomainError(`Line ${l.lineNo}: choose its paper type before accepting`, 422);
       const [order] = await this.orders.create(ctx, {
-        ...(due ? { etcDays: daysTo(today, due) } : {}), customerPoId: id, plantId: po.plantId, orderDate: today, orderModeId: po.orderModeId, poNo: po.poNo, poDate: po.poDate, clientId: po.clientId, productId: l.productId, paperTypeId: l.paperTypeId, quantity: l.quantity,
-        ...(l.rate === null ? {} : { rate: Number(l.rate), rateChangeReason: `Other: Customer PO ${po.number}` }),
+        ...(due ? { etcDays: daysTo(today, due) } : {}), customerPoId: id, plantId: po.plantId, orderDate: today, orderModeId: po.orderModeId, poNo: po.poNo, poDate: po.poDate, clientId: po.clientId, productId: l.productId, paperTypeId: l.paperTypeId, ...(l.artworkNumber ? { artworkNumber: l.artworkNumber } : {}), quantity: l.quantity,
+        ...(l.rate === null ? {} : { rate: Number(l.rate), rateFrom: `the agreed rate of Customer PO ${po.number}` }),
       });
       await ctx.tx.update(ordersReceived).set({ customerPoId: id }).where(eq(ordersReceived.id, order.id));
       await ctx.tx.update(customerPoLines).set({ orderId: order.id, deliveryDate: due }).where(eq(customerPoLines.id, l.id));
@@ -174,7 +181,7 @@ export class CustomerPosService {
     const [h] = await ctx.tx.select({ po: customerPos, status: documents.status, number: documents.number, clientName: clients.name }).from(customerPos).innerJoin(documents, eq(documents.id, customerPos.id))
       .innerJoin(clients, eq(clients.id, customerPos.clientId)).where(eq(customerPos.id, id)).limit(1);
     if (!h) throw new DomainError('Customer PO not found', 404);
-    const lines = await ctx.tx.select({ lineNo: customerPoLines.lineNo, paperTypeId: customerPoLines.paperTypeId, productId: customerPoLines.productId, productName: products.name, productCode: products.code, quantity: customerPoLines.quantity, rate: customerPoLines.rate, deliveryDate: customerPoLines.deliveryDate, orderId: customerPoLines.orderId })
+    const lines = await ctx.tx.select({ lineNo: customerPoLines.lineNo, paperTypeId: customerPoLines.paperTypeId, productId: customerPoLines.productId, productName: products.name, productCode: products.code, quantity: customerPoLines.quantity, rate: customerPoLines.rate, deliveryDate: customerPoLines.deliveryDate, artworkNumber: customerPoLines.artworkNumber, orderId: customerPoLines.orderId })
       .from(customerPoLines).innerJoin(products, eq(products.id, customerPoLines.productId)).where(eq(customerPoLines.poId, id)).orderBy(asc(customerPoLines.lineNo));
     return { ...h.po, status: h.status, number: h.number as string, clientName: h.clientName, lines: lines.map((l) => ({ ...l, rate: l.rate === null ? null : Number(l.rate) })) };
   }

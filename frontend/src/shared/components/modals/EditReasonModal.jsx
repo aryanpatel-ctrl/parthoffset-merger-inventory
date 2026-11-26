@@ -19,16 +19,8 @@ import {
   Portal,
 } from "@chakra-ui/react";
 import { ChevronDownIcon } from "@chakra-ui/icons";
+import useReasons from "../../../hooks/useReasons";
 
-const EDIT_REASONS = [
-  "Designer Mistake",
-  "Wrong File Sent",
-  "Quality Issue Found After Approval",
-  "Vendor Mistake",
-  "Client Requested Correction",
-  "Damage in Production",
-  "Other",
-];
 
 export default function EditReasonModal({
   isOpen,
@@ -37,6 +29,11 @@ export default function EditReasonModal({
   title = "Edit Complete Record",
   description = "Editing this record may affect related records. Do you want to continue?",
 }) {
+  // Why a completed record is edited: Master › Reasons › Process step change (owner 2026-11-21: never typed here); one
+  // that needs a note ("Other") is kept as "<words>: <note>"
+  const { options, find } = useReasons("step_edit");
+  const EDIT_REASONS = options.map((o) => o.label);
+  const noteNeeded = (r) => !!find(r)?.needsNote;
   const [selectedReasons, setSelectedReasons] = useState([]);
   const [otherReason, setOtherReason] = useState("");
   const [otherReasonError, setOtherReasonError] = useState("");
@@ -51,7 +48,7 @@ export default function EditReasonModal({
     }
   }, [isOpen]);
 
-  const isOtherSelected = selectedReasons.includes("Other");
+  const isOtherSelected = selectedReasons.some(noteNeeded);
 
   useEffect(() => {
     if (isOtherSelected) {
@@ -69,7 +66,7 @@ export default function EditReasonModal({
     setSelectedReasons((prev) => {
       const isSelected = prev.includes(reason);
       if (isSelected) {
-        if (reason === "Other") {
+        if (noteNeeded(reason)) {
           setOtherReason("");
           setOtherReasonError("");
         }
@@ -83,7 +80,7 @@ export default function EditReasonModal({
   const handleConfirm = () => {
     if (selectedReasons.length === 0) return;
 
-    if (selectedReasons.includes("Other")) {
+    if (selectedReasons.some(noteNeeded)) {
       const trimmedOther = otherReason.trim();
       if (!trimmedOther) {
         setOtherReasonError("Other reason is required.");
@@ -92,7 +89,7 @@ export default function EditReasonModal({
     }
 
     const finalReasons = selectedReasons.map((r) =>
-      r === "Other" ? `Other: ${otherReason.trim()}` : r
+      noteNeeded(r) ? `${r}: ${otherReason.trim()}` : r
     );
 
     onConfirm(finalReasons);
@@ -101,7 +98,7 @@ export default function EditReasonModal({
 
   const isConfirmDisabled =
     selectedReasons.length === 0 ||
-    (selectedReasons.includes("Other") && !otherReason.trim());
+    (selectedReasons.some(noteNeeded) && !otherReason.trim());
 
   return (
     <AlertDialog
@@ -154,7 +151,7 @@ export default function EditReasonModal({
                       {selectedReasons.length > 0 ? (
                         selectedReasons.map((r, i) => (
                           <Text key={i} fontSize="xs" whiteSpace="normal" color="gray.800">
-                            • {r === "Other" && otherReason.trim() ? `Other: ${otherReason.trim()}` : r}
+                            • {noteNeeded(r) && otherReason.trim() ? `${r}: ${otherReason.trim()}` : r}
                           </Text>
                         ))
                       ) : (
@@ -181,7 +178,7 @@ export default function EditReasonModal({
                       >
                         {EDIT_REASONS.map((reason) => {
                           const isSelected = selectedReasons.includes(reason);
-                          const isOther = reason === "Other";
+                          const isOther = noteNeeded(reason);
 
                           return (
                             <React.Fragment key={reason}>

@@ -12,6 +12,32 @@ export const REASON_KINDS = {
   close_short: 'Close short',
   reprint: 'Reprint',
   grn_reject: 'GRN QC reject',
+  // Owner 2026-11-21: the lists that were typed in code, each now a kind of this master
+  rate_change: 'Rate change',
+  gsm_change: 'GSM change',
+  stock_adjustment: 'Stock adjustment',
+  grn_variance: 'GRN quantity difference',
+  mr_purpose: 'Advance purchase purpose',
+  mr_supplementary: 'Supplementary MR',
+  order_close: 'Pending quantity set to 0',
+  quantity_change: 'Quantity change',
+  process_change: 'SOB process change',
+  artwork_change: 'ArtWork change',
+  approval_cancel: 'ArtWork approval taken back',
+  step_edit: 'Process step change',
+  die_drawing_change: 'Die drawing change',
+  extra_plate: 'Extra plate',
+  record_cancel: 'Cancel a record',
+  // Owner 2026-11-22: why finished goods are written off (Finished Goods Stock)
+  fg_write_off: 'Finished goods write-off',
+  // Owner 2026-11-22: why a customer sent pieces back (Customer Return)
+  customer_return: 'Customer return',
+  // Owner 2026-11-23: why a reviewer approves less than an MR line asks (the Review line's Stock ▸)
+  mr_cut: 'Approved less than asked',
+  // Owner 2026-11-23: why another paper of the same Paper Type is used (Review › Stock ▸)
+  paper_alternative: 'Other paper used',
+  // Owner 2026-11-23: why incoming material promised to another job is taken for this one (Review › Stock ▸)
+  supply_reassign: 'Incoming material taken',
 } as const;
 /** The GRN QC's ten reject reasons built in (lower-case codes, as a GRN line keeps them); a company's own replace them */
 export const GRN_REJECT_BUILT_IN: Record<string, string> = {
@@ -20,6 +46,17 @@ export const GRN_REJECT_BUILT_IN: Record<string, string> = {
   quantity_mismatch: 'Quantity mismatch', other: 'Other',
 };
 export type ReasonKind = keyof typeof REASON_KINDS;
+/** The documents a reason may be limited to (a cancel reason, an extra plate's): its "For documents" (owner 2026-11-21) */
+export const REASON_DOCUMENTS: { value: string; label: string }[] = [
+  { value: 'orderReceived', label: 'Order' }, { value: 'salesOrderBooking', label: 'SOB' }, { value: 'artWork', label: 'ArtWork' },
+  { value: 'jobSheetPreparation', label: 'Job Sheet' }, { value: 'jobCardGenerate', label: 'Job Card' }, { value: 'printingPlate', label: 'Printing plate' },
+  { value: 'coatingPlate', label: 'Coating plate' }, { value: 'materialRequisition', label: 'Material Request' }, { value: 'purchaseOrder', label: 'Purchase Order' },
+  { value: 'vendorRFQ', label: 'RFQ' }, { value: 'grn', label: 'GRN' }, { value: 'materialIssue', label: 'Material Issue' },
+  { value: 'stockAdjustment', label: 'Stock Adjustment' }, { value: 'jobWorkChallan', label: 'Job Work Challan' }, { value: 'inventoryAudit', label: 'Stock count' },
+  // The masters' deactivation (owner 2026-11-22)
+  { value: 'user', label: 'User' }, { value: 'inkAndChemical', label: 'Ink And Chemical' }, { value: 'paper', label: 'Paper' }, { value: 'category', label: 'Category' }, { value: 'paperType', label: 'Paper Type' }, { value: 'machine', label: 'Machine' }, { value: 'product', label: 'Product' }, { value: 'client', label: 'Client' }, { value: 'vendor', label: 'Vendor' }, { value: 'supplier', label: 'Supplier' }, { value: 'department', label: 'Department' }, { value: 'designation', label: 'Designation' },
+  { value: 'default', label: 'Any other document' },
+];
 export const REASON_KIND_LIST = Object.keys(REASON_KINDS) as ReasonKind[];
 
 /** A reason kind, in our words (qc_reject) or spaced ("QC reject", "close-short") */

@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { Link as RouterLink, useNavigate, useParams } from "react-router-dom";
 import { Helmet } from "react-helmet";
-import { Box, Flex, Link, Text } from "@chakra-ui/react";
+import { Box, Button, Flex, HStack, Link, Text } from "@chakra-ui/react";
 import apiClient from "../../../api/client";
 import { usePermission } from "../../../hooks/usePermission";
 import { useCustomToast } from "../../../hooks/useCustomToast";
@@ -16,6 +16,7 @@ import { metaOf, useDocTrail } from "../../order/components/DocTrail";
 import EntryDialog from "../components/EntryDialog";
 import FieldsDialog from "../components/FieldsDialog";
 import StartDialog from "../components/StartDialog";
+import PauseDialog from "../components/PauseDialog";
 import ProcessQcDialog from "../components/ProcessQcDialog";
 import DocTimeline from "../../../shared/doc/DocTimeline";
 import { useConfirm } from "../../../shared/doc/useConfirm";
@@ -72,7 +73,7 @@ export default function OperationCardDoc() {
   const [completing, setCompleting] = useState(false);
   const seconds = useTimer(card?.time?.timer);
 
-  if (failed) return <DocNotFound name="Operation Card" backTo="/admin/manufacturing/operation-cards" backLabel="Back to Operation Cards" error={failed} onRetry={reload} />;
+  if (failed) return <DocNotFound name="Operation Card" backTo="/admin/manufacturing/shop-floor" backLabel="Back to Shop Floor" error={failed} onRetry={reload} />;
   if (!card) return <DocLoading name="Operation Card" />;
 
   const mayEnter = hasPermission("jobcardgenerate_update");
@@ -83,8 +84,15 @@ export default function OperationCardDoc() {
   const live = card.rows.filter((r) => !r.reversed);
   const jobId = idOf(card.job);
   const jobRunning = card.job.status === "in_process";
+  // Its in-process quality check (owner 2026-11-21; ERPNext: Quality Inspection Required): once it gave something, what it
+  // gave waits for an accepted check; the check opens by itself after an entry while it is not accepted
+  const qc = card.check ?? { required: false, state: "none", holds: false, source: null };
+  // The check is made by who holds its right (owner 2026-11-22: apart from entering production)
+  const qcOpen = (qc.state === "pending" || qc.state === "rejected") && hasPermission("processQc_decide");
+  const checkNext = (done) => { if (done?.data?.check?.required && done.data.check.state !== "accepted" && hasPermission("processQc_decide")) setAsking("quality"); };
   const save = async (entry) => {
-    if (await act(() => apiClient.post(`/operation-cards/${id}/entries`, entry), `${card.number}: entry saved`, "Entry not saved")) setEntering(false);
+    const done = await act(() => apiClient.post(`/operation-cards/${id}/entries`, entry), `${card.number}: entry saved`, "Entry not saved");
+    if (done) { setEntering(false); checkNext(done); }
   };
   const reverse = async (reason) => {
     await act(() => apiClient.post(`/operation-cards/${id}/reverse`, { reason }), `${card.number}: its latest entry is reversed`, "Not reversed", { rethrow: true });
@@ -112,15 +120,18 @@ export default function OperationCardDoc() {
   // Start / Pause / Resume / Complete on its machine (ERPNext: the Job Card's Start Job, Pause Job, Resume Job, Complete Job)
   const timer = card.time?.timer ?? { running: false, runs: 0 };
   const liveCard = !["completed", "cancelled"].includes(card.status);
-  const onMachine = mayChange && jobRunning && liveCard && !!card.machineId && !card.outside;
   const paused = !timer.running && timer.runs > 0;
   const startIt = async (body) => {
     setAsking(null);
     await act(() => apiClient.post(`/operation-cards/${id}/start`, body), paused ? `${card.number} resumed` : `${card.number} started`, "Not started");
   };
-  const pauseIt = () => act(() => apiClient.post(`/operation-cards/${id}/pause`, {}), `${card.number} paused`, "Not paused");
+  // Pause asks why (owner 2026-11-21): a machine reason records a downtime, ended by Resume
+  const pauseIt = async (body) => {
+    if (await act(() => apiClient.post(`/operation-cards/${id}/pause`, body), body.reasonId ? `${card.number} paused: ${card.machineName ?? "its machine"} is down` : `${card.number} paused`, "Not paused")) setAsking(null);
+  };
   const completeIt = async (entry) => {
-    if (await act(() => apiClient.post(`/operation-cards/${id}/complete`, entry), `${card.number}: entry saved`, "Not saved")) setCompleting(false);
+    const done = await act(() => apiClient.post(`/operation-cards/${id}/complete`, entry), `${card.number}: entry saved`, "Not saved");
+    if (done) { setCompleting(false); checkNext(done); }
   };
   // Its job not in process: New entry is still there (owner 2026-11-17), and says why it cannot be entered now
   const jobWhy = card.job.status === "not_started" ? `Its job ${card.job.number} is not started: its material is not issued yet (2 Issue Material).`
@@ -131,24 +142,40 @@ export default function OperationCardDoc() {
   const receiveNext = mayChange && kind === "rework" && !liveCard && card.status !== "cancelled" && (toReceive > 0 || card.status === "completed");
   const receiveWhy = `Its job ${card.job.number} is ${words(card.job.status)}: reworked pieces come in while it is in process.`;
   // The one next step on top (owner 2026-11-17); its machine's other timer step is in Status ▾
+  // A step on a machine (owner 2026-11-21): its console below holds Start, Pause, Resume, Complete and its downtime; once
+  // it runs on the machine (running or paused) the console's buttons are its next step, else New entry types it at the desk
+  const consoled = !!card.machineId && !card.outside && card.status !== "cancelled";
+  // An outside step (owner 2026-11-26): its next step is its job work: QC what came back, Submit its draft, Send to job
+  // worker what the step before gave, else open what is out; a desk entry stays in Status ▾ for the odd case
+  const work = card.jobWork ?? [];
+  const qcWaiting = work.find((c) => c.waitingQc > 0);
+  const draftOut = work.find((c) => c.status === "draft");
+  const awayNow = work.find((c) => ["sent", "partly_received"].includes(c.status));
+  const openChallan = (c) => navigate(`/admin/manufacturing/job-work/edit/${idOf(c)}`);
+  const outsideNext = card.outside && liveCard && jobRunning ? (
+    qcWaiting ? { label: `QC what came back (${qcWaiting.number})`, onClick: () => openChallan(qcWaiting) }
+      : draftOut ? { label: `Submit draft ${draftOut.number}`, onClick: () => openChallan(draftOut) }
+        : t.available > 0 ? { label: "Send to job worker", onClick: () => setAsking("challan") }
+          : awayNow ? { label: `Open ${awayNow.number}`, onClick: () => openChallan(awayNow) } : null) : null;
   const primary = !mayChange ? undefined
-    : onMachine && timer.running ? { label: "Complete", onClick: () => setCompleting(true) }
-      : onMachine && paused ? { label: "Resume", onClick: () => setAsking("start") }
+    : outsideNext ? outsideNext
+    : consoled && liveCard && (timer.running || paused) ? undefined
+      // A step off the machines waiting for its check: the check is its next step
+      : !consoled && qcOpen ? { label: "Quality check", onClick: () => setAsking("quality") }
         : liveCard ? { label: "New entry", onClick: () => (jobRunning ? setEntering(true) : notReady()) }
           : receiveNext ? { label: "Receive reworked pieces", onClick: () => (jobRunning ? setAsking("receive") : notReady(receiveWhy)) } : undefined;
   const secondary = editing ? [] : [{ label: "Edit", hidden: !mayEdit, onClick: () => navigate(`/admin/manufacturing/operation-cards/edit/${id}`) }];
   const statusMenu = [
-    { label: "Pause", hidden: !onMachine || !timer.running, onClick: pauseIt },
-    { label: "Complete", hidden: !onMachine || !paused, onClick: () => setCompleting(true) },
-    { label: "Start on its machine", hidden: !onMachine || timer.running || paused, onClick: () => setAsking("start") },
+    // An outside step's desk entry, for the odd case outside its job work (owner 2026-11-26)
+    { label: "New entry at the desk…", hidden: !card.outside || !liveCard || !outsideNext, onClick: () => (jobRunning ? setEntering(true) : notReady()) },
     { label: "Reverse the latest entry…", danger: true, hidden: live.length === 0 || card.status === "cancelled", onClick: () => setReversing(true) },
     { label: "Book on its machine…", hidden: !card.machineId || !liveCard, onClick: () => setAsking("book") },
     { label: "Take the booking off", hidden: !card.plannedStart || !liveCard, onClick: unbook },
   ];
   const createMenu = [
-    { label: "In-process quality check", hidden: card.status === "cancelled", onClick: () => setAsking("quality") },
-    { label: "Downtime Entry", hidden: card.status === "cancelled", onClick: () => navigate(`/admin/manufacturing/downtime/new?opcId=${id}`) },
-    { label: "Job Work Challan", hidden: !jobRunning || !card.outside || !liveCard, onClick: () => setAsking("challan") },
+    { label: "In-process quality check", hidden: card.status === "cancelled" || !hasPermission("processQc_decide"), onClick: () => setAsking("quality") },
+    { label: "Downtime Entry", hidden: card.status === "cancelled" || consoled, onClick: () => navigate(`/admin/manufacturing/downtime/new?opcId=${id}`) },
+    { label: "Send to job worker (draft challan)", hidden: !jobRunning || !card.outside || !liveCard, onClick: () => setAsking("challan") },
     { label: "Corrective Operation Card", hidden: !jobRunning || kind !== "step" || card.status === "cancelled", onClick: () => setAsking("corrective") },
     // Not twice: when receiving is the next step it is the button on top
     { label: "Receipt of reworked pieces", hidden: !jobRunning || kind !== "rework" || card.status === "cancelled" || receiveNext, onClick: () => setAsking("receive") },
@@ -156,11 +183,15 @@ export default function OperationCardDoc() {
   const headline = kind === "corrective" && card.status !== "cancelled" && card.status !== "completed" ? { color: "yellow", text: `Corrective card: reworks ${formatNumber(card.plannedIn)} ${card.unitIn} of ${card.corrects?.number ?? "a step"}${card.note ? ` (${card.note})` : ""}. It feeds no step.` }
     : kind === "rework" && card.status !== "cancelled" ? { color: "yellow", text: `Rework of ${formatNumber(card.reworkOf?.quantity ?? card.plannedIn)} pieces rejected on ${card.reworkOf?.checkNumber ?? "a QC check"}${card.note ? ` (${card.note})` : ""}: ${formatNumber(t.good)} reworked, ${formatNumber(card.reworkReceived ?? 0)} received again.` }
     : card.status === "cancelled" ? { color: "red", text: "Cancelled: its job went back to open." }
+    // Owner 2026-11-21: what it gave waits for its in-process quality check (Warn: the next step goes on, warned)
+    : !timer.running && qc.state === "pending" ? { color: "yellow", text: `Waiting for its quality check: what it gave (${formatNumber(t.good)} ${card.unitOut}) ${qc.holds ? "passes to the next step once the check is accepted" : "goes on to the next step, with a warning until it is checked"}.` }
+    : !timer.running && qc.state === "rejected" ? { color: "red", text: `Its quality check was rejected: rework it (Corrective card), then check it again. ${qc.holds ? "The next step waits for an accepted check." : "The next step goes on, with a warning."}` }
     : card.status === "completed" ? { color: "green", text: `Completed: ${formatNumber(t.good)} good, ${formatNumber(t.waste + t.notAccounted)} waste${card.time?.minutes ? ` in ${formatNumber(card.time.minutes)} minutes` : ""}. It takes no more.` }
     : timer.running && jobRunning ? { color: "orange", text: `Running on ${card.machineName}${timer.operator ? ` by ${timer.operator}` : ""} since ${when(timer.runningSince)}: Pause stops its timer, Complete enters what it gave.` }
     : paused && jobRunning ? { color: "blue", text: `On hold: paused at ${clock(seconds)}${timer.operator ? ` (${timer.operator})` : ""}. Resume goes on; Complete enters what it gave in that time.` }
       : card.job.status !== "in_process" ? { color: card.job.status === "stopped" ? "red" : "orange", text: jobWhy }
       // Owner 2026-11-19: a step not started yet starts on its own material and tools
+      : qc.source?.holds && t.available <= 0 ? { color: "orange", text: qc.source.state === "rejected" ? `Waiting: ${qc.source.label}'s quality check was rejected; it goes on once a new check is accepted.` : `Waiting for the quality check of ${qc.source.label}: what it gave comes here once the check is accepted.` }
       : card.readiness && !card.readiness.ready ? { color: "orange", text: `Can't start yet. Waiting for: ${card.readiness.waiting.join("; ")}.` }
         : { color: t.available > 0 ? "blue" : "yellow", text: t.available > 0 ? `Ready for ${formatNumber(t.available)} more ${card.unitIn}: ${card.source.label.toLowerCase()} gave ${formatNumber(card.source.given)}, ${formatNumber(t.taken)} taken so far.` : `Waiting: ${card.source.label.toLowerCase()} gave ${formatNumber(card.source.given)}, all of it taken. Enter more once it gives more.` };
 
@@ -213,13 +244,71 @@ export default function OperationCardDoc() {
     { label: "Downtime", testId: "opc-downtime", items: stops.map((d) => ({ key: idOf(d), label: `${d.number} (${d.reason}, ${formatNumber(d.minutes)} min)`, to: `/admin/manufacturing/downtime/${idOf(d)}` })) },
   ].filter((g) => g.items.length);
 
+  // The machine console (owner 2026-11-21): the machine, who runs it, its state and timer; the buttons its state allows
+  // (Start; Pause, Complete while running; Resume, Complete while paused), Report downtime, a desk entry; its downtime
+  const downNow = stops.find((d) => d.status === "running");
+  const consoleState = downNow ? ["Machine down", "red"] : timer.running ? ["Running", "orange"] : paused ? ["Paused", "red"]
+    : qc.state === "pending" ? ["Waiting for QC", "yellow"] : qc.state === "rejected" ? ["QC rejected", "red"]
+      : card.status === "completed" ? ["Completed", "green"]
+        : !jobRunning || (card.readiness && !card.readiness.ready) || (qc.source?.holds && t.available <= 0) ? ["Waiting", "gray"] : ["Ready to start", "blue"];
+  const startWhy = !jobRunning ? jobWhy
+    : qc.source?.holds && t.available <= 0 ? `Can't start yet: ${qc.source.state === "rejected" ? `${qc.source.label}'s quality check was rejected` : `it waits for the quality check of ${qc.source.label}`}.`
+      : card.readiness && !card.readiness.ready ? `Can't start yet. Waiting for: ${card.readiness.waiting.join("; ")}.` : "";
+  const machineConsole = consoled && (
+    <ErpCard mb={4} p={{ base: 3, md: 5 }} testId="opc-console">
+      <Flex justify="space-between" align={{ base: "stretch", md: "center" }} direction={{ base: "column", md: "row" }} gap={3}>
+        <Box>
+          <Text fontSize="xs" fontWeight="semibold" color="fg.subtle" textTransform="uppercase">Machine console</Text>
+          <HStack mt={1} spacing={3} wrap="wrap">
+            <Text fontSize="lg" fontWeight="semibold" color="fg.heading">{card.machineName ?? "Its machine"}</Text>
+            <span data-testid="opc-console-state"><IndicatorPill label={consoleState[0]} color={consoleState[1]} /></span>
+          </HStack>
+          <Text fontSize="sm" color="fg.muted" mt={1}>{`Operator: ${timer.operator || card.plannedOperatorName || "chosen at Start"} · ${formatNumber(t.good)} good of ${formatNumber(card.plannedOut)} ${card.unitOut}${t.available > 0 && liveCard ? ` · ${formatNumber(t.available)} ${card.unitIn} may be taken now` : ""}`}</Text>
+        </Box>
+        <Text fontFamily="mono" fontSize="3xl" fontWeight="semibold" color={timer.running ? "indicator.orange.fg" : "fg.subtle"} data-testid="opc-console-timer">{clock(seconds)}</Text>
+      </Flex>
+      {downNow && <Box mt={3}><ErpHeadline color="red" testId="opc-console-down">{`Down since ${when(downNow.fromAt ?? downNow.from)}: ${downNow.reason}${downNow.note ? ` (${downNow.note})` : ""}, ${downNow.number}. ${downNow.opcId === id ? "Resume ends it." : "End it on its page once the machine runs again."}`}</ErpHeadline></Box>}
+      {qc.required && (
+        <Text mt={3} fontSize="sm" color={qc.state === "rejected" ? "indicator.red.fg" : qc.state === "pending" ? "indicator.orange.fg" : "fg.muted"} data-testid="opc-console-qc">
+          {qc.state === "accepted" ? "In-process check: accepted. What it gives goes on to the next step."
+            : qc.state === "rejected" ? "In-process check: rejected. Rework it with a Corrective card, then press Quality check again."
+              : qc.state === "pending" ? "In-process check: required. Press Quality check: the next step starts once it is accepted."
+                : "In-process check required: it is asked after its first entry."}
+        </Text>
+      )}
+      {mayChange && (liveCard || qcOpen) && (
+        <HStack mt={4} spacing={2} wrap="wrap" data-testid="opc-console-buttons">
+          {qcOpen && <Button size="sm" colorScheme="orange" onClick={() => setAsking("quality")} isDisabled={busy}>Quality check</Button>}
+          {qc.state === "rejected" && kind === "step" && jobRunning && <Button size="sm" variant="outline" onClick={() => setAsking("corrective")} isDisabled={busy}>Corrective card</Button>}
+          {liveCard && !timer.running && !paused && <Button size="sm" colorScheme="blue" onClick={() => (startWhy ? notReady(startWhy) : setAsking("start"))} isDisabled={busy}>Start</Button>}
+          {timer.running && <Button size="sm" variant="outline" onClick={() => setAsking("pause")} isDisabled={busy}>Pause</Button>}
+          {paused && <Button size="sm" colorScheme="blue" onClick={() => (jobRunning ? setAsking("start") : notReady())} isDisabled={busy}>Resume</Button>}
+          {(timer.running || paused) && <Button size="sm" colorScheme="green" onClick={() => setCompleting(true)} isDisabled={busy}>Complete</Button>}
+          {liveCard && <Button size="sm" variant="outline" colorScheme="red" onClick={() => navigate(`/admin/manufacturing/downtime/new?opcId=${id}`)}>Report downtime</Button>}
+        </HStack>
+      )}
+      {stops.length > 0 && (
+        <Box mt={4}>
+          <Text fontSize="sm" fontWeight="semibold" color="fg.heading" mb={2}>Its downtime</Text>
+          <ErpGrid testId="opc-console-downtime" rows={stops} rowKey={idOf} onRowClick={(d) => navigate(`/admin/manufacturing/downtime/${idOf(d)}`)} columns={[
+            { key: "number", label: "Entry", render: (d) => <Text as="span" fontWeight="medium">{d.number}</Text> },
+            { key: "reason", label: "Why", render: (d) => `${d.reason}${d.note ? ` (${d.note})` : ""}` },
+            { key: "from", label: "From", render: (d) => when(d.fromAt ?? d.from) },
+            { key: "to", label: "To", render: (d) => (d.toAt ? when(d.toAt) : "Still down") },
+            { key: "minutes", label: "Minutes", isNumeric: true, render: (d) => formatNumber(d.minutes) },
+          ]} />
+        </Box>
+      )}
+    </ErpCard>
+  );
+
   const details = (
     <Box>
       <ErpSection title="Operation">
         <ErpFields columns={[
           [
             { label: "Operation", value: card.label },
-            { label: "Job", value: <Go to={`/admin/manufacturing/jobs/${jobId}`}>{card.job.number}</Go> },
+            { label: "Job", value: <Go to={`/admin/manufacturing/shop-floor/${jobId}`}>{card.job.number}</Go> },
             { label: "Product (SOB)", value: card.sobNumber },
             { label: "Workstation", value: card.machineId && !card.outside ? <Go to={`/admin/manufacturing/machines/${card.machineId}`}>{card.machineName ?? "Its machine"}</Go> : card.machineName || (card.outside ? "Outside" : "") },
             { label: "Booked", value: card.plannedStart ? `${when(card.plannedStart)} – ${when(card.plannedEnd)}` : "Not booked", testId: "opc-booked" },
@@ -293,6 +382,7 @@ export default function OperationCardDoc() {
           <DocSteps steps={steps} current={current} info={stepInfo} testId="opc-steps" stopped={card.status === "on_hold" || cancelled} />
           <Box mt={4}><ErpHeadline color={headline.color} testId="opc-headline">{headline.text}</ErpHeadline></Box>
         </ErpCard>
+        {machineConsole}
         <ErpCard>
           <DocTabs stickyTop="64px" tabs={[
             { key: "details", label: "Details", content: details },
@@ -306,7 +396,7 @@ export default function OperationCardDoc() {
         fields={[{ key: "quantity", label: `${card.unitOut} to rework`, type: "number", min: 1, required: true }, { key: "note", label: "Why", type: "textarea", required: true, placeholder: "e.g. ink set-off on 20 sheets" }]}
         check={(v) => (Number(v.quantity) > 0 ? (String(v.note ?? "").trim().length < 5 ? "Say why (5 characters or more)" : "") : "How many?")} onSave={corrective} />
       <ChallanDialog isOpen={asking === "challan"} onClose={() => setAsking(null)} opcId={id} busy={busy} onSave={async (body) => {
-        const madeChallan = await act(() => apiClient.post(`/job-work/opc/${id}`, body), "Sent to the job worker", "Not sent");
+        const madeChallan = await act(() => apiClient.post(`/job-work/opc/${id}`, body), "Draft challan made: Submit sends it", "Not made");
         if (madeChallan) { setAsking(null); navigate(`/admin/manufacturing/job-work/edit/${madeChallan.data._id}`); }
       }} />
       <FieldsDialog isOpen={asking === "book"} onClose={() => setAsking(null)} title={`Book ${card.number} on ${card.machineName ?? "its machine"}`} testId="book-dialog" busy={busy} saveLabel="Book"
@@ -319,10 +409,11 @@ export default function OperationCardDoc() {
         fields={[{ key: "quantity", label: "Pieces", type: "number", min: 0 }, { key: "final", label: "The last: what was not reworked goes back to quarantine", type: "checkbox" }]}
         check={(v) => (Number(v.quantity || 0) > toReceive ? `At most ${toReceive}` : !Number(v.quantity) && !v.final ? "How many come in?" : "")} onSave={receiveRework} />
       <EntryDialog isOpen={entering} onClose={() => setEntering(false)} card={card} onSave={save} busy={busy} />
-      {completing && <EntryDialog isOpen onClose={() => setCompleting(false)} card={card} onSave={completeIt} busy={busy} title={`Complete: ${card.number} · ${card.label}`} initial={{ runningMinutes: String(Math.round(seconds / 60)) }} />}
+      {completing && <EntryDialog isOpen onClose={() => setCompleting(false)} card={card} onSave={completeIt} busy={busy} title={`Complete: ${card.number} · ${card.label}`} fromTimer />}
       {asking === "quality" && <ProcessQcDialog cardId={id} onClose={() => setAsking(null)} busy={busy} onSave={async (body) => {
         if (await act(() => apiClient.post(`/process-quality-checks/opc/${id}`, body), "Quality check saved", "Not saved")) setAsking(null);
       }} />}
+      {asking === "pause" && <PauseDialog card={card} onClose={() => setAsking(null)} onPause={pauseIt} busy={busy} />}
       {asking === "start" && <StartDialog card={card} resume={paused} operatorId={timer.operatorId ?? ""} onClose={() => setAsking(null)} onStart={startIt} busy={busy} />}
       <ReasonDialog isOpen={reversing} title="Reverse the latest entry?" prompt="Its good and waste come off the step, and any floor stock it used goes back. Refused once the next step took what it gave."
         placeholder="Why (e.g. wrong count typed)" confirmLabel="Reverse" colorScheme="red" closeLabel="Not now" onConfirm={reverse} onClose={() => setReversing(false)} />

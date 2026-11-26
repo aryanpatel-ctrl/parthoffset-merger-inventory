@@ -55,20 +55,18 @@ describe('each set\'s words', () => {
     expect(['raised', 'settled'].map((v) => displayWord('debitNote', v))).toEqual(['Unsettled', 'Settled']);
   });
 
-  test('stock: adjustments, counts, stock types, aging buckets; the message log', () => {
+  test('stock: adjustments, counts, stock types; the message log (aging buckets: their limits\' words, stock-report-rules)', () => {
     expect(['draft', 'pending_approval', 'approved', 'rejected', 'posted', 'cancelled'].map((v) => displayWord('stockAdjustment', v)))
       .toEqual(['Draft', 'Pending Approval', 'Approved', 'Rejected', 'Posted', 'Cancelled']);
     expect(['draft', 'in_progress', 'pending_review', 'completed', 'cancelled'].map((v) => displayWord('stockCount', v))).toEqual(['Draft', 'In Progress', 'Pending Review', 'Completed', 'Cancelled']);
     expect(['unrestricted', 'quality', 'blocked'].map((v) => displayWord('stockType', v))).toEqual(['Unrestricted', 'Quality Inspection', 'Blocked']);
-    expect(['0_30', '31_60', '61_90', '91_180', 'over_180'].map((v) => displayWord('agingBucket', v))).toEqual(['0–30 days', '31–60 days', '61–90 days', '91–180 days', 'Over 180 days']);
     expect([displayWord('message', 'skipped'), displayWord('messageChannel', 'whatsapp'), displayWord('messageDelivery', 'read')]).toEqual(['Not Sent', 'WhatsApp', 'Read']);
   });
 
-  test('names: item types, adjustment types and reasons as the current app\'s screens name them', () => {
+  test('names: item types and adjustment types as the current app\'s screens name them (reasons: the Reasons master\'s labels)', () => {
     expect(['paper', 'ink', 'films', 'packing', 'other'].map((v) => displayWord('itemType', v))).toEqual(['Paper', 'Ink & chemicals', 'Films & plates', 'Packing', 'Other']);
     expect(['increase', 'decrease', 'write_off', 'correction', 'opening', 'audit'].map((v) => displayWord('adjustmentType', v)))
       .toEqual(['Increase (add stock)', 'Decrease (remove stock)', 'Write off (damage / loss)', 'Correction', 'Opening balance', 'Physical count']);
-    expect(['damaged', 'lost', 'found', 'other'].map((v) => displayWord('adjustmentReason', v))).toEqual(['Damaged stock', 'Lost / stolen', 'Found / recovered', 'Other']);
   });
 
   test('every word is written once per value and none is empty', () => {

@@ -1,4 +1,8 @@
+import { APPROVED_LESS } from '../stock/domain/mr-rules';
+import { materialStepOf } from '../production/domain/plan-steps';
+import { DEFAULT_TIME_ZONE } from '../../common/local-dates';
 import { Injectable } from '@nestjs/common';
+import { roundTo } from '../../common/numbers';
 import { and, asc, desc, eq, inArray, isNull, sql } from 'drizzle-orm';
 import { AuditService } from '../../core/audit/audit.service';
 import { DocumentService } from '../../core/documents/documents.service';
@@ -6,8 +10,8 @@ import { MIN_REASON } from '../../core/documents/lifecycle';
 import { DomainError } from '../../core/domain-error';
 import { SettingsService } from '../../core/settings/settings.service';
 import type { Ctx } from '../../db/db.service';
-import { changeLog, ClosureFigures, documents, items, jobCardClosures, jobCards, jobCardSubmissions, machines, materialIssues, operationCards, stockBalances, storageLocations, users } from '../../db/schema';
-import { OPERATION_KINDS, OperationKind } from '../masters/domain/operations';
+import { changeLog, ClosureFigures, documents, items, jobCardClosures, jobCards, jobCardSubmissions, machines, materialIssues, operationCards, stockBalances, storageLocations, tools, users } from '../../db/schema';
+import { isKeptTool, neededToolLabel, OPERATION_KINDS, OperationKind } from '../masters/domain/operations';
 import { ProcessStepsService } from '../process-steps/process-steps.service';
 import { PlannedOperation } from '../production/domain/operations-plan';
 import { JobCardService } from '../production/job-card.service';
@@ -24,7 +28,7 @@ import { SubmitFacts, submitCheckOf } from './domain/submit-check';
 import { JobCostService } from './job-cost.service';
 import { JobHoldsService } from './job-holds.service';
 import { ReworkService } from './rework.service';
-import { MachinePlanningService, PLAN_ON_SUBMIT } from './machine-planning.service';
+import { FLOOR_SUPPLY_ON_SUBMIT, MachinePlanningService, PLAN_ON_SUBMIT } from './machine-planning.service';
 import { OperationCardService } from './operation-card.service';
 import { sortOf } from '../../common/list-sort';
 import { DateRange, onLocalDays } from '../../common/list-filters';
@@ -33,6 +37,7 @@ import { EXPORT_PAGING } from '../../common/paging';
 import { OperationTypesService } from '../masters/operation-types.service';
 import { ProductionReceiptService } from './production-receipt.service';
 import { OperationReadinessService } from './operation-readiness.service';
+import { laneSummaryOf } from './domain/operation-lane';
 
 /** The Operation Card's document type (ERPNext: Job Card) */
 export const OPC = 'OPC';
@@ -90,14 +95,22 @@ export class ProductionJobService {
     const printing = Math.min(...operations.filter((o) => o.operation === 'printing').map((o) => o.seq));
     const { needs, steps } = await this.steps.ofSheet(ctx, card.sheetId);
     const out: SubmitFacts['tools'] = [];
+    const chosenIds = [...new Set(operations.flatMap((o) => o.toolIds ?? []))];
+    const chosenKinds = chosenIds.length ? await ctx.tx.select({ id: tools.id, kind: tools.kind }).from(tools).where(inArray(tools.id, chosenIds)) : [];
     for (const kind of kinds) {
+      const first = Math.min(...operations.filter((o) => o.toolSteps.includes(kind)).map((o) => o.seq));
+      // A kept tool (owner 2026-11-26: Spot UV's film): ready once each step that needs it has one chosen on Production Planning
+      if (isKeptTool(kind)) {
+        const ready = operations.filter((o) => o.toolSteps.includes(kind)).every((o) => (o.toolIds ?? []).some((id) => chosenKinds.some((t) => t.id === id && t.kind === kind)));
+        out.push({ label: neededToolLabel(kind), ready, open: [], laterStep: first > printing, notReady: 'Not chosen: choose it on Production Planning (from the Tool master)' });
+        continue;
+      }
       const need = needs.find((n) => n.kind === kind);
       // The SOBs say this job takes none (a coating with no plate)
       if (!need?.needed) continue;
       const mine = steps.filter((s) => s.kind === kind && s.status !== 'cancelled');
       const closed = mine.filter((s) => CLOSED_STEP.includes(s.status));
       const ready = need.artworks ? need.artworks.every((a) => closed.some((s) => s.artworkId === a.artworkId)) : closed.length > 0;
-      const first = Math.min(...operations.filter((o) => o.toolSteps.includes(kind)).map((o) => o.seq));
       out.push({ label: need.label, ready, open: need.open, laterStep: first > printing });
     }
     return out;
@@ -123,24 +136,47 @@ export class ProductionJobService {
     // Every MR line counts, a supplementary MR's too
     const stockComplete = (await Promise.all(jobMrs.filter((m) => m.status === 'approved').map((m) => this.mrs.stockComplete(ctx, m.id)))).every(Boolean);
     const { materials, skipped } = await this.cards.materials(ctx, id);
-    const shortItems = materials.filter((m) => m.short > 0);
+    // Before its MR is approved nothing is held: short is only what the free stock can't give it (2026-11-26: inks in
+    // stock read "short: bought for stock, create an MR for stock" while its MR waited for review)
+    const held = jobMrs.some((m) => ['approved', 'fulfilled', 'closed'].includes(m.status));
+    const shortItems = materials.map((m) => (held ? m : { ...m, short: roundTo(Math.max(0, m.short - m.free), 3) })).filter((m) => m.short > 0);
     const forStock = await this.policies.boughtForStock(ctx, shortItems.map((m) => m.itemId), [card.plantId]);
     const demand = await this.demand.stateOf(ctx, id);
     // Why it is short (owner 2026-11-17, gap 7): stock it held lost (a batch expired, failed its retest, a wrong receipt reversed)
     const causes = shortItems.length
       ? await this.holdHistory.shortCauses(ctx, jobMrs.filter((m) => m.status !== 'cancelled').flatMap((m) => m.lines.filter((l) => shortItems.some((x) => x.itemId === l.itemId)).map((l) => ({ id: l.id, itemId: l.itemId }))), card.plantId)
       : new Map<string, string[]>();
+    // An item added (or asked more of) after the MR was approved waits for its review (owner 2026-11-23): said as its cause
+    for (const m of jobMrs.filter((x) => x.status === 'approved' && x.systemDemand)) {
+      for (const l of m.lines) {
+        const reason = l.decisionReason ?? '';
+        const open = l.decision === 'pending' || l.decision === 'held'
+          || (l.decision === 'approved' && l.quantity > (l.approvedQty ?? 0) + 0.0005 && !reason.startsWith('Extra rejected:') && !reason.startsWith(APPROVED_LESS));
+        if (open && shortItems.some((x) => x.itemId === l.itemId)) causes.set(l.itemId, [...(causes.get(l.itemId) ?? []), `waits for its review on ${m.number}`]);
+      }
+    }
     // Owner 2026-11-19: a material only a later step takes doesn't hold the job back (that step waits for it)
     const laterOf = new Map<string, string>();
     const missingTypes: string[] = [];
     if (plan.operations.length && await this.readiness.eachOperation(ctx, { companyId: card.companyId, plantId: card.plantId })) {
-      const ready = await this.readiness.of(ctx, id, plan.operations.map((o) => ({ key: String(o.seq), seq: o.seq, operation: o.operation, toolSteps: o.toolSteps })));
+      const ready = await this.readiness.of(ctx, id, plan.operations.map((o) => ({ key: String(o.seq), seq: o.seq, operation: o.operation, toolSteps: o.toolSteps, outside: !!o.outside, toolIds: o.toolIds ?? [] })));
       for (const r of ready.values()) missingTypes.push(...r.missing);
       const first = Math.min(...plan.operations.map((o) => o.seq));
       const firstShort = new Set(ready.get(String(first))?.shortItems ?? []);
       for (const o of [...plan.operations].sort((a, b) => a.seq - b.seq)) {
         if (o.seq === first) continue;
         for (const itemId of ready.get(String(o.seq))?.shortItems ?? []) if (!firstShort.has(itemId) && !laterOf.has(itemId)) laterOf.set(itemId, kinds.label(o.operation));
+      }
+      // Any material only a later step uses (owner 2026-11-23: glue added late, waiting for its review or in the store):
+      // that step waits for it, the job goes; by the step each material line goes to, as readiness gives them
+      const firstOp = plan.operations.find((o) => o.seq === first)?.operation;
+      const operations = [...new Set([...plan.operations].sort((a, b) => a.seq - b.seq).map((o) => o.operation))];
+      const list = await this.cards.materialList(ctx, id);
+      for (const l of list.lines.filter((x) => !x.inactive)) {
+        const step = materialStepOf(l, operations, kinds);
+        if (!step || step === firstOp || laterOf.has(l.itemId)) continue;
+        if (list.lines.some((x) => x.itemId === l.itemId && !x.inactive && materialStepOf(x, operations, kinds) === firstOp)) continue;
+        laterOf.set(l.itemId, kinds.label(step));
       }
     }
     const facts: SubmitFacts = {
@@ -216,6 +252,11 @@ export class ProductionJobService {
     if ((await this.settings.get<boolean>(ctx, PLAN_ON_SUBMIT, { companyId: card.companyId, plantId: card.plantId })).value !== false) await this.planning.planJob(ctx, id);
     // Send for material issue (owner 2026-11-17): its material waits for the store as a draft Material Issue
     await this.draftIssue(ctx, id, card.number as string);
+    // Its floor items (glue, CMYK, varnish: used on the Production Floor, never issued): what the floor lacks asked of the
+    // store as a draft Store → Floor transfer (owner 2026-11-23), when the plant says so
+    if ((await this.settings.get<boolean>(ctx, FLOOR_SUPPLY_ON_SUBMIT, { companyId: card.companyId, plantId: card.plantId })).value !== false) {
+      await this.opcs.supplyFloorForJob(ctx, id, card.plantId, card.number as string);
+    }
     return this.job(ctx, id);
   }
 
@@ -330,7 +371,7 @@ export class ProductionJobService {
     const mrs = (await this.mrs.ofJob(ctx, id)).filter((m) => m.status === 'approved').sort((a, b) => Number(b.mrType === 'job') - Number(a.mrType === 'job'));
     const list = await this.issues.pickList(ctx, mrs.map((m) => m.id));
     const [company] = (await ctx.tx.execute<{ time_zone: string }>(sql`select time_zone from companies where id = ${card.companyId}`)).rows;
-    return { job: { id, number: card.number, status: card.status }, ...list, today: list.today ?? new Date().toLocaleDateString('en-CA', { timeZone: company?.time_zone ?? 'Asia/Kolkata' }) };
+    return { job: { id, number: card.number, status: card.status }, ...list, today: list.today ?? new Date().toLocaleDateString('en-CA', { timeZone: company?.time_zone ?? DEFAULT_TIME_ZONE }) };
   }
 
   /** The job's figures now, as its close freezes them */
@@ -526,6 +567,7 @@ export class ProductionJobService {
       // F11: stopped on the job (its order went away), and why
       stopped: stopped.has(r.sobId) ? { reason: stopped.get(r.sobId)?.reason, at: stopped.get(r.sobId)?.stoppedAt } : null,
     }));
+    const lane = await this.opcs.lane(ctx, id);
     return {
       id, number: card.number, status: card.status, plantId: card.plantId, companyId: card.companyId,
       sheets: card.sheetQuantity, wastage: card.wastage, paperSheets: card.paperSheets, paperCut: card.paperCut, paperName: card.paperName, press: card.machineName,
@@ -536,6 +578,10 @@ export class ProductionJobService {
       // Closed (F8): its close and the figures it froze
       closure: card.status === 'closed' ? await this.closureOf(ctx, id) : null,
       operations,
+      // Its operations as the supervisor works them (owner 2026-11-21): in plan order, each ready, running or waiting and why
+      lane,
+      // Its steps done of its steps, and where it is now (the Shop Floor's job page, owner 2026-11-21)
+      laneSummary: laneSummaryOf(lane),
       wip: await this.wipOf(ctx, id),
       // The MR its Start (Material Issue into its work in process) is made from: the job's main MR, approved
       mainMrId: jobMrs.find((m) => m.mrType === 'job' && m.status === 'approved')?.id ?? null,
@@ -632,7 +678,7 @@ export class ProductionJobService {
   }
 
   /** Production Jobs: the Job Cards by what they are doing, open ones first in need of submit; counts per status */
-  async list(ctx: Ctx, input: { plantIds: string[] | 'all'; status?: string | null; statuses?: string[] | null; q?: string | null; page?: number; limit?: number; sort?: string | null; range?: DateRange; all?: boolean }) {
+  async list(ctx: Ctx, input: { plantIds: string[] | 'all'; status?: string | null; statuses?: string[] | null; q?: string | null; page?: number; limit?: number; sort?: string | null; range?: DateRange; all?: boolean; waitingQc?: boolean }) {
     // Cancelled too (owner 2026-11-17: its own tab, as ERPNext's Work Order list)
     const shown = ['open', ...JOB_CARD_SUBMITTED, 'completed', 'closed', 'cancelled'];
     // One status (?status=), or several (the Job Sheet style list's tabs); none: all of them
@@ -646,7 +692,17 @@ export class ProductionJobService {
     const like = q ? likeText(q) : null;
     const text = like ? sql`(${documents.number} ilike ${like} or exists (select 1 from job_card_rows r where r.card_id = ${jobCards.id} and (r.client_name ilike ${like} or r.product_name ilike ${like} or r.sob_number ilike ${like})))` : sql`true`;
     // Made between two days, in the company's time zone (the list's From / To)
-    const search = and(text, onLocalDays(documents.createdAt, jobCards.companyId, input.range ?? { from: null, to: null })) ?? sql`true`;
+    const dated = and(text, onLocalDays(documents.createdAt, jobCards.companyId, input.range ?? { from: null, to: null })) ?? sql`true`;
+    // Waiting for QC (owner 2026-11-21, the Shop Floor's tab): a step of its plan whose process needs an in-process check,
+    // with a check list for it, that gave something and has no accepted check as its latest
+    const ticked = input.waitingQc ? (await this.opTypes.catalogue(ctx)).list().filter((d) => d.inProcessCheck).map((d) => d.code as string) : [];
+    const waitingQc = !input.waitingQc ? sql`true` : !ticked.length ? sql`false` : sql`exists (
+      select 1 from operation_cards o join job_card_submissions s on s.id = o.submission_id and s.withdrawn_at is null join documents od on od.id = o.id
+      where o.card_id = ${jobCards.id} and o.kind = 'step' and od.status <> 'cancelled' and o.operation in (${sql.join(ticked.map((t) => sql`${t}`), sql`, `)})
+        and exists (select 1 from qc_check_lists l where l.stage = 'in_process' and l.status = 1 and l.operation = o.operation)
+        and exists (select 1 from operation_card_rows e where e.card_id = o.id and e.reversed_at is null and e.good + e.waste + e.not_accounted > 0)
+        and coalesce((select q.result from process_quality_checks q join documents qd on qd.id = q.id where q.opc_id = o.id and qd.status <> 'cancelled' order by q.created_at desc limit 1), 'none') <> 'accepted')`;
+    const search = and(dated, waitingQc) ?? sql`true`;
     const rows = await ctx.tx.select({ id: jobCards.id, number: documents.number, status: documents.status, sheets: jobCards.sheetQuantity, paperSheets: jobCards.paperSheets, press: jobCards.machineName, createdAt: documents.createdAt })
       .from(jobCards).innerJoin(documents, eq(documents.id, jobCards.id))
       .where(and(eq(documents.docType, JC), inArray(documents.status, statuses), scope, search))
@@ -670,10 +726,17 @@ export class ProductionJobService {
       select r.card_id, coalesce(sum(l.quantity), 0) as q from production_receipts r join documents d on d.id = r.id and d.status <> 'cancelled'
       join production_receipt_lines l on l.receipt_id = r.id where r.card_id in (${sql.join(rows.map((r) => sql`${r.id}`), sql`, `)}) and r.rework_card_id is null group by r.card_id`)).rows : [];
     const madeOf = new Map(made.map((m) => [m.card_id, Number(m.q)]));
+    // Where each job in production is now (owner 2026-11-21): its steps done of all, and its current step in words
+    const lanes = new Map<string, ReturnType<typeof laneSummaryOf>>();
+    if (!input.all) for (const r of rows.filter((x) => (JOB_CARD_SUBMITTED as readonly string[]).includes(x.status) || x.status === 'completed')) lanes.set(r.id, laneSummaryOf(await this.opcs.lane(ctx, r.id)));
     return {
       data: rows.map((r) => {
         const lines = rowsOf.get(r.id) ?? [];
-        return { ...r, customers: [...new Set(lines.map((l) => l.clientName))], products: [...new Set(lines.map((l) => l.productName))], pieces: lines.reduce((t, l) => t + l.productionQty, 0), steps: stepsOf.get(r.id) ?? 0, produced: madeOf.get(r.id) ?? 0 };
+        const lane = lanes.get(r.id);
+        return {
+          ...r, customers: [...new Set(lines.map((l) => l.clientName))], products: [...new Set(lines.map((l) => l.productName))], pieces: lines.reduce((t, l) => t + l.productionQty, 0), steps: stepsOf.get(r.id) ?? 0, produced: madeOf.get(r.id) ?? 0,
+          stepsDone: lane?.done ?? 0, stepsTotal: lane?.total ?? stepsOf.get(r.id) ?? 0, nowAt: lane?.nowAt ?? (r.status === 'open' ? 'Not sent to production yet' : null), nowState: lane?.nowState ?? null,
+        };
       }),
       pagination: { total, page, limit, totalPages: Math.ceil(total / limit), hasNextPage: page * limit < total, hasPrevPage: page > 1 },
       counts: Object.fromEntries(shown.map((s) => [s, counts.find((c) => c.status === s)?.n ?? 0])),

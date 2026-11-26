@@ -40,6 +40,7 @@ import { useFormSubmit } from "../../../../hooks/useFormSubmit";
 import { usePincodeLookup, matchStateName } from "../../../../hooks/usePincodeLookup";
 import { CreatedInfoFields } from "../../../../shared/components/forms";
 import { EMOJI, EMAIL, PHONE, PHONE_MESSAGE, PERSON_NAME, PINCODE, PINCODE_MESSAGE, gstPanIssues } from "../../../../utils/partyValidation";
+import useInventoryEnums from "../../../inventory/hooks/useInventoryEnums";
 
 
 
@@ -49,14 +50,6 @@ const GST_REQUIRED = ["registered", "composition", "sez"];
 // Helper to check if country is India
 const isIndia = (country) => country?.iso2 === "IN" || country?.name === "India";
 
-// Item types options for supplier
-const ITEM_TYPE_OPTIONS = [
-  { key: "paper", label: "Paper" },
-  { key: "ink", label: "Ink & Chemicals" },
-  { key: "films", label: "Films" },
-  { key: "packing", label: "Packing Material" },
-  { key: "other", label: "Other" },
-];
 
 /**
  * Supplier master form (create / update / view).
@@ -65,6 +58,9 @@ const ITEM_TYPE_OPTIONS = [
  * onSaved(createdSupplier) instead of navigating, and Cancel calls `onCancel`.
  */
 export default function SupplierUpdateForm({ id: propId, isReadOnly = false, onClose, onSaved, onCancel, initialValues }) {
+  // The item types a supplier supplies: the server's list (owner 2026-11-22: never typed here)
+  const { options: enumOptions } = useInventoryEnums();
+  const ITEM_TYPE_OPTIONS = enumOptions("itemTypes").map((t) => ({ key: t.value, label: t.label }));
   // The list's View popup also passes onSaved (to reload the list), together with the supplier's id: that is
   // viewing a supplier, not a quick add
   const isQuickAdd = typeof onSaved === "function" && !propId;
