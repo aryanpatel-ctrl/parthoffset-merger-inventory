@@ -199,6 +199,18 @@ describe('the factory\'s own process list (owner 2026-11-26: "use this one proce
     expect(operationsAsked({ paperCut: 1, sobs: [sob(1, { finishing: { dieCutEmboss: true, folding: true } })] }, BUILT_IN_CATALOGUE).off).toEqual([]);
   });
 
+  test('Die-cut and Emboss both ticked (owner 2026-12-02, JOB-021126): a die-cut and an emboss step, unless the die-cut takes the emboss block', () => {
+    const both = { finishing: { dieCut: true, emboss: true } };
+    // The factory's die-cut takes the die drawing only: the emboss is its own pass
+    expect(operationsAsked({ paperCut: 1, sobs: [sob(1, both)] }, kinds).operations.map((o) => o.operation)).toEqual(['printing', 'emboss', 'die_cut', 'packing']);
+    // A die-cut that takes the emboss block embosses as it cuts: one step
+    const embossingDieCut = new OperationCatalogue([], [{ code: 'die_cut', materials: [], tools: ['die_drawing', 'emboss'] }]);
+    expect(operationsAsked({ paperCut: 1, sobs: [sob(1, both)] }, embossingDieCut).operations.map((o) => o.operation)).not.toContain('emboss');
+    // Emboss alone, and Die-cut with emboss (one pass), as before
+    expect(operationsAsked({ paperCut: 1, sobs: [sob(1, { finishing: { emboss: true } })] }, BUILT_IN_CATALOGUE).operations.map((o) => o.operation)).toContain('emboss');
+    expect(operationsAsked({ paperCut: 1, sobs: [sob(1, { finishing: { dieCutEmboss: true } })] }, BUILT_IN_CATALOGUE).operations.map((o) => o.operation)).toEqual(expect.arrayContaining(['die_cut_emboss']));
+  });
+
   test('the SOB\'s back to back asks the factory\'s own Back to Back while it is on the list, else a pasting as before', () => {
     const job = { paperCut: 1, sobs: [sob(1, { finishing: { dieCut: true, backToBackPesting: true } })] };
     const withIt = new OperationCatalogue([{ code: BACK_TO_BACK, label: 'Back to Back', stage: 'sheet', perSide: false, usesMaterial: false, active: true }]);
