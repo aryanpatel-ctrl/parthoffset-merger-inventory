@@ -259,6 +259,40 @@ export class CompatStockController {
     return listed.map((id) => oldSectionRow(facts.get(id)!, lotsOf.get(id) ?? [], section, (plantId) => allocations.get(`${id}|${plantId}`)?.holders ?? []));
   }
 
+  /**
+   * Each item's stock per warehouse (owner 2026-12-02: the Job Sheet's paper popup shows where each paper stands): one
+   * row per item with its usable lots summed by storage location (quantity, held for jobs, free), and the item's totals.
+   * ?itemType (paper, ink …). Items with no stock are not listed
+   */
+  @Get('by-location')
+  @RequirePermission(STOCK_READ)
+  async byLocation(@Auth() who: Principal, @Query() q: Record<string, unknown>) {
+    const data = await read(this.db, who, async (ctx) => {
+      const { lots } = await this.view.lots(ctx, scopesFor(who, STOCK_READ), {});
+      const type = text(q.itemType);
+      const out = new Map<string, { itemCode: string; itemName: string; uom: string; quantity: number; reserved: number; free: number; locations: Map<string, { name: string; code: string; plant: string; quantity: number; reserved: number; free: number; held: number }> }>();
+      for (const l of lots) {
+        if (type && type !== 'all' && l.itemType !== type) continue;
+        if (l.quantity <= 1e-9) continue;
+        const row = out.get(l.itemId) ?? { itemCode: l.itemCode, itemName: l.itemName, uom: l.uom, quantity: 0, reserved: 0, free: 0, locations: new Map() };
+        const at = row.locations.get(l.storageLocationId) ?? { name: l.locationName, code: l.locationCode, plant: l.plantName, quantity: 0, reserved: 0, free: 0, held: 0 };
+        // A lot in QC, on hold or expired counts where it stands, but is neither held for a job nor free
+        const usable = l.state === 'usable';
+        at.quantity = round3(at.quantity + l.quantity);
+        at.reserved = round3(at.reserved + (usable ? l.reserved : 0));
+        at.free = round3(at.free + (usable ? l.available : 0));
+        at.held = round3(at.held + (usable ? 0 : l.quantity));
+        row.locations.set(l.storageLocationId, at);
+        row.quantity = round3(row.quantity + l.quantity);
+        row.reserved = round3(row.reserved + (usable ? l.reserved : 0));
+        row.free = round3(row.free + (usable ? l.available : 0));
+        out.set(l.itemId, row);
+      }
+      return [...out.values()].map((r) => ({ ...r, locations: [...r.locations.values()].sort((a, b) => b.quantity - a.quantity || a.name.localeCompare(b.name)) }));
+    });
+    return oldOk('Stock per warehouse', data);
+  }
+
   /** The item page: ref is the item's id (24 hex) or ~ + its name (an older link) */
   @Get('items/:itemType/:ref')
   @RequirePermission(STOCK_READ)
