@@ -236,10 +236,11 @@ export class ProductionPlanService {
       // Who runs which machine: the page offers a machine's operators as soon as the machine is chosen
       people: people.map((p) => ({ id: p.id, code: p.code, name: p.name, role: p.roleLabel, machineIds: p.machineIds })),
       steps: rows, groups,
-      // A process the planner may add: a sheet's operation to the sheet, a pieces' one to a product (each runs where its stage is)
+      // Every process on the Process Master's list may be added (owner 2026-12-02: "show all the processes"): the
+      // sheet's (cutting, printing … the cut into pieces) to the sheet, the pieces' and packing to a product
       addable: {
-        sheet: active.filter((d) => d.stage === 'sheet').map((d) => ({ code: d.code, label: d.label })),
-        pieces: active.filter((d) => d.stage === 'piece').map((d) => ({ code: d.code, label: d.label })),
+        sheet: active.filter((d) => ['cut', 'sheet', 'convert'].includes(d.stage)).map((d) => ({ code: d.code, label: d.label, stage: d.stage })),
+        pieces: active.filter((d) => ['piece', 'pack'].includes(d.stage)).map((d) => ({ code: d.code, label: d.label, stage: d.stage })),
       },
       materials, warnings: [...new Set(warnings)],
     };
@@ -296,10 +297,22 @@ export class ProductionPlanService {
       } else {
         const operation = operationKindOf(given.operation, kinds);
         const stage = kinds.def(operation).stage;
-        if (stage !== 'sheet' && stage !== 'piece') throw new DomainError(`${at}: ${kinds.label(operation)} runs once on every job: it is planned already, not added`, 422);
-        const sobId = stage === 'sheet' ? null : given.sobId ?? (sobs.length === 1 ? sobs[0].sobId : null);
-        if (stage === 'piece' && !sobs.some((x) => x.sobId === sobId)) throw new DomainError(`${at}: ${kinds.label(operation)} runs on the pieces: say which product it is for`, 422);
-        step = { id: `add:${i}`, seq: 0, operation, sobId, required: false, added: true, mayRunOutside: false, machineId: null, machineTypeId: null, operatorId: null, toolIds: [] };
+        const perProduct = stage === 'piece' || stage === 'pack';
+        const sobId = perProduct ? given.sobId ?? (sobs.length === 1 ? sobs[0].sobId : null) : null;
+        if (perProduct && !sobs.some((x) => x.sobId === sobId)) throw new DomainError(`${at}: ${kinds.label(operation)} runs on the pieces: say which product it is for`, 422);
+        // Any process may be added (owner 2026-12-02). One the job has already: running, it is not added twice; kept
+        // behind (its routing's, not asked now: Cutting at Paper Cut 1), it is switched on in the planner's place
+        const same = before.filter((s) => s.operation === operation && s.sobId === sobId);
+        const runs = same.some((x) => (beforePlan.operations as PlannedOperation[]).some((o) => o.planStepId === x.id));
+        const there = runs ? undefined : same.find((x) => !seen.has(x.id as string));
+        const whose = sobId && sobs.length > 1 ? ` for ${sobs.find((x) => x.sobId === sobId)?.label}` : '';
+        if (runs) throw new DomainError(`${at}: ${kinds.label(operation)} is already in the plan${whose}: move it instead of adding it again`, 422);
+        if (there) {
+          seen.add(there.id as string);
+          step = { ...there, added: true };
+        } else {
+          step = { id: `add:${i}`, seq: 0, operation, sobId, required: false, added: true, mayRunOutside: false, machineId: null, machineTypeId: null, operatorId: null, toolIds: [] };
+        }
       }
       const label = kinds.label(step.operation);
       // The machine: one of the plant's that does the process; printing's is the job's press

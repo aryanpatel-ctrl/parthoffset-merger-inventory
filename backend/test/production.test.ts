@@ -5023,6 +5023,31 @@ describe('Submit to Production (manufacturing F2: ERPNext\'s Work Order submit, 
       .toMatch(/^Printing can't be removed: the routing requires it or the SOB asks it/);
   });
 
+  test('Production Planning offers every process (owner 2026-12-02): Cutting at Paper Cut 1 is switched on and cuts one to one; a process already running is not added twice', async () => {
+    const planning = app.get(ProductionPlanService);
+    const o = await order();
+    const sheet = await plan([{ artworkId: o.aw, ups: 4, productionQty: o.order.quantity }], { paperCut: 1 });
+    await setStatus(o.aw, 'approved');
+    await inT((ctx) => sheets().complete(ctx, sheet.id, NO_PDF));
+    const card = await inT((ctx) => cards().generate(ctx, { jobSheetId: sheet.id }));
+    const shown = await inT((ctx) => planning.view(ctx, card.id));
+    expect(shown.addable.sheet.map((a) => a.code)).toEqual(expect.arrayContaining(['sheeting', 'printing', 'die_cut', 'guillotine']));
+    expect(shown.addable.pieces.map((a) => a.code)).toEqual(expect.arrayContaining(['pasting', 'packing']));
+    expect(shown.steps.map((s) => s.operation)).not.toContain('sheeting');
+    // Cutting added first: the routing's step kept behind is switched on (not a second one), one paper sheet to one
+    const steps = [{ operation: 'sheeting' }, ...shown.steps.map((s) => ({ id: s.id }))];
+    const saved = await inT((ctx) => planning.save(ctx, card.id, { steps }));
+    expect([saved.steps[0].operation, saved.steps[0].added, saved.steps.filter((s) => s.operation === 'sheeting').length, saved.job.paperCut]).toEqual(['sheeting', true, 1, 1]);
+    expect(saved.steps[0].runs[0].plannedOut).toBe(saved.steps[0].runs[0].plannedIn);
+    // Packing runs already: adding it again is refused in words
+    const packing = saved.steps.find((s) => s.operation === 'packing') as (typeof saved.steps)[number];
+    expect(await refusal(inT((ctx) => planning.save(ctx, card.id, { steps: [...saved.steps.map((s) => ({ id: s.id })), { operation: 'packing', sobId: packing.sobId }] }))))
+      .toMatch(/Packing is already in the plan: move it instead of adding it again$/);
+    // Taken out again, Cutting is gone from the plan (the planner's own may be removed)
+    const without = await inT((ctx) => planning.save(ctx, card.id, { steps: saved.steps.filter((s) => s.operation !== 'sheeting').map((s) => ({ id: s.id })) }));
+    expect(without.steps.map((s) => s.operation)).not.toContain('sheeting');
+  });
+
   test('Production Planning says when the steps give fewer pieces than the order, and about how many extra sheets would give them all (owner 2026-11-26: the Work Order said it only once the MR had fixed the paper)', async () => {
     const planning = app.get(ProductionPlanService);
     await owner.query(`update machines set make_ready_waste_sheets = 60, running_waste_pct = 2 where id = $1`, [t.machine]);
