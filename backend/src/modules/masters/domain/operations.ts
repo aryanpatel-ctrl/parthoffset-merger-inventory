@@ -80,7 +80,7 @@ export const OPERATION_KINDS = {
   lamination: { label: 'Lamination', stage: 'sheet', unitIn: 'Sheets', unitOut: 'Sheets', perSide: true, materials: ['films'], tools: [], askedWhen: 'a side has a lamination' },
   foil: { label: 'Foil stamping', stage: 'sheet', unitIn: 'Sheets', unitOut: 'Sheets', perSide: true, materials: ['other'], tools: ['foils'], askedWhen: 'a side has foils' },
   spot_uv: { label: 'Spot UV', stage: 'sheet', unitIn: 'Sheets', unitOut: 'Sheets', perSide: true, materials: [], tools: [], askedWhen: 'a side has spot UV' },
-  emboss: { label: 'Emboss', stage: 'sheet', unitIn: 'Sheets', unitOut: 'Sheets', perSide: false, materials: [], tools: ['emboss'], askedWhen: 'emboss, without die-cut' },
+  emboss: { label: 'Emboss', stage: 'sheet', unitIn: 'Sheets', unitOut: 'Sheets', perSide: false, materials: [], tools: ['emboss'], askedWhen: 'emboss (with a die-cut too, unless the die-cut takes the emboss block)' },
   die_cut: { label: 'Die-cut', stage: 'convert', unitIn: 'Sheets', unitOut: 'Pcs', perSide: false, materials: [], tools: ['die_drawing'], askedWhen: 'die cut' },
   die_cut_emboss: { label: 'Die-cut with emboss', stage: 'convert', unitIn: 'Sheets', unitOut: 'Pcs', perSide: false, materials: [], tools: ['die_drawing', 'emboss'], askedWhen: 'die cut with emboss (one pass)' },
   guillotine: { label: 'Guillotine cutting', stage: 'convert', unitIn: 'Sheets', unitOut: 'Pcs', perSide: false, materials: [], tools: [], askedWhen: 'cutting (printed sheets cut to size)' },
@@ -362,8 +362,12 @@ export const operationsAsked = (job: ProcessAsked, kinds: OperationCatalogue): {
   const finishing = (sob: ProcessAsked['sobs'][number], key: string) => sob.finishing[key] === true || (typeof sob.finishing[key] === 'string' && !!sob.finishing[key]);
   for (const sob of job.sobs) {
     if (finishing(sob, 'dieCutEmboss')) ask('die_cut_emboss', sob.sobId);
-    else if (finishing(sob, 'dieCut')) ask('die_cut', sob.sobId);
-    else if (finishing(sob, 'emboss')) ask('emboss', sob.sobId);
+    else if (finishing(sob, 'dieCut')) {
+      ask('die_cut', sob.sobId);
+      // Die-cut and Emboss both ticked (owner 2026-12-02, JOB-021126 lost its emboss): two passes, unless the factory's
+      // die-cut takes the emboss block itself (its tools in the Process Master): then the die-cut embosses as it cuts
+      if (finishing(sob, 'emboss') && !(kinds.has('die_cut') && kinds.def('die_cut').tools.includes('emboss'))) ask('emboss', sob.sobId);
+    } else if (finishing(sob, 'emboss')) ask('emboss', sob.sobId);
     if (finishing(sob, 'cutting') && !finishing(sob, 'dieCut') && !finishing(sob, 'dieCutEmboss')) ask('guillotine', sob.sobId);
     if (finishing(sob, 'dieCut') || finishing(sob, 'dieCutEmboss')) ask('stripping', sob.sobId);
     // Back to back: the factory's own Back to Back step while it is on the list, else a pasting as before
