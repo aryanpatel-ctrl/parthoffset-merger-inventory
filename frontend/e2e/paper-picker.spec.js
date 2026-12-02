@@ -39,8 +39,9 @@ test("the Job Sheet's paper is picked from the paper master by its size, and the
   const m = await seed.seedOrderMasters();
   const tag = `${Date.now() % 100000}`;
   const sheet = await pendingSheet(api, m, tag);
-  // A second size of the same paper in the master
-  const other = await api.post("/paper", { quality: "Art Card", gsm: 300, mill: "ITC", hsnCode: "4810", sizeWidth: "25", sizeLength: "37", status: "1" });
+  // A second size of the same quality and GSM in the master, from another mill (a paper's name is its quality, GSM and
+  // mill since the item variants: the same three again would be the paper already there)
+  const other = await api.post("/paper", { quality: "Art Card", gsm: 300, mill: "JK", hsnCode: "4810", sizeWidth: "25", sizeLength: "37", status: "1" });
   const otherCode = (other?.data ?? other).code;
 
   await page.goto(`/admin/job-sheet-preparation/update/${sheet}`);
@@ -57,7 +58,7 @@ test("the Job Sheet's paper is picked from the paper master by its size, and the
   const otherRow = popup.getByTestId(`paper-row-${otherCode}`);
   await expect(otherRow).toContainText("25 × 37");
   await expect(otherRow).toContainText("63.5 × 94.0");
-  await expect(otherRow).toContainText("ITC");
+  await expect(otherRow).toContainText("JK");
   await expect(popup.locator("tbody tr").filter({ hasText: "23 × 36" }).first()).toBeVisible();
   await page.getByTestId("paper-search").fill("25x37");
   await expect(popup.locator("tbody tr").filter({ hasText: "23 × 36" })).toHaveCount(0);
