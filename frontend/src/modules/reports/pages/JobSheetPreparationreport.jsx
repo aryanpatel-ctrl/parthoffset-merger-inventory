@@ -1,7 +1,7 @@
 import { useEffect, useState, useRef } from "react";
 import { Helmet } from "react-helmet";
 import ListingLayout from "../../../Admin/layouts/ListingLayout";
-import { wrapColumnsForReport } from "../reportHelpers";
+import { wrapColumnsForReport, useReportDownload } from "../reportHelpers";
 import {
   Box,
   Button,
@@ -21,8 +21,11 @@ import CustomInput from "../../../shared/components/forms/CustomInput";
 import CustomButton from "../../../shared/components/forms/CustomButton";
 import { toDisplayDate, toStateDate, getToday } from "../../../utils/dateUtils";
 import { formatDateForDisplay as formatDate } from "../../../utils/dateHelpers";
+import { datesOfFilters, rowsUrl, sheetReportRow } from "../../production/pages/listRows";
 
-const serverUrl = import.meta.env.VITE_SERVER_URL;
+const sheetRowsUrl = rowsUrl("/job-sheet-preparation/rows");
+/** The report's tabs as the rows' status (Deleted: cancelled) */
+const SHEET_TAB_STATUS = { pending: "pending", completed: "complete", deleted: "cancelled" };
 
 export default function JobSheetPreparationreport() {
 
@@ -39,16 +42,8 @@ export default function JobSheetPreparationreport() {
   const [status, setStatus] = useState("all");
   const [statusTab, setStatusTab] = useState("pending");
 
-  const preFilters = {};
-  if (statusTab === "deleted") {
-    preFilters.status = 2;
-  } else if (statusTab === "pending") {
-    preFilters.status = 1;
-    preFilters.jobSheetStatus = { $nin: ["complete", "done", "Done", "Complete"] };
-  } else if (statusTab === "completed") {
-    preFilters.status = 1;
-    preFilters.jobSheetStatus = { $in: ["complete", "done", "Done", "Complete"] };
-  }
+  // The rows asked (slim list rows, GET /job-sheet-preparation/rows): the tab's status and the days searched
+  const preFilters = { status: SHEET_TAB_STATUS[statusTab] || "pending", ...datesOfFilters(filters) };
 
   // ✅ Re-apply filters on mount if they exist in sessionStorage
   useEffect(() => {
@@ -115,6 +110,7 @@ export default function JobSheetPreparationreport() {
     setReload((prev) => prev + 1);
   };
 
+  const downloadReport = useReportDownload();
   const handleDownload = async () => {
     if (!validateDates()) return;
     try {
@@ -123,35 +119,9 @@ export default function JobSheetPreparationreport() {
       if (toDate) queryParams.append("toDate", toDate);
       if (statusTab) queryParams.append("status", statusTab);
 
-      const token = localStorage.getItem("admin_accessToken");
-      if (!token) {
-        alert("You are not logged in. Please log in again.");
-        return;
-      }
-
-      const response = await fetch(
-        `${serverUrl}/report-jobsheet/job-sheet?${queryParams.toString()}`,
-        {
-          method: "GET",
-          headers: {
-            Authorization: `Bearer ${token}`,
-          },
-        }
-      );
-
-      if (!response.ok) throw new Error("Failed to download report");
-
-      const blob = await response.blob();
-      const url = window.URL.createObjectURL(blob);
-      const a = document.createElement("a");
-      a.href = url;
-      a.download = "JobSheetPreparationReport.xlsx";
-      document.body.appendChild(a);
-      a.click();
-      a.remove();
+      await downloadReport(`/report-jobsheet/job-sheet?${queryParams.toString()}`, "JobSheetPreparationReport.xlsx");
     } catch (error) {
       console.error("Download failed:", error);
-      alert("Error downloading report");
     }
   };
 
@@ -561,11 +531,13 @@ export default function JobSheetPreparationreport() {
             },
           },
         ])}
-        url={`${serverUrl}/job-sheet-preparation?join=artWork,category`}
+        url="/job-sheet-preparation"
+        listUrl={sheetRowsUrl}
+        listRow={sheetReportRow}
         actionsShow={false}
         updateurl={"/job-sheet-preparation/update"}
         createurl={"/job-sheet-preparation/create"}
-        deleteurl={`${serverUrl}/job-sheet-preparation`}
+        deleteurl="/job-sheet-preparation"
         deleteMessage="Deleting this job sheet preparation will cause errors in the backend. Do you want to proceed?"
         selectedRows={selectedRows}
         setSelectedRows={setSelectedRows}

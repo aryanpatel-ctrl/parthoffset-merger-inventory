@@ -1,8 +1,8 @@
-import { asc, eq } from 'drizzle-orm';
+import { and, asc, eq, inArray, sql } from 'drizzle-orm';
 import { DomainError } from '../../core/domain-error';
 import { Ctx } from '../../db/db.service';
 import { processOptions } from '../../db/schema';
-import { NVZ_AREAS } from '../artwork/domain/artwork-rules';
+import { NVZ_AREAS, PREPRESS_CHECKS } from '../artwork/domain/artwork-rules';
 import { BOX_STYLES, LABEL_TYPES } from '../sales/domain/order-rules';
 import { PROCESS_OPTION_KINDS, ProcessOptionKind } from './process-options.service';
 
@@ -11,6 +11,7 @@ export const STARTING_OPTIONS: Partial<Record<ProcessOptionKind, readonly string
 
 /** A starting kind's list, as the company's own, when it has none of the kind yet: true when brought in now */
 export const seedStartingOptions = async (ctx: Ctx, kind: ProcessOptionKind): Promise<boolean> => {
+  if (kind === 'prepress_check') return seedPrepressChecks(ctx);
   const names = STARTING_OPTIONS[kind];
   if (!names?.length) return false;
   const [any] = await ctx.tx.select({ id: processOptions.id }).from(processOptions).where(eq(processOptions.kind, kind)).limit(1);
@@ -19,26 +20,60 @@ export const seedStartingOptions = async (ctx: Ctx, kind: ProcessOptionKind): Pr
   return true;
 };
 
-/**
- * A kind's active names on Master › Process Options (owner 2026-11-21: box styles, NVZ areas … were lists in the code),
- * in name order; a company with none of a starting kind yet: its starting list. Any module reads them here (no service
- * to inject)
- */
-export const optionNamesOf = async (ctx: Ctx, kind: ProcessOptionKind): Promise<string[]> => {
-  const rows = await ctx.tx.select({ name: processOptions.name, status: processOptions.status }).from(processOptions)
-    .where(eq(processOptions.kind, kind)).orderBy(asc(processOptions.name));
-  if (!rows.length) return [...(STARTING_OPTIONS[kind] ?? [])];
-  return rows.filter((r) => r.status === 1).map((r) => r.name);
+/** The prepress checks the code had, each under its key as the ArtWork keeps it, as the company's own */
+const seedPrepressChecks = async (ctx: Ctx): Promise<boolean> => {
+  const [any] = await ctx.tx.select({ id: processOptions.id }).from(processOptions).where(eq(processOptions.kind, 'prepress_check')).limit(1);
+  if (any) return false;
+  await ctx.tx.insert(processOptions).values(Object.entries(PREPRESS_CHECKS).map(([code, name]) => ({ tenantId: ctx.tenantId, kind: 'prepress_check', code, name, createdBy: ctx.userId }))).onConflictDoNothing();
+  return true;
 };
 
 /**
- * A name chosen from a kind kept by name on its document (a box style): the master's spelling of an active one (any
- * case); the one the document already has stays, made inactive since or not
+ * The prepress checks a design is checked against (Master › Process Options › Prepress check): each one's key (what the
+ * ArtWork keeps as done) and its words, active ones only; a company with none of its own: the starting list (the code's)
  */
-export const offeredName = (value: string | null, names: readonly string[], kept: string | null, what: string, kind: ProcessOptionKind): string | null => {
-  if (!value) return null;
-  if (kept && value.toLowerCase() === kept.toLowerCase()) return kept;
-  const hit = names.find((n) => n.toLowerCase() === value.toLowerCase());
-  if (!hit) throw new DomainError(`${what} ${value} is not in Master › Process Options › ${PROCESS_OPTION_KINDS[kind]}${names.length ? ` (one of: ${names.join(', ')})` : ': add it there first'}`, 422);
-  return hit;
+export const prepressChecksOf = async (ctx: Ctx): Promise<{ key: string; label: string }[]> => {
+  const rows = await ctx.tx.select({ code: processOptions.code, name: processOptions.name, status: processOptions.status }).from(processOptions)
+    .where(eq(processOptions.kind, 'prepress_check')).orderBy(asc(processOptions.createdAt), asc(processOptions.name));
+  if (!rows.length) return Object.entries(PREPRESS_CHECKS).map(([key, label]) => ({ key, label }));
+  // The starting ones in the code's order, then the company's own in the order they were added
+  const listed = Object.keys(PREPRESS_CHECKS);
+  const place = (code: string | null) => (code && listed.includes(code) ? listed.indexOf(code) : listed.length);
+  return rows.map((r, i) => ({ r, i })).sort((a, b) => place(a.r.code) - place(b.r.code) || a.i - b.i)
+    .filter(({ r }) => r.status === 1 && r.code).map(({ r }) => ({ key: r.code as string, label: r.name }));
+};
+
+/** A kind's active names on Master › Process Options, in name order (a step's emboss types). Any module reads them here (no service to inject) */
+export const optionNamesOf = async (ctx: Ctx, kind: ProcessOptionKind): Promise<string[]> => (await optionsOffered(ctx, kind)).map((o) => o.name);
+
+/**
+ * A kind's option by its name (any case; the inactive ones too, so a document keeps the one it has), for a screen that
+ * sends the name: its id. A company with none of a starting kind gets its starting list first
+ */
+export const optionIdByName = async (ctx: Ctx, kind: ProcessOptionKind, name: string): Promise<string> => {
+  await seedStartingOptions(ctx, kind);
+  const [row] = await ctx.tx.select({ id: processOptions.id }).from(processOptions)
+    .where(and(eq(processOptions.kind, kind), sql`lower(${processOptions.name}) = lower(${name.trim()})`)).limit(1);
+  const label = PROCESS_OPTION_KINDS[kind];
+  if (!row) throw new DomainError(`${label} ${name.trim()} is not in Master › Process Options › ${label}: add it there first`, 422);
+  return row.id;
+};
+
+/**
+ * A kind's options a document may choose, in name order: the active ones, and those it already has (made inactive
+ * since or not); a company with none of a starting kind gets its starting list first
+ */
+export const optionsOffered = async (ctx: Ctx, kind: ProcessOptionKind, kept: readonly string[] = []): Promise<{ id: string; name: string }[]> => {
+  await seedStartingOptions(ctx, kind);
+  const rows = await ctx.tx.select({ id: processOptions.id, name: processOptions.name, status: processOptions.status }).from(processOptions)
+    .where(eq(processOptions.kind, kind)).orderBy(asc(processOptions.name));
+  return rows.filter((r) => r.status === 1 || kept.includes(r.id)).map((r) => ({ id: r.id, name: r.name }));
+};
+
+/** Options' names by id, the inactive ones too (a document keeps an option by id and shows its name as the master has it now) */
+export const optionNamesById = async (ctx: Ctx, ids: readonly (string | null | undefined)[]): Promise<Map<string, string>> => {
+  const wanted = [...new Set(ids.filter((v): v is string => !!v))];
+  if (!wanted.length) return new Map();
+  const rows = await ctx.tx.select({ id: processOptions.id, name: processOptions.name }).from(processOptions).where(inArray(processOptions.id, wanted));
+  return new Map(rows.map((r) => [r.id, r.name]));
 };

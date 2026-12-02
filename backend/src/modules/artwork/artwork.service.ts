@@ -3,6 +3,7 @@ import { clearFingerprint, fingerprintApproved } from './artwork-fingerprint.ser
 import { likeText } from '../../common/like';
 import { Injectable } from '@nestjs/common';
 import { and, asc, desc, eq, ilike, inArray, isNull, or, SQL, sql } from 'drizzle-orm';
+import { qualified } from '../../db/sql-helpers';
 import { dateRangeOf, idsOf, ListFilterQuery, localDayOf, oneOf, onLocalDays, STATUS_ALIASES, statusesOf } from '../../common/list-filters';
 import { statusCountsOf, TabCounts } from '../../common/list-counts';
 import { paged, Paging, parsePaging } from '../../common/paging';
@@ -22,8 +23,8 @@ import { ClientsService } from '../masters/clients.service';
 import { ProductsService } from '../masters/products.service';
 import { inScope, DataScope } from '../../core/authz/data-scope';
 import { SobService } from '../sales/sob.service';
-import { optionNamesOf } from '../masters/process-option-views';
-import { ARTWORK_MAX_REMINDERS, checkDesign, checkNvz, checkReminder, checkRevisions, hasDesign, MAX_REMINDERS, missingChecks, nextVersion, PREPRESS_CHECKS, recipientsOf, revisionOf, TokenKind } from './domain/artwork-rules';
+import { optionNamesById, optionsOffered, prepressChecksOf } from '../masters/process-option-views';
+import { ARTWORK_MAX_REMINDERS, checkDesign, checkNvz, checkReminder, checkRevisions, hasDesign, MAX_REMINDERS, missingChecks, nextVersion, NVZ_OTHER, nvzSaid, nvzWords, recipientsOf, revisionOf, TokenKind } from './domain/artwork-rules';
 import type { PrepressChecks } from '../../db/schema/artwork';
 import { emailOf } from '../../common/fields';
 import { linkPathOf, newSecret } from './domain/tokens';
@@ -38,6 +39,7 @@ export const AW_DECISION = 'AW.decision';
 
 export interface ArtworkInput {
   clientArtworkNumber?: string | null;
+  /** The NVZ chosen: "No", areas (Master › Process Options › NVZ area: by id, or by name) and "Other" */
   nvz?: string[];
   otherNvz?: string | null;
   extraNotes?: string | null;
@@ -53,7 +55,7 @@ export interface DesignInput { driveLinks?: unknown; pages?: unknown; imageUrl?:
 export interface SendInput extends DesignInput { attachmentRequired?: boolean; artworkEmail?: string | null; viewerEmails?: string[]; designerId?: string | null }
 export interface InternalApprovalInput extends DesignInput { note?: string | null }
 
-const FIELDS = ['clientArtworkNumber', 'nvz', 'otherNvz', 'extraNotes', 'comment', 'correctionRevisions', 'artworkEmail', 'viewerEmails', 'designerId'] as const;
+const FIELDS = ['clientArtworkNumber', 'nvzNone', 'nvzIds', 'otherNvz', 'extraNotes', 'comment', 'correctionRevisions', 'artworkEmail', 'viewerEmails', 'designerId'] as const;
 const label = (s: string) => s.replace(/_/g, ' ');
 
 /** What a link sent now is: who, which kind, where (raw token inside), until when */
@@ -163,15 +165,14 @@ export class ArtworkService {
     const after: Record<(typeof FIELDS)[number], unknown> = { ...row };
     if (input.clientArtworkNumber !== undefined) after.clientArtworkNumber = optionalText(input.clientArtworkNumber, 'The client\'s artwork number', 50);
     if (input.nvz !== undefined || input.otherNvz !== undefined) {
-      const raw = input.nvz === undefined ? row.nvz : input.nvz;
-      // Other NVZ goes with "Other": cleared when Other is taken off and no text is given
-      const other = input.otherNvz !== undefined ? input.otherNvz : Array.isArray(raw) && raw.includes('Other') ? row.otherNvz : null;
       // The areas: Master › Process Options › NVZ area's active ones, and those it already has
-      const had = Array.isArray(row.nvz) ? row.nvz : [];
-      const checked = checkNvz(raw, other, [...new Set([...(await optionNamesOf(ctx, 'nvz')), ...had.filter((v) => v !== 'No' && v !== 'Other')])]);
-      after.nvz = checked.nvz;
-      after.otherNvz = checked.otherNvz;
-      if (doc.status === 'approved' && diff(row, after, ['nvz', 'otherNvz']).length) throw new DomainError(`${doc.label} is approved: its NVZ can't change (revert the approval first)`, 409);
+      const areas = await optionsOffered(ctx, 'nvz', row.nvzIds);
+      const raw = input.nvz === undefined ? nvzWords(row, (a) => a) : input.nvz;
+      // Other NVZ goes with "Other": cleared when Other is taken off and no text is given
+      const other = input.otherNvz !== undefined ? input.otherNvz : Array.isArray(raw) && raw.some((v) => String(v).trim().toLowerCase() === NVZ_OTHER.toLowerCase()) ? row.otherNvz : null;
+      const checked = checkNvz(raw, other, areas);
+      Object.assign(after, checked);
+      if (doc.status === 'approved' && diff(row, after, ['nvzNone', 'nvzIds', 'otherNvz']).length) throw new DomainError(`${doc.label} is approved: its NVZ can't change (revert the approval first)`, 409);
     }
     if (input.extraNotes !== undefined) after.extraNotes = optionalText(input.extraNotes, 'Extra notes', 500);
     if (input.comment !== undefined) after.comment = optionalText(input.comment, 'Comment', 1000);
@@ -207,7 +208,7 @@ export class ArtworkService {
     }
     this.allowed(st, 'send');
     const { row, doc, entries, latest } = st;
-    if (!row.nvz.length) throw new DomainError(`${doc.label} needs its NVZ before the design goes out`, 422);
+    if (!nvzSaid(row)) throw new DomainError(`${doc.label} needs its NVZ before the design goes out`, 422);
     await this.assertChecked(ctx, row, doc.label);
     const design = checkDesign(input);
     if (!design.driveLinks.length && !design.pages.length) throw new DomainError('Give the design: its Google Drive links or page images', 422);
@@ -303,7 +304,7 @@ export class ArtworkService {
     const st = await this.locked(ctx, id);
     this.allowed(st, 'approve_internal');
     const { row, doc, entries, latest } = st;
-    if (!row.nvz.length) throw new DomainError(`${doc.label} needs its NVZ before it is approved`, 422);
+    if (!nvzSaid(row)) throw new DomainError(`${doc.label} needs its NVZ before it is approved`, 422);
     await this.assertChecked(ctx, row, doc.label);
     const design = checkDesign(input);
     if (!hasDesign(design)) throw new DomainError('Give the final design: its image, Google Drive links or page images', 422);
@@ -327,7 +328,7 @@ export class ArtworkService {
   /** With the setting on, a design goes out only with every prepress check done */
   private async assertChecked(ctx: Ctx, row: { companyId: string; plantId: string; prepressChecks: PrepressChecks }, label: string) {
     const { value } = await this.settings.get<boolean>(ctx, ARTWORK_PREPRESS_REQUIRED, { companyId: row.companyId, plantId: row.plantId });
-    const missing = missingChecks(row.prepressChecks);
+    const missing = missingChecks(row.prepressChecks, await prepressChecksOf(ctx));
     if (value && missing.length) throw new DomainError(`${label} needs its prepress checks first: ${missing.join(', ')}`, 422);
   }
 
@@ -336,7 +337,9 @@ export class ArtworkService {
     const { row, doc } = await this.locked(ctx, id);
     if (!['pending', 'correction_required', 'rejected'].includes(doc.status)) throw new DomainError(`${doc.label} is ${label(doc.status)}: checks are for a design being prepared`, 409);
     const given = input.checks ?? {};
-    const unknown = Object.keys(given).filter((k) => !(k in PREPRESS_CHECKS));
+    // A check of the list, or one done before it was taken off (it may be cleared)
+    const checks = await prepressChecksOf(ctx);
+    const unknown = Object.keys(given).filter((k) => !checks.some((c) => c.key === k) && !(given[k] === false && row.prepressChecks[k]));
     if (unknown.length) throw new DomainError(`Not a prepress check: ${unknown.join(', ')}`, 422);
     const after: PrepressChecks = { ...row.prepressChecks };
     for (const [k, on] of Object.entries(given)) {
@@ -353,7 +356,8 @@ export class ArtworkService {
     const { row, doc, entries } = await this.state(ctx, id);
     const { value: required } = await this.settings.get<boolean>(ctx, ARTWORK_PREPRESS_REQUIRED, { companyId: row.companyId, plantId: row.plantId });
     const people = new Map((await ctx.tx.select({ id: users.id, name: users.name }).from(users)).map((u) => [u.id, u.name]));
-    const list = (done: PrepressChecks) => (Object.entries(PREPRESS_CHECKS)).map(([key, words]) => ({ key, label: words, done: !!done[key], by: done[key]?.by ? people.get(done[key].by as string) ?? null : null, at: done[key]?.at ?? null }));
+    const checks = await prepressChecksOf(ctx);
+    const list = (done: PrepressChecks) => checks.map(({ key, label: words }) => ({ key, label: words, done: !!done[key], by: done[key]?.by ? people.get(done[key].by as string) ?? null : null, at: done[key]?.at ?? null }));
     return {
       status: doc.status, required, revision: revisionOf(row.currentVersion), approvedRevision: doc.status === 'approved' ? revisionOf(row.currentVersion) : null, checks: list(row.prepressChecks),
       revisions: entries.map((e) => ({ revision: revisionOf(e.versionNumber), entryNo: e.entryNo, kind: e.kind, at: e.createdAt, checks: list(e.prepressChecks).filter((c) => c.done).map((c) => c.label) })),
@@ -437,18 +441,62 @@ export class ArtworkService {
 
   /** The ArtWork with its SOB and order (their figures are theirs), every entry with its links, decision and reminders, and its flow. Reads only */
   async get(ctx: Ctx, id: string) {
-    const { row, doc, entries, latest } = await this.state(ctx, id);
-    const sob = await this.sobs.get(ctx, row.sobId);
-    const tokens = await ctx.tx.select().from(artworkTokens).where(eq(artworkTokens.artworkId, id)).orderBy(asc(artworkTokens.createdAt));
-    const decisions = await ctx.tx.select().from(artworkDecisions).where(eq(artworkDecisions.artworkId, id));
-    const reminders = await ctx.tx.select().from(artworkReminders).where(eq(artworkReminders.artworkId, id)).orderBy(asc(artworkReminders.reminderNo));
+    const [a] = await this.getMany(ctx, [id]);
+    if (!a) throw new DomainError('ArtWork not found', 404);
+    return { ...a, flow: await this.docs.flow(ctx, id) };
+  }
+
+  /**
+   * Several ArtWorks as get() gives each but their flow (in the order of `ids`; ids of no ArtWork are left out): heads,
+   * entries, links, decisions, reminders, SOBs and NVZ names read once for a whole list page
+   */
+  async getMany(ctx: Ctx, ids: string[]) {
+    const wanted = [...new Set(ids)];
+    if (!wanted.length) return [];
+    const heads = await ctx.tx.select().from(artworks).where(inArray(artworks.id, wanted));
+    const docRows = await ctx.tx.select({ id: documents.id, docType: documents.docType, number: documents.number, status: documents.status }).from(documents).where(inArray(documents.id, wanted));
+    const allDecisions = await ctx.tx.select().from(artworkDecisions).where(inArray(artworkDecisions.artworkId, wanted));
+    const allEntries = await ctx.tx.select().from(artworkVersions).where(inArray(artworkVersions.artworkId, wanted)).orderBy(asc(artworkVersions.entryNo));
+    const allTokens = await ctx.tx.select().from(artworkTokens).where(inArray(artworkTokens.artworkId, wanted)).orderBy(asc(artworkTokens.createdAt));
+    const allReminders = await ctx.tx.select().from(artworkReminders).where(inArray(artworkReminders.artworkId, wanted)).orderBy(asc(artworkReminders.reminderNo));
+    const sobs = await this.sobs.getMany(ctx, heads.map((h) => h.sobId));
+    // Their NVZ in words, the areas named as the master has them now
+    const areaNames = await optionNamesById(ctx, heads.flatMap((h) => h.nvzIds));
+    // The reminders a version may get: the setting read once per company and plant
+    const mostOf = new Map<string, number>();
+    for (const h of heads) {
+      const key = `${h.companyId}:${h.plantId}`;
+      if (!mostOf.has(key)) mostOf.set(key, await this.maxReminders(ctx, h));
+    }
+    return ids.flatMap((id) => {
+      const row = heads.find((h) => h.id === id);
+      const d = docRows.find((x) => x.id === id);
+      const sob = row && sobs.find((s) => s.id === row.sobId);
+      if (!row || !d || !sob) return [];
+      const doc = { label: this.docs.labelOf(d.docType, d.number), status: d.status };
+      const decisions = allDecisions.filter((x) => x.artworkId === id);
+      const decided = new Set(decisions.map((x) => x.versionId));
+      const entries = allEntries.filter((e) => e.artworkId === id).map((e) => ({ ...e, decided: decided.has(e.id) }));
+      const latest = entries.at(-1) ?? null;
+      const tokens = allTokens.filter((tk) => tk.artworkId === id);
+      const reminders = allReminders.filter((r) => r.artworkId === id);
+      return [this.shapeOf(row, doc, entries, latest, sob, tokens, decisions, reminders, mostOf.get(`${row.companyId}:${row.plantId}`) ?? MAX_REMINDERS, areaNames)];
+    });
+  }
+
+  /** One ArtWork as get() gives it (but its flow), from what getMany read */
+  private shapeOf(
+    row: typeof artworks.$inferSelect, doc: { label: string; status: string }, entries: (typeof artworkVersions.$inferSelect & { decided: boolean })[],
+    latest: (typeof artworkVersions.$inferSelect & { decided: boolean }) | null, sob: Awaited<ReturnType<SobService['getMany']>>[number],
+    tokens: (typeof artworkTokens.$inferSelect)[], decisions: (typeof artworkDecisions.$inferSelect)[], reminders: (typeof artworkReminders.$inferSelect)[],
+    most: number, areaNames: Map<string, string>,
+  ) {
     const { tenantId: _t, ...rest } = row;
     const { order } = sob;
     const latestReminders = latest ? reminders.filter((r) => r.versionId === latest.id).length : 0;
-    const most = await this.maxReminders(ctx, row);
     const waiting = doc.status === 'approval_pending' && !!latest && latest.kind === 'sent' && !latest.decided;
     return {
-      ...rest, number: doc.label, status: doc.status,
+      ...rest, nvz: nvzWords(row, (a) => areaNames.get(a) ?? a), number: doc.label, status: doc.status,
       sob: { id: sob.id, number: sob.number, status: sob.status, sizeInMm: sob.sizeInMm, boxStyle: sob.boxStyle, processSide: sob.processSide },
       order: {
         id: order.id, number: order.number, status: order.status, clientId: order.clientId, clientName: order.clientName, productId: order.productId, productName: order.productName,
@@ -468,7 +516,6 @@ export class ArtworkService {
       }),
       nextReminder: waiting && latestReminders < most ? latestReminders + 1 : null,
       maxReminders: most,
-      flow: await this.docs.flow(ctx, id),
     };
   }
 
@@ -483,12 +530,17 @@ export class ArtworkService {
     const rows = await ctx.tx.select({
       id: artworks.id, number: documents.number, status: documents.status, sobId: artworks.sobId, sobNumber: sql<string>`${sobNo}`, orderId: artworks.orderId, orderNumber: sql<string>`${orderNo}`,
       artworkNumber: ordersReceived.artworkNumber, clientArtworkNumber: artworks.clientArtworkNumber, clientName: clients.name, productName: products.name, quantity: ordersReceived.quantity,
-      artworkKind: ordersReceived.artworkKind, sentAt: sql<string | null>`(select max(v.created_at) from artwork_versions v where v.artwork_id = ${artworks.id} and v.kind = 'sent')`,
+      artworkKind: ordersReceived.artworkKind, sentAt: sql<string | null>`(select max(v.created_at) from artwork_versions v where v.artwork_id = ${qualified(artworks.id)} and v.kind = 'sent')`,
       currentVersion: artworks.currentVersion, approvedAt: artworks.approvedAt, createdAt: artworks.createdAt, createdOn: localDayOf(artworks.createdAt, artworks.companyId),
-      categoryName: sql<string>`(select c.name from categories c where c.id = ${ordersReceived.categoryId})`, plantId: artworks.plantId,
+      categoryName: sql<string>`(select c.name from categories c where c.id = ${qualified(ordersReceived.categoryId)})`, plantId: artworks.plantId,
+      // The ArtWork list's date (its order's) and its approval marks: its last entry's kind (an internal one on an
+      // approved ArtWork is its final revision, marked by us) and how many correction revisions it has
+      orderDate: ordersReceived.orderDate,
+      latestKind: sql<string | null>`(select v.kind from artwork_versions v where v.artwork_id = ${qualified(artworks.id)} order by v.entry_no desc limit 1)`,
+      corrections: sql<number>`jsonb_array_length(${artworks.correctionRevisions})::int`,
     }).from(artworks).innerJoin(documents, eq(documents.id, artworks.id)).innerJoin(ordersReceived, eq(ordersReceived.id, artworks.orderId))
       .innerJoin(clients, eq(clients.id, ordersReceived.clientId)).innerJoin(products, eq(products.id, ordersReceived.productId))
-      .where(where).orderBy(...sortOf(query.sort, { number: documents.number, client: clients.name, product: products.name, version: artworks.currentVersion, sob: sobNo, status: documents.status, sentAt: sql`(select max(v.created_at) from artwork_versions v where v.artwork_id = ${artworks.id} and v.kind = 'sent')` },
+      .where(where).orderBy(...sortOf(query.sort, { number: documents.number, client: clients.name, product: products.name, version: artworks.currentVersion, sob: sobNo, status: documents.status, sentAt: sql`(select max(v.created_at) from artwork_versions v where v.artwork_id = ${qualified(artworks.id)} and v.kind = 'sent')` },
         [desc(documents.createdAt)])).limit(paging.limit).offset(paging.offset);
     const [{ total }] = await ctx.tx.select({ total: sql<number>`count(*)::int` }).from(artworks).innerJoin(documents, eq(documents.id, artworks.id))
       .innerJoin(ordersReceived, eq(ordersReceived.id, artworks.orderId)).innerJoin(clients, eq(clients.id, ordersReceived.clientId))
@@ -507,8 +559,8 @@ export class ArtworkService {
   /** The list's conditions but its status */
   private listConditions(query: ArtworkListQuery, scope: DataScope) {
     const q = typeof query.q === 'string' ? query.q.trim() : '';
-    const sobNo = sql`(select number from documents sd where sd.id = ${artworks.sobId})`;
-    const orderNo = sql`(select number from documents od where od.id = ${artworks.orderId})`;
+    const sobNo = sql`(select number from documents sd where sd.id = ${qualified(artworks.sobId)})`;
+    const orderNo = sql`(select number from documents od where od.id = ${qualified(artworks.orderId)})`;
     const common = and(
       inScope(scope, artworks.companyId, artworks.plantId),
       oneOf(ordersReceived.clientId, idsOf(query.clientId, 'client')),

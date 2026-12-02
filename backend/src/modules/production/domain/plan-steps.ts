@@ -23,6 +23,8 @@ export interface CardStep {
   added: boolean;
   mayRunOutside: boolean;
   machineId: string | null;
+  /** Its Workstation Type (0235): its machine is the free one of the type, found when it is booked */
+  machineTypeId?: string | null;
   operatorId: string | null;
   toolIds: string[];
 }
@@ -51,7 +53,7 @@ export const copiedSteps = (rows: { sobId: string; routing: { steps: PlanStep[] 
 export const rowStepsOf = (steps: CardStep[], sobId: string): PlanStep[] => [...steps].sort((a, b) => a.seq - b.seq)
   .filter((s) => s.sobId === null || s.sobId === sobId)
   .map((s) => ({
-    seq: s.seq, operation: s.operation, required: s.required || s.added, workCentreId: s.machineId, mayRunOutside: s.mayRunOutside,
+    seq: s.seq, operation: s.operation, required: s.required || s.added, workCentreId: s.machineId, workCentreTypeId: s.machineTypeId ?? null, mayRunOutside: s.mayRunOutside,
     planStepId: s.id, operatorId: s.operatorId, toolIds: s.toolIds,
   }));
 

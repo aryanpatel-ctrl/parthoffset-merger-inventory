@@ -6,6 +6,7 @@ import { SettingsService } from '../../core/settings/settings.service';
 import { Ctx } from '../../db/db.service';
 import { companies, rfqSupplierLinks, suppliers, tenants } from '../../db/schema';
 import { linkExpiry, quoteLinkPathOf } from './domain/quote-rules';
+import { supplierMailOf } from '../masters/address-contacts.service';
 
 /** Setting: a supplier's quote link works this many days after the RFQ's quote deadline (read-only after it) */
 export const QUOTE_LINK_GRACE_DAYS = 'rfq.quote_link_grace_days';
@@ -48,7 +49,8 @@ export class QuoteLinkService {
     const expiresAt = options.forExtension && normal.expiresAt.getTime() < atLeast.getTime() ? atLeast : normal.expiresAt;
     if (expiresAt.getTime() <= Date.now()) throw new DomainError(`The quote deadline ${rfq.quoteDeadline} passed more than ${grace} days ago: a new quote link would not work`, 409);
     const secret = newSecret();
-    const email = s.email || s.contactEmail || null;
+    // Its first purchase contact (report 2026-12-01 item 13), else its primary contact's email, else its own email
+    const email = (await supplierMailOf(ctx, supplierId, s.email || s.contactEmail)).to;
     // A closed RFQ's link opens read-only, only to ask for the quote's validity (linkOpensClosed): made stopped as closed
     const closed = options.closed ? { revokedAt: new Date(), revokedReason: 'closed' as const } : {};
     const [made] = await ctx.tx.insert(rfqSupplierLinks).values({ tenantId: ctx.tenantId, rfqId: rfq.id, supplierId, email, tokenHash: secret.hash, expiresAt, sentBy: ctx.userId, ...closed }).returning({ id: rfqSupplierLinks.id });

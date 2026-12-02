@@ -88,11 +88,13 @@ describe('approval rules', () => {
     const res = await admin().get(`${RULES}/options`);
     expect(res.status).toBe(200);
     const { documentTypes, rights, companies, plants } = res.body.data;
-    expect(documentTypes.map((d: { type: string }) => d.type).sort()).toEqual(['ADJ', 'GJ', 'MR', 'PO', 'PRQ', 'SOB', TYPE].sort());
+    // STE: a Stock Entry made on its own (0231) is approved at its value, as the Stock Reconciliation (ADJ)
+    expect(documentTypes.map((d: { type: string }) => d.type).sort()).toEqual(['ADJ', 'GJ', 'MR', 'PO', 'PRQ', 'SOB', 'STE', TYPE].sort());
+    expect(documentTypes.find((d: { type: string }) => d.type === 'STE')).toEqual({ type: 'STE', label: 'Stock Entry', defaultSteps: [{ label: 'Approve', permission: 'stockEntry_approve' }] });
     // A PO goes through approval only when a rule asks it (owner 2026-11-17)
     expect(documentTypes.find((d: { type: string }) => d.type === 'PO')).toEqual({ type: 'PO', label: 'PO', defaultSteps: [] });
     expect(documentTypes.find((d: { type: string }) => d.type === 'MR')).toEqual({ type: 'MR', label: 'MR', defaultSteps: [{ label: 'Review', permission: 'materialRequisition_approve' }] });
-    expect(rights.find((r: { key: string }) => r.key === 'stockAdjustment_approve')).toMatchObject({ label: 'Approve stock adjustments', module: 'Inventory' });
+    expect(rights.find((r: { key: string }) => r.key === 'stockAdjustment_approve')).toMatchObject({ label: 'Approve Stock Reconciliations', module: 'Inventory' });
     expect(rights.filter((r: { key: string }) => r.key.endsWith('_own'))).toEqual([]);
     expect(companies).toHaveLength(1);
     expect(plants[0]).toMatchObject({ _id: L(s.org.plantId), companyId: L(s.org.companyId) });

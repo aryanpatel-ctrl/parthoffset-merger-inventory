@@ -54,7 +54,7 @@ export class JobPlanService {
   /** The card's own steps (Production Planning), in its order; none: its routings are its plan */
   async cardSteps(ctx: Ctx, cardId: string): Promise<CardStep[]> {
     const rows = await ctx.tx.select().from(jobCardPlanSteps).where(eq(jobCardPlanSteps.cardId, cardId)).orderBy(asc(jobCardPlanSteps.seq));
-    return rows.map((r) => ({ id: r.id, seq: r.seq, operation: r.operation, sobId: r.sobId, required: r.required, added: r.added, mayRunOutside: r.mayRunOutside, machineId: r.machineId, operatorId: r.operatorId, toolIds: r.toolIds }));
+    return rows.map((r) => ({ id: r.id, seq: r.seq, operation: r.operation, sobId: r.sobId, required: r.required, added: r.added, mayRunOutside: r.mayRunOutside, machineId: r.machineId, machineTypeId: r.machineTypeId, operatorId: r.operatorId, toolIds: r.toolIds }));
   }
 
   /** The card's own steps saved as the planner left them (Production Planning): every row replaced, in its order */
@@ -63,7 +63,7 @@ export class JobPlanService {
     if (!steps.length) return;
     await ctx.tx.insert(jobCardPlanSteps).values(steps.map((s) => ({
       id: s.id, tenantId: ctx.tenantId, cardId, seq: s.seq, operation: s.operation, sobId: s.sobId, required: s.required, added: s.added, mayRunOutside: s.mayRunOutside,
-      machineId: s.machineId, operatorId: s.operatorId, toolIds: s.toolIds, updatedBy: ctx.userId,
+      machineId: s.machineId, machineTypeId: s.machineTypeId ?? null, operatorId: s.operatorId, toolIds: s.toolIds, updatedBy: ctx.userId,
     })));
   }
 
@@ -94,8 +94,16 @@ export class JobPlanService {
 
   /** The steps its routing (or its own plan, or `steps` the planner is trying) and SOBs ask for what the card prints now, and what is missing from them */
   async of(ctx: Ctx, card: PlanCard, steps?: CardStep[]) {
+    return (await this.planner(ctx, card, steps))(card);
+  }
+
+  /**
+   * The plan's masters read once, then the plan for the card with other sheet figures (its wastage and paper sheets):
+   * the Job Sheet's search for the wastage that would be enough asks it many times
+   */
+  async planner(ctx: Ctx, card: PlanCard, steps?: CardStep[]) {
     const kinds = await this.opTypes.catalogue(ctx);
-    const places = await ctx.tx.select({ id: machines.id, operationKinds: machines.operationKinds, outside: machines.outside }).from(machines)
+    const places = await ctx.tx.select({ id: machines.id, operationKinds: machines.operationKinds, outside: machines.outside, machineTypeId: machines.machineTypeId }).from(machines)
       .where(and(eq(machines.plantId, card.plantId), eq(machines.status, 1))).orderBy(asc(machines.name));
     const normally = (await this.routings.standardSteps(ctx, card.plantId)).map((s) => ({ ...s, operation: s.operation as OperationKind }));
     // Production Planning (owner 2026-11-19): the card's own steps, when the planner has changed them, are every row's routing
@@ -111,10 +119,14 @@ export class JobPlanService {
       id: m.id, name: m.name, outside: m.outside, supplierId: m.supplierId, operationKinds: m.operationKinds, maxColours: m.maxColours, speedPerHour: m.speedPerHour,
       makeReadyMinutes: num(m.makeReadyMinutes), makeReadyWasteSheets: m.makeReadyWasteSheets, runningWastePct: num(m.runningWastePct),
     }]));
-    const plan = planOperations({
-      cardNumber: card.number as string, paperCut: card.paperCut, paperSheets: card.paperSheets, printingSheets: card.sheetQuantity + card.wastage,
-      process: { paperCut: card.paperCut, sobs: card.process.sobs }, rows, workCentres, printingMachineId: card.machineId, plantId: card.plantId, standards: await this.standards.forPlant(ctx, card.plantId), kinds,
+    const standards = await this.standards.forPlant(ctx, card.plantId);
+    const machineNames = new Map(found.map((m) => [m.id, m.name]));
+    return (sheet: Pick<PlanCard, 'paperSheets' | 'wastage'>) => ({
+      ...planOperations({
+        cardNumber: card.number as string, paperCut: card.paperCut, paperSheets: sheet.paperSheets, printingSheets: card.sheetQuantity + sheet.wastage,
+        process: { paperCut: card.paperCut, sobs: card.process.sobs }, rows, workCentres, printingMachineId: card.machineId, plantId: card.plantId, standards, kinds,
+      }),
+      machineNames,
     });
-    return { ...plan, machineNames: new Map(found.map((m) => [m.id, m.name])) };
   }
 }

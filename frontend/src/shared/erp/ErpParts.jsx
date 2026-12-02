@@ -117,7 +117,7 @@ export function ErpSidebar({ groups = [], meta = [], testId, side = "left" }) {
                 {i.count !== undefined && i.count !== null && <Text as="span" fontSize="xs" color="fg.subtle" ml={2}>{i.count}</Text>}
               </Flex>
             );
-            if (i.to) return <Link key={i.key ?? i.label} as={RouterLink} to={i.to} _hover={{ textDecoration: "none" }} display="block">{body}</Link>;
+            if (i.to) return <Link key={i.key ?? i.label} as={RouterLink} to={i.to} state={i.state} _hover={{ textDecoration: "none" }} display="block">{body}</Link>;
             if (i.onClick) return <Box key={i.key ?? i.label} as="button" type="button" w="100%" textAlign="left" onClick={i.onClick}>{body}</Box>;
             return <Box key={i.key ?? i.label}>{body}</Box>;
           })}

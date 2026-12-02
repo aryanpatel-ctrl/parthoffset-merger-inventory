@@ -4,8 +4,9 @@ import type { Request, Response } from 'express';
 import { can, Principal } from '../../../core/authz/authz';
 import { DocumentService } from '../../../core/documents/documents.service';
 import { Ctx, DbService } from '../../../db/db.service';
-import { eq, inArray } from 'drizzle-orm';
-import { artworks, categories, clients, ordersReceived, paperTypes, products, salesOrderBookings, users } from '../../../db/schema';
+import { and, eq, inArray, ne, sql } from 'drizzle-orm';
+import { artworks, categories, clients, documents, ordersReceived, paperTypes, products, salesOrderBookings, users } from '../../../db/schema';
+import { dateOf } from '../../../common/fields';
 import { PendingQtyService } from '../../../modules/reports/pending-qty.service';
 import { ArtworkApprovalService } from '../../../modules/artwork/artwork-approval.service';
 import { AW, ArtworkInput, ArtworkService } from '../../../modules/artwork/artwork.service';
@@ -40,6 +41,8 @@ const REVERT = 'artWork_revert';
 /** The Job Sheet form's artwork picker: any one of these, as the current app's route */
 export const PICKER_READERS = ['artWork_read', 'jobSheetPreparation_read', 'jobSheetPreparation_create', 'jobSheetPreparation_update'];
 const NOT_FOUND = 'ArtWork not found';
+/** The picker's Sales Order Status filter: every live order is To Deliver; by its delivery so far, Not or Partly Delivered */
+const SO_STATUSES = ['To Deliver', 'Not Delivered', 'Partly Delivered'];
 type Body = Record<string, unknown>;
 const blank = (v: unknown) => v === undefined || v === null || (typeof v === 'string' && !v.trim());
 const refOf = (v: unknown): unknown => (v && typeof v === 'object' && !Array.isArray(v) ? ((v as Body)._id ?? (v as Body).id) : v);
@@ -47,6 +50,8 @@ const isId = (v: unknown) => typeof v === 'string' && (LEGACY_ID.test(v) || UUID
 const emptyPage = (p: { page: number; limit: number }) => ({ data: [], pagination: { total: 0, page: p.page, limit: p.limit, totalPages: 0, hasNextPage: false, hasPrevPage: p.page > 1 } });
 /** A whole page of ArtWorks this long or shorter is answered with whole documents; longer ones (the dashboard's counts) with list rows */
 const DETAILED = 100;
+/** The Job Sheet picker reads the open ArtWorks this many at a time */
+const PICKER_CHUNK = 1000;
 
 const STATUS_WORDS: Record<string, string[]> = {
   pending: ['pending'], approval_pending: ['approval_pending'], approved: ['approved'], complete: ['approved'], completed: ['approved'],
@@ -87,14 +92,27 @@ export class CompatArtworkController {
   }
 
   private async doc(ctx: Ctx, id: string) {
-    const a = await this.artworks.get(ctx, id) as PlatformArtwork;
-    const sob = await this.sobs.get(ctx, a.sobId) as PlatformSob;
-    const ids = sobMasterIds(sob);
-    if (a.createdBy) ids.users.push(a.createdBy);
-    const m = await loadMasters(ctx, this.masters, [ids]);
+    const [doc] = await this.docsOf(ctx, [id]);
+    if (!doc) throw new CompatError(404, NOT_FOUND);
+    return doc;
+  }
+
+  /** Whole ArtWorks (in the order of `ids`), read once for a whole page: the ArtWorks, their SOBs, the masters they name and their products' UPS */
+  private async docsOf(ctx: Ctx, ids: string[]) {
+    const list = await this.artworks.getMany(ctx, ids) as unknown as PlatformArtwork[];
+    const sobs = await this.sobs.getMany(ctx, list.map((a) => a.sobId)) as unknown as PlatformSob[];
+    const wanted = sobs.map(sobMasterIds);
+    // Who made each ArtWork is named too
+    wanted[0]?.users.push(...list.map((a) => a.createdBy).filter((u): u is string => !!u));
+    const m = await loadMasters(ctx, this.masters, wanted);
     // The UPS its product usually prints (owner 2026-11-17): the Job Sheet row starts with it
-    const [usual] = a.order.productId ? await ctx.tx.select({ ups: products.ups }).from(products).where(eq(products.id, a.order.productId)).limit(1) : [];
-    return { ...oldArtwork(a, oldSob(sob, m)), ups: usual?.ups ?? null, createdBy: userRef(m, a.createdBy) };
+    const productIds = [...new Set(list.map((a) => a.order.productId).filter((p): p is string => !!p))];
+    const ups = new Map((productIds.length ? await ctx.tx.select({ id: products.id, ups: products.ups }).from(products).where(inArray(products.id, productIds)) : []).map((p) => [p.id, p.ups]));
+    return list.flatMap((a) => {
+      const sob = sobs.find((s) => s.id === a.sobId);
+      if (!sob) return [];
+      return [{ ...oldArtwork(a, oldSob(sob, m)), ups: (a.order.productId ? ups.get(a.order.productId) : null) ?? null, createdBy: userRef(m, a.createdBy) }];
+    });
   }
 
   /** The current form's details as the platform's (only what is sent) */
@@ -135,16 +153,22 @@ export class CompatArtworkController {
       const only = conditionsOn(q.filter, '_id');
       const ids = (only.eq !== undefined ? [only.eq] : only.in ?? []).map((v) => String(refOf(v))).filter(isId);
       if (ids.length) {
-        const out = [];
+        const readable: string[] = [];
         for (const v of ids) {
           const id = await platformId(ctx.tx, artworks, v).catch(() => null);
-          if (id) { try { out.push(await this.doc(ctx, await ownedDoc(this.docs, ctx, who, id, AW, `${RIGHT}_read`, NOT_FOUND))); } catch { /* not readable */ } }
+          if (id) { try { readable.push(await ownedDoc(this.docs, ctx, who, id, AW, `${RIGHT}_read`, NOT_FOUND)); } catch { /* not readable */ } }
         }
+        // The readable ones, read whole in one go
+        const out = await this.docsOf(ctx, readable);
         return { data: out, pagination: { total: out.length, page: 1, limit: Math.max(out.length, 1), totalPages: out.length ? 1 : 0, hasNextPage: false, hasPrevPage: false } };
       }
       const ask: Body = {};
       if (q.search) ask.q = q.search;
-      for (const [field, key, table] of [['client', 'clientId', clients], ['product', 'productId', products], ['salesOrderBookingId', 'sobId', salesOrderBookings]] as const) {
+      for (const [field, key, table] of [
+        ['client', 'clientId', clients], ['product', 'productId', products], ['salesOrderBookingId', 'sobId', salesOrderBookings],
+        // The list's Category and Paper Type filters (their orders')
+        ['category', 'categoryId', categories], ['paperType', 'paperTypeId', paperTypes],
+      ] as const) {
         const c = conditionsOn(q.filter, field);
         const vals = (c.eq !== undefined ? [c.eq] : c.in ?? []).map((v) => String(refOf(v))).filter(isId);
         if (!vals.length) continue;
@@ -166,8 +190,9 @@ export class CompatArtworkController {
       if (statuses && !statuses.length) return emptyPage(paging);
       if (statuses) ask.status = statuses.join(',');
       const got = await this.artworks.list(ctx, ask, scopeOfAny(who, [`${RIGHT}_read`]), paging);
+      // Whole ArtWorks for the screens' pages (one read for the page); list rows for longer ones
       const data = got.data.length <= DETAILED
-        ? await Promise.all(got.data.map((r) => this.doc(ctx, r.id)))
+        ? await this.docsOf(ctx, got.data.map((r) => r.id))
         : got.data.map((r) => ({
           id: r.id, artWorkNo: r.number, sobNo: r.sobNumber, artWorkNumber: r.artworkNumber ?? '', clientArtWorkNumber: r.clientArtworkNumber ?? '',
           client: { clientName: r.clientName }, product: { productName: r.productName }, category: { name: r.categoryName }, totalQuantity: r.quantity,
@@ -209,8 +234,11 @@ export class CompatArtworkController {
   @RequirePermission(`${RIGHT}_read`)
   async rows(@Auth() who: Principal, @Query() query: Body) {
     const paging = parsePaging({ page: query.page as string | undefined, limit: query.limit as string | undefined });
-    const status = typeof query.status === 'string' && query.status ? query.status : undefined;
-    const got = await readAs(this.db, who, async (ctx) => this.artworks.list(ctx, { ...await listAsked(ctx, query), status }, scopeOfAny(who, [`${RIGHT}_read`]), paging));
+    const text = (v: unknown) => (typeof v === 'string' && v ? v : undefined);
+    // The ArtWork report's days too (fromDate, toDate: the days they were made on)
+    const got = await readAs(this.db, who, async (ctx) => this.artworks.list(ctx, {
+      ...await listAsked(ctx, query), status: text(query.status), fromDate: text(query.fromDate), toDate: text(query.toDate),
+    }, scopeOfAny(who, [`${RIGHT}_read`]), paging));
     return oldOk('ArtWorks', mongoIds(got));
   }
 
@@ -238,30 +266,69 @@ export class CompatArtworkController {
       const selected = await idsIn(artworks, words(query.selectedArtworkIds));
       const search = textOf(query.search).trim();
       const scope = scopeOfAny(who, PICKER_READERS);
-      const got = await this.artworks.list(ctx, { status: 'pending,approval_pending,approved,correction_required,rejected', ...(search ? { q: search } : {}) }, scope, { page: 1, limit: 5000, offset: 0 });
-      const orderIds = [...new Set(got.data.map((r) => r.orderId))];
-      const heads = orderIds.length
-        ? await ctx.tx.select({ id: ordersReceived.id, categoryId: ordersReceived.categoryId, paperTypeId: ordersReceived.paperTypeId }).from(ordersReceived).where(inArray(ordersReceived.id, orderIds))
-        : [];
-      const lines = await this.pending.stillToPlanByLine(ctx, orderIds);
-      const rows = got.data
+      // Every open ArtWork of the categories asked (read a page at a time, so none is left out); what is left to plan
+      // is the Pending Qty report's, worked out per order below
+      const ask = { status: 'pending,approval_pending,approved,correction_required,rejected', ...(search ? { q: search } : {}), ...(cats.length ? { categoryId: cats.join(',') } : {}) };
+      const open: Awaited<ReturnType<ArtworkService['list']>>['data'] = [];
+      for (let p = 1; ; p++) {
+        const chunk = await this.artworks.list(ctx, ask, scope, { page: p, limit: PICKER_CHUNK, offset: (p - 1) * PICKER_CHUNK });
+        open.push(...chunk.data);
+        if (chunk.data.length < PICKER_CHUNK) break;
+      }
+      const orderIds = [...new Set(open.map((r) => r.orderId))];
+      // ERPNext's Get Sales Orders filters (Production Plan › Filters): Item Code, Customer, Sales Order Status, From / To
+      // Date (the order's date), From / To Delivery Date (its date + its days to deliver)
+      const getSo = {
+        customer: textOf(query.customer) ? await platformId(ctx.tx, clients, textOf(query.customer), 'Customer not found') : null,
+        product: textOf(query.itemCode) ? await platformId(ctx.tx, products, textOf(query.itemCode), 'Item Code not found') : null,
+        status: textOf(query.salesOrderStatus).trim(),
+        from: dateOf(textOf(query.fromDate) || null, 'From Date'), to: dateOf(textOf(query.toDate) || null, 'To Date'),
+        fromDelivery: dateOf(textOf(query.fromDeliveryDate) || null, 'From Delivery Date'), toDelivery: dateOf(textOf(query.toDeliveryDate) || null, 'To Delivery Date'),
+      };
+      if (getSo.status && !SO_STATUSES.includes(getSo.status)) throw new CompatError(400, `Sales Order Status is one of: ${SO_STATUSES.join(', ')}`);
+      const heads = new Map((orderIds.length
+        ? await ctx.tx.select({
+          id: ordersReceived.id, paperTypeId: ordersReceived.paperTypeId, clientId: ordersReceived.clientId, productId: ordersReceived.productId, orderDate: ordersReceived.orderDate,
+          deliveryDate: sql<string>`to_char(${ordersReceived.orderDate} + ${ordersReceived.etcDays}, 'YYYY-MM-DD')`, perDelivered: ordersReceived.perDelivered, heldAt: ordersReceived.heldAt, status: documents.status,
+        }).from(ordersReceived).innerJoin(documents, eq(documents.id, ordersReceived.id)).where(inArray(ordersReceived.id, orderIds))
+        : []).map((h) => [h.id, h]));
+      const soStatusOf = (h: { perDelivered: string }) => (Number(h.perDelivered) > 0 ? 'Partly Delivered' : 'Not Delivered');
+      const getSoKeeps = (h: (typeof heads extends Map<string, infer H> ? H : never) | undefined) => {
+        if (!h) return true;
+        // Live orders only (ERPNext: not Stopped or Closed); on hold, ours refuses a new Job Sheet, so it isn't offered
+        if (h.status === 'cancelled' || h.status === 'closed' || h.heldAt) return false;
+        if (getSo.customer && h.clientId !== getSo.customer) return false;
+        if (getSo.product && h.productId !== getSo.product) return false;
+        if (getSo.from && h.orderDate < getSo.from) return false;
+        if (getSo.to && h.orderDate > getSo.to) return false;
+        if (getSo.fromDelivery && h.deliveryDate < getSo.fromDelivery) return false;
+        if (getSo.toDelivery && h.deliveryDate > getSo.toDelivery) return false;
+        return !getSo.status || getSo.status === 'To Deliver' || soStatusOf(h) === getSo.status;
+      };
+      const lines = new Map<string, Awaited<ReturnType<PendingQtyService['stillToPlanByLine']>>>();
+      for (const l of await this.pending.stillToPlanByLine(ctx, orderIds)) lines.set(l.orderId, [...(lines.get(l.orderId) ?? []), l]);
+      const rows = open
         .filter((r) => {
-          const h = heads.find((x) => x.id === r.orderId);
-          if (cats.length && !(h && cats.includes(h.categoryId))) return false;
+          const h = heads.get(r.orderId);
           // An order with no paper type is never hidden: it would have no way onto a Job Sheet
-          return !pts.length || !h?.paperTypeId || pts.includes(h.paperTypeId);
+          return (!pts.length || !h?.paperTypeId || pts.includes(h.paperTypeId)) && (selected.includes(r.id) || getSoKeeps(h));
         })
         .map((r) => {
-          const ls = lines.filter((l) => l.orderId === r.orderId);
+          const ls = lines.get(r.orderId) ?? [];
           return { id: r.id, ls, left: ls.reduce((t, l) => t + l.left, 0), chosen: selected.includes(r.id) };
         })
         .filter((x) => x.left > 0 || x.chosen)
         .sort((a, b) => Number(b.chosen) - Number(a.chosen));
       const data = [];
-      for (const x of rows.slice((page - 1) * limit, page * limit)) {
-        const doc = await this.doc(ctx, x.id);
+      const shown = rows.slice((page - 1) * limit, page * limit);
+      const docs = await this.docsOf(ctx, shown.map((x) => x.id));
+      for (const x of shown) {
+        const doc = docs.find((d) => d.id === x.id);
+        if (!doc) continue;
         const batches = (doc.batches as Body[]).map((b) => ({ ...b, batchId: b._id, calculatedPendingQty: x.ls.find((l) => l.batchId === b._id)?.left ?? 0 }));
-        data.push({ ...doc, batches, pendingQty: x.left, calculatedPendingQty: x.left });
+        const h = heads.get(open.find((o) => o.id === x.id)?.orderId ?? '');
+        // ERPNext's Sales Orders columns: Sales Order Date, Delivery Date and its delivery status
+        data.push({ ...doc, batches, pendingQty: x.left, calculatedPendingQty: x.left, salesOrderDate: h?.orderDate ?? null, deliveryDate: h?.deliveryDate ?? null, salesOrderStatus: h ? soStatusOf(h) : null });
       }
       const total = rows.length;
       return { data, pagination: { total, page, limit, totalPages: Math.ceil(total / limit), hasNextPage: page * limit < total, hasPrevPage: page > 1 } };
@@ -276,9 +343,16 @@ export class CompatArtworkController {
     const exists = await readAs(this.db, who, async (ctx) => {
       const number = textOf(query.artWorkNumber).trim();
       if (!number || textOf(query.isRepeat) === 'true') return false;
-      const got = await this.artworks.list(ctx, { q: number, status: 'pending,approval_pending,approved,correction_required,rejected' }, scopeOfAny(who, [`${RIGHT}_read`]), { page: 1, limit: 50, offset: 0 });
-      const except = isId(textOf(query.excludeId)) ? textOf(query.excludeId).toLowerCase() : '';
-      return got.data.some((r) => (r.artworkNumber ?? '').trim().toUpperCase() === number.toUpperCase() && legacyId(r.id) !== except && r.id !== except);
+      // Every order with that number exactly (not only a page of a search, nor only the user's plants): given the ArtWork
+      // (excludeId, as its form always sends), the other orders of its company; without it, every order of the tenant
+      const except = isId(textOf(query.excludeId)) ? await platformId(ctx.tx, artworks, textOf(query.excludeId)).catch(() => null) : null;
+      const [own] = except ? await ctx.tx.select({ orderId: artworks.orderId, companyId: artworks.companyId }).from(artworks).where(eq(artworks.id, except)).limit(1) : [];
+      const [hit] = await ctx.tx.select({ id: ordersReceived.id }).from(ordersReceived).innerJoin(documents, eq(documents.id, ordersReceived.id))
+        .where(and(
+          sql`upper(trim(${ordersReceived.artworkNumber})) = ${number.toUpperCase()}`, ne(documents.status, 'cancelled'),
+          own ? and(ne(ordersReceived.id, own.orderId), eq(ordersReceived.companyId, own.companyId)) : undefined,
+        )).limit(1);
+      return !!hit;
     });
     return oldOk('ArtWork number check completed', { exists });
   }
@@ -524,6 +598,6 @@ export class CompatPublicArtworkController {
   @Post('upload-feedback')
   @HttpCode(200)
   async upload() {
-    throw new CompatError(400, 'Uploading a file here is not available: paste the file\'s link in your notes');
+    throw new CompatError(400, 'Uploading a file here is not available: paste a link to the signed copy instead');
   }
 }

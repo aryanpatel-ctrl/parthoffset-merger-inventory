@@ -42,7 +42,9 @@ export class ProjectedStockService {
     private readonly mrFigures: MrFiguresService,
   ) {}
 
-  async projectedFor(ctx: Ctx, companyId: string, itemIds: string[], options: { excludeMrId?: string | null } = {}): Promise<Map<string, ItemProjection>> {
+  async projectedFor(ctx: Ctx, companyId: string, itemIds: string[], options: { excludeMrId?: string | null; excludeMrIds?: string[] } = {}): Promise<Map<string, ItemProjection>> {
+    // Several MRs left out (a job's own MRs: its raw-material figures, BUILD-PLAN Phase 4)
+    const left = [...(options.excludeMrIds ?? []), ...(options.excludeMrId ? [options.excludeMrId] : [])];
     const ids = [...new Set(itemIds)];
     const out = new Map<string, ItemProjection>();
     if (!ids.length) return out;
@@ -67,9 +69,9 @@ export class ProjectedStockService {
       this.procurement.onOrderOfItems(ctx, companyId, ids),
       this.procurement.inRfqOfItems(ctx, companyId, ids),
       ctx.tx.execute<{ id: string; mr_id: string; item_id: string; stock_section: string; plant_id: string; system_demand: boolean; quantity: string; decision: string; approved_qty: string | null; issued_qty: string; mr_type: string; job_doc_id: string | null; purpose_category: string | null; status: string; number: string }>(sql`
-        select l.id, l.mr_id, l.item_id, i.stock_section, m.plant_id, (m.system_demand or (m.mr_type = 'supplementary' and exists (select 1 from material_requisitions dm where dm.job_doc_id = m.job_doc_id and dm.system_demand))) as system_demand, l.quantity, l.decision, l.approved_qty, l.issued_qty, m.mr_type, m.job_doc_id, m.purpose_category, d.status, d.number
+        select l.id, l.mr_id, l.item_id, i.stock_section, m.plant_id, (m.system_demand or (m.mr_type = 'supplementary' and exists (select 1 from material_requisitions dm where dm.job_doc_id = m.job_doc_id and dm.system_demand))) as system_demand, l.quantity, l.decision, l.approved_qty, l.issued_qty, m.mr_type, m.job_doc_id, (select lower(r.code) from reasons r where r.id = m.purpose_reason_id) as purpose_category, d.status, d.number
         from mr_lines l join material_requisitions m on m.id = l.mr_id join documents d on d.id = m.id join items i on i.id = l.item_id
-        where m.company_id = ${companyId} and l.item_id in ${ids} and d.status in ${MR_OPEN} ${options.excludeMrId ? sql`and m.id <> ${options.excludeMrId}` : sql``}
+        where m.company_id = ${companyId} and l.item_id in ${ids} and d.status in ${MR_OPEN} ${left.length ? sql`and m.id not in ${left}` : sql``}
         order by d.number, l.line_no`).then((r) => r.rows),
     ]);
 

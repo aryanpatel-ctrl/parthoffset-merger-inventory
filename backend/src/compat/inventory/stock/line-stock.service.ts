@@ -8,7 +8,7 @@ import { DomainError } from '../../../core/domain-error';
 import { HeldInService } from '../../../modules/stock/held-in.service';
 import { MrService } from '../../../modules/stock/mr.service';
 import { ProcurementHooks } from '../../../modules/stock/procurement-hooks';
-import { ReservationService } from '../../../modules/stock/reservation.service';
+import { ReservationService, USABLE_KINDS } from '../../../modules/stock/reservation.service';
 import { StockViewService } from './stock-view.service';
 
 const q3 = (n: number) => Math.round(n * 1000) / 1000;
@@ -49,14 +49,16 @@ export class LineStockService {
     const here = lots.filter((l) => l.plantId === mr.plantId);
     const alloc: { reserved: number; free: number } = allocations.get(`${itemId}|${mr.plantId}`) ?? { reserved: 0, free: 0 };
     const sits = await this.heldIn.of(ctx, [itemId], [mr.plantId]);
+    // What the other lines hold of each lot: this line's own holds are free for it to take (freeToTake counts them too)
     const heldOn = new Map<string, number>();
-    for (const h of sits.values()) {
+    for (const [holder, h] of sits) {
+      if (holder === lineId) continue;
       for (const p of [...h.own, ...h.fromFree.lots]) {
         const key = `${p.storageLocationId}|${p.batch}`;
         heldOn.set(key, q3((heldOn.get(key) ?? 0) + p.quantity));
       }
     }
-    const stockLots = here.filter((l) => l.state === 'usable' && ['store', 'production'].includes(l.locationKind)).map((l) => ({
+    const stockLots = here.filter((l) => l.state === 'usable' && USABLE_KINDS.includes(l.locationKind)).map((l) => ({
       lotId: l.lotId, storageLocationId: l.storageLocationId, location: l.locationName, locationKind: l.locationKind, batch: l.batch, receivedOn: l.firstIn, expiryDate: l.expiryDate,
       quantity: q3(l.quantity), free: q3(Math.max(0, l.quantity - (heldOn.get(`${l.storageLocationId}|${l.batch}`) ?? 0))),
     })).sort((a, b) => Number(b.free > 0) - Number(a.free > 0) || String(a.expiryDate ?? '9999').localeCompare(String(b.expiryDate ?? '9999')) || String(a.receivedOn ?? '').localeCompare(String(b.receivedOn ?? '')));

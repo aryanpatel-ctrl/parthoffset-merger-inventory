@@ -1,5 +1,6 @@
 import { useCallback, useRef, useState } from "react";
 import { apiClient } from "../api/client";
+import { rowsOf } from "../api/rows";
 import { queryClient, STALE } from "../api/query/queryClient";
 import { qk } from "../api/query/keys";
 
@@ -25,14 +26,7 @@ import { qk } from "../api/query/keys";
  * @param {number} limit - matches per search
  */
 
-// Same response shapes as the dropdown hook: { data: [...] } or { data: { data | docs: [...] } }
-const rowsOf = (res) => {
-  const body = res?.data ?? res;
-  if (Array.isArray(body)) return body;
-  if (Array.isArray(body?.data)) return body.data;
-  if (Array.isArray(body?.docs)) return body.docs;
-  return [];
-};
+// The rows of an answer, whatever its shape: api/rows.js (the dropdown hook's reader too)
 
 /** Sorted query string (part of the cache key, so the same search is one cached request) */
 const sortedQs = (query) =>

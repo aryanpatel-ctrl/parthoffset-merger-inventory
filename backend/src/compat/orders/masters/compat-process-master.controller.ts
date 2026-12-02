@@ -95,10 +95,16 @@ export class CompatProcessMasterController {
       }
       // A built-in one: its name in the factory's words (owner 2026-11-26)
       if (before.builtIn && body?.label !== undefined) await this.types.setBuiltIn(ctx, code, { label: body.label });
-      if (['machineIds', 'jobWorkerIds', 'normallyAt', 'needsMaterials', 'needsTools', 'inProcessCheck'].some((k) => body?.[k] !== undefined)) {
+      // ERPNext Operation's description, of any operation (0214: every operation is a row of the master)
+      if (body?.description !== undefined && before.typeId) await this.types.update(ctx, before.typeId as string, { description: body.description });
+      // ERPNext Operation › Sub Operations: the rows all at once (each { subOperation: a process code, timeInMins, description })
+      if (body?.subOperations !== undefined) await this.types.setSubOperations(ctx, code, body.subOperations, body?.reason as string | undefined);
+      // ERPNext Operation › Is Corrective Operation
+      if (body?.isCorrectiveOperation !== undefined) await this.types.setCorrective(ctx, code, body.isCorrectiveOperation, body?.reason as string | undefined);
+      if (['machineIds', 'jobWorkerIds', 'normallyAt', 'needsMaterials', 'needsTools', 'inProcessCheck', 'isPress', 'defaultRework'].some((k) => body?.[k] !== undefined)) {
         const at = (body?.normallyAt ?? before.normallyAt ?? {}) as Row;
         await this.processes.set(ctx, code, {
-          needsMaterials: body?.needsMaterials, needsTools: body?.needsTools, inProcessCheck: body?.inProcessCheck,
+          needsMaterials: body?.needsMaterials, needsTools: body?.needsTools, inProcessCheck: body?.inProcessCheck, isPress: body?.isPress, defaultRework: body?.defaultRework,
           machineIds: body?.machineIds === undefined ? before.machines.map((m) => m.id) : await platformIds(ctx.tx, machines, body.machineIds, 'Machine not found'),
           jobWorkerIds: body?.jobWorkerIds === undefined ? before.jobWorkers.map((v) => v.id) : await platformIds(ctx.tx, suppliers, body.jobWorkerIds, 'Job worker not found'),
           normallyAt: {
@@ -111,8 +117,9 @@ export class CompatProcessMasterController {
         const keep: (string | null)[] = [];
         for (const f of body.standards as Row[]) {
           const plantId = f?.plantId ? await platformId(ctx.tx, plants, f.plantId, 'Plant not found') : null;
-          keep.push(plantId);
+          // A row sent with every figure blank is taken off (it is not kept with its old figures)
           if (FIGURES.every((k) => f?.[k] === null || f?.[k] === undefined || f?.[k] === '')) continue;
+          keep.push(plantId);
           await this.standards.set(ctx, who, { operation: code, plantId, ...Object.fromEntries(FIGURES.map((k) => [k, f[k] === '' ? null : f[k]])), source: f.source as string | undefined, notes: f.notes as string | null | undefined });
         }
         for (const old of before.standards) if (!keep.includes(old.plantId)) await this.standards.remove(ctx, who, old.id, 'Taken off on the Process Master');
@@ -136,7 +143,7 @@ export class CompatProcessMasterController {
         const status = Number(body?.status);
         if (status !== 0 && status !== 1) throw new DomainError('The status is 1 (active) or 0 (inactive)', 422);
         await this.types.setBuiltIn(ctx, code, { active: status === 1, reason: body?.reason as string | undefined });
-      } else await this.types.setStatus(ctx, before.typeId as string, Number(body?.status));
+      } else await this.types.setStatus(ctx, before.typeId as string, Number(body?.status), body?.reason as string | undefined);
       return this.one(ctx, code);
     });
     return oldOk(`${saved.label} ${saved.status ? 'is active' : 'is inactive'}`, mongoIds(saved));

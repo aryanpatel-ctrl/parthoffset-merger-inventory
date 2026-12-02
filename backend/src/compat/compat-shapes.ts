@@ -79,6 +79,16 @@ export const PLATFORM_MAX_PAGE = 200;
 export const OLD_MAX_LIMIT = 100000;
 
 /**
+ * The page the screens ask for, any limit up to OLD_MAX_LIMIT: for a service that works its whole result out in
+ * memory anyway (a report), asked once at that limit instead of page by page through collectPages
+ */
+export const oldPagingOf = (query: { page?: unknown; limit?: unknown }) => {
+  const page = Math.max(1, Math.floor(Number(query.page) || 1));
+  const limit = Math.min(OLD_MAX_LIMIT, Math.max(1, Math.floor(Number(query.limit) || 10)));
+  return { page, limit, offset: (page - 1) * limit };
+};
+
+/**
  * A page as the current app gives it for any limit up to OLD_MAX_LIMIT (its master lists are read with limit=500 …
  * 20000): the platform's pages of 200 are read one after the other until the asked page is full or the list ends.
  * fetchPage(page, limit) is the platform service's list for that page; query.page / query.limit as the screens send them.
@@ -87,8 +97,7 @@ export const collectPages = async <T>(
   query: { page?: unknown; limit?: unknown },
   fetchPage: (page: number, limit: number) => Promise<OldPage<T>>,
 ): Promise<OldPage<T>> => {
-  const page = Math.max(1, Math.floor(Number(query.page) || 1));
-  const limit = Math.min(OLD_MAX_LIMIT, Math.max(1, Math.floor(Number(query.limit) || 10)));
+  const { page, limit } = oldPagingOf(query);
   if (limit <= PLATFORM_MAX_PAGE) {
     const one = await fetchPage(page, limit);
     return one;

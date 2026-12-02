@@ -1,10 +1,10 @@
 import { sql } from 'drizzle-orm';
-import { approvalRules, changeLog, gateEntries, gateEntryLines, materialIssueLines, materialIssueLots, materialIssueReturns, materialIssues, settings, stockTransferLines, stockTransfers } from '../../db/schema';
+import { approvalRules, changeLog, gateEntries, gateEntryLines, materialIssueLines, materialIssueLots, materialIssueReturns, materialIssues, reasons, settings, stockTransferLines, stockTransfers } from '../../db/schema';
 import { BATCH_REQUIRED, OVER_RECEIPT_PERCENT } from '../../modules/receiving/grn.service';
 import { Doc, dateOf, dec, localDay, num, optNum, text } from '../core';
 import { isDeleted, Move, Step } from '../context';
 import { itemOf, stockQty, unitName } from './items-suppliers';
-import { deletedDraft, historicalPosting, isQuarantine, mapStatus } from './inventory';
+import { deletedDraft, historicalPosting, isQuarantine, mapStatus, MOVED_REASON_KINDS, startingReasonRows } from './inventory';
 
 /**
  * Round 2 of the move (the platform's S3 / S5b documents and settings; rules in docs/data-move-rules.md):
@@ -44,8 +44,15 @@ const settingsStep: Step = {
     b.rows(approvalRules, [
       { id: m.id('approval_rule', 'ADJ:up_to'), tenantId: m.tenantId, docType: 'ADJ', name: `Up to ₹${t}: approved on submit (the current app's adjustment approval threshold)`, minAmount: null, maxAmount: dec(above, 2), steps: [], status: 1 },
       { id: m.id('approval_rule', 'ADJ:above'), tenantId: m.tenantId, docType: 'ADJ', name: `Above ₹${t}: approved by stockAdjustment_approve (the current app's adjustment approval threshold)`, minAmount: dec(above, 2), maxAmount: null, steps: [{ label: 'Approve', permission: 'stockAdjustment_approve' }], status: 1 },
+      // The same for the Stock Entry (0231: the adjustment's increases and decreases are Material Receipts and Issues)
+      { id: m.id('approval_rule', 'STE:up_to'), tenantId: m.tenantId, docType: 'STE', name: `Up to ₹${t}: approved on submit (the current app's adjustment approval threshold)`, minAmount: null, maxAmount: dec(above, 2), steps: [], status: 1 },
+      { id: m.id('approval_rule', 'STE:above'), tenantId: m.tenantId, docType: 'STE', name: `Above ₹${t}: approved by stockEntry_approve (the current app's adjustment approval threshold)`, minAmount: dec(above, 2), maxAmount: null, steps: [{ label: 'Approve', permission: 'stockEntry_approve' }], status: 1 },
     ]);
     b.note(`Stock adjustments above ₹${t} need approval (setting adjustment_approval_threshold${setting(m, 'adjustment_approval_threshold') === undefined ? ' not set: the current app\'s default' : ''})`);
+    // The reasons the moved documents keep by id (an MR's purpose, a GRN QC's reject, an adjustment's): their starting lists
+    const starting = startingReasonRows(m);
+    b.rows(reasons, starting);
+    b.note(`${starting.length} reasons (${MOVED_REASON_KINDS.join(', ')}): the platform's starting lists, which the moved documents name by code`);
     return b.build();
   },
 };

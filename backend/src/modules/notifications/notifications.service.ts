@@ -1,7 +1,8 @@
 import { Injectable } from '@nestjs/common';
 import { and, desc, eq, inArray, isNull, or, sql } from 'drizzle-orm';
+import { qualified } from '../../db/sql-helpers';
 import { paged, parsePaging } from '../../common/paging';
-import { Principal } from '../../core/authz/authz';
+import { Principal, scopesFor } from '../../core/authz/authz';
 import { DomainError } from '../../core/domain-error';
 import { EventDispatcher, StoredEvent } from '../../core/events/event-dispatcher';
 import { Ctx } from '../../db/db.service';
@@ -12,13 +13,16 @@ import { KINDS, NotificationRule, Recipient, RULES } from './domain/notification
 
 const ACTIVE = 1;
 
+/** Everyone's notifications and the ones addressed to no one (owner 2026-11-30: a right, was the Super Admin's) */
+export const NOTIFICATION_READ_ALL = 'notification_read_all';
+
 /**
  * The in-app inbox (the current app's Notifications): written only by the handlers of business events (each runs
- * once per event, in the event's transaction) and by "mark read". Everyone reads and marks their own; a Super Admin,
- * as in the current app, sees everyone's (the unaddressed ones too), may narrow it to one user's (the current app's
- * user filter) and marks read one they see. A Super Admin's own are theirs and the ones addressed to the Super Admins
- * (nobody named): their unread badge counts those, and their "mark all read" marks those (owner decisions 2026-10-30
- * and 2026-10-31); never another user's. Reading never writes.
+ * once per event, in the event's transaction) and by "mark read". Everyone reads and marks their own; a holder of
+ * notification_read_all for the whole tenant (every Super Admin holds it) sees everyone's (the unaddressed ones too),
+ * may narrow it to one user's (the current app's user filter) and marks read one they see. Their own are theirs and
+ * the ones addressed to no one: their unread badge counts those, and their "mark all read" marks those (owner
+ * decisions 2026-10-30 and 2026-10-31); never another user's. Reading never writes.
  */
 @Injectable()
 export class NotificationsService {
@@ -80,17 +84,22 @@ export class NotificationsService {
     }))).onConflictDoNothing();
   }
 
-  /** The rows a user sees and may mark read one at a time: their own; a Super Admin everyone's (the current app's view) */
+  /** Holds notification_read_all for the whole tenant (a notification belongs to no company or plant) */
+  private readsAll(who: Principal): boolean {
+    return scopesFor(who, NOTIFICATION_READ_ALL) === 'all';
+  }
+
+  /** The rows a user sees and may mark read one at a time: their own; with notification_read_all everyone's */
   private visible(who: Principal) {
-    return who.superAdmin ? undefined : eq(notifications.userId, who.userId);
+    return this.readsAll(who) ? undefined : eq(notifications.userId, who.userId);
   }
 
   /**
-   * The caller's own: addressed to them; a Super Admin's also the ones addressed to the Super Admins (nobody named,
-   * owner decision 2026-10-31), never another user's
+   * The caller's own: addressed to them; with notification_read_all also the ones addressed to no one (owner decision
+   * 2026-10-31), never another user's
    */
   private own(who: Principal) {
-    return who.superAdmin ? or(eq(notifications.userId, who.userId), isNull(notifications.userId)) : eq(notifications.userId, who.userId);
+    return this.readsAll(who) ? or(eq(notifications.userId, who.userId), isNull(notifications.userId)) : eq(notifications.userId, who.userId);
   }
 
   /**
@@ -102,7 +111,7 @@ export class NotificationsService {
     const asked = query.userId || query.userFilter;
     const userId = asked ? idOf(asked, 'user') : undefined;
     const others = (userId && userId !== who.userId) || query.all === 'true';
-    if (others && !who.superAdmin) throw new DomainError('Only a Super Admin sees other users\' notifications', 403);
+    if (others && !this.readsAll(who)) throw new DomainError(`Other users' notifications need the right to see everyone's notifications (${NOTIFICATION_READ_ALL})`, 403);
     if (query.type && !(KINDS as readonly string[]).includes(query.type)) throw new DomainError(`The type is one of: ${KINDS.join(', ')}`, 422);
     const where = and(
       userId ? eq(notifications.userId, userId) : query.all === 'true' ? undefined : this.visible(who),
@@ -115,7 +124,7 @@ export class NotificationsService {
       recipientUserId: notifications.userId, recipientName: users.name, createdAt: notifications.createdAt, eventType: notifications.eventType,
       docType: notifications.docType, docId: notifications.docId, number: notifications.docNumber,
       // An ArtWork's product (the current app's list shows it): its order's
-      productName: sql<string | null>`case when ${notifications.docType} = 'AW' then (select p.name from artworks a join orders_received o on o.id = a.order_id join products p on p.id = o.product_id where a.id = ${notifications.docId}) end`,
+      productName: sql<string | null>`case when ${notifications.docType} = 'AW' then (select p.name from artworks a join orders_received o on o.id = a.order_id join products p on p.id = o.product_id where a.id = ${qualified(notifications.docId)}) end`,
     }).from(notifications).leftJoin(users, eq(users.id, notifications.userId)).where(where)
       .orderBy(desc(notifications.createdAt), desc(notifications.id)).limit(paging.limit).offset(paging.offset);
     const [{ total }] = await ctx.tx.select({ total: sql<number>`count(*)::int` }).from(notifications).where(where);

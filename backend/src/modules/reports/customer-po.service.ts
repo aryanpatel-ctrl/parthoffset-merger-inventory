@@ -1,4 +1,5 @@
 import { Injectable } from '@nestjs/common';
+import { cpoStatusWord } from '../sales/domain/holds';
 import { sortSql } from '../../common/list-sort';
 import { sql } from 'drizzle-orm';
 import { likeText } from '../../common/like';
@@ -6,9 +7,13 @@ import { DataScope, inScope } from '../../core/authz/data-scope';
 import { Ctx } from '../../db/db.service';
 import { ProductProgressService } from './product-progress.service';
 
-/** status: received (to accept), accepted, cancelled; none: every PO with something live (as before) */
+/**
+ * status (ERPNext's Sales Order words on screen, owner 2026-12-01): received (Draft: to accept), accepted (To Deliver),
+ * completed, closed, on_hold (On Hold), cancelled; none: every PO with something live (as before)
+ */
 export interface CustomerPoQuery { q?: string; page?: number; limit?: number; status?: string; sort?: string }
-export const CPO_TABS = ['received', 'accepted', 'cancelled'] as const;
+export const CPO_TABS = ['received', 'accepted', 'completed', 'on_hold', 'closed', 'cancelled'] as const;
+const STATUS_TABS = ['received', 'accepted', 'completed', 'closed'];
 
 /**
  * The Customer POs list: each PO with its lines and their Orders, for reading. One PO can hold many products and artworks,
@@ -27,7 +32,10 @@ export class CustomerPoService {
   private statusWhere(status?: string) {
     const live = sql`d.status <> 'cancelled' and exists (select 1 from customer_po_lines l left join documents od on od.id = l.order_id where l.po_id = cp.id and (l.order_id is null or od.status <> 'cancelled'))`;
     if (status === 'cancelled') return sql`d.status = 'cancelled'`;
-    if (status === 'received' || status === 'accepted') return sql`d.status = ${status} and ${live}`;
+    // A held one is On Hold, not Draft or To Deliver (ERPNext: one status)
+    if (status === 'received' || status === 'accepted') return sql`d.status = ${status} and cp.held_at is null and ${live}`;
+    if (status && STATUS_TABS.includes(status)) return sql`d.status = ${status} and ${live}`;
+    if (status === 'on_hold') return sql`cp.held_at is not null and d.status in ('received', 'accepted') and ${live}`;
     return live;
   }
 
@@ -58,8 +66,9 @@ export class CustomerPoService {
     const totalRes = await ctx.tx.execute<{ n: number }>(sql`select count(*)::int as n from ${from} where ${live} and ${allowed} ${found}`);
     const total = totalRes.rows[0].n;
     const pagination = { total, page, limit, totalPages: Math.ceil(total / limit) };
-    const heads = await ctx.tx.execute<{ id: string; number: string; status: string; client_id: string; client_name: string; po_no: string; po_date: string | null; requested_delivery: string | null }>(sql`
-      select cp.id, d.number, d.status, cp.client_id, c.name as client_name, cp.po_no, cp.po_date::text as po_date, cp.requested_delivery::text as requested_delivery
+    const heads = await ctx.tx.execute<{ id: string; number: string; status: string; client_id: string; client_name: string; po_no: string; po_date: string | null; requested_delivery: string | null; per_delivered: string; held_at: Date | null; hold_reason: string | null }>(sql`
+      select cp.id, d.number, d.status, cp.client_id, c.name as client_name, cp.po_no, cp.po_date::text as po_date, cp.requested_delivery::text as requested_delivery,
+        cp.per_delivered, cp.held_at, cp.hold_reason
       from ${from} where ${live} and ${allowed} ${found} order by ${sortSql(query.sort, { number: sql`d.number`, client: sql`c.name`, poNo: sql`cp.po_no`, poDate: sql`cp.po_date`, status: sql`d.status`, delivery: sql`cp.requested_delivery` }, [sql`cp.created_at desc`, sql`d.number desc`])}
       limit ${limit} offset ${(page - 1) * limit}`);
     if (!heads.rows.length) return { data: [], pagination };
@@ -86,7 +95,7 @@ export class CustomerPoService {
       const counted = lines.filter((l) => l.status !== 'cancelled');
       const dates = [...new Set([h.po_date, ...counted.map((l) => l.poDate)].filter((d): d is string => !!d))].sort();
       return {
-        id: h.id, number: h.number, status: h.status, clientId: h.client_id, clientName: h.client_name, poNo: h.po_no, poDate: h.po_date ?? dates[0] ?? null, datesDiffer: dates.length > 1, requestedDelivery: h.requested_delivery,
+        id: h.id, number: h.number, status: h.status, statusWord: cpoStatusWord(h.status, h.held_at), perDelivered: Number(h.per_delivered), onHold: !!h.held_at, heldAt: h.held_at, holdReason: h.hold_reason, clientId: h.client_id, clientName: h.client_name, poNo: h.po_no, poDate: h.po_date ?? dates[0] ?? null, datesDiffer: dates.length > 1, requestedDelivery: h.requested_delivery,
         products: counted.length, totalQuantity: counted.reduce((t, l) => t + l.quantity, 0), totalValue: Math.round(counted.reduce((t, l) => t + (l.value ?? 0), 0) * 100) / 100, unpriced: counted.filter((l) => l.value === null).length,
         firstDueOn: counted.map((l) => l.dueOn ?? l.deliveryDate ?? h.requested_delivery).filter((d): d is string => !!d).sort()[0] ?? h.requested_delivery ?? null, orders: lines,
       };

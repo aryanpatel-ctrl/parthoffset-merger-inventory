@@ -97,11 +97,11 @@ test("a ready job is submitted to production, stopped, opened again and taken ba
   await expect(page.getByTestId("job-steps")).toHaveAttribute("data-step", "2");
   await expect(page.getByRole("button", { name: "View Sent for material issue" })).toHaveCount(0);
 
-  // The list again: open, under Open; the Submitted tab leaves it out
+  // The list again: open, under Open; the Not started tab leaves it out
   await page.goto("/admin/manufacturing/jobs");
   await page.getByTestId("jobs-tabs").getByRole("button", { name: "Open" }).click();
   await expect(jobRow(page, job)).toContainText("Open", { timeout: 30_000 });
-  await page.getByTestId("jobs-tabs").getByRole("button", { name: "Submitted" }).click();
+  await page.getByTestId("jobs-tabs").getByRole("button", { name: "Not started" }).click();
   await expect(jobRow(page, job)).toHaveCount(0, { timeout: 30_000 });
 });
 
@@ -941,18 +941,14 @@ test("A job's Pick List (ERPNext: Pick List): reached from its draft Material Is
   await api.post(`/production-jobs/${job.id}/submit`, { reason: "the client takes what comes" });
   await page.goto(`/admin/manufacturing/jobs/edit/${job.id}`);
   await expect(status(page)).toHaveText("Not started", { timeout: 30_000 });
-  // Its draft Material Issue (made by Send for material issue): Actions › Pick List
+  // Its draft Material Issue (made by Send for material issue): Connections › Pick List
   await page.goto("/admin/manufacturing/issue-material");
   await issueRow(page, job).getByRole("button", { name: "Actions" }).click();
   await page.getByRole("button", { name: "View" }).click();
   await expect(page).toHaveURL(/\/admin\/inventory\/material-issue\/[0-9a-f]{24}$/, { timeout: 30_000 });
   const draftUrl = page.url();
-  // The menu opened once the page's own buttons are ready (clicked again until it shows)
-  await expect(async () => {
-    if (!(await page.getByRole("menuitem", { name: "Pick List" }).isVisible())) await page.getByRole("button", { name: "Actions" }).click();
-    await expect(page.getByRole("menuitem", { name: "Pick List" })).toBeVisible({ timeout: 2_000 });
-  }).toPass({ timeout: 30_000 });
-  await page.getByRole("menuitem", { name: "Pick List" }).click();
+  // A page link: in the connections panel (no menu of page links)
+  await page.getByRole("link", { name: "Where to pick each material" }).click({ timeout: 30_000 });
   await expect(page).toHaveURL(new RegExp(`/manufacturing/jobs/${job.id}/pick-list$`));
   await expect(page.getByTestId("pick-walk")).toContainText("Art Card", { timeout: 30_000 });
   await expect(page.getByTestId("pick-headline")).toContainText(/pick/);
@@ -969,7 +965,7 @@ test("A job's Pick List (ERPNext: Pick List): reached from its draft Material Is
 
   // The jobs list says what each job produced: nothing yet
   await page.goto("/admin/manufacturing/jobs");
-  await page.getByTestId("jobs-tabs").getByRole("button", { name: "Submitted" }).click();
+  await page.getByTestId("jobs-tabs").getByRole("button", { name: "Not started" }).click();
   await expect(jobRow(page, job)).toBeVisible({ timeout: 30_000 });
 });
 
@@ -984,7 +980,7 @@ test("Work Orders, as the Job Sheet list: search, a tab per status, a column sor
   await expect(jobRow(page, job)).toBeVisible({ timeout: 30_000 });
   // Its status's tab shows it, another's does not; no status dropdown
   await expect(page.getByTestId("jobs-status-select")).toHaveCount(0);
-  for (const name of ["All", "Open", "Submitted", "In process", "Stopped", "Completed", "Closed", "Cancelled"]) await expect(page.getByTestId("jobs-tabs").getByRole("button", { name, exact: true })).toBeVisible();
+  for (const name of ["All", "Open", "Not started", "In process", "Stopped", "Completed", "Closed", "Cancelled"]) await expect(page.getByTestId("jobs-tabs").getByRole("button", { name, exact: true })).toBeVisible();
   await page.getByTestId("jobs-tabs").getByRole("button", { name: "Completed" }).click();
   await expect(jobRow(page, job)).toHaveCount(0, { timeout: 30_000 });
   await page.getByTestId("jobs-tabs").getByRole("button", { name: "Open" }).click();

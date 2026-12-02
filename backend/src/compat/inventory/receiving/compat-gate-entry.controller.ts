@@ -12,6 +12,8 @@ import { PoService } from '../../../modules/purchasing/po.service';
 import { scopeOfAny } from '../../../core/authz/data-scope';
 import { CompatController, CompatError, oldOk, OldStatus } from '../../compat-http';
 import { mongoIds } from '../../compat-shapes';
+import { oldPoStatus } from '../po/old-po';
+import { mergedPo, oldGrnStatus } from './old-receiving';
 import { dayOf, defaultOrg, idIn, L, pageOf, people, person, read, refId, run, supplierRefs } from '../shared';
 
 const READ = 'grn_read';
@@ -51,11 +53,13 @@ export class CompatGateEntryController {
     return {
       _id: L(e.id), id: L(e.id), gateEntryNumber: e.number, entryStatus: e.status, unordered: e.unordered,
       supplier: s ? { _id: s._id, supplierName: s.supplierName } : null, supplierName: e.supplierName, supplierSnapshot: e.supplierSnapshot,
-      purchaseOrder: e.poId ? { _id: L(e.poId), poNumber: e.poNumber, poStatus: e.poStatus } : null,
+      purchaseOrder: e.poId ? { _id: L(e.poId), poNumber: e.poNumber, poStatus: e.poStatus ? oldPoStatus(e.poStatus) : null } : null,
+      // Every PO on the lorry (report 2026-12-01 item 18): the first is purchaseOrder
+      purchaseOrders: e.poIds.map((pid, i) => ({ _id: L(pid), poNumber: e.poNumbers[i] ?? null })),
       gateInAt: e.gateInAt, vehicleNumber: e.vehicleNo, driverName: e.driverName, driverPhone: e.driverPhone, transporterName: e.transporterName, lrNumber: e.lrNo,
       challanNumber: e.challanNo, challanDate: e.challanDate, supplierInvoiceNo: e.supplierInvoiceNo, supplierInvoiceDate: e.supplierInvoiceDate, numberOfPackages: e.packages,
       items: e.lines.map((l) => ({ _id: L(l.id), poItemId: l.poLineId ? L(l.poLineId) : null, itemName: l.itemName, unit: l.uom, challanQty: l.challanQuantity })),
-      grn: e.grnId ? { _id: L(e.grnId), grnNumber: e.grnNumber, grnStatus: e.grnStatus } : null,
+      grn: e.grnId ? { _id: L(e.grnId), grnNumber: e.grnNumber, grnStatus: e.grnStatus ? oldGrnStatus(e.grnStatus) : null } : null,
       returnReason: e.returnReason, returnedAt: e.returnedAt, returnedBy: person(who, e.returnedBy), remarks: e.remarks, status: 1, stranded: e.stranded,
       createdBy: person(who, e.createdBy), createdAt: e.createdAt, updatedAt: e.updatedAt, __v: versionOf(e.updatedAt),
     };
@@ -65,6 +69,8 @@ export class CompatGateEntryController {
   private async input(ctx: Ctx, b: Body, current?: Entry): Promise<GateEntryInput> {
     const out: GateEntryInput = {};
     if (has(b, 'purchaseOrder')) out.poId = refId(b.purchaseOrder) ? await idIn(ctx.tx, purchaseOrders, b.purchaseOrder, 'Purchase order not found') : null;
+    // More POs of the supplier on the same lorry (Get items from POs): purchaseOrders [ids]
+    if (Array.isArray(b.purchaseOrders)) out.poIds = await Promise.all((b.purchaseOrders as unknown[]).filter((x) => refId(x)).map((x) => idIn(ctx.tx, purchaseOrders, x, 'Purchase order not found')));
     if (refId(b.supplier)) out.supplierId = await idIn(ctx.tx, suppliers, b.supplier, 'Supplier not found');
     if (has(b, 'supplierName')) out.supplierName = text(b.supplierName);
     if (has(b, 'gateInAt') && b.gateInAt) out.gateInAt = String(b.gateInAt);
@@ -76,7 +82,8 @@ export class CompatGateEntryController {
     if (has(b, 'numberOfPackages')) out.packages = b.numberOfPackages === '' || b.numberOfPackages === null || b.numberOfPackages === undefined ? null : Number(b.numberOfPackages);
     if (Array.isArray(b.items)) {
       const poId = out.poId !== undefined ? out.poId : current?.poId ?? null;
-      out.lines = this.lines(poId ? await this.pos.get(ctx, poId) : null, b.items as OldLine[]);
+      const ids = poId ? [poId, ...(out.poIds ?? (current?.poId === poId ? current.poIds : []))] : [];
+      out.lines = this.lines(ids.length ? mergedPo(await Promise.all([...new Set(ids)].map((x) => this.pos.get(ctx, x)))) : null, b.items as OldLine[]);
     }
     return out;
   }
@@ -158,8 +165,9 @@ export class CompatGateEntryController {
     return oldOk('Linked to the purchase order', await run(this.db, who, async (ctx) => {
       const gateId = await idIn(ctx.tx, gateEntries, id, 'Gate entry not found');
       const poId = await idIn(ctx.tx, purchaseOrders, body?.purchaseOrder, 'Purchase order not found');
-      const lines = Array.isArray(body?.items) ? this.lines(await this.pos.get(ctx, poId), body.items as OldLine[]) : undefined;
-      return mongoIds(await this.old(ctx, await this.wrap(this.gates.linkPo(ctx, gateId, { poId, lines }, who))));
+      const poIds = Array.isArray(body?.purchaseOrders) ? await Promise.all((body.purchaseOrders as unknown[]).filter((x) => refId(x)).map((x) => idIn(ctx.tx, purchaseOrders, x, 'Purchase order not found'))) : [];
+      const lines = Array.isArray(body?.items) ? this.lines(mergedPo(await Promise.all([...new Set([poId, ...poIds])].map((x) => this.pos.get(ctx, x)))), body.items as OldLine[]) : undefined;
+      return mongoIds(await this.old(ctx, await this.wrap(this.gates.linkPo(ctx, gateId, { poId, poIds, lines }, who))));
     }));
   }
 

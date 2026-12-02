@@ -37,7 +37,8 @@ export default function SobApprovalPanel({ sobId, isReadOnly = false, onDecided 
     setBusy(true);
     try {
       await apiClient.post(`${path}/decide`, { decision, comment });
-      showSuccess("Saved", decision === "approve" ? "SOB approved" : "SOB sent back");
+      if (decision === "approve") showSuccess("Approved", "The SOB is approved");
+      else showSuccess("Sent back", "The SOB is pending again with your reason");
       await onDecided?.();
       await load();
     } catch (err) {
@@ -47,8 +48,24 @@ export default function SobApprovalPanel({ sobId, isReadOnly = false, onDecided 
     }
   };
 
-  if (!state || (!state.revisions.length && !state.waiting && !state.lastReason)) return null;
+  // Taken back while it waits, to change it (its status back to pending)
+  const takeBack = async () => {
+    setBusy(true);
+    try {
+      await apiClient.patch(path, { salesOrderBookingStatus: "pending" });
+      showSuccess("Taken back", "The SOB is pending again: change it and complete it again");
+      await onDecided?.();
+      await load();
+    } catch (err) {
+      showError("Not taken back", err.response?.data?.message || err.message || "Could not take the SOB back");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  if (!state || (!state.revisions.length && !state.waiting && !state.lastReason && state.status !== "pending_approval")) return null;
   const { waiting } = state;
+  const mayTakeBack = state.status === "pending_approval" && hasPermission("salesOrderBooking_update") && !isReadOnly && !rejecting;
   return (
     <Box w="100%" borderWidth="1px" borderRadius="md" p={2} mb={3} data-testid="sob-approval">
       <VStack alignItems="flex-start" spacing={1}>
@@ -63,6 +80,9 @@ export default function SobApprovalPanel({ sobId, isReadOnly = false, onDecided 
             <CustomButton style={small} isLoading={busy} onClick={() => decide("approve")}>Approve</CustomButton>
             <CustomButton variant="outline" style={small} isDisabled={busy} onClick={() => setRejecting(true)}>Reject</CustomButton>
           </HStack>
+        )}
+        {mayTakeBack && !waiting?.mayDecide && (
+          <CustomButton variant="outline" style={small} isLoading={busy} onClick={takeBack}>Take back</CustomButton>
         )}
         {rejecting && (
           <VStack w="100%" alignItems="flex-start" spacing={1}>

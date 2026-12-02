@@ -1,5 +1,5 @@
 import { sql } from 'drizzle-orm';
-import { bigint, foreignKey, index, integer, jsonb, pgTable, primaryKey, text, timestamp, uniqueIndex, uuid } from 'drizzle-orm/pg-core';
+import { bigint, foreignKey, index, integer, jsonb, pgTable, primaryKey, text, timestamp, unique, uniqueIndex, uuid } from 'drizzle-orm/pg-core';
 import { tenants } from './core';
 import { companies, plants } from './org';
 
@@ -24,15 +24,21 @@ export const outboxEvents = pgTable('outbox_events', {
   lastError: text('last_error'),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
   processedAt: timestamp('processed_at', { withTimezone: true }),
-}, (t) => [index('outbox_events_due').on(t.tenantId, t.status, t.runAfter)]);
+}, (t) => [
+  index('outbox_events_due').on(t.tenantId, t.status, t.runAfter),
+  unique('outbox_events_tenant_id').on(t.tenantId, t.id),
+]);
 
 /** A handler that has run for an event (it never runs twice for the same event) */
 export const eventHandlerRuns = pgTable('event_handler_runs', {
   tenantId: uuid('tenant_id').notNull().references(() => tenants.id),
-  eventId: uuid('event_id').notNull().references(() => outboxEvents.id),
+  eventId: uuid('event_id').notNull(),
   handler: text('handler').notNull(),
   at: timestamp('at', { withTimezone: true }).notNull().defaultNow(),
-}, (t) => [primaryKey({ columns: [t.eventId, t.handler] })]);
+}, (t) => [
+  primaryKey({ columns: [t.eventId, t.handler] }),
+  foreignKey({ name: 'event_handler_runs_event_fk', columns: [t.tenantId, t.eventId], foreignColumns: [outboxEvents.tenantId, outboxEvents.id] }),
+]);
 
 /**
  * Settings (SAP: customizing; Dynamics 365: parameters) for the whole tenant, one company or one plant. The most

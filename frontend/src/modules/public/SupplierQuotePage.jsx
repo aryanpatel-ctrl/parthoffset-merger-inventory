@@ -12,17 +12,7 @@ import {
   Table, Tbody, Td, Text, Textarea, Th, Thead, Tr, VStack,
 } from "@chakra-ui/react";
 import logo from "../../assets/logo.svg";
-
-// The server's own origin (the screens' API address is …/compat/admin on it); opened from another address (the ngrok
-// link on a supplier's phone) during development, the screens' own address, which passes /api/public on to it
-const API = (() => {
-  try {
-    const api = new URL(import.meta.env.VITE_SERVER_URL);
-    return import.meta.env.DEV && window.location.hostname !== api.hostname ? "" : api.origin;
-  } catch {
-    return "";
-  }
-})();
+import { PUBLIC_SERVER_ORIGIN as API } from "../../config/constants";
 const money = (n) => `₹${Number(n || 0).toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 const qty = (n) => Number(n || 0).toLocaleString("en-IN", { maximumFractionDigits: 3 });
 const day = (iso) => (iso ? new Date(`${String(iso).slice(0, 10)}T00:00:00`).toLocaleDateString("en-GB", { day: "2-digit", month: "short", year: "numeric" }) : "-");

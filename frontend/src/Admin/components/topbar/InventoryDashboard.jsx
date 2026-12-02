@@ -120,7 +120,7 @@ export default function InventoryDashboard() {
   // Review is the approvers' page (route permission materialRequisition_approve)
   const mrApprovalsUrl = hasPermission("materialRequisition_approve") ? REVIEW_URL : "/admin/inventory/material-requisition";
   // Low stock is the MR page's Low stock list (owner 2026-11-11), bought by an MR for stock; who may not read stock sees the count
-  const openLowStock = hasPermission("stock_read") ? () => navigate("/admin/inventory/material-requisition?view=low") : null;
+  const openLowStock = hasPermission("inventoryStock_read") ? () => navigate("/admin/inventory/material-requisition?view=low") : null;
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
   const [dashboardData, setDashboardData] = useState(null);

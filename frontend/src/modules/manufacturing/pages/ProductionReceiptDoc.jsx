@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { Link as RouterLink, useNavigate, useParams } from "react-router-dom";
 import { Helmet } from "react-helmet";
-import { Box, Link, Text } from "@chakra-ui/react";
+import { Box, Flex, Link, Text } from "@chakra-ui/react";
 import apiClient from "../../../api/client";
 import { usePermission } from "../../../hooks/usePermission";
 import { ReasonDialog } from "../../../shared/doc";
@@ -9,10 +9,11 @@ import DocLoading from "../../../shared/doc/DocLoading";
 import DocNotFound from "../../../shared/doc/DocNotFound";
 import { useDocAction, useFlowDoc } from "../../../shared/doc/useFlowDoc";
 import { formatDate, formatNumber } from "../../../shared/doc/format.js";
-import { ErpCard, ErpFields, ErpGrid, ErpHeadline, ErpPageHead, ErpSection, IndicatorPill } from "../../../shared/erp";
+import { ErpCard, ErpFields, ErpGrid, ErpHeadline, ErpPageHead, ErpSection, ErpSidebar, IndicatorPill } from "../../../shared/erp";
 import { useDocTrail } from "../../order/components/DocTrail";
 import QualityCheckDialog from "../components/QualityCheckDialog";
 import { DocSteps, useEditing } from "../components/JobSheetParts";
+import ReceiptDraft from "../components/ReceiptDraft";
 
 /** A plain link to another document's page */
 const DocLink = ({ to, children, testId }) => <Link as={RouterLink} to={to} color="fg.link" data-testid={testId}>{children}</Link>;
@@ -38,13 +39,17 @@ export default function ProductionReceiptDoc() {
   const [inspecting, setInspecting] = useState(false);
   if (failed) return <DocNotFound name="Production Receipt" backTo="/admin/manufacturing/receipts" backLabel="Back to Production Receipts" error={failed} onRetry={reload} />;
   if (!prd) return <DocLoading name="Production Receipt" />;
+  // A draft (owner 2026-12-02): nothing has moved yet; its own page, Submit posts it
+  if (prd.draft) return <ReceiptDraft prd={prd} id={id} editing={editing} />;
   const jobId = prd.job._id ?? prd.job.id;
   const checkId = prd.check?._id ?? prd.check?.id;
   const cancelled = prd.status === "cancelled";
   const pieces = prd.cost?.pieces ?? (prd.lines ?? []).reduce((t, l) => t + Number(l.quantity || 0), 0);
   const scrapKg = prd.cost?.scrapKg ?? 0;
+  // The job's last receipt with nothing more in it: nothing to inspect, and no category skipped anything
+  const nothingIn = !prd.check && !(pieces > 0);
   // Its category skips QC: nothing of it waits for a check, and none was made
-  const skipsQc = !prd.check && !(prd.awaitingQc > 0);
+  const skipsQc = !nothingIn && !prd.check && !(prd.awaitingQc > 0);
   const mayUpdate = hasPermission("jobcardgenerate_update");
   // Its QC is decided with its own right (owner 2026-11-22: the one who makes the pieces is not the one who passes them)
   const mayInspect = hasPermission("fgQc_decide");
@@ -52,7 +57,8 @@ export default function ProductionReceiptDoc() {
   const mayEdit = (mayUpdate || mayInspect) && !cancelled && !prd.check;
   const mayChange = editing && mayUpdate;
   const cancel = async (reason) => {
-    await act(() => apiClient.post(`/production-jobs/receipts/${id}/cancel`, { reason }), `${prd.number} is cancelled`, "Not cancelled", { rethrow: true });
+    // With the version this page loaded: a receipt someone else changed since is refused (Reload), not cancelled blind
+    await act(() => apiClient.post(`/production-jobs/receipts/${id}/cancel`, { reason, __v: prd.__v }), `${prd.number} is cancelled`, "Not cancelled", { rethrow: true });
     setCancelling(false);
   };
   const decide = async (body) => {
@@ -60,14 +66,14 @@ export default function ProductionReceiptDoc() {
     if (done) setInspecting(false);
   };
   // Its next step (owner 2026-11-17: the one button on top while its pieces wait for their check)
-  const primary = editing && mayInspect && !cancelled && !prd.check && !skipsQc ? { label: "Quality Check", onClick: () => setInspecting(true) } : undefined;
+  const primary = editing && mayInspect && !cancelled && !prd.check && !skipsQc && !nothingIn ? { label: "Quality Check", onClick: () => setInspecting(true) } : undefined;
   const statusMenu = mayChange ? [{ label: "Cancel…", danger: true, hidden: cancelled || !!prd.check, onClick: () => setCancelling(true) }] : [];
 
   const gone = cancelled ? cancelledIn(trail) : null;
   const steps = cancelled
     ? [{ step: 1, label: "Received", status: "posted" }, { step: 2, label: "Cancelled", status: "cancelled" }]
-    : [{ step: 1, label: "Received", status: "posted" }, { step: 2, label: skipsQc ? "Usable (no QC)" : "Inspected", status: "inspected" }];
-  const current = cancelled || prd.check || skipsQc ? 2 : 1;
+    : [{ step: 1, label: "Received", status: "posted" }, { step: 2, label: nothingIn ? "Nothing to inspect" : skipsQc ? "Usable (no QC)" : "Inspected", status: "inspected" }];
+  const current = cancelled || prd.check || skipsQc || nothingIn ? 2 : 1;
   const info = {
     1: (
       <Box data-testid="prd-step-received">
@@ -84,6 +90,10 @@ export default function ProductionReceiptDoc() {
       <Box data-testid="prd-step-inspected">
         <Text fontSize="sm" color="fg.muted">Inspected on <DocLink to={`/admin/manufacturing/quality/${checkId}`}>{prd.check.number}</DocLink>: its accepted pieces are usable, its rejected ones in quarantine.</Text>
       </Box>
+    ) : nothingIn ? (
+      <Box data-testid="prd-step-inspected">
+        <Text fontSize="sm" color="fg.muted">The job's last receipt: nothing more came in, so there is nothing to inspect.</Text>
+      </Box>
     ) : skipsQc ? (
       <Box data-testid="prd-step-inspected">
         <Text fontSize="sm" color="fg.muted">Its category skips QC: its pieces went straight to usable stock.</Text>
@@ -93,6 +103,7 @@ export default function ProductionReceiptDoc() {
 
   const headline = cancelled ? { color: "red", text: "Cancelled: its postings are reversed." }
     : prd.check ? { color: "green", text: `Inspected on ${prd.check.number}.` }
+      : nothingIn ? { color: "gray", text: "The job's last receipt: nothing more came in." }
       : skipsQc ? { color: "green", text: "Usable: its category skips QC." }
         : { color: "blue", text: `${formatNumber(prd.awaitingQc)} pieces wait for their quality check.` };
 
@@ -108,7 +119,8 @@ export default function ProductionReceiptDoc() {
         menus={editing ? [{ label: "Status", items: statusMenu }] : []}
         busy={busy}
       />
-      <Box px={{ base: 3, md: 5 }} py={4} maxW="1200px">
+      <Flex px={{ base: 3, md: 5 }} py={4} gap={5} direction={{ base: "column", lg: "row" }} align="flex-start">
+      <Box flex="1" minW={0} maxW="1200px">
         <ErpCard mb={4} p={{ base: 3, md: 5 }}>
           <DocSteps steps={steps} current={current} info={info} testId="prd-steps" stopped={cancelled} />
           <Box mt={4}><ErpHeadline color={headline.color} testId="prd-headline">{headline.text}</ErpHeadline></Box>
@@ -125,7 +137,7 @@ export default function ProductionReceiptDoc() {
               [
                 { label: "Pieces", value: formatNumber(pieces), testId: "prd-pieces" },
                 { label: "Scrap", value: scrapKg > 0 ? `${formatNumber(scrapKg)} Kg` : null, testId: "prd-scrap" },
-                { label: "Quality Check", value: prd.check ? <DocLink to={`/admin/manufacturing/quality/${checkId}`} testId="prd-check">{prd.check.number}</DocLink> : skipsQc ? "Its category skips QC" : cancelled ? null : `${formatNumber(prd.awaitingQc)} pieces wait for it` },
+                { label: "Quality Check", value: prd.check ? <DocLink to={`/admin/manufacturing/quality/${checkId}`} testId="prd-check">{prd.check.number}</DocLink> : skipsQc ? "Its category skips QC" : nothingIn ? "Nothing to inspect" : cancelled ? null : `${formatNumber(prd.awaitingQc)} pieces wait for it` },
                 { label: "Note", value: prd.note },
               ],
             ]} />
@@ -138,6 +150,13 @@ export default function ProductionReceiptDoc() {
           </ErpSection>
         </ErpCard>
       </Box>
+        {/* What it is linked to, on the right (the ERPNext look): its job, its quality check, its rework card */}
+        <ErpSidebar side="right" testId="prd-connections" groups={[
+          { label: "Work Order", items: [{ key: jobId, label: prd.job.number, to: `/admin/manufacturing/jobs/${jobId}` }] },
+          { label: "Quality Check", empty: skipsQc ? "Its category skips QC" : nothingIn || cancelled ? undefined : "Not inspected yet", items: prd.check ? [{ key: checkId, label: prd.check.number, to: `/admin/manufacturing/quality/${checkId}` }] : [] },
+          { label: "Rework card", items: prd.rework ? [{ key: prd.rework._id ?? prd.rework.id, label: prd.rework.number, to: `/admin/manufacturing/operation-cards/${prd.rework._id ?? prd.rework.id}` }] : [] },
+        ]} />
+      </Flex>
       <QualityCheckDialog isOpen={inspecting} onClose={() => setInspecting(false)} receiptId={id} onSave={decide} busy={busy} />
       <ReasonDialog isOpen={cancelling} title={`Cancel ${prd.number}?`} prompt="Its pieces leave the finished goods store and its material goes back into the job's work in process. Only the job's latest receipt, while its goods are untouched."
         placeholder="Why (e.g. cartons counted twice)" confirmLabel="Cancel receipt" colorScheme="red" closeLabel="Keep it" onConfirm={cancel} onClose={() => setCancelling(false)} />

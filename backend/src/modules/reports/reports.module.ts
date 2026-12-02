@@ -5,6 +5,7 @@ import { z } from 'zod';
 import { SettingsService } from '../../core/settings/settings.service';
 import { ProcessStepsModule } from '../process-steps/process-steps.module';
 import { ProductionModule } from '../production/production.module';
+import { StockModule } from '../stock/stock.module';
 import { CustomerPoService } from './customer-po.service';
 import { PendingQtyService } from './pending-qty.service';
 import { ProductProgressService } from './product-progress.service';
@@ -21,7 +22,7 @@ import { BatchTraceService } from './batch-trace.service';
  * Records is status=cancelled on each list.
  */
 @Module({
-  imports: [ProductionModule, ProcessStepsModule],
+  imports: [ProductionModule, ProcessStepsModule, StockModule],
   controllers: [ReportsController],
   providers: [CustomerPoService, PendingQtyService, ProductProgressService, StockReportsService, BatchTraceService],
   // The compatibility layer calls them too: its report routes (src/compat/admin) and the Job Sheet form's artwork

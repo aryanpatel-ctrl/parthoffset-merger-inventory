@@ -23,7 +23,7 @@ beforeAll(async () => {
   await owner.query(`truncate table ${(await owner.query(`select string_agg(quote_ident(tablename), ', ') as t from pg_tables where schemaname = 'public'`)).rows[0].t} restart identity cascade`);
   const [{ id: t }] = (await owner.query(`insert into tenants (code, name) values ('acme', 'Acme') returning id`)).rows;
   const hash = await bcrypt.hash('pw', 4);
-  const r = (await owner.query(`insert into roles (tenant_id, name) values ($1, 'Super Admin'), ($1, 'Store clerk') returning id`, [t])).rows;
+  const r = (await owner.query(`insert into roles (tenant_id, name, all_rights) values ($1, 'Super Admin', true), ($1, 'Store clerk', false) returning id`, [t])).rows;
   const u = (await owner.query(`insert into users (tenant_id, user_name, name, password_hash) values ($1, 'admin', 'Admin', $2), ($1, 'clerk', 'Clerk', $2) returning id`, [t, hash])).rows;
   await owner.query('insert into user_roles (tenant_id, user_id, role_id) values ($1, $2, $3), ($1, $4, $5)', [t, u[0].id, r[0].id, u[1].id, r[1].id]);
   const login = async (userName: string) => (await http().post('/admin/auth/login').send({ userName, password: 'pw' })).body.accessToken;
@@ -82,7 +82,7 @@ test('settings: read with settings_read (the current app\'s inventorySettings_re
 
 test("the forms' own settings (owner decision 2026-10-31): anyone signed in reads them, for a company or plant; every other setting needs settings_read", async () => {
   // A fixed list: a setting is opened by a decision, never by being defined
-  expect(FORM_SETTINGS).toEqual(['orders.max_days_back', 'orders.po_max_months_back', 'orders.default_days_to_deliver', 'orders.batch_validity_months', 'orders.batch_mfg_months_back', 'mr.advance_purchase_purpose_required', 'production.max_over_order', 'stock.open_months_back', 'stock.gst_input_credit', 'stock.value_includes_po_charges',
+  expect(FORM_SETTINGS).toEqual(['orders.max_days_back', 'orders.po_max_months_back', 'orders.default_days_to_deliver', 'orders.batch_validity_months', 'orders.batch_mfg_months_back', 'mr.advance_purchase_purpose_required', 'production.max_over_order', 'stock.stock_frozen_upto', 'stock.stock_frozen_upto_days', 'stock.gst_input_credit', 'stock.value_includes_po_charges',
     'receiving.over_receipt_percent', 'masters.time_zone']);
   const as = (token: string) => (path: string) => http().get(`/admin${path}`).set('Authorization', `Bearer ${token}`);
   const company = (await http().post('/admin/org/companies').set('Authorization', `Bearer ${admin}`).send({ code: 'BETA', name: 'Beta Boxes' })).body.data;
@@ -95,7 +95,7 @@ test("the forms' own settings (owner decision 2026-10-31): anyone signed in read
   expect([all.status, all.body.message, all.body.data]).toEqual([200, 'Form settings', {
     'orders.max_days_back': { value: 3, from: 'tenant' }, 'orders.po_max_months_back': { value: 3, from: 'default' }, 'orders.default_days_to_deliver': { value: 15, from: 'default' },
     'orders.batch_validity_months': { value: [12, 18, 24, 30, 36], from: 'default' }, 'orders.batch_mfg_months_back': { value: 3, from: 'default' }, 'mr.advance_purchase_purpose_required': { value: false, from: 'plant' }, 'production.max_over_order': { value: 5000, from: 'default' },
-    'stock.open_months_back': { value: 1, from: 'default' }, 'stock.gst_input_credit': { value: true, from: 'default' }, 'stock.value_includes_po_charges': { value: true, from: 'default' },
+    'stock.stock_frozen_upto': { value: null, from: 'default' }, 'stock.stock_frozen_upto_days': { value: 62, from: 'default' }, 'stock.gst_input_credit': { value: true, from: 'default' }, 'stock.value_includes_po_charges': { value: true, from: 'default' },
     'receiving.over_receipt_percent': { value: 0, from: 'default' }, 'masters.time_zone': { value: 'Asia/Kolkata', from: 'default' },
   }]);
   // The time zone (owner decision 2026-10-31): a tenant setting, read by anyone signed in, changed only with settings_manage

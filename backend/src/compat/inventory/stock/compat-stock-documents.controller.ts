@@ -1,15 +1,15 @@
 import { assertFresh, versionOf } from '../../compat-version';
 import { Body, Delete, Get, HttpCode, Param, Post, Put, Query } from '@nestjs/common';
-import { eq as idEq } from 'drizzle-orm';
+import { asc, eq as idEq, inArray } from 'drizzle-orm';
 import { roundTo } from '../../../common/numbers';
 import { parsePaging } from '../../../common/paging';
 import { assertCan, Principal } from '../../../core/authz/authz';
 import { DomainError } from '../../../core/domain-error';
 import type { Ctx } from '../../../db/db.service';
 import { DbService } from '../../../db/db.service';
-import { departments, documents, materialIssues, materialRequisitions, stockTransfers, storageLocations, users } from '../../../db/schema';
+import { departments, documents, materialIssues, materialRequisitions, mrLines, stockTransfers, storageLocations, users } from '../../../db/schema';
 import { Auth, RequirePermission } from '../../../modules/auth/auth.guard';
-import { UNITS } from '../../../modules/masters/domain/units';
+import { unitsOf } from '../../../modules/masters/unit-views';
 import { IssueLineInput, MaterialIssueService } from '../../../modules/stock/material-issue.service';
 import { MrService } from '../../../modules/stock/mr.service';
 import { StockTransferService, TransferLineInput } from '../../../modules/stock/stock-transfer.service';
@@ -47,8 +47,9 @@ const wrap = <T>(p: Promise<T>) => p.catch((e) => {
 export class CompatStockTransfersController {
   constructor(private readonly db: DbService, private readonly transfers: StockTransferService, private readonly view: StockViewService) {}
 
-  private async old(ctx: Ctx, t: Transfer) {
-    const who = await people(ctx, [t.createdBy, t.postedBy]);
+  /** who: the people a list page names, read once for the page (else this transfer's) */
+  private async old(ctx: Ctx, t: Transfer, named?: Awaited<ReturnType<typeof people>>) {
+    const who = named ?? await people(ctx, [t.createdBy, t.postedBy]);
     const loc = (l: Transfer['fromLocation']) => (l ? { _id: L(l.id), fullName: l.name, locationCode: l.code, locationType: LOCATION_TYPE_OF_KIND[l.kind] ?? l.kind } : null);
     const cancelled = t.status === 'cancelled';
     return {
@@ -98,8 +99,9 @@ export class CompatStockTransfersController {
   async list(@Auth() who: Principal, @Query() q: Record<string, string>) {
     return oldOk('Stock transfers', await read(this.db, who, async (ctx) => {
       const page = await pageOf({ page: q.page, limit: q.limit }, (p, limit) => this.transfers.list(ctx, { q: q.search || undefined, status: q.transferStatus || undefined, purpose: q.purpose || undefined }, scopeOfAny(who, [READ]), parsePaging({ page: p, limit })));
+      const named = await people(ctx, page.data.flatMap((t) => [t.createdBy, t.postedBy]));
       const data = [];
-      for (const t of page.data) data.push(await this.old(ctx, t));
+      for (const t of page.data) data.push(await this.old(ctx, t, named));
       return mongoIds({ data, pagination: { ...page.pagination, pages: page.pagination.totalPages } });
     }));
   }
@@ -172,18 +174,47 @@ export class CompatStockTransfersController {
  * mrItemId) with the quantity in the MR line's unit (the item's stock unit on the platform); returns name the slip's
  * line by its place (itemIndex). Shapes and words as the current app: issueNumber, issueStatus draft / issued /
  * partially_returned / returned / cancelled, items with issuedQty / returnedQty / stockAllocations, returns[].
- * Not kept (the current form's): jobCard (the MR's job is the slip's), issueType, clientRequestId.
+ * Not kept (the current form's): jobCard (the MR's job is the slip's), issueType. A save on an older copy (its __v) is refused.
  */
 @CompatController('inventory/material-issue')
 export class CompatMaterialIssueController {
   constructor(private readonly db: DbService, private readonly issues: MaterialIssueService, private readonly mrs: MrService) {}
 
-  private async old(ctx: Ctx, mi: Issue) {
-    const who = await people(ctx, [mi.issuedTo, mi.operatorId, mi.issuedBy, mi.createdBy, ...mi.returns.map((r) => r.returnedBy)]);
-    const mr = await this.mrs.get(ctx, mi.mrId);
-    const [job] = mr.jobDocId ? await ctx.tx.select({ number: documents.number }).from(documents).where(idEq(documents.id, mr.jobDocId)).limit(1) : [];
-    const jobNo = job?.number;
-    const [dept] = mi.departmentId ? await ctx.tx.select({ id: departments.id, name: departments.name }).from(departments).where(idEq(departments.id, mi.departmentId)) : [];
+  /**
+   * What the issues name, read once for a whole list page: their MRs (head, and the lines' asked figures in line order),
+   * the MRs' jobs' numbers, the departments and the people
+   */
+  private async facts(ctx: Ctx, list: Issue[]) {
+    const uniq = (v: (string | null | undefined)[]) => [...new Set(v.filter((x): x is string => !!x))];
+    const mrIds = uniq(list.map((mi) => mi.mrId));
+    const heads = mrIds.length ? await ctx.tx.select({ id: materialRequisitions.id, jobDocId: materialRequisitions.jobDocId, status: documents.status })
+      .from(materialRequisitions).innerJoin(documents, idEq(documents.id, materialRequisitions.id)).where(inArray(materialRequisitions.id, mrIds)) : [];
+    const lines = mrIds.length ? await ctx.tx.select({ id: mrLines.id, mrId: mrLines.mrId, specification: mrLines.specification, quantity: mrLines.quantity, approvedQty: mrLines.approvedQty })
+      .from(mrLines).where(inArray(mrLines.mrId, mrIds)).orderBy(asc(mrLines.lineNo)) : [];
+    const jobIds = uniq(heads.map((h) => h.jobDocId));
+    const jobs = jobIds.length ? await ctx.tx.select({ id: documents.id, number: documents.number }).from(documents).where(inArray(documents.id, jobIds)) : [];
+    const deptIds = uniq(list.map((mi) => mi.departmentId));
+    const depts = deptIds.length ? await ctx.tx.select({ id: departments.id, name: departments.name }).from(departments).where(inArray(departments.id, deptIds)) : [];
+    return {
+      who: await people(ctx, list.flatMap((mi) => [mi.issuedTo, mi.operatorId, mi.issuedBy, mi.createdBy, ...mi.returns.map((r) => r.returnedBy)])),
+      mrs: new Map(heads.map((h) => [h.id, {
+        ...h,
+        lines: lines.filter((l) => l.mrId === h.id).map((l) => ({ id: l.id, specification: l.specification, quantity: Number(l.quantity), approvedQty: l.approvedQty === null ? null : Number(l.approvedQty) })),
+      }])),
+      jobNo: new Map(jobs.map((j) => [j.id, j.number])),
+      depts: new Map(depts.map((d) => [d.id, d])),
+    };
+  }
+
+  /** facts: a list page's, read once for the page (else this issue's) */
+  private async old(ctx: Ctx, mi: Issue, facts?: Awaited<ReturnType<CompatMaterialIssueController['facts']>>) {
+    const f = facts ?? await this.facts(ctx, [mi]);
+    const who = f.who;
+    const head = f.mrs.get(mi.mrId);
+    if (!head) throw new CompatError(404, 'MR not found');
+    const mr = { ...head, number: mi.mrNumber };
+    const jobNo = mr.jobDocId ? f.jobNo.get(mr.jobDocId) : undefined;
+    const dept = mi.departmentId ? f.depts.get(mi.departmentId) : undefined;
     const draft = mi.status === 'draft';
     const items = mi.lines.map((l) => {
       const mrIndex = mr.lines.findIndex((x) => x.id === l.mrLineId);
@@ -220,7 +251,7 @@ export class CompatMaterialIssueController {
         _id: `${L(mi.id)}-${r.returnNo}`, returnDate: r.returnDate, itemIndex: lineIndex.get(r.lineId) ?? 0, returnedQty: r.quantity, returnTo: r.returnTo, reason: r.reason,
         returnedBy: person(who, r.returnedBy), cancelled: !!r.cancelledAt, cancelledAt: r.cancelledAt, cancelReason: r.cancelReason,
       })),
-      createdBy: person(who, mi.createdBy), status: mi.deletedAt ? 2 : 1, createdAt: mi.createdAt, updatedAt: mi.updatedAt,
+      createdBy: person(who, mi.createdBy), status: mi.deletedAt ? 2 : 1, createdAt: mi.createdAt, updatedAt: mi.updatedAt, __v: versionOf(mi.updatedAt),
     };
   }
 
@@ -246,7 +277,7 @@ export class CompatMaterialIssueController {
         // The form sends the MR line's unit (5 Ream), a saved slip its own (the stock unit), as the MR fixed the factor
         const unit = text(l?.unit) ?? line.entryUom;
         if (unit !== line.uom && unit !== line.entryUom) throw new CompatError(400, `Line ${i + 1}: "${line.itemName}" is issued in ${line.entryUom} or ${line.uom}`);
-        const quantity = unit === line.uom ? Number(l?.issuedQty) : roundTo(inStockUnit(line, Number(l?.issuedQty)), UNITS[line.uom].decimals);
+        const quantity = unit === line.uom ? Number(l?.issuedQty) : (await unitsOf(ctx)).round(inStockUnit(line, Number(l?.issuedQty)), line.uom);
         // From: a place the store picks (none: the item's issue location first, then the other places), a batch too
         const storageLocationId = refId(l?.fromLocation) ? await optionalIdIn(ctx.tx, storageLocations, l.fromLocation, `Line ${i + 1}: the place to issue from was not found`) : null;
         lines.push({ mrLineId: line.id, quantity, storageLocationId, batch: text(l?.batchNumber) ?? null, remarks: text(l?.remarks) ?? null });
@@ -308,8 +339,9 @@ export class CompatMaterialIssueController {
       const filtered = st.in ?? (st.eq !== undefined ? [st.eq] : undefined);
       const status = q.issueStatus || (filtered ? filtered.map(String).join(',') : undefined);
       const page = await pageOf({ page: q.page, limit: q.limit }, (p, limit) => this.issues.list(ctx, { q: q.search || undefined, status, mrId, jobsOnly: q.jobs === '1' }, scopeOfAny(who, [READ]), parsePaging({ page: p, limit })));
+      const facts = await this.facts(ctx, page.data);
       const data = [];
-      for (const mi of page.data) data.push(await this.old(ctx, mi));
+      for (const mi of page.data) data.push(await this.old(ctx, mi, facts));
       return mongoIds({ data, pagination: { ...page.pagination, pages: page.pagination.totalPages } });
     }));
   }
@@ -337,6 +369,8 @@ export class CompatMaterialIssueController {
   async update(@Auth() who: Principal, @Param('id') id: string, @Body() body: Body) {
     return oldOk('Material issue updated successfully', await run(this.db, who, async (ctx) => {
       const iid = await this.issueId(ctx, id);
+      // Saved on an older copy than someone else's save: refused (the form sends the __v it loaded, as the transfer)
+      await assertFresh(ctx, 'material_issues', iid, body, 'This material issue');
       const current = await this.issues.get(ctx, iid);
       return mongoIds(await this.old(ctx, await wrap(this.issues.update(ctx, iid, await this.input(ctx, body || {}, current.mrId), who))));
     }));

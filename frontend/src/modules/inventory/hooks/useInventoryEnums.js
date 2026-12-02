@@ -1,11 +1,13 @@
 /**
  * Option lists and status vocabularies of the inventory module, from the server (GET /inventory/settings/enums):
- * item types, urgency levels, transport modes, payment terms, rejection reasons, adjustment reasons, return
- * dispositions, aging buckets and the statuses of every doctype, each as [{ value, label }].
+ * item types, urgency levels, transport modes, payment terms, rejection reasons, adjustment reasons, the return lists
+ * (decisions, dispositions, return targets, QC results, issue / return / debit note types: Master › Reasons' words,
+ * each with `active`), aging buckets and the statuses of every doctype, each as [{ value, label }].
  *
  * One source for what the server accepts: a screen never types these lists itself. Until the first answer
- * arrives the fixed lists in config/inventoryConstants.js stand in; what a master holds (reasons, units) is empty
- * until then (owner 2026-11-21: never a typed copy that the server may refuse).
+ * arrives only the item types of config/inventoryConstants.js stand in; what a master or the server holds (reasons,
+ * payment terms, modes of transport, units, GST slabs) is empty until then (owner 2026-11-21: never a typed copy that
+ * the server may refuse).
  *
  *   const { enums, labelOf, options } = useInventoryEnums();
  *   labelOf("paymentTerms", po.paymentTerms)         -> "Net 30 days"
@@ -15,23 +17,24 @@
 import { useCallback, useMemo } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { inventorySettingsService } from "../../../api/services/inventoryModule.service";
-import { ITEM_TYPES, TRANSPORT_MODES, PAYMENT_TERMS, GST_RATES } from "../../../config/inventoryConstants";
+import { ITEM_TYPES } from "../../../config/inventoryConstants";
 import { setDefaultGst } from "../utils/gstEngine";
 import { setItemTypeWords } from "../utils/materialRequisition";
+import { registryOf } from "../../../shared/doc/statusRegistry";
 
 const FALLBACK = {
   itemTypes: (ITEM_TYPES || []).map((t) => (typeof t === "string" ? { value: t, label: t } : t)),
-  transportModes: TRANSPORT_MODES || [],
-  paymentTerms: PAYMENT_TERMS || [],
   // Owner 2026-11-21: what a master holds is never typed here: empty until the server answers
+  transportModes: [],
+  paymentTerms: [],
   rejectionReasons: [],
   adjustmentReasons: [],
   agingBuckets: [],
   units: [],
   unitsByItemType: {},
   unitAliases: {},
-  // GST % allowed on purchase documents (Inventory settings gst_rates); the server refuses any other rate
-  gstRates: GST_RATES,
+  // GST % allowed on purchase documents: the server's slabs ({ value, label }); it refuses any other rate
+  gstRates: [],
   statuses: {},
 };
 
@@ -47,20 +50,20 @@ export default function useInventoryEnums() {
     gcTime: 60 * 60 * 1000,
     meta: { silent: true },
   });
-  // GST rates come from the server as numbers ([0, 5, 18…]) and as { value, label } here: read both (2026-11-26: the
-  // numbers made every GST option blank, so a PO line could only be 0% and a quote's 18% read "not allowed")
-  const enums = useMemo(() => {
-    const data = query.data || FALLBACK;
-    const rates = Array.isArray(data.gstRates) ? data.gstRates.map((r) => (r !== null && typeof r === "object" ? r : { value: Number(r), label: `${Number(r)}%` })) : data.gstRates;
-    return rates === data.gstRates ? data : { ...data, gstRates: rates };
-  }, [query.data]);
+  const enums = query.data || FALLBACK;
   // The company's default GST % for a line with none (its setting): the calculator takes it at once
   if (query.data?.defaultGstPercent !== undefined) setDefaultGst(query.data.defaultGstPercent);
   // An item type's words for the helpers that are no component (the quote comparison's)
   if (query.data?.itemTypes) setItemTypeWords(query.data.itemTypes);
   const options = useCallback((path) => getPath(enums, path) || getPath(FALLBACK, path) || [], [enums]);
+  // What a form offers: the list without the ones turned off in Master › Reasons (a document still shows their words)
+  const offered = useCallback((path) => options(path).filter((o) => o.active !== false), [options]);
   const labelOf = useCallback((path, value) => {
     if (value === undefined || value === null || value === "") return "";
+    // A document status reads as its pill does: the status registry's words win over the server's list
+    const docType = /^statuses\.(.+)$/.exec(String(path))?.[1];
+    const state = docType ? registryOf(docType)?.states?.[value] : null;
+    if (state) return state.label;
     const hit = (getPath(enums, path) || getPath(FALLBACK, path) || []).find((o) => o.value === value);
     return hit ? hit.label : String(value).replace(/_/g, " ");
   }, [enums]);
@@ -75,11 +78,13 @@ export default function useInventoryEnums() {
     const now = unitOf(current);
     return now && !list.some((u) => u.value === now) ? [{ value: now, label: now }, ...list] : list;
   }, [enums, unitOf]);
-  // GST % options; the current value is kept in the list so an older document never shows blank
+  // GST % options; the current value is kept in the list so an older document never shows blank (called not allowed
+  // only once the server's slabs are in)
+  const loaded = !!query.data;
   const gstOptions = useCallback((current) => {
     const list = enums.gstRates || FALLBACK.gstRates;
     const n = current === "" || current === null || current === undefined ? null : Number(current);
-    return n !== null && Number.isFinite(n) && !list.some((r) => Number(r.value) === n) ? [...list, { value: n, label: `${n}% (not allowed)` }] : list;
-  }, [enums]);
-  return useMemo(() => ({ enums, options, labelOf, unitOf, unitOptions, gstOptions, isLoading: query.isLoading, fromServer: !!query.data }), [enums, options, labelOf, unitOf, unitOptions, gstOptions, query.isLoading, query.data]);
+    return n !== null && Number.isFinite(n) && !list.some((r) => Number(r.value) === n) ? [...list, { value: n, label: loaded ? `${n}% (not allowed)` : `${n}%` }] : list;
+  }, [enums, loaded]);
+  return useMemo(() => ({ enums, options, offered, labelOf, unitOf, unitOptions, gstOptions, isLoading: query.isLoading, fromServer: !!query.data }), [enums, options, offered, labelOf, unitOf, unitOptions, gstOptions, query.isLoading, query.data]);
 }

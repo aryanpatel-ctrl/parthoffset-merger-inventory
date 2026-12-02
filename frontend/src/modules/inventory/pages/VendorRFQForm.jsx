@@ -32,7 +32,7 @@ import {
   Select,
 } from "@chakra-ui/react";
 import { FiSearch, FiUser, FiPhone, FiCreditCard, FiSave, FiAlertCircle, FiPlus, FiTrash2 } from "react-icons/fi";
-import CustomSupplierModel from "../../../shared/components/modals/CustomSupplierModel";
+import SupplierFormModal from "../../master/pages/Supplier/SupplierFormModal";
 import { useFormState } from "../../../hooks/useFormState";
 import { useMultipleDropdowns } from "../../../hooks/useDropdownData";
 import { qk, useFormDocQuery, useDocActions } from "../../../api/query";
@@ -67,8 +67,10 @@ const buyingTerms = (item) => {
   const stockQuantity = item.rfqQuantity || item.toRfq || 0;
   const stockUom = item.unit || "Pcs";
   const buyUnits = item.buyUnits || [];
-  const kg = buyUnits.find((u) => u.unit === "Kg");
-  return { stockQuantity, stockUom, buyUnits, quantity: kg ? inKg(stockQuantity / kg.perUnit) : stockQuantity, unit: kg ? "Kg" : stockUom, conversionFactor: kg?.perUnit ?? 1 };
+  // The item's purchase unit when it has one (report 2026-12-01: ERPNext purchase_uom), else by the Kg, else in stock
+  const own = item.purchaseUom === stockUom ? { unit: stockUom, perUnit: 1 } : buyUnits.find((u) => u.unit === item.purchaseUom);
+  const kg = own || buyUnits.find((u) => u.unit === "Kg");
+  return { stockQuantity, stockUom, buyUnits, quantity: kg ? inKg(stockQuantity / kg.perUnit) : stockQuantity, unit: kg ? kg.unit : stockUom, conversionFactor: kg?.perUnit ?? 1 };
 };
 /** The same line asked in another unit: its sources too, each in the line's unit */
 const inUnit = (line, unit) => {
@@ -136,7 +138,7 @@ const removeMrLines = (lines, mrId, primaryMr) => lines
  * supplier selection and Create PO happen there only; opening /edit/:id of a sent RFQ goes to that page.
  */
 export default function VendorRFQForm() {
-  const { options: enumOptions } = useInventoryEnums();
+  const { options: enumOptions, labelOf: enumLabel } = useInventoryEnums();
 
   // Use centralized form state hook
   const {
@@ -815,9 +817,9 @@ export default function VendorRFQForm() {
             </FormControl>
 
             <FormControl isRequired isInvalid={!!errors.paymentTerms}>
-              <CustomFormLabel>Payment Terms</CustomFormLabel>
+              <CustomFormLabel>Payment Terms Template</CustomFormLabel>
               <CustomSelect
-                placeholder="Select payment terms"
+                placeholder="Select a Payment Terms Template"
                 value={formData.paymentTerms}
                 onChange={(e) => {
                   setFormData((prev) => ({ ...prev, paymentTerms: e.target.value }));
@@ -831,7 +833,11 @@ export default function VendorRFQForm() {
               {errors.paymentTerms ? (
                 <Text fontSize="xs" color="red.500" mt={0.5}>{errors.paymentTerms}</Text>
               ) : (
-                <Text fontSize="10px" color="fg.muted" mt={0.5}>Every supplier quotes on these terms; they cannot change them</Text>
+                <Text fontSize="10px" color="fg.muted" mt={0.5}>
+                  {enumOptions("paymentTerms").find((o) => o.value === formData.paymentTerms)?.scheduleWords
+                    ? `${enumOptions("paymentTerms").find((o) => o.value === formData.paymentTerms).scheduleWords}. `
+                    : ""}Every supplier quotes on these terms; they cannot change them
+                </Text>
               )}
             </FormControl>
 
@@ -998,13 +1004,13 @@ export default function VendorRFQForm() {
                             </Td>
                             <Td py={1}>
                               {(() => {
-                                // Handle paymentTerms which could be string, object, or null
+                                // The supplier's terms in the words of Master › Reasons › Payment terms (an older typed text as it is)
                                 const terms = typeof supplier.paymentTerms === 'string'
                                   ? supplier.paymentTerms
                                   : (supplier.paymentTerms?.name || supplier.paymentTerms?.label || '');
-                                const displayTerms = terms ? terms.replace(/_/g, " ").replace("net ", "Net ") : "-";
+                                const displayTerms = terms ? enumLabel("paymentTerms", terms) : "-";
                                 return (
-                                  <Tooltip label={terms || "Not specified"} fontSize="xs">
+                                  <Tooltip label={terms ? displayTerms : "Not specified"} fontSize="xs">
                                     <HStack spacing={1}>
                                       <Icon as={FiCreditCard} boxSize={3} color="gray.400" />
                                       <Text fontSize="xs" maxW="100px" isTruncated>
@@ -1237,7 +1243,7 @@ export default function VendorRFQForm() {
 
 
       {/* Add New Supplier Modal */}
-      <CustomSupplierModel
+      <SupplierFormModal
         isOpen={supplierModal.isOpen}
         onClose={supplierModal.onClose}
         onSuccess={handleNewSupplierSuccess}

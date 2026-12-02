@@ -6,7 +6,7 @@ import { eq } from 'drizzle-orm';
 import { companies, documents, purchaseOrders, quotationReviews, quotes } from '../../../db/schema';
 import { localToday, DEFAULT_TIME_ZONE } from '../../../common/local-dates';
 import { Auth, RequirePermission } from '../../../modules/auth/auth.guard';
-import { assertUnitDecimals, inUnitDecimals, unitOf } from '../../../modules/masters/domain/units';
+import { unitsOf } from '../../../modules/masters/unit-views';
 import { PurchasingListsService } from '../../../modules/purchasing/purchasing-lists.service';
 import { QR, QR_READERS, QuotationReviewService } from '../../../modules/purchasing/quotation-review.service';
 import { RfqService } from '../../../modules/purchasing/rfq.service';
@@ -140,10 +140,11 @@ export class CompatQuotationReviewController {
           const q = await quoteOf(a.quoteId);
           const quantity = num(a.quantity);
           if (!(Number(quantity) > 0)) throw new CompatError(400, 'Award quantity must be more than 0');
-          try { assertUnitDecimals(quantity as number, unitOf(line.unit), `"${line.itemName}"`); } catch (e) { throw new CompatError(400, (e as Error).message); }
+          const units = await unitsOf(ctx);
+          try { units.assertQuantity(quantity as number, units.of(line.unit), `"${line.itemName}"`); } catch (e) { throw new CompatError(400, (e as Error).message); }
           // Whole stock units for the plan (300 Kg of a paper: 1872 sheets); the quantity as chosen, in the RFQ's unit,
           // is what its PO orders
-          const award = { supplierId: q.supplierId, quantity: inUnitDecimals((quantity as number) * line.factor, line.stockUom), ...(line.factor === 1 ? {} : { entryQuantity: quantity as number }) };
+          const award = { supplierId: q.supplierId, quantity: units.round((quantity as number) * line.factor, line.stockUom), ...(line.factor === 1 ? {} : { entryQuantity: quantity as number }) };
           choices.set(line.id, [...(choices.get(line.id) ?? []), award]);
         }
       } else if (body?.quoteId) {

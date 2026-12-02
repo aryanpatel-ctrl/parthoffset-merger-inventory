@@ -41,14 +41,15 @@ import { useTheme } from "../../../../../Admin/context/ThemeContext";
 import { RateGsmChangeReasonModal } from "../../../../../shared/components/modals";
 import ProductRateGsmHistoryModal from "./ProductRateGsmHistoryModal";
 
-// Global in-memory cache for master dropdowns (60-minute TTL)
-const masterCache = {
-  data: null,
-  timestamp: 0,
-};
-const CACHE_TTL_MS = 60 * 60 * 1000;
-
 // Utility functions
+/** A rate as typed or read: digits and up to 4 decimals, as the order keeps it (₹0.185); never cut to 2, which the order then refused */
+const typedRate = (value) => {
+  const parts = String(value ?? "").replace(/[^0-9.]/g, "").split(".");
+  return parts.length > 1 ? `${parts[0]}.${parts.slice(1).join("").slice(0, 4)}` : parts[0];
+};
+/** A GSM: up to 4 digits (the server takes up to 2000) */
+const typedGsm = (value) => String(value ?? "").replace(/\D/g, "").slice(0, 4);
+
 const extractArray = (res) => {
   if (!res) return [];
   if (Array.isArray(res)) return res;
@@ -366,8 +367,6 @@ export default function RepeatJobSetupModal({ isOpen, onClose, onProceed }) {
   const [rate, setRate] = useState("");
   const [rateBaseline, setRateBaseline] = useState("");
   const [gsmBaseline, setGsmBaseline] = useState("");
-  const [jobCardNo, setJobCardNo] = useState("");
-  const [repeatJobCards, setRepeatJobCards] = useState([]);
   const [isRateModalOpen, setIsRateModalOpen] = useState(false);
   const [isGsmModalOpen, setIsGsmModalOpen] = useState(false);
   const [isHistoryModalOpen, setIsHistoryModalOpen] = useState(false);
@@ -384,7 +383,7 @@ export default function RepeatJobSetupModal({ isOpen, onClose, onProceed }) {
   const productRef = useRef(null);
   const gsmRef = useRef(null);
   const qtyRef = useRef(null);
-  const gsmProblem = !gsm ? "" : Number(gsm) < 1 ? "GSM must be more than 0." : Number(gsm) < 10 ? "GSM must be at least 2 digits." : "";
+  const gsmProblem = !gsm ? "" : Number(gsm) < 1 ? "GSM must be more than 0." : Number(gsm) < 10 ? "GSM must be at least 2 digits." : Number(gsm) > 2000 ? "GSM is at most 2000." : "";
   const qtyProblem = !totalQuantity ? "" : Number(totalQuantity) < 1 ? "Total Quantity must be more than 0." : "";
   const productError = submitted && !selectedProductId ? "Product is required." : "";
   const gsmError = submitted || gsmLeft ? gsmProblem : "";
@@ -564,13 +563,8 @@ export default function RepeatJobSetupModal({ isOpen, onClose, onProceed }) {
     setSize(newSizeStr);
   };
 
-  // Field ReadOnly/Disabled Flags matching OrderReceivedForm.jsx
-  const [isClientDisabled, setIsClientDisabled] = useState(false);
-  const [isGsmDisabled, setIsGsmDisabled] = useState(false);
-
-  // Loaders & Notifications
+  // Loaders
   const [isLoadingMasterData, setIsLoadingMasterData] = useState(false);
-  const [autoFetchMsg, setAutoFetchMsg] = useState("");
 
   // Load master data with instant caching
   useEffect(() => {
@@ -589,9 +583,6 @@ export default function RepeatJobSetupModal({ isOpen, onClose, onProceed }) {
     setSize("");
     setRate("");
     setRateBaseline("");
-    setJobCardNo("");
-    setRepeatJobCards([]);
-    setAutoFetchMsg("");
     setRateChangeInfo(null);
     setGsmChangeInfo(null);
     setIsRateModalOpen(false);
@@ -671,8 +662,6 @@ export default function RepeatJobSetupModal({ isOpen, onClose, onProceed }) {
     async (prodId) => {
       setSelectedProductId(prodId);
       setRepeatArtworks([]);
-      setRepeatJobCards([]);
-      setAutoFetchMsg("");
 
       if (!prodId) {
         setSelectedCategoryId("");
@@ -683,9 +672,6 @@ export default function RepeatJobSetupModal({ isOpen, onClose, onProceed }) {
         setTotalQuantity("");
         setSize("");
         setRate("");
-        setJobCardNo("");
-        setIsClientDisabled(false);
-        setIsGsmDisabled(false);
         return;
       }
 
@@ -696,35 +682,22 @@ export default function RepeatJobSetupModal({ isOpen, onClose, onProceed }) {
         if (catId) setSelectedCategoryId(catId);
 
         const cliId = normalizeId(foundLocalProd.client);
-        if (cliId) {
-          setSelectedClientId(cliId);
-          setIsClientDisabled(true);
-        } else {
-          setIsClientDisabled(false);
-        }
+        if (cliId) setSelectedClientId(cliId);
 
         const papId = normalizeId(foundLocalProd.paperType);
         if (papId) setSelectedPaperTypeId(papId);
 
         if (foundLocalProd.gsm !== undefined && foundLocalProd.gsm !== null && foundLocalProd.gsm !== "") {
-          const cleanLocalGsm = String(foundLocalProd.gsm).replace(/\D/g, "").slice(0, 3);
+          const cleanLocalGsm = typedGsm(foundLocalProd.gsm);
           setGsm(cleanLocalGsm);
           setGsmBaseline(cleanLocalGsm);
         }
-        setIsGsmDisabled(false);
 
         if (foundLocalProd.size || foundLocalProd.sizeInMm) {
           setSize(String(foundLocalProd.size || foundLocalProd.sizeInMm));
         }
         if (foundLocalProd.rate !== undefined && foundLocalProd.rate !== null && foundLocalProd.rate !== "") {
-          let val = String(foundLocalProd.rate).replace(/[^0-9.]/g, "");
-          const parts = val.split(".");
-          let formatted = parts[0];
-          if (parts.length > 1) {
-            let dec = parts.slice(1).join("").slice(0, 2);
-            if (dec.length === 1) dec += "0";
-            formatted += "." + dec;
-          }
+          const formatted = typedRate(foundLocalProd.rate);
           setRate(formatted);
           setRateBaseline(formatted);
         }
@@ -732,19 +705,17 @@ export default function RepeatJobSetupModal({ isOpen, onClose, onProceed }) {
 
       // 2. Fast non-blocking background history fetch across all collections
       try {
-        const [prodRes, artWorkRes, sobRes, orderRes, jsRes] = await Promise.all([
+        const [prodRes, artWorkRes, sobRes, orderRes] = await Promise.all([
           apiClient.get(`/product/${prodId}`).catch(() => null),
           apiClient.get(`/art-work?filter={"product":"${prodId}"}&limit=10&sort=-createdAt`).catch(() => null),
           apiClient.get(`/sales-order-booking?filter={"product":"${prodId}"}&limit=10&sort=-createdAt`).catch(() => null),
           apiClient.get(`/order-received?filter={"$or":[{"product":"${prodId}"},{"products":"${prodId}"}]}&limit=10&sort=-createdAt`).catch(() => null),
-          apiClient.get(`/job-sheet-preparation?filter={"productId":"${prodId}"}&limit=10&sort=-createdAt`).catch(() => null),
         ]);
 
         const prodData = prodRes?.data?.data || prodRes?.data || prodRes;
         const artWorkList = extractArray(artWorkRes);
         const sobList = extractArray(sobRes);
         const orderList = extractArray(orderRes);
-        const jsList = extractArray(jsRes);
 
         // Fill paperType if missing locally
         const rawPaperCand = foundLocalProd?.paperType || prodData?.paperType || orderList.find((o) => o.paperType)?.paperType || sobList.find((s) => s.paperType)?.paperType || artWorkList.find((a) => a.paperType)?.paperType;
@@ -791,13 +762,13 @@ export default function RepeatJobSetupModal({ isOpen, onClose, onProceed }) {
           ? prodData.gsm
           : foundLocalProd?.gsm;
         if (masterGsm !== undefined && masterGsm !== null && masterGsm !== "") {
-          const cleanMasterGsm = String(masterGsm).replace(/\D/g, "").slice(0, 3);
+          const cleanMasterGsm = typedGsm(masterGsm);
           setGsm(cleanMasterGsm);
           setGsmBaseline(cleanMasterGsm);
         } else {
           const latestGsmRecord = allHistoryRecords.find((r) => r.gsm !== undefined && r.gsm !== null && r.gsm !== "");
           if (latestGsmRecord && latestGsmRecord.gsm) {
-            const cleanRecGsm = String(latestGsmRecord.gsm).replace(/\D/g, "").slice(0, 3);
+            const cleanRecGsm = typedGsm(latestGsmRecord.gsm);
             setGsm(cleanRecGsm);
             setGsmBaseline(cleanRecGsm);
           }
@@ -814,23 +785,13 @@ export default function RepeatJobSetupModal({ isOpen, onClose, onProceed }) {
           ? prodData.rate
           : (foundLocalProd?.rate !== undefined && foundLocalProd?.rate !== null && foundLocalProd?.rate !== "" && Number(foundLocalProd.rate) > 0 ? foundLocalProd.rate : null);
         if (masterRate !== undefined && masterRate !== null && masterRate !== "" && Number(masterRate) > 0) {
-          let val = String(masterRate).replace(/[^0-9.]/g, "");
-          const parts = val.split(".");
-          let formatted = parts[0];
-          if (parts.length > 1) {
-            formatted += "." + parts.slice(1).join("").slice(0, 2);
-          }
+          const formatted = typedRate(masterRate);
           setRate(formatted);
           setRateBaseline(formatted);
         } else {
           const latestRateRecord = allHistoryRecords.find((r) => r.rate !== undefined && r.rate !== null && r.rate !== "" && Number(r.rate) > 0);
           if (latestRateRecord && latestRateRecord.rate) {
-            let val = String(latestRateRecord.rate).replace(/[^0-9.]/g, "");
-            const parts = val.split(".");
-            let formatted = parts[0];
-            if (parts.length > 1) {
-              formatted += "." + parts.slice(1).join("").slice(0, 2);
-            }
+            const formatted = typedRate(latestRateRecord.rate);
             setRate(formatted);
             setRateBaseline(formatted);
           }
@@ -856,28 +817,9 @@ export default function RepeatJobSetupModal({ isOpen, onClose, onProceed }) {
         if (uniqueArtNumbers.length > 0) {
           setRepeatArtworks(uniqueArtNumbers.map((num) => ({ artWorkNumber: num })));
           setArtWorkNumber(uniqueArtNumbers[0]);
-          setAutoFetchMsg(`Auto-loaded Artwork No: ${uniqueArtNumbers[0]}`);
         } else {
           setRepeatArtworks([]);
           setArtWorkNumber("");
-          setAutoFetchMsg("No previous Artwork Number found. You can enter it manually.");
-        }
-
-        // Gather ALL Job Card Numbers
-        const rawJobCardNumbers = [
-          ...jsList.map((j) => j.jobCardNo),
-          ...sobList.map((s) => s.jobCardNo || s.jobCardNumber || s.referenceId),
-          ...orderList.map((o) => o.jobCardNo || o.referenceId),
-        ].filter((j) => j && String(j).trim() !== "");
-
-        const uniqueJobCards = Array.from(new Set(rawJobCardNumbers.map((j) => String(j).trim())));
-
-        if (uniqueJobCards.length > 0) {
-          setRepeatJobCards(uniqueJobCards);
-          setJobCardNo(uniqueJobCards[0]);
-        } else {
-          setRepeatJobCards([]);
-          setJobCardNo("");
         }
       } catch (err) {
         console.error("Failed to fetch repeat product history:", err);
@@ -933,15 +875,12 @@ export default function RepeatJobSetupModal({ isOpen, onClose, onProceed }) {
       gsm,
       gsmBaseline,
       gsmChangeReason: isGsmChanged && gsmChangeInfo?.reason ? gsmChangeInfo.reason : "",
-      gsmEffectiveDate: isGsmChanged && gsmChangeInfo?.effectiveDate ? gsmChangeInfo.effectiveDate : "",
       artWorkNumber,
       totalQuantity,
       size,
       rate,
       rateBaseline,
       rateChangeReason: isRateChanged && rateChangeInfo?.reason ? rateChangeInfo.reason : "",
-      rateEffectiveDate: isRateChanged && rateChangeInfo?.effectiveDate ? rateChangeInfo.effectiveDate : "",
-      jobCardNo,
       jobType: "repeat",
     });
     onClose();
@@ -964,7 +903,6 @@ export default function RepeatJobSetupModal({ isOpen, onClose, onProceed }) {
     rate,
     rateBaseline,
     rateChangeInfo,
-    jobCardNo,
     onProceed,
     onClose,
   ]);
@@ -1172,8 +1110,7 @@ export default function RepeatJobSetupModal({ isOpen, onClose, onProceed }) {
                     placeholder="Enter GSM"
                     value={gsm}
                     onChange={(e) => {
-                      const val = e.target.value.replace(/\D/g, "").slice(0, 3);
-                      setGsm(val);
+                      setGsm(typedGsm(e.target.value));
                     }}
                     onBlur={handleGsmBlur}
                     isReadOnly={!selectedProductId}
@@ -1253,15 +1190,7 @@ export default function RepeatJobSetupModal({ isOpen, onClose, onProceed }) {
                   <CustomInput
                     placeholder="Enter Rate"
                     value={rate}
-                    onChange={(e) => {
-                      let val = e.target.value.replace(/[^0-9.]/g, "");
-                      const parts = val.split(".");
-                      let formatted = parts[0];
-                      if (parts.length > 1) {
-                        formatted += "." + parts.slice(1).join("").slice(0, 2);
-                      }
-                      setRate(formatted);
-                    }}
+                    onChange={(e) => setRate(typedRate(e.target.value))}
                     onBlur={handleRateBlur}
                     isReadOnly={!selectedProductId}
                     style={{ height: "1.5rem", fontSize: "0.75rem" }}

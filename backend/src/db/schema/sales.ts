@@ -1,8 +1,9 @@
 import { sql } from 'drizzle-orm';
 import { boolean, check, date, foreignKey, index, integer, jsonb, numeric, pgTable, text, timestamp, unique, uniqueIndex, uuid } from 'drizzle-orm/pg-core';
-import { tenants } from './core';
+import { tenants, users } from './core';
 import { documents } from './documents';
-import { categories, clientAddresses, clients, orderModes, paperTypes, processOptions, products } from './order-masters';
+import { categories, clients, orderModes, paperTypes, processOptions, products } from './order-masters';
+import { addresses } from './parties';
 import { plants } from './org';
 
 /**
@@ -22,11 +23,22 @@ export const customerPos = pgTable('customer_pos', {
   requestedDelivery: date('requested_delivery'),
   notes: text('notes'),
   cancelReason: text('cancel_reason'),
+  // ERPNext Sales Order per_delivered (report 2026-12-01 item 19): its live Orders' pieces delivered (net of customer
+  // returns, each Order counted up to what it ordered) as a % of what they order; kept by the progress queue
+  perDelivered: numeric('per_delivered', { precision: 9, scale: 3 }).notNull().default('0'),
+  // On hold (ERPNext: Sales Order Hold; report item 17): its open Orders are held with it; nothing is made or dispatched
+  heldAt: timestamp('held_at', { withTimezone: true }),
+  heldBy: uuid('held_by'),
+  holdReason: text('hold_reason'),
   createdBy: uuid('created_by'),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
   updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
 }, (t) => [
   unique('customer_pos_tenant_id').on(t.tenantId, t.id),
+  check('customer_pos_per_delivered', sql`${t.perDelivered} between 0 and 100`),
+  check('customer_pos_hold', sql`(${t.heldAt} is null) = (${t.holdReason} is null) and (${t.heldAt} is null) = (${t.heldBy} is null)`),
+  index('customer_pos_held_by_fk_idx').on(t.tenantId, t.heldBy),
+  foreignKey({ name: 'customer_pos_held_by_fk', columns: [t.tenantId, t.heldBy], foreignColumns: [users.tenantId, users.id] }),
   uniqueIndex('customer_pos_client_po').on(t.tenantId, t.clientId, sql`lower(btrim(${t.poNo}))`),
   foreignKey({ name: 'customer_pos_doc_fk', columns: [t.tenantId, t.id], foreignColumns: [documents.tenantId, documents.id] }),
   foreignKey({ name: 'customer_pos_plant_fk', columns: [t.tenantId, t.plantId], foreignColumns: [plants.tenantId, plants.id] }),
@@ -104,6 +116,17 @@ export const ordersReceived = pgTable('orders_received', {
   etcDays: integer('etc_days').notNull().default(15),
   extraNotes: text('extra_notes'),
   cancelReason: text('cancel_reason'),
+  // ERPNext Sales Order Item delivered_qty / per_delivered (report 2026-12-01 item 19): pieces dispatched, net of
+  // customer returns (cancelled ones not counted), and that as a % of the quantity (at most 100); kept by the progress
+  // queue in the same transaction
+  deliveredQty: integer('delivered_qty').notNull().default(0),
+  perDelivered: numeric('per_delivered', { precision: 9, scale: 3 }).notNull().default('0'),
+  // On hold (ERPNext: Sales Order Hold; report item 17): no Job Sheet, MR or dispatch for it until it is resumed.
+  // heldWithCpo: held by its Customer PO's hold (that PO's Resume resumes it), not on its own
+  heldAt: timestamp('held_at', { withTimezone: true }),
+  heldBy: uuid('held_by'),
+  holdReason: text('hold_reason'),
+  heldWithCpo: boolean('held_with_cpo').notNull().default(false),
   createdBy: uuid('created_by'),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
   updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
@@ -111,12 +134,20 @@ export const ordersReceived = pgTable('orders_received', {
   unique('orders_received_tenant_id').on(t.tenantId, t.id),
   index('orders_received_client').on(t.tenantId, t.clientId),
   index('orders_received_artwork').on(t.tenantId, t.artworkNumber),
+  // An artwork number is one product's (OrdersService.assertArtworkNumberFree compares lower case)
+  index('orders_received_artwork_lower').on(t.tenantId, sql`lower(${t.artworkNumber})`),
+  // A Customer PO's orders (its accept and cancel, the order-flow credit)
+  index('orders_received_customer_po_id').on(t.tenantId, t.customerPoId),
   // One customer PO: its product Orders together, however its number was spaced or cased
   index('orders_received_customer_po').on(t.tenantId, t.clientId, sql`lower(btrim(${t.poNo}))`),
   // The dashboard's orders per day
   index('orders_received_date').on(t.tenantId, t.orderDate),
   check('orders_received_quantity', sql`${t.quantity} > 0`),
   check('orders_received_etc', sql`${t.etcDays} between 1 and 365`),
+  check('orders_received_delivered', sql`${t.deliveredQty} >= 0 and ${t.perDelivered} between 0 and 100`),
+  check('orders_received_hold', sql`(${t.heldAt} is null) = (${t.holdReason} is null) and (${t.heldAt} is null) = (${t.heldBy} is null) and (${t.heldAt} is not null or not ${t.heldWithCpo})`),
+  index('orders_received_held_by_fk_idx').on(t.tenantId, t.heldBy),
+  foreignKey({ name: 'orders_received_held_by_fk', columns: [t.tenantId, t.heldBy], foreignColumns: [users.tenantId, users.id] }),
   foreignKey({ name: 'orders_received_customer_po_fk', columns: [t.tenantId, t.customerPoId], foreignColumns: [customerPos.tenantId, customerPos.id] }),
   foreignKey({ name: 'orders_received_doc_fk', columns: [t.tenantId, t.id], foreignColumns: [documents.tenantId, documents.id] }),
   foreignKey({ name: 'orders_received_plant_fk', columns: [t.tenantId, t.plantId], foreignColumns: [plants.tenantId, plants.id] }),
@@ -126,7 +157,7 @@ export const ordersReceived = pgTable('orders_received', {
   foreignKey({ name: 'orders_received_category_fk', columns: [t.tenantId, t.categoryId], foreignColumns: [categories.tenantId, categories.id] }),
   foreignKey({ name: 'orders_received_paper_type_fk', columns: [t.tenantId, t.paperTypeId], foreignColumns: [paperTypes.tenantId, paperTypes.id] }),
   foreignKey({ name: 'orders_received_delivery_client_fk', columns: [t.tenantId, t.deliveryClientId], foreignColumns: [clients.tenantId, clients.id] }),
-  foreignKey({ name: 'orders_received_delivery_address_fk', columns: [t.tenantId, t.deliveryAddressId], foreignColumns: [clientAddresses.tenantId, clientAddresses.id] }),
+  foreignKey({ name: 'orders_received_delivery_address_fk', columns: [t.tenantId, t.deliveryAddressId], foreignColumns: [addresses.tenantId, addresses.id] }),
 ]);
 
 /** An order's batches (the client's pharma batches: name, quantity, manufacturing and expiry month); ids stay on edits */
@@ -170,10 +201,10 @@ export const salesOrderBookings = pgTable('sales_order_bookings', {
   plantId: uuid('plant_id').notNull(),
   orderId: uuid('order_id').notNull(),
   sizeInMm: text('size_in_mm'),
-  // RTI / Auto Lock Bottom / Crash Lock Bottom / Universal / Mailer Box / Other
-  boxStyle: text('box_style'),
-  // A label's type (Normal / Sticker …): Master › Process Options › Label type (owner 2026-11-22: was a list in the form, and not kept)
-  labelType: text('label_type'),
+  // Its box style (RTI, Auto Lock Bottom …) and a label's type (Normal, Sticker …): Master › Process Options, by id, so a
+  // rename there shows on every SOB (audit 2026-11-23: were kept as the option's name)
+  boxStyleId: uuid('box_style_id'),
+  labelTypeId: uuid('label_type_id'),
   // The board's grain against the carton: along its length or its width
   boardDirection: text('board_direction'),
   // V01 at its first approval, then one more with each approved change: the current one of sob_revisions
@@ -213,6 +244,8 @@ export const salesOrderBookings = pgTable('sales_order_bookings', {
   foreignKey({ name: 'sales_order_bookings_plant_fk', columns: [t.tenantId, t.plantId], foreignColumns: [plants.tenantId, plants.id] }),
   foreignKey({ name: 'sales_order_bookings_binding_fk', columns: [t.tenantId, t.bindingId], foreignColumns: [processOptions.tenantId, processOptions.id] }),
   foreignKey({ name: 'sales_order_bookings_pesting_fk', columns: [t.tenantId, t.pestingId], foreignColumns: [processOptions.tenantId, processOptions.id] }),
+  foreignKey({ name: 'sales_order_bookings_box_style_fk', columns: [t.tenantId, t.boxStyleId], foreignColumns: [processOptions.tenantId, processOptions.id] }),
+  foreignKey({ name: 'sales_order_bookings_label_type_fk', columns: [t.tenantId, t.labelTypeId], foreignColumns: [processOptions.tenantId, processOptions.id] }),
 ]);
 
 /** Each approved revision of an SOB's process, frozen: the history stays when the SOB moves on */

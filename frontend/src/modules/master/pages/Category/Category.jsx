@@ -7,8 +7,6 @@ import ActiveInactiveTabs from "../../../../Admin/components/ActiveInactiveTabs"
 import ActivateRowButton from "../../../../Admin/components/ActivateRowButton";
 import { categoryService } from "../../../../api/services";
 
-const serverUrl = import.meta.env.VITE_SERVER_URL;
-
 export default function Category() {
   const { permission, isSuperAdmin } = useUser();
 
@@ -59,10 +57,10 @@ export default function Category() {
         preFilters={preFilters}
         extraButtons={<ActiveInactiveTabs tab={statusTab} onTab={setStatusTab} testId="category-tabs" />}
         columns={columns}
-        url={`${serverUrl}/category`}
+        url="/category"
         updateurl={"/category/update"}
         createurl={"/category/create"}
-        deleteurl={`${serverUrl}/category`}
+        deleteurl="/category"
         deleteMessage={
           "This category will be deactivated and can no longer be chosen on new products. Do you want to proceed?"
         }

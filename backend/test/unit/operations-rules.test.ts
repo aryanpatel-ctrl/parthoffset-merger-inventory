@@ -1,8 +1,8 @@
 /** The operations a job runs through (no database): the fixed list, a machine type's usual ones, what a job's SOBs ask */
 import { describe, expect, test } from 'vitest';
 import { DomainError } from '../../src/core/domain-error';
-import { OPERATION_CODES } from '../../src/db/schema/production-masters';
-import { BACK_TO_BACK, BUILT_IN_CATALOGUE, calculatedMaterial, isKeptTool, kindsForMachineType, OperationCatalogue, OPERATION_KIND_LIST, OPERATION_KINDS, operationKindOf, operationsAsked, ProcessAsked, routingStepsOf } from '../../src/modules/masters/domain/operations';
+import { ALWAYS_ON_CODES, OPERATION_CODES } from '../../src/db/schema/production-masters';
+import { ALWAYS_ON, BACK_TO_BACK, BUILT_IN_CATALOGUE, calculatedMaterial, isKeptTool, kindsForMachineType, OperationCatalogue, OPERATION_KIND_LIST, OPERATION_KINDS, operationKindOf, operationsAsked, ProcessAsked, routingStepsOf } from '../../src/modules/masters/domain/operations';
 import { STEP_KINDS } from '../../src/modules/process-steps/domain/process-step-rules';
 
 const refusal = (work: () => unknown) => {
@@ -40,6 +40,8 @@ describe('gang separation', () => {
 describe('the fixed list', () => {
   test('the database knows the same codes; each tool is a process step\'s kind; the stages run in order', () => {
     expect([...OPERATION_CODES]).toEqual(OPERATION_KIND_LIST);
+    // The Operation master's check keeps the ones the flow can't do without active (0214)
+    expect([...ALWAYS_ON_CODES].sort()).toEqual(Object.keys(ALWAYS_ON).sort());
     for (const k of OPERATION_KIND_LIST) for (const tool of OPERATION_KINDS[k].tools) expect([k, tool in STEP_KINDS]).toEqual([k, true]);
     expect(OPERATION_KIND_LIST.filter((k) => OPERATION_KINDS[k].unitIn === 'Sheets' && OPERATION_KINDS[k].unitOut === 'Pcs')).toEqual(['die_cut', 'die_cut_emboss', 'guillotine']);
     expect([operationKindOf('Die-cut', BUILT_IN_CATALOGUE), operationKindOf(' spot uv ', BUILT_IN_CATALOGUE), operationKindOf('die_cut_emboss', BUILT_IN_CATALOGUE)]).toEqual(['die_cut', 'spot_uv', 'die_cut_emboss']);

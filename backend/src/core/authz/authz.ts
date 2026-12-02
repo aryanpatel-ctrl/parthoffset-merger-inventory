@@ -7,7 +7,8 @@ import { DomainError } from '../domain-error';
  *   - tenant-wide grant: any company, any plant
  *   - company grant: that company's documents, at company level or at any of its plants
  *   - plant grant: only documents of that plant (not company-level documents)
- * The role named "Super Admin" holds every permission ('*') within its scope, as in the current app.
+ * The all-rights role (the Super Admin, told by its all_rights flag) holds every permission ('*') within its scope, as
+ * in the current app.
  */
 export const ALL = '*';
 

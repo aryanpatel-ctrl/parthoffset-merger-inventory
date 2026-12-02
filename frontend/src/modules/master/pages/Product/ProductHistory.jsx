@@ -6,8 +6,6 @@ import { Helmet } from "react-helmet";
 import { BiArrowBack } from "react-icons/bi";
 import ListingLayout from "../../../../Admin/layouts/ListingLayout";
 
-const serverUrl = import.meta.env.VITE_SERVER_URL;
-
 // A rate shows 2 to 4 decimals (the rate has up to 4: 0.185 stays 0.185)
 const rateText = (n) => Number(n).toFixed(Math.max(2, Math.min(4, (String(n).split(".")[1] || "").length)));
 
@@ -233,7 +231,7 @@ export default function ProductHistory() {
             render: (row) => row.userName || "Unknown",
           },
         ]}
-        url={`${serverUrl}/product/rate-gsm-history`}
+        url="/product/rate-gsm-history"
         selectedRows={selectedRows}
         setSelectedRows={setSelectedRows}
         reload={reload}

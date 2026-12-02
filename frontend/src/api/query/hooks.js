@@ -16,7 +16,7 @@ import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import apiClient from "../client";
 import { buildQueryParams } from "../endpoints";
-import { normalizeApiResponse } from "../../utils/apiHelpers";
+import { dataOf } from "../rows";
 import { transformFormData } from "../../hooks/useFormData";
 import { STALE } from "./queryClient";
 import { invalidateRelated } from "./invalidation";
@@ -85,7 +85,7 @@ const fetchDoc = async (fetchById, id, signal) => {
   } catch (error) {
     throw humanizeError(error);
   }
-  const doc = normalizeApiResponse(response, null);
+  const doc = dataOf(response, null);
   if (!doc) {
     const error = new Error("No data found");
     error.status = 404;

@@ -1,5 +1,5 @@
 import { sql } from 'drizzle-orm';
-import { boolean, foreignKey, index, integer, pgTable, text, timestamp, unique, uniqueIndex, uuid } from 'drizzle-orm/pg-core';
+import { boolean, check, foreignKey, index, integer, pgTable, text, timestamp, unique, uniqueIndex, uuid } from 'drizzle-orm/pg-core';
 
 /**
  * The core tables. Every table that holds a company's data has `tenant_id`, and row-level security (the policies in
@@ -28,11 +28,16 @@ export const roles = pgTable('roles', {
   tenantId: uuid('tenant_id').notNull().references(() => tenants.id),
   name: text('name').notNull(),
   permissions: text('permissions').array().notNull().default(sql`'{}'::text[]`),
+  // The company's all-rights role (the Super Admin; SAP_ALL, ERPNext's Administrator): every right, its list unused.
+  // Told by this flag, never by its name (0193)
+  allRights: boolean('all_rights').notNull().default(false),
   status: integer('status').notNull().default(1),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
   updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
 }, (t) => [
   uniqueIndex('roles_tenant_name').on(t.tenantId, t.name),
+  // One all-rights role per company
+  uniqueIndex('roles_tenant_all_rights').on(t.tenantId).where(sql`${t.allRights}`),
   // One role per name, case aside ("store" is Store): so no role passes for the Super Admin by its spelling
   uniqueIndex('roles_tenant_lower_name').on(t.tenantId, sql`lower(${t.name})`),
   unique('roles_tenant_id').on(t.tenantId, t.id),
@@ -49,6 +54,7 @@ export const departments = pgTable('departments', {
   updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
 }, (t) => [
   unique('departments_tenant_id').on(t.tenantId, t.id),
+  check('departments_status', sql`${t.status} in (0, 1)`),
   uniqueIndex('departments_tenant_name').on(t.tenantId, sql`lower(${t.name})`),
 ]);
 
@@ -63,6 +69,7 @@ export const designations = pgTable('designations', {
   updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
 }, (t) => [
   unique('designations_tenant_id').on(t.tenantId, t.id),
+  check('designations_status', sql`${t.status} in (0, 1)`),
   uniqueIndex('designations_tenant_name').on(t.tenantId, sql`lower(${t.name})`),
 ]);
 

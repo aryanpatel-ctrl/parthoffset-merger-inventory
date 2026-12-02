@@ -1,10 +1,11 @@
 import { sql } from 'drizzle-orm';
-import { date, boolean, check, foreignKey, index, integer, jsonb, numeric, pgTable, primaryKey, text, time, timestamp, unique, uniqueIndex, uuid } from 'drizzle-orm/pg-core';
+import { AnyPgColumn, date, boolean, check, foreignKey, index, integer, jsonb, numeric, pgTable, primaryKey, text, time, timestamp, unique, uniqueIndex, uuid } from 'drizzle-orm/pg-core';
 import { departments, tenants, users } from './core';
 import { documents } from './documents';
 import { items, suppliers } from './masters';
 import { categories, clients, products } from './order-masters';
 import { plants } from './org';
+import { holidayLists } from './holiday-lists';
 
 /**
  * The production masters the process steps use: machines (a printing machine's plate size and gripper go to the
@@ -15,17 +16,23 @@ import { plants } from './org';
 
 /**
  * The built-in operation kinds' codes (modules/masters/domain/operations OPERATION_KINDS; a test keeps the two the
- * same). The factory's own are operation_types rows (owner 2026-11-17), so no column checks against this list: the
- * services check a code against the tenant's catalogue
+ * same). Each is a row of every company's operation_types (is_builtin, migration 0214), which every column keeping an
+ * operation's code links
  */
 export const OPERATION_CODES = ['sheeting', 'printing', 'coating', 'gang_separation', 'lamination', 'foil', 'spot_uv', 'emboss', 'die_cut', 'die_cut_emboss', 'guillotine', 'stripping',
   'pasting', 'folding', 'binding', 'packing'] as const;
+/** The built-in ones the job flow can't do without: always active (domain/operations ALWAYS_ON; a test keeps them the same) */
+export const ALWAYS_ON_CODES = ['sheeting', 'printing', 'die_cut', 'packing'] as const;
+const codeList = (codes: readonly string[]) => sql.raw(`array[${codes.map((c) => `'${c}'`).join(', ')}]::text[]`);
 
 /**
- * The factory's own process types (Setup › Process Types, owner 2026-11-17: window patching, braille … without a
- * developer): a sheet's operation (on sheets, per printed side or not) or the pieces' (on pieces), asked by the SOB's
- * Other processes or made required by a routing. Its code is made from its name, never a built-in one's. Status 1
- * active, 0 inactive (not offered for new work; old jobs keep reading it)
+ * The Operation master (report 2026-12-01 item 10; ERPNext: Operation; the Process Master's list): every company's
+ * built-in operations (is_builtin: what they do is in code by their code; the factory names them and takes them off
+ * the list) and the factory's own (Setup › Process Types, owner 2026-11-17: window patching, braille … without a
+ * developer: a sheet's operation, per printed side or not, or the pieces', asked by the SOB's Other processes or made
+ * required by a routing). A code never changes, and a custom one is never a built-in one's. Status 1 active, 0 inactive
+ * (not offered for new work; old jobs keep reading it). Routing steps, Operation Cards, plan steps, QC check lists,
+ * standards and material lines link it by (tenant_id, code)
  */
 export const operationTypes = pgTable('operation_types', {
   id: uuid('id').primaryKey().defaultRandom(),
@@ -35,17 +42,56 @@ export const operationTypes = pgTable('operation_types', {
   stage: text('stage').notNull(),
   perSide: boolean('per_side').notNull().default(false),
   usesMaterial: boolean('uses_material').notNull().default(false),
+  isBuiltin: boolean('is_builtin').notNull().default(false),
+  /** ERPNext Operation's description: how it is done, in the factory's words */
+  description: text('description'),
+  /** ERPNext Operation's Is Corrective Operation (0240): may rework another step on a corrective Operation Card */
+  isCorrectiveOperation: boolean('is_corrective_operation').notNull().default(false),
   status: integer('status').notNull().default(1),
   createdBy: uuid('created_by'),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
   updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
 }, (t) => [
   unique('operation_types_tenant_id').on(t.tenantId, t.id),
+  check('operation_types_status', sql`${t.status} in (0, 1)`),
   uniqueIndex('operation_types_code').on(t.tenantId, t.code),
   uniqueIndex('operation_types_label').on(t.tenantId, sql`lower(${t.label})`),
-  check('operation_types_stage', sql`${t.stage} in ('sheet', 'piece') and (${t.stage} = 'sheet' or not ${t.perSide})`),
-  check('operation_types_code_form', sql`${t.code} ~ '^[a-z][a-z0-9_]{1,40}$' and not (${t.code} = any(${sql.raw(`array[${OPERATION_CODES.map((c) => `'${c}'`).join(', ')}]::text[]`)}))`),
+  check('operation_types_stage', sql`${t.stage} in ('cut', 'sheet', 'convert', 'piece', 'pack') and (${t.isBuiltin} or ${t.stage} in ('sheet', 'piece')) and (${t.stage} = 'sheet' or not ${t.perSide})`),
+  check('operation_types_code_form', sql`${t.code} ~ '^[a-z][a-z0-9_]{1,40}$' and ${t.isBuiltin} = (${t.code} = any(${codeList(OPERATION_CODES)}))`),
+  check('operation_types_description', sql`${t.description} is null or length(${t.description}) <= 1000`),
+  check('operation_types_always_on', sql`${t.status} = 1 or not (${t.code} = any(${codeList(ALWAYS_ON_CODES)}))`),
 ]);
+/**
+ * A process's Sub Operations (0239; ERPNext: Operation › Sub Operations): each another process of the master, once,
+ * never the process itself (a trigger), with its Operation Time in minutes and a description, in order. The process's
+ * Total Operation Time is their sum; an Operation Card made copies them (operation_card_sub_operations)
+ */
+export const operationSubOperations = pgTable('operation_sub_operations', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  tenantId: uuid('tenant_id').notNull().references(() => tenants.id),
+  operationTypeId: uuid('operation_type_id').notNull(),
+  lineNo: integer('line_no').notNull(),
+  subOperation: text('sub_operation').notNull(),
+  timeInMins: numeric('time_in_mins', { precision: 10, scale: 2 }).notNull().default('0'),
+  description: text('description'),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+}, (t) => [
+  unique('operation_sub_operations_tenant_id').on(t.tenantId, t.id),
+  check('operation_sub_operations_line_no_positive', sql`${t.lineNo} > 0`),
+  check('operation_sub_operations_time', sql`${t.timeInMins} >= 0`),
+  check('operation_sub_operations_description', sql`${t.description} is null or length(${t.description}) <= 1000`),
+  uniqueIndex('operation_sub_operations_once').on(t.operationTypeId, t.subOperation),
+  uniqueIndex('operation_sub_operations_line_no').on(t.operationTypeId, t.lineNo),
+  index('operation_sub_operations_operation_type_id_fk_idx').on(t.tenantId, t.operationTypeId),
+  index('operation_sub_operations_sub_operation_fk_idx').on(t.tenantId, t.subOperation),
+  foreignKey({ name: 'operation_sub_operations_parent_fk', columns: [t.tenantId, t.operationTypeId], foreignColumns: [operationTypes.tenantId, operationTypes.id] }).onDelete('cascade'),
+  foreignKey({ name: 'operation_sub_operations_sub_operation_fk', columns: [t.tenantId, t.subOperation], foreignColumns: [operationTypes.tenantId, operationTypes.code] }),
+]);
+
+/** A column keeping an operation's code links the master (0214) */
+export const operationFk = (name: string, t: { tenantId: AnyPgColumn; operation: AnyPgColumn }) =>
+  foreignKey({ name, columns: [t.tenantId, t.operation], foreignColumns: [operationTypes.tenantId, operationTypes.code] });
 
 /**
  * What a process needs before it can start, as the factory set it on the Process Master (owner 2026-11-19): the
@@ -61,15 +107,43 @@ export const operationRequirements = pgTable('operation_requirements', {
   tools: text('tools').array().notNull().default(sql`'{}'::text[]`),
   /** Its output waits for an accepted in-process quality check (owner 2026-11-21; ERPNext: Quality Inspection Required) */
   inProcessCheck: boolean('in_process_check').notNull().default(false),
-  /** A built-in process's name in the factory's words (null: the platform's) and whether it is on the list (owner 2026-11-26) */
-  label: text('label'),
-  active: boolean('active').notNull().default(true),
+  /** The press (tools for later steps made while it runs) and the default rework step; null: the platform's (Printing, Packing) */
+  isPress: boolean('is_press'),
+  defaultRework: boolean('default_rework'),
   updatedBy: uuid('updated_by'),
   updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
 }, (t) => [
   uniqueIndex('operation_requirements_code').on(t.tenantId, t.code),
   check('operation_requirements_materials', sql`${t.materialTypes} <@ array['paper', 'ink', 'films', 'packing', 'other']::text[]`),
   check('operation_requirements_tools', sql`${t.tools} <@ array['printing_plate', 'coating_plate', 'die_drawing', 'foils', 'emboss', 'spot_uv_film']::text[]`),
+  foreignKey({ name: 'operation_requirements_operation_fk', columns: [t.tenantId, t.code], foreignColumns: [operationTypes.tenantId, operationTypes.code] }),
+]);
+
+/**
+ * Master › Machine Types (report 2026-12-01 item 10; ERPNext: Workstation Type): Printing machine, Die cutting machine,
+ * Work area, Job worker … as the factory names them; a code and a name once per company, the hours such a machine
+ * usually works a day (a new machine of the type starts with them), words. No cost (owner rule). Made inactive, never
+ * deleted. Status 1 active, 0 inactive
+ */
+export const machineTypes = pgTable('machine_types', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  tenantId: uuid('tenant_id').notNull().references(() => tenants.id),
+  code: text('code').notNull(),
+  name: text('name').notNull(),
+  workingHoursPerDay: numeric('working_hours_per_day', { precision: 4, scale: 2 }),
+  description: text('description'),
+  status: integer('status').notNull().default(1),
+  createdBy: uuid('created_by'),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+}, (t) => [
+  unique('machine_types_tenant_id').on(t.tenantId, t.id),
+  check('machine_types_status', sql`${t.status} in (0, 1)`),
+  check('machine_types_code_form', sql`${t.code} ~ '^[A-Z0-9][A-Z0-9_-]{0,19}$'`),
+  check('machine_types_name', sql`${t.name} = btrim(${t.name}) and length(${t.name}) between 1 and 60`),
+  check('machine_types_hours', sql`${t.workingHoursPerDay} is null or (${t.workingHoursPerDay} > 0 and ${t.workingHoursPerDay} <= 24)`),
+  uniqueIndex('machine_types_code').on(t.tenantId, t.code),
+  uniqueIndex('machine_types_name_key').on(t.tenantId, sql`lower(${t.name})`),
 ]);
 
 /**
@@ -83,15 +157,14 @@ export const machines = pgTable('machines', {
   plantId: uuid('plant_id').notNull(),
   code: text('code').notNull(),
   name: text('name').notNull(),
-  // Printing / Cutting / Lamination … as the factory names them
-  machineType: text('machine_type'),
-  plateType: text('plate_type'),
+  // Its type from Master › Machine Types (0215: was typed text), its plate type from Master › Reasons › Plate type
+  machineTypeId: uuid('machine_type_id'),
+  plateTypeId: uuid('plate_type_id'),
   // The plate it takes, length × width in mm (both or neither), and its gripper in mm
   plateLengthMm: numeric('plate_length_mm', { precision: 10, scale: 2 }),
   plateWidthMm: numeric('plate_width_mm', { precision: 10, scale: 2 }),
   gripperMm: numeric('gripper_mm', { precision: 10, scale: 2 }),
-  department: text('department'),
-  /** Its department from the Department master (owner 2026-11-21); `department` keeps its name for display */
+  /** Its department from the Department master (owner 2026-11-21); its name read from there (0194: no copied name) */
   departmentId: uuid('department_id'),
   /** A real machine, a factory work area, or a job worker's place (owner 2026-11-21: never told by its typed type) */
   placeKind: text('place_kind').notNull().default('machine'),
@@ -125,6 +198,14 @@ export const machines = pgTable('machines', {
   crewSize: integer('crew_size'),
   labourRatePerHour: numeric('labour_rate_per_hour', { precision: 12, scale: 2 }),
   capacityHoursPerDay: numeric('capacity_hours_per_day', { precision: 4, scale: 2 }),
+  // ERPNext: Workstation › Holiday List (0234): its own days off; none, its plant's, else its company's
+  holidayListId: uuid('holiday_list_id'),
+  // ERPNext: Workstation › Job Capacity (0235): how many cards it runs side by side (1: one at a time)
+  productionCapacity: integer('production_capacity').notNull().default(1),
+  /** ERPNext: Workstation › Description */
+  description: text('description'),
+  /** ERPNext: Workstation › Status set by hand: Problem, Maintenance, Setup (none: from its cards) */
+  floorStatus: text('floor_status'),
   // The current app's machine fields with no column here (operators, user list) and a figure that was not a number
   // (kept as typed, listed by the data move), shown read-only
   extraDetails: jsonb('extra_details'),
@@ -134,6 +215,9 @@ export const machines = pgTable('machines', {
   updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
 }, (t) => [
   unique('machines_tenant_id').on(t.tenantId, t.id),
+  check('machines_status', sql`${t.status} in (0, 1)`),
+  check('machines_production_capacity', sql`${t.productionCapacity} >= 1`),
+  check('machines_floor_status', sql`${t.floorStatus} is null or ${t.floorStatus} in ('Problem', 'Maintenance', 'Setup')`),
   uniqueIndex('machines_tenant_code').on(t.tenantId, t.code),
   uniqueIndex('machines_tenant_name').on(t.tenantId, sql`lower(${t.name})`),
   check('machines_plate_size', sql`(${t.plateLengthMm} is null) = (${t.plateWidthMm} is null) and coalesce(${t.plateLengthMm}, 1) > 0 and coalesce(${t.plateWidthMm}, 1) > 0`),
@@ -150,6 +234,15 @@ export const machines = pgTable('machines', {
   index('machines_plant').on(t.tenantId, t.plantId),
   foreignKey({ name: 'machines_plant_fk', columns: [t.tenantId, t.plantId], foreignColumns: [plants.tenantId, plants.id] }),
   foreignKey({ name: 'machines_supplier_fk', columns: [t.tenantId, t.supplierId], foreignColumns: [suppliers.tenantId, suppliers.id] }),
+  foreignKey({ name: 'machines_department_fk', columns: [t.tenantId, t.departmentId], foreignColumns: [departments.tenantId, departments.id] }),
+  check('machines_place_kind', sql`${t.placeKind} in ('machine', 'work_area', 'job_worker')`),
+  foreignKey({ name: 'machines_machine_type_fk', columns: [t.tenantId, t.machineTypeId], foreignColumns: [machineTypes.tenantId, machineTypes.id] }),
+  index('machines_machine_type_id_fk_idx').on(t.tenantId, t.machineTypeId),
+  foreignKey({ name: 'machines_holiday_list_fk', columns: [t.tenantId, t.holidayListId], foreignColumns: [holidayLists.tenantId, holidayLists.id] }),
+  index('machines_holiday_list_id_fk_idx').on(t.tenantId, t.holidayListId),
+  // A plate type of Master › Reasons (the kind checked by the trigger machines_plate_type_kind)
+  foreignKey({ name: 'machines_plate_type_fk', columns: [t.tenantId, t.plateTypeId], foreignColumns: [reasons.tenantId, reasons.id] }),
+  index('machines_plate_type_id_fk_idx').on(t.tenantId, t.plateTypeId),
 ]);
 
 /**
@@ -174,6 +267,7 @@ export const routings = pgTable('routings', {
   updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
 }, (t) => [
   unique('routings_tenant_id').on(t.tenantId, t.id),
+  check('routings_status', sql`${t.status} in (0, 1)`),
   uniqueIndex('routings_one_active').on(t.tenantId, t.plantId, sql`coalesce(${t.categoryId}, '00000000-0000-0000-0000-000000000000'::uuid)`, sql`coalesce(${t.productId}, '00000000-0000-0000-0000-000000000000'::uuid)`).where(sql`${t.status} = 1`),
   check('routings_product_category', sql`${t.productId} is null or ${t.categoryId} is not null`),
   foreignKey({ name: 'routings_plant_fk', columns: [t.tenantId, t.plantId], foreignColumns: [plants.tenantId, plants.id] }),
@@ -199,6 +293,8 @@ export const routingSteps = pgTable('routing_steps', {
   check('routing_steps_seq_positive', sql`${t.seq} > 0`),
   foreignKey({ name: 'routing_steps_routing_fk', columns: [t.tenantId, t.routingId], foreignColumns: [routings.tenantId, routings.id] }).onDelete('cascade'),
   foreignKey({ name: 'routing_steps_work_centre_fk', columns: [t.tenantId, t.workCentreId], foreignColumns: [machines.tenantId, machines.id] }),
+  index('routing_steps_operation_fk_idx').on(t.tenantId, t.operation),
+  operationFk('routing_steps_operation_fk', t),
 ]);
 
 /**
@@ -221,7 +317,8 @@ export const tools = pgTable('tools', {
   supplierId: uuid('supplier_id'),
   // The UPS it cuts / embosses / foils at a time
   ups: integer('ups'),
-  dieType: text('die_type'),
+  // An offset die's type from Master › Reasons › Die type (0215: was typed text)
+  dieTypeId: uuid('die_type_id'),
   reference: text('reference'),
   remark: text('remark'),
   // The process step it was made in (null: entered by hand)
@@ -232,6 +329,7 @@ export const tools = pgTable('tools', {
   updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
 }, (t) => [
   unique('tools_tenant_id').on(t.tenantId, t.id),
+  check('tools_status', sql`${t.status} in (0, 1)`),
   uniqueIndex('tools_tenant_kind_code').on(t.tenantId, t.kind, sql`lower(${t.code})`),
   uniqueIndex('tools_source_step').on(t.tenantId, t.sourceStepId),
   index('tools_tenant_product').on(t.tenantId, t.kind, t.productId),
@@ -239,7 +337,10 @@ export const tools = pgTable('tools', {
   check('tools_kind', sql`${t.kind} in ('printing_plate', 'coating_plate', 'offset_die', 'emboss_block', 'foils_block', 'spot_uv_film')`),
   check('tools_for', sql`${t.productId} is not null or ${t.artworkNumber} is not null`),
   check('tools_ups', sql`${t.ups} is null or ${t.ups} > 0`),
-  check('tools_die_type', sql`${t.dieType} is null or ${t.kind} = 'offset_die'`),
+  check('tools_die_type', sql`${t.dieTypeId} is null or ${t.kind} = 'offset_die'`),
+  // A die type of Master › Reasons (the kind checked by the trigger tools_die_type_kind)
+  foreignKey({ name: 'tools_die_type_fk', columns: [t.tenantId, t.dieTypeId], foreignColumns: [reasons.tenantId, reasons.id] }),
+  index('tools_die_type_id_fk_idx').on(t.tenantId, t.dieTypeId),
   foreignKey({ name: 'tools_client_fk', columns: [t.tenantId, t.clientId], foreignColumns: [clients.tenantId, clients.id] }),
   foreignKey({ name: 'tools_product_fk', columns: [t.tenantId, t.productId], foreignColumns: [products.tenantId, products.id] }),
   foreignKey({ name: 'tools_supplier_fk', columns: [t.tenantId, t.supplierId], foreignColumns: [suppliers.tenantId, suppliers.id] }),
@@ -248,7 +349,9 @@ export const tools = pgTable('tools', {
 
 /** The reason kinds' codes (modules/masters/domain/floor REASON_KINDS; a test keeps the two the same) */
 export const REASON_CODES = ['waste', 'downtime', 'qc_reject', 'close_short', 'reprint', 'grn_reject', 'rate_change', 'gsm_change', 'stock_adjustment', 'grn_variance',
-  'mr_purpose', 'mr_supplementary', 'order_close', 'quantity_change', 'process_change', 'artwork_change', 'approval_cancel', 'step_edit', 'die_drawing_change', 'extra_plate', 'record_cancel', 'fg_write_off', 'customer_return', 'mr_cut', 'paper_alternative', 'supply_reassign'] as const;
+  'mr_purpose', 'mr_supplementary', 'order_close', 'quantity_change', 'process_change', 'artwork_change', 'approval_cancel', 'step_edit', 'die_drawing_change', 'extra_plate', 'record_cancel', 'fg_write_off', 'customer_return', 'mr_cut', 'paper_alternative', 'supply_reassign',
+  'floor_role', 'plate_type', 'die_type', 'transport_mode',
+  'return_decision', 'return_disposition', 'issue_return_target', 'qc_status', 'issue_type', 'return_type', 'debit_note_type'] as const;
 
 /**
  * Reasons an entry gives (spec, masters: waste, downtime, QC reject, close short, reprint): a code and its words per
@@ -271,6 +374,7 @@ export const reasons = pgTable('reasons', {
   updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
 }, (t) => [
   unique('reasons_tenant_id').on(t.tenantId, t.id),
+  check('reasons_status', sql`${t.status} in (0, 1)`),
   uniqueIndex('reasons_kind_code').on(t.tenantId, t.kind, t.code),
   check('reasons_kind', sql`${t.kind} = any(${sql.raw(`array[${REASON_CODES.map((c) => `'${c}'`).join(', ')}]::text[]`)})`),
 ]);
@@ -292,6 +396,7 @@ export const shifts = pgTable('shifts', {
   updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
 }, (t) => [
   unique('shifts_tenant_id').on(t.tenantId, t.id),
+  check('shifts_status', sql`${t.status} in (0, 1)`),
   uniqueIndex('shifts_plant_name').on(t.tenantId, t.plantId, sql`lower(${t.name})`).where(sql`${t.status} = 1`),
   check('shifts_times', sql`${t.startsAt} <> ${t.endsAt}`),
   foreignKey({ name: 'shifts_plant_fk', columns: [t.tenantId, t.plantId], foreignColumns: [plants.tenantId, plants.id] }),
@@ -312,21 +417,24 @@ export const floorPeople = pgTable('floor_people', {
   userId: uuid('user_id'),
   // Employees (owner 2026-11-19): their mobile (10 digits) and their role on the floor
   mobile: text('mobile'),
-  role: text('role').notNull().default('operator'),
+  // Its role: Master › Reasons › Employee role (0215: was the code as text; the kind checked by floor_people_role_kind)
+  roleId: uuid('role_id').notNull(),
   status: integer('status').notNull().default(1),
   createdBy: uuid('created_by'),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
   updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
 }, (t) => [
   unique('floor_people_tenant_id').on(t.tenantId, t.id),
+  check('floor_people_status', sql`${t.status} in (0, 1)`),
   uniqueIndex('floor_people_code').on(t.tenantId, t.code),
   uniqueIndex('floor_people_user').on(t.tenantId, t.userId).where(sql`${t.userId} is not null`),
   index('floor_people_plant').on(t.tenantId, t.plantId),
-  check('floor_people_role', sql`${t.role} in ('operator', 'assistant', 'helper', 'supervisor')`),
   check('floor_people_mobile', sql`${t.mobile} is null or ${t.mobile} ~ '^[0-9]{10}$'`),
   foreignKey({ name: 'floor_people_plant_fk', columns: [t.tenantId, t.plantId], foreignColumns: [plants.tenantId, plants.id] }),
   foreignKey({ name: 'floor_people_department_fk', columns: [t.tenantId, t.departmentId], foreignColumns: [departments.tenantId, departments.id] }),
   foreignKey({ name: 'floor_people_user_fk', columns: [t.tenantId, t.userId], foreignColumns: [users.tenantId, users.id] }),
+  foreignKey({ name: 'floor_people_role_fk', columns: [t.tenantId, t.roleId], foreignColumns: [reasons.tenantId, reasons.id] }),
+  index('floor_people_role_id_fk_idx').on(t.tenantId, t.roleId),
 ]);
 
 /** The work centres a shop-floor person may run */
@@ -366,9 +474,12 @@ export const operationStandards = pgTable('operation_standards', {
   updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
 }, (t) => [
   unique('operation_standards_tenant_id').on(t.tenantId, t.id),
+  check('operation_standards_status', sql`${t.status} in (0, 1)`),
   uniqueIndex('operation_standards_one_active').on(t.tenantId, sql`coalesce(${t.plantId}, '00000000-0000-0000-0000-000000000000'::uuid)`, t.operation).where(sql`${t.status} = 1`),
   check('operation_standards_source', sql`${t.source} in ('estimate', 'factory')`),
   check('operation_standards_figures', sql`coalesce(${t.speedPerHour}, 1) > 0 and coalesce(${t.makeReadyMinutes}, 0) >= 0 and coalesce(${t.makeReadyWaste}, 0) >= 0
     and coalesce(${t.runningWastePct}, 0) between 0 and 100`),
   foreignKey({ name: 'operation_standards_plant_fk', columns: [t.tenantId, t.plantId], foreignColumns: [plants.tenantId, plants.id] }),
+  index('operation_standards_operation_fk_idx').on(t.tenantId, t.operation),
+  operationFk('operation_standards_operation_fk', t),
 ]);

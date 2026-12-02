@@ -10,7 +10,6 @@ export { default as CustomFormHelperText } from './CustomFormHelperText';
 export { default as CustomSelect } from './CustomSelect';
 export { default as CustomMultiSelect } from './CustomMultiSelect';
 export { default as CustomIconButton } from './CustomIconButton';
-export { default as CustomHeading } from './CustomHeading';
 export { default as CustomMonthYearMask } from './CustomMonthYearMask';
 export { default as CreatedInfoFields } from './CreatedInfoFields';
 export { default as CustomCombobox } from './CustomCombobox';

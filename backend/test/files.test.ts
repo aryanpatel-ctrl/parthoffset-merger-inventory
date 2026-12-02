@@ -86,6 +86,9 @@ describe('files of documents', () => {
     const { rfq } = await s.sentRfq();
     expect((await upload(rfq.id, 'setup.exe', PDF)).body).toEqual({ status: false, message: '"setup.exe" cannot be attached: use PDF, a JPG / PNG / WEBP / GIF / TIFF image (not SVG or HEIC: save it as PNG or JPG), Word / Excel, CSV, text, CorelDRAW / Illustrator / Photoshop / EPS, or ZIP' });
     expect((await upload(rfq.id, 'big.pdf', Buffer.alloc(1024 * 1024 + 1, 1))).body).toEqual({ status: false, message: '"big.pdf" is larger than 1 MB' });
+    // A bigger file is stopped while it is read (the app's upload limit is FILE_MAX_MB), never held in memory whole
+    const huge = await upload(rfq.id, 'huge.pdf', Buffer.alloc(3 * 1024 * 1024, 1));
+    expect([huge.status, huge.body.message]).toEqual([413, 'File too large']);
     expect((await http().post(`/admin/documents/${rfq.id}/files`).set(as('nita')).send({})).body).toEqual({ status: false, message: 'Choose a file to attach' });
     for (let i = 0; i < 20; i += 1) expect((await upload(rfq.id, `sheet-${i}.csv`, Buffer.from(`a,b\n${i},1\n`))).status).toBe(201);
     expect((await upload(rfq.id, 'one-more.txt', Buffer.from('x'))).body).toEqual({ status: false, message: 'At most 20 files per document. Remove one first.' });

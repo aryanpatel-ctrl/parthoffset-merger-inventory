@@ -1,7 +1,8 @@
 import { Injectable } from '@nestjs/common';
 import { activeReasonsOf } from './reason-views';
 import { likeText } from '../../common/like';
-import { and, asc, eq, ilike, ne, or, sql } from 'drizzle-orm';
+import { and, asc, eq, ilike, inArray, ne, or, sql } from 'drizzle-orm';
+import { qualified } from '../../db/sql-helpers';
 import { paged, parsePaging } from '../../common/paging';
 import { AuditService } from '../../core/audit/audit.service';
 import { diff, FieldChange } from '../../core/audit/diff';
@@ -9,7 +10,7 @@ import { DomainError } from '../../core/domain-error';
 import { OutboxService } from '../../core/events/outbox.service';
 import { SettingsService } from '../../core/settings/settings.service';
 import { Ctx } from '../../db/db.service';
-import { categories, changeLog, clients, products } from '../../db/schema';
+import { categories, changeLog, clients, products, tools } from '../../db/schema';
 import { CategoriesService } from './categories.service';
 import { ClientsService } from './clients.service';
 import { ItemsService } from './items.service';
@@ -18,17 +19,17 @@ import { idOf, masterName, optionalText, statusOf, textOf } from '../../common/f
 import { CHANGE_SOURCES, ChangeSource, checkGsm, checkGsmReason, checkRate, checkRateReason, effectiveDate, isRealChange, localToday, parseSize } from './domain/products';
 import { MasterCodesService } from './master-codes.service';
 import { BOARD_DIRECTIONS } from '../sales/domain/order-rules';
-import { offeredName, optionNamesOf } from './process-option-views';
+import { optionNamesById } from './process-option-views';
+import { ProcessOptionsService } from './process-options.service';
 
-/** A product's usual specs as given (a field not sent keeps what it had) */
-const specsOf = (input: ProductInput, boxStyles: readonly string[], before?: { boxStyle: string | null; boardDirection: string | null; ups: number | null }) => {
-  // The box style: one of Master › Process Options › Box style (owner 2026-11-21: was a list in the code); the one it has stays
-  const boxStyle = input.boxStyle === undefined ? before?.boxStyle ?? null : offeredName(optionalText(input.boxStyle, 'Box style', 40), boxStyles, before?.boxStyle ?? null, 'Box style', 'box_style');
+/** A product's usual specs as given (a field not sent keeps what it had); the box style is checked by the caller */
+const specsOf = (input: ProductInput, before?: { boxStyleId: string | null; boardDirection: string | null; ups: number | null }) => {
+  const boxStyleId = input.boxStyleId === undefined ? before?.boxStyleId ?? null : input.boxStyleId || null;
   const boardDirection = input.boardDirection === undefined ? before?.boardDirection ?? null : optionalText(input.boardDirection, 'Grain', 20);
   if (boardDirection && !(BOARD_DIRECTIONS as readonly string[]).includes(boardDirection)) throw new DomainError('The grain is along the length or along the width', 422);
   const ups = input.ups === undefined ? before?.ups ?? null : input.ups === null || (input.ups as unknown) === '' ? null : Number(input.ups);
   if (ups !== null && !(Number.isInteger(ups) && ups >= 1 && ups <= 500)) throw new DomainError('The usual UPS is a whole number from 1 to 500', 422);
-  return { boxStyle, boardDirection, ups };
+  return { boxStyleId, boardDirection, ups };
 };
 
 export interface ProductInput {
@@ -40,8 +41,8 @@ export interface ProductInput {
   size?: string | null;
   artwork?: string | null;
   rate?: number | null;
-  /** Its usual specs (owner 2026-11-17): box style, the board's grain, the UPS its Job Sheet usually prints */
-  boxStyle?: string | null;
+  /** Its usual specs (owner 2026-11-17): box style (Master › Process Options, by id), the board's grain, the UPS its Job Sheet usually prints */
+  boxStyleId?: string | null;
   boardDirection?: string | null;
   ups?: number | null;
 }
@@ -85,7 +86,13 @@ export class ProductsService {
     private readonly categories: CategoriesService,
     private readonly clients: ClientsService,
     private readonly items: ItemsService,
+    private readonly options: ProcessOptionsService,
   ) {}
+
+  /** A box style newly chosen: an active one of Master › Process Options › Box style (owner 2026-11-21); the one it has stays */
+  private async checkBoxStyle(ctx: Ctx, id: string | null, kept: string | null = null) {
+    if (id && id !== kept) await this.options.activeOfKind(ctx, 'box_style', [id], 'The box style');
+  }
 
   private async today(ctx: Ctx): Promise<string> {
     return localToday((await this.settings.get<string>(ctx, 'masters.time_zone')).value);
@@ -128,8 +135,9 @@ export class ProductsService {
     const client = await this.activeClient(ctx, input.clientId);
     const v = {
       name, categoryId: category.id, clientId: client.id, gsm: checkGsm(input.gsm), size: parseSize(input.size, category.sizeDimensions),
-      artwork: optionalText(input.artwork, 'Artwork', 200), rate: checkRate(input.rate), ...specsOf(input, await optionNamesOf(ctx, 'box_style')),
+      artwork: optionalText(input.artwork, 'Artwork', 200), rate: checkRate(input.rate), ...specsOf(input),
     };
+    await this.checkBoxStyle(ctx, v.boxStyleId);
     await this.assertUnique(ctx, v, { category: category.name, client: client.name });
     let code: string;
     if (textOf(input.code)) {
@@ -170,16 +178,14 @@ export class ProductsService {
    * Its usual specs learnt from an order's document (owner 2026-11-17): only those still empty are filled (what the
    * product master says is kept), recorded with where they came from. A size that does not fit the category is left
    */
-  async learnSpecs(ctx: Ctx, productId: string, seen: { size?: string | null; boxStyle?: string | null; boardDirection?: string | null; ups?: number | null }, from: string) {
+  async learnSpecs(ctx: Ctx, productId: string, seen: { size?: string | null; boxStyleId?: string | null; boardDirection?: string | null; ups?: number | null }, from: string) {
     const before = await this.get(ctx, productId);
     const fill: ProductUpdate = {};
     if (!before.size && seen.size) {
       try { parseSize(seen.size, before.category.sizeDimensions); fill.size = seen.size; } catch { /* not the category's measures: left to the master */ }
     }
-    if (!before.boxStyle && seen.boxStyle) {
-      const style = (await optionNamesOf(ctx, 'box_style')).find((n) => n.toLowerCase() === seen.boxStyle!.toLowerCase());
-      if (style) fill.boxStyle = style;
-    }
+    // An active box style only (one made inactive since is left to the master)
+    if (!before.boxStyleId && seen.boxStyleId && (await this.options.getMany(ctx, [seen.boxStyleId])).some((o) => o.kind === 'box_style' && o.status === 1)) fill.boxStyleId = seen.boxStyleId;
     if (!before.boardDirection && seen.boardDirection && (BOARD_DIRECTIONS as readonly string[]).includes(seen.boardDirection)) fill.boardDirection = seen.boardDirection;
     if (!before.ups && seen.ups && Number.isInteger(seen.ups) && seen.ups > 0) fill.ups = seen.ups;
     if (!Object.keys(fill).length) return;
@@ -203,8 +209,9 @@ export class ProductsService {
       size: input.size === undefined ? before.size : parseSize(input.size, before.category.sizeDimensions),
       artwork: input.artwork === undefined ? before.artwork : optionalText(input.artwork, 'Artwork', 200),
       rate: input.rate === undefined ? before.rate : checkRate(input.rate),
-      ...specsOf(input, input.boxStyle === undefined ? [] : await optionNamesOf(ctx, 'box_style'), before),
+      ...specsOf(input, before),
     };
+    await this.checkBoxStyle(ctx, v.boxStyleId, before.boxStyleId);
     if (name.toLowerCase() !== before.name.toLowerCase() || v.clientId !== before.clientId) {
       await this.assertUnique(ctx, { ...v, categoryId: before.categoryId }, { category: before.category.name, client: client?.name ?? before.client.name }, id);
     }
@@ -225,12 +232,13 @@ export class ProductsService {
       if (!change) continue;
       for (const [field, to] of Object.entries(change)) forced.push({ field, from: tracked[field as keyof typeof tracked] ?? null, to });
     }
-    const changes = [...diff(before, { ...before, ...v }, ['name', 'clientId', 'gsm', 'size', 'artwork', 'rate', 'boxStyle', 'boardDirection', 'ups']), ...forced];
+    const changes = [...diff(before, { ...before, ...v }, ['name', 'clientId', 'gsm', 'size', 'artwork', 'rate', 'boxStyleId', 'boardDirection', 'ups']), ...forced];
     if (!changes.length) return before;
     await ctx.tx.update(products).set({ ...v, rate: v.rate === null ? null : String(v.rate), ...(rateChange ?? {}), ...(gsmChange ?? {}), updatedAt: new Date() })
       .where(eq(products.id, id));
     await this.audit.record(ctx, { docType: 'PRODUCT', docId: id, action: 'update', changes, reason: optionalText(input.reason, 'Reason') });
     if (name !== before.name) await this.items.followProduct(ctx, { id, name, status: before.status });
+    if (v.clientId !== before.clientId) await this.toolsFollow(ctx, id, before.clientId, v.clientId);
     if (rateChange) {
       await this.outbox.publish(ctx, { type: PRODUCT_RATE_CHANGE, docType: 'PRODUCT', docId: id, payload: { code: before.code, from: before.rate, to: v.rate, reason: rateChange.rateChangeReason, effectiveDate: rateChange.rateEffectiveDate, source, ref: rateChange.rateChangeRef } });
     }
@@ -238,6 +246,14 @@ export class ProductsService {
       await this.outbox.publish(ctx, { type: PRODUCT_GSM_CHANGE, docType: 'PRODUCT', docId: id, payload: { code: before.code, from: before.gsm, to: v.gsm, reason: gsmChange.gsmChangeReason, effectiveDate: gsmChange.gsmEffectiveDate, source, ref: gsmChange.gsmChangeRef } });
     }
     return this.get(ctx, id);
+  }
+
+  /** A product's dies and blocks take its new client (a tool's client is always its product's), each with its change document */
+  private async toolsFollow(ctx: Ctx, productId: string, from: string, to: string) {
+    const moved = await ctx.tx.update(tools).set({ clientId: to, updatedAt: new Date() }).where(eq(tools.productId, productId)).returning({ id: tools.id, clientId: tools.clientId });
+    for (const t of moved) {
+      await this.audit.record(ctx, { docType: 'TOOL', docId: t.id, action: 'update', changes: [{ field: 'clientId', from, to }], reason: 'Its product moved to another client' });
+    }
   }
 
   /** Its finished goods item: found, or made now (a product made before finished goods items, or moved from the current app) */
@@ -273,7 +289,17 @@ export class ProductsService {
       .where(eq(products.id, id)).limit(1);
     if (!row) throw new DomainError('Product not found', 404);
     const { tenantId: _t, createdBy: _c, rate, ...rest } = row.p;
-    return { ...rest, rate: n(rate), category: { ...row.category, sizeDimensions: row.category.sizeDimensions as 2 | 3 }, client: row.client };
+    // Its box style's name, as the master has it now
+    const boxStyle = rest.boxStyleId ? (await optionNamesById(ctx, [rest.boxStyleId])).get(rest.boxStyleId) ?? null : null;
+    return { ...rest, boxStyle, rate: n(rate), category: { ...row.category, sizeDimensions: row.category.sizeDimensions as 2 | 3 }, client: row.client };
+  }
+
+  /** Several products by id, their own fields only (no category or client read), in one read; one that is gone is left out */
+  async getMany(ctx: Ctx, ids: string[]) {
+    const unique = [...new Set(ids)];
+    if (!unique.length) return [];
+    const rows = await ctx.tx.select().from(products).where(inArray(products.id, unique));
+    return rows.map(({ tenantId: _t, createdBy: _c, rate, ...rest }) => ({ ...rest, rate: n(rate) }));
   }
 
   async list(ctx: Ctx, query: { q?: string; status?: string; clientId?: string; categoryId?: string; page?: string; limit?: string }) {
@@ -288,7 +314,8 @@ export class ProductsService {
     const rows = await ctx.tx.select({
       id: products.id, code: products.code, name: products.name, categoryId: products.categoryId, categoryName: categories.name,
       clientId: products.clientId, clientName: clients.name, gsm: products.gsm, size: products.size, artwork: products.artwork, rate: products.rate, status: products.status,
-      boxStyle: products.boxStyle, boardDirection: products.boardDirection, ups: products.ups,
+      boxStyleId: products.boxStyleId, boxStyle: sql<string | null>`(select o.name from process_options o where o.id = ${qualified(products.boxStyleId)})`,
+      boardDirection: products.boardDirection, ups: products.ups,
     }).from(products)
       .innerJoin(categories, eq(categories.id, products.categoryId))
       .innerJoin(clients, eq(clients.id, products.clientId))
@@ -306,7 +333,7 @@ export class ProductsService {
     const productId = query.productId ? idOf(query.productId, 'product') : null;
     const where = sql`${changeLog.docType} = 'PRODUCT' and ${changeLog.action} = 'update'
       ${productId ? sql`and ${changeLog.docId} = ${productId}` : sql``}
-      and exists (select 1 from jsonb_array_elements(${changeLog.changes}) e
+      and exists (select 1 from jsonb_array_elements(${qualified(changeLog.changes)}) e
                   where e->>'field' in ('rate', 'gsm') and jsonb_typeof(e->'from') = 'number' and jsonb_typeof(e->'to') = 'number')`;
     const rows = await ctx.tx.select({
       productId: changeLog.docId, code: products.code, name: products.name, changes: changeLog.changes, userId: changeLog.userId, at: changeLog.at,

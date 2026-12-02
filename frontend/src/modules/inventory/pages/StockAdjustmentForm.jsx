@@ -1,4 +1,5 @@
 import { useState, useEffect, useMemo } from "react";
+import { useQuery } from "@tanstack/react-query";
 import {
   FormControl,
   FormErrorMessage,
@@ -15,6 +16,7 @@ import {
   Spinner,
   Flex,
   HStack,
+  VStack,
   Textarea,
 } from "@chakra-ui/react";
 import { useFormState } from "../../../hooks/useFormState";
@@ -44,24 +46,6 @@ import { useAmend } from "../utils/useAmend";
 import {
   signRuleOf, applyTyped, directionOf, withQty, retype, rateEditable, qtyColumnLabel, payloadItems, belowZero,
 } from "../utils/stockAdjustment.js";
-
-const TYPE_LABELS = {
-  increase: "Increase",
-  decrease: "Decrease",
-  write_off: "Write Off",
-  correction: "Correction",
-  opening: "Opening Stock",
-  audit: "Audit Adjustment",
-};
-
-const STATUS_LABELS = {
-  draft: "Draft",
-  pending_approval: "Pending Approval",
-  approved: "Approved",
-  rejected: "Rejected",
-  posted: "Posted",
-  cancelled: "Cancelled",
-};
 
 
 // Empty item template for stock adjustment
@@ -107,13 +91,28 @@ export default function StockAdjustmentForm({ id: propId, isReadOnly, onClose })
 
   const stockIdFromUrl = searchParams.get("stockId");
 
-  // Fetch dropdowns using centralized hook with caching
-  const { data: dropdowns, loading: dropdownsLoading } = useMultipleDropdowns({
-    stockItems: { endpoint: "/inventory/stock", params: { limit: 500 } },
+  // Bins from the cached dropdowns; the lots fresh from the server (the quantities the below-zero check reads), never
+  // from the day-long dropdown cache, and every lot with stock, not the first 500
+  const { data: dropdowns, loading: locationsLoading } = useMultipleDropdowns({
     locations: { endpoint: "/inventory/locations/dropdown", params: {} },
   });
-
-  const { stockItems = [], locations = [] } = dropdowns;
+  const lotsQuery = useQuery({
+    queryKey: [...qk.inventory.stock.all, "for-adjustment"],
+    queryFn: async ({ signal }) => (await inventoryStockService.getAll({ limit: 100000 }, { signal }))?.data ?? [],
+  });
+  const stockItems = useMemo(() => { const list = lotsQuery.data?.data || lotsQuery.data || []; return Array.isArray(list) ? list : []; }, [lotsQuery.data]);
+  const dropdownsLoading = locationsLoading || lotsQuery.isLoading;
+  const { locations = [] } = dropdowns;
+  // Found stock (an empty lot, a new batch): any item of the master, the empty ones too (Stock Balance rows)
+  const masterItemsQuery = useQuery({
+    queryKey: [...qk.inventory.stock.all, "items-for-adjustment"],
+    queryFn: async ({ signal }) => (await inventoryStockService.getItems({ limit: 20000 }, { signal }))?.data ?? [],
+    enabled: !isReadOnly,
+  });
+  const masterItems = useMemo(() => {
+    const list = masterItemsQuery.data?.data || masterItemsQuery.data || [];
+    return (Array.isArray(list) ? list : []).slice().sort((a, b) => String(a.itemName || "").localeCompare(String(b.itemName || "")));
+  }, [masterItemsQuery.data]);
 
   const [formData, setFormData] = useState({
     adjustmentType: "correction",
@@ -205,7 +204,7 @@ export default function StockAdjustmentForm({ id: propId, isReadOnly, onClose })
     onDoc: (raw) => setAdjustmentData(raw),
     setFormData,
     setLoading,
-    onError: (msg) => showError("Adjustment not loaded", msg),
+    onError: (msg) => showError("Stock Reconciliation not loaded", msg),
     fieldMap,
     enabled: !!id,
   });
@@ -294,6 +293,28 @@ export default function StockAdjustmentForm({ id: propId, isReadOnly, onClose })
 
   // Add new item row (using useArrayField hook)
   const addItem = () => addItemToArray();
+  // A found-stock line: no stock row yet; its item, bin and batch are chosen on the line
+  const addFoundItem = () => setFormData((prev) => ({ ...prev, items: [...prev.items, { ...emptyItem, found: true }] }));
+  const isFoundLine = (item) => !!item.found || (!item.stock && !!item.location);
+
+  const handleFoundItemSelect = (index, ref) => {
+    const row = masterItems.find((r) => r.item === ref);
+    const updatedItems = [...formData.items];
+    const line = updatedItems[index];
+    updatedItems[index] = withQty({
+      ...line,
+      found: true,
+      stock: "",
+      item: row?.item || "",
+      itemCode: row?.itemCode || "",
+      itemName: row?.itemName || "",
+      itemType: row?.itemType || "",
+      unit: row?.unit || "Pcs",
+      rate: line.rate || row?.rate || 0,
+      currentQuantity: 0,
+    }, line.adjustmentQuantity);
+    setFormData((prev) => ({ ...prev, items: updatedItems }));
+  };
 
   // Remove item row (using useArrayField hook)
   const removeItem = (index) => removeItemFromArray(index);
@@ -330,8 +351,9 @@ export default function StockAdjustmentForm({ id: propId, isReadOnly, onClose })
     if (!formData.reasonCode) newErrors.reasonCode = "Reason is required";
     if (formData.items.length === 0) newErrors.items = "At least one item is required";
 
-    const hasInvalidItems = formData.items.some((item) => !item.stock || !(parseFloat(item.adjustmentQuantity) || 0));
-    if (hasInvalidItems) newErrors.items = "Please select stock items and enter adjustment quantities";
+    // A line adjusts a stock row, or is found stock: its item and the bin it was found in
+    const hasInvalidItems = formData.items.some((item) => (isFoundLine(item) ? !item.itemName || !item.location : !item.stock) || !(parseFloat(item.adjustmentQuantity) || 0));
+    if (hasInvalidItems) newErrors.items = "Please select stock items (or a found item and its bin) and enter adjustment quantities";
 
     // No line may take its stock below zero (any type: a correction line can remove too)
     const negative = belowZero(formData.adjustmentType, formData.items);
@@ -376,9 +398,9 @@ export default function StockAdjustmentForm({ id: propId, isReadOnly, onClose })
     onSuccess: (res, msg, mode) => {
       // Within the approval limit the server approves on submit; above it the adjustment waits for approval
       const submitted = res?.data?.adjustmentStatus === "approved"
-        ? "Adjustment approved (within the approval limit). Post it to change the stock."
-        : "Adjustment submitted for approval";
-      showSuccess(mode === "draft" ? "Saved" : "Submitted", mode === "draft" ? "Adjustment saved as draft" : submitted);
+        ? "Stock Reconciliation approved (within the approval limit). Submit it to change the stock."
+        : "Stock Reconciliation submitted for approval";
+      showSuccess(mode === "draft" ? "Saved" : "Submitted", mode === "draft" ? "Stock Reconciliation saved as draft" : submitted);
       // Stay on the document (UI standard §3.11): its page shows the next step
       const savedId = id || returnedDocId(res);
       navigate(savedId ? docUrlOf("adjustment", savedId) : "/admin/inventory/stock-adjustment");
@@ -387,7 +409,7 @@ export default function StockAdjustmentForm({ id: propId, isReadOnly, onClose })
     onCreated: (newId) => {
       if (!propId) navigate(`/admin/inventory/stock-adjustment/edit/${newId}`, { replace: true });
     },
-    onError: (msg) => showError("Adjustment not saved", msg),
+    onError: (msg) => showError("Stock Reconciliation not saved", msg),
   });
 
   // Only a draft can be edited (the server refuses the rest): any other adjustment opens read-only
@@ -413,7 +435,7 @@ export default function StockAdjustmentForm({ id: propId, isReadOnly, onClose })
     setCancelling(true);
     try {
       await act(stockAdjustmentService.cancel, id, { reason });
-      showSuccess("Cancelled", `${adjustmentData?.adjustmentNumber || "Adjustment"} cancelled - its stock change was reversed`);
+      showSuccess("Cancelled", `${adjustmentData?.adjustmentNumber || "Stock Reconciliation"} cancelled - its stock change was reversed`);
       setCancelOpen(false);
     } finally {
       setCancelling(false);
@@ -452,16 +474,16 @@ export default function StockAdjustmentForm({ id: propId, isReadOnly, onClose })
             docType="adjustment"
             lifecycleType="adjustment"
             status={adjustmentData.adjustmentStatus || "draft"}
-            statusLabel={STATUS_LABELS[adjustmentData.adjustmentStatus] || "Draft"}
+            statusLabel={labelOf("statuses.adjustment", adjustmentData.adjustmentStatus || "draft")}
             onBeforeNavigate={onClose}
             fields={[
-              { label: "Adjustment No.", value: adjustmentData.adjustmentNumber },
-              { label: "Type", value: TYPE_LABELS[adjustmentData.adjustmentType] || adjustmentData.adjustmentType },
+              { label: "ID", value: adjustmentData.adjustmentNumber },
+              { label: "Type", value: labelOf("adjustmentTypes", adjustmentData.adjustmentType) },
               {
                 label: "Reason",
                 value: labelOf("adjustmentReasons", adjustmentData.reasonCode),
               },
-              { label: "Adjustment Date", value: formatDateForDisplay(adjustmentData.adjustmentDate) },
+              { label: "Posting Date", value: formatDateForDisplay(adjustmentData.adjustmentDate) },
               { label: "Items", value: `${adjustmentData.items?.length || 0} items` },
               { label: "Created By", value: adjustmentData.createdBy?.name },
             ]}
@@ -469,24 +491,25 @@ export default function StockAdjustmentForm({ id: propId, isReadOnly, onClose })
         )}
 
         {/* Main Form Section */}
-        <SectionLayout title="Adjustment Details">
+        <SectionLayout title="Stock Reconciliation Details">
           <SimpleGrid columns={{ base: 1, sm: 2, md: 3, lg: 4 }} spacing={2} w="100%">
             <FormControl isRequired>
-              <CustomFormLabel>Adjustment Type</CustomFormLabel>
+              <CustomFormLabel>Purpose</CustomFormLabel>
               <CustomSelect
                 value={formData.adjustmentType}
                 onChange={(e) => handleAdjustmentTypeChange(e.target.value)}
                 isReadOnly={readOnly}
               >
-                {/* Opening / audit adjustments are made by the system; one loaded here keeps its type */}
-                {enumOptions("adjustmentTypes").filter((o) => !["opening", "audit"].includes(o.value) || o.value === formData.adjustmentType).map((o) => (
+                {/* ERPNext's purposes: Stock Reconciliation and Opening Stock; a stock count's is made by its count (one loaded here keeps it).
+                    Stock added or taken out by hand is a Stock Entry (Material Receipt / Material Issue) */}
+                {enumOptions("adjustmentTypes").filter((o) => o.value !== "audit" || o.value === formData.adjustmentType).map((o) => (
                   <option key={o.value} value={o.value}>{o.label}</option>
                 ))}
               </CustomSelect>
             </FormControl>
 
             <DateInputField
-              label="Adjustment Date"
+              label="Posting Date"
               value={formData.adjustmentDate}
               onChange={(val) => setFormData((prev) => ({ ...prev, adjustmentDate: val }))}
               isRequired
@@ -547,12 +570,25 @@ export default function StockAdjustmentForm({ id: propId, isReadOnly, onClose })
               <HStack justifyContent="space-between" mb={2} pb={2} borderBottom="1px solid" borderColor="gray.200">
                 <Text fontWeight="medium" fontSize="sm">Adjustment Items</Text>
               {!readOnly && (
-                <CustomButton
-                  onClick={addItem}
-                  style={{ height: "1.5rem", fontSize: "0.75rem" }}
-                >
-                  <FiPlus style={{ marginRight: "4px" }} /> Add Item
-                </CustomButton>
+                <HStack spacing={2}>
+                  {/* Stock found where the books have none (an empty lot, a new batch): only an adjustment that adds */}
+                  {signRuleOf(formData.adjustmentType) !== "minus" && (
+                    <CustomButton
+                      designType={3}
+                      onClick={addFoundItem}
+                      style={{ height: "1.5rem", fontSize: "0.75rem" }}
+                      data-testid="add-found-stock"
+                    >
+                      <FiPlus style={{ marginRight: "4px" }} /> Found Stock
+                    </CustomButton>
+                  )}
+                  <CustomButton
+                    onClick={addItem}
+                    style={{ height: "1.5rem", fontSize: "0.75rem" }}
+                  >
+                    <FiPlus style={{ marginRight: "4px" }} /> Add Item
+                  </CustomButton>
+                </HStack>
               )}
             </HStack>
 
@@ -592,6 +628,41 @@ export default function StockAdjustmentForm({ id: propId, isReadOnly, onClose })
                               {item.itemCode ? `${item.itemCode} | ` : ""}{item.itemType}{item.specification ? ` - ${item.specification}` : ""}
                             </Text>
                           </>
+                        ) : isFoundLine(item) ? (
+                          // Found stock: the item from the master, the bin it was found in, its batch (none: no batch)
+                          <VStack spacing={1} align="stretch" minW="220px" data-testid="found-stock-line">
+                            <CustomSelect
+                              aria-label="Found item"
+                              value={item.item || ""}
+                              onChange={(e) => handleFoundItemSelect(index, e.target.value)}
+                              placeholder={item.itemName && !item.item ? item.itemName : "Select item"}
+                              isSearchable
+                              isLoading={masterItemsQuery.isLoading}
+                            >
+                              {masterItems.map((r) => (
+                                <option key={r.item} value={r.item}>
+                                  {[r.itemName, r.itemCode].filter(Boolean).join(" · ")} ({r.unit || ""})
+                                </option>
+                              ))}
+                            </CustomSelect>
+                            <CustomSelect
+                              aria-label="Found in bin"
+                              value={item.location || ""}
+                              onChange={(e) => handleItemChange(index, "location", e.target.value)}
+                              placeholder="Bin it was found in"
+                              isSearchable
+                              isLoading={locationsLoading}
+                            >
+                              {locations.map((l) => <option key={l._id} value={l._id}>{l.fullName || l.locationCode}</option>)}
+                            </CustomSelect>
+                            <CustomInput
+                              aria-label="Batch"
+                              value={item.batchNumber || ""}
+                              onChange={(e) => handleItemChange(index, "batchNumber", e.target.value)}
+                              placeholder="Batch (none: leave empty)"
+                              style={{ height: "1.5rem", fontSize: "0.75rem" }}
+                            />
+                          </VStack>
                         ) : (
                           <CustomSelect
                             value={item.stock}
@@ -602,7 +673,8 @@ export default function StockAdjustmentForm({ id: propId, isReadOnly, onClose })
                           >
                             {stockItems.map((s) => (
                               <option key={s._id} value={s._id}>
-                                {s.itemName || "Item"} ({s.quantity || 0} {s.unit || ""})
+                                {/* Item · bin · batch: two lots of one item told apart */}
+                                {[s.itemName || "Item", s.locationName || s.location?.fullName, s.batchNumber ? `batch ${s.batchNumber}` : null].filter(Boolean).join(" · ")} ({s.quantity || 0} {s.unit || ""})
                               </option>
                             ))}
                           </CustomSelect>

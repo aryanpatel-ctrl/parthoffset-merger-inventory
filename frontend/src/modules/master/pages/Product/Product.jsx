@@ -23,8 +23,6 @@ import ActivateRowButton from "../../../../Admin/components/ActivateRowButton";
 import { productService } from "../../../../api/services";
 import apiClient from "../../../../api/client";
 
-const serverUrl = import.meta.env.VITE_SERVER_URL;
-
 // A rate shows 2 to 4 decimals (the rate has up to 4: 0.185 stays 0.185)
 const rateText = (n) => Number(n).toFixed(Math.max(2, Math.min(4, (String(n).split(".")[1] || "").length)));
 
@@ -360,10 +358,10 @@ export default function Product() {
           { name: "Art Work", value: "artWork", width: "110px", minW: "110px" },
           { name: "Status", value: "status", width: "90px", minW: "90px" },
         ]}
-        url={`${serverUrl}/product/?join=category,client`}
+        url="/product/?join=category,client"
         updateurl={"/product/update"}
         createurl={"/product/create"}
-        deleteurl={`${serverUrl}/product`}
+        deleteurl="/product"
         deleteMessage={
           "This product will be deactivated and can no longer be chosen on new orders. Do you want to proceed?"
         }

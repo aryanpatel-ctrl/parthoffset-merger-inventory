@@ -1,5 +1,6 @@
 import { AskedOperation, OperationCatalogue, OperationKind, operationsAsked, ProcessAsked, Side } from '../../masters/domain/operations';
 import { resolveFigures, STANDARD_FIGURE_LABELS, StandardRow } from '../../masters/domain/standard-values';
+import type { FloorUnit } from '../../masters/domain/units';
 
 /**
  * The operations a Job Card runs through (manufacturing spec D2; M1b), planned from its routing and what its SOBs ask.
@@ -31,6 +32,8 @@ export interface PlanStep {
   seq: number; operation: OperationKind; required: boolean; workCentreId: string | null; mayRunOutside: boolean;
   /** Production Planning's (owner 2026-11-19): the card's own step it is, its operator and the tools picked */
   planStepId?: string | null; operatorId?: string | null; toolIds?: string[];
+  /** Its Workstation Type (0235): placed on a machine of the type; the free one is found when it is booked */
+  workCentreTypeId?: string | null;
 }
 
 /**
@@ -39,9 +42,12 @@ export interface PlanStep {
  * when a job worker does it. A category's or product's routing says no place of its own: it takes where the Process Master
  * says the process normally runs (the standard routing's step). The press is the job's own, chosen on its page
  */
-export const placedSteps = (steps: PlanStep[], places: { id: string; operationKinds: string[]; outside: boolean }[], normally: PlanStep[] = []): PlanStep[] => steps.map((s) => {
+export const placedSteps = (steps: PlanStep[], places: { id: string; operationKinds: string[]; outside: boolean; machineTypeId?: string | null }[], normally: PlanStep[] = []): PlanStep[] => steps.map((s) => {
   if (s.operation === 'printing') return s;
-  const runs = places.filter((m) => m.operationKinds.includes(s.operation));
+  const doing = places.filter((m) => m.operationKinds.includes(s.operation));
+  // A Workstation Type chosen: one of its machines (the booking takes the free one of them)
+  const ofType = s.workCentreTypeId ? doing.filter((m) => m.machineTypeId === s.workCentreTypeId) : [];
+  const runs = ofType.length ? ofType : doing;
   const usual = normally.find((n) => n.operation === s.operation)?.workCentreId;
   return { ...s, workCentreId: s.workCentreId ?? (usual && runs.some((m) => m.id === usual) ? usual : (runs.find((m) => !m.outside) ?? runs[0])?.id ?? null), mayRunOutside: s.mayRunOutside || runs.some((m) => m.outside) };
 });
@@ -86,8 +92,8 @@ export interface PlannedOperation {
   outside: boolean;
   supplierId: string | null;
   mayRunOutside: boolean;
-  unitIn: 'Sheets' | 'Pcs';
-  unitOut: 'Sheets' | 'Pcs';
+  unitIn: FloorUnit;
+  unitOut: FloorUnit;
   plannedIn: number;
   allowance: number;
   plannedOut: number;
@@ -102,6 +108,8 @@ export interface PlannedOperation {
   planStepId: string | null;
   operatorId: string | null;
   toolIds: string[];
+  /** Its Workstation Type (0235), when the planner chose one */
+  workCentreTypeId?: string | null;
 }
 
 const SHEET_STAGES = ['cut', 'sheet', 'convert'];
@@ -145,7 +153,7 @@ export const planOperations = (input: PlanInput): { operations: PlannedOperation
   }, input.plantId ?? null, input.standards ?? []);
   const allowanceOf = (f: ReturnType<typeof figuresOf>, plannedIn: number, plates: number) =>
     round((f.makeReadyWaste ?? 0) * Math.max(1, plates) + (plannedIn * (f.runningWastePct ?? 0)) / 100);
-  const push = (step: PlanStep, o: { side: Side | null; pass: number; sobId: string | null; plannedIn: number; plates: number; colours: number | null; unitOut?: 'Sheets' | 'Pcs'; outOf?: (good: number) => number }) => {
+  const push = (step: PlanStep, o: { side: Side | null; pass: number; sobId: string | null; plannedIn: number; plates: number; colours: number | null; unitOut?: FloorUnit; outOf?: (good: number) => number }) => {
     const wc = wcOf(step);
     const named = `${kinds.label(step.operation)}${o.side ? ` (${o.side})` : ''}`;
     if (!wc) blocks.push(step.operation === 'printing' ? `${named}: no press (choose it on the Job Card, its Press field)` : `${named}: no machine or job worker (set it on the Process Master)`);
@@ -161,6 +169,7 @@ export const planOperations = (input: PlanInput): { operations: PlannedOperation
       plannedIn: o.plannedIn, allowance, plannedOut: o.outOf ? o.outOf(good) : good, ...timeOf(figures, o.plannedIn),
       toolSteps: [...kinds.def(step.operation).tools], colours: o.colours, estimates: figures.estimates.map((f) => STANDARD_FIGURE_LABELS[f]),
       planStepId: step.planStepId ?? null, operatorId: step.operatorId ?? null, toolIds: step.toolIds ?? [],
+      ...(step.workCentreTypeId && step.operation !== 'printing' ? { workCentreTypeId: step.workCentreTypeId } : {}),
     });
     return o.outOf ? o.outOf(good) : good;
   };

@@ -6,12 +6,14 @@
  *   2. Needs before it can start: the material types it takes and the tools it needs (printing: paper, ink, a plate)
  *   3. Machines: the machines that run it, outsourced to which job workers, where it normally runs
  *   4. Standard figures: speed, make-ready time and waste, for every plant or one (used where a machine has none)
+ *   5. Sub Operations (ERPNext: Operation › Sub Operations): other processes done within it, in order, each with its
+ *      Operation Time; Total Operation Time their sum. A new Operation Card takes them; each entry names one
  */
 import { Fragment, useCallback, useEffect, useMemo, useState } from "react";
 import { Helmet } from "react-helmet";
 import {
   Box, Checkbox, Flex, FormControl, FormErrorMessage, HStack, IconButton, Input, Modal, ModalBody, ModalCloseButton, ModalContent, ModalFooter, ModalHeader, ModalOverlay, Select, SimpleGrid,
-  Spinner, Table, Tbody, Td, Text, Th, Thead, Tr, VStack,
+  Spinner, Table, Tbody, Td, Text, Textarea, Th, Thead, Tr, VStack,
 } from "@chakra-ui/react";
 import { BiPlus } from "react-icons/bi";
 import { useTheme } from "../../../../Admin/context/ThemeContext";
@@ -23,15 +25,12 @@ import { CustomButton, CustomFormLabel, CustomMultiSelect } from "../../../../sh
 import { usePermission } from "../../../../hooks/usePermission";
 import { StatusBadge, StatusTabs } from "../../../manufacturing/components/JobSheetParts";
 import { EMOJI } from "../../../../utils/partyValidation";
+import CustomAlertDialog from "../../../../Admin/components/CustomAlertDialog";
 
 const TABS = {
   active: { label: "Active", color: "#1BC5BD" },
   inactive: { label: "Inactive", color: "#4A5568" },
 };
-const STAGES = [
-  { value: "sheet", label: "On the sheet (before die-cut / cutting)" },
-  { value: "piece", label: "On the pieces (after die-cut / cutting)" },
-];
 const FIGURES = [
   { key: "speedPerHour", label: "Speed / hour", step: "1" },
   { key: "makeReadyMinutes", label: "Make-ready (min)", step: "0.01" },
@@ -67,8 +66,9 @@ const figureIssue = (key, value) => {
 };
 
 const formOf = (r) => ({
-  code: r.code, builtIn: r.builtIn, label: r.label, stage: r.stage, stageLabel: r.stageLabel, perSide: r.perSide, askedWhen: r.askedWhen,
-  needsMaterials: r.needsMaterials || [], needsTools: r.needsTools || [], inProcessCheck: !!r.inProcessCheck,
+  code: r.code, builtIn: r.builtIn, label: r.label, description: r.description || "", stage: r.stage, stageLabel: r.stageLabel, perSide: r.perSide, askedWhen: r.askedWhen,
+  needsMaterials: r.needsMaterials || [], needsTools: r.needsTools || [], inProcessCheck: !!r.inProcessCheck, isPress: !!r.isPress, defaultRework: !!r.defaultRework, isCorrectiveOperation: !!r.isCorrectiveOperation,
+  subOperations: (r.subOperations || []).map((x) => ({ subOperation: x.subOperation, timeInMins: String(x.timeInMins ?? 0), description: x.description || "" })),
   machineIds: r.machines.map(idOf), outsource: r.outsource, jobWorkerIds: r.jobWorkers.map(idOf), normallyAt: atOf(r.normallyAt),
   standards: (r.standards || []).map((f) => ({
     plantId: idOf(f.plantId), source: f.source, notes: f.notes || "",
@@ -77,7 +77,7 @@ const formOf = (r) => ({
 });
 
 /** One process's form: its four sections, saved at once */
-function ProcessForm({ row, options, checkLists, canEdit, onClose, onSaved }) {
+function ProcessForm({ row, options, processes, checkLists, reworkBy, canEdit, onClose, onSaved }) {
   const toast = useToast();
   const [form, setForm] = useState(() => formOf(row));
   const [busy, setBusy] = useState(false);
@@ -85,7 +85,8 @@ function ProcessForm({ row, options, checkLists, canEdit, onClose, onSaved }) {
   const [errors, setErrors] = useState({});
   const clear = (key) => setErrors((e) => (e[key] ? { ...e, [key]: "" } : e));
   const set = (key, value) => { setForm((f) => ({ ...f, [key]: value })); clear(key); };
-  const isPress = row.code === "printing";
+  // Its machine is chosen on each job (Printing's press, Production Planning): the server says so
+  const perJob = row.normallyAt?.kind === "job";
   const nameOf = (list, id) => list.find((x) => idOf(x) === id)?.name || "";
   const places = [
     ...form.machineIds.map((id) => ({ value: `machine:${id}`, label: nameOf(options.machines, id) })),
@@ -110,16 +111,30 @@ function ProcessForm({ row, options, checkLists, canEdit, onClose, onSaved }) {
       if (!filled.length) found[`figure_${i}`] = "Give at least one figure.";
       FIGURES.forEach(({ key }) => { const issue = figureIssue(key, f[key]); if (issue) found[`figure_${i}_${key}`] = issue; });
     });
+    // ERPNext Operation's checks: each sub operation once, never the process itself, its time 0 or more
+    const seenSubs = new Set();
+    form.subOperations.forEach((x, i) => {
+      if (!x.subOperation) found[`sub_${i}`] = "Choose its Operation.";
+      else if (seenSubs.has(x.subOperation)) found[`sub_${i}`] = `The operation ${processes.find((p) => p.code === x.subOperation)?.label || x.subOperation} can not add multiple times.`;
+      else if (!/^\d+(\.\d{1,2})?$/.test(String(x.timeInMins ?? "").trim() || "0")) found[`sub_${i}`] = "Operation Time is 0 or more minutes, up to 2 decimals.";
+      seenSubs.add(x.subOperation);
+    });
     setErrors(found);
     if (Object.values(found).some(Boolean)) return;
     setBusy(true);
     try {
-      const [kind, id] = (isPress ? "job:" : normallyAt).split(":");
+      const [kind, id] = (perJob ? "job:" : normallyAt).split(":");
       const res = await apiClient.put(`/process-master/${row.code}`, {
         ...(row.builtIn ? (form.label.trim() !== row.label ? { label: form.label.trim() } : {}) : { label: form.label, perSide: form.perSide }),
+        ...(form.description.trim() !== (row.description || "") ? { description: form.description.trim() || null } : {}),
         needsMaterials: form.needsMaterials, needsTools: form.needsTools, inProcessCheck: form.inProcessCheck,
+        // The two flags only when changed (untouched, the platform's default stays)
+        ...(form.isPress !== !!row.isPress ? { isPress: form.isPress } : {}),
+        ...(form.defaultRework !== !!row.defaultRework ? { defaultRework: form.defaultRework } : {}),
+        ...(form.isCorrectiveOperation !== !!row.isCorrectiveOperation ? { isCorrectiveOperation: form.isCorrectiveOperation } : {}),
         machineIds: form.machineIds, jobWorkerIds: form.outsource ? form.jobWorkerIds : [], normallyAt: { kind, id: id || null },
         standards: form.standards.map((f) => ({ ...f, plantId: f.plantId || null })),
+        subOperations: form.subOperations.map((x) => ({ subOperation: x.subOperation, timeInMins: Number(x.timeInMins || 0), description: x.description.trim() || null })),
       });
       onSaved(res?.data, res?.message);
     } catch (error) {
@@ -147,7 +162,7 @@ function ProcessForm({ row, options, checkLists, canEdit, onClose, onSaved }) {
           {section("1. Basics", row.builtIn ? `A built-in process: give it the factory's name (blank: ${row.platformLabel || row.label}); where it runs is the platform's.` : "Where it runs stays once it is made (routings and jobs keep it).",
             <SimpleGrid columns={{ base: 1, md: 3 }} spacing={3}>
               <FormControl isInvalid={!!errors.label}>
-                <CustomFormLabel>Name</CustomFormLabel>
+                <CustomFormLabel>Operation</CustomFormLabel>
                 <Input size="sm" aria-label="Name" value={form.label} maxLength={60} placeholder={row.platformLabel || ""} isReadOnly={!canEdit} onChange={(e) => set("label", e.target.value)} />
                 {errors.label && <FormErrorMessage>{errors.label}</FormErrorMessage>}
               </FormControl>
@@ -158,6 +173,11 @@ function ProcessForm({ row, options, checkLists, canEdit, onClose, onSaved }) {
               <FormControl>
                 <CustomFormLabel>Per printed side</CustomFormLabel>
                 <Checkbox size="sm" mt={1} isChecked={form.perSide} isDisabled={row.builtIn || !canEdit || form.stage !== "sheet"} onChange={(e) => set("perSide", e.target.checked)}>Runs on each side</Checkbox>
+              </FormControl>
+              {/* ERPNext Operation's Description (0214) */}
+              <FormControl gridColumn={{ md: "span 3" }}>
+                <CustomFormLabel>Description</CustomFormLabel>
+                <Textarea size="sm" rows={2} aria-label="Description" value={form.description} maxLength={1000} isReadOnly={!canEdit} onChange={(e) => set("description", e.target.value)} />
               </FormControl>
               {row.builtIn && <Text fontSize="xs" color="gray.500" gridColumn={{ md: "span 3" }}>Asked on a job when {form.askedWhen}.{row.platformLabel && row.platformLabel !== row.label ? ` Built in as ${row.platformLabel}.` : ""}{row.staysOn ? ` It stays on the list: ${row.staysOn}.` : ""}</Text>}
             </SimpleGrid>)}
@@ -184,9 +204,26 @@ function ProcessForm({ row, options, checkLists, canEdit, onClose, onSaved }) {
                       : "No in-process QC Check List for this process yet (Manufacturing › Setup › QC Check Lists): until one is made, nothing waits for a check."}
                 </Text>
               </FormControl>
+              {/* Owner 2026-11-30 (MANUFACTURING-16): the two Process Master flags the floor's rules read */}
+              <FormControl data-testid="process-is-press">
+                <Checkbox size="sm" isChecked={form.isPress} isDisabled={!canEdit} onChange={(e) => set("isPress", e.target.checked)}>The press</Checkbox>
+                <Text fontSize="xs" color="gray.500" mt={1}>A tool for a step after it (a die, a block, a coating plate) may still be made while it runs: the job is sent on with a warning, not stopped.</Text>
+              </FormControl>
+              <FormControl data-testid="process-default-rework">
+                <Checkbox size="sm" isChecked={form.defaultRework} isDisabled={!canEdit} onChange={(e) => set("defaultRework", e.target.checked)}>Reworks rejected finished goods</Checkbox>
+                <Text fontSize="xs" color="gray.500" mt={1}>
+                  {form.defaultRework && reworkBy && reworkBy.code !== row.code ? `Only one process does: saving takes it off ${reworkBy.label}.`
+                    : "Rejected finished goods of a job go back to this step when no other step is named. Only one process does."}
+                </Text>
+              </FormControl>
+              {/* ERPNext Operation › Is Corrective Operation */}
+              <FormControl data-testid="process-corrective">
+                <Checkbox size="sm" isChecked={form.isCorrectiveOperation} isDisabled={!canEdit} onChange={(e) => set("isCorrectiveOperation", e.target.checked)}>Is Corrective Operation</Checkbox>
+                <Text fontSize="xs" color="gray.500" mt={1}>It may rework another step: offered on an Operation Card&apos;s Corrective card (a step&apos;s own process always is).</Text>
+              </FormControl>
             </SimpleGrid>)}
 
-          {section("3. Machines", isPress ? "Printing's press is chosen for each job (Production Planning)." : null,
+          {section("3. Machines", perJob ? `${row.label}'s press is chosen for each job (Production Planning).` : null,
             <SimpleGrid columns={{ base: 1, md: 2 }} spacing={3}>
               <FormControl data-testid="process-machines">
                 <CustomFormLabel>Machines that do it</CustomFormLabel>
@@ -194,8 +231,8 @@ function ProcessForm({ row, options, checkLists, canEdit, onClose, onSaved }) {
                   onChange={(v) => set("machineIds", Array.isArray(v) ? v.filter(Boolean) : [])} />
               </FormControl>
               <FormControl>
-                <CustomFormLabel>Normally done at</CustomFormLabel>
-                {isPress ? <Text fontSize="sm" mt={1}>Chosen per job</Text> : (
+                <CustomFormLabel>Default Workstation</CustomFormLabel>
+                {perJob ? <Text fontSize="sm" mt={1}>Chosen per job</Text> : (
                   <Select size="sm" aria-label="Normally done at" value={normallyAt} isDisabled={!canEdit || places.length < 2} onChange={(e) => set("normallyAt", e.target.value)}>
                     {places.map((p) => <option key={p.value} value={p.value}>{p.label}</option>)}
                   </Select>
@@ -248,6 +285,40 @@ function ProcessForm({ row, options, checkLists, canEdit, onClose, onSaved }) {
                 </Select>
               )}
             </Box>)}
+
+          {section("5. Sub Operations", "Other processes done within this one, in order (ERPNext: Sub Operations). A new Operation Card takes them: each entry names its sub operation, and the last one's quantity is the step's good.",
+            <Box overflowX="auto" data-testid="process-sub-operations">
+              <Table size="sm">
+                <Thead><Tr><Th isNumeric w="3rem">No.</Th><Th>Operation</Th><Th isNumeric>Operation Time (min)</Th><Th>Description</Th>{canEdit && <Th />}</Tr></Thead>
+                <Tbody>
+                  {form.subOperations.map((x, i) => (
+                    <Fragment key={i}>
+                      <Tr>
+                        <Td isNumeric>{i + 1}</Td>
+                        <Td>
+                          <Select size="xs" minW="12rem" aria-label={`Sub operation ${i + 1}`} value={x.subOperation} isDisabled={!canEdit} isInvalid={!!errors[`sub_${i}`]}
+                            onChange={(e) => { set("subOperations", form.subOperations.map((y, j) => (j === i ? { ...y, subOperation: e.target.value } : y))); clear(`sub_${i}`); }}>
+                            <option value="">Choose an operation</option>
+                            {processes.filter((p) => p.code !== row.code && (p.status === 1 || p.code === x.subOperation)).map((p) => <option key={p.code} value={p.code}>{p.label}</option>)}
+                          </Select>
+                        </Td>
+                        <Td isNumeric><Input size="xs" type="number" min="0" step="0.01" w="90px" textAlign="right" aria-label={`Sub operation ${i + 1} time`} value={x.timeInMins} isReadOnly={!canEdit}
+                          onChange={(e) => { set("subOperations", form.subOperations.map((y, j) => (j === i ? { ...y, timeInMins: e.target.value } : y))); clear(`sub_${i}`); }} /></Td>
+                        <Td><Input size="xs" minW="12rem" maxLength={1000} aria-label={`Sub operation ${i + 1} description`} value={x.description} isReadOnly={!canEdit}
+                          onChange={(e) => set("subOperations", form.subOperations.map((y, j) => (j === i ? { ...y, description: e.target.value } : y)))} /></Td>
+                        {canEdit && <Td><IconButton size="xs" variant="ghost" colorScheme="red" icon={<FiTrash2 />} aria-label={`Remove sub operation ${i + 1}`} onClick={() => { set("subOperations", form.subOperations.filter((_, j) => j !== i)); setErrors({}); }} /></Td>}
+                      </Tr>
+                      {errors[`sub_${i}`] && <Tr><Td colSpan={5} py={0}><Text fontSize="xs" color="red.500">Row {i + 1}: {errors[`sub_${i}`]}</Text></Td></Tr>}
+                    </Fragment>
+                  ))}
+                  {!form.subOperations.length && <Tr><Td colSpan={5}><Text fontSize="sm" color="gray.500">No sub operations: an entry is for the whole operation.</Text></Td></Tr>}
+                </Tbody>
+              </Table>
+              <Flex justify="space-between" align="center" mt={2}>
+                {canEdit ? <CustomButton variant="outline" style={small} onClick={() => set("subOperations", [...form.subOperations, { subOperation: "", timeInMins: "0", description: "" }])}>Add Row</CustomButton> : <span />}
+                <Text fontSize="xs" color="gray.600" data-testid="process-total-operation-time">Total Operation Time: {Math.round(form.subOperations.reduce((t, x) => t + (Number(x.timeInMins) || 0), 0) * 100) / 100} min</Text>
+              </Flex>
+            </Box>)}
         </ModalBody>
         <ModalFooter gap={2}>
           <CustomButton variant="outline" style={main} onClick={onClose} isDisabled={busy}>{canEdit ? "Cancel" : "Close"}</CustomButton>
@@ -282,7 +353,7 @@ export default function ProcessMaster() {
   const rows = useMemo(() => (data?.rows || []).filter((r) => (tab === "active" ? r.status === 1 : r.status !== 1) && (!q.trim() || r.label.toLowerCase().includes(q.trim().toLowerCase()))), [data, tab, q]);
   const tabs = { active: { ...TABS.active, label: `Active (${(data?.rows || []).filter((r) => r.status === 1).length})` }, inactive: { ...TABS.inactive, label: `Inactive (${(data?.rows || []).filter((r) => r.status !== 1).length})` } };
   const saved = (row, words) => {
-    toast({ title: words || `${row.label} saved`, status: "success", duration: 4000, isClosable: true });
+    toast({ title: "Saved", description: words || `${row.label} is saved.`, status: "success", duration: 4000, isClosable: true });
     setOpen(null);
     load();
   };
@@ -295,7 +366,7 @@ export default function ProcessMaster() {
       setAdding(null);
       await load();
       setOpen(res?.data);
-      toast({ title: res?.message || `${res?.data?.label} added`, status: "success", duration: 6000, isClosable: true });
+      toast({ title: "Process added", description: res?.message || `${res?.data?.label} is added.`, status: "success", duration: 6000, isClosable: true });
     } catch (error) {
       // A refusal of the name (used, a built-in one, how it starts) is said under the box
       const message = String(error?.message || "");
@@ -305,10 +376,11 @@ export default function ProcessMaster() {
       setBusy(false);
     }
   };
-  const setStatus = async (r, status) => {
+  // Made inactive with a reason from Master › Reasons (record cancelled); made active again with none
+  const setStatus = async (r, status, reason) => {
     try {
-      const res = await apiClient.post(`/process-master/${r.code}/status`, { status });
-      toast({ title: res?.message, status: "success", duration: 4000, isClosable: true });
+      const res = await apiClient.post(`/process-master/${r.code}/status`, { status, ...(reason ? { reason } : {}) });
+      toast({ title: status === 1 ? "Made active" : "Made inactive", description: res?.message || `${r.label} is ${status === 1 ? "active" : "inactive"}.`, status: "success", duration: 4000, isClosable: true });
       load();
     } catch (error) {
       toast({ title: "Not changed", description: error?.message, status: "error", duration: 7000, isClosable: true });
@@ -351,7 +423,7 @@ export default function ProcessMaster() {
                   <Td {...getStyles(["table", "td"])} fontSize="11px" textAlign="left" py={2} px={2} fontWeight="semibold" whiteSpace="nowrap">{r.label}</Td>
                   <Td {...getStyles(["table", "td"])} fontSize="11px" textAlign="left" py={2} px={2}>{r.stageLabel}</Td>
                   <Td {...getStyles(["table", "td"])} fontSize="11px" textAlign="left" py={2} px={2} maxW="14rem" whiteSpace="normal">{needsWords(r)}</Td>
-                  <Td {...getStyles(["table", "td"])} fontSize="11px" textAlign="left" py={2} px={2} maxW="14rem" whiteSpace="normal">{r.code === "printing" ? "Chosen per job" : r.machines.map((m) => m.name).join(", ") || "-"}</Td>
+                  <Td {...getStyles(["table", "td"])} fontSize="11px" textAlign="left" py={2} px={2} maxW="14rem" whiteSpace="normal">{r.normallyAt?.kind === "job" ? "Chosen per job" : r.machines.map((m) => m.name).join(", ") || "-"}</Td>
                   <Td {...getStyles(["table", "td"])} fontSize="11px" textAlign="left" py={2} px={2} maxW="12rem" whiteSpace="normal">{r.jobWorkers.map((v) => v.name).join(", ") || "-"}</Td>
                   <Td {...getStyles(["table", "td"])} fontSize="11px" textAlign="left" py={2} px={2} whiteSpace="nowrap">{speedOf(r)}</Td>
                   <Td {...getStyles(["table", "td"])} fontSize="11px" textAlign="left" py={2} px={2}>{r.builtIn ? "Built in" : "Own"}</Td>
@@ -359,7 +431,19 @@ export default function ProcessMaster() {
                   <Td {...getStyles(["table", "td"])} fontSize="11px" textAlign="left" py={2} px={2} whiteSpace="nowrap">
                     <CustomButton variant="outline" style={small} onClick={() => setOpen(r)} aria-label={`${canEdit && r.status === 1 ? "Edit" : "View"} ${r.label}`}>{canEdit && r.status === 1 ? "Edit" : "View"}</CustomButton>
                     {canEdit && !(r.builtIn && r.staysOn) && (
-                      <CustomButton ml={1} variant="outline" style={small} onClick={() => setStatus(r, r.status === 1 ? 0 : 1)}>{r.status === 1 ? "Deactivate" : "Activate"}</CustomButton>
+                      r.status === 1 ? (
+                        <CustomAlertDialog
+                          button={<CustomButton ml={1} variant="outline" style={small}>Deactivate</CustomButton>}
+                          title={`Deactivate ${r.label}`}
+                          description={`${r.label} will no longer be offered for new work. Jobs that have it keep it.`}
+                          confirmFunction={(reason) => setStatus(r, 0, reason)}
+                          confirmButton="Deactivate"
+                          cancelButton="Close"
+                          moduleName="processType"
+                          deactivating
+                          confirmColorScheme="blue"
+                        />
+                      ) : <CustomButton ml={1} variant="outline" style={small} onClick={() => setStatus(r, 1)}>Activate</CustomButton>
                     )}
                   </Td>
                 </Tr>
@@ -370,7 +454,7 @@ export default function ProcessMaster() {
         </Box>
       )}
 
-      {open && options && <ProcessForm row={open} options={options} checkLists={checkLists} canEdit={canEdit && open.status === 1} onClose={() => setOpen(null)} onSaved={saved} />}
+      {open && options && <ProcessForm row={open} options={options} processes={data?.rows || []} checkLists={checkLists} reworkBy={(data?.rows || []).find((r) => r.defaultRework && r.status === 1)} canEdit={canEdit && open.status === 1} onClose={() => setOpen(null)} onSaved={saved} />}
 
       <Modal isOpen={!!adding} onClose={() => setAdding(null)}>
         <ModalOverlay />
@@ -389,7 +473,7 @@ export default function ProcessMaster() {
                 <FormControl>
                   <CustomFormLabel>Runs</CustomFormLabel>
                   <Select size="sm" aria-label="Runs" value={adding.stage} onChange={(e) => setAdding((a) => ({ ...a, stage: e.target.value, perSide: e.target.value === "sheet" ? a.perSide : false }))}>
-                    {STAGES.map((s) => <option key={s.value} value={s.value}>{s.label}</option>)}
+                    {(options?.stages || []).map((s) => <option key={s.value} value={s.value}>{s.label}</option>)}
                   </Select>
                 </FormControl>
                 <Checkbox size="sm" isDisabled={adding.stage !== "sheet"} isChecked={adding.perSide} onChange={(e) => setAdding((a) => ({ ...a, perSide: e.target.checked }))}>Runs on each printed side (front and back)</Checkbox>

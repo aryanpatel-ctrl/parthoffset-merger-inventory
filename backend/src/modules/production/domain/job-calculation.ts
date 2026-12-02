@@ -1,4 +1,4 @@
-import { BuiltInKind, OPERATION_KINDS, OperationCatalogue, OperationKind } from '../../masters/domain/operations';
+import { OperationCatalogue, OperationKind } from '../../masters/domain/operations';
 
 /**
  * A job's material calculation (final flow stage 9; no database): the Job Sheet's paper, the Ink Calculator's inks and
@@ -36,8 +36,8 @@ export interface CalcStep { operation: OperationKind; sobId: string | null; plan
 export interface CalcInput {
   paper: { itemId: string; name: string }; paperSheets: number; printingSheets: number;
   rows: CalcRow[]; steps: CalcStep[];
-  /** What is typed on the Job Card: each line as it stands, in its own unit */
-  entered: { itemId: string; itemName: string; quantity: number; uom: string; remark: string | null }[];
+  /** What is typed on the Job Card: each line as it stands, in its own unit, with the process chosen for it (none: by its type) */
+  entered: { itemId: string; itemName: string; quantity: number; uom: string; remark: string | null; operation?: string | null }[];
   ink: { itemId: string; itemName: string; quantity: number; for: string[] }[];
   /** The tenant's process types (what takes a material) */
   kinds: OperationCatalogue;
@@ -47,7 +47,8 @@ export interface CalcLine {
   quantity: number; uom: string; method: CalculationMethod; methodLabel: string; source: string; how: string;
 }
 
-const line = (l: Omit<CalcLine, 'operationLabel' | 'methodLabel'>): CalcLine => ({ ...l, operationLabel: l.operation ? OPERATION_KINDS[l.operation as BuiltInKind]?.label ?? l.operation : null, methodLabel: CALCULATION_METHODS[l.method] });
+/** A line with its words: the process's label as the factory names it (its Process Master), the method's */
+const lineIn = (kinds: OperationCatalogue) => (l: Omit<CalcLine, 'operationLabel' | 'methodLabel'>): CalcLine => ({ ...l, operationLabel: l.operation ? kinds.label(l.operation as OperationKind) : null, methodLabel: CALCULATION_METHODS[l.method] });
 
 /** A product's share of what the sheet shares: the positions it takes on it. For costing and tracing, never more demand */
 export const sharesOf = (rows: { rowId: string; orderNumber: string; ups: number }[]) => {
@@ -59,6 +60,7 @@ export const calculateJob = (input: CalcInput) => {
   const lines: CalcLine[] = [];
   const notes: string[] = [];
   const { steps, rows } = input;
+  const line = lineIn(input.kinds);
 
   // Paper and ink: the sheet's, once
   lines.push(line({ scope: 'shared', orderNumber: null, rowId: null, itemId: input.paper.itemId, itemName: input.paper.name, operation: 'printing', quantity: input.paperSheets, uom: 'Sheets', method: 'parent_sheet', source: 'Job Sheet', how: `${input.paperSheets.toLocaleString('en-IN')} parent sheets for ${input.printingSheets.toLocaleString('en-IN')} printing sheets` }));
@@ -68,7 +70,7 @@ export const calculateJob = (input: CalcInput) => {
   if (!input.ink.length) notes.push('Printing: no ink could be worked out. Read the imposed PDF, or set the process inks');
 
   // What is typed on the Job Card: the job's, once, as entered
-  for (const e of input.entered) lines.push(line({ scope: 'shared', orderNumber: null, rowId: null, itemId: e.itemId, itemName: e.itemName, operation: null, quantity: e.quantity, uom: e.uom, method: 'entered', source: ENTERED_SOURCE, how: e.remark || CALCULATION_METHODS.entered }));
+  for (const e of input.entered) lines.push(line({ scope: 'shared', orderNumber: null, rowId: null, itemId: e.itemId, itemName: e.itemName, operation: e.operation ?? null, quantity: e.quantity, uom: e.uom, method: 'entered', source: ENTERED_SOURCE, how: e.remark || CALCULATION_METHODS.entered }));
   const reminder = enteredReminder([...new Set(steps.map((s) => s.operation))], input.entered.length, input.kinds);
   if (reminder) notes.push(reminder);
   return { lines, notes: [...new Set(notes)], unanswered: [] as string[], shares: sharesOf(rows) };

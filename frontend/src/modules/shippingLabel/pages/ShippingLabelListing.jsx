@@ -3,11 +3,9 @@ import { Helmet } from "react-helmet";
 import { Box, Tooltip} from "@chakra-ui/react";
 import { useStyledToast as useToast } from "../../../hooks/useCustomToast";
 import { FiDownload } from "react-icons/fi";
-import axios from "axios";
 import ListingLayout from "../../../Admin/layouts/ListingLayout";
 import CustomIconButton from "../../../shared/components/forms/CustomIconButton";
-
-const serverUrl = import.meta.env.VITE_SERVER_URL || "http://localhost:4004/admin";
+import { saveFile } from "../../../shared/doc/saveFile";
 
 export default function ShippingLabelListing() {
   const toast = useToast();
@@ -22,29 +20,7 @@ export default function ShippingLabelListing() {
   const handleDownloadPdf = async (row) => {
     setDownloadingId(row._id);
     try {
-      const token = localStorage.getItem("admin_accessToken") || localStorage.getItem("token");
-      const res = await axios.get(
-        `${serverUrl}/shipping-label/${row._id}/download`,
-        {
-          headers: {
-            Authorization: token ? `Bearer ${token}` : "",
-          },
-          responseType: "blob",
-        }
-      );
-
-      const blob = new Blob([res.data], { type: "application/pdf" });
-      const downloadUrl = window.URL.createObjectURL(blob);
-      const link = document.createElement("a");
-      link.href = downloadUrl;
-      link.setAttribute(
-        "download",
-        `shipping_labels_${row.totalBoxes || 1}_boxes.pdf`
-      );
-      document.body.appendChild(link);
-      link.click();
-      link.remove();
-      window.URL.revokeObjectURL(downloadUrl);
+      await saveFile(`/shipping-label/${row._id}/download`, `shipping_labels_${row.totalBoxes || 1}_boxes.pdf`);
 
       toast({
         title: "Download Started",
@@ -55,22 +31,9 @@ export default function ShippingLabelListing() {
       });
     } catch (err) {
       console.error("Error downloading PDF:", err);
-      let errorMsg = "Failed to download shipping label PDF.";
-      if (err.response?.data instanceof Blob) {
-        try {
-          const text = await err.response.data.text();
-          const json = JSON.parse(text);
-          errorMsg = json.message || errorMsg;
-        } catch (e) {
-          // fallback
-        }
-      } else if (err.response?.data?.message) {
-        errorMsg = err.response.data.message;
-      }
-
       toast({
         title: "Download Failed",
-        description: errorMsg,
+        description: err?.message || "Failed to download shipping label PDF.",
         status: "error",
         duration: 4000,
         isClosable: true,
@@ -147,11 +110,11 @@ export default function ShippingLabelListing() {
       <Box flex="1" minH={0}>
         <ListingLayout
           columns={columns}
-          url={`${serverUrl}/shipping-label`}
+          url="/shipping-label"
           createurl="/shipping-label/create"
           updateurl="/shipping-label/edit"
           viewurl="/shipping-label/view"
-          deleteurl={`${serverUrl}/shipping-label`}
+          deleteurl="/shipping-label"
           selectedRows={selectedRows}
           setSelectedRows={setSelectedRows}
           reload={reload}

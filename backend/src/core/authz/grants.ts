@@ -1,3 +1,4 @@
+import { DomainError } from '../domain-error';
 import { ALL, Grant, Principal } from './authz';
 
 /**
@@ -6,9 +7,13 @@ import { ALL, Grant, Principal } from './authz';
  * email, acting as someone (impersonation). Old rule of the current app (review of 2026-10-29), with the
  * organisation levels: "you can't give rights you don't have yourself", there.
  */
+/** The name the all-rights role is made with (and shown by); the role is told by its all_rights flag, never this name */
 export const SUPER_ADMIN_ROLE = 'Super Admin';
 
-/** A role name that reads as the Super Admin's (spaces and case aside): only a Super Admin may give a role such a name */
+/**
+ * A role name that reads as the Super Admin's (spaces and case aside): only a Super Admin may give a role such a name,
+ * and a role made with it is the all-rights role
+ */
 export const isSuperAdminName = (name: string): boolean => name.toLowerCase().replace(/\s+/g, '') === 'superadmin';
 
 export interface Scope {
@@ -30,13 +35,24 @@ export const scopeCovers = (outer: Scope, inner: Scope): boolean => {
 export const holdsAt = (who: Pick<Principal, 'grants'>, permission: string, scope: Scope): boolean => who.grants
   .some((g) => (g.permission === permission || g.permission === ALL) && scopeCovers(g, scope));
 
+/**
+ * Refused unless this person holds `permission` everywhere `scope` reaches: a change for all companies (tenant-wide
+ * settings, numbering, rules) needs the right for the whole tenant, as a plant's grant does not reach its company. A
+ * plant scope carries its company
+ */
+export const assertHoldsAt = (who: Pick<Principal, 'grants'>, permission: string, scope: Scope, what: string): void => {
+  if (!holdsAt(who, permission, scope)) {
+    throw new DomainError(`You do not have the right to ${what} for ${scope.companyId || scope.plantId ? 'this company / plant' : 'all companies'} (${permission})`, 403);
+  }
+};
+
 /** The grants of `target` that `who` does not hold as far (a Super Admin grant only by a Super Admin as wide) */
 export const uncoveredGrants = (who: Pick<Principal, 'grants'>, target: Grant[]): Grant[] => target.filter((t) => (t.permission === ALL
   ? !who.grants.some((g) => g.permission === ALL && scopeCovers(g, t))
   : !holdsAt(who, t.permission, t)));
 
-/** The grants a role gives at a scope (the Super Admin role: every right) */
-export const roleGrants = (role: { name: string; permissions: string[] }, scope: Scope): Grant[] => (role.name === SUPER_ADMIN_ROLE ? [ALL] : role.permissions)
+/** The grants a role gives at a scope (the all-rights role, the Super Admin: every right) */
+export const roleGrants = (role: { allRights: boolean; permissions: string[] }, scope: Scope): Grant[] => (role.allRights ? [ALL] : role.permissions)
   .map((permission) => ({ permission, companyId: scope.companyId, plantId: scope.plantId }));
 
 /** A person's own rights on top of their roles (the current app's extraPermissions and revokedPermissions) */

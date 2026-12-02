@@ -8,12 +8,16 @@ import { Ctx } from '../../db/db.service';
 import { companies, documents, itemUoms, items, poLines, purchaseOrders, suppliers } from '../../db/schema';
 import { idOf } from '../../common/fields';
 import { ItemsService } from '../masters/items.service';
+import { ItemTaxService } from '../masters/item-tax.service';
+import { ItemPricesService } from '../masters/item-prices.service';
+import { ItemGroupsService } from '../masters/item-groups.service';
 import { DirectPoInput, DirectPoService } from './direct-po.service';
-import { DEFAULT_GST, mrOrderableRefusal } from './domain/direct-po-rules';
+import { mrOrderableRefusal } from './domain/direct-po-rules';
 import { SettingsService } from '../../core/settings/settings.service';
 import { chargesGst } from './domain/landed-cost';
 import { roundTo } from '../../common/numbers';
-import { DEFAULT_PAYMENT_TERMS, DEFAULT_PAYMENT_TERMS_VALUE, PAYMENT_TERMS } from './domain/payment-terms';
+import { DEFAULT_PAYMENT_TERMS, DEFAULT_PAYMENT_TERMS_VALUE, paymentTermsFromText } from './domain/payment-terms';
+import { paymentTermsList } from './terms-views';
 import { localToday, DEFAULT_TIME_ZONE } from '../../common/local-dates';
 import { MrService } from '../stock/mr.service';
 import { PoService } from './po.service';
@@ -64,6 +68,9 @@ export class PoProposalService {
     private readonly pos: PoService,
     private readonly items: ItemsService,
     private readonly settings: SettingsService,
+    private readonly tax: ItemTaxService,
+    private readonly prices: ItemPricesService,
+    private readonly groups: ItemGroupsService,
   ) {}
 
   /** The draft as it would be made now: the direct PO's input, the supplier and why, the fingerprint; nothing written */
@@ -76,7 +83,7 @@ export class PoProposalService {
     if (refused) throw new DomainError(refused, 422);
     if (mr.status !== 'approved') throw new DomainError(`${mr.number} is ${String(mr.status).replace(/_/g, ' ')}; only an approved MR can be ordered.`, 422);
     const figures = await this.mrs.figures(ctx, mr.id);
-    const master = new Map((await ctx.tx.select({ id: items.id, itemType: items.itemType, rate: items.rate, rateUom: items.rateUom, gstRate: items.gstRate })
+    const master = new Map((await ctx.tx.select({ id: items.id, itemType: items.itemType, rate: items.rate, rateUom: items.rateUom, purchaseUom: items.purchaseUom })
       .from(items).where(inArray(items.id, [...new Set(mr.lines.map((l) => l.itemId))]))).map((r) => [r.id, r]));
     const wanted = mr.lines
       .map((l) => ({ l, toRfq: figures.find((f) => f.lineId === l.id)?.figures.toRfq ?? 0, m: master.get(l.itemId) }))
@@ -117,7 +124,20 @@ export class PoProposalService {
     const [top] = voted.map((s) => ({ s, v: votes.get(s.id) as { n: number; at: number; poNumber: string } })).sort((a, b) => b.v.n - a.v.n || b.v.at - a.v.at);
     if (top) { supplier = top.s; reason = `last bought from them (${top.v.poNumber})`; source = { kind: 'last_purchase', ref: top.v.poNumber }; }
 
-    // 2. A supplier set up for this item type: the one ordered from most recently, else by name
+    // 2. The items' group's default supplier for the company (ERPNext Item Group Defaults: default_supplier), the one
+    // most of the lines' groups name, active
+    if (!supplier) {
+      const named = new Map<string, number>();
+      for (const x of wanted) {
+        const d = await this.groups.defaultsFor(ctx, x.l.itemId, mr.companyId);
+        if (d?.defaultSupplierId) named.set(d.defaultSupplierId, (named.get(d.defaultSupplierId) ?? 0) + 1);
+      }
+      const active = named.size ? await ctx.tx.select({ id: suppliers.id, name: suppliers.name }).from(suppliers).where(and(inArray(suppliers.id, [...named.keys()]), eq(suppliers.status, 1))) : [];
+      const [best] = active.sort((a, b) => (named.get(b.id) ?? 0) - (named.get(a.id) ?? 0) || a.name.localeCompare(b.name));
+      if (best) { supplier = best; reason = 'the default supplier of the items\' group (Master › Item Group)'; source = { kind: 'supplier_master', ref: null }; }
+    }
+
+    // 3. A supplier set up for this item type: the one ordered from most recently, else by name
     if (!supplier) {
       const candidates = await ctx.tx.select({ id: suppliers.id, name: suppliers.name }).from(suppliers)
         .where(and(eq(suppliers.status, 1), sql`${suppliers.itemTypes} && array[${sql.join(types.map((t) => sql`${t}`), sql`, `)}]::text[]`)).orderBy(suppliers.name);
@@ -142,12 +162,15 @@ export class PoProposalService {
     const deliveryDate = required && required >= today ? required : addDays(today, leadDays);
     // The supplier master as it is now: what the draft is taxed on, and (no RFQ here) the terms agreed with them
     const [full] = await ctx.tx.select({ gstin: suppliers.gstin, stateCode: suppliers.stateCode, country: suppliers.country, paymentTerms: suppliers.paymentTerms, gstRegistrationType: suppliers.gstRegistrationType }).from(suppliers).where(eq(suppliers.id, supplier.id));
-    const ownTerms = String(full?.paymentTerms ?? '').trim();
-    const paymentTerms = PAYMENT_TERMS.some((t) => t.value === ownTerms) ? ownTerms : (await this.settings.get<string>(ctx, DEFAULT_PAYMENT_TERMS, { companyId: mr.companyId, plantId: mr.plantId })).value || DEFAULT_PAYMENT_TERMS_VALUE;
+    // Terms typed before the list ("90", "Net 30") read as its code too
+    const ownTerms = full?.paymentTerms ? paymentTermsFromText(full.paymentTerms, await paymentTermsList(ctx, { all: true })) : null;
+    const paymentTerms = ownTerms ?? ((await this.settings.get<string>(ctx, DEFAULT_PAYMENT_TERMS, { companyId: mr.companyId, plantId: mr.plantId })).value || DEFAULT_PAYMENT_TERMS_VALUE);
     // Each item's Kg (its stock units in one Kg), when it is bought by the Kg
     const kgOf = new Map((await ctx.tx.select({ itemId: itemUoms.itemId, factor: itemUoms.factor }).from(itemUoms)
       .where(and(inArray(itemUoms.itemId, wanted.map((x) => x.l.itemId)), eq(itemUoms.uom, 'Kg')))).map((r) => [r.itemId, Number(r.factor)]));
     const lines = [];
+    // A line's GST when it was never bought: its item's HSN rate, else its own rate, else the setting (report 2026-12-01)
+    const gstOf = await this.tax.gstOf(ctx, wanted.map((x) => x.l.itemId), { companyId: mr.companyId, plantId: mr.plantId });
     for (const x of wanted) {
       const p = last.get(x.l.itemId);
       let rate = p?.ratePerStock ?? 0;
@@ -156,12 +179,19 @@ export class PoProposalService {
         rate = roundTo(Number(x.m.rate) / (perRateUnit || 1), 4);
       }
       // A supplier that charges no GST bills 0% (the current app's applyTaxProfile)
-      const gstPercent = !chargesGst(full?.gstRegistrationType) ? 0 : p ? p.gstPercent : x.m?.gstRate !== null && x.m?.gstRate !== undefined ? Number(x.m.gstRate) : (await this.settings.get<number>(ctx, DEFAULT_GST, { plantId: mr.plantId })).value;
-      // In the unit it was last bought in; never bought, by the Kg when the item is (owner 2026-11-26: paper went by the Kg
-      // through an RFQ and in Sheets here), as the RFQ screen opens it. The sheets it comes to stay the MR's
+      const gstPercent = !chargesGst(full?.gstRegistrationType) ? 0 : p ? p.gstPercent : gstOf.get(x.l.itemId) as number;
+      // In the unit it was last bought in; never bought, in the unit the item is bought in (its purchase unit, report
+      // 2026-12-01), else by the Kg when the item is (owner 2026-11-26: paper went by the Kg through an RFQ and in Sheets
+      // here), as the RFQ screen opens it. The sheets it comes to stay the MR's
+      const buyIn = !p && x.m?.purchaseUom && x.m.purchaseUom !== x.l.uom ? x.m.purchaseUom : null;
+      const per = buyIn ? await this.items.toStockUnits(ctx, x.l.itemId, 1, buyIn).catch(() => null) : null;
       const kg = kgOf.get(x.l.itemId);
-      if (kg && x.l.uom !== 'Kg' && (p ? p.uom === 'Kg' : true)) lines.push({ itemId: x.l.itemId, mrLineId: x.l.id, quantity: roundTo(x.toRfq / kg, 3), uom: 'Kg', rate: roundTo(rate * kg, 4), gstPercent });
-      else lines.push({ itemId: x.l.itemId, mrLineId: x.l.id, quantity: roundTo(x.toRfq, 3), uom: x.l.uom as string, rate, gstPercent });
+      const line = buyIn && per ? { quantity: roundTo(x.toRfq / per, 3), uom: buyIn, rate: roundTo(rate * per, 4) }
+        : kg && x.l.uom !== 'Kg' && (p ? p.uom === 'Kg' : !x.m?.purchaseUom) ? { quantity: roundTo(x.toRfq / kg, 3), uom: 'Kg', rate: roundTo(rate * kg, 4) }
+        : { quantity: roundTo(x.toRfq, 3), uom: x.l.uom as string, rate };
+      // The buying price list first (ERPNext get_price_list_rate: the last purchase only when the list has none)
+      const listed = await this.prices.buyingRate(ctx, { supplierId: supplier.id, itemId: x.l.itemId, uom: line.uom, date: today, companyId: mr.companyId });
+      lines.push({ itemId: x.l.itemId, mrLineId: x.l.id, ...line, rate: listed ? listed.rate : line.rate, gstPercent });
     }
     const draft: DirectPoInput = {
       supplierId: supplier.id, mrId: mr.id, deliveryDate, paymentTerms,

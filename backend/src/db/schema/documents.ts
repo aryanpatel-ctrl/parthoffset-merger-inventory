@@ -1,7 +1,22 @@
-import { bigint, check, foreignKey, index, jsonb, pgTable, primaryKey, text, timestamp, unique, uniqueIndex, uuid } from 'drizzle-orm/pg-core';
+import { bigint, check, foreignKey, index, jsonb, pgSchema, pgTable, primaryKey, text, timestamp, unique, uniqueIndex, uuid } from 'drizzle-orm/pg-core';
 import { sql } from 'drizzle-orm';
 import { tenants, users } from './core';
 import { companies, plants } from './org';
+
+/** Data the code defines (no company): never emptied with business data (migration 0201) */
+export const metaSchema = pgSchema('meta');
+
+/**
+ * Every status of every document lifecycle (src/core/documents/lifecycle.ts, each module's defineLifecycle; ERPNext
+ * comparison 2026-12-01): documents.status is a foreign key to it. Written by migrations only; a test checks it equals
+ * the lifecycles in code (test/doc-type-statuses.test.ts)
+ */
+export const docTypeStatuses = metaSchema.table('doc_type_statuses', {
+  docType: text('doc_type').notNull(),
+  status: text('status').notNull(),
+}, (t) => [
+  primaryKey({ name: 'doc_type_statuses_pkey', columns: [t.docType, t.status] }),
+]);
 
 /**
  * Every business document (order, SOB, Job Card, MR, PO, GRN …) is registered here with its number and status, in
@@ -28,6 +43,8 @@ export const documents = pgTable('documents', {
   foreignKey({ name: 'documents_company_fk', columns: [t.tenantId, t.companyId], foreignColumns: [companies.tenantId, companies.id] }),
   foreignKey({ name: 'documents_plant_fk', columns: [t.tenantId, t.plantId], foreignColumns: [plants.tenantId, plants.id] }),
   foreignKey({ name: 'documents_created_by_fk', columns: [t.tenantId, t.createdBy], foreignColumns: [users.tenantId, users.id] }),
+  // Only a status its type's lifecycle has (0201)
+  foreignKey({ name: 'documents_status_fk', columns: [t.docType, t.status], foreignColumns: [docTypeStatuses.docType, docTypeStatuses.status] }),
 ]);
 
 /** "to" was made from "from" (relation: created_from, amends, returns, …) */

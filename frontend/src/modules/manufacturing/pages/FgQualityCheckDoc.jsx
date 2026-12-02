@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { Link as RouterLink, useNavigate, useParams } from "react-router-dom";
 import { Helmet } from "react-helmet";
-import { Box, Link, Text } from "@chakra-ui/react";
+import { Box, Flex, Link, Text } from "@chakra-ui/react";
 import apiClient from "../../../api/client";
 import { usePermission } from "../../../hooks/usePermission";
 import { ReasonDialog } from "../../../shared/doc";
@@ -10,7 +10,7 @@ import DocNotFound from "../../../shared/doc/DocNotFound";
 import { useDocAction, useFlowDoc } from "../../../shared/doc/useFlowDoc";
 import { openPdf } from "../../../shared/doc/openPdf";
 import { formatDate, formatNumber } from "../../../shared/doc/format.js";
-import { ErpCard, ErpFields, ErpGrid, ErpHeadline, ErpPageHead, ErpSection, IndicatorPill } from "../../../shared/erp";
+import { ErpCard, ErpFields, ErpGrid, ErpHeadline, ErpPageHead, ErpSection, ErpSidebar, IndicatorPill } from "../../../shared/erp";
 import { useDocTrail } from "../../order/components/DocTrail";
 import FieldsDialog from "../components/FieldsDialog";
 import { DocSteps, useEditing } from "../components/JobSheetParts";
@@ -99,7 +99,8 @@ export default function FgQualityCheckDoc() {
         subtitle={`${fqc.receipt.number} · ${fqc.job.number} · ${formatDate(fqc.inspectionDate)}`}
         secondary={[print, ...(!editing && mayEdit ? [{ label: "Edit", onClick: () => navigate(`/admin/manufacturing/quality/edit/${id}`) }] : [])]}
         menus={menus} busy={busy} />
-      <Box px={{ base: 3, md: 5 }} py={4} maxW="1200px">
+      <Flex px={{ base: 3, md: 5 }} py={4} gap={5} direction={{ base: "column", lg: "row" }} align="flex-start">
+      <Box flex="1" minW={0} maxW="1200px">
         <ErpCard mb={4} p={{ base: 3, md: 5 }}>
           <DocSteps steps={steps} current={current} info={info} testId="fqc-steps" stopped={cancelled} />
           <Box mt={4}><ErpHeadline color={cancelled ? "red" : t.rejected ? "yellow" : "green"} testId="fqc-headline">
@@ -154,6 +155,13 @@ export default function FgQualityCheckDoc() {
           </Box>
         </ErpCard>
       </Box>
+        {/* What it is linked to, on the right (the ERPNext look): its receipt, its job, its rework cards */}
+        <ErpSidebar side="right" testId="fqc-connections" groups={[
+          { label: "Production Receipt", items: [{ key: receiptId, label: fqc.receipt.number, to: `/admin/manufacturing/receipts/${receiptId}` }] },
+          { label: "Work Order", items: [{ key: jobId, label: fqc.job.number, to: `/admin/manufacturing/jobs/${jobId}` }] },
+          { label: "Rework cards", items: reworks.map((r) => ({ key: r._id ?? r.id, label: r.number, sub: `${formatNumber(r.quantity)} pieces`, status: { type: "operationCard", doc: r }, to: `/admin/manufacturing/operation-cards/${r._id ?? r.id}` })) },
+        ]} />
+      </Flex>
       <FieldsDialog isOpen={reworking} onClose={() => setReworking(false)} title={`Rework the rejected pieces of ${fqc.number}`} testId="rework-dialog" busy={busy} saveLabel="Make rework card"
         prompt="They come out of quarantine into the job's work in process, on a rework card; reworked, they come in again and wait for their QC."
         initial={{ lineNo: String(rejectedLines[0]?.lineNo ?? ""), quantity: String(rejectedLines[0]?.rejected ?? "") }}

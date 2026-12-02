@@ -1,12 +1,12 @@
 import { Body, Controller, Delete, Get, Param, ParseUUIDPipe, Patch, Post, Query, Res } from '@nestjs/common';
 import type { Response } from 'express';
 import { ok } from '../../common/http';
-import { assertCan, Principal, scopesFor } from '../../core/authz/authz';
+import { assertCan, can, Principal, scopesFor } from '../../core/authz/authz';
 import { DocumentService } from '../../core/documents/documents.service';
 import { DomainError } from '../../core/domain-error';
 import { Ctx, DbService } from '../../db/db.service';
 import { Auth, RequirePermission } from '../auth/auth.guard';
-import { DispatchInput, DispatchService, DSP } from './dispatch.service';
+import { DispatchInput, DispatchRights, DispatchService, DSP, OVER_DELIVER_RIGHT } from './dispatch.service';
 import { ShippingLabelInput, ShippingLabelService } from './shipping-label.service';
 
 /**
@@ -15,6 +15,8 @@ import { ShippingLabelInput, ShippingLabelService } from './shipping-label.servi
  */
 const DISPATCH = 'dispatch';
 const LABEL = 'shippingLabel';
+/** May the caller send beyond the over-delivery allowance there (right overDeliveryReceipt_allow, with a reason)? */
+const rightsOf = (who: Principal): DispatchRights => ({ mayOverDeliver: (org) => can(who, OVER_DELIVER_RIGHT, org) });
 
 class Base {
   constructor(protected readonly db: DbService) {}
@@ -42,7 +44,7 @@ export class DispatchController extends Base {
   @RequirePermission(`${DISPATCH}_create`)
   async create(@Auth() who: Principal, @Body() body: DispatchInput & { dispatchNow?: boolean }) {
     // The plant's right first: nothing of another plant's orders is said to someone who may not dispatch from it
-    const made = await this.run(who, (ctx) => this.dispatches.create(ctx, body || {}, (org) => assertCan(who, `${DISPATCH}_create`, org, 'dispatch from this plant')));
+    const made = await this.run(who, (ctx) => this.dispatches.create(ctx, body || {}, (org) => assertCan(who, `${DISPATCH}_create`, org, 'dispatch from this plant'), rightsOf(who)));
     return ok(made.status === 'dispatched' ? 'Dispatch created successfully' : 'Dispatch saved as draft', made);
   }
 
@@ -86,13 +88,20 @@ export class DispatchController extends Base {
   @Patch(':id')
   @RequirePermission(`${DISPATCH}_update`)
   async update(@Auth() who: Principal, @Param('id', ParseUUIDPipe) id: string, @Body() body: DispatchInput) {
-    return ok('Dispatch updated successfully', await this.run(who, async (ctx) => { await this.owned(ctx, who, id, `${DISPATCH}_update`); return this.dispatches.update(ctx, id, body || {}); }));
+    return ok('Dispatch updated successfully', await this.run(who, async (ctx) => { await this.owned(ctx, who, id, `${DISPATCH}_update`); return this.dispatches.update(ctx, id, body || {}, rightsOf(who)); }));
   }
 
   @Post(':id/dispatch')
   @RequirePermission(`${DISPATCH}_create`)
-  async dispatch(@Auth() who: Principal, @Param('id', ParseUUIDPipe) id: string) {
-    return ok('Dispatched', await this.run(who, async (ctx) => { await this.owned(ctx, who, id, `${DISPATCH}_create`); return this.dispatches.dispatch(ctx, id); }));
+  async dispatch(@Auth() who: Principal, @Param('id', ParseUUIDPipe) id: string, @Body() body: { overDeliveryReason?: string }) {
+    return ok('Dispatched', await this.run(who, async (ctx) => { await this.owned(ctx, who, id, `${DISPATCH}_create`); return this.dispatches.dispatch(ctx, id, { ...rightsOf(who), overDeliveryReason: body?.overDeliveryReason ?? null }); }));
+  }
+
+  /** The challan number the series would give a dispatch from this plant now (?plantId=&challanDate=), and whether one may be typed */
+  @Get('next-challan/:plantId')
+  @RequirePermission(`${DISPATCH}_create`)
+  async nextChallan(@Auth() who: Principal, @Param('plantId', ParseUUIDPipe) plantId: string, @Query('challanDate') challanDate?: string) {
+    return ok('Next challan number', await this.run(who, (ctx) => this.dispatches.nextChallan(ctx, plantId, challanDate || null)));
   }
 
   @Post(':id/cancel')

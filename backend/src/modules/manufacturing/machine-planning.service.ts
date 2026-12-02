@@ -1,12 +1,14 @@
 import { Injectable } from '@nestjs/common';
 import { and, asc, eq, gte, inArray, isNotNull, lt, ne, notInArray, sql } from 'drizzle-orm';
+import { qualified } from '../../db/sql-helpers';
 import { DomainError } from '../../core/domain-error';
 import { SettingsService } from '../../core/settings/settings.service';
 import { addDays, fromLocalDateTime, localToday, toLocalDateTime } from '../../common/local-dates';
 import type { Ctx } from '../../db/db.service';
-import { companies, documents, downtimeEntries, machineWorkingHours, machines, operationCards, plantHolidays, plants, reasons, shifts } from '../../db/schema';
-import { OPERATION_KINDS, OperationKind } from '../masters/domain/operations';
-import { Booking, Calendar, Shift, endAfter, firstFree, snap, windowsOf } from './domain/machine-calendar';
+import { companies, documents, downtimeEntries, holidayLists, holidays as holidayRows, jobCards, machineTypes, machineWorkingHours, machines, operationCardScheduledTimes, operationCards, plants, reasons, shifts } from '../../db/schema';
+import { HolidayListsService } from '../masters/holiday-lists.service';
+import { Booking, Calendar, Shift, Slot, endAfter, firstFree, lanesOf, peakIn, slotsOf, snap, unionOf, windowsOf } from './domain/machine-calendar';
+import { JobCardService } from '../production/job-card.service';
 import { OperationTypesService } from '../masters/operation-types.service';
 import { sourceOf } from './domain/step-flow';
 
@@ -24,6 +26,16 @@ export const ALLOW_OVERTIME = 'manufacturing.allow_overtime';
 export const PRODUCTION_ON_HOLIDAYS = 'manufacturing.production_on_holidays';
 /** The setting (ERPNext: Capacity Planning For (Days)): how far ahead a booking is looked for */
 export const PLANNING_DAYS = 'manufacturing.capacity_planning_days';
+/** The setting (owner 2026-12-01): a step with no free slot within the planning days is only said (warn) or stops the booking (refuse, ERPNext's CapacityError) */
+export const NO_SLOT = 'manufacturing.no_slot';
+export const NO_SLOT_ACTIONS = ['warn', 'refuse'] as const;
+/** The setting (owner 2026-12-01, bug 6): a stopped job's bookings are released, booked again at its re-open */
+export const STOP_RELEASES_BOOKINGS = 'manufacturing.stop_releases_bookings';
+/** ERPNext's CapacityError, word for word */
+export const capacityError = (days: number, operation: string) =>
+  `Unable to find the time slot in the next ${days} days for the operation ${operation}. Please increase the 'Capacity Planning For (Days)' in the Manufacturing Settings.`;
+/** ERPNext's check of an operation's time, word for word */
+export const operationTimeError = (operation: string) => `Operation Time must be greater than 0 for Operation ${operation}`;
 const HHMM = /^([01]\d|2[0-3]):[0-5]\d$/;
 const MINUTE = 60_000;
 
@@ -35,7 +47,7 @@ const MINUTE = 60_000;
  */
 @Injectable()
 export class MachinePlanningService {
-  constructor(private readonly settings: SettingsService, private readonly opTypes: OperationTypesService) {}
+  constructor(private readonly settings: SettingsService, private readonly opTypes: OperationTypesService, private readonly holidayLists: HolidayListsService, private readonly cards: JobCardService) {}
 
   private async plantOf(ctx: Ctx, plantId: string) {
     const [p] = await ctx.tx.select({ id: plants.id, companyId: plants.companyId, timeZone: companies.timeZone }).from(plants).innerJoin(companies, eq(companies.id, plants.companyId))
@@ -54,19 +66,32 @@ export class MachinePlanningService {
       overtime: (await get<boolean>(ALLOW_OVERTIME, false)) === true,
       onHolidays: (await get<boolean>(PRODUCTION_ON_HOLIDAYS, false)) === true,
       days: Math.min(366, Math.max(1, Math.floor(Number(await get<number>(PLANNING_DAYS, 30))))),
+      noSlot: (await get<string>(NO_SLOT, 'warn')) === 'refuse' ? 'refuse' as const : 'warn' as const,
+      stopReleases: (await get<boolean>(STOP_RELEASES_BOOKINGS, true)) !== false,
     };
   }
 
   /** A machine's own working hours (none: its plant's shifts) */
-  async hoursOf(ctx: Ctx, machineId: string): Promise<Shift[]> {
-    const rows = await ctx.tx.select({ startsAt: machineWorkingHours.startsAt, endsAt: machineWorkingHours.endsAt }).from(machineWorkingHours)
+  /** Every working-hours row of a machine, Enabled or not (the Workstation's table as it is set) */
+  async allHoursOf(ctx: Ctx, machineId: string) {
+    const rows = await ctx.tx.select({ startsAt: machineWorkingHours.startsAt, endsAt: machineWorkingHours.endsAt, enabled: machineWorkingHours.enabled }).from(machineWorkingHours)
       .where(eq(machineWorkingHours.machineId, machineId)).orderBy(asc(machineWorkingHours.startsAt));
+    return rows.map((r) => ({ startsAt: String(r.startsAt).slice(0, 5), endsAt: String(r.endsAt).slice(0, 5), enabled: r.enabled }));
+  }
+
+  async hoursOf(ctx: Ctx, machineId: string): Promise<Shift[]> {
+    // Only the rows Enabled (ERPNext's Enabled tick, which it never read: bug B11)
+    const rows = await ctx.tx.select({ startsAt: machineWorkingHours.startsAt, endsAt: machineWorkingHours.endsAt }).from(machineWorkingHours)
+      .where(and(eq(machineWorkingHours.machineId, machineId), eq(machineWorkingHours.enabled, true))).orderBy(asc(machineWorkingHours.startsAt));
     return rows.map((r) => ({ startsAt: String(r.startsAt).slice(0, 5), endsAt: String(r.endsAt).slice(0, 5) }));
   }
 
   /**
    * The calendar a machine works (none: the plant's): its own hours, or the plant's active shifts; the working days (the
-   * setting) less the plant's holidays. Overtime allowed: round the clock. Production on holidays: every day
+   * setting) less the days of its Holiday List (ERPNext: the Workstation's, else the Company's default; here the
+   * machine's own, else its plant's, else its company's). Overtime allowed: round the clock, every day, holidays too
+   * (ERPNext: Allow Overtime ignores the working hours and the Holiday List; owner 2026-12-01: the same). Production on
+   * holidays: every day
    */
   async calendarOf(ctx: Ctx, plantId: string, machineId?: string | null): Promise<Calendar & { timeZone: string; ownHours: boolean }> {
     const plant = await this.plantOf(ctx, plantId);
@@ -75,11 +100,11 @@ export class MachinePlanningService {
     const plantShifts = own.length ? [] : (await ctx.tx.select({ startsAt: shifts.startsAt, endsAt: shifts.endsAt }).from(shifts).where(and(eq(shifts.plantId, plantId), eq(shifts.status, 1))))
       .map((r) => ({ startsAt: String(r.startsAt).slice(0, 5), endsAt: String(r.endsAt).slice(0, 5) }));
     const days = (await this.settings.get<number[]>(ctx, WORKING_DAYS, { companyId: plant.companyId, plantId })).value ?? [1, 2, 3, 4, 5, 6];
-    const holidays = (await ctx.tx.select({ day: plantHolidays.day }).from(plantHolidays).where(eq(plantHolidays.plantId, plantId))).map((h) => String(h.day));
+    const holidays = await this.holidayLists.datesIn(ctx, await this.holidayLists.listFor(ctx, plantId, machineId));
     return {
       timeZone: plant.timeZone, ownHours: own.length > 0,
       shifts: rules.overtime ? [] : own.length ? own : plantShifts,
-      workingDays: rules.onHolidays ? [0, 1, 2, 3, 4, 5, 6] : days, holidays: rules.onHolidays ? [] : holidays,
+      workingDays: rules.onHolidays || rules.overtime ? [0, 1, 2, 3, 4, 5, 6] : days, holidays: rules.onHolidays || rules.overtime ? [] : holidays,
       midnightOf: (day) => (fromLocalDateTime(`${day}T00:00`, plant.timeZone) as Date).getTime(),
     };
   }
@@ -88,7 +113,7 @@ export class MachinePlanningService {
    * A machine's working hours set (ERPNext: the Workstation's Working Hours table), all at once: each "HH:mm"–"HH:mm"
    * (one ending before it starts runs past midnight), none over another. None: it works its plant's shifts
    */
-  async setHours(ctx: Ctx, machineId: string, input: { hours?: { startsAt?: unknown; endsAt?: unknown }[] | null }) {
+  async setHours(ctx: Ctx, machineId: string, input: { hours?: { startsAt?: unknown; endsAt?: unknown; enabled?: unknown }[] | null }) {
     const [m] = await ctx.tx.select({ id: machines.id, name: machines.name, plantId: machines.plantId }).from(machines).where(eq(machines.id, machineId)).limit(1);
     if (!m) throw new DomainError('Machine not found', 404);
     const rows = (input.hours ?? []).map((h, i) => {
@@ -96,7 +121,7 @@ export class MachinePlanningService {
       const endsAt = String(h?.endsAt ?? '').trim().slice(0, 5);
       if (!HHMM.test(startsAt) || !HHMM.test(endsAt)) throw new DomainError(`Row ${i + 1}: give the from and to times (HH:mm)`, 422);
       if (startsAt === endsAt) throw new DomainError(`Row ${i + 1}: from and to are the same time`, 422);
-      return { startsAt, endsAt };
+      return { startsAt, endsAt, enabled: h?.enabled !== false };
     });
     if (rows.length > 6) throw new DomainError('At most 6 working-hour rows a machine', 422);
     // Minutes of a day each row covers (one past midnight wraps)
@@ -106,19 +131,21 @@ export class MachinePlanningService {
       if (b <= a) b += 24 * 60;
       return [a, b];
     };
-    for (let i = 0; i < rows.length; i += 1) {
-      for (let k = i + 1; k < rows.length; k += 1) {
-        const [a1, b1] = span(rows[i]);
-        const [a2, b2] = span(rows[k]);
+    // Only the rows in use must not overlap; two that only touch (09–13, 13–17) are fine (ERPNext refused them: B10)
+    const used = rows.filter((r) => r.enabled);
+    for (let i = 0; i < used.length; i += 1) {
+      for (let k = i + 1; k < used.length; k += 1) {
+        const [a1, b1] = span(used[i]);
+        const [a2, b2] = span(used[k]);
         const meets = (x1: number, y1: number, x2: number, y2: number) => x1 < y2 && x2 < y1;
         if (meets(a1, b1, a2, b2) || meets(a1 + 1440, b1 + 1440, a2, b2) || meets(a1, b1, a2 + 1440, b2 + 1440)) {
-          throw new DomainError(`Rows ${i + 1} and ${k + 1} overlap (${rows[i].startsAt}–${rows[i].endsAt}, ${rows[k].startsAt}–${rows[k].endsAt})`, 422);
+          throw new DomainError(`Rows ${rows.indexOf(used[i]) + 1} and ${rows.indexOf(used[k]) + 1} overlap (${used[i].startsAt}–${used[i].endsAt}, ${used[k].startsAt}–${used[k].endsAt})`, 422);
         }
       }
     }
     await ctx.tx.delete(machineWorkingHours).where(eq(machineWorkingHours.machineId, machineId));
-    if (rows.length) await ctx.tx.insert(machineWorkingHours).values(rows.map((r) => ({ tenantId: ctx.tenantId, machineId, startsAt: r.startsAt, endsAt: r.endsAt, createdBy: ctx.userId })));
-    return { id: m.id, name: m.name, plantId: m.plantId, hours: await this.hoursOf(ctx, machineId) };
+    if (rows.length) await ctx.tx.insert(machineWorkingHours).values(rows.map((r) => ({ tenantId: ctx.tenantId, machineId, startsAt: r.startsAt, endsAt: r.endsAt, enabled: r.enabled, createdBy: ctx.userId })));
+    return { id: m.id, name: m.name, plantId: m.plantId, hours: await this.allHoursOf(ctx, machineId) };
   }
 
   /** A machine's plant (for the rights) */
@@ -136,38 +163,147 @@ export class MachinePlanningService {
     return rows.map((r) => ({ from: r.from.getTime(), to: r.to ? r.to.getTime() : now })).filter((b) => b.to > b.from);
   }
 
-  /** The machine's bookings (its live cards'), but these cards' */
-  private async bookingsOf(ctx: Ctx, machineId: string, except: string[]): Promise<(Booking & { id: string })[]> {
-    const rows = await ctx.tx.select({ id: operationCards.id, from: operationCards.plannedStart, to: operationCards.plannedEnd }).from(operationCards).innerJoin(documents, eq(documents.id, operationCards.id))
-      .where(and(eq(operationCards.machineId, machineId), isNotNull(operationCards.plannedStart), ne(documents.status, 'cancelled'), except.length ? notInArray(operationCards.id, except) : undefined));
-    return rows.map((r) => ({ id: r.id, from: (r.from as Date).getTime(), to: (r.to as Date).getTime() }));
+  /**
+   * What holds the machine, but these cards (ERPNext: get_time_logs, its bugs done right): each live card's Scheduled
+   * Time (its booking, one piece per slot; a card booked before 0235 its whole booking) while it is open, or the part
+   * still to come while it is started; a completed card nothing more of its booking (bug 3: it held its whole booking);
+   * each run on the machine (ERPNext: the actual time logs), a running one up to now plus the minutes the card still
+   * has (ERPNext B13: a running log blocked nothing). A card's pieces joined, so it counts once at any moment
+   */
+  private async holdsOf(ctx: Ctx, machineId: string, except: string[], since: number): Promise<(Booking & { id: string })[]> {
+    const now = Date.now();
+    const after = new Date(since - 24 * 60 * MINUTE).toISOString();
+    const notThese = except.length ? notInArray(operationCards.id, except) : undefined;
+    const booked = await ctx.tx.select({ id: operationCards.id, status: documents.status, from: sql<Date>`coalesce(${operationCardScheduledTimes.fromTime}, ${operationCards.plannedStart})`, to: sql<Date>`coalesce(${operationCardScheduledTimes.toTime}, ${operationCards.plannedEnd})` })
+      .from(operationCards).innerJoin(documents, eq(documents.id, operationCards.id)).leftJoin(operationCardScheduledTimes, eq(operationCardScheduledTimes.opcId, operationCards.id))
+      .where(and(eq(operationCards.machineId, machineId), isNotNull(operationCards.plannedStart), inArray(documents.status, ['open', 'work_in_progress', 'on_hold']), notThese,
+        sql`coalesce(${operationCardScheduledTimes.toTime}, ${operationCards.plannedEnd}) > ${after}::timestamptz`));
+    const runs = (await ctx.tx.execute<{ opc_id: string; started_at: Date; ended_at: Date | null; minutes_left: string }>(sql`
+      select x.opc_id, x.started_at, x.ended_at,
+        greatest(0, coalesce(o.setup_minutes, 0) + coalesce(o.run_minutes, 0)
+          - (select coalesce(sum(extract(epoch from (coalesce(y.ended_at, now()) - y.started_at)) / 60), 0) from operation_card_timers y where y.opc_id = x.opc_id)) as minutes_left
+      from operation_card_timers x join operation_cards o on o.id = x.opc_id join documents d on d.id = o.id
+      where x.machine_id = ${machineId} and d.status <> 'cancelled'
+        and (x.ended_at is null or x.ended_at > ${after}::timestamptz)
+        ${except.length ? sql`and x.opc_id not in ${except}` : sql``}`)).rows;
+    const pieces = new Map<string, Booking[]>();
+    const add = (id: string, b: Booking) => pieces.set(id, [...(pieces.get(id) ?? []), b]);
+    for (const b of booked) {
+      const from = new Date(b.from).getTime();
+      const to = new Date(b.to).getTime();
+      // Started: what of its booking is still to come
+      if (b.status !== 'open' && to <= now) continue;
+      add(b.id, { from: b.status === 'open' ? from : Math.max(from, Math.min(to, now)), to });
+    }
+    for (const r of runs) {
+      const from = new Date(r.started_at).getTime();
+      add(r.opc_id, { from, to: r.ended_at ? new Date(r.ended_at).getTime() : now + Math.ceil(Number(r.minutes_left)) * MINUTE });
+    }
+    return [...pieces.entries()].flatMap(([id, list]) => unionOf(list).map((b) => ({ ...b, id })));
+  }
+
+  /** The machine down (its downtime): full whatever its Job Capacity, as many times over as it has lanes */
+  private async fullWhileDown(ctx: Ctx, machineId: string, capacity: number): Promise<(Booking & { id: string })[]> {
+    return (await this.downOf(ctx, machineId)).flatMap((d, i) => Array.from({ length: capacity }, (_, lane) => ({ ...d, id: `down:${i}:${lane}` })));
+  }
+
+  /**
+   * The machines locked before their bookings are read (in id order, so two jobs never wait on each other): two jobs
+   * submitted at once are booked one after the other, never on the same free time
+   */
+  private async lockMachines(ctx: Ctx, machineIds: string[]) {
+    for (const id of [...new Set(machineIds)].sort()) await ctx.tx.execute(sql`select id from machines where id = ${id} for update`);
   }
 
   private minutesOf(op: { setupMinutes: string | null; runMinutes: string | null }) {
     return Math.ceil(Number(op.setupMinutes ?? 0) + Number(op.runMinutes ?? 0));
   }
 
-  /**
-   * The job's steps not started yet booked on their machines (ERPNext: the Work Order's capacity planning at its submit).
-   * Each no earlier than `from` (none: now), nor than the end of the step it takes from plus the minutes between
-   * operations (so a gang job's products, each taking from the sheets, run side by side), at its machine's first free
-   * working time: its own hours or the plant's shifts, its working days less holidays, never over another booking or
-   * its downtime. A step with no machine, outside, or with no planned minutes is not booked, said; the steps after it
-   * follow the one before it. Booked again: those steps' bookings are made anew
-   */
-  async planJob(ctx: Ctx, cardId: string, input: { from?: string | null } = {}) {
-    const kinds = await this.opTypes.catalogue(ctx);
-    const cards = await ctx.tx.select({ op: operationCards, number: documents.number, status: documents.status, machineName: machines.name }).from(operationCards)
-      .innerJoin(documents, eq(documents.id, operationCards.id)).leftJoin(machines, eq(machines.id, operationCards.machineId))
+  /** A card's Scheduled Time written anew: one row per slot (none: its booking taken off) */
+  private async writeSlots(ctx: Ctx, opcId: string, slots: Slot[]) {
+    await ctx.tx.delete(operationCardScheduledTimes).where(eq(operationCardScheduledTimes.opcId, opcId));
+    if (slots.length) {
+      await ctx.tx.insert(operationCardScheduledTimes).values(slots.map((x, i) => ({
+        tenantId: ctx.tenantId, opcId, lineNo: i + 1, fromTime: new Date(x.from), toTime: new Date(x.to), timeInMins: String(x.minutes),
+      })));
+    }
+  }
+
+  /** The cards' Scheduled Time, each card's slots in order */
+  async slotsOfCards(ctx: Ctx, opcIds: string[]) {
+    const out = new Map<string, { lineNo: number; fromTime: Date; toTime: Date; timeInMins: number }[]>();
+    if (!opcIds.length) return out;
+    const rows = await ctx.tx.select().from(operationCardScheduledTimes).where(inArray(operationCardScheduledTimes.opcId, [...new Set(opcIds)]))
+      .orderBy(asc(operationCardScheduledTimes.opcId), asc(operationCardScheduledTimes.lineNo));
+    for (const r of rows) out.set(r.opcId, [...(out.get(r.opcId) ?? []), { lineNo: r.lineNo, fromTime: r.fromTime, toTime: r.toTime, timeInMins: Number(r.timeInMins) }]);
+    return out;
+  }
+
+  /** The active machines of a Workstation Type at the plant that do this operation (never a job worker's place) */
+  private async machinesOfType(ctx: Ctx, plantId: string, machineTypeId: string, operation: string) {
+    return ctx.tx.select({ id: machines.id, name: machines.name, capacity: machines.productionCapacity }).from(machines)
+      .where(and(eq(machines.plantId, plantId), eq(machines.machineTypeId, machineTypeId), eq(machines.status, 1), eq(machines.outside, false), ne(machines.placeKind, 'job_worker'),
+        sql`${operation} = any(${machines.operationKinds})`, sql`coalesce(${machines.floorStatus}, '') not in ('Maintenance', 'Problem')`))
+      .orderBy(asc(machines.name));
+  }
+
+  /** A job's step cards (its live submission's), in their order, with what booking reads of each */
+  private async stepCardsOf(ctx: Ctx, cardId: string) {
+    return ctx.tx.select({ op: operationCards, number: documents.number, status: documents.status, machineName: machines.name, capacity: machines.productionCapacity, floorStatus: machines.floorStatus, typeName: machineTypes.name }).from(operationCards)
+      .innerJoin(documents, eq(documents.id, operationCards.id)).leftJoin(machines, eq(machines.id, operationCards.machineId)).leftJoin(machineTypes, eq(machineTypes.id, operationCards.machineTypeId))
       .where(and(eq(operationCards.cardId, cardId), eq(operationCards.kind, 'step'), ne(documents.status, 'cancelled'),
-        sql`exists (select 1 from job_card_submissions s where s.id = ${operationCards.submissionId} and s.withdrawn_at is null)`))
+        sql`exists (select 1 from job_card_submissions s where s.id = ${qualified(operationCards.submissionId)} and s.withdrawn_at is null)`))
       .orderBy(asc(operationCards.seq));
+  }
+
+  /** A step's facts for its source (the nearest earlier step of the sheet or its own product: step-flow sourceOf) */
+  private factsOf(cards: Awaited<ReturnType<MachinePlanningService['stepCardsOf']>>) {
+    return cards.map((c) => ({ id: c.op.id, seq: c.op.seq, sobId: c.op.sobId, plannedIn: 0, allowance: 0, plannedOut: 0, good: 0, waste: 0, notAccounted: 0, final: false }));
+  }
+
+  /** The steps that follow this one, at any depth (the steps whose source chain leads to it) */
+  private laterOf(cards: Awaited<ReturnType<MachinePlanningService['stepCardsOf']>>, id: string) {
+    const steps = this.factsOf(cards);
+    const reaches = (s: (typeof steps)[number]): boolean => {
+      const src = sourceOf(steps, s);
+      return !!src && (src.id === id || reaches(src));
+    };
+    return steps.filter((s) => reaches(s)).map((s) => s.id);
+  }
+
+  /**
+   * The job's steps not started yet booked on their machines (ERPNext: the Work Order's capacity planning at its submit,
+   * Algorithm B, its bugs done right). Each no earlier than `from` (none: the job's Planned Start Date, never before
+   * now), nor than the end of the step it takes from plus the Time Between Operations (a gang job's products, each
+   * taking from the sheets, run side by side), at its machine's first free working time: its own hours or the plant's
+   * shifts, its working days less holidays, its Job Capacity, never over its downtime. A step with a Workstation Type
+   * takes the active machine of the type that finishes it first (ERPNext took the first free one, B5-B8). Its
+   * Scheduled Time is one row per working slot. A step with no machine, outside, with no minutes or no free slot within
+   * the Capacity Planning For (Days) is not booked: its reason kept on it (booking_note) and returned; no free slot with
+   * the plant's no_slot set to refuse stops it all with ERPNext's CapacityError. The steps after it follow the one
+   * before it. Then the job's Planned End Date is its latest booked end.
+   * `from` given (Plan on machines): it is the job's Planned Start Date from now on. `only`: just those steps booked
+   * anew from `base` (book by hand moved a step: the steps after it), the others kept as they are
+   */
+  async planJob(ctx: Ctx, cardId: string, input: { from?: string | null; only?: string[]; base?: number } = {}) {
+    const kinds = await this.opTypes.catalogue(ctx);
+    const cards = await this.stepCardsOf(ctx, cardId);
     if (!cards.length) throw new DomainError('The job has no Operation Cards: submit it to production first', 409);
     const plantId = cards[0].op.plantId;
     const rules = await this.rulesOf(ctx, plantId);
     const tz = (await this.calendarOf(ctx, plantId)).timeZone;
-    const fromAt = input.from ? (fromLocalDateTime(input.from, tz) ?? new Date(input.from)) : new Date();
-    if (Number.isNaN(fromAt.getTime())) throw new DomainError('From: give a date and time (YYYY-MM-DD HH:mm)', 422);
+    const [job] = await ctx.tx.select({ plannedStartDate: jobCards.plannedStartDate, number: documents.number }).from(jobCards).innerJoin(documents, eq(documents.id, jobCards.id)).where(eq(jobCards.id, cardId)).limit(1);
+    const given = input.from ? (fromLocalDateTime(input.from, tz) ?? new Date(input.from)) : null;
+    if (given && Number.isNaN(given.getTime())) throw new DomainError('From: give a date and time (YYYY-MM-DD HH:mm)', 422);
+    const fromAt = input.base !== undefined ? new Date(input.base) : given ?? new Date(Math.max(Date.now(), job?.plannedStartDate?.getTime() ?? 0));
+    const toBook = (c: (typeof cards)[number]) => c.status === 'open' && (!input.only || input.only.includes(c.op.id));
+    // Each step's machines: its own, or every active one of its Workstation Type that does it
+    const candidates = new Map<string, { id: string; name: string; capacity: number }[]>();
+    for (const c of cards.filter(toBook)) {
+      if (c.op.machineTypeId && !c.op.outside) candidates.set(c.op.id, await this.machinesOfType(ctx, plantId, c.op.machineTypeId, c.op.operation));
+      else if (c.op.machineId) candidates.set(c.op.id, [{ id: c.op.machineId, name: c.machineName as string, capacity: c.capacity ?? 1 }]);
+    }
+    await this.lockMachines(ctx, [...candidates.values()].flat().map((m) => m.id));
     const fromDay = localToday(tz, fromAt);
     // Each machine's working time, read once
     const windowsByMachine = new Map<string, ReturnType<typeof windowsOf>>();
@@ -175,8 +311,8 @@ export class MachinePlanningService {
       if (!windowsByMachine.has(machineId)) windowsByMachine.set(machineId, windowsOf(await this.calendarOf(ctx, plantId, machineId), fromDay, rules.days));
       return windowsByMachine.get(machineId) as ReturnType<typeof windowsOf>;
     };
-    const steps = cards.map((c) => ({ id: c.op.id, seq: c.op.seq, sobId: c.op.sobId, plannedIn: 0, allowance: 0, plannedOut: 0, good: 0, waste: 0, notAccounted: 0, final: false }));
-    const replanned = cards.filter((c) => c.status === 'open').map((c) => c.op.id);
+    const steps = this.factsOf(cards);
+    const replanned = cards.filter(toBook).map((c) => c.op.id);
     const gap = rules.gapMinutes * MINUTE;
     // When each step's work is done, for the steps that take from it (null: nothing known, the job's start)
     const doneAt = new Map<string, number | null>();
@@ -186,75 +322,242 @@ export class MachinePlanningService {
       const end = doneAt.get(source.id);
       return end === null || end === undefined ? readyAfter(source.id) : Math.max(fromAt.getTime(), end + gap);
     };
-    const booked: { id: string; number: string; machineName: string | null; from: string; to: string }[] = [];
-    const skipped: { number: string; why: string }[] = [];
+    const booked: { id: string; number: string; operation: string; machineName: string | null; from: string; to: string; slots: number }[] = [];
+    const skipped: { id: string; number: string; operation: string; why: string }[] = [];
+    const notBooked = async (c: (typeof cards)[number], why: string) => {
+      await ctx.tx.update(operationCards).set({ plannedStart: null, plannedEnd: null, bookedBy: null, bookedAt: null, bookingNote: why }).where(eq(operationCards.id, c.op.id));
+      await this.writeSlots(ctx, c.op.id, []);
+      skipped.push({ id: c.op.id, number: `${c.number} (${kinds.label(c.op.operation)})`, operation: kinds.label(c.op.operation), why });
+      doneAt.set(c.op.id, null);
+    };
     for (const c of cards) {
-      // A step started keeps what it has; the steps taking from it come after its booking
-      if (c.status !== 'open') {
+      // A step started (or not asked now) keeps what it has; the steps taking from it come after its booking
+      if (!toBook(c)) {
         doneAt.set(c.op.id, c.op.plannedEnd ? c.op.plannedEnd.getTime() : null);
         continue;
       }
-      const label = `${c.number} (${kinds.label(c.op.operation)})`;
+      const operation = kinds.label(c.op.operation);
       const minutes = this.minutesOf(c.op);
-      const why = c.op.outside ? 'done outside (job work)' : !c.op.machineId ? 'no workstation' : minutes <= 0 ? 'no planned minutes' : null;
-      if (why) {
-        await ctx.tx.update(operationCards).set({ plannedStart: null, plannedEnd: null, bookedBy: null, bookedAt: null }).where(eq(operationCards.id, c.op.id));
-        skipped.push({ number: label, why });
-        doneAt.set(c.op.id, null);
+      const machinesOf = candidates.get(c.op.id) ?? [];
+      const why = c.op.outside ? 'done outside (job work)'
+        : !c.op.machineId && !c.op.machineTypeId ? 'no workstation'
+          : !c.op.machineTypeId && ['Maintenance', 'Problem'].includes(c.floorStatus ?? '') ? `Workstation ${c.machineName} is under ${c.floorStatus}`
+          : c.op.machineTypeId && !machinesOf.length ? `no active workstation of the Workstation Type ${c.typeName} does ${operation}`
+            : minutes <= 0 ? operationTimeError(operation) : null;
+      if (why) { await notBooked(c, why); continue; }
+      // Each machine it may go on, from its own earliest start; the one that finishes it first
+      let best: { machine: (typeof machinesOf)[number]; found: NonNullable<ReturnType<typeof firstFree>> } | null = null;
+      for (const m of machinesOf) {
+        const capacity = Math.max(1, m.capacity ?? 1);
+        const earliest = readyAfter(c.op.id);
+        const taken = [...await this.holdsOf(ctx, m.id, replanned, earliest), ...await this.fullWhileDown(ctx, m.id, capacity)];
+        const found = firstFree(await windowsFor(m.id), taken, earliest, minutes, { capacity, gap });
+        if (found && (!best || found.to < best.found.to || (found.to === best.found.to && found.from < best.found.from))) best = { machine: m, found };
+      }
+      if (!best) {
+        const note = capacityError(rules.days, operation);
+        if (rules.noSlot === 'refuse') throw new DomainError(note, 409);
+        await notBooked(c, note);
         continue;
       }
-      const machineId = c.op.machineId as string;
-      const taken = [...await this.bookingsOf(ctx, machineId, replanned), ...await this.downOf(ctx, machineId)];
-      const slot = firstFree(await windowsFor(machineId), taken, readyAfter(c.op.id), minutes);
-      if (!slot) {
-        skipped.push({ number: label, why: `no free time on ${c.machineName} within ${rules.days} days (the capacity planning days)` });
-        doneAt.set(c.op.id, null);
-        continue;
-      }
-      await ctx.tx.update(operationCards).set({ plannedStart: new Date(slot.from), plannedEnd: new Date(slot.to), bookedBy: ctx.userId, bookedAt: new Date() }).where(eq(operationCards.id, c.op.id));
+      const { machine, found } = best;
+      await ctx.tx.update(operationCards).set({ machineId: machine.id, plannedStart: new Date(found.from), plannedEnd: new Date(found.to), bookedBy: ctx.userId, bookedAt: new Date(), bookingNote: null }).where(eq(operationCards.id, c.op.id));
+      await this.writeSlots(ctx, c.op.id, found.slots);
       // Booked now: the job's next steps meet it
       replanned.splice(replanned.indexOf(c.op.id), 1);
-      booked.push({ id: c.op.id, number: c.number as string, machineName: c.machineName, from: toLocalDateTime(new Date(slot.from), tz), to: toLocalDateTime(new Date(slot.to), tz) });
-      doneAt.set(c.op.id, slot.to);
+      booked.push({ id: c.op.id, number: c.number as string, operation, machineName: machine.name, from: toLocalDateTime(new Date(found.from), tz), to: toLocalDateTime(new Date(found.to), tz), slots: found.slots.length });
+      doneAt.set(c.op.id, found.to);
     }
+    await this.refreshDates(ctx, cardId, given ? { start: given } : {});
     return { booked, skipped };
   }
 
   /**
-   * One card booked by hand from `start` (local): its minutes of its machine's working time, never over another booking
-   * or its downtime. Overtime allowed: any time, round the clock
+   * The job's Planned End Date with capacity planning off (ERPNext: arithmetic, ignoring hours and holidays, BUG-7): each
+   * step after the one it takes from plus the Time Between Operations, in its machine's working time, nothing booked
+   */
+  async estimateJob(ctx: Ctx, cardId: string) {
+    const cards = await this.stepCardsOf(ctx, cardId);
+    if (!cards.length) return null;
+    const plantId = cards[0].op.plantId;
+    const rules = await this.rulesOf(ctx, plantId);
+    const tz = (await this.calendarOf(ctx, plantId)).timeZone;
+    const [job] = await ctx.tx.select({ plannedStartDate: jobCards.plannedStartDate }).from(jobCards).where(eq(jobCards.id, cardId)).limit(1);
+    const fromAt = (job?.plannedStartDate ?? new Date()).getTime();
+    const steps = this.factsOf(cards);
+    const gap = rules.gapMinutes * MINUTE;
+    const doneAt = new Map<string, number | null>();
+    const readyAfter = (stepId: string): number => {
+      const source = sourceOf(steps, steps.find((x) => x.id === stepId) as (typeof steps)[number]);
+      if (!source) return fromAt;
+      const end = doneAt.get(source.id);
+      return end === null || end === undefined ? readyAfter(source.id) : Math.max(fromAt, end + gap);
+    };
+    let last: number | null = null;
+    for (const c of cards) {
+      const minutes = this.minutesOf(c.op);
+      const machineId = c.op.machineId ?? (c.op.machineTypeId ? (await this.machinesOfType(ctx, plantId, c.op.machineTypeId, c.op.operation))[0]?.id : null);
+      if (c.op.outside || !machineId || minutes <= 0) { doneAt.set(c.op.id, null); continue; }
+      const windows = windowsOf(await this.calendarOf(ctx, plantId, machineId), localToday(tz, new Date(fromAt)), rules.days);
+      const start = snap(windows, readyAfter(c.op.id));
+      const end = start === null ? null : endAfter(windows, start, minutes);
+      doneAt.set(c.op.id, end);
+      if (end !== null) last = Math.max(last ?? end, end);
+    }
+    const end = last === null ? null : new Date(last);
+    await this.cards.setPlannedDates(ctx, cardId, { start: job?.plannedStartDate ?? new Date(fromAt), end: end && end.getTime() >= fromAt ? end : null });
+    return end;
+  }
+
+  /**
+   * The job's Planned Start Date and Planned End Date from its booked steps: the end their latest end (none booked:
+   * none); the start as set (none: its first booked step's), moved back to its first booked step when one is booked
+   * before it (by hand), so the end is never before the start
+   */
+  async refreshDates(ctx: Ctx, cardId: string, input: { start?: Date } = {}) {
+    const [b] = (await ctx.tx.execute<{ s: Date | null; e: Date | null }>(sql`
+      select min(o.planned_start) as s, max(o.planned_end) as e from operation_cards o join documents d on d.id = o.id
+        join job_card_submissions js on js.id = o.submission_id and js.withdrawn_at is null
+      where o.card_id = ${cardId} and o.kind = 'step' and d.status <> 'cancelled' and o.planned_start is not null`)).rows;
+    const [job] = await ctx.tx.select({ start: jobCards.plannedStartDate }).from(jobCards).where(eq(jobCards.id, cardId)).limit(1);
+    const first = b?.s ? new Date(b.s) : null;
+    const end = b?.e ? new Date(b.e) : null;
+    let start = input.start ?? job?.start ?? first;
+    if (start && first && first.getTime() < start.getTime()) start = first;
+    return this.cards.setPlannedDates(ctx, cardId, { start: start ?? null, end });
+  }
+
+  /**
+   * The job's Planned Start Date changed (ERPNext: the Work Order's, which its operations are planned from): kept, and
+   * once it is submitted its steps not started are booked anew from it (capacity planning on), or its Planned End Date
+   * worked out again (off)
+   */
+  async setPlannedStart(ctx: Ctx, cardId: string, input: { plannedStartDate?: string | null }) {
+    const [job] = await ctx.tx.select({ plantId: jobCards.plantId, companyId: jobCards.companyId, number: documents.number, status: documents.status }).from(jobCards)
+      .innerJoin(documents, eq(documents.id, jobCards.id)).where(eq(jobCards.id, cardId)).limit(1);
+    if (!job) throw new DomainError('Job Card not found', 404);
+    if (['completed', 'closed', 'cancelled'].includes(job.status)) throw new DomainError(`${job.number} is ${job.status}: its Planned Start Date changes no more`, 409);
+    const tz = (await this.calendarOf(ctx, job.plantId)).timeZone;
+    const text = String(input.plannedStartDate ?? '').trim();
+    const at = text ? fromLocalDateTime(text, tz) : null;
+    if (!at) throw new DomainError('Planned Start Date: give a date and time (YYYY-MM-DD HH:mm)', 422);
+    if (job.status === 'open' || job.status === 'stopped') {
+      await this.cards.setPlannedDates(ctx, cardId, { start: at, end: null });
+      return { plan: null };
+    }
+    const planning = (await this.settings.get<boolean>(ctx, PLAN_ON_SUBMIT, { companyId: job.companyId, plantId: job.plantId })).value !== false;
+    if (!planning) {
+      await this.cards.setPlannedDates(ctx, cardId, { start: at, end: null });
+      await this.estimateJob(ctx, cardId);
+      return { plan: null };
+    }
+    return { plan: await this.planJob(ctx, cardId, { from: toLocalDateTime(at, tz) }) };
+  }
+
+  /**
+   * One card booked by hand from `start` (local): its minutes of its machine's working time, never on a full machine
+   * (its Job Capacity) or its downtime, and never before the step it takes from ends plus the Time Between Operations
+   * (bug 4: the step order was ignored). The steps after it not started yet are booked anew after it. Overtime
+   * allowed: any time, round the clock
    */
   async bookCard(ctx: Ctx, opcId: string, input: { start?: string | null }) {
-    const [c] = await ctx.tx.select({ op: operationCards, number: documents.number, status: documents.status, machineName: machines.name }).from(operationCards)
+    const kinds = await this.opTypes.catalogue(ctx);
+    const [c] = await ctx.tx.select({ op: operationCards, number: documents.number, status: documents.status, machineName: machines.name, capacity: machines.productionCapacity }).from(operationCards)
       .innerJoin(documents, eq(documents.id, operationCards.id)).leftJoin(machines, eq(machines.id, operationCards.machineId)).where(eq(operationCards.id, opcId)).limit(1);
     if (!c) throw new DomainError('Operation Card not found', 404);
     if (['completed', 'cancelled'].includes(c.status)) throw new DomainError(`${c.number} is ${c.status}: it is booked no more`, 409);
     if (!c.op.machineId) throw new DomainError(`${c.number} has no workstation to book it on`, 422);
+    await this.lockMachines(ctx, [c.op.machineId]);
     const minutes = Math.max(1, this.minutesOf(c.op));
     const cal = await this.calendarOf(ctx, c.op.plantId, c.op.machineId);
     const rules = await this.rulesOf(ctx, c.op.plantId);
     const start = input.start ? fromLocalDateTime(input.start, cal.timeZone) : null;
     if (!start) throw new DomainError('Start: give a date and time (YYYY-MM-DD HH:mm)', 422);
+    const when = (at: number) => toLocalDateTime(new Date(at), cal.timeZone).replace('T', ' ');
+    // The step order (ERPNext: "As per the sequence of the operations in the work order …"): after the step it takes from
+    const job = c.op.kind === 'step' ? await this.stepCardsOf(ctx, c.op.cardId) : [];
+    const steps = this.factsOf(job);
+    const me = steps.find((s) => s.id === opcId);
+    let source = me ? sourceOf(steps, me) : null;
+    while (source && !job.find((x) => x.op.id === source?.id)?.op.plannedEnd) source = sourceOf(steps, source);
+    const before = source ? job.find((x) => x.op.id === source?.id) : null;
+    if (before?.op.plannedEnd) {
+      const earliest = before.op.plannedEnd.getTime() + rules.gapMinutes * MINUTE;
+      if (start.getTime() < earliest) {
+        const [{ number: jobNumber }] = await ctx.tx.select({ number: documents.number }).from(documents).where(eq(documents.id, c.op.cardId)).limit(1);
+        throw new DomainError(`As per the sequence of the operations in the work order ${jobNumber}, the operation ${kinds.label(c.op.operation)} (${c.number}) is booked after the operation ${kinds.label(before.op.operation)} (${before.number}) ends: from ${when(earliest)} or later`, 409);
+      }
+    }
     const windows = windowsOf(cal, localToday(cal.timeZone, start), rules.days);
     if (snap(windows, start.getTime()) !== start.getTime()) {
       throw new DomainError(`${input.start?.replace('T', ' ')} is not ${c.machineName}'s working time (${cal.ownHours ? 'its working hours' : 'the plant\'s shifts'}, working days and holidays)`, 422);
     }
-    const end = endAfter(windows, start.getTime(), minutes);
-    if (end === null) throw new DomainError(`${c.machineName} has not ${minutes} minutes of working time within ${rules.days} days of ${input.start?.replace('T', ' ')}`, 422);
-    const clash = (await this.bookingsOf(ctx, c.op.machineId, [opcId])).find((b) => b.from < end && b.to > start.getTime());
-    if (clash) {
+    const slots = slotsOf(windows, start.getTime(), minutes);
+    if (!slots) throw new DomainError(`${c.machineName} has not ${minutes} minutes of working time within ${rules.days} days of ${input.start?.replace('T', ' ')}`, 422);
+    const end = slots[slots.length - 1].to;
+    const capacity = Math.max(1, c.capacity ?? 1);
+    const holds = await this.holdsOf(ctx, c.op.machineId, [opcId], start.getTime());
+    let full: typeof holds | null = null;
+    for (const x of slots) {
+      const near = holds.filter((b) => b.from < x.to && b.to > x.from);
+      if (near.length >= capacity && peakIn(near, x.from, x.to) >= capacity) { full = near; break; }
+    }
+    if (full) {
+      const clash = [...full].sort((a, b) => a.from - b.from)[0];
       const [other] = await ctx.tx.select({ number: documents.number }).from(documents).where(eq(documents.id, clash.id)).limit(1);
-      throw new DomainError(`${c.machineName} is booked then for ${other?.number}: from ${toLocalDateTime(new Date(clash.from), cal.timeZone).replace('T', ' ')} to ${toLocalDateTime(new Date(clash.to), cal.timeZone).replace('T', ' ')}`, 409);
+      throw new DomainError(`${c.machineName} is booked then for ${other?.number}: from ${when(clash.from)} to ${when(clash.to)}${capacity > 1 ? ` (its Job Capacity, ${capacity}, is full)` : ''}`, 409);
     }
     const down = (await this.downOf(ctx, c.op.machineId)).find((b) => b.from < end && b.to > start.getTime());
-    if (down) throw new DomainError(`${c.machineName} is down then: from ${toLocalDateTime(new Date(down.from), cal.timeZone).replace('T', ' ')} to ${toLocalDateTime(new Date(down.to), cal.timeZone).replace('T', ' ')}`, 409);
-    await ctx.tx.update(operationCards).set({ plannedStart: start, plannedEnd: new Date(end), bookedBy: ctx.userId, bookedAt: new Date() }).where(eq(operationCards.id, opcId));
-    return { number: c.number, from: toLocalDateTime(start, cal.timeZone), to: toLocalDateTime(new Date(end), cal.timeZone) };
+    if (down) throw new DomainError(`${c.machineName} is down then: from ${when(down.from)} to ${when(down.to)}`, 409);
+    await ctx.tx.update(operationCards).set({ plannedStart: start, plannedEnd: new Date(end), bookedBy: ctx.userId, bookedAt: new Date(), bookingNote: null }).where(eq(operationCards.id, opcId));
+    await this.writeSlots(ctx, opcId, slots);
+    // The steps after it, not started: booked anew after it (ERPNext's sequence; a booking moved later moves them too)
+    const later = c.op.kind === 'step' ? this.laterOf(job, opcId).filter((id) => job.find((x) => x.op.id === id)?.status === 'open') : [];
+    const replanned = later.length ? await this.planJob(ctx, c.op.cardId, { only: later, base: start.getTime() }) : null;
+    if (!replanned) await this.refreshDates(ctx, c.op.cardId);
+    return { number: c.number, from: toLocalDateTime(start, cal.timeZone), to: toLocalDateTime(new Date(end), cal.timeZone), slots: slots.length, later: replanned };
   }
 
-  /** A card's booking taken off */
-  async unbook(ctx: Ctx, opcId: string) {
-    await ctx.tx.update(operationCards).set({ plannedStart: null, plannedEnd: null, bookedBy: null, bookedAt: null }).where(eq(operationCards.id, opcId));
+  /** A card's booking taken off (its Scheduled Time with it) */
+  async unbook(ctx: Ctx, opcId: string, note: string | null = null) {
+    const [c] = await ctx.tx.select({ cardId: operationCards.cardId }).from(operationCards).where(eq(operationCards.id, opcId)).limit(1);
+    await ctx.tx.update(operationCards).set({ plannedStart: null, plannedEnd: null, bookedBy: null, bookedAt: null, bookingNote: note }).where(eq(operationCards.id, opcId));
+    await this.writeSlots(ctx, opcId, []);
+    if (c) await this.refreshDates(ctx, c.cardId);
+  }
+
+  /**
+   * A card done at `at` (its final entry): what is left of its booking after then freed (bug 3: a completed card held its
+   * whole booking), its Scheduled Time cut there; its job's Planned End Date follows
+   */
+  async freeAfter(ctx: Ctx, opcId: string, at = new Date()) {
+    const [c] = await ctx.tx.select({ cardId: operationCards.cardId, start: operationCards.plannedStart, end: operationCards.plannedEnd }).from(operationCards).where(eq(operationCards.id, opcId)).limit(1);
+    if (!c?.start || !c.end || c.end.getTime() <= at.getTime()) return;
+    const slots = (await this.slotsOfCards(ctx, [opcId])).get(opcId) ?? [];
+    const kept = slots.filter((x) => x.fromTime.getTime() < at.getTime())
+      .map((x) => ({ from: x.fromTime.getTime(), to: Math.min(x.toTime.getTime(), at.getTime()) }))
+      .map((x) => ({ ...x, minutes: Math.round(((x.to - x.from) / MINUTE) * 100) / 100 })).filter((x) => x.to > x.from);
+    const start = c.start.getTime() < at.getTime() ? c.start : at;
+    await ctx.tx.update(operationCards).set({ plannedStart: start, plannedEnd: at }).where(eq(operationCards.id, opcId));
+    await this.writeSlots(ctx, opcId, kept);
+    await this.refreshDates(ctx, c.cardId);
+  }
+
+  /**
+   * A stopped job's bookings released (setting manufacturing.stop_releases_bookings, on by default; bug 6: a stopped job
+   * kept its machines): its steps not started unbooked, its started ones keep only what is past. Its re-open books them
+   * again
+   */
+  async release(ctx: Ctx, cardId: string, why: string) {
+    const now = new Date();
+    for (const c of await this.stepCardsOf(ctx, cardId)) {
+      if (!c.op.plannedStart) continue;
+      if (c.status === 'open') {
+        await ctx.tx.update(operationCards).set({ plannedStart: null, plannedEnd: null, bookedBy: null, bookedAt: null, bookingNote: why }).where(eq(operationCards.id, c.op.id));
+        await this.writeSlots(ctx, c.op.id, []);
+      } else if (c.status !== 'completed') await this.freeAfter(ctx, c.op.id, now);
+    }
+    await this.refreshDates(ctx, cardId);
   }
 
   /**
@@ -270,12 +573,13 @@ export class MachinePlanningService {
     const days = Math.min(14, Math.max(1, Math.floor(input.days ?? 7)));
     const start = new Date(cal.midnightOf(from));
     const end = new Date(cal.midnightOf(addDays(from, days)));
-    const list = await ctx.tx.select({ id: machines.id, name: machines.name, plantId: machines.plantId }).from(machines)
-      .where(and(inArray(machines.plantId, input.plantIds), eq(machines.status, 1))).orderBy(asc(machines.name));
-    const ids = list.map((m) => m.id);
+    // Machines and the factory's work areas; a job worker's place is never booked here (its steps are done outside)
+    const places = await ctx.tx.select({ id: machines.id, name: machines.name, plantId: machines.plantId, placeKind: machines.placeKind, capacity: machines.productionCapacity }).from(machines)
+      .where(and(inArray(machines.plantId, input.plantIds), eq(machines.status, 1), ne(machines.placeKind, 'job_worker'))).orderBy(asc(machines.name));
+    const ids = places.map((m) => m.id);
     const cards = ids.length ? await ctx.tx.select({
       id: operationCards.id, machineId: operationCards.machineId, number: documents.number, status: documents.status, operation: operationCards.operation, kind: operationCards.kind,
-      from: operationCards.plannedStart, to: operationCards.plannedEnd, jobId: operationCards.cardId, jobNumber: sql<string>`(select number from documents jd where jd.id = ${operationCards.cardId})`,
+      from: operationCards.plannedStart, to: operationCards.plannedEnd, jobId: operationCards.cardId, jobNumber: sql<string>`(select number from documents jd where jd.id = ${qualified(operationCards.cardId)})`,
     }).from(operationCards).innerJoin(documents, eq(documents.id, operationCards.id))
       .where(and(inArray(operationCards.machineId, ids), ne(documents.status, 'cancelled'), isNotNull(operationCards.plannedStart), lt(operationCards.plannedStart, end), gte(operationCards.plannedEnd, start)))
       .orderBy(asc(operationCards.plannedStart)) : [];
@@ -285,54 +589,95 @@ export class MachinePlanningService {
     const local = (d: Date) => toLocalDateTime(d, cal.timeZone);
     const clip = (ws: ReturnType<typeof windowsOf>) => ws.filter((w) => w.to > start.getTime() && w.from < end.getTime())
       .map((w) => ({ from: local(new Date(Math.max(w.from, start.getTime()))), to: local(new Date(Math.min(w.to, end.getTime()))) }));
+    // A work area is a row only when something is booked on it in these days (most are never booked)
+    const list = places.filter((m) => m.placeKind !== 'work_area' || cards.some((c) => c.machineId === m.id));
     const windows = clip(windowsOf(cal, from, days));
-    // A machine with its own working hours has its own working time
-    const own = new Map<string, { hours: Shift[]; windows: ReturnType<typeof clip> }>();
-    for (const m of list) {
-      const hours = await this.hoursOf(ctx, m.id);
-      if (hours.length) own.set(m.id, { hours, windows: clip(windowsOf(await this.calendarOf(ctx, m.plantId, m.id), from, days)) });
+    // Each plant's own shifts, working days and holidays (two plants may work different shifts)
+    const plantWindows = new Map<string, ReturnType<typeof clip>>([[input.plantIds[0], windows]]);
+    for (const plantId of new Set(list.map((m) => m.plantId))) {
+      if (!plantWindows.has(plantId)) plantWindows.set(plantId, clip(windowsOf(await this.calendarOf(ctx, plantId), from, days)));
     }
-    const rules = await this.rulesOf(ctx, input.plantIds[0]);
-    const holidays = await ctx.tx.select({ id: plantHolidays.id, day: plantHolidays.day, name: plantHolidays.name }).from(plantHolidays)
-      .where(inArray(plantHolidays.plantId, input.plantIds)).orderBy(asc(plantHolidays.day));
+    // A machine with its own working hours or its own Holiday List has its own working time
+    const own = new Map<string, { hours: Shift[]; windows: ReturnType<typeof clip> }>();
+    const ownLists = new Map((ids.length ? await ctx.tx.select({ id: machines.id, listId: machines.holidayListId }).from(machines).where(inArray(machines.id, ids)) : []).map((m) => [m.id, m.listId]));
+    const allHoursBy = new Map<string, Awaited<ReturnType<MachinePlanningService['allHoursOf']>>>();
+    for (const m of list) {
+      allHoursBy.set(m.id, await this.allHoursOf(ctx, m.id));
+      const hours = await this.hoursOf(ctx, m.id);
+      if (hours.length || ownLists.get(m.id)) own.set(m.id, { hours, windows: clip(windowsOf(await this.calendarOf(ctx, m.plantId, m.id), from, days)) });
+    }
+    const { gapMinutes, overtime, onHolidays, days: planningDays } = await this.rulesOf(ctx, input.plantIds[0]);
+    const rules = { gapMinutes, overtime, onHolidays, days: planningDays };
+    // Each booking's Scheduled Time (one piece per working slot: a break or a night shows empty); a card booked before
+    // 0235 with none, its whole booking. Each in its lane on a machine that runs cards side by side (its Job Capacity)
+    const cardSlots = await this.slotsOfCards(ctx, cards.map((c) => c.id));
+    const piecesOf = (c: (typeof cards)[number]) => {
+      const mine = cardSlots.get(c.id);
+      return mine?.length ? mine.map((x) => ({ from: x.fromTime.getTime(), to: x.toTime.getTime() })) : [{ from: (c.from as Date).getTime(), to: (c.to as Date).getTime() }];
+    };
+    const laneOf = new Map<string, Map<string, number>>();
+    for (const id of ids) laneOf.set(id, lanesOf(cards.filter((c) => c.machineId === id).flatMap((c) => piecesOf(c).map((p) => ({ ...p, id: c.id })))));
+    const inRange = (p: { from: number; to: number }) => Math.max(0, Math.min(p.to, end.getTime()) - Math.max(p.from, start.getTime()));
+    // Each plant's holidays in these days: its Holiday List's (its own default, else its company's)
+    const holidays: { id: string; plantId: string; day: string; name: string; holidayListId: string; holidayListName: string }[] = [];
+    for (const plantId of input.plantIds) {
+      const listId = await this.holidayLists.listFor(ctx, plantId);
+      if (!listId) continue;
+      const rows = await ctx.tx.select({ id: holidayRows.id, day: holidayRows.holidayDate, name: holidayRows.description, listName: holidayLists.holidayListName }).from(holidayRows)
+        .innerJoin(holidayLists, eq(holidayLists.id, holidayRows.holidayListId))
+        .where(and(eq(holidayRows.holidayListId, listId), gte(holidayRows.holidayDate, from), lt(holidayRows.holidayDate, addDays(from, days)))).orderBy(asc(holidayRows.holidayDate));
+      holidays.push(...rows.map((r) => ({ id: r.id, plantId, day: String(r.day), name: r.name, holidayListId: listId, holidayListName: r.listName })));
+    }
+    holidays.sort((a, b) => a.day.localeCompare(b.day));
     return {
+      // windows: the first plant's (each machine carries its own plant's); each holiday says its plant
       from, to: addDays(from, days - 1), days, now: local(new Date()), windows, holidays: holidays.map((h) => ({ ...h, day: String(h.day) })), rules,
       machines: list.map((m) => ({
-        id: m.id, name: m.name, hours: own.get(m.id)?.hours ?? [], windows: own.get(m.id)?.windows ?? null,
+        id: m.id, name: m.name, plantId: m.plantId, placeKind: m.placeKind, hours: own.get(m.id)?.hours ?? [], allHours: allHoursBy.get(m.id) ?? [], windows: own.get(m.id)?.windows ?? plantWindows.get(m.plantId) ?? windows,
+        // Job Capacity: how many lanes the machine has (more are drawn when cards were booked by hand over it)
+        capacity: m.capacity ?? 1,
+        lanes: Math.max(m.capacity ?? 1, ...[...(laneOf.get(m.id)?.values() ?? [])].map((l) => l + 1)),
         bookings: cards.filter((c) => c.machineId === m.id).map((c) => ({
           id: c.id, number: c.number, status: c.status, kind: c.kind, jobId: c.jobId, jobNumber: c.jobNumber, operation: kinds.label(c.operation),
-          from: local(c.from as Date), to: local(c.to as Date),
+          from: local(c.from as Date), to: local(c.to as Date), lane: laneOf.get(m.id)?.get(c.id) ?? 0,
+          slots: piecesOf(c).filter((p) => inRange(p) > 0).map((p) => ({ from: local(new Date(p.from)), to: local(new Date(p.to)), minutes: Math.round((p.to - p.from) / MINUTE) })),
         })),
         downtime: down.filter((d) => d.machineId === m.id).map((d) => ({ id: d.id, number: d.number, reason: d.reason, from: local(d.from), to: d.to ? local(d.to) : null })),
-        bookedMinutes: Math.round(cards.filter((c) => c.machineId === m.id).reduce((t, c) => t + (Math.min((c.to as Date).getTime(), end.getTime()) - Math.max((c.from as Date).getTime(), start.getTime())), 0) / MINUTE),
+        bookedMinutes: Math.round(cards.filter((c) => c.machineId === m.id).reduce((t, c) => t + piecesOf(c).reduce((n, p) => n + inRange(p), 0), 0) / MINUTE),
       })),
     };
   }
 
-  /** A holiday of the plant: its machines work no shift that day */
+  /**
+   * A holiday of the plant (Machine Planning's Add holiday): a day of the plant's default Holiday List (made "<plant>
+   * Holidays" when it has none); its machines work no shift that day, unless one has its own list
+   */
   async addHoliday(ctx: Ctx, plantId: string, input: { day?: string | null; name?: string | null }) {
     await this.plantOf(ctx, plantId);
     const day = String(input.day ?? '').trim();
     if (!/^\d{4}-\d{2}-\d{2}$/.test(day)) throw new DomainError('Give the day (YYYY-MM-DD)', 422);
     const name = String(input.name ?? '').trim();
     if (!name) throw new DomainError('Give the holiday a name', 422);
-    const [taken] = await ctx.tx.select({ name: plantHolidays.name }).from(plantHolidays).where(and(eq(plantHolidays.plantId, plantId), eq(plantHolidays.day, day))).limit(1);
-    if (taken) throw new DomainError(`${day} is already a holiday (${taken.name})`, 409);
-    const [h] = await ctx.tx.insert(plantHolidays).values({ tenantId: ctx.tenantId, plantId, day, name: name.slice(0, 100), createdBy: ctx.userId }).returning();
-    return { id: h.id, day: String(h.day), name: h.name };
+    const h = await this.holidayLists.addPlantDay(ctx, plantId, { day, name: name.slice(0, 100) });
+    return { id: h.id, day: h.day, name: h.name, holidayListId: h.holidayListId };
   }
 
+  /** A holiday taken off its Holiday List */
   async removeHoliday(ctx: Ctx, id: string) {
-    const [h] = await ctx.tx.select({ plantId: plantHolidays.plantId }).from(plantHolidays).where(eq(plantHolidays.id, id)).limit(1);
-    if (!h) throw new DomainError('Holiday not found', 404);
-    await ctx.tx.delete(plantHolidays).where(eq(plantHolidays.id, id));
-    return { plantId: h.plantId };
+    const plantIds = await this.holidayLists.plantsOfDay(ctx, id);
+    await this.holidayLists.removeDay(ctx, id);
+    return { plantId: plantIds[0] ?? null };
   }
 
-  /** A holiday's plant (for the rights) */
+  /**
+   * A holiday's plant (for the rights): the plant whose default list holds it. A day of a company's or a machine's own
+   * list is changed in Master › Holiday List, not from a plant's board
+   */
   async holidayPlant(ctx: Ctx, id: string) {
-    const [h] = await ctx.tx.select({ plantId: plantHolidays.plantId }).from(plantHolidays).where(eq(plantHolidays.id, id)).limit(1);
+    const [h] = await ctx.tx.select({ id: holidayRows.id }).from(holidayRows).where(eq(holidayRows.id, id)).limit(1);
     if (!h) throw new DomainError('Holiday not found', 404);
-    return h.plantId;
+    const plantIds = await this.holidayLists.plantsOfDay(ctx, id);
+    if (!plantIds.length) throw new DomainError('That holiday is not on a plant\'s own Holiday List: change it in Master › Holiday List', 409);
+    return plantIds[0];
   }
 }

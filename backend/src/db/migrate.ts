@@ -7,7 +7,11 @@ import { Pool } from 'pg';
 const APPEND_ONLY = ['change_log', 'approval_decisions', 'material_documents', 'stock_movements', 'grn_inspections', 'grn_inspection_lines', 'debit_note_lines',
   'artwork_versions', 'artwork_decisions', 'artwork_reminders', 'quotation_review_versions', 'process_step_rounds', 'process_step_responses', 'process_step_reviews',
   'batch_inspections', 'job_sheet_pending_closures'];
-
+/**
+ * Kept by the database alone, never written by the app (only read): each lot's stock_balances row follows its
+ * stock_movements through a trigger running as the owner (0199)
+ */
+const DATABASE_KEPT = ['stock_balances'];
 /**
  * Applies the migrations in drizzle/ as the database owner, then gives the app's own role (which row-level security
  * applies to) the rights it needs on the tables.
@@ -23,6 +27,7 @@ export const runMigrations = async ({ ownerUrl, appRole, extraGrants = [] }: { o
     await pool.query(`grant select, insert, update, delete on all tables in schema public to ${appRole}`);
     for (const grant of extraGrants) await pool.query(`grant ${grant} on all tables in schema public to ${appRole}`);
     for (const table of APPEND_ONLY) await pool.query(`revoke update, delete on ${table} from ${appRole}`);
+    for (const table of DATABASE_KEPT) await pool.query(`revoke insert, update, delete on ${table} from ${appRole}`);
   } finally {
     await pool.end();
   }

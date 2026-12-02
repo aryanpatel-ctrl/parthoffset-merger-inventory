@@ -7,8 +7,8 @@ import { Ctx, DbService } from '../../db/db.service';
 import { Auth, RequirePermission, RightInService, SignedIn } from '../../modules/auth/auth.guard';
 import { COMPANY_FILES_RIGHT, FilesService, Upload } from './files.service';
 
-/** The largest upload read at all (FILE_MAX_MB, checked by the service, is at most this) */
-const READ_LIMIT = { limits: { fileSize: 100 * 1024 * 1024 + 1, files: 1 } };
+/** One file, read to FILE_MAX_MB at most (the app's upload limit, uploadOptions) */
+const READ_LIMIT = { limits: { files: 1 } };
 
 /** What the routes check (@RightInService): the document's own rights */
 const READ = "the document type's read right for its company and plant (DocumentType.readRights)";

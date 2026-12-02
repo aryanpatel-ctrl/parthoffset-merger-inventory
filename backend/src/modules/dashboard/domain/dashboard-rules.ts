@@ -1,4 +1,4 @@
-import { DEFAULT_TIME_ZONE } from '../../../common/local-dates';
+import { addDays, DEFAULT_TIME_ZONE } from '../../../common/local-dates';
 /**
  * The dashboard's figures (domain: no database): which documents in which statuses each one counts, and under which
  * read right, as the current app's Dashboard summary (pending / total per stage, the charts) and its inventory
@@ -87,12 +87,8 @@ export const safeTimeZone = (tz: unknown): string => {
   }
 };
 
-/** A date 'YYYY-MM-DD' moved by whole days */
-export const addDays = (date: string, days: number): string => {
-  const d = new Date(`${date}T00:00:00Z`);
-  d.setUTCDate(d.getUTCDate() + days);
-  return d.toISOString().slice(0, 10);
-};
+/** A date 'YYYY-MM-DD' moved by whole days: the shared one (common/local-dates) */
+export { addDays };
 
 /**
  * The home page's cards (owner 2026-11-09: what needs attention, at a glance; SAP Fiori launchpad tiles, Dynamics 365
@@ -120,7 +116,8 @@ export interface HomeCardDef {
 export const HOME_CARDS: readonly HomeCardDef[] = [
   { key: 'cpoToAccept', group: 'Sales', title: 'Customer POs to accept', hint: 'Received from the client, not yet made into Orders', tone: 'orange', path: '/admin/customer-pos', tab: 'received', docType: 'CPO', statuses: ['received'], rights: ['orderreceivedreport_read'] },
   { key: 'ordersLate', group: 'Sales', title: 'Orders past their due date', hint: 'Not dispatched, and the delivery date has passed', tone: 'red', path: '/admin/order-received', rights: ['orderreceivedreport_read'] },
-  { key: 'ordersDueSoon', group: 'Sales', title: 'Orders due in 7 days', hint: 'Not dispatched yet, due within a week', tone: 'orange', path: '/admin/order-received', rights: ['orderreceivedreport_read'] },
+  // Its title and hint say the days of the setting (dueSoonWords)
+  { key: 'ordersDueSoon', group: 'Sales', title: 'Orders due soon', hint: 'Not dispatched yet, due soon', tone: 'orange', path: '/admin/order-received', rights: ['orderreceivedreport_read'] },
   { key: 'ordersToComplete', group: 'Sales', title: 'Orders to complete', hint: 'Complete the order to make its SOB', tone: 'orange', path: '/admin/order-received', tab: 'pending', docType: 'OR', statuses: ['pending'], rights: ['orderreceivedreport_read'] },
   { key: 'sobsToComplete', group: 'Sales', title: 'SOBs to complete', hint: 'Set the process and complete it to start the ArtWork', tone: 'orange', path: '/admin/sales-order-booking', docType: 'SOB', statuses: ['pending'], rights: ['salesOrderBooking_read'] },
   { key: 'sobsToApprove', group: 'Sales', title: 'SOBs to approve', hint: 'Completed SOBs waiting for your approval', tone: 'orange', path: '/admin/sales-order-booking', tab: 'pending_approval', docType: 'SOB', statuses: ['pending_approval'], rights: ['salesOrderBooking_approve'] },
@@ -128,15 +125,13 @@ export const HOME_CARDS: readonly HomeCardDef[] = [
   { key: 'artworksToCorrect', group: 'Sales', title: 'ArtWorks to correct', hint: 'The client asked for changes or rejected them', tone: 'red', path: '/admin/art-work', tab: 'correction_required', docType: 'AW', statuses: ['correction_required', 'rejected'], rights: ['artWork_read'] },
   { key: 'artworksWithClient', group: 'Sales', title: 'ArtWorks with the client', hint: 'Waiting for the client\'s approval', tone: 'blue', path: '/admin/art-work', tab: 'approval_pending', docType: 'AW', statuses: ['approval_pending'], rights: ['artWork_read'] },
   { key: 'jobSheetsPending', group: 'Planning', title: 'Job Sheets to complete', hint: 'Complete the sheet to make its Job Card', tone: 'orange', path: '/admin/job-sheet-preparation', docType: 'JS', statuses: ['pending'], rights: ['jobSheetPreparation_read'] },
-  { key: 'gangJobsToApprove', group: 'Planning', title: 'Gang Jobs to approve', hint: 'Products sharing one sheet, waiting for your approval', tone: 'orange', path: '/admin/gang-jobs', tab: 'pending_approval', docType: 'GJ', statuses: ['pending_approval'], rights: ['gangJob_approve'] },
   { key: 'stepsWithUs', group: 'Planning', title: 'Plates and dies to send', hint: 'Not sent to the vendor yet, or sent back to us', tone: 'orange', path: '/admin/printing-plate', rights: [] },
   { key: 'stepsWithVendor', group: 'Planning', title: 'Plates and dies with vendors', hint: 'Sent, not received yet', tone: 'blue', path: '/admin/printing-plate', rights: [] },
   { key: 'requisitionsToApprove', group: 'Store', title: 'Requisitions to approve', hint: 'Extra material and purchase requisitions waiting for a decision', tone: 'orange', path: '/admin/inventory/review', rights: ['materialRequisition_approve'] },
   { key: 'issuesToConfirm', group: 'Store', title: 'Issue slips to confirm', hint: 'Saved as drafts: issue them to post the stock', tone: 'orange', path: '/admin/inventory/material-issue', docType: 'MI', statuses: ['draft'], rights: ['stock_read'] },
   { key: 'adjustmentsToApprove', group: 'Store', title: 'Stock adjustments to approve', hint: 'Count differences waiting for approval', tone: 'orange', path: '/admin/inventory/stock-adjustment', docType: 'ADJ', statuses: ['pending_approval'], rights: ['stockAdjustment_read'] },
-  { key: 'lowStock', group: 'Store', title: 'Items below reorder level', hint: 'Free stock under its reorder point', tone: 'red', path: '/admin/inventory/material-planning', rights: ['stock_read'] },
+  { key: 'lowStock', group: 'Store', title: 'Items below reorder level', hint: 'Free stock under its reorder point', tone: 'red', path: '/admin/inventory/material-requisition?view=low', rights: ['stock_read'] },
   { key: 'gateOpen', group: 'Store', title: 'Lorries at the gate', hint: 'Gate entries with no GRN yet', tone: 'orange', path: '/admin/inventory/gate-entry', docType: 'GATE', statuses: ['open'], rights: ['grn_read'] },
-  { key: 'materialToBuy', group: 'Purchase', title: 'Material to buy', hint: 'Material Planning proposes a purchase: make its requisition', tone: 'orange', path: '/admin/inventory/material-planning', rights: ['materialRequisition_read'] },
   { key: 'reviewsToDecide', group: 'Purchase', title: 'Quotations to decide', hint: 'Compare the quotes and choose the supplier', tone: 'orange', path: '/admin/inventory/quotation-review', docType: 'QR', statuses: ['pending'], rights: ['quotationReview_read', 'quotationReview_approve'] },
   { key: 'draftPos', group: 'Purchase', title: 'POs to send', hint: 'Draft purchase orders not sent to the supplier', tone: 'orange', path: '/admin/inventory/purchase-order', docType: 'PO', statuses: ['draft'], rights: ['purchaseOrder_read'] },
   { key: 'posOverdue', group: 'Purchase', title: 'POs overdue', hint: 'The delivery date has passed, goods not all received', tone: 'red', path: '/admin/inventory/purchase-order', rights: ['purchaseOrder_read'] },
@@ -150,3 +145,9 @@ export const HOME_CARDS: readonly HomeCardDef[] = [
 export const DUE_SOON_DAYS = 7;
 /** The setting (owner 2026-11-22: was the typed 7): an order due within this many days counts as due soon on the home page */
 export const DUE_SOON_SETTING = 'dashboard.due_soon_days';
+
+/** The "due soon" card's words for the setting's days: "Orders due in 7 days", "Orders due in 1 day" */
+export const dueSoonWords = (days: number): { title: string; hint: string } => {
+  const span = `${days} ${days === 1 ? 'day' : 'days'}`;
+  return { title: `Orders due in ${span}`, hint: `Not dispatched yet, due within ${span}` };
+};

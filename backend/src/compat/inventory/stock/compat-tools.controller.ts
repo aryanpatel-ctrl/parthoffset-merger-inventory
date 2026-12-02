@@ -1,10 +1,11 @@
 import { Body, Get, HttpCode, Param, Post, Put, Query } from '@nestjs/common';
 import { inArray } from 'drizzle-orm';
-import { Principal } from '../../../core/authz/authz';
+import { assertCan, Principal } from '../../../core/authz/authz';
 import { Ctx, DbService } from '../../../db/db.service';
 import { clients, documents, products, suppliers, tools } from '../../../db/schema';
 import { Auth, RequirePermission } from '../../../modules/auth/auth.guard';
-import { TOOL_KINDS, ToolKind } from '../../../modules/masters/domain/production-masters';
+import { TOOL_KINDS, ToolAction, ToolKind, toolKindOf, toolRight } from '../../../modules/masters/domain/production-masters';
+import { TOOL_OF_PATH } from '../../orders/masters/master-shapes';
 import { ToolInput, ToolsService } from '../../../modules/masters/tools.service';
 import { CompatController, oldOk } from '../../compat-http';
 import { platformId } from '../../compat-ids';
@@ -14,6 +15,13 @@ import { listAsk } from '../../orders/production/list-ask';
 
 const NOT_FOUND = 'Tool not found';
 const KINDS = Object.keys(TOOL_KINDS) as ToolKind[];
+/** The kinds with a master screen of their own (Offset Die, Emboss Block, Foils Block): written here with their own right too */
+const OWN_SCREEN_KINDS: readonly ToolKind[] = Object.values(TOOL_OF_PATH);
+
+/** A die or block is changed here only by who may change it on its own screen (one right per master) */
+const assertKindRight = (who: Principal, kind: ToolKind, action: ToolAction) => {
+  if (OWN_SCREEN_KINDS.includes(kind)) assertCan(who, toolRight(kind, action), undefined, `${action === 'create' ? 'add' : 'change'} ${TOOL_KINDS[kind].label.toLowerCase()}s`);
+};
 
 /**
  * The Tools page (Manufacturing › Setup, owner 2026-11-19: the Tool master, "die, plate, emboss block …"), on
@@ -36,6 +44,7 @@ export class CompatToolsController {
       artworkNumber: body?.artworkNumber as string | null | undefined,
       ups: body?.ups === '' ? null : body?.ups as number | null | undefined,
       dieType: body?.dieType as string | null | undefined,
+      dieTypeId: body?.dieTypeId === '' ? null : body?.dieTypeId as string | null | undefined,
       reference: body?.reference as string | null | undefined,
       remark: body?.remark as string | null | undefined,
       reason: body?.reason as string | undefined,
@@ -85,19 +94,30 @@ export class CompatToolsController {
   @Post()
   @RequirePermission('machine_create')
   async create(@Auth() who: Principal, @Body() body: Record<string, unknown>) {
-    return oldOk('Tool added', await run(this.db, who, async (ctx) => mongoIds(await this.toolsSvc.create(ctx, await this.values(ctx, body || {})))));
+    return oldOk('Tool added', await run(this.db, who, async (ctx) => {
+      const input = await this.values(ctx, body || {});
+      assertKindRight(who, toolKindOf(input.kind), 'create');
+      return mongoIds(await this.toolsSvc.create(ctx, input));
+    }));
+  }
+
+  /** The tool's own kind, its right checked (a die or block: its own screen's right too) */
+  private async owned(ctx: Ctx, who: Principal, id: string) {
+    const toolId = await platformId(ctx.tx, tools, id, NOT_FOUND);
+    assertKindRight(who, (await this.toolsSvc.get(ctx, toolId)).kind, 'update');
+    return toolId;
   }
 
   @Put(':id')
   @RequirePermission('machine_update')
   async update(@Auth() who: Principal, @Param('id') id: string, @Body() body: Record<string, unknown>) {
-    return oldOk('Tool saved', await run(this.db, who, async (ctx) => mongoIds(await this.toolsSvc.update(ctx, await platformId(ctx.tx, tools, id, NOT_FOUND), await this.values(ctx, body || {})))));
+    return oldOk('Tool saved', await run(this.db, who, async (ctx) => mongoIds(await this.toolsSvc.update(ctx, await this.owned(ctx, who, id), await this.values(ctx, body || {})))));
   }
 
   @Post(':id/status')
   @HttpCode(200)
   @RequirePermission('machine_update')
   async status(@Auth() who: Principal, @Param('id') id: string, @Body() body: { status?: unknown; reason?: string }) {
-    return oldOk('Tool status changed', await run(this.db, who, async (ctx) => mongoIds(await this.toolsSvc.setStatus(ctx, await platformId(ctx.tx, tools, id, NOT_FOUND), Number(body?.status), body?.reason))));
+    return oldOk('Tool status changed', await run(this.db, who, async (ctx) => mongoIds(await this.toolsSvc.setStatus(ctx, await this.owned(ctx, who, id), Number(body?.status), body?.reason))));
   }
 }

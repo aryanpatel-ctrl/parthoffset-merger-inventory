@@ -22,9 +22,9 @@ import {
 import { BiSearchAlt } from "react-icons/bi";
 import { FaSort, FaSortDown, FaSortUp } from "react-icons/fa";
 import { FiMoreVertical } from "react-icons/fi";
-import { formatNumber } from "../doc/format.js";
 import { getIndicator } from "../doc/statusRegistry.js";
 import Pagination from "../../Admin/components/Pagination";
+import StatusTabs from "./StatusTabs";
 import { useTheme } from "../../Admin/context/ThemeContext";
 
 const LINE = "#4C585B";
@@ -45,24 +45,15 @@ export const ListStatus = ({ type, doc, label, tone = "gray", ...rest }) => {
   return <Text as="span" display="inline-block" fontSize="xs" fontWeight="600" color="white" bg={SOLID[colour] || colour} px={2} py={0.5} borderRadius="md" whiteSpace="nowrap" {...rest}>{word}</Text>;
 };
 
+// The tabs: the one status tab strip (StatusTabs) as tabs, each in its tone's theme colour, the count apart
 const Toggle = memo(function Toggle({ tabs, active, counts, onChange, label }) {
+  const shown = tabs.map((t) => {
+    const n = counts ? t.count?.(counts) : undefined;
+    return { key: t.key, label: t.label, testId: t.testId, count: n, color: TONES[t.tone] || TONES.orange, countColor: t.alert && n > 0 ? TONES[t.alert] : undefined };
+  });
   return (
-    <HStack spacing={0} bg="gray.50" p="2px" borderRadius="md" border="1px solid" borderColor={LINE} role="tablist" aria-label={label} overflowX="auto" maxW="100%" flexShrink={0}>
-      {tabs.map((t) => {
-        const on = t.key === active;
-        const n = counts ? t.count?.(counts) : undefined;
-        return (
-          <Button
-            key={t.key} role="tab" aria-selected={on} data-testid={t.testId} size="xs" h="22px" px={2.5} fontSize="11px" variant="ghost" borderRadius="sm" flexShrink={0} fontWeight="700"
-            bg={on ? "white" : "transparent"} color={on ? TONES[t.tone] || TONES.orange : "gray.600"} boxShadow={on ? "xs" : "none"} _hover={{ bg: on ? "white" : "gray.100" }}
-            onClick={() => onChange(t.key)}
-          >
-            {t.label}
-            {n !== undefined && n !== null && <Text as="span" ml={1.5} fontSize="2xs" color={on ? "inherit" : t.alert && n > 0 ? TONES[t.alert] : "fg.subtle"} opacity={0.85}>{typeof n === "number" ? formatNumber(n) : n}</Text>}
-          </Button>
-        );
-      })}
-    </HStack>
+    <StatusTabs tabs={shown} value={active} onChange={onChange} label={label} asTabs countStyle="plain"
+      flexWrap="nowrap" overflowX="auto" maxW="100%" flexShrink={0} />
   );
 });
 

@@ -5,9 +5,10 @@ import { Ctx, DbService } from '../../../db/db.service';
 import { and, eq, sql } from 'drizzle-orm';
 import { departments, materialPlanningPolicies, items, materialRequisitions } from '../../../db/schema';
 import { Auth, RequirePermission } from '../../../modules/auth/auth.guard';
-import { unitOf } from '../../../modules/masters/domain/units';
+import { unitsOf } from '../../../modules/masters/unit-views';
 import { ItemsService } from '../../../modules/masters/items.service';
 import { PROJECTED_READERS } from '../../../modules/stock/reorder.service';
+import { ProjectedStockService } from '../../../modules/stock/projected-stock.service';
 import { companiesWith, ReorderService, STOCK_READ, STOCK_UPDATE } from '../../../modules/stock/reorder.service';
 import { CompatController, CompatError, oldOk } from '../../compat-http';
 import { LEGACY_ID, platformId } from '../../compat-ids';
@@ -43,7 +44,7 @@ const oldRefusal = (e: unknown): never => {
  */
 @CompatController('inventory/reorder')
 export class CompatReorderController {
-  constructor(private readonly db: DbService, private readonly reorder: ReorderService, private readonly items: ItemsService) {}
+  constructor(private readonly db: DbService, private readonly reorder: ReorderService, private readonly items: ItemsService, private readonly projections: ProjectedStockService) {}
 
   @Get('count')
   @RequirePermission(STOCK_READ)
@@ -102,6 +103,36 @@ export class CompatReorderController {
   }
 
   /**
+   * ERPNext's Stock Projected Qty report: every active item of a type (?itemType, ?search) with its Actual (in hand),
+   * Reserved (held for approved job MRs), Ordered (on open POs), Requested (to buy: RFQs and MRs), still wanted by jobs,
+   * and Projected Qty; only items with a figure other than 0 unless ?all=1
+   */
+  @Get('projected-report')
+  @RequirePermission(PROJECTED_READERS)
+  async projectedReport(@Auth() who: Principal, @Query() q: Record<string, unknown>) {
+    const data = await read(this.db, who, async (ctx) => {
+      const itemType = text(q.itemType);
+      if (!itemType) throw new CompatError(400, 'Give the item type');
+      const { companyId } = await defaultOrg(ctx);
+      const search = text(q.search).toLowerCase();
+      const list = await ctx.tx.select({ id: items.id, code: items.code, name: items.name, uom: items.stockUom }).from(items)
+        .where(and(eq(items.itemType, itemType), eq(items.status, 1), sql`not coalesce(${items.hasVariants}, false)`, search ? sql`(lower(${items.name}) like ${`%${search}%`} or lower(${items.code}) like ${`%${search}%`})` : undefined));
+      const figures = await this.projections.projectedFor(ctx, companyId, list.map((i) => i.id));
+      const rows = list.map((i) => {
+        const f = figures.get(i.id);
+        return {
+          itemId: i.id, itemCode: i.code, itemName: i.name, stockUom: i.uom,
+          actualQty: round3(f?.onHand ?? 0), reservedQty: round3(f?.heldForMrs ?? 0), orderedQty: round3(f?.onOrder ?? 0),
+          requestedQty: round3((f?.inRfq ?? 0) + (f?.requested ?? 0)), wantedQty: round3(f?.wanted ?? 0), projectedQty: round3(f?.projected ?? 0),
+        };
+      });
+      const shown = text(q.all) === '1' ? rows : rows.filter((r) => r.actualQty || r.reservedQty || r.orderedQty || r.requestedQty || r.wantedQty);
+      return shown.sort((a, b) => a.itemName.localeCompare(b.itemName));
+    });
+    return oldOk('Stock Projected Qty', mongoIds(data));
+  }
+
+  /**
    * One item's projected stock: ?itemType, item (its id) | itemName, unit (the line's: the figures again in it when it
    * converts), excludeMrId. An item the platform does not know has no stock and no documents: every figure 0
    */
@@ -119,7 +150,7 @@ export class CompatReorderController {
       const scope = companiesWith(who, PROJECTED_READERS);
       if (scope !== 'all' && !scope.includes(companyId)) throw new DomainError(`You do not have the right to see projected stock for this company (${PROJECTED_READERS.join(' / ')})`, 403);
       const itemId = given ? await platformId(ctx.tx, items, given).catch(() => null) : (await itemByName(ctx, itemType, name))?.id ?? null;
-      const asked = (() => { try { return text(q.unit) ? unitOf(text(q.unit)) : null; } catch { return null; } })();
+      const asked = text(q.unit) ? (await unitsOf(ctx)).find(text(q.unit))?.code ?? null : null;
       if (!itemId) {
         const zero = { onHand: 0, heldForMrs: 0, freeNow: 0, onOrder: 0, inRfq: 0, requested: 0, wanted: 0, waiting: 0, projected: 0 };
         return { itemType, item: null, itemName: name, ...oldProjection(zero, []), unit: asked ?? text(q.unit), rule: null, line: { unit: asked ?? text(q.unit), factor: 1, freeNow: 0, coming: 0, projected: 0 } };

@@ -52,10 +52,10 @@ export const paperByWords = async (ctx: Ctx, words: { quality?: unknown; paperTy
   const label = [quality || '?', Number.isFinite(gsm) && gsm > 0 ? `${gsm} GSM` : null, mill || null, size ? `${size[0]}x${size[1]}` : null].filter(Boolean).join(' - ');
   if (!quality || !(Number.isInteger(gsm) && gsm > 0)) throw new CompatError(400, `Which paper is it printed on? Give its quality and GSM (${label})`);
   const rows = await ctx.tx.select({ id: items.id, attributes: items.attributes }).from(items).where(and(
-    eq(items.itemType, 'paper'), eq(items.status, 1),
+    eq(items.itemType, 'paper'), eq(items.status, 1), eq(items.hasVariants, false),
     // By its Paper Type when the form names one (a paper of no type yet: by a quality of the type's name)
     words.paperTypeId
-      ? sql`(${items.attributes}->>'paperTypeId' = ${words.paperTypeId} or (not (${items.attributes} ? 'paperTypeId') and lower(${items.attributes}->>'quality') = lower(${quality})))`
+      ? sql`(${items.paperTypeId} = ${words.paperTypeId} or (${items.paperTypeId} is null and lower(${items.attributes}->>'quality') = lower(${quality})))`
       : sql`lower(${items.attributes}->>'quality') = lower(${quality})`,
     sql`(${items.attributes}->>'gsm')::numeric = ${gsm}`,
     mill ? sql`lower(coalesce(${items.attributes}->>'mill', '')) = lower(${mill})` : undefined,

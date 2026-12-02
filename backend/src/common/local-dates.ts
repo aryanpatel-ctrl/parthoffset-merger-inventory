@@ -29,6 +29,9 @@ export const addDays = (date: string, days: number): string => {
   return new Date(Date.UTC(y, m - 1, d + days)).toISOString().slice(0, 10);
 };
 
+/** The days from one 'YYYY-MM-DD' to another (negative when `to` is earlier) */
+export const daysBetween = (from: string, to: string): number => Math.round((Date.parse(`${to}T00:00:00Z`) - Date.parse(`${from}T00:00:00Z`)) / 864e5);
+
 /** A local date and time there ('YYYY-MM-DDTHH:mm', as a datetime-local field gives it) as its instant; null when it isn't one */
 export const fromLocalDateTime = (local: string, timeZone: string): Date | null => {
   const m = /^(\d{4})-(\d{2})-(\d{2})[T ](\d{2}):(\d{2})(?::(\d{2}))?$/.exec(local.trim());

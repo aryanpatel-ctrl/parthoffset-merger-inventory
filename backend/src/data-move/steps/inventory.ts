@@ -3,8 +3,9 @@ import { sql } from 'drizzle-orm';
 import {
   approvalDecisions, approvalRequests, debitNoteLines, debitNotes, grnInspectionLines, grnInspections, grnLines, grns, materialDocuments, materialRequisitions,
   mrLines, poLines, poVersions, purchaseOrders, purchaseReturnLines, purchaseReturns, quoteLines, quotes, quotationReviews, reviewAwards, rfqLines, rfqs, rfqSuppliers,
-  stockAdjustmentLines, stockAdjustments, stockCountLines, stockCounts,
+  reasons, stockAdjustmentLines, stockAdjustments, stockCountLines, stockCounts, stockEntries, stockEntryDetails,
 } from '../../db/schema';
+import { startingReasonsOf } from '../../modules/masters/reason-views';
 import { stateCodeOf } from '../../core/tax/gstin';
 import { Doc, dateOf, dec, localDay, num, optNum, round, text } from '../core';
 import { Builder, isDeleted, Move, Step } from '../context';
@@ -19,6 +20,34 @@ import { nameKey } from './org-people';
  * document flow. Stock itself is moved once, as the opening stock (steps/stock.ts): the postings these documents made
  * in the current app are in it.
  */
+
+// ---- Reasons: the current app kept them by code (an MR's purpose, a GRN QC's reject, an adjustment's); the platform
+// keeps the Reasons master's row by id (audit 2026-11-23, SCHEMA-08)
+
+/** The kinds the moved documents name: their starting lists are written first (the settings step) */
+export const MOVED_REASON_KINDS = ['stock_adjustment', 'mr_purpose', 'mr_supplementary', 'grn_reject'] as const;
+type MovedReasonKind = (typeof MOVED_REASON_KINDS)[number];
+const reasonKey = (m: Move, kind: MovedReasonKind, code: string) => m.id('reason', `${kind}|${code.trim().toUpperCase()}`);
+
+/** The starting lists of the kinds the documents name, as the company's own Reasons master */
+export const startingReasonRows = (m: Move): Record<string, unknown>[] => MOVED_REASON_KINDS.flatMap((kind) => startingReasonsOf(kind).map((r) => ({
+  id: reasonKey(m, kind, r.code), tenantId: m.tenantId, kind, code: r.code, label: r.label, needsNote: r.needsNote, needsPerson: r.needsPerson === true,
+  appliesTo: r.appliesTo ?? [], status: 1, createdAt: m.cfg.goLive, updatedAt: m.cfg.goLive,
+})));
+
+/** A code a document kept: its reason's id; one beyond the starting list is added with the code as its words (noted, as SAP adds a missing check-table value) */
+const addedReasons = new WeakMap<Move, Set<string>>();
+const movedReason = (m: Move, b: Builder, kind: MovedReasonKind, code: string): string => {
+  const id = reasonKey(m, kind, code);
+  const added = addedReasons.get(m) ?? new Set<string>();
+  addedReasons.set(m, added);
+  if (!added.has(id) && !startingReasonsOf(kind).some((r) => r.code.toUpperCase() === code.trim().toUpperCase())) {
+    added.add(id);
+    b.row(reasons, { id, tenantId: m.tenantId, kind, code: code.trim().toUpperCase(), label: code.trim(), needsNote: false, status: 1, createdAt: m.cfg.goLive, updatedAt: m.cfg.goLive });
+    b.note(`Reason ${code.trim()} (${kind}) is not on the platform's starting list: added to Master › Reasons with its code as its words`);
+  }
+  return id;
+};
 
 // ---- Status maps (the current app's → the platform's); a status not listed stops the move
 export const MR_STATUS: Record<string, string> = {
@@ -47,6 +76,14 @@ const LINE_DECISION: Record<string, string> = { approved: 'approved', rejected: 
 
 const MR_STEPS = [{ label: 'Review', permission: 'materialRequisition_approve' }];
 const ADJ_STEPS = [{ label: 'Approve', permission: 'stockAdjustment_approve' }];
+const STE_STEPS = [{ label: 'Approve', permission: 'stockEntry_approve' }];
+/**
+ * The current app's adjustment types that are ERPNext Stock Entries on the platform (0232): an increase a Material
+ * Receipt, a decrease or write-off a Material Issue; the rest (correction, opening, audit) are Stock Reconciliations
+ */
+export const ADJUSTMENT_TO_ENTRY: Record<string, 'material_receipt' | 'material_issue'> = { increase: 'material_receipt', decrease: 'material_issue', write_off: 'material_issue' };
+/** A Stock Entry's status from the adjustment's (posted is ERPNext's submitted) */
+export const entryStatusOf = (status: string) => (status === 'posted' ? 'submitted' : status);
 
 /** A draft the current app deleted: the platform keeps it as a draft with its deletion flag (S5a: MR and PO) */
 export const deletedDraft = (d: Doc, statusField: string): boolean => isDeleted(d) && String(d[statusField] ?? 'draft') === 'draft';
@@ -179,7 +216,8 @@ const mrStep: Step = {
         ],
       });
       b.row(materialRequisitions, {
-        id, tenantId: m.tenantId, companyId: m.companyId, plantId: m.plantId, mrType, jobDocId, purposeCategory: text(mr.purpose?.category), purpose: text(mr.purpose?.text) ?? text(mr.supplementaryReason?.text),
+        id, tenantId: m.tenantId, companyId: m.companyId, plantId: m.plantId, mrType, jobDocId,
+        purposeReasonId: text(mr.purpose?.category) ? movedReason(m, b, mrType === 'supplementary' ? 'mr_supplementary' : 'mr_purpose', text(mr.purpose?.category) as string) : null, purpose: text(mr.purpose?.text) ?? text(mr.supplementaryReason?.text),
         requiredBy: day(mr.requiredDate), remarks: text(mr.remarks), requestedBy, departmentId: departmentOf(m, mr, at), urgency: urgency ?? 'normal',
         submittedAt: dateOf(mr.submittedAt), createdAt: mr.createdAt ?? m.cfg.goLive, updatedAt: mr.updatedAt ?? mr.createdAt ?? m.cfg.goLive,
         deletedAt: deletedMr ? (dateOf(mr.deletedAt) ?? dateOf(mr.updatedAt) ?? m.cfg.goLive) : null, deletedBy: deletedMr ? m.user(mr.deletedBy ?? mr.updatedBy, `${at} (deleted by)`) : null,
@@ -580,7 +618,7 @@ const receivingStep: Step = {
         for (const { line, i, g } of lines) {
           const received = num(line.receivedQty); const accepted = num(line.acceptedQty); const rejected = num(line.rejectedQty);
           if (num(line.sampleDestroyedQty) > 0 || Math.abs(accepted + rejected - received) > 1e-6) { m.problems.stop('grn.qc', `${at} line ${i + 1}: accepted ${accepted} + rejected ${rejected} is not the ${received} received${num(line.sampleDestroyedQty) ? ` (${line.sampleDestroyedQty} destroyed as samples)` : ''}`); continue; }
-          inspLineRows.push({ id: m.id('grn_inspection.lines', String(line._id ?? `${grn._id}:${i}`)), tenantId: m.tenantId, inspectionId: inspId, grnLineId: g.id, acceptedStock: dec(accepted * g.factor, 3), rejectedStock: dec(rejected * g.factor, 3), acceptedQty: dec(accepted, 3), rejectedQty: dec(rejected, 3), rejectionReason: rejected > 0 ? (text(line.rejectionReasonCode) ?? text(line.rejectionReason) ?? 'other') : null, rejectionNote: rejected > 0 ? text(line.rejectionReason) : null, remarks: text(line.qcRemarks) });
+          inspLineRows.push({ id: m.id('grn_inspection.lines', String(line._id ?? `${grn._id}:${i}`)), tenantId: m.tenantId, inspectionId: inspId, grnLineId: g.id, acceptedStock: dec(accepted * g.factor, 3), rejectedStock: dec(rejected * g.factor, 3), acceptedQty: dec(accepted, 3), rejectedQty: dec(rejected, 3), rejectionReasonId: rejected > 0 ? movedReason(m, b, 'grn_reject', text(line.rejectionReasonCode) ?? text(line.rejectionReason) ?? 'other') : null, rejectionNote: rejected > 0 ? text(line.rejectionReason) : null, remarks: text(line.qcRemarks) });
         }
       }
     }
@@ -629,7 +667,7 @@ const receivingStep: Step = {
         prLineRows.push({
           id: lineId, tenantId: m.tenantId, returnId: id, lineNo: i + 1, grnLineId: g.id, poLineId: g.poLineId, itemId: g.itemId, rejectedStock: dec(num(line.rejectedQty) * f, 3),
           rejectedQty: dec(num(line.rejectedQty), 3), settledQty: dec(num(line.keptQty) + num(line.shortClosedQty) + num(line.scrapClosedQty), 3),
-          rejectionReason: text(line.rejectionReasonCode) ?? text(line.rejectionReason) ?? 'other', keptStock: dec(num(line.keptQty) * f, 3), retestStock: dec(num(line.retestQty) * f, 3), retestPassedStock: '0',
+          rejectionReasonId: movedReason(m, b, 'grn_reject', text(line.rejectionReasonCode) ?? text(line.rejectionReason) ?? 'other'), keptStock: dec(num(line.keptQty) * f, 3), retestStock: dec(num(line.retestQty) * f, 3), retestPassedStock: '0',
           scrappedStock: dec(num(line.scrappedQty) * f, 3), returnedStock: dec(pr.dispatchDate ? num(line.returnQty) * f : 0, 3), debitedStock: dec(num(line.shortClosedQty) * f, 3),
           scrapClosedStock: dec(num(line.scrapClosedQty) * f, 3), unitValue: dec(num(line.taxableRate ?? line.rate) / f, 6), gstPercent: dec(num(line.gstPercent), 2),
           blockedLocationId: g.quarantineLoc ? m.id('inventorylocations', g.quarantineLoc) : g.location, blockedBatch: g.quarantineBatch, keepLocationId: g.location, keepBatch: g.batch,
@@ -738,6 +776,7 @@ const adjustmentStep: Step = {
     b.rows(stockCounts, countRows); b.rows(stockCountLines, countLineRows);
 
     const adjRows: Record<string, unknown>[] = []; const adjLineRows: Record<string, unknown>[] = [];
+    const entryRows: Record<string, unknown>[] = []; const entryLineRows: Record<string, unknown>[] = [];
     const countOfAdjustment = new Map<string, string>();
     for (const au of m.src.all('inventoryaudits')) for (const a of au.adjustmentIds ?? []) countOfAdjustment.set(String(a), String(au._id));
     for (const adj of m.src.all('stockadjustments')) {
@@ -752,23 +791,33 @@ const adjustmentStep: Step = {
       if (!['increase', 'decrease', 'write_off', 'correction', 'opening', 'audit'].includes(type)) { m.problems.stop('adjustment.type', `${at}: type "${type}"`); continue; }
       const reasonCode = String(adj.reasonCode ?? '');
       if (!['damaged', 'lost', 'found', 'expired', 'correction', 'opening', 'transfer', 'audit', 'other'].includes(reasonCode)) { m.problems.stop('adjustment.reason', `${at}: reason "${reasonCode}"`); continue; }
-      b.doc({ id, docType: 'ADJ', number: adj.adjustmentNumber, status, createdBy: m.user(adj.createdBy, `${at} (created by)`), createdAt: adj.createdAt, updatedAt: adj.updatedAt, source: { collection: 'stockadjustments', id: String(adj._id), status: isDeleted(adj) ? 'deleted' : String(adj.adjustmentStatus) }, from: countId ? [{ id: countId, relation: 'adjusted_by' }] : [] });
+      // An increase or decrease: a Stock Entry (Material Receipt / Issue); the rest: a Stock Reconciliation
+      const entryPurpose = ADJUSTMENT_TO_ENTRY[type] ?? null;
+      b.doc({ id, docType: entryPurpose ? 'STE' : 'ADJ', number: adj.adjustmentNumber, status: entryPurpose ? entryStatusOf(status) : status, createdBy: m.user(adj.createdBy, `${at} (created by)`), createdAt: adj.createdAt, updatedAt: adj.updatedAt, source: { collection: 'stockadjustments', id: String(adj._id), status: isDeleted(adj) ? 'deleted' : String(adj.adjustmentStatus) }, from: countId ? [{ id: countId, relation: 'adjusted_by' }] : [] });
       const posted = status === 'posted';
       const submitted = ['pending_approval', 'approved', 'rejected', 'posted'].includes(status) || (status === 'cancelled' && !!adj.approvedAt);
-      adjRows.push({
-        id, tenantId: m.tenantId, companyId: m.companyId, plantId: m.plantId, adjustmentType: type, reasonCode, reasonText: text(adj.reasonDescription), remarks: text(adj.remarks), postingDate: day(adj.adjustmentDate) ?? day(adj.createdAt),
+      const head = {
+        id, tenantId: m.tenantId, companyId: m.companyId, plantId: m.plantId, reasonId: movedReason(m, b, 'stock_adjustment', reasonCode), reasonText: text(adj.reasonDescription), remarks: text(adj.remarks), postingDate: day(adj.adjustmentDate) ?? day(adj.createdAt),
         countId, submittedValue: submitted ? dec(num(adj.totalValue), 2) : null, postedValue: posted ? dec(num(adj.totalValue), 2) : null, createdBy: m.user(adj.createdBy, `${at} (created by)`),
         submittedBy: submitted ? m.user(adj.createdBy, `${at} (submitted by)`) : null, submittedAt: submitted ? dateOf(adj.createdAt) : null,
         postedBy: posted ? m.user(adj.postedBy, `${at} (posted by)`) : null, postedAt: posted ? dateOf(adj.postedAt) : null,
         // Its posting is in the opening stock: none named here, so the platform never reverses what it did not post (rule adjustment.posted)
         postingDocId: null, reversalDocId: null, createdAt: adj.createdAt ?? m.cfg.goLive, updatedAt: adj.updatedAt ?? adj.createdAt ?? m.cfg.goLive,
-      });
+      };
+      if (entryPurpose) {
+        const { countId: _count, ...entry } = head;
+        const value = num(adj.totalValue);
+        entryRows.push({
+          ...entry, purpose: entryPurpose, totalIncomingValue: entryPurpose === 'material_receipt' ? dec(value, 2) : null, totalOutgoingValue: entryPurpose === 'material_issue' ? dec(value, 2) : null,
+          valueDifference: dec(entryPurpose === 'material_receipt' ? value : -value, 2),
+        });
+      } else adjRows.push({ ...head, purpose: type === 'opening' ? 'opening_stock' : 'stock_reconciliation' });
       if (posted) historicalPosting(b, m, `${adj._id}:post`, `${adj.adjustmentNumber}-POST`, id, dateOf(adj.postedAt), m.user(adj.postedBy, `${at} (posted by)`), 'Posted in the current app: its stock is in the opening stock of the move');
       if (submitted) {
         const approved = status !== 'rejected' && status !== 'pending_approval';
         const decidedBy = approved ? adj.approvedBy : adj.rejectedBy;
         approval(b, m, {
-          docId: id, key: `adj:${adj._id}`, steps: ADJ_STEPS, status: status === 'pending_approval' ? 'pending' : approved ? 'approved' : 'rejected', submittedBy: m.user(adj.createdBy, `${at} (submitted by)`), at: dateOf(adj.createdAt),
+          docId: id, key: `adj:${adj._id}`, steps: entryPurpose ? STE_STEPS : ADJ_STEPS, status: status === 'pending_approval' ? 'pending' : approved ? 'approved' : 'rejected', submittedBy: m.user(adj.createdBy, `${at} (submitted by)`), at: dateOf(adj.createdAt),
           decidedBy: decidedBy ? m.user(decidedBy, `${at} (decided by)`) : null, decidedAt: dateOf(approved ? adj.approvedAt : adj.rejectedAt), comment: text(adj.rejectionReason), amount: num(adj.totalValue),
         });
       }
@@ -786,15 +835,42 @@ const adjustmentStep: Step = {
         const k = `${loc}|${item.id}|${batch}|${stockType}`;
         if (seen.has(k)) { m.problems.stop('adjustment.lines', `${lat}: the same lot is on the adjustment twice`); return; }
         seen.add(k);
+        const lineId = m.id('stockadjustments.items', line._id ?? `${adj._id}:${i}`);
+        if (entryPurpose) {
+          // ERPNext's Stock Entry Detail: into its place (a receipt) or out of it (an issue), as entered and in the stock unit
+          const qty = Math.abs(num(line.adjustmentQty));
+          const perStock = optNum(line.rate) === null ? null : num(line.rate) / q.factor;
+          entryLineRows.push({
+            id: lineId, tenantId: m.tenantId, entryId: id, lineNo: i + 1, itemId: item.id,
+            sourceStorageLocationId: entryPurpose === 'material_issue' ? loc : null, targetStorageLocationId: entryPurpose === 'material_receipt' ? loc : null,
+            batch, stockType, qty: dec(qty || Math.abs(q.stock), 3), uom: q.uom, transferQty: dec(Math.abs(q.stock), 3),
+            basicRate: perStock === null ? null : dec((perStock * Math.abs(q.stock)) / (qty || Math.abs(q.stock)), 6), remarks: text(line.remarks), expiryDate: day(line.expiryDate),
+            amount: dec(Math.abs(num(line.value)), 4), valuationRate: dec(num(line.rate) / q.factor, 6),
+          });
+          return;
+        }
         adjLineRows.push({
-          id: m.id('stockadjustments.items', line._id ?? `${adj._id}:${i}`), tenantId: m.tenantId, adjustmentId: id, lineNo: i + 1, itemId: item.id, storageLocationId: loc, batch, stockType,
+          id: lineId, tenantId: m.tenantId, adjustmentId: id, lineNo: i + 1, itemId: item.id, storageLocationId: loc, batch, stockType,
           quantity: dec(q.stock, 3), entryQuantity: qtyIn(line.adjustmentQty), entryUom: q.uom, givenRate: optNum(line.rate) === null ? null : dec(num(line.rate) / q.factor, 6), remarks: text(line.remarks),
           countLineId: null, systemQty: dec(num(line.systemQty) * q.factor, 3), rate: dec(num(line.rate) / q.factor, 6), value: dec(Math.abs(num(line.value)), 2), expiryDate: day(line.expiryDate),
+          amountDifference: dec(Math.sign(q.stock) * Math.abs(num(line.value)), 2),
           postedValue: posted ? dec(Math.sign(q.stock) * Math.abs(num(line.value)), 4) : null, lotBefore: posted ? dec(num(line.systemQty) * q.factor, 3) : null, lotAfter: posted ? dec(num(line.newQty) * q.factor, 3) : null,
         });
       });
     }
     b.rows(stockAdjustments, adjRows); b.rows(stockAdjustmentLines, adjLineRows);
+    // The increases and decreases as Stock Entries of the standard Material Receipt / Issue type (made for the tenant
+    // when it has none: standard_stock_entry_type, 0233)
+    b.run('stock entries: the moved increases and decreases', async (tx) => {
+      if (!entryRows.length) return;
+      const typeOf = new Map<string, string>();
+      for (const purpose of ['material_receipt', 'material_issue']) {
+        const res = await tx.execute(sql`select standard_stock_entry_type(${m.tenantId}::uuid, ${purpose}) as id`);
+        typeOf.set(purpose, (res.rows[0] as { id: string }).id);
+      }
+      await tx.insert(stockEntries).values(entryRows.map((r) => ({ ...r, stockEntryTypeId: typeOf.get(r.purpose as string) }))).onConflictDoNothing({ target: stockEntries.id });
+      if (entryLineRows.length) await tx.insert(stockEntryDetails).values(entryLineRows).onConflictDoNothing({ target: stockEntryDetails.id });
+    });
     // A completed count names the adjustment made from it
     b.run('stock counts: their adjustment', async (tx) => {
       await tx.execute(sql`update stock_counts c set adjustment_id = a.id from stock_adjustments a where a.count_id = c.id and c.adjustment_id is null`);

@@ -28,12 +28,12 @@ test("every control saves, a refusal is shown, a company's value reaches its pla
   // A number box: its limits and default shown, a value above them refused in the server's words and not saved
   const step = row(page, STEP);
   await expect(step).toContainText("0 to 100");
-  await expect(step.getByTestId("default")).toHaveText("0");
+  await expect(step.getByTestId("default")).toHaveText("5"); // overs 5% unless the factory says otherwise (owner 2026-11-26)
   await expect(step.getByTestId("from")).toHaveText("Default");
   await expect(step.getByRole("button", { name: "Save" })).toBeDisabled();
   await step.getByRole("spinbutton").fill("101");
   await save(step);
-  await toast(page, "A job may receive this % more pieces than it makes:");
+  await toast(page, "A job may receive this % more pieces than its production quantity (overs):");
   await expect(step.getByTestId("from")).toHaveText("Default");
   await step.getByRole("spinbutton").fill("12.5");
   await save(step);

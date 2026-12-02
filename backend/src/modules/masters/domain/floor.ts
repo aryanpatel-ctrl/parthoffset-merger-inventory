@@ -38,6 +38,21 @@ export const REASON_KINDS = {
   paper_alternative: 'Other paper used',
   // Owner 2026-11-23: why incoming material promised to another job is taken for this one (Review › Stock ▸)
   supply_reassign: 'Incoming material taken',
+  // Lists that were typed in code, now the factory's own (each starts with the list the code had)
+  floor_role: 'Employee role',
+  // Owner 2026-12-01 (report item 10): a machine's plate type and an offset die's type, from a master (0215)
+  plate_type: 'Plate type',
+  die_type: 'Die type',
+  transport_mode: 'Mode of transport',
+  // The return lists that were fixed words in the code (audit 2026-11-30): the codes are steps the platform acts on
+  // (fixed-reasons FIXED_REASON_KINDS); their words, and whether a choice is offered, are the factory's
+  return_decision: "Supplier's decision on a return",
+  return_disposition: 'Cancelled return: rejected goods',
+  issue_return_target: 'Material return: back to',
+  qc_status: 'GRN line QC result',
+  issue_type: 'Material issue: full or part',
+  return_type: 'Purchase return type',
+  debit_note_type: 'Debit note type',
 } as const;
 /** The GRN QC's ten reject reasons built in (lower-case codes, as a GRN line keeps them); a company's own replace them */
 export const GRN_REJECT_BUILT_IN: Record<string, string> = {
@@ -55,6 +70,9 @@ export const REASON_DOCUMENTS: { value: string; label: string }[] = [
   { value: 'stockAdjustment', label: 'Stock Adjustment' }, { value: 'jobWorkChallan', label: 'Job Work Challan' }, { value: 'inventoryAudit', label: 'Stock count' },
   // The masters' deactivation (owner 2026-11-22)
   { value: 'user', label: 'User' }, { value: 'inkAndChemical', label: 'Ink And Chemical' }, { value: 'paper', label: 'Paper' }, { value: 'category', label: 'Category' }, { value: 'paperType', label: 'Paper Type' }, { value: 'machine', label: 'Machine' }, { value: 'product', label: 'Product' }, { value: 'client', label: 'Client' }, { value: 'vendor', label: 'Vendor' }, { value: 'supplier', label: 'Supplier' }, { value: 'department', label: 'Department' }, { value: 'designation', label: 'Designation' },
+  { value: 'offsetDie', label: 'Offset Die' }, { value: 'embossBlock', label: 'Emboss Block' }, { value: 'foilsBlock', label: 'Foils Block' },
+  { value: 'processOption', label: 'Process Option' }, { value: 'tool', label: 'Tool' }, { value: 'otherMaterial', label: 'Other Material' },
+  { value: 'floorPerson', label: 'Employee' }, { value: 'shift', label: 'Shift' }, { value: 'processType', label: 'Process' }, { value: 'routing', label: 'Process Route' },
   { value: 'default', label: 'Any other document' },
 ];
 export const REASON_KIND_LIST = Object.keys(REASON_KINDS) as ReasonKind[];

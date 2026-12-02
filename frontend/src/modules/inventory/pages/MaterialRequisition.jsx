@@ -4,6 +4,7 @@ import {
   Box,
   Button,
   HStack,
+  Select,
   Text,
   Tooltip,
 } from "@chakra-ui/react";
@@ -24,9 +25,14 @@ import { ReasonDialog } from "../components";
 import { StatusIndicator, urgencyOf, plural, mrPageIndicator } from "../../../shared/doc";
 import StatusTabs from "../../../shared/list/StatusTabs";
 
-const serverUrl = import.meta.env.VITE_SERVER_URL;
 // List endpoint, search fields and cache key, shared with the sidebar prefetch
 const LIST = INVENTORY_LISTS.mr;
+// ERPNext's Material Request status words, as the server works them out from the stored progress (backend
+// mr-status-word.ts MR_STATUS_WORDS); the list's Status filter sends one as filter.statusWord
+const MR_STATUS_WORDS = [
+  "Draft", "Pending Approval", "In Review", "Rejected", "Sent Back", "Pending", "Partially Ordered", "Ordered", "Partially Received", "Received",
+  "Partially Issued", "Issued", "Stopped", "Cancelled",
+];
 
 // Urgency as text (not a pill): Normal plain, High orange, Critical red
 const UrgencyText = ({ urgency }) => {
@@ -51,7 +57,8 @@ export default function MaterialRequisition() {
   // (the removed Material Planning page) stay reachable by their old link (?kind=prq)
   const kind = listParams.get("kind") === "prq" ? "prq" : "mr";
   // The Low stock list (owner 2026-11-11): what is bought for stock, shown on this page (?view=low), for whoever reads stock
-  const mayLow = hasPermission("stock_read");
+  // The server sends the stock right as inventoryStock_read (rights-map), never stock_read
+  const mayLow = hasPermission("inventoryStock_read");
   const lowOpen = mayLow && listParams.get("view") === "low";
   const [lowCount, setLowCount] = useState(null);
   useEffect(() => {
@@ -66,7 +73,19 @@ export default function MaterialRequisition() {
     next.delete("page");
     setListParams(next, { replace: true });
   };
-  const viewFilter = useMemo(() => MR_VIEWS.find((v) => v.key === activeView)?.filter || {}, [activeView]);
+  // The Status filter (ERPNext's words: Pending, Partially Ordered, Received …), kept in the URL (?word=) like the view
+  const statusWord = MR_STATUS_WORDS.includes(listParams.get("word")) ? listParams.get("word") : "";
+  const viewFilter = useMemo(() => ({
+    ...(MR_VIEWS.find((v) => v.key === activeView)?.filter || {}),
+    ...(statusWord ? { statusWord: { $in: [statusWord] } } : {}),
+  }), [activeView, statusWord]);
+  const changeWord = (word) => {
+    setSelectedRows([]);
+    const next = new URLSearchParams(window.location.search);
+    if (word) next.set("word", word); else next.delete("word");
+    next.delete("page");
+    setListParams(next, { replace: true });
+  };
   const changeView = (view) => {
     setSelectedRows([]);
     const next = new URLSearchParams(window.location.search);
@@ -349,13 +368,18 @@ export default function MaterialRequisition() {
 
       <Box flex="1" minH={0}>
         <ListingLayout
-        key={`${kind}-${activeView || "all"}`}
+        key={`${kind}-${activeView || "all"}-${statusWord}`}
         columns={columns}
         preFilters={viewFilter}
         extraButtons={(
           <HStack spacing={2} flexWrap="wrap">
-          <StatusTabs label="MR status" active={activeView} onChange={changeView}
-            tabs={MR_VIEWS.map((view) => ({ key: view.key, label: view.label, count: kpiStats?.[view.count] }))} />
+          <StatusTabs label="MR status" docType="mr" value={activeView} onChange={changeView}
+            tabs={MR_VIEWS.map((view) => ({ key: view.key, label: view.label, status: view.status, count: kpiStats?.[view.count] }))} />
+          <Select size="xs" h="1.6rem" fontSize="11px" w="160px" value={statusWord} onChange={(e) => changeWord(e.target.value)}
+            aria-label="Status" data-testid="mr-status-word" borderColor={statusWord ? "blue.400" : undefined}>
+            <option value="">Status: any</option>
+            {MR_STATUS_WORDS.map((w) => <option key={w} value={w}>{w}</option>)}
+          </Select>
           {mayLow && (
             <Button size="xs" h="1.6rem" fontSize="11px" variant="outline" borderColor="#DD6B20" color="#DD6B20" data-testid="open-low-stock" onClick={() => openLow(true)}>
               {`Low stock${lowCount !== null ? ` (${lowCount})` : ""}`}
@@ -368,7 +392,7 @@ export default function MaterialRequisition() {
         viewurl="/inventory/material-requisition"
         updateurl="/inventory/material-requisition/edit"
         createurl="/inventory/material-requisition/new"
-        deleteurl={`${serverUrl}/inventory/material-requisition`}
+        deleteurl="/inventory/material-requisition"
         deleteMessage="Are you sure you want to delete this Material Requisition?"
         selectedRows={selectedRows}
         setSelectedRows={setSelectedRows}

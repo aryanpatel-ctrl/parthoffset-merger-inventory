@@ -2,27 +2,40 @@ import { randomUUID } from 'node:crypto';
 import { Injectable } from '@nestjs/common';
 import { and, asc, eq, inArray, sql } from 'drizzle-orm';
 import { alias } from 'drizzle-orm/pg-core';
-import { assertCan, Principal } from '../../core/authz/authz';
+import { assertCan, can, Principal } from '../../core/authz/authz';
+import { userGrants } from '../../core/authz/access.service';
 import { SettingsService } from '../../core/settings/settings.service';
 import { DocumentService } from '../../core/documents/documents.service';
 import { DomainError } from '../../core/domain-error';
 import { Ctx } from '../../db/db.service';
 import { isManufacturingPlace, LOCATION_KINDS, LocationKind } from '../../core/org/location-kinds';
-import { companies, items, materialDocuments, plants, stockBalances, stockBatches, stockMovements, stockPeriodCloses, storageLocations } from '../../db/schema';
+import { assertNotGroup, locationSubtreeSql } from '../../core/org/location-tree';
+import { companies, items, materialDocuments, plants, stockBalances, stockBatches, stockMovements, storageLocations } from '../../db/schema';
 import { ItemsService } from '../masters/items.service';
-import { UNITS, unitOf } from '../masters/domain/units';
+import { unitsOf } from '../masters/unit-views';
 import { BatchRecord, BatchService } from './batch.service';
 import { checkBatchMove, checkDate, isUsableBatch } from './domain/batch-rules';
 import { AGE_STARTERS, MOVEMENT_TYPES, MovementType, movementTypeOf, SpecialStock, specialOf, StockType, stockTypeOf, TRANSFERS } from './domain/movement-types';
 import { roundTo } from '../../common/numbers';
-import { firstDayAfter, openPeriodFrom, postingMoment } from './domain/posting-date';
+import { frozenFrom, frozenWhy, postingMoment } from './domain/posting-date';
 import { localToday } from '../../common/local-dates';
 import { ReservationService, USABLE_KINDS } from './reservation.service';
 import { HoldHistoryService } from './hold-history.service';
 
 export const MATDOC = 'MATDOC';
-/** Setting: how many months before this one stock may still be posted in (0: this month only) */
-export const OPEN_MONTHS_BACK = 'stock.open_months_back';
+/**
+ * Stock Settings (ERPNext: Stock Settings › Stock Frozen Up To, Freeze Stocks Older Than (Days); migration 0229 put the
+ * old open window and the closed stock periods on them): no stock is posted on or before the frozen date, nor on a date
+ * that many days old or older, unless the user holds the right to edit frozen stock
+ */
+export const FROZEN_UPTO = 'stock.stock_frozen_upto';
+export const FROZEN_UPTO_DAYS = 'stock.stock_frozen_upto_days';
+/** ERPNext: Role Allowed to Create/Edit Back-dated Transactions (before the item's last movement in that place) */
+export const BACKDATE_RIGHT = 'stock_backdate';
+/** ERPNext: Role allowed to edit frozen stock */
+export const FROZEN_EDIT_RIGHT = 'stock_frozen_edit';
+/** Who posts: the grants checked by the back-dated and frozen rules (null: the platform itself, e.g. the data move) */
+type Poster = Pick<Principal, 'grants'> | null;
 /** The reason the data move gives the opening stock's material document (src/data-move/steps/stock.ts) */
 export const OPENING_REASON = 'Opening stock: the current app\'s stock at the move';
 
@@ -48,7 +61,23 @@ export interface PostingLine {
   toSpecialRef?: string;
   /** A receipt's or opening stock's batch expiry date (a new batch takes it; a batch that has one must have the same) */
   expiryDate?: string | null;
+  /**
+   * The document line this line posts (ERPNext: voucher_detail_no; SAP: the reservation item an issue is against): kept
+   * on every ledger row it makes (both legs of a transfer), so a document line's figures can be checked against the
+   * ledger. An issue or a return on an MR line names that MR line (SOURCE_MR_LINE)
+   */
+  source?: LineSource;
+  /**
+   * A value-only line (revaluation; ERPNext: a Stock Reconciliation row's valuation rate): the lot's new rate per stock
+   * unit. Its quantity is 0; its value is what brings the lot's value to its stock × this rate
+   */
+  targetRate?: number;
 }
+
+/** A ledger row's source line: its document type (GRN, MI, JWC …; MR for an MR line) and the line's id */
+export interface LineSource { docType: string; lineId: string }
+/** The source type of a movement that issues to or takes back from an MR line (its issued figure follows the ledger) */
+export const SOURCE_MR_LINE = 'MR';
 
 export interface PostingInput {
   lines: PostingLine[];
@@ -62,7 +91,9 @@ export interface PostingInput {
 interface Lot { storageLocationId: string; itemId: string; batch: string; stockType: StockType; specialStock: SpecialStock; specialRef: string }
 interface Leg {
   at: string; itemName: string; lot: Lot; plantId: string; usable: boolean; quantity: number; value: number | null; entryQuantity: number; entryUom: string; movementType: string;
-  reversalOf?: string; pairWith?: number; rateForEmptyLot?: number; expiryDate?: string | null;
+  reversalOf?: string; pairWith?: number; rateForEmptyLot?: number; expiryDate?: string | null; source?: LineSource | null;
+  /** A value-only leg's new rate per stock unit (revaluation) */
+  targetRate?: number;
   /** An in leg's age: a transfer's (worked out at posting), an out leg's reversal (the age it left with); null: its own */
   agedFrom?: Date | null;
 }
@@ -104,6 +135,15 @@ const keptAge = (since: Date | null, batchSince: Date | null, sameBatch: boolean
   return since ?? moment;
 };
 const lotKey = (l: Lot) => `${l.storageLocationId}|${l.itemId}|${l.batch}|${l.stockType}|${l.specialStock}|${l.specialRef}`;
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+/** A line's source, checked (a document's code and a line id), or none */
+const sourceOf = (s: LineSource | undefined, at: string): LineSource | null => {
+  if (!s) return null;
+  if (!(typeof s.docType === 'string' && /^[A-Z][A-Z0-9_]{0,19}$/.test(s.docType) && typeof s.lineId === 'string' && UUID_RE.test(s.lineId))) {
+    throw new DomainError(`${at}: its source line is not a document line (a document type and a line id)`, 422);
+  }
+  return { docType: s.docType, lineId: s.lineId };
+};
 /** How a lot reads in a message: its location, batch, stock type and owner */
 const lotWords = (name: string, l: Lot) => `${name}${l.batch ? `, batch ${l.batch}` : ''}${l.stockType !== 'unrestricted' ? ` (${l.stockType})` : ''}${l.specialStock ? ` (${l.specialStock} stock)` : ''}`;
 const MONEY = 4;
@@ -129,18 +169,40 @@ export class StockLedgerService {
     private readonly holds: HoldHistoryService,
   ) {}
 
-  /**
-   * The first day stock may be posted on in a company: its open periods are this month and the `stock.open_months_back`
-   * months before it (default 1, SAP's current and previous period)
-   */
-  async openFrom(ctx: Ctx, companyId: string): Promise<string> {
+  /** Who is posting: the actor given, else the signed-in user of the transaction (none: the platform itself) */
+  private async posterOf(ctx: Ctx, actor?: Principal): Promise<Poster> {
+    if (actor) return actor;
+    return ctx.userId ? { grants: await userGrants(ctx.tx, ctx.userId) } : null;
+  }
+
+  /** A company's Stock Settings for frozen stock: the frozen date, the days, and its local today */
+  async frozenOf(ctx: Ctx, companyId: string) {
     const [company] = await ctx.tx.select({ timeZone: companies.timeZone }).from(companies).where(eq(companies.id, companyId));
-    const { value } = await this.settings.get<number>(ctx, OPEN_MONTHS_BACK, { companyId });
-    const window = openPeriodFrom(localToday(company.timeZone), value);
-    // A closed period stays closed whatever the window allows (SAP: MMPV); the later of the two
-    const [closed] = await ctx.tx.select({ through: stockPeriodCloses.closedThrough }).from(stockPeriodCloses).where(eq(stockPeriodCloses.companyId, companyId)).limit(1);
-    const afterClose = closed ? firstDayAfter(closed.through) : null;
-    return afterClose && afterClose > window ? afterClose : window;
+    if (!company) throw new DomainError('Company not found', 404);
+    const upto = (await this.settings.get<string | null>(ctx, FROZEN_UPTO, { companyId })).value ?? null;
+    const days = Number((await this.settings.get<number>(ctx, FROZEN_UPTO_DAYS, { companyId })).value ?? 0);
+    const today = localToday(company.timeZone);
+    return { upto, days, today, timeZone: company.timeZone, ...frozenFrom(today, upto, days) };
+  }
+
+  /**
+   * ERPNext's check_stock_frozen_date: a posting date on or before Stock Frozen Up To, or Freeze Stocks Older Than (Days)
+   * old, is refused unless the poster holds the right to edit frozen stock (stock_frozen_edit) at every plant it posts
+   * at. A date in the future is refused as before. Used by the ledger and by the forms that take a posting date
+   */
+  async checkPostingDate(ctx: Ctx, org: { companyId: string; plantIds?: (string | null)[] }, date: string | null | undefined, actor?: Principal): Promise<string> {
+    const f = await this.frozenOf(ctx, org.companyId);
+    const { postingDate } = postingMoment(date || undefined, f.timeZone);
+    const why = frozenWhy(postingDate, f);
+    if (why) {
+      const who = await this.posterOf(ctx, actor);
+      const plants = org.plantIds?.length ? org.plantIds : [null];
+      // The platform itself (no user: a scheduled job) holds no right: frozen stock is frozen for it too
+      if (!who || !plants.every((plantId) => can(who, FROZEN_EDIT_RIGHT, { companyId: org.companyId, plantId }))) {
+        throw new DomainError(`${why}. Only a user with the right to edit frozen stock (${FROZEN_EDIT_RIGHT}) may post on ${postingDate}`, 422);
+      }
+    }
+    return postingDate;
   }
 
   /**
@@ -159,6 +221,7 @@ export class StockLedgerService {
       if (done) return this.get(ctx, done.id);
     }
     // A direct posting (POST admin/stock/postings; SAP: MIGO without a reference) belongs to no document: it can't claim one
+    if (options.direct && Array.isArray(input.lines) && input.lines.some((l) => l?.source)) throw new DomainError('A direct stock posting is not linked to a document line: post it from that document instead', 422);
     if (options.direct && input.reference) throw new DomainError('A direct stock posting is not linked to a document: post it from that document instead', 422);
     if (!Array.isArray(input.lines) || input.lines.length === 0) throw new DomainError('A stock posting needs at least one line', 422);
     if (input.lines.length > 500) throw new DomainError('A stock posting has at most 500 lines', 422);
@@ -170,12 +233,30 @@ export class StockLedgerService {
       const at = `Line ${i + 1}`;
       const mt = movementTypeOf(line.movementType);
       if (mt.fromDocument && !options.fromDocument) throw new DomainError(`${at}: ${/^[aeiou]/i.test(mt.label) ? 'an' : 'a'} ${mt.label.toLowerCase()} is posted from its document, not directly`, 422);
+      // A direct posting (no document) only for what has no document of its own (ERPNext: every stock change is a
+      // Stock Entry): opening stock and write-offs go through a stock adjustment and its approval, an issue through its MR
+      if (options.direct && !mt.direct) throw new DomainError(`${at}: ${mt.label.toLowerCase()} is not posted directly: ${mt.postedBy ?? 'post it from its document'}`, 422);
+      if (mt.direction === 'value') {
+        // A value-only line: no quantity, the lot's new rate
+        const item = await this.items.get(ctx, line.itemId);
+        const loc = await this.location(ctx, line.storageLocationId, at);
+        companyId = companyId ?? loc.companyId;
+        if (loc.companyId !== companyId) throw new DomainError(`${at}: one material document is for one company`, 422);
+        const targetRate = Number(line.targetRate);
+        if (!(line.targetRate !== undefined && line.targetRate !== null && Number.isFinite(targetRate) && targetRate >= 0)) throw new DomainError(`${at}: give the new valuation rate (0 or more)`, 422);
+        const lot: Lot = { storageLocationId: loc.id, itemId: item.id, batch: (line.batch || '').trim(), stockType: stockTypeOf(line.stockType), ...specialOf(line.specialStock, line.specialRef) };
+        placeAllowed(loc, mt, at, 'to', lot.specialStock);
+        plantsUsed.add(loc.plantId);
+        if (options.actor) assertCan(options.actor, 'stock_post', { companyId: loc.companyId, plantId: loc.plantId }, 'post stock');
+        legs.push({ at, itemName: item.name, lot, plantId: loc.plantId, usable: isUsable(loc.kind, lot), quantity: 0, value: null, entryQuantity: 0, entryUom: item.stockUom, movementType: line.movementType, source: sourceOf(line.source, at), targetRate });
+        continue;
+      }
       if (!(typeof line.quantity === 'number' && Number.isFinite(line.quantity) && line.quantity > 0)) throw new DomainError(`${at}: the quantity must be more than 0`, 422);
       const item = await this.items.get(ctx, line.itemId);
       if (mt.direction === 'in' && mt.needsRate && item.status !== 1) throw new DomainError(`${at}: ${item.name} is inactive and can't be received`, 422);
-      const uom = unitOf(line.uom || item.stockUom);
-      const decimals = UNITS[item.stockUom].decimals;
-      const qty = roundTo(await this.items.toStockUnits(ctx, item.id, line.quantity, uom), decimals);
+      const units = await unitsOf(ctx);
+      const uom = units.of(line.uom || item.stockUom);
+      const qty = units.round(await this.items.toStockUnits(ctx, item.id, line.quantity, uom), item.stockUom);
       if (qty <= 0) throw new DomainError(`${at}: ${line.quantity} ${uom} is less than one ${item.stockUom}`, 422);
       const from = await this.location(ctx, line.storageLocationId, at);
       companyId = companyId ?? from.companyId;
@@ -198,11 +279,14 @@ export class StockLedgerService {
       if (options.actor) assertCan(options.actor, 'stock_post', { companyId: from.companyId, plantId: from.plantId }, 'post stock');
       const rate = line.rate === undefined || line.rate === null ? undefined : Number(line.rate);
       if (rate !== undefined && !(Number.isFinite(rate) && rate >= 0)) throw new DomainError(`${at}: the rate must be 0 or more`, 422);
-      const base = { at, itemName: item.name, entryQuantity: line.quantity, entryUom: uom, movementType: line.movementType };
+      const base = { at, itemName: item.name, entryQuantity: line.quantity, entryUom: uom, movementType: line.movementType, source: sourceOf(line.source, at) };
 
       if (mt.direction === 'in') {
         if (mt.needsRate && rate === undefined) throw new DomainError(`${at}: a ${mt.label.toLowerCase()} needs its rate`, 422);
-        legs.push({ ...base, lot, plantId: from.plantId, usable: isUsable(from.kind, lot), quantity: qty, value: mt.needsRate ? roundTo(line.quantity * (rate as number), MONEY) : null, rateForEmptyLot: rate === undefined ? undefined : (rate * line.quantity) / qty, expiryDate });
+        // A rate given values a Material Receipt's line (ERPNext: its basic rate); none: the lot's own rate
+        // (a Repack's finished row rated by hand too: ERPNext's set_basic_rate_manually, it takes no share of the cost)
+        const valued = mt.needsRate || ((mt.rateOptional || mt.repackFinished) && rate !== undefined);
+        legs.push({ ...base, lot, plantId: from.plantId, usable: isUsable(from.kind, lot), quantity: qty, value: valued ? roundTo(line.quantity * (rate as number), MONEY) : null, rateForEmptyLot: rate === undefined ? undefined : (rate * line.quantity) / qty, expiryDate });
       } else if (mt.direction === 'out') {
         legs.push({ ...base, lot, plantId: from.plantId, usable: isUsable(from.kind, lot), quantity: -qty, value: null, entryQuantity: -line.quantity });
       } else {
@@ -222,11 +306,14 @@ export class StockLedgerService {
     }
 
     const [company] = await ctx.tx.select({ timeZone: companies.timeZone }).from(companies).where(eq(companies.id, companyId as string));
-    const { postingDate, moment } = postingMoment(input.postingDate, company.timeZone, new Date(), await this.openFrom(ctx, companyId as string));
+    const who = await this.posterOf(ctx, options.actor);
+    // Stock Settings: no posting in frozen stock without its right (ERPNext: check_stock_frozen_date)
+    await this.checkPostingDate(ctx, { companyId: companyId as string, plantIds: [...plantsUsed] }, input.postingDate, options.actor);
+    const { postingDate, moment } = postingMoment(input.postingDate, company.timeZone, new Date());
     const localDay = localToday(company.timeZone);
     const doc = await this.write(ctx, {
       legs, companyId: companyId as string, plantId: plantsUsed.size === 1 ? [...plantsUsed][0] : null, postingDate, moment, today: postingDate === localDay, localDay, checkBatches: true, input, forMrLineId: options.forMrLineId, forMrLineIds: options.forMrLineIds,
-      physicalLoss: options.physicalLoss,
+      physicalLoss: options.physicalLoss, who,
     });
     const moved = { itemIds: [...new Set(legs.map((l) => l.lot.itemId))], locationIds: [...new Set(legs.map((l) => l.lot.storageLocationId))], plantIds: [...plantsUsed] };
     for (const h of this.postedHandlers) await h(ctx, moved);
@@ -273,6 +360,8 @@ export class StockLedgerService {
         at: `Line ${m.lineNo}`, itemName: '',
         lot: { storageLocationId: m.storageLocationId, itemId: m.itemId, batch: m.batch, stockType: m.stockType as StockType, specialStock: m.specialStock as SpecialStock, specialRef: m.specialRef },
         plantId: m.plantId, usable: isUsable(kinds.get(m.storageLocationId) as string, { stockType: m.stockType, specialStock: m.specialStock }), quantity: -m.quantity, value: -m.value, entryQuantity: -m.entryQuantity, entryUom: m.entryUom, movementType: m.movementType, reversalOf: m.id,
+        // A reversal undoes the same document line
+        source: m.sourceLineId && m.sourceDocType ? { docType: m.sourceDocType, lineId: m.sourceLineId } : null,
       };
     };
     const legs: Leg[] = [];
@@ -322,10 +411,12 @@ export class StockLedgerService {
   }
 
   private async location(ctx: Ctx, id: string, at: string) {
-    const [loc] = await ctx.tx.select({ id: storageLocations.id, name: storageLocations.name, kind: storageLocations.kind, status: storageLocations.status, plantId: plants.id, companyId: plants.companyId })
+    const [loc] = await ctx.tx.select({ id: storageLocations.id, name: storageLocations.name, kind: storageLocations.kind, status: storageLocations.status, isGroup: storageLocations.isGroup, plantId: plants.id, companyId: plants.companyId })
       .from(storageLocations).innerJoin(plants, eq(plants.id, storageLocations.plantId)).where(eq(storageLocations.id, id)).limit(1);
     if (!loc) throw new DomainError(`${at}: storage location not found`, 404);
     if (loc.status !== 1) throw new DomainError(`${at}: storage location ${loc.name} is not active`, 422);
+    // Racks and bins (migration 0218): stock is posted only to the lowest level, never to a group (the database refuses it too)
+    assertNotGroup(loc, at);
     return loc;
   }
 
@@ -356,35 +447,70 @@ export class StockLedgerService {
     return recordOf;
   }
 
-  /** Lock the lots (fixed order), check and value every leg, then write the document, its lines and the balances */
-  private async write(ctx: Ctx, w: { legs: Leg[]; companyId: string; plantId: string | null; postingDate: string; moment: Date; today: boolean; localDay: string; checkBatches: boolean; input: PostingInput; reversalOf?: string; forMrLineId?: string; forMrLineIds?: string[]; receiptReversal?: boolean; physicalLoss?: boolean }) {
+  /**
+   * Lock the lots (fixed order), check and value every leg, then write the document and its lines. The balances follow
+   * the lines in the database (migration 0199: a trigger adds each line to its lot's balance, as ERPNext's Bin follows
+   * the Stock Ledger Entry); the app's role can't write a balance itself
+   */
+  private async write(ctx: Ctx, w: { legs: Leg[]; companyId: string; plantId: string | null; postingDate: string; moment: Date; today: boolean; localDay: string; checkBatches: boolean; input: PostingInput; reversalOf?: string; forMrLineId?: string; forMrLineIds?: string[]; receiptReversal?: boolean; physicalLoss?: boolean; who?: Poster }) {
     // The hold locks before the batches' (a retest takes them in that order too: owner 2026-11-17, hold history)
     await this.touchHolds(ctx, w);
     const recordOf = await this.applyBatches(ctx, w);
     const lots = new Map(w.legs.map((l) => [lotKey(l.lot), l]));
     const balance = new Map<string, { quantity: number; value: number }>();
     for (const key of [...lots.keys()].sort()) {
-      const { lot, plantId } = lots.get(key) as Leg;
-      await ctx.tx.execute(sql`
-        insert into stock_balances (tenant_id, storage_location_id, item_id, batch, stock_type, special_stock, special_ref, plant_id, company_id)
-        values (${ctx.tenantId}, ${lot.storageLocationId}, ${lot.itemId}, ${lot.batch}, ${lot.stockType}, ${lot.specialStock}, ${lot.specialRef}, ${plantId}, ${w.companyId})
-        on conflict do nothing`);
+      const { lot } = lots.get(key) as Leg;
+      // One posting per lot at a time (a lot that has no balance row yet too): held to the end of the transaction, so
+      // the next posting of the lot reads this one's lines and balance once it is committed
+      await ctx.tx.execute(sql`select pg_advisory_xact_lock(hashtextextended(${`stock-lot|${ctx.tenantId}|${key}`}, 0))`);
       const res = await ctx.tx.execute<{ quantity: string; value: string }>(sql`
         select quantity, value from stock_balances
         where storage_location_id = ${lot.storageLocationId} and item_id = ${lot.itemId} and batch = ${lot.batch} and stock_type = ${lot.stockType}
-          and special_stock = ${lot.specialStock} and special_ref = ${lot.specialRef}
-        for update`);
-      balance.set(key, { quantity: Number(res.rows[0].quantity), value: Number(res.rows[0].value) });
+          and special_stock = ${lot.specialStock} and special_ref = ${lot.specialRef}`);
+      balance.set(key, { quantity: Number(res.rows[0]?.quantity ?? 0), value: Number(res.rows[0]?.value ?? 0) });
     }
     // A posting dated today is placed when it holds its lots, not when it was asked for: one that waited behind
     // another comes after it in the ledger (else it would look back-dated against the one that went first)
     if (w.today) w.moment = new Date();
+    if (!w.today && !w.reversalOf && w.who) await this.assertBackdateAllowed(ctx, w.who, w.companyId, w.legs, w.moment);
     await this.ageMoves(ctx, w.companyId, w.legs, w.moment);
+
+    // A Repack (ERPNext: set_basic_rate): its finished rows share what the consumed rows took out, less the other
+    // targets' value and the finished rows rated by hand, by their stock quantity (the last takes the rest: no residue)
+    const finished = w.legs.filter((l) => MOVEMENT_TYPES[l.movementType]?.repackFinished && l.value === null);
+    const finishedQty = roundTo(finished.reduce((t, l) => t + l.quantity, 0), 3);
+    let shared: number | null = null;
+    let sharedQty = 0;
 
     const pending = new Map<string, number>();
     for (const leg of w.legs) {
       const key = lotKey(leg.lot);
       const now = balance.get(key) as { quantity: number; value: number };
+      if (MOVEMENT_TYPES[leg.movementType]?.direction === 'value' && leg.reversalOf) {
+        // A value change reversed: the value it moved goes back (never below nothing)
+        if (roundTo(now.quantity, 3) <= 0 || roundTo(now.value + (leg.value as number), MONEY) < 0) throw new DomainError(`${leg.at}: the lot's value would go below 0: its stock has been used since`, 409);
+        now.value = roundTo(now.value + (leg.value as number), MONEY);
+        continue;
+      }
+      if (MOVEMENT_TYPES[leg.movementType]?.direction === 'value') {
+        // A new valuation rate on the stock the lot holds (after this posting's earlier lines on it)
+        if (roundTo(now.quantity, 3) <= 0) throw new DomainError(`${leg.at}: ${leg.itemName || 'the item'} has no stock in this lot to take a new valuation rate`, 409);
+        const target = roundTo(now.quantity * (leg.targetRate as number), MONEY);
+        leg.value = roundTo(target - now.value, MONEY);
+        now.value = target;
+        continue;
+      }
+      if (MOVEMENT_TYPES[leg.movementType]?.repackFinished && leg.value === null) {
+        if (shared === null) {
+          const consumed = -w.legs.filter((l) => l.movementType === 'repack_out').reduce((t, l) => t + (l.value as number), 0);
+          const others = w.legs.filter((l) => l.quantity > 0 && l !== leg && !finished.includes(l) && l.movementType !== 'repack_out').reduce((t, l) => t + (l.value ?? 0), 0);
+          shared = roundTo(consumed - others, MONEY);
+          if (shared < 0) throw new DomainError(`The other items made and the rows rated by hand are worth more (${roundTo(others, 2)}) than what the repack consumed (${roundTo(consumed, 2)}): lower their rates`, 422);
+        }
+        const last = leg === finished[finished.length - 1];
+        leg.value = last ? roundTo(shared - sharedQty, MONEY) : roundTo((shared * leg.quantity) / finishedQty, MONEY);
+        sharedQty = roundTo(sharedQty + leg.value, MONEY);
+      }
       // A quantity-only movement (a count at receipt) and its reversal never move value: the lot's value is spread over
       // its new quantity; it may not take a lot's last stock (the value would stay with nothing)
       const quantityOnly = MOVEMENT_TYPES[leg.movementType]?.quantityOnly === true;
@@ -433,15 +559,8 @@ export class StockLedgerService {
       plantId: leg.plantId, companyId: w.companyId, batch: leg.lot.batch, stockType: leg.lot.stockType, specialStock: leg.lot.specialStock, specialRef: leg.lot.specialRef,
       quantity: String(leg.quantity), value: String(leg.value),
       entryQuantity: String(leg.entryQuantity), entryUom: leg.entryUom, moment: w.moment, reversalOf: leg.reversalOf ?? null, expiryDate: recordOf(leg.lot)?.state.expiryDate ?? null,
-      agedFrom: leg.agedFrom ?? null,
+      agedFrom: leg.agedFrom ?? null, sourceDocType: leg.source?.docType ?? null, sourceLineId: leg.source?.lineId ?? null,
     })));
-    for (const [key, b] of balance) {
-      const { lot } = lots.get(key) as Leg;
-      await ctx.tx.update(stockBalances).set({ quantity: String(b.quantity), value: String(b.value), updatedAt: new Date() }).where(and(
-        eq(stockBalances.storageLocationId, lot.storageLocationId), eq(stockBalances.itemId, lot.itemId), eq(stockBalances.batch, lot.batch), eq(stockBalances.stockType, lot.stockType),
-        eq(stockBalances.specialStock, lot.specialStock), eq(stockBalances.specialRef, lot.specialRef),
-      ));
-    }
     return { ...(await this.get(ctx, id)), number: registered.label };
   }
 
@@ -546,6 +665,30 @@ export class StockLedgerService {
     }
   }
 
+  /**
+   * ERPNext's validate_with_last_transaction_posting_time: a posting dated before the item's last movement in a storage
+   * location (a back-dated one) needs the right Role Allowed to Create/Edit Back-dated Transactions (stock_backdate) at
+   * that plant. Posting dated today is never back-dated
+   */
+  private async assertBackdateAllowed(ctx: Ctx, who: NonNullable<Poster>, companyId: string, legs: Leg[], moment: Date) {
+    const seen = new Set<string>();
+    for (const leg of legs) {
+      const key = `${leg.lot.itemId}|${leg.lot.storageLocationId}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      if (can(who, BACKDATE_RIGHT, { companyId, plantId: leg.plantId })) continue;
+      const res = await ctx.tx.execute<{ last: Date | string | null }>(sql`
+        select max(moment) as last from stock_movements where item_id = ${leg.lot.itemId} and storage_location_id = ${leg.lot.storageLocationId} and moment > ${moment}`);
+      const last = res.rows[0]?.last;
+      if (!last) continue;
+      const [loc] = await ctx.tx.select({ name: storageLocations.name, timeZone: companies.timeZone }).from(storageLocations)
+        .innerJoin(plants, eq(plants.id, storageLocations.plantId)).innerJoin(companies, eq(companies.id, plants.companyId)).where(eq(storageLocations.id, leg.lot.storageLocationId));
+      const [item] = await ctx.tx.select({ name: items.name }).from(items).where(eq(items.id, leg.lot.itemId));
+      const on = localToday(loc.timeZone, new Date(last));
+      throw new DomainError(`The last stock transaction of ${item.name} in ${loc.name} was on ${on}: you are not allowed to make stock transactions for it before then (a back-dated transaction needs the right ${BACKDATE_RIGHT}, Stock Settings › Role Allowed to Create/Edit Back-dated Transactions)`, 403);
+    }
+  }
+
   async get(ctx: Ctx, materialDocId: string) {
     const [head] = await ctx.tx.select().from(materialDocuments).where(eq(materialDocuments.id, materialDocId)).limit(1);
     if (!head) throw new DomainError('Material document not found', 404);
@@ -557,7 +700,7 @@ export class StockLedgerService {
       movements: lines.map((m) => ({
         id: m.id, lineNo: m.lineNo, movementType: m.movementType, itemId: m.itemId, storageLocationId: m.storageLocationId, plantId: m.plantId,
         batch: m.batch, stockType: m.stockType, specialStock: m.specialStock, specialRef: m.specialRef, quantity: Number(m.quantity), value: Number(m.value), entryQuantity: Number(m.entryQuantity), entryUom: m.entryUom,
-        expiryDate: m.expiryDate, agedFrom: m.agedFrom,
+        expiryDate: m.expiryDate, agedFrom: m.agedFrom, sourceDocType: m.sourceDocType, sourceLineId: m.sourceLineId,
       })),
     };
   }
@@ -586,7 +729,8 @@ export class StockLedgerService {
         filter.itemId ? eq(stockBalances.itemId, filter.itemId) : undefined,
         filter.itemIds ? inArray(stockBalances.itemId, filter.itemIds) : undefined,
         filter.plantId ? eq(stockBalances.plantId, filter.plantId) : undefined,
-        filter.storageLocationId ? eq(stockBalances.storageLocationId, filter.storageLocationId) : undefined,
+        // A group's balances are its racks' and bins' (a bin: only its own)
+        filter.storageLocationId ? sql`${stockBalances.storageLocationId} in ${locationSubtreeSql([filter.storageLocationId])}` : undefined,
         filter.stockType ? eq(stockBalances.stockType, stockTypeOf(filter.stockType)) : undefined,
         filter.freeOnly ? eq(stockBalances.specialStock, '') : undefined,
         scope ? sql`(${scope.companyIds.length ? sql`${stockBalances.companyId} in ${scope.companyIds}` : sql`false`} or ${scope.plantIds.length ? sql`${stockBalances.plantId} in ${scope.plantIds}` : sql`false`})` : undefined,

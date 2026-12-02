@@ -2,17 +2,15 @@
 
 import { useMayEditCompleted } from "../../../../shared/roleRules";
 import { Helmet } from "react-helmet";
-import { salesOrderBookingService, laminationService, bindingService, pestingService, inkAndChemicalService } from "../../../../api/services";
+import { salesOrderBookingService, laminationService } from "../../../../api/services";
 import { useFormState } from "../../../../hooks/useFormState.jsx";
 import { useFormData } from "../../../../hooks/useFormData";
 import { useFormSubmit } from "../../../../hooks/useFormSubmit";
 import React, { useState, useMemo, useEffect, useCallback, useRef } from "react";
 import { useMultipleDropdowns } from "../../../../hooks/useDropdownData";
+import { useRemoteSearch } from "../../../../hooks/useRemoteSearch";
 import useReasons from "../../../../hooks/useReasons";
 import useOptionNames from "../../../../hooks/useOptionNames";
-import { useUser } from "../../../../Admin/context/UserContext";
-import { useSearchParams } from "react-router-dom";
-import { apiClient } from "../../../../api";
 import UpdateQuantityModal from "./components/UpdateQuantityModal";
 import { savedProcessSide } from "../../utils/processSide";
 import OrderIncreasePanel from "../../../inventory/components/OrderIncreasePanel";
@@ -69,11 +67,10 @@ import SobApprovalPanel from "./components/SobApprovalPanel";
 import OtherProcesses from "./components/OtherProcesses";
 import CustomButton from "../../../../shared/components/forms/CustomButton";
 import CustomModal from "../../../../shared/components/modals/CustomModel";
-import StatusSelect from "../../../../Admin/components/StatusSelect";
 import CustomMultiSelect from "../../../../shared/components/forms/CustomMultiSelect";
-import CustomInkAndChemical from "../../../../shared/components/modals/CustomInkAndChemical";
+import InkAndChemicalFormModal from "../../../master/pages/InkAndChemical/InkAndChemicalFormModal";
 import _ from "../../../../utils/lodashLite";
-import { formatToMonthYear, toDDMMYYYY } from "../../../../utils/dateUtils";
+import { toDDMMYYYY } from "../../../../utils/dateUtils";
 import { formatDateTimeWithSecondsForDisplay } from "../../../../utils/dateHelpers";
 
 // Helper function - defined outside component to avoid hoisting issues
@@ -125,15 +122,11 @@ const getLaminationName = (value, laminations = []) => {
 const hasLaminationParent = (values, laminations = []) =>
   toArray(values).some((value) => isParentLaminationName(getLaminationName(value, laminations), laminations));
 
-const hasLaminationDependent = (values, laminations = []) =>
-  toArray(values).some((value) => isDependentLaminationName(getLaminationName(value, laminations), laminations));
-
-const cleanLaminationSelection = (values, laminations = []) => {
+const cleanLaminationSelection = (values) => {
   const list = toArray(values);
   return [...new Set(list)];
 };
 export default function SalesOrderBookingUpdateForm({ id: propId, isReadOnly = false, onClose }) {
-  const { user } = useUser();
   const [isQtyModalOpen, setIsQtyModalOpen] = useState(false);
 
   // Owner 2026-11-21: a completed document is changed by who holds completedOrder_edit (never a role's name)
@@ -174,11 +167,10 @@ export default function SalesOrderBookingUpdateForm({ id: propId, isReadOnly = f
     coatings: { endpoint: "/coating", params: { status: "all", limit: 500 } },
     laminations: { endpoint: "/lamination", params: { status: "all", limit: 500 } },
     orderModes: { endpoint: "/order-mode", params: { status: "all", limit: 500 } },
-    clients: { endpoint: "/client", params: { status: "all", limit: 10000 } },
-    products: { endpoint: "/product", params: { status: "all", limit: 5000 } },
+    // The client and product are the order's (shown, not chosen here: their names come with the SOB); the inks are
+    // searched on the server as typed (useRemoteSearch below), never the whole list
     rawPaperTypes: { endpoint: "/paper-type", params: { status: "all", limit: 1000 } },
     rawCategories: { endpoint: "/category/all", params: { status: "all", limit: 500 } },
-    inkAndChemicals: { endpoint: "/ink-and-chemical", params: { status: "all", limit: 50000 } },
     bindings: { endpoint: "/binding", params: { status: "all", limit: 500 } },
     // Owner 2026-11-21: every choice of the Process Selection from its master (Master › Process Options)
     pestings: { endpoint: "/pesting", params: { status: "all", limit: 500 } },
@@ -189,11 +181,8 @@ export default function SalesOrderBookingUpdateForm({ id: propId, isReadOnly = f
     coatings = [],
     laminations = [],
     orderModes = [],
-    clients = [],
-    products = [],
     rawPaperTypes = [],
     rawCategories = [],
-    inkAndChemicals = [],
     bindings = [],
     pestings = [],
     embossTypes = [],
@@ -235,7 +224,6 @@ export default function SalesOrderBookingUpdateForm({ id: propId, isReadOnly = f
   }, [rawCategories]);
 
   const [isLaminationOpen, setIsLaminationOpen] = useState(false);
-  const [isPestingOpen, setIsPestingOpen] = useState(false);
   const [salesOrderBooking, setSalesOrderBooking] = useState({
     status: "1",
     clientLabel: "",
@@ -247,7 +235,6 @@ export default function SalesOrderBookingUpdateForm({ id: propId, isReadOnly = f
     foilsBackSideDetails: [],
   });
 
-  const isEmbossChecked = salesOrderBooking.emboss && salesOrderBooking.emboss !== "no" && salesOrderBooking.emboss !== "";
 
   const getEmbossTypes = (embossVal) => {
     if (!embossVal || embossVal === "yes" || embossVal === "no") return [];
@@ -303,15 +290,13 @@ export default function SalesOrderBookingUpdateForm({ id: propId, isReadOnly = f
   }, [allPaperTypes, selectedCategoryObj]);
 
   const [isInkAndChemicalOpen, setIsInkAndChemicalOpen] = useState(false);
-  const [isBindingOpen, setIsBindingOpen] = useState(false);
   const [isProcessSideModalOpen, setIsProcessSideModalOpen] = useState(false);
   const [processSideError, setProcessSideError] = useState("");
   const [isProcessSelectionOpen, setIsProcessSelectionOpen] = useState(false);
   const [initialSalesOrderBooking, setInitialSalesOrderBooking] = useState(null);
   const [dimensions, setDimensions] = useState({ length: "", width: "", height: "" });
-  const [frontCoatingLabels, setFrontCoatingLabels] = useState([]);
-  const [backCoatingLabels, setBackCoatingLabels] = useState([]);
-  const [inkAndChemicalsState, setInkAndChemicalsState] = useState([]);
+  // The inks: searched on the server as typed (3,000+ of them), plus the SOB's own (they come with it) and one just added
+  const { found: inkAndChemicalsState, search: searchInks, remember: rememberInks } = useRemoteSearch("/ink-and-chemical/dropdown");
   const [laminationsState, setLaminationsState] = useState([]);
   const processSelectionBtnRef = useRef(null);
 
@@ -331,7 +316,6 @@ export default function SalesOrderBookingUpdateForm({ id: propId, isReadOnly = f
   const [savedSobStatus, setSavedSobStatus] = useState("");
   const savedComplete = ["complete", "completed", "done"].includes(String(savedSobStatus || "").toLowerCase().trim());
   useEffect(() => { if (pendingProcessReasonInfo?.reasonText && !changeReason) setChangeReason(pendingProcessReasonInfo.reasonText); }, [pendingProcessReasonInfo]); // eslint-disable-line react-hooks/exhaustive-deps
-  const [previousProcessSnapshot, setPreviousProcessSnapshot] = useState([]);
   const [expandedLogIndexes, setExpandedLogIndexes] = useState({});
 
   const toggleLogExpand = (idx) => {
@@ -340,155 +324,6 @@ export default function SalesOrderBookingUpdateForm({ id: propId, isReadOnly = f
       [idx]: !prev[idx]
     }));
   };
-
-  const extractProcessSummary = useCallback((sob) => {
-    if (!sob) return [];
-    const list = [];
-
-    const isValActive = (val) => {
-      if (val === null || val === undefined) return false;
-      const str = String(val).trim().toLowerCase();
-      return str !== "" && str !== "no" && str !== "false" && str !== "none" && str !== "null" && str !== "undefined" && str !== "0";
-    };
-
-    const resolvePantoneNames = (pantoneIds = []) => {
-      return (pantoneIds || []).map(id => {
-        if (typeof id === "object" && id !== null) return id.materialName || id.PANTONENAME || "";
-        const found = (inkAndChemicalsState || inkAndChemicals || []).find(item => String(item._id) === String(id));
-        return found ? (found.materialName || found.PANTONENAME || "Unknown") : "";
-      }).filter(Boolean);
-    };
-
-    // 1. Printing Colors (Front & Back)
-    if (sob.printingFrontSide?.colors) {
-      const c = sob.printingFrontSide.colors;
-      const colors = [];
-      if (c.c) colors.push("C");
-      if (c.m) colors.push("M");
-      if (c.y) colors.push("Y");
-      if (c.k) colors.push("K");
-      if (c.pantone) {
-        colors.push("Pantone");
-        const pNames = resolvePantoneNames(sob.printingFrontSide?.pantoneInkCodes);
-        if (pNames.length > 0) colors.push(`Inks (${pNames.join(", ")})`);
-      }
-      if (colors.length > 0) {
-        list.push(`Front Printing: ${colors.join(", ")}`);
-      }
-    }
-
-    if (sob.printingBackSide?.colors) {
-      const c = sob.printingBackSide.colors;
-      const colors = [];
-      if (c.c) colors.push("C");
-      if (c.m) colors.push("M");
-      if (c.y) colors.push("Y");
-      if (c.k) colors.push("K");
-      if (c.pantone) {
-        colors.push("Pantone");
-        const pNames = resolvePantoneNames(sob.printingBackSide?.pantoneInkCodes);
-        if (pNames.length > 0) colors.push(`Inks (${pNames.join(", ")})`);
-      }
-      if (colors.length > 0) {
-        list.push(`Back Printing: ${colors.join(", ")}`);
-      }
-    }
-
-    // 2. Coating (Front & Back)
-    const resolveCoatingName = (c) => {
-      if (!c) return "";
-      if (typeof c === "object" && c !== null) return c.name || c.label || c.title || "";
-      const strId = String(c).trim();
-      const allCoatings = Array.isArray(coatings) && coatings.length > 0 ? coatings : (dropdowns?.coatings || []);
-      const found = allCoatings.find(item => String(item._id || item.value || item.id) === strId);
-      return found ? (found.name || found.label || found.title) : (strId.length < 20 ? strId : "");
-    };
-
-    const resolveCoatingList = (val) => {
-      const arr = Array.isArray(val) ? val : (isValActive(val) ? [val] : []);
-      return arr.map(resolveCoatingName).filter(isValActive);
-    };
-
-    const frontCoatings = resolveCoatingList(sob.frontCoating);
-    if (frontCoatings.length > 0) list.push(`Front Coating: ${frontCoatings.join(", ")}`);
-
-    const backCoatings = resolveCoatingList(sob.backCoating);
-    if (backCoatings.length > 0) list.push(`Back Coating: ${backCoatings.join(", ")}`);
-
-    // 3. Lamination (Front & Back)
-    const resolveLamName = (l) => {
-      if (!l) return "";
-      if (typeof l === "object" && l !== null) return l.name || l.label || l.title || "";
-      const strId = String(l).trim();
-      const name = getLaminationName(strId, laminationsState || laminations);
-      return name || (strId.length < 20 ? strId : "");
-    };
-
-    const resolveLamList = (val) => {
-      const arr = Array.isArray(val) ? val : (isValActive(val) ? [val] : []);
-      return arr.map(resolveLamName).filter(isValActive);
-    };
-
-    const frontLams = resolveLamList(sob.frontLamination);
-    if (frontLams.length > 0) list.push(`Front Lamination: ${frontLams.join(", ")}`);
-
-    const backLams = resolveLamList(sob.backLamination);
-    if (backLams.length > 0) list.push(`Back Lamination: ${backLams.join(", ")}`);
-
-    // 4. Foils (Front & Back)
-    const resolveFoilDetail = (f) => {
-      if (!f) return "";
-      if (typeof f === "object" && f !== null) return f.name || f.label || "";
-      const str = String(f).trim();
-      if (!str || str.toLowerCase() === "yes" || str.toLowerCase() === "true") return "";
-      if (!FOIL_DETAIL_OPTIONS.includes(str)) return `Other (${str})`;
-      return str.charAt(0).toUpperCase() + str.slice(1);
-    };
-
-    const resolveFoilList = (detailsArr, sideVal) => {
-      const details = (Array.isArray(detailsArr) ? detailsArr : []).map(resolveFoilDetail).filter(isValActive);
-      if (details.length > 0) return details.join(", ");
-      if (isValActive(sideVal)) return "Selected";
-      return "";
-    };
-
-    const frontFoils = resolveFoilList(sob.foilsFrontSideDetails, sob.foilsFrontSide);
-    if (frontFoils) list.push(`Front Foil: ${frontFoils}`);
-
-    const backFoils = resolveFoilList(sob.foilsBackSideDetails, sob.foilsBackSide);
-    if (backFoils) list.push(`Back Foil: ${backFoils}`);
-
-    // 5. Spot UV (Front & Back)
-    if (isValActive(sob.spotUvFrontSide) || isValActive(sob.frontUv)) {
-      const val = sob.spotUvFrontSide || sob.frontUv;
-      const str = String(val).trim();
-      list.push(`Front Spot UV: ${str === "yes" || str === "true" ? "Selected" : str}`);
-    }
-    if (isValActive(sob.spotUvBackSide) || isValActive(sob.backUv)) {
-      const val = sob.spotUvBackSide || sob.backUv;
-      const str = String(val).trim();
-      list.push(`Back Spot UV: ${str === "yes" || str === "true" ? "Selected" : str}`);
-    }
-
-    // 6. Other Processes
-    const resolveOtherVal = (val) => {
-      if (!isValActive(val)) return "";
-      const str = String(val).trim();
-      return str === "yes" || str === "true" ? "Selected" : str;
-    };
-
-    if (isValActive(sob.dieCut)) list.push(`Die Cut: ${resolveOtherVal(sob.dieCut)}`);
-    if (isValActive(sob.emboss)) list.push(`Emboss: ${resolveOtherVal(sob.emboss)}`);
-    if (isValActive(sob.dieCutEmboss)) list.push(`Die Cut Emboss: ${resolveOtherVal(sob.dieCutEmboss)}`);
-    if (isValActive(sob.cutting)) list.push(`Cutting: ${resolveOtherVal(sob.cutting)}`);
-    if (isValActive(sob.folding)) list.push(`Folding: ${resolveOtherVal(sob.folding)}`);
-    if (isValActive(sob.binding)) list.push(`Binding: ${resolveOtherVal(sob.binding)}`);
-    if (isValActive(sob.pesting)) list.push(`Pesting: ${resolveOtherVal(sob.pesting)}`);
-    if (isValActive(sob.backToBackPesting)) list.push(`Back-to-Back Pesting: ${resolveOtherVal(sob.backToBackPesting)}`);
-    if (isValActive(sob.windowPesting)) list.push(`Window Pesting: ${resolveOtherVal(sob.windowPesting)}`);
-
-    return list;
-  }, [coatings, dropdowns?.coatings, laminationsState, laminations, inkAndChemicalsState, inkAndChemicals]);
 
   // Why a completed SOB's processes change, and why its rate changes: Master › Reasons (owner 2026-11-21: never typed
   // here); a reason needing a note ("Other") is sent as "<words>: <note>"
@@ -503,9 +338,6 @@ export default function SalesOrderBookingUpdateForm({ id: propId, isReadOnly = f
   const RATE_REASONS = rateReasons.options.map((o) => o.label);
 
   const handleProcessSelectionButtonClick = () => {
-    // Capture previous process snapshot right when process selection is initiated
-    setPreviousProcessSnapshot(extractProcessSummary(salesOrderBooking));
-
     const sobStatus = String(salesOrderBooking?.salesOrderBookingStatus || "").toLowerCase().trim();
     const isSobComplete = ["complete", "completed", "done"].includes(sobStatus);
 
@@ -541,16 +373,6 @@ export default function SalesOrderBookingUpdateForm({ id: propId, isReadOnly = f
     setIsProcessReasonModalOpen(false);
     setIsProcessSideModalOpen(true);
   };
-
-  useEffect(() => {
-    if (inkAndChemicals && inkAndChemicals.length > 0) {
-      setInkAndChemicalsState(inkAndChemicals);
-    }
-  }, [inkAndChemicals]);
-
-  const [repeatArtworks, setRepeatArtworks] = useState([]);
-  const [isLoadingRepeatArtworks, setIsLoadingRepeatArtworks] = useState(false);
-  const [repeatArtworkMsg, setRepeatArtworkMsg] = useState("");
 
   const handleArtworkTypeChange = (val) => {
     setSalesOrderBooking((prev) => ({
@@ -623,15 +445,13 @@ export default function SalesOrderBookingUpdateForm({ id: propId, isReadOnly = f
       const frontCoatingNorm = normalizeCoatingArray(respData.frontCoating);
       const backCoatingNorm = normalizeCoatingArray(respData.backCoating);
 
-      // Store labels for CustomMultiSelect initialLabels prop
-      setFrontCoatingLabels(frontCoatingNorm.labels);
-      setBackCoatingLabels(backCoatingNorm.labels);
-
       // Normalize pantoneInkCodes from populated objects to plain ID strings
       const normalizePantoneInkCodes = (codes) => {
         if (!Array.isArray(codes)) return [];
         return codes.map((code) => normalizeId(code)).filter(Boolean);
       };
+      // The SOB's own inks (names with them) are the picker's known rows, so they show without a search
+      rememberInks([...toArray(respData.printingFrontSide?.pantoneInkCodes), ...toArray(respData.printingBackSide?.pantoneInkCodes)]);
 
       const fetchedData = {
         ...respData,
@@ -689,7 +509,6 @@ export default function SalesOrderBookingUpdateForm({ id: propId, isReadOnly = f
 
       setSalesOrderBooking(_.cloneDeep(fetchedData));
       setInitialSalesOrderBooking(_.cloneDeep(fetchedData));
-      setPreviousProcessSnapshot(extractProcessSummary(fetchedData));
 
       if (fetchedData.sizeInMm) {
         const parts = fetchedData.sizeInMm.toLowerCase().split("x").map(p => p.trim());
@@ -718,10 +537,7 @@ export default function SalesOrderBookingUpdateForm({ id: propId, isReadOnly = f
   });
 
   // ─────────── Refetch dropdowns on tab focus ───────────
-  // Scenario: user has the SOB form open, switches tabs to Master Product
-  // and creates/edits a product, then returns to the SOB tab. The auto-fill
-  // size effect below depends on a fresh `products` list — so every window
-  // focus we re-pull all dropdown data.
+  // A process option added in another tab (Master › Process Options) shows here when the user comes back
   useEffect(() => {
     const handleFocus = () => {
       if (typeof refetchDropdowns === "function") refetchDropdowns();
@@ -796,72 +612,7 @@ export default function SalesOrderBookingUpdateForm({ id: propId, isReadOnly = f
     salesOrderBooking.foilsBackSideDetails,
   ]);
 
-  const [lastLoadedProductId, setLastLoadedProductId] = useState(null);
-  const [isSizeManuallyEdited, setIsSizeManuallyEdited] = useState(false);
-
-  // ─────────── Auto-fill Size from Master Product ───────────
-  // Auto-fill triggers ONLY when a user manually changes the product in this form.
-  // On initial load of an existing SOB, the SOB's own saved size and data are strictly preserved.
-  useEffect(() => {
-    if (!Array.isArray(products) || products.length === 0) return;
-
-    const currentProdId = normalizeId(salesOrderBooking.product);
-    if (!currentProdId) return;
-
-    // Initial load: record the product ID of this loaded SOB without overwriting its saved data
-    if (lastLoadedProductId === null) {
-      setLastLoadedProductId(currentProdId);
-      return;
-    }
-
-    // Only auto-fill if the user MANUALLY selected a different product in this session
-    const isManualProductChange = lastLoadedProductId !== currentProdId;
-    if (!isManualProductChange) return;
-
-    setLastLoadedProductId(currentProdId);
-
-    // Strict matching by exact Product ID only (never loose name matching across other products)
-    const match = products.find(
-      (p) =>
-        normalizeId(p._id) === currentProdId &&
-        String(p.size || "").trim()
-    );
-
-    if (!match) return;
-    const sizeStr = String(match.size).trim();
-    if (!sizeStr) return;
-
-    setSalesOrderBooking((prev) => ({
-      ...prev,
-      sizeInMm: sizeStr,
-      ...((prev.rate === undefined || prev.rate === null || prev.rate === "") && match.rate ? { rate: match.rate } : {})
-    }));
-    const parts = sizeStr.toLowerCase().split("x").map((p) => p.trim());
-    setDimensions({
-      length: parts[0] || "",
-      width: parts[1] || "",
-      height: parts[2] || "",
-    });
-    setIsSizeManuallyEdited(false);
-  }, [
-    products,
-    salesOrderBooking.product,
-    lastLoadedProductId,
-  ]);
-
   const selectedCategory = selectedCategoryObj;
-
-  const getPantoneLabels = (pantoneIds = []) => {
-    return (pantoneIds || [])
-      .map((id) => {
-        const found = (inkAndChemicalsState || []).find((item) => String(item._id) === String(id));
-        return found ? (found.materialName || found.PANTONENAME || "Unknown") : "";
-      })
-      .filter(Boolean);
-  };
-
-  const frontPantoneInks = getPantoneLabels(salesOrderBooking.printingFrontSide?.pantoneInkCodes).join(", ") || null;
-  const backPantoneInks = getPantoneLabels(salesOrderBooking.printingBackSide?.pantoneInkCodes).join(", ") || null;
 
   // Owner 2026-11-21: what the selection shows is the category's own setting (Master › Category: Process form, Size
   // measures), never its name; a calendar's binding is offered on a paper type that allows binding
@@ -1229,19 +980,6 @@ export default function SalesOrderBookingUpdateForm({ id: propId, isReadOnly = f
     return list;
   };
 
-  const getOtherProcesses = () => {
-    const list = [];
-    if (salesOrderBooking.dieCut === "yes") list.push({ label: "Die Cut", value: "yes" });
-    if (salesOrderBooking.emboss && salesOrderBooking.emboss !== "no") list.push({ label: "Emboss", value: salesOrderBooking.emboss });
-    if (salesOrderBooking.pesting && salesOrderBooking.pesting !== "no") list.push({ label: "Pesting", value: salesOrderBooking.pesting });
-    if (salesOrderBooking.backToBackPesting === "yes") list.push({ label: "Back to Back Pesting", value: "yes" });
-    if (salesOrderBooking.windowPesting === "yes") list.push({ label: "Window Pesting", value: "yes" });
-    if (salesOrderBooking.binding && salesOrderBooking.binding !== "no") list.push({ label: "Binding", value: salesOrderBooking.binding });
-    if (salesOrderBooking.folding === "yes") list.push({ label: "Folding", value: "yes" });
-    if (salesOrderBooking.cutting === "yes") list.push({ label: "Cutting", value: "yes" });
-    return list;
-  };
-
   const handleSubmit = () => submit(salesOrderBooking);
 
   return (
@@ -1342,7 +1080,6 @@ export default function SalesOrderBookingUpdateForm({ id: propId, isReadOnly = f
                 <CustomInput
                   type="text"
                   value={
-                    clients?.find((o) => o._id === salesOrderBooking.client)?.clientName ||
                     salesOrderBooking.clientLabel ||
                     (typeof salesOrderBooking.client === 'object' ? salesOrderBooking.client?.clientName : "") ||
                     ""
@@ -1430,8 +1167,7 @@ export default function SalesOrderBookingUpdateForm({ id: propId, isReadOnly = f
                 <CustomInput
                   type="text"
                   value={
-                    products?.find((o) => o._id === salesOrderBooking.product)
-                      ?.productName || salesOrderBooking.productLabel || ""
+                    salesOrderBooking.productLabel || ""
                   }
                   isReadOnly={true}
                   style={{
@@ -1838,7 +1574,6 @@ export default function SalesOrderBookingUpdateForm({ id: propId, isReadOnly = f
                             value={dimensions.length}
                             onChange={(e) => {
                               const newVal = e.target.value.replace(/[^0-9.]/g, "");
-                              setIsSizeManuallyEdited(true);
                               setDimensions(prev => {
                                 const newDims = { ...prev, length: newVal };
                                 const sizeStr = isThreeDimensional
@@ -1857,7 +1592,6 @@ export default function SalesOrderBookingUpdateForm({ id: propId, isReadOnly = f
                             value={dimensions.width}
                             onChange={(e) => {
                               const newVal = e.target.value.replace(/[^0-9.]/g, "");
-                              setIsSizeManuallyEdited(true);
                               setDimensions(prev => {
                                 const newDims = { ...prev, width: newVal };
                                 const sizeStr = isThreeDimensional
@@ -1878,7 +1612,6 @@ export default function SalesOrderBookingUpdateForm({ id: propId, isReadOnly = f
                                 value={dimensions.height}
                                 onChange={(e) => {
                                   const newVal = e.target.value.replace(/[^0-9.]/g, "");
-                                  setIsSizeManuallyEdited(true);
                                   setDimensions(prev => {
                                     const newDims = { ...prev, height: newVal };
                                     const sizeStr = `${newDims.length}x${newDims.width}x${newDims.height}`;
@@ -2258,13 +1991,6 @@ export default function SalesOrderBookingUpdateForm({ id: propId, isReadOnly = f
               </CustomSelect>
             </FormControl>
 
-            {/* ---- Status ---- */}
-            <StatusSelect
-              formData={salesOrderBooking}
-              setFormData={setSalesOrderBooking}
-              errors={errors}
-              isReadOnly={isReadOnly}
-            />
 
             {/* ---- Extra Notes ---- */}
             <FormControl>
@@ -2705,7 +2431,7 @@ export default function SalesOrderBookingUpdateForm({ id: propId, isReadOnly = f
               setIsLaminationOpen(false);
             }
           } catch (error) {
-            // Silently handled
+            showError("Lamination not added", error?.response?.data?.message || error?.message || "Please try again");
           }
         }}
         modelName="Lamination"
@@ -2713,58 +2439,15 @@ export default function SalesOrderBookingUpdateForm({ id: propId, isReadOnly = f
         placeHolder="Enter Lamination Name"
       />
 
-      <CustomModal
-        isOpen={isPestingOpen}
-        onClose={() => setIsPestingOpen(false)}
-        onSubmit={async (name) => {
-          try {
-            const response = await pestingService.create({ name, status: 1 });
-            if (response.status === true) {
-              // The lists come from the dropdowns: read again, the new one with them (no list of its own here)
-              await refetchDropdowns();
-              setIsPestingOpen(false);
-            }
-          } catch (error) {
-            showError("Pesting not added", error?.response?.data?.message || error?.message);
-          }
-        }}
-        modelName="Pesting"
-        textLabel="Pesting Name"
-        placeHolder="Enter Pesting Name"
-      />
-
-      <CustomModal
-        isOpen={isBindingOpen}
-        onClose={() => setIsBindingOpen(false)}
-        onSubmit={async (name) => {
-          try {
-            const response = await bindingService.create({ name, status: 1 });
-            if (response.status === true) {
-              await refetchDropdowns();
-              setIsBindingOpen(false);
-            }
-          } catch (error) {
-            showError("Binding not added", error?.response?.data?.message || error?.message);
-          }
-        }}
-        modelName="Binding"
-        textLabel="Binding Name"
-        placeHolder="Enter Binding Name"
-      />
-
-      <CustomInkAndChemical
+      <InkAndChemicalFormModal
         isOpen={isInkAndChemicalOpen}
         onClose={() => setIsInkAndChemicalOpen(false)}
         onSuccess={async (newInk) => {
           try {
-            await refetchDropdowns();
-            const response = await inkAndChemicalService.getAll({ status: "all", limit: 20000 });
-            if (response.status) {
-              const respData = response?.data?.data?.data || response?.data?.data || response?.data || [];
-              setInkAndChemicalsState(Array.isArray(respData) ? respData : []);
-            }
-
-            const newInkId = newInk?._id || newInk?.data?._id || newInk?.data?.data?._id;
+            const newRow = [newInk, newInk?.data, newInk?.data?.data].find((r) => r?._id);
+            const newInkId = newRow?._id;
+            // The new ink is a known row of the picker (no reload of every ink)
+            if (newRow) rememberInks([newRow]);
             if (newInkId) {
               setSalesOrderBooking((prev) => {
                 const next = { ...prev };
@@ -3069,7 +2752,7 @@ export default function SalesOrderBookingUpdateForm({ id: propId, isReadOnly = f
                                 });
                                 if (colorKey === "pantone" && !checked && errors.frontPantoneInkCodes) {
                                   setErrors((prev) => {
-                                    const { frontPantoneInkCodes, ...rest } = prev;
+                                    const { frontPantoneInkCodes: _dropped, ...rest } = prev;
                                     return rest;
                                   });
                                 }
@@ -3096,7 +2779,7 @@ export default function SalesOrderBookingUpdateForm({ id: propId, isReadOnly = f
                                 });
                                 if (colorKey === "pantone" && !checked && errors.backPantoneInkCodes) {
                                   setErrors((prev) => {
-                                    const { backPantoneInkCodes, ...rest } = prev;
+                                    const { backPantoneInkCodes: _dropped, ...rest } = prev;
                                     return rest;
                                   });
                                 }
@@ -3118,10 +2801,12 @@ export default function SalesOrderBookingUpdateForm({ id: propId, isReadOnly = f
                         <Box minW={0} display={showFront ? "block" : "none"}>
                           {salesOrderBooking.printingFrontSide?.colors?.pantone ? (
                             <FormControl isInvalid={!!errors.frontPantoneInkCodes}>
-                              <CustomMultiSelect isLoading={dropdownsLoading}
+                              <CustomMultiSelect
                                 placeholder="Front Ink"
+                                noOptionsMessage="No ink found: type 2 or more letters of its name or code"
                                 value={salesOrderBooking.printingFrontSide.pantoneInkCodes || []}
                                 options={inkAndChemicalOptions}
+                                onSearch={searchInks}
                                 onChange={(e) => setSalesOrderBooking((prev) => ({
                                   ...prev,
                                   printingFrontSide: {
@@ -3141,10 +2826,12 @@ export default function SalesOrderBookingUpdateForm({ id: propId, isReadOnly = f
                         <Box minW={0} display={showBack ? "block" : "none"}>
                           {salesOrderBooking.printingBackSide?.colors?.pantone ? (
                             <FormControl isInvalid={!!errors.backPantoneInkCodes}>
-                              <CustomMultiSelect isLoading={dropdownsLoading}
+                              <CustomMultiSelect
                                 placeholder="Back Ink"
+                                noOptionsMessage="No ink found: type 2 or more letters of its name or code"
                                 value={salesOrderBooking.printingBackSide.pantoneInkCodes || []}
                                 options={inkAndChemicalOptions}
+                                onSearch={searchInks}
                                 onChange={(e) => setSalesOrderBooking((prev) => ({
                                   ...prev,
                                   printingBackSide: {
@@ -3735,36 +3422,8 @@ export default function SalesOrderBookingUpdateForm({ id: propId, isReadOnly = f
                   setErrors(next);
                   if (hasError) return;
 
-                  const sobStatus = String(salesOrderBooking?.salesOrderBookingStatus || "").toLowerCase().trim();
-                  const isSobComplete = ["complete", "completed", "done"].includes(sobStatus);
-
-                  // Only log process change history if SOB status is complete and a reason was provided
-                  if (isSobComplete && pendingProcessReasonInfo) {
-                    const prevSnapshot = (previousProcessSnapshot && previousProcessSnapshot.length > 0)
-                      ? previousProcessSnapshot
-                      : extractProcessSummary(initialSalesOrderBooking);
-                    const newProcessSnapshot = extractProcessSummary(salesOrderBooking);
-
-                    const reasonText = pendingProcessReasonInfo?.reasonText || "Process Selection Updated";
-                    const otherReasonText = pendingProcessReasonInfo?.otherReasonText || "";
-
-                    const newLog = {
-                      processName: "Process Selection Updated",
-                      action: "Updated",
-                      reason: reasonText,
-                      otherReasonText: otherReasonText,
-                      previousSelection: prevSnapshot,
-                      newSelection: newProcessSnapshot,
-                      updatedByName: user?.name || user?.userName || user?.username || "",
-                      updatedAt: new Date().toISOString()
-                    };
-
-                    setSalesOrderBooking(prev => ({
-                      ...prev,
-                      processSelectionLogs: [...(prev.processSelectionLogs || []), newLog]
-                    }));
-                  }
-
+                  // The Process Selection Change History is the server's (the SOB's change log): the change shows
+                  // there once it is saved with its reason, never as a line made only in the browser
                   setPendingProcessReasonInfo(null);
                   setIsProcessSelectionOpen(false);
                 }}

@@ -352,8 +352,11 @@ const kindOf = (r: Row, batch: string, dir: number): TraceKind | null => {
     case 'return_supplier': return 'to_supplier';
     case 'scrap': return 'scrap';
     case 'delivery': return 'delivery';
-    case 'adjustment_in': case 'receipt_count_more': return 'count_more';
-    case 'adjustment_out': case 'receipt_count_less': return 'count_less';
+    case 'adjustment_in': case 'receipt_count_more': case 'material_receipt': return 'count_more';
+    case 'adjustment_out': case 'receipt_count_less': case 'material_issue': return 'count_less';
+    // A Repack (package P4): the batch consumed, or made from another item's
+    case 'repack_out': return 'count_less';
+    case 'repack_in': case 'repack_finished': return 'count_more';
     // Into a job's work in process (or its job worker's) and back: the store's leg (the finished goods' leg, a rework)
     case 'issue_to_job': case 'supply_to_job_worker': case 'to_rework': return dir < 0 ? 'to_job' : null;
     case 'return_from_job': case 'supplied_back_to_store': case 'from_rework': return dir > 0 ? 'back_from_job' : null;

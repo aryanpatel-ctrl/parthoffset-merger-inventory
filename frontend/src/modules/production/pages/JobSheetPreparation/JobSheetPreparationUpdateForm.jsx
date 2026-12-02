@@ -8,13 +8,15 @@ import { useFormState } from "../../../../hooks/useFormState.jsx";
 import { useFormData } from "../../../../hooks/useFormData";
 import { useFormSubmit } from "../../../../hooks/useFormSubmit";
 import { useEffect, useState, useMemo, useRef } from "react";
+import { useFormDefaults } from "../../../../hooks/useFormDefaults";
+import { artworkReadiness, isArtworkReady } from "../../utils/artworkReadiness";
 import { Helmet } from "react-helmet";
 import FormLayout from "../../../../Admin/layouts/FormLayout";
 import SectionLayout from "../../../../Admin/layouts/SectionLayout";
 import InkCalculatorPanel from "./InkCalculatorPanel";
 import SheetChecks from "./SheetChecks";
 import PaperPicker from "./PaperPicker";
-import { API_BASE_URL, STORAGE_KEYS } from "../../../../config/constants";
+import { fetchStoredFile } from "../../../../hooks/useStoredFile";
 import {
   Box,
   Flex,
@@ -50,27 +52,13 @@ import CustomButton from "../../../../shared/components/forms/CustomButton";
 import CustomSelect from "../../../../shared/components/forms/CustomSelect";
 import CustomMultiSelect from "../../../../shared/components/forms/CustomMultiSelect";
 import noImage from "../../../../assets/noimage.png";
-import StatusSelect from "../../../../Admin/components/StatusSelect";
 import ArtworkSelectionModal, { normalizeBatchNameForKey } from "../../../../Admin/components/ArtworkSelectionModal";
 import ArtworkBatchDropdown from "../../../../Admin/components/ArtworkBatchDropdown";
 import { useUser } from "../../../../Admin/context/UserContext";
 import { normalizeId } from "../../../../utils/dataUtils";
 import { useCustomToast } from "../../../../hooks/useCustomToast";
 import { ReasonDialog } from "../../../../shared/doc";
-
-// Paper type normalization/grouping (DB often contains variants for the same type)
-const ALLOWED_PAPER_TYPES = [
-  "FBB",
-  "WFBB",
-  "WBD",
-  "GBD",
-  "Art Card",
-  "Art Paper",
-  "Maplitho",
-  "Chromo Paper",
-  "Sticker Paper",
-  "Craft Paper",
-];
+import PlanSidePanel from "./PlanSidePanel";
 
 // Helper: Format pending/exceed quantity to match UI mock:
 // - pending > 0  => "X pending" (red)
@@ -92,11 +80,6 @@ const isCompleteStatus = (value) => {
   return status === "complete" || status === "completed";
 };
 
-const isApprovedArtworkStatus = (value) => {
-  const status = String(value || "").trim().toLowerCase();
-  return status === "approved" || status === "complete" || status === "completed";
-};
-
 const isMongoId = (val) => typeof val === "string" && /^[0-9a-fA-F]{24}$/.test(val.trim());
 
 /**
@@ -106,8 +89,9 @@ const isMongoId = (val) => typeof val === "string" && /^[0-9a-fA-F]{24}$/.test(v
  */
 const MAX_PDF_MB = 100;
 const DUPLICATE_JOB_CARD_MESSAGE = "A Job Card with this number already exists.";
-// Letters, numbers, spaces and - . _ / & @ # ( ) (as the Client Artwork Number)
-const JOB_CARD_NO_PATTERN = /^[A-Za-z0-9\s\-._/&@#()]+$/;
+// The server's rule for a typed document number (DocumentService.typedNumber): a letter or digit first, then letters,
+// digits and / _ . - only
+const JOB_CARD_NO_PATTERN = /^[A-Za-z0-9][A-Za-z0-9/_.-]*$/;
 const isPdf = (file) => file.type === "application/pdf" || /\.pdf$/i.test(file.name);
 
 const printingSheetsOf = (rows) =>
@@ -241,6 +225,25 @@ export default function JobSheetPreparationUpdateForm({ id: propId, isReadOnly =
     isSaleOrder: "no", // Add sale order toggle
     poDate: "",
   });
+  // How many pieces a row may plan above its pending (the setting production.max_over_order): the saved sheet's plant's,
+  // else the factory's; null while it loads (the server checks it anyway)
+  const formDefaults = useFormDefaults();
+  const maxOverRaw = jobSheetPreparation?.maxOverOrder ?? formDefaults?.maxOverOrder;
+  const maxOverOrder = maxOverRaw === null || maxOverRaw === undefined || !Number.isFinite(Number(maxOverRaw)) ? null : Number(maxOverRaw);
+  // The most a row or batch may plan: the setting's pieces above its pending before this sheet (the server's figure on
+  // a saved row; a row just picked: its pending, else its order quantity)
+  const productionLimitOf = (p, orderQty) => {
+    if (maxOverOrder === null) return null;
+    const opening = p?.openingPendingQty;
+    if (opening !== undefined && opening !== null && opening !== "" && Number.isFinite(Number(opening))) {
+      const max = Number(opening) + maxOverOrder;
+      return { max, message: `Max limit is ${max} (+${maxOverOrder} of Pending Qty).` };
+    }
+    const pendingQty = Number(p?.pendingQty ?? p?.remainingPendingQty ?? 0);
+    const hasPending = !p?.pendingQtyManuallyClosed && pendingQty > 0 && pendingQty < orderQty;
+    const max = (hasPending ? pendingQty : orderQty) + maxOverOrder;
+    return { max, message: `Max limit is ${max} (+${maxOverOrder} of ${hasPending ? "Pending Qty" : "Order Qty"}).` };
+  };
   const [approvalLoading, setApprovalLoading] = useState(null);
   const [fileImages, setFileImages] = useState({});
   const [presses, setPresses] = useState([]);
@@ -260,6 +263,33 @@ export default function JobSheetPreparationUpdateForm({ id: propId, isReadOnly =
   const [fetchedJobSheets, setFetchedJobSheets] = useState([]);
   const [selectedArtWorkBatches, setSelectedArtWorkBatches] = useState([]);
   const { isOpen: isArtModalOpen, onOpen: onArtModalOpen, onClose: onArtModalClose } = useDisclosure();
+  // ERPNext's Sales Order › Create › Production Plan (production planning Phase 3): opened with ?fromOrder= (or
+  // ?fromCustomerPo=), a new sheet takes the order's category, paper types and ArtWorks, and the picker opens on them;
+  // an order not available for production is refused with its reason
+  const fromOrderDone = useRef(false);
+  useEffect(() => {
+    if (id || isReadOnly || fromOrderDone.current) return;
+    const q = new URLSearchParams(window.location.search);
+    const orderId = q.get("fromOrder");
+    const cpoId = q.get("fromCustomerPo");
+    if (!orderId && !cpoId) return;
+    fromOrderDone.current = true;
+    (async () => {
+      try {
+        const res = await apiClient.get(orderId ? `/job-sheet-preparation/from-order/${orderId}` : `/job-sheet-preparation/from-customer-po/${cpoId}`);
+        const draft = res?.data ?? {};
+        setJobSheetPreparation((prev) => ({
+          ...prev,
+          ...(draft.categoryIds?.[0] ? { category: draft.categoryIds[0] } : {}),
+          paperTypes: draft.paperTypeIds ?? prev.paperTypes,
+          artWork: draft.artworkIds ?? prev.artWork,
+        }));
+        setTimeout(() => onArtModalOpen(), 300);
+      } catch (e) {
+        showError("Job Sheet not started", e?.message || "Something went wrong. Please try again.");
+      }
+    })();
+  }, [id, isReadOnly]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const batchNamesMatch = (a, b) =>
     normalizeBatchNameForKey(a) === normalizeBatchNameForKey(b);
@@ -340,6 +370,11 @@ export default function JobSheetPreparationUpdateForm({ id: propId, isReadOnly =
       ? artworkIds.map((artWorkId) => ({ artWorkId, batchName: "" }))
       : (selection?.selectedBatches || []);
     const incomingArtworks = selection?.selectedArtWorks || [];
+    // Owner 2026-12-02: no gang jobs: a Job Sheet is for one product (one ArtWork; its batches may be several)
+    if (new Set(artworkIds.map((a) => String(normalizeId(a)))).size > 1) {
+      showError("One product a Job Sheet", "A Job Sheet is for one product: pick one ArtWork, and make another Job Sheet for the next product.");
+      return;
+    }
 
     if (artworkIds.length > 0) {
       setErrors((prev) => {
@@ -446,11 +481,8 @@ export default function JobSheetPreparationUpdateForm({ id: propId, isReadOnly =
     const paths = [jobSheetPreparation?.frontImage, jobSheetPreparation?.backImage].filter((p) => typeof p === "string" && p.startsWith("files/") && !fileImages[p]);
     paths.forEach(async (path) => {
       try {
-        const res = await fetch(`${API_BASE_URL.replace(/\/compat\/admin$/, "/admin")}/${path}`, { headers: { Authorization: `Bearer ${localStorage.getItem(STORAGE_KEYS.ACCESS_TOKEN)}` } });
-        if (res.ok) {
-          const url = URL.createObjectURL(await res.blob());
-          setFileImages((prev) => ({ ...prev, [path]: url }));
-        }
+        const url = await fetchStoredFile(path);
+        if (url) setFileImages((prev) => ({ ...prev, [path]: url }));
       } catch { /* the placeholder stays */ }
     });
   }, [jobSheetPreparation?.frontImage, jobSheetPreparation?.backImage, fileImages]);
@@ -621,50 +653,12 @@ export default function JobSheetPreparationUpdateForm({ id: propId, isReadOnly =
         const response = await apiClient.get("/paper-type?limit=1000");
         if (response.status) {
           const respData = response?.data?.data?.data || response?.data?.data || response?.data || [];
-          const uniquePapers = [];
-          const seenNames = new Set();
+          // The Paper Type master's rows as they are, one option each (a misspelt or doubled row is fixed in the master)
+          const papers = (Array.isArray(respData) ? respData : [])
+            .filter((paper) => String(paper?.name || "").trim())
+            .map((paper) => ({ ...paper, name: String(paper.name).trim(), allIds: normalizeId(paper?._id) ? [normalizeId(paper._id)] : [] }));
 
-          const paperMapping = {
-            "chromo paper": "Chromo Paper",
-            "chrom paper": "Chromo Paper",
-          };
-
-          (Array.isArray(respData) ? respData : []).forEach((paper) => {
-            const nameRaw = String(paper?.name || "").replace(/\s+/g, " ").trim();
-            const nameLower = nameRaw.toLowerCase().replace(/\s+/g, " ").trim();
-            if (!nameLower) return;
-
-            const paperId = normalizeId(paper?._id);
-
-            const mappedName = paperMapping[nameLower];
-            const allowedMatch = ALLOWED_PAPER_TYPES.find(
-              (t) => t.toLowerCase().replace(/\s+/g, " ").trim() === nameLower
-            );
-            const canonicalName =
-              mappedName ||
-              allowedMatch ||
-              (nameRaw.length > 0 ? nameRaw.charAt(0).toUpperCase() + nameRaw.slice(1) : nameRaw);
-
-            const key = canonicalName.toLowerCase().replace(/\s+/g, " ").trim();
-            if (!seenNames.has(key)) {
-              seenNames.add(key);
-              uniquePapers.push({
-                ...paper,
-                name: canonicalName,
-                allIds: paperId ? [paperId] : [],
-              });
-              return;
-            }
-
-            const existing = uniquePapers.find(
-              (p) => String(p?.name || "").toLowerCase() === key
-            );
-            if (existing && paperId && !existing.allIds.includes(paperId)) {
-              existing.allIds.push(paperId);
-            }
-          });
-
-          const sortedPapers = uniquePapers.sort((a, b) =>
+          const sortedPapers = papers.sort((a, b) =>
             (a.name || "").toLowerCase().localeCompare((b.name || "").toLowerCase())
           );
           setPaperTypes(sortedPapers);
@@ -1705,19 +1699,15 @@ export default function JobSheetPreparationUpdateForm({ id: propId, isReadOnly =
       return false;
     }
 
-    if (isReadOnly) return false;
+    // A saved sheet keeps its number (the document's own): nothing to check
+    if (isReadOnly || id) return false;
 
     try {
-      const response = await apiClient.post("/custom-api/existingField", {
-        collection: "jobSheetPreparations",
-        field: "jobCardNo",
-        value: trimmedValue,
-        objectId: id,
-        caseInsensitive: true,
-      });
-
-      // Backend used in the legacy module returns `{ data: { status: false } }` when duplicate exists.
-      const duplicate = response?.data?.status === false || response?.status === false;
+      // The Job Sheets with that number (the list's search, then the exact number); the save still refuses one the
+      // user can't see (another plant's) with its own message
+      const response = await apiClient.get(`/job-sheet-preparation/rows?q=${encodeURIComponent(trimmedValue)}&limit=50`);
+      const rows = response?.data?.data ?? [];
+      const duplicate = rows.some((r) => String(r.number || "").trim().toLowerCase() === trimmedValue.toLowerCase());
       if (duplicate) {
         setErrors((prev) => ({
           ...prev,
@@ -1743,13 +1733,16 @@ export default function JobSheetPreparationUpdateForm({ id: propId, isReadOnly =
   const validate = () => {
     let newErrors = {};
 
+    // Checked when the sheet is made: a saved sheet's number is not changed here (and a moved one may be older)
     const jobCardNo = String(jobSheetPreparation.jobCardNo || "").trim();
-    if (!jobCardNo) {
+    if (id) {
+      // nothing to check
+    } else if (!jobCardNo) {
       newErrors.jobCardNo = "Job Card No is required.";
     } else if (jobCardNo.length > 20) {
       newErrors.jobCardNo = "Maximum 20 characters allowed.";
     } else if (!JOB_CARD_NO_PATTERN.test(jobCardNo)) {
-      newErrors.jobCardNo = "Job Card No can have only letters, numbers, spaces and - . _ / & @ # ( ).";
+      newErrors.jobCardNo = "Job Card No starts with a letter or number and has only letters, numbers and / _ . - (no spaces).";
     }
 
     if (!jobSheetPreparation.category) {
@@ -1791,6 +1784,16 @@ export default function JobSheetPreparationUpdateForm({ id: propId, isReadOnly =
       newErrors.jobSheetQuantity = "Only numbers allowed.";
     } else if (String(jobSheetPreparation.jobSheetQuantity).length > 9) {
       newErrors.jobSheetQuantity = "Maximum 9 digits allowed.";
+    }
+
+    // Not given: a paper sheet is one printing sheet (cut 1), no wastage yet
+    const cut = jobSheetPreparation.paperCut;
+    if (cut !== undefined && cut !== null && cut !== "" && !(Number.isInteger(Number(cut)) && Number(cut) >= 1 && Number(cut) <= 100)) {
+      newErrors.paperCut = "Paper Cut is a whole number from 1 to 100.";
+    }
+    const waste = jobSheetPreparation.wastage;
+    if (waste !== undefined && waste !== null && waste !== "" && !(Number.isInteger(Number(waste)) && Number(waste) >= 0 && Number(waste) <= 1000000)) {
+      newErrors.wastage = "Wastage is a whole number of sheets, 0 to 1,000,000.";
     }
 
     if (!jobSheetPreparation.frontImage) {
@@ -1879,19 +1882,7 @@ export default function JobSheetPreparationUpdateForm({ id: propId, isReadOnly =
     // Block save when Job Sheet Status = Complete but artworks are still pending.
     const jsStatus = normalizeCompleteStatus(jobSheetPreparation?.jobSheetStatus);
     if (jsStatus === "complete") {
-      const pending = (artWorkDetails || []).some((aw) => {
-        const isComplete = isApprovedArtworkStatus(aw.artWorkStatus);
-        const isSent =
-          aw.sendForApprovalStatus === "yes" ||
-          aw.sendForApproval?.status === "yes" ||
-          aw.correctionRequire === "yes";
-        const isFinal =
-          aw.markAsFinalRevision === true ||
-          aw.correctionInformation?.markAsFinalRevision === true ||
-          isApprovedArtworkStatus(aw.artWorkStatus);
-        return !(isComplete && (isSent ? isFinal : true));
-      });
-      if (pending) {
+      if (!(artWorkDetails || []).every(isArtworkReady)) {
         newErrors.jobSheetStatus = "Cannot mark Complete: all artworks must be approved, and approved as final if sent.";
       }
     }
@@ -1931,6 +1922,9 @@ export default function JobSheetPreparationUpdateForm({ id: propId, isReadOnly =
   const NO_PDF_REFUSAL = /can't be completed: the (front|back) has no PDF read/;
   const noPdfReasonRef = useRef(null);
   const [noPdfAsk, setNoPdfAsk] = useState(null);
+  // A complete sheet set back to Pending is reopened, which needs its reason (the server refuses it without)
+  const reopenReasonRef = useRef(null);
+  const [reopenAsk, setReopenAsk] = useState(false);
 
   // useFormSubmit hook for create/update
   const { submit, isSubmitting } = useFormSubmit({
@@ -1943,6 +1937,7 @@ export default function JobSheetPreparationUpdateForm({ id: propId, isReadOnly =
     transformData: (data) => ({
       ...data,
       ...(noPdfReasonRef.current ? { withoutPdfReason: noPdfReasonRef.current } : {}),
+      ...(reopenReasonRef.current ? { reason: reopenReasonRef.current } : {}),
       poDate: data.poDate || null,
       category: normalizeId(data.category) || null,
       paperType: normalizeId(data.paperType) || null,
@@ -1999,12 +1994,12 @@ export default function JobSheetPreparationUpdateForm({ id: propId, isReadOnly =
       }),
     }),
     onSuccess: (res, msg) => {
-      showSuccess(msg);
+      showSuccess(id ? "Job Sheet saved" : "Job Sheet made", msg || `${jobSheetPreparation?.jobCardNo || "The Job Sheet"} is saved.`);
       const said = (res?.data ?? res)?.completionWarnings;
       if (said?.length && isCompleteStatus(jobSheetPreparation?.jobSheetStatus)) showWarning("Completed with warnings", `${said.length} on record on this sheet. Open it to read them.`);
       navigate(-1);
     },
-    onError: (msg) => (NO_PDF_REFUSAL.test(msg || "") && !noPdfReasonRef.current ? setNoPdfAsk(msg) : showError(msg)),
+    onError: (msg) => (NO_PDF_REFUSAL.test(msg || "") && !noPdfReasonRef.current ? setNoPdfAsk(msg) : showError("Job Sheet not saved", msg || "The server did not save it. Try again.")),
   });
 
   const handleSubmit = async () => {
@@ -2019,32 +2014,24 @@ export default function JobSheetPreparationUpdateForm({ id: propId, isReadOnly =
       if (Array.isArray(row?.artWorkBatches) && row.artWorkBatches.length > 0) {
         row.artWorkBatches.forEach((batch, bIndex) => {
           const numVal = Number(batch.productionQty || 0);
-          const orderQty = Number(batch.orderQty ?? batch.totalQuantity ?? batch.qty ?? batch.orderQuantity ?? 0);
-          const pendingQty = Number(batch.pendingQty ?? batch.remainingPendingQty ?? 0);
-          const hasPending = !batch.pendingQtyManuallyClosed && pendingQty > 0 && pendingQty < orderQty;
-          const baseQty = hasPending ? pendingQty : orderQty;
-          const maxLimit = baseQty + 5000;
-          const limitLabel = hasPending ? "Pending Qty" : "Order Qty";
-          if (numVal > maxLimit) {
-            validationErrors[`productionQty_${i}_${bIndex}`] = `Max limit is ${maxLimit} (+5000 of ${limitLabel}).`;
-          }
+          const limit = productionLimitOf(batch, Number(batch.orderQty ?? batch.totalQuantity ?? batch.qty ?? batch.orderQuantity ?? 0));
+          if (limit && numVal > limit.max) validationErrors[`productionQty_${i}_${bIndex}`] = limit.message;
         });
       } else if (row) {
         const numVal = Number(row.productionQty || 0);
-        const availableQty = Number(row.orderQuantity || row.totalQuantity || row.orderQty || row.originalQty || 0);
-        const pendingQty = Number(row.pendingQty ?? row.remainingPendingQty ?? 0);
-        const hasPending = !row.pendingQtyManuallyClosed && pendingQty > 0 && pendingQty < availableQty;
-        const baseQty = hasPending ? pendingQty : availableQty;
-        const maxLimit = baseQty + 5000;
-        const limitLabel = hasPending ? "Pending Qty" : "Order Qty";
-        if (numVal > maxLimit) {
-          validationErrors[`productionQty_${i}`] = `Max limit is ${maxLimit} (+5000 of ${limitLabel}).`;
-        }
+        const limit = productionLimitOf(row, Number(row.orderQuantity || row.totalQuantity || row.orderQty || row.originalQty || 0));
+        if (limit && numVal > limit.max) validationErrors[`productionQty_${i}`] = limit.message;
       }
     }
 
     if (Object.keys(validationErrors).length > 0) {
       setErrors((prev) => ({ ...prev, ...validationErrors }));
+      return;
+    }
+
+    // Complete → Pending is a reopen: its reason first
+    if (id && isCompleteStatus(initialJobSheetPreparation?.jobSheetStatus) && !isCompleteStatus(jobSheetPreparation?.jobSheetStatus) && !reopenReasonRef.current) {
+      setReopenAsk(true);
       return;
     }
 
@@ -2056,14 +2043,16 @@ export default function JobSheetPreparationUpdateForm({ id: propId, isReadOnly =
       setApprovalLoading(processType);
       const response = await apiClient.post(`/job-sheet-preparation/send-to-process-approval/${id}`, { processType });
       if (response.status) {
-        showSuccess(`Sent to ${processType} successfully`);
+        // The server's words, and its notes (what was made, what was skipped and why)
+        const notes = [response?.data?.notes].flat().filter(Boolean).join(" ");
+        showSuccess("Sent for process approval", [response.message || `Sent to ${processType}.`, notes].filter(Boolean).join(" "));
         // Refresh local state to disable button
         const fieldName = `is${processType.split("-").map(p => p.charAt(0).toUpperCase() + p.slice(1)).join("")}Sent`;
         setJobSheetPreparation(prev => ({ ...prev, [fieldName]: true }));
       }
     } catch (error) {
       console.error(`Error sending to ${processType}:`, error);
-      showError(`Failed to send to ${processType}`);
+      showError(`Not sent to ${processType}`, error?.message || "The server did not make the step. Try again.");
     } finally {
       setApprovalLoading(null);
     }
@@ -2632,39 +2621,9 @@ export default function JobSheetPreparationUpdateForm({ id: propId, isReadOnly =
   }, [artWorkDetails, setErrors]);
 
   const { isAllArtworkReady, isApprovalPending, pendingArtworks } = useMemo(() => {
-    const pending = [];
-    const ready = artWorkDetails.length > 0 && artWorkDetails.every((aw) => {
-      const isComplete = isApprovedArtworkStatus(aw.artWorkStatus);
-      const isSent =
-        aw.sendForApprovalStatus === "yes" ||
-        aw.sendForApproval?.status === "yes" ||
-        aw.correctionRequire === "yes";
-      const isFinal =
-        aw.markAsFinalRevision === true ||
-        aw.correctionInformation?.markAsFinalRevision === true ||
-        isApprovedArtworkStatus(aw.artWorkStatus);
-
-      const ok = isComplete && (isSent ? isFinal : true);
-      if (!ok) {
-        const label = aw.artWorkNo || aw.artWorkNumber || aw.productName || "(unnamed)";
-        if (!pending.includes(label)) pending.push(label);
-      }
-      return ok;
-    });
-
-    const approvalPending = artWorkDetails.some((aw) => {
-      const isSent =
-        aw.sendForApprovalStatus === "yes" ||
-        aw.sendForApproval?.status === "yes" ||
-        aw.correctionRequire === "yes";
-      const isFinal =
-        aw.correctionInformation?.markAsFinalRevision === true ||
-        aw.markAsFinalRevision === true ||
-        isApprovedArtworkStatus(aw.artWorkStatus);
-      return isSent && !isFinal;
-    });
-
-    return { isAllArtworkReady: ready, isApprovalPending: approvalPending, pendingArtworks: pending };
+    const { allReady, awaitingClient } = artworkReadiness(artWorkDetails);
+    const pending = [...new Set(artWorkDetails.filter((aw) => !isArtworkReady(aw)).map((aw) => aw.artWorkNo || aw.artWorkNumber || aw.productName || "(unnamed)"))];
+    return { isAllArtworkReady: allReady, isApprovalPending: awaitingClient, pendingArtworks: pending };
   }, [artWorkDetails]);
 
   const hasJobSheetStatusConflict = useMemo(() => {
@@ -2686,11 +2645,12 @@ export default function JobSheetPreparationUpdateForm({ id: propId, isReadOnly =
           <SimpleGrid columns={{ base: 1, sm: 2, md: 3, lg: 5 }} spacing={5} w={"100%"}>
             <FormControl isRequired isInvalid={errors.jobCardNo}>
               <CustomFormLabel>Job Card No.</CustomFormLabel>
+              {/* The number is the saved sheet's own: typed once, when the sheet is made */}
               <CustomInput
                 placeholder="Enter Job Card No."
                 value={jobSheetPreparation?.jobCardNo || ""}
                 maxLength={20}
-                isReadOnly={isReadOnly}
+                isReadOnly={isReadOnly || !!id}
                 onChange={(e) => {
                   const val = e.target.value;
                   if (val.length <= 20) {
@@ -2716,10 +2676,6 @@ export default function JobSheetPreparationUpdateForm({ id: propId, isReadOnly =
                   void checkDuplicateJobCardNo(e.target.value);
                 }}
                 style={{ height: "1.5rem", fontSize: "0.75rem" }}
-                validationField="jobCardNo"
-                validationValue={jobSheetPreparation?.jobCardNo}
-                collection={"jobSheetPreparation"}
-                objectId={id}
               />
               {errors.jobCardNo && (
                 <FormErrorMessage>{errors.jobCardNo}</FormErrorMessage>
@@ -2929,7 +2885,7 @@ export default function JobSheetPreparationUpdateForm({ id: propId, isReadOnly =
                 onPick={(paper) => {
                   const size = `${paper.widthIn}x${paper.lengthIn}`;
                   setJobPaperSizeDimensions({ length: String(paper.widthIn), width: String(paper.lengthIn) });
-                  setJobSheetPreparation((s) => ({ ...s, paperItemId: paper.id, paperCode: paper.code, jobPaperSize: size, quality: paper.quality, mill: paper.mill }));
+                  setJobSheetPreparation((s) => ({ ...s, paperItemId: paper.id, paperCode: paper.code, jobPaperSize: size, quality: paper.quality, mill: paper.mill, gsm: paper.gsm }));
                   if (errors.jobPaperSize) {
                     setErrors((prevErr) => {
                       const newErrs = { ...prevErr };
@@ -2942,6 +2898,17 @@ export default function JobSheetPreparationUpdateForm({ id: propId, isReadOnly =
               {errors.jobPaperSize && (
                 <FormErrorMessage>{errors.jobPaperSize}</FormErrorMessage>
               )}
+              {/* The papers are listed by the first row's GSM: a row asking another GSM than the chosen paper is said here
+                  (completing the sheet warns too, or stops by the setting production.paper_gsm_match) */}
+              {(() => {
+                const paperGsm = jobSheetPreparation.paperItemId ? Number(jobSheetPreparation.gsm) || null : null;
+                const off = paperGsm ? (artWorkDetails || []).filter((r) => Number(r.gsm) > 0 && Number(r.gsm) !== paperGsm) : [];
+                return off.length ? (
+                  <Text fontSize="10px" color="orange.600" mt="1px" data-testid="paper-gsm-mismatch">
+                    {`${off.map((r) => `${r.orderNo || r.artWorkNo || "A row"} asks ${r.gsm} GSM`).join(", ")}; the paper is ${paperGsm} GSM`}
+                  </Text>
+                ) : null;
+              })()}
             </FormControl>
             <FormControl ml={{ lg: "0" }}>
               <CustomFormLabel>Job Paper Size (cm)</CustomFormLabel>
@@ -2998,6 +2965,41 @@ export default function JobSheetPreparationUpdateForm({ id: propId, isReadOnly =
                 {[...new Set([...(jobSheetPreparation.machineName ? [jobSheetPreparation.machineName] : []), ...presses])].map((name) => <option key={name} value={name}>{name}</option>)}
               </CustomSelect>
             </FormControl>
+            {/* The sheet's paper cut and wastage (the Job Card starts with them) */}
+            <FormControl isInvalid={!!errors.paperCut}>
+              <CustomFormLabel>Paper Cut</CustomFormLabel>
+              <CustomInput
+                placeholder="1"
+                type="number"
+                value={jobSheetPreparation.paperCut ?? ""}
+                isReadOnly={isReadOnly}
+                onChange={(e) => {
+                  const val = e.target.value;
+                  if (/[^0-9]/.test(val)) return;
+                  setErrors((prev) => { const next = { ...prev }; delete next.paperCut; return next; });
+                  setJobSheetPreparation((prev) => ({ ...prev, paperCut: val === "" ? "" : Number(val) }));
+                }}
+                style={{ height: "1.5rem", fontSize: "0.75rem" }}
+              />
+              {errors.paperCut && <FormErrorMessage>{errors.paperCut}</FormErrorMessage>}
+            </FormControl>
+            <FormControl isInvalid={!!errors.wastage}>
+              <CustomFormLabel>Wastage (sheets)</CustomFormLabel>
+              <CustomInput
+                placeholder="0"
+                type="number"
+                value={jobSheetPreparation.wastage ?? ""}
+                isReadOnly={isReadOnly}
+                onChange={(e) => {
+                  const val = e.target.value;
+                  if (/[^0-9]/.test(val)) return;
+                  setErrors((prev) => { const next = { ...prev }; delete next.wastage; return next; });
+                  setJobSheetPreparation((prev) => ({ ...prev, wastage: val === "" ? "" : Number(val) }));
+                }}
+                style={{ height: "1.5rem", fontSize: "0.75rem" }}
+              />
+              {errors.wastage && <FormErrorMessage>{errors.wastage}</FormErrorMessage>}
+            </FormControl>
             {id && (
               <FormControl isInvalid={!isReadOnly && (hasJobSheetStatusConflict || !!errors.jobSheetStatus)}>
                 <CustomFormLabel>Job Sheet Status</CustomFormLabel>
@@ -3050,12 +3052,6 @@ export default function JobSheetPreparationUpdateForm({ id: propId, isReadOnly =
                 )}
               </FormControl>
             )}
-            <StatusSelect
-              formData={jobSheetPreparation}
-              setFormData={setJobSheetPreparation}
-              errors={errors}
-              isReadOnly={isReadOnly}
-            />
             {/* The front and back images on the left, the ink calculator's result on the right */}
             <Flex gridColumn={{ base: "span 2", md: "1 / -1" }} direction={{ base: "column", lg: "row" }} gap={6} align="flex-start">
             <HStack flexShrink={0} spacing={10} align="flex-start">
@@ -3634,17 +3630,12 @@ export default function JobSheetPreparationUpdateForm({ id: propId, isReadOnly =
                                 const val = e.target.value;
                                 if (/[^0-9]/.test(val)) return;
                                 const numVal = Number(val);
-                                const orderQty = Number(batch.orderQty ?? batch.totalQuantity ?? batch.qty ?? batch.orderQuantity ?? 0);
-                                const pendingQty = Number(batch.pendingQty ?? batch.remainingPendingQty ?? 0);
-                                const hasPending = !batch.pendingQtyManuallyClosed && pendingQty > 0 && pendingQty < orderQty;
-                                const baseQty = hasPending ? pendingQty : orderQty;
-                                const maxLimit = baseQty + 5000;
-                                const limitLabel = hasPending ? "Pending Qty" : "Order Qty";
+                                const limit = productionLimitOf(batch, Number(batch.orderQty ?? batch.totalQuantity ?? batch.qty ?? batch.orderQuantity ?? 0));
 
-                                if (numVal > maxLimit) {
+                                if (limit && numVal > limit.max) {
                                   setErrors((prev) => ({
                                     ...prev,
-                                    [`productionQty_${index}_${bIndex}`]: `Max limit is ${maxLimit} (+5000 of ${limitLabel}).`
+                                    [`productionQty_${index}_${bIndex}`]: limit.message
                                   }));
                                   return; // Prevent entering
                                 }
@@ -3688,17 +3679,12 @@ export default function JobSheetPreparationUpdateForm({ id: propId, isReadOnly =
                             const val = e.target.value;
                             if (/[^0-9]/.test(val)) return;
                             const numVal = Number(val);
-                            const availableQty = Number(row.orderQuantity || row.totalQuantity || row.orderQty || row.originalQty || 0);
-                            const pendingQty = Number(row.pendingQty ?? row.remainingPendingQty ?? 0);
-                            const hasPending = !row.pendingQtyManuallyClosed && pendingQty > 0 && pendingQty < availableQty;
-                            const baseQty = hasPending ? pendingQty : availableQty;
-                            const maxLimit = baseQty + 5000;
-                            const limitLabel = hasPending ? "Pending Qty" : "Order Qty";
+                            const limit = productionLimitOf(row, Number(row.orderQuantity || row.totalQuantity || row.orderQty || row.originalQty || 0));
 
-                            if (numVal > maxLimit) {
+                            if (limit && numVal > limit.max) {
                               setErrors((prev) => ({
                                 ...prev,
-                                [`productionQty_${index}`]: `Max limit is ${maxLimit} (+5000 of ${limitLabel}).`
+                                [`productionQty_${index}`]: limit.message
                               }));
                               return; // Prevent entering
                             }
@@ -4041,7 +4027,7 @@ export default function JobSheetPreparationUpdateForm({ id: propId, isReadOnly =
                   {artWorkDetails.some(row => row.frontFoils === "yes" || row.backFoils === "yes") && (
                     <Td textAlign="center" border="1px solid" borderColor="black" px={4} py={3}>
                       {jobSheetPreparation.isFoilsSent ? (
-                        <Text fontSize="xs" color="green.600" fontWeight="semibold">✓ Ready to Sent</Text>
+                        <Text fontSize="xs" color="green.600" fontWeight="semibold">✓ Ready to Send</Text>
                       ) : (
                         <Button size="xs" colorScheme="green" onClick={() => handleSendToProcessApproval("foils")} isLoading={approvalLoading === "foils"} borderRadius="md">
                           Move to Process
@@ -4052,7 +4038,7 @@ export default function JobSheetPreparationUpdateForm({ id: propId, isReadOnly =
                   {artWorkDetails.some(row => hasData(row?.emboss)) && (
                     <Td textAlign="center" border="1px solid" borderColor="black" px={4} py={3}>
                       {jobSheetPreparation.isEmbossSent ? (
-                        <Text fontSize="xs" color="green.600" fontWeight="semibold">✓ Ready to Sent</Text>
+                        <Text fontSize="xs" color="green.600" fontWeight="semibold">✓ Ready to Send</Text>
                       ) : (
                         <Button size="xs" colorScheme="green" onClick={() => handleSendToProcessApproval("emboss")} isLoading={approvalLoading === "emboss"} borderRadius="md">
                           Move to Process
@@ -4063,7 +4049,7 @@ export default function JobSheetPreparationUpdateForm({ id: propId, isReadOnly =
                   {artWorkDetails.some(row => row.dieCut === "yes") && (
                     <Td textAlign="center" border="1px solid" borderColor="black" px={4} py={3}>
                       {jobSheetPreparation.isDieDrawingSent ? (
-                        <Text fontSize="xs" color="green.600" fontWeight="semibold">✓ Ready to Sent</Text>
+                        <Text fontSize="xs" color="green.600" fontWeight="semibold">✓ Ready to Send</Text>
                       ) : (
                         <Button size="xs" colorScheme="green" onClick={() => handleSendToProcessApproval("die-drawing")} isLoading={approvalLoading === "die-drawing"} borderRadius="md">
                           Move to Process
@@ -4078,7 +4064,7 @@ export default function JobSheetPreparationUpdateForm({ id: propId, isReadOnly =
                   }) && (
                       <Td textAlign="center" border="1px solid" borderColor="black" px={4} py={3}>
                         {jobSheetPreparation.isPrintingPlateSent ? (
-                          <Text fontSize="xs" color="green.600" fontWeight="semibold">✓ Ready to Sent</Text>
+                          <Text fontSize="xs" color="green.600" fontWeight="semibold">✓ Ready to Send</Text>
                         ) : (
                           <Button size="xs" colorScheme="green" onClick={() => handleSendToProcessApproval("printing-plate")} isLoading={approvalLoading === "printing-plate"} borderRadius="md">
                             Move to Process
@@ -4092,7 +4078,7 @@ export default function JobSheetPreparationUpdateForm({ id: propId, isReadOnly =
                   }) && (
                       <Td textAlign="center" border="1px solid" borderColor="black" px={4} py={3}>
                         {jobSheetPreparation.isCoatingPlateSent ? (
-                          <Text fontSize="xs" color="green.600" fontWeight="semibold">✓ Ready to Sent</Text>
+                          <Text fontSize="xs" color="green.600" fontWeight="semibold">✓ Ready to Send</Text>
                         ) : (
                           <Button size="xs" colorScheme="green" onClick={() => handleSendToProcessApproval("coating-plate")} isLoading={approvalLoading === "coating-plate"} borderRadius="md">
                             Move to Process
@@ -4157,6 +4143,29 @@ export default function JobSheetPreparationUpdateForm({ id: propId, isReadOnly =
           )}
         </ButtonsLayout>
       </FormLayout>
+      {/* ERPNext's Production Plan side of the sheet (production planning Phase 3): status, totals, progress, its Sales
+          Orders and rows, connections, the summary and Download Required Materials; a saved sheet only */}
+      {id && <PlanSidePanel sheetId={id} />}
+      <ReasonDialog
+        isOpen={reopenAsk}
+        title="Reopen this Job Sheet?"
+        prompt="It goes back to Pending so its plan can change. Say why it is reopened."
+        placeholder="e.g. The client changed the quantity"
+        confirmLabel="Reopen with the reason"
+        closeLabel="Back"
+        colorScheme="orange"
+        onClose={() => setReopenAsk(false)}
+        onConfirm={async (reason) => {
+          reopenReasonRef.current = reason;
+          try {
+            const res = await submit(jobSheetPreparation);
+            if (!res?.success) throw new Error(res?.message || "The Job Sheet was not reopened");
+            setReopenAsk(false);
+          } finally {
+            reopenReasonRef.current = null;
+          }
+        }}
+      />
       <ReasonDialog
         isOpen={!!noPdfAsk}
         title="Complete without the PDF?"

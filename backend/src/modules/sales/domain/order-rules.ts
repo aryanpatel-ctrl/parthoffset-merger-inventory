@@ -1,6 +1,7 @@
 import { DomainError } from '../../../core/domain-error';
 import type { PrintSide } from '../../../db/schema/sales';
 import { isDate } from '../../../common/fields';
+import { daysBetween } from '../../../common/local-dates';
 
 /**
  * Order rules (domain: no database), as the current app's Order Received and SOB forms and services have them, with
@@ -33,7 +34,18 @@ export const monthOf = (value: unknown, what: string): string | null => {
   throw new DomainError(`${what} is a month like 10/2026`, 422);
 };
 
-const daysBetween = (from: string, to: string) => Math.round((Date.parse(`${to}T00:00:00Z`) - Date.parse(`${from}T00:00:00Z`)) / 864e5);
+/** A rate per piece has at most 4 decimals, such as ₹0.185 (owner decision 2026-11-03) */
+export const isRate = (rate: unknown): rate is number => typeof rate === 'number' && Number.isFinite(rate) && rate >= 0 && Math.abs(rate * 10000 - Math.round(rate * 10000)) < 1e-6;
+/** The longest an order may take: its ETC (days to complete) is 1 to this many days */
+export const MAX_ETC_DAYS = 365;
+
+/** The first day of the month `n` months before `today`: a batch made before it is too old */
+export const monthStartBack = (today: string, n: number) => {
+  const d = new Date(`${today.slice(0, 7)}-01T00:00:00Z`);
+  d.setUTCMonth(d.getUTCMonth() - n);
+  return d.toISOString().slice(0, 10);
+};
+
 const monthsBack = (today: string, n: number) => {
   const d = new Date(`${today}T00:00:00Z`);
   d.setUTCMonth(d.getUTCMonth() - n);

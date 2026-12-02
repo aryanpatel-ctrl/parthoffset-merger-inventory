@@ -9,8 +9,6 @@ import UserUpdateForm from "./UserUpdateForm";
 import DirectLoginButton from "./DirectLoginButton";
 import { useMultipleDropdowns } from "../../../../hooks/useDropdownData";
 
-const serverUrl = import.meta.env.VITE_SERVER_URL;
-
 export default function User() {
   const { permission } = useUser();
 
@@ -77,10 +75,10 @@ export default function User() {
           { name: "Status", value: "status" },
           { name: "Created At", value: "createdAt" },
         ]}
-        url={`${serverUrl}/user/?join=roles`}
+        url="/user/?join=roles"
         updateurl={"/user/update"}
         createurl={"/user/create"}
-        deleteurl={`${serverUrl}/user`}
+        deleteurl="/user"
         deleteMessage={
           "This user will be deactivated and can no longer sign in. Do you want to proceed?"
         }

@@ -48,9 +48,6 @@ import {
   FiExternalLink,
   FiPackage,
   FiFileText,
-  FiShoppingCart,
-  FiTruck,
-  FiCheckCircle,
 } from "react-icons/fi";
 import { useNavigate } from "react-router-dom";
 import { createPortal } from "react-dom";
@@ -58,17 +55,8 @@ import { Helmet } from "react-helmet";
 import { FiPrinter } from "react-icons/fi";
 import JobCardPrintView, { resolveJobCardPaperTypes } from "./JobCardPrintView";
 import { jobCardService, coatingService, laminationService, inkAndChemicalService } from "../../../api/services";
+import { parseListBody } from "../../../Admin/layouts/listQuery";
 import { formatDateForDisplay as formatDate } from "../../../utils/dateHelpers";
-
-// Helper to format currency
-const formatCurrency = (amount) => {
-  if (!amount && amount !== 0) return "-";
-  return new Intl.NumberFormat("en-IN", {
-    style: "currency",
-    currency: "INR",
-    maximumFractionDigits: 0,
-  }).format(amount);
-};
 
 // Helper to get Job Card Number from nested structure
 const getJobCardNumber = (jobCard) => {
@@ -100,6 +88,9 @@ const STATUS_COLORS = {
   partially_fulfilled: { bg: "blue.50", color: "blue.700", label: "Partially Fulfilled" },
   fulfilled: { bg: "teal.50", color: "teal.700", label: "Fulfilled" },
   rejected: { bg: "red.50", color: "red.600", label: "Rejected" },
+  sent_back: { bg: "red.50", color: "red.600", label: "Sent back" },
+  completed: { bg: "green.50", color: "green.600", label: "Completed" },
+  closed: { bg: "gray.100", color: "gray.700", label: "Closed" },
   cancelled: { bg: "gray.100", color: "gray.700", label: "Cancelled" },
   sent: { bg: "blue.50", color: "blue.600", label: "Sent" },
   received: { bg: "teal.50", color: "teal.600", label: "Received" },
@@ -219,16 +210,18 @@ export default function JobCardDetailsPopup({ isOpen, onClose, jobCardId }) {
 
   const fetchMasterData = async () => {
     try {
+      // The services have getAll (no list); the rows come in the list endpoints' shapes
       const [c, l, i] = await Promise.all([
-        coatingService.list({ status: 1, limit: 1000 }),
-        laminationService.list({ status: 1, limit: 1000 }),
-        inkAndChemicalService.list({ status: 1, limit: 1000 })
+        coatingService.getAll({ status: 1, limit: 1000 }),
+        laminationService.getAll({ status: 1, limit: 1000 }),
+        inkAndChemicalService.getAll({ status: 1, limit: 1000 })
       ]);
-      if (c.status) setCoatings(c.data?.data?.data || c.data?.data || []);
-      if (l.status) setLaminations(l.data?.data?.data || l.data?.data || []);
-      if (i.status) setInkAndChemicals(i.data?.data?.data || i.data?.data || []);
+      setCoatings(parseListBody(c).rawData);
+      setLaminations(parseListBody(l).rawData);
+      setInkAndChemicals(parseListBody(i).rawData);
     } catch (err) {
-      console.error("Error fetching master data:", err);
+      // The popup still opens; only the coating names and coating-plate count need these lists
+      console.error("Coatings, laminations and inks did not load:", err);
     }
   };
 
@@ -340,10 +333,14 @@ export default function JobCardDetailsPopup({ isOpen, onClose, jobCardId }) {
 
   if (!isOpen) return null;
 
-  const { jobCard, materialRequisitions = [], materialIssues = [], financials = {}, progress = {}, summary = {} } = data || {};
-  const latestMR = materialRequisitions[0] || null;
-  const canCreateReplacementMR = latestMR?.mrStatus === "rejected";
-  // Rejections now keep the Job Card linked so the same MR is revised; older rejections unlinked it
+  // What /full-details keeps: the card, its MRs (each line named), its live material and its progress; no money (no
+  // cost on manufacturing screens); its POs, GRNs and issues are on their own pages
+  const { jobCard, materialRequisitions = [], materials: live = null, progress = {}, summary = {} } = data || {};
+  const liveMaterials = live?.materials ?? [];
+  // Its MRs come oldest first: the latest live one
+  const latestMR = [...materialRequisitions].reverse().find((m) => m.mrStatus !== "cancelled") || null;
+  // A job's MR sent back at Review is put right on its Job Card (its plan page), then waits on Review again
+  const sentBack = latestMR?.mrStatus === "sent_back";
 
   return (
     <>
@@ -455,7 +452,7 @@ export default function JobCardDetailsPopup({ isOpen, onClose, jobCardId }) {
                     </Text>
                     <HStack spacing={2}>
                       <Text fontSize="11px" color="gray.600">
-                        {progress.completedSteps}/{progress.totalSteps} steps
+                        {progress.completedSteps ?? progress.steps.filter((s) => s.status === "complete").length}/{progress.totalSteps ?? progress.steps.length} steps
                       </Text>
                       <Badge colorScheme={progress.percentage === 100 ? "green" : "blue"}>
                         {progress.percentage}%
@@ -485,18 +482,9 @@ export default function JobCardDetailsPopup({ isOpen, onClose, jobCardId }) {
               <Tabs variant="enclosed" size="sm" colorScheme="blue">
                 <TabList>
                   <Tab fontSize="11px"><Icon as={FiPackage} mr={1} /> Info</Tab>
-                  <Tab fontSize="11px"><Icon as={FiFileText} mr={1} /> Materials ({summary.totalMaterialItems || 0})</Tab>
+                  <Tab fontSize="11px"><Icon as={FiFileText} mr={1} /> Materials ({summary.totalMaterialItems ?? liveMaterials.length})</Tab>
                   <Tab fontSize="11px">
                     Demand & extra requests ({summary.totalMRs || 0})
-                  </Tab>
-                  <Tab fontSize="11px">
-                    <Icon as={FiShoppingCart} mr={1} /> PO ({summary.totalPOs || 0})
-                  </Tab>
-                  <Tab fontSize="11px">
-                    <Icon as={FiTruck} mr={1} /> GRN ({summary.totalGRNs || 0})
-                  </Tab>
-                  <Tab fontSize="11px">
-                    <Icon as={FiCheckCircle} mr={1} /> Issues ({summary.totalIssues || 0})
                   </Tab>
                 </TabList>
 
@@ -668,39 +656,7 @@ export default function JobCardDetailsPopup({ isOpen, onClose, jobCardId }) {
                           />
                         </SimpleGrid>
                       </Box>
-
-                      {/* Financial Summary */}
-                      <Box p={3} bg="blue.50" borderRadius="md" border="1px solid" borderColor="blue.200" gridColumn={{ md: "span 2" }}>
-                        <Text fontSize="12px" fontWeight="semibold" mb={3} color="blue.700">
-                          Financial Summary
-                        </Text>
-                        <SimpleGrid columns={{ base: 2, md: 4 }} spacing={4}>
-                          <Box textAlign="center" p={2} bg="white" borderRadius="md">
-                            <Text fontSize="10px" color="gray.500">Total PO Amount</Text>
-                            <Text fontSize="14px" fontWeight="bold" color="blue.600">
-                              {formatCurrency(financials.totalPOGrandTotal)}
-                            </Text>
-                          </Box>
-                          <Box textAlign="center" p={2} bg="white" borderRadius="md">
-                            <Text fontSize="10px" color="gray.500">Total Tax</Text>
-                            <Text fontSize="14px" fontWeight="bold" color="orange.600">
-                              {formatCurrency(financials.totalPOTax)}
-                            </Text>
-                          </Box>
-                          <Box textAlign="center" p={2} bg="white" borderRadius="md">
-                            <Text fontSize="10px" color="gray.500">GRN Value</Text>
-                            <Text fontSize="14px" fontWeight="bold" color="green.600">
-                              {formatCurrency(financials.totalGRNValue)}
-                            </Text>
-                          </Box>
-                          <Box textAlign="center" p={2} bg="white" borderRadius="md">
-                            <Text fontSize="10px" color="gray.500">Issued Value</Text>
-                            <Text fontSize="14px" fontWeight="bold" color="teal.600">
-                              {formatCurrency(financials.totalIssuedValue)}
-                            </Text>
-                          </Box>
-                        </SimpleGrid>
-                      </Box>
+                      {/* No Financial Summary: no cost on manufacturing screens (owner 2026-11-17) */}
                     </SimpleGrid>
                   </TabPanel>
 
@@ -708,30 +664,21 @@ export default function JobCardDetailsPopup({ isOpen, onClose, jobCardId }) {
                   <TabPanel px={0}>
                     <Box p={3} bg="white" borderRadius="md" border="1px solid" borderColor="gray.200">
                       {(() => {
-                        // Get materials from MR if shortfallItems is empty
-                        const shortfallItems = jobCard?.shortfallItems || [];
-                        const mrItems = materialRequisitions.flatMap(mr => mr.items || []);
-                        const hasShortfall = shortfallItems.length > 0;
-                        const displayItems = hasShortfall ? shortfallItems : mrItems;
-                        const itemsWithPending = hasShortfall
-                          ? shortfallItems.filter(i => i.shortfall > 0).length
-                          : mrItems.filter(i => (i.quantity - (i.issuedQty || 0)) > 0).length;
-                        const itemsOK = hasShortfall
-                          ? shortfallItems.filter(i => i.shortfall === 0).length
-                          : mrItems.filter(i => (i.quantity - (i.issuedQty || 0)) === 0).length;
-
+                        // The job's material, live (the server's): needed, issued, held for it, free in the store, short
+                        const shortCount = liveMaterials.filter((m) => m.short > 0).length;
+                        const fig = (n, uom) => `${Number(n || 0).toLocaleString("en-IN", { maximumFractionDigits: 3 })} ${uom || ""}`.trim();
                         return (
                           <>
                             <HStack justify="space-between" mb={3}>
                               <Text fontSize="12px" fontWeight="semibold" color="blue.600">
-                                Material Requirements {!hasShortfall && mrItems.length > 0 && "(from MR)"}
+                                Material for this job
                               </Text>
                               <HStack>
                                 <Badge colorScheme="green" fontSize="10px">
-                                  {itemsOK} OK
+                                  {liveMaterials.length - shortCount} OK
                                 </Badge>
-                                <Badge colorScheme="orange" fontSize="10px">
-                                  {itemsWithPending} Pending
+                                <Badge colorScheme="red" fontSize="10px">
+                                  {shortCount} Short
                                 </Badge>
                               </HStack>
                             </HStack>
@@ -739,73 +686,34 @@ export default function JobCardDetailsPopup({ isOpen, onClose, jobCardId }) {
                               <Table size="sm" variant="simple">
                                 <Thead bg="gray.50">
                                   <Tr>
-                                    <Th fontSize="10px">Type</Th>
                                     <Th fontSize="10px">Item</Th>
-                                    <Th fontSize="10px" isNumeric>Required</Th>
+                                    <Th fontSize="10px" isNumeric>Needed</Th>
                                     <Th fontSize="10px" isNumeric>Issued</Th>
-                                    <Th fontSize="10px" isNumeric>Pending</Th>
-                                    <Th fontSize="10px">Status</Th>
+                                    <Th fontSize="10px" isNumeric>Held For This Job</Th>
+                                    <Th fontSize="10px" isNumeric>Free Stock</Th>
+                                    <Th fontSize="10px" isNumeric>Short</Th>
                                   </Tr>
                                 </Thead>
                                 <Tbody>
-                                  {displayItems.length === 0 ? (
+                                  {liveMaterials.length === 0 ? (
                                     <Tr>
                                       <Td colSpan={6} textAlign="center" py={4}>
-                                        <Text color="gray.500" fontSize="11px">No material requirements found</Text>
+                                        <Text color="gray.500" fontSize="11px">No material worked out for this job yet</Text>
                                       </Td>
                                     </Tr>
                                   ) : (
-                                    displayItems.map((item, idx) => {
-                                      // For shortfall items
-                                      if (hasShortfall) {
-                                        return (
-                                          <Tr key={idx}>
-                                            <Td>
-                                              <Badge colorScheme={item.itemType === "paper" ? "blue" : "purple"} fontSize="9px">
-                                                {item.itemType}
-                                              </Badge>
-                                            </Td>
-                                            <Td fontSize="11px">{item.itemName || "-"}</Td>
-                                            <Td isNumeric fontSize="11px">{item.required || 0} {item.unit}</Td>
-                                            <Td isNumeric fontSize="11px">{item.available || 0} {item.unit}</Td>
-                                            <Td isNumeric fontSize="11px" color={item.shortfall > 0 ? "red.600" : "green.600"}>
-                                              {item.shortfall > 0 ? item.shortfall : "0"} {item.unit}
-                                            </Td>
-                                            <Td>
-                                              {item.shortfall > 0 ? (
-                                                <Badge colorScheme="red" fontSize="9px">Shortfall</Badge>
-                                              ) : (
-                                                <Badge colorScheme="green" fontSize="9px">OK</Badge>
-                                              )}
-                                            </Td>
-                                          </Tr>
-                                        );
-                                      }
-                                      // For MR items
-                                      const pending = (item.quantity || 0) - (item.issuedQty || 0);
-                                      return (
-                                        <Tr key={idx}>
-                                          <Td>
-                                            <Badge colorScheme={item.itemType === "paper" ? "blue" : "purple"} fontSize="9px">
-                                              {item.itemType}
-                                            </Badge>
-                                          </Td>
-                                          <Td fontSize="11px">{item.item?.paperName || item.item?.inkName || item.item?.materialName || item.itemName || "-"}</Td>
-                                          <Td isNumeric fontSize="11px">{item.quantity || 0} {item.unit}</Td>
-                                          <Td isNumeric fontSize="11px">{item.issuedQty || 0} {item.unit}</Td>
-                                          <Td isNumeric fontSize="11px" color={pending > 0 ? "orange.600" : "green.600"}>
-                                            {pending} {item.unit}
-                                          </Td>
-                                          <Td>
-                                            {pending > 0 ? (
-                                              <Badge colorScheme="orange" fontSize="9px">Pending</Badge>
-                                            ) : (
-                                              <Badge colorScheme="green" fontSize="9px">Issued</Badge>
-                                            )}
-                                          </Td>
-                                        </Tr>
-                                      );
-                                    })
+                                    liveMaterials.map((m) => (
+                                      <Tr key={m.itemId}>
+                                        <Td fontSize="11px">{m.itemName}{m.itemCode ? <Text as="span" color="gray.500"> · {m.itemCode}</Text> : null}</Td>
+                                        <Td isNumeric fontSize="11px">{fig(m.needed, m.uom)}</Td>
+                                        <Td isNumeric fontSize="11px">{fig(m.issued, m.uom)}</Td>
+                                        <Td isNumeric fontSize="11px">{fig(m.reserved, m.uom)}</Td>
+                                        <Td isNumeric fontSize="11px">{fig(m.free, m.uom)}</Td>
+                                        <Td isNumeric fontSize="11px" color={m.short > 0 ? "red.600" : "green.600"} fontWeight={m.short > 0 ? "semibold" : undefined}>
+                                          {m.short > 0 ? fig(m.short, m.uom) : "-"}
+                                        </Td>
+                                      </Tr>
+                                    ))
                                   )}
                                 </Tbody>
                               </Table>
@@ -818,19 +726,15 @@ export default function JobCardDetailsPopup({ isOpen, onClose, jobCardId }) {
 
                   {/* Tab 3: MR */}
                   <TabPanel px={0}>
-                    {canCreateReplacementMR && (
+                    {sentBack && (
                       <Alert status="error" borderRadius="md" mb={3} alignItems="start">
                         <AlertIcon mt={0.5} />
                         <Box flex="1">
                           <Text fontSize="12px" fontWeight="semibold">
-                            Latest MR was rejected
+                            {latestMR.requisitionNo} was sent back at Review
                           </Text>
                           <Text fontSize="11px" mt={1}>
-                            {latestMR.rejectionReason || "No rejection reason provided."}
-                          </Text>
-                          <Text fontSize="10px" color="gray.600" mt={1}>
-                            {latestMR.rejectedAt ? formatDate(latestMR.rejectedAt) : "-"}
-                            {latestMR.rejectedBy?.name ? ` by ${latestMR.rejectedBy.name}` : ""}
+                            Put the Job Card right on its plan page (its MR follows it); it then waits on Review again. Its MR page says why.
                           </Text>
                         </Box>
                         <VStack spacing={1} align="stretch">
@@ -839,10 +743,10 @@ export default function JobCardDetailsPopup({ isOpen, onClose, jobCardId }) {
                             colorScheme="red"
                             onClick={() => {
                               onClose();
-                              navigate(`/admin/inventory/material-requisition/edit/${latestMR._id}`);
+                              navigate(`/admin/manufacturing/production-planning/edit/${jobCard?._id}`);
                             }}
                           >
-                            Revise & Resubmit
+                            Open its plan
                           </Button>
                         </VStack>
                       </Alert>
@@ -891,21 +795,6 @@ export default function JobCardDetailsPopup({ isOpen, onClose, jobCardId }) {
                                 <InfoField label="Urgency" value={mr.urgencyLevel} />
                                 <InfoField label="Items" value={`${mr.items?.length || 0} items`} />
                               </SimpleGrid>
-                              {mr.mrStatus === "rejected" && (
-                                <Alert status="error" borderRadius="md" mb={3} alignItems="start">
-                                  <AlertIcon mt={0.5} />
-                                  <Box>
-                                    <Text fontSize="11px" fontWeight="semibold">Rejection Reason</Text>
-                                    <Text fontSize="11px" mt={1}>
-                                      {mr.rejectionReason || "No rejection reason provided."}
-                                    </Text>
-                                    <Text fontSize="10px" color="gray.600" mt={1}>
-                                      {mr.rejectedAt ? formatDate(mr.rejectedAt) : "-"}
-                                      {mr.rejectedBy?.name ? ` by ${mr.rejectedBy.name}` : ""}
-                                    </Text>
-                                  </Box>
-                                </Alert>
-                              )}
                               <TableContainer>
                                 <Table size="sm" variant="simple">
                                   <Thead bg="gray.50">
@@ -919,47 +808,18 @@ export default function JobCardDetailsPopup({ isOpen, onClose, jobCardId }) {
                                   <Tbody>
                                     {(mr.items || []).map((item, iIdx) => (
                                       <Tr key={iIdx}>
-                                        <Td fontSize="10px">{item.item?.paperName || item.item?.inkName || item.itemName || "-"}</Td>
-                                        <Td isNumeric fontSize="10px">{item.quantity || 0}</Td>
-                                        <Td isNumeric fontSize="10px">{item.issuedQty || 0}</Td>
+                                        <Td fontSize="10px">{item.itemName || "-"}</Td>
+                                        <Td isNumeric fontSize="10px">{item.quantity || 0} {item.unit || ""}</Td>
+                                        <Td isNumeric fontSize="10px">{item.issuedQty || 0} {item.unit || ""}</Td>
                                         <Td isNumeric fontSize="10px" color={(item.quantity - (item.issuedQty || 0)) > 0 ? "orange.600" : "green.600"}>
-                                          {item.quantity - (item.issuedQty || 0)}
+                                          {item.quantity - (item.issuedQty || 0)} {item.unit || ""}
                                         </Td>
                                       </Tr>
                                     ))}
                                   </Tbody>
                                 </Table>
                               </TableContainer>
-
-                              {/* POs under this MR */}
-                              {(mr.purchaseOrders || []).length > 0 && (
-                                <Box mt={3} p={2} bg="blue.50" borderRadius="md">
-                                  <Text fontSize="10px" fontWeight="semibold" mb={2} color="blue.700">
-                                    Purchase Orders ({mr.purchaseOrders.length})
-                                  </Text>
-                                  {mr.purchaseOrders.map((po, poIdx) => (
-                                    <HStack key={poIdx} justify="space-between" p={2} bg="white" borderRadius="md" mb={1}>
-                                      <HStack>
-                                        <Text fontSize="11px" fontWeight="medium">{po.poNumber}</Text>
-                                        <StatusBadge status={po.poStatus} />
-                                      </HStack>
-                                      <HStack>
-                                        <Text fontSize="10px" color="gray.600">{po.supplier?.supplierName}</Text>
-                                        <Text fontSize="10px" fontWeight="semibold" color="blue.600">
-                                          {formatCurrency(po.grandTotal || po.totalAmount)}
-                                        </Text>
-                                        <Link
-                                          color="blue.500"
-                                          fontSize="10px"
-                                          onClick={() => handleNavigate("/admin/inventory/purchase-order", po._id)}
-                                        >
-                                          <Icon as={FiExternalLink} boxSize={3} />
-                                        </Link>
-                                      </HStack>
-                                    </HStack>
-                                  ))}
-                                </Box>
-                              )}
+                              {/* Its POs, GRNs and issues: on the MR's own page (View), not repeated here */}
                             </AccordionPanel>
                           </AccordionItem>
                         ))}
@@ -967,165 +827,6 @@ export default function JobCardDetailsPopup({ isOpen, onClose, jobCardId }) {
                     )}
                   </TabPanel>
 
-                  {/* Tab 4: PO */}
-                  <TabPanel px={0}>
-                    {(() => {
-                      const allPOs = materialRequisitions.flatMap(mr => mr.purchaseOrders || []);
-                      if (allPOs.length === 0) {
-                        return (
-                          <Alert status="info" borderRadius="md">
-                            <AlertIcon />
-                            <Text fontSize="12px">No Purchase Orders created yet</Text>
-                          </Alert>
-                        );
-                      }
-                      return (
-                        <TableContainer>
-                          <Table size="sm" variant="simple">
-                            <Thead bg="gray.50">
-                              <Tr>
-                                <Th fontSize="10px">PO Number</Th>
-                                <Th fontSize="10px">Supplier</Th>
-                                <Th fontSize="10px">Items</Th>
-                                <Th fontSize="10px" isNumeric>Amount</Th>
-                                <Th fontSize="10px">Status</Th>
-                                <Th fontSize="10px">Action</Th>
-                              </Tr>
-                            </Thead>
-                            <Tbody>
-                              {allPOs.map((po, idx) => (
-                                <Tr key={idx}>
-                                  <Td fontSize="11px" fontWeight="medium">{po.poNumber}</Td>
-                                  <Td fontSize="11px">{po.supplier?.supplierName || "-"}</Td>
-                                  <Td fontSize="11px">{po.items?.length || 0}</Td>
-                                  <Td isNumeric fontSize="11px" fontWeight="semibold" color="blue.600">
-                                    {formatCurrency(po.grandTotal || po.totalAmount)}
-                                  </Td>
-                                  <Td><StatusBadge status={po.poStatus} /></Td>
-                                  <Td>
-                                    <Link
-                                      color="blue.500"
-                                      fontSize="10px"
-                                      onClick={() => handleNavigate("/admin/inventory/purchase-order", po._id)}
-                                    >
-                                      <HStack spacing={1}>
-                                        <Text>View</Text>
-                                        <Icon as={FiExternalLink} boxSize={3} />
-                                      </HStack>
-                                    </Link>
-                                  </Td>
-                                </Tr>
-                              ))}
-                            </Tbody>
-                          </Table>
-                        </TableContainer>
-                      );
-                    })()}
-                  </TabPanel>
-
-                  {/* Tab 5: GRN */}
-                  <TabPanel px={0}>
-                    {(() => {
-                      const allGRNs = materialRequisitions.flatMap(mr =>
-                        (mr.purchaseOrders || []).flatMap(po => po.grns || [])
-                      );
-                      if (allGRNs.length === 0) {
-                        return (
-                          <Alert status="info" borderRadius="md">
-                            <AlertIcon />
-                            <Text fontSize="12px">No Goods Receipt Notes created yet</Text>
-                          </Alert>
-                        );
-                      }
-                      return (
-                        <TableContainer>
-                          <Table size="sm" variant="simple">
-                            <Thead bg="gray.50">
-                              <Tr>
-                                <Th fontSize="10px">GRN Number</Th>
-                                <Th fontSize="10px">Supplier</Th>
-                                <Th fontSize="10px">Date</Th>
-                                <Th fontSize="10px">Items</Th>
-                                <Th fontSize="10px">Status</Th>
-                                <Th fontSize="10px">Action</Th>
-                              </Tr>
-                            </Thead>
-                            <Tbody>
-                              {allGRNs.map((grn, idx) => (
-                                <Tr key={idx}>
-                                  <Td fontSize="11px" fontWeight="medium">{grn.grnNumber}</Td>
-                                  <Td fontSize="11px">{grn.supplier?.supplierName || "-"}</Td>
-                                  <Td fontSize="11px">{formatDate(grn.receiptDate || grn.createdAt)}</Td>
-                                  <Td fontSize="11px">{grn.items?.length || 0}</Td>
-                                  <Td><StatusBadge status={grn.grnStatus} /></Td>
-                                  <Td>
-                                    <Link
-                                      color="blue.500"
-                                      fontSize="10px"
-                                      onClick={() => handleNavigate("/admin/inventory/grn", grn._id)}
-                                    >
-                                      <HStack spacing={1}>
-                                        <Text>View</Text>
-                                        <Icon as={FiExternalLink} boxSize={3} />
-                                      </HStack>
-                                    </Link>
-                                  </Td>
-                                </Tr>
-                              ))}
-                            </Tbody>
-                          </Table>
-                        </TableContainer>
-                      );
-                    })()}
-                  </TabPanel>
-
-                  {/* Tab 6: Material Issues */}
-                  <TabPanel px={0}>
-                    {materialIssues.length === 0 ? (
-                      <Alert status="info" borderRadius="md">
-                        <AlertIcon />
-                        <Text fontSize="12px">No Material Issues created yet</Text>
-                      </Alert>
-                    ) : (
-                      <TableContainer>
-                        <Table size="sm" variant="simple">
-                          <Thead bg="gray.50">
-                            <Tr>
-                              <Th fontSize="10px">Issue Number</Th>
-                              <Th fontSize="10px">Date</Th>
-                              <Th fontSize="10px">Issued To</Th>
-                              <Th fontSize="10px">Items</Th>
-                              <Th fontSize="10px">Status</Th>
-                              <Th fontSize="10px">Action</Th>
-                            </Tr>
-                          </Thead>
-                          <Tbody>
-                            {materialIssues.map((issue, idx) => (
-                              <Tr key={idx}>
-                                <Td fontSize="11px" fontWeight="medium">{issue.issueNumber}</Td>
-                                <Td fontSize="11px">{formatDate(issue.issueDate || issue.createdAt)}</Td>
-                                <Td fontSize="11px">{issue.issuedTo?.name || issue.issuedTo?.userName || "-"}</Td>
-                                <Td fontSize="11px">{issue.items?.length || 0}</Td>
-                                <Td><StatusBadge status={issue.issueStatus} /></Td>
-                                <Td>
-                                  <Link
-                                    color="blue.500"
-                                    fontSize="10px"
-                                    onClick={() => handleNavigate("/admin/inventory/material-issue", issue._id)}
-                                  >
-                                    <HStack spacing={1}>
-                                      <Text>View</Text>
-                                      <Icon as={FiExternalLink} boxSize={3} />
-                                    </HStack>
-                                  </Link>
-                                </Td>
-                              </Tr>
-                            ))}
-                          </Tbody>
-                        </Table>
-                      </TableContainer>
-                    )}
-                  </TabPanel>
                 </TabPanels>
               </Tabs>
             </Box>

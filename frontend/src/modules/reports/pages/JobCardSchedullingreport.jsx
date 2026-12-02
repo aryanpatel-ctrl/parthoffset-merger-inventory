@@ -2,7 +2,7 @@ import { useEffect, useState, useRef } from "react";
 import { Helmet } from "react-helmet";
 import ListingLayout from "../../../Admin/layouts/ListingLayout";
 import JobStatusFilter, { useJobStatus } from "../../process_approval/components/JobStatusFilter";
-import { wrapColumnsForReport } from "../reportHelpers";
+import { wrapColumnsForReport, useReportDownload } from "../reportHelpers";
 import {
   Box,
   Button,
@@ -22,8 +22,6 @@ import CustomInput from "../../../shared/components/forms/CustomInput";
 import { toDisplayDate, toStateDate, getToday } from "../../../utils/dateUtils";
 import { formatDateForDisplay as formatDate } from "../../../utils/dateHelpers";
 import { resolveJobCardPaperTypes } from "../../process_approval/components/JobCardPrintView";
-
-const serverUrl = import.meta.env.VITE_SERVER_URL;
 
 export default function JobCardSchedullingreport() {
   const [selectedRows, setSelectedRows] = useState([]);
@@ -102,6 +100,7 @@ export default function JobCardSchedullingreport() {
     setReload((prev) => prev + 1);
   };
 
+  const downloadReport = useReportDownload();
   const handleDownload = async () => {
     if (!validateDates()) return;
     try {
@@ -111,35 +110,9 @@ export default function JobCardSchedullingreport() {
       // The file holds what the list shows: All leaves cancelled cards out, as the list does
       queryParams.append("status", statusFilter.tab === "all" ? "open,not_started,in_process,stopped,complete" : statusFilter.tab);
 
-      const token = localStorage.getItem("admin_accessToken");
-      if (!token) {
-        alert("You are not logged in. Please log in again.");
-        return;
-      }
-
-      const response = await fetch(
-        `${serverUrl}/report-jobcard/job-card?${queryParams.toString()}`,
-        {
-          method: "GET",
-          headers: {
-            Authorization: `Bearer ${token}`,
-          },
-        }
-      );
-
-      if (!response.ok) throw new Error("Failed to download report");
-
-      const blob = await response.blob();
-      const url = window.URL.createObjectURL(blob);
-      const a = document.createElement("a");
-      a.href = url;
-      a.download = "JobCardSchedulingReport.xlsx";
-      document.body.appendChild(a);
-      a.click();
-      a.remove();
+      await downloadReport(`/report-jobcard/job-card?${queryParams.toString()}`, "JobCardSchedulingReport.xlsx");
     } catch (error) {
       console.error("Download failed:", error);
-      alert("Error downloading report");
     }
   };
 
@@ -353,11 +326,11 @@ export default function JobCardSchedullingreport() {
             }
           },
         ])}
-        url={`${serverUrl}/job-card-generate?join=jobCardNo,category,paperType`}
+        url="/job-card-generate?join=jobCardNo,category,paperType"
         actionsShow={false}
         updateurl={"/manufacturing/production-planning/edit"}
         createurl={"/job-card-generate/create"}
-        deleteurl={`${serverUrl}/job-card-generate`}
+        deleteurl="/job-card-generate"
         deleteMessage="Deleting this job card record may affect related records. Proceed?"
         selectedRows={selectedRows}
         setSelectedRows={setSelectedRows}

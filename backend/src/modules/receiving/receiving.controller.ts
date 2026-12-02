@@ -3,7 +3,7 @@ import type { Response } from 'express';
 import { ok } from '../../common/http';
 import { EXPORT_PAGING, pagingOf } from '../../common/paging';
 import { readFor } from '../../common/read-only';
-import { assertCan, Principal } from '../../core/authz/authz';
+import { assertCan, can, Principal } from '../../core/authz/authz';
 import { DomainError } from '../../core/domain-error';
 import { Ctx, DbService } from '../../db/db.service';
 import { sendListExport } from '../../integration/excel/list-export';
@@ -12,7 +12,7 @@ import { scopeOfAny } from '../../core/authz/data-scope';
 import { DebitNoteListQuery, GrnListQuery, ReceivingListsService, ReturnListQuery } from './receiving-lists.service';
 import { DebitNoteService } from './debit-note.service';
 import { ReviewLineInput } from './domain/return-rules';
-import { GrnInput, GrnService, QcInput } from './grn.service';
+import { GrnInput, GrnService, OVER_RECEIVE_RIGHT, QcInput } from './grn.service';
 import { GateEntryInput, GateEntryService, GateLineInput, GateListQuery } from './gate-entry.service';
 import { DecisionInput, PurchaseReturnService } from './purchase-return.service';
 
@@ -30,7 +30,7 @@ export class GrnController {
   @Post()
   @RequirePermission('grn_create')
   async create(@Auth() who: Principal, @Body() body: GrnInput) {
-    return ok('GRN saved as draft', await run(this.db, who, (ctx) => this.grns.create(ctx, body || {}, who)));
+    return ok('GRN saved as draft', await run(this.db, who, (ctx) => this.grns.create(ctx, body || {}, who, { mayOverReceive: (org) => can(who, OVER_RECEIVE_RIGHT, org) })));
   }
 
   /**
@@ -72,7 +72,7 @@ export class GrnController {
   @Patch(':id')
   @RequirePermission('grn_create')
   async update(@Auth() who: Principal, @Param('id', ParseUUIDPipe) id: string, @Body() body: GrnInput) {
-    return ok('GRN saved', await run(this.db, who, (ctx) => this.grns.update(ctx, id, body || {}, who)));
+    return ok('GRN saved', await run(this.db, who, (ctx) => this.grns.update(ctx, id, body || {}, who, { mayOverReceive: (org) => can(who, OVER_RECEIVE_RIGHT, org) })));
   }
 
   @Post(':id/send-to-qc')

@@ -8,7 +8,9 @@ import type { ClientsService } from '../../../modules/masters/clients.service';
 import type { ItemsService } from '../../../modules/masters/items.service';
 import type { OrderModesService } from '../../../modules/masters/order-modes.service';
 import type { PaperTypesService } from '../../../modules/masters/paper-types.service';
-import { PROCESS_OPTION_KINDS, type ProcessOptionsService } from '../../../modules/masters/process-options.service';
+import type { ProcessOptionKind, ProcessOptionsService } from '../../../modules/masters/process-options.service';
+import { optionIdByName } from '../../../modules/masters/process-option-views';
+import { DomainError } from '../../../core/domain-error';
 import type { ProductsService } from '../../../modules/masters/products.service';
 import type { UsersService } from '../../../modules/users/users.service';
 import type { BatchInput, PrintSideInput } from '../../../modules/sales/domain/order-rules';
@@ -188,21 +190,18 @@ export const orderInputOf = async (ctx: Ctx, m: SalesMasters, body: Body, timeZo
   const etc = numberOf(body.etc, 'ETC');
   if (etc !== undefined) input.etcDays = etc;
   if (given(body, 'extraNotes')) input.extraNotes = text(body.extraNotes);
-  const reason = reasonOf(body);
+  // The form's Comment is the reason of the change, kept in its history (the order has no comment field)
+  const reason = reasonOf(body) ?? (typeof body.comment === 'string' && body.comment.trim() ? body.comment.trim() : undefined);
   if (reason) input.reason = reason;
   return input;
 };
 
-/** The current app's process options are kept by name (laminations, binding, pesting): its option of that kind */
-const optionByName = async (ctx: Ctx, kind: string, name: string): Promise<string> => {
-  const rows = await ctx.tx.select({ id: processOptions.id, name: processOptions.name }).from(processOptions).where(eq(processOptions.kind, kind));
-  const found = rows.find((r) => r.name.trim().toLowerCase() === name.trim().toLowerCase());
-  const label = PROCESS_OPTION_KINDS[kind as keyof typeof PROCESS_OPTION_KINDS] ?? kind;
-  if (!found) throw new CompatError(400, `${label} ${name} is not in Master › Process Options › ${label}: add it there first`);
-  return found.id;
+/** The current app's process options are kept by name (laminations, binding, pesting, box style): its option of that kind */
+const optionByName = async (ctx: Ctx, kind: ProcessOptionKind, name: string): Promise<string> => {
+  try { return await optionIdByName(ctx, kind, name); } catch (e) { throw e instanceof DomainError ? new CompatError(400, e.message) : e; }
 };
 
-const optionIds = async (ctx: Ctx, kind: string, list: unknown): Promise<string[]> => {
+const optionIds = async (ctx: Ctx, kind: ProcessOptionKind, list: unknown): Promise<string[]> => {
   const names = (Array.isArray(list) ? list : blank(list) ? [] : [list]).map((v) => (typeof v === 'object' && v ? ((v as Body).name ?? refOf(v)) : v)).filter((v) => !blank(v)).map(String);
   const out: string[] = [];
   for (const n of names) out.push(LEGACY_ID.test(n) || UUID.test(n) ? await platformId(ctx.tx, processOptions, n, `${kind} not found`) : await optionByName(ctx, kind, n));
@@ -262,9 +261,9 @@ export const sobInputOf = async (ctx: Ctx, body: Body, sob: PlatformSob): Promis
   }
   const input: SobInput = {};
   if (given(body, 'sizeInMm')) input.sizeInMm = text(body.sizeInMm);
-  if (given(body, 'boxStyle')) input.boxStyle = text(body.boxStyle);
-  // The current app's label "type" (Normal / Sticker)
-  if (given(body, 'type')) input.labelType = text(body.type);
+  // The box style and the label "type" (Normal / Sticker) by name, as the form keeps them: the platform keeps the option
+  if (given(body, 'boxStyle')) input.boxStyleId = blank(body.boxStyle) ? null : await optionByName(ctx, 'box_style', String(body.boxStyle));
+  if (given(body, 'type')) input.labelTypeId = blank(body.type) ? null : await optionByName(ctx, 'label_type', String(body.type));
   if (given(body, 'boardDirection')) input.boardDirection = text(body.boardDirection);
   if (given(body, 'processSide')) input.processSide = text(body.processSide);
   if (given(body, 'referenceId')) input.referenceId = text(body.referenceId);
@@ -300,22 +299,29 @@ export const sobInputOf = async (ctx: Ctx, body: Body, sob: PlatformSob): Promis
   return input;
 };
 
-/** Every master a page of orders / SOBs names, looked up once (an old reference that is gone stays an id) */
+/**
+ * Every master a page of orders / SOBs names, one read per kind (an id list each, not one read per id); an old
+ * reference that is gone stays an id
+ */
 export const loadMasters = async (ctx: Ctx, m: SalesMasters, wanted: Record<keyof Masters, string[]>[]): Promise<Masters> => {
   const out = emptyMasters();
-  const ids = (k: keyof Masters) => [...new Set(wanted.flatMap((w) => w[k]))];
-  const each = async <T>(list: string[], get: (id: string) => Promise<T>, put: (id: string, v: T) => void) => {
-    for (const id of list) {
-      try { put(id, await get(id)); } catch { /* gone: the reference stays its id */ }
-    }
-  };
-  await each(ids('clients'), (id) => m.clients.get(ctx, id), (id, c) => out.clients.set(id, { ...c, addresses: c.addresses.map((a) => ({ id: a.id, kind: a.kind, name: a.name, address: a.address })) }));
-  await each(ids('products'), (id) => m.products.get(ctx, id), (id, p) => out.products.set(id, { id: p.id, code: p.code, name: p.name, rate: p.rate, gsm: p.gsm, size: p.size, categoryId: p.categoryId, artwork: p.artwork }));
-  await each(ids('categories'), (id) => m.categories.get(ctx, id), (id, c) => out.categories.set(id, c));
-  await each(ids('paperTypes'), (id) => m.paperTypes.get(ctx, id), (id, p) => out.paperTypes.set(id, p));
-  await each(ids('orderModes'), (id) => m.orderModes.get(ctx, id), (id, o) => out.orderModes.set(id, o));
-  await each(ids('users'), (id) => m.users.get(ctx, id), (id, u) => out.users.set(id, { id: u.id, name: u.name, userName: u.userName, email: u.email }));
-  await each(ids('options'), (id) => m.options.get(ctx, id), (id, o) => out.options.set(id, o));
-  await each(ids('inks'), (id) => m.items.get(ctx, id), (id, i) => out.inks.set(id, { id: i.id, code: i.code, name: i.name }));
+  const ids = (k: keyof Masters) => [...new Set(wanted.flatMap((w) => w[k]).filter((id) => UUID.test(id)))];
+  // One after another: they share the request's transaction (one connection)
+  const clientRows = await m.clients.getMany(ctx, ids('clients'));
+  const productRows = await m.products.getMany(ctx, ids('products'));
+  const categoryRows = await m.categories.getMany(ctx, ids('categories'));
+  const paperTypeRows = await m.paperTypes.getMany(ctx, ids('paperTypes'));
+  const orderModeRows = await m.orderModes.getMany(ctx, ids('orderModes'));
+  const userRows = await m.users.getMany(ctx, ids('users'));
+  const optionRows = await m.options.getMany(ctx, ids('options'));
+  const inkRows = await m.items.getMany(ctx, ids('inks'));
+  for (const c of clientRows) out.clients.set(c.id, { ...c, addresses: c.addresses.map((a) => ({ id: a.id, kind: a.kind, name: a.name, address: a.address })) });
+  for (const p of productRows) out.products.set(p.id, { id: p.id, code: p.code, name: p.name, rate: p.rate, gsm: p.gsm, size: p.size, categoryId: p.categoryId, artwork: p.artwork });
+  for (const c of categoryRows) out.categories.set(c.id, c);
+  for (const p of paperTypeRows) out.paperTypes.set(p.id, p);
+  for (const o of orderModeRows) out.orderModes.set(o.id, o);
+  for (const u of userRows) out.users.set(u.id, { id: u.id, name: u.name, userName: u.userName, email: u.email });
+  for (const o of optionRows) out.options.set(o.id, o);
+  for (const i of inkRows) out.inks.set(i.id, { id: i.id, code: i.code, name: i.name });
   return out;
 };

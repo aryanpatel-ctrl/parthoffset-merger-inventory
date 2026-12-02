@@ -6,7 +6,8 @@
  *                               Back and a hop along the flow show at once while it is checked again. A read in
  *                               `also` that fails is null (the page still shows its document); the document's own
  *                               failure is `error` (DocNotFound shows it)
- *   useDocAction()              { busy, act(work, done, failed, { handle }) }: one action at a time, its outcome in plain words,
+ *   useDocAction()              { busy, act(work, done, failed, { handle }) }: one action at a time, its outcome in plain words
+ *                               (done: "WO-12 started" under the title "Done", or { title, message }),
  *                               the server's reason when it is refused; after it, every document read again (an action
  *                               on one changes others: an Order's Complete makes its SOB) and the lists marked stale
  *   messageOf(err, fallback)    the server's words for a refusal, else the fallback
@@ -54,17 +55,23 @@ export function useDocAction() {
   /** Runs work(); says `done` when it went, or `failed` with the server's reason; the result, or null when refused */
   // handle(err): a refusal the page answers itself (it asks a reason and sends again): true, and no message is shown.
   // rethrow: the refusal is thrown, not shown: a dialog (ReasonDialog) shows it and keeps what was typed
+  // Every toast has a title and a message (owner): `done` is { title, message }, or the words of what happened under
+  // the title "Done"; a refusal with no reason of the server's says to try again
   const act = useCallback(async (work, done, failed = "Not done", { handle, rethrow } = {}) => {
     setBusy(true);
     try {
       const out = await work();
-      if (done) showSuccess(done);
+      if (done && typeof done === "object") showSuccess(done.title || "Done", done.message || "");
+      else if (done) showSuccess("Done", done);
       // Every document page read again: the one shown at once, the others when next opened
       await queryClient.invalidateQueries({ queryKey: [DOC_KEY] });
       return out ?? true;
     } catch (err) {
       if (rethrow) throw err;
-      if (!handle?.(err)) showError(failed, messageOf(err, failed));
+      if (!handle?.(err)) {
+        const reason = messageOf(err, "");
+        showError(failed, reason && reason !== failed ? reason : "Something went wrong. Please try again.");
+      }
       return null;
     } finally {
       setBusy(false);

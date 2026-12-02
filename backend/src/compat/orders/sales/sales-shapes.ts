@@ -132,6 +132,16 @@ export const oldOrder = (o: PlatformOrder, m: Masters) => {
     artWork: o.artworkKind,
     artWorkNumber: o.artworkNumber ?? '',
     cancelReason: o.cancelReason ?? undefined,
+    // ERPNext's word (Draft, To Deliver, Completed, On Hold, Closed, Cancelled), stored delivery progress and its hold
+    // (report 2026-12-01 items 17, 19; owner 2026-12-01): the screen's banner and progress
+    statusWord: o.statusWord,
+    deliveredQty: o.deliveredQty ?? 0,
+    perDelivered: o.perDelivered ?? 0,
+    onHold: !!o.heldAt,
+    heldAt: o.heldAt ?? null,
+    holdReason: o.holdReason ?? null,
+    heldBy: o.heldBy ? userRef(m, o.heldBy) : null,
+    heldWithCpo: !!o.heldWithCpo,
     placeOfSupply: o.placeOfSupply,
     plantId: o.plantId,
     createdBy: userRef(m, o.createdBy),
@@ -202,8 +212,71 @@ export const quantityLogsOf = (
   }];
 });
 
+/** The SOB form's Process Selection Change History entry, as its table reads it ("Category: values" lines before and after) */
+export interface ProcessLog { processName: string; action: string; reason: string; otherReasonText: string; previousSelection: string[]; newSelection: string[]; updatedByName: string; updatedAt: string }
+
+const PROCESS_LABELS: Record<string, string> = {
+  sizeInMm: 'Size', boxStyle: 'Box style', labelType: 'Label type', boxStyleId: 'Box style', labelTypeId: 'Label type', boardDirection: 'Board direction', processSide: 'Process side', dieCut: 'Die cut', emboss: 'Emboss',
+  embossTypeIds: 'Emboss type', dieCutEmboss: 'Die cut emboss', cutting: 'Cutting', folding: 'Folding', bindingId: 'Binding', pestingId: 'Pesting',
+  backToBackPesting: 'Back to back pesting', windowPesting: 'Window pesting', otherOperations: 'Other processes',
+};
+
+/** The fields that keep one Process Option by id (box style and label type: by name in changes made before 2026-11-30) */
+const OPTION_ID_FIELDS = ['bindingId', 'pestingId', 'boxStyleId', 'labelTypeId'];
+
+/** One field's value as the table's lines; ids by their names (`nameOf`) */
+const processLines = (field: string, value: unknown, nameOf: (id: string) => string): string[] => {
+  if (field === 'front' || field === 'back') {
+    const side = (value ?? {}) as Partial<PrintSide>;
+    const at = field === 'front' ? 'Front' : 'Back';
+    const c = side.colors ?? { c: false, m: false, y: false, k: false, pantone: false };
+    const colors = [c.c && 'C', c.m && 'M', c.y && 'Y', c.k && 'K', c.pantone && 'Pantone'].filter(Boolean);
+    return [
+      `${at} printing: ${colors.join(', ') || 'none'}`,
+      `${at} Pantone inks: ${(side.pantoneInkIds ?? []).map(nameOf).join(', ') || 'none'}`,
+      `${at} coating: ${(side.coatingIds ?? []).map(nameOf).join(', ') || 'none'}`,
+      `${at} lamination: ${(side.laminationIds ?? []).map(nameOf).join(', ') || 'none'}`,
+      `${at} foils: ${side.foils ? (side.foilsDetails ?? []).join(', ') || 'yes' : 'no'}`,
+      `${at} spot UV: ${side.spotUv ? 'yes' : 'no'}`,
+    ];
+  }
+  const label = PROCESS_LABELS[field];
+  if (!label) return [];
+  if (typeof value === 'boolean') return [`${label}: ${value ? 'yes' : 'no'}`];
+  if (Array.isArray(value)) return [`${label}: ${value.map((v) => (field === 'embossTypeIds' ? nameOf(String(v)) : String(v))).join(', ') || 'none'}`];
+  if (OPTION_ID_FIELDS.includes(field)) return [`${label}: ${value ? nameOf(String(value)) : 'none'}`];
+  return [`${label}: ${value === null || value === undefined || value === '' ? 'none' : String(value)}`];
+};
+
+/**
+ * The SOB's own process changes after its approval (each with its reason, from its change log), as the form's Process
+ * Selection Change History shows them: kept on the server, so they are there after a reload
+ */
+export const processLogsOf = (
+  history: { action: string; changes: unknown; reason: string | null; userId: string | null; at: Date }[], nameOf: (id: string) => string, personOf: (userId: string | null) => string,
+): ProcessLog[] => history.filter((h) => h.action === 'update' && h.reason).flatMap((h) => {
+  const changes = ((Array.isArray(h.changes) ? h.changes : []) as { field: string; from: unknown; to: unknown }[]).filter((c) => c.field === 'front' || c.field === 'back' || PROCESS_LABELS[c.field]);
+  if (!changes.length) return [];
+  return [{
+    processName: 'Process Selection Updated', action: 'Updated', reason: h.reason ?? '', otherReasonText: '',
+    previousSelection: changes.flatMap((c) => processLines(c.field, c.from, nameOf)), newSelection: changes.flatMap((c) => processLines(c.field, c.to, nameOf)),
+    updatedByName: personOf(h.userId), updatedAt: h.at.toISOString(),
+  }];
+});
+
+/** The ids a SOB's change log names (options, inks): to look their names up once */
+export const processLogIds = (history: { changes: unknown }[]): string[] => [...new Set(history.flatMap((h) => ((Array.isArray(h.changes) ? h.changes : []) as { field: string; from: unknown; to: unknown }[]).flatMap((c) => [c.from, c.to].flatMap((v) => {
+  if (c.field === 'front' || c.field === 'back') {
+    const side = (v ?? {}) as Partial<PrintSide>;
+    return [...(side.pantoneInkIds ?? []), ...(side.coatingIds ?? []), ...(side.laminationIds ?? [])];
+  }
+  if (c.field === 'embossTypeIds' && Array.isArray(v)) return v.map(String);
+  if (OPTION_ID_FIELDS.includes(c.field) && typeof v === 'string') return [v];
+  return [];
+}))))];
+
 /** An SOB as the current app's SalesOrderBooking document: its process, and its order's figures as it copied them */
-export const oldSob = (s: PlatformSob, m: Masters, quantityLogs: QuantityLog[] = []) => {
+export const oldSob = (s: PlatformSob, m: Masters, quantityLogs: QuantityLog[] = [], processSelectionLogs: ProcessLog[] = []) => {
   const o = s.order;
   const order = oldOrder(o, m);
   return {
@@ -266,7 +339,8 @@ export const oldSob = (s: PlatformSob, m: Masters, quantityLogs: QuantityLog[] =
     },
     // The current app's Update Quantity log: from the order's change log (quantityLogsOf), on the SOB page
     quantityLogs,
-    processSelectionLogs: [],
+    // Its process changes after approval, from its own change log (processLogsOf)
+    processSelectionLogs,
     status: recordStatus(s.status),
     cancelReason: s.cancelReason ?? undefined,
     placeOfSupply: s.placeOfSupply,

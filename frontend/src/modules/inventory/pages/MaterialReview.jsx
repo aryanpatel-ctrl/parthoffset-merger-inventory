@@ -14,6 +14,8 @@ import { usePermission } from "../../../hooks/usePermission";
 import { StatusIndicator, urgencyOf, plural, reviewIndicatorOf, reviewCountsText } from "../../../shared/doc";
 import ReviewItemsTable from "../components/mr/ReviewItemsTable";
 import StatusTabs from "../../../shared/list/StatusTabs";
+// The Review statuses' words and colours (the review pill's)
+import { REVIEW_WORDS } from "../../../shared/doc/statusRegistry";
 
 // List endpoint, search fields and cache key, shared with the sidebar prefetch
 const LIST = INVENTORY_LISTS.review;
@@ -165,8 +167,8 @@ export default function MaterialReview() {
           url={LIST.url(searchParams)}
           // Status buttons right after the search bar (as on the MR list)
           extraButtons={(
-            <StatusTabs label="Review status" active={activeTab} onChange={(key) => changeTab(key, true)}
-              tabs={REVIEW_TABS.map((tab) => ({ key: tab.key, label: tab.label, count: stats?.[tab.statKey] }))} />
+            <StatusTabs label="Review status" value={activeTab} onChange={(key) => changeTab(key, true)}
+              tabs={REVIEW_TABS.map((tab) => ({ key: tab.key, label: tab.label, tone: REVIEW_WORDS[tab.key]?.color, count: stats?.[tab.statKey] }))} />
           )}
           // Rows open the MR in review mode (/inventory/review/:id): the only place the decision is taken
           viewurl="/inventory/review"

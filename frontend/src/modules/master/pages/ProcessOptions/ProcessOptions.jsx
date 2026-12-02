@@ -9,12 +9,13 @@ import { useCustomToast } from "../../../../hooks/useCustomToast";
 import { usePermission } from "../../../../hooks/usePermission";
 import { CustomButton, CustomFormLabel, CustomMultiSelect } from "../../../../shared/components/forms";
 import { StatusBadge, StatusTabs } from "../../../manufacturing/components/JobSheetParts";
+import CustomAlertDialog from "../../../../Admin/components/CustomAlertDialog";
+// A master list's rows: the one reader of every answer shape
+import { rowsOf } from "../../../../api/rows";
 
 const small = { height: "1.25rem", fontSize: "0.7rem" };
 const main = { height: "1.5rem", fontSize: "0.75rem" };
 const idOf = (x) => (x && typeof x === "object" ? x._id || x.id || "" : x || "");
-/** A master list's rows ({ data: { data: [...], pagination } }, or a plain list) */
-const rowsOf = (res) => (Array.isArray(res?.data) ? res.data : Array.isArray(res?.data?.data) ? res.data.data : []);
 
 /** The kinds, each its own master (its API path and rights) */
 const KINDS = {
@@ -27,6 +28,7 @@ const KINDS = {
   box_style: { label: "Box style", path: "/box-style", right: "box_style", color: "#2F855A" },
   nvz: { label: "NVZ area", path: "/nvz-area", right: "nvz", color: "#C53030" },
   label_type: { label: "Label type", path: "/label-type", right: "label_type", color: "#2B6CB0" },
+  prepress_check: { label: "Prepress check", path: "/prepress-check", right: "prepress_check", color: "#6B46C1" },
 };
 const STATE = { active: { label: "Active", color: "#1BC5BD" }, inactive: { label: "Inactive", color: "#4A5568" } };
 const ROLES = { "": "On its own", base: "Base (a finish may go over it, e.g. Silver)", finish: "Finish (over a base, or alone, e.g. Thermal)" };
@@ -51,14 +53,26 @@ export default function ProcessOptions() {
   const mayAdd = hasPermission(`${k.right}_create`);
   const mayChange = hasPermission(`${k.right}_update`);
 
+  // The list's Active tab is the active rows only and its "deleted" the inactive ones: both asked, so an option made
+  // inactive stays here to be made active again
   const load = useCallback(() => {
     setRows(null);
-    apiClient.get(`${k.path}?status=all&limit=500`).then((res) => setRows(rowsOf(res))).catch((err) => { setRows([]); showError("Not loaded", err.message); });
+    Promise.all([apiClient.get(`${k.path}?status=1&limit=500`), apiClient.get(`${k.path}?status=deleted&limit=500`).catch(() => null)])
+      .then(([active, inactive]) => setRows([...rowsOf(active), ...rowsOf(inactive)]))
+      .catch((err) => { setRows([]); showError("Not loaded", err.message); });
   }, [k.path]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => { load(); }, [load]);
-  useEffect(() => { apiClient.get("/category?status=1&limit=500").then((res) => setCategories(rowsOf(res))).catch(() => setCategories([])); }, []);
+  // Every category, to name the ones an option is for (an inactive one too); only active ones are offered
+  useEffect(() => {
+    Promise.all([apiClient.get("/category?status=1&limit=500"), apiClient.get("/category?status=deleted&limit=500").catch(() => null)])
+      .then(([active, inactive]) => setCategories([...rowsOf(active), ...rowsOf(inactive)]))
+      .catch(() => setCategories([]));
+  }, []);
 
-  const categoryName = (id) => categories.find((c) => idOf(c) === id)?.name || "A removed category";
+  const categoryName = (id) => {
+    const c = categories.find((x) => idOf(x) === id);
+    return c ? `${c.name}${Number(c.status) === 1 ? "" : " (inactive)"}` : "A removed category";
+  };
   const list = useMemo(() => (rows || []).filter((r) => (shown === "active" ? r.status === 1 : r.status !== 1)), [rows, shown]);
   const tabs = Object.fromEntries(Object.entries(KINDS).map(([key, v]) => [key, { label: v.label, color: v.color }]));
   const stateTabs = {
@@ -73,8 +87,9 @@ export default function ProcessOptions() {
         name: form.name, categoryIds: form.categoryIds,
         ...(kind === "lamination" ? { role: form.role || null } : {}), ...(kind === "coating" ? { needsPlate: form.needsPlate } : {}),
       };
-      const res = form.id ? await apiClient.put(`${k.path}/${form.id}`, body) : await apiClient.post(k.path, body);
-      showSuccess(res?.message || "Saved");
+      if (form.id) await apiClient.put(`${k.path}/${form.id}`, body);
+      else await apiClient.post(k.path, body);
+      showSuccess("Saved", `${k.label} ${form.name.trim()} is saved.`);
       setForm(null);
       load();
     } catch (err) {
@@ -83,10 +98,11 @@ export default function ProcessOptions() {
       setSaving(false);
     }
   };
-  const setStatus = async (row, status) => {
+  // Made inactive with a reason from Master › Reasons (record cancelled); made active again with none
+  const setStatus = async (row, status, reason) => {
     try {
-      await apiClient.put(`${k.path}/${idOf(row)}`, { status });
-      showSuccess(`${row.name} ${status === 1 ? "made active" : "made inactive"}`);
+      await apiClient.put(`${k.path}/${idOf(row)}`, { status, ...(reason ? { reason } : {}) });
+      showSuccess(status === 1 ? "Made active" : "Made inactive", status === 1 ? `${row.name} is offered on orders again.` : `${row.name} is no longer offered on new orders.`);
       load();
     } catch (err) {
       showError("Not changed", err.message);
@@ -130,7 +146,20 @@ export default function ProcessOptions() {
                       <CustomButton variant="outline" style={small} aria-label={`Edit ${r.name}`}
                         onClick={() => setForm({ id: idOf(r), name: r.name, role: r.role || "", needsPlate: !!r.needsPlate, categoryIds: r.categoryIds || [] })}>Edit</CustomButton>
                     )}
-                    {mayChange && <CustomButton ml={1} variant="outline" style={small} onClick={() => setStatus(r, r.status === 1 ? 0 : 1)}>{r.status === 1 ? "Deactivate" : "Activate"}</CustomButton>}
+                    {mayChange && r.status !== 1 && <CustomButton ml={1} variant="outline" style={small} onClick={() => setStatus(r, 1)}>Activate</CustomButton>}
+                    {mayChange && r.status === 1 && (
+                      <CustomAlertDialog
+                        button={<CustomButton ml={1} variant="outline" style={small}>Deactivate</CustomButton>}
+                        title={`Deactivate ${r.name}`}
+                        description={`${r.name} will no longer be offered on new orders. Orders that have it keep it.`}
+                        confirmFunction={(reason) => setStatus(r, 0, reason)}
+                        confirmButton="Deactivate"
+                        cancelButton="Close"
+                        moduleName="processOption"
+                        deactivating
+                        confirmColorScheme="blue"
+                      />
+                    )}
                   </Td>
                 </Tr>
               ))}
@@ -165,7 +194,7 @@ export default function ProcessOptions() {
               <FormControl data-testid="option-categories">
                 <CustomFormLabel>For categories</CustomFormLabel>
                 <CustomMultiSelect placeholder="Every category" value={form.categoryIds} hideSelectAll
-                  options={categories.map((c) => ({ value: idOf(c), label: c.name }))}
+                  options={categories.filter((c) => Number(c.status) === 1 || form.categoryIds.includes(idOf(c))).map((c) => ({ value: idOf(c), label: categoryName(idOf(c)) }))}
                   onChange={(v) => setForm({ ...form, categoryIds: Array.isArray(v) ? v.filter(Boolean) : [] })} />
                 <Text fontSize="xs" color="gray.500" mt={1}>None: offered on every order. Some: offered only on orders of those categories.</Text>
               </FormControl>

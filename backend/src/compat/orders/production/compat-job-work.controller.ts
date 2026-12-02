@@ -209,23 +209,4 @@ export class CompatJobWorkController {
     const done = await runAs(this.db, who, async (ctx) => this.work.cancel(ctx, await ownedDoc(this.docs, ctx, who, id, JWC, SEND, NOT_FOUND), textOf(body?.reason)));
     return oldOk(`${done.number} is cancelled`, mongoIds(done));
   }
-
-  /** The job worker's bill: { billNo, billDate, amount (taxable), taxAmount?, note? } */
-  @Post(':id/bills')
-  @HttpCode(201)
-  @RequirePermission(SEND)
-  async addBill(@Auth() who: Principal, @Param('id') id: string, @Body() body: Body) {
-    const done = await runAs(this.db, who, async (ctx) => this.work.addBill(ctx, await ownedDoc(this.docs, ctx, who, id, JWC, SEND, NOT_FOUND), {
-      billNo: textOf(body?.billNo), billDate: textOf(body?.billDate) || null, amount: Number(body?.amount), taxAmount: body?.taxAmount === undefined || body?.taxAmount === '' ? 0 : Number(body?.taxAmount), note: textOf(body?.note) || null,
-    }));
-    return oldOk(`Bill ${textOf(body?.billNo)} recorded on ${done.number}`, mongoIds(done));
-  }
-
-  @Post(':id/bills/:billNo/cancel')
-  @HttpCode(200)
-  @RequirePermission(SEND)
-  async cancelBill(@Auth() who: Principal, @Param('id') id: string, @Param('billNo') billNo: string, @Body() body: Body) {
-    const done = await runAs(this.db, who, async (ctx) => this.work.cancelBill(ctx, await ownedDoc(this.docs, ctx, who, id, JWC, SEND, NOT_FOUND), billNo, textOf(body?.reason)));
-    return oldOk(`Bill ${billNo} cancelled`, mongoIds(done));
-  }
 }

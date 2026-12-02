@@ -42,7 +42,6 @@ import { useAmend } from "../utils/useAmend";
 import StatusViewButtons from "../components/StatusViewButtons";
 import useStatusView from "../hooks/useStatusView";
 
-const serverUrl = import.meta.env.VITE_SERVER_URL;
 // List endpoint, search fields and cache key, shared with the sidebar prefetch
 const LIST = INVENTORY_LISTS.adjustment;
 
@@ -102,7 +101,7 @@ export default function StockAdjustment() {
     try {
       const response = await stockAdjustmentService.submit(id);
       if (response?.status) {
-        showSuccess("Submitted", "Adjustment submitted for approval");
+        showSuccess("Submitted", "Stock Reconciliation submitted for approval");
         invalidate("adjustment");
       }
     } catch (error) {
@@ -117,7 +116,7 @@ export default function StockAdjustment() {
     try {
       const response = await stockAdjustmentService.approve(id);
       if (response?.status) {
-        showSuccess("Approved", "Adjustment approved successfully");
+        showSuccess("Approved", "Stock Reconciliation approved");
         invalidate("adjustment");
       }
     } catch (error) {
@@ -136,7 +135,7 @@ export default function StockAdjustment() {
     try {
       const response = await stockAdjustmentService.reject(rejectDialogId, { reason: rejectionReason.trim() });
       if (response?.status) {
-        showSuccess("Rejected", "Adjustment rejected");
+        showSuccess("Rejected", "Stock Reconciliation rejected");
         setRejectDialogId(null);
         setRejectionReason("");
         invalidate("adjustment");
@@ -153,7 +152,7 @@ export default function StockAdjustment() {
     try {
       const response = await stockAdjustmentService.post(id);
       if (response?.status) {
-        showSuccess("Posted", "Adjustment posted to stock");
+        showSuccess("Posted", "Stock Reconciliation submitted to stock");
         invalidate("adjustment");
       }
     } catch (error) {
@@ -168,7 +167,7 @@ export default function StockAdjustment() {
     setActionLoading(cancelRow._id);
     try {
       await stockAdjustmentService.cancel(cancelRow._id, { reason });
-      showSuccess("Cancelled", `${cancelRow.adjustmentNumber || "Adjustment"} cancelled - its stock change was reversed`);
+      showSuccess("Cancelled", `${cancelRow.adjustmentNumber || "Stock Reconciliation"} cancelled - its stock change was reversed`);
       setCancelRow(null);
       invalidate("adjustment");
     } finally {
@@ -319,7 +318,7 @@ export default function StockAdjustment() {
   // Column definitions
   const columns = [
     {
-      name: "Adjustment No.",
+      name: "ID",
       value: "adjustmentNumber",
       render: (row) => row.adjustmentNumber || "-",
     },
@@ -348,7 +347,7 @@ export default function StockAdjustment() {
       ),
     },
     {
-      name: "Adjustment Date",
+      name: "Posting Date",
       value: "adjustmentDate",
       render: (row) => formatDate(row.adjustmentDate),
     },
@@ -379,8 +378,8 @@ export default function StockAdjustment() {
           extraButtons={<StatusViewButtons {...statusView} />}
           updateurl="/inventory/stock-adjustment/edit"
           createurl="/inventory/stock-adjustment/new"
-          deleteurl={`${serverUrl}/inventory/adjustments`}
-          deleteMessage="Are you sure you want to delete this Stock Adjustment?"
+          deleteurl="/inventory/adjustments"
+          deleteMessage="Are you sure you want to delete this Stock Reconciliation?"
           selectedRows={selectedRows}
           setSelectedRows={setSelectedRows}
           query={query}
@@ -434,7 +433,7 @@ export default function StockAdjustment() {
         <AlertDialogOverlay>
           <AlertDialogContent>
             <AlertDialogHeader fontSize="sm" fontWeight="600" py={2} px={3}>
-              Reject Stock Adjustment
+              Reject Stock Reconciliation
             </AlertDialogHeader>
             <AlertDialogBody py={2} px={3}>
               <Text fontSize="xs" mb={2}>Please provide a reason for rejection:</Text>

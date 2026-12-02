@@ -7,9 +7,11 @@
  *   2 Work Orders           every Job Card from submit to close
  *   3 Issue Material        the jobs whose material the store still has to send
  *   4 Shop Floor            the jobs on the floor: each job's operations, their machine console, downtime, job work
+ *   Subcontracting          outside work as ERPNext's: Order, Transfer Material, Receipt (owner 2026-12-02)
  *   5 Finish & Quality      the receipts of finished pieces and their checks
- *   6 Close-out             leftovers to send back, the scrap yard
- *   Machine Planning, Reports, Setup (machines and what manufacturing runs on; was under Master and Settings)
+ *   Reports                 one page, the report picked on top (Machine and Material Planning among them)
+ * Owner 2026-12-02, as ERPNext: no Close-out section (Return Components is the Work Order's button; finished goods and
+ * scrap are under Stock); the Setup folder is hidden
  * Each link is shown only when the user holds the permission its route needs (inventoryMenu.js permittedItems).
  */
 import {
@@ -29,8 +31,21 @@ export const MANUFACTURING_SECTION = {
     { link: "/manufacturing/jobs", name: "2 Work Orders", icon: FiActivity },
     { link: "/inventory/material-issue", name: "3 Issue Material", icon: FiTruck },
     // Owner 2026-11-21: one page, no folder: the jobs on the floor, each job's operations and their machine console (its
-    // Downtime and Job Work lists are buttons on it; the Machine Screen is off the menu for now)
+    // Downtime list is a button on it; job work is the Subcontracting folder below; the Machine Screen is off the menu for now)
     { link: "/manufacturing/shop-floor", name: "4 Shop Floor", icon: FiTool },
+    // ERPNext's Plant Floor (Phase 2): every workstation's status (Production, Idle, Off, Problem, Maintenance, Setup)
+    { link: "/manufacturing/machines", name: "Plant Floor", icon: FiLayers },
+    // Owner 2026-12-02: outside work as ERPNext's subcontracting, in the order of the work (short names: the folder says
+    // Subcontracting; Transfer Material is ERPNext's button that makes the Send to Subcontractor challan)
+    {
+      folder: "Subcontracting",
+      icon: FiTruck,
+      items: [
+        { link: "/manufacturing/subcontracting-order", name: "Order", icon: FiClipboard },
+        { link: "/manufacturing/job-work", name: "Transfer Material", icon: FiTruck },
+        { link: "/manufacturing/subcontracting-receipt", name: "Receipt", icon: FiPackage },
+      ],
+    },
     {
       folder: "5 Finish & Quality",
       icon: FiCheckSquare,
@@ -39,30 +54,10 @@ export const MANUFACTURING_SECTION = {
         { link: "/manufacturing/quality", name: "FG Quality Checks", icon: FiCheckSquare },
       ],
     },
-    {
-      folder: "6 Close-out",
-      icon: FiTrash2,
-      items: [
-        { link: "/manufacturing/leftovers", name: "Leftovers to Return", icon: FiCornerDownLeft },
-        { link: "/manufacturing/fg-stock", name: "Finished Goods Stock", icon: FiPackage },
-        { link: "/manufacturing/scrap", name: "Scrap Yard", icon: FiTrash2 },
-      ],
-    },
-    { link: "/manufacturing/planning", name: "Machine Planning", icon: FiCalendar },
-    // Its page lists every report, Downtime Analysis among them
+    // Owner 2026-12-02: one Reports page, its report picked at the top (Machine Planning and Material Planning among them)
     { link: "/manufacturing/reports", name: "Reports", icon: FiFileText },
-    {
-      folder: "Setup",
-      icon: FiSettings,
-      // Owner 2026-11-19: the masters (Machines, Process Master, Tools, Employees) are in Master; here only what
-      // manufacturing runs by: each category's process route, the shifts, the reasons, the QC check lists
-      items: [
-        { link: "/routings", name: "Process Route", icon: FiLayers },
-        { link: "/shifts", name: "Shifts", icon: FiCalendar },
-        { link: "/reasons", name: "Reasons", icon: FiClipboard },
-        { link: "/manufacturing/qc-check-lists", name: "QC Check Lists", icon: FiCheckSquare },
-      ],
-    },
+    // Owner 2026-12-02: the Setup folder (Process Route, Shifts, Reasons, QC Check Lists) is hidden from the sidebar;
+    // its pages stay at their addresses
   ],
 };
 

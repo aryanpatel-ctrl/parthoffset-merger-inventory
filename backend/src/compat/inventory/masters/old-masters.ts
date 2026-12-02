@@ -1,8 +1,10 @@
 import type { items, suppliers } from '../../../db/schema';
 import { sizeInInches } from '../../../modules/masters/domain/item-types';
+import { NEEDS_GSTIN } from '../../../modules/masters/domain/parties';
 import type { ItemInput } from '../../../modules/masters/items.service';
 import type { SupplierInput } from '../../../modules/masters/suppliers.service';
 import { mongoIds } from '../../compat-shapes';
+import { cityObject, countryObject, placeName, stateObject } from '../../location-shapes';
 import type { PersonRef } from '../shared';
 
 /**
@@ -25,44 +27,17 @@ export type SupplierRecord = typeof suppliers.$inferSelect;
  * An item with its purchase units and its reorder level (the company's: material_planning_policies, the one place for an item's
  * minimum; the current forms' "minimum stock level" and "reorder qty" show it)
  */
-export type ItemRecord = typeof items.$inferSelect & { purchaseUoms: { uom: string; factor: number }[]; stockLevel?: { reorderLevel: number; reorderQty: number } | null };
+export type ItemRecord = typeof items.$inferSelect & {
+  purchaseUoms: { uom: string; factor: number }[]; stockLevel?: { reorderLevel: number; reorderQty: number } | null;
+  /** Its taxes rows (Item Tax Template from a date) and the GST of the one valid today; a paper's quality and mill values (Master › Item Attribute) */
+  taxes?: { itemTaxTemplateId: string; validFrom: string | null; title: string; gstRate: number }[]; gstRate?: number | null; qualityValueId?: string | null; millValueId?: string | null;
+};
 type Body = Record<string, unknown>;
 
 // ---------------------------------------------------------------- locations
 
-/** The location list's (countriesnow) codes of India's states and union territories, by name */
-const INDIA_STATE_ISO: Record<string, string> = {
-  'andaman and nicobar islands': 'AN', 'andhra pradesh': 'AP', 'arunachal pradesh': 'AR', assam: 'AS', bihar: 'BR', chandigarh: 'CH',
-  chhattisgarh: 'CT', 'dadra and nagar haveli and daman and diu': 'DH', delhi: 'DL', goa: 'GA', gujarat: 'GJ', haryana: 'HR',
-  'himachal pradesh': 'HP', 'jammu and kashmir': 'JK', jharkhand: 'JH', karnataka: 'KA', kerala: 'KL', ladakh: 'LA', lakshadweep: 'LD',
-  'madhya pradesh': 'MP', maharashtra: 'MH', manipur: 'MN', meghalaya: 'ML', mizoram: 'MZ', nagaland: 'NL', odisha: 'OR', puducherry: 'PY',
-  punjab: 'PB', rajasthan: 'RJ', sikkim: 'SK', 'tamil nadu': 'TN', telangana: 'TG', tripura: 'TR', 'uttar pradesh': 'UP', uttarakhand: 'UT',
-  'west bengal': 'WB',
-};
-const keyOf = (name: string) => name.trim().toLowerCase().replace(/&/g, 'and').replace(/\s+/g, ' ');
-const isIndia = (country: string | null | undefined) => ['india', 'in'].includes(String(country ?? '').trim().toLowerCase());
-
-/** A country name as the forms keep it: { name, iso2 } */
-export const countryObject = (name: string | null | undefined) => (name ? { name, iso2: isIndia(name) ? 'IN' : '' } : null);
-/** A state name as the forms keep it: { name, iso2 } (iso2 known for India's states, else '') */
-export const stateObject = (name: string | null | undefined, country?: string | null) => {
-  if (!name) return null;
-  return { name, iso2: (country === undefined || country === null || isIndia(country)) ? INDIA_STATE_ISO[keyOf(name)] ?? '' : '' };
-};
-/** A city name as the forms keep it: { id, name } */
-export const cityObject = (name: string | null | undefined) => (name ? { id: name, name } : null);
-
-/** A location the screens send (a name, or { name, … }) as a name; undefined when not sent */
-export const placeName = (value: unknown): string | null | undefined => {
-  if (value === undefined) return undefined;
-  if (value === null || value === '') return null;
-  if (typeof value === 'string') return value.trim() || null;
-  if (typeof value === 'object') {
-    const name = (value as { name?: unknown }).name;
-    return typeof name === 'string' && name.trim() ? name.trim() : null;
-  }
-  return null;
-};
+// One location shape for clients, suppliers and vendors (compat/location-shapes.ts)
+export { cityObject, countryObject, placeName, stateObject };
 
 // ---------------------------------------------------------------- helpers
 
@@ -158,6 +133,8 @@ export const oldSupplier = (r: SupplierRecord, createdBy: PersonRef | null = nul
   concernPersonPhoneNo: r.contactPhone,
   concernPersonEmail: r.contactEmail,
   paymentTerms: r.paymentTerms,
+  // Its default Price List (ERPNext Supplier.default_price_list; by id)
+  defaultPriceListId: r.defaultPriceListId ?? null,
   whatsappNumber: r.whatsappNumber,
   whatsappConsent: whatsappConsentOf(r.whatsappConsent),
   itemTypes: r.itemTypes,
@@ -196,6 +173,8 @@ export const supplierInput = (b: Body): SupplierInput => present({
   code: text(b.supplierCode) ?? undefined,
   name: b.supplierName === undefined ? undefined : String(b.supplierName ?? ''),
   itemTypes: Array.isArray(b.itemTypes) ? b.itemTypes.map(String) : undefined,
+  // Its default Price List (the route turns the screens' id into the platform's); '' or null: none
+  defaultPriceListId: b.defaultPriceListId === undefined ? undefined : (b.defaultPriceListId || null) as string | null,
 }) as SupplierInput;
 
 /** The WhatsApp consent a body asks for (true / false), or undefined when it sends none */
@@ -239,8 +218,6 @@ export const oldVendor = (r: SupplierRecord, createdBy: PersonRef | null = null)
   updatedAt: r.updatedAt,
 });
 
-const NEEDS_GSTIN = ['registered', 'composition', 'sez'];
-
 /**
  * A Vendor body as the platform's SupplierInput. The current Vendor master has no GST registration type: a vendor
  * with a GSTIN is registered, one without is unregistered; on an edit a type that still fits the GSTIN is kept.
@@ -271,13 +248,22 @@ const commonItemOut = (r: ItemRecord) => ({
   name: r.name,
   description: r.description,
   hsnCode: r.hsnCode,
-  gstRate: n(r.gstRate),
+  // Its taxes rows (ERPNext Item.taxes) and the GST they give today (none: its group's, HSN's or the setting's on a line)
+  taxes: r.taxes ?? [],
+  gstRate: r.gstRate ?? null,
   stockUom: r.stockUom,
   purchaseUoms: uomsOut(r.purchaseUoms),
   purchaseRate: n(r.rate),
   purchaseRateUom: r.rateUom,
   minimumStockLevel: r.stockLevel?.reorderLevel ?? null,
   shelfLifeDays: r.shelfLifeDays,
+  // Its group in Master › Item Group and the unit it is bought in (report 2026-12-01 items 9, 15); a template (ERPNext
+  // has_variants: never on a line) and the template a variant is made from
+  itemGroup: r.itemGroupId ?? null,
+  hasVariants: r.hasVariants,
+  variantOf: r.variantOf ?? null,
+  purchaseUom: r.purchaseUom ?? null,
+  overDeliveryReceiptAllowance: r.overDeliveryReceiptAllowance === null || r.overDeliveryReceiptAllowance === undefined ? null : Number(r.overDeliveryReceiptAllowance),
   productGroupName: null,
   otherStockCode: null,
   status: r.status,
@@ -320,6 +306,9 @@ export const oldPaper = (r: ItemRecord, createdBy: PersonRef | null = null) => {
     quality: textOut(a.quality),
     gsm: a.gsm ?? null,
     mill: textOut(a.mill),
+    // The values the words are (Master › Item Attribute: Paper Quality, Paper Mill); its template's variants: GET /paper/:id/variants
+    paperQuality: r.qualityValueId ?? null,
+    paperMill: r.millValueId ?? null,
     finish: textOut(a.finish),
     sizeWidth: sizeOut(a.widthIn),
     sizeLength: sizeOut(a.lengthIn),
@@ -328,7 +317,7 @@ export const oldPaper = (r: ItemRecord, createdBy: PersonRef | null = null) => {
     unitPerPacking: textOut(a.unitPerPacking),
     isStandardPaper: a.isStandardPaper === true ? 'Yes' : a.isStandardPaper === false ? 'No' : null,
     // Its Paper Type (owner 2026-11-22): its id (the screens name it from the preloaded Paper Type master)
-    paperType: typeof a.paperTypeId === 'string' ? a.paperTypeId : null,
+    paperType: r.paperTypeId ?? null,
     // The sizes above are always inches ("23.00 (584.20 mm)": the MR, RFQ and PO screens read them so); the form shows
     // them in this unit
     sizeUnit: a.sizeUnit === 'cm' ? 'cm' : 'inch',
@@ -385,10 +374,21 @@ const boolOf = (v: unknown): boolean | null | undefined => {
   return v as never;
 };
 
+/** An allowance % as sent: not sent stays as it is; '' or null clears it */
+export const allowanceIn = (v: unknown): number | null | undefined => (v === undefined ? undefined : v === '' || v === null ? null : Number(v));
+
 const commonItemIn = (b: Body, creating: boolean): ItemInput => {
   const uoms = uomsIn(b.purchaseUoms);
   return present({
+    // Ids the route has turned into the platform's (ItemRoutes.withLinks); null: taken off
+    itemGroupId: b.itemGroupId as string | null | undefined,
+    purchaseUom: b.purchaseUom === undefined ? undefined : text(b.purchaseUom),
+    // Its own Over Delivery/Receipt Allowance % (ERPNext's; report 2026-12-01 item 20): '' or null the plant's setting
+    overDeliveryReceiptAllowance: allowanceIn(b.overDeliveryReceiptAllowance),
     hsnCode: text(b.hsnCode),
+    // Its taxes rows (ERPNext Item.taxes: [{ itemTaxTemplate, validFrom }]); an older form's GST % only: that rate's template
+    taxes: Array.isArray(b.taxes) ? b.taxes.map((t: Body) => ({ itemTaxTemplateId: t?.itemTaxTemplateId ?? t?.itemTaxTemplate, validFrom: t?.validFrom ?? null })) : undefined,
+    gstRate: Array.isArray(b.taxes) || b.gstRate === undefined ? undefined : b.gstRate === '' || b.gstRate === null ? null : Number(b.gstRate),
     rate: num(b.purchaseRate) as number | null | undefined,
     rateUom: text(b.purchaseRateUom),
     // A new item sent without purchase units gets its type's (paper: Ream, and Kg from its GSM and size)
@@ -413,14 +413,19 @@ export const paperInput = (b: Body, before?: Record<string, unknown>): ItemInput
     packing: sentText(b.packing),
     unitPerPacking: sentText(b.unitPerPacking),
     isStandardPaper: boolOf(b.isStandardPaper),
-    // The paper type the route found from what was sent (its id or name; null: taken off)
-    paperTypeId: b.paperTypeId === undefined ? undefined : b.paperTypeId === null ? null : String(b.paperTypeId),
   }, before);
   return present({
     ...commonItemIn(b, !before),
     itemType: before ? undefined : 'paper',
     stockUom: text(b.stockUom) ?? undefined,
     attributes: attributes ?? (before ? undefined : {}),
+    // The paper type the route found from what was sent (its id or name; null: taken off)
+    paperTypeId: b.paperTypeId === undefined ? undefined : b.paperTypeId === null ? null : String(b.paperTypeId),
+    // The quality and mill chosen from Master › Item Attribute, the template (ids the route turned into the platform's);
+    // not sent: the words
+    qualityValueId: b.qualityValueId as string | null | undefined,
+    millValueId: b.millValueId as string | null | undefined,
+    variantOf: b.variantOfId as string | null | undefined,
   }) as ItemInput;
 };
 

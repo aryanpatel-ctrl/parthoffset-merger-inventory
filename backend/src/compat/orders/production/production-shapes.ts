@@ -22,13 +22,13 @@ export interface PlatformSheet {
   id: string; number: string; status: string; companyId: string; plantId: string; paperItemId: string; paperCode: string; paperName: string;
   jobSize: string | null; paperCut: number; wastage: number; machineName: string | null; frontImageUrl: string; backImageUrl: string | null; notes: string | null;
   frontInk: unknown; backInk: unknown;
-  sheetQuantity: number; paperSheets: number; revision: number; completedAt: Date | null; cancelReason: string | null; createdBy: string | null; createdAt: Date; updatedAt: Date;
-  warnings: string[]; completionWarnings: string[];
+  sheetQuantity: number; paperSheets: number; revision: number; postingDate?: string; completedAt: Date | null; cancelReason: string | null; createdBy: string | null; createdAt: Date; updatedAt: Date;
+  warnings: string[]; completionWarnings: string[]; maxOverOrder?: number;
   rows: {
     id: string; lineNo: number; artworkId: string; artworkNumber: string; artworkStatus: string; sobId: string; sobNumber: string; orderId: string; orderNumber: string;
-    clientName: string; productName: string; orderQuantity: number; ups: number; productionQty: number; completedQty: number; closedQty: number; pendingQty: number;
+    clientName: string; productName: string; orderQuantity: number; ups: number; productionQty: number; completedQty: number; closedQty: number; pendingQty: number; openingPendingQty?: number;
     artworkRevision: string | null; piecesPerPack: number | null; separatedWidthIn: number | null; separatedLengthIn: number | null; separatedSheetsPerParent: number | null;
-    batches: { id: string; lineNo: number; batchId: string | null; name: string; orderQuantity: number | null; ups: number; productionQty: number; completedQty: number; closedQty: number; pendingQty: number }[];
+    batches: { id: string; lineNo: number; batchId: string | null; name: string; orderQuantity: number | null; ups: number; productionQty: number; completedQty: number; closedQty: number; pendingQty: number; openingPendingQty?: number }[];
   }[];
 }
 
@@ -105,7 +105,7 @@ const paperOf = (paper: PaperFacts | null | undefined) => ({
  */
 export const oldJobSheet = (s: PlatformSheet, x: ShapeExtras & {
   liveCard?: { id: string; number: string } | null; stepKinds?: string[];
-  gangJob?: { id: string; number: string; status: string } | null; processSteps?: { kind: string; label: string; steps: { id: string; number: string | null; status: string }[] }[];
+  processSteps?: { kind: string; label: string; steps: { id: string; number: string | null; status: string }[] }[];
 } = {}) => {
   const masters = mastersOf(s.rows.map((r) => r.orderId), x.orders);
   const kinds = new Set(x.stepKinds ?? []);
@@ -128,10 +128,12 @@ export const oldJobSheet = (s: PlatformSheet, x: ShapeExtras & {
         artWork: o?.artworkKind ?? 'new', jobType: o?.artworkKind ?? 'new', clientName: r.clientName, poNo: o?.poNo ?? null, productName: r.productName,
         paper: o?.paperTypeName ?? null, gsm: o?.gsm ?? null, ups: r.ups, orderQuantity: r.orderQuantity, orderQty: r.orderQuantity, productionQty: r.productionQty,
         pendingQty: r.pendingQty, completedProductionQty: r.completedQty, pendingQtyManuallyClosed: r.closedQty !== 0, artWorkStatus: oldCode('artwork', r.artworkStatus),
+        // Pending before this sheet: what the server checks the production against (the form and list read it first)
+        openingPendingQty: r.openingPendingQty ?? null,
         artworkRevision: r.artworkRevision, piecesPerPack: r.piecesPerPack, separatedWidthIn: r.separatedWidthIn, separatedLengthIn: r.separatedLengthIn, separatedSheetsPerParent: r.separatedSheetsPerParent,
         artWorkBatches: r.batches.map((b) => ({
           batchId: b.batchId, batchName: b.name, orderQty: b.orderQuantity, ups: b.ups, productionQty: b.productionQty, pendingQty: b.pendingQty,
-          completedProductionQty: b.completedQty, pendingQtyManuallyClosed: b.closedQty !== 0,
+          openingPendingQty: b.openingPendingQty ?? null, completedProductionQty: b.completedQty, pendingQtyManuallyClosed: b.closedQty !== 0,
         })),
         ...processOfSob(sob, x.options),
       };
@@ -154,15 +156,18 @@ export const oldJobSheet = (s: PlatformSheet, x: ShapeExtras & {
     jobSheetStatus: s.status === 'complete' ? 'complete' : 'pending',
     jobCardFlag: x.liveCard ? 'done' : 'pending',
     jobCard: x.liveCard ? { _id: x.liveCard.id, id: x.liveCard.id, jobCardNo: x.liveCard.number } : null,
-    gangJob: x.gangJob ? { _id: x.gangJob.id, id: x.gangJob.id, number: x.gangJob.number, status: x.gangJob.status } : null,
     processSteps: (x.processSteps ?? []).map((p) => ({ ...p, steps: p.steps.map((st) => ({ _id: st.id, id: st.id, number: st.number, status: st.status })) })),
     isPrintingPlateSent: kinds.has('printing_plate'), isCoatingPlateSent: kinds.has('coating_plate'), isDieDrawingSent: kinds.has('die_drawing'),
     isFoilsSent: kinds.has('foils'), isEmbossSent: kinds.has('emboss'),
     warnings: s.warnings,
     completionWarnings: s.completionWarnings,
+    maxOverOrder: s.maxOverOrder ?? null,
     status: recordStatus(s.status),
     cancelReason: s.cancelReason,
     completedAt: s.completedAt,
+    // ERPNext's Posting Date and the revision it is on (Reopen moves it)
+    postingDate: s.postingDate ?? null,
+    revision: s.revision,
     createdBy: s.createdBy,
     createdAt: s.createdAt,
     updatedAt: s.updatedAt,
@@ -171,11 +176,32 @@ export const oldJobSheet = (s: PlatformSheet, x: ShapeExtras & {
   };
 };
 
-/** A Job Sheet list row (the platform's list row) when the whole sheet is not read (pages of more than LIST_DETAILED rows) */
-export const oldJobSheetRow = (r: { id: string; number: string | null; status: string; paperName: string; sheetQuantity: number; wastage: number; paperCut: number; machineName: string | null; paperSheets: number; artworkNumbers: string[]; sobNumbers: string[]; jobCardFlag: string; createdAt: Date }) => ({
+/** A Job Sheet row's facts as a list page reads them for all its sheets at once (the list's own columns) */
+export interface SheetRowFacts {
+  sheetId: string; artworkId: string; artworkNumber: string | null; artworkStatus: string; sobNumber: string | null; orderId: string; clientName: string; productName: string;
+}
+
+/**
+ * A Job Sheet list row (the platform's list row; never the whole sheet): with its rows' ArtWorks, SOBs, clients, products
+ * and their orders' category, paper type and GSM when the page read them (`lines`, `orders`), as the lists show them
+ */
+export const oldJobSheetRow = (
+  r: { id: string; number: string | null; status: string; paperName: string; sheetQuantity: number; wastage: number; paperCut: number; machineName: string | null; paperSheets: number; artworkNumbers: string[]; sobNumbers: string[]; jobCardFlag: string; createdAt: Date },
+  lines: SheetRowFacts[] = [], orders?: Map<string, OrderNames>,
+) => ({
   id: r.id, jobCardNo: r.number, jobSheetNo: r.number, number: r.number, paperName: r.paperName, sheetQuantity: r.sheetQuantity, jobSheetQuantity: String(r.sheetQuantity),
   totalSheet: r.paperSheets, wastage: r.wastage, paperCut: r.paperCut, machineName: r.machineName,
-  artWorkDetails: r.artworkNumbers.map((n, i) => ({ artWorkNo: n, sobNo: r.sobNumbers[i] ?? r.sobNumbers[0] ?? null })),
+  ...mastersOf(lines.map((l) => l.orderId), orders),
+  artWork: lines.map((l) => ({ _id: l.artworkId, id: l.artworkId, artWorkNo: l.artworkNumber, artWorkNumber: l.artworkNumber, sobNo: l.sobNumber, artWorkStatus: oldCode('artwork', l.artworkStatus) })),
+  artWorkDetails: lines.length
+    ? lines.map((l) => {
+      const o = orders?.get(l.orderId);
+      return {
+        artWorkId: l.artworkId, artWorkNo: l.artworkNumber, sobNo: l.sobNumber, clientName: l.clientName, productName: l.productName, poNo: o?.poNo ?? null,
+        paper: o?.paperTypeName ?? null, gsm: o?.gsm ?? null, artWorkStatus: oldCode('artwork', l.artworkStatus),
+      };
+    })
+    : r.artworkNumbers.map((n, i) => ({ artWorkNo: n, sobNo: r.sobNumbers[i] ?? r.sobNumbers[0] ?? null })),
   jobSheetStatus: r.status === 'complete' ? 'complete' : 'pending', jobCardFlag: r.jobCardFlag === 'Done' ? 'done' : 'pending', status: recordStatus(r.status), createdAt: r.createdAt,
 });
 
@@ -187,30 +213,24 @@ export interface PlatformCard {
   increases: unknown[];
 }
 
+/** A card's MRs (oldest first) and its demand's step, as its page and its list row read them */
+type CardMaterialExtras = { mrs?: { id: string; number: string; status: string; mrType: string }[]; demandStatus?: string | null };
+
 /**
- * The current app's Job Card. jobCardNo is its Job Sheet, populated (the current model's ref), carrying the card's
- * number in its jobCardNo as the current list reads it (row.jobCardNo.jobCardNo); the card's own number is jobCardNumber
- * too. jobCardStatus is its status in the flow (open, complete), set by the flow alone; a
- * cancelled card is status 3. mrCreated: an MR made from it that is not cancelled.
+ * A Job Card list row (Production Planning, the pending list, a dropdown): the card as its page reads it but the SOBs'
+ * process (each row's colours, coatings, finishing), the colours together and its increases, which no list shows. Made
+ * from the card's head and rows read for the whole page at once (JobCardService.getMany), with its orders' names and its
+ * paper read once for the page too; oldJobCard adds the rest for the card's own page
  */
-export const oldJobCard = (c: PlatformCard, x: ShapeExtras & { mrs?: { id: string; number: string; status: string; mrType: string }[]; demandStatus?: string | null } = {}) => {
+export const oldJobCardRow = (c: Omit<PlatformCard, 'process' | 'increases'>, x: Pick<ShapeExtras, 'paper' | 'orders'> & CardMaterialExtras = {}) => {
   const masters = mastersOf(c.rows.map((r) => r.orderId), x.orders);
-  const sobOf = new Map(c.process.sobs.map((s) => [s.sobId, s]));
   const details = c.rows.map((r) => {
     const o = x.orders?.get(r.orderId);
-    const s = sobOf.get(r.sobId);
-    const sob: SobProcess | undefined = s ? {
-      id: s.sobId, processSide: s.processSide, boxStyle: s.boxStyle, sizeInMm: s.sizeInMm, front: s.front, back: s.back,
-      dieCut: !!s.finishing.dieCut, emboss: !!s.finishing.emboss, dieCutEmboss: !!s.finishing.dieCutEmboss, cutting: !!s.finishing.cutting, folding: !!s.finishing.folding,
-      bindingId: (s.finishing.bindingId as string | null) ?? null, pestingId: (s.finishing.pestingId as string | null) ?? null,
-      backToBackPesting: !!s.finishing.backToBackPesting, windowPesting: !!s.finishing.windowPesting, comment: (s.finishing.comment as string | null) ?? null,
-    } : undefined;
     return {
       artWorkId: r.artworkId, sobNo: r.sobNumber, artWorkNo: r.artworkNumber, orderNo: r.orderNumber, artWork: o?.artworkKind ?? 'new', jobType: o?.artworkKind ?? 'new',
       clientName: r.clientName, poNo: o?.poNo ?? null, productName: r.productName, paper: o?.paperTypeName ?? null, gsm: o?.gsm ?? null, ups: r.ups,
       orderQuantity: r.orderQuantity, productionQty: r.productionQty,
       artWorkBatches: r.batches.map((b) => ({ batchId: b.batchId, batchName: b.name, orderQty: b.orderQuantity, ups: b.ups, productionQty: b.productionQty })),
-      ...processOfSob(sob, x.options),
     };
   });
   const live = (x.mrs ?? []).filter((m) => m.status !== 'cancelled');
@@ -240,8 +260,6 @@ export const oldJobCard = (c: PlatformCard, x: ShapeExtras & { mrs?: { id: strin
     totalSheet: c.paperSheets,
     paperSheetQty: c.paperSheets,
     totalJobSheetQty: c.sheetQuantity + c.wastage,
-    printingFrontSide: together(c.process.sobs.map((s) => s.front)),
-    printingBackSide: together(c.process.sobs.map((s) => s.back)),
     artWorkDetails: details,
     // The stored stock check (as the current app keeps its Verify Stock result): open cards show its result
     jobCardStatus: c.status,
@@ -249,7 +267,6 @@ export const oldJobCard = (c: PlatformCard, x: ShapeExtras & { mrs?: { id: strin
     materialRequisitionId: main?.id ?? null,
     // Its material's step: draft (its MR not made yet: Create MR), then its MR's status
     demandStatus: x.demandStatus ?? null,
-    increases: c.increases,
     extraNotes: c.notes,
     status: recordStatus(c.status),
     cancelReason: c.cancelReason,
@@ -258,5 +275,35 @@ export const oldJobCard = (c: PlatformCard, x: ShapeExtras & { mrs?: { id: strin
     createdAt: c.createdAt,
     updatedAt: c.updatedAt,
     __v: versionOf(c.updatedAt as Date | string | null),
+  };
+};
+
+/**
+ * The current app's Job Card. jobCardNo is its Job Sheet, populated (the current model's ref), carrying the card's
+ * number in its jobCardNo as the current list reads it (row.jobCardNo.jobCardNo); the card's own number is jobCardNumber
+ * too. jobCardStatus is its status in the flow (open, complete), set by the flow alone; a
+ * cancelled card is status 3. mrCreated: an MR made from it that is not cancelled. Its list row (oldJobCardRow) with
+ * each row's SOB process, both sides' colours together and its increases
+ */
+export const oldJobCard = (c: PlatformCard, x: ShapeExtras & CardMaterialExtras = {}) => {
+  const row = oldJobCardRow(c, x);
+  const sobOf = new Map(c.process.sobs.map((s) => [s.sobId, s]));
+  const details = row.artWorkDetails.map((d, i) => {
+    const s = sobOf.get(c.rows[i].sobId);
+    const sob: SobProcess | undefined = s ? {
+      id: s.sobId, processSide: s.processSide, boxStyle: s.boxStyle, sizeInMm: s.sizeInMm, front: s.front, back: s.back,
+      dieCut: !!s.finishing.dieCut, emboss: !!s.finishing.emboss, dieCutEmboss: !!s.finishing.dieCutEmboss, cutting: !!s.finishing.cutting, folding: !!s.finishing.folding,
+      bindingId: (s.finishing.bindingId as string | null) ?? null, pestingId: (s.finishing.pestingId as string | null) ?? null,
+      backToBackPesting: !!s.finishing.backToBackPesting, windowPesting: !!s.finishing.windowPesting, comment: (s.finishing.comment as string | null) ?? null,
+    } : undefined;
+    return { ...d, ...processOfSob(sob, x.options) };
+  });
+  return {
+    ...row,
+    jobCardNo: { ...row.jobCardNo, artWorkDetails: details },
+    printingFrontSide: together(c.process.sobs.map((s) => s.front)),
+    printingBackSide: together(c.process.sobs.map((s) => s.back)),
+    artWorkDetails: details,
+    increases: c.increases,
   };
 };

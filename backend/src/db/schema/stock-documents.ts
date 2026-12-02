@@ -1,10 +1,10 @@
 import { sql } from 'drizzle-orm';
 import { check, date, foreignKey, index, integer, numeric, pgTable, text, timestamp, unique, uniqueIndex, uuid } from 'drizzle-orm/pg-core';
-import { departments, tenants } from './core';
+import { departments, tenants, users } from './core';
 import { documents } from './documents';
 import { items } from './masters';
 import { plants, storageLocations } from './org';
-import { mrLines } from './stock-requisitions';
+import { materialRequisitions, mrLines } from './stock-requisitions';
 
 /**
  * Stock transfers (SAP: transfer posting 311 / 343 / 551 as a document; Dynamics 365: transfer journal): goods move
@@ -20,6 +20,9 @@ export const stockTransfers = pgTable('stock_transfers', {
   plantId: uuid('plant_id').notNull(),
   // putaway / transfer / release_from_quarantine / scrap
   purpose: text('purpose').notNull(),
+  // ERPNext's Stock Entry Type, of purpose Material Transfer (0233: never empty in the database, its trigger gives the
+  // standard type when none is given)
+  stockEntryTypeId: uuid('stock_entry_type_id'),
   // Where the goods leave (every line's lot is there when it is given) and where they go (none for a scrap)
   fromLocationId: uuid('from_location_id'),
   toLocationId: uuid('to_location_id'),
@@ -37,6 +40,8 @@ export const stockTransfers = pgTable('stock_transfers', {
 }, (t) => [
   unique('stock_transfers_tenant_id').on(t.tenantId, t.id),
   index('stock_transfers_list').on(t.tenantId, t.createdAt),
+  // What is on its way to a location (the floor's top-ups)
+  index('stock_transfers_to_location_idx').on(t.tenantId, t.toLocationId),
   check('stock_transfers_purpose', sql`${t.purpose} in ('putaway', 'transfer', 'release_from_quarantine', 'scrap')`),
   foreignKey({ name: 'stock_transfers_doc_fk', columns: [t.tenantId, t.id], foreignColumns: [documents.tenantId, documents.id] }),
   foreignKey({ name: 'stock_transfers_plant_fk', columns: [t.tenantId, t.plantId], foreignColumns: [plants.tenantId, plants.id] }),
@@ -61,6 +66,8 @@ export const stockTransferLines = pgTable('stock_transfer_lines', {
 }, (t) => [
   uniqueIndex('stock_transfer_lines_no').on(t.transferId, t.lineNo),
   check('stock_transfer_lines_quantity', sql`${t.quantity} > 0`),
+  check('stock_transfer_lines_stock_type', sql`${t.stockType} in ('unrestricted', 'quality', 'blocked')`),
+  index('stock_transfer_lines_item_idx').on(t.tenantId, t.itemId),
   foreignKey({ name: 'stock_transfer_lines_transfer_fk', columns: [t.tenantId, t.transferId], foreignColumns: [stockTransfers.tenantId, stockTransfers.id] }).onDelete('cascade'),
   foreignKey({ name: 'stock_transfer_lines_item_fk', columns: [t.tenantId, t.itemId], foreignColumns: [items.tenantId, items.id] }),
   foreignKey({ name: 'stock_transfer_lines_location_fk', columns: [t.tenantId, t.storageLocationId], foreignColumns: [storageLocations.tenantId, storageLocations.id] }),
@@ -81,7 +88,7 @@ export const materialIssues = pgTable('material_issues', {
   plantId: uuid('plant_id').notNull(),
   mrId: uuid('mr_id').notNull(),
   issueDate: date('issue_date').notNull(),
-  // Who takes the goods, the machine operator, the department
+  // Who takes the goods, the machine operator (both users: the issue slip picks them from the users), the department
   issuedTo: uuid('issued_to').notNull(),
   operatorId: uuid('operator_id'),
   departmentId: uuid('department_id'),
@@ -99,7 +106,9 @@ export const materialIssues = pgTable('material_issues', {
   index('material_issues_list').on(t.tenantId, t.createdAt),
   index('material_issues_mr').on(t.tenantId, t.mrId),
   foreignKey({ name: 'material_issues_doc_fk', columns: [t.tenantId, t.id], foreignColumns: [documents.tenantId, documents.id] }),
-  foreignKey({ name: 'material_issues_mr_fk', columns: [t.tenantId, t.mrId], foreignColumns: [documents.tenantId, documents.id] }),
+  foreignKey({ name: 'material_issues_mr_fk', columns: [t.tenantId, t.mrId], foreignColumns: [materialRequisitions.tenantId, materialRequisitions.id] }),
+  foreignKey({ name: 'material_issues_issued_to_fk', columns: [t.tenantId, t.issuedTo], foreignColumns: [users.tenantId, users.id] }),
+  foreignKey({ name: 'material_issues_operator_fk', columns: [t.tenantId, t.operatorId], foreignColumns: [users.tenantId, users.id] }),
   foreignKey({ name: 'material_issues_plant_fk', columns: [t.tenantId, t.plantId], foreignColumns: [plants.tenantId, plants.id] }),
   foreignKey({ name: 'material_issues_department_fk', columns: [t.tenantId, t.departmentId], foreignColumns: [departments.tenantId, departments.id] }),
   foreignKey({ name: 'material_issues_posted_fk', columns: [t.tenantId, t.postedDocId], foreignColumns: [documents.tenantId, documents.id] }),
@@ -122,6 +131,7 @@ export const materialIssueLines = pgTable('material_issue_lines', {
 }, (t) => [
   unique('material_issue_lines_tenant_id').on(t.tenantId, t.id),
   uniqueIndex('material_issue_lines_no').on(t.issueId, t.lineNo),
+  index('material_issue_lines_mr_line').on(t.tenantId, t.mrLineId),
   check('material_issue_lines_quantity', sql`${t.quantity} > 0`),
   foreignKey({ name: 'material_issue_lines_issue_fk', columns: [t.tenantId, t.issueId], foreignColumns: [materialIssues.tenantId, materialIssues.id] }).onDelete('cascade'),
   foreignKey({ name: 'material_issue_lines_mr_line_fk', columns: [t.tenantId, t.mrLineId], foreignColumns: [mrLines.tenantId, mrLines.id] }),
@@ -134,6 +144,8 @@ export const materialIssueLots = pgTable('material_issue_lots', {
   id: uuid('id').primaryKey().defaultRandom(),
   tenantId: uuid('tenant_id').notNull().references(() => tenants.id),
   lineId: uuid('line_id').notNull(),
+  // Its order within the slip's line (0205): numbered by the database (next_line_no) when not given
+  lineNo: integer('line_no').notNull().$defaultFn(() => sql`null`),
   storageLocationId: uuid('storage_location_id').notNull(),
   batch: text('batch').notNull().default(''),
   quantity: numeric('quantity', { precision: 18, scale: 3 }).notNull(),

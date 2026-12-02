@@ -8,10 +8,11 @@ import { CustomButton, CustomFormLabel, CustomSelect } from "../../../../shared/
 import apiClient from "../../../../api/client";
 import { useCustomToast } from "../../../../hooks/useCustomToast";
 import { usePermission } from "../../../../hooks/usePermission";
+import MasterPick from "../../components/MasterPick";
 import { StatusBadge, StatusTabs } from "../../../manufacturing/components/JobSheetParts";
 import { EMOJI } from "../../../../utils/partyValidation";
+import CustomAlertDialog from "../../../../Admin/components/CustomAlertDialog";
 
-const serverUrl = import.meta.env.VITE_SERVER_URL;
 const PATH = "/inventory/tools";
 const small = { height: "1.25rem", fontSize: "0.7rem" };
 const main = { height: "1.5rem", fontSize: "0.75rem" };
@@ -72,6 +73,24 @@ export default function Tools() {
   const [saving, setSaving] = useState(false);
   // Messages under the boxes (nothing is said until Save is pressed; a box's goes when it is edited)
   const [errors, setErrors] = useState({});
+  // An offset die's type from Master › Reasons › Die type (report 2026-12-01)
+  const [dieTypes, setDieTypes] = useState([]);
+  const loadDieTypes = () => apiClient.get("/inventory/reasons?kind=die_type&pick=1")
+    .then((res) => setDieTypes((Array.isArray(res?.data) ? res.data : []).map((r) => ({ value: r.label, label: r.label }))))
+    .catch(() => setDieTypes([]));
+  useEffect(() => { loadDieTypes(); }, []);
+  const addDieType = async (label) => {
+    try {
+      const code = label.toUpperCase().replace(/[^A-Z0-9]+/g, "_").replace(/^_+|_+$/g, "").slice(0, 20) || "OTHER";
+      const res = await apiClient.post("/inventory/reasons", { kind: "die_type", code, label });
+      await loadDieTypes();
+      showSuccess("Die type added", `${res?.data?.label || label} is in Master › Reasons › Die type`);
+      return res?.data?.label || label;
+    } catch (err) {
+      showError("Die type not added", err.response?.data?.message || err.message || "Could not add the die type");
+      throw err;
+    }
+  };
 
   useEffect(() => {
     (async () => {
@@ -92,6 +111,8 @@ export default function Tools() {
     const next = { ...f, [key]: value };
     // A product is its client's: choosing it sets the client
     if (key === "productId" && value) next.clientId = idOf(choices.products.find((p) => p._id === value)?.client) || f.clientId;
+    // Another client: the product of the first one no longer fits (the server refuses it)
+    if (key === "clientId" && value && f.productId && idOf(choices.products.find((p) => p._id === f.productId)?.client) !== value) next.productId = "";
     return next;
   });
   const products = useMemo(() => (form?.clientId ? choices.products.filter((p) => idOf(p.client) === form.clientId || p._id === form.productId) : choices.products), [choices.products, form?.clientId, form?.productId]);
@@ -139,14 +160,15 @@ export default function Tools() {
     if (!Object.keys(changes).length) return setForm(null);
     return send(() => apiClient.put(`${PATH}/${id}`, changes), (t) => `${t.kindLabel} ${t.code} saved`);
   };
-  const setStatus = (r, status) => send(() => apiClient.post(`${PATH}/${r._id}/status`, { status }), (t) => `${t.kindLabel} ${t.code} ${t.status ? "is active" : "is inactive"}`);
+  // Made inactive with a reason from Master › Reasons (record cancelled); made active again with none
+  const setStatus = (r, status, reason) => send(() => apiClient.post(`${PATH}/${r._id}/status`, { status, ...(reason ? { reason } : {}) }), (t) => `${t.kindLabel} ${t.code} ${t.status ? "is active" : "is inactive"}`);
   const kindLabel = (k) => choices.kinds.find((x) => x.value === k)?.label || k;
 
   return (
     <>
       <Helmet><title>Tools | Parthoffset</title></Helmet>
       <ListingLayout
-        url={`${serverUrl}${PATH}`}
+        url={PATH}
         jobSheetStyle
         searchFields={["code", "name", "artworkNumber"]}
         preFilters={TABS[tab].statuses.length ? { toolTab: { $in: TABS[tab].statuses } } : {}}
@@ -175,9 +197,21 @@ export default function Tools() {
         onEditClick={(r) => openChange(r)}
         deletePermission={false}
         actionsWidth={mayChange ? "160px" : null}
-        renderExtraActions={mayChange ? (r) => (
-          <CustomButton variant="outline" style={small} isDisabled={saving} onClick={() => setStatus(r, r.status === 1 ? 0 : 1)}>{r.status === 1 ? "Deactivate" : "Activate"}</CustomButton>
-        ) : null}
+        renderExtraActions={mayChange ? (r) => (r.status === 1 ? (
+          <CustomAlertDialog
+            button={<CustomButton variant="outline" style={small} isDisabled={saving}>Deactivate</CustomButton>}
+            title={`Deactivate ${r.code}`}
+            description={`${r.kindLabel || kindLabel(r.kind)} ${r.code} will no longer be chosen for new jobs (worn out or lost).`}
+            confirmFunction={(reason) => setStatus(r, 0, reason)}
+            confirmButton="Deactivate"
+            cancelButton="Close"
+            moduleName="tool"
+            deactivating
+            confirmColorScheme="blue"
+          />
+        ) : (
+          <CustomButton variant="outline" style={small} isDisabled={saving} onClick={() => setStatus(r, 1)}>Activate</CustomButton>
+        )) : null}
         moduleName="tools"
       />
 
@@ -246,7 +280,7 @@ export default function Tools() {
                 {form.kind === "offset_die" && (
                   <FormControl isInvalid={!!errors.dieType}>
                     <CustomFormLabel>Die Type</CustomFormLabel>
-                    <Input size="sm" aria-label="Die Type" maxLength={50} value={form.dieType} onChange={(e) => set("dieType", e.target.value)} />
+                    <MasterPick label="Die Type" value={form.dieType} options={dieTypes} canAdd={hasPermission("reason_create")} onAdd={addDieType} onChange={(label) => set("dieType", label)} />
                     {errors.dieType && <FormErrorMessage>{errors.dieType}</FormErrorMessage>}
                   </FormControl>
                 )}

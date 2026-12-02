@@ -7,7 +7,8 @@ import ActiveInactiveTabs from "../../../../Admin/components/ActiveInactiveTabs"
 import ActivateRowButton from "../../../../Admin/components/ActivateRowButton";
 import { inkAndChemicalService } from "../../../../api/services";
 import { stockSectionLabel } from "../../../inventory/stockSections";
-const serverUrl = import.meta.env.VITE_SERVER_URL;
+import { HStack } from "@chakra-ui/react";
+import { ItemGroupFilter } from "../../components/ItemMasterFields";
 
 export default function InkAndChemical() {
   const { permission } = useUser();
@@ -19,6 +20,8 @@ export default function InkAndChemical() {
     { columnName: "", searchType: "", searchValue: "" },
   ]);
   const [statusTab, setStatusTab] = useState("active");
+  // Master › Item Groups (report 2026-12-01): the inks of a group's whole branch
+  const [group, setGroup] = useState("");
 
   const preFilters = statusTab === "inactive" ? { status: { $ne: 1 } } : {};
 
@@ -31,17 +34,22 @@ export default function InkAndChemical() {
         moduleName="inkAndChemical"
         status={statusTab === "inactive" ? "deleted" : "all"}
         preFilters={preFilters}
-        extraButtons={<ActiveInactiveTabs tab={statusTab} onTab={setStatusTab} testId="ink-tabs" />}
+        extraButtons={(
+          <HStack spacing={2}>
+            <ItemGroupFilter itemType="ink" value={group} onChange={setGroup} />
+            <ActiveInactiveTabs tab={statusTab} onTab={setStatusTab} testId="ink-tabs" />
+          </HStack>
+        )}
         columns={[
           { name: "Material Name", value: "materialName" },
           { name: "Supplier Name", value: ["supplierName", "supplierName"] },
           { name: "Inventory", value: "stockSection", render: (row) => stockSectionLabel(row.stockSection) },
           { name: "Status", value: "status" },
         ]}
-        url={`${serverUrl}/ink-and-chemical/?join=supplierName`}
+        url={`/ink-and-chemical/?join=supplierName${group ? `&itemGroup=${group}` : ""}`}
         updateurl={"/ink-and-chemical/update"}
         createurl={"/ink-and-chemical/create"}
-        deleteurl={`${serverUrl}/ink-and-chemical`}
+        deleteurl="/ink-and-chemical"
         deleteMessage={
           "This ink or chemical will be deactivated and can no longer be chosen on new requisitions. Do you want to proceed?"
         }

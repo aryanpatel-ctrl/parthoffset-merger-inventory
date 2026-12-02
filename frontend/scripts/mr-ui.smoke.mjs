@@ -8,12 +8,18 @@ const { formatNumber, formatQty, formatDate, timeAgo, plural, withoutFullStop } 
 // ---------------------------------------------------------------- status registry (doc §6.1)
 const ind = (doc, opts) => getIndicator("mr", doc, opts);
 assert.deepEqual([ind({ mrStatus: "draft" }).label, ind({ mrStatus: "draft" }).color], ["Draft", "gray"]);
-assert.deepEqual([ind({ mrStatus: "pending_approval" }).label, ind({ mrStatus: "pending_approval" }).color], ["Pending approval", "orange"]);
-assert.deepEqual([ind({ mrStatus: "under_review" }).label, ind({ mrStatus: "under_review" }).color], ["In review", "orange"]);
-// old flow: partially_fulfilled without approval is still in review; after approval it is a partial issue
-assert.equal(ind({ mrStatus: "partially_fulfilled" }).label, "In review");
-assert.deepEqual([ind({ mrStatus: "partially_fulfilled", approvedAt: "2026-10-01" }).label, ind({ mrStatus: "partially_fulfilled", approvedAt: "2026-10-01" }).color], ["Partly issued", "yellow"]);
-assert.deepEqual(ind({ mrStatus: "partially_fulfilled", approvedAt: "x" }).filter, { field: "mrStatus", value: "partially_fulfilled" });
+assert.deepEqual([ind({ mrStatus: "pending_approval" }).label, ind({ mrStatus: "pending_approval" }).color], ["Pending Approval", "orange"]);
+assert.deepEqual([ind({ mrStatus: "under_review" }).label, ind({ mrStatus: "under_review" }).color], ["In Review", "orange"]);
+// ERPNext's Material Request words, kept by the server (statusWord, report 2026-12-01 item 19); without one, its status
+assert.deepEqual([ind({ mrStatus: "partially_fulfilled" }).label, ind({ mrStatus: "partially_fulfilled" }).color], ["Partially Issued", "yellow"]);
+assert.deepEqual(ind({ mrStatus: "partially_fulfilled" }).filter, { field: "mrStatus", value: "partially_fulfilled" });
+for (const [word, color] of [["Pending", "orange"], ["Partially Ordered", "yellow"], ["Ordered", "blue"], ["Partially Received", "yellow"], ["Received", "green"],
+  ["Partially Issued", "yellow"], ["Issued", "green"], ["Stopped", "gray"], ["Cancelled", "red"], ["Sent Back", "red"], ["In Review", "orange"], ["Pending Approval", "orange"], ["Rejected", "red"], ["Draft", "gray"]]) {
+  assert.deepEqual([ind({ mrStatus: "approved", statusWord: word }).label, ind({ mrStatus: "approved", statusWord: word }).color], [word, color], word);
+}
+assert.equal(ind({ mrStatus: "approved", statusWord: "partially ordered" }).label, "Partially Ordered", "any case");
+assert.deepEqual(ind({ mrStatus: "approved", statusWord: "Ordered" }).filter, { field: "mrStatus", value: "approved" });
+assert.equal(ind({ mrStatus: "approved", items: [{ review: { decision: "hold" } }] }).label, "Approved", "no longer worked out in the browser");
 assert.deepEqual([ind({ mrStatus: "approved" }).label, ind({ mrStatus: "approved" }).color], ["Approved", "blue"]);
 assert.deepEqual([ind({ mrStatus: "fulfilled" }).label, ind({ mrStatus: "fulfilled" }).color], ["Fulfilled", "green"]);
 assert.deepEqual([ind({ mrStatus: "rejected" }).label, ind({ mrStatus: "rejected" }).color], ["Rejected", "red"]);
@@ -22,12 +28,11 @@ assert.equal(ind({ mrStatus: "approved" }, { dirty: true }).label, NOT_SAVED.lab
 assert.equal(ind(null, { isNew: true }).color, "orange", "new = Not saved");
 assert.equal(ind(null), null);
 assert.equal(ind({ mrStatus: "weird_state" }).label, "Weird state", "unknown -> sentence case, gray");
-// sentence case everywhere (P4): no ALL CAPS, no Title Case beyond the first word
+// The MR's words are ERPNext's own (owner 2026-12-01: Pending Approval, Partially Issued …): never ALL CAPS
 for (const o of statusOptions("mr")) {
   assert.ok(o.label !== o.label.toUpperCase(), `not upper: ${o.label}`);
-  assert.ok(!/\s[A-Z]/.test(o.label), `sentence case: ${o.label}`);
 }
-assert.equal(statusOptions("mr").length, 9);
+assert.equal(statusOptions("mr").length, 10);
 // every doctype's registry: sentence case, unique labels per colour meaning, counts match the backend enums
 for (const [type, count] of [["po", 10], ["rfq", 7], ["grn", 6], ["issue", 5], ["adjustment", 6], ["purchaseReturn", 11], ["debitNote", 7], ["stockTransfer", 3]]) {
   const options = statusOptions(type);
@@ -52,7 +57,7 @@ assert.equal(urgencyOf("normal").color, null);
 assert.equal(urgencyOf(undefined).label, "Normal");
 
 // ---------------------------------------------------------------- helpers
-assert.equal(isAwaitingReview({ mrStatus: "partially_fulfilled" }), true);
+assert.equal(isAwaitingReview({ mrStatus: "partially_fulfilled" }), true, "the review queue's own rule (not the status pill)");
 assert.equal(isAwaitingReview({ mrStatus: "partially_fulfilled", approvedAt: "x" }), false);
 const jcMr = { jobCard: { _id: "j1", jobCardNo: { jobCardNo: "JC-0451", artWorkDetails: [{ sobNo: "SOB-1" }, { sobNo: "SOB-2" }, { sobNo: "SOB-1" }] } } };
 assert.equal(jobCardNoOf(jcMr), "JC-0451");
@@ -142,8 +147,9 @@ assert.equal(timeAgo("2026-10-13T12:00:00Z", { now }), "3 days ago");
 assert.equal(timeAgo("2026-10-02T12:00:00Z", { now }), "2 weeks ago");
 assert.equal(timeAgo("2026-10-13T12:00:00Z", { now, mini: true }), "3 d");
 
-// ---------------------------------------------------------------- "Received" for a complete advance purchase
-assert.equal(ind({ mrStatus: "fulfilled", items: [{ issuedQty: 0 }] }).label, "Received");
+// ---------------------------------------------------------------- "Received" for a complete advance purchase (the server says so)
+assert.equal(ind({ mrStatus: "fulfilled", statusWord: "Received", items: [{ issuedQty: 0 }] }).label, "Received");
+assert.equal(ind({ mrStatus: "fulfilled", items: [{ issuedQty: 0 }] }).label, "Fulfilled");
 assert.equal(ind({ mrStatus: "fulfilled", jobCard: "jc1", items: [{ issuedQty: 5 }] }).label, "Fulfilled");
 
 // ---------------------------------------------------------------- late delivery against "Required by"

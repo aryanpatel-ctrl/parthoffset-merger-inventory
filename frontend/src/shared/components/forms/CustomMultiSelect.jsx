@@ -57,6 +57,9 @@ const CustomMultiSelect = React.forwardRef(({
   isLoading = false,
   noOptionsMessage = "No results found",
   hideSelectAll = false,
+  // Server search as typed (a long master: useRemoteSearch's search): resolves with the matching ids; the parent adds
+  // the rows found to `options`, and a row matched on a field not in its label still shows (as CustomSelect)
+  onSearch,
 }, ref) => {
   const value = React.useMemo(() => {
     if (!Array.isArray(rawValue)) return [];
@@ -164,9 +167,28 @@ const CustomMultiSelect = React.forwardRef(({
   const isEditable = !isdisabled && !isReadOnly;
   const focusRing = { borderColor: focusColor, boxShadow: `0 0 0 1px ${focusColor}` };
 
+  // Server matches for the text typed: { term, ids } (only with onSearch)
+  const [remoteHits, setRemoteHits] = useState(null);
+  const [searching, setSearching] = useState(false);
+  useEffect(() => {
+    const term = search.trim();
+    if (!onSearch || term.length < 2) return undefined;
+    let active = true;
+    const t = setTimeout(() => {
+      setSearching(true);
+      Promise.resolve(onSearch(term))
+        .then((ids) => { if (active && Array.isArray(ids)) setRemoteHits({ term, ids: new Set(ids.map(String)) }); })
+        .catch(() => {})
+        .finally(() => { if (active) setSearching(false); });
+    }, 300);
+    return () => { active = false; clearTimeout(t); };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [search]);
+
   const filteredOptions = useMemo(() => {
     if (!options) return [];
     if (!search || !search.trim()) return options;
+    const hits = remoteHits && remoteHits.term === search.trim() ? remoteHits.ids : null;
     const searchWords = search.toLowerCase().replace(/\s+/g, " ").trim().split(" ").filter(Boolean);
     const searchAlphaWords = search.toLowerCase().replace(/[^a-z0-9]+/g, " ").trim().split(" ").filter(Boolean);
 
@@ -191,9 +213,9 @@ const CustomMultiSelect = React.forwardRef(({
       const matchSpace = searchWords.every((word) => spaceNorm.includes(word));
       const matchAlpha = searchAlphaWords.length > 0 && searchAlphaWords.every((word) => alphaNorm.includes(word));
 
-      return matchSpace || matchAlpha;
+      return matchSpace || matchAlpha || (hits ? hits.has(String(opt?.value)) : false);
     });
-  }, [options, search]);
+  }, [options, search, remoteHits]);
 
   const optionsMap = useMemo(() => {
     const map = new Map();
@@ -1052,7 +1074,7 @@ const CustomMultiSelect = React.forwardRef(({
                     </React.Fragment>
                   );
                 })
-              ) : isLoading ? (
+              ) : isLoading || searching ? (
                 <Box p={3} textAlign="center">
                   <Spinner size="sm" color="blue.500" mr={2} />
                   <Text as="span" fontSize="xs" color="gray.500">Loading...</Text>

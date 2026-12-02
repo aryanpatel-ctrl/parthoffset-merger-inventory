@@ -6,7 +6,6 @@ import { Helmet } from "react-helmet";
 import VendorUpdateForm from "./VendorUpdateForm";
 import ActivateRowButton from "../../../../Admin/components/ActivateRowButton";
 import { vendorService } from "../../../../api/services";
-const serverUrl = import.meta.env.VITE_SERVER_URL;
 
 export default function Vendor() {
   const { permission } = useUser();
@@ -40,10 +39,10 @@ export default function Vendor() {
           { name: "Machine", value: (row) => row.machineId?.machineName || "-" },
           { name: "Status", value: "status" },
         ]}
-        url={`${serverUrl}/vendor/`}
+        url="/vendor/"
         updateurl={"/vendor/update"}
         createurl={"/vendor/create"}
-        deleteurl={`${serverUrl}/vendor`}
+        deleteurl="/vendor"
         deleteMessage={
           "This vendor will be deactivated and can no longer be chosen on new work. Do you want to proceed?"
         }

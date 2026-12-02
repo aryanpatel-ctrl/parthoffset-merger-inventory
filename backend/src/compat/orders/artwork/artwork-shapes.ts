@@ -113,7 +113,7 @@ export const oldArtwork = (a: PlatformArtwork, sob: SobDoc | null) => {
 /** The platform's public page data (ArtworkApprovalService.view / decide) */
 export interface PublicPage {
   number: string; status: string; artworkNumber: string | null; clientArtworkNumber: string | null; clientName: string; productName: string; quantity: number; gsm: number;
-  sizeInMm: string | null; nvz: string[]; otherNvz: string | null;
+  sizeInMm: string | null; nvz: string[]; otherNvz: string | null; foilTypes?: string[];
   link: { kind: string; email: string; version: number; entryNo: number; viewer: boolean; latest: boolean; canDecide: boolean; whyNot: string | null; expiresAt: Date | string };
   design: { version: number; driveLinks: string[]; pages: { pageNumber: number; imageUrl: string }[]; imageUrl: string | null; attachmentRequired: boolean; sentAt: Date | string };
   decision: { decision: string; clientName: string | null; notes: string | null; annotations: unknown[]; attachmentUrl: string | null; decidedAt: Date | string } | null;
@@ -141,6 +141,8 @@ export const oldPublicPage = (artworkId: string, p: PublicPage, token: string) =
   size: p.sizeInMm ?? '',
   nvz: p.nvz,
   otherNvz: p.otherNvz ?? '',
+  // The Foil type master's names, for the page's foil words (it has no sign-in to read the master)
+  foilTypeNames: p.foilTypes ?? [],
   currentVersion: p.link.version,
   googleDriveLink: p.design.driveLinks[0] ?? '',
   googleDriveLinks: p.design.driveLinks,

@@ -5,7 +5,7 @@ import { readFor } from '../../common/read-only';
 import { assertCan, Principal } from '../../core/authz/authz';
 import { scopeOfAny } from '../../core/authz/data-scope';
 import { Ctx, DbService } from '../../db/db.service';
-import { clients, customerPos, orderModes, paperTypes, plants, products } from '../../db/schema';
+import { clients, customerPos, orderModes, ordersReceived, paperTypes, plants, products } from '../../db/schema';
 import { Auth, RequirePermission } from '../../modules/auth/auth.guard';
 import { CustomerPoService } from '../../modules/reports/customer-po.service';
 import { CustomerPosService } from '../../modules/sales/customer-pos.service';
@@ -18,6 +18,8 @@ import { assertFresh, versionOf } from '../compat-version';
 const READ = 'orderreceivedreport_read';
 const CREATE = 'orderreceivedreport_create';
 const UPDATE = 'orderreceivedreport_update';
+/** Close / Re-open and Hold / Resume (report 2026-12-01 item 17): the order's close right */
+const CLOSE = 'orderreceivedreport_close';
 const NOT_FOUND = 'Customer PO not found (removed in the meantime?). Reload the page.';
 const FOUND = 30;
 type Row = Record<string, unknown>;
@@ -70,7 +72,7 @@ export class CompatCustomerPosController {
   private input = async (ctx: Ctx, b: Row) => ({
     plantId: (await optionalIdIn(ctx.tx, plants, b?.plantId, 'Plant not found')) ?? undefined, clientId: (await optionalIdIn(ctx.tx, clients, b?.clientId, 'Client not found')) ?? undefined,
     orderModeId: (await optionalIdIn(ctx.tx, orderModes, b?.orderModeId, 'Order mode not found')) ?? undefined, poNo: b?.poNo, poDate: b?.poDate, requestedDelivery: b?.requestedDelivery, notes: b?.notes,
-    lines: Array.isArray(b?.lines) ? await Promise.all((b.lines as Row[]).map(async (l) => ({ ...l, productId: (await optionalIdIn(ctx.tx, products, l?.productId, 'Product not found')) ?? undefined, paperTypeId: await optionalIdIn(ctx.tx, paperTypes, l?.paperTypeId, 'Paper type not found') }))) : undefined,
+    lines: Array.isArray(b?.lines) ? await Promise.all((b.lines as Row[]).map(async (l) => ({ ...l, productId: (await optionalIdIn(ctx.tx, products, l?.productId, 'Product not found')) ?? undefined, paperTypeId: await optionalIdIn(ctx.tx, paperTypes, l?.paperTypeId, 'Paper type not found'), orderId: await optionalIdIn(ctx.tx, ordersReceived, l?.orderId, 'Order not found') }))) : undefined,
   });
 
   /**
@@ -138,6 +140,38 @@ export class CompatCustomerPosController {
   @RequirePermission(CREATE)
   async accept(@Auth() who: Principal, @Param('id') id: string) {
     return oldOk('Customer PO accepted', await run(this.db, who, async (ctx) => mongoIds(await this.pos.accept(ctx, await this.owned(ctx, who, id, CREATE)))));
+  }
+
+  /** Closed short: { reason } (its complete Orders closed short with it) */
+  @Post(':id/close')
+  @HttpCode(200)
+  @RequirePermission(CLOSE)
+  async close(@Auth() who: Principal, @Param('id') id: string, @Body() body: Row) {
+    return oldOk('Customer PO closed', await run(this.db, who, async (ctx) => mongoIds(await this.pos.close(ctx, await this.owned(ctx, who, id, CLOSE), body?.reason))));
+  }
+
+  /** Re-opened: { reason } (its Orders not fully dispatched open for dispatch again) */
+  @Post(':id/reopen')
+  @HttpCode(200)
+  @RequirePermission(CLOSE)
+  async reopen(@Auth() who: Principal, @Param('id') id: string, @Body() body: Row) {
+    return oldOk('Customer PO re-opened', await run(this.db, who, async (ctx) => mongoIds(await this.pos.reopen(ctx, await this.owned(ctx, who, id, CLOSE), body?.reason))));
+  }
+
+  /** On hold: { reason } (its open Orders held with it) */
+  @Post(':id/hold')
+  @HttpCode(200)
+  @RequirePermission(CLOSE)
+  async hold(@Auth() who: Principal, @Param('id') id: string, @Body() body: Row) {
+    return oldOk('Customer PO on hold', await run(this.db, who, async (ctx) => mongoIds(await this.pos.hold(ctx, await this.owned(ctx, who, id, CLOSE), body?.reason))));
+  }
+
+  /** Resumed: { note? } */
+  @Post(':id/resume')
+  @HttpCode(200)
+  @RequirePermission(CLOSE)
+  async resume(@Auth() who: Principal, @Param('id') id: string, @Body() body: Row) {
+    return oldOk('Customer PO resumed', await run(this.db, who, async (ctx) => mongoIds(await this.pos.resume(ctx, await this.owned(ctx, who, id, CLOSE), body?.note))));
   }
 
   @Post(':id/cancel')

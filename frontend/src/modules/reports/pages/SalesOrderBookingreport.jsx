@@ -1,7 +1,7 @@
 import { useEffect, useState, useRef } from "react";
 import { Helmet } from "react-helmet";
 import ListingLayout from "../../../Admin/layouts/ListingLayout";
-import { wrapColumnsForReport } from "../reportHelpers";
+import { wrapColumnsForReport, useReportDownload } from "../reportHelpers";
 import {
   Box,
   Button,
@@ -19,8 +19,6 @@ import CustomFormLabel from "../../../shared/components/forms/CustomFormLabel";
 import CustomInput from "../../../shared/components/forms/CustomInput";
 import { toDisplayDate, toStateDate, getToday } from "../../../utils/dateUtils";
 import { formatDateForDisplay as formatDate } from "../../../utils/dateHelpers";
-
-const serverUrl = import.meta.env.VITE_SERVER_URL;
 
 export default function SalesOrderBookingreport() {
 
@@ -115,6 +113,7 @@ export default function SalesOrderBookingreport() {
     setReload((prev) => prev + 1);
   };
 
+  const downloadReport = useReportDownload();
   const handleDownload = async () => {
     if (!validateDates()) return;
     try {
@@ -123,39 +122,9 @@ export default function SalesOrderBookingreport() {
       if (toDate) queryParams.append("toDate", toDate);
       if (statusTab) queryParams.append("status", statusTab);
 
-      const token = localStorage.getItem("admin_accessToken");
-      if (!token) {
-        alert("You are not logged in. Please log in again.");
-        return;
-      }
-
-      const response = await fetch(
-        `${serverUrl}/sales-order-booking-report/sales-order-booking-download?${queryParams.toString()}`,
-        {
-          method: "GET",
-          headers: {
-            Authorization: `Bearer ${token}`,
-          },
-        }
-      );
-
-
-
-      if (!response.ok) {
-        throw new Error("Failed to download report");
-      }
-
-      const blob = await response.blob();
-      const url = window.URL.createObjectURL(blob);
-      const a = document.createElement("a");
-      a.href = url;
-      a.download = "SalesOrderBookingReport.xlsx";
-      document.body.appendChild(a);
-      a.click();
-      a.remove();
+      await downloadReport(`/sales-order-booking-report/sales-order-booking-download?${queryParams.toString()}`, "SalesOrderBookingReport.xlsx");
     } catch (error) {
       console.error("Download failed:", error);
-      alert("Error downloading report");
     }
   };
 
@@ -396,7 +365,7 @@ export default function SalesOrderBookingreport() {
           },
           { name: "Status", value: "status" },
         ])}
-        url={`${serverUrl}/sales-order-booking/?join=client,product,category`}
+        url="/sales-order-booking/?join=client,product,category"
         actionsShow={false}
         selectedRows={selectedRows}
         setSelectedRows={setSelectedRows}

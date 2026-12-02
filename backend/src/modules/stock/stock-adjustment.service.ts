@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { activeReasonsOf, reasonsOf } from '../masters/reason-views';
+import { activeReasonsOf, platformReason, reasonCodeSql, reasonIdOf, reasonLabelSql } from '../masters/reason-views';
 import { Injectable } from '@nestjs/common';
 import { and, asc, eq, sql } from 'drizzle-orm';
 import { AuditService } from '../../core/audit/audit.service';
@@ -7,19 +7,20 @@ import { assertCan, Principal } from '../../core/authz/authz';
 import { DocumentService } from '../../core/documents/documents.service';
 import { MIN_REASON } from '../../core/documents/lifecycle';
 import { DomainError } from '../../core/domain-error';
+import { assertNotGroup } from '../../core/org/location-tree';
 import { WorkflowService } from '../../core/workflow/workflow.service';
 import { Ctx } from '../../db/db.service';
 import { approvalRequests, companies, items, plants, stockAdjustmentLines, stockAdjustments, stockBalances, storageLocations } from '../../db/schema';
-import { UNITS, unitOf } from '../masters/domain/units';
+import { unitsOf } from '../masters/unit-views';
 import { ItemsService } from '../masters/items.service';
 import { BatchService } from './batch.service';
-import { adjustmentReasonOf, adjustmentTypeOf, checkSigns, lineValue, otherCorrections } from './domain/adjustment-rules';
+import { adjustmentReasonOf, adjustmentTypeOf, checkSigns, lineValue, otherCorrections, purposeOfType, RECONCILIATION_PURPOSES, typeOfPurpose } from './domain/adjustment-rules';
 import { stockTypeOf } from './domain/movement-types';
 import { roundTo } from '../../common/numbers';
-import { postingMoment } from './domain/posting-date';
-import { localToday } from '../../common/local-dates';
-import { StockLedgerService } from './stock-ledger.service';
+import { endOfLocalDay, localToday } from '../../common/local-dates';
+import { PostingLine, StockLedgerService } from './stock-ledger.service';
 import { ReturnHoldHooks } from './return-hold-hooks';
+import { StoragePolicyService } from './storage-policy.service';
 
 export const ADJ = 'ADJ';
 const CREATE = 'stockAdjustment_create';
@@ -28,10 +29,20 @@ const APPROVE = 'stockAdjustment_approve';
 const POST = 'stockAdjustment_post';
 const label = (s: string) => s.replace(/_/g, ' ');
 
-/** A line: a signed quantity (+ found / more, − less) in `uom` (the item's stock unit when none); `rate` per `uom` for stock found in an empty lot */
-export interface AdjustmentLineInput { itemId: string; storageLocationId: string; batch?: string | null; stockType?: string; quantity: number; uom?: string; rate?: number | null; remarks?: string | null }
+/**
+ * A line (ERPNext: Stock Reconciliation Item): what the lot holds after, `qty` (ERPNext's qty, in `uom`), or a signed
+ * difference, `quantity` (+ found / more, − less; a stock count's, the old form's), and its rate after, `valuationRate`
+ * per stock unit (ERPNext's valuation_rate; the same qty with a new rate changes the value only). `rate` per `uom`: what
+ * stock found in an empty lot is worth when no valuation rate is given
+ */
+export interface AdjustmentLineInput {
+  itemId: string; storageLocationId: string; batch?: string | null; stockType?: string; quantity?: number | null; qty?: number | null; uom?: string; rate?: number | null;
+  valuationRate?: number | null; remarks?: string | null;
+}
 export interface AdjustmentInput {
   plantId?: string;
+  /** ERPNext's purpose: opening_stock / stock_reconciliation (or the old kinds: opening, correction) */
+  purpose?: string;
   adjustmentType?: string;
   reasonCode?: string;
   reasonText?: string | null;
@@ -46,7 +57,11 @@ export interface CountAdjustmentLine { countLineId: string; itemId: string; stor
 type Plant = { id: string; companyId: string; timeZone: string };
 
 /**
- * Stock adjustments, as the current app (stockAdjustment.service.js) on the platform's approval workflow and ledger
+ * Stock Reconciliation (ERPNext: Stock Reconciliation, purposes Opening Stock and Stock Reconciliation; it was the stock
+ * adjustment, 0232: the same document, rights and approval rules). A line sets what a lot holds (qty) and, when given,
+ * its rate (valuation_rate): the difference posts as a reconciliation movement (Opening Stock: as opening stock at its
+ * rate) and a new rate as a value-only movement, so the same qty with a new rate corrects the value alone. A stock
+ * count's line and one given as a difference keep that difference. As before, on the platform's approval workflow and ledger
  * (SAP: inventory differences posted with 701 / 702; Dynamics 365: inventory adjustment journal with approval):
  * made and edited as a draft (or after a rejection), the type giving the lines' signs; valued at the lots' moving
  * average (stock found in an empty lot at the rate given); submitted for approval at that value (frozen with it:
@@ -67,6 +82,7 @@ export class StockAdjustmentService {
     private readonly batches: BatchService,
     private readonly returns: ReturnHoldHooks,
     private readonly audit: AuditService,
+    private readonly storage: StoragePolicyService,
   ) {}
 
   private async plant(ctx: Ctx, plantId: string | undefined): Promise<Plant> {
@@ -77,71 +93,99 @@ export class StockAdjustmentService {
     return p;
   }
 
-  /** The posting date: today when none; never in the future or in a closed stock period */
-  private async postingDateOf(ctx: Ctx, plant: Plant, value: string | null | undefined): Promise<string> {
-    return postingMoment(value || undefined, plant.timeZone, new Date(), await this.ledger.openFrom(ctx, plant.companyId)).postingDate;
+  /** The posting date: today when none; never in the future, nor in frozen stock (Stock Settings) without its right */
+  private async postingDateOf(ctx: Ctx, plant: Plant, value: string | null | undefined, actor?: Principal): Promise<string> {
+    return this.ledger.checkPostingDate(ctx, { companyId: plant.companyId, plantIds: [plant.id] }, value, actor);
   }
 
   /**
    * A line valued at its lot now: a lot with stock at its moving average, stock found in an empty lot at the rate
    * given (refused without one); with the lot's stock and its batch's expiry date then
    */
-  private async price(ctx: Ctx, companyId: string, l: { at: string; itemId: string; itemName: string; storageLocationId: string; where: string; batch: string; stockType: string; quantity: number; givenRate: number | null }) {
-    const [lot] = await ctx.tx.select({ quantity: stockBalances.quantity, value: stockBalances.value }).from(stockBalances).where(and(
-      eq(stockBalances.storageLocationId, l.storageLocationId), eq(stockBalances.itemId, l.itemId), eq(stockBalances.batch, l.batch), eq(stockBalances.stockType, l.stockType), eq(stockBalances.specialStock, ''),
-    )).limit(1);
-    const systemQty = lot ? Number(lot.quantity) : 0;
-    if (l.quantity > 0 && systemQty <= 0 && l.givenRate === null) throw new DomainError(`${l.at}: ${l.where} has no ${l.itemName} to take a rate from: give the rate of the stock found`, 422);
-    const rate = systemQty > 0 ? roundTo(Number(lot.value) / systemQty, 6) : (l.givenRate ?? 0);
+  private async price(ctx: Ctx, companyId: string, l: { at: string; itemId: string; itemName: string; storageLocationId: string; where: string; batch: string; stockType: string; quantity: number; givenRate: number | null; valuationRate?: number | null }) {
+    const lot = await this.lotNow(ctx, l);
+    const systemQty = lot.quantity;
+    if (l.quantity > 0 && systemQty <= 0 && l.givenRate === null) throw new DomainError(`${l.at}: ${l.where} has no ${l.itemName} to take a rate from: give the valuation rate of the stock found`, 422);
+    const rate = systemQty > 0 ? roundTo(lot.value / systemQty, 6) : (l.givenRate ?? 0);
     const record = l.batch ? await this.batches.record(ctx, companyId, l.itemId, l.batch) : null;
-    return { systemQty, rate, value: lineValue(l.quantity, rate), expiryDate: record?.state.expiryDate ?? null };
+    // ERPNext's amount_difference: the lot's value after (its qty × the valuation rate, else its own rate) less now
+    const after = roundTo(systemQty + l.quantity, 3);
+    const rateAfter = l.valuationRate ?? (systemQty > 0 ? rate : (l.givenRate ?? 0));
+    const amountDifference = roundTo(after * rateAfter - (systemQty > 0 ? lot.value : 0), 2);
+    return { systemQty, rate, value: l.valuationRate === null || l.valuationRate === undefined ? lineValue(l.quantity, rate) : Math.abs(amountDifference), amountDifference, expiryDate: record?.state.expiryDate ?? null };
   }
 
-  /** The lines as stored: checked (the type's signs first), in stock units, valued at the lots now */
+  /** The lines as stored: checked (the purpose's signs first), in stock units, valued at the lots now */
   private async lineValues(ctx: Ctx, plant: Plant, type: string, input: AdjustmentLineInput[] | undefined) {
-    if (!Array.isArray(input) || !input.length) throw new DomainError('An adjustment needs at least one line', 422);
-    if (input.length > 500) throw new DomainError('An adjustment has at most 500 lines', 422);
-    const named = [];
-    for (const [i, l] of input.entries()) {
-      if (!(typeof l?.quantity === 'number' && Number.isFinite(l.quantity) && l.quantity !== 0)) throw new DomainError(`Line ${i + 1}: the quantity is a number above 0 (more) or below 0 (less)`, 422);
-      named.push({ itemName: (await this.items.get(ctx, l.itemId)).name, quantity: l.quantity });
-    }
-    checkSigns(type, named);
+    if (!Array.isArray(input) || !input.length) throw new DomainError('A Stock Reconciliation needs at least one line', 422);
+    if (input.length > 500) throw new DomainError('A Stock Reconciliation has at most 500 lines', 422);
+    const num = (v: unknown) => (v === undefined || v === null || v === '' ? null : Number(v));
     const seen = new Map<string, number>();
     const out = [];
+    const signs = [];
     for (const [i, l] of input.entries()) {
       const at = `Line ${i + 1}`;
+      const target = num(l?.qty);
+      const diffIn = num(l?.quantity);
+      const valuationRate = num(l?.valuationRate);
+      if (target !== null && !(Number.isFinite(target) && target >= 0)) throw new DomainError(`${at}: the qty (what the lot holds after) is 0 or more`, 422);
+      if (valuationRate !== null && !(Number.isFinite(valuationRate) && valuationRate >= 0)) throw new DomainError(`${at}: the valuation rate is 0 or more`, 422);
+      if (target === null && !(diffIn !== null && Number.isFinite(diffIn) && (diffIn !== 0 || valuationRate !== null))) {
+        throw new DomainError(`${at}: give the qty the lot holds (or the quantity found more, above 0, or less, below 0)`, 422);
+      }
       const item = await this.items.get(ctx, l.itemId);
-      const uom = unitOf(l.uom || item.stockUom);
-      const quantity = roundTo(await this.items.toStockUnits(ctx, item.id, l.quantity, uom), UNITS[item.stockUom].decimals);
-      if (quantity === 0) throw new DomainError(`${at}: ${Math.abs(l.quantity)} ${uom} is less than one ${item.stockUom}`, 422);
+      const units = await unitsOf(ctx);
+      const uom = units.of(l.uom || item.stockUom);
       const [loc] = await ctx.tx.select().from(storageLocations).where(eq(storageLocations.id, l.storageLocationId ?? '')).limit(1);
       if (!loc) throw new DomainError(`${at}: storage location not found`, 404);
-      if (loc.plantId !== plant.id) throw new DomainError(`${at}: ${loc.name} is not at the adjustment's plant`, 422);
+      if (loc.plantId !== plant.id) throw new DomainError(`${at}: ${loc.name} is not at the reconciliation's plant`, 422);
       if (loc.status !== 1) throw new DomainError(`${at}: storage location ${loc.name} is not active`, 422);
+      assertNotGroup(loc, at);
       const stockType = stockTypeOf(l.stockType);
       const batch = (l.batch || '').trim();
       if (batch.length > 60) throw new DomainError(`${at}: the batch is at most 60 characters`, 422);
       const key = `${loc.id}|${item.id}|${batch}|${stockType}`;
       if (seen.has(key)) throw new DomainError(`${at} repeats line ${seen.get(key)} (the same stock): change the quantity there instead`, 422);
       seen.set(key, i + 1);
+      const now = await this.lotNow(ctx, { storageLocationId: loc.id, itemId: item.id, batch, stockType });
+      // In the stock unit: the target, or the difference given
+      const qty = target === null ? null : units.round(await this.items.toStockUnits(ctx, item.id, target, uom), item.stockUom);
+      const quantity = qty === null ? units.round(await this.items.toStockUnits(ctx, item.id, diffIn as number, uom), item.stockUom) : roundTo(qty - now.quantity, 3);
+      if (qty === null && quantity === 0 && valuationRate === null) throw new DomainError(`${at}: ${Math.abs(diffIn as number)} ${uom} is less than one ${item.stockUom}`, 422);
+      if (quantity === 0 && valuationRate === null) throw new DomainError(`${at}: ${item.name} in ${loc.name} already holds ${now.quantity} ${item.stockUom}: give another qty or a new valuation rate`, 422);
+      if (valuationRate !== null && roundTo(now.quantity + quantity, 3) <= 0) throw new DomainError(`${at}: a valuation rate needs stock left in the lot (the qty is 0)`, 422);
+      // Stock found goes only where the item may be kept (its Storage Policy's allowed places, when it lists any)
+      if (quantity > 0) await this.storage.assertMayKeep(ctx, { plantId: plant.id, item, location: loc }, at);
       const rate = l.rate === undefined || l.rate === null ? null : Number(l.rate);
       if (rate !== null && !(Number.isFinite(rate) && rate >= 0)) throw new DomainError(`${at}: the rate must be 0 or more`, 422);
-      const givenRate = rate === null ? null : roundTo((rate * Math.abs(l.quantity)) / Math.abs(quantity), 6);
+      const entryQuantity = qty === null ? (diffIn as number) : target as number;
+      const givenRate = rate === null || quantity === 0 ? null : roundTo((rate * Math.abs(entryQuantity)) / Math.abs(qty ?? quantity), 6);
       const where = `${loc.name}${batch ? `, batch ${batch}` : ''}${stockType !== 'unrestricted' ? ` (${stockType})` : ''}`;
-      const priced = await this.price(ctx, plant.companyId, { at, itemId: item.id, itemName: item.name, storageLocationId: loc.id, where, batch, stockType, quantity, givenRate });
+      const priced = await this.price(ctx, plant.companyId, { at, itemId: item.id, itemName: item.name, storageLocationId: loc.id, where, batch, stockType, quantity, givenRate: givenRate ?? valuationRate, valuationRate });
+      signs.push({ itemName: item.name, quantity });
       out.push({
-        lineNo: i + 1, itemId: item.id, itemName: item.name, storageLocationId: loc.id, batch, stockType, quantity, entryQuantity: l.quantity, entryUom: uom,
+        lineNo: i + 1, itemId: item.id, itemName: item.name, storageLocationId: loc.id, batch, stockType, quantity, entryQuantity, entryUom: uom, qty, valuationRate,
         givenRate, remarks: l.remarks?.trim() || null, countLineId: null as string | null, ...priced,
       });
     }
+    checkSigns(type, signs.filter((x) => x.quantity !== 0));
     return out;
+  }
+
+  /** A free lot's stock and value now */
+  private async lotNow(ctx: Ctx, l: { storageLocationId: string; itemId: string; batch: string; stockType: string }) {
+    const [lot] = await ctx.tx.select({ quantity: stockBalances.quantity, value: stockBalances.value }).from(stockBalances).where(and(
+      eq(stockBalances.storageLocationId, l.storageLocationId), eq(stockBalances.itemId, l.itemId), eq(stockBalances.batch, l.batch), eq(stockBalances.stockType, l.stockType), eq(stockBalances.specialStock, ''),
+    )).limit(1);
+    return { quantity: lot ? Number(lot.quantity) : 0, value: lot ? Number(lot.value) : 0 };
   }
 
   private async insertLines(ctx: Ctx, adjustmentId: string, lines: Awaited<ReturnType<StockAdjustmentService['lineValues']>>) {
     await ctx.tx.insert(stockAdjustmentLines).values(lines.map((l) => ({
       tenantId: ctx.tenantId, adjustmentId, lineNo: l.lineNo, itemId: l.itemId, storageLocationId: l.storageLocationId, batch: l.batch, stockType: l.stockType,
       quantity: String(l.quantity), entryQuantity: String(l.entryQuantity), entryUom: l.entryUom, givenRate: l.givenRate === null ? null : String(l.givenRate),
+      qty: l.qty === null || l.qty === undefined ? null : String(l.qty), valuationRate: l.valuationRate === null || l.valuationRate === undefined ? null : String(l.valuationRate),
+      amountDifference: String(l.amountDifference),
       remarks: l.remarks, countLineId: l.countLineId, systemQty: String(l.systemQty), rate: String(l.rate), value: String(l.value), expiryDate: l.expiryDate,
     })));
   }
@@ -149,14 +193,14 @@ export class StockAdjustmentService {
   async create(ctx: Ctx, input: AdjustmentInput, actor?: Principal) {
     const plant = await this.plant(ctx, input.plantId);
     if (actor) assertCan(actor, CREATE, { companyId: plant.companyId, plantId: plant.id }, 'adjust stock');
-    const type = adjustmentTypeOf(input.adjustmentType);
+    const type = adjustmentTypeOf(this.typeOfInput(input));
     const reasonCode = adjustmentReasonOf(input.reasonCode, (await activeReasonsOf(ctx, 'stock_adjustment')).map((r) => r.code));
-    const postingDate = await this.postingDateOf(ctx, plant, input.postingDate);
+    const postingDate = await this.postingDateOf(ctx, plant, input.postingDate, actor);
     const lines = await this.lineValues(ctx, plant, type, input.lines);
     const id = randomUUID();
     await this.docs.register(ctx, { id, docType: ADJ, companyId: plant.companyId, plantId: plant.id });
     await ctx.tx.insert(stockAdjustments).values({
-      id, tenantId: ctx.tenantId, companyId: plant.companyId, plantId: plant.id, adjustmentType: type, reasonCode, reasonText: input.reasonText?.trim() || null,
+      id, tenantId: ctx.tenantId, companyId: plant.companyId, plantId: plant.id, purpose: purposeOfType(type), reasonId: await reasonIdOf(ctx, 'stock_adjustment', reasonCode), reasonText: input.reasonText?.trim() || null,
       remarks: input.remarks?.trim() || null, postingDate, createdBy: ctx.userId,
     });
     await this.insertLines(ctx, id, lines);
@@ -171,7 +215,7 @@ export class StockAdjustmentService {
     const id = randomUUID();
     await this.docs.register(ctx, { id, docType: ADJ, companyId: plant.companyId, plantId: plant.id, from: { id: count.id, relation: 'adjusted_by' } });
     await ctx.tx.insert(stockAdjustments).values({
-      id, tenantId: ctx.tenantId, companyId: plant.companyId, plantId: plant.id, adjustmentType: 'audit', reasonCode: 'audit', reasonText: `Generated from stock count ${count.number}`,
+      id, tenantId: ctx.tenantId, companyId: plant.companyId, plantId: plant.id, purpose: 'stock_reconciliation', reasonId: (await platformReason(ctx, 'stock_adjustment', 'audit')).id, reasonText: `Generated from stock count ${count.number}`,
       postingDate: localToday(plant.timeZone), countId: count.id, createdBy: ctx.userId,
     });
     await this.insertLines(ctx, id, values);
@@ -188,23 +232,25 @@ export class StockAdjustmentService {
     if (adj.status === 'pending_approval') throw new DomainError(`${adj.number} is waiting for approval: to change it, the approver rejects it`, 409);
     if (adj.status !== 'draft' && adj.status !== 'rejected') throw new DomainError(`${adj.number} is ${label(adj.status)}: it can't be edited`, 409);
     if (input.plantId && input.plantId !== adj.plantId) throw new DomainError('An adjustment\'s plant can\'t change', 422);
-    if (adj.countId && (input.lines || (input.adjustmentType && input.adjustmentType !== adj.adjustmentType) || (input.reasonCode && input.reasonCode !== adj.reasonCode))) {
+    const askedType = this.typeOfInput(input);
+    if (adj.countId && (input.lines || (askedType && askedType !== adj.adjustmentType) || (input.reasonCode && input.reasonCode !== adj.reasonCode))) {
       throw new DomainError(`${adj.number} holds the differences of stock count ${adj.countNumber}: only its posting date and remarks can change`, 422);
     }
     const plant = await this.plant(ctx, adj.plantId);
     const head = {
-      adjustmentType: adj.countId ? adj.adjustmentType : adjustmentTypeOf(input.adjustmentType ?? adj.adjustmentType),
+      adjustmentType: adj.countId ? adj.adjustmentType : adjustmentTypeOf(askedType ?? adj.adjustmentType),
       reasonCode: adj.countId ? adj.reasonCode : input.reasonCode === undefined || input.reasonCode === adj.reasonCode ? adj.reasonCode
         : adjustmentReasonOf(input.reasonCode, (await activeReasonsOf(ctx, 'stock_adjustment')).map((r) => r.code)),
       reasonText: input.reasonText === undefined ? adj.reasonText : input.reasonText?.trim() || null,
       remarks: input.remarks === undefined ? adj.remarks : input.remarks?.trim() || null,
-      postingDate: await this.postingDateOf(ctx, plant, input.postingDate === undefined ? adj.postingDate : input.postingDate),
+      postingDate: await this.postingDateOf(ctx, plant, input.postingDate === undefined ? adj.postingDate : input.postingDate, actor),
     };
     const changes: { field: string; from: unknown; to: unknown }[] = (Object.keys(head) as (keyof typeof head)[])
       .filter((f) => adj[f] !== head[f]).map((f) => ({ field: f, from: adj[f], to: head[f] }));
     const lines = input.lines ? await this.lineValues(ctx, plant, head.adjustmentType, input.lines) : null;
-    if (!lines) checkSigns(head.adjustmentType, adj.lines.map((l) => ({ itemName: l.itemName, quantity: l.entryQuantity })));
-    await ctx.tx.update(stockAdjustments).set({ ...head, updatedAt: new Date() }).where(eq(stockAdjustments.id, id));
+    if (!lines) checkSigns(head.adjustmentType, adj.lines.filter((l) => l.quantity !== 0).map((l) => ({ itemName: l.itemName, quantity: l.quantity })));
+    const { reasonCode, adjustmentType, ...own } = head;
+    await ctx.tx.update(stockAdjustments).set({ ...own, purpose: purposeOfType(adjustmentType), ...(reasonCode !== adj.reasonCode ? { reasonId: await reasonIdOf(ctx, 'stock_adjustment', reasonCode) } : {}), updatedAt: new Date() }).where(eq(stockAdjustments.id, id));
     if (lines) {
       const before = adj.lines.map((l) => ({ itemId: l.itemId, storageLocationId: l.storageLocationId, batch: l.batch, stockType: l.stockType, quantity: l.quantity }));
       const after = lines.map((l) => ({ itemId: l.itemId, storageLocationId: l.storageLocationId, batch: l.batch, stockType: l.stockType, quantity: l.quantity }));
@@ -225,12 +271,15 @@ export class StockAdjustmentService {
     if (actor) assertCan(actor, UPDATE, { companyId: adj.companyId, plantId: adj.plantId }, `submit ${adj.number}`);
     if (adj.status !== 'draft' && adj.status !== 'rejected') throw new DomainError(`Can't submit ${adj.number}: it is ${label(adj.status)}`, 409);
     const plant = await this.plant(ctx, adj.plantId);
-    await this.postingDateOf(ctx, plant, adj.postingDate);
+    await this.postingDateOf(ctx, plant, adj.postingDate, actor);
     let value = 0;
     for (const l of adj.lines) {
       const where = `${l.storageLocation}${l.batch ? `, batch ${l.batch}` : ''}${l.stockType !== 'unrestricted' ? ` (${l.stockType})` : ''}`;
-      const priced = await this.price(ctx, adj.companyId, { ...l, at: `Line ${l.lineNo}`, where });
-      await ctx.tx.update(stockAdjustmentLines).set({ systemQty: String(priced.systemQty), rate: String(priced.rate), value: String(priced.value), expiryDate: priced.expiryDate }).where(eq(stockAdjustmentLines.id, l.id));
+      // A line with its qty: the difference from the lot now (a count's and a difference keep theirs)
+      const quantity = l.qty === null ? l.quantity : roundTo(l.qty - (await this.lotNow(ctx, l)).quantity, 3);
+      if (quantity === 0 && l.valuationRate === null) throw new DomainError(`Line ${l.lineNo}: ${l.itemName} in ${l.storageLocation} already holds ${l.qty} ${l.uom}: nothing to reconcile (change the qty or take the line out)`, 422);
+      const priced = await this.price(ctx, adj.companyId, { ...l, quantity, at: `Line ${l.lineNo}`, where, givenRate: l.givenRate ?? l.valuationRate });
+      await ctx.tx.update(stockAdjustmentLines).set({ quantity: String(quantity), systemQty: String(priced.systemQty), rate: String(priced.rate), value: String(priced.value), amountDifference: String(priced.amountDifference), expiryDate: priced.expiryDate }).where(eq(stockAdjustmentLines.id, l.id));
       value += priced.value;
     }
     value = roundTo(value, 2);
@@ -314,26 +363,29 @@ export class StockAdjustmentService {
   async post(ctx: Ctx, id: string, actor?: Principal) {
     const adj = await this.locked(ctx, id);
     if (actor) assertCan(actor, POST, { companyId: adj.companyId, plantId: adj.plantId }, `post ${adj.number}`);
-    if (adj.status !== 'approved') throw new DomainError(`${adj.number} is ${label(adj.status)}: only an approved adjustment is posted`, 409);
+    if (adj.status !== 'approved') throw new DomainError(`${adj.number} is ${label(adj.status)}: only an approved Stock Reconciliation is posted`, 409);
     if (adj.countId) await this.assertNotCorrectedByOtherCount(ctx, adj);
     await this.assertNotHeldByReturns(ctx, adj);
     const posted = await this.ledger.post(ctx, {
       postingDate: adj.postingDate, reference: { docId: id }, idempotencyKey: `ADJ:${id}:post`,
-      reason: `${adj.number}: ${(await reasonsOf(ctx, 'stock_adjustment')).find((r) => r.code === adj.reasonCode)?.label ?? adj.reasonCode}${adj.reasonText ? `: ${adj.reasonText}` : ''}`,
-      lines: adj.lines.map((l) => ({
-        movementType: l.quantity > 0 ? 'adjustment_in' : 'adjustment_out', itemId: l.itemId, storageLocationId: l.storageLocationId, batch: l.batch, stockType: l.stockType,
-        // As entered (5 Ream), the rate given per that unit
-        quantity: Math.abs(l.entryQuantity), uom: l.entryUom, ...(l.quantity > 0 && l.givenRate !== null ? { rate: (l.givenRate * Math.abs(l.quantity)) / Math.abs(l.entryQuantity) } : {}),
-      })),
+      reason: `${adj.number}: ${adj.reasonLabel}${adj.reasonText ? `: ${adj.reasonText}` : ''}`,
+      lines: await this.postingLines(ctx, adj),
       // Stock really gone (owner 2026-11-26: water damage in the store) leaves even when a job held it: the job shows short
-    }, { fromDocument: true, physicalLoss: ['write_off', 'decrease', 'audit', 'correction'].includes(adj.adjustmentType) });
-    for (const [i, m] of posted.movements.entries()) {
-      const l = adj.lines[i];
-      const [lot] = await ctx.tx.select({ quantity: stockBalances.quantity }).from(stockBalances).where(and(
-        eq(stockBalances.storageLocationId, l.storageLocationId), eq(stockBalances.itemId, l.itemId), eq(stockBalances.batch, l.batch), eq(stockBalances.stockType, l.stockType), eq(stockBalances.specialStock, ''),
-      )).limit(1);
-      const after = Number(lot.quantity);
-      await ctx.tx.update(stockAdjustmentLines).set({ postedValue: String(m.value), lotAfter: String(after), lotBefore: String(roundTo(after - m.quantity, 3)) }).where(eq(stockAdjustmentLines.id, l.id));
+    }, { fromDocument: true, physicalLoss: true });
+    for (const l of adj.lines) {
+      const mine = posted.movements.filter((m) => m.sourceLineId === l.id);
+      if (!mine.length) continue;
+      const last = mine[mine.length - 1];
+      // The lot as it stood at the posting's moment (a back-dated one: before the later movements), the ledger's order
+      const [lot] = (await ctx.tx.execute<{ q: string }>(sql`
+        select coalesce(sum(s.quantity), 0) as q from stock_movements s, stock_movements me
+        where me.id = ${last.id} and s.storage_location_id = me.storage_location_id and s.item_id = me.item_id and s.batch = me.batch and s.stock_type = me.stock_type
+          and s.special_stock = me.special_stock and s.special_ref = me.special_ref
+          and (s.moment, s.created_at, s.material_doc_id, s.line_no) <= (me.moment, me.created_at, me.material_doc_id, me.line_no)`)).rows;
+      const after = Number(lot.q);
+      const moved = roundTo(mine.reduce((t, m) => t + m.quantity, 0), 3);
+      const value = roundTo(mine.reduce((t, m) => t + m.value, 0), 4);
+      await ctx.tx.update(stockAdjustmentLines).set({ quantity: String(moved || l.quantity), postedValue: String(value), lotAfter: String(after), lotBefore: String(roundTo(after - moved, 3)) }).where(eq(stockAdjustmentLines.id, l.id));
     }
     const value = roundTo(posted.movements.reduce((t, m) => t + Math.abs(m.value), 0), 2);
     await ctx.tx.update(stockAdjustments).set({ postedValue: String(value), postedBy: ctx.userId, postedAt: new Date(), postingDocId: posted.id, updatedAt: new Date() }).where(eq(stockAdjustments.id, id));
@@ -375,33 +427,92 @@ export class StockAdjustmentService {
   async amend(ctx: Ctx, id: string, actor?: Principal) {
     const adj = await this.get(ctx, id);
     if (actor) assertCan(actor, CREATE, { companyId: adj.companyId, plantId: adj.plantId }, `amend ${adj.number}`);
-    if (adj.status !== 'cancelled') throw new DomainError(`Only a cancelled adjustment is amended: ${adj.number} is ${label(adj.status)}`, 409);
+    if (adj.status !== 'cancelled') throw new DomainError(`Only a cancelled Stock Reconciliation is amended: ${adj.number} is ${label(adj.status)}`, 409);
     const made = await this.create(ctx, {
-      plantId: adj.plantId, adjustmentType: adj.adjustmentType, reasonCode: adj.reasonCode, reasonText: adj.reasonText,
+      plantId: adj.plantId, purpose: adj.purpose, reasonCode: adj.reasonCode, reasonText: adj.reasonText,
       remarks: (adj.remarks ?? '').split('\n').filter((l) => !/^Cancelled: /.test(l)).join('\n') || null,
-      lines: adj.lines.map((l) => ({ itemId: l.itemId, storageLocationId: l.storageLocationId, batch: l.batch, stockType: l.stockType, quantity: l.entryQuantity, uom: l.entryUom, rate: l.givenRate, remarks: l.remarks })),
+      lines: adj.lines.map((l) => ({
+        itemId: l.itemId, storageLocationId: l.storageLocationId, batch: l.batch, stockType: l.stockType, valuationRate: l.valuationRate, remarks: l.remarks,
+        ...(l.qty === null ? { quantity: l.entryQuantity, uom: l.entryUom, rate: l.givenRate } : { qty: l.qty, uom: l.uom, rate: l.givenRate }),
+      })),
     }, actor);
     await this.docs.link(ctx, { fromId: id, toId: made.id, relation: 'amended_as' });
     return made;
   }
 
+  /** The kind asked: ERPNext's purpose, or the current screens' type */
+  private typeOfInput(input: AdjustmentInput): string | undefined {
+    if (input.purpose) {
+      if (!RECONCILIATION_PURPOSES[input.purpose]) throw new DomainError(`The purpose is ${Object.values(RECONCILIATION_PURPOSES).join(' or ')}`, 422);
+      return input.purpose === 'opening_stock' ? 'opening' : 'correction';
+    }
+    return input.adjustmentType;
+  }
+
+  /**
+   * The ledger lines of a reconciliation, at its posting moment (ERPNext: the Stock Reconciliation's SLEs): per line, the
+   * difference from what the lot holds then (a count's line and a difference: the difference kept) as a reconciliation
+   * movement in or out (Opening Stock: opening stock at its valuation rate, never less), then a new valuation rate as a
+   * value-only movement when the lot had stock (stock found in an empty lot comes in at that rate already)
+   */
+  private async postingLines(ctx: Ctx, adj: Awaited<ReturnType<StockAdjustmentService['get']>>): Promise<PostingLine[]> {
+    const plant = await this.plant(ctx, adj.plantId);
+    const today = localToday(plant.timeZone);
+    const moment = adj.postingDate === today ? new Date() : endOfLocalDay(adj.postingDate, plant.timeZone);
+    const opening = adj.purpose === 'opening_stock';
+    const out: PostingLine[] = [];
+    for (const l of adj.lines) {
+      const at = `Line ${l.lineNo}`;
+      const lot = { itemId: l.itemId, storageLocationId: l.storageLocationId, batch: l.batch, stockType: l.stockType };
+      const res = await ctx.tx.execute<{ q: string; v: string }>(sql`
+        select coalesce(sum(quantity), 0) as q, coalesce(sum(value), 0) as v from stock_movements
+        where storage_location_id = ${l.storageLocationId} and item_id = ${l.itemId} and batch = ${l.batch} and stock_type = ${l.stockType} and special_stock = '' and moment <= ${moment}`);
+      const curQ = Number(res.rows[0].q);
+      const curRate = curQ > 0 ? Number(res.rows[0].v) / curQ : null;
+      const diff = l.qty === null ? l.quantity : roundTo(l.qty - curQ, 3);
+      const fixed = l.qty === null;
+      const base = { ...lot, source: { docType: ADJ, lineId: l.id } };
+      // As entered for a fixed difference (5 Ream), in the stock unit for a qty
+      const asEntered = (q: number) => (fixed ? { quantity: Math.abs(l.entryQuantity), uom: l.entryUom, per: Math.abs(q) / Math.abs(l.entryQuantity) } : { quantity: Math.abs(q), uom: l.uom, per: 1 });
+      if (diff > 0) {
+        const e = asEntered(diff);
+        const rate = l.valuationRate ?? l.givenRate ?? (opening ? curRate : null);
+        if (opening && rate === null) throw new DomainError(`${at}: Opening Stock of ${l.itemName} needs its valuation rate`, 422);
+        out.push({ ...base, movementType: opening ? 'opening' : 'adjustment_in', quantity: e.quantity, uom: e.uom, ...(rate === null ? {} : { rate: rate * e.per }) });
+      } else if (diff < 0) {
+        if (opening) throw new DomainError(`${at}: Opening Stock only adds stock: ${l.itemName} in ${l.storageLocation} holds ${curQ} ${l.uom} on ${adj.postingDate} (use the purpose Stock Reconciliation to lower it)`, 422);
+        const e = asEntered(diff);
+        out.push({ ...base, movementType: 'adjustment_out', quantity: e.quantity, uom: e.uom });
+      }
+      if (l.valuationRate !== null && curQ > 0) out.push({ ...base, movementType: 'revaluation', quantity: 0, targetRate: l.valuationRate });
+    }
+    if (!out.length) throw new DomainError(`${adj.number} changes nothing on ${adj.postingDate}: every lot already holds its qty at its rate`, 422);
+    return out;
+  }
+
   async get(ctx: Ctx, id: string) {
     const doc = await this.docs.get(ctx, id);
-    const [h] = await ctx.tx.select().from(stockAdjustments).where(eq(stockAdjustments.id, id)).limit(1);
-    if (!h) throw new DomainError('Stock adjustment not found', 404);
+    const [head] = await ctx.tx.select({ h: stockAdjustments, reasonCode: reasonCodeSql(stockAdjustments.reasonId), reasonLabel: reasonLabelSql(stockAdjustments.reasonId) })
+      .from(stockAdjustments).where(eq(stockAdjustments.id, id)).limit(1);
+    if (!head) throw new DomainError('Stock Reconciliation not found', 404);
+    const { h } = head;
     const countDoc = h.countId ? await this.docs.get(ctx, h.countId) : null;
     const rows = await ctx.tx.select({ l: stockAdjustmentLines, itemName: items.name, uom: items.stockUom, storageLocation: storageLocations.name }).from(stockAdjustmentLines)
       .innerJoin(items, eq(items.id, stockAdjustmentLines.itemId)).innerJoin(storageLocations, eq(storageLocations.id, stockAdjustmentLines.storageLocationId))
       .where(eq(stockAdjustmentLines.adjustmentId, id)).orderBy(asc(stockAdjustmentLines.lineNo));
     const n = (v: string | null) => (v === null ? null : Number(v));
     return {
-      id: h.id, number: doc.label, status: doc.status, companyId: h.companyId, plantId: h.plantId, adjustmentType: h.adjustmentType, reasonCode: h.reasonCode,
+      id: h.id, number: doc.label, status: doc.status, companyId: h.companyId, plantId: h.plantId, purpose: h.purpose, purposeLabel: RECONCILIATION_PURPOSES[h.purpose] ?? h.purpose,
+      // The kind the current screens name: opening, a stock count's (audit), or a reconciliation by hand (correction)
+      adjustmentType: typeOfPurpose(h.purpose, !!h.countId), reasonCode: head.reasonCode as string, reasonLabel: head.reasonLabel as string,
       reasonText: h.reasonText, remarks: h.remarks, postingDate: h.postingDate, countId: h.countId, countNumber: countDoc?.label ?? null,
       submittedValue: n(h.submittedValue), postedValue: n(h.postedValue), createdBy: h.createdBy, submittedBy: h.submittedBy, submittedAt: h.submittedAt,
       postedBy: h.postedBy, postedAt: h.postedAt, postingDocId: h.postingDocId, reversalDocId: h.reversalDocId,
       lines: rows.map(({ l, itemName, uom, storageLocation }) => ({
         id: l.id, lineNo: l.lineNo, itemId: l.itemId, itemName, uom, storageLocationId: l.storageLocationId, storageLocation, batch: l.batch, stockType: l.stockType,
         quantity: Number(l.quantity), entryQuantity: Number(l.entryQuantity), entryUom: l.entryUom, givenRate: n(l.givenRate), remarks: l.remarks, countLineId: l.countLineId,
+        // ERPNext's qty and valuation_rate (what the lot holds after, its rate after; null: a fixed difference, its own rate) and amount_difference
+        qty: n(l.qty), valuationRate: n(l.valuationRate), amountDifference: n(l.amountDifference),
         // When submitted (the draft's estimate before): the lot's stock, the rate, the value, the batch's expiry date
         systemQty: Number(l.systemQty), rate: Number(l.rate), value: Number(l.value), expiryDate: l.expiryDate,
         // As the ledger posted it

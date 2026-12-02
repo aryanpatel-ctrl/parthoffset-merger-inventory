@@ -6,6 +6,8 @@ export const CPO = 'CPO';
 export const SOB = 'SOB';
 /** The Job Card's document type (registered by production): an order is not edited once one is open on it */
 export const JOB_CARD = 'JC';
+/** The Job Sheet's (registered by production): a complete order's paper type and GSM stay while one is open on it */
+export const JOB_SHEET = 'JS';
 
 /** An SOB just completed: the ArtWork is made from it */
 export interface SobCompleted { sobId: string; sobNumber: string; orderId: string; orderNumber: string }

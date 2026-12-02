@@ -44,14 +44,16 @@ const ArtworkBatchDropdown = ({
     [selectedArtWorkBatches]
   );
 
+  // Every batch of the artworks (unfiltered: a chosen batch hidden by the search still keeps its details)
+  const batchEntries = useMemo(() => buildBatchEntriesFromArtworks(artWorks), [artWorks]);
+
   const productGroups = useMemo(() => {
-    const entries = buildBatchEntriesFromArtworks(artWorks);
-    const filtered = filterBatchEntries(entries, {
+    const filtered = filterBatchEntries(batchEntries, {
       searchTerm,
       tempSelected: selectedKeys,
     });
     return groupBatchEntriesByProduct(filtered);
-  }, [artWorks, searchTerm, selectedKeys]);
+  }, [batchEntries, searchTerm, selectedKeys]);
 
   const visibleItems = useMemo(() => {
     const items = [];

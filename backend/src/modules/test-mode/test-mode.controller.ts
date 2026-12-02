@@ -32,7 +32,9 @@ import { OrderModesService } from '../masters/order-modes.service';
  * Refused on any database whose name does not end in "_test", whatever the setting says.
  */
 /** The test-mode job document's type (not the real Job Card, 'JC') */
-const TEST_JOB = 'TJC';
+export const TEST_JOB = 'TJC';
+/** Its lifecycle, registered on the first test-mode job (its statuses are in doc_type_statuses like every type's) */
+export const TEST_JOB_LIFECYCLE = defineLifecycle({ initial: 'open', closed: ['cancelled'], actions: { cancel: { from: ['open'], to: 'cancelled' } } });
 
 @Controller('__test')
 export class TestModeController {
@@ -79,7 +81,7 @@ export class TestModeController {
     const [tenant] = await this.db.db.insert(tenants).values({ code: 'test', name: 'Test Customer' }).returning();
     const passwordHash = await bcrypt.hash('x', 4);
     const seeded = await this.db.inContext({ tenantId: tenant.id }, async (ctx) => {
-      const [role] = await ctx.tx.insert(roles).values({ tenantId: tenant.id, name: 'Super Admin' }).returning();
+      const [role] = await ctx.tx.insert(roles).values({ tenantId: tenant.id, name: 'Super Admin', allRights: true }).returning();
       const made = await ctx.tx.insert(users).values([
         { tenantId: tenant.id, userName: 'e2e', name: 'E2E Admin', email: 'patelaryan2707+e2e-test-local@gmail.com', passwordHash },
         { tenantId: tenant.id, userName: 'approver', name: 'E2E Approver', email: 'patelaryan2707+approver-test-local@gmail.com', passwordHash },
@@ -114,7 +116,7 @@ export class TestModeController {
     // A job document of its own type (the real Job Card needs its Job Sheet, ArtWork and order): what a job MR
     // points at in the inventory scenarios
     if (!this.types.has(TEST_JOB)) {
-      this.types.register({ type: TEST_JOB, label: 'Job Card', numberPattern: 'TJC-{#}', readRights: ['jobcardgenerate_read'], lifecycle: defineLifecycle({ initial: 'open', closed: ['cancelled'], actions: { cancel: { from: ['open'], to: 'cancelled' } } }) });
+      this.types.register({ type: TEST_JOB, label: 'Job Card', numberPattern: 'TJC-{#}', readRights: ['jobcardgenerate_read'], lifecycle: TEST_JOB_LIFECYCLE });
     }
     return this.db.inContext({ tenantId }, async (ctx) => {
       const id = randomUUID();

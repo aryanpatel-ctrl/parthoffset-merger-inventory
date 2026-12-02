@@ -54,6 +54,7 @@ beforeEach(async () => {
   const r = (await owner.query(`insert into roles (tenant_id, name, permissions) values ($1, 'Super Admin', '{}'),
     ($1, 'Admin', '{user_read,user_create,user_update,user_impersonate,access_manage,stock_read,materialRequisition_read}'),
     ($1, 'Store', '{stock_read,materialRequisition_read}'), ($1, 'Buyer', '{rfq_read,rfq_create}') returning id, name`, [tenantId])).rows;
+  await owner.query(`update roles set all_rights = true where tenant_id = $1 and name = 'Super Admin'`, [tenantId]);
   const u = (await owner.query(`insert into users (tenant_id, user_name, name, email, password_hash) values
     ($1, 'root', 'Root', 'patelaryan2707+root@gmail.com', $2), ($1, 'admin', 'Asha Admin', 'patelaryan2707+asha@gmail.com', $2), ($1, 'ravi', 'Ravi', 'patelaryan2707+ravi@gmail.com', $2),
     ($1, 'bina', 'Bina Buyer', 'patelaryan2707+bina@gmail.com', $2) returning id, user_name`, [tenantId, hash])).rows;

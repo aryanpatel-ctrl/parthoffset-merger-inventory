@@ -85,7 +85,8 @@ export const orderMastersChecks: Check[] = [
     run: async (c) => {
       const docs = c.src.all('clients');
       const rows = await presence(c, 'Client', docs, 'clients', (d) => c.id('clients', d._id));
-      const addresses = await c.q<{ id: string; client_id: string; kind: string; address: string; state: string | null }>('select id, client_id, kind, address, state from client_addresses');
+      const addresses = await c.q<{ id: string; client_id: string; kind: string; address: string; state: string | null }>(`select a.id, l.client_id, case when a.address_type in ('Office', 'Billing') then 'office' else 'factory' end as kind, concat_ws(', ', a.address_line1, a.address_line2) as address, a.state
+        from addresses a join dynamic_links l on l.address_id = a.id where l.client_id is not null`);
       const expectedAddresses = new Set<string>();
       for (const d of docs) {
         const id = c.id('clients', d._id);
@@ -192,8 +193,9 @@ export const orderMastersChecks: Check[] = [
 orderMastersChecks.push({
   name: 'order masters: client addresses to complete',
   run: async (c) => {
-    const rows = await c.q(`select cl.code, cl.name, a.kind, a.city, a.district, a.pincode from client_addresses a join clients cl on cl.id = a.client_id
-      where a.country = 'India' and (a.city is null or a.district is null or a.pincode is null) order by cl.code, a.position`);
+    const rows = await c.q(`select cl.code, cl.name, case when a.address_type in ('Office', 'Billing') then 'office' else 'factory' end as kind, a.city, a.district, a.pincode
+      from addresses a join dynamic_links l on l.address_id = a.id join clients cl on cl.id = l.client_id
+      where a.country = 'India' and (a.city is null or a.district is null or a.pincode is null) order by cl.code, l.position`);
     for (const r of rows) {
       c.compared();
       const gaps = [['city', r.city], ['district', r.district], ['PIN code', r.pincode]].filter(([, v]) => !v).map(([f]) => f);

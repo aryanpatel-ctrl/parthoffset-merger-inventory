@@ -1,5 +1,6 @@
 import { Injectable } from '@nestjs/common';
 import { and, asc, desc, eq, inArray, sql } from 'drizzle-orm';
+import { qualified } from '../../db/sql-helpers';
 import { DocumentService } from '../../core/documents/documents.service';
 import { MIN_REASON } from '../../core/documents/lifecycle';
 import { DomainError } from '../../core/domain-error';
@@ -9,7 +10,7 @@ import { SettingsService } from '../../core/settings/settings.service';
 import { sortOf } from '../../common/list-sort';
 import type { Ctx } from '../../db/db.service';
 import {
-  companies, documents, fgQualityCheckLines, fgQualityChecks, items, ordersReceived, productionReceiptLines, productionReceipts, reasons, storageLocations, users,
+  companies, documents, fgQualityCheckLines, fgQualityChecks, items, ordersReceived, productionReceiptLines, productionReceipts, reasons, users,
 } from '../../db/schema';
 import { StockLedgerService } from '../stock/stock-ledger.service';
 import { QcParameter, QcReading, failedOf, judgeAll, specOf } from './domain/qc-readings';
@@ -22,7 +23,8 @@ export const FQC = 'FQC';
  * The checks a carton's final inspection asks when no check list covers its category (research_notes/…/
  * carton_qc_and_floor_ui.md: packing and final inspection), each judged by hand: pass, fail or not applicable. Owner
  * 2026-11-22: kept as Masters › QC Check Lists › "Standard final checks" (migration 0173, a list for every category);
- * this list is only what a business with no final check list at all is asked
+ * this list is only what a business with no final check list in use at all is asked (once there are lists, a product
+ * none covers waits for its list: form's hint)
  */
 export const FG_CHECKS = [
   'Print and colour against the OK sheet',
@@ -86,14 +88,18 @@ export class FgQualityService {
     const jobOps = new Set((await ctx.tx.execute<{ operation: string }>(sql`
       select distinct o.operation from operation_cards o join documents d on d.id = o.id where o.card_id = ${r.r.cardId} and o.kind = 'step' and d.status <> 'cancelled'`)).rows.map((x) => x.operation));
     const applies = (p: QcParameter) => !p.whenOperations?.length || p.whenOperations.some((op) => jobOps.has(op));
+    // The default checks only for a business with no final check list in use at all; once there are lists, a product
+    // none of them covers is not inspected on hardcoded checks: its list is set up first
+    const listsInUse = (await this.lists.list(ctx, { stage: 'final' })).length > 0;
     const out = [];
     for (const x of lines.filter((y) => quality.has(`${y.l.itemId}|${y.l.orderId}`))) {
       const list = await this.lists.listFor(ctx, { stage: 'final', categoryIds: [x.categoryId] });
-      const all = list ? list.parameters : DEFAULT_PARAMS.map((p) => ({ ...p, spec: specOf(p) }));
+      const hint = !list && listsInUse ? `No final check list covers ${x.itemName}'s category: set one up under Masters › QC Check Lists (or one for any category)` : null;
+      const all = list ? list.parameters : hint ? [] : DEFAULT_PARAMS.map((p) => ({ ...p, spec: specOf(p) }));
       const params = all.filter(applies);
       out.push({
         lineNo: x.l.lineNo, itemName: x.itemName, orderNumber: x.orderNumber, batch: x.l.batch, quantity: Number(x.l.quantity),
-        checkList: list ? { id: list.id, name: list.name } : null,
+        checkList: list ? { id: list.id, name: list.name } : null, hint,
         notApplicable: all.filter((p) => !applies(p)).map((p) => p.parameter),
         checks: params.map((p) => ({ ...p, readings: p.numeric ? [] as number[] : null, value: null, // A check by hand starts unmarked (owner 2026-11-26: an untouched one was saved as Pass)
         manual: !p.numeric && !p.expected, result: (!p.numeric && !p.expected ? undefined : 'pass') as 'pass' | undefined })),
@@ -102,7 +108,8 @@ export class FgQualityService {
     return {
       today: localToday(company.timeZone), receipt: { id: receiptId, number: r.number, status: r.status, jobId: r.r.cardId }, done: await this.ofReceipt(ctx, receiptId),
       lines: out,
-      checks: FG_CHECKS.map((parameter) => ({ parameter, result: undefined })),
+      // A product with no check list to inspect it on (set one up first), as the in-process form's hint
+      hint: out.find((l) => l.hint)?.hint ?? null,
       rejectReasons: await ctx.tx.select({ id: reasons.id, label: reasons.label }).from(reasons).where(and(eq(reasons.kind, 'qc_reject'), eq(reasons.status, 1))).orderBy(asc(reasons.label)),
     };
   }
@@ -114,6 +121,7 @@ export class FgQualityService {
     if (form.receipt.status !== 'posted') throw new DomainError(`${form.receipt.number} is ${form.receipt.status}: only a posted receipt is inspected`, 409);
     if (form.done) throw new DomainError(`${form.receipt.number} is already inspected on ${form.done.number}`, 409);
     if (!form.lines.length) throw new DomainError(`${form.receipt.number} has nothing waiting for its QC (its category skips it, or it received no pieces)`, 409);
+    if (form.hint) throw new DomainError(form.hint, 409);
     const [r] = await ctx.tx.select().from(productionReceipts).where(eq(productionReceipts.id, receiptId)).limit(1);
     // Owner 2026-11-22 (a setting, off unless said): the one who received the pieces does not pass them
     if (r.createdBy && r.createdBy === ctx.userId && (await this.settings.get<boolean>(ctx, FG_QC_NOT_BY_RECEIVER, { companyId: r.companyId, plantId: r.plantId })).value === true) {
@@ -158,9 +166,11 @@ export class FgQualityService {
     const lineRows = await ctx.tx.select().from(productionReceiptLines).where(eq(productionReceiptLines.receiptId, receiptId));
     const postings = [];
     const quarantine = decided.some((l) => l.rejected > 0) ? await this.quarantineOf(ctx, r.plantId) : null;
+    // Each check line's id, known before its posting: the source line of what it moves
+    const checkLineIds = new Map(decided.map((l) => [l.lineNo, crypto.randomUUID()]));
     for (const l of decided) {
       const line = lineRows.find((x) => x.lineNo === l.lineNo) as (typeof lineRows)[number];
-      const from = { itemId: line.itemId, storageLocationId: fg.storageLocationId, batch: line.batch, stockType: 'quality', specialStock: 'order', specialRef: line.orderId };
+      const from = { itemId: line.itemId, storageLocationId: fg.storageLocationId, batch: line.batch, stockType: 'quality', specialStock: 'order', specialRef: line.orderId, source: { docType: FQC, lineId: checkLineIds.get(l.lineNo) as string } };
       if (l.accepted > 0) postings.push({ movementType: 'fg_qc', ...from, quantity: l.accepted, toStockType: 'unrestricted', toSpecialStock: 'order', toSpecialRef: line.orderId });
       if (l.rejected > 0) postings.push({ movementType: 'fg_qc', ...from, quantity: l.rejected, toStorageLocationId: quarantine as string, toStockType: 'blocked', toSpecialStock: 'order', toSpecialRef: line.orderId });
     }
@@ -172,7 +182,7 @@ export class FgQualityService {
     for (const l of decided) {
       const line = lineRows.find((x) => x.lineNo === l.lineNo) as (typeof lineRows)[number];
       await ctx.tx.insert(fgQualityCheckLines).values({
-        tenantId: ctx.tenantId, checkId: id, lineNo: l.lineNo, orderId: line.orderId, itemId: line.itemId, batch: line.batch, quantity: String(l.quantity), accepted: String(l.accepted), rejected: String(l.rejected), rejectReasonId: l.rejectReasonId,
+        id: checkLineIds.get(l.lineNo) as string, tenantId: ctx.tenantId, checkId: id, lineNo: l.lineNo, orderId: line.orderId, itemId: line.itemId, batch: line.batch, quantity: String(l.quantity), accepted: String(l.accepted), rejected: String(l.rejected), rejectReasonId: l.rejectReasonId,
         checkListId: l.checkList?.id ?? null, checks: l.judged,
       });
     }
@@ -181,8 +191,7 @@ export class FgQualityService {
 
   /** The plant's quarantine (rejected goods are kept there, blocked) */
   private async quarantineOf(ctx: Ctx, plantId: string) {
-    const [q] = await ctx.tx.select({ id: storageLocations.id }).from(storageLocations)
-      .where(and(eq(storageLocations.plantId, plantId), eq(storageLocations.kind, 'quarantine'), eq(storageLocations.status, 1))).orderBy(asc(storageLocations.code)).limit(1);
+    const q = await this.org.quarantineOf(ctx, plantId);
     if (!q) throw new DomainError('The plant has no quarantine location for rejected goods: set one up first (Organisation)', 409);
     return q.id;
   }
@@ -193,7 +202,7 @@ export class FgQualityService {
       .innerJoin(documents, eq(documents.id, fgQualityChecks.id)).leftJoin(users, eq(users.id, fgQualityChecks.inspectorId)).where(eq(fgQualityChecks.id, id)).limit(1);
     if (!c) throw new DomainError('FG Quality Check not found', 404);
     const [receipt, job] = await Promise.all([this.docs.get(ctx, c.c.receiptId), this.docs.get(ctx, c.c.cardId)]);
-    const lines = await ctx.tx.select({ l: fgQualityCheckLines, itemName: items.name, orderNumber: documents.number, reason: reasons.label, listName: sql<string | null>`(select q.name from qc_check_lists q where q.id = ${fgQualityCheckLines.checkListId})` }).from(fgQualityCheckLines)
+    const lines = await ctx.tx.select({ l: fgQualityCheckLines, itemName: items.name, orderNumber: documents.number, reason: reasons.label, listName: sql<string | null>`(select q.name from qc_check_lists q where q.id = ${qualified(fgQualityCheckLines.checkListId)})` }).from(fgQualityCheckLines)
       .innerJoin(items, eq(items.id, fgQualityCheckLines.itemId)).leftJoin(documents, eq(documents.id, fgQualityCheckLines.orderId)).leftJoin(reasons, eq(reasons.id, fgQualityCheckLines.rejectReasonId))
       .where(eq(fgQualityCheckLines.checkId, id)).orderBy(asc(fgQualityCheckLines.lineNo));
     // A check before check lists kept one list for the receipt: its products show that one
@@ -241,25 +250,25 @@ export class FgQualityService {
     const limit = Math.min(200, Math.max(1, Math.floor(input.limit ?? 25)));
     const q = input.q?.trim();
     const like = q ? `%${q.replace(/[%_\\]/g, '\\$&')}%` : null;
-    const jobNo = sql`(select d2.number from documents d2 where d2.id = ${productionReceipts.cardId})`;
+    const jobNo = sql`(select d2.number from documents d2 where d2.id = ${qualified(productionReceipts.cardId)})`;
     const waiting = await ctx.tx.select({ id: productionReceipts.id, number: documents.number, jobId: productionReceipts.cardId, jobNumber: sql<string>`${jobNo}`, receiptDate: productionReceipts.receiptDate,
-      pieces: sql<string>`(select coalesce(sum(l.quantity), 0) from production_receipt_lines l where l.receipt_id = ${productionReceipts.id})` })
+      pieces: sql<string>`(select coalesce(sum(l.quantity), 0) from production_receipt_lines l where l.receipt_id = ${qualified(productionReceipts.id)})` })
       .from(productionReceipts).innerJoin(documents, eq(documents.id, productionReceipts.id))
-      .where(and(eq(documents.status, 'posted'), scope, sql`exists (select 1 from production_receipt_lines l where l.receipt_id = ${productionReceipts.id})`,
-        sql`not exists (select 1 from fg_quality_checks c join documents cd on cd.id = c.id where c.receipt_id = ${productionReceipts.id} and cd.status <> 'cancelled')`,
-        sql`exists (select 1 from stock_movements m where m.material_doc_id = ${productionReceipts.receiptDocId} and m.stock_type = 'quality')`,
+      .where(and(eq(documents.status, 'posted'), scope, sql`exists (select 1 from production_receipt_lines l where l.receipt_id = ${qualified(productionReceipts.id)})`,
+        sql`not exists (select 1 from fg_quality_checks c join documents cd on cd.id = c.id where c.receipt_id = ${qualified(productionReceipts.id)} and cd.status <> 'cancelled')`,
+        sql`exists (select 1 from stock_movements m where m.material_doc_id = ${qualified(productionReceipts.receiptDocId)} and m.stock_type = 'quality')`,
         like ? sql`(${documents.number} ilike ${like} or ${jobNo} ilike ${like})` : undefined))
       .orderBy(asc(productionReceipts.receiptDate)).limit(200);
-    const checkJob = sql`(select d2.number from documents d2 where d2.id = ${fgQualityChecks.cardId})`;
-    const checkReceipt = sql`(select d3.number from documents d3 where d3.id = ${fgQualityChecks.receiptId})`;
+    const checkJob = sql`(select d2.number from documents d2 where d2.id = ${qualified(fgQualityChecks.cardId)})`;
+    const checkReceipt = sql`(select d3.number from documents d3 where d3.id = ${qualified(fgQualityChecks.receiptId)})`;
     const where = and(input.plantIds.length ? inArray(fgQualityChecks.plantId, input.plantIds) : sql`false`, inArray(documents.status, statuses),
       like ? sql`(${documents.number} ilike ${like} or ${checkJob} ilike ${like} or ${checkReceipt} ilike ${like})` : undefined);
     const done = await ctx.tx.select({ id: fgQualityChecks.id, number: documents.number, status: documents.status, checkStatus: documents.status, receiptId: fgQualityChecks.receiptId,
       receiptNumber: sql<string>`${checkReceipt}`, jobId: fgQualityChecks.cardId, jobNumber: sql<string>`${checkJob}`,
       // A closed job's check is frozen: its list's Edit is greyed out
-      jobStatus: sql<string>`(select d4.status from documents d4 where d4.id = ${fgQualityChecks.cardId})`, inspectionDate: fgQualityChecks.inspectionDate,
-      accepted: sql<string>`(select coalesce(sum(l.accepted), 0) from fg_quality_check_lines l where l.check_id = ${fgQualityChecks.id})`,
-      rejected: sql<string>`(select coalesce(sum(l.rejected), 0) from fg_quality_check_lines l where l.check_id = ${fgQualityChecks.id})` })
+      jobStatus: sql<string>`(select d4.status from documents d4 where d4.id = ${qualified(fgQualityChecks.cardId)})`, inspectionDate: fgQualityChecks.inspectionDate,
+      accepted: sql<string>`(select coalesce(sum(l.accepted), 0) from fg_quality_check_lines l where l.check_id = ${qualified(fgQualityChecks.id)})`,
+      rejected: sql<string>`(select coalesce(sum(l.rejected), 0) from fg_quality_check_lines l where l.check_id = ${qualified(fgQualityChecks.id)})` })
       .from(fgQualityChecks).innerJoin(documents, eq(documents.id, fgQualityChecks.id)).where(where)
       .orderBy(...sortOf(input.sort, { number: documents.number, inspectionDate: fgQualityChecks.inspectionDate, createdAt: fgQualityChecks.createdAt, status: documents.status, jobNumber: checkJob, receiptNumber: checkReceipt }, [desc(fgQualityChecks.createdAt), desc(fgQualityChecks.id)]))
       .limit(limit).offset((page - 1) * limit);

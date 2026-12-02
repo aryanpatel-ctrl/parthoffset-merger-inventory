@@ -219,7 +219,7 @@ const CancelApprovalModal = ({
             </Box>
 
             <Text fontSize="11px" color="gray.500" lineHeight="1.4">
-              Selecting <Text as="span" fontWeight="semibold" color="red.600">Order Cancel</Text> moves the entry to Cancelled Records. Other reasons revert status to {isApprovalPendingRow ? "Pending" : "Approval Pending"}.
+              Whatever the reason, the status goes back to {isApprovalPendingRow ? "Pending" : "Approval Pending"} and the reason is kept with it. To cancel the ArtWork itself, use Cancel on the ArtWork list.
             </Text>
 
             {/* Reasons CustomMultiSelect (compact single-select with NVZ-style inline Other field) */}

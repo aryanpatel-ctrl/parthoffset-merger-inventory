@@ -48,9 +48,9 @@ describe('scopes', () => {
     expect(uncoveredGrants(store, [g(ALL, C1, P1)])).toEqual([g(ALL, C1, P1)]);
   });
 
-  test('a role at a scope; the Super Admin role is every right; its name in any spelling', () => {
-    expect(roleGrants({ name: 'Store', permissions: ['stock_read', 'grn_qc'] }, { companyId: C1, plantId: P1 })).toEqual([g('stock_read', C1, P1), g('grn_qc', C1, P1)]);
-    expect(roleGrants({ name: 'Super Admin', permissions: ['stock_read'] }, tenant)).toEqual([g(ALL)]);
+  test('a role at a scope; the all-rights role is every right (its flag, never its name); the name in any spelling', () => {
+    expect(roleGrants({ allRights: false, permissions: ['stock_read', 'grn_qc'] }, { companyId: C1, plantId: P1 })).toEqual([g('stock_read', C1, P1), g('grn_qc', C1, P1)]);
+    expect(roleGrants({ allRights: true, permissions: ['stock_read'] }, tenant)).toEqual([g(ALL)]);
     expect(['Super Admin', 'super admin', 'SUPERADMIN', ' Super  Admin '].map(isSuperAdminName)).toEqual([true, true, true, true]);
     expect(['Super Admins', 'Admin', 'Super'].map(isSuperAdminName)).toEqual([false, false, false]);
     expect(shortList(['a', 'b', 'a', 'c', 'd', 'e', 'f', 'g'])).toBe('a, b, c, d, e and 2 more');

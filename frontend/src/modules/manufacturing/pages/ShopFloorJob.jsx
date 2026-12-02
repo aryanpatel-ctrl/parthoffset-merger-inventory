@@ -11,11 +11,11 @@ import { Progress } from "./ShopFloor";
 
 /** Each operation's state (owner 2026-11-21): its pill's words and colour; the unlocked ones open */
 const LANE = {
-  done: ["Done", "green"], running: ["Running", "orange"], on_hold: ["On hold", "red"], qc: ["Waiting for QC", "yellow"], qc_rejected: ["QC rejected", "red"], started: ["Started", "blue"],
+  done: ["Done", "green"], running: ["Running", "orange"], on_hold: ["On hold", "blue"], qc: ["Waiting for QC", "yellow"], qc_rejected: ["QC rejected", "red"], started: ["Started", "blue"],
   ready: ["Ready", "blue"], waiting: ["Waiting", "gray"], cancelled: ["Cancelled", "gray"],
 };
 const UNLOCKED = ["ready", "started", "running", "on_hold", "qc", "qc_rejected"];
-const HEADLINE = { running: "orange", on_hold: "red", qc: "yellow", qc_rejected: "red", started: "blue", ready: "blue", waiting: "yellow", done: "green" };
+const HEADLINE = { running: "orange", on_hold: "blue", qc: "yellow", qc_rejected: "red", started: "blue", ready: "blue", waiting: "yellow", done: "green" };
 const idOf = (x) => x._id ?? x.id;
 const words = (s) => String(s ?? "").replace(/_/g, " ");
 
@@ -41,8 +41,8 @@ export default function ShopFloorJob() {
   const products = [...new Set(job.products.map((p) => p.productName))].join(", ");
   const conn = job.connections ?? {};
   const headline = job.status === "stopped" ? { color: "red", text: `Stopped${job.stopped?.reason ? `: ${job.stopped.reason}` : ""}. Re-open it on its Work Order to go on.` }
-    : job.status === "not_started" ? { color: "orange", text: "Its material is not issued yet (3 Issue Material): no operation starts before." }
-      : job.status === "open" ? { color: "gray", text: "Not sent to production yet (2 Work Orders)." }
+    : job.status === "not_started" ? { color: "orange", text: "Its material is not issued yet (Issue Material): no operation starts before." }
+      : job.status === "open" ? { color: "gray", text: "Not sent to production yet (Work Orders)." }
         : sum.nowAt ? { color: HEADLINE[sum.nowState] ?? "blue", text: `Now at ${sum.nowAt}.` } : null;
   const open = (o) => navigate(`/admin/manufacturing/operation-cards/${mayRun ? "edit/" : ""}${idOf(o)}`);
 

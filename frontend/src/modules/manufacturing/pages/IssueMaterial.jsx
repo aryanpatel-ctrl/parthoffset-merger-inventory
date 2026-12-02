@@ -5,8 +5,6 @@ import ListingLayout from "../../../Admin/layouts/ListingLayout";
 import { usePermission } from "../../../hooks/usePermission";
 import { formatDate } from "../../../shared/doc/format.js";
 
-const serverUrl = import.meta.env.VITE_SERVER_URL;
-
 /** One tab per status (owner 2026-11-17: the tabs a Material Issue needs, no status dropdown), each in its colour */
 const TABS = {
   all: { label: "All", color: "#275B9B", statuses: ["draft", "issued", "partially_returned", "returned"] },
@@ -44,7 +42,7 @@ export default function IssueMaterial() {
     <>
       <Helmet><title>Issue Material | Parthoffset</title></Helmet>
       <ListingLayout
-        url={`${serverUrl}/inventory/material-issue`}
+        url="/inventory/material-issue"
         viewurl="/inventory/material-issue"
         updateurl="/inventory/material-issue/edit"
         createurl="/inventory/material-issue/new"

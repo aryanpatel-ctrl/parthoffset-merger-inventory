@@ -9,12 +9,13 @@ import { ReasonDialog } from "../../../shared/doc";
 import DocLoading from "../../../shared/doc/DocLoading";
 import DocNotFound from "../../../shared/doc/DocNotFound";
 import { useDocAction, useFlowDoc } from "../../../shared/doc/useFlowDoc";
-import { formatDate, formatNumber } from "../../../shared/doc/format.js";
-import { ErpCard, ErpFields, ErpGrid, ErpHeadline, ErpPageHead, ErpSection, IndicatorPill } from "../../../shared/erp";
+import { formatDate, formatDateTime, formatNumber } from "../../../shared/doc/format.js";
+import { ErpCard, ErpFields, ErpGrid, ErpHeadline, ErpPageHead, ErpSection, ErpSidebar, IndicatorPill } from "../../../shared/erp";
 import { metaOf, useDocTrail } from "../../order/components/DocTrail";
 import CloseJobDialog, { ClosureFigures } from "../components/CloseJobDialog";
 import FieldsDialog from "../components/FieldsDialog";
 import StatusFlowStepper from "../../inventory/components/StatusFlowStepper";
+import useInventoryEnums from "../../inventory/hooks/useInventoryEnums";
 
 const STATE = { block: ["✕", "indicator.red.fg", 0], warn: ["!", "indicator.orange.fg", 1], ok: ["✓", "indicator.green.fg", 2] };
 const ASKS = {
@@ -22,6 +23,7 @@ const ASKS = {
   withdraw: { title: "Take it back to open?", placeholder: "Why (e.g. press 1 is down this week)", confirm: "Back to open", color: "red", prompt: "Its Operation Cards are cancelled; it can be corrected and submitted again. Refused while material is out with it." },
   stop: { title: "Stop this job?", placeholder: "Why (e.g. client payment pending)", confirm: "Stop", color: "red", prompt: "No material goes to it and none of its steps is entered until it is opened again. What its MRs hold in the store is freed meanwhile, and held again when it is opened." },
   reopenClosed: { title: "Re-open this closed job?", placeholder: "Why (e.g. the client wants 2,000 more)", confirm: "Re-open", color: "blue", prompt: "Its MRs hold their stock again and its cancelled Operation Cards are open again. A job closed short comes back stopped: Re-open it from there." },
+  unreserve: { title: "Unreserve its stock?", placeholder: "Why (e.g. another job needs the board first)", confirm: "Unreserve", color: "red", prompt: "Its MR lines give up the stock they hold now (each keeps only goods bought for it). Reserve Stock puts them back in the queue, behind the jobs holding now." },
   leftovers: { title: "Return its leftovers?", placeholder: "Why (e.g. job closed short, 40 sheets not needed)", confirm: "Return", color: "blue", prompt: "Everything still in its work in process goes back to the store on the issue slip it came on. While the job goes on its MR asks for it again; a completed or closed job's asks for nothing more." },
 };
 /** The statuses a job closes from (ERPNext: Close) */
@@ -45,11 +47,60 @@ function CheckList({ items, testId }) {
   );
 }
 
+/** Minutes as ERPNext's Lead Time reads: "2 d 3 h 10 m" (none: "-") */
+const leadWords = (minutes) => {
+  if (minutes === null || minutes === undefined) return "-";
+  const d = Math.floor(minutes / 1440);
+  const h = Math.floor((minutes % 1440) / 60);
+  const m = minutes % 60;
+  return [d ? `${d} d` : "", h ? `${h} h` : "", m || (!d && !h) ? `${m} m` : ""].filter(Boolean).join(" ");
+};
+
+/**
+ * ERPNext's Work Order progress (W9): one bar of what it makes, split into Produced (pieces received), Process Loss
+ * (what its last receipt found short) and Pending (the rest); then Actual Start, Actual End and Lead Time
+ */
+function WorkOrderProgress({ job }) {
+  const toMake = Number(job.toMake ?? job.pieces ?? 0);
+  const produced = Number(job.received ?? 0);
+  const loss = Number(job.processLoss ?? 0);
+  const pending = Math.max(0, toMake - produced - loss);
+  const whole = Math.max(toMake, produced + loss, 1);
+  const parts = [
+    { key: "produced", label: "Produced", qty: produced, color: "indicator.green.fg" },
+    { key: "loss", label: "Process Loss", qty: loss, color: "indicator.red.fg" },
+    { key: "pending", label: "Pending", qty: pending, color: "gray.300" },
+  ];
+  return (
+    <Box data-testid="job-progress">
+      <Flex h="10px" borderRadius="full" overflow="hidden" bg="gray.100" role="img"
+        aria-label={`Produced ${produced} of ${toMake}, process loss ${loss}, pending ${pending}`}>
+        {parts.filter((p) => p.qty > 0).map((p) => <Box key={p.key} w={`${(p.qty / whole) * 100}%`} bg={p.color} data-testid={`job-progress-${p.key}`} />)}
+      </Flex>
+      <Flex gap={5} mt={2} wrap="wrap">
+        {parts.map((p) => (
+          <Flex key={p.key} align="center" gap={1.5}>
+            <Box w="8px" h="8px" borderRadius="full" bg={p.color} />
+            <Text fontSize="xs" color="fg.muted">{`${p.label}: ${formatNumber(p.qty)} of ${formatNumber(toMake)} Pcs`}</Text>
+          </Flex>
+        ))}
+      </Flex>
+      <Box mt={3}>
+        <ErpFields columns={[
+          [{ label: "Produced Qty", value: `${formatNumber(produced)} Pcs` }, { label: "Process Loss Qty", value: `${formatNumber(loss)} Pcs` }],
+          [{ label: "Actual Start Date", value: job.actualStart ? formatDateTime(job.actualStart) : "-" }, { label: "Actual End Date", value: job.actualEnd ? formatDateTime(job.actualEnd) : "-" }],
+          [{ label: "Lead Time", value: leadWords(job.leadMinutes) }],
+        ]} />
+      </Box>
+    </Box>
+  );
+}
+
 /**
  * A Job Card in production (backend/docs/manufacturing-erp-flow.md F2/F3; ERPNext: the Work Order form, owner 2026-11-13:
  * the global ERP's screens). The page head: the job, its status pill, Status ▾ (Stop, Back to open), Create ▾ (Material
- * Issue) and the one primary action (Submit to production, Start, Re-open). On the left its connections and where it came
- * from. The form: its dashboard (its stage bar, what stands, its progress), then the tabs in the order of the work (owner
+ * Issue) and the one primary action (Submit to production, Start, Re-open). On the right its connections (its MRs,
+ * Material Issues, Shop Floor, receipts, job work, downtime). The form: its dashboard (its stage bar, what stands, its progress), then the tabs in the order of the work (owner
  * 2026-11-17): Overview (the job, what it makes, its check), Material (required items, its work in process, its MRs and
  * issues), Operation Cards, Output & Quality (its receipts and checks), Cost and Activity
  */
@@ -59,17 +110,24 @@ export default function ProductionJobDoc() {
   const editing = useLocation().pathname.includes("/manufacturing/jobs/edit/");
   const navigate = useNavigate();
   const { hasPermission } = usePermission();
-  const { showError } = useCustomToast();
-  const { doc: job, error: failed, reload } = useFlowDoc(`/production-jobs/${id}`);
+  const { showError, showSuccess, showWarning } = useCustomToast();
+  // With its receipt state (owner 2026-12-02): Send to Production Receipt once every process is complete, or its open draft
+  const { doc: job, extra, error: failed, reload } = useFlowDoc(`/production-jobs/${id}`, { also: [`/production-jobs/${id}/receipt-state`] });
+  const receiptState = extra?.[0] ?? null;
   const { trail } = useDocTrail(id);
   const { busy, act } = useDocAction();
   const [asking, setAsking] = useState(null);
   const [closing, setClosing] = useState(false);
   const [returnTo, setReturnTo] = useState("stock");
+  // Where leftovers go back to: Master › Reasons' words, the ones offered; the chosen one, else the first
+  const targets = useInventoryEnums().offered("issueReturnTargets");
+  const backTo = targets.some((o) => o.value === returnTo) ? returnTo : targets[0]?.value || returnTo;
   const [reprinting, setReprinting] = useState(null);
   const [stopping, setStopping] = useState(null);
   // The step whose story is shown (none: where it stands now)
   const [viewedStep, setViewedStep] = useState(null);
+  // Plan on machines: its From (ERPNext: the Work Order's Planned Start Date)
+  const [planning, setPlanning] = useState(false);
   // A step reached or undone (sent, back to open): its story shows where it stands now
   useEffect(() => { setViewedStep(null); }, [job?.status]);
 
@@ -85,15 +143,33 @@ export default function ProductionJobDoc() {
   const check = job.check;
   const blocked = !!check && check.blocks.length > 0;
   const warns = !!check && check.warnings.length > 0;
-  const post = (path, body, done, words, opts) => act(() => apiClient.post(`/production-jobs/${id}/${path}`, body ?? {}), done, words, opts);
-  const submit = (reason) => post("submit", reason ? { reason } : {}, `${job.number} sent: its draft Material Issue waits on Issue Material`, "Not sent");
+  // Each action carries the version this page loaded (__v): one made on a copy someone else changed since is refused
+  // with the Reload message, never applied over their change
+  const post = (path, body, done, words, opts) => act(() => apiClient.post(`/production-jobs/${id}/${path}`, { ...(body ?? {}), __v: job.__v }), done, words, opts);
+  // What the machines took and what they did not, with why (bug 1: the steps not booked were never told)
+  const tellPlan = (out, title) => {
+    const plan = out?.data?.plan;
+    if (!plan) return;
+    const booked = plan.booked?.length ?? 0;
+    if (plan.skipped?.length) showWarning(`${title}: ${plan.skipped.length} ${plan.skipped.length === 1 ? "step" : "steps"} not booked`, plan.skipped.map((x) => `${x.number}: ${x.why}`).join(". "));
+    else showSuccess(title, `${booked} ${booked === 1 ? "step" : "steps"} booked on their workstations`);
+  };
+  const submit = async (reason) => {
+    const out = await post("submit", reason ? { reason } : {}, `${job.number} sent: its draft Material Issue waits on Issue Material`, "Not sent");
+    tellPlan(out, `${job.number} planned`);
+  };
+  const plan = async (v) => {
+    const out = await post("plan", { from: v.from ? String(v.from).replace("T", " ") : null }, null, "Not planned");
+    if (out) { setPlanning(false); tellPlan(out, `${job.number} planned`); }
+  };
   const answer = async (reason) => {
     const kind = asking;
-    if (kind === "submit") await post("submit", { reason }, `${job.number} sent: its draft Material Issue waits on Issue Material`, "Not sent", { rethrow: true });
+    if (kind === "submit") tellPlan(await post("submit", { reason }, `${job.number} sent: its draft Material Issue waits on Issue Material`, "Not sent", { rethrow: true }), `${job.number} planned`);
     else if (kind === "withdraw") await post("withdraw", { reason }, `${job.number} is open again`, "Not taken back", { rethrow: true });
     else if (kind === "stop") await post("stop", { reason }, `${job.number} stopped`, "Not stopped", { rethrow: true });
     else if (kind === "reopenClosed") await post("reopen-closed", { reason }, `${job.number} re-opened`, "Not re-opened", { rethrow: true });
-    else if (kind === "leftovers") await post("return-leftovers", { reason, returnTo }, "Leftovers returned", "Not returned", { rethrow: true });
+    else if (kind === "unreserve") await post("unreserve", { reason }, { title: "Stock unreserved", message: `${job.number}: its MR lines no longer hold stock` }, "Not unreserved", { rethrow: true });
+    else if (kind === "leftovers") await post("return-leftovers", { reason, returnTo: backTo },"Leftovers returned", "Not returned", { rethrow: true });
     setAsking(null);
   };
   // F11: a reprint (its reasons read when asked), a product stopped or resumed
@@ -115,7 +191,21 @@ export default function ProductionJobDoc() {
   };
   const hasLeftovers = (job.wip ?? []).length > 0;
   // Return Components (ERPNext): while it is in process, and after it is completed or closed; never while stopped
-  const mayReturn = mayChange && hasLeftovers && ["in_process", "completed", "closed"].includes(status);
+  // A return posts stock: the store's right too (as a return on the Material Issue page)
+  const mayReturn = mayChange && hasPermission("materialIssue_issue") && hasLeftovers && ["in_process", "completed", "closed"].includes(status);
+  // ERPNext's Return Components (owner 2026-12-02): on a Completed or Closed Work Order, its button on the page itself
+  const mayReturnDone = hasPermission("jobcardgenerate_update") && hasPermission("materialIssue_issue") && hasLeftovers && ["completed", "closed"].includes(status);
+  // Owner 2026-12-02 (ERPNext: Finish makes a draft Manufacture entry): once every process is complete the Work Order shows
+  // Send to Production Receipt, which makes the receipt as a draft (checked and Submitted on its page); nothing by itself
+  const openDraft = receiptState?.openDraft ?? null;
+  const mayReceive = hasPermission("jobcardgenerate_update") && status === "in_process" && (!!openDraft || !!receiptState?.productionFinished);
+  const sendToReceipt = async () => {
+    const made = await act(() => apiClient.post(`/production-jobs/${id}/receipt-draft`, { __v: job.__v }), { title: "Production Receipt", message: "A draft receipt is made: check its pieces, then Submit (nothing moves until then)" }, "Not made");
+    if (made?.data) navigate(`/admin/manufacturing/receipts/edit/${made.data._id ?? made.data.id}`);
+  };
+  const receiveButton = !mayReceive ? undefined : openDraft
+    ? { label: `Open ${openDraft.number}`, onClick: () => navigate(`/admin/manufacturing/receipts/edit/${openDraft._id ?? openDraft.id}`) }
+    : { label: "Send to Production Receipt", onClick: sendToReceipt, isLoading: busy };
   const mayReopenClosed = editing && mayCloseJobs && status === "closed" && !!job.reopenClosedAllowed;
   const mayClose = editing && mayCloseJobs && CLOSABLE.includes(status);
 
@@ -123,15 +213,20 @@ export default function ProductionJobDoc() {
   const notReady = () => { setViewedStep(1); showError("Not ready to send", check.blocks.join(". ")); };
   const primary = mayChange && status === "open" ? { label: "Send for material issue", onClick: () => (blocked ? notReady() : warns ? setAsking("submit") : submit()), isLoading: busy }
     : mayChange && status === "stopped" ? { label: "Re-open", onClick: () => post("reopen", {}, `${job.number} opened again`, "Not opened"), isLoading: busy }
-      : undefined;
+      : receiveButton ? receiveButton
+        : mayReturnDone ? { label: "Return Components", onClick: () => setAsking("leftovers"), isLoading: busy }
+          : undefined;
   const statusMenu = mayChange ? [
     { label: "Stop…", danger: true, hidden: !["not_started", "in_process"].includes(status), onClick: () => setAsking("stop") },
     { label: "Back to open…", danger: true, hidden: !["not_started", "in_process"].includes(status), onClick: () => setAsking("withdraw") },
     { label: "Reprint…", hidden: status !== "in_process", onClick: openReprint },
-    { label: "Plan on machines", hidden: !["not_started", "in_process"].includes(status), onClick: () => post("plan", {}, "Its steps are booked on their machines", "Not booked") },
+    { label: "Plan on machines…", hidden: !["not_started", "in_process"].includes(status), onClick: () => setPlanning(true) },
+    // ERPNext's Stock Reservation group (BUILD-PLAN Phase 4)
+    { label: "Unreserve Stock…", danger: true, hidden: !(["not_started", "in_process", "stopped"].includes(status) && (job.stockReservation?.lines ?? []).some((l) => l.approved && !l.released && l.reserved > 0)), onClick: () => setAsking("unreserve") },
+    { label: "Reserve Stock", hidden: !(job.stockReservation?.lines ?? []).some((l) => l.released), onClick: () => post("reserve", {}, { title: "Stock reserved", message: `${job.number}: its lines hold stock again, behind the jobs holding now` }, "Not reserved") },
     { label: "Close…", danger: true, hidden: !mayClose, onClick: () => setClosing(true) },
-    // Material sent back while it still runs (rare); a finished job's leftovers go back from 5 Close-out
-    { label: "Return material to the store…", hidden: !(mayReturn && status === "in_process"), onClick: () => setAsking("leftovers") },
+    // Material sent back while it still runs (rare; ERPNext only once it is completed or closed: decision 17)
+    { label: "Return Components…", hidden: !(mayReturn && status === "in_process"), onClick: () => setAsking("leftovers") },
     { label: "Re-open…", hidden: !mayReopenClosed, onClick: () => setAsking("reopenClosed") },
   ] : [];
   const conn = job.connections ?? { mrs: [], issues: [], operationCards: 0 };
@@ -173,7 +268,7 @@ export default function ProductionJobDoc() {
     ),
     3: (
       <Box data-testid="step-info-sent">
-        {!sent ? <Text fontSize="sm" color="fg.muted">Not sent yet. Send for material issue makes a draft Material Issue of its MR; it waits on 2 Issue Material for the store.</Text> : (
+        {!sent ? <Text fontSize="sm" color="fg.muted">Not sent yet. Send for material issue makes a draft Material Issue of its MR; it waits on Issue Material for the store.</Text> : (
           <>
             <Text fontSize="sm" color="fg.muted" mb={2}>{`Sent${job.submitted?.at ? ` ${formatDate(job.submitted.at)}` : ""}${job.submitted?.by ? ` by ${job.submitted.by}` : ""}.`}</Text>
             {issues.length === 0 ? <Text fontSize="sm" color="fg.subtle">No Material Issue: nothing was left to send from the store.</Text> : (
@@ -192,13 +287,16 @@ export default function ProductionJobDoc() {
     ? (blocked ? { color: "orange", text: `Not ready: ${check.blocks.join(". ")}` } : { color: "blue", text: warns ? "Ready, with a warning: see step 2." : "Ready: send it for material issue." })
     : status === "stopped" ? { color: "red", text: `Stopped${job.stopped?.reason ? `: ${job.stopped.reason}` : ""}. Re-open it to go on.` }
       : cancelled ? { color: "gray", text: "Cancelled on its Job Card: it never went to the floor." }
-      : status === "closed" ? { color: "blue", text: `Closed${job.closure?.reason ? `: ${job.closure.reason}` : ""}.${(job.wip ?? []).length ? " Its leftovers are returned from Close-out › Leftovers to Return." : ""}` }
+      : status === "closed" ? { color: "blue", text: `Closed${job.closure?.reason ? `: ${job.closure.reason}` : ""}.${(job.wip ?? []).length ? " Material is left in its work in process: Return Components sends it back to the store." : ""}` }
         // Its pieces received for good (2026-11-26: it still said "goes on from 2 Issue Material" once done)
-        : status === "completed" ? { color: "green", text: `Completed: its pieces are received; they go on from 5 Finish & Quality, then Dispatch.${(job.wip ?? []).length ? " Its leftovers are returned from Close-out › Leftovers to Return." : ""}` }
-        : status === "in_process" ? { color: "green", text: "In production: its material is issued; it goes on at 4 Shop Floor." }
-        : { color: "green", text: "Sent for material issue. The job goes on from 2 Issue Material, then the Shop Floor." };
+        : status === "completed" ? { color: "green", text: `Completed: its pieces are received; they go on from 5 Finish & Quality, then Dispatch.${(job.wip ?? []).length ? " Material is left in its work in process: Return Components sends it back to the store." : ""}` }
+        : status === "in_process" ? { color: "green", text: "In production: its material is issued; it goes on at the Shop Floor." }
+        : { color: "green", text: "Sent for material issue. The job goes on from Issue Material, then the Shop Floor." };
 
   const ask = asking ? ASKS[asking] : null;
+  const opRows = job.operationRows ?? [];
+  const unbooked = opRows.filter((o) => o.bookingNote && !["Completed", "Cancelled"].includes(o.status));
+  const dt = (v) => (v ? formatDateTime(v) : "-");
   return (
     <Box bg="bg.subtle" minH="100%">
       <Helmet><title>{`${job.number} | Parthoffset`}</title></Helmet>
@@ -206,12 +304,13 @@ export default function ProductionJobDoc() {
         title={job.number}
         indicator={<span data-testid="job-status"><IndicatorPill type="job" doc={job} /></span>}
         subtitle={[job.customers.join(", "), productNames].filter(Boolean).join(" · ")}
-        primary={editing ? primary : undefined}
+        primary={editing ? primary : receiveButton ?? (mayReturnDone ? { label: "Return Components", onClick: () => setAsking("leftovers"), isLoading: busy } : undefined)}
         secondary={!editing && mayEdit ? [{ label: "Edit", onClick: () => navigate(`/admin/manufacturing/jobs/edit/${id}`) }] : []}
         menus={editing ? [{ label: "Status", items: statusMenu }] : []}
         busy={busy}
       />
-      <Box px={{ base: 3, md: 5 }} py={4} maxW="1200px">
+      <Flex px={{ base: 3, md: 5 }} py={4} gap={5} direction={{ base: "column", lg: "row" }} align="flex-start">
+      <Box flex="1" minW={0} maxW="1200px">
         <ErpCard mb={4} p={{ base: 3, md: 5 }} testId="job-dashboard">
           {/* Its own steps; each opens what happened there (owner 2026-11-17: the bar is touchable) */}
           <Box data-testid="job-steps" data-step={current} data-viewed={viewed}>
@@ -223,6 +322,8 @@ export default function ProductionJobDoc() {
             {stepInfo[viewed]}
           </Box>
           {headline && <Box mt={4}><ErpHeadline color={headline.color} testId="job-headline">{headline.text}</ErpHeadline></Box>}
+          {job.lateWarning && <Box mt={2}><ErpHeadline color="orange" testId="job-late">{job.lateWarning}</ErpHeadline></Box>}
+          {unbooked.length > 0 && <Box mt={2}><ErpHeadline color="orange" testId="job-unbooked">{`${unbooked.length} ${unbooked.length === 1 ? "step" : "steps"} not booked: ${unbooked.map((o) => `${o.number} (${o.operation}): ${o.bookingNote}`).join("; ")}`}</ErpHeadline></Box>}
         </ErpCard>
         <ErpCard>
           <ErpSection title="Work Order details">
@@ -239,6 +340,53 @@ export default function ProductionJobDoc() {
                 { label: "Sheets from store", value: `${formatNumber(job.paperSheets)} (cut ${job.paperCut})` },
                 { label: "Paper", value: job.paperName },
               ],
+            ]} />
+          </ErpSection>
+          <ErpSection title="Time">
+            <ErpFields columns={[
+              [{ label: "Planned Start Date", value: dt(job.plannedStartDate) }, { label: "Planned End Date", value: dt(job.plannedEndDate) }],
+              [{ label: "Expected Delivery Date", value: job.expectedDeliveryDate ? formatDate(job.expectedDeliveryDate) : "-" }],
+            ]} />
+          </ErpSection>
+          <ErpSection title="Progress">
+            <WorkOrderProgress job={job} />
+          </ErpSection>
+          <ErpSection title="Operations" hidden={!opRows.length}>
+            <ErpGrid testId="job-operations" rows={opRows} rowKey={(o) => o.id} onRowClick={(o) => navigate(`/admin/manufacturing/operation-cards/${o.id}`)} columns={[
+              { key: "operation", label: "Operation", render: (o) => <Text as="span" fontWeight="medium">{`${o.operation}${o.side ? ` (${o.side})` : ""}`}</Text> },
+              { key: "workstation", label: "Workstation", render: (o) => o.workstation || o.workstationType || "-" },
+              { key: "status", label: "Status" },
+              { key: "completedQty", label: "Completed Qty", isNumeric: true, render: (o) => formatNumber(o.completedQty) },
+              { key: "processLossQty", label: "Process Loss Qty", isNumeric: true, render: (o) => formatNumber(o.processLossQty) },
+              { key: "pendingQty", label: "Pending Qty", isNumeric: true, render: (o) => formatNumber(o.pendingQty) },
+              { key: "plannedStartTime", label: "Planned Start Time", render: (o) => (o.plannedStartTime ? formatDateTime(o.plannedStartTime)
+                // A step done or cancelled needs no booking; one done outside is the job worker's
+                : ["Completed", "Cancelled"].includes(o.status) ? "-" : o.workstation === "Job worker" || /outside|job work/i.test(o.bookingNote ?? "") ? "Job work"
+                  : <Text as="span" fontSize="xs" color="indicator.orange.fg">{o.bookingNote || "Not booked"}</Text>) },
+              { key: "plannedEndTime", label: "Planned End Time", render: (o) => dt(o.plannedEndTime) },
+              { key: "timeInMins", label: "Time (mins)", isNumeric: true, render: (o) => formatNumber(o.timeInMins) },
+              { key: "actualStartTime", label: "Actual Start Time", render: (o) => dt(o.actualStartTime) },
+              { key: "actualEndTime", label: "Actual End Time", render: (o) => dt(o.actualEndTime) },
+            ]} />
+          </ErpSection>
+          <ErpSection title="Stock Reservation" hidden={!job.stockReservation?.lines?.length}
+            right={job.stockReservation?.status ? <IndicatorPill label={job.stockReservation.status} color={job.stockReservation.status === "Stock Reserved" ? "green" : "orange"} testId="job-reservation" /> : <Text fontSize="xs" color="fg.subtle">Nothing held</Text>}>
+            <ErpGrid testId="job-reservation-lines" rows={(job.stockReservation?.lines ?? []).filter((l) => l.approved)} rowKey={(l) => l.lineId} columns={[
+              { key: "itemName", label: "Item" }, { key: "mrNumber", label: "MR" },
+              { key: "toIssue", label: "Still to Issue", isNumeric: true, render: (l) => `${formatNumber(l.toIssue)} ${l.uom}` },
+              { key: "reserved", label: "Reserved Qty", isNumeric: true, render: (l) => formatNumber(l.reserved) },
+              { key: "issued", label: "Delivered Qty", isNumeric: true, render: (l) => formatNumber(l.issued) },
+              { key: "status", label: "Status", render: (l) => <IndicatorPill label={l.status} color={{ Reserved: "green", Delivered: "green", "Partially Delivered": "blue", "Partially Reserved": "orange", Unreserved: "red", "Not Reserved": "red" }[l.status] ?? "gray"} /> },
+            ]} />
+          </ErpSection>
+          <ErpSection title="Required Items" hidden={!(job.requiredItems ?? []).length}>
+            <ErpGrid testId="job-required-items" rows={job.requiredItems ?? []} rowKey={(r) => r.itemId} columns={[
+              { key: "itemCode", label: "Item Code" }, { key: "itemName", label: "Item Name" },
+              { key: "requiredQty", label: "Required Qty", isNumeric: true, render: (r) => `${formatNumber(r.requiredQty)} ${r.uom}` },
+              { key: "transferredQty", label: "Transferred Qty", isNumeric: true, render: (r) => formatNumber(r.transferredQty) },
+              { key: "consumedQty", label: "Consumed Qty", isNumeric: true, render: (r) => formatNumber(r.consumedQty) },
+              { key: "returnedQty", label: "Returned Qty", isNumeric: true, render: (r) => formatNumber(r.returnedQty) },
+              { key: "availableQtyAtSourceWarehouse", label: "Available Qty at Source Warehouse", isNumeric: true, render: (r) => `${formatNumber(r.availableQtyAtSourceWarehouse)} (${r.sourceWarehouse})` },
             ]} />
           </ErpSection>
           <ErpSection title="What it makes">
@@ -268,6 +416,16 @@ export default function ProductionJobDoc() {
           </ErpSection>
         </ErpCard>
       </Box>
+        {/* What it is linked to, on the right (the ERPNext look): its MRs, Material Issues, floor, receipts, job work, downtime */}
+        <ErpSidebar side="right" testId="job-connections" groups={[
+          { label: "MRs", empty: "None yet", items: (conn.mrs ?? []).map((m) => ({ key: idOf(m), label: m.number, sub: String(m.status ?? "").replace(/_/g, " "), to: `/admin/inventory/material-requisition/${idOf(m)}` })) },
+          { label: "Material Issues", empty: "None yet", items: issues.map((i) => ({ key: idOf(i), label: i.number, sub: String(i.status ?? "").replace(/_/g, " "), to: `/admin/inventory/material-issue/${idOf(i)}` })) },
+          { label: "Shop Floor", items: sent ? [{ key: "floor", label: `${conn.operationCards ?? 0} Operation Cards`, to: `/admin/manufacturing/shop-floor/${id}` }] : [], empty: "Not on the floor yet" },
+          { label: "Receipts", items: (conn.receipts ?? []).map((r) => ({ key: idOf(r), label: r.number, sub: String(r.status ?? "").replace(/_/g, " "), to: `/admin/manufacturing/receipts/${idOf(r)}` })) },
+          { label: "Job Work", items: (conn.challans ?? []).map((c) => ({ key: idOf(c), label: c.number, sub: String(c.status ?? "").replace(/_/g, " "), to: `/admin/manufacturing/job-work/${idOf(c)}` })) },
+          { label: "Downtime", items: (conn.downtime ?? []).map((d) => ({ key: idOf(d), label: d.number, sub: d.status === "running" ? "down now" : String(d.status ?? "").replace(/_/g, " "), to: `/admin/manufacturing/downtime/${idOf(d)}` })) },
+        ]} />
+      </Flex>
       <FieldsDialog isOpen={!!reprinting} onClose={() => setReprinting(null)} title={`Reprint on ${job.number}`} testId="reprint-dialog" busy={busy} saveLabel="Ask the reprint"
         prompt="Their paper and inks go on a supplementary MR for the store's review; its finished steps open again for their second pass, keeping what they counted."
         fields={[
@@ -276,6 +434,11 @@ export default function ProductionJobDoc() {
           { key: "note", label: "Note", type: "textarea" },
         ]}
         check={(v) => (Number(v.sheets) > 0 && Number.isInteger(Number(v.sheets)) ? "" : "Whole sheets, more than 0")} onSave={reprint} />
+      <FieldsDialog isOpen={planning} onClose={() => setPlanning(false)} title={`Plan ${job.number} on machines`} testId="plan-dialog" busy={busy} saveLabel="Plan"
+        prompt="Its steps not started are booked from this time on their workstations' working time, after the step before each (Time Between Operations apart). Steps that find no free time within the Capacity Planning days are named."
+        initial={{ from: job.plannedStartLocal ?? "" }}
+        fields={[{ key: "from", label: "From", type: "datetime-local", required: true }]}
+        check={(v) => (v.from ? "" : "Give the date and time to plan from")} onSave={plan} />
       <ReasonDialog isOpen={!!stopping} title={stopping?.stopped ? `Resume ${stopping?.productName}?` : `Stop ${stopping?.productName} on ${job.number}?`}
         prompt={stopping?.stopped ? "Its cancelled steps are open again and its pieces asked again." : "Its own untouched steps are cancelled and its pieces are asked no more; the sheet steps go on for the others."}
         placeholder={stopping?.stopped ? "Why (e.g. the client wants it after all)" : "Why (e.g. the client cancelled its order)"} confirmLabel={stopping?.stopped ? "Resume" : "Stop product"} colorScheme={stopping?.stopped ? "blue" : "red"} closeLabel="Not now" onConfirm={stopOrResume} onClose={() => setStopping(null)} />
@@ -289,9 +452,8 @@ export default function ProductionJobDoc() {
             {(job.wip ?? []).map((w) => <Text key={`${w.itemName}-${w.batch}`} fontSize="xs" color="fg.muted">{`${formatNumber(w.quantity)} ${w.uom} ${w.itemName}${w.batch ? ` (${w.batch})` : ""}`}</Text>)}
             <FormControl mt={2}>
               <FormLabel fontSize="xs" color="fg.subtle" mb={1}>Back to</FormLabel>
-              <Select size="sm" value={returnTo} onChange={(e) => setReturnTo(e.target.value)} aria-label="Back to">
-                <option value="stock">The store it came from (usable)</option>
-                <option value="quarantine">Quarantine (blocked: damaged)</option>
+              <Select size="sm" value={backTo} onChange={(e) => setReturnTo(e.target.value)} aria-label="Back to">
+                {targets.map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}
               </Select>
             </FormControl>
           </Box>

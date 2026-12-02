@@ -24,6 +24,7 @@ import { UsersService } from '../src/modules/users/users.service';
 import * as schema from '../src/db/schema';
 import { OrgService } from '../src/core/org/org.service';
 import { SettingsService } from '../src/core/settings/settings.service';
+import { GST_RATES } from '../src/core/tax/gst-rates';
 import { WorkflowService } from '../src/core/workflow/workflow.service';
 import * as shared from '../src/compat/inventory/shared';
 import * as lotId from '../src/compat/inventory/stock/lot-id';
@@ -226,12 +227,12 @@ describe('stock adjustments', () => {
     await opening('Gum', 20, 5, 'Kg', 'G1');
     const [lot] = await rowsOf('Gum');
     const made = await admin().post('/inventory/adjustments', {
-      adjustmentType: 'decrease', reasonCode: 'damaged', reasonDescription: '3 Kg dried out', adjustmentDate: new Date().toISOString(),
+      adjustmentType: 'correction', reasonCode: 'damaged', reasonDescription: '3 Kg dried out', adjustmentDate: new Date().toISOString(),
       items: [{ inventoryStock: lot._id, itemType: 'other', itemName: 'Gum', unit: 'Kg', rate: 5, systemQty: 20, adjustmentQty: -3, newQty: 17, location: L(s.org.storeId), batchNumber: 'G1' }],
     });
     expect(made.status).toBe(201);
     const adj = made.body.data;
-    expect(adj).toMatchObject({ adjustmentStatus: 'draft', adjustmentType: 'decrease', reasonCode: 'damaged', reasonDescription: '3 Kg dried out', requiresApproval: true, totalValue: 15 });
+    expect(adj).toMatchObject({ adjustmentStatus: 'draft', adjustmentType: 'correction', reasonCode: 'damaged', reasonDescription: '3 Kg dried out', requiresApproval: true, totalValue: 15 });
     expect(adj.items[0]).toMatchObject({ inventoryStock: lot._id, itemName: 'Gum', systemQty: 20, adjustmentQty: -3, newQty: 17, unit: 'Kg', rate: 5, value: 15, locationName: 'Main Store', batchNumber: 'G1' });
     expect(adj._id).toMatch(HEX);
     expect((await admin().post(`/inventory/adjustments/${adj._id}/submit`)).body).toMatchObject({ message: 'Stock adjustment submitted for approval', data: { adjustmentStatus: 'pending_approval' } });
@@ -258,13 +259,13 @@ describe('stock adjustments', () => {
     expect(amended.status).toBe(201);
     expect(amended.body.data).toMatchObject({ adjustmentStatus: 'draft' });
     expect(amended.body.data.adjustmentNumber).not.toBe(adj.adjustmentNumber);
-    expect((await admin().post(`/inventory/adjustments/${amended.body.data._id}/amend`)).body.message).toMatch(/^Only a cancelled adjustment is amended/);
+    expect((await admin().post(`/inventory/adjustments/${amended.body.data._id}/amend`)).body.message).toMatch(/^Only a cancelled Stock Reconciliation is amended/);
   });
 
   test('a draft deleted from the list is cancelled with the reason; a typed line names its item, bin and batch; refusals are 400', async () => {
     const gum = await opening('Gum', 20, 5, 'Kg', 'G1');
     const made = (await admin().post('/inventory/adjustments', {
-      adjustmentType: 'increase', reasonCode: 'found', items: [{ item: L(gum), itemType: 'other', itemName: 'Gum', unit: 'Kg', adjustmentQty: 2, location: L(s.org.storeId), batchNumber: 'G1' }],
+      adjustmentType: 'correction', reasonCode: 'found', items: [{ item: L(gum), itemType: 'other', itemName: 'Gum', unit: 'Kg', adjustmentQty: 2, location: L(s.org.storeId), batchNumber: 'G1' }],
     })).body.data;
     expect(made.items[0]).toMatchObject({ adjustmentQty: 2, systemQty: 20, newQty: 22 });
     const tooMuch = await admin().put(`/inventory/adjustments/${made._id}`, { adjustmentType: 'decrease', items: [{ inventoryStock: made.items[0].inventoryStock, adjustmentQty: 2 }] });
@@ -513,14 +514,20 @@ describe('locations, settings, reports, the documents not on the platform, right
 
   test('bins, the forms\' settings and enums, the stock reports', async () => {
     const dropdown = (await admin().get('/inventory/locations/dropdown')).body.data;
-    expect(dropdown).toEqual([{ _id: L(s.org.storeId), locationCode: 'STORE', fullName: 'Main Store', warehouse: 'Main Plant', locationType: 'warehouse' }]);
-    expect((await admin().get('/inventory/locations')).body.data[0]).toMatchObject({ _id: L(s.org.storeId), fullName: 'Main Store', isActive: true });
+    // A bin named as ERPNext names a warehouse: its name and its plant's code (migration 0218, the warehouse tree)
+    expect(dropdown).toEqual([{ _id: L(s.org.storeId), locationCode: 'STORE', fullName: 'Main Store - MAIN', warehouse: 'Main Plant', locationType: 'warehouse' }]);
+    expect((await admin().get('/inventory/locations')).body.data[0]).toMatchObject({ _id: L(s.org.storeId), fullName: 'Main Store - MAIN', isActive: true });
     expect((await admin().get('/inventory/settings/gst')).body.data).toEqual({ roundOff: false, overReceiptTolerance: 0 });
     expect((await admin().get('/inventory/settings/approval-rules')).body.data).toMatchObject({ ownRights: { mr: true, quotationReview: true, qc: true, adjustment: true }, quotationReviewRequired: true, selfApproval: { po: false } });
     const enums = (await admin().get('/inventory/settings/enums')).body.data;
     expect(enums.itemTypes.map((o: { value: string }) => o.value)).toEqual(['paper', 'ink', 'films', 'packing', 'other']);
-    expect(enums.adjustmentTypes.find((o: { value: string }) => o.value === 'decrease').label).toBe('Decrease (remove stock)');
+    // ERPNext's Stock Reconciliation and its purposes (increases and decreases are Stock Entries since 0232)
+    expect(enums.adjustmentTypes).toEqual([{ value: 'correction', label: 'Stock Reconciliation' }, { value: 'opening', label: 'Opening Stock' }, { value: 'audit', label: 'Stock Reconciliation (stock count)' }]);
     expect(enums.units.map((o: { value: string }) => o.value)).toContain('Pcs');
+    // The GST slabs, the platform's one list as { value, label } (BUYING-07: the screens keep no copy)
+    expect(enums.gstRates).toEqual(GST_RATES.map((value) => ({ value, label: `${value}%` })));
+    expect(enums.paymentTerms.find((o: { value: string }) => o.value === 'net_30')).toMatchObject({ label: 'Net 30 days' });
+    expect(enums.transportModes.map((o: { value: string }) => o.value)).toEqual(['road', 'rail', 'air', 'sea', 'courier', 'other']);
     // The reasons are the Reasons master's (owner 2026-11-21): its starting lists while the company has none of its own;
     // what the platform gives itself (a reorder MR, an order increase) is not offered to pick
     const values = (list: { value: string }[]) => list.map((o) => o.value);

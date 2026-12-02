@@ -5,7 +5,7 @@ import { Principal, scopesFor } from '../../core/authz/authz';
 import { Ctx } from '../../db/db.service';
 import { localToday } from '../../common/local-dates';
 import { companiesWith, ReorderService, STOCK_READ } from '../stock/reorder.service';
-import { addDays, anyScope, CHART_DAYS, DUE_SOON_DAYS, DUE_SOON_SETTING, HOME_CARDS, HomeTone, PIPELINE, PROCESS_KINDS, safeTimeZone, StatusRow, STATUS_FIGURES, sumOf, tally } from './domain/dashboard-rules';
+import { addDays, anyScope, CHART_DAYS, DUE_SOON_DAYS, DUE_SOON_SETTING, dueSoonWords, HOME_CARDS, HomeTone, PIPELINE, PROCESS_KINDS, safeTimeZone, StatusRow, STATUS_FIGURES, sumOf, tally } from './domain/dashboard-rules';
 import { MR_IN_REVIEW } from '../stock/domain/mr-rules';
 
 type Scope = ReturnType<typeof scopesFor>;
@@ -53,8 +53,14 @@ export class DashboardService {
     return none(s) ? null : tally(rows, 'AW', s);
   }
 
-  async summary(ctx: Ctx, who: Principal, query: { tz?: string }) {
-    const timeZone = safeTimeZone(query.tz);
+  /** The tenant's day (setting masters.time_zone), as the rest of the platform: not the viewer's machine zone */
+  private async timeZone(ctx: Ctx) {
+    return safeTimeZone((await this.settings.get<string>(ctx, 'masters.time_zone')).value);
+  }
+
+  // query.tz (the browser's zone) is no longer read: "today" is the tenant's day
+  async summary(ctx: Ctx, who: Principal, _query: { tz?: string } = {}) {
+    const timeZone = await this.timeZone(ctx);
     const today = localToday(timeZone);
     const scope = (right: string) => scopesFor(who, right);
 
@@ -189,7 +195,8 @@ export class DashboardService {
     if (none(scope)) return null;
     const [r] = (await ctx.tx.execute<{ open: number; overdue: number; on_hold: number }>(sql`
       select count(*) filter (where not po.on_hold)::int as open,
-             count(*) filter (where not po.on_hold and po.delivery_date < (now() at time zone c.time_zone)::date)::int as overdue,
+             count(*) filter (where not po.on_hold and exists (select 1 from po_lines ol where ol.po_id = po.id and ol.status in ('open', 'partially_received')
+               and coalesce(ol.delivery_date, po.delivery_date) < (now() at time zone c.time_zone)::date))::int as overdue,
              count(*) filter (where po.on_hold)::int as on_hold
       from purchase_orders po join documents d on d.id = po.id join companies c on c.id = d.company_id
       where d.doc_type = 'PO' and d.status in ('sent', 'partially_received') and ${inScope(scope, D.company, D.plant)}`)).rows;
@@ -217,8 +224,8 @@ export class DashboardService {
    * it (HOME_CARDS), opening the list it counts. A card the caller has no right for is left out; one with nothing in it
    * comes with 0. Every count in the database, one query for the statuses and one for each figure that needs its own
    */
-  async home(ctx: Ctx, who: Principal, query: { tz?: string }) {
-    const timeZone = safeTimeZone(query.tz);
+  async home(ctx: Ctx, who: Principal, _query: { tz?: string } = {}) {
+    const timeZone = await this.timeZone(ctx);
     const today = localToday(timeZone);
     const scopeOf = (rights: readonly string[]) => anyScope(rights.map((r) => scopesFor(who, r)));
     const types = HOME_CARDS.flatMap((c) => (c.docType ? [c.docType] : []));
@@ -234,11 +241,12 @@ export class DashboardService {
     counts.requisitionsToApprove = none(approver) ? null : sumOf(tally(rows, 'MR', approver), MR_IN_REVIEW) + sumOf(tally(rows, 'PRQ', approver), MR_IN_REVIEW);
 
     const orders = scopeOf(['orderreceivedreport_read']);
+    const dueDays = (await this.settings.get<number>(ctx, DUE_SOON_SETTING)).value ?? DUE_SOON_DAYS;
     if (!none(orders)) {
       // Not dispatched yet (pending, or complete with its SOB made), due by its order date and days to deliver
       const [r] = (await ctx.tx.execute<{ late: number; soon: number }>(sql`
         select count(*) filter (where o.order_date + o.etc_days < ${today}::date)::int as late,
-               count(*) filter (where o.order_date + o.etc_days >= ${today}::date and o.order_date + o.etc_days <= ${addDays(today, (await this.settings.get<number>(ctx, DUE_SOON_SETTING)).value ?? DUE_SOON_DAYS)}::date)::int as soon
+               count(*) filter (where o.order_date + o.etc_days >= ${today}::date and o.order_date + o.etc_days <= ${addDays(today, dueDays)}::date)::int as soon
         from orders_received o join documents d on d.id = o.id
         where d.doc_type = 'OR' and d.status in ('pending', 'complete') and ${inScope(orders, D.company, D.plant)}`)).rows;
       counts.ordersLate = r.late;
@@ -258,14 +266,6 @@ export class DashboardService {
     const stock = companiesWith(who, [STOCK_READ]);
     counts.lowStock = stock !== 'all' && !stock.length ? null : (await this.reorder.count(ctx, stock)).total;
 
-    // Material Planning's latest run: the buys nobody has acted on yet
-    const planners = scopeOf(['materialRequisition_read']);
-    counts.materialToBuy = none(planners) ? null : (await ctx.tx.execute<{ n: number }>(sql`
-      select count(*)::int as n from mrp_proposals p
-      where p.status = 'open' and p.action = 'buy'
-        and p.run_id in (select distinct on (r.company_id) r.id from mrp_runs r order by r.company_id, r.ran_at desc)
-        and ${inScope(planners, sql.raw('p.company_id'), sql.raw('p.plant_id'))}`)).rows[0].n;
-
     const po = await this.purchaseOrders(ctx, scopeOf(['purchaseOrder_read']));
     counts.posOverdue = po ? po.overdue : null;
     const dispatch = await this.dispatch(ctx, scopeOf(['dispatch_read']), null);
@@ -276,7 +276,9 @@ export class DashboardService {
       const n = counts[c.key];
       if (n === null || n === undefined) continue;
       const path = c.key === 'stepsWithUs' ? stepPath(steps?.pending) : c.key === 'stepsWithVendor' ? stepPath(steps?.withVendor) : c.path;
-      out.push({ key: c.key, group: c.group, title: c.title, hint: c.hint, tone: c.tone, count: n, path, tab: c.tab ?? null });
+      // "Due soon" says the days of its setting
+      const words = c.key === 'ordersDueSoon' ? dueSoonWords(dueDays) : { title: c.title, hint: c.hint };
+      out.push({ key: c.key, group: c.group, ...words, tone: c.tone, count: n, path, tab: c.tab ?? null });
     }
     return { timeZone, today, cards: out };
   }

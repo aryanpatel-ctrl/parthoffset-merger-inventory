@@ -3,13 +3,18 @@ import { useSearchParams } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
 import { Box, HStack, Text } from "@chakra-ui/react";
 import apiClient from "../../../api/client";
+import { indicatorForStatus } from "../../../shared/doc/statusRegistry";
 
-const TABS = [
-  ["all", "All"], ["open", "Open"], ["not_started", "Not started"], ["in_process", "In process"], ["stopped", "Stopped"],
-  ["completed", "Completed"], ["closed", "Closed"], ["cancelled", "Cancelled"],
-];
-/** Each tab's colour when chosen, as the ArtWork and Job Sheet lists' tabs (owner 2026-11-18: one look) */
-const COLOUR = { all: "#275B9B", open: "#DD6B20", not_started: "#3182CE", in_process: "#9857FF", stopped: "#E53E3E", completed: "#1BC5BD", closed: "#4A5568", cancelled: "#E53E3E" };
+const STATUSES = ["open", "not_started", "in_process", "stopped", "completed", "closed", "cancelled"];
+/** A Job Card status in words: the status registry's ("job"), the same as the Production Plan page's pill */
+export const jobStatusLabel = (status) => indicatorForStatus("job", status)?.label ?? "Open";
+const TABS = [["all", "All"], ...STATUSES.map((s) => [s, jobStatusLabel(s)])];
+/**
+ * Each status's colour in the old list look (owner 2026-11-18: as the ArtWork and Job Sheet lists' badges and tabs):
+ * the list's badge and its tabs read this one map
+ */
+export const JOB_STATUS_COLOUR = { all: "#275B9B", open: "#DD6B20", not_started: "#3182CE", in_process: "#9857FF", stopped: "#E53E3E", completed: "#1BC5BD", closed: "#4A5568", cancelled: "#E53E3E" };
+const COLOUR = JOB_STATUS_COLOUR;
 
 /**
  * The one status filter of the Job Card lists: the flow's own statuses, each with how many jobs stand there. Kept in the

@@ -89,8 +89,9 @@ export class OrdersController extends Base {
 
   @Patch(':id')
   @RequirePermission(`${ORDER}_update`)
-  async update(@Auth() who: Principal, @Param('id', ParseUUIDPipe) id: string, @Body() body: OrderInput) {
-    return ok('Order updated', await this.run(who, async (ctx) => { await this.owned(ctx, who, id, `${ORDER}_update`); return this.flow.updateOrder(ctx, id, body || {}); }));
+  async update(@Auth() who: Principal, @Param('id', ParseUUIDPipe) id: string, @Body() body: OrderInput & { creditReleaseReason?: string }) {
+    const { creditReleaseReason, ...input } = body || {};
+    return ok('Order updated', await this.run(who, async (ctx) => { await this.owned(ctx, who, id, `${ORDER}_update`); return this.flow.updateOrder(ctx, id, input, { actor: who, creditReleaseReason }); }));
   }
 
   @Post(':id/complete')
@@ -107,12 +108,13 @@ export class OrdersController extends Base {
 
   /**
    * "Reopen for dispatch" (owner decision 2026-10-31): a closed (fully dispatched) order back to complete, with a reason
-   * of at least 5 characters, so it may go on a new Job Sheet or a new dispatch; its right is the order's update right
+   * of at least 5 characters, so it may go on a new Job Sheet or a new dispatch; its right is the close right, as on the
+   * order's own page
    */
   @Post(':id/reopen-for-dispatch')
-  @RequirePermission(`${ORDER}_update`)
+  @RequirePermission(`${ORDER}_close`)
   async reopenForDispatch(@Auth() who: Principal, @Param('id', ParseUUIDPipe) id: string, @Body() body: { reason?: string }) {
-    return ok('Order reopened for dispatch', await this.run(who, async (ctx) => { await this.owned(ctx, who, id, `${ORDER}_update`); return this.orders.reopenForDispatch(ctx, id, typeof body?.reason === 'string' ? body.reason : ''); }));
+    return ok('Order reopened for dispatch', await this.run(who, async (ctx) => { await this.owned(ctx, who, id, `${ORDER}_close`); return this.orders.reopenForDispatch(ctx, id, typeof body?.reason === 'string' ? body.reason : ''); }));
   }
 
   /** A cancelled order restored (Cancelled Records), its own right as cancel's */
@@ -200,7 +202,7 @@ export class SobController extends Base {
 
   @Post(':id/update-quantity')
   @RequirePermission(`${BOOKING}_update`)
-  async updateQuantity(@Auth() who: Principal, @Param('id', ParseUUIDPipe) id: string, @Body() body: { quantity?: number; batches?: BatchInput[]; reason?: string }) {
-    return ok('Quantity updated', await this.run(who, async (ctx) => { await this.owned(ctx, who, id, `${BOOKING}_update`); return this.flow.updateQuantity(ctx, id, body || {}); }));
+  async updateQuantity(@Auth() who: Principal, @Param('id', ParseUUIDPipe) id: string, @Body() body: { quantity?: number; batches?: BatchInput[]; reason?: string; creditReleaseReason?: string }) {
+    return ok('Quantity updated', await this.run(who, async (ctx) => { await this.owned(ctx, who, id, `${BOOKING}_update`); return this.flow.updateQuantity(ctx, id, body || {}, who); }));
   }
 }

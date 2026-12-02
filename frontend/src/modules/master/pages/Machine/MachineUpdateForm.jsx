@@ -18,6 +18,9 @@ import {
 import { CustomFormLabel, CustomInput, CustomMultiSelect, CustomSelect, CustomButton, CreatedInfoFields } from "../../../../shared/components/forms";
 import ButtonsLayout from "../../../../Admin/layouts/ButtonsLayout";
 import { useFormState } from "../../../../hooks/useFormState";
+import { usePermission } from "../../../../hooks/usePermission";
+import MasterPick from "../../components/MasterPick";
+import MachineWorkingHours from "./MachineWorkingHours";
 import { useFormData } from "../../../../hooks/useFormData";
 import { useFormSubmit } from "../../../../hooks/useFormSubmit";
 import { useFormValidation } from "../../../../hooks/useFormValidation";
@@ -38,6 +41,43 @@ export default function MachineUpdateForm({ id: propId, isReadOnly = false, onCl
   const [departments, setDepartments] = useState([]);
   const [processTypes, setProcessTypes] = useState([]);
   const [operators, setOperators] = useState(null);
+  // Its type (Master › Machine Types) and plate type (Master › Reasons › Plate type) from their masters (report 2026-12-01)
+  const [machineTypes, setMachineTypes] = useState([]);
+  const [plateTypes, setPlateTypes] = useState([]);
+  const { hasPermission } = usePermission();
+  const loadTypes = () => apiClient.get("/inventory/machine-types/options")
+    .then((res) => setMachineTypes((Array.isArray(res?.data) ? res.data : []).map((t) => ({ value: t.name, label: t.name }))))
+    .catch(() => setMachineTypes([]));
+  const loadPlateTypes = () => apiClient.get("/inventory/reasons?kind=plate_type&pick=1")
+    .then((res) => setPlateTypes((Array.isArray(res?.data) ? res.data : []).map((r) => ({ value: r.label, label: r.label }))))
+    .catch(() => setPlateTypes([]));
+  useEffect(() => { loadTypes(); loadPlateTypes(); }, []);
+  // Master › Holiday List: the active lists (ERPNext: Workstation › Holiday List)
+  const [holidayLists, setHolidayLists] = useState([]);
+  useEffect(() => { apiClient.get("/inventory/holiday-lists/options").then((res) => setHolidayLists(Array.isArray(res?.data) ? res.data : [])).catch(() => setHolidayLists([])); }, []);
+  const addType = async (name) => {
+    try {
+      const res = await apiClient.post("/inventory/machine-types", { name });
+      await loadTypes();
+      showSuccess("Workstation Type added", `${res?.data?.name || name} is in Master › Workstation Types`);
+      return res?.data?.name || name;
+    } catch (err) {
+      showError("Machine type not added", err.response?.data?.message || err.message || "Could not add the machine type");
+      throw err;
+    }
+  };
+  const addPlateType = async (label) => {
+    try {
+      const code = label.toUpperCase().replace(/[^A-Z0-9]+/g, "_").replace(/^_+|_+$/g, "").slice(0, 20) || "OTHER";
+      const res = await apiClient.post("/inventory/reasons", { kind: "plate_type", code, label });
+      await loadPlateTypes();
+      showSuccess("Plate type added", `${res?.data?.label || label} is in Master › Reasons › Plate type`);
+      return res?.data?.label || label;
+    } catch (err) {
+      showError("Plate type not added", err.response?.data?.message || err.message || "Could not add the plate type");
+      throw err;
+    }
+  };
 
   // Owner 2026-11-21: the fields follow the processes it does (Process Master), never its typed type: a press or a coater
   // takes plates (plate size, gripper); a pasting machine takes boxes (their size in mm)
@@ -214,7 +254,8 @@ export default function MachineUpdateForm({ id: propId, isReadOnly = false, onCl
       } : {}),
       makeReadyTime: [numberRule("Make Ready Time", { min: 0, max: 1440, unit: "minutes" })],
       jobChangeOverTime: [numberRule("Job Change Over Time", { min: 0, max: 1440, unit: "minutes" })],
-      costPerHour: [numberRule("Cost Per Hour", { min: 0, max: 999999999 })],
+      // Optional (owner: no cost for now; the server takes it blank)
+      costPerHour: [numberRule("Cost Per Hour", { min: 0, max: 999999999, required: false })],
       capacityHoursPerDay: [numberRule("Hours A Day", { min: 0, minInclusive: false, max: 24, unit: "hours", rangeMessage: "More than 0 and at most 24 hours" })],
       // The size boxes' words from what it runs (a pasting machine: one box size; printing / coating: the sheet)
       maximumSheetSizeLength: [numberRule(`Maximum ${sizeLabel}${isPastingMachine ? "" : " length"}`, { min: 0, minInclusive: false, max: 200, unit: "inches", required: !isPastingMachine })],
@@ -321,6 +362,8 @@ export default function MachineUpdateForm({ id: propId, isReadOnly = false, onCl
       operationKinds: data.operationKinds || [],
       status: Number(data.status),
       costPerHour: String(data.costPerHour || ""),
+      // The type and plate type go by the names the boxes show (the server finds their rows), never a stale id
+      machineType: data.machineType || "", plateType: data.plateType || "", machineTypeId: undefined, plateTypeId: undefined,
     }),
     onSuccess: (res, msg) => {
       showSuccess("Success", msg);
@@ -376,21 +419,25 @@ export default function MachineUpdateForm({ id: propId, isReadOnly = false, onCl
                 <FormErrorMessage>{mergedErrors.machineName}</FormErrorMessage>
               )}
             </FormControl>
-            {/* Owner 2026-11-21: a description only (e.g. "Offset press", "CTP"); what it does is its Processes, below */}
+            {/* Its type from Master › Machine Types (ERPNext: Workstation Type); what it does is its Processes, below */}
             <FormControl isInvalid={mergedErrors.machineType}>
-              <CustomFormLabel>Machine Type</CustomFormLabel>
-              <CustomInput
-                placeholder="e.g. Offset press, CTP, Folder-gluer"
-                value={machine.machineType || ""}
-                isReadOnly={isReadOnly}
-                aria-label="Machine Type"
-                onChange={(e) => { setMachine({ ...machine, machineType: e.target.value }); clearField("machineType"); }}
-                style={{ height: "1.5rem", fontSize: "0.75rem" }}
-              />
+              <CustomFormLabel>Workstation Type</CustomFormLabel>
+              <MasterPick label="Workstation Type" value={machine.machineType || ""} options={machineTypes} isDisabled={isReadOnly}
+                canAdd={hasPermission("machineType_create")} onAdd={addType}
+                onChange={(name) => { setMachine({ ...machine, machineType: name }); clearField("machineType"); }} />
               {mergedErrors.machineType && (
                 <FormErrorMessage>{mergedErrors.machineType}</FormErrorMessage>
               )}
             </FormControl>
+            {/* A press's or a coater's plate type, from Master › Reasons › Plate type */}
+            {isPrintingOrCoating && (
+              <FormControl>
+                <CustomFormLabel>Plate Type</CustomFormLabel>
+                <MasterPick label="Plate Type" value={machine.plateType || ""} options={plateTypes} isDisabled={isReadOnly}
+                  canAdd={hasPermission("reason_create")} onAdd={addPlateType}
+                  onChange={(label) => setMachine({ ...machine, plateType: label })} />
+              </FormControl>
+            )}
 
             {/* Plate Size (Length × Width) - For Printing and Coating machines */}
             {isPrintingOrCoating && (
@@ -564,7 +611,7 @@ export default function MachineUpdateForm({ id: propId, isReadOnly = false, onCl
                 <FormErrorMessage>{mergedErrors.jobChangeOverTime}</FormErrorMessage>
               )}
             </FormControl>
-            <FormControl isRequired isInvalid={mergedErrors.costPerHour}>
+            <FormControl isInvalid={mergedErrors.costPerHour}>
               <CustomFormLabel>Cost Per Hour</CustomFormLabel>
               <CustomInput
                 placeholder="Enter Cost Per Hour"
@@ -613,6 +660,41 @@ export default function MachineUpdateForm({ id: propId, isReadOnly = false, onCl
               {mergedErrors.capacityHoursPerDay && (
                 <FormErrorMessage>{mergedErrors.capacityHoursPerDay}</FormErrorMessage>
               )}
+            </FormControl>
+            {/* ERPNext's Workstation › Job Capacity: "Run parallel job cards in a workstation" (a press 1; pasting tables more) */}
+            <FormControl>
+              <CustomFormLabel>Job Capacity</CustomFormLabel>
+              <CustomInput
+                placeholder="1"
+                aria-label="Job Capacity"
+                value={machine.productionCapacity ?? ""}
+                isReadOnly={isReadOnly}
+                onChange={(e) => handleChange("productionCapacity", e.target.value.replace(/[^0-9]/g, "").slice(0, 3))}
+                style={{ height: "1.5rem", fontSize: "0.75rem" }}
+              />
+              <Text fontSize="2xs" color="fg.subtle" mt={0.5}>Run parallel job cards in a workstation</Text>
+            </FormControl>
+            {/* ERPNext's Workstation › Status set by hand: Maintenance or Problem stops starts and bookings on it */}
+            <FormControl>
+              <CustomFormLabel>Status</CustomFormLabel>
+              <CustomSelect aria-label="Workstation Status" value={machine.floorStatus || ""} isDisabled={isReadOnly} onChange={(e) => handleChange("floorStatus", e.target.value)} style={{ height: "1.5rem", fontSize: "0.75rem" }}>
+                <option value="">From its Operation Cards (Production, Idle, Off)</option>
+                {["Problem", "Maintenance", "Setup"].map((x) => <option key={x} value={x}>{x}</option>)}
+              </CustomSelect>
+            </FormControl>
+            <FormControl>
+              <CustomFormLabel>Description</CustomFormLabel>
+              <CustomInput placeholder="About this workstation" aria-label="Description" value={machine.description || ""} isReadOnly={isReadOnly} maxLength={1000}
+                onChange={(e) => handleChange("description", e.target.value)} style={{ height: "1.5rem", fontSize: "0.75rem" }} />
+            </FormControl>
+            {/* ERPNext's Workstation › Holiday List: its own days off (none: its plant's, else its company's) */}
+            <FormControl>
+              <CustomFormLabel>Holiday List</CustomFormLabel>
+              <CustomSelect aria-label="Holiday List" value={machine.holidayListId || ""} isDisabled={isReadOnly} onChange={(e) => handleChange("holidayListId", e.target.value)} style={{ height: "1.5rem", fontSize: "0.75rem" }}>
+                <option value="">The plant&apos;s</option>
+                {machine.holidayListId && !holidayLists.some((l) => l._id === machine.holidayListId) && <option value={machine.holidayListId}>{machine.holidayListName || "Its list"} (inactive)</option>}
+                {holidayLists.map((l) => <option key={l._id} value={l._id}>{l.holidayListName}</option>)}
+              </CustomSelect>
             </FormControl>
             {isPastingMachine ? (
               <>
@@ -757,6 +839,8 @@ export default function MachineUpdateForm({ id: propId, isReadOnly = false, onCl
             )}
           </SimpleGrid>
         </SectionLayout>
+        {/* ERPNext's Workstation: its Working Hours table (saved on its own; a new machine has them once saved) */}
+        {id && <SectionLayout><MachineWorkingHours machineId={id} isReadOnly={isReadOnly} /></SectionLayout>}
         <ButtonsLayout>
           {!isReadOnly ? (
             <>

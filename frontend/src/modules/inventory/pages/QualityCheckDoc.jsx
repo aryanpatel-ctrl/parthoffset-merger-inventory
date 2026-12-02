@@ -33,7 +33,7 @@ const resultOf = (received, rejected) => {
   if (rejected <= 0) return "passed";
   return received - rejected > 0 ? "partial" : "failed";
 };
-const RESULT_TEXT = { passed: "Accepted", partial: "Partly rejected", failed: "Rejected", pending: "Not checked" };
+// A result's words are Master › Reasons' (the enums' qcStatuses); its colour is the page's
 const RESULT_COLOR = { passed: "indicator.green.fg", partial: "indicator.orange.fg", failed: "indicator.red.fg", pending: "fg.muted" };
 
 /** The QC entry of a GRN as the page edits it: date, notes, attachments, rejected qty + reason per line */
@@ -58,7 +58,6 @@ const qcNotice = (grn, { canUpdate, canPost }) => {
   if (s === "draft") return { color: "gray", text: "Still a draft at the store: it comes here once it is sent for QC from the GRN." };
   if (s === "cancelled") return { color: "red", text: "The GRN was cancelled. Nothing from this receipt is in stock." };
   if (s === "pending_qc") {
-    if (grn.qualityCheckRequired === false) return { color: "orange", text: canUpdate ? "No inspection is needed for this receipt: skip QC (everything is accepted), or enter the result if you checked it." : "Waiting for QC (not required for this receipt)." };
     return { color: "orange", text: canUpdate ? "Inspect the goods: enter the rejected quantity of each line (the rest is accepted). Complete QC posts it to stock: accepted goods into stock, rejected goods to quarantine and a purchase return." : "Waiting for the quality check." };
   }
   // QC done but not in stock: the inspector may not post, or posting failed (e.g. the period is locked)
@@ -197,7 +196,8 @@ export default function QualityCheckDoc() {
       if (message) showSuccess(...message);
       return response;
     } catch (error) {
-      showError("Could not save", getErrorMessage(error, "Something went wrong"));
+      // The title says which action failed
+      showError({ complete: "QC not saved", reset: "QC not reset", post: "Not posted", retest: "Retest not saved" }[key] || "Could not save", getErrorMessage(error, "Something went wrong"));
       return null;
     } finally {
       setBusyKey(null);
@@ -227,7 +227,8 @@ export default function QualityCheckDoc() {
           const rejected = Math.min(num(line.rejected), num(l.receivedQty));
           return {
             itemIndex: i,
-            acceptedQty: Math.max(0, num(l.receivedQty) - rejected),
+            // Rounded: 300.3 - 100.1 would send 200.20000000000002, which the server refuses
+            acceptedQty: Math.max(0, Math.round((num(l.receivedQty) - rejected) * 1e6) / 1e6),
             rejectedQty: rejected,
             qcRemarks: line.remarks || "",
             ...(rejected > 0 ? { rejectionReasonCode: line.code || null, rejectionReason: line.reason || null } : {}),
@@ -240,7 +241,6 @@ export default function QualityCheckDoc() {
       });
     }, afterQc("QC saved"));
   };
-  const skipQC = () => run("skip", () => act(grnService.skipQC, id), afterQc("QC skipped"));
   const resetQC = () => run("reset", () => act(grnService.resetQC, id), ["QC reset", `${grn?.grnNumber} is back to pending QC; the lines can be inspected again`]);
   const post = () => run("post", () => act(grnService.post, id), (r) => ["GRN completed", r?.message || "Stock updated"]);
 
@@ -256,7 +256,6 @@ export default function QualityCheckDoc() {
   };
 
   // ---------------------------------------------------------------- head
-  const canSkip = status === "pending_qc" && grn?.qualityCheckRequired === false && can.qc;
   const canPostNow = ["qc_passed", "qc_failed"].includes(status) && !grn?.postedToInventory && can.post;
   const canReset = ["qc_passed", "qc_failed"].includes(status) && !grn?.postedToInventory && can.qc;
   let primaryAction = null;
@@ -269,7 +268,6 @@ export default function QualityCheckDoc() {
     }
     // QC failed: nothing goes to stock, so "post to stock" would be the wrong words
     if (canPostNow) primaryAction = { label: status === "qc_failed" ? "Complete GRN" : "Post to stock", onClick: post, isLoading: busyKey === "post", shortcut: "mod+s" };
-    if (canSkip) actionsMenu.push({ label: busyKey === "skip" ? "Skipping QC…" : "Skip QC", onClick: skipQC });
     if (canReset) actionsMenu.push({ label: busyKey === "reset" ? "Resetting…" : "Reset QC", onClick: resetQC });
     if (retestLines.length && can.retest) primaryAction = { label: "Record retest result", onClick: recordRetest, isLoading: busyKey === "retest", shortcut: "mod+s" };
   }
@@ -291,7 +289,6 @@ export default function QualityCheckDoc() {
     ],
     [
       { name: "receiptDate", label: "Received on", value: formatDate(grn.receiptDate) },
-      { name: "qualityCheckRequired", label: "Inspection", value: grn.qualityCheckRequired === false ? "Not required" : "Required" },
     ],
     [
       { name: "challanNumber", label: "Challan no.", hideEmpty: true, value: grn.challanNumber },
@@ -353,7 +350,8 @@ export default function QualityCheckDoc() {
             isDisabled={!(entry.lines[i]?.rejected > 0)}
             onChange={(e) => setLine(i, { code: e.target.value })}
           >
-            {enumOptions("rejectionReasons").map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}
+            {/* Only the reasons in use now; an inactive one is sent for the words of older GRNs */}
+            {enumOptions("rejectionReasons").filter((o) => o.active !== false || o.value === entry.lines[i]?.code).map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}
           </Select>
           {needsNote(entry.lines[i]?.code) && (
             <Input size="sm" placeholder="Describe the reason" value={entry.lines[i]?.reason || ""} onChange={(e) => setLine(i, { reason: e.target.value })} />
@@ -365,11 +363,11 @@ export default function QualityCheckDoc() {
       key: "result", label: "Result",
       render: (l) => {
         const r = inspected ? (l.qcStatus === "partial" ? "partial" : l.qcStatus || "pending") : "pending";
-        return <Text fontSize="sm" color={RESULT_COLOR[r] || "fg.muted"}>{RESULT_TEXT[r] || labelOf("qcStatuses", r)}</Text>;
+        return <Text fontSize="sm" color={RESULT_COLOR[r] || "fg.muted"}>{labelOf("qcStatuses", r)}</Text>;
       },
       edit: (l, i) => {
         const r = resultOf(num(l.receivedQty), num(entry.lines[i]?.rejected));
-        return <Text fontSize="sm" color={RESULT_COLOR[r]}>{RESULT_TEXT[r]}</Text>;
+        return <Text fontSize="sm" color={RESULT_COLOR[r]}>{labelOf("qcStatuses", r)}</Text>;
       },
     },
     {

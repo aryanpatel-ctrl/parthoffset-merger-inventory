@@ -14,17 +14,6 @@ const createCrudEndpoints = (basePath) => ({
 });
 
 export const ENDPOINTS = {
-  // Authentication
-  AUTH: {
-    LOGIN: '/login',
-    LOGOUT: '/logout',
-    REFRESH_TOKEN: '/refresh-token',
-    CURRENT_USER: '/auth/current-user',
-    CHANGE_PASSWORD: '/auth/change-password',
-    FORGOT_PASSWORD: '/forgot-password',
-    RESET_PASSWORD: '/reset-password',
-  },
-
   // Dashboard
   DASHBOARD: {
     STATS: '/dashboard',
@@ -180,13 +169,6 @@ export const ENDPOINTS = {
     PENDING_QTY: '/reports/pending-qty',
   },
 
-  // Countries (static data)
-  COUNTRIES: {
-    LIST: '/countries',
-    STATES: (countryId) => `/countries/${countryId}/states`,
-    CITIES: (stateId) => `/states/${stateId}/cities`,
-  },
-
   // ============================================
   // INVENTORY MODULE ENDPOINTS
   // ============================================
@@ -207,17 +189,8 @@ export const ENDPOINTS = {
     BY_ITEM: (itemType, itemId) => `/inventory/stock/item/${itemType}/${itemId}`,
     TRANSACTIONS: (id) => `/inventory/stock/${id}/transactions`,
     ADJUST: '/inventory/stock/adjust',
-    // Stock rows against the stock ledger (report) and the explicit repair of one row
+    // Stock rows against the stock ledger (a report: a balance changes only with its postings)
     RECONCILE: '/inventory/stock/reconcile',
-    REBUILD: (id) => `/inventory/stock/${id}/rebuild`,
-  },
-
-  // Inventory Transactions (Audit Log)
-  INVENTORY_TRANSACTION: {
-    LIST: '/inventory/transaction',
-    DETAIL: (id) => `/inventory/transaction/${id}`,
-    STATS: '/inventory/transaction/stats',
-    BY_ITEM: (stockId) => `/inventory/transaction/by-item/${stockId}`,
   },
 
   // Inventory Settings
@@ -245,8 +218,6 @@ export const ENDPOINTS = {
     FREE_STOCK: '/inventory/material-requisition/free-stock',
     CLOSE: (id) => `/inventory/material-requisition/${id}/close`,
     REOPEN: (id) => `/inventory/material-requisition/${id}/reopen`,
-    SUBSTITUTE: (id) => `/inventory/material-requisition/${id}/substitute`,
-    SUBSTITUTE_SIGNOFF: (id) => `/inventory/material-requisition/${id}/substitute-signoff`,
     CONNECTIONS: (id) => `/inventory/material-requisition/${id}/connections`,
     BY_JOB_CARD: (jobCardId) => `/inventory/material-requisition/by-job-card/${jobCardId}`,
     SUBMIT: (id) => `/inventory/material-requisition/${id}/submit`,
@@ -260,9 +231,6 @@ export const ENDPOINTS = {
   PURCHASE_ORDER: {
     ...createCrudEndpoints('/inventory/purchase-order'),
     DROPDOWN_FOR_GRN: '/inventory/purchase-order/dropdown-for-grn',
-    PENDING_APPROVALS: '/inventory/purchase-order/pending-approvals',
-    PENDING_RECEIPT: '/inventory/purchase-order/pending-receipt',
-    BY_VENDOR: (vendorId) => `/inventory/purchase-order/by-supplier/${vendorId}`,
     SUBMIT: (id) => `/inventory/purchase-order/${id}/submit`,
     APPROVE: (id) => `/inventory/purchase-order/${id}/approve`,
     REJECT: (id) => `/inventory/purchase-order/${id}/reject`,
@@ -275,13 +243,8 @@ export const ENDPOINTS = {
   // Goods Receipt Note (GRN)
   GRN: {
     ...createCrudEndpoints('/inventory/grn'),
-    PENDING_QC: '/inventory/grn/pending-qc',
-    READY_TO_POST: '/inventory/grn/ready-to-post',
-    BY_PO: (poId) => `/inventory/grn/by-po/${poId}`,
-    BY_VENDOR: (vendorId) => `/inventory/grn/by-supplier/${vendorId}`,
     SUBMIT_QC: (id) => `/inventory/grn/${id}/submit-qc`,
     COMPLETE_QC: (id) => `/inventory/grn/${id}/complete-qc`,
-    SKIP_QC: (id) => `/inventory/grn/${id}/skip-qc`,
     POST: (id) => `/inventory/grn/${id}/post`,
     CANCEL: (id) => `/inventory/grn/${id}/cancel`,
     RESET_QC: (id) => `/inventory/grn/${id}/reset-qc`,
@@ -322,28 +285,9 @@ export const ENDPOINTS = {
     AMEND: (id) => `/inventory/adjustments/${id}/amend`,
   },
 
-  // Inventory Audit
-  INVENTORY_AUDIT: {
-    ...createCrudEndpoints('/inventory/audits'),
-    PENDING_REVIEW: '/inventory/audits/pending-review',
-    IN_PROGRESS: '/inventory/audits/in-progress',
-    INITIALIZE: (id) => `/inventory/audits/${id}/initialize`,
-    START: (id) => `/inventory/audits/${id}/start`,
-    COUNT: (id, itemIndex) => `/inventory/audits/${id}/count/${itemIndex}`,
-    RECOUNT: (id, itemIndex) => `/inventory/audits/${id}/recount/${itemIndex}`,
-    BULK_COUNT: (id) => `/inventory/audits/${id}/bulk-count`,
-    SUBMIT: (id) => `/inventory/audits/${id}/submit`,
-    COMPLETE: (id) => `/inventory/audits/${id}/complete`,
-    GENERATE_ADJUSTMENTS: (id) => `/inventory/audits/${id}/generate-adjustments`,
-    VARIANCE_SUMMARY: (id) => `/inventory/audits/${id}/variance-summary`,
-    CANCEL: (id) => `/inventory/audits/${id}/cancel`,
-  },
-
   // Vendor RFQ
   VENDOR_RFQ: {
     ...createCrudEndpoints('/inventory/rfq'),
-    PENDING: '/inventory/rfq/pending',
-    BY_VENDOR: (vendorId) => `/inventory/rfq/by-supplier/${vendorId}`,
     QUOTE_DETAIL: (quoteId) => `/inventory/rfq/quote/${quoteId}`,
     QUOTE_UPDATE: (quoteId) => `/inventory/rfq/quote/${quoteId}`,
     SEND: (id) => `/inventory/rfq/${id}/send`,
@@ -374,39 +318,21 @@ export const ENDPOINTS = {
     FALLBACK_OPTIONS: (id) => `/inventory/quotation-review/${id}/fallback-options`,
   },
 
-  // Inventory Reports
+  // Inventory Reports (the two the server has)
   INVENTORY_REPORTS: {
     STOCK_SUMMARY: '/inventory/reports/stock-summary',
-    STOCK_MOVEMENT: '/inventory/reports/stock-movement',
-    DEAD_STOCK: '/inventory/reports/dead-stock',
     STOCK_AGING: '/inventory/reports/stock-aging',
-    TRANSACTION_HISTORY: '/inventory/reports/transaction-history',
-    VENDOR_PURCHASE: '/inventory/reports/supplier-purchase',
-    CONSUMPTION: '/inventory/reports/consumption',
   },
 
-  // Inventory Dashboard
+  // Inventory Dashboard (one read)
   INVENTORY_DASHBOARD: {
     ALL: '/inventory/dashboard',
-    STOCK_SUMMARY: '/inventory/dashboard/stock-summary',
-    PENDING_APPROVALS: '/inventory/dashboard/pending-approvals',
-    RECENT_TRANSACTIONS: '/inventory/dashboard/recent-transactions',
-    STOCK_BY_CATEGORY: '/inventory/dashboard/stock-by-category',
-    MONTHLY_TREND: '/inventory/dashboard/monthly-trend',
-    TODAY_ACTIVITY: '/inventory/dashboard/today-activity',
-    DOCUMENT_COUNTS: '/inventory/dashboard/document-counts',
-    TOP_ITEMS: '/inventory/dashboard/top-items',
-    EXPIRING_ITEMS: '/inventory/dashboard/expiring-items',
   },
 
   // Purchase Return
   PURCHASE_RETURN: {
     ...createCrudEndpoints('/inventory/purchase-return'),
-    PENDING: '/inventory/purchase-return/pending',
-    STATS: '/inventory/purchase-return/stats',
     BY_GRN: (grnId) => `/inventory/purchase-return/by-grn/${grnId}`,
-    BY_VENDOR: (vendorId) => `/inventory/purchase-return/by-supplier/${vendorId}`,
-    CAN_CREATE: (grnId) => `/inventory/purchase-return/can-create/${grnId}`,
     SEND_TO_VENDOR: (id) => `/inventory/purchase-return/${id}/send-to-vendor`,
     CANCEL: (id) => `/inventory/purchase-return/${id}/cancel`,
     FULL: (id) => `/inventory/purchase-return/${id}/full`,
@@ -421,10 +347,6 @@ export const ENDPOINTS = {
   // Debit Note
   DEBIT_NOTE: {
     ...createCrudEndpoints('/inventory/debit-note'),
-    PENDING: '/inventory/debit-note/pending',
-    STATS: '/inventory/debit-note/stats',
-    BY_VENDOR: (vendorId) => `/inventory/debit-note/by-vendor/${vendorId}`,
-    BY_PURCHASE_RETURN: (prId) => `/inventory/debit-note/by-purchase-return/${prId}`,
     SEND: (id) => `/inventory/debit-note/${id}/send`,
     ACCEPT: (id) => `/inventory/debit-note/${id}/accept`,
     SETTLE: (id) => `/inventory/debit-note/${id}/settle`,
@@ -454,22 +376,8 @@ export const buildQueryParams = (params) => {
   return queryString ? `?${queryString}` : '';
 };
 
-// Standard pagination params
-export const getPaginationParams = (page = 1, limit = 10, sortBy = '-createdAt') => ({
-  page,
-  limit,
-  sortBy,
-});
-
-// Standard filter params for active records
-export const getActiveFilterParams = () => ({
-  status: 1, // Active status
-});
-
 // Default export
 export default {
   ENDPOINTS,
   buildQueryParams,
-  getPaginationParams,
-  getActiveFilterParams,
 };

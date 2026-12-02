@@ -45,7 +45,7 @@ let owner: Pool;
 let db: DbService;
 let t: {
   tenantId: string; companyId: string; ahd: string; vapi: string; email: string; courier: string; client: string; delta: string; product: string; product2: string; deltaProduct: string;
-  paper: string; supplier: string; users: Record<string, { id: string; token: string }>;
+  paper: string; bought: string; supplier: string; users: Record<string, { id: string; token: string }>;
 };
 
 const inT = <T>(work: (ctx: Ctx) => Promise<T>) => db.inContext({ tenantId: t.tenantId, userId: t.users.admin.id }, work);
@@ -65,6 +65,10 @@ const po = async (status: string, deliveryDate: string, onHold = false) => {
   const id = await doc('PO', status, t.ahd);
   await owner.query(`insert into purchase_orders (id, tenant_id, company_id, plant_id, supplier_id, source, payment_terms, is_inter_state, taxable_amount, cgst_amount, sgst_amount, igst_amount, total_amount, delivery_date, on_hold)
     values ($1, $2, $3, $4, $5, 'manual', '30 days', false, 0, 0, 0, 0, 0, $6, $7)`, [id, t.tenantId, t.companyId, t.ahd, t.supplier, deliveryDate, onHold]);
+  // Its one line, due on the PO's date (overdue is a line still to come past its date: ERPNext's PO Item schedule_date)
+  const line = status === 'sent' ? 'open' : status;
+  await owner.query(`insert into po_lines (tenant_id, po_id, line_no, item_id, quantity, uom, quantity_stock, factor, rate, gst_percent, taxable_amount, gst_amount, amount, received_stock, status)
+    values ($1, $2, 1, $3, 10, 'Kg', 10, 1, 0, 0, 0, 0, 0, $4, $5)`, [t.tenantId, id, t.bought, line === 'received' ? 10 : line === 'partially_received' ? 4 : 0, line]);
 };
 const step = async (kind: string, status: string, sheetId: string, artworkId: string | null = null) => {
   const id = await doc('PS', status, t.ahd);
@@ -102,6 +106,8 @@ beforeEach(async () => {
       product2: (await products.create(ctx, { name: 'Demo 20 carton', categoryId: cat.id, clientId: client.id, gsm: 300, rate: 9 })).id,
       deltaProduct: (await products.create(ctx, { name: 'Delta 10 carton', categoryId: cat.id, clientId: delta.id, gsm: 300, rate: 7 })).id,
       paper: (await app.get(ItemsService).create(ctx, { itemType: 'paper', attributes: { quality: 'Art Card', gsm: 300, mill: 'Demo Mill', widthIn: 20, lengthIn: 30 } })).id,
+      // What the fixture POs order (not the paper: its reorder level counts what is on order)
+      bought: (await app.get(ItemsService).create(ctx, { itemType: 'paper', attributes: { quality: 'Art Card', gsm: 350, mill: 'Demo Mill', widthIn: 20, lengthIn: 30 } })).id,
       supplier: (await app.get(SuppliersService).create(ctx, { name: 'Example Paper Mart', gstRegistrationType: 'unregistered' })).id,
     };
   });
@@ -204,7 +210,8 @@ describe('the dashboard summary', () => {
     const s = (await summary('store', '?tz=Mars/Base')).data;
     expect([s.timeZone, s.pending.orderReceived, s.total.jobcard, s.ordersDaily, s.artworkStats, s.processApproval, s.inventory.mrWaitingForReview, s.inventory.purchaseOrders, s.inventory.lowStock, s.dispatch])
       .toEqual(['Asia/Kolkata', null, null, null, null, null, 1, null, null, null]);
-    expect((await summary('admin', '?tz=Europe/London')).data.timeZone).toBe('Europe/London');
+    // The tenant's day (masters.time_zone), whatever zone the browser sends
+    expect((await summary('admin', '?tz=Europe/London')).data.timeZone).toBe('Asia/Kolkata');
     expect(await summary('sales')).toEqual({ status: false, message: 'You do not have the right to do this (dashboard_read)' });
   });
 
@@ -281,8 +288,13 @@ describe('the home page: what needs attention (owner 2026-11-09)', () => {
     const a = (await home('admin')).data;
     expect(byKey(a.cards)).toMatchObject({
       ordersToComplete: 2, ordersLate: 1, ordersDueSoon: 0, requisitionsToApprove: 3, rfqsWaiting: 1, adjustmentsToApprove: 1, grnsInQc: 1,
-      dispatchDrafts: 1, readyToDispatch: 1, posOverdue: 1, stepsWithVendor: 1, stepsWithUs: 0, lowStock: 1, cpoToAccept: 0, materialToBuy: 0,
+      dispatchDrafts: 1, readyToDispatch: 1, posOverdue: 1, stepsWithVendor: 1, stepsWithUs: 0, lowStock: 1, cpoToAccept: 0,
     });
+    // Material Planning is gone: no card counts its proposals; low stock opens the MR page's Low stock list
+    expect(byKey(a.cards).materialToBuy).toBeUndefined();
+    expect(a.cards.find((c: { key: string }) => c.key === 'lowStock')).toMatchObject({ path: '/admin/inventory/material-requisition?view=low' });
+    // "Due soon" says the days of its setting (7 by default)
+    expect(a.cards.find((c: { key: string }) => c.key === 'ordersDueSoon')).toMatchObject({ title: 'Orders due in 7 days', hint: 'Not dispatched yet, due within 7 days' });
     const card = (key: string) => a.cards.find((c: { key: string }) => c.key === key);
     expect(card('artworksToCorrect')).toMatchObject({ group: 'Sales', tone: 'red', path: '/admin/art-work', tab: 'correction_required' });
     expect(card('requisitionsToApprove')).toMatchObject({ group: 'Store', tone: 'orange', path: '/admin/inventory/review' });
@@ -294,7 +306,7 @@ describe('the home page: what needs attention (owner 2026-11-09)', () => {
     expect(m).toMatchObject({ ordersToComplete: 1, ordersLate: 1, posOverdue: 1, grnsInQc: 1, readyToDispatch: 1, stepsWithVendor: 1 });
     for (const key of ['requisitionsToApprove', 'rfqsWaiting', 'adjustmentsToApprove', 'reviewsToDecide']) expect(m[key]).toBeUndefined();
     // Vapi's store: only what its one right sees
-    expect(Object.keys(byKey((await home('store')).data.cards))).toEqual(['materialToBuy']);
+    expect(Object.keys(byKey((await home('store')).data.cards))).toEqual([]);
     expect(await home('sales')).toEqual({ status: false, message: 'You do not have the right to do this (dashboard_read)' });
   });
 });

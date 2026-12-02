@@ -416,6 +416,9 @@ export const oldMr = (mr: PlatformMr, x: MrExtras) => {
   const supplementary = type.mrType === 'supplementary';
   return {
     _id: L(mr.id), id: L(mr.id), requisitionNo: mr.number, mrStatus: status, status: 1,
+    // Its progress as the server keeps it and ERPNext's word for it (report 2026-12-01 item 19; owner 2026-12-01): the
+    // screens show these, no longer work them out
+    statusWord: mr.statusWord, perOrdered: mr.perOrdered, perReceived: mr.perReceived, perIssued: mr.perIssued,
     // A Job Card's MR (its demand): reviewed whole, Approve or Send back, never line by line (owner 2026-11-11)
     systemDemand: !!mr.systemDemand,
     stockComplete: isStockComplete({ ...mr, mrType: mr.mrType as MrType }, x.figures),
@@ -459,7 +462,7 @@ const TYPE_ORDER = ['paper', 'ink', 'films', 'packing', 'other'];
 
 /** The current app's RFQ plan (GET /:id/rfq-plan) from the line figures and the items' projected stock */
 export const oldRfqPlan = (
-  mr: PlatformMr, x: { packs?: Map<string, number>; buyUnits?: Map<string, { unit: string; perUnit: number }[]>; itemTypes: Map<string, string>; figures: Map<string, LineFigures>; projected: Map<string, ItemProjection>; personOf: PersonOf; rfqs: { id: string; number: string | null; status: string; createdAt: Date | string }[] },
+  mr: PlatformMr, x: { packs?: Map<string, number>; buyUnits?: Map<string, { unit: string; perUnit: number }[]>; purchaseUoms?: Map<string, string | null>; itemTypes: Map<string, string>; figures: Map<string, LineFigures>; projected: Map<string, ItemProjection>; personOf: PersonOf; rfqs: { id: string; number: string | null; status: string; createdAt: Date | string }[] },
 ) => {
   const isAdvancePurchase = mr.mrType === 'advance' || mr.mrType === 'reorder';
   const items = mr.lines.map((l, index) => {
@@ -489,6 +492,8 @@ export const oldRfqPlan = (
       rfqQuantity: x.packs?.has(l.itemId) ? inWholePacks(toBuy, x.packs.get(l.itemId) as number) : toBuy,
       // A paper is counted in sheets and bought by the Kg: the units an RFQ may ask it in
       buyUnits: x.buyUnits?.get(l.itemId) ?? [],
+      // The unit the item is bought in (its purchase unit, report 2026-12-01): the RFQ line starts in it
+      purchaseUom: x.purchaseUoms?.get(l.itemId) ?? null,
       sendPending: line.rfqSendPending,
       sendAgain: false,
       receivedQty: f ? inLineUnit(l, f.received) : 0,
@@ -582,9 +587,18 @@ export const mrListStatus = (filter: Record<string, unknown> | null): string | u
   return [...new Set(list.map((s) => (s === 'partially_fulfilled' ? 'approved' : s)))].join(',');
 };
 
+/** The list's status-word filter (filter.statusWord: one ERPNext word or $in), on the stored progress */
+export const mrListProgress = (filter: Record<string, unknown> | null): string | undefined => {
+  if (!filter) return undefined;
+  const c = conditionsOn(filter, 'statusWord');
+  const list = (c.in ?? (c.eq !== undefined ? [c.eq] : [])).map(String).filter(Boolean);
+  return list.length ? list.join(',') : undefined;
+};
+
 export const mrListQuery = (q: OldListQuery, extra: Record<string, string | undefined> = {}) => ({
   ...(q.search ? { q: q.search } : {}),
   ...(mrListStatus(q.filter) ? { status: mrListStatus(q.filter) } : {}),
+  ...(mrListProgress(q.filter) ? { statusWord: mrListProgress(q.filter) } : {}),
   ...Object.fromEntries(Object.entries(extra).filter(([, v]) => v !== undefined)),
 });
 

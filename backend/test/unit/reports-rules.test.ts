@@ -253,8 +253,8 @@ describe('the list buttons\' words and the exports', () => {
     // A row's other fields in its words: a PO's stage, an RFQ's quotes, a step's kind
     const statusOf = (key: keyof typeof EXPORT_SHEETS, row: object, header = 'Status') => (exportColumnsOf(EXPORT_SHEETS[key]).find((c) => c.header.endsWith(header))?.value as (r: object) => unknown)(row);
     // Names too: an RFQ's item types, an adjustment's type, as the current app's screens name them; its reason the Reasons master's label (the row's)
-    expect([statusOf('rfq', { itemTypes: ['ink', 'paper'] }, 'Item type'), statusOf('stockAdjustment', { adjustmentType: 'write_off' }, 'Type'), statusOf('stockAdjustment', { reasonCode: 'found', reasonLabel: 'Found / recovered' }, 'Reason')])
-      .toEqual(['Ink & chemicals, Paper', 'Write off (damage / loss)', 'Found / recovered']);
+    expect([statusOf('rfq', { itemTypes: ['ink', 'paper'] }, 'Item type'), statusOf('stockAdjustment', { adjustmentType: 'opening' }, 'Type'), statusOf('stockAdjustment', { reasonCode: 'found', reasonLabel: 'Found / recovered' }, 'Reason')])
+      .toEqual(['Ink & chemicals, Paper', 'Opening Stock', 'Found / recovered']);
     expect([statusOf('purchaseOrder', { stage: 'sent' }), statusOf('purchaseOrder', { stage: 'on_hold' }), statusOf('quotationReview', { stage: 'sent_back' })]).toEqual(['Sent to Vendor', 'On Hold', 'Returned']);
     expect([statusOf('rfq', { status: 'sent', suppliers: 2, quotes: 1, responses: 1 }), statusOf('rfq', { status: 'sent', suppliers: 2, quotes: 1, responses: 2 })]).toEqual(['Partially Received', 'All Received']);
     expect([statusOf('foils', { kind: 'foils', status: 'done' }), statusOf('printingPlate', { kind: 'printing_plate', status: 'sent', currentRound: 2 }), statusOf('jobCard', { status: 'open' })]).toEqual(['Sent', 'Sent 2', 'Open']);

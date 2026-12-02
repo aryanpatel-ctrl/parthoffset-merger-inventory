@@ -1,16 +1,16 @@
 import { sql } from 'drizzle-orm';
-import { boolean, check, foreignKey, index, integer, jsonb, numeric, pgTable, text, timestamp, unique, uniqueIndex, uuid } from 'drizzle-orm/pg-core';
+import { boolean, check, date, foreignKey, index, integer, jsonb, numeric, pgTable, text, timestamp, unique, uniqueIndex, uuid } from 'drizzle-orm/pg-core';
+import { artworks } from './artwork';
 import { tenants, users } from './core';
 import { documents } from './documents';
 import { items } from './masters';
 import { plants } from './org';
-import { floorPeople, machines } from './production-masters';
+import { floorPeople, machineTypes, machines, operationFk } from './production-masters';
 import { orderBatches, ordersReceived, salesOrderBookings } from './sales';
 import type { PrintSide } from './sales';
 
 export type PlateKind = 'process' | 'spot' | 'technical';
 /** One plate of a job's PDF */
-export interface GangCheck { key: string; label: string; state: 'ok' | 'warn' | 'fail'; notes: string[] }
 
 export interface InkPlate {
   name: string;
@@ -57,6 +57,9 @@ export const jobSheets = pgTable('job_sheets', {
   tenantId: uuid('tenant_id').notNull().references(() => tenants.id),
   companyId: uuid('company_id').notNull(),
   plantId: uuid('plant_id').notNull(),
+  // ERPNext's Production Plan Posting Date (0241): the plan's own date, today where its company is when not given;
+  // changed only while it is pending
+  postingDate: date('posting_date').notNull().default(sql`current_date`),
   // The paper it is printed on (an item of type paper)
   paperItemId: uuid('paper_item_id').notNull(),
   jobSize: text('job_size'),
@@ -88,6 +91,7 @@ export const jobSheets = pgTable('job_sheets', {
   updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
 }, (t) => [
   unique('job_sheets_tenant_id').on(t.tenantId, t.id),
+  index('job_sheets_posting_date').on(t.tenantId, t.postingDate),
   check('job_sheets_paper_cut', sql`${t.paperCut} > 0`),
   check('job_sheets_wastage', sql`${t.wastage} >= 0`),
   check('job_sheets_sheet_quantity', sql`${t.sheetQuantity} >= 0`),
@@ -135,39 +139,9 @@ export const jobSheetRows = pgTable('job_sheet_rows', {
   check('job_sheet_rows_pieces_per_pack', sql`${t.piecesPerPack} is null or ${t.piecesPerPack} > 0`),
   check('job_sheet_rows_separated', sql`(${t.separatedWidthIn} is null and ${t.separatedLengthIn} is null and ${t.separatedSheetsPerParent} is null) or (${t.separatedWidthIn} > 0 and ${t.separatedLengthIn} > 0 and ${t.separatedSheetsPerParent} > 0)`),
   foreignKey({ name: 'job_sheet_rows_sheet_fk', columns: [t.tenantId, t.sheetId], foreignColumns: [jobSheets.tenantId, jobSheets.id] }).onDelete('cascade'),
-  foreignKey({ name: 'job_sheet_rows_artwork_fk', columns: [t.tenantId, t.artworkId], foreignColumns: [documents.tenantId, documents.id] }),
+  foreignKey({ name: 'job_sheet_rows_artwork_fk', columns: [t.tenantId, t.artworkId], foreignColumns: [artworks.tenantId, artworks.id] }),
   foreignKey({ name: 'job_sheet_rows_sob_fk', columns: [t.tenantId, t.sobId], foreignColumns: [salesOrderBookings.tenantId, salesOrderBookings.id] }),
   foreignKey({ name: 'job_sheet_rows_order_fk', columns: [t.tenantId, t.orderId], foreignColumns: [ordersReceived.tenantId, ordersReceived.id] }),
-]);
-
-/**
- * Gang Jobs: products printed together on one Job Sheet. The sheet keeps what they share (paper, imposed PDF, press) and a
- * row each product's own; this is the planning decision that they can share it. Number and status are in the document
- * registry. The checks are kept as they stood when it went for approval.
- */
-export const gangJobs = pgTable('gang_jobs', {
-  id: uuid('id').primaryKey(),
-  tenantId: uuid('tenant_id').notNull().references(() => tenants.id),
-  companyId: uuid('company_id').notNull(),
-  plantId: uuid('plant_id').notNull(),
-  sheetId: uuid('sheet_id').notNull(),
-  // The sheet's revision and the checks when it went for approval
-  sheetRevision: integer('sheet_revision'),
-  checks: jsonb('checks').$type<GangCheck[]>(),
-  notes: text('notes'),
-  approvedBy: uuid('approved_by'),
-  approvedAt: timestamp('approved_at', { withTimezone: true }),
-  cancelReason: text('cancel_reason'),
-  createdBy: uuid('created_by'),
-  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
-  updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
-}, (t) => [
-  unique('gang_jobs_tenant_id').on(t.tenantId, t.id),
-  index('gang_jobs_sheet').on(t.tenantId, t.sheetId),
-  foreignKey({ name: 'gang_jobs_doc_fk', columns: [t.tenantId, t.id], foreignColumns: [documents.tenantId, documents.id] }),
-  foreignKey({ name: 'gang_jobs_sheet_fk', columns: [t.tenantId, t.sheetId], foreignColumns: [jobSheets.tenantId, jobSheets.id] }),
-  foreignKey({ name: 'gang_jobs_plant_fk', columns: [t.tenantId, t.plantId], foreignColumns: [plants.tenantId, plants.id] }),
-  foreignKey({ name: 'gang_jobs_approved_by_fk', columns: [t.tenantId, t.approvedBy], foreignColumns: [users.tenantId, users.id] }),
 ]);
 
 /**
@@ -259,6 +233,10 @@ export const jobCards = pgTable('job_cards', {
   planBlocks: jsonb('plan_blocks').$type<string[]>(),
   notes: text('notes'),
   completedAt: timestamp('completed_at', { withTimezone: true }),
+  // 0235 (ERPNext: Work Order › Planned Start Date, Planned End Date): its steps are booked from the start; the end is
+  // the latest end of its booked steps (worked out without booking when capacity planning is off)
+  plannedStartDate: timestamp('planned_start_date', { withTimezone: true }),
+  plannedEndDate: timestamp('planned_end_date', { withTimezone: true }),
   cancelReason: text('cancel_reason'),
   createdBy: uuid('created_by'),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
@@ -268,6 +246,7 @@ export const jobCards = pgTable('job_cards', {
   // One open card per sheet: checked with the sheet locked (a cancelled card stays, and a new one may follow)
   index('job_cards_sheet').on(t.tenantId, t.sheetId),
   check('job_cards_quantities', sql`${t.sheetQuantity} > 0 and ${t.wastage} >= 0 and ${t.paperCut} > 0 and ${t.paperSheets} > 0`),
+  check('job_cards_planned_dates', sql`${t.plannedEndDate} is null or ${t.plannedStartDate} is null or ${t.plannedEndDate} >= ${t.plannedStartDate}`),
   foreignKey({ name: 'job_cards_doc_fk', columns: [t.tenantId, t.id], foreignColumns: [documents.tenantId, documents.id] }),
   foreignKey({ name: 'job_cards_plant_fk', columns: [t.tenantId, t.plantId], foreignColumns: [plants.tenantId, plants.id] }),
   foreignKey({ name: 'job_cards_sheet_fk', columns: [t.tenantId, t.sheetId], foreignColumns: [jobSheets.tenantId, jobSheets.id] }),
@@ -311,7 +290,7 @@ export const jobCardRows = pgTable('job_card_rows', {
   // Production 0 only on cards moved from the current app (its own sheets plan more than 0)
   check('job_card_rows_figures', sql`${t.ups} > 0 and ${t.orderQuantity} >= 0 and ${t.productionQty} >= 0`),
   foreignKey({ name: 'job_card_rows_card_fk', columns: [t.tenantId, t.cardId], foreignColumns: [jobCards.tenantId, jobCards.id] }),
-  foreignKey({ name: 'job_card_rows_artwork_fk', columns: [t.tenantId, t.artworkId], foreignColumns: [documents.tenantId, documents.id] }),
+  foreignKey({ name: 'job_card_rows_artwork_fk', columns: [t.tenantId, t.artworkId], foreignColumns: [artworks.tenantId, artworks.id] }),
   foreignKey({ name: 'job_card_rows_sob_fk', columns: [t.tenantId, t.sobId], foreignColumns: [salesOrderBookings.tenantId, salesOrderBookings.id] }),
   foreignKey({ name: 'job_card_rows_order_fk', columns: [t.tenantId, t.orderId], foreignColumns: [ordersReceived.tenantId, ordersReceived.id] }),
 ]);
@@ -355,7 +334,6 @@ export const jobMaterialDemands = pgTable('job_material_demands', {
   companyId: uuid('company_id').notNull(),
   plantId: uuid('plant_id').notNull(),
   cardId: uuid('card_id').notNull(),
-  gangJobId: uuid('gang_job_id'),
   snapshotId: uuid('snapshot_id').notNull(),
   completeness: text('completeness').notNull(),
   createdBy: uuid('created_by'),
@@ -367,7 +345,6 @@ export const jobMaterialDemands = pgTable('job_material_demands', {
   check('job_material_demands_completeness', sql`${t.completeness} in ('complete', 'incomplete')`),
   foreignKey({ name: 'job_material_demands_doc_fk', columns: [t.tenantId, t.id], foreignColumns: [documents.tenantId, documents.id] }),
   foreignKey({ name: 'job_material_demands_card_fk', columns: [t.tenantId, t.cardId], foreignColumns: [jobCards.tenantId, jobCards.id] }),
-  foreignKey({ name: 'job_material_demands_gang_fk', columns: [t.tenantId, t.gangJobId], foreignColumns: [gangJobs.tenantId, gangJobs.id] }),
   foreignKey({ name: 'job_material_demands_snapshot_fk', columns: [t.tenantId, t.snapshotId], foreignColumns: [materialCalculationSnapshots.tenantId, materialCalculationSnapshots.id] }),
 ]);
 
@@ -399,32 +376,8 @@ export const jobMaterialDemandLines = pgTable('job_material_demand_lines', {
   foreignKey({ name: 'job_material_demand_lines_demand_fk', columns: [t.tenantId, t.demandId], foreignColumns: [jobMaterialDemands.tenantId, jobMaterialDemands.id] }),
   foreignKey({ name: 'job_material_demand_lines_item_fk', columns: [t.tenantId, t.itemId], foreignColumns: [items.tenantId, items.id] }),
   foreignKey({ name: 'job_material_demand_lines_row_fk', columns: [t.tenantId, t.rowId], foreignColumns: [jobCardRows.tenantId, jobCardRows.id] }),
-]);
-
-/**
- * Product Job Cards: on a ganged sheet the Job Card is the shared print run (paper, ink, plates, printing, separation,
- * counted once), and each product has its own Job Card here, one per row, linked to the Gang Job. Number and state are in
- * the document registry; it moves with its print run. What it asks is on its row.
- */
-export const jobCardProducts = pgTable('job_card_products', {
-  id: uuid('id').primaryKey(),
-  tenantId: uuid('tenant_id').notNull().references(() => tenants.id),
-  companyId: uuid('company_id').notNull(),
-  plantId: uuid('plant_id').notNull(),
-  cardId: uuid('card_id').notNull(),
-  rowId: uuid('row_id').notNull(),
-  gangJobId: uuid('gang_job_id').notNull(),
-  createdBy: uuid('created_by'),
-  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
-}, (t) => [
-  unique('job_card_products_tenant_id').on(t.tenantId, t.id),
-  uniqueIndex('job_card_products_row').on(t.tenantId, t.rowId),
-  index('job_card_products_card').on(t.tenantId, t.cardId),
-  index('job_card_products_gang').on(t.tenantId, t.gangJobId),
-  foreignKey({ name: 'job_card_products_doc_fk', columns: [t.tenantId, t.id], foreignColumns: [documents.tenantId, documents.id] }),
-  foreignKey({ name: 'job_card_products_card_fk', columns: [t.tenantId, t.cardId], foreignColumns: [jobCards.tenantId, jobCards.id] }),
-  foreignKey({ name: 'job_card_products_row_fk', columns: [t.tenantId, t.rowId], foreignColumns: [jobCardRows.tenantId, jobCardRows.id] }),
-  foreignKey({ name: 'job_card_products_gang_fk', columns: [t.tenantId, t.gangJobId], foreignColumns: [gangJobs.tenantId, gangJobs.id] }),
+  index('job_material_demand_lines_operation_fk_idx').on(t.tenantId, t.operation),
+  operationFk('job_material_demand_lines_operation_fk', t),
 ]);
 
 /**
@@ -459,6 +412,8 @@ export const jobCardMaterials = pgTable('job_card_materials', {
   id: uuid('id').primaryKey().defaultRandom(),
   tenantId: uuid('tenant_id').notNull().references(() => tenants.id),
   cardId: uuid('card_id').notNull(),
+  // Its order on the Job Card (0205): numbered by the database (next_line_no) when not given
+  lineNo: integer('line_no').notNull().$defaultFn(() => sql`null`),
   itemId: uuid('item_id').notNull(),
   quantity: numeric('quantity', { precision: 18, scale: 6 }).notNull(),
   uom: text('uom').notNull(),
@@ -476,6 +431,8 @@ export const jobCardMaterials = pgTable('job_card_materials', {
   check('job_card_materials_quantity', sql`${t.quantity} > 0`),
   foreignKey({ name: 'job_card_materials_card_fk', columns: [t.tenantId, t.cardId], foreignColumns: [jobCards.tenantId, jobCards.id] }),
   foreignKey({ name: 'job_card_materials_item_fk', columns: [t.tenantId, t.itemId], foreignColumns: [items.tenantId, items.id] }),
+  index('job_card_materials_operation_fk_idx').on(t.tenantId, t.operation),
+  operationFk('job_card_materials_operation_fk', t),
 ]);
 
 /**
@@ -497,6 +454,8 @@ export const jobCardPlanSteps = pgTable('job_card_plan_steps', {
   added: boolean('added').notNull().default(false),
   mayRunOutside: boolean('may_run_outside').notNull().default(false),
   machineId: uuid('machine_id'),
+  // 0235 (ERPNext: the Work Order operation's Workstation Type): its machine is the free one of the type, found at booking
+  machineTypeId: uuid('machine_type_id'),
   operatorId: uuid('operator_id'),
   toolIds: uuid('tool_ids').array().notNull().default(sql`'{}'::uuid[]`),
   updatedBy: uuid('updated_by'),
@@ -510,6 +469,10 @@ export const jobCardPlanSteps = pgTable('job_card_plan_steps', {
   foreignKey({ name: 'job_card_plan_steps_sob_fk', columns: [t.tenantId, t.sobId], foreignColumns: [salesOrderBookings.tenantId, salesOrderBookings.id] }),
   foreignKey({ name: 'job_card_plan_steps_machine_fk', columns: [t.tenantId, t.machineId], foreignColumns: [machines.tenantId, machines.id] }),
   foreignKey({ name: 'job_card_plan_steps_operator_fk', columns: [t.tenantId, t.operatorId], foreignColumns: [floorPeople.tenantId, floorPeople.id] }),
+  foreignKey({ name: 'job_card_plan_steps_machine_type_fk', columns: [t.tenantId, t.machineTypeId], foreignColumns: [machineTypes.tenantId, machineTypes.id] }),
+  index('job_card_plan_steps_machine_type_id_fk_idx').on(t.tenantId, t.machineTypeId),
+  index('job_card_plan_steps_operation_fk_idx').on(t.tenantId, t.operation),
+  operationFk('job_card_plan_steps_operation_fk', t),
 ]);
 
 /**

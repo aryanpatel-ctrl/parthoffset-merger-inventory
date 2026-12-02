@@ -4,8 +4,8 @@ import { AuditService } from '../../core/audit/audit.service';
 import { DomainError } from '../../core/domain-error';
 import { mainPlant } from '../../core/org/main-plant';
 import { Ctx } from '../../db/db.service';
-import { machines, routings, routingSteps, suppliers } from '../../db/schema';
-import { ALWAYS_ON, NEEDED_MATERIALS, NEEDED_TOOLS, neededMaterialLabel, OPERATION_KINDS, OperationCatalogue, OperationKind, operationKindOf } from './domain/operations';
+import { machines, operationTypes, routings, routingSteps, suppliers } from '../../db/schema';
+import { ALWAYS_ON, CUSTOM_STAGES, NEEDED_MATERIALS, NEEDED_TOOLS, neededMaterialLabel, OPERATION_KINDS, OperationCatalogue, OperationKind, operationKindOf, STAGE_LABELS } from './domain/operations';
 import { BASELINE_WORK_AREAS, JOB_WORKER_TYPE, standardRoutingSteps, WORK_AREA_TYPE } from './domain/standard-values';
 import { MachinesService } from './machines.service';
 import { SuppliersService } from './suppliers.service';
@@ -20,6 +20,9 @@ export interface ProcessInput {
   needsTools?: unknown;
   /** Its output waits for an accepted in-process quality check (owner 2026-11-21) */
   inProcessCheck?: unknown;
+  /** The press, and the step that reworks rejected finished goods by default (not sent: they stay) */
+  isPress?: unknown;
+  defaultRework?: unknown;
   machineIds?: string[];
   jobWorkerIds?: string[];
   normallyAt?: { kind?: string; id?: string | null };
@@ -27,10 +30,8 @@ export interface ProcessInput {
 
 type Place = typeof machines.$inferSelect;
 
-/** Where a process runs, in the factory's words */
-const STAGE_LABELS: Record<string, string> = {
-  cut: 'Paper cut into printing sheets', sheet: 'On the sheet (before die-cut / cutting)', convert: 'Sheets made into pieces', piece: 'On the pieces (after die-cut / cutting)', pack: 'Packing',
-};
+/** The step whose machine each job chooses (the Job Card's Press field, Production Planning): it keeps no machine here */
+const CHOSEN_PER_JOB = 'printing';
 
 /**
  * The Process Master (owner 2026-11-05; SAP: an operation's control key, internal or external processing; D365: a route
@@ -97,12 +98,13 @@ export class ProcessMasterService {
   }
 
   private rowOf(op: OperationKind, places: Place[], workCentreId: string | null | undefined, workers: Map<string, string>, kinds: OperationCatalogue) {
-    const runs = places.filter((m) => m.status === 1 && m.operationKinds.includes(op));
+    // A job worker's place counts only while its supplier is active (one deactivated since is left off the row)
+    const runs = places.filter((m) => m.status === 1 && m.operationKinds.includes(op) && (!m.outside || !m.supplierId || workers.has(m.supplierId)));
     const own = runs.filter((m) => !m.outside && m.placeKind !== 'work_area');
     const outside = runs.filter((m) => m.outside);
     const area = runs.find((m) => m.placeKind === 'work_area');
     const chosen = runs.find((m) => m.id === workCentreId) ?? own[0] ?? area ?? outside[0];
-    const normallyAt: NormallyAt = op === 'printing' ? { kind: 'job' }
+    const normallyAt: NormallyAt = op === CHOSEN_PER_JOB ? { kind: 'job' }
       : !chosen || chosen.placeKind === 'work_area' ? { kind: 'factory' }
         : chosen.outside ? { kind: 'jobWorker', id: chosen.supplierId as string } : { kind: 'machine', id: chosen.id };
     const def = kinds.def(op);
@@ -113,7 +115,7 @@ export class ProcessMasterService {
       // A built-in one may be renamed and, unless the flow needs it, taken off the list (owner 2026-11-26)
       platformLabel: def.builtIn ? OPERATION_KINDS[op as keyof typeof OPERATION_KINDS].label : null,
       staysOn: def.builtIn ? (ALWAYS_ON as Record<string, string>)[op] ?? null : null,
-      needsMaterials: [...def.materials], needsTools: [...def.tools], inProcessCheck: def.inProcessCheck,
+      needsMaterials: [...def.materials], needsTools: [...def.tools], inProcessCheck: def.inProcessCheck, isPress: def.isPress, defaultRework: def.defaultRework,
       machines: own.map((m) => ({ id: m.id, name: m.name })),
       outsource: outside.length > 0,
       jobWorkers: outside.map((m) => ({ id: m.supplierId as string, name: workers.get(m.supplierId as string) ?? m.name })),
@@ -129,14 +131,29 @@ export class ProcessMasterService {
     const vendors = await ctx.tx.select({ id: suppliers.id, name: suppliers.name }).from(suppliers)
       .where(and(eq(suppliers.status, 1), sql`${suppliers.roles} && array['tooling', 'job_work']::text[]`)).orderBy(asc(suppliers.name));
     const names = new Map(vendors.map((v) => [v.id, v.name]));
+    // ERPNext Operation's description and Default Workstation (the plant's standard routing step's work centre)
+    const master = new Map((await ctx.tx.select({ code: operationTypes.code, id: operationTypes.id, description: operationTypes.description, isCorrectiveOperation: operationTypes.isCorrectiveOperation }).from(operationTypes)).map((r) => [r.code, r]));
+    // ERPNext Operation › Sub Operations and Total Operation Time (their minutes together)
+    const subs = await this.opTypes.subOperationsByCode(ctx);
     return {
       // Every active process type, the factory's own too (owner 2026-11-17)
-      rows: kinds.codes({ activeOnly: !opts.all }).map((op) => this.rowOf(op, places, steps.find((s) => s.operation === op)?.workCentreId, names, kinds)),
+      rows: kinds.codes({ activeOnly: !opts.all }).map((op) => {
+        const workCentreId = steps.find((s) => s.operation === op)?.workCentreId;
+        const row = this.rowOf(op, places, workCentreId, names, kinds);
+        const at = places.find((m) => m.id === workCentreId);
+        const subOperations = subs.get(op) ?? [];
+        return {
+          ...row, operationId: master.get(op)?.id ?? null, description: master.get(op)?.description ?? null, isCorrectiveOperation: master.get(op)?.isCorrectiveOperation ?? false, workstation: at ? { id: at.id, name: at.name } : null,
+          subOperations, totalOperationTime: Math.round(subOperations.reduce((t, x) => t + x.timeInMins, 0) * 100) / 100,
+        };
+      }),
       options: {
         machines: places.filter((m) => m.status === 1 && !m.outside && m.placeKind !== 'work_area').map((m) => ({ id: m.id, name: m.name })),
         vendors,
         materialTypes: NEEDED_MATERIALS.map((t) => ({ value: t, label: neededMaterialLabel(t) })),
         toolTypes: Object.entries(NEEDED_TOOLS).map(([value, label]) => ({ value, label })),
+        // Where a process of the factory's own may run (the Add process form)
+        stages: CUSTOM_STAGES.map((value) => ({ value, label: STAGE_LABELS[value] })),
       },
     };
   }
@@ -145,7 +162,9 @@ export class ProcessMasterService {
   async set(ctx: Ctx, code: string, input: ProcessInput) {
     const kinds = await this.opTypes.catalogue(ctx);
     const op = operationKindOf(code, kinds);
-    if (input.needsMaterials !== undefined || input.needsTools !== undefined || input.inProcessCheck !== undefined) await this.opTypes.setNeeds(ctx, op, { materials: input.needsMaterials, tools: input.needsTools, inProcessCheck: input.inProcessCheck });
+    if ([input.needsMaterials, input.needsTools, input.inProcessCheck, input.isPress, input.defaultRework].some((v) => v !== undefined)) {
+      await this.opTypes.setNeeds(ctx, op, { materials: input.needsMaterials, tools: input.needsTools, inProcessCheck: input.inProcessCheck, isPress: input.isPress, defaultRework: input.defaultRework });
+    }
     const plantId = await this.plantId(ctx);
     const { routingId, steps } = await this.routed(ctx, plantId);
     const step = steps.find((s) => s.operation === op);
@@ -175,23 +194,27 @@ export class ProcessMasterService {
     const defaultId = { value: null as string | null };
     for (const supplierId of jobWorkerIds) {
       const supplier = await this.suppliersSvc.get(ctx, supplierId);
-      if (supplier.status !== 1) throw new DomainError(`${supplier.name} is inactive`, 422);
-      await this.suppliersSvc.addRole(ctx, supplierId, 'job_work');
       let place = places.find((m) => m.outside && m.supplierId === supplierId);
+      if (supplier.status !== 1) {
+        // One already on this process stays as it is (an older screen may send it back); a new one is refused
+        if (place && place.status === 1 && place.operationKinds.includes(op)) continue;
+        throw new DomainError(`${supplier.name} is inactive`, 422);
+      }
+      await this.suppliersSvc.addRole(ctx, supplierId, 'job_work');
       if (place) {
         if (place.status !== 1) await this.machinesSvc.setStatus(ctx, place.id, 1, 'A process goes to this job worker again');
         if (!place.operationKinds.includes(op)) await withOp(place);
       } else {
         // A vendor may carry a machine's name (Art Effect, Midas Print): its line on the schedule says it is outside
         const taken = places.some((m) => m.name.toLowerCase() === supplier.name.toLowerCase());
-        const made = await this.machinesSvc.create(ctx, { name: taken ? `${supplier.name} (outside)` : supplier.name, machineType: JOB_WORKER_TYPE, placeKind: 'job_worker', operationKinds: [op], supplierId, plantId });
+        const made = await this.machinesSvc.create(ctx, { name: taken ? `${supplier.name} (outside)` : supplier.name, machineType: JOB_WORKER_TYPE, placeKind: 'job_worker', operationKinds: [op], supplierId, plantId }, { platformType: true });
         place = made as unknown as Place;
       }
       if (at.kind === 'jobWorker' && at.id === supplierId) defaultId.value = place.id;
     }
     for (const m of places.filter((x) => x.outside && x.operationKinds.includes(op) && !jobWorkerIds.includes(x.supplierId as string))) await withoutOp(m, true);
 
-    const needsArea = op !== 'printing' && (at.kind === 'factory' || (!machineIds.length && !jobWorkerIds.length));
+    const needsArea = op !== CHOSEN_PER_JOB && (at.kind === 'factory' || (!machineIds.length && !jobWorkerIds.length));
     const areas = places.filter((m) => m.placeKind === 'work_area');
     if (needsArea) {
       const named = BASELINE_WORK_AREAS.find((a) => (a.operations as string[]).includes(op))?.name ?? kinds.label(op);
@@ -200,7 +223,7 @@ export class ProcessMasterService {
         if (area.status !== 1) await this.machinesSvc.setStatus(ctx, area.id, 1, 'A process runs here again');
         if (!area.operationKinds.includes(op)) await withOp(area);
       } else {
-        area = await this.machinesSvc.create(ctx, { name: named, machineType: WORK_AREA_TYPE, placeKind: 'work_area', operationKinds: [op], plantId }) as unknown as Place;
+        area = await this.machinesSvc.create(ctx, { name: named, machineType: WORK_AREA_TYPE, placeKind: 'work_area', operationKinds: [op], plantId }, { platformType: true }) as unknown as Place;
       }
       defaultId.value = area.id;
     } else {
@@ -208,7 +231,7 @@ export class ProcessMasterService {
     }
     if (at.kind === 'machine') defaultId.value = at.id as string;
 
-    const workCentreId = op === 'printing' ? null : defaultId.value;
+    const workCentreId = op === CHOSEN_PER_JOB ? null : defaultId.value;
     const mayRunOutside = jobWorkerIds.length > 0;
     if (step.workCentreId !== workCentreId || step.mayRunOutside !== mayRunOutside) {
       await ctx.tx.update(routingSteps).set({ workCentreId, mayRunOutside }).where(eq(routingSteps.id, step.id));

@@ -4,7 +4,8 @@ import { likeText } from '../../../common/like';
 import type { AnyPgColumn, PgTable } from 'drizzle-orm/pg-core';
 import type { Ctx, Tx } from '../../../db/db.service';
 import { mainPlant } from '../../../core/org/main-plant';
-import { materialPlanningPolicies, items, itemUoms, suppliers } from '../../../db/schema';
+import { materialPlanningPolicies, items, itemAttributes, itemTaxes, itemTaxTemplates, itemUoms, itemVariantAttributes, suppliers } from '../../../db/schema';
+import { DEFAULT_TIME_ZONE, localToday } from '../../../common/local-dates';
 import { LEGACY_ID, legacyRange, UUID } from '../../compat-ids';
 import { conditionsOn } from '../../compat-shapes';
 import { people, PersonRef, refId } from '../shared';
@@ -59,18 +60,32 @@ export const itemRecords = async (ctx: Ctx, ids: string[]): Promise<{ record: It
   if (!ids.length) return [];
   // The screens' company (the main plant's): its reorder levels are the items' minimum stock
   const companyId = (await mainPlant(ctx))?.companyId ?? null;
-  const [rows, uoms, levels] = await Promise.all([
+  const [rows, uoms, levels, taxes, values] = await Promise.all([
     ctx.tx.select().from(items).where(inArray(items.id, ids)),
     ctx.tx.select({ itemId: itemUoms.itemId, uom: itemUoms.uom, factor: itemUoms.factor }).from(itemUoms).where(inArray(itemUoms.itemId, ids)).orderBy(asc(itemUoms.uom)),
     companyId ? ctx.tx.select({ itemId: materialPlanningPolicies.itemId, reorderLevel: materialPlanningPolicies.reorderPoint, reorderQty: materialPlanningPolicies.reorderQty }).from(materialPlanningPolicies)
       .where(and(eq(materialPlanningPolicies.companyId, companyId), inArray(materialPlanningPolicies.itemId, ids), LIVE_REORDER_RULE)) : Promise.resolve([]),
+    // Its taxes rows (ERPNext Item.taxes) and a paper's quality and mill values (Master › Item Attribute)
+    ctx.tx.select({ itemId: itemTaxes.itemId, itemTaxTemplateId: itemTaxes.itemTaxTemplateId, validFrom: itemTaxes.validFrom, title: itemTaxTemplates.title, gstRate: itemTaxTemplates.gstRate, disabled: itemTaxTemplates.disabled })
+      .from(itemTaxes).innerJoin(itemTaxTemplates, eq(itemTaxTemplates.id, itemTaxes.itemTaxTemplateId)).where(inArray(itemTaxes.itemId, ids)).orderBy(asc(itemTaxes.lineNo)),
+    ctx.tx.select({ itemId: itemVariantAttributes.itemId, field: itemAttributes.paperField, valueId: itemVariantAttributes.attributeValueId }).from(itemVariantAttributes)
+      .innerJoin(itemAttributes, eq(itemAttributes.id, itemVariantAttributes.attributeId)).where(and(inArray(itemVariantAttributes.itemId, ids), inArray(itemAttributes.paperField, ['quality', 'mill']))),
   ]);
+  const today = localToday(DEFAULT_TIME_ZONE);
+  const rateToday = (id: string) => taxes.filter((t) => t.itemId === id && !t.disabled && (t.validFrom === null || t.validFrom <= today)).sort((a, b) => (b.validFrom ?? '').localeCompare(a.validFrom ?? ''))[0];
   const levelOf = new Map(levels.map((l) => [l.itemId, { reorderLevel: Number(l.reorderLevel), reorderQty: Number(l.reorderQty) }]));
   const byId = new Map(rows.map((r) => [r.id, r]));
   const who = await creators(ctx, rows);
   return ids.filter((id) => byId.has(id)).map((id) => {
     const row = byId.get(id) as typeof items.$inferSelect;
-    const record: ItemRecord = { ...row, purchaseUoms: uoms.filter((u) => u.itemId === id).map((u) => ({ uom: u.uom, factor: Number(u.factor) })), stockLevel: levelOf.get(id) ?? null };
+    const today = rateToday(id);
+    const record: ItemRecord = {
+      ...row, purchaseUoms: uoms.filter((u) => u.itemId === id).map((u) => ({ uom: u.uom, factor: Number(u.factor) })), stockLevel: levelOf.get(id) ?? null,
+      taxes: taxes.filter((t) => t.itemId === id).map((t) => ({ itemTaxTemplateId: t.itemTaxTemplateId, validFrom: t.validFrom, title: t.title, gstRate: Number(t.gstRate) })),
+      gstRate: today ? Number(today.gstRate) : null,
+      qualityValueId: values.find((v) => v.itemId === id && v.field === 'quality')?.valueId ?? null,
+      millValueId: values.find((v) => v.itemId === id && v.field === 'mill')?.valueId ?? null,
+    };
     return { record, createdBy: row.createdBy ? who.get(row.createdBy) ?? null : null };
   });
 };
@@ -101,7 +116,7 @@ export const searchItemIds = async (ctx: Ctx, itemType: 'paper' | 'ink', words: 
     ? sql`concat_ws(' ', ${items.name}, ${items.code}, ${items.attributes}->>'finish', (${items.attributes}->>'widthIn') || 'x' || (${items.attributes}->>'lengthIn'))`
     : sql`concat_ws(' ', ${items.name}, ${items.code}, ${items.attributes}->>'materialQuality')`;
   const rows = await ctx.tx.select({ id: items.id }).from(items)
-    .where(and(eq(items.itemType, itemType), statusWhere(items.status, status), ...containsAll(haystack, words)))
+    .where(and(eq(items.itemType, itemType), eq(items.hasVariants, false), statusWhere(items.status, status), ...containsAll(haystack, words)))
     .orderBy(asc(items.name), asc(items.code)).limit(limit);
   return rows.map((r) => r.id);
 };

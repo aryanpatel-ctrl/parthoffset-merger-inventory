@@ -6,6 +6,8 @@ import { useEffect, useState, useRef, forwardRef, useMemo, useCallback } from "r
 import { useFormState } from "../../../../hooks/useFormState.jsx";
 import { useFormData } from "../../../../hooks/useFormData";
 import { useMultipleDropdowns } from "../../../../hooks/useDropdownData";
+import { useRemoteSearch } from "../../../../hooks/useRemoteSearch";
+import { dataOf } from "../../../../api/rows";
 import { useSearchParams } from "react-router-dom";
 import { Helmet } from "react-helmet";
 import { CreatedInfoFields } from "../../../../shared/components/forms";
@@ -58,15 +60,13 @@ import CustomFormLabel from "../../../../shared/components/forms/CustomFormLabel
 import CustomInput from "../../../../shared/components/forms/CustomInput";
 import CustomSelect from "../../../../shared/components/forms/CustomSelect";
 import CustomMultiSelect from "../../../../shared/components/forms/CustomMultiSelect";
-import { orderReceivedService, productService, orderModeService, clientService } from "../../../../api/services";
+import { orderReceivedService, orderModeService } from "../../../../api/services";
 import CustomModal from "../../../../shared/components/modals/CustomModel";
-import CustomProductModel from "../../../../shared/components/modals/CustomProductModel";
-import StatusSelect from "../../../../Admin/components/StatusSelect";
-import CustomClientModel from "../../../../shared/components/modals/CustomClientModel";
+import ProductFormModal from "../../../master/pages/Product/ProductFormModal";
+import ClientFormModal from "../../../master/pages/Client/ClientFormModal";
 import ButtonsLayout from "../../../../Admin/layouts/ButtonsLayout";
 import CustomButton from "../../../../shared/components/forms/CustomButton";
 import { useFormSubmit } from "../../../../hooks/useFormSubmit";
-import { useApiCall } from "../../../../Admin/context/ApiCallContext";
 import CustomMonthYearMask from "../../../../shared/components/forms/CustomMonthYearMask";
 import { ConsigneeModal, BatchModal } from "../../components";
 import { BiSolidPencil } from "react-icons/bi";
@@ -74,71 +74,15 @@ import CustomIconButton from "../../../../shared/components/forms/CustomIconButt
 import _ from "../../../../utils/lodashLite";
 import { useTheme } from "../../../../Admin/context/ThemeContext";
 import { useUser } from "../../../../Admin/context/UserContext";
-import { toDisplayDate, toStateDate, getToday, dayInIndia } from "../../../../utils/dateUtils";
+import { toDisplayDate, toStateDate, getToday, dayInIndia, dayPlus } from "../../../../utils/dateUtils";
 import { formatDate } from "../../../../shared/doc/format.js";
 
 /** An order is due its date plus its ETC days: worked out, on the server too, never kept */
-const deliveryDayOf = (date, etc) => {
-  const day = String(date || "").slice(0, 10);
-  const days = Number(etc);
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(day) || !days) return null;
-  return new Date(new Date(`${day}T00:00:00Z`).getTime() + days * 864e5).toISOString().slice(0, 10);
-};
+const deliveryDayOf = (date, etc) => dayPlus(date, etc);
 import { cleanNum } from "../../../../utils/numberUtils";
 import { focusNeighbour } from "../../../../utils/focusMove";
 import DropdownEmpty from "../../../../shared/components/forms/DropdownEmpty";
 import { useConfirm } from "../../../../shared/doc/useConfirm";
-
-const serverUrlForJobCardCheck = import.meta.env.VITE_SERVER_URL;
-
-// Sophisticated product-name normalizer used to detect "same or similar" names:
-//   - lowercases, strips punctuation, expands common abbreviations
-//   - collapses single-letter token runs (e.g. "p k g" -> "pkg")
-//   - exposes a sorted comparable so word-order variations match too
-const normalizeProductName = (value = "") => {
-  const abbreviations = {
-    bx: "box",
-    bxs: "boxes",
-    pkg: "package",
-    pkt: "packet",
-    lbl: "label",
-  };
-
-  const sanitized = String(value || "")
-    .trim()
-    .toLowerCase()
-    .replace(/&/g, " and ")
-    .replace(/[^a-z0-9]+/g, " ")
-    .trim();
-
-  const tokens = sanitized
-    .split(/\s+/)
-    .filter(Boolean)
-    .map((token) => abbreviations[token] || token);
-
-  const collapsedTokens = [];
-  for (let i = 0; i < tokens.length; i += 1) {
-    const token = tokens[i];
-    if (token.length === 1) {
-      let combined = token;
-      let j = i + 1;
-      while (j < tokens.length && tokens[j].length === 1) {
-        combined += tokens[j];
-        j += 1;
-      }
-      collapsedTokens.push(combined);
-      i = j - 1;
-    } else {
-      collapsedTokens.push(token);
-    }
-  }
-
-  return {
-    comparable: collapsedTokens.join(""),
-    display: collapsedTokens.join(" "),
-    sortedComparable: [...collapsedTokens].sort().join(""),
-  };
-};
 
 const normalizeCompleteStatus = (value) => {
   const status = String(value || "").trim().toLowerCase();
@@ -162,8 +106,27 @@ const InlineSearchSelect = React.memo(forwardRef((props, ref) => {
     isInvalid,
     populatedLabel,
     isLoading = false,
+    // Server search as typed (useRemoteSearch's search): resolves with the matching ids; the parent adds the rows found
+    // to `options`, and a row matched on a field not in its label (a code) still shows
+    onSearch,
   } = props;
   const [searchTerm, setSearchTerm] = useState("");
+  const [remoteHits, setRemoteHits] = useState(null);
+  const [searching, setSearching] = useState(false);
+  useEffect(() => {
+    const term = searchTerm.trim();
+    if (!onSearch || term.length < 2) return undefined;
+    let active = true;
+    const t = setTimeout(() => {
+      setSearching(true);
+      Promise.resolve(onSearch(term))
+        .then((ids) => { if (active && Array.isArray(ids)) setRemoteHits({ term, ids: new Set(ids.map(String)) }); })
+        .catch(() => {})
+        .finally(() => { if (active) setSearching(false); });
+    }, 300);
+    return () => { active = false; clearTimeout(t); };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [searchTerm]);
   const [isOpen, setIsOpen] = useState(false);
   const [visibleCount, setVisibleCount] = useState(100);
   const { getStyles } = useTheme();
@@ -194,11 +157,12 @@ const InlineSearchSelect = React.memo(forwardRef((props, ref) => {
   const filteredOptions = useMemo(() => {
     if (!searchTerm || !searchTerm.trim()) return options || [];
     const searchWords = searchTerm.toLowerCase().replace(/\s+/g, " ").trim().split(" ").filter(Boolean);
+    const hits = remoteHits && remoteHits.term === searchTerm.trim() ? remoteHits.ids : null;
     return (options || []).filter((opt) => {
       const labelNorm = String(opt?.label || "").toLowerCase().replace(/\s+/g, " ");
-      return searchWords.every((word) => labelNorm.includes(word));
+      return searchWords.every((word) => labelNorm.includes(word)) || (hits ? hits.has(String(opt.value)) : false);
     });
-  }, [options, searchTerm]);
+  }, [options, searchTerm, remoteHits]);
 
   // Selected item always appears at top; remaining items follow in filtered order
   const displayedOptions = useMemo(() => {
@@ -346,7 +310,7 @@ const InlineSearchSelect = React.memo(forwardRef((props, ref) => {
               ➕ {addNewLabel}
             </MenuItem>
           )}
-          {isLoading ? (
+          {isLoading || searching ? (
             <Flex align="center" justify="center" py={5} px={3} direction="column" gap={2} w="100%">
               <Spinner size="sm" color="#275B9B" thickness="2.5px" speed="0.65s" />
               <Text fontSize="0.75rem" color="gray.500" fontWeight="medium">Loading...</Text>
@@ -430,6 +394,8 @@ const InlineSearchSelect = React.memo(forwardRef((props, ref) => {
               <Spinner size="xs" color="blue.500" mr={2} />
               <Text as="span" fontSize="xs" color="gray.500">Loading...</Text>
             </Box>
+          ) : onSearch && searchTerm.trim().length < 2 ? (
+            <DropdownEmpty>Type 2 or more letters to search</DropdownEmpty>
           ) : (
             <DropdownEmpty />
           )}
@@ -468,7 +434,6 @@ export default function OrderReceivedForm({ id: propId, isReadOnly: isReadOnlyPr
   const sixDaysAgoDate = new Date();
   if (maxDaysBack !== null) sixDaysAgoDate.setDate(sixDaysAgoDate.getDate() - maxDaysBack);
   const sixDaysAgoStr = maxDaysBack !== null ? `${sixDaysAgoDate.getFullYear()}-${String(sixDaysAgoDate.getMonth() + 1).padStart(2, "0")}-${String(sixDaysAgoDate.getDate()).padStart(2, "0")}` : undefined;
-  const { callApi } = useApiCall();
   const { isSuperAdmin, permission } = useUser();
   // Its days to deliver (ETC) change with their own right (owner 2026-11-22: was the Super Admin's only)
   const mayEditEtc = !!isSuperAdmin || (permission || []).includes("orderreceivedreport_etc");
@@ -478,82 +443,33 @@ export default function OrderReceivedForm({ id: propId, isReadOnly: isReadOnlyPr
   const [hasConvertedJobCard, setHasConvertedJobCard] = useState(false);
   const normalizeId = (field) => (field && typeof field === "object" && field._id ? field._id : field);
 
-  // Fetch dropdowns using centralized hook (useCache: false ensures fresh products and master records on create/edit)
+  // Fetch dropdowns using centralized hook (useCache: false ensures fresh master records on create/edit). The products
+  // and clients are searched on the server as typed (useRemoteSearch below), never the whole list
   const { data: dropdowns, loading: dropdownsLoading } = useMultipleDropdowns({
-    rawProducts: { endpoint: "/product", params: { limit: 10000 } },
-    rawClients: { endpoint: "/client", params: { status: "all", limit: 10000 } },
     rawOrderModes: { endpoint: "/order-mode", params: { status: id ? "all" : undefined, limit: 500 } },
     rawCategories: { endpoint: "/category/all", params: { limit: 500 } },
     rawPaperTypes: { endpoint: "/paper-type", params: { limit: 1000 } },
   }, { useCache: false});
   const {
-    rawProducts = [],
-    rawClients = [],
     rawOrderModes = [],
     rawCategories = [],
     rawPaperTypes = [],
   } = dropdowns;
 
   // Track locally added items
-  const [addedProducts, setAddedProducts] = useState([]);
   const [addedOrderModes, setAddedOrderModes] = useState([]);
-  const [addedClients, setAddedClients] = useState([]);
-  const [clientsOverride, setClientsOverride] = useState(null);
   const [isCategoryDisabled, setIsCategoryDisabled] = useState(false);
   const [isClientDisabled, setIsClientDisabled] = useState(false);
   const [isGsmDisabled, setIsGsmDisabled] = useState(false);
-  const [latestCreatedClient, setLatestCreatedClient] = useState(null);
 
-  const refreshClients = async () => {
-    try {
-      const response = await clientService.getAll({ limit: 10000 });
-      if (response?.status === true) {
-        const respData = response?.data?.data?.data || response?.data?.data || response?.data || [];
-        setClientsOverride(Array.isArray(respData) ? respData : []);
-      }
-    } catch (e) {
-      // Silent: fallback to optimistic local insert
-    }
-  };
-
-  // Process products (dedupe and sort)
-  const products = useMemo(() => {
-    const allProducts = [...rawProducts, ...addedProducts];
-    const uniqueProducts = [];
-    const seenProductIds = new Set();
-    allProducts.forEach((prod) => {
-      if (!prod) return;
-      const idKey = String(prod._id || prod.productCode || prod.productName).trim();
-      if (idKey && !seenProductIds.has(idKey)) {
-        seenProductIds.add(idKey);
-        uniqueProducts.push(prod);
-      }
-    });
-    return uniqueProducts.sort((a, b) =>
-      (a?.productName || "").toLowerCase().localeCompare((b?.productName || "").toLowerCase())
-    );
-  }, [rawProducts, addedProducts]);
-
-  // Process clients (dedupe and sort)
-  const clients = useMemo(() => {
-    const baseClients = Array.isArray(clientsOverride)
-      ? clientsOverride
-      : rawClients;
-    const allClients = [...baseClients, ...addedClients];
-    const uniqueClients = [];
-    const seenClientNames = new Set();
-    allClients.forEach((client) => {
-      if (!client) return;
-      const nameLower = (client.clientName || "").toLowerCase().trim();
-      if (nameLower && !seenClientNames.has(nameLower)) {
-        seenClientNames.add(nameLower);
-        uniqueClients.push(client);
-      }
-    });
-    return uniqueClients.sort((a, b) =>
-      (a?.clientName || "").toLowerCase().localeCompare((b?.clientName || "").toLowerCase())
-    );
-  }, [rawClients, addedClients, clientsOverride]);
+  // The products and clients: what a search found, the order's own and one just added (the server searches them as
+  // typed: thousands of each, never loaded whole). The clients as the form read them before (every status)
+  const { found: foundProducts, search: searchProducts, remember: rememberProducts } = useRemoteSearch("/product");
+  const clientParams = useMemo(() => ({ status: "all" }), []);
+  const { found: foundClients, search: searchClients, remember: rememberClients } = useRemoteSearch("/client", clientParams);
+  const byName = (field) => (a, b) => (a?.[field] || "").toLowerCase().localeCompare((b?.[field] || "").toLowerCase());
+  const products = useMemo(() => [...foundProducts].sort(byName("productName")), [foundProducts]);
+  const clients = useMemo(() => [...foundClients].sort(byName("clientName")), [foundClients]);
 
   // Process categories (dedupe and sort) - fully dynamic from API
   const categories = useMemo(() => {
@@ -645,10 +561,9 @@ export default function OrderReceivedForm({ id: propId, isReadOnly: isReadOnlyPr
   const [initialOrderReceived, setInitialOrderReceived] = useState(null);
   const [rateBaseline, setRateBaseline] = useState(null);
   const [gsmBaseline, setGsmBaseline] = useState(null);
+  // A rate or GSM other than the product's is the order's own, from its date: no effective date of its own (it was never kept)
   const [rateChangeReason, setRateChangeReason] = useState("");
-  const [rateEffectiveDate, setRateEffectiveDate] = useState("");
   const [gsmChangeReason, setGsmChangeReason] = useState("");
-  const [gsmEffectiveDate, setGsmEffectiveDate] = useState("");
 
   const [searchParams] = useSearchParams();
   const searchJobType = searchParams.get("jobType");
@@ -660,7 +575,6 @@ export default function OrderReceivedForm({ id: propId, isReadOnly: isReadOnlyPr
   const searchGsm = searchParams.get("gsm");
   const searchGsmBaseline = searchParams.get("gsmBaseline");
   const searchGsmChangeReason = searchParams.get("gsmChangeReason");
-  const searchGsmEffectiveDate = searchParams.get("gsmEffectiveDate");
   const searchArtWorkNumber = searchParams.get("artWorkNumber");
   const searchDate = searchParams.get("date");
   const searchTotalQuantity = searchParams.get("totalQuantity");
@@ -668,8 +582,6 @@ export default function OrderReceivedForm({ id: propId, isReadOnly: isReadOnlyPr
   const searchRate = searchParams.get("rate");
   const searchRateBaseline = searchParams.get("rateBaseline");
   const searchRateChangeReason = searchParams.get("rateChangeReason");
-  const searchRateEffectiveDate = searchParams.get("rateEffectiveDate");
-  const searchJobCardNo = searchParams.get("jobCardNo");
 
   useEffect(() => {
     if (id) return; // Only when creating a new Order Received document
@@ -690,9 +602,7 @@ export default function OrderReceivedForm({ id: propId, isReadOnly: isReadOnlyPr
       }
 
       if (searchRateChangeReason) setRateChangeReason(searchRateChangeReason);
-      if (searchRateEffectiveDate) setRateEffectiveDate(searchRateEffectiveDate);
       if (searchGsmChangeReason) setGsmChangeReason(searchGsmChangeReason);
-      if (searchGsmEffectiveDate) setGsmEffectiveDate(searchGsmEffectiveDate);
 
       setOrderReceived((prev) => ({
         ...prev,
@@ -708,10 +618,24 @@ export default function OrderReceivedForm({ id: propId, isReadOnly: isReadOnlyPr
         ...(searchTotalQuantity ? { totalQuantity: searchTotalQuantity } : {}),
         ...(searchSize ? { sizeInMm: searchSize, size: searchSize } : {}),
         ...(searchRate ? { rate: searchRate } : {}),
-        ...(searchJobCardNo ? { jobCardNo: searchJobCardNo, referenceId: searchJobCardNo } : {}),
       }));
     }
-  }, [id, searchJobType, searchProductId, searchCategoryId, searchClientId, searchPaperTypeId, searchPaperTypeLabel, searchGsm, searchGsmBaseline, searchGsmChangeReason, searchGsmEffectiveDate, searchArtWorkNumber, searchDate, searchTotalQuantity, searchSize, searchRate, searchRateBaseline, searchRateChangeReason, searchRateEffectiveDate, searchJobCardNo]);
+  }, [id, searchJobType, searchProductId, searchCategoryId, searchClientId, searchPaperTypeId, searchPaperTypeLabel, searchGsm, searchGsmBaseline, searchGsmChangeReason, searchArtWorkNumber, searchDate, searchTotalQuantity, searchSize, searchRate, searchRateBaseline, searchRateChangeReason]);
+
+  // The chosen product and client as whole records (an order opened, a repeat job, a product's client): read by id once
+  // when no search brought them (the delivery addresses and the product's client and GSM are read from them)
+  const knownProduct = products.some((p) => String(p._id) === String(normalizeId(orderReceived.product)));
+  const knownClient = clients.some((c) => String(c._id) === String(normalizeId(orderReceived.client)));
+  useEffect(() => {
+    const productId = normalizeId(orderReceived.product);
+    if (!productId || knownProduct) return;
+    apiClient.get(`/product/${productId}`).then((res) => rememberProducts(dataOf(res, {}))).catch(() => {});
+  }, [orderReceived.product, knownProduct]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => {
+    const clientId = normalizeId(orderReceived.client);
+    if (!clientId || knownClient) return;
+    apiClient.get(`/client/${clientId}`).then((res) => rememberClients(dataOf(res, {}))).catch(() => {});
+  }, [orderReceived.client, knownClient]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Sync disabled states for Client Name and GSM based on Product selection and Edit mode
   useEffect(() => {
@@ -759,60 +683,27 @@ export default function OrderReceivedForm({ id: propId, isReadOnly: isReadOnlyPr
     orderReceived.artWork === "repeat" ||
     orderReceived.jobType === "repeat";
 
-  // Determine whether any related Job Sheet has been converted to a Job Card.
-  // Chain: OrderReceived -> SalesOrderBooking -> JobSheetPreparation.artWorkDetails[].sobNo.
+  // A Job Card open on the order locks the form, as the server refuses its edits only then (read from the order's
+  // document flow: a Job Sheet alone, with no Job Card yet, leaves it editable)
   useEffect(() => {
     if (!id || isReadOnlyProp) {
       setHasConvertedJobCard(false);
       return;
     }
     let cancelled = false;
-    const checkJobCardStatus = async () => {
-      try {
-        const sobFilter = encodeURIComponent(
-          JSON.stringify({ orderReceivedId: id })
-        );
-        const sobRes = await callApi({
-          url: `${serverUrlForJobCardCheck}/sales-order-booking?status=1&limit=100&filter=${sobFilter}`,
-          method: "GET",
-          showSuccessToast: false,
-          showErrorToast: false,
-          needsLoader: false,
-        });
+    apiClient.get(`/documents/${id}/trail`)
+      .then((res) => {
         if (cancelled) return;
-        const sobData = sobRes?.data?.data?.data || sobRes?.data?.data || [];
-        const sobNos = (Array.isArray(sobData) ? sobData : [])
-          .map((s) => s?.sobNo)
-          .filter(Boolean);
-        if (sobNos.length === 0) {
-          if (!cancelled) setHasConvertedJobCard(false);
-          return;
-        }
-        const jsFilter = encodeURIComponent(
-          JSON.stringify({
-            jobCardFlag: { $in: ["done", "true", "completed", true] },
-            "artWorkDetails.sobNo": { $in: sobNos },
-          })
-        );
-        const jsRes = await callApi({
-          url: `${serverUrlForJobCardCheck}/job-sheet-preparation?status=1&limit=10&filter=${jsFilter}`,
-          method: "GET",
-          showSuccessToast: false,
-          showErrorToast: false,
-          needsLoader: false,
-        });
-        if (cancelled) return;
-        const jsData = jsRes?.data?.data?.data || jsRes?.data?.data || [];
-        setHasConvertedJobCard(Array.isArray(jsData) && jsData.length > 0);
-      } catch (err) {
+        const flow = res?.data?.flow || [];
+        setHasConvertedJobCard(flow.some((d) => d.docType === "JC" && d.depth > 0 && !["completed", "closed", "cancelled"].includes(d.status)));
+      })
+      .catch(() => {
         if (!cancelled) setHasConvertedJobCard(false);
-      }
-    };
-    checkJobCardStatus();
+      });
     return () => {
       cancelled = true;
     };
-  },[id, isReadOnlyProp, callApi]);
+  }, [id, isReadOnlyProp]);
 
   // Get selected category object
   const selectedCategory = useMemo(() => {
@@ -877,7 +768,6 @@ export default function OrderReceivedForm({ id: propId, isReadOnly: isReadOnlyPr
   const [isProductOpen, setIsProductOpen] = useState(false);
   const [isClientOpen, setIsClientOpen] = useState(false);
   const [isOrderModeOpen, setIsOrderModeOpen] = useState(false);
-  const [isCategoryOpen, setIsCategoryOpen] = useState(false);
   const [isConsigneeModalOpen, setIsConsigneeModalOpen] = useState(false);
   const [isBatchModalOpen, setIsBatchModalOpen] = useState(false);
   const [isBatchModeModalOpen, setIsBatchModeModalOpen] = useState(false);
@@ -1043,7 +933,7 @@ export default function OrderReceivedForm({ id: propId, isReadOnly: isReadOnlyPr
       if (orderReceived.date.includes("/")) {
         newErrors.date = "Please enter a valid date (DD/MM/YYYY).";
       } else {
-        const [y, m, d] = orderReceived.date.split("-").map(Number);
+        const [, m, d] = orderReceived.date.split("-").map(Number);
         if (m < 1 || m > 12) {
           newErrors.date = "Month must be between 01 and 12.";
         } else if (d < 1 || d > 31) {
@@ -1064,7 +954,8 @@ export default function OrderReceivedForm({ id: propId, isReadOnly: isReadOnlyPr
             if (sixDaysAgoStart) sixDaysAgoStart.setHours(0, 0, 0, 0);
             if (dateObj > todayEnd) {
               newErrors.date = "Future dates are not allowed.";
-            } else if (sixDaysAgoStart && dateObj < sixDaysAgoStart) {
+            } else if (!id && sixDaysAgoStart && dateObj < sixDaysAgoStart) {
+              // A new order's limit only, as the server: an older order is still edited
               newErrors.date = `Order Date must be within the last ${maxDaysBack} days from the current date.`;
             }
           }
@@ -1091,7 +982,7 @@ export default function OrderReceivedForm({ id: propId, isReadOnly: isReadOnlyPr
       if (orderReceived.poDate.includes("/")) {
         newErrors.poDate = "Please enter a valid date (DD/MM/YYYY).";
       } else {
-        const [y, m, d] = orderReceived.poDate.split("-").map(Number);
+        const [, m, d] = orderReceived.poDate.split("-").map(Number);
         if (m < 1 || m > 12) {
           newErrors.poDate = "Month must be between 01 and 12.";
         } else if (d < 1 || d > 31) {
@@ -1112,7 +1003,8 @@ export default function OrderReceivedForm({ id: propId, isReadOnly: isReadOnlyPr
             newErrors.poDate = "PO Date cannot be after the Order Date.";
           } else {
             // The same whole-day comparison for the months-back limit (threeMonthsAgoStr: that many months back, in the company's calendar; the setting orders.po_max_months_back)
-            if (threeMonthsAgoStr && orderReceived.poDate < threeMonthsAgoStr) {
+            // A new order's only, as the server
+            if (!id && threeMonthsAgoStr && orderReceived.poDate < threeMonthsAgoStr) {
               newErrors.poDate = `PO Date cannot be older than ${poMonthsBack} months.`;
             }
           }
@@ -1166,10 +1058,10 @@ export default function OrderReceivedForm({ id: propId, isReadOnly: isReadOnlyPr
       }
     }
 
-    // extraNotes - Max: 500, Alphanumeric with spaces
+    // extraNotes - Max: 2000, as the server keeps them
     if (orderReceived.extraNotes) {
-      if (orderReceived.extraNotes.length > 500) {
-        newErrors.extraNotes = "Extra Notes must not exceed 500 characters.";
+      if (orderReceived.extraNotes.length > 2000) {
+        newErrors.extraNotes = "Extra Notes must not exceed 2000 characters.";
       }
     }
     if (!orderReceived.deliveryAt)
@@ -1211,8 +1103,8 @@ export default function OrderReceivedForm({ id: propId, isReadOnly: isReadOnlyPr
         // Batch name
         if (!batch.batchName && !isManual) {
           err.batchName = "Batch Name is required.";
-        } else if (batch.batchName && batch.batchName.length > 15) {
-          err.batchName = "Max 15 characters.";
+        } else if (batch.batchName && batch.batchName.length > 40) {
+          err.batchName = "Max 40 characters.";
         } else if (hasBatchName) {
           const currentName = batch.batchName.trim().toLowerCase();
           const isDuplicate = orderReceived.batches.some(
@@ -1261,8 +1153,8 @@ export default function OrderReceivedForm({ id: propId, isReadOnly: isReadOnlyPr
             err.expDate = "Invalid format (MM/YYYY).";
           } else {
             const mfg = parseMonthYear(batch.mfgDate);
-            if (mfg && exp <= mfg) {
-              err.expDate = "Exp Date must be after Mfg Date.";
+            if (mfg && exp < mfg) {
+              err.expDate = "Exp date cannot be before MFG date.";
             }
           }
         }
@@ -1294,8 +1186,8 @@ export default function OrderReceivedForm({ id: propId, isReadOnly: isReadOnlyPr
       // Manual Mode: Conditional validations
       let err = {};
       if (hasBatchName) {
-        if (batch.batchName.length > 15) {
-          err.batchName = "Max 15 characters.";
+        if (batch.batchName.length > 40) {
+          err.batchName = "Max 40 characters.";
         } else {
           const currentName = batch.batchName.trim().toLowerCase();
           const isDuplicate = currentBatches.some(
@@ -1347,8 +1239,8 @@ export default function OrderReceivedForm({ id: propId, isReadOnly: isReadOnlyPr
               err.expDate = "Invalid format (MM/YYYY).";
             } else {
               const mfg = parseMonthYear(batch.mfgDate);
-              if (mfg && exp <= mfg) {
-                err.expDate = "Exp Date must be after Mfg Date.";
+              if (mfg && exp < mfg) {
+                err.expDate = "Exp date cannot be before MFG date.";
               }
             }
           }
@@ -1362,8 +1254,8 @@ export default function OrderReceivedForm({ id: propId, isReadOnly: isReadOnlyPr
 
       if (name === "batchName") {
         if (value) {
-          if (value.length > 15) {
-            err.batchName = "Max 15 characters.";
+          if (value.length > 40) {
+            err.batchName = "Max 40 characters.";
           } else {
             const currentName = value.trim().toLowerCase();
             const isDuplicate = currentBatches.some(
@@ -1422,8 +1314,8 @@ export default function OrderReceivedForm({ id: propId, isReadOnly: isReadOnlyPr
             err.expDate = "Invalid format (MM/YYYY).";
           } else {
             const mfg = parseMonthYear(batch.mfgDate);
-            if (mfg && exp <= mfg) {
-              err.expDate = "Exp Date must be after Mfg Date.";
+            if (mfg && exp < mfg) {
+              err.expDate = "Exp date cannot be before MFG date.";
             } else {
               delete err.expDate;
             }
@@ -1480,6 +1372,8 @@ export default function OrderReceivedForm({ id: propId, isReadOnly: isReadOnlyPr
       // remains editable so the user can flip pending <-> complete.
       if (isLimitedEdit) {
         const limitedPayload = {
+          // Its version: two people changing it at once are told, not overwritten
+          __v: data.__v,
           totalQuantity: data.totalQuantity === "" || data.totalQuantity === null || data.totalQuantity === undefined ? null : Number(data.totalQuantity),
           isBatchRequired: data.isBatchRequired,
           batchCreationMode: data.batchCreationMode,
@@ -1563,17 +1457,11 @@ export default function OrderReceivedForm({ id: propId, isReadOnly: isReadOnlyPr
       if (rateChangeReason) {
         payload.rateChangeReason = rateChangeReason;
       }
-      if (rateEffectiveDate) {
-        payload.rateEffectiveDate = rateEffectiveDate;
-      }
       if (gsmBaseline !== null && gsmBaseline !== undefined && gsmBaseline !== "") {
         payload.gsmBaseline = Number(gsmBaseline);
       }
       if (gsmChangeReason) {
         payload.gsmChangeReason = gsmChangeReason;
-      }
-      if (gsmEffectiveDate) {
-        payload.gsmEffectiveDate = gsmEffectiveDate;
       }
 
       if (!payload.artWorkNumber || payload.artWorkNumber === "") {
@@ -1787,10 +1675,10 @@ export default function OrderReceivedForm({ id: propId, isReadOnly: isReadOnlyPr
             <FormControl isRequired isInvalid={errors.products}>
               <CustomFormLabel>Products</CustomFormLabel>
               <InlineSearchSelect
-                isLoading={dropdownsLoading}
                 ref={productsRef}
                 placeholder="Select Product"
                 options={productOptions}
+                onSearch={searchProducts}
                 value={orderReceived.product || ""}
                 populatedLabel={orderReceived.productLabel || ""}
                 onChange={(selectedValue) => {
@@ -1845,12 +1733,12 @@ export default function OrderReceivedForm({ id: propId, isReadOnly: isReadOnlyPr
             <FormControl isRequired isInvalid={errors.client}>
               <CustomFormLabel>Client Name</CustomFormLabel>
               <InlineSearchSelect
-                isLoading={dropdownsLoading}
                 ref={clientsRef}
                 placeholder="Select Client Name"
                 value={orderReceived.client || ""}
                 populatedLabel={orderReceived.clientLabel || ""}
                 options={clientOptions}
+                onSearch={searchClients}
                 onChange={(value) => {
                   setIsClientDisabled(false);
                   setOrderReceived({
@@ -2082,7 +1970,7 @@ export default function OrderReceivedForm({ id: propId, isReadOnly: isReadOnlyPr
                   if (Number(raw) > 0) {
                     setErrors((prev) => {
                       const updatedBatchErrors = (prev.batchErrors || []).map((err) => {
-                        const { qty, ...rest } = err;
+                        const { qty: _qty, ...rest } = err;
                         return rest;
                       });
                       return {
@@ -2479,7 +2367,7 @@ export default function OrderReceivedForm({ id: propId, isReadOnly: isReadOnlyPr
                     extraNotes: e.target.value,
                   });
                 }}
-                maxLength={500}
+                maxLength={2000}
                 style={{ height: "1.5rem", fontSize: "0.75rem" }}
                 isReadOnly={isReadOnly}
               />
@@ -2532,9 +2420,10 @@ export default function OrderReceivedForm({ id: propId, isReadOnly: isReadOnlyPr
 
             {id && (
               <FormControl>
-                <CustomFormLabel>Comment</CustomFormLabel>
+                {/* Kept as the reason of this change, in the order's history (not a field of the order) */}
+                <CustomFormLabel>Comment on this change</CustomFormLabel>
                 <CustomInput
-                  placeholder="Enter comment"
+                  placeholder="Why is it changed? Kept in its history"
                   as={"textarea"}
                   value={orderReceived.comment || ""}
                   onChange={(e) => {
@@ -2543,7 +2432,7 @@ export default function OrderReceivedForm({ id: propId, isReadOnly: isReadOnlyPr
                       comment: e.target.value,
                     });
                   }}
-                  maxLength={1000}
+                  maxLength={500}
                   style={{ height: "3rem", fontSize: "0.75rem" }}
                   isReadOnly={isReadOnly}
                 />
@@ -2552,18 +2441,14 @@ export default function OrderReceivedForm({ id: propId, isReadOnly: isReadOnlyPr
             {id && (
               <FormControl>
                 <CustomFormLabel>Order Status</CustomFormLabel>
-                <CustomSelect
-                  value={orderReceived.orderReceivedStatus || ""}
-                  onChange={(e) => {
-                    const value = e.target.value;
-                    setOrderReceived((prev) => ({ ...prev, orderReceivedStatus: value }));
-                  }}
-                  // Changeable while the order is open (pending <-> complete); a viewed or already complete order is locked
-                  isReadOnly={isQuantityFieldReadOnly || isCompleteStatus(initialOrderReceived?.orderReceivedStatus)}
-                >
+                {/* Shown only: the Order's page completes it (Complete order), where a credit limit or lead time is answered */}
+                <CustomSelect value={orderReceived.orderReceivedStatus || ""} onChange={() => {}} isReadOnly>
                   <option value="pending">Pending</option>
                   <option value="complete">Complete</option>
                 </CustomSelect>
+                {!isCompleteStatus(initialOrderReceived?.orderReceivedStatus) && (
+                  <Text fontSize="xs" color="gray.500" mt={1}>Save, then complete it on the order's page</Text>
+                )}
               </FormControl>
             )}
             {id && (
@@ -2753,15 +2638,11 @@ export default function OrderReceivedForm({ id: propId, isReadOnly: isReadOnlyPr
           )}
         </ButtonsLayout>
       </FormLayout >
-      <CustomProductModel
+      {/* The Master > Product form itself (its own client list and Add New Client) */}
+      <ProductFormModal
         isOpen={isProductOpen}
         onClose={() => setIsProductOpen(false)}
         finalFocusRef={productsRef}
-        categories={categories}
-        clients={clients}
-        existingProducts={products}
-        onAddNewClient={() => setIsClientOpen(true)}
-        latestCreatedClient={latestCreatedClient}
         defaultClientId={orderReceived.client}
         onSuccess={(newProduct, selectedClientId) => {
           const productId = normalizeId(newProduct?._id);
@@ -2771,21 +2652,12 @@ export default function OrderReceivedForm({ id: propId, isReadOnly: isReadOnlyPr
           const productCategory = newProduct?.category ? normalizeId(newProduct.category) : "";
 
           const matchedClient = clients.find((c) => String(c._id) === String(selectedClientId));
-          const clientName = matchedClient ? matchedClient.clientName : "";
+          const clientName = matchedClient?.clientName || newProduct?.client?.clientName || "";
+          // A client added inside the product popup is read by id once it is the order's (the effect above)
 
           if (!productId || !productName) return;
 
-          const productForList = { ...newProduct, _id: productId, productName, productCode };
-
-          setAddedProducts((prev) => {
-            const isDuplicate = prev.some(
-              (p) =>
-                String(normalizeId(p._id)) === String(productId) ||
-                p.productName?.toLowerCase().trim() === productName.toLowerCase()
-            );
-            if (isDuplicate) return prev;
-            return [...prev, productForList];
-          });
+          rememberProducts({ ...newProduct, _id: productId, productName, productCode });
 
           setIsCategoryDisabled(true);
           setIsClientDisabled(true);
@@ -2813,19 +2685,13 @@ export default function OrderReceivedForm({ id: propId, isReadOnly: isReadOnlyPr
         }}
       />
 
-      <CustomClientModel
+      <ClientFormModal
         isOpen={isClientOpen}
         onClose={() => setIsClientOpen(false)}
         finalFocusRef={clientsRef}
         onSuccess={async (createdClient) => {
           if (createdClient && createdClient._id) {
-            await refreshClients();
-            setLatestCreatedClient(createdClient);
-
-            setAddedClients((prev) => {
-              const exists = prev.some((c) => String(c?._id) === String(createdClient._id));
-              return exists ? prev : [...prev, createdClient];
-            });
+            rememberClients(createdClient);
             setOrderReceived((prev) => ({
               ...prev,
               client: createdClient._id,
@@ -2862,11 +2728,9 @@ export default function OrderReceivedForm({ id: propId, isReadOnly: isReadOnlyPr
               const newOrderMode = response.data.data;
               setAddedOrderModes((prev) => [...prev, newOrderMode]);
               setIsOrderModeOpen(false);
-            } else {
-              // Silently handled
             }
           } catch (error) {
-            // Silently handled
+            showError("Order mode not added", error?.response?.data?.message || error?.message || "Please try again");
           }
         }}
         modelName="Order Mode"
@@ -2951,7 +2815,7 @@ export default function OrderReceivedForm({ id: propId, isReadOnly: isReadOnlyPr
           // Clear batch errors once confirmed
           if (errors.noOfBatches || errors.batchErrors) {
             setErrors((prev) => {
-              const { noOfBatches, batchErrors, ...rest } = prev;
+              const { noOfBatches: _count, batchErrors: _rows, ...rest } = prev;
               return rest;
             });
           }
@@ -3002,7 +2866,7 @@ export default function OrderReceivedForm({ id: propId, isReadOnly: isReadOnlyPr
                     batches: [],
                   }));
                   setErrors((prev) => {
-                    const { noOfBatches, batchErrors, ...rest } = prev;
+                    const { noOfBatches: _count, batchErrors: _rows, ...rest } = prev;
                     return rest;
                   });
                   setIsBatchDisableConfirmOpen(false);

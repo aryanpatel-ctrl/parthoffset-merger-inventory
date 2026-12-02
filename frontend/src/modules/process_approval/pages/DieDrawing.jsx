@@ -7,7 +7,6 @@ import ListingLayout from "../../../Admin/layouts/ListingLayout";
 import { Helmet } from "react-helmet";
 import { formatDateForDisplay as formatDate } from "../../../utils/dateHelpers";
 
-const serverUrl = import.meta.env.VITE_SERVER_URL;
 import DieDrawingForm from "./DieDrawingUpdateForm";
 import { getSobIdDisplayForDieDrawing } from "../../../utils/dataUtils";
 
@@ -164,10 +163,10 @@ export default function DieDrawing() {
                         }
                     },
                 ]}
-                url={`${serverUrl}/die-drawing?join=jobCardNo`}
+                url="/die-drawing?join=jobCardNo"
                 updateurl={"/die-drawing/update"}
                 createurl={"/die-drawing/create"}
-                deleteurl={statusTab === 'pending' ? `${serverUrl}/die-drawing/cancel-pending` : `${serverUrl}/die-drawing`}
+                deleteurl={statusTab === 'pending' ? "/die-drawing/cancel-pending" : "/die-drawing"}
                 deleteMessage={statusTab === 'pending' ? "Cancel this pending die drawing job?" : "Deleting this die drawing record may affect related records. Proceed?"}
                 selectedRows={selectedRows}
                 setSelectedRows={setSelectedRows}

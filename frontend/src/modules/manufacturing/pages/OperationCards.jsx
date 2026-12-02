@@ -3,20 +3,12 @@ import { Helmet } from "react-helmet";
 import { Text } from "@chakra-ui/react";
 import ListingLayout from "../../../Admin/layouts/ListingLayout";
 import { usePermission } from "../../../hooks/usePermission";
-import { formatNumber } from "../../../shared/doc/format.js";
-import { StatusBadge, StatusTabs } from "../components/JobSheetParts";
-
-const serverUrl = import.meta.env.VITE_SERVER_URL;
+import { formatDateTime, formatNumber } from "../../../shared/doc/format.js";
+import { StatusBadge, StatusTabs, registryTabs } from "../components/JobSheetParts";
 
 /** One tab per status (owner 2026-11-17: the tabs an Operation Card needs, no status dropdown), in the order of the work */
-const TABS = {
-  all: { label: "All", color: "#275B9B", statuses: ["open", "work_in_progress", "on_hold", "completed"] },
-  open: { label: "Open", color: "#EE9D01", statuses: ["open"] },
-  work_in_progress: { label: "In progress", color: "#805AD5", statuses: ["work_in_progress"] },
-  on_hold: { label: "On hold", color: "#D69E2E", statuses: ["on_hold"] },
-  completed: { label: "Completed", color: "#1BC5BD", statuses: ["completed"] },
-  cancelled: { label: "Cancelled", color: "#4A5568", statuses: ["cancelled"] },
-};
+// Each status in the words and colour of the card page's pill (statusRegistry "operationCard"); All leaves cancelled out
+const TABS = registryTabs("operationCard", ["open", "work_in_progress", "on_hold", "completed", "cancelled"], ["open", "work_in_progress", "on_hold", "completed"]);
 /** Nothing is left to do on a cancelled card: its row is only viewed. A completed one may still have its last entry
  * reversed, a check or downtime made from it, or (a rework card) its reworked pieces received, as on its own page */
 const DONE = ["cancelled"];
@@ -37,7 +29,7 @@ export default function OperationCards() {
     <>
       <Helmet><title>Operation Cards | Parthoffset</title></Helmet>
       <ListingLayout
-        url={`${serverUrl}/operation-cards`}
+        url="/operation-cards"
         viewurl="/manufacturing/operation-cards"
         updateurl="/manufacturing/operation-cards/edit"
         searchFields={["number"]}
@@ -53,6 +45,9 @@ export default function OperationCards() {
           { name: "Step", value: "seq", sortValue: null, render: (r) => String(r.seq) },
           { name: "Operation", value: "label", sortValue: null, render: (r) => <Text as="span" noOfLines={1} maxW="14rem">{r.label}</Text> },
           { name: "Workstation", value: "machineName", sortValue: "machine", render: (r) => r.machineName || "-" },
+          // ERPNext's Job Card: Expected Start Date and Expected End Date (the card's booking on its workstation)
+          { name: "Expected Start", value: "plannedStart", sortValue: "plannedStart", render: (r) => (r.plannedStart ? formatDateTime(r.plannedStart) : "-") },
+          { name: "Expected End", value: "plannedEnd", sortValue: "plannedEnd", render: (r) => (r.plannedEnd ? formatDateTime(r.plannedEnd) : "-") },
           { name: "For quantity", value: "plannedIn", sortValue: null, render: (r) => `${formatNumber(r.plannedIn)} ${r.unitIn}` },
           { name: "Good", value: "good", sortValue: null, render: (r) => (r.good ? formatNumber(r.good) : "-") },
           { name: "Waste", value: "waste", sortValue: null, render: (r) => (r.waste ? formatNumber(r.waste) : "-") },

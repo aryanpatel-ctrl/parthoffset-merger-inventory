@@ -56,7 +56,6 @@ const grnNotice = (grn, { canUpdate }) => {
     return { color: "red", text: `Cancelled${grn.updatedAt ? ` on ${formatDate(grn.updatedAt)}` : ""}${reason ? `: ${reason}` : ""}. Nothing from this receipt is in stock.` };
   }
   if (s === "draft") {
-    if (grn.qualityCheckRequired === false) return { color: "blue", text: canUpdate ? "Draft; no inspection is needed for this receipt. Check the lines, then send it to Quality Check, where QC is skipped and it is posted to stock." : "Draft, waiting to be sent to Quality Check (no inspection needed)." };
     return { color: "blue", text: canUpdate ? "Draft. Check the received quantities, then send it to Quality Check." : "Draft, waiting to be sent to Quality Check." };
   }
   const openQc = { label: "Open QC", to: `${QC_BASE}/${grn._id}` };
@@ -185,7 +184,6 @@ export default function GoodsReceiptNoteDoc() {
     ],
     [
       { name: "receivingWarehouse", label: "Receiving warehouse", value: warehouse ? warehouse.fullName || warehouse.locationCode : "" },
-      { name: "qualityCheckRequired", label: "Quality check", value: grn.qualityCheckRequired === false ? "Not required" : "Required" },
       { name: "amendedFrom", label: "Amended from", hideEmpty: true, display: amendedFrom ? link(docUrlOf("grn", amendedFrom.id), amendedFrom.number) : null },
     ],
     [
@@ -302,9 +300,6 @@ export default function GoodsReceiptNoteDoc() {
         <Flex justify="space-between" align="flex-start" gap={3} wrap="wrap">
           <Box>
             <Text fontSize="sm" color="fg.default">{sentLine}</Text>
-            <Text fontSize="xs" color="fg.subtle" mt={1}>
-              Inspection required: {grn.qualityCheckRequired === false ? "No (QC is skipped; everything received is accepted)" : "Yes"}
-            </Text>
           </Box>
           <Button as={RouterLink} to={`${QC_BASE}/${id}`} size="sm" variant="secondary">Open Quality Check</Button>
         </Flex>

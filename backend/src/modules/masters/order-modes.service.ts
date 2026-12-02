@@ -1,6 +1,6 @@
 import { Injectable } from '@nestjs/common';
 import { likeText } from '../../common/like';
-import { and, asc, eq, ilike, ne, sql } from 'drizzle-orm';
+import { and, asc, eq, ilike, inArray, ne, sql } from 'drizzle-orm';
 import { paged, parsePaging } from '../../common/paging';
 import { AuditService } from '../../core/audit/audit.service';
 import { diff } from '../../core/audit/diff';
@@ -69,6 +69,14 @@ export class OrderModesService {
     const [row] = await ctx.tx.select().from(orderModes).where(eq(orderModes.id, id)).limit(1);
     if (!row) throw new DomainError('Order mode not found', 404);
     return { id: row.id, name: row.name, status: row.status, createdAt: row.createdAt, updatedAt: row.updatedAt };
+  }
+
+  /** Several order modes by id, in one read (one that is gone is left out) */
+  async getMany(ctx: Ctx, ids: string[]) {
+    const unique = [...new Set(ids)];
+    if (!unique.length) return [];
+    const rows = await ctx.tx.select().from(orderModes).where(inArray(orderModes.id, unique));
+    return rows.map((row) => ({ id: row.id, name: row.name, status: row.status, createdAt: row.createdAt, updatedAt: row.updatedAt }));
   }
 
   async list(ctx: Ctx, query: { q?: string; status?: string; page?: string; limit?: string }) {

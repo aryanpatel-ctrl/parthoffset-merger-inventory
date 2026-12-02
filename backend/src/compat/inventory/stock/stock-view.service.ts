@@ -12,6 +12,8 @@ import { LotKey, lotIdOf, lotIdSql } from './lot-id';
 import { Holder, ItemFacts, lotStateOf, round3, shareReservations, ViewLot } from './old-stock';
 
 type Scope = DataScope;
+/** An item's reservation at a plant: reserved, free and the MRs holding it */
+type Allocation = { reserved: number; free: number; holders: Holder[] };
 const uniq = <T>(list: T[]) => [...new Set(list)];
 const d = (v: unknown) => (v ? new Date(String(v)) : null);
 
@@ -39,13 +41,22 @@ export class StockViewService {
   }
 
   /** The lots with stock (quality-inspection stock too when asked), with each item's reservation shared over them */
-  async lots(ctx: Ctx, scope: Scope, f: { itemIds?: string[]; storageLocationId?: string; includeQc?: boolean } = {}) {
-    if (f.itemIds && !f.itemIds.length) return { lots: [] as ViewLot[], allocations: new Map<string, { reserved: number; free: number; holders: Holder[] }>() };
+  async lots(ctx: Ctx, scope: Scope, f: { itemIds?: string[]; storageLocationId?: string; includeQc?: boolean } = {}): Promise<{ lots: ViewLot[]; allocations: Map<string, Allocation> }> {
+    if (f.itemIds && !f.itemIds.length) return { lots: [] as ViewLot[], allocations: new Map<string, Allocation>() };
+    // One bin's lots: the holds shared over every lot of their items first (as the whole Stock Balance shares them), then
+    // that bin's kept; sharing over the bin alone would put the plant's whole hold on it
+    if (f.storageLocationId) {
+      const here = await this.ledger.balances(ctx, { itemIds: f.itemIds, storageLocationId: f.storageLocationId, scopes: scope, freeOnly: true });
+      const all = await this.lots(ctx, scope, { itemIds: uniq(here.map((r) => r.itemId)), includeQc: f.includeQc });
+      // (a group of racks and bins: the lots in every bin under it)
+      const places = new Set(here.map((r) => r.storageLocationId));
+      return { lots: all.lots.filter((l) => places.has(l.storageLocationId)), allocations: all.allocations };
+    }
     // The current screens know free stock only: a job's, a supplier's or an order's special stock is not theirs to show
     const rows = await this.ledger.balances(ctx, { itemIds: f.itemIds, storageLocationId: f.storageLocationId, scopes: scope, freeOnly: true });
     const itemIds = uniq(rows.map((r) => r.itemId));
     const locIds = uniq(rows.map((r) => r.storageLocationId));
-    if (!rows.length) return { lots: [] as ViewLot[], allocations: new Map() };
+    if (!rows.length) return { lots: [] as ViewLot[], allocations: new Map<string, Allocation>() };
     const [itemInfo, locInfo, dates, minimums] = await Promise.all([
       ctx.tx.select({ id: items.id, itemType: items.itemType, stockSection: items.stockSection }).from(items).where(inArray(items.id, itemIds)),
       ctx.tx.select({ id: storageLocations.id, code: storageLocations.code, kind: storageLocations.kind, plantName: plants.name }).from(storageLocations)
@@ -77,10 +88,18 @@ export class StockViewService {
 
   /** Each item's reservation at each plant (key item|plant): reserved, free and the MRs holding it */
   async allocations(ctx: Ctx, itemIds: string[], plantIds: string[]) {
-    const out = new Map<string, { reserved: number; free: number; holders: Holder[] }>();
+    const out = new Map<string, Allocation>();
     if (!itemIds.length || !plantIds.length) return out;
-    for (const [key, a] of await this.reservations.allocations(ctx, itemIds, plantIds)) {
-      const holders = a.demands.map((dm) => ({ mrId: dm.mrId, requisitionNo: dm.number, lineId: dm.lineId, reserved: round3(a.reserved.get(dm.lineId) ?? 0) })).filter((h) => h.reserved > 0);
+    const all = await this.reservations.allocations(ctx, itemIds, plantIds);
+    // Each holding MR's job (its Job Card), named next to the MR
+    const mrIds = uniq([...all.values()].flatMap((a) => a.demands.filter((dm) => (a.reserved.get(dm.lineId) ?? 0) > 0).map((dm) => dm.mrId)));
+    const jobs = mrIds.length ? (await ctx.tx.execute<{ id: string; job_id: string | null; job_no: string | null }>(sql`
+      select m.id, m.job_doc_id as job_id, d.number as job_no from material_requisitions m left join documents d on d.id = m.job_doc_id where m.id in ${mrIds}`)).rows : [];
+    const jobOf = new Map(jobs.map((j) => [j.id, j]));
+    for (const [key, a] of all) {
+      const holders = a.demands.map((dm) => ({
+        mrId: dm.mrId, requisitionNo: dm.number, lineId: dm.lineId, reserved: round3(a.reserved.get(dm.lineId) ?? 0), jobCardId: jobOf.get(dm.mrId)?.job_id ?? null, jobCardNo: jobOf.get(dm.mrId)?.job_no ?? null,
+      })).filter((h) => h.reserved > 0);
       out.set(key, { reserved: round3(holders.reduce((t, h) => t + h.reserved, 0)), free: round3(a.free), holders });
     }
     return out;
@@ -184,15 +203,22 @@ export class StockViewService {
   /** Where each held lot's stock came from: its last inflow (when, the document, the movement, the source lot's batch) */
   async lastInflows(ctx: Ctx, lots: LotKey[]) {
     const out = new Map<string, Record<string, string | null>>();
-    for (const l of lots) {
-      const res = await ctx.tx.execute<Record<string, string | null>>(sql`
+    if (!lots.length) return out;
+    // Every lot in one query (a lateral look-up each), not one query per lot
+    const keys = sql.join(lots.map((l) => sql`(${l.storageLocationId}::uuid, ${l.itemId}::uuid, ${l.batch}::text, ${l.stockType}::text)`), sql`, `);
+    const res = await ctx.tx.execute<Record<string, string | null>>(sql`
+      select k.loc as key_location, k.item as key_item, k.batch as key_batch, k.st as key_stock_type, x.*
+      from (values ${keys}) as k(loc, item, batch, st)
+      cross join lateral (
         select m.moment, m.movement_type, md.reason, rd.id as ref_id, rd.doc_type as ref_type, rd.number as ref_number, d.number as matdoc_number,
-               (select x.batch from stock_movements x where x.material_doc_id = m.material_doc_id and x.item_id = m.item_id and x.quantity < 0 order by abs(x.line_no - m.line_no) limit 1) as source_batch
+               (select y.batch from stock_movements y where y.material_doc_id = m.material_doc_id and y.item_id = m.item_id and y.quantity < 0 order by abs(y.line_no - m.line_no) limit 1) as source_batch
         from stock_movements m join material_documents md on md.id = m.material_doc_id join documents d on d.id = md.id
         left join documents rd on rd.id = md.reference_doc_id
-        where m.storage_location_id = ${l.storageLocationId} and m.item_id = ${l.itemId} and m.batch = ${l.batch} and m.stock_type = ${l.stockType} and m.special_stock = '' and m.quantity > 0
-        order by m.moment desc, m.created_at desc limit 1`);
-      if (res.rows[0]) out.set(lotIdOf(l), res.rows[0]);
+        where m.storage_location_id = k.loc and m.item_id = k.item and m.batch = k.batch and m.stock_type = k.st and m.special_stock = '' and m.quantity > 0
+        order by m.moment desc, m.created_at desc limit 1
+      ) x`);
+    for (const r of res.rows) {
+      out.set(lotIdOf({ storageLocationId: String(r.key_location), itemId: String(r.key_item), batch: String(r.key_batch ?? ''), stockType: String(r.key_stock_type) }), r);
     }
     return out;
   }

@@ -64,7 +64,10 @@ export class ManufacturingBaselineService {
 
     const haveStandards = new Set((await ctx.tx.select({ operation: operationStandards.operation }).from(operationStandards)
       .where(and(isNull(operationStandards.plantId), eq(operationStandards.status, 1)))).map((r) => r.operation));
-    for (const operation of OPERATION_KIND_LIST) {
+    // Only the built-in processes on the list: one taken off (Gang separation since 2026-12-02, or the factory's own
+    // choice) is not used for new work, so it takes no estimate (it was refused here before)
+    const onList = new Set((await this.opTypes.catalogue(ctx)).codes({ activeOnly: true }));
+    for (const operation of OPERATION_KIND_LIST.filter((o) => onList.has(o))) {
       const label = OPERATION_KINDS[operation].label;
       if (haveStandards.has(operation)) {
         report.standards.kept.push(label);
@@ -130,7 +133,7 @@ export class ManufacturingBaselineService {
         report.kept.push(area.name);
         continue;
       }
-      await this.machinesSvc.create(ctx, { name: area.name, machineType: WORK_AREA_TYPE, placeKind: 'work_area', operationKinds: missing, plantId });
+      await this.machinesSvc.create(ctx, { name: area.name, machineType: WORK_AREA_TYPE, placeKind: 'work_area', operationKinds: missing, plantId }, { platformType: true });
       report.added.push(area.name);
     }
   }

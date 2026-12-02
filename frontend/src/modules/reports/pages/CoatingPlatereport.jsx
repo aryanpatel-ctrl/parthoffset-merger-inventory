@@ -2,7 +2,7 @@ import { useEffect, useState, useRef } from "react";
 import { useUser } from "../../../Admin/context/UserContext";
 import { Helmet } from "react-helmet";
 import ListingLayout from "../../../Admin/layouts/ListingLayout";
-import { wrapColumnsForReport } from "../reportHelpers";
+import { wrapColumnsForReport, useReportDownload } from "../reportHelpers";
 import {
   Box,
   Button,
@@ -23,8 +23,6 @@ import CustomInput from "../../../shared/components/forms/CustomInput";
 import { toDisplayDate, toStateDate, getToday } from "../../../utils/dateUtils";
 import { useMultipleDropdowns } from "../../../hooks/useDropdownData";
 import { formatDateForDisplay as formatDate } from "../../../utils/dateHelpers";
-
-const serverUrl = import.meta.env.VITE_SERVER_URL;
 
 const getTotalCoatingPlateCount = (row) => {
   const hasSavedPlateCount =
@@ -147,6 +145,7 @@ export default function CoatingPlatereport() {
     setReload((prev) => prev + 1);
   };
 
+  const downloadReport = useReportDownload();
   const handleDownload = async () => {
     if (!validateDates()) return;
     try {
@@ -155,39 +154,9 @@ export default function CoatingPlatereport() {
       if (toDate) queryParams.append("toDate", toDate);
       if (statusTab) queryParams.append("status", statusTab);
 
-      const token = localStorage.getItem("admin_accessToken");
-      if (!token) {
-        alert("You are not logged in. Please log in again.");
-        return;
-      }
-
-      const response = await fetch(
-        `${serverUrl}/report-coating-plate/coating-plate?${queryParams.toString()}`,
-        {
-          method: "GET",
-          headers: {
-            Authorization: `Bearer ${token}`,
-          },
-        }
-      );
-
-
-
-      if (!response.ok) {
-        throw new Error("Failed to download report");
-      }
-
-      const blob = await response.blob();
-      const url = window.URL.createObjectURL(blob);
-      const a = document.createElement("a");
-      a.href = url;
-      a.download = "CoatingPlateReport.xlsx";
-      document.body.appendChild(a);
-      a.click();
-      a.remove();
+      await downloadReport(`/report-coating-plate/coating-plate?${queryParams.toString()}`, "CoatingPlateReport.xlsx");
     } catch (error) {
       console.error("Download failed:", error);
-      alert("Error downloading report");
     }
   };
 
@@ -434,11 +403,11 @@ export default function CoatingPlatereport() {
           { name: "Status", value: "status" },
         ])}
         // Do not pass `join=` here; CoatingPlateService already populates jobCardNo + coating names.
-        url={`${serverUrl}/coating-plate`}
+        url="/coating-plate"
         actionsShow={false}
         updateurl={"/coating-plate/update"}
         createurl={"/coating-plate/create"}
-        deleteurl={`${serverUrl}/coating-plate`}
+        deleteurl="/coating-plate"
         deleteMessage="Deleting this coating plate record may affect related records. Proceed?"
         selectedRows={selectedRows}
         setSelectedRows={setSelectedRows}

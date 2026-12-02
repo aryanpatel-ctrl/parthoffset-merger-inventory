@@ -1,10 +1,11 @@
-import { useEffect, useState } from "react";
+import { lazy, Suspense, useEffect, useState } from "react";
 import { useNavigate, useParams } from "react-router-dom";
 import { Helmet } from "react-helmet";
 import { Box, Flex, FormControl, FormLabel, Grid, Input, Select, Skeleton, Text } from "@chakra-ui/react";
 import apiClient from "../../../api/client";
 import { formatDate, formatMoney, formatNumber } from "../../../shared/doc/format.js";
-import { ErpCard, ErpGrid, ErpPageHead, ErpSidebar, IndicatorPill } from "../../../shared/erp";
+import { ErpCard, ErpGrid, IndicatorPill } from "../../../shared/erp";
+import { usePermission } from "../../../hooks/usePermission";
 import ReportChart from "../components/ReportChart";
 
 const field = { size: "sm", bg: "bg.subtle", border: "1px solid", borderColor: "border.default" };
@@ -26,16 +27,66 @@ function Figure({ label, value, testId }) {
  * and the page a row opens
  */
 const REPORTS = {
+  // ERPNext's Production Planning Report (BUILD-PLAN Phase 4): per Work Order, each raw material needed against what is
+  // held for it, in stock and on its way; a job short of a material shows red
+  "production-planning": {
+    label: "Production Planning Report", hint: "Each job in production: its raw materials needed, held, allotted and arriving",
+    endpoint: "/inventory/material-planning/production-planning-report",
+    shape: (raw) => ({ data: (raw.jobs ?? []).flatMap((j) => j.materials.length ? j.materials.map((m, i) => ({ ...m, _id: `${j.id}-${m.itemId}`, jobId: j.id, number: i === 0 ? j.number : "", itemName: i === 0 ? j.itemName : "", orderQty: i === 0 ? j.orderQty : null, deliveryDate: i === 0 ? j.deliveryDate : null })) : [{ _id: j.id, jobId: j.id, number: j.number, itemName: j.itemName, orderQty: j.orderQty, deliveryDate: j.deliveryDate, rawMaterialName: "No material", requiredQty: 0, allottedQty: 0, arrivalQuantity: 0 }]) }),
+    open: (r) => `/admin/manufacturing/jobs/${r.jobId}`,
+    figures: (d) => [["Rows", n(d.data.length)], ["Short", n(d.data.filter((r) => r.short).length)]],
+    columns: [
+      { key: "number", label: "Work Order", render: (r) => <Text as="span" fontWeight="medium">{r.number}</Text> },
+      { key: "itemName", label: "Item", render: (r) => <Text as="span" noOfLines={1} maxW="14rem">{r.itemName}</Text> },
+      { key: "orderQty", label: "Qty to Produce", isNumeric: true, render: (r) => (r.orderQty === null ? "" : n(r.orderQty)) },
+      { key: "deliveryDate", label: "Delivery Date", render: (r) => (r.deliveryDate ? formatDate(r.deliveryDate) : "") },
+      { key: "rawMaterialName", label: "Raw Material", render: (r) => <Text as="span" color={r.short ? "indicator.red.fg" : undefined}>{`${r.rawMaterialCode ? `${r.rawMaterialCode} ` : ""}${r.rawMaterialName}`}</Text> },
+      { key: "warehouse", label: "Warehouse" },
+      { key: "requiredQty", label: "Required Qty", isNumeric: true, render: (r) => `${n(r.requiredQty)} ${r.uom ?? ""}` },
+      { key: "allottedQty", label: "Allotted Qty", isNumeric: true, render: (r) => n(r.allottedQty) },
+      { key: "expectedArrivalDate", label: "Expected Arrival Date", render: (r) => (r.expectedArrivalDate ? formatDate(r.expectedArrivalDate) : "") },
+      { key: "arrivalQuantity", label: "Arrival Quantity", isNumeric: true, render: (r) => n(r.arrivalQuantity) },
+    ],
+  },
+  // ERPNext's Work Order Stock Report: per open Work Order, how many of its required items are in stock (held for it or
+  // free in its plant), how much of it can be made from that stock now, and whether it is ready to build. ERPNext reads
+  // the BOM; ours reads each job's own material (its MRs)
+  "work-order-stock": {
+    label: "Work Order Stock Report", hint: "Each job in production: its required items in stock, what it can make now, ready to build or not",
+    endpoint: "/inventory/material-planning/production-planning-report",
+    shape: (raw) => ({ data: (raw.jobs ?? []).map((j) => {
+      const inStock = j.materials.filter((m) => !m.short).length;
+      // What the stock covers: the least share of any material's need (all of it when nothing is needed)
+      const share = j.materials.length ? Math.min(...j.materials.map((m) => (m.requiredQty > 0 ? Math.min(1, m.allottedQty / m.requiredQty) : 1))) : 1;
+      return { _id: j.id, jobId: j.id, number: j.number, status: j.status, itemName: j.itemName, warehouse: j.warehouse, qty: j.orderQty, reqItems: j.materials.length, inStock, buildableQty: Math.floor(j.orderQty * share), ready: inStock === j.materials.length };
+    }) }),
+    open: (r) => `/admin/manufacturing/jobs/${r.jobId}`,
+    figures: (d) => [["Work Orders", n(d.data.length)], ["Ready to Build", n(d.data.filter((r) => r.ready).length)], ["Not ready", n(d.data.filter((r) => !r.ready).length)]],
+    columns: [
+      { key: "number", label: "Work Order", render: (r) => <Text as="span" fontWeight="medium">{r.number}</Text> },
+      { key: "status", label: "Status", render: (r) => <IndicatorPill type="job" doc={r} /> },
+      { key: "itemName", label: "Item", render: (r) => <Text as="span" noOfLines={1} maxW="16rem">{r.itemName}</Text> },
+      { key: "warehouse", label: "Source Warehouse" },
+      { key: "qty", label: "Qty to Produce", isNumeric: true, render: (r) => n(r.qty) },
+      { key: "reqItems", label: "Required Items", isNumeric: true, render: (r) => n(r.reqItems) },
+      { key: "inStock", label: "In Stock", isNumeric: true, render: (r) => n(r.inStock) },
+      { key: "buildableQty", label: "Buildable Qty", isNumeric: true, render: (r) => n(r.buildableQty) },
+      { key: "ready", label: "Ready to Build", render: (r) => <Text as="span" fontWeight="medium" color={r.ready ? "indicator.green.fg" : "indicator.red.fg"}>{r.ready ? "Y" : "N"}</Text> },
+    ],
+  },
   jobs: {
-    label: "Production Jobs summary", hint: "Each job submitted in the days: what it made", dates: true, statuses: JOB_STATUSES,
+    label: "Work Order Summary", hint: "Each Work Order submitted in the days: planned and actual dates, what it made, its age", dates: true, statuses: JOB_STATUSES,
     open: (r) => `/admin/manufacturing/jobs/${idOf(r)}`,
-    figures: (d) => [["Jobs", n(d.totals.jobs)], ["Pieces to make", n(d.totals.toMake)], ["Received", n(d.totals.received)]],
+    figures: (d) => [["Work Orders", n(d.totals.jobs)], ["Qty to Manufacture", n(d.totals.toMake)], ["Produced Qty", n(d.totals.received)], ["Overdue", n(d.data.filter((r) => r.overdue).length)]],
     // ERPNext's Work Order Summary chart: the jobs by status
     chart: (d) => ({ title: "Jobs by status", bars: Object.entries(STATUS_WORDS).map(([k, [l, c]]) => ({ label: l, value: d.data.filter((r) => r.status === k).length, color: c })).filter((b) => b.value > 0) }),
     columns: [
       { key: "number", label: "Job", render: (r) => <><Text fontSize="sm" fontWeight="medium">{r.number}</Text><Text fontSize="xs" color="fg.subtle">{r.products}</Text></> },
       { key: "status", label: "Status", render: (r) => <IndicatorPill type="job" doc={r} /> },
-      { key: "submittedAt", label: "Submitted", render: (r) => formatDate(r.submittedAt) },
+      { key: "plannedStartDate", label: "Planned Start Date", render: (r) => (r.plannedStartDate ? formatDate(r.plannedStartDate) : "") },
+      { key: "plannedEndDate", label: "Planned End Date", render: (r) => (r.plannedEndDate ? <Text as="span" color={r.overdue ? "indicator.red.fg" : undefined}>{formatDate(r.plannedEndDate)}</Text> : "") },
+      { key: "actualStartDate", label: "Actual Start Date", render: (r) => (r.actualStartDate ? formatDate(r.actualStartDate) : "") },
+      { key: "actualEndDate", label: "Actual End Date", render: (r) => (r.actualEndDate ? formatDate(r.actualEndDate) : "") },
       { key: "toMake", label: "To make", isNumeric: true, render: (r) => n(r.toMake) },
       { key: "received", label: "Received", isNumeric: true, render: (r) => n(r.received) },
       { key: "yieldPct", label: "Yield", isNumeric: true, render: (r) => `${r.yieldPct}%` },
@@ -45,7 +96,7 @@ const REPORTS = {
     ],
   },
   operations: {
-    label: "Operation Card summary", hint: "Each step of the jobs submitted in the days: planned against done", dates: true,
+    label: "Job Card Summary", hint: "Each step of the jobs submitted in the days: planned against done", dates: true,
     statuses: [["", "Every status"], ["open", "Open"], ["work_in_progress", "Work in progress"], ["on_hold", "On hold"], ["completed", "Completed"]], machines: true,
     open: (r) => `/admin/manufacturing/operation-cards/${idOf(r)}`,
     // ERPNext's Job Card Summary chart: per workstation, the minutes entered against planned
@@ -148,9 +199,10 @@ const REPORTS = {
     ],
   },
   production: {
-    label: "Production analytics", hint: "Week by week or month by month: jobs submitted and completed, pieces received, lost and rejected", dates: true,
+    label: "Production Analytics", hint: "Week by week or month by month: Work Orders submitted and completed, pieces received, lost and rejected; and the Work Orders by status now", dates: true,
     statuses: [["monthly", "Monthly"], ["weekly", "Weekly"]],
-    figures: (d) => [["Periods", n(d.data.length)], ["Jobs completed", n(d.totals.completed)], ["Pieces received", n(d.totals.received)], ["Lost", n(d.totals.processLoss)]],
+    // ERPNext's second table: Not Started, Overdue, Pending, Completed, Closed, Stopped
+    figures: (d) => [...(d.statuses ?? []).map((x) => [x.label, n(x.count)]), ["Pieces received", n(d.totals.received)], ["Lost", n(d.totals.processLoss)]],
     chart: (d) => ({ title: "Pieces received", bars: d.data.map((r) => ({ label: r.period, parts: [{ label: "Received", value: r.received, color: "green" }, { label: "Lost", value: r.processLoss, color: "red" }] })) }),
     columns: [
       { key: "period", label: "Period" },
@@ -177,56 +229,97 @@ const REPORTS = {
 const KEYS = Object.keys(REPORTS);
 
 /**
- * Manufacturing Reports (backend/docs/manufacturing-erp-flow.md F10; ERPNext's query reports): the report on the left,
- * its filters above, its figures and its rows; a row opens its job or Operation Card. Downtime is the Downtime Analysis
+ * The pages that are reports too (owner 2026-12-02: the Planning folder and the close-out list live here), each shown
+ * whole under the picker; their rights as their own routes
+ */
+const PAGES = {
+  "machine-planning": { label: "Machine Planning", Component: lazy(() => import("./MachinePlanning")) },
+  "material-planning": { label: "Material Requirements Planning", Component: lazy(() => import("./MaterialRequirementsPlanning")), right: "materialRequisition_read" },
+  downtime: { label: "Downtime Analysis", Component: lazy(() => import("./DowntimeAnalysis")) },
+  "components-to-return": { label: "Components to Return", Component: lazy(() => import("./Leftovers")) },
+};
+/** The picker's groups, in the order of the work (ERPNext's Manufacturing workspace › Reports) */
+const GROUPS = [
+  ["Planning", ["machine-planning", "material-planning", "production-planning", "work-order-stock"]],
+  ["Production", ["jobs", "operations", "production", "wip", "material"]],
+  ["Waste and quality", ["waste", "loss", "qc", "downtime"]],
+  ["Subcontracting and close-out", ["itc04", "components-to-return"]],
+];
+const labelOf = (k) => REPORTS[k]?.label ?? PAGES[k]?.label ?? k;
+
+/**
+ * Manufacturing Reports (backend/docs/manufacturing-erp-flow.md F10; ERPNext's query reports). Owner 2026-12-02: the whole
+ * width; on top the Report picker (grouped) with the report's own filters beside it, then its figures, chart and rows; a
+ * row opens its job or Operation Card. Machine Planning, Material Requirements Planning, Downtime Analysis and Components
+ * to Return are picked here too and shown whole
  */
 export default function ManufacturingReports() {
   const { report: asked } = useParams();
-  const key = KEYS.includes(asked) ? asked : "jobs";
-  const def = REPORTS[key];
+  const { hasPermission } = usePermission();
+  const allowed = (k) => !PAGES[k]?.right || hasPermission(PAGES[k].right);
+  const key = (KEYS.includes(asked) || (PAGES[asked] && allowed(asked))) ? asked : "jobs";
+  const page = PAGES[key];
+  const def = REPORTS[key] ?? REPORTS.jobs;
   const navigate = useNavigate();
   const [filters, setFilters] = useState({ from: "", to: "", status: "", machineId: "" });
   const [data, setData] = useState(null);
   const [failed, setFailed] = useState("");
   useEffect(() => { setFilters({ from: "", to: "", status: key === "production" ? "monthly" : "", machineId: "" }); setData(null); }, [key]);
   useEffect(() => {
+    if (page) return undefined;
     let live = true;
     setFailed("");
     const q = [filters.from && `from=${filters.from}`, filters.to && `to=${filters.to}`, filters.status && `status=${filters.status}`, filters.machineId && `machineId=${filters.machineId}`].filter(Boolean).join("&");
-    apiClient.get(`/manufacturing-reports/${key}${q ? `?${q}` : ""}`).then((res) => {
+    apiClient.get(`${def.endpoint ?? `/manufacturing-reports/${key}`}${q ? `?${q}` : ""}`).then((res) => {
       if (!live) return;
-      setData(res.data);
+      setData(def.shape ? def.shape(res.data) : res.data);
       if (def.dates) setFilters((f) => (f.from && f.to ? f : { ...f, from: res.data.from, to: res.data.to }));
     }).catch((e) => live && setFailed(e?.message || "Could not read the report"));
     return () => { live = false; };
-  }, [key, def.dates, filters.from, filters.to, filters.status, filters.machineId]);
+  }, [key, page, def.dates, filters.from, filters.to, filters.status, filters.machineId]);
+
+  const picker = (
+    <FormControl w={{ base: "100%", md: "22rem" }}>
+      <FormLabel fontSize="xs" color="fg.subtle" mb={1}>Report</FormLabel>
+      <Select {...field} value={key} onChange={(e) => navigate(`/admin/manufacturing/reports/${e.target.value}`)} aria-label="Report" data-testid="report-picker" fontWeight="medium">
+        {GROUPS.map(([group, keys]) => (
+          <optgroup key={group} label={group}>
+            {keys.filter(allowed).map((k) => <option key={k} value={k}>{labelOf(k)}</option>)}
+          </optgroup>
+        ))}
+      </Select>
+    </FormControl>
+  );
 
   return (
-    <Box bg="bg.subtle" minH="100%" data-testid="manufacturing-reports">
-      <Helmet><title>{`${def.label} | Parthoffset`}</title></Helmet>
-      <ErpPageHead title={def.label} subtitle={def.hint} />
-      <Flex gap={6} px={{ base: 3, md: 5 }} py={4} direction={{ base: "column", lg: "row" }} align="start">
-        <ErpSidebar testId="reports-sidebar" groups={[
-          { label: "Reports", items: [
-            ...KEYS.map((k) => ({ key: k, label: REPORTS[k].label, active: k === key, onClick: () => navigate(`/admin/manufacturing/reports/${k}`), testId: `report-${k}` })),
-            { key: "downtime", label: "Downtime Analysis", to: "/admin/manufacturing/downtime-analysis" },
-          ] },
-        ]} />
-        <Box flex="1" minW={0} w="100%">
-          <ErpCard mb={4} p={{ base: 3, md: 5 }}>
-            <Grid templateColumns={{ base: "1fr 1fr", md: "10rem 10rem 12rem 14rem" }} gap={4} mb={data ? 4 : 0}>
-              {def.dates && <FormControl><FormLabel fontSize="xs" color="fg.subtle" mb={1}>From</FormLabel><Input type="date" {...field} value={filters.from} max={filters.to || undefined} onChange={(e) => setFilters((f) => ({ ...f, from: e.target.value }))} aria-label="From" /></FormControl>}
-              {def.dates && <FormControl><FormLabel fontSize="xs" color="fg.subtle" mb={1}>To</FormLabel><Input type="date" {...field} value={filters.to} min={filters.from || undefined} onChange={(e) => setFilters((f) => ({ ...f, to: e.target.value }))} aria-label="To" /></FormControl>}
-              {def.statuses && <FormControl><FormLabel fontSize="xs" color="fg.subtle" mb={1}>Status</FormLabel><Select {...field} value={filters.status} onChange={(e) => setFilters((f) => ({ ...f, status: e.target.value }))} aria-label="Status">
-                {def.statuses.map(([v, l]) => <option key={v} value={v}>{l}</option>)}
-              </Select></FormControl>}
-              {def.machines && <FormControl><FormLabel fontSize="xs" color="fg.subtle" mb={1}>Workstation</FormLabel><Select {...field} value={filters.machineId} onChange={(e) => setFilters((f) => ({ ...f, machineId: e.target.value }))} aria-label="Workstation">
-                <option value="">Every workstation</option>
-                {(data?.machines ?? []).map((m) => <option key={idOf(m)} value={idOf(m)}>{m.name}</option>)}
-              </Select></FormControl>}
-            </Grid>
-            {data && <Grid templateColumns={{ base: "1fr 1fr", md: "repeat(4, 1fr)" }} gap={6} data-testid="report-figures">{def.figures(data).map(([l, v]) => <Figure key={l} label={l} value={v} />)}</Grid>}
-          </ErpCard>
+    <Box bg="bg.subtle" minH="100%" w="100%" data-testid="manufacturing-reports">
+      <Helmet><title>{`${labelOf(key)} | Parthoffset`}</title></Helmet>
+      <Box px={{ base: 3, md: 5 }} pt={4}>
+        <ErpCard p={{ base: 3, md: 4 }}>
+          <Flex gap={4} wrap="wrap" align="flex-end">
+            {picker}
+            {!page && def.dates && <FormControl w="10rem"><FormLabel fontSize="xs" color="fg.subtle" mb={1}>From</FormLabel><Input type="date" {...field} value={filters.from} max={filters.to || undefined} onChange={(e) => setFilters((f) => ({ ...f, from: e.target.value }))} aria-label="From" /></FormControl>}
+            {!page && def.dates && <FormControl w="10rem"><FormLabel fontSize="xs" color="fg.subtle" mb={1}>To</FormLabel><Input type="date" {...field} value={filters.to} min={filters.from || undefined} onChange={(e) => setFilters((f) => ({ ...f, to: e.target.value }))} aria-label="To" /></FormControl>}
+            {!page && def.statuses && <FormControl w="12rem"><FormLabel fontSize="xs" color="fg.subtle" mb={1}>Status</FormLabel><Select {...field} value={filters.status} onChange={(e) => setFilters((f) => ({ ...f, status: e.target.value }))} aria-label="Status">
+              {def.statuses.map(([v, l]) => <option key={v} value={v}>{l}</option>)}
+            </Select></FormControl>}
+            {!page && def.machines && <FormControl w="14rem"><FormLabel fontSize="xs" color="fg.subtle" mb={1}>Workstation</FormLabel><Select {...field} value={filters.machineId} onChange={(e) => setFilters((f) => ({ ...f, machineId: e.target.value }))} aria-label="Workstation">
+              <option value="">Every workstation</option>
+              {(data?.machines ?? []).map((m) => <option key={idOf(m)} value={idOf(m)}>{m.name}</option>)}
+            </Select></FormControl>}
+            {!page && <Text fontSize="sm" color="fg.subtle" flex="1" minW="14rem" pb={2}>{def.hint}</Text>}
+          </Flex>
+        </ErpCard>
+      </Box>
+      {page ? (
+        <Suspense fallback={<Box px={5} py={4}><Skeleton h="240px" /></Box>}><page.Component /></Suspense>
+      ) : (
+        <Box px={{ base: 3, md: 5 }} py={4}>
+          {data && (
+            <ErpCard mb={4} p={{ base: 3, md: 5 }}>
+              <Grid templateColumns={{ base: "1fr 1fr", md: "repeat(auto-fit, minmax(10rem, 1fr))" }} gap={6} data-testid="report-figures">{def.figures(data).map(([l, v]) => <Figure key={l} label={l} value={v} />)}</Grid>
+            </ErpCard>
+          )}
           <ErpCard>
             {failed && <Text px={5} py={4} fontSize="sm" color="indicator.red.fg">{failed}</Text>}
             {!data && !failed && <Box px={5} py={4}><Skeleton h="80px" /></Box>}
@@ -245,7 +338,7 @@ export default function ManufacturingReports() {
             )}
           </ErpCard>
         </Box>
-      </Flex>
+      )}
     </Box>
   );
 }

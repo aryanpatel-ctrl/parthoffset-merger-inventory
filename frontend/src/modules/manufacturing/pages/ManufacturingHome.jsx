@@ -1,6 +1,8 @@
+import { useEffect, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { Helmet } from "react-helmet";
 import { Box, Flex, Grid, Skeleton, Text } from "@chakra-ui/react";
+import apiClient from "../../../api/client";
 import LoadProblem from "../../../shared/doc/LoadProblem";
 import { formatNumber } from "../../../shared/doc/format.js";
 import { ErpPageHead } from "../../../shared/erp";
@@ -16,6 +18,14 @@ const STAGES = [
   { key: "to_close", label: "To close", color: "gray", hint: "Done: leftovers to send back" },
 ];
 
+/** ERPNext's Manufacturing workspace number cards, each opening its list */
+const NUMBER_CARDS = [
+  { key: "monthlyTotalWorkOrders", label: "Monthly Total Work Orders", to: "/admin/manufacturing/jobs" },
+  { key: "monthlyCompletedWorkOrders", label: "Monthly Completed Work Orders", to: "/admin/manufacturing/jobs" },
+  { key: "ongoingJobCards", label: "Ongoing Job Cards", to: "/admin/manufacturing/operation-cards" },
+  { key: "monthlyQualityInspections", label: "Monthly Quality Inspections", to: "/admin/manufacturing/reports/qc" },
+];
+
 /**
  * Manufacturing › Home (owner 2026-11-17; the ERPNext flow's stages on one page): every job that needs something, in the
  * column of where it stands (owner 2026-11-17: no buttons here; each step is done on its own page). A card opens its job.
@@ -24,12 +34,28 @@ const STAGES = [
 export default function ManufacturingHome() {
   const navigate = useNavigate();
   const { jobs, counts, loading, failed, reload } = useBoard();
+  const [cards, setCards] = useState(null);
+  useEffect(() => {
+    let live = true;
+    apiClient.get("/manufacturing-reports/cards").then((res) => live && setCards(res.data)).catch(() => live && setCards(null));
+    return () => { live = false; };
+  }, []);
 
   return (
     <Box bg="bg.subtle" minH="100%" data-testid="manufacturing-home">
       <Helmet><title>Manufacturing | Parthoffset</title></Helmet>
       <ErpPageHead title="Manufacturing" subtitle="Every job by where it stands" />
       <Box px={{ base: 3, md: 5 }} py={4}>
+        {cards && (
+          <Grid templateColumns={{ base: "repeat(2, 1fr)", xl: "repeat(4, 1fr)" }} gap={3} mb={4} data-testid="manufacturing-number-cards">
+            {NUMBER_CARDS.map((c) => (
+              <Box key={c.key} as="button" textAlign="left" bg="bg.page" border="1px solid" borderColor="border.default" borderRadius="md" px={4} py={3} onClick={() => navigate(c.to)} _hover={{ borderColor: "border.emphasized" }} data-testid={`number-card-${c.key}`}>
+                <Text fontSize="xs" color="fg.subtle">{c.label}</Text>
+                <Text fontSize="2xl" fontWeight="semibold" color="fg.heading">{formatNumber(cards[c.key] ?? 0)}</Text>
+              </Box>
+            ))}
+          </Grid>
+        )}
         {failed && !jobs.length && <LoadProblem what="the jobs" error={failed === true ? null : failed} onRetry={reload} />}
         {loading && <Skeleton h="240px" />}
         {!loading && !failed && (

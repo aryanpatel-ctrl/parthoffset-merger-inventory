@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { likeText } from '../../common/like';
 import { Injectable } from '@nestjs/common';
 import { and, AnyColumn, asc, desc, eq, ilike, inArray, isNull, notInArray, or, SQL, sql } from 'drizzle-orm';
+import { qualified } from '../../db/sql-helpers';
 import { dateRangeOf, idsOf, ListFilterQuery, localDayOf, oneOf, onLocalDays, STATUS_ALIASES, statusesOf } from '../../common/list-filters';
 import { statusCountsOf, TabCounts } from '../../common/list-counts';
 import { paged, Paging, parsePaging } from '../../common/paging';
@@ -107,7 +108,7 @@ const needsSql = () => {
  * page (its rows) and every round sent
  */
 const namedOf = (column: 'artwork_id' | 'sob_id' | 'order_id', own: AnyColumn) => sql`(case when ${own} is not null then array[${own}] else array(
-  select r.${sql.raw(column)} from job_sheet_rows r join sales_order_bookings b on b.id = r.sob_id where r.sheet_id = ${processSteps.sheetId} and ${needsSql()} order by r.line_no) end)`;
+  select r.${sql.raw(column)} from job_sheet_rows r join sales_order_bookings b on b.id = r.sob_id where r.sheet_id = ${qualified(processSteps.sheetId)} and ${needsSql()} order by r.line_no) end)`;
 const numbersOf = (ids: SQL) => sql<string[]>`array(select d.number from unnest(${ids}) with ordinality x(id, n) join documents d on d.id = x.id order by x.n)`;
 
 /**
@@ -128,10 +129,10 @@ const reportFields = () => {
   const colours = (side: 'front' | 'back') => {
     return sql<string[]>`(case when ${ps.kind} = 'printing_plate' then array(select q.x from (
         select v.x, v.o from (values ('C', 1, 'c'), ('M', 2, 'm'), ('Y', 3, 'y'), ('K', 4, 'k')) v(x, o, key)
-          where exists (select 1 from job_sheet_rows r join sales_order_bookings b on b.id = r.sob_id where r.sheet_id = ${ps.sheetId} and ${sobPrintSql.colour('b', side, sql.raw('v.key'))})
+          where exists (select 1 from job_sheet_rows r join sales_order_bookings b on b.id = r.sob_id where r.sheet_id = ${qualified(ps.sheetId)} and ${sobPrintSql.colour('b', side, sql.raw('v.key'))})
         union
         select i.name, 5 from job_sheet_rows r join sales_order_bookings b on b.id = r.sob_id cross join ${sobPrintSql.pantoneInkIds('b', side)} pid
-          join items i on i.id = pid::uuid where r.sheet_id = ${ps.sheetId}
+          join items i on i.id = pid::uuid where r.sheet_id = ${qualified(ps.sheetId)}
       ) q order by q.o, q.x) else '{}'::text[] end)`;
   };
   return {
@@ -142,12 +143,12 @@ const reportFields = () => {
     referenceIds: sql<string[]>`array(select distinct b.reference_id from sales_order_bookings b where b.id = any(${sobs}) and b.reference_id is not null order by 1)`,
     poNumbers: sql<string[]>`array(select distinct o.po_no from orders_received o where o.id = any(${orders}) and o.po_no is not null order by 1)`,
     productNames: sql<string[]>`array(select distinct p.name from orders_received o join products p on p.id = o.product_id where o.id = any(${orders}) order by 1)`,
-    jobSize: sql<string | null>`(select s.job_size from job_sheets s where s.id = ${ps.sheetId})`,
-    firstSentOn: sql<string | null>`(case when exists (select 1 from process_step_rounds r where r.step_id = ${ps.id}) then ${localDayOf(sql`(select min(r.sent_at) from process_step_rounds r where r.step_id = ${ps.id})`, ps.companyId)} end)`,
-    approvedOn: sql<string | null>`(case when exists (select 1 from process_step_reviews v where v.step_id = ${ps.id} and v.decision in ('approved', 'rejected')) then ${localDayOf(sql`(select max(v.decided_at) from process_step_reviews v where v.step_id = ${ps.id} and v.decision in ('approved', 'rejected'))`, ps.companyId)} end)`,
+    jobSize: sql<string | null>`(select s.job_size from job_sheets s where s.id = ${qualified(ps.sheetId)})`,
+    firstSentOn: sql<string | null>`(case when exists (select 1 from process_step_rounds r where r.step_id = ${qualified(ps.id)}) then ${localDayOf(sql`(select min(r.sent_at) from process_step_rounds r where r.step_id = ${qualified(ps.id)})`, ps.companyId)} end)`,
+    approvedOn: sql<string | null>`(case when exists (select 1 from process_step_reviews v where v.step_id = ${qualified(ps.id)} and v.decision in ('approved', 'rejected')) then ${localDayOf(sql`(select max(v.decided_at) from process_step_reviews v where v.step_id = ${qualified(ps.id)} and v.decision in ('approved', 'rejected'))`, ps.companyId)} end)`,
     // A die drawing's type (a step saved before it existed: auto)
     drawingType: sql<string | null>`(case when ${ps.kind} = 'die_drawing' then coalesce(${ps.details}->>'drawingType', 'auto') end)`,
-    plateSize: sql<string | null>`(select (m.plate_length_mm::float8)::text || ' x ' || (m.plate_width_mm::float8)::text from machines m where m.id = ${ps.machineId} and m.plate_length_mm is not null and m.plate_width_mm is not null)`,
+    plateSize: sql<string | null>`(select (m.plate_length_mm::float8)::text || ' x ' || (m.plate_width_mm::float8)::text from machines m where m.id = ${qualified(ps.machineId)} and m.plate_length_mm is not null and m.plate_width_mm is not null)`,
     extraPlates: sql<number | null>`${extraCount}::int`,
     totalPlates: sql<number | null>`(case ${ps.kind} when 'printing_plate' then coalesce((${ps.details}->>'frontPlates')::int, 0) + coalesce((${ps.details}->>'backPlates')::int, 0) + ${extraCount}
       when 'coating_plate' then coalesce((${ps.details}->>'plates')::int, 0) + ${extraCount} end)::int`,
@@ -783,8 +784,8 @@ export class ProcessStepsService {
   }
 
   private async rowsList(ctx: Ctx, where: SQL | undefined, order: SQL[], paging?: { limit: number; offset: number }) {
-    const sheetNo = sql<string>`(select number from documents sd where sd.id = ${processSteps.sheetId})`;
-    const artworkNo = sql<string | null>`(select number from documents ad where ad.id = ${processSteps.artworkId})`;
+    const sheetNo = sql<string>`(select number from documents sd where sd.id = ${qualified(processSteps.sheetId)})`;
+    const artworkNo = sql<string | null>`(select number from documents ad where ad.id = ${qualified(processSteps.artworkId)})`;
     const base = ctx.tx.select({
       id: processSteps.id, number: documents.number, status: documents.status, kind: processSteps.kind, sheetId: processSteps.sheetId, sheetNumber: sheetNo,
       artworkId: processSteps.artworkId, artworkNumber: artworkNo, supplierName: suppliers.name, toolId: processSteps.toolId, toolCode: tools.code,
@@ -793,7 +794,7 @@ export class ProcessStepsService {
       // own vendor, machine, designer, details and last file (the current screens' list columns read them)
       ...(paging ? {
         ...reportFields(), supplierId: processSteps.supplierId, machineId: processSteps.machineId, designerId: processSteps.designerId, details: processSteps.details,
-        fileUrl: processSteps.fileUrl, machineName: sql<string | null>`(select m.name from machines m where m.id = ${processSteps.machineId})`,
+        fileUrl: processSteps.fileUrl, machineName: sql<string | null>`(select m.name from machines m where m.id = ${qualified(processSteps.machineId)})`,
       } : {}),
     }).from(processSteps).innerJoin(documents, eq(documents.id, processSteps.id)).leftJoin(suppliers, eq(suppliers.id, processSteps.supplierId))
       .leftJoin(tools, eq(tools.id, processSteps.toolId)).where(where).orderBy(...order);
@@ -829,10 +830,10 @@ export class ProcessStepsService {
   /** The list's conditions but its status: the kinds asked, each within its plants */
   private listWhere(query: ProcessStepListQuery & { kinds: StepKind[]; scopes?: Partial<Record<StepKind, DataScope>> }) {
     const q = typeof query.q === 'string' ? query.q.trim() : '';
-    const sheetNo = sql`(select number from documents sd where sd.id = ${processSteps.sheetId})`;
+    const sheetNo = sql`(select number from documents sd where sd.id = ${qualified(processSteps.sheetId)})`;
     const range = dateRangeOf(query);
     const sentRange = dateRangeOf({ fromDate: query.sentFrom, toDate: query.sentTo });
-    const firstSent = sql`(select min(r.sent_at) from process_step_rounds r where r.step_id = ${processSteps.id})`;
+    const firstSent = sql`(select min(r.sent_at) from process_step_rounds r where r.step_id = ${qualified(processSteps.id)})`;
     return and(
       inArray(processSteps.kind, query.kinds.length ? query.kinds : ['-']),
       // Each kind within the companies and plants where its read right is held

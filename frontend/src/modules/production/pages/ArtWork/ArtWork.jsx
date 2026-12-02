@@ -1,4 +1,4 @@
-import { useState, useEffect, useMemo, useRef } from "react";
+import { useState, useEffect } from "react";
 import { useMayEditCompleted } from "../../../../shared/roleRules";
 import { useLocation } from "react-router-dom";
 import {
@@ -25,7 +25,6 @@ import {
   VStack,
   Divider,
   Button,
-  useToast,
 } from "@chakra-ui/react";
 import { FaBell } from "react-icons/fa";
 import { useUser } from "../../../../Admin/context/UserContext";
@@ -33,16 +32,17 @@ import ListingLayout from "../../../../Admin/layouts/ListingLayout";
 import { Helmet } from "react-helmet";
 import { formatDateForDisplay as formatDate } from "../../../../utils/dateHelpers";
 import { capitalizeStatus } from "../../../../utils";
-import { productionService } from "../../../../api/services/production.service";
 import { fetchCachedDropdown } from "../../../../hooks/useDropdownData";
-const serverUrl = import.meta.env.VITE_SERVER_URL;
 import ArtWorkUpdateForm from "./ArtWorkUpdateForm";
 import CancelApprovalModal from "./CancelApprovalModal";
+// The list's rows are slim (GET /art-work/rows), in the names the columns, the row's mark, the actions and the Cancel popup read
+import { artworkRow, ARTWORK_TAB_STATUS as TAB_STATUS, rowsUrl } from "../listRows";
+
+const listUrl = rowsUrl("/art-work/rows");
 
 export default function ArtWork() {
   const { permission } = useUser();
   const location = useLocation();
-  const toast = useToast({ position: "top-right" });
 
   // Owner 2026-11-21: a completed document is changed by who holds completedOrder_edit (never a role's name)
   const isAdminOrSuperAdmin = useMayEditCompleted("order");
@@ -91,28 +91,8 @@ export default function ArtWork() {
     }
   }, [location.state?.activeTab]);
 
-  const preFilters = {};
-  if (categoryId) preFilters.category = categoryId;
-  if (paperTypeId) preFilters.paperType = paperTypeId;
-
-  if (statusTab === "deleted") {
-    preFilters.status = 2;
-  } else if (statusTab === "pending") {
-    preFilters.status = 1;
-    preFilters.artWorkStatus = { $nin: ["approval_pending", "Approval Pending", "approved", "Approved", "correction_required", "need_correction", "Correction Required", "rejected", "Rejected"] };
-  } else if (statusTab === "approval_pending") {
-    preFilters.status = 1;
-    preFilters.artWorkStatus = { $in: ["approval_pending", "Approval Pending"] };
-  } else if (statusTab === "approved") {
-    preFilters.status = 1;
-    preFilters.artWorkStatus = { $in: ["approved", "Approved"] };
-  } else if (statusTab === "correction_required") {
-    preFilters.status = 1;
-    preFilters.artWorkStatus = { $in: ["correction_required", "need_correction", "Correction Required"] };
-  } else if (statusTab === "rejected") {
-    preFilters.status = 1;
-    preFilters.artWorkStatus = { $in: ["rejected", "Rejected"] };
-  }
+  // What the rows are asked with (a change reads the list again): the tab's status, the category and the paper type
+  const preFilters = { status: TAB_STATUS[statusTab] || "pending", categoryId, paperTypeId };
 
   useEffect(() => {
     const fetchCategoriesAndPaperTypes = async () => {
@@ -157,15 +137,15 @@ export default function ArtWork() {
           // { name: "Client Artwork No", value: "clientArtWorkNumber" },
           { name: "Sob No", value: "sobNo" },
           { name: "Date", value: "date", render: (row) => formatDate(row.date) },
-          { name: "Client", value: ["client", "clientName"] },
-          { name: "Product", value: ["product", "productName"] },
-          { name: "Category", value: ["category", "name"] },
+          { name: "Client", value: "clientName" },
+          { name: "Product", value: "productName" },
+          { name: "Category", value: "categoryName" },
           { name: "Quantity", value: "totalQuantity" },
           {
             name: "Job Type",
             fontSize: "11px",
             render: (row) => {
-              const val = String(row.artWork || row.jobType || row.salesOrderBookingId?.artWork || "").toLowerCase();
+              const val = String(row.artWork || "").toLowerCase();
               const isRepeat = val === "repeat" || val === "repeat job";
               const color = isRepeat ? "#0073e9" : "#1BC5BD";
               const label = isRepeat ? "Repeat Job" : "New Job";
@@ -225,34 +205,24 @@ export default function ArtWork() {
             }
           },
         ]}
-        url={`${serverUrl}/art-work/?join=client,product,category,salesOrderBookingId`}
+        url="/art-work"
+        listUrl={listUrl}
+        listRow={artworkRow}
         updateurl={"/art-work/update"}
         createurl={"/art-work/create"}
-        deleteurl={`${serverUrl}/art-work`}
+        deleteurl="/art-work"
         deleteMessage={
-          "Deleting this art work will cause errors in the backend. Do you want to proceed ? "
+          "Cancel this ArtWork? It stays in Cancelled Records, from where it can be restored."
         }
         selectedRows={selectedRows}
         setSelectedRows={setSelectedRows}
         reload={reload}
         query={query}
-        searchFields={[
-          "artWorkNo",
-          "sobNo",
-          "poNo",
-          "date",
-          "artWorkStatus",
-          "artWorkNumber",
-          "clientArtWorkNumber",
-          "client.clientName",
-          "product.productName",
-          "category.name",
-        ]}
         setQuery={setQuery}
         filters={filters}
         setFilters={setFilters}
         preFilters={preFilters}
-        status={statusTab === "deleted" ? "deleted" : "all"}
+        status="all"
         extraButtons={
           <HStack spacing={2} w="auto">
             <Select 

@@ -8,20 +8,22 @@ import { MastersModule } from '../masters/masters.module';
 import { ProcessStepsModule } from '../process-steps/process-steps.module';
 import { ProductionModule } from '../production/production.module';
 import { StockModule } from '../stock/stock.module';
-import { DESK_TIME_CHECK, OperationCardService, WASTE_OVER_ALLOWANCE } from './operation-card.service';
+import { DESK_TIME_CHECK, ENFORCE_TIME_LOGS, OperationCardService, WASTE_OVER_ALLOWANCE } from './operation-card.service';
 import { ProductionPlanService } from './production-plan.service';
 import { OperationReadinessService, START_EACH_OPERATION } from './operation-readiness.service';
 import { OPC, ProductionJobService, REOPEN_CLOSED, SUBMIT_NEEDS_STOCK_COMPLETE } from './production-job.service';
 import { FG_QC_SKIP_CATEGORIES, OVER_PRODUCTION_PCT, PRD, ProductionReceiptService, REWORK_COST_IN_FG } from './production-receipt.service';
 import { ReworkService } from './rework.service';
-import { ALLOW_OVERTIME, FLOOR_SUPPLY_ON_SUBMIT, MINS_BETWEEN_OPERATIONS, MachinePlanningService, PLANNING_DAYS, PLAN_ON_SUBMIT, PRODUCTION_ON_HOLIDAYS, WORKING_DAYS } from './machine-planning.service';
+import { ALLOW_OVERTIME, FLOOR_SUPPLY_ON_SUBMIT, MINS_BETWEEN_OPERATIONS, MachinePlanningService, NO_SLOT, NO_SLOT_ACTIONS, PLANNING_DAYS, PLAN_ON_SUBMIT, PRODUCTION_ON_HOLIDAYS, STOP_RELEASES_BOOKINGS, WORKING_DAYS } from './machine-planning.service';
 import { MachineScreenService } from './machine-screen.service';
 import { JobHoldsService } from './job-holds.service';
 import { PQC, ProcessQualityService } from './process-quality.service';
 import { QcCheckListService } from './qc-check-list.service';
 import { JobWorkService, JWC } from './job-work.service';
+import { SCO, SCR, SubcontractingService } from './subcontracting.service';
 import { SCRAP_ITEM, ScrapService, SCS } from './scrap.service';
 import { FGM, FgStockService } from './fg-stock.service';
+import { PlanSideService } from './plan-side.service';
 import { FgQualityService, FQC, FG_QC_NOT_BY_RECEIVER } from './fg-quality.service';
 import { FinishedGoodsOpeningService } from './fg-opening.service';
 import { DowntimeService, DTE } from './downtime.service';
@@ -35,8 +37,8 @@ import { ManufacturingReportsService } from './manufacturing-reports.service';
  */
 @Module({
   imports: [MastersModule, ProductionModule, ProcessStepsModule, StockModule],
-  providers: [OperationReadinessService, ProductionPlanService, QcCheckListService, ProcessQualityService, JobHoldsService, ProductionJobService, OperationCardService, ProductionReceiptService, FgQualityService, FinishedGoodsOpeningService, DowntimeService, JobCostService, ManufacturingReportsService, ReworkService, MachinePlanningService, MachineScreenService, JobWorkService, ScrapService, FgStockService],
-  exports: [OperationReadinessService, ProductionPlanService, QcCheckListService, ProcessQualityService, JobHoldsService, ProductionJobService, OperationCardService, ProductionReceiptService, FgQualityService, FinishedGoodsOpeningService, DowntimeService, JobCostService, ManufacturingReportsService, ReworkService, MachinePlanningService, MachineScreenService, JobWorkService, ScrapService, FgStockService],
+  providers: [OperationReadinessService, ProductionPlanService, QcCheckListService, ProcessQualityService, JobHoldsService, ProductionJobService, OperationCardService, ProductionReceiptService, FgQualityService, FinishedGoodsOpeningService, DowntimeService, JobCostService, ManufacturingReportsService, ReworkService, MachinePlanningService, MachineScreenService, JobWorkService, ScrapService, FgStockService, PlanSideService, SubcontractingService],
+  exports: [OperationReadinessService, ProductionPlanService, QcCheckListService, ProcessQualityService, JobHoldsService, ProductionJobService, OperationCardService, ProductionReceiptService, FgQualityService, FinishedGoodsOpeningService, DowntimeService, JobCostService, ManufacturingReportsService, ReworkService, MachinePlanningService, MachineScreenService, JobWorkService, ScrapService, FgStockService, PlanSideService, SubcontractingService],
 })
 export class ManufacturingModule implements OnModuleInit {
   constructor(private readonly types: DocumentTypeRegistry, private readonly settings: SettingsService) {}
@@ -73,7 +75,11 @@ export class ManufacturingModule implements OnModuleInit {
       label: 'Production Receipt',
       readRights: ['jobcardgenerate_read'],
       numberPattern: 'PRD-{YYYY}-{####}',
-      lifecycle: defineLifecycle({ initial: 'posted', closed: ['cancelled'], actions: { cancel: { from: ['posted'], to: 'cancelled', label: 'cancel', requiresReason: true } } }),
+      // Owner 2026-12-02 (ERPNext: Finish makes a draft Manufacture entry): a draft first, its Submit posts it
+      lifecycle: defineLifecycle({ initial: 'draft', closed: ['cancelled'], actions: {
+        submit: { from: ['draft'], to: 'posted', label: 'submit' },
+        cancel: { from: ['draft', 'posted'], to: 'cancelled', label: 'cancel', requiresReason: true },
+      } }),
     });
     // Downtime Entries (F9; ERPNext: Downtime Entry): running while the machine is down (no end yet), ended once it has
     // one; cancelled with a reason
@@ -108,6 +114,33 @@ export class ManufacturingModule implements OnModuleInit {
           all_back: { from: ['sent', 'partly_received'], to: 'received', label: 'receive all' },
           none_back: { from: ['partly_received', 'received'], to: 'sent', label: 'take the inward back' },
           cancel: { from: ['draft', 'sent'], to: 'cancelled', label: 'cancel', requiresReason: true },
+        },
+      }),
+    });
+    // Subcontracting Orders (ERPNext's, owner 2026-12-02, no BOM): Draft → Open, then the status follows what went and
+    // what came back (ERPNext's update_status); Closed by hand and Re-opened; Cancelled while nothing went
+    const live = ['open', 'partial_material_transferred', 'material_transferred', 'partially_received', 'completed'];
+    this.types.register({
+      type: SCO, label: 'Subcontracting Order', readRights: ['jobcardgenerate_read'], numberPattern: 'SCO-{YYYY}-{####}',
+      lifecycle: defineLifecycle({
+        initial: 'draft', closed: ['cancelled'],
+        actions: {
+          submit: { from: ['draft'], to: 'open', label: 'submit' },
+          ...Object.fromEntries(live.map((to) => [`to_${to}`, { from: live.filter((x) => x !== to), to, label: to.replace(/_/g, ' ') }])),
+          close: { from: live, to: 'closed', label: 'close', requiresReason: true },
+          reopen: { from: ['closed'], to: 'open', label: 're-open' },
+          cancel: { from: ['draft', 'open'], to: 'cancelled', label: 'cancel', requiresReason: true },
+        },
+      }),
+    });
+    // Subcontracting Receipts: a draft moves nothing; Submit (Completed) records the inwards and their QC; Cancelled
+    this.types.register({
+      type: SCR, label: 'Subcontracting Receipt', readRights: ['jobcardgenerate_read'], numberPattern: 'SCR-{YYYY}-{####}',
+      lifecycle: defineLifecycle({
+        initial: 'draft', closed: ['cancelled'],
+        actions: {
+          submit: { from: ['draft'], to: 'completed', label: 'submit' },
+          cancel: { from: ['draft', 'completed'], to: 'cancelled', label: 'cancel', requiresReason: true },
         },
       }),
     });
@@ -146,17 +179,24 @@ export class ManufacturingModule implements OnModuleInit {
     this.settings.define({ key: REWORK_COST_IN_FG, label: 'Rework time (corrective and rework cards) is in the finished goods\' value', schema: z.boolean(), default: true, scopes: ['tenant', 'company', 'plant'] });
     // F12 (ERPNext: capacity planning): the plant's working days, and a job's steps booked on their machines at its submit
     this.settings.define({ key: WORKING_DAYS, label: 'The plant\'s working days (0 Sunday … 6 Saturday)', schema: z.array(z.number().int().min(0).max(6)).max(7), default: [1, 2, 3, 4, 5, 6], scopes: ['tenant', 'company', 'plant'] });
-    this.settings.define({ key: PLAN_ON_SUBMIT, label: 'A job\'s steps are booked on their machines when it is submitted to production', schema: z.boolean(), default: true, scopes: ['tenant', 'company', 'plant'] });
+    // ERPNext's Disable Capacity Planning, the other way round (on: capacity planning is done): one setting, not two
+    this.settings.define({ key: PLAN_ON_SUBMIT, label: 'Capacity Planning (ERPNext: Disable Capacity Planning off): a job\'s steps are booked on their workstations when it is submitted to production', schema: z.boolean(), default: true, scopes: ['tenant', 'company', 'plant'] });
     this.settings.define({ key: REOPEN_CLOSED, label: 'Re-open closed jobs: a closed job may be re-opened with a reason (off: closed is final)', schema: z.boolean(), default: false, scopes: ['tenant', 'company', 'plant'] });
-    this.settings.define({ key: MINS_BETWEEN_OPERATIONS, label: 'Minutes between operations: a job\'s next step is booked this long after the one it takes from', schema: z.number().int().min(0).max(1440), default: 10, scopes: ['tenant', 'company', 'plant'] });
-    this.settings.define({ key: ALLOW_OVERTIME, label: 'Allow overtime: booking ignores the working hours (a card runs round the clock)', schema: z.boolean(), default: false, scopes: ['tenant', 'company', 'plant'] });
-    this.settings.define({ key: PRODUCTION_ON_HOLIDAYS, label: 'Allow production on holidays: holidays and the days off are booked as working days', schema: z.boolean(), default: false, scopes: ['tenant', 'company', 'plant'] });
-    this.settings.define({ key: PLANNING_DAYS, label: 'Capacity planning for (days): how far ahead a step is booked', schema: z.number().int().min(1).max(366), default: 30, scopes: ['tenant', 'company', 'plant'] });
+    this.settings.define({ key: MINS_BETWEEN_OPERATIONS, label: 'Time Between Operations (Mins): a job\'s next step is booked this long after the one it takes from, and a card this long after another job\'s booking it meets on the workstation (0: none)', schema: z.number().int().min(0).max(1440), default: 10, scopes: ['tenant', 'company', 'plant'] });
+    this.settings.define({ key: ALLOW_OVERTIME, label: 'Allow Overtime: booking ignores the workstation\'s working hours and holidays (a card runs round the clock, every day, as ERPNext)', schema: z.boolean(), default: false, scopes: ['tenant', 'company', 'plant'] });
+    this.settings.define({ key: PRODUCTION_ON_HOLIDAYS, label: 'Allow Production on Holidays: the Holiday List\'s days and the days off are booked as working days', schema: z.boolean(), default: false, scopes: ['tenant', 'company', 'plant'] });
+    // Owner 2026-12-01: no free slot only warns unless the plant says refuse (ERPNext's CapacityError)
+    this.settings.define({ key: NO_SLOT, label: 'If no time slot is found within Capacity Planning For (Days): warn (the step is not booked, said at submit and on the job) or refuse (ERPNext: CapacityError, nothing is booked)', schema: z.enum(NO_SLOT_ACTIONS), default: 'warn', scopes: ['tenant', 'company', 'plant'] });
+    // Owner 2026-12-01 (bug 6): a stopped job frees its machines; its re-open books its steps again
+    this.settings.define({ key: STOP_RELEASES_BOOKINGS, label: 'Stop releases bookings: a stopped job\'s steps are taken off their workstations, and booked again when it is re-opened', schema: z.boolean(), default: true, scopes: ['tenant', 'company', 'plant'] });
+    this.settings.define({ key: PLANNING_DAYS, label: 'Capacity Planning For (Days): how far ahead a step is booked', schema: z.number().int().min(1).max(366), default: 30, scopes: ['tenant', 'company', 'plant'] });
     // The item a job's waste goes into the scrap yard as (made once, "Paper scrap" in Kg, when none is set)
     this.settings.define({ key: SCRAP_ITEM, label: 'The item a job\'s waste goes into the scrap yard as', schema: zId().nullable(), default: null, scopes: ['tenant'] });
     // Overs (owner 2026-11-26: at 0% the good pieces beyond the job's quantity could not be received at all): a print
     // run gives a few more than asked, so 5% unless the factory says otherwise
-    this.settings.define({ key: OVER_PRODUCTION_PCT, label: 'A job may receive this % more pieces than its production quantity (overs)', schema: z.number().min(0).max(100), default: 5, scopes: ['tenant', 'company', 'plant'] });
+    this.settings.define({ key: OVER_PRODUCTION_PCT, label: 'Overproduction Percentage For Work Order: a job may receive this % more pieces than its production quantity (overs)', schema: z.number().min(0).max(100), default: 5, scopes: ['tenant', 'company', 'plant'] });
+    // ERPNext's Enforce Time Logs: off, as before (a card may be completed with no minutes)
+    this.settings.define({ key: ENFORCE_TIME_LOGS, label: 'Enforce Time Logs: an Operation Card is completed only with its time (its entries\' minutes or a run on its machine)', schema: z.boolean(), default: false, scopes: ['tenant', 'company', 'plant'] });
     // D6: waste above a step's allowance warns and asks a reason, or is refused
     this.settings.define({ key: DESK_TIME_CHECK, label: 'One operator or one machine is never booked for more time on a date and shift than the shift has (stop), or it is let be (off)', schema: z.enum(['stop', 'off']), default: 'stop', scopes: ['tenant', 'company', 'plant'] });
     this.settings.define({ key: WASTE_OVER_ALLOWANCE, label: 'Waste above a step\'s allowance: warn and ask a reason, or block it', schema: z.enum(['warn', 'block']), default: 'warn', scopes: ['tenant', 'company', 'plant'] });

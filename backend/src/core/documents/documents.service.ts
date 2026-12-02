@@ -92,14 +92,24 @@ export class DocumentService {
    * create change document, as a transition's reason)
    */
   /**
-   * The number of an amendment of a cancelled document (the current app's amendName, ERPNext's amended name): its
-   * number with -1, or the next free -2, -3 … of that type
+   * The number of an amendment of a cancelled document (ERPNext's amended name): the first document of its amendment
+   * chain's number with -1, or the next free -2, -3 … of that type. The chain is followed through the amended_as
+   * links, never guessed from the number's shape (a {FY} pattern such as PO-2026-27-0001 ends in digits too)
    */
-  async amendmentNumber(ctx: Ctx, docType: string, number: string): Promise<string> {
-    const next = (n: string) => { const m = /^(.+-\d{4}-\d+)-(\d+)$/.exec(n); return m ? `${m[1]}-${Number(m[2]) + 1}` : `${n}-1`; };
-    let candidate = next(number);
-    for (let i = 0; i < 50 && (await this.numberTaken(ctx, docType, candidate)); i += 1) candidate = next(candidate);
-    return candidate;
+  async amendmentNumber(ctx: Ctx, docType: string, cancelled: { id: string; number: string }): Promise<string> {
+    const root = (await ctx.tx.execute<{ number: string | null }>(sql`
+      with recursive chain(id, depth) as (
+        select ${cancelled.id}::uuid, 0
+        union all
+        select k.from_id, c.depth + 1 from document_links k join chain c on k.to_id = c.id
+        where k.relation = 'amended_as' and c.depth < 100)
+      select d.number from chain c join documents d on d.id = c.id where d.number is not null order by c.depth desc limit 1`)).rows[0]?.number;
+    const base = root ?? cancelled.number;
+    for (let n = 1; n <= 500; n += 1) {
+      const candidate = `${base}-${n}`;
+      if (!(await this.numberTaken(ctx, docType, candidate))) return candidate;
+    }
+    throw new DomainError(`No free amendment number for ${base}`, 409);
   }
 
   async register(ctx: Ctx, doc: { id: string; docType: string; companyId: string; plantId?: string | null; at?: Date; from?: { id: string; relation?: string }; number?: string | null; reason?: string | null }) {
@@ -284,6 +294,14 @@ export class DocumentService {
     await this.audit.record(ctx, { docType: doc.doc_type, docId: id, action: 'transition', changes: [{ field: 'status', from: 'cancelled', to: status }], reason, meta: { action: 'restore', actionLabel: 'Restore' } });
     await this.outbox.publish(ctx, { type: `${doc.doc_type}.restore`, docType: doc.doc_type, docId: id, payload: { number: doc.number, from: 'cancelled', to: status, reason } });
     return { id, number: doc.number, status };
+  }
+
+  /**
+   * A document marked changed without a new status (its registry row's updated_at: the version an edit-conflict check
+   * compares, e.g. a Production Job's plan, reprint or product stopped)
+   */
+  async touch(ctx: Ctx, id: string): Promise<void> {
+    await ctx.tx.update(documents).set({ updatedAt: new Date() }).where(eq(documents.id, id));
   }
 
   async link(ctx: Ctx, { fromId, toId, relation }: { fromId: string; toId: string; relation: string }): Promise<void> {

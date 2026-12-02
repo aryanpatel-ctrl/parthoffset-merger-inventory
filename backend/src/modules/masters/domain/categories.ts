@@ -9,6 +9,12 @@ import { DomainError } from '../../../core/domain-error';
  */
 export const CATEGORY_CODE = /^[A-Z][A-Z0-9]{0,5}$/;
 
+/** The prefix a category / paper type code is shown with (settings; PARC- / PARPT- unless set) */
+export const CATEGORY_CODE_PREFIX = 'masters.category_code_prefix';
+export const PAPER_TYPE_CODE_PREFIX = 'masters.paper_type_code_prefix';
+/** A shown prefix: up to 10 letters, digits and dashes (may be empty: the bare code) */
+export const CODE_PREFIX = /^[A-Za-z0-9-]{0,10}$/;
+
 /** The current app's codes for its standard categories (the order form's list) */
 export const STANDARD_CATEGORY_CODES: Readonly<Record<string, string>> = {
   box: 'BO',

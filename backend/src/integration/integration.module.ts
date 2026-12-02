@@ -1,4 +1,5 @@
 import { Module, OnModuleInit } from '@nestjs/common';
+import { MULTER_MODULE_OPTIONS } from '@nestjs/platform-express/multer/files.constants';
 import { ENV, Env } from '../config/env';
 import { EventDispatcher } from '../core/events/event-dispatcher';
 import { SettingsService } from '../core/settings/settings.service';
@@ -6,10 +7,11 @@ import { ArtworkModule } from '../modules/artwork/artwork.module';
 import { PurchasingModule } from '../modules/purchasing/purchasing.module';
 import { ReceivingModule } from '../modules/receiving/receiving.module';
 import { StockModule } from '../modules/stock/stock.module';
+import { PlanningModule } from '../modules/planning/planning.module';
 import { CompanyProfileService } from './company-profile.service';
 import { FILE_STORE, fileStoreFor } from './files/file-store';
 import { FilesController } from './files/files.controller';
-import { FilesService } from './files/files.service';
+import { FilesService, uploadOptions } from './files/files.service';
 import { INTEGRATION_SETTINGS } from './integration-settings';
 import { MAIL_TRANSPORT, mailTransportFor } from './mail/mail-transport';
 import { MessagesController, PoSupplierLinkController, PublicPoController } from './messaging/messages.controller';
@@ -30,17 +32,19 @@ import { WHATSAPP_TRANSPORT, whatsAppTransportFor } from './whatsapp/whatsapp-tr
  * modules' events and reads their records; it writes only its own.
  */
 @Module({
-  imports: [PurchasingModule, ReceivingModule, ArtworkModule, StockModule],
+  imports: [PurchasingModule, ReceivingModule, ArtworkModule, StockModule, PlanningModule],
   controllers: [MessagesController, PublicPoController, PoSupplierLinkController, FilesController, WhatsAppWebhookController],
   providers: [
     { provide: MAIL_TRANSPORT, inject: [ENV], useFactory: (env: Env) => mailTransportFor(env) },
     { provide: WHATSAPP_TRANSPORT, inject: [ENV], useFactory: (env: Env) => whatsAppTransportFor(env) },
     { provide: FILE_STORE, inject: [ENV], useFactory: (env: Env) => fileStoreFor(env) },
+    // Upload routes read at most FILE_MAX_MB (+1 byte) of a file: a route sets only its file count
+    { provide: MULTER_MODULE_OPTIONS, inject: [ENV], useFactory: (env: Env) => uploadOptions(env) },
     CompanyProfileService, OutboundService, NotificationPlanner, PoViewLinkService, DocumentPdfService, PoResendService, RfqReminderService, SchedulerService, FilesService,
     WhatsAppWebhookService,
   ],
   // FilesService and PoResendService: also for the compatibility layer (src/compat: the current screens' attachments and "send again")
-  exports: [MAIL_TRANSPORT, WHATSAPP_TRANSPORT, FILE_STORE, OutboundService, DocumentPdfService, CompanyProfileService, SchedulerService, FilesService, PoResendService, PoViewLinkService],
+  exports: [MAIL_TRANSPORT, WHATSAPP_TRANSPORT, FILE_STORE, MULTER_MODULE_OPTIONS, OutboundService, DocumentPdfService, CompanyProfileService, SchedulerService, FilesService, PoResendService, PoViewLinkService],
 })
 export class IntegrationModule implements OnModuleInit {
   constructor(

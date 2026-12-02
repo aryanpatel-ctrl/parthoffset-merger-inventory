@@ -7,6 +7,7 @@ import { Ctx } from '../../db/db.service';
 import { suppliers } from '../../db/schema';
 import { PO, PoService } from '../../modules/purchasing/po.service';
 import { PO_RESEND } from './notification-planner';
+import { purchaseEmailsOf } from '../../modules/masters/address-contacts.service';
 import { OutboundService, PO_ORDER } from './outbound.service';
 
 const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
@@ -40,7 +41,8 @@ export class PoResendService {
     } else {
       if (!Array.isArray(input.cc)) throw new DomainError('CC is a list of email addresses', 422);
       const [s] = await ctx.tx.select({ email: suppliers.email, contactEmail: suppliers.contactEmail }).from(suppliers).where(eq(suppliers.id, po.supplierId));
-      const own = [s.email, s.contactEmail, (po.supplierSnapshot?.email as string) ?? null].filter(Boolean).map((e) => (e as string).toLowerCase());
+      // The supplier's own addresses (its purchase contacts' too: they get the PO anyway) are never copied
+      const own = [s.email, s.contactEmail, (po.supplierSnapshot?.email as string) ?? null, ...(await purchaseEmailsOf(ctx, po.supplierId))].filter(Boolean).map((e) => (e as string).toLowerCase());
       cc = [];
       for (const raw of input.cc) {
         const email = typeof raw === 'string' ? raw.trim().toLowerCase() : '';

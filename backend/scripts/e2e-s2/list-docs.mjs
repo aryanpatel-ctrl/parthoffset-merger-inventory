@@ -31,6 +31,12 @@ export const handlers = (kit) => {
   const { sql } = requirePlatform('drizzle-orm');
   const { ItemsService } = requirePlatform('./dist/modules/masters/items.service.js');
 
+  /** A reason of the Reasons master the seeded documents keep by id: the company's, made when it has none */
+  const reasonId = async (ctx, kind, code, label) => {
+    await ctx.tx.execute(sql`insert into reasons (tenant_id, kind, code, label) values (${ctx.tenantId}, ${kind}, ${code}, ${label}) on conflict do nothing`);
+    return (await ctx.tx.execute(sql`select id from reasons where kind = ${kind} and code = ${code}`)).rows[0].id;
+  };
+
   /** A registry row: the document's number and status at the session's company and plant */
   const register = (ctx, b, { id, docType, number, status }) => ctx.tx.execute(sql`
     insert into documents (id, tenant_id, doc_type, number, status, company_id, plant_id, created_by)
@@ -101,9 +107,9 @@ export const handlers = (kit) => {
         const lineId = await grnLine(ctx, b, grnId);
         const returnId = await returnRow(ctx, b, { number: `${number}-PR`, status: 'draft', grnId });
         await ctx.tx.execute(sql`
-          insert into purchase_return_lines (tenant_id, return_id, line_no, grn_line_id, po_line_id, item_id, rejected_stock, rejection_reason, unit_value, gst_percent,
+          insert into purchase_return_lines (tenant_id, return_id, line_no, grn_line_id, po_line_id, item_id, rejected_stock, rejection_reason_id, unit_value, gst_percent,
             blocked_location_id, blocked_batch, keep_location_id, keep_batch, retest_stock)
-          values (${ctx.tenantId}, ${returnId}, 1, ${lineId}, ${b.poLineId}, ${b.itemId}, 2, 'physical_damage', 10, 18, ${b.storeId}, '', ${b.storeId}, '', 2)`);
+          values (${ctx.tenantId}, ${returnId}, 1, ${lineId}, ${b.poLineId}, ${b.itemId}, 2, ${await reasonId(ctx, 'grn_reject', 'PHYSICAL_DAMAGE', 'Physical damage')}, 10, 18, ${b.storeId}, '', ${b.storeId}, '', 2)`);
       }
     },
     GateEntry: (ctx, b, { id }) => ctx.tx.execute(sql`
@@ -128,9 +134,9 @@ export const handlers = (kit) => {
     StockTransfer: (ctx, b, { id }) => ctx.tx.execute(sql`
       insert into stock_transfers (id, tenant_id, company_id, plant_id, purpose, transfer_date)
       values (${id}, ${ctx.tenantId}, ${b.companyId}, ${b.plantId}, 'transfer', current_date)`),
-    StockAdjustment: (ctx, b, { id }) => ctx.tx.execute(sql`
-      insert into stock_adjustments (id, tenant_id, company_id, plant_id, adjustment_type, reason_code, posting_date)
-      values (${id}, ${ctx.tenantId}, ${b.companyId}, ${b.plantId}, 'increase', 'found', current_date)`),
+    StockAdjustment: async (ctx, b, { id }) => ctx.tx.execute(sql`
+      insert into stock_adjustments (id, tenant_id, company_id, plant_id, purpose, reason_id, posting_date)
+      values (${id}, ${ctx.tenantId}, ${b.companyId}, ${b.plantId}, 'stock_reconciliation', ${await reasonId(ctx, 'stock_adjustment', 'FOUND', 'Found')}, current_date)`),
   };
 
   return {

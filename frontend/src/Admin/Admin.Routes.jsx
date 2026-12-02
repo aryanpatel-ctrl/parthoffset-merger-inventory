@@ -138,13 +138,13 @@ const TEAM_ROUTES = [
     ],
   },
 
-  // Shipping label + dispatch: every signed-in user (no permission listed)
-  { path: "/shipping-label", component: P.ShippingLabelListing },
-  { path: "/shipping-label/create", component: P.ShippingLabelForm },
-  { path: "/shipping-label/edit/:id", component: P.ShippingLabelForm },
-  { path: "/shipping-label/view/:id", component: P.ShippingLabelForm, props: { isReadOnly: true } },
-  { path: "/dispatch", component: P.DispatchListing },
-  { path: "/dispatch/create", component: P.DispatchForm },
+  // Shipping label + dispatch: the rights the server checks (shippingLabel_*, dispatch_*)
+  { path: "/shipping-label", component: P.ShippingLabelListing, permission: "shippingLabel_read" },
+  { path: "/shipping-label/create", component: P.ShippingLabelForm, permission: ["shippingLabel_read", "shippingLabel_create"] },
+  { path: "/shipping-label/edit/:id", component: P.ShippingLabelForm, permission: ["shippingLabel_read", "shippingLabel_update"] },
+  { path: "/shipping-label/view/:id", component: P.ShippingLabelForm, permission: "shippingLabel_read", props: { isReadOnly: true } },
+  { path: "/dispatch", component: P.DispatchListing, permission: "dispatch_read" },
+  { path: "/dispatch/create", component: P.DispatchForm, permission: ["dispatch_read", "dispatch_create"] },
 ];
 
 const REGISTRY_PATHS = new Set(ROUTES.map((route) => route.path));

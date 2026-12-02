@@ -61,10 +61,40 @@ export interface RecordType {
   canRead?: (ctx: Ctx, who: Pick<Principal, 'grants'>, id: string) => Promise<boolean>;
 }
 
+/**
+ * A number series that is not a document's own number (ERPNext: a Naming Series used by a field): a dispatch's GST
+ * delivery challan number (DCH). Set on the Number Series screen like a document type's; `isTaken`: whether a number
+ * is already used (typed by hand), so the series skips it
+ */
+export interface NumberSeries {
+  type: string;
+  label: string;
+  numberPattern: string;
+  isTaken: (ctx: Ctx, companyId: string, number: string) => Promise<boolean>;
+}
+
 @Injectable()
 export class DocumentTypeRegistry {
   private readonly types = new Map<string, DocumentType>();
   private readonly records = new Map<string, RecordType>();
+  private readonly series = new Map<string, NumberSeries>();
+
+  /** A number series of its own (not a document type's number) */
+  registerSeries(def: NumberSeries): void {
+    if (this.series.has(def.type) || this.types.has(def.type)) throw new Error(`Number series ${def.type} is registered twice`);
+    validatePattern(def.numberPattern);
+    this.series.set(def.type, def);
+  }
+
+  /** The number series of its own of this code, if any */
+  seriesOf(type: string): NumberSeries | undefined {
+    return this.series.get(type);
+  }
+
+  /** Every number series of its own */
+  listSeries(): NumberSeries[] {
+    return [...this.series.values()];
+  }
 
   register(def: DocumentType): void {
     if (this.types.has(def.type) || this.records.has(def.type)) throw new Error(`Document type ${def.type} is registered twice`);

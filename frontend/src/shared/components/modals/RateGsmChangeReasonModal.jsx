@@ -23,28 +23,12 @@ import {
 
 import { formatDateForDisplay } from "../../../utils/dateHelpers";
 import useReasons from "../../../hooks/useReasons";
-import { companyTimeZone } from "../../../utils/companyTime";
+import { dayIn } from "../../../utils/companyTime";
 
 
-// Helper to get Today in IST (Asia/Kolkata) as YYYY-MM-DD
-export const getTodayISTString = () => {
-  try {
-    return new Intl.DateTimeFormat("en-CA", { timeZone: companyTimeZone() }).format(new Date());
-  } catch (e) {
-    const d = new Date();
-    return d.toISOString().split("T")[0];
-  }
-};
+// Today in the company's time zone, YYYY-MM-DD
+export const getTodayISTString = () => dayIn();
 
-// Helper to format ISO YYYY-MM-DD string to standard ERP display format DD/MM/YYYY
-const formatDisplayDate = (dateStr) => {
-  if (!dateStr) return "";
-  if (typeof dateStr === "string" && /^\d{4}-\d{2}-\d{2}$/.test(dateStr)) {
-    const [y, m, d] = dateStr.split("-");
-    return `${d}/${m}/${y}`;
-  }
-  return formatDateForDisplay(dateStr);
-};
 
 export default function RateGsmChangeReasonModal({
   isOpen,
@@ -176,7 +160,7 @@ export default function RateGsmChangeReasonModal({
                   type={lockEffectiveDateToToday ? "text" : "date"}
                   size="sm"
                   borderRadius="md"
-                  value={lockEffectiveDateToToday ? formatDisplayDate(effectiveDate) : effectiveDate}
+                  value={lockEffectiveDateToToday ? formatDateForDisplay(effectiveDate) : effectiveDate}
                   isReadOnly={lockEffectiveDateToToday}
                   bg={lockEffectiveDateToToday ? "gray.50" : "white"}
                   cursor={lockEffectiveDateToToday ? "not-allowed" : "text"}

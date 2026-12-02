@@ -3,8 +3,6 @@
  * ceil(production ÷ UPS), never total production ÷ total UPS.
  *  - The Job Sheet page shows the server's Job Sheet Quantity in a box that is worked out, not typed (the server never
  *    read a typed one), and works it out again by the same rule when a row's UPS changes.
- *  - An order increase on a ganged card: the small order's extra copies are already printed, so the SOB page's panel
- *    offers "Update the Job Card" (the card grows, no paper, no MR).
  */
 import { test, expect } from "./fixtures";
 
@@ -41,7 +39,7 @@ const orderToArtWork = async (api, m, tag, quantity) => {
 };
 
 /** A Job Sheet of these orders' artworks; `jobSheetQuantity` is what a page would send (the server works out its own) */
-const gangedSheet = (api, m, rows, jobSheetQuantity, head = {}, perRow = {}) => api.post("/job-sheet-preparation", {
+const sheetOf = (api, m, rows, jobSheetQuantity, head = {}, perRow = {}) => api.post("/job-sheet-preparation", {
   ...head,
   jobCardNo: `JC-${rows[0].tag}`, category: m.box, paperType: m.artCard, artWork: rows.map((r) => idOf(r.artWork)),
   jobPaperSize: "23x36", jobSheetQuantity, quality: "Art Card", mill: "ITC", wastage: 100,
@@ -53,80 +51,21 @@ const gangedSheet = (api, m, rows, jobSheetQuantity, head = {}, perRow = {}) => 
   })),
 });
 
-/** An imposed side as a PDF: these process colours on the page */
-const sidePdf = (code) => Buffer.from(`%PDF-1.4
-1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj
-2 0 obj<</Type/Pages/Kids[3 0 R]/Count 1>>endobj
-3 0 obj<</Type/Page/Parent 2 0 R/MediaBox[0 0 1000 1000]/Contents 4 0 R/Resources<<>>>>endobj
-4 0 obj<</Length ${code.length}>>stream
-${code}
-endstream
-endobj
-trailer<</Root 1 0 R>>
-%%EOF
-`);
-
-/** A sheet's imposed PDFs, read on its page as a person uploads them */
-const uploadSides = async (page, sheet) => {
-  await page.goto(`/admin/job-sheet-preparation/update/${idOf(sheet)}`);
-  const sides = { front: "1 0 0 0 k 0 0 250 1000 re f 0 1 0 0 k 250 0 250 1000 re f 0 0 1 0 k 500 0 250 1000 re f 0 0 0 1 k 750 0 250 1000 re f", back: "0 0 0 1 k 0 0 500 1000 re f" };
-  for (const [side, code] of Object.entries(sides)) {
-    const kept = page.waitForResponse((r) => r.request().method() === "PUT" && r.url().includes("/job-sheet-preparation/"), { timeout: 60000 });
-    await page.locator(`#${side}`).setInputFiles({ name: `${side}.pdf`, mimeType: "application/pdf", buffer: sidePdf(code) });
-    expect((await kept).ok()).toBe(true);
-  }
-};
-
-test("Job Sheet Quantity: the most sheets any row needs, worked out on the page, never typed", async ({ page, api, seed }) => {
+test("Job Sheet Quantity: the sheets its row needs, worked out on the page, never typed", async ({ page, api, seed }) => {
   const m = await seed.seedOrderMasters();
   const t = `JQ${Date.now() % 100000}`;
   const a = { ...(await orderToArtWork(api, m, `${t}A`, 10000)), ups: 4 };
-  const b = { ...(await orderToArtWork(api, m, `${t}B`, 6000)), ups: 1 };
-  // The current form's total ÷ total said 16,000 ÷ 5 = 3,200; B alone needs 6,000 sheets
-  const sheet = await gangedSheet(api, m, [a, b], "3200");
-  expect((await api.get(`/job-sheet-preparation/${idOf(sheet)}`)).jobSheetQuantity).toBe("6000");
+  // A typed 3,200 is not read: 10,000 at 4 UPS needs 2,500 sheets
+  const sheet = await sheetOf(api, m, [a], "3200");
+  expect((await api.get(`/job-sheet-preparation/${idOf(sheet)}`)).jobSheetQuantity).toBe("2500");
 
   await page.goto(`/admin/job-sheet-preparation/update/${idOf(sheet)}`);
   const qty = page.getByPlaceholder("From UPS and production");
-  await expect(qty).toHaveValue("6000");
+  await expect(qty).toHaveValue("2500");
   await expect(qty).toHaveAttribute("readonly", "");
-  // B at 2 UPS needs 3,000, A 2,500: the page shows 3,000 (total ÷ total would say 2,667)
-  // B's row (its PO No.); its first number box is the Ups column
-  const bUps = page.getByRole("row").filter({ hasText: `MPPL/PO/${t}B` }).getByRole("spinbutton").first();
-  await expect(bUps).toHaveValue("1");
-  await bUps.fill("2");
-  await expect(qty).toHaveValue("3000");
-});
-
-test("order increase on a ganged card: the small order's extra copies are already printed, the panel updates the Job Card without paper", async ({ page, api, seed }) => {
-  const m = await seed.seedOrderMasters();
-  const t = `JG${Date.now() % 100000}`;
-  // A 12,000 at 6 UPS runs the sheet (2,000 sheets); B 3,000 at 6 UPS needs 500
-  const a = { ...(await orderToArtWork(api, m, `${t}A`, 12000)), ups: 6 };
-  const b = { ...(await orderToArtWork(api, m, `${t}B`, 3000)), ups: 6 };
-  await api.post("/machine", { machineName: `Komori ${t}`, machineType: "Printing Machine" });
-  const sheet = await gangedSheet(api, m, [a, b], "2000", { machineName: `Komori ${t}` }, { separatedWidthIn: 11, separatedLengthIn: 18, separatedSheetsPerParent: 1 });
-  await uploadSides(page, sheet);
-  await api.patch(`/job-sheet-preparation/${idOf(sheet)}`, { jobSheetStatus: "complete", withoutPdfReason: "No imposed PDF in this test" });
-  // Two products on a sheet: their approved Gang Job comes before the Job Card
-  const gang = await api.post("/gang-jobs", { jobSheetId: idOf(sheet) });
-  expect((await api.post(`/gang-jobs/${idOf(gang)}/submit`, {})).status).toBe("approved");
-  const made = await api.post(`/job-sheet-preparation/create-job-card/${idOf(sheet)}`, {});
-  const jobCard = made.jobCard || made;
-  const rowOfB = async () => (await api.get(`/job-card-generate/${idOf(jobCard)}`)).artWorkDetails?.find((r) => r.sobNo === b.sob.sobNo);
-
-  // B 3,000 → 4,500 (750 sheets): inside the card's 2,000
-  await api.put(`/sales-order-booking/${idOf(b.sob)}/update-quantity`, { newQuantity: 4500, batches: [], reason: "Client Change Request", remark: "e2e" });
-  await page.goto(`/admin/sales-order-booking/update/${idOf(b.sob)}`);
-  const panel = page.getByRole("region", { name: "Order increase" });
-  await expect(panel).toContainText("Order increased: 3,000 → 4,500 (+1,500)");
-  await expect(panel).toContainText("already prints the extra copies");
-  await expect(panel).toContainText("no more paper is needed, so no MR is made");
-  await panel.getByRole("button", { name: "Update the Job Card" }).click();
-  await expect(page.getByText("Job Card updated").first()).toBeVisible();
-  await expect(page.getByRole("region", { name: "Order increase" })).toHaveCount(0, { timeout: 15_000 });
-  await expect(page).toHaveURL(/\/sales-order-booking\/update\//);
-  expect(await rowOfB()).toMatchObject({ orderQuantity: 4500 });
-  const card = await api.get(`/job-card-generate/${idOf(jobCard)}`);
-  expect(Number(card.jobSheetQuantity)).toBe(2000);
+  // At 5 UPS it needs 2,000; the row's first number box is the Ups column
+  const ups = page.getByRole("row").filter({ hasText: `MPPL/PO/${t}A` }).getByRole("spinbutton").first();
+  await expect(ups).toHaveValue("4");
+  await ups.fill("5");
+  await expect(qty).toHaveValue("2000");
 });

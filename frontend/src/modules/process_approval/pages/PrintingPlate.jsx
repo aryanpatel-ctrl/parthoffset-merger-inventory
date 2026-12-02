@@ -5,7 +5,6 @@ import { HStack, Button } from "@chakra-ui/react";
 import { useUser } from "../../../Admin/context/UserContext";
 import ListingLayout from "../../../Admin/layouts/ListingLayout";
 import { Helmet } from "react-helmet";
-const serverUrl = import.meta.env.VITE_SERVER_URL;
 import PrintingPlateForm from "./PrintingPlateUpdateForm";
 import { useMultipleDropdowns } from "../../../hooks/useDropdownData";
 import { formatDateForDisplay as formatDate } from "../../../utils/dateHelpers";
@@ -159,10 +158,10 @@ export default function PrintingPlate() {
                         }
                     },
                 ]}
-                url={`${serverUrl}/printing-plate?join=jobCardNo`}
+                url="/printing-plate?join=jobCardNo"
                 updateurl={"/printing-plate/update"}
                 createurl={"/printing-plate/create"}
-                deleteurl={statusTab === 'pending' ? `${serverUrl}/printing-plate/cancel-pending` : `${serverUrl}/printing-plate`}
+                deleteurl={statusTab === 'pending' ? "/printing-plate/cancel-pending" : "/printing-plate"}
                 deleteMessage={statusTab === 'pending' ? "Cancel this pending printing plate job?" : "Deleting this printing plate record may affect related records. Proceed?"}
                 selectedRows={selectedRows}
                 setSelectedRows={setSelectedRows}

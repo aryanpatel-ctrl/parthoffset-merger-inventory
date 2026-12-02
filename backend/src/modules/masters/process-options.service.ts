@@ -10,7 +10,11 @@ import { categories, processOptions } from '../../db/schema';
 import { masterName, optionalText, statusOf, textOf } from '../../common/fields';
 import { seedStartingOptions } from './process-option-views';
 
-export const PROCESS_OPTION_KINDS = { coating: 'Coating', lamination: 'Lamination', binding: 'Binding', pesting: 'Pesting', emboss_type: 'Emboss type', foil_type: 'Foil type', box_style: 'Box style', nvz: 'NVZ area', label_type: 'Label type' } as const;
+export const PROCESS_OPTION_KINDS = { coating: 'Coating', lamination: 'Lamination', binding: 'Binding', pesting: 'Pesting', emboss_type: 'Emboss type', foil_type: 'Foil type', box_style: 'Box style', nvz: 'NVZ area', label_type: 'Label type', prepress_check: 'Prepress check' } as const;
+/** The kinds whose option keeps a code that never changes (an ArtWork keeps its done prepress checks by it) */
+const CODED_KINDS: readonly ProcessOptionKind[] = ['prepress_check'];
+/** A code made from a name: "Bleed and safety" → bleed_and_safety */
+const codeFromName = (name: string) => name.toLowerCase().normalize('NFKD').replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, '').slice(0, 40) || 'option';
 export type ProcessOptionKind = keyof typeof PROCESS_OPTION_KINDS;
 /** Every option kind's read right (coating_read, lamination_read …): the readers of production options */
 export const OPTION_READ_RIGHTS: string[] = Object.keys(PROCESS_OPTION_KINDS).map((k) => `${k}_read`);
@@ -61,7 +65,8 @@ export class ProcessOptionsService {
     const needsPlate = kind === 'coating' && input.needsPlate === true;
     const role = roleOf(kind, input.role);
     const categoryIds = await this.categoriesOf(ctx, input.categoryIds ?? []);
-    const [row] = await ctx.tx.insert(processOptions).values({ tenantId: ctx.tenantId, kind, name, needsPlate, role, categoryIds, createdBy: ctx.userId }).returning({ id: processOptions.id });
+    const code = CODED_KINDS.includes(kind) ? await this.freeCode(ctx, kind, codeFromName(name)) : null;
+    const [row] = await ctx.tx.insert(processOptions).values({ tenantId: ctx.tenantId, kind, name, code, needsPlate, role, categoryIds, createdBy: ctx.userId }).returning({ id: processOptions.id });
     await this.audit.record(ctx, { docType: 'PROCESS_OPTION', docId: row.id, action: 'create', changes: [{ field: 'kind', from: null, to: kind }, { field: 'name', from: null, to: name }] });
     return this.get(ctx, row.id);
   }
@@ -82,6 +87,14 @@ export class ProcessOptionsService {
     await ctx.tx.update(processOptions).set({ name, needsPlate: after.needsPlate, role: after.role, categoryIds: after.categoryIds, updatedAt: new Date() }).where(eq(processOptions.id, id));
     await this.audit.record(ctx, { docType: 'PROCESS_OPTION', docId: id, action: 'update', changes, reason: optionalText(input.reason, 'Reason') });
     return this.get(ctx, id);
+  }
+
+  /** The code, or the code with _2, _3 … when the kind has it already (a rename keeps the code) */
+  private async freeCode(ctx: Ctx, kind: ProcessOptionKind, base: string) {
+    const taken = new Set((await ctx.tx.select({ code: processOptions.code }).from(processOptions).where(eq(processOptions.kind, kind))).map((r) => r.code));
+    let code = base;
+    for (let n = 2; taken.has(code); n += 1) code = `${base}_${n}`;
+    return code;
   }
 
   /** The categories an option is for: each one of the Category master's */
@@ -106,7 +119,15 @@ export class ProcessOptionsService {
   async get(ctx: Ctx, id: string) {
     const [row] = await ctx.tx.select().from(processOptions).where(eq(processOptions.id, id)).limit(1);
     if (!row) throw new DomainError('Process option not found', 404);
-    return { id: row.id, kind: row.kind as ProcessOptionKind, name: row.name, needsPlate: row.needsPlate, role: row.role as LaminationRole | null, categoryIds: row.categoryIds, status: row.status, createdAt: row.createdAt, updatedAt: row.updatedAt };
+    return { id: row.id, kind: row.kind as ProcessOptionKind, name: row.name, code: row.code, needsPlate: row.needsPlate, role: row.role as LaminationRole | null, categoryIds: row.categoryIds, status: row.status, createdAt: row.createdAt, updatedAt: row.updatedAt };
+  }
+
+  /** Several options by id as `get` gives each, in one read (one that is gone is left out) */
+  async getMany(ctx: Ctx, ids: string[]) {
+    const unique = [...new Set(ids)];
+    if (!unique.length) return [];
+    const rows = await ctx.tx.select().from(processOptions).where(inArray(processOptions.id, unique));
+    return rows.map((row) => ({ id: row.id, kind: row.kind as ProcessOptionKind, name: row.name, code: row.code, needsPlate: row.needsPlate, role: row.role as LaminationRole | null, categoryIds: row.categoryIds, status: row.status, createdAt: row.createdAt, updatedAt: row.updatedAt }));
   }
 
   /** Active options of a kind by id, for a document choosing them: every id must be one (refused with what is wrong) */

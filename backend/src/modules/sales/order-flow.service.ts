@@ -1,12 +1,13 @@
 import { Injectable } from '@nestjs/common';
 import { MIN_REASON } from '../../core/documents/lifecycle';
-import { and, eq, ne, sql } from 'drizzle-orm';
-import { can, Principal } from '../../core/authz/authz';
+import { and, eq, or, sql } from 'drizzle-orm';
+import { qualified } from '../../db/sql-helpers';
+import { assertCan, can, Principal } from '../../core/authz/authz';
 import { AuditService } from '../../core/audit/audit.service';
 import { SettingsService } from '../../core/settings/settings.service';
-import { localToday } from '../../common/local-dates';
+import { addDays, localToday } from '../../common/local-dates';
 import { WorkflowService } from '../../core/workflow/workflow.service';
-import { approvalRequests, clients, companies, documents, ordersReceived } from '../../db/schema';
+import { approvalRequests, clients, companies, customerReturnLines, dispatchLines, documents, ordersReceived } from '../../db/schema';
 import { DomainError } from '../../core/domain-error';
 import { OutboxService } from '../../core/events/outbox.service';
 import { Ctx } from '../../db/db.service';
@@ -15,6 +16,10 @@ import { OR, OrderFlowHooks, QuantityChange } from './order-flow-hooks';
 
 /** Who may let an order over its client's credit limit go into production */
 export const CREDIT_RELEASE = 'orderreceivedreport_credit';
+/** Who may change an order's days to deliver (ETC) once it is saved */
+export const ETC_CHANGE = 'orderreceivedreport_etc';
+/** Whether a complete order whose value grows (Update Quantity, an edit) is checked against its client's credit limit again (default: no, as before) */
+export const CREDIT_ON_INCREASE = 'orders.credit_check_on_increase';
 import { ORDER_LEAD_DAYS, OrderInput, OrdersService } from './orders.service';
 import { SobService } from './sob.service';
 import { ProductsService } from '../masters/products.service';
@@ -65,7 +70,6 @@ export class OrderFlowService {
     if (!lead || order.etcDays === null || order.etcDays === undefined) return;
     const [{ timeZone }] = await ctx.tx.select({ timeZone: companies.timeZone }).from(companies).where(eq(companies.id, order.companyId));
     const today = localToday(timeZone);
-    const addDays = (day: string, n: number) => new Date(Date.parse(`${day}T00:00:00Z`) + n * 864e5).toISOString().slice(0, 10);
     const due = addDays(order.orderDate, Number(order.etcDays));
     const earliest = addDays(today, lead);
     if (due >= earliest) return;
@@ -80,10 +84,14 @@ export class OrderFlowService {
     const [client] = await ctx.tx.select({ name: clients.name, limit: clients.creditLimit }).from(clients).where(eq(clients.id, order.clientId)).limit(1);
     if (!client || client.limit === null) return;
     const limit = Number(client.limit);
-    const value = (order.rate ?? 0) * order.quantity;
-    const [{ open }] = await ctx.tx.select({ open: sql<number>`coalesce(sum(${ordersReceived.quantity} * coalesce(${ordersReceived.rate}, 0)), 0)::float` }).from(ordersReceived)
-      .innerJoin(documents, eq(documents.id, ordersReceived.id)).where(and(eq(ordersReceived.clientId, order.clientId), eq(documents.status, 'complete'), ne(ordersReceived.id, orderId)));
-    const exposure = Number(open) + value;
+    // Each order's part not yet dispatched (what went, less what came back): a partly dispatched order counts only the rest
+    const went = sql`coalesce((select sum(dl.quantity) from ${dispatchLines} dl join ${documents} dd on dd.id = dl.dispatch_id where dl.order_id = ${qualified(ordersReceived.id)} and dd.status = 'dispatched'), 0)
+      - coalesce((select sum(rl.quantity) from ${customerReturnLines} rl join ${documents} rd on rd.id = rl.return_id where rl.order_id = ${qualified(ordersReceived.id)} and rd.status = 'posted'), 0)`;
+    const rows = await ctx.tx.select({ id: ordersReceived.id, value: sql<number>`(greatest(${ordersReceived.quantity} - (${went}), 0) * coalesce(${ordersReceived.rate}, 0))::float` }).from(ordersReceived)
+      .innerJoin(documents, eq(documents.id, ordersReceived.id)).where(and(eq(ordersReceived.clientId, order.clientId), or(eq(documents.status, 'complete'), eq(ordersReceived.id, orderId))));
+    const value = Number(rows.find((r) => r.id === orderId)?.value ?? 0);
+    const open = rows.filter((r) => r.id !== orderId).reduce((s, r) => s + Number(r.value), 0);
+    const exposure = open + value;
     if (exposure <= limit + 1e-6) return;
     const rupees = (n: number) => `₹${n.toLocaleString('en-IN', { maximumFractionDigits: 2 })}`;
     const words = `${client.name} is over its credit limit: its open orders ${rupees(Number(open))} and this one ${rupees(value)} make ${rupees(exposure)}, the limit is ${rupees(limit)}`;
@@ -128,7 +136,7 @@ export class OrderFlowService {
   private async approved(ctx: Ctx, sobId: string) {
     const { order, sob } = await this.sobs.markApproved(ctx, sobId);
     // Its product learns its usual specs from it, those it has not yet (owner 2026-11-17: a repeat order starts from them)
-    if (order.productId) await this.products.learnSpecs(ctx, order.productId, { size: sob.sizeInMm, boxStyle: sob.boxStyle, boardDirection: sob.boardDirection }, sob.number as string);
+    if (order.productId) await this.products.learnSpecs(ctx, order.productId, { size: sob.sizeInMm, boxStyleId: sob.boxStyleId, boardDirection: sob.boardDirection }, sob.number as string);
     await this.hooks.runSobCompleted(ctx, { sobId, sobNumber: sob.number as string, orderId: order.id, orderNumber: order.number as string });
   }
 
@@ -140,9 +148,24 @@ export class OrderFlowService {
     return event;
   }
 
-  /** An order edited; a quantity changed by it reaches the documents made from the order */
-  async updateOrder(ctx: Ctx, orderId: string, input: OrderInput, options: { quantityOnly?: boolean } = {}) {
-    const { order, quantityChange } = await this.orders.update(ctx, orderId, input, options);
+  /**
+   * An order edited; a quantity changed by it reaches the documents made from the order. `actor`: the user editing, whose
+   * rights for the order's own fields are checked here, the same for every route (its days to deliver: ETC_CHANGE).
+   * A complete order whose value grows is checked against its client's credit limit again when the factory asks it
+   * (CREDIT_ON_INCREASE), released as on completion with `creditReleaseReason`
+   */
+  async updateOrder(ctx: Ctx, orderId: string, input: OrderInput, options: { quantityOnly?: boolean; actor?: Principal; creditReleaseReason?: string | null } = {}) {
+    const before = await this.orders.get(ctx, orderId);
+    // Its days to deliver change with their own right (owner 2026-11-22: was the Super Admin's on the form only)
+    if (options.actor && input.etcDays !== undefined && input.etcDays !== before.etcDays) {
+      assertCan(options.actor, ETC_CHANGE, { companyId: before.companyId, plantId: before.plantId }, `change ${before.number}'s days to deliver`);
+    }
+    const { order, quantityChange } = await this.orders.update(ctx, orderId, input, { quantityOnly: options.quantityOnly });
+    const valueOf = (o: { quantity: number; rate: number | null }) => o.quantity * (o.rate ?? 0);
+    if (before.status !== 'pending' && valueOf(order) > valueOf(before) + 1e-6
+      && (await this.settings.get<boolean>(ctx, CREDIT_ON_INCREASE, { companyId: before.companyId, plantId: before.plantId })).value) {
+      await this.assertCredit(ctx, orderId, { actor: options.actor, releaseReason: options.creditReleaseReason });
+    }
     if (quantityChange) await this.quantityChanged(ctx, quantityChange);
     return order;
   }
@@ -150,9 +173,10 @@ export class OrderFlowService {
   /**
    * Update Quantity on an SOB (the current app's admin step): the order's new quantity, and its batches when it has
    * them, which must add up to it (one batch takes the new quantity by itself; several are given). Recorded on the
-   * order with the reason; the ArtWork and Job Sheets follow through their hooks
+   * order with the reason; the ArtWork and Job Sheets follow through their hooks. `actor` and `creditReleaseReason`: a
+   * larger order over its client's credit limit (when checked) released by who may
    */
-  async updateQuantity(ctx: Ctx, sobId: string, input: { quantity?: number; batches?: BatchInput[]; reason?: string }) {
+  async updateQuantity(ctx: Ctx, sobId: string, input: { quantity?: number; batches?: BatchInput[]; reason?: string; creditReleaseReason?: string | null }, actor?: Principal) {
     const { order, sob } = await this.sobs.locked(ctx, sobId);
     if (sob.status === 'cancelled') throw new DomainError(`${sob.number} is cancelled`, 409);
     const quantity = piecesOf(input.quantity, 'The new quantity');
@@ -170,7 +194,7 @@ export class OrderFlowService {
     } else if (input.batches !== undefined && input.batches.length) {
       throw new DomainError(`${order.number} is not in batches`, 422);
     }
-    const after = await this.updateOrder(ctx, order.id, { quantity, ...(batches ? { batches } : {}), reason: `Update Quantity on ${sob.number}: ${reason}` }, { quantityOnly: true });
+    const after = await this.updateOrder(ctx, order.id, { quantity, ...(batches ? { batches } : {}), reason: `Update Quantity on ${sob.number}: ${reason}` }, { quantityOnly: true, actor, creditReleaseReason: input.creditReleaseReason });
     if (after.quantity === order.quantity && JSON.stringify(after.batches) === JSON.stringify(order.batches)) throw new DomainError(`${order.number} already has ${quantity}${order.batchRequired ? ' in these batches' : ''}`, 409);
     return this.sobs.get(ctx, sobId);
   }

@@ -1,7 +1,7 @@
 import { useEffect, useState, useRef } from "react";
 import { Helmet } from "react-helmet";
 import ListingLayout from "../../../Admin/layouts/ListingLayout";
-import { wrapColumnsForReport } from "../reportHelpers";
+import { wrapColumnsForReport, useReportDownload } from "../reportHelpers";
 import {
   Box,
   Button,
@@ -21,8 +21,10 @@ import CustomInput from "../../../shared/components/forms/CustomInput";
 import { toDisplayDate, toStateDate, getToday } from "../../../utils/dateUtils";
 import { formatDateForDisplay as formatDate } from "../../../utils/dateHelpers";
 import { capitalizeStatus } from "../../../utils";
+import { ARTWORK_TAB_STATUS, artworkRow, datesOfFilters, rowsUrl } from "../../production/pages/listRows";
 
-const serverUrl = import.meta.env.VITE_SERVER_URL;
+const artworkRowsUrl = rowsUrl("/art-work/rows");
+
 export default function ArtWorkreport() {
 
 
@@ -38,25 +40,8 @@ export default function ArtWorkreport() {
   const [status, setStatus] = useState("all");
   const [statusTab, setStatusTab] = useState("pending");
 
-  const preFilters = {};
-  if (statusTab === "deleted") {
-    preFilters.status = 2;
-  } else if (statusTab === "pending") {
-    preFilters.status = 1;
-    preFilters.artWorkStatus = { $nin: ["approval_pending", "Approval Pending", "approved", "Approved", "correction_required", "need_correction", "Correction Required", "rejected", "Rejected"] };
-  } else if (statusTab === "approval_pending") {
-    preFilters.status = 1;
-    preFilters.artWorkStatus = { $in: ["approval_pending", "Approval Pending"] };
-  } else if (statusTab === "approved") {
-    preFilters.status = 1;
-    preFilters.artWorkStatus = { $in: ["approved", "Approved"] };
-  } else if (statusTab === "correction_required") {
-    preFilters.status = 1;
-    preFilters.artWorkStatus = { $in: ["correction_required", "need_correction", "Correction Required"] };
-  } else if (statusTab === "rejected") {
-    preFilters.status = 1;
-    preFilters.artWorkStatus = { $in: ["rejected", "Rejected"] };
-  }
+  // The rows asked (slim list rows, GET /art-work/rows): the tab's status and the days searched
+  const preFilters = { status: ARTWORK_TAB_STATUS[statusTab] || "pending", ...datesOfFilters(filters) };
 
   // ✅ Re-apply filters on mount if they exist in sessionStorage
   useEffect(() => {
@@ -125,6 +110,7 @@ export default function ArtWorkreport() {
     setReload((prev) => prev + 1);
   };
 
+  const downloadReport = useReportDownload();
   const handleDownload = async () => {
     if (!validateDates()) return;
     try {
@@ -133,39 +119,9 @@ export default function ArtWorkreport() {
       if (toDate) queryParams.append("toDate", toDate);
       if (statusTab) queryParams.append("status", statusTab);
 
-      const token = localStorage.getItem("admin_accessToken");
-      if (!token) {
-        alert("You are not logged in. Please log in again.");
-        return;
-      }
-
-      const response = await fetch(
-        `${serverUrl}/report-artwork/artwork?${queryParams.toString()}`,
-        {
-          method: "GET",
-          headers: {
-            Authorization: `Bearer ${token}`,
-          },
-        }
-      );
-
-
-
-      if (!response.ok) {
-        throw new Error("Failed to download report");
-      }
-
-      const blob = await response.blob();
-      const url = window.URL.createObjectURL(blob);
-      const a = document.createElement("a");
-      a.href = url;
-      a.download = "ArtworkReport.xlsx";
-      document.body.appendChild(a);
-      a.click();
-      a.remove();
+      await downloadReport(`/report-artwork/artwork?${queryParams.toString()}`, "ArtworkReport.xlsx");
     } catch (error) {
       console.error("Download failed:", error);
-      alert("Error downloading report");
     }
   };
   const fromDateRef = useRef(null);
@@ -488,11 +444,13 @@ export default function ArtWorkreport() {
           },
           { name: "Status", value: "status" },
         ])}
-        url={`${serverUrl}/art-work?join=client,product,category,salesOrderBookingId`}
+        url="/art-work"
+        listUrl={artworkRowsUrl}
+        listRow={artworkRow}
         actionsShow={false}
         updateurl={"/art-work/update"}
         createurl={"/art-work/create"}
-        deleteurl={`${serverUrl}/art-work`}
+        deleteurl="/art-work"
         deleteMessage={
           "Deleting this art work will cause errors in the backend. Do you want to proceed ? "
         }

@@ -11,14 +11,16 @@ import { StockTransferForm } from "../../../Admin/utils/lazyLoad.jsx";
 import { StatusIndicator } from "../../../shared/doc";
 import StatusViewButtons from "../components/StatusViewButtons";
 import useStatusView from "../hooks/useStatusView";
+import useInventoryEnums from "../hooks/useInventoryEnums";
 
-const serverUrl = import.meta.env.VITE_SERVER_URL;
 const LIST = INVENTORY_LISTS.stockTransfer;
-const PURPOSE = { putaway: ["blue", "Putaway"], transfer: ["gray", "Transfer"], release_from_quarantine: ["green", "Release from quarantine"], scrap: ["red", "Scrap"] };
-const pill = (map, key) => { const [c, l] = map[key] || ["gray", key]; return <Badge colorScheme={c} fontSize="xs">{l}</Badge>; };
+// Each purpose's colour; its words come from the server (inventory enums), never typed here
+const PURPOSE_COLOR = { putaway: "blue", transfer: "gray", release_from_quarantine: "green", scrap: "red" };
 
 export default function StockTransfer() {
   const { hasPermission } = usePermission();
+  const { labelOf } = useInventoryEnums();
+  const pill = (key) => <Badge colorScheme={PURPOSE_COLOR[key] || "gray"} fontSize="xs">{labelOf("transferPurposes", key)}</Badge>;
   const [selectedRows, setSelectedRows] = useState([]);
   // Status buttons after the search bar, with their counts, kept in the URL (?view=); the chosen one again shows all
   const statusView = useStatusView("stockTransfer", { onChange: () => setSelectedRows([]) });
@@ -27,7 +29,7 @@ export default function StockTransfer() {
 
   const columns = [
     { name: "Transfer No.", value: "transferNumber", render: (row) => row.transferNumber || "-" },
-    { name: "Purpose", value: "purpose", render: (row) => pill(PURPOSE, row.purpose) },
+    { name: "Purpose", value: "purpose", render: (row) => pill(row.purpose) },
     { name: "From", render: (row) => <Text fontSize="sm">{row.fromLocationName || row.fromLocation?.fullName || "—"}</Text> },
     { name: "To", render: (row) => <Text fontSize="sm">{row.toLocationName || row.toLocation?.fullName || (row.purpose === "scrap" ? "Scrap" : "—")}</Text> },
     { name: "Items", render: (row) => <Badge colorScheme="blue">{row.items?.length || 0} lines</Badge> },
@@ -44,7 +46,7 @@ export default function StockTransfer() {
       extraButtons={<StatusViewButtons {...statusView} />}
       updateurl="/inventory/stock-transfer/edit"
       createurl="/inventory/stock-transfer/create"
-      deleteurl={`${serverUrl}/inventory/stock-transfers`}
+      deleteurl="/inventory/stock-transfers"
       deleteMessage="Delete this draft stock transfer?"
       selectedRows={selectedRows}
       setSelectedRows={setSelectedRows}

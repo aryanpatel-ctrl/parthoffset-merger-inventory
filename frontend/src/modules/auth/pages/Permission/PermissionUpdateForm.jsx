@@ -15,7 +15,6 @@ import CustomFormLabel from "../../../../shared/components/forms/CustomFormLabel
 import CustomInput from "../../../../shared/components/forms/CustomInput";
 import CustomSelect from "../../../../shared/components/forms/CustomSelect";
 import CustomFormHelperText from "../../../../shared/components/forms/CustomFormHelperText";
-import StatusSelect from "../../../../Admin/components/StatusSelect";
 import { CreatedInfoFields } from "../../../../shared/components/forms";
 import { useEffect, useState, useMemo } from "react";
 import cloneDeep from "lodash/cloneDeep";
@@ -214,12 +213,6 @@ export default function PermissionUpdateForm({ id: propId, isReadOnly = false, o
             </FormControl>
 
             <Box gridColumn={{ base: "span 1", md: "span 2" }}>
-              <StatusSelect
-                formData={permission}
-                setFormData={setPermission}
-                errors={mergedErrors}
-                isReadOnly={isReadOnly}
-              />
             </Box>
 
             <FormControl

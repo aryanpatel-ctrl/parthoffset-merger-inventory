@@ -22,7 +22,7 @@ export default function ErpDialog({
   showSave = true,
 }) {
   const [tried, setTried] = useState(false);
-  // Anything typed, ticked or picked in the dialog counts as an edit (as FormBar), besides what the caller says
+  // Anything typed, ticked or picked in the dialog counts as an edit, besides what the caller says
   const [touched, setTouched] = useState(false);
   const dirty = asked || touched;
   const [confirm, confirmDialog] = useConfirm();

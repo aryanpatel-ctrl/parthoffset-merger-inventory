@@ -45,7 +45,9 @@ export class ScrapService {
       if (!found) id = null;
     }
     if (!id) {
-      const made = await this.items.create(ctx, { itemType: 'other', name: 'Paper scrap', stockUom: 'Kg' } as never);
+      // One already added by hand is taken (an item's name is once per type)
+      const [named] = await ctx.tx.select({ id: items.id }).from(items).where(and(eq(items.itemType, 'other'), eq(items.status, 1), sql`lower(trim(${items.name})) = 'paper scrap'`)).limit(1);
+      const made = named ?? await this.items.create(ctx, { itemType: 'other', name: 'Paper scrap', stockUom: 'Kg' } as never);
       id = made.id as string;
       await this.settings.set(ctx, SCRAP_ITEM, id);
     }
@@ -86,7 +88,9 @@ export class ScrapService {
     const yard = (await this.org.manufacturingPlaces(ctx, input.plantId)).scrap;
     const doc = await this.ledger.post(ctx, {
       postingDate: input.postingDate, reference: { docId: input.receiptId }, idempotencyKey: `PRD:${input.receiptId}:scrap`, reason: `${input.label}: its steps' waste into the scrap yard`,
-      lines: [{ movementType: 'scrap_receipt', itemId: it.id, storageLocationId: yard.id, quantity: q3(input.kg), rate: it.rate }],
+      // The receipt's scrap has no line of its own: the receipt (PRD; not imported: production-receipt.service imports
+      // this one) is its source
+      lines: [{ movementType: 'scrap_receipt', itemId: it.id, storageLocationId: yard.id, quantity: q3(input.kg), rate: it.rate, source: { docType: 'PRD', lineId: input.receiptId } }],
     }, { fromDocument: true });
     return { docId: doc.id, value: q4(input.kg * it.rate), kg: q3(input.kg) };
   }
@@ -132,14 +136,16 @@ export class ScrapService {
     }
     const id = randomUUID();
     const reg = await this.docs.register(ctx, { id, docType: SCS, companyId: plant.companyId, plantId: plant.id });
+    // Each sale line's id, known before its posting: its source line
+    const lineIds = lines.map(() => randomUUID());
     const doc = await this.ledger.post(ctx, {
       postingDate: saleDate, reference: { docId: id }, idempotencyKey: `SCS:${id}:out`, reason: `${reg.label}: scrap sold to ${buyer}`,
-      lines: lines.map((l) => ({ movementType: 'scrap_sale', itemId: l.itemId as string, storageLocationId: yard.id, quantity: q3(Number(l.quantity)) })),
+      lines: lines.map((l, i) => ({ movementType: 'scrap_sale', itemId: l.itemId as string, storageLocationId: yard.id, quantity: q3(Number(l.quantity)), source: { docType: SCS, lineId: lineIds[i] } })),
     }, { fromDocument: true });
     await ctx.tx.insert(scrapSales).values({ id, tenantId: ctx.tenantId, companyId: plant.companyId, plantId: plant.id, buyer: buyer.slice(0, 200), saleDate, vehicleNo: input.vehicleNo?.trim().toUpperCase() || null, note: input.note?.trim() || null, materialDocId: doc.id, createdBy: ctx.userId });
     for (const [i, l] of lines.entries()) {
       const book = -doc.movements.filter((m) => m.itemId === l.itemId).reduce((t, m) => t + m.value, 0);
-      await ctx.tx.insert(scrapSaleLines).values({ tenantId: ctx.tenantId, saleId: id, lineNo: i + 1, itemId: l.itemId as string, quantity: String(q3(Number(l.quantity))), rate: String(Number(l.rate)), bookValue: String(q4(book)) });
+      await ctx.tx.insert(scrapSaleLines).values({ id: lineIds[i], tenantId: ctx.tenantId, saleId: id, lineNo: i + 1, itemId: l.itemId as string, quantity: String(q3(Number(l.quantity))), rate: String(Number(l.rate)), bookValue: String(q4(book)) });
     }
     return this.get(ctx, id);
   }

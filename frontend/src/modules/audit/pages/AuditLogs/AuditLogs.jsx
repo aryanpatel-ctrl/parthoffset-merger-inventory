@@ -38,8 +38,8 @@ import {
   Image,
 } from "@chakra-ui/react";
 import { FiEye } from "react-icons/fi";
-
-const serverUrl = import.meta.env.VITE_SERVER_URL;
+import apiClient from "../../../../api/client";
+import { PUBLIC_API_BASE_URL } from "../../../../config/constants";
 
 // ─────────────────────────────────────────────────────────────
 // CLIENT-SIDE LOCALSTORAGE CACHE (with TTL, zero new deps)
@@ -526,7 +526,10 @@ const formatFieldName = (str, moduleName = '', isExtraPlate = false) => {
 };
 
 // Format value for display - handle ObjectIds, refs, and status codes
-const formatValue = (value, fieldKey = "", masterNamesCache = {}, otherValue = null) => {
+// `log` is the log being shown (its action, and its Job Card's ArtWork details for the ink names)
+const formatValue = (value, fieldKey = "", masterNamesCache = {}, otherValue = null, log = null) => {
+  const selectedLog = log;
+  const sharedArtDetails = selectedLog?.newData?.jobCardNo?.artWorkDetails ?? selectedLog?.previousData?.jobCardNo?.artWorkDetails;
   if (value === null || value === undefined) {
     return <Text fontSize="xs">-</Text>;
   }
@@ -964,9 +967,8 @@ const formatValue = (value, fieldKey = "", masterNamesCache = {}, otherValue = n
   const isImgKey = ['embossImage', 'foilsImage', 'Emboss Image', 'Foils Image', 'frontImage', 'backImage', 'artworkImage', 'Artwork Image'].includes(fieldKey);
   const isImgPath = typeof value === 'string' && (isImgKey || value.startsWith('jobSheetPreparation/') || value.startsWith('emboss/') || value.startsWith('foils/') || /\.(png|jpe?g|gif|webp)$/i.test(value));
   if (isImgPath && typeof value === 'string' && value !== '-' && value !== 'none') {
-      const serverUrlStr = String(serverUrl || "");
-      const dynamicFallback = serverUrlStr.replace(/\/admin\/?$/i, '') + '/uploads';
-      const basePhotoUrl = import.meta.env.VITE_PHOTO_URL || dynamicFallback;
+      // Uploads on the host the app was opened on (a LAN address too)
+      const basePhotoUrl = import.meta.env.VITE_PHOTO_URL || `${PUBLIC_API_BASE_URL}/uploads`;
       const cleanValue = value.replace(/^\/+/, '');
       const imageUrl = value.startsWith('http') ? value : `${basePhotoUrl}/${cleanValue}`;
       return (
@@ -1450,7 +1452,7 @@ const formatValue = (value, fieldKey = "", masterNamesCache = {}, otherValue = n
                   {formattedKey}:
                 </Text>
                 <Box flex={1} w="full">
-                  {formatValue(val, k, masterNamesCache)}
+                  {formatValue(val, k, masterNamesCache, null, log)}
                 </Box>
               </HStack>
             </Box>
@@ -1593,21 +1595,16 @@ export default function AuditLogs() {
   // Fetch available modules and users for filter dropdowns
   // CACHE-FIRST STRATEGY: render instantly from localStorage, then refresh in background
   useEffect(() => {
-    const token = localStorage.getItem("admin_accessToken");
-    const headers = { Authorization: `Bearer ${token}` };
-
+    // (through the API client: its sign-in dialog, its retry, the host the app was opened on)
     // 1) Modules — cache-first, instant paint
     const cachedModules = readCache(CACHE_KEYS.MODULES);
     if (cachedModules) setAvailableModules(cachedModules);
     const fetchModules = async () => {
       try {
-        const res = await fetch(`${serverUrl}/audit-logs/modules`, { headers });
-        if (res.ok) {
-          const data = await res.json();
-          const list = data.data || [];
-          setAvailableModules(list);
-          writeCache(CACHE_KEYS.MODULES, list);
-        }
+        const data = await apiClient.get("/audit-logs/modules");
+        const list = data?.data || [];
+        setAvailableModules(list);
+        writeCache(CACHE_KEYS.MODULES, list);
       } catch (e) { console.error("Failed to fetch modules:", e); }
     };
 
@@ -1616,17 +1613,14 @@ export default function AuditLogs() {
     if (cachedUsers) setAvailableUsers(cachedUsers);
     const fetchUsers = async () => {
       try {
-        const res = await fetch(`${serverUrl}/user?status=1&limit=1000&select=_id,name,userName,email`, { headers });
-        if (res.ok) {
-          const payload = await res.json();
-          let items = [];
-          if (payload?.data) {
-            if (Array.isArray(payload.data)) items = payload.data;
-            else if (Array.isArray(payload.data.data)) items = payload.data.data;
-          } else if (Array.isArray(payload)) items = payload;
-          setAvailableUsers(items || []);
-          if (items.length) writeCache(CACHE_KEYS.USERS, items);
-        }
+        const payload = await apiClient.get("/user?status=1&limit=1000&select=_id,name,userName,email");
+        let items = [];
+        if (payload?.data) {
+          if (Array.isArray(payload.data)) items = payload.data;
+          else if (Array.isArray(payload.data.data)) items = payload.data.data;
+        } else if (Array.isArray(payload)) items = payload;
+        setAvailableUsers(items || []);
+        if (items.length) writeCache(CACHE_KEYS.USERS, items);
       } catch (e) { console.error("Failed to fetch users:", e); }
     };
 
@@ -1647,20 +1641,14 @@ export default function AuditLogs() {
       setLoadingDetail(false);
     }
     try {
-      const token = localStorage.getItem("admin_accessToken");
-      const response = await fetch(`${serverUrl}/audit-logs/${id}`, {
-        headers: { Authorization: `Bearer ${token}` },
-      });
-      if (response.ok) {
-        const payload = await response.json();
-        const logData = payload?.data ?? payload;
-        setSelectedLog(logData);
-        // Write to in-memory cache (5 min TTL)
-        viewLogCache.set(id, { data: logData, expiresAt: now + VIEW_LOG_TTL_MS });
-        // LRU-style evict overflow
-        while (viewLogCache.size > VIEW_CACHE_MAX) {
-          viewLogCache.delete(viewLogCache.keys().next().value);
-        }
+      const payload = await apiClient.get(`/audit-logs/${id}`);
+      const logData = payload?.data ?? payload;
+      setSelectedLog(logData);
+      // Write to in-memory cache (5 min TTL)
+      viewLogCache.set(id, { data: logData, expiresAt: now + VIEW_LOG_TTL_MS });
+      // LRU-style evict overflow
+      while (viewLogCache.size > VIEW_CACHE_MAX) {
+        viewLogCache.delete(viewLogCache.keys().next().value);
       }
     } catch (error) {
       console.error("Failed to fetch audit log detail:", error);
@@ -1688,7 +1676,7 @@ export default function AuditLogs() {
       params.append('userId', userFilter);
     }
     const qs = params.toString();
-    return `${serverUrl}/audit-logs${qs ? `?${qs}` : ''}`;
+    return `/audit-logs${qs ? `?${qs}` : ''}`;
   };
 
   // Get fields to display
@@ -2799,14 +2787,14 @@ export default function AuditLogs() {
                       {isCreate ? (
                         <Text fontSize="xs">-</Text>
                       ) : (
-                        formatValue(oldVal, field, masterNamesCache, newVal)
+                        formatValue(oldVal, field, masterNamesCache, newVal, selectedLog)
                       )}
                     </Td>
                     <Td py={2} borderColor={borderColor} maxW="520px" overflow="hidden" verticalAlign="top">
                       {isDelete ? (
                         <Text fontSize="xs">-</Text>
                       ) : (
-                        formatValue(newVal, field, masterNamesCache, oldVal)
+                        formatValue(newVal, field, masterNamesCache, oldVal, selectedLog)
                       )}
                     </Td>
                   </Tr>

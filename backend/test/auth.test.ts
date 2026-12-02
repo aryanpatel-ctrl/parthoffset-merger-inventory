@@ -75,8 +75,11 @@ describe('signed-in requests', () => {
     await owner.query(`update users set token_version = token_version - 1 where user_name = 'store' and name = 'Ravi'`);
   });
 
-  test('health is public and names the database', async () => {
+  test('health is public; it names the database only to a call on the server itself', async () => {
     const res = await http().get('/health');
     expect(res.body).toMatchObject({ status: true, data: { db: { name: expect.stringMatching(/_test$/) } } });
+    // Passed on by a proxy from outside: only that it is up
+    const outside = await http().get('/health').set('X-Forwarded-For', '203.0.113.9');
+    expect(outside.body).toEqual({ status: true, message: 'ParthOffset platform is healthy', data: {} });
   });
 });

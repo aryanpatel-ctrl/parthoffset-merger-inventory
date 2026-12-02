@@ -1,5 +1,6 @@
 import { legacyId } from '../../compat-ids';
 import { titleWords } from '../../compat-shapes';
+import { cityObject, countryObject, isIndiaName, placeName as locationName, stateObject } from '../../location-shapes';
 
 /**
  * The current app's master documents (main:backend/modules/master/models), from the platform's master rows and back
@@ -62,25 +63,36 @@ const dates = (r: Row) => ({ createdAt: r.createdAt, updatedAt: r.updatedAt });
 
 // ─── Paper types, categories, order modes ────────────────────────────────────────────────────────────────────────
 
-/** Paper type codes carry the current app's PARPT- prefix on its screens (stored without it) */
+/**
+ * Category and paper type codes carry a prefix on the screens (stored without it): the settings
+ * masters.category_code_prefix and masters.paper_type_code_prefix, PARC- and PARPT- unless set
+ */
+export interface CodePrefixes { category: string; paperType: string }
+export const DEFAULT_CODE_PREFIXES: Readonly<CodePrefixes> = { category: 'PARC-', paperType: 'PARPT-' };
 export const withPrefix = (prefix: string, code: unknown) => (str(code) ? `${prefix}${str(code)}` : '');
-export const withoutPrefix = (prefix: string, code: unknown) => str(code).trim().replace(new RegExp(`^${prefix.replace('-', '')}[\\s-]*`, 'i'), '');
+const escaped = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+export const withoutPrefix = (prefix: string, code: unknown) => {
+  const bare = prefix.replace(/[\s-]+$/, '');
+  return bare ? str(code).trim().replace(new RegExp(`^${escaped(bare)}[\\s-]*`, 'i'), '') : str(code).trim();
+};
 
-export const oldPaperType = (p: Row) => ({ id: p.id, name: p.name, code: withPrefix('PARPT-', p.code), allowsBinding: p.allowsBinding === true, uncoated: p.uncoated === true, status: p.status, ...dates(p) });
+export const oldPaperType = (p: Row, prefixes: CodePrefixes = DEFAULT_CODE_PREFIXES) => ({ id: p.id, name: p.name, code: withPrefix(prefixes.paperType, p.code), allowsBinding: p.allowsBinding === true, uncoated: p.uncoated === true, status: p.status, ...dates(p) });
 
-export const paperTypeInput = (body: Row) => ({
+export const paperTypeInput = (body: Row, prefixes: CodePrefixes = DEFAULT_CODE_PREFIXES) => ({
   ...(has(body, 'name') ? { name: body.name ?? body.paperTypeName } : has(body, 'paperTypeName') ? { name: body.paperTypeName } : {}),
-  ...(has(body, 'code') ? { code: withoutPrefix('PARPT-', body.code) || null } : {}),
+  ...(has(body, 'code') ? { code: withoutPrefix(prefixes.paperType, body.code) || null } : {}),
   ...(has(body, 'allowsBinding') ? { allowsBinding: body.allowsBinding === true || body.allowsBinding === 'true' } : {}),
   ...(has(body, 'uncoated') ? { uncoated: body.uncoated === true || body.uncoated === 'true' } : {}),
 });
 
 /** A category: its paper types populated (list and page) or as ids (the dropdown, as the current getDropdown) */
-export const oldCategory = (c: Row, { populated = true } = {}) => {
+export const oldCategory = (c: Row, { populated = true, prefixes = DEFAULT_CODE_PREFIXES }: { populated?: boolean; prefixes?: CodePrefixes } = {}) => {
   const types = (Array.isArray(c.paperTypes) ? c.paperTypes : []) as Row[];
   return {
-    id: c.id, name: c.name, code: withPrefix('PARC-', c.code), sizeDimensions: c.sizeDimensions, processForm: c.processForm ?? 'general',
-    allowedPaperTypes: populated ? types.map(oldPaperType) : types.map((p) => p.id),
+    id: c.id, name: c.name, code: withPrefix(prefixes.category, c.code), sizeDimensions: c.sizeDimensions, processForm: c.processForm ?? 'general',
+    allowedPaperTypes: populated ? types.map((p) => oldPaperType(p, prefixes)) : types.map((p) => p.id),
+    // The list's Used In Orders (counted for the list only)
+    ...(typeof c.usedInOrders === 'number' ? { usedInOrders: c.usedInOrders } : {}),
     status: c.status, ...dates(c),
   };
 };
@@ -100,31 +112,12 @@ export const oldOption = (o: Row) => ({
 
 // ─── Clients ─────────────────────────────────────────────────────────────────────────────────────────────────────
 
-/**
- * The location objects of the current client form (country-state-city lists: { name, iso2 }, a city { id, name }):
- * the platform keeps the names; these are rebuilt from them. ISO 3166-2 state codes as the location lists give them.
- */
-const STATE_ISO2: Readonly<Record<string, string>> = {
-  'andaman and nicobar islands': 'AN', 'andhra pradesh': 'AP', 'arunachal pradesh': 'AR', assam: 'AS', bihar: 'BR', chandigarh: 'CH',
-  chhattisgarh: 'CT', 'dadra and nagar haveli and daman and diu': 'DH', delhi: 'DL', goa: 'GA', gujarat: 'GJ', haryana: 'HR',
-  'himachal pradesh': 'HP', 'jammu and kashmir': 'JK', jharkhand: 'JH', karnataka: 'KA', kerala: 'KL', ladakh: 'LA', lakshadweep: 'LD',
-  'madhya pradesh': 'MP', maharashtra: 'MH', manipur: 'MN', meghalaya: 'ML', mizoram: 'MZ', nagaland: 'NL', odisha: 'OR', puducherry: 'PY',
-  punjab: 'PB', rajasthan: 'RJ', sikkim: 'SK', 'tamil nadu': 'TN', telangana: 'TG', tripura: 'TR', 'uttar pradesh': 'UP', uttarakhand: 'UT',
-  'west bengal': 'WB',
-};
-const isIndia = (country: unknown) => ['india', 'in', ''].includes(str(country).trim().toLowerCase());
-export const countryObject = (name: unknown) => (str(name) ? { name: str(name), iso2: isIndia(name) ? 'IN' : undefined } : null);
-export const stateObject = (name: unknown, country: unknown) => {
-  if (!str(name)) return null;
-  const iso2 = isIndia(country) ? STATE_ISO2[str(name).trim().toLowerCase().replace(/&/g, 'and').replace(/\s+/g, ' ')] : undefined;
-  return iso2 ? { name: str(name), iso2 } : { name: str(name) };
-};
-export const cityObject = (name: unknown) => (str(name) ? { name: str(name) } : null);
-/** A location sent as the form's object ({ name, iso2 }) or as text: its name */
-export const placeName = (v: unknown): string | null => {
-  const name = isObject(v) ? str(v.name) : str(v);
-  return name.trim() || null;
-};
+// The location objects: one shape for clients, suppliers and vendors (compat/location-shapes.ts)
+export { cityObject, countryObject, stateObject };
+/** A location sent as the form's object ({ name, iso2 }) or as text: its name, or null */
+export const placeName = (v: unknown): string | null => locationName(v) ?? null;
+/** A client's country: none given counts as India (the form's default) */
+const isIndia = (country: unknown) => !str(country).trim() || isIndiaName(country);
 
 interface PlatformAddress {
   id: string | null; kind: 'office' | 'factory'; name: string | null; address: string; country: string; state: string | null; city: string | null;
@@ -168,6 +161,10 @@ export const oldClient = (c: Row) => {
     concernPersonPhoneNo: c.contactPhone ?? '',
     concernPersonEmail: c.contactEmail ?? '',
     creditLimit: c.creditLimit === null || c.creditLimit === undefined ? null : Number(c.creditLimit),
+    // Its Payment Terms Template (by id)
+    paymentTermsTemplateId: c.paymentTermsTemplateId ?? null,
+    // Its default Price List (ERPNext Customer.default_price_list; by id)
+    defaultPriceListId: c.defaultPriceListId ?? null,
     ...flat('office', office),
     isFactory: main ? 'true' : 'false',
     ...flat('factory', main),
@@ -235,6 +232,8 @@ export const clientInput = (body: Row) => {
   for (const [from, to] of map) if (has(body, from)) out[to] = body[from] === '' ? null : body[from];
   if (has(body, 'clientCode') && str(body.clientCode).trim()) out.code = str(body.clientCode).trim();
   if (has(body, 'creditLimit')) out.creditLimit = body.creditLimit === '' ? null : body.creditLimit;
+  if (has(body, 'paymentTermsTemplateId')) out.paymentTermsTemplateId = body.paymentTermsTemplateId === '' ? null : body.paymentTermsTemplateId;
+  if (has(body, 'defaultPriceListId')) out.defaultPriceListId = body.defaultPriceListId === '' ? null : body.defaultPriceListId;
   if (has(body, 'gstRegistrationType')) out.gstRegistrationType = body.gstRegistrationType;
   if (has(body, 'gstNo') || has(body, 'pan')) {
     // A client abroad keeps its own tax number (the current app's gstNo / pan for one outside India)
@@ -261,14 +260,14 @@ const sourceWords = (v: unknown) => (str(v) ? titleWords(str(v)) : null);
  * A product as the current app's document; its category and client populated (lists and the page) or as ids (the
  * dropdown, whose rows the order forms read: code, name, category, client, GSM, size, rate)
  */
-export const oldProduct = (p: Row, { populated = true } = {}) => {
+export const oldProduct = (p: Row, { populated = true, prefixes = DEFAULT_CODE_PREFIXES }: { populated?: boolean; prefixes?: CodePrefixes } = {}) => {
   const category = isObject(p.category) ? p.category : { id: p.categoryId, name: p.categoryName };
   const client = isObject(p.client) ? p.client : { id: p.clientId, name: p.clientName };
   return {
     id: p.id,
     productCode: p.code,
     productName: p.name,
-    category: populated ? { id: category.id, name: category.name, ...(category.code ? { code: withPrefix('PARC-', category.code) } : {}), ...(category.status !== undefined ? { status: category.status } : {}) } : category.id,
+    category: populated ? { id: category.id, name: category.name, ...(category.code ? { code: withPrefix(prefixes.category, category.code) } : {}), ...(category.status !== undefined ? { status: category.status } : {}) } : category.id,
     client: populated ? { id: client.id, clientName: client.name, ...(client.code ? { clientCode: client.code } : {}), ...(client.status !== undefined ? { status: client.status } : {}) } : client.id,
     gsm: p.gsm,
     size: p.size ?? '',
@@ -300,7 +299,6 @@ export const productInput = (body: Row) => {
   if (has(body, 'size')) out.size = body.size === '' ? null : body.size;
   if (has(body, 'artWork')) out.artwork = body.artWork === '' ? null : body.artWork;
   if (has(body, 'rate')) out.rate = body.rate === '' ? null : body.rate;
-  if (has(body, 'boxStyle')) out.boxStyle = body.boxStyle === '' ? null : body.boxStyle;
   if (has(body, 'boardDirection')) out.boardDirection = body.boardDirection === '' ? null : body.boardDirection;
   if (has(body, 'ups')) out.ups = body.ups === '' || body.ups === null ? null : Number(body.ups);
   if (has(body, 'rateChangeReason') && str(body.rateChangeReason).trim()) out.rateChangeReason = body.rateChangeReason;
@@ -370,6 +368,8 @@ export const oldMachine = (m: Row) => ({
   machineIdentifier: m.code,
   machineName: m.name,
   machineType: m.machineType ?? '',
+  // Its type and plate type from their masters (0215: Master › Machine Types, Master › Reasons › Plate type)
+  machineTypeId: m.machineTypeId ?? null, plateTypeId: m.plateTypeId ?? null,
   serialNumber: m.serialNumber ?? '',
   lastCalibratedOn: m.lastCalibratedOn ?? '',
   calibrationDueOn: m.calibrationDueOn ?? '',
@@ -378,6 +378,12 @@ export const oldMachine = (m: Row) => ({
   underDepartment: m.department ?? '',
   // Its department from the Department master (owner 2026-11-21), and what kind of place it is
   departmentId: m.departmentId ?? null, placeKind: m.placeKind ?? 'machine',
+  // Its own Holiday List (0234; none: its plant's, else its company's)
+  holidayListId: m.holidayListId ?? null, holidayListName: m.holidayListName ?? '',
+  // ERPNext: Workstation › Job Capacity (0235): cards it runs side by side
+  productionCapacity: m.productionCapacity ?? 1,
+  // ERPNext: Workstation › Description and its Status set by hand (0236)
+  description: m.description ?? '', floorStatus: m.floorStatus ?? '',
   plateSizeLength: inchesOf(m.plateLengthMm),
   plateSizeWidth: inchesOf(m.plateWidthMm),
   gripper: inchesOf(m.gripperMm),
@@ -415,11 +421,15 @@ export const machineInput = (body: Row) => {
   if (has(body, 'machineIdentifier') && str(body.machineIdentifier).trim()) out.code = str(body.machineIdentifier).trim();
   if (has(body, 'machineName')) out.name = body.machineName;
   if (has(body, 'machineType')) out.machineType = body.machineType === '' ? null : body.machineType;
+  // A box choosing from the masters sends the id (it wins over the words)
+  if (has(body, 'machineTypeId')) out.machineTypeId = body.machineTypeId === '' ? null : body.machineTypeId;
+  if (has(body, 'plateTypeId')) out.plateTypeId = body.plateTypeId === '' ? null : body.plateTypeId;
   // The processes it does (owner 2026-11-19: chosen on the form; not sent, a new machine takes its type's usual ones)
   if (has(body, 'operationKinds')) out.operationKinds = body.operationKinds;
   for (const k of ['serialNumber', 'lastCalibratedOn', 'calibrationDueOn']) if (has(body, k)) out[k] = body[k] === '' ? null : body[k];
+  if (has(body, 'productionCapacity')) out.productionCapacity = body.productionCapacity === '' ? null : body.productionCapacity;
+  for (const k of ['description', 'floorStatus']) if (has(body, k)) out[k] = body[k] === '' ? null : body[k];
   if (has(body, 'plateType')) out.plateType = body.plateType === '' ? null : body.plateType;
-  if (has(body, 'underDepartment')) out.department = str(body.underDepartment) || null;
   if (has(body, 'plateSizeLength')) out.plateLengthMm = mmOfInches(body.plateSizeLength);
   if (has(body, 'plateSizeWidth')) out.plateWidthMm = mmOfInches(body.plateSizeWidth);
   if (has(body, 'gripper')) out.gripperMm = mmOfInches(body.gripper);
@@ -447,7 +457,7 @@ export const oldTool = (t: Row) => ({
   toolName: t.name,
   vendorName: t.supplierId ? { id: t.supplierId, vendorName: t.supplierName ?? '' } : null,
   totalUps: t.ups === null || t.ups === undefined ? '' : String(t.ups),
-  ...(t.kind === 'offset_die' ? { jobCardNo: t.reference ?? '', dieType: t.dieType ?? '' } : { jobCardNo: '', ref: t.reference ?? '' }),
+  ...(t.kind === 'offset_die' ? { jobCardNo: t.reference ?? '', dieType: t.dieType ?? '', dieTypeId: t.dieTypeId ?? null } : { jobCardNo: '', ref: t.reference ?? '' }),
   remark: t.remark ?? '',
   productId: t.productId ?? null,
   productName: t.productName ?? null,

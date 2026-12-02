@@ -7,6 +7,9 @@ export interface SheetArtworksRemoved { sheetId: string; sheetNumber: string; ar
 /** A Job Sheet back to pending to be changed (reopen) */
 export interface SheetReopened { sheetId: string; sheetNumber: string; reason: string | null }
 
+/** A Job Sheet cancelled */
+export interface SheetCancelled { sheetId: string; sheetNumber: string; reason: string }
+
 type Handler<T> = (ctx: Ctx, event: T) => Promise<void>;
 
 /**
@@ -18,6 +21,7 @@ type Handler<T> = (ctx: Ctx, event: T) => Promise<void>;
 export class JobSheetHooks {
   private readonly removed: Handler<SheetArtworksRemoved>[] = [];
   private readonly reopened: Handler<SheetReopened>[] = [];
+  private readonly cancelled: Handler<SheetCancelled>[] = [];
 
   onReopened(handler: Handler<SheetReopened>): void {
     this.reopened.push(handler);
@@ -25,6 +29,14 @@ export class JobSheetHooks {
 
   async runReopened(ctx: Ctx, event: SheetReopened): Promise<void> {
     for (const h of this.reopened) await h(ctx, event);
+  }
+
+  onCancelled(handler: Handler<SheetCancelled>): void {
+    this.cancelled.push(handler);
+  }
+
+  async runCancelled(ctx: Ctx, event: SheetCancelled): Promise<void> {
+    for (const h of this.cancelled) await h(ctx, event);
   }
 
   onArtworksRemoved(handler: Handler<SheetArtworksRemoved>): void {

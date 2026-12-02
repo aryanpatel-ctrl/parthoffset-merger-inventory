@@ -71,7 +71,7 @@ describe('quote links', () => {
     const sent = await events('RFQ.quote_link');
     expect(sent.map((e) => [e.supplierName, e.email, e.linkPath, e.why])).toEqual(links.map((l) => [l.supplierName, l.email, l.linkPath, 'sent']));
     expect(sent[0]).toMatchObject({
-      number: rfq.number, quoteDeadline: inDays(5), paymentTerms: 'net_30', paymentTermsLabel: 'Net 30 days', byUserId: s.t.users.nita.id,
+      number: rfq.number, quoteDeadline: inDays(5), paymentTerms: 'net_30', paymentTermsLabel: 'Net 30 days (100% 30 days after invoice date)', byUserId: s.t.users.nita.id,
       lines: [{ lineNo: 1, itemName: PAPER, specification: '', quantity: 3000, uom: 'Sheets' }, { lineNo: 2, itemName: 'Process Cyan', quantity: 5, uom: 'Kg' }],
     });
     expect(rfq.suppliers.map((x) => [x.name, x.link?.status, x.link?.sentTimes, x.link?.email, x.link?.openedAt])).toEqual([
@@ -189,7 +189,7 @@ describe('the supplier\'s page', () => {
       company: { name: 'Acme Cartons', legalName: 'Acme Cartons Pvt Ltd', gstin: gstin('24AAACA1234A1Z') },
       supplier: { name: 'Shree Paper Mart' },
       rfq: {
-        number: rfq.number, quoteDeadline: inDays(5), deliveryTerms: null, validityDays: null, paymentTerms: 'net_30', paymentTermsLabel: 'Net 30 days', paymentTermsLocked: true,
+        number: rfq.number, quoteDeadline: inDays(5), deliveryTerms: null, validityDays: null, paymentTerms: 'net_30', paymentTermsLabel: 'Net 30 days (100% 30 days after invoice date)', paymentTermsLocked: true,
         lines: [{ rfqLineId: paper.id, lineNo: 1, itemName: PAPER, specification: '', quantity: 6, uom: 'Ream', gstPercent: 12, inStock: { quantity: 3000, uom: 'Sheets' } }, { rfqLineId: ink.id, lineNo: 2, itemName: 'Process Cyan', specification: '', quantity: 5, uom: 'Kg', gstPercent: 18 }],
       },
       // A fresh quote's starting days (stock.default_lead_days, purchasing.quote_validity_days) and the GST rates offered

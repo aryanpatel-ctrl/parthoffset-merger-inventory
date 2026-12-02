@@ -4,6 +4,7 @@ import { Ctx, DbService } from '../db/db.service';
 import { Auth, RequirePermission, RightInService, SignedIn } from '../modules/auth/auth.guard';
 import { Principal } from '../modules/auth/auth.service';
 import { AuditService } from './audit/audit.service';
+import { assertHoldsAt } from './authz/grants';
 import { TimelineService } from './audit/timeline.service';
 import { DocumentService } from './documents/documents.service';
 import { DomainError } from './domain-error';
@@ -19,7 +20,8 @@ type SettingScope = { companyId?: string; plantId?: string };
  * anyone signed in (the current app's location dropdown, every form picks a plant from it); a document's flow and
  * history for its readers (its type's read rights, DocumentType.readRights), every record's history with audit_read
  * for the whole tenant; settings read with settings_read (the current app's GET /inventory/settings/:key,
- * inventorySettings_read) and changed with settings_manage; the forms' own settings (FORM_SETTINGS) read by anyone
+ * inventorySettings_read) and changed with settings_manage for the level changed (all companies: for the whole
+ * tenant; the organisation's changes with org_manage where they reach, OrgService.assertManage); the forms' own settings (FORM_SETTINGS) read by anyone
  * signed in (owner decision 2026-10-31, as the current app's GST, approval-rule and option lists).
  */
 @Controller('admin')
@@ -68,49 +70,49 @@ export class CoreController {
   @Post('org/companies')
   @RequirePermission('org_manage')
   async createCompany(@Auth() who: Principal, @Body() body: { code: string; name: string; legalName?: string; gstin?: string; timeZone?: string; fyStartMonth?: number }) {
-    return ok('Company created', await this.run(who, (ctx) => this.org.createCompany(ctx, body)));
+    return ok('Company created', await this.run(who, async (ctx) => { await this.org.assertManage(ctx, who); return this.org.createCompany(ctx, body); }));
   }
 
   @Post('org/plants')
   @RequirePermission('org_manage')
   async createPlant(@Auth() who: Principal, @Body() body: { companyId: string; code: string; name: string; address?: string }) {
-    return ok('Plant created', await this.run(who, (ctx) => this.org.createPlant(ctx, body)));
+    return ok('Plant created', await this.run(who, async (ctx) => { await this.org.assertManage(ctx, who, { companyId: body?.companyId }); return this.org.createPlant(ctx, body); }));
   }
 
   @Post('org/storage-locations')
   @RequirePermission('org_manage')
-  async createStorageLocation(@Auth() who: Principal, @Body() body: { plantId: string; code: string; name: string; kind?: string }) {
-    return ok('Storage location created', await this.run(who, (ctx) => this.org.createStorageLocation(ctx, body)));
+  async createStorageLocation(@Auth() who: Principal, @Body() body: { plantId: string; code: string; name: string; kind?: string; parentId?: string | null; isGroup?: boolean }) {
+    return ok('Storage location created', await this.run(who, async (ctx) => { await this.org.assertManage(ctx, who, { plantId: body?.plantId }); return this.org.createStorageLocation(ctx, body); }));
   }
 
   @Patch('org/companies/:id')
   @RequirePermission('org_manage')
   async updateCompany(@Auth() who: Principal, @Param('id', ParseUUIDPipe) id: string, @Body() body: { name?: string; legalName?: string | null; gstin?: string | null; timeZone?: string }) {
-    return ok('Company updated', await this.run(who, (ctx) => this.org.updateCompany(ctx, id, body || {})));
+    return ok('Company updated', await this.run(who, async (ctx) => { await this.org.assertManage(ctx, who, { companyId: id }); return this.org.updateCompany(ctx, id, body || {}); }));
   }
 
   @Patch('org/plants/:id')
   @RequirePermission('org_manage')
   async updatePlant(@Auth() who: Principal, @Param('id', ParseUUIDPipe) id: string, @Body() body: { name?: string; address?: string | null }) {
-    return ok('Plant updated', await this.run(who, (ctx) => this.org.updatePlant(ctx, id, body || {})));
+    return ok('Plant updated', await this.run(who, async (ctx) => { await this.org.assertManage(ctx, who, { plantId: id }); return this.org.updatePlant(ctx, id, body || {}); }));
   }
 
   @Post('org/plants/:id/status')
   @RequirePermission('org_manage')
   async plantStatus(@Auth() who: Principal, @Param('id', ParseUUIDPipe) id: string, @Body() body: { status?: unknown; reason?: string }) {
-    return ok('Plant status changed', await this.run(who, (ctx) => this.org.setPlantStatus(ctx, id, body?.status, body?.reason)));
+    return ok('Plant status changed', await this.run(who, async (ctx) => { await this.org.assertManage(ctx, who, { plantId: id }); return this.org.setPlantStatus(ctx, id, body?.status, body?.reason); }));
   }
 
   @Patch('org/storage-locations/:id')
   @RequirePermission('org_manage')
-  async updateStorageLocation(@Auth() who: Principal, @Param('id', ParseUUIDPipe) id: string, @Body() body: { name?: string }) {
-    return ok('Storage location updated', await this.run(who, (ctx) => this.org.updateStorageLocation(ctx, id, body || {})));
+  async updateStorageLocation(@Auth() who: Principal, @Param('id', ParseUUIDPipe) id: string, @Body() body: { name?: string; parentId?: string | null; isGroup?: boolean }) {
+    return ok('Storage location updated', await this.run(who, async (ctx) => { await this.org.assertManage(ctx, who, { storageLocationId: id }); return this.org.updateStorageLocation(ctx, id, body || {}); }));
   }
 
   @Post('org/storage-locations/:id/status')
   @RequirePermission('org_manage')
   async storageLocationStatus(@Auth() who: Principal, @Param('id', ParseUUIDPipe) id: string, @Body() body: { status?: unknown; reason?: string }) {
-    return ok('Storage location status changed', await this.run(who, (ctx) => this.org.setStorageLocationStatus(ctx, id, body?.status, body?.reason)));
+    return ok('Storage location status changed', await this.run(who, async (ctx) => { await this.org.assertManage(ctx, who, { storageLocationId: id }); return this.org.setStorageLocationStatus(ctx, id, body?.status, body?.reason); }));
   }
 
   /**
@@ -215,7 +217,12 @@ export class CoreController {
   @Put('settings/:key')
   @RequirePermission('settings_manage')
   async setSetting(@Auth() who: Principal, @Param('key') key: string, @Body() body: { value: unknown; companyId?: string; plantId?: string }) {
-    await this.run(who, (ctx) => this.settings.set(ctx, key, body.value, { companyId: body.companyId, plantId: body.plantId }));
-    return ok('Setting saved', await this.run(who, (ctx) => this.settings.get(ctx, key, { companyId: body.companyId, plantId: body.plantId })));
+    const asked = { companyId: body?.companyId, plantId: body?.plantId };
+    return ok('Setting saved', await this.run(who, async (ctx) => {
+      // The right for the level changed: a value for all companies needs it for the whole tenant
+      assertHoldsAt(who, 'settings_manage', await this.settings.scopeOf(ctx, asked), 'change this setting');
+      await this.settings.set(ctx, key, body?.value, asked);
+      return this.settings.get(ctx, key, asked);
+    }));
   }
 }

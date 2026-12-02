@@ -1,5 +1,6 @@
 import type { Ctx } from '../../../db/db.service';
-import { items, suppliers } from '../../../db/schema';
+import { itemGroups, items, suppliers } from '../../../db/schema';
+import { optionalIdIn } from '../shared';
 import type { ItemsService } from '../../../modules/masters/items.service';
 import type { SuppliersService } from '../../../modules/masters/suppliers.service';
 import { collectPages, oldListQuery, OldPage } from '../../compat-shapes';
@@ -86,6 +87,11 @@ export const byItemTypes = async (ctx: Ctx, svc: SuppliersService, query: Row, m
 
 // ---------------------------------------------------------------- items (paper, ink & chemical)
 
+/**
+ * The list. Besides the current app's words: ?itemGroup= an item group (its whole branch) and ?template= a template (its
+ * variants: every size of one quality, GSM and mill; report 2026-12-01). Templates themselves are never listed here (a
+ * picker never offers one): their own list is Master › Item Templates
+ */
 export const itemPage = async (ctx: Ctx, svc: ItemsService, query: Row, type: 'paper' | 'ink', map: MapItem): Promise<OldPage<Row>> => {
   const q = oldListQuery(query);
   const status = listStatus(q.status);
@@ -94,8 +100,10 @@ export const itemPage = async (ctx: Ctx, svc: ItemsService, query: Row, type: 'p
     const records = (await itemRecords(ctx, await knownIds(ctx.tx, items, named))).filter((x) => x.record.itemType === type && statusOk(status)(x.record.status));
     return onePage(records.map((x) => map(x.record, x.createdBy)));
   }
+  const groupId = query.itemGroup ? await optionalIdIn(ctx.tx, itemGroups, query.itemGroup, 'Item group not found') : null;
+  const variantOf = query.template ? await optionalIdIn(ctx.tx, items, query.template, 'Template not found') : null;
   return collectPages<Row>({ page: q.page, limit: q.limit }, async (page, limit) => {
-    const got = await svc.list(ctx, { type, q: q.search || undefined, status, page: String(page), limit: String(limit) });
+    const got = await svc.list(ctx, { type, q: q.search || undefined, status, page: String(page), limit: String(limit), groupId, variantOf });
     return { data: await itemsOut(ctx, got.data.map((r) => r.id), map), pagination: got.pagination };
   });
 };

@@ -1,4 +1,4 @@
-import { Body, Get, HttpCode, Param, Post, Query, Res } from '@nestjs/common';
+import { Body, Put, Get, HttpCode, Param, Post, Query, Res } from '@nestjs/common';
 import type { Response } from 'express';
 import { AuditService } from '../../../core/audit/audit.service';
 import { CompanyProfileService } from '../../../integration/company-profile.service';
@@ -13,7 +13,10 @@ import { ReworkService } from '../../../modules/manufacturing/rework.service';
 import { MachinePlanningService } from '../../../modules/manufacturing/machine-planning.service';
 import { PRD, ProductionReceiptService } from '../../../modules/manufacturing/production-receipt.service';
 import { platformId } from '../../compat-ids';
-import { reasons, salesOrderBookings, ordersReceived } from '../../../db/schema';
+import { documents, jobCards, mrLines, productionReceipts, reasons, salesOrderBookings, ordersReceived } from '../../../db/schema';
+import { eq } from 'drizzle-orm';
+import type { Ctx } from '../../../db/db.service';
+import { assertFresh, versionOf } from '../../compat-version';
 import { JOB_CARD } from '../../../modules/sales/order-flow-hooks';
 import { CompatController, oldOk } from '../../compat-http';
 import { mongoIds } from '../../compat-shapes';
@@ -48,6 +51,28 @@ const reasonOf = (b: Body) => (typeof b?.reason === 'string' ? b.reason : null);
 export class CompatProductionJobsController {
   constructor(private readonly db: DbService, private readonly docs: DocumentService, private readonly jobs: ProductionJobService, private readonly receipts: ProductionReceiptService, private readonly costs: JobCostService, private readonly rework: ReworkService, private readonly planning: MachinePlanningService, private readonly profiles: CompanyProfileService, private readonly audit: AuditService) {}
 
+  /**
+   * A job (or a receipt) changed from its page: checked against the version the page loaded (`__v`, its registry row's
+   * updated_at: ERPNext comparison 2026-12-01, the edit-conflict check on manufacturing documents), so an action on a
+   * copy someone else changed since is refused with the Reload message, and marked changed (a plan, a reprint or a
+   * product stopped changes the job without a new status)
+   */
+  private async fresh(ctx: Ctx, who: Principal, id: string, body: Body, type = JOB_CARD, right = `${CARD}_update`) {
+    const uuid = await ownedDoc(this.docs, ctx, who, id, type, right, type === PRD ? 'Production Receipt not found' : NOT_FOUND);
+    // The job's own row first, as its services lock it (then its registry row), so two actions never deadlock
+    const cardId = type === PRD ? (await ctx.tx.select({ cardId: productionReceipts.cardId }).from(productionReceipts).where(eq(productionReceipts.id, uuid)).limit(1))[0]?.cardId : uuid;
+    if (cardId) await ctx.tx.select({ id: jobCards.id }).from(jobCards).where(eq(jobCards.id, cardId)).for('update');
+    await assertFresh(ctx, 'documents', uuid, body, type === PRD ? 'This Production Receipt' : 'This job');
+    await this.docs.touch(ctx, uuid);
+    return uuid;
+  }
+
+  /** The version a page sends back with its next action (`__v`) */
+  private async versioned<T extends object>(ctx: Ctx, uuid: string, doc: T) {
+    const [row] = await ctx.tx.select({ updatedAt: documents.updatedAt }).from(documents).where(eq(documents.id, uuid)).limit(1);
+    return { ...doc, __v: versionOf(row?.updatedAt) };
+  }
+
   /** The list: ?status= one of open, not_started, in_process, stopped, completed, closed (none: all of them), ?q=, ?plantId= (none: every plant the user may see) */
   @Get()
   @RequirePermission(`${CARD}_read`)
@@ -57,7 +82,9 @@ export class CompatProductionJobsController {
       const { page, limit } = oldPaging(query, 25);
       // The Shop Floor's Waiting for QC tab (owner 2026-11-21): ?filter={"$and":[{"waitingQc":{"$eq":true}}]}
       const qc = conditionsOn(oldListQuery(query).filter, 'waitingQc').eq;
-      return this.jobs.list(ctx, { plantIds, ...listAsk(query, 'jobStatus'), page, limit, range: dateRangeOf(query), waitingQc: qc === true || qc === 'true' });
+      // Production Receipts' To Receive tab (owner 2026-12-02): ?filter={"$and":[{"readyToReceive":{"$eq":true}}]}
+      const ready = conditionsOn(oldListQuery(query).filter, 'readyToReceive').eq;
+      return this.jobs.list(ctx, { plantIds, ...listAsk(query, 'jobStatus'), page, limit, range: dateRangeOf(query), waitingQc: qc === true || qc === 'true', readyToReceive: ready === true || ready === 'true' });
     });
     return oldOk('Production jobs', mongoIds(out));
   }
@@ -94,7 +121,7 @@ export class CompatProductionJobsController {
   async export(@Auth() who: Principal, @Query() query: Record<string, unknown>, @Res() res: Response) {
     const out = await readAs(this.db, who, async (ctx) => {
       const plantIds = query.plantId ? [await plantFor(ctx, who, `${CARD}_read`, query.plantId)] : (await plantsFor(ctx, who, `${CARD}_read`)).map((p) => p.id);
-      return this.jobs.list(ctx, { plantIds, status: textOf(query.status), q: textOf(query.q), sort: textOf(query.sort), range: dateRangeOf(query), all: true });
+      return this.jobs.list(ctx, { plantIds, ...listAsk(query, 'jobStatus'), range: dateRangeOf(query), all: true });
     });
     await sendXlsx(res, 'ProductionJobs.xlsx', JOB_SHEET, out.data, { sheetName: 'Production jobs' });
   }
@@ -114,7 +141,10 @@ export class CompatProductionJobsController {
   @Get(':id')
   @RequirePermission(`${CARD}_read`)
   async job(@Auth() who: Principal, @Param('id') id: string) {
-    return oldOk('Production job', mongoIds(await readAs(this.db, who, async (ctx) => this.jobs.job(ctx, await ownedDoc(this.docs, ctx, who, id, JOB_CARD, `${CARD}_read`, NOT_FOUND)))));
+    return oldOk('Production job', mongoIds(await readAs(this.db, who, async (ctx) => {
+      const uuid = await ownedDoc(this.docs, ctx, who, id, JOB_CARD, `${CARD}_read`, NOT_FOUND);
+      return this.versioned(ctx, uuid, await this.jobs.job(ctx, uuid));
+    })));
   }
 
   /** Submit to Production: { reason } when the check warns */
@@ -122,8 +152,11 @@ export class CompatProductionJobsController {
   @HttpCode(200)
   @RequirePermission(`${CARD}_update`)
   async submit(@Auth() who: Principal, @Param('id') id: string, @Body() body: Body) {
-    const done = await runAs(this.db, who, async (ctx) => this.jobs.submit(ctx, await ownedDoc(this.docs, ctx, who, id, JOB_CARD, `${CARD}_update`, NOT_FOUND), { reason: reasonOf(body) }));
-    return oldOk(`${done.number} submitted to production: ${done.operations.length} Operation Cards made`, mongoIds(done));
+    const done = await runAs(this.db, who, async (ctx) => this.jobs.submit(ctx, await this.fresh(ctx, who, id, body), { reason: reasonOf(body) }));
+    // What was booked on the machines and what was not, with why (bug 1: the steps not booked were not told)
+    const plan = done.plan;
+    const booking = plan ? `; ${plan.booked.length} booked on machines${plan.skipped.length ? `; not booked: ${plan.skipped.map((s) => `${s.number}, ${s.why}`).join('; ')}` : ''}` : '';
+    return oldOk(`${done.number} submitted to production: ${done.operations.length} Operation Cards made${booking}`, mongoIds(done));
   }
 
   /** Back to open: { reason } */
@@ -131,7 +164,7 @@ export class CompatProductionJobsController {
   @HttpCode(200)
   @RequirePermission(`${CARD}_update`)
   async withdraw(@Auth() who: Principal, @Param('id') id: string, @Body() body: Body) {
-    const done = await runAs(this.db, who, async (ctx) => this.jobs.withdraw(ctx, await ownedDoc(this.docs, ctx, who, id, JOB_CARD, `${CARD}_update`, NOT_FOUND), { reason: reasonOf(body) }));
+    const done = await runAs(this.db, who, async (ctx) => this.jobs.withdraw(ctx, await this.fresh(ctx, who, id, body), { reason: reasonOf(body) }));
     return oldOk(`${done.number} is open again`, mongoIds(done));
   }
 
@@ -140,7 +173,7 @@ export class CompatProductionJobsController {
   @HttpCode(200)
   @RequirePermission(`${CARD}_update`)
   async stop(@Auth() who: Principal, @Param('id') id: string, @Body() body: Body) {
-    const done = await runAs(this.db, who, async (ctx) => this.jobs.stop(ctx, await ownedDoc(this.docs, ctx, who, id, JOB_CARD, `${CARD}_update`, NOT_FOUND), { reason: reasonOf(body) }));
+    const done = await runAs(this.db, who, async (ctx) => this.jobs.stop(ctx, await this.fresh(ctx, who, id, body), { reason: reasonOf(body) }));
     return oldOk(`${done.number} stopped`, mongoIds(done));
   }
 
@@ -164,7 +197,7 @@ export class CompatProductionJobsController {
   @RequirePermission(`${CARD}_update`)
   async finish(@Auth() who: Principal, @Param('id') id: string, @Body() body: Body) {
     const done = await runAs(this.db, who, async (ctx) => {
-      const uuid = await ownedDoc(this.docs, ctx, who, id, JOB_CARD, `${CARD}_update`, NOT_FOUND);
+      const uuid = await this.fresh(ctx, who, id, body);
       const lines = Array.isArray(body?.lines) ? body?.lines as Record<string, unknown>[] : [];
       return this.receipts.finish(ctx, uuid, {
         receiptDate: textOf(body?.receiptDate) || null, final: body?.final === true, note: textOf(body?.note) || null,
@@ -178,26 +211,80 @@ export class CompatProductionJobsController {
     return oldOk(`${done.number}: ${done.cost.pieces} pieces received`, mongoIds(done));
   }
 
+  /** A draft's body: { receiptDate, lines: [{ sobId, orderId, quantity }], final, scrapKg, note } in the platform's ids (only what is sent) */
+  private async draftBody(ctx: Ctx, body: Body) {
+    const lines = Array.isArray(body?.lines) ? body?.lines as Record<string, unknown>[] : null;
+    return {
+      ...(body?.receiptDate !== undefined ? { receiptDate: textOf(body?.receiptDate) || null } : {}),
+      ...(body?.final !== undefined ? { final: body?.final === true } : {}),
+      ...(body?.note !== undefined ? { note: textOf(body?.note) || null } : {}),
+      ...(body?.scrapKg !== undefined ? { scrapKg: body?.scrapKg === null || body?.scrapKg === '' ? null : Number(body.scrapKg) } : {}),
+      ...(lines ? { lines: await Promise.all(lines.map(async (l) => ({
+        sobId: await platformId(ctx.tx, salesOrderBookings, l.sobId, 'SOB not found'), orderId: textOf(l.orderId) ? await platformId(ctx.tx, ordersReceived, l.orderId, 'Order not found') : undefined, quantity: Number(l.quantity),
+      }))) } : {}),
+    };
+  }
+
+  /** Whether its Send to Production Receipt shows: every process complete; its open draft receipt */
+  @Get(':id/receipt-state')
+  @RequirePermission(`${CARD}_read`)
+  async receiptState(@Auth() who: Principal, @Param('id') id: string) {
+    return oldOk('Receipt state', mongoIds(await readAs(this.db, who, async (ctx) => this.receipts.receiptState(ctx, await ownedDoc(this.docs, ctx, who, id, JOB_CARD, `${CARD}_read`, NOT_FOUND)))));
+  }
+
+  /** A draft receipt of the job (owner 2026-12-02; ERPNext: Finish makes a draft Manufacture entry): nothing moves until its Submit */
+  @Post(':id/receipt-draft')
+  @HttpCode(201)
+  @RequirePermission(`${CARD}_update`)
+  async receiptDraft(@Auth() who: Principal, @Param('id') id: string, @Body() body: Body) {
+    const made = await runAs(this.db, who, async (ctx) => this.receipts.draft(ctx, await this.fresh(ctx, who, id, body), await this.draftBody(ctx, body)));
+    return oldOk(`${made.number}: a draft Production Receipt`, mongoIds(made));
+  }
+
   @Get('receipts/:receiptId')
   @RequirePermission(`${CARD}_read`)
   async receipt(@Auth() who: Principal, @Param('receiptId') receiptId: string) {
-    return oldOk('Production Receipt', mongoIds(await readAs(this.db, who, async (ctx) => this.receipts.get(ctx, await ownedDoc(this.docs, ctx, who, receiptId, PRD, `${CARD}_read`, 'Production Receipt not found')))));
+    return oldOk('Production Receipt', mongoIds(await readAs(this.db, who, async (ctx) => {
+      const uuid = await ownedDoc(this.docs, ctx, who, receiptId, PRD, `${CARD}_read`, 'Production Receipt not found');
+      return this.versioned(ctx, uuid, await this.receipts.isDraft(ctx, uuid) ? await this.receipts.draftView(ctx, uuid) : await this.receipts.get(ctx, uuid));
+    })));
   }
 
-  /** The job's latest receipt cancelled: { reason } */
+  /** A draft changed */
+  @Put('receipts/:receiptId')
+  @RequirePermission(`${CARD}_update`)
+  async updateDraft(@Auth() who: Principal, @Param('receiptId') receiptId: string, @Body() body: Body) {
+    const done = await runAs(this.db, who, async (ctx) => this.receipts.updateDraft(ctx, await ownedDoc(this.docs, ctx, who, receiptId, PRD, `${CARD}_update`, 'Production Receipt not found'), await this.draftBody(ctx, body)));
+    return oldOk(`${done.number} saved`, mongoIds(done));
+  }
+
+  /** A draft submitted: the receipt posted under its number */
+  @Post('receipts/:receiptId/submit')
+  @HttpCode(200)
+  @RequirePermission(`${CARD}_update`)
+  async submitDraft(@Auth() who: Principal, @Param('receiptId') receiptId: string) {
+    const done = await runAs(this.db, who, async (ctx) => this.receipts.submitDraft(ctx, await ownedDoc(this.docs, ctx, who, receiptId, PRD, `${CARD}_update`, 'Production Receipt not found')));
+    return oldOk(`${done.number}: ${done.cost.pieces} pieces received`, mongoIds(done));
+  }
+
+  /** The job's latest receipt cancelled, or a draft: { reason } */
   @Post('receipts/:receiptId/cancel')
   @HttpCode(200)
   @RequirePermission(`${CARD}_update`)
   async cancelReceipt(@Auth() who: Principal, @Param('receiptId') receiptId: string, @Body() body: Body) {
-    const done = await runAs(this.db, who, async (ctx) => this.receipts.cancel(ctx, await ownedDoc(this.docs, ctx, who, receiptId, PRD, `${CARD}_update`, 'Production Receipt not found'), textOf(body?.reason)));
+    const done = await runAs(this.db, who, async (ctx) => {
+      const uuid = await ownedDoc(this.docs, ctx, who, receiptId, PRD, `${CARD}_update`, 'Production Receipt not found');
+      if (await this.receipts.isDraft(ctx, uuid)) return this.receipts.cancelDraft(ctx, uuid, textOf(body?.reason));
+      return this.receipts.cancel(ctx, await this.fresh(ctx, who, receiptId, body, PRD), textOf(body?.reason));
+    });
     return oldOk(`${done.number} is cancelled`, mongoIds(done));
   }
 
   @Post(':id/reopen')
   @HttpCode(200)
   @RequirePermission(`${CARD}_update`)
-  async reopen(@Auth() who: Principal, @Param('id') id: string) {
-    const done = await runAs(this.db, who, async (ctx) => this.jobs.reopen(ctx, await ownedDoc(this.docs, ctx, who, id, JOB_CARD, `${CARD}_update`, NOT_FOUND)));
+  async reopen(@Auth() who: Principal, @Param('id') id: string, @Body() body: Body) {
+    const done = await runAs(this.db, who, async (ctx) => this.jobs.reopen(ctx, await this.fresh(ctx, who, id, body)));
     return oldOk(`${done.number} opened again`, mongoIds(done));
   }
 
@@ -206,9 +293,9 @@ export class CompatProductionJobsController {
   @HttpCode(200)
   @RequirePermission(`${CARD}_update`)
   async returnLeftovers(@Auth() who: Principal, @Param('id') id: string, @Body() body: Body) {
-    const done = await runAs(this.db, who, async (ctx) => this.jobs.returnLeftovers(ctx, await ownedDoc(this.docs, ctx, who, id, JOB_CARD, `${CARD}_update`, NOT_FOUND), {
+    const done = await runAs(this.db, who, async (ctx) => this.jobs.returnLeftovers(ctx, await this.fresh(ctx, who, id, body), {
       reason: reasonOf(body), returnTo: body?.returnTo === 'quarantine' ? 'quarantine' : 'stock', returnDate: textOf(body?.returnDate) || null,
-    }));
+    }, who));
     const lines = done.returned.reduce((t, r) => t + r.lines.length, 0);
     return oldOk(`${done.number}: ${lines} ${lines === 1 ? 'item' : 'items'} back from its work in process (${done.returned.map((r) => r.number).join(', ')})`, mongoIds(done));
   }
@@ -248,7 +335,7 @@ export class CompatProductionJobsController {
   @HttpCode(200)
   @RequirePermission(CLOSE)
   async close(@Auth() who: Principal, @Param('id') id: string, @Body() body: Body) {
-    const done = await runAs(this.db, who, async (ctx) => this.jobs.close(ctx, await ownedDoc(this.docs, ctx, who, id, JOB_CARD, CLOSE, NOT_FOUND), { reason: reasonOf(body) }));
+    const done = await runAs(this.db, who, async (ctx) => this.jobs.close(ctx, await this.fresh(ctx, who, id, body, JOB_CARD, CLOSE), { reason: reasonOf(body) }));
     return oldOk(done.stillHolding.length ? `${done.number} closed. Still holding: ${done.stillHolding.join('; ')}` : `${done.number} closed`, mongoIds(done));
   }
 
@@ -257,7 +344,7 @@ export class CompatProductionJobsController {
   @HttpCode(200)
   @RequirePermission(CLOSE)
   async reopenClosed(@Auth() who: Principal, @Param('id') id: string, @Body() body: Body) {
-    const done = await runAs(this.db, who, async (ctx) => this.jobs.reopenClosed(ctx, await ownedDoc(this.docs, ctx, who, id, JOB_CARD, CLOSE, NOT_FOUND), { reason: reasonOf(body) }));
+    const done = await runAs(this.db, who, async (ctx) => this.jobs.reopenClosed(ctx, await this.fresh(ctx, who, id, body, JOB_CARD, CLOSE), { reason: reasonOf(body) }));
     return oldOk(`${done.number} re-opened: ${done.status.replace(/_/g, ' ')}`, mongoIds(done));
   }
 
@@ -267,7 +354,7 @@ export class CompatProductionJobsController {
   @RequirePermission(`${CARD}_update`)
   async stopProduct(@Auth() who: Principal, @Param('id') id: string, @Param('sobId') sobId: string, @Body() body: Body) {
     const done = await runAs(this.db, who, async (ctx) => {
-      const uuid = await ownedDoc(this.docs, ctx, who, id, JOB_CARD, `${CARD}_update`, NOT_FOUND);
+      const uuid = await this.fresh(ctx, who, id, body);
       await this.rework.stopProduct(ctx, uuid, await platformId(ctx.tx, salesOrderBookings, sobId, 'SOB not found'), { reason: reasonOf(body) });
       return this.jobs.job(ctx, uuid);
     });
@@ -280,7 +367,7 @@ export class CompatProductionJobsController {
   @RequirePermission(`${CARD}_update`)
   async resumeProduct(@Auth() who: Principal, @Param('id') id: string, @Param('sobId') sobId: string, @Body() body: Body) {
     const done = await runAs(this.db, who, async (ctx) => {
-      const uuid = await ownedDoc(this.docs, ctx, who, id, JOB_CARD, `${CARD}_update`, NOT_FOUND);
+      const uuid = await this.fresh(ctx, who, id, body);
       await this.rework.resumeProduct(ctx, uuid, await platformId(ctx.tx, salesOrderBookings, sobId, 'SOB not found'), { reason: reasonOf(body) });
       return this.jobs.job(ctx, uuid);
     });
@@ -303,12 +390,45 @@ export class CompatProductionJobsController {
   @RequirePermission(`${CARD}_update`)
   async reprint(@Auth() who: Principal, @Param('id') id: string, @Body() body: Body) {
     const done = await runAs(this.db, who, async (ctx) => {
-      const uuid = await ownedDoc(this.docs, ctx, who, id, JOB_CARD, `${CARD}_update`, NOT_FOUND);
+      const uuid = await this.fresh(ctx, who, id, body);
       const reasonId = textOf(body?.reasonId) ? await platformId(ctx.tx, reasons, body?.reasonId, 'Reason not found') : null;
       const r = await this.rework.reprint(ctx, uuid, { sheets: Number(body?.sheets), reasonId, note: textOf(body?.note) || null });
       return { ...(await this.jobs.job(ctx, uuid)), reprint: r };
     });
     return oldOk(`${done.number}: reprint of ${done.reprint.paper} paper sheets asked on ${done.reprint.mrNumber}${done.reprint.reopened ? `; ${done.reprint.reopened} finished steps open again` : ''}`, mongoIds(done));
+  }
+
+  /** ERPNext's Stock Reservation › Unreserve: { reason, lineIds? } (none: every approved line of its MRs) */
+  @Post(':id/unreserve')
+  @HttpCode(200)
+  @RequirePermission(`${CARD}_update`)
+  async unreserve(@Auth() who: Principal, @Param('id') id: string, @Body() body: Body) {
+    const done = await runAs(this.db, who, async (ctx) => {
+      const uuid = await this.fresh(ctx, who, id, body);
+      const n = await this.jobs.unreserve(ctx, uuid, { reason: textOf(body?.reason), lineIds: await this.lineIdsOf(ctx, body) });
+      return { ...(await this.jobs.job(ctx, uuid)), changed: n };
+    });
+    return oldOk(`${done.number}: ${done.changed} ${done.changed === 1 ? 'line' : 'lines'} unreserved`, mongoIds(done));
+  }
+
+  /** ERPNext's Stock Reservation › Reserve: { lineIds? } (none: every line unreserved) */
+  @Post(':id/reserve')
+  @HttpCode(200)
+  @RequirePermission(`${CARD}_update`)
+  async reserve(@Auth() who: Principal, @Param('id') id: string, @Body() body: Body) {
+    const done = await runAs(this.db, who, async (ctx) => {
+      const uuid = await this.fresh(ctx, who, id, body);
+      const n = await this.jobs.reserve(ctx, uuid, { lineIds: await this.lineIdsOf(ctx, body) });
+      return { ...(await this.jobs.job(ctx, uuid)), changed: n };
+    });
+    return oldOk(`${done.number}: ${done.changed} ${done.changed === 1 ? 'line' : 'lines'} reserved again`, mongoIds(done));
+  }
+
+  private async lineIdsOf(ctx: Ctx, body: Body) {
+    const refs = Array.isArray(body?.lineIds) ? body.lineIds as unknown[] : [];
+    const out: string[] = [];
+    for (const r of refs) out.push(await platformId(ctx.tx, mrLines, String(r), 'MR line not found'));
+    return out;
   }
 
   /** Its steps booked on their machines (F12): { from? } (a local date and time; none: now) */
@@ -317,7 +437,7 @@ export class CompatProductionJobsController {
   @RequirePermission(`${CARD}_update`)
   async plan(@Auth() who: Principal, @Param('id') id: string, @Body() body: Body) {
     const done = await runAs(this.db, who, async (ctx) => {
-      const uuid = await ownedDoc(this.docs, ctx, who, id, JOB_CARD, `${CARD}_update`, NOT_FOUND);
+      const uuid = await this.fresh(ctx, who, id, body);
       const r = await this.planning.planJob(ctx, uuid, { from: textOf(body?.from) || null });
       return { ...(await this.jobs.job(ctx, uuid)), plan: r };
     });

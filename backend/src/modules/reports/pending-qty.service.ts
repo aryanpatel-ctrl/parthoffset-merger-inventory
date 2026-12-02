@@ -1,7 +1,8 @@
 import { Injectable } from '@nestjs/common';
 import { SQL, sql } from 'drizzle-orm';
 import { dateRangeOf, idsOf, onDates } from '../../common/list-filters';
-import { Paging, parsePaging } from '../../common/paging';
+import { pushTo } from '../../common/collections';
+import { paged, Paging, parsePaging } from '../../common/paging';
 import { assertCan, Principal } from '../../core/authz/authz';
 import { DocumentService } from '../../core/documents/documents.service';
 import { DomainError } from '../../core/domain-error';
@@ -129,16 +130,23 @@ export class PendingQtyService {
       where l.from_id in ${sheetIds} and l.relation = 'produced_as' and cd.doc_type = 'JC' and cd.status <> 'cancelled'
       order by cd.created_at`)).rows : [];
     const cardsOf = new Map<string, string[]>();
-    for (const c of cards) cardsOf.set(c.sheet_id, [...(cardsOf.get(c.sheet_id) ?? []), c.number]);
+    for (const c of cards) pushTo(cardsOf, c.sheet_id, c.number);
+    // Each order's batches, rows and Set to 0s grouped once (not filtered per order)
+    const batchesOf = new Map<string, typeof batches.rows>();
+    for (const b of batches.rows) pushTo(batchesOf, b.order_id, b);
+    const rowsOf = new Map<string, typeof rows.rows>();
+    for (const r of rows.rows) pushTo(rowsOf, r.order_id, r);
+    const closedOf = new Map<string, typeof closed.rows>();
+    for (const c of closed.rows) pushTo(closedOf, c.order_id, c);
     const out = empty;
     for (const o of orders) {
-      out.quantities.set(o.id, { quantity: o.quantity, batchRequired: o.batch_required, batches: batches.rows.filter((b) => b.order_id === o.id).map((b) => ({ id: b.id, name: b.name, quantity: b.quantity })) });
+      out.quantities.set(o.id, { quantity: o.quantity, batchRequired: o.batch_required, batches: (batchesOf.get(o.id) ?? []).map((b) => ({ id: b.id, name: b.name, quantity: b.quantity })) });
       // An order in batches is planned per batch; one without, per row
-      out.planned.set(o.id, rows.rows.filter((r) => r.order_id === o.id && r.in_batches === o.batch_required).map((r) => ({
+      out.planned.set(o.id, (rowsOf.get(o.id) ?? []).filter((r) => r.in_batches === o.batch_required).map((r) => ({
         sheetId: r.sheet_id, sheetNumber: r.number, sheetStatus: r.status, sheetAt: new Date(r.created_at), jobCardNumbers: cardsOf.get(r.sheet_id) ?? [], batchId: r.batch_id,
         productionQty: r.production_qty, completedQty: r.completed_qty,
       })));
-      out.closures.set(o.id, closed.rows.filter((c) => c.order_id === o.id).map((c) => ({
+      out.closures.set(o.id, (closedOf.get(o.id) ?? []).map((c) => ({
         id: c.id, sheetId: c.sheet_id, sheetNumber: c.number, jobCardNumbers: cardsOf.get(c.sheet_id) ?? [], batchId: c.batch_id, batchName: c.batch_name, orderQty: c.order_qty,
         producedQty: c.produced_qty, pendingQty: c.pending_qty, reason: c.reason, closedBy: c.closed_by, closedByName: c.closed_by_name, closedAt: new Date(c.closed_at),
       })));
@@ -258,11 +266,7 @@ export class PendingQtyService {
       });
     }
     out.sort((a, b) => b.at.getTime() - a.at.getTime());
-    const total = out.length;
-    return {
-      data: out.slice(paging.offset, paging.offset + paging.limit).map((r) => r.row),
-      pagination: { total, page: paging.page, limit: paging.limit, totalPages: Math.ceil(total / paging.limit) },
-    };
+    return paged(out.slice(paging.offset, paging.offset + paging.limit).map((r) => r.row), out.length, paging);
   }
 
   /**

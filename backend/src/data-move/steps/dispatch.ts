@@ -5,6 +5,7 @@ import { checkLabel } from '../../modules/dispatch/domain/shipping-label-rules';
 import { Doc, dateOf, localDay, refId, text } from '../core';
 import { Move, Step } from '../context';
 import { auditIndex, cancelReasonOf, createdOf, numbered } from './process-steps';
+import { unitName } from './items-suppliers';
 
 /** The platform's dispatch document type, its flow relation order → dispatch, and the shipping label's change documents */
 export const DSP = 'DSP';
@@ -15,8 +16,6 @@ const low = (v: unknown) => String(v ?? '').trim().toLowerCase();
 const key = (v: unknown) => low(v).replace(/\s+/g, ' ');
 /** A line's batch typed as none: empty, "-", or the form's "without batch" */
 export const NO_BATCH = /^(-|without\s*batch|with\s*out\s*batch|no\s*batch)?$/i;
-/** The units a dispatch line counts in that are pieces (the platform's lines are pieces) */
-const PIECES = ['pcs', 'pc', 'nos', 'no', 'pieces', 'piece'];
 
 /** The platform's own check of a value, its refusal as a stop */
 const checked = <T>(m: Move, rule: string, what: string, f: () => T): T | null => {
@@ -120,8 +119,8 @@ export const dispatchStep: Step = {
           batch = batchOfLine(m, order, batchNo);
           if (!batch) { m.problems.stop('dispatch.batches', `${at}: order ${order.orderNo ?? order._id} has no batch "${batchNo}"`); return; }
         }
-        const uom = low(l.uom || 'pcs');
-        if (!PIECES.includes(uom)) { m.problems.stop('dispatch.lines', `${at}: counted in "${l.uom}": the platform's lines are pieces`); return; }
+        const uom = unitName(l.uom || 'pcs');
+        if (uom !== 'Pcs' && uom !== 'Nos') { m.problems.stop('dispatch.lines', `${at}: counted in "${l.uom}": the platform's lines are pieces`); return; }
         const quantity = whole(m, l.dispatchQty, `${at}: the dispatch quantity`);
         const ordered = whole(m, l.ordered, `${at}: ordered`, 0);
         const produced = whole(m, l.produced, `${at}: produced`, 0);

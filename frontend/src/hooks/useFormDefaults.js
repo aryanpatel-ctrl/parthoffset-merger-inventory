@@ -9,6 +9,7 @@ import apiClient from "../api/client";
  *   dispatchOrdersFrom, overDeliveryPct              the dispatch form
  *   paymentTerms, quoteValidityDays                  a new RFQ / PO
  *   leadDays                                         a supplier's days when nothing says (MR required date, quote delivery)
+ *   maxOverOrder                                     the Job Sheet form: pieces a row may plan above its pending
  *   timeZone                                         the company's zone
  */
 export const useFormDefaults = () => {

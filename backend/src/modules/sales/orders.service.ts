@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { likeText } from '../../common/like';
 import { Injectable } from '@nestjs/common';
 import { and, asc, desc, eq, ilike, inArray, ne, notInArray, or, sql } from 'drizzle-orm';
+import { qualified } from '../../db/sql-helpers';
 import { dateRangeOf, documentNumbersOf, idsOf, ListFilterQuery, onDates, oneOf, statusesOf } from '../../common/list-filters';
 import { statusCountsOf, TabCounts } from '../../common/list-counts';
 import { paged, Paging, parsePaging } from '../../common/paging';
@@ -14,16 +15,18 @@ import { SettingsService } from '../../core/settings/settings.service';
 import { normaliseGstin } from '../../core/tax/gstin';
 import { placeOfSupplyView } from '../../core/tax/place-of-supply';
 import { Ctx } from '../../db/db.service';
-import { categoryPaperTypes, clientAddresses, clients, companies, customerPoLines, customerPos, documents, orderBatches, orderModes, ordersReceived, plants, products } from '../../db/schema';
+import { clientAddressOf } from '../masters/address-views';
+import { categoryPaperTypes, clients, companies, customerPoLines, customerPos, documents, orderBatches, orderModes, ordersReceived, paperTypes, plants, products } from '../../db/schema';
 import { localToday } from '../../common/local-dates';
 import { optionalText } from '../../common/fields';
 import { ProductsService } from '../masters/products.service';
 import { inScope, DataScope } from '../../core/authz/data-scope';
-import { ARTWORK_KINDS, BATCH_MODES, Batch, BatchInput, checkBatches, checkOrderDates, quantityOf } from './domain/order-rules';
+import { ARTWORK_KINDS, BATCH_MODES, Batch, BatchInput, checkBatches, checkOrderDates, isRate, MAX_ETC_DAYS, monthStartBack, quantityOf } from './domain/order-rules';
 import { dateOf } from '../../common/fields';
-import { CPO, JOB_CARD, OR, QuantityChange } from './order-flow-hooks';
+import { CPO, JOB_CARD, JOB_SHEET, OR, QuantityChange } from './order-flow-hooks';
 import { checkGsmReason, checkRateReason, isRealChange, MAX_GSM } from '../masters/domain/products';
 import { activeReasonsOf } from '../masters/reason-views';
+import { holdReasonOf, holdRefusal, orderStatusWord } from './domain/holds';
 
 export const ORDER_MAX_DAYS_BACK = 'orders.max_days_back';
 /** The plant's standard lead time in days (owner 2026-11-09, a first delivery promise): empty, no check */
@@ -89,7 +92,8 @@ const addressText = (a: { name: string | null; address: string; city: string | n
 
 /** The order list's filters (the current app's Order Received report's, and the Pending Qty report's category / paper type) */
 /** number: one order number or several (comma-separated), as the current screens look an order up by its OR number */
-export type OrderListQuery = ListFilterQuery & { clientId?: string; productId?: string; categoryId?: string; paperTypeId?: string; plantId?: string; number?: string };
+/** dispatched: none / part / full (its stored per_delivered); held: true (on hold only) or false */
+export type OrderListQuery = ListFilterQuery & { clientId?: string; productId?: string; categoryId?: string; paperTypeId?: string; plantId?: string; number?: string; dispatched?: string; held?: string };
 
 /**
  * Orders received (doc type OR, OR-{#} as the current app): taken in pending, completed (its SOB is made then), back
@@ -123,13 +127,16 @@ export class OrdersService {
     return row;
   }
 
-  /** The order's values, checked against its masters (`before`: the order being edited) */
-  private async values(ctx: Ctx, input: OrderInput, today: string, before?: Awaited<ReturnType<OrdersService['get']>>) {
+  /**
+   * The order's values, checked against its masters (`before`: the order being edited). `at`: the order's company and
+   * plant, whose own settings apply (as the order form reads them)
+   */
+  private async values(ctx: Ctx, input: OrderInput, today: string, at: { companyId: string; plantId: string }, before?: Awaited<ReturnType<OrdersService['get']>>) {
     const pick = <K extends keyof OrderInput>(k: K, fallback: unknown) => (input[k] === undefined ? fallback : input[k]);
     const orderDate = dateOf(pick('orderDate', before?.orderDate ?? today), 'The order date') as string;
     const poDate = dateOf(pick('poDate', before?.poDate ?? null), 'The PO date');
-    const maxDaysBack = (await this.settings.get<number>(ctx, ORDER_MAX_DAYS_BACK)).value;
-    const poMonthsBack = (await this.settings.get<number>(ctx, ORDER_PO_MONTHS_BACK)).value;
+    const maxDaysBack = (await this.settings.get<number>(ctx, ORDER_MAX_DAYS_BACK, at)).value;
+    const poMonthsBack = (await this.settings.get<number>(ctx, ORDER_PO_MONTHS_BACK, at)).value;
     // An edit checks the dates again only when they change
     const datesChanged = !before || orderDate !== before.orderDate || poDate !== before.poDate;
     if (datesChanged) checkOrderDates(orderDate, poDate, today, { creating: !before, maxDaysBack, poMonthsBack });
@@ -148,23 +155,34 @@ export class OrdersService {
     if (productId !== before?.productId) {
       if (product.status !== 1) throw new DomainError(`Product ${product.name} is inactive`, 422);
       if (product.client.id !== clientId) throw new DomainError(`Product ${product.code} (${product.name}) is ${product.client.name}'s, not ${client?.name ?? 'this client'}'s`, 422);
+      // An inactive category can't be chosen on new orders: neither can its products
+      if (product.category.status !== 1) throw new DomainError(`Category ${product.category.name} is inactive: product ${product.name} can't be ordered`, 422);
     }
     const paperTypeId = pick('paperTypeId', before?.paperTypeId ?? null) as string | null;
     if (paperTypeId && paperTypeId !== before?.paperTypeId) {
-      const [allowed] = await ctx.tx.select({ id: categoryPaperTypes.paperTypeId }).from(categoryPaperTypes)
+      const [allowed] = await ctx.tx.select({ id: categoryPaperTypes.paperTypeId, name: paperTypes.name, status: paperTypes.status }).from(categoryPaperTypes)
+        .innerJoin(paperTypes, eq(paperTypes.id, categoryPaperTypes.paperTypeId))
         .where(and(eq(categoryPaperTypes.categoryId, product.categoryId), eq(categoryPaperTypes.paperTypeId, paperTypeId))).limit(1);
       if (!allowed) throw new DomainError(`That paper type is not one of the ${product.category.name} category's`, 422);
+      if (allowed.status !== 1) throw new DomainError(`Paper type ${allowed.name} is inactive`, 422);
     }
     const gsm = pick('gsm', before?.gsm ?? product.gsm) as number;
     if (!(Number.isInteger(gsm) && gsm > 0 && gsm <= MAX_GSM)) throw new DomainError(`The GSM is a whole number from 1 to ${MAX_GSM}`, 422);
     const rate = pick('rate', before?.rate ?? product.rate) as number | null;
     // Up to 4 decimals: per-piece rates such as ₹0.185 (owner decision 2026-11-03)
-    if (rate !== null && !(typeof rate === 'number' && Number.isFinite(rate) && rate >= 0 && Math.abs(rate * 10000 - Math.round(rate * 10000)) < 1e-6)) throw new DomainError('The rate is 0 or more, at most 4 decimals', 422);
+    if (rate !== null && !isRate(rate)) throw new DomainError('The rate is 0 or more, at most 4 decimals', 422);
 
     const batchRequired = pick('batchRequired', before?.batchRequired ?? false) === true;
     const batchMode = String(pick('batchMode', before?.batchMode ?? 'auto'));
     if (!(BATCH_MODES as readonly string[]).includes(batchMode)) throw new DomainError(`The batch mode is ${BATCH_MODES.join(' or ')}`, 422);
     const batches: Batch[] = input.batches === undefined ? (before?.batches ?? []) : checkBatches(input.batches);
+    // A batch's manufacturing month no older than the setting allows (as the forms); a kept batch's own month stays
+    if (input.batches !== undefined) {
+      const mfgMonthsBack = (await this.settings.get<number>(ctx, BATCH_MFG_MONTHS_BACK, at)).value;
+      const oldest = mfgMonthsBack === null || mfgMonthsBack === undefined ? null : monthStartBack(today, mfgMonthsBack);
+      const tooOld = oldest && batches.find((b) => b.mfgDate && b.mfgDate < oldest && b.mfgDate !== before?.batches.find((x) => x.id === b.id)?.mfgDate);
+      if (tooOld) throw new DomainError(`Batch ${tooOld.name}: its manufacturing month ${tooOld.mfgDate?.slice(0, 7)} is more than ${mfgMonthsBack} months back`, 422);
+    }
     if (batchRequired && !batches.length) throw new DomainError('This order is in batches: give at least one batch', 422);
     if (!batchRequired && batches.length) throw new DomainError('Batches are given but the order is not in batches (batchRequired)', 422);
     const quantity = quantityOf(input.quantity === undefined && before && !batches.length ? before.quantity : input.quantity, batches);
@@ -177,8 +195,9 @@ export class OrdersService {
       deliveryAddress = null;
       if (deliveryClientId) await this.active(await ctx.tx.select({ status: clients.status, name: clients.name }).from(clients).where(eq(clients.id, deliveryClientId)).limit(1), 'Delivery client');
       if (deliveryAddressId) {
-        const [a] = await ctx.tx.select().from(clientAddresses).where(eq(clientAddresses.id, deliveryAddressId)).limit(1);
-        if (!a || a.clientId !== deliveryClientId) throw new DomainError('That address is not one of the delivery client\'s', 422);
+        // One of the delivery client's addresses (Address with its Links, 0217)
+        const a = await clientAddressOf(ctx, deliveryAddressId, deliveryClientId as string);
+        if (!a) throw new DomainError('That address is not one of the delivery client\'s', 422);
         // The address as it is today: the order keeps where it was to go
         deliveryAddress = addressText(a);
       }
@@ -189,8 +208,8 @@ export class OrdersService {
     if (!(ARTWORK_KINDS as readonly string[]).includes(artworkKind)) throw new DomainError(`The artwork is ${ARTWORK_KINDS.join(' or ')}`, 422);
     const artworkNumber = optionalText(pick('artworkNumber', before?.artworkNumber ?? null), 'Artwork number', 20);
     if (artworkKind === 'repeat' && !artworkNumber) throw new DomainError('A repeat order names the artwork number it repeats', 422);
-    const etcDays = pick('etcDays', before?.etcDays ?? (await this.settings.get<number>(ctx, ORDER_DEFAULT_DAYS)).value) as number;
-    if (!(Number.isInteger(etcDays) && etcDays >= 1 && etcDays <= 365)) throw new DomainError('The ETC (estimated days to complete) is a whole number from 1 to 365', 422);
+    const etcDays = pick('etcDays', before?.etcDays ?? (await this.settings.get<number>(ctx, ORDER_DEFAULT_DAYS, at)).value) as number;
+    if (!(Number.isInteger(etcDays) && etcDays >= 1 && etcDays <= MAX_ETC_DAYS)) throw new DomainError(`The ETC (estimated days to complete) is a whole number from 1 to ${MAX_ETC_DAYS}`, 422);
 
     return {
       product,
@@ -264,7 +283,7 @@ export class OrdersService {
     }
     const made = [];
     for (const productId of productIds) {
-      const v = await this.values(ctx, { ...input, productId }, today);
+      const v = await this.values(ctx, { ...input, productId }, today, { companyId: plant.companyId, plantId: plant.id });
       await this.assertArtworkNumberFree(ctx, v.row.artworkNumber, productId);
       if (!input.customerPoId && input.confirmDuplicate !== true) await this.assertNotTwice(ctx, v.row);
       const id = randomUUID();
@@ -316,7 +335,7 @@ export class OrdersService {
    */
   async update(ctx: Ctx, id: string, input: OrderInput, { quantityOnly = false }: { quantityOnly?: boolean } = {}): Promise<{ order: Awaited<ReturnType<OrdersService['get']>>; quantityChange: QuantityChange | null }> {
     const before = await this.lock(ctx, id);
-    if (quantityOnly && Object.keys(input).some((k) => !['quantity', 'batches', 'reason'].includes(k))) throw new Error('Update Quantity changes only the quantity and batches');
+    if (quantityOnly && Object.keys(input).some((k) => !['quantity', 'batches', 'reason'].includes(k))) throw new DomainError('Update Quantity changes only the quantity and batches', 422);
     await this.assertEditable(ctx, before, quantityOnly);
     if (before.status !== 'pending') {
       for (const field of FIXED_AFTER_COMPLETE) {
@@ -325,7 +344,7 @@ export class OrdersService {
     }
     if (input.plantId !== undefined && input.plantId !== before.plantId) throw new DomainError('An order\'s plant can\'t change: cancel it and take a new order', 422);
     const plant = await this.plant(ctx, before.plantId);
-    const v = await this.values(ctx, input, localToday(plant.timeZone), before);
+    const v = await this.values(ctx, input, localToday(plant.timeZone), { companyId: plant.companyId, plantId: plant.id }, before);
     if (v.row.artworkNumber !== before.artworkNumber || v.row.productId !== before.productId) await this.assertArtworkNumberFree(ctx, v.row.artworkNumber, v.row.productId, id);
     const batchesBefore = before.batches.map(({ id: bid, name, quantity, mfgDate, expDate }) => ({ id: bid, name, quantity, mfgDate, expDate }));
     const batchesAfter = v.batches.map(({ id: bid, name, quantity, mfgDate, expDate }) => ({ id: bid, name, quantity, mfgDate, expDate }));
@@ -333,6 +352,12 @@ export class OrdersService {
     if (unknown.length) throw new DomainError(`Batch ${unknown[0].id} is not one of this order's: send a new batch without an id`, 422);
     const changes = [...diff(before, { ...before, ...v.row }, [...FIELDS]), ...(JSON.stringify(batchesBefore) !== JSON.stringify(batchesAfter) ? [{ field: 'batches', from: batchesBefore, to: batchesAfter }] : [])];
     if (!changes.length) return { order: before, quantityChange: null };
+    // Its Job Sheet's paper was chosen for its paper type and GSM: they change only once no Job Sheet is open on it
+    const paperMoved = changes.filter((c) => c.field === 'gsm' || c.field === 'paperTypeId');
+    if (before.status !== 'pending' && paperMoved.length) {
+      const sheets = (await this.docs.openSuccessors(ctx, id)).filter((f) => f.docType === JOB_SHEET);
+      if (sheets.length) throw new DomainError(`${before.number}'s ${paperMoved.map((c) => (c.field === 'gsm' ? 'GSM' : 'paper type')).join(' and ')} can't change: Job Sheet ${sheets.map((s) => s.label).join(', ')} is open on it. Cancel the sheet first`, 409);
+    }
     await ctx.tx.update(ordersReceived).set({ ...v.row, rate: v.row.rate === null ? null : String(v.row.rate), updatedAt: new Date() }).where(eq(ordersReceived.id, id));
     if (changes.some((c) => c.field === 'batches')) await this.saveBatches(ctx, id, v.batches);
     await this.audit.record(ctx, { docType: OR, docId: id, action: 'update', changes, reason: optionalText(input.reason, 'Reason') });
@@ -442,6 +467,49 @@ export class OrdersService {
     return this.get(ctx, id);
   }
 
+  /**
+   * On hold (report 2026-12-01 item 17; ERPNext: Sales Order Hold), with a reason: no Job Sheet, MR or dispatch is made
+   * for it until it is resumed (what is in production goes on). A pending or complete order only. `withCpo`: held by its
+   * Customer PO's hold (that PO's Resume resumes it). Recorded in its change log
+   */
+  async hold(ctx: Ctx, id: string, reason: unknown, { withCpo = false }: { withCpo?: boolean } = {}) {
+    const order = await this.lock(ctx, id);
+    const why = holdReasonOf(reason, `${order.number}`);
+    if (!['pending', 'complete'].includes(order.status)) throw new DomainError(`${order.number} is ${order.status === 'closed' ? 'closed (dispatched)' : order.status}: only an open order is put on hold`, 409);
+    if (order.heldAt) throw new DomainError(`${order.number} is already on hold since ${new Date(order.heldAt).toISOString().slice(0, 10)}: ${order.holdReason}`, 409);
+    if (!ctx.userId) throw new DomainError('An order is put on hold by a person', 422);
+    await ctx.tx.update(ordersReceived).set({ heldAt: new Date(), heldBy: ctx.userId, holdReason: why, heldWithCpo: withCpo, updatedAt: new Date() }).where(eq(ordersReceived.id, id));
+    await this.audit.record(ctx, { docType: OR, docId: id, action: 'update', changes: [{ field: 'onHold', from: false, to: true }], reason: why });
+    return this.get(ctx, id);
+  }
+
+  /** Resumed (its hold taken off). One held with its Customer PO is resumed with that PO (`withCpo`) */
+  async resume(ctx: Ctx, id: string, note?: unknown, { withCpo = false }: { withCpo?: boolean } = {}) {
+    const order = await this.lock(ctx, id);
+    if (!order.heldAt) throw new DomainError(`${order.number} is not on hold`, 409);
+    if (order.heldWithCpo && !withCpo) {
+      const [cpo] = order.customerPoId ? await ctx.tx.select({ number: documents.number }).from(documents).where(eq(documents.id, order.customerPoId)).limit(1) : [];
+      throw new DomainError(`${order.number} is held with its Customer PO ${cpo?.number ?? ''}: resume that PO`, 409);
+    }
+    const text = typeof note === 'string' && note.trim() ? note.trim().slice(0, 500) : null;
+    await ctx.tx.update(ordersReceived).set({ heldAt: null, heldBy: null, holdReason: null, heldWithCpo: false, updatedAt: new Date() }).where(eq(ordersReceived.id, id));
+    await this.audit.record(ctx, { docType: OR, docId: id, action: 'update', changes: [{ field: 'onHold', from: true, to: false }], reason: text ?? `Resumed (was held: ${order.holdReason})` });
+    return this.get(ctx, id);
+  }
+
+  /**
+   * Refused while one of these orders is on hold (making a Job Sheet, an MR or a dispatch for it): the refusal names the
+   * order, since when and why. `what`: what is refused ("make a Job Sheet for it")
+   */
+  async assertNotHeld(ctx: Ctx, orderIds: string[], what: string) {
+    if (!orderIds.length) return;
+    const [held] = await ctx.tx.select({ number: documents.number, heldAt: ordersReceived.heldAt, holdReason: ordersReceived.holdReason, heldWithCpo: ordersReceived.heldWithCpo,
+      cpoNumber: sql<string | null>`(select number from documents cd where cd.id = ${qualified(ordersReceived.customerPoId)})` })
+      .from(ordersReceived).innerJoin(documents, eq(documents.id, ordersReceived.id))
+      .where(and(inArray(ordersReceived.id, [...new Set(orderIds)]), sql`${ordersReceived.heldAt} is not null`)).orderBy(asc(documents.number)).limit(1);
+    if (held) throw holdRefusal(held, what, held.cpoNumber);
+  }
+
   /** Cancelled with a reason: only while nothing made from it is open (its SOB, ArtWork … cancelled first) */
   async cancel(ctx: Ctx, id: string, reason: string) {
     await this.lock(ctx, id);
@@ -466,52 +534,39 @@ export class OrdersService {
    * the client's GST state against its company's, as they stand now (core/tax/place-of-supply.ts)
    */
   async get(ctx: Ctx, id: string) {
-    const doc = await this.docs.get(ctx, id);
-    const [h] = await ctx.tx.select().from(ordersReceived).where(eq(ordersReceived.id, id)).limit(1);
-    if (!h) throw new DomainError('Order not found', 404);
-    const [names] = await ctx.tx.select({
-      client: clients.name, clientCode: clients.code, product: products.name, productCode: products.code, orderMode: orderModes.name,
-      gstRegistrationType: clients.gstRegistrationType, clientStateCode: clients.stateCode, companyStateCode: companies.stateCode,
-    }).from(ordersReceived).innerJoin(clients, eq(clients.id, ordersReceived.clientId)).innerJoin(products, eq(products.id, ordersReceived.productId))
-      .innerJoin(orderModes, eq(orderModes.id, ordersReceived.orderModeId)).innerJoin(companies, eq(companies.id, ordersReceived.companyId)).where(eq(ordersReceived.id, id));
-    const batches = await ctx.tx.select().from(orderBatches).where(eq(orderBatches.orderId, id)).orderBy(asc(orderBatches.lineNo));
-    const { tenantId: _t, createdBy: _c, rate, ...rest } = h;
-    return {
-      ...rest, number: doc.label, status: doc.status, rate: n(rate), clientName: names.client, clientCode: names.clientCode, productName: names.product, productCode: names.productCode,
-      orderModeName: names.orderMode, createdBy: h.createdBy,
-      batches: batches.map((b) => ({ id: b.id, lineNo: b.lineNo, name: b.name, quantity: b.quantity, mfgDate: b.mfgDate, expDate: b.expDate, duration: b.duration })),
-      placeOfSupply: placeOfSupplyView({ stateCode: names.companyStateCode }, { gstRegistrationType: names.gstRegistrationType, stateCode: names.clientStateCode }),
-    };
+    // One shape for one order and for a list page (getMany)
+    const [order] = await this.getMany(ctx, [id]);
+    if (!order) throw new DomainError('Order not found', 404);
+    return order;
   }
 
   /**
    * Several orders as get() gives each (the same shape, in the order of `ids`; ids of no order are left out), in a few
    * queries for a whole list page (the compatibility layer's list rows are whole orders, as the current app's)
    */
-  async getMany(ctx: Ctx, ids: string[]): Promise<Awaited<ReturnType<OrdersService['get']>>[]> {
+  async getMany(ctx: Ctx, ids: string[]) {
     const wanted = [...new Set(ids)];
-    if (!wanted.length) return [];
-    const docRows = await ctx.tx.select().from(documents).where(inArray(documents.id, wanted));
-    const rows = await ctx.tx.select({
+    const docRows = wanted.length ? await ctx.tx.select().from(documents).where(inArray(documents.id, wanted)) : [];
+    const rows = wanted.length ? await ctx.tx.select({
       h: ordersReceived, client: clients.name, clientCode: clients.code, product: products.name, productCode: products.code, orderMode: orderModes.name,
       gstRegistrationType: clients.gstRegistrationType, clientStateCode: clients.stateCode, companyStateCode: companies.stateCode,
     }).from(ordersReceived).innerJoin(clients, eq(clients.id, ordersReceived.clientId)).innerJoin(products, eq(products.id, ordersReceived.productId))
-      .innerJoin(orderModes, eq(orderModes.id, ordersReceived.orderModeId)).innerJoin(companies, eq(companies.id, ordersReceived.companyId)).where(inArray(ordersReceived.id, wanted));
-    const batchRows = await ctx.tx.select().from(orderBatches).where(inArray(orderBatches.orderId, wanted)).orderBy(asc(orderBatches.orderId), asc(orderBatches.lineNo));
-    const out: Awaited<ReturnType<OrdersService['get']>>[] = [];
-    for (const id of ids) {
+      .innerJoin(orderModes, eq(orderModes.id, ordersReceived.orderModeId)).innerJoin(companies, eq(companies.id, ordersReceived.companyId)).where(inArray(ordersReceived.id, wanted)) : [];
+    const batchRows = wanted.length ? await ctx.tx.select().from(orderBatches).where(inArray(orderBatches.orderId, wanted)).orderBy(asc(orderBatches.orderId), asc(orderBatches.lineNo)) : [];
+    return ids.flatMap((id) => {
       const doc = docRows.find((d) => d.id === id);
       const r = rows.find((x) => x.h.id === id);
-      if (!doc || !r) continue;
-      const { tenantId: _t, createdBy: _c, rate, ...rest } = r.h;
-      out.push({
-        ...rest, number: this.docs.labelOf(doc.docType, doc.number), status: doc.status, rate: n(rate), clientName: r.client, clientCode: r.clientCode, productName: r.product, productCode: r.productCode,
+      if (!doc || !r) return [];
+      const { tenantId: _t, createdBy: _c, rate, perDelivered, ...rest } = r.h;
+      return [{
+        ...rest, number: this.docs.labelOf(doc.docType, doc.number), status: doc.status, rate: n(rate), perDelivered: Number(perDelivered),
+        // ERPNext's word for it (Draft, To Deliver, Completed, On Hold, Closed, Cancelled; owner 2026-12-01)
+        statusWord: orderStatusWord(doc.status, Number(perDelivered), r.h.heldAt), clientName: r.client, clientCode: r.clientCode, productName: r.product, productCode: r.productCode,
         orderModeName: r.orderMode, createdBy: r.h.createdBy,
         batches: batchRows.filter((b) => b.orderId === id).map((b) => ({ id: b.id, lineNo: b.lineNo, name: b.name, quantity: b.quantity, mfgDate: b.mfgDate, expDate: b.expDate, duration: b.duration })),
         placeOfSupply: placeOfSupplyView({ stateCode: r.companyStateCode }, { gstRegistrationType: r.gstRegistrationType, stateCode: r.clientStateCode }),
-      });
-    }
-    return out;
+      }];
+    });
   }
 
   /**
@@ -525,7 +580,8 @@ export class OrdersService {
     const base = () => ctx.tx.select({
       id: ordersReceived.id, number: documents.number, status: documents.status, orderDate: ordersReceived.orderDate, poNo: ordersReceived.poNo, clientName: clients.name,
       productName: products.name, productCode: products.code, quantity: ordersReceived.quantity, artworkKind: ordersReceived.artworkKind, artworkNumber: ordersReceived.artworkNumber, etcDays: ordersReceived.etcDays,
-      categoryName: sql<string>`(select c.name from categories c where c.id = ${ordersReceived.categoryId})`, plantId: ordersReceived.plantId,
+      categoryName: sql<string>`(select c.name from categories c where c.id = ${qualified(ordersReceived.categoryId)})`, plantId: ordersReceived.plantId,
+      deliveredQty: ordersReceived.deliveredQty, perDelivered: sql<number>`${ordersReceived.perDelivered}::float`, heldAt: ordersReceived.heldAt, holdReason: ordersReceived.holdReason,
     }).from(ordersReceived).innerJoin(documents, eq(documents.id, ordersReceived.id)).innerJoin(clients, eq(clients.id, ordersReceived.clientId))
       .innerJoin(products, eq(products.id, ordersReceived.productId)).where(where);
     // Its column headers sort it (owner 2026-11-09); else the newest order first
@@ -557,6 +613,10 @@ export class OrdersService {
       oneOf(ordersReceived.plantId, idsOf(query.plantId, 'plant')),
       oneOf(documents.number, documentNumbersOf(query.number)),
       onDates(ordersReceived.orderDate, dateRangeOf(query)),
+      // Its stored dispatch progress (report 2026-12-01 item 19) and its hold
+      query.dispatched === 'none' ? eq(ordersReceived.deliveredQty, 0) : query.dispatched === 'part' ? sql`${ordersReceived.perDelivered} > 0 and ${ordersReceived.perDelivered} < 100`
+        : query.dispatched === 'full' ? sql`${ordersReceived.perDelivered} >= 100` : undefined,
+      query.held === 'true' ? sql`${ordersReceived.heldAt} is not null` : query.held === 'false' ? sql`${ordersReceived.heldAt} is null` : undefined,
       q ? or(ilike(documents.number, likeText(q)), ilike(ordersReceived.poNo, likeText(q)), ilike(ordersReceived.artworkNumber, likeText(q)), ilike(clients.name, likeText(q)), ilike(products.name, likeText(q))) : undefined,
     );
   }

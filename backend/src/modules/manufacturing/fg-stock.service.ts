@@ -8,7 +8,7 @@ import { OrgService } from '../../core/org/org.service';
 import { localToday } from '../../common/local-dates';
 import type { Ctx } from '../../db/db.service';
 import { documents, fgMoves, items } from '../../db/schema';
-import { activeReasonsOf, reasonsOf } from '../masters/reason-views';
+import { activeReasonsOf, reasonCodeSql, reasonIdOf, reasonLabelSql } from '../masters/reason-views';
 import { StockLedgerService } from '../stock/stock-ledger.service';
 
 /** The Finished Goods Stock move's document type */
@@ -86,6 +86,8 @@ export class FgStockService {
     const kind = input.kind === 'write_off' || input.kind === 'to_order' || input.kind === 'release' ? input.kind : null;
     if (!kind) throw new DomainError('Write off, move to another order, or release to usable? (kind: write_off, to_order or release)', 422);
     const lot = await this.lotOf(ctx, input.lot ?? {});
+    // Pieces still waiting for their FG Quality Check stay as they are until it is decided (it moves the receipt's whole quantity)
+    if (lot.stockType === 'quality') throw new DomainError(`${lot.itemName} (${lot.orderNumber}, batch ${lot.batch || '—'}) waits for its FG Quality Check: inspect it first`, 409);
     const quantity = Number(input.quantity);
     if (!(Number.isFinite(quantity) && quantity > 0)) throw new DomainError('The quantity is a number more than 0', 422);
     if (q3(quantity - lot.quantity) > 0) throw new DomainError(`Only ${lot.quantity} of ${lot.itemName} is in that lot (${lot.orderNumber}, batch ${lot.batch || '—'}, ${lot.location})`, 422);
@@ -94,7 +96,8 @@ export class FgStockService {
     if (!/^\d{4}-\d{2}-\d{2}$/.test(moveDate) || moveDate > today) throw new DomainError(`The date is a date like ${today}, not in the future`, 422);
     const note = String(input.note ?? '').trim() || null;
 
-    let reasonCode: string | null = null;
+    let reasonId: string | null = null;
+    let reasonWords: string | null = null;
     let toOrder: { id: string; number: string | null } | null = null;
     if (kind === 'write_off') {
       const allowed = await activeReasonsOf(ctx, 'fg_write_off');
@@ -102,7 +105,8 @@ export class FgStockService {
       const reason = allowed.find((r) => r.code === code || r.label.toLowerCase() === code);
       if (!reason) throw new DomainError(`Why is it written off? (one of: ${allowed.map((r) => r.label).join(', ')}; Master › Reasons › Finished goods write-off)`, 422);
       if (reason.needsNote && !note) throw new DomainError(`Say what the ${reason.label.toLowerCase()} is (a note)`, 422);
-      reasonCode = reason.code;
+      reasonId = await reasonIdOf(ctx, 'fg_write_off', reason.code);
+      reasonWords = reason.label;
     } else if (kind === 'release') {
       if (lot.kind !== 'quarantine') throw new DomainError('Only pieces in quarantine are released to usable', 422);
       if (!note || note.length < MIN_REASON) throw new DomainError(`Say why they are fine to use (at least ${MIN_REASON} characters)`, 422);
@@ -117,8 +121,8 @@ export class FgStockService {
 
     const id = randomUUID();
     const reg = await this.docs.register(ctx, { id, docType: FGM, companyId: lot.companyId, plantId: lot.plantId });
-    const from = { itemId: lot.itemId, storageLocationId: lot.storageLocationId, batch: lot.batch, stockType: lot.stockType, specialStock: 'order' as const, specialRef: lot.orderId };
-    const reasonWords = kind === 'write_off' ? ((await reasonsOf(ctx, 'fg_write_off')).find((r) => r.code === reasonCode)?.label ?? reasonCode) : null;
+    // One lot moved per FG move: the move itself is its source line
+    const from = { itemId: lot.itemId, storageLocationId: lot.storageLocationId, batch: lot.batch, stockType: lot.stockType, specialStock: 'order' as const, specialRef: lot.orderId, source: { docType: FGM, lineId: id } };
     const fgStore = kind === 'release' ? (await this.org.manufacturingPlaces(ctx, lot.plantId)).fg : null;
     const doc = await this.ledger.post(ctx, {
       postingDate: moveDate, reference: { docId: id }, idempotencyKey: `FGM:${id}:move`,
@@ -131,7 +135,7 @@ export class FgStockService {
     } as never, { fromDocument: true });
     await ctx.tx.insert(fgMoves).values({
       id, tenantId: ctx.tenantId, companyId: lot.companyId, plantId: lot.plantId, kind, itemId: lot.itemId, storageLocationId: lot.storageLocationId, batch: lot.batch, stockType: lot.stockType,
-      orderId: lot.orderId, toOrderId: toOrder?.id ?? null, quantity: String(q3(quantity)), moveDate, reasonCode, note, materialDocId: doc.id, createdBy: ctx.userId,
+      orderId: lot.orderId, toOrderId: toOrder?.id ?? null, quantity: String(q3(quantity)), moveDate, reasonId, note, materialDocId: doc.id, createdBy: ctx.userId,
     });
     return this.get(ctx, id);
   }
@@ -156,15 +160,14 @@ export class FgStockService {
 
   async get(ctx: Ctx, id: string) {
     const doc = await this.docs.get(ctx, id);
-    const [m] = await ctx.tx.select({ m: fgMoves, itemName: items.name, uom: items.stockUom }).from(fgMoves).innerJoin(items, eq(items.id, fgMoves.itemId)).where(eq(fgMoves.id, id)).limit(1);
+    const [m] = await ctx.tx.select({ m: fgMoves, itemName: items.name, uom: items.stockUom, reasonCode: reasonCodeSql(fgMoves.reasonId), reason: reasonLabelSql(fgMoves.reasonId) }).from(fgMoves).innerJoin(items, eq(items.id, fgMoves.itemId)).where(eq(fgMoves.id, id)).limit(1);
     if (!m) throw new DomainError('Finished goods move not found', 404);
     const orders = await ctx.tx.select({ id: documents.id, number: documents.number }).from(documents).where(inArray(documents.id, [m.m.orderId, m.m.toOrderId].filter(Boolean) as string[]));
-    const words = m.m.reasonCode ? (await reasonsOf(ctx, 'fg_write_off')).find((r) => r.code === m.m.reasonCode)?.label ?? m.m.reasonCode : null;
     const orderOf = (oid: string | null) => (oid ? { id: oid, number: orders.find((o) => o.id === oid)?.number ?? null } : null);
     return {
       id, number: doc.label, status: doc.status, kind: m.m.kind as FgMoveKind, plantId: m.m.plantId, itemId: m.m.itemId, itemName: m.itemName, uom: m.uom,
       storageLocationId: m.m.storageLocationId, batch: m.m.batch, stockType: m.m.stockType, order: orderOf(m.m.orderId), toOrder: orderOf(m.m.toOrderId),
-      quantity: Number(m.m.quantity), moveDate: m.m.moveDate, reasonCode: m.m.reasonCode, reason: words, note: m.m.note, materialDocId: m.m.materialDocId, at: m.m.createdAt,
+      quantity: Number(m.m.quantity), moveDate: m.m.moveDate, reasonCode: m.reasonCode, reason: m.reason, note: m.m.note, materialDocId: m.m.materialDocId, at: m.m.createdAt,
     };
   }
 

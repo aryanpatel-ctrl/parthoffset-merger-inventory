@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
-import { activeReasonsOf } from '../masters/reason-views';
+import { mrBuyingOf, mrStatusWord } from './domain/mr-status-word';
+import { activeReasonsOf, platformReason, reasonCodeSql, reasonIdOf } from '../masters/reason-views';
 import { MIN_REASON } from '../../core/documents/lifecycle';
 import { Injectable } from '@nestjs/common';
 import { and, asc, eq, inArray, sql } from 'drizzle-orm';
@@ -13,18 +14,18 @@ import { WorkflowService } from '../../core/workflow/workflow.service';
 import { Ctx } from '../../db/db.service';
 import { approvalRequests, companies, departments, items, materialRequisitions, mrLineLots, mrLinePegs, mrLines, plants, storageLocations } from '../../db/schema';
 import { idOf, optionalText } from '../../common/fields';
-import { assertUnitDecimals, UNITS, unitOf } from '../masters/domain/units';
+import { unitsOf } from '../masters/unit-views';
 import { ItemsService } from '../masters/items.service';
 import { assertBought, BuyLot, packSizeOf } from '../masters/domain/item-types';
 import { roundTo } from '../../common/numbers';
-import { APPROVED_LESS, LineDecision, LineFigures, LineState, MR_RESERVING, MrType, ReviewDecision, assertNoRepeatedLine, checkAcceptRejection, checkPurpose, checkReview, isApprovedLess, isJobDemand, isStockComplete, issueRoomOf, mrOutcome, mrTypeOf, rejectionLogOf, rejectionOpen, reservesStock, reviewNote, stillToIssue, stockCapOf, urgencyOf, withAlternatives } from './domain/mr-rules';
+import { APPROVED_LESS, LineDecision, LineFigures, LineState, MADE_BY_THE_PLATFORM, MR_RESERVING, MrType, ReviewDecision, assertNoRepeatedLine, checkAcceptRejection, checkPurpose, checkReview, isApprovedLess, isJobDemand, isStockComplete, issueRoomOf, mrOutcome, mrTypeOf, rejectionLogOf, rejectionOpen, reservesStock, reviewNote, stillToIssue, stockCapOf, urgencyOf, withAlternatives } from './domain/mr-rules';
 import { StockProjection } from './domain/reorder-rules';
 import { localToday } from '../../common/local-dates';
 import { MrJobHooks } from './mr-job-hooks';
 import { MrFiguresService } from './mr-figures.service';
 import { PlanningPolicyService } from './planning-policy.service';
 import { figuresOf, ProjectedStockService } from './projected-stock.service';
-import { StockLedgerService } from './stock-ledger.service';
+import { SOURCE_MR_LINE, StockLedgerService } from './stock-ledger.service';
 import { ProcurementHooks } from './procurement-hooks';
 import { ReservationService } from './reservation.service';
 import { HoldHistoryService } from './hold-history.service';
@@ -186,9 +187,10 @@ export class MrService {
       assertBought(item, at);
       const specification = (line.specification || '').trim();
       assertNoRepeatedLine([...out, { lineNo: i + 1, itemId: item.id, specification }]);
-      const uom = unitOf(line.uom || item.stockUom);
-      assertUnitDecimals(line.quantity, uom, at);
-      const quantity = roundTo(await this.items.toStockUnits(ctx, item.id, line.quantity, uom), UNITS[item.stockUom].decimals);
+      const units = await unitsOf(ctx);
+      const uom = units.of(line.uom || item.stockUom);
+      units.assertQuantity(line.quantity, uom, at);
+      const quantity = units.round(await this.items.toStockUnits(ctx, item.id, line.quantity, uom), item.stockUom);
       if (quantity <= 0) throw new DomainError(`${at}: ${line.quantity} ${uom} is less than one ${item.stockUom}`, 422);
       const before = line.id ? kept.get(line.id) : undefined;
       const hsnCode = before && before.itemId === item.id ? before.hsnCode : item.hsnCode;
@@ -219,6 +221,14 @@ export class MrService {
     return category;
   }
 
+  /** The purpose (an advance purchase's) or reason (a supplementary MR's) as the MR keeps it: the Reasons master's row */
+  private async purposeReasonId(ctx: Ctx, type: MrType, code: string | null): Promise<string | null> {
+    if (!code) return null;
+    const kind = type === 'supplementary' ? 'mr_supplementary' : 'mr_purpose';
+    // One the platform gives (a reorder, an order increase, Material Planning) is there whatever the master keeps
+    return MADE_BY_THE_PLATFORM.includes(code) ? (await platformReason(ctx, kind, code)).id : reasonIdOf(ctx, kind, code);
+  }
+
   /**
    * A new MR (a draft). `inherited`: the department of the MR it is made from (a re-order, an order increase), kept
    * even when that department was made inactive since
@@ -237,7 +247,7 @@ export class MrService {
     const id = randomUUID();
     await this.docs.register(ctx, { id, docType: inherited.docType ?? MR, companyId: plant.companyId, plantId: plant.id, from: input.jobDocId ? { id: input.jobDocId, relation: 'material_for' } : undefined, number: inherited.number ?? null });
     await ctx.tx.insert(materialRequisitions).values({
-      id, tenantId: ctx.tenantId, companyId: plant.companyId, plantId: plant.id, mrType: type, jobDocId: input.jobDocId ?? null, purposeCategory,
+      id, tenantId: ctx.tenantId, companyId: plant.companyId, plantId: plant.id, mrType: type, jobDocId: input.jobDocId ?? null, purposeReasonId: await this.purposeReasonId(ctx, type, purposeCategory),
       purpose: input.purpose?.trim() || null, requiredBy: input.requiredBy || null, remarks: input.remarks?.trim() || null, requestedBy: ctx.userId, departmentId, urgency,
     });
     await ctx.tx.insert(mrLines).values(lines.map(({ id: _given, ...l }) => ({ tenantId: ctx.tenantId, mrId: id, ...l, quantity: String(l.quantity), entryQuantity: String(l.entryQuantity) })));
@@ -268,7 +278,7 @@ export class MrService {
     }
     if (urgency !== undefined && urgency !== mr.urgency) changes.push({ field: 'urgency', from: mr.urgency, to: urgency });
     await ctx.tx.update(materialRequisitions).set({
-      purposeCategory, purpose: next.purpose?.trim() || null, requiredBy: next.requiredBy || null, remarks: next.remarks?.trim() || null,
+      purposeReasonId: await this.purposeReasonId(ctx, mr.mrType as MrType, purposeCategory), purpose: next.purpose?.trim() || null, requiredBy: next.requiredBy || null, remarks: next.remarks?.trim() || null,
       ...(departmentId !== undefined ? { departmentId } : {}), ...(urgency !== undefined ? { urgency } : {}), updatedAt: new Date(),
     }).where(eq(materialRequisitions.id, mrId));
     if (input.lines) {
@@ -299,6 +309,34 @@ export class MrService {
    * A PRQ's lines pegged to the job lines they were raised for (owner 2026-11-17, decision 3): what each receives is
    * theirs. A job line gone since (its Job Card asks it no more) is left out; a peg made already stays as it is
    */
+  /**
+   * ERPNext's Work Order › Stock Reservation › Unreserve: approved job lines give up their hold, with a reason; each then
+   * holds only its own goods (bought and received for it), as a stopped job's lines do, until Reserve. Recorded on the MR
+   */
+  async unreserveLines(ctx: Ctx, mrId: string, lineIds: string[], reason: string) {
+    const text = String(reason ?? '').trim();
+    if (text.length < 3) throw new DomainError('Give the reason for unreserving (at least 3 characters)', 422);
+    const lines = await ctx.tx.select({ id: mrLines.id, lineNo: mrLines.lineNo, decision: mrLines.decision, released: mrLines.holdReleasedAt }).from(mrLines)
+      .where(and(eq(mrLines.mrId, mrId), inArray(mrLines.id, lineIds))).for('update');
+    if (lines.length !== new Set(lineIds).size) throw new DomainError('A line is not on this MR', 404);
+    const live = lines.filter((l) => l.decision === 'approved' && !l.released);
+    if (!live.length) throw new DomainError('Nothing to unreserve: no approved line holds stock now', 409);
+    await ctx.tx.update(mrLines).set({ holdReleasedAt: new Date(), holdReleasedBy: ctx.userId, holdReleaseReason: text }).where(inArray(mrLines.id, live.map((l) => l.id)));
+    await this.audit.record(ctx, { docType: MR, docId: mrId, action: 'update', changes: live.map((l) => ({ field: `line ${l.lineNo} stock`, from: 'reserved', to: 'unreserved' })), reason: text });
+    return live.length;
+  }
+
+  /** ERPNext's Reserve: lines given up hold again, behind the lines holding now (the first held keeps it, owner 2026-11-17) */
+  async reserveLines(ctx: Ctx, mrId: string, lineIds: string[]) {
+    const lines = await ctx.tx.select({ id: mrLines.id, lineNo: mrLines.lineNo, released: mrLines.holdReleasedAt }).from(mrLines)
+      .where(and(eq(mrLines.mrId, mrId), inArray(mrLines.id, lineIds))).for('update');
+    const back = lines.filter((l) => l.released);
+    if (!back.length) throw new DomainError('Nothing to reserve: no line was unreserved', 409);
+    await ctx.tx.update(mrLines).set({ holdReleasedAt: null, holdReleasedBy: null, holdReleaseReason: null, heldSince: new Date() }).where(inArray(mrLines.id, back.map((l) => l.id)));
+    await this.audit.record(ctx, { docType: MR, docId: mrId, action: 'update', changes: back.map((l) => ({ field: `line ${l.lineNo} stock`, from: 'unreserved', to: 'reserved' })), reason: 'Reserved again: behind the lines holding now' });
+    return back.length;
+  }
+
   async pegSupply(ctx: Ctx, pegs: { supplyLineId: string; demandLineId: string; seq: number; quantity: number }[]) {
     if (!pegs.length) return;
     const still = new Set((await ctx.tx.select({ id: mrLines.id }).from(mrLines).where(inArray(mrLines.id, pegs.map((x) => x.demandLineId)))).map((r) => r.id));
@@ -320,12 +358,12 @@ export class MrService {
   async otherPapers(ctx: Ctx, mr: { id: string; plantId: string; lines: { id: string; itemId: string; alternativeOf: string | null; quantity: number }[] }, lineId: string) {
     const line = mr.lines.find((l) => l.id === lineId);
     if (!line) return { paperTypeName: null as string | null, papers: [] as OtherPaper[] };
-    const [it] = await ctx.tx.select({ itemType: items.itemType, attributes: items.attributes }).from(items).where(eq(items.id, line.itemId)).limit(1);
-    const attrs = (it?.attributes ?? {}) as { paperTypeId?: string; gsm?: number; widthIn?: number; lengthIn?: number };
-    if (it?.itemType !== 'paper' || !attrs.paperTypeId) return { paperTypeName: null as string | null, papers: [] as OtherPaper[] };
-    const [type] = (await ctx.tx.execute<{ name: string }>(sql`select name from paper_types where id = ${attrs.paperTypeId}`)).rows;
+    const [it] = await ctx.tx.select({ itemType: items.itemType, attributes: items.attributes, paperTypeId: items.paperTypeId }).from(items).where(eq(items.id, line.itemId)).limit(1);
+    const attrs = (it?.attributes ?? {}) as { gsm?: number; widthIn?: number; lengthIn?: number };
+    if (it?.itemType !== 'paper' || !it.paperTypeId) return { paperTypeName: null as string | null, papers: [] as OtherPaper[] };
+    const [type] = (await ctx.tx.execute<{ name: string }>(sql`select name from paper_types where id = ${it.paperTypeId}`)).rows;
     const rows = await ctx.tx.select({ id: items.id, name: items.name, code: items.code, uom: items.stockUom, attributes: items.attributes }).from(items)
-      .where(and(eq(items.itemType, 'paper'), eq(items.status, 1), sql`${items.attributes}->>'paperTypeId' = ${attrs.paperTypeId}`, sql`${items.id} <> ${line.itemId}`));
+      .where(and(eq(items.itemType, 'paper'), eq(items.status, 1), eq(items.hasVariants, false), eq(items.paperTypeId, it.paperTypeId), sql`${items.id} <> ${line.itemId}`));
     if (!rows.length) return { paperTypeName: type?.name ?? null, papers: [] as OtherPaper[] };
     const alloc = await this.reservations.allocations(ctx, rows.map((r) => r.id), [mr.plantId]);
     const mine = new Map(mr.lines.filter((l) => l.alternativeOf === lineId).map((l) => [l.itemId, l]));
@@ -355,7 +393,8 @@ export class MrService {
     if (line.alternativeOf) throw new DomainError(`${line.itemName} is taken instead of another line's paper: choose it on that line (Stock ▸)`, 409);
     if (line.decision === 'rejected') throw new DomainError(`${line.itemName} is rejected: nothing to choose`, 409);
     const num = (v: unknown) => (typeof v === 'string' && v.trim() ? Number(v) : v);
-    const unit = unitOf(line.uom);
+    const units = await unitsOf(ctx);
+    const unit = units.of(line.uom);
     const at = `${line.itemName}`;
     const existing = mr.lines.filter((l) => l.alternativeOf === lineId);
     const altBefore = round3(existing.reduce((t, l) => t + (l.decision === 'approved' ? (l.approvedQty ?? l.quantity) : l.quantity), 0));
@@ -366,7 +405,7 @@ export class MrService {
     const rawApproved = input.approvedQty === undefined || input.approvedQty === null || input.approvedQty === '' ? decidedTotal : num(input.approvedQty);
     if (!(typeof rawApproved === 'number' && Number.isFinite(rawApproved) && rawApproved > 0)) throw new DomainError(`${at}: the quantity to approve is a number more than 0 (to approve none of it, reject it)`, 422);
     const approvedQty = round3(rawApproved);
-    assertUnitDecimals(approvedQty, unit, `${at}: the quantity to approve`);
+    units.assertQuantity(approvedQty, unit, `${at}: the quantity to approve`);
     if (approvedQty > line.quantity + 1e-9) throw new DomainError(`${at}: no more than the ${round3(line.quantity)} ${line.uom} asked can be approved (for more, change the MR or raise a supplementary MR)`, 422);
     // 2. The other papers taken (same Paper Type, owner 2026-11-23): each one of the list, no more than is free to take of it
     const others = await this.otherPapers(ctx, mr, lineId);
@@ -383,7 +422,7 @@ export class MrService {
       if (alts.some((a) => a.itemId === paper.itemId)) throw new DomainError(`${paper.name} is taken twice`, 422);
       if (!(typeof q === 'number' && Number.isFinite(q) && q > 0)) throw new DomainError(`${paper.name}: a quantity more than 0`, 422);
       const quantity = round3(q);
-      assertUnitDecimals(quantity, unitOf(paper.uom), paper.name);
+      units.assertQuantity(quantity, units.of(paper.uom), paper.name);
       if (quantity > paper.freeToTake + 1e-9) throw new DomainError(`${paper.name}: only ${paper.freeToTake} ${paper.uom} is free to take now, not ${quantity}`, 409);
       const had = existing.find((l) => l.itemId === paper.itemId);
       if (had && had.issuedQty > quantity + 1e-9) throw new DomainError(`${paper.name}: ${had.issuedQty} ${paper.uom} is issued already: no less than that`, 409);
@@ -419,7 +458,7 @@ export class MrService {
     if (Math.abs(fromStock + buy - toIssue) > 1e-6) {
       throw new DomainError(`${at}: from stock ${fromStock} + ${altTotal ? `other papers ${altTotal} + ` : ''}buy ${buy} must come to the ${round3(toIssue + altTotal)} ${line.uom} it still needs at ${approvedQty} ${line.uom} approved`, 422);
     }
-    assertUnitDecimals(fromStock, unit, `${at}: from stock`);
+    units.assertQuantity(fromStock, unit, `${at}: from stock`);
     const a = await this.reservations.allocation(ctx, line.itemId, mr.plantId);
     const freeToTake = round3(a.free + (a.reserved.get(lineId) ?? 0));
     if (fromStock > freeToTake + 1e-9) throw new DomainError(`${at}: only ${freeToTake} ${line.uom} is free to take from stock now, not ${fromStock}: buy the rest`, 409);
@@ -737,8 +776,9 @@ export class MrService {
       const entry = r.quantity === undefined || r.quantity === null ? line.entryQuantity : r.quantity;
       if (!(typeof entry === 'number' && Number.isFinite(entry) && entry > 0)) throw new DomainError(`"${line.itemName}": enter a quantity above 0 to resubmit it, or accept the rejection.`, 422);
       if (entry > MAX_LINE_QUANTITY) throw new DomainError(`"${line.itemName}": Quantity cannot be more than ${MAX_LINE_QUANTITY.toLocaleString('en-IN')}`, 422);
-      assertUnitDecimals(entry, line.entryUom, `"${line.itemName}"`);
-      const quantity = roundTo(await this.items.toStockUnits(ctx, line.itemId, entry, line.entryUom), UNITS[line.uom as keyof typeof UNITS]?.decimals ?? 3);
+      const units = await unitsOf(ctx);
+      units.assertQuantity(entry, line.entryUom, `"${line.itemName}"`);
+      const quantity = units.round(await this.items.toStockUnits(ctx, line.itemId, entry, line.entryUom), line.uom);
       await ctx.tx.update(mrLines).set({
         decision: 'pending', quantity: String(quantity), entryQuantity: String(entry), approvedQty: null, atReview: null,
         decisionReason: `Resubmitted (rejected: ${line.decisionReason ?? 'no reason'})`,
@@ -990,9 +1030,11 @@ export class MrService {
   }
 
   async setDemandDecisions(ctx: Ctx, mrId: string, decisions: { lineId: string; decision?: LineDecision; approvedQty?: number | null; reason: string | null }[]) {
-    await this.assertChosenStock(ctx, await this.get(ctx, mrId), decisions.filter((d) => d.decision === 'approved').map((d) => ({ lineId: d.lineId, quantity: d.approvedQty ?? null })));
+    // The MR and its items' holds locked first, then the free stock checked (as review does): two MRs approving the
+    // same paper at once cannot both take it
     await this.lock(ctx, mrId);
     await this.lockHoldsOf(ctx, mrId);
+    await this.assertChosenStock(ctx, await this.get(ctx, mrId), decisions.filter((d) => d.decision === 'approved').map((d) => ({ lineId: d.lineId, quantity: d.approvedQty ?? null })));
     await this.touchApproved(ctx, mrId);
     const at = new Date();
     for (const d of decisions) {
@@ -1106,8 +1148,9 @@ export class MrService {
     if (!location) throw new DomainError('Storage location not found', 404);
     if (location.plantId !== mr.plantId) throw new DomainError(`${mr.number} is for another plant: issue from its own plant's store`, 422);
     if (!(typeof input.quantity === 'number' && input.quantity > 0)) throw new DomainError('The quantity must be more than 0', 422);
-    assertUnitDecimals(input.quantity, unitOf(input.uom || line.uom), `Line ${line.lineNo}`);
-    const asked = roundTo(await this.items.toStockUnits(ctx, line.itemId, input.quantity, input.uom || line.uom), UNITS[line.uom].decimals);
+    const units = await unitsOf(ctx);
+    units.assertQuantity(input.quantity, units.of(input.uom || line.uom), `Line ${line.lineNo}`);
+    const asked = units.round(await this.items.toStockUnits(ctx, line.itemId, input.quantity, input.uom || line.uom), line.uom);
     if (roundTo(asked - line.issueRoom, 3) > 0) throw new DomainError(`Line ${line.lineNo} needs only ${line.stillToIssue} ${line.uom} more${line.issueRoom > line.stillToIssue ? ` (${line.issueRoom} with the over-issue allowance)` : ''} (${asked} asked)`, 422);
     const way = mr.jobDocId ? await this.jobHooks.issuing(ctx, (await this.docs.get(ctx, mr.jobDocId)).docType, { mrNumber: mr.number as string, jobDocId: mr.jobDocId }) : { intoWip: false };
     // Into the job's work in process (manufacturing F3; ERPNext: Material Transfer for Manufacture, SAP 311 to the order):
@@ -1123,8 +1166,8 @@ export class MrService {
     const posted = await this.ledger.post(ctx, {
       postingDate: input.postingDate, reference: { docId: input.referenceDocId ?? mr.id }, idempotencyKey: input.idempotencyKey, reason: input.reason,
       lines: [wip
-        ? { movementType: 'issue_to_job', itemId: line.itemId, storageLocationId: input.storageLocationId, batch: input.batch, quantity: input.quantity, uom: input.uom, toStorageLocationId: wip.id, toSpecialStock: 'job', toSpecialRef: mr.jobDocId as string }
-        : { movementType: 'issue', itemId: line.itemId, storageLocationId: input.storageLocationId, batch: input.batch, quantity: input.quantity, uom: input.uom }],
+        ? { movementType: 'issue_to_job', itemId: line.itemId, storageLocationId: input.storageLocationId, batch: input.batch, quantity: input.quantity, uom: input.uom, toStorageLocationId: wip.id, toSpecialStock: 'job', toSpecialRef: mr.jobDocId as string, source: { docType: SOURCE_MR_LINE, lineId: line.id } }
+        : { movementType: 'issue', itemId: line.itemId, storageLocationId: input.storageLocationId, batch: input.batch, quantity: input.quantity, uom: input.uom, source: { docType: SOURCE_MR_LINE, lineId: line.id } }],
     }, { actor, forMrLineId: line.id, ...(wip ? { fromDocument: true } : {}) });
     // What left the store (a transfer's legs add up to nothing)
     const issued = -posted.movements.filter((m) => m.quantity < 0).reduce((t, m) => t + m.quantity, 0);
@@ -1183,17 +1226,9 @@ export class MrService {
    * How far an approved MR's buying got, for the lists: every approved line received (received), on POs or received
    * (ordered: the POs carry it now), some of it (partly ordered), none (to buy); null while not approved or fulfilled
    */
-  async buyingOf(ctx: Ctx, mr: Awaited<ReturnType<MrService['get']>>): Promise<'to_buy' | 'partly_ordered' | 'ordered' | 'received' | null> {
-    if (mr.status !== 'approved' && mr.status !== 'fulfilled') return null;
-    const approved = mr.lines.filter((l) => l.decision === 'approved');
-    if (!approved.length) return null;
-    const ids = approved.map((l) => l.id);
-    const [onOrder, received] = await Promise.all([this.procurement.onOrder(ctx, ids), this.procurement.received(ctx, ids)]);
-    const asked = (l: (typeof approved)[number]) => (l.approvedQty ?? l.quantity) - l.reorderedQty;
-    const covered = (l: (typeof approved)[number], n: number) => roundTo(n - asked(l), 3) >= 0;
-    if (approved.every((l) => covered(l, received.get(l.id) ?? 0))) return 'received';
-    if (approved.every((l) => covered(l, (received.get(l.id) ?? 0) + (onOrder.get(l.id) ?? 0)))) return 'ordered';
-    return approved.some((l) => (received.get(l.id) ?? 0) + (onOrder.get(l.id) ?? 0) > 0) ? 'partly_ordered' : 'to_buy';
+  async buyingOf(_ctx: Ctx, mr: Awaited<ReturnType<MrService['get']>>): Promise<'to_buy' | 'partly_ordered' | 'ordered' | 'received' | null> {
+    // From its stored per_ordered / per_received (report 2026-12-01 item 19; MrProgressService keeps them)
+    return mrBuyingOf(mr);
   }
 
   /** An issue reversed (its slip cancelled, a return cancelled): issued again on the line, fulfilled when complete */
@@ -1245,7 +1280,7 @@ export class MrService {
       remarks: mr.remarks && !/^Cancelled:/.test(mr.remarks) ? mr.remarks : null, departmentId: mr.departmentId, urgency: mr.urgency,
       lines: mr.lines.map((l) => ({ itemId: l.itemId, quantity: l.entryQuantity, uom: l.entryUom, specification: l.specification ?? undefined, parentLineId: l.parentLineId })),
       // Numbered <number>-1 (the next free), as the current app's amendment
-    }, actor, { number: mr.number ? await this.docs.amendmentNumber(ctx, docType, mr.number as string) : null, docType });
+    }, actor, { number: mr.number ? await this.docs.amendmentNumber(ctx, docType, { id: mrId, number: mr.number as string }) : null, docType });
     await this.docs.link(ctx, { fromId: mrId, toId: made.id, relation: 'amended_as' });
     await this.audit.record(ctx, { docType, docId: made.id, action: 'update', changes: [{ field: 'amended from', from: null, to: mr.number }], reason: `Amended from ${mr.number}` });
     return this.get(ctx, made.id);
@@ -1261,7 +1296,7 @@ export class MrService {
 
   async get(ctx: Ctx, mrId: string) {
     const doc = await this.docs.get(ctx, mrId);
-    const [row] = await ctx.tx.select({ head: materialRequisitions, departmentName: departments.name }).from(materialRequisitions)
+    const [row] = await ctx.tx.select({ head: materialRequisitions, departmentName: departments.name, purposeCategory: reasonCodeSql(materialRequisitions.purposeReasonId) }).from(materialRequisitions)
       .leftJoin(departments, eq(departments.id, materialRequisitions.departmentId)).where(eq(materialRequisitions.id, mrId)).limit(1);
     if (!row) throw new DomainError('MR not found', 404);
     const { head } = row;
@@ -1277,10 +1312,13 @@ export class MrService {
     const overIssue = (await this.settings.get<number>(ctx, OVER_ISSUE_PERCENT, { companyId: head.companyId, plantId: head.plantId })).value;
     return {
       id: head.id, number: doc.label, status: doc.status, mrType: head.mrType, systemDemand: head.systemDemand, companyId: head.companyId, plantId: head.plantId, jobDocId: head.jobDocId,
-      purposeCategory: head.purposeCategory, purpose: head.purpose, requiredBy: head.requiredBy, remarks: head.remarks, requestedBy: head.requestedBy, submittedAt: head.submittedAt,
+      purposeCategory: row.purposeCategory, purpose: head.purpose, requiredBy: head.requiredBy, remarks: head.remarks, requestedBy: head.requestedBy, submittedAt: head.submittedAt,
       departmentId: head.departmentId, departmentName: row.departmentName ?? null, urgency: head.urgency,
       // A draft deleted (its deletion flag): kept, cancelled
       deletedAt: head.deletedAt,
+      // Its stored progress (report 2026-12-01 item 19; kept by the progress queue) and ERPNext's word for it
+      perOrdered: Number(head.perOrdered), perReceived: Number(head.perReceived), perIssued: Number(head.perIssued),
+      statusWord: mrStatusWord({ status: doc.status, perOrdered: Number(head.perOrdered), perReceived: Number(head.perReceived), perIssued: Number(head.perIssued) }),
       // Rejected lines waiting for the requester to accept them (the current app's "partly rejected")
       rejectedOpen: lines.filter((l) => open(l.line)).length,
       lines: lines.map(({ line: l, itemCode, itemName, uom }) => {

@@ -7,7 +7,8 @@ import { DocumentService } from '../../core/documents/documents.service';
 import { DomainError } from '../../core/domain-error';
 import { SettingsService } from '../../core/settings/settings.service';
 import { Ctx } from '../../db/db.service';
-import { items, jobCardProducts, jobMaterialDemandLines, jobMaterialDemands, materialCalculationSnapshots, mrLines } from '../../db/schema';
+import { items, jobCardRows, jobMaterialDemandLines, jobMaterialDemands, materialCalculationSnapshots, mrLines } from '../../db/schema';
+import { OrdersService } from '../sales/orders.service';
 import { ItemsService } from '../masters/items.service';
 import { MaterialIssueService } from '../stock/material-issue.service';
 import { MrService } from '../stock/mr.service';
@@ -38,6 +39,7 @@ export class JobDemandService {
     private readonly mrs: MrService,
     private readonly reservations: ReservationService,
     private readonly issues: MaterialIssueService,
+    private readonly orders: OrdersService,
   ) {}
 
   private async headOf(ctx: Ctx, cardId: string) {
@@ -60,12 +62,11 @@ export class JobDemandService {
       if (asking && !waiting && !ofJob.some((m) => m.id === before.id)) await this.ask(ctx, card, before.id, requiredBy);
       return before;
     }
-    const [gang] = await ctx.tx.select({ id: jobCardProducts.gangJobId }).from(jobCardProducts).where(eq(jobCardProducts.cardId, card.id)).limit(1);
     let demandId = before?.id;
     if (!demandId) {
       demandId = randomUUID();
       await this.docs.register(ctx, { id: demandId, docType: JMD, companyId: card.companyId, plantId: card.plantId, number: `JMD-${(card.number as string).replace(/^JC-/, '')}` });
-      await ctx.tx.insert(jobMaterialDemands).values({ id: demandId, tenantId: ctx.tenantId, companyId: card.companyId, plantId: card.plantId, cardId: card.id, gangJobId: gang?.id ?? null, snapshotId: snapshot.id, completeness, createdBy: ctx.userId });
+      await ctx.tx.insert(jobMaterialDemands).values({ id: demandId, tenantId: ctx.tenantId, companyId: card.companyId, plantId: card.plantId, cardId: card.id, snapshotId: snapshot.id, completeness, createdBy: ctx.userId });
       // Made by the Job Card's Create MR, it waits as a draft; else its MR is made with the Job Card
       if (!(await this.buttonOn(ctx, card))) await this.docs.transition(ctx, { id: demandId, action: 'request' });
     } else {
@@ -105,6 +106,8 @@ export class JobDemandService {
     if (!h) throw new DomainError(`${card.label} has no material worked out yet`, 409);
     const doc = await this.docs.get(ctx, h.id);
     if (!NOT_ASKED.includes(doc.status)) throw new DomainError(`${card.label}'s MR ${doc.label} is already made`, 409);
+    // An order of the job on hold (report 2026-12-01 item 17): its MR waits until it is resumed
+    await this.orders.assertNotHeld(ctx, (await ctx.tx.select({ orderId: jobCardRows.orderId }).from(jobCardRows).where(eq(jobCardRows.cardId, cardId))).map((r) => r.orderId), `make ${card.label}'s MR`);
     await this.docs.transition(ctx, { id: h.id, action: 'request' });
     const requiredBy = (await deliveryDates(ctx, [cardId])).get(cardId) ?? null;
     await this.ask(ctx, { id: cardId, companyId: h.companyId, plantId: h.plantId }, h.id, requiredBy, true);
@@ -330,7 +333,7 @@ export class JobDemandService {
     }
     const [s] = await ctx.tx.select().from(materialCalculationSnapshots).where(eq(materialCalculationSnapshots.id, h.snapshotId)).limit(1);
     return {
-      id: h.id, number: doc.label, status: doc.status, cardId, gangJobId: h.gangJobId, completeness: h.completeness, snapshotRevision: s.revision, calculatorVersion: s.calculatorVersion, unanswered: s.unanswered, shares: s.shares,
+      id: h.id, number: doc.label, status: doc.status, cardId, completeness: h.completeness, snapshotRevision: s.revision, calculatorVersion: s.calculatorVersion, unanswered: s.unanswered, shares: s.shares,
       lines: spreadOver(lines, figures),
     };
   }

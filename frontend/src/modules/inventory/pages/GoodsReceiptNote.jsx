@@ -22,7 +22,6 @@ import useAmend from "../utils/useAmend";
 import CustomIconButton from "../../../shared/components/forms/CustomIconButton";
 import { useCustomToast } from "../../../hooks/useCustomToast";
 
-const serverUrl = import.meta.env.VITE_SERVER_URL;
 // List endpoint, search fields and cache key, shared with the sidebar prefetch
 const LIST = INVENTORY_LISTS.grn;
 
@@ -242,7 +241,7 @@ export default function GoodsReceiptNote() {
           extraButtons={<StatusViewButtons {...statusView} />}
           updateurl="/inventory/grn/edit"
           createurl={poId ? `/inventory/grn/new?poId=${poId}` : "/inventory/grn/new"}
-          deleteurl={`${serverUrl}/inventory/grn`}
+          deleteurl="/inventory/grn"
           deleteMessage="Are you sure you want to delete this GRN?"
           selectedRows={selectedRows}
           setSelectedRows={setSelectedRows}

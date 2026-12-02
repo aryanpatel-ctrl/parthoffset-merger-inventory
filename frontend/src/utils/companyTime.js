@@ -7,6 +7,7 @@
  *   dayIn(at?)                "2026-11-22" (that moment's day in the company's zone)
  *   dayNumber(at)             whole days since 1970 for that moment's day in the zone (compare days)
  *   endOfDayIn("2026-11-22")  the last millisecond of that day in the zone
+ *   startOfDayIn("2026-11-22") the first millisecond of that day in the zone
  *   zoneLabel()               "IST"
  */
 let zone = (() => {
@@ -55,6 +56,12 @@ export const endOfDayIn = (day) => {
   const [y, m, d] = String(day).slice(0, 10).split("-").map(Number);
   const utcEnd = Date.UTC(y, m - 1, d, 23, 59, 59, 999);
   return utcEnd - offsetMinutes(new Date(utcEnd)) * 60000;
+};
+
+/** The first millisecond of a day (YYYY-MM-DD) in the company's zone: one after the day before ends */
+export const startOfDayIn = (day) => {
+  const [y, m, d] = String(day).slice(0, 10).split("-").map(Number);
+  return endOfDayIn(new Date(Date.UTC(y, m - 1, d - 1)).toISOString().slice(0, 10)) + 1;
 };
 
 /** The zone's short name ("IST"), for times shown with it */

@@ -2,7 +2,7 @@
 
 Both systems ran the scenario of `scenario-10-orders.md`:
 
-- **Ours:** `parthoffset_dev`, cleaned to its masters, through `scripts/scenario-10-orders.mjs`. That is the platform's own services and its HTTP API, as the user claude.test. The log is in the scratchpad.
+- **Ours:** `parthoffset_dev`, cleaned to its masters, through `scripts/scenario-10-orders.mjs`. That is the platform's own services and its HTTP API, as the user aryan.patel. The log is in the scratchpad.
 - **ERPNext:** 16.37 with India Compliance, a site of its own. The scripts are in the scratchpad's `erpnext-run/`.
 
 ## Where we stand at the end (ours)

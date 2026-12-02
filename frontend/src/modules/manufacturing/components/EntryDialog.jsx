@@ -38,6 +38,8 @@ export default function EntryDialog({ isOpen, onClose, card, onSave, busy, initi
       setForm(f);
       const first = {
         entryDate: f.today, shiftId: f.shifts[0]?._id ?? "", machineId: card.machineId ?? f.machines[0]?._id ?? "", operatorId: "", makeReadyMinutes: "", runningMinutes: "",
+        // ERPNext Job Card › Sub Operations: the first one not done yet (else the last)
+        subOperation: (card.subOperations ?? []).length ? ((card.subOperations.find((x) => x.status !== "Complete") ?? card.subOperations[card.subOperations.length - 1]).subOperation) : "",
         good: "", waste: [], final: false, notAccountedReasonId: "", overWasteReasonId: "", materials: f.floorStock.map((l) => ({ mrLineId: l._id ?? l.mrLineId, quantity: "" })), note: "",
         // F13: what the machine screen's timer measured (its machine, operator and shift; its minutes measured by the
         // server at Complete, to the second)
@@ -60,8 +62,13 @@ export default function EntryDialog({ isOpen, onClose, card, onSave, busy, initi
   const taking = n(entry?.good) + waste;
   const left = Math.max(0, t.available - taking);
   const over = t.waste + t.notAccounted + waste + (entry?.final ? left : 0) - card.allowance;
+  const subs = card.subOperations ?? [];
+  const lastSub = subs[subs.length - 1];
+  // An earlier sub operation's quantity is what it completed, not the step's good (the last one's is)
+  const subLabel = subs.length && entry?.subOperation && entry.subOperation !== lastSub?.subOperation ? "Completed Qty" : "Good";
   const save = () => onSave({
     ...entry,
+    subOperation: subs.length ? entry.subOperation || null : null,
     good: n(entry.good),
     waste: entry.waste.filter((w) => n(w.quantity) > 0).map((w) => ({ ...w, quantity: n(w.quantity) })),
     materials: entry.materials.filter((m) => n(m.quantity) > 0).map((m) => ({ ...m, quantity: n(m.quantity) })),
@@ -92,6 +99,8 @@ export default function EntryDialog({ isOpen, onClose, card, onSave, busy, initi
     ...(form?.floorStock ?? []).map((l, i) => (l.mayTake !== undefined && n(entry.materials[i]?.quantity) > n(l.mayTake) && n(entry.materials[i]?.quantity) <= n(l.onFloor) ? `${l.itemName}: ${formatNumber(n(entry.materials[i]?.quantity))} ${l.uom} entered, this job may use ${formatNumber(n(l.mayTake))} ${l.uom} now: the rest is held for ${(l.heldBy ?? []).join(", ")}` : "")),
     taking > t.available ? `${formatNumber(taking)} entered: more than the ${formatNumber(t.available)} it may take` : "",
     taking <= 0 && !entry.final ? "Enter what the step gave good, or its waste" : "",
+    subs.length && !entry.subOperation ? "Choose the Sub Operation this entry is for" : "",
+    subs.length && entry.final && entry.subOperation && entry.subOperation !== lastSub.subOperation ? `The final entry is the last Sub Operation's (${lastSub.label})` : "",
     !whole(entry.good) ? `Good is a whole number of ${card.unitIn}` : "",
     ...entry.waste.map((w, i) => (w.quantity !== "" && (!(Number(w.quantity) > 0) || !whole(w.quantity)) ? `Waste ${i + 1} is a whole number more than 0` : "")),
     ...["makeReadyMinutes", "runningMinutes"].map((k) => (entry[k] !== "" && !(Number(entry[k]) >= 0) ? `${k === "makeReadyMinutes" ? "Make-ready" : "Running"} minutes are 0 or more` : "")),
@@ -137,12 +146,23 @@ export default function EntryDialog({ isOpen, onClose, card, onSave, busy, initi
                   <Select {...field} value={entry.operatorId} onChange={(e) => set("operatorId", e.target.value)} placeholder={form.people.length ? "Choose" : "No floor people set up"}>{form.people.map((p) => <option key={p._id} value={p._id}>{p.name}</option>)}</Select></FormControl>
                 <FormControl><FormLabel {...label}>Make-ready minutes</FormLabel><Input type="number" min={0} {...field} value={entry.makeReadyMinutes} onChange={(e) => set("makeReadyMinutes", e.target.value)} /></FormControl>
                 <FormControl><FormLabel {...label}>Running minutes</FormLabel><Input type="number" min={0} {...field} value={entry.runningMinutes} onChange={(e) => set("runningMinutes", e.target.value)} /></FormControl>
+                {/* ERPNext's Time Log: when it ran (optional); the running minutes come from it when left blank */}
+                <FormControl><FormLabel {...label}>From Time</FormLabel><Input type="datetime-local" {...field} value={entry.fromTime ?? ""} onChange={(e) => set("fromTime", e.target.value)} aria-label="From Time" /></FormControl>
+                <FormControl><FormLabel {...label}>To Time</FormLabel><Input type="datetime-local" {...field} value={entry.toTime ?? ""} onChange={(e) => set("toTime", e.target.value)} aria-label="To Time" /></FormControl>
                   </>
                 )}
               </Grid>
               <Grid templateColumns={{ base: "1fr", md: "1fr 2fr" }} gap={4} alignItems="start">
-                <FormControl isInvalid={tried && (taking > t.available || !whole(entry.good) || (taking <= 0 && !entry.final))}><FormLabel {...label}>{`Good (${card.unitIn})`}</FormLabel>
-                  <Input type="number" min={0} {...field} value={entry.good} onChange={(e) => set("good", e.target.value)} aria-label="Good" /></FormControl>
+                <Box display="grid" gap={3}>
+                  {subs.length > 0 && (
+                    <FormControl isInvalid={tried && !entry.subOperation}><FormLabel {...label}>Sub Operation</FormLabel>
+                      <Select {...field} value={entry.subOperation} onChange={(e) => set("subOperation", e.target.value)} aria-label="Sub Operation" data-testid="entry-sub-operation">
+                        {subs.map((x) => <option key={x.subOperation} value={x.subOperation}>{`${x.lineNo}. ${x.label} (${x.status}, ${formatNumber(x.completedQty)} done)`}</option>)}
+                      </Select></FormControl>
+                  )}
+                  <FormControl isInvalid={tried && (taking > t.available || !whole(entry.good) || (taking <= 0 && !entry.final))}><FormLabel {...label}>{`${subLabel} (${card.unitIn})`}</FormLabel>
+                    <Input type="number" min={0} {...field} value={entry.good} onChange={(e) => set("good", e.target.value)} aria-label="Good" /></FormControl>
+                </Box>
                 <Box>
                   <HStack justify="space-between" mb={1}><Text {...label} mb={0}>Waste by reason</Text>
                     <Button size="xs" variant="secondary" leftIcon={<FiPlus />} isDisabled={!reasons.length} onClick={() => set("waste", [...entry.waste, { phase: "running", reasonId: reasons[0]?._id ?? "", quantity: "" }])}>Add waste</Button></HStack>

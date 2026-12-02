@@ -5,6 +5,7 @@ import { documents } from './documents';
 import { items, suppliers } from './masters';
 import { plants } from './org';
 import { mrLines } from './stock-requisitions';
+import { reasons } from './production-masters';
 
 /**
  * Requests for quotation (SAP: RFQ; Dynamics 365: request for quotation). Lines come from MR lines the approver sent
@@ -17,6 +18,8 @@ export const rfqs = pgTable('rfqs', {
   plantId: uuid('plant_id').notNull(),
   // One of the payment-term codes (net_30 …); required before sending, shown to suppliers read-only
   paymentTerms: text('payment_terms'),
+  // Its Payment Terms Template (0216): the one of the code, filled by the database
+  paymentTermsTemplateId: uuid('payment_terms_template_id'),
   deliveryTerms: text('delivery_terms'),
   quoteDeadline: date('quote_deadline'),
   // Days a quote must stay valid
@@ -74,6 +77,7 @@ export const rfqSuppliers = pgTable('rfq_suppliers', {
   invitedAt: timestamp('invited_at', { withTimezone: true }).notNull().defaultNow(),
 }, (t) => [
   primaryKey({ columns: [t.rfqId, t.supplierId] }),
+  check('rfq_suppliers_status', sql`${t.status} in ('invited', 'withdrawn') and ${t.response} in ('pending', 'quoted', 'declined')`),
   foreignKey({ name: 'rfq_suppliers_rfq_fk', columns: [t.tenantId, t.rfqId], foreignColumns: [rfqs.tenantId, rfqs.id] }).onDelete('cascade'),
   foreignKey({ name: 'rfq_suppliers_supplier_fk', columns: [t.tenantId, t.supplierId], foreignColumns: [suppliers.tenantId, suppliers.id] }),
 ]);
@@ -132,6 +136,8 @@ export const quotes = pgTable('quotes', {
   status: text('status').notNull().default('current'),
   validUntil: date('valid_until').notNull(),
   paymentTerms: text('payment_terms').notNull(),
+  // Its Payment Terms Template (0216): the one of the code, filled by the database
+  paymentTermsTemplateId: uuid('payment_terms_template_id'),
   isInterState: boolean('is_inter_state').notNull(),
   discountPercent: numeric('discount_percent', { precision: 5, scale: 2 }).notNull().default('0'),
   freightCharges: numeric('freight_charges', { precision: 18, scale: 2 }).notNull().default('0'),
@@ -160,6 +166,7 @@ export const quotes = pgTable('quotes', {
   uniqueIndex('quotes_one_current').on(t.rfqId, t.supplierId).where(sql`${t.status} = 'current'`),
   uniqueIndex('quotes_revision').on(t.docId, t.revision),
   check('quotes_source', sql`${t.source} in ('buyer', 'supplier_link')`),
+  check('quotes_status', sql`${t.status} in ('current', 'superseded', 'removed')`),
   foreignKey({ name: 'quotes_doc_fk', columns: [t.tenantId, t.docId], foreignColumns: [documents.tenantId, documents.id] }),
   foreignKey({ name: 'quotes_rfq_fk', columns: [t.tenantId, t.rfqId], foreignColumns: [rfqs.tenantId, rfqs.id] }).onDelete('cascade'),
   foreignKey({ name: 'quotes_supplier_fk', columns: [t.tenantId, t.supplierId], foreignColumns: [suppliers.tenantId, suppliers.id] }),
@@ -170,6 +177,8 @@ export const quoteLines = pgTable('quote_lines', {
   id: uuid('id').primaryKey().defaultRandom(),
   tenantId: uuid('tenant_id').notNull().references(() => tenants.id),
   quoteId: uuid('quote_id').notNull(),
+  // Its order within the quote (0205): numbered by the database (next_line_no) when not given
+  lineNo: integer('line_no').notNull().$defaultFn(() => sql`null`),
   rfqLineId: uuid('rfq_line_id').notNull(),
   // Quoted in `uom`; never more than the RFQ line asks (less is fine)
   quantity: numeric('quantity', { precision: 18, scale: 3 }).notNull(),
@@ -281,6 +290,8 @@ export const reviewAwards = pgTable('review_awards', {
   id: uuid('id').primaryKey().defaultRandom(),
   tenantId: uuid('tenant_id').notNull().references(() => tenants.id),
   reviewId: uuid('review_id').notNull(),
+  // Its order within the review (0205): numbered by the database (next_line_no) when not given
+  lineNo: integer('line_no').notNull().$defaultFn(() => sql`null`),
   rfqLineId: uuid('rfq_line_id').notNull(),
   quoteId: uuid('quote_id').notNull(),
   supplierId: uuid('supplier_id').notNull(),
@@ -293,6 +304,8 @@ export const reviewAwards = pgTable('review_awards', {
   uniqueIndex('review_awards_line_supplier').on(t.reviewId, t.rfqLineId, t.supplierId),
   foreignKey({ name: 'review_awards_review_fk', columns: [t.tenantId, t.reviewId], foreignColumns: [quotationReviews.tenantId, quotationReviews.id] }).onDelete('cascade'),
   foreignKey({ name: 'review_awards_quote_fk', columns: [t.tenantId, t.quoteId], foreignColumns: [quotes.tenantId, quotes.id] }),
+  foreignKey({ name: 'review_awards_rfq_line_fk', columns: [t.tenantId, t.rfqLineId], foreignColumns: [rfqLines.tenantId, rfqLines.id] }),
+  foreignKey({ name: 'review_awards_supplier_fk', columns: [t.tenantId, t.supplierId], foreignColumns: [suppliers.tenantId, suppliers.id] }),
 ]);
 
 /**
@@ -317,6 +330,8 @@ export const purchaseOrders = pgTable('purchase_orders', {
   sourceRef: text('source_ref'),
   sourceReason: text('source_reason'),
   paymentTerms: text('payment_terms').notNull(),
+  // Its Payment Terms Template (0216): the one of the code, filled by the database
+  paymentTermsTemplateId: uuid('payment_terms_template_id'),
   // Terms (and line rates) come from the quote: they can't be edited on the PO
   termsLocked: boolean('terms_locked').notNull().default(false),
   deliveryDate: date('delivery_date'),
@@ -354,11 +369,15 @@ export const purchaseOrders = pgTable('purchase_orders', {
   holdReason: text('hold_reason'),
   heldAt: timestamp('held_at', { withTimezone: true }),
   heldBy: uuid('held_by'),
+  // ERPNext Purchase Order per_received (report 2026-12-01 item 19): min(received, ordered) / ordered over its lines not
+  // cancelled, in stock units; kept by the trigger po_lines_per_received (0223)
+  perReceived: numeric('per_received', { precision: 9, scale: 3 }).notNull().default('0'),
   createdBy: uuid('created_by'),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
   updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
 }, (t) => [
   unique('purchase_orders_tenant_id').on(t.tenantId, t.id),
+  check('purchase_orders_per_received', sql`${t.perReceived} between 0 and 100`),
   index('purchase_orders_supplier').on(t.tenantId, t.supplierId),
   // The PO list (newest first; by RFQ) and a review's POs on the review list
   index('purchase_orders_list').on(t.tenantId, t.createdAt),
@@ -368,6 +387,8 @@ export const purchaseOrders = pgTable('purchase_orders', {
   foreignKey({ name: 'purchase_orders_supplier_fk', columns: [t.tenantId, t.supplierId], foreignColumns: [suppliers.tenantId, suppliers.id] }),
   foreignKey({ name: 'purchase_orders_plant_fk', columns: [t.tenantId, t.plantId], foreignColumns: [plants.tenantId, plants.id] }),
   foreignKey({ name: 'purchase_orders_source_quote_fk', columns: [t.tenantId, t.sourceQuoteId], foreignColumns: [quotes.tenantId, quotes.id] }),
+  foreignKey({ name: 'purchase_orders_review_fk', columns: [t.tenantId, t.reviewId], foreignColumns: [quotationReviews.tenantId, quotationReviews.id] }),
+  foreignKey({ name: 'purchase_orders_rfq_fk', columns: [t.tenantId, t.rfqId], foreignColumns: [rfqs.tenantId, rfqs.id] }),
   check('purchase_orders_source_reason', sql`${t.sourceReason} is null or ${t.sourceReason} in ('debit_note', 'order_increase')`),
   check('purchase_orders_old_quote', sql`${t.source} <> 'old_quote' or (${t.sourceQuoteId} is not null and ${t.sourceRef} is not null)`),
 ]);
@@ -406,14 +427,21 @@ export const poLines = pgTable('po_lines', {
   hsnCode: text('hsn_code'),
   // open / partially_received / received / closed_short / cancelled
   status: text('status').notNull().default('open'),
+  // When this line is due (ERPNext: PO Item schedule_date; report 2026-12-01 item 18): the PO's delivery date unless
+  // set on the line; the PO's own date is the earliest of its lines'. Overdue and expected receipts read the line's
+  deliveryDate: date('delivery_date'),
 }, (t) => [
   unique('po_lines_tenant_id').on(t.tenantId, t.id),
+  index('po_lines_delivery_date').on(t.tenantId, t.deliveryDate),
   uniqueIndex('po_lines_no').on(t.poId, t.lineNo),
   check('po_lines_factor', sql`${t.factor} > 0`),
+  // domain/po-receipt-rules PoLineStatus
+  check('po_lines_status', sql`${t.status} in ('open', 'partially_received', 'received', 'closed_short', 'cancelled')`),
   index('po_lines_mr_line').on(t.tenantId, t.mrLineId),
   foreignKey({ name: 'po_lines_po_fk', columns: [t.tenantId, t.poId], foreignColumns: [purchaseOrders.tenantId, purchaseOrders.id] }).onDelete('cascade'),
   foreignKey({ name: 'po_lines_item_fk', columns: [t.tenantId, t.itemId], foreignColumns: [items.tenantId, items.id] }),
   foreignKey({ name: 'po_lines_mr_line_fk', columns: [t.tenantId, t.mrLineId], foreignColumns: [mrLines.tenantId, mrLines.id] }),
+  foreignKey({ name: 'po_lines_rfq_line_fk', columns: [t.tenantId, t.rfqLineId], foreignColumns: [rfqLines.tenantId, rfqLines.id] }),
 ]);
 
 /**
@@ -449,7 +477,9 @@ export const supplyMoves = pgTable('supply_moves', {
   fromLineId: uuid('from_line_id'),
   toLineId: uuid('to_line_id').notNull(),
   quantity: numeric('quantity', { precision: 18, scale: 3 }).notNull(),
-  reason: text('reason'),
+  // Taken from another job: why (Reasons kind supply_reassign) and what the taker added
+  reasonId: uuid('reason_id'),
+  note: text('note'),
   createdBy: uuid('created_by'),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
   undoneAt: timestamp('undone_at', { withTimezone: true }),
@@ -459,6 +489,7 @@ export const supplyMoves = pgTable('supply_moves', {
   index('supply_moves_to').on(t.tenantId, t.toLineId),
   index('supply_moves_from').on(t.tenantId, t.fromLineId),
   check('supply_moves_quantity', sql`${t.quantity} > 0`),
+  foreignKey({ name: 'supply_moves_reason_fk', columns: [t.tenantId, t.reasonId], foreignColumns: [reasons.tenantId, reasons.id] }),
   foreignKey({ name: 'supply_moves_po_line_fk', columns: [t.tenantId, t.poLineId], foreignColumns: [poLines.tenantId, poLines.id] }).onDelete('cascade'),
   foreignKey({ name: 'supply_moves_from_fk', columns: [t.tenantId, t.fromLineId], foreignColumns: [mrLines.tenantId, mrLines.id] }).onDelete('cascade'),
   foreignKey({ name: 'supply_moves_to_fk', columns: [t.tenantId, t.toLineId], foreignColumns: [mrLines.tenantId, mrLines.id] }).onDelete('cascade'),

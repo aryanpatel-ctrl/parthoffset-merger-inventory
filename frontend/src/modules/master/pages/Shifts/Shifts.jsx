@@ -9,8 +9,8 @@ import apiClient from "../../../../api/client";
 import { useCustomToast } from "../../../../hooks/useCustomToast";
 import { usePermission } from "../../../../hooks/usePermission";
 import { StatusBadge, StatusTabs } from "../../../manufacturing/components/JobSheetParts";
+import CustomAlertDialog from "../../../../Admin/components/CustomAlertDialog";
 
-const serverUrl = import.meta.env.VITE_SERVER_URL;
 const PATH = "/inventory/shifts";
 const small = { height: "1.25rem", fontSize: "0.7rem" };
 const main = { height: "1.5rem", fontSize: "0.75rem" };
@@ -57,13 +57,14 @@ export default function Shifts() {
     const { id, ...v } = form;
     return send(() => (id ? apiClient.put(`${PATH}/${id}`, v) : apiClient.post(PATH, v)), `Shift ${form.name} saved`);
   };
-  const setStatus = (r, status) => send(() => apiClient.post(`${PATH}/${r._id}/status`, { status }), `${r.name} ${status ? "is active" : "is inactive"}`);
+  // Made inactive with a reason from Master › Reasons (record cancelled); made active again with none
+  const setStatus = (r, status, reason) => send(() => apiClient.post(`${PATH}/${r._id}/status`, { status, ...(reason ? { reason } : {}) }), `${r.name} ${status ? "is active" : "is inactive"}`);
 
   return (
     <>
       <Helmet><title>Shifts | Parthoffset</title></Helmet>
       <ListingLayout
-        url={`${serverUrl}${PATH}`}
+        url={PATH}
         jobSheetStyle
         searchFields={["name"]}
         preFilters={{ shiftStatus: { $in: TABS[tab].statuses } }}
@@ -89,7 +90,19 @@ export default function Shifts() {
         viewPermission
         actionsWidth={mayChange ? "160px" : null}
         renderExtraActions={mayChange ? (r) => (
-          <CustomButton variant="outline" style={small} isDisabled={saving} onClick={() => setStatus(r, r.status === 1 ? 0 : 1)}>{r.status === 1 ? "Deactivate" : "Activate"}</CustomButton>
+          r.status === 1 ? (
+            <CustomAlertDialog
+              button={<CustomButton variant="outline" style={small} isDisabled={saving}>Deactivate</CustomButton>}
+              title={`Deactivate ${r.name}`}
+              description={`The ${r.name} shift will no longer be chosen on new work.`}
+              confirmFunction={(reason) => setStatus(r, 0, reason)}
+              confirmButton="Deactivate"
+              cancelButton="Close"
+              moduleName="shift"
+              deactivating
+              confirmColorScheme="blue"
+            />
+          ) : <CustomButton variant="outline" style={small} isDisabled={saving} onClick={() => setStatus(r, 1)}>Activate</CustomButton>
         ) : null}
         moduleName="shifts"
       />

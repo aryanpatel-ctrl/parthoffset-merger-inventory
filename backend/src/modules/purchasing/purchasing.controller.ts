@@ -317,6 +317,20 @@ export class PoController {
     return ok('PO closed short', await this.run(who, async (ctx) => { await this.owned(ctx, who, id, 'purchaseOrder_update'); return this.pos.shortClose(ctx, id, body || {}); }));
   }
 
+  /** Close (ERPNext: Status › Close): { reason } → a sent or partly received PO stops expecting the rest */
+  @Post(':id/close')
+  @RequirePermission('purchaseOrder_update')
+  async close(@Auth() who: Principal, @Param('id', ParseUUIDPipe) id: string, @Body() body: { reason?: string }) {
+    return ok('PO closed', await this.run(who, async (ctx) => { await this.owned(ctx, who, id, 'purchaseOrder_update'); return this.pos.close(ctx, id, body?.reason || ''); }));
+  }
+
+  /** Re-open (ERPNext: Status › Re-open): a closed PO back to the status its figures give; { note } optional */
+  @Post(':id/reopen')
+  @RequirePermission('purchaseOrder_update')
+  async reopen(@Auth() who: Principal, @Param('id', ParseUUIDPipe) id: string, @Body() body: { note?: string }) {
+    return ok('PO re-opened', await this.run(who, async (ctx) => { await this.owned(ctx, who, id, 'purchaseOrder_update'); return this.pos.reopen(ctx, id, typeof body?.note === 'string' ? body.note : undefined); }));
+  }
+
   /** A draft deleted: kept with its deletion flag, cancelled "Deleted while a draft" */
   @Delete(':id')
   @RequirePermission('purchaseOrder_update')

@@ -4,18 +4,29 @@ import { roundTo } from '../../../common/numbers';
 
 /**
  * Receiving rules (domain: no database), as agreed for the current app:
- *  - a GRN line never receives more than its PO line still has open (no tolerance for now); counted ≠ challan needs
- *    a variance reason
+ *  - a GRN line never receives more than its PO line still has open, plus its over-receipt allowance (the item's own
+ *    %, else the plant's setting receiving.over_receipt_percent; report 2026-12-01 item 20); beyond it only for whoever
+ *    holds overDeliveryReceipt_allow, with a reason (GrnService); counted ≠ challan needs a variance reason
  *  - QC per line: accepted + rejected = received exactly (stock units); rejected needs a reason code ("other": a
  *    description)
  * A PO line's progress (its status from what it received, what it can still receive) is purchasing's:
  * purchasing/domain/po-receipt-rules.ts
  */
 
+/** A GRN not yet posted (a draft or at QC): what it receives is still on its way to the PO line. The one list */
+export const NOT_POSTED = ['draft', 'sent_to_qc', 'qc_passed', 'qc_failed'];
+
 /** The ten built in (masters' GRN_REJECT_BUILT_IN): a company's Reasons master (kind grn_reject) replaces them */
 export const REJECTION_REASONS: Record<string, string> = GRN_REJECT_BUILT_IN;
 
 const isQuantity = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v);
+
+/** A given quantity with a screen's float noise taken off (300.3 - 100.1 = 200.20000000000002 is 200.2); a real extra decimal stays */
+const snap = (v: number | undefined, decimals: number): number | undefined => {
+  if (!isQuantity(v)) return v;
+  const r = roundTo(v, decimals);
+  return Math.abs(r - v) < 1e-9 ? r : v;
+};
 
 /**
  * A counted quantity that differs from the supplier's challan needs one of the variance reasons: the Reasons master's
@@ -74,7 +85,7 @@ export interface QcLine { id: string; lineNo: number; receivedStock: number; uom
 export const checkQc = (lines: QcLine[], input: QcLineInput[], reasons: { active: string[]; needsNote: Set<string> } = { active: Object.keys(REJECTION_REASONS), needsNote: new Set(['other']) }): Map<string, QcLineResult> => {
   const byId = new Map(lines.map((l) => [l.id, l]));
   const out = new Map<string, QcLineResult>();
-  for (const r of input) {
+  for (let r of input) {
     const line = byId.get(r.lineId);
     if (!line) throw new DomainError('A QC result is for a line that is not on this GRN', 422);
     const at = `Line ${line.lineNo}`;
@@ -87,6 +98,7 @@ export const checkQc = (lines: QcLine[], input: QcLineInput[], reasons: { active
     for (const [v, what] of [[r.accepted, 'accepted'], [r.rejected, 'rejected'], [r.acceptedQuantity, 'accepted'], [r.rejectedQuantity, 'rejected']] as const) {
       if (given(v) && !isQuantity(v)) throw new DomainError(`${at}: the ${what} quantity must be a number`, 422);
     }
+    r = { ...r, accepted: snap(r.accepted, line.decimals), rejected: snap(r.rejected, line.decimals), acceptedQuantity: snap(r.acceptedQuantity, entryDecimals), rejectedQuantity: snap(r.rejectedQuantity, entryDecimals) };
     let accepted: number; let rejected: number; let acceptedQty: number; let rejectedQty: number;
     if (inEntry) {
       acceptedQty = given(r.acceptedQuantity) ? (r.acceptedQuantity as number) : roundTo(quantity - (r.rejectedQuantity as number), entryDecimals);

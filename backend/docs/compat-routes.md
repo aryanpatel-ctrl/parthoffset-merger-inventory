@@ -146,6 +146,7 @@ both apps need no entry. The ones that differ:
 | `grn_qc_own` | `grn_qcOwn` |  | own-work right |
 | `stockAdjustment_update` | `stockAdjustment_update`, `stockAdjustment_delete` | yes | edit, submit, cancel |
 | `stockAdjustment_approve_own` | `stockAdjustment_approveOwn` |  | own-work right |
+| `notification_read_all` | `notification_readAll` |  | everyone's notifications and the ones addressed to no one (owner 2026-11-30; was the Super Admin's) |
 | `inventoryAudit_update` | `inventoryAudit_update`, `inventoryAudit_delete` | yes | stock counts: count, submit, cancel |
 | `dashboard_read` | `dashboard_read`, `inventoryDashboard_read` | yes | the inventory dashboard is the dashboard's inventory figures (lead decision 2026-10-31) |
 | `salesOrderBooking_read` | `salesOrderBooking_read`, `salesOrderBookingReport_read` | yes | the report is the document's own list: its read right (lead decision 2026-10-31) |
@@ -690,7 +691,8 @@ The dashboard also reads module list endpoints for counts (`/order-received`, `/
 | mapped (S5c) | GET | `/inventory/purchase-order/:id/pdf` | `modules/inventory/components/PoSupplierPanel.jsx:58`, `modules/inventory/components/PoSupplierPanel.jsx:143` | raw fetch() + Bearer, blob; ?version=<revision>; svc purchaseOrderService.downloadPdf; raw fetch(); raw fetch() with Bearer header, saved as blob (PoSupplierPanel.jsx:58 adds ?version=<revision>); → DocumentPdfService.po; ?version other than 0: 404 (no revisions); S5c: ?version=<revision> an earlier version as it was sent (its po_versions copy: lines, rates, terms, charges, amounts, the supplier as sent), filename <number>-R<n>.pdf after revision 0; a version never sent 404 |
 | not needed (S5a) | POST | `/inventory/purchase-order/:id/reject` | `modules/inventory/pages/PurchaseOrderDoc.jsx:268` | svc purchaseOrderService.reject; 400: no PO approval; S5a decision: no PO approval (owner decision 2026-10-23) |
 | mapped (S2) | POST | `/inventory/purchase-order/:id/remind-delivery` | `modules/inventory/pages/PurchaseOrderDoc.jsx:277` | svc purchaseOrderService.remindDelivery; → PoService.remindDelivery |
-| not needed (S5a) | POST | `/inventory/purchase-order/:id/reopen` | `modules/inventory/components/PoSupplierPanel.jsx:227`, `modules/inventory/pages/PurchaseOrderDoc.jsx:274` | svc purchaseOrderService.reopen; 400: suppliers do not decline POs on the platform; S5a decision: not needed — suppliers never confirm or decline POs (owner decision 2026-10-28) |
+| mapped (P4) | POST | `/inventory/purchase-order/:id/reopen` | `modules/inventory/pages/PurchaseOrderDoc.jsx` | svc purchaseOrderService.reopen; → PoService.reopen: ERPNext's Re-open after Close (purchaseOrder_update), back to the status its figures give. The current app's "send a declined PO again" is gone (suppliers never decline POs, owner decision 2026-10-28) |
+| new (P4) | POST | `/inventory/purchase-order/:id/close` | `modules/inventory/pages/PurchaseOrderDoc.jsx` | svc purchaseOrderService.close; → PoService.close: ERPNext's Status › Close, { reason } (purchaseOrder_update); refused while a GRN, gate entry or return replacement is open on it |
 | mapped (S2) | POST | `/inventory/purchase-order/:id/resend-email` | `modules/inventory/components/PoSupplierPanel.jsx:163` | svc purchaseOrderService.resendEmail; → PoResendService.resend (email, cc) |
 | mapped (S2) | POST | `/inventory/purchase-order/:id/resend-whatsapp` | `modules/inventory/components/PoSupplierPanel.jsx:146` | svc purchaseOrderService.resendWhatsApp; → PoResendService.resend (whatsapp) |
 | mapped (S2) | POST | `/inventory/purchase-order/:id/resume` | `modules/inventory/pages/PurchaseOrderDoc.jsx:278` | svc purchaseOrderService.resume; → PoService.resume |
@@ -809,6 +811,10 @@ The dashboard also reads module list endpoints for counts (`/order-received`, `/
 
 | Status | Method | Path | Called from | Notes |
 |---|---|---|---|---|
+| new (P4) | GET | `/inventory/stock-entries` | `modules/inventory/pages/StockEntry.jsx` | ERPNext's Stock Entry list (?docStatus, purpose, stockEntryTypeId, plantId, search, fromDate, toDate, page, limit): StockEntryService.list |
+| new (P4) | GET, POST, PUT | `/inventory/stock-entries`, `/inventory/stock-entries/:id` | `modules/inventory/pages/StockEntryDoc.jsx` | one Stock Entry (approvals, history), make / edit a draft; `/plants`, `/places?plantId=`, `/items?q=` feed its form |
+| new (P4) | POST | `/inventory/stock-entries/:id/:action` | `modules/inventory/pages/StockEntryDoc.jsx` | submit, approve, reject, post (ERPNext's Submit), cancel ({ reason }), amend |
+| new (P4) | GET, POST, PUT | `/inventory/stock-entry-types`, `/:id`, `/:id/status`, `/options` | `modules/master/pages/StockEntryTypes/StockEntryTypes.jsx` | Master › Stock Entry Types (ERPNext: Stock Entry Type); options: the purposes and the active types a Stock Entry takes |
 | mapped (S2) | GET | `/inventory/adjustments` | `modules/inventory/listConfigs.js:414` | Stock adjustment list (StockAdjustment.jsx:377) ?adjustmentStatus=<csv>; S2: InventoryListsService.adjustments, each row as the current StockAdjustment |
 | mapped (S2) | POST | `/inventory/adjustments` | `modules/inventory/pages/StockAdjustmentForm.jsx:369` | svc stockAdjustmentService.create; S2: StockAdjustmentService.create (lines: a picked stock row, or item + bin + batch typed) |
 | mapped (S2) | GET | `/inventory/adjustments/:id` | `modules/inventory/pages/StockAdjustmentDoc.jsx:109`, `modules/inventory/pages/StockAdjustmentForm.jsx:204` | svc stockAdjustmentService.getById; S2: StockAdjustmentService.get + workflow history (approvedBy …) |
@@ -988,9 +994,6 @@ Screens that had none before; every path **mapped**. Added after the list above 
 | GET | `/inventory/material-planning`, `/requisitions`, `/count` | Material Planning; `count`: the menu badge, open Buy, Expedite and Transfer proposals of the latest run |
 | POST | `/inventory/material-planning/run`, `/proposals/:id/dismiss`, `/requisitions`, `/requisitions/:id/decide` | Material Planning; a requisition takes `department`, else the department of the person making it |
 | POST | `/job-card-generate/:id/mr` | The Job Card's Create MR (owner 2026-11-11): its MR made with all the material the Job Card works out, one per Job Card, waiting on Review (decided item by item there, its quantities the Job Card's); the Job Card's `demandStatus` says where it stands (`draft`: not made yet, then its MR's status). Material Planning's page is gone; its routes stay for the older tests until they move |
-| GET, POST | `/gang-jobs` | Gang Jobs |
-| GET | `/gang-jobs/sheets`, `/gang-jobs/:id` | Gang Jobs |
-| POST | `/gang-jobs/:id/submit`, `/decide`, `/recall`, `/cancel` | Gang Jobs |
 | GET, POST | `/inventory/planning-policies` | Planning Policy |
 | GET | `/inventory/planning-policies/export`, `/items` | Planning Policy |
 | POST | `/inventory/planning-policies/import` | Planning Policy |

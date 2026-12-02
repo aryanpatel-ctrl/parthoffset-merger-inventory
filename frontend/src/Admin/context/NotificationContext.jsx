@@ -1,13 +1,12 @@
 import React, { createContext, useContext, useEffect, useState, useCallback, useMemo } from "react";
 import { useUser } from "./UserContext";
+import apiClient from "../../api/client";
 
 const NotificationContext = createContext();
 
 export const NotificationProvider = ({ children }) => {
   const { user } = useUser();
   const [unreadNotifications, setUnreadNotifications] = useState([]);
-  const serverUrl = import.meta.env.VITE_SERVER_URL;
-
   const fetchUnreadNotifications = useCallback(async () => {
     if (!user) {
       setUnreadNotifications([]);
@@ -15,12 +14,9 @@ export const NotificationProvider = ({ children }) => {
     }
 
     try {
-      const token = localStorage.getItem("admin_accessToken");
-      const headers = { Authorization: `Bearer ${token}` };
-      const res = await fetch(`${serverUrl}/notification?unreadOnly=true`, { headers });
-      const json = await res.json();
+      const json = await apiClient.get("/notification?unreadOnly=true");
 
-      if (json.status && Array.isArray(json.data)) {
+      if (json?.status && Array.isArray(json.data)) {
         setUnreadNotifications(json.data);
       } else {
         setUnreadNotifications([]);
@@ -29,49 +25,34 @@ export const NotificationProvider = ({ children }) => {
       console.error("Failed to fetch unread notifications", err);
       setUnreadNotifications([]);
     }
-  }, [user, serverUrl]);
+  }, [user]);
 
   useEffect(() => {
     fetchUnreadNotifications();
   }, [fetchUnreadNotifications]);
 
-  const markNotificationRead = useCallback(
-    async (id) => {
-      try {
-        const token = localStorage.getItem("admin_accessToken");
-        await fetch(`${serverUrl}/notification/${id}/read`, {
-          method: "PATCH",
-          headers: {
-            Authorization: `Bearer ${token}`,
-          },
-        });
-
-        setUnreadNotifications((prev) => prev.filter((notif) => notif._id !== id));
-        return true;
-      } catch (err) {
-        console.error("Failed to mark notification as read", err);
-        return false;
-      }
-    },
-    [serverUrl]
-  );
+  // Through the API client (it throws on a refusal): the bell changes only when the server took it
+  const markNotificationRead = useCallback(async (id) => {
+    try {
+      await apiClient.patch(`/notification/${id}/read`, {});
+      setUnreadNotifications((prev) => prev.filter((notif) => notif._id !== id));
+      return true;
+    } catch (err) {
+      console.error("Failed to mark notification as read", err);
+      return false;
+    }
+  }, []);
 
   const markAllNotificationsRead = useCallback(async () => {
     try {
-      const token = localStorage.getItem("admin_accessToken");
-      await fetch(`${serverUrl}/notification/read-all`, {
-        method: "PATCH",
-        headers: {
-          Authorization: `Bearer ${token}`,
-        },
-      });
+      await apiClient.patch("/notification/read-all", {});
       setUnreadNotifications([]);
       return true;
     } catch (err) {
       console.error("Failed to mark all notifications as read", err);
       return false;
     }
-  }, [serverUrl]);
+  }, []);
 
   const value = useMemo(
     () => ({

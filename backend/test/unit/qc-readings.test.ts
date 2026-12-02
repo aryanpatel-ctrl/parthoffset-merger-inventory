@@ -30,6 +30,12 @@ describe('QC readings (ERPNext: Quality Inspection readings against the template
     expect(judgeAll([gsm], [{ parameter: 'GSM', readings: Array(11).fill(300) }]).error).toBe('GSM: at most 10 readings');
   });
 
+  test('a request saying "manual" with a pass does not skip a number\'s min and max, nor an expected text', () => {
+    const out = judgeAll([gsm, colour], [{ parameter: 'GSM', manual: true, result: 'pass' }, { parameter: 'Colour', manual: true, result: 'pass', value: 'off shade' }]);
+    expect([out.error, out.rows.map((r) => [r.manual, r.result])]).toEqual([null, [[false, 'fail'], [false, 'fail']]]);
+    expect(judgeAll([gsm], [{ parameter: 'GSM', manual: true, result: 'pass', readings: [400] }]).rows[0].result).toBe('fail');
+  });
+
   test('what a parameter asks, in words', () => {
     expect([specOf(gsm), specOf(colour), specOf(look), specOf({ parameter: 'x', numeric: true, min: 2 })]).toEqual(['290 to 310 g/m²', 'Is "Matches OK sheet"', 'Judged by hand', 'At least 2']);
   });

@@ -9,7 +9,8 @@ import { Ctx } from '../../db/db.service';
 import { artworks, companies, documents, grnInspectionLines, grnInspections, grns, ordersReceived, processStepRounds, processSteps, rfqs, suppliers, users } from '../../db/schema';
 import { USER_PASSWORD_RESET, USER_WELCOME } from '../../modules/auth/passwords.service';
 import { DebitNoteService } from '../../modules/receiving/debit-note.service';
-import { PAYMENT_TERMS } from '../../modules/purchasing/domain/payment-terms';
+import { paymentTermsLabelOf } from '../../modules/purchasing/terms-views';
+import { supplierMailOf } from '../../modules/masters/address-contacts.service';
 import { localToday } from '../../common/local-dates';
 import { grnRejectReasons } from '../../modules/receiving/grn-reject-views';
 import { PO_DELIVERY_REMINDER, poBuyerOf, PoService } from '../../modules/purchasing/po.service';
@@ -34,7 +35,6 @@ export const PO_HOLD_REMINDER = 'PO.hold_reminder';
 export { PO_DELIVERY_REMINDER };
 
 const NO_URL = 'The public address for links (PUBLIC_APP_URL) is not set, so the link could not be sent';
-const termsLabel = (value: string | null | undefined) => PAYMENT_TERMS.find((t) => t.value === value)?.label ?? value ?? null;
 const str = (v: unknown): string | null => (typeof v === 'string' && v.trim() ? v.trim() : null);
 type Payload = Record<string, unknown>;
 type Supplier = typeof suppliers.$inferSelect;
@@ -154,6 +154,14 @@ export class NotificationPlanner {
     return s;
   }
 
+  /**
+   * Where a supplier's RFQ or PO email goes (report 2026-12-01 item 13): its active purchase contacts (the first as To,
+   * the others copied), else its primary contact's email, else `fallback` (its own email: as before the contacts)
+   */
+  private mailOf(ctx: Ctx, s: Supplier, fallback: string | null = s.email || s.contactEmail): Promise<{ to: string | null; cc: string[] }> {
+    return supplierMailOf(ctx, s.id, fallback);
+  }
+
   /** WhatsApp only to a supplier that agreed to it (null: not on WhatsApp at all) */
   private waOf(s: Supplier): { to: string | null; skip: string | null } | null {
     const consent = s.whatsappConsent as { given?: boolean } | null;
@@ -177,7 +185,7 @@ export class NotificationPlanner {
   }
 
   private async rfqLink(ctx: Ctx, e: StoredEvent) {
-    const p = e.payload as Payload & { number: string; supplierId: string; email: string | null; linkPath: string; quoteDeadline: string | null; paymentTerms: string | null; deliveryTerms: string | null; lines: T.RfqLine[] };
+    const p = e.payload as Payload & { number: string; supplierId: string; email: string | null; linkPath: string; quoteDeadline: string | null; paymentTerms: string | null; paymentTermsLabel?: string | null; deliveryTerms: string | null; lines: T.RfqLine[] };
     const rfq = await this.rfqHead(ctx, e.docId as string);
     const profile = await this.profiles.of(ctx, rfq.companyId);
     const s = await this.supplier(ctx, p.supplierId);
@@ -185,9 +193,11 @@ export class NotificationPlanner {
     const url = this.url(p.linkPath);
     const link = { kind: 'rfq' as const, linkPath: p.linkPath };
     const planned: Planned[] = [{
-      channel: 'email', to: p.email, recipientKind: 'supplier', partyId: s.id, purpose: RFQ_INVITATION, link, skip: url ? null : NO_URL,
+      // To the address its link was issued for (its first purchase contact, else its own email), the other purchase contacts copied
+      channel: 'email', to: p.email, cc: (await this.mailOf(ctx, s, p.email)).cc.filter((x) => x !== p.email?.toLowerCase()), recipientKind: 'supplier', partyId: s.id, purpose: RFQ_INVITATION, link, skip: url ? null : NO_URL,
       content: T.rfqInvitation(this.x(profile), {
-        rfq: { number: p.number, date: rfq.sentAt ?? new Date(), quoteDeadline: p.quoteDeadline, paymentTermsLabel: termsLabel(p.paymentTerms), deliveryTerms: p.deliveryTerms, lines: p.lines },
+        // The terms' words as the RFQ was sent (an event from before them: the master's words now)
+        rfq: { number: p.number, date: rfq.sentAt ?? new Date(), quoteDeadline: p.quoteDeadline, paymentTermsLabel: str(p.paymentTermsLabel) ?? await paymentTermsLabelOf(ctx, p.paymentTerms), deliveryTerms: p.deliveryTerms, lines: p.lines },
         supplier: this.party(s), url: url ?? '', buyer,
       }),
       replyTo: await this.replyTo(ctx, rfq.companyId, buyer), attachments: this.logo(profile),
@@ -203,9 +213,9 @@ export class NotificationPlanner {
   }
 
   /** The RFQ as its messages show it (asked in the unit the suppliers quote in) */
-  private rfqFacts(rfq: Awaited<ReturnType<RfqService['get']>>): T.RfqFacts {
+  private async rfqFacts(ctx: Ctx, rfq: Awaited<ReturnType<RfqService['get']>>): Promise<T.RfqFacts> {
     return {
-      number: rfq.number, date: rfq.sentAt ?? new Date(), quoteDeadline: rfq.quoteDeadline, paymentTermsLabel: termsLabel(rfq.paymentTerms), deliveryTerms: rfq.deliveryTerms,
+      number: rfq.number, date: rfq.sentAt ?? new Date(), quoteDeadline: rfq.quoteDeadline, paymentTermsLabel: await paymentTermsLabelOf(ctx, rfq.paymentTerms), deliveryTerms: rfq.deliveryTerms,
       lines: rfqGroups(rfq.lines).map(({ first: l, askedQuantity }) => ({ itemName: l.itemName, specification: l.specification, quantity: askedQuantity, uom: l.askedUom })),
     };
   }
@@ -221,7 +231,7 @@ export class NotificationPlanner {
     const head = await this.rfqHead(ctx, rfq.id);
     const profile = await this.profiles.of(ctx, rfq.companyId);
     const buyer = (await this.user(ctx, p.byUserId)) ?? (await this.user(ctx, head.sentBy));
-    const facts = this.rfqFacts(rfq);
+    const facts = await this.rfqFacts(ctx, rfq);
     const replyTo = await this.replyTo(ctx, rfq.companyId, buyer);
     const planned: Planned[] = [];
     for (const r of p.reminders) {
@@ -242,7 +252,7 @@ export class NotificationPlanner {
         planned.push({ channel: 'email', to: byEmail.recipient, recipientKind: 'supplier', partyId: s.id, purpose: RFQ_REMINDER_PURPOSE, link, skip, replyTo, attachments: this.logo(profile),
           content: T.rfqReminder(this.x(profile), { rfq: facts, supplier: this.party(s), url: url ?? '', buyer }) });
       } else if (!p.automatic && (!byWhatsApp || whatsAppFails)) {
-        planned.push({ channel: 'email', to: s.email || s.contactEmail, recipientKind: 'supplier', partyId: s.id, purpose: RFQ_INVITATION, link, skip, replyTo, attachments: this.logo(profile),
+        planned.push({ channel: 'email', ...(await this.mailOf(ctx, s)), recipientKind: 'supplier', partyId: s.id, purpose: RFQ_INVITATION, link, skip, replyTo, attachments: this.logo(profile),
           content: T.rfqInvitation(this.x(profile), { rfq: facts, supplier: this.party(s), url: url ?? '', buyer }) });
       }
     }
@@ -272,7 +282,7 @@ export class NotificationPlanner {
     const head = await this.rfqHead(ctx, rfq.id);
     const profile = await this.profiles.of(ctx, rfq.companyId);
     const buyer = (await this.user(ctx, p.byUserId)) ?? (await this.user(ctx, head.sentBy));
-    const facts = { ...this.rfqFacts(rfq), quoteDeadline: p.quoteDeadline };
+    const facts = { ...(await this.rfqFacts(ctx, rfq)), quoteDeadline: p.quoteDeadline };
     const replyTo = await this.replyTo(ctx, rfq.companyId, buyer);
     const reason = str(p.reason);
     const planned: Planned[] = [];
@@ -295,7 +305,7 @@ export class NotificationPlanner {
         planned.push({ channel: 'email', to: byEmail.recipient, recipientKind: 'supplier', partyId: s.id, purpose: RFQ_DEADLINE_PURPOSE, link, skip, replyTo, attachments: this.logo(profile),
           content: T.rfqDeadlineChanged(this.x(profile), { rfq: facts, previous: p.previous, supplier: this.party(s), url: url ?? '', buyer, reason }) });
       } else if (!byWhatsApp || whatsAppFails) {
-        planned.push({ channel: 'email', to: s.email || s.contactEmail, recipientKind: 'supplier', partyId: s.id, purpose: RFQ_INVITATION, link, skip, replyTo, attachments: this.logo(profile),
+        planned.push({ channel: 'email', ...(await this.mailOf(ctx, s)), recipientKind: 'supplier', partyId: s.id, purpose: RFQ_INVITATION, link, skip, replyTo, attachments: this.logo(profile),
           content: T.rfqInvitation(this.x(profile), { rfq: facts, supplier: this.party(s), url: url ?? '', buyer }) });
       }
     }
@@ -318,7 +328,7 @@ export class NotificationPlanner {
     const head = await this.rfqHead(ctx, rfq.id);
     const profile = await this.profiles.of(ctx, rfq.companyId);
     const buyer = (await this.user(ctx, head.sentBy)) ?? (await this.user(ctx, p.byUserId));
-    const facts = { ...this.rfqFacts(rfq), quoteDeadline: p.quoteDeadline };
+    const facts = { ...(await this.rfqFacts(ctx, rfq)), quoteDeadline: p.quoteDeadline };
     const replyTo = await this.replyTo(ctx, rfq.companyId, buyer);
     const passed = !p.quoteDeadline || p.quoteDeadline < localToday(profile.timeZone);
     const planned: Planned[] = [];
@@ -328,7 +338,7 @@ export class NotificationPlanner {
       const skip = passed ? `The quote deadline ${p.quoteDeadline} has passed: change the deadline to let the suppliers revise (they are told of it then)`
         : !linkPath ? 'Its quote link does not work any more: send it the link again' : url ? null : NO_URL;
       const [byEmail] = (await this.outbound.reachedChannels(ctx, rfq.id, s.id, RFQ_INVITATION)).filter((x) => x.channel === 'email');
-      planned.push({ channel: 'email', to: byEmail?.recipient ?? (s.email || s.contactEmail), recipientKind: 'supplier', partyId: s.id, purpose: RFQ_REOPENED_PURPOSE, skip, replyTo, attachments: this.logo(profile),
+      planned.push({ channel: 'email', to: byEmail?.recipient ?? (await this.mailOf(ctx, s)).to, recipientKind: 'supplier', partyId: s.id, purpose: RFQ_REOPENED_PURPOSE, skip, replyTo, attachments: this.logo(profile),
         ...(linkPath ? { link: { kind: 'rfq' as const, linkPath } } : {}),
         content: T.rfqReopened(this.x(profile), { rfq: facts, supplier: this.party(s), url: url ?? '', buyer, quoted: quoted(s.id) }) });
     }
@@ -348,7 +358,7 @@ export class NotificationPlanner {
     const url = this.url(p.linkPath);
     const [byEmail] = (await this.outbound.reachedChannels(ctx, e.docId as string, s.id, RFQ_INVITATION)).filter((x) => x.channel === 'email');
     await this.outbound.queue(ctx, e, rfq.companyId, [{
-      channel: 'email', to: byEmail?.recipient ?? (s.email || s.contactEmail), recipientKind: 'supplier', partyId: s.id, purpose: 'quote_extension_ask',
+      channel: 'email', to: byEmail?.recipient ?? (await this.mailOf(ctx, s)).to, recipientKind: 'supplier', partyId: s.id, purpose: 'quote_extension_ask',
       link: { kind: 'rfq' as const, linkPath: p.linkPath }, skip: url ? null : NO_URL, replyTo: await this.replyTo(ctx, rfq.companyId, buyer), attachments: this.logo(profile),
       content: T.quoteExtensionAsk(this.x(profile), { number: p.number, quoteNumber: p.quoteNumber, validUntil: p.validUntil, supplier: this.party(s), url: url ?? '', buyer, note: p.reason }),
     }]);
@@ -401,9 +411,9 @@ export class NotificationPlanner {
     const s = await this.supplier(ctx, p.supplierId);
     const url = this.url(p.linkPath);
     await this.outbound.queue(ctx, e, rfq.companyId, [{
-      channel: 'email', to: s.email || s.contactEmail, recipientKind: 'supplier', partyId: s.id, purpose: RFQ_INVITATION, link: { kind: 'rfq', linkPath: p.linkPath }, skip: url ? null : NO_URL,
+      channel: 'email', ...(await this.mailOf(ctx, s)), recipientKind: 'supplier', partyId: s.id, purpose: RFQ_INVITATION, link: { kind: 'rfq', linkPath: p.linkPath }, skip: url ? null : NO_URL,
       replyTo: await this.replyTo(ctx, rfq.companyId, buyer), attachments: this.logo(profile),
-      content: T.rfqInvitation(this.x(profile), { rfq: this.rfqFacts(rfq), supplier: this.party(s), url: url ?? '', buyer }),
+      content: T.rfqInvitation(this.x(profile), { rfq: await this.rfqFacts(ctx, rfq), supplier: this.party(s), url: url ?? '', buyer }),
     }]);
   }
 
@@ -430,10 +440,10 @@ export class NotificationPlanner {
   // ------------------------------------------------------------------ PO
 
   /** The PO as its messages show it: its frozen supplier copy, its lines and amounts */
-  private poFacts(po: Po): T.PoFacts {
+  private async poFacts(ctx: Ctx, po: Po): Promise<T.PoFacts> {
     const copy = (po.supplierSnapshot ?? {}) as Record<string, unknown>;
     return {
-      number: po.number as string, sentAt: po.sentAt, deliveryDate: po.deliveryDate, paymentTermsLabel: termsLabel(po.paymentTerms), totalAmount: po.totalAmount, taxableAmount: po.taxableAmount,
+      number: po.number as string, sentAt: po.sentAt, deliveryDate: po.deliveryDate, paymentTermsLabel: await paymentTermsLabelOf(ctx, po.paymentTerms), totalAmount: po.totalAmount, taxableAmount: po.taxableAmount,
       cgstAmount: po.cgstAmount, sgstAmount: po.sgstAmount, igstAmount: po.igstAmount, isInterState: po.isInterState, freightCharges: po.freightCharges, packingCharges: po.packingCharges, otherCharges: po.otherCharges,
       remarks: po.remarks,
       lines: po.lines.filter((l) => l.status !== 'cancelled').map((l) => ({ itemName: l.itemName, quantity: l.quantity, uom: l.uom, rate: l.rate, gstPercent: l.gstPercent, taxableAmount: l.taxableAmount, amount: l.amount })),
@@ -448,7 +458,7 @@ export class NotificationPlanner {
     const [rfq] = po.rfqId ? await ctx.tx.select({ sentBy: rfqs.sentBy }).from(rfqs).where(eq(rfqs.id, po.rfqId)) : [];
     // Signed by whoever did it (the event's user), else the buyer who sent its RFQ
     const buyer = (await this.user(ctx, (e.payload as Payload).byUserId)) ?? (await this.user(ctx, rfq?.sentBy));
-    return { po, profile, s, buyer, facts: this.poFacts(po), replyTo: await this.replyTo(ctx, po.companyId, buyer) };
+    return { po, profile, s, buyer, facts: await this.poFacts(ctx, po), replyTo: await this.replyTo(ctx, po.companyId, buyer) };
   }
 
   /**
@@ -463,12 +473,14 @@ export class NotificationPlanner {
     const linkPath = this.env.PUBLIC_APP_URL ? await this.poLinks.issue(ctx, po.id, s.id) : null;
     const url = this.url(linkPath);
     const copy = (po.supplierSnapshot ?? {}) as Record<string, unknown>;
-    // The address the PO was frozen with at send, else the contact's
-    const emailTo = str(copy.email) || s.contactEmail;
+    // The supplier's purchase contacts (the first as To, the others copied); none: the address the PO was frozen with at
+    // send, else the contact's
+    const mail = await this.mailOf(ctx, s, str(copy.email) || s.contactEmail);
+    const emailTo = mail.to;
     const pdf: AttachmentSpec = { kind: 'po_pdf', poId: po.id };
     const emailed = resend && (await this.outbound.reached(ctx, po.id, 'email', s.id, PO_ORDER)).some((r) => r.status === 'sent');
     const email = (cc: string[]): Planned => ({
-      channel: 'email', to: emailTo, recipientKind: 'supplier', partyId: s.id, purpose: PO_ORDER, cc, replyTo,
+      channel: 'email', to: emailTo, recipientKind: 'supplier', partyId: s.id, purpose: PO_ORDER, cc: [...new Set([...mail.cc, ...cc.map((x) => x.toLowerCase())])].filter((x) => x !== emailTo), replyTo,
       content: T.poOrder(this.x(profile), { po: facts, url, buyer, resend: emailed, note: p.note ?? null }), attachments: [pdf, ...this.logo(profile)],
     });
     const planned: Planned[] = [];

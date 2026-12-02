@@ -5,13 +5,14 @@ import { addDays, fromLocalDateTime, localToday, DEFAULT_TIME_ZONE } from '../..
 import type { Ctx } from '../../db/db.service';
 import { OperationTypesService } from '../masters/operation-types.service';
 import { LIVE_CARD } from './operation-card.service';
+import { MACHINE_RATE } from './machine-rate';
 
 const q2 = (n: number) => Math.round(n * 100) / 100;
 const q3 = (n: number) => Math.round(n * 1000) / 1000;
 const pct = (part: number, whole: number) => (whole > 0 ? Math.round((part / whole) * 1000) / 10 : 0);
 /** The statuses of a job in production or after it (a job's cost and output begin with its submit) */
 const SUBMITTED = ['not_started', 'in_process', 'stopped', 'completed', 'closed'];
-const RATE = sql`(coalesce(m.cost_per_hour, 0) + coalesce(m.labour_rate_per_hour, 0) * greatest(coalesce(m.crew_size, 1), 1))`;
+const RATE = MACHINE_RATE;
 
 export interface ReportQuery { plantIds: string[]; from?: string | null; to?: string | null; status?: string | null; machineId?: string | null }
 
@@ -45,6 +46,30 @@ export class ManufacturingReportsService {
   }
 
   /**
+   * ERPNext's Manufacturing workspace number cards: this month's (the company's month to date) Work Orders submitted and
+   * completed, the Job Cards being worked now (work in progress or on hold), and this month's Quality Inspections (in-
+   * process and finished goods, not cancelled)
+   */
+  async cards(ctx: Ctx, q: ReportQuery) {
+    const [tz] = q.plantIds.length ? (await ctx.tx.execute<{ time_zone: string }>(sql`select c.time_zone from plants p join companies c on c.id = p.company_id where p.id in ${q.plantIds} limit 1`)).rows : [];
+    const timeZone = tz?.time_zone ?? DEFAULT_TIME_ZONE;
+    const month = `${localToday(timeZone).slice(0, 8)}01`;
+    const start = (fromLocalDateTime(`${month}T00:00`, timeZone) as Date).toISOString();
+    const [x] = (await ctx.tx.execute<{ submitted: number; completed: number; ongoing: number; inspections: number }>(sql`
+      select
+        (select count(*)::int from job_card_submissions s join job_cards jc on jc.id = s.card_id
+          where ${this.scope(q, 'jc.plant_id')} and s.withdrawn_at is null and s.submitted_at >= ${start}::timestamptz) as submitted,
+        (select count(*)::int from job_cards jc join documents d on d.id = jc.id
+          where ${this.scope(q, 'jc.plant_id')} and d.status in ('completed', 'closed')
+            and (select max(pr.created_at) from production_receipts pr join documents pd on pd.id = pr.id where pr.card_id = jc.id and pd.status <> 'cancelled') >= ${start}::timestamptz) as completed,
+        (select count(*)::int from operation_cards o join documents d on d.id = o.id
+          where ${this.scope(q, 'o.plant_id')} and d.status in ('work_in_progress', 'on_hold')) as ongoing,
+        (select count(*)::int from documents d where ${this.scope(q, 'd.plant_id')} and d.status <> 'cancelled' and d.created_at >= ${start}::timestamptz
+          and (exists (select 1 from process_quality_checks c where c.id = d.id) or exists (select 1 from fg_quality_checks c where c.id = d.id))) as inspections`)).rows;
+    return { month, monthlyTotalWorkOrders: x.submitted, monthlyCompletedWorkOrders: x.completed, ongoingJobCards: x.ongoing, monthlyQualityInspections: x.inspections };
+  }
+
+  /**
    * Production Jobs summary (ERPNext: Work Order Summary): each job submitted in the days, its status, what it makes
    * and received, its QC, its planned and actual cost and per piece
    */
@@ -52,7 +77,7 @@ export class ManufacturingReportsService {
     const r = await this.range(ctx, q);
     const statuses = q.status && SUBMITTED.includes(q.status) ? [q.status] : SUBMITTED;
     const rows = (await ctx.tx.execute<Record<string, string | number | null>>(sql`
-      select jc.id, d.number, d.status, s.submitted_at, jc.machine_name as press,
+      select jc.id, d.number, d.status, s.submitted_at, jc.machine_name as press, jc.planned_start_date, jc.planned_end_date,
         (select coalesce(sum(production_qty), 0) from job_card_rows where card_id = jc.id) as to_make,
         (select string_agg(distinct client_name, ', ') from job_card_rows where card_id = jc.id) as customers,
         (select string_agg(distinct product_name, ', ') from job_card_rows where card_id = jc.id) as products,
@@ -83,6 +108,10 @@ export class ManufacturingReportsService {
       const received = Number(x.received);
       return {
         id: x.id, number: x.number, status: x.status, submittedAt: x.submitted_at, press: x.press, customers: x.customers, products: x.products,
+        // ERPNext's Work Order Summary: Planned Start / End Date (the bookings), Actual Start / End Date (first entry, last receipt)
+        plannedStartDate: x.planned_start_date, plannedEndDate: x.planned_end_date, actualStartDate: x.first_entry,
+        actualEndDate: ['completed', 'closed'].includes(String(x.status)) ? x.last_receipt : null,
+        overdue: !!x.planned_end_date && !['completed', 'closed'].includes(String(x.status)) && new Date(String(x.planned_end_date)).getTime() < Date.now(),
         toMake: Number(x.to_make), received, accepted: Number(x.accepted), rejected: Number(x.rejected), yieldPct: pct(received, Number(x.to_make)),
         plannedTotal: x.planned_total === null ? null : q2(Number(x.planned_total)), actualMaterial: material, actualOperating: operating, actualTotal: total,
         plannedPerPiece: x.planned_per_piece === null ? null : Number(x.planned_per_piece), actualPerPiece: received ? q2(total / received) : null,
@@ -345,6 +374,15 @@ export class ManufacturingReportsService {
     const label = (p: string) => (weekly ? `Week of ${new Date(`${p}T00:00:00Z`).toLocaleDateString('en-IN', { day: 'numeric', month: 'short', timeZone: 'UTC' })}` : new Date(`${p}T00:00:00Z`).toLocaleDateString('en-IN', { month: 'short', year: 'numeric', timeZone: 'UTC' }));
     const data = periods.map((p) => ({ start: p, period: label(p), submitted: submitted.get(p) ?? 0, completed: completed.get(p) ?? 0, received: received.get(p) ?? 0, processLoss: lost.get(p) ?? 0, rejected: rejected.get(p) ?? 0 }));
     const sum = (k: 'submitted' | 'completed' | 'received' | 'processLoss' | 'rejected') => q3(data.reduce((t, d) => t + d[k], 0));
-    return { from: r.from, to: r.to, data, totals: { submitted: sum('submitted'), completed: sum('completed'), received: sum('received'), processLoss: sum('processLoss'), rejected: sum('rejected') } };
+    // ERPNext's Production Analytics second table: the Work Orders by status now (Not Started, Overdue, Pending, Completed,
+    // Closed, Stopped); Overdue: still open past its Planned End Date
+    const [st] = (await ctx.tx.execute<Record<string, string>>(sql`
+      select count(*) filter (where d.status = 'not_started' and not coalesce(jc.planned_end_date < now(), false)) as not_started,
+        count(*) filter (where d.status in ('not_started', 'in_process') and jc.planned_end_date < now()) as overdue,
+        count(*) filter (where d.status = 'in_process' and not coalesce(jc.planned_end_date < now(), false)) as pending,
+        count(*) filter (where d.status = 'completed') as completed, count(*) filter (where d.status = 'closed') as closed, count(*) filter (where d.status = 'stopped') as stopped
+      from job_cards jc join documents d on d.id = jc.id where ${this.scope(q, 'jc.plant_id')}`)).rows;
+    const statuses = ['Not Started', 'Overdue', 'Pending', 'Completed', 'Closed', 'Stopped'].map((label) => ({ label, count: Number(st?.[label.toLowerCase().replace(' ', '_')] ?? 0) }));
+    return { from: r.from, to: r.to, data, statuses, totals: { submitted: sum('submitted'), completed: sum('completed'), received: sum('received'), processLoss: sum('processLoss'), rejected: sum('rejected') } };
   }
 }

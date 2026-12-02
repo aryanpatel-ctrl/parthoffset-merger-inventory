@@ -36,7 +36,7 @@ export const TOOL_KINDS = {
 export type ToolKind = keyof typeof TOOL_KINDS;
 
 /** Every tool kind's read right (printingPlate_read … foilsBlock_read), and the Tools page's (machine_read): the readers of tools */
-export const TOOL_READ_RIGHTS: string[] = [...Object.values(TOOL_KINDS).map((k) => `${k.right}_read`), 'machine_read'];
+export const TOOL_READ_RIGHTS: string[] = [...new Set([...Object.values(TOOL_KINDS).map((k) => `${k.right}_read`), 'machine_read'])];
 
 /** A tool kind, in our words or the current app's (offsetDie, emboss-block …) */
 export const toolKindOf = (value: unknown): ToolKind => {

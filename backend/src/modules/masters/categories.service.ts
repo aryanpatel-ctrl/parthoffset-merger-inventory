@@ -1,6 +1,7 @@
 import { Injectable } from '@nestjs/common';
 import { likeText } from '../../common/like';
 import { and, asc, eq, ilike, inArray, ne, or, sql } from 'drizzle-orm';
+import { qualified } from '../../db/sql-helpers';
 import { paged, parsePaging } from '../../common/paging';
 import { AuditService } from '../../core/audit/audit.service';
 import { diff } from '../../core/audit/diff';
@@ -138,21 +139,20 @@ export class CategoriesService {
     };
   }
 
-  /**
-   * For an order of this category on this paper type: both active and the paper type allowed for the category (the
-   * order flow asks this before it saves an order)
-   */
-  async assertPaperTypeAllowed(ctx: Ctx, categoryId: string, paperTypeId: string) {
-    const category = await this.get(ctx, idOf(categoryId, 'category'));
-    if (category.status !== 1) throw new DomainError(`Category ${category.name} is inactive`, 422);
-    const allowed = category.paperTypes.find((p) => p.id === idOf(paperTypeId, 'paper type'));
-    if (!allowed) {
-      const names = category.paperTypes.filter((p) => p.status === 1).map((p) => p.name);
-      const paper = await this.paperTypes.getMany(ctx, [paperTypeId]);
-      throw new DomainError(`${paper[0]?.name ?? 'That paper type'} is not a paper type of ${category.name} (it has: ${names.join(', ') || 'none active'})`, 422);
-    }
-    if (allowed.status !== 1) throw new DomainError(`Paper type ${allowed.name} is inactive`, 422);
-    return { category, paperType: allowed };
+  /** Several categories by id as `get` gives each, in two reads (one that is gone is left out) */
+  async getMany(ctx: Ctx, ids: string[]) {
+    const unique = [...new Set(ids)];
+    if (!unique.length) return [];
+    const rows = await ctx.tx.select().from(categories).where(inArray(categories.id, unique));
+    const types = await this.paperTypesOf(ctx, unique);
+    return rows.map((row) => {
+      const own = types.filter((t) => t.categoryId === row.id).map(({ categoryId: _c, ...p }) => p);
+      return {
+        id: row.id, code: row.code, name: row.name, sizeDimensions: row.sizeDimensions as 2 | 3, processForm: row.processForm as ProcessForm,
+        paperTypeIds: own.map((p) => p.id).sort(), paperTypes: own,
+        status: row.status, createdAt: row.createdAt, updatedAt: row.updatedAt,
+      };
+    });
   }
 
   async list(ctx: Ctx, query: { q?: string; status?: string; paperTypeId?: string; page?: string; limit?: string }) {
@@ -161,7 +161,7 @@ export class CategoriesService {
     const where = and(
       query.status === 'all' ? undefined : eq(categories.status, query.status === '0' ? 0 : 1),
       q ? or(ilike(categories.name, likeText(q)), ilike(categories.code, likeText(q))) : undefined,
-      query.paperTypeId ? sql`exists (select 1 from ${categoryPaperTypes} where ${categoryPaperTypes.categoryId} = ${categories.id} and ${categoryPaperTypes.paperTypeId} = ${idOf(query.paperTypeId, 'paper type')})` : undefined,
+      query.paperTypeId ? sql`exists (select 1 from ${categoryPaperTypes} where ${qualified(categoryPaperTypes.categoryId)} = ${qualified(categories.id)} and ${qualified(categoryPaperTypes.paperTypeId)} = ${idOf(query.paperTypeId, 'paper type')})` : undefined,
     );
     const rows = await ctx.tx.select({ id: categories.id, code: categories.code, name: categories.name, sizeDimensions: categories.sizeDimensions, processForm: categories.processForm, status: categories.status })
       .from(categories).where(where).orderBy(asc(categories.name)).limit(paging.limit).offset(paging.offset);

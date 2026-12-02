@@ -5,20 +5,21 @@ import { likeText } from '../../common/like';
 import { DateRange, onLocalDays } from '../../common/list-filters';
 import { sortOf } from '../../common/list-sort';
 import { and, asc, desc, eq, inArray, isNull, sql } from 'drizzle-orm';
+import { qualified } from '../../db/sql-helpers';
 import { DocumentService } from '../../core/documents/documents.service';
 import { AuditService } from '../../core/audit/audit.service';
 
 import { MIN_REASON } from '../../core/documents/lifecycle';
 import { DomainError } from '../../core/domain-error';
-import { assertUnitDecimals } from '../masters/domain/units';
+import { unitsOf } from '../masters/unit-views';
 import { OrgService } from '../../core/org/org.service';
 import { SettingsService } from '../../core/settings/settings.service';
-import { localToday } from '../../common/local-dates';
+import { fromLocalDateTime, localToday } from '../../common/local-dates';
 import type { Ctx } from '../../db/db.service';
 import {
-  companies, documents, floorPeople, items, jobCards, jobCardSubmissions, machines, operationCardRowMaterials, operationCardRows, operationCardRowWaste, operationCards, operationCardTimers, ordersReceived, qcCheckLists, reasons, shifts, users,
+  companies, documents, floorPeople, items, jobCards, jobCardSubmissions, machines, operationCardRowMaterials, operationCardRows, operationCardRowWaste, operationCards, operationCardSubOperations, operationCardTimers, ordersReceived, qcCheckLists, reasons, shifts, users,
 } from '../../db/schema';
-import { OPERATION_KINDS, OperationKind } from '../masters/domain/operations';
+import { OperationKind } from '../masters/domain/operations';
 import { JobCardService } from '../production/job-card.service';
 import { MaterialIssueService } from '../stock/material-issue.service';
 import { MrService } from '../stock/mr.service';
@@ -26,6 +27,7 @@ import { StockLedgerService } from '../stock/stock-ledger.service';
 import { ReservationService } from '../stock/reservation.service';
 import { FloorTopUpService } from '../stock/floor-top-up.service';
 import { claimOrderOf } from '../stock/domain/lot-claims';
+import { MachinePlanningService } from './machine-planning.service';
 import { OperationReadinessService } from './operation-readiness.service';
 import { OperationTypesService } from '../masters/operation-types.service';
 import { availableTo, conversionOf, finalTooEarly, givenBy, reversalRefusal, sourceOf, StepFacts, takenBy } from './domain/step-flow';
@@ -38,6 +40,8 @@ const qtyText = (n: number) => n.toLocaleString('en-IN', { maximumFractionDigits
 
 /** The setting (D6): waste above a step's allowance warns and asks a reason (warn) or is refused (block) */
 export const WASTE_OVER_ALLOWANCE = 'manufacturing.waste_over_allowance';
+/** The setting (ERPNext: Manufacturing Settings › Enforce Time Logs): a card is completed only with its time; off as before */
+export const ENFORCE_TIME_LOGS = 'manufacturing.enforce_time_logs';
 /**
  * The setting (owner 2026-11-22, the ERPNext check: a Job Card's time logs never overlap for one employee or one
  * workstation): one operator, or one machine, is never booked for more time on a date and shift than the shift has
@@ -61,6 +65,9 @@ export interface EntryInput {
   crewIds?: string[];
   makeReadyMinutes?: number | null;
   runningMinutes?: number | null;
+  /** ERPNext's Time Log: From Time and To Time (local 'YYYY-MM-DD HH:mm' or ISO), both or neither */
+  fromTime?: string | null;
+  toTime?: string | null;
   good?: number;
   waste?: { phase?: string; reasonId?: string; quantity?: number }[];
   final?: boolean;
@@ -68,6 +75,8 @@ export interface EntryInput {
   overWasteReasonId?: string | null;
   materials?: { mrLineId?: string; quantity?: number }[];
   note?: string | null;
+  /** ERPNext: Job Card Time Log › Operation (0239): the sub operation the entry is for, a card with sub operations */
+  subOperation?: string | null;
 }
 
 /**
@@ -93,6 +102,7 @@ export class OperationCardService {
     private readonly opTypes: OperationTypesService,
     private readonly readiness: OperationReadinessService,
     private readonly floorSupply: FloorTopUpService,
+    private readonly planning: MachinePlanningService,
   ) {}
 
   /**
@@ -114,7 +124,12 @@ export class OperationCardService {
     // the step before gave nothing so far, or no paper is issued for the first
     if (me && availableTo(steps, me, await this.paperOf(ctx, op.cardId)) <= 0) {
       const kinds = await this.opTypes.catalogue(ctx);
-      throw new DomainError(`${op.number} (${kinds.label(op.operation)}) can't start yet: ${source ? `${kinds.label(source.operation)} has given nothing for it so far` : 'no paper is issued to the job yet'}`, 409);
+      // ERPNext's words (Job Card: OperationSequenceError) when a step before it gave nothing
+      if (source) {
+        const [job] = await ctx.tx.select({ number: documents.number }).from(documents).where(eq(documents.id, op.cardId)).limit(1);
+        throw new DomainError(`As per the sequence of the operations in the work order ${job?.number ?? ''}, complete the operation ${kinds.label(source.operation)} before the operation ${kinds.label(op.operation)}. (${op.number}: ${kinds.label(source.operation)} has given nothing for it so far)`, 409);
+      }
+      throw new DomainError(`${op.number} (${kinds.label(op.operation)}) can't start yet: no paper is issued to the job yet`, 409);
     }
     if (!(await this.readiness.eachOperation(ctx, { companyId: op.companyId, plantId: op.plantId }))) return;
     const r = (await this.readiness.forCards(ctx, op.cardId)).get(op.id);
@@ -201,24 +216,68 @@ export class OperationCardService {
   }
 
   async lane(ctx: Ctx, cardId: string) {
+    return (await this.lanes(ctx, [cardId])).get(cardId) ?? [];
+  }
+
+  /**
+   * The lanes of many jobs at once (the Work Orders / Shop Floor list): their submissions, steps, cards, timers, job work
+   * and suppliers each read in one query for all the jobs; only what is a job's own (its paper, its checks' job, its
+   * readiness) is read per job. Each lane as lane() gives it
+   */
+  async lanes(ctx: Ctx, cardIds: string[]) {
+    const out = new Map<string, Awaited<ReturnType<OperationCardService['laneOf']>>>();
+    const asked = [...new Set(cardIds)];
+    if (!asked.length) return out;
     const kinds = await this.opTypes.catalogue(ctx);
-    const [sub] = await ctx.tx.select({ id: jobCardSubmissions.id }).from(jobCardSubmissions).where(and(eq(jobCardSubmissions.cardId, cardId), isNull(jobCardSubmissions.withdrawnAt))).limit(1);
-    if (!sub) return [];
-    const job = await this.docs.get(ctx, cardId);
-    const facts = await this.stepsOf(ctx, sub.id);
-    const ids = facts.map((f) => f.id);
-    if (!ids.length) return [];
-    const heads = await ctx.tx.select({ id: operationCards.id, number: documents.number, side: operationCards.side, unitIn: operationCards.unitIn, unitOut: operationCards.unitOut,
+    const subs = await ctx.tx.select({ id: jobCardSubmissions.id, cardId: jobCardSubmissions.cardId }).from(jobCardSubmissions)
+      .where(and(inArray(jobCardSubmissions.cardId, asked), isNull(jobCardSubmissions.withdrawnAt)));
+    if (!subs.length) return out;
+    const jobs = new Map((await ctx.tx.select({ id: documents.id, status: documents.status, companyId: documents.companyId, plantId: documents.plantId }).from(documents)
+      .where(inArray(documents.id, subs.map((s) => s.cardId)))).map((j) => [j.id, j]));
+    const allFacts = await this.factsOf(ctx, and(inArray(operationCards.submissionId, subs.map((s) => s.id)), eq(operationCards.kind, 'step')));
+    const ids = allFacts.map((f) => f.id);
+    if (!ids.length) return out;
+    const heads = await this.headsOf(ctx, ids);
+    const running = new Set((await ctx.tx.select({ opcId: operationCardTimers.opcId }).from(operationCardTimers).where(and(inArray(operationCardTimers.opcId, ids), isNull(operationCardTimers.endedAt)))).map((t) => t.opcId));
+    const outsideIds = heads.filter((h) => h.outside).map((h) => h.id);
+    const work = await this.jobWorkOf(ctx, outsideIds);
+    const supplierOf = new Map((outsideIds.length ? (await ctx.tx.execute<{ id: string; name: string }>(sql`
+      select o.id, s.name from operation_cards o join suppliers s on s.id = o.supplier_id where o.id in ${outsideIds}`)).rows : []).map((r) => [r.id, r.name]));
+    // Whether each operation starts on its own readiness: one setting read per company and plant
+    const eachOp = new Map<string, boolean>();
+    for (const sub of subs) {
+      const job = jobs.get(sub.cardId);
+      const facts = allFacts.filter((f) => f.cardId === sub.cardId);
+      if (!job || !facts.length) continue;
+      let ready: Awaited<ReturnType<OperationReadinessService['forCards']>> = new Map();
+      if (job.status === 'in_process') {
+        const at = { companyId: job.companyId as string, plantId: job.plantId as string };
+        const key = `${at.companyId}|${at.plantId}`;
+        if (!eachOp.has(key)) eachOp.set(key, await this.readiness.eachOperation(ctx, at));
+        if (eachOp.get(key)) ready = await this.readiness.forCards(ctx, sub.cardId);
+      }
+      out.set(sub.cardId, this.laneOf({ kinds, jobStatus: job.status, facts: await this.withChecks(ctx, facts), heads, running, paper: await this.paperOf(ctx, sub.cardId), ready, work, supplierOf }));
+    }
+    return out;
+  }
+
+  /** The cards' heads a lane shows: number, side, units, machine, outside, planned operator and start */
+  private headsOf(ctx: Ctx, ids: string[]) {
+    return ctx.tx.select({ id: operationCards.id, number: documents.number, side: operationCards.side, unitIn: operationCards.unitIn, unitOut: operationCards.unitOut,
       machineId: operationCards.machineId, machineName: machines.name, outside: operationCards.outside, operatorName: floorPeople.name, plannedStart: operationCards.plannedStart })
       .from(operationCards).innerJoin(documents, eq(documents.id, operationCards.id)).leftJoin(machines, eq(machines.id, operationCards.machineId))
       .leftJoin(floorPeople, eq(floorPeople.id, operationCards.plannedOperatorId)).where(inArray(operationCards.id, ids));
-    const running = new Set((await ctx.tx.select({ opcId: operationCardTimers.opcId }).from(operationCardTimers).where(and(inArray(operationCardTimers.opcId, ids), isNull(operationCardTimers.endedAt)))).map((t) => t.opcId));
-    const paper = await this.paperOf(ctx, cardId);
-    const ready = ['in_process'].includes(job.status) && (await this.readiness.eachOperation(ctx, { companyId: job.companyId as string, plantId: job.plantId as string }))
-      ? await this.readiness.forCards(ctx, cardId) : new Map();
-    const work = await this.jobWorkOf(ctx, heads.filter((h) => h.outside).map((h) => h.id));
-    const supplierOf = new Map((heads.filter((h) => h.outside).length ? (await ctx.tx.execute<{ id: string; name: string }>(sql`
-      select o.id, s.name from operation_cards o join suppliers s on s.id = o.supplier_id where o.id in ${heads.filter((h) => h.outside).map((h) => h.id)}`)).rows : []).map((r) => [r.id, r.name]));
+  }
+
+  /** One job's lane from what lanes() read */
+  private laneOf(a: {
+    kinds: Awaited<ReturnType<OperationTypesService['catalogue']>>; jobStatus: string;
+    facts: Awaited<ReturnType<OperationCardService['stepsOf']>>; heads: Awaited<ReturnType<OperationCardService['headsOf']>>;
+    running: Set<string>; paper: Awaited<ReturnType<OperationCardService['paperOf']>>; ready: Awaited<ReturnType<OperationReadinessService['forCards']>>;
+    work: Awaited<ReturnType<OperationCardService['jobWorkOf']>>; supplierOf: Map<string, string>;
+  }) {
+    const { kinds, facts, heads, running, paper, ready, work, supplierOf } = a;
+    const job = { status: a.jobStatus };
     const labelOf = (f: (typeof facts)[number]) => {
       const h = heads.find((x) => x.id === f.id);
       return `${kinds.label(f.operation)}${h?.side ? ` (${h.side})` : ''}`;
@@ -243,6 +302,29 @@ export class OperationCardService {
         check: f.check, checkRequired: f.checkRequired,
       };
     });
+  }
+
+  /**
+   * Each card's good and what it may take now, as its page's totals say, for many cards at once (a machine's queue):
+   * each job's steps and paper read once, not each card's whole page
+   */
+  async figuresOf(ctx: Ctx, cards: { id: string; kind: string; submissionId: string; cardId: string }[]) {
+    const out = new Map<string, { good: number; available: number }>();
+    const steps = new Map<string, Awaited<ReturnType<OperationCardService['stepsOf']>>>();
+    const papers = new Map<string, Awaited<ReturnType<OperationCardService['paperOf']>>>();
+    for (const c of cards) {
+      if (c.kind !== 'step') {
+        const me = await this.extraOf(ctx, c.id);
+        if (me) out.set(c.id, { good: me.good, available: extraAvailable(me) });
+        continue;
+      }
+      if (!steps.has(c.submissionId)) steps.set(c.submissionId, await this.stepsOf(ctx, c.submissionId));
+      if (!papers.has(c.cardId)) papers.set(c.cardId, await this.paperOf(ctx, c.cardId));
+      const all = steps.get(c.submissionId) ?? [];
+      const me = all.find((s) => s.id === c.id);
+      if (me) out.set(c.id, { good: me.good, available: availableTo(all, me, papers.get(c.cardId) as Awaited<ReturnType<OperationCardService['paperOf']>>) });
+    }
+    return out;
   }
 
   /** A corrective or rework card (F11): outside the chain, it takes only its own planned quantity */
@@ -336,9 +418,9 @@ export class OperationCardService {
       .where(eq(operationCardRows.cardId, id)).orderBy(asc(operationCardRows.rowNo));
     const rowIds = rows.map((x) => x.r.id);
     const waste = rowIds.length ? await ctx.tx.select({ w: operationCardRowWaste, reason: reasons.label }).from(operationCardRowWaste).innerJoin(reasons, eq(reasons.id, operationCardRowWaste.reasonId))
-      .where(inArray(operationCardRowWaste.rowId, rowIds)) : [];
+      .where(inArray(operationCardRowWaste.rowId, rowIds)).orderBy(asc(operationCardRowWaste.rowId), asc(operationCardRowWaste.lineNo)) : [];
     const used = rowIds.length ? await ctx.tx.select({ m: operationCardRowMaterials, itemName: items.name, uom: items.stockUom }).from(operationCardRowMaterials).innerJoin(items, eq(items.id, operationCardRowMaterials.itemId))
-      .where(inArray(operationCardRowMaterials.rowId, rowIds)) : [];
+      .where(inArray(operationCardRowMaterials.rowId, rowIds)).orderBy(asc(operationCardRowMaterials.rowId), asc(operationCardRowMaterials.lineNo)) : [];
     const reasonName = async (rid: string | null) => (rid ? (await ctx.tx.select({ label: reasons.label }).from(reasons).where(eq(reasons.id, rid)).limit(1))[0]?.label ?? null : null);
     const label = `${kinds.label(op.operation)}${op.side ? ` (${op.side})` : ''}`;
     return {
@@ -348,7 +430,8 @@ export class OperationCardService {
       plannedIn: Number(op.plannedIn), allowance: Number(op.allowance), plannedOut: Number(op.plannedOut), setupMinutes: num(op.setupMinutes), runMinutes: num(op.runMinutes),
       conversion: conversionOf(me),
       source: !isStep ? { id: op.correctsId ?? null, seq: null, label: op.kind === 'corrective' ? `Rework of ${corrects?.label ?? 'a step'}` : `Rejected pieces of ${op.reworkOf?.checkNumber ?? 'a QC check'}`, given: Number(op.plannedIn) }
-        : source ? { id: source.id, seq: source.seq, label: kinds.label((steps.find((s) => s.id === source.id) as { operation: OperationKind }).operation), given: givenBy(source) } : { id: null, seq: null, label: 'Paper issued to the job', given: paper.paperIssued },
+        // complete: the step before is fully done (owner 2026-12-02: an outside step's order is made only then)
+        : source ? { id: source.id, seq: source.seq, label: kinds.label((steps.find((s) => s.id === source.id) as { operation: OperationKind }).operation), given: givenBy(source), complete: !!source.final } : { id: null, seq: null, label: 'Paper issued to the job', given: paper.paperIssued, complete: true },
       totals: { good: me.good, waste: me.waste, notAccounted: me.notAccounted, taken: takenBy(me), given: givenBy(me), available: isStep ? availableTo(steps, me, paper) : extraAvailable(me), final: me.final, overWaste: q3(me.waste + me.notAccounted - me.allowance) > 0 },
       // An outside step's challans (owner 2026-11-26): drafts to submit, out at the job worker, inwards waiting for QC
       jobWork: op.outside ? (await this.jobWorkOf(ctx, [id])).get(id) ?? [] : [],
@@ -364,14 +447,32 @@ export class OperationCardService {
       })(),
       // F11: a step of the plan, a corrective card (the one it corrects) or a rework of rejected finished goods (and what of it came in again)
       kind: op.kind, corrects: corrects ? { id: op.correctsId, number: corrects.label } : null, reworkOf: op.reworkOf, note: op.note,
+      // ERPNext Job Card › For Operation: what a corrective card reworks (the step's process or one of its sub operations)
+      forOperation: op.forOperation ? { code: op.forOperation, label: kinds.has(op.forOperation) ? kinds.label(op.forOperation) : op.forOperation } : null,
       // F12: booked on its machine from-to
-      plannedStart: op.plannedStart, plannedEnd: op.plannedEnd,
+      plannedStart: op.plannedStart, plannedEnd: op.plannedEnd, bookingNote: op.plannedStart ? null : op.bookingNote ?? null,
+      // ERPNext's Job Card › Scheduled Time: one row per working slot its booking takes, and the minutes it expects
+      scheduledTimeLogs: ((await this.planning.slotsOfCards(ctx, [id])).get(id) ?? []).map((x) => ({ fromTime: x.fromTime, toTime: x.toTime, timeInMins: x.timeInMins })),
+      timeRequired: Math.round(Number(op.setupMinutes ?? 0) + Number(op.runMinutes ?? 0)),
       // Its time (ERPNext: the Job Card's total time, actual start and end, the timer): its entries' minutes; its first run
       // or entry; its completion; its runs on the machine not entered yet (a running one up to now)
       time: await this.timeOf(ctx, id, op.status),
       reworkReceived: op.kind === 'rework' ? Number((await ctx.tx.execute<{ q: string }>(sql`
         select coalesce(sum(l.quantity), 0) as q from production_receipt_lines l join production_receipts r on r.id = l.receipt_id join documents d on d.id = r.id where r.rework_card_id = ${id} and d.status <> 'cancelled'`)).rows[0].q) : 0,
+      // ERPNext Job Card › Sub Operations: each one's status (Pending, Complete once it has an entry), Completed Time and
+      // Completed Qty from its entries
+      subOperations: await (async () => {
+        const subs = await this.subOperationsOf(ctx, id);
+        if (!subs.length) return [];
+        const done = await this.subDoneOf(ctx, id);
+        return subs.map((s) => {
+          const d = done.get(s.subOperation);
+          return { lineNo: s.lineNo, subOperation: s.subOperation, label: s.label, timeInMins: s.timeInMins, status: d?.entries ? 'Complete' : 'Pending', completedTime: q3(d?.minutes ?? 0), completedQty: q3(d?.qty ?? 0) };
+        });
+      })(),
       rows: await Promise.all(rows.map(async ({ r, shiftName, machineName, operatorName, by }) => ({
+        subOperation: r.subOperation, subOperationLabel: r.subOperation ? (kinds.has(r.subOperation) ? kinds.label(r.subOperation) : r.subOperation) : null,
+        completedQty: r.completedQty === null ? null : Number(r.completedQty),
         rowNo: r.rowNo, entryDate: r.entryDate, shiftName, machineName, operatorName, makeReadyMinutes: num(r.makeReadyMinutes), runningMinutes: num(r.runningMinutes),
         good: Number(r.good), waste: Number(r.waste), final: r.final, notAccounted: Number(r.notAccounted), notAccountedReason: await reasonName(r.notAccountedReasonId),
         overWasteReason: await reasonName(r.overWasteReasonId), note: r.note, by, at: r.createdAt,
@@ -399,7 +500,7 @@ export class OperationCardService {
       shifts: await ctx.tx.select({ id: shifts.id, name: shifts.name }).from(shifts).where(and(eq(shifts.plantId, op.plantId), eq(shifts.status, 1))).orderBy(asc(shifts.name)),
       machines: plantMachines.filter((m) => m.id === op.machineId || (m.status === 1 && m.operationKinds.includes(op.operation))).map((m) => ({ id: m.id, name: m.name })),
       // Each with the machines they run (owner 2026-11-26: Start offered every floor person; the card's machine's come first)
-      people: await ctx.tx.select({ id: floorPeople.id, name: floorPeople.name, machineIds: sql<string[]>`coalesce((select array_agg(w.machine_id) from floor_person_work_centres w where w.person_id = ${floorPeople.id}), '{}')` })
+      people: await ctx.tx.select({ id: floorPeople.id, name: floorPeople.name, machineIds: sql<string[]>`coalesce((select array_agg(w.machine_id) from floor_person_work_centres w where w.person_id = ${qualified(floorPeople.id)}), '{}')` })
         .from(floorPeople).where(and(eq(floorPeople.plantId, op.plantId), eq(floorPeople.status, 1))).orderBy(asc(floorPeople.name)),
       wasteReasons: await ctx.tx.select({ id: reasons.id, label: reasons.label }).from(reasons).where(and(eq(reasons.kind, 'waste'), eq(reasons.status, 1))).orderBy(asc(reasons.label)),
       floorStock: await this.floorLinesOf(ctx, op.cardId, op.plantId, op.kind === 'step' ? op.operation : null),
@@ -450,7 +551,7 @@ export class OperationCardService {
   async supplyFloorForJob(ctx: Ctx, cardId: string, plantId: string, label: string) {
     const needs = await this.floorNeedsOf(ctx, cardId, plantId);
     if (!needs.length) return [];
-    return this.floorSupply.requestForJob(ctx, plantId, label, needs.map((n) => ({ itemId: n.itemId, itemName: n.itemName, uom: n.uom, quantity: n.mayTake })));
+    return this.floorSupply.requestForJob(ctx, plantId, label, needs.map((n) => ({ itemId: n.itemId, itemName: n.itemName, uom: n.uom, quantity: n.mayTake, mrLineId: n.mrLineId })));
   }
 
   async askStore(ctx: Ctx, id: string) {
@@ -458,7 +559,7 @@ export class OperationCardService {
     const needs = await this.floorNeedsOf(ctx, op.cardId, op.plantId, op.kind === 'step' ? op.operation : null);
     if (!needs.length) throw new DomainError(`${op.number} uses no floor stock still to use`, 409);
     const [job] = await ctx.tx.select({ number: documents.number }).from(documents).where(eq(documents.id, op.cardId)).limit(1);
-    const made = await this.floorSupply.requestForJob(ctx, op.plantId, job?.number ?? op.number, needs.map((n) => ({ itemId: n.itemId, itemName: n.itemName, uom: n.uom, quantity: n.mayTake })));
+    const made = await this.floorSupply.requestForJob(ctx, op.plantId, job?.number ?? op.number, needs.map((n) => ({ itemId: n.itemId, itemName: n.itemName, uom: n.uom, quantity: n.mayTake, mrLineId: n.mrLineId })));
     if (!made.length) {
       // Held by jobs before it: the store keeps that for them; this job's rest is bought (the Low stock list)
       const held = needs.filter((n) => n.heldBy.length);
@@ -478,16 +579,24 @@ export class OperationCardService {
   }
 
   /** The step's entry for one shift (D5): checked against what the step may take, its waste against its allowance */
-  async addEntry(ctx: Ctx, id: string, input: EntryInput, opts: { settle?: boolean } = {}) {
+  async addEntry(ctx: Ctx, id: string, input: EntryInput, opts: { settle?: boolean; fromConsole?: boolean; wholeOperation?: boolean } = {}) {
     const kinds = await this.opTypes.catalogue(ctx);
     const op = await this.head(ctx, id);
     const job = await this.cards.locked(ctx, op.cardId);
     await ctx.tx.execute(sql`select id from operation_cards where id = ${id} for update`);
+    // A card on its machine (running, or paused with runs not entered) is entered by the console's Complete, not at the desk
+    if (!opts.fromConsole) {
+      const [run] = (await ctx.tx.execute<{ running: boolean }>(sql`
+        select bool_or(ended_at is null) as running from operation_card_timers where opc_id = ${id} and row_id is null having count(*) > 0`)).rows;
+      if (run) throw new DomainError(`${op.number} is ${run.running ? 'running' : 'paused'} on its machine: ${run.running ? 'pause or complete' : 'resume or complete'} it there (Complete enters what it gave)`, 409);
+    }
     const [submission] = await ctx.tx.select({ withdrawnAt: jobCardSubmissions.withdrawnAt, submittedAt: jobCardSubmissions.submittedAt }).from(jobCardSubmissions).where(eq(jobCardSubmissions.id, op.submissionId)).limit(1);
-    if (op.status === 'cancelled' || submission?.withdrawnAt) throw new DomainError(`${op.number} is cancelled: its job went back to open`, 409);
+    // ERPNext's Job Card words first, ours after
+    if (op.status === 'cancelled' || submission?.withdrawnAt) throw new DomainError(`Cancelled Job Card cannot be processed: ${op.number} is cancelled (its job went back to open)`, 409);
     if (op.status === 'completed') throw new DomainError(`${op.number} is completed: it has its final entry (reverse it to enter more)`, 409);
     if (job.status === 'not_started') throw new DomainError(`${job.number} is not started: send its material first (Start, on its Production Job page)`, 409);
-    if (job.status === 'stopped') throw new DomainError(`${job.number} is stopped: open it again first`, 409);
+    if (job.status === 'stopped') throw new DomainError(`Transaction not allowed against stopped Work Order ${job.number}: open it again first`, 409);
+    if (job.status === 'closed') throw new DomainError(`You can't make any changes to Job Card since Work Order ${job.number} is closed`, 409);
     if (job.status !== 'in_process') throw new DomainError(`${job.number} is ${words(job.status)}: its steps are entered while it is in process`, 409);
     await this.assertCanStart(ctx, op);
 
@@ -510,17 +619,21 @@ export class OperationCardService {
       return n;
     };
     const makeReady = minutes(input.makeReadyMinutes, 'Make-ready time');
-    const running = minutes(input.runningMinutes, 'Running time');
+    // ERPNext's Time Log (0237): From Time and To Time, checked against the workstation's and the operator's other time
+    const log = await this.timeLogOf(ctx, { id, number: op.number, machineId: machineId ?? null, operatorId: input.operatorId || null, tz: company.timeZone }, input.fromTime, input.toTime);
+    const running = minutes(input.runningMinutes ?? (log ? Math.round((log.to.getTime() - log.from.getTime()) / 60000) - (makeReady ?? 0) : null), 'Running time');
     const good = Number(input.good ?? 0);
     if (!Number.isFinite(good) || good < 0) throw new DomainError('Good is 0 or more', 422);
-    assertUnitDecimals(good, op.unitOut, 'Good');
+    // Good is counted in what the step takes (its unit in), as its waste; what it gives is good × its conversion
+    const units = await unitsOf(ctx);
+    units.assertQuantity(good, op.unitIn, 'Good');
     const wasteLines = [];
     for (const [i, w] of (input.waste ?? []).entries()) {
       // A blank or 0 line is left out; a word or a negative is refused, never skipped
       if (w?.quantity === undefined || w?.quantity === null || (w.quantity as unknown) === '' || Number(w.quantity) === 0) continue;
       const quantity = Number(w.quantity);
       if (!Number.isFinite(quantity) || quantity < 0) throw new DomainError(`Waste line ${i + 1}: the quantity is a number more than 0`, 422);
-      assertUnitDecimals(quantity, op.unitIn, `Waste line ${i + 1}`);
+      units.assertQuantity(quantity, op.unitIn, `Waste line ${i + 1}`);
       const phase = w?.phase === 'make_ready' ? 'make_ready' : 'running';
       wasteLines.push({ phase, reasonId: await this.wasteReason(ctx, w?.reasonId, `Waste line ${i + 1}`), quantity });
     }
@@ -532,6 +645,10 @@ export class OperationCardService {
     const isStep = op.kind === 'step';
     const me = isStep ? steps.find((s) => s.id === id) as StepFacts : await this.extraOf(ctx, id);
     const available = isStep ? availableTo(steps, me, await this.paperOf(ctx, op.cardId)) : extraAvailable(me);
+    // ERPNext Job Card › Sub Operations (0239): an entry names its sub operation; a later one completes no more than the
+    // one before it did, so the last one's completed quantity is the card's good (ERPNext: the least of them)
+    const sub = await this.subEntryOf(ctx, { id, number: op.number, unitIn: op.unitIn, cardGood: me.good, available }, input.subOperation, good, waste, final, !!opts.wholeOperation);
+    const cardGood = sub ? sub.cardGood : good;
     const early = final && isStep ? finalTooEarly(steps, me) : null;
     if (early) {
       const label = kinds.label((steps.find((s) => s.id === early.id) as unknown as { operation: OperationKind }).operation);
@@ -540,14 +657,14 @@ export class OperationCardService {
     if (good + waste <= 0 && (input.materials ?? []).some((m) => Number(m?.quantity) > 0)) {
       throw new DomainError(`${op.number}: floor stock is used only on an entry that made something (good or waste)`, 422);
     }
-    if (q3(good + waste - available) > 0) {
+    if (q3(cardGood + waste - available) > 0) {
       const source = isStep ? sourceOf(steps, me) : null;
       const held = isStep && source?.held ? checkWords((source as (typeof steps)[number]).check, (await this.opTypes.catalogue(ctx)).label((source as (typeof steps)[number]).operation)) : null;
       if (held) throw new DomainError(`${op.number} can't take more now: ${held.replace(/^W/, 'w')} (what it gave goes on once its check is accepted)`, 422);
       const from = !isStep ? `its ${Number(op.plannedIn)} ${op.unitIn} to rework` : source ? 'what the step before it gave' : 'the paper issued to the job';
-      throw new DomainError(`${op.number} can take at most ${available} ${op.unitIn} now: ${from}, less what it took (${q3(good + waste)} entered)`, 422);
+      throw new DomainError(`${op.number} can take at most ${available} ${op.unitIn} now: ${from}, less what it took (${q3(cardGood + waste)} entered)`, 422);
     }
-    const notAccounted = final ? q3(available - good - waste) : 0;
+    const notAccounted = final ? q3(available - cardGood - waste) : 0;
     const notAccountedReasonId = notAccounted > 0 ? await this.wasteReason(ctx, input.notAccountedReasonId, `${notAccounted} ${op.unitIn} not accounted for on the final entry`) : null;
     // Waste above the allowance (all the step's entries together): asks a reason (D6 warn), or is refused (block)
     const overBy = q3(me.waste + me.notAccounted + waste + notAccounted - Number(op.allowance));
@@ -556,6 +673,17 @@ export class OperationCardService {
       const rule = (await this.settings.get<string>(ctx, WASTE_OVER_ALLOWANCE, { companyId: op.companyId, plantId: op.plantId })).value;
       if (rule === 'block') throw new DomainError(`${op.number}'s waste would be ${overBy} ${op.unitIn} above its allowance of ${Number(op.allowance)}: the plant does not allow it`, 422);
       overWasteReasonId = await this.wasteReason(ctx, input.overWasteReasonId, `The waste is ${overBy} ${op.unitIn} above the allowance of ${Number(op.allowance)}: why`);
+    }
+
+    // ERPNext's Manufacturing Settings › Enforce Time Logs (a Job Card is submitted only with its time logs): here a card
+    // is completed by its final entry only once it has time, its entries' minutes or a run on its machine
+    if (final && (await this.settings.get<boolean>(ctx, ENFORCE_TIME_LOGS, { companyId: op.companyId, plantId: op.plantId })).value === true) {
+      const [had] = (await ctx.tx.execute<{ minutes: string; runs: number }>(sql`
+        select (select coalesce(sum(coalesce(make_ready_minutes, 0) + coalesce(running_minutes, 0)), 0) from operation_card_rows where card_id = ${id} and reversed_at is null) as minutes,
+          (select count(*)::int from operation_card_timers where opc_id = ${id}) as runs`)).rows;
+      if (Number(had.minutes) + (makeReady ?? 0) + (running ?? 0) <= 0 && Number(had.runs) === 0) {
+        throw new DomainError(`${op.number} can't be completed without its time logs: enter the make-ready or running minutes (Manufacturing Settings › Enforce Time Logs)`, 422);
+      }
     }
 
     // No one and no machine booked for more time than the shift (the day) has, across all their entries
@@ -582,21 +710,106 @@ export class OperationCardService {
     const [{ next }] = (await ctx.tx.execute<{ next: number }>(sql`select coalesce(max(row_no), 0) + 1 as next from operation_card_rows where card_id = ${id}`)).rows;
     const [row] = await ctx.tx.insert(operationCardRows).values({
       tenantId: ctx.tenantId, cardId: id, rowNo: Number(next), entryDate, shiftId: input.shiftId || null, machineId: machineId || null, operatorId: input.operatorId || null, crewIds,
-      makeReadyMinutes: makeReady === null ? null : String(makeReady), runningMinutes: running === null ? null : String(running),
-      good: String(good), waste: String(waste), final, notAccounted: String(notAccounted), notAccountedReasonId, overWasteReasonId,
+      makeReadyMinutes: makeReady === null ? null : String(makeReady), runningMinutes: running === null ? null : String(running), fromTime: log?.from ?? null, toTime: log?.to ?? null,
+      good: String(cardGood), waste: String(waste), final, notAccounted: String(notAccounted), notAccountedReasonId, overWasteReasonId,
+      subOperation: sub?.subOperation ?? null, completedQty: sub ? String(good) : null,
       note: input.note?.trim() || null, createdBy: ctx.userId,
     }).returning();
     for (const w of wasteLines) await ctx.tx.insert(operationCardRowWaste).values({ tenantId: ctx.tenantId, rowId: row.id, phase: w.phase, reasonId: w.reasonId, quantity: String(w.quantity) });
     await this.useFloorStock(ctx, op, job.number as string, row.id, Number(next), form.floorStock, input.materials ?? []);
     // In its timeline (Frappe: a Job Card time log row in its Version): what the entry gave and wasted
     await this.audit.event(ctx, { docType: OPC_TYPE, docId: id, kind: 'entry', meta: { row: Number(next) },
-      text: `entered ${qtyText(good)} ${op.unitOut} good${waste ? `, ${qtyText(waste)} ${op.unitIn} waste` : ''}${final ? ' as the final entry' : ''} (entry ${next})` });
+      text: `entered ${sub ? `${sub.label}: ${qtyText(good)} ${op.unitIn} completed` : `${qtyText(good)} ${op.unitIn} good`}${waste ? `, ${qtyText(waste)} ${op.unitIn} waste` : ''}${final ? ' as the final entry' : ''} (entry ${next})` });
 
     if (final) {
       if (op.status === 'open') await this.docs.transition(ctx, { id, action: 'start' });
       await this.docs.transition(ctx, { id, action: 'complete' });
+      // Done: what is left of its booking is freed for other jobs (bug 3: a completed card held its whole booking)
+      await this.planning.freeAfter(ctx, id, new Date());
     } else if (opts.settle !== false) await this.settle(ctx, id);
     return this.get(ctx, id);
+  }
+
+  /** A card's Sub Operations (ERPNext: Job Card › Sub Operations), in order, as copied when it was made */
+  async subOperationsOf(ctx: Ctx, id: string) {
+    const kinds = await this.opTypes.catalogue(ctx);
+    const rows = await ctx.tx.select({ lineNo: operationCardSubOperations.lineNo, subOperation: operationCardSubOperations.subOperation, timeInMins: operationCardSubOperations.timeInMins })
+      .from(operationCardSubOperations).where(eq(operationCardSubOperations.cardId, id)).orderBy(asc(operationCardSubOperations.lineNo));
+    return rows.map((r) => ({ ...r, label: kinds.has(r.subOperation) ? kinds.label(r.subOperation) : r.subOperation, timeInMins: Number(r.timeInMins) }));
+  }
+
+  /** Each sub operation's entries not reversed: their completed quantity and minutes */
+  private async subDoneOf(ctx: Ctx, id: string) {
+    const rows = (await ctx.tx.execute<{ sub: string; qty: string; minutes: string; n: number }>(sql`
+      select sub_operation as sub, coalesce(sum(completed_qty), 0) as qty, coalesce(sum(coalesce(make_ready_minutes, 0) + coalesce(running_minutes, 0)), 0) as minutes, count(*)::int as n
+      from operation_card_rows where card_id = ${id} and reversed_at is null and sub_operation is not null group by sub_operation`)).rows;
+    return new Map(rows.map((r) => [r.sub, { qty: Number(r.qty), minutes: Number(r.minutes), entries: Number(r.n) }]));
+  }
+
+  /**
+   * The sub operation of an entry, a card with sub operations (none: null): one of the card's (`whole`: a job worker's
+   * inward, the last); the final entry the last one's; a later one completing no more than the one before it completed
+   * less what it completed already; the first one taking no more than the card can take less what it completed beyond
+   * the card's good. An earlier one's completed quantity is not the card's good (0): the last one's is
+   */
+  private async subEntryOf(ctx: Ctx, card: { id: string; number: string; unitIn: string; cardGood: number; available: number }, named: string | null | undefined, completed: number, waste: number, final: boolean, whole: boolean) {
+    const subs = await this.subOperationsOf(ctx, card.id);
+    if (!subs.length) return null;
+    const last = subs[subs.length - 1];
+    const code = (typeof named === 'string' && named.trim()) || (whole ? last.subOperation : null);
+    if (!code) throw new DomainError(`Choose the Sub Operation this entry is for: ${subs.map((s) => s.label).join(', ')}`, 422);
+    const at = subs.findIndex((s) => s.subOperation === code);
+    if (at < 0) throw new DomainError(`${code} is not a Sub Operation of ${card.number} (${subs.map((s) => s.label).join(', ')})`, 422);
+    const me = subs[at];
+    const isLast = at === subs.length - 1;
+    if (final && !isLast) throw new DomainError(`${card.number}'s final entry is its last Sub Operation's (${last.label}): enter ${me.label} without Final`, 409);
+    const done = await this.subDoneOf(ctx, card.id);
+    const mine = done.get(me.subOperation)?.qty ?? 0;
+    if (at > 0) {
+      const prev = subs[at - 1];
+      const room = q3((done.get(prev.subOperation)?.qty ?? 0) - mine);
+      if (q3(completed - room) > 0) throw new DomainError(`${me.label} can complete at most ${Math.max(0, room)} ${card.unitIn} now: what ${prev.label} completed, less what ${me.label} completed already (${completed} entered)`, 422);
+    } else if (!isLast) {
+      const room = q3(card.available - (mine - card.cardGood));
+      if (q3(completed + waste - room) > 0) throw new DomainError(`${me.label} can take at most ${Math.max(0, room)} ${card.unitIn} now: what ${card.number} can take, less what ${me.label} completed already (${q3(completed + waste)} entered)`, 422);
+    }
+    return { subOperation: me.subOperation, label: me.label, cardGood: isLast ? completed : 0 };
+  }
+
+  /**
+   * An entry's Time Log (ERPNext: Job Card Time Log): none, or both times with to after from ("Row {0}: From time must be
+   * less than to time"), not in the future, and no clash: on its workstation, with the other cards' entries and runs beyond
+   * its Job Capacity; for its operator, with any other card's ("Row {0}: From Time and To Time of {1} is overlapping with
+   * {2}"). Unlike ERPNext, a running card blocks too and one person can't run two cards at once (its bugs B12–B14)
+   */
+  private async timeLogOf(ctx: Ctx, card: { id: string; number: string; machineId: string | null; operatorId: string | null; tz: string }, fromText?: string | null, toText?: string | null) {
+    const given = (v?: string | null) => (typeof v === 'string' && v.trim() ? v.trim() : null);
+    const f = given(fromText);
+    const t = given(toText);
+    if (!f && !t) return null;
+    if (!f || !t) throw new DomainError('Row 1: From Time and To Time fields are required', 422);
+    const at = (v: string) => (v.includes('Z') || /[+-]\d\d:\d\d$/.test(v) ? new Date(v) : fromLocalDateTime(v.replace(' ', 'T').slice(0, 16), card.tz));
+    const from = at(f);
+    const to = at(t);
+    if (!from || !to || Number.isNaN(from.getTime()) || Number.isNaN(to.getTime())) throw new DomainError('Give From Time and To Time as a date and time', 422);
+    if (to.getTime() <= from.getTime()) throw new DomainError('Row 1: From time must be less than to time', 422);
+    if (to.getTime() > Date.now() + 5 * 60000) throw new DomainError('Row 1: To Time is in the future', 422);
+    const clashes = (await ctx.tx.execute<{ number: string; kind: string; machine: boolean }>(sql`
+      select d.number, 'entry' as kind, (r.machine_id is not distinct from ${card.machineId}) as machine
+        from operation_card_rows r join documents d on d.id = r.card_id
+        where r.reversed_at is null and r.card_id <> ${card.id} and r.from_time < ${to} and r.to_time > ${from}
+          and ((${card.machineId}::uuid is not null and r.machine_id = ${card.machineId}) or (${card.operatorId}::uuid is not null and r.operator_id = ${card.operatorId}))
+      union all
+      select d.number, 'run' as kind, (t.machine_id is not distinct from ${card.machineId}) as machine
+        from operation_card_timers t join documents d on d.id = t.opc_id
+        where t.opc_id <> ${card.id} and t.started_at < ${to} and coalesce(t.ended_at, now()) > ${from}
+          and ((${card.machineId}::uuid is not null and t.machine_id = ${card.machineId}) or (${card.operatorId}::uuid is not null and t.operator_id = ${card.operatorId}))`)).rows;
+    const [m] = card.machineId ? await ctx.tx.select({ capacity: machines.productionCapacity }).from(machines).where(eq(machines.id, card.machineId)).limit(1) : [];
+    const onMachine = clashes.filter((c) => c.machine);
+    const byOperator = clashes.filter((c) => !c.machine);
+    const clash = byOperator[0] ?? (onMachine.length >= Math.max(1, m?.capacity ?? 1) ? onMachine[0] : null);
+    if (clash) throw new DomainError(`Row 1: From Time and To Time of ${card.number} is overlapping with ${clash.number}`, 409);
+    return { from, to };
   }
 
   private async timeOf(ctx: Ctx, id: string, status: string) {
@@ -649,15 +862,17 @@ export class OperationCardService {
     const lines = asked.filter((m) => !(m?.quantity === undefined || m?.quantity === null || (m.quantity as unknown) === '' || Number(m.quantity) === 0));
     for (const [i, m] of lines.entries()) if (!(Number.isFinite(Number(m.quantity)) && Number(m.quantity) > 0)) throw new DomainError(`Material line ${i + 1}: the quantity is a number more than 0`, 422);
     if (!lines.length) return;
-    const floor = (await this.org.manufacturingPlaces(ctx, op.plantId)).production;
-    if (!floor) throw new DomainError('The plant has no Production Floor: set one up (Organisation) to record the floor stock a step uses', 409);
+    // The floor each item is used from: where the floor supply sends it (its storage policy's floor, else the plant's first)
+    const places = await this.floorSupply.floorFigures(ctx, op.plantId, [...new Set(offered.filter((l) => lines.some((m) => m.mrLineId === l.mrLineId)).map((l) => l.itemId))]);
     for (const [i, m] of lines.entries()) {
       const line = offered.find((l) => l.mrLineId === m.mrLineId);
       if (!line) throw new DomainError(`Material line ${i + 1} is not floor stock this job still holds`, 422);
+      const floorId = places.get(line.itemId)?.floorId;
+      if (!floorId) throw new DomainError('The plant has no Production Floor: set one up (Organisation) to record the floor stock a step uses', 409);
       const quantity = q3(Number(m.quantity));
-      assertUnitDecimals(quantity, line.uom, `"${line.itemName}"`);
+      (await unitsOf(ctx)).assertQuantity(quantity, line.uom, `"${line.itemName}"`);
       if (q3(quantity - line.stillToUse) > 0) throw new DomainError(`"${line.itemName}": the job holds ${line.stillToUse} ${line.uom} of it (${quantity} entered): raise a supplementary MR for more`, 422);
-      const byExpiry = (await this.ledger.balances(ctx, { itemId: line.itemId, storageLocationId: floor.id, stockType: 'unrestricted', freeOnly: true }))
+      const byExpiry = (await this.ledger.balances(ctx, { itemId: line.itemId, storageLocationId: floorId, stockType: 'unrestricted', freeOnly: true }))
         .filter((l) => !l.expired && l.quantity > 0).sort((a, b) => String(a.expiryDate ?? '9999').localeCompare(String(b.expiryDate ?? '9999')) || a.batch.localeCompare(b.batch));
       const lots = byExpiry.length > 1 ? claimOrderOf(byExpiry, await this.reservations.claimsFor(ctx, line.itemId, op.plantId, line.mrLineId)) : byExpiry;
       let left = quantity;
@@ -665,7 +880,7 @@ export class OperationCardService {
         if (left <= 0) break;
         const take = q3(Math.min(left, lot.quantity));
         const { materialDocument } = await this.mrs.issue(ctx, {
-          mrId: line.mrId, lineId: line.mrLineId, storageLocationId: floor.id, batch: lot.batch, quantity: take, uom: line.uom, referenceDocId: op.id, usedAtStep: true,
+          mrId: line.mrId, lineId: line.mrLineId, storageLocationId: floorId, batch: lot.batch, quantity: take, uom: line.uom, referenceDocId: op.id, usedAtStep: true,
           idempotencyKey: `OPC:${op.id}:row-${rowNo}:line-${i}:lot-${n}`, reason: `${op.number} (${jobNumber}): used at its entry ${rowNo}`,
         });
         await ctx.tx.insert(operationCardRowMaterials).values({ tenantId: ctx.tenantId, rowId, mrId: line.mrId, mrLineId: line.mrLineId, itemId: line.itemId, batch: lot.batch, quantity: String(take), materialDocId: materialDocument.id });
@@ -739,11 +954,11 @@ export class OperationCardService {
     const limit = input.all ? EXPORT_PAGING.limit : Math.min(200, Math.max(1, Math.floor(input.limit ?? 25)));
     const q = input.q?.trim();
     const like = q ? likeText(q) : null;
-    const job = sql`(select d2.number from documents d2 where d2.id = ${operationCards.cardId})`;
+    const job = sql`(select d2.number from documents d2 where d2.id = ${qualified(operationCards.cardId)})`;
     const range = input.range ?? { from: null, to: null };
     const where = and(
       inArray(documents.status, statuses), input.plantIds.length ? inArray(operationCards.plantId, input.plantIds) : sql`false`,
-      sql`exists (select 1 from job_card_submissions s where s.id = ${operationCards.submissionId} and s.withdrawn_at is null)`,
+      sql`exists (select 1 from job_card_submissions s where s.id = ${qualified(operationCards.submissionId)} and s.withdrawn_at is null)`,
       input.machineId ? eq(operationCards.machineId, input.machineId) : undefined,
       like ? sql`(${documents.number} ilike ${like} or ${job} ilike ${like} or ${operationCards.operation} ilike ${like})` : undefined,
       onLocalDays(documents.createdAt, operationCards.companyId, range),
@@ -751,17 +966,17 @@ export class OperationCardService {
     const rows = await ctx.tx.select({ op: operationCards, number: documents.number, status: documents.status, machineName: machines.name, jobNumber: sql<string>`${job}`, createdAt: documents.createdAt })
       .from(operationCards).innerJoin(documents, eq(documents.id, operationCards.id)).leftJoin(machines, eq(machines.id, operationCards.machineId))
       .where(where)
-      .orderBy(...sortOf(input.sort, { number: documents.number, status: documents.status, job: sql`${job}`, machine: machines.name, plannedStart: operationCards.plannedStart, createdAt: documents.createdAt }, [desc(documents.createdAt), asc(operationCards.seq)]))
+      .orderBy(...sortOf(input.sort, { number: documents.number, status: documents.status, job: sql`${job}`, machine: machines.name, plannedStart: operationCards.plannedStart, plannedEnd: operationCards.plannedEnd, createdAt: documents.createdAt }, [desc(documents.createdAt), asc(operationCards.seq)]))
       .limit(limit).offset((page - 1) * limit);
     const [{ total }] = await ctx.tx.select({ total: sql<number>`count(*)::int` }).from(operationCards).innerJoin(documents, eq(documents.id, operationCards.id)).where(where);
-    const countWhere = and(input.plantIds.length ? inArray(operationCards.plantId, input.plantIds) : sql`false`, sql`exists (select 1 from job_card_submissions s where s.id = ${operationCards.submissionId} and s.withdrawn_at is null)`,
+    const countWhere = and(input.plantIds.length ? inArray(operationCards.plantId, input.plantIds) : sql`false`, sql`exists (select 1 from job_card_submissions s where s.id = ${qualified(operationCards.submissionId)} and s.withdrawn_at is null)`,
       input.machineId ? eq(operationCards.machineId, input.machineId) : undefined, onLocalDays(documents.createdAt, operationCards.companyId, range),
       like ? sql`(${documents.number} ilike ${like} or ${job} ilike ${like} or ${operationCards.operation} ilike ${like})` : undefined);
     const counts = await ctx.tx.select({ status: documents.status, n: sql<number>`count(*)::int` }).from(operationCards).innerJoin(documents, eq(documents.id, operationCards.id)).where(countWhere).groupBy(documents.status);
     const byMachine = await ctx.tx.select({ id: machines.id, name: machines.name, n: sql<number>`count(*)::int` }).from(operationCards).innerJoin(documents, eq(documents.id, operationCards.id))
       .innerJoin(machines, eq(machines.id, operationCards.machineId))
       .where(and(inArray(documents.status, LIVE_CARD), input.plantIds.length ? inArray(operationCards.plantId, input.plantIds) : sql`false`,
-        sql`exists (select 1 from job_card_submissions s where s.id = ${operationCards.submissionId} and s.withdrawn_at is null)`))
+        sql`exists (select 1 from job_card_submissions s where s.id = ${qualified(operationCards.submissionId)} and s.withdrawn_at is null)`))
       .groupBy(machines.id, machines.name).orderBy(asc(machines.name));
     const ids = rows.map((r) => r.op.id);
     const sums = ids.length ? await ctx.tx.select({ cardId: operationCardRows.cardId, good: sql<string>`coalesce(sum(${operationCardRows.good}), 0)`, waste: sql<string>`coalesce(sum(${operationCardRows.waste}), 0)` })

@@ -87,7 +87,7 @@ export class UsersController {
   @RequirePermission('user_update')
   @HttpCode(200)
   async endSessions(@Auth() who: Principal, @Param('id', ParseUUIDPipe) id: string, @Body() body: { reason?: unknown }) {
-    return ok('Sessions ended', await this.run(who, (ctx) => this.users.endSessions(ctx, id, body?.reason)));
+    return ok('Sessions ended', await this.run(who, (ctx) => this.users.endSessions(ctx, who, id, body?.reason)));
   }
 
   @Get(':id/roles')

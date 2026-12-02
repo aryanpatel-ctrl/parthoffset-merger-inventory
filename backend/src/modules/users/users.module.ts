@@ -1,5 +1,7 @@
-import { Module } from '@nestjs/common';
+import { Module, OnModuleInit } from '@nestjs/common';
+import { WorkflowService } from '../../core/workflow/workflow.service';
 import { AuditController } from './audit.controller';
+import { stepRight } from './domain/step-rights';
 import { AuditViewsService } from './audit-views.service';
 import { DepartmentsService, DesignationsService } from './people-masters.service';
 import { PeopleMastersController } from './people-masters.controller';
@@ -18,4 +20,11 @@ import { UsersService } from './users.service';
   // AuditViewsService: the compatibility layer's Audit Logs routes (src/compat/admin) read it too
   exports: [UsersService, RolesService, DepartmentsService, DesignationsService, AuditViewsService],
 })
-export class UsersModule {}
+export class UsersModule implements OnModuleInit {
+  constructor(private readonly workflow: WorkflowService) {}
+
+  // An approval rule's steps take rights of the catalogue (both rule routes, core's and the screens')
+  onModuleInit(): void {
+    this.workflow.useStepRights(stepRight);
+  }
+}

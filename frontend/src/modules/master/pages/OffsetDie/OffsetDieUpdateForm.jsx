@@ -23,11 +23,12 @@ import {
 } from "@chakra-ui/react";
 import { ChevronDownIcon } from "@chakra-ui/icons";
 import { CustomFormLabel, CustomSelect, CustomInput, CustomButton, CreatedInfoFields } from "../../../../shared/components/forms";
-import CustomClientModel from "../../../../shared/components/modals/CustomClientModel";
-import CustomVendorModel from "../../../../shared/components/modals/CustomVendorModel";
-import StatusSelect from "../../../../Admin/components/StatusSelect";
+import ClientFormModal from "../Client/ClientFormModal";
+import VendorFormModal from "../Vendor/VendorFormModal";
 import ButtonsLayout from "../../../../Admin/layouts/ButtonsLayout";
 import { useFormState } from "../../../../hooks/useFormState.jsx";
+import apiClient from "../../../../api/client";
+import MasterPick from "../../components/MasterPick";
 import { useMultipleDropdowns } from "../../../../hooks/useDropdownData";
 import { useFormData } from "../../../../hooks/useFormData";
 import { useFormSubmit } from "../../../../hooks/useFormSubmit";
@@ -67,6 +68,13 @@ export default function OffsetDieUpdateForm({ id: propId, isReadOnly = false, on
     status: "1",
   });
   const [initialOffsetDie, setInitialOffsetDie] = useState(null);
+  // The die types to choose from (Master › Reasons › Die type)
+  const [dieTypes, setDieTypes] = useState([]);
+  useEffect(() => {
+    apiClient.get("/inventory/reasons?kind=die_type&pick=1")
+      .then((res) => setDieTypes((Array.isArray(res?.data) ? res.data : []).map((r) => ({ value: r.label, label: r.label }))))
+      .catch(() => setDieTypes([]));
+  }, []);
 
   const filteredVendors = vendors.filter((v) =>
     (v.vendorName || "").toLowerCase().includes(vendorSearch.toLowerCase())
@@ -183,7 +191,7 @@ export default function OffsetDieUpdateForm({ id: propId, isReadOnly = false, on
                 <FormErrorMessage>{mergedErrors.clientName}</FormErrorMessage>
               )}
             </FormControl>
-            <CustomClientModel
+            <ClientFormModal
               isOpen={isClientOpen}
               onClose={() => setIsClientOpen(false)}
               onSuccess={async () => {
@@ -427,7 +435,7 @@ export default function OffsetDieUpdateForm({ id: propId, isReadOnly = false, on
                 <FormErrorMessage>{mergedErrors.vendorName}</FormErrorMessage>
               )}
             </FormControl>
-            <CustomVendorModel
+            <VendorFormModal
               isOpen={isVendorOpen}
               onClose={() => setIsVendorOpen(false)}
               onSuccess={async () => {
@@ -485,22 +493,9 @@ export default function OffsetDieUpdateForm({ id: propId, isReadOnly = false, on
             </FormControl>
             <FormControl isRequired isInvalid={mergedErrors.dieType}>
               <CustomFormLabel>Die Type</CustomFormLabel>
-              <CustomInput
-                placeholder="Enter Die Type"
-                value={offsetDie.dieType}
-                isReadOnly={isReadOnly}
-                onChange={(e) =>
-                  setOffsetDie({
-                    ...offsetDie,
-                    dieType: e.target.value,
-                  })
-                }
-                collection={"offsetDie"}
-                validationField={"dieType"}
-                validationValue={offsetDie.dieType}
-                objectId={id}
-                style={{ height: "1.5rem", fontSize: "0.75rem" }}
-              />
+              {/* From Master › Reasons › Die type (report 2026-12-01) */}
+              <MasterPick label="Die Type" value={offsetDie.dieType || ""} options={dieTypes} isDisabled={isReadOnly}
+                onChange={(label) => setOffsetDie({ ...offsetDie, dieType: label })} />
               {mergedErrors.dieType && (
                 <FormErrorMessage>{mergedErrors.dieType}</FormErrorMessage>
               )}
@@ -527,12 +522,6 @@ export default function OffsetDieUpdateForm({ id: propId, isReadOnly = false, on
                 <FormErrorMessage>{mergedErrors.remark}</FormErrorMessage>
               )}
             </FormControl>
-            <StatusSelect
-              formData={offsetDie}
-              setFormData={setOffsetDie}
-              errors={mergedErrors}
-              isReadOnly={isReadOnly}
-            />
             {id && (
               <CreatedInfoFields
                 createdAt={offsetDie.createdAt}

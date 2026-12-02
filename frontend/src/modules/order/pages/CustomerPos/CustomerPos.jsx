@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState } from "react";
 import { Helmet } from "react-helmet";
 import {
   Badge, Box, Button, Flex, FormControl, IconButton, Input, Modal, ModalBody, ModalCloseButton, ModalContent, ModalFooter, ModalHeader, ModalOverlay,
-  SimpleGrid, Table, Tbody, Td, Text, Textarea, Th, Thead, Tr, VStack,
+  Progress, SimpleGrid, Table, Tbody, Td, Text, Textarea, Th, Thead, Tr, VStack,
 } from "@chakra-ui/react";
 import { FiChevronDown, FiChevronRight } from "react-icons/fi";
 import { CustomButton, CustomFormLabel, CustomSelect } from "../../../../shared/components/forms";
@@ -23,9 +23,13 @@ const TIMING = { "On Track": "green", "At Risk": "orange", Overdue: "red", Done:
 const number = (v) => Number(v).toLocaleString("en-IN");
 const money = (v) => `₹${Number(v).toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 const stageWords = (o) => (o.status === "cancelled" ? "Cancelled" : o.status === "not_ordered" ? "Not ordered yet" : o.done ? "Dispatched" : o.stage || "");
+// ERPNext's Sales Order words (report 2026-12-01 item 17): Draft, To Deliver, Completed, On Hold, Closed, Cancelled
 const TABS = [
-  { key: "received", label: "To accept", query: "status=received", count: (c) => c?.byStatus?.received, tone: "orange" },
-  { key: "accepted", label: "Accepted", query: "status=accepted", count: (c) => c?.byStatus?.accepted, tone: "green" },
+  { key: "received", label: "Draft", query: "status=received", count: (c) => c?.byStatus?.received, tone: "gray" },
+  { key: "accepted", label: "To Deliver", query: "status=accepted", count: (c) => c?.byStatus?.accepted, tone: "orange" },
+  { key: "completed", label: "Completed", query: "status=completed", count: (c) => c?.byStatus?.completed, tone: "green" },
+  { key: "on_hold", label: "On Hold", query: "status=on_hold", count: (c) => c?.byStatus?.on_hold, tone: "purple" },
+  { key: "closed", label: "Closed", query: "status=closed", count: (c) => c?.byStatus?.closed, tone: "gray" },
   { key: "cancelled", label: "Cancelled", query: "status=cancelled", count: (c) => c?.byStatus?.cancelled, tone: "red" },
   { key: "all", label: "All", query: "", count: (c) => c?.total, tone: "blue" },
 ];
@@ -45,6 +49,9 @@ export default function CustomerPos() {
   const { hasPermission } = usePermission();
   const mayAdd = hasPermission("orderreceivedreport_create");
   const mayChange = hasPermission("orderreceivedreport_update");
+  // Hold / Resume and Close / Re-open (report 2026-12-01 item 17): the order's close right
+  const mayClose = hasPermission("orderreceivedreport_close");
+  const [acting, setActing] = useState(null);
   const [choices, setChoices] = useState({ plants: [], orderModes: [], clients: [] });
   const [form, setForm] = useState(null);
   const [cancelling, setCancelling] = useState(null);
@@ -67,11 +74,11 @@ export default function CustomerPos() {
   };
   const set = (k, v) => setForm((f) => ({ ...f, [k]: v }));
   const setLine = (i, v) => setForm((f) => ({ ...f, lines: f.lines.map((l, n) => (n === i ? { ...l, ...v } : l)) }));
-  const done = async (action, words, failed) => {
+  const done = async (action, title, words, failed) => {
     setSaving(true);
     try {
       const result = await action();
-      showSuccess("Saved", words);
+      showSuccess(title, words);
       setForm(null);
       setCancelling(null);
       report.refetch();
@@ -85,9 +92,9 @@ export default function CustomerPos() {
   };
   const save = async () => {
     const { id, known: _known, ...body } = form;
-    if (id) return done(() => apiClient.put(`${PATH}/${id}`, body), "Customer PO saved", "Not saved");
+    if (id) return done(() => apiClient.put(`${PATH}/${id}`, body), "Saved", `${form.poNo} is saved`, "Not saved");
     // A new PO: shown at once under To accept, its products and its PO file box open below it
-    const made = await done(() => apiClient.post(PATH, body), "Customer PO saved. Attach its PO file below", "Not saved");
+    const made = await done(() => apiClient.post(PATH, body), "Saved", "Customer PO saved. Attach its PO file below", "Not saved");
     const madeId = made?.data?._id;
     if (madeId) {
       setOpen((o) => ({ ...o, [madeId]: true }));
@@ -98,7 +105,7 @@ export default function CustomerPos() {
   const accept = async (r) => {
     setAccepting(r._id);
     try {
-      await done(() => apiClient.post(`${PATH}/${r._id}/accept`, {}), `${r.number} accepted: its Orders are made`, "Not accepted");
+      await done(() => apiClient.post(`${PATH}/${r._id}/accept`, {}), "Accepted", `${r.number} accepted: its Orders are made`, "Not accepted");
     } finally {
       setAccepting(null);
     }
@@ -106,8 +113,24 @@ export default function CustomerPos() {
   // Cancelled with a reason (the server's refusal shows in the dialog)
   const cancelPo = async (reason) => {
     await apiClient.post(`${PATH}/${cancelling._id}/cancel`, { reason });
-    showSuccess("Saved", `${cancelling.number} cancelled`);
+    showSuccess("Cancelled", `${cancelling.number} is cancelled`);
     setCancelling(null);
+    report.refetch();
+  };
+
+  // Hold, Resume, Close or Re-open with its reason (the server's refusal shows in the dialog)
+  const ACTS = {
+    hold: { title: (r) => `Hold ${r.number}?`, prompt: "Its open Orders are held with it: no Job Sheet, MR or delivery until it is resumed. Say why.", confirm: "Hold", field: "reason", min: 5, done: (r) => ["On Hold", `${r.number} and its open Orders are on hold`] },
+    resume: { title: (r) => `Resume ${r.number}?`, prompt: "The Orders held with it are resumed too. A note is optional.", confirm: "Resume", field: "note", min: 0, done: (r) => ["Resumed", `${r.number} and the Orders held with it are resumed`] },
+    close: { title: (r) => `Close ${r.number}?`, prompt: "Its Orders still to deliver are closed: nothing more is delivered on it. Say why.", confirm: "Close", field: "reason", min: 5, done: (r) => ["Closed", `${r.number} is closed with its Orders`] },
+    reopen: { title: (r) => `Re-open ${r.number}?`, prompt: "Its Orders not fully delivered are open to deliver again. Say why.", confirm: "Re-open", field: "reason", min: 5, done: (r) => ["Re-opened", `${r.number} is open again`] },
+  };
+  const act = async (text) => {
+    const a = ACTS[acting.kind];
+    await apiClient.post(`${PATH}/${acting.r._id}/${acting.kind}`, { [a.field]: text });
+    const [title, message] = a.done(acting.r);
+    showSuccess(title, message);
+    setActing(null);
     report.refetch();
   };
 
@@ -118,7 +141,7 @@ export default function CustomerPos() {
       const { data } = await apiClient.get(`${PATH}/${r._id}`);
       setForm({
         id: data._id, plantId: data.plantId, clientId: data.clientId, orderModeId: data.orderModeId, poNo: data.poNo, poDate: data.poDate, requestedDelivery: data.requestedDelivery, notes: data.notes,
-        known: data.lines.map((l) => ({ _id: l.productId, name: l.productName, code: l.productCode })), lines: data.lines.map((l) => ({ productId: l.productId, paperTypeId: l.paperTypeId || "", quantity: l.quantity, rate: l.rate, deliveryDate: l.deliveryDate, artworkNumber: l.artworkNumber || "" })),
+        known: data.lines.map((l) => ({ _id: l.productId, name: l.productName, code: l.productCode })), lines: data.lines.map((l) => ({ productId: l.productId, paperTypeId: l.paperTypeId || "", quantity: l.quantity, rate: l.rate, deliveryDate: l.deliveryDate, artworkNumber: l.artworkNumber || "", orderId: l.orderId || null })),
       });
       setClientsFound([{ _id: data.clientId, name: data.clientName }]);
     } catch (err) {
@@ -127,13 +150,47 @@ export default function CustomerPos() {
   };
   const toggle = (r) => setOpen((o) => ({ ...o, [keyOf(r)]: !o[keyOf(r)] }));
 
-  // The form's running totals: pieces, and the value of the lines that give a rate (the others take the product's)
+  // A line with no rate: what the server will take (report 2026-12-01, ERPNext get_price_list_rate: the client's own Item
+  // Price, else the price list's, valid on the PO date; else the product's own rate), read once per product, client and date
+  const [estimates, setEstimates] = useState({});
+  const estimateKey = (l) => `${l.productId}|${form?.clientId || ""}|${form?.poDate || dayInIndia()}`;
+  const hasRate = (l) => l.rate !== "" && l.rate !== null && l.rate !== undefined;
+  const estimateOf = (l) => (!hasRate(l) && l.productId && Number(l.quantity) > 0 ? estimates[estimateKey(l)] : null);
+  useEffect(() => {
+    if (!form) return undefined;
+    const wanted = form.lines.filter((l) => !hasRate(l) && l.productId && Number(l.quantity) > 0 && !(estimateKey(l) in estimates));
+    if (!wanted.length) return undefined;
+    const timer = setTimeout(() => {
+      wanted.forEach((l) => {
+        const key = estimateKey(l);
+        apiClient.get(`/inventory/item-prices/selling-rate?product=${encodeURIComponent(l.productId)}${form.clientId ? `&client=${encodeURIComponent(form.clientId)}` : ""}&date=${encodeURIComponent(form.poDate || dayInIndia())}`)
+          .then((res) => setEstimates((e) => ({ ...e, [key]: res?.data?.rate === null || res?.data?.rate === undefined ? null : res.data })))
+          .catch(() => setEstimates((e) => ({ ...e, [key]: null })));
+      });
+    }, 300);
+    return () => clearTimeout(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [form?.lines, form?.poDate, form?.clientId]);
+
+  // The form's running totals: pieces, and the value of the lines that give a rate or will take one (the price list's or
+  // the product's, as the server fills it); those still with none take the product's at Accept
   const totals = useMemo(() => {
     const lines = form?.lines ?? [];
     const pieces = lines.reduce((t, l) => t + (Number(l.quantity) || 0), 0);
-    const priced = lines.filter((l) => l.rate !== "" && l.rate !== null && l.rate !== undefined && Number(l.quantity) > 0);
-    return { pieces, value: priced.reduce((t, l) => t + Number(l.quantity) * Number(l.rate), 0), unpriced: lines.filter((l) => Number(l.quantity) > 0).length - priced.length };
-  }, [form?.lines]);
+    const rateOf = (l) => (hasRate(l) ? Number(l.rate) : estimateOf(l)?.rate ?? null);
+    const priced = lines.filter((l) => rateOf(l) !== null && Number(l.quantity) > 0);
+    return {
+      pieces, value: priced.reduce((t, l) => t + Number(l.quantity) * rateOf(l), 0), unpriced: lines.filter((l) => Number(l.quantity) > 0).length - priced.length,
+      estimated: lines.some((l) => !hasRate(l) && estimateOf(l)),
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [form?.lines, estimates]);
+  const ratePlaceholder = (l) => {
+    const e = estimateOf(l);
+    if (!e) return "Product's";
+    const rate = `₹${Number(e.rate).toLocaleString("en-IN", { maximumFractionDigits: 4 })}`;
+    return e.source === "customer_price" ? `${rate} customer's price` : e.source === "price_list" ? `${rate} ${e.priceListName || "price list"}` : `Product's ${rate}`;
+  };
 
   const columns = [
     {
@@ -170,7 +227,18 @@ export default function CustomerPos() {
       ),
     },
     { key: "due", header: "First due", sort: "delivery", render: (r) => <Text whiteSpace="nowrap">{r.firstDueOn ? formatDate(r.firstDueOn) : ""}</Text> },
-    { key: "status", header: "PO Status", sort: "status", render: (r) => <ListStatus type="cpo" doc={r} /> },
+    // % Delivered, as ERPNext's per_delivered bar on a Sales Order that is To Deliver
+    {
+      key: "delivered", header: "% Delivered",
+      render: (r) => (["received", "cancelled"].includes(r.status) ? null : (
+        <Box minW="90px" title={`${number(r.perDelivered || 0)}% delivered`} data-testid={`delivered-${r.poNo}`}>
+          <Progress value={Math.min(100, Number(r.perDelivered) || 0)} size="xs" colorScheme={Number(r.perDelivered) >= 100 ? "green" : "orange"} borderRadius="sm" />
+          <Text fontSize="xs" color="fg.subtle">{`${number(r.perDelivered || 0)}%`}</Text>
+        </Box>
+      )),
+    },
+    // Its ERPNext word (a held PO reads On Hold, its reason on hover)
+    { key: "status", header: "Status", sort: "status", render: (r) => <Box title={r.onHold ? r.holdReason || "" : undefined}><ListStatus type="cpo" doc={r} /></Box> },
   ];
 
   return (
@@ -184,10 +252,20 @@ export default function CustomerPos() {
         rowActions={(r) => r.status === "received" && mayAdd && <Button size="xs" variant="primary" isLoading={accepting === r._id} isDisabled={!!accepting && accepting !== r._id} onClick={() => accept(r)}>Accept</Button>}
         rowMenu={(r) => [
           { label: "Change", onClick: () => change(r), hidden: r.status !== "received" || !mayChange },
+          // As ERPNext's Sales Order: Hold on Draft or To Deliver; Resume on On Hold; Close on To Deliver; Re-open on Closed
+          { label: "Hold", onClick: () => setActing({ r, kind: "hold" }), hidden: !mayClose || r.onHold || !["received", "accepted"].includes(r.status) },
+          { label: "Resume", onClick: () => setActing({ r, kind: "resume" }), hidden: !mayClose || !r.onHold },
+          { label: "Close", onClick: () => setActing({ r, kind: "close" }), hidden: !mayClose || r.onHold || r.status !== "accepted" },
+          { label: "Re-open", onClick: () => setActing({ r, kind: "reopen" }), hidden: !mayClose || r.status !== "closed" },
           { label: "Cancel PO", danger: true, onClick: () => setCancelling(r), hidden: r.status === "cancelled" || !mayChange },
         ]}
         below={(r) => open[keyOf(r)] && (
           <>
+            {r.onHold && (
+              <Box mb={2} px={3} py={2} bg="orange.50" border="1px solid" borderColor="orange.200" borderRadius="md" data-testid={`held-${r.poNo}`}>
+                <Text fontSize="sm">{`On Hold${r.heldAt ? ` since ${formatDate(r.heldAt)}` : ""}: ${r.holdReason || ""}. Nothing is made or delivered for its Orders until it is resumed.`}</Text>
+              </Box>
+            )}
             <Table size="sm" data-testid={`orders-${r.poNo}`} bg="bg.page" border="1px solid" borderColor="border.default">
               <Thead><Tr>{["Order", "Product", "Pieces", "Due", "Stage", "Timing"].map((h) => <Th key={h} isNumeric={h === "Pieces"}>{h}</Th>)}</Tr></Thead>
               <Tbody>
@@ -228,7 +306,7 @@ export default function CustomerPos() {
                     </CustomSelect>
                   </FormControl>
                   <FormControl><CustomFormLabel>Customer's PO number</CustomFormLabel><Input size="sm" aria-label="PO number" value={form.poNo} onChange={(e) => set("poNo", e.target.value)} /></FormControl>
-                  <FormControl><CustomFormLabel>PO date</CustomFormLabel><Input size="sm" type="date" aria-label="PO date" value={form.poDate || ""} onChange={(e) => set("poDate", e.target.value)} /></FormControl>
+                  <FormControl><CustomFormLabel>PO date</CustomFormLabel><Input size="sm" type="date" max={dayInIndia()} aria-label="PO date" value={form.poDate || ""} onChange={(e) => set("poDate", e.target.value)} /></FormControl>
                   <FormControl data-testid="po-mode">
                     <CustomFormLabel>Came by</CustomFormLabel>
                     <CustomSelect placeholder="Choose" value={form.orderModeId} onChange={(e) => set("orderModeId", e.target.value)}>
@@ -250,24 +328,26 @@ export default function CustomerPos() {
                 <Table size="sm">
                   <Thead><Tr>{["Product", "Paper type", "Pieces", "Rate", "Artwork no.", "Delivery", ""].map((h) => <Th key={h}>{h}</Th>)}</Tr></Thead>
                   <Tbody>
+                    {/* A line already ordered (its Order taken directly) is changed on its Order: shown, not edited here */}
                     {form.lines.map((l, i) => (
                       <Tr key={i}>
                         <Td minW="18rem" data-testid={`po-line-${i + 1}-product`}>
-                          <CustomSelect isSearchable onSearch={searchProducts} isDisabled={!form.clientId} placeholder={form.clientId ? "Search product" : "Choose the client first"} value={l.productId} onChange={(e) => setLine(i, { productId: e.target.value })}>
+                          <CustomSelect isSearchable onSearch={searchProducts} isDisabled={!form.clientId || !!l.orderId} placeholder={form.clientId ? "Search product" : "Choose the client first"} value={l.productId} onChange={(e) => setLine(i, { productId: e.target.value })}>
                             {mergeById(form.known || [], foundProducts).map((p) => <option key={p._id} value={p._id}>{`${p.name}${p.code ? ` (${p.code})` : ""}`}</option>)}
                           </CustomSelect>
+                          {l.orderId && <Text fontSize="xs" color="fg.subtle">Already ordered: change it on its Order</Text>}
                         </Td>
                         <Td minW="9rem" data-testid={`po-line-${i + 1}-paper`}>
-                          <CustomSelect placeholder="Choose" value={l.paperTypeId} onChange={(e) => setLine(i, { paperTypeId: e.target.value })}>
+                          <CustomSelect placeholder="Choose" isDisabled={!!l.orderId} value={l.paperTypeId} onChange={(e) => setLine(i, { paperTypeId: e.target.value })}>
                             {(choices.paperTypes || []).map((p) => <option key={p._id} value={p._id}>{p.name}</option>)}
                           </CustomSelect>
                         </Td>
-                        <Td><Input size="xs" w="6rem" type="number" min="1" aria-label={`Line ${i + 1} pieces`} value={l.quantity} onChange={(e) => setLine(i, { quantity: e.target.value })} /></Td>
-                        <Td><Input size="xs" w="5rem" type="number" min="0" placeholder="Product's" aria-label={`Line ${i + 1} rate`} value={l.rate ?? ""} onChange={(e) => setLine(i, { rate: e.target.value })} /></Td>
+                        <Td><Input size="xs" w="6rem" type="number" min="1" isDisabled={!!l.orderId} aria-label={`Line ${i + 1} pieces`} value={l.quantity} onChange={(e) => setLine(i, { quantity: e.target.value })} /></Td>
+                        <Td><Input size="xs" w="8rem" type="number" min="0" step="0.0001" isDisabled={!!l.orderId} placeholder={ratePlaceholder(l)} title={estimateOf(l)?.source === "price" ? `The product's price from ${formatDate(estimateOf(l).validFrom)} for ${estimateOf(l).minQty}+ pieces` : undefined} aria-label={`Line ${i + 1} rate`} value={l.rate ?? ""} onChange={(e) => setLine(i, { rate: e.target.value })} /></Td>
                         {/* The client's artwork number, as on their PO (owner 2026-11-26: its Order and SOB carry it, not typed again) */}
-                        <Td><Input size="xs" w="8rem" maxLength={20} placeholder="As on their PO" aria-label={`Line ${i + 1} artwork number`} value={l.artworkNumber ?? ""} onChange={(e) => setLine(i, { artworkNumber: e.target.value })} /></Td>
-                        <Td><Input size="xs" w="9rem" type="date" aria-label={`Line ${i + 1} delivery`} value={l.deliveryDate || ""} onChange={(e) => setLine(i, { deliveryDate: e.target.value })} /></Td>
-                        <Td>{form.lines.length > 1 && <CustomButton variant="outline" style={small} aria-label={`Remove line ${i + 1}`} onClick={() => set("lines", form.lines.filter((_, n) => n !== i))}>Remove</CustomButton>}</Td>
+                        <Td><Input size="xs" w="8rem" maxLength={20} isDisabled={!!l.orderId} placeholder="As on their PO" aria-label={`Line ${i + 1} artwork number`} value={l.artworkNumber ?? ""} onChange={(e) => setLine(i, { artworkNumber: e.target.value })} /></Td>
+                        <Td><Input size="xs" w="9rem" type="date" isDisabled={!!l.orderId} aria-label={`Line ${i + 1} delivery`} value={l.deliveryDate || ""} onChange={(e) => setLine(i, { deliveryDate: e.target.value })} /></Td>
+                        <Td>{form.lines.length > 1 && !l.orderId && <CustomButton variant="outline" style={small} aria-label={`Remove line ${i + 1}`} onClick={() => set("lines", form.lines.filter((_, n) => n !== i))}>Remove</CustomButton>}</Td>
                       </Tr>
                     ))}
                   </Tbody>
@@ -277,10 +357,11 @@ export default function CustomerPos() {
                   <CustomButton variant="outline" style={{ ...small, flexShrink: 0, minWidth: "5.5rem" }} onClick={() => set("lines", [...form.lines, NO_LINE])}>Add product</CustomButton>
                   <Text fontSize="sm" color="fg.muted" data-testid="po-totals">
                     {`${number(totals.pieces)} pieces · ${money(totals.value)}`}
-                    {totals.unpriced > 0 ? ` + ${totals.unpriced} at the product's rate` : ""}
+                    {totals.estimated ? " (empty rates as the price list or product gives them)" : ""}
+                    {totals.unpriced > 0 ? ` + ${totals.unpriced} with no rate yet` : ""}
                   </Text>
                 </Flex>
-                <Text fontSize="xs" color="fg.subtle">A product not listed is added in the Product master first. An empty rate takes the product's. Once saved, the PO opens under the list to attach its file.</Text>
+                <Text fontSize="xs" color="fg.subtle">A product not listed is added in the Product master first. An empty rate takes the product's price for that quantity on the PO date, else the product's rate. Once saved, the PO opens under the list to attach its file.</Text>
                 <FormControl><CustomFormLabel>Notes</CustomFormLabel><Textarea size="sm" rows={2} aria-label="Notes" value={form.notes || ""} onChange={(e) => set("notes", e.target.value)} /></FormControl>
               </VStack>
             </ModalBody>
@@ -289,6 +370,11 @@ export default function CustomerPos() {
         )}
       </Modal>
 
+      <ReasonDialog
+        isOpen={!!acting} title={acting ? ACTS[acting.kind].title(acting.r) : ""} prompt={acting ? ACTS[acting.kind].prompt : ""}
+        placeholder={acting?.kind === "resume" ? "A note (optional)" : "Why?"} confirmLabel={acting ? ACTS[acting.kind].confirm : ""} closeLabel="Keep it" minLength={acting ? ACTS[acting.kind].min : 5}
+        onConfirm={act} onClose={() => setActing(null)}
+      />
       <ReasonDialog
         isOpen={!!cancelling} title={cancelling ? `Cancel ${cancelling.poNo} (${cancelling.number})?` : ""} prompt="Its Orders not made yet are dropped. Say why."
         placeholder="Why is it cancelled?" confirmLabel="Cancel this PO" closeLabel="Keep it" onConfirm={cancelPo} onClose={() => setCancelling(null)}

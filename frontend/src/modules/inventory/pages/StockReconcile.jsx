@@ -1,10 +1,8 @@
-import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import {
   Badge,
   Box,
   Flex,
-  HStack,
   Spinner,
   Table,
   TableContainer,
@@ -13,32 +11,24 @@ import {
   Text,
   Th,
   Thead,
-  Tooltip,
   Tr,
 } from "@chakra-ui/react";
-import { FiAlertTriangle, FiCheckCircle, FiDatabase, FiRefreshCw, FiTool } from "react-icons/fi";
-import { qk, useDocMutation, getErrorMessage } from "../../../api/query";
+import { FiAlertTriangle, FiCheckCircle, FiDatabase, FiRefreshCw } from "react-icons/fi";
+import { qk, getErrorMessage } from "../../../api/query";
 import { inventoryStockService } from "../../../api/services/inventoryModule.service";
-import { usePermission } from "../../../hooks/usePermission";
-import { useCustomToast } from "../../../hooks/useCustomToast";
 import { formatDateTimeForDisplay } from "../../../utils/dateHelpers";
 import CustomButton from "../../../shared/components/forms/CustomButton";
-import CustomIconButton from "../../../shared/components/forms/CustomIconButton";
-import { KPIGrid, ReasonDialog } from "../components";
+import { KPIGrid } from "../components";
 
 const qty = (v) => (Number(v) || 0).toLocaleString("en-IN", { maximumFractionDigits: 3 });
 
 /**
  * Stock Reconcile: every stock row's stored quantity against its stock ledger (GET /inventory/stock/reconcile).
- * Nothing is changed by the check; "Rebuild" sets one row's quantity to what its ledger says.
+ * Nothing is changed by the check. A balance changes only with its postings, so a row that differs is never set by
+ * hand here: it is reported.
  */
 export default function StockReconcile() {
-  const { hasPermission } = usePermission();
-  const { showSuccess } = useCustomToast();
-  const canRebuild = hasPermission("inventoryStock_adjust");
-  const [rebuildTarget, setRebuildTarget] = useState(null);
-
-  // Under the stock key: a stock change (GRN post, issue, adjustment, rebuild) makes it stale
+  // Under the stock key: a stock change (GRN post, issue, adjustment) makes it stale
   const reconcileQuery = useQuery({
     queryKey: qk.inventory.stock.extra("reconcile"),
     queryFn: async ({ signal }) => (await inventoryStockService.reconcile({ signal }))?.data ?? null,
@@ -46,14 +36,8 @@ export default function StockReconcile() {
   });
   const result = reconcileQuery.data;
   const rows = result?.mismatches || [];
-
-  const { run: rebuild, isPending: rebuilding } = useDocMutation(inventoryStockService.rebuild, { invalidate: "stock" });
-
-  const handleRebuild = async () => {
-    const response = await rebuild(rebuildTarget.stockId);
-    showSuccess("Stock rebuilt", response?.message || `${rebuildTarget.itemName} now matches the stock ledger`);
-    setRebuildTarget(null);
-  };
+  // MR lines whose issued quantity differs from what the stock ledger issued on them
+  const issueRows = result?.issueMismatches || [];
 
   const kpis = result
     ? [
@@ -77,7 +61,8 @@ export default function StockReconcile() {
           <Box minW={0}>
             <Text fontSize="sm" fontWeight="700" color="gray.800">Stock rows that differ from the stock ledger</Text>
             <Text fontSize="xs" color="gray.500">
-              Stored quantity on each stock row compared with the sum of its ledger entries. The check changes nothing.
+              Stored quantity on each stock row compared with the sum of its ledger entries. The check changes nothing;
+              a row listed here should never happen: report it to the system administrator.
               {result?.checkedAt ? ` Checked ${formatDateTimeForDisplay(result.checkedAt)}.` : ""}
             </Text>
           </Box>
@@ -102,24 +87,22 @@ export default function StockReconcile() {
                 <Th fontSize="xs" isNumeric>Stored Qty</Th>
                 <Th fontSize="xs" isNumeric>Ledger Qty</Th>
                 <Th fontSize="xs" isNumeric>Difference</Th>
-                <Th fontSize="xs" isNumeric>Ledger Rows</Th>
-                <Th fontSize="xs">Actions</Th>
               </Tr>
             </Thead>
             <Tbody>
               {reconcileQuery.isLoading ? (
                 <Tr>
-                  <Td colSpan={9} textAlign="center" py={8}><Spinner color="teal.400" /></Td>
+                  <Td colSpan={7} textAlign="center" py={8}><Spinner color="teal.400" /></Td>
                 </Tr>
               ) : reconcileQuery.isError ? (
                 <Tr>
-                  <Td colSpan={9} textAlign="center" py={8} fontSize="sm" color="red.500">
+                  <Td colSpan={7} textAlign="center" py={8} fontSize="sm" color="red.500">
                     {getErrorMessage(reconcileQuery.error, "Could not run the check")}
                   </Td>
                 </Tr>
               ) : rows.length === 0 ? (
                 <Tr>
-                  <Td colSpan={9} textAlign="center" py={8} fontSize="sm" color="green.600">
+                  <Td colSpan={7} textAlign="center" py={8} fontSize="sm" color="green.600">
                     Every stock row matches the stock ledger.
                   </Td>
                 </Tr>
@@ -142,51 +125,55 @@ export default function StockReconcile() {
                         {row.difference > 0 ? "+" : ""}{qty(row.difference)}
                       </Badge>
                     </Td>
-                    <Td fontSize="xs" isNumeric>
-                      {row.ledgerRows ?? 0}
-                      {row.hasOpening ? <Text as="span" color="gray.500"> (opening)</Text> : null}
-                    </Td>
-                    <Td>
-                      <HStack spacing={1}>
-                        {canRebuild && (
-                          <Tooltip label="Rebuild: set the stored quantity to the ledger quantity" placement="top">
-                            <span>
-                              <CustomIconButton
-                                designType={1}
-                                icon={<FiTool color="#DD6B20" />}
-                                onClick={() => setRebuildTarget(row)}
-                                size="xs"
-                                aria-label="Rebuild from ledger"
-                              />
-                            </span>
-                          </Tooltip>
-                        )}
-                      </HStack>
-                    </Td>
                   </Tr>
                 ))
               )}
             </Tbody>
           </Table>
         </TableContainer>
-      </Box>
 
-      {/* Rebuild confirmation (no reason is stored: the ledger is the record) */}
-      <ReasonDialog
-        isOpen={!!rebuildTarget}
-        title={`Rebuild ${rebuildTarget?.itemName || "stock row"} from the ledger?`}
-        prompt={rebuildTarget
-          ? `The stored quantity ${qty(rebuildTarget.storedQty)} ${rebuildTarget.unit || ""} becomes ${qty(rebuildTarget.ledgerQty)} ${rebuildTarget.unit || ""}, the total of its stock ledger entries. Use this only after checking why they differ.`
-          : ""}
-        placeholder="Note (optional, not saved)"
-        minLength={0}
-        confirmLabel="Rebuild"
-        closeLabel="Back"
-        colorScheme="orange"
-        onConfirm={handleRebuild}
-        onClose={() => setRebuildTarget(null)}
-        isLoading={rebuilding}
-      />
+        {issueRows.length > 0 && (
+          <Box borderTop="1px solid" borderColor="gray.200">
+            <Box px={4} py={3}>
+              <Text fontSize="sm" fontWeight="700" color="gray.800">MR lines whose issued quantity differs from the stock ledger</Text>
+              <Text fontSize="xs" color="gray.500">
+                The quantity an MR line shows as issued compared with what the stock ledger issued and took back on it.
+                This should never happen: report it to the system administrator.
+              </Text>
+            </Box>
+            <TableContainer maxH="40vh" overflowY="auto">
+              <Table size="sm" variant="simple">
+                <Thead bg="gray.50" position="sticky" top={0} zIndex={1}>
+                  <Tr>
+                    <Th fontSize="xs">MR</Th>
+                    <Th fontSize="xs">Line</Th>
+                    <Th fontSize="xs">Item</Th>
+                    <Th fontSize="xs" isNumeric>Issued on the MR</Th>
+                    <Th fontSize="xs" isNumeric>Issued in the Ledger</Th>
+                    <Th fontSize="xs" isNumeric>Difference</Th>
+                  </Tr>
+                </Thead>
+                <Tbody>
+                  {issueRows.map((row) => (
+                    <Tr key={`${row.mrId}-${row.lineNo}`}>
+                      <Td fontSize="xs" fontWeight="600">{row.mrNumber || "-"}</Td>
+                      <Td fontSize="xs">{row.lineNo}</Td>
+                      <Td fontSize="xs">{row.itemName || "-"}</Td>
+                      <Td fontSize="xs" isNumeric>{qty(row.issuedQty)} {row.unit}</Td>
+                      <Td fontSize="xs" isNumeric>{qty(row.ledgerQty)} {row.unit}</Td>
+                      <Td isNumeric>
+                        <Badge colorScheme={row.difference > 0 ? "orange" : "red"} fontSize="xs" textTransform="none">
+                          {row.difference > 0 ? "+" : ""}{qty(row.difference)}
+                        </Badge>
+                      </Td>
+                    </Tr>
+                  ))}
+                </Tbody>
+              </Table>
+            </TableContainer>
+          </Box>
+        )}
+      </Box>
     </Box>
   );
 }

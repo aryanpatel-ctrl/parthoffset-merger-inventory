@@ -93,12 +93,12 @@ export const attackSetup = async (app: INestApplication, owner: Pool, http: () =
     if (!res.body.accessToken) throw new Error(`login ${company}/${userName}: ${JSON.stringify(res.body)}`);
     return { access: res.body.accessToken as string, refresh: res.body.refreshToken as string };
   };
-  const addUser = async (tenantId: string, userName: string, role: { name: string; permissions: string[] } | null, plantId: string | null) => {
+  const addUser = async (tenantId: string, userName: string, role: { name: string; permissions: string[]; allRights?: boolean } | null, plantId: string | null) => {
     const [{ id }] = (await owner.query(`insert into users (tenant_id, user_name, name, password_hash, email) values ($1, $2, $2, $3, $4) returning id`,
       [tenantId, userName, hash, `patelaryan2707+${userName}@gmail.com`])).rows;
     if (role) {
-      const [{ id: roleId }] = (await owner.query(`insert into roles (tenant_id, name, permissions) values ($1, $2, $3) returning id`, [tenantId, role.name, role.permissions])).rows;
-      if (role.name === 'Super Admin') await owner.query('insert into user_roles (tenant_id, user_id, role_id) values ($1, $2, $3)', [tenantId, id, roleId]);
+      const [{ id: roleId }] = (await owner.query(`insert into roles (tenant_id, name, permissions, all_rights) values ($1, $2, $3, $4) returning id`, [tenantId, role.name, role.permissions, !!role.allRights])).rows;
+      if (role.allRights) await owner.query('insert into user_roles (tenant_id, user_id, role_id) values ($1, $2, $3)', [tenantId, id, roleId]);
       else await db.inContext({ tenantId }, (ctx) => app.get(AccessService).assignRole(ctx, { userId: id, roleId, plantId }));
     }
     return id as string;
@@ -107,7 +107,7 @@ export const attackSetup = async (app: INestApplication, owner: Pool, http: () =
   const ids = {
     zero: await addUser(acme.tenantId, 'zero', null, null),
     reader: await addUser(acme.tenantId, 'reader', { name: 'Reader', permissions: READ_RIGHTS }, acme.ahd),
-    root: await addUser(acme.tenantId, 'root', { name: 'Super Admin', permissions: [] }, null),
+    root: await addUser(acme.tenantId, 'root', { name: 'Super Admin', permissions: [], allRights: true }, null),
   };
   const tokens = { zero: await login('zero', 'acme'), reader: await login('reader', 'acme'), root: await login('root', 'acme') };
 
@@ -122,7 +122,7 @@ export const attackSetup = async (app: INestApplication, owner: Pool, http: () =
     return { tenantId: bravoId as string, companyId: c.id, plant: plant.id, store: store.id, paper, supplier };
   });
   const bravoIds = {
-    root: await addUser(bravoId, 'root', { name: 'Super Admin', permissions: [] }, null),
+    root: await addUser(bravoId, 'root', { name: 'Super Admin', permissions: [], allRights: true }, null),
     nita: await addUser(bravoId, 'nita', { name: 'Buyer', permissions: ['materialRequisition_create', 'materialRequisition_read', 'materialRequisition_update', 'rfq_create', 'rfq_read', 'purchaseOrder_read'] }, bravo.plant),
   };
   const bravoTokens = { root: await login('root', 'bravo'), nita: await login('nita', 'bravo') };

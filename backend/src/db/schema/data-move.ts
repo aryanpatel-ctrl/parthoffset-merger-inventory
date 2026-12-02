@@ -1,4 +1,4 @@
-import { foreignKey, index, integer, jsonb, pgTable, primaryKey, text, timestamp, uuid } from 'drizzle-orm/pg-core';
+import { foreignKey, index, integer, jsonb, pgTable, primaryKey, text, timestamp, unique, uuid } from 'drizzle-orm/pg-core';
 import { sql } from 'drizzle-orm';
 import { tenants } from './core';
 
@@ -18,7 +18,10 @@ export const dataMoveRuns = pgTable('data_move_runs', {
   finishedAt: timestamp('finished_at', { withTimezone: true }),
   // Per object type: read, moved now, moved before
   counts: jsonb('counts').notNull().default(sql`'{}'::jsonb`),
-}, (t) => [index('data_move_runs_tenant').on(t.tenantId, t.startedAt)]);
+}, (t) => [
+  index('data_move_runs_tenant').on(t.tenantId, t.startedAt),
+  unique('data_move_runs_tenant_id').on(t.tenantId, t.id),
+]);
 
 export const dataMoveIds = pgTable('data_move_ids', {
   tenantId: uuid('tenant_id').notNull().references(() => tenants.id),
@@ -36,5 +39,5 @@ export const dataMoveIds = pgTable('data_move_ids', {
 }, (t) => [
   primaryKey({ columns: [t.tenantId, t.source, t.sourceId, t.targetTable] }),
   index('data_move_ids_target').on(t.tenantId, t.targetId),
-  foreignKey({ name: 'data_move_ids_run_fk', columns: [t.runId], foreignColumns: [dataMoveRuns.id] }),
+  foreignKey({ name: 'data_move_ids_run_fk', columns: [t.tenantId, t.runId], foreignColumns: [dataMoveRuns.tenantId, dataMoveRuns.id] }),
 ]);

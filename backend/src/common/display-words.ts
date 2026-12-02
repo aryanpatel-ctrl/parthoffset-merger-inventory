@@ -90,9 +90,9 @@ export const DISPLAY_WORDS = {
   itemType: { paper: 'Paper', ink: 'Ink & chemicals', films: 'Films & plates', packing: 'Packing', other: 'Other' },
   // Stock adjustments' types, as the current app's form names them (enums.js ADJUSTMENT_TYPE_LABELS); audit: made by a
   // stock count (its "Physical count"). Their reasons are the Reasons master's (owner 2026-11-22)
+  // (ERPNext's Stock Reconciliation since 0232: Opening Stock or Stock Reconciliation; increases and decreases are Stock Entries)
   adjustmentType: {
-    increase: 'Increase (add stock)', decrease: 'Decrease (remove stock)', write_off: 'Write off (damage / loss)', correction: 'Correction', opening: 'Opening balance',
-    audit: 'Physical count',
+    correction: 'Stock Reconciliation', opening: 'Opening Stock', audit: 'Stock Reconciliation (stock count)',
   },
   // The stock ledger's stock types (the platform's: usable, in quality inspection, blocked)
   stockType: { unrestricted: 'Unrestricted', quality: 'Quality Inspection', blocked: 'Blocked' },

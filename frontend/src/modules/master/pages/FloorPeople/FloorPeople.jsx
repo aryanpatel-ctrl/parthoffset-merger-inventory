@@ -12,8 +12,8 @@ import { usePermission } from "../../../../hooks/usePermission";
 import { StatusBadge, StatusTabs } from "../../../manufacturing/components/JobSheetParts";
 import FloorPersonView from "./FloorPersonView";
 import { EMOJI } from "../../../../utils/partyValidation";
+import CustomAlertDialog from "../../../../Admin/components/CustomAlertDialog";
 
-const serverUrl = import.meta.env.VITE_SERVER_URL;
 const PATH = "/inventory/floor-people";
 const small = { height: "1.25rem", fontSize: "0.7rem" };
 const main = { height: "1.5rem", fontSize: "0.75rem" };
@@ -142,7 +142,8 @@ export default function FloorPeople() {
     if (!Object.keys(changes).length) return setForm(null);
     return send(() => apiClient.put(`${PATH}/${id}`, changes), (p) => `${p.name} (${p.code}) saved`);
   };
-  const setStatus = (r, status) => send(() => apiClient.post(`${PATH}/${r._id}/status`, { status }), (p) => `${p.name} ${p.status ? "is active" : "is inactive"}`);
+  // Made inactive with a reason from Master › Reasons (record cancelled); made active again with none
+  const setStatus = (r, status, reason) => send(() => apiClient.post(`${PATH}/${r._id}/status`, { status, ...(reason ? { reason } : {}) }), (p) => `${p.name} ${p.status ? "is active" : "is inactive"}`);
 
   // A work centre's name, with its plant's when there are several plants (two may have a press of one name)
   const plantName = (id) => choices.plants.find((p) => p._id === id)?.name;
@@ -161,7 +162,7 @@ export default function FloorPeople() {
     <>
       <Helmet><title>Employees | Parthoffset</title></Helmet>
       <ListingLayout
-        url={`${serverUrl}${PATH}${workCentreId ? `?workCentreId=${encodeURIComponent(workCentreId)}` : ""}`}
+        url={`${PATH}${workCentreId ? `?workCentreId=${encodeURIComponent(workCentreId)}` : ""}`}
         jobSheetStyle
         searchFields={["code", "name"]}
         preFilters={{ personStatus: { $in: TABS[tab].statuses } }}
@@ -198,7 +199,19 @@ export default function FloorPeople() {
         ViewComponent={FloorPersonView}
         actionsWidth={mayChange ? "160px" : null}
         renderExtraActions={mayChange ? (r) => (
-          <CustomButton variant="outline" style={small} isDisabled={saving} onClick={() => setStatus(r, r.status === 1 ? 0 : 1)}>{r.status === 1 ? "Deactivate" : "Activate"}</CustomButton>
+          r.status === 1 ? (
+            <CustomAlertDialog
+              button={<CustomButton variant="outline" style={small} isDisabled={saving}>Deactivate</CustomButton>}
+              title={`Deactivate ${r.name}`}
+              description={`${r.name} will no longer be chosen on new work. Entries already made stay.`}
+              confirmFunction={(reason) => setStatus(r, 0, reason)}
+              confirmButton="Deactivate"
+              cancelButton="Close"
+              moduleName="floorPerson"
+              deactivating
+              confirmColorScheme="blue"
+            />
+          ) : <CustomButton variant="outline" style={small} isDisabled={saving} onClick={() => setStatus(r, 1)}>Activate</CustomButton>
         ) : null}
         moduleName="floorPeople"
       />

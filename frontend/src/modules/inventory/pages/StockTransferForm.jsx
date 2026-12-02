@@ -14,18 +14,9 @@ import { useCustomToast } from "../../../hooks/useCustomToast";
 import CustomFormLabel from "../../../shared/components/forms/CustomFormLabel";
 import { formatDateForInput, getTodayForInput } from "../../../utils/dateHelpers";
 import { ReasonDialog } from "../components";
+import useInventoryEnums from "../hooks/useInventoryEnums";
 
-const PURPOSES = [
-  ["putaway", "Putaway (receiving bin → storage)"],
-  ["transfer", "Transfer between bins"],
-  ["release_from_quarantine", "Release from quarantine"],
-  ["scrap", "Scrap (write off)"],
-];
 const HELD = ["quarantine", "scrap", "at_vendor", "in_transit"];
-/** One id per form submission (sent as clientRequestId): a double click / retry gets the transfer already created */
-const newRequestId = () => (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
-  ? crypto.randomUUID()
-  : `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 12)}`);
 
 export default function StockTransferForm({ id: idProp, isReadOnly = false }) {
   const params = useParams();
@@ -34,16 +25,16 @@ export default function StockTransferForm({ id: idProp, isReadOnly = false }) {
   const location = useLocation();
   const { hasPermission } = usePermission();
   const { showSuccess, showError } = useCustomToast();
+  const { options } = useInventoryEnums();
   const viewOnly = isReadOnly || location.pathname.includes("/view/");
 
   const [form, setForm] = useState({ purpose: "putaway", fromLocation: "", toLocation: "", reason: "", transferDate: getTodayForInput(), items: [] });
   const [doc, setDoc] = useState(null);
   const [cancelOpen, setCancelOpen] = useState(false);
   const [saving, setSaving] = useState(false);
-  // Double submit guard: this form's create id (regenerated only after a create went through), a synchronous lock
-  // (a second click in the same frame does not see `saving` yet), and the draft a "save and post" already created
-  // (when its post failed, the next click updates that draft instead of creating another)
-  const requestIdRef = useRef(newRequestId());
+  // Double submit guard: a synchronous lock (a second click in the same frame does not see `saving` yet), and the
+  // draft a "save and post" already created (when its post failed, the next click updates that draft instead of
+  // creating another)
   const busyRef = useRef(false);
   const createdRef = useRef(null);
 
@@ -107,8 +98,7 @@ export default function StockTransferForm({ id: idProp, isReadOnly = false }) {
       if (draftId) {
         res = await act(stockTransferService.update, draftId, { ...body, ...(!id && createdRef.current?.__v !== undefined ? { __v: createdRef.current.__v } : {}) });
       } else {
-        res = await act(stockTransferService.create, { ...body, clientRequestId: requestIdRef.current });
-        requestIdRef.current = newRequestId();
+        res = await act(stockTransferService.create, body);
       }
       const saved = res?.data?.data || res?.data;
       if (!id && saved?._id) createdRef.current = saved;
@@ -116,7 +106,7 @@ export default function StockTransferForm({ id: idProp, isReadOnly = false }) {
         await act(stockTransferService.submit, saved._id);
         showSuccess("Posted", `${saved.transferNumber} moved the stock`);
       } else {
-        showSuccess("Saved", saved.transferNumber);
+        showSuccess("Saved as draft", `${saved.transferNumber} is saved: Post it when the goods move`);
       }
       navigate("/admin/inventory/stock-transfer");
     } catch (e) {
@@ -130,11 +120,11 @@ export default function StockTransferForm({ id: idProp, isReadOnly = false }) {
     if (busyRef.current) return;
     busyRef.current = true;
     setSaving(true);
-    try { await act(stockTransferService.submit, id); showSuccess("Posted", doc.transferNumber); navigate("/admin/inventory/stock-transfer"); } catch (e) { showError("Could not post", getErrorMessage(e, "Post failed")); } finally { busyRef.current = false; setSaving(false); }
+    try { await act(stockTransferService.submit, id); showSuccess("Posted", `${doc.transferNumber} moved the stock`); navigate("/admin/inventory/stock-transfer"); } catch (e) { showError("Could not post", getErrorMessage(e, "Post failed")); } finally { busyRef.current = false; setSaving(false); }
   };
   const cancel = async (reason) => {
     await act(stockTransferService.cancel, id, { reason });
-    showSuccess("Cancelled", doc.transferNumber);
+    showSuccess("Cancelled", doc.transferStatus === "draft" ? `${doc.transferNumber} was cancelled` : `${doc.transferNumber} was cancelled; the stock moved back`);
     setCancelOpen(false);
     navigate("/admin/inventory/stock-transfer");
   };
@@ -155,7 +145,8 @@ export default function StockTransferForm({ id: idProp, isReadOnly = false }) {
       <Flex gap={4} wrap="wrap" mb={4}>
         <FormControl maxW="300px"><CustomFormLabel>Purpose</CustomFormLabel>
           <Select size="sm" value={form.purpose} isDisabled={!editable} onChange={(e) => setForm((f) => ({ ...f, purpose: e.target.value, toLocation: e.target.value === "scrap" ? "" : f.toLocation }))}>
-            {PURPOSES.map(([v, l]) => <option key={v} value={v}>{l}</option>)}
+            {/* The purposes the server takes, in its words (inventory enums), never typed here */}
+            {options("transferPurposes").map((p) => <option key={p.value} value={p.value}>{p.label}</option>)}
           </Select>
         </FormControl>
         <FormControl maxW="300px"><CustomFormLabel>From bin</CustomFormLabel>

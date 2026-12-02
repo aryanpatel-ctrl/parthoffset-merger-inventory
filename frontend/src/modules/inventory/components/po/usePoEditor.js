@@ -21,9 +21,10 @@ import { calculatePoTotals, companyStateOf, isInterStateSupplier } from "../../u
 import {
   EMPTY_LINE, newLine, poToForm, supplierDetailsOf, withItemType, withMasterItem, lineFromPrefill, jobCardNoOf, validatePo,
 } from "./poForm";
+// The rows of a list answer: the one reader of every answer shape
+import { rowsOf } from "../../../../api/rows";
 
 const idOf = (v) => String((v && typeof v === "object" ? v._id : v) || "");
-const rowsOf = (res) => (Array.isArray(res?.data) ? res.data : Array.isArray(res) ? res : []);
 const REVISION_OPEN = ["draft", "pending_approval", "approved"];
 
 export default function usePoEditor({ po, editing }) {

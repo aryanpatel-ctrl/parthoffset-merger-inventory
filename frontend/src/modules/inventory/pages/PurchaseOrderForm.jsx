@@ -37,7 +37,7 @@ import CustomSelect from "../../../shared/components/forms/CustomSelect";
 import CustomButton from "../../../shared/components/forms/CustomButton";
 import { PrintButton } from "../../../shared/components/PrintButton";
 import DateInputField from "../../../components/forms/DateInputField";
-import CustomSupplierModel from "../../../shared/components/modals/CustomSupplierModel";
+import SupplierFormModal from "../../master/pages/Supplier/SupplierFormModal";
 import { useQuery } from "@tanstack/react-query";
 import { supplierTermsService, purchaseOrderService, materialRequisitionService, inventorySettingsService } from "../../../api/services/inventoryModule.service";
 import { supplierService } from "../../../api/services/master.service";
@@ -78,6 +78,21 @@ const emptyItem = {
 
 // onSaved (optional): called after a workflow action so a parent list (popup view) can reload
 // PO line status is derived by the server (#24): open → partially received → received / closed short
+/**
+ * A chosen item's starting unit and rate (report 2026-12-01): its purchase unit (ERPNext purchase_uom) when it has one,
+ * else `fallback` (the unit its rate is for, else its stock unit); its purchase rate turned into that unit through its
+ * own conversions, left empty when they are not known
+ */
+const boughtIn = (item, fallback) => {
+  const perUnit = (uom) => (uom === item.stockUom || uom === item.unitSymbol ? 1 : Number((item.purchaseUoms || []).find((u) => u.uom === uom)?.conversionFactor) || null);
+  const rateUnit = item.purchaseRateUom || item.purchaseUnit || item.stockUom || item.unitSymbol;
+  const unit = item.purchaseUom || fallback;
+  if (!item.purchaseRate || unit === rateUnit || !rateUnit) return { unit, unitPrice: item.purchaseRate || "" };
+  const from = perUnit(rateUnit);
+  const to = perUnit(unit);
+  return { unit, unitPrice: from && to ? Math.round((Number(item.purchaseRate) / from) * to * 10000) / 10000 : "" };
+};
+
 const LINE_STATUS_LABEL = { open: "Open", partially_received: "Partly received", received: "Received", closed_short: "Closed short", cancelled: "Cancelled" };
 const LINE_STATUS_COLOR = { open: "gray", partially_received: "orange", received: "green", closed_short: "purple", cancelled: "red" };
 
@@ -288,6 +303,8 @@ export default function PurchaseOrderForm({ id: propId, isReadOnly, onClose, onS
         quantity: { default: "" },
         // Delivery schedule (#26) and the server's derived line figures (#24): shown, never edited here
         deliverySchedule: { default: [] },
+        // The line's own delivery date (report 2026-12-01 item 18): empty takes the PO's
+        deliveryDate: { type: "date" },
         rateContract: { type: "id" },
         rateContractLineId: { default: null },
         lineStatus: { default: "" },
@@ -723,9 +740,9 @@ export default function PurchaseOrderForm({ id: propId, isReadOnly, onClose, onS
             ...newItems[index],
             itemName: getPaperDisplayName(selectedPaper),
             specification: `${selectedPaper.mill || ""} ${selectedPaper.quality || ""}`.trim(),
-            // Owner 2026-11-21: the unit its rate is for, else its stock unit (the item master's), never a typed one
-            unit: selectedPaper.purchaseRateUom || selectedPaper.stockUom || "",
-            unitPrice: selectedPaper.purchaseRate || "",
+            // Report 2026-12-01: the unit it is bought in (its purchase unit), else (owner 2026-11-21) the unit its rate
+            // is for, else its stock unit (the item master's), never a typed one; the rate in that unit
+            ...boughtIn(selectedPaper, selectedPaper.purchaseRateUom || selectedPaper.stockUom || ""),
           };
         }
       } else if (itemType === "ink") {
@@ -735,8 +752,7 @@ export default function PurchaseOrderForm({ id: propId, isReadOnly, onClose, onS
             ...newItems[index],
             itemName: getInkDisplayName(selectedItem),
             specification: selectedItem.materialQuality || "",
-            unit: selectedItem.purchaseUnit || selectedItem.purchaseRateUom || selectedItem.unitSymbol || selectedItem.stockUom || "",
-            unitPrice: selectedItem.purchaseRate || "",
+            ...boughtIn(selectedItem, selectedItem.purchaseUnit || selectedItem.purchaseRateUom || selectedItem.unitSymbol || selectedItem.stockUom || ""),
           };
         }
       }
@@ -1474,7 +1490,7 @@ export default function PurchaseOrderForm({ id: propId, isReadOnly, onClose, onS
                   )}
                   <Th fontSize="xs" py={1} whiteSpace="nowrap">Qty {!isViewMode && <Text as="span" color="red.500">*</Text>}</Th>
                   <Th fontSize="xs" py={1} whiteSpace="nowrap">Unit {!isViewMode && <Text as="span" color="red.500">*</Text>}</Th>
-                  <Th fontSize="xs" py={1} whiteSpace="nowrap">{isViewMode ? "Status · Due" : "Delivery"}</Th>
+                  <Th fontSize="xs" py={1} whiteSpace="nowrap">{isViewMode ? "Status · Required By" : "Required By"}</Th>
                   <Th fontSize="xs" py={1} whiteSpace="nowrap">Price {!isViewMode && <Text as="span" color="red.500">*</Text>}</Th>
                   <Th fontSize="xs" py={1}>GST %</Th>
                   <Th fontSize="xs" py={1}>{isInterState ? "IGST" : "CGST"}</Th>
@@ -1629,16 +1645,28 @@ export default function PurchaseOrderForm({ id: propId, isReadOnly, onClose, onS
                         // Derived line status (#24) and the next due date of the schedule (#26)
                         <Box>
                           <Badge fontSize="0.6rem" colorScheme={LINE_STATUS_COLOR[item.lineStatus] || "gray"}>{LINE_STATUS_LABEL[item.lineStatus] || item.lineStatus || "—"}</Badge>
+                          {(item.deliveryDate || item.nextDue) && (
+                            <Text display="block" fontSize="xs" color="gray.600" mt={1} data-testid={`po-line-due-${index}`}>
+                              {`Due ${new Date(item.deliveryDate || item.nextDue).toLocaleDateString("en-IN")}`}
+                            </Text>
+                          )}
                           {(item.deliverySchedule || []).length > 0 && (
                             <Text as="button" type="button" display="block" fontSize="xs" color="blue.600" mt={1} onClick={() => setScheduleFor(index)}>
-                              {item.nextDue ? `Due ${new Date(item.nextDue).toLocaleDateString("en-IN")}` : "Schedule"} ({item.deliverySchedule.length})
+                              {`Schedule (${item.deliverySchedule.length})`}
                             </Text>
                           )}
                         </Box>
                       ) : (
-                        <Text as="button" type="button" fontSize="xs" color="blue.600" onClick={() => setScheduleFor(index)}>
-                          {(item.deliverySchedule || []).length ? `${item.deliverySchedule.length} date${item.deliverySchedule.length > 1 ? "s" : ""}` : "Schedule…"}
-                        </Text>
+                        // The line's own delivery date (report 2026-12-01 item 18): empty takes the PO's Expected Delivery
+                        <CustomInput
+                          type="date"
+                          aria-label={`Delivery date of line ${index + 1}`}
+                          title="Required By: this line's date (empty: the PO's Expected Delivery)"
+                          value={item.deliveryDate ? String(item.deliveryDate).slice(0, 10) : ""}
+                          min={new Date().toLocaleDateString("en-CA")}
+                          onChange={(e) => handleItemChange(index, "deliveryDate", e.target.value)}
+                          style={{ height: "1.5rem", fontSize: "0.7rem", minWidth: "120px" }}
+                        />
                       )}
                     </Td>
                     <Td py={1}>
@@ -1862,7 +1890,7 @@ export default function PurchaseOrderForm({ id: propId, isReadOnly, onClose, onS
         />
 
         {/* Add New Supplier Modal */}
-        <CustomSupplierModel
+        <SupplierFormModal
           isOpen={supplierModal.isOpen}
           onClose={supplierModal.onClose}
           onSuccess={handleNewSupplierSuccess}

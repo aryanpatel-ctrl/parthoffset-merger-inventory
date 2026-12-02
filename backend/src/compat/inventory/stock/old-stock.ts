@@ -1,5 +1,6 @@
 import { legacyId } from '../../compat-ids';
 import { OldPage } from '../../compat-shapes';
+import { USABLE_KINDS } from '../../../modules/stock/reservation.service';
 import { lotIdOf } from './lot-id';
 
 /**
@@ -23,8 +24,8 @@ export const round2 = (n: number) => Math.round((Number(n) || 0) * 100) / 100;
 export const round3 = (n: number) => Math.round((Number(n) || 0) * 1000) / 1000;
 const iso = (d: Date | string | null | undefined) => (d ? new Date(d).toISOString() : null);
 
-/** Storage locations whose unrestricted stock is usable (the platform's ReservationService.USABLE_KINDS) */
-export const USABLE_KINDS = ['store', 'production'];
+/** Storage locations whose unrestricted stock is usable: the platform's own list, never kept twice */
+export { USABLE_KINDS };
 
 /** A platform storage location kind as the current app's bin type (InventoryLocation.locationType) */
 export const LOCATION_TYPE_OF_KIND: Record<string, string> = { store: 'warehouse', quarantine: 'quarantine', production: 'production', scrap: 'scrap', transit: 'in_transit' };
@@ -49,7 +50,7 @@ export interface ViewLot {
   state: LotState; firstIn: Date | null; lastIn: Date | null; lastOut: Date | null; lastAt: Date | null; reserved: number; available: number;
 }
 
-export interface Holder { mrId: string; requisitionNo: string; reserved: number; lineId: string }
+export interface Holder { mrId: string; requisitionNo: string; reserved: number; lineId: string; jobCardId?: string | null; jobCardNo?: string | null }
 
 /** Which inventory a lot stands in: the production floor's, or the store's (quarantine included) */
 export const sectionOfLot = (l: { locationKind: string }) => (l.locationKind === 'production' ? 'floor' : 'store');
@@ -76,8 +77,9 @@ export const shareReservations = (lots: ViewLot[], reservedByKey: Map<string, nu
 };
 
 /** A storage location as the current app's bin (InventoryLocation) */
-export const oldLocation = (l: { id: string; code: string; name: string; kind: string; status: number; plantId: string; plantName: string | null; createdAt?: Date | null }) => ({
-  _id: L(l.id), id: L(l.id), locationCode: l.code, fullName: l.name, warehouse: l.plantName, zone: null, rack: null,
+export const oldLocation = (l: { id: string; code: string; name: string; kind: string; status: number; plantId: string; plantName: string | null; createdAt?: Date | null; path?: string }) => ({
+  // fullName, what every picker shows: its path in the racks and bins tree (Main store › Rack A › Bin 3; a top-level one: its name)
+  _id: L(l.id), id: L(l.id), locationCode: l.code, fullName: l.path ?? l.name, name: l.name, warehouse: l.plantName, zone: null, rack: null,
   locationType: LOCATION_TYPE_OF_KIND[l.kind] ?? l.kind, isActive: l.status === 1, status: l.status === 1 ? 1 : 0, plant: L(l.plantId),
   createdAt: iso(l.createdAt ?? null),
 });
@@ -85,7 +87,7 @@ export const oldLocation = (l: { id: string; code: string; name: string; kind: s
 /** The bin a stock row is populated with ({ _id, locationCode, fullName, warehouse }) */
 const binOf = (lot: ViewLot) => ({ _id: L(lot.storageLocationId), locationCode: lot.locationCode, fullName: lot.locationName, warehouse: lot.plantName, locationType: LOCATION_TYPE_OF_KIND[lot.locationKind] ?? lot.locationKind });
 
-const holderOut = (h: Holder) => ({ mrId: L(h.mrId), requisitionNo: h.requisitionNo, reserved: h.reserved, jobCardId: null, jobCardNo: null });
+const holderOut = (h: Holder) => ({ mrId: L(h.mrId), requisitionNo: h.requisitionNo, reserved: h.reserved, jobCardId: L(h.jobCardId), jobCardNo: h.jobCardNo ?? null });
 
 /** A lot as the current app's stock row (InventoryStock, with reservedQty / availableQty / itemTotal as its getAll adds them) */
 export const oldStockRow = (lot: ViewLot, extra: { itemTotal?: number; holders?: Holder[] } = {}) => ({
@@ -238,6 +240,8 @@ export const oldMovementType = (m: { movementType: string; quantity: number; sto
     case 'return_supplier': return 'return_to_supplier';
     case 'scrap': return 'scrap';
     case 'adjustment_in': case 'adjustment_out': return 'adjustment';
+    // ERPNext's Stock Reconciliation (a new valuation rate) and Stock Entry rows (package P4): adjustments to the current screens
+    case 'revaluation': case 'material_receipt': case 'material_issue': case 'repack_out': case 'repack_in': case 'repack_finished': return 'adjustment';
     // The count of a delivery bought by weight (catch weight): a count difference to the current screens
     case 'receipt_count_more': case 'receipt_count_less': return 'adjustment';
     // A job's material, seen from the free stock it leaves or comes back to (the current app: an issue, a return)
@@ -264,7 +268,10 @@ export const oldMovementType = (m: { movementType: string; quantity: number; sto
 
 /** A platform document type as the current app's ledger reference type (utils/stockMovement.js REFERENCE keys) */
 export const REFERENCE_TYPE: Record<string, string> = {
-  GRN: 'GRN', ADJ: 'StockAdjustment', PR: 'PurchaseReturn', AUD: 'InventoryAudit', MR: 'MaterialRequisition', MATDOC: 'MaterialDocument',
+  GRN: 'GRN', ADJ: 'StockAdjustment', STE: 'StockEntry', PR: 'PurchaseReturn', AUD: 'InventoryAudit', MR: 'MaterialRequisition', MATDOC: 'MaterialDocument',
+  MI: 'MaterialIssue', TRF: 'StockTransfer',
+  // Manufacturing's documents that post stock (the screens name each and open its page)
+  OPC: 'OperationCard', PRD: 'ProductionReceipt', JWC: 'JobWorkChallan', FQC: 'FgQualityCheck', SCS: 'ScrapSale', JC: 'WorkOrder', DSP: 'Dispatch', CRT: 'CustomerReturn', FGM: 'FgStockMove',
 };
 
 /** The current app's list page from rows already filtered and sorted (core/utils/pagination buildPaginationResponse) */

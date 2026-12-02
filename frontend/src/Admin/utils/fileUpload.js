@@ -1,4 +1,4 @@
-const serverUrl = import.meta.env.VITE_SERVER_URL;
+import apiClient from "../../api/client";
 
 export const fileUpload = async (file, folder) => {
   const formData = new FormData();
@@ -11,24 +11,13 @@ export const fileUpload = async (file, folder) => {
   formData.append("folderName", folder);
 
   try {
-    const response = await fetch(
-      // `${urlCreator(["custom-api", "file-upload"])}`,
-      `${serverUrl}/upload?folderName=${folder}`,
-      {
-        method: "POST",
-        headers: {
-          Authorization: `Bearer ${localStorage.getItem("admin_accessToken")}`,
-        },
-        body: formData,
-      }
-    );
-
-    const result = await response.json().catch(() => ({}));
+    // The API client: the app's host (a LAN address too), the sign-in, and a refusal in the server's own words
+    const result = await apiClient.upload(`/upload?folderName=${encodeURIComponent(folder)}`, formData);
 
     // Refused: the server's own words (owner 2026-11-11: "Error uploading file" said nothing, and the form went on as if
     // the file were there). Every caller catches this and shows its message
-    if (!response.ok || result.status === false || !Array.isArray(result.files) || !result.files.length) {
-      throw new Error(result.message || result.errors?.[0] || `Upload failed (${response.status})`);
+    if (!result || result.status === false || !Array.isArray(result.files) || !result.files.length) {
+      throw new Error(result?.message || result?.errors?.[0] || "Upload failed");
     }
 
     return result.files;

@@ -130,6 +130,8 @@ describe('machines become work centres (owner 2026-11-02)', () => {
     // Their operations guessed from their type, for the production head to check (M0b)
     expect(await n(`select 1 from machines where code = 'MCH-PRINT-1' and operation_kinds = '{printing}'`)).toBe(1);
     expect(await n(`select 1 from machines where code = 'MCH-CUT-1' and operation_kinds = '{sheeting,guillotine}'`)).toBe(1);
+    // A department no Department of the current app is called: no link, its name kept in the details (SCHEMA-09)
+    expect(await n(`select 1 from machines where code = 'MCH-PRINT-1' and department_id is null and extra_details->>'department' = 'Printing'`)).toBe(1);
     const summary = moved.plans.flatMap((p) => p.summary);
     expect(summary.some((l) => l.startsWith('Machines\' operations are guessed from their type'))).toBe(true);
     expect(summary.some((l) => l.startsWith('Machines with a figure that is not a number'))).toBe(true);
@@ -281,7 +283,7 @@ describe('data move: job workers among the vendors (rule suppliers.job_workers, 
     try {
       const roles = (await c.query(`select name, roles from suppliers where 'job_work' = any(roles) order by name`)).rows;
       expect(roles).toEqual([{ name: 'Max Foil Print', roles: ['tooling', 'job_work'] }, { name: 'Shreeji Corporation (Jobwork)', roles: ['tooling', 'job_work'] }]);
-      expect((await c.query(`select m.name, m.code, m.machine_type, m.outside, m.operation_kinds, s.name as worker from machines m join suppliers s on s.id = m.supplier_id`)).rows)
+      expect((await c.query(`select m.name, m.code, (select t.name from machine_types t where t.id = m.machine_type_id) as machine_type, m.outside, m.operation_kinds, s.name as worker from machines m join suppliers s on s.id = m.supplier_id`)).rows)
         .toEqual([{ name: 'Max Foil Print', code: 'JW-PARV0201', machine_type: 'Job Worker', outside: true, operation_kinds: ['foil'], worker: 'Max Foil Print' }]);
       expect((await c.query(`select l.name, l.code from storage_locations l where l.kind = 'vendor'`)).rows).toEqual([{ name: 'Max Foil Print (job work)', code: 'JW-PARV0201' }]);
     } finally { await c.end(); }

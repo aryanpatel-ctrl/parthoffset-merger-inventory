@@ -1,35 +1,21 @@
 import { useState } from "react";
 import { Helmet } from "react-helmet";
-import { Box, Button, HStack, Text } from "@chakra-ui/react";
+import { Box, Button, ButtonGroup, Flex, Text } from "@chakra-ui/react";
 import ListingLayout from "../../../Admin/layouts/ListingLayout";
 import { usePermission } from "../../../hooks/usePermission";
-import { formatDate, formatNumber } from "../../../shared/doc/format.js";
+import { formatDate, formatDateTime, formatNumber } from "../../../shared/doc/format.js";
+import { StatusBadge, StatusTabs, registryTabs } from "../components/JobSheetParts";
+import WorkOrderGantt from "../components/WorkOrderGantt";
 
-const serverUrl = import.meta.env.VITE_SERVER_URL;
-
-/** The tabs (owner 2026-11-17: what a Work Order needs, one per status, no status dropdown), in the order of the work */
-const TABS = {
-  all: { label: "All", color: "#275B9B", statuses: ["open", "not_started", "in_process", "stopped", "completed", "closed", "cancelled"] },
-  open: { label: "Open", color: "#EE9D01", statuses: ["open"] },
-  not_started: { label: "Submitted", color: "#3182CE", statuses: ["not_started"] },
-  in_process: { label: "In process", color: "#805AD5", statuses: ["in_process"] },
-  stopped: { label: "Stopped", color: "#E53E3E", statuses: ["stopped"] },
-  completed: { label: "Completed", color: "#1BC5BD", statuses: ["completed"] },
-  closed: { label: "Closed", color: "#4A5568", statuses: ["closed"] },
-  cancelled: { label: "Cancelled", color: "#A0AEC0", statuses: ["cancelled"] },
-};
-
-/** A job's status as the Job Sheet list shows its own: a solid badge in the status's colour */
-function StatusBadge({ status }) {
-  const t = TABS[status] ?? { label: status, color: "#718096" };
-  return (
-    <Box as="span" display="inline-block" bg={t.color} color="white" fontSize="xs" fontWeight="600" px={2.5} py={0.5} borderRadius="md" whiteSpace="nowrap" data-status={status}>
-      {t.label}
-    </Box>
-  );
-}
+/**
+ * The tabs (owner 2026-11-17: what a Work Order needs, one per status, no status dropdown), in the order of the work;
+ * each status in the words and colour of the Work Order page's pill (statusRegistry "job")
+ */
+const TABS = registryTabs("job", ["open", "not_started", "in_process", "stopped", "completed", "closed", "cancelled"]);
 /** Nothing is left to do on a completed, closed or cancelled job: its row is only viewed */
 const DONE = ["completed", "closed", "cancelled"];
+/** It ends after its delivery day (ERPNext: Planned End Date later than Expected Delivery Date) */
+const late = (r) => !!r.plannedEndDate && !!r.expectedDeliveryDate && String(r.plannedEndDate).slice(0, 10) > String(r.expectedDeliveryDate).slice(0, 10);
 
 /**
  * 1 Work Orders (owner 2026-11-17: the same list as Job Sheet Preparation): the search box, one tab per status, the table, and each row's Actions: View (the job, read only) and Edit (the job with its
@@ -40,12 +26,32 @@ export default function ProductionJobs() {
   const [query, setQuery] = useState("");
   const [filters, setFilters] = useState([{ columnName: "", searchType: "", searchValue: "" }]);
   const [tab, setTab] = useState("all");
+  // ERPNext's Work Order views: the list, or the Gantt of the open ones by their planned dates
+  const [view, setView] = useState("list");
+  const views = (
+    <ButtonGroup size="xs" isAttached variant="outline" data-testid="jobs-view">
+      <Button onClick={() => setView("list")} isActive={view === "list"}>List</Button>
+      <Button onClick={() => setView("gantt")} isActive={view === "gantt"}>Gantt</Button>
+    </ButtonGroup>
+  );
+
+  if (view === "gantt") {
+    return (
+      <>
+        <Helmet><title>Work Orders | Parthoffset</title></Helmet>
+        <Box px={{ base: 3, md: 5 }} py={4}>
+          <Box mb={3}>{views}</Box>
+          <WorkOrderGantt />
+        </Box>
+      </>
+    );
+  }
 
   return (
     <>
       <Helmet><title>Work Orders | Parthoffset</title></Helmet>
       <ListingLayout
-        url={`${serverUrl}/production-jobs`}
+        url="/production-jobs"
         viewurl="/manufacturing/jobs"
         updateurl="/manufacturing/jobs/edit"
         searchFields={["number"]}
@@ -63,20 +69,14 @@ export default function ProductionJobs() {
           { name: "Produced", value: "produced", sortValue: null, render: (r) => (r.produced ? formatNumber(r.produced) : "-") },
           { name: "Press", value: "press", render: (r) => r.press || "-" },
           { name: "Operation Cards", value: "steps", sortValue: null, render: (r) => (r.steps ? formatNumber(r.steps) : "-") },
-          { name: "Job Status", value: "jobStatus", sortValue: "status", render: (r) => <StatusBadge status={r.status} /> },
+          { name: "Job Status", value: "jobStatus", sortValue: "status", render: (r) => <StatusBadge tabs={TABS} status={r.status} /> },
+          // ERPNext's Work Order list: Planned Start Date, Planned End Date, Expected Delivery Date (orange when it ends late)
+          { name: "Planned Start Date", value: "plannedStartDate", render: (r) => (r.plannedStartDate ? formatDateTime(r.plannedStartDate) : "-") },
+          { name: "Planned End Date", value: "plannedEndDate", render: (r) => (r.plannedEndDate ? <Text as="span" color={late(r) ? "indicator.orange.fg" : undefined}>{formatDateTime(r.plannedEndDate)}</Text> : "-") },
+          { name: "Expected Delivery Date", value: "expectedDeliveryDate", sortValue: null, render: (r) => (r.expectedDeliveryDate ? formatDate(r.expectedDeliveryDate) : "-") },
           { name: "Made", value: "createdAt", render: (r) => (r.createdAt ? formatDate(r.createdAt) : "-") },
         ]}
-        extraButtons={
-          <HStack spacing={0} bg="gray.50" p="2px" borderRadius="md" border="1px solid" borderColor="#4C585B" data-testid="jobs-tabs">
-            {Object.entries(TABS).map(([key, t]) => (
-              <Button key={key} size="xs" variant="ghost" borderRadius="sm" bg={tab === key ? t.color : "transparent"} color={tab === key ? "white" : t.color}
-                boxShadow={tab === key ? "xs" : "none"} onClick={() => setTab(key)} _hover={{ bg: tab === key ? t.color : "gray.100" }}
-                fontWeight="700" px={2.5} h="22px" fontSize="11px" aria-pressed={tab === key}>
-                {t.label}
-              </Button>
-            ))}
-          </HStack>
-        }
+        extraButtons={<Flex gap={2} align="center" wrap="wrap"><StatusTabs tabs={TABS} tab={tab} onTab={setTab} testId="jobs-tabs" />{views}</Flex>}
         createPermission={false}
         updatePermission={hasPermission("jobcardgenerate_update")}
         deletePermission={false}

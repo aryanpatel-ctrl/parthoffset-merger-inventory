@@ -103,7 +103,7 @@ export class InkCalculatorService {
   private async uncoatedOf(ctx: Ctx, paperItemId: string | null | undefined): Promise<boolean | null> {
     if (!paperItemId) return null;
     const [r] = (await ctx.tx.execute<{ uncoated: boolean | null }>(sql`
-      select pt.uncoated from items i join paper_types pt on pt.id = (i.attributes->>'paperTypeId')::uuid where i.id = ${paperItemId}`)).rows;
+      select pt.uncoated from items i join paper_types pt on pt.id = i.paper_type_id where i.id = ${paperItemId}`)).rows;
     return r ? !!r.uncoated : null;
   }
 

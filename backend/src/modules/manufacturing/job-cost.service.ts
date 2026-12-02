@@ -2,8 +2,8 @@ import { Injectable } from '@nestjs/common';
 import { and, eq, inArray, isNull, sql } from 'drizzle-orm';
 import type { Ctx } from '../../db/db.service';
 import { items, jobCardSubmissions, PlannedCost } from '../../db/schema';
-import { OPERATION_KINDS, OperationKind } from '../masters/domain/operations';
 import { ItemsService } from '../masters/items.service';
+import { MACHINE_RATE } from './machine-rate';
 import { OperationTypesService } from '../masters/operation-types.service';
 import { JobCardService } from '../production/job-card.service';
 
@@ -11,7 +11,7 @@ const q2 = (n: number) => Math.round(n * 100) / 100;
 const q3 = (n: number) => Math.round(n * 1000) / 1000;
 const q4 = (n: number) => Math.round(n * 10000) / 10000;
 /** A machine's rate an hour with its crew: the machine's cost and each crew member's labour (as F5's operating cost) */
-const RATE = sql`(coalesce(m.cost_per_hour, 0) + coalesce(m.labour_rate_per_hour, 0) * greatest(coalesce(m.crew_size, 1), 1))`;
+const RATE = MACHINE_RATE;
 
 /**
  * A job's cost (backend/docs/manufacturing-erp-flow.md F10; ERPNext: the Work Order's costing, planned and actual).

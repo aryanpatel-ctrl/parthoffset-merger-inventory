@@ -15,16 +15,24 @@ export const openPeriodFrom = (today: string, monthsBack: number): string => {
   return new Date(Date.UTC(y, m - 1 - monthsBack, 1)).toISOString().slice(0, 10);
 };
 
-/** The first day after a closed month (YYYY-MM): the first day stock may be posted on once it is closed */
-export const firstDayAfter = (month: string): string => {
-  const [y, m] = month.split('-').map(Number);
-  return new Date(Date.UTC(y, m, 1)).toISOString().slice(0, 10);
+const dayShift = (day: string, days: number): string => new Date(Date.parse(`${day}T00:00:00Z`) + days * 86_400_000).toISOString().slice(0, 10);
+
+/**
+ * ERPNext's Stock Settings: the first day not frozen, from Stock Frozen Up To (that day and before are frozen) and Freeze
+ * Stocks Older Than (Days) (a date that many days old or older is frozen; 0: none); null: nothing is frozen
+ */
+export const frozenFrom = (today: string, upto: string | null, days: number): { openFrom: string | null } => {
+  const afterUpto = upto ? dayShift(upto, 1) : null;
+  const byDays = days > 0 ? dayShift(today, -days + 1) : null;
+  const openFrom = afterUpto && byDays ? (afterUpto > byDays ? afterUpto : byDays) : afterUpto ?? byDays;
+  return { openFrom };
 };
 
-/** The month before one (YYYY-MM) */
-export const monthBefore = (month: string): string => {
-  const [y, m] = month.split('-').map(Number);
-  return new Date(Date.UTC(y, m - 2, 1)).toISOString().slice(0, 7);
+/** Why a posting date is frozen, in ERPNext's words (null: it is not) */
+export const frozenWhy = (date: string, f: { upto: string | null; days: number; today: string }): string | null => {
+  if (f.upto && date <= f.upto) return `Stock transactions on or before ${f.upto} are frozen (Stock Frozen Up To)`;
+  if (f.days > 0 && dayShift(date, f.days) <= f.today) return `Stock transactions ${f.days} days old or older are frozen (Freeze Stocks Older Than ${f.days} days)`;
+  return null;
 };
 
 /** The posting date (today when none) and the moment the movement takes in the ledger; `openFrom`: the open periods' first day */

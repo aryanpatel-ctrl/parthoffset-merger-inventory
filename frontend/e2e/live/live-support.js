@@ -9,7 +9,7 @@ import { request, expect } from "@playwright/test";
 export const LIVE = {
   api: (process.env.LIVE_API || "http://localhost:4604/compat/admin").replace(/\/$/, ""),
   web: (process.env.LIVE_WEB || "http://localhost:3604").replace(/\/$/, ""),
-  user: process.env.LIVE_USER || "claude.test",
+  user: process.env.LIVE_USER || "aryan.patel",
   password: process.env.LIVE_PASSWORD || "",
   count: Number(process.env.LIVE_COUNT || 20),
 };

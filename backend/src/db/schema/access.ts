@@ -1,5 +1,5 @@
 import { sql } from 'drizzle-orm';
-import { foreignKey, index, integer, jsonb, numeric, pgTable, text, timestamp, uniqueIndex, uuid } from 'drizzle-orm/pg-core';
+import { check, foreignKey, index, integer, jsonb, numeric, pgTable, text, timestamp, unique, uniqueIndex, uuid } from 'drizzle-orm/pg-core';
 import { roles, tenants, users } from './core';
 import { documents } from './documents';
 import { companies, plants } from './org';
@@ -72,7 +72,9 @@ export const approvalRequests = pgTable('approval_requests', {
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
   decidedAt: timestamp('decided_at', { withTimezone: true }),
 }, (t) => [
+  unique('approval_requests_tenant_id').on(t.tenantId, t.id),
   index('approval_requests_pending').on(t.tenantId, t.status),
+  check('approval_requests_status', sql`${t.status} in ('pending', 'approved', 'rejected', 'withdrawn')`),
   // One approval running per document at a time
   uniqueIndex('approval_requests_one_pending').on(t.docId).where(sql`${t.status} = 'pending'`),
   foreignKey({ name: 'approval_requests_doc_fk', columns: [t.tenantId, t.docId], foreignColumns: [documents.tenantId, documents.id] }),
@@ -82,11 +84,15 @@ export const approvalRequests = pgTable('approval_requests', {
 export const approvalDecisions = pgTable('approval_decisions', {
   id: uuid('id').primaryKey().defaultRandom(),
   tenantId: uuid('tenant_id').notNull().references(() => tenants.id),
-  requestId: uuid('request_id').notNull().references(() => approvalRequests.id),
+  requestId: uuid('request_id').notNull(),
   step: integer('step').notNull(),
   // approve / reject
   decision: text('decision').notNull(),
   comment: text('comment'),
   userId: uuid('user_id').notNull(),
   at: timestamp('at', { withTimezone: true }).notNull().defaultNow(),
-}, (t) => [index('approval_decisions_request').on(t.tenantId, t.requestId)]);
+}, (t) => [
+  index('approval_decisions_request').on(t.tenantId, t.requestId),
+  // Tenant-safe (a foreign key check skips row-level security): the request is the same company's
+  foreignKey({ name: 'approval_decisions_request_fk', columns: [t.tenantId, t.requestId], foreignColumns: [approvalRequests.tenantId, approvalRequests.id] }),
+]);

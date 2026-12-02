@@ -4,7 +4,8 @@ import { and, eq, inArray, sql } from 'drizzle-orm';
 import type { AnyPgColumn, PgTable } from 'drizzle-orm/pg-core';
 import { Principal } from '../../../core/authz/authz';
 import { Ctx, DbService } from '../../../db/db.service';
-import { categories, clientAddresses, clients, departments, machines, orderModes, paperTypes, processOptions, products, suppliers, tools, users } from '../../../db/schema';
+import { addresses, categories, clients, departments, holidayLists, machines,orderModes, ordersReceived, paperTypes, paymentTermsTemplates, priceLists, processOptions, products, suppliers, tools, users } from '../../../db/schema';
+import { clientAddressesOf } from '../../../modules/masters/address-views';
 import { Auth, RequirePermission } from '../../../modules/auth/auth.guard';
 import { CategoriesService } from '../../../modules/masters/categories.service';
 import { ClientsService } from '../../../modules/masters/clients.service';
@@ -13,6 +14,7 @@ import { OrderModesService } from '../../../modules/masters/order-modes.service'
 import { PaperTypesService } from '../../../modules/masters/paper-types.service';
 import { ProcessOptionsService, ProcessOptionKind } from '../../../modules/masters/process-options.service';
 import { ProductsService } from '../../../modules/masters/products.service';
+import { optionIdByName } from '../../../modules/masters/process-option-views';
 import { ToolsService } from '../../../modules/masters/tools.service';
 import { platformId, platformIds } from '../../compat-ids';
 import { CompatController, CompatError, oldOk } from '../../compat-http';
@@ -21,9 +23,11 @@ import { platformListStatus } from '../../admin/admin-shapes';
 import { pickerList } from '../../inventory/masters/pick';
 import { readAs, runAs } from '../orders-shared';
 import {
-  addressesIn, dropdownStatus, idsIn, linkedId, machineInput, oldCategory, oldClient, oldClientRow, oldHistoryRow, oldMachine, oldOption, oldOrderMode,
-  oldPaperType, oldProduct, oldTool, paperTypeInput, productInput, reasonOf, sendsAddresses, statusSent, TOOL_OF_PATH, toolInput, ToolPath, withoutPrefix, clientInput,
+  addressesIn, CodePrefixes, dropdownStatus, idsIn, linkedId, machineInput, oldCategory, oldClient, oldClientRow, oldHistoryRow, oldMachine, oldOption, oldOrderMode,
+  oldPaperType, oldProduct, oldTool, paperTypeInput, productInput, reasonOf, sendsAddresses, statusSent, TOOL_OF_PATH, toolInput, ToolPath, withoutPrefix, withPrefix, clientInput,
 } from './master-shapes';
+import { SettingsService } from '../../../core/settings/settings.service';
+import { abbreviation, CATEGORY_CODE_PREFIX, categoryCodeFromName, PAPER_TYPE_CODE_PREFIX } from '../../../modules/masters/domain/categories';
 
 type Row = Record<string, unknown>;
 type WithId = PgTable & { id: AnyPgColumn };
@@ -50,16 +54,22 @@ interface MasterSpec {
   list: (svc: any, ctx: Ctx, q: Row) => Promise<OldPage<Row>>; // eslint-disable-line @typescript-eslint/no-explicit-any
   rows?: (ctx: Ctx, rows: Row[], dropdown: boolean) => Promise<Row[]>;
   get: (svc: any, ctx: Ctx, id: string) => Promise<Row>; // eslint-disable-line @typescript-eslint/no-explicit-any
-  create: (svc: any, ctx: Ctx, body: Row) => Promise<{ id: string }>; // eslint-disable-line @typescript-eslint/no-explicit-any
-  update: (svc: any, ctx: Ctx, id: string, body: Row, reason: string | undefined) => Promise<unknown>; // eslint-disable-line @typescript-eslint/no-explicit-any
+  create: (svc: any, ctx: Ctx, body: Row, prefixes: CodePrefixes) => Promise<{ id: string }>; // eslint-disable-line @typescript-eslint/no-explicit-any
+  update: (svc: any, ctx: Ctx, id: string, body: Row, reason: string | undefined, prefixes: CodePrefixes) => Promise<unknown>; // eslint-disable-line @typescript-eslint/no-explicit-any
   setStatus: (svc: any, ctx: Ctx, id: string, status: number, reason: string | undefined) => Promise<unknown>; // eslint-disable-line @typescript-eslint/no-explicit-any
-  shape: (row: Row, dropdown: boolean) => Row;
+  /** prefixes: the category and paper type code prefixes the screens show (settings) */
+  shape: (row: Row, dropdown: boolean, prefixes: CodePrefixes) => Row;
   /**
    * The fields a holder of the pick right only gets on the list (the app shell's preload, lead decision 2026-11-01):
    * what its consumers read (MasterDataContext keeps _id, name / productName / clientName, the codes, client,
    * category, paperType and status of each row; the Order Received list reads a category's allowedPaperTypes)
    */
   pick: string[];
+  /**
+   * ?status=all is every row, active and inactive (no list screen reads this master with the Active tab's 'all'):
+   * the forms naming what a document already chose read the options this way. A picker still gets the active ones
+   */
+  allMeansAll?: boolean;
 }
 
 const keep = (fields: string[]) => (row: Row): Row => Object.fromEntries(['_id', 'id', ...fields, 'status'].filter((f) => f in row).map((f) => [f, row[f]]));
@@ -71,9 +81,11 @@ const masterController = (spec: MasterSpec): Type => {
   @CompatController(spec.path)
   class CompatMasterController {
     private readonly svc: unknown;
+    private readonly settings: SettingsService;
 
     constructor(private readonly db: DbService, moduleRef: ModuleRef) {
       this.svc = moduleRef.get(spec.service, { strict: false });
+      this.settings = moduleRef.get(SettingsService, { strict: false });
     }
 
     private async page(ctx: Ctx, query: Row, status: string, dropdown: boolean) {
@@ -82,7 +94,8 @@ const masterController = (spec: MasterSpec): Type => {
       const asked = dropdown ? { page: query.page ?? 1, limit: query.limit ?? DROPDOWN_MAX } : query;
       const got = await collectPages<Row>(asked, (page, limit) => spec.list(this.svc, ctx, { ...extra, q: q.search || undefined, status, page: String(page), limit: String(limit) }));
       const rows = spec.rows ? await spec.rows(ctx, got.data, dropdown) : got.data;
-      return { ...got, data: rows.map((r) => spec.shape(r, dropdown)) };
+      const prefixes = await codePrefixesOf(this.settings, ctx);
+      return { ...got, data: rows.map((r) => spec.shape(r, dropdown, prefixes)) };
     }
 
     /**
@@ -93,7 +106,8 @@ const masterController = (spec: MasterSpec): Type => {
     @RequirePermission([`${spec.right}_read`, `${spec.right}_pick`])
     async list(@Auth() who: Principal, @Query() query: Row) {
       const ask = pickerList(who, `${spec.right}_read`, query);
-      const status = platformListStatus(ask.query.status);
+      const every = spec.allMeansAll && ask.full && String(query.status ?? '').trim().toLowerCase() === 'all';
+      const status = every ? 'all' : platformListStatus(ask.query.status);
       const page = status === null
         ? { data: [], pagination: { total: 0, page: 1, limit: Number(query.limit) || 10, totalPages: 0, hasNextPage: false, hasPrevPage: false } }
         : await readAs(this.db, who, (ctx) => this.page(ctx, ask.query, status, !ask.full));
@@ -110,7 +124,7 @@ const masterController = (spec: MasterSpec): Type => {
     @Get(':id')
     @RequirePermission(`${spec.right}_read`)
     async get(@Auth() who: Principal, @Param('id') id: string) {
-      const doc = await readAs(this.db, who, async (ctx) => spec.shape(await spec.get(this.svc, ctx, await platformId(ctx.tx, spec.table, id, `${spec.one} not found`)), false));
+      const doc = await readAs(this.db, who, async (ctx) => spec.shape(await spec.get(this.svc, ctx, await platformId(ctx.tx, spec.table, id, `${spec.one} not found`)), false, await codePrefixesOf(this.settings, ctx)));
       return oldOk(`${spec.one} fetched successfully`, mongoIds(doc));
     }
 
@@ -118,9 +132,10 @@ const masterController = (spec: MasterSpec): Type => {
     @RequirePermission(`${spec.right}_create`)
     async create(@Auth() who: Principal, @Body() body: Row) {
       const doc = await runAs(this.db, who, async (ctx) => {
-        const made = await spec.create(this.svc, ctx, body || {});
+        const prefixes = await codePrefixesOf(this.settings, ctx);
+        const made = await spec.create(this.svc, ctx, body || {}, prefixes);
         // The current create always saves an active record, whatever status is sent
-        return spec.shape(await spec.get(this.svc, ctx, made.id), false);
+        return spec.shape(await spec.get(this.svc, ctx, made.id), false, prefixes);
       });
       return oldOk(`${spec.one} created successfully`, mongoIds(doc));
     }
@@ -132,13 +147,14 @@ const masterController = (spec: MasterSpec): Type => {
       const doc = await runAs(this.db, who, async (ctx) => {
         const uuid = await platformId(ctx.tx, spec.table, id, `${spec.one} not found`);
         const reason = reasonOf(b);
-        if (fieldsOf(b).length) await spec.update(this.svc, ctx, uuid, b, reason);
+        const prefixes = await codePrefixesOf(this.settings, ctx);
+        if (fieldsOf(b).length) await spec.update(this.svc, ctx, uuid, b, reason, prefixes);
         const status = statusSent(b);
         if (status !== undefined && Number((await spec.get(this.svc, ctx, uuid)).status) !== status) {
           // The current screens deactivate without a reason: the change document says where it was done
           await spec.setStatus(this.svc, ctx, uuid, status, reason ?? (status === 0 ? DEACTIVATED : undefined));
         }
-        return spec.shape(await spec.get(this.svc, ctx, uuid), false);
+        return spec.shape(await spec.get(this.svc, ctx, uuid), false, prefixes);
       });
       return oldOk(statusSent(b) === 0 && !fieldsOf(b).length ? `${spec.one} deleted successfully` : `${spec.one} updated successfully`, mongoIds(doc));
     }
@@ -147,6 +163,12 @@ const masterController = (spec: MasterSpec): Type => {
   return CompatMasterController;
 };
 
+/** The category and paper type code prefixes the screens show (settings; PARC- / PARPT- unless set) */
+const codePrefixesOf = async (settings: SettingsService, ctx: Ctx): Promise<CodePrefixes> => ({
+  category: (await settings.get<string>(ctx, CATEGORY_CODE_PREFIX)).value,
+  paperType: (await settings.get<string>(ctx, PAPER_TYPE_CODE_PREFIX)).value,
+});
+
 /** Ids the screens send for one table, read as the platform's (none: undefined; an unknown one: the current 404) */
 const idsFor = async (ctx: Ctx, table: WithId, values: unknown[], notFound: string) => platformIds(ctx.tx, table, values.filter((v) => v !== null && v !== undefined && v !== ''), notFound);
 
@@ -154,15 +176,15 @@ const PAPER_TYPE: MasterSpec = {
   path: 'paper-type', right: 'paperType', one: 'Paper type', many: 'Paper types', table: paperTypes, service: PaperTypesService,
   pick: ['name', 'code', 'allowsBinding', 'uncoated'],
   list: (s, ctx, q) => s.list(ctx, q), get: (s, ctx, id) => s.get(ctx, id),
-  create: (s, ctx, b) => s.create(ctx, paperTypeInput(b)),
-  update: (s, ctx, id, b, reason) => s.update(ctx, id, { ...paperTypeInput(b), reason }),
+  create: (s, ctx, b, p) => s.create(ctx, paperTypeInput(b, p)),
+  update: (s, ctx, id, b, reason, p) => s.update(ctx, id, { ...paperTypeInput(b, p), reason }),
   setStatus: (s, ctx, id, st, reason) => s.setStatus(ctx, id, st, reason),
-  shape: (r) => oldPaperType(r),
+  shape: (r, _dropdown, p) => oldPaperType(r, p),
 };
 
-const categoryInput = async (ctx: Ctx, b: Row) => ({
+const categoryInput = async (ctx: Ctx, b: Row, p: CodePrefixes) => ({
   ...(b.name !== undefined ? { name: b.name as string } : {}),
-  ...(b.code !== undefined && withoutPrefix('PARC-', b.code) ? { code: withoutPrefix('PARC-', b.code) } : {}),
+  ...(b.code !== undefined && withoutPrefix(p.category, b.code) ? { code: withoutPrefix(p.category, b.code) } : {}),
   ...(b.sizeDimensions !== undefined ? { sizeDimensions: Number(b.sizeDimensions) } : {}),
   ...(b.processForm !== undefined ? { processForm: String(b.processForm) } : {}),
   ...(b.allowedPaperTypes !== undefined ? { paperTypeIds: await idsFor(ctx, paperTypes, idsIn(b.allowedPaperTypes), 'Paper type not found') } : {}),
@@ -171,13 +193,18 @@ const CATEGORY: MasterSpec = {
   path: 'category', right: 'category', one: 'Category', many: 'Categories', table: categories, service: CategoriesService,
   pick: ['name', 'code', 'allowedPaperTypes', 'sizeDimensions', 'processForm'],
   list: (s, ctx, q) => s.list(ctx, q),
-  // The list rows name their paper types by id: each category read for its paper types (the screens' pages are small)
-  rows: async (ctx, rows) => rows,
+  // The list's Used In Orders: the orders of each category on the page, in one count (not for a dropdown)
+  rows: async (ctx, rows, dropdown) => {
+    if (dropdown || !rows.length) return rows;
+    const counts = await ctx.tx.select({ categoryId: ordersReceived.categoryId, n: sql<number>`count(*)::int` }).from(ordersReceived)
+      .where(inArray(ordersReceived.categoryId, rows.map((r) => r.id as string))).groupBy(ordersReceived.categoryId);
+    return rows.map((r) => ({ ...r, usedInOrders: counts.find((c) => c.categoryId === r.id)?.n ?? 0 }));
+  },
   get: (s, ctx, id) => s.get(ctx, id),
-  create: async (s, ctx, b) => s.create(ctx, await categoryInput(ctx, b)),
-  update: async (s, ctx, id, b, reason) => s.update(ctx, id, { ...(await categoryInput(ctx, b)), reason }),
+  create: async (s, ctx, b, p) => s.create(ctx, await categoryInput(ctx, b, p)),
+  update: async (s, ctx, id, b, reason, p) => s.update(ctx, id, { ...(await categoryInput(ctx, b, p)), reason }),
   setStatus: (s, ctx, id, st, reason) => s.setStatus(ctx, id, st, reason),
-  shape: (r, dropdown) => oldCategory(r, { populated: !dropdown }),
+  shape: (r, dropdown, p) => oldCategory(r, { populated: !dropdown, prefixes: p }),
 };
 
 const ORDER_MODE: MasterSpec = {
@@ -205,6 +232,12 @@ const machineDepartment = async (ctx: Ctx, b: Row) => {
   return { departmentId: d.id };
 };
 
+/** A machine's own Holiday List (ERPNext: Workstation › Holiday List; 0234) as the form sends it: its id, or none ("") */
+const machineHolidayList = async (ctx: Ctx, b: Row) => {
+  if (b.holidayListId === undefined) return {};
+  return { holidayListId: b.holidayListId ? await platformId(ctx.tx, holidayLists, b.holidayListId, 'Holiday List not found') : null };
+};
+
 /** What an option's form sends beyond its name: a coating's plate, a lamination's role, the categories it is for */
 const optionExtras = async (ctx: Ctx, kind: string, b: Row) => ({
   ...(kind === 'coating' && b.needsPlate !== undefined ? { needsPlate: b.needsPlate === true || b.needsPlate === 'true' } : {}),
@@ -215,6 +248,8 @@ const option = (kind: ProcessOptionKind, one: string, many: string, path: string
   path, right: kind, one, many, table: processOptions, service: ProcessOptionsService,
   // The order form's preload (pick right only): what it offers each option for, and a lamination's role
   pick: ['name', 'role', 'categoryIds', 'needsPlate'],
+  // Only Process Options lists them (its own tabs): the Job Sheet and Job Card name an option chosen before it was made inactive
+  allMeansAll: true,
   list: (s, ctx, q) => s.list(ctx, { ...q, kind }),
   get: async (s, ctx, id) => {
     const o = await s.get(ctx, id);
@@ -230,8 +265,9 @@ const option = (kind: ProcessOptionKind, one: string, many: string, path: string
 /** A client's addresses (the list rows carry their office and factory, as the current list and dropdown) */
 const clientRows = async (ctx: Ctx, rows: Row[]) => {
   if (!rows.length) return rows;
-  const list = await ctx.tx.select().from(clientAddresses).where(inArray(clientAddresses.clientId, rows.map((r) => r.id as string)));
-  return rows.map((r) => ({ ...r, addresses: list.filter((a) => a.clientId === r.id).sort((a, b) => a.position - b.position) }));
+  // Its active addresses (Address with its Links, 0217), in its order
+  const list = await clientAddressesOf(ctx, rows.map((r) => r.id as string), { activeOnly: true });
+  return rows.map((r) => ({ ...r, addresses: list.filter((a) => a.clientId === r.id) }));
 };
 const clientBody = async (ctx: Ctx, s: ClientsService, b: Row, beforeId?: string) => {
   const input: Row = clientInput(b);
@@ -242,11 +278,15 @@ const clientBody = async (ctx: Ctx, s: ClientsService, b: Row, beforeId?: string
     const units: (string | null)[] = [];
     for (const u of Array.isArray(b.factoryUnits) ? (b.factoryUnits as Row[]) : []) {
       const ref = linkedId(u?._id);
-      units.push(ref ? await platformId(ctx.tx, clientAddresses, ref).catch(() => null) : null);
+      units.push(ref ? await platformId(ctx.tx, addresses, ref).catch(() => null) : null);
     }
     const doc = before ? { ...oldClient(before as unknown as Row), ...b } : b;
     input.addresses = addressesIn(doc, { office, factory: factories[0]?.id ?? null, units });
   }
+  // Its payment terms by the id the screens keep (Master › Payment Terms)
+  if (typeof input.paymentTermsTemplateId === 'string') input.paymentTermsTemplateId = await platformId(ctx.tx, paymentTermsTemplates, input.paymentTermsTemplateId, 'Payment Terms Template not found (removed in the meantime?). Reload the page.');
+  // Its default Price List by the id the screens keep (Master › Price List)
+  if (typeof input.defaultPriceListId === 'string') input.defaultPriceListId = await platformId(ctx.tx, priceLists, input.defaultPriceListId, 'Price list not found (removed in the meantime?). Reload the page.');
   return input;
 };
 const CLIENT: MasterSpec = {
@@ -267,6 +307,8 @@ const productBody = async (ctx: Ctx, b: Row, creating: boolean) => {
   if (linkedId(b.client)) input.clientId = await platformId(ctx.tx, clients, linkedId(b.client), 'Client not found');
   if (typeof input.gsm === 'string') input.gsm = Number(input.gsm);
   if (typeof input.rate === 'string') input.rate = Number(input.rate);
+  // Its box style by name, as the form keeps it: the platform keeps the option
+  if (b.boxStyle !== undefined) input.boxStyleId = b.boxStyle === '' || b.boxStyle === null ? null : await optionIdByName(ctx, 'box_style', String(b.boxStyle));
   return input;
 };
 const productFilters = async (ctx: Ctx, query: Row) => {
@@ -284,9 +326,9 @@ const PRODUCT: MasterSpec = {
   extra: productFilters,
   list: (s, ctx, q) => s.list(ctx, q), get: (s, ctx, id) => s.get(ctx, id),
   create: async (s, ctx, b) => s.create(ctx, await productBody(ctx, b, true)),
-  update: async (s, ctx, id, b) => s.update(ctx, id, await productBody(ctx, b, false)),
+  update: async (s, ctx, id, b, reason) => s.update(ctx, id, { ...(await productBody(ctx, b, false)), reason }),
   setStatus: (s, ctx, id, st, reason) => s.setStatus(ctx, id, st, reason),
-  shape: (r, dropdown) => oldProduct(r, { populated: !dropdown }),
+  shape: (r, dropdown, p) => oldProduct(r, { populated: !dropdown, prefixes: p }),
 };
 
 const MACHINE: MasterSpec = {
@@ -296,8 +338,8 @@ const MACHINE: MasterSpec = {
   list: (s, ctx, q) => s.list(ctx, q), get: (s, ctx, id) => s.get(ctx, id),
   // A press at a job worker is chosen on the Job Sheet too; the others list real machines only
   extra: async (_ctx, query) => (query.withOutside ? {} : { realOnly: true }),
-  create: async (s, ctx, b) => s.create(ctx, { ...machineInput(b), ...(await machineDepartment(ctx, b)) }),
-  update: async (s, ctx, id, b, reason) => s.update(ctx, id, { ...machineInput(b), ...(await machineDepartment(ctx, b)), reason }),
+  create: async (s, ctx, b) => s.create(ctx, { ...machineInput(b), ...(await machineDepartment(ctx, b)), ...(await machineHolidayList(ctx, b)) }),
+  update: async (s, ctx, id, b, reason) => s.update(ctx, id, { ...machineInput(b), ...(await machineDepartment(ctx, b)), ...(await machineHolidayList(ctx, b)), reason }),
   setStatus: (s, ctx, id, st, reason) => s.setStatus(ctx, id, st, reason),
   shape: (r) => oldMachine(r),
 };
@@ -331,7 +373,7 @@ const tool = (path: ToolPath, right: string, one: string, many: string): MasterS
       return (await toolRows(ctx, [t]))[0];
     },
     create: async (s, ctx, b) => s.create(ctx, { kind, ...(await toolBody(ctx, kind, b)) }),
-    update: async (s, ctx, id, b) => s.update(ctx, id, await toolBody(ctx, kind, b)),
+    update: async (s, ctx, id, b, reason) => s.update(ctx, id, { ...(await toolBody(ctx, kind, b)), reason }),
     setStatus: (s, ctx, id, st, reason) => s.setStatus(ctx, id, st, reason),
     shape: (r) => oldTool(r),
   };
@@ -348,6 +390,8 @@ const SPECS = [
   option('box_style', 'Box style', 'Box styles', 'box-style'), option('nvz', 'NVZ area', 'NVZ areas', 'nvz-area'),
   // A label SOB's type (Normal / Sticker: was a list in the form)
   option('label_type', 'Label type', 'Label types', 'label-type'),
+  // The checks a design is checked against before it goes out (ArtWork › Prepress: were a list in the code)
+  option('prepress_check', 'Prepress check', 'Prepress checks', 'prepress-check'),
   tool('offset-die', 'offsetDie', 'Offset die', 'Offset dies'), tool('emboss-block', 'embossBlock', 'Emboss Block', 'Emboss Blocks'), tool('foils-block', 'foilsBlock', 'Foils Block', 'Foils Blocks'),
 ];
 
@@ -362,6 +406,7 @@ export class CompatMasterExtrasController {
     private readonly categoriesSvc: CategoriesService,
     private readonly clientsSvc: ClientsService,
     private readonly productsSvc: ProductsService,
+    private readonly settings: SettingsService,
   ) {}
 
   // The Process Master's routes: compat-process-master.controller.ts (owner 2026-11-19: one Process Master)
@@ -370,8 +415,39 @@ export class CompatMasterExtrasController {
   @RequirePermission('category_read')
   async allCategories(@Auth() who: Principal, @Query() query: Row) {
     const status = platformListStatus(query.status) ?? '0';
-    const page = await readAs(this.db, who, (ctx) => collectPages<Row>({ page: 1, limit: query.limit ?? DROPDOWN_MAX }, (p, limit) => this.categoriesSvc.list(ctx, { status, page: String(p), limit: String(limit) }) as Promise<OldPage<Row>>));
-    return oldOk('Categories fetched successfully', mongoIds(page.data.map((c) => oldCategory(c))));
+    const { page, prefixes } = await readAs(this.db, who, async (ctx) => ({
+      page: await collectPages<Row>({ page: 1, limit: query.limit ?? DROPDOWN_MAX }, (p, limit) => this.categoriesSvc.list(ctx, { status, page: String(p), limit: String(limit) }) as Promise<OldPage<Row>>),
+      prefixes: await codePrefixesOf(this.settings, ctx),
+    }));
+    return oldOk('Categories fetched successfully', mongoIds(page.data.map((c) => oldCategory(c, { prefixes }))));
+  }
+
+  /**
+   * ?name=: the code a new category of that name gets, as the screens show it (its prefix), the bare code, and the
+   * category already using that code; code '' when the name gives none (then one must be typed)
+   */
+  @Get('category/next-code')
+  @RequirePermission('category_create')
+  async nextCategoryCode(@Auth() who: Principal, @Query() query: Row) {
+    const data = await readAs(this.db, who, async (ctx) => {
+      const derived = categoryCodeFromName(String(query.name ?? ''));
+      const prefix = (await codePrefixesOf(this.settings, ctx)).category;
+      const [used] = derived ? await ctx.tx.select({ name: categories.name }).from(categories).where(eq(categories.code, derived)).limit(1) : [];
+      return { code: derived ? withPrefix(prefix, derived) : '', bare: derived ?? '', abbreviation: abbreviation(String(query.name ?? '')), prefix, usedBy: used?.name ?? null };
+    });
+    return oldOk('Next category code generated successfully', data);
+  }
+
+  /** ?name=: the code a new paper type of that name gets, as the screens show it (its prefix) */
+  @Get('paper-type/next-code')
+  @RequirePermission(['paperType_create', 'paperType_update'])
+  async nextPaperTypeCode(@Auth() who: Principal, @Query() query: Row) {
+    const data = await readAs(this.db, who, async (ctx) => {
+      const bare = abbreviation(String(query.name ?? ''));
+      const prefix = (await codePrefixesOf(this.settings, ctx)).paperType;
+      return { code: bare ? withPrefix(prefix, bare) : '', bare, abbreviation: bare, prefix };
+    });
+    return oldOk('Next paper type code generated successfully', data);
   }
 
   @Get('client/next-code')

@@ -298,7 +298,7 @@ describe('Pending Qty', () => {
     expect(await ids('?q=lbl-9')).toEqual([c.order.number]);
     expect(await ids('?search=glycomet')).toEqual([d.order.number]);
     const paged = await pendingRows('?limit=2&page=2');
-    expect(paged.pagination).toEqual({ total: 4, page: 2, limit: 2, totalPages: 2 });
+    expect(paged.pagination).toEqual({ total: 4, page: 2, limit: 2, totalPages: 2, hasNextPage: false, hasPrevPage: true });
     expect(paged.data).toHaveLength(2);
     // Any of the current app's rights reads it, for the plants they hold it at
     expect(await ids('', 'designer')).toEqual([a, b, c].map((x) => x.order.number).sort());
@@ -353,7 +353,7 @@ describe('Product-Wise Progress', () => {
     expect((byOrder.get(atSheet.order.id) as Record<string, unknown>).status).toBe('At Risk');
     expect((byOrder.get(pending.order.id) as Record<string, unknown>)).toMatchObject({ status: 'On Track', etcDays: 10, orderAgeDays: 1, daysInStage: '1 day' });
     expect(page.summary).toMatchObject({ total: 5, inOrderReceived: 1, inSob: 1, inArtwork: 1, inJobSheet: 1, inJobCard: 1, inDispatch: 1, atRisk: 2, onTrack: 4, overdue: 0, completedMonth: 0, clients: ['Sun Pharma Ltd', 'Zydus Lifesciences'], dispatchBuilt: true });
-    expect(page.pagination).toEqual({ total: 6, page: 1, limit: 10, totalPages: 1 });
+    expect(page.pagination).toEqual({ total: 6, page: 1, limit: 10, totalPages: 1, hasNextPage: false, hasPrevPage: false });
 
     const orders = async (q: string, name = 'admin') => (await progress(q, name)).data.map((r: { orderNo: string }) => r.orderNo).sort();
     expect(await orders('?stage=Job Card')).toEqual([atCard.order.number]);

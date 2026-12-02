@@ -8,8 +8,10 @@ import { DomainError } from '../../core/domain-error';
 import { Ctx } from '../../db/db.service';
 import { reasons } from '../../db/schema';
 import { masterName, optionalText, statusOf, textOf } from '../../common/fields';
-import { GRN_REJECT_BUILT_IN, REASON_KINDS, reasonCodeOf, reasonKindOf } from './domain/floor';
+import { REASON_KINDS, reasonCodeOf, reasonKindOf } from './domain/floor';
 import { LISTED_REASONS } from './domain/standard-values';
+import { fixedReasonKindOf } from './domain/fixed-reasons';
+import { seedStartingReasons } from './reason-views';
 
 export interface ReasonInput { kind?: string; code?: string; label?: string; needsNote?: boolean; needsPerson?: boolean; appliesTo?: unknown; reason?: string }
 
@@ -40,11 +42,22 @@ export class ReasonsService {
     const label = masterName(input.label, 'A reason');
     if (input.needsNote !== undefined && typeof input.needsNote !== 'boolean') throw new DomainError('needsNote is true or false', 422);
     if (input.needsPerson !== undefined && typeof input.needsPerson !== 'boolean') throw new DomainError('needsPerson is true or false', 422);
+    // A kind whose codes are the platform's steps takes no other code (its words change on the master)
+    const fixed = fixedReasonKindOf(kind);
+    if (fixed && !fixed.codes.includes(code.toLowerCase())) {
+      throw new DomainError(`${REASON_KINDS[kind]}: its codes are the platform's steps (${fixed.codes.map((c) => c.toUpperCase()).join(', ')}); change their words${fixed.offered ? ' or turn one off' : ''} instead`, 422);
+    }
     await this.assertFree(ctx, kind, code);
-    // A kind that was a list in the code: a company still on its starting list gets it as its own first (owner 2026-11-21)
-    const listed = LISTED_REASONS.some((r) => r.kind === kind) && await this.seedListed(ctx, kind);
-    // The GRN QC's reasons: a company still on the ten built in gets them as its own first, so adding one keeps them
-    if (listed || (kind === 'grn_reject' && await this.seedGrnReasons(ctx))) {
+    // A kind that was a list in the code (and the GRN QC's ten built in): a company still on its starting list gets it as
+    // its own first (owner 2026-11-21), so adding one keeps them
+    const seededNow = kind === 'grn_reject' || LISTED_REASONS.some((r) => r.kind === kind) ? await seedStartingReasons(ctx, kind) : [];
+    // The GRN QC's ten built in: each with its change document, as made on the master
+    if (kind === 'grn_reject') {
+      for (const r of seededNow) {
+        await this.audit.record(ctx, { docType: 'REASON', docId: r.id, action: 'create', changes: [{ field: 'code', from: null, to: `grn_reject ${r.code}` }, { field: 'label', from: null, to: r.label }], reason: 'The GRN QC\'s ten built-in reasons, brought in with the first own one' });
+      }
+    }
+    if (seededNow.length) {
       // It was one of the ten: brought in just now, with its words and note as given
       const [seeded] = await ctx.tx.select({ id: reasons.id, needsNote: reasons.needsNote }).from(reasons).where(and(eq(reasons.kind, kind), eq(reasons.code, code))).limit(1);
       if (seeded) {
@@ -82,32 +95,16 @@ export class ReasonsService {
     const to = statusOf(status);
     const before = await this.get(ctx, id);
     if (before.status === to) return before;
+    // A platform step: a result it works out is never off; of the choices, one stays offered
+    const fixed = fixedReasonKindOf(before.kind);
+    if (fixed && to === 0) {
+      if (!fixed.offered) throw new DomainError(`${before.label} is a result the platform works out: its words can change, it cannot be turned off`, 422);
+      const [other] = await ctx.tx.select({ id: reasons.id }).from(reasons).where(and(eq(reasons.kind, before.kind), eq(reasons.status, 1), ne(reasons.id, id))).limit(1);
+      if (!other) throw new DomainError(`${before.label} is the last one offered (${before.kindLabel}): at least one stays on`, 422);
+    }
     await ctx.tx.update(reasons).set({ status: to, updatedAt: new Date() }).where(eq(reasons.id, id));
     await this.audit.record(ctx, { docType: 'REASON', docId: id, action: 'update', changes: [{ field: 'status', from: before.status, to }], reason: optionalText(reason, 'Reason') });
     return this.get(ctx, id);
-  }
-
-  /** A listed kind's starting reasons, as the company's own: true when brought in now */
-  private async seedListed(ctx: Ctx, kind: string): Promise<boolean> {
-    const [any] = await ctx.tx.select({ id: reasons.id }).from(reasons).where(eq(reasons.kind, kind)).limit(1);
-    if (any) return false;
-    await ctx.tx.insert(reasons).values(LISTED_REASONS.filter((r) => r.kind === kind).map((r) => ({
-      tenantId: ctx.tenantId, kind, code: r.code, label: r.label, needsNote: r.needsNote, needsPerson: r.needsPerson === true, appliesTo: r.appliesTo, createdBy: ctx.userId,
-    }))).onConflictDoNothing();
-    return true;
-  }
-
-  /** The ten built in, as the company's own: true when brought in now */
-  private async seedGrnReasons(ctx: Ctx): Promise<boolean> {
-    const [any] = await ctx.tx.select({ id: reasons.id }).from(reasons).where(eq(reasons.kind, 'grn_reject')).limit(1);
-    if (any) return false;
-    const rows = await ctx.tx.insert(reasons).values(Object.entries(GRN_REJECT_BUILT_IN).map(([code, label]) => ({
-      tenantId: ctx.tenantId, kind: 'grn_reject', code: code.toUpperCase(), label, needsNote: code === 'other', createdBy: ctx.userId,
-    }))).onConflictDoNothing().returning({ id: reasons.id, code: reasons.code, label: reasons.label });
-    for (const r of rows) {
-      await this.audit.record(ctx, { docType: 'REASON', docId: r.id, action: 'create', changes: [{ field: 'code', from: null, to: `grn_reject ${r.code}` }, { field: 'label', from: null, to: r.label }], reason: 'The GRN QC\'s ten built-in reasons, brought in with the first own one' });
-    }
-    return true;
   }
 
   async get(ctx: Ctx, id: string) {

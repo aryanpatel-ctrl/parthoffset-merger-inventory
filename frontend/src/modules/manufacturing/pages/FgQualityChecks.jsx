@@ -2,95 +2,99 @@ import { useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { Helmet } from "react-helmet";
 import { useQuery } from "@tanstack/react-query";
-import { Box, Button, Text } from "@chakra-ui/react";
+import { Button, Text } from "@chakra-ui/react";
 import apiClient from "../../../api/client";
 import ListingLayout from "../../../Admin/layouts/ListingLayout";
 import { usePermission } from "../../../hooks/usePermission";
 import { useDocAction } from "../../../shared/doc/useFlowDoc";
 import { formatDate, formatNumber } from "../../../shared/doc/format.js";
-import { ErpCard, ErpGrid, ErpPageHead } from "../../../shared/erp";
 import QualityCheckDialog from "../components/QualityCheckDialog";
 import { StatusBadge, StatusTabs } from "../components/JobSheetParts";
 
-const serverUrl = import.meta.env.VITE_SERVER_URL;
-
-/** One tab per status (owner 2026-11-17: the tabs an FG Quality Check needs, no status dropdown), each in its colour */
-const TABS = {
-  all: { label: "All", color: "#275B9B", statuses: ["decided", "cancelled"] },
-  decided: { label: "Decided", color: "#1BC5BD", statuses: ["decided"] },
-  cancelled: { label: "Cancelled", color: "#4A5568", statuses: ["cancelled"] },
+const TO_INSPECT = { receiptStatus: { $in: ["to_inspect"] } };
+/** ERPNext's Quality Inspection words: Accepted, Rejected (ours also Partly Accepted: a check of several products' lots) */
+const RESULT = {
+  accepted: { label: "Accepted", color: "#1BC5BD", statuses: [] },
+  rejected: { label: "Rejected", color: "#E53E3E", statuses: [] },
+  partly: { label: "Partly Accepted", color: "#D69E2E", statuses: [] },
+  cancelled: { label: "Cancelled", color: "#4A5568", statuses: [] },
 };
+const resultOf = (r) => (r.status === "cancelled" ? "cancelled" : !r.rejected ? "accepted" : !r.accepted ? "rejected" : "partly");
 
 /**
- * 4 FG Quality Checks (backend/docs/manufacturing-erp-flow.md F6; ERPNext: the Quality Inspection list). Owner 2026-11-17,
- * as Production Receipts: on top, the receipts whose pieces wait for their check, each with its one button, Inspect (the
- * step's next action); under it, the checks made as Work Orders' list (the Job Sheet Preparation list): the search box,
- * one tab per status, the table, each row's Actions: View (the check, read only) and Edit (its Cancel); Edit is greyed
- * out once it is cancelled or its job closed (as its page)
+ * 5 FG Quality Checks (backend/docs/manufacturing-erp-flow.md F6; ERPNext: the Quality Inspection list). Owner 2026-12-02:
+ * one list as every other: the search box, one tab per status, the table. Its first tab, To Inspect, is the Production
+ * Receipts whose pieces wait for their check, each with Inspect (as on the receipt: Quality Check); then the checks made,
+ * each Accepted, Rejected or Partly Accepted (View; Edit: its Cancel, greyed out once cancelled or its job closed)
  */
 export default function FgQualityChecks() {
   const navigate = useNavigate();
   const { hasPermission } = usePermission();
   // Inspecting is its own right (owner 2026-11-22)
   const mayChange = hasPermission("fgQc_decide");
-  // The receipts waiting (the list's own page of checks is the layout's: one is enough here)
-  const waitingList = useQuery({ queryKey: ["fg-quality-waiting"], queryFn: async () => (await apiClient.get("/fg-quality-checks?limit=1"))?.data ?? null });
-  const waiting = waitingList.data?.waiting ?? [];
+  const waiting = useQuery({
+    queryKey: ["fg-quality-to-inspect"],
+    queryFn: async () => (await apiClient.get(`/production-jobs/receipts?page=1&limit=1&filter=${encodeURIComponent(JSON.stringify({ $and: [TO_INSPECT] }))}`))?.data?.pagination?.total ?? 0,
+  });
+  const TABS = {
+    to_inspect: { label: `To Inspect (${waiting.data ?? 0})`, color: "#DD6B20", statuses: [] },
+    all: { label: "All", color: "#275B9B", statuses: ["decided", "cancelled"] },
+    decided: { label: "Submitted", color: "#3182CE", statuses: ["decided"] },
+    cancelled: { label: "Cancelled", color: "#4A5568", statuses: ["cancelled"] },
+  };
   const { busy, act } = useDocAction();
   const [inspecting, setInspecting] = useState(null);
   const [query, setQuery] = useState("");
   const [filters, setFilters] = useState([{ columnName: "", searchType: "", searchValue: "" }]);
   const [tab, setTab] = useState("all");
   const decide = async (body) => {
-    const done = await act(() => apiClient.post(`/fg-quality-checks/receipt/${inspecting}`, body), "Decision saved", "Not saved");
-    if (done) { setInspecting(null); waitingList.refetch(); navigate(`/admin/manufacturing/quality/${done.data?._id ?? done._id}`); }
+    const done = await act(() => apiClient.post(`/fg-quality-checks/receipt/${inspecting}`, body), { title: "Quality Check saved", message: "The accepted pieces are usable; the rejected ones are in quarantine" }, "Not saved");
+    if (done) { setInspecting(null); waiting.refetch(); navigate(`/admin/manufacturing/quality/${done.data?._id ?? done._id}`); }
   };
+  const tabs = <StatusTabs tabs={TABS} tab={tab} onTab={setTab} testId="qc-tabs" />;
+  const common = { searchFields: ["number"], query, setQuery, filters, setFilters, status: "all", extraButtons: tabs, createPermission: false, deletePermission: false, viewPermission: true };
+
   return (
-    <Box bg="bg.subtle" minH="100%" data-testid="fg-quality-list">
+    <>
       <Helmet><title>FG Quality Checks | Parthoffset</title></Helmet>
-      <ErpPageHead title="FG Quality Checks" subtitle="Finished pieces waiting for their check, and the checks made" />
-      <Box px={{ base: 3, md: 5 }} py={4}>
-        <ErpCard p={4} mb={4}>
-          <Text fontSize="sm" fontWeight="semibold" mb={2}>{`To inspect (${waiting.length})`}</Text>
-          <ErpGrid testId="qc-waiting" rows={waiting} rowKey={(r) => r._id ?? r.id} rowTestId={(r) => `qc-waiting-${r.number}`} empty="Nothing waiting: every receipt is inspected" columns={[
-            { key: "number", label: "Production Receipt", render: (r) => <Text as="span" fontWeight="medium">{r.number}</Text> },
-            { key: "jobNumber", label: "Job" }, { key: "receiptDate", label: "Received", render: (r) => formatDate(r.receiptDate) },
-            { key: "pieces", label: "Pieces", isNumeric: true, render: (r) => formatNumber(r.pieces) },
-            { key: "act", label: "", render: (r) => mayChange && <Button size="xs" variant="primary" onClick={() => setInspecting(r._id)} data-testid={`qc-inspect-${r.number}`}>Inspect</Button> },
-          ]} />
-        </ErpCard>
-      </Box>
-      <Box data-testid="qc-checked">
-        <ListingLayout
-          url={`${serverUrl}/fg-quality-checks`}
+      {tab === "to_inspect" ? (
+        <ListingLayout key="to_inspect" {...common}
+          url="/production-jobs/receipts"
+          viewurl="/manufacturing/receipts"
+          preFilters={TO_INSPECT}
+          columns={[
+            { name: "Production Receipt", value: "number", render: (r) => <Text as="span" fontWeight="semibold" data-testid={`qc-waiting-${r.number}`}>{r.number}</Text> },
+            { name: "Work Order", value: "jobNumber", render: (r) => r.jobNumber || "-" },
+            { name: "Received", value: "receiptDate", render: (r) => (r.receiptDate ? formatDate(r.receiptDate) : "-") },
+            { name: "Pieces", value: "pieces", sortValue: null, render: (r) => formatNumber(r.pieces) },
+            { name: "Final / Rework", value: "kind", sortValue: null, render: (r) => [r.final ? "Final" : null, r.rework ? "Rework" : null].filter(Boolean).join(" · ") || "-" },
+          ]}
+          updatePermission={false}
+          renderExtraActions={mayChange ? (r) => <Button size="xs" variant="primary" onClick={() => setInspecting(r._id)} data-testid={`qc-inspect-${r.number}`}>Inspect</Button> : null}
+          actionsWidth={mayChange ? "140px" : null}
+          moduleName="fgQualityToInspect"
+        />
+      ) : (
+        <ListingLayout key="checks" {...common}
+          url="/fg-quality-checks"
           viewurl="/manufacturing/quality"
           updateurl="/manufacturing/quality/edit"
-          searchFields={["number"]}
           preFilters={{ checkStatus: { $in: TABS[tab].statuses } }}
-          query={query}
-          setQuery={setQuery}
-          filters={filters}
-          setFilters={setFilters}
-          status="all"
           columns={[
             { name: "Check No", value: "number", render: (r) => <Text as="span" fontWeight="semibold" data-testid={`qc-row-${r.number}`}>{r.number}</Text> },
-            { name: "Receipt No", value: "receiptNumber", render: (r) => r.receiptNumber || "-" },
-            { name: "Job Card No", value: "jobNumber", render: (r) => r.jobNumber || "-" },
-            { name: "Inspected", value: "inspectionDate", render: (r) => (r.inspectionDate ? formatDate(r.inspectionDate) : "-") },
+            { name: "Production Receipt", value: "receiptNumber", render: (r) => r.receiptNumber || "-" },
+            { name: "Work Order", value: "jobNumber", render: (r) => r.jobNumber || "-" },
+            { name: "Inspection Date", value: "inspectionDate", render: (r) => (r.inspectionDate ? formatDate(r.inspectionDate) : "-") },
             { name: "Accepted", value: "accepted", sortValue: null, render: (r) => formatNumber(r.accepted) },
             { name: "Rejected", value: "rejected", sortValue: null, render: (r) => (r.rejected ? formatNumber(r.rejected) : "-") },
-            { name: "Check Status", value: "checkStatus", sortValue: "status", render: (r) => <StatusBadge tabs={TABS} status={r.status} /> },
+            { name: "Check Status", value: "checkStatus", sortValue: "status", render: (r) => <StatusBadge tabs={RESULT} status={resultOf(r)} /> },
           ]}
-          extraButtons={<StatusTabs tabs={TABS} tab={tab} onTab={setTab} testId="qc-tabs" />}
-          createPermission={false}
           updatePermission={mayChange}
-          deletePermission={false}
-          viewPermission
           disableEditCondition={(r) => r.status === "cancelled" || r.jobStatus === "closed"}
           moduleName="fgQualityChecks"
         />
-      </Box>
+      )}
       <QualityCheckDialog isOpen={!!inspecting} onClose={() => setInspecting(null)} receiptId={inspecting} onSave={decide} busy={busy} />
-    </Box>
+    </>
   );
 }

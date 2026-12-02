@@ -140,6 +140,9 @@ describe('who may call each route', () => {
       "SignedIn() /compat/admin/inventory/locations Get('dropdown')", "SignedIn() /compat/admin/inventory/locations Get()",
       "SignedIn() /compat/admin/inventory/settings Get('approval-rules')", "SignedIn() /compat/admin/inventory/settings Get('company')", "SignedIn() /compat/admin/inventory/settings Get('enums')", "SignedIn() /compat/admin/inventory/settings Get('order-form')",
       "SignedIn() /compat/admin/inventory/settings Get('gst')", "SignedIn() /compat/admin/inventory/whatsapp Get('enabled')",
+      // The Supplier, Client, RFQ and PO forms' Payment Terms box (0216): the active templates, the list settings/enums
+      // already gives every form (they replaced its fixed payment terms)
+      "SignedIn() /compat/admin/inventory/payment-terms-templates Get('options')",
       // The address forms' pincode lookup: the current app's 'not found' (the platform makes no outside calls)
       "SignedIn() /compat/admin Get('location/pincode/:pincode')",
       // The address forms' countries, India's states and the cities already used (system data, robustness check 2026-11-03)

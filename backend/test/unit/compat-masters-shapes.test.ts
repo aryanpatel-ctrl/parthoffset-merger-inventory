@@ -18,14 +18,15 @@ const supplier = (over: Partial<SupplierRecord> = {}): SupplierRecord => ({
   id: SUP, tenantId: USER, code: 'SUP0001', name: 'Alpha Paper House', mailingName: 'Alpha', gstRegistrationType: 'registered', gstin: '24AAACA1234A1ZQ',
   pan: 'AAACA1234A', stateCode: '24', country: 'India', state: 'Gujarat', city: 'Ahmedabad', pincode: '380001', address: 'Ring Road', factoryAddress: null,
   phone: '9876543210', email: 'patelaryan2707+alpha@gmail.com', website: null, contactName: 'Ravi', contactPhone: '9876500000', contactEmail: null,
-  paymentTerms: '30 days', whatsappNumber: null, whatsappConsent: null, itemTypes: ['paper'], roles: ['material'], status: 1, createdBy: USER,
+  paymentTerms: '30 days', paymentTermsTemplateId: null, defaultPriceListId: null, whatsappNumber: null, whatsappConsent: null, itemTypes: ['paper'], roles: ['material'], status: 1, createdBy: USER,
   createdAt: AT, updatedAt: AT, ...over,
 });
 
 const item = (over: Partial<ItemRecord> = {}): ItemRecord => ({
   id: SUP, tenantId: USER, code: 'PAP00001', itemType: 'paper', name: 'Art Card - 300 GSM - ITC', description: null, stockUom: 'Sheets', hsnCode: '4810',
-  gstRate: '12.00', rate: '8.5000', rateUom: 'Sheets', shelfLifeDays: null, stockSection: 'store',
-  attributes: { quality: 'Art Card', gsm: 300, mill: 'ITC', widthIn: 23, lengthIn: 36, isStandardPaper: true }, status: 1, createdBy: USER,
+  gstRate: 12, taxes: [], rate: '8.5000', rateUom: 'Sheets', shelfLifeDays: null, stockSection: 'store',
+  attributes: { quality: 'Art Card', gsm: 300, mill: 'ITC', widthIn: 23, lengthIn: 36, isStandardPaper: true }, paperTypeId: null, status: 1, createdBy: USER,
+  hasVariants: false, variantOf: null, qualityValueId: null, millValueId: null, itemGroupId: null, purchaseUom: null, overDeliveryReceiptAllowance: null,
   createdAt: AT, updatedAt: AT, purchaseUoms: [{ uom: 'Ream', factor: 500 }], stockLevel: { reorderLevel: 50, reorderQty: 100 }, ...over,
 });
 

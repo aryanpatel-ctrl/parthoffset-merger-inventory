@@ -135,7 +135,10 @@ export const allocateReplacements = (input: {
   return got;
 };
 
+/** The supplier's choices on a return (their words, and whether each is offered: Master › Reasons, return_decision) */
 export const SETTLEMENTS = ['replacement', 'debit_note'] as const;
+/** What happens to the rejected goods of a return cancelled before it is sent (words and offered: Master › Reasons, return_disposition) */
+export const CANCEL_DISPOSITIONS = ['kept', 'scrapped'] as const;
 export interface SettlementLineInput { lineId: string; replacement?: number; debitNote?: number }
 export interface SettlementPart { replacement: number; debit: number }
 

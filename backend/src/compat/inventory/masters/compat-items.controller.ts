@@ -5,15 +5,17 @@ import type { Principal } from '../../../core/authz/authz';
 import type { Ctx } from '../../../db/db.service';
 import { DbService } from '../../../db/db.service';
 import { mainPlant } from '../../../core/org/main-plant';
-import { materialPlanningPolicies, items, paperTypes } from '../../../db/schema';
-import { and, eq, sql } from 'drizzle-orm';
+import { materialPlanningPolicies, items, itemAttributeValues, itemGroups, itemTaxTemplates, paperTypes } from '../../../db/schema';
+import { and, asc, eq, sql } from 'drizzle-orm';
 import { LEGACY_ID, UUID } from '../../compat-ids';
 import { ReorderService } from '../../../modules/stock/reorder.service';
 import { Auth, RequirePermission } from '../../../modules/auth/auth.guard';
 import type { ItemInput } from '../../../modules/masters/items.service';
 import { ItemsService } from '../../../modules/masters/items.service';
+import { ItemVariantsService } from '../../../modules/masters/item-variants.service';
 import { CompatController, CompatError, oldOk } from '../../compat-http';
-import { idIn, PersonRef, read, run } from '../shared';
+import { mongoIds } from '../../compat-shapes';
+import { idIn, optionalIdIn, PersonRef, read, run } from '../shared';
 import { itemDropdown, itemPage } from './master-pages';
 import { itemRecords } from './masters-reader';
 import { inkInput, ItemRecord, oldInk, oldPaper, paperInput, statusChange, stockLevelIn } from './old-masters';
@@ -92,14 +94,31 @@ class ItemRoutes {
     return { ...b, paperTypeId: byName.id };
   }
 
+  /**
+   * The links the forms send by id (report 2026-12-01), as the platform's ids: a paper's template (ERPNext variant_of)
+   * and its quality and mill (values of Master › Item Attribute; an empty mill: none), the item's group (Master › Item
+   * Group) and its taxes rows' templates (Master › Item Tax Template)
+   */
+  private async withLinks(ctx: Ctx, body: Body): Promise<Body> {
+    const b = { ...(body || {}) } as Record<string, unknown>;
+    if (b.itemGroup !== undefined) b.itemGroupId = await optionalIdIn(ctx.tx, itemGroups, b.itemGroup, 'Item group not found');
+    if (this.kind.type === 'paper' && b.template !== undefined) b.variantOfId = await optionalIdIn(ctx.tx, items, b.template, 'Template not found');
+    if (this.kind.type === 'paper' && b.paperQuality !== undefined && b.paperQuality !== null && b.paperQuality !== '') b.qualityValueId = await idIn(ctx.tx, itemAttributeValues, b.paperQuality, 'Paper quality not found');
+    if (this.kind.type === 'paper' && b.paperMill !== undefined) b.millValueId = await optionalIdIn(ctx.tx, itemAttributeValues, b.paperMill, 'Paper mill not found');
+    if (Array.isArray(b.taxes)) {
+      b.taxes = await Promise.all(b.taxes.map(async (t: Body) => ({ ...t, itemTaxTemplateId: await optionalIdIn(ctx.tx, itemTaxTemplates, t?.itemTaxTemplateId ?? t?.itemTaxTemplate, 'Item tax template not found') })));
+    }
+    return this.withPaperType(ctx, b);
+  }
+
   create = (who: Principal, body: Body) => run(this.db, who, async (ctx) => {
-    const made = await this.items.create(ctx, this.kind.input(await this.withPaperType(ctx, body)));
+    const made = await this.items.create(ctx, this.kind.input(await this.withLinks(ctx, body)));
     await this.stockLevel(ctx, made.id, body || {});
     return this.answer(ctx, made.id);
   });
   update = (who: Principal, rawId: string, body: Body) => run(this.db, who, async (ctx) => {
     const before = await this.itemOf(ctx, rawId);
-    const input = this.kind.input(await this.withPaperType(ctx, body), before.attributes);
+    const input = this.kind.input(await this.withLinks(ctx, body), before.attributes);
     if (Object.keys(input).length) await this.items.update(ctx, before.id, input);
     await this.stockLevel(ctx, before.id, body || {});
     const change = statusChange(body || {});
@@ -116,7 +135,7 @@ class ItemRoutes {
 @CompatController('paper')
 export class CompatPaperController {
   private readonly routes: ItemRoutes;
-  constructor(db: DbService, itemsService: ItemsService, reorder: ReorderService) { this.routes = new ItemRoutes(db, itemsService, reorder, PAPER); }
+  constructor(private readonly db: DbService, itemsService: ItemsService, reorder: ReorderService, private readonly variantsService: ItemVariantsService) { this.routes = new ItemRoutes(db, itemsService, reorder, PAPER); }
 
   /** The list; the app shell's preload with item_pick only: the active papers' names and codes (pickerList) */
   @Get()
@@ -142,6 +161,28 @@ export class CompatPaperController {
   @Put(':id')
   @RequirePermission('item_update')
   async update(@Auth() who: Principal, @Param('id') id: string, @Body() body: Body) { return oldOk('Paper updated successfully', await this.routes.update(who, id, body)); }
+
+  /**
+   * A paper's template and its variants (ERPNext: the template's Variants on the item dashboard; report 2026-12-01): of
+   * a template, itself; of a variant, its template. Each variant with its size, status and stock (its stock unit, all
+   * stores); `current` the paper asked about
+   */
+  @Get(':id/variants')
+  @RequirePermission('item_read')
+  async variants(@Auth() who: Principal, @Param('id') id: string) {
+    return oldOk('Paper variants', await read(this.db, who, async (ctx) => {
+      const paperId = await idIn(ctx.tx, items, id, 'Paper not found');
+      const [paper] = await ctx.tx.select({ variantOf: items.variantOf, hasVariants: items.hasVariants, itemType: items.itemType }).from(items).where(eq(items.id, paperId));
+      if (!paper || paper.itemType !== 'paper') throw new CompatError(404, 'Paper not found');
+      const templateId = paper.hasVariants ? paperId : paper.variantOf;
+      if (!templateId) return { template: null, variants: [] };
+      const t = await this.variantsService.get(ctx, templateId);
+      return mongoIds({
+        template: { id: t.id, code: t.code, name: t.name, status: t.status, attributeRows: t.attributeRows },
+        variants: t.variantItems.map((v) => ({ ...v, current: v.id === paperId })),
+      });
+    }));
+  }
 }
 
 /**

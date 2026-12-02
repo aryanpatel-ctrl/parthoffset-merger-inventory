@@ -10,8 +10,6 @@ import { useDocAction } from "../../../shared/doc/useFlowDoc";
 import { formatDate } from "../../../shared/doc/format.js";
 import { StatusBadge, StatusTabs } from "../components/JobSheetParts";
 
-const serverUrl = import.meta.env.VITE_SERVER_URL;
-
 const field = { size: "sm", bg: "bg.subtle", border: "1px solid", borderColor: "border.default" };
 const label = { fontSize: "xs", color: "fg.subtle", mb: 1 };
 const blankRow = () => ({ parameter: "", numeric: false, min: "", max: "", unit: "", expected: "", whenOperations: [] });
@@ -184,7 +182,7 @@ export default function QcCheckLists() {
         <Helmet><title>QC Check Lists | Parthoffset</title></Helmet>
         <Box data-testid="qc-lists">
           <ListingLayout
-            url={`${serverUrl}/qc-check-lists`}
+            url="/qc-check-lists"
             searchFields={["name"]}
             preFilters={{ listStatus: { $in: TABS[tab].statuses } }}
             query={query}

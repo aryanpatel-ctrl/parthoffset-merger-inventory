@@ -185,7 +185,17 @@ export default function PoItemsGrid({ mode = "read", items = [], amounts = [], o
       </Box>
     ), edit: (l) => <Fixed align="right">{formatNumber(l.receivedQty || 0)}</Fixed> },
     { key: "status", label: "Line status", hidden: editing, render: (l) => labelOf("statuses.poLine", l.lineStatus || "open") },
-    { key: "delivery", label: "Delivery", render: (l, i) => <ScheduleLink line={l} onOpen={() => onSchedule?.(i)} />, edit: (l, i) => <ScheduleLink line={l} editing onOpen={() => onSchedule?.(i)} /> },
+    // ERPNext's Required By (schedule_date) per line (report 2026-12-01 item 18): empty takes the PO's; the PO's own date
+    // is the earliest line's. An old delivery schedule (if any) still opens from it
+    { key: "delivery", label: "Required By", render: (l, i) => (
+      <Box>
+        <Text fontSize="sm" whiteSpace="nowrap">{l.deliveryDate ? formatDate(l.deliveryDate) : dash}</Text>
+        {(l.deliverySchedule || []).length > 0 && <ScheduleLink line={l} onOpen={() => onSchedule?.(i)} />}
+      </Box>
+    ), edit: (l, i) => (
+      <Input type="date" aria-label={`Required by, line ${i + 1}`} w="140px" value={l.deliveryDate ? String(l.deliveryDate).slice(0, 10) : ""}
+        min={new Date().toLocaleDateString("en-CA")} onChange={(e) => set(i, { deliveryDate: e.target.value || null })} />
+    ) },
     { key: "rate", label: "Rate", required: true, align: "right", render: (l) => (
       <Box>
         <Text fontSize="sm">{formatRate(l.rate)}</Text>

@@ -66,6 +66,7 @@ beforeEach(async () => {
   role = Object.fromEntries((await owner.query(`insert into roles (tenant_id, name, permissions) values ($1, 'Super Admin', '{}'), ($1, 'Admin', $2),
     ($1, 'Plant Admin', '{access_manage,user_read,role_read,role_update,stock_read,materialRequisition_read,department_create}'), ($1, 'Store', '{stock_read,materialRequisition_read}'),
     ($1, 'Buyer', '{rfq_read,rfq_create}'), ($1, 'HR', '{user_read,user_create}') returning id, name`, [tenantId, ADMIN_RIGHTS])).rows.map((r) => [r.name, r.id]));
+  await owner.query('update roles set all_rights = true where id = $1', [role['Super Admin']]);
   ids = Object.fromEntries((await owner.query(`insert into users (tenant_id, user_name, name, email, password_hash) values
     ($1, 'root', 'Root', 'patelaryan2707+root@gmail.com', $2), ($1, 'admin', 'Asha Admin', 'patelaryan2707+asha@gmail.com', $2), ($1, 'plant', 'Pooja Plant', 'patelaryan2707+pooja@gmail.com', $2),
     ($1, 'ravi', 'Ravi', 'patelaryan2707+ravi@gmail.com', $2), ($1, 'bina', 'Bina Buyer', 'patelaryan2707+bina@gmail.com', $2), ($1, 'hr', 'Hema HR', 'patelaryan2707+hema@gmail.com', $2)
@@ -219,6 +220,9 @@ describe('users', () => {
     expect((await as(t.admin).get(`/users/${ids.ravi}/sessions`)).body.data).toEqual([]);
     expect(await changesOf(ids.ravi)).toEqual([['update', ['sessions'], 'lost phone']]);
     expect((await as(t.ravi).get(`/users/${ids.ravi}/sessions`)).status).toBe(401);
+    // Not a more powerful user's (as their password or status): the Super Admin's sessions stay
+    expect((await as(t.admin).post(`/users/${ids.root}/end-sessions`, {})).body.message).toBe("You can't end the sessions of Root: they hold rights you do not have yourself (every right (Super Admin))");
+    expect((await as(t.root).get('/auth/me')).status).toBe(200);
   });
 });
 
@@ -275,7 +279,7 @@ describe('roles given by company and plant', () => {
 describe('roles', () => {
   test('rights from the catalogue only; added only by someone who holds them where the role is given; changes recorded', async () => {
     const made = await as(t.admin).post('/roles', { name: ' Stock  Viewer ', permissions: ['stock_read', 'stock_read'] });
-    expect([made.status, made.body.data]).toEqual([201, expect.objectContaining({ name: 'Stock Viewer', permissions: ['stock_read'], status: 1, superAdmin: false, holders: [] })]);
+    expect([made.status, made.body.data]).toEqual([201, expect.objectContaining({ name: 'Stock Viewer', permissions: ['stock_read'], status: 1, allRights: false, holders: [] })]);
     const bad = async (body: object, token = t.admin) => (await as(token).post('/roles', body)).body.message;
     expect(await bad({ name: 'stock viewer' })).toBe('Role Stock Viewer already exists');
     expect(await bad({ name: 'X', permissions: ['stock_fly'] })).toBe('Not a right the platform checks: stock_fly (the list: GET /admin/permissions)');
@@ -318,8 +322,25 @@ describe('roles', () => {
     expect((await as(t.root).patch(`/roles/${sa}`, { permissions: ['stock_read'] })).body.message).toBe(fixed);
     expect((await as(t.root).post(`/roles/${sa}/status`, { status: 0 })).body.message).toBe(fixed);
     expect((await as(t.root).patch(`/roles/${sa}`, { name: 'Super Admin' })).status).toBe(200);
-    expect((await as(t.root).get(`/roles/${sa}`)).body.data).toMatchObject({ superAdmin: true, holders: [expect.objectContaining({ userName: 'root' })] });
+    expect((await as(t.root).get(`/roles/${sa}`)).body.data).toMatchObject({ allRights: true, holders: [expect.objectContaining({ userName: 'root' })] });
     expect((await as(t.root).patch(`/roles/${role.Store}`, { name: 'Super  admin' })).body.message).toBe('Role Super Admin already exists');
+  });
+
+  test('every right comes from the role\'s all-rights flag, never its name (BACKEND-SHARED-17)', async () => {
+    const sa = role['Super Admin'];
+    // Spelled another way by a direct edit: still every right, still the Super Admin on sign-in
+    await owner.query(`update roles set name = 'Super-Admin (owner)' where id = $1`, [sa]);
+    const me = (await as(t.root).get('/auth/me')).body.data;
+    expect([me.superAdmin, me.roles]).toEqual([true, ['Super-Admin (owner)']]);
+    expect((await as(t.root).get('/users')).status).toBe(200);
+    // A role that only has the name gives nothing more than its list; the company keeps one all-rights role
+    await owner.query(`update roles set name = 'Super Admin', all_rights = false where id = $1`, [sa]);
+    const after = (await as(t.root).get('/auth/me')).body.data;
+    expect([after.superAdmin, after.permissions]).toEqual([false, []]);
+    expect((await as(t.root).get('/users')).status).toBe(403);
+    await owner.query('update roles set all_rights = true where id = $1', [sa]);
+    const twice = await owner.query('update roles set all_rights = true where id = $1', [role.Store]).then(() => null, (e: Error) => e.message);
+    expect(twice).toMatch(/roles_tenant_all_rights/);
   });
 
   test('the catalogue of rights for the role screens (role_read)', async () => {
@@ -514,7 +535,7 @@ describe('tenant isolation', () => {
   test("another company's users, roles and departments are not found; the same user name there is another person", async () => {
     const hash = await bcrypt.hash(PW, 4);
     const [bravoRoot] = (await owner.query(`insert into users (tenant_id, user_name, name, email, password_hash) values ($1, 'root', 'Bravo Root', 'hetnpatel2004+root@gmail.com', $2) returning id`, [bravoId, hash])).rows;
-    const [bravoSa] = (await owner.query(`insert into roles (tenant_id, name) values ($1, 'Super Admin') returning id`, [bravoId])).rows;
+    const [bravoSa] = (await owner.query(`insert into roles (tenant_id, name, all_rights) values ($1, 'Super Admin', true) returning id`, [bravoId])).rows;
     await owner.query('insert into user_roles (tenant_id, user_id, role_id) values ($1, $2, $3)', [bravoId, bravoRoot.id, bravoSa.id]);
     const bravo = await tokenOf('root', 'bravo');
     expect((await as(bravo).get('/users')).body.data.data.map((u: { name: string }) => u.name)).toEqual(['Bravo Root']);

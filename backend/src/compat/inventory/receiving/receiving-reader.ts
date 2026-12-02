@@ -12,7 +12,8 @@ import { GateEntryService } from '../../../modules/receiving/gate-entry.service'
 import { PoService } from '../../../modules/purchasing/po.service';
 import { PurchaseReturnService } from '../../../modules/receiving/purchase-return.service';
 import { itemRows, L, people, supplierRefs } from '../shared';
-import { factorOf, Grn, HistoryRow, oldDebitNote, oldGrn, oldReturn, Pr, round6 } from './old-receiving';
+import { oldPoStatus } from '../po/old-po';
+import { factorOf, Grn, HistoryRow, mergedPo, oldDebitNote, oldGrn, oldGrnStatus, oldReturn, Pr, round6 } from './old-receiving';
 
 /**
  * Reads a receiving document and what its current-app shape needs besides it (the PO, the people and supplier as
@@ -38,13 +39,15 @@ export class ReceivingReader {
   /** The GRN as the current app's GET /grn/:id (and the platform GRN, for the caller's checks) */
   async grn(ctx: Ctx, grnId: string, got?: Grn) {
     const grn = got ?? await this.grns.get(ctx, grnId);
-    const po = await this.pos.get(ctx, grn.poId);
+    // Its POs as one (a GRN of several POs of the supplier: their numbers and lines together)
+    const pos = await Promise.all(grn.poIds.map((id) => this.pos.get(ctx, id)));
+    const po = mergedPo(pos);
     const [times] = await ctx.tx.select({ createdAt: grns.createdAt, updatedAt: grns.updatedAt }).from(grns).where(eq(grns.id, grnId));
     const qc = grn.inspection ? { at: grn.inspection.recordedAt } : null;
     const [loc] = await ctx.tx.select({ code: storageLocations.code }).from(storageLocations).where(eq(storageLocations.id, grn.storageLocationId));
     // Its purchase return whatever the GRN's status now (a GRN cancelled keeps it: cancelled with it, shown as such)
     const pr = await this.returns.ofGrn(ctx, grnId);
-    const landed = grn.status === 'qc_done' ? await this.pos.landedRates(ctx, po) : null;
+    const landed = grn.status === 'qc_done' ? new Map((await Promise.all(pos.map((p) => this.pos.landedRates(ctx, p)))).flatMap((m) => [...m])) : null;
     const cancelReason = grn.status === 'cancelled' ? ([...await this.history(ctx, grnId)].reverse().find((h) => h.action === 'cancel')?.reason ?? null) : null;
     const types = await itemRows(ctx, grn.lines.map((l) => l.itemId));
     const gate = grn.gateEntryId ? await this.gates.get(ctx, grn.gateEntryId) : null;
@@ -153,8 +156,8 @@ export class ReceivingReader {
     return {
       requisition: { _id: L(mr.id), requisitionNo: mr.number, mrStatus: mr.status },
       rfqs: of('RFQ').map((f) => ({ _id: L(f.id), rfqNumber: f.label, rfqStatus: f.status })),
-      purchaseOrders: of('PO').map((f) => ({ _id: L(f.id), poNumber: f.label, poStatus: f.status, supplierName: null })),
-      grns: of('GRN').map((f) => ({ _id: L(f.id), grnNumber: f.label, grnStatus: f.status })),
+      purchaseOrders: of('PO').map((f) => ({ _id: L(f.id), poNumber: f.label, poStatus: oldPoStatus(f.status), supplierName: null })),
+      grns: of('GRN').map((f) => ({ _id: L(f.id), grnNumber: f.label, grnStatus: oldGrnStatus(f.status) })),
     };
   }
 }

@@ -5,14 +5,16 @@ import { DomainError } from '../../../core/domain-error';
 import { Ctx, DbService } from '../../../db/db.service';
 import { gateEntries, grns, purchaseOrders, storageLocations, suppliers } from '../../../db/schema';
 import { Auth, RequirePermission } from '../../../modules/auth/auth.guard';
-import { GrnInput, GrnService } from '../../../modules/receiving/grn.service';
+import { GrnInput, GrnRights, GrnService, OVER_RECEIVE_RIGHT } from '../../../modules/receiving/grn.service';
 import { ReceivingListsService } from '../../../modules/receiving/receiving-lists.service';
 import { PoService } from '../../../modules/purchasing/po.service';
+import type { UnitBook } from '../../../modules/masters/domain/units';
+import { unitsOf } from '../../../modules/masters/unit-views';
 import { scopeOfAny } from '../../../core/authz/data-scope';
 import { CompatController, CompatError, NO_PERMISSION, oldOk, OldStatus } from '../../compat-http';
 import { conditionsOn, mongoIds, oldListQuery, oldPage } from '../../compat-shapes';
 import { dayOf, idIn, pageOf, read, refId, run } from '../shared';
-import { emptyPage, Grn, GRN_STATUS_IN, GRN_STATUS_OLD, oldGrnCounts, oldGrnMessage, oldGrnRow, platformStatuses, Po, postedMessage } from './old-receiving';
+import { emptyPage, Grn, GRN_STATUS_IN, GRN_STATUS_OLD, mergedPo, oldGrnCounts, oldGrnMessage, oldGrnRow, platformStatuses, Po, postedMessage } from './old-receiving';
 import { ReceivingReader } from './receiving-reader';
 import { FilesService } from '../../../integration/files/files.service';
 import { attachUploads } from '../../admin/compat-upload.controller';
@@ -39,9 +41,11 @@ const reworded = (error: unknown, context: Parameters<typeof oldGrnMessage>[1]) 
   if (error instanceof DomainError) return new CompatError(error.httpStatus === 422 || error.httpStatus === 409 ? 400 : error.httpStatus, oldGrnMessage(error.message, context));
   return error;
 };
-const poLinesContext = (po: Po, lineIds: string[]) => ({
+/** May the caller receive beyond the over-receipt allowance there (right overDeliveryReceipt_allow, with a reason)? */
+const overRights = (who: Principal): GrnRights => ({ mayOverReceive: (org) => can(who, OVER_RECEIVE_RIGHT, org) });
+const poLinesContext = (po: Po, lineIds: string[], units: UnitBook) => ({
   lines: lineIds.map((id) => po.lines.find((l) => l.id === id)).filter((l): l is Po['lines'][number] => !!l).map((l) => ({
-    itemName: l.itemName, uom: l.uom, factor: l.quantity > 0 ? l.quantityStock / l.quantity : 1, ordered: l.quantity, receivedStock: l.receivedStock, closedShortStock: l.closedShortStock,
+    itemName: l.itemName, uom: l.uom, decimals: units.decimals(l.uom), factor: l.quantity > 0 ? l.quantityStock / l.quantity : 1, ordered: l.quantity, receivedStock: l.receivedStock, closedShortStock: l.closedShortStock,
     receivedQty: l.receivedQty, closedShortQty: l.closedShortQty,
   })),
 });
@@ -52,8 +56,8 @@ const poLinesContext = (po: Po, lineIds: string[]) => ({
  * its goods in one storage location (the lines' storageLocation, else receivingWarehouse). The platform posts the
  * accepted goods when the QC is recorded (complete-qc): a GRN goes draft → pending_qc → posted, never "QC done, not
  * posted"; POST /:id/post answers the GRN as it stands once its QC is done (its goods are in stock: never posted
- * twice). Not on the platform (400): skip QC, reset QC, amend a cancelled GRN, gate entries on a GRN, restoring a
- * cancelled GRN (Cancelled Records' PUT). Kept by the platform's GRN: receipt / challan date, challan number, vehicle,
+ * twice). Reset QC, amend a cancelled GRN and a GRN from a gate entry are the platform's. Not on the platform (400):
+ * skip QC (every receipt is inspected), restoring a cancelled GRN (Cancelled Records' PUT). Kept by the platform's GRN: receipt / challan date, challan number, vehicle,
  * LR number, remarks, per line the quantity, challan quantity and variance, batch and expiry; the current form's
  * transporter, driver, supplier invoice, lot number and packages are not kept.
  */
@@ -119,8 +123,21 @@ export class CompatGrnController {
   }
 
   /** The current form's body as the platform's GrnInput (only the fields it sent: an edit changes what it names) */
-  private async input(ctx: Ctx, body: Body, po: Po): Promise<GrnInput> {
-    const out: GrnInput = { poId: po.id };
+  /** The POs as one: the first, then the others (report 2026-12-01 item 18: one GRN for several POs of the supplier) */
+  private async posOf(ctx: Ctx, ids: string[]): Promise<Po> {
+    return mergedPo(await Promise.all([...new Set(ids)].map((id) => this.pos.get(ctx, id))));
+  }
+
+  /** The other POs the form chose (Get items from POs): purchaseOrders [ids] */
+  private async morePos(ctx: Ctx, body: Body): Promise<string[]> {
+    const list = Array.isArray(body?.purchaseOrders) ? (body.purchaseOrders as unknown[]) : [];
+    return Promise.all(list.filter((x) => refId(x)).map((x) => idIn(ctx.tx, purchaseOrders, x, 'Purchase Order not found')));
+  }
+
+  private async input(ctx: Ctx, body: Body, po: Po, firstId: string = po.id): Promise<GrnInput> {
+    const out: GrnInput = { poId: firstId };
+    // Beyond the over-receipt allowance: why (only with the right overDeliveryReceipt_allow; report 2026-12-01 item 20)
+    if (has(body, 'overReceiptReason')) out.overReceiptReason = text(body.overReceiptReason);
     if (refId(body.gateEntry)) out.gateEntryId = await idIn(ctx.tx, gateEntries, body.gateEntry, 'Gate entry not found');
     if (has(body, 'receiptDate')) out.receiptDate = dayOf(body.receiptDate);
     if (has(body, 'challanNumber')) out.challanNo = text(body.challanNumber);
@@ -155,9 +172,11 @@ export class CompatGrnController {
   @OldStatus({ 409: 400 })
   async create(@Auth() who: Principal, @Body() body: Body) {
     return oldOk('GRN created successfully', await run(this.db, who, async (ctx) => {
-      const po = await this.pos.get(ctx, await idIn(ctx.tx, purchaseOrders, body?.purchaseOrder, 'Purchase Order not found'));
-      const input = await this.input(ctx, body || {}, po);
-      const made = await this.grns.create(ctx, input, who).catch((e) => { throw reworded(e, poLinesContext(po, (input.lines ?? []).map((l) => l.poLineId))); });
+      const firstId = await idIn(ctx.tx, purchaseOrders, body?.purchaseOrder, 'Purchase Order not found');
+      const po = await this.posOf(ctx, [firstId, ...await this.morePos(ctx, body)]);
+      const input = await this.input(ctx, body || {}, po, firstId);
+      const units = await unitsOf(ctx);
+      const made = await this.grns.create(ctx, input, who, overRights(who)).catch((e) => { throw reworded(e, poLinesContext(po, (input.lines ?? []).map((l) => l.poLineId), units)); });
       // The challan and papers uploaded before the GRN was saved (POST /upload)
       await attachUploads(this.files, ctx, who, made.id, body?.attachments, body?.dcChallan);
       return mongoIds((await this.reader.grn(ctx, made.id, made)).old);
@@ -173,9 +192,10 @@ export class CompatGrnController {
       const grnId = await idIn(ctx.tx, grns, id, 'GRN not found');
       const current = await this.grns.get(ctx, grnId);
       if (current.status === 'cancelled' && !Array.isArray(body?.items)) throw new CompatError(400, `${current.number} is cancelled: restoring a cancelled GRN is not on the platform (make a new GRN on the PO)`);
-      const po = await this.pos.get(ctx, current.poId);
-      const input = await this.input(ctx, body || {}, po);
-      const done = await this.grns.update(ctx, grnId, input, who).catch((e) => { throw reworded(e, poLinesContext(po, (input.lines ?? current.lines).map((l) => l.poLineId))); });
+      const po = await this.posOf(ctx, [current.poId, ...current.poIds, ...await this.morePos(ctx, body)]);
+      const input = await this.input(ctx, body || {}, po, current.poId);
+      const units = await unitsOf(ctx);
+      const done = await this.grns.update(ctx, grnId, input, who, overRights(who)).catch((e) => { throw reworded(e, poLinesContext(po, (input.lines ?? current.lines).map((l) => l.poLineId), units)); });
       await attachUploads(this.files, ctx, who, grnId, body?.attachments, body?.dcChallan);
       return mongoIds((await this.reader.grn(ctx, grnId, done)).old);
     }));
@@ -203,8 +223,9 @@ export class CompatGrnController {
     return oldOk('GRN submitted for quality check', await run(this.db, who, async (ctx) => {
       const grnId = await idIn(ctx.tx, grns, id, 'GRN not found');
       const before = await this.grns.get(ctx, grnId);
-      const po = await this.pos.get(ctx, before.poId);
-      const { grn } = await this.grns.sendToQc(ctx, grnId, who).catch((e) => { throw reworded(e, poLinesContext(po, before.lines.map((l) => l.poLineId))); });
+      const po = await this.posOf(ctx, before.poIds);
+      const units = await unitsOf(ctx);
+      const { grn } = await this.grns.sendToQc(ctx, grnId, who).catch((e) => { throw reworded(e, poLinesContext(po, before.lines.map((l) => l.poLineId), units)); });
       return mongoIds((await this.reader.grn(ctx, grnId, grn)).old);
     }));
   }
@@ -238,8 +259,9 @@ export class CompatGrnController {
           note: text(g.rejectionReason) ?? undefined, remarks: text(g.qcRemarks) ?? undefined,
         };
       });
+      const units = await unitsOf(ctx);
       const context = {
-        number: grn.number, lines: grn.lines.map((l) => ({ itemName: l.itemName, uom: l.uom, factor: l.quantity > 0 ? l.receivedStock / l.quantity : 1 })),
+        number: grn.number, lines: grn.lines.map((l) => ({ itemName: l.itemName, uom: l.uom, decimals: units.decimals(l.uom), factor: l.quantity > 0 ? l.receivedStock / l.quantity : 1 })),
         qc: grn.lines.map((l, i) => ({ accepted: num(byLine.get(i)?.acceptedQty) ?? null, rejected: num(byLine.get(i)?.rejectedQty) ?? null, received: l.quantity })),
       };
       const done = await this.grns.recordQc(ctx, who, grnId, { inspectedOn: dayOf(body?.qualityCheckDate), notes: text(body?.qualityCheckNotes) ?? null, lines })
@@ -303,8 +325,9 @@ export class CompatGrnController {
     return oldOk('GRN amended', await run(this.db, who, async (ctx) => {
       const grnId = await idIn(ctx.tx, grns, id, 'GRN not found');
       const original = await this.grns.get(ctx, grnId);
-      const po = await this.pos.get(ctx, original.poId);
-      const made = await this.grns.amend(ctx, grnId, who).catch((e) => { throw reworded(e, poLinesContext(po, original.lines.map((l) => l.poLineId))); });
+      const po = await this.posOf(ctx, original.poIds);
+      const units = await unitsOf(ctx);
+      const made = await this.grns.amend(ctx, grnId, who).catch((e) => { throw reworded(e, poLinesContext(po, original.lines.map((l) => l.poLineId), units)); });
       return mongoIds((await this.reader.grn(ctx, made.id, made)).old);
     }));
   }

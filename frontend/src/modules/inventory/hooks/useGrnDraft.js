@@ -7,12 +7,9 @@ import { invalidateRelated, getErrorMessage } from "../../../api/query";
 import { grnService, purchaseOrderService } from "../../../api/services/inventoryModule.service";
 import { useCustomToast } from "../../../hooks/useCustomToast";
 import { docUrlOf } from "../utils/docLifecycle";
+import { rowsOf } from "../../../api/rows";
 
 const bodyOf = (r) => r?.data?.data ?? r?.data ?? r;
-const rowsOf = (r) => {
-  const b = bodyOf(r);
-  return Array.isArray(b) ? b : Array.isArray(b?.data) ? b.data : Array.isArray(b?.docs) ? b.docs : [];
-};
 
 /**
  * Create GRN on a PO (owner 2026-11-16): one click makes the draft GRN at once, with every line still due (ordered −

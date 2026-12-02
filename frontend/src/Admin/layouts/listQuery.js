@@ -8,6 +8,7 @@
  */
 
 import apiClient from "../../api/client";
+import { rowsOf } from "../../api/rows";
 
 export const DEFAULT_SORT = "-updatedAt";
 export const DEFAULT_LIMIT = 10;
@@ -30,19 +31,11 @@ export const buildListUrl = ({ url, query, searchFields = [], preFilters = {}, p
     : `${url}?sort=${sortParam}${searchParams}&status=${status}&page=${page}&limit=${limit}&filter=${filterString}`;
 };
 
-/** Rows + pagination from the list endpoints' response shapes */
-export const parseListBody = (resp) => {
-  if (resp && resp.data && Array.isArray(resp.data)) {
-    return { rawData: resp.data, pagination: resp.pagination || {} };
-  }
-  if (resp && resp.data && resp.data.data && Array.isArray(resp.data.data)) {
-    return { rawData: resp.data.data, pagination: resp.data.pagination || {} };
-  }
-  if (resp && Array.isArray(resp.data)) {
-    return { rawData: resp.data, pagination: resp.pagination || {} };
-  }
-  return { rawData: [], pagination: {} };
-};
+/** Rows (the one reader of every answer shape, api/rows.js) + the page's pagination */
+export const parseListBody = (resp) => ({
+  rawData: rowsOf(resp),
+  pagination: (Array.isArray(resp?.data) ? resp?.pagination : resp?.data?.pagination || resp?.pagination) || {},
+});
 
 /** The params object that is part of the query key (keep the field order: keys hash structurally) */
 export const makeListParams = ({ url, search = "", searchFields = [], status, page = 1, limit = DEFAULT_LIMIT, sort, preFilters = {}, postFilters = {} }) => ({
@@ -64,6 +57,8 @@ export const fetchListPage = async (params, signal) => {
   return { rows: rawData, total: pagination.total || pagination.totalDocuments || 0 };
 };
 
+const escapeRegex = (text) => String(text).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
 /** Filter rows ({ columnName, searchType, searchValue }) -> the Mongo-style filter the API takes */
 export const filtersToQuery = (filters) => {
   if (!Array.isArray(filters) || filters.length === 0) return {};
@@ -71,9 +66,12 @@ export const filtersToQuery = (filters) => {
     .map((f) => {
       if (!f || !f.columnName || !f.searchType || f.searchValue === undefined || f.searchValue === "") return null;
 
-      let value = f.searchValue;
-      if (!isNaN(value) && typeof value !== "boolean") value = Number(value);
-      else if (typeof value === "string") value = value.trim();
+      let value = typeof f.searchValue === "string" ? f.searchValue.trim() : f.searchValue;
+      if (value === "") return null;
+      // Text searches stay text, typed letters taken as they are (not as a pattern)
+      if (f.searchType === "startsWith" || f.searchType === "contains") value = escapeRegex(value);
+      // A plain number compares as a number; a code with leading zeros ("00045") stays text
+      else if (typeof value === "string" && /^-?(0|[1-9]\d*)(\.\d+)?$/.test(value)) value = Number(value);
 
       switch (f.searchType) {
         case "eq":

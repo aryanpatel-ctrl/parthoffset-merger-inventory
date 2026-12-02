@@ -16,8 +16,7 @@ import EmbossUpdateForm from "../../../process_approval/pages/EmbossUpdateForm";
 import DieDrawingForm from "../../../process_approval/pages/DieDrawingUpdateForm";
 import PrintingPlateForm from "../../../process_approval/pages/PrintingPlateUpdateForm";
 import CoatingPlateForm from "../../../process_approval/pages/CoatingPlateUpdateForm";
-
-const serverUrl = import.meta.env.VITE_SERVER_URL;
+import { artworkRow, rowsUrl, sheetReportRow } from "../../../production/pages/listRows";
 
 export default function PendingListing() {
   const [searchParams, setSearchParams] = useSearchParams();
@@ -54,10 +53,10 @@ export default function PendingListing() {
     "order-received": {
       title: "Order Received",
       statusField: "orderReceivedStatus",
-      url: `${serverUrl}/order-received/?join=client,product,category,products`,
+      url: `/order-received/?join=client,product,category,products`,
       updateurl: "/order-received/update",
       createurl: "/order-received/create",
-      deleteurl: `${serverUrl}/order-received`,
+      deleteurl: `/order-received`,
       moduleName: "orderReceived",
       ViewComponent: OrderReceivedForm,
       searchFields: ["orderNo", "poNo", "date", "orderReceivedStatus", "client.clientName", "product.productName", "category.name"],
@@ -91,10 +90,10 @@ export default function PendingListing() {
     "sales-order-booking": {
       title: "Sales Order Booking",
       statusField: "salesOrderBookingStatus",
-      url: `${serverUrl}/sales-order-booking/?join=client,product,category`,
+      url: `/sales-order-booking/?join=client,product,category`,
       updateurl: "/sales-order-booking/update",
       createurl: "/sales-order-booking/create",
-      deleteurl: `${serverUrl}/sales-order-booking`,
+      deleteurl: `/sales-order-booking`,
       moduleName: "salesOrderBooking",
       ViewComponent: SalesOrderBookingUpdateForm,
       searchFields: ["sobNo", "orderNo", "poNo", "date", "salesOrderBookingStatus", "client.clientName", "product.productName", "category.name"],
@@ -120,10 +119,14 @@ export default function PendingListing() {
     "art-work": {
       title: "Art Work",
       statusField: "artWorkStatus",
-      url: `${serverUrl}/art-work/?join=client,product,category,salesOrderBookingId`,
+      url: `/art-work`,
+      // Slim list rows (GET /art-work/rows), the views as their statuses
+      listUrl: rowsUrl("/art-work/rows"),
+      listRow: artworkRow,
+      viewStatus: { pending: "pending,approval_pending,correction_required,rejected", approval: "approval_pending,correction_required", completed: "approved" },
       updateurl: "/art-work/update",
       createurl: "/art-work/create",
-      deleteurl: `${serverUrl}/art-work`,
+      deleteurl: `/art-work`,
       moduleName: "artWork",
       ViewComponent: ArtWorkUpdateForm,
       searchFields: ["artWorkNumber", "salesOrderBookingId.artWorkNumber", "sobNo", "date", "artWorkStatus", "client.clientName", "product.productName", "category.name"],
@@ -179,10 +182,14 @@ export default function PendingListing() {
     "job-sheet-preparation": {
       title: "Job Sheet Preparation",
       statusField: "jobSheetStatus",
-      url: `${serverUrl}/job-sheet-preparation?join=artWork`,
+      url: `/job-sheet-preparation`,
+      // Slim list rows (GET /job-sheet-preparation/rows), the views as their statuses
+      listUrl: rowsUrl("/job-sheet-preparation/rows"),
+      listRow: sheetReportRow,
+      viewStatus: { pending: "pending", completed: "complete" },
       updateurl: "/job-sheet-preparation/update",
       createurl: "/job-sheet-preparation/create",
-      deleteurl: `${serverUrl}/job-sheet-preparation`,
+      deleteurl: `/job-sheet-preparation`,
       moduleName: "jobSheetPreparation",
       ViewComponent: JobSheetPreparationUpdateForm,
       searchFields: ["artWorkDetails.artWorkNumber", "artWorkDetails.artWorkNo", "artWorkDetails.sobNo", "artWorkDetails.poNo", "jobCardNo"],
@@ -209,10 +216,10 @@ export default function PendingListing() {
     "job-card-generate": {
       title: "Job Card Generation",
       statusField: "jobCardStatus",
-      url: `${serverUrl}/job-card-generate?join=jobCardNo,category,paperType`,
+      url: `/job-card-generate?join=jobCardNo,category,paperType`,
       updateurl: "/manufacturing/production-planning/edit",
       createurl: "/job-card-generate/create",
-      deleteurl: `${serverUrl}/job-card-generate`,
+      deleteurl: `/job-card-generate`,
       moduleName: "jobCardGenerate",
       ViewComponent: JobCardForm,
       searchFields: ["jobCardNo.jobCardNo", "category.name", "paperType.name", "jobCardStatus"],
@@ -235,10 +242,10 @@ export default function PendingListing() {
     "foils": {
       title: "Foils",
       statusField: "foilsStatus",
-      url: `${serverUrl}/foils?join=productId,artWorkId,jobCardNo`,
+      url: `/foils?join=productId,artWorkId,jobCardNo`,
       updateurl: "/foils/update",
       createurl: "/foils/create",
-      deleteurl: `${serverUrl}/foils`,
+      deleteurl: `/foils`,
       moduleName: "foils",
       ViewComponent: FoilsForm,
       searchFields: ["jobCardNo.jobCardNo", "artWorkId.artWorkNumber", "artWorkId.artWorkNo", "artWorkId.sobNo", "artWorkId.poNo", "productId.productName", "foilsStatus"],
@@ -261,10 +268,10 @@ export default function PendingListing() {
     "emboss": {
       title: "Emboss",
       statusField: "embossStatus",
-      url: `${serverUrl}/emboss?join=productId,artWorkId,jobCardNo`,
+      url: `/emboss?join=productId,artWorkId,jobCardNo`,
       updateurl: "/emboss/update",
       createurl: "/emboss/create",
-      deleteurl: `${serverUrl}/emboss`,
+      deleteurl: `/emboss`,
       moduleName: "emboss",
       ViewComponent: EmbossUpdateForm,
       searchFields: ["jobCardNo.jobCardNo", "artWorkId.artWorkNumber", "artWorkId.artWorkNo", "artWorkId.sobNo", "artWorkId.poNo", "productId.productName", "embossStatus"],
@@ -287,10 +294,10 @@ export default function PendingListing() {
     "die-drawing": {
       title: "Die Drawing",
       statusField: "dieDrawingStatus",
-      url: `${serverUrl}/die-drawing?join=jobCardNo`,
+      url: `/die-drawing?join=jobCardNo`,
       updateurl: "/die-drawing/update",
       createurl: "/die-drawing/create",
-      deleteurl: `${serverUrl}/die-drawing`,
+      deleteurl: `/die-drawing`,
       moduleName: "dieDrawing",
       ViewComponent: DieDrawingForm,
       searchFields: ["jobCardNo.jobCardNo", "dieDrawingStatus"],
@@ -312,10 +319,10 @@ export default function PendingListing() {
     "printing-plate": {
       title: "Printing Plate",
       statusField: "printingPlateStatus",
-      url: `${serverUrl}/printing-plate?join=jobCardNo,salesOrderBookingId`,
+      url: `/printing-plate?join=jobCardNo,salesOrderBookingId`,
       updateurl: "/printing-plate/update",
       createurl: "/printing-plate/create",
-      deleteurl: `${serverUrl}/printing-plate`,
+      deleteurl: `/printing-plate`,
       moduleName: "printingPlate",
       ViewComponent: PrintingPlateForm,
       searchFields: ["jobCardNo.jobCardNo", "salesOrderBookingId.sobNo", "printingPlateStatus"],
@@ -353,10 +360,10 @@ export default function PendingListing() {
     "coating-plate": {
       title: "Coating Plate",
       statusField: "coatingPlateStatus",
-      url: `${serverUrl}/coating-plate?join=jobCardNo`,
+      url: `/coating-plate?join=jobCardNo`,
       updateurl: "/coating-plate/update",
       createurl: "/coating-plate/create",
-      deleteurl: `${serverUrl}/coating-plate`,
+      deleteurl: `/coating-plate`,
       moduleName: "coatingPlate",
       ViewComponent: CoatingPlateForm,
       searchFields: ["jobCardNo.jobCardNo", "coatingPlateStatus"],
@@ -401,7 +408,9 @@ export default function PendingListing() {
   // Pre-filter based on viewType
   let preFilters = {};
 
-  if (type === "art-work" && viewType === "approval") {
+  if (currentConfig.viewStatus) {
+    preFilters = { status: currentConfig.viewStatus[viewType] || currentConfig.viewStatus.pending };
+  } else if (type === "art-work" && viewType === "approval") {
     preFilters = {
       status: 1,
       $or: [
@@ -495,6 +504,8 @@ export default function PendingListing() {
         <ListingLayout
           columns={currentConfig.columns}
           url={currentConfig.url}
+          listUrl={currentConfig.listUrl}
+          listRow={currentConfig.listRow}
           updateurl={currentConfig.updateurl}
           createurl={currentConfig.createurl}
           deleteurl={currentConfig.deleteurl}

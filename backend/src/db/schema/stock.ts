@@ -2,7 +2,7 @@ import { sql } from 'drizzle-orm';
 import { boolean, check, date, foreignKey, index, integer, numeric, pgTable, primaryKey, text, timestamp, unique, uniqueIndex, uuid } from 'drizzle-orm/pg-core';
 import { tenants } from './core';
 import { documents } from './documents';
-import { items, suppliers } from './masters';
+import { items, suppliers, units } from './masters';
 import { companies, plants, storageLocations } from './org';
 
 /**
@@ -29,6 +29,7 @@ export const materialDocuments = pgTable('material_documents', {
   uniqueIndex('material_documents_idempotency').on(t.tenantId, t.idempotencyKey).where(sql`${t.idempotencyKey} is not null`),
   // A material document is reversed at most once
   uniqueIndex('material_documents_one_reversal').on(t.reversalOf).where(sql`${t.reversalOf} is not null`),
+  unique('material_documents_tenant_id').on(t.tenantId, t.id),
   foreignKey({ name: 'material_documents_doc_fk', columns: [t.tenantId, t.id], foreignColumns: [documents.tenantId, documents.id] }),
   foreignKey({ name: 'material_documents_company_fk', columns: [t.tenantId, t.companyId], foreignColumns: [companies.tenantId, companies.id] }),
 ]);
@@ -68,15 +69,25 @@ export const stockMovements = pgTable('stock_movements', {
   // reversal of an out movement (a transfer, an issue, scrap, a count difference …) puts the stock back with the age
   // it left with. Empty: the stock is as old as this movement, or its own batch's first receipt gives it its age
   agedFrom: timestamp('aged_from', { withTimezone: true }),
+  // The document line it posts (ERPNext: voucher_detail_no; 0200): its document type (GRN, MI, JWC …; MR for an issue or
+  // a return on an MR line, SAP's reservation item) and the line's id. Both legs of a transfer and a reversal carry it.
+  // Empty on rows posted before 2026-12 that could not be traced (the MR issues were filled in)
+  sourceDocType: text('source_doc_type'),
+  sourceLineId: uuid('source_line_id'),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
 }, (t) => [
   check('stock_movements_aged_from', sql`${t.agedFrom} is null or ${t.agedFrom} <= ${t.moment}`),
+  check('stock_movements_source', sql`(${t.sourceDocType} is null) = (${t.sourceLineId} is null)`),
+  index('stock_movements_source_line').on(t.tenantId, t.sourceLineId).where(sql`${t.sourceLineId} is not null`),
   index('stock_movements_lot').on(t.tenantId, t.storageLocationId, t.itemId, t.batch, t.stockType, t.specialStock, t.specialRef, t.moment),
   check('stock_movements_special', sql`(${t.specialStock} = '' and ${t.specialRef} = '00000000-0000-0000-0000-000000000000') or (${t.specialStock} in ('job', 'vendor', 'order') and ${t.specialRef} <> '00000000-0000-0000-0000-000000000000')`),
   index('stock_movements_item').on(t.tenantId, t.itemId, t.moment),
   index('stock_movements_doc').on(t.tenantId, t.materialDocId),
+  // A job's or an order's own stock read by its owner alone (the job's WIP and cost, FG stock, dispatch)
+  index('stock_movements_special').on(t.tenantId, t.specialStock, t.specialRef, t.movementType).where(sql`${t.specialStock} <> ''`),
+  check('stock_movements_stock_type', sql`${t.stockType} in ('unrestricted', 'quality', 'blocked')`),
   uniqueIndex('stock_movements_one_reversal').on(t.reversalOf).where(sql`${t.reversalOf} is not null`),
-  foreignKey({ name: 'stock_movements_doc_fk', columns: [t.tenantId, t.materialDocId], foreignColumns: [documents.tenantId, documents.id] }),
+  foreignKey({ name: 'stock_movements_doc_fk', columns: [t.tenantId, t.materialDocId], foreignColumns: [materialDocuments.tenantId, materialDocuments.id] }),
   foreignKey({ name: 'stock_movements_item_fk', columns: [t.tenantId, t.itemId], foreignColumns: [items.tenantId, items.id] }),
   foreignKey({ name: 'stock_movements_location_fk', columns: [t.tenantId, t.storageLocationId], foreignColumns: [storageLocations.tenantId, storageLocations.id] }),
   foreignKey({ name: 'stock_movements_plant_fk', columns: [t.tenantId, t.plantId], foreignColumns: [plants.tenantId, plants.id] }),
@@ -102,18 +113,13 @@ export const stockBalances = pgTable('stock_balances', {
   check('stock_balances_special', sql`(${t.specialStock} = '' and ${t.specialRef} = '00000000-0000-0000-0000-000000000000') or (${t.specialStock} in ('job', 'vendor', 'order') and ${t.specialRef} <> '00000000-0000-0000-0000-000000000000')`),
   index('stock_balances_item').on(t.tenantId, t.itemId),
   index('stock_balances_plant').on(t.tenantId, t.plantId),
+  index('stock_balances_special').on(t.tenantId, t.specialStock, t.specialRef).where(sql`${t.specialStock} <> ''`),
+  check('stock_balances_stock_type', sql`${t.stockType} in ('unrestricted', 'quality', 'blocked')`),
   check('stock_balances_not_negative', sql`${t.quantity} >= 0`),
   foreignKey({ name: 'stock_balances_item_fk', columns: [t.tenantId, t.itemId], foreignColumns: [items.tenantId, items.id] }),
   foreignKey({ name: 'stock_balances_location_fk', columns: [t.tenantId, t.storageLocationId], foreignColumns: [storageLocations.tenantId, storageLocations.id] }),
 ]);
 
-/**
- * Reorder levels (SAP: reorder point planning; ERPNext: item reorder; the current app's ItemReorderRule): one per item
- * for the whole company, not per storage location (owner decision 2026-10-26), in the item's stock unit. When the
- * item's projected stock is at or below the level, the low-stock list suggests buying the reorder quantity (more when
- * even that leaves it at or below the level); nothing is bought by itself. A removed rule keeps its row (status
- * deleted) for the history.
- */
 /**
  * How an item is planned and bought (owner 2026-11-06, SAP: the material's MRP views): for one item or a whole item type,
  * at one plant or the whole company, between two dates; a change is a new row, never an overwrite. The company-wide item
@@ -135,6 +141,8 @@ export const materialPlanningPolicies = pgTable('material_planning_policies', {
   safetyStock: numeric('safety_stock', { precision: 18, scale: 3 }),
   // Days a supplier needs: an MR made from the low-stock list is required by today + the longest
   leadTimeDays: integer('lead_time_days'),
+  // ERPNext's Buffer Time (0247): MRP's Release Date = the need date − the Purchase Time (lead_time_days) − this; none: 0
+  bufferDays: integer('buffer_days'),
   moq: numeric('moq', { precision: 18, scale: 3 }),
   packMultiple: numeric('pack_multiple', { precision: 18, scale: 3 }),
   // The Max of Min/Max: the Min is the reorder point, one figure with one meaning
@@ -168,6 +176,7 @@ export const materialPlanningPolicies = pgTable('material_planning_policies', {
   check('material_planning_policies_review', sql`(${t.reviewMethod} is null or ${t.reviewMethod} in ('continuous', 'periodic')) and coalesce(${t.reviewDays}, 1) between 1 and 365`),
   check('material_planning_policies_max', sql`${t.itemId} is not null or ${t.maxStock} is null`),
   check('material_planning_policies_max_above_min', sql`${t.maxStock} is null or ${t.maxStock} > coalesce(${t.reorderPoint}, 0)`),
+  check('material_planning_policies_buffer_days', sql`coalesce(${t.bufferDays}, 0) between 0 and 365`),
   foreignKey({ name: 'material_planning_policies_company_fk', columns: [t.tenantId, t.companyId], foreignColumns: [companies.tenantId, companies.id] }),
   foreignKey({ name: 'material_planning_policies_plant_fk', columns: [t.tenantId, t.plantId], foreignColumns: [plants.tenantId, plants.id] }),
   foreignKey({ name: 'material_planning_policies_item_fk', columns: [t.tenantId, t.itemId], foreignColumns: [items.tenantId, items.id] }),
@@ -250,23 +259,7 @@ export const supplierMaterialTerms = pgTable('supplier_material_terms', {
   foreignKey({ name: 'supplier_material_terms_company_fk', columns: [t.tenantId, t.companyId], foreignColumns: [companies.tenantId, companies.id] }),
   foreignKey({ name: 'supplier_material_terms_supplier_fk', columns: [t.tenantId, t.supplierId], foreignColumns: [suppliers.tenantId, suppliers.id] }),
   foreignKey({ name: 'supplier_material_terms_item_fk', columns: [t.tenantId, t.itemId], foreignColumns: [items.tenantId, items.id] }),
-]);
-
-/**
- * A company's closed stock periods (SAP: MMPV closes the material periods; Dynamics 365: closed inventory periods): stock
- * is closed through a month, and nothing is posted on or before its last day, whatever the open window
- * (`stock.open_months_back`) allows. Closed forward one month at a time; reopened only with its own right and a reason,
- * each change kept in the change log.
- */
-export const stockPeriodCloses = pgTable('stock_period_closes', {
-  tenantId: uuid('tenant_id').notNull().references(() => tenants.id),
-  companyId: uuid('company_id').notNull(),
-  // YYYY-MM: the last month closed
-  closedThrough: text('closed_through').notNull(),
-  updatedBy: uuid('updated_by'),
-  updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
-}, (t) => [
-  primaryKey({ name: 'stock_period_closes_pk', columns: [t.tenantId, t.companyId] }),
-  check('stock_period_closes_month', sql`${t.closedThrough} ~ '^[0-9]{4}-(0[1-9]|1[0-2])$'`),
-  foreignKey({ name: 'stock_period_closes_company_fk', columns: [t.tenantId, t.companyId], foreignColumns: [companies.tenantId, companies.id] }),
+  // Its unit is Master › Units' (0211)
+  foreignKey({ name: 'supplier_material_terms_purchase_uom_fk', columns: [t.tenantId, t.purchaseUom], foreignColumns: [units.tenantId, units.code] }),
+  index('supplier_material_terms_purchase_uom_fk_idx').on(t.tenantId, t.purchaseUom),
 ]);

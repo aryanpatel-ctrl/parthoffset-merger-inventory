@@ -8,8 +8,8 @@ import { FilesService, Upload } from '../../integration/files/files.service';
 import { Auth, SignedIn } from '../../modules/auth/auth.guard';
 import { CompatController, CompatError } from '../compat-http';
 
-/** The largest upload read at all (the files store checks FILE_MAX_MB) */
-const READ_LIMIT = { limits: { fileSize: 100 * 1024 * 1024 + 1, files: 10 } };
+/** Up to 10 files; each read to FILE_MAX_MB at most (the app's upload limit, uploadOptions) */
+const READ_LIMIT = { limits: { files: 10 } };
 /** The path the screens keep for an uploaded file: its platform id (the record takes it by it when saved) */
 export const uploadPathOf = (fileId: string) => `files/${fileId}`;
 const UUID = /([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})/i;

@@ -60,7 +60,7 @@ const partyOf = (dn) => {
 /**
  * Notice line of a debit note (UI standard §3.2): where the recovery stands and what is expected next.
  */
-const dnNotice = (dn, { canSend, canSettle }) => {
+const dnNotice = (dn, { canSettle }) => {
   if (!dn) return null;
   const s = dn.debitNoteStatus;
   const supplier = partyOf(dn).name || "the supplier";
@@ -76,8 +76,7 @@ const dnNotice = (dn, { canSend, canSettle }) => {
     const reason = disputeReasonOf(dn);
     return { color: "red", text: `${supplier} disputes this debit note${reason ? `: "${reason}"` : ""}. Once agreed, mark it accepted; or cancel it, and its purchase return opens again for a new decision.` };
   }
-  if (s === "draft") return { color: "blue", text: canSend ? `Draft. Check the lines, then send it to ${supplier}.` : "Draft, not sent to the supplier yet." };
-  if (s === "sent") return { color: "orange", text: `Sent to ${supplier}${dn.sentToVendorAt ? ` on ${formatDate(dn.sentToVendorAt)}` : ""}, waiting for the supplier to accept it.` };
+  // A debit note is raised accepted (shown "accepted"), then disputed, settled in full or cancelled: no draft, sent or part settlement
   if (s === "accepted") {
     // How the money comes back (deducted from the supplier's bill, or refunded): recorded here with "Record settlement…"
     const poNo = objOf(dn.purchaseOrder)?.poNumber;
@@ -86,7 +85,6 @@ const dnNotice = (dn, { canSend, canSettle }) => {
       : "";
     return { color: "blue", text: `Accepted by ${supplier}${dn.vendorAcknowledgedAt ? ` on ${formatDate(dn.vendorAcknowledgedAt)}` : ""}. ${money(pending)} to recover, nothing recovered yet.${how}` };
   }
-  if (s === "partially_settled") return { color: "orange", text: `${money(dn.settledAmount)} settled, ${money(pending)} pending.${canSettle ? " Record the rest when it comes." : ""}` };
   if (s === "settled") {
     return { color: "green", text: `Settled in full${dn.settledAgainst ? ` against ${dn.settledAgainst}` : ""}${dn.settledDate ? ` on ${formatDate(dn.settledDate)}` : ""}.${pr ? ` ${pr.returnNumber || "Its purchase return"} is complete.` : ""}` };
   }
@@ -141,7 +139,7 @@ export default function DebitNoteDoc() {
   const { id } = useParams();
   const navigate = useNavigate();
   const { hasPermission } = usePermission();
-  const { showSuccess, showError } = useCustomToast();
+  const { showSuccess } = useCustomToast();
   // Status and type labels come from the server, never typed here
   const { labelOf } = useInventoryEnums();
 
@@ -183,10 +181,7 @@ export default function DebitNoteDoc() {
       setBusyKey(null);
     }
   };
-  const toastError = (title) => (error) => showError(title, getErrorMessage(error, "Something went wrong"));
 
-  const send = () => run("send", () => act(debitNoteService.send, id), { success: ["Sent", `${dn?.debitNoteNumber} is with the supplier`] }).catch(toastError("Could not send"));
-  const accept = () => run("accept", () => act(debitNoteService.accept, id), { success: ["Accepted", `${dn?.debitNoteNumber} marked as accepted by the supplier`] }).catch(toastError("Could not record acceptance"));
   // Dialog actions throw into the dialog (ReasonDialog shows the error), so no toast on failure
   const dispute = (reason) => run("dispute", () => act(debitNoteService.dispute, id, { reason }), { success: ["Disputed", `${dn?.debitNoteNumber} is disputed by the supplier`], done: () => setDialog(null) });
   const agreed = (reason) => run("agreed", () => act(resolveDisputeOf, id, { action: "accept", reason }), { success: (r) => ["Accepted again", r?.message || `${dn?.debitNoteNumber} is accepted by the supplier`], done: () => setDialog(null) });
@@ -213,31 +208,26 @@ export default function DebitNoteDoc() {
   };
 
   // ---------------------------------------------------------------- head
-  // What the backend allows (debitNote.service): send: draft; accept / dispute: sent (dispute also accepted);
-  // settle: sent / accepted / partially_settled; cancel: draft, or disputed with a reason (never once partly settled).
-  // Remarks: on a debit note raised from a purchase return, in any state but cancelled (an "allow on submit" field);
-  // a debit note made by hand (older notes) changes only while it is a draft
+  // What the platform allows (debit-note.service): a debit note is raised accepted; dispute and settle in full: accepted;
+  // cancel: disputed, with a reason. Remarks: on a debit note raised from a purchase return, in any state but cancelled
+  // (an "allow on submit" field); a debit note made by hand (older notes) changes only while it is a draft
   const canEditRemarks = !!dn && status !== "cancelled" && dn.docstatus !== 2 && (!!dn.purchaseReturn || status === "draft") && can.update;
-  const canSettle = ["sent", "accepted", "partially_settled"].includes(status) && can.settle && pending > 0;
-  const canCancel = (status === "draft" || (status === "disputed" && !(dn?.settledAmount > 0))) && can.update;
+  const canSettle = status === "accepted" && can.settle && pending > 0;
+  const canCancel = status === "disputed" && can.update;
 
   let primaryAction = null;
   let secondaryAction = null;
   const actionsMenu = [];
   if (dn) {
-    if (["accepted", "partially_settled"].includes(status) && canSettle) primaryAction = { label: "Record settlement…", onClick: openSettle, shortcut: "mod+s" };
+    if (canSettle) primaryAction = { label: "Record settlement…", onClick: openSettle, shortcut: "mod+s" };
     if (canEditRemarks) secondaryAction = { label: "Edit remarks…", onClick: () => setDialog("remarks") };
 
-    // Older notes only (debit notes are raised accepted): a draft is sent, a sent one is accepted by the supplier
-    if (status === "draft" && can.update) actionsMenu.push({ label: busyKey === "send" ? "Sending…" : "Send to supplier", onClick: send });
-    if (status === "sent" && can.update) actionsMenu.push({ label: busyKey === "accept" ? "Recording…" : "Supplier accepted", onClick: accept });
-    if (["sent", "accepted"].includes(status) && can.update) actionsMenu.push({ label: "Supplier disputes…", onClick: () => setDialog("dispute"), danger: true });
-    if (status === "sent" && canSettle) actionsMenu.push({ label: "Record settlement…", onClick: openSettle });
+    if (status === "accepted" && can.update) actionsMenu.push({ label: "Supplier disputes…", onClick: () => setDialog("dispute"), danger: true });
     if (status === "disputed" && can.update) actionsMenu.push({ label: "Supplier agreed after all…", onClick: () => setDialog("agreed") });
     if (canCancel) actionsMenu.push({ label: "Cancel…", onClick: () => setDialog("cancel"), danger: true });
   }
 
-  const notice = dnNotice(dn, { canSend: status === "draft" && can.update, canSettle });
+  const notice = dnNotice(dn, { canSettle });
 
   // ---------------------------------------------------------------- fields
   const pr = objOf(dn?.purchaseReturn);

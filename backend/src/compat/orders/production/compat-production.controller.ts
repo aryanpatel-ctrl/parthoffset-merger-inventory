@@ -7,7 +7,10 @@ import { assertCan, Principal } from '../../../core/authz/authz';
 import { DocumentService } from '../../../core/documents/documents.service';
 import { DomainError } from '../../../core/domain-error';
 import { Ctx, DbService } from '../../../db/db.service';
-import { artworks, categories, documents, gangJobs, inkReadings, items, jobCardMaterials, jobMaterialDemands, machines, orderBatches, paperTypes } from '../../../db/schema';
+import { alias } from 'drizzle-orm/pg-core';
+import {
+  artworks, categories, clients, documents, inkReadings, items, jobCardMaterials, jobMaterialDemands, jobSheetRows, machines, materialRequisitions, orderBatches, ordersReceived, paperTypes, products, storageLocations,
+} from '../../../db/schema';
 import { FilesService } from '../../../integration/files/files.service';
 import { Auth, RequirePermission, RightInService } from '../../../modules/auth/auth.guard';
 import { MrService } from '../../../modules/stock/mr.service';
@@ -21,6 +24,7 @@ import { JobCalculationService } from '../../../modules/production/job-calculati
 import { JobAvailabilityService } from '../../../modules/production/job-availability.service';
 import { JobDemandService } from '../../../modules/production/job-demand.service';
 import { JobCardService } from '../../../modules/production/job-card.service';
+import { PlanSideService } from '../../../modules/manufacturing/plan-side.service';
 import { JOB_CARD_RUNNING } from '../../../modules/production/production-types';
 import { JobSheetInput, JobSheetRowInput, JobSheetService } from '../../../modules/production/job-sheet.service';
 import { JS } from '../../../modules/production/production-types';
@@ -34,7 +38,7 @@ import { conditionsOn, mongoIds, oldListQuery } from '../../compat-shapes';
 import { docOfType, oldPaging, ownedDoc, plantFor, plantsFor, readAs, runAs, textOf, listAsked } from '../orders-shared';
 import { reasonOf } from '../sales/sales-input';
 import { optionNames, orderIdsOfSobNumbers, orderNames, paperByWords, paperFacts } from './production-lookups';
-import { oldJobCard, oldJobSheet, oldJobSheetRow, PlatformCard, PlatformSheet, SobProcess } from './production-shapes';
+import { oldJobCard, oldJobCardRow, oldJobSheet, oldJobSheetRow, PlatformCard, PlatformSheet, SheetRowFacts, SobProcess } from './production-shapes';
 
 /** The largest job PDF read (the file is not stored) */
 const INK_PDF_MAX_BYTES = 100 * 1024 * 1024;
@@ -43,12 +47,12 @@ const CARD = 'jobcardgenerate';
 const SHEET_NOT_FOUND = 'Job Sheet not found';
 const CARD_NOT_FOUND = 'Job Card not found';
 const LINE_NOT_FOUND = 'That material is not on this Job Card';
-/** A list page this long or shorter is answered with whole documents (the screens' pages of 10 … 100); longer ones (the dashboard's counts) with list rows */
-const DETAILED = 100;
 /** send-to-process-approval: the step kind's create right for the sheet's plant, as the platform's POST /admin/process-steps */
 const STEP_CREATE_RIGHT = "the step kind's own create right for the sheet's company and plant: printingPlate_create, dieDrawing_create … (as POST /admin/process-steps)";
 
 type Body = Record<string, unknown>;
+/** A card's MRs (oldest first) and its demand's step, as a list page reads them */
+type CardMaterial = { mrs: { id: string; number: string; status: string; mrType: string }[]; demandStatus: string | null };
 const blank = (v: unknown) => v === undefined || v === null || (typeof v === 'string' && !v.trim());
 const numberOf = (v: unknown, what: string): number | undefined => {
   if (blank(v)) return undefined;
@@ -140,13 +144,6 @@ class ProductionBase {
     return out;
   }
 
-  /** The sheet's Gang Job not cancelled, a draft too (linked to the sheet only once it is sent) */
-  private async gangOf(ctx: Ctx, sheetId: string) {
-    const [g] = await ctx.tx.select({ id: gangJobs.id, number: documents.number, status: documents.status }).from(gangJobs).innerJoin(documents, eq(documents.id, gangJobs.id))
-      .where(and(eq(gangJobs.sheetId, sheetId), ne(documents.status, 'cancelled'))).orderBy(desc(gangJobs.createdAt)).limit(1);
-    return g ? { ...g, number: g.number ?? '' } : null;
-  }
-
   protected async sheetDoc(ctx: Ctx, sheetId: string) {
     const s = await this.sheets.get(ctx, sheetId) as unknown as PlatformSheet;
     const sobs = await this.sobProcesses(ctx, s.rows.map((r) => r.sobId));
@@ -160,8 +157,7 @@ class ProductionBase {
       options: await optionNames(ctx, [...sobs.values()].flatMap((p) => [...p.front.laminationIds, ...p.back.laminationIds, ...p.front.coatingIds, ...p.back.coatingIds, p.bindingId, p.pestingId])),
       liveCard: card ? { id: card.id, number: card.label } : null,
       stepKinds: steps ? [...new Set(steps.steps.filter((x) => x.status !== 'cancelled').map((x) => x.kind as string))] : [],
-      // The sheet's Gang Job (several products on it), and what its process steps ask and where each stands
-      gangJob: await this.gangOf(ctx, sheetId),
+      // What its process steps ask and where each stands (owner 2026-12-02: no gang jobs)
       processSteps: steps ? steps.needs.filter((n) => n.needed).map((n) => ({
         kind: n.kind, label: n.label,
         steps: steps.steps.filter((x) => x.kind === n.kind && x.status !== 'cancelled').map((x) => ({ id: x.id, number: x.number, status: x.status })),
@@ -169,20 +165,33 @@ class ProductionBase {
     });
   }
 
+  /**
+   * The cards' MRs (number, status, type; oldest first) and their demands' steps, each read once for a list page: a
+   * card's own read would read every MR whole, with its lines
+   */
+  protected async cardMaterial(ctx: Ctx, cardIds: string[]) {
+    const out = new Map<string, CardMaterial>(cardIds.map((id) => [id, { mrs: [], demandStatus: null }]));
+    if (!cardIds.length) return out;
+    const mrs = await ctx.tx.select({ id: materialRequisitions.id, jobDocId: materialRequisitions.jobDocId, number: documents.number, status: documents.status, mrType: materialRequisitions.mrType })
+      .from(materialRequisitions).innerJoin(documents, eq(documents.id, materialRequisitions.id)).where(inArray(materialRequisitions.jobDocId, cardIds))
+      .orderBy(asc(materialRequisitions.createdAt), asc(materialRequisitions.id));
+    for (const m of mrs) out.get(m.jobDocId as string)?.mrs.push({ id: m.id, number: m.number ?? '', status: m.status, mrType: m.mrType });
+    const demands = await ctx.tx.select({ cardId: jobMaterialDemands.cardId, status: documents.status }).from(jobMaterialDemands).innerJoin(documents, eq(documents.id, jobMaterialDemands.id))
+      .where(inArray(jobMaterialDemands.cardId, cardIds));
+    for (const d of demands) { const x = out.get(d.cardId); if (x && x.demandStatus === null) x.demandStatus = d.status; }
+    return out;
+  }
+
+  /** A card's own page: its list row's reads (cardMaterial: its MRs and its demand's step, the same as the list's) and its SOBs' process */
   protected async cardDoc(ctx: Ctx, cardId: string) {
     const c = await this.cards.get(ctx, cardId) as unknown as PlatformCard;
     const options = await optionNames(ctx, c.process.sobs.flatMap((s) => [...s.front.laminationIds, ...s.back.laminationIds, ...s.front.coatingIds, ...s.back.coatingIds,
       (s.finishing.bindingId as string | null) ?? null, (s.finishing.pestingId as string | null) ?? null]));
-    const mrs = await this.mrs.ofJob(ctx, cardId);
+    const material = await this.cardMaterial(ctx, [cardId]);
+    const papers = await paperFacts(ctx, [c.paperItemId]);
+    const orders = await orderNames(ctx, c.rows.map((r) => r.orderId));
     // Its demand's step (owner 2026-11-11): draft (its MR not made yet), then its MR's
-    const [demand] = await ctx.tx.select({ status: documents.status }).from(jobMaterialDemands).innerJoin(documents, eq(documents.id, jobMaterialDemands.id)).where(eq(jobMaterialDemands.cardId, cardId)).limit(1);
-    return oldJobCard(c, {
-      demandStatus: demand?.status ?? null,
-      paper: (await paperFacts(ctx, [c.paperItemId])).get(c.paperItemId) ?? null,
-      orders: await orderNames(ctx, c.rows.map((r) => r.orderId)),
-      options,
-      mrs: mrs.map((m) => ({ id: m.id, number: m.number ?? '', status: m.status, mrType: m.mrType })),
-    });
+    return oldJobCard(c, { ...material.get(cardId), paper: papers.get(c.paperItemId) ?? null, orders, options });
   }
 }
 
@@ -194,8 +203,82 @@ class ProductionBase {
  */
 @CompatController('job-sheet-preparation')
 export class CompatJobSheetController extends ProductionBase {
-  constructor(db: DbService, docs: DocumentService, sheets: JobSheetService, cards: JobCardService, sobs: SobService, steps: ProcessStepsService, mrs: MrService, private readonly ink: InkCalculatorService, private readonly files: FilesService) {
+  constructor(db: DbService, docs: DocumentService, sheets: JobSheetService, cards: JobCardService, sobs: SobService, steps: ProcessStepsService, mrs: MrService, private readonly ink: InkCalculatorService, private readonly files: FilesService, private readonly planSide: PlanSideService) {
     super(db, docs, sheets, cards, sobs, steps, mrs);
+  }
+
+  /**
+   * ERPNext's Sales Order › Create › Production Plan: a new Job Sheet's rows from an Order (or every Order of a Customer
+   * PO), not saved; the form opens with them. Refused when none is available ("Sales Order … is not available for production")
+   */
+  private async draftOf(who: Principal, orderIds: (ctx: Ctx) => Promise<{ ids: string[]; label: string }>) {
+    const out = await readAs(this.db, who, async (ctx) => {
+      const { ids, label } = await orderIds(ctx);
+      const draft = await this.sheets.draftFromOrders(ctx, ids, label);
+      assertCan(who, `${SHEET}_create`, { companyId: (await this.docs.get(ctx, draft.rows[0].orderId)).companyId, plantId: draft.plantId }, 'plan Job Sheets here');
+      return { ...draft, artworkIds: draft.rows.map((r) => r.artworkId), categoryIds: [...new Set(draft.rows.map((r) => r.categoryId))], paperTypeIds: [...new Set(draft.rows.flatMap((r) => (r.paperTypeId ? [r.paperTypeId] : [])))] };
+    });
+    return oldOk('Job Sheet from the order', mongoIds(out));
+  }
+
+  @Get('from-order/:orderId')
+  @RequirePermission(`${SHEET}_create`)
+  async fromOrder(@Auth() who: Principal, @Param('orderId') orderId: string) {
+    return this.draftOf(who, async (ctx) => {
+      const id = await docOfType(ctx, orderId, 'OR', 'Order not found');
+      return { ids: [id], label: (await this.docs.get(ctx, id)).label };
+    });
+  }
+
+  @Get('from-customer-po/:cpoId')
+  @RequirePermission(`${SHEET}_create`)
+  async fromCustomerPo(@Auth() who: Principal, @Param('cpoId') cpoId: string) {
+    return this.draftOf(who, async (ctx) => {
+      const id = await docOfType(ctx, cpoId, 'CPO', 'Customer PO not found');
+      const orders = await ctx.tx.select({ id: ordersReceived.id }).from(ordersReceived).innerJoin(documents, eq(documents.id, ordersReceived.id))
+        .where(eq(ordersReceived.customerPoId, id)).orderBy(asc(documents.number));
+      return { ids: orders.map((o) => o.id), label: (await this.docs.get(ctx, id)).label };
+    });
+  }
+
+  /** The sheet's plan side (ERPNext's Production Plan): status, totals, progress, Sales Orders, row figures, connections */
+  @Get(':id/plan')
+  @RequirePermission(`${SHEET}_read`)
+  async plan(@Auth() who: Principal, @Param('id') id: string) {
+    const plan = await readAs(this.db, who, async (ctx) => this.planSide.plan(ctx, await ownedDoc(this.docs, ctx, who, id, JS, `${SHEET}_read`, SHEET_NOT_FOUND)));
+    return oldOk('Production Plan', mongoIds(plan));
+  }
+
+  /** Production Plan Summary (ERPNext's report): per row its Work Order (Job Card), planned, produced and pending */
+  @Get(':id/plan-summary')
+  @RequirePermission(`${SHEET}_read`)
+  async planSummary(@Auth() who: Principal, @Param('id') id: string) {
+    const out = await readAs(this.db, who, async (ctx) => this.planSide.summary(ctx, await ownedDoc(this.docs, ctx, who, id, JS, `${SHEET}_read`, SHEET_NOT_FOUND)));
+    return oldOk('Production Plan Summary', mongoIds(out));
+  }
+
+  /**
+   * Download Required Materials (ERPNext's Preview Required Materials): ?warehouses= (storage location ids, comma
+   * separated; none: each item's issue place), ?considerProjected= (default on), ?includeSafetyStock= (default off),
+   * ?format=csv for the file (named after the sheet), else the rows
+   */
+  @Get(':id/required-materials')
+  @RequirePermission(`${SHEET}_read`)
+  async requiredMaterials(@Auth() who: Principal, @Param('id') id: string, @Query() query: Body, @Res({ passthrough: true }) res: Response) {
+    const flag = (v: unknown, fallback: boolean) => (blank(v) ? fallback : ['1', 'true', 'yes', 'on'].includes(textOf(v).toLowerCase()));
+    const out = await readAs(this.db, who, async (ctx) => {
+      const sheetId = await ownedDoc(this.docs, ctx, who, id, JS, `${SHEET}_read`, SHEET_NOT_FOUND);
+      const raw = textOf(query.warehouses).split(',').map((x) => x.trim()).filter(Boolean);
+      const warehouseIds = await platformIds(ctx.tx, storageLocations, raw, 'Warehouse not found');
+      return this.planSide.requiredMaterials(ctx, sheetId, { warehouseIds, considerProjected: flag(query.considerProjected, true), includeSafetyStock: flag(query.includeSafetyStock, false) });
+    });
+    if (textOf(query.format).toLowerCase() === 'csv') {
+      res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+      res.setHeader('Content-Disposition', `attachment; filename="${String(out.number).replace(/[^\w.-]+/g, '_')}.csv"`);
+      return out.csv;
+    }
+    const { csv: _csv, ...rest } = out;
+    return oldOk('Required Materials', mongoIds(rest));
   }
 
   /**
@@ -250,6 +333,8 @@ export class CompatJobSheetController extends ProductionBase {
     if (body.frontInkReading !== undefined) input.frontInkReadingId = await this.readingOf(ctx, body.frontInkReading);
     if (body.backInkReading !== undefined) input.backInkReadingId = await this.readingOf(ctx, body.backInkReading);
     if (body.extraNotes !== undefined) input.notes = blank(body.extraNotes) ? null : String(body.extraNotes);
+    // ERPNext's Posting Date (blank: today where its company is, on a new sheet; an edit keeps the one it has)
+    if (body.postingDate !== undefined && !blank(body.postingDate)) input.postingDate = String(body.postingDate).slice(0, 10);
     const awList = Array.isArray(body.artWork) ? body.artWork.map(refOf) : [];
     if (details || awList.length) {
       const rows: JobSheetRowInput[] = [];
@@ -284,6 +369,19 @@ export class CompatJobSheetController extends ProductionBase {
     return input;
   }
 
+  /** The sheets' rows (in line order) with their ArtWorks', SOBs', clients' and products' names, in one read for a list page */
+  private async sheetRowFacts(ctx: Ctx, sheetIds: string[]): Promise<SheetRowFacts[]> {
+    if (!sheetIds.length) return [];
+    const aw = alias(documents, 'aw');
+    const sd = alias(documents, 'sd');
+    return ctx.tx.select({
+      sheetId: jobSheetRows.sheetId, artworkId: jobSheetRows.artworkId, artworkNumber: aw.number, artworkStatus: aw.status, sobNumber: sd.number, orderId: jobSheetRows.orderId,
+      clientName: clients.name, productName: products.name,
+    }).from(jobSheetRows).innerJoin(aw, eq(aw.id, jobSheetRows.artworkId)).innerJoin(sd, eq(sd.id, jobSheetRows.sobId))
+      .innerJoin(ordersReceived, eq(ordersReceived.id, jobSheetRows.orderId)).innerJoin(clients, eq(clients.id, ordersReceived.clientId)).innerJoin(products, eq(products.id, ordersReceived.productId))
+      .where(inArray(jobSheetRows.sheetId, sheetIds)).orderBy(asc(jobSheetRows.sheetId), asc(jobSheetRows.lineNo));
+  }
+
   @Get()
   @RequirePermission(`${SHEET}_read`)
   async list(@Auth() who: Principal, @Query() query: Body) {
@@ -298,9 +396,10 @@ export class CompatJobSheetController extends ProductionBase {
       if (statuses) ask.status = statuses.join(',');
       for (const k of ['fromDate', 'toDate']) if (textOf(query[k])) ask[k] = textOf(query[k]);
       const got = await this.sheets.list(ctx, ask, scopeOfAny(who, [`${SHEET}_read`]), paging);
-      const data = got.data.length <= DETAILED
-        ? await Promise.all(got.data.map((r) => this.sheetDoc(ctx, r.id)))
-        : got.data.map((r) => oldJobSheetRow(r as Parameters<typeof oldJobSheetRow>[0]));
+      // List rows, never a whole sheet per row: the page's sheet rows and their orders' names read once for the page
+      const lines = await this.sheetRowFacts(ctx, got.data.map((r) => r.id));
+      const orders = await orderNames(ctx, lines.map((l) => l.orderId));
+      const data = got.data.map((r) => oldJobSheetRow(r as Parameters<typeof oldJobSheetRow>[0], lines.filter((l) => l.sheetId === r.id), orders));
       return { data, pagination: got.pagination };
     });
     return oldOk('JobSheetPreparations fetched successfully', mongoIds(page));
@@ -366,7 +465,12 @@ export class CompatJobSheetController extends ProductionBase {
   async rows(@Auth() who: Principal, @Query() query: Body) {
     const paging = parsePaging({ page: query.page as string | undefined, limit: query.limit as string | undefined });
     const text = (v: unknown) => (typeof v === 'string' && v ? v : undefined);
-    const got = await readAs(this.db, who, async (ctx) => this.sheets.list(ctx, { ...await listAsked(ctx, query), status: text(query.status), card: text(query.card) }, scopeOfAny(who, [`${SHEET}_read`]), paging));
+    // The Job Sheet report's days too (fromDate, toDate: the days they were made on)
+    const got = await readAs(this.db, who, async (ctx) => this.sheets.list(ctx, {
+      ...await listAsked(ctx, query), status: text(query.status), card: text(query.card), fromDate: text(query.fromDate), toDate: text(query.toDate),
+      // ERPNext's Production Plan list: by its status, Closed left out unless asked
+      planStatus: text(query.planStatus), hideClosed: text(query.hideClosed),
+    }, scopeOfAny(who, [`${SHEET}_read`]), paging));
     return oldOk('Job Sheets', mongoIds(got));
   }
 
@@ -449,7 +553,7 @@ export class CompatJobSheetController extends ProductionBase {
     return keys;
   }
 
-  /** The Job Card from a complete sheet: { jobCard, jobSheetId, jobCardNo } as the current app */
+  /** The Job Card from a complete sheet: { jobCard, jobSheetId, jobCardNo (the card's number) } as the current app */
   @Post('create-job-card/:id')
   @RequirePermission(`${CARD}_create`)
   @HttpCode(200)
@@ -457,7 +561,7 @@ export class CompatJobSheetController extends ProductionBase {
     const out = await runAs(this.db, who, async (ctx) => {
       const sheetId = await ownedDoc(this.docs, ctx, who, id, JS, `${CARD}_create`, SHEET_NOT_FOUND);
       const card = await this.cards.generate(ctx, { jobSheetId: sheetId });
-      return { jobCard: await this.cardDoc(ctx, card.id), jobSheetId: sheetId, jobCardNo: sheetId };
+      return { jobCard: await this.cardDoc(ctx, card.id), jobSheetId: sheetId, jobCardNo: card.number };
     });
     return oldOk('Job Card created successfully', mongoIds(out));
   }
@@ -506,13 +610,14 @@ export class CompatJobCardController extends ProductionBase {
       if (statuses) ask.status = statuses.join(',');
       for (const k of ['fromDate', 'toDate']) if (textOf(query[k])) ask[k] = textOf(query[k]);
       const got = await this.cards.list(ctx, ask, scopeOfAny(who, [`${CARD}_read`]), paging);
-      const data = got.data.length <= DETAILED
-        ? await Promise.all(got.data.map((r) => this.cardDoc(ctx, r.id)))
-        : got.data.map((r) => ({
-          id: r.id, jobCardNo: { _id: r.sheetId, id: r.sheetId, jobCardNo: r.number, jobSheetNo: r.sheetNumber }, jobCardNumber: r.number, number: r.number,
-          paperName: r.paperName, totalSheet: r.paperSheets, sheetQuantity: r.sheetQuantity, jobCardStatus: r.status,
-          status: r.status === 'cancelled' ? 3 : 1, createdAt: r.createdAt,
-        }));
+      // List rows (an ERP list view): the page's cards, their MRs and demands, their orders' names and their papers each
+      // read once for the whole page, whatever its length; the SOBs' process is only on a card's own page (cardDoc)
+      const ids = got.data.map((r) => r.id);
+      const cards = await this.cards.getMany(ctx, ids);
+      const material = await this.cardMaterial(ctx, ids);
+      const papers = await paperFacts(ctx, [...new Set(cards.map((c) => c.paperItemId))]);
+      const orders = await orderNames(ctx, cards.flatMap((c) => c.rows.map((r) => r.orderId)));
+      const data = cards.map((c) => oldJobCardRow(c, { paper: papers.get(c.paperItemId) ?? null, orders, ...material.get(c.id) }));
       return { data, pagination: got.pagination };
     });
     return oldOk('JobCardGenerates fetched successfully', mongoIds(page));
@@ -543,14 +648,14 @@ export class CompatJobCardController extends ProductionBase {
     return oldOk('Job Card counts', counts);
   }
 
-  /** ?search: the materials a Job Card can have typed on it (active, not a finished good), first matches, with their stock unit */
+  /** ?search: the materials a Job Card can have typed on it (active, not a finished good, not paper: the Job Sheet's), first matches, with their stock unit */
   @Get('material-options')
   @RequirePermission(`${CARD}_read`)
   async materialOptions(@Auth() who: Principal, @Query('search') search?: string) {
     return oldOk('Materials', await readAs(this.db, who, async (ctx) => {
       const q = typeof search === 'string' ? search.trim() : '';
       const rows = await ctx.tx.select({ id: items.id, code: items.code, name: items.name, itemType: items.itemType, uom: items.stockUom }).from(items)
-        .where(and(eq(items.status, 1), ne(items.itemType, 'finished'), q ? or(ilike(items.name, likeText(q)), ilike(items.code, likeText(q))) : undefined)).orderBy(asc(items.name)).limit(30);
+        .where(and(eq(items.status, 1), eq(items.hasVariants, false), ne(items.itemType, 'finished'), ne(items.itemType, 'paper'), q ? or(ilike(items.name, likeText(q)), ilike(items.code, likeText(q))) : undefined)).orderBy(asc(items.name)).limit(30);
       return mongoIds(rows);
     }));
   }
@@ -567,13 +672,13 @@ export class CompatJobCardController extends ProductionBase {
     return oldOk('Press chosen', null);
   }
 
-  /** Its MR made by its Create MR (owner 2026-11-11): one MR for the Job Card, waiting on Review */
+  /** Its MR made by its Create MR (owner 2026-11-11): one MR for the Job Card, waiting on Review (approved at once with the review off) */
   @Post(':id/mr')
   @HttpCode(200)
   @RequirePermission(`${CARD}_update`)
   async createMr(@Auth() who: Principal, @Param('id') id: string) {
     const done = await runAs(this.db, who, async (ctx) => this.demands.createMr(ctx, await ownedDoc(this.docs, ctx, who, id, JOB_CARD, `${CARD}_update`, CARD_NOT_FOUND)));
-    return oldOk(`${done.number} made: it waits on Review`, mongoIds(done));
+    return oldOk(done.status === 'approved' ? `${done.number} made and approved: its stock is held` : `${done.number} made: it waits on Review`, mongoIds(done));
   }
 
   /** "Material for this job" (owner 2026-11-17): paper and inks calculated, the rest typed on the card */
@@ -652,13 +757,6 @@ export class CompatJobCardController extends ProductionBase {
     return oldOk('Job calculation', await readAs(this.db, who, async (ctx) => mongoIds(await this.calculations.ofCard(ctx, await ownedDoc(this.docs, ctx, who, id, JOB_CARD, `${CARD}_read`, CARD_NOT_FOUND)))));
   }
 
-  /** A ganged card's product Job Cards; a card of one product has none: it is its product's Job Card */
-  @Get(':id/products')
-  @RequirePermission(`${CARD}_read`)
-  async products(@Auth() who: Principal, @Param('id') id: string) {
-    return oldOk('Product Job Cards', await readAs(this.db, who, async (ctx) => mongoIds(await this.cards.products(ctx, await ownedDoc(this.docs, ctx, who, id, JOB_CARD, `${CARD}_read`, CARD_NOT_FOUND)))));
-  }
-
   @Get(':id')
   @RequirePermission(`${CARD}_read`)
   async get(@Auth() who: Principal, @Param('id') id: string) {
@@ -704,14 +802,19 @@ export class CompatJobCardController extends ProductionBase {
       const jobCard = await this.cardDoc(ctx, uuid);
       const mrs = await this.mrs.ofJob(ctx, uuid);
       const materials = await this.cards.materials(ctx, uuid);
+      // Each MR line with its item's name and code (its unit is its uom); the POs, GRNs and issues are on their own pages
+      const itemIds = [...new Set(mrs.flatMap((m) => m.lines.map((l) => l.itemId)))];
+      const named = new Map((itemIds.length ? await ctx.tx.select({ id: items.id, name: items.name, code: items.code }).from(items).where(inArray(items.id, itemIds)) : []).map((i) => [i.id, i]));
+      const done = ['completed', 'closed'].includes(jobCard.jobCardStatus);
       return {
         jobCard,
-        materialRequisitions: mrs.map((m) => ({ _id: m.id, id: m.id, requisitionNo: m.number, mrStatus: m.status, mrType: m.mrType, items: m.lines, purchaseOrders: [] })),
-        materialIssues: [],
+        materialRequisitions: mrs.map((m) => ({
+          _id: m.id, id: m.id, requisitionNo: m.number, mrStatus: m.status, mrType: m.mrType,
+          items: m.lines.map((l) => ({ ...l, itemName: named.get(l.itemId)?.name ?? null, itemCode: named.get(l.itemId)?.code ?? null, unit: l.uom })),
+        })),
         materials,
-        financials: {},
-        progress: { steps: [{ name: 'Job Card Created', status: 'complete', date: jobCard.createdAt }], percentage: ['completed', 'closed'].includes(jobCard.jobCardStatus) ? 100 : 0 },
-        summary: { totalMRs: mrs.length },
+        progress: { steps: [{ name: 'Job Card Created', status: 'complete', date: jobCard.createdAt }], completedSteps: 1, totalSteps: 1, percentage: done ? 100 : 0 },
+        summary: { totalMRs: mrs.length, totalMaterialItems: materials.materials.length },
       };
     });
     return oldOk('Job Card full details fetched successfully', mongoIds(out));

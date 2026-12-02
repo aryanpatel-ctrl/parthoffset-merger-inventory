@@ -1,3 +1,5 @@
+import { ProgressQueue } from '../../core/progress/progress-queue.service';
+import { OrderProgressService } from './order-progress.service';
 import { Module, OnModuleInit } from '@nestjs/common';
 import { z } from 'zod';
 import { DocumentTypeRegistry } from '../../core/documents/document-types';
@@ -9,7 +11,7 @@ import { documents, ordersReceived } from '../../db/schema';
 import { AddressUsageHooks } from '../masters/address-usage-hooks';
 import { MastersModule } from '../masters/masters.module';
 import { CPO, OrderFlowHooks, OR, SOB } from './order-flow-hooks';
-import { OrderFlowService } from './order-flow.service';
+import { CREDIT_ON_INCREASE, OrderFlowService } from './order-flow.service';
 import { BATCH_MFG_MONTHS_BACK, BATCH_VALIDITY_MONTHS, ORDER_DEFAULT_DAYS, ORDER_LEAD_DAYS, ORDER_MAX_DAYS_BACK, ORDER_PO_MONTHS_BACK, OrdersService } from './orders.service';
 import { OrdersController, SobController } from './sales.controller';
 import { SobService } from './sob.service';
@@ -18,13 +20,19 @@ import { SobService } from './sob.service';
 @Module({
   imports: [MastersModule],
   controllers: [OrdersController, SobController],
-  providers: [OrdersService, CustomerPosService, SobService, OrderFlowService, OrderFlowHooks],
-  exports: [OrdersService, CustomerPosService, SobService, OrderFlowService, OrderFlowHooks],
+  providers: [OrdersService, CustomerPosService, SobService, OrderFlowService, OrderFlowHooks, OrderProgressService],
+  exports: [OrdersService, CustomerPosService, SobService, OrderFlowService, OrderFlowHooks, OrderProgressService],
 })
 export class SalesModule implements OnModuleInit {
-  constructor(private readonly types: DocumentTypeRegistry, private readonly settings: SettingsService, private readonly addressUsage: AddressUsageHooks) {}
+  constructor(
+    private readonly types: DocumentTypeRegistry, private readonly settings: SettingsService, private readonly addressUsage: AddressUsageHooks,
+    private readonly progress: ProgressQueue, private readonly orderProgress: OrderProgressService,
+  ) {}
 
   onModuleInit(): void {
+    // The Orders' and Customer POs' stored dispatch progress (report 2026-12-01 items 17, 19), kept by the progress queue
+    this.progress.provide('order', this.orderProgress.orders);
+    this.progress.provide('cpo', this.orderProgress.cpos);
     // The client addresses orders deliver to (the client master keeps them on the client)
     this.addressUsage.provide(async (ctx, addressIds) => {
       const rows = await ctx.tx.select({ addressId: ordersReceived.deliveryAddressId, number: documents.number }).from(ordersReceived)
@@ -41,6 +49,8 @@ export class SalesModule implements OnModuleInit {
     this.settings.define({ key: ORDER_DEFAULT_DAYS, label: 'A new order\'s days to deliver when none is given', schema: z.number().int().min(1).max(365), default: 15, scopes: ['tenant', 'company', 'plant'] });
     this.settings.define({ key: ORDER_PO_MONTHS_BACK, label: 'A new order\'s PO may be dated this many months back', schema: z.number().int().min(1).max(60), default: 3, scopes: ['tenant', 'company'] });
     this.settings.define({ key: ORDER_LEAD_DAYS, label: 'Standard lead time in days: an order due sooner is completed only with a reason', schema: z.number().int().min(1).max(365).nullable(), default: null, scopes: ['tenant', 'company', 'plant'] });
+    // The credit limit is checked when an order is completed; also when a complete order grows, if the factory asks (off: as before)
+    this.settings.define({ key: CREDIT_ON_INCREASE, label: 'A complete order whose value grows (Update Quantity, a new rate) is checked against its client\'s credit limit again', schema: z.boolean(), default: false, scopes: ['tenant', 'company', 'plant'] });
     // Orders received: pending → complete (its SOB made) ⇄ back to pending while its SOB is cancelled; cancelled
     // while nothing made from it is open (a dispatch of it included). Fully dispatched it is closed (dispatch asks),
     // back to complete when a dispatch of it is cancelled or its quantity grows, or by hand with a reason ("Reopen for
@@ -56,6 +66,13 @@ export class SalesModule implements OnModuleInit {
         actions: {
           accept: { from: ['received'], to: 'accepted', label: 'accept' },
           cancel: { from: ['received', 'accepted'], to: 'cancelled', label: 'cancel', requiresReason: true },
+          // Its Orders move it (report 2026-12-01 item 17; ERPNext Sales Order: To Deliver ⇄ Completed), the system's own;
+          // how far it got is per_delivered, not a status
+          follow_none: { from: ['completed'], to: 'accepted', label: 'follow its deliveries' },
+          follow_all: { from: ['accepted'], to: 'completed', label: 'follow its deliveries' },
+          // Closed by hand (ERPNext: Close; its open Orders closed short with it); Re-open opens them and works it out again
+          close: { from: ['accepted'], to: 'closed', label: 'close', requiresReason: true },
+          reopen: { from: ['closed'], to: 'accepted', label: 're-open', requiresReason: true },
         },
       }),
     });

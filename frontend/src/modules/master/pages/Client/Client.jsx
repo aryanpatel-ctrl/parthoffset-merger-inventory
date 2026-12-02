@@ -6,7 +6,6 @@ import { Helmet } from "react-helmet";
 import ClientUpdateForm from "./ClientUpdateForm";
 import ActivateRowButton from "../../../../Admin/components/ActivateRowButton";
 import { clientService } from "../../../../api/services";
-const serverUrl = import.meta.env.VITE_SERVER_URL;
 
 export default function Client() {
   const { permission } = useUser();
@@ -38,10 +37,10 @@ export default function Client() {
           { name: "Client Email", value: "email" },
           { name: "Status", value: "status" },
         ]}
-        url={`${serverUrl}/client/`}
+        url="/client/"
         updateurl={"/client/update"}
         createurl={"/client/create"}
-        deleteurl={`${serverUrl}/client`}
+        deleteurl="/client"
         deleteMessage={
           "This client will be deactivated and can no longer be chosen on new orders. Do you want to proceed?"
         }

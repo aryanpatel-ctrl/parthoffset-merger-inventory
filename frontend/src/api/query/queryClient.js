@@ -90,7 +90,7 @@ export default queryClient;
  * again at once, the others when next shown. The keys are the lists' names (useListReport) and the pages' own.
  */
 const CHANGED_BY_ACTIONS = new Set([
-  "orders", "sob", "artworks", "job-sheets", "gang-jobs", "customer-pos", "gang-sheets",
+  "orders", "sob", "artworks", "job-sheets", "customer-pos",
   "dashboard-home",
 ]);
 if (typeof window !== "undefined") {

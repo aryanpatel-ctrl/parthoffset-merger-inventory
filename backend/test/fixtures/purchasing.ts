@@ -24,6 +24,7 @@ import { QuotationReviewService } from '../../src/modules/purchasing/quotation-r
 import { QuoteInput, RFQ_BY_ITEM_TYPE, RfqService } from '../../src/modules/purchasing/rfq.service';
 import { ItemsService } from '../../src/modules/masters/items.service';
 import { SuppliersService } from '../../src/modules/masters/suppliers.service';
+import { BACKDATE_WITH } from '../../src/data-move/rights';
 
 export const gstin = (first14: string) => first14 + gstinCheckChar(first14);
 export const inDays = (d: number) => new Date(Date.now() + d * 864e5).toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' });
@@ -46,7 +47,11 @@ const ROLES: Record<string, string[]> = {
 
 export const registerTestJob = (app: INestApplication) => {
   const types = app.get(DocumentTypeRegistry);
-  if (!types.has('TJOB')) types.register({ type: 'TJOB', label: 'Job', numberPattern: 'JC-{#}', readRights: ['jobcardgenerate_read'], lifecycle: defineLifecycle({ initial: 'open', closed: ['done'], actions: { finish: { from: ['open'], to: 'done' } } }) });
+  if (!types.has('TJOB')) types.register({ type: 'TJOB', label: 'Job', numberPattern: 'JC-{#}', readRights: ['jobcardgenerate_read'], lifecycle: defineLifecycle({
+    initial: 'open', closed: ['done', 'completed', 'cancelled'],
+    // A job no longer running as a Job Card's are (completed: it keeps only its own goods; cancelled: its buying is named on the PO)
+    actions: { finish: { from: ['open'], to: 'done' }, complete: { from: ['open'], to: 'completed' }, cancel: { from: ['open'], to: 'cancelled' } },
+  }) });
 };
 
 export const buyingSetup = async (app: INestApplication, owner: Pool, http: () => supertest.Agent) => {
@@ -77,7 +82,9 @@ export const buyingSetup = async (app: INestApplication, owner: Pool, http: () =
   const hash = await bcrypt.hash('pw', 4);
   const users: Record<string, { id: string; token: string }> = {};
   for (const [name, perms] of Object.entries(ROLES)) {
-    const [{ id: roleId }] = (await owner.query(`insert into roles (tenant_id, name, permissions) values ($1, $2, $3) returning id`, [tenantId, `${name} role`, perms])).rows;
+    // Whoever posts stock on a date it is given may back-date it (migration 0229's grant: stock_backdate, BACKDATE_WITH)
+    const withBackdate = perms.some((p) => BACKDATE_WITH.includes(p)) ? [...perms, 'stock_backdate'] : perms;
+    const [{ id: roleId }] = (await owner.query(`insert into roles (tenant_id, name, permissions) values ($1, $2, $3) returning id`, [tenantId, `${name} role`, withBackdate])).rows;
     const [{ id }] = (await owner.query(`insert into users (tenant_id, user_name, name, password_hash) values ($1, $2, $2, $3) returning id`, [tenantId, name, hash])).rows;
     await db.inContext({ tenantId }, (ctx) => app.get(AccessService).assignRole(ctx, { userId: id, roleId, plantId: made.ahd }));
     users[name] = { id, token: (await http().post('/admin/auth/login').send({ userName: name, password: 'pw' })).body.accessToken };

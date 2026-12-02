@@ -22,7 +22,7 @@ export default function PrepressChecks({ artworkId, isReadOnly = false, onSaved 
     try {
       setState((await apiClient.get(path)).data);
     } catch (err) {
-      showError(err.message || "Could not load the prepress checks");
+      showError("Prepress checks not loaded", err.message || "Could not load the prepress checks. Reload the page.");
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [path]);
@@ -70,7 +70,7 @@ export default function PrepressChecks({ artworkId, isReadOnly = false, onSaved 
           </>
         )}
         {state.revisions.map((r) => (
-          <Text key={r.entryNo} fontSize="xs" color="gray.600">{`${r.revision}${r.kind === "internal" ? " (approved by us)" : ""}: ${when(r.at)}, ${r.checks.length} of 7 checks`}</Text>
+          <Text key={r.entryNo} fontSize="xs" color="gray.600">{`${r.revision}${r.kind === "internal" ? " (approved by us)" : ""}: ${when(r.at)}, ${r.checks.length} of ${state.checks.length} checks`}</Text>
         ))}
       </VStack>
     </Box>

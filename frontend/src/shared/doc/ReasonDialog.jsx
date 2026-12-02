@@ -16,7 +16,7 @@ import { getErrorMessage } from "../../api/query";
 
 /**
  * The one confirm dialog with a reason (owner 2026-11-09: one component for the pattern): cancel a document, put a job
- * on hold, send a Gang Job back, reopen a Job Sheet… It keeps its own busy state while the action runs, so it can't be
+ * on hold, reopen a Job Sheet… It keeps its own busy state while the action runs, so it can't be
  * confirmed twice or closed half way; it says how long the reason must be; the server's refusal shows in it.
  *
  * @param {boolean} isOpen

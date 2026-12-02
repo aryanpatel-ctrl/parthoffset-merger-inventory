@@ -27,8 +27,12 @@ import { useNavigate } from "react-router-dom";
 import { Helmet } from "react-helmet";
 import JobSheetPreparationUpdateForm from "./JobSheetPreparationUpdateForm";
 import { useCustomToast } from "../../../../hooks/useCustomToast";
+import apiClient from "../../../../api/client";
+import { ReasonDialog } from "../../../../shared/doc";
+import { rowsUrl, sheetRow } from "../listRows";
 
-const serverUrl = import.meta.env.VITE_SERVER_URL;
+// The server's refusal of Complete when a printed side has no PDF read (the form asks the same reason)
+const NO_PDF_REFUSAL = /can't be completed: the (front|back) has no PDF read/;
 
 const formatPendingExceedQty = (orderQty, productionQty) => {
   const difference = Number(productionQty || 0) - Number(orderQty || 0);
@@ -52,11 +56,6 @@ const isCompleteStatus = (value) => {
 const isDoneFlag = (value) => {
   const normalized = String(value || "").trim().toLowerCase();
   return normalized === "done" || normalized === "true" || normalized === "completed" || value === true;
-};
-
-const isApprovedArtworkStatus = (value) => {
-  const status = String(value || "").trim().toLowerCase();
-  return status === "approved" || status === "complete" || status === "completed";
 };
 
 // row: the Job Sheet the detail is on (its paper is the last fallback; it was used here without being passed)
@@ -105,37 +104,17 @@ const pushDetailBatchRows = (detail, targetRows, row) => {
         ? Number(detail.openingPendingQty)
         : null);
 
-    let openingPendingQty = null;
-    if (!isManuallyClosed) {
-      if (explicitOpeningPending !== null && explicitOpeningPending > 0) {
-        openingPendingQty = explicitOpeningPending;
-      } else if (savedPending !== null && savedPending > 0) {
-        // Legacy: if saved as remaining (opening - prodNum), restored opening is savedPending + prodNum
-        if (prodNum > 0 && (savedPending + prodNum) <= oQty) {
-          openingPendingQty = savedPending + prodNum;
-        } else {
-          openingPendingQty = savedPending;
-        }
-      } else if (savedPending === 0 || savedPending === null) {
-        // Clamped to 0 by old bug: check populated artwork fallback
-        const artBatches = detail?.populatedArt?.batches || [];
-        const matchedArtBatch = batch
-          ? artBatches.find(b => String(b.batchName || "").trim().toLowerCase() === String(batch.batchName || "").trim().toLowerCase())
-          : null;
-        const livePending = matchedArtBatch
-          ? (matchedArtBatch.calculatedPendingQty ?? matchedArtBatch.pendingQty)
-          : (detail?.populatedArt?.calculatedPendingQty ?? detail?.populatedArt?.pendingQty);
-
-        if (livePending !== undefined && livePending !== null && Number(livePending) > 0) {
-          openingPendingQty = Number(livePending);
-        } else if (savedPending !== null && prodNum > 0) {
-          openingPendingQty = savedPending + prodNum;
-        }
-      }
+    // The server's pending before this sheet (what its production is checked against); worked out from the pending
+    // after it only for a row without that figure
+    let openingPendingQty = explicitOpeningPending;
+    if (openingPendingQty === null && !isManuallyClosed && savedPending !== null) {
+      openingPendingQty = prodNum > 0 && (savedPending + prodNum) <= oQty ? savedPending + prodNum : savedPending;
     }
 
-    const hasPending = !isManuallyClosed && openingPendingQty !== null && openingPendingQty > 0 && openingPendingQty < oQty;
-    const baseQty = hasPending ? openingPendingQty : oQty;
+    const hasPending = explicitOpeningPending !== null
+      ? explicitOpeningPending < oQty
+      : !isManuallyClosed && openingPendingQty !== null && openingPendingQty > 0 && openingPendingQty < oQty;
+    const baseQty = explicitOpeningPending !== null ? explicitOpeningPending : (hasPending ? openingPendingQty : oQty);
 
     const pendExceed = formatPendingExceedQty(baseQty, prodNum);
     const pendingQtyText = hasPending ? `(${openingPendingQty.toLocaleString()} Pending)` : null;
@@ -185,54 +164,6 @@ const normId = (val) => {
   if (typeof val === "object") return val._id ? String(val._id) : "";
   return String(val);
 };
-
-const resolveJobSheetPaperTypes = (row) => {
-  const details = row?.artWorkDetails || [];
-  const populatedArtWorks = Array.isArray(row?.artWork) ? row.artWork : [];
-
-  let papers = details.map((detail, index) => {
-    const populatedArt = populatedArtWorks[index] || (typeof populatedArtWorks[0] === "object" ? populatedArtWorks.find(a => normId(a._id) === normId(detail.artWorkId)) : null);
-    const sob = (populatedArt?.salesOrderBookingId && typeof populatedArt.salesOrderBookingId === "object") ? populatedArt.salesOrderBookingId : null;
-    const orderReceived = (sob?.orderReceivedId && typeof sob.orderReceivedId === "object") ? sob.orderReceivedId : null;
-
-    const livePaper =
-      orderReceived?.paperType?.name ||
-      sob?.paperType?.name ||
-      populatedArt?.paperType?.name ||
-      detail.paper ||
-      populatedArt?.paper;
-
-    if (livePaper && livePaper !== "-" && livePaper !== "null" && livePaper !== "undefined") {
-      return String(livePaper).trim();
-    }
-    return null;
-  }).filter(Boolean);
-
-  if (papers.length === 0 && populatedArtWorks.length > 0) {
-    papers = populatedArtWorks.map((aw) => {
-      if (typeof aw !== "object" || !aw) return null;
-      const sob = (aw?.salesOrderBookingId && typeof aw.salesOrderBookingId === "object") ? aw.salesOrderBookingId : null;
-      const orderReceived = (sob?.orderReceivedId && typeof sob.orderReceivedId === "object") ? sob.orderReceivedId : null;
-      const livePaper =
-        orderReceived?.paperType?.name ||
-        sob?.paperType?.name ||
-        aw?.paperType?.name ||
-        aw?.paper;
-      if (livePaper && livePaper !== "-" && livePaper !== "null" && livePaper !== "undefined") {
-        return String(livePaper).trim();
-      }
-      return null;
-    }).filter(Boolean);
-  }
-
-  const uniquePapers = [...new Set(papers)];
-  if (uniquePapers.length > 0) {
-    return uniquePapers.join(", ");
-  }
-
-  return row?.paperType?.name || (row?.paperTypes?.length ? row.paperTypes.map(pt => pt.name).filter(Boolean).join(", ") : "-") || "-";
-};
-
 
 const buildJobSheetExpandedRows = (row) => {
   const tableRows = [];
@@ -329,6 +260,39 @@ const buildJobSheetExpandedRows = (row) => {
   return tableRows;
 };
 
+// The list's rows are slim (GET /job-sheet-preparation/rows, every figure read for the whole page at once), in the
+// names the columns, the actions and the popups read
+const listUrl = rowsUrl("/job-sheet-preparation/rows");
+
+/** Its ArtWorks approved of all ("2/3" on the row) */
+const readinessOf = (row) => {
+  const [ready, total] = String(row.artworkStatus || "0/0").split("/").map((n) => Number(n) || 0);
+  return { ready, total, allReady: total > 0 && ready === total };
+};
+
+const joined = (list) => ([...new Set((list || []).filter((v) => v !== null && v !== undefined && v !== ""))].join(", ") || "-");
+
+/** An opened row: its whole Job Sheet, read only then (one sheet, not the page's) */
+const JobSheetExpandedRow = ({ id, showPendExceed }) => {
+  const [sheet, setSheet] = useState(null);
+  const [failed, setFailed] = useState(false);
+  useEffect(() => {
+    let live = true;
+    apiClient.get(`/job-sheet-preparation/${id}`)
+      .then((res) => { if (live) setSheet(res?.data ?? null); })
+      .catch(() => { if (live) setFailed(true); });
+    return () => { live = false; };
+  }, [id]);
+  if (!sheet) {
+    return (
+      <Box pl="40px" py={1}>
+        <Text fontSize="xs" color="gray.500" fontStyle="italic">{failed ? "The Job Sheet's details could not be read." : "Loading..."}</Text>
+      </Box>
+    );
+  }
+  return <JobSheetExpandedBatchTable row={sheet} showPendExceed={showPendExceed} />;
+};
+
 const JobSheetExpandedBatchTable = ({ row, showPendExceed = true }) => {
   const tableRows = buildJobSheetExpandedRows(row);
 
@@ -416,6 +380,8 @@ export default function JobSheetPreparation() {
   const { permission } = useUser();
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [isJobCardModalOpen, setIsJobCardModalOpen] = useState(false);
+  // { row, message }: Complete refused for a side with no PDF, asking its reason
+  const [noPdfAsk, setNoPdfAsk] = useState(null);
   const navigate = useNavigate();
   const { showSuccess, showError } = useCustomToast();
 
@@ -428,43 +394,20 @@ export default function JobSheetPreparation() {
   ]);
 
   const [categories, setCategories] = useState([]);
-  const [, setPaperTypes] = useState([]);
   const [categoryId, setCategoryId] = useState("");
   const [statusTab, setStatusTab] = useState("pending");
 
-  const preFilters = {};
-  if (categoryId) preFilters.category = categoryId;
-
-  if (statusTab === "deleted") {
-    preFilters.status = 2;
-  } else if (statusTab === "pending") {
-    preFilters.status = 1;
-    preFilters.jobSheetStatus = { $nin: ["complete", "completed", "done", "Done", "Complete", "Completed"] };
-  } else if (statusTab === "completed") {
-    preFilters.status = 1;
-    preFilters.jobSheetStatus = { $in: ["complete", "completed", "done", "Done", "Complete", "Completed"] };
-  }
+  // What the rows are asked with (a change reads the list again): the tab's status and the category
+  const preFilters = { status: statusTab === "completed" ? "complete" : "pending", categoryId };
 
   useEffect(() => {
     const fetchFiltersData = async () => {
       try {
-        const headers = { 'Authorization': `Bearer ${localStorage.getItem('admin_accessToken')}` };
-
-        const [resCat, resPaper] = await Promise.all([
-          fetch(`${serverUrl}/category?status=1&limit=500`, { headers }),
-          fetch(`${serverUrl}/paper-type?status=1&limit=1000`, { headers })
-        ]);
-
-        const jsonCat = await resCat.json();
-        const jsonPaper = await resPaper.json();
-
-        if (jsonCat.status && jsonCat.data) {
+        // The Category filter's list (the app's own client: its sign-in and session rules)
+        const jsonCat = await apiClient.get("/category?status=1&limit=500");
+        if (jsonCat?.status && jsonCat.data) {
           const cats = Array.isArray(jsonCat.data.data) ? jsonCat.data.data : jsonCat.data;
-          setCategories(cats.sort((a, b) => (a.name || "").localeCompare(b.name || "")));
-        }
-        if (jsonPaper.status && jsonPaper.data) {
-          const papers = Array.isArray(jsonPaper.data.data) ? jsonPaper.data.data : jsonPaper.data;
-          setPaperTypes(papers.sort((a, b) => (a.name || "").localeCompare(b.name || "")));
+          setCategories([...cats].sort((a, b) => (a.name || "").localeCompare(b.name || "")));
         }
       } catch (err) {
         console.error("Failed to fetch filter options", err);
@@ -479,12 +422,12 @@ export default function JobSheetPreparation() {
       try {
         const response = await jobSheetService.createJobCardFromSheet(selectedRow._id);
         if (response.status) {
-          showSuccess("Job Card created successfully");
+          showSuccess("Job Card created", `${response?.data?.jobCardNo || "The Job Card"} is made from ${selectedRow.jobCardNo || "the Job Sheet"}.`);
           navigate("/job-card-generate");
         }
       } catch (err) {
         console.error("Error creating job card:", err);
-        showError(err?.message || "Failed to create job card");
+        showError("Job Card not created", err?.message || "The server did not make it. Try again.");
       }
     }
   };
@@ -504,29 +447,10 @@ export default function JobSheetPreparation() {
             name: "SOB ID",
             minW: "220px",
             maxW: "300px",
-            value: (row) => {
-              const details = row.artWorkDetails || [];
-              const populatedArtWorks = Array.isArray(row?.artWork) ? row.artWork : [];
-              const allSobNos = details.map((detail, index) => {
-                const populatedArt = populatedArtWorks[index] || (typeof populatedArtWorks[0] === "object" ? populatedArtWorks.find(a => normId(a._id) === normId(detail.artWorkId)) : null);
-                const liveSobNo = populatedArt?.sobNo || populatedArt?.salesOrderBookingId?.sobNo;
-                return (liveSobNo && liveSobNo !== "-") ? liveSobNo : detail.sobNo;
-              }).filter(Boolean);
-
-              const uniqueSobNos = [...new Set(allSobNos)];
-              return uniqueSobNos.join(", ") || "-";
-            },
+            value: (row) => joined(row.sobNumbers),
             render: (row) => {
-              const details = row.artWorkDetails || [];
-              const populatedArtWorks = Array.isArray(row?.artWork) ? row.artWork : [];
-              const allSobNos = details.map((detail, index) => {
-                const populatedArt = populatedArtWorks[index] || (typeof populatedArtWorks[0] === "object" ? populatedArtWorks.find(a => normId(a._id) === normId(detail.artWorkId)) : null);
-                const liveSobNo = populatedArt?.sobNo || populatedArt?.salesOrderBookingId?.sobNo;
-                return (liveSobNo && liveSobNo !== "-") ? liveSobNo : detail.sobNo;
-              }).filter(Boolean);
-
-              const uniqueSobNos = [...new Set(allSobNos)];
-              if (!uniqueSobNos.length) return "-";
+              const sobNos = joined(row.sobNumbers);
+              if (sobNos === "-") return "-";
               return (
                 <Text
                   whiteSpace="normal"
@@ -534,7 +458,7 @@ export default function JobSheetPreparation() {
                   lineHeight="1.4"
                   fontSize="11px"
                 >
-                  {uniqueSobNos.join(", ")}
+                  {sobNos}
                 </Text>
               );
             },
@@ -543,9 +467,7 @@ export default function JobSheetPreparation() {
             name: "Job Type",
             fontSize: "11px",
             render: (row) => {
-              const details = row.artWorkDetails || [];
-              const types = details.map((d) => String(d.artWork || d.jobType || "").toLowerCase());
-              const isRepeat = types.some((t) => t === "repeat" || t === "repeat job");
+              const isRepeat = !!row.repeatJob;
               const color = isRepeat ? "#0073e9" : "#1BC5BD";
               const label = isRepeat ? "Repeat Job" : "New Job";
               return (
@@ -557,14 +479,13 @@ export default function JobSheetPreparation() {
           },
           {
             name: "Category",
-            value: "category.name",
-            render: (row) => row.category?.name || "-"
+            value: (row) => joined(row.categoryNames),
           },
           {
             name: "Paper",
-            value: (row) => resolveJobSheetPaperTypes(row),
+            value: (row) => joined(row.paperTypeNames),
             render: (row) => {
-              const display = resolveJobSheetPaperTypes(row);
+              const display = joined(row.paperTypeNames);
               if (display === "-") return "-";
               return (
                 <Text
@@ -580,36 +501,13 @@ export default function JobSheetPreparation() {
           },
           {
             name: "GSM",
-            value: "gsm",
-            render: (row) => {
-              const details = row.artWorkDetails || [];
-              const gsms = [...new Set(details.map(d => d.gsm).filter(Boolean))];
-              return gsms.length > 0 ? gsms.join(", ") : "-";
-            }
+            value: (row) => joined(row.gsms),
           },
           {
             name: "Artwork Status",
             value: (row) => {
-              const details =
-                Array.isArray(row.artWork) && typeof row.artWork[0] === "object"
-                  ? row.artWork
-                  : row.artWorkDetails || [];
-              const total = details.length || 0;
-              const readyCount = details.filter(aw => {
-                const isComplete = isApprovedArtworkStatus(aw.artWorkStatus);
-                const isSent =
-                  aw.sendForApproval?.status === "yes" ||
-                  aw.sendForApprovalStatus === "yes" ||
-                  aw.correctionInformation?.correctionRequire === "yes";
-                const isFinal =
-                  aw.correctionInformation?.markAsFinalRevision === true ||
-                  aw.markAsFinalRevision === true ||
-                  isApprovedArtworkStatus(aw.artWorkStatus);
-
-                return isComplete && (isSent ? isFinal : true);
-              }).length || 0;
-
-              return `${readyCount}/${total}`;
+              const { ready, total } = readinessOf(row);
+              return `${ready}/${total}`;
             },
           },
           {
@@ -617,39 +515,8 @@ export default function JobSheetPreparation() {
             value: (row) => {
               const isComplete = isCompleteStatus(row.jobSheetStatus);
 
-              // Calculate artwork completion
-              const details =
-                Array.isArray(row.artWork) && typeof row.artWork[0] === "object"
-                  ? row.artWork
-                  : row.artWorkDetails || [];
-              const total = details.length || 0;
-              const readyCount = details.filter(aw => {
-                const isComplete = isApprovedArtworkStatus(aw.artWorkStatus);
-                const isSent =
-                  aw.sendForApproval?.status === "yes" ||
-                  aw.sendForApprovalStatus === "yes" ||
-                  aw.correctionInformation?.correctionRequire === "yes";
-                const isFinal =
-                  aw.correctionInformation?.markAsFinalRevision === true ||
-                  aw.markAsFinalRevision === true ||
-                  isApprovedArtworkStatus(aw.artWorkStatus);
-
-                return isComplete && (isSent ? isFinal : true);
-              }).length || 0;
-
-              const isAllReady = readyCount === total && total > 0;
-
-              const isApprovalPending = details.some((aw) => {
-                const isSent =
-                  aw.sendForApproval?.status === "yes" ||
-                  aw.sendForApprovalStatus === "yes" ||
-                  aw.correctionInformation?.correctionRequire === "yes";
-                const isFinal =
-                  aw.correctionInformation?.markAsFinalRevision === true ||
-                  aw.markAsFinalRevision === true ||
-                  isApprovedArtworkStatus(aw.artWorkStatus);
-                return isSent && !isFinal;
-              });
+              // Every ArtWork approved (the server checks it again at Complete)
+              const { allReady: isAllReady } = readinessOf(row);
 
               return (
                   <Box>
@@ -657,12 +524,7 @@ export default function JobSheetPreparation() {
                       size="xs"
                       bg={isComplete ? "#1BC5BD" : "#EE9D01"}
                       color="white"
-                      isDisabled={
-                        isComplete ||
-                        row.status === 2 ||
-                        !isAllReady ||
-                        isApprovalPending
-                      }
+                      isDisabled={isComplete || row.status === 3 || !isAllReady}
                       onClick={() => {
                         setSelectedRow(row);
                         setIsModalOpen(true);
@@ -684,56 +546,17 @@ export default function JobSheetPreparation() {
               const isComplete = isCompleteStatus(row.jobSheetStatus);
               const isDone = isDoneFlag(row.jobCardFlag);
 
-              // Use populated artWork if available for fresh status, otherwise fallback
-              const details =
-                Array.isArray(row.artWork) && typeof row.artWork[0] === "object"
-                  ? row.artWork
-                  : row.artWorkDetails || [];
-              const total = details.length || 0;
-              const readyCount =
-                details.filter(
-                  (aw) => {
-                    const isComplete = isApprovedArtworkStatus(aw.artWorkStatus);
-                    const isSent =
-                      aw.sendForApproval?.status === "yes" ||
-                      aw.sendForApprovalStatus === "yes" ||
-                      aw.correctionInformation?.correctionRequire === "yes";
-                    const isFinal =
-                      aw.correctionInformation?.markAsFinalRevision === true ||
-                      aw.markAsFinalRevision === true ||
-                      isApprovedArtworkStatus(aw.artWorkStatus);
-
-                    return isComplete && (isSent ? isFinal : true);
-                  }
-                ).length || 0;
-
-              const isApprovalPending = details.some((aw) => {
-                const isSent =
-                  aw.sendForApproval?.status === "yes" ||
-                  aw.sendForApprovalStatus === "yes" ||
-                  aw.correctionInformation?.correctionRequire === "yes";
-                const isFinal =
-                  aw.correctionInformation?.markAsFinalRevision === true ||
-                  aw.markAsFinalRevision === true ||
-                  isApprovedArtworkStatus(aw.artWorkStatus);
-                return isSent && !isFinal;
-              });
-
-              const isAllReady = readyCount === total && total > 0;
+              const { allReady: isAllReady } = readinessOf(row);
 
               // Show "Create Job Card" button if not already done
-              if (!isDone && row.status !== 2) {
+              if (!isDone && row.status !== 3) {
                 return (
                     <Box>
                       <CustomButton
                         size="xs"
                         bg="#EE9D01"
                         color="white"
-                        isDisabled={
-                          !isComplete ||
-                          isApprovalPending ||
-                          !isAllReady
-                        }
+                        isDisabled={!isComplete || !isAllReady}
                         onClick={() => {
                           setSelectedRow(row);
                           setIsJobCardModalOpen(true);
@@ -743,7 +566,7 @@ export default function JobSheetPreparation() {
                           boxShadow: "md",
                         }}
                       >
-                        {isApprovalPending ? "Approval Pending" : "Job Card"}
+                        Job Card
                       </CustomButton>
                     </Box>
                 );
@@ -767,31 +590,23 @@ export default function JobSheetPreparation() {
           },
           { name: "Status", value: "status" },
         ]}
-        url={`${serverUrl}/job-sheet-preparation?join=artWork,category`}
+        url="/job-sheet-preparation"
+        listUrl={listUrl}
+        listRow={sheetRow}
         updateurl={"/job-sheet-preparation/update"}
         createurl={"/job-sheet-preparation/create"}
-        deleteurl={`${serverUrl}/job-sheet-preparation`}
+        deleteurl="/job-sheet-preparation"
         deleteMessage={
-          "Deleting this job sheet preparation will cause errors in the backend. Do you want to proceed?"
+          "Cancel this Job Sheet? What it planned becomes pending again. It stays in Cancelled Records."
         }
         selectedRows={selectedRows}
         setSelectedRows={setSelectedRows}
         reload={reload}
         query={query}
-        searchFields={[
-          "jobCardNo",
-          "category.name",
-          "paperType.name",
-          "artWorkDetails.paper",
-          "artWorkDetails.clientName",
-          "artWorkDetails.sobNo",
-          "artWorkDetails.productName",
-          "jobSheetStatus",
-        ]}
         expandableRows
         renderExpandedRow={(row) => (
-          <JobSheetExpandedBatchTable
-            row={row}
+          <JobSheetExpandedRow
+            id={row._id}
             showPendExceed={permission?.some(
               (p) => p.startsWith("pendingQty_") || p.startsWith("pendingQtyReportUpdated_")
             )}
@@ -801,7 +616,7 @@ export default function JobSheetPreparation() {
         filters={filters}
         setFilters={setFilters}
         preFilters={preFilters}
-        status={statusTab === "deleted" ? "deleted" : "all"}
+        status="all"
         extraButtonsLeft={
           <Select
             size="xs"
@@ -889,12 +704,14 @@ export default function JobSheetPreparation() {
                       jobSheetStatus: newStatus,
                     });
                     if (response.status) {
-                      showSuccess("Job Sheet status updated");
+                      showSuccess("Job Sheet status updated", `${selectedRow.jobCardNo || "The Job Sheet"} is ${newStatus === "complete" ? "complete" : "pending"}.`);
                     }
                     setReload((prev) => prev + 1); // refresh table
                   } catch (err) {
                     console.error("Error updating job sheet status", err);
-                    showError(err?.message || "Failed to update status");
+                    // A printed side with no PDF read: completed only with the reason, as the form asks it
+                    if (NO_PDF_REFUSAL.test(err?.message || "")) setNoPdfAsk({ row: selectedRow, message: err.message });
+                    else showError("Status not changed", err?.message || "The server did not change it. Try again.");
                   }
                 }
               }}
@@ -914,6 +731,28 @@ export default function JobSheetPreparation() {
           </ModalFooter>
         </ModalContent>
       </Modal>
+
+      <ReasonDialog
+        isOpen={!!noPdfAsk}
+        title="Complete without the PDF?"
+        prompt={noPdfAsk?.message}
+        placeholder="e.g. The client sends the back PDF with the next proof"
+        confirmLabel="Complete with the reason"
+        closeLabel="Back"
+        colorScheme="orange"
+        onClose={() => setNoPdfAsk(null)}
+        onConfirm={async (reason) => {
+          const row = noPdfAsk?.row;
+          try {
+            await jobSheetService.update(row._id, { jobSheetStatus: "complete", withoutPdfReason: reason });
+            showSuccess("Job Sheet completed", `${row.jobCardNo || "The Job Sheet"} is complete, without the PDF: ${reason}`);
+            setNoPdfAsk(null);
+            setReload((prev) => prev + 1);
+          } catch (err) {
+            showError("Not completed", err?.message || "The server did not complete it. Try again.");
+          }
+        }}
+      />
 
       {/* Modal for creating Job Card */}
       <Modal

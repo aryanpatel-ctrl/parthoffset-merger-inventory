@@ -35,7 +35,6 @@ import {
   recallListSearch,
 } from "../../Admin/layouts/listQuery";
 
-const serverUrl = import.meta.env.VITE_SERVER_URL;
 const I = qk.inventory;
 
 /**
@@ -62,7 +61,8 @@ export const DEFAULT_REVIEW_TAB = "pending";
 export const RFQ_VIEWS = [
   { key: "all", label: "All", statuses: "", noButton: true },
   // Approved items sent for RFQ by the approver: bought with an RFQ or a direct PO ("Waiting to buy", user decision 2026-10-23)
-  { key: "waiting", label: "Waiting to buy", statuses: "waiting_for_rfq", count: "waiting" },
+  // (no RFQ yet, so no RFQ status: its button's colour said here; the others are their first status's, registry "rfq")
+  { key: "waiting", label: "Waiting to buy", statuses: "waiting_for_rfq", count: "waiting", tone: "orange" },
   { key: "draft", label: "Draft", statuses: "draft", count: "draft" },
   // The buyer's own views leave out the RFQs handed to Quotation Review (extra: inReview=exclude)
   { key: "awaiting", label: "Awaiting quotes", statuses: "sent,partially_received", extra: "inReview=exclude", count: "awaitingQuotes", reviewCount: "awaitingQuotesOwn" },
@@ -87,14 +87,15 @@ export const DEFAULT_RFQ_VIEW = "waiting";
 // Closed has its own button (user request 2026-10-26: the list offers Close MR, so closed MRs must be findable). The
 // buttons follow the MR's pill (user decision 2026-10-26): Submitted for approval = not approved yet; Approved = approved
 // and still open (also partly approved / being issued); Fulfilled = everything issued (advance purchase: received)
+// status: the registry state (shared/doc/statusRegistry "mr") whose colour the button has
 export const MR_VIEWS = [
-  { key: "draft", label: "Draft", count: "draft", filter: { mrStatus: { $in: ["draft"] } } },
-  { key: "submitted", label: "Submitted for approval", count: "submitted", filter: { mrStatus: { $in: ["pending_approval", "under_review"] }, rejectedOpen: { $in: [0, null] } } },
-  { key: "approved", label: "Approved", count: "approvedOpen", filter: { mrStatus: { $in: ["approved", "partially_fulfilled"] }, rejectedOpen: { $in: [0, null] } } },
-  { key: "fulfilled", label: "Fulfilled", count: "fulfilled", filter: { mrStatus: { $in: ["fulfilled"] }, rejectedOpen: { $in: [0, null] } } },
-  { key: "rejected", label: "Rejected", count: "rejected", filter: { $or: [{ mrStatus: { $in: ["rejected"] } }, { rejectedOpen: { $gt: 0 }, mrStatus: { $nin: ["closed", "cancelled"] } }] } },
-  { key: "closed", label: "Closed", count: "closed", filter: { mrStatus: { $in: ["closed"] } } },
-  { key: "cancelled", label: "Cancelled", count: "cancelled", filter: { mrStatus: { $in: ["cancelled"] } } },
+  { key: "draft", label: "Draft", status: "draft", count: "draft", filter: { mrStatus: { $in: ["draft"] } } },
+  { key: "submitted", label: "Submitted for approval", status: "pending_approval", count: "submitted", filter: { mrStatus: { $in: ["pending_approval", "under_review"] }, rejectedOpen: { $in: [0, null] } } },
+  { key: "approved", label: "Approved", status: "approved", count: "approvedOpen", filter: { mrStatus: { $in: ["approved", "partially_fulfilled"] }, rejectedOpen: { $in: [0, null] } } },
+  { key: "fulfilled", label: "Fulfilled", status: "fulfilled", count: "fulfilled", filter: { mrStatus: { $in: ["fulfilled"] }, rejectedOpen: { $in: [0, null] } } },
+  { key: "rejected", label: "Rejected", status: "rejected", count: "rejected", filter: { $or: [{ mrStatus: { $in: ["rejected"] } }, { rejectedOpen: { $gt: 0 }, mrStatus: { $nin: ["closed", "cancelled"] } }] } },
+  { key: "closed", label: "Closed", status: "closed", count: "closed", filter: { mrStatus: { $in: ["closed"] } } },
+  { key: "cancelled", label: "Cancelled", status: "cancelled", count: "cancelled", filter: { mrStatus: { $in: ["cancelled"] } } },
 ];
 // PO list buttons after the search bar (user request 2026-10-23), like the MR list: no "All" (none chosen = every PO;
 // the chosen one clicked again shows all). Exclusive: a PO on hold is only under "On hold" until it is done. Each
@@ -103,16 +104,17 @@ export const MR_VIEWS = [
 // rejected" button (user decision 2026-10-23: a sent PO counts as accepted); a rare decline on the supplier's link
 // stays under "Sent to supplier", with the red notice on its page
 const NOT_HELD = { "hold.active": { $ne: true } };
+// status: the registry state ("po") whose colour the button has; tone: Overdue is no status of its own
 export const PO_VIEWS = [
-  { key: "draft", label: "Draft", count: "draft", filter: { poStatus: { $in: ["draft", "pending_approval", "approved"] }, ...NOT_HELD } },
-  { key: "sent", label: "Sent to supplier", count: "sent", filter: { poStatus: { $in: ["sent_to_vendor", "acknowledged", "supplier_rejected"] }, ...NOT_HELD } },
-  { key: "partly_received", label: "Partly received", count: "partlyReceived", filter: { poStatus: { $in: ["partially_received"] }, ...NOT_HELD } },
-  { key: "on_hold", label: "On hold", count: "onHold", filter: { "hold.active": true, poStatus: { $nin: ["cancelled", "received", "closed"] } } },
+  { key: "draft", label: "Draft", status: "draft", count: "draft", filter: { poStatus: { $in: ["draft", "pending_approval", "approved"] }, ...NOT_HELD } },
+  { key: "sent", label: "Sent to supplier", status: "sent_to_vendor", count: "sent", filter: { poStatus: { $in: ["sent_to_vendor", "acknowledged", "supplier_rejected"] }, ...NOT_HELD } },
+  { key: "partly_received", label: "Partly received", status: "partially_received", count: "partlyReceived", filter: { poStatus: { $in: ["partially_received"] }, ...NOT_HELD } },
+  { key: "on_hold", label: "On hold", status: "on_hold", count: "onHold", filter: { "hold.active": true, poStatus: { $nin: ["cancelled", "received", "closed"] } } },
   // Delivery date passed, goods still due (user decision 2026-10-24): worked out by the server (?overdue=true), also
   // under Sent / Partly received
-  { key: "overdue", label: "Overdue", count: "overdue", filter: {}, serverParam: "overdue=true" },
-  { key: "received", label: "Received", count: "received", filter: { poStatus: { $in: ["received", "closed"] } } },
-  { key: "cancelled", label: "Cancelled", count: "cancelled", filter: { poStatus: { $in: ["cancelled"] } } },
+  { key: "overdue", label: "Overdue", tone: "red", count: "overdue", filter: {}, serverParam: "overdue=true" },
+  { key: "received", label: "Received", status: "received", count: "received", filter: { poStatus: { $in: ["received", "closed"] } } },
+  { key: "cancelled", label: "Cancelled", status: "cancelled", count: "cancelled", filter: { poStatus: { $in: ["cancelled"] } } },
 ];
 // ?view=all: every document; no (or an unknown) ?view=: the first filter (user request 2026-10-26)
 export const poViewOf = (params) => {
@@ -133,8 +135,9 @@ export const mrViewOf = (params) => {
 //   field:   the status field; param: the list endpoint's own status query param (lists that do not take ?filter=)
 //   base:    what the list shows with no button chosen (Quality Check: only GRNs that reached QC)
 //   default: the view a bare URL opens (Quality Check opens on Pending QC; the others on all)
-//   views:   { key, label, statuses, filter?, count? }; the count is GET /<doctype>/counts summed over the statuses
+//   views:   { key, label, statuses, filter?, count?, tone? }; the count is GET /<doctype>/counts summed over the statuses
 //            (count names a per-status extra of that answer, e.g. retestPending), so a button's number equals its list
+//   docType: its status registry entry: a button is in its first status's colour (tone: a list with no registry entry)
 const QC_STATUSES = ["pending_qc", "qc_passed", "qc_failed", "posted"];
 // A GRN cancelled after it reached QC (qcSubmittedAt kept); one cancelled as a draft never was in QC
 const SENT_TO_QC = { qcSubmittedAt: { $ne: null } };
@@ -142,6 +145,7 @@ export const STATUS_VIEWS = {
   grn: {
     field: "grnStatus",
     label: "GRN status",
+    docType: "grn",
     views: [
       { key: "draft", label: "Draft", statuses: ["draft"] },
       { key: "sent_to_qc", label: "Sent to QC", statuses: ["pending_qc"] },
@@ -156,6 +160,7 @@ export const STATUS_VIEWS = {
   qualityCheck: {
     field: "grnStatus",
     label: "Quality Check status",
+    docType: "grn",
     base: { $or: [{ grnStatus: { $in: QC_STATUSES } }, { grnStatus: "cancelled", ...SENT_TO_QC }] },
     default: "pending",
     views: [
@@ -172,16 +177,18 @@ export const STATUS_VIEWS = {
     field: "entryStatus",
     param: "entryStatus",
     label: "Gate entry status",
+    // No registry entry: each button's colour said here
     views: [
-      { key: "open", label: "At the gate", statuses: ["open"] },
-      { key: "received", label: "Received", statuses: ["received"] },
-      { key: "returned", label: "Sent back", statuses: ["returned"] },
-      { key: "cancelled", label: "Cancelled", statuses: ["cancelled"] },
+      { key: "open", label: "At the gate", statuses: ["open"], tone: "orange" },
+      { key: "received", label: "Received", statuses: ["received"], tone: "green" },
+      { key: "returned", label: "Sent back", statuses: ["returned"], tone: "red" },
+      { key: "cancelled", label: "Cancelled", statuses: ["cancelled"], tone: "red" },
     ],
   },
   purchaseReturn: {
     field: "returnStatus",
     label: "Purchase return status",
+    docType: "purchaseReturn",
     views: [
       { key: "not_sent", label: "Not sent", statuses: ["draft", "submitted"] },
       // Disputed by the supplier: still with the supplier (the red pill says it)
@@ -195,9 +202,10 @@ export const STATUS_VIEWS = {
   debitNote: {
     field: "debitNoteStatus",
     label: "Debit note status",
+    docType: "debitNote",
     views: [
-      { key: "unsettled", label: "Unsettled", statuses: ["draft", "sent", "accepted", "disputed"] },
-      { key: "partly_settled", label: "Partly settled", statuses: ["partially_settled"] },
+      // A debit note is raised accepted; it is never partly settled (settled in full only)
+      { key: "unsettled", label: "Unsettled", statuses: ["accepted", "disputed"] },
       { key: "settled", label: "Settled", statuses: ["settled"] },
       { key: "cancelled", label: "Cancelled", statuses: ["cancelled"] },
     ],
@@ -205,6 +213,7 @@ export const STATUS_VIEWS = {
   issue: {
     field: "issueStatus",
     label: "Material issue status",
+    docType: "issue",
     views: [
       { key: "draft", label: "Draft", statuses: ["draft"] },
       { key: "issued", label: "Issued", statuses: ["issued"] },
@@ -217,6 +226,7 @@ export const STATUS_VIEWS = {
     field: "transferStatus",
     param: "transferStatus",
     label: "Stock transfer status",
+    docType: "stockTransfer",
     views: [
       { key: "draft", label: "Draft", statuses: ["draft"] },
       // Submitted = the stock moved between the bins ("Posted", as the status pill)
@@ -228,6 +238,7 @@ export const STATUS_VIEWS = {
     field: "adjustmentStatus",
     param: "adjustmentStatus",
     label: "Stock adjustment status",
+    docType: "adjustment",
     views: [
       { key: "draft", label: "Draft", statuses: ["draft"] },
       { key: "pending_approval", label: "Pending approval", statuses: ["pending_approval"] },
@@ -314,7 +325,7 @@ export const INVENTORY_LISTS = {
   mr: {
     path: "/inventory/material-requisition",
     // Two views of one list: extra material requests (the default) and purchase requisitions (?kind=prq)
-    url: (kind) => `${serverUrl}/inventory/material-requisition${kind === "prq" ? "?kinds=prq" : ""}`,
+    url: (kind) => `/inventory/material-requisition${kind === "prq" ? "?kinds=prq" : ""}`,
     // The MR number field is requisitionNo (was "mrNumber", which does not exist)
     searchFields: ["requisitionNo", "remarks"],
     queryKey: I.mr.lists(),
@@ -323,7 +334,7 @@ export const INVENTORY_LISTS = {
   },
   review: {
     path: "/inventory/review",
-    url: (params) => `${serverUrl}/inventory/material-requisition/review-queue?reviewStatus=${reviewTabOf(params)}`,
+    url: (params) => `/inventory/material-requisition/review-queue?reviewStatus=${reviewTabOf(params)}`,
     searchFields: ["requisitionNo", "remarks"],
     queryKey: I.mr.lists(),
     moduleName: "materialRequisition",
@@ -334,7 +345,7 @@ export const INVENTORY_LISTS = {
     url: (params) => {
       const view = RFQ_VIEWS.find((v) => v.key === rfqViewOf(params));
       const query = [view?.statuses ? `rfqStatus=${view.statuses}` : "", view?.extra || ""].filter(Boolean).join("&");
-      return `${serverUrl}/inventory/rfq${query ? `?${query}` : ""}`;
+      return `/inventory/rfq${query ? `?${query}` : ""}`;
     },
     searchFields: ["rfqNumber", "remarks"],
     queryKey: I.rfq.lists(),
@@ -345,7 +356,7 @@ export const INVENTORY_LISTS = {
     path: "/inventory/quotation-review",
     url: (params) => {
       const view = csViewOf(params);
-      return `${serverUrl}/inventory/quotation-review${view !== "all" ? `?status=${view}` : ""}`;
+      return `/inventory/quotation-review${view !== "all" ? `?status=${view}` : ""}`;
     },
     searchFields: ["csNumber"],
     queryKey: I.quotationReview.lists(),
@@ -354,7 +365,7 @@ export const INVENTORY_LISTS = {
   },
   po: {
     path: "/inventory/purchase-order",
-    url: (view) => `${serverUrl}/inventory/purchase-order${PO_VIEWS.find((v) => v.key === view)?.serverParam ? `?${PO_VIEWS.find((v) => v.key === view).serverParam}` : ""}`,
+    url: (view) => `/inventory/purchase-order${PO_VIEWS.find((v) => v.key === view)?.serverParam ? `?${PO_VIEWS.find((v) => v.key === view).serverParam}` : ""}`,
     searchFields: ["poNumber", "remarks"],
     queryKey: I.po.lists(),
     moduleName: "purchaseOrder",
@@ -362,7 +373,7 @@ export const INVENTORY_LISTS = {
   },
   purchaseReturn: {
     path: "/inventory/purchase-return",
-    url: () => `${serverUrl}/inventory/purchase-return`,
+    url: () => `/inventory/purchase-return`,
     searchFields: ["returnNumber", "remarks"],
     queryKey: I.purchaseReturn.lists(),
     moduleName: "purchaseReturn",
@@ -370,7 +381,7 @@ export const INVENTORY_LISTS = {
   },
   grn: {
     path: "/inventory/grn",
-    url: () => `${serverUrl}/inventory/grn`,
+    url: () => `/inventory/grn`,
     searchFields: ["grnNumber", "remarks"],
     queryKey: I.grn.lists(),
     moduleName: "grn",
@@ -379,7 +390,7 @@ export const INVENTORY_LISTS = {
   // The same GRN list, narrowed to the QC statuses of the chosen view (ListingLayout preFilters)
   qualityCheck: {
     path: "/inventory/quality-check",
-    url: () => `${serverUrl}/inventory/grn`,
+    url: () => `/inventory/grn`,
     searchFields: ["grnNumber", "remarks"],
     queryKey: I.grn.lists(),
     moduleName: "grn",
@@ -387,7 +398,7 @@ export const INVENTORY_LISTS = {
   },
   issue: {
     path: "/inventory/material-issue",
-    url: () => `${serverUrl}/inventory/material-issue`,
+    url: () => `/inventory/material-issue`,
     searchFields: ["issueNumber", "remarks"],
     queryKey: I.issue.lists(),
     moduleName: "materialIssue",
@@ -396,7 +407,7 @@ export const INVENTORY_LISTS = {
   },
   gateEntry: {
     path: "/inventory/gate-entry",
-    url: (params) => withStatusParam("gateEntry", `${serverUrl}/inventory/gate-entries`, params),
+    url: (params) => withStatusParam("gateEntry", `/inventory/gate-entries`, params),
     searchFields: ["gateEntryNumber", "vehicleNumber", "challanNumber"],
     queryKey: I.gateEntry.lists(),
     moduleName: "gateEntry",
@@ -404,7 +415,7 @@ export const INVENTORY_LISTS = {
   },
   stockTransfer: {
     path: "/inventory/stock-transfer",
-    url: (params) => withStatusParam("stockTransfer", `${serverUrl}/inventory/stock-transfers`, params),
+    url: (params) => withStatusParam("stockTransfer", `/inventory/stock-transfers`, params),
     searchFields: ["transferNumber"],
     queryKey: I.stockTransfer.lists(),
     moduleName: "stockTransfer",
@@ -412,7 +423,7 @@ export const INVENTORY_LISTS = {
   },
   adjustment: {
     path: "/inventory/stock-adjustment",
-    url: (params) => withStatusParam("adjustment", `${serverUrl}/inventory/adjustments`, params),
+    url: (params) => withStatusParam("adjustment", `/inventory/adjustments`, params),
     searchFields: ["adjustmentNumber", "reason"],
     queryKey: I.adjustment.lists(),
     moduleName: "stockAdjustment",
@@ -420,7 +431,7 @@ export const INVENTORY_LISTS = {
   },
   debitNote: {
     path: "/inventory/debit-note",
-    url: () => `${serverUrl}/inventory/debit-note`,
+    url: () => `/inventory/debit-note`,
     searchFields: ["debitNoteNumber", "remarks", "settledAgainst"],
     queryKey: I.debitNote.lists(),
     moduleName: "debitNote",

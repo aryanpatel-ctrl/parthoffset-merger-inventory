@@ -103,7 +103,7 @@ export class CompatOtherController {
     if (!name) return { status: true, data: [] };
     const rows = await this.read(who, async (ctx) => (await ctx.tx.execute<{ city: string }>(sql`
       select min(city) as city from (
-        select trim(city) as city from client_addresses where lower(trim(state)) = lower(${name}) and coalesce(trim(city), '') <> ''
+        select trim(a.city) as city from addresses a where lower(trim(a.state)) = lower(${name}) and coalesce(trim(a.city), '') <> ''
         union all select trim(city) from suppliers where lower(trim(state)) = lower(${name}) and coalesce(trim(city), '') <> ''
       ) c group by lower(city) order by lower(city)`)).rows);
     return { status: true, data: rows.map((r) => ({ id: r.city, name: r.city })) };

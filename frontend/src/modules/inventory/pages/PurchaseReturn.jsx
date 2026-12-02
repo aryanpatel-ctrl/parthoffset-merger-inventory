@@ -9,7 +9,6 @@ import { docUrlOf } from "../utils/docLifecycle";
 import StatusViewButtons from "../components/StatusViewButtons";
 import useStatusView from "../hooks/useStatusView";
 
-const serverUrl = import.meta.env.VITE_SERVER_URL;
 // List endpoint, search fields and cache key, shared with the sidebar prefetch
 const LIST = INVENTORY_LISTS.purchaseReturn;
 const inr = (v) => `₹${Number(v || 0).toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
@@ -70,7 +69,7 @@ export default function PurchaseReturn() {
       extraButtons={<StatusViewButtons {...statusView} />}
       // Rows open the return's own page (the actions live in its head)
       viewurl="/inventory/purchase-return"
-      deleteurl={`${serverUrl}/inventory/purchase-return`}
+      deleteurl="/inventory/purchase-return"
       selectedRows={selectedRows}
       setSelectedRows={setSelectedRows}
       query={query}

@@ -1,14 +1,16 @@
 import { randomUUID } from 'node:crypto';
 import { Injectable } from '@nestjs/common';
 import { and, asc, eq, inArray, sql } from 'drizzle-orm';
+import { qualified } from '../../db/sql-helpers';
 import { DocumentService } from '../../core/documents/documents.service';
 import { MIN_REASON } from '../../core/documents/lifecycle';
 import { DomainError } from '../../core/domain-error';
+import { OrgService } from '../../core/org/org.service';
 import { localToday } from '../../common/local-dates';
 import type { Ctx } from '../../db/db.service';
-import { companies, customerReturnLines, customerReturns, dispatchLines, documents, plants, storageLocations } from '../../db/schema';
-import { activeReasonsOf, reasonsOf } from '../masters/reason-views';
-import { StockLedgerService } from '../stock/stock-ledger.service';
+import { companies, customerReturnLines, customerReturns, dispatchLines, documents, plants } from '../../db/schema';
+import { activeReasonsOf, reasonCodeSql, reasonIdOf, reasonLabelSql } from '../masters/reason-views';
+import { LineSource, StockLedgerService } from '../stock/stock-ledger.service';
 import { DispatchService } from './dispatch.service';
 
 /** The Customer Return's document type */
@@ -26,7 +28,7 @@ export interface CustomerReturnInput { returnDate?: string | null; reasonCode?: 
  */
 @Injectable()
 export class CustomerReturnService {
-  constructor(private readonly docs: DocumentService, private readonly ledger: StockLedgerService, private readonly dispatches: DispatchService) {}
+  constructor(private readonly docs: DocumentService, private readonly ledger: StockLedgerService, private readonly dispatches: DispatchService, private readonly org: OrgService) {}
 
   /** What each line of a dispatched dispatch sent, and what came back of it so far */
   async returnable(ctx: Ctx, dispatchId: string) {
@@ -81,11 +83,18 @@ export class CustomerReturnService {
     // In the batches they left in, at the value they left with (the dispatch's delivery), the latest batch first
     if (!d.materialDocId) throw new DomainError(`${d.number} took nothing out of the finished goods store (it came with the move): its pieces can't come back here`, 409);
     const delivered = (await this.ledger.get(ctx, d.materialDocId)).movements.filter((m) => m.movementType === 'delivery');
-    const [quarantine] = await ctx.tx.select({ id: storageLocations.id }).from(storageLocations)
-      .where(and(eq(storageLocations.plantId, d.plantId), eq(storageLocations.kind, 'quarantine'), eq(storageLocations.status, 1))).orderBy(asc(storageLocations.code)).limit(1);
+    const quarantine = await this.org.quarantineOf(ctx, d.plantId);
     if (!quarantine) throw new DomainError('The plant has no quarantine location for returned goods: set one up first (Organisation)', 409);
-    const already = new Map<string, number>();
-    const postings: { movementType: string; itemId: string; storageLocationId: string; batch: string; stockType: 'blocked'; specialStock: 'order'; specialRef: string; quantity: number; rate: number }[] = [];
+    // What earlier returns of this dispatch (still posted) brought back of each batch: never more back of a batch than left in it
+    const earlier = (await ctx.tx.execute<{ item_id: string; batch: string; special_ref: string; q: string }>(sql`
+      select m.item_id, m.batch, m.special_ref, sum(m.quantity) as q from stock_movements m
+      join customer_returns cr on cr.material_doc_id = m.material_doc_id join documents rd on rd.id = cr.id
+      where cr.dispatch_id = ${dispatchId} and rd.status = 'posted' and m.movement_type = 'customer_return' and m.quantity > 0
+      group by m.item_id, m.batch, m.special_ref`)).rows;
+    const already = new Map<string, number>(earlier.map((e) => [`${e.item_id}|${e.batch}|${e.special_ref}`, Number(e.q)]));
+    const postings: { movementType: string; itemId: string; storageLocationId: string; batch: string; stockType: 'blocked'; specialStock: 'order'; specialRef: string; quantity: number; rate: number; source: LineSource }[] = [];
+    // Each return line's id, known before its posting: the source line of what it brings back
+    const returnLineIds = new Map(lines.map(({ line }) => [line.id, randomUUID()]));
     for (const { line, quantity } of lines) {
       let left = quantity;
       const lots = delivered.filter((m) => m.specialRef === line.orderId).sort((a, b) => String(b.batch).localeCompare(String(a.batch)));
@@ -95,7 +104,7 @@ export class CustomerReturnService {
         const room = Math.abs(m.quantity) - (already.get(k) ?? 0);
         const take = Math.min(left, room);
         if (take <= 0) continue;
-        postings.push({ movementType: 'customer_return', itemId: m.itemId, storageLocationId: quarantine.id, batch: m.batch, stockType: 'blocked', specialStock: 'order', specialRef: line.orderId, quantity: take, rate: Math.abs(m.value) / Math.abs(m.quantity) });
+        postings.push({ movementType: 'customer_return', itemId: m.itemId, storageLocationId: quarantine.id, batch: m.batch, stockType: 'blocked', specialStock: 'order', specialRef: line.orderId, quantity: take, rate: Math.abs(m.value) / Math.abs(m.quantity), source: { docType: CRT, lineId: returnLineIds.get(line.id) as string } });
         already.set(k, (already.get(k) ?? 0) + take);
         left -= take;
       }
@@ -107,8 +116,8 @@ export class CustomerReturnService {
     const doc = await this.ledger.post(ctx, {
       postingDate: returnDate, reference: { docId: id }, idempotencyKey: `CRT:${id}:in`, reason: `${reg.label}: back from ${d.clientName} on ${d.number} (${reason.label}${note ? `: ${note}` : ''})`, lines: postings,
     } as never, { fromDocument: true });
-    await ctx.tx.insert(customerReturns).values({ id, tenantId: ctx.tenantId, companyId: plant.companyId, plantId: d.plantId, dispatchId, returnDate, reasonCode: reason.code, note, materialDocId: doc.id, createdBy: ctx.userId });
-    await ctx.tx.insert(customerReturnLines).values(lines.map(({ line, quantity }) => ({ tenantId: ctx.tenantId, returnId: id, dispatchLineId: line.id, orderId: line.orderId, batchId: line.batchId ?? null, quantity })));
+    await ctx.tx.insert(customerReturns).values({ id, tenantId: ctx.tenantId, companyId: plant.companyId, plantId: d.plantId, dispatchId, returnDate, reasonId: await reasonIdOf(ctx, 'customer_return', reason.code), note, materialDocId: doc.id, createdBy: ctx.userId });
+    await ctx.tx.insert(customerReturnLines).values(lines.map(({ line, quantity }) => ({ id: returnLineIds.get(line.id) as string, tenantId: ctx.tenantId, returnId: id, dispatchLineId: line.id, orderId: line.orderId, batchId: line.batchId ?? null, quantity })));
     await this.dispatches.settleOrders(ctx, [...new Set(lines.map((l) => l.line.orderId))], `${reg.label}: pieces back from ${d.clientName}`);
     return this.get(ctx, id);
   }
@@ -134,14 +143,15 @@ export class CustomerReturnService {
 
   async get(ctx: Ctx, id: string) {
     const doc = await this.docs.get(ctx, id);
-    const [r] = await ctx.tx.select().from(customerReturns).where(eq(customerReturns.id, id)).limit(1);
-    if (!r) throw new DomainError('Customer Return not found', 404);
-    const lines = await ctx.tx.select({ l: customerReturnLines, lineNo: dispatchLines.lineNo, productName: dispatchLines.productName, orderNo: sql<string>`(select number from documents od where od.id = ${customerReturnLines.orderId})` })
-      .from(customerReturnLines).innerJoin(dispatchLines, eq(dispatchLines.id, customerReturnLines.dispatchLineId)).where(eq(customerReturnLines.returnId, id)).orderBy(asc(dispatchLines.lineNo));
-    const words = (await reasonsOf(ctx, 'customer_return')).find((x) => x.code === r.reasonCode)?.label ?? r.reasonCode;
+    const [head] = await ctx.tx.select({ r: customerReturns, reasonCode: reasonCodeSql(customerReturns.reasonId), reason: reasonLabelSql(customerReturns.reasonId) })
+      .from(customerReturns).where(eq(customerReturns.id, id)).limit(1);
+    if (!head) throw new DomainError('Customer Return not found', 404);
+    const { r } = head;
+    const lines = await ctx.tx.select({ l: customerReturnLines, lineNo: dispatchLines.lineNo, productName: dispatchLines.productName, orderNo: sql<string>`(select number from documents od where od.id = ${qualified(customerReturnLines.orderId)})` })
+      .from(customerReturnLines).innerJoin(dispatchLines, eq(dispatchLines.id, customerReturnLines.dispatchLineId)).where(eq(customerReturnLines.returnId, id)).orderBy(asc(customerReturnLines.lineNo));
     const dsp = await this.docs.get(ctx, r.dispatchId);
     return {
-      id, number: doc.label, status: doc.status, plantId: r.plantId, dispatch: { id: r.dispatchId, number: dsp.label }, returnDate: r.returnDate, reasonCode: r.reasonCode, reason: words, note: r.note,
+      id, number: doc.label, status: doc.status, plantId: r.plantId, dispatch: { id: r.dispatchId, number: dsp.label }, returnDate: r.returnDate, reasonCode: head.reasonCode, reason: head.reason, note: r.note,
       materialDocId: r.materialDocId, at: r.createdAt,
       lines: lines.map(({ l, lineNo, productName, orderNo }) => ({ lineId: l.dispatchLineId, lineNo, orderId: l.orderId, orderNo, productName, quantity: l.quantity })),
       quantity: lines.reduce((t, x) => t + x.l.quantity, 0),

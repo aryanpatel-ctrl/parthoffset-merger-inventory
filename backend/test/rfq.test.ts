@@ -140,7 +140,7 @@ describe('making an RFQ', () => {
     const rfq = await makeRfq({ lines: [{ mrLineId: mr.lines[0].id }] });
     const send = async () => inT(async (ctx) => rfqs.send(ctx, rfq.id, await who('nita')), 'nita');
     expect(await refusal(send())).toBe(`${rfq.number} needs a supplier, payment terms, a quote deadline before it is sent`);
-    expect(await refusal(inT((ctx) => rfqs.update(ctx, rfq.id, { paymentTerms: 'net_33' })))).toMatch(/^Choose payment terms from the list/);
+    expect(await refusal(inT((ctx) => rfqs.update(ctx, rfq.id, { paymentTerms: 'net_33' })))).toMatch(/^Choose a Payment Terms Template from the list/);
     expect(await refusal(inT((ctx) => rfqs.update(ctx, rfq.id, { quoteDeadline: '2020-01-01' })))).toBe("The quote deadline can't be in the past (2020-01-01)");
     await inT((ctx) => rfqs.update(ctx, rfq.id, { suppliers: [t.mumbai], paymentTerms: 'net_30', quoteDeadline: inDays(3) }));
     expect((await send()).status).toBe('sent');

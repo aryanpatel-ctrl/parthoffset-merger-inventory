@@ -29,6 +29,7 @@ import { ItemsService } from '../src/modules/masters/items.service';
 import { OrderModesService } from '../src/modules/masters/order-modes.service';
 import { PaperTypesService } from '../src/modules/masters/paper-types.service';
 import { ProcessOptionsService } from '../src/modules/masters/process-options.service';
+import { optionIdByName } from '../src/modules/masters/process-option-views';
 import { ProductsService } from '../src/modules/masters/products.service';
 import { OrderFlowHooks, QuantityChange, SobCompleted } from '../src/modules/sales/order-flow-hooks';
 import { OrderFlowService } from '../src/modules/sales/order-flow.service';
@@ -292,8 +293,10 @@ describe('sales order bookings', () => {
   test('the process checked against the production options and the inks; completed only when it is said; its ArtWork made then (hook)', async () => {
     const { sob } = await complete((await one()).id);
     const edit = (input: Parameters<SobService['update']>[2]) => inT((ctx) => sobs().update(ctx, sob.id, input));
-    // The box styles: Master › Process Options › Box style (the company's starting list, owner 2026-11-21)
-    expect(await refusal(edit({ boxStyle: 'Pillow' }))).toBe('Box style Pillow is not in Master › Process Options › Box style (one of: Auto Lock Bottom, Crash Lock Bottom, Mailer Box, Other, RTI, Universal)');
+    // The box styles: Master › Process Options › Box style (the company's starting list, owner 2026-11-21), kept by id
+    expect(await refusal(inT((ctx) => optionIdByName(ctx, 'box_style', 'Pillow')))).toBe('Box style Pillow is not in Master › Process Options › Box style: add it there first');
+    expect(await refusal(edit({ boxStyleId: t.matt }))).toBe(`The box style: ${t.matt} is not a box style`);
+    const crash = await inT((ctx) => optionIdByName(ctx, 'box_style', 'crash lock bottom'));
     expect(await refusal(edit({ front: { ...front, coatingIds: [t.matt] } }))).toBe(`The front coatings: ${t.matt} is not a coating`);
     expect(await refusal(edit({ front: { colors: { pantone: true }, pantoneInkIds: [t.dripOff] } }))).toBe(`The front Pantone inks: ${t.dripOff} is not an ink`);
     expect(await refusal(edit({ bindingId: t.matt }))).toBe(`The binding: ${t.matt} is not a binding`);
@@ -303,12 +306,16 @@ describe('sales order bookings', () => {
     // Owner 2026-11-21: a binding only where the category's Process form asks one (a box's does not)
     expect(await refusal(edit({ bindingId: t.perfect }))).toBe('Box asks no binding (Master › Category: Process form)');
     const done = await edit({
-      boxStyle: 'Crash Lock Bottom', sizeInMm: '125x60x70', back: { colors: { k: true, pantone: true }, pantoneInkIds: [t.pantone], laminationIds: [t.matt] }, dieCut: true,
+      boxStyleId: crash, sizeInMm: '125x60x70', back: { colors: { k: true, pantone: true }, pantoneInkIds: [t.pantone], laminationIds: [t.matt] }, dieCut: true,
       reason: 'as the client\'s spec sheet',
     });
-    expect(done).toMatchObject({ boxStyle: 'Crash Lock Bottom', processSide: 'both', dieCut: true, back: { colors: { k: true, pantone: true }, pantoneInkIds: [t.pantone], laminationIds: [t.matt] } });
+    expect(done).toMatchObject({ boxStyleId: crash, boxStyle: 'Crash Lock Bottom', processSide: 'both', dieCut: true, back: { colors: { k: true, pantone: true }, pantoneInkIds: [t.pantone], laminationIds: [t.matt] } });
     const history = await owner.query(`select changes, reason from change_log where doc_id = $1 and action = 'update' order by seq`, [sob.id]);
-    expect(history.rows.map((r) => [r.changes.map((c: { field: string }) => c.field).sort(), r.reason])).toEqual([[['front', 'processSide'], null], [['back', 'boxStyle', 'dieCut', 'sizeInMm'], 'as the client\'s spec sheet']]);
+    expect(history.rows.map((r) => [r.changes.map((c: { field: string }) => c.field).sort(), r.reason])).toEqual([[['front', 'processSide'], null], [['back', 'boxStyleId', 'dieCut', 'sizeInMm'], 'as the client\'s spec sheet']]);
+    // Renamed on the master, the SOB shows the new name (it keeps the option, not its words)
+    await inT((ctx) => app.get(ProcessOptionsService).update(ctx, crash, { name: 'Crash Lock' }));
+    expect((await inT((ctx) => sobs().get(ctx, sob.id))).boxStyle).toBe('Crash Lock');
+    await inT((ctx) => app.get(ProcessOptionsService).update(ctx, crash, { name: 'Crash Lock Bottom' }));
 
     const completed = await inT((ctx) => flow().completeSob(ctx, sob.id));
     expect([completed.status, completed.completedAt !== null]).toEqual(['complete', true]);
@@ -324,26 +331,28 @@ describe('sales order bookings', () => {
   test('a product\'s usual specs (owner 2026-11-17): set on the master, wrong ones refused; a first SOB takes its style and grain; its approved SOB fills what is empty; a repeat order\'s SOB starts as the last approved one', async () => {
     const products = app.get(ProductsService);
     const setSpecs = (input: Parameters<ProductsService['update']>[2]) => inT((ctx) => products.update(ctx, t.boxProduct2, input));
-    expect(await refusal(setSpecs({ boxStyle: 'Pillow' }))).toBe('Box style Pillow is not in Master › Process Options › Box style (one of: Auto Lock Bottom, Crash Lock Bottom, Mailer Box, Other, RTI, Universal)');
-    // Added on the master, it is offered (any case: kept in the master's spelling); made inactive, the product keeps it
+    expect(await refusal(setSpecs({ boxStyleId: t.matt }))).toBe(`The box style: ${t.matt} is not a box style`);
+    // Added on the master, it is offered (found by name in any case); made inactive, the product keeps it
     const pillow = await inT((ctx) => app.get(ProcessOptionsService).create(ctx, { kind: 'box_style', name: 'Pillow' }));
-    expect((await setSpecs({ boxStyle: 'pillow' })).boxStyle).toBe('Pillow');
+    expect(await inT((ctx) => optionIdByName(ctx, 'box_style', 'pillow'))).toBe(pillow.id);
+    expect((await setSpecs({ boxStyleId: pillow.id })).boxStyle).toBe('Pillow');
     await inT((ctx) => app.get(ProcessOptionsService).setStatus(ctx, pillow.id, 0));
-    expect((await setSpecs({ boxStyle: 'Pillow', ups: 4 })).boxStyle).toBe('Pillow');
-    expect(await refusal(inT((ctx) => products.update(ctx, t.product, { boxStyle: 'Pillow' })))).toMatch(/^Box style Pillow is not in Master › Process Options › Box style/);
-    await setSpecs({ boxStyle: null, ups: null });
+    expect((await setSpecs({ boxStyleId: pillow.id, ups: 4 })).boxStyle).toBe('Pillow');
+    expect(await refusal(inT((ctx) => products.update(ctx, t.product, { boxStyleId: pillow.id })))).toBe('The box style: Pillow is inactive');
+    await setSpecs({ boxStyleId: null, ups: null });
     expect(await refusal(setSpecs({ boardDirection: 'diagonal' }))).toBe('The grain is along the length or along the width');
     expect(await refusal(setSpecs({ ups: 0 }))).toBe('The usual UPS is a whole number from 1 to 500');
     await setSpecs({ boardDirection: 'along_width' });
     // A first SOB: its style and grain from the product (the style not set yet)
     const first = (await complete((await one({ productId: t.boxProduct2 })).id)).sob;
     expect(first).toMatchObject({ boardDirection: 'along_width', boxStyle: null, dieCut: false });
-    await inT((ctx) => sobs().update(ctx, first.id, { processSide: 'front', front, boxStyle: 'Mailer Box', boardDirection: 'along_length', dieCut: true, folding: true }));
+    const mailer = await inT((ctx) => optionIdByName(ctx, 'box_style', 'Mailer Box'));
+    await inT((ctx) => sobs().update(ctx, first.id, { processSide: 'front', front, boxStyleId: mailer, boardDirection: 'along_length', dieCut: true, folding: true }));
     await inT((ctx) => flow().completeSob(ctx, first.id));
     // Approved: the product learns what it had not (the style); its own grain is kept
     expect(await inT((ctx) => products.get(ctx, t.boxProduct2))).toMatchObject({ boxStyle: 'Mailer Box', boardDirection: 'along_width', ups: null });
     const learnt = await owner.query(`select changes from change_log where doc_id = $1 and reason = $2`, [t.boxProduct2, `Its usual specs, from ${first.number}`]);
-    expect(learnt.rows.map((r) => r.changes)).toEqual([[{ field: 'boxStyle', from: null, to: 'Mailer Box' }]]);
+    expect(learnt.rows.map((r) => r.changes)).toEqual([[{ field: 'boxStyleId', from: null, to: mailer }]]);
     // A repeat order: its SOB starts as the last approved one, the whole process
     const repeat = (await complete((await one({ productId: t.boxProduct2, artworkKind: 'repeat', artworkNumber: 'DS-REP-1' })).id)).sob;
     expect(repeat).toMatchObject({ status: 'pending', processSide: 'front', boxStyle: 'Mailer Box', boardDirection: 'along_length', dieCut: true, folding: true, front: { colors: { c: true, m: true, y: true, k: true } } });
@@ -732,7 +741,9 @@ describe('the Customer PO record (final flow, step 1)', () => {
     const [row] = (await inT((ctx) => app.get(CustomerPoService).list(ctx, {}, 'all'))).data;
     expect(row.orders.map((o) => o.dueOn)).toEqual([later(30), later(100)]);
     expect(row.firstDueOn).toBe(later(30));
-    const old = await received({ poNo: 'LATE-1', poDate: '2026-01-01', requestedDelivery: '2026-02-01' });
+    // A PO older than the PO months back is refused when saved now; one whose delivery date passed is refused on Accept
+    expect(await refusal(received({ poNo: 'LATE-0', poDate: '2026-01-01', requestedDelivery: '2026-02-01' }))).toMatch(/months back/);
+    const old = await received({ poNo: 'LATE-1', poDate: daysAgo(20), requestedDelivery: daysAgo(5) });
     expect(await refusal(inT((ctx) => cpos().accept(ctx, old.id)))).toMatch(/has passed/);
     expect((await inT((ctx) => cpos().get(ctx, old.id))).status).toBe('received');
   });
@@ -756,9 +767,9 @@ describe('the Customer PO record (final flow, step 1)', () => {
     const view = app.get(CustomerPoService);
     const numbers = async (status?: string) => (await inT((ctx) => view.list(ctx, { status }, 'all'))).data.map((r) => r.poNo).sort();
     expect([await numbers('received'), await numbers('accepted'), await numbers('cancelled'), await numbers()]).toEqual([['TAB-1'], ['TAB-2'], ['TAB-3'], ['TAB-1', 'TAB-2']]);
-    expect(await inT((ctx) => view.counts(ctx, {}, 'all'))).toEqual({ total: 2, byStatus: { received: 1, accepted: 1, cancelled: 1 } });
+    expect(await inT((ctx) => view.counts(ctx, {}, 'all'))).toEqual({ total: 2, byStatus: { received: 1, accepted: 1, completed: 0, on_hold: 0, closed: 0, cancelled: 1 } });
     // The same search as the list
-    expect(await inT((ctx) => view.counts(ctx, { q: 'TAB-2' }, 'all'))).toEqual({ total: 1, byStatus: { received: 0, accepted: 1, cancelled: 0 } });
+    expect(await inT((ctx) => view.counts(ctx, { q: 'TAB-2' }, 'all'))).toEqual({ total: 1, byStatus: { received: 0, accepted: 1, completed: 0, on_hold: 0, closed: 0, cancelled: 0 } });
     expect(waiting.status).toBe('received');
   });
 });

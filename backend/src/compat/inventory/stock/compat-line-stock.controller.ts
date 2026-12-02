@@ -2,7 +2,8 @@ import { IncomingSupplyService } from '../../../modules/purchasing/incoming-supp
 import { Body, Get, Param, Post, Put } from '@nestjs/common';
 import { Principal, scopesFor } from '../../../core/authz/authz';
 import { DbService } from '../../../db/db.service';
-import { items, materialRequisitions, mrLines, poLines, storageLocations } from '../../../db/schema';
+import { eq } from 'drizzle-orm';
+import { documents, items, materialRequisitions, mrLines, poLines, storageLocations } from '../../../db/schema';
 import { Auth, RequirePermission } from '../../../modules/auth/auth.guard';
 import { CompatController, oldOk } from '../../compat-http';
 import { platformId } from '../../compat-ids';
@@ -57,13 +58,17 @@ export class CompatLineStockController {
   @Post(':id/lines/:lineId/take-incoming')
   @RequirePermission('materialRequisition_approve')
   async takeIncoming(@Auth() who: Principal, @Param('id') id: string, @Param('lineId') lineId: string, @Body() body: { poLineId?: string; holderLineId?: string | null; quantity?: unknown; reasonId?: string | null; note?: string | null }) {
-    return oldOk('Taken for this job: the other job buys it again', await run(this.db, who, async (ctx) => {
+    const done = await run(this.db, who, async (ctx) => {
       const mrId = await platformId(ctx.tx, materialRequisitions, id, 'MR not found');
       const line = await platformId(ctx.tx, mrLines, lineId, 'That line is not on this MR');
       const poLineId = await platformId(ctx.tx, poLines, body?.poLineId, 'That PO line is not found');
       const holderLineId = body?.holderLineId ? await platformId(ctx.tx, mrLines, body.holderLineId, 'That MR line is not found') : null;
       await this.incoming.take(ctx, who, mrId, line, { poLineId, holderLineId, quantity: body?.quantity, reasonId: body?.reasonId, note: body?.note });
-      return mongoIds(await this.lineStock.of(ctx, scopesFor(who, RIGHT), mrId, line));
-    }));
+      // Said by case: taken from another job's promise (that job buys it again), or from incoming no job was promised
+      const [from] = holderLineId ? (await ctx.tx.select({ number: documents.number }).from(mrLines).innerJoin(documents, eq(documents.id, mrLines.mrId)).where(eq(mrLines.id, holderLineId)).limit(1)) : [];
+      const message = holderLineId ? `Taken for this job from ${from?.number ?? 'the other job'}: that job buys it again` : 'Taken for this job from incoming no other job was promised';
+      return { message, data: mongoIds(await this.lineStock.of(ctx, scopesFor(who, RIGHT), mrId, line)) };
+    });
+    return oldOk(done.message, done.data);
   }
 }

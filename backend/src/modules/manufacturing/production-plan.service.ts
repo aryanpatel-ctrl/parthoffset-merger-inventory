@@ -4,16 +4,19 @@ import { randomUUID } from 'node:crypto';
 import { AuditService } from '../../core/audit/audit.service';
 import { DomainError } from '../../core/domain-error';
 import type { Ctx } from '../../db/db.service';
-import { floorPeople, floorPersonWorkCentres, items, machines, ordersReceived } from '../../db/schema';
-import { calculatedMaterial, isKeptTool, neededMaterialLabel, neededToolLabel, NeededTool, OperationCatalogue, OperationKind, operationKindOf } from '../masters/domain/operations';
+import { companies, floorPeople, floorPersonWorkCentres, items, jobCards, machines, ordersReceived } from '../../db/schema';
+import { toLocalDateTime } from '../../common/local-dates';
+import { MachinePlanningService } from './machine-planning.service';
+import { isKeptTool, neededMaterialLabel, neededToolLabel, NeededTool, OperationCatalogue, OperationKind, operationKindOf } from '../masters/domain/operations';
 import { TOOL_KINDS, ToolKind } from '../masters/domain/production-masters';
-import { FLOOR_ROLES } from '../masters/floor-people.service';
+import { floorRoleCodeSql, floorRoleLabelSql } from '../masters/floor-people.service';
+import { typeNameSql } from '../masters/machines.service';
 import { OperationTypesService } from '../masters/operation-types.service';
 import { ToolsService } from '../masters/tools.service';
 import { STEP_KINDS } from '../process-steps/domain/process-step-rules';
 import { ProcessStepsService } from '../process-steps/process-steps.service';
 import { PlannedOperation } from '../production/domain/operations-plan';
-import { CardStep, checkOrder, reordered } from '../production/domain/plan-steps';
+import { CardStep, checkOrder, materialStepOf, reordered } from '../production/domain/plan-steps';
 import { JobCardService } from '../production/job-card.service';
 import { JobPlanService } from '../production/job-plan.service';
 import { paperSheetsOf } from '../production/domain/production-rules';
@@ -29,8 +32,8 @@ export const toolKindOfNeed = (need: NeededTool): ToolKind => (need in STEP_KIND
 
 /** One step the planner sends: an existing one by its id (the view's), or a new process (operation, and its product) */
 /** The Job Card's own figures saved with its plan (Production Planning, owner 2026-11-23) */
-export interface PlanJobInput { paperItemId?: string; paperCut?: number; wastage?: number; jobSize?: string | null; notes?: string | null; pressId?: string | null }
-export interface PlanStepInput { id?: string | null; operation?: unknown; sobId?: string | null; machineId?: string | null; operatorId?: string | null; toolIds?: string[] }
+export interface PlanJobInput { paperItemId?: string; paperCut?: number; wastage?: number; jobSize?: string | null; notes?: string | null; pressId?: string | null; plannedStartDate?: string | null }
+export interface PlanStepInput { id?: string | null; operation?: unknown; sobId?: string | null; machineId?: string | null; machineTypeId?: string | null; operatorId?: string | null; toolIds?: string[] }
 
 /**
  * Production Planning (owner 2026-11-19: Job Card Scheduling becomes Production Planning, a stage of Manufacturing):
@@ -48,6 +51,7 @@ export class ProductionPlanService {
     private readonly opTypes: OperationTypesService,
     private readonly steps: ProcessStepsService,
     private readonly toolsSvc: ToolsService,
+    private readonly planning: MachinePlanningService,
   ) {}
 
   /**
@@ -76,15 +80,16 @@ export class ProductionPlanService {
   }
 
   private async placesOf(ctx: Ctx, plantId: string) {
-    return ctx.tx.select({ id: machines.id, name: machines.name, operationKinds: machines.operationKinds, outside: machines.outside, machineType: machines.machineType })
+    return ctx.tx.select({ id: machines.id, name: machines.name, operationKinds: machines.operationKinds, outside: machines.outside, machineType: typeNameSql, machineTypeId: machines.machineTypeId })
       .from(machines).where(and(eq(machines.plantId, plantId), eq(machines.status, 1))).orderBy(asc(machines.name));
   }
 
   private async peopleOf(ctx: Ctx, plantId: string) {
-    const people = await ctx.tx.select({ id: floorPeople.id, code: floorPeople.code, name: floorPeople.name, role: floorPeople.role })
+    const people = await ctx.tx.select({ id: floorPeople.id, code: floorPeople.code, name: floorPeople.name, role: floorRoleCodeSql, roleLabel: floorRoleLabelSql })
       .from(floorPeople).where(and(eq(floorPeople.plantId, plantId), eq(floorPeople.status, 1))).orderBy(asc(floorPeople.name));
     const runs = people.length ? await ctx.tx.select().from(floorPersonWorkCentres).where(inArray(floorPersonWorkCentres.personId, people.map((p) => p.id))) : [];
-    return people.map((p) => ({ ...p, machineIds: runs.filter((r) => r.personId === p.id).map((r) => r.machineId) }));
+    // Their role in the Reasons master's words (Employee role)
+    return people.map((p) => ({ ...p, roleLabel: p.roleLabel ?? p.role, machineIds: runs.filter((r) => r.personId === p.id).map((r) => r.machineId) }));
   }
 
   /** The products and design numbers of the card's rows: what its tools in the master are for */
@@ -122,6 +127,17 @@ export class ProductionPlanService {
     return `${short.map((o) => `${o.sobNumber}: the steps give ${n(o.gives)} of ${n(o.asks)} pieces`).join(', ')} with ${n(card.wastage)} extra sheets${enough !== null ? `. About ${n(enough)} extra sheets would give them all` : ''}`;
   }
 
+  /** Its planned dates in the plant's time (local 'YYYY-MM-DDTHH:mm'): Planned Start Date (none set: now), Planned End Date, Expected Delivery Date */
+  private async datesOf(ctx: Ctx, card: Card) {
+    const [c] = await ctx.tx.select({ timeZone: companies.timeZone, start: jobCards.plannedStartDate, end: jobCards.plannedEndDate }).from(jobCards)
+      .innerJoin(companies, eq(companies.id, jobCards.companyId)).where(eq(jobCards.id, card.id as string)).limit(1);
+    const local = (d: Date | null) => (d && c ? toLocalDateTime(d, c.timeZone) : null);
+    return {
+      plannedStartDate: local(c?.start ?? null), plannedStartDefault: local(new Date()), plannedEndDate: local(c?.end ?? null),
+      expectedDeliveryDate: (await this.cards.deliveryOf(ctx, [card.id as string])).get(card.id as string) ?? null,
+    };
+  }
+
   /** The job's plan as the Production Planning page shows it */
   async view(ctx: Ctx, cardId: string) {
     const card = await this.cards.get(ctx, cardId);
@@ -140,12 +156,17 @@ export class ProductionPlanService {
       const row = card.rows.find((r) => r.sobId === sobId);
       return row ? `${row.productName} (${row.sobNumber})` : 'A product';
     };
-    // Each material line goes to the process it is for: chosen, else the first step that takes its type
-    // A typed line skips a step whose material of that type is calculated (printing's inks): glue goes to pasting
-    const firstTaking = (type: string, typed = false) => running.find((s) => kinds.def(s.operation).materials.includes(type as never) && !(typed && calculatedMaterial(s.operation, type)))?.id ?? null;
-    const lineStep = (l: (typeof materials.lines)[number]) => (l.operation ? running.find((s) => s.operation === l.operation)?.id ?? firstTaking(l.itemType, l.from === 'entered') : firstTaking(l.itemType, l.from === 'entered'));
+    // Each material line goes to its process as readiness gives it (materialStepOf): chosen, else the first step that
+    // takes its type (a typed line skips printing's calculated inks: glue goes to pasting); that process's first step
+    const operations = running.map((s) => s.operation as OperationKind);
+    const stepOfOperation = (op: OperationKind | null) => (op ? running.find((s) => s.operation === op)?.id ?? null : null);
+    const lineStep = (l: (typeof materials.lines)[number]) => stepOfOperation(materialStepOf(l, operations, kinds));
+    const paperStep = stepOfOperation(materialStepOf({ itemType: 'paper', operation: null, from: 'calculated' }, operations, kinds));
     const warnings = [...plan.blocks];
 
+    // The Workstation Types whose active machines (ours, not a job worker's) do an operation
+    const typesOf = (operation: string) => [...new Map(places.filter((m) => m.machineTypeId && !m.outside && m.operationKinds.includes(operation))
+      .map((m) => [m.machineTypeId as string, { id: m.machineTypeId as string, name: m.machineType as string }])).values()];
     const rows = running.map((s) => {
       const def = kinds.def(s.operation);
       const mine = ops.filter((o) => o.planStepId === s.id);
@@ -155,7 +176,7 @@ export class ProductionPlanService {
       const needMaterials = def.materials.map((type) => {
         const lines = materials.lines.filter((l) => l.itemType === type && lineStep(l) === s.id);
         // Paper the step before gave: it comes from that step, not the store
-        const fromBefore = !lines.length && type === 'paper' && firstTaking('paper') !== s.id;
+        const fromBefore = !lines.length && type === 'paper' && paperStep !== s.id;
         // At a job worker (owner 2026-11-26): the job worker brings what it works with (the laminator's film): not asked
         if (!lines.length && !fromBefore && !machine?.outside) warnings.push(`${label} needs ${neededMaterialLabel(type)}: add it in Material for this job`);
         return { type, label: neededMaterialLabel(type), fromBefore, lines: lines.map((l) => ({ itemName: l.itemName, quantity: l.quantity, uom: l.uom, from: l.from })) };
@@ -187,9 +208,12 @@ export class ProductionPlanService {
         runs: mine.map((o) => ({ side: o.side, pass: o.pass, colours: o.colours, plannedIn: o.plannedIn, unitIn: o.unitIn, plannedOut: o.plannedOut, unitOut: o.unitOut, minutes: (o.setupMinutes ?? 0) + (o.runMinutes ?? 0) })),
         machine: machine ? { id: machine.id, name: machine.name, outside: machine.outside } : null,
         machineChosen: s.operation === 'printing' ? !!card.machineId : !!s.machineId,
-        machineOptions: places.filter((m) => m.operationKinds.includes(s.operation)).map((m) => ({ id: m.id, name: m.name, outside: m.outside })),
+        machineOptions: places.filter((m) => m.operationKinds.includes(s.operation)).map((m) => ({ id: m.id, name: m.name, outside: m.outside, machineTypeId: m.machineTypeId })),
+        // ERPNext: the operation's Workstation Type: the booking takes the free machine of the type that finishes it first
+        machineType: s.machineTypeId ? typesOf(s.operation).find((t) => t.id === s.machineTypeId) ?? { id: s.machineTypeId, name: 'Inactive type' } : null,
+        machineTypeOptions: s.operation === 'printing' ? [] : typesOf(s.operation),
         operator: people.find((p) => p.id === s.operatorId) ?? null,
-        operatorOptions: machine ? people.filter((p) => p.machineIds.includes(machine.id)).map((p) => ({ id: p.id, code: p.code, name: p.name, role: FLOOR_ROLES[p.role as keyof typeof FLOOR_ROLES] ?? p.role })) : [],
+        operatorOptions: machine ? people.filter((p) => p.machineIds.includes(machine.id)).map((p) => ({ id: p.id, code: p.code, name: p.name, role: p.roleLabel })) : [],
         needs: { materials: needMaterials, tools: needTools, otherMaterials },
       };
     });
@@ -203,12 +227,14 @@ export class ProductionPlanService {
     const active = kinds.list({ activeOnly: true });
     return {
       jobCardId: card.id, number: card.number, status: card.status, editable: card.status === 'open', own,
+      // Its Time (ERPNext: Planned Start Date, now when none is set; the booking starts from it)
+      ...await this.datesOf(ctx, card),
       press: card.machineId ? { id: card.machineId, name: card.machineName } : null,
       // The plant's printing machines: the job's Press (the Job Card page's)
       presses: places.filter((m) => m.operationKinds.includes('printing') && !m.outside).map((m) => ({ id: m.id, name: m.name })),
       job: await this.jobOf(ctx, card),
       // Who runs which machine: the page offers a machine's operators as soon as the machine is chosen
-      people: people.map((p) => ({ id: p.id, code: p.code, name: p.name, role: FLOOR_ROLES[p.role as keyof typeof FLOOR_ROLES] ?? p.role, machineIds: p.machineIds })),
+      people: people.map((p) => ({ id: p.id, code: p.code, name: p.name, role: p.roleLabel, machineIds: p.machineIds })),
       steps: rows, groups,
       // A process the planner may add: a sheet's operation to the sheet, a pieces' one to a product (each runs where its stage is)
       addable: {
@@ -230,7 +256,9 @@ export class ProductionPlanService {
     if (locked.status !== 'open') throw new DomainError(`${locked.number} is ${words(locked.status)}: its plan is locked once it goes to production (its Operation Cards keep it)`, 409);
     // The Job Card's own figures with the plan, one Save (owner 2026-11-23): its paper, cut, extra sheets, job size, notes
     const jobGiven = !!input.job && Object.keys(input.job).length > 0;
-    const { pressId: chosenPress, ...figures } = input.job ?? {};
+    const { pressId: chosenPress, plannedStartDate, ...figures } = input.job ?? {};
+    // Its Planned Start Date (ERPNext: the Work Order's): its steps are booked from it when it goes to production
+    if (plannedStartDate !== undefined) await this.planning.setPlannedStart(ctx, cardId, { plannedStartDate });
     // Its press (the Job Card page's Press): chosen any time while open, an open MR doesn't stop it
     if (chosenPress && chosenPress !== locked.machineId) await this.cards.setPress(ctx, cardId, chosenPress);
     if (Object.keys(figures).length) await this.cards.update(ctx, cardId, { ...figures, ...(input.reason ? { reason: input.reason } : {}) });
@@ -264,7 +292,7 @@ export class ProductionPlanService {
         if (stage !== 'sheet' && stage !== 'piece') throw new DomainError(`${at}: ${kinds.label(operation)} runs once on every job: it is planned already, not added`, 422);
         const sobId = stage === 'sheet' ? null : given.sobId ?? (sobs.length === 1 ? sobs[0].sobId : null);
         if (stage === 'piece' && !sobs.some((x) => x.sobId === sobId)) throw new DomainError(`${at}: ${kinds.label(operation)} runs on the pieces: say which product it is for`, 422);
-        step = { id: `add:${i}`, seq: 0, operation, sobId, required: false, added: true, mayRunOutside: false, machineId: null, operatorId: null, toolIds: [] };
+        step = { id: `add:${i}`, seq: 0, operation, sobId, required: false, added: true, mayRunOutside: false, machineId: null, machineTypeId: null, operatorId: null, toolIds: [] };
       }
       const label = kinds.label(step.operation);
       // The machine: one of the plant's that does the process; printing's is the job's press
@@ -274,6 +302,16 @@ export class ProductionPlanService {
         if (!m) throw new DomainError(`${at}: that machine is not an active machine of this plant`, 422);
         if (!m.operationKinds.includes(step.operation)) throw new DomainError(`${at}: ${m.name} does not do ${label} (its Processes It Does, on the Machine master)`, 422);
       }
+      // Its Workstation Type (ERPNext: the operation's): a type of the plant's machines that do it; a machine chosen with
+      // it is of that type. Printing runs on the job's Press
+      const machineTypeId = given.machineTypeId === undefined ? step.machineTypeId ?? null : given.machineTypeId || null;
+      if (machineTypeId) {
+        if (step.operation === 'printing') throw new DomainError(`${at}: Printing runs on the job's Press: choose the Press, not a Workstation Type`, 422);
+        const ofType = places.filter((m) => m.machineTypeId === machineTypeId && !m.outside && m.operationKinds.includes(step.operation));
+        if (!ofType.length) throw new DomainError(`${at}: no active machine of that Workstation Type does ${label}`, 422);
+        if (machineId && !ofType.some((m) => m.id === machineId)) throw new DomainError(`${at}: ${places.find((m) => m.id === machineId)?.name} is not of the Workstation Type ${ofType[0].machineType}`, 422);
+      }
+      step.machineTypeId = machineTypeId;
       if (step.operation === 'printing') {
         if (machineId) pressId = machineId;
         step.machineId = null;

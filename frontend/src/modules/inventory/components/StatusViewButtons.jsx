@@ -11,10 +11,10 @@
 import StatusTabs from "../../../shared/list/StatusTabs";
 import { statusViewCount } from "../listConfigs";
 
-/** In the ArtWork list's tab look since 2026-11-18 (StatusTabs) */
-export default function StatusViewButtons({ views, label, activeView, changeView, counts }) {
+/** In the ArtWork list's tab look since 2026-11-18 (StatusTabs): each tab in its first status's registry colour */
+export default function StatusViewButtons({ views, label, docType, activeView, changeView, counts }) {
   return (
-    <StatusTabs label={label} active={activeView} onChange={changeView}
-      tabs={views.map((view) => ({ key: view.key, label: view.label, count: statusViewCount(view, counts) }))} />
+    <StatusTabs label={label} docType={docType} value={activeView} onChange={changeView}
+      tabs={views.map((view) => ({ key: view.key, label: view.label, status: view.statuses?.[0], tone: view.tone, count: statusViewCount(view, counts) }))} />
   );
 }

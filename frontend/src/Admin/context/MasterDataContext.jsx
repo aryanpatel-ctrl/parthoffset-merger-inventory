@@ -1,30 +1,20 @@
 import React, { createContext, useContext, useState, useEffect, useCallback, useRef } from "react";
 import { apiClient } from "../../api/client";
+import { dataOf } from "../../api/rows";
 import { STORAGE_KEYS } from "../../config/constants";
 
 const STORAGE_KEY = STORAGE_KEYS.MASTER_DATA || "master_data_cache_v1";
 const CACHE_TTL = 30 * 60 * 1000;
 
+// Only the small masters screens read from here (audit 2026-11-23: products, clients, inks … were downloaded on every
+// start and never read; those lists come from useDropdownData / useRemoteSearch)
 const MASTER_DATA_KEYS = [
   "categories",
   "paperTypes",
-  "products",
-  "clients",
-  "vendors",
-  "suppliers",
-  "papers",
-  "inkAndChemicals",
-  "users",
-  "departments",
-  "machines",
-  "orderModes",
   "coatings",
   "laminations",
   "pestings",
   "bindings",
-  "offsetDies",
-  "embossBlocks",
-  "foilsBlocks",
 ];
 
 const CRITICAL_FETCH_CONFIG = [
@@ -33,44 +23,13 @@ const CRITICAL_FETCH_CONFIG = [
 ];
 
 const SECONDARY_FETCH_CONFIG = [
-  { key: "products", endpoint: "/product", params: { status: 1, limit: 15000 } },
-  { key: "clients", endpoint: "/client", params: { status: "all", limit: 10000 } },
-  { key: "vendors", endpoint: "/vendor", params: { status: 1, limit: 1000 } },
-  { key: "suppliers", endpoint: "/supplier", params: { status: 1, limit: 1000 } },
-  { key: "papers", endpoint: "/paper", params: { status: 1, limit: 1000 } },
-  { key: "inkAndChemicals", endpoint: "/ink-and-chemical", params: { status: 1, limit: 20000 } },
-  { key: "users", endpoint: "/user", params: { status: 1, limit: 500 } },
-  { key: "departments", endpoint: "/department", params: { status: 1, limit: 500 } },
-  { key: "machines", endpoint: "/machine", params: { status: 1, limit: 500 } },
-  { key: "orderModes", endpoint: "/order-mode", params: { status: 1, limit: 500 } },
   { key: "coatings", endpoint: "/coating", params: { status: 1, limit: 500 } },
   { key: "laminations", endpoint: "/lamination", params: { status: 1, limit: 500 } },
   { key: "pestings", endpoint: "/pesting", params: { status: 1, limit: 500 } },
   { key: "bindings", endpoint: "/binding", params: { status: 1, limit: 500 } },
-  { key: "offsetDies", endpoint: "/offset-die", params: { status: 1, limit: 500 } },
-  { key: "embossBlocks", endpoint: "/emboss-block", params: { status: 1, limit: 500 } },
-  { key: "foilsBlocks", endpoint: "/foils-block", params: { status: 1, limit: 500 } },
 ];
 
 const MASTER_FETCH_CONFIG = [...CRITICAL_FETCH_CONFIG, ...SECONDARY_FETCH_CONFIG];
-
-const normalizeResponse = (response, defaultValue = []) => {
-  if (!response) return defaultValue;
-  const responseData = response.data || response;
-  let data = responseData;
-  if (responseData?.data?.data) {
-    data = responseData.data.data;
-  } else if (responseData?.data) {
-    data = responseData.data;
-  }
-  if (data?.docs && Array.isArray(data.docs)) {
-    data = data.docs;
-  }
-  if (Array.isArray(defaultValue)) {
-    return Array.isArray(data) ? data : defaultValue;
-  }
-  return data ?? defaultValue;
-};
 
 const MasterDataContext = createContext(null);
 
@@ -175,7 +134,8 @@ export const MasterDataProvider = ({ children }) => {
       const queryString = new URLSearchParams(params || {}).toString();
       const url = queryString ? `${endpoint}?${queryString}` : endpoint;
       const response = await apiClient.get(url);
-      const result = normalizeResponse(response, []);
+      // The answer's rows: the one reader of every answer shape (api/rows.js)
+      const result = dataOf(response, []);
       errorsRef.current[key] = null;
       return result;
     } catch (err) {

@@ -38,7 +38,16 @@ const REFERENCE = {
   PurchaseReturn: { label: "Purchase return", url: (id) => docUrlOf("purchaseReturn", id) },
   Opening: { label: "Opening balance", url: () => null },
   InventoryAudit: { label: "Physical count", url: () => null },
-  JobWorkChallan: { label: "Job work challan", url: () => null },
+  // Manufacturing's documents that post stock
+  OperationCard: { label: "Operation card", url: (id) => `/admin/manufacturing/operation-cards/${id}` },
+  ProductionReceipt: { label: "Production receipt", url: (id) => `/admin/manufacturing/receipts/${id}` },
+  JobWorkChallan: { label: "Job work challan", url: (id) => `/admin/manufacturing/job-work/${id}` },
+  FgQualityCheck: { label: "FG quality check", url: (id) => `/admin/manufacturing/quality/${id}` },
+  WorkOrder: { label: "Work order", url: (id) => `/admin/manufacturing/jobs/${id}` },
+  ScrapSale: { label: "Scrap sale", url: () => null },
+  Dispatch: { label: "Dispatch", url: () => null },
+  CustomerReturn: { label: "Customer return", url: () => null },
+  FgStockMove: { label: "Finished goods move", url: () => null },
 };
 
 /** { label, url } of the document behind an entry (url null when it has no page) */

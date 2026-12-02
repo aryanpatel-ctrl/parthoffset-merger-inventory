@@ -46,7 +46,7 @@ export class SettingsService {
   }
 
   /** The scope of a plant includes its company: a plant id alone is enough */
-  private async scopeOf(ctx: Ctx, scope: { companyId?: string | null; plantId?: string | null }) {
+  async scopeOf(ctx: Ctx, scope: { companyId?: string | null; plantId?: string | null }) {
     if (!scope.plantId) return { companyId: scope.companyId ?? null, plantId: null };
     const [plant] = await ctx.tx.select({ companyId: plants.companyId }).from(plants).where(eq(plants.id, scope.plantId)).limit(1);
     if (!plant) throw new DomainError('Plant not found', 404);

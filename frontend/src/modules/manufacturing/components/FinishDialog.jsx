@@ -64,7 +64,8 @@ export default function FinishDialog({ isOpen, onClose, job, onSave, busy }) {
                       borderColor={Number(qty[i] || 0) > r.max ? "indicator.red.fg" : "border.default"} onChange={(e) => setQty((q) => ({ ...q, [i]: e.target.value }))} />
                   );
                 } },
-                { key: "max", label: "At most", isNumeric: true, render: (r) => formatNumber(r.max) },
+                // What its last step gave waits for its in-process check: not received until it is accepted
+                { key: "max", label: "At most", isNumeric: true, render: (r) => (r.waitsForCheck ? <><Text fontSize="sm">{formatNumber(r.max)}</Text><Text fontSize="xs" color="indicator.orange.fg">Waits for its in-process check</Text></> : formatNumber(r.max)) },
               ]} />
               <Box display="flex" gap={4} flexWrap="wrap">
                 <FormControl w="12rem"><FormLabel fontSize="xs" color="fg.subtle" mb={1}>Date</FormLabel><Input type="date" {...field} value={date} max={form.today} onChange={(e) => setDate(e.target.value)} /></FormControl>

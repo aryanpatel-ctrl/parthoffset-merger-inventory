@@ -2,7 +2,7 @@ import { Doc, num, round } from './core';
 import { isDeleted } from './context';
 import type { Check, CheckCtx } from './reconcile';
 import {
-  ADJUSTMENT_STATUS, COUNT_STATUS, DEBIT_NOTE_STATUS, deletedDraft, GRN_STATUS, MR_STATUS, PO_STATUS, RETURN_STATUS, REVIEW_STATUS, RFQ_STATUS,
+  ADJUSTMENT_STATUS, ADJUSTMENT_TO_ENTRY, COUNT_STATUS, DEBIT_NOTE_STATUS, deletedDraft, entryStatusOf, GRN_STATUS, MR_STATUS, PO_STATUS, RETURN_STATUS, REVIEW_STATUS, RFQ_STATUS,
 } from './steps/inventory';
 
 /**
@@ -14,7 +14,7 @@ const f = (l: Doc) => (Number(l.conversionFactor) > 0 ? Number(l.conversionFacto
 const close = (a: number, b: number, d = 3) => Math.abs(round(a, d) - round(b, d)) < 10 ** -d / 2 + 1e-9;
 
 /** The status each document should have on the platform (the move's rules, from the current app's fields) */
-const expected: Record<string, { coll: string; number: string; status: (d: Doc, c: CheckCtx) => string }> = {
+const expected: Record<string, { coll: string; number: string; status: (d: Doc, c: CheckCtx) => string; only?: (d: Doc) => boolean }> = {
   MR: { coll: 'materialrequisitions', number: 'requisitionNo', status: (d) => (deletedDraft(d, 'mrStatus') ? 'draft' : isDeleted(d) ? 'cancelled' : MR_STATUS[d.mrStatus]) },
   RFQ: {
     coll: 'vendorrfqs', number: 'rfqNumber', status: (d, c) => {
@@ -30,7 +30,9 @@ const expected: Record<string, { coll: string; number: string; status: (d: Doc, 
   GRN: { coll: 'grns', number: 'grnNumber', status: (d) => (isDeleted(d) ? 'cancelled' : GRN_STATUS[d.grnStatus]) },
   PRET: { coll: 'purchasereturns', number: 'returnNumber', status: (d) => (isDeleted(d) ? 'closed' : d.closedAt && RETURN_STATUS[d.returnStatus] !== 'draft' ? 'closed' : RETURN_STATUS[d.returnStatus]) },
   DN: { coll: 'debitnotes', number: 'debitNoteNumber', status: (d) => DEBIT_NOTE_STATUS[d.debitNoteStatus] },
-  ADJ: { coll: 'stockadjustments', number: 'adjustmentNumber', status: (d) => (isDeleted(d) ? 'cancelled' : ADJUSTMENT_STATUS[d.adjustmentStatus]) },
+  // The adjustments: increases and decreases are Stock Entries (0232), the rest Stock Reconciliations
+  ADJ: { coll: 'stockadjustments', number: 'adjustmentNumber', status: (d) => (isDeleted(d) ? 'cancelled' : ADJUSTMENT_STATUS[d.adjustmentStatus]), only: (d) => !ADJUSTMENT_TO_ENTRY[String(d.adjustmentType)] },
+  STE: { coll: 'stockadjustments', number: 'adjustmentNumber', status: (d) => (isDeleted(d) ? 'cancelled' : entryStatusOf(ADJUSTMENT_STATUS[d.adjustmentStatus])), only: (d) => !!ADJUSTMENT_TO_ENTRY[String(d.adjustmentType)] },
   AUD: { coll: 'inventoryaudits', number: 'auditNumber', status: (d) => (isDeleted(d) ? 'cancelled' : COUNT_STATUS[d.auditStatus]) },
 };
 
@@ -48,7 +50,7 @@ export const inventoryChecks: Check[] = [
       const rows = await c.q<{ id: string; doc_type: string; number: string | null; status: string }>(`select id, doc_type, number, status from documents where doc_type = any($1)`, [Object.keys(expected)]);
       const byId = new Map(rows.map((r) => [r.id, r]));
       for (const [docType, e] of Object.entries(expected)) {
-        const docs = c.src.all(e.coll);
+        const docs = c.src.all(e.coll).filter((d) => !e.only || e.only(d));
         const target = rows.filter((r) => r.doc_type === docType);
         if (target.length !== docs.length) c.diff(`${docType}: documents`, docs.length, target.length);
         const numbers = new Map<string, number>();

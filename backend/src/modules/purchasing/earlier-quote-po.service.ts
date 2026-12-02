@@ -7,7 +7,7 @@ import { Ctx } from '../../db/db.service';
 import { companies, items, materialRequisitions, mrLines } from '../../db/schema';
 import { idOf } from '../../common/fields';
 import { inWholePacks, packSizeOf } from '../masters/domain/item-types';
-import { UNITS } from '../masters/domain/units';
+import { unitsOf } from '../masters/unit-views';
 import { addDays } from '../stock/domain/batch-rules';
 import { roundTo } from '../../common/numbers';
 import { localToday } from '../../common/local-dates';
@@ -139,7 +139,7 @@ export class EarlierQuotePoService {
       } else {
         if (!(typeof input.quantity === 'number' && Number.isFinite(input.quantity) && input.quantity > 0)) throw new DomainError(`The quantity is a number of ${q.uom} more than 0`, 422);
         quantity = roundTo(input.quantity, 3);
-        quantityStock = roundTo(quantity * q.perUnit, UNITS[q.stockUom].decimals);
+        quantityStock = (await unitsOf(ctx)).round(quantity * q.perUnit, q.stockUom);
         if (roundTo(quantityStock - whole(needStock), 3) > 0) throw new DomainError(`${where} still needs only ${q.need} ${q.uom} (${needStock} ${q.stockUom}); asked ${quantity} ${q.uom}`, 422);
         if (pack) { quantityStock = whole(quantityStock); quantity = quantityStock; }
       }

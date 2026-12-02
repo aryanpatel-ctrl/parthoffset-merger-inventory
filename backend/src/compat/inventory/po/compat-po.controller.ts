@@ -1,6 +1,7 @@
 import { assertFresh } from '../../compat-version';
 import { Body, Delete, Get, HttpCode, Param, Post, Put, Query, Res } from '@nestjs/common';
 import { and, asc, desc, eq, inArray, isNull, sql } from 'drizzle-orm';
+import { qualified } from '../../../db/sql-helpers';
 import type { Response } from 'express';
 import { pagingOf } from '../../../common/paging';
 import { assertCan, Principal } from '../../../core/authz/authz';
@@ -34,6 +35,7 @@ import {
 import { JobCardService } from '../../../modules/production/job-card.service';
 import { NOT_POSTED } from '../../../modules/receiving/grn.service';
 import { isOrderIncrease } from '../mr/old-mr';
+import { supplierMailOf } from '../../../modules/masters/address-contacts.service';
 
 type Po = Awaited<ReturnType<PoService['get']>>;
 type Body = Record<string, unknown>;
@@ -41,7 +43,6 @@ const NOT_FOUND = 'Purchase Order not found';
 
 /** A feature of the current app's PO the platform does not have: refused with what to do instead (docs/compat-routes.md) */
 import { inr } from '../rfq/old-rfq';
-const notOnPlatform = (text: string): never => { throw new CompatError(400, text); };
 
 /** The platform's refusal in the current app's words and code (409 / 422 → 400; its own 403 / 404 kept) */
 const inOldWords = async <T>(po: { label: string; holdReason?: string | null } | undefined, work: () => Promise<T>): Promise<T> => {
@@ -131,13 +132,14 @@ export class CompatPoController {
     const docOf = async (id: string | null) => (id ? (await ctx.tx.select({ id: documents.id, number: documents.number, status: documents.status }).from(documents).where(eq(documents.id, id)))[0] ?? null : null);
     const rfq = await docOf(po.rfqId);
     const review = await docOf(po.reviewId);
+    // Its GRNs: every GRN with a line of it (one GRN may take several POs of the supplier, report 2026-12-01 item 18)
     const grnRows = await ctx.tx.select({ id: grns.id, number: documents.number, status: documents.status }).from(grns).innerJoin(documents, eq(documents.id, grns.id))
-      .where(eq(grns.poId, po.id)).orderBy(asc(documents.createdAt));
+      .where(sql`exists (select 1 from grn_lines gl join po_lines pl on pl.id = gl.po_line_id where gl.grn_id = ${qualified(grns.id)} and pl.po_id = ${po.id})`).orderBy(asc(documents.createdAt));
     // What GRNs not yet checked (a draft, at QC) hold of each line: a new GRN only gets the rest
     const openGrns = (await ctx.tx.execute<{ po_line_id: string; q: string; numbers: string }>(sql`
       select gl.po_line_id, sum(gl.quantity) as q, string_agg(distinct d.number, ', ') as numbers
-      from grn_lines gl join grns g on g.id = gl.grn_id join documents d on d.id = g.id
-      where g.po_id = ${po.id} and d.status in ${NOT_POSTED} group by gl.po_line_id`)).rows;
+      from grn_lines gl join grns g on g.id = gl.grn_id join documents d on d.id = g.id join po_lines pl on pl.id = gl.po_line_id
+      where pl.po_id = ${po.id} and d.status in ${NOT_POSTED} group by gl.po_line_id`)).rows;
     const [head] = await ctx.tx.select({ createdBy: purchaseOrders.createdBy, createdAt: purchaseOrders.createdAt, updatedAt: purchaseOrders.updatedAt }).from(purchaseOrders).where(eq(purchaseOrders.id, po.id));
     const [cancel] = po.status === 'cancelled'
       ? await ctx.tx.select({ userId: changeLog.userId, at: changeLog.at, reason: changeLog.reason }).from(changeLog).where(and(eq(changeLog.docId, po.id), eq(changeLog.action, 'cancel'))).orderBy(desc(changeLog.at)).limit(1)
@@ -324,22 +326,24 @@ export class CompatPoController {
     const po = await run(this.db, who, async (ctx) => {
       const supplierId = await idIn(ctx.tx, suppliers, body.supplier, 'Supplier not found');
       const mrId = await optionalIdIn(ctx.tx, materialRequisitions, body.materialRequisition, 'Material Requisition not found');
-      const mr = mrId ? await this.mrs.get(ctx, mrId) : null;
+      // More MRs of the same plant (report 2026-12-01 item 18): materialRequisitions [ids]; each line names its MR line
+      const moreMrs = Array.isArray(body.materialRequisitions) ? await Promise.all((body.materialRequisitions as unknown[]).map((m) => idIn(ctx.tx, materialRequisitions, m, 'Material Requisition not found'))) : [];
+      const mr = mrId ? await this.mrs.get(ctx, mrId) : moreMrs[0] ? await this.mrs.get(ctx, moreMrs[0]) : null;
       const out: DirectPoLineInput[] = [];
       for (const [i, l] of lines.entries()) {
         let mrLineId: string | null = null;
-        if (mr && refId(l.mrItemId)) mrLineId = await idIn(ctx.tx, mrLines, l.mrItemId, `Line ${i + 1}: the MR line was not found`);
+        if (refId(l.mrItemId)) mrLineId = await idIn(ctx.tx, mrLines, l.mrItemId, `Line ${i + 1}: the MR line was not found`);
         else if (mr && l.mrItemIndex !== undefined && l.mrItemIndex !== null && l.mrItemIndex !== '') {
           const byIndex = mr.lines[Number(l.mrItemIndex)];
           if (!byIndex) throw new CompatError(400, `"${l.itemName}" is not the item on line ${Number(l.mrItemIndex) + 1} of ${mr.number} (or that line does not exist). Pick the MR items again.`);
           mrLineId = byIndex.id;
         }
-        const mrLine = mrLineId && mr ? mr.lines.find((m) => m.id === mrLineId) : null;
+        const [mrLine] = mrLineId ? await ctx.tx.select({ itemId: mrLines.itemId }).from(mrLines).where(eq(mrLines.id, mrLineId)).limit(1) : [];
         const itemId = refId(l.item) || !mrLine ? await resolveItem(ctx, this.items, l, { create: !mr, at: `Line ${i + 1}`, madeFor: 'a PO line' }) : mrLine.itemId;
-        out.push({ itemId, mrLineId, quantity: l.quantity as number, uom: (l.unit as string) || undefined, rate: l.rate as number, gstPercent: l.gstPercent as number, discountPercent: l.discountPercent as number });
+        out.push({ itemId, mrLineId, quantity: l.quantity as number, uom: (l.unit as string) || undefined, rate: l.rate as number, gstPercent: l.gstPercent as number, discountPercent: l.discountPercent as number, deliveryDate: dayOf(l.deliveryDate) ?? null });
       }
       const made = await inOldWords(undefined, async () => this.direct.create(ctx, who, {
-        supplierId, mrId, plantId: mr ? undefined : (await defaultOrg(ctx)).plantId, deliveryDate: dayOf(body.expectedDeliveryDate) ?? undefined,
+        supplierId, mrId: mrId ?? null, mrIds: moreMrs, plantId: mr ? undefined : (await defaultOrg(ctx)).plantId, deliveryDate: dayOf(body.expectedDeliveryDate) ?? undefined,
         modeOfTransport: (body.modeOfTransport as string) || null, paymentTerms: (body.paymentTerms as string) || undefined, discountPercent: body.discountPercent as number,
         freightCharges: body.freightCharges as number, packingCharges: body.packingCharges as number, otherCharges: body.otherCharges as number, remarks: (body.remarks as string) || null, lines: out,
       }));
@@ -480,7 +484,8 @@ export class CompatPoController {
       const current = await this.owned(ctx, who, id, 'purchaseOrder_read');
       const sent = await inOldWords(current, () => this.resends.resend(ctx, who, current.id, { via, cc: cc ?? undefined }));
       const [s] = await ctx.tx.select({ email: suppliers.email, contactEmail: suppliers.contactEmail, whatsapp: suppliers.whatsappNumber, phone: suppliers.phone }).from(suppliers).where(eq(suppliers.id, current.supplierId));
-      const to = via === 'email' ? (current.supplierSnapshot?.email as string | undefined) ?? s?.contactEmail ?? s?.email ?? '' : s?.whatsapp ?? s?.phone ?? '';
+      // By email: its first purchase contact (report 2026-12-01 item 13), else the address the PO was frozen with
+      const to = via === 'email' ? (await supplierMailOf(ctx, current.supplierId, (current.supplierSnapshot?.email as string | undefined) ?? s?.email)).to ?? '' : s?.whatsapp ?? s?.phone ?? '';
       return { to, cc: sent.cc };
     });
   }
@@ -589,9 +594,34 @@ export class CompatPoController {
     return oldOk(`Revision discarded: ${po.poNumber} is as last sent`, po);
   }
 
+  /** Close (ERPNext: Status › Close): { reason } → a sent or partly received PO stops expecting the rest */
+  @Post(':id/close')
+  @HttpCode(200)
+  @RequirePermission('purchaseOrder_update')
+  async close(@Auth() who: Principal, @Param('id') id: string, @Body() body: Body) {
+    const po = await run(this.db, who, async (ctx) => {
+      const current = await this.owned(ctx, who, id, 'purchaseOrder_update');
+      await inOldWords(current, () => this.pos.close(ctx, current.id, String(body?.reason ?? '')));
+      return this.after(ctx, current.id);
+    });
+    return oldOk(`${poLabelOf(po.poNumber as string | null)} is closed: the rest will not come`, po);
+  }
+
+  /**
+   * Re-open (ERPNext: Status › Re-open after Close): a closed PO back to the status its figures give; { note } optional.
+   * (The current app's reopen sent a declined PO again: suppliers do not decline POs on the platform)
+   */
   @Post(':id/reopen')
-  @RequirePermission('purchaseOrder_send')
-  reopen() { return notOnPlatform('Sending a PO again unchanged after the supplier declined is not on the platform: suppliers do not confirm or decline POs there'); }
+  @HttpCode(200)
+  @RequirePermission('purchaseOrder_update')
+  async reopen(@Auth() who: Principal, @Param('id') id: string, @Body() body: Body) {
+    const po = await run(this.db, who, async (ctx) => {
+      const current = await this.owned(ctx, who, id, 'purchaseOrder_update');
+      await inOldWords(current, () => this.pos.reopen(ctx, current.id, typeof body?.note === 'string' ? body.note : undefined));
+      return this.after(ctx, current.id);
+    });
+    return oldOk(`${poLabelOf(po.poNumber as string | null)} is re-opened: what is still due is expected again`, po);
+  }
 
   /** Close short: { lines: [{ poItemId, qty }], reason } → the platform's short close (quantities in each line's unit) */
   @Post(':id/short-close')

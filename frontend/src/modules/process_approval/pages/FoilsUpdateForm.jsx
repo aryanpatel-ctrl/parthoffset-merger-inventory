@@ -43,7 +43,7 @@ import {
   ModalCloseButton,
   ModalBody,
 } from "@chakra-ui/react";
-import CustomVendorModel from "../../../shared/components/modals/CustomVendorModel";
+import VendorFormModal from "../../master/pages/Vendor/VendorFormModal";
 import { CalendarIcon, DownloadIcon, DeleteIcon, CloseIcon } from "@chakra-ui/icons";
 import { fileUpload } from "../../../Admin/utils/fileUpload";
 import noImage from "../../../assets/noimage.png";
@@ -59,7 +59,6 @@ import CustomSelect from "../../../shared/components/forms/CustomSelect";
 import CustomButton from "../../../shared/components/forms/CustomButton";
 import CustomMultiSelect from "../../../shared/components/forms/CustomMultiSelect";
 import AutoResizeTextarea from "../../../components/common/AutoResizeTextarea";
-import StatusSelect from "../../../Admin/components/StatusSelect";
 import { foilsService } from "../../../api/services";
 import apiClient from "../../../api/client";
 import { useMultipleDropdowns } from "../../../hooks/useDropdownData";
@@ -67,8 +66,7 @@ import { toDisplayDate, toStateDate, getToday } from "../../../utils/dateUtils";
 import { useFormSubmit } from "../../../hooks/useFormSubmit";
 import { useCustomToast } from "../../../hooks/useCustomToast";
 import { useUser } from "../../../Admin/context/UserContext";
-
-
+import { PUBLIC_API_BASE_URL } from "../../../config/constants";
 import { useLocation } from "react-router-dom";
 
 const isObjectIdStr = (val) => typeof val === "string" && /^[0-9a-fA-F]{24}$/.test(val.trim());
@@ -227,8 +225,7 @@ export default function FoilsForm({ id: propId, isReadOnly = false, initialEditR
   const [pendingJobCardsLoading, setPendingJobCardsLoading] = useState(false);
   const [pendingError, setPendingError] = useState("");
   const [selectedJobCardIds, setSelectedJobCardIds] = useState([]);
-  const serverUrl = import.meta.env.VITE_SERVER_URL;
-  const photoUrl = import.meta.env.VITE_PHOTO_URL || `${(serverUrl || '').replace(/\/(admin|api)\/?$/, '')}/uploads`;
+  const photoUrl = import.meta.env.VITE_PHOTO_URL || `${PUBLIC_API_BASE_URL}/uploads`;
   const zoomLevels = [1, 1.25, 1.5, 1.75, 2, 2.5, 3];
   const [zoomIdx, setZoomIdx] = useState(0);
 
@@ -391,7 +388,7 @@ export default function FoilsForm({ id: propId, isReadOnly = false, initialEditR
       };
       fetchPendingJobCards();
     }
-  }, [id, serverUrl]);
+  }, [id]);
 
   useEffect(() => {
     if (!id && initialSelectedRows && initialSelectedRows.length > 0) {
@@ -1254,9 +1251,9 @@ export default function FoilsForm({ id: propId, isReadOnly = false, initialEditR
   const vendorModal = useDisclosure();
 
   // Handler for new vendor created successfully
+  // The vendor popup (the Master > Vendor form) says it was created: the list is reloaded to show it
   const handleNewVendorSuccess = () => {
     refetchDropdowns();
-    showSuccess("Success", "Vendor created successfully");
   };
 
   useEffect(() => {
@@ -2374,12 +2371,6 @@ export default function FoilsForm({ id: propId, isReadOnly = false, initialEditR
               )}
 
               {/* Status ΓÇö ALWAYS editable regardless of repeat/new */}
-              <StatusSelect
-                formData={foils}
-                setFormData={setFoils}
-                errors={errors}
-                isReadOnly={isReadOnly}   // ΓåÉ Passing isRepeat here
-              />
 
               {/* Foils Status ΓÇö ALWAYS visible regardless of repeat/new */}
               <FormControl>
@@ -2874,7 +2865,7 @@ export default function FoilsForm({ id: propId, isReadOnly = false, initialEditR
       </FormLayout>
 
       {/* Add New Vendor Modal */}
-      <CustomVendorModel
+      <VendorFormModal
         isOpen={vendorModal.isOpen}
         onClose={vendorModal.onClose}
         onSuccess={handleNewVendorSuccess}

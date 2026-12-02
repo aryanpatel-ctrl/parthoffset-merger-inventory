@@ -62,20 +62,20 @@ export class WorkflowController {
   @Post('approval-rules')
   @RequirePermission('workflow_manage')
   async createRule(@Auth() who: Principal, @Body() body: RuleInput) {
-    return ok('Approval rule created', await this.run(who, (ctx) => this.workflow.createRule(ctx, body)));
+    return ok('Approval rule created', await this.run(who, (ctx) => this.workflow.createRule(ctx, body, { who })));
   }
 
   @Patch('approval-rules/:id')
   @RequirePermission('workflow_manage')
   async updateRule(@Auth() who: Principal, @Param('id', ParseUUIDPipe) id: string, @Body() body: Partial<RuleInput> & { reason?: unknown }) {
-    return ok('Approval rule updated', await this.run(who, (ctx) => this.workflow.updateRule(ctx, id, body || {})));
+    return ok('Approval rule updated', await this.run(who, (ctx) => this.workflow.updateRule(ctx, id, body || {}, { who })));
   }
 
   @Post('approval-rules/:id/status')
   @HttpCode(200)
   @RequirePermission('workflow_manage')
   async ruleStatus(@Auth() who: Principal, @Param('id', ParseUUIDPipe) id: string, @Body() body: { status?: unknown; reason?: unknown }) {
-    return ok('Approval rule status changed', await this.run(who, (ctx) => this.workflow.setRuleStatus(ctx, id, body?.status, body?.reason)));
+    return ok('Approval rule status changed', await this.run(who, (ctx) => this.workflow.setRuleStatus(ctx, id, body?.status, body?.reason, who)));
   }
 
   @Post('access/assignments')

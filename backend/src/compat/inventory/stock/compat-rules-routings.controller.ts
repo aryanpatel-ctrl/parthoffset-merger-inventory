@@ -8,7 +8,7 @@ import { approvalRules, categories, companies, machines, plants, products, routi
 import { Auth, RequirePermission } from '../../../modules/auth/auth.guard';
 import { OperationTypesService } from '../../../modules/masters/operation-types.service';
 import { RoutingsService } from '../../../modules/masters/routings.service';
-import { catalogueByModule, rightOf } from '../../../modules/users/domain/permission-catalogue';
+import { catalogueByModule } from '../../../modules/users/domain/permission-catalogue';
 import { CompatController, CompatError, oldOk } from '../../compat-http';
 import { platformId } from '../../compat-ids';
 import { mongoIds, OldPage } from '../../compat-shapes';
@@ -18,19 +18,6 @@ import { masterListAsk } from './master-list-ask';
 const NOT_FOUND = 'Not found (removed in the meantime?). Reload the page.';
 const text = (v: unknown) => (typeof v === 'string' ? v : undefined);
 type Row = Record<string, unknown>;
-
-/** A step's right: on the catalogue, and not an "_own" right (that one goes with its step's right, it decides nothing alone) */
-const stepRight = (right: string) => { const r = rightOf(right); return !!r && !r.base; };
-
-/**
- * The MR screens decide only an approval's last step (MrService.review refuses the earlier ones, and no screen decides
- * them), so a longer MR rule would leave MRs waiting for good. Requisitions take their steps with phase 10; held here,
- * at the screens, because the platform's own routes can decide every step
- */
-const ONE_STEP_ON_SCREEN = ['MR', 'PRQ'];
-const assertDecidable = (docType: string | undefined, steps: unknown) => {
-  if (docType && ONE_STEP_ON_SCREEN.includes(docType) && Array.isArray(steps) && steps.length > 1) throw new CompatError(400, 'An MR takes one approval step: the MR screens can\'t decide a second one, so MRs would stay waiting');
-};
 
 /** The Approval Rules screen, on WorkflowService: no rule here is decided, the screen only shows and keeps them */
 @CompatController('inventory/approval-rules')
@@ -65,10 +52,9 @@ export class CompatApprovalRulesController {
   @Post()
   @RequirePermission('workflow_manage')
   async create(@Auth() who: Principal, @Body() body: Row) {
-    assertDecidable(text(body?.docType), body?.steps);
     return oldOk('Approval rule added', await run(this.db, who, async (ctx) => mongoIds(await this.workflow.createRule(ctx, {
       ...await this.scope(ctx, body), docType: text(body?.docType) ?? '', name: body?.name, minAmount: body?.minAmount, maxAmount: body?.maxAmount, steps: body?.steps,
-    }, stepRight))));
+    }, { who }))));
   }
 
   @Put(':id')
@@ -76,11 +62,9 @@ export class CompatApprovalRulesController {
   async update(@Auth() who: Principal, @Param('id') id: string, @Body() body: Row) {
     return oldOk('Approval rule saved', await run(this.db, who, async (ctx) => {
       const ruleId = await platformId(ctx.tx, approvalRules, id, NOT_FOUND);
-      const [rule] = await ctx.tx.select({ docType: approvalRules.docType }).from(approvalRules).where(eq(approvalRules.id, ruleId)).limit(1);
-      assertDecidable(rule?.docType, body?.steps);
       return mongoIds(await this.workflow.updateRule(ctx, ruleId, {
         ...await this.scope(ctx, body), docType: text(body?.docType), name: body?.name, minAmount: body?.minAmount, maxAmount: body?.maxAmount, steps: body?.steps, reason: text(body?.reason),
-      }, stepRight));
+      }, { who }));
     }));
   }
 
@@ -88,7 +72,7 @@ export class CompatApprovalRulesController {
   @HttpCode(200)
   @RequirePermission('workflow_manage')
   async status(@Auth() who: Principal, @Param('id') id: string, @Body() body: Row) {
-    return oldOk('Approval rule status changed', await run(this.db, who, async (ctx) => mongoIds(await this.workflow.setRuleStatus(ctx, await platformId(ctx.tx, approvalRules, id, NOT_FOUND), Number(body?.status), text(body?.reason)))));
+    return oldOk('Approval rule status changed', await run(this.db, who, async (ctx) => mongoIds(await this.workflow.setRuleStatus(ctx, await platformId(ctx.tx, approvalRules, id, NOT_FOUND), Number(body?.status), text(body?.reason), who))));
   }
 }
 
@@ -138,9 +122,8 @@ export class CompatRoutingsController {
       const page = await pageOf<{ id: string }>(ask.layout ? query : { page: 1, limit: 5000 }, (p, limit) => this.routings.list(ctx, ask.layout
         ? { statuses: ask.statuses.length ? ask.statuses : [0, 1], q: ask.q ?? undefined, page: String(p), limit: String(limit) }
         : { status, page: String(p), limit: String(limit) }) as Promise<OldPage<{ id: string }>>);
-      // One after the other: the reads share the request's transaction
-      const rows = [];
-      for (const r of page.data) rows.push(await this.routings.get(ctx, r.id));
+      // The page's routings and their steps in one batch
+      const rows = await this.routings.getMany(ctx, page.data.map((r) => r.id));
       return ask.layout ? { data: mongoIds(rows), pagination: page.pagination } : mongoIds(rows);
     }));
   }

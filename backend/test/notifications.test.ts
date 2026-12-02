@@ -2,10 +2,10 @@
  * The notification inbox on the database, fed from business events through the outbox: a client's ArtWork decision
  * reaches the designer who sent the version (the current app's words), once per event; a vendor opening and
  * answering a process step reaches its designer; a supplier's quote or decline the RFQ's maker; nobody to name (an
- * inactive user) goes to the Super Admins. Unread count, mark read, mark all read: each user only their own; a Super
- * Admin, as the current app, sees everyone's, or one user's, and marks one of them read, but the unread count and mark
- * all read take only their own and the ones addressed to the Super Admins (owner decisions 2026-10-30, 2026-10-31);
- * reading never writes; another company sees none.
+ * inactive user) goes to the Super Admins. Unread count, mark read, mark all read: each user only their own; a holder
+ * of notification_read_all (every Super Admin, owner 2026-11-30), as the current app's Super Admin, sees everyone's, or
+ * one user's, and marks one of them read, but the unread count and mark all read take only their own and the ones
+ * addressed to no one (owner decisions 2026-10-30, 2026-10-31); reading never writes; another company sees none.
  */
 import { randomUUID } from 'node:crypto';
 import type { INestApplication } from '@nestjs/common';
@@ -37,6 +37,8 @@ import { JobSheetService } from '../src/modules/production/job-sheet.service';
 import { OrderFlowService } from '../src/modules/sales/order-flow.service';
 import { OrdersService } from '../src/modules/sales/orders.service';
 import { SobService } from '../src/modules/sales/sob.service';
+import { NOTIFICATION_READ_ALL } from '../src/modules/notifications/notifications.service';
+import { RIGHTS } from '../src/modules/users/domain/permission-catalogue';
 import { startApp } from './helpers';
 
 let app: INestApplication;
@@ -105,10 +107,13 @@ beforeEach(async () => {
     };
   });
   const hash = await bcrypt.hash('pw', 4);
-  const role = async (name: string, perms: string[]) => (await owner.query(`insert into roles (tenant_id, name, permissions) values ($1, $2, $3) returning id`, [tenantId, name, perms])).rows[0].id;
+  // The Super Admin role is the all-rights one (its flag)
+  const role = async (name: string, perms: string[]) => (await owner.query(`insert into roles (tenant_id, name, permissions, all_rights) values ($1, $2, $3, $4) returning id`, [tenantId, name, perms, name === 'Super Admin'])).rows[0].id;
   const assignments: [string, string][] = [
-    ['admin', await role('Admin', ['*'])],
+    // Every other right: everyone's notifications are a right of their own
+    ['admin', await role('Admin', RIGHTS.map((r) => r.key).filter((k) => k !== NOTIFICATION_READ_ALL))],
     ['boss', await role('Super Admin', [])],
+    ['office', await role('Office', [NOTIFICATION_READ_ALL])],
     ['designer', await role('Designer', ['artWork_read', 'artWork_update', 'printingPlate_read', 'printingPlate_update'])],
     ['buyer', await role('Buyer', ['rfq_read', 'rfq_create'])],
   ];
@@ -205,13 +210,16 @@ describe('fed from business events', () => {
     expect((await list('boss', `?userId=${t.users.buyer.id}`)).data.data.map((n: { eventType: string }) => n.eventType)).toEqual(['RFQ.supplier_quoted']);
     expect((await list('boss', `?userFilter=${t.users.buyer.id}`)).data.data.map((n: { eventType: string }) => n.eventType)).toEqual(['RFQ.supplier_quoted']);
     expect((await list('boss', '?all=true')).data.pagination.total).toBe(2);
-    expect(await list('admin', '?all=true')).toEqual({ status: false, message: 'Only a Super Admin sees other users\' notifications' });
-    expect((await list('admin', `?userId=${t.users.buyer.id}`)).message).toBe('Only a Super Admin sees other users\' notifications');
-    expect((await list('admin', `?userFilter=${t.users.buyer.id}`)).message).toBe('Only a Super Admin sees other users\' notifications');
+    // The right on its own, without the Super Admin's flag, sees them too; every other right does not
+    expect((await list('office', '?all=true')).data.pagination.total).toBe(2);
+    const refused = 'Other users\' notifications need the right to see everyone\'s notifications (notification_read_all)';
+    expect(await list('admin', '?all=true')).toEqual({ status: false, message: refused });
+    expect((await list('admin', `?userId=${t.users.buyer.id}`)).message).toBe(refused);
+    expect((await list('admin', `?userFilter=${t.users.buyer.id}`)).message).toBe(refused);
     expect((await list('admin', '?userId=nobody')).message).toBe('Not a valid user id: nobody');
     // Mark all read and the badge take only the caller's own (owner decisions 2026-10-30, 2026-10-31): a Super Admin's
     // are theirs and the ones addressed to the Super Admins (nobody named), never the buyer's; nor are the Super
-    // Admins' anyone else's (an Admin holding every right is not a Super Admin)
+    // Admins' anyone else's (an Admin holding every other right does not see them)
     const unread = async () => (await owner.query(`select user_id from notifications where read_at is null order by created_at`)).rows.map((r: { user_id: string | null }) => r.user_id);
     const badge = async (name: string) => (await http().get('/admin/notification/unread-count').set(as(name))).body.data;
     expect([await badge('boss'), await badge('admin')]).toEqual([{ unread: 1 }, { unread: 0 }]);

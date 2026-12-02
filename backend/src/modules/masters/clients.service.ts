@@ -1,19 +1,22 @@
 import { SettingsService } from '../../core/settings/settings.service';
 import { Injectable } from '@nestjs/common';
 import { likeText } from '../../common/like';
-import { and, asc, eq, ilike, inArray, ne, notInArray, or, sql } from 'drizzle-orm';
+import { and, asc, eq, ilike, inArray, ne, or, sql } from 'drizzle-orm';
 import { paged, parsePaging } from '../../common/paging';
 import { AuditService } from '../../core/audit/audit.service';
 import { diff } from '../../core/audit/diff';
 import { DomainError } from '../../core/domain-error';
 import { Ctx } from '../../db/db.service';
-import { clientAddresses, clients } from '../../db/schema';
+import { clients } from '../../db/schema';
+import { ClientAddressRow, clientAddressesOf, writeClientAddresses } from './address-views';
 import { handCode } from './domain/fields';
 import { masterName, optionalText, statusOf, textOf } from '../../common/fields';
 import { Address, AddressInput, checkAddresses, CLIENT_MAX_FACTORIES, clientStateCode, gstDetails, MAX_FACTORIES } from './domain/parties';
 import { checkEmail, checkPhone } from '../../common/fields';
 import { AddressUsageHooks } from './address-usage-hooks';
 import { MasterCodesService } from './master-codes.service';
+import { PaymentTermsService } from './payment-terms.service';
+import { PriceListsService } from './item-prices.service';
 
 export interface ClientInput {
   code?: string;
@@ -31,6 +34,10 @@ export interface ClientInput {
   contactEmail?: string | null;
   /** Rupees; empty: no limit */
   creditLimit?: number | string | null;
+  /** Its Payment Terms Template: an active one's id, code or name; null: none */
+  paymentTermsTemplateId?: string | null;
+  /** Its default Price List (ERPNext Customer.default_price_list): an enabled selling list's id; null: none (the selling setting's) */
+  defaultPriceListId?: string | null;
   addresses?: AddressInput[];
 }
 
@@ -43,7 +50,10 @@ const creditLimitOf = (value: unknown): string | null => {
 };
 
 const FIELDS = ['name', 'mailingName', 'gstRegistrationType', 'gstin', 'pan', 'stateCode', 'taxId', 'phone', 'email', 'website',
-  'contactName', 'contactPhone', 'contactEmail', 'creditLimit'] as const;
+  'contactName', 'contactPhone', 'contactEmail', 'creditLimit', 'paymentTermsTemplateId', 'defaultPriceListId'] as const;
+
+/** An address as the client form keeps it (address-views' row without the link's own fields) */
+const asAddress = ({ clientId: _c, position: _p, status: _s, addressType: _t, isPrimary: _i, ...a }: ClientAddressRow): Address => a;
 
 /** An address without its id: what the change documents compare and keep */
 const content = ({ id: _id, ...a }: Address) => a;
@@ -64,6 +74,8 @@ export class ClientsService {
     private readonly audit: AuditService,
     private readonly addressUsage: AddressUsageHooks,
     private readonly settings: SettingsService,
+    private readonly terms: PaymentTermsService,
+    private readonly priceLists: PriceListsService,
   ) {}
 
   /** How many factory addresses a client may have (setting masters.client_max_factories) */
@@ -112,18 +124,16 @@ export class ClientsService {
     return this.codes.peek(ctx, 'client', (c) => this.taken(ctx, c));
   }
 
+  /** Its addresses written to Address / Contact / their links (0217: ERPNext's; address-views writeClientAddresses) */
   private async saveAddresses(ctx: Ctx, clientId: string, addresses: Address[]) {
-    const kept = addresses.filter((a) => a.id).map((a) => a.id as string);
-    await ctx.tx.delete(clientAddresses).where(and(eq(clientAddresses.clientId, clientId), kept.length ? notInArray(clientAddresses.id, kept) : undefined));
-    for (const [position, a] of addresses.entries()) {
-      const { id, ...fields } = a;
-      if (id) await ctx.tx.update(clientAddresses).set({ ...fields, position }).where(and(eq(clientAddresses.id, id), eq(clientAddresses.clientId, clientId)));
-      else await ctx.tx.insert(clientAddresses).values({ tenantId: ctx.tenantId, clientId, ...fields, position });
-    }
+    await writeClientAddresses(ctx, clientId, addresses, await clientAddressesOf(ctx, [clientId]));
   }
 
   async create(ctx: Ctx, input: ClientInput) {
-    const v = this.values(input);
+    const v = {
+      ...this.values(input), paymentTermsTemplateId: await this.terms.chosenTemplateId(ctx, input.paymentTermsTemplateId ?? null, null),
+      defaultPriceListId: await this.priceLists.assertDefault(ctx, input.defaultPriceListId ?? null, 'selling'),
+    };
     const addresses = checkAddresses(input.addresses, await this.maxFactories(ctx)).map((a) => ({ ...a, id: null }));
     // The place of supply: from the GSTIN, else the billing address's state (owner decision 2026-10-31)
     v.stateCode = clientStateCode(v, addresses);
@@ -151,12 +161,16 @@ export class ClientsService {
     // type makes a registered or unregistered client the other (composition, SEZ and overseas stay as they are)
     const gstinChanged = input.gstin !== undefined;
     const followsGstin = gstinChanged && input.gstRegistrationType === undefined && ['registered', 'unregistered'].includes(before.gstRegistrationType);
-    const v = this.values({
-      ...before,
-      ...(gstinChanged && input.pan === undefined ? { pan: null } : {}),
-      ...(followsGstin ? { gstRegistrationType: undefined } : {}),
-      ...input,
-    });
+    const v = {
+      ...this.values({
+        ...before,
+        ...(gstinChanged && input.pan === undefined ? { pan: null } : {}),
+        ...(followsGstin ? { gstRegistrationType: undefined } : {}),
+        ...input,
+      }),
+      paymentTermsTemplateId: await this.terms.chosenTemplateId(ctx, input.paymentTermsTemplateId, before.paymentTermsTemplateId),
+      defaultPriceListId: input.defaultPriceListId === undefined ? before.defaultPriceListId : await this.priceLists.assertDefault(ctx, input.defaultPriceListId, 'selling', before.defaultPriceListId),
+    };
     let addresses: Address[] = before.addresses;
     if (input.addresses !== undefined) {
       addresses = checkAddresses(input.addresses, await this.maxFactories(ctx));
@@ -196,12 +210,9 @@ export class ClientsService {
   async get(ctx: Ctx, id: string) {
     const [row] = await ctx.tx.select().from(clients).where(eq(clients.id, id)).limit(1);
     if (!row) throw new DomainError('Client not found', 404);
-    const addresses = await ctx.tx.select().from(clientAddresses).where(eq(clientAddresses.clientId, id)).orderBy(asc(clientAddresses.position));
+    const addresses = await clientAddressesOf(ctx, [id], { activeOnly: true });
     const { tenantId: _t, createdBy: _c, ...rest } = row;
-    return {
-      ...rest,
-      addresses: addresses.map(({ tenantId: _at, clientId: _ac, position: _p, ...a }): Address => ({ ...a, kind: a.kind as Address['kind'] })),
-    };
+    return { ...rest, addresses: addresses.map(asAddress) };
   }
 
   /**
@@ -211,16 +222,18 @@ export class ClientsService {
   async addressesOf(ctx: Ctx, clientIds: string[]): Promise<Map<string, Address[]>> {
     const out = new Map<string, Address[]>(clientIds.map((id) => [id, []]));
     if (!clientIds.length) return out;
-    const rows = await ctx.tx.select().from(clientAddresses).where(inArray(clientAddresses.clientId, [...new Set(clientIds)]))
-      .orderBy(asc(clientAddresses.clientId), asc(clientAddresses.position));
-    for (const { tenantId: _t, clientId, position: _p, ...a } of rows) out.get(clientId)?.push({ ...a, kind: a.kind as Address['kind'] });
+    // The disabled ones too: an order that delivers to one still reads its words
+    for (const a of await clientAddressesOf(ctx, clientIds)) out.get(a.clientId)?.push(asAddress(a));
     return out;
   }
 
-  /** Several clients by id (this tenant's only) */
+  /** Several clients by id as `get` gives each, in two reads (this tenant's only: one that is gone is left out) */
   async getMany(ctx: Ctx, ids: string[]) {
-    if (!ids.length) return [];
-    return ctx.tx.select({ id: clients.id, code: clients.code, name: clients.name, status: clients.status }).from(clients).where(inArray(clients.id, ids));
+    const unique = [...new Set(ids)];
+    if (!unique.length) return [];
+    const rows = await ctx.tx.select().from(clients).where(inArray(clients.id, unique));
+    const addresses = await this.addressesOf(ctx, unique);
+    return rows.map(({ tenantId: _t, createdBy: _c, ...rest }) => ({ ...rest, addresses: addresses.get(rest.id) ?? [] }));
   }
 
   async list(ctx: Ctx, query: { q?: string; status?: string; page?: string; limit?: string }) {
@@ -235,7 +248,8 @@ export class ClientsService {
       id: clients.id, code: clients.code, name: clients.name, mailingName: clients.mailingName, gstin: clients.gstin, stateCode: clients.stateCode,
       phone: clients.phone, email: clients.email, status: clients.status,
       // The office's city (else the first factory's), for the list
-      city: sql<string | null>`(select a.city from client_addresses a where a.client_id = clients.id order by (a.kind = 'office') desc, a.position limit 1)`,
+      city: sql<string | null>`(select a.city from dynamic_links l join addresses a on a.id = l.address_id where l.client_id = clients.id and a.status = 1
+        order by (a.address_type in ('Office', 'Billing')) desc, l.position limit 1)`,
     }).from(clients).where(where).orderBy(asc(clients.name), asc(clients.code)).limit(paging.limit).offset(paging.offset);
     const [{ total }] = await ctx.tx.select({ total: sql<number>`count(*)::int` }).from(clients).where(where);
     return paged(rows, total, paging);

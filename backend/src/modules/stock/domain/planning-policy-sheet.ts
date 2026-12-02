@@ -4,7 +4,7 @@ import { BUYING_TYPES, LOT_SIZINGS, PolicyFigures, REVIEW_METHODS } from './plan
 /** The Excel sheet of planning policies: its headings, in order; a row names an item by its code, or a whole item type */
 export const SHEET = {
   itemCode: 'Item Code', itemName: 'Item Name', itemType: 'Item Type', plantCode: 'Plant Code', buyingType: 'Buying Type', reorderPoint: 'Reorder Point', reorderQty: 'Reorder Quantity', maxStock: 'Max', lotSizing: 'Lot Sizing', reviewMethod: 'Review Method', reviewDays: 'Review Days', safetyStock: 'Safety Stock',
-  leadTimeDays: 'Lead Time Days', moq: 'MOQ', packMultiple: 'Pack Multiple', supplierCode: 'Preferred Supplier Code', autoRequisition: 'Auto Requisition', effectiveFrom: 'Start Date', effectiveTo: 'End Date',
+  leadTimeDays: 'Lead Time Days', bufferDays: 'Buffer Time', moq: 'MOQ', packMultiple: 'Pack Multiple', supplierCode: 'Preferred Supplier Code', autoRequisition: 'Auto Requisition', effectiveFrom: 'Start Date', effectiveTo: 'End Date',
 } as const;
 
 export interface SheetRow { row: number; cells: Record<string, unknown> }
@@ -21,7 +21,7 @@ const choice = (list: readonly string[], v: unknown) => {
   const w = words(v).toLowerCase().replace(/[-\s]+/g, '_');
   return w ? (list.find((b) => b === w) ?? w) : null;
 };
-const NUMBERS = ['reorderPoint', 'reorderQty', 'maxStock', 'safetyStock', 'leadTimeDays', 'moq', 'packMultiple', 'reviewDays'] as const;
+const NUMBERS = ['reorderPoint', 'reorderQty', 'maxStock', 'safetyStock', 'leadTimeDays', 'bufferDays', 'moq', 'packMultiple', 'reviewDays'] as const;
 
 /** A sheet row's values, before its codes are found; a number that isn't one is refused here, by its heading */
 export const sheetValues = (c: Record<string, unknown>) => ({

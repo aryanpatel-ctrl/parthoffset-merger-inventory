@@ -1,7 +1,9 @@
 import { useEffect, useState } from "react";
 import { useLocation } from "react-router-dom";
-import { Box, Button, HStack, Text } from "@chakra-ui/react";
+import { Box, Text } from "@chakra-ui/react";
+import SharedStatusTabs, { TONE_COLOURS } from "../../../shared/list/StatusTabs";
 import StatusFlowStepper from "../../inventory/components/StatusFlowStepper";
+import { registryOf } from "../../../shared/doc/statusRegistry";
 
 /**
  * The manufacturing pages' shared parts (owner 2026-11-17, as Work Orders and Issue Material):
@@ -13,17 +15,23 @@ import StatusFlowStepper from "../../inventory/components/StatusFlowStepper";
  * tabs: { key: { label, color, statuses: [...] } } in the order of the work, "all" first
  */
 export function StatusTabs({ tabs, tab, onTab, testId }) {
+  // The one status tab strip (shared/list/StatusTabs), in this list's filled look
   return (
-    <HStack spacing={0} bg="gray.50" p="2px" borderRadius="md" border="1px solid" borderColor="#4C585B" data-testid={testId}>
-      {Object.entries(tabs).map(([key, t]) => (
-        <Button key={key} size="xs" variant="ghost" borderRadius="sm" bg={tab === key ? t.color : "transparent"} color={tab === key ? "white" : t.color}
-          boxShadow={tab === key ? "xs" : "none"} onClick={() => onTab(key)} _hover={{ bg: tab === key ? t.color : "gray.100" }}
-          fontWeight="700" px={2.5} h="22px" fontSize="11px" aria-pressed={tab === key}>
-          {t.label}
-        </Button>
-      ))}
-    </HStack>
+    <SharedStatusTabs look="filled" value={tab} onChange={onTab} testId={testId} flexWrap="nowrap"
+      tabs={Object.entries(tabs).map(([key, t]) => ({ key, label: t.label, color: t.color }))} />
   );
+}
+
+/**
+ * A list's tabs from the status registry (shared/doc/statusRegistry): "All" first, then one tab per status in `order`,
+ * each in the words and colour its document page's pill uses; "All" holds `all` (default: every status of the order)
+ */
+export function registryTabs(docType, order, all = order) {
+  const states = registryOf(docType)?.states ?? {};
+  return {
+    all: { label: "All", color: "#275B9B", statuses: all },
+    ...Object.fromEntries(order.map((s) => [s, { label: states[s]?.label ?? String(s).replace(/_/g, " "), color: TONE_COLOURS[states[s]?.color] ?? "#718096", statuses: [s] }])),
+  };
 }
 
 /** A status as a solid badge in its tab's colour (a status with no tab of its own: gray, its words) */

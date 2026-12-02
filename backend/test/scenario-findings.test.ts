@@ -128,8 +128,11 @@ describe('6. GRN reject reasons from the Reasons master', () => {
     expect(listed.map((r) => r.code)).toContain('MOISTURE_HIGH');
     expect(listed).toHaveLength(11);
     const after = await http().get('/compat/admin/inventory/settings/enums').set(as('sunil'));
-    expect(after.body.data.rejectionReasons).toContainEqual({ value: 'wavy', label: 'Wavy sheets', needsNote: false });
+    expect(after.body.data.rejectionReasons).toContainEqual({ value: 'wavy', label: 'Wavy sheets', needsNote: false, active: true });
     await s.inT((ctx) => reasons.setStatus(ctx, listed.find((r) => r.code === 'MOISTURE_HIGH')?.id as string, 0));
+    // An inactive reason is still sent, marked, so older GRNs show its words (BUYING-22)
+    const inactive = await http().get('/compat/admin/inventory/settings/enums').set(as('sunil'));
+    expect(inactive.body.data.rejectionReasons.find((o: { value: string }) => o.value === 'moisture_high')).toMatchObject({ active: false });
 
     const r = await rejected();
     expect(await refusal(r.qc([{ lineId: r.lines[0].id, rejected: 300, reason: 'moisture_high' }, { lineId: r.lines[1].id, accepted: 5 }]))).toMatch(/^Line 1: choose the rejection reason \(.*wavy.*\)$/);

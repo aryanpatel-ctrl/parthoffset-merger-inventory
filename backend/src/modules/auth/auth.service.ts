@@ -5,7 +5,7 @@ import { and, desc, eq, gt, isNull, or, sql } from 'drizzle-orm';
 import { ENV, Env } from '../../config/env';
 import { assignmentsOf, userGrants } from '../../core/authz/access.service';
 import { ALL, can, Grant, Principal } from '../../core/authz/authz';
-import { roleGrants, SUPER_ADMIN_ROLE, withUserRights } from '../../core/authz/grants';
+import { roleGrants, withUserRights } from '../../core/authz/grants';
 import { DomainError } from '../../core/domain-error';
 import { hashOf, newSecret } from '../../core/links/secrets';
 import { DbService, Tx } from '../../db/db.service';
@@ -245,7 +245,7 @@ export class AuthService {
     const admin = found.impersonator;
     if (row.impersonatorId && (!admin || admin.status !== ACTIVE || !can(admin, IMPERSONATE))) throw new UnauthorizedException(IMPERSONATION_ENDED);
     // The roles' grants, less the user's revoked rights, plus their extra ones (the current app's per-user rights)
-    const grants: Grant[] = withUserRights(found.assignments.flatMap((a) => roleGrants({ name: a.roleName, permissions: a.permissions }, a)), row);
+    const grants: Grant[] = withUserRights(found.assignments.flatMap((a) => roleGrants(a, a)), row);
     return {
       userId: row.id,
       tenantId: payload.tid,
@@ -253,7 +253,8 @@ export class AuthService {
       name: row.name,
       roles: [...new Set(found.assignments.map((a) => a.roleName))],
       permissions: [...new Set(grants.map((g) => g.permission).filter((p) => p !== ALL))],
-      superAdmin: found.assignments.some((a) => a.roleName === SUPER_ADMIN_ROLE && !a.companyId && !a.plantId),
+      // The all-rights role for the whole tenant (its flag, never its name)
+      superAdmin: found.assignments.some((a) => a.allRights && !a.companyId && !a.plantId),
       grants,
       sessionId: sid,
       impersonatedBy: admin ? { userId: admin.id, userName: admin.userName, name: admin.name } : null,

@@ -6,7 +6,7 @@ import { DomainError } from '../../core/domain-error';
 import { Ctx } from '../../db/db.service';
 import { operationStandards, plants } from '../../db/schema';
 import { idOf, optionalText, textOf } from '../../common/fields';
-import { OPERATION_KINDS, operationKindOf, OperationKind } from './domain/operations';
+import { operationKindOf, OperationKind } from './domain/operations';
 import { STANDARD_FIGURES, StandardFigure, standardFiguresOf, StandardRow, StandardSource, standardSourceOf } from './domain/standard-values';
 import { OperationTypesService } from './operation-types.service';
 

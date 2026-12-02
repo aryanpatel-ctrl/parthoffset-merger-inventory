@@ -1,11 +1,11 @@
 import { useState } from "react";
-import { Button } from "@chakra-ui/react";
 import { useUser } from "../../../../Admin/context/UserContext";
 import ListingLayout from "../../../../Admin/layouts/ListingLayout";
-import PageHeader from "../../../../Admin/components/PageHeader";
+import ActiveInactiveTabs from "../../../../Admin/components/ActiveInactiveTabs";
+import ActivateRowButton from "../../../../Admin/components/ActivateRowButton";
+import apiClient from "../../../../api/client";
 import { Helmet } from "react-helmet";
 import OffsetDieUpdateForm from "./OffsetDieUpdateForm";
-const serverUrl = import.meta.env.VITE_SERVER_URL;
 
 export default function OffsetDie() {
   const { permission } = useUser();
@@ -18,35 +18,19 @@ export default function OffsetDie() {
   ]);
   const [statusTab, setStatusTab] = useState("active");
 
-  const preFilters = statusTab === "deleted" ? { status: { $ne: 1 } } : {};
+  const preFilters = statusTab === "inactive" ? { status: { $ne: 1 } } : {};
+  const mayChange = permission?.includes("offsetDie_update");
 
   return (
     <>
       <Helmet>
         <title>Offset Die | Parthoffset</title>
       </Helmet>
-      {/* <PageHeader title="Permissions" subtitle="" pageTitle="Permissions" /> */}
       <ListingLayout
-        status={statusTab === "deleted" ? "deleted" : "all"}
+        moduleName="offsetDie"
+        status={statusTab === "inactive" ? "deleted" : "all"}
         preFilters={preFilters}
-        extraButtons={
-          <Button
-            size="xs"
-            variant={statusTab === "deleted" ? "solid" : "ghost"}
-            bg={statusTab === "deleted" ? "#E53E3E" : "gray.50"}
-            color={statusTab === "deleted" ? "white" : "gray.600"}
-            border="1px solid"
-            borderColor={statusTab === "deleted" ? "#E53E3E" : "#4C585B"}
-            onClick={() => setStatusTab(statusTab === "deleted" ? "active" : "deleted")}
-            _hover={{ bg: statusTab === "deleted" ? "#C53030" : "gray.100" }}
-            fontWeight="700"
-            px={3}
-            h="22px"
-            fontSize="11px"
-          >
-            Deleted
-          </Button>
-        }
+        extraButtons={<ActiveInactiveTabs tab={statusTab} onTab={setStatusTab} testId="offset-die-tabs" />}
         columns={[
           { name: "Client Name", value: ["clientName", "clientName"] },
           { name: "Vendor Name", value: ["vendorName", "vendorName"] },
@@ -54,12 +38,12 @@ export default function OffsetDie() {
           { name: "Tool Name", value: "toolName" },
           { name: "Status", value: "status" },
         ]}
-        url={`${serverUrl}/offset-die/?join=clientName,vendorName`}
+        url="/offset-die/?join=clientName,vendorName"
         updateurl={"/offset-die/update"}
         createurl={"/offset-die/create"}
-        deleteurl={`${serverUrl}/offset-die`}
+        deleteurl="/offset-die"
         deleteMessage={
-          "Deleting this Offset Die will cause errors in the backend. Do you want to proceed ? "
+          "This offset die will be deactivated and can no longer be chosen on new jobs. Do you want to proceed?"
         }
         selectedRows={selectedRows}
         setSelectedRows={setSelectedRows}
@@ -74,6 +58,12 @@ export default function OffsetDie() {
         deletePermission={permission?.includes("offsetDie_delete")}
         viewPermission={true}
         ViewComponent={OffsetDieUpdateForm}
+        hideDeleteCondition={(row) => Number(row.status) !== 1}
+        renderExtraActions={(row) =>
+          Number(row.status) !== 1 && mayChange ? (
+            <ActivateRowButton row={row} noun="Offset Die" activate={(id) => apiClient.put(`/offset-die/${id}`, { status: 1 })} onDone={() => setReload((n) => n + 1)} />
+          ) : null
+        }
       />
     </>
   );

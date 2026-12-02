@@ -4,7 +4,7 @@ import { checkPolicy, PolicyRow, policyFor, versionChange } from '../../src/modu
 
 const row = (o: Partial<PolicyRow>): PolicyRow => ({
   id: 'r', plantId: null, itemId: null, itemType: null, effectiveFrom: '2026-01-01', effectiveTo: null, buyingType: null, reorderPoint: null, reorderQty: null, maxStock: null, lotSizing: null, reviewMethod: null, reviewDays: null, safetyStock: null,
-  leadTimeDays: null, moq: null, packMultiple: null, preferredSupplierId: null, autoRequisition: false, ...o,
+  leadTimeDays: null, bufferDays: null, moq: null, packMultiple: null, preferredSupplierId: null, autoRequisition: false, ...o,
 });
 const at = { plantId: 'ahd', itemId: 'cyan', itemType: 'ink', on: '2026-11-06' };
 

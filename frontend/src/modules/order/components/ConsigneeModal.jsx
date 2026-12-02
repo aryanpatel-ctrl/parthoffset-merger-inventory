@@ -35,19 +35,15 @@ const ConsigneeModal = ({ isOpen, onClose, onConfirm, initialData, finalFocusRef
 
     const validate = () => {
         let newErrors = {};
-        const alphabeticRegex = /^[a-zA-Z\s]+$/;
-        const alphanumericRegex = /^[a-zA-Z0-9\s]+$/;
         const gstRegex = /^[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z]{1}[1-9A-Z]{1}Z[0-9A-Z]{1}$/;
 
-        // Consignee Name - Min: 3, Max: 25, Alphabetic
-        if (!data.consigneeName) {
+        // Consignee Name - Min: 3, Max: 200 (the server's), any text
+        if (!data.consigneeName?.trim()) {
             newErrors.consigneeName = "Consignee Name is required.";
-        } else if (!alphabeticRegex.test(data.consigneeName)) {
-            newErrors.consigneeName = "Only letters and spaces are allowed.";
-        } else if (data.consigneeName.length < 3) {
+        } else if (data.consigneeName.trim().length < 3) {
             newErrors.consigneeName = "Minimum 3 characters required.";
-        } else if (data.consigneeName.length > 25) {
-            newErrors.consigneeName = "Maximum 25 characters allowed.";
+        } else if (data.consigneeName.length > 200) {
+            newErrors.consigneeName = "Maximum 200 characters allowed.";
         }
 
         // Consignee Address - Required, Max: 100, No Emojis
@@ -89,8 +85,9 @@ const ConsigneeModal = ({ isOpen, onClose, onConfirm, initialData, finalFocusRef
                                 placeholder="Enter consignee name"
                                 value={data.consigneeName}
                                 onChange={(e) => {
-                                    const val = e.target.value.replace(/[^a-zA-Z\s]/g, "");
-                                    if (val.length <= 25) {
+                                    // A firm's name as written ("M/s A&B Pvt. Ltd."), at most 200 as the server keeps it
+                                    const val = e.target.value;
+                                    if (val.length <= 200) {
                                         setData({ ...data, consigneeName: val });
                                     }
                                 }}
@@ -106,11 +103,11 @@ const ConsigneeModal = ({ isOpen, onClose, onConfirm, initialData, finalFocusRef
                                 as="textarea"
                                 onChange={(e) => {
                                     const val = e.target.value.replace(/(\u00a9|\u00ae|[\u2000-\u3300]|\ud83c[\ud000-\udfff]|\ud83d[\ud000-\udfff]|\ud83e[\ud000-\udfff])/g, "");
-                                    if (val.length <= 100) {
+                                    if (val.length <= 500) {
                                         setData({ ...data, consigneeAddress: val });
                                     }
                                 }}
-                                maxLength={100}
+                                maxLength={500}
                             />
                             <FormErrorMessage>{errors.consigneeAddress}</FormErrorMessage>
                         </FormControl>

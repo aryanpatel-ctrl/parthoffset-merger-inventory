@@ -71,7 +71,7 @@ export class CompatOperationCardsController {
   async export(@Auth() who: Principal, @Query() query: Record<string, unknown>, @Res() res: Response) {
     const rows = await readAs(this.db, who, async (ctx) => {
       const machineId = textOf(query.machineId) ? await platformId(ctx.tx, machines, query.machineId, 'Machine not found') : null;
-      return (await this.cards.list(ctx, { plantIds: await this.plantIdsOf(ctx, who, query), status: textOf(query.status), machineId, q: textOf(query.q), sort: textOf(query.sort), range: dateRangeOf(query), all: true })).data;
+      return (await this.cards.list(ctx, { plantIds: await this.plantIdsOf(ctx, who, query), ...listAsk(query, 'opcStatus'), machineId, range: dateRangeOf(query), all: true })).data;
     });
     await sendXlsx(res, 'OperationCards.xlsx', CARD_SHEET, rows, { sheetName: 'Operation Cards' });
   }
@@ -135,6 +135,8 @@ export class CompatOperationCardsController {
       crewIds: Array.isArray(b.crewIds) ? await Promise.all((b.crewIds as unknown[]).map((c) => platformId(ctx.tx, floorPeople, c, 'Crew member not found'))) : [],
       makeReadyMinutes: b.makeReadyMinutes === undefined || b.makeReadyMinutes === '' ? null : Number(b.makeReadyMinutes),
       runningMinutes: b.runningMinutes === undefined || b.runningMinutes === '' || b.runningMinutes === null ? null : Number(b.runningMinutes),
+      // ERPNext's Time Log: From Time and To Time (0237)
+      fromTime: textOf(b.fromTime) || null, toTime: textOf(b.toTime) || null,
       good: Number(b.good ?? 0),
       waste: await Promise.all(waste.map(async (w) => ({ phase: textOf(w.phase), reasonId: (await ref(reasons, w.reasonId, 'Waste reason')) ?? undefined, quantity: Number(w.quantity) }))),
       final: b.final === true,
@@ -142,6 +144,7 @@ export class CompatOperationCardsController {
       overWasteReasonId: await ref(reasons, b.overWasteReasonId, 'Reason'),
       materials: await Promise.all(materials.map(async (m) => ({ mrLineId: (await ref(mrLines, m.mrLineId, 'MR line')) ?? undefined, quantity: Number(m.quantity) }))),
       note: textOf(b.note) || null,
+      subOperation: textOf(b.subOperation) || null,
     };
   }
 
@@ -166,7 +169,17 @@ export class CompatOperationCardsController {
     return oldOk(`${done.number}: its latest entry is reversed`, mongoIds(done));
   }
 
-  /** A corrective Operation Card for rework at this step (F11): { quantity, operation?, machineId?, note } */
+  /** What its corrective card may be (ERPNext's dialog): { operations: the step's process and every Corrective Operation, forOperations: the step's process and its sub operations } */
+  @Get(':id/corrective-options')
+  @RequirePermission(READ)
+  async correctiveOptions(@Auth() who: Principal, @Param('id') id: string) {
+    return oldOk('Corrective options', await readAs(this.db, who, async (ctx) => {
+      const uuid = await ownedDoc(this.docs, ctx, who, id, OPC, READ, NOT_FOUND);
+      return this.rework.correctiveOptions(ctx, uuid, (await this.cards.get(ctx, uuid)).operation);
+    }));
+  }
+
+  /** A corrective Operation Card for rework at this step (F11): { quantity, operation?, forOperation?, machineId?, note } */
   @Post(':id/corrective')
   @HttpCode(201)
   @RequirePermission(ENTER)
@@ -174,7 +187,7 @@ export class CompatOperationCardsController {
     const done = await runAs(this.db, who, async (ctx) => {
       const uuid = await ownedDoc(this.docs, ctx, who, id, OPC, ENTER, NOT_FOUND);
       const machineId = body?.machineId === undefined ? undefined : textOf(body.machineId) ? await platformId(ctx.tx, machines, body.machineId, 'Machine not found') : null;
-      const made = await this.rework.corrective(ctx, uuid, { quantity: Number(body?.quantity), operation: textOf(body?.operation) || null, machineId, note: textOf(body?.note) });
+      const made = await this.rework.corrective(ctx, uuid, { quantity: Number(body?.quantity), operation: textOf(body?.operation) || null, forOperation: textOf(body?.forOperation) || null, machineId, note: textOf(body?.note) });
       return this.cards.get(ctx, made.id);
     });
     return oldOk(`${done.number}: corrective card made`, mongoIds(done));

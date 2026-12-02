@@ -68,13 +68,11 @@ import PaperCutSelector, { sheetOfCut } from "../components/PaperCutSelector";
 import CustomInput from "../../../shared/components/forms/CustomInput";
 import CustomSelect from "../../../shared/components/forms/CustomSelect";
 import CustomButton from "../../../shared/components/forms/CustomButton";
-import CustomInkAndChemical from "../../../shared/components/modals/CustomInkAndChemical";
 import CustomFormLabel from "../../../shared/components/forms/CustomFormLabel";
 import { CreatedInfoFields } from "../../../shared/components/forms";
 import CustomMultiSelect from "../../../shared/components/forms/CustomMultiSelect";
 import CustomDateTimePicker from "../../../shared/components/forms/CustomDateTimePicker";
 import CustomModal from "../../../shared/components/modals/CustomModel";
-import StatusSelect from "../../../Admin/components/StatusSelect";
 import { useUser } from "../../../Admin/context/UserContext";
 import { usePermission } from "../../../hooks/usePermission";
 import defaultLogo from "../../../assets/defualtLogo.png";
@@ -663,16 +661,20 @@ export default function JobCardForm({ id: propId, isReadOnly = false, onClose, s
   } = useFormState({ propId, isReadOnly });
   const location = useLocation();
   const { showSuccess, showError } = useCustomToast();
-  // The presses (printing machines) for the Press field, and its saving
+  // The presses for the Press field: the job's plant's printing machines (its plan's presses), with their sheet range
+  // from the Machine master; and its saving
   const [presses, setPresses] = useState([]);
   const [pressBusy, setPressBusy] = useState(false);
   useEffect(() => {
     let live = true;
-    fetchCachedDropdown("/machine", { status: 1 }).then((rows) => {
-      if (live) setPresses((rows || []).filter((m) => Array.isArray(m.operationKinds) && m.operationKinds.includes("printing")));
+    const ofPlant = id ? apiClient.get(`/production-planning/${id}`).then((res) => res?.data?.presses ?? null).catch(() => null) : Promise.resolve(null);
+    Promise.all([fetchCachedDropdown("/machine", { status: 1 }), ofPlant]).then(([rows, plantPresses]) => {
+      const printing = (rows || []).filter((m) => Array.isArray(m.operationKinds) && m.operationKinds.includes("printing"));
+      const mine = plantPresses ? new Set(plantPresses.map((m) => String(m._id ?? m.id))) : null;
+      if (live) setPresses(mine ? printing.filter((m) => mine.has(String(m._id))) : printing);
     });
     return () => { live = false; };
-  }, []);
+  }, [id]);
   const printRef = useRef(null);
   const dateInputRef = useRef(null);
   const poDateInputRef = useRef(null);
@@ -790,8 +792,6 @@ export default function JobCardForm({ id: propId, isReadOnly = false, onClose, s
   const [coatings, setCoatings] = useState([]);
   const [laminations, setLaminations] = useState([]);
   const [inkAndChemicals, setInkAndChemicals] = useState([]);
-  const [paperItems, setPaperItems] = useState([]);
-  const [allUsers, setAllUsers] = useState([]);
   const [formUpdated, setFormUpdated] = useState(false);
   const [initialJobCard, setInitialJobCard] = useState(null);
   const [jobSizeDimensions, setJobSizeDimensions] = useState({ length: "", width: "" });
@@ -810,14 +810,17 @@ export default function JobCardForm({ id: propId, isReadOnly = false, onClose, s
 
   // The card's press, from its own read
   const [press, setPress] = useState({ id: "", name: "", status: "" });
+  // A failed read is said under the Press, with Try again (not shown as "no press")
+  const [pressFailed, setPressFailed] = useState(false);
+  const [pressTries, setPressTries] = useState(0);
   useEffect(() => {
     if (!id) return undefined;
     let live = true;
     apiClient.get(`/job-card-generate/${id}`)
-      .then((res) => { const j = res?.data ?? {}; if (live) setPress({ id: j.pressId || "", name: j.machineName || "", status: j.jobCardStatus || "" }); })
-      .catch(() => {});
+      .then((res) => { const j = res?.data ?? {}; if (live) { setPress({ id: j.pressId || "", name: j.machineName || "", status: j.jobCardStatus || "" }); setPressFailed(false); } })
+      .catch(() => { if (live) setPressFailed(true); });
     return () => { live = false; };
-  }, [id]);
+  }, [id, pressTries]);
   const choosePress = async (machineId) => {
     const chosen = presses.find((m) => String(m._id) === String(machineId));
     setPressBusy(true);
@@ -848,6 +851,12 @@ export default function JobCardForm({ id: propId, isReadOnly = false, onClose, s
         {[...presses, ...(press.id && !presses.some((m) => String(m._id) === String(press.id)) ? [{ _id: press.id, machineName: press.name }] : [])]
           .map((m) => <option key={m._id} value={m._id}>{`${m.machineName}${sheetRange(m)}`}</option>)}
       </Select>
+      {pressFailed && (
+        <Text fontSize="xs" color="red.600" mt={1} data-testid="job-card-press-failed">
+          The press could not be read.{" "}
+          <Button size="xs" variant="link" colorScheme="blue" onClick={() => setPressTries((n) => n + 1)}>Try again</Button>
+        </Text>
+      )}
     </FormControl>
   ) : null;
 
@@ -1137,13 +1146,8 @@ export default function JobCardForm({ id: propId, isReadOnly = false, onClose, s
         showError("Print Failed", "No Job Sheet linked to this Job Card.");
         return;
       }
-      const serverUrl = import.meta.env.VITE_SERVER_URL;
-      const response = await fetch(`${serverUrl}/job-sheet-preparation/${jobSheetId}?populate=paperType,category&status=all`, {
-        headers: { Authorization: `Bearer ${localStorage.getItem("admin_accessToken")}` }
-      });
-      if (!response.ok) throw new Error("Failed to fetch job sheet data");
-      const jobSheetResp = await response.json();
-      const sheetData = jobSheetResp.data;
+      const jobSheetResp = await apiClient.get(`/job-sheet-preparation/${jobSheetId}?populate=paperType,category&status=all`);
+      const sheetData = jobSheetResp?.data;
 
       // Determine if at least one row has box style or NVZ values to display the STYLE & NVZ column
       const hasAnyStyleOrNvz = (sheetData?.artWorkDetails || []).some(row => {
@@ -1756,7 +1760,6 @@ export default function JobCardForm({ id: propId, isReadOnly = false, onClose, s
 
         // frontLamination & backLamination live on the SOB, not on artWorkDetails.
         // Fetch each SOB by sobNo so we can pull lamination from it.
-        const serverUrl = import.meta.env.VITE_SERVER_URL;
         const uniqueSobNos = [...new Set(artworkDetails.map(aw => aw.sobNo).filter(Boolean))];
 
         // Build a Map of sobNo → SOB data by fetching each unique SOB
@@ -1884,6 +1887,8 @@ export default function JobCardForm({ id: propId, isReadOnly = false, onClose, s
           const s = String(val).trim().toLowerCase();
           return s !== "" && s !== "-" && s !== "no" && s !== "notselected" && s !== "not selected";
         };
+        // The card's own lamination (its copy of the SOB's process): "-" when it has none, null when the row carries no copy
+        const ownLamination = (row, field) => (row && row[field] !== undefined && row[field] !== null ? (hasProcessValue(row[field]) ? row[field] : "-") : null);
 
         // Sheet-level lamination as last fallback (stored in jobSheetPreparation)
         const sheetFrontLamination = jobSheetData.frontLamination || "";
@@ -1893,17 +1898,18 @@ export default function JobCardForm({ id: propId, isReadOnly = false, onClose, s
           const soData = aw.salesOrderBookingId || aw;
           const sob = sobMap[aw.sobNo] || {};
 
-          // Resolve lamination: SOB is the authoritative source
-          const frontLam = hasProcessValue(sob.frontLamination)
+          // Lamination: the card's own copy of the SOB's process first (kept as the job was made); the live SOB only
+          // when the card carries none, so a later SOB edit never shows on a job that ran
+          const frontLam = ownLamination(aw, "frontLamination") ?? (hasProcessValue(sob.frontLamination)
             ? sob.frontLamination
             : hasProcessValue(sheetFrontLamination)
               ? sheetFrontLamination
-              : "-";
-          const backLam = hasProcessValue(sob.backLamination)
+              : "-");
+          const backLam = ownLamination(aw, "backLamination") ?? (hasProcessValue(sob.backLamination)
             ? sob.backLamination
             : hasProcessValue(sheetBackLamination)
               ? sheetBackLamination
-              : "-";
+              : "-");
 
           let totalUps = 0;
           if (aw.artWorkBatches && aw.artWorkBatches.length > 0) {
@@ -2229,20 +2235,17 @@ export default function JobCardForm({ id: propId, isReadOnly = false, onClose, s
               ),
               frontCoating: (aw.frontCoating?.length > 0 ? aw.frontCoating : source.frontCoating?.length > 0 ? source.frontCoating : sob.frontCoating?.length > 0 ? sob.frontCoating : sob.printingFrontSide?.coatingIds || sob.printingFrontSide?.coating || []),
               backCoating: (aw.backCoating?.length > 0 ? aw.backCoating : source.backCoating?.length > 0 ? source.backCoating : sob.backCoating?.length > 0 ? sob.backCoating : sob.printingBackSide?.coatingIds || sob.printingBackSide?.coating || []),
-              frontLamination: hasProcessValue(sob.frontLamination)
+              // The card's own copy first (as above), the live SOB only when the card carries none
+              frontLamination: ownLamination(aw, "frontLamination") ?? (hasProcessValue(sob.frontLamination)
                 ? sob.frontLamination
                 : hasProcessValue(source.frontLamination)
                   ? source.frontLamination
-                  : hasProcessValue(aw.frontLamination)
-                    ? aw.frontLamination
-                    : "-",
-              backLamination: hasProcessValue(sob.backLamination)
+                  : "-"),
+              backLamination: ownLamination(aw, "backLamination") ?? (hasProcessValue(sob.backLamination)
                 ? sob.backLamination
                 : hasProcessValue(source.backLamination)
                   ? source.backLamination
-                  : hasProcessValue(aw.backLamination)
-                    ? aw.backLamination
-                    : "-",
+                  : "-"),
               frontUv: aw.frontUv || source.frontUv || sob.frontUv || sob.spotUvFrontSide || "-",
               backUv: aw.backUv || source.backUv || sob.backUv || sob.spotUvBackSide || "-",
               frontFoils: (jsAw?.frontFoils && jsAw.frontFoils !== "-") ? jsAw.frontFoils : (sob.foilsFrontSide && sob.foilsFrontSide !== "-") ? sob.foilsFrontSide : (aw.frontFoils || "-"),
@@ -2508,8 +2511,6 @@ export default function JobCardForm({ id: propId, isReadOnly = false, onClose, s
         const c = await apiClient.get("/coating?status=all&limit=1000");
         const l = await apiClient.get("/lamination?status=all&limit=1000");
         const i = await apiClient.get("/ink-and-chemical?status=all&limit=50000&populate=[]&select=materialName,PANTONENAME,name,unitSymbol,itemCode,status");
-        const p = await apiClient.get("/paper?status=1&limit=500");
-        const u = await apiClient.get("/user?status=1&limit=500");
         if (c.status) {
           const cData = c?.data?.data?.data || c?.data?.data || c?.data || [];
           setCoatings(Array.isArray(cData) ? cData : []);
@@ -2527,14 +2528,6 @@ export default function JobCardForm({ id: propId, isReadOnly = false, onClose, s
             const preserved = (prev || []).filter((item) => !freshMap.has((item?._id || item)?.toString()));
             return [...preserved, ...freshList];
           });
-        }
-        if (p.status) {
-          const pData = p?.data?.data?.data || p?.data?.data || p?.data || [];
-          setPaperItems(Array.isArray(pData) ? pData : []);
-        }
-        if (u.status) {
-          const uData = u?.data?.data?.data || u?.data?.data || u?.data || [];
-          setAllUsers(Array.isArray(uData) ? uData : []);
         }
       } catch (error) {
         console.error("Error loading master data in JobCardGenerateForm:", error);
@@ -2606,31 +2599,6 @@ export default function JobCardForm({ id: propId, isReadOnly = false, onClose, s
     jobCard.printingBackSide?.colors,
     jobCard.printingBackSide?.pantoneInkCodes,
   ]);
-
-  const handleSaveJobCard = async () => {
-    if (!validateJobCard()) return;
-
-    try {
-      const { _id, ...payload } = jobCard; // remove _id on create
-
-      const numericStatus = Number(payload.status);
-      if (isNaN(numericStatus)) payload.status = 1; // default active
-
-      const res = id
-        ? await jobCardService.update(id, payload) // update existing
-        : await jobCardService.create(payload); // create new
-
-      if (res.status) {
-        showSuccess("Success", "Job Card saved successfully");
-        navigate(-1);
-      } else {
-        alert("Failed to save Job Card");
-      }
-    } catch (err) {
-      console.error(err);
-      alert("Something went wrong");
-    }
-  };
 
   const calculateTotals = (batches = []) => {
     if (!Array.isArray(batches) || batches.length === 0) {
@@ -2850,6 +2818,10 @@ export default function JobCardForm({ id: propId, isReadOnly = false, onClose, s
     try {
       const payload = {
         ...jobCard,
+        // Extra Sheet off: no extra sheets (a blank was not sent, so the old wastage stayed)
+        wastage: jobCard.hasExtraSheet === "Yes" ? jobCard.wastage : 0,
+        // The Job Size only when changed here: the paper size shown in an empty one is not the card's
+        jobSize: jobCard.jobSize !== initialJobCard?.jobSize ? jobCard.jobSize : undefined,
         // Backend handles ObjectId normalization automatically
         // Only keep type conversions that are NOT ObjectId related
         productInformation: (jobCard.productInformation || []).map((pi) => ({
@@ -3450,6 +3422,8 @@ export default function JobCardForm({ id: propId, isReadOnly = false, onClose, s
             toggleError={toggleError}
             setToggleError={setToggleError}
             pressField={pressField}
+            // Paper Size, Trim Waste, Quality and Mill are the paper's: shown, not typed (the server keeps none of them)
+            paperFixed
           />
           <Divider borderColor="gray.700" my={6} />
 
@@ -4010,7 +3984,7 @@ export default function JobCardForm({ id: propId, isReadOnly = false, onClose, s
           <JobCardInk jobCardId={id} />
           <JobCardMaterials jobCardId={id} />
           {/* No Product Job Cards and no Material calculation here (owner 2026-11-17: both repeat what the page shows): the
-              material is in "Material for this job", a gang job's product cards on its Gang Job page */}
+              material is in "Material for this job" */}
           {/* Printing Front/Back */}
           <SectionLayout>
             <SimpleGrid spacing={0} w="100%">
@@ -4584,13 +4558,6 @@ export default function JobCardForm({ id: propId, isReadOnly = false, onClose, s
 
           {/* Status Section */}
           <SimpleGrid data-print-hide="true" columns={4} spacing={4} mt={6} mb={4}>
-            {/* Status */}
-            <StatusSelect
-              formData={jobCard}
-              setFormData={setJobCard}
-              errors={errors}
-              isReadOnly={isReadOnly}
-            />
             {id && (
               <CreatedInfoFields
                 createdAt={jobCard.createdAt}

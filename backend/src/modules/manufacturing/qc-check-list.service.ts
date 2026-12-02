@@ -137,11 +137,15 @@ export class QcCheckListService {
       if (seen.has(k)) throw new DomainError(`"${p.parameter}" is on the list twice`, 422);
       seen.add(k);
     }
-    // One final list a category (and one default); one in-process list an operation and category
+    await this.assertNoClash(ctx, id, stage, operation, categoryIds);
+    return { name, stage: stage as 'final' | 'in_process', operation, categoryIds, parameters };
+  }
+
+  /** One final list a category (and one default); one in-process list an operation and category: among the lists in use */
+  private async assertNoClash(ctx: Ctx, id: string | null, stage: string, operation: string | null, categoryIds: string[]) {
     const others = (await this.list(ctx, { stage })).filter((l) => l.id !== id && (stage === 'final' || l.operation === operation));
     const clash = others.find((l) => (categoryIds.length ? l.categoryIds.some((c) => categoryIds.includes(c)) : l.categoryIds.length === 0));
     if (clash) throw new DomainError(`${clash.name} already covers ${categoryIds.length ? 'one of those categories' : 'every category without a list of its own'}${stage === 'in_process' ? ` for ${clash.operationLabel}` : ''}`, 409);
-    return { name, stage: stage as 'final' | 'in_process', operation, categoryIds, parameters };
   }
 
   private async writeParams(ctx: Ctx, listId: string, parameters: Awaited<ReturnType<QcCheckListService['valid']>>['parameters']) {
@@ -169,7 +173,9 @@ export class QcCheckListService {
   }
 
   async setActive(ctx: Ctx, id: string, active: boolean) {
-    await this.get(ctx, id);
+    const l = await this.get(ctx, id);
+    // Put back in use only while no other list in use covers the same categories (else a check would pick either)
+    if (active && !l.active) await this.assertNoClash(ctx, id, l.stage, l.operation, l.categoryIds);
     await ctx.tx.update(qcCheckLists).set({ status: active ? 1 : 0, updatedAt: new Date() }).where(eq(qcCheckLists.id, id));
     return this.get(ctx, id);
   }

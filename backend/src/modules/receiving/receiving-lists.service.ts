@@ -1,6 +1,7 @@
 import { Injectable } from '@nestjs/common';
 import { likeText } from '../../common/like';
 import { and, desc, eq, ilike, or, SQL, sql } from 'drizzle-orm';
+import { qualified } from '../../db/sql-helpers';
 import {
   codesOf, dateRangeOf, flagOf, idsOf, ListFilterQuery, localDayOf, onDates, oneOf, onLocalDays, searchOf, STATUS_ALIASES, StatusAliases, statusesOf, statusWhere,
 } from '../../common/list-filters';
@@ -64,9 +65,9 @@ export class ReceivingListsService {
     const where = and(common, statusOf(query.status));
     const rows = await ctx.tx.select({
       id: g.id, number: documents.number, status, companyId: g.companyId, plantId: g.plantId, plantName: plants.name, poId: g.poId, poNumber: poNo, supplierId: g.supplierId,
-      supplierName: suppliers.name, receiptDate: g.receiptDate, items: sql<number>`(select count(*)::int from grn_lines l where l.grn_id = ${g.id})`,
+      supplierName: suppliers.name, receiptDate: g.receiptDate, items: sql<number>`(select count(*)::int from grn_lines l where l.grn_id = ${qualified(g.id)})`,
       storageLocationId: g.storageLocationId, storageLocationName: storageLocations.name, challanNo: g.challanNo, challanDate: g.challanDate, vehicleNo: g.vehicleNo,
-      sentToQcAt: g.sentToQcAt, returnNumber: sql<string | null>`(select rd.number from purchase_returns pr join documents rd on rd.id = pr.id where pr.grn_id = ${g.id})`,
+      sentToQcAt: g.sentToQcAt, returnNumber: sql<string | null>`(select string_agg(rd.number, ', ' order by rd.number) from purchase_returns pr join documents rd on rd.id = pr.id where pr.grn_id = ${qualified(g.id)})`,
       retestPending: sql<boolean>`${retest}`, createdAt: g.createdAt,
     }).from(g).innerJoin(documents, eq(documents.id, g.id)).innerJoin(suppliers, eq(suppliers.id, g.supplierId)).innerJoin(plants, eq(plants.id, g.plantId))
       .innerJoin(storageLocations, eq(storageLocations.id, g.storageLocationId)).where(where)
@@ -91,9 +92,11 @@ export class ReceivingListsService {
     const q = searchOf(query.q);
     const itemIds = idsOf(query.itemId, 'item');
     const status = documents.status;
-    const poNo = sql<string | null>`(select pd.number from documents pd where pd.id = ${g.poId})`;
+    // Every PO on it, the first first, comma-joined (one GRN may take several POs of the supplier)
+    const poNo = sql<string | null>`(select string_agg(coalesce(pd.number, 'Draft PO'), ', ' order by (pd.id = ${qualified(g.poId)}) desc, pd.number) from documents pd
+      where pd.id = ${qualified(g.poId)} or pd.id in (select pl.po_id from grn_lines gl join po_lines pl on pl.id = gl.po_line_id where gl.grn_id = ${qualified(g.id)}))`;
     // Rejected goods the manager sent back for a retest (Material Review), not yet retested
-    const retest = sql`exists (select 1 from purchase_returns pr join purchase_return_lines prl on prl.return_id = pr.id where pr.grn_id = ${g.id} and prl.retest_stock > 0)`;
+    const retest = sql`exists (select 1 from purchase_returns pr join purchase_return_lines prl on prl.return_id = pr.id where pr.grn_id = ${qualified(g.id)} and prl.retest_stock > 0)`;
     const inQc = flagOf(query.inQc, 'In QC');
     // Ready to post (the Quality Check list's Not posted): the QC recorded, its stock posting waiting for grn_post
     const views = { retest: and(eq(status, 'qc_done'), retest), ready: sql`${status} in ('qc_passed', 'qc_failed')` };
@@ -101,9 +104,12 @@ export class ReceivingListsService {
       inScope(scope, g.companyId, g.plantId),
       inQc === undefined ? undefined : inQc ? sql`${g.sentToQcAt} is not null` : sql`${g.sentToQcAt} is null`,
       oneOf(g.supplierId, idsOf(query.supplierId, 'supplier')),
-      oneOf(g.poId, idsOf(query.poId, 'PO')),
+      (() => {
+        const poIds = idsOf(query.poId, 'PO');
+        return poIds?.length ? sql`(${g.poId} in ${poIds} or exists (select 1 from grn_lines gl join po_lines pl on pl.id = gl.po_line_id where gl.grn_id = ${qualified(g.id)} and pl.po_id in ${poIds}))` : undefined;
+      })(),
       oneOf(g.storageLocationId, idsOf(query.storageLocationId, 'storage location')),
-      itemIds.length ? sql`exists (select 1 from grn_lines l where l.grn_id = ${g.id} and l.item_id in ${itemIds})` : undefined,
+      itemIds.length ? sql`exists (select 1 from grn_lines l where l.grn_id = ${qualified(g.id)} and l.item_id in ${itemIds})` : undefined,
       oneOf(g.plantId, idsOf(query.plantId, 'plant')),
       oneOf(g.companyId, idsOf(query.companyId, 'company')),
       onDates(g.receiptDate, dateRangeOf(query)),
@@ -119,7 +125,7 @@ export class ReceivingListsService {
     const where = and(common, statusOf(query.status));
     const rows = await ctx.tx.select({
       id: pr.id, number: documents.number, status: documents.status, companyId: pr.companyId, plantId: pr.plantId, grnId: pr.grnId, grnNumber: grnNo, poId: pr.poId, poNumber: poNo,
-      supplierId: pr.supplierId, supplierName: suppliers.name, rejected: sql<number>`(select coalesce(sum(l.rejected_stock), 0)::float8 from purchase_return_lines l where l.return_id = ${pr.id})`,
+      supplierId: pr.supplierId, supplierName: suppliers.name, rejected: sql<number>`(select coalesce(sum(l.rejected_stock), 0)::float8 from purchase_return_lines l where l.return_id = ${qualified(pr.id)})`,
       totalAmount: num(sql`${pr.totalAmount}`), decision: pr.decision, promisedDate: pr.promisedDate, debitNoteId: pr.debitNoteId, debitNoteNumber: dnNo, sentAt: pr.sentAt,
       closedAt: pr.closedAt, createdAt: pr.createdAt, createdOn: localDayOf(pr.createdAt, pr.companyId),
     }).from(pr).innerJoin(documents, eq(documents.id, pr.id)).innerJoin(suppliers, eq(suppliers.id, pr.supplierId)).where(where)
@@ -143,16 +149,16 @@ export class ReceivingListsService {
     const pr = purchaseReturns;
     const q = searchOf(query.q);
     const itemIds = idsOf(query.itemId, 'item');
-    const grnNo = sql<string>`(select gd.number from documents gd where gd.id = ${pr.grnId})`;
-    const poNo = sql<string | null>`(select pd.number from documents pd where pd.id = ${pr.poId})`;
-    const dnNo = sql<string | null>`(select dd.number from documents dd where dd.id = ${pr.debitNoteId})`;
+    const grnNo = sql<string>`(select gd.number from documents gd where gd.id = ${qualified(pr.grnId)})`;
+    const poNo = sql<string | null>`(select pd.number from documents pd where pd.id = ${qualified(pr.poId)})`;
+    const dnNo = sql<string | null>`(select dd.number from documents dd where dd.id = ${qualified(pr.debitNoteId)})`;
     const common = and(
       inScope(scope, pr.companyId, pr.plantId),
       oneOf(pr.supplierId, idsOf(query.supplierId, 'supplier')),
       oneOf(pr.grnId, idsOf(query.grnId, 'GRN')),
       oneOf(pr.poId, idsOf(query.poId, 'PO')),
       oneOf(pr.decision, codesOf(query.decision, DECISIONS, 'The decision')),
-      itemIds.length ? sql`exists (select 1 from purchase_return_lines l where l.return_id = ${pr.id} and l.item_id in ${itemIds})` : undefined,
+      itemIds.length ? sql`exists (select 1 from purchase_return_lines l where l.return_id = ${qualified(pr.id)} and l.item_id in ${itemIds})` : undefined,
       oneOf(pr.plantId, idsOf(query.plantId, 'plant')),
       oneOf(pr.companyId, idsOf(query.companyId, 'company')),
       onLocalDays(pr.createdAt, pr.companyId, dateRangeOf(query)),
@@ -190,8 +196,8 @@ export class ReceivingListsService {
   private debitNoteConditions(query: DebitNoteListQuery, scope: DataScope) {
     const dn = debitNotes;
     const q = searchOf(query.q);
-    const returnNo = sql<string>`(select rd.number from documents rd where rd.id = ${dn.returnId})`;
-    const poNo = sql<string | null>`(select pd.number from documents pd where pd.id = ${dn.poId})`;
+    const returnNo = sql<string>`(select rd.number from documents rd where rd.id = ${qualified(dn.returnId)})`;
+    const poNo = sql<string | null>`(select pd.number from documents pd where pd.id = ${qualified(dn.poId)})`;
     const supplierName = sql<string>`coalesce(${dn.supplierSnapshot}->>'name', ${suppliers.name})`;
     const common = and(
       inScope(scope, dn.companyId, dn.plantId),

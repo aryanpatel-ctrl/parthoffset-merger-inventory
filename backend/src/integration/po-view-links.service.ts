@@ -6,7 +6,7 @@ import { DomainError } from '../core/domain-error';
 import { hashOf, isSecret, newSecret } from '../core/links/secrets';
 import { Ctx, DbService } from '../db/db.service';
 import { sharedDocumentLinks, tenants } from '../db/schema';
-import { PAYMENT_TERMS } from '../modules/purchasing/domain/payment-terms';
+import { paymentTermsLabelOf, transportModeLabelOf } from '../modules/purchasing/terms-views';
 import { PO, PoService } from '../modules/purchasing/po.service';
 import { DocumentPdfService, PdfFile } from './pdf/document-pdf.service';
 
@@ -78,7 +78,7 @@ export class PoViewLinkService {
         supplier: { name: theirs.name, gstin: theirs.gstin },
         po: {
           number: po.number, sentAt: po.sentAt, deliveryDate: po.deliveryDate, onHold: po.onHold, status: po.status,
-          paymentTerms: PAYMENT_TERMS.find((t) => t.value === po.paymentTerms)?.label ?? po.paymentTerms, modeOfTransport: po.modeOfTransport,
+          paymentTerms: await paymentTermsLabelOf(ctx, po.paymentTerms), modeOfTransport: await transportModeLabelOf(ctx, po.modeOfTransport),
           lines: po.lines.filter((l) => l.status !== 'cancelled').map((l) => ({ lineNo: l.lineNo, itemName: l.itemName, quantity: l.quantity, uom: l.uom, rate: l.rate, gstPercent: l.gstPercent, taxableAmount: l.taxableAmount, amount: l.amount })),
           taxableAmount: po.taxableAmount, cgstAmount: po.cgstAmount, sgstAmount: po.sgstAmount, igstAmount: po.igstAmount,
           freightCharges: po.freightCharges, packingCharges: po.packingCharges, otherCharges: po.otherCharges, totalAmount: po.totalAmount,
