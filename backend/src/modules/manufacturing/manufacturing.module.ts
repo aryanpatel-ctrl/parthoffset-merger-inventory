@@ -15,6 +15,7 @@ import { OPC, ProductionJobService, REOPEN_CLOSED, SUBMIT_NEEDS_STOCK_COMPLETE }
 import { FG_QC_SKIP_CATEGORIES, OVER_PRODUCTION_PCT, PRD, ProductionReceiptService, REWORK_COST_IN_FG } from './production-receipt.service';
 import { ReworkService } from './rework.service';
 import { ALLOW_OVERTIME, FLOOR_SUPPLY_ON_SUBMIT, MINS_BETWEEN_OPERATIONS, MachinePlanningService, NO_SLOT, NO_SLOT_ACTIONS, PLANNING_DAYS, PLAN_ON_SUBMIT, PRODUCTION_ON_HOLIDAYS, STOP_RELEASES_BOOKINGS, WORKING_DAYS } from './machine-planning.service';
+import { ProductionPriorityService } from './production-priority.service';
 import { MachineScreenService } from './machine-screen.service';
 import { JobHoldsService } from './job-holds.service';
 import { PQC, ProcessQualityService } from './process-quality.service';
@@ -37,8 +38,8 @@ import { ManufacturingReportsService } from './manufacturing-reports.service';
  */
 @Module({
   imports: [MastersModule, ProductionModule, ProcessStepsModule, StockModule],
-  providers: [OperationReadinessService, ProductionPlanService, QcCheckListService, ProcessQualityService, JobHoldsService, ProductionJobService, OperationCardService, ProductionReceiptService, FgQualityService, FinishedGoodsOpeningService, DowntimeService, JobCostService, ManufacturingReportsService, ReworkService, MachinePlanningService, MachineScreenService, JobWorkService, ScrapService, FgStockService, PlanSideService, SubcontractingService],
-  exports: [OperationReadinessService, ProductionPlanService, QcCheckListService, ProcessQualityService, JobHoldsService, ProductionJobService, OperationCardService, ProductionReceiptService, FgQualityService, FinishedGoodsOpeningService, DowntimeService, JobCostService, ManufacturingReportsService, ReworkService, MachinePlanningService, MachineScreenService, JobWorkService, ScrapService, FgStockService, PlanSideService, SubcontractingService],
+  providers: [OperationReadinessService, ProductionPlanService, QcCheckListService, ProcessQualityService, JobHoldsService, ProductionJobService, OperationCardService, ProductionReceiptService, FgQualityService, FinishedGoodsOpeningService, DowntimeService, JobCostService, ManufacturingReportsService, ReworkService, MachinePlanningService, MachineScreenService, ProductionPriorityService, JobWorkService, ScrapService, FgStockService, PlanSideService, SubcontractingService],
+  exports: [OperationReadinessService, ProductionPlanService, QcCheckListService, ProcessQualityService, JobHoldsService, ProductionJobService, OperationCardService, ProductionReceiptService, FgQualityService, FinishedGoodsOpeningService, DowntimeService, JobCostService, ManufacturingReportsService, ReworkService, MachinePlanningService, MachineScreenService, ProductionPriorityService, JobWorkService, ScrapService, FgStockService, PlanSideService, SubcontractingService],
 })
 export class ManufacturingModule implements OnModuleInit {
   constructor(private readonly types: DocumentTypeRegistry, private readonly settings: SettingsService) {}

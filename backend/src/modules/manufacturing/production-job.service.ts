@@ -626,7 +626,12 @@ export class ProductionJobService {
     const tz = company?.timeZone ?? DEFAULT_TIME_ZONE;
     const end = card.plannedEndDate ?? null;
     const late = !!end && !!expectedDeliveryDate && end.getTime() > endOfLocalDay(expectedDeliveryDate, tz).getTime();
+    // Its priority on the floor (owner 2026-12-02), why and who set it last
+    const [p] = await ctx.tx.select({ priority: jobCards.priority, reason: jobCards.priorityReason, at: jobCards.prioritySetAt,
+      by: sql<string | null>`(select coalesce(u.name, u.user_name) from users u where u.id = ${qualified(jobCards.prioritySetBy)})` })
+      .from(jobCards).where(eq(jobCards.id, card.id as string)).limit(1);
     return {
+      priority: p?.priority ?? 'normal', priorityReason: p?.reason ?? null, prioritySetAt: p?.at ?? null, prioritySetBy: p?.by ?? null,
       plannedStartDate: card.plannedStartDate ?? null, plannedEndDate: end, expectedDeliveryDate,
       plannedStartLocal: card.plannedStartDate ? toLocalDateTime(card.plannedStartDate, tz) : null,
       lateWarning: late ? `Planned End Date ${toLocalDateTime(end as Date, tz).replace('T', ' ')} is after the Expected Delivery Date ${expectedDeliveryDate}: the job will be late` : null,
@@ -880,10 +885,12 @@ export class ProductionJobService {
       where o.card_id = ${qualified(jobCards.id)} and o.kind = 'step' and od.status in ('completed', 'work_in_progress'))`;
     const search = and(dated, waitingQc, ready) ?? sql`true`;
     const rows = await ctx.tx.select({ id: jobCards.id, number: documents.number, status: documents.status, sheets: jobCards.sheetQuantity, paperSheets: jobCards.paperSheets, press: jobCards.machineName, createdAt: documents.createdAt,
-      plannedStartDate: jobCards.plannedStartDate, plannedEndDate: jobCards.plannedEndDate })
+      plannedStartDate: jobCards.plannedStartDate, plannedEndDate: jobCards.plannedEndDate, priority: jobCards.priority, priorityReason: jobCards.priorityReason })
       .from(jobCards).innerJoin(documents, eq(documents.id, jobCards.id))
       .where(and(eq(documents.docType, JC), inArray(documents.status, statuses), scope, search))
-      .orderBy(...sortOf(input.sort, { number: documents.number, createdAt: documents.createdAt, status: documents.status, press: jobCards.machineName, plannedStartDate: jobCards.plannedStartDate, plannedEndDate: jobCards.plannedEndDate }, [desc(documents.createdAt), desc(documents.id)]))
+      // Priority sorts by its weight: Urgent, High, Normal, Low (owner 2026-12-02)
+      .orderBy(...sortOf(input.sort, { number: documents.number, createdAt: documents.createdAt, status: documents.status, press: jobCards.machineName, plannedStartDate: jobCards.plannedStartDate, plannedEndDate: jobCards.plannedEndDate,
+        priority: sql`case ${jobCards.priority} when 'urgent' then 0 when 'high' then 1 when 'normal' then 2 else 3 end` }, [desc(documents.createdAt), desc(documents.id)]))
       .limit(limit).offset((page - 1) * limit);
     const [{ total }] = await ctx.tx.select({ total: sql<number>`count(*)::int` }).from(jobCards).innerJoin(documents, eq(documents.id, jobCards.id))
       .where(and(eq(documents.docType, JC), inArray(documents.status, statuses), scope, search));

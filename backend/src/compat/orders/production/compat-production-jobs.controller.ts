@@ -11,6 +11,8 @@ import { JobCostService } from '../../../modules/manufacturing/job-cost.service'
 import { ProductionJobService } from '../../../modules/manufacturing/production-job.service';
 import { ReworkService } from '../../../modules/manufacturing/rework.service';
 import { MachinePlanningService } from '../../../modules/manufacturing/machine-planning.service';
+import { ProductionPriorityService } from '../../../modules/manufacturing/production-priority.service';
+import { PRIORITY_LABEL, priorityOf } from '../../../modules/manufacturing/domain/queue-order';
 import { PRD, ProductionReceiptService } from '../../../modules/manufacturing/production-receipt.service';
 import { platformId } from '../../compat-ids';
 import { documents, jobCards, mrLines, productionReceipts, reasons, salesOrderBookings, ordersReceived } from '../../../db/schema';
@@ -49,7 +51,7 @@ const reasonOf = (b: Body) => (typeof b?.reason === 'string' ? b.reason : null);
  */
 @CompatController('production-jobs')
 export class CompatProductionJobsController {
-  constructor(private readonly db: DbService, private readonly docs: DocumentService, private readonly jobs: ProductionJobService, private readonly receipts: ProductionReceiptService, private readonly costs: JobCostService, private readonly rework: ReworkService, private readonly planning: MachinePlanningService, private readonly profiles: CompanyProfileService, private readonly audit: AuditService) {}
+  constructor(private readonly db: DbService, private readonly docs: DocumentService, private readonly jobs: ProductionJobService, private readonly receipts: ProductionReceiptService, private readonly costs: JobCostService, private readonly rework: ReworkService, private readonly planning: MachinePlanningService, private readonly profiles: CompanyProfileService, private readonly audit: AuditService, private readonly priorities: ProductionPriorityService) {}
 
   /**
    * A job (or a receipt) changed from its page: checked against the version the page loaded (`__v`, its registry row's
@@ -169,6 +171,25 @@ export class CompatProductionJobsController {
   }
 
   /** Stop: { reason } */
+  /**
+   * Its priority (owner 2026-12-02): { priority: urgent | high | normal | low, reason, replan (its machines planned again
+   * with it first), preview (what would change, nothing moves) }
+   */
+  @Post(':id/priority')
+  @HttpCode(200)
+  @RequirePermission(`${CARD}_update`)
+  async priority(@Auth() who: Principal, @Param('id') id: string, @Body() body: Body) {
+    const yes = (v: unknown) => v === true || v === 'true';
+    const out = await runAs(this.db, who, async (ctx) => {
+      const uuid = await ownedDoc(this.docs, ctx, who, id, JOB_CARD, `${CARD}_update`, NOT_FOUND);
+      await ctx.tx.select({ id: jobCards.id }).from(jobCards).where(eq(jobCards.id, uuid)).for('update');
+      const res = await this.priorities.setPriority(ctx, uuid, { priority: body?.priority, reason: body?.reason, replan: yes(body?.replan), preview: yes(body?.preview) });
+      if (!res.preview) await this.docs.touch(ctx, uuid);
+      return res;
+    });
+    return oldOk(out.preview ? `${out.number}: what would change` : `${out.number} is ${PRIORITY_LABEL[priorityOf(out.to)]} now`, mongoIds(out));
+  }
+
   @Post(':id/stop')
   @HttpCode(200)
   @RequirePermission(`${CARD}_update`)

@@ -6,6 +6,7 @@ import { usePermission } from "../../../hooks/usePermission";
 import { formatDate, formatDateTime, formatNumber } from "../../../shared/doc/format.js";
 import { StatusBadge, StatusTabs, registryTabs } from "../components/JobSheetParts";
 import WorkOrderGantt from "../components/WorkOrderGantt";
+import { PriorityBadge } from "../components/PriorityParts";
 
 /**
  * The tabs (owner 2026-11-17: what a Work Order needs, one per status, no status dropdown), in the order of the work;
@@ -63,6 +64,8 @@ export default function ProductionJobs() {
         status="all"
         columns={[
           { name: "Job Card No", value: "number", render: (r) => <Text as="span" fontWeight="semibold" data-testid={`job-${r.number}`}>{r.number}</Text> },
+          // Its priority on the floor (owner 2026-12-02): sorts Urgent, High, Normal, Low
+          { name: "Priority", value: "priority", render: (r) => <PriorityBadge priority={r.priority ?? "normal"} showNormal testId={`job-priority-${r.number}`} /> },
           { name: "Customer", value: "customer", sortValue: null, render: (r) => <Text as="span" noOfLines={1} maxW="14rem">{(r.customers ?? []).join(", ") || "-"}</Text> },
           { name: "Product", value: "product", sortValue: null, render: (r) => <Text as="span" noOfLines={1} maxW="16rem">{(r.products ?? []).join(", ") || "-"}</Text> },
           { name: "Pieces", value: "pieces", sortValue: null, render: (r) => formatNumber(r.pieces) },

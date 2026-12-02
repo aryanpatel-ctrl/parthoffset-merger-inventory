@@ -9,6 +9,8 @@ import LoadProblem from "../../../shared/doc/LoadProblem";
 import { ErpCard, ErpPageHead, IndicatorPill } from "../../../shared/erp";
 import { usePermission } from "../../../hooks/usePermission";
 import PlantFloorBoard, { CardLegend } from "./PlantFloorBoard";
+import { ReasonDialog } from "../../../shared/doc";
+import { useCustomToast } from "../../../hooks/useCustomToast";
 
 // ERPNext's Workstation statuses on its Plant Floor: set by hand (Problem, Maintenance, Setup) or from its cards
 // (Production while one runs, Idle while one is paused, Off otherwise; Problem while it is down)
@@ -48,6 +50,19 @@ export default function MachineScreens() {
   const [withWork, setWithWork] = useState(() => saved(WORK_KEY, "1") === "1");
   const [search, setSearch] = useState("");
   const chooseView = (v) => { setView(v); keep(VIEW_KEY, v); };
+  // A card dropped (owner 2026-12-02): asked why, then its machine's queue saved or the card moved; refused in the dialog
+  const [arranging, setArranging] = useState(null);
+  const { showSuccess } = useCustomToast();
+  const arrange = async (reason) => {
+    const a = arranging;
+    const res = a.order
+      ? await apiClient.post(`/machine-screen/${idOf(a.to)}/queue`, { order: a.order, moved: a.card.opcId, reason })
+      : await apiClient.post(`/machine-screen/cards/${a.card.opcId}/move`, { machineId: idOf(a.to), before: a.before, reason });
+    const note = res?.data?.note;
+    showSuccess(a.order ? "Queue saved" : `Moved to ${a.to.name}`, note || (a.order ? `${a.card.number} is at its new place on ${a.to.name}` : `${a.card.number} (${a.card.jobNumber}) is on ${a.to.name} now, booked again with its job`));
+    setArranging(null);
+    list.refetch();
+  };
   const chooseWithWork = (v) => { setWithWork(v); keep(WORK_KEY, v ? "1" : "0"); };
   const list = useQuery({ queryKey: ["shop-floor-machines"], queryFn: async () => (await apiClient.get("/machine-screen/floor"))?.data ?? { machines: [] }, refetchInterval: 30_000 });
   const machines = list.data?.machines ?? [];
@@ -75,6 +90,18 @@ export default function MachineScreens() {
     <Box bg="bg.subtle" minH="100%" data-testid="machine-screens">
       <Helmet><title>Plant Floor | Parthoffset</title></Helmet>
       <ErpPageHead title="Plant Floor" subtitle={list.data ? `${ORDER.filter((k) => counts[k]).map((k) => `${counts[k]} ${STATE[k][0]}`).join(" · ")} · ${waitingAll} ${waitingAll === 1 ? "card waits" : "cards wait"}` : "Each machine: what it runs now and what is next"} />
+      <ReasonDialog
+        isOpen={!!arranging}
+        title={arranging ? (arranging.order ? `Move ${arranging.card.number} in ${arranging.to.name}'s queue?` : `Move ${arranging.card.number} to ${arranging.to.name}?`) : ""}
+        prompt={arranging ? (arranging.order
+          ? `${arranging.card.jobNumber} · ${arranging.card.operation}: it goes to place ${arranging.order.indexOf(arranging.card.opcId) + 1} of ${arranging.order.length}. The operator takes the top card first.`
+          : `${arranging.card.jobNumber} · ${arranging.card.operation} leaves ${arranging.from?.name ?? "its machine"}; its job's steps not started are booked again.`) : ""}
+        placeholder="Why (for example: the client called, same plates on this press)"
+        minLength={5}
+        confirmLabel={arranging?.order ? "Save the queue" : "Move it"}
+        onConfirm={arrange}
+        onClose={() => setArranging(null)}
+      />
       <Box px={{ base: 3, md: 5 }} py={4}>
         {list.isError && !machines.length && <LoadProblem what="the machines" error={list.error} onRetry={list.refetch} />}
         {list.isLoading && <Skeleton h="200px" />}
@@ -125,7 +152,7 @@ export default function MachineScreens() {
         )}
         {view === "board" && machines.length > 0 && shown.length > 0 && (
           boardMachines.length
-            ? <PlantFloorBoard machines={boardMachines} onOpenCard={openCard} onOpenMachine={(m) => navigate(`/admin/manufacturing/machines/${idOf(m)}`)} />
+            ? <PlantFloorBoard machines={boardMachines} onOpenCard={openCard} onOpenMachine={(m) => navigate(`/admin/manufacturing/machines/${idOf(m)}`)} onArrange={mayRun ? setArranging : undefined} />
             : <Text color="fg.subtle" py={6} textAlign="center">{words.length ? `No card on these machines matches "${search}"` : "No machine has work now: untick Only machines with work to see them all"}</Text>
         )}
         {machines.length > 0 && shown.length === 0 && <Text color="fg.subtle">No machine is like that now.</Text>}
