@@ -55,6 +55,7 @@ import { ManufacturingReportsService } from '../src/modules/manufacturing/manufa
 import { ReworkService } from '../src/modules/manufacturing/rework.service';
 import { ProcessQualityService } from '../src/modules/manufacturing/process-quality.service';
 import { QcCheckListService } from '../src/modules/manufacturing/qc-check-list.service';
+import { ProductionPriorityService } from '../src/modules/manufacturing/production-priority.service';
 import { ALLOW_OVERTIME, MINS_BETWEEN_OPERATIONS, MachinePlanningService, NO_SLOT, PLANNING_DAYS, PLAN_ON_SUBMIT, PRODUCTION_ON_HOLIDAYS } from '../src/modules/manufacturing/machine-planning.service';
 import { MachineScreenService } from '../src/modules/manufacturing/machine-screen.service';
 import { JobWorkService } from '../src/modules/manufacturing/job-work.service';
@@ -3850,6 +3851,72 @@ describe('Submit to Production (manufacturing F2: ERPNext\'s Work Order submit, 
     expect(board.holidays.map((h) => [h.day, h.name])).toEqual([['2026-11-26', 'Gurpurab']]);
     expect(board.windows.some((w) => w.from.startsWith('2026-11-26'))).toBe(false);
     expect(local(new Date())).toEqual(expect.any(String));
+  });
+
+  test('Priority (owner 2026-12-02): Make urgent shows what moves before anything moves, then books the job first and the others after; the press\'s queue follows; the planner\'s drag within the rules; a card moved to another press', async () => {
+    await shiftsAt();
+    const prio = app.get(ProductionPriorityService);
+    const first = await runningJob(100);
+    const second = await runningJob(100);
+    for (const j of [first, second]) {
+      await setStatus(j.card.id, 'not_started');
+      await owner.query(`update documents set status = 'open' where id in (select id from operation_cards where card_id = $1)`, [j.card.id]);
+      // Booked from now: both compete for the press
+      await inT((ctx) => planning().planJob(ctx, j.card.id));
+    }
+    const printingOf = async (id: string) => (await inT((ctx) => jobs().job(ctx, id))).operations.find((o) => o.operation === 'printing') as { id: string; number: string; machineId: string; plannedStart: Date; plannedEnd: Date };
+    const p1 = await printingOf(first.card.id);
+    const p2 = await printingOf(second.card.id);
+    expect(new Date(p2.plannedStart).getTime()).toBeGreaterThanOrEqual(new Date(p1.plannedEnd).getTime());
+
+    // Refused in words
+    expect(await refusal(inT((ctx) => prio.setPriority(ctx, second.card.id, { priority: 'asap', reason: 'client asked it today' })))).toBe('The priority is one of: Urgent, High, Normal, Low');
+    expect(await refusal(inT((ctx) => prio.setPriority(ctx, second.card.id, { priority: 'urgent', reason: 'now' })))).toBe(`Say why ${second.card.number}'s priority changes (at least 5 characters)`);
+
+    // The preview: the second first, the first pushed back; nothing moved
+    const preview = await inT((ctx) => prio.setPriority(ctx, second.card.id, { priority: 'urgent', reason: 'client asked it today', replan: true, preview: true }));
+    expect([preview.preview, preview.from, preview.to, preview.replanned]).toEqual([true, 'normal', 'urgent', true]);
+    expect(preview.jobs.map((j) => j.id).sort()).toEqual([first.card.id, second.card.id].sort());
+    expect((preview.jobs.find((j) => j.id === first.card.id) as { movedMinutes: number }).movedMinutes).toBeGreaterThan(0);
+    expect(preview.jobs.find((j) => j.id === second.card.id)?.isThis).toBe(true);
+    expect((await owner.query('select priority from job_cards where id = $1', [second.card.id])).rows[0].priority).toBe('normal');
+    expect(new Date((await printingOf(second.card.id)).plannedStart).getTime()).toBe(new Date(p2.plannedStart).getTime());
+
+    // Made urgent: its printing before the first's on the press; the reason in its change log; its page says it
+    const done = await inT((ctx) => prio.setPriority(ctx, second.card.id, { priority: 'urgent', reason: 'client asked it today', replan: true }));
+    expect(done.preview).toBe(false);
+    const q1 = await printingOf(first.card.id);
+    const q2 = await printingOf(second.card.id);
+    expect(new Date(q2.plannedStart).getTime()).toBeLessThan(new Date(q1.plannedStart).getTime());
+    expect((await owner.query(`select reason, changes from change_log where doc_id = $1 and reason = 'client asked it today'`, [second.card.id])).rows[0].changes)
+      .toEqual(expect.arrayContaining([{ field: 'Priority', from: 'Normal', to: 'Urgent' }]));
+    expect(await inT((ctx) => jobs().job(ctx, second.card.id))).toMatchObject({ priority: 'urgent', priorityReason: 'client asked it today' });
+
+    // The press's queue: the urgent first; the planner can't put the normal before it
+    const queue = await inT((ctx) => prio.queueOf(ctx, q1.machineId));
+    expect(queue.map((c) => c.id).indexOf(q2.id)).toBeLessThan(queue.map((c) => c.id).indexOf(q1.id));
+    const swapped = queue.map((c) => c.id);
+    swapped.splice(swapped.indexOf(q1.id), 1);
+    swapped.splice(swapped.indexOf(q2.id), 0, q1.id);
+    expect(await refusal(inT((ctx) => prio.reorderQueue(ctx, q1.machineId, { order: swapped, moved: q1.id, reason: 'operator prefers it' }))))
+      .toMatch(new RegExp(`is Normal: it can't go before ${q2.number} .*which is Urgent`));
+    // Both normal again: the planner's order holds, its reason kept on the card
+    await inT((ctx) => prio.setPriority(ctx, second.card.id, { priority: 'normal', reason: 'the client can wait after all' }));
+    const now = await inT((ctx) => prio.queueOf(ctx, q1.machineId));
+    const order = now.map((c) => c.id);
+    order.splice(order.indexOf(q1.id), 1);
+    order.splice(order.indexOf(q2.id), 0, q1.id);
+    const moved = await inT((ctx) => prio.reorderQueue(ctx, q1.machineId, { order, moved: q1.id, reason: 'same plates on the press' }));
+    expect(moved.queue.map((c) => c.id).indexOf(q1.id)).toBeLessThan(moved.queue.map((c) => c.id).indexOf(q2.id));
+    expect((await owner.query('select queue_note from operation_cards where id = $1', [q1.id])).rows[0].queue_note).toBe('same plates on the press');
+
+    // Moved to another press that prints: booked there; a machine that doesn't print refused
+    const other = await inT((ctx) => app.get(MachinesService).create(ctx, { name: 'Komori LS 40', machineType: 'Printing', operationKinds: ['printing'] } as never));
+    const cutter = await inT((ctx) => app.get(MachinesService).create(ctx, { name: 'Polar 92', machineType: 'Cutting', operationKinds: ['sheeting'] } as never));
+    expect(await refusal(inT((ctx) => prio.moveToMachine(ctx, q2.id, { machineId: cutter.id, reason: 'press is busy' })))).toBe('Polar 92 does not do Printing (its Processes It Does, on the Machine master)');
+    const away = await inT((ctx) => prio.moveToMachine(ctx, q2.id, { machineId: other.id, reason: 'press is busy' }));
+    expect(away.machineName).toBe('Komori LS 40');
+    expect((await printingOf(second.card.id)).machineId).toBe(other.id);
   });
 
   test('F12: two jobs booked at the same moment never take the same free time on a machine (audit JOBCARD-PLANNING-10)', async () => {

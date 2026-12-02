@@ -372,6 +372,53 @@ export class MachinePlanningService {
     return { booked, skipped };
   }
 
+  /** A job's steps not started taken off their machines' bookings (their Scheduled Time too); the job's dates follow */
+  async unbookOpen(ctx: Ctx, cardId: string) {
+    const open = (await this.stepCardsOf(ctx, cardId)).filter((c) => c.status === 'open' && c.op.plannedStart);
+    for (const c of open) {
+      await ctx.tx.update(operationCards).set({ plannedStart: null, plannedEnd: null, bookedBy: null, bookedAt: null, bookingNote: null }).where(eq(operationCards.id, c.op.id));
+      await this.writeSlots(ctx, c.op.id, []);
+    }
+    return open.length;
+  }
+
+  /**
+   * A job booked first on its machines (owner 2026-12-02: "the urgent client's job first"): the other jobs with a step not
+   * started booked on a machine this job's steps not started may use give those bookings up (every step of theirs not
+   * started, so their chain stays in order); this job is booked from now; then they are booked again, the higher
+   * priority first, then the earlier delivery date, then the one that started first before. Steps running or started
+   * keep their time. Each job's Planned End Date before and after is returned (the planner sees what moves)
+   */
+  async replanFirst(ctx: Ctx, cardId: string, order: (jobs: { id: string; startedAt: number | null }[]) => Promise<string[]>) {
+    const cards = await this.stepCardsOf(ctx, cardId);
+    const open = cards.filter((c) => c.status === 'open');
+    if (!open.length) return { planned: false as const, why: 'none of its steps is still to start', jobs: [] as string[], before: new Map<string, Date | null>() };
+    const plantId = open[0].op.plantId;
+    const machineIds = new Set<string>();
+    for (const c of open) {
+      if (c.op.outside) continue;
+      if (c.op.machineTypeId) for (const m of await this.machinesOfType(ctx, plantId, c.op.machineTypeId, c.op.operation)) machineIds.add(m.id);
+      else if (c.op.machineId) machineIds.add(c.op.machineId);
+    }
+    const others = machineIds.size ? (await ctx.tx.execute<{ card_id: string; started: Date | null }>(sql`
+      select o.card_id, min(o.planned_start) as started from operation_cards o
+        join documents d on d.id = o.id
+        join documents jd on jd.id = o.card_id
+        join job_card_submissions js on js.id = o.submission_id and js.withdrawn_at is null
+      where o.kind = 'step' and d.status = 'open' and o.planned_start is not null and o.planned_end >= now()
+        and o.machine_id in ${[...machineIds]} and o.card_id <> ${cardId} and jd.status in ('not_started', 'in_process')
+      group by o.card_id`)).rows : [];
+    const jobs = [cardId, ...others.map((r) => r.card_id)];
+    const before = new Map((await ctx.tx.select({ id: jobCards.id, end: jobCards.plannedEndDate }).from(jobCards).where(inArray(jobCards.id, jobs))).map((j) => [j.id, j.end]));
+    await this.lockMachines(ctx, [...machineIds]);
+    for (const j of jobs) await this.unbookOpen(ctx, j);
+    // This job from now, then the others in the order asked (priority, delivery date, their start before)
+    await this.planJob(ctx, cardId, { base: Date.now() });
+    const rest = await order(others.map((r) => ({ id: r.card_id, startedAt: r.started ? new Date(r.started).getTime() : null })));
+    for (const j of rest) await this.planJob(ctx, j);
+    return { planned: true as const, why: null, jobs, before };
+  }
+
   /**
    * The job's Planned End Date with capacity planning off (ERPNext: arithmetic, ignoring hours and holidays, BUG-7): each
    * step after the one it takes from plus the Time Between Operations, in its machine's working time, nothing booked

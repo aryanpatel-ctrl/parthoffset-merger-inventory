@@ -237,6 +237,12 @@ export const jobCards = pgTable('job_cards', {
   // the latest end of its booked steps (worked out without booking when capacity planning is off)
   plannedStartDate: timestamp('planned_start_date', { withTimezone: true }),
   plannedEndDate: timestamp('planned_end_date', { withTimezone: true }),
+  // 0277 (owner 2026-12-02): the job's priority on the floor (urgent, high, normal, low), why and who set it last; every
+  // machine's queue puts its cards by it, then by the delivery date
+  priority: text('priority').notNull().default('normal'),
+  priorityReason: text('priority_reason'),
+  prioritySetBy: uuid('priority_set_by'),
+  prioritySetAt: timestamp('priority_set_at', { withTimezone: true }),
   cancelReason: text('cancel_reason'),
   createdBy: uuid('created_by'),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
@@ -247,6 +253,7 @@ export const jobCards = pgTable('job_cards', {
   index('job_cards_sheet').on(t.tenantId, t.sheetId),
   check('job_cards_quantities', sql`${t.sheetQuantity} > 0 and ${t.wastage} >= 0 and ${t.paperCut} > 0 and ${t.paperSheets} > 0`),
   check('job_cards_planned_dates', sql`${t.plannedEndDate} is null or ${t.plannedStartDate} is null or ${t.plannedEndDate} >= ${t.plannedStartDate}`),
+  check('job_cards_priority', sql`${t.priority} in ('urgent', 'high', 'normal', 'low') and (${t.priorityReason} is null or length(${t.priorityReason}) <= 500)`),
   foreignKey({ name: 'job_cards_doc_fk', columns: [t.tenantId, t.id], foreignColumns: [documents.tenantId, documents.id] }),
   foreignKey({ name: 'job_cards_plant_fk', columns: [t.tenantId, t.plantId], foreignColumns: [plants.tenantId, plants.id] }),
   foreignKey({ name: 'job_cards_sheet_fk', columns: [t.tenantId, t.sheetId], foreignColumns: [jobSheets.tenantId, jobSheets.id] }),

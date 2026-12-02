@@ -1,4 +1,5 @@
 import { Injectable } from '@nestjs/common';
+import { endOfLocalDay } from '../../common/local-dates';
 import { and, asc, desc, eq, inArray, isNull, ne, sql } from 'drizzle-orm';
 import { qualified } from '../../db/sql-helpers';
 import { DomainError } from '../../core/domain-error';
@@ -8,6 +9,8 @@ import { OperationTypesService } from '../masters/operation-types.service';
 import { typeNameSql } from '../masters/machines.service';
 import { DowntimeService } from './downtime.service';
 import { EntryInput, LIVE_CARD, OperationCardService } from './operation-card.service';
+import { JobCardService } from '../production/job-card.service';
+import { queueOrder } from './domain/queue-order';
 
 const words = (s: string) => s.replace(/_/g, ' ');
 const minutesBetween = (a: Date, b: Date) => Math.max(0, (b.getTime() - a.getTime()) / 60000);
@@ -20,7 +23,7 @@ const minutesBetween = (a: Date, b: Date) => Math.max(0, (b.getTime() - a.getTim
  */
 @Injectable()
 export class MachineScreenService {
-  constructor(private readonly opcs: OperationCardService, private readonly opTypes: OperationTypesService, private readonly downtime: DowntimeService) {}
+  constructor(private readonly opcs: OperationCardService, private readonly opTypes: OperationTypesService, private readonly downtime: DowntimeService, private readonly jobCards: JobCardService) {}
 
   private async card(ctx: Ctx, opcId: string) {
     const [c] = await ctx.tx.select({ op: operationCards, number: documents.number, status: documents.status, machineName: machines.name, jobStatus: sql<string>`(select status from documents jd where jd.id = ${qualified(operationCards.cardId)})`, jobNumber: sql<string>`(select number from documents jd where jd.id = ${qualified(operationCards.cardId)})` })
@@ -133,7 +136,7 @@ export class MachineScreenService {
     if (!m) throw new DomainError('Machine not found', 404);
     const [down] = await ctx.tx.select({ id: downtimeEntries.id, number: documents.number, reason: reasons.label, from: downtimeEntries.fromAt }).from(downtimeEntries).innerJoin(documents, eq(documents.id, downtimeEntries.id))
       .innerJoin(reasons, eq(reasons.id, downtimeEntries.reasonId)).where(and(eq(downtimeEntries.machineId, machineId), eq(documents.status, 'running'))).limit(1);
-    const cards = await ctx.tx.select({ op: operationCards, number: documents.number, status: documents.status, jobNumber: sql<string>`(select number from documents jd where jd.id = ${qualified(operationCards.cardId)})`, jobStatus: sql<string>`(select status from documents jd where jd.id = ${qualified(operationCards.cardId)})` })
+    const cards = await ctx.tx.select({ op: operationCards, number: documents.number, status: documents.status, createdAt: documents.createdAt, jobNumber: sql<string>`(select number from documents jd where jd.id = ${qualified(operationCards.cardId)})`, jobStatus: sql<string>`(select status from documents jd where jd.id = ${qualified(operationCards.cardId)})`, priority: sql<string>`(select priority from job_cards j where j.id = ${qualified(operationCards.cardId)})` })
       .from(operationCards).innerJoin(documents, eq(documents.id, operationCards.id))
       .where(and(eq(operationCards.machineId, machineId), inArray(documents.status, LIVE_CARD),
         sql`exists (select 1 from job_card_submissions s where s.id = ${qualified(operationCards.submissionId)} and s.withdrawn_at is null)`,
@@ -149,10 +152,15 @@ export class MachineScreenService {
         id: c.op.id, number: c.number, status: c.status, kind: c.op.kind, jobId: c.op.cardId, jobNumber: c.jobNumber, jobStatus: c.jobStatus,
         operation: kinds.label(c.op.operation), unitIn: c.op.unitIn, plannedIn: Number(c.op.plannedIn), good: facts.good, available: facts.available,
         plannedStart: c.op.plannedStart, plannedEnd: c.op.plannedEnd, timer: t,
+        seq: c.op.seq, priority: c.priority ?? 'normal', rank: c.op.queueRank, createdAt: c.createdAt, queueNote: c.op.queueNote,
       });
     }
-    const running = queue.find((q) => q.timer.running) ?? null;
-    return { machine: m, down: down ?? null, running, queue: queue.filter((q) => q !== running), now: new Date() };
+    // In the queue's order (owner 2026-12-02): running, then the job's priority, the planner's place, started, delivery date
+    const due = await this.jobCards.deliveryOf(ctx, [...new Set(queue.map((q) => q.jobId))]);
+    const ordered = queueOrder(queue.map((q) => ({ ...q, running: !!q.timer.running, started: q.status !== 'open', due: due.get(q.jobId) ?? null })));
+
+    const running = ordered.find((q) => q.timer.running) ?? null;
+    return { machine: m, down: down ?? null, running, queue: ordered.filter((q) => q !== running), now: new Date() };
   }
 
   /** The Plant Floor (ERPNext: Plant Floor): each active machine of the plants, down, running, paused or idle, and what is on it and next */
@@ -177,6 +185,8 @@ export class MachineScreenService {
       .orderBy(asc(operationCards.plannedStart));
     // Its queue (owner 2026-11-17: the shop floor by machine): the live cards put on it, the booked ones first in their order
     const queued = await ctx.tx.select({ id: operationCards.id, machineId: operationCards.machineId, number: documents.number, status: documents.status, operation: operationCards.operation, from: operationCards.plannedStart,
+      seq: operationCards.seq, rank: operationCards.queueRank, queueNote: operationCards.queueNote, queueMovedAt: operationCards.queueMovedAt, createdAt: documents.createdAt,
+      priority: sql<string>`(select priority from job_cards j where j.id = ${qualified(operationCards.cardId)})`,
       jobId: operationCards.cardId, jobNumber: sql<string>`(select number from documents jd where jd.id = ${qualified(operationCards.cardId)})` })
       .from(operationCards).innerJoin(documents, eq(documents.id, operationCards.id))
       .where(and(inArray(operationCards.machineId, ids), inArray(documents.status, LIVE_CARD)))
@@ -189,6 +199,14 @@ export class MachineScreenService {
       cardId: jobCardRows.cardId, sobId: jobCardRows.sobId, productName: jobCardRows.productName, clientName: jobCardRows.clientName,
       sobNumber: sql<string>`(select number from documents sd where sd.id = ${qualified(jobCardRows.sobId)})`,
     }).from(jobCardRows).where(inArray(jobCardRows.cardId, jobIds)) : [];
+    // Each job's delivery date and whether its Planned End Date passes it (the cards say Due and Late)
+    const dueOf = await this.jobCards.deliveryOf(ctx, jobIds);
+    const jobEnds = jobIds.length ? await ctx.tx.execute<{ id: string; end: Date | null; tz: string }>(sql`
+      select j.id, j.planned_end_date as end, c.time_zone as tz from job_cards j join plants p on p.id = j.plant_id join companies c on c.id = p.company_id where j.id in ${jobIds}`) : { rows: [] };
+    const lateOf = new Map(jobEnds.rows.map((j) => {
+      const due = dueOf.get(j.id);
+      return [j.id, !!j.end && !!due && new Date(j.end).getTime() > endOfLocalDay(due, j.tz).getTime()];
+    }));
     const now = new Date();
     const cardOf = (x: (typeof queued)[number], r?: (typeof running)[number]) => {
       const row = lanes.get(x.jobId)?.find((l) => l.id === x.id);
@@ -201,12 +219,17 @@ export class MachineScreenService {
         product: own ? own.productName : names.length === 1 ? names[0] : names.length ? `${names.length} products` : null,
         sobNumber: own?.sobNumber ?? (products.length === 1 ? products[0].sobNumber : null),
         forSheet: !row?.sobId,
-        operation: row?.label ?? kinds.label(x.operation), seq: row?.seq ?? null,
+        operation: row?.label ?? kinds.label(x.operation), seq: row?.seq ?? x.seq,
         state: r ? 'running' : row?.state ?? (x.status === 'on_hold' ? 'on_hold' : x.status === 'work_in_progress' ? 'started' : 'waiting'),
         reason: row?.reason ?? null,
         given: row?.given ?? 0, plannedOut: row?.plannedOut ?? null, unitOut: row?.unitOut ?? null,
         operator: r?.operator ?? row?.operatorName ?? null, from: x.from,
         runningSince: r?.startedAt ?? null, runningMinutes: r ? Math.round(minutesBetween(r.startedAt, now)) : null,
+        // Its job's priority and delivery date (owner 2026-12-02); the planner's place and why, when it was moved
+        priority: x.priority ?? 'normal', due: dueOf.get(x.jobId) ?? null, late: lateOf.get(x.jobId) ?? false,
+        rank: x.rank, movedNote: x.queueNote, movedAt: x.queueMovedAt,
+        // For the queue's order
+        id: x.id, running: !!r, started: x.status !== 'open', plannedStart: x.from, createdAt: x.createdAt,
       };
     };
     return {
@@ -230,10 +253,10 @@ export class MachineScreenService {
           waiting: q.length,
           queue: q.slice(0, 3).map((x) => ({ opcId: x.id, number: x.number, status: x.status, jobId: x.jobId, jobNumber: x.jobNumber, operation: kinds.label(x.operation), from: x.from })),
           // Every live card on it for the board: the one running first, then the queue in its order
-          cards: [
+          cards: queueOrder([
             ...(r ? queued.filter((x) => x.id === r.opcId).map((x) => cardOf(x, r)) : []),
             ...q.map((x) => cardOf(x)),
-          ],
+          ]),
         };
       }),
     };

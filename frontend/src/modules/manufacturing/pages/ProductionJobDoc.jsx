@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { useLocation, useNavigate, useParams } from "react-router-dom";
 import { Helmet } from "react-helmet";
-import { Box, Flex, FormControl, FormLabel, Grid, Select, Text } from "@chakra-ui/react";
+import { Box, Button, Flex, FormControl, FormLabel, Grid, Select, Text } from "@chakra-ui/react";
 import apiClient from "../../../api/client";
 import { usePermission } from "../../../hooks/usePermission";
 import { useCustomToast } from "../../../hooks/useCustomToast";
@@ -14,6 +14,7 @@ import { ErpCard, ErpFields, ErpGrid, ErpHeadline, ErpPageHead, ErpSection, ErpS
 import { metaOf, useDocTrail } from "../../order/components/DocTrail";
 import CloseJobDialog, { ClosureFigures } from "../components/CloseJobDialog";
 import FieldsDialog from "../components/FieldsDialog";
+import { PriorityBadge, PriorityDialog } from "../components/PriorityParts";
 import StatusFlowStepper from "../../inventory/components/StatusFlowStepper";
 import useInventoryEnums from "../../inventory/hooks/useInventoryEnums";
 
@@ -113,6 +114,7 @@ export default function ProductionJobDoc() {
   const { showError, showSuccess, showWarning } = useCustomToast();
   // With its receipt state (owner 2026-12-02): Send to Production Receipt once every process is complete, or its open draft
   const { doc: job, extra, error: failed, reload } = useFlowDoc(`/production-jobs/${id}`, { also: [`/production-jobs/${id}/receipt-state`] });
+  const [priorityOpen, setPriorityOpen] = useState(false);
   const receiptState = extra?.[0] ?? null;
   const { trail } = useDocTrail(id);
   const { busy, act } = useDocAction();
@@ -302,7 +304,7 @@ export default function ProductionJobDoc() {
       <Helmet><title>{`${job.number} | Parthoffset`}</title></Helmet>
       <ErpPageHead
         title={job.number}
-        indicator={<span data-testid="job-status"><IndicatorPill type="job" doc={job} /></span>}
+        indicator={<Flex gap={2} align="center"><span data-testid="job-status"><IndicatorPill type="job" doc={job} /></span><PriorityBadge priority={job.priority} size="xs" testId="job-priority-badge" /></Flex>}
         subtitle={[job.customers.join(", "), productNames].filter(Boolean).join(" · ")}
         primary={editing ? primary : receiveButton ?? (mayReturnDone ? { label: "Return Components", onClick: () => setAsking("leftovers"), isLoading: busy } : undefined)}
         secondary={!editing && mayEdit ? [{ label: "Edit", onClick: () => navigate(`/admin/manufacturing/jobs/edit/${id}`) }] : []}
@@ -345,7 +347,21 @@ export default function ProductionJobDoc() {
           <ErpSection title="Time">
             <ErpFields columns={[
               [{ label: "Planned Start Date", value: dt(job.plannedStartDate) }, { label: "Planned End Date", value: dt(job.plannedEndDate) }],
-              [{ label: "Expected Delivery Date", value: job.expectedDeliveryDate ? formatDate(job.expectedDeliveryDate) : "-" }],
+              [
+                { label: "Expected Delivery Date", value: job.expectedDeliveryDate ? formatDate(job.expectedDeliveryDate) : "-" },
+                // Its priority on the floor (owner 2026-12-02): every machine's queue puts its cards by it
+                { label: "Priority", value: (
+                  <Box data-testid="job-priority">
+                    <Flex align="center" gap={2} wrap="wrap">
+                      <PriorityBadge priority={job.priority} showNormal size="xs" />
+                      {hasPermission("jobcardgenerate_update") && !["completed", "closed", "cancelled"].includes(job.status) && (
+                        <Button size="xs" variant="outline" onClick={() => setPriorityOpen(true)} data-testid="job-priority-change">Change priority</Button>
+                      )}
+                    </Flex>
+                    {job.priorityReason && <Text mt={1} fontSize="xs" color="fg.subtle">{`${job.priorityReason}${job.prioritySetBy ? ` · ${job.prioritySetBy}` : ""}${job.prioritySetAt ? `, ${formatDateTime(job.prioritySetAt)}` : ""}`}</Text>}
+                  </Box>
+                ) },
+              ],
             ]} />
           </ErpSection>
           <ErpSection title="Progress">
@@ -459,6 +475,7 @@ export default function ProductionJobDoc() {
           </Box>
         )}
       </ReasonDialog>
+      <PriorityDialog job={{ id, number: job.number, priority: job.priority, status: job.status }} isOpen={priorityOpen} onClose={() => setPriorityOpen(false)} onDone={() => reload()} />
     </Box>
   );
 }

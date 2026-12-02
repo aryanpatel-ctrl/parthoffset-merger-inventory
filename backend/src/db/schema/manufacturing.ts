@@ -106,6 +106,12 @@ export const operationCards = pgTable('operation_cards', {
   // step is not booked (no free slot within the planning days, no workstation, no minutes), none once booked
   machineTypeId: uuid('machine_type_id'),
   bookingNote: text('booking_note'),
+  // 0277 (owner 2026-12-02): its place in its machine's queue as the planner put it (dragged on the Plant Floor), among
+  // the cards of its priority; who moved it, when and why. None: the queue's own order (delivery date, then booking)
+  queueRank: integer('queue_rank'),
+  queueMovedBy: uuid('queue_moved_by'),
+  queueMovedAt: timestamp('queue_moved_at', { withTimezone: true }),
+  queueNote: text('queue_note'),
   // Production Planning's choices, frozen (owner 2026-11-19): the operator planned for it and the tools picked
   plannedOperatorId: uuid('planned_operator_id'),
   toolIds: uuid('tool_ids').array().notNull().default(sql`'{}'::uuid[]`),
@@ -113,6 +119,7 @@ export const operationCards = pgTable('operation_cards', {
 }, (t) => [
   unique('operation_cards_tenant_id').on(t.tenantId, t.id),
   check('operation_cards_kind', sql`${t.kind} in ('step', 'corrective', 'rework')`),
+  check('operation_cards_queue', sql`(${t.queueRank} is null or ${t.queueRank} >= 0) and (${t.queueNote} is null or length(${t.queueNote}) <= 500)`),
   check('operation_cards_booking', sql`(${t.plannedStart} is null) = (${t.plannedEnd} is null) and (${t.plannedEnd} is null or ${t.plannedEnd} >= ${t.plannedStart})`),
   index('operation_cards_booked').on(t.tenantId, t.machineId, t.plannedStart).where(sql`${t.plannedStart} is not null`),
   uniqueIndex('operation_cards_seq').on(t.submissionId, t.seq),

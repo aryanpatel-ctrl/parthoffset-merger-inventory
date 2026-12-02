@@ -932,6 +932,11 @@ export class JobCardService {
     return deliveryDates(ctx, ids);
   }
 
+  /** Its priority on the floor (owner 2026-12-02; manufacturing's ProductionPriorityService checks and logs it): who set it and why */
+  async setPriority(ctx: Ctx, id: string, input: { priority: string; reason: string }) {
+    await ctx.tx.update(jobCards).set({ priority: input.priority, priorityReason: input.reason, prioritySetBy: ctx.userId, prioritySetAt: new Date(), updatedAt: new Date() }).where(eq(jobCards.id, id));
+  }
+
   /** Its plan changed (manufacturing's steps): a screen holding the older plan is told to reload */
   async planChanged(ctx: Ctx, id: string) {
     await ctx.tx.update(jobCards).set({ updatedAt: new Date() }).where(eq(jobCards.id, id));
