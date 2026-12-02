@@ -241,8 +241,9 @@ test("an Operation Card takes an entry from its page: the step's good, its statu
   await expect(page).toHaveURL(/\/admin\/manufacturing\/operation-cards\/(edit\/)?[0-9a-f]{24}/);
   await expect(page.getByTestId("opc-status")).toHaveText("Open", { timeout: 30_000 });
   await expect(page.getByTestId("opc-headline")).toContainText("Ready for 400 more");
-  // Its own status bar (owner 2026-11-17): Open, then In progress, Completed
-  await expect(page.getByTestId("opc-steps")).toHaveAttribute("data-step", "1");
+  // No step bar (owner 2026-12-02): its four figures say where it stands
+  await expect(page.getByTestId("opc-steps")).toHaveCount(0);
+  await expect(page.getByTestId("opc-available")).toContainText("400");
 
   // New entry: more than it may take is held; 380 good is saved
   await page.getByRole("button", { name: "New entry" }).click();
@@ -261,7 +262,7 @@ test("an Operation Card takes an entry from its page: the step's good, its statu
   await entry.getByRole("button", { name: "Save entry" }).click();
   await expect(page.getByTestId("opc-status")).toHaveText("Work in progress", { timeout: 30_000 });
   await expect(page.getByTestId("opc-headline")).toContainText("Ready for 20 more");
-  await expect(page.getByTestId("opc-steps")).toHaveAttribute("data-step", "2");
+  await expect(page.getByTestId("opc-available")).toContainText("20");
   await page.getByRole("tab", { name: /Entries/ }).click();
   await expect(page.getByTestId("entry-1")).toContainText("380");
   // Its Activity: the entry in the card's timeline (Phase 1: one timeline on every document)
@@ -716,11 +717,10 @@ test("Shop Floor (owner 2026-11-21): the jobs on the floor with their progress a
   await page.goto("/admin/manufacturing/shop-floor");
   await page.getByPlaceholder("Search").first().fill(job.jobCardNo);
   await expect(floorRow(page, job).getByTestId("job-now-at")).toHaveText("Printing (front): started", { timeout: 30_000 });
-  // Its job, from the card's Job link: its downtime on the right; the guillotine now open
+  // Its job's operations, from the card's right panel (Its operations): its downtime on the right; the guillotine now open
   await page.goto(`/admin/manufacturing/operation-cards/${printing._id}`);
   await page.getByTestId("opc-console").waitFor();
-  await page.getByRole("tab", { name: "Details" }).click();
-  await page.getByRole("link", { name: job.jobCardNo }).first().click();
+  await page.getByTestId("opc-connections").getByRole("link", { name: /Its operations/ }).click();
   await expect(page).toHaveURL(new RegExp(`/manufacturing/shop-floor/${job.id}$`), { timeout: 30_000 });
   await expect(page.getByTestId("floor-job-connections")).toContainText(stop.number);
   const next = page.getByTestId("job-operations").locator("tbody tr").nth(1);
@@ -849,9 +849,9 @@ test("QC check lists: an in-process list made on its page; the printing card's c
   await expect(check.getByTestId("reading-1")).toContainText("Fail");
   await check.getByLabel("Note", { exact: true }).fill("cyan heavy: ink key 4 cut");
   await check.getByRole("button", { name: "Save as rejected" }).click();
-  await expect(page.getByTestId("opc-sidebar-quality")).toContainText("Rejected", { timeout: 30_000 });
+  await expect(page.getByTestId("opc-connections-in-process-checks")).toContainText("Rejected", { timeout: 30_000 });
   // Its own page: the readings, cancelled with a reason
-  await page.getByTestId("opc-sidebar-quality").getByRole("link").first().click();
+  await page.getByTestId("opc-connections-in-process-checks").getByRole("link").first().click();
   await expect(page.getByTestId("pqc-status")).toHaveText("Rejected", { timeout: 30_000 });
   await expect(page.getByTestId("pqc-readings")).toContainText("1.7");
   // View reads only: Edit has Status ▾ Cancel…

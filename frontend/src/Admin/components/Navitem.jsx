@@ -16,7 +16,7 @@ import { BiSolidChevronDown, BiSolidChevronUp } from "react-icons/bi";
 import { useTheme } from "../context/ThemeContext";
 import { useNavPending } from "../navigation/NavigationPending";
 import { bestActiveLink, flattenLinks, isPathActive, joinLink } from "../navigation/pathMatch";
-import { prefetchRoute, routeForLink } from "../routesRegistry";
+import { matchRoute, prefetchRoute, routeForLink } from "../routesRegistry";
 import { recallListSearch } from "../layouts/listQuery";
 import NavBadge from "../navigation/NavBadge";
 
@@ -28,6 +28,22 @@ const useActivePath = () => {
   const { pathname } = useLocation();
   const { pendingPath } = useNavPending();
   return pendingPath || pathname;
+};
+
+/**
+ * A page not in the sidebar itself (an Operation Card, an In-process Check) belongs where its route's parent is (owner
+ * 2026-12-02: an Operation Card keeps Manufacturing › Shop Floor open): its parent's page, that one's parent, up to three
+ */
+const parentPaths = (path) => {
+  const out = [];
+  let at = path;
+  for (let i = 0; i < 3; i += 1) {
+    const parent = matchRoute(at)?.route?.parent;
+    if (!parent) break;
+    at = `/admin${parent}`;
+    out.push(at);
+  }
+  return out;
 };
 
 const PREFETCH_DELAY_MS = 100;
@@ -170,7 +186,9 @@ function Navitem({
 
   // Group: the child link that matches the current page best (longest match wins)
   const childLinks = isGroup ? flattenLinks(subComponents, link) : null;
-  const activeChild = isGroup ? bestActiveLink(childLinks, activePath) : null;
+  // The page itself first; else the page its route belongs to (its parent, then that one's)
+  const parents = parentPaths(activePath);
+  const activeChild = isGroup ? (bestActiveLink(childLinks, activePath) ?? parents.map((p) => bestActiveLink(childLinks, p)).find(Boolean) ?? null) : null;
   const containsCurrentPage = !!activeChild;
   const [internalIsOpen, setInternalIsOpen] = useState(containsCurrentPage);
   const isControlled = controlledIsOpen !== undefined && typeof onToggle === "function";
@@ -195,7 +213,7 @@ function Navitem({
     containedRef.current = containsCurrentPage;
   }, [containsCurrentPage, setIsOpen]);
 
-  const isActiveNavItem = !isGroup && !!link && isPathActive(activePath, link);
+  const isActiveNavItem = !isGroup && !!link && (isPathActive(activePath, link) || parents.some((p) => isPathActive(p, link)));
 
   // Small screens: the drawer closes after picking a page
   const onNavigate = useCallback(() => {

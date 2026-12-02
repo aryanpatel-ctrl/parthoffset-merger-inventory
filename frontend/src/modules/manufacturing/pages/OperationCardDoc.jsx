@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { Link as RouterLink, useNavigate, useParams } from "react-router-dom";
 import { Helmet } from "react-helmet";
-import { Box, Button, Flex, HStack, Link, Text } from "@chakra-ui/react";
+import { Box, Button, Flex, Grid, HStack, Link, Text } from "@chakra-ui/react";
 import apiClient from "../../../api/client";
 import { usePermission } from "../../../hooks/usePermission";
 import { useCustomToast } from "../../../hooks/useCustomToast";
@@ -12,7 +12,6 @@ import DocNotFound from "../../../shared/doc/DocNotFound";
 import { useDocAction, useFlowDoc } from "../../../shared/doc/useFlowDoc";
 import { formatDate, formatNumber } from "../../../shared/doc/format.js";
 import { ErpCard, ErpFields, ErpGrid, ErpHeadline, ErpPageHead, ErpSection, ErpSidebar, IndicatorPill } from "../../../shared/erp";
-import { metaOf, useDocTrail } from "../../order/components/DocTrail";
 import EntryDialog from "../components/EntryDialog";
 import FieldsDialog from "../components/FieldsDialog";
 import StartDialog from "../components/StartDialog";
@@ -21,7 +20,7 @@ import ProcessQcDialog from "../components/ProcessQcDialog";
 import DocTimeline from "../../../shared/doc/DocTimeline";
 import { useConfirm } from "../../../shared/doc/useConfirm";
 import { ChallanDialog } from "../components/JobWorkDialogs";
-import { DocSteps, useEditing } from "../components/JobSheetParts";
+import { useEditing } from "../components/JobSheetParts";
 
 /** A date and time, short: 16 Nov, 08:00 */
 const when = (at) => new Date(at).toLocaleString("en-IN", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit", hour12: false });
@@ -44,11 +43,19 @@ const minutesOf = (r) => (r.makeReadyMinutes || r.runningMinutes ? formatNumber(
 const idOf = (x) => x._id ?? x.id;
 const words = (s) => String(s ?? "").replace(/_/g, " ");
 /** A plain link to another document's page */
+/** One of the card's four figures: its label small, its value large, a line under it */
+const Figure = ({ label, value, sub, tone, testId, children }) => (
+  <Box p={3} borderRadius="lg" bg="gray.50" border="1px solid" borderColor="gray.100" data-testid={testId}>
+    <Text fontSize="11px" color="gray.500" textTransform="uppercase" letterSpacing="0.04em" noOfLines={1}>{label}</Text>
+    <Text mt={1} fontSize="xl" fontWeight="700" lineHeight="1.2" color={tone ?? "fg.heading"} sx={{ fontVariantNumeric: "tabular-nums" }}>{value}</Text>
+    {sub && <Text mt="2px" fontSize="11px" color="gray.500" noOfLines={2}>{sub}</Text>}
+    {children}
+  </Box>
+);
 const Go = ({ to, children }) => <Link as={RouterLink} to={to} color="fg.link">{children}</Link>;
 /** Plain links, one after another */
 const Links = ({ items }) => (items.length ? <Flex wrap="wrap" columnGap={3} rowGap={1}>{items.map((i) => <Go key={i.key} to={i.to}>{i.label}</Go>)}</Flex> : null);
 /** Its own steps (owner 2026-11-17): Open, In progress (on hold drawn red), Completed; a cancelled card Open, Cancelled */
-const STEP_OF = { open: 1, work_in_progress: 2, on_hold: 2, completed: 3, cancelled: 2 };
 
 /**
  * An Operation Card (backend/docs/manufacturing-erp-flow.md F4; ERPNext: the Job Card form): one step of a job in
@@ -66,7 +73,6 @@ export default function OperationCardDoc() {
   // Its Subcontracting Orders read with it (owner 2026-12-02: an outside step's next step is on its order)
   const { doc: card, extra, error: failed, reload } = useFlowDoc(`/operation-cards/${id}`, { also: [`/subcontracting-order/of-step/${id}`] });
   const orders = extra?.[0] ?? [];
-  const { trail } = useDocTrail(id);
   const { busy, act } = useDocAction();
   const [confirm, confirmDialog] = useConfirm();
   const [entering, setEntering] = useState(false);
@@ -209,46 +215,13 @@ export default function OperationCardDoc() {
       // Owner 2026-11-19: a step not started yet starts on its own material and tools
       : qc.source?.holds && t.available <= 0 ? { color: "orange", text: qc.source.state === "rejected" ? `Waiting: Quality Inspection of ${qc.source.label} is rejected; it goes on once a new check is accepted.` : `Waiting for the quality check of ${qc.source.label}: what it gave comes here once the check is accepted.` }
       : card.readiness && !card.readiness.ready ? { color: "orange", text: `Can't start yet. Waiting for: ${card.readiness.waiting.join("; ")}.` }
-        : { color: t.available > 0 ? "blue" : "yellow", text: t.available > 0 ? `Ready for ${formatNumber(t.available)} more ${card.unitIn}: ${card.source.label.toLowerCase()} gave ${formatNumber(card.source.given)}, ${formatNumber(t.taken)} taken so far.` : `Waiting: ${card.source.label.toLowerCase()} gave ${formatNumber(card.source.given)}, all of it taken. Enter more once it gives more.` };
+        : { color: t.available > 0 ? "blue" : "yellow", text: t.available > 0 ? `Ready for ${formatNumber(t.available)} more ${card.unitIn}: ${card.source.label.toLowerCase()} gave ${formatNumber(card.source.given)}, ${formatNumber(t.taken)} taken so far.`
+          // Owner 2026-12-02: the step before is finished and all it gave is taken: nothing more comes, finish this one
+          : (card.source._id ?? card.source.id) && card.source.complete && t.taken > 0 ? `Everything ${card.source.label.toLowerCase()} gave (${formatNumber(card.source.given)}) is taken: make the last entry Final (New entry, tick Final) to finish this step.`
+            : `Waiting: ${card.source.label.toLowerCase()} gave ${formatNumber(card.source.given)}, all of it taken. Enter more once it gives more.` };
 
-  // Its own steps and each one's story (owner 2026-11-17)
-  const current = STEP_OF[card.status] ?? 1;
-  const cancelled = card.status === "cancelled";
-  const steps = cancelled ? [{ step: 1, label: "Open", status: "open" }, { step: 2, label: "Cancelled", status: "cancelled" }] : [
-    { step: 1, label: "Open", status: "open" },
-    { step: 2, label: card.status === "on_hold" ? "On hold" : "In progress", status: card.status === "on_hold" ? "on_hold" : "work_in_progress" },
-    { step: 3, label: "Completed", status: "completed" },
-  ];
-  const made = metaOf(trail, { by: null, at: null })[0];
-  // Its cancelling, from its history: who, when, why
-  const cancelledHow = cancelled ? [...(trail?.history ?? [])].reverse().find((h) => (h.changes ?? []).some((c) => c.field === "status" && c.to === "cancelled")) ?? null : null;
   const sourceId = card.source._id ?? card.source.id;
-  const finalRow = [...live].reverse().find((r) => r.final);
   const wasted = t.waste + t.notAccounted;
-  const stepInfo = {
-    1: (
-      <Box data-testid="opc-step-open" fontSize="sm" color="fg.muted">
-        <Text>Made from its job <Go to={`/admin/manufacturing/jobs/${jobId}`}>{card.job.number}</Go>{made?.at ? `, ${made.text.replace(/^Made/, "made")} · ${formatDate(made.at)}` : ""}.</Text>
-        <Text mt={1}>{`For ${formatNumber(card.plannedIn)} ${card.unitIn}, ${formatNumber(card.allowance)} waste allowed. ${card.source.label} gave ${formatNumber(card.source.given)}; ${formatNumber(t.taken)} taken, ${formatNumber(t.available)} it may take now.`}</Text>
-      </Box>
-    ),
-    2: cancelled ? (
-      <Box data-testid="opc-step-cancelled" fontSize="sm" color="fg.muted">
-        <Text>{`Cancelled${cancelledHow?.by ? ` by ${cancelledHow.by}` : ""}${cancelledHow?.at ? ` · ${formatDate(cancelledHow.at)}` : ""}${cancelledHow?.reason ? `: ${cancelledHow.reason}` : "."} It takes no entry.`}</Text>
-      </Box>
-    ) : (
-      <Box data-testid="opc-step-progress" fontSize="sm" color="fg.muted">
-        <Text>{live.length ? `${live.length} ${live.length === 1 ? "entry" : "entries"} so far: ${formatNumber(t.good)} good, ${formatNumber(wasted)} waste${card.time?.minutes ? `, ${formatNumber(card.time.minutes)} minutes` : ""}.` : "No entry yet."}</Text>
-        {t.overWaste && <Text mt={1} color="indicator.red.fg">{`Over its waste allowance of ${formatNumber(card.allowance)}.`}</Text>}
-        {card.status === "on_hold" && <Text mt={1}>{`On hold: its run on the machine is paused at ${clock(seconds)}.`}</Text>}
-      </Box>
-    ),
-    3: (
-      <Box data-testid="opc-step-completed" fontSize="sm" color="fg.muted">
-        <Text>{`Completed${card.time?.completedAt ? ` ${when(card.time.completedAt)}` : ""}${finalRow?.by ? ` by ${finalRow.by}` : ""}${finalRow ? ` (its final entry, ${finalRow.rowNo})` : ""}: ${formatNumber(t.good)} good, ${formatNumber(wasted)} waste.`}</Text>
-      </Box>
-    ),
-  };
 
   // What was made from it, as plain links (its checks, corrective cards, job work, downtime)
   const stops = card.downtime ?? [];
@@ -267,45 +240,78 @@ export default function OperationCardDoc() {
   const consoleState = downNow ? ["Machine down", "red"] : timer.running ? ["Running", "orange"] : paused ? ["On hold", "blue"]
     : qc.state === "pending" ? ["Waiting for QC", "yellow"] : qc.state === "rejected" ? ["QC rejected", "red"]
       : card.status === "completed" ? ["Completed", "green"]
-        : !jobRunning || (card.readiness && !card.readiness.ready) || (qc.source?.holds && t.available <= 0) ? ["Waiting", "gray"] : ["Ready to start", "blue"];
+        : !jobRunning || (card.readiness && !card.readiness.ready) || t.available <= 0 ? ["Waiting", "gray"] : ["Ready to start", "blue"];
   const startWhy = !jobRunning ? jobWhy
     : qc.source?.holds && t.available <= 0 ? `Can't start yet: Quality Inspection of ${qc.source.state === "rejected" ? `${qc.source.label} is rejected` : `it quality Inspection of ${qc.source.label} is not submitted`}.`
-      : card.readiness && !card.readiness.ready ? `Can't start yet. Waiting for: ${card.readiness.waiting.join("; ")}.` : "";
-  const machineConsole = consoled && (
-    <ErpCard mb={4} p={{ base: 3, md: 5 }} testId="opc-console">
-      <Flex justify="space-between" align={{ base: "stretch", md: "center" }} direction={{ base: "column", md: "row" }} gap={3}>
-        <Box>
-          <Text fontSize="xs" fontWeight="semibold" color="fg.subtle" textTransform="uppercase">Machine console</Text>
-          <HStack mt={1} spacing={3} wrap="wrap">
-            <Text fontSize="lg" fontWeight="semibold" color="fg.heading">{card.machineName ?? "Its machine"}</Text>
-            <span data-testid="opc-console-state"><IndicatorPill label={consoleState[0]} color={consoleState[1]} /></span>
+      : card.readiness && !card.readiness.ready ? `Can't start yet. Waiting for: ${card.readiness.waiting.join("; ")}.`
+        : t.available <= 0 ? `Nothing to run now: ${card.source.label.toLowerCase()} gave ${formatNumber(card.source.given)}, all of it taken.` : "";
+  const planned = Number(card.plannedOut) || 0;
+  const gaveOut = Number(t.given ?? t.good) || 0;
+  const donePct = planned > 0 ? Math.min(100, Math.round((gaveOut / planned) * 100)) : 0;
+  const plannedMinutes = card.setupMinutes || card.runMinutes ? Math.round((card.setupMinutes ?? 0) + (card.runMinutes ?? 0)) : null;
+  const who = timer.operator || card.plannedOperatorName;
+  const booked = card.plannedStart ? `Booked ${when(card.plannedStart)} – ${when(card.plannedEnd)}` : "Not booked on its machine";
+  // The one overview (owner 2026-12-02: no step bar, nothing said twice): its machine, state and timer; who runs it and
+  // when it is booked; what to do next, once; the buttons its state allows; its four figures
+  const overview = (
+    <ErpCard mb={4} p={0} testId={consoled ? "opc-console" : "opc-overview"}>
+      <Box px={{ base: 3, md: 5 }} pt={{ base: 3, md: 4 }} pb={3}>
+        <Flex justify="space-between" align={{ base: "flex-start", md: "center" }} direction={{ base: "column", md: "row" }} gap={3}>
+          <Box minW={0}>
+            <HStack spacing={2.5} wrap="wrap">
+              <Text fontSize="lg" fontWeight="700" color="fg.heading" noOfLines={1}>
+                {consoled ? card.machineName ?? "Its machine" : card.outside ? `Outside: ${card.machineName ?? "its job worker"}` : card.label}
+              </Text>
+              <span data-testid="opc-console-state"><IndicatorPill label={consoleState[0]} color={consoleState[1]} /></span>
+            </HStack>
+            <Text mt={1} fontSize="sm" color="fg.muted">
+              {who ? `Operator: ${who} · ` : consoled && liveCard ? "Operator chosen at Start · " : ""}<Text as="span" data-testid="opc-booked">{booked}</Text>
+            </Text>
+          </Box>
+          {consoled && liveCard && (
+            <Box textAlign={{ md: "right" }}>
+              <Box data-testid="opc-timer">
+                <Text fontFamily="mono" fontSize="3xl" fontWeight="700" lineHeight="1" color={timer.running ? "orange.500" : "gray.400"} data-testid="opc-console-timer" sx={{ fontVariantNumeric: "tabular-nums" }}>{clock(seconds)}</Text>
+              </Box>
+              <Text mt={1} fontSize="11px" color="gray.500">{timer.running ? "running" : paused ? "paused" : "not started"}</Text>
+            </Box>
+          )}
+        </Flex>
+        <Box mt={3}><ErpHeadline color={headline.color} testId="opc-headline">{headline.text}</ErpHeadline></Box>
+        {downNow && <Box mt={2}><ErpHeadline color="red" testId="opc-console-down">{`Down since ${when(downNow.fromAt ?? downNow.from)}: ${downNow.reason}${downNow.note ? ` (${downNow.note})` : ""}, ${downNow.number}. ${downNow.opcId === id ? "Resume ends it." : "End it on its page once the machine runs again."}`}</ErpHeadline></Box>}
+        {qc.required && (
+          <Text mt={2} fontSize="sm" color={qc.state === "rejected" ? "indicator.red.fg" : qc.state === "pending" ? "indicator.orange.fg" : "fg.muted"} data-testid="opc-console-qc">
+            {qc.state === "accepted" ? "In-process check: accepted. What it gives goes on to the next step."
+              : qc.state === "rejected" ? "In-process check: rejected. Rework it with a Corrective card, then press Quality check again."
+                : qc.state === "pending" ? "In-process check: required. Press Quality check: the next step starts once it is accepted."
+                  : "In-process check required: it is asked after its first entry."}
+          </Text>
+        )}
+        {consoled && mayChange && (liveCard || qcOpen) && (
+          <HStack mt={3} spacing={2} wrap="wrap" data-testid="opc-console-buttons">
+            {qcOpen && <Button size="sm" colorScheme="orange" onClick={() => setAsking("quality")} isDisabled={busy}>Quality check</Button>}
+            {qc.state === "rejected" && kind === "step" && jobRunning && <Button size="sm" variant="outline" onClick={() => setAsking("corrective")} isDisabled={busy}>Corrective card</Button>}
+            {/* Nothing to take now (all the step before gave is taken): no Start; the message says what to do */}
+            {liveCard && !timer.running && !paused && t.available > 0 && <Button size="sm" colorScheme="blue" onClick={() => (startWhy ? notReady(startWhy) : setAsking("start"))} isDisabled={busy}>Start</Button>}
+            {timer.running && <Button size="sm" variant="outline" onClick={() => setAsking("pause")} isDisabled={busy}>Pause</Button>}
+            {paused && <Button size="sm" colorScheme="blue" onClick={() => (jobRunning ? setAsking("start") : notReady())} isDisabled={busy}>Resume</Button>}
+            {(timer.running || paused) && <Button size="sm" colorScheme="green" onClick={() => setCompleting(true)} isDisabled={busy}>Complete</Button>}
+            {liveCard && <Button size="sm" variant="ghost" colorScheme="red" onClick={() => navigate(`/admin/manufacturing/downtime/new?opcId=${id}`)}>Report downtime</Button>}
           </HStack>
-          <Text fontSize="sm" color="fg.muted" mt={1}>{`Operator: ${timer.operator || card.plannedOperatorName || "chosen at Start"} · ${formatNumber(t.good)} ${card.unitIn} good, gave ${formatNumber(t.given ?? t.good)} of ${formatNumber(card.plannedOut)} ${card.unitOut}${t.available > 0 && liveCard ? ` · ${formatNumber(t.available)} ${card.unitIn} may be taken now` : ""}`}</Text>
-        </Box>
-        <Text fontFamily="mono" fontSize="3xl" fontWeight="semibold" color={timer.running ? "indicator.orange.fg" : "fg.subtle"} data-testid="opc-console-timer">{clock(seconds)}</Text>
-      </Flex>
-      {downNow && <Box mt={3}><ErpHeadline color="red" testId="opc-console-down">{`Down since ${when(downNow.fromAt ?? downNow.from)}: ${downNow.reason}${downNow.note ? ` (${downNow.note})` : ""}, ${downNow.number}. ${downNow.opcId === id ? "Resume ends it." : "End it on its page once the machine runs again."}`}</ErpHeadline></Box>}
-      {qc.required && (
-        <Text mt={3} fontSize="sm" color={qc.state === "rejected" ? "indicator.red.fg" : qc.state === "pending" ? "indicator.orange.fg" : "fg.muted"} data-testid="opc-console-qc">
-          {qc.state === "accepted" ? "In-process check: accepted. What it gives goes on to the next step."
-            : qc.state === "rejected" ? "In-process check: rejected. Rework it with a Corrective card, then press Quality check again."
-              : qc.state === "pending" ? "In-process check: required. Press Quality check: the next step starts once it is accepted."
-                : "In-process check required: it is asked after its first entry."}
-        </Text>
-      )}
-      {mayChange && (liveCard || qcOpen) && (
-        <HStack mt={4} spacing={2} wrap="wrap" data-testid="opc-console-buttons">
-          {qcOpen && <Button size="sm" colorScheme="orange" onClick={() => setAsking("quality")} isDisabled={busy}>Quality check</Button>}
-          {qc.state === "rejected" && kind === "step" && jobRunning && <Button size="sm" variant="outline" onClick={() => setAsking("corrective")} isDisabled={busy}>Corrective card</Button>}
-          {liveCard && !timer.running && !paused && <Button size="sm" colorScheme="blue" onClick={() => (startWhy ? notReady(startWhy) : setAsking("start"))} isDisabled={busy}>Start</Button>}
-          {timer.running && <Button size="sm" variant="outline" onClick={() => setAsking("pause")} isDisabled={busy}>Pause</Button>}
-          {paused && <Button size="sm" colorScheme="blue" onClick={() => (jobRunning ? setAsking("start") : notReady())} isDisabled={busy}>Resume</Button>}
-          {(timer.running || paused) && <Button size="sm" colorScheme="green" onClick={() => setCompleting(true)} isDisabled={busy}>Complete</Button>}
-          {liveCard && <Button size="sm" variant="outline" colorScheme="red" onClick={() => navigate(`/admin/manufacturing/downtime/new?opcId=${id}`)}>Report downtime</Button>}
-        </HStack>
-      )}
+        )}
+      </Box>
+      <Grid templateColumns={{ base: "1fr 1fr", md: "repeat(4, 1fr)" }} gap={3} px={{ base: 3, md: 5 }} pb={{ base: 3, md: 5 }} data-testid="opc-figures">
+        <Figure label={`Gave (${String(card.unitOut ?? "").toLowerCase()})`} value={formatNumber(gaveOut)} sub={`of ${formatNumber(planned)} planned · ${donePct}%`}>
+          <Box mt={2} h="5px" bg="gray.200" borderRadius="full" overflow="hidden"><Box h="100%" w={`${donePct}%`} bg={card.status === "completed" ? "green.400" : "blue.400"} borderRadius="full" /></Box>
+        </Figure>
+        <Figure label="Waste" value={formatNumber(wasted)} sub={`${formatNumber(card.allowance)} allowed`} tone={t.overWaste ? "red.600" : undefined} />
+        <Figure label={`May take now (${String(card.unitIn ?? "").toLowerCase()})`} value={liveCard ? formatNumber(t.available) : "-"} testId="opc-available"
+          sub={`${card.source.label}: gave ${formatNumber(card.source.given)}, ${formatNumber(t.taken)} taken`} />
+        <Figure label="Time" value={`${formatNumber(card.time?.minutes ?? 0)} min`} testId="opc-total-time"
+          sub={[plannedMinutes ? `${formatNumber(plannedMinutes)} min planned` : null, card.time?.startedAt ? `from ${when(card.time.startedAt)}` : null].filter(Boolean).join(" · ") || "Not started"} />
+      </Grid>
       {stops.length > 0 && (
-        <Box mt={4}>
+        <Box px={{ base: 3, md: 5 }} pb={5}>
           <Text fontSize="sm" fontWeight="semibold" color="fg.heading" mb={2}>Its downtime</Text>
           <ErpGrid testId="opc-console-downtime" rows={stops} rowKey={idOf} onRowClick={(d) => navigate(`/admin/manufacturing/downtime/${idOf(d)}`)} columns={[
             { key: "number", label: "Entry", render: (d) => <Text as="span" fontWeight="medium">{d.number}</Text> },
@@ -319,38 +325,31 @@ export default function OperationCardDoc() {
     </ErpCard>
   );
 
+  const slots = card.scheduledTimeLogs ?? [];
   const details = (
     <Box>
-      <ErpSection title="Operation">
+      {/* What the top does not say (owner 2026-12-02: nothing twice): the plan's figures */}
+      <ErpSection title="Plan">
         <ErpFields columns={[
           [
-            { label: "Operation", value: card.label },
-            { label: "Job", value: <Go to={`/admin/manufacturing/shop-floor/${jobId}`}>{card.job.number}</Go> },
-            { label: "Product (SOB)", value: card.sobNumber },
-            { label: "Workstation", value: card.machineName || (card.outside ? "Outside" : "") },
-            { label: "Booked", value: card.plannedStart ? `${when(card.plannedStart)} – ${when(card.plannedEnd)}` : "Not booked", testId: "opc-booked" },
-            { label: "Actual start", value: card.time?.startedAt ? when(card.time.startedAt) : "Not started" },
-            { label: "Actual end", value: card.time?.completedAt ? when(card.time.completedAt) : "" },
+            { label: "Product (SOB)", value: card.sobNumber || "The whole sheet" },
+            { label: `For quantity (${card.unitIn})`, value: formatNumber(card.plannedIn) },
+            { label: `Gives (${card.unitOut})`, value: formatNumber(card.plannedOut) },
           ],
           [
-            { label: `For quantity (${card.unitIn})`, value: formatNumber(card.plannedIn) },
             { label: "Waste allowed", value: formatNumber(card.allowance) },
-            { label: `Gives (${card.unitOut})`, value: formatNumber(card.plannedOut) },
-            { label: "Planned minutes", value: card.setupMinutes || card.runMinutes ? formatNumber(Math.round((card.setupMinutes ?? 0) + (card.runMinutes ?? 0))) : "" },
-            { label: "Total time (minutes)", value: formatNumber(card.time?.minutes ?? 0), testId: "opc-total-time" },
+            { label: "Planned minutes", value: plannedMinutes ? formatNumber(plannedMinutes) : "-" },
+            { label: card.time?.completedAt ? "Completed" : "Started", value: card.time?.completedAt ? when(card.time.completedAt) : card.time?.startedAt ? when(card.time.startedAt) : "Not started" },
           ],
         ]} />
       </ErpSection>
-      {/* ERPNext's Job Card › Scheduled Time: its booking, one row per working slot (breaks and nights left out) */}
-      <ErpSection title="Scheduled Time" testId="opc-scheduled">
-        <ErpFields columns={[
-          [{ label: "Expected Start Date", value: card.plannedStart ? when(card.plannedStart) : "-" }, { label: "Expected Time Required (In Mins)", value: formatNumber(card.timeRequired ?? 0) }],
-          [{ label: "Expected End Date", value: card.plannedEnd ? when(card.plannedEnd) : "-" }],
-        ]} />
-        {!card.plannedStart && card.bookingNote && <Text mt={2} fontSize="sm" color="indicator.orange.fg" data-testid="opc-booking-note">{`Not booked: ${card.bookingNote}`}</Text>}
-        {(card.scheduledTimeLogs ?? []).length > 0 && (
-          <Box mt={3}>
-            <ErpGrid testId="opc-scheduled-logs" rows={card.scheduledTimeLogs} rowKey={(r, i) => `${r.fromTime}-${i}`} columns={[
+      {/* ERPNext's Job Card › Scheduled Time: only when it adds to the line at the top (its booking split over working
+          slots, or why it is not booked) */}
+      <ErpSection title="Scheduled Time" testId="opc-scheduled" hidden={!(slots.length > 1 || (!card.plannedStart && card.bookingNote))}>
+        {!card.plannedStart && card.bookingNote && <Text fontSize="sm" color="indicator.orange.fg" data-testid="opc-booking-note">{`Not booked: ${card.bookingNote}`}</Text>}
+        {slots.length > 1 && (
+          <Box>
+            <ErpGrid testId="opc-scheduled-logs" rows={slots} rowKey={(r, i) => `${r.fromTime}-${i}`} columns={[
               { key: "fromTime", label: "From Time", render: (r) => when(r.fromTime) },
               { key: "toTime", label: "To Time", render: (r) => when(r.toTime) },
               { key: "timeInMins", label: "Time (In Mins)", isNumeric: true, render: (r) => formatNumber(r.timeInMins) },
@@ -367,15 +366,6 @@ export default function OperationCardDoc() {
           { key: "completedTime", label: "Completed Time (min)", isNumeric: true, render: (r) => formatNumber(r.completedTime) },
           { key: "completedQty", label: "Completed Qty", isNumeric: true, render: (r) => formatNumber(r.completedQty) },
         ]} />
-      </ErpSection>
-      <ErpSection title="Its source">
-        <ErpFields columns={[
-          [{ label: "Takes from", value: sourceId ? <Go to={`/admin/manufacturing/operation-cards/${sourceId}`}>{card.source.label}</Go> : card.source.label }, { label: "It gave", value: formatNumber(card.source.given) }],
-          [{ label: "Taken so far", value: formatNumber(t.taken) }, { label: "May take now", value: formatNumber(t.available), testId: "opc-available" }],
-        ]} />
-      </ErpSection>
-      <ErpSection title="Made from it" hidden={!madeFrom.length} testId="opc-made">
-        <ErpFields columns={[madeFrom.map((g) => ({ label: g.label, value: <Links items={g.items} />, testId: g.testId }))]} />
       </ErpSection>
     </Box>
   );
@@ -413,22 +403,15 @@ export default function OperationCardDoc() {
       <ErpPageHead
         title={card.number}
         indicator={<span data-testid="opc-status"><IndicatorPill type="operationCard" doc={card} /></span>}
-        subtitle={[card.label, card.job.number, card.machineName].filter(Boolean).join(" · ")}
+        subtitle={[card.label, card.job.number, card.sobNumber].filter(Boolean).join(" · ")}
         primary={primary}
         secondary={secondary}
-        aside={(timer.running || paused) && <Text fontFamily="mono" fontSize="lg" fontWeight="semibold" color={timer.running ? "indicator.orange.fg" : "fg.subtle"} data-testid="opc-timer" px={2}>{clock(seconds)}</Text>}
         menus={mayChange ? [{ label: "Status", items: statusMenu }, { label: "Create", items: createMenu }] : []}
         busy={busy}
       />
       <Flex px={{ base: 3, md: 5 }} py={4} gap={5} direction={{ base: "column", lg: "row" }} align="flex-start">
       <Box flex="1" minW={0} maxW="1200px">
-        <ErpCard mb={4} p={{ base: 3, md: 5 }} testId="opc-dashboard">
-          {/* Its own status bar (owner 2026-11-17): Open → In progress → Completed, on hold drawn red (a cancelled card: Open →
-              Cancelled); a step reached opens its story */}
-          <DocSteps steps={steps} current={current} info={stepInfo} testId="opc-steps" stopped={card.status === "on_hold" || cancelled} />
-          <Box mt={4}><ErpHeadline color={headline.color} testId="opc-headline">{headline.text}</ErpHeadline></Box>
-        </ErpCard>
-        {machineConsole}
+        {overview}
         <ErpCard>
           <DocTabs stickyTop="64px" tabs={[
             { key: "details", label: "Details", content: details },
