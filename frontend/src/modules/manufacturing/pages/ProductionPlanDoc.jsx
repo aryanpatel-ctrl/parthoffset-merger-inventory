@@ -192,14 +192,20 @@ export default function ProductionPlanDoc() {
     [next[at], next[to]] = [next[to], next[at]];
     return next;
   });
-  // Added at the end of its group, before the step that makes pieces (the sheet) or packing (a product)
+  // Added where the floor's order puts it (owner 2026-12-02: every process may be added): cutting first on the sheet,
+  // a sheet's process before the step that makes pieces, that step last on the sheet; a pieces' process before packing,
+  // packing last for its product. A process the job keeps but doesn't run now (Cutting at Paper Cut 1) is switched on
   const add = (group, code) => setDraft((d) => {
-    const stage = group === "sheet" ? "sheet" : "piece";
-    const label = (group === "sheet" ? plan.addable.sheet : plan.addable.pieces).find((a) => a.code === code)?.label ?? code;
-    const step = { key: `add-${Date.now()}`, id: null, operation: code, label, sobId: group === "sheet" ? null : group, group, stage, machineId: null, machineChanged: false, toolIds: [], added: true };
+    const entry = (group === "sheet" ? plan.addable.sheet : plan.addable.pieces).find((a) => a.code === code);
+    const stage = entry?.stage ?? (group === "sheet" ? "sheet" : "piece");
+    const step = { key: `add-${Date.now()}`, id: null, operation: code, label: entry?.label ?? code, sobId: group === "sheet" ? null : group, group, stage, machineId: null, machineChanged: false, toolIds: [], added: true };
     const inGroup = d.map((s, i) => [s, i]).filter(([s]) => s.group === group);
-    const before = inGroup.find(([s]) => (group === "sheet" ? s.stage === "convert" : s.stage === "pack"));
-    const at = before ? before[1] : inGroup.length ? inGroup[inGroup.length - 1][1] + 1 : d.length;
+    const end = inGroup.length ? inGroup[inGroup.length - 1][1] + 1 : d.length;
+    const first = (test) => inGroup.find(([s]) => test(s))?.[1];
+    const at = stage === "cut" ? (inGroup.length ? inGroup[0][1] : d.length)
+      : stage === "sheet" ? first((s) => s.stage === "convert") ?? end
+        : stage === "piece" ? first((s) => s.stage === "pack") ?? end
+          : end;
     return [...d.slice(0, at), step, ...d.slice(at)];
   });
   const remove = (key) => setDraft((d) => d.filter((s) => s.key !== key));
