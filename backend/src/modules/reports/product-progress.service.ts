@@ -3,7 +3,8 @@ import { ORDER_DEFAULT_DAYS } from '../sales/orders.service';
 import { Injectable } from '@nestjs/common';
 import { SQL, sql } from 'drizzle-orm';
 import { dateRangeOf, idsOf, onDates } from '../../common/list-filters';
-import { parsePaging } from '../../common/paging';
+import { pushTo } from '../../common/collections';
+import { paged, parsePaging } from '../../common/paging';
 import { DocumentTypeRegistry } from '../../core/documents/document-types';
 import { DomainError } from '../../core/domain-error';
 import { Ctx } from '../../db/db.service';
@@ -112,28 +113,33 @@ export class ProductProgressService {
   /** Each order's trail through the document flow, now */
   private async trails(ctx: Ctx, orders: OrderRow[]) {
     const ids = orders.map((o) => o.id);
-    const sobs = await this.children(ctx, ids, 'booked_as', 'SOB', 'sales_order_bookings', 'completed_at', sql`, null as designer`);
-    const sobOf = new Map(ids.map((id) => [id, this.pick(sobs.filter((s) => s.parentId === id))]));
+    // Each parent's children grouped once (not filtered per order)
+    const byParent = (list: Child[]) => { const m = new Map<string, Child[]>(); for (const c of list) pushTo(m, c.parentId, c); return m; };
+    const sobs = byParent(await this.children(ctx, ids, 'booked_as', 'SOB', 'sales_order_bookings', 'completed_at', sql`, null as designer`));
+    const sobOf = new Map(ids.map((id) => [id, this.pick(sobs.get(id) ?? [])]));
     const sobIds = [...sobOf.values()].filter((s): s is Child => !!s).map((s) => s.id);
-    const artworks = await this.children(ctx, sobIds, 'designed_as', 'AW', 'artworks', 'approved_at', sql`, (select u.name from users u where u.id = x.designer_id) as designer`);
-    const awOf = new Map(sobIds.map((id) => [id, this.pick(artworks.filter((a) => a.parentId === id))]));
+    const artworks = byParent(await this.children(ctx, sobIds, 'designed_as', 'AW', 'artworks', 'approved_at', sql`, (select u.name from users u where u.id = x.designer_id) as designer`));
+    const awOf = new Map(sobIds.map((id) => [id, this.pick(artworks.get(id) ?? [])]));
     const liveAwIds = [...awOf.values()].filter((a): a is Child => !!a && a.status !== 'cancelled').map((a) => a.id);
-    const sheets = (await this.children(ctx, liveAwIds, 'planned_in', 'JS', 'job_sheets', 'completed_at', sql`, null as designer`)).filter((s) => s.status !== 'cancelled');
-    const sheetIds = [...new Set(sheets.map((s) => s.id))];
-    const cards = (await this.children(ctx, sheetIds, 'produced_as', 'JC', 'job_cards', 'completed_at', sql`, null as designer`)).filter((c) => c.status !== 'cancelled');
+    const sheetList = (await this.children(ctx, liveAwIds, 'planned_in', 'JS', 'job_sheets', 'completed_at', sql`, null as designer`)).filter((s) => s.status !== 'cancelled');
+    const sheets = byParent(sheetList);
+    const sheetIds = [...new Set(sheetList.map((s) => s.id))];
+    const cards = byParent((await this.children(ctx, sheetIds, 'produced_as', 'JC', 'job_cards', 'completed_at', sql`, null as designer`)).filter((c) => c.status !== 'cancelled'));
     const toPlan = await this.pending.stillToPlan(ctx, ids);
     const dispatchBuilt = this.types.has(DISPATCH_TYPE);
     // The order's dispatches (not cancelled), each with the instant it went
-    const dispatches = dispatchBuilt
+    const dispatches = byParent(dispatchBuilt
       ? (await this.children(ctx, ids, 'dispatched_as', DISPATCH_TYPE, 'dispatches', 'dispatched_at', sql`, null as designer`)).filter((d) => d.status !== 'cancelled')
-      : [];
+      : []);
     const out = new Map<string, { trail: Trail; designer: string | null }>();
     for (const o of orders) {
       const sob = sobOf.get(o.id) ?? null;
       const aw = sob ? (awOf.get(sob.id) ?? null) : null;
-      const mySheets = aw && aw.status !== 'cancelled' ? sheets.filter((s) => s.parentId === aw.id) : [];
-      const myCards = cards.filter((c) => mySheets.some((s) => s.id === c.parentId));
-      const myDispatches = dispatches.filter((d) => d.parentId === o.id);
+      const mySheets = aw && aw.status !== 'cancelled' ? sheets.get(aw.id) ?? [] : [];
+      // The sheets' cards in the order the cards were made
+      const sheetSet = new Set(mySheets.map((s) => s.id));
+      const myCards = [...sheetSet].flatMap((id) => cards.get(id) ?? []).sort((a, b) => a.createdAt.getTime() - b.createdAt.getTime() || String(a.number).localeCompare(String(b.number)));
+      const myDispatches = dispatches.get(o.id) ?? [];
       out.set(o.id, {
         designer: aw?.designer ?? null,
         trail: {
@@ -245,11 +251,7 @@ export class ProductProgressService {
       && matchesSearch(this.texts(r), search));
     const all = query.all === 'true' || query.limit === '0';
     const paging = all ? { page: 1, limit: Math.max(1, filtered.length), offset: 0 } : parsePaging(query);
-    return {
-      data: filtered.slice(paging.offset, paging.offset + paging.limit),
-      summary,
-      pagination: { total: filtered.length, page: paging.page, limit: paging.limit, totalPages: Math.ceil(filtered.length / paging.limit) },
-    };
+    return { ...paged(filtered.slice(paging.offset, paging.offset + paging.limit), filtered.length, paging), summary };
   }
 
   /** The product detail page: the order's row and its six stages (status, start and end, days, target, documents) */

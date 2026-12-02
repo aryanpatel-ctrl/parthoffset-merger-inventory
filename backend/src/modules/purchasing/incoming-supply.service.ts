@@ -8,7 +8,7 @@ import { SettingsService } from '../../core/settings/settings.service';
 import { Ctx } from '../../db/db.service';
 import { supplyMoves } from '../../db/schema';
 import { localToday } from '../../common/local-dates';
-import { activeReasonsOf } from '../masters/reason-views';
+import { activeReasonsOf, reasonIdOf } from '../masters/reason-views';
 import { MrService } from '../stock/mr.service';
 import { ProcurementQuantitiesService } from './procurement-quantities.service';
 import { OPEN_PO } from './domain/open-statuses';
@@ -61,15 +61,15 @@ export class IncomingSupplyService {
     const today = localToday(co?.time_zone ?? 'UTC');
     const until = new Date(Date.parse(`${today}T00:00:00Z`) + days * 864e5).toISOString().slice(0, 10);
     const rows = (await ctx.tx.execute<{ po_line_id: string; po_id: string; number: string | null; due_on: string | null; base: string | null; base_job_line: boolean; open: string; received: string }>(sql`
-      select l.id as po_line_id, l.po_id, d.number, p.delivery_date::text as due_on, l.mr_line_id as base,
+      select l.id as po_line_id, l.po_id, d.number, coalesce(l.delivery_date, p.delivery_date)::text as due_on, l.mr_line_id as base,
         coalesce(m.mr_type in ('job', 'supplementary') or (m.mr_type = 'reorder' and ml.parent_line_id is not null), false) as base_job_line,
         greatest(0, l.quantity_stock - l.received_stock - l.closed_short_stock) as open, l.received_stock as received
       from po_lines l join purchase_orders p on p.id = l.po_id join documents d on d.id = p.id
       left join mr_lines ml on ml.id = l.mr_line_id left join material_requisitions m on m.id = ml.mr_id
       where p.plant_id = ${mr.plantId} and l.item_id = ${line.itemId} and d.status in ${OPEN_PO}
         and l.status not in ('cancelled', 'closed_short') and l.quantity_stock - l.received_stock - l.closed_short_stock > 0
-        and (p.delivery_date is null or p.delivery_date <= ${until}::date)
-      order by p.delivery_date nulls last, d.number`)).rows;
+        and (coalesce(l.delivery_date, p.delivery_date) is null or coalesce(l.delivery_date, p.delivery_date) <= ${until}::date)
+      order by coalesce(l.delivery_date, p.delivery_date) nulls last, d.number`)).rows;
     if (!rows.length) return { days, parts: [] as IncomingPart[] };
     const splits = await this.quantities.movedSplits(ctx, [...new Set(rows.map((r) => r.base).filter(Boolean) as string[]), lineId]);
     const moves = (await ctx.tx.execute<{ po_line_id: string; to_line_id: string; quantity: string }>(sql`
@@ -141,13 +141,18 @@ export class IncomingSupplyService {
     if (quantity > lacks + 1e-9) throw new DomainError(`${line.itemName} lacks only ${lacks} ${line.uom} (what it holds and what is being bought for it counted): take no more than that`, 409);
     // Another job's: why, and the urgency rule or the right
     let reason: string | null = null;
+    let reasonId: string | null = null;
+    let note: string | null = null;
     if (!part.free) {
       const reasons = await activeReasonsOf(ctx, 'supply_reassign');
       const chosen = reasons.find((r) => r.code === String(input.reasonId ?? '').toLowerCase());
-      const note = typeof input.note === 'string' ? input.note.trim() : '';
+      const typed = typeof input.note === 'string' ? input.note.trim() : '';
       if (!chosen) throw new DomainError(`${line.itemName}: say why it is taken from ${part.holder?.job ?? part.holder?.mrNumber} (${reasons.map((r) => r.label).join(', ')})`, 422);
-      if (chosen.needsNote && note.length < 3) throw new DomainError(`${line.itemName}: "${chosen.label}" needs a note`, 422);
-      reason = chosen.needsNote ? note : note ? `${chosen.label}: ${note}` : chosen.label;
+      if (chosen.needsNote && typed.length < 3) throw new DomainError(`${line.itemName}: "${chosen.label}" needs a note`, 422);
+      reason = chosen.needsNote ? typed : typed ? `${chosen.label}: ${typed}` : chosen.label;
+      // Kept by the reason's id and the note typed (the words above go to the history and the holder's message)
+      reasonId = await reasonIdOf(ctx, 'supply_reassign', chosen.code);
+      note = typed || null;
       if (!part.moreUrgent && !can(actor, SUPPLY_REASSIGN, { companyId: mr.companyId, plantId: mr.plantId })) {
         throw new DomainError(`${part.holder?.job ?? part.holder?.mrNumber} is needed ${part.holder?.needBy ? `by ${part.holder.needBy}` : 'as early'} (${part.holder?.urgency}): this job is not more urgent, so taking it needs the right ${SUPPLY_REASSIGN}`, 403);
       }
@@ -161,7 +166,7 @@ export class IncomingSupplyService {
         else await ctx.tx.update(supplyMoves).set({ undoneAt: new Date() }).where(eq(supplyMoves.id, had.id));
       }
     }
-    await ctx.tx.insert(supplyMoves).values({ tenantId: ctx.tenantId, poLineId: part.poLineId, fromLineId: part.holderLineId, toLineId: lineId, quantity: String(quantity), reason, createdBy: ctx.userId });
+    await ctx.tx.insert(supplyMoves).values({ tenantId: ctx.tenantId, poLineId: part.poLineId, fromLineId: part.holderLineId, toLineId: lineId, quantity: String(quantity), reasonId, note, createdBy: ctx.userId });
     const what = `${quantity} ${line.uom} ${line.itemName} of ${part.poNumber ?? 'a draft PO'}${part.dueOn ? ` (due ${part.dueOn})` : ''}`;
     await this.audit.record(ctx, { docType: MR, docId: mrId, action: 'update', reason, changes: [{ field: `line ${line.lineNo} ${line.itemName}: incoming`, from: part.free ? 'free' : `for ${part.holder?.job ?? part.holder?.mrNumber}`, to: `${what} for this job` }] });
     if (part.holder) {

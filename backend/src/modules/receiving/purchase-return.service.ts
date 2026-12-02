@@ -11,16 +11,19 @@ import { priceTaxableLines, round2 } from '../../core/money/gst-engine';
 import { SettingsService } from '../../core/settings/settings.service';
 import { Ctx } from '../../db/db.service';
 import { companies, documents, grns, items, mrLines, outboxEvents, plants, poLines, purchaseReturnLines, purchaseReturns, storageLocations, suppliers } from '../../db/schema';
-import { inUnitDecimals, UNITS } from '../masters/domain/units';
+import { unitsOf } from '../masters/unit-views';
+import { assertOffered, reasonCodeSql, reasonIdOf } from '../masters/reason-views';
 import { CHARGES_GST, CHARGES_LINE, DebitNoteService, HANDLING_LINE } from './debit-note.service';
 import { chargesOn } from '../purchasing/domain/landed-cost';
 import { roundTo } from '../../common/numbers';
 import { localToday } from '../../common/local-dates';
 import { openOnLine } from '../purchasing/domain/po-receipt-rules';
-import { allocateReplacements, checkRetest, checkReview, checkSettlement, inBlocked, owed, ReturnLineState, ReviewLineInput, SettlementLineInput, SettlementPart, toReturn } from './domain/return-rules';
+import { NOT_POSTED } from './domain/receiving-rules';
+import { allocateReplacements, checkRetest, checkReview, checkSettlement, inBlocked, SETTLEMENTS, owed, ReturnLineState, ReviewLineInput, SettlementLineInput, SettlementPart, toReturn } from './domain/return-rules';
 import { MrService } from '../stock/mr.service';
 import { PoService } from '../purchasing/po.service';
 import { StockLedgerService } from '../stock/stock-ledger.service';
+import type { BlockedLot, HeldForReturns } from '../stock/return-hold-hooks';
 
 export const PRET = 'PR';
 /**
@@ -48,8 +51,8 @@ export const sendViaOf = (input: { via?: unknown; sendVia?: unknown }): unknown 
   }
   return given(input.via) ? input.via : given(input.sendVia) ? input.sendVia : 'email';
 };
-/** GRN statuses whose lines still claim their PO line's open quantity (received, not yet checked) */
-export const OPEN_GRN = ['draft', 'sent_to_qc', 'qc_passed', 'qc_failed'];
+/** GRN statuses whose lines still claim their PO line's open quantity (received, not yet checked): receiving's one list */
+export const OPEN_GRN = NOT_POSTED;
 const label = (s: string) => s.replace(/_/g, ' ');
 const q3 = (v: number) => roundTo(v, 3);
 
@@ -61,10 +64,10 @@ export interface RejectedLine { grnLineId: string; poLineId: string; itemId: str
  * settled, so a whole rejection debited is the quantity rejected at QC (50 Kg exactly); a part of it, its share by the
  * line's own ratio
  */
-const orderPartOf = (l: { rejected: number; rejectedQty: number; settledQty: number; settledStock: number; orderUom: string }, stockPart: number): number => {
+const orderPartOf = (l: { rejected: number; rejectedQty: number; settledQty: number; settledStock: number; orderDecimals: number }, stockPart: number): number => {
   if (!(stockPart > 0)) return 0;
   if (q3(l.settledStock + stockPart - l.rejected) >= 0) return Math.max(0, q3(l.rejectedQty - l.settledQty));
-  return l.rejected > 0 ? inUnitDecimals((stockPart * l.rejectedQty) / l.rejected, l.orderUom) : 0;
+  return l.rejected > 0 ? roundTo((stockPart * l.rejectedQty) / l.rejected, l.orderDecimals) : 0;
 };
 
 /**
@@ -192,10 +195,11 @@ export class PurchaseReturnService {
     seq: number; rejectLocationId: string; blockedBatch: string; lines: RejectedLine[];
   }) {
     const po = await this.pos.get(ctx, input.grn.poId);
+    const units = await unitsOf(ctx);
     const lines = input.lines.map((l) => {
       const pl = po.lines.find((x) => x.id === l.poLineId) as (typeof po.lines)[number];
       const unitValue = roundTo(pl.taxableAmount / pl.quantityStock, 6);
-      const rejectedQty = l.rejectedQty ?? inUnitDecimals(l.rejected / pl.factor, pl.uom);
+      const rejectedQty = l.rejectedQty ?? units.round(l.rejected / pl.factor, pl.uom);
       // Per unit of the PO line: its taxable value per stock unit × its own stock units per unit (1872 sheets ÷ 300 Kg)
       return { ...l, rejectedQty, unitValue, orderUnitValue: roundTo((unitValue * pl.quantityStock) / pl.quantity, 4), gstPercent: pl.gstPercent };
     });
@@ -207,9 +211,12 @@ export class PurchaseReturnService {
       id, tenantId: ctx.tenantId, companyId: input.grn.companyId, plantId: input.grn.plantId, grnId: input.grn.id, poId: input.grn.poId, supplierId: input.grn.supplierId,
       raisedSeq: input.seq, isInterState: po.isInterState, ...money, createdBy: ctx.userId,
     });
+    // The QC's reject reasons, by their ids
+    const reasonIds = new Map<string, string>();
+    for (const code of new Set(lines.map((l) => l.reason))) reasonIds.set(code, await reasonIdOf(ctx, 'grn_reject', code));
     await ctx.tx.insert(purchaseReturnLines).values(lines.map((l, i) => ({
       tenantId: ctx.tenantId, returnId: id, lineNo: i + 1, grnLineId: l.grnLineId, poLineId: l.poLineId, itemId: l.itemId, rejectedStock: String(l.rejected), rejectedQty: String(l.rejectedQty),
-      rejectionReason: l.reason, unitValue: String(l.unitValue), gstPercent: String(l.gstPercent), blockedLocationId: input.rejectLocationId, blockedBatch: input.blockedBatch,
+      rejectionReasonId: reasonIds.get(l.reason) as string, unitValue: String(l.unitValue), gstPercent: String(l.gstPercent), blockedLocationId: input.rejectLocationId, blockedBatch: input.blockedBatch,
       keepLocationId: input.grn.storageLocationId, keepBatch: l.keepBatch,
     })));
     // Its lines' HSN codes: their PO lines' (as the PO went out), else the items'
@@ -236,7 +243,8 @@ export class PurchaseReturnService {
       join grn_lines gl on gl.id = gil.grn_line_id
       join grns g on g.id = gl.grn_id and g.qc_round = gi.round
       join documents d on d.id = g.id
-      where g.po_id = ${poId} and d.status = 'qc_done'`);
+      join po_lines pl on pl.id = gl.po_line_id
+      where pl.po_id = ${poId} and d.status = 'qc_done'`);
     const claims = await ctx.tx.select({ l: purchaseReturnLines, raisedSeq: purchaseReturns.raisedSeq }).from(purchaseReturnLines)
       .innerJoin(purchaseReturns, eq(purchaseReturns.id, purchaseReturnLines.returnId)).where(eq(purchaseReturns.poId, poId));
     const out = new Map<string, number>();
@@ -362,7 +370,7 @@ export class PurchaseReturnService {
       });
       return { purchaseReturn: await this.get(ctx, prId), materialDocument: null };
     }
-    const chosen = checkReview(pr.lines.map((l) => ({ id: l.id, lineNo: l.lineNo, decidable: l.owed, uom: l.uom, decimals: UNITS[l.uom].decimals })), input.lines || [], {
+    const chosen = checkReview(pr.lines.map((l) => ({ id: l.id, lineNo: l.lineNo, decidable: l.owed, uom: l.uom, decimals: l.decimals })), input.lines || [], {
       retestAllowed: pr.status === 'draft', retestRefusal: `${pr.number} was already sent to the supplier: a retest is chosen before it is sent (keep or scrap the goods instead, or let them go back)`,
     });
     const keep = new Map<string, { lineNo: number; quantity: number; orderQuantity: number }>();
@@ -380,9 +388,10 @@ export class PurchaseReturnService {
     const inGrns = await this.inOpenGrns(ctx, [...chosen.keys()].map((id) => (pr.lines.find((l) => l.id === id) as (typeof pr.lines)[number]).poLineId));
     for (const [lineId, part] of chosen) {
       const l = pr.lines.find((x) => x.id === lineId) as (typeof pr.lines)[number];
-      if (part.keep > 0) postings.push({ movementType: 'transfer', itemId: l.itemId, storageLocationId: l.blockedLocationId, batch: l.blockedBatch, stockType: 'blocked', quantity: part.keep, toStorageLocationId: l.keepLocationId, toBatch: l.keepBatch, toStockType: 'unrestricted' });
+      const source = { docType: PRET, lineId: l.id };
+      if (part.keep > 0) postings.push({ movementType: 'transfer', itemId: l.itemId, storageLocationId: l.blockedLocationId, batch: l.blockedBatch, stockType: 'blocked', quantity: part.keep, toStorageLocationId: l.keepLocationId, toBatch: l.keepBatch, toStockType: 'unrestricted', source });
       if (part.scrap > 0) {
-        postings.push({ movementType: 'scrap', itemId: l.itemId, storageLocationId: l.blockedLocationId, batch: l.blockedBatch, stockType: 'blocked', quantity: part.scrap });
+        postings.push({ movementType: 'scrap', itemId: l.itemId, storageLocationId: l.blockedLocationId, batch: l.blockedBatch, stockType: 'blocked', quantity: part.scrap, source });
         // The PO stops waiting for scrapped goods (never more than it still has open, after GRNs in progress)
         const pl = po.lines.find((x) => x.id === l.poLineId) as (typeof po.lines)[number];
         const close = Math.min(part.scrap, Math.max(0, q3(openOnLine(pl, inGrns.get(l.poLineId)?.quantity ?? 0) - part.keep)));
@@ -435,7 +444,7 @@ export class PurchaseReturnService {
       throw new DomainError(`You received ${pr.grnNumber}: recording the retest of its goods needs the right grn_qc_own`, 403);
     }
     if (!pr.lines.some((l) => l.retestOpen > 0)) throw new DomainError(`Nothing of ${pr.number} is waiting for a retest`, 409);
-    const results = checkRetest(pr.lines.map((l) => ({ id: l.id, lineNo: l.lineNo, retestOpen: l.retestOpen, uom: l.uom, decimals: UNITS[l.uom].decimals })), input.lines || []);
+    const results = checkRetest(pr.lines.map((l) => ({ id: l.id, lineNo: l.lineNo, retestOpen: l.retestOpen, uom: l.uom, decimals: l.decimals })), input.lines || []);
     const passed = new Map<string, { lineNo: number; quantity: number; orderQuantity: number }>();
     for (const [lineId, r] of results) {
       const l = pr.lines.find((x) => x.id === lineId) as (typeof pr.lines)[number];
@@ -446,7 +455,7 @@ export class PurchaseReturnService {
     const changes = [];
     for (const [lineId, r] of results) {
       const l = pr.lines.find((x) => x.id === lineId) as (typeof pr.lines)[number];
-      if (r.passed > 0) postings.push({ movementType: 'transfer', itemId: l.itemId, storageLocationId: l.blockedLocationId, batch: l.blockedBatch, stockType: 'blocked', quantity: r.passed, toStorageLocationId: l.keepLocationId, toBatch: l.keepBatch, toStockType: 'unrestricted' });
+      if (r.passed > 0) postings.push({ movementType: 'transfer', itemId: l.itemId, storageLocationId: l.blockedLocationId, batch: l.blockedBatch, stockType: 'blocked', quantity: r.passed, toStorageLocationId: l.keepLocationId, toBatch: l.keepBatch, toStockType: 'unrestricted', source: { docType: PRET, lineId: l.id } });
       await ctx.tx.update(purchaseReturnLines).set({ retestStock: '0', retestPassedStock: sql`${purchaseReturnLines.retestPassedStock} + ${r.passed}`, settledQty: sql`${purchaseReturnLines.settledQty} + ${r.passed > 0 ? (passed.get(l.poLineId)?.orderQuantity ?? 0) : 0}` }).where(eq(purchaseReturnLines.id, lineId));
       changes.push({ field: `line ${l.lineNo} retest`, from: { waiting: l.retestOpen }, to: { passed: r.passed, failed: r.failed, uom: l.uom } });
     }
@@ -516,10 +525,13 @@ export class PurchaseReturnService {
   async decide(ctx: Ctx, actor: Principal, prId: string, input: DecisionInput) {
     const { po, pr } = await this.locked(ctx, prId);
     assertCan(actor, RESOLVE, { companyId: pr.companyId, plantId: pr.plantId }, `record the supplier's decision on ${pr.number}`);
-    const { kind, parts } = checkSettlement(pr.lines.map((l) => ({ id: l.id, lineNo: l.lineNo, owed: l.owed, uom: l.uom, decimals: UNITS[l.uom].decimals })), input);
+    const { kind, parts } = checkSettlement(pr.lines.map((l) => ({ id: l.id, lineNo: l.lineNo, owed: l.owed, uom: l.uom, decimals: l.decimals })), input);
     if (pr.status === 'draft') throw new DomainError(`Send ${pr.number} to the supplier first`, 409);
     if (pr.status !== 'sent') throw new DomainError(pr.decision ? `${pr.number} already has the supplier's decision (${label(pr.decision)})` : `${pr.number} is ${label(pr.status)}`, 409);
     if (pr.lines.some((l) => l.retestOpen > 0)) throw new DomainError(`Part of ${pr.number} is being retested: record the retest result first`, 409);
+    // A choice the factory turned off (Master › Reasons › the supplier's decision) is refused
+    const chosen = parts.size ? SETTLEMENTS.filter((s) => [...parts.values()].some((p) => (s === 'replacement' ? p.replacement : p.debit) > 0)) : [kind];
+    for (const s of chosen) await assertOffered(ctx, 'return_decision', s);
     // The PO's freight and charges on the debited goods go on the debit note, unless whoever raises it leaves them
     // out with the reason (owner decision 2026-10-31)
     const leaveOut = leaveOutOf(input);
@@ -640,7 +652,7 @@ export class PurchaseReturnService {
     if (!lines.length) throw new DomainError(`Nothing is left to return on ${pr.number}`, 409);
     const doc = await this.ledger.post(ctx, {
       postingDate: input.dispatchDate, reference: { docId: prId }, idempotencyKey: `PR:${prId}:dispatch`, reason: `${pr.number}: rejected goods sent back to ${pr.supplierName}`,
-      lines: lines.map(({ l, quantity }) => ({ movementType: 'return_supplier', itemId: l.itemId, storageLocationId: l.blockedLocationId, batch: l.blockedBatch, stockType: 'blocked', quantity })),
+      lines: lines.map(({ l, quantity }) => ({ movementType: 'return_supplier', itemId: l.itemId, storageLocationId: l.blockedLocationId, batch: l.blockedBatch, stockType: 'blocked', quantity, source: { docType: PRET, lineId: l.id } })),
     }, { fromDocument: true });
     for (const { l, quantity } of lines) await ctx.tx.update(purchaseReturnLines).set({ returnedStock: sql`${purchaseReturnLines.returnedStock} + ${quantity}` }).where(eq(purchaseReturnLines.id, l.id));
     await ctx.tx.update(purchaseReturns).set({
@@ -704,7 +716,7 @@ export class PurchaseReturnService {
     await this.pos.reopenShort(ctx, po.id, goods.map((l) => ({ lineId: l.poLineId as string, quantity: l.quantityStock, orderQuantity: orderQty(l) })), `debit note ${dn.number} of ${pr.number} cancelled: ${why}`);
     for (const l of goods) {
       const pl = po.lines.find((x) => x.id === l.poLineId);
-      const back = orderQty(l) ?? (pl && pl.factor > 0 ? inUnitDecimals(l.quantityStock / pl.factor, pl.uom) : l.quantityStock);
+      const back = orderQty(l) ?? (pl && pl.factor > 0 ? (await unitsOf(ctx)).round(l.quantityStock / pl.factor, pl.uom) : l.quantityStock);
       await ctx.tx.update(purchaseReturnLines).set({ debitedStock: sql`greatest(0, ${purchaseReturnLines.debitedStock} - ${l.quantityStock})`, settledQty: sql`greatest(0, ${purchaseReturnLines.settledQty} - ${back})` }).where(eq(purchaseReturnLines.id, l.returnLineId as string));
     }
     await this.docs.transition(ctx, { id: pr.id, action: 'reopen_decision', reason: `Debit note ${dn.number} cancelled after a dispute: ${why}` });
@@ -717,9 +729,9 @@ export class PurchaseReturnService {
    * retest or decision); no other return of the PO may still be waiting for a replacement this delivery could be
    * (replacement counts last). Refusals in the current app's words
    */
-  async assertGrnCancellable(ctx: Ctx, grn: { id: string; number: string; poId: string }) {
-    const own = await this.ofGrn(ctx, grn.id);
-    if (own) {
+  async assertGrnCancellable(ctx: Ctx, grn: { id: string; number: string; poId: string; poIds?: string[] }) {
+    const all = await this.allOfGrn(ctx, grn.id);
+    for (const own of all) {
       if (own.lines.some((l) => l.kept > 0 || l.scrapped > 0 || l.retestOpen > 0 || l.retestPassed > 0)) {
         throw new DomainError(`${grn.number} cannot be cancelled: its rejected goods were already reviewed on ${own.number} (kept, scrapped or sent to retest).`, 409);
       }
@@ -728,10 +740,10 @@ export class PurchaseReturnService {
     }
     const waiting = await ctx.tx.execute<{ number: string }>(sql`
       select d.number from purchase_returns pr join documents d on d.id = pr.id
-      where pr.po_id = ${grn.poId} and pr.grn_id <> ${grn.id} and pr.decision in ('replacement', 'mixed') and d.status in ('replacement_pending', 'closed')
+      where pr.po_id in ${grn.poIds?.length ? grn.poIds : [grn.poId]} and pr.grn_id <> ${grn.id} and pr.decision in ('replacement', 'mixed') and d.status in ('replacement_pending', 'closed')
         and pr.raised_seq < coalesce((select max(gi.seq) from grn_inspections gi where gi.grn_id = ${grn.id}), 0) limit 1`);
     if (waiting.rows[0]) throw new DomainError(`${grn.number} cannot be cancelled: its goods were counted as the replacement for purchase return ${waiting.rows[0].number}.`, 409);
-    return own;
+    return all;
   }
 
   /** The GRN's draft return cancelled with it (its goods went back with the receipt's reversal) */
@@ -757,11 +769,12 @@ export class PurchaseReturnService {
     const [grnDoc, poDoc] = await Promise.all([this.docs.get(ctx, h.grnId), this.docs.get(ctx, h.poId)]);
     const [s] = await ctx.tx.select({ name: suppliers.name }).from(suppliers).where(eq(suppliers.id, h.supplierId));
     const dnDoc = h.debitNoteId ? await this.docs.get(ctx, h.debitNoteId) : null;
-    const rows = await ctx.tx.select({ l: purchaseReturnLines, itemName: items.name, uom: items.stockUom, blockedLocation: storageLocations.name, orderUom: poLines.uom, poFactor: poLines.factor, poQuantity: poLines.quantity, poQuantityStock: poLines.quantityStock }).from(purchaseReturnLines)
+    const rows = await ctx.tx.select({ l: purchaseReturnLines, rejectCode: reasonCodeSql(purchaseReturnLines.rejectionReasonId), itemName: items.name, uom: items.stockUom, blockedLocation: storageLocations.name, orderUom: poLines.uom, poFactor: poLines.factor, poQuantity: poLines.quantity, poQuantityStock: poLines.quantityStock }).from(purchaseReturnLines)
       .innerJoin(items, eq(items.id, purchaseReturnLines.itemId)).innerJoin(storageLocations, eq(storageLocations.id, purchaseReturnLines.blockedLocationId))
       .innerJoin(poLines, eq(poLines.id, purchaseReturnLines.poLineId))
       .where(eq(purchaseReturnLines.returnId, prId)).orderBy(asc(purchaseReturnLines.lineNo));
     const got = replaced ?? await this.replacements(ctx, h.poId);
+    const units = await unitsOf(ctx);
     return {
       id: h.id, number: doc.label, status: doc.status, companyId: h.companyId, plantId: h.plantId, grnId: h.grnId, grnNumber: grnDoc.label, poId: h.poId, poNumber: poDoc.label,
       supplierId: h.supplierId, supplierName: s.name, isInterState: h.isInterState, taxableAmount: Number(h.taxableAmount), cgstAmount: Number(h.cgstAmount),
@@ -769,19 +782,21 @@ export class PurchaseReturnService {
       decision: h.decision, decisionAt: h.decisionAt, decisionBy: h.decisionBy, decisionRemarks: h.decisionRemarks, promisedDate: h.promisedDate,
       debitNoteId: h.debitNoteId, debitNoteNumber: dnDoc?.number ?? null, debitNoteStatus: dnDoc?.status ?? null, dispatchDate: h.dispatchDate, dispatchChallanNo: h.dispatchChallanNo, dispatchVehicleNo: h.dispatchVehicleNo,
       dispatchLrNo: h.dispatchLrNo, dispatchDocId: h.dispatchDocId, closedAt: h.closedAt, closeReason: h.closeReason, createdBy: h.createdBy,
-      lines: rows.map(({ l, itemName, uom, blockedLocation, orderUom, poFactor, poQuantity, poQuantityStock }) => {
+      lines: rows.map(({ l, rejectCode, itemName, uom, blockedLocation, orderUom, poFactor, poQuantity, poQuantityStock }) => {
         const state = this.stateOf(l);
         const replacedQty = got.get(l.id) ?? 0;
         // In the PO line's unit (the order unit): what was rejected at QC, what of it is settled, the unit's value
         const factor = Number(poFactor) > 0 ? Number(poFactor) : 1;
         const order = {
-          orderUom, rejectedQty: l.rejectedQty === null ? inUnitDecimals(state.rejected / factor, orderUom) : Number(l.rejectedQty), settledQty: Number(l.settledQty),
+          // The decimals of the stock unit and of the order unit (Master › Units)
+          decimals: units.decimals(uom), orderDecimals: units.decimals(orderUom),
+          orderUom, rejectedQty: l.rejectedQty === null ? units.round(state.rejected / factor, orderUom) : Number(l.rejectedQty), settledQty: Number(l.settledQty),
           settledStock: q3(state.kept + state.retestPassed + Number(l.scrapClosedStock) + state.debited),
           hsnCode: l.hsnCode,
           orderUnitValue: Number(poQuantity) > 0 ? roundTo((Number(l.unitValue) * Number(poQuantityStock)) / Number(poQuantity), 4) : Number(l.unitValue),
         };
         return {
-          id: l.id, lineNo: l.lineNo, grnLineId: l.grnLineId, poLineId: l.poLineId, itemId: l.itemId, itemName, uom, rejectionReason: l.rejectionReason,
+          id: l.id, lineNo: l.lineNo, grnLineId: l.grnLineId, poLineId: l.poLineId, itemId: l.itemId, itemName, uom, rejectionReason: rejectCode as string,
           rejected: state.rejected, kept: state.kept, retestOpen: state.retestOpen, retestPassed: state.retestPassed, scrapped: state.scrapped, returned: state.returned,
           debited: state.debited, scrapClosed: Number(l.scrapClosedStock), replaced: replacedQty, toReturn: toReturn(state), inBlocked: inBlocked(state), owed: owed(state, replacedQty),
           unitValue: Number(l.unitValue), gstPercent: Number(l.gstPercent), blockedLocationId: l.blockedLocationId, blockedLocation, blockedBatch: l.blockedBatch,
@@ -812,14 +827,33 @@ export class PurchaseReturnService {
    * What open purchase returns still hold in a blocked lot (to go back to the supplier, or waiting for its review or
    * retest), in stock units, with their numbers: that stock is dealt with on the return, never adjusted away
    */
-  async heldIn(ctx: Ctx, lot: { itemId: string; storageLocationId: string; batch: string }): Promise<{ quantity: number; numbers: string[] }> {
-    const res = await ctx.tx.execute<{ number: string; held: string }>(sql`
-      select d.number, sum(greatest(0, l.rejected_stock - l.kept_stock - l.retest_passed_stock - l.scrapped_stock - l.returned_stock)) as held
-      from purchase_return_lines l join purchase_returns r on r.id = l.return_id join documents d on d.id = r.id
-      where l.item_id = ${lot.itemId} and l.blocked_location_id = ${lot.storageLocationId} and l.blocked_batch = ${lot.batch} and d.status <> 'closed'
-      group by d.number order by d.number`);
-    const rows = res.rows.filter((r) => Number(r.held) > 0);
-    return { quantity: q3(rows.reduce((t, r) => t + Number(r.held), 0)), numbers: rows.map((r) => r.number) };
+  async heldIn(ctx: Ctx, lot: BlockedLot): Promise<HeldForReturns> {
+    return (await this.heldInLots(ctx, [lot]))[0];
+  }
+
+  /** `heldIn` for several lots in one query (grouped by lot and return), in the order asked */
+  async heldInLots(ctx: Ctx, lots: BlockedLot[]): Promise<HeldForReturns[]> {
+    if (!lots.length) return [];
+    const keyOf = (l: BlockedLot) => `${l.itemId}|${l.storageLocationId}|${l.batch}`;
+    const keys = sql.join(lots.map((l) => sql`(${l.itemId}::uuid, ${l.storageLocationId}::uuid, ${l.batch}::text)`), sql`, `);
+    const res = await ctx.tx.execute<{ item_id: string; location_id: string; batch: string; number: string; held: string }>(sql`
+      select l.item_id, l.blocked_location_id as location_id, l.blocked_batch as batch, d.number,
+        sum(greatest(0, l.rejected_stock - l.kept_stock - l.retest_passed_stock - l.scrapped_stock - l.returned_stock)) as held
+      from (select distinct * from (values ${keys}) as v(item, loc, batch)) k
+      join purchase_return_lines l on l.item_id = k.item and l.blocked_location_id = k.loc and l.blocked_batch = k.batch
+      join purchase_returns r on r.id = l.return_id join documents d on d.id = r.id
+      where d.status not in ('closed', 'cancelled')
+      group by l.item_id, l.blocked_location_id, l.blocked_batch, d.number order by d.number`);
+    const byLot = new Map<string, { number: string; held: number }[]>();
+    for (const r of res.rows) {
+      if (!(Number(r.held) > 0)) continue;
+      const key = keyOf({ itemId: r.item_id, storageLocationId: r.location_id, batch: r.batch });
+      byLot.set(key, [...(byLot.get(key) ?? []), { number: r.number, held: Number(r.held) }]);
+    }
+    return lots.map((l) => {
+      const rows = byLot.get(keyOf(l)) ?? [];
+      return { quantity: q3(rows.reduce((t, r) => t + r.held, 0)), numbers: rows.map((r) => r.number) };
+    });
   }
 
   /**
@@ -830,9 +864,16 @@ export class PurchaseReturnService {
     await ctx.tx.update(purchaseReturns).set({ closeReason: note }).where(and(eq(purchaseReturns.id, prId), isNotNull(purchaseReturns.closedAt)));
   }
 
-  /** The return a GRN's QC made (null: nothing was rejected) */
+  /** The return a GRN's QC made (null: nothing was rejected); a GRN of several POs: its first PO's, else the first */
   async ofGrn(ctx: Ctx, grnId: string) {
-    const [row] = await ctx.tx.select({ id: purchaseReturns.id }).from(purchaseReturns).where(eq(purchaseReturns.grnId, grnId)).limit(1);
+    const [row] = await ctx.tx.select({ id: purchaseReturns.id }).from(purchaseReturns).innerJoin(grns, eq(grns.id, purchaseReturns.grnId))
+      .where(eq(purchaseReturns.grnId, grnId)).orderBy(sql`${purchaseReturns.poId} = ${grns.poId} desc`, asc(purchaseReturns.createdAt)).limit(1);
     return row ? this.get(ctx, row.id) : null;
+  }
+
+  /** Every return a GRN's QC made (one per PO whose goods it rejected) */
+  async allOfGrn(ctx: Ctx, grnId: string) {
+    const rows = await ctx.tx.select({ id: purchaseReturns.id }).from(purchaseReturns).where(eq(purchaseReturns.grnId, grnId)).orderBy(asc(purchaseReturns.createdAt));
+    return Promise.all(rows.map((r) => this.get(ctx, r.id)));
   }
 }

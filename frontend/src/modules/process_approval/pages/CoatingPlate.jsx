@@ -10,8 +10,6 @@ import CoatingPlateUpdateForm from "./CoatingPlateUpdateForm";
 import { useMultipleDropdowns } from "../../../hooks/useDropdownData";
 import { getCoatingPlateSobIdDisplay } from "../../../utils/dataUtils";
 
-const serverUrl = import.meta.env.VITE_SERVER_URL;
-
 export default function CoatingPlate() {
   const mayEditCompletedStep = useMayEditCompleted("step");
   const coatings = useMasterData().get("coatings");
@@ -161,10 +159,10 @@ export default function CoatingPlate() {
             }
           },
         ]}
-        url={`${serverUrl}/coating-plate?join=jobCardNo`}
+        url="/coating-plate?join=jobCardNo"
         updateurl={"/coating-plate/update"}
         createurl={"/coating-plate/create"}
-        deleteurl={statusTab === 'pending' ? `${serverUrl}/coating-plate/cancel-pending` : `${serverUrl}/coating-plate`}
+        deleteurl={statusTab === 'pending' ? "/coating-plate/cancel-pending" : "/coating-plate"}
         deleteMessage={statusTab === 'pending' ? "Cancel this pending coating plate job?" : "Deleting this coating plate record may affect related records. Proceed?"}
         selectedRows={selectedRows}
         setSelectedRows={setSelectedRows}

@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { Helmet } from "react-helmet";
 import {
   Box, Code, FormControl, HStack, Input, Modal, ModalBody, ModalCloseButton, ModalContent, ModalFooter, ModalHeader, ModalOverlay, SimpleGrid, Text,
+  Table, TableContainer, Tbody, Td, Th, Thead, Tr,
 } from "@chakra-ui/react";
 import ListingLayout from "../../../../Admin/layouts/ListingLayout";
 import { CustomButton, CustomFormLabel } from "../../../../shared/components/forms";
@@ -9,7 +10,6 @@ import apiClient from "../../../../api/client";
 import { useCustomToast } from "../../../../hooks/useCustomToast";
 import { usePermission } from "../../../../hooks/usePermission";
 
-const serverUrl = import.meta.env.VITE_SERVER_URL;
 const PATH = "/inventory/number-series";
 const main = { height: "1.5rem", fontSize: "0.75rem" };
 const RESETS = { never: "Never", year: "Each calendar year", financial_year: "Each financial year" };
@@ -21,6 +21,11 @@ const PARTS = [
   ["{####}", "the running number, 0001 (as many # as digits)"],
   ["{#}", "the running number, 1"],
 ];
+/** A master code has no date parts; a kind may have its own (products: {CAT}) */
+const DATE_PARTS = ["{FY}", "{YYYY}", "{YY}"];
+const KIND_PARTS = { CAT: "the category's code, BO for a Box" };
+/** Where a row's pattern is read, tried and saved: a document's series or a master's code */
+const pathOf = (form) => (form.master ? `${PATH}/master-codes/${form.docType}` : `${PATH}/${form.docType}`);
 
 /**
  * Number Series (Settings, owner 2026-11-17; SAP: number ranges; ERPNext: Naming Series): each document's number
@@ -38,13 +43,23 @@ export default function NumberSeries() {
   const [form, setForm] = useState(null);
   const [next, setNext] = useState({ value: "", error: "" });
   const [saving, setSaving] = useState(false);
+  // The master codes (clients, products, suppliers, machines, people, items): their patterns and next codes
+  const [masterCodes, setMasterCodes] = useState({ rows: [], error: "" });
+
+  useEffect(() => {
+    let live = true;
+    apiClient.get(`${PATH}/master-codes`)
+      .then((res) => { if (live) setMasterCodes({ rows: Array.isArray(res?.data) ? res.data : [], error: "" }); })
+      .catch((err) => { if (live) setMasterCodes({ rows: [], error: err.message || "Could not load the master codes" }); });
+    return () => { live = false; };
+  }, [reload]);
 
   // The next number as the pattern is typed (nothing saved)
   useEffect(() => {
     if (!form) return undefined;
     const pattern = form.pattern.trim();
     const timer = setTimeout(() => {
-      apiClient.get(`${PATH}/${form.docType}/preview?pattern=${encodeURIComponent(pattern)}`).then((res) => setNext({ value: res.data.next, error: "" }))
+      apiClient.get(`${pathOf(form)}/preview?pattern=${encodeURIComponent(pattern)}`).then((res) => setNext({ value: res.data.next, error: "" }))
         .catch((err) => setNext({ value: "", error: err.message || "Not a pattern" }));
     }, 300);
     return () => clearTimeout(timer);
@@ -63,14 +78,21 @@ export default function NumberSeries() {
       setSaving(false);
     }
   };
-  const save = () => send(() => apiClient.put(`${PATH}/${form.docType}`, { pattern: form.pattern.trim(), reason: form.reason }), (res) => `${form.label}: the next number is ${res.data.next}`);
-  const useDefault = () => send(() => apiClient.delete(`${PATH}/${form.docType}`), (res) => `${form.label}: back to ${res.data.pattern}, the next number is ${res.data.next}`);
+  const save = () => send(() => apiClient.put(pathOf(form), { pattern: form.pattern.trim(), reason: form.reason }), (res) => `${form.label}: the next number is ${res.data.next}`);
+  const useDefault = () => send(() => apiClient.delete(pathOf(form)), (res) => `${form.label}: back to ${res.data.pattern}, the next number is ${res.data.next}`);
+  const editMaster = (r) => {
+    setNext({ value: r.next, error: "" });
+    setForm({ master: true, docType: r.kind, label: r.label, pattern: r.pattern, defaultPattern: r.defaultPattern, own: r.own, was: r.pattern, reason: "", parts: r.parts || [] });
+  };
+  const parts = form?.master
+    ? [...PARTS.filter(([part]) => !DATE_PARTS.includes(part)), ...(form.parts || []).map((p) => [`{${p}}`, KIND_PARTS[p] || p])]
+    : PARTS;
 
   return (
     <>
       <Helmet><title>Number Series | Parthoffset</title></Helmet>
       <ListingLayout
-        url={`${serverUrl}${PATH}`}
+        url={PATH}
         jobSheetStyle
         searchFields={["label", "pattern"]}
         query={query}
@@ -96,15 +118,41 @@ export default function NumberSeries() {
         moduleName="numberSeries"
       />
 
+      <Box mx={4} my={4} bg="white" borderWidth="1px" borderRadius="md" data-testid="master-codes">
+        <Text px={3} py={2} fontWeight="semibold" fontSize="sm" borderBottomWidth="1px">Master codes</Text>
+        {masterCodes.error ? (
+          <Text px={3} py={2} fontSize="sm" color="red.600">{masterCodes.error}</Text>
+        ) : (
+          <TableContainer>
+            <Table size="sm">
+              <Thead>
+                <Tr><Th>Master</Th><Th>Pattern</Th><Th>Set by</Th><Th>Next code</Th>{mayChange && <Th />}</Tr>
+              </Thead>
+              <Tbody>
+                {masterCodes.rows.map((r) => (
+                  <Tr key={r.kind} data-testid={`master-code-${r.kind}`}>
+                    <Td fontWeight="semibold">{r.label}</Td>
+                    <Td><Code fontSize="xs">{r.pattern}</Code></Td>
+                    <Td>{r.own ? "You" : "Default"}</Td>
+                    <Td fontWeight="semibold">{r.next || "-"}</Td>
+                    {mayChange && <Td textAlign="right"><CustomButton designType={3} onClick={() => editMaster(r)} style={main}>Edit</CustomButton></Td>}
+                  </Tr>
+                ))}
+              </Tbody>
+            </Table>
+          </TableContainer>
+        )}
+      </Box>
+
       <Modal isOpen={!!form} onClose={() => setForm(null)} size="lg">
         <ModalOverlay />
         {form && (
           <ModalContent>
-            <ModalHeader fontSize="md">{form.label} numbers</ModalHeader>
+            <ModalHeader fontSize="md">{form.label} {form.master ? "codes" : "numbers"}</ModalHeader>
             <ModalCloseButton isDisabled={saving} />
             <ModalBody>
               <SimpleGrid columns={1} spacing={3}>
-                <Text fontSize="sm" color="gray.600">New documents take the pattern; the numbers already given stay as they are. The default is <Code fontSize="xs">{form.defaultPattern}</Code>.</Text>
+                <Text fontSize="sm" color="gray.600">New {form.master ? "records" : "documents"} take the pattern; the {form.master ? "codes" : "numbers"} already given stay as they are. The default is <Code fontSize="xs">{form.defaultPattern}</Code>.</Text>
                 <FormControl>
                   <CustomFormLabel>Pattern</CustomFormLabel>
                   <Input size="sm" aria-label="Pattern" fontFamily="mono" value={form.pattern} onChange={(e) => setForm((f) => ({ ...f, pattern: e.target.value }))} />
@@ -115,14 +163,16 @@ export default function NumberSeries() {
                     : <Text fontSize="sm">The next {form.label} will be <b>{next.value}</b></Text>}
                 </Box>
                 <Box>
-                  {PARTS.map(([part, words]) => (
+                  {parts.map(([part, words]) => (
                     <HStack key={part} spacing={2} fontSize="xs" color="gray.600"><Code fontSize="xs" minW="4.5rem">{part}</Code><Text>{words}</Text></HStack>
                   ))}
                 </Box>
-                <FormControl>
-                  <CustomFormLabel>Why (kept with the change)</CustomFormLabel>
-                  <Input size="sm" aria-label="Why" placeholder="e.g. numbers by financial year" value={form.reason} onChange={(e) => setForm((f) => ({ ...f, reason: e.target.value }))} />
-                </FormControl>
+                {!form.master && (
+                  <FormControl>
+                    <CustomFormLabel>Why (kept with the change)</CustomFormLabel>
+                    <Input size="sm" aria-label="Why" placeholder="e.g. numbers by financial year" value={form.reason} onChange={(e) => setForm((f) => ({ ...f, reason: e.target.value }))} />
+                  </FormControl>
+                )}
               </SimpleGrid>
             </ModalBody>
             <ModalFooter gap={2}>

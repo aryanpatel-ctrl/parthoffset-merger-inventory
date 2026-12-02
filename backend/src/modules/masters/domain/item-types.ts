@@ -29,8 +29,7 @@ export const ITEM_TYPES = {
       packing: text,
       unitPerPacking: text,
       isStandardPaper: z.boolean().optional(),
-      // Its Paper Type (owner 2026-11-22: the order's paper type, Master › Paper Type; the quality is its brand or grade)
-      paperTypeId: z.string().uuid().optional(),
+      // Its Paper Type is the item's own link (items.paper_type_id, SCHEMA-14), not a detail here
     }).strict(),
   },
   ink: {
@@ -103,11 +102,15 @@ export const purchasedItemTypeOf = (value: string): PurchasedItemType => {
   return type as PurchasedItemType;
 };
 
-/** An item that may be asked for on an MR, bought, or given a reorder level: never a finished goods item */
-export const assertBought = (item: { name: string; itemType: string }, at?: string) => {
+/**
+ * An item that may be asked for on an MR, bought, or given a reorder level: never a finished goods item, never a template
+ * (ERPNext: a template can't be transacted; its variants are; the database refuses one on any line too, 0208)
+ */
+export const assertBought = (item: { name: string; itemType: string; hasVariants?: boolean }, at?: string) => {
   if (!(PURCHASED_ITEM_TYPES as readonly string[]).includes(item.itemType)) {
     throw new DomainError(`${at ? `${at}: ` : ''}${item.name} is a finished goods item: it is made by production, never asked for on an MR or bought`, 422);
   }
+  if (item.hasVariants) throw new DomainError(`${at ? `${at}: ` : ''}${item.name} is a template: choose one of its variants (a template is never bought, stocked or put on a line)`, 422);
 };
 
 /** The type's details, checked: unknown fields are refused, so stored data stays clean */

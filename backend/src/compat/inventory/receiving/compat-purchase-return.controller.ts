@@ -7,9 +7,9 @@ import { Auth, RequirePermission } from '../../../modules/auth/auth.guard';
 import { roundTo } from '../../../common/numbers';
 import { ReceivingListsService } from '../../../modules/receiving/receiving-lists.service';
 import { PurchaseReturnService } from '../../../modules/receiving/purchase-return.service';
-import { UNITS } from '../../../modules/masters/domain/units';
 import { scopeOfAny } from '../../../core/authz/data-scope';
 import { DomainError } from '../../../core/domain-error';
+import { assertOffered } from '../../../modules/masters/reason-views';
 import { CompatController, CompatError, oldOk, OldStatus } from '../../compat-http';
 import { conditionsOn, mongoIds, oldListQuery, oldPage } from '../../compat-shapes';
 import { dayOf, idIn, pageOf, read, refId, run, supplierRefs } from '../shared';
@@ -100,7 +100,7 @@ export class CompatPurchaseReturnController {
     };
     const stock = (l: Pr['lines'][number], q: unknown) => {
       const v = num(q);
-      return v === undefined || Number.isNaN(v) ? undefined : roundTo(v * (factors.get(l.id)?.factor ?? 1), UNITS[l.uom]?.decimals ?? 3);
+      return v === undefined || Number.isNaN(v) ? undefined : roundTo(v * (factors.get(l.id)?.factor ?? 1), l.decimals);
     };
     return { prId, pr, lineOf, stock };
   }
@@ -277,6 +277,8 @@ export class CompatPurchaseReturnController {
       if (pr.status !== 'draft') throw new CompatError(400, `${pr.number} was already sent to the supplier; it cannot be cancelled. Settle it by replacement or debit note.`);
       const disposition = body?.disposition;
       if (disposition !== 'kept' && disposition !== 'scrapped') throw new CompatError(400, 'Say what happens to the rejected goods: "kept" (taken into stock after all) or "scrapped" (thrown away).');
+      // One the factory turned off (Master › Reasons › Cancelled return: rejected goods) is refused
+      await assertOffered(ctx, 'return_disposition', disposition);
       if (pr.lines.some((l) => l.retestOpen > 0)) throw new CompatError(400, `Part of ${pr.number} is being re-tested in Quality Check. Record the retest result first.`);
       const lines = pr.lines.filter((l) => l.inBlocked > 0).map((l) => (disposition === 'kept' ? { lineId: l.id, keep: l.inBlocked } : { lineId: l.id, scrap: l.inBlocked }));
       const note = `Cancelled (${disposition}): ${reason}`;

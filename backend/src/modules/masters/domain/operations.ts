@@ -1,5 +1,6 @@
 import { DomainError } from '../../../core/domain-error';
 import { ITEM_TYPES, PURCHASED_ITEM_TYPES, PurchasedItemType } from './item-types';
+import type { FloorUnit } from './units';
 
 /**
  * The operations a job runs through (manufacturing spec, operation kinds; SAP: operation control / standard text keys).
@@ -20,6 +21,10 @@ export type Side = 'front' | 'back';
 /** The stages a factory's own process type may stand in (the paper is cut, made into pieces and packed in one way) */
 export const CUSTOM_STAGES = ['sheet', 'piece'] as const satisfies readonly Stage[];
 export type CustomStage = (typeof CUSTOM_STAGES)[number];
+/** Where a process runs, in the factory's words (one list: the Process Master, the process types and their forms) */
+export const STAGE_LABELS: Readonly<Record<Stage, string>> = {
+  cut: 'Paper cut into printing sheets', sheet: 'On the sheet (before die-cut / cutting)', convert: 'Sheets made into pieces', piece: 'On the pieces (after die-cut / cutting)', pack: 'Packing',
+};
 
 /**
  * What a process needs before it can start (owner 2026-11-19, the Process Master: "printing needs paper and ink, and a
@@ -56,8 +61,8 @@ export const neededToolLabel = (t: string): string => (NEEDED_TOOLS as Record<st
 interface KindDef {
   label: string;
   stage: Stage;
-  unitIn: 'Sheets' | 'Pcs';
-  unitOut: 'Sheets' | 'Pcs';
+  unitIn: FloorUnit;
+  unitOut: FloorUnit;
   perSide: boolean;
   /** The process steps (their kind) that make its tools: plates, the die, the blocks */
   tools: readonly NeededTool[];
@@ -71,7 +76,7 @@ export const OPERATION_KINDS = {
   sheeting: { label: 'Sheeting', stage: 'cut', unitIn: 'Sheets', unitOut: 'Sheets', perSide: false, materials: ['paper'], tools: [], askedWhen: 'the paper cut is 2 or more (paper sheets cut into printing sheets)' },
   printing: { label: 'Printing', stage: 'sheet', unitIn: 'Sheets', unitOut: 'Sheets', perSide: true, materials: ['paper', 'ink'], tools: ['printing_plate'], askedWhen: 'a side is printed (its colours)' },
   coating: { label: 'Coating', stage: 'sheet', unitIn: 'Sheets', unitOut: 'Sheets', perSide: true, materials: ['ink'], tools: ['coating_plate'], askedWhen: 'a side has a coating' },
-  gang_separation: { label: 'Gang separation', stage: 'sheet', unitIn: 'Sheets', unitOut: 'Sheets', perSide: false, materials: [], tools: [], askedWhen: 'a ganged sheet is separated into its products (nothing asks it yet: its streams come with the Job Sheet rows)' },
+  gang_separation: { label: 'Gang separation', stage: 'sheet', unitIn: 'Sheets', unitOut: 'Sheets', perSide: false, materials: [], tools: [], askedWhen: 'an older sheet of several products is separated into them (off the list since 2026-12-02: a Job Sheet is for one product)' },
   lamination: { label: 'Lamination', stage: 'sheet', unitIn: 'Sheets', unitOut: 'Sheets', perSide: true, materials: ['films'], tools: [], askedWhen: 'a side has a lamination' },
   foil: { label: 'Foil stamping', stage: 'sheet', unitIn: 'Sheets', unitOut: 'Sheets', perSide: true, materials: ['other'], tools: ['foils'], askedWhen: 'a side has foils' },
   spot_uv: { label: 'Spot UV', stage: 'sheet', unitIn: 'Sheets', unitOut: 'Sheets', perSide: true, materials: [], tools: [], askedWhen: 'a side has spot UV' },
@@ -106,17 +111,26 @@ export interface OperationDef extends KindDef {
    * ERPNext: the operation's Quality Inspection Required). Off unless the Process Master ticks it
    */
   inProcessCheck: boolean;
+  /** The press: tools for the steps after it may still be made while it runs (default: Printing) */
+  isPress: boolean;
+  /** The step that reworks rejected finished goods of a job with no step of its own (default: Packing; one at a time) */
+  defaultRework: boolean;
 }
+
+/** The built-in processes the two Process Master flags are on for until the factory changes them */
+const PRESS_DEFAULT = 'printing';
+const REWORK_DEFAULT = 'packing';
 
 /** One of the factory's own process types, as stored (OperationTypesService) */
 export interface CustomOperationType { code: string; label: string; stage: CustomStage; perSide: boolean; usesMaterial: boolean; active: boolean }
 
 /**
  * What the factory changed of a process (the Process Master); a process with none keeps its defaults. A built-in one
- * may also carry the factory's own name for it (label: "Cutting" for Sheeting) and be off its list (active false,
- * owner 2026-11-26: "use this one process list"); the factory's own keep their name and status in Process Types
+ * also carries its Operation master row's name (label: "Cutting" for Sheeting) and list place (active false, owner
+ * 2026-11-26: "use this one process list"; 0214: operation_types is the master of every operation, built-in ones too);
+ * the factory's own keep their name and status there as custom types
  */
-export interface OperationNeeds { code: string; materials: readonly string[]; tools: readonly string[]; inProcessCheck?: boolean; label?: string | null; active?: boolean | null }
+export interface OperationNeeds { code: string; materials: readonly string[]; tools: readonly string[]; inProcessCheck?: boolean; label?: string | null; active?: boolean | null; isPress?: boolean | null; defaultRework?: boolean | null }
 
 /**
  * The built-in processes the job flow can't do without, so they stay on the Process Master's list: the paper cut
@@ -127,7 +141,6 @@ export const ALWAYS_ON: Partial<Record<BuiltInKind, string>> = {
   sheeting: 'it cuts the paper sheets into printing sheets whenever a paper sheet gives 2 or more',
   printing: 'every job is printed',
   die_cut: 'it makes the pieces of a die-cut job',
-  gang_separation: 'a Gang Job parts its shared sheet with it',
   packing: 'every job is packed',
 };
 
@@ -153,17 +166,21 @@ export class OperationCatalogue {
       const materials = NEEDED_MATERIALS.filter((m) => n.materials.includes(m));
       // A built-in one's own name and place on the list, as the factory keeps them (one that can't be off stays on)
       const named = d.builtIn ? { label: n.label?.trim() || d.label, active: n.active === false && !(d.code in ALWAYS_ON) ? false : d.active } : {};
-      return { ...d, ...named, materials, inProcessCheck: !!n.inProcessCheck, tools: (Object.keys(NEEDED_TOOLS) as NeededTool[]).filter((t) => n.tools.includes(t)), usesMaterial: typesMaterial(d.code, materials) };
+      return {
+        ...d, ...named, materials, inProcessCheck: !!n.inProcessCheck, tools: (Object.keys(NEEDED_TOOLS) as NeededTool[]).filter((t) => n.tools.includes(t)), usesMaterial: typesMaterial(d.code, materials),
+        // The two flags as the Process Master set them (none: the default)
+        isPress: n.isPress ?? d.isPress, defaultRework: n.defaultRework ?? d.defaultRework,
+      };
     };
     for (const k of OPERATION_KIND_LIST) {
       const d = OPERATION_KINDS[k];
-      this.defs.set(k, withNeeds({ ...d, code: k, builtIn: true, active: true, usesMaterial: typesMaterial(k, d.materials), inProcessCheck: false }));
+      this.defs.set(k, withNeeds({ ...d, code: k, builtIn: true, active: true, usesMaterial: typesMaterial(k, d.materials), inProcessCheck: false, isPress: k === PRESS_DEFAULT, defaultRework: k === REWORK_DEFAULT }));
     }
     for (const c of custom) {
       if (this.defs.has(c.code)) continue;
       const unit = c.stage === 'sheet' ? 'Sheets' : 'Pcs';
       this.defs.set(c.code, withNeeds({
-        code: c.code, label: c.label, stage: c.stage, unitIn: unit, unitOut: unit, perSide: c.stage === 'sheet' && c.perSide, materials: [], tools: [], builtIn: false, active: c.active, usesMaterial: c.usesMaterial, inProcessCheck: false,
+        code: c.code, label: c.label, stage: c.stage, unitIn: unit, unitOut: unit, perSide: c.stage === 'sheet' && c.perSide, materials: [], tools: [], builtIn: false, active: c.active, usesMaterial: c.usesMaterial, inProcessCheck: false, isPress: false, defaultRework: false,
         askedWhen: c.code === BACK_TO_BACK ? 'the SOB ticks back to back pesting (or Other processes)' : 'the SOB ticks it (Other processes), or the routing makes it required',
       }));
     }
@@ -186,6 +203,8 @@ export class OperationCatalogue {
   codes(opts?: { activeOnly?: boolean }): OperationKind[] { return this.list(opts).map((d) => d.code); }
   /** The factory's own active types (what a SOB may tick) */
   custom(): OperationDef[] { return this.list({ activeOnly: true }).filter((d) => !d.builtIn); }
+  /** The active process that reworks rejected finished goods by default (Process Master); none: it is asked */
+  reworkDefault(): OperationKind | null { return this.list({ activeOnly: true }).find((d) => d.defaultRework)?.code ?? null; }
 }
 
 /** The built-in types only (a tenant with none of its own; the data move; tests) */

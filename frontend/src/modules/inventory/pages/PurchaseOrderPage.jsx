@@ -37,7 +37,6 @@ import useGrnDraft from "../hooks/useGrnDraft";
 import { useCustomToast } from "../../../hooks/useCustomToast";
 import StatusTabs from "../../../shared/list/StatusTabs";
 
-const serverUrl = import.meta.env.VITE_SERVER_URL;
 // List endpoint, search fields and cache key, shared with the sidebar prefetch
 const LIST = INVENTORY_LISTS.po;
 
@@ -296,13 +295,13 @@ export default function PurchaseOrderPage() {
         preFilters={viewFilter}
         // One button per status right after the search bar, with its count; the chosen one clicked again shows all
         extraButtons={(
-          <StatusTabs label="PO status" active={activeView} onChange={changeView}
-            tabs={PO_VIEWS.map((view) => ({ key: view.key, label: view.label, count: kpiStats ? viewCounts[view.count] || 0 : undefined }))} />
+          <StatusTabs label="PO status" docType="po" value={activeView} onChange={changeView}
+            tabs={PO_VIEWS.map((view) => ({ key: view.key, label: view.label, status: view.status, tone: view.tone, count: kpiStats ? viewCounts[view.count] || 0 : undefined }))} />
         )}
         url={LIST.url(activeView)}
         updateurl="/inventory/purchase-order/edit"
         createurl="/inventory/purchase-order/new"
-        deleteurl={`${serverUrl}/inventory/purchase-order`}
+        deleteurl="/inventory/purchase-order"
         deleteMessage="Are you sure you want to delete this Purchase Order?"
         selectedRows={selectedRows}
         setSelectedRows={setSelectedRows}

@@ -3,7 +3,7 @@ import {
   Badge, Box, Button, Flex, HStack, Input, Modal, ModalBody, ModalCloseButton, ModalContent, ModalFooter, ModalHeader, ModalOverlay, Select, SimpleGrid, Spinner, Text,
 } from "@chakra-ui/react";
 import { useQueryClient } from "@tanstack/react-query";
-import apiClient from "../../../../api/client";
+import { materialRequisitionService } from "../../../../api/services/inventoryModule.service";
 import { getErrorMessage, qk } from "../../../../api/query";
 import { formatDate, formatNumber } from "../../../../shared/doc";
 import { usePermission } from "../../../../hooks/usePermission";
@@ -73,7 +73,7 @@ export default function LineStockPopup({ mrId, line, onClose, onChosen = null })
     let live = true;
     setData(null);
     setFailed(null);
-    apiClient.get(`/inventory/material-requisition/${mrId}/lines/${lineId}/stock`)
+    materialRequisitionService.getLineStock(mrId, lineId)
       .then((res) => { if (live) show(res?.data ?? null); })
       .catch((err) => { if (live) setFailed(getErrorMessage(err, "Could not read the stock")); });
     return () => { live = false; };
@@ -164,7 +164,7 @@ export default function LineStockPopup({ mrId, line, onClose, onChosen = null })
     if (!p.free && takeReason?.needsNote && takeNote.trim().length < 3) return showError("Not taken", `"${takeReason.label}" needs a note`);
     setTaking(partKey(p));
     try {
-      const res = await apiClient.post(`/inventory/material-requisition/${mrId}/lines/${lineId}/take-incoming`, {
+      const res = await materialRequisitionService.takeIncoming(mrId, lineId, {
         poLineId: p.poLineId, holderLineId: p.holderLineId || null, quantity: q, ...(p.free ? {} : { reasonId: takeReasonId, note: takeNote }),
       });
       showSuccess("Taken", res?.message || "Taken for this job");
@@ -181,7 +181,7 @@ export default function LineStockPopup({ mrId, line, onClose, onChosen = null })
     if (problems.length) return;
     setBusy(true);
     try {
-      const res = await apiClient.put(`/inventory/material-requisition/${mrId}/lines/${lineId}/stock-choice`, {
+      const res = await materialRequisitionService.setStockChoice(mrId, lineId, {
         approvedQty: approved, fromStock: Number(fromStock), buy: Number(buy), lots: [], ...(cut ? { reasonId, note } : {}),
         alternatives: Object.entries(alts).filter(([, q]) => Number(q) > 0).map(([itemId, q]) => ({ itemId, quantity: Number(q) })),
         ...(altTotal > 0 ? { altReasonId, altNote } : {}),
@@ -203,11 +203,11 @@ export default function LineStockPopup({ mrId, line, onClose, onChosen = null })
   const moveHold = async () => {
     setBusy(true);
     try {
-      await apiClient.post(`/inventory/material-requisition/${mrId}/move-hold`, { lineId, reason: why });
+      await materialRequisitionService.moveHold(mrId, { lineId, reason: why });
       showSuccess("Hold moved", "This item gets the stock first");
       setMoving(false);
       setWhy("");
-      const res = await apiClient.get(`/inventory/material-requisition/${mrId}/lines/${lineId}/stock`);
+      const res = await materialRequisitionService.getLineStock(mrId, lineId);
       show(res?.data ?? null);
       await refreshPage();
     } catch (err) {
@@ -411,7 +411,8 @@ export default function LineStockPopup({ mrId, line, onClose, onChosen = null })
         </ModalBody>
         <ModalFooter gap={2}>
           <Button size="sm" variant="outline" onClick={onClose}>{mayChoose ? "Cancel" : "Close"}</Button>
-          {mayChoose && <Button size="sm" colorScheme="blue" onClick={useThis} isLoading={busy} data-testid="line-stock-use">Use this</Button>}
+          {/* Off while a problem is listed above, saying so (a click did nothing before) */}
+          {mayChoose && <Button size="sm" colorScheme="blue" onClick={useThis} isLoading={busy} isDisabled={problems.length > 0} title={problems.length ? "Put right what is listed in red first" : undefined} data-testid="line-stock-use">Use this</Button>}
         </ModalFooter>
       </ModalContent>
     </Modal>

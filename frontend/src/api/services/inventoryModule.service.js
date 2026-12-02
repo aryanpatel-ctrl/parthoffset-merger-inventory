@@ -8,9 +8,9 @@
  * - Reports & Dashboard (Phase 5)
  */
 
-import apiClient, { buildHeaders } from '../client';
+import apiClient from '../client';
 import { ENDPOINTS, buildQueryParams } from '../endpoints';
-import { API_BASE_URL } from '../../config/constants';
+import { saveFile } from '../../shared/doc/saveFile';
 
 // ============================================
 // INVENTORY LOCATION SERVICE
@@ -58,9 +58,8 @@ export const inventoryStockService = {
   // A batch's retest or expiry extension by QC (the item page's lot: { itemType, ref, location, batch, ... })
   retestBatch: async (data) => apiClient.post('/inventory/stock/batch/retest', data),
   extendBatchExpiry: async (data) => apiClient.post('/inventory/stock/batch/extend-expiry', data),
-  // Goods held in quarantine, with age and source (#48); ledger-vs-balance integrity (#67)
+  // Goods held in quarantine, with age and source (#48)
   getQuarantine: async (options) => apiClient.get('/inventory/stock/quarantine', options),
-  getIntegrity: async (options) => apiClient.get('/inventory/stock/integrity', options),
   getAll: async (params = {}) => {
     const queryString = buildQueryParams(params);
     return apiClient.get(`${ENDPOINTS.INVENTORY_STOCK.LIST}${queryString}`);
@@ -69,6 +68,8 @@ export const inventoryStockService = {
   getSummary: async (params = {}) => apiClient.get(`${ENDPOINTS.INVENTORY_STOCK.SUMMARY}${buildQueryParams(params)}`),
   // Stock per item (Stock Balance) and one item's page: lots, reservations, coming in, movements
   getItem: async (itemType, ref, options) => apiClient.get(`/inventory/stock/items/${itemType}/${encodeURIComponent(ref)}`, options),
+  // Every item of the master with its stock (Stock Balance rows, the empty ones too): ?search, itemType, page, limit
+  getItems: async (params = {}, options) => apiClient.get(`/inventory/stock/items${buildQueryParams(params)}`, options),
   // Batch trace: one batch both ways ({ itemType, ref, batch }), the search, backward from a job
   traceBatch: async (params, options) => apiClient.get(`/inventory/stock/batch-trace${buildQueryParams(params)}`, options),
   searchBatchTrace: async (q, options) => apiClient.get(`/inventory/stock/batch-trace/search${buildQueryParams({ q })}`, options),
@@ -81,8 +82,6 @@ export const inventoryStockService = {
   adjustStock: async (data) => apiClient.post(ENDPOINTS.INVENTORY_STOCK.ADJUST, data),
   // Stock rows whose quantity differs from the stock ledger: { checkedAt, stockRows, matched, mismatches }
   reconcile: async (options) => apiClient.get(ENDPOINTS.INVENTORY_STOCK.RECONCILE, options),
-  // Set one stock row's quantity to what its ledger says
-  rebuild: async (id) => apiClient.post(ENDPOINTS.INVENTORY_STOCK.REBUILD(id)),
 };
 
 // ============================================
@@ -116,30 +115,6 @@ export const inventorySettingsService = {
 };
 
 // ============================================
-// INVENTORY TRANSACTION SERVICE
-// ============================================
-/**
- * Inventory Transaction Service
- * Manages inventory transaction audit log (read-only)
- * @property {Function} getAll - Get all transactions with pagination
- * @property {Function} getById - Get transaction by ID
- * @property {Function} getStats - Get transaction stats
- * @property {Function} getByItem - Get transactions for a specific stock item
- */
-export const inventoryTransactionService = {
-  getAll: async (params = {}) => {
-    const queryString = buildQueryParams(params);
-    return apiClient.get(`${ENDPOINTS.INVENTORY_TRANSACTION.LIST}${queryString}`);
-  },
-  getById: async (id, options) => apiClient.get(ENDPOINTS.INVENTORY_TRANSACTION.DETAIL(id), options),
-  getStats: async (options) => apiClient.get(ENDPOINTS.INVENTORY_TRANSACTION.STATS, options),
-  getByItem: async (stockId, params = {}) => {
-    const queryString = buildQueryParams(params);
-    return apiClient.get(`${ENDPOINTS.INVENTORY_TRANSACTION.BY_ITEM(stockId)}${queryString}`);
-  },
-};
-
-// ============================================
 // MATERIAL REQUISITION SERVICE
 // ============================================
 /**
@@ -158,23 +133,6 @@ export const inventoryTransactionService = {
  * @property {Function} reject - Reject MR with reason
  * @property {Function} cancel - Cancel MR with reason
  */
-/** Save a file the server sends (signed-in download: the token goes in the headers, never in the address) */
-const saveDownload = async (url, fileName) => {
-  const response = await fetch(url, { headers: buildHeaders() });
-  if (!response.ok) {
-    const body = await response.json().catch(() => ({}));
-    throw new Error(body.message || "Could not download the file");
-  }
-  const href = URL.createObjectURL(await response.blob());
-  const link = document.createElement("a");
-  link.href = href;
-  link.download = fileName || "file";
-  document.body.appendChild(link);
-  link.click();
-  link.remove();
-  setTimeout(() => URL.revokeObjectURL(href), 1000);
-};
-
 /** Files attached to an MR / RFQ / PO (docType: mr | rfq | po; user decision 2026-10-24) */
 export const attachmentService = {
   list: async (docType, id, options) => apiClient.get(`/inventory/attachments/${docType}/${id}`, options),
@@ -184,7 +142,7 @@ export const attachmentService = {
     return apiClient.upload(`/inventory/attachments/${docType}/${id}`, form);
   },
   remove: async (docType, id, attachmentId) => apiClient.delete(`/inventory/attachments/${docType}/${id}/${attachmentId}`),
-  download: async (docType, id, file) => saveDownload(`${API_BASE_URL}/inventory/attachments/${docType}/${id}/${file._id}/download`, file.fileName),
+  download: async (docType, id, file) => saveFile(`/inventory/attachments/${docType}/${id}/${file._id}/download`, file.fileName || "file"),
 };
 
 export const materialRequisitionService = {
@@ -245,14 +203,15 @@ export const materialRequisitionService = {
   // Close an approved MR whose remaining quantity is no longer needed / re-open it
   close: async (id, data) => apiClient.post(ENDPOINTS.MATERIAL_REQUISITION.CLOSE(id), data),
   reopen: async (id) => apiClient.post(ENDPOINTS.MATERIAL_REQUISITION.REOPEN(id)),
-  // Accept a substitute material for part of an approved line: { lineId, quantity, reason, substitute: { itemName, gsm, ... } }
-  substitute: async (id, data) => apiClient.post(ENDPOINTS.MATERIAL_REQUISITION.SUBSTITUTE(id), data),
-  // Production sign-off on a substitute line: { lineId, approve, note }
-  signOffSubstitute: async (id, data) => apiClient.post(ENDPOINTS.MATERIAL_REQUISITION.SUBSTITUTE_SIGNOFF(id), data),
   // Sales Orders (SOB) a new MR can be raised for: { sobNo, client, hasJobCard, openMr }
   getFreeStock: async (params = {}) => apiClient.get(`${ENDPOINTS.MATERIAL_REQUISITION.FREE_STOCK}${buildQueryParams(params)}`),
   // Linked documents (counts + numbers) and the amendment of a cancelled MR, for the MR page's Connections tab
   getConnections: async (id, options) => apiClient.get(ENDPOINTS.MATERIAL_REQUISITION.CONNECTIONS(id), options),
+  // Review's Stock ▸ of one line: its stock, incoming and holds; the reviewer's choice; incoming taken; a hold moved to it
+  getLineStock: async (id, lineId) => apiClient.get(`/inventory/material-requisition/${id}/lines/${lineId}/stock`),
+  setStockChoice: async (id, lineId, data) => apiClient.put(`/inventory/material-requisition/${id}/lines/${lineId}/stock-choice`, data),
+  takeIncoming: async (id, lineId, data) => apiClient.post(`/inventory/material-requisition/${id}/lines/${lineId}/take-incoming`, data),
+  moveHold: async (id, data) => apiClient.post(`/inventory/material-requisition/${id}/move-hold`, data),
 };
 
 // ============================================
@@ -267,9 +226,6 @@ export const materialRequisitionService = {
  * @property {Function} update - Update PO
  * @property {Function} delete - Delete PO
  * @property {Function} getDropdownForGRN - Get POs ready for GRN
- * @property {Function} getPendingApprovals - Get POs pending approval
- * @property {Function} getPendingReceipt - Get POs awaiting receipt
- * @property {Function} getByVendor - Get POs by vendor
  * @property {Function} submit - Submit PO for approval
  * @property {Function} approve - Approve PO
  * @property {Function} reject - Reject PO
@@ -294,9 +250,6 @@ export const purchaseOrderService = {
   update: async (id, data) => apiClient.put(ENDPOINTS.PURCHASE_ORDER.UPDATE(id), data),
   delete: async (id) => apiClient.delete(ENDPOINTS.PURCHASE_ORDER.DELETE(id)),
   getDropdownForGRN: async () => apiClient.get(ENDPOINTS.PURCHASE_ORDER.DROPDOWN_FOR_GRN),
-  getPendingApprovals: async () => apiClient.get(ENDPOINTS.PURCHASE_ORDER.PENDING_APPROVALS),
-  getPendingReceipt: async () => apiClient.get(ENDPOINTS.PURCHASE_ORDER.PENDING_RECEIPT),
-  getByVendor: async (vendorId) => apiClient.get(ENDPOINTS.PURCHASE_ORDER.BY_VENDOR(vendorId)),
   submit: async (id) => apiClient.post(ENDPOINTS.PURCHASE_ORDER.SUBMIT(id)),
   approve: async (id) => apiClient.post(ENDPOINTS.PURCHASE_ORDER.APPROVE(id)),
   reject: async (id, data) => apiClient.post(ENDPOINTS.PURCHASE_ORDER.REJECT(id), data),
@@ -307,26 +260,12 @@ export const purchaseOrderService = {
   // Change order: keeps the sent version, opens the PO for editing as the next revision
   revise: async (id, data) => apiClient.post(`/inventory/purchase-order/${id}/revise`, data),
   discardRevision: async (id) => apiClient.post(`/inventory/purchase-order/${id}/discard-revision`),
-  // Send a PO the supplier rejected again, unchanged, with a note
-  reopen: async (id, data) => apiClient.post(`/inventory/purchase-order/${id}/reopen`, data),
+  // ERPNext's Status › Close ({ reason }) and Re-open (a closed PO back to the status its figures give; { note } optional)
+  close: async (id, data) => apiClient.post(`/inventory/purchase-order/${id}/close`, data),
+  reopen: async (id, data = {}) => apiClient.post(`/inventory/purchase-order/${id}/reopen`, data),
   getSupplierLink: async (id) => apiClient.get(`/inventory/purchase-order/${id}/supplier-link`),
   // Download the PO PDF (needs the login token, so it is fetched and saved as a file)
-  downloadPdf: async (id, poNumber = "purchase-order") => {
-    const response = await fetch(`${API_BASE_URL}/inventory/purchase-order/${id}/pdf`, { headers: buildHeaders() });
-    if (!response.ok) {
-      const body = await response.json().catch(() => ({}));
-      throw new Error(body.message || "Could not download the PDF");
-    }
-    const blob = await response.blob();
-    const url = URL.createObjectURL(blob);
-    const link = document.createElement("a");
-    link.href = url;
-    link.download = `${poNumber}.pdf`;
-    document.body.appendChild(link);
-    link.click();
-    link.remove();
-    setTimeout(() => URL.revokeObjectURL(url), 1000);
-  },
+  downloadPdf: async (id, poNumber = "purchase-order") => saveFile(`/inventory/purchase-order/${id}/pdf`, `${poNumber}.pdf`),
   cancel: async (id, data) => apiClient.post(ENDPOINTS.PURCHASE_ORDER.CANCEL(id), data),
   // Cancelled PO -> a new draft copy (<number>-1). A PO still with the supplier uses revise instead.
   amend: async (id) => apiClient.post(ENDPOINTS.PURCHASE_ORDER.AMEND(id)),
@@ -351,13 +290,8 @@ export const purchaseOrderService = {
  * @property {Function} create - Create new GRN
  * @property {Function} update - Update GRN
  * @property {Function} delete - Delete GRN
- * @property {Function} getPendingQC - Get GRNs pending quality check
- * @property {Function} getReadyToPost - Get GRNs ready to post
- * @property {Function} getByPO - Get GRNs by purchase order
- * @property {Function} getByVendor - Get GRNs by vendor
  * @property {Function} submitQC - Submit for QC
  * @property {Function} completeQC - Complete QC with results
- * @property {Function} skipQC - Skip QC (if allowed)
  * @property {Function} post - Post GRN to stock
  * @property {Function} cancel - Cancel GRN
  */
@@ -370,13 +304,8 @@ export const grnService = {
   create: async (data) => apiClient.post(ENDPOINTS.GRN.CREATE, data),
   update: async (id, data) => apiClient.put(ENDPOINTS.GRN.UPDATE(id), data),
   delete: async (id) => apiClient.delete(ENDPOINTS.GRN.DELETE(id)),
-  getPendingQC: async () => apiClient.get(ENDPOINTS.GRN.PENDING_QC),
-  getReadyToPost: async () => apiClient.get(ENDPOINTS.GRN.READY_TO_POST),
-  getByPO: async (poId) => apiClient.get(ENDPOINTS.GRN.BY_PO(poId)),
-  getByVendor: async (vendorId) => apiClient.get(ENDPOINTS.GRN.BY_VENDOR(vendorId)),
   submitQC: async (id) => apiClient.post(ENDPOINTS.GRN.SUBMIT_QC(id)),
   completeQC: async (id, data) => apiClient.post(ENDPOINTS.GRN.COMPLETE_QC(id), data),
-  skipQC: async (id) => apiClient.post(ENDPOINTS.GRN.SKIP_QC(id)),
   post: async (id) => apiClient.post(ENDPOINTS.GRN.POST(id)),
   cancel: async (id, data) => apiClient.post(ENDPOINTS.GRN.CANCEL(id), data),
   resetQC: async (id) => apiClient.post(ENDPOINTS.GRN.RESET_QC(id)),
@@ -513,53 +442,6 @@ export const stockAdjustmentService = {
 };
 
 // ============================================
-// INVENTORY AUDIT SERVICE
-// ============================================
-/**
- * Inventory Audit Service
- * Manages physical inventory counts and variance analysis
- * @property {Function} getAll - Get all audits with pagination
- * @property {Function} getById - Get audit by ID
- * @property {Function} create - Create new audit
- * @property {Function} update - Update audit
- * @property {Function} delete - Delete audit
- * @property {Function} getPendingReview - Get audits pending review
- * @property {Function} getInProgress - Get audits in progress
- * @property {Function} initialize - Initialize audit with items
- * @property {Function} start - Start counting
- * @property {Function} recordCount - Record item count
- * @property {Function} recordRecount - Record recount
- * @property {Function} bulkCount - Bulk count update
- * @property {Function} submit - Submit audit
- * @property {Function} complete - Complete audit
- * @property {Function} generateAdjustments - Generate stock adjustments
- * @property {Function} getVarianceSummary - Get variance report
- * @property {Function} cancel - Cancel audit
- */
-export const inventoryAuditService = {
-  getAll: async (params = {}) => {
-    const queryString = buildQueryParams(params);
-    return apiClient.get(`${ENDPOINTS.INVENTORY_AUDIT.LIST}${queryString}`);
-  },
-  getById: async (id, options) => apiClient.get(ENDPOINTS.INVENTORY_AUDIT.DETAIL(id), options),
-  create: async (data) => apiClient.post(ENDPOINTS.INVENTORY_AUDIT.CREATE, data),
-  update: async (id, data) => apiClient.put(ENDPOINTS.INVENTORY_AUDIT.UPDATE(id), data),
-  delete: async (id) => apiClient.delete(ENDPOINTS.INVENTORY_AUDIT.DELETE(id)),
-  getPendingReview: async () => apiClient.get(ENDPOINTS.INVENTORY_AUDIT.PENDING_REVIEW),
-  getInProgress: async () => apiClient.get(ENDPOINTS.INVENTORY_AUDIT.IN_PROGRESS),
-  initialize: async (id) => apiClient.post(ENDPOINTS.INVENTORY_AUDIT.INITIALIZE(id)),
-  start: async (id) => apiClient.post(ENDPOINTS.INVENTORY_AUDIT.START(id)),
-  recordCount: async (id, itemIndex, data) => apiClient.post(ENDPOINTS.INVENTORY_AUDIT.COUNT(id, itemIndex), data),
-  recordRecount: async (id, itemIndex, data) => apiClient.post(ENDPOINTS.INVENTORY_AUDIT.RECOUNT(id, itemIndex), data),
-  bulkCount: async (id, data) => apiClient.post(ENDPOINTS.INVENTORY_AUDIT.BULK_COUNT(id), data),
-  submit: async (id) => apiClient.post(ENDPOINTS.INVENTORY_AUDIT.SUBMIT(id)),
-  complete: async (id, data) => apiClient.post(ENDPOINTS.INVENTORY_AUDIT.COMPLETE(id), data),
-  generateAdjustments: async (id) => apiClient.post(ENDPOINTS.INVENTORY_AUDIT.GENERATE_ADJUSTMENTS(id)),
-  getVarianceSummary: async (id) => apiClient.get(ENDPOINTS.INVENTORY_AUDIT.VARIANCE_SUMMARY(id)),
-  cancel: async (id, data) => apiClient.post(ENDPOINTS.INVENTORY_AUDIT.CANCEL(id), data),
-};
-
-// ============================================
 // VENDOR RFQ SERVICE
 // ============================================
 /**
@@ -570,8 +452,6 @@ export const inventoryAuditService = {
  * @property {Function} create - Create new RFQ
  * @property {Function} update - Update RFQ
  * @property {Function} delete - Delete RFQ
- * @property {Function} getPending - Get pending RFQs
- * @property {Function} getByVendor - Get RFQs by vendor
  * @property {Function} getQuote - Get quote details
  * @property {Function} updateQuote - Update quote
  * @property {Function} send - Send RFQ to vendors
@@ -582,7 +462,7 @@ export const inventoryAuditService = {
  */
 export const vendorRFQService = {
   /** A file the supplier attached to its quotation (on the supplier page) */
-  downloadQuoteAttachment: async (quoteId, file) => saveDownload(`${API_BASE_URL}/inventory/rfq/quote/${quoteId}/attachments/${file._id}`, file.fileName),
+  downloadQuoteAttachment: async (quoteId, file) => saveFile(`/inventory/rfq/quote/${quoteId}/attachments/${file._id}`, file.fileName || "file"),
   getAll: async (params = {}) => {
     const queryString = buildQueryParams(params);
     return apiClient.get(`${ENDPOINTS.VENDOR_RFQ.LIST}${queryString}`);
@@ -591,8 +471,6 @@ export const vendorRFQService = {
   create: async (data) => apiClient.post(ENDPOINTS.VENDOR_RFQ.CREATE, data),
   update: async (id, data) => apiClient.put(ENDPOINTS.VENDOR_RFQ.UPDATE(id), data),
   delete: async (id) => apiClient.delete(ENDPOINTS.VENDOR_RFQ.DELETE(id)),
-  getPending: async () => apiClient.get(ENDPOINTS.VENDOR_RFQ.PENDING),
-  getByVendor: async (vendorId) => apiClient.get(ENDPOINTS.VENDOR_RFQ.BY_VENDOR(vendorId)),
   getQuote: async (quoteId) => apiClient.get(ENDPOINTS.VENDOR_RFQ.QUOTE_DETAIL(quoteId)),
   updateQuote: async (quoteId, data) => apiClient.put(ENDPOINTS.VENDOR_RFQ.QUOTE_UPDATE(quoteId), data),
   send: async (id, data) => apiClient.post(ENDPOINTS.VENDOR_RFQ.SEND(id), data),
@@ -679,42 +557,18 @@ export const quotationReviewService = {
 // ============================================
 /**
  * Inventory Reports Service
- * Generates various inventory reports and analytics
+ * The two reports the server has (stock summary, stock aging)
  * @property {Function} getStockSummary - Stock summary report
- * @property {Function} getStockMovement - Stock movement report
- * @property {Function} getDeadStock - Dead/slow-moving stock report
- * @property {Function} getTransactionHistory - Transaction history report
- * @property {Function} getVendorPurchase - Vendor purchase analysis
- * @property {Function} getConsumption - Consumption report
+ * @property {Function} getStockAging - Stock aging report
  */
 export const inventoryReportsService = {
   getStockSummary: async (params = {}) => {
     const queryString = buildQueryParams(params);
     return apiClient.get(`${ENDPOINTS.INVENTORY_REPORTS.STOCK_SUMMARY}${queryString}`);
   },
-  getStockMovement: async (params = {}) => {
-    const queryString = buildQueryParams(params);
-    return apiClient.get(`${ENDPOINTS.INVENTORY_REPORTS.STOCK_MOVEMENT}${queryString}`);
-  },
-  getDeadStock: async (params = {}) => {
-    const queryString = buildQueryParams(params);
-    return apiClient.get(`${ENDPOINTS.INVENTORY_REPORTS.DEAD_STOCK}${queryString}`);
-  },
   getStockAging: async (params = {}, config = {}) => {
     const queryString = buildQueryParams(params);
     return apiClient.get(`${ENDPOINTS.INVENTORY_REPORTS.STOCK_AGING}${queryString}`, config);
-  },
-  getTransactionHistory: async (params = {}) => {
-    const queryString = buildQueryParams(params);
-    return apiClient.get(`${ENDPOINTS.INVENTORY_REPORTS.TRANSACTION_HISTORY}${queryString}`);
-  },
-  getVendorPurchase: async (params = {}) => {
-    const queryString = buildQueryParams(params);
-    return apiClient.get(`${ENDPOINTS.INVENTORY_REPORTS.VENDOR_PURCHASE}${queryString}`);
-  },
-  getConsumption: async (params = {}) => {
-    const queryString = buildQueryParams(params);
-    return apiClient.get(`${ENDPOINTS.INVENTORY_REPORTS.CONSUMPTION}${queryString}`);
   },
 };
 
@@ -723,42 +577,11 @@ export const inventoryReportsService = {
 // ============================================
 /**
  * Inventory Dashboard Service
- * Provides dashboard widgets and KPIs
+ * The dashboard's figures, in one read (GET /inventory/dashboard: the only dashboard route)
  * @property {Function} getAll - Get all dashboard data
- * @property {Function} getStockSummary - Stock summary widget
- * @property {Function} getPendingApprovals - Pending approvals count
- * @property {Function} getRecentTransactions - Recent transactions list
- * @property {Function} getLowStockCount - Low stock alert count
- * @property {Function} getStockByCategory - Stock by category chart
- * @property {Function} getMonthlyTrend - Monthly trend chart
- * @property {Function} getTodayActivity - Today's activity summary
- * @property {Function} getDocumentCounts - Document status counts
- * @property {Function} getTopItems - Top moving items
- * @property {Function} getExpiringItems - Expiring items alert
  */
 export const inventoryDashboardService = {
   getAll: async () => apiClient.get(ENDPOINTS.INVENTORY_DASHBOARD.ALL),
-  getStockSummary: async () => apiClient.get(ENDPOINTS.INVENTORY_DASHBOARD.STOCK_SUMMARY),
-  getPendingApprovals: async () => apiClient.get(ENDPOINTS.INVENTORY_DASHBOARD.PENDING_APPROVALS),
-  getRecentTransactions: async (params = {}) => {
-    const queryString = buildQueryParams(params);
-    return apiClient.get(`${ENDPOINTS.INVENTORY_DASHBOARD.RECENT_TRANSACTIONS}${queryString}`);
-  },
-  getStockByCategory: async () => apiClient.get(ENDPOINTS.INVENTORY_DASHBOARD.STOCK_BY_CATEGORY),
-  getMonthlyTrend: async (params = {}) => {
-    const queryString = buildQueryParams(params);
-    return apiClient.get(`${ENDPOINTS.INVENTORY_DASHBOARD.MONTHLY_TREND}${queryString}`);
-  },
-  getTodayActivity: async () => apiClient.get(ENDPOINTS.INVENTORY_DASHBOARD.TODAY_ACTIVITY),
-  getDocumentCounts: async () => apiClient.get(ENDPOINTS.INVENTORY_DASHBOARD.DOCUMENT_COUNTS),
-  getTopItems: async (params = {}) => {
-    const queryString = buildQueryParams(params);
-    return apiClient.get(`${ENDPOINTS.INVENTORY_DASHBOARD.TOP_ITEMS}${queryString}`);
-  },
-  getExpiringItems: async (params = {}) => {
-    const queryString = buildQueryParams(params);
-    return apiClient.get(`${ENDPOINTS.INVENTORY_DASHBOARD.EXPIRING_ITEMS}${queryString}`);
-  },
 };
 
 // ============================================
@@ -777,12 +600,8 @@ export const purchaseReturnService = {
   getById: async (id, options) => apiClient.get(ENDPOINTS.PURCHASE_RETURN.DETAIL(id), options),
   update: async (id, data) => apiClient.put(ENDPOINTS.PURCHASE_RETURN.UPDATE(id), data),
   delete: async (id) => apiClient.delete(ENDPOINTS.PURCHASE_RETURN.DELETE(id)),
-  getPending: async () => apiClient.get(ENDPOINTS.PURCHASE_RETURN.PENDING),
-  getStats: async (options) => apiClient.get(ENDPOINTS.PURCHASE_RETURN.STATS, options),
   getCounts: async (options) => apiClient.get('/inventory/purchase-return/counts', options),
   getByGRN: async (grnId) => apiClient.get(ENDPOINTS.PURCHASE_RETURN.BY_GRN(grnId)),
-  getByVendor: async (vendorId) => apiClient.get(ENDPOINTS.PURCHASE_RETURN.BY_VENDOR(vendorId)),
-  canCreateFromGRN: async (grnId) => apiClient.get(ENDPOINTS.PURCHASE_RETURN.CAN_CREATE(grnId)),
   sendToVendor: async (id, data = {}) => apiClient.post(ENDPOINTS.PURCHASE_RETURN.SEND_TO_VENDOR(id), data),
   cancel: async (id, data = {}) => apiClient.post(ENDPOINTS.PURCHASE_RETURN.CANCEL(id), data),
   // Return flow
@@ -804,14 +623,9 @@ export const debitNoteService = {
     return apiClient.get(`${ENDPOINTS.DEBIT_NOTE.LIST}${queryString}`);
   },
   getById: async (id, options) => apiClient.get(ENDPOINTS.DEBIT_NOTE.DETAIL(id), options),
-  create: async (data) => apiClient.post(ENDPOINTS.DEBIT_NOTE.CREATE, data),
   update: async (id, data) => apiClient.put(ENDPOINTS.DEBIT_NOTE.UPDATE(id), data),
   delete: async (id) => apiClient.delete(ENDPOINTS.DEBIT_NOTE.DELETE(id)),
-  getPending: async () => apiClient.get(ENDPOINTS.DEBIT_NOTE.PENDING),
-  getStats: async (options) => apiClient.get(ENDPOINTS.DEBIT_NOTE.STATS, options),
   getCounts: async (options) => apiClient.get('/inventory/debit-note/counts', options),
-  getByVendor: async (vendorId) => apiClient.get(ENDPOINTS.DEBIT_NOTE.BY_VENDOR(vendorId)),
-  getByPurchaseReturn: async (prId) => apiClient.get(ENDPOINTS.DEBIT_NOTE.BY_PURCHASE_RETURN(prId)),
   send: async (id) => apiClient.post(ENDPOINTS.DEBIT_NOTE.SEND(id)),
   accept: async (id) => apiClient.post(ENDPOINTS.DEBIT_NOTE.ACCEPT(id)),
   settle: async (id, data) => apiClient.post(ENDPOINTS.DEBIT_NOTE.SETTLE(id), data),
@@ -838,27 +652,3 @@ export const reorderService = {
   deleteRule: async (id) => apiClient.delete(`/inventory/reorder/rules/${id}`),
   // { lines: [{ ruleId, quantity }] } -> the draft MR
 };
-
-// ============================================
-// COMBINED EXPORT
-// ============================================
-export const inventoryModuleService = {
-  location: inventoryLocationService,
-  stock: inventoryStockService,
-  settings: inventorySettingsService,
-  materialRequisition: materialRequisitionService,
-  purchaseOrder: purchaseOrderService,
-  grn: grnService,
-  materialIssue: materialIssueService,
-  stockAdjustment: stockAdjustmentService,
-  inventoryAudit: inventoryAuditService,
-  vendorRFQ: vendorRFQService,
-  quotationReview: quotationReviewService,
-  reports: inventoryReportsService,
-  dashboard: inventoryDashboardService,
-  purchaseReturn: purchaseReturnService,
-  debitNote: debitNoteService,
-  reorder: reorderService,
-};
-
-export default inventoryModuleService;

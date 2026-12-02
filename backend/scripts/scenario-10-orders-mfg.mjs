@@ -1,9 +1,9 @@
 /**
  * Ten orders, store stock to dispatch (backend/docs/scenario-10-orders-mfg.md), run against a real database (parthoffset_dev)
- * through the platform's own services and its HTTP API, as the user claude.test. Every step is logged with what the
+ * through the platform's own services and its HTTP API, as the user aryan.patel. Every step is logged with what the
  * system answered; a refusal is kept as a finding, not a stop.
  *
- *   node scripts/scenario-10-orders.mjs <phase>      phase: setup | orders | gang | review | buy | receive | returnpe | cancel10 | report
+ *   node scripts/scenario-10-orders.mjs <phase>      phase: setup | orders | review | buy | receive | returnpe | cancel10 | report
  *   (default: all, in that order). Lines marked FIX check a gap of scenario-10-orders-findings.md
  *
  * Built code only (npm run build first). The API listens on 4612 for the run; the dev API (4604) is not touched.
@@ -58,7 +58,7 @@ const svc = {
   orders: get('dist/modules/sales/orders.service.js', 'OrdersService'), flow: get('dist/modules/sales/order-flow.service.js', 'OrderFlowService'),
   sobs: get('dist/modules/sales/sob.service.js', 'SobService'), artworks: get('dist/modules/artwork/artwork.service.js', 'ArtworkService'),
   sheets: get('dist/modules/production/job-sheet.service.js', 'JobSheetService'), cards: get('dist/modules/production/job-card.service.js', 'JobCardService'),
-  gangs: get('dist/modules/production/gang-job.service.js', 'GangJobService'), demands: get('dist/modules/production/job-demand.service.js', 'JobDemandService'),
+  demands: get('dist/modules/production/job-demand.service.js', 'JobDemandService'),
   mrs: get('dist/modules/stock/mr.service.js', 'MrService'), ledger: get('dist/modules/stock/stock-ledger.service.js', 'StockLedgerService'),
   docs: get('dist/core/documents/documents.service.js', 'DocumentService'),
   ink: get('dist/modules/production/ink-calculator.service.js', 'InkCalculatorService'),
@@ -87,8 +87,8 @@ const schema = P('dist/db/schema/index.js');
 // Reads for the run's own lookups and report: the database's owner (local), never for a write
 const { Pool } = P('node_modules/pg/lib/index.js');
 const owner = new Pool({ connectionString: 'postgres://localhost:5432/parthoffset_dev' });
-// The user the run acts as: claude.test (Super Admin), its tenant
-const [{ tenant_id: tenantId, id: userId }] = (await owner.query(`select tenant_id, id from users where user_name = 'claude.test'`)).rows;
+// The user the run acts as: aryan.patel (Super Admin), its tenant
+const [{ tenant_id: tenantId, id: userId }] = (await owner.query(`select tenant_id, id from users where user_name = 'aryan.patel'`)).rows;
 const token = await svc.db.forTenant(tenantId, async (tx) => {
   const { eq } = P('node_modules/drizzle-orm/index.js');
   const [u] = await tx.select({ id: schema.users.id, tokenVersion: schema.users.tokenVersion }).from(schema.users).where(eq(schema.users.id, userId)).limit(1);

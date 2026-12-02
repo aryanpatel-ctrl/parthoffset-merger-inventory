@@ -3,16 +3,20 @@ import { Body, Get, HttpCode, Param, Post, Put, Query } from '@nestjs/common';
 import type { Principal } from '../../../core/authz/authz';
 import type { Ctx } from '../../../db/db.service';
 import { DbService } from '../../../db/db.service';
-import { suppliers } from '../../../db/schema';
+import { priceLists, suppliers } from '../../../db/schema';
 import { Auth, RequirePermission } from '../../../modules/auth/auth.guard';
 import { SuppliersService } from '../../../modules/masters/suppliers.service';
 import { CompatController, oldOk } from '../../compat-http';
 import { LEGACY_ID } from '../../compat-ids';
 import { mongoIds } from '../../compat-shapes';
-import { idIn, read, run } from '../shared';
+import { idIn, optionalIdIn, read, run } from '../shared';
 import { byItemTypes, partyDropdown, partyPage } from './master-pages';
 import { duplicateCandidates, supplierRecords } from './masters-reader';
 import { consentWanted, findDuplicates, oldSupplier, statusChange, supplierInput, SupplierRecord } from './old-masters';
+
+/** A supplier body's default Price List as the platform's id (the screens keep it as theirs) */
+const withPriceList = async <T extends { defaultPriceListId?: string | null }>(ctx: Ctx, input: T): Promise<T> =>
+  (input.defaultPriceListId ? { ...input, defaultPriceListId: await optionalIdIn(ctx.tx, priceLists, input.defaultPriceListId, 'Price list not found (removed in the meantime?). Reload the page.') } : input);
 
 type Body = Record<string, unknown>;
 
@@ -92,7 +96,7 @@ export class CompatSupplierController {
   @RequirePermission('supplier_create')
   async create(@Auth() who: Principal, @Body() body: Body) {
     return oldOk('Supplier created successfully', await run(this.db, who, async (ctx) => {
-      const made = await this.suppliers.create(ctx, supplierInput(body || {}));
+      const made = await this.suppliers.create(ctx, await withPriceList(ctx, supplierInput(body || {})));
       if (consentWanted(body || {}) === true) await this.suppliers.setWhatsappConsent(ctx, made.id, true);
       return supplierAnswer(ctx, made.id);
     }));
@@ -112,7 +116,7 @@ export class CompatSupplierController {
   async update(@Auth() who: Principal, @Param('id') rawId: string, @Body() body: Body) {
     return oldOk('Supplier updated successfully', await run(this.db, who, async (ctx) => {
       const id = await idIn(ctx.tx, suppliers, rawId, 'Supplier not found');
-      await editParty(ctx, this.suppliers, id, body || {}, supplierInput(body || {}) as Record<string, unknown>);
+      await editParty(ctx, this.suppliers, id, body || {}, await withPriceList(ctx, supplierInput(body || {})) as Record<string, unknown>);
       return supplierAnswer(ctx, id);
     }));
   }

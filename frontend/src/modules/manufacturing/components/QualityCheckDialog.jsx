@@ -45,7 +45,7 @@ export default function QualityCheckDialog({ isOpen, onClose, receiptId, onSave,
   const save = () => onSave({ ...head, lines: lines.map((l) => ({ ...l, accepted: n(l.accepted), rejected: n(l.rejected), checks: readingsBody(l.checks) })) });
 
   return (
-    <ErpDialog isOpen={isOpen} onClose={onClose} size="4xl" scroll testId="qc-dialog" title={`Quality Check${form?.receipt ? `: ${form.receipt.number}` : ""}`} saveLabel="Save decision" busy={busy} saveDisabled={!form || form.failed || !rows.length}
+    <ErpDialog isOpen={isOpen} onClose={onClose} size="4xl" scroll testId="qc-dialog" title={`Quality Check${form?.receipt ? `: ${form.receipt.number}` : ""}`} saveLabel="Save decision" busy={busy} saveDisabled={!form || form.failed || !rows.length || !!form.hint}
       problems={[unmarkedOf(lines.flatMap((l) => l.checks ?? [])).length ? `Mark each check by hand: ${[...new Set(unmarkedOf(lines.flatMap((l) => l.checks ?? [])))].join(", ")}` : "", wrong ? "Each lot's accepted and rejected add up to what it holds, and rejected pieces have a reason" : "", badSample ? "The sample is a whole number from 1 to the lot" : "", failed && !head.note.trim() ? "A failed check with nothing rejected needs a note: why it is accepted" : ""]} onSave={save}>
           {!form && <Text fontSize="sm" color="fg.subtle">Reading the receipt…</Text>}
           {form?.failed && <LoadProblem what="the receipt" />}
@@ -60,7 +60,8 @@ export default function QualityCheckDialog({ isOpen, onClose, receiptId, onSave,
                   <Flex justify="space-between" align="baseline" mb={2} gap={3} wrap="wrap">
                     <Box>
                       <Text fontSize="sm" fontWeight="semibold">{r.itemName}</Text>
-                      <Text fontSize="xs" color="fg.subtle">{`${r.orderNumber} · batch ${r.batch} · ${formatNumber(r.quantity)} received · ${r.checkList ? `check list ${r.checkList.name}` : "the default carton checks (no check list for its category)"}`}</Text>
+                      <Text fontSize="xs" color="fg.subtle">{`${r.orderNumber} · batch ${r.batch} · ${formatNumber(r.quantity)} received · ${r.checkList ? `check list ${r.checkList.name}` : r.hint ? "no check list" : "the default carton checks (no check list set up yet)"}`}</Text>
+                      {r.hint && <Text fontSize="sm" color="indicator.orange.fg" data-testid={`qc-hint-${r.lineNo}`}>{`${r.hint}.`}</Text>}
                     </Box>
                   </Flex>
                   <QcReadings testId={`qc-readings-${r.lineNo}`} rows={lines[i]?.checks ?? []} onChange={(next) => setLine(i, "checks", next)} />

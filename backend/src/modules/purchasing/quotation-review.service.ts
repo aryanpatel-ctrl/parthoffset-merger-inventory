@@ -9,10 +9,12 @@ import { DomainError } from '../../core/domain-error';
 import { Ctx } from '../../db/db.service';
 import { companies, documents, poLines, purchaseOrders, quotationReviews, quotationReviewVersions, quotes, reviewAwards, rfqLines } from '../../db/schema';
 import { idOf, optionalText } from '../../common/fields';
-import { assertUnitDecimals, inUnitDecimals } from '../masters/domain/units';
+import { unitsOf } from '../masters/unit-views';
 import { ItemsService } from '../masters/items.service';
 import { roundTo } from '../../common/numbers';
 import { addDays } from '../stock/domain/batch-rules';
+import { DEFAULT_LEAD_DAYS, DEFAULT_LEAD_TIME_DAYS } from '../stock/domain/reorder-rules';
+import { SettingsService } from '../../core/settings/settings.service';
 import { localToday } from '../../common/local-dates';
 import { PoService } from './po.service';
 import { MrService } from '../stock/mr.service';
@@ -57,6 +59,7 @@ export class QuotationReviewService {
     private readonly items: ItemsService,
     private readonly audit: AuditService,
     private readonly mrs: MrService,
+    private readonly settings: SettingsService,
   ) {}
 
   /**
@@ -151,8 +154,9 @@ export class QuotationReviewService {
       // An expired quote is never chosen until the supplier extends it (the current app: Expired, no Select)
       const until = (offer as { validUntil?: string | null }).validUntil;
       if (until && until < (await this.todayOf(ctx, review.companyId))) throw new DomainError(`The quote of ${offer.supplierName} expired on ${until}: ask the supplier to extend it first`, 422);
-      const quoted = inUnitDecimals(await this.items.toStockUnits(ctx, rfqLine.itemId, offer.quantity, offer.uom), line.uom);
-      if (choice.quantity !== undefined) assertUnitDecimals(choice.quantity, line.uom, `Line ${line.lineNo}`);
+      const units = await unitsOf(ctx);
+      const quoted = units.round(await this.items.toStockUnits(ctx, rfqLine.itemId, offer.quantity, offer.uom), line.uom);
+      if (choice.quantity !== undefined) units.assertQuantity(choice.quantity, line.uom, `Line ${line.lineNo}`);
       const quantity = choice.quantity ?? quoted;
       if (!(quantity > 0)) throw new DomainError(`Line ${line.lineNo}: the quantity must be more than 0`, 422);
       if (roundTo(quantity - quoted, 3) > 0) throw new DomainError(`Line ${line.lineNo}: ${offer.supplierName} quoted only ${quoted} ${line.uom}`, 422);
@@ -221,6 +225,9 @@ export class QuotationReviewService {
     }
     const [company] = await ctx.tx.select({ timeZone: companies.timeZone }).from(companies).where(eq(companies.id, review.companyId));
     const today = localToday(company.timeZone);
+    // The days to deliver when no quote line gives them: the review's plant's setting, read once when needed
+    let lead: number | undefined;
+    const fallbackLead = async () => (lead ??= Number((await this.settings.get<number>(ctx, DEFAULT_LEAD_DAYS, { companyId: review.companyId, plantId: review.plantId })).value) || DEFAULT_LEAD_TIME_DAYS);
     const rfq = await this.rfqs.get(ctx, review.rfqId);
     // The MRs it buys for, locked in a fixed order (as a direct PO and an RFQ lock them): a PO from this review and one
     // made straight from the MR at the same time never order the same need twice
@@ -253,9 +260,9 @@ export class QuotationReviewService {
       poIds.push(await this.pos.createFromReview(ctx, {
         reviewId, rfqId: rfq.id, companyId: review.companyId, plantId: review.plantId, supplierId, paymentTerms: q.paymentTerms, isInterState: q.isInterState,
         discountPercent: Number(q.discountPercent), freightCharges: chargeOf(q.freightCharges), packingCharges: chargeOf(q.packingCharges), otherCharges: chargeOf(q.otherCharges), lines,
-        // Expected delivery: today plus the longest delivery days of the lines it orders, 7 when none (the current app's
-        // deliveryDateFromLeadTimes, lead decision 2026-10-31); the buyer may change it on the draft
-        deliveryDate: addDays(today, leadDays || 7),
+        // Expected delivery: today plus the longest delivery days of the lines it orders, the lead days setting when
+        // none (stock.default_lead_days, 7 to start: the current app's deliveryDateFromLeadTimes); the buyer may change it on the draft
+        deliveryDate: addDays(today, leadDays || await fallbackLead()),
       }));
     }
     if (review.status === 'pending') await this.docs.transition(ctx, { id: reviewId, action: 'send_for_po' });
@@ -383,7 +390,7 @@ export class QuotationReviewService {
       const rl = rfq.lines.find((l) => l.id === a.rfqLineId) as (typeof rfq.lines)[number];
       const ql = quote.lines.find((l) => l.rfqLineId === a.rfqLineId && l.quantity > 0 && l.rate > 0);
       if (!ql) throw new DomainError(`${rl.itemName}: ${quote.number} did not quote this item.`, 422);
-      const quoted = inUnitDecimals(ql.quantity * (await this.items.toStockUnits(ctx, rl.itemId, 1, ql.uom)), rl.uom);
+      const quoted = (await unitsOf(ctx)).round(ql.quantity * (await this.items.toStockUnits(ctx, rl.itemId, 1, ql.uom)), rl.uom);
       const held = review.awards.filter((x) => x.rfqLineId === a.rfqLineId && x.supplierId === quote.supplierId).reduce((t, x) => t + x.quantity, 0);
       if (roundTo(held + a.open - quoted, 3) > 0) throw new DomainError(`${rl.itemName}: ${quote.number} quoted ${quoted} ${rl.uom}; it cannot take ${roundTo(held + a.open, 3)}.`, 422);
       // The failed award keeps only what a live PO still orders of it; the new supplier takes the rest
@@ -437,7 +444,7 @@ export class QuotationReviewService {
     if (!h) throw new DomainError('Quotation review not found', 404);
     // In the RFQ's line order (the rows themselves come in no fixed order): a PO made from them numbers its lines so
     const awards = (await ctx.tx.select({ a: reviewAwards }).from(reviewAwards).innerJoin(rfqLines, eq(rfqLines.id, reviewAwards.rfqLineId))
-      .where(eq(reviewAwards.reviewId, reviewId)).orderBy(asc(rfqLines.lineNo), asc(reviewAwards.awardedAt), asc(reviewAwards.id))).map((r) => r.a);
+      .where(eq(reviewAwards.reviewId, reviewId)).orderBy(asc(rfqLines.lineNo), asc(reviewAwards.lineNo))).map((r) => r.a);
     const earlier = await ctx.tx.select().from(quotationReviewVersions).where(eq(quotationReviewVersions.reviewId, reviewId)).orderBy(asc(quotationReviewVersions.version));
     const comparison = h.comparison as Comparison;
     const [rfqDoc] = await ctx.tx.select({ number: documents.number, status: documents.status }).from(documents).where(eq(documents.id, h.rfqId));

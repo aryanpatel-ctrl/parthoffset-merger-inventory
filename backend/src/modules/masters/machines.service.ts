@@ -2,6 +2,7 @@ import { Injectable } from '@nestjs/common';
 import { realDate } from '../../common/versions';
 import { likeText } from '../../common/like';
 import { and, asc, eq, ilike, ne, or, sql } from 'drizzle-orm';
+import { qualified } from '../../db/sql-helpers';
 import { paged, parsePaging } from '../../common/paging';
 import { AuditService } from '../../core/audit/audit.service';
 import { diff } from '../../core/audit/diff';
@@ -15,6 +16,11 @@ import { idOf, masterName, optionalText, statusOf, textOf } from '../../common/f
 import { OperationCatalogue, operationKindOf, operationKindsOf } from './domain/operations';
 import { costPerHourOf, hoursPerDayOf, minutesOf, mmOf, percentOf, plateSizeOf, rupeesPerHourOf, sheetSizesOf, speedOf, speedUnitOf, wholeOf } from './domain/production-masters';
 import { MasterCodesService } from './master-codes.service';
+import { MachineTypesService } from './machine-types.service';
+import { HolidayListsService } from './holiday-lists.service';
+import { reasonLinkOf } from './reason-views';
+import { ADD_TYPED_VALUES } from './domain/item-attributes';
+import { SettingsService } from '../../core/settings/settings.service';
 import { OperationTypesService } from './operation-types.service';
 
 export interface MachineInput {
@@ -23,13 +29,16 @@ export interface MachineInput {
   calibrationDueOn?: unknown;
   code?: string;
   name?: string;
+  /** Its type (Master › Machine Types, 0215): the id, or a name or code as typed (one the master lacks is added: setting masters.add_typed_values) */
   machineType?: string | null;
+  machineTypeId?: string | null;
+  /** Its plate type (Master › Reasons › Plate type, 0215): the id, or the words as typed (added like a type) */
   plateType?: string | null;
+  plateTypeId?: string | null;
   plateLengthMm?: number | string | null;
   plateWidthMm?: number | string | null;
   gripperMm?: number | string | null;
-  department?: string | null;
-  /** Its department, from the Department master (owner 2026-11-21: never a typed name) */
+  /** Its department, from the Department master (owner 2026-11-21: never a typed name; its name is read from there) */
   departmentId?: string | null;
   /** A real machine, a factory work area, or a job worker's place (owner 2026-11-21: never told by its typed type) */
   placeKind?: 'machine' | 'work_area' | 'job_worker' | string;
@@ -53,8 +62,15 @@ export interface MachineInput {
   makeReadyWasteSheets?: number | string | null;
   runningWastePct?: number | string | null;
   crewSize?: number | string | null;
+  /** ERPNext: Workstation › Job Capacity (0235): cards it runs side by side, 1 or more (none: 1) */
+  productionCapacity?: number | string | null;
+  /** ERPNext: Workstation › Description and Status (Problem, Maintenance, Setup; none: from its cards) (0236) */
+  description?: string | null;
+  floorStatus?: string | null;
   labourRatePerHour?: number | string | null;
   capacityHoursPerDay?: number | string | null;
+  /** Its own Holiday List (ERPNext: Workstation › Holiday List; 0234): an active list's id; null: its plant's (else its company's) */
+  holidayListId?: string | null;
   /** The current machine form's operator, assistant and user list (its users), kept as given (KEPT_OPERATORS) */
   keptOperators?: { operator?: unknown; assistantOperator?: unknown; userList?: unknown };
   reason?: string;
@@ -78,6 +94,9 @@ const keptExtras = (before: unknown, given: MachineInput['keptOperators']): Reco
   return Object.keys(out).length ? out : null;
 };
 
+/** A machine's type and plate type, as their masters name them now */
+export const typeNameSql = sql<string | null>`(select mt.name from machine_types mt where mt.id = ${qualified(machines.machineTypeId)})`;
+const plateTypeSql = sql<string | null>`(select r.label from reasons r where r.id = ${qualified(machines.plateTypeId)})`;
 const dateOrNone = (v: unknown, what: string) => (v === undefined || v === null || v === '' ? null : realDate(v, what));
 const calibrationOf = (last: unknown, due: unknown) => {
   const lastCalibratedOn = dateOrNone(last, 'The last calibration date');
@@ -85,9 +104,11 @@ const calibrationOf = (last: unknown, due: unknown) => {
   if (lastCalibratedOn && calibrationDueOn && calibrationDueOn < lastCalibratedOn) throw new DomainError('The next calibration can\'t be before the last one', 422);
   return { lastCalibratedOn, calibrationDueOn };
 };
-const FIELDS = ['name', 'machineType', 'plateType', 'plateLengthMm', 'plateWidthMm', 'gripperMm', 'department', 'departmentId', 'serialNumber', 'lastCalibratedOn', 'calibrationDueOn', 'speedPerHour', 'speedUnit',
+const FIELDS = ['name', 'machineType', 'machineTypeId', 'plateType', 'plateTypeId', 'plateLengthMm', 'plateWidthMm', 'gripperMm', 'department', 'departmentId', 'serialNumber', 'lastCalibratedOn', 'calibrationDueOn', 'speedPerHour', 'speedUnit',
   'makeReadyMinutes', 'changeOverMinutes', 'costPerHour', 'minSheetLengthIn', 'minSheetWidthIn', 'maxSheetLengthIn', 'maxSheetWidthIn', 'operationKinds', 'outside',
-  'supplierId', 'maxColours', 'makeReadyWasteSheets', 'runningWastePct', 'crewSize', 'labourRatePerHour', 'capacityHoursPerDay', 'extraDetails'] as const;
+  'supplierId', 'maxColours', 'makeReadyWasteSheets', 'runningWastePct', 'crewSize', 'productionCapacity', 'description', 'floorStatus', 'labourRatePerHour', 'capacityHoursPerDay', 'extraDetails', 'holidayListId'] as const;
+/** Its Holiday List's name, as the master has it now */
+const holidayListNameSql = sql<string | null>`(select hl.holiday_list_name from holiday_lists hl where hl.id = ${qualified(machines.holidayListId)})`;
 const NUMERIC = ['plateLengthMm', 'plateWidthMm', 'gripperMm', 'makeReadyMinutes', 'changeOverMinutes', 'costPerHour', 'minSheetLengthIn', 'minSheetWidthIn',
   'maxSheetLengthIn', 'maxSheetWidthIn', 'runningWastePct', 'labourRatePerHour', 'capacityHoursPerDay'] as const;
 const num = (v: string | null) => (v === null ? null : Number(v));
@@ -104,6 +125,16 @@ const asText = (v: Record<(typeof NUMERIC)[number], number | null>) => Object.fr
  * (owner 2026-11-02). One per name and per code in the tenant; the code by hand or the tenant's pattern (MCH001). A
  * printing plate step takes its plate size from here, a Job Sheet its machine.
  */
+/** ERPNext's Workstation statuses set by hand (0236); none: worked out from its cards */
+export const FLOOR_STATUSES = ['Problem', 'Maintenance', 'Setup'] as const;
+const floorStatusOf = (v: unknown): string | null => {
+  const t = typeof v === 'string' ? v.trim() : '';
+  if (!t) return null;
+  const found = FLOOR_STATUSES.find((x) => x.toLowerCase() === t.toLowerCase());
+  if (!found) throw new DomainError(`Status is one of: ${FLOOR_STATUSES.join(', ')} (or none: worked out from its Operation Cards)`, 422);
+  return found;
+};
+
 @Injectable()
 export class MachinesService {
   constructor(
@@ -111,17 +142,31 @@ export class MachinesService {
     private readonly audit: AuditService,
     private readonly org: OrgService,
     private readonly opTypes: OperationTypesService,
+    private readonly types: MachineTypesService,
+    private readonly settings: SettingsService,
+    private readonly holidayLists: HolidayListsService,
   ) {}
 
+  /**
+   * Its type and plate type from their masters (0215): the ones given (by id, or typed: a typed one the master lacks
+   * is added as masters.add_typed_values allows; the platform's own places always), or the ones it has. A new machine
+   * with no hours of its own starts with its type's
+   */
+  private async linksOf(ctx: Ctx, input: MachineInput, before: { machineTypeId: string | null; plateTypeId: string | null } | null, opts: { platformType?: boolean }) {
+    const add = (await this.settings.get<boolean>(ctx, ADD_TYPED_VALUES)).value;
+    const type = await this.types.resolve(ctx, { id: input.machineTypeId, name: input.machineType }, before?.machineTypeId ?? null, { platform: opts.platformType });
+    const plate = await reasonLinkOf(ctx, 'plate_type', { id: input.plateTypeId, text: input.plateType === undefined ? undefined : optionalText(input.plateType, 'Plate type', 100) ?? '' }, before?.plateTypeId ?? null, { add, audit: this.audit, at: 'a machine' });
+    return {
+      machineTypeId: type === undefined ? before?.machineTypeId ?? null : type?.id ?? null, machineType: type === undefined ? undefined : type?.name ?? null, typeHours: type?.workingHoursPerDay ?? null,
+      plateTypeId: plate === undefined ? before?.plateTypeId ?? null : plate?.id ?? null, plateType: plate === undefined ? undefined : plate?.label ?? null,
+    };
+  }
+
   private values(input: MachineInput, kinds: OperationCatalogue) {
-    const machineType = optionalText(input.machineType, 'Machine type', 50);
     return {
       name: masterName(input.name, 'A machine'),
-      machineType,
-      plateType: optionalText(input.plateType, 'Plate type', 50),
       ...plateSizeOf(input.plateLengthMm, input.plateWidthMm),
       gripperMm: mmOf(input.gripperMm, 'The gripper', true),
-      department: optionalText(input.department, 'Department', 100),
       serialNumber: optionalText(input.serialNumber, 'Serial number', 100),
       ...calibrationOf(input.lastCalibratedOn, input.calibrationDueOn),
       speedPerHour: speedOf(input.speedPerHour),
@@ -136,12 +181,14 @@ export class MachinesService {
       makeReadyWasteSheets: wholeOf(input.makeReadyWasteSheets, 'The make-ready waste (sheets at each plate change)', 0, 100000),
       runningWastePct: percentOf(input.runningWastePct, 'The running waste'),
       crewSize: wholeOf(input.crewSize, 'The crew', 0, 50),
+      productionCapacity: wholeOf(input.productionCapacity, 'Job Capacity', 1, 100) ?? 1,
+      description: typeof input.description === 'string' && input.description.trim() ? input.description.trim().slice(0, 1000) : null,
+      floorStatus: floorStatusOf(input.floorStatus),
       labourRatePerHour: rupeesPerHourOf(input.labourRatePerHour, 'The labour rate per hour'),
       capacityHoursPerDay: hoursPerDayOf(input.capacityHoursPerDay),
     };
   }
 
-  /** A job worker's work centre: an active supplier with the job work role (none: our own machine) */
   /** Its department from the Department master: an active one (one it had stays when made inactive since); none: null */
   private async departmentOf(ctx: Ctx, given: unknown, had?: string | null): Promise<{ id: string; name: string } | null> {
     const id = typeof given === 'string' ? given.trim() : '';
@@ -152,6 +199,7 @@ export class MachinesService {
     return { id: d.id, name: d.name };
   }
 
+  /** A job worker's work centre: an active supplier with the job work role (none: our own machine) */
   private async jobWorkerOf(ctx: Ctx, given: unknown): Promise<{ supplierId: string | null; outside: boolean }> {
     if (given === undefined || given === null || given === '') return { supplierId: null, outside: false };
     const id = idOf(given, 'supplier');
@@ -192,9 +240,11 @@ export class MachinesService {
     return (await ctx.tx.select({ id: machines.id }).from(machines).where(eq(machines.code, code)).limit(1)).length > 0;
   }
 
-  async create(ctx: Ctx, input: MachineInput) {
+  async create(ctx: Ctx, input: MachineInput, opts: { platformType?: boolean } = {}) {
     const kinds = await this.opTypes.catalogue(ctx);
-    const v = this.values(input, kinds);
+    const links = await this.linksOf(ctx, input, null, opts);
+    const givenHours = input.capacityHoursPerDay !== undefined && input.capacityHoursPerDay !== null && input.capacityHoursPerDay !== '';
+    const v = this.values({ ...input, capacityHoursPerDay: givenHours ? input.capacityHoursPerDay : links.typeHours }, kinds);
     const worker = await this.jobWorkerOf(ctx, input.supplierId);
     const placeKind = worker.supplierId ? 'job_worker' : input.placeKind === 'work_area' ? 'work_area' : 'machine';
     const dept = await this.departmentOf(ctx, input.departmentId);
@@ -207,8 +257,9 @@ export class MachinesService {
     } else {
       code = await this.codes.next(ctx, 'machine', (c) => this.taken(ctx, c));
     }
+    const holidayListId = (await this.holidayLists.resolve(ctx, input.holidayListId, null)) ?? null;
     const [row] = await ctx.tx.insert(machines).values({
-      tenantId: ctx.tenantId, plantId, code, ...v, ...asText(v), ...worker, placeKind, ...(dept ? { departmentId: dept.id, department: dept.name } : {}), extraDetails: keptExtras(null, input.keptOperators), createdBy: ctx.userId,
+      tenantId: ctx.tenantId, plantId, code, ...v, ...asText(v), machineTypeId: links.machineTypeId, plateTypeId: links.plateTypeId, ...worker, placeKind, departmentId: dept?.id ?? null, extraDetails: keptExtras(null, input.keptOperators), holidayListId, createdBy: ctx.userId,
     }).returning({ id: machines.id });
     await this.audit.record(ctx, { docType: 'MACHINE', docId: row.id, action: 'create', changes: [{ field: 'code', from: null, to: code }, { field: 'name', from: null, to: v.name }, { field: 'plant', from: null, to: plantId }] });
     await this.placeFor(ctx, plantId, worker.supplierId);
@@ -221,18 +272,24 @@ export class MachinesService {
     if (input.code !== undefined && textOf(input.code).toUpperCase() !== before.code) throw new DomainError('A machine\'s code can\'t change', 422);
     // A plant's Job Sheets and steps name its machines: one standing elsewhere is a new machine
     if (input.plantId !== undefined && input.plantId !== before.plantId) throw new DomainError('A machine\'s plant can\'t change: make the machine in the other plant', 422);
-    // The unit follows the type until it is set (sent as it was: kept)
     // The unit follows its processes until it is set (sent as it was: kept)
     const v = this.values({ ...before, ...input, speedUnit: input.speedUnit !== undefined ? input.speedUnit : input.operationKinds !== undefined ? null : before.speedUnit }, kinds);
+    const links = await this.linksOf(ctx, input, before, {});
+    const named = { machineTypeId: links.machineTypeId, plateTypeId: links.plateTypeId, machineType: links.machineType === undefined ? before.machineType : links.machineType, plateType: links.plateType === undefined ? before.plateType : links.plateType };
     const dept = input.departmentId === undefined ? undefined : await this.departmentOf(ctx, input.departmentId, before.departmentId);
-    const deptFields = dept === undefined ? { departmentId: before.departmentId } : { department: dept?.name ?? null, departmentId: dept?.id ?? null };
-    Object.assign(v, deptFields);
+    const departmentId = dept === undefined ? before.departmentId : dept?.id ?? null;
+    // Its department's name only for the change record (the machine keeps the link, the name is read from the master)
+    const department = dept === undefined ? before.department : dept?.name ?? null;
     const worker = input.supplierId === undefined ? { supplierId: before.supplierId, outside: before.outside } : await this.jobWorkerOf(ctx, input.supplierId);
     if (v.name.toLowerCase() !== before.name.toLowerCase()) await this.assertNameFree(ctx, v.name, id);
     const extraDetails = keptExtras(before.extraDetails, input.keptOperators);
-    const changes = diff(before, { ...before, ...v, ...worker, extraDetails }, [...FIELDS]);
+    // Its place follows its job worker: given one it is that job worker's place, without one again a machine (a work area stays)
+    const placeKind = worker.supplierId ? 'job_worker' : before.placeKind === 'job_worker' ? 'machine' : before.placeKind;
+    const listGiven = await this.holidayLists.resolve(ctx, input.holidayListId, before.holidayListId);
+    const holidayListId = listGiven === undefined ? before.holidayListId : listGiven;
+    const changes = diff(before, { ...before, ...v, ...named, department, departmentId, ...worker, extraDetails, placeKind, holidayListId }, [...FIELDS, 'placeKind']);
     if (!changes.length) return before;
-    await ctx.tx.update(machines).set({ ...v, ...asText(v), ...worker, extraDetails, updatedAt: new Date() }).where(eq(machines.id, id));
+    await ctx.tx.update(machines).set({ ...v, ...asText(v), machineTypeId: named.machineTypeId, plateTypeId: named.plateTypeId, departmentId, ...worker, extraDetails, placeKind, holidayListId, updatedAt: new Date() }).where(eq(machines.id, id));
     if (worker.supplierId !== before.supplierId) await this.placeFor(ctx, before.plantId, worker.supplierId);
     await this.audit.record(ctx, { docType: 'MACHINE', docId: id, action: 'update', changes, reason: optionalText(input.reason, 'Reason') });
     return this.get(ctx, id);
@@ -249,9 +306,10 @@ export class MachinesService {
   }
 
   async get(ctx: Ctx, id: string) {
-    const [row] = await ctx.tx.select().from(machines).where(eq(machines.id, id)).limit(1);
-    if (!row) throw new DomainError('Machine not found', 404);
-    const { tenantId: _t, createdBy: _c, ...rest } = row;
+    const [found] = await ctx.tx.select({ m: machines, dept: departments.name, machineType: typeNameSql, plateType: plateTypeSql, holidayListName: holidayListNameSql }).from(machines).leftJoin(departments, eq(departments.id, machines.departmentId)).where(eq(machines.id, id)).limit(1);
+    if (!found) throw new DomainError('Machine not found', 404);
+    // Its department's, type's, plate type's and Holiday List's names as their masters have them now (a rename there shows here)
+    const { tenantId: _t, createdBy: _c, ...rest } = { ...found.m, department: found.dept, machineType: found.machineType, plateType: found.plateType, holidayListName: found.holidayListName };
     return numbers(rest);
   }
 
@@ -290,24 +348,28 @@ export class MachinesService {
     const kinds = await this.opTypes.catalogue(ctx);
     const paging = parsePaging(query);
     const q = textOf(query.q);
+    // Its department's name as the Department master has it now
+    const deptName = sql<string | null>`(select d.name from departments d where d.id = ${qualified(machines.departmentId)})`;
     const where = and(
       query.status === 'all' ? undefined : eq(machines.status, query.status === '0' ? 0 : 1),
       textOf(query.plantId) ? eq(machines.plantId, idOf(query.plantId, 'plant')) : undefined,
       textOf(query.operation) ? sql`${operationKindOf(query.operation, kinds, { forNew: false })} = any(${machines.operationKinds})` : undefined,
-      textOf(query.machineType) ? sql`lower(${machines.machineType}) = lower(${textOf(query.machineType)})` : undefined,
+      textOf(query.machineType) ? sql`exists (select 1 from machine_types mt where mt.id = ${qualified(machines.machineTypeId)} and (mt.id::text = ${textOf(query.machineType)} or lower(mt.name) = lower(${textOf(query.machineType)}) or mt.code = upper(${textOf(query.machineType)})))` : undefined,
       // The Machine master's own list: what the Process Master keeps behind its screen is no machine
       // Real machines only: not a factory work area, not a job worker's place (its kind, never its typed type)
       query.realOnly ? eq(machines.placeKind, 'machine') : undefined,
-      q ? or(ilike(machines.code, likeText(q)), ilike(machines.name, likeText(q)), ilike(machines.department, likeText(q))) : undefined,
+      q ? or(ilike(machines.code, likeText(q)), ilike(machines.name, likeText(q)), ilike(deptName, likeText(q))) : undefined,
     );
     const rows = await ctx.tx.select({
-      id: machines.id, plantId: machines.plantId, code: machines.code, name: machines.name, machineType: machines.machineType, plateType: machines.plateType,
-      plateLengthMm: machines.plateLengthMm, plateWidthMm: machines.plateWidthMm, gripperMm: machines.gripperMm, department: machines.department,
+      id: machines.id, plantId: machines.plantId, code: machines.code, name: machines.name, machineType: typeNameSql, machineTypeId: machines.machineTypeId, plateType: plateTypeSql, plateTypeId: machines.plateTypeId,
+      plateLengthMm: machines.plateLengthMm, plateWidthMm: machines.plateWidthMm, gripperMm: machines.gripperMm, department: deptName,
       speedPerHour: machines.speedPerHour, speedUnit: machines.speedUnit, makeReadyMinutes: machines.makeReadyMinutes, changeOverMinutes: machines.changeOverMinutes,
       costPerHour: machines.costPerHour, minSheetLengthIn: machines.minSheetLengthIn, minSheetWidthIn: machines.minSheetWidthIn, maxSheetLengthIn: machines.maxSheetLengthIn,
       maxSheetWidthIn: machines.maxSheetWidthIn, operationKinds: machines.operationKinds, outside: machines.outside, supplierId: machines.supplierId,
-      maxColours: machines.maxColours, makeReadyWasteSheets: machines.makeReadyWasteSheets, runningWastePct: machines.runningWastePct, crewSize: machines.crewSize,
+      maxColours: machines.maxColours, makeReadyWasteSheets: machines.makeReadyWasteSheets, runningWastePct: machines.runningWastePct, crewSize: machines.crewSize, productionCapacity: machines.productionCapacity, description: machines.description, floorStatus: machines.floorStatus,
       labourRatePerHour: machines.labourRatePerHour, capacityHoursPerDay: machines.capacityHoursPerDay, status: machines.status,
+      // Its place (a machine, a work area, a job worker's) and department: the forms choosing a press read them
+      placeKind: machines.placeKind, departmentId: machines.departmentId,
     }).from(machines).where(where).orderBy(asc(machines.name)).limit(paging.limit).offset(paging.offset);
     const [{ total }] = await ctx.tx.select({ total: sql<number>`count(*)::int` }).from(machines).where(where);
     return paged(rows.map(numbers), total, paging);

@@ -1,9 +1,9 @@
 /**
  * Ten orders, order to store stock (backend/docs/scenario-10-orders.md), run against a real database (parthoffset_dev)
- * through the platform's own services and its HTTP API, as the user claude.test. Every step is logged with what the
+ * through the platform's own services and its HTTP API, as the user aryan.patel. Every step is logged with what the
  * system answered; a refusal is kept as a finding, not a stop.
  *
- *   node scripts/scenario-10-orders.mjs <phase>      phase: setup | orders | gang | review | buy | receive | returnpe | cancel10 | report
+ *   node scripts/scenario-10-orders.mjs <phase>      phase: setup | orders | review | buy | receive | returnpe | cancel10 | report
  *   (default: all, in that order). Lines marked FIX check a gap of scenario-10-orders-findings.md
  *
  * Built code only (npm run build first). The API listens on 4612 for the run; the dev API (4604) is not touched.
@@ -58,7 +58,7 @@ const svc = {
   orders: get('dist/modules/sales/orders.service.js', 'OrdersService'), flow: get('dist/modules/sales/order-flow.service.js', 'OrderFlowService'),
   sobs: get('dist/modules/sales/sob.service.js', 'SobService'), artworks: get('dist/modules/artwork/artwork.service.js', 'ArtworkService'),
   sheets: get('dist/modules/production/job-sheet.service.js', 'JobSheetService'), cards: get('dist/modules/production/job-card.service.js', 'JobCardService'),
-  gangs: get('dist/modules/production/gang-job.service.js', 'GangJobService'), demands: get('dist/modules/production/job-demand.service.js', 'JobDemandService'),
+  demands: get('dist/modules/production/job-demand.service.js', 'JobDemandService'),
   mrs: get('dist/modules/stock/mr.service.js', 'MrService'), ledger: get('dist/modules/stock/stock-ledger.service.js', 'StockLedgerService'),
   docs: get('dist/core/documents/documents.service.js', 'DocumentService'),
   ink: get('dist/modules/production/ink-calculator.service.js', 'InkCalculatorService'),
@@ -71,8 +71,8 @@ const schema = P('dist/db/schema/index.js');
 // Reads for the run's own lookups and report: the database's owner (local), never for a write
 const { Pool } = P('node_modules/pg/lib/index.js');
 const owner = new Pool({ connectionString: 'postgres://localhost:5432/parthoffset_dev' });
-// The user the run acts as: claude.test (Super Admin), its tenant
-const [{ tenant_id: tenantId, id: userId }] = (await owner.query(`select tenant_id, id from users where user_name = 'claude.test'`)).rows;
+// The user the run acts as: aryan.patel (Super Admin), its tenant
+const [{ tenant_id: tenantId, id: userId }] = (await owner.query(`select tenant_id, id from users where user_name = 'aryan.patel'`)).rows;
 const token = await svc.db.forTenant(tenantId, async (tx) => {
   const { eq } = P('node_modules/drizzle-orm/index.js');
   const [u] = await tx.select({ id: schema.users.id, tokenVersion: schema.users.tokenVersion }).from(schema.users).where(eq(schema.users.id, userId)).limit(1);
@@ -168,6 +168,8 @@ const orders = async () => {
       return out;
     }));
     if (!made) continue;
+    // Owner 2026-12-02: no gang jobs: a Job Sheet is for one product, so an order of several products is not run here
+    if (o.products.length > 1) { note('info', `${key}: ${o.products.length} products on one sheet`, 'skipped: a Job Sheet is for one product since 2026-12-02'); continue; }
     const paper = await item(o.paper);
     const sheet = await step(`${key}: Job Sheet on ${paper.name} (${o.paper}) ${o.size}, ${o.sheets} sheets + ${o.wastage} wastage`, () => asMe(async (ctx) => {
       const s = await svc.sheets.create(ctx, {
@@ -179,14 +181,6 @@ const orders = async () => {
       return { ...full, summary: `${full.number}: ${full.paperSheets ?? '?'} paper sheets` };
     }));
     if (!sheet) continue;
-    if (o.products.length > 1) {
-      await step(`${key}: Gang Job for the ganged sheet, submitted and approved`, () => asMe(async (ctx, me) => {
-        const g = await svc.gangs.create(ctx, { jobSheetId: sheet.id });
-        await svc.gangs.submit(ctx, g.id);
-        await svc.gangs.decide(ctx, me, g.id, 'approve', 'Approved for the scenario');
-        return { summary: g.number };
-      }));
-    }
     const card = await step(`${key}: Job Card from ${sheet.number}`, () => asMe(async (ctx) => {
       const c = await svc.cards.generate(ctx, { jobSheetId: sheet.id });
       return { ...c, summary: c.number };
@@ -199,70 +193,6 @@ const orders = async () => {
     state.orders[key] = { ...made, sheetId: sheet.id, sheetNumber: sheet.number, cardId: card.id, cardNumber: card.number, mr: mr ? true : false };
     save();
   }
-};
-
-// ── order 9: the gang job as a real one is made: its imposed PDF (the shared ink measured), each product's separated sheet ──
-const gang = async () => {
-  state.orders = state.orders ?? {};
-  if (!state.orders.O9?.sheetId) {
-    const [js] = await q(`select d.id, d.number from documents d where d.doc_type = 'JS' and d.number = 'JS-2026-0009'`);
-    if (!js) { note('fail', 'O9: no Job Sheet to gang', ''); return; }
-    state.orders.O9 = { sheetId: js.id, sheetNumber: js.number };
-  }
-  const st = state.orders.O9;
-  if (st.cardId) { note('info', 'O9 already has its Job Card', st.cardNumber); return; }
-  const { PDFDocument } = P('node_modules/pdf-lib/cjs/index.js');
-  const doc = await PDFDocument.create();
-  const page = doc.addPage([1440, 2016]);
-  // Four process colours, each a quarter of the sheet (as the tests' CMYK PDF)
-  const ops = '1 0 0 0 k 0 0 360 2016 re f 0 1 0 0 k 360 0 360 2016 re f 0 0 1 0 k 720 0 360 2016 re f 0 0 0 1 k 1080 0 360 2016 re f';
-  const stream = doc.context.flateStream(ops);
-  page.node.set(P('node_modules/pdf-lib/cjs/index.js').PDFName.of('Contents'), doc.context.register(stream));
-  const pdf = Buffer.from(await doc.save());
-  const reading = await step('O9: the imposed PDF read for its ink (CMYK)', () => asMe(async (ctx) => {
-    const measured = await svc.ink.measure({ originalname: 'JS-2026-0009-front.pdf', buffer: pdf });
-    const kept = await svc.ink.keep(ctx, 'JS-2026-0009-front.pdf', measured);
-    return { ...kept, summary: kept.plates?.map((x) => `${x.name} ${x.coveragePct}%`).join(', ') };
-  }));
-  if (!reading) return;
-  const ok = await step('O9: Job Sheet reopened, its PDF and each product\'s separated sheet (10 x 28 in, 2 from the 20 x 28 paper), completed again', () => asMe(async (ctx) => {
-    await svc.sheets.reopen(ctx, st.sheetId, 'Its imposed PDF and the separated sheets for the gang');
-    const sheet = await svc.sheets.get(ctx, st.sheetId);
-    await svc.sheets.update(ctx, st.sheetId, {
-      frontInkReadingId: reading.id,
-      rows: sheet.rows.map((r) => ({ artworkId: r.artworkId, ups: r.ups, productionQty: r.productionQty, separatedWidthIn: 10, separatedLengthIn: 28, separatedSheetsPerParent: 1 })),
-    });
-    await svc.sheets.complete(ctx, st.sheetId, {});
-    return { summary: 'complete' };
-  }));
-  if (!ok) return;
-  const g = await step('O9: Gang Job submitted and approved', () => asMe(async (ctx, me) => {
-    const made = await svc.gangs.create(ctx, { jobSheetId: st.sheetId }).catch(async () => {
-      const [g0] = await q(`select g.id, d.number from gang_jobs g join documents d on d.id = g.id where g.sheet_id = $1`, [st.sheetId]);
-      return g0;
-    });
-    const before = await svc.gangs.get(ctx, made.id);
-    if (before.status === 'draft') await svc.gangs.submit(ctx, made.id);
-    if ((await svc.gangs.get(ctx, made.id)).status === 'pending_approval') await svc.gangs.decide(ctx, me, made.id, 'approve', 'Approved for the scenario');
-    return { summary: `${before.number}: ${(await svc.gangs.get(ctx, made.id)).status}` };
-  }));
-  if (!g) return;
-  // Gap 5: a change after the approval takes the Gang Job back to draft, approved again after it
-  await step('FIX 5: the ganged sheet reopened after its Gang Job\'s approval: the Gang Job back to draft, then approved again', () => asMe(async (ctx, me) => {
-    const [gj] = await q(`select g.id from gang_jobs g join documents d on d.id = g.id where g.sheet_id = $1 and d.status <> 'cancelled'`, [st.sheetId]);
-    await svc.sheets.reopen(ctx, st.sheetId, 'A late change to the plan');
-    const back = await svc.gangs.get(ctx, gj.id);
-    if (back.status !== 'draft') throw new Error(`the Gang Job is ${back.status} after the reopen`);
-    await svc.sheets.complete(ctx, st.sheetId, {});
-    const again = await svc.gangs.submit(ctx, gj.id);
-    if (again.status === 'pending_approval') await svc.gangs.decide(ctx, me, gj.id, 'approve', 'Approved again after the change');
-    return { summary: `${back.number}: draft after the reopen, ${(await svc.gangs.get(ctx, gj.id)).status} again` };
-  }));
-  const card = await step('O9: Job Card from the ganged sheet', () => asMe(async (ctx) => { const c = await svc.cards.generate(ctx, { jobSheetId: st.sheetId }); return { ...c, summary: c.number }; }));
-  if (!card) return;
-  await step(`O9: Create MR on ${card.number}`, () => asMe(async (ctx) => { const r = await svc.demands.createMr(ctx, card.id); return { summary: `${r.number} ${r.status}` }; }));
-  Object.assign(st, { cardId: card.id, cardNumber: card.number, mr: true });
-  save();
 };
 
 // ── review: each Job Card's MR approved (its review, item by item, all approved); what each line holds and is short ──
@@ -601,7 +531,6 @@ const report = async () => {
 try {
   if (phase === 'setup' || phase === 'all') await setup();
   if (phase === 'orders' || phase === 'all') await orders();
-  if (phase === 'gang' || phase === 'all') await gang();
   if (phase === 'review' || phase === 'all') await review();
   if (phase === 'plan') await plan();
   if (phase === 'buy' || phase === 'all') await buy();

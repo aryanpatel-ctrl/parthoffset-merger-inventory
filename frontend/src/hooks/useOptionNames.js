@@ -1,9 +1,8 @@
 import { useMemo } from "react";
 import { useQuery } from "@tanstack/react-query";
 import apiClient from "../api/client";
-
-/** A master list's rows ({ data: { data: [...], pagination } }, or a plain list) */
-const rowsOf = (res) => (Array.isArray(res?.data) ? res.data : Array.isArray(res?.data?.data) ? res.data.data : []);
+// A master list's rows ({ data: { data: [...], pagination } }, or a plain list): api/rows.js
+import { rowsOf } from "../api/rows";
 
 /**
  * A Process Options kind's active names (owner 2026-11-21: box styles, NVZ areas … from Master › Process Options, never

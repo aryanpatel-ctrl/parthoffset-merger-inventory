@@ -2,17 +2,18 @@ import { DEFAULT_LEAD_DAYS } from '../stock/domain/reorder-rules';
 import { roundTo } from '../../common/numbers';
 import { rfqGroups, spreadAnswers } from './domain/rfq-groups';
 import { Injectable } from '@nestjs/common';
-import { and, eq, inArray, sql } from 'drizzle-orm';
+import { and, eq, sql } from 'drizzle-orm';
 import { DomainError } from '../../core/domain-error';
 import { OutboxService } from '../../core/events/outbox.service';
 import { isSecret } from '../../core/links/secrets';
 import { Ctx, DbService } from '../../db/db.service';
-import { companies, items, rfqSupplierLinks, suppliers, tenants } from '../../db/schema';
+import { companies, rfqSupplierLinks, suppliers, tenants } from '../../db/schema';
 import { SettingsService } from '../../core/settings/settings.service';
 import { GST_RATES } from '../../core/tax/gst-rates';
-import { DEFAULT_GST } from './domain/direct-po-rules';
+import { ItemTaxService } from '../masters/item-tax.service';
 import { chargesGst } from './domain/landed-cost';
-import { PAYMENT_TERMS, QUOTE_VALIDITY_DAYS } from './domain/payment-terms';
+import { QUOTE_VALIDITY_DAYS } from './domain/payment-terms';
+import { paymentTermsLabelOf } from './terms-views';
 import { localToday } from '../../common/local-dates';
 import { checkLinkDecline, checkLinkQuote, ExtensionAsk, LinkQuoteInput, linkOpensClosed, linkUsable, pageState } from './domain/quote-rules';
 import { QuoteExtensionService } from './quote-extension.service';
@@ -51,6 +52,7 @@ export class SupplierQuotePageService {
     private readonly outbox: OutboxService,
     private readonly extensions: QuoteExtensionService,
     private readonly settings: SettingsService,
+    private readonly tax: ItemTaxService,
   ) {}
 
   /**
@@ -146,14 +148,13 @@ export class SupplierQuotePageService {
     const q = rfq.quotes.find((x) => x.supplierId === link.supplierId && x.status === 'current');
     // Its quote's validity extension: asked (waiting for the buyer), or the buyer's last answer
     const asked = q ? await this.extensions.latestOf(ctx, q.docId) : null;
-    // A line's GST to start from (owner 2026-11-22: the page typed 18): its item's rate, else the company's setting
-    const fallbackGst = (await this.settings.get<number>(ctx, DEFAULT_GST, { companyId: rfq.companyId, plantId: rfq.plantId })).value;
+    // A line's GST to start from (owner 2026-11-22: the page typed 18): its item's HSN rate, else its own rate, else the
+    // company's setting (report 2026-12-01)
+    const itemGst = await this.tax.gstOf(ctx, rfq.lines.map((l) => l.itemId), { companyId: rfq.companyId, plantId: rfq.plantId });
     // A fresh quote's starting days to deliver and to stay valid (owner 2026-11-22: the page typed 7 and 30)
     const leadDays = (await this.settings.get<number>(ctx, DEFAULT_LEAD_DAYS, { companyId: rfq.companyId, plantId: rfq.plantId })).value;
     const validityDays = (await this.settings.get<number>(ctx, QUOTE_VALIDITY_DAYS, { companyId: rfq.companyId, plantId: rfq.plantId })).value;
     const groups = rfqGroups(rfq.lines);
-    const itemGst = new Map((rfq.lines.length ? await ctx.tx.select({ id: items.id, gstRate: items.gstRate }).from(items).where(inArray(items.id, [...new Set(rfq.lines.map((l) => l.itemId))])) : [])
-      .map((r) => [r.id, r.gstRate === null ? null : Number(r.gstRate)]));
     return {
       state, stateMessage: state === 'open' ? null : state === 'closed' ? CLOSED : DEADLINE_PASSED, canSubmit: state === 'open', canDecline: state === 'open' && answer.response !== 'quoted',
       canRequestExtension: !!q && asked?.status !== 'pending',
@@ -163,9 +164,9 @@ export class SupplierQuotePageService {
       rfq: {
         number: rfq.number, quoteDeadline: rfq.quoteDeadline, deliveryTerms: rfq.deliveryTerms, validityDays: rfq.validityDays,
         // Ours: the supplier quotes on them and can't change them
-        paymentTerms: rfq.paymentTerms, paymentTermsLabel: PAYMENT_TERMS.find((p) => p.value === rfq.paymentTerms)?.label ?? null, paymentTermsLocked: true,
+        paymentTerms: rfq.paymentTerms, paymentTermsLabel: await paymentTermsLabelOf(ctx, rfq.paymentTerms), paymentTermsLocked: true,
         // An item several MRs ask, once (owner 2026-11-26): its quantity their sum, known by its first line
-        lines: groups.map(({ first: l, askedQuantity, quantity }, i) => ({ rfqLineId: l.id, lineNo: i + 1, itemName: l.itemName, specification: l.specification, quantity: askedQuantity, uom: l.askedUom, gstPercent: itemGst.get(l.itemId) ?? fallbackGst, ...(l.askedUom !== l.uom ? { inStock: { quantity, uom: l.uom } } : {}) })),
+        lines: groups.map(({ first: l, askedQuantity, quantity }, i) => ({ rfqLineId: l.id, lineNo: i + 1, itemName: l.itemName, specification: l.specification, quantity: askedQuantity, uom: l.askedUom, gstPercent: itemGst.get(l.itemId) as number, ...(l.askedUom !== l.uom ? { inStock: { quantity, uom: l.uom } } : {}) })),
       },
       // How its GST will be worked out (a supplier that may not charge GST quotes at 0%)
       defaults: { deliveryDays: leadDays, validityDays },

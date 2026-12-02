@@ -25,7 +25,7 @@ import { OrdersService } from '../../modules/sales/orders.service';
 import { SobService } from '../../modules/sales/sob.service';
 import { CompatController, oldOk } from '../compat-http';
 import { platformId, platformIds } from '../compat-ids';
-import { collectPages, mongoIds } from '../compat-shapes';
+import { mongoIds, oldPagingOf } from '../compat-shapes';
 
 type Q = Record<string, unknown>;
 type Row = Record<string, unknown>;
@@ -119,7 +119,8 @@ export class CompatReportsController {
   async pendingQty(@Auth() who: Principal, @Query() query: Q) {
     const page = await readFor(this.db, who, async (ctx) => {
       const q = await this.pendingQuery(ctx, query);
-      return collectPages({ page: query.page, limit: query.limit }, (p, l) => this.pending.list(ctx, { ...q, page: String(p), limit: String(l) }, scopeOfAny(who, PENDING_READ)) as never);
+      // The report is worked out whole: asked once, at the screen's limit
+      return this.pending.list(ctx, q, scopeOfAny(who, PENDING_READ), oldPagingOf({ page: query.page, limit: query.limit }));
     });
     return { ...oldOk('Pending quantity report fetched successfully', mongoIds((page.data as Row[]).map(oldPendingRow))), pagination: page.pagination };
   }

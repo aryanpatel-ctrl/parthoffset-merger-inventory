@@ -79,8 +79,8 @@ export const withPaper = (row, paper) => ({
   paperType: paper.quality || "",
   finish: paper.finish || "",
   packing: paper.packing || "",
-  // Owner 2026-11-21: its stock unit from the item master
-  unit: paper.stockUom || row.unit,
+  // Report 2026-12-01: the unit it is bought in (its purchase unit), else (owner 2026-11-21) its stock unit from the item master
+  unit: paper.purchaseUom || paper.stockUom || row.unit,
 });
 
 /** The row after picking an ink / chemical from the master */
@@ -90,7 +90,8 @@ export const withInk = (row, ink) => ({
   itemName: inkShortName(ink),
   itemCode: ink.itemCode || "",
   specification: ink.materialQuality || "",
-  unit: ink.unitSymbol || ink.stockUom || row.unit,
+  // Its purchase unit when it has one (report 2026-12-01), else its stock unit
+  unit: ink.purchaseUom || ink.unitSymbol || ink.stockUom || row.unit,
 });
 
 /** What the Job Card lookup populates to build the MR items */

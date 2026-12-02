@@ -13,6 +13,15 @@ import { LotReceived, ProcurementHooks } from './procurement-hooks';
 
 /** Storage locations whose unrestricted stock can be issued (quarantine, scrap, transit can't) */
 export const USABLE_KINDS = ['store', 'production'];
+/**
+ * A balance `b`'s company `c`, batch `sb` and the batch it follows `r` (a batch made from another one takes the other's
+ * expiry date and status): joined for BATCH_USABLE
+ */
+export const BATCH_ROOT_JOIN = sql`join companies c on c.id = b.company_id
+      left join stock_batches sb on sb.company_id = b.company_id and sb.item_id = b.item_id and sb.batch = b.batch
+      left join stock_batches r on r.id = coalesce(sb.parent_id, sb.id)`;
+/** On BATCH_ROOT_JOIN: no batch, or a usable one not expired on the company's own day */
+export const BATCH_USABLE = sql`(r.id is null or (r.status = 'usable' and (r.expiry_date is null or r.expiry_date >= (now() at time zone c.time_zone)::date)))`;
 /** The MR lines that are a job's demand (isJobDemand), on `m` the MR */
 export const JOB_DEMAND = sql`(m.mr_type in ('job', 'supplementary') or (m.mr_type = 'reorder' and m.job_doc_id is not null))`;
 /** A job submitted to production (manufacturing-erp-flow F2: not started, in process, stopped): a wrong receipt taken back can't take what it holds */
@@ -136,11 +145,9 @@ export class ReservationService {
       select b.item_id, b.plant_id, coalesce(sum(b.quantity), 0) as q
       from stock_balances b
       join storage_locations l on l.id = b.storage_location_id
-      join companies c on c.id = b.company_id
-      left join stock_batches sb on sb.company_id = b.company_id and sb.item_id = b.item_id and sb.batch = b.batch
-      left join stock_batches r on r.id = coalesce(sb.parent_id, sb.id)
+      ${BATCH_ROOT_JOIN}
       where b.item_id in ${itemIds} and b.plant_id in ${plantIds} and b.stock_type = 'unrestricted' and b.special_stock = '' and l.kind in ${USABLE_KINDS}
-        and (r.id is null or (r.status = 'usable' and (r.expiry_date is null or r.expiry_date >= (now() at time zone c.time_zone)::date)))
+        and ${BATCH_USABLE}
       group by b.item_id, b.plant_id`);
     return new Map(res.rows.map((r) => [`${r.item_id}|${r.plant_id}`, Number(r.q)]));
   }
@@ -153,12 +160,10 @@ export class ReservationService {
     if (!itemIds.length) return [];
     const res = await ctx.tx.execute<{ item_id: string; plant_id: string; location_id: string; location: string; kind: string; stock_type: string; special: string; batch_ok: boolean; q: string }>(sql`
       select b.item_id, b.plant_id, l.id as location_id, l.name as location, l.kind, b.stock_type, b.special_stock as special,
-        (r.id is null or (r.status = 'usable' and (r.expiry_date is null or r.expiry_date >= (now() at time zone c.time_zone)::date))) as batch_ok, sum(b.quantity) as q
+        ${BATCH_USABLE} as batch_ok, sum(b.quantity) as q
       from stock_balances b
       join storage_locations l on l.id = b.storage_location_id
-      join companies c on c.id = b.company_id
-      left join stock_batches sb on sb.company_id = b.company_id and sb.item_id = b.item_id and sb.batch = b.batch
-      left join stock_batches r on r.id = coalesce(sb.parent_id, sb.id)
+      ${BATCH_ROOT_JOIN}
       where b.company_id = ${companyId} and b.item_id in ${itemIds} and b.quantity > 0
       group by 1, 2, 3, 4, 5, 6, 7, 8 order by l.name`);
     return res.rows.map((r) => ({ itemId: r.item_id, plantId: r.plant_id, locationId: r.location_id, locationName: r.location, kind: r.kind, stockType: r.stock_type, special: r.special, batchOk: r.batch_ok, quantity: Number(r.q) }));
@@ -172,9 +177,9 @@ export class ReservationService {
     const dated = byDate.length ? sql`m.plant_id in ${byDate}` : sql`false`;
     // What the line's re-order MRs cover is derived from their lines (the original line is never edited), and a job's
     // re-order line holds in its place: the job's need stays whole, on the two lines together
-    const res = await ctx.tx.execute<{ submitted: boolean; own_only: boolean; line_id: string; mr_id: string; item_id: string; plant_id: string; number: string; quantity: string; decision: string; approved_qty: string | null; issued_qty: string; issued_own_qty: string; reordered_qty: string; held_since: Date | null; buy_qty: string | null }>(sql`
-      select l.id as line_id, m.id as mr_id, l.item_id, m.plant_id, d.number, l.quantity, l.decision, l.approved_qty, l.issued_qty, l.issued_own_qty, coalesce(cover.q, 0) as reordered_qty, l.buy_qty,
-        coalesce(job.status in ${SUBMITTED}, false) as submitted, coalesce(job.status in ${OWN_ONLY}, false) as own_only, coalesce(l.held_since, l.decided_at) as held_since
+    const res = await ctx.tx.execute<{ submitted: boolean; own_only: boolean; line_id: string; mr_id: string; item_id: string; plant_id: string; number: string; quantity: string; decision: string; approved_qty: string | null; issued_qty: string; issued_own_qty: string; reorder_cover: string; held_since: Date | null; buy_qty: string | null }>(sql`
+      select l.id as line_id, m.id as mr_id, l.item_id, m.plant_id, d.number, l.quantity, l.decision, l.approved_qty, l.issued_qty, l.issued_own_qty, coalesce(cover.q, 0) as reorder_cover, l.buy_qty,
+        coalesce(job.status in ${SUBMITTED}, false) as submitted, (coalesce(job.status in ${OWN_ONLY}, false) or l.hold_released_at is not null) as own_only, coalesce(l.held_since, l.decided_at) as held_since
       from mr_lines l
       join material_requisitions m on m.id = l.mr_id
       join documents d on d.id = m.id
@@ -189,7 +194,7 @@ export class ReservationService {
         coalesce(l.held_since, l.decided_at) nulls last, m.id, l.line_no`);
     const own = await this.ownOf(ctx, res.rows.map((r) => ({ lineId: r.line_id, issuedOwn: Number(r.issued_own_qty) })));
     return res.rows.map((r) => {
-      const toIssue = stillToIssue({ quantity: Number(r.quantity), decision: r.decision as never, approvedQty: r.approved_qty === null ? null : Number(r.approved_qty), issuedQty: Number(r.issued_qty), reorderedQty: Number(r.reordered_qty) });
+      const toIssue = stillToIssue({ quantity: Number(r.quantity), decision: r.decision as never, approvedQty: r.approved_qty === null ? null : Number(r.approved_qty), issuedQty: Number(r.issued_qty), reorderedQty: Number(r.reorder_cover) });
       const mine = own.get(r.line_id) ?? 0;
       return {
         lineId: r.line_id,
@@ -200,7 +205,8 @@ export class ReservationService {
         submitted: r.submitted,
         // When it first held stock (the queue's order with "first held keeps it")
         heldSince: r.held_since ? new Date(r.held_since) : null,
-        // A job stopped, completed or closed (or whose MR stays open only for an RFQ or PO): only its own goods (owner 2026-11-17)
+        // A job stopped, completed or closed (or whose MR stays open only for an RFQ or PO): only its own goods (owner 2026-11-17);
+        // a line unreserved (Stock Reservation › Unreserve, 0248) too, until Reserve puts it back in the queue
         ownOnly: r.own_only,
         quantity: r.own_only ? Math.min(toIssue, mine) : toIssue,
         // What it bought and received and has not taken yet comes to it first (allocate)
@@ -319,11 +325,9 @@ export class ReservationService {
       select b.item_id, b.plant_id, b.storage_location_id, l.name as location_name, b.batch, b.quantity
       from stock_balances b
       join storage_locations l on l.id = b.storage_location_id
-      join companies c on c.id = b.company_id
-      left join stock_batches sb on sb.company_id = b.company_id and sb.item_id = b.item_id and sb.batch = b.batch
-      left join stock_batches r on r.id = coalesce(sb.parent_id, sb.id)
+      ${BATCH_ROOT_JOIN}
       where b.item_id in ${itemIds} and b.plant_id in ${plantIds} and b.stock_type = 'unrestricted' and b.special_stock = '' and l.kind in ${USABLE_KINDS} and b.quantity > 0
-        and (r.id is null or (r.status = 'usable' and (r.expiry_date is null or r.expiry_date >= (now() at time zone c.time_zone)::date)))
+        and ${BATCH_USABLE}
       order by b.item_id, b.plant_id, r.expiry_date asc nulls last,
         (select min(m.moment) from stock_movements m where m.storage_location_id = b.storage_location_id and m.item_id = b.item_id and m.batch = b.batch and m.stock_type = b.stock_type and m.special_stock = b.special_stock and m.special_ref = b.special_ref and m.quantity > 0) asc nulls last,
         b.batch, b.storage_location_id`);

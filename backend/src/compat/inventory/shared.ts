@@ -6,6 +6,8 @@ import type { Ctx, DbService, Tx } from '../../db/db.service';
 import { mainPlant } from '../../core/org/main-plant';
 import { items, storageLocations, suppliers, users } from '../../db/schema';
 import { readFor } from '../../common/read-only';
+import type { UnitBook } from '../../modules/masters/domain/units';
+import { unitsOf } from '../../modules/masters/unit-views';
 import { CompatError } from '../compat-http';
 import { legacyId, platformId } from '../compat-ids';
 import { collectPages, OldPage } from '../compat-shapes';
@@ -63,7 +65,7 @@ export const defaultOrg = async (ctx: Ctx): Promise<DefaultOrg> => {
   const p = await mainPlant(ctx);
   if (!p) throw new CompatError(400, 'No plant is set up yet');
   const [s] = await ctx.tx.select({ id: storageLocations.id }).from(storageLocations)
-    .where(and(eq(storageLocations.plantId, p.plantId), eq(storageLocations.status, 1), eq(storageLocations.kind, 'store')))
+    .where(and(eq(storageLocations.plantId, p.plantId), eq(storageLocations.status, 1), eq(storageLocations.kind, 'store'), eq(storageLocations.isGroup, false)))
     .orderBy(asc(storageLocations.code)).limit(1);
   return { companyId: p.companyId, plantId: p.plantId, storeId: s?.id ?? null };
 };
@@ -116,7 +118,7 @@ export const itemRows = async (ctx: Ctx, ids: (string | null | undefined)[]) => 
 /** The item master of this type and name (spaces and case aside), if there is one */
 export const itemByName = async (ctx: Ctx, itemType: string, name: string) => {
   const [row] = await ctx.tx.select({ id: items.id, code: items.code, itemType: items.itemType, name: items.name, stockUom: items.stockUom }).from(items)
-    .where(and(eq(items.itemType, itemType), sql`lower(trim(${items.name})) = lower(trim(${name}))`)).orderBy(asc(items.code)).limit(1);
+    .where(and(eq(items.itemType, itemType), eq(items.hasVariants, false), sql`lower(trim(${items.name})) = lower(trim(${name}))`)).orderBy(asc(items.code)).limit(1);
   return row ?? null;
 };
 
@@ -158,15 +160,18 @@ const paperAttributes = (line: OldItemRef, name: string): Record<string, unknown
  * typed on an MR / PO line become masters; the current app kept them on the line only.
  */
 /**
- * A unit as the current app keeps it (uom.js: Nos = Pcs, "nos", "unit", "each" are pieces): the current screens send
- * "Nos" for pieces, the current app stores Pcs (S5c); every other unit as it is
+ * A unit as the current app keeps it (uom.js: Nos = Pcs): the current screens send "Nos" for pieces, the current app
+ * stores Pcs (S5c). A spelling of Nos or Pcs on Master › Units ("unit", "each", "no") is Pcs; every other unit as it is
  */
-export const oldUnitOf = (unit: string | undefined): string | undefined => (unit && /^(nos|no|unit|units|each|piece|pieces|pc)$/i.test(unit.trim()) ? 'Pcs' : unit);
+export const oldUnitOf = (units: UnitBook, unit: string | undefined): string | undefined => {
+  const code = unit ? units.find(unit)?.code : undefined;
+  return code === 'Nos' || code === 'Pcs' ? 'Pcs' : unit;
+};
 
 /** A unit the screens send, as the unit it means here: "Nos" for an item kept in Pcs is Pcs (Nos = Pcs, the current app) */
-export const sameCountUnit = (given: string | undefined | null, kept: string | undefined | null): string | undefined => {
+export const sameCountUnit = (units: UnitBook, given: string | undefined | null, kept: string | undefined | null): string | undefined => {
   if (!given) return undefined;
-  return kept && oldUnitOf(given) === oldUnitOf(kept) ? kept : given;
+  return kept && oldUnitOf(units, given) === oldUnitOf(units, kept) ? kept : given;
 };
 
 export const resolveItem = async (
@@ -187,7 +192,7 @@ export const resolveItem = async (
   const found = await itemByName(ctx, itemType, name);
   if (found) return found.id;
   if (!options.create) throw new CompatError(404, `${at}${name} is not in the item master`);
-  const unit = oldUnitOf(typeof line.unit === 'string' && line.unit ? line.unit : typeof line.uom === 'string' && line.uom ? line.uom : undefined);
+  const unit = oldUnitOf(await unitsOf(ctx), typeof line.unit === 'string' && line.unit ? line.unit : typeof line.uom === 'string' && line.uom ? line.uom : undefined);
   // A typed paper is made with the details its line gives (quality, GSM, size); without them the master refuses it
   const attributes = itemType === 'paper' ? paperAttributes(line, name) : undefined;
   // Marked as the data move marks the goods the current app keeps without a master (its first change document says so)

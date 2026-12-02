@@ -1,6 +1,7 @@
 /** Standard values per operation and the manufacturing baseline (no database): which figure an operation takes, the starting values valid */
 import { describe, expect, test } from 'vitest';
 import { REASON_KIND_LIST, reasonCodeOf, shiftTimesOf } from '../../src/modules/masters/domain/floor';
+import { FIXED_REASON_KINDS } from '../../src/modules/masters/domain/fixed-reasons';
 import { BUILT_IN_CATALOGUE, OPERATION_KIND_LIST, routingStepsOf } from '../../src/modules/masters/domain/operations';
 import {
   BASELINE_REASONS, BASELINE_SHIFTS, ESTIMATED_STANDARDS, LISTED_REASONS, resolveFigures, standardFiguresOf, standardRoutingSteps, StandardRow,
@@ -68,7 +69,21 @@ describe('the starting values', () => {
     for (const r of LISTED_REASONS) expect(reasonCodeOf(r.code)).toBe(r.code);
     const listed = LISTED_REASONS.map((r) => `${r.kind} ${r.code}`);
     expect(new Set(listed).size).toBe(listed.length);
-    for (const kind of REASON_KIND_LIST.filter((k) => !BASELINE_REASONS.some((r) => r.kind === k) && k !== 'grn_reject')) {
+    // The kinds that are a list of values, not reasons (an employee's role, a mode of transport): no Other that asks a
+    // note, each starting with the list the code had (payment terms are Master › Payment Terms since 0216)
+    // (a machine's plate type and an offset die's type too, 0215)
+    const valueLists = ['floor_role', 'transport_mode', 'plate_type', 'die_type'];
+    expect(valueLists.map((k) => LISTED_REASONS.filter((r) => r.kind === k).map((r) => r.code.toLowerCase()))).toEqual([
+      ['operator', 'assistant', 'helper', 'supervisor'], ['road', 'rail', 'air', 'sea', 'courier', 'other'], ['ctp', 'ps'], ['flat', 'rotary'],
+    ]);
+    expect(LISTED_REASONS.filter((r) => (r.kind as string) === 'payment_term')).toEqual([]);
+    expect(LISTED_REASONS.filter((r) => valueLists.includes(r.kind) && r.needsNote)).toEqual([]);
+    // The platform's steps (the return lists, audit 2026-11-30): exactly their codes, no note, in the code's order
+    for (const [kind, fixed] of Object.entries(FIXED_REASON_KINDS)) {
+      expect([kind, LISTED_REASONS.filter((r) => r.kind === kind).map((r) => r.code.toLowerCase())]).toEqual([kind, [...fixed.codes]]);
+      expect(LISTED_REASONS.filter((r) => r.kind === kind && r.needsNote)).toEqual([]);
+    }
+    for (const kind of REASON_KIND_LIST.filter((k) => !BASELINE_REASONS.some((r) => r.kind === k) && k !== 'grn_reject' && !valueLists.includes(k) && !(k in FIXED_REASON_KINDS))) {
       expect([kind, LISTED_REASONS.find((r) => r.kind === kind && r.code === 'OTHER')?.needsNote]).toEqual([kind, !['stock_adjustment', 'grn_variance'].includes(kind)]);
     }
     expect(BASELINE_SHIFTS.map((s) => shiftTimesOf(s.startsAt, s.endsAt))).toMatchObject([{ startsAt: '08:00', endsAt: '20:00' }, { startsAt: '20:00', endsAt: '08:00' }]);

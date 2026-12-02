@@ -10,11 +10,18 @@ import { DocumentTypeRegistry } from '../documents/document-types';
 import { DocumentService } from '../documents/documents.service';
 import { DomainError } from '../domain-error';
 import { OutboxService } from '../events/outbox.service';
-import { ApprovalStep, bandAmount, pickRule, validateBand, validateRights, validateSteps } from './rules';
+import { assertHoldsAt } from '../authz/grants';
+import { ApprovalStep, assertDecidable, bandAmount, pickRule, validateBand, validateRights, validateSteps } from './rules';
 
 const num = (v: string | null): number | null => (v === null ? null : Number(v));
 
 export interface RuleInput { docType: string; name: unknown; companyId?: string | null; plantId?: string | null; minAmount?: unknown; maxAmount?: unknown; steps: unknown }
+/**
+ * How a rule from a route is checked: `who` must hold workflow_manage where it applies, and each step's right must be
+ * known (`knownRight`, else the rights catalogue the users module hands over with useStepRights)
+ */
+export interface RuleCheck { knownRight?: (right: string) => boolean; who?: Pick<Principal, 'grants'> }
+const MANAGE = 'workflow_manage';
 /** A rule's fields a change document follows */
 const RULE_FIELDS = ['name', 'companyId', 'plantId', 'minAmount', 'maxAmount', 'steps'];
 
@@ -34,8 +41,16 @@ export class WorkflowService {
     private readonly outbox: OutboxService,
   ) {}
 
-  /** A rule's values checked: `knownRight`, when given, is the rights catalogue's check of each step's right */
-  private async ruleValues(ctx: Ctx, input: RuleInput, knownRight?: (right: string) => boolean) {
+  /** The rights catalogue's check of a step's right (core knows no rights list of its own) */
+  private stepRight?: (right: string) => boolean;
+  useStepRights(check: (right: string) => boolean) { this.stepRight = check; }
+
+  /**
+   * A rule's values checked: each step's right on the catalogue when the rule comes from a route (`who` given) or
+   * `knownRight` is; `who` must hold workflow_manage where the rule applies (all companies: for the whole tenant)
+   */
+  private async ruleValues(ctx: Ctx, input: RuleInput, { knownRight: given, who }: RuleCheck = {}) {
+    const knownRight = given ?? (who ? this.stepRight : undefined);
     if (!input.docType) throw new DomainError('Choose the document type', 422);
     const def = this.types.get(input.docType);
     if (!def.approval) throw new DomainError(`${def.label} documents do not go through approval`, 422);
@@ -44,6 +59,7 @@ export class WorkflowService {
     const maxAmount = bandAmount(input.maxAmount, 'The upper amount');
     const steps = validateSteps(input.steps, { bounded: maxAmount !== null });
     if (knownRight) validateRights(steps, knownRight);
+    assertDecidable(input.docType, steps);
     validateBand(minAmount, maxAmount);
     let companyId = input.companyId ? idOf(input.companyId, 'company') : null;
     const plantId = input.plantId ? idOf(input.plantId, 'plant') : null;
@@ -56,11 +72,12 @@ export class WorkflowService {
       const [company] = await ctx.tx.select({ id: companies.id }).from(companies).where(eq(companies.id, companyId)).limit(1);
       if (!company) throw new DomainError('Company not found', 404);
     }
+    if (who) assertHoldsAt(who, MANAGE, { companyId, plantId }, 'set approval rules');
     return { name, companyId, plantId, minAmount, maxAmount, steps };
   }
 
-  async createRule(ctx: Ctx, input: RuleInput, knownRight?: (right: string) => boolean) {
-    const { name, companyId, plantId, minAmount: min, maxAmount: max, steps } = await this.ruleValues(ctx, input, knownRight);
+  async createRule(ctx: Ctx, input: RuleInput, check: RuleCheck = {}) {
+    const { name, companyId, plantId, minAmount: min, maxAmount: max, steps } = await this.ruleValues(ctx, input, check);
     const [rule] = await ctx.tx.insert(approvalRules).values({
       tenantId: ctx.tenantId, docType: input.docType, name, companyId, plantId,
       minAmount: min === null ? null : String(min), maxAmount: max === null ? null : String(max), steps,
@@ -98,14 +115,16 @@ export class WorkflowService {
    * Its name, scope, band and steps (what is not sent stays), checked as a new rule. The document type stays. An approval
    * keeps the steps it started with, so this reaches only documents submitted afterwards
    */
-  async updateRule(ctx: Ctx, id: string, input: Partial<RuleInput> & { reason?: unknown }, knownRight?: (right: string) => boolean) {
+  async updateRule(ctx: Ctx, id: string, input: Partial<RuleInput> & { reason?: unknown }, check: RuleCheck = {}) {
     const before = await this.ruleOf(ctx, id);
+    // Where it applies now and where it will: the right for both
+    if (check.who) assertHoldsAt(check.who, MANAGE, before, 'change this approval rule');
     if (input.docType !== undefined && input.docType !== before.docType) throw new DomainError('A rule\'s document type stays: make a new rule for another', 422);
     const next = await this.ruleValues(ctx, {
       docType: before.docType, name: input.name === undefined ? before.name : input.name, companyId: input.companyId === undefined ? before.companyId : input.companyId,
       plantId: input.plantId === undefined ? before.plantId : input.plantId, minAmount: input.minAmount === undefined ? before.minAmount : input.minAmount,
       maxAmount: input.maxAmount === undefined ? before.maxAmount : input.maxAmount, steps: input.steps === undefined ? before.steps : input.steps,
-    }, knownRight);
+    }, check);
     const changes = diff(before, next, RULE_FIELDS);
     if (!changes.length) return before;
     await ctx.tx.update(approvalRules).set({
@@ -116,9 +135,10 @@ export class WorkflowService {
   }
 
   /** Active (1) or inactive (0). An inactive rule is passed over by later submissions; approvals already started go on */
-  async setRuleStatus(ctx: Ctx, id: string, status: unknown, reason?: unknown) {
+  async setRuleStatus(ctx: Ctx, id: string, status: unknown, reason?: unknown, who?: Pick<Principal, 'grants'>) {
     const to = statusOf(status);
     const before = await this.ruleOf(ctx, id);
+    if (who) assertHoldsAt(who, MANAGE, before, 'change this approval rule');
     if (before.status === to) return before;
     await ctx.tx.update(approvalRules).set({ status: to }).where(eq(approvalRules.id, id));
     await this.audit.record(ctx, { docType: 'APPROVAL_RULE', docId: id, action: 'update', changes: [{ field: 'status', from: before.status, to }], reason: optionalText(reason, 'Reason') });

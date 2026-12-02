@@ -6,13 +6,13 @@
  */
 import { describe, expect, test } from 'vitest';
 import { lotIdOf } from '../../src/compat/inventory/stock/lot-id';
-import { inventoryEnums } from '../../src/compat/inventory/stock/old-enums';
+import { inventoryEnums, unitEnums } from '../../src/compat/inventory/stock/old-enums';
 import {
   adjustmentActivity, Holder, holdersOfSection, itemStatusOf, lotStateOf, oldItemRow, oldMovementType, oldProjection, oldReorderRule, oldSectionRow, PlatformAdjustment, PlatformRule, shareReservations, ViewLot,
 } from '../../src/compat/inventory/stock/old-stock';
 import { ADJUSTMENT_TYPES } from '../../src/modules/stock/domain/adjustment-rules';
 import { PURCHASED_ITEM_TYPES } from '../../src/modules/masters/domain/item-types';
-import { UNITS } from '../../src/modules/masters/domain/units';
+import { STARTING_BOOK } from '../../src/modules/masters/domain/units';
 
 const U = (n: number) => `${String(n).padStart(8, '0')}-1111-4111-8111-111111111111`;
 
@@ -161,9 +161,16 @@ describe('the enums', () => {
     const e = inventoryEnums();
     // The bought types: the current screens buy and ask for these (finished goods are made)
     expect(e.itemTypes.map((o) => o.value)).toEqual([...PURCHASED_ITEM_TYPES]);
-    expect(e.units.every((u) => UNITS[u.value])).toBe(true);
-    expect(Object.values(e.unitsByItemType).flat().every((u) => u && UNITS[u.value])).toBe(true);
-    expect(Object.values(e.unitAliases).every((u) => UNITS[u])).toBe(true);
+    // The units are Master › Units' (unitEnums), never a list here: today's lists from the starting units
+    expect(['units', 'unitsByItemType', 'unitAliases'].filter((k) => k in e)).toEqual([]);
+    const u = unitEnums(STARTING_BOOK);
+    expect(u.units.map((x) => x.value)).toEqual(['Sheets', 'Ream', 'Kg', 'g', 'Ltr', 'ml', 'Nos', 'Pcs', 'Box', 'Pkt', 'Roll', 'Mtr', 'Sqm', 'Set']);
+    expect(u.units.find((x) => x.value === 'Sqm')?.label).toBe('sq m');
+    expect(Object.fromEntries(Object.entries(u.unitsByItemType).map(([t, list]) => [t, list.map((x) => x.value)]))).toEqual({
+      paper: ['Sheets', 'Ream', 'Kg'], ink: ['Kg', 'g', 'Ltr', 'ml', 'Pcs'], films: ['Pcs', 'Roll', 'Mtr', 'Sqm'], packing: ['Kg', 'Pcs', 'Box', 'Roll', 'Mtr'],
+      other: u.units.map((x) => x.value),
+    });
+    expect(u.unitAliases).toMatchObject({ kgs: 'Kg', sheets: 'Sheets', unit: 'Pcs', nos: 'Nos', m: 'Mtr', sqm: 'Sqm' });
     expect(e.adjustmentTypes.map((o) => o.value)).toEqual(Object.keys(ADJUSTMENT_TYPES));
     // The reasons are the Reasons master's (owner 2026-11-21): the settings controller adds them, never a list here
     expect(['adjustmentReasons', 'varianceReasons', 'supplementaryReasons'].filter((k) => k in e)).toEqual([]);

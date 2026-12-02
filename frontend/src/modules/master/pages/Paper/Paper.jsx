@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useUser } from "../../../../Admin/context/UserContext";
 import ListingLayout from "../../../../Admin/layouts/ListingLayout";
 import { Helmet } from "react-helmet";
@@ -6,7 +6,9 @@ import PaperUpdateForm from "./PaperUpdateForm";
 import ActiveInactiveTabs from "../../../../Admin/components/ActiveInactiveTabs";
 import ActivateRowButton from "../../../../Admin/components/ActivateRowButton";
 import { paperService } from "../../../../api/services";
-const serverUrl = import.meta.env.VITE_SERVER_URL;
+import { HStack, Select } from "@chakra-ui/react";
+import apiClient from "../../../../api/client";
+import { ItemGroupFilter } from "../../components/ItemMasterFields";
 
 export default function Paper() {
   const { permission } = useUser();
@@ -18,6 +20,17 @@ export default function Paper() {
     { columnName: "", searchType: "", searchValue: "" },
   ]);
   const [statusTab, setStatusTab] = useState("active");
+  // Master › Item Groups (report 2026-12-01): the papers of a group's whole branch
+  const [group, setGroup] = useState("");
+  // Its template (ERPNext: the variants of one paper family, quality × GSM × mill)
+  const [template, setTemplate] = useState("");
+  const [templates, setTemplates] = useState([]);
+  useEffect(() => {
+    let live = true;
+    apiClient.get("/inventory/item-templates?page=1&limit=500").then((res) => { if (live) setTemplates(res?.data?.data || []); }).catch(() => { if (live) setTemplates([]); });
+    return () => { live = false; };
+  }, []);
+  const asked = [group ? `itemGroup=${group}` : "", template ? `template=${template}` : ""].filter(Boolean).join("&");
 
   const preFilters = statusTab === "inactive" ? { status: { $ne: 1 } } : {};
 
@@ -30,7 +43,16 @@ export default function Paper() {
         moduleName="paper"
         status={statusTab === "inactive" ? "deleted" : "all"}
         preFilters={preFilters}
-        extraButtons={<ActiveInactiveTabs tab={statusTab} onTab={setStatusTab} testId="paper-tabs" />}
+        extraButtons={(
+          <HStack spacing={2}>
+            <ItemGroupFilter itemType="paper" value={group} onChange={setGroup} />
+            <Select size="sm" w="220px" bg="white" aria-label="Template" value={template} onChange={(e) => setTemplate(e.target.value)} data-testid="paper-template-filter">
+              <option value="">All templates</option>
+              {templates.map((t) => <option key={t._id} value={t._id}>{t.name}</option>)}
+            </Select>
+            <ActiveInactiveTabs tab={statusTab} onTab={setStatusTab} testId="paper-tabs" />
+          </HStack>
+        )}
         columns={[
           { name: "Quality", value: "quality" },
           { name: "GSM", value: "gsm" },
@@ -38,10 +60,10 @@ export default function Paper() {
           { name: "Finish", value: "finish" },
           { name: "Status", value: "status" },
         ]}
-        url={`${serverUrl}/paper/`}
+        url={asked ? `/paper/?${asked}` : "/paper/"}
         updateurl={"/paper/update"}
         createurl={"/paper/create"}
-        deleteurl={`${serverUrl}/paper`}
+        deleteurl="/paper"
         deleteMessage={
           "This paper will be deactivated and can no longer be chosen on new requisitions. Do you want to proceed?"
         }

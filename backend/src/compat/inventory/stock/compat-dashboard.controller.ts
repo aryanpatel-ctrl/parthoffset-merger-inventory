@@ -5,6 +5,7 @@ import { DbService } from '../../../db/db.service';
 import { documents, grns, items, materialRequisitions, stockMovements } from '../../../db/schema';
 import { Auth, RequirePermission } from '../../../modules/auth/auth.guard';
 import { StockListsService } from '../../../modules/stock/stock-lists.service';
+import { MOVEMENT_TYPES } from '../../../modules/stock/domain/movement-types';
 import { companiesWith, ReorderService } from '../../../modules/stock/reorder.service';
 import { inScope, scopeOfAny } from '../../../core/authz/data-scope';
 import { CompatController, oldOk } from '../../compat-http';
@@ -63,11 +64,12 @@ export class CompatInventoryDashboardController {
       }).from(stockMovements).innerJoin(items, eq(items.id, stockMovements.itemId)).leftJoin(documents, eq(documents.id, stockMovements.materialDocId))
         .where(inScope(scope, stockMovements.companyId, stockMovements.plantId)).orderBy(desc(stockMovements.moment)).limit(10);
 
-      const since = new Date(); since.setHours(0, 0, 0, 0);
+      // Today: from midnight on each company's own clock (its time zone), not the server's
+      const since = (companyId: unknown) => sql`(select ((now() at time zone c.time_zone)::date)::timestamp at time zone c.time_zone from companies c where c.id = ${companyId})`;
       const grnToday = await ctx.tx.select({ n: sql<number>`count(*)::int` }).from(grns).innerJoin(documents, eq(documents.id, grns.id))
-        .where(and(inScope(scope, grns.companyId, grns.plantId), gte(documents.createdAt, since)));
+        .where(and(inScope(scope, grns.companyId, grns.plantId), gte(documents.createdAt, since(grns.companyId))));
       const moves = await ctx.tx.select({ type: stockMovements.movementType, n: sql<number>`count(distinct ${stockMovements.materialDocId})::int` }).from(stockMovements)
-        .where(and(inScope(scope, stockMovements.companyId, stockMovements.plantId), gte(stockMovements.moment, since))).groupBy(stockMovements.movementType);
+        .where(and(inScope(scope, stockMovements.companyId, stockMovements.plantId), gte(stockMovements.moment, since(stockMovements.companyId)))).groupBy(stockMovements.movementType);
       const grnCounts = await ctx.tx.select({ status: documents.status, n: sql<number>`count(*)::int` }).from(grns).innerJoin(documents, eq(documents.id, grns.id))
         .where(and(inScope(scope, grns.companyId, grns.plantId), inArray(documents.status, ['draft', 'sent_to_qc']))).groupBy(documents.status);
       const countOf = (s: string) => grnCounts.find((g) => g.status === s)?.n ?? 0;
@@ -83,7 +85,8 @@ export class CompatInventoryDashboardController {
         stockByCategory,
         todayActivity: {
           grnsCreated: grnToday[0]?.n ?? 0,
-          issuesCreated: moves.filter((m) => /issue/.test(m.type)).reduce((t, m) => t + m.n, 0),
+          // Stock given out to be used (an issue, an issue to a job), never a return from production
+          issuesCreated: moves.filter((m) => MOVEMENT_TYPES[m.type]?.issues).reduce((t, m) => t + m.n, 0),
           totalTransactions: moves.reduce((t, m) => t + m.n, 0),
         },
         grnsPendingQC: { total: countOf('sent_to_qc'), draft: countOf('draft') },

@@ -1,10 +1,11 @@
-import { Body, Get, HttpCode, Param, Post } from '@nestjs/common';
+import { Body, Get, HttpCode, Param, Post, Query } from '@nestjs/common';
 import { Principal } from '../../../core/authz/authz';
 import { DomainError } from '../../../core/domain-error';
 import { DbService } from '../../../db/db.service';
-import { departments, documents, items, materialRequisitions, mrpProposals } from '../../../db/schema';
+import { departments, documents, items, materialRequisitions, mrpProposals, plants } from '../../../db/schema';
 import { Auth, RequirePermission } from '../../../modules/auth/auth.guard';
 import { PlanningService } from '../../../modules/planning/planning.service';
+import { MaterialPlanService } from '../../../modules/planning/material-plan.service';
 import { PRQ } from '../../../modules/stock/mr.service';
 import { and, eq } from 'drizzle-orm';
 import { CompatController, oldOk, decisionOf } from '../../compat-http';
@@ -20,12 +21,44 @@ type Row = Record<string, unknown>;
 /** The Material Planning screen: run MRP, read what it recommends, and turn a Buy into a Purchase Requisition */
 @CompatController('inventory/material-planning')
 export class CompatPlanningController {
-  constructor(private readonly db: DbService, private readonly planning: PlanningService) {}
+  constructor(private readonly db: DbService, private readonly planning: PlanningService, private readonly materialPlan: MaterialPlanService) {}
 
+  /** ERPNext's Material Requirements Planning report: ?fromDate=&toDate=&item=&plant=&itemType= */
   @Get()
   @RequirePermission(READ)
-  async latest(@Auth() who: Principal) {
-    return oldOk('Material planning', await read(this.db, who, async (ctx) => mongoIds(await this.planning.latest(ctx, (await defaultOrg(ctx)).companyId))));
+  async latest(@Auth() who: Principal, @Query() q: Row) {
+    return oldOk('Material planning', await read(this.db, who, async (ctx) => mongoIds(await this.planning.latest(ctx, (await defaultOrg(ctx)).companyId, await this.filtersOf(ctx, q)))));
+  }
+
+  /** ERPNext's bucket view: ?size=daily|weekly|monthly&basis=delivery_date|release_date and the report's filters */
+  @Get('buckets')
+  @RequirePermission(READ)
+  async buckets(@Auth() who: Principal, @Query() q: Row) {
+    const size = ['daily', 'weekly', 'monthly'].includes(String(q?.size)) ? (String(q.size) as 'daily' | 'weekly' | 'monthly') : 'monthly';
+    const basis = String(q?.basis) === 'release_date' ? 'release_date' as const : 'delivery_date' as const;
+    return oldOk('Material planning buckets', await read(this.db, who, async (ctx) => mongoIds(await this.planning.buckets(ctx, (await defaultOrg(ctx)).companyId, { ...(await this.filtersOf(ctx, q)), size, basis }))));
+  }
+
+  /** ERPNext's Production Planning Report: per job, each material needed against stock and what is coming (?basedOn=&orderBy=) */
+  @Get('production-planning-report')
+  @RequirePermission(READ)
+  async productionPlanningReport(@Auth() who: Principal, @Query() q: Row) {
+    const basedOn = ['work_order', 'sales_order', 'material_request'].includes(String(q?.basedOn)) ? (String(q.basedOn) as 'work_order') : 'work_order';
+    const orderBy = String(q?.orderBy) === 'required_date' ? 'required_date' as const : 'delivery_date' as const;
+    return oldOk('Production Planning Report', await read(this.db, who, async (ctx) => {
+      const org = await defaultOrg(ctx);
+      return mongoIds(await this.materialPlan.report(ctx, org.companyId, { basedOn, orderBy, plantId: typeof q?.plant === 'string' && q.plant ? await idIn(ctx.tx, plants, q.plant, 'Plant not found') : null }));
+    }));
+  }
+
+  private async filtersOf(ctx: Parameters<Parameters<typeof read>[2]>[0], q: Row) {
+    const date = (v: unknown) => (typeof v === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(v) ? v : null);
+    return {
+      fromDate: date(q?.fromDate), toDate: date(q?.toDate),
+      itemId: typeof q?.item === 'string' && q.item ? await idIn(ctx.tx, items, q.item, 'Item not found') : null,
+      plantId: typeof q?.plant === 'string' && q.plant ? await idIn(ctx.tx, plants, q.plant, 'Plant not found') : null,
+      itemType: typeof q?.itemType === 'string' && q.itemType ? q.itemType : null,
+    };
   }
 
   /** The menu badge: how many proposals wait for someone, read with the screen's own right */

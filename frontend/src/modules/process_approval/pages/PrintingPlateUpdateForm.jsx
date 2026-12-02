@@ -45,7 +45,7 @@ import {
   GridItem,
   VStack,
 } from "@chakra-ui/react";
-import CustomVendorModel from "../../../shared/components/modals/CustomVendorModel";
+import VendorFormModal from "../../master/pages/Vendor/VendorFormModal";
 import { ChevronDownIcon, CalendarIcon, DownloadIcon } from "@chakra-ui/icons";
 import InputMask from "react-input-mask";
 import FormLayout from "../../../Admin/layouts/FormLayout";
@@ -59,7 +59,6 @@ import CustomSelect from "../../../shared/components/forms/CustomSelect";
 import CustomButton from "../../../shared/components/forms/CustomButton";
 import AutoResizeTextarea from "../../../components/common/AutoResizeTextarea";
 import CustomMultiSelect from "../../../shared/components/forms/CustomMultiSelect";
-import StatusSelect from "../../../Admin/components/StatusSelect";
 import { getToday, toDisplayDate, toStateDate } from "../../../utils/dateUtils";
 import { getSobIdDisplay } from "../../../utils/dataUtils";
 import { useUser } from "../../../Admin/context/UserContext";
@@ -108,9 +107,9 @@ export default function PrintingPlateForm({ id: propId, isReadOnly = false, init
   const vendorModal = useDisclosure();
 
   // Handler for new vendor created successfully
+  // The vendor popup (the Master > Vendor form) says it was created: the list is reloaded to show it
   const handleNewVendorSuccess = () => {
     refetchDropdowns();
-    showSuccess("Success", "Vendor created successfully");
   };
 
   // Owner 2026-11-21: designers as the server marks them; a designer without designer_chooseAny chooses only themselves
@@ -2458,12 +2457,6 @@ export default function PrintingPlateForm({ id: propId, isReadOnly = false, init
 
               {/* Status */}
               <Box w="200px">
-                <StatusSelect
-                  formData={printingPlate}
-                  setFormData={setPrintingPlate}
-                  errors={errors}
-                  isReadOnly={isReadOnly}
-                />
               </Box>
 
               {/* Send to Vendor — always enabled, allows multiple sends */}
@@ -2880,7 +2873,7 @@ export default function PrintingPlateForm({ id: propId, isReadOnly = false, init
 
 
         {/* Add New Vendor Modal */}
-        <CustomVendorModel
+        <VendorFormModal
           isOpen={vendorModal.isOpen}
           onClose={vendorModal.onClose}
           onSuccess={handleNewVendorSuccess}

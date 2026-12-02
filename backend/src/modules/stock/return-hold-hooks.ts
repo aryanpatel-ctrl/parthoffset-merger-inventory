@@ -13,14 +13,20 @@ export interface HeldForReturns { quantity: number; numbers: string[] }
  */
 @Injectable()
 export class ReturnHoldHooks {
-  private source: ((ctx: Ctx, lot: BlockedLot) => Promise<HeldForReturns>) | null = null;
+  // Several lots in one ask (a list of held lots is one query, not one per lot), answered in the order asked
+  private source: ((ctx: Ctx, lots: BlockedLot[]) => Promise<HeldForReturns[]>) | null = null;
 
-  provide(source: (ctx: Ctx, lot: BlockedLot) => Promise<HeldForReturns>): void {
+  provide(source: (ctx: Ctx, lots: BlockedLot[]) => Promise<HeldForReturns[]>): void {
     if (this.source) throw new Error('Return holds are provided twice');
     this.source = source;
   }
 
-  heldIn(ctx: Ctx, lot: BlockedLot): Promise<HeldForReturns> {
-    return this.source ? this.source(ctx, lot) : Promise.resolve({ quantity: 0, numbers: [] });
+  async heldIn(ctx: Ctx, lot: BlockedLot): Promise<HeldForReturns> {
+    return (await this.heldInLots(ctx, [lot]))[0];
+  }
+
+  heldInLots(ctx: Ctx, lots: BlockedLot[]): Promise<HeldForReturns[]> {
+    if (!this.source || !lots.length) return Promise.resolve(lots.map(() => ({ quantity: 0, numbers: [] })));
+    return this.source(ctx, lots);
   }
 }

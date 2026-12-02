@@ -24,10 +24,8 @@ import {
 import { ChevronDownIcon } from "@chakra-ui/icons";
 import CustomFormLabel from "../../../../shared/components/forms/CustomFormLabel";
 import CustomSelect from "../../../../shared/components/forms/CustomSelect";
-import CustomClientModel from "../../../../shared/components/modals/CustomClientModel";
 import CustomInput from "../../../../shared/components/forms/CustomInput";
-import CustomVendorModel from "../../../../shared/components/modals/CustomVendorModel";
-import StatusSelect from "../../../../Admin/components/StatusSelect";
+import VendorFormModal from "../Vendor/VendorFormModal";
 import ButtonsLayout from "../../../../Admin/layouts/ButtonsLayout";
 import CustomButton from "../../../../shared/components/forms/CustomButton";
 import CreatedInfoFields from "../../../../shared/components/forms/CreatedInfoFields";
@@ -59,7 +57,6 @@ export default function FoilsBlockUpdateForm({ id: propId, isReadOnly = false, o
   const [addedVendors, setVendors] = useState(null);
   const { clients = [] } = dropdowns;
   const vendors = addedVendors ?? dropdowns.vendors ?? [];
-  const [isClientOpen, setIsClientOpen] = useState(false);
   const [isVendorOpen, setIsVendorOpen] = useState(false);
   const [clientMenuOpen, setClientMenuOpen] = useState(false);
   const [clientSearch, setClientSearch] = useState("");
@@ -492,7 +489,7 @@ export default function FoilsBlockUpdateForm({ id: propId, isReadOnly = false, o
                 <FormErrorMessage>{mergedErrors.vendorName}</FormErrorMessage>
               )}
             </FormControl>
-            <CustomVendorModel
+            <VendorFormModal
               isOpen={isVendorOpen}
               onClose={() => setIsVendorOpen(false)}
               onSuccess={async () => {
@@ -594,12 +591,6 @@ export default function FoilsBlockUpdateForm({ id: propId, isReadOnly = false, o
                 <FormErrorMessage>{mergedErrors.remark}</FormErrorMessage>
               )}
             </FormControl>
-            <StatusSelect
-              formData={foilsBlock}
-              setFormData={setFoilsBlock}
-              errors={mergedErrors}
-              isReadOnly={isReadOnly}
-            />
             {id && (
               <CreatedInfoFields
                 createdAt={foilsBlock.createdAt}

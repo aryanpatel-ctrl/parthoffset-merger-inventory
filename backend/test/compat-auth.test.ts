@@ -54,6 +54,7 @@ beforeEach(async () => {
   const hash = await bcrypt.hash(PW, 4);
   const r = (await owner.query(`insert into roles (tenant_id, name, permissions) values ($1, 'Super Admin', '{}'),
     ($1, 'Buyer', '{rfq_read,rfq_send,rfq_quote,stock_read,materialRequisition_read,materialRequisition_approve,materialRequisition_approve_own}') returning id, name`, [tenantId])).rows;
+  await owner.query(`update roles set all_rights = true where tenant_id = $1 and name = 'Super Admin'`, [tenantId]);
   const u = (await owner.query(`insert into users (tenant_id, user_name, name, email, password_hash) values
     ($1, 'root', 'Root', 'patelaryan2707+root@gmail.com', $2), ($1, 'bina', 'Bina Buyer', 'patelaryan2707+bina@gmail.com', $2),
     ($1, 'nobody', 'No Role', 'patelaryan2707+nobody@gmail.com', $2) returning id, user_name`, [tenantId, hash])).rows;
@@ -114,6 +115,18 @@ describe('the current user (GET /auth/currentUser)', () => {
     expect(user.roles.map((r: { roleName: string }) => r.roleName)).toEqual(['Super Admin']);
     expect(user.permissions).toEqual(allCurrentKeys());
     expect(user.permissions).toEqual(expect.arrayContaining(['vendorRFQ_read', 'inventoryStock_read', 'user_read', 'dashboard_read']));
+  });
+
+  test('everyone\'s notifications: the key only for the right held for the whole tenant (as the server reads it)', async () => {
+    const [{ id: companyId }] = (await owner.query(`insert into companies (tenant_id, code, name) values ($1, 'ACME', 'Acme') returning id`, [tenantId])).rows;
+    const [{ id: roleId }] = (await owner.query(`insert into roles (tenant_id, name, permissions) values ($1, 'Inbox', '{notification_read_all,stock_read}') returning id`, [tenantId])).rows;
+    await owner.query(`insert into user_roles (tenant_id, user_id, role_id, company_id) values ($1, $2, $3, $4)`, [tenantId, ids.nobody, roleId, companyId]);
+    const scoped = (await currentUser((await tokenOf('nobody')).accessToken)).body.data;
+    expect(scoped.permissions).toContain('inventoryStock_read');
+    expect(scoped.permissions).not.toContain('notification_readAll');
+    await owner.query(`update user_roles set company_id = null where user_id = $1`, [ids.nobody]);
+    const wide = (await currentUser((await tokenOf('nobody')).accessToken)).body.data;
+    expect(wide.permissions).toContain('notification_readAll');
   });
 
   test('a user with no role: signed in, no permission', async () => {

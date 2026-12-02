@@ -8,15 +8,31 @@ import type { LocationKind } from '../../../core/org/location-kinds';
  */
 export const STOCK_TYPES = ['unrestricted', 'quality', 'blocked'] as const;
 export type StockType = (typeof STOCK_TYPES)[number];
+/** Where material returned from an issue goes: usable stock, or the plant's quarantine (words and offered: Master › Reasons, issue_return_target) */
+export const ISSUE_RETURN_TARGETS = ['stock', 'quarantine'] as const;
 
 export interface MovementType {
   label: string;
-  /** in: adds to the lot; out: takes from it; transfer: from one lot to another (location, stock type or batch) */
-  direction: 'in' | 'out' | 'transfer';
+  /**
+   * in: adds to the lot; out: takes from it; transfer: from one lot to another (location, stock type or batch); value:
+   * changes the lot's value only (quantity 0; ERPNext: a Stock Reconciliation row with the same qty and a new rate)
+   */
+  direction: 'in' | 'out' | 'transfer' | 'value';
   /** An in movement valued at the rate it brings (receipt, opening); otherwise at the lot's own rate */
   needsRate: boolean;
+  /** An in movement valued at the rate given when one is (ERPNext: a Material Receipt's basic rate), else at the lot's own */
+  rateOptional?: true;
+  /** A Repack's finished item (ERPNext: is_finished_item): valued at what its source rows took out, less the other targets */
+  repackFinished?: true;
   /** Posted from a document (GRN, purchase return …), never typed directly */
   fromDocument: boolean;
+  /**
+   * It may be posted directly (POST admin/stock/postings, the right stock_post) because no document posts it: only a
+   * transfer (moving or blocking stock in place, SAP 311 / 344). The rest need their document and its approval
+   */
+  direct?: true;
+  /** Where a movement that is not posted directly is posted (said in the refusal) */
+  postedBy?: string;
   /** The nearest SAP movement type, for whoever knows SAP */
   sap: string;
   /** It gives stock out to be used (an issue; an issue to a job's work in process): an expired or blocked batch never goes */
@@ -32,21 +48,31 @@ export interface MovementType {
 }
 
 export const MOVEMENT_TYPES: Record<string, MovementType> = {
-  opening: { label: 'Opening stock', direction: 'in', needsRate: true, fromDocument: false, sap: '561' },
+  // Opening stock, an issue and scrap were once posted directly with stock_post alone, skipping approval (ERPNext
+  // comparison 2026-12-01): now only their documents post them; the service still posts them for those documents
+  opening: { label: 'Opening stock', direction: 'in', needsRate: true, fromDocument: false, sap: '561', postedBy: 'enter it as a Stock Reconciliation of purpose Opening Stock (with its valuation rate), which is approved before it posts' },
   receipt: { label: 'Goods receipt', direction: 'in', needsRate: true, fromDocument: true, sap: '101' },
-  issue: { label: 'Issue to production', direction: 'out', needsRate: false, fromDocument: false, sap: '261', issues: true },
+  issue: { label: 'Issue to production', direction: 'out', needsRate: false, fromDocument: false, sap: '261', issues: true, postedBy: 'issue it against its MR (Material Issue)' },
   // Posted only by its issue slip's return, so the job's MR counts it back (SAP: 262 against its order)
   issue_return: { label: 'Return from production', direction: 'in', needsRate: false, fromDocument: true, sap: '262' },
   return_supplier: { label: 'Return to supplier', direction: 'out', needsRate: false, fromDocument: true, sap: '122' },
-  scrap: { label: 'Scrap', direction: 'out', needsRate: false, fromDocument: false, sap: '551' },
-  // Posted only by an approved stock adjustment (a count's or one by hand)
-  adjustment_in: { label: 'Count difference (more)', direction: 'in', needsRate: false, fromDocument: true, sap: '701' },
-  adjustment_out: { label: 'Count difference (less)', direction: 'out', needsRate: false, fromDocument: true, sap: '702' },
+  scrap: { label: 'Scrap', direction: 'out', needsRate: false, fromDocument: false, sap: '551', postedBy: 'take it out with a Stock Entry of type Material Issue, which is approved before it posts' },
+  // Posted only by an approved Stock Reconciliation (a count's or one by hand; it was the stock adjustment)
+  adjustment_in: { label: 'Stock Reconciliation (more)', direction: 'in', needsRate: false, fromDocument: true, sap: '701' },
+  adjustment_out: { label: 'Stock Reconciliation (less)', direction: 'out', needsRate: false, fromDocument: true, sap: '702' },
+  // A Stock Reconciliation's new valuation rate (ERPNext: the same qty with a new rate): the lot's value only
+  revaluation: { label: 'Stock Reconciliation (value)', direction: 'value', needsRate: false, fromDocument: true, sap: 'MR22' },
+  // Stock Entries (ERPNext: Stock Entry, purposes Material Receipt, Material Issue and Repack), each posted by its entry
+  material_receipt: { label: 'Material Receipt', direction: 'in', needsRate: false, rateOptional: true, fromDocument: true, sap: '501' },
+  material_issue: { label: 'Material Issue', direction: 'out', needsRate: false, fromDocument: true, sap: '201' },
+  repack_out: { label: 'Repack (consumed)', direction: 'out', needsRate: false, fromDocument: true, sap: '309 (out)' },
+  repack_in: { label: 'Repack (other item made)', direction: 'in', needsRate: false, rateOptional: true, fromDocument: true, sap: '309 (in)' },
+  repack_finished: { label: 'Repack (finished item)', direction: 'in', needsRate: false, repackFinished: true, fromDocument: true, sap: '309 (in)' },
   // A delivery bought by weight and counted at receipt (owner 2026-11-03; SAP / D365: catch weight): the accepted goods
   // take the count, their value stays what the weight cost (posted by the GRN's QC, with it)
   receipt_count_more: { label: 'Counted at receipt (more)', direction: 'in', needsRate: false, fromDocument: true, sap: 'catch weight', quantityOnly: true },
   receipt_count_less: { label: 'Counted at receipt (less)', direction: 'out', needsRate: false, fromDocument: true, sap: 'catch weight', quantityOnly: true },
-  transfer: { label: 'Transfer', direction: 'transfer', needsRate: false, fromDocument: false, sap: '311 / 321 / 344' },
+  transfer: { label: 'Transfer', direction: 'transfer', needsRate: false, fromDocument: false, sap: '311 / 321 / 344', direct: true },
   // Manufacturing (M0g; their documents from M2: material issue and return, production entries, job work, final QC,
   // dispatch), each posted only by its document
   issue_to_job: {
@@ -119,7 +145,7 @@ export const MOVEMENT_TYPES: Record<string, MovementType> = {
 
 /** Movements that bring new stock in at their own rate (opening, receipt, production receipt): a batch's age starts with them */
 // (a customer's return brings back pieces already made: their batch keeps its age)
-export const AGE_STARTERS = Object.entries(MOVEMENT_TYPES).filter(([code, t]) => t.direction === 'in' && t.needsRate && code !== 'customer_return').map(([code]) => code);
+export const AGE_STARTERS = Object.entries(MOVEMENT_TYPES).filter(([code, t]) => t.direction === 'in' && (t.needsRate || t.rateOptional || t.repackFinished) && code !== 'customer_return').map(([code]) => code);
 /** Movements that move stock from one lot to another (a transfer, an issue to a job, sent to a job worker …) */
 export const TRANSFERS = Object.entries(MOVEMENT_TYPES).filter(([, t]) => t.direction === 'transfer').map(([code]) => code);
 

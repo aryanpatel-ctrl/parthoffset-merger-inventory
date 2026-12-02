@@ -10,7 +10,8 @@ import { checkEmail, checkPhone, optionalText } from '../../../common/fields';
  */
 export const GST_REGISTRATION = ['registered', 'composition', 'unregistered', 'sez', 'overseas'] as const;
 export type GstRegistration = (typeof GST_REGISTRATION)[number];
-const NEEDS_GSTIN: readonly string[] = ['registered', 'composition', 'sez'];
+/** The registration types that must have a GSTIN (clients and suppliers alike) */
+export const NEEDS_GSTIN: readonly string[] = ['registered', 'composition', 'sez'];
 
 export const isIndia = (country: string | null | undefined): boolean => ['india', 'in'].includes(String(country ?? 'India').trim().toLowerCase());
 

@@ -27,6 +27,7 @@ import { PoService } from '../src/modules/purchasing/po.service';
 import { PurchaseReturnService } from '../src/modules/receiving/purchase-return.service';
 import { RfqService } from '../src/modules/purchasing/rfq.service';
 import { SuppliersService } from '../src/modules/masters/suppliers.service';
+import { PaymentTermsService } from '../src/modules/masters/payment-terms.service';
 import { buyingSetup, inDays, refusal, registerTestJob } from './fixtures/purchasing';
 import { pdfText, startApp } from './helpers';
 
@@ -227,6 +228,16 @@ describe('POs', () => {
     expect(mail.sent[0].html + mail.sent[0].text).not.toContain('payment');
     expect(mail.sent[2].text).toContain('Reason: Order cancelled by the client');
     expect(wa.sent).toEqual([]);
+  });
+
+  test('its payment terms in the factory\'s words, from Master › Payment Terms (BUYING-07)', async () => {
+    const net30 = (await s.inT((ctx) => app.get(PaymentTermsService).listTemplates(ctx))).find((t) => t.code === 'net_30') as { id: string };
+    await s.inT((ctx) => app.get(PaymentTermsService).updateTemplate(ctx, net30.id, { templateName: 'Net 30 days from the bill' }));
+    const { po: draft } = await s.sentPo('mumbai', { send: false });
+    expect(draft.paymentTerms).toBe('net_30');
+    await s.inT(async (ctx) => pos().send(ctx, draft.id, 'email', await s.who('nita')), 'nita');
+    await drain();
+    expect(mail.sent[0].html).toContain('Net 30 days from the bill');
   });
 
   test('CC goes only by email, and is checked', async () => {

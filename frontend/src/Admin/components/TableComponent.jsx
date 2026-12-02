@@ -41,7 +41,6 @@ import { useNavigate } from "react-router-dom";
 import { useBreadCumb } from "../context/BreadcumbContext";
 import { FaSort, FaSortDown, FaSortUp, FaStar } from "react-icons/fa";
 import { formatTo24HourTime, formatToDDMMMYYYY } from "dtf_package";
-import MiniViewer from "./MiniViewer";
 import { useTheme } from "../context/ThemeContext";
 import { useApiCall } from "../context/ApiCallContext";
 import { useCustomToast } from "../../hooks/useCustomToast";
@@ -52,10 +51,10 @@ import { capitalizeStatus, formatName } from "../../utils";
 import { clearDropdownCache } from "../../hooks/useDropdownData";
 import { useScrollMemory } from "../navigation/scrollMemory";
 import { PageLoader } from "../utils/lazyLoad.jsx";
+import { DEACTIVATE_NOUNS } from "./deactivateNouns";
 
 // import "./Table.css";
 
-const serverUrl = import.meta.env.VITE_SERVER_URL;
 const photoUrl = import.meta.env.VITE_PHOTO_URL;
 
 // Helper to format table column headers: converts all-caps text to Title Case while preserving standard abbreviations
@@ -1153,7 +1152,7 @@ const ActionsRow = ({
   };
 
   // Records that are never deleted, only deactivated (the server keeps them): the row action reads Deactivate
-  const deactivateNoun = { user: "User", department: "Department", designation: "Designation", supplier: "Supplier", vendor: "Vendor", client: "Client", product: "Product", machine: "Machine", category: "Category", paperType: "Paper Type", paper: "Paper", inkAndChemical: "Ink and chemical" }[moduleName];
+  const deactivateNoun = DEACTIVATE_NOUNS[moduleName];
   const isUserModule = Boolean(deactivateNoun);
 
   const cancelRow = async (reasonArg) => {

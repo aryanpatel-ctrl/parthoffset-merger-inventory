@@ -202,8 +202,8 @@ describe('a Purchase Requisition', () => {
     await demand(100);
     await stock(100);
     const r = await run();
-    expect(await refusal(s.inT(async (ctx) => plan().requisition(ctx, await s.who('ravi'), of(r).map((p) => p.id)), 'ravi'))).toBe('Only a Buy proposal becomes a requisition');
-    expect(await refusal(s.inT(async (ctx) => plan().requisition(ctx, await s.who('ravi'), []), 'ravi'))).toBe('Tick at least one proposal');
+    expect(await refusal(s.inT(async (ctx) => plan().requisition(ctx, await s.who('ravi'), of(r).map((p) => p.id)), 'ravi'))).toBe('Nothing to order, the selected rows are already covered by stock or existing orders');
+    expect(await refusal(s.inT(async (ctx) => plan().requisition(ctx, await s.who('ravi'), []), 'ravi'))).toBe('Please select a row to create orders');
     const open = await (async () => { await demand(500); return run(); })();
     const ids = of(open).filter((p) => p.action === 'buy').map((p) => p.id);
     await s.inT(async (ctx) => plan().requisition(ctx, await s.who('ravi'), ids), 'ravi');
@@ -236,7 +236,7 @@ describe('a Purchase Requisition', () => {
     const edited = await s.inT((ctx) => pos.update(ctx, made.id, { discountPercent: 5, paymentTerms: 'net_45' }), 'nita');
     expect([edited.discountPercent, edited.paymentTerms, edited.taxableAmount]).toEqual([5, 'net_45', 1900]);
     expect(await refusal(s.inT((ctx) => pos.update(ctx, made.id, { discountPercent: 120 }), 'nita'))).toBe('The discount is a % from 0 to 100');
-    expect(await refusal(s.inT((ctx) => pos.update(ctx, made.id, { paymentTerms: 'net_400' }), 'nita'))).toMatch(/^Choose payment terms from the list/);
+    expect(await refusal(s.inT((ctx) => pos.update(ctx, made.id, { paymentTerms: 'net_400' }), 'nita'))).toMatch(/^Choose a Payment Terms Template from the list/);
     expect(await refusal(s.inT((ctx) => pos.update(ctx, made.id, { freightCharges: -500 }), 'nita'))).toBe('Freight is an amount of 0 or more');
     await s.inT((ctx) => pos.update(ctx, made.id, { discountPercent: 0 }), 'nita');
     const po = await s.inT(async (ctx) => pos.send(ctx, made.id, 'manual', await s.who('nita')), 'nita');

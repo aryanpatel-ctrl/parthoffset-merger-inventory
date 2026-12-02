@@ -1,6 +1,6 @@
 /**
- * The Job Sheet as the technical gate (final flow step 5): the block under the rows, every control used. A separated size
- * given in part is refused and the reason shown; all three save and come back; what the process asks with no material
+ * The Job Sheet as the technical gate (final flow step 5): the block under the rows, every control used. One product a
+ * sheet, so no separated-sheet boxes; the pieces in a pack save and come back; what the process asks with no material
  * answer is shown before Complete; Complete goes through with its warning, and the sheet then shows the ArtWork revision
  * it was completed on, keeps what was said, and its boxes no longer change.
  */
@@ -36,16 +36,15 @@ const toArtWork = async (api, m, tag, quantity) => {
   return { sob, artWork, tag, quantity };
 };
 
-test("a ganged sheet's checks: refused in part, saved whole, Complete warns and keeps it on record", async ({ page, api, seed }) => {
+test("a sheet's checks: saved, Complete warns and keeps it on record", async ({ page, api, seed }) => {
   const m = await seed.seedOrderMasters();
   const t = `TC${Date.now() % 100000}`;
   const a = await toArtWork(api, m, `${t}A`, 10000);
-  const b = await toArtWork(api, m, `${t}B`, 6000);
   const sheet = await api.post("/job-sheet-preparation", {
-    jobCardNo: `JC-${t}`, category: m.box, paperType: m.artCard, artWork: [a, b].map((r) => idOf(r.artWork)),
+    jobCardNo: `JC-${t}`, category: m.box, paperType: m.artCard, artWork: [idOf(a.artWork)],
     jobPaperSize: "23x36", quality: "Art Card", mill: "ITC", wastage: 100, printingFrontSide: front(m), printingBackSide: back,
     frontImage: "https://res.cloudinary.com/demo/image/upload/job-sheet-front.jpg", backImage: "https://res.cloudinary.com/demo/image/upload/job-sheet-back.jpg",
-    artWorkDetails: [a, b].map((r) => ({
+    artWorkDetails: [a].map((r) => ({
       productId: m.product.id, sobNo: r.sob.sobNo, artWorkNo: `AW-${r.tag}`, clientName: m.client.name, poNo: `MPPL/PO/${r.tag}`,
       productName: m.product.name, paper: "Art Card", gsm: 300, ups: 2, orderQuantity: r.quantity, productionQty: r.quantity, pendingQty: 0,
       printingFrontSide: front(m), printingBackSide: back, frontPantoneInkCode: [m.p186], backPantoneInkCode: [], artWorkStatus: "complete",
@@ -68,24 +67,13 @@ test("a ganged sheet's checks: refused in part, saved whole, Complete warns and 
   // saved this sheet has nothing to look at, and Complete warns of its unread PDF (below)
   await expect(block).toContainText("Nothing to look at on this sheet as it is saved");
   await page.getByLabel("Pieces in one pack row 1").fill("250");
-
-  // One box of the three: refused, the reason shown, and the page stays
-  await page.getByLabel("Separated width row 1").fill("11.5");
-  await update.click();
-  // Said under the empty boxes (the form checks it before it asks the server)
-  await expect(page.getByText("Give all three, or leave all three empty.").first()).toBeVisible();
-
-  await page.getByLabel("Separated length row 1").fill("18");
-  await page.getByLabel("Sheets from one printed sheet row 1").fill("2");
+  // One product a sheet (owner 2026-12-02: no gang jobs): no separated-sheet boxes
+  await expect(page.getByLabel("Separated width row 1")).toHaveCount(0);
   await update.click();
   // Saved: a success toast (its words are the server's, the title "Success" no longer shown)
   await expect(page.locator('.chakra-alert[data-status="success"]').first()).toBeVisible();
 
   await open();
-  await expect(page.getByLabel("Separated width row 1")).toHaveValue("11.5");
-  await expect(page.getByLabel("Separated length row 1")).toHaveValue("18");
-  await expect(page.getByLabel("Sheets from one printed sheet row 1")).toHaveValue("2");
-  await expect(page.getByLabel("Separated width row 2")).toHaveValue("");
   await expect(page.getByLabel("Pieces in one pack row 1")).toHaveValue("250");
 
   // Complete goes through with its warning
@@ -102,5 +90,5 @@ test("a ganged sheet's checks: refused in part, saved whole, Complete warns and 
   await open();
   await expect(block).toContainText(/R\d\d/);
   await expect(block).toContainText("no PDF read");
-  await expect(page.getByLabel("Separated width row 1")).toHaveAttribute("readonly", "");
+  await expect(page.getByLabel("Pieces in one pack row 1")).toHaveAttribute("readonly", "");
 });

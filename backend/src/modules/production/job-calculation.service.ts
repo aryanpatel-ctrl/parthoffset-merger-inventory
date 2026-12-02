@@ -56,7 +56,8 @@ export class JobCalculationService {
     const inputs = {
       sheetRevision: card.sheetRevision, paperSheets: card.paperSheets, sheetQuantity: card.sheetQuantity, wastage: card.wastage, paperCut: card.paperCut, machineId: card.machineId,
       front: pdf(sheet.frontInk), back: pdf(sheet.backInk),
-      entered: entered.map((e) => ({ itemId: e.itemId, quantity: e.quantity, uom: e.uom, remark: e.remark })),
+      // Its process only when one was chosen (a line of none reads as it did, so its snapshot stays the same)
+      entered: entered.map((e) => ({ itemId: e.itemId, quantity: e.quantity, uom: e.uom, remark: e.remark, ...(e.operation ? { operation: e.operation } : {}) })),
       rows: rows.map((r) => ({ orderNumber: r.orderNumber, ups: r.ups, productionQty: r.productionQty, piecesPerPack: r.piecesPerPack, separatedWidthIn: r.separatedWidthIn, separatedLengthIn: r.separatedLengthIn })),
       steps,
     };
@@ -81,7 +82,7 @@ export class JobCalculationService {
 
   /** What is typed on the card (owner 2026-11-17), in the order it was entered, each with its item's name and code */
   async enteredOf(ctx: Ctx, cardId: string) {
-    const list = await ctx.tx.select().from(jobCardMaterials).where(eq(jobCardMaterials.cardId, cardId)).orderBy(asc(jobCardMaterials.createdAt), asc(jobCardMaterials.id));
+    const list = await ctx.tx.select().from(jobCardMaterials).where(eq(jobCardMaterials.cardId, cardId)).orderBy(asc(jobCardMaterials.lineNo));
     const out = [];
     for (const m of list) {
       const item = await this.items.get(ctx, m.itemId);

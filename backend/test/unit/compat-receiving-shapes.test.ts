@@ -44,7 +44,7 @@ describe('counts', () => {
 });
 
 describe('the current words of a refusal', () => {
-  const lines = [{ itemName: 'Art Card', uom: 'Ream', factor: 500, ordered: 6, receivedStock: 1000, closedShortStock: 0, receivedQty: 2, closedShortQty: 0 }];
+  const lines = [{ itemName: 'Art Card', uom: 'Ream', decimals: 3, factor: 500, ordered: 6, receivedStock: 1000, closedShortStock: 0, receivedQty: 2, closedShortQty: 0 }];
   test('more than is open, in the PO\'s unit, naming the open GRNs', () => {
     expect(oldGrnMessage('Line 1: only 2 Ream are still open on PO-2026-0001 (2 Ream in GRN-2026-0004, not checked yet)', { lines }))
       .toBe('"Art Card": only 2 Ream can still be received (ordered 6, accepted so far 2, in other open GRNs 2 (GRN-2026-0004)).');

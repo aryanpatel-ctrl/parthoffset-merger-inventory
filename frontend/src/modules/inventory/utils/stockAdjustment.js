@@ -103,6 +103,8 @@ export const payloadItems = (type, items) =>
     const signed = signedQty(type, item.adjustmentQuantity);
     return {
       inventoryStock: item.stock || null,
+      // A found-stock line (no stock row): its item of the master, the bin and batch it was found in
+      ...(!item.stock && item.item ? { item: item.item } : {}),
       itemType: item.itemType || "other",
       itemName: item.itemName || "Item",
       itemCode: item.itemCode || null,

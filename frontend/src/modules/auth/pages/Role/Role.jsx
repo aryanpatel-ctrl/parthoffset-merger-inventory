@@ -5,7 +5,6 @@ import ListingLayout from "../../../../Admin/layouts/ListingLayout";
 import PageHeader from "../../../../Admin/components/PageHeader";
 import { Helmet } from "react-helmet";
 import RoleUpdateForm from "./RoleUpdateForm";
-const serverUrl = import.meta.env.VITE_SERVER_URL;
 
 export default function Role() {
    const { permission, isSuperAdmin } = useUser();
@@ -55,10 +54,10 @@ export default function Role() {
           { name: "Status", value: "status" },
           { name: "Created At", value: "createdAt" },
         ]}
-        url={`${serverUrl}/role/`}
+        url="/role/"
         updateurl={"/role/update"}
         createurl={"/role/create"}
-        deleteurl={`${serverUrl}/role`}
+        deleteurl="/role"
         deleteMessage={
           "Deleting this role will cause errors in the backend. Do you want to proceed ? "
         }

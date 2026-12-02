@@ -157,9 +157,7 @@ export default function MaterialIssueDoc() {
     if (canReturn) primaryAction = { label: "Record return…", onClick: () => navigate(`${BASE}/return/${id}`), shortcut: "mod+s" };
     if (status === "cancelled" && can.create) primaryAction = { label: "Amend", onClick: () => amend(id), isLoading: amending, shortcut: "mod+s" };
     if (editable) secondaryAction = { label: "Edit", onClick: () => navigate(`${BASE}/edit/${id}`) };
-    // A job's draft: where to pick each material from, for the store's walk (owner 2026-11-17: the Pick List is reached here)
-    const pickJobId = idOf(issue?.jobCard);
-    if (status === "draft" && pickJobId) actionsMenu.push({ label: "Pick List", onClick: () => navigate(`/admin/manufacturing/jobs/${pickJobId}/pick-list`) });
+    // The Pick List is a page link: in the connections panel, never in this menu (owner 2026-11-17: no menus of page links)
     if (canCancel) actionsMenu.push({ label: "Cancel…", onClick: () => setDialog("cancel"), danger: true });
   }
 
@@ -283,6 +281,8 @@ export default function MaterialIssueDoc() {
       { label: "Source", items: [
         { label: "Material Requisition", count: mrId ? 1 : 0, docs: mrId ? [{ label: mr?.requisitionNo || "Open", to: viewUrlOf("mr", mrId) }] : [] },
         { label: "Job Card", count: jobCardId ? 1 : 0, docs: jobCardId ? [{ label: jobCardNumber || "Open", to: `${JOB_CARD_BASE}/${jobCardId}` }] : [] },
+        // A job's draft: where to pick each material from, for the store's walk (owner 2026-11-17)
+        ...(status === "draft" && jobCardId ? [{ label: "Pick List", count: 1, docs: [{ label: "Where to pick each material", to: `/admin/manufacturing/jobs/${jobCardId}/pick-list` }] }] : []),
       ] },
       { label: "Stock", items: [
         // Issued: each item's page in Stock Balance (its movements, this issue's included)

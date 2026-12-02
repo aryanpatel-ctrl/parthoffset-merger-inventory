@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { Injectable } from '@nestjs/common';
 import { and, asc, desc, eq, inArray, isNull, sql } from 'drizzle-orm';
+import { qualified } from '../../db/sql-helpers';
 import { DocumentService } from '../../core/documents/documents.service';
 import { AuditService } from '../../core/audit/audit.service';
 
@@ -8,16 +9,17 @@ import { MIN_REASON } from '../../core/documents/lifecycle';
 import { DomainError } from '../../core/domain-error';
 import { OrgService } from '../../core/org/org.service';
 import { addDays, localToday } from '../../common/local-dates';
+import { likeText } from '../../common/like';
 import type { Ctx } from '../../db/db.service';
 import {
   companies, documents, items, jobWorkBills, jobWorkChallanLines, jobWorkChallans, jobWorkInwards, operationCardRows, operationCards, stockBalances, storageLocations, suppliers,
 } from '../../db/schema';
-import { OPERATION_KINDS, OperationKind } from '../masters/domain/operations';
-import { UNITS } from '../masters/domain/units';
+import { STANDING_UNIT, type UnitBook } from '../masters/domain/units';
+import { unitsOf } from '../masters/unit-views';
 import { MrService } from '../stock/mr.service';
 import { ReservationService } from '../stock/reservation.service';
 import { claimOrderOf } from '../stock/domain/lot-claims';
-import { StockLedgerService } from '../stock/stock-ledger.service';
+import { SOURCE_MR_LINE, StockLedgerService } from '../stock/stock-ledger.service';
 import { OperationTypesService } from '../masters/operation-types.service';
 import { EntryInput, OperationCardService } from './operation-card.service';
 import { JobCardService } from '../production/job-card.service';
@@ -30,9 +32,9 @@ const RETURN_DAYS = 365;
 const qtyText = (n: number) => n.toLocaleString('en-IN', { maximumFractionDigits: 3 });
 const q3 = (n: number) => Math.round(n * 1000) / 1000;
 const words = (s: string) => s.replace(/_/g, ' ');
-/** A quantity in an item's unit: whole sheets and pieces (up), its decimals else */
-const inUnit = (v: number, uom: string, up = false) => {
-  const f = 10 ** (UNITS[uom]?.decimals ?? 3);
+/** A quantity in an item's unit: whole sheets and pieces (up), its decimals else (Master › Units) */
+const inUnit = (v: number, uom: string, units: UnitBook, up = false) => {
+  const f = 10 ** units.decimals(uom);
   return (up ? Math.ceil(v * f - 1e-9) : Math.round(v * f)) / f;
 };
 
@@ -43,7 +45,6 @@ export interface ChallanInput {
   /** source store: store material the job worker works with, from that store lot */
   lines?: { itemId?: string; batch?: string | null; quantity?: number; description?: string | null; source?: 'wip' | 'store' | null; storageLocationId?: string | null }[];
 }
-export interface BillInput { billNo?: string | null; billDate?: string | null; amount?: number | null; taxAmount?: number | null; note?: string | null }
 export interface ChallanDraftInput extends ChallanInput {
   /** The step's pieces it carries (its input unit: printed sheets, pieces); the work in process lines follow from them */
   pieces?: number | null;
@@ -62,7 +63,8 @@ export interface InwardQcInput { accepted?: number; rejected?: number; rejectedA
  * material, what was used goes into the job's work (into its work in process, its value with it: ERPNext's consumed
  * supplied items) and the rest back to its store (`supplied_back_to_store`). An inward is that step's entry (its good and
  * waste), its good charged at the challan's rate (ERPNext: the service cost in the finished good's rate); the job
- * worker's bills are recorded against the challan. Due back within a year; nothing of a job stays at a job worker when
+ * worker's bills go in the accounts software (owner: no purchase invoice here; bills recorded before stay readable on
+ * the challan). Due back within a year; nothing of a job stays at a job worker when
  * it finishes or closes
  */
 @Injectable()
@@ -80,6 +82,11 @@ export class JobWorkService {
     private readonly readiness: OperationReadinessService,
   ) {}
 
+  /** Who follows a challan's changes (its Subcontracting Order's status): called after a submit, cancel, inward, QC */
+  private readonly followers: ((ctx: Ctx, challanId: string) => Promise<void>)[] = [];
+  onChallanChanged(fn: (ctx: Ctx, challanId: string) => Promise<void>) { this.followers.push(fn); }
+  private async changed(ctx: Ctx, challanId: string) { for (const f of this.followers) await f(ctx, challanId); }
+
   /** The job's approved MR line for an item still to issue, the one with most to go (store material goes against it) */
   private async mrLineFor(ctx: Ctx, cardId: string, itemId: string) {
     const rows = (await ctx.tx.execute<{ id: string; mr_id: string }>(sql`
@@ -95,7 +102,7 @@ export class JobWorkService {
   }
 
   private async opc(ctx: Ctx, opcId: string) {
-    const [c] = await ctx.tx.select({ op: operationCards, number: documents.number, status: documents.status, jobNumber: sql<string>`(select number from documents jd where jd.id = ${operationCards.cardId})`, jobStatus: sql<string>`(select status from documents jd where jd.id = ${operationCards.cardId})` })
+    const [c] = await ctx.tx.select({ op: operationCards, number: documents.number, status: documents.status, jobNumber: sql<string>`(select number from documents jd where jd.id = ${qualified(operationCards.cardId)})`, jobStatus: sql<string>`(select status from documents jd where jd.id = ${qualified(operationCards.cardId)})` })
       .from(operationCards).innerJoin(documents, eq(documents.id, operationCards.id)).where(eq(operationCards.id, opcId)).limit(1);
     if (!c) throw new DomainError('Operation Card not found', 404);
     return c;
@@ -152,7 +159,7 @@ export class JobWorkService {
     const card = await this.cards.get(ctx, cardId);
     const cut = Number(card.paperCut) || 1;
     const ups = card.rows.reduce((t, r) => t + Number(r.ups), 0) || 1;
-    return { paperItemId: card.paperItemId, sheets: unit === 'Pcs' ? pieces / ups / cut : pieces / cut };
+    return { paperItemId: card.paperItemId, sheets: unit === STANDING_UNIT.pcs ? pieces / ups / cut : pieces / cut };
   }
 
   /** The step's pieces not yet decided on its live challans (out, back waiting for QC, or on a draft) */
@@ -176,8 +183,8 @@ export class JobWorkService {
     const { paperItemId, sheets } = await this.paperOf(ctx, c.op.cardId, pieces, c.op.unitIn);
     const out: { itemId: string; itemName?: string; uom?: string; batch: string; quantity: number; source: 'wip' | 'store'; storageLocationId?: string; description?: string | null }[] = [];
     // A sheet partly needed goes whole
-    const paperUom = form.lots.find((x) => x.itemId === paperItemId)?.uom ?? 'Sheets';
-    let left = inUnit(sheets, paperUom, true);
+    const paperUom = form.lots.find((x) => x.itemId === paperItemId)?.uom ?? STANDING_UNIT.sheets;
+    let left = inUnit(sheets, paperUom, await unitsOf(ctx), true);
     for (const l of form.lots.filter((x) => x.itemId === paperItemId)) {
       if (left <= 0) break;
       const q = q3(Math.min(left, l.quantity));
@@ -206,7 +213,10 @@ export class JobWorkService {
    * step before gave that it may take, less what is already out or waiting for QC) and its lines (the paper for them,
    * the step's material) are worked out when not given; its Submit sends them
    */
-  async draft(ctx: Ctx, opcId: string, input: ChallanDraftInput, opts: { kind?: 'send' | 'rework'; parentId?: string | null } = {}) {
+  async draft(ctx: Ctx, opcId: string, input: ChallanDraftInput, opts: { kind?: 'send' | 'rework'; parentId?: string | null; orderId?: string | null } = {}) {
+    // One at a time per step (2026-11-28, the hard run: two Send to job worker at once each drafted all the pieces, and
+    // each draft then blocked the other's Submit), as an entry takes it
+    await ctx.tx.execute(sql`select id from operation_cards where id = ${opcId} for update`);
     const c = await this.opc(ctx, opcId);
     if (!c.op.outside || !c.op.supplierId) throw new DomainError(`${c.number} is done in the plant: only an outside step goes to a job worker`, 422);
     if (['completed', 'cancelled'].includes(c.status)) throw new DomainError(`${c.number} is ${c.status}`, 409);
@@ -248,6 +258,8 @@ export class JobWorkService {
       id, tenantId: ctx.tenantId, companyId: c.op.companyId, plantId: c.op.plantId, cardId: c.op.cardId, opcId, supplierId: supplier.id, challanDate, dueBack,
       vehicleNo: input.vehicleNo?.trim().toUpperCase() || null, note: input.note?.trim() || null, rate: rate === null ? null : String(rate), createdBy: ctx.userId,
       pieces: pieces === null ? null : String(pieces), kind, parentId: opts.parentId ?? null,
+      // A rework challan stays on its parent's order
+      subcontractingOrderId: opts.orderId ?? (opts.parentId ? (await ctx.tx.select({ o: jobWorkChallans.subcontractingOrderId }).from(jobWorkChallans).where(eq(jobWorkChallans.id, opts.parentId)).limit(1))[0]?.o ?? null : null),
     });
     for (const [i, l] of lines.entries()) {
       await ctx.tx.insert(jobWorkChallanLines).values({
@@ -326,11 +338,16 @@ export class JobWorkService {
       if (l.source === 'store') {
         const lot = form.storeLots.find((w) => w.itemId === l.itemId && w.batch === l.batch && w.storageLocationId === l.storeLocationId);
         if (!lot || q3(l.quantity - lot.quantity) > 0) throw new DomainError(`Line ${l.lineNo}: only ${lot?.quantity ?? 0} ${l.uom} of ${l.itemName} is in the store now`, 422);
-        return { movementType: 'supply_to_job_worker', itemId: l.itemId, storageLocationId: lot.storageLocationId, batch: l.batch, specialStock: '' as const, quantity: l.quantity, toStorageLocationId: vendor.id, toSpecialStock: 'job' as const, toSpecialRef: ch.cardId };
+        // Issued on the job's MR line when it has one (its issued figure follows the ledger), else the challan's line
+        const mrLine = mrLineOf.get(l.lineNo);
+        return {
+          movementType: 'supply_to_job_worker', itemId: l.itemId, storageLocationId: lot.storageLocationId, batch: l.batch, specialStock: '' as const, quantity: l.quantity, toStorageLocationId: vendor.id, toSpecialStock: 'job' as const, toSpecialRef: ch.cardId,
+          source: mrLine ? { docType: SOURCE_MR_LINE, lineId: mrLine.id } : { docType: JWC, lineId: l.id },
+        };
       }
       const lot = wipLots.find((w) => w.itemId === l.itemId && w.batch === l.batch);
       if (!lot || q3(l.quantity - Number(lot.quantity)) > 0) throw new DomainError(`Line ${l.lineNo}: only ${Number(lot?.quantity ?? 0)} of ${l.itemName} is in the job's work in process now`, 422);
-      return { movementType: 'to_job_worker', itemId: l.itemId, storageLocationId: lot.locationId, batch: l.batch, specialStock: 'job' as const, specialRef: ch.cardId, quantity: l.quantity, toStorageLocationId: vendor.id, toSpecialStock: 'job' as const, toSpecialRef: ch.cardId };
+      return { movementType: 'to_job_worker', itemId: l.itemId, storageLocationId: lot.locationId, batch: l.batch, specialStock: 'job' as const, specialRef: ch.cardId, quantity: l.quantity, toStorageLocationId: vendor.id, toSpecialStock: 'job' as const, toSpecialRef: ch.cardId, source: { docType: JWC, lineId: l.id } };
     });
     const doc = await this.ledger.post(ctx, { postingDate: ch.challanDate as string, reference: { docId: id }, idempotencyKey: `JWC:${id}:out`, reason: `${ch.number}: ${ch.jobNumber}'s work to ${supplier.name} for ${ch.operation}`, lines: legs },
       { fromDocument: true, forMrLineIds: [...mrLineOf.values()].filter(Boolean).map((x) => (x as { id: string }).id) });
@@ -342,6 +359,7 @@ export class JobWorkService {
     }
     await ctx.tx.update(jobWorkChallans).set({ materialDocId: doc.id, submittedAt: new Date() }).where(eq(jobWorkChallans.id, id));
     await this.docs.transition(ctx, { id, action: 'submit' });
+    await this.changed(ctx, id);
     return this.get(ctx, id);
   }
 
@@ -395,12 +413,13 @@ export class JobWorkService {
     // Its lines when none are given: the job's work back and the store material used, in the share of the pieces back
     const share = received !== null && piecesOut ? Math.min(1, received / piecesOut) : 1;
     // In each item's unit (whole sheets); all of what is out when the last pieces come back, at least one sheet else
-    const part = (l: (typeof ch.lines)[number]) => (share >= 1 ? l.outstanding : Math.min(l.outstanding, inUnit(l.outstanding * share, l.uom)));
+    const units = await unitsOf(ctx);
+    const part = (l: (typeof ch.lines)[number]) => (share >= 1 ? l.outstanding : Math.min(l.outstanding, inUnit(l.outstanding * share, l.uom, units)));
     const asked = (input.lines ?? []).length ? (input.lines ?? [])
       : ch.lines.map((l) => (l.source === 'store' ? { lineNo: l.lineNo, used: part(l), back: 0 } : { lineNo: l.lineNo, back: part(l), used: 0 }));
     if (!(input.lines ?? []).length && received && !asked.some((l) => Number(l.back ?? 0) + Number(l.used ?? 0) > 0)) {
       const first = ch.lines.find((l) => l.source !== 'store' && l.outstanding > 0);
-      if (first) (asked.find((l) => l.lineNo === first.lineNo) as { back: number }).back = Math.min(first.outstanding, inUnit(1, first.uom));
+      if (first) (asked.find((l) => l.lineNo === first.lineNo) as { back: number }).back = Math.min(first.outstanding, inUnit(1, first.uom, units));
     }
     const lines = asked.map((l, i) => ({ lineNo: Number(l.lineNo), back: amount(l.back, `Line ${l.lineNo ?? i + 1}: what came back`), used: amount(l.used, `Line ${l.lineNo ?? i + 1}: what was used there`) }))
       .filter((l) => l.back !== 0 || l.used !== 0);
@@ -416,7 +435,10 @@ export class JobWorkService {
     const wip = (await this.org.manufacturingPlaces(ctx, ch.plantId)).wip;
     const [{ next }] = (await ctx.tx.execute<{ next: number }>(sql`select coalesce(max(inward_no), 0) + 1 as next from job_work_inwards where challan_id = ${id}`)).rows;
     const of = (l: (typeof lines)[number]) => ch.lines.find((x) => x.lineNo === l.lineNo) as (typeof ch.lines)[number];
-    const from = (l: (typeof lines)[number]) => ({ itemId: of(l).itemId, storageLocationId: vendor.id, batch: of(l).batch, specialStock: 'job' as const, specialRef: ch.cardId });
+    // Store material supplied against the job's MR line moves on that line (its issued figure follows the ledger); the
+    // rest on the challan's line
+    const sourceOf = (l: (typeof lines)[number]) => (of(l).source === 'store' && of(l).mrLineId ? { docType: SOURCE_MR_LINE, lineId: of(l).mrLineId as string } : { docType: JWC, lineId: of(l).id });
+    const from = (l: (typeof lines)[number]) => ({ itemId: of(l).itemId, storageLocationId: vendor.id, batch: of(l).batch, specialStock: 'job' as const, specialRef: ch.cardId, source: sourceOf(l) });
     const work = lines.filter((l) => of(l).source !== 'store');
     const supplied = lines.filter((l) => of(l).source === 'store');
     const backLegs = [
@@ -437,7 +459,7 @@ export class JobWorkService {
     let rowId: string | null = null;
     let serviceAmount = 0;
     if (input.entry) {
-      await this.opcs.addEntry(ctx, ch.opcId, { ...input.entry, entryDate: input.entry.entryDate ?? inwardDate, note: input.entry.note ?? reason });
+      await this.opcs.addEntry(ctx, ch.opcId, { ...input.entry, entryDate: input.entry.entryDate ?? inwardDate, note: input.entry.note ?? reason }, { wholeOperation: true });
       const [row] = await ctx.tx.select({ id: operationCardRows.id, good: operationCardRows.good }).from(operationCardRows).where(eq(operationCardRows.cardId, ch.opcId)).orderBy(desc(operationCardRows.rowNo)).limit(1);
       rowId = row.id;
       serviceAmount = ch.rate ? Math.round(Number(row.good ?? 0) * ch.rate * 100) / 100 : 0;
@@ -451,6 +473,7 @@ export class JobWorkService {
     await this.audit.event(ctx, { docType: JWC, docId: id, kind: 'inward', meta: { inward: Number(next) },
       text: `recorded inward ${next}${input.supplierDocNo ? ` (${input.supplierDocNo.trim()})` : ''}: ${received !== null ? `${qtyText(received)} ${ch.unitIn} back${input.entry ? '' : ', waiting for QC'}; ` : ''}${lines.map((l) => `line ${l.lineNo} ${qtyText(l.back)} back${l.used ? `, ${qtyText(l.used)} used there` : ''}`).join('; ')}` });
     await this.follow(ctx, id);
+    await this.changed(ctx, id);
     return this.get(ctx, id);
   }
 
@@ -497,7 +520,7 @@ export class JobWorkService {
         overWasteReasonId: input.overWasteReasonId ?? (rejectedAs === 'waste' ? input.wasteReasonId ?? undefined : undefined),
         waste: rejectedAs === 'waste' ? [{ phase: 'running', reasonId: input.wasteReasonId ?? undefined, quantity: rejected }] : [],
         note: `${ch.number} inward ${inwardNo}: QC ${qtyText(accepted)} accepted${rejected ? `, ${qtyText(rejected)} rejected (${why})` : ''}`,
-      } as EntryInput);
+      } as EntryInput, { wholeOperation: true });
       const [row] = await ctx.tx.select({ id: operationCardRows.id }).from(operationCardRows).where(eq(operationCardRows.cardId, ch.opcId)).orderBy(desc(operationCardRows.rowNo)).limit(1);
       rowId = row.id;
     }
@@ -514,6 +537,7 @@ export class JobWorkService {
     }).where(eq(jobWorkInwards.id, inward.id));
     await this.audit.event(ctx, { docType: JWC, docId: id, kind: 'qc', meta: { inward: inwardNo },
       text: `QC of inward ${inwardNo}: ${qtyText(accepted)} accepted${rejected ? `, ${qtyText(rejected)} rejected (${why}) ${rejectedAs === 'rework' ? 'back for rework' : 'as waste'}` : ''}` });
+    await this.changed(ctx, id);
     return this.get(ctx, id);
   }
 
@@ -546,6 +570,7 @@ export class JobWorkService {
       if (line?.source === 'store' && line.mrLineId && l.back > 0) await this.mrs.takeIssueAgain(ctx, await this.mrOfLine(ctx, line.mrLineId), line.mrLineId, l.back);
     }
     await this.follow(ctx, id);
+    await this.changed(ctx, id);
     return this.get(ctx, id);
   }
 
@@ -558,6 +583,7 @@ export class JobWorkService {
     // A draft moved nothing: only its status
     if (ch.status === 'draft') {
       await this.docs.transition(ctx, { id, action: 'cancel', reason: why });
+      await this.changed(ctx, id);
       return this.get(ctx, id);
     }
     if (ch.status !== 'sent') throw new DomainError(`${ch.number} is ${words(ch.status)}: cancel its inwards first`, 409);
@@ -565,14 +591,16 @@ export class JobWorkService {
     // Its store material back in the store: its MR lines ask it again
     for (const l of ch.lines.filter((x) => x.source === 'store' && x.mrLineId)) await this.mrs.takeReturn(ctx, await this.mrOfLine(ctx, l.mrLineId as string), l.mrLineId as string, l.quantity);
     await this.docs.transition(ctx, { id, action: 'cancel', reason: why });
+    await this.changed(ctx, id);
     return this.get(ctx, id);
   }
 
   async get(ctx: Ctx, id: string) {
     const kinds = await this.opTypes.catalogue(ctx);
     const doc = await this.docs.get(ctx, id);
-    const [h] = await ctx.tx.select({ c: jobWorkChallans, supplierName: suppliers.name, gstin: suppliers.gstin, opcNumber: sql<string>`(select number from documents od where od.id = ${jobWorkChallans.opcId})`, jobNumber: sql<string>`(select number from documents jd where jd.id = ${jobWorkChallans.cardId})`, operation: operationCards.operation, unitOut: operationCards.unitOut, unitIn: operationCards.unitIn,
-      parentNumber: sql<string | null>`(select number from documents pd where pd.id = ${jobWorkChallans.parentId})` })
+    const [h] = await ctx.tx.select({ c: jobWorkChallans, supplierName: suppliers.name, gstin: suppliers.gstin, opcNumber: sql<string>`(select number from documents od where od.id = ${qualified(jobWorkChallans.opcId)})`, jobNumber: sql<string>`(select number from documents jd where jd.id = ${qualified(jobWorkChallans.cardId)})`, operation: operationCards.operation, unitOut: operationCards.unitOut, unitIn: operationCards.unitIn,
+      parentNumber: sql<string | null>`(select number from documents pd where pd.id = ${qualified(jobWorkChallans.parentId)})`,
+      orderNumber: sql<string | null>`(select number from documents sd where sd.id = ${qualified(jobWorkChallans.subcontractingOrderId)})` })
       .from(jobWorkChallans).innerJoin(suppliers, eq(suppliers.id, jobWorkChallans.supplierId)).innerJoin(operationCards, eq(operationCards.id, jobWorkChallans.opcId)).where(eq(jobWorkChallans.id, id)).limit(1);
     if (!h) throw new DomainError('Job Work Challan not found', 404);
     const lines = await ctx.tx.select({ l: jobWorkChallanLines, itemName: items.name, uom: items.stockUom, hsn: items.hsnCode }).from(jobWorkChallanLines).innerJoin(items, eq(items.id, jobWorkChallanLines.itemId))
@@ -586,7 +614,7 @@ export class JobWorkService {
       const back = sum(l.lineNo, 'back');
       const used = sum(l.lineNo, 'used');
       return {
-        lineNo: l.lineNo, itemId: l.itemId, itemName, uom, hsn, batch: l.batch, description: l.description, quantity: Number(l.quantity), value: Number(l.value), back, used, outstanding: q3(Number(l.quantity) - back - used),
+        id: l.id, lineNo: l.lineNo, itemId: l.itemId, itemName, uom, hsn, batch: l.batch, description: l.description, quantity: Number(l.quantity), value: Number(l.value), back, used, outstanding: q3(Number(l.quantity) - back - used),
         source: l.source, storeLocationId: l.storeLocationId, mrLineId: l.mrLineId,
       };
     });
@@ -597,7 +625,7 @@ export class JobWorkService {
     const received = q3(live.reduce((t, x) => t + Number(x.received ?? 0), 0));
     return {
       // Owner 2026-11-26: the step's pieces it carries, what came back of them, what waits for QC; a rework challan's parent
-      kind: c.kind, parentId: c.parentId, parentNumber: h.parentNumber, pieces, unitIn: h.unitIn, received, piecesOut: pieces === null ? null : q3(pieces - received),
+      kind: c.kind, parentId: c.parentId, parentNumber: h.parentNumber, subcontractingOrderId: c.subcontractingOrderId, subcontractingOrderNumber: h.orderNumber, pieces, unitIn: h.unitIn, received, piecesOut: pieces === null ? null : q3(pieces - received),
       waitingQc: live.filter((x) => x.qcStatus === 'pending').map((x) => x.inwardNo), submittedAt: c.submittedAt,
       id, number: doc.label, status: doc.status, companyId: c.companyId, plantId: c.plantId, cardId: c.cardId, jobNumber: h.jobNumber, opcId: c.opcId, opcNumber: h.opcNumber,
       operation: kinds.label(h.operation), supplierId: c.supplierId, supplierName: h.supplierName, gstin: h.gstin,
@@ -623,37 +651,6 @@ export class JobWorkService {
     return r.mr_id;
   }
 
-  /** The job worker's bill for its work on the challan (ERPNext: the Purchase Invoice of the service): its number once */
-  async addBill(ctx: Ctx, id: string, input: BillInput) {
-    await this.lock(ctx, id);
-    const ch = await this.get(ctx, id);
-    if (ch.status === 'cancelled') throw new DomainError(`${ch.number} is cancelled`, 409);
-    const billNo = String(input.billNo ?? '').trim().slice(0, 60);
-    if (!billNo) throw new DomainError('The bill\'s number', 422);
-    const today = await this.today(ctx, ch.companyId);
-    const billDate = this.day(input.billDate, today, 'The bill date', today);
-    if (billDate > today || billDate < ch.challanDate) throw new DomainError(`The bill date is between the challan's (${ch.challanDate}) and today`, 422);
-    const amount = Number(input.amount);
-    const taxAmount = input.taxAmount === undefined || input.taxAmount === null ? 0 : Number(input.taxAmount);
-    if (!(Number.isFinite(amount) && amount > 0)) throw new DomainError('The bill\'s taxable amount is more than 0', 422);
-    if (!(Number.isFinite(taxAmount) && taxAmount >= 0)) throw new DomainError('The GST is 0 or more', 422);
-    if (ch.bills.some((b) => !b.cancelledAt && b.billNo.toLowerCase() === billNo.toLowerCase())) throw new DomainError(`Bill ${billNo} is already recorded on ${ch.number}`, 409);
-    await ctx.tx.insert(jobWorkBills).values({ tenantId: ctx.tenantId, challanId: id, billNo, billDate, amount: String(Math.round(amount * 100) / 100), taxAmount: String(Math.round(taxAmount * 100) / 100), note: input.note?.trim() || null, createdBy: ctx.userId });
-    await this.audit.event(ctx, { docType: JWC, docId: id, kind: 'bill', text: `recorded bill ${billNo} of ₹${qtyText(Math.round(amount * 100) / 100)}${taxAmount ? ` + ₹${qtyText(Math.round(taxAmount * 100) / 100)} GST` : ''}` });
-    return this.get(ctx, id);
-  }
-
-  async cancelBill(ctx: Ctx, id: string, billNo: string, reason: string) {
-    const why = String(reason ?? '').trim();
-    if (why.length < MIN_REASON) throw new DomainError(`Say why the bill is cancelled (at least ${MIN_REASON} characters)`, 422);
-    await this.lock(ctx, id);
-    const [b] = await ctx.tx.select().from(jobWorkBills).where(and(eq(jobWorkBills.challanId, id), sql`lower(${jobWorkBills.billNo}) = lower(${billNo})`, isNull(jobWorkBills.cancelledAt))).limit(1);
-    if (!b) throw new DomainError(`No bill ${billNo} standing on it`, 404);
-    await ctx.tx.update(jobWorkBills).set({ cancelledAt: new Date(), cancelReason: why }).where(eq(jobWorkBills.id, b.id));
-    await this.audit.event(ctx, { docType: JWC, docId: id, kind: 'bill_cancel', reason: why, text: `cancelled bill ${b.billNo}` });
-    return this.get(ctx, id);
-  }
-
   /** The job worker's charges of a job's outside steps, by Operation Card (they are those steps' cost) */
   async chargesOf(ctx: Ctx, cardId: string) {
     const rows = (await ctx.tx.execute<{ opc_id: string; amount: string }>(sql`
@@ -669,33 +666,46 @@ export class JobWorkService {
   async list(ctx: Ctx, input: { plantIds: string[]; status?: string | null; statuses?: string[] | null; q?: string | null; sort?: string | null; page?: number; limit?: number }) {
     const page = Math.max(1, Math.floor(input.page ?? 1));
     if (!input.plantIds.length) return { data: [], counts: { draft: 0, waitingQc: 0, out: 0, received: 0, cancelled: 0, overdue: 0 }, pagination: { total: 0, page, limit: input.limit ?? 0, totalPages: 0, hasNextPage: false, hasPrevPage: false } };
-    const rows = await ctx.tx.select({ id: jobWorkChallans.id, status: documents.status }).from(jobWorkChallans).innerJoin(documents, eq(documents.id, jobWorkChallans.id))
-      .where(inArray(jobWorkChallans.plantId, input.plantIds)).orderBy(desc(jobWorkChallans.challanDate), desc(documents.createdAt)).limit(300);
-    const all = await Promise.all(rows.map((r) => this.get(ctx, r.id)));
-    const q = input.q?.trim().toLowerCase();
-    const found = q ? all.filter((c) => [c.number, c.jobNumber, c.supplierName, c.opcNumber].some((x) => String(x ?? '').toLowerCase().includes(q))) : all;
-    const isOut = (c: (typeof all)[number]) => ['sent', 'partly_received'].includes(c.status);
+    // Every challan of the plants with its figures worked out in the database (what it sent, what is still out, overdue,
+    // an inward waiting for QC); searched, counted, sorted and paged there; only the page's challans read in full
+    const rows = sql`
+      select c.id, d.number, d.status, c.challan_date, c.due_back, d.created_at, s.name as supplier_name, jd.number as job_number, od.number as opc_number,
+        coalesce(t.quantity, 0) as quantity, coalesce(t.value, 0) as value, coalesce(t.quantity, 0) - coalesce(b.back, 0) as outstanding,
+        (d.status <> 'cancelled' and coalesce(t.quantity, 0) - coalesce(b.back, 0) > 0 and c.due_back < (now() at time zone co.time_zone)::date) as overdue,
+        exists (select 1 from job_work_inwards i where i.challan_id = c.id and i.cancelled_at is null and i.qc_status = 'pending') as waiting_qc
+      from job_work_challans c join documents d on d.id = c.id join suppliers s on s.id = c.supplier_id join companies co on co.id = c.company_id
+      left join documents jd on jd.id = c.card_id left join documents od on od.id = c.opc_id
+      left join lateral (select sum(l.quantity) as quantity, sum(l.value) as value from job_work_challan_lines l where l.challan_id = c.id) t on true
+      left join lateral (select sum(coalesce((e->>'back')::numeric, 0) + coalesce((e->>'used')::numeric, 0)) as back
+        from job_work_inwards i cross join jsonb_array_elements(i.lines) e where i.challan_id = c.id and i.cancelled_at is null) b on true
+      where c.plant_id in ${input.plantIds}`;
+    const q = input.q?.trim();
+    const like = q ? likeText(q) : null;
+    const found = like ? sql`(number ilike ${like} or job_number ilike ${like} or supplier_name ilike ${like} or opc_number ilike ${like})` : sql`true`;
     const known = ['draft', 'sent', 'partly_received', 'received', 'cancelled'];
     const several = (input.statuses ?? []).filter((x) => known.includes(x));
-    const shown = several.length ? found.filter((c) => several.includes(c.status)) : input.status === 'out' ? found.filter(isOut)
-      : input.status && known.includes(input.status) ? found.filter((c) => c.status === input.status) : found;
-    const listed = shown.map(({ lines, inwards, ...c }) => ({ ...c, quantity: lines.reduce((t, l) => t + l.quantity, 0), outstanding: q3(lines.reduce((t, l) => t + l.outstanding, 0)), inwards: inwards.filter((i) => !i.cancelledAt).length }));
-    // A column's sort (?sort=field or -field), empty values last; none: overdue first, newest first
+    const shown = several.length ? sql`status in ${several}` : input.status === 'out' ? sql`status in ('sent', 'partly_received')`
+      : input.status && known.includes(input.status) ? sql`status = ${input.status}` : sql`true`;
+    const [n] = (await ctx.tx.execute<Record<string, number>>(sql`
+      with r as (${rows}) select
+        count(*) filter (where ${shown})::int as total, count(*) filter (where status = 'draft')::int as draft, count(*) filter (where waiting_qc)::int as waiting_qc,
+        count(*) filter (where status in ('sent', 'partly_received'))::int as out, count(*) filter (where status = 'received')::int as received,
+        count(*) filter (where status = 'cancelled')::int as cancelled, count(*) filter (where overdue)::int as overdue
+      from r where ${found}`)).rows;
+    // A column's sort (?sort=field or -field), empty values last; none: overdue first; then the newest first
     const asked = String(input.sort ?? '').trim();
-    const key = ({ number: 'number', challanDate: 'challanDate', dueBack: 'dueBack', supplier: 'supplierName', supplierName: 'supplierName', jobNumber: 'jobNumber', outstanding: 'outstanding', value: 'value', status: 'status' } as Record<string, keyof (typeof listed)[number]>)[asked.replace(/^-/, '')];
-    const down = asked.startsWith('-') ? -1 : 1;
-    const sorted = key ? listed.sort((a, b) => {
-      const x = a[key];
-      const y = b[key];
-      if (x === null || x === undefined || x === '') return y === null || y === undefined || y === '' ? 0 : 1;
-      if (y === null || y === undefined || y === '') return -1;
-      return (typeof x === 'number' && typeof y === 'number' ? x - y : String(x).localeCompare(String(y), 'en', { numeric: true })) * down;
-    }) : listed.sort((a, b) => Number(b.overdue) - Number(a.overdue));
-    const total = sorted.length;
+    const column = ({ number: 'number', challanDate: 'challan_date', dueBack: 'due_back', supplier: 'supplier_name', supplierName: 'supplier_name', jobNumber: 'job_number', outstanding: 'outstanding', value: 'value', status: 'status' } as Record<string, string>)[asked.replace(/^-/, '')];
+    const order = column ? sql`${sql.raw(column)} ${sql.raw(asked.startsWith('-') ? 'desc' : 'asc')} nulls last` : sql`overdue desc`;
+    const total = Number(n.total);
     const limit = input.limit ? Math.max(1, Math.floor(input.limit)) : Math.max(1, total);
+    const ids = (await ctx.tx.execute<{ id: string }>(sql`
+      with r as (${rows}) select id from r where ${found} and ${shown} order by ${order}, challan_date desc, created_at desc, id limit ${limit} offset ${(page - 1) * limit}`)).rows;
+    const data = (await Promise.all(ids.map((r) => this.get(ctx, r.id)))).map(({ lines, inwards, ...c }) => ({
+      ...c, quantity: lines.reduce((t, l) => t + l.quantity, 0), outstanding: q3(lines.reduce((t, l) => t + l.outstanding, 0)), inwards: inwards.filter((i) => !i.cancelledAt).length,
+    }));
     return {
-      data: sorted.slice((page - 1) * limit, page * limit),
-      counts: { draft: found.filter((c) => c.status === 'draft').length, waitingQc: found.filter((c) => c.waitingQc.length).length, out: found.filter(isOut).length, received: found.filter((c) => c.status === 'received').length, cancelled: found.filter((c) => c.status === 'cancelled').length, overdue: found.filter((c) => c.overdue).length },
+      data,
+      counts: { draft: Number(n.draft), waitingQc: Number(n.waiting_qc), out: Number(n.out), received: Number(n.received), cancelled: Number(n.cancelled), overdue: Number(n.overdue) },
       pagination: { total, page, limit, totalPages: Math.ceil(total / limit), hasNextPage: page * limit < total, hasPrevPage: page > 1 },
     };
   }

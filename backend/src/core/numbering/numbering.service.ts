@@ -1,18 +1,19 @@
 import { Injectable } from '@nestjs/common';
-import { and, asc, desc, eq, isNotNull, isNull, or, sql } from 'drizzle-orm';
+import { and, desc, eq, isNotNull, isNull, or, sql } from 'drizzle-orm';
 import { Ctx } from '../../db/db.service';
 import { companies, documents, numberRangeCounters, numberRanges } from '../../db/schema';
 import { AuditService } from '../audit/audit.service';
 import { DocumentTypeRegistry } from '../documents/document-types';
 import { DomainError } from '../domain-error';
+import { mainPlant } from '../org/main-plant';
 import { formatNumber, localDate, periodKey, validatePattern } from './pattern';
 
 /** Series no one sets: the stock ledger's material documents (internal), the test mode's own */
 const HIDDEN_SERIES = ['MATDOC', 'TJC'];
 /** A series' name where its document type's own would be read twice (a gang job's product Job Cards) */
-const SERIES_LABELS: Record<string, string> = { PJC: 'Product Job Card (gang job)' };
+const SERIES_LABELS: Record<string, string> = {};
 /** When a pattern's counter starts again */
-export const resetsOf = (pattern: string): 'never' | 'year' | 'financial_year' => (pattern.includes('{FY}') ? 'financial_year' : pattern.includes('{YYYY}') || pattern.includes('{YY}') ? 'year' : 'never');
+export const resetsOf = (pattern: string): 'never' | 'year' | 'financial_year' => (pattern.includes('{FY}') || pattern.includes('{YY-YY}') ? 'financial_year' : pattern.includes('{YYYY}') || pattern.includes('{YY}') ? 'year' : 'never');
 
 /**
  * Document numbers (SAP: number ranges; Dynamics 365: number sequences). The number is taken inside the document's
@@ -23,13 +24,38 @@ export const resetsOf = (pattern: string): 'never' | 'year' | 'financial_year' =
 export class NumberingService {
   constructor(private readonly types: DocumentTypeRegistry, private readonly audit: AuditService) {}
 
+  /** A document type's, or a number series of its own (the dispatch challan's DCH): its name and default pattern */
+  private defOf(docType: string): { label: string; numberPattern: string } {
+    return this.types.seriesOf(docType) ?? this.types.get(docType);
+  }
+
+  /** Is this number already used: a document's of the type, or (a series of its own) as its series says */
+  private async taken(ctx: Ctx, docType: string, companyId: string, number: string): Promise<boolean> {
+    const own = this.types.seriesOf(docType);
+    if (own) return own.isTaken(ctx, companyId, number);
+    const [row] = await ctx.tx.select({ id: documents.id }).from(documents).where(and(eq(documents.docType, docType), eq(documents.number, number))).limit(1);
+    return !!row;
+  }
+
   /** The pattern in force: the company's own, else the tenant's, else the document type's default */
   async patternFor(ctx: Ctx, docType: string, companyId: string): Promise<string> {
     const [custom] = await ctx.tx.select({ pattern: numberRanges.pattern }).from(numberRanges)
       .where(and(eq(numberRanges.docType, docType), or(eq(numberRanges.companyId, companyId), isNull(numberRanges.companyId))))
       .orderBy(sql`${numberRanges.companyId} is null`)
       .limit(1);
-    return custom?.pattern ?? this.types.get(docType).numberPattern;
+    return custom?.pattern ?? this.defOf(docType).numberPattern;
+  }
+
+  /**
+   * The next number of a series that is not used yet (a number typed by hand is skipped, never given twice); taken
+   * inside the caller's transaction, as next()
+   */
+  async nextFree(ctx: Ctx, { docType, companyId, at }: { docType: string; companyId: string; at?: Date }): Promise<string> {
+    for (let i = 0; i < 1000; i += 1) {
+      const number = await this.next(ctx, { docType, companyId, at });
+      if (!(await this.taken(ctx, docType, companyId, number))) return number;
+    }
+    throw new DomainError(`No free ${this.defOf(docType).label} number in the series: set a new pattern`, 409);
   }
 
   async next(ctx: Ctx, { docType, companyId, at = new Date() }: { docType: string; companyId: string; at?: Date }): Promise<string> {
@@ -53,7 +79,7 @@ export class NumberingService {
    * stay; a number the new pattern would give that a document already has is skipped when it is taken (nextFree)
    */
   async setPattern(ctx: Ctx, { docType, companyId = null, pattern, reason }: { docType: string; companyId?: string | null; pattern: string; reason?: string | null }): Promise<void> {
-    const def = this.types.get(docType);
+    const def = this.defOf(docType);
     const clean = String(pattern ?? '').trim();
     if (!clean) throw new DomainError('Give the pattern (e.g. JC-{FY}-{####})', 422);
     if (clean.length > 40) throw new DomainError('A number pattern is at most 40 characters', 422);
@@ -72,7 +98,7 @@ export class NumberingService {
 
   /** Back to the document type's default pattern (its own one removed) */
   async clearPattern(ctx: Ctx, { docType, companyId = null, reason }: { docType: string; companyId?: string | null; reason?: string | null }): Promise<void> {
-    const def = this.types.get(docType);
+    const def = this.defOf(docType);
     const before = await this.ownPattern(ctx, docType, companyId);
     if (!before) return;
     await ctx.tx.delete(numberRanges).where(eq(numberRanges.id, before.id));
@@ -101,18 +127,19 @@ export class NumberingService {
     let value = counter?.next ?? 1;
     for (let i = 0; i < 1000; i += 1, value += 1) {
       const number = formatNumber(p, value, date, company.fyStartMonth);
-      const [taken] = await ctx.tx.select({ id: documents.id }).from(documents).where(and(eq(documents.docType, docType), eq(documents.number, number))).limit(1);
-      if (!taken) return number;
+      if (!(await this.taken(ctx, docType, companyId, number))) return number;
     }
     throw new DomainError(`No free number under "${p}"`, 409);
   }
 
   /**
    * Every document type's series (the Number Series screen, owner 2026-11-17): its default, its own pattern for every
-   * company when set, when it resets, the last number given and the next one (for the company given, else the first)
+   * company when set, when it resets, the last number given and the next one (for the company given, else the main
+   * plant's: the one documents made without a plant take)
    */
   async series(ctx: Ctx, companyId?: string | null) {
-    const [company] = companyId ? [{ id: companyId }] : await ctx.tx.select({ id: companies.id }).from(companies).orderBy(asc(companies.name)).limit(1);
+    const main = companyId ? null : await mainPlant(ctx);
+    const company = companyId ? { id: companyId } : main ? { id: main.companyId } : undefined;
     const own = await ctx.tx.select({ docType: numberRanges.docType, pattern: numberRanges.pattern, updatedAt: numberRanges.updatedAt }).from(numberRanges).where(isNull(numberRanges.companyId));
     const out = [];
     for (const d of this.types.list().filter((t) => t.numberPattern && !HIDDEN_SERIES.includes(t.type)).sort((a, b) => (SERIES_LABELS[a.type] ?? a.label).localeCompare(SERIES_LABELS[b.type] ?? b.label))) {
@@ -126,6 +153,16 @@ export class NumberingService {
         numberedWhen: d.numberOn ? `when it is ${d.numberOn === 'send' ? 'sent' : d.numberOn}` : 'when it is made',
       });
     }
-    return out;
+    // The series of their own (a dispatch's delivery challan): the last number is the counter's, the next its preview
+    for (const d of this.types.listSeries()) {
+      const mine = own.find((o) => o.docType === d.type);
+      const pattern = mine?.pattern ?? d.numberPattern;
+      out.push({
+        docType: d.type, label: d.label, pattern, defaultPattern: d.numberPattern, own: !!mine, updatedAt: mine?.updatedAt ?? null,
+        resets: resetsOf(pattern), last: null, next: company ? await this.preview(ctx, { docType: d.type, companyId: company.id, pattern }) : null,
+        numberedWhen: 'when it is dispatched (none typed)',
+      });
+    }
+    return out.sort((a, b) => a.label.localeCompare(b.label));
   }
 }

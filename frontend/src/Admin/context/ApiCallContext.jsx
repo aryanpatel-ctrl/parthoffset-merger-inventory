@@ -1,14 +1,12 @@
 import React, { createContext, useCallback, useContext, useMemo } from "react";
-import {
-  Alert,
-  AlertDescription,
-  AlertIcon,
-  AlertTitle,
-  Box,
-} from "@chakra-ui/react";
-import { useStyledToast as useToast } from "../../hooks/useCustomToast";
+import { useCustomToast } from "../../hooks/useCustomToast";
 import { useLoaderActions } from "./LaderContext";
 import { errorMessageFor, isNetworkError, NETWORK_ERROR_MESSAGE } from "../../api/httpErrors";
+import { onSessionEnded } from "../../api/client";
+import { toApiUrl } from "../../config/constants";
+
+// An ended session is the sign-in dialog's (or the sign-in page's) to say, not a second toast
+const SESSION_ENDED = "Session ended";
 
 // Create the context
 const ApiCallContext = createContext(undefined);
@@ -16,7 +14,7 @@ const ApiCallContext = createContext(undefined);
 export const ApiCallProvider = ({ children }) => {
   // Actions only: this provider (and every useApiCall consumer) must not re-render when the loader toggles
   const { toggleLoading } = useLoaderActions();
-  const toast = useToast();
+  const { showSuccess, showError } = useCustomToast();
 
   // Stable across renders so pages can safely list callApi in effect dependencies
   const callApi = useCallback(async ({
@@ -73,9 +71,11 @@ export const ApiCallProvider = ({ children }) => {
       };
 
       // Helper function to perform fetch with 1 auto-retry for GET on network errors
+      // A path ("/supplier") goes to the API on the host the app was opened on (a LAN address too)
+      const target = toApiUrl(url);
       const executeFetch = async (retryCount = 0) => {
         try {
-          return await fetch(url, options);
+          return await fetch(target, options);
         } catch (fetchErr) {
           // If network error (e.g. server restart / momentary disconnect) and method is GET, retry once.
           // Only GET: a body-less POST / PUT can be an action (send, approve, post to stock) that must not run twice
@@ -105,21 +105,10 @@ export const ApiCallProvider = ({ children }) => {
 
       // Handle non-2xx responses
       if (!response.ok) {
-        if (response.status === 401) {
-          if (!url.includes("/auth/login")) {
-            localStorage.removeItem("admin_accessToken");
-            toast({
-              title: "Session Expired",
-              description: "Please sign in again.",
-              status: "warning",
-              duration: 3000,
-              isClosable: true,
-            });
-            setTimeout(() => {
-              window.location.href = "/admin/sign-in";
-            }, 1500);
-            throw new Error("Session expired. Redirecting...");
-          }
+        // The same as the API client: sign in again over the page, so what is typed on it is kept
+        if (response.status === 401 && !url.includes("/auth/login")) {
+          onSessionEnded();
+          throw new Error(SESSION_ENDED);
         }
 
         // Same wording for 403 / 404 / 5xx as the API client (the server's own message wins)
@@ -127,29 +116,9 @@ export const ApiCallProvider = ({ children }) => {
       }
 
       // Show success toast if enabled
+      // The app's one toast (title and message; the server's words, else plain ones)
       if (showSuccessToast) {
-        toast({
-          position: "top-right",
-          duration: 3000,
-          isClosable: true,
-          render: () => (
-            <Alert
-              status="success"
-              bg="#1BC5BD"
-              borderRadius="md"
-              color="white"
-              variant="solid"
-              padding={1}
-              paddingLeft={2}
-            >
-              <AlertIcon />
-              <Box>
-                <AlertTitle>Success</AlertTitle>
-                <AlertDescription>{data.message || ""}</AlertDescription>
-              </Box>
-            </Alert>
-          ),
-        });
+        showSuccess("Success", (typeof data?.message === "string" && data.message) || "The change is saved.");
       }
 
       return { data, status: true };
@@ -161,31 +130,9 @@ export const ApiCallProvider = ({ children }) => {
           ? NETWORK_ERROR_MESSAGE
           : rawMessage;
 
-      if (showErrorToast) {
-        toast({
-          position: "top-right",
-          duration: 3000,
-          isClosable: true,
-          render: () => (
-            <Alert
-              status="error"
-              bg="#3F4254"
-              borderRadius="md"
-              color="white"
-              variant="solid"
-              padding={1}
-              paddingLeft={2}
-            >
-              <AlertIcon />
-              <Box>
-                <AlertTitle>Failed</AlertTitle>
-                <AlertDescription>
-                  {errorMessage || "Something went wrong."}
-                </AlertDescription>
-              </Box>
-            </Alert>
-          ),
-        });
+      // 10 s and closable, as every error toast
+      if (showErrorToast && rawMessage !== SESSION_ENDED) {
+        showError("Failed", errorMessage || "Something went wrong. Please try again.");
       }
 
       console.error("API Error:", errorMessage);
@@ -196,7 +143,7 @@ export const ApiCallProvider = ({ children }) => {
         toggleLoading(false);
       }
     }
-  }, [toggleLoading, toast]);
+  }, [toggleLoading, showSuccess, showError]);
 
   const value = useMemo(() => ({ callApi }), [callApi]);
 

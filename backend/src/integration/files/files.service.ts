@@ -31,6 +31,12 @@ export const STAGED_HOURS = 24;
 export const MAX_STAGED = 50;
 
 export interface Upload { originalname?: string; size?: number; buffer?: Buffer }
+
+/**
+ * Every upload route's reading limit (the multer options of the whole app, IntegrationModule): one byte over FILE_MAX_MB,
+ * so a file just over it is refused in words here, and a bigger one is stopped while it streams, never held in memory
+ */
+export const uploadOptions = (env: Pick<Env, 'FILE_MAX_MB'>) => ({ limits: { fileSize: Math.round(env.FILE_MAX_MB * 1024 * 1024) + 1 } });
 type FileRow = typeof storedFiles.$inferSelect;
 
 /** What a reader sees of a file (never where it is stored) */

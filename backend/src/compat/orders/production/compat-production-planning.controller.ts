@@ -37,9 +37,10 @@ export class CompatProductionPlanningController {
     return oldOk('Production plan', mongoIds(out));
   }
 
-  /** Its MR (the job's main one) and its demand's step: draft until Create MR makes the MR */
+  /** Its MR (the job's main one, not a cancelled earlier one: its demand's first) and its demand's step: draft until Create MR makes the MR */
   private async material(ctx: Ctx, cardId: string) {
-    const main = (await this.mrs.ofJob(ctx, cardId)).find((m) => m.mrType === 'job') ?? null;
+    const live = (await this.mrs.ofJob(ctx, cardId)).filter((m) => m.mrType === 'job' && m.status !== 'cancelled');
+    const main = live.find((m) => m.systemDemand) ?? live[0] ?? null;
     const [demand] = await ctx.tx.select({ status: documents.status }).from(jobMaterialDemands).innerJoin(documents, eq(documents.id, jobMaterialDemands.id)).where(eq(jobMaterialDemands.cardId, cardId)).limit(1);
     return { mr: main ? { id: main.id, number: main.number, status: main.status } : null, demandStatus: demand?.status ?? null };
   }

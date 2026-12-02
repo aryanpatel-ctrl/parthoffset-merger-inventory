@@ -41,11 +41,13 @@ import { usePincodeLookup, matchStateName } from "../../../../hooks/usePincodeLo
 import { CreatedInfoFields } from "../../../../shared/components/forms";
 import { EMOJI, EMAIL, PHONE, PHONE_MESSAGE, PERSON_NAME, PINCODE, PINCODE_MESSAGE, gstPanIssues } from "../../../../utils/partyValidation";
 import useInventoryEnums from "../../../inventory/hooks/useInventoryEnums";
+import useItemMasterOptions from "../../hooks/useItemMasterOptions";
+import AddressContactsSection from "../../components/AddressContacts";
 
 
 
-// GST registration types that must have a GST No, and those that must not
-const GST_REQUIRED = ["registered", "composition", "sez"];
+// GST registration types that must have a GST No: the server's list (enums gstNeededFor); this one until it answers
+const GST_REQUIRED_FALLBACK = ["registered", "composition", "sez"];
 
 // Helper to check if country is India
 const isIndia = (country) => country?.iso2 === "IN" || country?.name === "India";
@@ -60,7 +62,15 @@ const isIndia = (country) => country?.iso2 === "IN" || country?.name === "India"
 export default function SupplierUpdateForm({ id: propId, isReadOnly = false, onClose, onSaved, onCancel, initialValues }) {
   // The item types a supplier supplies: the server's list (owner 2026-11-22: never typed here)
   const { options: enumOptions } = useInventoryEnums();
+  const { options: buyingLists } = useItemMasterOptions("priceLists", "buying");
   const ITEM_TYPE_OPTIONS = enumOptions("itemTypes").map((t) => ({ key: t.value, label: t.label }));
+  const gstNeededFor = enumOptions("gstNeededFor");
+  const GST_REQUIRED = gstNeededFor.length ? gstNeededFor : GST_REQUIRED_FALLBACK;
+  // Payment terms from the server; one typed before the list (e.g. "90") is kept so the form never shows blank
+  const termsOptions = (current) => {
+    const list = enumOptions("paymentTerms");
+    return current && !list.some((t) => t.value === current) ? [{ value: current, label: `${current} (typed earlier)` }, ...list] : list;
+  };
   // The list's View popup also passes onSaved (to reload the list), together with the supplier's id: that is
   // viewing a supplier, not a quick add
   const isQuickAdd = typeof onSaved === "function" && !propId;
@@ -86,7 +96,8 @@ export default function SupplierUpdateForm({ id: propId, isReadOnly = false, onC
   const [captchaData, setCaptchaData] = useState(null);
   const [captchaInput, setCaptchaInput] = useState("");
   const [isVerifying, setIsVerifying] = useState(false);
-  const [isDetailsVisible, setIsDetailsVisible] = useState(id ? true : false);
+  // The server has no GST portal lookup: the details show at once, no captcha step (as the Client form)
+  const [isDetailsVisible, setIsDetailsVisible] = useState(true);
   const [isCaptchaLoading, setIsCaptchaLoading] = useState(false);
   const { isPincodeLoading, setManualFallback, handlePincodeChange } = usePincodeLookup();
   const [pincodeHelpMessage, setPincodeHelpMessage] = useState("");
@@ -382,6 +393,17 @@ export default function SupplierUpdateForm({ id: propId, isReadOnly = false, onC
     enabled: !!id,
   });
 
+  // The Concern Person and the Office / Factory Address are the primary contact's and the first addresses': read again
+  // after the Contacts or Addresses section changes them (unsaved edits of the other fields stay)
+  const LINKED = ["concernPersonName", "concernPersonPhoneNo", "concernPersonEmail", "address", "officeAddress", "factoryAddress"];
+  const refreshLinkedFields = () => supplierService.getById(id, { needsLoader: false }).then((res) => {
+    const data = res?.data;
+    if (!data) return;
+    const pick = (prev) => ({ ...prev, ...Object.fromEntries(LINKED.filter((k) => k in data).map((k) => [k, data[k] ?? ""])) });
+    setSupplier(pick);
+    setInitialSupplier((prev) => (prev ? pick(prev) : prev));
+  }).catch(() => {});
+
   useEffect(() => {
     if (!id && !supplier.supplierCode) {
       supplierService.getNextCode().then((res) => {
@@ -486,16 +508,9 @@ export default function SupplierUpdateForm({ id: propId, isReadOnly = false, onC
       newErrors.concernPersonPhoneNo = phoneIssue(supplier.concernPersonPhoneNo);
     }
 
-    // Payment terms: a number of days ("90", as the suppliers have them) or words of 3 to 50 characters ("Net 30")
-    const terms = text(supplier.paymentTerms);
-    if (!terms) {
+    // Payment terms: chosen from the server's list (a draft PO takes only those)
+    if (!text(supplier.paymentTerms)) {
       newErrors.paymentTerms = "Payment Terms is required.";
-    } else if (!/^\d{1,3}$/.test(terms) && terms.length < 3) {
-      newErrors.paymentTerms = "Give the days (e.g. 90) or the terms in words (e.g. Net 30).";
-    } else if (terms.length > 50) {
-      newErrors.paymentTerms = "Maximum 50 characters allowed.";
-    } else if (EMOJI.test(terms)) {
-      newErrors.paymentTerms = "Emojis are not allowed.";
     }
 
     // Email validation (required & valid format)
@@ -1151,18 +1166,39 @@ export default function SupplierUpdateForm({ id: propId, isReadOnly = false, onC
                   )}
                 </FormControl>
                 <FormControl isRequired isInvalid={errors.paymentTerms}>
-                  <CustomFormLabel>Payment Terms</CustomFormLabel>
-                  <CustomInput
-                    placeholder="Enter Payment Terms"
-                    value={supplier.paymentTerms}
-                    isReadOnly={isReadOnly}
+                  <CustomFormLabel>Payment Terms Template</CustomFormLabel>
+                  {/* The terms purchasing knows (the server's list); one typed earlier stays shown until changed */}
+                  <CustomSelect
+                    placeholder="Select Payment Terms Template"
+                    value={supplier.paymentTerms || ""}
+                    isDisabled={isReadOnly}
                     onChange={(e) => setField("paymentTerms", e.target.value)}
-                    maxLength={50}
                     style={{ height: "1.5rem", fontSize: "0.75rem" }}
-                  />
+                  >
+                    {termsOptions(supplier.paymentTerms).map((t) => <option key={t.value} value={t.value}>{t.label}</option>)}
+                  </CustomSelect>
+                  {/* Its schedule in words (Payment Terms Template) */}
+                  {enumOptions("paymentTerms").find((t) => t.value === supplier.paymentTerms)?.scheduleWords && (
+                    <Text fontSize="xs" color="gray.600" mt={0.5}>{enumOptions("paymentTerms").find((t) => t.value === supplier.paymentTerms).scheduleWords}</Text>
+                  )}
                   {errors.paymentTerms && (
                     <FormErrorMessage>{errors.paymentTerms}</FormErrorMessage>
                   )}
+                </FormControl>
+                {/* Its Default Price List (ERPNext's Supplier: a buying list its PO rates start from) */}
+                <FormControl>
+                  <CustomFormLabel>Default Price List</CustomFormLabel>
+                  <CustomSelect
+                    placeholder="None (the item group's, else the buying setting's)"
+                    aria-label="Default Price List"
+                    value={supplier.defaultPriceListId || ""}
+                    isDisabled={isReadOnly}
+                    onChange={(e) => setField("defaultPriceListId", e.target.value || "")}
+                    style={{ height: "1.5rem", fontSize: "0.75rem" }}
+                  >
+                    {supplier.defaultPriceListId && !buyingLists.some((l) => l._id === supplier.defaultPriceListId) && <option value={supplier.defaultPriceListId}>Disabled price list (kept)</option>}
+                    {buyingLists.map((l) => <option key={l._id} value={l._id}>{l.priceListName}</option>)}
+                  </CustomSelect>
                 </FormControl>
                 <FormControl isInvalid={errors.whatsappNumber}>
                   <CustomFormLabel>WhatsApp Number</CustomFormLabel>
@@ -1226,6 +1262,12 @@ export default function SupplierUpdateForm({ id: propId, isReadOnly = false, onC
                 )}
               </SimpleGrid>
             </SectionLayout>
+            {/* Its people and addresses (report 2026-12-01: ERPNext's Contact and Address); a saved supplier only */}
+            {id && !isQuickAdd && (
+              <>
+                <AddressContactsSection kind="supplier" partyId={id} canEdit={!isReadOnly} onChanged={refreshLinkedFields} />
+              </>
+            )}
             <ButtonsLayout>
               {!isReadOnly ? (
                 <>

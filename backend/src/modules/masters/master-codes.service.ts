@@ -4,6 +4,7 @@ import { z } from 'zod';
 import { DomainError } from '../../core/domain-error';
 import { SettingsService } from '../../core/settings/settings.service';
 import { Ctx } from '../../db/db.service';
+import { formatNumber } from '../../core/numbering/pattern';
 import { checkCodePattern, renderCode, sameNumberRegex } from './domain/code-patterns';
 
 /**
@@ -14,9 +15,13 @@ import { checkCodePattern, renderCode, sameNumberRegex } from './domain/code-pat
  */
 type Taken = (code: string, sameNumber: string) => Promise<boolean>;
 
+/** One kind of master code as the Number Series screen shows it */
+export interface MasterCodeKind { kind: string; label: string; pattern: string; defaultPattern: string; own: boolean; parts: readonly string[]; next: string }
+
 @Injectable()
 export class MasterCodesService {
   private readonly parts = new Map<string, readonly string[]>();
+  private readonly kinds = new Map<string, { label: string; defaultPattern: string; schema: z.ZodType<string> }>();
 
   constructor(private readonly settings: SettingsService) {}
 
@@ -29,6 +34,37 @@ export class MasterCodesService {
     }, `must have exactly one running number {#…} and no date parts${extra}`);
     this.settings.define({ key: `code_pattern.${kind}`, label: `${label} code pattern`, schema, default: defaultPattern, scopes: ['tenant'] });
     this.parts.set(kind, parts);
+    this.kinds.set(kind, { label, defaultPattern, schema });
+  }
+
+  private kindOf(kind: string) {
+    const k = this.kinds.get(kind);
+    if (!k) throw new DomainError(`No master code ${kind}`, 404);
+    return k;
+  }
+
+  /**
+   * The code the next record of this kind gets with this pattern (none: the one in force), by the counter alone (a
+   * code given by hand is skipped on save); a part such as {CAT} stays shown as the part. A pattern it refuses: 422
+   */
+  async preview(ctx: Ctx, kind: string, pattern?: string): Promise<string> {
+    const k = this.kindOf(kind);
+    const tried = pattern === undefined ? (await this.settings.get<string>(ctx, `code_pattern.${kind}`)).value : pattern;
+    const parsed = k.schema.safeParse(tried);
+    if (!parsed.success) throw new DomainError(`${k.label} code pattern: ${parsed.error.issues.map((i) => i.message).join('; ')}`, 422);
+    const res = await ctx.tx.execute<{ value: string }>(sql`select next_value as value from master_code_counters where kind = ${kind}`);
+    const value = res.rows.length ? Number(res.rows[0].value) : 1;
+    return formatNumber(parsed.data, value, { year: 2000, month: 1 }, 4);
+  }
+
+  /** Every kind with its pattern in force, its default, whether the factory set its own, and the next code */
+  async list(ctx: Ctx): Promise<MasterCodeKind[]> {
+    const out: MasterCodeKind[] = [];
+    for (const [kind, k] of this.kinds) {
+      const got = await this.settings.get<string>(ctx, `code_pattern.${kind}`);
+      out.push({ kind, label: k.label, pattern: got.value, defaultPattern: k.defaultPattern, own: got.from !== 'default', parts: this.parts.get(kind) ?? [], next: await this.preview(ctx, kind) });
+    }
+    return out;
   }
 
   /**

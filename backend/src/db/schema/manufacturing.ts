@@ -3,19 +3,16 @@ import { boolean, check, date, foreignKey, index, integer, jsonb, numeric, pgTab
 import { tenants, users } from './core';
 import { documents } from './documents';
 import { items, suppliers } from './masters';
-import { plants } from './org';
+import { plants, storageLocations } from './org';
 import { jobCards } from './production';
-import { floorPeople, machines, reasons, shifts } from './production-masters';
-import { salesOrderBookings } from './sales';
+import { floorPeople, machineTypes, machines, operationFk, operationTypes, reasons, shifts } from './production-masters';
+import { ordersReceived, salesOrderBookings } from './sales';
+import { materialDocuments } from './stock';
+import { materialRequisitions, mrLines } from './stock-requisitions';
 
 /** One line of a Submit to Production's check, frozen as it stood */
 export interface SubmitCheckItem { key: string; label: string; state: 'ok' | 'warn' | 'block'; detail: string }
 
-/**
- * A Job Card submitted to production (backend/docs/manufacturing-erp-flow.md F2; ERPNext: the Work Order's submit): the
- * check as it stood, the reason a warning was accepted with, and its taking back to open (nothing sent to the job yet).
- * Submitted again: a new row, the history stays
- */
 /** What a job was planned to cost, frozen at its submit (manufacturing F10; ERPNext: the Work Order's planned cost) */
 export interface PlannedCost {
   at: string;
@@ -25,6 +22,11 @@ export interface PlannedCost {
   material: number; operating: number; total: number; perPiece: number;
 }
 
+/**
+ * A Job Card submitted to production (backend/docs/manufacturing-erp-flow.md F2; ERPNext: the Work Order's submit): the
+ * check as it stood, the reason a warning was accepted with, and its taking back to open (nothing sent to the job yet).
+ * Submitted again: a new row, the history stays
+ */
 export const jobCardSubmissions = pgTable('job_card_submissions', {
   id: uuid('id').primaryKey().defaultRandom(),
   tenantId: uuid('tenant_id').notNull().references(() => tenants.id),
@@ -91,6 +93,8 @@ export const operationCards = pgTable('operation_cards', {
   // is a step of the chain: each takes only its own planned quantity and feeds no step
   kind: text('kind').notNull().default('step'),
   correctsId: uuid('corrects_id'),
+  // ERPNext Job Card › For Operation (0240): a corrective card's, the corrected step's process or one of its sub operations
+  forOperation: text('for_operation'),
   reworkOf: jsonb('rework_of').$type<ReworkOf>(),
   note: text('note'),
   // F12 (ERPNext: capacity planning): booked on its machine from-to (none: not booked), by whom and when
@@ -98,6 +102,10 @@ export const operationCards = pgTable('operation_cards', {
   plannedEnd: timestamp('planned_end', { withTimezone: true }),
   bookedBy: uuid('booked_by'),
   bookedAt: timestamp('booked_at', { withTimezone: true }),
+  // 0235 (ERPNext: Job Card › Workstation Type): the free machine of the type that finishes it first is booked; why a
+  // step is not booked (no free slot within the planning days, no workstation, no minutes), none once booked
+  machineTypeId: uuid('machine_type_id'),
+  bookingNote: text('booking_note'),
   // Production Planning's choices, frozen (owner 2026-11-19): the operator planned for it and the tools picked
   plannedOperatorId: uuid('planned_operator_id'),
   toolIds: uuid('tool_ids').array().notNull().default(sql`'{}'::uuid[]`),
@@ -122,6 +130,61 @@ export const operationCards = pgTable('operation_cards', {
   foreignKey({ name: 'operation_cards_machine_fk', columns: [t.tenantId, t.machineId], foreignColumns: [machines.tenantId, machines.id] }),
   foreignKey({ name: 'operation_cards_supplier_fk', columns: [t.tenantId, t.supplierId], foreignColumns: [suppliers.tenantId, suppliers.id] }),
   foreignKey({ name: 'operation_cards_planned_operator_fk', columns: [t.tenantId, t.plannedOperatorId], foreignColumns: [floorPeople.tenantId, floorPeople.id] }),
+  foreignKey({ name: 'operation_cards_corrects_fk', columns: [t.tenantId, t.correctsId], foreignColumns: [t.tenantId, t.id] }),
+  foreignKey({ name: 'operation_cards_machine_type_fk', columns: [t.tenantId, t.machineTypeId], foreignColumns: [machineTypes.tenantId, machineTypes.id] }),
+  index('operation_cards_machine_type_id_fk_idx').on(t.tenantId, t.machineTypeId),
+  index('operation_cards_operation_fk_idx').on(t.tenantId, t.operation),
+  operationFk('operation_cards_operation_fk', t),
+  foreignKey({ name: 'operation_cards_for_operation_fk', columns: [t.tenantId, t.forOperation], foreignColumns: [operationTypes.tenantId, operationTypes.code] }),
+  index('operation_cards_for_operation_fk_idx').on(t.tenantId, t.forOperation),
+  check('operation_cards_for_operation_corrective', sql`${t.forOperation} is null or ${t.kind} = 'corrective'`),
+]);
+
+/**
+ * An Operation Card's Sub Operations (0239; ERPNext: Job Card › Sub Operations): its process's sub operations as they
+ * were when the card was made (a trigger copies them), in order. Their status, time and quantity come from its entries
+ */
+export const operationCardSubOperations = pgTable('operation_card_sub_operations', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  tenantId: uuid('tenant_id').notNull().references(() => tenants.id),
+  cardId: uuid('card_id').notNull(),
+  lineNo: integer('line_no').notNull(),
+  subOperation: text('sub_operation').notNull(),
+  timeInMins: numeric('time_in_mins', { precision: 10, scale: 2 }).notNull().default('0'),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+}, (t) => [
+  unique('operation_card_sub_operations_tenant_id').on(t.tenantId, t.id),
+  check('operation_card_sub_operations_line_no_positive', sql`${t.lineNo} > 0`),
+  uniqueIndex('operation_card_sub_operations_once').on(t.cardId, t.subOperation),
+  uniqueIndex('operation_card_sub_operations_line_no').on(t.cardId, t.lineNo),
+  index('operation_card_sub_operations_card_id_fk_idx').on(t.tenantId, t.cardId),
+  index('operation_card_sub_operations_sub_operation_fk_idx').on(t.tenantId, t.subOperation),
+  foreignKey({ name: 'operation_card_sub_operations_card_fk', columns: [t.tenantId, t.cardId], foreignColumns: [operationCards.tenantId, operationCards.id] }).onDelete('cascade'),
+  foreignKey({ name: 'operation_card_sub_operations_sub_operation_fk', columns: [t.tenantId, t.subOperation], foreignColumns: [operationTypes.tenantId, operationTypes.code] }),
+]);
+
+/**
+ * An Operation Card's Scheduled Time (0235; ERPNext: Job Card Scheduled Time): one row per working slot its booking
+ * takes (a break or a night between two slots is not in it), written by the booking and gone with it. The card's planned
+ * start and end are the first slot's start and the last slot's end
+ */
+export const operationCardScheduledTimes = pgTable('operation_card_scheduled_times', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  tenantId: uuid('tenant_id').notNull().references(() => tenants.id),
+  opcId: uuid('opc_id').notNull(),
+  lineNo: integer('line_no').notNull(),
+  fromTime: timestamp('from_time', { withTimezone: true }).notNull(),
+  toTime: timestamp('to_time', { withTimezone: true }).notNull(),
+  timeInMins: numeric('time_in_mins', { precision: 10, scale: 2 }).notNull(),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+}, (t) => [
+  unique('operation_card_scheduled_times_tenant_id').on(t.tenantId, t.id),
+  uniqueIndex('operation_card_scheduled_times_line_no').on(t.opcId, t.lineNo),
+  index('operation_card_scheduled_times_opc_id_fk_idx').on(t.tenantId, t.opcId),
+  index('operation_card_scheduled_times_from').on(t.tenantId, t.fromTime),
+  check('operation_card_scheduled_times_line_no_positive', sql`${t.lineNo} > 0`),
+  check('operation_card_scheduled_times_times', sql`${t.toTime} > ${t.fromTime} and ${t.timeInMins} > 0`),
+  foreignKey({ name: 'operation_card_scheduled_times_opc_fk', columns: [t.tenantId, t.opcId], foreignColumns: [operationCards.tenantId, operationCards.id] }).onDelete('cascade'),
 ]);
 
 /**
@@ -142,6 +205,15 @@ export const operationCardRows = pgTable('operation_card_rows', {
   crewIds: uuid('crew_ids').array().notNull().default(sql`'{}'::uuid[]`),
   makeReadyMinutes: numeric('make_ready_minutes', { precision: 10, scale: 2 }),
   runningMinutes: numeric('running_minutes', { precision: 10, scale: 2 }),
+  /** ERPNext: Job Card Time Log › From Time and To Time (0237): when it ran, both or neither */
+  fromTime: timestamp('from_time', { withTimezone: true }),
+  toTime: timestamp('to_time', { withTimezone: true }),
+  /**
+   * ERPNext: Job Card Time Log › Operation and Completed Qty (0239): the sub operation an entry is for and what it
+   * completed. Only the last sub operation's completed quantity is the card's good (an earlier one's good stays 0)
+   */
+  subOperation: text('sub_operation'),
+  completedQty: numeric('completed_qty', { precision: 14, scale: 3 }),
   good: numeric('good', { precision: 14, scale: 3 }).notNull().default('0'),
   waste: numeric('waste', { precision: 14, scale: 3 }).notNull().default('0'),
   final: boolean('final').notNull().default(false),
@@ -165,6 +237,11 @@ export const operationCardRows = pgTable('operation_card_rows', {
   foreignKey({ name: 'operation_card_rows_shift_fk', columns: [t.tenantId, t.shiftId], foreignColumns: [shifts.tenantId, shifts.id] }),
   foreignKey({ name: 'operation_card_rows_operator_fk', columns: [t.tenantId, t.operatorId], foreignColumns: [floorPeople.tenantId, floorPeople.id] }),
   foreignKey({ name: 'operation_card_rows_by_fk', columns: [t.tenantId, t.createdBy], foreignColumns: [users.tenantId, users.id] }),
+  foreignKey({ name: 'operation_card_rows_not_accounted_reason_fk', columns: [t.tenantId, t.notAccountedReasonId], foreignColumns: [reasons.tenantId, reasons.id] }),
+  foreignKey({ name: 'operation_card_rows_over_waste_reason_fk', columns: [t.tenantId, t.overWasteReasonId], foreignColumns: [reasons.tenantId, reasons.id] }),
+  foreignKey({ name: 'operation_card_rows_sub_operation_fk', columns: [t.tenantId, t.subOperation], foreignColumns: [operationTypes.tenantId, operationTypes.code] }),
+  index('operation_card_rows_sub_operation_fk_idx').on(t.tenantId, t.subOperation),
+  check('operation_card_rows_sub_operation_qty', sql`(${t.subOperation} is null) = (${t.completedQty} is null) and (${t.completedQty} is null or ${t.completedQty} >= 0)`),
 ]);
 
 /** The waste of an entry by reason: make-ready or running, how much */
@@ -172,6 +249,8 @@ export const operationCardRowWaste = pgTable('operation_card_row_waste', {
   id: uuid('id').primaryKey().defaultRandom(),
   tenantId: uuid('tenant_id').notNull().references(() => tenants.id),
   rowId: uuid('row_id').notNull(),
+  // Its order within the entry (0205): numbered by the database (next_line_no) when not given
+  lineNo: integer('line_no').notNull().$defaultFn(() => sql`null`),
   phase: text('phase').notNull(),
   reasonId: uuid('reason_id').notNull(),
   quantity: numeric('quantity', { precision: 14, scale: 3 }).notNull(),
@@ -191,6 +270,8 @@ export const operationCardRowMaterials = pgTable('operation_card_row_materials',
   id: uuid('id').primaryKey().defaultRandom(),
   tenantId: uuid('tenant_id').notNull().references(() => tenants.id),
   rowId: uuid('row_id').notNull(),
+  // Its order within the entry (0205): numbered by the database (next_line_no) when not given
+  lineNo: integer('line_no').notNull().$defaultFn(() => sql`null`),
   mrId: uuid('mr_id').notNull(),
   mrLineId: uuid('mr_line_id').notNull(),
   itemId: uuid('item_id').notNull(),
@@ -202,6 +283,9 @@ export const operationCardRowMaterials = pgTable('operation_card_row_materials',
   check('operation_card_row_materials_quantity', sql`${t.quantity} > 0`),
   foreignKey({ name: 'operation_card_row_materials_row_fk', columns: [t.tenantId, t.rowId], foreignColumns: [operationCardRows.tenantId, operationCardRows.id] }),
   foreignKey({ name: 'operation_card_row_materials_doc_fk', columns: [t.tenantId, t.materialDocId], foreignColumns: [documents.tenantId, documents.id] }),
+  foreignKey({ name: 'operation_card_row_materials_mr_fk', columns: [t.tenantId, t.mrId], foreignColumns: [materialRequisitions.tenantId, materialRequisitions.id] }),
+  foreignKey({ name: 'operation_card_row_materials_mr_line_fk', columns: [t.tenantId, t.mrLineId], foreignColumns: [mrLines.tenantId, mrLines.id] }),
+  foreignKey({ name: 'operation_card_row_materials_item_fk', columns: [t.tenantId, t.itemId], foreignColumns: [items.tenantId, items.id] }),
 ]);
 
 /**
@@ -216,6 +300,8 @@ export const productionReceipts = pgTable('production_receipts', {
   companyId: uuid('company_id').notNull(),
   plantId: uuid('plant_id').notNull(),
   cardId: uuid('card_id').notNull(),
+  // ERPNext's Stock Entry Type, of purpose Manufacture (0233: never empty in the database, its trigger gives the standard type)
+  stockEntryTypeId: uuid('stock_entry_type_id'),
   receiptDate: date('receipt_date').notNull(),
   // The job's last receipt: nothing more is made (what is left in its work in process goes back with Return)
   final: boolean('final').notNull().default(false),
@@ -251,6 +337,7 @@ export const productionReceipts = pgTable('production_receipts', {
   foreignKey({ name: 'production_receipts_doc_fk', columns: [t.tenantId, t.id], foreignColumns: [documents.tenantId, documents.id] }),
   foreignKey({ name: 'production_receipts_card_fk', columns: [t.tenantId, t.cardId], foreignColumns: [jobCards.tenantId, jobCards.id] }),
   foreignKey({ name: 'production_receipts_plant_fk', columns: [t.tenantId, t.plantId], foreignColumns: [plants.tenantId, plants.id] }),
+  foreignKey({ name: 'production_receipts_rework_card_fk', columns: [t.tenantId, t.reworkCardId], foreignColumns: [operationCards.tenantId, operationCards.id] }),
 ]);
 
 /** A product the receipt took in: its order, its finished goods item, how many pieces, at what value */
@@ -270,14 +357,17 @@ export const productionReceiptLines = pgTable('production_receipt_lines', {
   index('production_receipt_lines_order').on(t.tenantId, t.orderId),
   check('production_receipt_lines_quantity', sql`${t.quantity} > 0 and ${t.value} >= 0`),
   foreignKey({ name: 'production_receipt_lines_receipt_fk', columns: [t.tenantId, t.receiptId], foreignColumns: [productionReceipts.tenantId, productionReceipts.id] }),
+  foreignKey({ name: 'production_receipt_lines_sob_fk', columns: [t.tenantId, t.sobId], foreignColumns: [salesOrderBookings.tenantId, salesOrderBookings.id] }),
+  foreignKey({ name: 'production_receipt_lines_order_fk', columns: [t.tenantId, t.orderId], foreignColumns: [ordersReceived.tenantId, ordersReceived.id] }),
+  foreignKey({ name: 'production_receipt_lines_item_fk', columns: [t.tenantId, t.itemId], foreignColumns: [items.tenantId, items.id] }),
 ]);
 
-/** One check of a finished goods inspection, as it stood */
 /** A QC parameter (backend modules/manufacturing/domain/qc-readings.ts): numeric within min and max, or a text */
 export interface QcParameter { parameter: string; numeric: boolean; min?: number | null; max?: number | null; expected?: string | null; unit?: string | null; whenOperations?: string[] }
 export type QcResult = 'pass' | 'fail' | 'na';
 /** A parameter's readings and its result as judged */
 export interface QcReading extends QcParameter { readings?: (number | null)[] | null; value?: string | null; manual?: boolean; result: QcResult; note?: string | null }
+/** One check of a finished goods inspection, as it stood */
 export interface FgCheckItem { parameter: string; result: 'pass' | 'fail' | 'na'; note?: string | null }
 
 /**
@@ -304,6 +394,7 @@ export const fgQualityChecks = pgTable('fg_quality_checks', {
 }, (t) => [
   unique('fg_quality_checks_tenant_id').on(t.tenantId, t.id),
   index('fg_quality_checks_receipt').on(t.tenantId, t.receiptId),
+  index('fg_quality_checks_card').on(t.tenantId, t.cardId),
   foreignKey({ name: 'fg_quality_checks_doc_fk', columns: [t.tenantId, t.id], foreignColumns: [documents.tenantId, documents.id] }),
   foreignKey({ name: 'fg_quality_checks_receipt_fk', columns: [t.tenantId, t.receiptId], foreignColumns: [productionReceipts.tenantId, productionReceipts.id] }),
   foreignKey({ name: 'fg_quality_checks_card_fk', columns: [t.tenantId, t.cardId], foreignColumns: [jobCards.tenantId, jobCards.id] }),
@@ -331,6 +422,9 @@ export const fgQualityCheckLines = pgTable('fg_quality_check_lines', {
   check('fg_quality_check_lines_split', sql`${t.accepted} >= 0 and ${t.rejected} >= 0 and ${t.accepted} + ${t.rejected} = ${t.quantity}`),
   foreignKey({ name: 'fg_quality_check_lines_check_fk', columns: [t.tenantId, t.checkId], foreignColumns: [fgQualityChecks.tenantId, fgQualityChecks.id] }),
   foreignKey({ name: 'fg_quality_check_lines_reason_fk', columns: [t.tenantId, t.rejectReasonId], foreignColumns: [reasons.tenantId, reasons.id] }),
+  foreignKey({ name: 'fg_quality_check_lines_order_fk', columns: [t.tenantId, t.orderId], foreignColumns: [ordersReceived.tenantId, ordersReceived.id] }),
+  foreignKey({ name: 'fg_quality_check_lines_item_fk', columns: [t.tenantId, t.itemId], foreignColumns: [items.tenantId, items.id] }),
+  foreignKey({ name: 'fg_quality_check_lines_check_list_fk', columns: [t.tenantId, t.checkListId], foreignColumns: [qcCheckLists.tenantId, qcCheckLists.id] }),
 ]);
 
 /** A closed job's figures as they stood when it closed (backend/docs/manufacturing-erp-flow.md F8) */
@@ -442,20 +536,7 @@ export const jobProductStops = pgTable('job_product_stops', {
   foreignKey({ name: 'job_product_stops_card_fk', columns: [t.tenantId, t.cardId], foreignColumns: [jobCards.tenantId, jobCards.id] }),
 ]);
 
-/** A plant's holiday (F12; ERPNext: the Holiday List): its machines work no shift that day */
-export const plantHolidays = pgTable('plant_holidays', {
-  id: uuid('id').primaryKey().defaultRandom(),
-  tenantId: uuid('tenant_id').notNull().references(() => tenants.id),
-  plantId: uuid('plant_id').notNull(),
-  day: date('day').notNull(),
-  name: text('name').notNull(),
-  createdBy: uuid('created_by'),
-  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
-}, (t) => [
-  unique('plant_holidays_tenant_id').on(t.tenantId, t.id),
-  uniqueIndex('plant_holidays_day').on(t.tenantId, t.plantId, t.day),
-  foreignKey({ name: 'plant_holidays_plant_fk', columns: [t.tenantId, t.plantId], foreignColumns: [plants.tenantId, plants.id] }),
-]);
+// A plant's holidays (F12) are a Holiday List now (src/db/schema/holiday-lists.ts, migration 0234: plant_holidays moved there)
 
 /** A machine's own working hours (ERPNext: the Workstation's working hours): none, it works its plant's shifts */
 export const machineWorkingHours = pgTable('machine_working_hours', {
@@ -464,6 +545,8 @@ export const machineWorkingHours = pgTable('machine_working_hours', {
   machineId: uuid('machine_id').notNull(),
   startsAt: time('starts_at').notNull(),
   endsAt: time('ends_at').notNull(),
+  /** ERPNext: Workstation Working Hour › Enabled (off: kept, not used) */
+  enabled: boolean('enabled').notNull().default(true),
   createdBy: uuid('created_by'),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
 }, (t) => [
@@ -515,6 +598,8 @@ export const jobWorkChallans = pgTable('job_work_challans', {
   cardId: uuid('card_id').notNull(),
   opcId: uuid('opc_id').notNull(),
   supplierId: uuid('supplier_id').notNull(),
+  // ERPNext's Stock Entry Type, of purpose Send to Subcontractor (0233: never empty in the database, its trigger gives the standard type)
+  stockEntryTypeId: uuid('stock_entry_type_id'),
   challanDate: date('challan_date').notNull(),
   dueBack: date('due_back').notNull(),
   vehicleNo: text('vehicle_no'),
@@ -528,10 +613,14 @@ export const jobWorkChallans = pgTable('job_work_challans', {
   parentId: uuid('parent_id'),
   // A draft moves nothing; its Submit sends the goods
   submittedAt: timestamp('submitted_at', { withTimezone: true }),
+  // The Subcontracting Order it was made from (ERPNext: Send to Subcontractor against the order); none: made before 0273
+  // (its foreign key is the migration's: the orders are declared below)
+  subcontractingOrderId: uuid('subcontracting_order_id'),
   createdBy: uuid('created_by'),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
 }, (t) => [
   unique('job_work_challans_tenant_id').on(t.tenantId, t.id),
+  index('job_work_challans_subcontracting_order_id_fk_idx').on(t.tenantId, t.subcontractingOrderId),
   check('job_work_challans_kind', sql`${t.kind} in ('send', 'rework')`),
   check('job_work_challans_pieces', sql`${t.pieces} is null or ${t.pieces} > 0`),
   check('job_work_challans_rate', sql`${t.rate} is null or ${t.rate} >= 0`),
@@ -566,6 +655,8 @@ export const jobWorkChallanLines = pgTable('job_work_challan_lines', {
   check('job_work_challan_lines_quantity', sql`${t.quantity} > 0`),
   foreignKey({ name: 'job_work_challan_lines_challan_fk', columns: [t.tenantId, t.challanId], foreignColumns: [jobWorkChallans.tenantId, jobWorkChallans.id] }).onDelete('cascade'),
   foreignKey({ name: 'job_work_challan_lines_item_fk', columns: [t.tenantId, t.itemId], foreignColumns: [items.tenantId, items.id] }),
+  foreignKey({ name: 'job_work_challan_lines_mr_line_fk', columns: [t.tenantId, t.mrLineId], foreignColumns: [mrLines.tenantId, mrLines.id] }),
+  foreignKey({ name: 'job_work_challan_lines_location_fk', columns: [t.tenantId, t.storeLocationId], foreignColumns: [storageLocations.tenantId, storageLocations.id] }),
 ]);
 
 /**
@@ -604,6 +695,7 @@ export const jobWorkInwards = pgTable('job_work_inwards', {
 }, (t) => [
   unique('job_work_inwards_tenant_id').on(t.tenantId, t.id),
   uniqueIndex('job_work_inwards_no').on(t.tenantId, t.challanId, t.inwardNo),
+  check('job_work_inwards_qc', sql`${t.qcStatus} in ('pending', 'accepted', 'rejected', 'partly') and (${t.rejectedAs} is null or ${t.rejectedAs} in ('rework', 'waste'))`),
   foreignKey({ name: 'job_work_inwards_challan_fk', columns: [t.tenantId, t.challanId], foreignColumns: [jobWorkChallans.tenantId, jobWorkChallans.id] }),
   foreignKey({ name: 'job_work_inwards_row_fk', columns: [t.tenantId, t.rowId], foreignColumns: [operationCardRows.tenantId, operationCardRows.id] }),
 ]);
@@ -627,6 +719,152 @@ export const jobWorkBills = pgTable('job_work_bills', {
   uniqueIndex('job_work_bills_no').on(t.tenantId, t.challanId, sql`lower(${t.billNo})`).where(sql`${t.cancelledAt} is null`),
   check('job_work_bills_amounts', sql`${t.amount} > 0 and ${t.taxAmount} >= 0`),
   foreignKey({ name: 'job_work_bills_challan_fk', columns: [t.tenantId, t.challanId], foreignColumns: [jobWorkChallans.tenantId, jobWorkChallans.id] }),
+]);
+
+/** A draft Production Receipt (owner 2026-12-02; ERPNext: Finish makes a draft Manufacture entry): nothing moves until its Submit */
+export interface ReceiptDraftLine { sobId: string; orderId: string; quantity: number }
+export const productionReceiptDrafts = pgTable('production_receipt_drafts', {
+  id: uuid('id').primaryKey(),
+  tenantId: uuid('tenant_id').notNull().references(() => tenants.id),
+  companyId: uuid('company_id').notNull(),
+  plantId: uuid('plant_id').notNull(),
+  cardId: uuid('card_id').notNull(),
+  receiptDate: date('receipt_date').notNull(),
+  final: boolean('final').notNull().default(false),
+  lines: jsonb('lines').$type<ReceiptDraftLine[]>().notNull().default([]),
+  // Scrap weighed (none: the estimate at Submit)
+  scrapKg: numeric('scrap_kg', { precision: 14, scale: 3 }),
+  note: text('note'),
+  // Drafted by itself when the job's production finished
+  auto: boolean('auto').notNull().default(false),
+  // Submitted or cancelled: a job has one open draft at most
+  closedAt: timestamp('closed_at', { withTimezone: true }),
+  createdBy: uuid('created_by'),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+}, (t) => [
+  unique('production_receipt_drafts_tenant_id').on(t.tenantId, t.id),
+  index('production_receipt_drafts_company_id_fk_idx').on(t.tenantId, t.companyId),
+  index('production_receipt_drafts_plant_id_fk_idx').on(t.tenantId, t.plantId),
+  index('production_receipt_drafts_card_id_fk_idx').on(t.tenantId, t.cardId),
+  uniqueIndex('production_receipt_drafts_one_open').on(t.cardId).where(sql`${t.closedAt} is null`),
+  check('production_receipt_drafts_scrap', sql`${t.scrapKg} is null or ${t.scrapKg} >= 0`),
+  check('production_receipt_drafts_note', sql`${t.note} is null or length(${t.note}) <= 1000`),
+  foreignKey({ name: 'production_receipt_drafts_doc_fk', columns: [t.tenantId, t.id], foreignColumns: [documents.tenantId, documents.id] }),
+  foreignKey({ name: 'production_receipt_drafts_card_fk', columns: [t.tenantId, t.cardId], foreignColumns: [jobCards.tenantId, jobCards.id] }),
+]);
+
+/**
+ * A Subcontracting Order (doc type SCO; ERPNext: Subcontracting Order, owner 2026-12-02, no BOM): an outside step's order
+ * to its job worker for the step's service (its process) on a quantity of the step's pieces at a rate; Required By.
+ * Draft → Open → Partial Material Transferred → Material Transferred → Partially Received → Completed; Closed; Cancelled
+ */
+export const subcontractingOrders = pgTable('subcontracting_orders', {
+  id: uuid('id').primaryKey(),
+  tenantId: uuid('tenant_id').notNull().references(() => tenants.id),
+  companyId: uuid('company_id').notNull(),
+  plantId: uuid('plant_id').notNull(),
+  opcId: uuid('opc_id').notNull(),
+  cardId: uuid('card_id').notNull(),
+  supplierId: uuid('supplier_id').notNull(),
+  transactionDate: date('transaction_date').notNull(),
+  // Required By
+  scheduleDate: date('schedule_date').notNull(),
+  // The step's pieces (its input unit) the job worker does
+  qty: numeric('qty', { precision: 18, scale: 3 }).notNull(),
+  // The service's rate a piece (Amount = Qty × Rate); the bill is the accounts software's
+  rate: numeric('rate', { precision: 14, scale: 4 }).notNull().default('0'),
+  note: text('note'),
+  submittedAt: timestamp('submitted_at', { withTimezone: true }),
+  closedAt: timestamp('closed_at', { withTimezone: true }),
+  cancelledAt: timestamp('cancelled_at', { withTimezone: true }),
+  cancelReason: text('cancel_reason'),
+  createdBy: uuid('created_by'),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+}, (t) => [
+  unique('subcontracting_orders_tenant_id').on(t.tenantId, t.id),
+  index('subcontracting_orders_company_id_fk_idx').on(t.tenantId, t.companyId),
+  index('subcontracting_orders_plant_id_fk_idx').on(t.tenantId, t.plantId),
+  index('subcontracting_orders_opc_id_fk_idx').on(t.tenantId, t.opcId),
+  index('subcontracting_orders_card_id_fk_idx').on(t.tenantId, t.cardId),
+  index('subcontracting_orders_supplier_id_fk_idx').on(t.tenantId, t.supplierId),
+  check('subcontracting_orders_qty', sql`${t.qty} > 0`),
+  check('subcontracting_orders_rate', sql`${t.rate} >= 0`),
+  check('subcontracting_orders_dates', sql`${t.scheduleDate} >= ${t.transactionDate}`),
+  check('subcontracting_orders_note', sql`${t.note} is null or length(${t.note}) <= 1000`),
+  foreignKey({ name: 'subcontracting_orders_doc_fk', columns: [t.tenantId, t.id], foreignColumns: [documents.tenantId, documents.id] }),
+  foreignKey({ name: 'subcontracting_orders_opc_fk', columns: [t.tenantId, t.opcId], foreignColumns: [operationCards.tenantId, operationCards.id] }),
+  foreignKey({ name: 'subcontracting_orders_card_fk', columns: [t.tenantId, t.cardId], foreignColumns: [jobCards.tenantId, jobCards.id] }),
+  foreignKey({ name: 'subcontracting_orders_supplier_fk', columns: [t.tenantId, t.supplierId], foreignColumns: [suppliers.tenantId, suppliers.id] }),
+]);
+
+/**
+ * A Subcontracting Receipt (doc type SCR; ERPNext: Subcontracting Receipt): what came back against an order. A draft
+ * moves nothing; its Submit records each challan's inward and QC (Accepted / Rejected Qty). Completed; Cancelled
+ */
+export const subcontractingReceipts = pgTable('subcontracting_receipts', {
+  id: uuid('id').primaryKey(),
+  tenantId: uuid('tenant_id').notNull().references(() => tenants.id),
+  companyId: uuid('company_id').notNull(),
+  plantId: uuid('plant_id').notNull(),
+  scoId: uuid('sco_id').notNull(),
+  supplierId: uuid('supplier_id').notNull(),
+  postingDate: date('posting_date').notNull(),
+  // The job worker's own challan or delivery note number
+  supplierDocNo: text('supplier_doc_no'),
+  vehicleNo: text('vehicle_no'),
+  remarks: text('remarks'),
+  // The step's last: it is complete with it (what is not accounted for is its waste)
+  isFinal: boolean('is_final').notNull().default(false),
+  submittedAt: timestamp('submitted_at', { withTimezone: true }),
+  cancelledAt: timestamp('cancelled_at', { withTimezone: true }),
+  cancelReason: text('cancel_reason'),
+  createdBy: uuid('created_by'),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+}, (t) => [
+  unique('subcontracting_receipts_tenant_id').on(t.tenantId, t.id),
+  index('subcontracting_receipts_company_id_fk_idx').on(t.tenantId, t.companyId),
+  index('subcontracting_receipts_plant_id_fk_idx').on(t.tenantId, t.plantId),
+  index('subcontracting_receipts_sco_id_fk_idx').on(t.tenantId, t.scoId),
+  index('subcontracting_receipts_supplier_id_fk_idx').on(t.tenantId, t.supplierId),
+  check('subcontracting_receipts_remarks', sql`${t.remarks} is null or length(${t.remarks}) <= 1000`),
+  foreignKey({ name: 'subcontracting_receipts_doc_fk', columns: [t.tenantId, t.id], foreignColumns: [documents.tenantId, documents.id] }),
+  foreignKey({ name: 'subcontracting_receipts_sco_fk', columns: [t.tenantId, t.scoId], foreignColumns: [subcontractingOrders.tenantId, subcontractingOrders.id] }),
+  foreignKey({ name: 'subcontracting_receipts_supplier_fk', columns: [t.tenantId, t.supplierId], foreignColumns: [suppliers.tenantId, suppliers.id] }),
+]);
+
+/** A receipt's row: one challan's Received, Accepted and Rejected Qty, what the rejected are and why, the consumed lines */
+export const subcontractingReceiptItems = pgTable('subcontracting_receipt_items', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  tenantId: uuid('tenant_id').notNull().references(() => tenants.id),
+  receiptId: uuid('receipt_id').notNull(),
+  lineNo: integer('line_no').notNull().$defaultFn(() => sql`null`),
+  challanId: uuid('challan_id').notNull(),
+  receivedQty: numeric('received_qty', { precision: 18, scale: 3 }).notNull(),
+  acceptedQty: numeric('accepted_qty', { precision: 18, scale: 3 }).notNull().default('0'),
+  rejectedQty: numeric('rejected_qty', { precision: 18, scale: 3 }).notNull().default('0'),
+  rejectedAs: text('rejected_as').$type<'rework' | 'waste'>(),
+  rejectionReason: text('rejection_reason'),
+  wasteReasonId: uuid('waste_reason_id'),
+  // Consumed: per challan line what came back and what was used up there (none: in the share of the pieces back)
+  lines: jsonb('lines').$type<JobWorkInwardLine[]>(),
+  // The challan's inward its Submit recorded
+  inwardNo: integer('inward_no'),
+}, (t) => [
+  unique('subcontracting_receipt_items_tenant_id').on(t.tenantId, t.id),
+  index('subcontracting_receipt_items_receipt_id_fk_idx').on(t.tenantId, t.receiptId),
+  index('subcontracting_receipt_items_challan_id_fk_idx').on(t.tenantId, t.challanId),
+  index('subcontracting_receipt_items_waste_reason_id_fk_idx').on(t.tenantId, t.wasteReasonId),
+  uniqueIndex('subcontracting_receipt_items_line_no').on(t.receiptId, t.lineNo),
+  uniqueIndex('subcontracting_receipt_items_once').on(t.receiptId, t.challanId),
+  check('subcontracting_receipt_items_line_no_positive', sql`${t.lineNo} > 0`),
+  check('subcontracting_receipt_items_qty', sql`${t.receivedQty} > 0 and ${t.acceptedQty} >= 0 and ${t.rejectedQty} >= 0`),
+  check('subcontracting_receipt_items_rejected_as', sql`${t.rejectedAs} is null or ${t.rejectedAs} in ('rework', 'waste')`),
+  foreignKey({ name: 'subcontracting_receipt_items_receipt_fk', columns: [t.tenantId, t.receiptId], foreignColumns: [subcontractingReceipts.tenantId, subcontractingReceipts.id] }).onDelete('cascade'),
+  foreignKey({ name: 'subcontracting_receipt_items_challan_fk', columns: [t.tenantId, t.challanId], foreignColumns: [jobWorkChallans.tenantId, jobWorkChallans.id] }),
+  foreignKey({ name: 'subcontracting_receipt_items_waste_reason_fk', columns: [t.tenantId, t.wasteReasonId], foreignColumns: [reasons.tenantId, reasons.id] }),
 ]);
 
 /** A Scrap Sale (doc type SCS): scrap sold out of the plant's scrap yard to a buyer, by weight at a price */
@@ -668,8 +906,8 @@ export const fgMoves = pgTable('fg_moves', {
   toOrderId: uuid('to_order_id'),
   quantity: numeric('quantity', { precision: 14, scale: 3 }).notNull(),
   moveDate: date('move_date').notNull(),
-  // A write-off's reason: the Reasons master's (kind fg_write_off) code
-  reasonCode: text('reason_code'),
+  // A write-off's reason: the Reasons master's (kind fg_write_off)
+  reasonId: uuid('reason_id'),
   note: text('note'),
   materialDocId: uuid('material_doc_id'),
   createdBy: uuid('created_by'),
@@ -678,8 +916,15 @@ export const fgMoves = pgTable('fg_moves', {
   unique('fg_moves_tenant_id').on(t.tenantId, t.id),
   index('fg_moves_plant').on(t.tenantId, t.plantId, t.moveDate),
   check('fg_moves_kind', sql`${t.kind} in ('write_off', 'to_order', 'release') and ${t.quantity} > 0 and (${t.kind} = 'to_order') = (${t.toOrderId} is not null)`),
+  check('fg_moves_stock_type', sql`${t.stockType} in ('unrestricted', 'quality', 'blocked')`),
   foreignKey({ name: 'fg_moves_doc_fk', columns: [t.tenantId, t.id], foreignColumns: [documents.tenantId, documents.id] }),
   foreignKey({ name: 'fg_moves_plant_fk', columns: [t.tenantId, t.plantId], foreignColumns: [plants.tenantId, plants.id] }),
+  foreignKey({ name: 'fg_moves_item_fk', columns: [t.tenantId, t.itemId], foreignColumns: [items.tenantId, items.id] }),
+  foreignKey({ name: 'fg_moves_location_fk', columns: [t.tenantId, t.storageLocationId], foreignColumns: [storageLocations.tenantId, storageLocations.id] }),
+  foreignKey({ name: 'fg_moves_order_fk', columns: [t.tenantId, t.orderId], foreignColumns: [ordersReceived.tenantId, ordersReceived.id] }),
+  foreignKey({ name: 'fg_moves_to_order_fk', columns: [t.tenantId, t.toOrderId], foreignColumns: [ordersReceived.tenantId, ordersReceived.id] }),
+  foreignKey({ name: 'fg_moves_material_doc_fk', columns: [t.tenantId, t.materialDocId], foreignColumns: [materialDocuments.tenantId, materialDocuments.id] }),
+  foreignKey({ name: 'fg_moves_reason_fk', columns: [t.tenantId, t.reasonId], foreignColumns: [reasons.tenantId, reasons.id] }),
 ]);
 
 /** A scrap item sold: how much, at what price, and the book value it left the yard with */
@@ -726,12 +971,15 @@ export const productionReceiptOperations = pgTable('production_receipt_operation
   id: uuid('id').primaryKey().defaultRandom(),
   tenantId: uuid('tenant_id').notNull().references(() => tenants.id),
   receiptId: uuid('receipt_id').notNull(),
+  // Its order within the receipt (0205): numbered by the database (next_line_no) when not given
+  lineNo: integer('line_no').notNull().$defaultFn(() => sql`null`),
   opcId: uuid('opc_id').notNull(),
   pieces: numeric('pieces', { precision: 14, scale: 3 }).notNull().default('0'),
   cost: numeric('cost', { precision: 14, scale: 4 }).notNull().default('0'),
 }, (t) => [
   unique('production_receipt_operations_tenant_id').on(t.tenantId, t.id),
   index('production_receipt_operations_opc').on(t.tenantId, t.opcId),
+  index('production_receipt_operations_receipt').on(t.tenantId, t.receiptId),
   foreignKey({ name: 'production_receipt_operations_receipt_fk', columns: [t.tenantId, t.receiptId], foreignColumns: [productionReceipts.tenantId, productionReceipts.id] }).onDelete('cascade'),
   foreignKey({ name: 'production_receipt_operations_opc_fk', columns: [t.tenantId, t.opcId], foreignColumns: [operationCards.tenantId, operationCards.id] }),
 ]);
@@ -754,9 +1002,12 @@ export const qcCheckLists = pgTable('qc_check_lists', {
   updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
 }, (t) => [
   unique('qc_check_lists_tenant_id').on(t.tenantId, t.id),
+  check('qc_check_lists_status', sql`${t.status} in (0, 1)`),
   uniqueIndex('qc_check_lists_name').on(t.tenantId, sql`lower(${t.name})`),
   check('qc_check_lists_stage', sql`${t.stage} in ('final', 'in_process')`),
   check('qc_check_lists_operation', sql`(${t.stage} = 'in_process') = (${t.operation} is not null)`),
+  index('qc_check_lists_operation_fk_idx').on(t.tenantId, t.operation),
+  operationFk('qc_check_lists_operation_fk', t),
 ]);
 
 /** One parameter of a check list (ERPNext: Item Quality Inspection Parameter): numeric within min and max, or a text */
@@ -807,4 +1058,6 @@ export const processQualityChecks = pgTable('process_quality_checks', {
   foreignKey({ name: 'process_quality_checks_doc_fk', columns: [t.tenantId, t.id], foreignColumns: [documents.tenantId, documents.id] }),
   foreignKey({ name: 'process_quality_checks_opc_fk', columns: [t.tenantId, t.opcId], foreignColumns: [operationCards.tenantId, operationCards.id] }),
   foreignKey({ name: 'process_quality_checks_card_fk', columns: [t.tenantId, t.cardId], foreignColumns: [jobCards.tenantId, jobCards.id] }),
+  foreignKey({ name: 'process_quality_checks_check_list_fk', columns: [t.tenantId, t.checkListId], foreignColumns: [qcCheckLists.tenantId, qcCheckLists.id] }),
+  foreignKey({ name: 'process_quality_checks_inspector_fk', columns: [t.tenantId, t.inspectorId], foreignColumns: [users.tenantId, users.id] }),
 ]);

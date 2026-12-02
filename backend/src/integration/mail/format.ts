@@ -76,5 +76,3 @@ export const inWords = (amount: number): string => {
   const words = parts.join(' ');
   return `${words ? `${words} Rupees` : ''}${paise ? `${words ? ' and ' : ''}${twoDigits(paise)} Paise` : ''} Only`;
 };
-
-export const TRANSPORT_LABELS: Record<string, string> = { road: 'Road', rail: 'Rail', air: 'Air', sea: 'Sea', courier: 'Courier', other: 'Other' };

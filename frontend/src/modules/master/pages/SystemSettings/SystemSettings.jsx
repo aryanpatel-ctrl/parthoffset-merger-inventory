@@ -25,7 +25,7 @@ const listed = (v) => (Array.isArray(v) ? v.join(", ") : v ?? "");
 /** A value in words, as the default is shown */
 const wordsOf = (row, value) => {
   if (row.control === "yesNo") return value ? "Yes" : "No";
-  if (row.control === "choice") return row.choices.find((c) => c.value === value)?.label ?? String(value);
+  if (row.control === "choice") return row.choices.find((c) => c.value === (value ?? ""))?.label ?? (value === null || value === undefined ? "None" : String(value));
   if (row.control === "form") return row.fields.map((f) => [f.label, listed(value?.[f.key])]).filter(([, v]) => v !== "").map(([label, v]) => `${label}: ${v}`).join("; ") || "None";
   if (row.control === "numberList") return value?.length ? value.join(", ") : "None";
   if (row.control === "multiPick") return value?.length ? value.map((v) => row.choices.find((c) => c.value === v)?.label ?? v).join(", ") : "None";
@@ -46,7 +46,7 @@ const toSend = (row, draft) => {
   }
   if (row.control === "number") return draft === "" || draft === null ? null : Number(draft);
   if (row.control === "numberList") return Array.isArray(draft) ? draft : String(draft ?? "").split(",").map((x) => x.trim()).filter(Boolean).map(Number);
-  if (row.control === "text" && row.nullable && draft === "") return null;
+  if ((row.control === "text" || row.control === "choice") && row.nullable && draft === "") return null;
   return draft;
 };
 
@@ -66,7 +66,7 @@ function Control({ row, draft, setDraft }) {
   }
   if (row.control === "choice") {
     return (
-      <CustomSelect isReadOnly={off} value={draft} onChange={(e) => setDraft(e.target.value)} aria-label={row.label}>
+      <CustomSelect isReadOnly={off} value={draft ?? ""} onChange={(e) => setDraft(e.target.value)} aria-label={row.label}>
         {row.choices.map((c) => <option key={c.value} value={c.value}>{c.label}</option>)}
       </CustomSelect>
     );

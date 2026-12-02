@@ -1,8 +1,11 @@
+import { sql } from 'drizzle-orm';
 import { materialPlanningPolicies, itemUoms, items, masterCodeCounters, settings, suppliers } from '../../db/schema';
+import { paymentTermCodeOf, paymentTermsFromText, STARTING_PAYMENT_TERMS } from '../../modules/purchasing/domain/payment-terms';
 import { normaliseGstin, normalisePan, panOf, stateCodeOf } from '../../core/tax/gstin';
-import { defaultPurchaseUoms, defaultStockSection, paperName } from '../../modules/masters/domain/item-types';
+import { defaultPurchaseUoms, defaultStockSection, PaperAttributes, paperName } from '../../modules/masters/domain/item-types';
+import { attributeValueKey, attributeValueName } from '../../modules/masters/domain/item-attributes';
 import type { OperationKind } from '../../modules/masters/domain/operations';
-import { UNITS } from '../../modules/masters/domain/units';
+import { STARTING_BOOK } from '../../modules/masters/domain/units';
 import { Doc, num, optNum, Plan, text } from '../core';
 import { Move, Step } from '../context';
 
@@ -25,13 +28,11 @@ const PATTERN: Record<string, { prefix: string; digits: number }> = {
 };
 const key = (s: unknown) => String(s ?? '').trim().toLowerCase().replace(/\s+/g, ' ');
 
-/** A unit as the platform spells it (Sheets, Kg, Ream …): the current app's spelling, case aside; else null */
-export const unitName = (v: unknown): string | null => {
-  const s = String(v ?? '').trim().toLowerCase();
-  if (!s) return null;
-  const alias: Record<string, string> = { kgs: 'Kg', kilogram: 'Kg', sheet: 'Sheets', reams: 'Ream', nos: 'Nos', no: 'Nos', pcs: 'Pcs', piece: 'Pcs', pieces: 'Pcs', ltr: 'Ltr', litre: 'Ltr', liter: 'Ltr' };
-  return Object.keys(UNITS).find((u) => u.toLowerCase() === s) ?? alias[s] ?? null;
-};
+/**
+ * A unit as the platform spells it (Sheets, Kg, Ream …): the current app's spelling, case aside, or another spelling
+ * of it (kgs, sheet, pieces); else null. The moved company starts with these units (Master › Units, itemsStep)
+ */
+export const unitName = (v: unknown): string | null => STARTING_BOOK.find(v)?.code ?? null;
 
 export interface ItemIndex {
   /** source key → platform item { id, stockUom, type, name } */
@@ -134,12 +135,67 @@ export const stockQty = (m: Move, line: Doc, qty: number, what: string, item: { 
   return { stock: qty * factor, uom, factor };
 };
 
+/**
+ * A paper family's templates (rule items.variants; ERPNext: a template item and its variants, migration 0208): the
+ * papers' quality and mill in the spelling most papers use for that value (one value however it is cased, spaced or
+ * punctuated: domain/item-attributes attributeValueKey), a name made from the words following them; one template per
+ * quality × GSM × mill (active while one of its papers is; its HSN and paper type the ones its papers share), coded
+ * TPL00001… in the order the families were first met; each paper's variant_of its template. Returns the templates
+ */
+export const paperTemplates = (m: Move, papers: Record<string, unknown>[]): Record<string, unknown>[] => {
+  const spelling = (field: 'quality' | 'mill') => {
+    const counts = new Map<string, Map<string, number>>();
+    for (const p of papers) {
+      const word = attributeValueName((p.attributes as Record<string, unknown>)[field]);
+      const k = attributeValueKey(word);
+      if (!word || !k) continue;
+      const byWord = counts.get(k) ?? new Map<string, number>();
+      byWord.set(word, (byWord.get(word) ?? 0) + 1);
+      counts.set(k, byWord);
+    }
+    return new Map([...counts].map(([k, byWord]) => [k, [...byWord].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))[0][0]]));
+  };
+  const quality = spelling('quality');
+  const mill = spelling('mill');
+  const families = new Map<string, Record<string, unknown> & { papers: Record<string, unknown>[] }>();
+  let n = 0;
+  for (const p of papers) {
+    const a = p.attributes as Record<string, unknown>;
+    const was = paperName(a as PaperAttributes);
+    const q = quality.get(attributeValueKey(a.quality) ?? '') ?? 'Not given';
+    const mi = mill.get(attributeValueKey(a.mill) ?? '');
+    p.attributes = { ...a, quality: q, ...(mi ? { mill: mi } : {}) };
+    if (!mi) delete (p.attributes as Record<string, unknown>).mill;
+    if (typeof p.name === 'string' && p.name.startsWith(was)) p.name = paperName(p.attributes as PaperAttributes) + p.name.slice(was.length);
+    const key = [attributeValueKey(q), a.gsm, attributeValueKey(mi) ?? ''].join('|');
+    let t = families.get(key);
+    if (!t) {
+      n += 1;
+      const words = { quality: q, gsm: a.gsm, ...(mi ? { mill: mi } : {}) };
+      t = {
+        id: m.id('papertemplate', key), tenantId: m.tenantId, code: `TPL${String(n).padStart(5, '0')}`, itemType: 'paper', name: paperName(words as PaperAttributes), stockUom: p.stockUom ?? 'Sheets',
+        hsnCode: null, paperTypeId: null, attributes: words, hasVariants: true, status: 0, createdBy: null, createdAt: p.createdAt, updatedAt: p.updatedAt, papers: [],
+      };
+      families.set(key, t);
+    }
+    t.papers.push(p);
+    if (p.status === 1) t.status = 1;
+    p.variantOf = t.id;
+  }
+  return [...families.values()].map(({ papers: ps, ...t }) => {
+    const same = (k: string) => (new Set(ps.map((p) => p[k] ?? null)).size === 1 ? ps[0][k] ?? null : null);
+    return { ...t, hsnCode: same('hsnCode'), paperTypeId: same('paperTypeId') };
+  });
+};
+
 /** Items and suppliers (vendors with them, rule suppliers.vendors) */
 export const itemsStep: Step = {
   type: 'items',
   label: 'Items (paper, ink & chemicals, films, packing, other) and their units',
   plan: (m: Move) => {
     const b = m.builder('items', 'Items (paper, ink & chemicals, films, packing, other) and their units');
+    // Master › Units: the moved company has the platform's starting units from the day it is made (migration 0196's
+    // trigger), the current app's spellings mapped to them by unitName; the items link them
     const idx = itemIndex(m);
     // Units from the documents: every unit a line used with the factor it carried
     const uoms = new Map<string, Map<string, number>>();
@@ -242,7 +298,13 @@ export const itemsStep: Step = {
       rows.push(p.row);
       b.movedRecord('ITEM', String(p.row.id), p.source, (p.row.createdBy as string | null) ?? null, (p.row.createdAt as Date) ?? null);
     }
-    b.rows(items, rows);
+    // Paper templates and variants (rule items.variants; ERPNext has_variants / variant_of, migration 0208): every paper's
+    // quality and mill in the spelling most papers use, one template per family (quality × GSM × mill) written before
+    // its papers, each paper its variant. The attribute values and rows follow by the database (0207, 0208)
+    const templates = paperTemplates(m, rows.filter((r) => r.itemType === 'paper'));
+    for (const t of templates) b.movedRecord('ITEM', String(t.id), { collection: 'paper families', id: String(t.name) }, null, (t.createdAt as Date) ?? null);
+    if (templates.length) b.note(`${templates.length} paper templates (quality × GSM × mill), each paper a variant of its family's`);
+    b.rows(items, [...templates, ...rows]);
     // A paper's purchase units as the platform's paper master gives a new paper (the Ream; the Kg when its size is
     // known): a unit a document or the old master used keeps that factor (rule items.units)
     for (const r of rows) {
@@ -260,6 +322,7 @@ export const itemsStep: Step = {
       const max = Math.max(0, ...[...usedCodes].map((c) => Number(c.match(re)?.[1] ?? 0)));
       return { tenantId: m.tenantId, kind: `item.${type}`, nextValue: max + 1 };
     }).filter((r) => r.nextValue > 1);
+    if (templates.length) counterRows.push({ tenantId: m.tenantId, kind: 'item.template', nextValue: templates.length + 1 });
     b.rows(masterCodeCounters, counterRows, [masterCodeCounters.tenantId, masterCodeCounters.kind]);
     b.note(`${rows.length} items, ${uomRows.length} purchase / document units`);
     return b.build();
@@ -392,6 +455,26 @@ export const suppliersStep: Step = {
     const codes = new Map<string, string>();
     // What each one keeps as typed, to check (owner decision 2026-11-03): by its source id
     const toCheckOf = new Map<string, string[]>();
+    // A supplier's Payment Terms Template (0216; it keeps the template's code): the typed terms read as a code of the
+    // starting list ("Net 30", "30 days"), net_<n> for other days (a template added, active), else a code from the words
+    // (a template added disabled, to check); the contact and address fields become Contact and Address rows by the
+    // database (0217)
+    const addedTerms = new Map<string, { code: string; name: string; creditDays: number; status: number; description: string }>();
+    const termOf = (value: unknown, toCheck: string[]): string | null => {
+      const typed = text(value);
+      if (!typed) return null;
+      const known = paymentTermsFromText(typed, STARTING_PAYMENT_TERMS.map((t) => ({ value: t.code, label: t.name })));
+      if (known) return known;
+      const days = /^(?:net[ _-]?)?(\d{1,3})(?: ?days?)?$/i.exec(typed.trim());
+      const code = days ? `net_${Number(days[1])}` : paymentTermCodeOf(typed) || 'typed';
+      if (!addedTerms.has(code)) {
+        addedTerms.set(code, days
+          ? { code, name: `Net ${Number(days[1])} days`, creditDays: Number(days[1]), status: 1, description: 'Made by the data move from a supplier\'s terms' }
+          : { code, name: typed.slice(0, 100), creditDays: 0, status: 0, description: 'Made by the data move from a supplier\'s typed terms: set its schedule, or choose another template' });
+      }
+      if (!days) toCheck.push(`payment terms "${typed}" kept as the disabled Payment Terms Template ${code}`);
+      return code;
+    };
     const details = (d: Doc, at: string, kind: 'supplier' | 'vendor') => {
       const toCheck: string[] = [];
       toCheckOf.set(String(d._id), toCheck);
@@ -429,7 +512,7 @@ export const suppliersStep: Step = {
       return {
         mailingName: text(d.mailingName), gstRegistrationType: registration, gstin, pan, stateCode: gstin ? (typedGstinOk ? stateCodeOf(gstin) : (/^\d{2}/.test(gstin) ? gstin.slice(0, 2) : null)) : null, country, state: placeName(d.state), city: placeName(d.city), pincode,
         address: text(d.address) ?? text(d.officeAddress), factoryAddress: text(d.factoryAddress), phone: text(d.phoneNo), email: text(d.email)?.toLowerCase() ?? null, website: text(d.website),
-        contactName: text(d.concernPersonName), contactPhone: text(d.concernPersonPhoneNo), contactEmail: text(d.concernPersonEmail)?.toLowerCase() ?? null, paymentTerms: text(d.paymentTerms),
+        contactName: text(d.concernPersonName), contactPhone: text(d.concernPersonPhoneNo), contactEmail: text(d.concernPersonEmail)?.toLowerCase() ?? null, paymentTerms: termOf(d.paymentTerms, toCheck),
         whatsappNumber: text(d.whatsappNumber),
       };
     };
@@ -497,6 +580,15 @@ export const suppliersStep: Step = {
       if (toCheck.length) b.note(`Supplier ${r.code} ${r.name}: to check: ${toCheck.join('; ')}`);
     }
     for (const r of list) { delete r.sourceCollection; delete r.sourceId; }
+    // The templates the starting list lacks first (a supplier links them): each a Payment Term and a template of one 100%
+    // row, by the database's own function (0216 payment_terms_template_add; one already there is kept)
+    const terms = [...addedTerms.values()];
+    if (terms.length) {
+      b.run('Payment Terms Templates the suppliers name', async (tx, tenantId) => {
+        for (const t of terms) await tx.execute(sql`select payment_terms_template_add(${tenantId}::uuid, ${t.code}, ${t.name}, ${t.creditDays}, ${t.status}, ${t.description})`);
+      });
+      b.note(`Payment Terms Templates added: ${terms.map((t) => `${t.code} "${t.name}"${t.status ? '' : ' (disabled, to check)'}`).join(', ')}`);
+    }
     b.rows(suppliers, list);
     // The current app's Supplier ID pattern (PARS0001) and its counter after the highest one (rule suppliers.codes)
     const max = Math.max(0, ...list.map((r) => Number(String(r.code).match(/^PARS(\d+)$/)?.[1] ?? 0)));

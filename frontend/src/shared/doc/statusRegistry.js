@@ -19,35 +19,46 @@ export const INDICATOR_COLORS = ["gray", "orange", "yellow", "blue", "green", "r
 /** Dirty or new document: overrides every status */
 export const NOT_SAVED = Object.freeze({ label: "Not saved", color: "orange" });
 
+/** A server's status word as a state key: "Partially Ordered" → partially_ordered */
+const wordKey = (word) => String(word).trim().toLowerCase().replace(/[^a-z0-9]+/g, "_").replace(/^_|_$/g, "");
+/** ERPNext's Purchase Order words that are a state of their own here */
+const PO_WORDS = { draft: "draft", pending_approval: "pending_approval", to_receive: "to_receive", completed: "completed", on_hold: "on_hold", closed: "closed", cancelled: "cancelled" };
+/** ERPNext's Sales Order words as the order's states */
+const ORDER_WORDS = { draft: "pending", to_deliver: "complete", completed: "completed", on_hold: "on_hold", closed: "closed", cancelled: "cancelled" };
+
 const REGISTRY = {
   // Material Requisition
   mr: {
     field: "mrStatus",
+    // ERPNext's Material Request words (report 2026-12-01 item 19), kept by the server as its POs, receipts and issues
+    // move (statusWord); the browser only reads it. Without one (an older answer), its own status
     resolve: (doc) => {
+      if (doc?.statusWord) return wordKey(doc.statusWord);
       const status = doc?.mrStatus || "draft";
-      // partially_fulfilled: before approval it is the older review flow (still in review), after it a partial issue
-      if (status === "partially_fulfilled") return doc?.approvedAt ? "partly_issued" : "under_review";
-      // An advance purchase is complete when its goods are received (nothing is issued against it)
-      if (status === "fulfilled" && !doc?.jobCard && (doc?.items || []).length > 0 && doc.items.every((i) => !(Number(i.issuedQty) > 0))) return "received";
-      // Approved with some items on hold or rejected (user decision 2026-10-23; SAP: partially released)
-      if (status === "approved" && (doc?.items || []).some((i) => ["hold", "rejected"].includes(i?.review?.decision))) return "partly_approved";
-      return status;
+      return status === "partially_fulfilled" ? "partially_issued" : status;
     },
     states: {
       draft: { label: "Draft", color: "gray" },
-      pending_approval: { label: "Pending approval", color: "orange" },
-      under_review: { label: "In review", color: "orange" },
+      pending_approval: { label: "Pending Approval", color: "orange" },
+      under_review: { label: "In Review", color: "orange" },
+      // The words a submitted MR moves through (ERPNext: Pending → Partially Ordered → Ordered → … → Issued)
+      in_review: { label: "In Review", color: "orange", value: "under_review", displayOnly: true },
       approved: { label: "Approved", color: "blue" },
-      partly_approved: { label: "Partly approved", color: "yellow", value: "approved", displayOnly: true },
-      partly_issued: { label: "Partly issued", color: "yellow", value: "partially_fulfilled" },
-      fulfilled: { label: "Fulfilled", color: "green" },
+      pending: { label: "Pending", color: "orange", value: "approved", displayOnly: true },
+      partially_ordered: { label: "Partially Ordered", color: "yellow", value: "approved", displayOnly: true },
+      ordered: { label: "Ordered", color: "blue", value: "approved", displayOnly: true },
+      partially_received: { label: "Partially Received", color: "yellow", value: "approved", displayOnly: true },
       received: { label: "Received", color: "green", value: "fulfilled", displayOnly: true },
+      partially_issued: { label: "Partially Issued", color: "yellow", value: "partially_fulfilled" },
+      issued: { label: "Issued", color: "green", value: "fulfilled", displayOnly: true },
+      fulfilled: { label: "Fulfilled", color: "green" },
       rejected: { label: "Rejected", color: "red" },
       // A Job Card's MR sent back at its review: its Job Card is corrected, then it waits again (owner 2026-11-11)
-      sent_back: { label: "Sent back", color: "red" },
+      sent_back: { label: "Sent Back", color: "red" },
       cancelled: { label: "Cancelled", color: "red" },
-      // Approved MR whose remaining quantity is no longer needed (nothing more is bought for it)
+      // Approved MR whose remaining quantity is no longer needed (the server's word for it: Stopped, as ERPNext)
       closed: { label: "Closed", color: "gray" },
+      stopped: { label: "Stopped", color: "gray", value: "closed", displayOnly: true },
     },
   },
   // Linked documents shown on the MR page (their own pages move to the standard in the rollout)
@@ -87,10 +98,16 @@ const REGISTRY = {
   },
   po: {
     field: "poStatus",
-    // On hold (e.g. the client's payment is pending): the PO keeps its status underneath and shows "On hold"
-    resolve: (doc) => (doc.hold?.active ? "on_hold" : doc.poStatus || null),
+    // ERPNext's Purchase Order words when the server gives them (statusWord: Draft, Pending Approval, To Receive,
+    // Completed, On Hold, Closed, Cancelled); else its own status. On hold: it keeps its status underneath
+    resolve: (doc) => {
+      if (doc?.statusWord) return PO_WORDS[wordKey(doc.statusWord)] || wordKey(doc.statusWord);
+      return doc.hold?.active ? "on_hold" : doc.poStatus || null;
+    },
     states: {
-      on_hold: { label: "On hold", color: "purple", displayOnly: true },
+      on_hold: { label: "On Hold", color: "purple", displayOnly: true },
+      to_receive: { label: "To Receive", color: "blue", value: "sent_to_vendor", displayOnly: true },
+      completed: { label: "Completed", color: "green", value: "received", displayOnly: true },
       draft: { label: "Draft", color: "gray" },
       pending_approval: { label: "Pending approval", color: "orange" },
       approved: { label: "Approved", color: "blue" },
@@ -170,19 +187,33 @@ const REGISTRY = {
   // `status` is the document's own; a state worked out from more (a Job Card made) is resolved from the row or page
   cpo: {
     field: "status",
+    // ERPNext's Sales Order words (report 2026-12-01 item 17): Draft, To Deliver, Completed, Closed, Cancelled; a held
+    // PO reads On Hold (it keeps its status underneath)
+    resolve: (doc) => (doc?.onHold || doc?.statusWord === "On Hold" ? "on_hold" : doc?.status || null),
     states: {
-      received: { label: "To accept", color: "orange" },
-      accepted: { label: "Accepted", color: "green" },
+      received: { label: "Draft", color: "gray" },
+      accepted: { label: "To Deliver", color: "orange" },
+      completed: { label: "Completed", color: "green" },
+      on_hold: { label: "On Hold", color: "purple", displayOnly: true },
+      closed: { label: "Closed", color: "gray" },
       cancelled: { label: "Cancelled", color: "red" },
     },
   },
   order: {
     field: "status",
+    // ERPNext's Sales Order words from the server (statusWord); else its own status (closed: delivered in full)
+    resolve: (doc) => {
+      if (doc?.statusWord) return ORDER_WORDS[wordKey(doc.statusWord)] || wordKey(doc.statusWord);
+      if (doc?.onHold) return "on_hold";
+      return doc?.status === "closed" ? "completed" : doc?.status || null;
+    },
     states: {
-      pending: { label: "Pending", color: "orange" },
+      pending: { label: "Draft", color: "gray" },
       // Its SOB made: in effect while it is made and delivered
-      complete: { label: "Complete", color: "blue" },
-      closed: { label: "Dispatched", color: "green" },
+      complete: { label: "To Deliver", color: "orange" },
+      completed: { label: "Completed", color: "green", value: "closed", displayOnly: true },
+      on_hold: { label: "On Hold", color: "purple", displayOnly: true },
+      closed: { label: "Closed", color: "gray" },
       cancelled: { label: "Cancelled", color: "red" },
     },
   },
@@ -217,18 +248,6 @@ const REGISTRY = {
       cancelled: { label: "Cancelled", color: "red" },
     },
   },
-  gangJob: {
-    field: "status",
-    // Approved with its print run made (the list's row: printRunId; the page: cards)
-    resolve: (doc) => (doc?.status === "approved" && (doc.printRunId || doc.cards?.length) ? "cards_made" : doc?.status || null),
-    states: {
-      draft: { label: "Draft", color: "gray" },
-      pending_approval: { label: "Waiting for approval", color: "orange" },
-      approved: { label: "Approved", color: "blue" },
-      cards_made: { label: "Job Cards made", color: "green", value: "approved", displayOnly: true },
-      cancelled: { label: "Cancelled", color: "red" },
-    },
-  },
   // A Job Card's status (backend/docs/manufacturing-erp-flow.md; ERPNext's Work Order): open, then submitted to
   // production: not started, in process (F3), stopped; completed by its final receipt (F5), as a finished job the move brought;
   // closed (F8), its figures frozen
@@ -257,7 +276,9 @@ const REGISTRY = {
   productionReceipt: {
     field: "status",
     states: {
-      posted: { label: "Posted", color: "green" },
+      // Owner 2026-12-02: a draft first (drafted when the job's production finished), Submit posts it
+      draft: { label: "Draft", color: "red" },
+      posted: { label: "Submitted", color: "blue" },
       cancelled: { label: "Cancelled", color: "red" },
     },
   },
@@ -269,6 +290,58 @@ const REGISTRY = {
       sent: { label: "At job worker", color: "orange" },
       partly_received: { label: "Partly received", color: "yellow" },
       received: { label: "Received", color: "green" },
+      cancelled: { label: "Cancelled", color: "red" },
+    },
+  },
+  // A Packing Slip (ERPNext: Packing Slip, owner 2026-12-02): draft, submitted, cancelled (ERPNext's docstatus colours)
+  packingSlip: {
+    field: "status",
+    states: {
+      draft: { label: "Draft", color: "red" },
+      submitted: { label: "Submitted", color: "blue" },
+      cancelled: { label: "Cancelled", color: "red" },
+    },
+  },
+  // A Subcontracting Order (ERPNext's, owner 2026-12-02): ERPNext's list colours (subcontracting_order_list.js)
+  subcontractingOrder: {
+    field: "status",
+    states: {
+      draft: { label: "Draft", color: "red" },
+      open: { label: "Open", color: "orange" },
+      partial_material_transferred: { label: "Partial Material Transferred", color: "purple" },
+      material_transferred: { label: "Material Transferred", color: "blue" },
+      partially_received: { label: "Partially Received", color: "yellow" },
+      completed: { label: "Completed", color: "green" },
+      closed: { label: "Closed", color: "green" },
+      cancelled: { label: "Cancelled", color: "red" },
+    },
+  },
+  // A Subcontracting Receipt: draft, completed (submitted), cancelled
+  subcontractingReceipt: {
+    field: "status",
+    states: {
+      draft: { label: "Draft", color: "red" },
+      completed: { label: "Completed", color: "green" },
+      cancelled: { label: "Cancelled", color: "red" },
+    },
+  },
+  // A Shipment (ERPNext: Shipment, owner 2026-12-02): draft, submitted, cancelled (ERPNext's docstatus colours)
+  shipment: {
+    field: "status",
+    states: {
+      draft: { label: "Draft", color: "red" },
+      submitted: { label: "Submitted", color: "blue" },
+      cancelled: { label: "Cancelled", color: "red" },
+    },
+  },
+  // A Delivery Trip (ERPNext: Delivery Trip, owner 2026-12-02): ERPNext's list colours (delivery_trip_list.js)
+  deliveryTrip: {
+    field: "status",
+    states: {
+      draft: { label: "Draft", color: "red" },
+      scheduled: { label: "Scheduled", color: "orange" },
+      in_transit: { label: "In Transit", color: "orange" },
+      completed: { label: "Completed", color: "green" },
       cancelled: { label: "Cancelled", color: "red" },
     },
   },
@@ -375,7 +448,7 @@ export const mrPageIndicator = (doc, opts) => {
  * waiting again) · Approved (every item approved; a rejection the requester accepted no longer counts) · Rejected
  * (every item rejected). Closed / cancelled MRs keep their own word.
  */
-const REVIEW_WORDS = {
+export const REVIEW_WORDS = {
   pending: { key: "pending_review", label: "Pending review", color: "orange" },
   in_process: { key: "in_process", label: "In process", color: "yellow" },
   approved: { key: "approved", label: "Approved", color: "green" },

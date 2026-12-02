@@ -5,10 +5,11 @@ import { AuditService } from '../../core/audit/audit.service';
 import { assertCan, Principal } from '../../core/authz/authz';
 import { DocumentService } from '../../core/documents/documents.service';
 import { DomainError } from '../../core/domain-error';
+import { locationSubtreeSql } from '../../core/org/location-tree';
 import { Ctx } from '../../db/db.service';
 import { companies, items, plants, stockBalances, stockCountLines, stockCounts, storageLocations } from '../../db/schema';
 import { itemTypeOf } from '../masters/domain/item-types';
-import { UNITS, unitOf } from '../masters/domain/units';
+import { unitsOf } from '../masters/unit-views';
 import { ItemsService } from '../masters/items.service';
 import { checkDate } from './domain/batch-rules';
 import { bookAtCount, CountedLine, countDifference, countTypeOf, finalCount, otherCorrections } from './domain/adjustment-rules';
@@ -55,7 +56,7 @@ export class StockCountService {
     return p;
   }
 
-  /** The scope, checked: storage locations of the plant, item types that exist */
+  /** The scope, checked: storage locations of the plant (a group: every rack and bin under it), item types that exist */
   private async scope(ctx: Ctx, plantId: string, input: CountInput, before?: { locationIds: string[]; itemTypes: string[] }) {
     const locationIds = [...new Set(input.locationIds ?? before?.locationIds ?? [])];
     for (const id of locationIds) {
@@ -116,7 +117,7 @@ export class StockCountService {
       select b.storage_location_id, b.item_id, b.batch, b.stock_type, b.quantity
       from stock_balances b join storage_locations l on l.id = b.storage_location_id join items i on i.id = b.item_id
       where b.plant_id = ${count.plantId} and b.quantity > 0 and b.special_stock = ''
-        ${count.locationIds.length ? sql`and b.storage_location_id in ${count.locationIds}` : sql``}
+        ${count.locationIds.length ? sql`and b.storage_location_id in ${locationSubtreeSql(count.locationIds)}` : sql``}
         ${count.itemTypes.length ? sql`and i.item_type in ${count.itemTypes}` : sql``}
       order by l.name, i.name, b.batch, b.stock_type`);
     if (!lots.rows.length) throw new DomainError(`No stock in the scope of ${count.number}: nothing to count`, 422);
@@ -125,7 +126,7 @@ export class StockCountService {
       from stock_count_lines cl join documents d on d.id = cl.count_id
       join stock_balances b on b.storage_location_id = cl.storage_location_id and b.item_id = cl.item_id and b.batch = cl.batch and b.stock_type = cl.stock_type and b.special_stock = ''
       where d.status in ${COUNTING} and cl.count_id <> ${id} and b.plant_id = ${count.plantId} and b.quantity > 0
-        ${count.locationIds.length ? sql`and b.storage_location_id in ${count.locationIds}` : sql``}
+        ${count.locationIds.length ? sql`and b.storage_location_id in ${locationSubtreeSql(count.locationIds)}` : sql``}
         ${count.itemTypes.length ? sql`and b.item_id in (select id from items where item_type in ${count.itemTypes})` : sql``}
       group by d.number, d.status order by d.number`);
     if (busy.rows.length) {
@@ -171,7 +172,8 @@ export class StockCountService {
       seen.add(l.id);
       if (!(typeof e.quantity === 'number' && Number.isFinite(e.quantity) && e.quantity >= 0)) throw new DomainError(`Line ${l.lineNo}: the quantity counted is 0 or more`, 422);
       if (recount && l.counted === null) throw new DomainError(`Line ${l.lineNo} is not counted yet: count it before recounting`, 409);
-      const quantity = roundTo(await this.items.toStockUnits(ctx, l.itemId, e.quantity, unitOf(e.uom || l.uom)), UNITS[l.uom].decimals);
+      const units = await unitsOf(ctx);
+      const quantity = units.round(await this.items.toStockUnits(ctx, l.itemId, e.quantity, units.of(e.uom || l.uom)), l.uom);
       const book = await this.bookNow(ctx, l);
       const remarks = e.remarks === undefined ? l.remarks : e.remarks?.trim() || null;
       await ctx.tx.update(stockCountLines).set(recount
@@ -229,7 +231,7 @@ export class StockCountService {
       if (found.waiting.length) waiting.push(`${where} (${found.waiting.join(', ')})`);
       const book = bookAtCount(l) as number;
       const counted = finalCount(l) as number;
-      const difference = countDifference(l, UNITS[l.uom].decimals);
+      const difference = countDifference(l, (await unitsOf(ctx)).decimals(l.uom));
       if (roundTo(l.currentQty - book, 3) !== 0) outdatedLines.push({ lineNo: l.lineNo, itemName: l.itemName, storageLocation: l.storageLocation, batch: l.batch, uom: l.uom, counted, bookAtCount: book, currentQty: l.currentQty, movedSinceCount: roundTo(l.currentQty - book, 3), difference });
       if (difference === 0) continue;
       if (found.postedAfter.length) { correctedElsewhere.push({ lineNo: l.lineNo, itemName: l.itemName, storageLocation: l.storageLocation, batch: l.batch, correctedBy: found.postedAfter }); continue; }
@@ -271,6 +273,7 @@ export class StockCountService {
       .from(stockCountLines).innerJoin(items, eq(items.id, stockCountLines.itemId)).innerJoin(storageLocations, eq(storageLocations.id, stockCountLines.storageLocationId))
       .leftJoin(stockBalances, and(eq(stockBalances.storageLocationId, stockCountLines.storageLocationId), eq(stockBalances.itemId, stockCountLines.itemId), eq(stockBalances.batch, stockCountLines.batch), eq(stockBalances.stockType, stockCountLines.stockType), eq(stockBalances.specialStock, '')))
       .where(eq(stockCountLines.countId, id)).orderBy(asc(stockCountLines.lineNo));
+    const units = await unitsOf(ctx);
     return {
       id: h.id, number: doc.label, status: doc.status, companyId: h.companyId, plantId: h.plantId, title: h.title, countType: h.countType, countDate: h.countDate,
       locationIds: h.locationIds, itemTypes: h.itemTypes, remarks: h.remarks, createdBy: h.createdBy, startedAt: h.startedAt, startedBy: h.startedBy, submittedAt: h.submittedAt,
@@ -284,7 +287,7 @@ export class StockCountService {
           bookAtStart: Number(l.bookAtStart), ...state, countedBy: l.countedBy, recountedBy: l.recountedBy, remarks: l.remarks, currentQty,
           // The lot moved since the count that is used (Odoo: outdated): its difference stays counted − book at the count
           movedSinceCount: book === null ? null : roundTo(currentQty - book, 3), outdated: book !== null && roundTo(currentQty - book, 3) !== 0,
-          difference: book === null ? null : countDifference(state, UNITS[uom].decimals),
+          difference: book === null ? null : countDifference(state, units.decimals(uom)),
         };
       }),
     };

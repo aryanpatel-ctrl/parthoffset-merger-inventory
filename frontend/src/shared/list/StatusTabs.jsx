@@ -1,47 +1,73 @@
 /**
- * A list's status tabs in the ArtWork / Job Sheet Preparation look (owner 2026-11-18: "in the inventory also"): one
- * framed strip, the chosen tab white in its status's colour, the others grey; each with its count. Buttons with
- * aria-pressed inside a named group, their text "Label (n)", so a test or a screen reader finds them by name.
+ * The one status tab strip of every list (owner 2026-11-18: one look): one framed strip of tabs, each with its count.
+ * A tab's colour is its status's colour in the status registry (shared/doc/statusRegistry: the same colour as the
+ * document page's pill), never guessed from its words.
  *
- *   <StatusTabs label="MR status" active={activeView} onChange={changeView}
- *     tabs={MR_VIEWS.map((v) => ({ key: v.key, label: v.label, count: stats?.[v.count] }))} />
+ *   tabs      [{ key, label, count?, status?, tone?, color?, fill?, countColor?, testId? }]
+ *             status: the registry state of `docType` the tab shows (its colour); tone: a registry colour name
+ *             (orange, green…) for a tab that is no single status (Overdue, All); color: any colour (a theme token);
+ *             fill: the chosen tab's background in the "pill" look (e.g. a gradient), else its colour
+ *   value     the chosen tab's key; onChange(key)
+ *   look      "light" (default: the chosen tab white, its words in its colour, the others grey; the ArtWork list)
+ *             "filled" (the chosen tab filled in its colour, the others in their colour; the Job Sheet Preparation list)
+ *             "pill" (a round white strip, the chosen tab filled, white words, the others grey; the Emboss / Foils
+ *             approval lists and their reports)
+ *   asTabs    a tablist of tabs (aria-selected) instead of a group of buttons (aria-pressed)
+ *   countStyle "brackets" (default: "Label (n)") or "plain" ("Label n", the number apart)
+ *
+ *   <StatusTabs label="MR status" docType="mr" value={activeView} onChange={changeView}
+ *     tabs={MR_VIEWS.map((v) => ({ key: v.key, label: v.label, status: v.status, count: stats?.[v.count] }))} />
  */
-import { Box, HStack, Text } from "@chakra-ui/react";
+import { Button, HStack, Text } from "@chakra-ui/react";
+import { registryOf } from "../doc/statusRegistry";
+import { formatNumber } from "../doc/format.js";
 
-/** A status's colour from its words, as the ArtWork list's tabs: waiting orange, approved green, done teal, refused red */
-const COLOURS = [
-  [/cancel|reject|return|debit|overdue|fail|short/i, "#E53E3E"],
-  [/draft|open|new/i, "#275B9B"],
-  [/submit|pending|waiting|approval|to (accept|buy|send|review|issue|receive)|hold|partial/i, "#DD6B20"],
-  [/approved|accepted|sent|ordered|ready|passed/i, "#38A169"],
-  [/fulfil|complete|received|issued|posted|done|settled|transferred/i, "#1BC5BD"],
-  [/closed/i, "#4A5568"],
-];
-const tabColourOf = (key, label) => {
-  const words = `${key || ""} ${label || ""}`;
-  return (COLOURS.find(([re]) => re.test(words)) || [null, "#275B9B"])[1];
+/** The solid colour of each registry colour (the list tabs and badges), so a list says a status as its page's pill does */
+export const TONE_COLOURS = { gray: "#4A5568", orange: "#EE9D01", yellow: "#D69E2E", blue: "#3182CE", green: "#1BC5BD", teal: "#1BC5BD", red: "#E53E3E", purple: "#805AD5", cyan: "#00B5D8" };
+const DEFAULT_COLOUR = "#275B9B";
+
+/** A tab's colour: its own, else its tone's, else its status's in the registry, else the list blue */
+export const tabColourOf = (tab, docType) => {
+  if (tab.color) return tab.color;
+  const tone = tab.tone || (tab.status && registryOf(docType)?.states?.[tab.status]?.color);
+  return TONE_COLOURS[tone] || DEFAULT_COLOUR;
 };
 
-export default function StatusTabs({ tabs, active, onChange, label, testId }) {
+export default function StatusTabs({ tabs, value, onChange, docType, label, testId, look = "light", asTabs = false, countStyle = "brackets", ...rest }) {
+  const filled = look === "filled";
+  const pill = look === "pill";
+  const frame = pill
+    ? { bg: "white", p: "3px", borderRadius: "full", borderColor: "#E2E8F0", h: "34px", w: { base: "100%", md: "auto" } }
+    : { bg: "gray.50", p: "2px", borderRadius: "md", borderColor: "#4C585B" };
+  const shape = pill
+    ? { h: "100%", px: { base: 3, md: 5 }, fontSize: "xs", fontWeight: "600", borderRadius: "full" }
+    : { h: "22px", px: 2.5, fontSize: "11px", fontWeight: "700", borderRadius: "sm" };
   return (
     <HStack
-      spacing={0} bg="gray.50" p="2px" borderRadius="md" border="1px solid" borderColor="#4C585B"
-      flexWrap="wrap" minW={0} role="group" aria-label={label} data-testid={testId}
+      spacing={0} border="1px solid" flexWrap="wrap" minW={0} {...frame}
+      role={asTabs ? "tablist" : "group"} aria-label={label} data-testid={testId} {...rest}
     >
       {tabs.map((t) => {
-        const on = active === t.key;
-        const colour = t.color || tabColourOf(t.key, t.label);
+        const on = value === t.key;
+        const colour = tabColourOf(t, docType);
         const hasCount = t.count !== undefined && t.count !== null;
+        const colours = pill
+          ? { bg: on ? t.fill || colour : "transparent", color: on ? "white" : "#4A5568", _hover: on ? { bg: t.fill || colour } : { color: "#2D3748", bg: "#F7FAFC" } }
+          : filled
+          ? { bg: on ? colour : "transparent", color: on ? "white" : colour, _hover: { bg: on ? colour : "gray.100" } }
+          : { bg: on ? "white" : "transparent", color: on ? colour : "gray.600", _hover: { bg: on ? "white" : "gray.100" } };
         return (
-          <Box
-            key={t.key} as="button" type="button" aria-pressed={on} onClick={() => onChange(t.key)} data-testid={t.testId}
-            h="22px" px={2.5} fontSize="11px" fontWeight="700" borderRadius="sm" whiteSpace="nowrap"
-            bg={on ? "white" : "transparent"} boxShadow={on ? "xs" : "none"} color={on ? colour : "gray.600"}
-            _hover={{ bg: on ? "white" : "gray.100" }}
+          <Button
+            key={t.key} type="button" size="xs" variant="ghost" onClick={() => onChange(t.key)} data-testid={t.testId}
+            {...(asTabs ? { role: "tab", "aria-selected": on } : { "aria-pressed": on })}
+            whiteSpace="nowrap" flexShrink={0} {...shape}
+            boxShadow={on && !pill ? "xs" : "none"} {...colours}
           >
             {t.label}
-            {hasCount && <Text as="span" fontSize="10px" fontWeight="600" opacity={0.75}>{` (${t.count})`}</Text>}
-          </Box>
+            {hasCount && (countStyle === "plain"
+              ? <Text as="span" ml={1.5} fontSize="2xs" color={on ? "inherit" : t.countColor || "fg.subtle"} opacity={0.85}>{typeof t.count === "number" ? formatNumber(t.count) : t.count}</Text>
+              : <Text as="span" fontSize="10px" fontWeight="600" opacity={0.75}>{` (${t.count})`}</Text>)}
+          </Button>
         );
       })}
     </HStack>

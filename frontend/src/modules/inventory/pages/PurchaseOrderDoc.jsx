@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { useNavigate, useParams, useSearchParams } from "react-router-dom";
-import { Box, Button, Center, Flex, Link, Spinner, Text } from "@chakra-ui/react";
+import { Box, Button, Center, Flex, Link, Progress, Spinner, Text } from "@chakra-ui/react";
 import { Link as RouterLink } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
 import { qk, useFormDocQuery, useDocActions, useInvalidate, getErrorMessage } from "../../../api/query";
@@ -10,7 +10,7 @@ import { useCustomToast } from "../../../hooks/useCustomToast";
 import {
   DocPage, StatusIndicator, FieldSection, FieldGrid, ItemsGrid, ActivityFeed, formatDate, formatNumber,
 } from "../../../shared/doc";
-import CustomSupplierModel from "../../../shared/components/modals/CustomSupplierModel";
+import SupplierFormModal from "../../master/pages/Supplier/SupplierFormModal";
 import { poLateNote, withJobCancelledNote, withLateNote, withOverdueNote } from "../utils/lateDelivery";
 import { ReasonDialog, StepBar, POSummaryBox, PoSupplierPanel, SendPoDialog, ShortCloseDialog, DeliveryScheduleEditor } from "../components";
 import PoItemsGrid from "../components/po/PoItemsGrid";
@@ -115,7 +115,7 @@ const poNotice = (po, { canSend, canApprove }) => {
     return { color: "orange", text: `Partly received: ${formatNumber(open)} still to come. Receive the rest, or close it short if the supplier will not deliver.` };
   }
   if (s === "received") return { color: "green", text: "Everything on this order was received." };
-  if (s === "closed") return { color: "gray", text: "Closed: what came was received and the rest was closed short (it will not come)." };
+  if (s === "closed") return { color: "gray", text: "Closed: what came was received and the rest will not come. Re-open it if the rest is expected after all." };
   return null;
 };
 
@@ -189,16 +189,17 @@ export default function PurchaseOrderDoc({ preview = false } = {}) {
 
   // What can be done on each step (the server checks every rule again)
   const SENT = ["sent_to_vendor", "acknowledged", "supplier_rejected", "partially_received"];
-  const declined = status === "supplier_rejected" || (status === "partially_received" && po?.supplierResponse?.status === "declined");
   const canHold = !!po && HOLDABLE.includes(status) && can.update;
   const canRevise = SENT.includes(status) && can.send;
   const canShortClose = status === "partially_received" && can.update && (po?.items || []).some((l) => openQtyOf(l) > 0);
+  // ERPNext's Close: a PO with the supplier stops expecting the rest (all lines at once); Re-open undoes it
+  const canClose = SENT.includes(status) && can.update && (po?.items || []).some((l) => openQtyOf(l) > 0);
   const canReceive = openForReceipt(po) && can.grn;
   // New GRN: the draft is made at once and opens (owner 2026-11-16)
   const grnDraft = useGrnDraft();
   const stepCanAct = !po || onHold ? {} : {
     1: (status === "draft" && (can.update || can.send || canHold)) || (status === "pending_approval" && can.approve) || (status === "approved" && (can.send || canHold)),
-    2: canRevise || canShortClose || (SENT.includes(status) && canHold),
+    2: canRevise || canShortClose || canClose || (SENT.includes(status) && canHold),
   };
   const fieldsEditable = status === "draft" && can.update;
 
@@ -246,7 +247,7 @@ export default function PurchaseOrderDoc({ preview = false } = {}) {
   // ---------------------------------------------------------------- actions
   const act = useDocActions(qk.inventory.po, id, "po");
   const [busyKey, setBusyKey] = useState(null);
-  const [dialog, setDialog] = useState(null); // "reject" | "revise" | "reopen" | "hold" | "remind" | "delete"
+  const [dialog, setDialog] = useState(null); // "reject" | "revise" | "closePo" | "hold" | "remind" | "delete"
   const [sendOpen, setSendOpen] = useState(false);
   const [shortCloseOpen, setShortCloseOpen] = useState(false);
   const [scheduleFor, setScheduleFor] = useState(null);
@@ -278,7 +279,9 @@ export default function PurchaseOrderDoc({ preview = false } = {}) {
     success: ["Revision opened", "Change the order, then send it again"],
     done: () => { setDialog(null); setSearchParams((prev) => { const next = new URLSearchParams(prev); next.delete(STEP_PARAM); next.set(EDIT_PARAM, "1"); return next; }, { replace: true }); },
   });
-  const reopen = (note) => run("reopen", () => act(purchaseOrderService.reopen, id, { note }), { success: ["Sent again", `${poLabelOf(po)} is with the supplier again`], done: close });
+  // ERPNext's Status › Close and Re-open (report 2026-12-01): a closed PO expects nothing more until it is re-opened
+  const closePo = (reason) => run("closePo", () => act(purchaseOrderService.close, id, { reason }), { success: (r) => ["Closed", r?.message || `${poLabelOf(po)} is closed: the rest will not come`], done: close });
+  const reopen = () => run("reopen", () => act(purchaseOrderService.reopen, id, {}), { success: (r) => ["Re-opened", r?.message || `${poLabelOf(po)} is re-opened: what is still due is expected again`] }).catch(toastError("Could not re-open"));
   const hold = (reason) => run("hold", () => act(purchaseOrderService.hold, id, { reason }), { success: (r) => ["On hold", r?.message || `${poLabelOf(po)} is on hold`], done: close });
   // Overdue: remind the supplier the way the PO reached it (user decision 2026-10-24)
   const remind = (note) => run("remind", () => act(purchaseOrderService.remindDelivery, id, { note }), { success: (r) => ["Reminder", r?.message || "Supplier reminded"], done: close });
@@ -409,6 +412,8 @@ export default function PurchaseOrderDoc({ preview = false } = {}) {
   } else if (po && !editing) {
     primaryAction = canActHere
       ? { label: "Edit", onClick: startEdit, shortcut: "mod+e" }
+      // A closed PO: its one step is Re-open (ERPNext: Status › Re-open)
+      : status === "closed" && can.update ? { label: "Re-open", onClick: reopen, isLoading: busyKey === "reopen", shortcut: "mod+s" }
       : { label: "Edit", onClick: () => {}, isDisabled: true, tooltip: whyNoEdit };
     // Receive against this PO (owner 2026-11-16: no connections box; ERPNext's Create › Purchase Receipt in the head)
     if (canReceive) extraActions.push({ label: "New GRN", onClick: () => grnDraft.start(id), isLoading: grnDraft.busyPo === id });
@@ -431,8 +436,8 @@ export default function PurchaseOrderDoc({ preview = false } = {}) {
     } else if (bodyStep === 2) {
       if (holdButton) extraActions.push(holdButton);
       if (canRevise) extraActions.push({ label: "Revise…", onClick: () => setDialog("revise") });
-      if (declined && can.send) extraActions.push({ label: "Send again unchanged…", onClick: () => setDialog("reopen") });
       if (canShortClose) extraActions.push({ label: "Close short…", onClick: () => setShortCloseOpen(true) });
+      if (canClose) extraActions.push({ label: "Close…", onClick: () => setDialog("closePo"), isDisabled: dirty });
       if (po.overdue && can.send && !onHold) extraActions.push({ label: "Remind supplier…", onClick: () => setDialog("remind"), isDisabled: dirty });
     }
   }
@@ -474,6 +479,13 @@ export default function PurchaseOrderDoc({ preview = false } = {}) {
   const itemsSection = po && (
     <FieldSection label={`Items (${items.length})`} id="po-items">
       {editHint && <Text fontSize="sm" color="fg.muted" mb={2} data-testid="po-edit-hint">{editHint}</Text>}
+      {/* ERPNext's % Received (per_received), kept by the server as its GRNs post */}
+      {po.perReceived !== undefined && po.perReceived !== null && !["draft", "pending_approval", "cancelled"].includes(po.poStatus) && (
+        <Box mb={2} maxW="320px" data-testid="po-per-received">
+          <Text fontSize="sm" color="fg.muted">{`% Received: ${formatNumber(po.perReceived)}%`}</Text>
+          <Progress value={Math.min(100, Number(po.perReceived) || 0)} size="xs" colorScheme={Number(po.perReceived) >= 100 ? "green" : "orange"} borderRadius="sm" />
+        </Box>
+      )}
       <PoItemsGrid
         mode={fieldMode}
         items={items}
@@ -572,7 +584,7 @@ export default function PurchaseOrderDoc({ preview = false } = {}) {
     revise: { title: `Revise ${poLabelOf(po)}`, prompt: `A new version opens on the Draft PO step (rate, quantity, date, terms). The supplier keeps the current version until the revision is sent.${RECEIVING.includes(status) ? " Goods can still be received meanwhile." : ""}${status === "partially_received" ? " Goods already received stay received: a line cannot go below that quantity." : ""}`, placeholder: "What changes and why (at least 10 characters)", confirmLabel: "Open revision", colorScheme: "orange", minLength: 10, onConfirm: revise },
     remind: { title: `Remind ${supplierNameOf(po) || "the supplier"} about ${poLabelOf(po)}?`, prompt: `${po?.overdue ? `It was due ${formatDate(po.overdue.dueDate)} (${po.overdue.daysLate} day${po.overdue.daysLate === 1 ? "" : "s"} late). ` : ""}${po?.sentVia === "manual" || !po?.sentVia ? "This PO was handed over by hand: phone the supplier; the reminder is noted in the PO history." : `The reminder goes the way the PO was sent (${po.sentVia === "both" ? "email and WhatsApp" : po.sentVia}), with what is still due.`}`, placeholder: "Note to the supplier (optional), e.g. please send by Friday", confirmLabel: "Send reminder", colorScheme: "blue", minLength: 0, onConfirm: remind },
     hold: { title: `Put ${poLabelOf(po)} on hold?`, prompt: `Nothing moves until it is resumed: no sending or receiving.${po?.sentToVendorAt ? ` ${supplierNameOf(po) || "The supplier"} is told not to dispatch (the way the PO was sent) and reminded every few days; the reason below is not sent.` : ""}`, placeholder: "Why? e.g. client payment pending (at least 5 characters)", confirmLabel: "Put on hold", colorScheme: "purple", minLength: 5, onConfirm: hold },
-    reopen: { title: `Send ${poLabelOf(po)} again unchanged?`, prompt: "The same order goes back to the supplier (for example after a phone call).", placeholder: "Note for the supplier (at least 5 characters)", confirmLabel: "Send again", colorScheme: "blue", minLength: 5, onConfirm: reopen },
+    closePo: { title: `Close ${poLabelOf(po)}?`, prompt: "What is still due will not come: it is no longer on order, and nothing more can be received on this PO. Goods already received stay received. Re-open it later if the rest is expected after all.", placeholder: "Why? e.g. supplier stopped this paper (at least 5 characters)", confirmLabel: "Close PO", colorScheme: "red", minLength: 5, onConfirm: closePo },
     delete: { title: "Delete this draft PO?", prompt: "The draft is removed for good; it never had a PO number. Its quantities can be ordered again (the RFQ's award is open again).", placeholder: "Note (optional)", confirmLabel: "Delete", closeLabel: "Keep", colorScheme: "red", minLength: 0, onConfirm: remove },
   }), [po?.poNumber, po?.supplierSnapshot?.name, po?.supplierName, status]); // eslint-disable-line react-hooks/exhaustive-deps
   const current = dialog ? dialogProps[dialog] : null;
@@ -663,7 +675,7 @@ export default function PurchaseOrderDoc({ preview = false } = {}) {
       />
       {/* New supplier while editing: selected on this PO with its details */}
       {fieldEditing && (
-        <CustomSupplierModel
+        <SupplierFormModal
           isOpen={supplierModalOpen}
           onClose={() => setSupplierModalOpen(false)}
           onSuccess={(created) => {

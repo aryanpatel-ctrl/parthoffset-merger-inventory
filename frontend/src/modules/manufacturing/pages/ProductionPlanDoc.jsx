@@ -6,10 +6,11 @@ import { Link as RouterLink } from "react-router-dom";
 import { FiArrowDown, FiArrowUp, FiTrash2 } from "react-icons/fi";
 import apiClient from "../../../api/client";
 import { usePermission } from "../../../hooks/usePermission";
+import { useCustomToast } from "../../../hooks/useCustomToast";
 import DocLoading from "../../../shared/doc/DocLoading";
 import DocNotFound from "../../../shared/doc/DocNotFound";
 import { useDocAction, useFlowDoc } from "../../../shared/doc/useFlowDoc";
-import { formatNumber } from "../../../shared/doc/format.js";
+import { formatDate, formatNumber } from "../../../shared/doc/format.js";
 import { ErpCard, ErpFields, ErpHeadline, ErpPageHead, ErpSection, IndicatorPill } from "../../../shared/erp";
 import StatusFlowStepper from "../../inventory/components/StatusFlowStepper";
 import JobCardMaterials from "../../process_approval/components/JobCardMaterials";
@@ -83,6 +84,8 @@ function Needs({ step, draft, onTool, editable }) {
 const draftOf = (s) => ({
   key: idOf(s), id: idOf(s), operation: s.operation, sobId: s.sobId ? idOf(s.sobId) : null, group: s.sobId ? idOf(s.sobId) : "sheet", stage: s.stage,
   machineId: s.machine ? idOf(s.machine) : null, machineChanged: false, toolIds: (s.needs?.tools ?? []).flatMap((n) => n.chosen.map(idOf)),
+  // ERPNext's Job Card › Workstation Type: any free workstation of the type is booked
+  machineTypeId: s.machineType ? idOf(s.machineType) : null, typeChanged: false,
 });
 /** The Job Card's own figures the page edits (owner 2026-11-23: the Job Card page merged into Production Planning) */
 const jobDraftOf = (j, press) => ({
@@ -100,7 +103,7 @@ const jobChangesOf = (d, j, press) => {
   if ((d.notes || "") !== (j?.notes || "")) out.notes = d.notes || null;
   return out;
 };
-const sameDraft = (a, b) => JSON.stringify(a.map((s) => [s.key, s.machineId, s.toolIds])) === JSON.stringify(b.map((s) => [s.key, s.machineId, s.toolIds]));
+const sameDraft = (a, b) => JSON.stringify(a.map((s) => [s.key, s.machineId, s.machineTypeId, s.toolIds])) === JSON.stringify(b.map((s) => [s.key, s.machineId, s.machineTypeId, s.toolIds]));
 
 /**
  * Production Planning (owner 2026-11-19: Job Card Scheduling becomes Production Planning, a stage of Manufacturing): a
@@ -141,12 +144,15 @@ export default function ProductionPlanDoc() {
   const { hasPermission } = usePermission();
   const { doc: plan, error: failed, reload } = useFlowDoc(`/production-planning/${id}`);
   const { busy, act } = useDocAction();
+  const { showSuccess } = useCustomToast();
   const [draft, setDraft] = useState([]);
   const [viewedStep, setViewedStep] = useState(null);
   const [jobDraft, setJobDraft] = useState(jobDraftOf(null, null));
+  // Planned Start Date (ERPNext: the Work Order's; its booking starts from it), local 'YYYY-MM-DDTHH:mm'
+  const [startDraft, setStartDraft] = useState("");
   const loaded = useMemo(() => (plan ? plan.steps.map(draftOf) : []), [plan]);
   useEffect(() => { setDraft(loaded); }, [loaded]);
-  useEffect(() => { if (plan) setJobDraft(jobDraftOf(plan.job, plan.press)); }, [plan]);
+  useEffect(() => { if (plan) { setJobDraft(jobDraftOf(plan.job, plan.press)); setStartDraft(plan.plannedStartDate ?? ""); } }, [plan]);
   // The Job Card's own read (its date, category, paper type, GSM, quality, mill): the header shows it as the Job Card page did
   const [cardRead, setCardRead] = useState(null);
   const [jobErrors, setJobErrors] = useState({});
@@ -166,7 +172,8 @@ export default function ProductionPlanDoc() {
   // Anything touched on the header counts (Extra Sheet switched on with nothing typed yet: Save says what is missing)
   const draftKey = (d) => JSON.stringify([d.wastage, d.hasExtraSheet, String(d.paperCut ?? ""), d.jobSize, d.notes, d.pressId]);
   const jobDirty = draftKey(jobDraft) !== draftKey(jobDraftOf(plan.job, plan.press));
-  const changed = stepsChanged || jobDirty || Object.keys(jobChanges).length > 0;
+  const startChanged = (startDraft || "") !== (plan.plannedStartDate || "");
+  const changed = stepsChanged || jobDirty || startChanged || Object.keys(jobChanges).length > 0;
   // Paper, cut, extra sheets and job size give its MR's paper: fixed while an MR of it is open (only the notes change)
   const figuresFixed = !!plan.job.fixedBy;
   const setJob = (patch) => setJobDraft((d) => ({ ...d, ...patch }));
@@ -206,23 +213,38 @@ export default function ProductionPlanDoc() {
     if (Object.keys(errs).length) return undefined;
     return saveNow();
   };
-  const saveNow = () => act(
-    () => apiClient.put(`/production-planning/${id}`, {
-      ...(Object.keys(jobChanges).length ? { job: jobChanges } : {}),
-      ...(stepsChanged ? {
-        steps: draft.map((s) => ({
-          id: s.id, operation: s.operation, sobId: s.sobId,
-          ...(s.machineChanged ? { machineId: s.machineId } : {}), operatorId: null, toolIds: s.toolIds,
-        })),
-      } : {}),
-    }),
-    "Production plan saved", "Plan not saved",
-  );
-  const createMr = () => act(() => apiClient.post(`/job-card-generate/${id}/mr`, {}), "MR made: it waits on Review", "MR not made");
+  // Each toast a title and a message (owner rule): said here, not by act's one line
+  const saveNow = async () => {
+    const out = await act(
+      () => apiClient.put(`/production-planning/${id}`, {
+        ...(Object.keys(jobChanges).length || startChanged ? { job: { ...jobChanges, ...(startChanged ? { plannedStartDate: startDraft ? startDraft.replace("T", " ") : null } : {}) } } : {}),
+        ...(stepsChanged ? {
+          steps: draft.map((s) => ({
+            id: s.id, operation: s.operation, sobId: s.sobId,
+            ...(s.machineChanged ? { machineId: s.machineId } : {}), ...(s.typeChanged ? { machineTypeId: s.machineTypeId } : {}), operatorId: null, toolIds: s.toolIds,
+          })),
+        } : {}),
+      }),
+      null, "Plan not saved",
+    );
+    if (out) showSuccess("Production plan saved", `${plan.number}: its processes, machines and figures are kept.`);
+  };
+  // Its MR waits on Review, or is approved at once (its stock held) when the plant's review is off: said as it is
+  const createMr = async () => {
+    const out = await act(() => apiClient.post(`/job-card-generate/${id}/mr`, {}), null, "MR not made");
+    if (!out) return;
+    const made = out?.data ?? {};
+    const number = made.number || "Its MR";
+    showSuccess("MR made", made.status === "approved" ? `${number} is approved: its stock is held for this job.` : `${number} waits on Review.`);
+  };
 
-  const inProduction = !plan.editable;
-  const current = inProduction ? 3 : plan.mr ? 2 : 1;
-  const steps = [{ step: 1, label: "Planning", status: "open" }, { step: 2, label: "MR made", status: "mr" }, { step: 3, label: "In production", status: "locked" }];
+  // The bar and headline follow the job's status: open is planning (then its MR), submitted is in production, completed
+  // or closed is done, cancelled is said in red (no Work Order was made for it)
+  const inProduction = ["not_started", "in_process", "stopped"].includes(plan.status);
+  const finished = ["completed", "closed"].includes(plan.status);
+  const cancelled = plan.status === "cancelled";
+  const current = inProduction || finished ? 3 : plan.mr ? 2 : 1;
+  const steps = [{ step: 1, label: "Planning", status: "open" }, { step: 2, label: "MR made", status: "mr" }, { step: 3, label: finished ? "Done" : "In production", status: "locked" }];
   // Editing opens on Planning (where the plan changes); reading, on the step it is at (owner 2026-11-24)
   const viewed = viewedStep ?? (editing ? 1 : current);
   // Step 2 is its MR as the MR page shows it, nothing else (owner 2026-11-24)
@@ -231,7 +253,9 @@ export default function ProductionPlanDoc() {
   const primary = mayChange && changed ? { label: "Save plan", onClick: save, isLoading: busy }
     : mayCreateMr ? { label: "Create MR", onClick: createMr, isLoading: busy } : undefined;
   const missing = plan.warnings ?? [];
-  const headline = inProduction ? { color: "green", text: "In production: its Operation Cards keep this plan, in this order." }
+  const headline = cancelled ? { color: "red", text: "Cancelled: this job is not made. Its plan stays as it was." }
+    : finished ? { color: "green", text: `${plan.status === "closed" ? "Closed" : "Completed"}: its Operation Cards kept this plan, in this order.` }
+    : inProduction ? { color: "green", text: "In production: its Operation Cards keep this plan, in this order." }
     : changed ? { color: "orange", text: "Changed: save the plan to keep it." }
       : missing.length ? { color: "orange", text: `${missing.length} thing${missing.length > 1 ? "s" : ""} to see: ${missing.join(". ")}` }
         : { color: "blue", text: plan.mr ? "Planned, and its MR is made: it goes on from its MR, then Work Orders." : "Planned: create its MR." };
@@ -241,7 +265,7 @@ export default function ProductionPlanDoc() {
   const stepInfo = {
     1: <Text fontSize="sm" color="fg.muted">Set its extra sheets and paper cut, arrange its processes, choose each one&apos;s machine, and check what each needs. {plan.own ? "Its own plan is saved." : "It follows its routing until a change is saved."}</Text>,
     2: <Text fontSize="sm" color="fg.muted">{plan.mr ? `${plan.mr.number}: ${String(plan.mr.status).replace(/_/g, " ")}. The plan can still change until it goes to production.` : "Not made yet: Create MR asks all the material the job needs."}</Text>,
-    3: <Text fontSize="sm" color="fg.muted">{inProduction ? "Sent to production from Work Orders: the plan is locked." : "Not yet: Work Orders sends it, once its material is ready."}</Text>,
+    3: <Text fontSize="sm" color="fg.muted">{inProduction ? "Sent to production from Work Orders: the plan is locked." : finished ? "Made: the plan is locked." : cancelled ? "Cancelled: it never went to production." : "Not yet: Work Orders sends it, once its material is ready."}</Text>,
   };
 
   return (
@@ -262,7 +286,7 @@ export default function ProductionPlanDoc() {
       <Box px={{ base: 3, md: 5 }} pt={4}>
         <ErpCard mb={4} p={{ base: 3, md: 5 }} testId="plan-dashboard">
             <Box data-testid="plan-steps" data-step={current}>
-              <StatusFlowStepper steps={steps} currentStep={current} currentStatus={inProduction ? "locked" : plan.mr ? "mr" : "open"}
+              <StatusFlowStepper steps={steps} currentStep={current} currentStatus={current === 3 ? "locked" : plan.mr ? "mr" : "open"}
                 onStepClick={(st) => setViewedStep(st.step)} isStepClickable={(n) => n <= current} activeViewStep={viewedStep} />
             </Box>
             {/* Its MR step shows the MR alone (owner 2026-11-24): no plan words above it */}
@@ -335,6 +359,25 @@ export default function ProductionPlanDoc() {
                 </FormControl>
               ) : plan.job.notes ? <Text mt={3} fontSize="sm" color="fg.muted" whiteSpace="pre-wrap">Notes: {plan.job.notes}</Text> : null}
             </ErpSection>
+            <ErpSection title="Time" testId="plan-time">
+              <Flex gap={6} wrap="wrap" align="flex-end">
+                <FormControl w="16rem">
+                  <FormLabel fontSize="sm" mb={1}>Planned Start Date</FormLabel>
+                  {mayChange ? (
+                    <Input size="sm" type="datetime-local" aria-label="Planned Start Date" value={startDraft || plan.plannedStartDefault || ""} onChange={(e) => setStartDraft(e.target.value)} />
+                  ) : <Text fontSize="sm">{plan.plannedStartDate ? plan.plannedStartDate.replace("T", " ") : "When it is sent"}</Text>}
+                </FormControl>
+                <Box>
+                  <Text fontSize="sm" color="fg.subtle">Planned End Date</Text>
+                  <Text fontSize="sm" data-testid="plan-end">{plan.plannedEndDate ? plan.plannedEndDate.replace("T", " ") : "Worked out when its steps are booked"}</Text>
+                </Box>
+                <Box>
+                  <Text fontSize="sm" color="fg.subtle">Expected Delivery Date</Text>
+                  <Text fontSize="sm">{plan.expectedDeliveryDate ? formatDate(plan.expectedDeliveryDate) : "-"}</Text>
+                </Box>
+              </Flex>
+              <Text fontSize="xs" color="fg.subtle" mt={2}>Its steps are booked on their workstations from this date and time (now when none is set), each after the step before it.</Text>
+            </ErpSection>
 
         </ErpCard>
         </>)}
@@ -400,7 +443,15 @@ export default function ProductionPlanDoc() {
                                   {!s && <Text fontSize="xs" color="fg.subtle">New: its figures show once the plan is saved</Text>}
                                 </Td>
                                 <Td minW="170px">
-                                  {!s ? <Text fontSize="xs" color="fg.subtle">Chosen once the plan is saved</Text> : d.operation === "printing" ? (
+                                  {s && d.operation !== "printing" && (s.machineTypeOptions ?? []).length > 0 && (mayChange ? (
+                                    <Select size="xs" mb={1} aria-label={`${s?.label ?? d.label} workstation type`} value={d.machineTypeId ?? ""}
+                                      onChange={(e) => set(d.key, { machineTypeId: e.target.value || null, typeChanged: true })}>
+                                      <option value="">A chosen workstation</option>
+                                      {s.machineTypeOptions.map((t) => <option key={idOf(t)} value={idOf(t)}>{`Any free ${t.name} (Workstation Type)`}</option>)}
+                                    </Select>
+                                  ) : s.machineType ? <Text fontSize="xs" color="fg.muted">{`Any free ${s.machineType.name}`}</Text> : null)}
+                                  {d.machineTypeId ? <Text fontSize="xs" color="fg.subtle">Booked on the free one that finishes it first</Text>
+                                  : !s ? <Text fontSize="xs" color="fg.subtle">Chosen once the plan is saved</Text> : d.operation === "printing" ? (
                                     // Printing runs on the job's Press (chosen above, as the Job Card page did)
                                     <Text fontSize="sm" color={jobDraft.pressId ? undefined : "orange.600"} data-testid="plan-printing-press">
                                       {(plan.presses ?? []).find((m) => String(idOf(m)) === jobDraft.pressId)?.name ?? press?.name ?? "Choose the Press above"}
@@ -445,7 +496,9 @@ export default function ProductionPlanDoc() {
             </ErpSection>
 
             <ErpSection title="Material for this job">
-              <JobCardMaterials jobCardId={id} onChanged={reload} titled={false} />
+              {/* Changed only in Edit, and not while the plan has changes unsaved: its change reads the plan again */}
+              <JobCardMaterials jobCardId={id} onChanged={reload} titled={false} allowed={mayChange && !changed}
+                lockedWords={mayChange && changed ? "Save the plan first: a material change reads the plan again, so unsaved changes would be lost." : null} />
             </ErpSection>
           </ErpCard>
         </Box>

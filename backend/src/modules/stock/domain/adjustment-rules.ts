@@ -4,35 +4,45 @@ import { roundTo } from '../../../common/numbers';
 /**
  * Stock adjustments and stock counts (domain: no database), as the current app (stockAdjustment.service.js,
  * inventoryAudit.service.js):
- *  - an adjustment's type gives the sign its lines may have: increase / opening only add, decrease / write-off only
- *    remove, a correction (and a count's adjustment) carries each line's own sign
+ *  - a reconciliation's kind gives the sign its lines may have: opening stock only adds, a Stock Reconciliation (and a
+ *    count's) carries each line's own sign; increases and decreases are Stock Entries (0232)
  *  - a line is worth |quantity| × the lot's moving average (the rate of stock found in an empty lot as given)
  *  - a count's difference is counted − the book quantity AT THE COUNT (the recount's when there is one): movements
  *    after the count are real and stay (SAP: freeze book inventory; Odoo); a line whose lot moved since is flagged
  *  - no double correction: a lot another count's adjustment corrected after this line was counted is not corrected
  *    again, and one with another count's adjustment still waiting holds this one back
  */
+/**
+ * The Stock Reconciliation's kinds as the current screens name them (ERPNext comparison 2026-12-01; package P4, 0232):
+ * its purpose (ERPNext: Opening Stock or Stock Reconciliation) and whether a stock count made it. The manual increases
+ * and decreases are Stock Entries now (Material Receipt, Material Issue)
+ */
 export const ADJUSTMENT_TYPES: Record<string, string> = {
-  increase: 'Increase',
-  decrease: 'Decrease',
-  write_off: 'Write off',
-  correction: 'Correction',
-  opening: 'Opening stock',
+  correction: 'Stock Reconciliation',
+  opening: 'Opening Stock',
   // Made by a stock count only
-  audit: 'Stock count',
+  audit: 'Stock Reconciliation (stock count)',
 };
-
+/** ERPNext's purposes of a Stock Reconciliation */
+export const RECONCILIATION_PURPOSES: Record<string, string> = { opening_stock: 'Opening Stock', stock_reconciliation: 'Stock Reconciliation' };
+/** What the old kinds became (ERPNext: a Stock Entry's purpose) */
+export const MOVED_TO_STOCK_ENTRY: Record<string, string> = { increase: 'Material Receipt', decrease: 'Material Issue', write_off: 'Material Issue' };
 
 export const COUNT_TYPES: Record<string, string> = { full: 'Full', partial: 'Partial', cycle: 'Cycle count', spot: 'Spot check' };
 
-const SIGN_OF_TYPE: Record<string, 1 | -1> = { increase: 1, opening: 1, decrease: -1, write_off: -1 };
+const SIGN_OF_TYPE: Record<string, 1 | -1> = { opening: 1 };
 
 export const adjustmentTypeOf = (value: string | undefined, fromCount = false): string => {
   const type = value || 'correction';
-  if (!ADJUSTMENT_TYPES[type]) throw new DomainError(`The adjustment type is one of: ${Object.keys(ADJUSTMENT_TYPES).filter((t) => t !== 'audit').join(', ')}`, 422);
-  if (type === 'audit' && !fromCount) throw new DomainError('A stock count adjustment is made by its stock count, not by hand', 422);
+  if (MOVED_TO_STOCK_ENTRY[type]) throw new DomainError(`Stock is ${type === 'increase' ? 'added' : 'taken out'} by a Stock Entry of type ${MOVED_TO_STOCK_ENTRY[type]} now (Inventory › Stock Entry); a Stock Reconciliation sets what a lot holds`, 422);
+  if (!ADJUSTMENT_TYPES[type]) throw new DomainError(`The Stock Reconciliation's purpose is one of: ${Object.keys(ADJUSTMENT_TYPES).filter((t) => t !== 'audit').join(', ')}`, 422);
+  if (type === 'audit' && !fromCount) throw new DomainError('A stock count\'s Stock Reconciliation is made by its stock count, not by hand', 422);
   return type;
 };
+
+/** A reconciliation's purpose from its kind, and back */
+export const purposeOfType = (type: string): 'opening_stock' | 'stock_reconciliation' => (type === 'opening' ? 'opening_stock' : 'stock_reconciliation');
+export const typeOfPurpose = (purpose: string, fromCount: boolean): string => (purpose === 'opening_stock' ? 'opening' : fromCount ? 'audit' : 'correction');
 
 /**
  * Why the stock is adjusted: one of the Reasons master's (kind stock_adjustment; owner 2026-11-21, was a list in the
@@ -58,7 +68,7 @@ export const checkSigns = (type: string, lines: { itemName: string; quantity: nu
   const wrong = lines.filter((l) => (want > 0 ? l.quantity < 0 : l.quantity > 0));
   if (wrong.length) {
     const name = ADJUSTMENT_TYPES[type].toLowerCase();
-    throw new DomainError(`${/^[aeiou]/.test(name) ? 'An' : 'A'} ${name} adjustment can only ${want > 0 ? 'add' : 'remove'} stock: ${wrong.map((l) => `${l.itemName} (${l.quantity})`).join(', ')}. Use a correction to add on some lines and remove on others.`, 422);
+    throw new DomainError(`${/^[aeiou]/.test(name) ? 'An' : 'A'} ${name} reconciliation can only ${want > 0 ? 'add' : 'remove'} stock: ${wrong.map((l) => `${l.itemName} (${l.quantity})`).join(', ')}. Use the purpose Stock Reconciliation to add on some lines and remove on others.`, 422);
   }
 };
 

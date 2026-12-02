@@ -53,7 +53,8 @@ export const INVENTORY_SECTIONS = [
     icon: FiArchive,
     items: [
       { link: "/inventory/stock-transfer", name: "Stock Transfer", icon: FiRepeat },
-      { link: "/inventory/stock-adjustment", name: "Stock Adjustment", icon: FiEdit3 },
+      { link: "/inventory/stock-entry", name: "Stock Entry", icon: FiLayers },
+      { link: "/inventory/stock-adjustment", name: "Stock Reconciliation", icon: FiEdit3 },
     ],
   },
   {
@@ -61,9 +62,14 @@ export const INVENTORY_SECTIONS = [
     icon: FiLayers,
     items: [
       { link: "/manufacturing/tracking", name: "Stock Balance", icon: FiLayers },
+      { link: "/inventory/stock-projected-qty", name: "Stock Projected Qty", icon: FiLayers },
       { link: "/inventory/stock-aging", name: "Stock Aging", icon: FiClock },
       { link: "/inventory/batch-trace", name: "Batch Trace", icon: FiGitBranch },
       { link: "/inventory/quarantine", name: "Quarantine", icon: FiAlertTriangle },
+      // Owner 2026-12-02 (ERPNext: finished goods and scrap are stock in their warehouses, no Close-out section):
+      // the finished goods store by order, and the scrap yard with its sales
+      { link: "/manufacturing/fg-stock", name: "Finished Goods Stock", icon: FiLayers },
+      { link: "/manufacturing/scrap", name: "Scrap Yard", icon: FiLayers },
       { link: "/inventory/stock-reconcile", name: "Ledger Check", icon: FiCheckCircle },
     ],
   },

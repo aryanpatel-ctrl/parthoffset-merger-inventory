@@ -142,7 +142,9 @@ describe('PO document', () => {
     expect((await get(`${P}/${id}/pdf?version=2`)).body).toMatchObject({ status: false, message: `${poNo} has no version 2` });
 
     expect((await post(`${P}/${id}/remind-delivery`, {})).status).toBe(400);
+    // Each line is due on its own date (report 2026-12-01 item 18): the PO's date moved with its lines'
     await owner.query(`update purchase_orders set delivery_date = $1 where id = $2`, [inDays(-2), po.id]);
+    await owner.query(`update po_lines set delivery_date = $1 where po_id = $2`, [inDays(-2), po.id]);
     expect((await get(`${P}/${id}`)).body.data.overdue).toEqual({ dueDate: inDays(-2), daysLate: 2 });
     const reminded = await post(`${P}/${id}/remind-delivery`, { note: 'please send by Friday' });
     expect(reminded.status).toBe(200);

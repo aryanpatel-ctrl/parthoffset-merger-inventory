@@ -207,6 +207,10 @@ export const groupBatchEntriesByProduct = (entries = []) => {
         artWorkNumber: sob.artWorkNumber || aw?.artWorkNumber || aw?.artWorkNo || aw?.artworkNumber || "-",
         poNo: sob.poNo || aw?.poNo || orderReceived.poNo || "-",
         sobNo: sob.sobNo || aw?.sobNo || orderReceived.sobNo || "-",
+        // ERPNext's Get Sales Orders columns: the order's date, its delivery date and its delivery status
+        salesOrderDate: aw?.salesOrderDate || "-",
+        deliveryDate: aw?.deliveryDate || "-",
+        salesOrderStatus: aw?.salesOrderStatus || "-",
         batches: [],
       });
     }

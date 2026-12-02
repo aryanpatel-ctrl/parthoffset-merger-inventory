@@ -37,8 +37,7 @@ import { KPIGrid } from "../../inventory/components";
 import useInventoryEnums from "../../inventory/hooks/useInventoryEnums";
 import { formatMoney, formatNumber, formatQty, formatRate, formatDateTime, timeAgo } from "../../../shared/doc/format";
 import { STOCK_SECTIONS } from "../../inventory/stockSections";
-
-const serverUrl = import.meta.env.VITE_SERVER_URL;
+import { ItemGroupFilter } from "../../master/components/ItemMasterFields";
 
 const TYPE_COLORS = { paper: "blue", ink: "purple", films: "cyan", packing: "orange", other: "gray" };
 // "chemical" is the old value: it shares the Ink & Chemicals master now
@@ -56,11 +55,12 @@ const ITEM_STATUS = {
 };
 /**
  * Stock Balance "as on" a past day: the stock at the end of that day, worked out from the stock ledger
- * (reports/stock-summary with asOf, one row per item). Quantities include every bin the item was in then.
+ * (reports/stock-summary with asOf, one row per item). Quantities include every bin the item was in then. Free stock
+ * only, as the live table counts it (freeOnly: no job's or order's stock, nothing waiting in quality inspection).
  */
 const AsOfTable = ({ asOf, itemType, section, labelOf }) => {
   const onFloor = section === "floor";
-  const params = { groupBy: "item", asOf, section, limit: 100, ...(itemType ? { itemType } : {}) };
+  const params = { groupBy: "item", asOf, section, freeOnly: 1, limit: 100, ...(itemType ? { itemType } : {}) };
   const report = useQuery({
     queryKey: [...qk.inventory.stock.all, "summary-as-of", params],
     queryFn: async () => (await inventoryReportsService.getStockSummary(params))?.data ?? null,
@@ -111,7 +111,7 @@ const ReservedCell = ({ row }) => {
   if (reserved <= 0) return <Text as="span" color="gray.400">—</Text>;
   const jobs = [...new Set((row.reservedFor || []).map((h) => h.jobCardNo || h.requisitionNo))];
   return (
-    <Tooltip hasArrow label={(row.reservedFor || []).map((h) => `${h.jobCardNo || "—"} · ${h.requisitionNo}: ${formatNumber(h.reserved)}`).join("  |  ")} isDisabled={!jobs.length}>
+    <Tooltip hasArrow label={(row.reservedFor || []).map((h) => `${h.jobCardNo ? `${h.jobCardNo} · ` : ""}${h.requisitionNo}: ${formatNumber(h.reserved)}`).join("  |  ")} isDisabled={!jobs.length}>
       <Box>
         <Text as="span" color="orange.600" fontWeight="medium">{formatNumber(reserved)}</Text>
         {jobs.length > 0 && <Text fontSize="xs" color="gray.500">for {jobs.length > 2 ? `${jobs.length} jobs` : jobs.join(", ")}</Text>}
@@ -136,6 +136,7 @@ export default function InventoryTracking() {
   const section = STOCK_SECTIONS[sectionTab].value;
   const onFloor = section === "floor";
   const [selectedCategory, setSelectedCategory] = useState("all");
+  const [itemGroup, setItemGroup] = useState("");
   // Rows that hold nothing (emptied bins, cleared quarantine) are hidden unless asked for
   const [showZero, setShowZero] = useState(false);
   const [summary, setSummary] = useState(null);
@@ -177,7 +178,7 @@ export default function InventoryTracking() {
   const kpiData = summary ? [
     { key: "total", label: "Items in stock", value: summary.totalItems || 0, subtext: "Items with usable stock", colorScheme: "blue", icon: FiPackage },
     { key: "value", label: "Stock value (now)", value: formatMoney(summary.totalValue), subtext: "At valuation rate now", colorScheme: "green", icon: FiDollarSign },
-    { key: "lowStock", label: "Low stock", value: summary.lowStockCount || 0, subtext: "Usable stock at or below minimum", colorScheme: summary.lowStockCount > 0 ? "red" : "gray", icon: FiAlertTriangle },
+    { key: "lowStock", label: "Low stock", value: summary.lowStockCount || 0, subtext: "Usable stock on hand at or below minimum (none left included)", colorScheme: summary.lowStockCount > 0 ? "red" : "gray", icon: FiAlertTriangle },
     { key: "outOfStock", label: "Out of stock", value: summary.outOfStockCount || 0, subtext: "No usable stock left", colorScheme: summary.outOfStockCount > 0 ? "warn" : "gray", icon: FiXCircle },
   ] : [];
 
@@ -272,7 +273,9 @@ export default function InventoryTracking() {
   if (activeTab === 1) params.set("low", "1");
   if (activeTab === 2 && selectedCategory !== "all") params.set("itemType", selectedCategory);
   if (!showZero && activeTab !== 1) params.set("zero", "hide");
-  const listUrl = `${serverUrl}/inventory/stock/items${params.toString() ? `?${params}` : ""}`;
+  // Master › Item Groups (report 2026-12-01): the items of a group's whole branch
+  if (itemGroup) params.set("itemGroup", itemGroup);
+  const listUrl = `/inventory/stock/items${params.toString() ? `?${params}` : ""}`;
 
   return (
     <Box display="flex" flexDirection="column" h="100%">
@@ -311,6 +314,7 @@ export default function InventoryTracking() {
               value={selectedCategory}
               onChange={(e) => {
                 setSelectedCategory(e.target.value);
+                setItemGroup("");
                 setReload((prev) => prev + 1);
               }}
               bg="white"
@@ -320,6 +324,14 @@ export default function InventoryTracking() {
               <option value="all">All types</option>
               {itemTypes.map((t) => <option key={t.value} value={t.value}>{t.label}</option>)}
             </Select>
+          )}
+
+          {!asOf && (
+            <ItemGroupFilter
+              itemType={activeTab === 2 && selectedCategory !== "all" ? selectedCategory : ""}
+              value={itemGroup}
+              onChange={(v) => { setItemGroup(v); setReload((prev) => prev + 1); }}
+            />
           )}
 
           <HStack spacing={1}>

@@ -1,7 +1,6 @@
 import { Injectable } from '@nestjs/common';
 import { likeText } from '../../common/like';
 import { and, arrayContains, asc, eq, ilike, ne, or, sql } from 'drizzle-orm';
-import { z } from 'zod';
 import { paged, parsePaging } from '../../common/paging';
 import { AuditService } from '../../core/audit/audit.service';
 import { diff } from '../../core/audit/diff';
@@ -12,11 +11,11 @@ import { suppliers } from '../../db/schema';
 import { itemTypeOf, purchasedItemTypeOf } from './domain/item-types';
 import { rolesOf, SupplierRole } from './domain/production-masters';
 import { MasterCodesService } from './master-codes.service';
-
-const REGISTRATION = ['registered', 'composition', 'unregistered', 'sez', 'overseas'] as const;
-const NEEDS_GSTIN = ['registered', 'composition', 'sez'];
-const email = z.string().trim().email();
-const PHONE = /^\+?[0-9][0-9 -]{5,19}$/;
+import { GST_REGISTRATION as REGISTRATION, NEEDS_GSTIN } from './domain/parties';
+import { checkEmail, checkPhone } from '../../common/fields';
+import { paymentTermsFromText } from '../purchasing/domain/payment-terms';
+import { paymentTermsChecked, paymentTermsList } from '../purchasing/terms-views';
+import { PriceListsService } from './item-prices.service';
 
 export interface SupplierInput {
   code?: string;
@@ -38,6 +37,8 @@ export interface SupplierInput {
   contactPhone?: string | null;
   contactEmail?: string | null;
   paymentTerms?: string | null;
+  /** Its default Price List (ERPNext Supplier.default_price_list): an enabled buying list's id; null: none */
+  defaultPriceListId?: string | null;
   whatsappNumber?: string | null;
   itemTypes?: string[];
   /** material / tooling (none given on a new supplier: material) */
@@ -45,7 +46,7 @@ export interface SupplierInput {
 }
 
 const FIELDS = ['name', 'mailingName', 'gstRegistrationType', 'gstin', 'pan', 'stateCode', 'country', 'state', 'city', 'pincode', 'address', 'factoryAddress',
-  'phone', 'email', 'website', 'contactName', 'contactPhone', 'contactEmail', 'paymentTerms', 'whatsappNumber', 'itemTypes', 'roles'] as const;
+  'phone', 'email', 'website', 'contactName', 'contactPhone', 'contactEmail', 'paymentTerms', 'defaultPriceListId', 'whatsappNumber', 'itemTypes', 'roles'] as const;
 
 const opt = (v: string | null | undefined) => (v === null || v === undefined ? null : v.trim() || null);
 
@@ -60,6 +61,7 @@ export class SuppliersService {
   constructor(
     private readonly codes: MasterCodesService,
     private readonly audit: AuditService,
+    private readonly priceLists: PriceListsService,
   ) {}
 
   private values(input: SupplierInput) {
@@ -79,12 +81,9 @@ export class SuppliersService {
       if (pan && pan !== panOf(gstin)) throw new DomainError(`The PAN ${pan} is not the one in GSTIN ${gstin} (${panOf(gstin)})`, 422);
       pan = panOf(gstin);
     }
-    for (const [field, value] of [['email', input.email], ['contact email', input.contactEmail]] as const) {
-      if (opt(value) && !email.safeParse(value).success) throw new DomainError(`Not a valid ${field}: ${value}`, 422);
-    }
-    for (const [field, value] of [['phone', input.phone], ['contact phone', input.contactPhone], ['WhatsApp number', input.whatsappNumber]] as const) {
-      if (opt(value) && !PHONE.test(String(value).trim())) throw new DomainError(`Not a valid ${field}: ${value}`, 422);
-    }
+    // The same email and phone rules as clients (common/fields)
+    for (const [field, value] of [['email', input.email], ['contact email', input.contactEmail]] as const) checkEmail(opt(value), field);
+    for (const [field, value] of [['phone', input.phone], ['contact phone', input.contactPhone], ['WhatsApp number', input.whatsappNumber]] as const) checkPhone(opt(value), field);
     const pincode = opt(input.pincode);
     if (pincode && (input.country ?? 'India') === 'India' && !/^[1-9][0-9]{5}$/.test(pincode)) throw new DomainError(`Not a valid PIN code: ${pincode}`, 422);
     const itemTypes = [...new Set((input.itemTypes ?? []).map((t) => purchasedItemTypeOf(t)))];
@@ -113,8 +112,19 @@ export class SuppliersService {
     return this.codes.peek(ctx, 'supplier', (c) => this.taken(ctx, c));
   }
 
+  /**
+   * Its payment terms as one of Master › Reasons › Payment terms: a code, its words, or the way they were typed before
+   * the list ("Net 30", "30 days" → net_30); other text is refused. The terms it already has stay (an older one's text)
+   */
+  private async termsOf(ctx: Ctx, value: string | null, kept?: string | null): Promise<string | null> {
+    if (!value) return null;
+    if (kept && value === kept) return kept;
+    return paymentTermsChecked(ctx, paymentTermsFromText(value, await paymentTermsList(ctx)) ?? value, kept);
+  }
+
   async create(ctx: Ctx, input: SupplierInput) {
-    const v = this.values(input);
+    const v = { ...this.values(input), defaultPriceListId: await this.priceLists.assertDefault(ctx, input.defaultPriceListId ?? null, 'buying') };
+    v.paymentTerms = await this.termsOf(ctx, v.paymentTerms);
     await this.assertGstinFree(ctx, v.gstin);
     let code: string;
     if (input.code) {
@@ -132,7 +142,11 @@ export class SuppliersService {
   async update(ctx: Ctx, id: string, input: SupplierInput) {
     const before = await this.get(ctx, id);
     if (input.code && input.code.trim().toUpperCase() !== before.code) throw new DomainError('A supplier\'s code can\'t change', 422);
-    const v = this.values({ ...before, ...input });
+    const v = {
+      ...this.values({ ...before, ...input }),
+      defaultPriceListId: input.defaultPriceListId === undefined ? before.defaultPriceListId : await this.priceLists.assertDefault(ctx, input.defaultPriceListId, 'buying', before.defaultPriceListId),
+    };
+    v.paymentTerms = await this.termsOf(ctx, v.paymentTerms, before.paymentTerms);
     await this.assertGstinFree(ctx, v.gstin, id);
     const changes = diff(before as unknown as Record<string, unknown>, v as unknown as Record<string, unknown>, [...FIELDS]);
     if (!changes.length) return before;

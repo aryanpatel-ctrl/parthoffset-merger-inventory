@@ -1,50 +1,8 @@
 /**
  * API Helper Utilities
- * Centralized functions for handling API responses and data transformations
+ * Small helpers for API answers and ids. Reading an answer's rows or record: api/rows.js (rowsOf / dataOf),
+ * the one reader of every answer shape.
  */
-
-/**
- * Normalize API response to extract data
- * Handles various nested response structures:
- * - { data: { data: { data: [] } } }
- * - { data: { data: [] } }
- * - { data: [] }
- * - Direct array
- *
- * @param {Object|Array} response - API response object
- * @param {*} defaultValue - Default value if extraction fails (default: [])
- * @returns {*} Extracted data or default value
- *
- * @example
- * normalizeApiResponse({ data: { data: { data: [1,2,3] } } }) // → [1,2,3]
- * normalizeApiResponse({ data: { data: [1,2,3] } }) // → [1,2,3]
- * normalizeApiResponse({ data: [1,2,3] }) // → [1,2,3]
- * normalizeApiResponse(null) // → []
- * normalizeApiResponse({ data: { data: null } }) // → []
- */
-export const normalizeApiResponse = (response, defaultValue = []) => {
-  if (!response) return defaultValue;
-
-  // Handle axios/fetch response wrapper
-  const responseData = response.data !== undefined ? response.data : response;
-
-  // Handle nested data structures
-  let data = responseData;
-
-  if (responseData?.data?.data !== undefined) {
-    data = responseData.data.data;
-  } else if (responseData?.data !== undefined) {
-    data = responseData.data;
-  }
-
-  // If expecting array, ensure we return array
-  if (Array.isArray(defaultValue)) {
-    return Array.isArray(data) ? data : defaultValue;
-  }
-
-  // For object/single item responses
-  return data ?? defaultValue;
-};
 
 /**
  * Check if API response indicates success
@@ -181,7 +139,6 @@ export const mergeWithDefaults = (apiData = {}, defaults = {}) => {
 };
 
 export default {
-  normalizeApiResponse,
   isApiSuccess,
   extractId,
   extractIds,

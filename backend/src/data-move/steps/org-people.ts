@@ -1,7 +1,7 @@
 import { companies, departments, designations, plants, roles, storageLocations, tenants, userRoles, users } from '../../db/schema';
 import { Doc, Plan, text } from '../core';
 import { isDeleted, Move, Step } from '../context';
-import { ADMIN_ROLE_NAMES, mapRights, PICK_RIGHTS, RIGHTS_BY_ROLE_NAME, SCREEN_RIGHTS_DISPATCH } from '../rights';
+import { ADMIN_ROLE_NAMES, holidayListRightsOf, itemMasterRightsOf, machineTypeRightsOf, mapRights, paymentTermRightsOf, PICK_RIGHTS, RIGHTS_BY_ROLE_NAME, SCREEN_RIGHTS_DISPATCH, stockRightsOf, unitRightsOf } from '../rights';
 
 /** The current app's location types → the platform's storage location kinds (rule org.locations) */
 export const LOCATION_KIND: Record<string, string | null> = {
@@ -129,10 +129,29 @@ export const peopleStep: Step = {
         why.push(`${RIGHTS_BY_ROLE_NAME.join(', ')} (the current app lets ${name} in by its name)`);
       }
       if ((r.permissions ?? []).includes('inventorySettings_read')) { added.add('settings_read'); why.push('settings_read (it holds inventorySettings_read)'); }
+      // Master › Units as the item master (migration 0191 gave the roles there then the same)
+      const unitRights = unitRightsOf(added);
+      if (unitRights.length) { unitRights.forEach((x) => added.add(x)); why.push(`${unitRights.join(', ')} (as its item rights)`); }
+      // Item Attribute, Item Tax Template, GST HSN Code, Item Group, Price List and Item Price as the item (and product) master (0207–0212)
+      const itemMasterRights = itemMasterRightsOf(added);
+      if (itemMasterRights.length) { itemMasterRights.forEach((x) => added.add(x)); why.push(`${itemMasterRights.join(', ')} (as its item rights)`); }
+      // Payment Terms as the supplier master (migration 0216)
+      const paymentTermRights = paymentTermRightsOf(added);
+      if (paymentTermRights.length) { paymentTermRights.forEach((x) => added.add(x)); why.push(`${paymentTermRights.join(', ')} (as its supplier rights)`); }
+      // Machine Types as the machine master (migration 0215)
+      const machineTypeRights = machineTypeRightsOf(added);
+      if (machineTypeRights.length) { machineTypeRights.forEach((x) => added.add(x)); why.push(`${machineTypeRights.join(', ')} (as its machine rights)`); }
+      // Holiday Lists as the machine master and the planner's (migration 0234)
+      const holidayListRights = holidayListRightsOf(added);
+      if (holidayListRights.length) { holidayListRights.forEach((x) => added.add(x)); why.push(`${holidayListRights.join(', ')} (as its machine or planning rights)`); }
+      // Back-dating, Stock Entry and Stock Entry Type as the stock and stock adjustment rights (migrations 0229–0231)
+      const stockRights = stockRightsOf(added);
+      if (stockRights.length) { stockRights.forEach((x) => added.add(x)); why.push(`${stockRights.join(', ')} (as its stock and stock adjustment rights)`); }
       const isSuperAdmin = name.trim().toLowerCase() === 'super admin';
       const permissions = isSuperAdmin ? [] : [...added].sort();
       const id = m.id('roles', r._id);
-      b.row(roles, { id, tenantId: m.tenantId, name: isSuperAdmin ? 'Super Admin' : name, permissions, status: r.status === 1 ? 1 : 0, createdAt: r.createdAt ?? m.cfg.goLive, updatedAt: r.updatedAt ?? r.createdAt ?? m.cfg.goLive });
+      // The current app's Super Admin is the platform's all-rights role (its flag gives every right, not its name)
+      b.row(roles, { id, tenantId: m.tenantId, name: isSuperAdmin ? 'Super Admin' : name, permissions, allRights: isSuperAdmin, status: r.status === 1 ? 1 : 0, createdAt: r.createdAt ?? m.cfg.goLive, updatedAt: r.updatedAt ?? r.createdAt ?? m.cfg.goLive });
       b.map('roles', r._id, 'roles', id);
       b.movedRecord('ROLE', id, { collection: 'roles', id: String(r._id) }, m.user(r.createdBy, `Role ${name}`), r.createdAt ?? null);
       if (isSuperAdmin) b.note(`Role ${name}: every right (the platform's Super Admin), nothing to map`);

@@ -1,5 +1,6 @@
 import { Injectable } from '@nestjs/common';
 import { and, desc, eq, ilike, inArray, isNotNull, isNull, or, sql, SQL } from 'drizzle-orm';
+import { qualified } from '../../db/sql-helpers';
 import { likeText } from '../../common/like';
 import { localToday } from '../../common/local-dates';
 import { AuditService } from '../../core/audit/audit.service';
@@ -13,7 +14,7 @@ import { BuyingType, checkPolicy, LotSizing, policyFor, PolicyInput, PolicyRow, 
 import { sameFigures, sheetNumbers, SheetRow, sheetValues } from './domain/planning-policy-sheet';
 import { REORDER_RULE, STOCK_UPDATE } from './domain/reorder-rules';
 
-const today = sql`(now() at time zone (select c.time_zone from companies c where c.id = ${p.companyId}))::date`;
+const today = sql`(now() at time zone (select c.time_zone from companies c where c.id = ${qualified(p.companyId)}))::date`;
 /**
  * The reorder levels: a live company-wide row of one item with a reorder point, in force today. The one test of that, so
  * a version waiting for its date, a plant's row or an item-type default is never read as a second level of an item
@@ -26,13 +27,13 @@ export const LIVE_REORDER_RULE = and(
 const num = (v: string | null) => (v === null ? null : Number(v));
 export const policyRowOf = (r: typeof p.$inferSelect): PolicyRow => ({
   id: r.id, plantId: r.plantId, itemId: r.itemId, itemType: r.itemType, effectiveFrom: r.effectiveFrom, effectiveTo: r.effectiveTo, buyingType: r.buyingType as BuyingType | null,
-  reorderPoint: num(r.reorderPoint), reorderQty: num(r.reorderQty), safetyStock: num(r.safetyStock), leadTimeDays: r.leadTimeDays, moq: num(r.moq), packMultiple: num(r.packMultiple),
+  reorderPoint: num(r.reorderPoint), reorderQty: num(r.reorderQty), safetyStock: num(r.safetyStock), leadTimeDays: r.leadTimeDays, bufferDays: r.bufferDays, moq: num(r.moq), packMultiple: num(r.packMultiple),
   maxStock: num(r.maxStock), lotSizing: r.lotSizing as LotSizing | null, reviewMethod: r.reviewMethod as ReviewMethod | null, reviewDays: r.reviewDays, preferredSupplierId: r.preferredSupplierId, autoRequisition: r.autoRequisition,
 });
 
 /** Which rows of the list: a company's, an item's or a type's, a plant's; the rows in force or waiting unless the history is asked */
 export interface PolicyListQuery { companyId?: string; itemId?: string; itemType?: string; plantId?: string; search?: string; history?: boolean }
-const SAVED = ['plantId', 'itemId', 'itemType', 'buyingType', 'reorderPoint', 'reorderQty', 'maxStock', 'lotSizing', 'reviewMethod', 'reviewDays', 'safetyStock', 'leadTimeDays', 'moq', 'packMultiple', 'preferredSupplierId', 'autoRequisition', 'effectiveFrom', 'effectiveTo'] as const;
+const SAVED = ['plantId', 'itemId', 'itemType', 'buyingType', 'reorderPoint', 'reorderQty', 'maxStock', 'lotSizing', 'reviewMethod', 'reviewDays', 'safetyStock', 'leadTimeDays', 'bufferDays', 'moq', 'packMultiple', 'preferredSupplierId', 'autoRequisition', 'effectiveFrom', 'effectiveTo'] as const;
 const text = (v: number | null) => (v === null ? null : String(v));
 
 /** The one reader and writer of planning policies: what applies to an item on a day (policyFor); a change is a new version, never an overwrite */
@@ -118,7 +119,7 @@ export class PlanningPolicyService {
     ));
     const change = versionChange(live.map(policyRowOf), v.effectiveFrom);
     const values = {
-      plantId: v.plantId, itemId: v.itemId, itemType: v.itemType, buyingType: v.buyingType, reorderPoint: text(v.reorderPoint), reorderQty: text(v.reorderQty), safetyStock: text(v.safetyStock), leadTimeDays: v.leadTimeDays,
+      plantId: v.plantId, itemId: v.itemId, itemType: v.itemType, buyingType: v.buyingType, reorderPoint: text(v.reorderPoint), reorderQty: text(v.reorderQty), safetyStock: text(v.safetyStock), leadTimeDays: v.leadTimeDays, bufferDays: v.bufferDays,
       moq: text(v.moq), packMultiple: text(v.packMultiple), maxStock: text(v.maxStock), lotSizing: v.lotSizing, reviewMethod: v.reviewMethod, reviewDays: v.reviewDays, preferredSupplierId: v.preferredSupplierId, autoRequisition: v.autoRequisition, effectiveFrom: v.effectiveFrom, effectiveTo: v.effectiveTo,
     };
     if (change.kind === 'correct') {

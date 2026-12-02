@@ -208,7 +208,7 @@ export default function StockAdjustmentDoc() {
     : `Not required (within ${money(adj.approvalThreshold)})${adj.approvedAt ? ` · approved on submit, ${formatDate(adj.approvedAt)}` : ""}`) : "";
   const headerColumns = adj ? [
     [
-      { name: "adjustmentDate", label: "Adjustment date", value: formatDate(adj.adjustmentDate) },
+      { name: "adjustmentDate", label: "Posting Date", value: formatDate(adj.adjustmentDate) },
       { name: "adjustmentType", label: "Type", value: labelOf("adjustmentTypes", adj.adjustmentType) },
       { name: "reasonCode", label: "Reason", value: labelOf("adjustmentReasons", adj.reasonCode) },
       { name: "reasonDescription", label: "Reason details", value: adj.reasonDescription },
@@ -323,7 +323,7 @@ export default function StockAdjustmentDoc() {
         {notFound ? (
           <>
             <Text fontSize="sm" color="fg.muted">{getErrorMessage(docQuery.query.error, "Stock adjustment not found.")}</Text>
-            <Button size="sm" variant="secondary" onClick={() => navigate(BASE)}>Back to Stock Adjustments</Button>
+            <Button size="sm" variant="secondary" onClick={() => navigate(BASE)}>Back to Stock Reconciliations</Button>
           </>
         ) : <Spinner size="md" color="fg.subtle" />}
       </Center>

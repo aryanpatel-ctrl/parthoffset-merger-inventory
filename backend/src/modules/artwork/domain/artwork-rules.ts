@@ -33,7 +33,9 @@ export const PREPRESS_CHECKS = {
   overprint: 'Overprint and trapping',
 } as const;
 export type PrepressCheck = keyof typeof PREPRESS_CHECKS;
-export const missingChecks = (done: Record<string, unknown>) => (Object.keys(PREPRESS_CHECKS) as PrepressCheck[]).filter((k) => !done[k]).map((k) => PREPRESS_CHECKS[k]);
+/** The checks of the list (Master › Process Options › Prepress check; default: the starting ones) not done yet, in words */
+export const missingChecks = (done: Record<string, unknown>, checks: readonly { key: string; label: string }[] = Object.entries(PREPRESS_CHECKS).map(([key, label]) => ({ key, label }))) =>
+  checks.filter((c) => !done[c.key]).map((c) => c.label);
 /** R01, R02 …: an ArtWork version as the screens name it; none before the first */
 export const revisionOf = (n: number) => (n > 0 ? `R${String(n).padStart(2, '0')}` : null);
 
@@ -50,24 +52,40 @@ const text = (value: unknown, what: string, max: number): string | null => {
   return t || null;
 };
 
+/** The NVZ as an ArtWork keeps it: "No" (nvzNone), the master's areas by id, an other one in words ("Other") */
+export interface Nvz { nvzNone: boolean; nvzIds: string[]; otherNvz: string | null }
+
+/** Said (No, an area or Other): the design may go out */
+export const nvzSaid = (nvz: Nvz): boolean => nvz.nvzNone || nvz.nvzIds.length > 0 || !!nvz.otherNvz;
+
+/** The NVZ in words, as the forms and the client's page show it: ["No"], or the areas' names and then "Other" */
+export const nvzWords = (nvz: Nvz, nameOf: (id: string) => string): string[] =>
+  (nvz.nvzNone ? [NVZ_NONE] : [...nvz.nvzIds.map(nameOf), ...(nvz.otherNvz ? [NVZ_OTHER] : [])]);
+
 /**
- * The NVZ: at least one choice, each once: "No", the master's areas (`areas`: the active ones, and those the ArtWork
- * already has), "Other"; "No" stands alone; "Other" needs its text, and only then is there one
+ * The NVZ chosen, as the form's list: "No", areas (by id, or by name in any case) and "Other", at least one, each once.
+ * `areas` are those it may name (the master's active ones, and those the ArtWork already has), in the form's order.
+ * "No" stands alone; "Other" needs its text, and only then is there one
  */
-export const checkNvz = (nvz: unknown, otherNvz: unknown, areas: readonly string[]): { nvz: string[]; otherNvz: string | null } => {
-  const options = [NVZ_NONE, ...areas, NVZ_OTHER];
+export const checkNvz = (nvz: unknown, otherNvz: unknown, areas: readonly { id: string; name: string }[]): Nvz => {
+  const options = [NVZ_NONE, ...areas.map((a) => a.name), NVZ_OTHER];
   if (!Array.isArray(nvz)) throw new DomainError(`The NVZ is a list of: ${options.join(', ')}`, 422);
-  // Any case: kept in the master's spelling
-  const list = [...new Set(nvz.map((v) => (typeof v === 'string' ? options.find((o) => o.toLowerCase() === v.trim().toLowerCase()) ?? v.trim() : v)))];
-  const wrong = list.find((v) => !options.includes(v as string));
-  if (wrong !== undefined) throw new DomainError(`The NVZ is one or more of: ${options.join(', ')} (not ${String(wrong)}: an area is added on Master › Process Options › NVZ area)`, 422);
-  if (!list.length) throw new DomainError('The NVZ is required: choose at least one (No when there is none)', 422);
-  if (list.includes('No') && list.length > 1) throw new DomainError('NVZ "No" can\'t be chosen with others', 422);
+  const picked = new Set<string>();
+  for (const v of nvz) {
+    const t = typeof v === 'string' ? v.trim() : v;
+    const hit = typeof t !== 'string' ? undefined
+      : t.toLowerCase() === NVZ_NONE.toLowerCase() ? NVZ_NONE : t.toLowerCase() === NVZ_OTHER.toLowerCase() ? NVZ_OTHER
+        : areas.find((a) => a.id === t || a.name.toLowerCase() === t.toLowerCase())?.id;
+    if (!hit) throw new DomainError(`The NVZ is one or more of: ${options.join(', ')} (not ${String(t)}: an area is added on Master › Process Options › NVZ area)`, 422);
+    picked.add(hit);
+  }
+  if (!picked.size) throw new DomainError('The NVZ is required: choose at least one (No when there is none)', 422);
+  if (picked.has(NVZ_NONE) && picked.size > 1) throw new DomainError('NVZ "No" can\'t be chosen with others', 422);
   const other = text(otherNvz, 'Other NVZ', 100);
-  if (list.includes('Other') && !other) throw new DomainError('Say what the other NVZ is (Other NVZ)', 422);
-  if (!list.includes('Other') && other) throw new DomainError('Other NVZ is given only when the NVZ includes Other', 422);
-  // In the order of the choices, as the form shows them
-  return { nvz: options.filter((o) => list.includes(o)), otherNvz: other };
+  if (picked.has(NVZ_OTHER) && !other) throw new DomainError('Say what the other NVZ is (Other NVZ)', 422);
+  if (!picked.has(NVZ_OTHER) && other) throw new DomainError('Other NVZ is given only when the NVZ includes Other', 422);
+  // The areas in the form's order
+  return { nvzNone: picked.has(NVZ_NONE), nvzIds: areas.filter((a) => picked.has(a.id)).map((a) => a.id), otherNvz: other };
 };
 
 /** The designers' revisions (date, designer, revision number, reason), checked */

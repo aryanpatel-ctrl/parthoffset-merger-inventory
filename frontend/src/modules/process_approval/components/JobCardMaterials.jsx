@@ -7,6 +7,7 @@ import { formatNumber } from "../../../shared/doc/format.js";
 import { useCustomToast } from "../../../hooks/useCustomToast";
 import { usePermission } from "../../../hooks/usePermission";
 import { mergeById, useRemoteSearch } from "../../../hooks/useRemoteSearch";
+import LoadProblem from "../../../shared/doc/LoadProblem";
 
 const PATH = "/job-card-generate";
 const OPTIONS = `${PATH}/material-options`;
@@ -21,11 +22,13 @@ const itemLabel = (i) => `${i.name}${i.code ? ` (${i.code})` : ""}`;
  * to the step its type is for (the Process Master). No stock figures: those are on its MR. A step that
  * uses a material with nothing typed is said at the top, and stops nothing.
  */
-export default function JobCardMaterials({ jobCardId, onChanged, titled = true }) {
+// allowed: the page lets it change now (Production Planning: in Edit, with no plan change unsaved); lockedWords say why not
+export default function JobCardMaterials({ jobCardId, onChanged, titled = true, allowed = true, lockedWords = null }) {
   const { hasPermission } = usePermission();
   const { showError, showSuccess } = useCustomToast();
   const mayChange = hasPermission("jobcardgenerate_update");
   const [list, setList] = useState(null);
+  const [failed, setFailed] = useState(null);
   const [adding, setAdding] = useState(false);
   const [editingId, setEditingId] = useState(null);
   const [form, setForm] = useState(blankForm);
@@ -39,14 +42,16 @@ export default function JobCardMaterials({ jobCardId, onChanged, titled = true }
     try {
       const res = await apiClient.get(`${PATH}/${jobCardId}/material-list`);
       setList(res?.data ?? null);
-    } catch {
-      setList((was) => was ?? { lines: [], warnings: [], editable: false });
+      setFailed(null);
+    } catch (err) {
+      // Said, with Try again: a refused or failed read is not "no material"
+      setFailed(err);
     }
   }, [jobCardId]);
 
   useEffect(() => { load(); }, [load]);
 
-  const editable = !!list?.editable && mayChange;
+  const editable = !!list?.editable && mayChange && allowed;
   useEffect(() => {
     if (!editable || firstItems.length) return;
     apiClient.get(OPTIONS).then((res) => setFirstItems(res?.data ?? [])).catch(() => {});
@@ -64,8 +69,8 @@ export default function JobCardMaterials({ jobCardId, onChanged, titled = true }
   };
 
   const save = async () => {
-    if (!form.itemId) return showError("Choose the material");
-    if (!(Number(form.quantity) > 0)) return showError("Type the quantity");
+    if (!form.itemId) return showError("Material not saved", "Choose the material from the list first.");
+    if (!(Number(form.quantity) > 0)) return showError("Material not saved", "Type a quantity above 0.");
     setSaving(true);
     try {
       // No process chosen here (owner 2026-11-23): null, so the line follows its type, a process chosen before cleared
@@ -77,11 +82,12 @@ export default function JobCardMaterials({ jobCardId, onChanged, titled = true }
         ? await apiClient.put(`${PATH}/${jobCardId}/materials/${editingId}`, body)
         : await apiClient.post(`${PATH}/${jobCardId}/materials`, body);
       setList(res?.data ?? null);
-      showSuccess(editingId ? "Material changed" : "Material added");
+      const what = `${chosen?.name ?? line?.itemName ?? "The material"}: ${formatNumber(Number(form.quantity))} ${chosen?.uom ?? line?.uom ?? ""}`.trim();
+      showSuccess(editingId ? "Material changed" : "Material added", `${what} for this job.`);
       close();
       onChanged?.();
     } catch (err) {
-      showError(refusal(err, "The material could not be saved"));
+      showError("Material not saved", refusal(err, "The material could not be saved."));
     } finally {
       setSaving(false);
     }
@@ -92,16 +98,17 @@ export default function JobCardMaterials({ jobCardId, onChanged, titled = true }
     try {
       const res = await apiClient.delete(`${PATH}/${jobCardId}/materials/${line._id ?? line.id}`);
       setList(res?.data ?? null);
-      showSuccess(`${line.itemName} removed`);
+      showSuccess("Material removed", `${line.itemName} is no longer asked for this job.`);
       if (editingId === (line._id ?? line.id)) close();
       onChanged?.();
     } catch (err) {
-      showError(refusal(err, "The material could not be removed"));
+      showError("Material not removed", refusal(err, "The material could not be removed."));
     } finally {
       setSaving(false);
     }
   };
 
+  if (!list && failed) return <LoadProblem what="the material for this job" error={failed} onRetry={load} my={4} />;
   if (!list) return null;
 
   const formRow = (key) => (
@@ -131,6 +138,8 @@ export default function JobCardMaterials({ jobCardId, onChanged, titled = true }
   return (
     <Box w="100%" border="1px solid #CBD5E0" borderRadius="md" p={3} my={4} overflowX="auto" data-testid="job-materials">
       {titled && <Text fontSize="sm" fontWeight="600" mb={2}>Material for this job</Text>}
+      {failed && <LoadProblem what="the material again" error={failed} onRetry={load} mb={2} />}
+      {!allowed && lockedWords && list.editable && mayChange && <Text fontSize="sm" color="orange.600" mb={2} data-testid="job-material-locked">{lockedWords}</Text>}
       {list.warnings?.map((w) => (
         <Alert key={w} status="warning" variant="subtle" borderRadius="md" py={2} mb={2} fontSize="sm" data-testid="job-material-warning">
           <AlertIcon boxSize="14px" />{w}

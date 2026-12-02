@@ -1,14 +1,16 @@
 import { randomUUID } from 'node:crypto';
 import { Injectable } from '@nestjs/common';
 import { and, asc, desc, eq, ilike, inArray, or, sql, SQL } from 'drizzle-orm';
+import { qualified } from '../../db/sql-helpers';
 import { paged, Paging } from '../../common/paging';
 import { AuditService } from '../../core/audit/audit.service';
 import { assertCan, Principal } from '../../core/authz/authz';
 import { DocumentService } from '../../core/documents/documents.service';
 import { DomainError } from '../../core/domain-error';
+import { assertNotGroup } from '../../core/org/location-tree';
 import { Ctx } from '../../db/db.service';
 import { companies, documents, items, plants, stockBalances, stockTransferLines, stockTransfers, storageLocations } from '../../db/schema';
-import { UNITS } from '../masters/domain/units';
+import { unitsOf } from '../masters/unit-views';
 import { ItemsService } from '../masters/items.service';
 import { inScope, DataScope } from '../../core/authz/data-scope';
 import { roundTo } from '../../common/numbers';
@@ -16,6 +18,7 @@ import { localToday } from '../../common/local-dates';
 import { USABLE_KINDS } from './reservation.service';
 import { StockLedgerService } from './stock-ledger.service';
 import { ReturnHoldHooks } from './return-hold-hooks';
+import { StoragePolicyService } from './storage-policy.service';
 
 export const TRF = 'TRF';
 const READ = 'stock_read';
@@ -62,13 +65,16 @@ export class StockTransferService {
     private readonly items: ItemsService,
     private readonly returns: ReturnHoldHooks,
     private readonly audit: AuditService,
+    private readonly storage: StoragePolicyService,
   ) {}
 
   private async location(ctx: Ctx, id: string | null | undefined, what: string) {
     if (!id) return null;
-    const [loc] = await ctx.tx.select({ id: storageLocations.id, name: storageLocations.name, kind: storageLocations.kind, status: storageLocations.status, plantId: storageLocations.plantId })
+    const [loc] = await ctx.tx.select({ id: storageLocations.id, name: storageLocations.name, kind: storageLocations.kind, status: storageLocations.status, plantId: storageLocations.plantId, isGroup: storageLocations.isGroup })
       .from(storageLocations).where(eq(storageLocations.id, id)).limit(1);
     if (!loc) throw new DomainError(`${what} was not found`, 404);
+    // Racks and bins: stock moves from and to a bin, never a group
+    assertNotGroup(loc, what);
     return loc;
   }
 
@@ -99,11 +105,12 @@ export class StockTransferService {
       if (!l?.itemId || !l.storageLocationId) throw new DomainError(`${at}: choose the lot to move`, 422);
       const item = await this.items.get(ctx, l.itemId);
       if (to?.kind === 'production' && item.stockSection !== 'floor') throw new DomainError(`"${item.name}" is Store Inventory: it stays in the store until it is issued to its job. Only Floor Inventory items go to ${to.name}.`, 422);
+      if (to) await this.storage.assertMayKeep(ctx, { plantId: to.plantId, item, location: to }, at);
       const lot = await this.location(ctx, l.storageLocationId, `${at}: the lot's location`) as NonNullable<Awaited<ReturnType<StockTransferService['location']>>>;
       const batch = (l.batch || '').trim();
       const stockType = l.stockType || 'unrestricted';
       if (!(typeof l.quantity === 'number' && Number.isFinite(l.quantity) && l.quantity > 0)) throw new DomainError(`"${item.name}": the quantity to move must be more than 0`, 422);
-      const quantity = roundTo(await this.items.toStockUnits(ctx, item.id, l.quantity, l.uom || item.stockUom), UNITS[item.stockUom].decimals);
+      const quantity = (await unitsOf(ctx)).round(await this.items.toStockUnits(ctx, item.id, l.quantity, l.uom || item.stockUom), item.stockUom);
       const what = `"${item.name}"${batch ? ` (batch ${batch})` : ''} in ${lot.name}`;
       if (plantId && lot.plantId !== plantId) throw new DomainError(`${what} is at another plant: a transfer moves stock within one plant`, 422);
       if (from && lot.id !== from.id) throw new DomainError(`"${item.name}" is not in the source location of this transfer.`, 422);
@@ -207,8 +214,8 @@ export class StockTransferService {
     const posted = await this.ledger.post(ctx, {
       postingDate: t.transferDate, reference: { docId: id }, idempotencyKey: `TRF:${id}:post`, reason: why,
       lines: t.lines.map((l) => (t.purpose === 'scrap'
-        ? { movementType: 'scrap', itemId: l.itemId, storageLocationId: l.storageLocationId, batch: l.batch, stockType: l.stockType, quantity: l.quantity, uom: l.stockUom }
-        : { movementType: 'transfer', itemId: l.itemId, storageLocationId: l.storageLocationId, batch: l.batch, stockType: l.stockType, quantity: l.quantity, uom: l.stockUom, toStorageLocationId: t.toLocationId as string, toStockType: 'unrestricted' })),
+        ? { movementType: 'scrap', itemId: l.itemId, storageLocationId: l.storageLocationId, batch: l.batch, stockType: l.stockType, quantity: l.quantity, uom: l.stockUom, source: { docType: TRF, lineId: l.id } }
+        : { movementType: 'transfer', itemId: l.itemId, storageLocationId: l.storageLocationId, batch: l.batch, stockType: l.stockType, quantity: l.quantity, uom: l.stockUom, toStorageLocationId: t.toLocationId as string, toStockType: 'unrestricted', source: { docType: TRF, lineId: l.id } })),
     }, { ...(actor ? { actor } : {}), fromDocument: true });
     await this.docs.transition(ctx, { id, action: 'submit' });
     await ctx.tx.update(stockTransfers).set({ postedDocId: posted.id, postedBy: ctx.userId, postedAt: new Date(), updatedAt: new Date() }).where(eq(stockTransfers.id, id));
@@ -241,15 +248,39 @@ export class StockTransferService {
   }
 
   async get(ctx: Ctx, id: string) {
-    const [h] = await ctx.tx.select().from(stockTransfers).where(eq(stockTransfers.id, id)).limit(1);
-    if (!h) throw new DomainError('Stock transfer not found', 404);
-    const doc = await this.docs.get(ctx, id);
-    const locIds = [h.fromLocationId, h.toLocationId].filter((v): v is string => !!v);
+    const [t] = await this.getMany(ctx, [id]);
+    if (!t) throw new DomainError('Stock transfer not found', 404);
+    return t;
+  }
+
+  /** Several transfers as get() gives each (in the order of `ids`; ids of no transfer are left out), read once for a whole list page */
+  async getMany(ctx: Ctx, ids: string[]) {
+    const wanted = [...new Set(ids)];
+    if (!wanted.length) return [];
+    const heads = await ctx.tx.select().from(stockTransfers).where(inArray(stockTransfers.id, wanted));
+    const docRows = await ctx.tx.select({ id: documents.id, docType: documents.docType, number: documents.number, status: documents.status }).from(documents).where(inArray(documents.id, wanted));
+    const locIds = [...new Set(heads.flatMap((h) => [h.fromLocationId, h.toLocationId]).filter((v): v is string => !!v))];
     const locs = locIds.length ? await ctx.tx.select({ id: storageLocations.id, name: storageLocations.name, kind: storageLocations.kind, code: storageLocations.code }).from(storageLocations).where(inArray(storageLocations.id, locIds)) : [];
     const loc = (lid: string | null) => locs.find((l) => l.id === lid) ?? null;
-    const lines = await ctx.tx.select({ l: stockTransferLines, itemName: items.name, itemCode: items.code, itemType: items.itemType, stockUom: items.stockUom, locationName: storageLocations.name })
+    const allLines = await ctx.tx.select({ l: stockTransferLines, itemName: items.name, itemCode: items.code, itemType: items.itemType, stockUom: items.stockUom, locationName: storageLocations.name })
       .from(stockTransferLines).innerJoin(items, eq(items.id, stockTransferLines.itemId)).innerJoin(storageLocations, eq(storageLocations.id, stockTransferLines.storageLocationId))
-      .where(eq(stockTransferLines.transferId, id)).orderBy(asc(stockTransferLines.lineNo));
+      .where(inArray(stockTransferLines.transferId, wanted)).orderBy(asc(stockTransferLines.lineNo));
+    return ids.flatMap((id) => {
+      const h = heads.find((x) => x.id === id);
+      const d = docRows.find((x) => x.id === id);
+      if (!h || !d) return [];
+      const doc = { label: this.docs.labelOf(d.docType, d.number), status: d.status };
+      const lines = allLines.filter((x) => x.l.transferId === id);
+      return [this.shapeOf(h, doc, loc, lines)];
+    });
+  }
+
+  /** One transfer as get() gives it, from what getMany read */
+  private shapeOf(
+    h: typeof stockTransfers.$inferSelect, doc: { label: string; status: string }, loc: (lid: string | null) => { id: string; name: string; kind: string; code: string | null } | null,
+    lines: { l: typeof stockTransferLines.$inferSelect; itemName: string; itemCode: string | null; itemType: string; stockUom: string; locationName: string }[],
+  ) {
+    const id = h.id;
     return {
       id, number: doc.label, status: doc.status, companyId: h.companyId, plantId: h.plantId, purpose: h.purpose as TransferPurpose,
       fromLocationId: h.fromLocationId, fromLocation: loc(h.fromLocationId), toLocationId: h.toLocationId, toLocation: loc(h.toLocationId),
@@ -269,7 +300,7 @@ export class StockTransferService {
     if (query.purpose) parts.push(eq(stockTransfers.purpose, query.purpose));
     if (query.q?.trim()) {
       const like = `%${query.q.trim().replace(/[\\%_]/g, (c) => `\\${c}`)}%`;
-      parts.push(or(ilike(documents.number, like), sql`exists (select 1 from stock_transfer_lines tl join items i on i.id = tl.item_id where tl.transfer_id = ${stockTransfers.id} and i.name ilike ${like})`));
+      parts.push(or(ilike(documents.number, like), sql`exists (select 1 from stock_transfer_lines tl join items i on i.id = tl.item_id where tl.transfer_id = ${qualified(stockTransfers.id)} and i.name ilike ${like})`));
     }
     return and(...parts.filter((p): p is SQL => !!p));
   }
@@ -280,9 +311,7 @@ export class StockTransferService {
     const rows = await ctx.tx.select({ id: stockTransfers.id }).from(stockTransfers).innerJoin(documents, eq(documents.id, stockTransfers.id)).where(where)
       .orderBy(desc(stockTransfers.createdAt)).limit(paging.limit).offset(paging.offset);
     const [{ n }] = await ctx.tx.select({ n: sql<number>`count(*)::int` }).from(stockTransfers).innerJoin(documents, eq(documents.id, stockTransfers.id)).where(where);
-    const data = [];
-    for (const r of rows) data.push(await this.get(ctx, r.id));
-    return paged(data, n, paging);
+    return paged(await this.getMany(ctx, rows.map((r) => r.id)), n, paging);
   }
 
   async counts(ctx: Ctx, scope: DataScope) {

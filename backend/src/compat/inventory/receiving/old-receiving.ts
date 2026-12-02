@@ -3,7 +3,8 @@ import type { DebitNoteService } from '../../../modules/receiving/debit-note.ser
 import type { GrnService } from '../../../modules/receiving/grn.service';
 import type { PoService } from '../../../modules/purchasing/po.service';
 import type { PurchaseReturnService } from '../../../modules/receiving/purchase-return.service';
-import { inUnitDecimals } from '../../../modules/masters/domain/units';
+import { roundTo } from '../../../common/numbers';
+import { oldPoStatus } from '../po/old-po';
 import { L, type PersonRef, type SupplierRef } from '../shared';
 
 /**
@@ -19,6 +20,15 @@ import { L, type PersonRef, type SupplierRef } from '../shared';
 
 export type Grn = Awaited<ReturnType<GrnService['get']>>;
 export type Po = Awaited<ReturnType<PoService['get']>>;
+
+/**
+ * The POs of one GRN or gate entry as one PO for the screens (report 2026-12-01 item 18: a receipt may take several POs
+ * of the supplier): the first PO's header, every PO's number comma-joined, and all their lines (the first PO's first,
+ * so a line's index on a GRN of one PO is as before)
+ */
+export const mergedPo = (list: Po[]): Po => (list.length <= 1 ? list[0] : {
+  ...list[0], label: list.map((p) => p.label).join(', '), number: list.map((p) => p.number ?? p.label).join(', '), lines: list.flatMap((p) => p.lines),
+});
 export type Pr = Awaited<ReturnType<PurchaseReturnService['get']>>;
 export type Dn = Awaited<ReturnType<DebitNoteService['get']>>;
 type Row = Record<string, unknown>;
@@ -170,7 +180,8 @@ export const afterQcOf = (grn: Grn, x: GrnExtras, items: ReturnType<typeof grnIt
     const f = factorOf(gl);
     const unit = line.unit;
     const mine = pr.lines.filter((p) => p.grnLineId === gl.id);
-    const sum = (k: 'kept' | 'retestPassed' | 'retestOpen' | 'scrapped' | 'toReturn' | 'replaced' | 'debited') => inUnitDecimals(mine.reduce((t, p) => t + (p.rejected > 0 ? (p[k] * p.rejectedQty) / p.rejected : p[k] / f), 0), unit);
+    // In the GRN line's unit (the PO line's: each return line keeps its decimals)
+    const sum = (k: 'kept' | 'retestPassed' | 'retestOpen' | 'scrapped' | 'toReturn' | 'replaced' | 'debited') => roundTo(mine.reduce((t, p) => t + (p.rejected > 0 ? (p[k] * p.rejectedQty) / p.rejected : p[k] / f), 0), mine[0]?.orderDecimals ?? 3);
     const passed = sum('retestPassed');
     const kept = sum('kept');
     const retest = sum('retestOpen');
@@ -253,7 +264,7 @@ export const oldGrn = (grn: Grn, x: GrnExtras): Row => {
   const pr = x.pr;
   return {
     _id: L(grn.id), id: L(grn.id), grnNumber: grn.number, grnStatus: status, docstatus: status === 'cancelled' ? 2 : posted ? 1 : 0,
-    purchaseOrder: { _id: L(x.po.id), poNumber: x.po.label, poStatus: x.po.status, expectedDeliveryDate: x.po.deliveryDate, supplier: x.supplier ? { _id: x.supplier._id, supplierName: x.supplier.supplierName, supplierCode: x.supplier.supplierCode } : null },
+    purchaseOrder: { _id: L(x.po.id), poNumber: x.po.label, poStatus: oldPoStatus(x.po.status), expectedDeliveryDate: x.po.deliveryDate, supplier: x.supplier ? { _id: x.supplier._id, supplierName: x.supplier.supplierName, supplierCode: x.supplier.supplierCode } : null },
     supplier: x.supplier, supplierSnapshot: { name: grn.supplierName },
     receiptDate: grn.receiptDate, challanNumber: grn.challanNo, challanDate: grn.challanDate, vehicleNumber: grn.vehicleNo, lrNumber: grn.lrNo,
     // Not kept on the platform's GRN
@@ -299,7 +310,8 @@ export const postedMessage = (grn: Row, prNumber: string | null) => {
  */
 export const oldGrnMessage = (message: string, ctx: {
   number?: string;
-  lines: { itemName: string; uom: string; factor: number; ordered?: number; receivedStock?: number; closedShortStock?: number; receivedQty?: number; closedShortQty?: number }[];
+  /** decimals: the line's unit's (Master › Units) */
+  lines: { itemName: string; uom: string; decimals: number; factor: number; ordered?: number; receivedStock?: number; closedShortStock?: number; receivedQty?: number; closedShortQty?: number }[];
   qc?: { accepted: number | null; rejected: number | null; received: number }[];
 }): string => {
   const lineOf = (n: string) => ctx.lines[Number(n) - 1];
@@ -307,7 +319,7 @@ export const oldGrnMessage = (message: string, ctx: {
   if (m && lineOf(m[1])) {
     const l = lineOf(m[1]);
     // The platform's open figures are in the PO line's unit; what it accepted and closed short, as the PO line keeps them
-    const inPo = (stock: number) => inUnitDecimals(stock / l.factor, l.uom);
+    const inPo = (stock: number) => roundTo(stock / l.factor, l.decimals);
     const received = l.receivedQty ?? inPo(l.receivedStock ?? 0);
     const closedShort = l.closedShortQty ?? inPo(l.closedShortStock ?? 0);
     const parts = [`ordered ${l.ordered ?? ''}${m[3] ? ` (+${m[3]}% allowed)` : ''}`.trim(), `accepted so far ${received}`];
@@ -390,7 +402,7 @@ export const oldReturn = (pr: Pr, x: ReturnExtras): Row => {
   const who = (id: string | null | undefined) => (id ? x.people.get(id) ?? { _id: L(id), id: L(id), name: null, userName: null } : null);
   const items = pr.lines.map((l) => {
     const { factor: f, unit } = factors.get(l.id) as { factor: number; unit: string };
-    const q = (v: number) => (v === l.rejected ? l.rejectedQty : inUnitDecimals(v / f, unit));
+    const q = (v: number) => (v === l.rejected ? l.rejectedQty : roundTo(v / f, l.orderDecimals));
     const rate = l.orderUnitValue;
     const itemType = x.itemTypes.get(l.itemId) ?? 'other';
     return {
@@ -406,7 +418,7 @@ export const oldReturn = (pr: Pr, x: ReturnExtras): Row => {
   return {
     _id: L(pr.id), id: L(pr.id), returnNumber: pr.number, returnStatus: status, docstatus: status === 'draft' ? 0 : 1, returnType: 'rejection', returnDate: iso(pr.sentAt) ?? null,
     grn: x.grn ? { _id: L(x.grn.id), grnNumber: x.grn.number, receiptDate: x.grn.receiptDate } : { _id: L(pr.grnId), grnNumber: pr.grnNumber },
-    purchaseOrder: { _id: L(pr.poId), poNumber: pr.poNumber, poStatus: x.po?.status ?? null }, supplier: x.supplier, supplierSnapshot: { name: pr.supplierName },
+    purchaseOrder: { _id: L(pr.poId), poNumber: pr.poNumber, poStatus: x.po ? oldPoStatus(x.po.status) : null }, supplier: x.supplier, supplierSnapshot: { name: pr.supplierName },
     items, isInterState: pr.isInterState, subtotal: pr.taxableAmount, cgstAmount: pr.cgstAmount, sgstAmount: pr.sgstAmount, igstAmount: pr.igstAmount, totalAmount: pr.totalAmount,
     sentToVendorAt: iso(pr.sentAt), sentToVendorBy: who(pr.sentBy), sentVia: pr.sentVia, emailStatus: pr.sentVia === 'email' ? 'sent' : 'not_sent', emailSentAt: pr.sentVia === 'email' ? iso(pr.sentAt) : null,
     emailTo: pr.sentVia === 'email' ? x.supplier?.email ?? null : null, emailCount: pr.sentVia === 'email' ? 1 : 0, emailError: null,
@@ -416,7 +428,8 @@ export const oldReturn = (pr: Pr, x: ReturnExtras): Row => {
     debitNote: dn ? { _id: L(dn.id), debitNoteNumber: dn.number, debitNoteStatus: oldDnStatus(dn.status), totalAmount: dn.totalAmount, ...dnTotals(dn) } : null,
     urgentRequisition: x.reorderMr ? { _id: L(x.reorderMr.id), requisitionNo: x.reorderMr.number, mrStatus: x.reorderMr.status } : null,
     dispatchDate: pr.dispatchDate, dispatchChallanNo: pr.dispatchChallanNo, vehicleNumber: pr.dispatchVehicleNo, lrNumber: pr.dispatchLrNo, transporterName: null,
-    closedAt: iso(pr.closedAt), closedBy: null, disposition: null, dispositionRemarks: pr.closeReason, cancellationReason: null, cancelledAt: null, cancelledBy: null,
+    // A return cancelled before it was sent: what happened to its goods (kept / scrapped, as its cancel note says)
+    closedAt: iso(pr.closedAt), closedBy: null, disposition: status === 'cancelled' ? CANCELLED_UNSENT.exec(pr.closeReason ?? '')?.[1] ?? null : null, dispositionRemarks: pr.closeReason, cancellationReason: null, cancelledAt: null, cancelledBy: null,
     reviewLog: x.history ? reviewLogOf(pr, x.grn, x.history, x.people) : [], supplierDispute: null, supplierViewCount: 0, supplierFirstViewedAt: null, supplierLastViewedAt: null, remarks: null, createdBy: who(pr.createdBy),
     proposedRecoveredCharges: !pr.decision && x.charges ? { freight: x.charges.amount, unloading: 0 } : { freight: 0, unloading: 0 },
     debitNotePreview: !pr.decision && x.charges ? { totalAmount: pr.totalAmount, chargesGstPercent: x.charges.gstPercent } : null,

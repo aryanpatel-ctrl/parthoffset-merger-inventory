@@ -22,7 +22,7 @@ type PolicyRow = Awaited<ReturnType<PlanningPolicyService['list']>>[number];
 /** The sheet: what the list shows, with codes; a row in force gives no start date, so a change uploaded back starts today */
 const COLUMNS: XlsxColumn<PolicyRow>[] = [
   { header: SHEET.itemCode, value: 'itemCode' }, { header: SHEET.itemName, value: 'itemName' }, { header: SHEET.itemType, value: 'itemType' }, { header: SHEET.plantCode, value: 'plantCode' }, { header: SHEET.buyingType, value: 'buyingType' },
-  { header: SHEET.reorderPoint, value: 'reorderPoint' }, { header: SHEET.reorderQty, value: 'reorderQty' }, { header: SHEET.maxStock, value: 'maxStock' }, { header: SHEET.lotSizing, value: 'lotSizing' }, { header: SHEET.reviewMethod, value: 'reviewMethod' }, { header: SHEET.reviewDays, value: 'reviewDays' }, { header: SHEET.safetyStock, value: 'safetyStock' }, { header: SHEET.leadTimeDays, value: 'leadTimeDays' }, { header: SHEET.moq, value: 'moq' },
+  { header: SHEET.reorderPoint, value: 'reorderPoint' }, { header: SHEET.reorderQty, value: 'reorderQty' }, { header: SHEET.maxStock, value: 'maxStock' }, { header: SHEET.lotSizing, value: 'lotSizing' }, { header: SHEET.reviewMethod, value: 'reviewMethod' }, { header: SHEET.reviewDays, value: 'reviewDays' }, { header: SHEET.safetyStock, value: 'safetyStock' }, { header: SHEET.leadTimeDays, value: 'leadTimeDays' }, { header: SHEET.bufferDays, value: 'bufferDays' }, { header: SHEET.moq, value: 'moq' },
   { header: SHEET.packMultiple, value: 'packMultiple' }, { header: SHEET.supplierCode, value: 'preferredSupplierCode' }, { header: SHEET.autoRequisition, value: 'autoRequisition' },
   { header: SHEET.effectiveFrom, value: (r) => (r.state === 'waiting' ? r.effectiveFrom : null) }, { header: SHEET.effectiveTo, value: 'effectiveTo' },
 ];
@@ -76,7 +76,7 @@ export class CompatPlanningPoliciesController {
     return oldOk('Items', await read(this.db, who, async (ctx) => {
       const q = text(search).trim();
       const rows = await ctx.tx.select({ id: items.id, code: items.code, name: items.name, uom: items.stockUom }).from(items)
-        .where(and(eq(items.status, 1), eq(items.itemType, text(itemType)), q ? or(ilike(items.name, likeText(q)), ilike(items.code, likeText(q))) : undefined)).orderBy(asc(items.name)).limit(FOUND);
+        .where(and(eq(items.status, 1), eq(items.hasVariants, false), eq(items.itemType, text(itemType)), q ? or(ilike(items.name, likeText(q)), ilike(items.code, likeText(q))) : undefined)).orderBy(asc(items.name)).limit(FOUND);
       return mongoIds(rows);
     }));
   }
@@ -89,7 +89,7 @@ export class CompatPlanningPoliciesController {
       const { companyId } = await defaultOrg(ctx);
       return mongoIds(await this.policies.save(ctx, who, {
         companyId, plantId: await optionalIdIn(ctx.tx, plants, body?.plantId || null, 'Plant not found'), itemId: await optionalIdIn(ctx.tx, items, body?.itemId || null, 'Item not found'), itemType: text(body?.itemType) || null,
-        buyingType: body?.buyingType, reorderPoint: figure(body?.reorderPoint), reorderQty: figure(body?.reorderQty), maxStock: figure(body?.maxStock), lotSizing: body?.lotSizing, reviewMethod: body?.reviewMethod, reviewDays: figure(body?.reviewDays), safetyStock: figure(body?.safetyStock), leadTimeDays: figure(body?.leadTimeDays), moq: figure(body?.moq), packMultiple: figure(body?.packMultiple),
+        buyingType: body?.buyingType, reorderPoint: figure(body?.reorderPoint), reorderQty: figure(body?.reorderQty), maxStock: figure(body?.maxStock), lotSizing: body?.lotSizing, reviewMethod: body?.reviewMethod, reviewDays: figure(body?.reviewDays), safetyStock: figure(body?.safetyStock), leadTimeDays: figure(body?.leadTimeDays), bufferDays: figure(body?.bufferDays), moq: figure(body?.moq), packMultiple: figure(body?.packMultiple),
         preferredSupplierId: await optionalIdIn(ctx.tx, suppliers, body?.preferredSupplierId || null, 'Supplier not found'), autoRequisition: body?.autoRequisition === true, effectiveFrom: body?.effectiveFrom, effectiveTo: body?.effectiveTo,
       }));
     }));

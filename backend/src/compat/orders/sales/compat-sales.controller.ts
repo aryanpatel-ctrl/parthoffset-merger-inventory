@@ -1,6 +1,6 @@
 import { Body, Get, HttpCode, Param, Patch, Post, Put, Query } from '@nestjs/common';
 import { DomainError } from '../../../core/domain-error';
-import { Principal, assertCan } from '../../../core/authz/authz';
+import { Principal } from '../../../core/authz/authz';
 import { DocumentService } from '../../../core/documents/documents.service';
 import { Ctx, DbService } from '../../../db/db.service';
 import { WorkflowService } from '../../../core/workflow/workflow.service';
@@ -22,12 +22,13 @@ import { UsersService } from '../../../modules/users/users.service';
 import { CompatController, CompatError, oldOk, decisionOf } from '../../compat-http';
 import { mongoIds } from '../../compat-shapes';
 import { parsePaging } from '../../../common/paging';
+import { addDays } from '../../../common/local-dates';
 import { docOfType, oldPaging, ownedDoc, plantFor, readAs, runAs, listAsked } from '../orders-shared';
 import { batchesOf, loadMasters, orderInputOf, reasonOf, SalesMasters, sobInputOf, sobRateOf, timeZoneOf } from './sales-input';
 import { orderListAsk, sobListAsk } from './sales-lists';
-import { oldOrder, oldSob, orderMasterIds, PlatformOrder, PlatformSob, quantityLogsOf, sobMasterIds } from './sales-shapes';
-import { asc, eq } from 'drizzle-orm';
-import { changeLog } from '../../../db/schema';
+import { oldOrder, oldSob, orderMasterIds, PlatformOrder, PlatformSob, processLogIds, processLogsOf, quantityLogsOf, sobMasterIds } from './sales-shapes';
+import { asc, eq, inArray } from 'drizzle-orm';
+import { changeLog, items, processOptions } from '../../../db/schema';
 import { people, person } from '../../inventory/shared';
 import { assertFresh } from '../../compat-version';
 
@@ -168,6 +169,33 @@ export class CompatOrderReceivedController extends SalesBase {
     return oldOk(`${doc.orderNo} is closed`, mongoIds(doc));
   }
 
+  /**
+   * On hold (report 2026-12-01 item 17; ERPNext: Sales Order Hold): { reason }. No Job Sheet, MR or dispatch is made for
+   * it until it is resumed
+   */
+  @Post(':id/hold')
+  @HttpCode(200)
+  @RequirePermission(`${ORDER}_close`)
+  async hold(@Auth() who: Principal, @Param('id') id: string, @Body() body: Body) {
+    const doc = await runAs(this.db, who, async (ctx) => {
+      const uuid = await ownedDoc(this.docs, ctx, who, id, OR, `${ORDER}_close`, ORDER_NOT_FOUND);
+      return (await this.orderDocs(ctx, [await this.orders.hold(ctx, uuid, reasonOf(body) ?? '')]))[0];
+    });
+    return oldOk(`${doc.orderNo} is on hold`, mongoIds(doc));
+  }
+
+  /** Resumed: { note? } */
+  @Post(':id/resume')
+  @HttpCode(200)
+  @RequirePermission(`${ORDER}_close`)
+  async resume(@Auth() who: Principal, @Param('id') id: string, @Body() body: Body) {
+    const doc = await runAs(this.db, who, async (ctx) => {
+      const uuid = await ownedDoc(this.docs, ctx, who, id, OR, `${ORDER}_close`, ORDER_NOT_FOUND);
+      return (await this.orderDocs(ctx, [await this.orders.resume(ctx, uuid, body?.note)]))[0];
+    });
+    return oldOk(`${doc.orderNo} is resumed`, mongoIds(doc));
+  }
+
   /** A closed order open for dispatch again (owner decision 2026-10-31, on the screens 2026-11-22): { reason } */
   @Post(':id/reopen-for-dispatch')
   @HttpCode(200)
@@ -206,9 +234,8 @@ export class CompatOrderReceivedController extends SalesBase {
         if (editFields(body, 'orderReceivedStatus').length) {
           const before = await this.orders.get(ctx, uuid);
           const input = await orderInputOf(ctx, this.masters, body, await timeZoneOf(ctx, before.plantId), before);
-          // Its days to deliver change with their own right (owner 2026-11-22: was the Super Admin's on the form only)
-          if (input.etcDays !== undefined && input.etcDays !== before.etcDays) assertCan(who, `${ORDER}_etc`, { companyId: before.companyId, plantId: before.plantId }, `change ${before.number}'s days to deliver`);
-          await this.flow.updateOrder(ctx, uuid, input);
+          // Its days to deliver: their own right, checked by the order flow; a larger value, its client's credit too
+          await this.flow.updateOrder(ctx, uuid, input, { actor: who, creditReleaseReason: typeof body.creditReleaseReason === 'string' ? body.creditReleaseReason : null });
         }
         const wanted = typeof body.orderReceivedStatus === 'string' ? body.orderReceivedStatus.trim().toLowerCase() : '';
         const now = (await this.orders.get(ctx, uuid)).status;
@@ -316,9 +343,18 @@ export class CompatSobController extends SalesBase {
       // Its Quantity Change History: the order's quantity changes since the SOB was made (its change documents)
       const history = await ctx.tx.select({ changes: changeLog.changes, reason: changeLog.reason, userId: changeLog.userId, at: changeLog.at })
         .from(changeLog).where(eq(changeLog.docId, sob.orderId)).orderBy(asc(changeLog.seq));
-      const names = await people(ctx, history.map((h) => h.userId));
+      // Its Process Selection Change History: its own process changes after approval (its change log), ids by name
+      const own = await ctx.tx.select({ action: changeLog.action, changes: changeLog.changes, reason: changeLog.reason, userId: changeLog.userId, at: changeLog.at })
+        .from(changeLog).where(eq(changeLog.docId, sob.id)).orderBy(asc(changeLog.seq));
+      const names = await people(ctx, [...history, ...own].map((h) => h.userId));
+      const ids = processLogIds(own);
+      const named = new Map(ids.length ? [
+        ...(await ctx.tx.select({ id: processOptions.id, name: processOptions.name }).from(processOptions).where(inArray(processOptions.id, ids))).map((r) => [r.id, r.name] as const),
+        ...(await ctx.tx.select({ id: items.id, name: items.name }).from(items).where(inArray(items.id, ids))).map((r) => [r.id, r.name] as const),
+      ] : []);
       const m = await loadMasters(ctx, this.masters, [sobMasterIds(sob)]);
-      return oldSob(sob, m, quantityLogsOf(history, sob.createdAt, (u) => person(names, u)?.name ?? ''));
+      const personOf = (u: string | null) => person(names, u)?.name ?? '';
+      return oldSob(sob, m, quantityLogsOf(history, sob.createdAt, personOf), processLogsOf(own, (id) => named.get(id) ?? id, personOf));
     });
     return oldOk('Sales Order Booking fetched successfully', mongoIds(doc));
   }
@@ -346,6 +382,9 @@ export class CompatSobController extends SalesBase {
       } else if (ask === 'revoke') {
         await this.sobs.restore(ctx, uuid, reasonOf(body));
       } else {
+        const wanted = typeof body.salesOrderBookingStatus === 'string' ? body.salesOrderBookingStatus.trim().toLowerCase() : '';
+        // Taken back from approval first: the form sends its whole page with the status, and an SOB waiting is not changed
+        if (wanted === 'pending' && (await this.sobs.get(ctx, uuid)).status === 'pending_approval') await this.sobs.recall(ctx, uuid);
         if (editFields(body, 'salesOrderBookingStatus').length) {
           // The artwork number is the order's; an order with none takes it here, where the SOB asks for it
           const sob = await this.sobs.get(ctx, uuid);
@@ -360,11 +399,9 @@ export class CompatSobController extends SalesBase {
           const input = await sobInputOf(ctx, body, await this.sobs.get(ctx, uuid));
           if (Object.keys(input).length) await this.sobs.update(ctx, uuid, input, who);
         }
-        const wanted = typeof body.salesOrderBookingStatus === 'string' ? body.salesOrderBookingStatus.trim().toLowerCase() : '';
         const now = (await this.sobs.get(ctx, uuid)).status;
         if (['complete', 'completed'].includes(wanted) && now === 'pending') await this.flow.completeSob(ctx, uuid);
         else if (wanted === 'pending' && now === 'complete') await this.sobs.reopen(ctx, uuid, reasonOf(body));
-        else if (wanted === 'pending' && now === 'pending_approval') await this.sobs.recall(ctx, uuid);
       }
       return (await this.sobDocs(ctx, [await this.sobs.get(ctx, uuid)]))[0];
     });
@@ -407,7 +444,8 @@ export class CompatSobController extends SalesBase {
       if (!Number.isFinite(quantity) || quantity <= 0) throw new CompatError(400, 'New quantity must be a positive number');
       const batches = Array.isArray(body?.batches) && body.batches.length ? await batchesOf(ctx, body.batches, await timeZoneOf(ctx, sob.plantId)) : undefined;
       const reason = [typeof body?.reason === 'string' ? body.reason.trim() : '', typeof body?.remark === 'string' ? body.remark.trim() : ''].filter(Boolean).join(': ');
-      await this.flow.updateQuantity(ctx, uuid, { quantity, ...(batches ? { batches } : {}), reason });
+      const creditReleaseReason = typeof body?.creditReleaseReason === 'string' ? body.creditReleaseReason : null;
+      await this.flow.updateQuantity(ctx, uuid, { quantity, ...(batches ? { batches } : {}), reason, creditReleaseReason }, who);
       return (await this.sobDocs(ctx, [await this.sobs.get(ctx, uuid)]))[0];
     });
     return oldOk('Sales Order Booking quantity updated successfully', mongoIds(doc));
@@ -415,4 +453,4 @@ export class CompatSobController extends SalesBase {
 }
 
 /** A date (YYYY-MM-DD) and a number of days later */
-const addDaysTo = (date: string | null, days: number | null) => (date && Number.isFinite(Number(days)) ? new Date(Date.parse(`${date}T00:00:00Z`) + Number(days) * 864e5).toISOString().slice(0, 10) : null);
+const addDaysTo = (date: string | null, days: number | null) => (date && days !== null && Number.isFinite(Number(days)) ? addDays(date, Number(days)) : null);

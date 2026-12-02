@@ -69,12 +69,13 @@ export class CompatUsersController {
     return this.db.inContext({ tenantId: who.tenantId, userId: who.userId }, async (ctx) => work(read ? await readOnly(ctx) : ctx));
   }
 
-  /** The pickers' rows (user_pick): active users' names, the designers marked with the role name the screens look for */
+  /** The pickers' rows (user_pick): active users' names, the designers marked (isDesigner) */
   private async picked(ctx: Ctx, query: { search?: string; limit?: string | number }) {
     const picked = await this.users.pick(ctx, { q: query.search, limit: query.limit === undefined ? undefined : String(query.limit) });
     const designers = new Set((await this.users.pick(ctx, { right: 'artWork_update' })).map((u) => u.id));
-    // A designer: one who holds artWork_update (owner 2026-11-21: the screens read isDesigner, never a role's name)
-    return picked.map((u) => ({ id: u.id, name: u.name, userName: u.userName, status: 1, isDesigner: designers.has(u.id), roles: designers.has(u.id) ? [{ roleName: 'Designer' }] : [] }));
+    // A designer: one who holds artWork_update (owner 2026-11-21: the screens read isDesigner, never a role's name, so
+    // no made-up role name is sent); a picker row lists no roles
+    return picked.map((u) => ({ id: u.id, name: u.name, userName: u.userName, status: 1, isDesigner: designers.has(u.id), roles: [] }));
   }
 
   /**

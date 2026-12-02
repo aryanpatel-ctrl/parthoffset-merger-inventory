@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { Box, Table, Tbody, Td, Text, Th, Thead, Tr } from "@chakra-ui/react";
 import apiClient from "../../../api/client";
 import { formatNumber } from "../../../shared/doc/format.js";
+import LoadProblem from "../../../shared/doc/LoadProblem";
 
 const figure = (n, uom) => `${formatNumber(n)} ${uom}`;
 
@@ -12,16 +13,20 @@ const figure = (n, uom) => `${formatNumber(n)} ${uom}`;
  */
 export default function JobMaterials({ jobCardId }) {
   const [materials, setMaterials] = useState(null);
+  const [failed, setFailed] = useState(null);
+  const [tries, setTries] = useState(0);
 
   useEffect(() => {
     if (!jobCardId) return undefined;
     let live = true;
     apiClient.get(`/job-card-generate/${jobCardId}/full-details`)
-      .then((res) => { if (live) setMaterials(res?.data?.materials?.materials ?? []); })
-      .catch(() => { if (live) setMaterials([]); });
+      .then((res) => { if (live) { setMaterials(res?.data?.materials?.materials ?? []); setFailed(null); } })
+      // Said, with Try again: a failed read is not "no material"
+      .catch((err) => { if (live) setFailed(err); });
     return () => { live = false; };
-  }, [jobCardId]);
+  }, [jobCardId, tries]);
 
+  if (failed) return <LoadProblem what="the material for this job" error={failed} onRetry={() => setTries((n) => n + 1)} my={4} />;
   if (!materials?.length) return null;
   return (
     <Box w="100%" border="1px solid #CBD5E0" borderRadius="md" p={3} my={4} overflowX="auto" data-testid="job-materials">

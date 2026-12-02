@@ -1,6 +1,6 @@
 import { sql } from 'drizzle-orm';
 import { check, foreignKey, index, integer, jsonb, pgTable, text, timestamp, unique, uniqueIndex, uuid } from 'drizzle-orm/pg-core';
-import type { CorrectionRevision } from './artwork';
+import { artworks, type CorrectionRevision } from './artwork';
 import { tenants, users } from './core';
 import { documents } from './documents';
 import { suppliers } from './masters';
@@ -75,13 +75,14 @@ export const processSteps = pgTable('process_steps', {
   unique('process_steps_tenant_id').on(t.tenantId, t.id),
   index('process_steps_sheet').on(t.tenantId, t.sheetId, t.kind),
   index('process_steps_tool').on(t.tenantId, t.toolId),
+  index('process_steps_artwork').on(t.tenantId, t.artworkId),
   check('process_steps_kind', sql`${t.kind} in ('printing_plate', 'coating_plate', 'die_drawing', 'foils', 'emboss')`),
   check('process_steps_artwork', sql`(${t.kind} in ('foils', 'emboss')) = (${t.artworkId} is not null)`),
   check('process_steps_round', sql`${t.currentRound} >= 0`),
   foreignKey({ name: 'process_steps_doc_fk', columns: [t.tenantId, t.id], foreignColumns: [documents.tenantId, documents.id] }),
   foreignKey({ name: 'process_steps_plant_fk', columns: [t.tenantId, t.plantId], foreignColumns: [plants.tenantId, plants.id] }),
   foreignKey({ name: 'process_steps_sheet_fk', columns: [t.tenantId, t.sheetId], foreignColumns: [jobSheets.tenantId, jobSheets.id] }),
-  foreignKey({ name: 'process_steps_artwork_fk', columns: [t.tenantId, t.artworkId], foreignColumns: [documents.tenantId, documents.id] }),
+  foreignKey({ name: 'process_steps_artwork_fk', columns: [t.tenantId, t.artworkId], foreignColumns: [artworks.tenantId, artworks.id] }),
   foreignKey({ name: 'process_steps_sob_fk', columns: [t.tenantId, t.sobId], foreignColumns: [salesOrderBookings.tenantId, salesOrderBookings.id] }),
   foreignKey({ name: 'process_steps_order_fk', columns: [t.tenantId, t.orderId], foreignColumns: [ordersReceived.tenantId, ordersReceived.id] }),
   foreignKey({ name: 'process_steps_supplier_fk', columns: [t.tenantId, t.supplierId], foreignColumns: [suppliers.tenantId, suppliers.id] }),
@@ -151,6 +152,7 @@ export const processStepTokens = pgTable('process_step_tokens', {
   unique('process_step_tokens_tenant_id').on(t.tenantId, t.id),
   uniqueIndex('process_step_tokens_hash').on(t.tenantId, t.tokenHash),
   index('process_step_tokens_round').on(t.tenantId, t.roundId),
+  index('process_step_tokens_step').on(t.tenantId, t.stepId),
   check('process_step_tokens_kind', sql`${t.kind} in ('vendor', 'manual')`),
   foreignKey({ name: 'process_step_tokens_step_fk', columns: [t.tenantId, t.stepId], foreignColumns: [processSteps.tenantId, processSteps.id] }),
   foreignKey({ name: 'process_step_tokens_round_fk', columns: [t.tenantId, t.roundId], foreignColumns: [processStepRounds.tenantId, processStepRounds.id] }),

@@ -1,10 +1,11 @@
 import { sql } from 'drizzle-orm';
 import { bigint, boolean, check, date, foreignKey, index, integer, jsonb, numeric, pgTable, text, timestamp, unique, uniqueIndex, uuid } from 'drizzle-orm/pg-core';
-import { tenants } from './core';
+import { tenants, users } from './core';
 import { documents } from './documents';
 import { items, suppliers } from './masters';
 import { plants, storageLocations } from './org';
 import { poLines, purchaseOrders } from './purchasing';
+import { reasons } from './production-masters';
 
 /**
  * Goods receipts (SAP: goods receipt into quality inspection stock, 101 → stock type Q; Dynamics 365: product
@@ -44,10 +45,17 @@ export const grns = pgTable('grns', {
   // Which inspection is the GRN's own: a QC reset before posting (SAP: usage decision changed before the stock
   // posting) starts the next round; earlier rounds stay as they were recorded
   qcRound: integer('qc_round').notNull().default(1),
+  // Received beyond the over-receipt allowance (item or plant; report 2026-12-01 item 20): why, and who (right
+  // overDeliveryReceipt_allow) let it; its PO lines then take what its QC accepts
+  overReceiptReason: text('over_receipt_reason'),
+  overReceiptBy: uuid('over_receipt_by'),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
   updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
 }, (t) => [
   unique('grns_tenant_id').on(t.tenantId, t.id),
+  check('grns_over_receipt', sql`(${t.overReceiptReason} is null) = (${t.overReceiptBy} is null)`),
+  index('grns_over_receipt_by_fk_idx').on(t.tenantId, t.overReceiptBy),
+  foreignKey({ name: 'grns_over_receipt_by_fk', columns: [t.tenantId, t.overReceiptBy], foreignColumns: [users.tenantId, users.id] }),
   index('grns_gate_entry').on(t.tenantId, t.gateEntryId),
   index('grns_po').on(t.tenantId, t.poId),
   // The GRN list: the newest receipt first
@@ -59,6 +67,8 @@ export const grns = pgTable('grns', {
   foreignKey({ name: 'grns_location_fk', columns: [t.tenantId, t.storageLocationId], foreignColumns: [storageLocations.tenantId, storageLocations.id] }),
   foreignKey({ name: 'grns_receipt_doc_fk', columns: [t.tenantId, t.receiptDocId], foreignColumns: [documents.tenantId, documents.id] }),
   foreignKey({ name: 'grns_reversal_doc_fk', columns: [t.tenantId, t.reversalDocId], foreignColumns: [documents.tenantId, documents.id] }),
+  // The registry, not gate_entries: gate_entries.grn_id points back here, and a typed FK both ways is a cycle the schema
+  // types can't hold (gate_entries_grn_fk keeps the link typed one way)
   foreignKey({ name: 'grns_gate_entry_fk', columns: [t.tenantId, t.gateEntryId], foreignColumns: [documents.tenantId, documents.id] }),
   foreignKey({ name: 'grns_posted_doc_fk', columns: [t.tenantId, t.postedDocId], foreignColumns: [documents.tenantId, documents.id] }),
 ]);
@@ -134,19 +144,23 @@ export const grnInspectionLines = pgTable('grn_inspection_lines', {
   id: uuid('id').primaryKey().defaultRandom(),
   tenantId: uuid('tenant_id').notNull().references(() => tenants.id),
   inspectionId: uuid('inspection_id').notNull(),
+  // Its order within the inspection (0205): numbered by the database (next_line_no) when not given
+  lineNo: integer('line_no').notNull().$defaultFn(() => sql`null`),
   grnLineId: uuid('grn_line_id').notNull(),
   acceptedStock: numeric('accepted_stock', { precision: 18, scale: 3 }).notNull(),
   rejectedStock: numeric('rejected_stock', { precision: 18, scale: 3 }).notNull(),
   // As the inspector gave them, in the GRN line's (the PO's) unit: 95 Kg / 35 Kg; the stock figures come from them
   acceptedQty: numeric('accepted_qty', { precision: 18, scale: 3 }),
   rejectedQty: numeric('rejected_qty', { precision: 18, scale: 3 }),
-  rejectionReason: text('rejection_reason'),
+  // Why any was rejected: the Reasons master's (kind grn_reject)
+  rejectionReasonId: uuid('rejection_reason_id'),
   rejectionNote: text('rejection_note'),
   remarks: text('remarks'),
 }, (t) => [
   uniqueIndex('grn_inspection_lines_line').on(t.inspectionId, t.grnLineId),
   foreignKey({ name: 'grn_inspection_lines_inspection_fk', columns: [t.tenantId, t.inspectionId], foreignColumns: [grnInspections.tenantId, grnInspections.id] }),
   foreignKey({ name: 'grn_inspection_lines_grn_line_fk', columns: [t.tenantId, t.grnLineId], foreignColumns: [grnLines.tenantId, grnLines.id] }),
+  foreignKey({ name: 'grn_inspection_lines_reason_fk', columns: [t.tenantId, t.rejectionReasonId], foreignColumns: [reasons.tenantId, reasons.id] }),
 ]);
 
 /**
@@ -195,7 +209,8 @@ export const purchaseReturns = pgTable('purchase_returns', {
   updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
 }, (t) => [
   unique('purchase_returns_tenant_id').on(t.tenantId, t.id),
-  uniqueIndex('purchase_returns_one_per_grn').on(t.grnId),
+  // One per GRN and PO: a GRN of several POs makes one return per PO whose goods it rejected (report 2026-12-01 item 18)
+  uniqueIndex('purchase_returns_one_per_grn').on(t.grnId, t.poId),
   index('purchase_returns_po').on(t.tenantId, t.poId),
   // The purchase return list: newest first
   index('purchase_returns_list').on(t.tenantId, t.createdAt),
@@ -228,7 +243,8 @@ export const purchaseReturnLines = pgTable('purchase_return_lines', {
   hsnCode: text('hsn_code'),
   // What of it was settled on the PO so far (kept, passed a retest, scrapped, debited), in the PO line's unit
   settledQty: numeric('settled_qty', { precision: 18, scale: 3 }).notNull().default('0'),
-  rejectionReason: text('rejection_reason').notNull(),
+  // The QC's reject reason (Reasons kind grn_reject)
+  rejectionReasonId: uuid('rejection_reason_id').notNull(),
   keptStock: numeric('kept_stock', { precision: 18, scale: 3 }).notNull().default('0'),
   retestStock: numeric('retest_stock', { precision: 18, scale: 3 }).notNull().default('0'),
   retestPassedStock: numeric('retest_passed_stock', { precision: 18, scale: 3 }).notNull().default('0'),
@@ -255,6 +271,7 @@ export const purchaseReturnLines = pgTable('purchase_return_lines', {
   foreignKey({ name: 'purchase_return_lines_item_fk', columns: [t.tenantId, t.itemId], foreignColumns: [items.tenantId, items.id] }),
   foreignKey({ name: 'purchase_return_lines_blocked_fk', columns: [t.tenantId, t.blockedLocationId], foreignColumns: [storageLocations.tenantId, storageLocations.id] }),
   foreignKey({ name: 'purchase_return_lines_keep_fk', columns: [t.tenantId, t.keepLocationId], foreignColumns: [storageLocations.tenantId, storageLocations.id] }),
+  foreignKey({ name: 'purchase_return_lines_reason_fk', columns: [t.tenantId, t.rejectionReasonId], foreignColumns: [reasons.tenantId, reasons.id] }),
 ]);
 
 /**

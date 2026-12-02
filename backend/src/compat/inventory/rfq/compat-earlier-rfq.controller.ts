@@ -4,21 +4,21 @@ import { can, Principal } from '../../../core/authz/authz';
 import { Ctx, DbService } from '../../../db/db.service';
 import { debitNotes, documents, materialRequisitions, poLines, purchaseOrders, purchaseReturns, suppliers } from '../../../db/schema';
 import { Auth, RequirePermission } from '../../../modules/auth/auth.guard';
-import { PAYMENT_TERMS } from '../../../modules/purchasing/domain/payment-terms';
+import { paymentTermsWords } from '../../../modules/purchasing/terms-views';
 import { MR_READERS } from '../../../modules/stock/domain/mr-rules';
 import { MrService } from '../../../modules/stock/mr.service';
 import { PRET } from '../../../modules/receiving/purchase-return.service';
 import { QuotationReviewService } from '../../../modules/purchasing/quotation-review.service';
 import { CompatController, CompatError, oldOk } from '../../compat-http';
 import { idIn, L, people, person, read } from '../shared';
-import { oldCode } from '../../compat-shapes';
+import { oldPoStatus } from '../po/old-po';
+import { oldDnStatus, oldGrnStatus } from '../receiving/old-receiving';
 import { EarlierQuotesView } from './earlier-quotes-view';
 import { CompatRfqReader } from './rfq-reader';
 import { isOrderIncrease } from '../mr/old-mr';
 
 type Row = Record<string, unknown>;
 type Mr = Awaited<ReturnType<MrService['get']>>;
-const termsLabel = (v: string | null | undefined) => PAYMENT_TERMS.find((t) => t.value === v)?.label ?? v ?? null;
 
 /**
  * S5c, the earlier RFQ of a re-order MR (after a debit note) or an order-increase MR (a supplementary MR "Order
@@ -79,7 +79,7 @@ export class CompatEarlierRfqController {
       kind,
       failedPo: pr ? { _id: L(pr.poId), poNumber: po?.number ?? null, supplierName: sup?.name ?? null, supplier: L(pr.supplierId) } : null,
       purchaseReturn: pr ? { _id: L(pr.id), returnNumber: pr.number, returnStatus: pr.status, grn: grn ? { _id: L(pr.grnId), grnNumber: grn.number, receiptDate: grn.at } : null, lines: [] } : null,
-      debitNote: dn ? { _id: L(dn.id), debitNoteNumber: dn.number, debitNoteStatus: oldCode('debitNote', dn.status) ?? dn.status, ...(money ? { totalAmount: Number(dn.totalAmount) } : {}) } : null,
+      debitNote: dn ? { _id: L(dn.id), debitNoteNumber: dn.number, debitNoteStatus: oldDnStatus(dn.status), ...(money ? { totalAmount: Number(dn.totalAmount) } : {}) } : null,
     };
   }
 
@@ -117,6 +117,8 @@ export class CompatEarlierRfqController {
       const doc = await this.reader.rfqDoc(ctx, rfqId);
       const review = await this.reader.liveReview(ctx, rfqId);
       const chosen = new Set((review?.awards ?? []).map((a) => a.quoteId));
+      // The terms in the factory's words (Master › Reasons › Payment terms)
+      const termsLabel = await paymentTermsWords(ctx);
       const today = new Date().toISOString().slice(0, 10);
       const entries = (doc.suppliers as Row[]) ?? [];
       const quotes = entries.filter((e) => e.quoteId).map((e) => {
@@ -137,14 +139,15 @@ export class CompatEarlierRfqController {
       const lineRows = pos.length ? await ctx.tx.execute<{ po_id: string; item: string; quantity: string; uom: string; rate: string; received: string }>(sql`
         select l.po_id, i.name as item, l.quantity, l.uom, l.rate, l.received_stock as received from po_lines l join items i on i.id = l.item_id where l.po_id in ${pos.map((p) => p.id)} order by l.line_no`) : { rows: [] };
       const grns = pos.length ? await ctx.tx.execute<{ po_id: string; id: string; number: string | null; status: string; at: Date }>(sql`
-        select g.po_id, d.id, d.number, d.status, d.created_at as at from grns g join documents d on d.id = g.id where g.po_id in ${pos.map((p) => p.id)} order by d.created_at`) : { rows: [] };
+        select distinct pl.po_id, d.id, d.number, d.status, d.created_at as at from grns g join documents d on d.id = g.id join grn_lines gl on gl.grn_id = g.id join po_lines pl on pl.id = gl.po_line_id
+        where pl.po_id in ${pos.map((p) => p.id)} order by d.created_at`) : { rows: [] };
       const cancels = pos.length ? await ctx.tx.execute<{ doc_id: string; reason: string | null }>(sql`
         select doc_id, reason from change_log where doc_id in ${pos.map((p) => p.id)} and action = 'cancel'`) : { rows: [] };
       const after = pos.map((p) => ({
-        _id: L(p.id), poNumber: p.number, poStatus: oldCode('po', p.status) ?? p.status, supplierName: names.get(p.supplierId) ?? null, ...(rates ? { totalAmount: Number(p.totalAmount) } : {}),
+        _id: L(p.id), poNumber: p.number, poStatus: oldPoStatus(p.status), supplierName: names.get(p.supplierId) ?? null, ...(rates ? { totalAmount: Number(p.totalAmount) } : {}),
         how: p.source === 'old_quote' ? 'quote_reused' : 'rfq', reusedFor: p.sourceReason ?? null, cancellationReason: cancels.rows.find((c) => c.doc_id === p.id)?.reason ?? null,
         lines: lineRows.rows.filter((l) => l.po_id === p.id).map((l) => ({ itemName: l.item, quantity: Number(l.quantity), unit: l.uom, ...(rates ? { rate: Number(l.rate) } : {}), receivedQty: Number(l.received) })),
-        grns: grns.rows.filter((g) => g.po_id === p.id).map((g) => ({ _id: L(g.id), grnNumber: g.number, grnStatus: oldCode('grn', g.status) ?? g.status, receiptDate: g.at })),
+        grns: grns.rows.filter((g) => g.po_id === p.id).map((g) => ({ _id: L(g.id), grnNumber: g.number, grnStatus: oldGrnStatus(g.status), receiptDate: g.at })),
       }));
       const by = await people(ctx, [review?.sentBy ?? null]);
       return {

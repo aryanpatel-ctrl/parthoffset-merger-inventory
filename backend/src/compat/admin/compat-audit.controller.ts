@@ -10,12 +10,16 @@ import { DomainError } from '../../core/domain-error';
 import { CompatController, CompatError, oldOk } from '../compat-http';
 import { platformId } from '../compat-ids';
 import { collectPages, mongoIds, oldListQuery } from '../compat-shapes';
+import { dayOf as localDayOf } from '../inventory/shared';
 import { ChangeView, docTypeOfModule, moduleNameOf, oldAuditDetail, oldAuditRow, platformAction } from './admin-shapes';
 
 const NOT_FOUND = 'Audit log not found';
 
-/** A date the current app took (startDate / endDate, a day or an instant) as the platform's day, YYYY-MM-DD */
-const dayOf = (value: unknown): string | undefined => (typeof value === 'string' && /^\d{4}-\d{2}-\d{2}/.test(value) ? value.slice(0, 10) : undefined);
+/**
+ * A date the current app took (startDate / endDate, a day or an instant) as the platform's day, YYYY-MM-DD: an instant
+ * by its local day (the shared dayOf), not its UTC date (an India midnight, 18:30Z, is that day, not the one before)
+ */
+const dayOf = (value: unknown): string | undefined => localDayOf(value) ?? undefined;
 
 /**
  * The Audit Logs screen, as the current app's /admin/audit-logs routes (main:backend/modules/audit), on the platform's change

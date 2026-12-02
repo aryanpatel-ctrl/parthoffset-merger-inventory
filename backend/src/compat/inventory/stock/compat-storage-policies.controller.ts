@@ -1,6 +1,7 @@
 import { Body, Delete, Get, Param, Post, Query } from '@nestjs/common';
 import { asc, eq } from 'drizzle-orm';
 import { Principal } from '../../../core/authz/authz';
+import { locationPaths } from '../../../core/org/location-tree';
 import { DbService } from '../../../db/db.service';
 import { items, materialStoragePolicies, plants, storageLocations } from '../../../db/schema';
 import { Auth, RequirePermission } from '../../../modules/auth/auth.guard';
@@ -56,8 +57,14 @@ export class CompatStoragePoliciesController {
     return oldOk('Storage policies', await read(this.db, who, async (ctx) => {
       const rows = await this.policies.list(ctx, { search: text(search) });
       const plantList = await ctx.tx.select({ id: plants.id, name: plants.name }).from(plants).where(eq(plants.status, 1)).orderBy(asc(plants.name));
-      const places = await ctx.tx.select({ id: storageLocations.id, name: storageLocations.name, kind: storageLocations.kind, plantId: storageLocations.plantId }).from(storageLocations).where(eq(storageLocations.status, 1)).orderBy(asc(storageLocations.name));
-      return mongoIds({ data: rows, plants: plantList, locations: places.filter((l) => l.kind === 'store' || l.kind === 'production') });
+      const all = await ctx.tx.select({ id: storageLocations.id, name: storageLocations.name, kind: storageLocations.kind, plantId: storageLocations.plantId, parentId: storageLocations.parentId, isGroup: storageLocations.isGroup, status: storageLocations.status })
+        .from(storageLocations).orderBy(asc(storageLocations.name));
+      // The warehouses stock is kept in (never a group warehouse), each named by its path (Stores - AHD › Rack A › Bin 3)
+      const plantCodes = new Map((await ctx.tx.select({ id: plants.id, code: plants.code }).from(plants)).map((p) => [p.id, p.code]));
+      const paths = locationPaths(all, plantCodes);
+      const places = all.filter((l) => l.status === 1 && !l.isGroup && (l.kind === 'store' || l.kind === 'production'))
+        .map((l) => ({ id: l.id, name: paths.get(l.id) ?? l.name, kind: l.kind, plantId: l.plantId })).sort((a, b) => a.name.localeCompare(b.name));
+      return mongoIds({ data: rows, plants: plantList, locations: places });
     }));
   }
 

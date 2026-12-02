@@ -10,7 +10,7 @@ import CustomInput from "../../../../shared/components/forms/CustomInput";
 import CustomSelect from "../../../../shared/components/forms/CustomSelect";
 import ButtonsLayout from "../../../../Admin/layouts/ButtonsLayout";
 import CustomButton from "../../../../shared/components/forms/CustomButton";
-import CustomClientModel from "../../../../shared/components/modals/CustomClientModel";
+import ClientFormModal from "../Client/ClientFormModal";
 import { RateGsmChangeReasonModal } from "../../../../shared/components/modals";
 import cloneDeep from "lodash/cloneDeep";
 import isEqual from "lodash/isEqual";
@@ -22,22 +22,35 @@ import { clearCacheByEndpoint } from "../../../../hooks/useDropdownData";
 import { required, maxLength, noEmoji } from "../../../../utils/validationRules";
 import CreatedInfoFields from "../../../../shared/components/forms/CreatedInfoFields";
 import useOptionNames from "../../../../hooks/useOptionNames";
+import ProductItemPrices from "./ProductItemPrices";
  
  
-export default function ProductUpdateForm({ id: propId, isReadOnly = false, onClose }) {
+/**
+ * Product master form (create / update / view).
+ * Also the quick-add popup of Order Received through ProductFormModal: when `onSaved` is given without an id the
+ * form always creates a new product, then calls onSaved(createdProduct) instead of navigating, and Cancel calls
+ * `onCancel`. `initialValues` starts it (e.g. { client } of the order).
+ */
+export default function ProductUpdateForm({ id: propId, isReadOnly = false, onClose, onSaved, onCancel, initialValues }) {
+  // The list's View popup also passes onSaved (to reload the list), together with the product's id: that is
+  // viewing a product, not a quick add
+  const isQuickAdd = typeof onSaved === "function" && !propId;
   const {
-    id,
+    id: stateId,
     navigate,
     loading, setLoading,
     errors, setErrors,
     showSuccess, showError,
   } = useFormState({ propId, isReadOnly });
-  const [product, setProduct] = useState({
+  // In quick-add mode never pick up the host page's route id (e.g. /order-received/edit/:id)
+  const id = isQuickAdd ? null : stateId;
+  const [product, setProduct] = useState(() => ({
     productCode: "",
     categoryLabel: "",
     gsm: "",
     status: "1",
-  });
+    ...(isQuickAdd ? initialValues : {}),
+  }));
   const [categories, setCategories] = useState([]);
   const [clients, setClients] = useState([]);
   const [isClientOpen, setIsClientOpen] = useState(false);
@@ -486,6 +499,10 @@ export default function ProductUpdateForm({ id: propId, isReadOnly = false, onCl
     onSuccess: (res, msg) => {
       clearCacheByEndpoint("/product");
       showSuccess("Success", msg);
+      if (isQuickAdd) {
+        onSaved(res?.data?.data || res?.data);
+        return;
+      }
       navigate(-1);
     },
     onError: (msg) => {
@@ -536,11 +553,13 @@ export default function ProductUpdateForm({ id: propId, isReadOnly = false, onCl
  
   return (
     <>
-      <Helmet>
-        <title>
-          {isReadOnly ? "View" : id ? "Update" : "Create"} Product | Parthoffset
-        </title>
-      </Helmet>
+      {!isQuickAdd && (
+        <Helmet>
+          <title>
+            {isReadOnly ? "View" : id ? "Update" : "Create"} Product | Parthoffset
+          </title>
+        </Helmet>
+      )}
       <FormLayout>
         <SectionLayout>
           <SimpleGrid columns={{ base: 1, md: 4 }} spacing={4} w="100%">
@@ -795,6 +814,8 @@ export default function ProductUpdateForm({ id: propId, isReadOnly = false, onCl
               />
             )}
           </SimpleGrid>
+          {/* Its Item Price connection (report 2026-12-01; ERPNext: Item Price on the selling price lists) */}
+          {id && <ProductItemPrices productId={id} />}
         </SectionLayout>
         <ButtonsLayout>
           {!isReadOnly ? (
@@ -809,7 +830,7 @@ export default function ProductUpdateForm({ id: propId, isReadOnly = false, onCl
               </CustomButton>
               <CustomButton
                 designType={3}
-                onClick={() => navigate(-1)}
+                onClick={() => (isQuickAdd ? onCancel?.() : navigate(-1))}
                 style={{ height: "1.5rem", fontSize: "0.75rem" }}
               >
                 Cancel
@@ -827,7 +848,7 @@ export default function ProductUpdateForm({ id: propId, isReadOnly = false, onCl
         </ButtonsLayout>
       </FormLayout>
  
-      <CustomClientModel
+      <ClientFormModal
         isOpen={isClientOpen}
         onClose={() => setIsClientOpen(false)}
         onSuccess={async (createdClient) => {

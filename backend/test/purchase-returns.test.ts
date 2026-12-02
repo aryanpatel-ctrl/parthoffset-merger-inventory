@@ -132,7 +132,7 @@ describe('the supplier\'s decision', () => {
     expect(await refusal(dispatch(pr.id))).toBe(`Send ${pr.number} to the supplier first`);
     expect((await send(pr.id)).sentVia).toBe('manual');
     expect(await refusal(decide(pr.id, 'credit'))).toBe("The supplier's decision is replacement or debit_note");
-    const before = (await owner.query(`select quantity, approved_qty, issued_qty, reordered_qty, decision, sent_for_rfq_at from mr_lines where mr_id = $1 order by line_no`, [mr.id])).rows;
+    const before = (await owner.query(`select quantity, approved_qty, issued_qty, decision, sent_for_rfq_at from mr_lines where mr_id = $1 order by line_no`, [mr.id])).rows;
 
     const d = await decide(pr.id, 'debit_note', { remarks: 'agreed on the phone with Mr Shah' });
     expect(d.purchaseReturn).toMatchObject({ status: 'debit_note_raised', decision: 'debit_note', debitNoteNumber: expect.stringMatching(/^DN-\d{4}-0001$/), lines: [{ debited: 300, owed: 0 }] });
@@ -153,7 +153,7 @@ describe('the supplier\'s decision', () => {
     const reorder = await s.inT((ctx) => mrs().get(ctx, d.reorderMrs[0].id));
     expect(reorder).toMatchObject({ mrType: 'reorder', status: 'pending_approval', jobDocId: mr.jobDocId, lines: [{ itemId: s.t.paper, quantity: 300, parentLineId: mr.lines[0].id }] });
     // The original MR line is never written; what the re-order covers is derived from it
-    expect((await owner.query(`select quantity, approved_qty, issued_qty, reordered_qty, decision, sent_for_rfq_at from mr_lines where mr_id = $1 order by line_no`, [mr.id])).rows).toEqual(before);
+    expect((await owner.query(`select quantity, approved_qty, issued_qty, decision, sent_for_rfq_at from mr_lines where mr_id = $1 order by line_no`, [mr.id])).rows).toEqual(before);
     const original = await s.inT((ctx) => mrs().get(ctx, mr.id));
     expect([original.lines[0].reorderedQty, original.lines[0].stillToIssue]).toEqual([300, 2700]);
     expect(await mrFigures(mr.id)).toEqual([[0, 0], [0, 0]]);

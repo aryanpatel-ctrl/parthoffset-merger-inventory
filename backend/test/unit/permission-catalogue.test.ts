@@ -52,6 +52,10 @@ const DERIVED: Record<string, string[]> = {
   'modules/masters/tooling-masters.controller.ts: permission': toolRights,
   'modules/masters/tooling-masters.controller.ts: toolRight(k, \'read\')': toolRights,
   'modules/process-steps/process-steps.controller.ts: toolRight(toolKind, \'create\')': toolRights,
+  // The inventory tools route: an offset die, emboss block or foils block also needs its own kind's create / update right
+  'compat/inventory/stock/compat-tools.controller.ts: toolRight(kind, action)': toolRights,
+  // A new paper type's code: for whoever adds or changes paper types
+  "compat/orders/masters/compat-masters.controller.ts: ['paperType_create', 'paperType_update']": ['paperType_create', 'paperType_update'],
   // A right of a process step kind: printingPlate_update, dieDrawing_delete …
   'modules/process-steps/process-steps.controller.ts: stepRight(kind, action)': stepRights,
   'modules/process-steps/process-steps.controller.ts: stepRight(kind, \'create\')': stepRights,
@@ -89,6 +93,30 @@ const DERIVED: Record<string, string[]> = {
   'modules/purchasing/quotation-review.service.ts: r': QR_READERS,
   'modules/purchasing/quotation-review.service.ts: QR_READERS[0]': [QR_READERS[0]],
   'compat/inventory/masters/compat-items.controller.ts: ITEM_PICKERS': ITEM_PICKERS,
+  // Report 2026-12-01: the item forms' boxes of Paper Quality, Paper Mill, HSN Codes and Item Groups, for whoever picks items
+  'compat/inventory/masters/compat-item-masters.controller.ts: ITEM_PICKERS': ITEM_PICKERS,
+  // The Machine form's Machine Type box (0215): whoever reads or edits machines, or reads the type master
+  "compat/inventory/masters/compat-machine-types.controller.ts: ['machine_read', 'machine_create', 'machine_update', 'machineType_read']": ['machine_read', 'machine_create', 'machine_update', 'machineType_read'],
+  // A Holiday List box (0234): the list's readers, whoever reads or edits machines, or keeps the organisation (company, plant)
+  "compat/inventory/masters/compat-holiday-lists.controller.ts: ['holidayList_read', 'machine_read', 'machine_create', 'machine_update', 'org_manage']": ['holidayList_read', 'machine_read', 'machine_create', 'machine_update', 'org_manage'],
+  // A Stock Entry form's type box (P4): the entries' readers and makers, or the master's readers
+  "compat/inventory/stock/compat-stock-entries.controller.ts: ['stockEntry_read', 'stockEntry_create', 'stockEntryType_read']": ['stockEntry_read', 'stockEntry_create', 'stockEntryType_read'],
+  // A Stock Entry's steps (submit, approve, reject, post, cancel, amend): any of their rights at the route, each step's own in the service
+  "compat/inventory/stock/compat-stock-entries.controller.ts: ['stockEntry_update', 'stockEntry_approve', 'stockEntry_post', 'stockEntry_create']": ['stockEntry_update', 'stockEntry_approve', 'stockEntry_post', 'stockEntry_create'],
+  // A supplier's or client's Address & Contacts (0217): either party's right at the route, the kind's own in the controller
+  'compat/inventory/masters/compat-party-masters.controller.ts: PARTY_READERS': ['supplier_read', 'client_read'],
+  'compat/inventory/masters/compat-party-masters.controller.ts: PARTY_EDITORS': ['supplier_update', 'client_update'],
+  // The Payment Term options (0216): the Payment Term and Payment Terms Template masters' readers and makers
+  'compat/inventory/masters/compat-party-masters.controller.ts: TERM_OPTION_READERS': ['paymentTerm_read', 'paymentTerm_create', 'paymentTerm_update', 'paymentTermsTemplate_read', 'paymentTermsTemplate_create', 'paymentTermsTemplate_update'],
+  // A Stock Entry form's boxes (its places, its items): whoever makes or changes the entries
+  "compat/inventory/stock/compat-stock-entries.controller.ts: ['stockEntry_create', 'stockEntry_update']": ['stockEntry_create', 'stockEntry_update'],
+  // The Price List box of the party, item group and item price forms (0219): the lists' readers, or whoever reads those forms
+  "compat/inventory/masters/compat-item-masters.controller.ts: ['priceList_read', 'itemPrice_read', 'client_read', 'supplier_read', 'itemGroup_read']": ['priceList_read', 'itemPrice_read', 'client_read', 'supplier_read', 'itemGroup_read'],
+  // A selling rate from the Item Prices (0219): their readers, the product's, or whoever takes customer POs
+  "compat/inventory/masters/compat-item-masters.controller.ts: ['itemPrice_read', 'product_read', 'orderreceivedreport_create', 'orderreceivedreport_update']": ['itemPrice_read', 'product_read', 'orderreceivedreport_create', 'orderreceivedreport_update'],
+  // A Production Job's or Production Receipt's action, checked against the page's version: entering production (the
+  // job card's update right), or closing short / re-opening a closed job (its own right)
+  'compat/orders/production/compat-production-jobs.controller.ts: right': ['jobcardgenerate_update', 'productionJob_close'],
   // S5b: the QC route reached by the inspector or the receiver (told why his own receipt is refused)
   'compat/inventory/receiving/compat-grn.controller.ts: QC_OR_RECEIVER': QC_OR_RECEIVER,
   // S5b: the department and designation pickers (lead decision 2026-10-31)
@@ -187,7 +215,7 @@ describe('the permission catalogue', () => {
     const own = RIGHTS.filter((r) => r.key.endsWith('_own'));
     expect(own.map((r) => [r.key, r.base])).toEqual(own.map((r) => [r.key, r.key.replace(/_own$/, '')]));
     expect(own.filter((r) => !isKnownRight(r.base as string))).toEqual([]);
-    expect(own.map((r) => r.key).sort()).toEqual(['grn_qc_own', 'materialRequisition_approve_own', 'quotationReview_approve_own', 'stockAdjustment_approve_own']);
+    expect(own.map((r) => r.key).sort()).toEqual(['grn_qc_own', 'materialRequisition_approve_own', 'quotationReview_approve_own', 'stockAdjustment_approve_own', 'stockEntry_approve_own']);
   });
 
   test('by module: an "_own" right right after its base right; nothing lost', () => {

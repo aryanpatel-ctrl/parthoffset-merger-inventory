@@ -5,7 +5,7 @@ import { companies, plants, roles, userRoles, users } from '../../db/schema';
 import { AuditService } from '../audit/audit.service';
 import { DomainError } from '../domain-error';
 import { Grant, Principal } from './authz';
-import { roleGrants, shortList, SUPER_ADMIN_ROLE, uncoveredGrants, withUserRights } from './grants';
+import { roleGrants, shortList, uncoveredGrants, withUserRights } from './grants';
 
 const ACTIVE = 1;
 
@@ -13,7 +13,7 @@ type Actor = Pick<Principal, 'grants'>;
 
 /** A user's role assignments (active roles only) with each role's rights */
 export const assignmentsOf = (tx: Tx, userId: string) => tx.select({
-  roleName: roles.name, permissions: roles.permissions, companyId: userRoles.companyId, plantId: userRoles.plantId,
+  roleName: roles.name, allRights: roles.allRights, permissions: roles.permissions, companyId: userRoles.companyId, plantId: userRoles.plantId,
 }).from(userRoles)
   .innerJoin(roles, and(eq(roles.id, userRoles.roleId), eq(roles.status, ACTIVE)))
   .where(eq(userRoles.userId, userId));
@@ -24,7 +24,7 @@ export const assignmentsOf = (tx: Tx, userId: string) => tx.select({
  */
 export const userGrants = async (tx: Tx, userId: string): Promise<Grant[]> => {
   const [own] = await tx.select({ extraPermissions: users.extraPermissions, revokedPermissions: users.revokedPermissions }).from(users).where(eq(users.id, userId)).limit(1);
-  const fromRoles = (await assignmentsOf(tx, userId)).flatMap((a) => roleGrants({ name: a.roleName, permissions: a.permissions }, a));
+  const fromRoles = (await assignmentsOf(tx, userId)).flatMap((a) => roleGrants(a, a));
   return own ? withUserRights(fromRoles, own) : fromRoles;
 };
 
@@ -46,7 +46,7 @@ export class AccessService {
   async assignRole(ctx: Ctx, input: { userId: string; roleId: string; companyId?: string | null; plantId?: string | null }, actor?: Actor) {
     const [user] = await ctx.tx.select({ id: users.id }).from(users).where(eq(users.id, input.userId)).limit(1);
     if (!user) throw new DomainError('User not found', 404);
-    const [role] = await ctx.tx.select({ id: roles.id, name: roles.name, permissions: roles.permissions, status: roles.status }).from(roles).where(eq(roles.id, input.roleId)).limit(1);
+    const [role] = await ctx.tx.select({ id: roles.id, name: roles.name, allRights: roles.allRights, permissions: roles.permissions, status: roles.status }).from(roles).where(eq(roles.id, input.roleId)).limit(1);
     if (!role) throw new DomainError('Role not found', 404);
     if (role.status !== ACTIVE) throw new DomainError(`The role ${role.name} is inactive: make it active before giving it`, 422);
     let companyId = input.companyId ?? null;
@@ -84,11 +84,11 @@ export class AccessService {
    */
   async removeAssignment(ctx: Ctx, input: { userId: string; assignmentId: string; reason?: string | null }, actor?: Actor) {
     const [a] = await ctx.tx.select({
-      id: userRoles.id, userId: userRoles.userId, companyId: userRoles.companyId, plantId: userRoles.plantId, name: roles.name, permissions: roles.permissions,
+      id: userRoles.id, userId: userRoles.userId, companyId: userRoles.companyId, plantId: userRoles.plantId, name: roles.name, allRights: roles.allRights, permissions: roles.permissions,
     }).from(userRoles).innerJoin(roles, eq(roles.id, userRoles.roleId)).where(eq(userRoles.id, input.assignmentId)).limit(1);
     if (!a || a.userId !== input.userId) throw new DomainError('Role assignment not found', 404);
-    if (a.name === SUPER_ADMIN_ROLE) {
-      if (actor && uncoveredGrants(actor, roleGrants(a, a)).length) throw new DomainError(`Only a Super Admin ${whereLabel(a.companyId, a.plantId)} can take away the role ${SUPER_ADMIN_ROLE}`, 403);
+    if (a.allRights) {
+      if (actor && uncoveredGrants(actor, roleGrants(a, a)).length) throw new DomainError(`Only a Super Admin ${whereLabel(a.companyId, a.plantId)} can take away the role ${a.name}`, 403);
       if (!a.companyId && !a.plantId) await this.assertNotLastSuperAdmin(ctx, a.userId);
     }
     await ctx.tx.delete(userRoles).where(eq(userRoles.id, a.id));
@@ -114,7 +114,7 @@ export class AccessService {
   /** Is this user an active Super Admin for the whole tenant? */
   async isTenantSuperAdmin(ctx: Ctx, userId: string): Promise<boolean> {
     const [row] = await ctx.tx.select({ id: userRoles.id }).from(userRoles)
-      .innerJoin(roles, and(eq(roles.id, userRoles.roleId), eq(roles.name, SUPER_ADMIN_ROLE), eq(roles.status, ACTIVE)))
+      .innerJoin(roles, and(eq(roles.id, userRoles.roleId), eq(roles.allRights, true), eq(roles.status, ACTIVE)))
       .where(and(eq(userRoles.userId, userId), isNull(userRoles.companyId), isNull(userRoles.plantId))).limit(1);
     return !!row;
   }
@@ -125,7 +125,7 @@ export class AccessService {
    * locked), so the second sees the first's change.
    */
   async assertNotLastSuperAdmin(ctx: Ctx, userId: string): Promise<void> {
-    const [role] = await ctx.tx.select({ id: roles.id }).from(roles).where(eq(roles.name, SUPER_ADMIN_ROLE)).for('update');
+    const [role] = await ctx.tx.select({ id: roles.id }).from(roles).where(eq(roles.allRights, true)).for('update');
     if (!role) return;
     const [{ others }] = await ctx.tx.select({ others: sql<number>`count(distinct ${userRoles.userId})::int` }).from(userRoles)
       .innerJoin(users, and(eq(users.id, userRoles.userId), eq(users.status, ACTIVE)))

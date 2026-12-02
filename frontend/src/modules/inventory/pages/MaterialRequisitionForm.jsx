@@ -50,7 +50,7 @@ import { useLeaveGuard } from "../../../shared/doc/useLeaveGuard";
 import { StatusFlowStepper } from "../components";
 import { usePermission } from "../../../hooks/usePermission";
 import PaperFormModal from "../../master/pages/Paper/PaperFormModal";
-import CustomInkAndChemical from "../../../shared/components/modals/CustomInkAndChemical";
+import InkAndChemicalFormModal from "../../master/pages/InkAndChemical/InkAndChemicalFormModal";
 import { mrStepOf } from "../utils/stepView.js";
 import { docUrlOf } from "../utils/docLifecycle";
 import { inchToCm } from "../utils/materialRequisition";
@@ -534,6 +534,8 @@ export default function MaterialRequisitionForm() {
             paperType: selectedPaper.quality || "",
             finish: selectedPaper.finish || "",
             packing: selectedPaper.packing || "",
+            // The unit it is bought in, when it has one (report 2026-12-01)
+            ...(selectedPaper.purchaseUom ? { unit: selectedPaper.purchaseUom } : {}),
             availableStock: 0, // Will be updated async
           };
           // Set state first, then fetch stock asynchronously
@@ -557,8 +559,8 @@ export default function MaterialRequisitionForm() {
             itemName: getInkShortName(selectedItem), // Short name without code
             itemCode: selectedItem.itemCode || "",
             specification: selectedItem.materialQuality || "",
-            // Owner 2026-11-21: its stock unit from the item master, never a typed one
-            unit: selectedItem.unitSymbol || selectedItem.stockUom || "",
+            // Its purchase unit (report 2026-12-01), else (owner 2026-11-21) its stock unit from the item master, never a typed one
+            unit: selectedItem.purchaseUom || selectedItem.unitSymbol || selectedItem.stockUom || "",
             availableStock: 0, // Will be updated async
           };
           // Set state first, then fetch stock asynchronously
@@ -1746,7 +1748,7 @@ export default function MaterialRequisitionForm() {
           />
         )}
         {quickAdd?.type === "ink" && (
-          <CustomInkAndChemical
+          <InkAndChemicalFormModal
             isOpen
             onClose={() => setQuickAdd(null)}
             onSuccess={handleQuickAddSuccess}

@@ -123,10 +123,10 @@ describe('material issue slips', () => {
     const mr = await approved();
     const paper = mr.lines[0];
     const slip = (quantity: number) => http().post(MI).set(as('ravi')).send({ mrId: mr.id, issuedTo: s.t.users.ravi.id, lines: [{ mrLineId: paper.id, quantity }] });
-    expect((await slip(3200)).body.message).toBe(`"Art Card - 300 GSM - ITC": only 3000 Sheets requested (still to issue on ${mr.number}); 3200 asked`);
+    expect((await slip(3200)).body.message).toBe(`Row #1: Item Art Card - 300 GSM - ITC cannot be transferred more than 3000 Sheets against Material Request ${mr.number} (3000 still to issue; 3200 asked)`);
     await s.inT((ctx) => app.get(SettingsService).set(ctx, 'stock.over_issue_percent', 10));
     expect((await s.inT((ctx) => app.get(MrService).get(ctx, mr.id))).lines[0]).toMatchObject({ stillToIssue: 3000, issueRoom: 3300 });
-    expect((await slip(3400)).body.message).toBe(`"Art Card - 300 GSM - ITC": only 3000 Sheets requested (still to issue on ${mr.number}), 3300 with the over-issue allowance; 3400 asked`);
+    expect((await slip(3400)).body.message).toBe(`Row #1: Item Art Card - 300 GSM - ITC cannot be transferred more than 3300 Sheets against Material Request ${mr.number} (3000 still to issue, the rest the over-issue allowance; 3400 asked)`);
     const made = await slip(3200);
     expect(made.status).toBe(201);
     const issued = await http().post(`${MI}/${made.body.data.id}/issue`).set(as('ravi'));
@@ -142,7 +142,7 @@ describe('material issue slips', () => {
     const mr = await approved();
     const paper = mr.lines[0];
     const over = await http().post(MI).set(as('ravi')).send({ mrId: mr.id, issuedTo: s.t.users.ravi.id, lines: [{ mrLineId: paper.id, quantity: 3500 }] });
-    expect(over.body.message).toBe(`"Art Card - 300 GSM - ITC": only 3000 Sheets requested (still to issue on ${mr.number}); 3500 asked`);
+    expect(over.body.message).toBe(`Row #1: Item Art Card - 300 GSM - ITC cannot be transferred more than 3000 Sheets against Material Request ${mr.number} (3000 still to issue; 3500 asked)`);
     const made = await http().post(MI).set(as('ravi')).send({ mrId: mr.id, issuedTo: s.t.users.ravi.id, lines: [{ mrLineId: paper.id, quantity: 1500 }] });
     expect(made.body.data).toMatchObject({ status: 'draft', mrNumber: mr.number });
     const id = made.body.data.id;

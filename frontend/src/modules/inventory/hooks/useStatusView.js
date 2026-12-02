@@ -28,5 +28,5 @@ export default function useStatusView(listKey, { onChange } = {}) {
     setParams(next, { replace: true });
   };
 
-  return { listKey, views: config.views, label: config.label, activeView, changeView, preFilters, url: list.url(params), counts };
+  return { listKey, views: config.views, label: config.label, docType: config.docType, activeView, changeView, preFilters, url: list.url(params), counts };
 }

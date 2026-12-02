@@ -2,7 +2,7 @@
 
 The second half of `scenario-10-orders.md`. The ten orders' material is in the store and held per job; this run takes
 the nine live jobs (order 10 was cancelled) through manufacturing to dispatch, on our platform (`parthoffset_dev`,
-`scripts/scenario-10-orders-mfg.mjs`, run as claude.test through the services) and on ERPNext. Each step's answer is
+`scripts/scenario-10-orders-mfg.mjs`, run as aryan.patel through the services) and on ERPNext. Each step's answer is
 logged; a refusal is a finding, not a stop.
 
 ## The run on our platform

@@ -1,6 +1,7 @@
 import { Injectable } from '@nestjs/common';
-import { Principal } from '../../core/authz/authz';
-import { SUPER_ADMIN_ROLE } from '../../core/authz/grants';
+import { assignmentsOf, userGrants } from '../../core/authz/access.service';
+import { ALL, Principal, scopesFor } from '../../core/authz/authz';
+import { NOTIFICATION_READ_ALL } from '../../modules/notifications/notifications.service';
 import { Ctx } from '../../db/db.service';
 import { RolesService } from '../../modules/users/roles.service';
 import { UsersService } from '../../modules/users/users.service';
@@ -11,9 +12,9 @@ import { allCurrentKeys, SIGNED_IN_KEYS, toCurrentKeys } from '../rights-map';
  * A user as the current app's GET /admin/auth/currentUser answers it (auth.controller.js currentUser): the user
  * document with its roles populated (each with its rights), department and designation populated, and `permissions`,
  * the flat list the screens build menus and route guards from (frontend/src/Admin/context/UserContext.jsx), all in
- * the current app's permission keys (rights-map.ts). The role named "Super Admin" holds every key, as the current app
- * lists every permission for it; the screens also know it by its name (UserContext.isSuperAdmin). Ids are legacy ids
- * (compat-ids.ts).
+ * the current app's permission keys (rights-map.ts). The all-rights role (Super Admin) holds every key, as the current
+ * app lists every permission for it; the screens know it by its isSuperAdmin flag, never by its name
+ * (UserContext.isSuperAdmin). Ids are legacy ids (compat-ids.ts).
  */
 @Injectable()
 export class OldUserService {
@@ -28,12 +29,18 @@ export class OldUserService {
     const roleIds = [...new Set(u.roles.map((a) => a.roleId))];
     const roleRows = await Promise.all(roleIds.map((id) => this.roles.get(ctx, id)));
     const roles = roleRows.filter((r) => r.status === 1).map((r) => ({
-      id: r.id, roleName: r.name, isSuperAdmin: r.name === SUPER_ADMIN_ROLE, permissions: r.name === SUPER_ADMIN_ROLE ? allCurrentKeys() : toCurrentKeys(r.permissions), status: r.status,
+      id: r.id, roleName: r.name, isSuperAdmin: r.allRights, permissions: r.allRights ? allCurrentKeys() : toCurrentKeys(r.permissions), status: r.status,
       createdAt: r.createdAt, updatedAt: r.updatedAt,
     }));
-    const superAdmin = who ? who.superAdmin : roles.some((r) => r.roleName === SUPER_ADMIN_ROLE);
-    // The rights actually held (roles at their companies / plants, + extra − revoked), as the platform checks them
-    const held = who ? who.permissions : [...new Set([...roleRows.flatMap((r) => r.permissions), ...u.extraPermissions])].filter((p) => !u.revokedPermissions.includes(p));
+    // The rights actually held, worked out as the platform's sign-in does (AuthService.principal): active roles at their
+    // companies / plants, + extra − revoked; Super Admin only by an active all-rights role for the whole tenant
+    const assignments = who ? [] : await assignmentsOf(ctx.tx, userId);
+    const superAdmin = who ? who.superAdmin : assignments.some((a) => a.allRights && !a.companyId && !a.plantId);
+    const grants = who ? who.grants : await userGrants(ctx.tx, userId);
+    // Everyone's notifications are read only with the right for the whole tenant (NotificationsService.readsAll): a
+    // company or plant grant of it opens nothing, so the screens are not given its key (no All Users box to get a 403)
+    const tenantOnly = (p: string) => p !== NOTIFICATION_READ_ALL || scopesFor({ grants }, NOTIFICATION_READ_ALL) === 'all';
+    const held = [...new Set(grants.map((g) => g.permission).filter((p) => p !== ALL))].filter(tenantOnly);
     const person = (p: { id: string; name: string; status: number } | null) => (p ? { id: p.id, name: p.name, status: p.status } : null);
     return mongoIds({
       id: u.id,

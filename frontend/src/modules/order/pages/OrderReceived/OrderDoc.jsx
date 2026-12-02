@@ -9,7 +9,8 @@ import { Box } from "@chakra-ui/react";
 import { Helmet } from "react-helmet";
 import apiClient from "../../../../api/client";
 import { usePermission } from "../../../../hooks/usePermission";
-import { DocPage, FactsRow, FieldGrid, FieldSection, indicatorForStatus, ReasonDialog, StatusIndicator } from "../../../../shared/doc";
+import { useMayEditCompleted } from "../../../../shared/roleRules";
+import { DocPage, FactsRow, FieldGrid, FieldSection, getIndicator, indicatorForStatus, ReasonDialog, StatusIndicator } from "../../../../shared/doc";
 import DocLoading from "../../../../shared/doc/DocLoading";
 import DocNotFound from "../../../../shared/doc/DocNotFound";
 import { messageOf, useDocAction, useFlowDoc } from "../../../../shared/doc/useFlowDoc";
@@ -21,18 +22,18 @@ const ASKS = {
 };
 import { formatDate, formatMoney, formatNumber } from "../../../../shared/doc/format.js";
 import { ChangeHistory, FlowPath, metaOf, useDocTrail } from "../../components/DocTrail";
-import { dayInIndia } from "../../../../utils/dateUtils";
-
-const dayAfter = (date, days) => (date && Number.isFinite(Number(days)) ? new Date(new Date(date).getTime() + Number(days) * 864e5) : null);
+import { dayInIndia, dayPlus } from "../../../../utils/dateUtils";
 
 export default function OrderDoc() {
   const { id } = useParams();
   const navigate = useNavigate();
   const { hasPermission } = usePermission();
+  const mayCancelCompleted = useMayEditCompleted("order");
   const [cancelling, setCancelling] = useState(false);
   // Owner 2026-11-22 (ERPNext: a Sales Order's Close): closed short by hand, or a closed one opened for dispatch again
   const [closing, setClosing] = useState(null);
   const [asking, setAsking] = useState(null);
+  const [holding, setHolding] = useState(null);
   const { doc: order, error: failed, reload } = useFlowDoc(`/order-received/${id}`);
   const { busy, act } = useDocAction();
   const { trail } = useDocTrail(id);
@@ -41,17 +42,19 @@ export default function OrderDoc() {
   if (!order) return <DocLoading name="order" />;
 
   const status = order.orderReceivedStatus || "pending";
-  const { label: word, color } = indicatorForStatus("order", status) ?? { label: "", color: "gray" };
+  // Its ERPNext word from the server (statusWord: Draft, To Deliver, Completed, On Hold, Closed, Cancelled)
+  const { label: word, color } = getIndicator("order", { status, statusWord: order.statusWord, onHold: order.onHold }) ?? indicatorForStatus("order", status) ?? { label: "", color: "gray" };
   const mayEdit = (hasPermission("orderreceivedreport_update") || hasPermission("orderReceived_update")) && !["cancelled", "closed"].includes(status);
-  const due = dayAfter(order.date, order.etc);
+  // Its due day: the order's date plus its ETC days (the order form works it out the same way)
+  const due = dayPlus(order.date, order.etc);
   const todayIndia = dayInIndia();
-  const dueDay = due ? due.toISOString().slice(0, 10) : null;
+  const dueDay = due;
   const late = !!dueDay && dueDay < todayIndia && ["pending", "complete"].includes(status);
   // Completing an order makes its SOB (the next step of the flow): the page's main action while it is pending
   // Completed: refused over the client's credit limit or sooner than the lead time (as SAP's credit block and ATP), it
   // asks why and sends again with the reasons given so far
   const complete = (reasons = {}) => act(
-    () => apiClient.patch(`/order-received/${id}`, { orderReceivedStatus: "complete", ...reasons }), `${order.orderNo} is complete: its SOB is made`, "Not completed",
+    () => apiClient.patch(`/order-received/${id}`, { orderReceivedStatus: "complete", ...reasons }), { title: "Order completed", message: `${order.orderNo} is complete: its SOB is made` }, "Not completed",
     { handle: (err) => { const code = err?.data?.errorCode; if (!ASKS[code]) return false; setAsking({ code, message: messageOf(err, ""), reasons }); return true; } },
   );
   const answer = async (reason) => {
@@ -67,19 +70,30 @@ export default function OrderDoc() {
 
   // Cancelled with a reason, while nothing made from it is still open (the server says what stops it)
   const cancel = async (reason) => {
-    if (await act(() => apiClient.patch(`/order-received/${id}`, { status: 3, cancelReason: reason }), `${order.orderNo} is cancelled`, "Not cancelled")) setCancelling(false);
+    if (await act(() => apiClient.patch(`/order-received/${id}`, { status: 3, cancelReason: reason }), { title: "Order cancelled", message: `${order.orderNo} is cancelled, with its SOB and ArtWork` }, "Not cancelled")) setCancelling(false);
   };
 
   const mayClose = hasPermission("orderreceivedreport_close");
   const closeOrReopen = async (reason) => {
     const reopen = closing === "reopen";
-    if (await act(() => apiClient.post(`/order-received/${id}/${reopen ? "reopen-for-dispatch" : "close-short"}`, { reason }), reopen ? `${order.orderNo} is open for dispatch again` : `${order.orderNo} is closed`, reopen ? "Not reopened" : "Not closed")) setClosing(null);
+    if (await act(() => apiClient.post(`/order-received/${id}/${reopen ? "reopen-for-dispatch" : "close-short"}`, { reason }), reopen ? { title: "Reopened", message: `${order.orderNo} is open for dispatch again` } : { title: "Closed short", message: `${order.orderNo} is closed: nothing more is made or dispatched for it` }, reopen ? "Not reopened" : "Not closed")) setClosing(null);
   };
-  const mayCancel = (hasPermission("orderreceivedreport_delete") || hasPermission("orderReceived_delete") || hasPermission("orderreceivedreport_update")) && ["pending", "complete"].includes(status);
+  // On hold / resumed (report 2026-12-01 item 17): no Job Sheet, MR or dispatch for it while held
+  const holdOrResume = async (text) => {
+    const resume = holding === "resume";
+    if (await act(() => apiClient.post(`/order-received/${id}/${resume ? "resume" : "hold"}`, resume ? { note: text } : { reason: text }),
+      resume ? { title: "Resumed", message: `${order.orderNo} is resumed: it may be made and dispatched again` } : { title: "On hold", message: `${order.orderNo} is on hold: no Job Sheet, MR or dispatch until it is resumed` },
+      resume ? "Not resumed" : "Not put on hold")) setHolding(null);
+  };
+  // Cancel is the delete right, as the server's; a completed order's also needs the right to change a completed order (as the list)
+  const mayCancel = (hasPermission("orderreceivedreport_delete") || hasPermission("orderReceived_delete")) && (status === "pending" || (status === "complete" && mayCancelCompleted));
   const facts = [
     { label: "Quantity", value: `${formatNumber(order.totalQuantity)} pieces` },
     { label: late ? "Was due" : "Due", value: due ? formatDate(due) : "—", color: late ? "indicator.red.fg" : undefined },
     { label: "Customer PO", value: order.poNo || cpo?.label || "—" },
+    // Kept by the server as its dispatches and returns move (report 2026-12-01 item 19)
+    // Kept by the server as its deliveries and returns move (ERPNext: delivered_qty, per_delivered)
+    ...(status === "complete" || status === "closed" ? [{ label: "Delivered", value: `${formatNumber(order.deliveredQty || 0)} pieces (${formatNumber(order.perDelivered || 0)}%)` }] : []),
   ];
   const details = (
     <Box data-testid="order-doc">
@@ -122,11 +136,17 @@ export default function OrderDoc() {
         secondaryAction={mayEdit && status === "pending" ? { label: "Edit", onClick: () => navigate(`/admin/order-received/update/${id}`) } : undefined}
         busy={busy}
         menu={[
+          // ERPNext's Sales Order › Create › Production Plan: a new Job Sheet with this order's ArtWorks (refused, with why, when none is left to plan)
+          ...(hasPermission("jobSheetPreparation_create") && status === "complete" && !order.onHold ? [{ label: "Create Job Sheet", onClick: () => navigate(`/admin/job-sheet-preparation/create?fromOrder=${id}`) }] : []),
+          ...(mayClose && ["pending", "complete"].includes(status) && !order.onHold ? [{ label: "Hold…", onClick: () => setHolding("hold") }] : []),
+          ...(mayClose && order.onHold && !order.heldWithCpo ? [{ label: "Resume…", onClick: () => setHolding("resume") }] : []),
           ...(mayClose && status === "complete" ? [{ label: "Close short…", onClick: () => setClosing("close") }] : []),
           ...(mayClose && status === "closed" ? [{ label: "Reopen for dispatch…", onClick: () => setClosing("reopen") }] : []),
           ...(mayCancel ? [{ label: "Cancel order…", danger: true, onClick: () => setCancelling(true) }] : []),
         ]}
-        notice={late
+        notice={order.onHold
+          ? { color: "orange", text: `On Hold since ${order.heldAt ? formatDate(order.heldAt) : "—"}${order.heldBy?.name ? ` (${order.heldBy.name})` : ""}: ${order.holdReason || ""}.${order.heldWithCpo ? " Held with its Customer PO: resume the PO." : " No Job Sheet, MR or delivery until it is resumed."}` }
+          : late
           ? { color: "red", text: `Past its due date (${formatDate(due)}) and not dispatched yet.` }
           : status === "pending" ? { color: "blue", text: `${due ? `Due ${formatDate(due)}. ` : ""}Complete the order to make its SOB.` } : null}
         stepBar={<FlowPath trail={trail} current="OR" />}
@@ -136,6 +156,11 @@ export default function OrderDoc() {
         ]}
         meta={metaOf(trail, { by: order.createdBy?.name, at: order.createdAt })}
       />
+      <ReasonDialog isOpen={!!holding} title={holding === "resume" ? `Resume ${order.orderNo}?` : `Put ${order.orderNo} on hold?`}
+        prompt={holding === "resume" ? "It may go on a Job Sheet, an MR and a dispatch again. A note is optional." : "No Job Sheet, MR or dispatch is made for it until it is resumed; what is in production goes on. Say why."}
+        placeholder={holding === "resume" ? "A note (optional)" : "Why (e.g. payment overdue)"} minLength={holding === "resume" ? 0 : 5}
+        confirmLabel={holding === "resume" ? "Resume" : "Put on hold"} colorScheme={holding === "resume" ? "blue" : "orange"} closeLabel="Not now" busy={busy}
+        onConfirm={holdOrResume} onClose={() => setHolding(null)} />
       <ReasonDialog isOpen={!!closing} title={closing === "reopen" ? `Reopen ${order.orderNo} for dispatch?` : `Close ${order.orderNo} short?`}
         prompt={closing === "reopen" ? "It may go on a new Job Sheet or a new dispatch again." : "Nothing more is made or dispatched for it. What it has left in finished goods stays its own: move it to another order or write it off on Finished Goods Stock."}
         placeholder={closing === "reopen" ? "Why (e.g. the client wants 2,000 more)" : "Why (e.g. the client needs no more)"}
@@ -146,7 +171,7 @@ export default function OrderDoc() {
         placeholder={asking ? ASKS[asking.code].placeholder : ""} confirmLabel="Complete order" closeLabel="Not now" onConfirm={answer} onClose={() => setAsking(null)}
       />
       <ReasonDialog
-        isOpen={cancelling} title={`Cancel ${order.orderNo}?`} prompt="An order is cancelled once nothing made from it is open: cancel its Job Card, Job Sheet, ArtWork and SOB first. If one is still open, it says which."
+        isOpen={cancelling} title={`Cancel ${order.orderNo}?`} prompt="Its SOB and ArtWork are cancelled with it. It is refused while a Job Sheet or Job Card made from it is open, and says which."
         placeholder="Why is it cancelled?" confirmLabel="Cancel order" closeLabel="Keep it" onConfirm={cancel} onClose={() => setCancelling(false)}
       />
     </>

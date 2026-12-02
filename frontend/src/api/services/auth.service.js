@@ -8,6 +8,20 @@ import apiClient from '../client';
 import { ENDPOINTS } from '../endpoints';
 import { STORAGE_KEYS } from '../../config/constants';
 import { queryClient } from "../query/queryClient";
+import { clearMasterDataCache } from "../../Admin/context/MasterDataContext";
+
+// Master lists some screens keep in localStorage under fixed keys (not tagged to a sign-in)
+const SIGNED_IN_CACHE_PREFIXES = ['audit_', 'pendingqty_masters_'];
+
+/** What one user's screens cached must never show to the next person on the same PC */
+const clearSignedInCaches = () => {
+  clearMasterDataCache();
+  try {
+    Object.keys(localStorage)
+      .filter((k) => SIGNED_IN_CACHE_PREFIXES.some((p) => k.startsWith(p)))
+      .forEach((k) => localStorage.removeItem(k));
+  } catch { /* storage blocked */ }
+};
 
 export const authService = {
   /**
@@ -28,6 +42,8 @@ export const authService = {
     // Note: Backend sends tokens at root level, not inside 'data'
     if (response.status) {
       const { accessToken, refreshToken, user } = response;
+      // A session that ended without a logout left the last user's lists behind
+      if (accessToken) clearSignedInCaches();
       if (accessToken) {
         localStorage.setItem(STORAGE_KEYS.ACCESS_TOKEN, accessToken);
       }
@@ -65,6 +81,7 @@ export const authService = {
       localStorage.removeItem(STORAGE_KEYS.USER_DATA);
       // Nothing cached for this user may show to the next one
       queryClient.clear();
+      clearSignedInCaches();
     }
   },
 

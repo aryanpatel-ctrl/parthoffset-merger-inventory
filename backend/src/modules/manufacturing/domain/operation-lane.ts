@@ -32,14 +32,14 @@ export const laneStateOf = (s: LaneStepFacts, jobStatus: string): { state: LaneS
   if (s.status === 'on_hold') return { state: 'on_hold', reason: 'Paused: Resume goes on' };
   // What it gave waits for its quality check
   if (s.check === 'pending') return { state: 'qc', reason: 'Waiting for its quality check' };
-  if (s.check === 'rejected') return { state: 'qc_rejected', reason: 'Its quality check was rejected: rework it (a corrective card), then check it again' };
+  if (s.check === 'rejected') return { state: 'qc_rejected', reason: 'Its Quality Inspection is rejected: rework it (a corrective card), then inspect it again' };
   if (s.status === 'completed') return { state: 'done', reason: null };
   const held = s.sourceHeld && s.sourceLabel ? checkWords(s.sourceCheck ?? 'none', s.sourceLabel) : null;
   if (jobStatus === 'stopped') return { state: 'waiting', reason: 'The job is stopped: open it again first' };
   if (jobStatus === 'not_started') return { state: 'waiting', reason: 'Its material is not issued yet (Issue Material)' };
   // Warn (the setting): it goes on, saying the check before it is not done or was rejected
   const warned = s.sourceHeld || !s.sourceLabel ? null
-    : s.sourceCheck === 'pending' ? `Warning: ${s.sourceLabel} is not quality checked yet` : s.sourceCheck === 'rejected' ? `Warning: ${s.sourceLabel}'s quality check was rejected` : null;
+    : s.sourceCheck === 'pending' ? `Warning: Quality Inspection of ${s.sourceLabel} is not submitted` : s.sourceCheck === 'rejected' ? `Warning: Quality Inspection of ${s.sourceLabel} is rejected` : null;
   if (s.status === 'work_in_progress') return s.available > 0 ? { state: 'started', reason: warned } : { state: 'waiting', reason: held ?? `Waits for ${s.sourceLabel ?? 'more paper to be issued'} to give more` };
   if (s.available <= 0) return { state: 'waiting', reason: held ?? (s.sourceLabel ? `Waits for ${s.sourceLabel}` : 'Waits for its paper to be issued') };
   if (s.needs.length) return { state: 'waiting', reason: `Needs ${s.needs.join('; ')}` };

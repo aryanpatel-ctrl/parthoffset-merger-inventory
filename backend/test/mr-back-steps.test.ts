@@ -7,6 +7,7 @@ import type { INestApplication } from '@nestjs/common';
 import { Pool } from 'pg';
 import { afterAll, beforeAll, beforeEach, describe, expect, inject, test } from 'vitest';
 import { legacyId as L } from '../src/compat/compat-ids';
+import { NumberingService } from '../src/core/numbering/numbering.service';
 import { MrService } from '../src/modules/stock/mr.service';
 import { RfqService } from '../src/modules/purchasing/rfq.service';
 import { buyingSetup, inDays, refusal, registerTestJob } from './fixtures/purchasing';
@@ -136,5 +137,20 @@ describe('MR one stage back', () => {
     expect((await s.inT((ctx) => mrs().get(ctx, adv.id))).status).toBe('cancelled');
     const links = (await owner.query(`select relation from document_links where from_id = $1 and to_id = $2`, [adv.id, amended.body.data.id])).rows;
     expect(links).toEqual([{ relation: 'amended_as' }]);
+  });
+
+  test('amendment numbers follow the chain, also with a {FY} pattern: MR-2026-27-0001 → -1 → -2 (never MR-2026-27-2)', async () => {
+    await s.inT((ctx) => app.get(NumberingService).setPattern(ctx, { docType: 'MR', pattern: 'MR-{FY}-{####}' }), 'ravi');
+    const make = () => s.inT((ctx) => mrs().create(ctx, { mrType: 'advance', purposeCategory: 'safety_stock', purpose: 'buffer', plantId: s.t.ahd, lines: [{ itemId: s.t.ink, quantity: 3 }] }), 'ravi');
+    const amend = async (id: string) => {
+      await s.inT((ctx) => mrs().cancel(ctx, id, 'raised twice'), 'ravi');
+      return s.inT(async (ctx) => mrs().amend(ctx, await s.who('ravi'), id), 'ravi');
+    };
+    const adv = await make();
+    expect(adv.number).toMatch(/^MR-\d{4}-\d{2}-\d{4}$/);
+    const first = await amend(adv.id);
+    expect(first.number).toBe(`${adv.number}-1`);
+    const second = await amend(first.id);
+    expect(second.number).toBe(`${adv.number}-2`);
   });
 });

@@ -1,5 +1,6 @@
 import { Injectable } from '@nestjs/common';
 import { and, asc, eq, ilike, inArray, isNull, ne, or, sql } from 'drizzle-orm';
+import { qualified } from '../../db/sql-helpers';
 import { likeText } from '../../common/like';
 import { paged, parsePaging } from '../../common/paging';
 import { AuditService } from '../../core/audit/audit.service';
@@ -9,7 +10,7 @@ import { mainPlant } from '../../core/org/main-plant';
 import { Ctx } from '../../db/db.service';
 import { categories, machines, plants, products, routings, routingSteps } from '../../db/schema';
 import { idOf, optionalText, statusOf, textOf } from '../../common/fields';
-import { OPERATION_KINDS, OperationKind, routingStepsOf, RoutingStepInput } from './domain/operations';
+import { OperationKind, routingStepsOf, RoutingStepInput } from './domain/operations';
 import { OperationTypesService } from './operation-types.service';
 
 export interface RoutingInput {
@@ -162,25 +163,36 @@ export class RoutingsService {
   }
 
   async get(ctx: Ctx, id: string) {
+    const [r] = await this.getMany(ctx, [id]);
+    if (!r) throw new DomainError('Routing not found', 404);
+    return r;
+  }
+
+  /** Several routings with their steps, in the order of `ids`, in three reads (a list's rows) */
+  async getMany(ctx: Ctx, ids: string[]) {
+    if (!ids.length) return [];
     const kinds = await this.opTypes.catalogue(ctx);
-    const [r] = await ctx.tx.select({
+    const heads = await ctx.tx.select({
       id: routings.id, plantId: routings.plantId, companyId: plants.companyId, plantName: plants.name, categoryId: routings.categoryId, categoryName: categories.name,
       productId: routings.productId, productName: products.name, notes: routings.notes, status: routings.status, createdAt: routings.createdAt, updatedAt: routings.updatedAt,
     }).from(routings).innerJoin(plants, eq(plants.id, routings.plantId)).leftJoin(categories, eq(categories.id, routings.categoryId))
-      .leftJoin(products, eq(products.id, routings.productId)).where(eq(routings.id, id)).limit(1);
-    if (!r) throw new DomainError('Routing not found', 404);
+      .leftJoin(products, eq(products.id, routings.productId)).where(inArray(routings.id, ids));
     const steps = await ctx.tx.select({
-      seq: routingSteps.seq, operation: routingSteps.operation, required: routingSteps.required, workCentreId: routingSteps.workCentreId, workCentreName: machines.name,
+      routingId: routingSteps.routingId, seq: routingSteps.seq, operation: routingSteps.operation, required: routingSteps.required, workCentreId: routingSteps.workCentreId, workCentreName: machines.name,
       mayRunOutside: routingSteps.mayRunOutside,
-    }).from(routingSteps).leftJoin(machines, eq(machines.id, routingSteps.workCentreId)).where(eq(routingSteps.routingId, id)).orderBy(asc(routingSteps.seq));
-    return {
-      ...r,
-      standard: r.categoryId === null,
-      steps: steps.map((s) => {
-        const kind = kinds.def(s.operation);
-        return { ...s, operation: s.operation as OperationKind, label: kind.label, stage: kind.stage, unitIn: kind.unitIn, unitOut: kind.unitOut, perSide: kind.perSide };
-      }),
-    };
+    }).from(routingSteps).leftJoin(machines, eq(machines.id, routingSteps.workCentreId)).where(inArray(routingSteps.routingId, ids)).orderBy(asc(routingSteps.seq));
+    const byId = new Map(heads.map((r) => [r.id, r]));
+    return ids.filter((id) => byId.has(id)).map((id) => {
+      const r = byId.get(id) as (typeof heads)[number];
+      return {
+        ...r,
+        standard: r.categoryId === null,
+        steps: steps.filter((s) => s.routingId === id).map(({ routingId: _r, ...s }) => {
+          const kind = kinds.def(s.operation);
+          return { ...s, operation: s.operation as OperationKind, label: kind.label, stage: kind.stage, unitIn: kind.unitIn, unitOut: kind.unitOut, perSide: kind.perSide };
+        }),
+      };
+    });
   }
 
   /** The plant's standard routing's steps: where each process normally runs (the Process Master keeps them) */
@@ -232,7 +244,7 @@ export class RoutingsService {
     const rows = await ctx.tx.select({
       id: routings.id, plantId: routings.plantId, plantName: plants.name, categoryId: routings.categoryId, categoryName: categories.name, productId: routings.productId,
       productName: products.name, status: routings.status, standard: sql<boolean>`${routings.categoryId} is null`,
-      steps: sql<string[]>`(select coalesce(array_agg(s.operation order by s.seq), '{}') from routing_steps s where s.routing_id = ${routings.id})`,
+      steps: sql<string[]>`(select coalesce(array_agg(s.operation order by s.seq), '{}') from routing_steps s where s.routing_id = ${qualified(routings.id)})`,
     }).from(routings).innerJoin(plants, eq(plants.id, routings.plantId)).leftJoin(categories, eq(categories.id, routings.categoryId))
       .leftJoin(products, eq(products.id, routings.productId)).where(where)
       .orderBy(asc(plants.code), sql`${categories.name} nulls first`, sql`${products.name} nulls first`).limit(paging.limit).offset(paging.offset);

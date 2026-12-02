@@ -103,7 +103,11 @@ export const masterService = {
   },
 
   // ==================== CATEGORY ====================
-  category: createEntityMethods(ENDPOINTS.CATEGORY),
+  category: {
+    ...createEntityMethods(ENDPOINTS.CATEGORY),
+    // The code a new category of this name gets, with the prefix the screens show it with (the server's)
+    getNextCode: async (name = '') => apiClient.get(`${ENDPOINTS.CATEGORY.LIST}/next-code?name=${encodeURIComponent(name)}`),
+  },
 
   // ==================== DEPARTMENT ====================
   department: createEntityMethods(ENDPOINTS.DEPARTMENT),

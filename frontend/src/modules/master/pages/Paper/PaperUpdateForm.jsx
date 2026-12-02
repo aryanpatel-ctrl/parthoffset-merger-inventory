@@ -1,8 +1,10 @@
 import { paperService } from "../../../../api/services";
-import apiClient from "../../../../api/client";
-import { spellingClash } from "./paperSpelling";
 import { useMasterData } from "../../../../Admin/context/MasterDataContext";
 import { useEffect, useState } from "react";
+import apiClient from "../../../../api/client";
+import useAttributeValues from "../ItemTemplates/useAttributeValues";
+import { HsnSelect, ItemGroupSelect, PurchaseUnitSelect, TaxesGrid, taxesBody, taxesFrom } from "../../components/ItemMasterFields";
+import PaperVariants from "./PaperVariants";
 import cloneDeep from "lodash/cloneDeep";
 import isEqual from "lodash/isEqual";
 import { Helmet } from "react-helmet";
@@ -16,10 +18,8 @@ import { useFormData } from "../../../../hooks/useFormData";
 import { useFormSubmit } from "../../../../hooks/useFormSubmit";
 import { useFormValidation } from "../../../../hooks/useFormValidation";
 import { required, maxLength, custom, noEmoji } from "../../../../utils/validationRules";
+import useInventoryEnums from "../../../inventory/hooks/useInventoryEnums";
 
-// The units the server keeps stock and purchases in (the stock unit and a purchase unit are one of these)
-const UNITS = ["Sheets", "Ream", "Kg", "g", "Ltr", "ml", "Nos", "Pcs", "Box", "Pkt", "Roll", "Mtr", "Sqm", "Set"];
-const unitOptions = (current) => (current && !UNITS.some((u) => u.toLowerCase() === String(current).toLowerCase()) ? [...UNITS, current] : UNITS);
 // The server's largest sheet side: 200 inches
 const MAX_SIDE_INCH = 200;
 
@@ -49,6 +49,8 @@ export default function PaperUpdateForm({ id: propId, isReadOnly = false, onClos
   // The list's View popup also passes onSaved (to reload the list), together with the paper's id: that is
   // viewing a paper, not a quick add
   const isQuickAdd = typeof onSaved === "function" && !propId;
+  // The units the server keeps stock and purchases in (its list, as Ink & Chemical reads it)
+  const { unitOptions } = useInventoryEnums();
   const {
     id: stateId,
     navigate,
@@ -58,8 +60,6 @@ export default function PaperUpdateForm({ id: propId, isReadOnly = false, onClos
   } = useFormState({ propId, isReadOnly });
   // In quick-add mode never pick up the host page's route id (e.g. /material-requisition/edit/:id)
   const id = isQuickAdd ? null : stateId;
-  // The same quality spelt another way splits one paper in reports and planning: said, never refused
-  const [sameAs, setSameAs] = useState(null);
   // Its Paper Type (owner 2026-11-22): the order's paper type, from Master › Paper Type; the quality is its brand or grade
   const paperTypes = (useMasterData().get("paperTypes") || []).filter((t) => t?.name);
   const [paper, setPaper] = useState(() => ({
@@ -67,14 +67,49 @@ export default function PaperUpdateForm({ id: propId, isReadOnly = false, onClos
     ...(isQuickAdd ? initialValues : {}),
   }));
   const [initialPaper, setInitialPaper] = useState(null);
+  // Its template (ERPNext: a paper is a variant of its family's template): the active templates for the box, and the
+  // chosen one's quality, GSM and mill, which the paper takes (none chosen: a new family, from Master › Item Attribute)
+  const qualityValues = useAttributeValues("quality");
+  const millValues = useAttributeValues("mill");
+  const [templates, setTemplates] = useState([]);
+  const [chosen, setChosen] = useState(null);
+  useEffect(() => {
+    let live = true;
+    apiClient.get("/inventory/item-templates?page=1&limit=500").then((res) => { if (live) setTemplates(res?.data?.data || []); }).catch(() => { if (live) setTemplates([]); });
+    return () => { live = false; };
+  }, []);
+  useEffect(() => {
+    let live = true;
+    if (!paper.template) { setChosen(null); return undefined; }
+    apiClient.get(`/inventory/item-templates/${paper.template}`).then((res) => { if (live) setChosen(res?.data || null); }).catch(() => { if (live) setChosen(null); });
+    return () => { live = false; };
+  }, [paper.template]);
+  // A template chosen here (not the one the paper has): the paper shows its quality, GSM and mill
+  const chooseTemplate = async (templateId) => {
+    setPaper((prev) => ({ ...prev, template: templateId }));
+    if (!templateId) return;
+    try {
+      const t = (await apiClient.get(`/inventory/item-templates/${templateId}`))?.data;
+      const words = t?.attributes || {};
+      const valueOf = (field) => (t?.attributeRows || []).find((r) => r.paperField === field)?.valueId || null;
+      setPaper((prev) => ({ ...prev, quality: words.quality ?? "", gsm: words.gsm ?? "", mill: words.mill ?? "", paperQuality: valueOf("quality"), paperMill: valueOf("mill") }));
+      ["paperQuality", "gsm", "paperMill"].forEach((f) => clearField(f));
+    } catch (err) {
+      showError("Template not read", err.response?.data?.message || err.message || "Could not read the template");
+    }
+  };
+  const fromTemplate = !!paper.template;
+  const listedTemplates = paper.template && !templates.some((t) => t._id === paper.template) && chosen ? [{ _id: chosen._id, name: chosen.name }, ...templates] : templates;
 
   // Use centralized form data loading hook
   useFormData({
     id,
     fetchFn: paperService.getById,
     setFormData: (data) => {
-      setPaper(cloneDeep(asShown(data)));
-      setInitialPaper(cloneDeep(asShown(data)));
+      // Its template (ERPNext variant_of): the family it is a size of
+      const shown = { ...asShown(data), template: data.variantOf || "" };
+      setPaper(cloneDeep(shown));
+      setInitialPaper(cloneDeep(shown));
     },
     enabled: !!id,
   });
@@ -105,7 +140,8 @@ export default function PaperUpdateForm({ id: propId, isReadOnly = false, onClos
       // Only what the master needs and keeps: the rest is optional, so a paper moved from the old app can be saved
       // A new paper says its type; one moved from the old app without it still saves (it is asked for, below)
       ...(id ? {} : { paperType: [required("Paper Type is required.")] }),
-      quality: [required("Quality is required."), ...textRule(100)],
+      // Chosen from Master › Paper Quality (report 2026-12-01); a paper read before it was linked still has its words
+      paperQuality: [custom((value) => (value || String(paper.quality ?? "").trim() ? null : "Quality is required."))],
       gsm: [
         required("GSM is required."),
         custom((value) => {
@@ -115,7 +151,6 @@ export default function PaperUpdateForm({ id: propId, isReadOnly = false, onClos
         }),
       ],
       hsnCode: [custom((value) => (!value || /^\d{4}(\d{2}(\d{2})?)?$/.test(String(value)) ? null : "HSN Code is 4, 6 or 8 digits."))],
-      mill: textRule(100),
       finish: textRule(100),
       sizeWidth: [sizeRule("Size Width")],
       sizeLength: [sizeRule("Size Length")],
@@ -217,6 +252,8 @@ export default function PaperUpdateForm({ id: propId, isReadOnly = false, onClos
       const { purchaseRateType: _rateType, ...rest } = data; // eslint-disable-line no-unused-vars
       return {
         ...rest,
+        // Its template (sent only when one is chosen: none, the template of its quality, GSM and mill)
+        template: data.template || undefined,
         quality: trim(data.quality),
         mill: trim(data.mill),
         finish: trim(data.finish),
@@ -225,6 +262,8 @@ export default function PaperUpdateForm({ id: propId, isReadOnly = false, onClos
         status: data.status !== undefined && data.status !== "" ? Number(data.status) : 1,
         gsm: data.gsm ? Number(data.gsm) : null,
         sizeUnit: sizeUnitOf(data),
+        // Its taxes rows (ERPNext Item.taxes: an Item Tax Template from a date)
+        taxes: taxesBody(taxesFrom(data.taxes)),
       };
     },
     onSuccess: (res, msg) => {
@@ -240,6 +279,10 @@ export default function PaperUpdateForm({ id: propId, isReadOnly = false, onClos
       const text = String(msg || "");
       const own = [
         [/HSN code/i, "hsnCode"],
+        [/Paper quality/i, "paperQuality"],
+        [/Paper mill/i, "paperMill"],
+        [/Item group/i, "itemGroup"],
+        [/bought in/i, "purchaseUom"],
         [/gsm/i, "gsm"],
         [/widthIn|width/i, "sizeWidth"],
         [/lengthIn|length/i, "sizeLength"],
@@ -248,7 +291,7 @@ export default function PaperUpdateForm({ id: propId, isReadOnly = false, onClos
         [/Unknown unit|purchase unit|needs no conversion|listed twice|must be more than/i, "purchaseUoms"],
         [/Rate must/i, "purchaseRate"],
         [/Minimum stock level/i, "minimumStockLevel"],
-        [/quality/i, "quality"],
+        [/quality/i, "paperQuality"],
       ].find(([re]) => re.test(text));
       if (own) {
         setErrors((prev) => ({ ...prev, [own[1]]: text }));
@@ -263,20 +306,6 @@ export default function PaperUpdateForm({ id: propId, isReadOnly = false, onClos
   // Units the purchase rate may be for: the stock unit, the purchase units listed above, and Kg (by weight)
   const purchaseUnitNames = (paper.purchaseUoms || []).map((r) => r.uom).filter(Boolean);
   const rateUnitOptions = [...new Set([paper.stockUom || "Sheets", ...purchaseUnitNames, "Kg"])];
-  useEffect(() => {
-    const typed = paper.quality?.trim();
-    if (!typed) { setSameAs(null); return undefined; }
-    const timer = setTimeout(async () => {
-      try {
-        const res = await apiClient.get(`/paper?search=${encodeURIComponent(typed.split(/\s+/)[0])}&limit=100`);
-        const rows = res.data?.data || res.data || [];
-        setSameAs(spellingClash(typed, rows.map((r) => r.quality)));
-      } catch {
-        setSameAs(null);
-      }
-    }, 400);
-    return () => clearTimeout(timer);
-  }, [paper.quality]);
 
   const handleCancel = () => (isQuickAdd ? onCancel?.() : navigate(-1));
 
@@ -309,23 +338,40 @@ export default function PaperUpdateForm({ id: propId, isReadOnly = false, onClos
                 <FormHelperText color="orange.600" fontSize="xs">Choose its Paper Type: the Job Sheet checks it against the order's</FormHelperText>
               )}
             </FormControl>
-            <FormControl isRequired isInvalid={mergedErrors.quality}>
-              <CustomFormLabel>Quality</CustomFormLabel>
-              <CustomInput
-                placeholder="Enter Quality"
-                value={paper.quality}
+            {/* ERPNext's variants (report 2026-12-01): the paper is a size of its template (quality × GSM × mill) */}
+            <FormControl data-testid="paper-template">
+              <CustomFormLabel>Template</CustomFormLabel>
+              <CustomSelect
+                aria-label="Template"
+                value={paper.template || ""}
                 isReadOnly={isReadOnly}
-                onChange={(e) => setField("quality", e.target.value.slice(0, 100))}
+                onChange={(e) => chooseTemplate(e.target.value)}
                 style={{ height: "1.5rem", fontSize: "0.75rem" }}
-              />
-              {mergedErrors.quality && (
-                <FormErrorMessage>{mergedErrors.quality}</FormErrorMessage>
-              )}
-              {sameAs && !isReadOnly && (
-                <FormHelperText color="orange.600" fontSize="xs" data-testid="quality-spelling">
-                  Saved already as {sameAs}. Use that spelling if it is the same paper.
-                </FormHelperText>
-              )}
+              >
+                <option value="">New template (choose quality, GSM, mill)</option>
+                {listedTemplates.map((t) => <option key={t._id} value={t._id}>{t.name}</option>)}
+              </CustomSelect>
+              <FormHelperText fontSize="xs">{fromTemplate ? "Its quality, GSM and mill are the template's" : "The template of this quality, GSM and mill is found or made"}</FormHelperText>
+            </FormControl>
+            {/* Master › Item Attribute › Paper Quality (one spelling each) */}
+            <FormControl isRequired isInvalid={mergedErrors.paperQuality} data-testid="paper-quality">
+              <CustomFormLabel>Paper Quality</CustomFormLabel>
+              <CustomSelect
+                placeholder="Select Paper Quality"
+                aria-label="Paper Quality"
+                value={paper.paperQuality || ""}
+                isReadOnly={isReadOnly || fromTemplate}
+                onChange={(e) => {
+                  const v = qualityValues.find((o) => o._id === e.target.value);
+                  setPaper((prev) => ({ ...prev, paperQuality: e.target.value || null, quality: v?.attributeValue ?? "" }));
+                  clearField("paperQuality");
+                }}
+                style={{ height: "1.5rem", fontSize: "0.75rem" }}
+              >
+                {paper.paperQuality && !qualityValues.some((o) => o._id === paper.paperQuality) && <option value={paper.paperQuality}>{paper.quality}</option>}
+                {qualityValues.map((o) => <option key={o._id} value={o._id}>{o.attributeValue}</option>)}
+              </CustomSelect>
+              {mergedErrors.paperQuality && <FormErrorMessage>{mergedErrors.paperQuality}</FormErrorMessage>}
             </FormControl>
             <FormControl isRequired isInvalid={mergedErrors.gsm}>
               <CustomFormLabel>GSM</CustomFormLabel>
@@ -333,7 +379,7 @@ export default function PaperUpdateForm({ id: propId, isReadOnly = false, onClos
                 placeholder="Enter GSM"
                 type="number"
                 value={paper.gsm}
-                isReadOnly={isReadOnly}
+                isReadOnly={isReadOnly || fromTemplate}
                 onKeyDown={(e) => {
                   if ([".", "e", "E", "+", "-"].includes(e.key)) e.preventDefault();
                 }}
@@ -342,16 +388,21 @@ export default function PaperUpdateForm({ id: propId, isReadOnly = false, onClos
               />
               {mergedErrors.gsm && <FormErrorMessage>{mergedErrors.gsm}</FormErrorMessage>}
             </FormControl>
-            <FormControl isInvalid={mergedErrors.hsnCode}>
-              <CustomFormLabel>HSN Code</CustomFormLabel>
-              <CustomInput
-                placeholder="e.g. 48109200"
-                value={paper.hsnCode || ""}
-                isReadOnly={isReadOnly}
-                onChange={(e) => setField("hsnCode", e.target.value.replace(/[^0-9]/g, "").slice(0, 8))}
-                style={{ height: "1.5rem", fontSize: "0.75rem" }}
-              />
-              {mergedErrors.hsnCode && <FormErrorMessage>{mergedErrors.hsnCode}</FormErrorMessage>}
+            {/* Master › HSN Codes (report 2026-12-01): a purchase line's GST starts from the code's rate */}
+            <HsnSelect value={paper.hsnCode} isReadOnly={isReadOnly} error={mergedErrors.hsnCode} onChange={(v) => setField("hsnCode", v)} />
+            <ItemGroupSelect
+              itemType="paper"
+              value={paper.itemGroup}
+              isReadOnly={isReadOnly}
+              error={mergedErrors.itemGroup}
+              onChange={(v, group) => {
+                setField("itemGroup", v);
+                // A new paper with no HSN yet takes its group's
+                if (!id && !paper.hsnCode && group?.hsnCode) setPaper((prev) => ({ ...prev, hsnCode: group.hsnCode }));
+              }}
+            />
+            <FormControl gridColumn={{ base: "span 1", md: "span 2" }}>
+              <TaxesGrid value={taxesFrom(paper.taxes)} isReadOnly={isReadOnly} onChange={(rows) => setField("taxes", rows)} />
             </FormControl>
             {/* Units (#36): stock is kept in one unit; purchase units carry their factor to it */}
             <FormControl isInvalid={mergedErrors.stockUom}>
@@ -362,7 +413,7 @@ export default function PaperUpdateForm({ id: propId, isReadOnly = false, onClos
                 isReadOnly={isReadOnly}
                 onChange={(e) => { setField("stockUom", e.target.value); clearField("purchaseUoms"); }}
               >
-                {unitOptions(paper.stockUom).map((u) => <option key={u} value={u}>{u}</option>)}
+                {unitOptions("paper", paper.stockUom).map((u) => <option key={u.value} value={u.value}>{u.label}</option>)}
               </CustomSelect>
               {mergedErrors.stockUom && <FormErrorMessage>{mergedErrors.stockUom}</FormErrorMessage>}
             </FormControl>
@@ -377,7 +428,7 @@ export default function PaperUpdateForm({ id: propId, isReadOnly = false, onClos
                     onChange={(e) => setField("purchaseUoms", paper.purchaseUoms.map((r, k) => (k === idx ? { ...r, uom: e.target.value } : r)))}
                     w="140px"
                   >
-                    {unitOptions(row.uom).map((u) => <option key={u} value={u}>{u}</option>)}
+                    {unitOptions("other", row.uom).map((u) => <option key={u.value} value={u.value}>{u.label}</option>)}
                   </CustomSelect>
                   <CustomInput
                     type="number"
@@ -399,18 +450,47 @@ export default function PaperUpdateForm({ id: propId, isReadOnly = false, onClos
               )}
               {mergedErrors.purchaseUoms && <FormErrorMessage>{mergedErrors.purchaseUoms}</FormErrorMessage>}
             </FormControl>
-            <FormControl isInvalid={mergedErrors.mill}>
-              <CustomFormLabel>Mill</CustomFormLabel>
+            {/* The unit it is bought in (report 2026-12-01): RFQ, PO and MR lines start in it */}
+            <PurchaseUnitSelect
+              stockUom={paper.stockUom || "Sheets"}
+              purchaseUnits={purchaseUnitNames}
+              value={paper.purchaseUom}
+              isReadOnly={isReadOnly}
+              error={mergedErrors.purchaseUom}
+              onChange={(v) => setField("purchaseUom", v)}
+            />
+            {/* ERPNext's Over Delivery/Receipt Allowance (%) of the item (report 2026-12-01 item 20): empty takes the plant's */}
+            <FormControl>
+              <CustomFormLabel>Over Delivery/Receipt Allowance (%)</CustomFormLabel>
               <CustomInput
-                placeholder="Enter Mill"
-                value={paper.mill}
+                type="number"
+                min="0"
+                placeholder="Plant's setting"
+                value={paper.overDeliveryReceiptAllowance ?? ""}
                 isReadOnly={isReadOnly}
-                onChange={(e) => setField("mill", e.target.value.slice(0, 100))}
+                onChange={(e) => setField("overDeliveryReceiptAllowance", e.target.value === "" ? null : e.target.value)}
                 style={{ height: "1.5rem", fontSize: "0.75rem" }}
               />
-              {mergedErrors.mill && (
-                <FormErrorMessage>{mergedErrors.mill}</FormErrorMessage>
-              )}
+            </FormControl>
+            {/* Master › Item Attribute › Paper Mill; no mill is a choice */}
+            <FormControl isInvalid={mergedErrors.paperMill} data-testid="paper-mill">
+              <CustomFormLabel>Paper Mill</CustomFormLabel>
+              <CustomSelect
+                aria-label="Paper Mill"
+                value={paper.paperMill || ""}
+                isReadOnly={isReadOnly || fromTemplate}
+                onChange={(e) => {
+                  const v = millValues.find((o) => o._id === e.target.value);
+                  setPaper((prev) => ({ ...prev, paperMill: e.target.value || null, mill: v?.attributeValue ?? "" }));
+                  clearField("paperMill");
+                }}
+                style={{ height: "1.5rem", fontSize: "0.75rem" }}
+              >
+                <option value="">No mill</option>
+                {paper.paperMill && !millValues.some((o) => o._id === paper.paperMill) && <option value={paper.paperMill}>{paper.mill}</option>}
+                {millValues.map((o) => <option key={o._id} value={o._id}>{o.attributeValue}</option>)}
+              </CustomSelect>
+              {mergedErrors.paperMill && <FormErrorMessage>{mergedErrors.paperMill}</FormErrorMessage>}
             </FormControl>
             <FormControl isInvalid={mergedErrors.finish}>
               <CustomFormLabel>Finish</CustomFormLabel>
@@ -623,6 +703,8 @@ export default function PaperUpdateForm({ id: propId, isReadOnly = false, onClos
               />
             )}
           </SimpleGrid>
+          {/* Every size of its quality, GSM and mill (report 2026-12-01: paper families) */}
+          {id && <PaperVariants paperId={id} />}
         </SectionLayout>
         <ButtonsLayout>
           {!isReadOnly ? (

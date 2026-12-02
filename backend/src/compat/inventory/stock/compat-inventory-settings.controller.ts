@@ -1,6 +1,7 @@
 import { CLIENT_MAX_FACTORIES } from '../../../modules/masters/domain/parties';
 import { AGING_LIMITS, agingBucketsOf } from '../../../modules/reports/domain/stock-report-rules';
 import { DEFAULT_PAYMENT_TERMS, QUOTE_VALIDITY_DAYS } from '../../../modules/purchasing/domain/payment-terms';
+import { paymentTermsList } from '../../../modules/purchasing/terms-views';
 import { DEFAULT_LEAD_DAYS } from '../../../modules/stock/domain/reorder-rules';
 import { DISPATCH_ORDERS_FROM, OVER_DELIVERY_PCT } from '../../../modules/dispatch/dispatch.service';
 import { BATCH_MFG_MONTHS_BACK, BATCH_VALIDITY_MONTHS, ORDER_DEFAULT_DAYS, ORDER_MAX_DAYS_BACK, ORDER_PO_MONTHS_BACK } from '../../../modules/sales/orders.service';
@@ -17,11 +18,12 @@ import { CompatController, CompatError, oldOk } from '../../compat-http';
 import { mongoIds } from '../../compat-shapes';
 import { defaultOrg, optionalIdIn, read, run } from '../shared';
 import { SettingsService } from '../../../core/settings/settings.service';
-import { PROCESS_INKS } from '../../../modules/production/production-types';
+import { MAX_OVER_ORDER, PROCESS_INKS } from '../../../modules/production/production-types';
 import { OVER_RECEIPT_PERCENT } from '../../../modules/receiving/grn.service';
 import { lotIdOf } from './lot-id';
-import { inventoryEnums } from './old-enums';
-import { activeReasonsOf, ReasonView } from '../../../modules/masters/reason-views';
+import { inventoryEnums, unitEnums } from './old-enums';
+import { unitsOf } from '../../../modules/masters/unit-views';
+import { activeReasonsOf, fixedOptionsOf, ReasonView } from '../../../modules/masters/reason-views';
 import { MADE_BY_THE_PLATFORM } from '../../../modules/stock/domain/mr-rules';
 import { grnRejectReasons } from '../../../modules/receiving/grn-reject-views';
 import { LETTERHEAD } from '../../../integration/integration-settings';
@@ -122,6 +124,8 @@ export class CompatInventorySettingsController {
         paymentTerms: (await this.settings.get<string>(ctx, DEFAULT_PAYMENT_TERMS, at)).value,
         quoteValidityDays: (await this.settings.get<number>(ctx, QUOTE_VALIDITY_DAYS, at)).value,
         leadDays: (await this.settings.get<number>(ctx, DEFAULT_LEAD_DAYS, at)).value,
+        // The Job Sheet form: how many pieces a row may plan above what is pending (a saved sheet sends its plant's)
+        maxOverOrder: (await this.settings.get<number>(ctx, MAX_OVER_ORDER, at)).value,
       };
     }));
   }
@@ -138,7 +142,11 @@ export class CompatInventorySettingsController {
       // what a person picks: the ones the platform gives itself (reorder level, order increase) are not offered
       mrPurposes: (await activeReasonsOf(ctx, 'mr_purpose')).filter((r) => !MADE_BY_THE_PLATFORM.includes(r.code)),
       supplementaryReasons: (await activeReasonsOf(ctx, 'mr_supplementary')).filter((r) => !MADE_BY_THE_PLATFORM.includes(r.code)),
+      // A PO's and an RFQ's choices (owner 2026-11-21: masters, not code): Master › Reasons
+      transportModes: await activeReasonsOf(ctx, 'transport_mode'),
     }));
+    // The active Payment Terms Templates (0216): the code a document keeps, the name, the schedule in words (the forms show it)
+    const terms = await read(this.db, who, async (ctx) => (await paymentTermsList(ctx)).map(({ value, label, scheduleWords, active }) => ({ value, label, scheduleWords, active })));
     const asOptions = (list: ReasonView[]) => list.map((r) => ({ value: r.code, label: r.label, needsNote: r.needsNote }));
     // The GST % a purchase line takes when neither it nor its item has one (purchasing.default_gst_percent; owner
     // 2026-11-22: the screens typed 18)
@@ -148,11 +156,29 @@ export class CompatInventorySettingsController {
     });
     // The stock aging buckets of the tenant's limits (setting reports.stock_aging_limits)
     const agingBuckets = await read(this.db, who, async (ctx) => agingBucketsOf((await this.settings.get<number[]>(ctx, AGING_LIMITS)).value));
+    // The unit boxes' lists: Master › Units (were lists in the code)
+    const unitLists = await read(this.db, who, async (ctx) => unitEnums(await unitsOf(ctx)));
+    // The return lists (audit 2026-11-30: were fixed words here): the platform's codes in Master › Reasons' words, each
+    // with whether it is offered (active); a form offers the active ones, a document shows any one's words
+    const returnLists = await read(this.db, who, async (ctx) => ({
+      returnDecisions: await fixedOptionsOf(ctx, 'return_decision'),
+      returnDispositions: await fixedOptionsOf(ctx, 'return_disposition'),
+      issueReturnTargets: await fixedOptionsOf(ctx, 'issue_return_target'),
+      qcStatuses: await fixedOptionsOf(ctx, 'qc_status'),
+      issueTypes: await fixedOptionsOf(ctx, 'issue_type'),
+      returnTypes: await fixedOptionsOf(ctx, 'return_type'),
+      debitNoteTypes: await fixedOptionsOf(ctx, 'debit_note_type'),
+    }));
     return oldOk('Inventory enums', {
       ...inventoryEnums(),
+      ...unitLists,
+      ...returnLists,
       agingBuckets: agingBuckets.map((b) => ({ value: b.key, label: b.label, maxDays: b.maxDays })),
-      rejectionReasons: reject.active.map((value) => ({ value, label: reject.labels[value] ?? value, needsNote: reject.needsNote.has(value) })),
+      // Every reason, the inactive ones too (an older GRN shows its reason's words); a QC offers only the active ones
+      rejectionReasons: [...reject.active, ...Object.keys(reject.labels).filter((v) => !reject.active.includes(v))]
+        .map((value) => ({ value, label: reject.labels[value] ?? value, needsNote: reject.needsNote.has(value), active: reject.active.includes(value) })),
       ...Object.fromEntries(Object.entries(lists).map(([key, list]) => [key, asOptions(list)])),
+      paymentTerms: terms,
       defaultGstPercent,
     });
   }
@@ -225,7 +251,7 @@ export class CompatInventoryReportsController {
     const plantId = await optionalIdIn(ctx.tx, plants, t(q.plantId) ?? null, 'Plant not found');
     return {
       asOf: t(q.asOf), itemType: t(q.itemType), section: t(q.section), itemId: itemId ?? undefined, storageLocationId: location ?? undefined, plantId: plantId ?? undefined,
-      stockType: t(q.stockType), bucket: t(q.bucket), groupBy: t(q.groupBy), page: t(q.page), limit: t(q.limit),
+      stockType: t(q.stockType), bucket: t(q.bucket), groupBy: t(q.groupBy), page: t(q.page), limit: t(q.limit), freeOnly: t(q.freeOnly),
     };
   }
 

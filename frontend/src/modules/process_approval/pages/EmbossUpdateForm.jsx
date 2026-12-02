@@ -46,7 +46,7 @@ import {
   ModalCloseButton,
   ModalBody,
 } from "@chakra-ui/react";
-import CustomVendorModel from "../../../shared/components/modals/CustomVendorModel";
+import VendorFormModal from "../../master/pages/Vendor/VendorFormModal";
 import { ChevronDownIcon, DownloadIcon, CalendarIcon, DeleteIcon, CloseIcon } from "@chakra-ui/icons";
 import { fileUpload } from "../../../Admin/utils/fileUpload";
 import noImage from "../../../assets/noimage.png";
@@ -63,7 +63,6 @@ import CustomButton from "../../../shared/components/forms/CustomButton";
 import AutoResizeTextarea from "../../../components/common/AutoResizeTextarea";
 import CustomMultiSelect from "../../../shared/components/forms/CustomMultiSelect";
 import CustomDateTimePicker from "../../../shared/components/forms/CustomDateTimePicker";
-import StatusSelect from "../../../Admin/components/StatusSelect";
 import { embossService } from "../../../api/services";
 import apiClient from "../../../api/client";
 import { useFormState } from "../../../hooks/useFormState.jsx";
@@ -72,9 +71,7 @@ import { useFormData } from "../../../hooks/useFormData";
 import { useFormSubmit } from "../../../hooks/useFormSubmit";
 import { useUser } from "../../../Admin/context/UserContext";
 import { getToday, toDisplayDate, toStateDate } from "../../../utils/dateUtils";
-
-
-
+import { PUBLIC_API_BASE_URL } from "../../../config/constants";
 import { useLocation } from "react-router-dom";
 
 const isObjectIdStr = (val) => typeof val === "string" && /^[0-9a-fA-F]{24}$/.test(val.trim());
@@ -235,8 +232,7 @@ export default function EmbossForm({ id: propId, isReadOnly = false, initialEdit
     const extras = [sobStr, prodStr].filter(Boolean).join(" - ");
     return extras ? `${jcNo} (${extras})` : jcNo;
   };
-  const serverUrl = import.meta.env.VITE_SERVER_URL;
-  const photoUrl = import.meta.env.VITE_PHOTO_URL || `${(serverUrl || '').replace(/\/(admin|api)\/?$/, '')}/uploads`;
+  const photoUrl = import.meta.env.VITE_PHOTO_URL || `${PUBLIC_API_BASE_URL}/uploads`;
   const zoomLevels = [1, 1.25, 1.5, 1.75, 2, 2.5, 3];
   const [zoomIdx, setZoomIdx] = useState(0);
 
@@ -396,7 +392,7 @@ export default function EmbossForm({ id: propId, isReadOnly = false, initialEdit
       };
       fetchPendingJobCards();
     }
-  }, [id, serverUrl]);
+  }, [id]);
 
   useEffect(() => {
     if (!id && initialSelectedRows && initialSelectedRows.length > 0) {
@@ -1258,9 +1254,9 @@ export default function EmbossForm({ id: propId, isReadOnly = false, initialEdit
   const vendorModal = useDisclosure();
 
   // Handler for new vendor created successfully
+  // The vendor popup (the Master > Vendor form) says it was created: the list is reloaded to show it
   const handleNewVendorSuccess = () => {
     refetchDropdowns();
-    showSuccess("Success", "Vendor created successfully");
   };
 
   const { vendors = [], allUsers = [] } = dropdowns;
@@ -2482,13 +2478,6 @@ export default function EmbossForm({ id: propId, isReadOnly = false, initialEdit
               </CustomSelect>
             </FormControl>
 
-            {/* 🔹 Global StatusSelect */}
-            <StatusSelect
-              formData={emboss}
-              setFormData={setEmboss}
-              errors={errors}
-              isReadOnly={isReadOnly}
-            />
 
             {/* === NEW: Send Plate dropdown === */}
             {emboss.mode !== "repeat" && (
@@ -2977,7 +2966,7 @@ export default function EmbossForm({ id: propId, isReadOnly = false, initialEdit
       </FormLayout>
 
       {/* Add New Vendor Modal */}
-      <CustomVendorModel
+      <VendorFormModal
         isOpen={vendorModal.isOpen}
         onClose={vendorModal.onClose}
         onSuccess={handleNewVendorSuccess}

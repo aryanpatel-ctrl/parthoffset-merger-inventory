@@ -339,8 +339,10 @@ export const sobProcess = (m: Move, sob: Doc): { values: Record<string, unknown>
   if (embossKinds) kept.push(`Emboss: ${embossKinds}`);
   const flags = want('finishing', () => Object.fromEntries((['dieCut', 'emboss', 'dieCutEmboss', 'cutting', 'folding', 'backToBackPesting', 'windowPesting'] as const)
     .map((f) => [f, f === 'emboss' && embossKinds ? true : yes(sob[f], f)])));
+  // The box style by name: the starting list's option (the order-masters step wrote it)
   const boxStyle = text(sob.boxStyle);
-  if (boxStyle && !(BOX_STYLES as readonly string[]).includes(boxStyle)) problems.push(`box style "${boxStyle}" is not one of ${BOX_STYLES.join(', ')}`);
+  const boxStyleId = boxStyle ? processOptionByName(m, 'box_style', boxStyle) : null;
+  if (boxStyle && !boxStyleId) problems.push(`box style "${boxStyle}" is not one of ${BOX_STYLES.join(', ')}`);
   const processSide = text(sob.processSide);
   if (processSide && !(PROCESS_SIDES as readonly string[]).includes(processSide)) problems.push(`process side "${processSide}" is not front, back or both`);
   const order = orderOfSob(m, sob);
@@ -348,7 +350,7 @@ export const sobProcess = (m: Move, sob: Doc): { values: Record<string, unknown>
   const ownNotes = text(sob.extraNotes) && text(sob.extraNotes) !== text(order?.extraNotes) ? `Extra notes: ${text(sob.extraNotes)}` : null;
   const comment = want('comment', () => optionalText([text(sob.comment), ownNotes, ...kept].filter(Boolean).join('\n') || null, 'Comment', 2000));
   const values = {
-    sizeInMm: want('size', () => optionalText(sob.sizeInMm, 'Size in mm', 50)) ?? null, boxStyle, processSide, referenceId: want('reference', () => optionalText(sob.referenceId, 'Reference', 50)) ?? null,
+    sizeInMm: want('size', () => optionalText(sob.sizeInMm, 'Size in mm', 50)) ?? null, boxStyleId, processSide, referenceId: want('reference', () => optionalText(sob.referenceId, 'Reference', 50)) ?? null,
     front: front as PrintSide, back: back as PrintSide, ...(flags ?? {}), bindingId: option('binding'), pestingId: option('pesting'), comment: comment ?? null,
   };
   return { values, problems };
@@ -576,7 +578,9 @@ export const artworksStep: Step = {
         // "Other: <text>" in the list (an older form): Other, with that text as the other NVZ
         const others = nvzList.filter((v) => typeof v === 'string' && /^other\s*:/i.test(v)).map((v) => v.replace(/^other\s*:\s*/i, '').trim()).filter(Boolean);
         const cleaned = others.length ? [...new Set(nvzList.map((v) => (typeof v === 'string' && /^other\s*:/i.test(v) ? 'Other' : v)))] : nvzList;
-        const nvz = cleaned.length ? checkNvz(cleaned, text(aw.otherNvz) ?? (others.join(', ') || null), NVZ_AREAS) : { nvz: [], otherNvz: null };
+        // The areas as the starting list's options (the order-masters step wrote them), kept by id
+        const areas = NVZ_AREAS.map((name) => ({ id: processOptionByName(m, 'nvz', name) as string, name }));
+        const nvz = cleaned.length ? checkNvz(cleaned, text(aw.otherNvz) ?? (others.join(', ') || null), areas) : { nvzNone: false, nvzIds: [], otherNvz: null };
         const revisions = checkRevisions(((aw.correctionInformation?.information ?? []) as Doc[]).map((r) => ({
           date: localDay(r.date, m.cfg.timeZone), designerId: m.user(r.designerName, `${at}'s revision`), revisionNo: typeof r.revisionNo === 'number' ? r.revisionNo : Number(r.revisionNo),
           reason: text(r.reason), otherReason: text(r.otherReason),
@@ -908,7 +912,9 @@ export const jobCardsStep: Step = {
         sobs: sobs.map((x) => {
           const v = sobProcess(m, x).values;
           return {
-            sobId: m.id('salesorderbookings', x._id), sobNumber: String(x.sobNo ?? ''), processSide: v.processSide as string | null, boxStyle: v.boxStyle as string | null, sizeInMm: v.sizeInMm as string | null,
+            sobId: m.id('salesorderbookings', x._id), sobNumber: String(x.sobNo ?? ''), processSide: v.processSide as string | null,
+            // The card keeps its process as it stood: the box style's words
+            boxStyle: v.boxStyleId ? (BOX_STYLES.find((s) => nameKey(s) === nameKey(String(x.boxStyle))) ?? text(x.boxStyle)) : null, sizeInMm: v.sizeInMm as string | null,
             front: v.front, back: v.back,
             finishing: { dieCut: v.dieCut, emboss: v.emboss, dieCutEmboss: v.dieCutEmboss, cutting: v.cutting, folding: v.folding, bindingId: v.bindingId, pestingId: v.pestingId, backToBackPesting: v.backToBackPesting, windowPesting: v.windowPesting, comment: v.comment },
           };

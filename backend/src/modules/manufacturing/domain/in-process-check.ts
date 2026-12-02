@@ -31,4 +31,5 @@ export const checkHolds = (state: CheckState, actions: { missing: CheckAction; r
 
 /** What the next step says of it, in words */
 export const checkWords = (state: CheckState, label: string) =>
-  state === 'pending' ? `Waits for the quality check of ${label}` : state === 'rejected' ? `${label}'s quality check was rejected` : null;
+  // ERPNext's words (Job Card: "Quality Inspection {0} is not submitted / is rejected for the item: {1}")
+  state === 'pending' ? `Quality Inspection of ${label} is not submitted` : state === 'rejected' ? `Quality Inspection of ${label} is rejected` : null;

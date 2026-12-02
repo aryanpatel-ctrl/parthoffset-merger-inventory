@@ -121,8 +121,8 @@ export default function QuotationReview() {
           columns={columns}
           url={LIST.url(listParams)}
           extraButtons={(
-            <StatusTabs label="Quotation review status" active={activeView} onChange={changeView}
-              tabs={CS_VIEWS.map((view) => ({ key: view.key, label: view.label, count: counts ? counts[view.key] || 0 : undefined }))} />
+            <StatusTabs label="Quotation review status" docType="quotationReview" value={activeView} onChange={changeView}
+              tabs={CS_VIEWS.map((view) => ({ key: view.key, label: view.label, status: view.key, count: counts ? counts[view.key] || 0 : undefined }))} />
           )}
           viewurl={LIST.path}
           selectedRows={selectedRows}

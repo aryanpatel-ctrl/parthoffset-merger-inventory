@@ -1,8 +1,7 @@
 //artworkapproval.jsx
 
 import { isThreeDimensional, processFormOf, useCategoryLookup } from "../../../../shared/categoryRules";
-import apiClient from "../../../../api/client";
-import { useState, useEffect, useRef } from "react";
+import { useState, useEffect, useRef, useMemo } from "react";
 import { useLocation, useParams } from "react-router-dom";
 import {
   Box,
@@ -166,15 +165,11 @@ const getOutputAuthLabel = (decision) => {
 };
 export default function ArtWorkApprovalPage() {
   const categoryOf = useCategoryLookup();
-  const [foilTypeNames, setFoilTypeNames] = useState([]);
-  useEffect(() => {
-    apiClient.get("/foil-type?status=1&limit=500")
-      .then((res) => setFoilTypeNames((Array.isArray(res?.data) ? res.data : res?.data?.data || []).filter((f) => f?.name).map((f) => f.name.trim().toLowerCase())))
-      .catch(() => setFoilTypeNames([]));
-  }, []);
   const { id } = useParams();
   const location = useLocation();
   const [artWork, setArtWork] = useState(null);
+  // The Foil type master's names come with the approval page itself: the client has no sign-in to read the master
+  const foilTypeNames = useMemo(() => (artWork?.foilTypeNames || []).filter(Boolean).map((n) => String(n).trim().toLowerCase()), [artWork]);
   const [loading, setLoading] = useState(true);
   const [accessError, setAccessError] = useState("");
   const [imageLoading, setImageLoading] = useState(true);
@@ -226,7 +221,8 @@ export default function ArtWorkApprovalPage() {
   const [fileUploadError, setFileUploadError] = useState('');
   const [submittedSuccessfully, setSubmittedSuccessfully] = useState(false);
   const { isOpen: isAttachmentModalOpen, onOpen: onAttachmentModalOpen, onClose: onAttachmentModalClose } = useDisclosure();
-  const { isOpen: isConfirmSkipModalOpen, onOpen: onConfirmSkipModalOpen, onClose: onConfirmSkipModalClose } = useDisclosure();
+  // The signed copy given as a link (when the sender asked for it)
+  const [attachmentLink, setAttachmentLink] = useState('');
   // Undo History
   const [history, setHistory] = useState([]);
   const [pathsByImage, setPathsByImage] = useState([]);
@@ -1140,18 +1136,9 @@ export default function ArtWorkApprovalPage() {
     }
     return "-";
   };
+  // The server's address without /admin, already on the host the app was opened on (config/constants)
   function getDynamicApiBaseUrl() {
-    try {
-      const defaultUrl = PUBLIC_API_BASE_URL;
-      const urlObj = new URL(defaultUrl);
-      if (urlObj.hostname === 'localhost' && window.location.hostname !== 'localhost') {
-        urlObj.hostname = window.location.hostname;
-        return urlObj.toString().replace(/\/$/, "");
-      }
-      return defaultUrl;
-    } catch (e) {
-      return PUBLIC_API_BASE_URL;
-    }
+    return PUBLIC_API_BASE_URL;
   }
   function getDynamicPhotoUrl() {
     return `${getDynamicApiBaseUrl().replace('/admin', '')}/uploads`;
@@ -2675,6 +2662,7 @@ export default function ArtWorkApprovalPage() {
 
   const removeAttachment = (path) => {
     setClientAttachments(prev => prev.filter(p => p !== path));
+    if (attachmentLink.trim() === path) setAttachmentLink('');
   };
 
   const executeSubmit = async (userDecision, overrideAttachments = null) => {
@@ -4341,8 +4329,16 @@ export default function ArtWorkApprovalPage() {
                           alignItems="center"
                           justifyContent="center"
                           p={4}
+                          flexDirection="column"
+                          gap={2}
                         >
                           <Text color="red.500" fontWeight="semibold">Unable to load artwork image.</Text>
+                          {/* A design sent as a Google Drive link is not shown here (the server does not read Drive files): it opens from its link */}
+                          {allLinks[currentIndex]?.type === "drive" && allLinks[currentIndex]?.original && (
+                            <Button as="a" href={allLinks[currentIndex].original} target="_blank" rel="noopener noreferrer" size="sm" colorScheme="blue">
+                              Open the design in Google Drive
+                            </Button>
+                          )}
                         </Box>
                       )}
                     </Box>
@@ -6177,6 +6173,24 @@ export default function ArtWorkApprovalPage() {
               </Text>
             </Box>
 
+            {/* The signed copy may also be given as a link (the upload is not served on every server) */}
+            <Text fontSize="xs" color="gray.600" mt={3} mb={1}>
+              Or paste a link to the signed copy (Google Drive or any web link):
+            </Text>
+            <Input
+              size="sm"
+              placeholder="https://..."
+              value={attachmentLink}
+              onChange={(e) => {
+                const typed = e.target.value;
+                const link = typed.trim();
+                const isLink = /^https?:\/\/\S+$/i.test(link);
+                setAttachmentLink(typed);
+                setClientAttachments(isLink ? [link] : []);
+                setFileUploadError(link && !isLink ? "Paste a web link that starts with https://" : "");
+              }}
+            />
+
             {fileUploadError && (
               <Text color="red.500" fontSize="11px" fontWeight="bold" mt={2} textAlign="left">
                 ⚠️ {fileUploadError}
@@ -6209,13 +6223,14 @@ export default function ArtWorkApprovalPage() {
             )}
 
             <Flex mt={6} gap={3} justify="flex-end">
+              {/* The sender asked for the signed copy: an approval without it is refused, so the only other way is back */}
               <Button
                 variant="outline"
                 colorScheme="gray"
                 size="sm"
-                onClick={onConfirmSkipModalOpen}
+                onClick={onAttachmentModalClose}
               >
-                Proceed Without File
+                Go Back
               </Button>
               <Button
                 colorScheme="blue"
@@ -6228,44 +6243,6 @@ export default function ArtWorkApprovalPage() {
                 }}
               >
                 Submit Approval
-              </Button>
-            </Flex>
-          </ModalBody>
-        </ModalContent>
-      </Modal>
-
-      {/* ⚠️ CONFIRM SKIP ALERT MODAL */}
-      <Modal isOpen={isConfirmSkipModalOpen} onClose={onConfirmSkipModalClose} isCentered size="sm">
-        <ModalOverlay bg="blackAlpha.700" backdropFilter="blur(2px)" />
-        <ModalContent borderRadius="xl" shadow="2xl">
-          <ModalHeader fontSize="sm" fontWeight="bold" color="gray.800" pb={1}>
-            Proceed Without Attachment?
-          </ModalHeader>
-          <ModalCloseButton />
-          <ModalBody pb={4}>
-            <Text fontSize="xs" color="gray.600">
-              Are you sure you want to proceed without uploading an image/file?
-            </Text>
-            <Flex mt={5} gap={3} justify="flex-end">
-              <Button
-                size="sm"
-                variant="ghost"
-                onClick={onConfirmSkipModalClose}
-              >
-                No, Go Back
-              </Button>
-              <Button
-                size="sm"
-                colorScheme="red"
-                isLoading={!!submittingDecision}
-                onClick={() => {
-                  setClientAttachments([]);
-                  onConfirmSkipModalClose();
-                  onAttachmentModalClose();
-                  executeSubmit('Approve', []);
-                }}
-              >
-                Yes, Proceed
               </Button>
             </Flex>
           </ModalBody>

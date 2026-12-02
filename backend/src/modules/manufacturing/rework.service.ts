@@ -8,13 +8,14 @@ import { DomainError } from '../../core/domain-error';
 import { OrgService } from '../../core/org/org.service';
 import type { Ctx } from '../../db/db.service';
 import {
-  documents, fgQualityCheckLines, fgQualityChecks, jobCardSubmissions, jobProductStops, jobReprints, machines, operationCards, reasons, stockBalances, storageLocations,
+  documents, fgQualityCheckLines, fgQualityChecks, jobCardSubmissions, jobProductStops, jobReprints, machines, operationCards, operationCardSubOperations, operationTypes, reasons, stockBalances, storageLocations,
 } from '../../db/schema';
-import { OPERATION_KINDS, OperationKind } from '../masters/domain/operations';
 import { JobCardService } from '../production/job-card.service';
 import { JOB_CARD } from '../sales/order-flow-hooks';
 import { OperationTypesService } from '../masters/operation-types.service';
+import { FloorUnit, STANDING_UNIT } from '../masters/domain/units';
 import { StockLedgerService } from '../stock/stock-ledger.service';
+import { FQC } from './fg-quality.service';
 
 /** The Operation Card's document type (as production-job.service's OPC: kept here so this service needs no job service) */
 const OPC = 'OPC';
@@ -51,7 +52,7 @@ export class ReworkService {
 
   /** A new card outside the job's chain (corrective or rework), the next in its order */
   private async newCard(ctx: Ctx, job: { id: string; companyId: string; plantId: string }, card: {
-    kind: 'corrective' | 'rework'; operation: string; machineId: string | null; sobId: string | null; unit: 'Sheets' | 'Pcs'; quantity: number; correctsId?: string | null; reworkOf?: typeof operationCards.$inferInsert['reworkOf']; note: string;
+    kind: 'corrective' | 'rework'; operation: string; machineId: string | null; sobId: string | null; unit: FloorUnit; quantity: number; correctsId?: string | null; forOperation?: string | null; reworkOf?: typeof operationCards.$inferInsert['reworkOf']; note: string;
   }) {
     const kinds = await this.opTypes.catalogue(ctx);
     const submission = await this.openSubmission(ctx, job.id);
@@ -68,7 +69,7 @@ export class ReworkService {
     await ctx.tx.insert(operationCards).values({
       id, tenantId: ctx.tenantId, companyId: job.companyId, plantId: job.plantId, cardId: job.id, submissionId: submission.id, seq: Number(next),
       operation: card.operation, sobId: card.sobId, required: false, routingStepSeq: 0, machineId: card.machineId, unitIn: card.unit, unitOut: card.unit,
-      plannedIn: String(card.quantity), allowance: '0', plannedOut: String(card.quantity), kind: card.kind, correctsId: card.correctsId ?? null, reworkOf: card.reworkOf ?? null, note: card.note,
+      plannedIn: String(card.quantity), allowance: '0', plannedOut: String(card.quantity), kind: card.kind, correctsId: card.correctsId ?? null, forOperation: card.forOperation ?? null, reworkOf: card.reworkOf ?? null, note: card.note,
     });
     return id;
   }
@@ -78,7 +79,7 @@ export class ReworkService {
    * what that step gives, at that step's operation (or another) and machine. Its time is in the job's cost (and its
    * finished goods' value when the plant says so); it feeds no step
    */
-  async corrective(ctx: Ctx, forOpcId: string, input: { quantity?: number; operation?: string | null; machineId?: string | null; note?: string | null }) {
+  async corrective(ctx: Ctx, forOpcId: string, input: { quantity?: number; operation?: string | null; forOperation?: string | null; machineId?: string | null; note?: string | null }) {
     const [op] = await ctx.tx.select({ op: operationCards, number: documents.number, status: documents.status }).from(operationCards).innerJoin(documents, eq(documents.id, operationCards.id))
       .where(eq(operationCards.id, forOpcId)).limit(1);
     if (!op) throw new DomainError('Operation Card not found', 404);
@@ -90,11 +91,39 @@ export class ReworkService {
     if (!(quantity > 0)) throw new DomainError(`How many ${op.op.unitOut} are reworked?`, 422);
     if (!Number.isInteger(quantity)) throw new DomainError(`${op.op.unitOut} are reworked in whole numbers (${quantity})`, 422);
     const note = why(input.note, 'they are reworked');
+    // ERPNext's Corrective Operation: a process ticked Is Corrective Operation (the step's own process always may), and
+    // For Operation: the step's process or one of its sub operations
+    const { operation, forOperation } = await this.correctiveChoice(ctx, forOpcId, op.op.operation, input.operation, input.forOperation);
     const id = await this.newCard(ctx, job, {
-      kind: 'corrective', operation: input.operation || op.op.operation, machineId: input.machineId === undefined ? op.op.machineId : input.machineId || null,
-      sobId: op.op.sobId, unit: op.op.unitOut as 'Sheets' | 'Pcs', quantity, correctsId: forOpcId, note,
+      // Another process's card runs on none of the step's machines unless one is chosen
+      kind: 'corrective', operation, forOperation, machineId: input.machineId === undefined ? (operation === op.op.operation ? op.op.machineId : null) : input.machineId || null,
+      sobId: op.op.sobId, unit: op.op.unitOut as FloorUnit, quantity, correctsId: forOpcId, note,
     });
     return { id };
+  }
+
+  /** What a step's corrective card may be (ERPNext's Corrective Job Card dialog): its Corrective Operations and For Operations */
+  async correctiveOptions(ctx: Ctx, forOpcId: string, stepOperation: string) {
+    const kinds = await this.opTypes.catalogue(ctx);
+    const flagged = await ctx.tx.select({ code: operationTypes.code }).from(operationTypes).where(and(eq(operationTypes.isCorrectiveOperation, true), eq(operationTypes.status, 1)));
+    const subs = await ctx.tx.select({ code: operationCardSubOperations.subOperation }).from(operationCardSubOperations).where(eq(operationCardSubOperations.cardId, forOpcId)).orderBy(asc(operationCardSubOperations.lineNo));
+    const named = (c: string) => ({ code: c, label: kinds.has(c) ? kinds.label(c) : c });
+    return {
+      operations: [stepOperation, ...flagged.map((f) => f.code).filter((c) => c !== stepOperation)].map(named),
+      forOperations: [stepOperation, ...subs.map((x) => x.code)].map(named),
+    };
+  }
+
+  private async correctiveChoice(ctx: Ctx, forOpcId: string, stepOperation: string, operation?: string | null, forOperation?: string | null) {
+    const kinds = await this.opTypes.catalogue(ctx);
+    const options = await this.correctiveOptions(ctx, forOpcId, stepOperation);
+    const op = operation || stepOperation;
+    if (!options.operations.some((o) => o.code === op)) {
+      throw new DomainError(`${kinds.has(op) ? kinds.label(op) : op} is not a Corrective Operation: tick Is Corrective Operation on its Process Master, or rework at the step's own process`, 422);
+    }
+    const forOp = forOperation || stepOperation;
+    if (!options.forOperations.some((o) => o.code === forOp)) throw new DomainError(`For Operation is the step's process or one of its sub operations (${options.forOperations.map((o) => o.label).join(', ')})`, 422);
+    return { operation: op, forOperation: forOp };
   }
 
   /**
@@ -129,7 +158,7 @@ export class ReworkService {
       if (left <= 0) break;
       const take = Math.min(left, Number(l.quantity));
       legs.push({ movementType: 'to_rework', itemId: line.itemId, storageLocationId: l.locationId, batch: line.batch, stockType: 'blocked' as const, specialStock: 'order' as const, specialRef: line.orderId, quantity: take,
-        toStorageLocationId: wip.id, toStockType: 'unrestricted' as const, toSpecialStock: 'job' as const, toSpecialRef: job.id });
+        toStorageLocationId: wip.id, toStockType: 'unrestricted' as const, toSpecialStock: 'job' as const, toSpecialRef: job.id, source: { docType: FQC, lineId: line.id } });
       left -= take;
     }
     const doc = await this.ledger.post(ctx, { reference: { docId: checkId }, reason: `${c.number}: ${quantity} rejected pieces to rework on ${job.number}: ${note}`, lines: legs }, { fromDocument: true });
@@ -137,7 +166,10 @@ export class ReworkService {
     const [last] = await ctx.tx.select({ operation: operationCards.operation, machineId: operationCards.machineId }).from(operationCards)
       .where(and(eq(operationCards.submissionId, submission.id), eq(operationCards.kind, 'step'))).orderBy(sql`${operationCards.seq} desc`).limit(1);
     const sob = job.rows.find((r) => r.orderId === line.orderId);
-    const operation = input.operation || last?.operation || 'packing';
+    // The operation asked, else the job's last step's; a job with no step (the move brought it): the Process Master's
+    // rework step (Packing unless the factory says otherwise), else it is asked
+    const operation = input.operation || last?.operation || (await this.opTypes.catalogue(ctx)).reworkDefault();
+    if (!operation) throw new DomainError('Which operation reworks the pieces? (choose one from the Process Master)', 422);
     // Its machine: the one asked; else the job's last step's when it is that operation; else the plant's machine for it
     // (its time is costed at that machine's rate: a rework is the cost of poor quality, never free)
     let machineId: string | null = input.machineId === undefined ? null : input.machineId || null;
@@ -151,7 +183,8 @@ export class ReworkService {
     }
     const id = await this.newCard(ctx, job, {
       kind: 'rework', operation, machineId,
-      sobId: sob?.sobId ?? null, unit: 'Pcs', quantity, note,
+      // Finished goods come back as pieces
+      sobId: sob?.sobId ?? null, unit: STANDING_UNIT.pcs, quantity, note,
       reworkOf: { checkId, checkNumber: c.number as string, orderId: line.orderId, itemId: line.itemId, batch: line.batch, quantity, materialDocId: doc.id },
     });
     return { id };

@@ -138,11 +138,6 @@ function Navbar({ isOpen, onClose, isMobile = false }) {
               icon: BsFileEarmarkSpreadsheet,
               link: "/job-sheet-preparation",
             },
-            {
-              name: "Gang Jobs",
-              icon: BsFileEarmarkSpreadsheet,
-              link: "/gang-jobs",
-            },
           ]
           : []),
         // Job Card Scheduling became Manufacturing › 1 Production Planning (owner 2026-11-19)
@@ -279,8 +274,21 @@ function Navbar({ isOpen, onClose, isMobile = false }) {
             { name: "Tools", icon: LuBlocks, link: "/tools" },
           ]
           : []),
+        // ERPNext's Workstation Type (report 2026-12-01 item 10)
+        ...(checkPerms("machineType") ? [{ name: "Workstation Types", icon: MdPrecisionManufacturing, link: "/machine-types" }] : []),
+        // ERPNext's Holiday List (report 2026-12-01 item 22): the days capacity planning skips
+        ...(checkPerms("holidayList") ? [{ name: "Holiday List", icon: FiCalendar, link: "/holiday-lists" }] : []),
+        // ERPNext's Stock Entry Type (package P4)
+        ...(checkPerms("stockEntryType") ? [{ name: "Stock Entry Types", icon: FiCalendar, link: "/stock-entry-types" }] : []),
         ...(checkPerms("floorPerson")
           ? [{ name: "Employees", icon: LuUsers, link: "/floor-people" }]
+          : []),
+        // ERPNext's Vehicle and Driver (owner 2026-12-02): what a Delivery Trip goes with, kept by whoever dispatches
+        ...(checkPerms("dispatch")
+          ? [
+            { name: "Vehicle", icon: FaTruckLoading, link: "/vehicles" },
+            { name: "Driver", icon: LuUsers, link: "/drivers" },
+          ]
           : []),
         ...(checkPerms("category")
           ? [
@@ -301,7 +309,8 @@ function Navbar({ isOpen, onClose, isMobile = false }) {
           ]
           : []),
         // Owner 2026-11-21: what the order's Process Selection offers (laminations, coatings, bindings, pestings, emboss types)
-        ...(["lamination", "coating", "binding", "pesting", "emboss_type", "foil_type"].some((k) => checkPerms(k))
+        // The same rights as its route (routesRegistry /process-options)
+        ...(["lamination", "coating", "binding", "pesting", "emboss_type", "foil_type", "box_style", "nvz", "label_type", "prepress_check"].some((k) => checkPerms(k))
           ? [{ name: "Process Options", icon: FiSliders, link: "/process-options" }]
           : []),
       ],
@@ -337,6 +346,22 @@ function Navbar({ isOpen, onClose, isMobile = false }) {
               link: "/other-materials",
             },
           ]
+          : []),
+        // The item master's own masters (report 2026-12-01): paper quality and mill, the item group tree, HSN codes
+        ...(checkPerms("paper") ? [{ name: "Item Templates", icon: GiNewspaper, link: "/item-templates" }] : []),
+        ...(checkPerms("itemAttribute") ? [{ name: "Item Attributes", icon: FiSliders, link: "/item-attributes" }] : []),
+        ...(checkPerms("itemGroup") ? [{ name: "Item Groups", icon: FiLayers, link: "/item-groups" }] : []),
+        ...(checkPerms("hsn") ? [{ name: "GST HSN Codes", icon: FiFileText, link: "/hsn-codes" }] : []),
+        // GST as ERPNext's Item Tax Template, and the rates lines start from (Price List, Item Price)
+        ...(checkPerms("itemTaxTemplate") ? [{ name: "Item Tax Templates", icon: FiFileText, link: "/item-tax-templates" }] : []),
+        ...(checkPerms("priceList") ? [{ name: "Price Lists", icon: FiLayers, link: "/price-lists" }] : []),
+        ...(checkPerms("itemPrice") ? [{ name: "Item Prices", icon: FiBarChart2, link: "/item-prices" }] : []),
+        // The suppliers' and clients' payment terms with their credit days (ERPNext: Payment Terms Template)
+        ...(checkPerms("paymentTerm") ? [{ name: "Payment Term", icon: FiFileText, link: "/payment-terms" }] : []),
+        ...(checkPerms("paymentTermsTemplate") ? [{ name: "Payment Terms Template", icon: FiFileText, link: "/payment-terms-templates" }] : []),
+        // The units of measure every unit box offers (ERPNext: UOM; were a list in the code)
+        ...(checkPerms("unit")
+          ? [{ name: "Units", icon: FiSliders, link: "/units" }, { name: "Unit Conversions", icon: FiSliders, link: "/unit-conversions" }]
           : []),
         // Offset Die, Emboss Block and Foils Block are tabs of Master › Tools (owner 2026-11-19: one Tool master, plates too)
       ],
@@ -455,7 +480,8 @@ function Navbar({ isOpen, onClose, isMobile = false }) {
             },
           ]
           : []),
-        ...(checkPerms("salesOrderBookingReport") || checkPerms("artWorkReport") || checkPerms("foilsReport") || checkPerms("embossReport")
+        // The same report rights as its route (Admin.Routes /reports/cancelled-records)
+        ...(["salesOrderBookingReport", "artWorkReport", "jobSheetReport", "dieDrawingReport", "foilsReport", "embossReport", "printingPlateReport", "coatingPlateReport"].some((k) => checkPerms(k))
           ? [
             {
               name: "Cancelled Records",
@@ -569,15 +595,25 @@ function Navbar({ isOpen, onClose, isMobile = false }) {
           : []),
       ],
     },
-    {
-      name: "Shipping Label",
-      icon: BiPackage,
-      link: "/admin/shipping-label",
-    },
+    // Dispatch (owner 2026-12-02: one folder, in the order of the work; ERPNext's Stock › Delivery): the challan, its
+    // Packing Slips, the shipper labels. The rights their routes and the server check
     {
       name: "Dispatch",
       icon: FaTruckLoading,
-      link: "/admin/dispatch",
+      link: "/admin",
+      subComponents: [
+        ...(checkPerms("dispatch")
+          ? [
+            { name: "Dispatch", icon: FaTruckLoading, link: "/dispatch" },
+            { name: "Packing Slip", icon: BiPackage, link: "/dispatch/packing-slip" },
+            { name: "Delivery Trip", icon: FaTruckLoading, link: "/dispatch/delivery-trip" },
+            { name: "Shipment", icon: BiPackage, link: "/dispatch/shipment" },
+          ]
+          : []),
+        ...(checkPerms("shippingLabel")
+          ? [{ name: "Shipping Label", icon: BiPackage, link: "/shipping-label" }]
+          : []),
+      ],
     },
   ].filter((navItem) => !(navItem.subComponents && navItem.subComponents.length === 0)); // groups with no permitted page
   }, [isSuperAdmin, isAdminOrSuperAdmin, lowerPermissionSet, permissionSet]);

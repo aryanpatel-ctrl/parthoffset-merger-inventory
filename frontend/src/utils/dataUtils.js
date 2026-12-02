@@ -1,9 +1,9 @@
 import { coatingNeedsPlate } from "../shared/processOptionRules";
 /**
  * Data Utility Functions
- * Common data manipulation helpers for API responses and form data
+ * Common data manipulation helpers for API responses and form data (an answer's rows: api/rows.js rowsOf)
  *
- * Usage: import { extractData, normalizeId, extractOptions } from '../utils/dataUtils';
+ * Usage: import { normalizeId, extractOptions } from '../utils/dataUtils';
  */
 
 /**
@@ -22,73 +22,6 @@ export const normalizeId = (id) => {
     if (id.name) return String(id.name);
   }
   return id ? String(id) : null;
-};
-
-/**
- * Extract data array from API response
- * Handles various response formats: { data: { data: [...] } }, { data: [...] }, [...]
- * @param {object} response - API response object
- * @returns {array} Extracted data array
- */
-export const extractData = (response) => {
-  if (!response) return [];
-
-  // Direct array
-  if (Array.isArray(response)) return response;
-
-  // response.data.data.data (paginated)
-  if (response.data?.data?.data && Array.isArray(response.data.data.data)) {
-    return response.data.data.data;
-  }
-
-  // response.data.data (non-paginated)
-  if (response.data?.data && Array.isArray(response.data.data)) {
-    return response.data.data;
-  }
-
-  // response.data (direct)
-  if (response.data && Array.isArray(response.data)) {
-    return response.data;
-  }
-
-  return [];
-};
-
-/**
- * Extract pagination info from API response
- * @param {object} response - API response object
- * @returns {object} Pagination info { page, limit, total, totalPages }
- */
-export const extractPagination = (response) => {
-  const defaultPagination = { page: 1, limit: 10, total: 0, totalPages: 1 };
-
-  if (!response?.data?.data?.pagination) return defaultPagination;
-
-  return {
-    ...defaultPagination,
-    ...response.data.data.pagination,
-  };
-};
-
-/**
- * Extract single item from API response
- * @param {object} response - API response object
- * @returns {object|null} Extracted item or null
- */
-export const extractItem = (response) => {
-  if (!response) return null;
-
-  // response.data.data (single item)
-  if (response.data?.data && !Array.isArray(response.data.data)) {
-    return response.data.data;
-  }
-
-  // response.data (direct)
-  if (response.data && !Array.isArray(response.data)) {
-    return response.data;
-  }
-
-  return null;
 };
 
 /**
@@ -305,9 +238,6 @@ export const getCoatingPlateSobIdDisplay = (jobSheet, coatings = []) => {
 
 export default {
   normalizeId,
-  extractData,
-  extractPagination,
-  extractItem,
   extractOptions,
   extractInkOptions,
   findById,

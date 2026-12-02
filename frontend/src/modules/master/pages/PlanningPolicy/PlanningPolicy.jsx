@@ -8,7 +8,7 @@ import FormLayout from "../../../../Admin/layouts/FormLayout";
 import SectionLayout from "../../../../Admin/layouts/SectionLayout";
 import { CustomButton, CustomFormLabel, CustomSelect } from "../../../../shared/components/forms";
 import apiClient from "../../../../api/client";
-import downloadFile from "../../../../utils/downloadFile";
+import { saveFile } from "../../../../shared/doc/saveFile";
 import { useCustomToast } from "../../../../hooks/useCustomToast";
 import { usePermission } from "../../../../hooks/usePermission";
 import { useRemoteSearch, mergeById } from "../../../../hooks/useRemoteSearch";
@@ -16,15 +16,10 @@ import useInventoryEnums from "../../../inventory/hooks/useInventoryEnums";
 import { companyTimeZone } from "../../../../utils/companyTime";
 
 const PATH = "/inventory/planning-policies";
-const BUYING_TYPES = [["job_specific", "Job-specific"], ["common_stock", "Common stock"], ["replenishment", "Replenishment"]];
-const buyingLabel = (v) => BUYING_TYPES.find(([k]) => k === v)?.[1] || "";
 const STATES = { in_force: ["In force", "green"], waiting: ["Starts later", "blue"], ended: ["Ended", "gray"], removed: ["Removed", "red"] };
-const LOT_SIZINGS = [["fixed_quantity", "Fixed quantity"], ["lot_for_lot", "Lot for lot (only the gap)"], ["min_max", "Min-Max (fill to the Max)"]];
-const lotLabel = (v) => LOT_SIZINGS.find(([k]) => k === v)?.[1].split(" (")[0] || "";
-const REVIEWS = [["continuous", "Continuous"], ["periodic", "Periodic"]];
 /** The figures only an item can have: on a whole type one number would fit no item */
 const ITEM_ONLY = ["reorderPoint", "reorderQty", "maxStock"];
-const FIGURES = [["reorderPoint", "Reorder point (Min)"], ["reorderQty", "Reorder quantity"], ["maxStock", "Max"], ["safetyStock", "Safety stock"], ["leadTimeDays", "Lead time (days)"], ["moq", "Minimum order quantity"], ["packMultiple", "Pack multiple"]];
+const FIGURES = [["reorderPoint", "Reorder point (Min)"], ["reorderQty", "Reorder quantity"], ["maxStock", "Max"], ["safetyStock", "Safety stock"], ["leadTimeDays", "Lead time (days)"], ["bufferDays", "Buffer Time (days)"], ["moq", "Minimum order quantity"], ["packMultiple", "Pack multiple"]];
 const today = () => new Date().toLocaleDateString("en-CA", { timeZone: companyTimeZone() });
 const shown = (v) => (v === null || v === undefined ? "" : String(v));
 const blank = () => ({ scope: "item", itemType: "ink", itemId: "", itemName: "", plantId: "", buyingType: "", lotSizing: "", reviewMethod: "", reviewDays: "", preferredSupplierId: "", autoRequisition: false, effectiveFrom: today(), effectiveTo: "", ...Object.fromEntries(FIGURES.map(([k]) => [k, ""])) });
@@ -45,6 +40,12 @@ export default function PlanningPolicy() {
   const { options: itemTypeEnums, labelOf: labelOfEnum } = useInventoryEnums();
   const itemTypeOptions = itemTypeEnums("itemTypes");
   const labelOfItemType = (t) => labelOfEnum("itemTypes", t) || t;
+  // Buying type, lot sizing and review method: the server's lists too
+  const buyingTypes = itemTypeEnums("buyingTypes");
+  const lotSizings = itemTypeEnums("lotSizings");
+  const reviewMethods = itemTypeEnums("reviewMethods");
+  const buyingLabel = (v) => buyingTypes.find((o) => o.value === v)?.label || "";
+  const lotLabel = (v) => lotSizings.find((o) => o.value === v)?.label.split(" (")[0] || "";
   const { showSuccess, showError } = useCustomToast();
   const { hasPermission } = usePermission();
   const mayChange = hasPermission("inventoryStock_update");
@@ -91,7 +92,7 @@ export default function PlanningPolicy() {
   };
   const download = async () => {
     try {
-      await downloadFile(`${PATH}/export`, "PlanningPolicies.xlsx");
+      await saveFile(`${PATH}/export`, "PlanningPolicies.xlsx");
     } catch (err) {
       showError("Error", err.response?.data?.message || err.message || "Could not download the file");
     }
@@ -228,19 +229,19 @@ export default function PlanningPolicy() {
                   <FormControl>
                     <CustomFormLabel>Buying type</CustomFormLabel>
                     <CustomSelect placeholder="Not set" value={form.buyingType} onChange={(e) => set("buyingType", e.target.value)}>
-                      {BUYING_TYPES.map(([k, label]) => <option key={k} value={k}>{label}</option>)}
+                      {buyingTypes.map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}
                     </CustomSelect>
                   </FormControl>
                   <FormControl data-testid="lot-sizing">
                     <CustomFormLabel>Lot sizing</CustomFormLabel>
                     <CustomSelect placeholder="Not set" value={form.lotSizing} onChange={(e) => set("lotSizing", e.target.value)}>
-                      {LOT_SIZINGS.map(([k, label]) => <option key={k} value={k}>{label}</option>)}
+                      {lotSizings.map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}
                     </CustomSelect>
                   </FormControl>
                   <FormControl data-testid="review-method">
                     <CustomFormLabel>Review method</CustomFormLabel>
                     <CustomSelect placeholder="Not set" value={form.reviewMethod} onChange={(e) => setForm((f) => ({ ...f, reviewMethod: e.target.value, reviewDays: e.target.value === "periodic" ? f.reviewDays : "" }))}>
-                      {REVIEWS.map(([k, label]) => <option key={k} value={k}>{label}</option>)}
+                      {reviewMethods.map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}
                     </CustomSelect>
                   </FormControl>
                   {form.reviewMethod === "periodic" && (

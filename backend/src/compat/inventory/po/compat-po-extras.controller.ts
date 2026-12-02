@@ -88,7 +88,7 @@ export class CompatSupplierTermsController {
   async itemOptions(@Auth() who: Principal, @Query('itemType') itemType?: string) {
     return oldOk('Items', await read(this.db, who, async (ctx) => {
       const rows = await ctx.tx.select({ id: items.id, name: items.name, itemType: items.itemType, stockUom: items.stockUom }).from(items)
-        .where(and(eq(items.status, 1), itemType ? eq(items.itemType, itemType) : undefined)).orderBy(asc(items.name)).limit(2000);
+        .where(and(eq(items.status, 1), eq(items.hasVariants, false), itemType ? eq(items.itemType, itemType) : undefined)).orderBy(asc(items.name)).limit(2000);
       const uoms = rows.length ? await ctx.tx.select({ itemId: itemUoms.itemId, uom: itemUoms.uom }).from(itemUoms).where(inArray(itemUoms.itemId, rows.map((r) => r.id))) : [];
       return rows.map((r) => ({ _id: L(r.id), name: r.name, itemType: r.itemType, units: [...new Set([r.stockUom, ...uoms.filter((u) => u.itemId === r.id).map((u) => u.uom)])] }));
     }));
@@ -154,7 +154,8 @@ export class CompatSupplierTermsController {
 const FILE_DOCS = { mr: materialRequisitions, rfq: rfqs, po: purchaseOrders, cpo: customerPos } as const;
 const READ = "the document type's read right for its company and plant (DocumentType.readRights)";
 const WRITE = "the document type's file right for its company and plant (DOC_RIGHTS: write, or own on your own document)";
-const READ_LIMIT = { limits: { fileSize: 100 * 1024 * 1024 + 1, files: 1 } };
+// One file, read to FILE_MAX_MB at most (the app's upload limit, uploadOptions)
+const READ_LIMIT = { limits: { files: 1 } };
 
 type FileView = Awaited<ReturnType<FilesService['list']>>[number];
 /** A file as the current app's attachment ({ _id, fileName, mimeType, size, uploadedBy: { name }, uploadedAt }) */

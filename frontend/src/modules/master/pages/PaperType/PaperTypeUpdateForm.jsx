@@ -11,29 +11,8 @@ import { useFormState } from "../../../../hooks/useFormState";
 import { useFormData } from "../../../../hooks/useFormData";
 import { useFormSubmit } from "../../../../hooks/useFormSubmit";
 import { useFormValidation } from "../../../../hooks/useFormValidation";
+import useNextMasterCode from "../../../../hooks/useNextMasterCode";
 import { required, maxLength, noEmoji } from "../../../../utils/validationRules";
-
-/**
- * Helper function to calculate Paper Type Code abbreviation for live preview
- * e.g., Art Paper -> PARPT-AP, Maplitho -> PARPT-MA, FBB -> PARPT-FB
- */
-export const getPaperTypeCodePreview = (name) => {
-  if (!name) return "";
-  let cleanName = String(name).trim();
-  cleanName = cleanName.replace(/^PARPT[\s-]+/i, "").trim();
-
-  let code = "";
-  const words = cleanName.split(/[\s-]+/).filter(Boolean);
-  if (words.length >= 2) {
-    code = (words[0][0] + words[1][0]).toUpperCase();
-  } else if (words.length === 1 && words[0].length >= 2) {
-    code = words[0].substring(0, 2).toUpperCase();
-  } else {
-    code = cleanName.substring(0, 2).toUpperCase();
-  }
-
-  return code ? `PARPT-${code}` : "";
-};
 
 export default function PaperTypeUpdateForm({ id: propId, isReadOnly = false, onClose }) {
   const {
@@ -52,6 +31,9 @@ export default function PaperTypeUpdateForm({ id: propId, isReadOnly = false, on
     status: "1",
   });
   const [initialPaperType, setInitialPaperType] = useState(null);
+  // The name's code as the server makes it (its prefix is a setting): for a new paper type or a renamed one
+  const renamed = !id || !initialPaperType || initialPaperType.name !== paperType.name;
+  const nextCode = useNextMasterCode(paperTypeService.getNextCode, paperType.name, { enabled: renamed && !isReadOnly });
 
   // Use centralized form data loading hook
   useFormData({
@@ -114,7 +96,7 @@ export default function PaperTypeUpdateForm({ id: propId, isReadOnly = false, on
   const handleSubmit = () => submit(paperType);
 
   // The code shown: a saved paper type's own (until its name is changed); a new one's as the name will make it
-  const liveCode = id && initialPaperType && initialPaperType.name === paperType.name ? paperType.code : getPaperTypeCodePreview(paperType.name);
+  const liveCode = renamed ? nextCode.code : paperType.code;
 
   return (
     <>

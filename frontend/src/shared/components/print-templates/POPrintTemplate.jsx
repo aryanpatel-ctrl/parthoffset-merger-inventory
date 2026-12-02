@@ -12,18 +12,17 @@ import {
 } from "@chakra-ui/react";
 import BasePrintTemplate from "./BasePrintTemplate";
 import { mergedForSupplier } from "./poLines";
-import { PAYMENT_TERMS as PAYMENT_TERM_OPTIONS } from "../../../config/inventoryConstants";
 import { formatDateForDisplay } from "../../../utils/dateHelpers";
+import useInventoryEnums from "../../../modules/inventory/hooks/useInventoryEnums";
 
 /**
  * Purchase Order Print Template
  *
  * @param {Object} data - Purchase Order data
  */
-// Payment term codes saved by the forms, shown in words (the one list in config/inventoryConstants.js)
-const PAYMENT_TERMS = Object.fromEntries(PAYMENT_TERM_OPTIONS.map((o) => [o.value, o.label]));
-
 const POPrintTemplate = ({ data }) => {
+  // Payment term codes in the server's words (GET /inventory/settings/enums), as the PO form shows them
+  const { labelOf } = useInventoryEnums();
   const lines = mergedForSupplier(data?.items);
   const formatCurrency = (value) => {
     if (!value && value !== 0) return "-";
@@ -88,7 +87,7 @@ const POPrintTemplate = ({ data }) => {
           <Text as="span" fontWeight="semibold">
             Payment Terms:
           </Text>{" "}
-          {PAYMENT_TERMS[data?.paymentTerms] || data?.paymentTerms || "-"}
+          {labelOf("paymentTerms", data?.paymentTerms) || "-"}
         </Text>
       </HStack>
 

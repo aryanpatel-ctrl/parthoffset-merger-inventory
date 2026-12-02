@@ -30,8 +30,9 @@ import TableComponent from "../../../Admin/components/TableComponent";
 import apiClient from "../../../api/client";
 import { usePermission } from "../../../hooks/usePermission";
 import { ReasonDialog } from "../../../shared/doc";
-import { useDocAction } from "../../../shared/doc/useFlowDoc";
+import { messageOf, useDocAction } from "../../../shared/doc/useFlowDoc";
 import FieldsDialog from "../../manufacturing/components/FieldsDialog";
+import ErpDialog from "../../../shared/erp/ErpDialog";
 import Pagination from "../../../Admin/components/Pagination";
 import { dispatchService, clientService, salesOrderBookingService } from "../../../api/services";
 import { computeClientSimilarity } from "../utils/pdfChallanParser";
@@ -39,7 +40,7 @@ import { computeClientSimilarity } from "../utils/pdfChallanParser";
 export const isFromSept1OrLater = () => true;
 
 // Expanded Sub-table for Multi-Batch Products (Job Sheet Pattern)
-const DispatchExpandedBatchTable = ({ row, onCancel, onReturn }) => {
+const DispatchExpandedBatchTable = ({ row, onCancel, onReturn, onReturns, onPack, onShip }) => {
   const batches = Array.isArray(row?.lines) ? row.lines : Array.isArray(row?.batches) ? row.batches : [];
 
   if (batches.length === 0) {
@@ -72,7 +73,7 @@ const DispatchExpandedBatchTable = ({ row, onCancel, onReturn }) => {
             <Th color="gray.700" fontSize="10px" textTransform="uppercase" fontStyle="italic" fontWeight="bold" py={1} px={2} whiteSpace="nowrap">Dispatched</Th>
             <Th color="gray.700" fontSize="10px" textTransform="uppercase" fontStyle="italic" fontWeight="bold" py={1} px={2} whiteSpace="nowrap">Balance</Th>
             <Th color="gray.700" fontSize="10px" textTransform="uppercase" fontStyle="italic" fontWeight="bold" py={1} px={2} whiteSpace="nowrap">Status</Th>
-            {(onCancel || onReturn) && <Th py={1} px={2} />}
+            {(onCancel || onReturn || onReturns || onPack) && <Th py={1} px={2} />}
           </Tr>
         </Thead>
         <Tbody>
@@ -138,9 +139,12 @@ const DispatchExpandedBatchTable = ({ row, onCancel, onReturn }) => {
                 >
                   {b.status || "Open"}
                 </Td>
-                {(onCancel || onReturn) && (
+                {(onCancel || onReturn || onReturns || onPack) && (
                   <Td py={1} px={2} whiteSpace="nowrap">
+                    {b.dispatchId && onPack && <Text as="button" type="button" fontSize="11px" color="blue.600" textDecoration="underline" mr={3} onClick={() => onPack(b)} data-testid={`dispatch-pack-${b.challanNo}`}>Packing Slip…</Text>}
+                    {b.dispatchId && onShip && <Text as="button" type="button" fontSize="11px" color="blue.600" textDecoration="underline" mr={3} onClick={() => onShip(b)} data-testid={`dispatch-ship-${b.challanNo}`}>Shipment…</Text>}
                     {b.dispatchId && onReturn && <Text as="button" type="button" fontSize="11px" color="blue.600" textDecoration="underline" mr={3} onClick={() => onReturn(b)} data-testid={`dispatch-return-${b.challanNo}`}>Return…</Text>}
+                    {b.dispatchId && onReturns && <Text as="button" type="button" fontSize="11px" color="blue.600" textDecoration="underline" mr={3} onClick={() => onReturns(b)} data-testid={`dispatch-returns-${b.challanNo}`}>Returns…</Text>}
                     {b.dispatchId && onCancel && <Text as="button" type="button" fontSize="11px" color="red.600" textDecoration="underline" onClick={() => onCancel(b)} data-testid={`dispatch-cancel-${b.challanNo}`}>Cancel…</Text>}
                   </Td>
                 )}
@@ -170,6 +174,37 @@ export default function DispatchListing() {
       setReturning({ ...b, info: res.data });
     } catch (err) {
       await act(() => Promise.reject(err), "", "Can't open the return");
+    }
+  };
+  // A Packing Slip of a challan (ERPNext: Delivery Note › Create › Packing Slip, owner 2026-12-02): a draft of every line
+  // not packed yet, opened to fill in; every line packed: its slips' list
+  const mayPack = hasPermission("dispatch_create");
+  const openPacking = async (b) => {
+    try {
+      const res = await apiClient.post(`/packing-slip/from-dispatch/${b.dispatchId}`, {});
+      const made = res.data;
+      navigate(`/admin/dispatch/packing-slip/edit/${made?._id ?? made?.id}`);
+    } catch (err) {
+      const why = messageOf(err, "");
+      if (/packed already/.test(why)) navigate("/admin/dispatch/packing-slip", { state: { search: b.challanNo } });
+      else await act(() => Promise.reject(err), "", "Can't make the Packing Slip");
+    }
+  };
+  // A Shipment of a challan (ERPNext: Delivery Note › Create › Shipment, owner 2026-12-02): a new one filled from it (the
+  // plant to the customer's ship-to address), not saved until its parcels and value are in
+  const openShipment = async (b) => {
+    const filled = await act(() => apiClient.get(`/shipment/prefill/${b.dispatchId}`), null, "Can't make the Shipment");
+    if (filled?.data) navigate("/admin/dispatch/shipment/new", { state: { prefill: filled.data } });
+  };
+  // A challan's returns, each cancelled with a reason (a return entered on the wrong challan blocks its dispatch's cancel)
+  const [returnsOf, setReturnsOf] = useState(null);
+  const [cancellingReturn, setCancellingReturn] = useState(null);
+  const openReturns = async (b) => {
+    try {
+      const res = await apiClient.get(`/dispatch/${b.dispatchId}/returns`);
+      setReturnsOf({ ...b, returns: res.data?.returns || [] });
+    } catch (err) {
+      await act(() => Promise.reject(err), "", "Can't open the returns");
     }
   };
 
@@ -981,7 +1016,7 @@ export default function DispatchListing() {
                 (Array.isArray(row.lines) && row.lines.length > 1) ||
                 (Array.isArray(row.batches) && row.batches.length > 1)
               }
-              renderExpandedRow={(row) => <DispatchExpandedBatchTable row={row} onCancel={mayCancel ? setCancelling : null} onReturn={mayReturn ? openReturn : null} />}
+              renderExpandedRow={(row) => <DispatchExpandedBatchTable row={row} onCancel={mayCancel ? setCancelling : null} onReturn={mayReturn ? openReturn : null} onReturns={openReturns} onPack={mayPack ? openPacking : null} onShip={mayPack ? openShipment : null} />}
             />
           )}
         </Box>
@@ -1012,16 +1047,50 @@ export default function DispatchListing() {
           }}
           onSave={async (v) => {
             const lines = returning.info.lines.filter((l) => Number(v[`q_${l.lineId}`]) > 0).map((l) => ({ lineId: l.lineId, quantity: Number(v[`q_${l.lineId}`]) }));
-            if (await act(() => apiClient.post(`/dispatch/${returning.dispatchId}/returns`, { reasonCode: v.reasonCode, note: v.note, lines }), "Return recorded", "Not recorded")) {
+            if (await act(() => apiClient.post(`/dispatch/${returning.dispatchId}/returns`, { reasonCode: v.reasonCode, note: v.note, lines }), { title: "Return recorded", message: `${lines.reduce((t, l) => t + l.quantity, 0)} pieces back on challan ${returning.challanNo}, in quarantine` }, "Not recorded")) {
               setReturning(null);
               fetchDispatches(true);
             }
           }} />
       )}
+      {returnsOf && (
+        <ErpDialog isOpen onClose={() => setReturnsOf(null)} title={`Returns on challan ${returnsOf.challanNo}`} testId="customer-returns" showSave={false} cancelLabel="Close"
+          prompt="Pieces the customer sent back against this challan. A posted return is cancelled with a reason while its pieces are still in quarantine.">
+          {returnsOf.returns.length === 0 ? (
+            <Text fontSize="sm" color="gray.600">No returns on this challan.</Text>
+          ) : (
+            <Table size="sm" variant="simple">
+              <Thead><Tr><Th>Return</Th><Th>Date</Th><Th>Reason</Th><Th isNumeric>Pieces</Th><Th>Status</Th><Th /></Tr></Thead>
+              <Tbody>
+                {returnsOf.returns.map((r) => (
+                  <Tr key={r._id ?? r.id}>
+                    <Td fontSize="12px" fontWeight="600">{r.number}</Td>
+                    <Td fontSize="12px">{r.returnDate}</Td>
+                    <Td fontSize="12px">{r.reason}{r.note ? `: ${r.note}` : ""}</Td>
+                    <Td fontSize="12px" isNumeric>{r.quantity}</Td>
+                    <Td fontSize="12px"><Badge colorScheme={r.status === "cancelled" ? "gray" : "green"}>{r.status === "cancelled" ? "Cancelled" : "Posted"}</Badge></Td>
+                    <Td>{mayReturn && r.status !== "cancelled" && <Text as="button" type="button" fontSize="11px" color="red.600" textDecoration="underline" onClick={() => setCancellingReturn(r)} data-testid={`return-cancel-${r.number}`}>Cancel return…</Text>}</Td>
+                  </Tr>
+                ))}
+              </Tbody>
+            </Table>
+          )}
+        </ErpDialog>
+      )}
+      <ReasonDialog isOpen={!!cancellingReturn} title={`Cancel ${cancellingReturn?.number}?`} prompt="Its pieces leave quarantine again, and its order counts them as dispatched."
+        placeholder="Why (e.g. entered on the wrong challan)" confirmLabel="Cancel return" colorScheme="red" closeLabel="Keep it" busy={cancelBusy}
+        onConfirm={async (reason) => {
+          const r = cancellingReturn;
+          await act(() => apiClient.post(`/dispatch/returns/${r._id ?? r.id}/cancel`, { reason }), { title: "Return cancelled", message: `${r.number} is cancelled: its pieces left quarantine again` }, "Return not cancelled", { rethrow: true });
+          setCancellingReturn(null);
+          await openReturns(returnsOf);
+          fetchDispatches(true);
+        }}
+        onClose={() => setCancellingReturn(null)} />
       <ReasonDialog isOpen={!!cancelling} title={`Cancel challan ${cancelling?.challanNo}?`} prompt="Its pieces go back into the finished goods store, and its order is open for dispatch again."
         placeholder="Why (e.g. the vehicle did not leave)" confirmLabel="Cancel dispatch" colorScheme="red" closeLabel="Keep it" busy={cancelBusy}
         onConfirm={async (reason) => {
-          await act(() => apiClient.post(`/dispatch/${cancelling.dispatchId}/cancel`, { reason }), `Challan ${cancelling.challanNo} cancelled`, "Not cancelled", { rethrow: true });
+          await act(() => apiClient.post(`/dispatch/${cancelling.dispatchId}/cancel`, { reason }), { title: "Dispatch cancelled", message: `Challan ${cancelling.challanNo} is cancelled: its pieces are back in finished goods` }, "Not cancelled", { rethrow: true });
           setCancelling(null);
           fetchDispatches(true);
         }}

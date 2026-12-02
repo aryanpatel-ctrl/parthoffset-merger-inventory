@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { Link as RouterLink, useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { Helmet } from "react-helmet";
-import { Box, FormControl, FormLabel, Grid, Input, Link, Select, Text, Textarea } from "@chakra-ui/react";
+import { Box, Flex, FormControl, FormLabel, Grid, Input, Link, Select, Text, Textarea } from "@chakra-ui/react";
 import apiClient from "../../../api/client";
 import { usePermission } from "../../../hooks/usePermission";
 import { useCustomToast } from "../../../hooks/useCustomToast";
@@ -12,7 +12,7 @@ import { useDocAction, useFlowDoc } from "../../../shared/doc/useFlowDoc";
 import { formatDate, formatNumber } from "../../../shared/doc/format.js";
 import DocTimeline from "../../../shared/doc/DocTimeline";
 import LoadProblem from "../../../shared/doc/LoadProblem";
-import { ErpCard, ErpFields, ErpHeadline, ErpPageHead, ErpSection, IndicatorPill } from "../../../shared/erp";
+import { ErpCard, ErpFields, ErpHeadline, ErpPageHead, ErpSection, ErpSidebar, IndicatorPill } from "../../../shared/erp";
 import { useDocTrail } from "../../order/components/DocTrail";
 import { DocSteps, useEditing } from "../components/JobSheetParts";
 
@@ -160,7 +160,8 @@ export default function DowntimeEntryDoc() {
         menus={statusMenu.length ? [{ label: "Status", items: statusMenu }] : []}
         busy={busy}
       />
-      <Box px={{ base: 3, md: 5 }} py={4} maxW="1200px">
+      <Flex px={{ base: 3, md: 5 }} py={4} gap={5} direction={{ base: "column", lg: "row" }} align="flex-start">
+      <Box flex="1" minW={0} maxW="1200px">
         {!isNew && (
           <ErpCard mb={4} p={{ base: 3, md: 5 }}>
             <DocSteps steps={steps} current={status === "running" ? 1 : 2} info={stepInfo} testId="dte-steps" stopped={cancelled} />
@@ -237,6 +238,14 @@ export default function DowntimeEntryDoc() {
         </ErpCard>
         {!isNew && <ErpCard mt={4}><DocTimeline docId={id} testId="dte-activity" /></ErpCard>}
       </Box>
+        {/* What it is linked to, on the right (the ERPNext look): its operation card and its work order */}
+        {!isNew && (
+          <ErpSidebar side="right" testId="dte-connections" groups={[
+            { label: "Operation Card", empty: "None named", items: doc.opcId ? [{ key: idOf(doc.opcId), label: doc.opcNumber, to: `/admin/manufacturing/operation-cards/${idOf(doc.opcId)}` }] : [] },
+            { label: "Work Order", items: doc.jobId ? [{ key: idOf(doc.jobId), label: doc.jobNumber, to: `/admin/manufacturing/jobs/${idOf(doc.jobId)}` }] : [] },
+          ]} />
+        )}
+      </Flex>
       {!isNew && (
         <ReasonDialog isOpen={cancelling} title={`Cancel ${doc.number}?`} prompt="It counts in no downtime. Its history is kept."
           placeholder="Why (e.g. entered on the wrong machine)" confirmLabel="Cancel entry" colorScheme="red" closeLabel="Keep it" onConfirm={cancel} onClose={() => setCancelling(false)} />

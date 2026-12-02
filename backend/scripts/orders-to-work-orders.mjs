@@ -7,7 +7,7 @@
  *
  *   node scripts/orders-to-work-orders.mjs [count=2]      (built code: npm run build first; the dev API on 4604 is not touched)
  *
- * Runs on parthoffset_dev as claude.test; each step in the platform's change log as any user's would be. Stock the jobs
+ * Runs on parthoffset_dev as aryan.patel; each step in the platform's change log as any user's would be. Stock the jobs
  * need and do not find is added as opening stock (said in the output).
  */
 import { createRequire } from 'node:module';
@@ -46,7 +46,7 @@ const svc = {
 const { Pool } = P('node_modules/pg/lib/index.js');
 const owner = new Pool({ connectionString: 'postgres://localhost:5432/parthoffset_dev' });
 const q = async (t, p = []) => (await owner.query(t, p)).rows;
-const [{ tenant_id: tenantId, id: userId }] = await q(`select tenant_id, id from users where user_name = 'claude.test'`);
+const [{ tenant_id: tenantId, id: userId }] = await q(`select tenant_id, id from users where user_name = 'aryan.patel'`);
 const inT = (work) => db.inContext({ tenantId, userId }, work);
 const say = (ok, what, detail = '') => console.log(`${ok ? '✓' : '✗'} ${what}${detail ? `: ${detail}` : ''}`);
 

@@ -169,7 +169,7 @@ describe('paper bought by the Kg', () => {
 describe('an ink is bought in whole packs (SAP: the rounding value; owner 2026-11-04)', () => {
   /** An approved MR for this much of an ink packed so, sent for RFQ */
   const inkMr = async (quantity: number, attributes: Record<string, string>) => {
-    const ink = await s.inT((ctx) => app.get(ItemsService).create(ctx, { itemType: 'ink', stockSection: 'store', name: `P ${quantity} ${Object.values(attributes).join()} C`, hsnCode: '3215', gstRate: 18, attributes }));
+    const ink = await s.inT((ctx) => app.get(ItemsService).create(ctx, { itemType: 'ink', stockSection: 'store', name: `P ${quantity} ${Object.values(attributes).join()} C ${randomUUID().slice(0, 6)}`, hsnCode: '3215', gstRate: 18, attributes }));
     const mrs = app.get(MrService);
     const jobId = await s.inT(async (ctx) => { const id = randomUUID(); await app.get(DocumentService).register(ctx, { id, docType: 'TJOB', companyId: s.t.companyId, plantId: s.t.ahd }); return id; });
     const mr = await s.inT((ctx) => mrs.create(ctx, { mrType: 'job', plantId: s.t.ahd, jobDocId: jobId, lines: [{ itemId: ink.id, quantity, uom: 'Kg' }] }), 'ravi');

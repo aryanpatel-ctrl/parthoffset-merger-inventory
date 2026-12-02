@@ -52,7 +52,7 @@ import {
   VStack,
   HStack,
 } from "@chakra-ui/react";
-import CustomVendorModel from "../../../shared/components/modals/CustomVendorModel";
+import VendorFormModal from "../../master/pages/Vendor/VendorFormModal";
 import { ChevronDownIcon, AttachmentIcon, DownloadIcon, WarningIcon } from "@chakra-ui/icons";
 import FormLayout from "../../../Admin/layouts/FormLayout";
 import SectionLayout from "../../../Admin/layouts/SectionLayout";
@@ -65,26 +65,16 @@ import CustomSelect from "../../../shared/components/forms/CustomSelect";
 import CustomButton from "../../../shared/components/forms/CustomButton";
 import AutoResizeTextarea from "../../../components/common/AutoResizeTextarea";
 import CustomDateTimePicker from "../../../shared/components/forms/CustomDateTimePicker";
-import StatusSelect from "../../../Admin/components/StatusSelect";
 import CustomMultiSelect from "../../../shared/components/forms/CustomMultiSelect";
 import { useUser } from "../../../Admin/context/UserContext";
+import { PUBLIC_API_BASE_URL } from "../../../config/constants";
+
+// The server's address without /admin, on the host the app was opened on (a LAN address too)
+const FILE_BASE = PUBLIC_API_BASE_URL.replace(/\/$/, "");
 
 const getDirectDownloadLink = (url, docId = null, modelName = "DieDrawing", responseIndex = 0) => {
   if (!url && docId) {
-    const getCleanBaseUrl = () => {
-      const defaultUrl = import.meta.env.VITE_SERVER_URL || "http://localhost:4004";
-      try {
-        const urlObj = new URL(defaultUrl);
-        if ((urlObj.hostname === 'localhost' || urlObj.hostname === '127.0.0.1') && typeof window !== 'undefined' && window.location.hostname !== 'localhost') {
-          urlObj.hostname = window.location.hostname;
-          return urlObj.toString().replace(/\/(admin|api\/public)\/?$/i, '').replace(/\/$/, "");
-        }
-        return defaultUrl.replace(/\/(admin|api\/public)\/?$/i, '').replace(/\/$/, "");
-      } catch (e) {
-        return defaultUrl.replace(/\/(admin|api\/public)\/?$/i, '').replace(/\/$/, "");
-      }
-    };
-    return `${getCleanBaseUrl()}/api/public/download-vendor-attachment/${modelName}/${docId}/${responseIndex}`;
+    return `${FILE_BASE}/api/public/download-vendor-attachment/${modelName}/${docId}/${responseIndex}`;
   }
   if (!url || typeof url !== 'string') return "";
   const trimmed = url.trim();
@@ -95,48 +85,34 @@ const getDirectDownloadLink = (url, docId = null, modelName = "DieDrawing", resp
     return `https://drive.google.com/uc?export=download&id=${match[1]}`;
   }
 
-  const getCleanBaseUrl = () => {
-    const defaultUrl = import.meta.env.VITE_SERVER_URL || "http://localhost:4004";
-    try {
-      const urlObj = new URL(defaultUrl);
-      if ((urlObj.hostname === 'localhost' || urlObj.hostname === '127.0.0.1') && typeof window !== 'undefined' && window.location.hostname !== 'localhost') {
-        urlObj.hostname = window.location.hostname;
-        return urlObj.toString().replace(/\/(admin|api\/public)\/?$/i, '').replace(/\/$/, "");
-      }
-      return defaultUrl.replace(/\/(admin|api\/public)\/?$/i, '').replace(/\/$/, "");
-    } catch (e) {
-      return defaultUrl.replace(/\/(admin|api\/public)\/?$/i, '').replace(/\/$/, "");
-    }
-  };
-
   if (trimmed.includes('/api/public/download-vendor-attachment/')) {
     const idx = trimmed.indexOf('/api/public/download-vendor-attachment/');
     const relativePath = trimmed.substring(idx);
-    return `${getCleanBaseUrl()}${relativePath}`;
+    return `${FILE_BASE}${relativePath}`;
   }
 
   if (trimmed.includes('/uploads/')) {
     const idx = trimmed.indexOf('/uploads/');
     const relativePath = trimmed.substring(idx);
-    return `${getCleanBaseUrl()}${relativePath}`;
+    return `${FILE_BASE}${relativePath}`;
   }
 
   if (trimmed.startsWith('/api/public/')) {
-    return `${getCleanBaseUrl()}${trimmed}`;
+    return `${FILE_BASE}${trimmed}`;
   }
 
   if (trimmed.startsWith('http://') || trimmed.startsWith('https://')) {
     try {
       const parsedUrl = new URL(trimmed);
       if ((parsedUrl.hostname === 'localhost' || parsedUrl.hostname === '127.0.0.1') && typeof window !== 'undefined' && window.location.hostname !== 'localhost') {
-        return `${getCleanBaseUrl()}${parsedUrl.pathname}${parsedUrl.search}`;
+        return `${FILE_BASE}${parsedUrl.pathname}${parsedUrl.search}`;
       }
     } catch (e) {}
     return trimmed;
   }
 
   if (docId) {
-    return `${getCleanBaseUrl()}/api/public/download-vendor-attachment/${modelName}/${docId}/${responseIndex}`;
+    return `${FILE_BASE}/api/public/download-vendor-attachment/${modelName}/${docId}/${responseIndex}`;
   }
 
   return "";
@@ -224,9 +200,9 @@ export default function DieDrawingForm({ id: propId, isReadOnly = false, initial
   // Add New Vendor modal
   const vendorModal = useDisclosure();
 
+  // The vendor popup (the Master > Vendor form) says it was created: the list is reloaded to show it
   const handleNewVendorSuccess = () => {
     refetchDropdowns();
-    showSuccess("Success", "Vendor created successfully");
   };
 
   // Owner 2026-11-21: designers as the server marks them; a designer without designer_chooseAny chooses only themselves
@@ -1227,12 +1203,6 @@ export default function DieDrawingForm({ id: propId, isReadOnly = false, initial
             />
           </FormControl>
 
-          <StatusSelect
-            formData={dieDrawing}
-            setFormData={setDieDrawing}
-            errors={errors}
-            isReadOnly={isReadOnly}
-          />
 
           {id && (
             <FormControl>
@@ -2124,7 +2094,7 @@ export default function DieDrawingForm({ id: propId, isReadOnly = false, initial
         </ButtonsLayout>
       </FormLayout>
 
-      <CustomVendorModel
+      <VendorFormModal
         isOpen={vendorModal.isOpen}
         onClose={vendorModal.onClose}
         onSuccess={handleNewVendorSuccess}

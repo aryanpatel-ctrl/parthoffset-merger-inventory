@@ -8,7 +8,6 @@ import ActivateRowButton from "../../../../Admin/components/ActivateRowButton";
 import { machineService } from "../../../../api/services";
 import { StatusBadge } from "../../../manufacturing/components/JobSheetParts";
 import ActiveInactiveTabs, { ACTIVE_INACTIVE_TABS as TABS } from "../../../../Admin/components/ActiveInactiveTabs";
-const serverUrl = import.meta.env.VITE_SERVER_URL;
 
 const machineStatus = (row) => (Number(row?.status) === 1 ? "active" : "inactive");
 
@@ -39,7 +38,7 @@ export default function Machine() {
             render: (row) => row?.machineName || row?.machineIdentifier || "-",
           },
           {
-            name: "Machine Type",
+            name: "Workstation Type",
             value: "machineType",
             render: (row) => {
               const val = (row?.machineType || row?.machineName || "").trim();
@@ -74,10 +73,10 @@ export default function Machine() {
           // Read through a function: a column whose value is "status" is hidden by the list on its Inactive (deleted) tab
           { name: "Machine Status", value: (row) => row?.status, sortValue: "status", render: (row) => <StatusBadge tabs={TABS} status={machineStatus(row)} /> },
         ]}
-        url={`${serverUrl}/machine/`}
+        url="/machine/"
         updateurl={"/machine/update"}
         createurl={"/machine/create"}
-        deleteurl={`${serverUrl}/machine`}
+        deleteurl="/machine"
         deleteMessage={
           "This machine will be deactivated and can no longer be chosen on new work. Do you want to proceed?"
         }

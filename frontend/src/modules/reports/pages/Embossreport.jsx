@@ -3,7 +3,7 @@ import { Helmet } from "react-helmet";
 import { useUser } from "../../../Admin/context/UserContext";
 import ListingLayout from "../../../Admin/layouts/ListingLayout";
 import { useTheme } from "../../../Admin/context/ThemeContext";
-import { wrapColumnsForReport } from "../reportHelpers";
+import { wrapColumnsForReport, useReportDownload } from "../reportHelpers";
 import {
   Box,
   Button,
@@ -21,65 +21,10 @@ import CustomFormLabel from "../../../shared/components/forms/CustomFormLabel";
 import CustomInput from "../../../shared/components/forms/CustomInput";
 import { toDisplayDate, toStateDate, getToday } from "../../../utils/dateUtils";
 import { formatDateForDisplay as formatDate } from "../../../utils/dateHelpers";
+import StatusTabs from "../../../shared/list/StatusTabs";
+import { approvalTabs } from "../../process_approval/utils/processApprovalHelpers";
 
-const serverUrl = import.meta.env.VITE_SERVER_URL;
-
-const StatusTabs = ({ activeTab, onTabChange }) => {
-  const tabs = [
-    { label: "Pending", value: "pending" },
-    { label: "Draft", value: "draft" },
-    { label: "Sent", value: "complete" },
-    { label: "Deleted", value: "deleted" },
-  ];
-
-  return (
-    <Flex
-      border="1px solid"
-      borderColor="#E2E8F0"
-      borderRadius="full"
-      p="3px"
-      bg="white"
-      align="center"
-      h="34px"
-      w={{ base: "100%", md: "auto" }}
-    >
-      {tabs.map((tab) => {
-        const isActive = activeTab === tab.value;
-        const activeBg =
-          tab.value === "complete"
-            ? "linear-gradient(135deg, #1BC5BD 0%, #0BB783 100%)"
-            : tab.value === "draft"
-            ? "linear-gradient(135deg, #7F56D9 0%, #9E77ED 100%)"
-            : tab.value === "deleted"
-            ? "linear-gradient(135deg, #E53E3E 0%, #C53030 100%)"
-            : "linear-gradient(135deg, #275B9B 0%, #38B2AC 100%)";
-
-        return (
-          <Box
-            key={tab.value}
-            onClick={() => onTabChange(tab.value)}
-            px={{ base: 3, md: 5 }}
-            h="100%"
-            borderRadius="full"
-            display="flex"
-            alignItems="center"
-            justifyContent="center"
-            fontSize="xs"
-            fontWeight="600"
-            cursor="pointer"
-            transition="all 0.2s ease"
-            bg={isActive ? activeBg : "transparent"}
-            color={isActive ? "white" : "#4A5568"}
-            _hover={!isActive ? { color: "#2D3748", bg: "#F7FAFC" } : {}}
-            textAlign="center"
-          >
-            {tab.label}
-          </Box>
-        );
-      })}
-    </Flex>
-  );
-};
+const TABS = approvalTabs({ deleted: true });
 
 export default function Embossreport() {
   const { permission } = useUser();
@@ -332,6 +277,7 @@ export default function Embossreport() {
     setReload((prev) => prev + 1);
   };
 
+  const downloadReport = useReportDownload();
   const handleDownload = async () => {
     if (!validateDates()) return;
     try {
@@ -340,39 +286,9 @@ export default function Embossreport() {
       if (toDate) queryParams.append("toDate", toDate);
       if (statusTab) queryParams.append("status", statusTab);
 
-      const token = localStorage.getItem("admin_accessToken");
-      if (!token) {
-        alert("You are not logged in. Please log in again.");
-        return;
-      }
-
-      const response = await fetch(
-        `${serverUrl}/report-emboss/emboss?${queryParams.toString()}`,
-        {
-          method: "GET",
-          headers: {
-            Authorization: `Bearer ${token}`,
-          },
-        }
-      );
-
-
-
-      if (!response.ok) {
-        throw new Error("Failed to download report");
-      }
-
-      const blob = await response.blob();
-      const url = window.URL.createObjectURL(blob);
-      const a = document.createElement("a");
-      a.href = url;
-      a.download = "EmbossReport.xlsx";
-      document.body.appendChild(a);
-      a.click();
-      a.remove();
+      await downloadReport(`/report-emboss/emboss?${queryParams.toString()}`, "EmbossReport.xlsx");
     } catch (error) {
       console.error("Download failed:", error);
-      alert("Error downloading report");
     }
   };
 
@@ -549,8 +465,11 @@ export default function Embossreport() {
         preFilters={preFilters}
         extraButtons={
           <StatusTabs
-            activeTab={statusTab}
-            onTabChange={(tab) => {
+            look="pill"
+            label="Emboss report status"
+            tabs={TABS}
+            value={statusTab}
+            onChange={(tab) => {
               setStatusTab(tab);
               setSelectedRows([]);
             }}
@@ -661,11 +580,11 @@ export default function Embossreport() {
           },
           { name: "Status", value: "status" },
         ])}
-        url={`${serverUrl}/emboss?join=productId,artWorkId,jobCardNo,jobCardNos,selectedEmbossIds&populate=${encodeURIComponent(JSON.stringify([{"path":"artWorkId","populate":[{"path":"salesOrderBookingId"}]},{"path":"jobCardNo","populate":[{"path":"artWork","populate":[{"path":"salesOrderBookingId"}]}]},{"path":"selectedEmbossIds","populate":[{"path":"productId"},{"path":"artWorkId","populate":[{"path":"salesOrderBookingId"}]},{"path":"jobCardNo"}]}]))}`}
+        url={`/emboss?join=productId,artWorkId,jobCardNo,jobCardNos,selectedEmbossIds&populate=${encodeURIComponent(JSON.stringify([{"path":"artWorkId","populate":[{"path":"salesOrderBookingId"}]},{"path":"jobCardNo","populate":[{"path":"artWork","populate":[{"path":"salesOrderBookingId"}]}]},{"path":"selectedEmbossIds","populate":[{"path":"productId"},{"path":"artWorkId","populate":[{"path":"salesOrderBookingId"}]},{"path":"jobCardNo"}]}]))}`}
         actionsShow={false}
         updateurl={"/emboss/update"}
         createurl={"/emboss/create"}
-        deleteurl={`${serverUrl}/emboss`}
+        deleteurl="/emboss"
         deleteMessage="Deleting this emboss record may affect related records. Proceed?"
         selectedRows={selectedRows}
         setSelectedRows={setSelectedRows}

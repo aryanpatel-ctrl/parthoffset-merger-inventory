@@ -21,8 +21,9 @@ export const FORM_SETTINGS: readonly string[] = [
   'mr.advance_purchase_purpose_required',
   // The Job Sheet form: how many pieces a row may plan above what is pending
   'production.max_over_order',
-  // The stock forms (adjustments, transfers, receipts): how many months back stock may be posted
-  'stock.open_months_back',
+  // The stock forms (reconciliations, entries, transfers, receipts): Stock Settings' frozen stock (ERPNext; 0229)
+  'stock.stock_frozen_upto',
+  'stock.stock_frozen_upto_days',
   // GST on the money screens: GST on purchases claimed back (kept out of the landed cost and the stock value)
   'stock.gst_input_credit',
   // The landed cost the money screens show: the PO's freight, packing and other charges in it

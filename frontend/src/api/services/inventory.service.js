@@ -42,7 +42,11 @@ export const inventoryService = {
   },
 
   // ==================== PAPER TYPE ====================
-  paperType: createEntityMethods(ENDPOINTS.PAPER_TYPE),
+  paperType: {
+    ...createEntityMethods(ENDPOINTS.PAPER_TYPE),
+    // The code a new paper type of this name gets, with the prefix the screens show it with (the server's)
+    getNextCode: async (name = '') => apiClient.get(`${ENDPOINTS.PAPER_TYPE.LIST}/next-code?name=${encodeURIComponent(name)}`),
+  },
 
   // ==================== INK AND CHEMICAL ====================
   inkAndChemical: createEntityMethods(ENDPOINTS.INK_AND_CHEMICAL),

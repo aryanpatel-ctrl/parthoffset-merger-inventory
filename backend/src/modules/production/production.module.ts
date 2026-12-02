@@ -19,27 +19,25 @@ import { InkCalculatorService } from './ink-calculator.service';
 import { InkReaderService } from './ink-reader.service';
 import { JobCardService } from './job-card.service';
 import { JobSheetHooks } from './job-sheet-hooks';
-import { JobSheetService, PAPER_TYPE_MATCH } from './job-sheet.service';
+import { JobSheetService, PAPER_GSM_MATCH, PAPER_TYPE_MATCH } from './job-sheet.service';
 import { JobCardController, JobSheetController } from './production.controller';
-import { GJ, PJC } from './domain/gang-rules';
-import { GangJobService } from './gang-job.service';
 import { JobCalculationService } from './job-calculation.service';
 import { JobAvailabilityService } from './job-availability.service';
 import { JobDemandService } from './job-demand.service';
 import { JMD, JOB_DEMAND_BUTTON, JOB_DEMAND_REVIEW } from './domain/job-demand';
 import { JobPlanService } from './job-plan.service';
-import { INK_KG_UNREAD, INK_RATES, JC, JS, MAX_OVER_ORDER, PROCESS_INKS } from './production-types';
+import { INK_KG_UNREAD, INK_RATES, JC, JOB_CARD_SUBMITTED, JS, MAX_OVER_ORDER, PROCESS_INKS } from './production-types';
 
 /**
- * Production (SAP PP): Job Sheets (the plan that gangs artworks on one paper), Job Cards made from them, and the
+ * Production (SAP PP): Job Sheets (the plan of one product's paper and print; owner 2026-12-02: no gang jobs), Job Cards made from them, and the
  * MRs made from a Job Card. Takes part in the order flow through the sales hooks (quantity changes) and in the MR's
  * steps through inventory's hooks (an MR only on an open card, within its paper)
  */
 @Module({
   imports: [MastersModule, SalesModule, StockModule],
   controllers: [JobSheetController, JobCardController],
-  providers: [JobPlanService, JobCalculationService, JobDemandService, JobAvailabilityService, GangJobService, JobSheetService, JobCardService, JobSheetHooks, InkReaderService, InkCalculatorService],
-  exports: [JobPlanService, JobCalculationService, JobDemandService, JobAvailabilityService, GangJobService, JobSheetService, JobCardService, JobSheetHooks, InkCalculatorService],
+  providers: [JobPlanService, JobCalculationService, JobDemandService, JobAvailabilityService, JobSheetService, JobCardService, JobSheetHooks, InkReaderService, InkCalculatorService],
+  exports: [JobPlanService, JobCalculationService, JobDemandService, JobAvailabilityService, JobSheetService, JobCardService, JobSheetHooks, InkCalculatorService],
 })
 export class ProductionModule implements OnModuleInit {
   constructor(
@@ -52,11 +50,9 @@ export class ProductionModule implements OnModuleInit {
     private readonly cards: JobCardService,
     private readonly usage: ItemUsageHooks,
     private readonly sheetHooks: JobSheetHooks,
-    private readonly gangs: GangJobService,
   ) {}
 
   onModuleInit(): void {
-    this.sheetHooks.onReopened((ctx, e) => this.gangs.sheetReopened(ctx, e));
     this.usage.provide('Job Sheets', rowsNaming(jobSheets, jobSheets.paperItemId));
     this.usage.provide('Job Cards', rowsNaming(jobCards, jobCards.paperItemId));
     this.settings.define({
@@ -79,6 +75,10 @@ export class ProductionModule implements OnModuleInit {
       schema: z.enum(['warn', 'stop']), default: 'warn', scopes: ['tenant', 'company', 'plant'],
     });
     this.settings.define({
+      key: PAPER_GSM_MATCH, label: 'A Job Sheet\'s paper of another GSM than its orders\': warn, or stop its completion',
+      schema: z.enum(['warn', 'stop']), default: 'warn', scopes: ['tenant', 'company', 'plant'],
+    });
+    this.settings.define({
       key: INK_KG_UNREAD, label: 'Ink asked for a printed side with no PDF read: Kg of each colour', schema: z.number().positive().max(100), default: INK_KG_PER_COLOUR, scopes: ['tenant', 'company', 'plant'],
     });
     // Job Sheets: pending (planned, edited) → complete (every artwork approved) ⇄ back to pending; cancelled. Neither
@@ -97,28 +97,6 @@ export class ProductionModule implements OnModuleInit {
           cancel: { from: ['pending', 'complete'], to: 'cancelled', label: 'cancel', requiresReason: true, requiresNoOpenSuccessors: true },
         },
       }),
-    });
-    // Gang Jobs: draft → pending approval → approved, or back to draft (rejected, taken back); cancelled while no Job Card
-    // made from one is open. No approval rule: approved as it is sent. An approval rule of type GJ names who approves
-    this.types.register({
-      type: GJ,
-      label: 'Gang Job',
-      readRights: ['jobSheetPreparation_read'],
-      numberPattern: 'GJ-{YYYY}-{####}',
-      lifecycle: defineLifecycle({
-        initial: 'draft',
-        closed: ['cancelled'],
-        actions: {
-          submit: { from: ['draft'], to: 'pending_approval', label: 'send for approval' },
-          approve: { from: ['pending_approval'], to: 'approved', label: 'approve' },
-          reject: { from: ['pending_approval'], to: 'draft', label: 'reject', requiresReason: true },
-          recall: { from: ['pending_approval'], to: 'draft', label: 'take back' },
-          // Its Job Sheet reopened to be changed: what was checked and approved is no longer the plan
-          sheet_reopened: { from: ['pending_approval', 'approved'], to: 'draft', label: 'back to draft, its Job Sheet reopened', requiresReason: true },
-          cancel: { from: ['draft', 'pending_approval', 'approved'], to: 'cancelled', label: 'cancel', requiresReason: true, requiresNoOpenSuccessors: true },
-        },
-      }),
-      approval: { submit: 'submit', approve: 'approve', reject: 'reject', defaultSteps: [] },
     });
     // Job Cards (backend/docs/manufacturing-erp-flow.md F2; ERPNext's Work Order): open → submitted to production (not
     // started; its check passed, its Operation Cards made) → back to open with a reason while nothing is sent to it;
@@ -145,7 +123,10 @@ export class ProductionModule implements OnModuleInit {
           finish: { from: ['in_process'], to: 'completed', label: 'finish' },
           resume: { from: ['completed'], to: 'in_process', label: 'resume', requiresReason: true },
           reopen: { from: ['stopped'], to: 'not_started', label: 're-open' },
-          close: { from: ['not_started', 'in_process', 'stopped', 'completed'], to: 'closed', label: 'close', requiresReason: true },
+          // Close ends a submitted job short (F8): a completed job is done and needs none (the Close check says so); the
+          // statuses are JOB_CARD_SUBMITTED, which the check reads too (ERPNext comparison 2026-12-01: the rule in one place)
+          close: { from: [...JOB_CARD_SUBMITTED], to: 'closed', label: 'close', requiresReason: true },
+          // A job closed when it was completed (before 2026-12 a completed job could be closed) re-opens to completed
           unclose_completed: { from: ['closed'], to: 'completed', label: 're-open', requiresReason: true },
           unclose: { from: ['closed'], to: 'stopped', label: 're-open', requiresReason: true },
           cancel: { from: ['open'], to: 'cancelled', label: 'cancel', requiresReason: true, requiresNoOpenSuccessors: true },
@@ -185,22 +166,6 @@ export class ProductionModule implements OnModuleInit {
           revoke: { from: ['cancelled'], to: 'pending_approval', label: 'revoke' },
           // Back with its Job Card when it never had its MR: a draft again, to be sent to Material Planning
           restore: { from: ['cancelled'], to: 'draft', label: 'bring back' },
-        },
-      }),
-    });
-    // A product's Job Card under a ganged card: it moves with that card, the shared print run, and has no steps of its own
-    this.types.register({
-      type: PJC,
-      label: 'Job Card',
-      readRights: ['jobcardgenerate_read'],
-      numberPattern: 'PJC-{YYYY}-{####}',
-      lifecycle: defineLifecycle({
-        initial: 'open',
-        closed: ['complete', 'cancelled'],
-        actions: {
-          complete: { from: ['open'], to: 'complete', label: 'complete' },
-          cancel: { from: ['open'], to: 'cancelled', label: 'cancel', requiresReason: true },
-          revoke: { from: ['cancelled'], to: 'open', label: 'revoke' },
         },
       }),
     });

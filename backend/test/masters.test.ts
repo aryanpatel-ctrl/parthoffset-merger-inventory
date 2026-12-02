@@ -40,6 +40,7 @@ beforeEach(async () => {
   [{ id: tenantId }] = (await owner.query(`insert into tenants (code, name) values ('acme', 'Acme') returning id`)).rows;
   const hash = await bcrypt.hash('pw', 4);
   const r = (await owner.query(`insert into roles (tenant_id, name, permissions) values ($1, 'Super Admin', '{}'), ($1, 'Buyer', '{item_read,supplier_read,supplier_create}') returning id`, [tenantId])).rows;
+  await owner.query('update roles set all_rights = true where id = $1', [r[0].id]);
   const u = (await owner.query(`insert into users (tenant_id, user_name, name, password_hash) values ($1, 'admin', 'Admin', $2), ($1, 'buyer', 'Buyer', $2) returning id`, [tenantId, hash])).rows;
   await owner.query('insert into user_roles (tenant_id, user_id, role_id) values ($1, $2, $3), ($1, $4, $5)', [tenantId, u[0].id, r[0].id, u[1].id, r[1].id]);
   const login = async (userName: string) => (await http().post('/admin/auth/login').send({ userName, password: 'pw' })).body.accessToken;
@@ -56,7 +57,8 @@ describe('items', () => {
     expect(item.purchaseUoms.map((u: { uom: string; factor: number }) => [u.uom, Math.round(u.factor * 100) / 100])).toEqual([['Kg', 6.24], ['Ream', 500]]);
     const ink = (await as(admin).post('/items', { itemType: 'ink', name: 'Process Cyan', hsnCode: '3215' })).body.data;
     expect([ink.code, ink.stockUom]).toEqual(['INK00001', 'Kg']);
-    expect((await as(admin).post('/items', artCard)).body.data.code).toBe('PAP00002');
+    // Another paper (one active item per name and type)
+    expect((await as(admin).post('/items', { ...artCard, attributes: { ...artCard.attributes, gsm: 350 } })).body.data.code).toBe('PAP00002');
   });
 
   test('details are checked by type; units must be known and convert from the stock unit', async () => {
@@ -84,12 +86,13 @@ describe('items', () => {
     expect(again.name).toBe('Art Card 350 (ITC, special)');
     expect(kg(again)).toBe(5.4);
     const changes = (await as(admin).get(`/documents/${item.id}/changes`)).body.data.map((c: { action: string; changes: { field: string }[] }) => [c.action, c.changes.map((x) => x.field)]);
+    // A paper is a variant of its family's template (quality × GSM × mill, 0208): a new GSM moves it to that family's
     expect(changes).toEqual([
-      ['create', ['code', 'name', 'itemType']],
-      ['update', ['name', 'shelfLifeDays', 'attributes', 'purchaseUoms']],
+      ['create', ['code', 'name', 'itemType', 'variantOf']],
+      ['update', ['name', 'shelfLifeDays', 'attributes', 'variantOf', 'purchaseUoms']],
       ['update', ['purchaseUoms']],
       ['update', ['name']],
-      ['update', ['attributes']],
+      ['update', ['attributes', 'variantOf']],
     ]);
     expect((await as(admin).patch(`/items/${item.id}`, { itemType: 'ink' })).body.message).toBe("An item's type can't change: make a new item");
     expect((await as(admin).patch(`/items/${item.id}`, { code: 'X1' })).body.message).toBe("An item's code can't change");
@@ -126,10 +129,12 @@ describe('items', () => {
   });
 
   test('a code given by hand (import) is kept, and the counter skips it later', async () => {
-    expect((await as(admin).post('/items', { ...artCard, code: 'pap00002' })).body.data.code).toBe('PAP00002');
-    expect((await as(admin).post('/items', artCard)).body.data.code).toBe('PAP00001');
-    expect((await as(admin).post('/items', artCard)).body.data.code).toBe('PAP00003');
-    expect((await as(admin).post('/items', { ...artCard, code: 'PAP00003' })).body.message).toBe('Item code PAP00003 is already used');
+    // Each paper of its own GSM (one active item per name and type)
+    const ofGsm = (gsm: number) => ({ ...artCard, attributes: { ...artCard.attributes, gsm } });
+    expect((await as(admin).post('/items', { ...ofGsm(250), code: 'pap00002' })).body.data.code).toBe('PAP00002');
+    expect((await as(admin).post('/items', ofGsm(300))).body.data.code).toBe('PAP00001');
+    expect((await as(admin).post('/items', ofGsm(350))).body.data.code).toBe('PAP00003');
+    expect((await as(admin).post('/items', { ...ofGsm(400), code: 'PAP00003' })).body.message).toBe('Item code PAP00003 is already used');
   });
 });
 

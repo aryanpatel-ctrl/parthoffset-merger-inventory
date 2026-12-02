@@ -9,7 +9,6 @@
 import type { INestApplication } from '@nestjs/common';
 import { Pool } from 'pg';
 import { afterAll, beforeAll, beforeEach, describe, expect, inject, test } from 'vitest';
-import { DocumentService } from '../src/core/documents/documents.service';
 import { EventDispatcher } from '../src/core/events/event-dispatcher';
 import { InMemoryMailTransport, MAIL_TRANSPORT } from '../src/integration/mail/mail-transport';
 import { InMemoryWhatsApp, WHATSAPP_OFF, WHATSAPP_TRANSPORT } from '../src/integration/whatsapp/whatsapp-transport';
@@ -57,7 +56,11 @@ const drain = (a = app) => a.get(EventDispatcher).drain();
 const pos = (a = app) => a.get(PoService);
 const remind = (poId: string, body: Record<string, unknown> = {}, as = 'nita', h = http, setup = s) => h().post(`/admin/purchase-orders/${poId}/remind-delivery`).set('Authorization', `Bearer ${setup.t.users[as].token}`).send(body);
 /** The PO's delivery date moved into the past (as time passing would) */
-const dueOn = (poId: string, date: string) => owner.query(`update purchase_orders set delivery_date = $1 where id = $2`, [date, poId]);
+// The PO's date and its lines' (each line is due on its own date since report 2026-12-01 item 18; setting the PO's sets them)
+const dueOn = async (poId: string, date: string) => {
+  await owner.query(`update purchase_orders set delivery_date = $1 where id = $2`, [date, poId]);
+  await owner.query(`update po_lines set delivery_date = $1 where po_id = $2`, [date, poId]);
+};
 const reminders = async () => (await owner.query(`select channel, recipient, cc, status, last_error, subject from outbound_messages where purpose = 'po_delivery_reminder' order by created_at, channel`)).rows;
 const history = async (poId: string) => (await owner.query(`select changes, reason from change_log where doc_id = $1 and changes::text like '%delivery reminder%' order by seq`, [poId])).rows;
 
@@ -124,12 +127,13 @@ describe('Remind supplier on an overdue PO', () => {
     expect(part.body.data.pending).toEqual([{ itemName: 'Art Card - 300 GSM - ITC', quantity: 4, uom: 'Ream' }]);
     await drain();
     expect(mail.sent.filter((m) => m.subject.startsWith('Delivery reminder')).map((m) => m.text.includes('- Art Card - 300 GSM - ITC: 4 Ream'))).toEqual([true]);
-    // Everything received: it is not with the supplier any more
-    await s.inT((ctx) => pos().receive(ctx, po.id, [{ lineId: line.id, quantity: (line.quantityStock / 6) * 4 }], 'GRN accepted'), 'sunil');
     await owner.query(`update outbox_events set created_at = created_at - interval '11 minutes' where type = 'PO.delivery_reminder'`);
+    // Closed (ERPNext's Close: a partly received PO stops expecting the rest): not with the supplier any more
+    await s.inT((ctx) => pos().close(ctx, po.id, 'The rest is not needed any more'), 'nita');
     expect((await remind(po.id)).body).toEqual({ status: false, message: `${po.number} is not with the supplier, so there is nothing to remind.` });
-    // Closed
-    await s.inT((ctx) => app.get(DocumentService).transition(ctx, { id: po.id, action: 'close', reason: 'All delivered and billed' }), 'nita');
+    // Re-opened, it waits for the rest again; everything received: not with the supplier any more
+    await s.inT((ctx) => pos().reopen(ctx, po.id), 'nita');
+    await s.inT((ctx) => pos().receive(ctx, po.id, [{ lineId: line.id, quantity: (line.quantityStock / 6) * 4 }], 'GRN accepted'), 'sunil');
     expect((await remind(po.id)).body).toEqual({ status: false, message: `${po.number} is not with the supplier, so there is nothing to remind.` });
 
     // A draft, and a cancelled PO

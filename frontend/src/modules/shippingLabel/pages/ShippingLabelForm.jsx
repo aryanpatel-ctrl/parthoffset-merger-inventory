@@ -23,14 +23,15 @@ import {
 import { useStyledToast as useToast } from "../../../hooks/useCustomToast";
 import { useNavigate, useParams, useLocation } from "react-router-dom";
 import { BiPackage } from "react-icons/bi";
-import axios from "axios";
+import apiClient from "../../../api/client";
 import FormLayout from "../../../Admin/layouts/FormLayout";
 import SectionLayout from "../../../Admin/layouts/SectionLayout";
 import ButtonsLayout from "../../../Admin/layouts/ButtonsLayout";
 import { CustomFormLabel, CustomInput, CustomSelect, CustomButton, CreatedInfoFields } from "../../../shared/components/forms";
 import ConsigneeModal from "../../order/components/ConsigneeModal";
 
-const serverUrl = import.meta.env.VITE_SERVER_URL || "http://localhost:4004/admin";
+// The rows of a master list answer (either list shape)
+const listRowsOf = (body) => body?.data?.data || body?.data?.items || (Array.isArray(body?.data) ? body.data : []);
 
 
 const MASTER_CACHE_TTL_MS = 5 * 60 * 1000;
@@ -101,8 +102,6 @@ export default function ShippingLabelForm({ id: propId, isReadOnly: propIsReadOn
     const fetchMasterData = async () => {
       setMasterLoading(true);
       try {
-        const token = localStorage.getItem("admin_accessToken") || localStorage.getItem("token");
-        const authHeader = { headers: { Authorization: token ? `Bearer ${token}` : "" } };
         const now = Date.now();
 
         const productCached = _productCache && (now - _productCache.ts) < MASTER_CACHE_TTL_MS
@@ -112,31 +111,22 @@ export default function ShippingLabelForm({ id: propId, isReadOnly: propIsReadOn
           ? _clientCache.data
           : null;
 
-        const fetchPromises = [];
-        fetchPromises.push(
-          productCached
-            ? Promise.resolve({ data: { data: productCached } })
-            : axios.get(`${serverUrl}/product?limit=10000&select=productName,productCode,client,artWork,size,gsm,rate&includeHistory=false`, authHeader)
-                .then((res) => {
-                  const list = res.data?.data?.data || res.data?.data?.items || (Array.isArray(res.data?.data) ? res.data.data : []);
-                  _productCache = { ts: Date.now(), data: list };
-                  return res;
-                })
-        );
-        fetchPromises.push(
-          clientCached
-            ? Promise.resolve({ data: { data: clientCached } })
-            : axios.get(`${serverUrl}/client?limit=10000&select=clientName,officeAddress,factoryAddress,factoryUnits`, authHeader)
-                .then((res) => {
-                  const list = res.data?.data?.data || res.data?.data?.items || (Array.isArray(res.data?.data) ? res.data.data : []);
-                  _clientCache = { ts: Date.now(), data: list };
-                  return res;
-                })
-        );
-
-        const [prodRes, clientRes] = await Promise.all(fetchPromises);
-        const prodList = productCached || (prodRes.data?.data?.data || prodRes.data?.data?.items || (Array.isArray(prodRes.data?.data) ? prodRes.data.data : []));
-        const clientList = clientCached || (clientRes.data?.data?.data || clientRes.data?.data?.items || (Array.isArray(clientRes.data?.data) ? clientRes.data.data : []));
+        const [prodList, clientList] = await Promise.all([
+          productCached ||
+            apiClient.get("/product?limit=10000&select=productName,productCode,client,artWork,size,gsm,rate&includeHistory=false")
+              .then((body) => {
+                const list = listRowsOf(body);
+                _productCache = { ts: Date.now(), data: list };
+                return list;
+              }),
+          clientCached ||
+            apiClient.get("/client?limit=10000&select=clientName,officeAddress,factoryAddress,factoryUnits")
+              .then((body) => {
+                const list = listRowsOf(body);
+                _clientCache = { ts: Date.now(), data: list };
+                return list;
+              }),
+        ]);
         const sortedProducts = (Array.isArray(prodList) ? prodList : []).sort((a, b) =>
           (a?.productName || "").toLowerCase().localeCompare((b?.productName || "").toLowerCase())
         );
@@ -281,12 +271,9 @@ export default function ShippingLabelForm({ id: propId, isReadOnly: propIsReadOn
       const fetchRecord = async () => {
         setFetching(true);
         try {
-          const token = localStorage.getItem("admin_accessToken") || localStorage.getItem("token");
-          const res = await axios.get(`${serverUrl}/shipping-label/${id}`, {
-            headers: { Authorization: token ? `Bearer ${token}` : "" },
-          });
+          const body = await apiClient.get(`/shipping-label/${id}`);
 
-          const doc = res.data?.data;
+          const doc = body?.data;
           if (doc) {
             const cleanDimStr = doc.shipperDimension ? String(doc.shipperDimension).replace(/CM/gi, "").trim() : "";
             const dimParts = cleanDimStr ? cleanDimStr.split(/\s*[*xX]\s*/) : [];
@@ -609,47 +596,6 @@ export default function ShippingLabelForm({ id: propId, isReadOnly: propIsReadOn
     return Object.keys(errs).length === 0;
   };
 
-  const handleDownloadPdfOnly = async () => {
-    if (!id) return;
-    setLoading(true);
-    try {
-      const token = localStorage.getItem("admin_accessToken") || localStorage.getItem("token");
-      const res = await axios.get(`${serverUrl}/shipping-label/${id}/download`, {
-        headers: { Authorization: token ? `Bearer ${token}` : "" },
-        responseType: "blob",
-      });
-
-      const blob = new Blob([res.data], { type: "application/pdf" });
-      const downloadUrl = window.URL.createObjectURL(blob);
-      const link = document.createElement("a");
-      link.href = downloadUrl;
-      link.setAttribute("download", `shipping_labels_${formData.totalBoxes}_boxes.pdf`);
-      document.body.appendChild(link);
-      link.click();
-      link.remove();
-      window.URL.revokeObjectURL(downloadUrl);
-
-      toast({
-        title: "Success",
-        description: "Shipping label PDF downloaded successfully.",
-        status: "success",
-        duration: 3000,
-        isClosable: true,
-      });
-    } catch (err) {
-      console.error("Error downloading PDF:", err);
-      toast({
-        title: "Error",
-        description: "Failed to download PDF.",
-        status: "error",
-        duration: 3000,
-        isClosable: true,
-      });
-    } finally {
-      setLoading(false);
-    }
-  };
-
   const handleSubmit = async (e) => {
     if (e) e.preventDefault();
     if (isReadOnly) return;
@@ -658,12 +604,6 @@ export default function ShippingLabelForm({ id: propId, isReadOnly: propIsReadOn
     setLoading(true);
 
     try {
-      const token = localStorage.getItem("admin_accessToken") || localStorage.getItem("token");
-      const headers = {
-        Authorization: token ? `Bearer ${token}` : "",
-        "Content-Type": "application/json",
-      };
-
       const payload = {
         // Owner 2026-11-21: the client and product by id, beside the names as printed
         ...(selectedClient?._id ? { client: selectedClient._id } : {}),
@@ -691,10 +631,10 @@ export default function ShippingLabelForm({ id: propId, isReadOnly: propIsReadOn
 
       if (id) {
         // Update mode
-        await axios.put(`${serverUrl}/shipping-label/${id}`, payload, { headers });
+        await apiClient.put(`/shipping-label/${id}`, payload);
       } else {
         // Create mode
-        await axios.post(`${serverUrl}/shipping-label`, payload, { headers });
+        await apiClient.post("/shipping-label", payload);
       }
 
       toast({
@@ -710,22 +650,9 @@ export default function ShippingLabelForm({ id: propId, isReadOnly: propIsReadOn
       navigate("/admin/shipping-label");
     } catch (err) {
       console.error("Error saving shipping label PDF:", err);
-      let errorMsg = "Failed to save shipping label PDF.";
-      if (err.response?.data instanceof Blob) {
-        try {
-          const text = await err.response.data.text();
-          const json = JSON.parse(text);
-          errorMsg = json.message || errorMsg;
-        } catch (e) {
-          // fallback
-        }
-      } else if (err.response?.data?.message) {
-        errorMsg = err.response.data.message;
-      }
-
       toast({
         title: "Error",
-        description: errorMsg,
+        description: err?.message || "Failed to save shipping label PDF.",
         status: "error",
         duration: 4000,
         isClosable: true,

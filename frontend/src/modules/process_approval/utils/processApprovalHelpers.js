@@ -1,6 +1,17 @@
 import { formatDateForDisplay as formatDate } from "../../../utils/dateHelpers";
 
 /**
+ * The status tabs of the Emboss / Foils approval lists and their reports (shared/list/StatusTabs, "pill" look):
+ * Pending, Draft, Sent, and Deleted on the reports
+ */
+export const approvalTabs = ({ deleted = false } = {}) => [
+  { key: "pending", label: "Pending", color: "#275B9B", fill: "linear-gradient(135deg, #275B9B 0%, #38B2AC 100%)" },
+  { key: "draft", label: "Draft", color: "#7F56D9", fill: "linear-gradient(135deg, #7F56D9 0%, #9E77ED 100%)" },
+  { key: "complete", label: "Sent", color: "#1BC5BD", fill: "linear-gradient(135deg, #1BC5BD 0%, #0BB783 100%)" },
+  ...(deleted ? [{ key: "deleted", label: "Deleted", color: "#E53E3E", fill: "linear-gradient(135deg, #E53E3E 0%, #C53030 100%)" }] : []),
+];
+
+/**
  * Extract approval date with multi-level fallback:
  * 1. correctionInformation.receivedApprovalDate
  * 2. plateTimestamps.approvalRejectionDate

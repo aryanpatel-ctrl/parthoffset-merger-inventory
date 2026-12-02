@@ -22,6 +22,7 @@ import {
 } from "@chakra-ui/react";
 import { ChevronDownIcon } from "@chakra-ui/icons";
 import useReasons from "../../hooks/useReasons";
+import { DEACTIVATE_NOUNS } from "./deactivateNouns";
 
 
 const CustomAlertDialog = ({
@@ -34,6 +35,8 @@ const CustomAlertDialog = ({
   setReason,
   moduleName,
   confirmColorScheme,
+  // A master's own screen deactivating a record not in DEACTIVATE_NOUNS (Process Options, Tools …)
+  deactivating = false,
 }) => {
   const { isOpen, onOpen, onClose } = useDisclosure();
   const [selectedReasons, setSelectedReasons] = useState([]);
@@ -88,7 +91,7 @@ const CustomAlertDialog = ({
               <Text mb={4}>{description}</Text>
 
               <Box mb={2}>
-                <Text fontWeight="semibold" mb={1} fontSize="sm">{["user", "department", "designation", "supplier", "vendor", "client", "product", "machine", "category", "paperType", "paper", "inkAndChemical"].includes(moduleName) ? "Reason for deactivation:" : "Reason for deletion:"}</Text>
+                <Text fontWeight="semibold" mb={1} fontSize="sm">{DEACTIVATE_NOUNS[moduleName] || deactivating ? "Reason for deactivation:" : "Reason for deletion:"}</Text>
                 <Menu closeOnSelect={false}>
                   <MenuButton
                     as={Button}

@@ -207,7 +207,23 @@ describe('Order Received → SOB → ArtWork → Job Sheet → Job Card, with th
     expect((await ok(api().get('/sales-order-booking?limit=10'))).data[0]).toMatchObject({ sobNo: 'SOB-1', salesOrderBookingStatus: 'complete' });
     expect((await ok(api().get('/art-work?limit=10'))).data[0]).toMatchObject({ artWorkNo: 'A-1', artWorkStatus: 'approved' });
     expect((await ok(api().get('/job-sheet-preparation?limit=10'))).data[0]).toMatchObject({ _id: ids.sheet, jobCardFlag: 'done' });
-    expect((await ok(api().get('/job-card-generate?limit=10'))).data[0]).toMatchObject({ _id: ids.card });
+    // The Job Sheet list's slim rows carry what its columns show, as the whole sheet gives it (audit ARTWORK-JOBSHEET-17)
+    const sheet = await ok(api().get(`/job-sheet-preparation/${ids.sheet}`));
+    const sheetRow = (await ok(api().get('/job-sheet-preparation/rows?status=complete&limit=10'))).data.find((r: { _id: string }) => r._id === ids.sheet);
+    expect(sheetRow).toMatchObject({
+      number: sheet.jobCardNo, jobCardFlag: 'Done', categoryNames: [sheet.category.name], paperTypeNames: sheet.paperTypes.map((p: { name: string }) => p.name),
+      gsms: [...new Set(sheet.artWorkDetails.map((d: { gsm: number }) => d.gsm))], repeatJob: sheet.artWorkDetails.some((d: { artWork: string }) => d.artWork === 'repeat'),
+    });
+    const cardRow = (await ok(api().get('/job-card-generate?limit=10'))).data[0];
+    expect(cardRow).toMatchObject({ _id: ids.card });
+    // A list row is the card's page but its SOBs' process (audit JOBCARD-PLANNING-11: read for the whole page at once)
+    const cardPage = await ok(api().get(`/job-card-generate/${ids.card}`));
+    for (const k of ['jobCardNumber', 'jobSheetNo', 'date', 'category', 'paperType', 'paperTypes', 'paperName', 'totalSheet', 'jobCardStatus', 'mrCreated', 'materialRequisitionId', 'demandStatus', 'status', '__v']) {
+      expect([k, cardRow[k]]).toEqual([k, cardPage[k]]);
+    }
+    expect(cardRow.artWorkDetails.map((d: { sobNo: string; artWork: string; paper: string }) => [d.sobNo, d.artWork, d.paper]))
+      .toEqual(cardPage.artWorkDetails.map((d: { sobNo: string; artWork: string; paper: string }) => [d.sobNo, d.artWork, d.paper]));
+    expect(cardRow.printingFrontSide).toBeUndefined();
     expect((await ok(api().get('/order-received?status=deleted'))).data).toEqual([]);
   });
 
@@ -246,7 +262,7 @@ describe('Order Received → SOB → ArtWork → Job Sheet → Job Card, with th
     expect((await ok(api().get(`/order-received/counts?q=SORT-&categoryId=${ids.box}`))).byStatus).toMatchObject({ pending: 2 });
     await api().get('/order-received/rows?categoryId=ffffffffffffffffffffffff').expect(404);
     // Every list of the flow takes a sort
-    for (const path of ['/sales-order-booking/rows?sort=-number', '/art-work/rows?sort=client', `/art-work/rows?categoryId=${ids.box}`, '/job-sheet-preparation/rows?sort=sheets', '/gang-jobs?sort=-number', '/customer-pos?sort=client']) {
+    for (const path of ['/sales-order-booking/rows?sort=-number', '/art-work/rows?sort=client', `/art-work/rows?categoryId=${ids.box}`, '/job-sheet-preparation/rows?sort=sheets', '/customer-pos?sort=client']) {
       await api().get(path).expect(200);
     }
   });
@@ -462,6 +478,10 @@ describe('Order Received → SOB → ArtWork → Job Sheet → Job Card, with th
     const { artWork } = await orderToArtwork('AWROWS', 1200);
     const rows = await ok(api().get('/art-work/rows?status=pending&q=AWROWS'));
     expect(rows.data).toEqual([expect.objectContaining({ _id: artWork._id, number: artWork.artWorkNo, status: 'pending', quantity: 1200, artworkKind: 'new', sentAt: null })]);
+    // What the ArtWork list shows from its rows alone (audit ARTWORK-JOBSHEET-17): its order's date, its last entry's
+    // kind and its correction revisions, as the whole ArtWork gives them
+    const whole = await ok(api().get(`/art-work/${artWork._id}`));
+    expect(rows.data[0]).toMatchObject({ orderDate: whole.date.slice(0, 10), latestKind: whole.versions.at(-1)?.kind ?? null, corrections: whole.correctionInformation.information.length, clientName: whole.client.clientName });
     // "Changes asked" asks two statuses at once
     expect((await ok(api().get('/art-work/rows?status=correction_required,rejected&q=AWROWS'))).data).toEqual([]);
     const counts = await ok(api().get('/art-work/counts?q=AWROWS'));

@@ -2,7 +2,7 @@ import { Body, Get, HttpCode, Param, Post, Query } from '@nestjs/common';
 import { Principal } from '../../../core/authz/authz';
 import { DomainError } from '../../../core/domain-error';
 import { DbService } from '../../../db/db.service';
-import { machines, plantHolidays } from '../../../db/schema';
+import { holidays, machines } from '../../../db/schema';
 import { Auth, RequirePermission } from '../../../modules/auth/auth.guard';
 import { MachinePlanningService } from '../../../modules/manufacturing/machine-planning.service';
 import { platformId } from '../../compat-ids';
@@ -27,8 +27,10 @@ export class CompatMachinePlanningController {
   @RequirePermission(READ)
   async board(@Auth() who: Principal, @Query() query: Record<string, unknown>) {
     const out = await readAs(this.db, who, async (ctx) => {
-      const plantIds = query.plantId ? [await plantFor(ctx, who, READ, query.plantId)] : (await plantsFor(ctx, who, READ)).map((p) => p.id);
-      return this.planning.board(ctx, { plantIds, from: textOf(query.from), days: query.days === undefined ? undefined : Number(query.days) });
+      // The plants the user reads: the page offers a choice when there is more than one (each plant its own shifts and holidays)
+      const plants = await plantsFor(ctx, who, READ);
+      const plantIds = query.plantId ? [await plantFor(ctx, who, READ, query.plantId)] : plants.map((p) => p.id);
+      return { ...(await this.planning.board(ctx, { plantIds, from: textOf(query.from), days: query.days === undefined ? undefined : Number(query.days) })), plants, plantId: plantIds.length === 1 ? plantIds[0] : null };
     });
     return oldOk('Machine Planning', mongoIds(out));
   }
@@ -51,7 +53,7 @@ export class CompatMachinePlanningController {
   @RequirePermission(PLAN)
   async removeHoliday(@Auth() who: Principal, @Param('id') id: string) {
     await runAs(this.db, who, async (ctx) => {
-      const uuid = await platformId(ctx.tx, plantHolidays, id, 'Holiday not found');
+      const uuid = await platformId(ctx.tx, holidays, id, 'Holiday not found');
       await plantFor(ctx, who, PLAN, await this.planning.holidayPlant(ctx, uuid));
       return this.planning.removeHoliday(ctx, uuid);
     });

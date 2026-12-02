@@ -7,7 +7,6 @@ import ActivateRowButton from "../../../../Admin/components/ActivateRowButton";
 import { supplierService } from "../../../../api/services";
 import { Helmet } from "react-helmet";
 import useInventoryEnums from "../../../inventory/hooks/useInventoryEnums";
-const serverUrl = import.meta.env.VITE_SERVER_URL;
 
 export default function Supplier() {
   // The item types' words: the server's (owner 2026-11-22: never typed here)
@@ -49,10 +48,10 @@ export default function Supplier() {
           { name: "Supplier Email", value: "email" },
           { name: "Status", value: "status" },
         ]}
-        url={`${serverUrl}/supplier/`}
+        url="/supplier/"
         updateurl={"/supplier/update"}
         createurl={"/supplier/create"}
-        deleteurl={`${serverUrl}/supplier`}
+        deleteurl="/supplier"
         deleteMessage={
           "This supplier will be deactivated and can no longer be chosen on new orders. Do you want to proceed?"
         }

@@ -2,12 +2,14 @@
 // The Orders list in the same layout as Sales Order Booking and Art Work (owner 2026-11-22): search, All Categories,
 // All Paper Types, the Pending / Completed tabs, Create; columns Order No, Date, Client, Product, PO, Category, Qty,
 // Job Type, OR Status, Status; each row's actions View (the form, read-only, in a popup), Edit and Cancel.
-import { useState, useEffect, useMemo } from "react";
-import { HStack, Select, Button, Modal, ModalOverlay, ModalContent, ModalHeader, ModalCloseButton, ModalBody, Text, Box, Flex, Icon } from "@chakra-ui/react";
+import { useState, useEffect } from "react";
+import { HStack, Button, Modal, ModalOverlay, ModalContent, ModalHeader, ModalCloseButton, ModalBody, Text, Box, Flex, Icon } from "@chakra-ui/react";
 import { BiGitBranch } from "react-icons/bi";
 import { useNavigate, useLocation } from "react-router-dom";
 import { useUser } from "../../../../Admin/context/UserContext";
-import { useMasterData } from "../../../../Admin/context/MasterDataContext";
+import { useMayEditCompleted } from "../../../../shared/roleRules";
+import CategoryPaperTypeFilters from "../../components/CategoryPaperTypeFilters";
+import StatusTabs from "../../../../shared/list/StatusTabs";
 import ListingLayout from "../../../../Admin/layouts/ListingLayout";
 import { Helmet } from "react-helmet";
 import OrderReceivedForm from "./OrderReceivedForm";
@@ -15,12 +17,15 @@ import RepeatJobSetupModal from "./components/RepeatJobSetupModal";
 import { TruncatedText } from "../../../../Admin/components/TableComponent";
 import { formatDateForDisplay as formatDate } from "../../../../utils/dateHelpers";
 
-const serverUrl = import.meta.env.VITE_SERVER_URL;
-
 /** The order's statuses under each tab: Completed also holds the dispatched ("closed") ones */
 const PENDING = ["pending"];
 const COMPLETED = ["complete", "completed", "done", "Done", "Complete", "Completed", "closed"];
-const REPEAT_FIELDS = ["date", "productId", "categoryId", "clientId", "paperTypeId", "paperTypeLabel", "gsm", "gsmBaseline", "gsmChangeReason", "gsmEffectiveDate", "artWorkNumber", "totalQuantity", "size", "rate", "rateBaseline", "rateChangeReason", "rateEffectiveDate", "jobCardNo"];
+/** The two tabs (the one status tab strip, in the colours of this list's OR Status words) */
+const ORDER_TABS = [
+  { key: "pending", label: "Pending", color: "#FFA800" },
+  { key: "completed", label: "Completed", color: "#1BC5BD" },
+];
+const REPEAT_FIELDS = ["date", "productId", "categoryId", "clientId", "paperTypeId", "paperTypeLabel", "gsm", "gsmBaseline", "gsmChangeReason", "artWorkNumber", "totalQuantity", "size", "rate", "rateBaseline", "rateChangeReason"];
 /** A tab asked by another page (the home page's card, an older link) */
 const resolveTab = (t) => {
   const lower = String(t || "").toLowerCase();
@@ -28,15 +33,10 @@ const resolveTab = (t) => {
 };
 
 export default function OrderReceived() {
-  const { permission, isSuperAdmin, user } = useUser();
-  const isAdmin = Boolean(
-    isSuperAdmin ||
-    user?.roles?.some((r) => {
-      const name = (typeof r === "object" ? (r?.roleName || r?.name) : r) || "";
-      return String(name).toLowerCase().replace(/\s/g, "").includes("admin");
-    }) ||
-    (typeof user?.roleName === "string" && user.roleName.toLowerCase().includes("admin"))
-  );
+  const { permission, isSuperAdmin } = useUser();
+  // Rights, never a role's name (owner 2026-11-21): cancel is the delete right; a completed order's, completedOrder_edit too
+  const mayCancel = Boolean(isSuperAdmin || permission?.includes("orderreceivedreport_delete") || permission?.includes("orderReceived_delete"));
+  const mayCancelCompleted = useMayEditCompleted("order");
   const navigate = useNavigate();
   const location = useLocation();
 
@@ -61,15 +61,6 @@ export default function OrderReceived() {
   const [query, setQuery] = useState("");
   const [filters, setFilters] = useState([{ columnName: "", searchType: "", searchValue: "" }]);
 
-  const masterData = useMasterData();
-  const categories = useMemo(
-    () => [...(masterData.data.categories || [])].sort((a, b) => (a.name || "").localeCompare(b.name || "")),
-    [masterData.data.categories]
-  );
-  const paperTypes = useMemo(
-    () => [...(masterData.data.paperTypes || [])].sort((a, b) => (a.name || "").localeCompare(b.name || "")),
-    [masterData.data.paperTypes]
-  );
   const [categoryId, setCategoryId] = useState("");
   const [paperTypeId, setPaperTypeId] = useState("");
   const [statusTab, setStatusTab] = useState(resolveTab(new URLSearchParams(location.search).get("tab") || location.state?.activeTab));
@@ -81,25 +72,6 @@ export default function OrderReceived() {
   const preFilters = { status: 1, orderReceivedStatus: { $in: statusTab === "completed" ? COMPLETED : PENDING } };
   if (categoryId) preFilters.category = categoryId;
   if (paperTypeId) preFilters.paperType = paperTypeId;
-
-  const tabButton = (key, label, color) => (
-    <Button
-      size="xs"
-      variant="ghost"
-      borderRadius="sm"
-      bg={statusTab === key ? "white" : "transparent"}
-      color={statusTab === key ? color : "gray.600"}
-      boxShadow={statusTab === key ? "xs" : "none"}
-      onClick={() => setStatusTab(key)}
-      _hover={{ bg: statusTab === key ? "white" : "gray.100" }}
-      fontWeight="700"
-      px={2.5}
-      h="22px"
-      fontSize="11px"
-    >
-      {label}
-    </Button>
-  );
 
   return (
     <>
@@ -150,11 +122,11 @@ export default function OrderReceived() {
             },
           },
         ]}
-        url={`${serverUrl}/order-received/?join=client,product,category,products`}
+        url="/order-received/?join=client,product,category,products"
         updateurl={"/order-received/update"}
         createurl={"/order-received/create"}
-        deleteurl={`${serverUrl}/order-received`}
-        deleteMessage={"Deleting this order received will cause errors in the backend. Do you want to proceed ? "}
+        deleteurl="/order-received"
+        deleteMessage={"Cancel this order? Its SOB and ArtWork are cancelled with it. It is refused while a Job Sheet or Job Card made from it is open."}
         selectedRows={selectedRows}
         setSelectedRows={setSelectedRows}
         reload={reload}
@@ -167,55 +139,17 @@ export default function OrderReceived() {
         status="all"
         extraButtons={
           <HStack spacing={2} w="auto">
-            <Select
-              size="xs"
-              fontSize="xs"
-              w={{ base: "120px", lg: "150px" }}
-              placeholder="All Categories"
-              aria-label="Category"
-              value={categoryId}
-              onChange={(e) => {
-                setCategoryId(e.target.value);
-                setPaperTypeId(""); // a new category: its own paper types
-              }}
-              bg="white"
-              borderRadius="md"
-              borderColor="#4C585B"
-            >
-              {categories.map((c) => <option key={c._id} value={c._id}>{c.name}</option>)}
-            </Select>
-            <Select
-              size="xs"
-              fontSize="xs"
-              w={{ base: "120px", lg: "150px" }}
-              placeholder="All Paper Types"
-              aria-label="Paper type"
-              value={paperTypeId}
-              onChange={(e) => setPaperTypeId(e.target.value)}
-              bg="white"
-              borderRadius="md"
-              borderColor="#4C585B"
-              isDisabled={!categoryId && paperTypes.length > 0}
-            >
-              {paperTypes
-                .filter((p) => {
-                  if (!categoryId) return true;
-                  const cat = categories.find((c) => c._id === categoryId);
-                  if (!cat) return true;
-                  const allowed = (cat.allowedPaperTypes || []).map((id) => (typeof id === "object" ? String(id._id || id) : String(id)));
-                  return allowed.length === 0 || allowed.includes(String(p._id));
-                })
-                .map((p) => <option key={p._id} value={p._id}>{p.name}</option>)}
-            </Select>
-            <HStack spacing={0} bg="gray.50" p="2px" borderRadius="md" border="1px solid" borderColor="#4C585B">
-              {tabButton("pending", "Pending", "#FFA800")}
-              {tabButton("completed", "Completed", "#1BC5BD")}
-            </HStack>
+            <CategoryPaperTypeFilters
+              categoryId={categoryId}
+              paperTypeId={paperTypeId}
+              onChange={(next) => { setCategoryId(next.categoryId); setPaperTypeId(next.paperTypeId); }}
+            />
+            <StatusTabs label="Order Received status" value={statusTab} onChange={setStatusTab} flexWrap="nowrap" tabs={ORDER_TABS} />
           </HStack>
         }
         createPermission={isSuperAdmin || permission?.includes("orderReceived_create") || permission?.includes("orderreceivedreport_create")}
         updatePermission={isSuperAdmin || permission?.includes("orderReceived_update") || permission?.includes("orderreceivedreport_update")}
-        deletePermission={true}
+        deletePermission={mayCancel}
         onCreateClick={() => setIsJobTypeModalOpen(true)}
         showEmpty={false}
         compactActions={true}
@@ -223,8 +157,8 @@ export default function OrderReceived() {
         // Only a pending order can be edited; a cancelled one nothing. After pending the server holds it.
         disableEditCondition={(row) => row.status === 3 || String(row.orderReceivedStatus || "").toLowerCase() !== "pending"}
         disableDeleteCondition={(row) => {
-          if (isSuperAdmin || isAdmin) return false;
-          // Once an order moves past "pending", cancelling is for admins only
+          if (mayCancelCompleted) return false;
+          // Once an order moves past "pending", cancelling needs the right to change a completed order
           return String(row.orderReceivedStatus || "").toLowerCase() !== "pending";
         }}
         ViewComponent={OrderReceivedForm}

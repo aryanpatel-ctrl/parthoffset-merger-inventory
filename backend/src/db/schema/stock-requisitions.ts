@@ -4,6 +4,7 @@ import { departments, tenants } from './core';
 import { documents } from './documents';
 import { items } from './masters';
 import { companies, plants, storageLocations } from './org';
+import { reasons } from './production-masters';
 
 /**
  * Material requisitions (SAP: purchase requisitions / reservations; Dynamics 365: purchase requisitions). The MR's
@@ -24,9 +25,9 @@ export const materialRequisitions = pgTable('material_requisitions', {
   systemDemand: boolean('system_demand').notNull().default(false),
   // The job it is for (any registered document: a Job Card once that module exists)
   jobDocId: uuid('job_doc_id'),
-  // An advance purchase's reason (the current app's purpose.category): price_increase / bulk_discount / safety_stock /
-  // long_lead_time / reorder_level (made from the low-stock list) / other (said in purpose)
-  purposeCategory: text('purpose_category'),
+  // An advance purchase's purpose (Reasons kind mr_purpose: price increase, safety stock, reorder level …) or a
+  // supplementary MR's reason (kind mr_supplementary: wastage, order increase …); the current app's purpose.category
+  purposeReasonId: uuid('purpose_reason_id'),
   // Free text: the purpose note of an advance purchase, why a supplementary or re-order MR was raised
   purpose: text('purpose'),
   requiredBy: date('required_by'),
@@ -42,10 +43,20 @@ export const materialRequisitions = pgTable('material_requisitions', {
   // screens no longer see it (the compat layer answers 404 and leaves it out of its lists)
   deletedAt: timestamp('deleted_at', { withTimezone: true }),
   deletedBy: uuid('deleted_by'),
+  // Its progress, stored (ERPNext Material Request per_ordered / per_received; report 2026-12-01 item 19), over its
+  // approved lines (what each asks, less what re-order MRs ask again): on POs or received, received, issued (%). Kept
+  // at the end of every transaction that moves them (progress_queue, filled by triggers; ProgressQueue drains it)
+  // Its status word (ERPNext MR set_status: Pending, Partially Ordered, Ordered, Partially Received, Received, Issued)
+  // is worked out from its status and these (stock/domain/mr-status-word.ts)
+  perOrdered: numeric('per_ordered', { precision: 9, scale: 3 }).notNull().default('0'),
+  perReceived: numeric('per_received', { precision: 9, scale: 3 }).notNull().default('0'),
+  perIssued: numeric('per_issued', { precision: 9, scale: 3 }).notNull().default('0'),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
   updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
 }, (t) => [
   unique('material_requisitions_tenant_id').on(t.tenantId, t.id),
+  check('material_requisitions_progress', sql`${t.perOrdered} between 0 and 100 and ${t.perReceived} between 0 and 100 and ${t.perIssued} between 0 and 100`),
+
   index('material_requisitions_job').on(t.tenantId, t.jobDocId),
   // The MR list: newest first
   index('material_requisitions_list').on(t.tenantId, t.createdAt),
@@ -54,7 +65,10 @@ export const materialRequisitions = pgTable('material_requisitions', {
   foreignKey({ name: 'material_requisitions_plant_fk', columns: [t.tenantId, t.plantId], foreignColumns: [plants.tenantId, plants.id] }),
   foreignKey({ name: 'material_requisitions_job_fk', columns: [t.tenantId, t.jobDocId], foreignColumns: [documents.tenantId, documents.id] }),
   foreignKey({ name: 'material_requisitions_department_fk', columns: [t.tenantId, t.departmentId], foreignColumns: [departments.tenantId, departments.id] }),
+  foreignKey({ name: 'material_requisitions_purpose_fk', columns: [t.tenantId, t.purposeReasonId], foreignColumns: [reasons.tenantId, reasons.id] }),
   check('material_requisitions_urgency', sql`${t.urgency} in ('normal', 'high', 'critical')`),
+  // domain/mr-rules MR_TYPES
+  check('material_requisitions_type', sql`${t.mrType} in ('job', 'advance', 'supplementary', 'reorder')`),
   index('material_requisitions_department').on(t.tenantId, t.departmentId),
 ]);
 
@@ -100,8 +114,12 @@ export const mrLines = pgTable('mr_lines', {
   // When the line first held stock (first approved): with the hold order "first held keeps it" (owner 2026-11-17) the
   // queue goes by it. Kept through a re-approval and a change of quantity; Move hold sets it earlier, with a reason
   heldSince: timestamp('held_since', { withTimezone: true }),
-  // No longer read or written: what a re-order covers is derived from the re-order MR lines (parentLineId)
-  reorderedQty: numeric('reordered_qty', { precision: 18, scale: 3 }).notNull().default('0'),
+  // Unreserve (0248; ERPNext: the Work Order's Stock Reservation › Unreserve): the line gave up its hold, with a reason. It
+  // then holds only its own goods (bought and received for it), as a stopped job's lines, until Reserve puts it back in the
+  // queue behind the lines holding now
+  holdReleasedAt: timestamp('hold_released_at', { withTimezone: true }),
+  holdReleasedBy: uuid('hold_released_by'),
+  holdReleaseReason: text('hold_release_reason'),
   // A re-order MR's line: the original MR line it replaces goods for (that line is never edited; its cover is
   // derived from these lines)
   parentLineId: uuid('parent_line_id'),
@@ -112,11 +130,15 @@ export const mrLines = pgTable('mr_lines', {
   sentForRfqAt: timestamp('sent_for_rfq_at', { withTimezone: true }),
 }, (t) => [
   check('mr_lines_buy_qty', sql`${t.buyQty} is null or ${t.buyQty} >= 0`),
+  check('mr_lines_quantities', sql`${t.quantity} >= 0 and (${t.approvedQty} is null or ${t.approvedQty} >= 0) and (${t.reviewQty} is null or ${t.reviewQty} >= 0)`),
+  check('mr_lines_decision', sql`${t.decision} in ('pending', 'approved', 'held', 'rejected')`),
+  check('mr_lines_hold_release', sql`(${t.holdReleasedAt} is null) = (${t.holdReleaseReason} is null) and (${t.holdReleaseReason} is null or length(btrim(${t.holdReleaseReason})) >= 3)`),
   unique('mr_lines_tenant_id').on(t.tenantId, t.id),
   uniqueIndex('mr_lines_no').on(t.mrId, t.lineNo),
   uniqueIndex('mr_lines_item_spec').on(t.mrId, t.itemId, t.specification),
   index('mr_lines_item').on(t.tenantId, t.itemId),
   index('mr_lines_parent').on(t.tenantId, t.parentLineId),
+  index('mr_lines_alternative').on(t.tenantId, t.alternativeOf),
   foreignKey({ name: 'mr_lines_mr_fk', columns: [t.tenantId, t.mrId], foreignColumns: [materialRequisitions.tenantId, materialRequisitions.id] }).onDelete('cascade'),
   foreignKey({ name: 'mr_lines_item_fk', columns: [t.tenantId, t.itemId], foreignColumns: [items.tenantId, items.id] }),
   foreignKey({ name: 'mr_lines_parent_fk', columns: [t.tenantId, t.parentLineId], foreignColumns: [t.tenantId, t.id] }),

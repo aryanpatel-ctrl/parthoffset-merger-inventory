@@ -24,7 +24,9 @@ const text = (v: string | null | undefined): string => v ?? '';
 export const oldDispatch = (d: Dispatch, orderQuantity: (orderId: string) => number | null) => ({
   id: d.id,
   number: d.number,
-  challanNo: d.challanNo,
+  challanNo: d.challanNo ?? '',
+  // Given by the Delivery challan series (none typed; report 2026-12-01 item 16)
+  challanFromSeries: !!d.challanFromSeries,
   challanDate: d.challanDate,
   dispatchType: d.dispatchType ?? 'standard',
   client: d.clientName,
@@ -53,6 +55,8 @@ export const oldDispatch = (d: Dispatch, orderQuantity: (orderId: string) => num
     orderId: l.orderId,
     orderNo: l.orderNo,
     orderTotalQty: orderQuantity(l.orderId),
+    // What submitted Packing Slips packed of it (ERPNext: Delivery Note Item › Packed Qty)
+    packedQty: l.packedQty,
   })),
   totalQty: d.totalQty,
   plantId: d.plantId,

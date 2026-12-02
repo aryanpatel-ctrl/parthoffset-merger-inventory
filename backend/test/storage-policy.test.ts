@@ -102,16 +102,16 @@ describe('Dispatch and the Tooling store', () => {
 describe('a process added after the routing was made', () => {
   const stepsOf = async () => (await owner.query(`select seq, operation, required from routing_steps order by seq`)).rows;
 
-  test('Gang separation gets its step in the floor\'s order when the Process Master first needs it, once; other steps stay as they were', async () => {
+  test('Guillotine cutting gets its step in the floor\'s order when the Process Master first needs it, once; other steps stay as they were', async () => {
     const [{ id }] = (await owner.query(`insert into routings (tenant_id, plant_id) values ($1, $2) returning id`, [s.t.tenantId, s.t.ahd])).rows;
-    const before = OPERATION_KIND_LIST.filter((k) => k !== 'gang_separation');
+    const before = OPERATION_KIND_LIST.filter((k) => k !== 'guillotine');
     for (const [i, operation] of before.entries()) await owner.query(`insert into routing_steps (tenant_id, routing_id, seq, operation, required) values ($1, $2, $3, $4, $5)`, [s.t.tenantId, id, i + 1, operation, operation === 'packing']);
-    await s.inT((ctx) => app.get(ProcessMasterService).set(ctx, 'gang_separation', {}));
+    await s.inT((ctx) => app.get(ProcessMasterService).set(ctx, 'guillotine', {}));
     const steps = await stepsOf();
     expect(steps.map((x) => x.operation)).toEqual(OPERATION_KIND_LIST);
     expect(steps.map((x) => x.seq)).toEqual(OPERATION_KIND_LIST.map((_, i) => i + 1));
     expect(steps.filter((x) => x.required).map((x) => x.operation)).toEqual(['packing']);
-    await s.inT((ctx) => app.get(ProcessMasterService).set(ctx, 'gang_separation', {}));
+    await s.inT((ctx) => app.get(ProcessMasterService).set(ctx, 'guillotine', {}));
     expect(await stepsOf()).toHaveLength(OPERATION_KIND_LIST.length);
   });
 });

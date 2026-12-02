@@ -2,8 +2,11 @@ import { TOOL_KINDS } from '../../masters/domain/production-masters';
 import { PROCESS_OPTION_KINDS } from '../../masters/process-options.service';
 import { STEP_KINDS } from '../../process-steps/domain/process-step-rules';
 
-/** The tool kinds with rights of their own: the plates' are their process steps' (printingPlate_*, coatingPlate_*) */
-const MASTER_TOOL_KINDS = Object.values(TOOL_KINDS).filter((k) => !Object.values(STEP_KINDS).some((st) => st.right === k.right));
+/**
+ * The tool kinds with rights of their own: the plates' are their process steps' (printingPlate_*, coatingPlate_*), and
+ * a kind kept under the Tool master's own rights (Spot UV Film: machine_*, listed with the machines) is not listed twice
+ */
+const MASTER_TOOL_KINDS = Object.values(TOOL_KINDS).filter((k) => k.right !== 'machine' && !Object.values(STEP_KINDS).some((st) => st.right === k.right));
 
 /**
  * The rights the platform checks (domain: no database), for the role screens: each with its module and what it
@@ -12,7 +15,7 @@ const MASTER_TOOL_KINDS = Object.values(TOOL_KINDS).filter((k) => !Object.values
  * the current app's. A test reads the code and fails when a right is checked that is not listed here, or listed
  * but never checked (test/unit/permission-catalogue.test.ts). The rights of production options, tools and process
  * steps come from their kinds, so a new kind brings its rights.
- * '*' is not a right: the role named Super Admin holds every one.
+ * '*' is not a right: the all-rights role (Super Admin) holds every one.
  */
 export interface RightDef {
   key: string;
@@ -67,16 +70,38 @@ export const RIGHTS: RightDef[] = [
     ['messageLog_read', 'See the whole message log (every email and WhatsApp sent, not sent and why) and export it'],
     ['event_read', 'See the event monitor: events between modules and messages that failed, are retried or wait too long, with their errors'],
     ['event_retry', 'Send a failed event again from the event monitor'],
+    // Owner 2026-11-30: everyone else's notifications are a right of their own (each user always reads their own)
+    ['notification_read_all', "See everyone's notifications, and get the ones addressed to no one"],
   ]),
   ...rights('Masters', [
     ['item_read', 'See items'], ['item_pick', 'Pick items in forms: the codes and names of active items'], ['item_create', 'Create items'], ['item_update', 'Edit items'],
+    // Master › Units (every unit box offers the active ones to everyone signed in; these are for the master itself)
+    ['unit_read', 'See units of measure and their history'], ['unit_create', 'Create units of measure'], ['unit_update', 'Edit and deactivate units of measure'],
+    // The item master's own masters (report 2026-12-01; the item forms' boxes offer their active rows to everyone who picks items)
+    ['itemAttribute_read', 'See item attributes (paper quality, mill, GSM, size …) with their values and history'], ['itemAttribute_create', 'Create item attributes'],
+    ['itemAttribute_update', 'Edit item attributes and their values, merge a value into another, and disable them'],
+    ['itemTaxTemplate_read', 'See item tax templates (GST rates)'], ['itemTaxTemplate_create', 'Create item tax templates'], ['itemTaxTemplate_update', 'Edit and disable item tax templates'],
+    ['hsn_read', 'See GST HSN codes and their taxes'], ['hsn_create', 'Create GST HSN codes'], ['hsn_update', 'Edit GST HSN codes\' words and taxes, and disable them'],
+    ['itemGroup_read', 'See the item group tree'], ['itemGroup_create', 'Create item groups'], ['itemGroup_update', 'Edit, move and disable item groups, their defaults and taxes'],
+    // Price List and Item Price (ERPNext's; the party forms' box offers the enabled lists to whoever edits clients or suppliers)
+    ['priceList_read', 'See price lists'], ['priceList_create', 'Create price lists'], ['priceList_update', 'Edit, enable and disable price lists'],
+    ['itemPrice_read', 'See item prices (a product\'s selling prices, an item\'s buying prices)'], ['itemPrice_create', 'Add item prices'], ['itemPrice_update', 'Change, end and remove item prices'],
     ['supplier_read', 'See suppliers'], ['supplier_pick', 'Pick suppliers in forms: the codes and names of active suppliers'], ['supplier_create', 'Create suppliers'], ['supplier_update', 'Edit suppliers'],
+    // Payment Term and Payment Terms Template, as ERPNext (report 2026-12-01 item 12; the forms' boxes offer the active
+    // templates to everyone signed in)
+    ['paymentTerm_read', 'See Payment Terms and their history'], ['paymentTerm_create', 'Create Payment Terms'], ['paymentTerm_update', 'Edit and disable Payment Terms'],
+    ['paymentTermsTemplate_read', 'See Payment Terms Templates and their history'], ['paymentTermsTemplate_create', 'Create Payment Terms Templates'],
+    ['paymentTermsTemplate_update', 'Edit Payment Terms Templates (their schedule) and disable them'],
     ['paperType_read', 'See paper types'], ['paperType_create', 'Create paper types'], ['paperType_update', 'Edit paper types'],
     ['category_read', 'See categories'], ['category_create', 'Create categories'], ['category_update', 'Edit categories'],
     ['orderMode_read', 'See order modes'], ['orderMode_create', 'Create order modes'], ['orderMode_update', 'Edit order modes'],
     ['client_read', 'See clients'], ['client_create', 'Create clients'], ['client_update', 'Edit clients'],
     ['product_read', 'See products'], ['product_create', 'Create products'], ['product_update', 'Edit products'],
     ['machine_read', 'See machines'], ['machine_create', 'Create machines'], ['machine_update', 'Edit machines'],
+    // Master › Machine Types (report 2026-12-01; the Machine form's box offers the active ones to whoever edits machines)
+    ['machineType_read', 'See machine types and their history'], ['machineType_create', 'Create machine types'], ['machineType_update', 'Edit and deactivate machine types'],
+    // Master › Holiday List (ERPNext: Holiday List; 0234): the days off capacity planning skips
+    ['holidayList_read', 'See holiday lists and their history'], ['holidayList_create', 'Create holiday lists'], ['holidayList_update', 'Edit and deactivate holiday lists, add weekly holidays'],
     ['routing_read', 'See routings (the operations a category\'s jobs run through)'], ['routing_create', 'Create routings'], ['routing_update', 'Edit routings'],
     ['reason_read', 'See the shop floor\'s reasons (waste, downtime, QC reject, close short, reprint)'], ['reason_create', 'Create reasons'], ['reason_update', 'Edit reasons'],
     ['shift_read', 'See shifts'], ['shift_create', 'Create shifts'], ['shift_update', 'Edit shifts'],
@@ -94,7 +119,8 @@ export const RIGHTS: RightDef[] = [
     // Edit and complete orders, and reopen one fully dispatched ("Reopen for dispatch", owner decision 2026-10-31)
     ['orderreceivedreport_update', 'Edit, complete and reopen orders'], ['orderreceivedreport_delete', 'Cancel orders'],
     // Owner 2026-11-22 (the ERPNext check: a Sales Order's Close): an order the customer needs no more of
-    ['orderreceivedreport_close', 'Close an order short, or reopen a closed one for dispatch'],
+    // Report 2026-12-01 item 17: also a Customer PO's Close / Re-open, and Hold / Resume of an order or a Customer PO
+    ['orderreceivedreport_close', 'Close an order or Customer PO short, re-open it, or put it on hold and resume it'],
     // Owner 2026-11-22: was the Super Admin's only, on the form (an order's ETC: its days to deliver)
     ['orderreceivedreport_etc', 'Change an order\'s days to deliver (ETC) once it is saved'],
     ['orderreceivedreport_credit', 'Release an order over its client\'s credit limit'],
@@ -109,7 +135,6 @@ export const RIGHTS: RightDef[] = [
   ...rights('Production', [
     ['jobSheetPreparation_read', 'See Job Sheets'], ['jobSheetPreparation_create', 'Plan Job Sheets'],
     ['jobSheetPreparation_update', 'Edit and complete Job Sheets'], ['jobSheetPreparation_delete', 'Cancel Job Sheets'],
-    ['gangJob_approve', 'Approve Gang Jobs, when an approval rule asks it'],
     ['jobcardgenerate_read', 'See Job Cards'], ['jobcardgenerate_create', 'Make Job Cards'],
     ['jobcardgenerate_update', 'Edit and complete Job Cards'], ['jobcardgenerate_delete', 'Cancel and revoke Job Cards'],
     // Owner 2026-11-22: finished goods written off or moved to another order (Finished Goods Stock), apart from production
@@ -122,7 +147,9 @@ export const RIGHTS: RightDef[] = [
   ...Object.values(STEP_KINDS).flatMap((k) => kindRights('Production', k.right, `${k.label.toLowerCase()} steps`, ['read', 'create', 'update', 'delete'])),
   ...rights('Inventory', [
     ['stock_read', 'See stock'], ['stock_post', 'Post stock movements'], ['stock_update', 'Set reorder levels'],
-    ['stockPeriod_close', 'Close a stock period (month)'], ['stockPeriod_reopen', 'Reopen a closed stock period'],
+    // Stock Settings (ERPNext; 0229, were the stock period's close and reopen)
+    ['stock_backdate', 'Create or edit back-dated stock transactions (before the item\'s last movement in that place)'],
+    ['stock_frozen_edit', 'Create or edit stock transactions in frozen stock (Stock Frozen Up To, Freeze Stocks Older Than)'],
     ['materialRequisition_read', 'See MRs'], ['materialRequisition_create', 'Raise MRs'], ['materialRequisition_update', 'Edit, submit, cancel and close MRs'],
     ['materialRequisition_approve', 'Review MRs and send them for RFQ'],
     // Owner 2026-11-23: incoming material taken for a job no more urgent than the one it was promised to (Review › Stock ▸)
@@ -134,18 +161,27 @@ export const RIGHTS: RightDef[] = [
     ['purchaseOrder_approve', 'Approve POs an Approval Rule stops (e.g. above an amount)'],
     ['grn_read', 'See GRNs and gate entries'], ['grn_create', 'Receive goods (GRNs) and record deliveries at the gate'], ['grn_qc', 'Record QC (and reset a QC not posted), retests and expiry extensions'],
     ['grn_post', 'Post GRNs to stock after their QC'],
+    // Report 2026-12-01 item 20 (ERPNext: Stock Settings' Role Allowed to Over Deliver/Receive): held by no role but the
+    // all-rights one at first
+    ['overDeliveryReceipt_allow', 'Over deliver or receive beyond the Over Delivery/Receipt Allowance (a GRN or a dispatch), with a reason'],
     ['purchaseReturn_read', 'See purchase returns'], ['purchaseReturn_update', 'Send purchase returns'], ['purchaseReturn_resolve', "Review rejected goods, record the supplier's decision"],
     ['debitNote_read', 'See debit notes'], ['debitNote_settle', 'Settle debit notes'],
     ['debitNote_update', "Record a supplier's dispute of a debit note and its outcome (cancel a disputed one), edit its remarks"],
-    ['stockAdjustment_read', 'See stock adjustments'], ['stockAdjustment_create', 'Make stock adjustments'], ['stockAdjustment_update', 'Edit, submit and cancel stock adjustments'],
-    ['stockAdjustment_approve', 'Approve stock adjustments'], ['stockAdjustment_post', 'Post approved stock adjustments'],
+    // ERPNext's Stock Reconciliation (it was the stock adjustment: its rights keep their names)
+    ['stockAdjustment_read', 'See Stock Reconciliations'], ['stockAdjustment_create', 'Make Stock Reconciliations (Opening Stock too)'], ['stockAdjustment_update', 'Edit, submit and cancel Stock Reconciliations'],
+    ['stockAdjustment_approve', 'Approve Stock Reconciliations'], ['stockAdjustment_post', 'Post approved Stock Reconciliations'],
+    // ERPNext's Stock Entry (Material Receipt, Material Issue, Repack) and its Stock Entry Type master (0230, 0231)
+    ['stockEntry_read', 'See Stock Entries'], ['stockEntry_create', 'Make Stock Entries'], ['stockEntry_update', 'Edit, submit and cancel Stock Entries'],
+    ['stockEntry_approve', 'Approve Stock Entries'], ['stockEntry_post', 'Post approved Stock Entries'],
+    ['stockEntryType_read', 'See Stock Entry Types'], ['stockEntryType_create', 'Add Stock Entry Types'], ['stockEntryType_update', 'Edit and deactivate Stock Entry Types'],
     ['inventoryAudit_read', 'See stock counts'], ['inventoryAudit_create', 'Start stock counts'], ['inventoryAudit_update', 'Count and submit stock counts'],
     ['inventoryAudit_approve', 'Complete stock counts and make their adjustment'],
   ]),
   own('Inventory', 'materialRequisition_approve', 'Review your own MRs'),
   own('Inventory', 'quotationReview_approve', 'Choose suppliers on a quotation review you sent'),
   own('Inventory', 'grn_qc', 'Record the QC of goods you received'),
-  own('Inventory', 'stockAdjustment_approve', 'Approve your own stock adjustments'),
+  own('Inventory', 'stockAdjustment_approve', 'Approve your own Stock Reconciliations'),
+  own('Inventory', 'stockEntry_approve', 'Approve your own Stock Entries'),
   ...rights('Dispatch', [
     ['dispatch_read', 'See dispatches'], ['dispatch_create', 'Make dispatches and dispatch them'],
     ['dispatch_update', 'Edit dispatches (a dispatched one: its transport only)'], ['dispatch_delete', 'Cancel dispatches'],

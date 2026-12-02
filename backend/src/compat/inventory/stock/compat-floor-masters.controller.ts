@@ -8,7 +8,7 @@ import { REASON_DOCUMENTS, REASON_KIND_LIST, REASON_KINDS, reasonKindOf } from '
 import { activeReasonsOf } from '../../../modules/masters/reason-views';
 import { OperationTypeInput, OperationTypesService } from '../../../modules/masters/operation-types.service';
 import { STANDARD_SOURCES } from '../../../modules/masters/domain/standard-values';
-import { FLOOR_ROLES, FloorPeopleService, FloorPersonInput } from '../../../modules/masters/floor-people.service';
+import { FloorPeopleService, FloorPersonInput, floorRolesOf } from '../../../modules/masters/floor-people.service';
 import { OperationStandardInput, OperationStandardsService } from '../../../modules/masters/operation-standards.service';
 import { ReasonInput, ReasonsService } from '../../../modules/masters/reasons.service';
 import { CompatController, oldOk } from '../../compat-http';
@@ -76,7 +76,8 @@ export class CompatReasonsController {
 
 /**
  * The Process Types screen (Setup, owner 2026-11-17: a new process without a developer), on OperationTypesService: the
- * built-in ones read only, the factory's own added, renamed and made inactive. The routings' rights
+ * built-in ones read only, the factory's own added, renamed and made inactive. Read with the routings' right (the SOB
+ * reads them); written with the Process Master's (machine_*), which owns the process types (one right per master)
  */
 @CompatController('inventory/process-types')
 export class CompatProcessTypesController {
@@ -100,20 +101,20 @@ export class CompatProcessTypesController {
   }
 
   @Post()
-  @RequirePermission('routing_create')
+  @RequirePermission('machine_create')
   async create(@Auth() who: Principal, @Body() body: OperationTypeInput) {
     return oldOk('Process type added: tick it on the SOBs that need it, and choose who runs it on the Process Master', await run(this.db, who, async (ctx) => mongoIds(await this.types.create(ctx, body || {}))));
   }
 
   @Put(':id')
-  @RequirePermission('routing_update')
+  @RequirePermission('machine_update')
   async update(@Auth() who: Principal, @Param('id') id: string, @Body() body: OperationTypeInput) {
     return oldOk('Process type saved', await run(this.db, who, async (ctx) => mongoIds(await this.types.update(ctx, await platformId(ctx.tx, operationTypes, id, NOT_FOUND), body || {}))));
   }
 
   @Post(':id/status')
   @HttpCode(200)
-  @RequirePermission('routing_update')
+  @RequirePermission('machine_update')
   async status(@Auth() who: Principal, @Param('id') id: string, @Body() body: { status?: unknown; reason?: string }) {
     return oldOk('Process type status changed', await run(this.db, who, async (ctx) => mongoIds(await this.types.setStatus(ctx, await platformId(ctx.tx, operationTypes, id, NOT_FOUND), Number(body?.status), body?.reason))));
   }
@@ -145,7 +146,8 @@ export class CompatFloorPeopleController {
       plants: await activePlants(ctx),
       workCentres: await ctx.tx.select({ id: machines.id, code: machines.code, name: machines.name, plantId: machines.plantId }).from(machines)
         .where(eq(machines.status, 1)).orderBy(asc(machines.name)),
-      roles: Object.entries(FLOOR_ROLES).map(([value, label]) => ({ value, label })),
+      // Master › Reasons › Employee role
+      roles: await floorRolesOf(ctx),
     })));
   }
 
@@ -228,7 +230,6 @@ export class CompatOperationStandardsController {
     }));
   }
 
-  /** An operation's figures for every plant (no plantId) or one plant. The service saves all of them: a figure not sent is cleared */
   /** A wrong row taken off; the right per plant is the service's */
   @Post(':id/remove')
   @HttpCode(200)
@@ -237,6 +238,7 @@ export class CompatOperationStandardsController {
     return oldOk('Standard values removed', await run(this.db, who, async (ctx) => mongoIds(await this.standards.remove(ctx, who, await platformId(ctx.tx, operationStandards, id, 'Not found (removed in the meantime?). Reload the page.'), body?.reason))));
   }
 
+  /** An operation's figures for every plant (no plantId) or one plant. The service saves all of them: a figure not sent is cleared */
   @Post()
   @RequirePermission('operationStandard_update')
   async set(@Auth() who: Principal, @Body() body: OperationStandardInput) {

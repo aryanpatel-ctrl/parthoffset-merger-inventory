@@ -1,6 +1,7 @@
 import { Client } from 'pg';
 import type { TestProject } from 'vitest/node';
 import { runMigrations } from '../src/db/migrate';
+import { testOnlyStatusRows } from './fixtures/doc-statuses';
 
 /**
  * One throwaway database per test run on the local PostgreSQL, dropped at the end. The app connects as its own role,
@@ -41,6 +42,14 @@ export default async function setup(project: TestProject) {
   }
   const ownerUrl = withDatabase(ADMIN_URL, dbName);
   await runMigrations({ ownerUrl, appRole: APP_ROLE, extraGrants: ['truncate'] });
+  // The statuses of the document types the tests register for themselves (documents.status is a foreign key)
+  const owner = new Client({ connectionString: ownerUrl });
+  await owner.connect();
+  try {
+    for (const [type, status] of testOnlyStatusRows()) await owner.query('insert into meta.doc_type_statuses (doc_type, status) values ($1, $2) on conflict do nothing', [type, status]);
+  } finally {
+    await owner.end();
+  }
   project.provide('databaseUrl', withDatabase(ADMIN_URL, dbName, { name: APP_ROLE, password: APP_PASSWORD }));
   project.provide('ownerUrl', ownerUrl);
 

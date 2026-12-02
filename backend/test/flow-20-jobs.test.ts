@@ -7,7 +7,7 @@
  * Nothing is set in the database to get past a step.
  *
  *   J1   one product, start to finish: the happy path
- *   J2-4 a Customer PO of three products, accepted into three Orders; J3 and J4 ganged on one sheet
+ *   J2-4 a Customer PO of three products, accepted into three Orders; each on its own Job Sheet
  *   J5   a repeat order
  *   J6   an order in batches
  *   J7   an SOB under an approval rule: sent back, fixed, approved
@@ -15,7 +15,6 @@
  *   J9   the client rejects; we approve the final design ourselves
  *   J10  a link withdrawn, sent again, a reminder; then approved
  *   J11  a Job Sheet refused while its ArtWork waits; completed once approved
- *   J12  a Gang Job that fails its checks (no press), fixed, approved through a rule
  *   J13  an approved SOB's printing changes: its approved ArtWork goes back to Changes asked
  *   J14  the order grows after its Job Card: the card grows and its demand follows
  *   J15  not Stock Complete while paper is short; complete once it comes in
@@ -49,7 +48,6 @@ import { PaperTypesService } from '../src/modules/masters/paper-types.service';
 import { ProductsService } from '../src/modules/masters/products.service';
 import { RoutingsService } from '../src/modules/masters/routings.service';
 import { ProcessStepsService } from '../src/modules/process-steps/process-steps.service';
-import { GangJobService } from '../src/modules/production/gang-job.service';
 import { JobCardService } from '../src/modules/production/job-card.service';
 import { JobAvailabilityService } from '../src/modules/production/job-availability.service';
 import { JobSheetService } from '../src/modules/production/job-sheet.service';
@@ -81,7 +79,7 @@ const today = () => localToday('Asia/Kolkata');
 const dayAfter = (n: number) => localToday('Asia/Kolkata', new Date(Date.now() + n * 864e5));
 const svc = {
   orders: () => app.get(OrdersService), flow: () => app.get(OrderFlowService), sobs: () => app.get(SobService), aws: () => app.get(ArtworkService),
-  sheets: () => app.get(JobSheetService), gangs: () => app.get(GangJobService), cards: () => app.get(JobCardService), steps: () => app.get(ProcessStepsService),
+  sheets: () => app.get(JobSheetService), cards: () => app.get(JobCardService), steps: () => app.get(ProcessStepsService),
   mrs: () => app.get(MrService), ledger: () => app.get(StockLedgerService), docs: () => app.get(DocumentService),
   workflow: () => app.get(WorkflowService), cpos: () => app.get(CustomerPosService),
 };
@@ -228,7 +226,7 @@ describe('twenty jobs through the whole flow', () => {
     expect((card.plannedOperations ?? []).length).toBeGreaterThan(0);
   });
 
-  test('J2-J4 a Customer PO of three products, accepted into three Orders; J2 alone, J3 and J4 ganged on one sheet through an approved Gang Job', async () => {
+  test('J2-J4 a Customer PO of three products, accepted into three Orders; each on its own Job Sheet (one product a sheet)', async () => {
     const po = await inT((ctx) => svc.cpos().create(ctx, { plantId: f.ahd, clientId: f.client, orderModeId: f.mode, poNo: 'MPPL/PO/2026/J2', poDate: today(), requestedDelivery: dayAfter(30), lines: [1, 2, 3].map((p) => ({ productId: f.products[p], paperTypeId: f.paperType, quantity: 8000, rate: 4.5 })) }));
     const accepted = await inT((ctx) => svc.cpos().accept(ctx, po.id));
     const orderIds = accepted.lines.map((l: { orderId: string | null }) => l.orderId as string);
@@ -236,25 +234,21 @@ describe('twenty jobs through the whole flow', () => {
     await toCard('J2', { id: orderIds[0] }, { production: 8000 });
     await ready(jobs.J2.cardId as string);
 
+    // Owner 2026-12-02: no gang jobs: J3 and J4 together on one sheet are refused; each has its own Job Sheet
     const a = await toArtwork(orderIds[1]);
     const b = await toArtwork(orderIds[2]);
     await approvedByClient(a.awId);
     await approvedByClient(b.awId);
-    const cut = { separatedWidthIn: 10, separatedLengthIn: 15, separatedSheetsPerParent: 2 };
-    const sheet = await sheetOf([{ artworkId: a.awId, ups: 4, productionQty: 8000, ...cut }, { artworkId: b.awId, ups: 4, productionQty: 8000, ...cut }], { frontInkReadingId: (await imposedPdf()).id });
-    await completeSheet(sheet.id);
-    // A sheet of two products makes its Job Card only from an approved Gang Job
-    expect(await refusal(cardOf(sheet.id))).toMatch(/Its approved Gang Job comes first/);
-    const gang = await inT((ctx) => svc.gangs().create(ctx, { jobSheetId: sheet.id }));
-    const sent = await inT((ctx) => svc.gangs().submit(ctx, gang.id));
-    expect(sent.status).toBe('approved');
-    const card = await cardOf(sheet.id);
-    const productCards = await inT((ctx) => svc.cards().products(ctx, card.id));
-    expect(productCards).toHaveLength(2);
-    await demandOf(card.id);
-    await plateMade(sheet.id);
-    jobs.J3 = { cardId: card.id, sheetId: sheet.id, orderIds: orderIds.slice(1), sobIds: [a.sobId, b.sobId], awIds: [a.awId, b.awId] };
-    await ready(card.id);
+    expect(await refusal(sheetOf([{ artworkId: a.awId, ups: 4, productionQty: 8000 }, { artworkId: b.awId, ups: 4, productionQty: 8000 }]))).toBe('A Job Sheet is for one product: make a Job Sheet for each product');
+    for (const [key, o, aw] of [['J3', orderIds[1], a], ['J4', orderIds[2], b]] as const) {
+      const sheet = await sheetOf([{ artworkId: aw.awId, ups: 4, productionQty: 8000 }]);
+      await completeSheet(sheet.id);
+      const card = await cardOf(sheet.id);
+      await demandOf(card.id);
+      await plateMade(sheet.id);
+      jobs[key] = { cardId: card.id, sheetId: sheet.id, orderIds: [o], sobIds: [aw.sobId], awIds: [aw.awId] };
+      await ready(card.id);
+    }
   });
 
   test('J5 a repeat order: it names the artwork it repeats, and runs through as any job', async () => {
@@ -372,30 +366,6 @@ describe('twenty jobs through the whole flow', () => {
     await completeSheet(sheet.id);
     const card = await cardOf(sheet.id);
     jobs.J11 = { cardId: card.id, sheetId: sheet.id, orderIds: [order.id], sobIds: [a.sobId], awIds: [a.awId] };
-  });
-
-  test('J12 a Gang Job that fails its checks (no press, no separated size) is not sent; fixed on its sheet, it goes through an approval rule', async () => {
-    const o1 = await takeOrder({}, 0);
-    const o2 = await takeOrder({}, 1);
-    const a = await toArtwork(o1.id);
-    const b = await toArtwork(o2.id);
-    await approvedByClient(a.awId);
-    await approvedByClient(b.awId);
-    const reading = await imposedPdf();
-    const sheet = await sheetOf([{ artworkId: a.awId, ups: 4, productionQty: 10000 }, { artworkId: b.awId, ups: 4, productionQty: 10000 }], { machineId: undefined, frontInkReadingId: reading.id });
-    await completeSheet(sheet.id);
-    const gang = await inT((ctx) => svc.gangs().create(ctx, { jobSheetId: sheet.id }));
-    expect(await refusal(inT((ctx) => svc.gangs().submit(ctx, gang.id)))).toMatch(/can't go for approval/);
-    // Fixed on the sheet: reopened, its press and separated sizes given, completed again
-    await inT((ctx) => svc.sheets().reopen(ctx, sheet.id, 'press and cut sizes added'));
-    const cut = { separatedWidthIn: 10, separatedLengthIn: 15, separatedSheetsPerParent: 2 };
-    await inT((ctx) => svc.sheets().update(ctx, sheet.id, { machineId: f.press, frontInkReadingId: reading.id, rows: [{ artworkId: a.awId, ups: 4, productionQty: 10000, ...cut }, { artworkId: b.awId, ups: 4, productionQty: 10000, ...cut }], reason: 'press and cut sizes added' } as never));
-    await completeSheet(sheet.id);
-    await inT((ctx) => svc.workflow().createRule(ctx, { docType: 'GJ', name: 'Planning head', steps: [{ label: 'Planning head', permission: 'gangJob_approve' }] }));
-    expect((await inT((ctx) => svc.gangs().submit(ctx, gang.id))).status).toBe('pending_approval');
-    expect((await inT(async (ctx) => svc.gangs().decide(ctx, await who(), gang.id, 'approve'))).status).toBe('approved');
-    const card = await cardOf(sheet.id);
-    jobs.J12 = { cardId: card.id, sheetId: sheet.id, orderIds: [o1.id, o2.id], sobIds: [a.sobId, b.sobId], awIds: [a.awId, b.awId] };
   });
 
   test('J13 an approved SOB changes its printing: it says why, and its approved ArtWork goes back to Changes asked until approved again', async () => {

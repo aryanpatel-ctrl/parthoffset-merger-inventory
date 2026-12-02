@@ -1,4 +1,24 @@
-import React from "react";
+import React, { useCallback } from "react";
+import { saveFile } from "../../shared/doc/saveFile";
+import { useCustomToast } from "../../hooks/useCustomToast";
+
+/**
+ * A report's Excel, saved signed in through the shared helper; a refusal is a toast with a title and the server's
+ * reason (never a browser alert)
+ *
+ *   const downloadReport = useReportDownload();
+ *   await downloadReport(`/report-foils/foils?${query}`, "FoilsReport.xlsx");
+ */
+export const useReportDownload = () => {
+  const { showError } = useCustomToast();
+  return useCallback(async (endpoint, fileName) => {
+    try {
+      await saveFile(endpoint, fileName);
+    } catch (err) {
+      showError("Report not downloaded", err?.message || "Something went wrong. Please try again.");
+    }
+  }, [showError]);
+};
 
 const isEmptyReactNode = (node) => {
   if (node === null || node === undefined || node === "") return true;

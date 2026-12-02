@@ -267,7 +267,7 @@ describe('a re-order after a debit note and an order increase (the current app\'
     expect(sourcing).toMatchObject({ applies: true, kind: 'order_increase', parentMr: { _id: legacyId(mr.id), requisitionNo: mr.number }, rfq: { _id: legacyId(po.rfqId as string) } });
     expect(sourcing.options.map((o: { supplier: { supplierName: string }; complete: boolean; enough: boolean; total: number }) => [o.supplier.supplierName, o.complete, o.enough, o.total])).toEqual([['Gujarat Board House', true, true, 4600]]);
     const context = (await get(`/${legacyId(extra.id)}/earlier-rfq`)).body.data;
-    expect(context).toMatchObject({ applies: true, kind: 'order_increase', rfq: { rfqNumber: expect.stringMatching(/^RFQ-/), paymentTermsLabel: 'Net 30 days' } });
+    expect(context).toMatchObject({ applies: true, kind: 'order_increase', rfq: { rfqNumber: expect.stringMatching(/^RFQ-/), paymentTermsLabel: 'Net 30 days (100% 30 days after invoice date)' } });
     expect(context.quotes.map((q: { _id: string; supplierName: string }) => [q._id, q.supplierName])).toEqual([[sourcing.options[0].quoteId, 'Gujarat Board House']]);
     expect(context.after.map((p: { poNumber: string; supplierName: string; lines: unknown[] }) => [p.poNumber, p.supplierName, p.lines.length])).toEqual([[po.number, 'Gujarat Board House', 2]]);
     expect(context.review).toMatchObject({ csNumber: expect.stringMatching(/^CS-/), selectedSuppliers: ['Gujarat Board House'] });

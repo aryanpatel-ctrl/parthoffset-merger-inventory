@@ -5,6 +5,7 @@ import { DateRange, onLocalDays } from '../../common/list-filters';
 import { sortOf } from '../../common/list-sort';
 import { Injectable } from '@nestjs/common';
 import { and, asc, desc, eq, inArray, ne, sql } from 'drizzle-orm';
+import { qualified } from '../../db/sql-helpers';
 import { AuditService } from '../../core/audit/audit.service';
 import { diff } from '../../core/audit/diff';
 import { DocumentService } from '../../core/documents/documents.service';
@@ -61,7 +62,7 @@ export class DowntimeService {
       reasons: await ctx.tx.select({ id: reasons.id, label: reasons.label, needsNote: reasons.needsNote }).from(reasons).where(and(eq(reasons.kind, 'downtime'), eq(reasons.status, 1))).orderBy(asc(reasons.label)),
       people: await ctx.tx.select({ id: floorPeople.id, name: floorPeople.name }).from(floorPeople).where(and(eq(floorPeople.plantId, plantId), eq(floorPeople.status, 1))).orderBy(asc(floorPeople.name)),
       shifts: await ctx.tx.select({ id: shifts.id, name: shifts.name }).from(shifts).where(and(eq(shifts.plantId, plantId), eq(shifts.status, 1))).orderBy(asc(shifts.name)),
-      operationCards: await ctx.tx.select({ id: operationCards.id, number: documents.number, operation: operationCards.operation, machineId: operationCards.machineId, jobNumber: sql<string>`(select number from documents jd where jd.id = ${operationCards.cardId})` })
+      operationCards: await ctx.tx.select({ id: operationCards.id, number: documents.number, operation: operationCards.operation, machineId: operationCards.machineId, jobNumber: sql<string>`(select number from documents jd where jd.id = ${qualified(operationCards.cardId)})` })
         .from(operationCards).innerJoin(documents, eq(documents.id, operationCards.id))
         .where(and(eq(operationCards.plantId, plantId), inArray(documents.status, LIVE_CARD))).orderBy(desc(documents.createdAt)).limit(200),
     };
@@ -133,6 +134,12 @@ export class DowntimeService {
     if (!input.plantId) throw new DomainError('Give the plant', 422);
     const plant = await this.plantOf(ctx, input.plantId);
     const v = await this.values(ctx, plant, input);
+    // ERPNext's Downtime Entry › Operator (required): one entered by hand names who saw it, where the plant has floor
+    // people (a Pause on the console carries its card's operator)
+    if (!v.operatorId && !v.opcId) {
+      const [anyone] = await ctx.tx.select({ id: floorPeople.id }).from(floorPeople).where(and(eq(floorPeople.plantId, plant.id), eq(floorPeople.status, 1))).limit(1);
+      if (anyone) throw new DomainError('Operator is required: choose who was on the workstation', 422);
+    }
     await this.assertFree(ctx, v.machine, v.fromAt, v.toAt);
     const id = randomUUID();
     await this.docs.register(ctx, { id, docType: DTE, companyId: plant.companyId, plantId: plant.id, ...(v.opcId ? { from: { id: v.opcId, relation: 'downtime' } } : {}) });
@@ -200,8 +207,8 @@ export class DowntimeService {
     const doc = await this.docs.get(ctx, id);
     const [r] = await ctx.tx.select({
       e: downtimeEntries, machineName: machines.name, reason: reasons.label, needsNote: reasons.needsNote, operatorName: floorPeople.name, shiftName: shifts.name, by: users.name, timeZone: companies.timeZone,
-      opcNumber: sql<string | null>`(select number from documents od where od.id = ${downtimeEntries.opcId})`,
-      jobId: sql<string | null>`(select card_id from operation_cards oc where oc.id = ${downtimeEntries.opcId})`,
+      opcNumber: sql<string | null>`(select number from documents od where od.id = ${qualified(downtimeEntries.opcId)})`,
+      jobId: sql<string | null>`(select card_id from operation_cards oc where oc.id = ${qualified(downtimeEntries.opcId)})`,
     }).from(downtimeEntries).innerJoin(machines, eq(machines.id, downtimeEntries.machineId)).innerJoin(reasons, eq(reasons.id, downtimeEntries.reasonId))
       .innerJoin(companies, eq(companies.id, downtimeEntries.companyId))
       .leftJoin(floorPeople, eq(floorPeople.id, downtimeEntries.operatorId)).leftJoin(shifts, eq(shifts.id, downtimeEntries.shiftId)).leftJoin(users, eq(users.id, downtimeEntries.createdBy))
@@ -236,8 +243,8 @@ export class DowntimeService {
     const base = and(scope, search, input.machineId ? eq(downtimeEntries.machineId, input.machineId) : undefined);
     const rows = await ctx.tx.select({
       id: downtimeEntries.id, number: documents.number, status: documents.status, machineName: machines.name, reason: reasons.label, fromAt: downtimeEntries.fromAt, toAt: downtimeEntries.toAt,
-      operatorName: floorPeople.name, opcNumber: sql<string | null>`(select number from documents od where od.id = ${downtimeEntries.opcId})`,
-      jobNumber: sql<string | null>`(select jd.number from operation_cards oc join documents jd on jd.id = oc.card_id where oc.id = ${downtimeEntries.opcId})`, createdAt: documents.createdAt, timeZone: companies.timeZone,
+      operatorName: floorPeople.name, opcNumber: sql<string | null>`(select number from documents od where od.id = ${qualified(downtimeEntries.opcId)})`,
+      jobNumber: sql<string | null>`(select jd.number from operation_cards oc join documents jd on jd.id = oc.card_id where oc.id = ${qualified(downtimeEntries.opcId)})`, createdAt: documents.createdAt, timeZone: companies.timeZone,
     }).from(downtimeEntries).innerJoin(documents, eq(documents.id, downtimeEntries.id)).innerJoin(machines, eq(machines.id, downtimeEntries.machineId))
       .innerJoin(reasons, eq(reasons.id, downtimeEntries.reasonId)).innerJoin(companies, eq(companies.id, downtimeEntries.companyId)).leftJoin(floorPeople, eq(floorPeople.id, downtimeEntries.operatorId))
       .where(and(base, inArray(documents.status, statuses)))

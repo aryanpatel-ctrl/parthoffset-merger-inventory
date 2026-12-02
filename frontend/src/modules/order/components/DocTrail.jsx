@@ -1,7 +1,7 @@
 /**
  * What the order flow's display pages share (SAP: the document flow and the change documents of a document's display):
  *   useDocTrail(id): the document, where it came from and what was made from it, and who changed what (GET /documents/:id/trail)
- *   FlowPath: Customer PO → Order → SOB → ArtWork → Job Sheet → Gang Job → Job Card, each with its number, status and link
+ *   FlowPath: Customer PO → Order → SOB → ArtWork → Job Sheet → Job Card, each with its number, status and link
  *   ChangeHistory: who changed what, when and why, newest first, in words
  *   metaOf: the side panel's lines: who made it and when, the last change
  */
@@ -20,10 +20,7 @@ export const FLOW_STEPS = [
   { type: "SOB", name: "SOB", page: (id) => `/admin/sales-order-booking/view/${id}` },
   { type: "AW", name: "ArtWork", page: (id) => `/admin/art-work/view/${id}` },
   { type: "JS", name: "Job Sheet", page: (id) => `/admin/job-sheet-preparation/view/${id}` },
-  { type: "GJ", name: "Gang Job", page: (id) => `/admin/gang-jobs/view/${id}` },
   { type: "JC", name: "Job Card", page: (id) => `/admin/job-card-generate/view/${id}` },
-  // A product's own Job Card under a ganged print run: shown, its page is the print run's
-  { type: "PJC", name: "Product card", page: null },
 ];
 
 /** A status in words: approval_pending → Approval pending */
@@ -58,8 +55,7 @@ export const useDocTrail = (id) => {
 export function FlowPath({ trail, current }) {
   if (!trail) return null;
   const here = trail.document;
-  // Each document once, at its nearest place; cancelled ones left out; of each kind only the nearest (this order's own
-  // product card, not the other products' on the same print run)
+  // Each document once, at its nearest place; cancelled ones left out; of each kind only the nearest
   const nearest = new Map();
   for (const d of [...(here ? [{ ...here, depth: 0 }] : []), ...(trail.flow || [])]) {
     if (d.status === "cancelled") continue;
@@ -74,8 +70,6 @@ export function FlowPath({ trail, current }) {
       {FLOW_STEPS.map((step, i) => {
         const mine = docs.filter((d) => d.docType === step.type);
         const isHere = step.type === current;
-        // A product card shows only where there is one
-        if (step.type === "PJC" && !mine.length) return null;
         return (
           <Flex as="li" key={step.type} align="center" gap={1}>
             {i > 0 && <Box as={FiChevronRight} boxSize="12px" color="fg.placeholder" />}
@@ -133,7 +127,7 @@ export function ChangeHistory({ trail }) {
             <Tr key={`${h.at}-${i}`}>
               <Td whiteSpace="nowrap" fontSize="xs">{formatDateTime(h.at)}</Td>
               <Td fontSize="xs">{h.by || "System"}</Td>
-              <Td fontSize="xs">{`${ACTION[h.action] || statusWords(h.action)}${changesOf(h).length ? `: ${changesOf(h).slice(0, 4).map(changeWords).join("; ")}${changesOf(h).length > 4 ? ` (+${changesOf(h).length - 4} more)` : ""}` : ""}`}</Td>
+              <Td fontSize="xs">{historyWords(h)}</Td>
               <Td fontSize="xs">{h.reason || ""}</Td>
             </Tr>
           ))}

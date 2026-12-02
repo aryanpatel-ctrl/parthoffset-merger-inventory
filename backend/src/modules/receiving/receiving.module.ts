@@ -42,14 +42,15 @@ export class ReceivingModule implements OnModuleInit {
     private readonly grns: GrnService,
     private readonly debitNotes: DebitNoteService,
     private readonly usage: ItemUsageHooks,
+    private readonly gates: GateEntryService,
   ) {}
 
   onModuleInit(): void {
     this.usage.provide('GRNs', rowsNaming(grnLines, grnLines.itemId));
     this.usage.provide('purchase returns', rowsNaming(purchaseReturnLines, purchaseReturnLines.itemId));
     this.usage.provide('debit notes', rowsNaming(debitNoteLines, debitNoteLines.itemId));
-    this.holds.provide((ctx, lot) => this.returns.heldIn(ctx, lot));
-    this.receipts.provide({ inOpenGrns: (ctx, poId) => this.grns.openGrnQuantities(ctx, poId), owedOnReturns: (ctx, poId) => this.returns.owedOn(ctx, poId), debitedSuppliers: (ctx, ids) => this.debitNotes.debitedSuppliers(ctx, ids), receivedLots: receivedLotsOf });
+    this.holds.provide((ctx, lots) => this.returns.heldInLots(ctx, lots));
+    this.receipts.provide({ inOpenGrns: (ctx, poId) => this.grns.openGrnQuantities(ctx, poId), owedOnReturns: (ctx, poId) => this.returns.owedOn(ctx, poId), debitedSuppliers: (ctx, ids) => this.debitNotes.debitedSuppliers(ctx, ids), receivedLots: receivedLotsOf, openGateEntries: (ctx, poId) => this.gates.openNumbersForPo(ctx, poId) });
     // The current app's over_receipt_tolerance_percent and require_batch_number (S5b)
     this.settings.define({ key: OVER_RECEIPT_PERCENT, label: 'A PO line may receive this % more than it ordered (over-receipt tolerance; 0: never more)', schema: z.number().min(0).max(100), default: 0, scopes: ['tenant', 'company', 'plant'] });
     // A delivery bought by weight and counted (catch weight): how far the count may be from the weight's figure

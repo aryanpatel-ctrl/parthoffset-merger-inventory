@@ -1,6 +1,7 @@
-import { useState, useEffect, useMemo, useCallback } from "react";
+import { useState, useCallback } from "react";
 import { useMayEditCompleted } from "../../../../shared/roleRules";
-import { HStack, Select, Button, IconButton, Tooltip, Modal, ModalOverlay, ModalContent, ModalHeader, ModalCloseButton, ModalBody, Text } from "@chakra-ui/react";
+import CategoryPaperTypeFilters from "../../components/CategoryPaperTypeFilters";
+import { HStack, Button, IconButton, Tooltip, Modal, ModalOverlay, ModalContent, ModalHeader, ModalCloseButton, ModalBody, Text } from "@chakra-ui/react";
 import { BiRevision, BiPlus } from "react-icons/bi";
 import { useUser } from "../../../../Admin/context/UserContext";
 import ListingLayout from "../../../../Admin/layouts/ListingLayout";
@@ -9,7 +10,6 @@ import SalesOrderBookingUpdateForm from "./SalesOrderBookingUpdateForm";
 import UpdateQuantityModal from "./components/UpdateQuantityModal";
 import { formatDateForDisplay as formatDate } from "../../../../utils/dateHelpers";
 import { capitalizeStatus } from "../../../../utils";
-const serverUrl = import.meta.env.VITE_SERVER_URL;
 
 export default function SalesOrderBooking() {
   const { permission } = useUser();
@@ -32,8 +32,7 @@ export default function SalesOrderBooking() {
     { columnName: "", searchType: "", searchValue: "" },
   ]);
 
-  const [categories, setCategories] = useState([]);
-  const [paperTypes, setPaperTypes] = useState([]);
+  // The Category and Paper Type filters (CategoryPaperTypeFilters: the app's master data, as the Order list)
   const [categoryId, setCategoryId] = useState("");
   const [paperTypeId, setPaperTypeId] = useState("");
   const [statusTab, setStatusTab] = useState("pending");
@@ -51,34 +50,6 @@ export default function SalesOrderBooking() {
     preFilters.status = 1;
     preFilters.salesOrderBookingStatus = { $in: ["complete", "completed", "done", "Done", "Complete", "Completed"] };
   }
-
-  useEffect(() => {
-    const fetchCategoriesAndPaperTypes = async () => {
-      try {
-        const headers = { 'Authorization': `Bearer ${localStorage.getItem('admin_accessToken')}` };
-        
-        const [resCat, resPaper] = await Promise.all([
-          fetch(`${serverUrl}/category?status=1&limit=500`, { headers }),
-          fetch(`${serverUrl}/paper-type?status=1&limit=1000`, { headers })
-        ]);
-        
-        const jsonCat = await resCat.json();
-        const jsonPaper = await resPaper.json();
-        
-        if (jsonCat.status && jsonCat.data) {
-          const cats = Array.isArray(jsonCat.data.data) ? jsonCat.data.data : jsonCat.data;
-          setCategories(cats.sort((a, b) => (a.name || "").localeCompare(b.name || "")));
-        }
-        if (jsonPaper.status && jsonPaper.data) {
-          const papers = Array.isArray(jsonPaper.data.data) ? jsonPaper.data.data : jsonPaper.data;
-          setPaperTypes(papers.sort((a, b) => (a.name || "").localeCompare(b.name || "")));
-        }
-      } catch (err) {
-        console.error("Failed to fetch dropdown data", err);
-      }
-    };
-    fetchCategoriesAndPaperTypes();
-  }, [reload]);
 
   return (
     <>
@@ -155,12 +126,12 @@ export default function SalesOrderBooking() {
             }
           },
         ]}
-        url={`${serverUrl}/sales-order-booking/?join=client,product,category`}
+        url="/sales-order-booking/?join=client,product,category"
         updateurl={"/sales-order-booking/update"}
         createurl={"/sales-order-booking/create"}
-        deleteurl={`${serverUrl}/sales-order-booking`}
+        deleteurl="/sales-order-booking"
         deleteMessage={
-          "Deleting this Sales Order Booking will cause errors in the backend. Do you want to proceed ? "
+          "Cancel this SOB? Its ArtWork is cancelled with it. It is refused while a Job Sheet or Job Card made from it is open."
         }
         selectedRows={selectedRows}
         setSelectedRows={setSelectedRows}
@@ -175,45 +146,11 @@ export default function SalesOrderBooking() {
         status={statusTab === "deleted" ? "deleted" : "all"}
         extraButtons={
           <HStack spacing={2} w="auto">
-            <Select 
-              size="xs" 
-              fontSize="xs"
-              w={{ base: "120px", lg: "150px" }}
-              placeholder="All Categories" 
-              value={categoryId} 
-              onChange={(e) => {
-                setCategoryId(e.target.value);
-                setPaperTypeId(""); // Reset paper type when category changes
-              }}
-              bg="white"
-              borderRadius="md"
-              borderColor="#4C585B"
-            >
-              {categories.map((c) => <option key={c._id} value={c._id}>{c.name}</option>)}
-            </Select>
-            <Select 
-              size="xs" 
-              fontSize="xs"
-              w={{ base: "120px", lg: "150px" }}
-              placeholder="All Paper Types" 
-              value={paperTypeId} 
-              onChange={(e) => setPaperTypeId(e.target.value)}
-              bg="white"
-              borderRadius="md"
-              borderColor="#4C585B"
-              isDisabled={!categoryId && paperTypes.length > 0}
-            >
-              {paperTypes
-                .filter(p => {
-                  if (!categoryId) return true;
-                  const cat = categories.find(c => c._id === categoryId);
-                  if (!cat) return true;
-                  const allowed = (cat.allowedPaperTypes || []).map(id => typeof id === "object" ? String(id._id || id) : String(id));
-                  return allowed.length === 0 || allowed.includes(String(p._id));
-                })
-                .map((p) => <option key={p._id} value={p._id}>{p.name}</option>)
-              }
-            </Select>
+            <CategoryPaperTypeFilters
+              categoryId={categoryId}
+              paperTypeId={paperTypeId}
+              onChange={(next) => { setCategoryId(next.categoryId); setPaperTypeId(next.paperTypeId); }}
+            />
             <HStack spacing={0} bg="gray.50" p="2px" borderRadius="md" border="1px solid" borderColor="#4C585B">
               <Button
                 size="xs"

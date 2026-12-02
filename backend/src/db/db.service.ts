@@ -69,7 +69,18 @@ export class DbService implements OnModuleDestroy {
    * Runs `work` in one transaction that sees and writes only this company's rows. During an impersonation the
    * transaction also knows the administrator acting (app.impersonator_id), which the change log records.
    */
-  forTenant<T>(tenantId: string, work: (tx: Tx) => Promise<T>): Promise<T> {
+  /** Checks run at the end of every company transaction, before it commits (core/progress: the stored progress) */
+  private readonly commitChecks: ((ctx: Ctx) => Promise<void>)[] = [];
+
+  /**
+   * Work run at the end of every company transaction, after its beforeCommit work and before it commits, in it (its
+   * error rolls the transaction back). Kept cheap: it decides from transaction-local state whether there is work
+   */
+  onCommit(check: (ctx: Ctx) => Promise<void>): void {
+    this.commitChecks.push(check);
+  }
+
+  forTenant<T>(tenantId: string, work: (tx: Tx) => Promise<T>, userId: string | null = null): Promise<T> {
     // Read before waiting for a connection: the request's own, never another's
     const impersonator = requestContext.getStore()?.impersonatorId ?? '';
     return this.db.transaction(async (tx) => {
@@ -79,10 +90,17 @@ export class DbService implements OnModuleDestroy {
       return scopes.run(scope, async () => {
         const out = await work(tx);
         // The work kept for the end, in the order it was asked for (one may ask for more)
-        while (scope.beforeCommit.size) {
-          const [key, next] = scope.beforeCommit.entries().next().value as [string, () => Promise<void>];
-          scope.beforeCommit.delete(key);
-          await next();
+        const finish = async () => {
+          while (scope.beforeCommit.size) {
+            const [key, next] = scope.beforeCommit.entries().next().value as [string, () => Promise<void>];
+            scope.beforeCommit.delete(key);
+            await next();
+          }
+        };
+        await finish();
+        if (this.commitChecks.length) {
+          for (const check of this.commitChecks) await check({ tx, tenantId, userId });
+          await finish();
         }
         return out;
       });
@@ -91,7 +109,7 @@ export class DbService implements OnModuleDestroy {
 
   /** forTenant, with the work's context (the services take it so every write knows its company and its user) */
   inContext<T>(scope: { tenantId: string; userId?: string | null }, work: (ctx: Ctx) => Promise<T>): Promise<T> {
-    return this.forTenant(scope.tenantId, (tx) => work({ tx, tenantId: scope.tenantId, userId: scope.userId ?? null }));
+    return this.forTenant(scope.tenantId, (tx) => work({ tx, tenantId: scope.tenantId, userId: scope.userId ?? null }), scope.userId ?? null);
   }
 
   async databaseName(): Promise<string> {

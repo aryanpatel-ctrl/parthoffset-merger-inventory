@@ -1,6 +1,7 @@
 import { sql } from 'drizzle-orm';
 import { check, boolean, date, foreignKey, index, integer, numeric, pgTable, primaryKey, text, timestamp, unique, uniqueIndex, uuid } from 'drizzle-orm/pg-core';
 import { tenants } from './core';
+import { priceLists } from './item-masters';
 
 /**
  * The order flow's masters: paper types, categories (with the paper types an order of the category may use), order
@@ -26,6 +27,7 @@ export const paperTypes = pgTable('paper_types', {
   updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
 }, (t) => [
   unique('paper_types_tenant_id').on(t.tenantId, t.id),
+  check('paper_types_status', sql`${t.status} in (0, 1)`),
   uniqueIndex('paper_types_tenant_name').on(t.tenantId, sql`lower(${t.name})`),
 ]);
 
@@ -45,8 +47,10 @@ export const categories = pgTable('categories', {
   updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
 }, (t) => [
   unique('categories_tenant_id').on(t.tenantId, t.id),
+  check('categories_status', sql`${t.status} in (0, 1)`),
   uniqueIndex('categories_tenant_code').on(t.tenantId, t.code),
   uniqueIndex('categories_tenant_name').on(t.tenantId, sql`lower(${t.name})`),
+  check('categories_process_form', sql`${t.processForm} in ('general', 'box', 'catch_cover', 'label', 'brochure', 'leaflet', 'calendar')`),
 ]);
 
 /** The paper types an order of a category may be printed on (at least one per category) */
@@ -71,6 +75,7 @@ export const orderModes = pgTable('order_modes', {
   updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
 }, (t) => [
   unique('order_modes_tenant_id').on(t.tenantId, t.id),
+  check('order_modes_status', sql`${t.status} in (0, 1)`),
   uniqueIndex('order_modes_tenant_name').on(t.tenantId, sql`lower(${t.name})`),
 ]);
 
@@ -93,47 +98,33 @@ export const clients = pgTable('clients', {
   phone: text('phone'),
   email: text('email'),
   website: text('website'),
+  // Its primary contact (party_contacts), kept equal to the row both ways by the database (0217)
   contactName: text('contact_name'),
   contactPhone: text('contact_phone'),
   contactEmail: text('contact_email'),
   // Its open orders' value may not pass it without a release (SAP's credit limit); null: no limit
   creditLimit: numeric('credit_limit', { precision: 18, scale: 2 }),
+  // Its Payment Terms Template (0216; FK clients_payment_terms_template_fk)
+  paymentTermsTemplateId: uuid('payment_terms_template_id'),
+  // Its default Price List (0210; ERPNext Customer.default_price_list): a selling list its Customer PO rates start from
+  defaultPriceListId: uuid('default_price_list_id'),
   status: integer('status').notNull().default(1),
   createdBy: uuid('created_by'),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
   updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
 }, (t) => [
   unique('clients_tenant_id').on(t.tenantId, t.id),
+  foreignKey({ name: 'clients_default_price_list_fk', columns: [t.tenantId, t.defaultPriceListId], foreignColumns: [priceLists.tenantId, priceLists.id] }),
+  index('clients_default_price_list_id_fk_idx').on(t.tenantId, t.defaultPriceListId),
+  check('clients_status', sql`${t.status} in (0, 1)`),
   uniqueIndex('clients_tenant_code').on(t.tenantId, t.code),
   // A GSTIN or email may be on two clients (one company's divisions): saved with a warning, found by these
   index('clients_tenant_gstin').on(t.tenantId, t.gstin),
   index('clients_tenant_email').on(t.tenantId, sql`lower(${t.email})`),
+  index('clients_payment_terms_template_id_fk_idx').on(t.tenantId, t.paymentTermsTemplateId),
 ]);
 
-/** A client's addresses: its office and its factories (where orders are delivered) */
-export const clientAddresses = pgTable('client_addresses', {
-  id: uuid('id').primaryKey().defaultRandom(),
-  tenantId: uuid('tenant_id').notNull().references(() => tenants.id),
-  clientId: uuid('client_id').notNull(),
-  // office / factory
-  kind: text('kind').notNull(),
-  // The unit's own name ("Unit 2, Sanand"), if any
-  name: text('name'),
-  address: text('address').notNull(),
-  country: text('country').notNull().default('India'),
-  state: text('state'),
-  city: text('city'),
-  district: text('district'),
-  pincode: text('pincode'),
-  contactName: text('contact_name'),
-  contactPhone: text('contact_phone'),
-  contactEmail: text('contact_email'),
-  position: integer('position').notNull().default(0),
-}, (t) => [
-  unique('client_addresses_tenant_id').on(t.tenantId, t.id),
-  foreignKey({ name: 'client_addresses_client_fk', columns: [t.tenantId, t.clientId], foreignColumns: [clients.tenantId, clients.id] }).onDelete('cascade'),
-  index('client_addresses_client').on(t.tenantId, t.clientId),
-]);
+/** A client's addresses and contact persons: addresses, contacts and dynamic_links (parties.ts, 0217; was client_addresses) */
 
 /** Products: what a client orders (a box, a label …), with its category, GSM, size and agreed rate */
 export const products = pgTable('products', {
@@ -148,8 +139,9 @@ export const products = pgTable('products', {
   size: text('size'),
   artwork: text('artwork'),
   // Its usual specs (owner 2026-11-17: a repeat order starts from them): the box style and the board's grain as its SOB
-  // keeps them, and the UPS its Job Sheet usually prints; filled from its first approved SOB and Job Sheet when empty
-  boxStyle: text('box_style'),
+  // keeps them, and the UPS its Job Sheet usually prints; filled from its first approved SOB and Job Sheet when empty.
+  // The box style is a Process Option by id
+  boxStyleId: uuid('box_style_id'),
   boardDirection: text('board_direction'),
   ups: integer('ups'),
   // The agreed rate per piece, and the last change of it (why, from when, made where)
@@ -169,10 +161,12 @@ export const products = pgTable('products', {
   updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
 }, (t) => [
   unique('products_tenant_id').on(t.tenantId, t.id),
+  check('products_status', sql`${t.status} in (0, 1)`),
   uniqueIndex('products_tenant_code').on(t.tenantId, t.code),
   check('products_ups', sql`${t.ups} is null or ${t.ups} between 1 and 500`),
   foreignKey({ name: 'products_category_fk', columns: [t.tenantId, t.categoryId], foreignColumns: [categories.tenantId, categories.id] }),
   foreignKey({ name: 'products_client_fk', columns: [t.tenantId, t.clientId], foreignColumns: [clients.tenantId, clients.id] }),
+  foreignKey({ name: 'products_box_style_fk', columns: [t.tenantId, t.boxStyleId], foreignColumns: [processOptions.tenantId, processOptions.id] }),
   index('products_tenant_client').on(t.tenantId, t.clientId),
   index('products_tenant_category').on(t.tenantId, t.categoryId),
   // One active product per name, category and client
@@ -186,9 +180,11 @@ export const products = pgTable('products', {
 export const processOptions = pgTable('process_options', {
   id: uuid('id').primaryKey().defaultRandom(),
   tenantId: uuid('tenant_id').notNull().references(() => tenants.id),
-  // coating / lamination / binding / pesting / emboss
+  // modules/masters/process-options PROCESS_OPTION_KINDS (coating, lamination, … prepress_check)
   kind: text('kind').notNull(),
   name: text('name').notNull(),
+  /** A key that never changes, for a kind whose documents keep it (a prepress check: the ArtWork's done checks); none for the rest */
+  code: text('code'),
   needsPlate: boolean('needs_plate').notNull().default(false),
   /** A lamination that is a base (Silver) or a finish laid over one (Thermal, Velvet); none: on its own */
   role: text('role'),
@@ -200,5 +196,8 @@ export const processOptions = pgTable('process_options', {
   updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
 }, (t) => [
   unique('process_options_tenant_id').on(t.tenantId, t.id),
+  check('process_options_status', sql`${t.status} in (0, 1)`),
   uniqueIndex('process_options_tenant_kind_name').on(t.tenantId, t.kind, sql`lower(${t.name})`),
+  uniqueIndex('process_options_tenant_kind_code').on(t.tenantId, t.kind, t.code).where(sql`${t.code} is not null`),
+  check('process_options_role', sql`${t.role} is null or (${t.kind} = 'lamination' and ${t.role} in ('base', 'finish'))`),
 ]);

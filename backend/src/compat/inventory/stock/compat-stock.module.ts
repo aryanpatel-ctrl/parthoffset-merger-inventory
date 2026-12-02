@@ -21,6 +21,7 @@ import { CompatMaterialIssueController, CompatStockTransfersController } from '.
 import { CompatReorderController } from './compat-reorder.controller';
 import { CompatToolsController } from './compat-tools.controller';
 import { CompatLineStockController } from './compat-line-stock.controller';
+import { CompatStockEntriesController, CompatStockEntryTypesController } from './compat-stock-entries.controller';
 import { LineStockService } from './line-stock.service';
 import { CompatLocationsController, CompatStockController } from './compat-stock.controller';
 import { StockViewService } from './stock-view.service';
@@ -39,6 +40,8 @@ import { StockViewService } from './stock-view.service';
     CompatSystemSettingsController,
     CompatToolsController,
     CompatLineStockController,
+    // ERPNext's Stock Entry and Stock Entry Type (package P4)
+    CompatStockEntryTypesController, CompatStockEntriesController,
   ],
   providers: [StockViewService, StockReportsService, BatchTraceService, LineStockService],
 })

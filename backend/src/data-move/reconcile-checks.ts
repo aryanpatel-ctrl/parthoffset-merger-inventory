@@ -53,7 +53,11 @@ export const MASTER_CHECKS: Check[] = [
       for (const d of c.src.all('roles')) {
         const r = rows.get(c.id('roles', d._id));
         if (!r) continue;
-        if (String(d.roleName).trim().toLowerCase() === 'super admin') { same(c, `Role ${d.roleName}: name`, 'Super Admin', r.name); continue; }
+        if (String(d.roleName).trim().toLowerCase() === 'super admin') {
+          same(c, `Role ${d.roleName}: name`, 'Super Admin', r.name);
+          same(c, `Role ${d.roleName}: every right`, true, r.all_rights);
+          continue;
+        }
         // Every right it had is there (kept or renamed), whatever was added
         const had = mapRights(d.permissions ?? []).rights;
         const missing = had.filter((x) => !(r.permissions as string[]).includes(x));

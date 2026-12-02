@@ -4,10 +4,9 @@ import { Helmet } from "react-helmet";
 import { Box, Button, HStack, Text } from "@chakra-ui/react";
 import ListingLayout from "../../../Admin/layouts/ListingLayout";
 import { formatDate, formatNumber } from "../../../shared/doc/format.js";
+import { StatusBadge, StatusTabs, registryTabs } from "../components/JobSheetParts";
 
-const serverUrl = import.meta.env.VITE_SERVER_URL;
-
-/** The tabs: the jobs whose material came (after 3 Issue Material), those stopped, those done */
+/** The tabs: the jobs whose material came (after Issue Material), those stopped, those done */
 const TABS = {
   in_process: { label: "On the floor", color: "#805AD5", statuses: ["in_process"] },
   // Owner 2026-11-21: the jobs with a step waiting for its in-process quality check (or rejected), for the QC person
@@ -15,9 +14,10 @@ const TABS = {
   stopped: { label: "Stopped", color: "#E53E3E", statuses: ["stopped"] },
   completed: { label: "Completed", color: "#1BC5BD", statuses: ["completed"] },
 };
-const STATUS = { in_process: ["In process", "#805AD5"], stopped: ["Stopped", "#E53E3E"], completed: ["Completed", "#1BC5BD"] };
+// A job's status badge in the words and colour of the Work Order page's pill (statusRegistry "job")
+const STATUS = registryTabs("job", ["in_process", "stopped", "completed"]);
 /** Where the job is now, coloured by its step's state */
-const NOW_COLOR = { running: "orange.600", started: "blue.600", ready: "blue.600", on_hold: "red.600", qc: "orange.500", qc_rejected: "red.600", waiting: "gray.500", done: "green.600" };
+const NOW_COLOR = { running: "orange.600", started: "blue.600", ready: "blue.600", on_hold: "blue.600", qc: "orange.500", qc_rejected: "red.600", waiting: "gray.500", done: "green.600" };
 
 /** Its operations done of its operations, a small bar */
 export function Progress({ done, total, testId = "job-progress" }) {
@@ -47,7 +47,7 @@ export default function ShopFloor() {
     <>
       <Helmet><title>Shop Floor | Parthoffset</title></Helmet>
       <ListingLayout
-        url={`${serverUrl}/production-jobs`}
+        url="/production-jobs"
         viewurl="/manufacturing/shop-floor"
         searchFields={["number"]}
         preFilters={{ jobStatus: { $in: TABS[tab].statuses }, ...(TABS[tab].waitingQc ? { waitingQc: { $eq: true } } : {}) }}
@@ -63,24 +63,13 @@ export default function ShopFloor() {
           { name: "Pieces", value: "pieces", sortValue: null, render: (r) => formatNumber(r.pieces) },
           { name: "Progress", value: "progress", sortValue: null, render: (r) => <Progress done={r.stepsDone ?? 0} total={r.stepsTotal ?? 0} /> },
           { name: "Now at", value: "nowAt", sortValue: null, render: (r) => (r.nowAt ? <Text as="span" fontSize="sm" noOfLines={1} maxW="18rem" title={r.nowAt} color={NOW_COLOR[r.nowState] ?? "fg.muted"} data-testid="job-now-at">{r.nowAt}</Text> : "-") },
-          { name: "Status", value: "jobStatus", sortValue: "status", render: (r) => {
-            const [label, color] = STATUS[r.status] ?? [r.status, "#718096"];
-            return <Box as="span" display="inline-block" bg={color} color="white" fontSize="xs" fontWeight="600" px={2.5} py={0.5} borderRadius="md" whiteSpace="nowrap">{label}</Box>;
-          } },
+          { name: "Status", value: "jobStatus", sortValue: "status", render: (r) => <StatusBadge tabs={STATUS} status={r.status} /> },
           { name: "Made", value: "createdAt", render: (r) => (r.createdAt ? formatDate(r.createdAt) : "-") },
         ]}
         extraButtons={
           <HStack spacing={2}>
-            <HStack spacing={0} bg="gray.50" p="2px" borderRadius="md" border="1px solid" borderColor="#4C585B" data-testid="floor-tabs">
-              {Object.entries(TABS).map(([key, t]) => (
-                <Button key={key} size="xs" variant="ghost" borderRadius="sm" bg={tab === key ? t.color : "transparent"} color={tab === key ? "white" : t.color}
-                  onClick={() => setTab(key)} _hover={{ bg: tab === key ? t.color : "gray.100" }} fontWeight="700" px={2.5} h="22px" fontSize="11px" aria-pressed={tab === key}>
-                  {t.label}
-                </Button>
-              ))}
-            </HStack>
+            <StatusTabs tabs={TABS} tab={tab} onTab={setTab} testId="floor-tabs" />
             <Button size="xs" variant="outline" h="26px" onClick={() => navigate("/admin/manufacturing/downtime")}>Downtime</Button>
-            <Button size="xs" variant="outline" h="26px" onClick={() => navigate("/admin/manufacturing/job-work")}>Job Work</Button>
           </HStack>
         }
         createPermission={false}

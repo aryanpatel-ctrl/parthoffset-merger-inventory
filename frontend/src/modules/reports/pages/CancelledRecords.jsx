@@ -48,8 +48,6 @@ import { useMultipleDropdowns } from "../../../hooks/useDropdownData";
 /** The Coating master's coatings (set by the page from the app shell's preload): whether a coating needs its own plate */
 let masterCoatings = [];
 
-const serverUrl = import.meta.env.VITE_SERVER_URL;
-
 // Helper to check for approved artwork statuses matching original logic
 const isApprovedArtwork = (s) => {
   const low = String(s || "").toLowerCase().trim();
@@ -1449,7 +1447,7 @@ export default function CancelledRecords() {
 
     try {
       const response = await callApi({
-        url: `${serverUrl}${config.url}/${selectedRow._id}`,
+        url: `${config.url}/${selectedRow._id}`,
         method: "PUT",
         body: JSON.stringify(requestBody),
         showSuccessToast: false,
@@ -1720,7 +1718,7 @@ export default function CancelledRecords() {
       {selectedModule && currentConfig ? (
         <ListingLayout
           key={`${selectedModule}_${reloadKey}`}
-          url={`${serverUrl}${currentConfig.url}${currentConfig.url.includes("?") ? "&" : "?"}join=${currentConfig.join || "updatedBy"}`}
+          url={`${currentConfig.url}${currentConfig.url.includes("?") ? "&" : "?"}join=${currentConfig.join || "updatedBy"}`}
           columns={columnsWithView}
           preFilters={{ status: { $ne: 1 } }} // Show all soft-deleted / cancelled records
           status="deleted"

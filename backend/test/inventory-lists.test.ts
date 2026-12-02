@@ -347,6 +347,8 @@ describe('RFQs, quotation reviews and POs', () => {
     expect(await numbers(`${P}?q=${a.mr.number}`, 'nita')).toEqual([a.po.number]);
     expect(await numbers(`${P}?overdue=true`, 'nita')).toEqual([]);
     await owner.query('update purchase_orders set delivery_date = $2 where id = $1', [a.po.id, inDays(-2)]);
+    // Its lines too: each is due on its own date (report 2026-12-01 item 18)
+    await owner.query('update po_lines set delivery_date = $2 where po_id = $1', [a.po.id, inDays(-2)]);
     expect(await numbers(`${P}?overdue=true`, 'nita')).toEqual([a.po.number]);
     expect(await numbers(`${P}?status=overdue`, 'nita')).toEqual([a.po.number]);
     await s.inT((ctx) => app.get(PoService).hold(ctx, a.po.id, 'client payment pending'), 'nita');
@@ -479,19 +481,19 @@ describe('stock adjustments and counts', () => {
     const counts = app.get(StockCountService);
     await s.inT((ctx) => app.get(StockLedgerService).post(ctx, { lines: [{ movementType: 'opening', itemId: s.t.paper, storageLocationId: s.t.store, batch: 'OPEN-P1', quantity: 2500, rate: 4 }] }));
     const adj = (input: AdjustmentInput, by = 'store') => s.inT(async (ctx) => adjustments.create(ctx, { plantId: s.t.ahd, reasonCode: 'damaged', ...input }, await s.who(by)), by);
-    const found = await adj({ adjustmentType: 'increase', reasonCode: 'found', reasonText: 'behind the cutter', postingDate: inDays(-1), lines: [{ itemId: s.t.ink, storageLocationId: s.t.store, batch: 'C-1', quantity: 2, rate: 450 }] });
-    const torn = await adj({ adjustmentType: 'decrease', lines: [{ itemId: s.t.paper, storageLocationId: s.t.store, batch: 'OPEN-P1', quantity: -100 }] });
+    const found = await adj({ adjustmentType: 'opening', reasonCode: 'found', reasonText: 'behind the cutter', postingDate: inDays(-1), lines: [{ itemId: s.t.ink, storageLocationId: s.t.store, batch: 'C-1', quantity: 2, rate: 450 }] });
+    const torn = await adj({ adjustmentType: 'correction', lines: [{ itemId: s.t.paper, storageLocationId: s.t.store, batch: 'OPEN-P1', quantity: -100 }] });
     await s.inT(async (ctx) => adjustments.submit(ctx, torn.id, await s.who('store')), 'store');
-    const gone = await adj({ adjustmentType: 'write_off', lines: [{ itemId: s.t.paper, storageLocationId: s.t.store, batch: 'OPEN-P1', quantity: -5 }] });
+    const gone = await adj({ adjustmentType: 'correction', lines: [{ itemId: s.t.paper, storageLocationId: s.t.store, batch: 'OPEN-P1', quantity: -5 }] });
     await s.inT(async (ctx) => adjustments.cancel(ctx, gone.id, 'made by mistake', await s.who('store')), 'store');
-    const vapi = await adj({ plantId: s.t.vapi, adjustmentType: 'increase', reasonCode: 'found', lines: [{ itemId: s.t.ink, storageLocationId: vapiStore, quantity: 1, rate: 400 }] }, 'vapiAll');
+    const vapi = await adj({ plantId: s.t.vapi, adjustmentType: 'correction', reasonCode: 'found', lines: [{ itemId: s.t.ink, storageLocationId: vapiStore, quantity: 1, rate: 400 }] }, 'vapiAll');
     const A = '/admin/stock-adjustments';
     const all = [found.number, torn.number, gone.number].sort();
 
     expect(await numbers(A, 'store')).toEqual(all);
     expect(await numbers(`${A}?status=pending_approval`, 'store')).toEqual([torn.number]);
     expect(await numbers(`${A}?status=draft,deleted`, 'store')).toEqual([found.number, gone.number].sort());
-    expect(await numbers(`${A}?adjustmentType=increase`, 'store')).toEqual([found.number]);
+    expect(await numbers(`${A}?adjustmentType=opening`, 'store')).toEqual([found.number]);
     expect(await numbers(`${A}?reasonCode=damaged`, 'store')).toEqual([torn.number, gone.number].sort());
     expect(await numbers(`${A}?itemId=${s.t.paper}&storageLocationId=${s.t.store}`, 'store')).toEqual([torn.number, gone.number].sort());
     expect(await numbers(`${A}?toDate=${inDays(-1)}`, 'store')).toEqual([found.number]);
@@ -500,10 +502,10 @@ describe('stock adjustments and counts', () => {
     expect(await numbers(`${A}?q=process cyan`, 'store')).toEqual([found.number]);
     expect(await numbers(A, 'vapiAll')).toEqual([vapi.number]);
     expect(await numbers(A, 'boss')).toEqual([...all, vapi.number].sort());
-    expect((await page(`${A}?status=draft`, 'store')).data[0]).toMatchObject({ number: found.number, adjustmentType: 'increase', typeLabel: 'Increase', reasonCode: 'found', reasonLabel: 'Found', items: 1, postingDate: inDays(-1), countNumber: null });
+    expect((await page(`${A}?status=draft`, 'store')).data[0]).toMatchObject({ number: found.number, adjustmentType: 'opening', typeLabel: 'Opening Stock', reasonCode: 'found', reasonLabel: 'Found', items: 1, postingDate: inDays(-1), countNumber: null });
     expect((await page(`${A}?limit=2&page=2`, 'store')).pagination).toEqual({ total: 3, page: 2, limit: 2, totalPages: 2, hasNextPage: false, hasPrevPage: true });
     await expectExportMatchesList(http, A, as('store'), 'stockAdjustment');
-    await expectExportMatchesList(http, `${A}?adjustmentType=increase`, as('boss'), 'stockAdjustment');
+    await expectExportMatchesList(http, `${A}?adjustmentType=opening`, as('boss'), 'stockAdjustment');
     expect(await expectCountsMatchList(http, A, as('store'), LIST_TABS.stockAdjustment)).toEqual({
       total: 3, byStatus: { draft: 1, pending_approval: 1, approved: 0, rejected: 0, posted: 0, cancelled: 1 }, views: {},
     });

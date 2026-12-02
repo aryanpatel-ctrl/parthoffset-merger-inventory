@@ -29,8 +29,10 @@ export const artworks = pgTable('artworks', {
   orderId: uuid('order_id').notNull(),
   // The client's own code for the design (the current app's clientArtWorkNumber); the design number is the order's
   clientArtworkNumber: text('client_artwork_number'),
-  // No / Batch No / Side Pesting / Bottom Pesting / Flap Overseal / Other (with its text)
-  nvz: text('nvz').array().notNull().default(sql`'{}'::text[]`),
+  // The NVZ: "No" (nvzNone), or its areas (Master › Process Options › NVZ area, by id: each one checked in code) and an
+  // other one in words (otherNvz: "Other"); none of the three: not said yet
+  nvzNone: boolean('nvz_none').notNull().default(false),
+  nvzIds: uuid('nvz_ids').array().notNull().default(sql`'{}'::uuid[]`),
   otherNvz: text('other_nvz'),
   extraNotes: text('extra_notes'),
   comment: text('comment'),
@@ -58,6 +60,8 @@ export const artworks = pgTable('artworks', {
   index('artworks_sob').on(t.tenantId, t.sobId),
   index('artworks_order').on(t.tenantId, t.orderId),
   check('artworks_current_version', sql`${t.currentVersion} >= 0`),
+  // "No" NVZ goes alone
+  check('artworks_nvz_none', sql`not ${t.nvzNone} or (cardinality(${t.nvzIds}) = 0 and ${t.otherNvz} is null)`),
   foreignKey({ name: 'artworks_doc_fk', columns: [t.tenantId, t.id], foreignColumns: [documents.tenantId, documents.id] }),
   foreignKey({ name: 'artworks_plant_fk', columns: [t.tenantId, t.plantId], foreignColumns: [plants.tenantId, plants.id] }),
   foreignKey({ name: 'artworks_sob_fk', columns: [t.tenantId, t.sobId], foreignColumns: [salesOrderBookings.tenantId, salesOrderBookings.id] }),
@@ -126,6 +130,7 @@ export const artworkTokens = pgTable('artwork_tokens', {
   unique('artwork_tokens_tenant_id').on(t.tenantId, t.id),
   uniqueIndex('artwork_tokens_hash').on(t.tenantId, t.tokenHash),
   index('artwork_tokens_version').on(t.tenantId, t.versionId),
+  index('artwork_tokens_artwork').on(t.tenantId, t.artworkId),
   check('artwork_tokens_kind', sql`${t.kind} in ('client', 'artwork', 'viewer')`),
   foreignKey({ name: 'artwork_tokens_artwork_fk', columns: [t.tenantId, t.artworkId], foreignColumns: [artworks.tenantId, artworks.id] }),
   foreignKey({ name: 'artwork_tokens_version_fk', columns: [t.tenantId, t.versionId], foreignColumns: [artworkVersions.tenantId, artworkVersions.id] }),
@@ -154,6 +159,7 @@ export const artworkDecisions = pgTable('artwork_decisions', {
 }, (t) => [
   unique('artwork_decisions_tenant_id').on(t.tenantId, t.id),
   uniqueIndex('artwork_decisions_one_per_entry').on(t.versionId),
+  index('artwork_decisions_artwork').on(t.tenantId, t.artworkId),
   check('artwork_decisions_decision', sql`${t.decision} in ('approved', 'correction_required', 'rejected')`),
   foreignKey({ name: 'artwork_decisions_artwork_fk', columns: [t.tenantId, t.artworkId], foreignColumns: [artworks.tenantId, artworks.id] }),
   foreignKey({ name: 'artwork_decisions_version_fk', columns: [t.tenantId, t.versionId], foreignColumns: [artworkVersions.tenantId, artworkVersions.id] }),

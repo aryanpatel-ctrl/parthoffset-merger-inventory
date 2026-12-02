@@ -30,7 +30,7 @@ import {
   Tooltip,
   Tr,
 } from "@chakra-ui/react";
-import { FiCopy, FiDownload, FiEdit3, FiMail, FiMessageCircle, FiSend, FiXCircle } from "react-icons/fi";
+import { FiCopy, FiDownload, FiEdit3, FiMail, FiMessageCircle, FiXCircle } from "react-icons/fi";
 import { purchaseOrderService, vendorRFQService } from "../../../api/services/inventoryModule.service";
 import { whatsappReadiness } from "./sendChannels";
 import useWhatsAppOn, { WHATSAPP_OFF } from "../hooks/useWhatsAppOn";
@@ -39,8 +39,7 @@ import { supplierNameOf } from "../listConfigs";
 import { isApprovedPoEditable, poLabelOf } from "../utils/docLifecycle";
 import { useCustomToast } from "../../../hooks/useCustomToast";
 import { usePermission } from "../../../hooks/usePermission";
-import { buildHeaders } from "../../../api/client";
-import { API_BASE_URL } from "../../../config/constants";
+import { saveFile } from "../../../shared/doc/saveFile";
 import { companyTimeZone, zoneLabel } from "../../../utils/companyTime";
 
 const IST = () => new Intl.DateTimeFormat("en-IN", { timeZone: companyTimeZone(), day: "2-digit", month: "short", year: "numeric", hour: "numeric", minute: "2-digit", hour12: true });
@@ -55,21 +54,8 @@ const inr = (v) => `₹${Number(v || 0).toLocaleString("en-IN", { minimumFractio
 const ANSWER = { confirmed: "Confirmed", declined: "Can't accept", pending: "No answer" };
 
 /** The PDF of an earlier version, exactly as it was sent (built by the server from that version's snapshot) */
-const downloadVersionPdf = async (po, revision) => {
-  const response = await fetch(`${API_BASE_URL}/inventory/purchase-order/${po._id}/pdf?version=${revision}`, { headers: buildHeaders() });
-  if (!response.ok) {
-    const body = await response.json().catch(() => ({}));
-    throw new Error(body.message || "Could not download the PDF");
-  }
-  const url = URL.createObjectURL(await response.blob());
-  const link = document.createElement("a");
-  link.href = url;
-  link.download = `${po.poNumber || "purchase-order"}${revision ? `-R${revision}` : ""}.pdf`;
-  document.body.appendChild(link);
-  link.click();
-  link.remove();
-  URL.revokeObjectURL(url);
-};
+const downloadVersionPdf = (po, revision) =>
+  saveFile(`/inventory/purchase-order/${po._id}/pdf?version=${revision}`, `${po.poNumber || "purchase-order"}${revision ? `-R${revision}` : ""}.pdf`);
 
 const whatsappNumber = (phone) => {
   const digits = String(phone || "").replace(/\D/g, "");
@@ -87,7 +73,7 @@ const whatsappNumber = (phone) => {
  */
 export default function PoSupplierPanel({ po, onChanged, showEdit = false, readOnly = false, workflowButtons = true }) {
   const navigate = useNavigate();
-  const { showSuccess, showError, showWarning } = useCustomToast();
+  const { showSuccess, showError } = useCustomToast();
   const { hasPermission } = usePermission();
   const [busy, setBusy] = useState(null);
   const [linkDialog, setLinkDialog] = useState(null);
@@ -188,15 +174,6 @@ export default function PoSupplierPanel({ po, onChanged, showEdit = false, readO
       button: "Start revision",
       color: "orange",
     },
-    reopen: {
-      title: `Send ${poLabelOf(po)} again unchanged`,
-      intro: "Use this when the problem was sorted out with the supplier (e.g. on the phone). The same order goes back to the supplier, who can confirm it.",
-      label: "Note for the supplier",
-      placeholder: "e.g. Rate agreed on the phone, please confirm",
-      min: 5,
-      button: "Send again",
-      color: "blue",
-    },
     cancel: {
       title: `Cancel ${poLabelOf(po)}?`,
       intro: "The order is cancelled and its quantity goes back to the requisition, so it can be ordered again.",
@@ -224,16 +201,10 @@ export default function PoSupplierPanel({ po, onChanged, showEdit = false, readO
           navigate(`/admin/inventory/purchase-order/edit/${po._id}`);
           return;
         }
-        if (dialog.kind === "reopen") {
-          const res = await purchaseOrderService.reopen(po._id, { note: text });
-          setDialog(null);
-          if (res.data?.emailResult && !res.data.emailResult.success) showWarning("Sent again", res.message);
-          else showSuccess("Sent again", res.message);
-        } else {
-          const res = await purchaseOrderService.cancel(po._id, { reason: text });
-          setDialog(null);
-          showSuccess("PO cancelled", res.message);
-        }
+        // (Send again unchanged: suppliers do not decline POs on the platform; its route is now ERPNext's Re-open of a closed PO)
+        const res = await purchaseOrderService.cancel(po._id, { reason: text });
+        setDialog(null);
+        showSuccess("PO cancelled", res.message);
         onChanged?.();
       } catch (error) {
         setDialog((d) => ({ ...d, error: error.message }));
@@ -311,12 +282,11 @@ export default function PoSupplierPanel({ po, onChanged, showEdit = false, readO
             “{po.supplierResponse?.reason || "-"}”{po.supplierResponse?.byName ? ` — ${po.supplierResponse.byName}` : ""}, {ist(po.supplierResponse?.at)}
           </Text>
           <Text fontSize="xs" color="gray.600" mt={1}>
-            The supplier cannot confirm this version. Revise the order, send it again unchanged, or cancel it.
+            The supplier cannot confirm this version. Revise the order or cancel it.
           </Text>
           {(canSend || canCancel) && workflowButtons && (
             <HStack spacing={2} mt={3} flexWrap="wrap">
               {canSend && <Button size="sm" colorScheme="orange" leftIcon={<FiEdit3 />} onClick={() => setDialog({ kind: "revise", text: "" })}>Revise PO</Button>}
-              {canSend && <Button size="sm" variant="outline" leftIcon={<FiSend />} onClick={() => setDialog({ kind: "reopen", text: "" })}>Send again unchanged</Button>}
               {canCancel && <Button size="sm" variant="outline" colorScheme="red" leftIcon={<FiXCircle />} onClick={() => setDialog({ kind: "cancel", text: "" })}>Cancel PO</Button>}
             </HStack>
           )}

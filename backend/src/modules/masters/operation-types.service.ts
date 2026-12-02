@@ -5,13 +5,15 @@ import { diff } from '../../core/audit/diff';
 import { DomainError } from '../../core/domain-error';
 import { masterName, optionalText, statusOf, textOf } from '../../common/fields';
 import { Ctx } from '../../db/db.service';
-import { operationRequirements, operationTypes } from '../../db/schema';
-import { ALWAYS_ON, BUILT_IN_CATALOGUE, calculatedMaterial, CUSTOM_STAGES, CustomStage, isBuiltInKind, NEEDED_MATERIALS, NEEDED_TOOLS, neededMaterialLabel, neededToolLabel, OperationCatalogue, OperationDef, operationKindOf } from './domain/operations';
+import { operationRequirements, operationSubOperations, operationTypes } from '../../db/schema';
+import { ALWAYS_ON, BUILT_IN_CATALOGUE, calculatedMaterial, CUSTOM_STAGES, CustomStage, isBuiltInKind, NEEDED_MATERIALS, NEEDED_TOOLS, neededMaterialLabel, neededToolLabel, OperationCatalogue, OperationDef, operationKindOf, OperationNeeds, STAGE_LABELS, Stage } from './domain/operations';
 
-export interface OperationTypeInput { label?: unknown; stage?: unknown; perSide?: unknown; usesMaterial?: unknown; reason?: string }
+export interface SubOperationInput { subOperation?: unknown; timeInMins?: unknown; description?: unknown }
+export interface SubOperationRow { lineNo: number; subOperation: string; label: string; timeInMins: number; description: string | null }
+
+export interface OperationTypeInput { label?: unknown; stage?: unknown; perSide?: unknown; usesMaterial?: unknown; description?: unknown; reason?: string }
 
 const TYPE = 'OPERATION_TYPE';
-const STAGE_WORDS: Record<CustomStage, string> = { sheet: 'On the sheet (before die-cut / cutting)', piece: 'On the pieces (after die-cut / cutting)' };
 
 /** A code made from its name: "Window patching" → window_patching (never a built-in one's) */
 export const operationCodeOf = (label: string): string => {
@@ -42,12 +44,24 @@ const flagOf = (value: unknown, what: string, before = false): boolean => {
 export class OperationTypesService {
   constructor(private readonly audit: AuditService) {}
 
-  /** The tenant's process types: the built-in ones and its own (inactive ones too, for the jobs that have them) */
+  /**
+   * The tenant's process types from the Operation master (0214): the built-in ones (what they do from code by their
+   * code; their name and list place the master's) and its own (inactive ones too, for the jobs that have them), each
+   * with what the factory set it needs (operation_requirements)
+   */
   async catalogue(ctx: Ctx): Promise<OperationCatalogue> {
-    const rows = await ctx.tx.select({ code: operationTypes.code, label: operationTypes.label, stage: operationTypes.stage, perSide: operationTypes.perSide, usesMaterial: operationTypes.usesMaterial, status: operationTypes.status })
+    const rows = await ctx.tx.select({ code: operationTypes.code, label: operationTypes.label, stage: operationTypes.stage, perSide: operationTypes.perSide, usesMaterial: operationTypes.usesMaterial, status: operationTypes.status, isBuiltin: operationTypes.isBuiltin })
       .from(operationTypes).orderBy(asc(operationTypes.label));
-    const needs = await ctx.tx.select({ code: operationRequirements.code, materials: operationRequirements.materialTypes, tools: operationRequirements.tools, inProcessCheck: operationRequirements.inProcessCheck, label: operationRequirements.label, active: operationRequirements.active }).from(operationRequirements);
-    return new OperationCatalogue(rows.map((r) => ({ code: r.code, label: r.label, stage: r.stage as CustomStage, perSide: r.perSide, usesMaterial: r.usesMaterial, active: r.status === 1 })), needs);
+    const set = await ctx.tx.select({ code: operationRequirements.code, materials: operationRequirements.materialTypes, tools: operationRequirements.tools, inProcessCheck: operationRequirements.inProcessCheck, isPress: operationRequirements.isPress, defaultRework: operationRequirements.defaultRework }).from(operationRequirements);
+    const byCode = new Map(set.map((n) => [n.code, n]));
+    // A built-in row gives its name and list place; its needs are the factory's (else the platform's defaults)
+    const builtIns: OperationNeeds[] = rows.filter((r) => r.isBuiltin && isBuiltInKind(r.code)).map((r) => {
+      const platform = BUILT_IN_CATALOGUE.def(r.code);
+      const n = byCode.get(r.code);
+      return { code: r.code, materials: n?.materials ?? [...platform.materials], tools: n?.tools ?? [...platform.tools], inProcessCheck: n?.inProcessCheck ?? false, isPress: n?.isPress ?? null, defaultRework: n?.defaultRework ?? null, label: r.label, active: r.status === 1 };
+    });
+    const needs = [...builtIns, ...set.filter((n) => !builtIns.some((b) => b.code === n.code))];
+    return new OperationCatalogue(rows.filter((r) => !r.isBuiltin).map((r) => ({ code: r.code, label: r.label, stage: r.stage as CustomStage, perSide: r.perSide, usesMaterial: r.usesMaterial, active: r.status === 1 })), needs);
   }
 
   /**
@@ -55,7 +69,7 @@ export class OperationTypesService {
    * a list of each (empty: it needs none). Saved as one row per process the factory changed; the Job Card's reminder
    * (it takes a material) follows from it
    */
-  async setNeeds(ctx: Ctx, code: string, input: { materials?: unknown; tools?: unknown; inProcessCheck?: unknown; reason?: string }) {
+  async setNeeds(ctx: Ctx, code: string, input: { materials?: unknown; tools?: unknown; inProcessCheck?: unknown; isPress?: unknown; defaultRework?: unknown; reason?: string }) {
     const kinds = await this.catalogue(ctx);
     const op = operationKindOf(code, kinds, { forNew: false });
     const before = kinds.def(op);
@@ -71,25 +85,100 @@ export class OperationTypesService {
     const same = (a: readonly string[], b: readonly string[]) => a.length === b.length && a.every((x) => b.includes(x));
     if (input.inProcessCheck !== undefined && typeof input.inProcessCheck !== 'boolean') throw new DomainError('In-process check required is yes or no', 422);
     const inProcessCheck = input.inProcessCheck === undefined ? before.inProcessCheck : input.inProcessCheck;
-    if (same(materials, before.materials) && same(tools, before.tools) && inProcessCheck === before.inProcessCheck) return;
-    const [row] = await ctx.tx.insert(operationRequirements).values({ tenantId: ctx.tenantId, code: op, materialTypes: materials, tools, inProcessCheck, updatedBy: ctx.userId })
-      .onConflictDoUpdate({ target: [operationRequirements.tenantId, operationRequirements.code], set: { materialTypes: materials, tools, inProcessCheck, updatedBy: ctx.userId, updatedAt: new Date() } })
+    const isPress = flagOf(input.isPress, 'The press', before.isPress);
+    const defaultRework = flagOf(input.defaultRework, 'Reworks rejected finished goods', before.defaultRework);
+    if (same(materials, before.materials) && same(tools, before.tools) && inProcessCheck === before.inProcessCheck && isPress === before.isPress && defaultRework === before.defaultRework) return;
+    // The flags are kept only once the factory sets them (else the platform's default stays)
+    const flags = { ...(input.isPress !== undefined ? { isPress } : {}), ...(input.defaultRework !== undefined ? { defaultRework } : {}) };
+    const [row] = await ctx.tx.insert(operationRequirements).values({ tenantId: ctx.tenantId, code: op, materialTypes: materials, tools, inProcessCheck, ...flags, updatedBy: ctx.userId })
+      .onConflictDoUpdate({ target: [operationRequirements.tenantId, operationRequirements.code], set: { materialTypes: materials, tools, inProcessCheck, ...flags, updatedBy: ctx.userId, updatedAt: new Date() } })
       .returning({ id: operationRequirements.id });
-    if (!before.builtIn) await ctx.tx.update(operationTypes).set({ usesMaterial: materials.some((m) => !calculatedMaterial(op, m)), updatedAt: new Date() }).where(eq(operationTypes.code, op));
+    await ctx.tx.update(operationTypes).set({ usesMaterial: materials.some((m) => !calculatedMaterial(op, m)), updatedAt: new Date() }).where(eq(operationTypes.code, op));
     await this.audit.record(ctx, {
       docType: 'OPERATION_NEEDS', docId: row.id, action: 'update', reason: optionalText(input.reason, 'Reason'),
       changes: [
         ...(same(materials, before.materials) ? [] : [{ field: `${before.label}: materials`, from: before.materials.map(neededMaterialLabel), to: materials.map(neededMaterialLabel) }]),
         ...(same(tools, before.tools) ? [] : [{ field: `${before.label}: tools`, from: before.tools.map(neededToolLabel), to: tools.map(neededToolLabel) }]),
         ...(inProcessCheck === before.inProcessCheck ? [] : [{ field: `${before.label}: in-process check required`, from: before.inProcessCheck ? 'Yes' : 'No', to: inProcessCheck ? 'Yes' : 'No' }]),
+        ...(isPress === before.isPress ? [] : [{ field: `${before.label}: the press`, from: before.isPress ? 'Yes' : 'No', to: isPress ? 'Yes' : 'No' }]),
+        ...(defaultRework === before.defaultRework ? [] : [{ field: `${before.label}: reworks rejected finished goods`, from: before.defaultRework ? 'Yes' : 'No', to: defaultRework ? 'Yes' : 'No' }]),
       ],
     });
+    // One default rework step at a time (like a default warehouse): ticking it here takes it off the one that had it
+    if (defaultRework && !before.defaultRework) {
+      for (const other of kinds.list().filter((d) => d.code !== op && d.defaultRework)) await this.setNeeds(ctx, other.code, { defaultRework: false, reason: `${before.label} reworks rejected finished goods now` });
+    }
+  }
+
+  /** ERPNext Operation's Is Corrective Operation: it may rework another step on a corrective Operation Card */
+  async setCorrective(ctx: Ctx, code: string, value: unknown, reason?: string) {
+    if (typeof value !== 'boolean') throw new DomainError('Is Corrective Operation is yes or no', 422);
+    const kinds = await this.catalogue(ctx);
+    const op = operationKindOf(code, kinds, { forNew: false });
+    const [row] = await ctx.tx.select({ id: operationTypes.id, was: operationTypes.isCorrectiveOperation }).from(operationTypes).where(eq(operationTypes.code, op)).limit(1);
+    if (!row) throw new DomainError(`There is no process "${code}"`, 404);
+    if (row.was === value) return;
+    await ctx.tx.update(operationTypes).set({ isCorrectiveOperation: value, updatedAt: new Date() }).where(eq(operationTypes.id, row.id));
+    await this.audit.record(ctx, { docType: TYPE, docId: row.id, action: 'update', changes: [{ field: 'isCorrectiveOperation', from: row.was, to: value }], reason: optionalText(reason, 'Reason') });
+  }
+
+  /** Every process's Sub Operations (ERPNext: Operation › Sub Operations), by the process's code, in order */
+  async subOperationsByCode(ctx: Ctx): Promise<Map<string, SubOperationRow[]>> {
+    const kinds = await this.catalogue(ctx);
+    const rows = await ctx.tx.select({ code: operationTypes.code, lineNo: operationSubOperations.lineNo, subOperation: operationSubOperations.subOperation, timeInMins: operationSubOperations.timeInMins, description: operationSubOperations.description })
+      .from(operationSubOperations).innerJoin(operationTypes, eq(operationTypes.id, operationSubOperations.operationTypeId))
+      .orderBy(asc(operationTypes.code), asc(operationSubOperations.lineNo));
+    const out = new Map<string, SubOperationRow[]>();
+    for (const r of rows) {
+      const list = out.get(r.code) ?? [];
+      list.push({ lineNo: r.lineNo, subOperation: r.subOperation, label: kinds.has(r.subOperation) ? kinds.label(r.subOperation) : r.subOperation, timeInMins: Number(r.timeInMins), description: r.description });
+      out.set(r.code, list);
+    }
+    return out;
+  }
+
+  /**
+   * A process's Sub Operations, all at once (ERPNext: Operation › Sub Operations): each another active process of the
+   * master, once ("The operation {0} can not add multiple times"), never the process itself ("The operation {0} can not
+   * be the sub operation"), its Operation Time 0 or more minutes. Numbered 1, 2 … as given. Operation Cards made before
+   * keep theirs
+   */
+  async setSubOperations(ctx: Ctx, code: string, input: unknown, reason?: string) {
+    if (!Array.isArray(input)) throw new DomainError('Sub Operations is a list of rows', 422);
+    const kinds = await this.catalogue(ctx);
+    const op = operationKindOf(code, kinds, { forNew: false });
+    const [parent] = await ctx.tx.select({ id: operationTypes.id }).from(operationTypes).where(eq(operationTypes.code, op)).limit(1);
+    if (!parent) throw new DomainError(`There is no process "${code}"`, 404);
+    const seen = new Set<string>();
+    const rows = (input as SubOperationInput[]).map((r, i) => {
+      const at = `Sub Operations row ${i + 1}`;
+      const sub = textOf(r?.subOperation);
+      if (!sub) throw new DomainError(`${at}: choose its Operation`, 422);
+      const found = kinds.list().find((d) => d.code === sub);
+      if (!found) throw new DomainError(`${at}: there is no process "${sub}"`, 422);
+      if (seen.has(sub)) throw new DomainError(`The operation ${found.label} can not add multiple times`, 422);
+      if (sub === op) throw new DomainError(`The operation ${found.label} can not be the sub operation`, 422);
+      if (!found.active) throw new DomainError(`${at}: ${found.label} is inactive`, 422);
+      seen.add(sub);
+      const t = r?.timeInMins === undefined || r?.timeInMins === null || r?.timeInMins === '' ? 0 : Number(r.timeInMins);
+      if (!Number.isFinite(t) || t < 0 || t > 100000) throw new DomainError(`${at}: Operation Time is 0 or more minutes`, 422);
+      return { subOperation: sub, timeInMins: Math.round(t * 100) / 100, description: optionalText(r?.description, `${at}: Description`, 1000) };
+    });
+    const before = (await this.subOperationsByCode(ctx)).get(op) ?? [];
+    const name = (c: string) => (kinds.has(c) ? kinds.label(c) : c);
+    const words = (x: { subOperation: string; timeInMins: number; description: string | null }) => `${name(x.subOperation)} ${x.timeInMins} min${x.description ? ` (${x.description})` : ''}`;
+    if (JSON.stringify(before.map(words)) === JSON.stringify(rows.map(words))) return;
+    await ctx.tx.delete(operationSubOperations).where(eq(operationSubOperations.operationTypeId, parent.id));
+    if (rows.length) {
+      await ctx.tx.insert(operationSubOperations).values(rows.map((r, i) => ({ tenantId: ctx.tenantId, operationTypeId: parent.id, lineNo: i + 1, subOperation: r.subOperation, timeInMins: String(r.timeInMins), description: r.description })));
+    }
+    await this.audit.record(ctx, { docType: TYPE, docId: parent.id, action: 'update', reason: optionalText(reason, 'Reason'), changes: [{ field: 'subOperations', from: before.map(words), to: rows.map(words) }] });
   }
 
   private async assertFree(ctx: Ctx, label: string, code: string, exceptId?: string) {
-    const [other] = await ctx.tx.select({ label: operationTypes.label }).from(operationTypes)
+    const [other] = await ctx.tx.select({ label: operationTypes.label, isBuiltin: operationTypes.isBuiltin }).from(operationTypes)
       .where(and(sql`(lower(${operationTypes.label}) = lower(${label}) or ${operationTypes.code} = ${code})`, exceptId ? ne(operationTypes.id, exceptId) : undefined)).limit(1);
-    if (other) throw new DomainError(`A process type ${other.label} already exists`, 409);
+    if (other) throw new DomainError(other.isBuiltin ? `A process ${other.label} already exists (built in)` : `A process type ${other.label} already exists`, 409);
     // A built-in one under the factory's name (Cutting) is taken too
     const builtIn = (await this.catalogue(ctx)).list().find((d) => d.builtIn && d.label.toLowerCase() === label.toLowerCase());
     if (builtIn) throw new DomainError(`A process ${builtIn.label} already exists (built in)`, 409);
@@ -116,12 +205,12 @@ export class OperationTypesService {
       if (taken) throw new DomainError(`A process ${taken.label} already exists`, 409);
     }
     if (label === before.label && active === before.active) return;
-    const own = label === platform.label ? null : label;
-    const [row] = await ctx.tx.insert(operationRequirements).values({ tenantId: ctx.tenantId, code: op, materialTypes: [...before.materials], tools: [...before.tools], inProcessCheck: before.inProcessCheck, label: own, active, updatedBy: ctx.userId })
-      .onConflictDoUpdate({ target: [operationRequirements.tenantId, operationRequirements.code], set: { label: own, active, updatedBy: ctx.userId, updatedAt: new Date() } })
-      .returning({ id: operationRequirements.id });
+    // Its row of the Operation master (0214: every company has one per built-in operation)
+    const [row] = await ctx.tx.update(operationTypes).set({ label, status: active ? 1 : 0, updatedAt: new Date() })
+      .where(and(eq(operationTypes.code, op), eq(operationTypes.isBuiltin, true))).returning({ id: operationTypes.id });
+    if (!row) throw new DomainError(`${before.label} is not in this company's Operation master: reload the Process Master`, 409);
     await this.audit.record(ctx, {
-      docType: 'OPERATION_NEEDS', docId: row.id, action: 'update', reason: optionalText(input.reason, 'Reason'),
+      docType: TYPE, docId: row.id, action: 'update', reason: optionalText(input.reason, 'Reason'),
       changes: [
         ...(label === before.label ? [] : [{ field: `${platform.label}: name`, from: before.label, to: label }]),
         ...(active === before.active ? [] : [{ field: `${label}: on the list`, from: before.active ? 'Yes' : 'No', to: active ? 'Yes' : 'No' }]),
@@ -137,7 +226,8 @@ export class OperationTypesService {
     if (perSide && stage !== 'sheet') throw new DomainError('Only an operation on the sheet runs per printed side', 422);
     const usesMaterial = flagOf(input.usesMaterial, 'Takes a material');
     await this.assertFree(ctx, label, code);
-    const [row] = await ctx.tx.insert(operationTypes).values({ tenantId: ctx.tenantId, code, label, stage, perSide, usesMaterial, createdBy: ctx.userId }).returning({ id: operationTypes.id });
+    const description = optionalText(input.description, 'Description', 1000);
+    const [row] = await ctx.tx.insert(operationTypes).values({ tenantId: ctx.tenantId, code, label, stage, perSide, usesMaterial, description, createdBy: ctx.userId }).returning({ id: operationTypes.id });
     await this.audit.record(ctx, { docType: TYPE, docId: row.id, action: 'create', changes: [{ field: 'code', from: null, to: code }, { field: 'label', from: null, to: label }, { field: 'stage', from: null, to: stage }] });
     return this.get(ctx, row.id);
   }
@@ -145,23 +235,42 @@ export class OperationTypesService {
   /** Its name, per side and material; its code and stage stay (routings and jobs keep them: make a new one instead) */
   async update(ctx: Ctx, id: string, input: OperationTypeInput) {
     const before = await this.get(ctx, id);
+    // A built-in one: only its name, as the Process Master keeps it (what it does is the platform's)
+    if (before.builtIn) {
+      if (input.stage !== undefined || input.perSide !== undefined || input.usesMaterial !== undefined) throw new DomainError(`${before.label} is built in: where it runs and how are the platform's; change its name or what it needs`, 422);
+      if (input.label !== undefined) await this.setBuiltIn(ctx, before.code, { label: input.label, reason: input.reason });
+      if (input.description !== undefined) await this.setDescription(ctx, before, input.description, input.reason);
+      return this.get(ctx, id);
+    }
     if (input.stage !== undefined && stageOf(input.stage) !== before.stage) throw new DomainError('Where a process type runs stays (its routings and jobs keep it): make a new one, and make this one inactive', 422);
     const label = input.label === undefined ? before.label : masterName(input.label, 'A process type', 60);
     if (label.toLowerCase() !== before.label.toLowerCase()) await this.assertFree(ctx, label, before.code, id);
     const perSide = flagOf(input.perSide, 'Per printed side', before.perSide);
     if (perSide && before.stage !== 'sheet') throw new DomainError('Only an operation on the sheet runs per printed side', 422);
-    const after = { label, perSide, usesMaterial: flagOf(input.usesMaterial, 'Takes a material', before.usesMaterial) };
-    const changes = diff(before, { ...before, ...after }, ['label', 'perSide', 'usesMaterial']);
+    const after = { label, perSide, usesMaterial: flagOf(input.usesMaterial, 'Takes a material', before.usesMaterial), description: input.description === undefined ? before.description : optionalText(input.description, 'Description', 1000) };
+    const changes = diff(before, { ...before, ...after }, ['label', 'perSide', 'usesMaterial', 'description']);
     if (!changes.length) return before;
     await ctx.tx.update(operationTypes).set({ ...after, updatedAt: new Date() }).where(eq(operationTypes.id, id));
     await this.audit.record(ctx, { docType: TYPE, docId: id, action: 'update', changes, reason: optionalText(input.reason, 'Reason') });
     return this.get(ctx, id);
   }
 
+  /** ERPNext Operation's description, of any operation (a built-in one's too: the factory's words) */
+  private async setDescription(ctx: Ctx, before: { id: string; description: string | null }, value: unknown, reason?: string) {
+    const description = optionalText(value, 'Description', 1000);
+    if (description === before.description) return;
+    await ctx.tx.update(operationTypes).set({ description, updatedAt: new Date() }).where(eq(operationTypes.id, before.id));
+    await this.audit.record(ctx, { docType: TYPE, docId: before.id, action: 'update', changes: [{ field: 'description', from: before.description, to: description }], reason: optionalText(reason, 'Reason') });
+  }
+
   async setStatus(ctx: Ctx, id: string, status: unknown, reason?: string) {
     const to = statusOf(status);
     const before = await this.get(ctx, id);
     if (before.status === to) return before;
+    if (before.builtIn) {
+      await this.setBuiltIn(ctx, before.code, { active: to === 1, reason });
+      return this.get(ctx, id);
+    }
     await ctx.tx.update(operationTypes).set({ status: to, updatedAt: new Date() }).where(eq(operationTypes.id, id));
     await this.audit.record(ctx, { docType: TYPE, docId: id, action: 'update', changes: [{ field: 'status', from: before.status, to }], reason: optionalText(reason, 'Reason') });
     return this.get(ctx, id);
@@ -170,13 +279,14 @@ export class OperationTypesService {
   async get(ctx: Ctx, id: string) {
     const [r] = await ctx.tx.select().from(operationTypes).where(eq(operationTypes.id, id)).limit(1);
     if (!r) throw new DomainError('Process type not found', 404);
-    const { tenantId: _t, createdBy: _c, ...rest } = r;
-    return { ...rest, stage: r.stage as CustomStage, stageLabel: STAGE_WORDS[r.stage as CustomStage], builtIn: false };
+    const { tenantId: _t, createdBy: _c, isBuiltin, ...rest } = r;
+    return { ...rest, stage: r.stage as Stage, stageLabel: STAGE_LABELS[r.stage as Stage], builtIn: isBuiltin };
   }
 
   /**
-   * Every process type, the built-in ones (read only) and the factory's own, in the floor's order: `statuses` (the
-   * list's tab: 1, 0), `q` its name or code. A built-in one is active unless the Process Master took it off the list
+   * Every process type of the Operation master, the built-in ones and the factory's own, in the floor's order:
+   * `statuses` (the list's tab: 1, 0), `q` its name or code. A built-in one is active unless the Process Master took it
+   * off the list
    */
   async list(ctx: Ctx, query: { statuses?: number[]; q?: string | null } = {}) {
     const own = await ctx.tx.select().from(operationTypes);
@@ -185,11 +295,9 @@ export class OperationTypesService {
     return (await this.catalogue(ctx)).list().map((d: OperationDef) => {
       const row = byCode.get(d.code);
       return {
-        id: row?.id ?? null, code: d.code, label: d.label, stage: d.stage, stageLabel: d.builtIn ? builtInStage(d) : STAGE_WORDS[d.stage as CustomStage],
+        id: row?.id ?? null, code: d.code, label: d.label, stage: d.stage, stageLabel: STAGE_LABELS[d.stage],
         perSide: d.perSide, usesMaterial: d.usesMaterial, builtIn: d.builtIn, askedWhen: d.askedWhen, status: d.active ? 1 : 0, updatedAt: row?.updatedAt ?? null,
       };
     }).filter((t) => (!query.statuses?.length || query.statuses.includes(t.status)) && (!q || t.label.toLowerCase().includes(q) || t.code.includes(q)));
   }
 }
-
-const builtInStage = (d: OperationDef) => ({ cut: 'Paper cut into printing sheets', sheet: 'On the sheet', convert: 'Sheets made into pieces', piece: 'On the pieces', pack: 'Packing' }[d.stage]);

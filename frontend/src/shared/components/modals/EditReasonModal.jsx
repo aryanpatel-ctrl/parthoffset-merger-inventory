@@ -77,7 +77,7 @@ export default function EditReasonModal({
     });
   };
 
-  const handleConfirm = () => {
+  const handleConfirm = async () => {
     if (selectedReasons.length === 0) return;
 
     if (selectedReasons.some(noteNeeded)) {
@@ -92,7 +92,8 @@ export default function EditReasonModal({
       noteNeeded(r) ? `${r}: ${otherReason.trim()}` : r
     );
 
-    onConfirm(finalReasons);
+    // A reason that could not be saved (onConfirm says false) keeps the dialog open
+    if ((await onConfirm(finalReasons)) === false) return;
     onClose();
   };
 

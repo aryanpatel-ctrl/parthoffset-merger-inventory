@@ -30,7 +30,8 @@
  */
 
 import { useEffect, useCallback, useRef, useState } from "react";
-import { normalizeApiResponse, extractId } from "../utils/apiHelpers";
+import { extractId } from "../utils/apiHelpers";
+import { dataOf } from "../api/rows";
 import { formatDateForInput } from "../utils/dateHelpers";
 
 /**
@@ -229,7 +230,7 @@ export const useFormData = (options) => {
 
     try {
       const response = await fetchFn(id);
-      const data = normalizeApiResponse(response, null);
+      const data = dataOf(response, null);
 
       if (!mountedRef.current) {
         return null;

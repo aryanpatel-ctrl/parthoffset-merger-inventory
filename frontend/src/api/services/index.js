@@ -96,7 +96,6 @@ export {
   materialIssueService,
   stockAdjustmentService,
   inventoryStockService,
-  inventoryAuditService,
   inventorySettingsService,
 } from './inventoryModule.service';
 

@@ -14,11 +14,13 @@ export interface ReceiptFigures {
   debitedSuppliers(ctx: Ctx, mrLineIds: string[]): Promise<Set<string>>;
   /** PO line → the batches its goods came in, in receipt order (a job's own lots: owner 2026-11-17) */
   receivedLots(ctx: Ctx, poLineIds: string[]): Promise<Map<string, ReceivedLot[]>>;
+  /** The numbers of the gate entries still open for a PO (goods at the gate, not received yet) */
+  openGateEntries(ctx: Ctx, poId: string): Promise<string[]>;
 }
 
 /**
  * Where purchasing asks receiving without knowing it (ARCHITECTURE.md: a lower module asks through a hook): closing a
- * PO short leaves what its open GRNs receive and what its open returns still owe; an earlier quote is never offered from a supplier whose goods for the need
+ * PO short leaves what its open GRNs receive, what its open returns still owe and its gate entries not received yet; an earlier quote is never offered from a supplier whose goods for the need
  * went back on a debit note. Receiving provides them (ReceivingModule); none provided: nothing is being received or
  * was debited.
  */
@@ -35,4 +37,5 @@ export class ReceiptHooks implements ReceiptFigures {
   owedOnReturns(ctx: Ctx, poId: string) { return this.source ? this.source.owedOnReturns(ctx, poId) : Promise.resolve(new Map<string, { quantity: number; numbers: string[] }>()); }
   debitedSuppliers(ctx: Ctx, mrLineIds: string[]) { return this.source ? this.source.debitedSuppliers(ctx, mrLineIds) : Promise.resolve(new Set<string>()); }
   receivedLots(ctx: Ctx, poLineIds: string[]) { return this.source ? this.source.receivedLots(ctx, poLineIds) : Promise.resolve(new Map<string, ReceivedLot[]>()); }
+  openGateEntries(ctx: Ctx, poId: string) { return this.source ? this.source.openGateEntries(ctx, poId) : Promise.resolve<string[]>([]); }
 }

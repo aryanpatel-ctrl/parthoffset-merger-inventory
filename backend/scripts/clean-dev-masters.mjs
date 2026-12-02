@@ -1,4 +1,4 @@
-// parthoffset_dev's masters cleaned through the platform's services (each change in its change log), as claude.test
+// parthoffset_dev's masters cleaned through the platform's services (each change in its change log), as aryan.patel
 import { createRequire } from 'node:module';
 import { randomBytes } from 'node:crypto';
 import path from 'node:path';
@@ -19,7 +19,7 @@ const items = get('dist/modules/masters/items.service.js', 'ItemsService');
 const { Pool } = P('node_modules/pg/lib/index.js');
 const owner = new Pool({ connectionString: 'postgres://localhost:5432/parthoffset_dev' });
 const q = async (t, p = []) => (await owner.query(t, p)).rows;
-const [{ tenant_id: tenantId, id: userId }] = await q(`select tenant_id, id from users where user_name = 'claude.test'`);
+const [{ tenant_id: tenantId, id: userId }] = await q(`select tenant_id, id from users where user_name = 'aryan.patel'`);
 const inT = (work) => db.inContext({ tenantId, userId }, work);
 const log = (ok, what, detail = '') => console.log(`${ok ? '✓' : '✗'} ${what}${detail ? `: ${detail}` : ''}`);
 const step = async (what, fn) => { try { const r = await fn(); log(true, what, r ?? ''); return r; } catch (e) { log(false, what, String(e.message).slice(0, 300)); return null; } };

@@ -89,6 +89,7 @@ export const ResetPassword = lazyPage(() => import("../../modules/auth/pages/Res
 export const ArtWorkApprovalPage = lazyPage(() => import("../../modules/production/pages/ArtWork/ArtWorkApprovalPage"));
 // The supplier's quote page, opened from the RFQ's email / WhatsApp link (public, no sign-in)
 export const SupplierQuotePage = lazyPage(() => import("../../modules/public/SupplierQuotePage"));
+export const SupplierPoPage = lazyPage(() => import("../../modules/public/SupplierPoPage"));
 
 // ---------------- Admin pages ----------------
 // 404 / 403 screens (rarely needed: kept out of the app shell)
@@ -104,11 +105,21 @@ export const User = lazyPage(() => import("../../modules/auth/pages/User/User"))
 export const UserUpdateForm = lazyPage(() => import("../../modules/auth/pages/User/UserUpdateForm"));
 export const ProcessInks = lazyPage(() => import("../../modules/master/pages/ProcessInks/ProcessInks"));
 export const CustomerPos = lazyPage(() => import("../../modules/order/pages/CustomerPos/CustomerPos"));
-export const GangJobs = lazyPage(() => import("../../modules/production/pages/GangJobs/GangJobs"));
-export const GangJobDoc = lazyPage(() => import("../../modules/production/pages/GangJobs/GangJobDoc"));
 export const PlanningPolicy = lazyPage(() => import("../../modules/master/pages/PlanningPolicy/PlanningPolicy"));
 export const StoragePolicy = lazyPage(() => import("../../modules/master/pages/StoragePolicy/StoragePolicy"));
 export const OtherMaterials = lazyPage(() => import("../../modules/master/pages/OtherMaterials/OtherMaterials"));
+export const Units = lazyPage(() => import("../../modules/master/pages/Units/Units"));
+export const UnitConversions = lazyPage(() => import("../../modules/master/pages/Units/UnitConversions"));
+export const ItemAttributes = lazyPage(() => import("../../modules/master/pages/ItemAttributes/ItemAttributes"));
+export const ItemTemplates = lazyPage(() => import("../../modules/master/pages/ItemTemplates/ItemTemplates"));
+export const ItemTemplateDoc = lazyPage(() => import("../../modules/master/pages/ItemTemplates/ItemTemplateDoc"));
+export const HsnCodes = lazyPage(() => import("../../modules/master/pages/HsnCodes/HsnCodes"));
+export const ItemTaxTemplates = lazyPage(() => import("../../modules/master/pages/ItemTaxTemplates/ItemTaxTemplates"));
+export const PriceLists = lazyPage(() => import("../../modules/master/pages/PriceLists/PriceLists"));
+export const ItemPrices = lazyPage(() => import("../../modules/master/pages/ItemPrices/ItemPrices"));
+export const PaymentTerms = lazyPage(() => import("../../modules/master/pages/PaymentTerms/PaymentTerms"));
+export const PaymentTermsTemplates = lazyPage(() => import("../../modules/master/pages/PaymentTerms/PaymentTermsTemplates"));
+export const ItemGroups = lazyPage(() => import("../../modules/master/pages/ItemGroups/ItemGroups"));
 export const Reasons = lazyPage(() => import("../../modules/master/pages/Reasons/Reasons"));
 export const NumberSeries = lazyPage(() => import("../../modules/master/pages/NumberSeries/NumberSeries"));
 export const Tools = lazyPage(() => import("../../modules/master/pages/Tools/Tools"));
@@ -130,6 +141,9 @@ export const Client = lazyPage(() => import("../../modules/master/pages/Client/C
 export const ClientUpdateForm = lazyPage(() => import("../../modules/master/pages/Client/ClientUpdateForm"));
 export const Machine = lazyPage(() => import("../../modules/master/pages/Machine/Machine"));
 export const MachineUpdateForm = lazyPage(() => import("../../modules/master/pages/Machine/MachineUpdateForm"));
+export const MachineTypes = lazyPage(() => import("../../modules/master/pages/MachineTypes/MachineTypes"));
+export const HolidayLists = lazyPage(() => import("../../modules/master/pages/HolidayLists/HolidayLists"));
+export const StockEntryTypes = lazyPage(() => import("../../modules/master/pages/StockEntryTypes/StockEntryTypes"));
 export const Category = lazyPage(() => import("../../modules/master/pages/Category/Category"));
 export const CategoryUpdateForm = lazyPage(() => import("../../modules/master/pages/Category/CategoryUpdateForm"));
 export const PaperType = lazyPage(() => import("../../modules/master/pages/PaperType/PaperType"));
@@ -168,7 +182,6 @@ export const CoatingPlateForm = lazyPage(() => import("../../modules/process_app
 export const CoatingPlate = lazyPage(() => import("../../modules/process_approval/pages/CoatingPlate"));
 export const ProductionPlanning = lazyPage(() => import("../../modules/manufacturing/pages/ProductionPlanning"));
 export const ProductionPlanDoc = lazyPage(() => import("../../modules/manufacturing/pages/ProductionPlanDoc"));
-export const JobCardGenerate = lazyPage(() => import("../../modules/process_approval/pages/JobCardGenerate"));
 export const JobCardGenerateForm = lazyPage(() => import("../../modules/process_approval/pages/JobCardGenerateForm"));
 export const JobCardPrint = lazyPage(() => import("../../modules/process_approval/pages/JobCardPrint"));
 export const PendingListing = lazyPage(() => import("../../modules/audit/pages/PendingViews/PendingListing"));
@@ -217,7 +230,6 @@ export const PurchaseOrderPreview = lazyPage(() => import("../../modules/invento
 export const GoodsReceiptNote = lazyPage(() => import("../../modules/inventory/pages/GoodsReceiptNote"));
 export const GoodsReceiptNoteForm = lazyPage(() => import("../../modules/inventory/pages/GoodsReceiptNoteForm"));
 export const GoodsReceiptNoteDoc = lazyPage(() => import("../../modules/inventory/pages/GoodsReceiptNoteDoc"));
-export const MaterialIssue = lazyPage(() => import("../../modules/inventory/pages/MaterialIssue"));
 export const MaterialIssueForm = lazyPage(() => import("../../modules/inventory/pages/MaterialIssueForm"));
 export const MaterialIssueDoc = lazyPage(() => import("../../modules/inventory/pages/MaterialIssueDoc"));
 export const MaterialReview = lazyPage(() => import("../../modules/inventory/pages/MaterialReview"));
@@ -243,19 +255,34 @@ export const DowntimeEntryDoc = lazyPage(() => import("../../modules/manufacturi
 export const DowntimeAnalysis = lazyPage(() => import("../../modules/manufacturing/pages/DowntimeAnalysis"));
 export const ManufacturingReports = lazyPage(() => import("../../modules/manufacturing/pages/ManufacturingReports"));
 export const MachinePlanning = lazyPage(() => import("../../modules/manufacturing/pages/MachinePlanning"));
+export const MaterialRequirementsPlanning = lazyPage(() => import("../../modules/manufacturing/pages/MaterialRequirementsPlanning"));
 export const ScrapYard = lazyPage(() => import("../../modules/manufacturing/pages/ScrapYard"));
 export const FinishedGoodsStock = lazyPage(() => import("../../modules/manufacturing/pages/FinishedGoodsStock"));
 export const QcCheckLists = lazyPage(() => import("../../modules/manufacturing/pages/QcCheckLists"));
 export const ProcessQcDoc = lazyPage(() => import("../../modules/manufacturing/pages/ProcessQcDoc"));
 export const PickList = lazyPage(() => import("../../modules/manufacturing/pages/PickList"));
 export const JobWorkChallans = lazyPage(() => import("../../modules/manufacturing/pages/JobWorkChallans"));
+export const PackingSlips = lazyPage(() => import("../../modules/dispatch/pages/PackingSlips"));
+export const PackingSlipDoc = lazyPage(() => import("../../modules/dispatch/pages/PackingSlipDoc"));
+export const DeliveryTrips = lazyPage(() => import("../../modules/dispatch/pages/DeliveryTrips"));
+export const DeliveryTripDoc = lazyPage(() => import("../../modules/dispatch/pages/DeliveryTripDoc"));
+export const Shipments = lazyPage(() => import("../../modules/dispatch/pages/Shipments"));
+export const ShipmentDoc = lazyPage(() => import("../../modules/dispatch/pages/ShipmentDoc"));
+export const Vehicles = lazyPage(() => import("../../modules/dispatch/pages/Vehicles"));
+export const Drivers = lazyPage(() => import("../../modules/dispatch/pages/Drivers"));
 export const JobWorkChallanDoc = lazyPage(() => import("../../modules/manufacturing/pages/JobWorkChallanDoc"));
+export const SubcontractingOrders = lazyPage(() => import("../../modules/manufacturing/pages/SubcontractingOrders"));
+export const SubcontractingOrderDoc = lazyPage(() => import("../../modules/manufacturing/pages/SubcontractingOrderDoc"));
+export const SubcontractingReceipts = lazyPage(() => import("../../modules/manufacturing/pages/SubcontractingReceipts"));
+export const SubcontractingReceiptDoc = lazyPage(() => import("../../modules/manufacturing/pages/SubcontractingReceiptDoc"));
 export const MachineScreen = lazyPage(() => import("../../modules/manufacturing/pages/MachineScreen"));
 export const ProductionReceiptDoc = lazyPage(() => import("../../modules/manufacturing/pages/ProductionReceiptDoc"));
 export const OperationCards = lazyPage(() => import("../../modules/manufacturing/pages/OperationCards"));
 export const OperationCardDoc = lazyPage(() => import("../../modules/manufacturing/pages/OperationCardDoc"));
 export const InventoryTracking = lazyPage(() => import("../../modules/inventory/pages/InventoryTracking"));
 export const StockAdjustment = lazyPage(() => import("../../modules/inventory/pages/StockAdjustment"));
+export const StockEntry = lazyPage(() => import("../../modules/inventory/pages/StockEntry"));
+export const StockEntryDoc = lazyPage(() => import("../../modules/inventory/pages/StockEntryDoc"));
 export const StockAdjustmentForm = lazyPage(() => import("../../modules/inventory/pages/StockAdjustmentForm"));
 export const StockAdjustmentDoc = lazyPage(() => import("../../modules/inventory/pages/StockAdjustmentDoc"));
 export const StockTransfer = lazyPage(() => import("../../modules/inventory/pages/StockTransfer"));
@@ -273,3 +300,4 @@ export const DebitNoteDoc = lazyPage(() => import("../../modules/inventory/pages
 export const StockReconcile = lazyPage(() => import("../../modules/inventory/pages/StockReconcile"));
 export const ProcessMaster = lazyPage(() => import("../../modules/master/pages/ProcessMaster/ProcessMaster"));
 export const ProcessOptions = lazyPage(() => import("../../modules/master/pages/ProcessOptions/ProcessOptions"));
+export const StockProjectedQty = lazyPage(() => import("../../modules/inventory/pages/StockProjectedQty"));

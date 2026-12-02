@@ -5,10 +5,11 @@ import { ARTWORK_MAX_REMINDERS } from '../../../modules/artwork/domain/artwork-r
 import { DUE_SOON_SETTING } from '../../../modules/dashboard/domain/dashboard-rules';
 import { AT_RISK_SETTING } from '../../../modules/reports/domain/progress-rules';
 import { AGING_LIMITS } from '../../../modules/reports/domain/stock-report-rules';
-import { DEFAULT_PAYMENT_TERMS, PAYMENT_TERMS, QUOTE_VALIDITY_DAYS } from '../../../modules/purchasing/domain/payment-terms';
+import { DEFAULT_PAYMENT_TERMS, QUOTE_VALIDITY_DAYS } from '../../../modules/purchasing/domain/payment-terms';
+import { paymentTermsList, transportModesList } from '../../../modules/purchasing/terms-views';
 import { COMING_IN_DAYS } from '../../../modules/purchasing/incoming-supply.service';
 import { DEFAULT_LEAD_DAYS } from '../../../modules/stock/domain/reorder-rules';
-import { PAPER_TYPE_MATCH } from '../../../modules/production/job-sheet.service';
+import { PAPER_GSM_MATCH, PAPER_TYPE_MATCH } from '../../../modules/production/job-sheet.service';
 import { Delete, Body, Get, Param, Put, Query } from '@nestjs/common';
 import { asc, eq, inArray } from 'drizzle-orm';
 import { z } from 'zod';
@@ -23,10 +24,12 @@ import { INK_KG_UNREAD, INK_RATES, MAX_OVER_ORDER, PROCESS_INKS } from '../../..
 import { REOPEN_CLOSED, SUBMIT_NEEDS_STOCK_COMPLETE } from '../../../modules/manufacturing/production-job.service';
 import { START_EACH_OPERATION } from '../../../modules/manufacturing/operation-readiness.service';
 import { CHECK_MISSING, CHECK_REJECTED } from '../../../modules/manufacturing/domain/in-process-check';
-import { DESK_TIME_CHECK, WASTE_OVER_ALLOWANCE } from '../../../modules/manufacturing/operation-card.service';
+import { DESK_TIME_CHECK, ENFORCE_TIME_LOGS, WASTE_OVER_ALLOWANCE } from '../../../modules/manufacturing/operation-card.service';
 import { FG_QC_SKIP_CATEGORIES, OVER_PRODUCTION_PCT, REWORK_COST_IN_FG } from '../../../modules/manufacturing/production-receipt.service';
 import { FG_QC_NOT_BY_RECEIVER } from '../../../modules/manufacturing/fg-quality.service';
-import { ALLOW_OVERTIME, MINS_BETWEEN_OPERATIONS, PLANNING_DAYS, PLAN_ON_SUBMIT, PRODUCTION_ON_HOLIDAYS, WORKING_DAYS } from '../../../modules/manufacturing/machine-planning.service';
+import { NIGHTLY_MRP } from '../../../modules/planning/planning.service';
+import { MR_CONSIDER_MOQ, MR_CONSIDER_PROJECTED_QTY, MR_INCLUDE_SAFETY_STOCK, MR_REQUIRED_BY } from '../../../modules/planning/material-plan.service';
+import { ALLOW_OVERTIME, MINS_BETWEEN_OPERATIONS, NO_SLOT, PLANNING_DAYS, STOP_RELEASES_BOOKINGS, PLAN_ON_SUBMIT, PRODUCTION_ON_HOLIDAYS, WORKING_DAYS } from '../../../modules/manufacturing/machine-planning.service';
 import { SCRAP_ITEM } from '../../../modules/manufacturing/scrap.service';
 import { PS_LINK_DAYS } from '../../../modules/process-steps/process-steps.service';
 import { VALUE_INCLUDES_CHARGES, GST_INPUT_CREDIT } from '../../../modules/purchasing/po.service';
@@ -38,10 +41,13 @@ import { CHARGES_GST } from '../../../modules/receiving/debit-note.service';
 import { BATCH_REQUIRED, COUNT_TOLERANCE_PERCENT, OVER_RECEIPT_PERCENT } from '../../../modules/receiving/grn.service';
 import { AGING_RETEST_DAYS } from '../../../modules/reports/stock-reports.service';
 import { BATCH_MFG_MONTHS_BACK, BATCH_VALIDITY_MONTHS, ORDER_DEFAULT_DAYS, ORDER_LEAD_DAYS, ORDER_MAX_DAYS_BACK, ORDER_PO_MONTHS_BACK } from '../../../modules/sales/orders.service';
-import { OVER_DELIVERY_PCT, DISPATCH_ORDERS_FROM } from '../../../modules/dispatch/dispatch.service';
+import { CREDIT_ON_INCREASE } from '../../../modules/sales/order-flow.service';
+import { CHALLAN_TYPED, OVER_DELIVERY_PCT, DISPATCH_ORDERS_FROM } from '../../../modules/dispatch/dispatch.service';
+import { BUYING_PRICE_LIST, priceListChoices, SELLING_PRICE_LIST } from '../../../modules/masters/item-prices.service';
+import { VARIANT_FIELDS, VARIANT_UPDATE } from '../../../modules/masters/domain/item-attributes';
 import { JOB_DEMAND_BUTTON, JOB_DEMAND_REVIEW } from '../../../modules/production/domain/job-demand';
 import { OVER_ISSUE_PERCENT, PURPOSE_REQUIRED } from '../../../modules/stock/mr.service';
-import { OPEN_MONTHS_BACK } from '../../../modules/stock/stock-ledger.service';
+import { FROZEN_UPTO, FROZEN_UPTO_DAYS } from '../../../modules/stock/stock-ledger.service';
 import { HOLD_ORDER } from '../../../modules/stock/reservation.service';
 import { DOCUMENT_WORDING, LETTERHEAD, RFQ_AUTO_REMINDER, MAIL_ALERTS, MAIL_REPLY_TO, PO_HOLD_REMINDER_DAYS, WHATSAPP_MONTHLY_LIMIT } from '../../../integration/integration-settings';
 import { CompatController, CompatError, oldOk } from '../../compat-http';
@@ -64,9 +70,13 @@ interface Shown {
   notYetActedOn?: true;
   /** A setting of several values: a box for each */
   form?: { key: string; label: string; type: 'number' | 'text' | 'list' }[];
+  /** A list's fixed choices with their words (the working days: 0 Sunday … 6 Saturday) */
+  choices?: { value: string | number; label: string }[];
 }
 
 const PRODUCTION = 'Production';
+/** ERPNext's Manufacturing Settings: capacity planning and the job card's rules, on their own */
+const MANUFACTURING = 'Manufacturing Settings';
 const PURCHASING = 'Purchasing';
 const RECEIVING = 'Receiving';
 const STOCK = 'Stock';
@@ -87,20 +97,33 @@ export const SHOWN: Record<string, Shown> = {
   // Acted on at an Operation Card's entry (manufacturing F4, D6)
   [WASTE_OVER_ALLOWANCE]: { group: PRODUCTION, words: { warn: 'Warn and ask a reason', block: 'Block it' } },
   // Acted on at a Production Receipt (manufacturing F5)
-  [OVER_PRODUCTION_PCT]: { group: PRODUCTION },
+  [OVER_PRODUCTION_PCT]: { group: MANUFACTURING },
   // Acted on at a Production Receipt (manufacturing F6, D7): these categories' pieces skip their QC
   [FG_QC_SKIP_CATEGORIES]: { group: PRODUCTION },
   [FG_QC_NOT_BY_RECEIVER]: { group: PRODUCTION },
-  [DESK_TIME_CHECK]: { group: PRODUCTION, words: { stop: 'Refuse more time than the shift has', off: 'Let it be' } },
+  [DESK_TIME_CHECK]: { group: MANUFACTURING, words: { stop: 'Refuse more time than the shift has', off: 'Let it be' } },
   [REWORK_COST_IN_FG]: { group: PRODUCTION },
-  [PLAN_ON_SUBMIT]: { group: PRODUCTION },
+  [PLAN_ON_SUBMIT]: { group: MANUFACTURING },
   // Acted on at a closed job's Re-open (backend/docs/erpnext-gap-review.md W3)
-  [REOPEN_CLOSED]: { group: PRODUCTION },
+  [REOPEN_CLOSED]: { group: MANUFACTURING },
   // Acted on when a job's steps are booked (Machine Planning; ERPNext: Manufacturing Settings' capacity planning)
-  [MINS_BETWEEN_OPERATIONS]: { group: PRODUCTION },
-  [ALLOW_OVERTIME]: { group: PRODUCTION },
-  [PRODUCTION_ON_HOLIDAYS]: { group: PRODUCTION },
-  [PLANNING_DAYS]: { group: PRODUCTION },
+  [MINS_BETWEEN_OPERATIONS]: { group: MANUFACTURING },
+  [ALLOW_OVERTIME]: { group: MANUFACTURING },
+  [PRODUCTION_ON_HOLIDAYS]: { group: MANUFACTURING },
+  [PLANNING_DAYS]: { group: MANUFACTURING },
+  // Owner 2026-12-01: a step with no free slot (ERPNext: CapacityError), and a stopped job's bookings
+  [NO_SLOT]: { group: MANUFACTURING, words: { warn: 'Warn: the step is not booked, said at submit and on the job', refuse: 'Refuse: nothing is booked (ERPNext)' } },
+  [STOP_RELEASES_BOOKINGS]: { group: MANUFACTURING },
+  // ERPNext's Production Plan › Material Request Planning options and the nightly MRP (BUILD-PLAN Phase 4)
+  [NIGHTLY_MRP]: { group: MANUFACTURING },
+  [MR_CONSIDER_PROJECTED_QTY]: { group: MANUFACTURING },
+  [MR_INCLUDE_SAFETY_STOCK]: { group: MANUFACTURING },
+  [MR_CONSIDER_MOQ]: { group: MANUFACTURING },
+  [MR_REQUIRED_BY]: { group: MANUFACTURING, words: { delivery_date: 'The job\'s delivery date', lead_time: 'Today + the material\'s lead time' } },
+  // ERPNext: the Holiday List's weekly off; here the plant's working days, picked by name
+  [WORKING_DAYS]: { group: MANUFACTURING, choices: ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'].map((label, value) => ({ value, label })) },
+  // ERPNext's Manufacturing Settings › Enforce Time Logs: acted on at an Operation Card's final entry
+  [ENFORCE_TIME_LOGS]: { group: MANUFACTURING },
   [MAX_OVER_ORDER]: { group: PRODUCTION },
   // A Job Card's MR waits for its review (Inventory › Review) before stock is held for it (owner 2026-11-11)
   [JOB_DEMAND_REVIEW]: { group: PRODUCTION },
@@ -113,6 +136,7 @@ export const SHOWN: Record<string, Shown> = {
   // Owner 2026-11-23: a job sent to production asks the store for the floor items the floor lacks
   [FLOOR_SUPPLY_ON_SUBMIT]: { group: PRODUCTION },
   [PAPER_TYPE_MATCH]: { group: PRODUCTION, words: { warn: 'Warn', stop: 'Stop completing the Job Sheet' } },
+  [PAPER_GSM_MATCH]: { group: PRODUCTION, words: { warn: 'Warn', stop: 'Stop completing the Job Sheet' } },
   // Acted on at a Job Card's MR for a side with no PDF read (owner 2026-11-17: was fixed at 1 Kg)
   [INK_KG_UNREAD]: { group: PRODUCTION },
   [RFQ_BY_ITEM_TYPE]: { group: PURCHASING },
@@ -120,11 +144,11 @@ export const SHOWN: Record<string, Shown> = {
   [DEFAULT_GST]: { group: PURCHASING },
   [QUOTE_LINK_GRACE_DAYS]: { group: PURCHASING },
   // A new RFQ / PO's starting terms and validity (owner 2026-11-22: were typed net_30 and 30 days)
-  [DEFAULT_PAYMENT_TERMS]: { group: PURCHASING, words: Object.fromEntries(PAYMENT_TERMS.map((t) => [t.value, t.label])) },
+  [DEFAULT_PAYMENT_TERMS]: { group: PURCHASING },
   [QUOTE_VALIDITY_DAYS]: { group: PURCHASING },
   [COMING_IN_DAYS]: { group: PURCHASING },
   'stock.floor_top_up': { group: STOCK, words: { off: 'Off: the store is asked by hand', request: 'Ask the store by itself (draft transfer)' } },
-  [DEFAULT_TRANSPORT]: { group: PURCHASING, words: { road: 'Road', rail: 'Rail', air: 'Air', sea: 'Sea', courier: 'Courier', other: 'Other' } },
+  [DEFAULT_TRANSPORT]: { group: PURCHASING },
   [PO_HOLD_REMINDER_DAYS]: { group: PURCHASING },
   // The RFQ's automatic reminder (owner 2026-11-22: were typed 24 and 12 hours)
   [RFQ_AUTO_REMINDER]: { group: PURCHASING, wholeBusiness: true, form: [{ key: 'hoursBefore', label: 'Hours before the quote deadline (0: no automatic reminder)', type: 'number' }, { key: 'minHoursAfterInvite', label: 'At least hours after the supplier was invited', type: 'number' }] },
@@ -134,7 +158,9 @@ export const SHOWN: Record<string, Shown> = {
   [CHARGES_GST]: { group: RECEIVING },
   [VALUE_INCLUDES_CHARGES]: { group: STOCK },
   [GST_INPUT_CREDIT]: { group: STOCK },
-  [OPEN_MONTHS_BACK]: { group: STOCK },
+  // Stock Settings (ERPNext): frozen stock; who may back-date or edit frozen stock are rights on the Roles screen
+  [FROZEN_UPTO]: { group: STOCK },
+  [FROZEN_UPTO_DAYS]: { group: STOCK },
   [PURPOSE_REQUIRED]: { group: STOCK },
   // Acted on at a Material Issue (owner 2026-11-17: reams and tins round up)
   [OVER_ISSUE_PERCENT]: { group: STOCK },
@@ -148,6 +174,7 @@ export const SHOWN: Record<string, Shown> = {
   [ORDER_MAX_DAYS_BACK]: { group: LINKS, wholeBusiness: true },
   [CLIENT_MAX_FACTORIES]: { group: LINKS, wholeBusiness: true },
   [ORDER_LEAD_DAYS]: { group: LINKS },
+  [CREDIT_ON_INCREASE]: { group: LINKS },
   [ORDER_DEFAULT_DAYS]: { group: LINKS },
   [BATCH_VALIDITY_MONTHS]: { group: LINKS },
   [BATCH_MFG_MONTHS_BACK]: { group: LINKS },
@@ -158,6 +185,8 @@ export const SHOWN: Record<string, Shown> = {
   // Acted on at a dispatch's lines (ERPNext: over delivery allowance)
   [OVER_DELIVERY_PCT]: { group: LINKS },
   [DISPATCH_ORDERS_FROM]: { group: LINKS },
+  // The delivery challan number: typed on the dispatch, or always the next of its number series
+  [CHALLAN_TYPED]: { group: LINKS },
   // The shipping label sheet (owner 2026-11-22: was typed 2 × 4 of 95 × 67 mm)
   [LABEL_LAYOUT_SETTING]: {
     group: LINKS,
@@ -190,7 +219,24 @@ export const SHOWN: Record<string, Shown> = {
   [WHATSAPP_MONTHLY_LIMIT]: { group: MESSAGES },
   'masters.time_zone': { group: GENERAL },
   'masters.hsn_min_digits': { group: GENERAL },
+  // A quality, mill or HSN typed on an item that its master lacks: added (on, as before) or refused (report 2026-12-01)
+  'masters.add_typed_values': { group: GENERAL },
   'masters.finished_goods_hsn': { group: GENERAL },
+  'masters.category_code_prefix': { group: GENERAL },
+  // ERPNext's Item Variant Settings (report 2026-12-01): what a variant copies from its template, and whether a
+  // template's change reaches its variants
+  [VARIANT_FIELDS]: {
+    group: GENERAL,
+    words: {
+      description: 'Description', stockUom: 'Stock unit', itemGroupId: 'Item Group', hsnCode: 'HSN code', taxes: 'Item Tax rows', purchaseUom: 'Purchase unit',
+      paperTypeId: 'Paper Type', shelfLifeDays: 'Shelf life (days)', stockSection: 'Stock section', overDeliveryReceiptAllowance: 'Over delivery / receipt allowance',
+    },
+  },
+  [VARIANT_UPDATE]: { group: GENERAL },
+  // ERPNext's Selling Settings / Buying Settings: the price list a line's rate starts from when its party names none
+  [SELLING_PRICE_LIST]: { group: LINKS },
+  [BUYING_PRICE_LIST]: { group: PURCHASING },
+  'masters.paper_type_code_prefix': { group: GENERAL },
   'auth.login_max_failures': { group: SIGN_IN },
   'auth.login_window_minutes': { group: SIGN_IN },
   'auth.reset_max_attempts': { group: SIGN_IN },
@@ -204,10 +250,22 @@ export const SHOWN: Record<string, Shown> = {
 /** Defined but not shown here, and why (code_pattern.* too: internal). A new setting must be put in one of the two */
 export const LEFT_OUT: Record<string, string> = {
   [PROCESS_INKS]: 'has its own screen, Process Inks',
-  [WORKING_DAYS]: 'a list of weekdays the screen does not edit yet: Monday to Saturday unless set through the settings API',
   [SCRAP_ITEM]: 'an item, made by the platform the first time scrap comes in ("Paper scrap", in Kg); its rate is the item\'s',
 };
 export const isLeftOut = (key: string) => key in LEFT_OUT || key.startsWith('code_pattern.');
+
+type MasterList = (ctx: Ctx, opts?: { all?: boolean }) => Promise<{ value: string; label: string }[]>;
+/**
+ * Settings whose value is a code of a Master › Reasons list (BUYING-07): chosen from the factory's list, in its words,
+ * never a list typed here. `none`: the value may be left empty, said in these words
+ */
+const FROM_MASTER: Record<string, { list: MasterList; none?: string }> = {
+  [DEFAULT_PAYMENT_TERMS]: { list: paymentTermsList },
+  [DEFAULT_TRANSPORT]: { list: transportModesList, none: 'None: the buyer fills it in' },
+  // Master › Price List: the selling lists, the buying lists (by name, as the setting keeps it)
+  [SELLING_PRICE_LIST]: { list: priceListChoices('selling') },
+  [BUYING_PRICE_LIST]: { list: priceListChoices('buying') },
+};
 
 interface Level { companyId: string | null; plantId: string | null }
 const kindOf = (at: Level): SettingScope => (at.plantId ? 'plant' : at.companyId ? 'company' : 'tenant');
@@ -221,6 +279,7 @@ const noRight = (what: string, at: Level, right: string) => new DomainError(`You
 /** The control a setting's value takes, read from its own schema (so its limits are the schema's, never repeated here) */
 const controlOf = (def: SettingDefinition, shown: Shown) => {
   if (shown.form) return { control: 'form', fields: shown.form };
+  if (shown.choices) return { control: 'multiPick', choices: shown.choices };
   const nullable = def.schema instanceof z.ZodNullable;
   const schema = (nullable ? (def.schema as z.ZodNullable<z.ZodType>).unwrap() : def.schema) as z.ZodType;
   if (schema instanceof z.ZodEnum) return { control: 'choice', choices: (schema.options as string[]).map((value) => ({ value, label: shown.words?.[value] ?? value })) };
@@ -228,6 +287,10 @@ const controlOf = (def: SettingDefinition, shown: Shown) => {
   if (schema instanceof z.ZodNumber) return { control: 'number', min: schema.minValue, max: schema.maxValue, whole: schema.isInt };
   // Numbers, as many as wanted (the stock aging limits): typed with commas
   if (schema instanceof z.ZodArray && schema.element instanceof z.ZodNumber) return { control: 'numberList' };
+  // Fixed choices, as many as wanted (the fields an item variant copies): the schema's, in words
+  if (schema instanceof z.ZodArray && schema.element instanceof z.ZodEnum) {
+    return { control: 'multiPick', choices: (schema.element.options as string[]).map((value) => ({ value, label: shown.words?.[value] ?? value })) };
+  }
   if (schema instanceof z.ZodArray) return { control: 'multiPick' };
   return { control: 'text', nullable };
 };
@@ -284,12 +347,20 @@ export class CompatSystemSettingsController {
     return ids;
   }
 
+  /** A master list's choices: its active ones, and the value held when the list no longer has it active */
+  private async masterChoices(ctx: Ctx, master: { list: MasterList; none?: string }, held: unknown) {
+    const active = await master.list(ctx);
+    const kept = typeof held === 'string' && held && !active.some((t) => t.value === held)
+      ? [{ value: held, label: `${(await master.list(ctx, { all: true })).find((t) => t.value === held)?.label ?? held} (inactive)` }] : [];
+    return { control: 'choice', choices: [...(master.none ? [{ value: '', label: master.none }] : []), ...active.map(({ value, label }) => ({ value, label })), ...kept], nullable: !!master.none };
+  }
+
   private async row(ctx: Ctx, who: Principal, def: SettingDefinition, at: Level) {
     const shown = SHOWN[def.key];
     const { value, from } = await this.settings.get(ctx, def.key, { companyId: at.companyId, plantId: at.plantId });
     const scopes = shown.wholeBusiness ? (['tenant'] as SettingScope[]) : def.scopes;
     const setHere = scopes.includes(kindOf(at));
-    const control = controlOf(def, shown);
+    const control = FROM_MASTER[def.key] ? await this.masterChoices(ctx, FROM_MASTER[def.key], value) : controlOf(def, shown);
     return {
       key: def.key, label: def.label, group: shown.group, value, default: def.default, from, scopes, ...control,
       ...(def.key === FG_QC_SKIP_CATEGORIES ? { choices: await this.categoryChoices(ctx, value as string[]) } : {}),
@@ -331,7 +402,13 @@ export class CompatSystemSettingsController {
       if (!def) throw new CompatError(404, 'That setting is not changed on this screen');
       const at = await this.levelOf(ctx, body?.companyId, body?.plantId);
       if (!mayManage(who, at)) throw noRight('change the settings', at, MANAGE);
-      await this.settings.set(ctx, key, await this.sentValue(ctx, key, body?.value), { companyId: at.companyId, plantId: at.plantId });
+      const sent = await this.sentValue(ctx, key, body?.value);
+      // A master list's code: one of its active ones
+      const master = FROM_MASTER[key];
+      if (master && typeof sent === 'string' && sent && !(await master.list(ctx)).some((t) => t.value === sent)) {
+        throw new CompatError(422, `"${sent}" is not an active choice of its Master › Reasons list: choose one from the list`);
+      }
+      await this.settings.set(ctx, key, sent, { companyId: at.companyId, plantId: at.plantId });
       return mongoIds(await this.row(ctx, who, def, at));
     }));
   }

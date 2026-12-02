@@ -158,11 +158,10 @@ beforeEach(async () => {
 
 describe('made from a Job Sheet', () => {
   test('per kind: a printing plate from the sheet\'s colours and machine, a die drawing when die cut, foils and emboss per ArtWork that has them; linked from the sheet', async () => {
-    const a = await order({}, { front: { colors: cmyk, coatingIds: [t.varnish] } });
     const b = await order({ productId: t.product2 }, {
       processSide: 'both', front: { colors: { ...cmyk, pantone: true }, pantoneInkIds: [t.pantone], foils: true, foilsDetails: ['Gold'] }, back: { colors: { k: true } }, dieCut: true, emboss: true,
     });
-    const sheet = await plan([{ artworkId: a.aw, ups: 4, productionQty: 10000 }, { artworkId: b.aw, ups: 2, productionQty: 10000 }]);
+    const sheet = await plan([{ artworkId: b.aw, ups: 2, productionQty: 10000 }]);
     const plate = await one(sheet.id, 'printing-plate');
     // Front: CMYK + one Pantone = 5 plates; back: black = 1; the machine named on the sheet, from the machine master
     expect(plate).toMatchObject({
@@ -171,7 +170,7 @@ describe('made from a Job Sheet', () => {
       machine: { id: t.machine, name: 'Heidelberg CD 102', plateLengthMm: 790, plateWidthMm: 1030, gripperMm: 10 },
       sheet: { id: sheet.id, number: sheet.number }, sides: { front: { c: true, pantoneInkIds: [t.pantone] }, back: { c: false, k: true } },
     });
-    expect(plate.rows.map((r) => r.artworkNumber)).toEqual([a.awNumber, b.awNumber]);
+    expect(plate.rows.map((r) => r.artworkNumber)).toEqual([b.awNumber]);
     // A coating plate only for a coating that needs its own plate (Drip Off); a die drawing only when die cut
     expect(await refusal(make(sheet.id, 'coating_plate'))).toBe(`No artwork on ${sheet.number} has a coating that needs its own plate (as Drip Off)`);
     const die = await one(sheet.id, 'dieDrawing');
@@ -224,7 +223,7 @@ describe('made from a Job Sheet', () => {
   test('a Job Sheet edit never revives or rewrites a cancelled step; an ArtWork taken off cancels its open foils and emboss steps', async () => {
     const a = await order();
     const b = await fullOrder({ productId: t.product2 });
-    const sheet = await plan([{ artworkId: a.aw, ups: 4, productionQty: 10000 }, { artworkId: b.aw, ups: 2, productionQty: 10000 }]);
+    const sheet = await plan([{ artworkId: b.aw, ups: 2, productionQty: 10000 }]);
     const die = await one(sheet.id, 'die_drawing');
     const foils = await one(sheet.id, 'foils');
     const emboss = await one(sheet.id, 'emboss');
@@ -240,8 +239,7 @@ describe('made from a Job Sheet', () => {
     await inT((ctx) => sheets().update(ctx, sheet.id, { notes: 'night shift', machineName: 'Komori LS 40', wastage: 200 }));
     expect(await rowOf(die.id)).toEqual(before.die);
     expect(await rowOf(plate.id)).toEqual(before.plate);
-    // A taken off the sheet: B stays; then B taken off: its open foils step is cancelled, its cancelled emboss step left as it was
-    await inT((ctx) => sheets().update(ctx, sheet.id, { rows: [{ artworkId: b.aw, ups: 2, productionQty: 10000 }] }));
+    // B taken off (A put on the sheet instead): its open foils step is cancelled, its cancelled emboss step left as it was
     expect((await get(foils.id)).status).toBe('pending');
     await inT((ctx) => sheets().update(ctx, sheet.id, { rows: [{ artworkId: a.aw, ups: 4, productionQty: 10000 }], reason: 'B printed alone' }));
     expect(await get(foils.id)).toMatchObject({ status: 'cancelled', cancelReason: `Artwork removed from Job Sheet ${sheet.number}`, artwork: { number: b.awNumber, onSheet: false } });
@@ -250,7 +248,7 @@ describe('made from a Job Sheet', () => {
     expect(await refusal(inT((ctx) => steps().reinstate(ctx, foils.id)))).toBe(`Can't reinstate ${foils.number}: ${b.awNumber} is no longer on ${sheet.number}`);
     expect(await refusal(make(sheet.id, 'foils'))).toBe(`No artwork on ${sheet.number} has foils`);
     // Making the steps again makes new ones; the cancelled stay cancelled
-    await inT((ctx) => sheets().update(ctx, sheet.id, { rows: [{ artworkId: a.aw, ups: 4, productionQty: 10000 }, { artworkId: b.aw, ups: 2, productionQty: 10000 }] }));
+    await inT((ctx) => sheets().update(ctx, sheet.id, { rows: [{ artworkId: b.aw, ups: 2, productionQty: 10000 }] }));
     const again = await one(sheet.id, 'die_drawing');
     expect([again.status, (await get(die.id)).status]).toEqual(['pending', 'cancelled']);
   });
@@ -728,24 +726,18 @@ describe('the foils and emboss team: drafts and modes (owner decision 2026-10-31
   });
 });
 
-describe('a step of the whole sheet names only the artworks that need it (owner decision 2026-10-31)', () => {
-  test('its page, every round sent, its event and its list name only those artworks, their SOBs and orders; the list\'s rule is the steps\' rule, for every kind', async () => {
-    // A prints CMYK with a varnish; B prints both sides, foils, die cut and embossed; C has Drip Off on its back; D is die cut with emboss
-    const a = await order({}, { front: { colors: cmyk, coatingIds: [t.varnish] } });
+describe('a step names its sheet\'s artwork, SOB and order (one product a sheet since 2026-12-02)', () => {
+  test('its page, every round sent, its event and its list name the artwork, its SOB and order; the list\'s rule is the steps\' rule, for every kind', async () => {
+    // B prints both sides, foils, die cut and embossed
     const b = await order({ productId: t.product2, poNo: 'PO-B' }, {
       processSide: 'both', front: { colors: cmyk, foils: true, foilsDetails: ['Gold'] }, back: { colors: { k: true } }, dieCut: true, emboss: true,
     });
-    const c = await order({ productId: t.product3 }, { processSide: 'both', front: { colors: cmyk }, back: { colors: { k: true }, coatingIds: [t.dripOff] } });
-    const d = await order({ quantity: 5000 }, { dieCutEmboss: true });
-    const sheet = await plan([a, b, c, d].map((x) => ({ artworkId: x.aw, ups: 2, productionQty: 10000 })));
-    const kinds = ['printing_plate', 'coating_plate', 'die_drawing', 'foils', 'emboss'];
+    const sheet = await plan([{ artworkId: b.aw, ups: 2, productionQty: 10000 }]);
+    const kinds = ['printing_plate', 'die_drawing', 'foils', 'emboss'];
     const made = new Map<string, Awaited<ReturnType<typeof get>>[]>();
     for (const kind of kinds) made.set(kind, (await make(sheet.id, kind)).steps);
     const named = (kind: string) => (made.get(kind) ?? []).map((s) => s.rows.map((r) => r.artworkNumber));
-    expect(kinds.map((k) => [k, named(k)])).toEqual([
-      ['printing_plate', [[a.awNumber, b.awNumber, c.awNumber, d.awNumber]]], ['coating_plate', [[c.awNumber]]], ['die_drawing', [[b.awNumber, d.awNumber]]],
-      ['foils', [[b.awNumber]]], ['emboss', [[b.awNumber], [d.awNumber]]],
-    ]);
+    expect(kinds.map((k) => [k, named(k)])).toEqual(kinds.map((k) => [k, [[b.awNumber]]]));
     // The list names the same, for every kind (its SQL is the steps' rule), and their SOBs and orders
     const list = (await http().get(`/admin/process-steps?jobSheetId=${sheet.id}&limit=50`).set(as('admin'))).body.data.data as { id: string; artworkNumbers: string[]; sobNumbers: string[]; orderNumbers: string[]; poNumbers: string[] }[];
     for (const kind of kinds) {
@@ -758,12 +750,12 @@ describe('a step of the whole sheet names only the artworks that need it (owner 
     }
     const die = (made.get('die_drawing') ?? [])[0];
     expect(list.find((r) => r.id === die.id)?.poNumbers).toEqual(['PO-B']);
-    // Sent: the round and its event name only them
+    // Sent: the round and its event name it
     const sent = await send(die.id, { fileUrl: 'https://files.example/die.pdf' });
-    expect(sent.step.rounds[0].snapshot.rows.map((r: { artworkNumber: string }) => r.artworkNumber)).toEqual([b.awNumber, d.awNumber]);
+    expect(sent.step.rounds[0].snapshot.rows.map((r: { artworkNumber: string }) => r.artworkNumber)).toEqual([b.awNumber]);
     const event = (await owner.query(`select payload from outbox_events where type = 'PS.send_link' and doc_id = $1`, [die.id])).rows[0].payload;
-    expect([event.sobNumbers, event.products]).toEqual([die.rows.map((r) => r.sobNumber), ['Pantop 20 carton', 'Pantop 40 carton']]);
-    expect(die.rows.map((r) => r.orderNumber)).toEqual([b.order.number, d.order.number]);
+    expect([event.sobNumbers, event.products]).toEqual([die.rows.map((r) => r.sobNumber), ['Pantop 20 carton']]);
+    expect(die.rows.map((r) => r.orderNumber)).toEqual([b.order.number]);
   });
 });
 

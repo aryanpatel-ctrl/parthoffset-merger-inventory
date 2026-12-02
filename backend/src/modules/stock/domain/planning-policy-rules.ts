@@ -17,7 +17,8 @@ export const REVIEW_METHODS = ['continuous', 'periodic'] as const;
 export type ReviewMethod = (typeof REVIEW_METHODS)[number];
 
 const WORDS = ['buyingType', 'lotSizing', 'reviewMethod', 'preferredSupplierId'] as const;
-const FIGURES = ['reorderPoint', 'reorderQty', 'maxStock', 'safetyStock', 'leadTimeDays', 'moq', 'packMultiple', 'reviewDays', ...WORDS] as const;
+// bufferDays: ERPNext's Item Lead Time › Buffer Time (0247), added to the Purchase Time (leadTimeDays) by MRP
+const FIGURES = ['reorderPoint', 'reorderQty', 'maxStock', 'safetyStock', 'leadTimeDays', 'bufferDays', 'moq', 'packMultiple', 'reviewDays', ...WORDS] as const;
 type Figure = (typeof FIGURES)[number];
 export type PolicyFigures = { buyingType: BuyingType | null; lotSizing: LotSizing | null; reviewMethod: ReviewMethod | null; preferredSupplierId: string | null } & Record<Exclude<Figure, (typeof WORDS)[number]>, number | null>;
 
@@ -69,7 +70,7 @@ const figure = (v: unknown, what: string): number | null => {
 
 export interface PolicyInput {
   plantId?: string | null; itemId?: string | null; itemType?: string | null; effectiveFrom?: unknown; effectiveTo?: unknown; buyingType?: unknown; reorderPoint?: unknown; reorderQty?: unknown;
-  safetyStock?: unknown; leadTimeDays?: unknown; moq?: unknown; packMultiple?: unknown; preferredSupplierId?: string | null; autoRequisition?: unknown;
+  safetyStock?: unknown; leadTimeDays?: unknown; bufferDays?: unknown; moq?: unknown; packMultiple?: unknown; preferredSupplierId?: string | null; autoRequisition?: unknown;
   maxStock?: unknown; lotSizing?: unknown; reviewMethod?: unknown; reviewDays?: unknown;
 }
 
@@ -107,11 +108,13 @@ export const checkPolicy = (input: PolicyInput, today: string) => {
   if (packMultiple === 0) throw new DomainError('The pack multiple must be more than 0', 422);
   const lead = figure(input.leadTimeDays, 'Lead time');
   if (lead !== null && (!Number.isInteger(lead) || lead > 365)) throw new DomainError('Lead time is a whole number of days from 0 to 365', 422);
+  const buffer = figure(input.bufferDays, 'Buffer Time');
+  if (buffer !== null && (!Number.isInteger(buffer) || buffer > 365)) throw new DomainError('Buffer Time is a whole number of days from 0 to 365', 422);
   const buyingType = input.buyingType === undefined || input.buyingType === null || input.buyingType === '' ? null : input.buyingType as BuyingType;
   if (buyingType && !BUYING_TYPES.includes(buyingType)) throw new DomainError(`The buying type is one of: ${BUYING_TYPES.join(', ')}`, 422);
   const { effectiveFrom, effectiveTo } = checkDates(input, today);
   return {
-    plantId: input.plantId ?? null, itemId: input.itemId ?? null, itemType: input.itemType ?? null, buyingType, reorderPoint, reorderQty, safetyStock: figure(input.safetyStock, 'The safety stock'), leadTimeDays: lead,
+    plantId: input.plantId ?? null, itemId: input.itemId ?? null, itemType: input.itemType ?? null, buyingType, reorderPoint, reorderQty, safetyStock: figure(input.safetyStock, 'The safety stock'), leadTimeDays: lead, bufferDays: buffer,
     moq: figure(input.moq, 'The minimum order quantity'), packMultiple, maxStock, lotSizing, reviewMethod, reviewDays, preferredSupplierId: input.preferredSupplierId ?? null, autoRequisition: input.autoRequisition === true, effectiveFrom, effectiveTo,
   };
 };

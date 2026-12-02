@@ -57,6 +57,7 @@ beforeEach(async () => {
   const hash = await bcrypt.hash('pw', 4);
   const r = (await owner.query(`insert into roles (tenant_id, name, permissions) values ($1, 'Super Admin', '{}'),
     ($1, 'Sales', '{client_read,client_create,product_read,category_read,paperType_read,orderMode_read}') returning id`, [tenantId])).rows;
+  await owner.query('update roles set all_rights = true where id = $1', [r[0].id]);
   const u = (await owner.query(`insert into users (tenant_id, user_name, name, password_hash) values ($1, 'admin', 'Admin', $2), ($1, 'sales', 'Sales', $2) returning id`, [tenantId, hash])).rows;
   await owner.query('insert into user_roles (tenant_id, user_id, role_id) values ($1, $2, $3), ($1, $4, $5)', [tenantId, u[0].id, r[0].id, u[1].id, r[1].id]);
   const login = async (userName: string) => (await http().post('/admin/auth/login').send({ userName, password: 'pw' })).body.accessToken;
@@ -106,20 +107,14 @@ describe('paper types and categories', () => {
     expect((await as(admin).patch(`/paper-types/${map.id}`, { name: 'Maplitho Bond' })).body.data.code).toBe('MB');
   });
 
-  test('an inactive paper type can\'t be added to a category but stays on those that have it; the order flow\'s check; lists and change documents', async () => {
+  // The order flow's check of an inactive category or paper type: OrdersService (test/masters-audit-fixes.test.ts)
+  test('an inactive paper type can\'t be added to a category but stays on those that have it; lists and change documents', async () => {
     const { types, box, label } = await setUp();
     const off = await as(admin).post(`/paper-types/${types.fbb.id}/status`, { status: 0, reason: 'mill stopped FBB' });
     expect([off.body.message, off.body.data.status]).toEqual(['Paper type status changed', 0]);
     expect((await as(admin).post('/categories', { name: 'Mono Carton', paperTypeIds: [types.fbb.id] })).body.message).toBe('FBB is inactive');
     expect((await as(admin).patch(`/categories/${box.id}`, { name: 'Rigid Box', reason: 'renamed by sales' })).body.data).toMatchObject({ name: 'Rigid Box', code: 'BO', paperTypeIds: [types.fbb.id] });
     await as(admin).patch(`/categories/${label.id}`, { paperTypeIds: [types.art.id] });
-
-    const categories = app.get(CategoriesService);
-    const check = (categoryId: string, paperTypeId: string) => inTenant(tenantId, (ctx) => categories.assertPaperTypeAllowed(ctx, categoryId, paperTypeId))
-      .then((r) => (r as { paperType: { name: string } }).paperType.name, (e: Error) => e.message);
-    expect(await check(label.id, types.art.id)).toBe('Art Paper');
-    expect(await check(label.id, types.map.id)).toBe('Maplitho is not a paper type of Label (it has: Art Paper)');
-    expect(await check(box.id, types.fbb.id)).toBe('Paper type FBB is inactive');
 
     expect((await as(sales).get(`/categories?paperTypeId=${types.art.id}`)).body.data.data.map((c: { name: string }) => c.name)).toEqual(['Label']);
     const list = (await as(sales).get('/categories')).body.data;

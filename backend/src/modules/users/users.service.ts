@@ -1,13 +1,13 @@
 import { randomInt } from 'node:crypto';
 import { likeText } from '../../common/like';
 import { Injectable } from '@nestjs/common';
-import { and, asc, eq, ilike, isNull, ne, or, sql } from 'drizzle-orm';
+import { and, asc, eq, ilike, inArray, isNull, ne, or, sql } from 'drizzle-orm';
 import { paged, parsePaging } from '../../common/paging';
 import { AuditService } from '../../core/audit/audit.service';
 import { diff } from '../../core/audit/diff';
 import { AccessService, assignmentsOf } from '../../core/authz/access.service';
 import { can, Grant, Principal } from '../../core/authz/authz';
-import { roleGrants, shortList, SUPER_ADMIN_ROLE, uncoveredGrants, withUserRights } from '../../core/authz/grants';
+import { roleGrants, shortList, uncoveredGrants, withUserRights } from '../../core/authz/grants';
 import { DomainError } from '../../core/domain-error';
 import { SettingsService } from '../../core/settings/settings.service';
 import { Ctx } from '../../db/db.service';
@@ -189,9 +189,13 @@ export class UsersService {
     return { temporaryPassword: password };
   }
 
-  /** Every session of the user ends (the current app's "end all sessions") */
-  async endSessions(ctx: Ctx, id: string, reason?: unknown) {
-    await this.row(ctx, id);
+  /**
+   * Every session of the user ends (the current app's "end all sessions"): someone else's only by someone who holds
+   * their rights, as setStatus; your own always
+   */
+  async endSessions(ctx: Ctx, actor: Principal, id: string, reason?: unknown) {
+    const user = await this.row(ctx, id);
+    if (id !== actor.userId) await this.assertCovers(ctx, actor, user, 'end the sessions of');
     const ended = await this.auth.endAllSessions(ctx.tx, id, 'ended by an administrator');
     await this.audit.record(ctx, { docType: DOC, docId: id, action: 'update', changes: [{ field: 'sessions', from: ended, to: 0 }], reason: optionalText(reason, 'Reason') });
     return { ended };
@@ -212,7 +216,7 @@ export class UsersService {
     };
     const changes = diff(had, after, ['extraPermissions', 'revokedPermissions']);
     if (!changes.length) return this.get(ctx, id);
-    const fromRoles = (await assignmentsOf(ctx.tx, id)).flatMap((a) => roleGrants({ name: a.roleName, permissions: a.permissions }, a));
+    const fromRoles = (await assignmentsOf(ctx.tx, id)).flatMap((a) => roleGrants(a, a));
     const key = (g: Grant) => `${g.permission}|${g.companyId ?? ''}|${g.plantId ?? ''}`;
     const held = new Set(withUserRights(fromRoles, had).map(key));
     const given = withUserRights(fromRoles, after).filter((g) => !held.has(key(g)));
@@ -226,6 +230,14 @@ export class UsersService {
   async sessions(ctx: Ctx, id: string) {
     await this.row(ctx, id);
     return this.auth.liveSessions(ctx.tx, id);
+  }
+
+  /** Several users by id, who they are only (no roles, rights or logins), in one read; one that is gone is left out */
+  async getMany(ctx: Ctx, ids: string[]) {
+    const unique = [...new Set(ids)];
+    if (!unique.length) return [];
+    return ctx.tx.select({ id: users.id, userName: users.userName, name: users.name, email: users.email, phone: users.phone, status: users.status })
+      .from(users).where(inArray(users.id, unique));
   }
 
   async get(ctx: Ctx, id: string) {
@@ -267,10 +279,10 @@ export class UsersService {
     const limit = Number.isFinite(asked) && asked > 0 ? Math.min(asked, PICK_MAX) : PICK_MAX;
     const right = pickRightOf(query.right);
     // users.* written out: drizzle leaves a one-table query's columns unqualified, and user_roles has an id of its own
-    // The Super Admin role names no right (its '*' is not a grant of this one): it is left out even if its list held some
+    // The all-rights role names no right (its '*' is not a grant of this one): it is left out even if its list held some
     const holds = right ? sql`(not (${right} = any(users.revoked_permissions)) and (
       exists (select 1 from ${userRoles} ur join ${roles} r on r.id = ur.role_id and r.status = ${ACTIVE}
-        where ur.user_id = users.id and r.name <> ${SUPER_ADMIN_ROLE} and ${right} = any(r.permissions))
+        where ur.user_id = users.id and not r.all_rights and ${right} = any(r.permissions))
       or ${right} = any(users.extra_permissions)))` : undefined;
     return ctx.tx.select({ id: users.id, name: users.name, userName: users.userName }).from(users)
       .where(and(eq(users.status, ACTIVE), like ? or(ilike(users.name, like), ilike(users.userName, like)) : undefined, holds))

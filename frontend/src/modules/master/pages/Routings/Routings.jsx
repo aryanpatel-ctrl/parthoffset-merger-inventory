@@ -11,9 +11,9 @@ import { useCustomToast } from "../../../../hooks/useCustomToast";
 import { usePermission } from "../../../../hooks/usePermission";
 import { StatusBadge, StatusTabs } from "../../../manufacturing/components/JobSheetParts";
 import RoutingView from "./RoutingView";
+import CustomAlertDialog from "../../../../Admin/components/CustomAlertDialog";
 import { forOf, PATH, REQUIRED, WHEN_ASKED } from "./routingShared";
 
-const serverUrl = import.meta.env.VITE_SERVER_URL;
 const small = { height: "1.25rem", fontSize: "0.7rem" };
 const stepButton = { ...small, flexShrink: 0, padding: "0 0.5rem" };
 const main = { height: "1.5rem", fontSize: "0.75rem" };
@@ -78,7 +78,8 @@ export default function Routings() {
     const body = { plantId: form.plantId || null, categoryId: form.categoryId || null, productId: form.productId || null, steps };
     return send(() => apiClient.post(PATH, body), "Routing saved");
   };
-  const setStatus = (r, status) => send(() => apiClient.post(`${PATH}/${r._id}/status`, { status }), `Routing of ${forOf(r)} ${status ? "is active" : "is inactive"}`);
+  // Made inactive with a reason from Master › Reasons (record cancelled); made active again with none
+  const setStatus = (r, status, reason) => send(() => apiClient.post(`${PATH}/${r._id}/status`, { status, ...(reason ? { reason } : {}) }), `Routing of ${forOf(r)} ${status ? "is active" : "is inactive"}`);
 
   /** A new override starts from its plant's standard steps: the operations and when they run, never where */
   const standardSteps = (plantId, list = standards) => (list.find((r) => r.plantId === plantId)?.steps || []).map((s) => ({ operation: s.operation, required: s.required }));
@@ -112,7 +113,7 @@ export default function Routings() {
     <>
       <Helmet><title>Process Route | Parthoffset</title></Helmet>
       <ListingLayout
-        url={`${serverUrl}${PATH}`}
+        url={PATH}
         jobSheetStyle
         searchFields={["plantName", "categoryName", "productName"]}
         preFilters={{ routingStatus: { $in: TABS[tab].statuses } }}
@@ -142,8 +143,20 @@ export default function Routings() {
         viewPermission
         ViewComponent={RoutingView}
         actionsWidth={mayChange ? "160px" : null}
-        renderExtraActions={mayChange ? (r) => (r.standard ? null : (
-          <CustomButton variant="outline" style={small} isDisabled={saving} onClick={() => setStatus(r, r.status === 1 ? 0 : 1)}>{r.status === 1 ? "Deactivate" : "Activate"}</CustomButton>
+        renderExtraActions={mayChange ? (r) => (r.standard ? null : r.status === 1 ? (
+          <CustomAlertDialog
+            button={<CustomButton variant="outline" style={small} isDisabled={saving}>Deactivate</CustomButton>}
+            title={`Deactivate the routing of ${forOf(r)}`}
+            description={`New jobs of ${forOf(r)} will no longer take this routing. Jobs already made keep theirs.`}
+            confirmFunction={(reason) => setStatus(r, 0, reason)}
+            confirmButton="Deactivate"
+            cancelButton="Close"
+            moduleName="routing"
+            deactivating
+            confirmColorScheme="blue"
+          />
+        ) : (
+          <CustomButton variant="outline" style={small} isDisabled={saving} onClick={() => setStatus(r, 1)}>Activate</CustomButton>
         )) : null}
         moduleName="routings"
       />

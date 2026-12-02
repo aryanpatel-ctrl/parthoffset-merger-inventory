@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { Link as RouterLink, useNavigate, useParams } from "react-router-dom";
 import { Helmet } from "react-helmet";
-import { Box, Link, Text } from "@chakra-ui/react";
+import { Box, Flex, Link, Text } from "@chakra-ui/react";
 import apiClient from "../../../api/client";
 import { usePermission } from "../../../hooks/usePermission";
 import { ReasonDialog } from "../../../shared/doc";
@@ -11,7 +11,7 @@ import { useDocAction, useFlowDoc } from "../../../shared/doc/useFlowDoc";
 import { openPdf } from "../../../shared/doc/openPdf";
 import { formatDate, formatNumber } from "../../../shared/doc/format.js";
 import DocTimeline from "../../../shared/doc/DocTimeline";
-import { ErpCard, ErpFields, ErpGrid, ErpHeadline, ErpPageHead, ErpSection, IndicatorPill } from "../../../shared/erp";
+import { ErpCard, ErpFields, ErpGrid, ErpHeadline, ErpPageHead, ErpSection, ErpSidebar, IndicatorPill } from "../../../shared/erp";
 import { useDocTrail } from "../../order/components/DocTrail";
 import { DocSteps, useEditing } from "../components/JobSheetParts";
 
@@ -60,7 +60,8 @@ export default function ProcessQcDoc() {
         indicator={<span data-testid="pqc-status"><IndicatorPill label={cancelled ? "Cancelled" : resultWords} color={cancelled ? "gray" : q.result === "rejected" ? "red" : "green"} /></span>}
         menus={editing && mayUpdate ? [{ label: "Status", items: [{ label: "Cancel…", danger: true, onClick: () => setCancelling(true) }] }] : []}
         secondary={[print, { label: "Edit", hidden: editing || !mayUpdate, onClick: () => navigate(`/admin/manufacturing/in-process-checks/edit/${id}`) }]} busy={busy} />
-      <Box px={{ base: 3, md: 5 }} py={4} maxW="1200px">
+      <Flex px={{ base: 3, md: 5 }} py={4} gap={5} direction={{ base: "column", lg: "row" }} align="flex-start">
+      <Box flex="1" minW={0} maxW="1200px">
         <ErpCard mb={4} p={{ base: 3, md: 5 }}>
           {/* Its own status bar (owner 2026-11-17): Recorded, then its result (rejected drawn red), or Cancelled */}
           <Box mb={4}>
@@ -103,6 +104,13 @@ export default function ProcessQcDoc() {
         </ErpCard>
         <ErpCard mt={4}><DocTimeline docId={id} testId="pqc-activity" /></ErpCard>
       </Box>
+        {/* What it is linked to, on the right (the ERPNext look): its card, its job, its check list */}
+        <ErpSidebar side="right" testId="pqc-connections" groups={[
+          { label: "Operation Card", items: [{ key: opcId, label: q.opc.number, to: `/admin/manufacturing/operation-cards/${opcId}` }] },
+          { label: "Work Order", items: [{ key: jobId, label: q.job.number, to: `/admin/manufacturing/jobs/${jobId}` }] },
+          { label: "Check list", items: q.checkListName ? [{ key: "list", label: q.checkListName, to: "/admin/manufacturing/qc-check-lists" }] : [] },
+        ]} />
+      </Flex>
       <ReasonDialog isOpen={cancelling} title={`Cancel ${q.number}?`} prompt="The check no longer counts on its card."
         placeholder="Why (e.g. read on the wrong sheet)" confirmLabel="Cancel check" colorScheme="red" closeLabel="Keep it" onConfirm={cancel} onClose={() => setCancelling(false)} />
     </Box>

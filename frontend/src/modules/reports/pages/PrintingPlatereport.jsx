@@ -2,7 +2,7 @@ import { useEffect, useState, useRef } from "react";
 import { useUser } from "../../../Admin/context/UserContext";
 import { Helmet } from "react-helmet";
 import ListingLayout from "../../../Admin/layouts/ListingLayout";
-import { wrapColumnsForReport } from "../reportHelpers";
+import { wrapColumnsForReport, useReportDownload } from "../reportHelpers";
 import {
   Box,
   Button,
@@ -24,8 +24,6 @@ import { toDisplayDate, toStateDate, getToday } from "../../../utils/dateUtils";
 import { useMultipleDropdowns } from "../../../hooks/useDropdownData";
 import ExtraPlateQtyCell from "../../process_approval/components/ExtraPlateQtyCell";
 import { formatDateForDisplay as formatDate } from "../../../utils/dateHelpers";
-
-const serverUrl = import.meta.env.VITE_SERVER_URL;
 
 // Count plates for a side: CMYK toggles that are true + number of pantone inks
 // (only when the pantone toggle is on). Mirrors the form's logic so the report
@@ -260,6 +258,7 @@ export default function PrintingPlatereport() {
     setReload((prev) => prev + 1);
   };
 
+  const downloadReport = useReportDownload();
   const handleDownload = async () => {
     if (!validateDates()) return;
     try {
@@ -268,39 +267,9 @@ export default function PrintingPlatereport() {
       if (toDate) queryParams.append("toDate", toDate);
       if (statusTab) queryParams.append("status", statusTab);
 
-      const token = localStorage.getItem("admin_accessToken");
-      if (!token) {
-        alert("You are not logged in. Please log in again.");
-        return;
-      }
-
-      const response = await fetch(
-        `${serverUrl}/report-printing-plate/printing-plate?${queryParams.toString()}`,
-        {
-          method: "GET",
-          headers: {
-            Authorization: `Bearer ${token}`,
-          },
-        }
-      );
-
-
-
-      if (!response.ok) {
-        throw new Error("Failed to download report");
-      }
-
-      const blob = await response.blob();
-      const url = window.URL.createObjectURL(blob);
-      const a = document.createElement("a");
-      a.href = url;
-      a.download = "PrintingPlateReport.xlsx";
-      document.body.appendChild(a);
-      a.click();
-      a.remove();
+      await downloadReport(`/report-printing-plate/printing-plate?${queryParams.toString()}`, "PrintingPlateReport.xlsx");
     } catch (error) {
       console.error("Download failed:", error);
-      alert("Error downloading report");
     }
   };
 
@@ -574,11 +543,11 @@ export default function PrintingPlatereport() {
         // NOTE: Do not pass `join=` here. BaseService's `join` populates with a default
         // `select` intended for User fields (name/userName/email) which breaks Ink
         // lookups (materialName). PrintingPlateService already populates these paths.
-        url={`${serverUrl}/printing-plate`}
+        url="/printing-plate"
         actionsShow={false}
         updateurl={"/printing-plate/update"}
         createurl={"/printing-plate/create"}
-        deleteurl={`${serverUrl}/printing-plate`}
+        deleteurl="/printing-plate"
         deleteMessage="Deleting this printing plate record may affect related records. Proceed?"
         selectedRows={selectedRows}
         setSelectedRows={setSelectedRows}

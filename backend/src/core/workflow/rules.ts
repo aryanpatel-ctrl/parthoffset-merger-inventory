@@ -35,6 +35,15 @@ export const validateSteps = (steps: unknown, { bounded = false }: { bounded?: b
   });
 };
 
+/**
+ * The document types whose screens decide only an approval's last step (MrService.review refuses the earlier ones, and
+ * no screen decides them): a longer rule would leave them waiting for good. Requisitions take their steps with phase 10
+ */
+export const ONE_STEP_TYPES = ['MR', 'PRQ'];
+export const assertDecidable = (docType: string, steps: ApprovalStep[]): void => {
+  if (ONE_STEP_TYPES.includes(docType) && steps.length > 1) throw new DomainError('An MR takes one approval step: the MR screens can\'t decide a second one, so MRs would stay waiting', 422);
+};
+
 export const validateBand = (min: number | null, max: number | null): void => {
   if (min !== null && min < 0) throw new DomainError('The amount band can\'t start below 0', 422);
   if (min !== null && max !== null && max <= min) throw new DomainError('The band\'s upper amount must be above its lower amount', 422);

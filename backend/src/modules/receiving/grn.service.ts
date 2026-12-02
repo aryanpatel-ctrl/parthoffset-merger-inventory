@@ -1,26 +1,29 @@
 import { randomUUID } from 'node:crypto';
-import { activeReasonsOf } from '../masters/reason-views';
+import { activeReasonsOf, reasonCodeSql, reasonIdOf } from '../masters/reason-views';
 import { Injectable } from '@nestjs/common';
-import { and, asc, eq, sql } from 'drizzle-orm';
+import { and, asc, eq, inArray, sql } from 'drizzle-orm';
 import { AuditService } from '../../core/audit/audit.service';
 import { assertCan, can, Principal } from '../../core/authz/authz';
 import { DocumentService } from '../../core/documents/documents.service';
 import { DomainError } from '../../core/domain-error';
+import { assertNotGroup } from '../../core/org/location-tree';
 import { Ctx } from '../../db/db.service';
-import { companies, grnInspectionLines, grnInspections, grnLines, grns, items, purchaseOrders, storageLocations, suppliers } from '../../db/schema';
-import { assertUnitDecimals, inUnitDecimals, UNITS } from '../masters/domain/units';
+import { companies, grnInspectionLines, grnInspections, grnLines, grns, items, poLines, purchaseOrders, storageLocations, suppliers } from '../../db/schema';
+import type { UnitBook } from '../masters/domain/units';
+import { unitsOf } from '../masters/unit-views';
 import { ItemsService } from '../masters/items.service';
 import { BatchService } from '../stock/batch.service';
 import { receivedExpiry, unusableWhy } from '../stock/domain/batch-rules';
 import { roundTo } from '../../common/numbers';
 import { localToday } from '../../common/local-dates';
-import { checkCount, checkQc, checkVariance, QcLineInput } from './domain/receiving-rules';
+import { checkCount, checkQc, checkVariance, NOT_POSTED, QcLineInput } from './domain/receiving-rules';
 import { grnRejectReasons } from './grn-reject-views';
 import { openWithTolerance } from '../purchasing/domain/po-receipt-rules';
 import { PoService } from '../purchasing/po.service';
 import { PurchaseReturnService } from './purchase-return.service';
 import { StockLedgerService } from '../stock/stock-ledger.service';
 import { HoldHistoryService } from '../stock/hold-history.service';
+import { StoragePolicyService } from '../stock/storage-policy.service';
 import { SettingsService } from '../../core/settings/settings.service';
 import { GateEntryService } from './gate-entry.service';
 
@@ -34,8 +37,15 @@ export const OVER_RECEIPT_PERCENT = 'receiving.over_receipt_percent';
 export const BATCH_REQUIRED = 'receiving.batch_required';
 /** How far a delivery's count may be from what its weight gives (%) before it is refused as a typing mistake */
 export const COUNT_TOLERANCE_PERCENT = 'receiving.count_tolerance_percent';
+/**
+ * The right to receive beyond the over-receipt allowance (item or plant), with a reason (report 2026-12-01 item 20;
+ * ERPNext: Stock Settings' Role Allowed to Over Deliver/Receive: one right for both)
+ */
+export const OVER_RECEIVE_RIGHT = 'overDeliveryReceipt_allow';
+/** At most this many POs on one GRN */
+const MAX_POS = 20;
 /** A GRN whose QC is not posted yet: its goods are still in quality inspection (not received on the PO) */
-export const NOT_POSTED = ['draft', 'sent_to_qc', 'qc_passed', 'qc_failed'];
+export { NOT_POSTED };
 const DATE = /^\d{4}-\d{2}-\d{2}$/;
 const label = (s: string) => s.replace(/_/g, ' ');
 const NO_ID = '00000000-0000-0000-0000-000000000000';
@@ -47,7 +57,10 @@ export interface GrnLineInput {
   countedQuantity?: number | null;
 }
 export interface GrnInput {
+  /** The PO the receipt is started from (the first); its lines may also be other POs' of the supplier and plant */
   poId?: string;
+  /** Why it receives beyond the over-receipt allowance (only with the right overDeliveryReceipt_allow) */
+  overReceiptReason?: string | null;
   storageLocationId?: string;
   receiptDate?: string | null;
   challanNo?: string | null;
@@ -62,12 +75,19 @@ export interface GrnInput {
 export interface QcInput { inspectedOn?: string | null; notes?: string | null; rejectLocationId?: string | null; lines?: QcLineInput[] }
 
 type Po = Awaited<ReturnType<PoService['get']>>;
+/** What the caller may do beyond the rules: receive more than the allowance there (right overDeliveryReceipt_allow) */
+export interface GrnRights { mayOverReceive?: (org: { companyId: string; plantId: string }) => boolean }
+/**
+ * The POs of one delivery (report 2026-12-01 item 18; ERPNext: a Purchase Receipt from several Purchase Orders): the
+ * first (the GRN's po_id) and every PO its lines are on, of one supplier, plant and company; `of`: a PO line's PO
+ */
+interface Pos { first: Po; all: Po[]; of: (poLineId: string) => Po | undefined }
 
 /** A QC result in the GRN line's unit: as recorded, else (a QC recorded before it was kept) from the stock figures */
-const qcInLineUnit = (l: { quantity: number; receivedStock: number; uom: string }, qc: { acceptedQty: string | null; rejectedQty: string | null; rejectedStock: string }) => {
+const qcInLineUnit = (l: { quantity: number; receivedStock: number; uom: string }, qc: { acceptedQty: string | null; rejectedQty: string | null; rejectedStock: string }, units: UnitBook) => {
   if (qc.acceptedQty !== null && qc.rejectedQty !== null) return { acceptedQty: Number(qc.acceptedQty), rejectedQty: Number(qc.rejectedQty) };
-  const rejectedQty = l.receivedStock > 0 ? inUnitDecimals((l.quantity * Number(qc.rejectedStock)) / l.receivedStock, l.uom) : 0;
-  return { acceptedQty: inUnitDecimals(l.quantity - rejectedQty, l.uom), rejectedQty };
+  const rejectedQty = l.receivedStock > 0 ? units.round((l.quantity * Number(qc.rejectedStock)) / l.receivedStock, l.uom) : 0;
+  return { acceptedQty: units.round(l.quantity - rejectedQty, l.uom), rejectedQty };
 };
 
 /**
@@ -94,6 +114,7 @@ export class GrnService {
     private readonly settings: SettingsService,
     private readonly gates: GateEntryService,
     private readonly holds: HoldHistoryService,
+    private readonly storage: StoragePolicyService,
   ) {}
 
   /** Goods are received against a sent PO: not a draft, cancelled, on hold or complete one */
@@ -103,6 +124,32 @@ export class GrnService {
     // The current app's words: why it is held, and that nothing is received until it is resumed
     if (po.onHold) throw new DomainError(`${po.number} is on hold${po.holdReason ? ` (${po.holdReason})` : ''}; goods cannot be received against it until it is resumed.`, 409);
     if (po.status !== 'sent' && po.status !== 'partially_received') throw new DomainError(`${po.number} is ${label(po.status)}: nothing more is expected on it`, 409);
+  }
+
+  /**
+   * The POs of a delivery, locked in a fixed order (receiving locks a PO before it reads it): the first, and the POs
+   * its lines are on. One supplier, plant and company; each one goods are received against
+   */
+  private async posOf(ctx: Ctx, firstId: string, poLineIds: string[], check = true): Promise<Pos> {
+    const ofLines = poLineIds.length ? (await ctx.tx.select({ poId: poLines.poId }).from(poLines).where(inArray(poLines.id, poLineIds))).map((r) => r.poId) : [];
+    const ids = [...new Set([firstId, ...ofLines])];
+    if (ids.length > MAX_POS) throw new DomainError(`One GRN takes at most ${MAX_POS} POs`, 422);
+    const locked = new Map<string, Po>();
+    for (const id of [...ids].sort()) locked.set(id, await this.pos.lock(ctx, id));
+    const all = ids.map((id) => locked.get(id) as Po);
+    const first = all[0];
+    for (const po of all.slice(1)) {
+      if (po.supplierId !== first.supplierId) throw new DomainError(`${po.label} is ${po.supplierName}'s, not ${first.supplierName}'s: one GRN takes the POs of one supplier`, 422);
+      if (po.plantId !== first.plantId || po.companyId !== first.companyId) throw new DomainError(`${po.label} is for another plant than ${first.label}: one GRN takes the POs of one plant`, 422);
+    }
+    if (check) for (const po of all) this.assertReceivable(po);
+    const byLine = new Map(all.flatMap((po) => po.lines.map((l) => [l.id, po] as const)));
+    return { first, all, of: (id) => byLine.get(id) };
+  }
+
+  /** The POs' names for a message: "PO-1" or "PO-1, PO-2" */
+  private namesOf(p: Pos) {
+    return p.all.map((po) => po.number ?? po.label).join(', ');
   }
 
   private async today(ctx: Ctx, companyId: string) {
@@ -125,15 +172,26 @@ export class GrnService {
     if (loc.plantId !== plantId) throw new DomainError(`${loc.name} is not at the PO's plant`, 422);
     if (loc.status !== 1) throw new DomainError(`${loc.name} is not active`, 422);
     if (loc.kind !== 'store') throw new DomainError(`${loc.name} is a ${loc.kind} location: goods are received into a store location`, 422);
+    assertNotGroup(loc);
     return loc;
   }
 
+  /** Each item received only where it may be kept (its Storage Policy's allowed places, when it lists any) */
+  private async assertKept(ctx: Ctx, plantId: string, locationId: string, itemIds: string[]) {
+    const ids = [...new Set(itemIds)];
+    if (!ids.length) return;
+    const [loc] = await ctx.tx.select({ id: storageLocations.id, name: storageLocations.name, kind: storageLocations.kind }).from(storageLocations).where(eq(storageLocations.id, locationId)).limit(1);
+    const rows = await ctx.tx.select({ id: items.id, itemType: items.itemType, name: items.name }).from(items).where(inArray(items.id, ids));
+    for (const item of rows) await this.storage.assertMayKeep(ctx, { plantId, item, location: loc }, item.name);
+  }
+
   /** What other GRNs not yet checked claim on each PO line (stock units, and the PO line's unit), with their numbers */
-  private async inOpenGrns(ctx: Ctx, poId: string, exceptGrnId?: string) {
+  private async inOpenGrns(ctx: Ctx, poLineIds: string[], exceptGrnId?: string) {
+    if (!poLineIds.length) return new Map<string, { quantity: number; orderQuantity: number; numbers: string }>();
     const res = await ctx.tx.execute<{ po_line_id: string; q: string; oq: string; numbers: string }>(sql`
       select gl.po_line_id, sum(gl.received_stock) as q, sum(gl.quantity) as oq, string_agg(distinct d.number, ', ') as numbers
       from grn_lines gl join grns g on g.id = gl.grn_id join documents d on d.id = g.id
-      where g.po_id = ${poId} and d.status in ${NOT_POSTED} ${exceptGrnId ? sql`and g.id <> ${exceptGrnId}` : sql``}
+      where gl.po_line_id in ${poLineIds} and d.status in ${NOT_POSTED} ${exceptGrnId ? sql`and g.id <> ${exceptGrnId}` : sql``}
       group by gl.po_line_id`);
     return new Map(res.rows.map((r) => [r.po_line_id, { quantity: Number(r.q), orderQuantity: Number(r.oq), numbers: r.numbers }]));
   }
@@ -142,11 +200,13 @@ export class GrnService {
    * The lines as stored: PO lines, in their unit and in stock units, never more than each still has open; the expiry
    * each delivery comes with on `receiptDate`
    */
-  private async lineValues(ctx: Ctx, po: Po, input: GrnLineInput[] | undefined, receiptDate: string, exceptGrnId?: string) {
+  private async lineValues(ctx: Ctx, pos: Pos, input: GrnLineInput[] | undefined, receiptDate: string, exceptGrnId?: string, beyond: { allowed: boolean; reason: string | null } = { allowed: false, reason: null }) {
     if (!Array.isArray(input) || !input.length) throw new DomainError('A GRN needs at least one line', 422);
     if (input.length > 200) throw new DomainError('A GRN has at most 200 lines', 422);
-    const claimed = await this.inOpenGrns(ctx, po.id, exceptGrnId);
-    const over = await this.overReceiptPercent(ctx, po);
+    const po = pos.first;
+    const claimed = await this.inOpenGrns(ctx, pos.all.flatMap((p) => p.lines.map((l) => l.id)), exceptGrnId);
+    const overOf = await this.overReceiptOf(ctx, po, pos.all.flatMap((p) => p.lines.map((l) => l.itemId)));
+    const exceeded: string[] = [];
     const batchRequired = (await this.settings.get<boolean>(ctx, BATCH_REQUIRED, { companyId: po.companyId, plantId: po.plantId })).value;
     const countTolerance = (await this.settings.get<number>(ctx, COUNT_TOLERANCE_PERCENT, { companyId: po.companyId, plantId: po.plantId })).value;
     const seen = new Map<string, number>();
@@ -155,22 +215,30 @@ export class GrnService {
     const varianceCodes = (await activeReasonsOf(ctx, 'grn_variance')).map((r) => r.code);
     for (const [i, l] of input.entries()) {
       const at = `Line ${i + 1}`;
-      const pl = po.lines.find((x) => x.id === l?.poLineId);
-      if (!pl) throw new DomainError(`${at} is not a line of ${po.number}`, 422);
+      const linePo = l?.poLineId ? pos.of(l.poLineId) : undefined;
+      const pl = linePo?.lines.find((x) => x.id === l?.poLineId);
+      if (!pl || !linePo) throw new DomainError(`${at} is not a line of ${this.namesOf(pos)}`, 422);
       if (seen.has(pl.id)) throw new DomainError(`${at} repeats line ${seen.get(pl.id)} (the same PO line): change the quantity there instead`, 422);
       seen.set(pl.id, i + 1);
-      if (pl.status === 'cancelled') throw new DomainError(`${at}: line ${pl.lineNo} of ${po.number} is cancelled`, 409);
+      if (pl.status === 'cancelled') throw new DomainError(`${at}: line ${pl.lineNo} of ${linePo.number} is cancelled`, 409);
       if (!(typeof l.quantity === 'number' && Number.isFinite(l.quantity) && l.quantity > 0)) throw new DomainError(`${at}: the quantity received must be more than 0`, 422);
-      assertUnitDecimals(l.quantity, pl.uom, at);
-      const decimals = UNITS[pl.stockUom].decimals;
+      const units = await unitsOf(ctx);
+      units.assertQuantity(l.quantity, pl.uom, at);
+      const decimals = units.decimals(pl.stockUom);
       // In the PO line's own conversion (SAP: the PO item's), not the item's as it may be now
       const receivedStock = roundTo(l.quantity * pl.factor, decimals);
       if (receivedStock <= 0) throw new DomainError(`${at}: ${l.quantity} ${pl.uom} is less than one ${pl.stockUom}`, 422);
       // In the PO line's own unit (SAP: a receipt is checked against the PO's open quantity in the order unit)
       const other = claimed.get(pl.id);
+      // The item's own over-receipt allowance, else the plant's (report 2026-12-01 item 20); beyond it only with the
+      // right overDeliveryReceipt_allow and a reason (never more than was ordered with nothing at all open is a typing check)
+      const over = overOf(pl.itemId);
       const open = openWithTolerance(pl, other?.orderQuantity ?? 0, over);
       if (roundTo(l.quantity - open, 3) > 0) {
-        throw new DomainError(`${at}: only ${open} ${pl.uom} ${open === 1 ? 'is' : 'are'} still open on ${po.number}${over > 0 ? ` (with ${over}% over-receipt allowed)` : ''}${other ? ` (${other.orderQuantity} ${pl.uom} in ${other.numbers}, not checked yet)` : ''}`, 409);
+        const said = `${at}: only ${open} ${pl.uom} ${open === 1 ? 'is' : 'are'} still open on ${linePo.number}${over > 0 ? ` (with ${over}% over-receipt allowed)` : ''}${other ? ` (${other.orderQuantity} ${pl.uom} in ${other.numbers}, not checked yet)` : ''}`;
+        if (!beyond.allowed) throw new DomainError(beyond.reason !== null ? `${said}. Receiving more needs the right ${OVER_RECEIVE_RIGHT}` : said, 409);
+        if (!beyond.reason) throw new DomainError(`${said}: say why more is received (the over-receipt reason)`, 422);
+        exceeded.push(`${linePo.number} line ${pl.lineNo}: ${l.quantity} ${pl.uom} (${open} open)`);
       }
       const varianceReason = checkVariance(at, { quantity: l.quantity, challanQuantity: l.challanQuantity, varianceReason: l.varianceReason }, varianceCodes);
       const countedStock = checkCount(at, { counted: l.countedQuantity, expected: receivedStock, boughtIn: pl.uom, stockUom: pl.stockUom, decimals, tolerancePercent: countTolerance });
@@ -178,7 +246,7 @@ export class GrnService {
       if (batchRequired && !supplierBatch) throw new DomainError(`${at}: a batch / lot number is required on every receipt (setting ${BATCH_REQUIRED})`, 422);
       if (supplierBatch.length > 60) throw new DomainError(`${at}: the batch is at most 60 characters`, 422);
       // A supplier batch already in stock has its expiry date; a batch named after this GRN is new
-      const known = supplierBatch ? await this.batches.record(ctx, po.companyId, pl.itemId, supplierBatch) : null;
+      const known = supplierBatch ? await this.batches.record(ctx, linePo.companyId, pl.itemId, supplierBatch) : null;
       const item = await this.items.get(ctx, pl.itemId);
       const expiry = receivedExpiry(at, { entered: l.expiryDate, receiptDate, shelfLifeDays: item.shelfLifeDays, batch: known?.state ?? null });
       out.push({
@@ -187,22 +255,28 @@ export class GrnService {
         expiryDate: expiry.expiryDate, expiryFrom: expiry.from,
       });
     }
-    return out;
+    return Object.assign(out, { exceeded });
   }
 
   /**
    * The header, checked. The receipt date: not in the future, not before the PO was sent (goods come against a sent
    * order), not in a closed stock period
    */
-  private async header(ctx: Ctx, po: Po, input: GrnInput) {
+  private async header(ctx: Ctx, pos: Pos, input: GrnInput) {
+    const po = pos.first;
     const location = await this.storeOf(ctx, input.storageLocationId, po.plantId);
     const [c] = await ctx.tx.select({ timeZone: companies.timeZone }).from(companies).where(eq(companies.id, po.companyId));
     const today = localToday(c.timeZone);
     const receiptDate = this.date(input.receiptDate, 'The receipt date', today) ?? today;
-    const sentOn = po.sentAt ? localToday(c.timeZone, new Date(po.sentAt)) : null;
-    if (sentOn && receiptDate < sentOn) throw new DomainError(`The receipt date ${receiptDate} is before ${po.number} was sent (${sentOn}): goods are received against a sent order; check the date on the challan`, 422);
-    const openFrom = await this.ledger.openFrom(ctx, po.companyId);
-    if (receiptDate < openFrom) throw new DomainError(`The receipt date ${receiptDate} is in a closed stock period (open from ${openFrom})`, 422);
+    for (const p of pos.all) {
+      const sentOn = p.sentAt ? localToday(c.timeZone, new Date(p.sentAt)) : null;
+      if (sentOn && receiptDate < sentOn) throw new DomainError(`The receipt date ${receiptDate} is before ${p.number} was sent (${sentOn}): goods are received against a sent order; check the date on the challan`, 422);
+    }
+    // Stock Settings: not in frozen stock (unless the user may edit frozen stock)
+    await this.ledger.checkPostingDate(ctx, { companyId: po.companyId, plantIds: [po.plantId] }, receiptDate).catch((e) => {
+      if (e instanceof DomainError) throw new DomainError(`The receipt date ${receiptDate}: ${e.message}`, e.httpStatus);
+      throw e;
+    });
     return {
       storageLocationId: location.id,
       receiptDate,
@@ -214,26 +288,42 @@ export class GrnService {
     };
   }
 
-  async create(ctx: Ctx, input: GrnInput, actor?: Principal) {
+  async create(ctx: Ctx, input: GrnInput, actor?: Principal, rights: GrnRights = {}) {
     if (!input.poId) throw new DomainError('Which PO are the goods for?', 422);
-    const po = await this.pos.lock(ctx, input.poId);
-    if (actor) assertCan(actor, CREATE, { companyId: po.companyId, plantId: po.plantId }, `receive goods on ${po.number}`);
-    this.assertReceivable(po);
+    const first = await this.pos.get(ctx, input.poId);
+    if (actor) assertCan(actor, CREATE, { companyId: first.companyId, plantId: first.plantId }, `receive goods on ${first.number}`);
+    this.assertReceivable(first);
+    const pos = await this.posOf(ctx, input.poId, (input.lines ?? []).map((l) => l?.poLineId).filter((x): x is string => typeof x === 'string' && /^[0-9a-f-]{36}$/i.test(x)));
+    const po = pos.first;
     const id = randomUUID();
     // The gate entry is taken first (locked: two GRNs from one entry at once, one wins); its challan fills the rest
-    const gate = input.gateEntryId ? await this.gates.claimForGrn(ctx, input.gateEntryId, po.id, id) : null;
+    const gate = input.gateEntryId ? await this.gates.claimForGrn(ctx, input.gateEntryId, pos.all.map((p) => p.id), id) : null;
     const filled: GrnInput = gate ? {
       ...input,
       challanNo: input.challanNo ?? gate.challanNo, challanDate: input.challanDate ?? gate.challanDate, vehicleNo: input.vehicleNo ?? gate.vehicleNo, lrNo: input.lrNo ?? gate.lrNo,
       lines: input.lines?.map((l) => ({ ...l, challanQuantity: l.challanQuantity ?? gate.challanByLine.get(l.poLineId) ?? null })),
     } : input;
-    const head = await this.header(ctx, po, filled);
-    const lines = await this.lineValues(ctx, po, filled.lines, head.receiptDate);
+    const head = await this.header(ctx, pos, filled);
+    const beyond = this.beyondOf(input, po, rights);
+    const lines = await this.lineValues(ctx, pos, filled.lines, head.receiptDate, undefined, beyond);
+    await this.assertKept(ctx, po.plantId, head.storageLocationId, lines.map((l) => l.itemId));
     const { label: number } = await this.docs.register(ctx, { id, docType: GRN, companyId: po.companyId, plantId: po.plantId, from: { id: po.id, relation: 'received_as' } });
-    await ctx.tx.insert(grns).values({ id, tenantId: ctx.tenantId, companyId: po.companyId, plantId: po.plantId, poId: po.id, supplierId: po.supplierId, ...head, gateEntryId: gate?.id ?? null, createdBy: ctx.userId });
+    // Every other PO on it links to it too (document flow)
+    for (const other of pos.all.slice(1)) await this.docs.link(ctx, { fromId: other.id, toId: id, relation: 'received_as' });
+    await ctx.tx.insert(grns).values({
+      id, tenantId: ctx.tenantId, companyId: po.companyId, plantId: po.plantId, poId: po.id, supplierId: po.supplierId, ...head, gateEntryId: gate?.id ?? null, createdBy: ctx.userId,
+      ...(lines.exceeded.length ? { overReceiptReason: beyond.reason, overReceiptBy: ctx.userId } : {}),
+    });
     if (gate) await this.gates.linkGrn(ctx, gate.id, id);
     await this.insertLines(ctx, id, number, lines);
+    if (lines.exceeded.length) await this.audit.record(ctx, { docType: GRN, docId: id, action: 'update', changes: [{ field: 'over-receipt', from: null, to: lines.exceeded }], reason: beyond.reason });
     return this.get(ctx, id);
+  }
+
+  /** May this GRN go beyond the over-receipt allowance: the right there, and the reason given (null: none given) */
+  private beyondOf(input: GrnInput, po: { companyId: string; plantId: string }, rights: GrnRights) {
+    const reason = typeof input.overReceiptReason === 'string' && input.overReceiptReason.trim() ? input.overReceiptReason.trim().slice(0, 500) : null;
+    return { allowed: !!rights.mayOverReceive?.({ companyId: po.companyId, plantId: po.plantId }), reason };
   }
 
   private async insertLines(ctx: Ctx, grnId: string, number: string, lines: Awaited<ReturnType<GrnService['lineValues']>>) {
@@ -248,18 +338,20 @@ export class GrnService {
   private async locked(ctx: Ctx, grnId: string) {
     const [h] = await ctx.tx.select({ poId: grns.poId }).from(grns).where(eq(grns.id, grnId)).limit(1);
     if (!h) throw new DomainError('GRN not found', 404);
-    const po = await this.pos.lock(ctx, h.poId);
-    return { po, grn: await this.get(ctx, grnId) };
+    const lineIds = (await ctx.tx.select({ id: grnLines.poLineId }).from(grnLines).where(eq(grnLines.grnId, grnId))).map((r) => r.id);
+    const pos = await this.posOf(ctx, h.poId, lineIds, false);
+    return { po: pos.first, pos, grn: await this.get(ctx, grnId) };
   }
 
   /** A draft only: header and lines replaced, quantities checked again against the PO */
-  async update(ctx: Ctx, grnId: string, input: GrnInput, actor?: Principal) {
+  async update(ctx: Ctx, grnId: string, input: GrnInput, actor?: Principal, rights: GrnRights = {}) {
     const { po, grn } = await this.locked(ctx, grnId);
     if (actor) assertCan(actor, CREATE, { companyId: grn.companyId, plantId: grn.plantId }, `edit ${grn.number}`);
     if (grn.status !== 'draft') throw new DomainError(`${grn.number} is ${label(grn.status)}: only a draft GRN is edited`, 409);
     if (input.poId && input.poId !== grn.poId) throw new DomainError('A GRN\'s PO can\'t change', 422);
-    this.assertReceivable(po);
-    const head = await this.header(ctx, po, { ...grn, ...input });
+    // Its POs as its lines will be (other POs of the supplier may come in or go)
+    const pos = await this.posOf(ctx, po.id, (input.lines ?? grn.lines).map((l) => l?.poLineId).filter((x): x is string => typeof x === 'string' && /^[0-9a-f-]{36}$/i.test(x)));
+    const head = await this.header(ctx, pos, { ...grn, ...input });
     const changes = [];
     for (const field of Object.keys(head) as (keyof typeof head)[]) {
       if ((grn as Record<string, unknown>)[field] !== head[field]) changes.push({ field, from: (grn as Record<string, unknown>)[field], to: head[field] });
@@ -267,10 +359,20 @@ export class GrnService {
     await ctx.tx.update(grns).set({ ...head, updatedAt: new Date() }).where(eq(grns.id, grnId));
     // The lines again when they or the receipt date change (a shelf-life expiry follows the receipt date)
     const lineInput = input.lines ?? (head.receiptDate !== grn.receiptDate
-      ? grn.lines.map((l) => ({ poLineId: l.poLineId, quantity: l.quantity, challanQuantity: l.challanQuantity, varianceReason: l.varianceReason, varianceNote: l.varianceNote, batch: l.supplierBatch, expiryDate: l.expiryFrom === 'supplier' ? l.expiryDate : null }))
+      // The sheets counted kept (a catch-weight count is not lost when only the date changes)
+      ? grn.lines.map((l) => ({ poLineId: l.poLineId, quantity: l.quantity, countedQuantity: l.countedStock, challanQuantity: l.challanQuantity, varianceReason: l.varianceReason, varianceNote: l.varianceNote, batch: l.supplierBatch, expiryDate: l.expiryFrom === 'supplier' ? l.expiryDate : null }))
       : undefined);
+    if (!lineInput && head.storageLocationId !== grn.storageLocationId) await this.assertKept(ctx, po.plantId, head.storageLocationId, grn.lines.map((l) => l.itemId));
     if (lineInput) {
-      const lines = await this.lineValues(ctx, po, lineInput, head.receiptDate, grnId);
+      const beyond = this.beyondOf({ overReceiptReason: input.overReceiptReason ?? grn.overReceiptReason }, po, rights);
+      const lines = await this.lineValues(ctx, pos, lineInput, head.receiptDate, grnId, beyond);
+      if (lines.exceeded.length) {
+        await ctx.tx.update(grns).set({ overReceiptReason: beyond.reason, overReceiptBy: ctx.userId }).where(eq(grns.id, grnId));
+        changes.push({ field: 'over-receipt', from: null, to: lines.exceeded });
+      } else if (grn.overReceiptReason) await ctx.tx.update(grns).set({ overReceiptReason: null, overReceiptBy: null }).where(eq(grns.id, grnId));
+      const linked = new Set(grn.poIds);
+      for (const other of pos.all.filter((p) => !linked.has(p.id))) await this.docs.link(ctx, { fromId: other.id, toId: grnId, relation: 'received_as' });
+      await this.assertKept(ctx, po.plantId, head.storageLocationId, lines.map((l) => l.itemId));
       const before = grn.lines.map((l) => ({ poLineId: l.poLineId, quantity: l.quantity, batch: l.supplierBatch, expiryDate: l.expiryDate }));
       const after = lines.map((l) => ({ poLineId: l.poLineId, quantity: l.quantity, batch: l.supplierBatch, expiryDate: l.expiryDate }));
       if (JSON.stringify(before) !== JSON.stringify(after)) changes.push({ field: 'lines', from: before, to: after });
@@ -287,26 +389,29 @@ export class GrnService {
    * back). Quantities are checked against the PO once more
    */
   async sendToQc(ctx: Ctx, grnId: string, actor?: Principal) {
-    const { po, grn } = await this.locked(ctx, grnId);
+    const { pos, grn } = await this.locked(ctx, grnId);
     if (actor) assertCan(actor, CREATE, { companyId: grn.companyId, plantId: grn.plantId }, `send ${grn.number} to QC`);
     if (grn.status !== 'draft') throw new DomainError(`${grn.number} is ${label(grn.status)}: only a draft GRN is sent to QC`, 409);
-    this.assertReceivable(po);
-    await this.lineValues(ctx, po, grn.lines.map((l) => ({ poLineId: l.poLineId, quantity: l.quantity, challanQuantity: l.challanQuantity, varianceReason: l.varianceReason, batch: l.supplierBatch })), grn.receiptDate, grnId);
+    for (const p of pos.all) this.assertReceivable(p);
+    // Checked again; one let beyond its allowance (a reason and the right, when it was saved) stays so
+    await this.lineValues(ctx, pos, grn.lines.map((l) => ({ poLineId: l.poLineId, quantity: l.quantity, challanQuantity: l.challanQuantity, varianceReason: l.varianceReason, batch: l.supplierBatch })), grn.receiptDate, grnId,
+      { allowed: !!grn.overReceiptReason, reason: grn.overReceiptReason });
     // Deliveries of the same supplier batch may be in quality inspection together: they share its lot, and what
     // leaves it (accepted, rejected, a cancelled GRN) leaves at the lot's moving average
-    const landed = await this.pos.landedRates(ctx, po);
+    const landed = new Map<string, number>();
+    for (const p of pos.all) for (const [k, v] of await this.pos.landedRates(ctx, p)) landed.set(k, v);
     const posted = await this.ledger.post(ctx, {
-      postingDate: grn.receiptDate, reference: { docId: grnId }, idempotencyKey: `GRN:${grnId}:receipt`, reason: `${grn.number}: received from ${grn.supplierName} on ${po.number}, in quality inspection`,
+      postingDate: grn.receiptDate, reference: { docId: grnId }, idempotencyKey: `GRN:${grnId}:receipt`, reason: `${grn.number}: received from ${grn.supplierName} on ${this.namesOf(pos)}, in quality inspection`,
       // The expiry the delivery brings goes on its batch (one the batch already had is its own)
       lines: grn.lines.map((l) => {
         // Valued at what the PO charges for the quantity received in its own unit (100.123 Kg × the Kg's landed cost),
         // whatever the rounding to whole sheets (SAP: the receipt's value is order quantity × price)
-        const pl = po.lines.find((x) => x.id === l.poLineId) as (typeof po.lines)[number];
+        const pl = (pos.of(l.poLineId) as Po).lines.find((x) => x.id === l.poLineId) as Po['lines'][number];
         const unitCost = landed.get(l.poLineId) as number;
         const rate = pl.uom === l.stockUom || !(l.receivedStock > 0 && pl.quantity > 0) ? unitCost : (unitCost * pl.quantityStock * (l.quantity / pl.quantity)) / l.receivedStock;
         return {
           movementType: 'receipt', itemId: l.itemId, storageLocationId: grn.storageLocationId, batch: l.batch, stockType: 'quality', quantity: l.receivedStock, uom: l.stockUom,
-          rate, expiryDate: l.expiryFrom === 'batch' ? null : l.expiryDate,
+          rate, expiryDate: l.expiryFrom === 'batch' ? null : l.expiryDate, source: { docType: GRN, lineId: l.id },
         };
       }),
     }, { fromDocument: true });
@@ -322,10 +427,12 @@ export class GrnService {
       if (!loc) throw new DomainError('Storage location for rejected goods not found', 404);
       if (loc.plantId !== grn.plantId || loc.status !== 1) throw new DomainError(`${loc.name} is not an active location of the GRN's plant`, 422);
       if (loc.id !== grn.storageLocationId && loc.kind !== 'quarantine') throw new DomainError(`Rejected goods stay where they were received or go to a quarantine location (${loc.name} is a ${loc.kind} location)`, 422);
+      assertNotGroup(loc, 'Rejected goods');
       return loc.id;
     }
+    // (a quarantine that is a group of racks and bins holds no stock itself: one of its bins)
     const [quarantine] = await ctx.tx.select({ id: storageLocations.id }).from(storageLocations)
-      .where(and(eq(storageLocations.plantId, grn.plantId), eq(storageLocations.kind, 'quarantine'), eq(storageLocations.status, 1))).orderBy(asc(storageLocations.code)).limit(1);
+      .where(and(eq(storageLocations.plantId, grn.plantId), eq(storageLocations.kind, 'quarantine'), eq(storageLocations.status, 1), eq(storageLocations.isGroup, false))).orderBy(asc(storageLocations.code)).limit(1);
     return quarantine?.id ?? grn.storageLocationId;
   }
 
@@ -351,8 +458,9 @@ export class GrnService {
     const today = await this.today(ctx, grn.companyId);
     const inspectedOn = this.date(input.inspectedOn, 'The QC date', today) ?? today;
     if (inspectedOn < grn.receiptDate) throw new DomainError(`The QC of ${grn.number} can't be dated ${inspectedOn}: the goods were received on ${grn.receiptDate}`, 422);
+    const units = await unitsOf(ctx);
     const results = checkQc(grn.lines.map((l) => ({
-      id: l.id, lineNo: l.lineNo, receivedStock: l.receivedStock, uom: l.stockUom, decimals: UNITS[l.stockUom].decimals, quantity: l.quantity, entryUom: l.uom, entryDecimals: UNITS[l.uom]?.decimals ?? 3,
+      id: l.id, lineNo: l.lineNo, receivedStock: l.receivedStock, uom: l.stockUom, decimals: units.decimals(l.stockUom), quantity: l.quantity, entryUom: l.uom, entryDecimals: units.decimals(l.uom),
     })), input.lines || [], await grnRejectReasons(ctx));
     // Expired goods, or a batch a failed retest blocked, are rejected, never accepted
     for (const l of grn.lines.filter((x) => (results.get(x.id) as { accepted: number }).accepted > 0)) {
@@ -372,11 +480,14 @@ export class GrnService {
     const [inspection] = await ctx.tx.insert(grnInspections).values({
       tenantId: ctx.tenantId, grnId, inspectedBy: actor.userId, inspectedOn, notes: input.notes?.trim() || null, rejectLocationId, materialDocId: null, round: grn.qcRound,
     }).returning({ id: grnInspections.id, seq: grnInspections.seq });
+    // Each reject reason kept by its id (the Reasons master's, kind grn_reject)
+    const reasonIds = new Map<string, string>();
+    for (const code of new Set([...results.values()].map((r) => r.reason).filter((c): c is string => !!c))) reasonIds.set(code, await reasonIdOf(ctx, 'grn_reject', code));
     await ctx.tx.insert(grnInspectionLines).values(grn.lines.map((l) => {
       const r = results.get(l.id) as NonNullable<ReturnType<typeof results.get>>;
       return {
         tenantId: ctx.tenantId, inspectionId: inspection.id, grnLineId: l.id, acceptedStock: String(r.accepted), rejectedStock: String(r.rejected), acceptedQty: String(r.acceptedQty), rejectedQty: String(r.rejectedQty),
-        rejectionReason: r.reason, rejectionNote: r.note, remarks: r.remarks,
+        rejectionReasonId: r.reason ? reasonIds.get(r.reason) ?? null : null, rejectionNote: r.note, remarks: r.remarks,
       };
     }));
     const passed = [...results.values()].some((r) => r.accepted > 0);
@@ -414,7 +525,7 @@ export class GrnService {
    * goods (replacement counts last). Posted on the QC's date
    */
   private async postQc(ctx: Ctx, grnId: string, action: 'record_qc' | 'post') {
-    const { po, grn } = await this.locked(ctx, grnId);
+    const { pos, grn } = await this.locked(ctx, grnId);
     const [inspection] = await ctx.tx.select().from(grnInspections).where(and(eq(grnInspections.grnId, grnId), eq(grnInspections.round, grn.qcRound))).limit(1);
     if (!inspection) throw new DomainError(`${grn.number} has no QC recorded`, 409);
     const result = (l: (typeof grn.lines)[number]) => l.qc as NonNullable<(typeof grn.lines)[number]['qc']>;
@@ -423,7 +534,8 @@ export class GrnService {
     const postings = [];
     for (const l of grn.lines) {
       const r = result(l);
-      const from = { itemId: l.itemId, storageLocationId: grn.storageLocationId, batch: l.batch, stockType: 'quality' };
+      const source = { docType: GRN, lineId: l.id };
+      const from = { itemId: l.itemId, storageLocationId: grn.storageLocationId, batch: l.batch, stockType: 'quality', source };
       if (r.accepted > 0) postings.push({ movementType: 'transfer', ...from, quantity: r.accepted, uom: l.stockUom, toStockType: 'unrestricted' });
       if (r.rejected > 0) postings.push({ movementType: 'transfer', ...from, quantity: r.rejected, uom: l.stockUom, toStorageLocationId: rejectLocationId as string, toBatch: blockedBatch, toStockType: 'blocked' });
       // Counted (catch weight): the accepted goods take the count, quantity only (their value stays the weight's); with
@@ -432,7 +544,7 @@ export class GrnService {
       if (difference !== 0) {
         postings.push({
           movementType: difference > 0 ? 'receipt_count_more' : 'receipt_count_less', itemId: l.itemId, storageLocationId: grn.storageLocationId, batch: l.batch,
-          stockType: 'unrestricted', quantity: Math.abs(difference), uom: l.stockUom,
+          stockType: 'unrestricted', quantity: Math.abs(difference), uom: l.stockUom, source,
         });
       }
     }
@@ -443,22 +555,34 @@ export class GrnService {
     }, { fromDocument: true });
     await ctx.tx.update(grns).set({ postedDocId: posted.id, postedAt: new Date(), postedBy: ctx.userId, updatedAt: new Date() }).where(eq(grns.id, grnId));
     await this.docs.transition(ctx, { id: grnId, action });
-    const accepted = grn.lines.map((l) => ({ lineId: l.poLineId, quantity: result(l).accepted, orderQuantity: result(l).acceptedQty })).filter((a) => a.quantity > 0);
-    if (accepted.length) await this.pos.receive(ctx, po.id, accepted, `${grn.number}: accepted at QC`, await this.overReceiptPercent(ctx, po));
+    // Each PO receives its own lines' accepted goods (report 2026-12-01 item 18), within each item's allowance (or
+    // beyond it, when the GRN was let through with a reason and the right)
+    const overOf = grn.overReceiptReason ? () => 1e6 : await this.overReceiptOf(ctx, pos.first, grn.lines.map((l) => l.itemId));
+    const itemOfLine = new Map(pos.all.flatMap((p) => p.lines.map((l) => [l.id, l.itemId] as const)));
     let purchaseReturnId: string | null = null;
-    if (grn.lines.some((l) => result(l).rejected > 0)) {
-      purchaseReturnId = await this.returns.createFromQc(ctx, {
-        grn: { id: grn.id, number: grn.number, companyId: grn.companyId, plantId: grn.plantId, poId: po.id, supplierId: grn.supplierId, storageLocationId: grn.storageLocationId },
-        seq: inspection.seq, rejectLocationId: rejectLocationId as string, blockedBatch,
-        lines: grn.lines.filter((l) => result(l).rejected > 0).map((l) => {
-          const r = result(l);
-          return { grnLineId: l.id, poLineId: l.poLineId, itemId: l.itemId, rejected: r.rejected, rejectedQty: r.rejectedQty, reason: r.reason as string, keepBatch: l.batch };
-        }),
-      });
+    const purchaseReturnIds: string[] = [];
+    const replacementsClosed: string[] = [];
+    for (const po of pos.all) {
+      const mine = grn.lines.filter((l) => pos.of(l.poLineId)?.id === po.id);
+      const accepted = mine.map((l) => ({ lineId: l.poLineId, quantity: result(l).accepted, orderQuantity: result(l).acceptedQty })).filter((a) => a.quantity > 0);
+      if (accepted.length) await this.pos.receive(ctx, po.id, accepted, `${grn.number}: accepted at QC`, (lineId) => overOf(itemOfLine.get(lineId) as string));
+      // Rejected goods: one purchase return per PO (its debit note bills that PO)
+      if (mine.some((l) => result(l).rejected > 0)) {
+        const prId = await this.returns.createFromQc(ctx, {
+          grn: { id: grn.id, number: grn.number, companyId: grn.companyId, plantId: grn.plantId, poId: po.id, supplierId: grn.supplierId, storageLocationId: grn.storageLocationId },
+          seq: inspection.seq, rejectLocationId: rejectLocationId as string, blockedBatch,
+          lines: mine.filter((l) => result(l).rejected > 0).map((l) => {
+            const r = result(l);
+            return { grnLineId: l.id, poLineId: l.poLineId, itemId: l.itemId, rejected: r.rejected, rejectedQty: r.rejectedQty, reason: r.reason as string, keepBatch: l.batch };
+          }),
+        });
+        purchaseReturnIds.push(prId);
+        purchaseReturnId ??= prId;
+      }
+      // This delivery may replace goods an earlier return is waiting for (replacement counts last)
+      replacementsClosed.push(...await this.returns.settleReplacements(ctx, po.id, `replacement received (${grn.number})`));
     }
-    // This delivery may replace goods an earlier return is waiting for (replacement counts last)
-    const replacementsClosed = await this.returns.settleReplacements(ctx, po.id, `replacement received (${grn.number})`);
-    return { grn: await this.get(ctx, grnId), materialDocument: posted, purchaseReturnId, replacementsClosed };
+    return { grn: await this.get(ctx, grnId), materialDocument: posted, purchaseReturnId, purchaseReturnIds, replacementsClosed };
   }
 
   /**
@@ -479,6 +603,18 @@ export class GrnService {
   /** The over-receipt allowed on the PO's lines (setting receiving.over_receipt_percent, the current app's tolerance) */
   async overReceiptPercent(ctx: Ctx, po: { companyId: string; plantId: string }): Promise<number> {
     return (await this.settings.get<number>(ctx, OVER_RECEIPT_PERCENT, { companyId: po.companyId, plantId: po.plantId })).value;
+  }
+
+  /**
+   * Each item's over-receipt allowance (report 2026-12-01 item 20; ERPNext: Item over_delivery_receipt_allowance): its
+   * own %, else the plant's setting
+   */
+  async overReceiptOf(ctx: Ctx, po: { companyId: string; plantId: string }, itemIds: string[]): Promise<(itemId: string) => number> {
+    const plant = await this.overReceiptPercent(ctx, po);
+    const ids = [...new Set(itemIds)];
+    const own = ids.length ? await ctx.tx.select({ id: items.id, pct: items.overDeliveryReceiptAllowance }).from(items).where(inArray(items.id, ids)) : [];
+    const byItem = new Map(own.filter((r) => r.pct !== null).map((r) => [r.id, Number(r.pct)]));
+    return (itemId) => byItem.get(itemId) ?? plant;
   }
 
   /**
@@ -505,13 +641,13 @@ export class GrnService {
    * entry is open again. Refused once its rejected goods were dealt with, or when it replaced another return's goods
    */
   private async cancelPosted(ctx: Ctx, grnId: string, reason: string, actor?: Principal) {
-    const { po, grn } = await this.locked(ctx, grnId);
+    const { pos, grn } = await this.locked(ctx, grnId);
     if (actor && !can(actor, POST, { companyId: grn.companyId, plantId: grn.plantId })) {
       throw new DomainError(`${grn.number} is posted: cancelling it takes its goods back out of stock, which needs the "post to stock" right.`, 403);
     }
-    const pr = await this.returns.assertGrnCancellable(ctx, grn);
+    const returns = await this.returns.assertGrnCancellable(ctx, grn);
     const why = `${grn.number} cancelled: ${reason}`;
-    const own = [...new Set(po.lines.map((l) => l.mrLineId).filter((v): v is string => !!v))];
+    const own = [...new Set(pos.all.flatMap((p) => p.lines.map((l) => l.mrLineId)).filter((v): v is string => !!v))];
     // A wrong receipt taken back takes what jobs not yet submitted held of it: the hold history says what each lost (INV-09)
     await this.holds.touch(ctx, grn.lines.map((l) => ({ itemId: l.itemId, plantId: grn.plantId })), {
       kind: 'lost', act: `Reversed ${grn.number} (a wrong receipt)`, what: `${grn.number} was reversed (a wrong receipt)`, by: { id: grnId, label: grn.number as string }, reason,
@@ -525,9 +661,11 @@ export class GrnService {
     };
     await reverse(grn.postedDocId ?? grn.inspection?.materialDocId);
     await reverse(grn.receiptDocId);
-    const accepted = grn.lines.map((l) => ({ lineId: l.poLineId, quantity: l.qc?.accepted ?? 0, orderQuantity: l.qc?.acceptedQty })).filter((x) => x.quantity > 0);
-    if (accepted.length) await this.pos.unreceive(ctx, po.id, accepted, why);
-    if (pr) await this.returns.cancelWithGrn(ctx, pr.id, why);
+    for (const po of pos.all) {
+      const accepted = grn.lines.filter((l) => pos.of(l.poLineId)?.id === po.id).map((l) => ({ lineId: l.poLineId, quantity: l.qc?.accepted ?? 0, orderQuantity: l.qc?.acceptedQty })).filter((x) => x.quantity > 0);
+      if (accepted.length) await this.pos.unreceive(ctx, po.id, accepted, why);
+    }
+    for (const pr of returns) await this.returns.cancelWithGrn(ctx, pr.id, why);
     await this.docs.transition(ctx, { id: grnId, action: 'cancel_posted', reason });
     if (grn.gateEntryId) await this.gates.releaseFromGrn(ctx, grn.gateEntryId, grnId);
     return this.get(ctx, grnId);
@@ -560,6 +698,11 @@ export class GrnService {
     const [h] = await ctx.tx.select().from(grns).where(eq(grns.id, grnId)).limit(1);
     if (!h) throw new DomainError('GRN not found', 404);
     // The supplier as on its PO when sent (point in time: a supplier renamed later keeps its old name here), else today's
+    // Its POs: the first, then every other its lines are on (one GRN may take several of the supplier's POs)
+    const poRows = (await ctx.tx.execute<{ po_id: string; number: string | null }>(sql`
+      select p.id as po_id, d.number from purchase_orders p join documents d on d.id = p.id
+      where p.id = ${h.poId} or p.id in (select pl.po_id from grn_lines gl join po_lines pl on pl.id = gl.po_line_id where gl.grn_id = ${grnId})
+      order by (p.id = ${h.poId}) desc, d.number`)).rows;
     const [poDoc, [s], [loc]] = await Promise.all([
       this.docs.get(ctx, h.poId),
       ctx.tx.select({ name: sql<string>`coalesce(${purchaseOrders.supplierSnapshot} ->> 'name', ${suppliers.name})` }).from(suppliers)
@@ -568,25 +711,29 @@ export class GrnService {
     ]);
     // The GRN's own QC: its current round (a reset set the earlier ones aside, kept as recorded)
     const [inspection] = await ctx.tx.select().from(grnInspections).where(and(eq(grnInspections.grnId, grnId), eq(grnInspections.round, h.qcRound))).limit(1);
-    const lines = await ctx.tx.select({ l: grnLines, itemName: items.name, stockUom: items.stockUom, qc: grnInspectionLines }).from(grnLines)
+    const lines = await ctx.tx.select({ l: grnLines, itemName: items.name, stockUom: items.stockUom, qc: grnInspectionLines, rejectCode: reasonCodeSql(grnInspectionLines.rejectionReasonId) }).from(grnLines)
       .innerJoin(items, eq(items.id, grnLines.itemId))
       .leftJoin(grnInspectionLines, and(eq(grnInspectionLines.grnLineId, grnLines.id), eq(grnInspectionLines.inspectionId, inspection?.id ?? NO_ID)))
       .where(eq(grnLines.grnId, grnId)).orderBy(asc(grnLines.lineNo));
+    const units = await unitsOf(ctx);
     return {
-      id: h.id, number: doc.label, status: doc.status, companyId: h.companyId, plantId: h.plantId, poId: h.poId, poNumber: poDoc.label, supplierId: h.supplierId,
+      id: h.id, number: doc.label, status: doc.status, companyId: h.companyId, plantId: h.plantId, poId: h.poId, poIds: poRows.map((r) => r.po_id),
+      // Every PO's number, comma-joined (the first one's alone for a GRN of one PO)
+      poNumber: poRows.length > 1 ? poRows.map((r) => r.number ?? 'Draft PO').join(', ') : poDoc.label, poNumbers: poRows.map((r) => r.number), supplierId: h.supplierId,
+      overReceiptReason: h.overReceiptReason, overReceiptBy: h.overReceiptBy,
       supplierName: s.name, storageLocationId: h.storageLocationId, storageLocation: loc.name, receiptDate: h.receiptDate, challanNo: h.challanNo, challanDate: h.challanDate,
       vehicleNo: h.vehicleNo, lrNo: h.lrNo, remarks: h.remarks, createdBy: h.createdBy, sentToQcAt: h.sentToQcAt, sentToQcBy: h.sentToQcBy, receiptDocId: h.receiptDocId,
       reversalDocId: h.reversalDocId, gateEntryId: h.gateEntryId, postedDocId: h.postedDocId, postedAt: h.postedAt, postedBy: h.postedBy, qcRound: h.qcRound,
       inspection: inspection ? { inspectedBy: inspection.inspectedBy, inspectedOn: inspection.inspectedOn, notes: inspection.notes, rejectLocationId: inspection.rejectLocationId, materialDocId: inspection.materialDocId ?? h.postedDocId, recordedAt: inspection.createdAt } : null,
-      lines: lines.map(({ l, itemName, stockUom, qc }) => ({
+      lines: lines.map(({ l, itemName, stockUom, qc, rejectCode }) => ({
         id: l.id, lineNo: l.lineNo, poLineId: l.poLineId, itemId: l.itemId, itemName, stockUom, quantity: Number(l.quantity), uom: l.uom, receivedStock: Number(l.receivedStock),
         countedStock: l.countedStock === null ? null : Number(l.countedStock),
         challanQuantity: l.challanQuantity === null ? null : Number(l.challanQuantity), varianceReason: l.varianceReason, varianceNote: l.varianceNote,
         supplierBatch: l.supplierBatch, batch: l.batch, expiryDate: l.expiryDate, expiryFrom: l.expiryFrom,
         // The QC result as recorded (frozen): in stock units, and in the line's unit as the inspector gave it
         qc: qc ? {
-          accepted: Number(qc.acceptedStock), rejected: Number(qc.rejectedStock), reason: qc.rejectionReason, note: qc.rejectionNote, remarks: qc.remarks,
-          ...qcInLineUnit({ quantity: Number(l.quantity), receivedStock: Number(l.receivedStock), uom: l.uom }, qc),
+          accepted: Number(qc.acceptedStock), rejected: Number(qc.rejectedStock), reason: rejectCode, note: qc.rejectionNote, remarks: qc.remarks,
+          ...qcInLineUnit({ quantity: Number(l.quantity), receivedStock: Number(l.receivedStock), uom: l.uom }, qc, units),
         } : null,
       })),
     };
@@ -595,8 +742,8 @@ export class GrnService {
   /** PO line → what the PO's GRNs not yet posted (a draft or at QC) are receiving, in stock units (purchasing asks: ReceiptHooks) */
   async openGrnQuantities(ctx: Ctx, poId: string): Promise<Map<string, number>> {
     const res = await ctx.tx.execute<{ po_line_id: string; qty: string }>(sql`
-      select gl.po_line_id, sum(gl.received_stock) as qty from grn_lines gl join grns g on g.id = gl.grn_id join documents d on d.id = g.id
-      where g.po_id = ${poId} and d.status in ('draft', 'sent_to_qc', 'qc_passed', 'qc_failed') group by gl.po_line_id`);
+      select gl.po_line_id, sum(gl.received_stock) as qty from grn_lines gl join grns g on g.id = gl.grn_id join documents d on d.id = g.id join po_lines pl on pl.id = gl.po_line_id
+      where pl.po_id = ${poId} and d.status in ${NOT_POSTED} group by gl.po_line_id`);
     return new Map(res.rows.map((r) => [r.po_line_id, Number(r.qty)]));
   }
 }

@@ -6,8 +6,6 @@ import { usePermission } from "../../../hooks/usePermission";
 import { formatDate, formatMoney, formatNumber } from "../../../shared/doc/format.js";
 import { StatusBadge, StatusTabs } from "../components/JobSheetParts";
 
-const serverUrl = import.meta.env.VITE_SERVER_URL;
-
 /** One tab per status (owner 2026-11-17: the tabs a Job Work Challan needs, no status dropdown), in the order of the work */
 const TABS = {
   all: { label: "All", color: "#275B9B", statuses: ["draft", "sent", "partly_received", "received"] },
@@ -36,7 +34,7 @@ export default function JobWorkChallans() {
     <>
       <Helmet><title>Job Work Challans | Parthoffset</title></Helmet>
       <ListingLayout
-        url={`${serverUrl}/job-work`}
+        url="/job-work"
         viewurl="/manufacturing/job-work"
         updateurl="/manufacturing/job-work/edit"
         searchFields={["number"]}

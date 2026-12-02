@@ -12,7 +12,7 @@ import { ALL, assertCan, Principal } from '../../core/authz/authz';
 import { DomainError } from '../../core/domain-error';
 import { Ctx } from '../../db/db.service';
 import { companies, materialPlanningPolicies, items, plants } from '../../db/schema';
-import { UNITS } from '../masters/domain/units';
+import { unitsOf } from '../masters/unit-views';
 import { ItemsService } from '../masters/items.service';
 import { assertBought, buyLot } from '../masters/domain/item-types';
 import { roundTo } from '../../common/numbers';
@@ -113,7 +113,7 @@ export class ReorderService {
     const item = await this.items.get(ctx, idOf(input.itemId, 'The item'));
     if (item.status !== 1) throw new DomainError(`${item.name} is inactive`, 422);
     assertBought(item);
-    const v = checkRuleValues(input, item.stockUom, UNITS[item.stockUom].decimals);
+    const v = checkRuleValues(input, item.stockUom, (await unitsOf(ctx)).decimals(item.stockUom));
     await this.assertNoOther(ctx, company.id, item);
     let id: string;
     try {
@@ -142,7 +142,7 @@ export class ReorderService {
     }
     const item = await this.items.get(ctx, r.itemId as string);
     const before = this.values(r);
-    const v = checkRuleValues(input, item.stockUom, UNITS[item.stockUom].decimals, before);
+    const v = checkRuleValues(input, item.stockUom, (await unitsOf(ctx)).decimals(item.stockUom), before);
     const changes = (['reorderLevel', 'reorderQty', 'leadTimeDays'] as const).filter((f) => v[f] !== before[f]).map((f) => ({ field: f, from: before[f], to: v[f] }));
     if (!changes.length) return this.get(ctx, id);
     // A level already in use is never rewritten: the change is a new version from today
@@ -198,6 +198,7 @@ export class ReorderService {
     }
     const leads = new Map<string, number>();
     for (const companyId of new Set(rows.map((r) => r.rule.companyId))) leads.set(companyId, await this.leadDays(ctx, companyId));
+    const units = await unitsOf(ctx);
     return rows.map(({ rule, itemCode, itemName, itemType, uom }) => {
       const policy = policies.get(rule.companyId)?.get(rule.itemId);
       const v = { ...this.values(rule), leadTimeDays: policy?.leadTimeDays ?? leads.get(rule.companyId) ?? DEFAULT_LEAD_TIME_DAYS };
@@ -206,7 +207,7 @@ export class ReorderService {
       const { openReorderMrs, ...projected } = p;
       return {
         id: rule.id, companyId: rule.companyId, itemId: rule.itemId, itemCode, itemName, itemType, uom, ...v,
-        projected, isLow: low, severity: low ? severityOf(v, p.projected) : null, suggestedQty: suggestionOf(v, p.projected, UNITS[uom].decimals, policy), openReorderMrs,
+        projected, isLow: low, severity: low ? severityOf(v, p.projected) : null, suggestedQty: suggestionOf(v, p.projected, units.decimals(uom), policy), openReorderMrs,
         createdAt: rule.createdAt, updatedAt: rule.updatedAt,
       };
     });
@@ -242,7 +243,7 @@ export class ReorderService {
         if (p.projected >= 0) continue;
         const { openReorderMrs, ...projected } = p;
         const lot = await this.mrs.lotOf(ctx, companyId, r.item_id);
-        const f = 10 ** UNITS[r.uom].decimals;
+        const f = 10 ** (await unitsOf(ctx)).decimals(r.uom);
         out.push({
           id: r.item_id, companyId, itemId: r.item_id, itemCode: r.code, itemName: r.name, itemType: r.item_type, uom: r.uom, reorderLevel: 0, reorderQty: 0, leadTimeDays: await this.leadDays(ctx, companyId),
           projected, isLow: true, severity: 'critical' as const, suggestedQty: Math.ceil(roundTo(buyLot(-p.projected, lot) * f, 6)) / f, openReorderMrs, fromJobs: true,
@@ -297,7 +298,7 @@ export class ReorderService {
     const v = rule ? { ...this.values(rule), leadTimeDays: policy?.leadTimeDays ?? await this.leadDays(ctx, company.id) } : null;
     return {
       itemId: item.id, itemName: item.name, uom: item.stockUom, companyId: company.id, ...p,
-      rule: rule && v ? { id: rule.id, ...v, isLow: isLow(v, p.projected), suggestedQty: suggestionOf(v, p.projected, UNITS[item.stockUom].decimals, policy) } : null,
+      rule: rule && v ? { id: rule.id, ...v, isLow: isLow(v, p.projected), suggestedQty: suggestionOf(v, p.projected, (await unitsOf(ctx)).decimals(item.stockUom), policy) } : null,
     };
   }
 

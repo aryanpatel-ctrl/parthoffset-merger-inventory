@@ -29,7 +29,6 @@ import { docUrlOf, isDraftDoc, isRfqCancellable, RFQ_CANCEL_REASON_MIN, poLabelO
 import { CS_STATUS_LABEL, isRfqLockedByReview, isRfqSentForReview } from "../utils/quotationReview.js";
 import StatusTabs from "../../../shared/list/StatusTabs";
 
-const serverUrl = import.meta.env.VITE_SERVER_URL;
 // List endpoint, search fields and cache key, shared with the sidebar prefetch
 const LIST = INVENTORY_LISTS.rfq;
 
@@ -370,12 +369,12 @@ export default function VendorRFQPage() {
           url={LIST.url(searchParams)}
           // One button per status right after the search bar, with its count; the chosen one clicked again shows all
           extraButtons={(
-            <StatusTabs label="RFQ status" active={activeView} onChange={(key) => changeView(activeView === key ? "all" : key)}
-              tabs={views.filter((view) => !view.noButton).map((view) => ({ key: view.key, label: view.label, count: countOf[view.key] }))} />
+            <StatusTabs label="RFQ status" docType="rfq" value={activeView} onChange={(key) => changeView(activeView === key ? "all" : key)}
+              tabs={views.filter((view) => !view.noButton).map((view) => ({ key: view.key, label: view.label, status: view.statuses.split(",")[0], tone: view.tone, count: countOf[view.key] }))} />
           )}
           updateurl="/inventory/vendor-rfq/edit"
           createurl="/inventory/vendor-rfq/new"
-          deleteurl={`${serverUrl}/inventory/rfq`}
+          deleteurl="/inventory/rfq"
           deleteMessage="Are you sure you want to delete this RFQ?"
           selectedRows={selectedRows}
           setSelectedRows={setSelectedRows}

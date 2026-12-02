@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { Helmet } from "react-helmet";
 import {
-  Badge, Box, FormControl, HStack, Input, Modal, ModalBody, ModalCloseButton, ModalContent, ModalFooter, ModalHeader, ModalOverlay,
+  Badge, Box, Checkbox, FormControl, HStack, Input, Modal, ModalBody, ModalCloseButton, ModalContent, ModalFooter, ModalHeader, ModalOverlay,
   SimpleGrid, Table, Tbody, Td, Text, Th, Thead, Tr, VStack,
 } from "@chakra-ui/react";
 import FormLayout from "../../../../Admin/layouts/FormLayout";
@@ -12,8 +12,6 @@ import { useCustomToast } from "../../../../hooks/useCustomToast";
 import { usePermission } from "../../../../hooks/usePermission";
 
 const PATH = "/inventory/organisation";
-const KINDS = [["store", "Store"], ["production", "Production Floor"], ["quarantine", "Quarantine"], ["scrap", "Scrap"], ["transit", "In transit"], ["fg", "Finished goods"], ["dispatch", "Dispatch"], ["tooling", "Tooling store"]];
-const kindLabel = { ...Object.fromEntries(KINDS), wip: "Work in process", vendor: "At a job worker" };
 const small = { height: "1.25rem", fontSize: "0.7rem" };
 const main = { height: "1.5rem", fontSize: "0.75rem" };
 const StatusBadge = ({ status }) => <Badge colorScheme={status === 1 ? "green" : "gray"}>{status === 1 ? "Active" : "Inactive"}</Badge>;
@@ -27,9 +25,41 @@ const Field = ({ label, value, onChange, ...rest }) => (
 );
 
 /**
+ * A plant's locations in tree order (racks and bins, ERPNext's Warehouse tree): each group followed by what sits under
+ * it, by code, with its depth; a location whose group is not in the list starts a branch of its own
+ */
+const treeRows = (locations) => {
+  const ids = new Set(locations.map((l) => l._id));
+  const under = new Map();
+  locations.forEach((l) => {
+    const key = l.parentId && ids.has(l.parentId) ? l.parentId : "";
+    under.set(key, [...(under.get(key) || []), l]);
+  });
+  const out = [];
+  const walk = (key, depth, seen) => (under.get(key) || []).slice().sort((a, b) => String(a.code).localeCompare(String(b.code))).forEach((l) => {
+    if (seen.has(l._id)) return;
+    out.push({ ...l, depth });
+    walk(l._id, depth + 1, new Set([...seen, l._id]));
+  });
+  walk("", 0, new Set());
+  return out;
+};
+/** The ids under a location, at every depth (it can't be moved under one of them) */
+const branchOf = (locations, id) => {
+  const out = new Set([id]);
+  let grew = true;
+  while (grew) {
+    grew = false;
+    locations.forEach((l) => { if (l.parentId && out.has(l.parentId) && !out.has(l._id)) { out.add(l._id); grew = true; } });
+  }
+  return out;
+};
+
+/**
  * The company, its plants and their storage locations. Names, GSTIN and addresses can change, with the change kept in the
  * audit log; codes and a location's kind stay, because documents and stock depend on them. A plant or location is
- * deactivated with a reason, never deleted, and not while it holds stock.
+ * deactivated with a reason, never deleted, and not while it holds stock. A location may be a group holding racks and
+ * bins (Main store › Rack A › Bin 3): stock is kept only in the lowest level, so the stock screens offer only those.
  */
 export default function Organisation() {
   const { showSuccess, showError } = useCustomToast();
@@ -50,6 +80,14 @@ export default function Organisation() {
   }, []);
 
   useEffect(() => { load(); }, [load]);
+  // What a location is for, in the server's words (never a list typed here)
+  const [kinds, setKinds] = useState([]);
+  useEffect(() => { apiClient.get(`${PATH}/location-kinds`).then((res) => setKinds(res?.data?.kinds || [])).catch(() => setKinds([])); }, []);
+  const kindLabel = Object.fromEntries(kinds.map((k) => [k.value, k.label]));
+  // ERPNext's Default Holiday List of a company and a plant (Master › Holiday List: the active ones)
+  const [holidayLists, setHolidayLists] = useState([]);
+  useEffect(() => { apiClient.get("/inventory/holiday-lists/options").then((res) => setHolidayLists(res?.data || [])).catch(() => setHolidayLists([])); }, []);
+  const listName = (id) => holidayLists.find((l) => l._id === id)?.holidayListName;
 
   const set = (k, v) => setForm((f) => ({ ...f, [k]: v }));
   const send = async (action, words) => {
@@ -67,7 +105,7 @@ export default function Organisation() {
   };
 
   const save = () => {
-    const { type, id, title: _title, ...v } = form;
+    const { type, id, title: _title, plantLocations: _locations, parentKind: _parentKind, ...v } = form;
     const calls = {
       company: () => apiClient.put(`${PATH}/companies/${id}`, v),
       plant: () => (id ? apiClient.put(`${PATH}/plants/${id}`, v) : apiClient.post(`${PATH}/plants`, v)),
@@ -91,11 +129,11 @@ export default function Organisation() {
                 <HStack justify="space-between" mb={2}>
                   <Box>
                     <Text fontWeight="semibold">{c.name} <Text as="span" fontSize="xs" color="gray.500">({c.code})</Text></Text>
-                    <Text fontSize="xs" color="gray.600">{[c.legalName, c.gstin && `GSTIN ${c.gstin}`, c.timeZone].filter(Boolean).join(" · ")}</Text>
+                    <Text fontSize="xs" color="gray.600">{[c.legalName, c.gstin && `GSTIN ${c.gstin}`, c.timeZone, c.defaultHolidayListId && `Default Holiday List: ${listName(c.defaultHolidayListId) || "inactive list"}`].filter(Boolean).join(" · ")}</Text>
                   </Box>
                   {mayChange && (
                     <HStack>
-                      <CustomButton variant="outline" style={main} onClick={() => setForm({ type: "company", id: c._id, title: `Change ${c.name}`, name: c.name, legalName: c.legalName, gstin: c.gstin, timeZone: c.timeZone })}>Change company</CustomButton>
+                      <CustomButton variant="outline" style={main} onClick={() => setForm({ type: "company", id: c._id, title: `Change ${c.name}`, name: c.name, legalName: c.legalName, gstin: c.gstin, timeZone: c.timeZone, defaultHolidayListId: c.defaultHolidayListId || "" })}>Change company</CustomButton>
                       <CustomButton style={main} onClick={() => setForm({ type: "plant", title: "Add plant", companyId: c._id, code: "", name: "", address: "" })}>Add plant</CustomButton>
                     </HStack>
                   )}
@@ -106,27 +144,40 @@ export default function Organisation() {
                       <Box>
                         <Text fontWeight="medium">{p.name} <Text as="span" fontSize="xs" color="gray.500">({p.code})</Text> <StatusBadge status={p.status} /></Text>
                         {p.address && <Text fontSize="xs" color="gray.600">{p.address}</Text>}
+                        <Text fontSize="xs" color="gray.600">{`Default Holiday List: ${p.defaultHolidayListId ? listName(p.defaultHolidayListId) || "inactive list" : "the company's"}`}</Text>
                       </Box>
                       {mayChange && (
                         <HStack>
-                          <CustomButton variant="outline" style={small} onClick={() => setForm({ type: "plant", id: p._id, title: `Change ${p.name}`, name: p.name, address: p.address })}>Change</CustomButton>
+                          <CustomButton variant="outline" style={small} onClick={() => setForm({ type: "plant", id: p._id, title: `Change ${p.name}`, name: p.name, address: p.address, defaultHolidayListId: p.defaultHolidayListId || "" })}>Change</CustomButton>
                           {p.status === 1
                             ? <CustomButton variant="outline" style={small} onClick={() => setForm({ type: "plantStatus", id: p._id, title: `Deactivate ${p.name}`, status: 0, reason: "" })}>Deactivate</CustomButton>
                             : <CustomButton variant="outline" style={small} onClick={() => activate("plants", p)}>Activate</CustomButton>}
-                          <CustomButton style={small} onClick={() => setForm({ type: "location", title: `Add location to ${p.name}`, plantId: p._id, code: "", name: "", kind: "store" })}>Add location</CustomButton>
+                          <CustomButton style={small} onClick={() => setForm({ type: "location", title: `New Warehouse in ${p.name}`, plantId: p._id, plantLocations: p.storageLocations, code: "", name: "", kind: "store", parentId: "", isGroup: false })}>Add Warehouse</CustomButton>
                         </HStack>
                       )}
                     </HStack>
                     <Table size="sm">
-                      <Thead><Tr>{["Code", "Name", "Kind", "State", ""].map((h) => <Th key={h}>{h}</Th>)}</Tr></Thead>
+                      <Thead><Tr>{["Code", "Warehouse", "Warehouse Type", "Is Group", "State", ""].map((h) => <Th key={h}>{h}</Th>)}</Tr></Thead>
                       <Tbody>
-                        {p.storageLocations.map((l) => (
-                          <Tr key={l._id}>
-                            <Td>{l.code}</Td><Td>{l.name}</Td><Td>{kindLabel[l.kind] || l.kind}</Td><Td><StatusBadge status={l.status} /></Td>
+                        {treeRows(p.storageLocations).map((l) => (
+                          <Tr key={l._id} data-testid={`location-${l.code}`}>
+                            <Td>{l.code}</Td>
+                            <Td>
+                              <Text as="span" pl={`${l.depth * 1.25}rem`} title={l.path || l.name}>
+                                {l.depth > 0 && <Text as="span" color="gray.400" mr={1}>└</Text>}
+                                {l.warehouseName || l.name}
+                              </Text>
+                            </Td>
+                            <Td>{kindLabel[l.kind] || l.kind}</Td>
+                            {/* ERPNext's tree: a group node holds child warehouses; a ledger node holds the stock */}
+                            <Td>{l.isGroup ? <Badge colorScheme="purple" fontSize="0.6rem">Group</Badge> : <Text as="span" fontSize="xs" color="gray.500">Ledger</Text>}</Td><Td><StatusBadge status={l.status} /></Td>
                             <Td>
                               {mayChange && (
                                 <HStack justify="flex-end">
-                                  <CustomButton variant="outline" style={small} onClick={() => setForm({ type: "location", id: l._id, title: `Change ${l.name}`, name: l.name })}>Change</CustomButton>
+                                  {l.isGroup && l.status === 1 && (
+                                    <CustomButton style={small} onClick={() => setForm({ type: "location", title: `Add Child to ${l.warehouseName || l.name}`, plantId: p._id, plantLocations: p.storageLocations, code: "", name: "", kind: l.kind, parentId: l._id, parentKind: l.kind, isGroup: false })}>Add Child</CustomButton>
+                                  )}
+                                  <CustomButton variant="outline" style={small} onClick={() => setForm({ type: "location", id: l._id, title: `Change ${l.name}`, name: l.name, kind: l.kind, plantLocations: p.storageLocations, parentId: l.parentId || "", isGroup: !!l.isGroup })}>Change</CustomButton>
                                   {l.status === 1
                                     ? <CustomButton variant="outline" style={small} onClick={() => setForm({ type: "locationStatus", id: l._id, title: `Deactivate ${l.name}`, status: 0, reason: "" })}>Deactivate</CustomButton>
                                     : <CustomButton variant="outline" style={small} onClick={() => activate("locations", l)}>Activate</CustomButton>}
@@ -164,12 +215,51 @@ export default function Organisation() {
                 {(form.type === "plant" || form.type === "location") && !form.id && <Field label="Code" value={form.code} onChange={(v) => set("code", v.toUpperCase())} />}
                 {(form.type === "plant" || form.type === "location") && <Field label="Name" value={form.name} onChange={(v) => set("name", v)} />}
                 {form.type === "plant" && <Field label="Address" value={form.address} onChange={(v) => set("address", v)} />}
-                {form.type === "location" && !form.id && (
+                {(form.type === "company" || (form.type === "plant" && form.id)) && (
                   <FormControl>
-                    <CustomFormLabel>Kind</CustomFormLabel>
-                    <CustomSelect value={form.kind} onChange={(e) => set("kind", e.target.value)}>
-                      {KINDS.map(([k, label]) => <option key={k} value={k}>{label}</option>)}
+                    <CustomFormLabel>Default Holiday List</CustomFormLabel>
+                    {/* The days its machines are not booked on (a machine may name its own; a plant without one: its company's) */}
+                    <CustomSelect aria-label="Default Holiday List" value={form.defaultHolidayListId || ""} onChange={(e) => set("defaultHolidayListId", e.target.value)}>
+                      <option value="">{form.type === "plant" ? "None (the company's)" : "None"}</option>
+                      {form.defaultHolidayListId && !holidayLists.some((l) => l._id === form.defaultHolidayListId) && <option value={form.defaultHolidayListId}>Its list (inactive)</option>}
+                      {holidayLists.map((l) => <option key={l._id} value={l._id}>{l.holidayListName}</option>)}
                     </CustomSelect>
+                  </FormControl>
+                )}
+                {form.type === "location" && !form.id && !form.parentId && (
+                  <FormControl>
+                    <CustomFormLabel>Warehouse Type</CustomFormLabel>
+                    <CustomSelect value={form.kind} onChange={(e) => set("kind", e.target.value)}>
+                      {kinds.filter((k) => k.addable).map((k) => <option key={k.value} value={k.value}>{k.label}</option>)}
+                    </CustomSelect>
+                  </FormControl>
+                )}
+                {form.type === "location" && (
+                  <FormControl>
+                    <CustomFormLabel>Parent Warehouse</CustomFormLabel>
+                    {/* The active groups of this plant and kind; a location can't go under itself or its own racks and bins */}
+                    <CustomSelect aria-label="Parent Warehouse" value={form.parentId || ""} onChange={(e) => {
+                      const parent = (form.plantLocations || []).find((l) => l._id === e.target.value);
+                      setForm((f) => ({ ...f, parentId: e.target.value, ...(parent && !f.id ? { kind: parent.kind } : {}) }));
+                    }}>
+                      <option value="">None (top level)</option>
+                      {(() => {
+                        const own = form.id ? branchOf(form.plantLocations || [], form.id) : new Set();
+                        return (form.plantLocations || [])
+                          // A saved location keeps its kind, so only groups of its kind; a new one takes its group's kind
+                          .filter((l) => l.isGroup && l.status === 1 && !own.has(l._id) && (!form.id || l.kind === form.kind))
+                          .sort((a, b) => String(a.path || a.name).localeCompare(String(b.path || b.name)))
+                          .map((l) => <option key={l._id} value={l._id}>{l.path || l.name}</option>);
+                      })()}
+                    </CustomSelect>
+                  </FormControl>
+                )}
+                {form.type === "location" && (
+                  <FormControl>
+                    <CustomFormLabel>Is Group</CustomFormLabel>
+                    <Checkbox size="sm" isChecked={!!form.isGroup} onChange={(e) => set("isGroup", e.target.checked)}>
+                      <Text fontSize="xs">Child warehouses (racks, bins) go under a group; stock is kept only in a ledger warehouse, never in a group</Text>
+                    </Checkbox>
                   </FormControl>
                 )}
                 {(form.type === "plantStatus" || form.type === "locationStatus") && <Field label="Reason" value={form.reason} onChange={(v) => set("reason", v)} />}

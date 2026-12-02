@@ -6,7 +6,8 @@ import { AuditSpec, diffDoc, FieldChange } from './diff';
 
 // impersonate: an administrator began acting as the user (users admin); event: something done on a document that is
 // not a change of its fields (an entry on a step, its reversal, an inward, a bill…); print: its PDF made
-export type ChangeAction = 'create' | 'update' | 'transition' | 'cancel' | 'delete' | 'impersonate' | 'event' | 'print';
+export const CHANGE_ACTIONS = ['create', 'update', 'transition', 'cancel', 'delete', 'impersonate', 'event', 'print'] as const;
+export type ChangeAction = (typeof CHANGE_ACTIONS)[number];
 
 /**
  * Facts an entry carries besides its changes: the lifecycle action and its label ("submit", "Submit"), the document

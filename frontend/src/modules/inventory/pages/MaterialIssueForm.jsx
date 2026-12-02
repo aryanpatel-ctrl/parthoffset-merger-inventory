@@ -149,13 +149,13 @@ const autoFromLabel = (lineplaces) => (lineplaces?.issueLocation?.name
   ? `${lineplaces.issueLocation.name} first (issue location)`
   : "Oldest lot first (any place)");
 
-/** One id per form submission (sent as clientRequestId): a double click / retry gets the issue already created */
-const newRequestId = () => (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
-  ? crypto.randomUUID()
-  : `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 12)}`);
-
 export default function MaterialIssueForm({ id: propId, isReadOnly, onClose }) {
-  const { options: enumOptions } = useInventoryEnums();
+  const { offered } = useInventoryEnums();
+  // Where a return goes: the one chosen, else the first offered (Master › Reasons may turn "stock" off)
+  const returnTargetOf = (v) => {
+    const list = offered("issueReturnTargets");
+    return list.some((o) => o.value === v) ? v : list[0]?.value || v;
+  };
 
   // Use centralized form state hook
   const {
@@ -564,26 +564,21 @@ export default function MaterialIssueForm({ id: propId, isReadOnly, onClose }) {
     }
   };
 
-  // Double submit guard: the id of this form's "create" (regenerated only after a create went through) and a
-  // synchronous lock (state updates are not seen by a second click in the same frame)
-  const requestIdRef = useRef(newRequestId());
+  // Double submit guard: a synchronous lock (state updates are not seen by a second click in the same frame); the
+  // buttons are disabled while it saves
   const busyRef = useRef(false);
-  const createIssue = async (data) => {
-    const res = await save(materialIssueService.create, { ...data, clientRequestId: requestIdRef.current });
-    requestIdRef.current = newRequestId();
-    return res;
-  };
 
   const { submitDraft } = useFormSubmit({
-    createFn: (data) => createIssue(data),
-    updateFn: (docId, data) => save(materialIssueService.update, docId, data),
+    createFn: (data) => save(materialIssueService.create, data),
+    // The copy it was opened on (__v): a save after someone else's is refused, never silently over theirs
+    updateFn: (docId, data) => save(materialIssueService.update, docId, { ...data, ...(issueData?.__v !== undefined ? { __v: issueData.__v } : {}) }),
     id,
     setSubmitting: setSaving,
     setErrors,
     validate: () => validateForm(),
     transformData,
     onSuccess: (res) => {
-      showSuccess("Issue saved as draft");
+      showSuccess("Saved as draft", `${issueData?.issueNumber || "The issue"} is saved: Issue it when the goods leave the store`);
       // The saved draft opens on its document page (issuing it is the next click there)
       const savedId = id || returnedDocId(res);
       navigate(savedId ? docUrlOf("issue", savedId) : "/admin/inventory/material-issue", { replace: !id });
@@ -610,7 +605,7 @@ export default function MaterialIssueForm({ id: propId, isReadOnly, onClose }) {
 
       // If new record, first create as draft
       if (!issueId) {
-        const createResponse = await createIssue(transformData(formData, "draft"));
+        const createResponse = await save(materialIssueService.create, transformData(formData, "draft"));
         if (!createResponse?.status) {
           throw new Error(createResponse?.message || "Failed to create issue");
         }
@@ -621,7 +616,7 @@ export default function MaterialIssueForm({ id: propId, isReadOnly, onClose }) {
         setSavedDraftId(issueId);
       } else {
         // Update existing draft first
-        const updateResponse = await save(materialIssueService.update, issueId, transformData(formData, "draft"));
+        const updateResponse = await save(materialIssueService.update, issueId, { ...transformData(formData, "draft"), ...(id && issueData?.__v !== undefined ? { __v: issueData.__v } : {}) });
         if (!updateResponse?.status) {
           throw new Error(updateResponse?.message || "Failed to update issue");
         }
@@ -660,7 +655,7 @@ export default function MaterialIssueForm({ id: propId, isReadOnly, onClose }) {
         setSaving(true);
         try {
           await save(materialIssueService.update, savedDraftId, transformData(formData, "draft"));
-          showSuccess("Issue saved as draft");
+          showSuccess("Saved as draft", "The issue is saved: Issue it when the goods leave the store");
           navigate(docUrlOf("issue", savedDraftId), { replace: true });
         } catch (error) {
           showError("Not saved", serverMessage(error, "Failed to save"));
@@ -691,7 +686,7 @@ export default function MaterialIssueForm({ id: propId, isReadOnly, onClose }) {
         returnDate: returnData.returnDate,
         returnReason: returnData.returnReason,
         // Rejected at the machine: the goods go to quarantine, not back to the usable lot (#45)
-        returnTo: returnData.returnTo || "stock",
+        returnTo: returnTargetOf(returnData.returnTo || "stock"),
         items: returnData.items.filter((item) => item.returnQuantity > 0),
       });
 
@@ -930,21 +925,21 @@ export default function MaterialIssueForm({ id: propId, isReadOnly, onClose }) {
               <FormControl>
                 <CustomFormLabel>Return To</CustomFormLabel>
                 <CustomSelect
-                  value={returnData.returnTo || "stock"}
+                  value={returnTargetOf(returnData.returnTo || "stock")}
                   onChange={(e) => setReturnData((prev) => ({ ...prev, returnTo: e.target.value }))}
                   style={{ height: "1.5rem", fontSize: "0.75rem" }}
                 >
-                  {enumOptions("issueReturnTargets").map((o) => (
+                  {offered("issueReturnTargets").map((o) => (
                     <option key={o.value} value={o.value}>{o.label}</option>
                   ))}
                 </CustomSelect>
               </FormControl>
-              <FormControl isRequired={returnData.returnTo === "quarantine"}>
+              <FormControl isRequired={returnTargetOf(returnData.returnTo || "stock") === "quarantine"}>
                 <CustomFormLabel>Return Reason</CustomFormLabel>
                 <CustomInput
                   value={returnData.returnReason}
                   onChange={(e) => setReturnData((prev) => ({ ...prev, returnReason: e.target.value }))}
-                  placeholder={returnData.returnTo === "quarantine" ? "Why the goods are rejected (required)" : "Reason for return"}
+                  placeholder={returnTargetOf(returnData.returnTo || "stock") === "quarantine" ? "Why the goods are rejected (required)" : "Reason for return"}
                   style={{ height: "1.5rem", fontSize: "0.75rem" }}
                 />
               </FormControl>

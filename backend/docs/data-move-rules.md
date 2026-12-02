@@ -16,6 +16,7 @@ The platform checks rights the current app did not have. When roles are copied, 
 | `department_pick`, `designation_pick` | every role | the department and designation pickers on the user, MR and issue forms list active names to anyone signed in today; the full lists still need `department_read` / `designation_read` (lead decision 2026-10-31, S5b) |
 | `pendingQty_update`, `productWiseProgress_read` | the roles the current app lets in by name: Admin and Super Admin | the current app checks the role name, not a right (2026-10-30, question 8) |
 | `settings_read` | every role that holds the current app's `inventorySettings_read` | reading a setting needs a right on the platform; the forms' GST, approval-rule and option lists stay open to anyone signed in, as today (2026-10-31, round 2 question 1; on the platform: GET /admin/form-settings, the fixed list in core/settings/form-settings.ts) |
+| `unit_read`, `unit_create`, `unit_update` | every role that holds `item_read`, `item_create`, `item_update` (each by its own) | Master › Units (and Unit Conversions) were a list in the code, under the item master; migration 0191 gave the roles there then the same rule |
 
 Every role gets the dispatch / shipping label rights (both screens and their routes check no right in the current app,
 their menu entries none either), the pick rights (`user_pick`, `item_pick`, `supplier_pick`, `department_pick`, `designation_pick` and the app shell's master `<master>_pick` rights); Admin and Super Admin (the current app's own check: the role's name,
@@ -118,6 +119,9 @@ move, and the list is shown to the owner before it is applied.
   master can change it). Codes: the master's own when valid and unique, else the type's pattern (PAP00001 …) in the order
   they were made; the counters continue after them. Units: the master's purchase units and every unit a document line
   used with its conversion factor (one factor per unit, else a stop); an HSN code that is not 4, 6 or 8 digits stops.
+  Paper Type (owner 2026-11-30): every moved paper item (master, named by text, or made for a Job Sheet) gets the one
+  active paper type whose name is its quality, case and spaces aside, written right after the paper types; none or
+  several: left blank and listed in the report, one line per quality.
 - **Reorder levels (items.reorder; owner 2026-11-02: the Reorder Levels page is the one place for an item's minimum).**
   Every ItemReorderRule, active and removed, for the move's company, on its item (its master, else the item made for
   its type and name: a rule by name makes it like a document line); a level or reorder quantity not above 0, a unit

@@ -12,7 +12,7 @@ export const Public = () => SetMetadata(IS_PUBLIC, true);
 const PERMISSION = 'permission';
 /**
  * The permission a route needs somewhere (for some company / plant). The service then checks it for the document's own
- * company and plant. The role named "Super Admin" holds them all, as in the current app. Several: any one of them is
+ * company and plant. The all-rights role (Super Admin) holds them all, as in the current app. Several: any one of them is
  * enough (the current app's reports accept any of their rights, e.g. artWork_read or pendingQty_read).
  */
 export const RequirePermission = (permission: string | string[]) => SetMetadata(PERMISSION, permission);

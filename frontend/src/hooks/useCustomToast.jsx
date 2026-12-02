@@ -3,8 +3,7 @@
  * dark grey error, orange warning, purple information; top right; the title in bold with the words under it; the
  * server's own message as the description):
  *
- *   showSuccess("Success", "Updated successfully")   // two lines, as the list's own messages
- *   showSuccess("GRN-2026-0004 saved")               // one line
+ *   showSuccess("GRN saved", "GRN-2026-0004 is saved as draft")   // always a title and a message (owner)
  *   showError("GRN not saved", "<the server's reason>")
  *
  * Every page's toast, the server-call toasts of `ApiCallContext` and the raw `toast({...})` calls of the pages that

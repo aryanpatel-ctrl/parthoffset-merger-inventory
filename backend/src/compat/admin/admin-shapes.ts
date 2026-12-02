@@ -1,5 +1,4 @@
 import { createHash } from 'node:crypto';
-import { SUPER_ADMIN_ROLE } from '../../core/authz/grants';
 import { RIGHTS } from '../../modules/users/domain/permission-catalogue';
 import { CompatError } from '../compat-http';
 import { allCurrentKeys, toCurrentKeys, toPlatformRights } from '../rights-map';
@@ -96,12 +95,12 @@ export const rightsAfterEdit = (before: string[], shown: string[], sent: string[
   return [...new Set([...kept, ...toPlatformRights(added)])].sort();
 };
 
-/** The keys a role shows: the Super Admin role every key (as the current app lists every permission for it) */
-export const roleKeys = (role: { name: string; permissions: string[] }): string[] => (role.name === SUPER_ADMIN_ROLE ? allCurrentKeys() : toCurrentKeys(role.permissions));
+/** The keys a role shows: the all-rights role (Super Admin) every key (as the current app lists every permission for it) */
+export const roleKeys = (role: { allRights: boolean; permissions: string[] }): string[] => (role.allRights ? allCurrentKeys() : toCurrentKeys(role.permissions));
 
 // ------------------------------------------------------------------ roles and users
 
-export interface PlatformRole { id: string; name: string; permissions: string[]; status: number; createdAt?: Date | string; updatedAt?: Date | string }
+export interface PlatformRole { id: string; name: string; permissions: string[]; allRights: boolean; status: number; createdAt?: Date | string; updatedAt?: Date | string }
 
 /** A role as the current app's Role document (roleId: its sequence number, none here) */
 export const oldRole = (r: PlatformRole) => ({
@@ -109,7 +108,7 @@ export const oldRole = (r: PlatformRole) => ({
   roleId: null,
   roleName: r.name,
   // The system's own all-rights role (owner 2026-11-21: the screens read this flag, never the role's name)
-  isSuperAdmin: r.name === SUPER_ADMIN_ROLE,
+  isSuperAdmin: r.allRights,
   permissions: roleKeys(r),
   status: r.status,
   createdAt: r.createdAt ?? null,
@@ -227,11 +226,15 @@ export const docTypeOfModule = (moduleName: unknown): string | undefined => {
 export const OLD_ACTIONS: Readonly<Record<string, string>> = { create: 'CREATE', update: 'UPDATE', transition: 'UPDATE', cancel: 'CANCEL', delete: 'DELETE', impersonate: 'UPDATE' };
 export const oldAction = (action: string): string => OLD_ACTIONS[action] ?? action.toUpperCase();
 
-/** The action the screen filters by (CREATE, UPDATE, CANCEL, DELETE, any case; "All Actions": none) as the platform's */
-export const platformAction = (action: unknown): string | undefined => {
+/**
+ * The action the screen filters by (CREATE, UPDATE, CANCEL, DELETE, EVENT, PRINT, any case; "All Actions": none) as the
+ * platform's actions the list shows under that word (UPDATE: updates, status changes and impersonations)
+ */
+export const platformAction = (action: unknown): string[] | undefined => {
   const text = typeof action === 'string' ? action.trim() : '';
   if (!text || /^all( actions)?$/i.test(text)) return undefined;
-  return text.toLowerCase();
+  const covered = Object.keys(OLD_ACTIONS).filter((a) => OLD_ACTIONS[a] === text.toUpperCase());
+  return covered.length ? covered : [text.toLowerCase()];
 };
 
 export interface ChangeView {

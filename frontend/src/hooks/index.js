@@ -2,11 +2,8 @@
  * Hooks Barrel Export
  * Central export for all custom hooks
  *
- * Usage: import { useAuth, usePermission, useDebounce } from '@hooks';
+ * Usage: import { usePermission, useDebounce } from '@hooks';
  */
-
-// Authentication hook
-export { useAuth } from './useAuth';
 
 // Permission checking hook
 export { usePermission } from './usePermission';

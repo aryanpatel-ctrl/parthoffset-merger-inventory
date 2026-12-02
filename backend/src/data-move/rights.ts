@@ -136,3 +136,76 @@ export const mapRights = (old: string[]): RoleRights => {
 export const SCREEN_RIGHTS_DISPATCH = ['dispatch_read', 'dispatch_create', 'dispatch_update', 'dispatch_delete', 'shippingLabel_read', 'shippingLabel_create', 'shippingLabel_update', 'shippingLabel_delete'];
 export const RIGHTS_BY_ROLE_NAME = ['pendingQty_update', 'productWiseProgress_read'];
 export const ADMIN_ROLE_NAMES = ['admin', 'super admin'];
+
+/**
+ * Master › Units' rights by the item master's (migration 0191's rule, for the roles moved after it): unit_read with
+ * item_read, unit_create with item_create, unit_update with item_update
+ */
+export const unitRightsOf = (rights: Iterable<string>): string[] => {
+  const held = new Set(rights);
+  return (['read', 'create', 'update'] as const).filter((a) => held.has(`item_${a}`)).map((a) => `unit_${a}`);
+};
+
+/**
+ * The item master's own masters' rights by the item master's (migrations 0207, 0209, 0210, 0212's rule, for the roles
+ * moved after them): itemAttribute_*, itemTaxTemplate_*, hsn_*, itemGroup_* (read, create, update) with item_read,
+ * item_create, item_update; priceList_* and itemPrice_* with the product or item master's
+ */
+export const itemMasterRightsOf = (rights: Iterable<string>): string[] => {
+  const held = new Set(rights);
+  const asItem = ['itemAttribute', 'itemTaxTemplate', 'hsn', 'itemGroup'].flatMap((m) => (['read', 'create', 'update'] as const).filter((a) => held.has(`item_${a}`)).map((a) => `${m}_${a}`));
+  // Price List and Item Price (0210): read with the product or item master's read; create and update with either's update
+  const prices = ['priceList', 'itemPrice'].flatMap((m) => [
+    ...(held.has('product_read') || held.has('item_read') ? [`${m}_read`] : []),
+    ...(held.has('product_update') || held.has('item_update') ? [`${m}_create`, `${m}_update`] : []),
+  ]);
+  return [...asItem, ...prices];
+};
+
+/**
+ * Payment Term's and Payment Terms Template's rights by the supplier master's (migration 0216's rule, for the roles moved
+ * after it): paymentTerm_* and paymentTermsTemplate_* (read, create, update) with supplier_read, supplier_create, supplier_update
+ */
+export const paymentTermRightsOf = (rights: Iterable<string>): string[] => {
+  const held = new Set(rights);
+  return ['paymentTerm', 'paymentTermsTemplate'].flatMap((m) => (['read', 'create', 'update'] as const).filter((a) => held.has(`supplier_${a}`)).map((a) => `${m}_${a}`));
+};
+
+/**
+ * Master › Machine Types' rights by the machine master's (migration 0215's rule, for the roles moved after it):
+ * machineType_read, _create, _update with machine_read, machine_create, machine_update
+ */
+export const machineTypeRightsOf = (rights: Iterable<string>): string[] => {
+  const held = new Set(rights);
+  return (['read', 'create', 'update'] as const).filter((a) => held.has(`machine_${a}`)).map((a) => `machineType_${a}`);
+};
+
+/**
+ * Master › Holiday List's rights (migration 0234's rule, for the roles moved after it): holidayList_read, _create,
+ * _update with machine_read, machine_create, machine_update; a planner (jobcardgenerate_update, who changed a plant's
+ * holidays on Machine Planning) reads and edits them
+ */
+export const holidayListRightsOf = (rights: Iterable<string>): string[] => {
+  const held = new Set(rights);
+  const out = new Set((['read', 'create', 'update'] as const).filter((a) => held.has(`machine_${a}`)).map((a) => `holidayList_${a}`));
+  if (held.has('jobcardgenerate_update')) { out.add('holidayList_read'); out.add('holidayList_update'); }
+  return [...out].sort();
+};
+
+/**
+ * Stock Settings', Stock Entry's and Stock Entry Type's rights (migrations 0229–0231's rule, for the roles moved after
+ * them): stock_backdate with any right that posts stock on a date it is given (BACKDATE_WITH: whoever could back-date); stockEntry_* with the stock
+ * adjustment's (manual increases and decreases became Stock Entries); stockEntryType_read with stock_read, its create
+ * and update with stock_update. stock_frozen_edit is given to no moved role (the current app froze nothing)
+ */
+/** The rights that post stock on a date they are given: their holders back-date today (0229 gives them stock_backdate) */
+export const BACKDATE_WITH = ['stock_post', 'stockAdjustment_post', 'grn_create', 'grn_qc', 'grn_post', 'purchaseReturn_update', 'dispatch_create', 'customerReturn_create', 'jobcardgenerate_update', 'fgQc_decide', 'fgStock_adjust'];
+export const stockRightsOf = (rights: Iterable<string>): string[] => {
+  const held = new Set(rights);
+  const out = new Set<string>();
+  if (BACKDATE_WITH.some((r) => held.has(r))) out.add('stock_backdate');
+  for (const a of ['read', 'create', 'update', 'approve', 'post', 'approve_own']) if (held.has(`stockAdjustment_${a}`)) out.add(`stockEntry_${a}`);
+  if (held.has('stock_read')) out.add('stockEntryType_read');
+  if (held.has('stock_update')) { out.add('stockEntryType_create'); out.add('stockEntryType_update'); }
+  return [...out].sort();
+};

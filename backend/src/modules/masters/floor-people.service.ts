@@ -1,6 +1,7 @@
 import { Injectable } from '@nestjs/common';
 import { likeText } from '../../common/like';
 import { and, asc, eq, ilike, inArray, ne, or, sql } from 'drizzle-orm';
+import { qualified } from '../../db/sql-helpers';
 import { paged, parsePaging } from '../../common/paging';
 import { sortOf } from '../../common/list-sort';
 import { AuditService } from '../../core/audit/audit.service';
@@ -9,10 +10,11 @@ import { assertCan, Principal } from '../../core/authz/authz';
 import { DomainError } from '../../core/domain-error';
 import { mainPlant } from '../../core/org/main-plant';
 import { Ctx } from '../../db/db.service';
-import { departments, floorPeople, floorPersonWorkCentres, machines, plants, users } from '../../db/schema';
+import { departments, floorPeople, floorPersonWorkCentres, machines, plants, reasons, users } from '../../db/schema';
 import { idOf, masterName, optionalText, statusOf, textOf } from '../../common/fields';
 import { handCode } from './domain/fields';
 import { MasterCodesService } from './master-codes.service';
+import { activeReasonsOf, reasonCodeSql, reasonLabelSql, reasonLinkOf, reasonsOf, seedStartingReasons } from './reason-views';
 
 export interface FloorPersonInput {
   code?: string;
@@ -29,14 +31,35 @@ export interface FloorPersonInput {
   reason?: string;
 }
 
-/** An employee's role on the floor (the operator runs the machine; planning offers operators first) */
-export const FLOOR_ROLES = { operator: 'Operator', assistant: 'Assistant operator', helper: 'Helper', supervisor: 'Supervisor' } as const;
-export type FloorRole = keyof typeof FLOOR_ROLES;
-const roleOf = (value: unknown): FloorRole => {
-  if (value === undefined || value === null || value === '') return 'operator';
-  const v = typeof value === 'string' ? value.trim().toLowerCase() : '';
-  if (!(v in FLOOR_ROLES)) throw new DomainError(`A role is one of: ${Object.values(FLOOR_ROLES).join(', ')}`, 422);
-  return v as FloorRole;
+/**
+ * An employee's roles on the floor (the operator runs the machine; planning offers operators first): Master › Reasons ›
+ * Employee role, lower-case codes (a company with none of its own: operator, assistant, helper, supervisor). `all`: the
+ * inactive ones too (an employee keeps the role they had)
+ */
+export const floorRolesOf = async (ctx: Ctx, opts: { all?: boolean } = {}) =>
+  (await (opts.all ? reasonsOf : activeReasonsOf)(ctx, 'floor_role')).map((r) => ({ value: r.code, label: r.label }));
+/** An employee's role as its link reads (0215: floor_people.role_id): its code (lower case) and its words */
+export const floorRoleCodeSql = reasonCodeSql(floorPeople.roleId);
+export const floorRoleLabelSql = reasonLabelSql(floorPeople.roleId);
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+/**
+ * The role given (its id, code or words: Master › Reasons › Employee role), an active one; none: operator (else the
+ * first active role); the one kept stays though made inactive since. Its row's id (the starting list brought in first
+ * for a company with none of its own)
+ */
+const roleOf = async (ctx: Ctx, value: unknown, kept?: string): Promise<string> => {
+  await seedStartingReasons(ctx, 'floor_role');
+  const roles = await floorRolesOf(ctx);
+  if (value === undefined || value === null || value === '') {
+    const first = roles.find((r) => r.value === 'operator') ?? roles[0];
+    if (!first) throw new DomainError('No employee role is active: add one in Master › Reasons › Employee role', 422);
+    return (await reasonLinkOf(ctx, 'floor_role', { text: first.value }, null) as { id: string }).id;
+  }
+  const v = typeof value === 'string' ? value.trim() : '';
+  if (UUID.test(v)) return (await reasonLinkOf(ctx, 'floor_role', { id: v }, kept ?? null) as { id: string }).id;
+  const hit = await reasonLinkOf(ctx, 'floor_role', { text: v }, kept ?? null).catch(() => null);
+  if (!hit) throw new DomainError(`A role is one of: ${roles.map((r) => r.label).join(', ')}`, 422);
+  return hit.id;
 };
 /** A mobile number: 10 digits (spaces, dashes and a leading +91 or 0 aside); none is allowed */
 export const mobileOf = (value: unknown): string | null => {
@@ -67,11 +90,12 @@ export class FloorPeopleService {
     return p;
   }
 
-  private async departmentOf(ctx: Ctx, given: unknown): Promise<string | null> {
+  /** An active department (the one the person already has stays when made inactive since, as a machine's does) */
+  private async departmentOf(ctx: Ctx, given: unknown, had?: string | null): Promise<string | null> {
     if (given === undefined || given === null || given === '') return null;
     const [d] = await ctx.tx.select({ id: departments.id, name: departments.name, status: departments.status }).from(departments).where(eq(departments.id, idOf(given, 'department'))).limit(1);
     if (!d) throw new DomainError('Department not found', 404);
-    if (d.status !== 1) throw new DomainError(`${d.name} is inactive`, 422);
+    if (d.status !== 1 && d.id !== had) throw new DomainError(`${d.name} is inactive`, 422);
     return d.id;
   }
 
@@ -85,8 +109,8 @@ export class FloorPeopleService {
     return u.id;
   }
 
-  /** The work centres given: each once, active, of the person's plant */
-  private async workCentresOf(ctx: Ctx, plantId: string, given: unknown): Promise<string[]> {
+  /** The work centres given: each once, active, of the person's plant (one the person already has may stay inactive) */
+  private async workCentresOf(ctx: Ctx, plantId: string, given: unknown, had: readonly string[] = []): Promise<string[]> {
     if (given === undefined || given === null) return [];
     if (!Array.isArray(given)) throw new DomainError('The work centres a person may run are a list', 422);
     const ids = [...new Set(given.map((v) => idOf(v, 'work centre')))];
@@ -96,7 +120,7 @@ export class FloorPeopleService {
       const m = found.find((x) => x.id === id);
       if (!m) throw new DomainError('Work centre not found', 404);
       if (m.plantId !== plantId) throw new DomainError(`${m.name} stands in another plant`, 422);
-      if (m.status !== 1) throw new DomainError(`${m.name} is inactive`, 422);
+      if (m.status !== 1 && !had.includes(id)) throw new DomainError(`${m.name} is inactive`, 422);
     }
     return ids.sort();
   }
@@ -124,7 +148,7 @@ export class FloorPeopleService {
     } else {
       code = await this.codes.next(ctx, 'floorPerson', (c) => this.taken(ctx, c));
     }
-    const [row] = await ctx.tx.insert(floorPeople).values({ tenantId: ctx.tenantId, plantId: plant.id, code, name, departmentId, userId, mobile: mobileOf(input.mobile), role: roleOf(input.role), createdBy: ctx.userId }).returning({ id: floorPeople.id });
+    const [row] = await ctx.tx.insert(floorPeople).values({ tenantId: ctx.tenantId, plantId: plant.id, code, name, departmentId, userId, mobile: mobileOf(input.mobile), roleId: await roleOf(ctx, input.role), createdBy: ctx.userId }).returning({ id: floorPeople.id });
     await this.saveWorkCentres(ctx, row.id, workCentreIds);
     await this.audit.record(ctx, { docType: 'FLOOR_PERSON', docId: row.id, action: 'create', changes: [{ field: 'code', from: null, to: code }, { field: 'name', from: null, to: name }] });
     return this.get(ctx, row.id);
@@ -138,13 +162,18 @@ export class FloorPeopleService {
     if (input.plantId !== undefined && input.plantId !== before.plantId) throw new DomainError('A person\'s plant stays: add them at the other plant', 422);
     const after = {
       name: input.name === undefined ? before.name : masterName(input.name, 'A person'),
-      departmentId: input.departmentId === undefined ? before.departmentId : await this.departmentOf(ctx, input.departmentId),
+      departmentId: input.departmentId === undefined ? before.departmentId : await this.departmentOf(ctx, input.departmentId, before.departmentId),
       userId: input.userId === undefined ? before.userId : await this.userOf(ctx, input.userId, id),
-      workCentreIds: input.workCentreIds === undefined ? before.workCentreIds : await this.workCentresOf(ctx, before.plantId, input.workCentreIds),
+      workCentreIds: input.workCentreIds === undefined ? before.workCentreIds : await this.workCentresOf(ctx, before.plantId, input.workCentreIds, before.workCentreIds),
       mobile: input.mobile === undefined ? before.mobile : mobileOf(input.mobile),
-      role: input.role === undefined ? before.role : roleOf(input.role),
+      roleId: input.role === undefined ? before.roleId : await roleOf(ctx, input.role, before.roleId),
     };
-    const changes = diff(before, { ...before, ...after }, ['name', 'departmentId', 'userId', 'workCentreIds', 'mobile', 'role']);
+    const changes = diff(before, { ...before, ...after }, ['name', 'departmentId', 'userId', 'workCentreIds', 'mobile']);
+    // The role in its words (the person keeps the link)
+    if (after.roleId !== before.roleId) {
+      const [r] = await ctx.tx.select({ label: reasons.label }).from(reasons).where(eq(reasons.id, after.roleId)).limit(1);
+      changes.push({ field: 'role', from: before.roleLabel, to: r?.label ?? null });
+    }
     if (!changes.length) return before;
     const { workCentreIds, ...head } = after;
     await ctx.tx.update(floorPeople).set({ ...head, updatedAt: new Date() }).where(eq(floorPeople.id, id));
@@ -167,7 +196,7 @@ export class FloorPeopleService {
     const [p] = await ctx.tx.select({
       id: floorPeople.id, plantId: floorPeople.plantId, companyId: plants.companyId, plantName: plants.name, code: floorPeople.code, name: floorPeople.name,
       departmentId: floorPeople.departmentId, departmentName: departments.name, userId: floorPeople.userId, userName: users.userName, status: floorPeople.status,
-      mobile: floorPeople.mobile, role: floorPeople.role,
+      mobile: floorPeople.mobile, role: floorRoleCodeSql, roleId: floorPeople.roleId, roleLabel: floorRoleLabelSql,
       createdAt: floorPeople.createdAt, updatedAt: floorPeople.updatedAt,
     }).from(floorPeople).innerJoin(plants, eq(plants.id, floorPeople.plantId)).leftJoin(departments, eq(departments.id, floorPeople.departmentId))
       .leftJoin(users, eq(users.id, floorPeople.userId)).where(eq(floorPeople.id, id)).limit(1);
@@ -188,16 +217,16 @@ export class FloorPeopleService {
       query.statuses?.length ? inArray(floorPeople.status, query.statuses) : query.status === 'all' ? undefined : eq(floorPeople.status, query.status === '0' ? 0 : 1),
       textOf(query.plantId) ? eq(floorPeople.plantId, idOf(query.plantId, 'plant')) : undefined,
       textOf(query.workCentreId)
-        ? sql`exists (select 1 from floor_person_work_centres w where w.person_id = ${floorPeople.id} and w.machine_id = ${idOf(query.workCentreId, 'work centre')})` : undefined,
+        ? sql`exists (select 1 from floor_person_work_centres w where w.person_id = ${qualified(floorPeople.id)} and w.machine_id = ${idOf(query.workCentreId, 'work centre')})` : undefined,
       q ? or(ilike(floorPeople.code, likeText(q)), ilike(floorPeople.name, likeText(q))) : undefined,
     );
     const rows = await ctx.tx.select({
       id: floorPeople.id, plantId: floorPeople.plantId, plantName: plants.name, code: floorPeople.code, name: floorPeople.name, departmentName: departments.name,
-      status: floorPeople.status, mobile: floorPeople.mobile, role: floorPeople.role,
-      workCentres: sql<string[]>`(select coalesce(array_agg(m.name order by m.name), '{}') from floor_person_work_centres w join machines m on m.id = w.machine_id where w.person_id = ${floorPeople.id})`,
+      status: floorPeople.status, mobile: floorPeople.mobile, role: floorRoleCodeSql, roleId: floorPeople.roleId, roleLabel: floorRoleLabelSql,
+      workCentres: sql<string[]>`(select coalesce(array_agg(m.name order by m.name), '{}') from floor_person_work_centres w join machines m on m.id = w.machine_id where w.person_id = ${qualified(floorPeople.id)})`,
     }).from(floorPeople).innerJoin(plants, eq(plants.id, floorPeople.plantId)).leftJoin(departments, eq(departments.id, floorPeople.departmentId))
       .where(where)
-      .orderBy(...sortOf(query.sort, { code: floorPeople.code, name: floorPeople.name, plantName: plants.name, departmentName: departments.name, status: floorPeople.status, role: floorPeople.role }, [asc(floorPeople.name), asc(floorPeople.id)]))
+      .orderBy(...sortOf(query.sort, { code: floorPeople.code, name: floorPeople.name, plantName: plants.name, departmentName: departments.name, status: floorPeople.status, role: floorRoleLabelSql }, [asc(floorPeople.name), asc(floorPeople.id)]))
       .limit(paging.limit).offset(paging.offset);
     const [{ total }] = await ctx.tx.select({ total: sql<number>`count(*)::int` }).from(floorPeople).where(where);
     return paged(rows, total, paging);

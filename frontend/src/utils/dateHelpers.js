@@ -2,6 +2,24 @@
  * Date Helper Utilities
  * Centralized functions for date formatting and manipulation
  */
+import { companyTimeZone } from "./companyTime";
+
+/**
+ * A moment's day and time in the company's time zone (not the browser's), as two-digit parts; a plain YYYY-MM-DD is
+ * a calendar date and is shown as it is. null when it is no date
+ */
+const zoneParts = (date) => {
+  if (typeof date === "string" && /^\d{4}-\d{2}-\d{2}$/.test(date)) {
+    const [year, month, day] = date.split("-");
+    return { year, month, day, hour: "00", minute: "00", second: "00" };
+  }
+  const d = date instanceof Date ? date : new Date(date);
+  if (isNaN(d.getTime())) return null;
+  const parts = new Intl.DateTimeFormat("en-GB", {
+    timeZone: companyTimeZone(), hourCycle: "h23", year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", second: "2-digit",
+  }).formatToParts(d);
+  return Object.fromEntries(parts.map((p) => [p.type, p.value]));
+};
 
 /**
  * Format date for HTML date input (YYYY-MM-DD)
@@ -47,14 +65,8 @@ export const formatDateForDisplay = (date) => {
   if (!date) return "";
 
   try {
-    const d = new Date(date);
-    if (isNaN(d.getTime())) return "";
-
-    const day = String(d.getDate()).padStart(2, "0");
-    const month = String(d.getMonth() + 1).padStart(2, "0");
-    const year = d.getFullYear();
-
-    return `${day}/${month}/${year}`;
+    const p = zoneParts(date);
+    return p ? `${p.day}/${p.month}/${p.year}` : "";
   } catch {
     return "";
   }
@@ -72,17 +84,8 @@ export const formatDateTimeForDisplay = (date) => {
   if (!date) return "";
 
   try {
-    const d = new Date(date);
-    if (isNaN(d.getTime())) return "";
-
-    const day = String(d.getDate()).padStart(2, "0");
-    const month = String(d.getMonth() + 1).padStart(2, "0");
-    const year = d.getFullYear();
-
-    const hours = String(d.getHours()).padStart(2, "0");
-    const minutes = String(d.getMinutes()).padStart(2, "0");
-
-    return `${day}/${month}/${year} ${hours}:${minutes}`;
+    const p = zoneParts(date);
+    return p ? `${p.day}/${p.month}/${p.year} ${p.hour}:${p.minute}` : "";
   } catch {
     return "";
   }
@@ -100,18 +103,8 @@ export const formatDateTimeWithSecondsForDisplay = (date) => {
   if (!date) return "";
 
   try {
-    const d = new Date(date);
-    if (isNaN(d.getTime())) return "";
-
-    const day = String(d.getDate()).padStart(2, "0");
-    const month = String(d.getMonth() + 1).padStart(2, "0");
-    const year = d.getFullYear();
-
-    const hours = String(d.getHours()).padStart(2, "0");
-    const minutes = String(d.getMinutes()).padStart(2, "0");
-    const seconds = String(d.getSeconds()).padStart(2, "0");
-
-    return `${day}/${month}/${year}, ${hours}:${minutes}:${seconds}`;
+    const p = zoneParts(date);
+    return p ? `${p.day}/${p.month}/${p.year}, ${p.hour}:${p.minute}:${p.second}` : "";
   } catch {
     return "";
   }

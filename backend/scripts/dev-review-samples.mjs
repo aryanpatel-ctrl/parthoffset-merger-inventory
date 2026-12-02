@@ -1,7 +1,7 @@
 /**
  * Sample MRs on the local dev database (parthoffset_dev) to look at the Review page (owner 2026-11-16: "put some content on
  * the local website"): real paper, ink, film and plates from the masters, at three stages (waiting for review, approved and
- * waiting to be sent for RFQ, one item held), with a comment. Runs as claude.test through the screens' API on its own port
+ * waiting to be sent for RFQ, one item held), with a comment. Runs as aryan.patel through the screens' API on its own port
  */
 import { createRequire } from 'node:module';
 import { randomBytes } from 'node:crypto';
@@ -26,7 +26,7 @@ const { eq } = P('node_modules/drizzle-orm/index.js');
 const { legacyId } = P('dist/compat/compat-ids.js');
 const { Pool } = P('node_modules/pg/lib/index.js');
 const owner = new Pool({ connectionString: 'postgres://localhost:5432/parthoffset_dev' });
-const [{ tenant_id: tenantId, id: userId }] = (await owner.query(`select tenant_id, id from users where user_name = 'claude.test'`)).rows;
+const [{ tenant_id: tenantId, id: userId }] = (await owner.query(`select tenant_id, id from users where user_name = 'aryan.patel'`)).rows;
 const token = await svc.db.forTenant(tenantId, async (tx) => {
   const [u] = await tx.select({ id: schema.users.id, tokenVersion: schema.users.tokenVersion }).from(schema.users).where(eq(schema.users.id, userId)).limit(1);
   return (await svc.auth.openSession(tx, tenantId, u)).accessToken;

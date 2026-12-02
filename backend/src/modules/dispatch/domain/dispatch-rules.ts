@@ -14,7 +14,8 @@ import { optionalText } from '../../../common/fields';
  *    takes nothing until it is reopened for dispatch (the dispatch service)
  *  - the line keeps the figures it was checked on (ordered, produced, dispatched before, balance, status), as the
  *    current app saves them
- *  - the challan number is required and saved once per company (whatever its letter case) while not cancelled
+ *  - the challan number is typed, or (none typed, or typing switched off: dispatch.challan_number_typed) the next of
+ *    the DCH series when the dispatch goes; saved once per company (whatever its letter case) while not cancelled
  */
 
 /** The current app's line statuses */
@@ -49,7 +50,7 @@ export interface LineFigures {
  * (Extra)) unless the plant caps it (`overPct`: ERPNext's over delivery allowance, at most that % above what was ordered;
  * none: no cap but what was produced). Returns the figures the line keeps (point in time)
  */
-export const checkLine = (label: string, quantity: number, f: LineFigures, overPct: number | null = null) => {
+export const checkLine = (label: string, quantity: number, f: LineFigures, overPct: number | null = null, mayExceed = false) => {
   if (f.produced <= 0) throw new DomainError(`${label}: nothing is produced for it yet`, 409);
   if (f.dispatched >= f.ordered && f.dispatched >= f.produced) {
     throw new DomainError(`${label} is fully dispatched (${f.dispatched} of ${f.ordered}) and nothing more is produced for it (${f.produced} produced): more goes once its Job Cards make more`, 409);
@@ -61,9 +62,23 @@ export const checkLine = (label: string, quantity: number, f: LineFigures, overP
   const shipped = f.dispatched + quantity;
   if (overPct !== null && overPct !== undefined) {
     const cap = Math.floor(f.ordered * (1 + overPct / 100));
-    if (shipped > cap) throw new DomainError(`${label}: at most ${Math.max(0, cap - f.dispatched)} more can go: ${f.ordered} ordered, ${f.dispatched} dispatched, and the plant lets ${overPct}% more than ordered go`, 422);
+    // Beyond the allowance only for whoever holds overDeliveryReceipt_allow, with a reason (the caller asks for it)
+    // ERPNext's words (status_updater: over delivery allowance), ours after them
+    if (shipped > cap && !mayExceed) throw new DomainError(`This document is over limit by ${shipped - cap} for ${label}. ${label}: at most ${Math.max(0, cap - f.dispatched)} more can go: ${f.ordered} ordered, ${f.dispatched} dispatched, and ${overPct}% more than ordered is allowed (more needs the right overDeliveryReceipt_allow and a reason)`, 422);
   }
   return { ordered: f.ordered, produced: f.produced, alreadyDispatched: f.dispatched, balance: balanceOf(f.ordered, shipped), lineStatus: lineStatusOf(f.ordered, shipped) };
+};
+
+/** Does a line go beyond its over-delivery allowance (none: no cap but what was produced)? */
+export const beyondAllowance = (quantity: number, f: { ordered: number; dispatched: number }, overPct: number | null): boolean =>
+  overPct !== null && overPct !== undefined && f.dispatched + quantity > Math.floor(f.ordered * (1 + overPct / 100));
+
+/** A typed challan number, or none (the DCH series gives it when it is dispatched): up to 50 characters */
+export const optionalChallanNoOf = (value: unknown): string | null => {
+  const text = typeof value === 'string' ? value.trim() : typeof value === 'number' ? String(value) : '';
+  if (!text) return null;
+  if (text.length > 50) throw new DomainError('The challan number is at most 50 characters', 422);
+  return text;
 };
 
 /** One position of an order (the order itself, or each of its batches): ordered and dispatched */

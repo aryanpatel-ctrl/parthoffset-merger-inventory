@@ -5,7 +5,8 @@
  * - A parameter is numeric (readings 1–10, each within its min and max where they are set) or a text (its value as the
  *   expected one, case and spaces aside). A numeric parameter with no reading fails; a text one with no expected value
  *   is judged by hand.
- * - A row judged by hand (manual) keeps the result given: pass, fail or not applicable.
+ * - A row judged by hand (manual: its parameter is a text with no expected value) keeps the result given: pass, fail
+ *   or not applicable. A request's own "manual" never makes a number or an expected text judged by hand.
  * - The check fails when any row fails.
  */
 import type { QcParameter, QcReading, QcResult } from '../../../db/schema';
@@ -54,7 +55,8 @@ export const judgeAll = (params: QcParameter[], given: Partial<QcReading>[]): { 
     const readings = Array.isArray(g.readings) ? g.readings.map((x) => (x === null || x === undefined || (x as unknown) === '' ? null : Number(x))) : [];
     if (readings.length > MAX_READINGS) return { rows, error: `${p.parameter}: at most ${MAX_READINGS} readings` };
     if (readings.some((x) => x !== null && !Number.isFinite(x))) return { rows, error: `${p.parameter}: a reading is a number` };
-    const manual = !!g.manual || (!p.numeric && !p.expected);
+    // Judged by hand only when the check list says so (a text with no expected value), never because the request says manual
+    const manual = !p.numeric && !p.expected;
     const asked = ['pass', 'fail', 'na'].includes(String(g.result)) ? (g.result as QcResult) : null;
     if (manual && !asked) return { rows, error: `${p.parameter}: pass, fail or not applicable` };
     const row = { ...p, readings: p.numeric ? readings : null, value: p.numeric ? null : String(g.value ?? '').trim().slice(0, 200) || null, manual, note: g.note?.trim()?.slice(0, 300) || null };

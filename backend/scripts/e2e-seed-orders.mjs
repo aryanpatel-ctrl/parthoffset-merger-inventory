@@ -126,14 +126,14 @@ export const orderSeeds = ({ requirePlatform, app, asAdmin, legacyId }) => {
     'POST /seed-other-paper': async ({ itemId, quantity = 600 } = {}) => asAdmin(async (ctx) => {
       const { sql } = requirePlatform('drizzle-orm');
       const [{ id }] = (await ctx.tx.execute(sql`select id from items where replace(id::text, '-', '') like ${`${itemId}%`}`)).rows;
-      const [item] = (await ctx.tx.execute(sql`select attributes from items where id = ${id}`)).rows;
-      let typeId = item.attributes?.paperTypeId;
+      const [item] = (await ctx.tx.execute(sql`select attributes, paper_type_id from items where id = ${id}`)).rows;
+      let typeId = item.paper_type_id;
       if (!typeId) {
         typeId = (await ctx.tx.execute(sql`select id from paper_types order by created_at limit 1`)).rows[0].id;
-        await ctx.tx.execute(sql`update items set attributes = attributes || jsonb_build_object('paperTypeId', ${String(typeId)}::text) where id = ${id}`);
+        await ctx.tx.execute(sql`update items set paper_type_id = ${String(typeId)}::uuid where id = ${id}`);
       }
       const a = item.attributes || {};
-      const other = await svc.items.create(ctx, { itemType: 'paper', attributes: { quality: a.quality || 'Art Card', gsm: a.gsm || 300, mill: 'E2E Mill', widthIn: (Number(a.widthIn) || 23) + 2, lengthIn: (Number(a.lengthIn) || 36) + 2, paperTypeId: String(typeId) } });
+      const other = await svc.items.create(ctx, { itemType: 'paper', attributes: { quality: a.quality || 'Art Card', gsm: a.gsm || 300, mill: 'E2E Mill', widthIn: (Number(a.widthIn) || 23) + 2, lengthIn: (Number(a.lengthIn) || 36) + 2 }, paperTypeId: String(typeId) });
       const [{ id: plantId }] = (await ctx.tx.execute(sql`select id from plants order by code limit 1`)).rows;
       const [{ id: storageLocationId }] = (await ctx.tx.execute(sql`select id from storage_locations where plant_id = ${plantId} and kind = 'store' order by code limit 1`)).rows;
       await svc.ledger.post(ctx, { lines: [{ movementType: 'opening', itemId: other.id, storageLocationId, quantity, rate: 1 }] });

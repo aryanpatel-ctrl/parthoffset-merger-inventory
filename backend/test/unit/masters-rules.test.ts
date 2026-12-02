@@ -5,7 +5,7 @@ import { describe, expect, test } from 'vitest';
 import { gstinCheckChar, normaliseGstin, normalisePan, panOf, stateCodeOf } from '../../src/core/tax/gstin';
 import { defaultPurchaseUoms, ITEM_TYPES, paperName, paperSheetsPerKg, parseAttributes } from '../../src/modules/masters/domain/item-types';
 import { zId } from '../../src/common/fields';
-import { unitOf } from '../../src/modules/masters/domain/units';
+import { STARTING_BOOK } from '../../src/modules/masters/domain/units';
 
 describe('GSTIN and PAN', () => {
   test('a published example GSTIN passes; its state and PAN are read from it', () => {
@@ -23,8 +23,8 @@ describe('GSTIN and PAN', () => {
 
 describe('units', () => {
   test('the current app\'s spelling, matched without regard to case', () => {
-    expect([unitOf('sheets'), unitOf('KG'), unitOf('Ream')]).toEqual(['Sheets', 'Kg', 'Ream']);
-    expect(() => unitOf('bags')).toThrow('Unknown unit "bags"');
+    expect([STARTING_BOOK.of('sheets'), STARTING_BOOK.of('KG'), STARTING_BOOK.of('Ream')]).toEqual(['Sheets', 'Kg', 'Ream']);
+    expect(() => STARTING_BOOK.of('bags')).toThrow('Unknown unit "bags"');
   });
 });
 

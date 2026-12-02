@@ -5,12 +5,14 @@ import { filterDateOf, idsOf } from '../../common/list-filters';
 import { Paging, parsePaging } from '../../common/paging';
 import { SettingsService } from '../../core/settings/settings.service';
 import { DomainError } from '../../core/domain-error';
+import { locationSubtreeSql } from '../../core/org/location-tree';
 import { Ctx } from '../../db/db.service';
 import { ITEM_TYPES, stockSectionOf } from '../masters/domain/item-types';
 import { STOCK_TYPES, stockTypeOf } from '../stock/domain/movement-types';
 import { roundTo } from '../../common/numbers';
 import { localToday, DEFAULT_TIME_ZONE } from '../../common/local-dates';
 import { USABLE_KINDS } from '../stock/reservation.service';
+import { IssueCheckService } from '../stock/issue-check.service';
 import { AGING_LIMITS, AgingBucket, agingBucketsOf, agingLimitsOf, isBucket, ledgerDifferenceOf } from './domain/stock-report-rules';
 import { inScope, DataScope } from '../../core/authz/data-scope';
 
@@ -26,6 +28,8 @@ export type StockReportQuery = {
   groupBy?: string; page?: string; limit?: string;
   /** store or floor: the stock of that inventory only */
   section?: string;
+  /** true / 1: free stock only, as the live Stock Balance shows it (no job's, supplier's or order's stock, none in quality inspection) */
+  freeOnly?: string;
 };
 
 const GROUP_BY = ['itemType', 'location', 'item', 'lot'] as const;
@@ -42,7 +46,7 @@ const lotKey = (r: Record<string, unknown>) => `${String(r.storage_location_id)}
  */
 @Injectable()
 export class StockReportsService {
-  constructor(private readonly settings: SettingsService) {}
+  constructor(private readonly settings: SettingsService, private readonly issueCheck: IssueCheckService) {}
 
   /** The aging buckets' limits (setting reports.stock_aging_limits, the tenant's) */
   async agingLimits(ctx: Ctx): Promise<number[]> {
@@ -69,10 +73,13 @@ export class StockReportsService {
     if (itemType && !Object.keys(ITEM_TYPES).includes(itemType)) throw new DomainError(`Item type is one of: ${Object.keys(ITEM_TYPES).join(', ')}`, 422);
     const stockType = query.stockType ? stockTypeOf(query.stockType) : null;
     const section = query.section ? stockSectionOf(query.section) : null;
+    const freeOnly = query.freeOnly === '1' || query.freeOnly === 'true';
     return [
+      freeOnly ? sql`${a}.special_stock = '' and ${a}.stock_type <> 'quality'` : undefined,
       inScope(scope, sql`${a}.company_id`, sql`${a}.plant_id`),
       itemIds.length ? sql`${a}.item_id in ${itemIds}` : undefined,
-      locationIds.length ? sql`${a}.storage_location_id in ${locationIds}` : undefined,
+      // A group of racks and bins rolls up: every bin under it
+      locationIds.length ? sql`${a}.storage_location_id in ${locationSubtreeSql(locationIds)}` : undefined,
       plantIds.length ? sql`${a}.plant_id in ${plantIds}` : undefined,
       itemType ? sql`${a}.item_id in (select i.id from items i where i.item_type = ${itemType})` : undefined,
       stockType ? sql`${a}.stock_type = ${stockType}` : undefined,
@@ -294,7 +301,7 @@ export class StockReportsService {
    */
   async ledgerCheck(ctx: Ctx, scope: DataScope) {
     const bScope = inScope(scope, sql`company_id`, sql`plant_id`);
-    const res = await ctx.tx.execute<{ storage_location_id: string; item_id: string; batch: string; stock_type: string; balance_qty: string | null; ledger_qty: string; balance_value: string | null; ledger_value: string; item_name: string; location_name: string }>(sql`
+    const res = await ctx.tx.execute<{ storage_location_id: string; item_id: string; batch: string; stock_type: string; balance_qty: string | null; ledger_qty: string; balance_value: string | null; ledger_value: string; item_name: string; unit: string; location_name: string }>(sql`
       with b as (select storage_location_id, item_id, batch, stock_type, special_stock, special_ref, quantity, value from stock_balances ${bScope ? sql`where ${bScope}` : sql``}),
       m as (
         select storage_location_id, item_id, batch, stock_type, special_stock, special_ref, sum(quantity) as quantity, sum(value) as value
@@ -309,14 +316,16 @@ export class StockReportsService {
           and m.special_stock = b.special_stock and m.special_ref = b.special_ref
         where coalesce(b.quantity, 0) <> coalesce(m.quantity, 0) or abs(coalesce(b.value, 0) - coalesce(m.value, 0)) > 0.0001
       )
-      select d.*, i.name as item_name, sl.name as location_name from diff d join items i on i.id = d.item_id join storage_locations sl on sl.id = d.storage_location_id
+      select d.*, i.name as item_name, i.stock_uom as unit, sl.name as location_name from diff d join items i on i.id = d.item_id join storage_locations sl on sl.id = d.storage_location_id
       order by i.name, sl.name, d.batch`);
     const [{ count }] = (await ctx.tx.execute<{ count: number }>(sql`select count(*)::int as count from stock_balances ${bScope ? sql`where ${bScope}` : sql``}`)).rows;
     const mismatches = res.rows.map((r) => ({
-      stockId: lotKey(r), storageLocationId: r.storage_location_id, locationName: r.location_name, itemId: r.item_id, itemName: r.item_name, batch: r.batch, stockType: r.stock_type,
+      stockId: lotKey(r), storageLocationId: r.storage_location_id, locationName: r.location_name, itemId: r.item_id, itemName: r.item_name, unit: r.unit, batch: r.batch, stockType: r.stock_type,
       balanceQty: r.balance_qty === null ? null : num(r.balance_qty), ledgerQty: num(r.ledger_qty), balanceValue: r.balance_value === null ? null : num(r.balance_value), ledgerValue: num(r.ledger_value),
       ...ledgerDifferenceOf({ balanceQty: r.balance_qty === null ? null : num(r.balance_qty), ledgerQty: num(r.ledger_qty), balanceValue: r.balance_value === null ? null : num(r.balance_value), ledgerValue: num(r.ledger_value) }),
     }));
-    return { stockRows: count, mismatches, checkedAt: new Date() };
+    // And each MR line's issued figure against what the ledger issued on it (its source line; ERPNext comparison 2026-12-01)
+    const issueMismatches = await this.issueCheck.mrIssueDifferences(ctx, inScope(scope, sql`r.company_id`, sql`r.plant_id`));
+    return { stockRows: count, mismatches, issueMismatches, checkedAt: new Date() };
   }
 }

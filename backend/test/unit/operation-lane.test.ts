@@ -57,9 +57,9 @@ describe('the in-process check between steps (owner 2026-11-21; ERPNext: Quality
     expect(laneStateOf(step({ status: 'completed', check: 'pending' }), 'in_process').state).toBe('qc');
     expect(laneStateOf(step({ status: 'work_in_progress', check: 'rejected' }), 'in_process').state).toBe('qc_rejected');
     expect(laneStateOf(step({ status: 'work_in_progress', timerRunning: true, check: 'pending' }), 'in_process').state).toBe('running');
-    expect(laneStateOf(step({ available: 0, sourceCheck: 'pending', sourceHeld: true }), 'in_process')).toEqual({ state: 'waiting', reason: 'Waits for the quality check of Printing' });
-    expect(laneStateOf(step({ available: 0, sourceCheck: 'rejected', sourceHeld: true }), 'in_process')).toEqual({ state: 'waiting', reason: 'Printing\'s quality check was rejected' });
-    expect(laneStateOf(step({ sourceCheck: 'pending', sourceHeld: false }), 'in_process')).toEqual({ state: 'ready', reason: 'Warning: Printing is not quality checked yet' });
-    expect(laneSummaryOf([{ label: 'Printing', state: 'qc', reason: null }, { label: 'Die-cut', state: 'waiting', reason: 'Waits for the quality check of Printing' }]).nowAt).toBe('Printing: waiting for QC');
+    expect(laneStateOf(step({ available: 0, sourceCheck: 'pending', sourceHeld: true }), 'in_process')).toEqual({ state: 'waiting', reason: 'Quality Inspection of Printing is not submitted' });
+    expect(laneStateOf(step({ available: 0, sourceCheck: 'rejected', sourceHeld: true }), 'in_process')).toEqual({ state: 'waiting', reason: 'Quality Inspection of Printing is rejected' });
+    expect(laneStateOf(step({ sourceCheck: 'pending', sourceHeld: false }), 'in_process')).toEqual({ state: 'ready', reason: 'Warning: Quality Inspection of Printing is not submitted' });
+    expect(laneSummaryOf([{ label: 'Printing', state: 'qc', reason: null }, { label: 'Die-cut', state: 'waiting', reason: 'Quality Inspection of Printing is not submitted' }]).nowAt).toBe('Printing: waiting for QC');
   });
 });

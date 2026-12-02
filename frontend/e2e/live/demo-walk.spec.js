@@ -1,6 +1,6 @@
 /**
  * The client demo's pages, opened one by one on the running dev app, READ ONLY (owner 2026-11-18): every page of the
- * MIX JOB 261030-F's path (orders → SOBs → ArtWorks → Job Sheet → Gang Job → Job Card → MR → Review → RFQ → quotation
+ * MIX JOB 261030-F's path (orders → SOBs → ArtWorks → Job Sheet → Job Card → MR → Review → RFQ → quotation
  * review → PO → GRN → QC → Work Order) and the lists, each checked for a page crash, a failed call (4xx/5xx) and a red
  * message, and kept as a screenshot. No action button is pressed; on the demo Work Order "Send for material issue" is
  * only seen. The pages come from DEMO_PAGES (a JSON file of { name, url, demoWo? }).

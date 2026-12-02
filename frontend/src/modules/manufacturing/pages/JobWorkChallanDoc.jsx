@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { Link as RouterLink, useNavigate, useParams } from "react-router-dom";
 import { Helmet } from "react-helmet";
-import { Box, Link, Text } from "@chakra-ui/react";
+import { Box, Flex, Link, Text } from "@chakra-ui/react";
 import apiClient from "../../../api/client";
 import { usePermission } from "../../../hooks/usePermission";
 import { ReasonDialog } from "../../../shared/doc";
@@ -10,7 +10,7 @@ import DocNotFound from "../../../shared/doc/DocNotFound";
 import { useDocAction, useFlowDoc } from "../../../shared/doc/useFlowDoc";
 import { openPdf } from "../../../shared/doc/openPdf";
 import { formatDate, formatMoney, formatNumber } from "../../../shared/doc/format.js";
-import { ErpCard, ErpFields, ErpGrid, ErpHeadline, ErpPageHead, ErpSection, IndicatorPill } from "../../../shared/erp";
+import { ErpCard, ErpFields, ErpGrid, ErpHeadline, ErpPageHead, ErpSection, ErpSidebar, IndicatorPill } from "../../../shared/erp";
 import { useDocTrail } from "../../order/components/DocTrail";
 import { DraftDialog, InwardDialog, QcDialog } from "../components/JobWorkDialogs";
 import DocTimeline from "../../../shared/doc/DocTimeline";
@@ -75,14 +75,21 @@ export default function JobWorkChallanDoc() {
   const opcId = ch.opcId?._id ?? ch.opcId;
   const jobId = ch.cardId?._id ?? ch.cardId;
 
-  // Its one next step on top: Submit a draft; QC what came back; Record inward while goods are out
+  // Owner 2026-12-02 (ERPNext's subcontracting): a challan of a Subcontracting Order comes back on a Subcontracting Receipt
+  const orderId = ch.subcontractingOrderId?._id ?? ch.subcontractingOrderId;
+  const receive = async () => {
+    const made = await act(() => apiClient.post(`/subcontracting-order/${orderId}/receipt`, {}), { title: "Subcontracting Receipt", message: "A draft receipt is made: enter what came back and its QC, then Submit" }, "Not made");
+    if (made?.data) navigate(`/admin/manufacturing/subcontracting-receipt/edit/${made.data._id}`);
+  };
+  // Its one next step on top: Submit a draft; QC what came back; a receipt (or, made before the orders, an inward) while goods are out
   const primary = !mayChange ? undefined
     : draft ? { label: `Submit: send to ${ch.supplierName}`, onClick: submit, isLoading: busy }
       : waitingQc.length ? { label: `QC inward ${waitingQc[0].inwardNo}`, onClick: () => setChecking(waitingQc[0]), isLoading: busy }
-        : out ? { label: "Record inward", onClick: () => setReceiving(true), isLoading: busy } : undefined;
+        : out && orderId ? { label: "Create Subcontracting Receipt", onClick: receive, isLoading: busy }
+          : out ? { label: "Record inward", onClick: () => setReceiving(true), isLoading: busy } : undefined;
   const statusMenu = mayChange ? [
     { label: "Change draft…", hidden: !draft, onClick: () => setChanging(true) },
-    { label: "Record inward…", hidden: !out || !waitingQc.length, onClick: () => setReceiving(true) },
+    { label: "Record inward…", hidden: !out || !waitingQc.length || !!orderId, onClick: () => setReceiving(true) },
     // An inward entered wrong (the step's latest entry is the one reversed)
     ...inwards.map((w) => ({ label: `Cancel inward ${w.inwardNo}…`, danger: true, onClick: () => setCancelling(w.inwardNo) })),
     { label: draft ? "Cancel draft…" : "Cancel challan…", danger: true, hidden: !["sent", "draft"].includes(status), onClick: () => setCancelling("challan") },
@@ -150,7 +157,8 @@ export default function JobWorkChallanDoc() {
         ]}
         menus={editing ? [{ label: "Status", items: statusMenu }] : []}
         busy={busy} />
-      <Box px={{ base: 3, md: 5 }} py={4} maxW="1200px">
+      <Flex px={{ base: 3, md: 5 }} py={4} gap={5} direction={{ base: "column", lg: "row" }} align="flex-start">
+      <Box flex="1" minW={0} maxW="1200px">
         <ErpCard mb={4} p={{ base: 3, md: 5 }} testId="jwc-dashboard">
           <DocSteps steps={steps} current={current} info={stepInfo} testId="jwc-steps" stopped={cancelled} />
           <Box mt={4}><ErpHeadline color={headline.color} testId="jwc-headline">{headline.text}</ErpHeadline></Box>
@@ -168,6 +176,7 @@ export default function JobWorkChallanDoc() {
                 { label: "Rework of", value: ch.parentId ? linkTo(`/admin/manufacturing/job-work/${ch.parentId?._id ?? ch.parentId}`, ch.parentNumber) : null },
               ],
               [
+                { label: "Subcontracting Order", value: orderId ? linkTo(`/admin/manufacturing/subcontracting-order/${orderId}`, ch.subcontractingOrderNumber) : null },
                 { label: "Operation Card", value: opcId ? linkTo(`/admin/manufacturing/operation-cards/${opcId}`, `${ch.opcNumber} · ${ch.operation}`) : null },
                 { label: "Work Order", value: jobId ? linkTo(`/admin/manufacturing/jobs/${jobId}`, ch.jobNumber) : null },
                 { label: "Taxable value sent", value: <span data-testid="jwc-value">{formatMoney(ch.value)}</span> },
@@ -208,6 +217,15 @@ export default function JobWorkChallanDoc() {
         </ErpCard>
         <ErpCard mt={4}><DocTimeline docId={id} testId="jwc-activity" /></ErpCard>
       </Box>
+        {/* What it is linked to, on the right (the ERPNext look): its card, its work order, the challan it reworks, its rework challans */}
+        <ErpSidebar side="right" testId="jwc-connections" groups={[
+          { label: "Subcontracting Order", items: orderId ? [{ key: orderId, label: ch.subcontractingOrderNumber, to: `/admin/manufacturing/subcontracting-order/${orderId}` }] : [] },
+          { label: "Operation Card", items: opcId ? [{ key: opcId, label: ch.opcNumber, sub: ch.operation, to: `/admin/manufacturing/operation-cards/${opcId}` }] : [] },
+          { label: "Work Order", items: jobId ? [{ key: jobId, label: ch.jobNumber, to: `/admin/manufacturing/jobs/${jobId}` }] : [] },
+          { label: "Rework of", items: ch.parentId ? [{ key: "parent", label: ch.parentNumber, to: `/admin/manufacturing/job-work/${ch.parentId?._id ?? ch.parentId}` }] : [] },
+          { label: "Rework challans", items: (ch.inwards ?? []).filter((w) => w.rework).map((w) => ({ key: w.rework.id?._id ?? w.rework.id, label: w.rework.number, sub: String(w.rework.status ?? "").replace(/_/g, " "), to: `/admin/manufacturing/job-work/${w.rework.id?._id ?? w.rework.id}` })) },
+        ]} />
+      </Flex>
       <InwardDialog isOpen={receiving} onClose={() => setReceiving(false)} challan={ch} onSave={inward} busy={busy} />
       <DraftDialog isOpen={changing} onClose={() => setChanging(false)} challan={ch} onSave={saveDraft} busy={busy} />
       <QcDialog isOpen={!!checking} onClose={() => setChecking(null)} challan={ch} inward={checking} onSave={saveQc} busy={busy} />

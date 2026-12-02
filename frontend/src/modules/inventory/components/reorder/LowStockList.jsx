@@ -23,8 +23,9 @@ import CustomSelect from "../../../../shared/components/forms/CustomSelect";
 import { formatNumber } from "../../../../shared/doc";
 import { companyTimeZone } from "../../../../utils/companyTime";
 import { useFormDefaults } from "../../../../hooks/useFormDefaults";
+// The rows of a list answer: the one reader of every answer shape
+import { rowsOf } from "../../../../api/rows";
 
-const rowsOf = (res) => (Array.isArray(res?.data) ? res.data : res?.data?.data || []);
 const qty = (n, unit) => `${formatNumber(Number(n) || 0)} ${unit || ""}`.trim();
 const inDays = (n) => new Date(Date.now() + n * 864e5).toLocaleDateString("en-CA", { timeZone: companyTimeZone() });
 

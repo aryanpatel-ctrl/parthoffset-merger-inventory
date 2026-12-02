@@ -15,6 +15,7 @@ import { usePermission } from "../../../hooks/usePermission";
 import { useCustomToast } from "../../../hooks/useCustomToast";
 import CustomFormLabel from "../../../shared/components/forms/CustomFormLabel";
 import { ReasonDialog } from "../components";
+import GetItemsFromPos from "../components/GetItemsFromPos";
 import { ActivityFeed } from "../../../shared/doc";
 import { GATE_STATUS } from "./GateEntry";
 
@@ -29,7 +30,7 @@ export default function GateEntryForm({ id: idProp, isReadOnly = false }) {
   const { hasPermission } = usePermission();
   const { showSuccess, showError } = useCustomToast();
   const viewOnly = isReadOnly || location.pathname.includes("/view/");
-  const [form, setForm] = useState({ purchaseOrder: "", supplier: "", supplierName: "", challanDate: "", supplierInvoiceDate: "", numberOfPackages: "", remarks: "", items: [], ...Object.fromEntries(HEADER.map((k) => [k, ""])) });
+  const [form, setForm] = useState({ purchaseOrder: "", purchaseOrders: [], supplier: "", supplierName: "", challanDate: "", supplierInvoiceDate: "", numberOfPackages: "", remarks: "", items: [], ...Object.fromEntries(HEADER.map((k) => [k, ""])) });
   const [dialog, setDialog] = useState(null); // 'return' | 'cancel'
   const [linkPo, setLinkPo] = useState("");
   const [saving, setSaving] = useState(false);
@@ -45,6 +46,8 @@ export default function GateEntryForm({ id: idProp, isReadOnly = false }) {
     if (!doc) return;
     setForm({
       purchaseOrder: doc.purchaseOrder?._id || doc.purchaseOrder || "", supplier: doc.supplier?._id || doc.supplier || "", supplierName: doc.supplierName || "",
+      // The other POs on the same lorry (report 2026-12-01 item 18): the first is purchaseOrder
+      purchaseOrders: (doc.purchaseOrders || []).map((p) => String(p._id)).filter((pid) => pid !== String(doc.purchaseOrder?._id || doc.purchaseOrder || "")),
       challanDate: doc.challanDate ? String(doc.challanDate).slice(0, 10) : "", supplierInvoiceDate: doc.supplierInvoiceDate ? String(doc.supplierInvoiceDate).slice(0, 10) : "",
       numberOfPackages: doc.numberOfPackages ?? "", remarks: doc.remarks || "", ...Object.fromEntries(HEADER.map((k) => [k, doc[k] || ""])),
       items: (doc.items || []).map((l) => ({ poItemId: l.poItemId || "", itemName: l.itemName, unit: l.unit, challanQty: l.challanQty })),
@@ -62,20 +65,38 @@ export default function GateEntryForm({ id: idProp, isReadOnly = false }) {
   const poOf = (poId) => poList.find((p) => String(p._id) === String(poId));
   const editable = !viewOnly && (!doc || doc.entryStatus === "open");
   // What each PO line still has to come (2026-11-26: a gate entry took 10 Kg over, and one stayed open after its PO was all received)
+  const chosenPos = [form.purchaseOrder, ...(form.purchaseOrders || [])].filter(Boolean);
+  const poOfLine = (poItemId) => chosenPos.map(poOf).find((p) => (p?.items || []).some((x) => String(x._id) === String(poItemId)));
   const dueOf = (poItemId) => {
-    const pl = (poOf(form.purchaseOrder)?.items || []).find((x) => String(x._id) === String(poItemId));
+    const pl = (poOfLine(poItemId)?.items || []).find((x) => String(x._id) === String(poItemId));
     return pl ? Math.max(0, (pl.quantity || 0) - (pl.receivedQty || 0) - (pl.shortClosedQty || 0)) : null;
   };
   const poDone = !!doc && doc.entryStatus === "open" && !!form.purchaseOrder && !pos.isLoading && !poOf(form.purchaseOrder);
   const { run: act } = useDocMutation((fn, ...args) => fn(...args), { entity: qk.inventory.gateEntry, id, invalidate: "gateEntry" });
 
+  const linesOf = (po) => (po.items || []).map((l) => ({ poItemId: l._id, poNumber: po.poNumber, itemName: l.itemName, unit: l.unit, challanQty: Math.max(0, (l.quantity || 0) - (l.receivedQty || 0) - (l.shortClosedQty || 0)) }));
+  // Get items from POs (report 2026-12-01 item 18): more open POs of the same supplier and plant on the same lorry
+  const firstPo = poOf(form.purchaseOrder);
+  const morePoChoices = firstPo ? poList.filter((p) => String(p._id) !== String(form.purchaseOrder) && !(form.purchaseOrders || []).includes(String(p._id))
+    && String(p.supplier?._id || p.supplier) === String(firstPo.supplier?._id || firstPo.supplier) && (!p.plantId || !firstPo.plantId || String(p.plantId) === String(firstPo.plantId))) : [];
+  const addPo = (poId) => {
+    const po = poOf(poId);
+    if (!po) return;
+    setForm((f) => ((f.purchaseOrders || []).includes(String(po._id)) ? f : { ...f, purchaseOrders: [...(f.purchaseOrders || []), String(po._id)], items: [...f.items, ...linesOf(po)] }));
+  };
+  const dropPo = (poId) => {
+    const po = poOf(poId);
+    const ids = new Set((po?.items || []).map((l) => String(l._id)));
+    setForm((f) => ({ ...f, purchaseOrders: (f.purchaseOrders || []).filter((x) => x !== String(poId)), items: f.items.filter((l) => !ids.has(String(l.poItemId))) }));
+  };
   const choosePo = (poId) => {
     const po = poOf(poId);
-    setForm((f) => ({ ...f, purchaseOrder: poId, supplier: po ? po.supplier?._id || po.supplier : f.supplier, items: po ? (po.items || []).map((l) => ({ poItemId: l._id, itemName: l.itemName, unit: l.unit, challanQty: Math.max(0, (l.quantity || 0) - (l.receivedQty || 0) - (l.shortClosedQty || 0)) })) : [] }));
+    setForm((f) => ({ ...f, purchaseOrder: poId, purchaseOrders: [], supplier: po ? po.supplier?._id || po.supplier : f.supplier, items: po ? (po.items || []).map((l) => ({ poItemId: l._id, itemName: l.itemName, unit: l.unit, challanQty: Math.max(0, (l.quantity || 0) - (l.receivedQty || 0) - (l.shortClosedQty || 0)) })) : [] }));
   };
   const payload = () => ({
     ...Object.fromEntries(HEADER.map((k) => [k, form[k] || null])),
     purchaseOrder: form.purchaseOrder || null, supplier: form.supplier || null, supplierName: form.supplierName || null,
+    ...(form.purchaseOrder ? { purchaseOrders: form.purchaseOrders || [] } : {}),
     challanDate: form.challanDate ? new Date(form.challanDate).toISOString() : null, supplierInvoiceDate: form.supplierInvoiceDate ? new Date(form.supplierInvoiceDate).toISOString() : null,
     numberOfPackages: form.numberOfPackages === "" ? null : parseInt(form.numberOfPackages, 10), remarks: form.remarks || null,
     items: form.items.filter((l) => l.itemName || l.poItemId).map((l) => ({ poItemId: l.poItemId || null, itemName: l.itemName || null, unit: l.unit || null, challanQty: Number(l.challanQty) || 0 })),
@@ -117,7 +138,7 @@ export default function GateEntryForm({ id: idProp, isReadOnly = false }) {
         <HStack>
           {editable && <Button size="sm" colorScheme="green" onClick={save} isLoading={saving}>{id ? "Save" : "Record at gate"}</Button>}
           {doc?.entryStatus === "open" && !doc.unordered && hasPermission("grn_create") && !viewOnly && (
-            <Button size="sm" colorScheme="blue" onClick={() => navigate(`/admin/inventory/grn/create?gateEntry=${doc._id}&poId=${doc.purchaseOrder?._id || doc.purchaseOrder}`)}>Make GRN</Button>
+            <Button size="sm" colorScheme="blue" onClick={() => navigate(`/admin/inventory/grn/create?gateEntry=${doc._id}&poId=${doc.purchaseOrder?._id || doc.purchaseOrder}${(doc.purchaseOrders || []).length > 1 ? `&morePos=${(doc.purchaseOrders || []).map((p) => p._id).filter((pid) => String(pid) !== String(doc.purchaseOrder?._id || doc.purchaseOrder)).join(",")}` : ""}`)}>Make GRN</Button>
           )}
           {doc?.entryStatus === "open" && !viewOnly && <Button size="sm" variant="outline" colorScheme="orange" onClick={() => setDialog("return")}>Send back</Button>}
           {doc?.entryStatus === "open" && !viewOnly && <Button size="sm" variant="outline" colorScheme="red" onClick={() => setDialog("cancel")}>Cancel</Button>}
@@ -147,6 +168,16 @@ export default function GateEntryForm({ id: idProp, isReadOnly = false }) {
             {poList.map((p) => <option key={p._id} value={p._id}>{p.poNumber} · {p.supplier?.supplierName || ""}</option>)}
           </Select>
         </FormControl>
+        {/* ERPNext's Get Items From ▸ Purchase Order: more open POs of this supplier and plant on the same lorry */}
+        {form.purchaseOrder && (editable || (form.purchaseOrders || []).length > 0) && (
+          <FormControl maxW="420px" alignSelf="flex-end">
+            <GetItemsFromPos
+              testId="gate-more-pos" isDisabled={!editable} choices={morePoChoices}
+              chosen={(form.purchaseOrders || []).map((pid) => ({ _id: pid, poNumber: poOf(pid)?.poNumber || (doc?.purchaseOrders || []).find((p) => String(p._id) === pid)?.poNumber }))}
+              onGet={(ids) => ids.forEach(addPo)} onRemove={dropPo}
+            />
+          </FormControl>
+        )}
         {!form.purchaseOrder && (
           <>
             <FormControl maxW="240px"><CustomFormLabel>Supplier</CustomFormLabel>
@@ -166,12 +197,13 @@ export default function GateEntryForm({ id: idProp, isReadOnly = false }) {
 
       <Text fontWeight="medium" fontSize="sm" mb={1}>On the challan</Text>
       <Table size="sm">
-        <Thead><Tr><Th>Item</Th><Th>Unit</Th><Th isNumeric>Challan qty</Th>{editable && !form.purchaseOrder && <Th />}</Tr></Thead>
+        <Thead><Tr>{(form.purchaseOrders || []).length > 0 && <Th>PO</Th>}<Th>Item</Th><Th>Unit</Th><Th isNumeric>Challan qty</Th>{editable && !form.purchaseOrder && <Th />}</Tr></Thead>
         <Tbody>
           {form.items.map((l, i) => {
             const set = (patch) => setForm((f) => ({ ...f, items: f.items.map((x, k) => (k === i ? { ...x, ...patch } : x)) }));
             return (
               <Tr key={i}>
+                {(form.purchaseOrders || []).length > 0 && <Td>{l.poNumber || poOfLine(l.poItemId)?.poNumber || ""}</Td>}
                 <Td>{form.purchaseOrder || !editable ? l.itemName : <Input size="sm" value={l.itemName} onChange={(e) => set({ itemName: e.target.value })} />}</Td>
                 <Td>{form.purchaseOrder || !editable ? l.unit : <Input size="sm" w="80px" value={l.unit || ""} onChange={(e) => set({ unit: e.target.value })} />}</Td>
                 <Td isNumeric>
@@ -192,8 +224,8 @@ export default function GateEntryForm({ id: idProp, isReadOnly = false }) {
       {/* Who recorded / changed the challan or vehicle, linked the PO, received it on a GRN, sent the truck back */}
       {doc && <Box mt={6}><ActivityFeed docType="gateEntry" docId={id} queryKey={[...qk.inventory.gateEntry.detail(id), "activity"]} /></Box>}
 
-      <ReasonDialog isOpen={dialog === "return"} title={`Send ${doc?.gateEntryNumber} back?`} prompt="The delivery is refused at the gate: nothing is received or put in stock." placeholder="e.g. not ordered, wrong item" confirmLabel="Send back" colorScheme="orange" onConfirm={async (reason) => { await act(gateEntryService.returnAtGate, id, { reason }); setDialog(null); detail.refetch(); }} onClose={() => setDialog(null)} />
-      <ReasonDialog isOpen={dialog === "cancel"} title={`Cancel ${doc?.gateEntryNumber}?`} prompt="The entry was made by mistake." confirmLabel="Cancel entry" onConfirm={async (reason) => { await act(gateEntryService.cancel, id, { reason }); setDialog(null); detail.refetch(); }} onClose={() => setDialog(null)} />
+      <ReasonDialog isOpen={dialog === "return"} title={`Send ${doc?.gateEntryNumber} back?`} prompt="The delivery is refused at the gate: nothing is received or put in stock." placeholder="e.g. not ordered, wrong item" confirmLabel="Send back" colorScheme="orange" onConfirm={async (reason) => { await act(gateEntryService.returnAtGate, id, { reason }); showSuccess("Sent back", `${doc?.gateEntryNumber} was refused at the gate`); setDialog(null); detail.refetch(); }} onClose={() => setDialog(null)} />
+      <ReasonDialog isOpen={dialog === "cancel"} title={`Cancel ${doc?.gateEntryNumber}?`} prompt="The entry was made by mistake." confirmLabel="Cancel entry" onConfirm={async (reason) => { await act(gateEntryService.cancel, id, { reason }); showSuccess("Cancelled", `${doc?.gateEntryNumber} was cancelled`); setDialog(null); detail.refetch(); }} onClose={() => setDialog(null)} />
     </Box>
   );
 }

@@ -2,6 +2,7 @@ import { packSizeOf } from '../../../modules/masters/domain/item-types';
 import { assertFresh, versionOf } from '../../compat-version';
 import { Body, Delete, Get, HttpCode, Param, Post, Put, Query } from '@nestjs/common';
 import { and, desc, eq, inArray, ne, sql } from 'drizzle-orm';
+import { qualified } from '../../../db/sql-helpers';
 import { parsePaging } from '../../../common/paging';
 import { AuditService } from '../../../core/audit/audit.service';
 import { assertCan, can, Principal } from '../../../core/authz/authz';
@@ -25,6 +26,7 @@ import { CompatController, CompatError, oldOk, OldStatus } from '../../compat-ht
 import { legacyId, platformId } from '../../compat-ids';
 import { oldListQuery } from '../../compat-shapes';
 import { dayOf, defaultOrg, idIn, itemByName, itemRows, pageOf, people, person, read, refId, resolveItem, oldUnitOf, run } from '../shared';
+import { unitsOf } from '../../../modules/masters/unit-views';
 import {
   cannotSubmit, changedInMeantime, decisionCounts, holdSteps, JobRef, mrListQuery, mrSteps, oldMr, oldMrActivity, oldMrMessage, oldMrStats, oldReviewHistory, oldReviewStats,
   oldRfqPlan, PersonOf, PersonRef, platformDecision, platformTypeOf, PlatformMr, reviewLinesMessage, SALES_ORDER_MR_REFUSED,
@@ -85,6 +87,13 @@ export class CompatMrController {
     const mr = await this.mrs.get(ctx, await platformId(ctx.tx, materialRequisitions, refId(id) ?? '', NOT_FOUND));
     if (mr.deletedAt) throw new CompatError(404, NOT_FOUND);
     return mr;
+  }
+
+  /** A Job Card's MR is decided as any MR (MrService.review): the approve right at its plant, and the _own right for one's own */
+  private assertMayDecideDemand(who: Principal, mr: PlatformMr) {
+    const org = { companyId: mr.companyId, plantId: mr.plantId };
+    assertCan(who, APPROVE, org, `decide ${mr.number}`);
+    if (mr.requestedBy === who.userId && !can(who, `${APPROVE}_own`, org)) throw new DomainError(`${mr.number} is your own: deciding it needs the right ${APPROVE}_own`, 403);
   }
 
   private async jobOf(ctx: Ctx, jobDocId: string | null): Promise<JobRef | null> {
@@ -158,6 +167,12 @@ export class CompatMrController {
     return out;
   }
 
+  /** The unit each line's item is bought in (its purchase unit; report 2026-12-01) */
+  private async purchaseUomsOf(ctx: Ctx, mr: PlatformMr) {
+    const rows = mr.lines.length ? await ctx.tx.select({ id: items.id, purchaseUom: items.purchaseUom }).from(items).where(inArray(items.id, mr.lines.map((l) => l.itemId))) : [];
+    return new Map(rows.map((r) => [r.id, r.purchaseUom]));
+  }
+
   /** The packs its inks are bought in */
   private async packsOf(ctx: Ctx, mr: PlatformMr) {
     const rows = mr.lines.length ? await ctx.tx.select({ id: items.id, itemType: items.itemType, attributes: items.attributes }).from(items).where(inArray(items.id, mr.lines.map((l) => l.itemId))) : [];
@@ -168,7 +183,7 @@ export class CompatMrController {
     const figures = await this.figuresOf(ctx, mr.id);
     const projected = await this.projected.projectedFor(ctx, mr.companyId, mr.lines.map((l) => l.itemId), { excludeMrId: mr.id });
     const rfqs = (await this.buyingDocsOf(ctx, mr.id, 'rfq')).filter((r) => OPEN_RFQ.includes(r.status));
-    return oldRfqPlan(mr, { packs: await this.packsOf(ctx, mr), buyUnits: await this.buyUnitsOf(ctx, mr), itemTypes: await this.itemTypesOf(ctx, mr), figures, projected, personOf: await this.personsOf(ctx, mr, []), rfqs });
+    return oldRfqPlan(mr, { packs: await this.packsOf(ctx, mr), buyUnits: await this.buyUnitsOf(ctx, mr), purchaseUoms: await this.purchaseUomsOf(ctx, mr), itemTypes: await this.itemTypesOf(ctx, mr), figures, projected, personOf: await this.personsOf(ctx, mr, []), rfqs });
   }
 
   /** A list page of MRs (the platform's list, each row read in full as the current app's list rows are) */
@@ -249,7 +264,8 @@ export class CompatMrController {
         const own = mr && line._id ? mr.lines.find((l) => legacyId(l.id) === String(line._id).toLowerCase() || l.id === line._id) : undefined;
         // Pieces as the current app keeps them (Nos = Pcs), unless the item is kept in Nos on the platform
         let uom = text(line.unit) || undefined;
-        if (uom && oldUnitOf(uom) !== uom && (await this.items.get(ctx, itemId)).stockUom !== uom) uom = oldUnitOf(uom);
+        const units = await unitsOf(ctx);
+        if (uom && oldUnitOf(units, uom) !== uom && (await this.items.get(ctx, itemId)).stockUom !== uom) uom = oldUnitOf(units, uom);
         lines.push({
           ...(own ? { id: own.id } : {}), itemId, quantity: Number(line.quantity), uom,
           specification: text(line.specification) ?? '',
@@ -477,7 +493,8 @@ export class CompatMrController {
       const rfq = await this.buyingDocsOf(ctx, mr.id, 'rfq');
       const po = await this.buyingDocsOf(ctx, mr.id, 'po');
       const grn = po.length ? await ctx.tx.select({ id: documents.id, number: documents.number, status: documents.status }).from(grns).innerJoin(documents, eq(documents.id, grns.id))
-        .where(inArray(grns.poId, po.map((p) => p.id))).orderBy(documents.createdAt) : [];
+        // A GRN with a line of one of its POs (one GRN may take several POs)
+        .where(sql`exists (select 1 from grn_lines gl join po_lines pl on pl.id = gl.po_line_id where gl.grn_id = ${qualified(grns.id)} and pl.po_id in ${po.map((p) => p.id)})`).orderBy(documents.createdAt) : [];
       const docs = { rfq: rfq.map(ref), po: po.map(ref), gateEntry: [], grn: grn.map(ref), issue: [], stockMovement: [], purchaseReturn: [] };
       return {
         counts: { jobCard: mr.jobDocId ? 1 : 0, purchaseReturn: 0, rfq: docs.rfq.length, po: docs.po.length, gateEntry: 0, grn: docs.grn.length, issue: 0, stockMovement: 0 },
@@ -509,6 +526,7 @@ export class CompatMrController {
       // A Job Card's MR (its demand) is approved whole, its stock then held, or sent back for its Job Card to be corrected
       // (owner 2026-11-11): its quantities come from the job's calculation, never decided line by line
       if (mr.systemDemand) {
+        this.assertMayDecideDemand(who, mr);
         await inOldWords(decision, () => this.demands.review(ctx, mr.id, decision === 'approve' ? 'approve' : 'send_back', decision === 'approve' ? text(body?.comment) ?? undefined : reason));
         const after = await this.mrs.get(ctx, mr.id);
         return { after, old: await this.old(ctx, after), stockShortfalls: decision === 'approve' ? await this.shortfalls(ctx, after) : [], demand: true };
@@ -577,6 +595,7 @@ export class CompatMrController {
       const decisions = this.decisionsOf(mr, body?.lines).map((d) => d.decision);
       if (!decisions.length) throw new CompatError(400, 'Give a decision for at least one item.');
       // A Job Card's MR is decided item by item too (owner 2026-11-11), its quantities the Job Card's; a rejected item sends it back
+      if (mr.systemDemand) this.assertMayDecideDemand(who, mr);
       if (mr.systemDemand) await inOldWords('decide', () => this.demands.reviewLines(ctx, mr.id, decisions, text(body?.comment) ?? undefined));
       else await inOldWords('decide', () => this.mrs.review(ctx, who, mr.id, decisions, body?.comment));
       const after = await this.mrs.get(ctx, mr.id);
@@ -604,6 +623,7 @@ export class CompatMrController {
       // A decision already taken is changed while nothing holds its line (the platform's changeDecisions); held and
       // pending lines are decided as a review does
       // A Job Card's approved MR (owner 2026-11-23): the item its Job Card added, or the extra it asks, is decided; it stays approved
+      if (mr.systemDemand) this.assertMayDecideDemand(who, mr);
       if (mr.systemDemand) await inOldWords('decide', () => this.demands.reviewLines(ctx, mr.id, decisions));
       else await inOldWords('decide', () => this.mrs.changeDecisions(ctx, who, mr.id, decisions));
       const after = await this.mrs.get(ctx, mr.id);

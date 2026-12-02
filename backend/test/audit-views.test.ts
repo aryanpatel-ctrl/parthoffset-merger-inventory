@@ -67,6 +67,7 @@ beforeEach(async () => {
     ($1, 'Support', '{user_impersonate,deletelogs_read,department_create,department_read}'),
     ($1, 'Storeman', '{department_create}'),
     ($1, 'Store Admin', '{department_create,department_read}') returning id, name`, [tenantId])).rows.map((r) => [r.name, r.id]));
+  await owner.query('update roles set all_rights = true where id = $1', [role['Super Admin']]);
   ids = Object.fromEntries((await owner.query(`insert into users (tenant_id, user_name, name, password_hash) values
     ($1, 'root', 'Root', $2), ($1, 'audit', 'Anil Auditor', $2), ($1, 'plantaudit', 'Pallavi', $2), ($1, 'ravi', 'Ravi', $2),
     ($1, 'support', 'Sonal Support', $2), ($1, 'store', 'Suresh', $2), ($1, 'storeadmin', 'Sima', $2)
@@ -110,7 +111,7 @@ describe('who changed what', () => {
     expect(rowsOf(await as(t.audit).get('/audit/changes?docType=COMPANY'))).toEqual([['create', 'COMPANY', 'Acme Cartons', null]]);
     const page2 = (await as(t.audit).get('/audit/changes?docType=department&limit=1&page=2')).body.data;
     expect([page2.data.map((r: Row) => r.action), page2.pagination.hasNextPage]).toEqual([['update'], true]);
-    expect((await as(t.audit).get('/audit/changes?action=erase')).body.message).toBe('The action is one of: create, update, transition, cancel, delete, impersonate');
+    expect((await as(t.audit).get('/audit/changes?action=erase')).body.message).toBe('The action is one of: create, update, transition, cancel, delete, impersonate, event, print');
     expect((await as(t.audit).get('/audit/changes?userId=nope')).body.message).toBe('Not a valid user id: nope');
     expect((await as(t.audit).get('/audit/changes?docType=MR;drop')).body.message).toBe('Not a document type: MR;drop');
   });
@@ -241,7 +242,7 @@ describe('who changed what', () => {
     expect(await counts()).toEqual(before);
     const hash = await bcrypt.hash(PW, 4);
     const [bravoRoot] = (await owner.query(`insert into users (tenant_id, user_name, name, password_hash) values ($1, 'root', 'Bravo Root', $2) returning id`, [bravoId, hash])).rows;
-    const [sa] = (await owner.query(`insert into roles (tenant_id, name) values ($1, 'Super Admin') returning id`, [bravoId])).rows;
+    const [sa] = (await owner.query(`insert into roles (tenant_id, name, all_rights) values ($1, 'Super Admin', true) returning id`, [bravoId])).rows;
     await owner.query('insert into user_roles (tenant_id, user_id, role_id) values ($1, $2, $3)', [bravoId, bravoRoot.id, sa.id]);
     const bravo = await tokenOf('root', 'bravo');
     expect((await as(bravo).get('/audit/changes')).body.data.data).toEqual([]);

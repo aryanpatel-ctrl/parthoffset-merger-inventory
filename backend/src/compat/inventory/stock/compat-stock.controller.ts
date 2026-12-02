@@ -7,7 +7,8 @@ import { BatchTraceService, JobOutput, TraceDoc, TraceLine } from '../../../modu
 import { isManufacturingPlace } from '../../../core/org/location-kinds';
 import { OrgService } from '../../../core/org/org.service';
 import { DbService } from '../../../db/db.service';
-import { documents, items, storageLocations } from '../../../db/schema';
+import { documents, itemGroups, items, storageLocations } from '../../../db/schema';
+import { itemIdsIn } from '../../../modules/masters/item-groups.service';
 import { Auth, RequirePermission, SignedIn } from '../../../modules/auth/auth.guard';
 import { ProjectedStockService } from '../../../modules/stock/projected-stock.service';
 import { PurchaseReturnService } from '../../../modules/receiving/purchase-return.service';
@@ -47,6 +48,11 @@ const text = (v: unknown) => (typeof v === 'string' ? v : '');
 /** The Stock Balance section asked for: Store Inventory, Floor Inventory, or (none) the whole item */
 const sectionAsked = (v: unknown): StockSection | undefined => (text(v) ? stockSectionOf(text(v)) : undefined);
 const days = (since: Date | null) => (since ? Math.floor((Date.now() - since.getTime()) / 864e5) : null);
+/**
+ * Low stock on the Stock Balance (its tile and its tab, one test): an item with a minimum whose usable stock on hand is
+ * at or below it, none left included. On hand only: the Low stock list (ReorderService) also counts what is coming
+ */
+const isLowRow = (r: { minLevel: number; allQuantity: number }) => r.minLevel > 0 && r.allQuantity <= r.minLevel + 1e-9;
 
 /**
  * Stock as the current screens read it (backend routes/stock.routes.js), from the platform's lots and ledger: the
@@ -166,18 +172,28 @@ export class CompatStockController {
     })));
   }
 
-  /** Stock rows: ?search (item name, code, batch), itemType, zero=hide, location (a bin), page, limit (default 10) */
+  /** An item group's branch or a template asked of a list (?itemGroup=, ?template=: its variants; report 2026-12-01): its items, or null */
+  private async itemsAsked(ctx: Ctx, q: Record<string, unknown>) {
+    return itemIdsIn(ctx, {
+      groupId: await optionalIdIn(ctx.tx, itemGroups, text(q.itemGroup) || null, 'Item group not found'),
+      templateId: await optionalIdIn(ctx.tx, items, text(q.template) || null, 'Template not found'),
+    });
+  }
+
+  /** Stock rows: ?search (item name, code, batch), itemType, itemGroup (its branch), template (its variants), zero=hide, location (a bin), page, limit (default 10) */
   @Get()
   @RequirePermission(STOCK_READ)
   async list(@Auth() who: Principal, @Query() q: Record<string, unknown>) {
     const page = await read(this.db, who, async (ctx) => {
       const location = await optionalIdIn(ctx.tx, storageLocations, text(q.location) || null, 'Location not found');
+      const only = await this.itemsAsked(ctx, q);
       const { lots, allocations } = await this.view.lots(ctx, scopesFor(who, STOCK_READ), { storageLocationId: location ?? undefined });
       // itemTotal: the item over every bin (the lots read here, unless only one bin was asked for)
       const totals = await this.itemTotals(ctx, who, lots, !location);
       const itemType = text(q.itemType);
       const chosen = lots
         .filter((l) => !itemType || itemType === 'all' || l.itemType === itemType)
+        .filter((l) => !only || only.has(l.itemId))
         .filter((l) => matches({ itemName: l.itemName, itemCode: l.itemCode, batchNumber: l.batch }, ['itemName', 'itemCode', 'batchNumber'], text(q.search)));
       // The page first, then only its rows in the current app's shape (not every lot of the factory)
       const one = pageOfRows(chosen, q);
@@ -194,15 +210,16 @@ export class CompatStockController {
     return out;
   }
 
-  /** Stock Balance: one row per item. ?search, itemType, section (store or floor: that inventory only), zero=hide, low=1, sort, page, limit */
+  /** Stock Balance: one row per item. ?search, itemType, itemGroup (its branch), template (its variants), section (store or floor: that inventory only), zero=hide, low=1, sort, page, limit */
   @Get('items')
   @RequirePermission(STOCK_READ)
   async items(@Auth() who: Principal, @Query() q: Record<string, unknown>) {
     const page = await read(this.db, who, async (ctx) => {
-      const rows = await this.itemRows(ctx, who, { itemType: text(q.itemType), withEmpty: text(q.zero) !== 'hide', section: sectionAsked(q.section) });
+      const only = await this.itemsAsked(ctx, q);
+      const rows = await this.itemRows(ctx, who, { itemType: text(q.itemType), withEmpty: text(q.zero) !== 'hide', section: sectionAsked(q.section), itemIds: only ? (only.size ? [...only] : ['00000000-0000-0000-0000-000000000000']) : undefined });
       let list = rows.filter((r) => matches(r, ['itemName', 'itemCode'], text(q.search)));
       if (text(q.zero) === 'hide') list = list.filter((r) => r.sectionTotal > 1e-9 || r.reserved > 1e-9);
-      if (text(q.low) === '1' || text(q.low) === 'true') list = list.filter((r) => r.minLevel > 0 && r.allQuantity <= r.minLevel + 1e-9);
+      if (text(q.low) === '1' || text(q.low) === 'true') list = list.filter(isLowRow);
       const first = text(q.sort).split(',')[0] || 'itemName';
       const desc = first.startsWith('-');
       const field = first.replace(/^-/, '');
@@ -276,7 +293,7 @@ export class CompatStockController {
         const line = lines.get(h.lineId);
         const at = sits.get(h.lineId);
         return {
-          mrId: L(h.mrId), requisitionNo: h.requisitionNo, mrStatus: line?.status ?? null, approvedAt: line?.decidedAt?.toISOString() ?? null, jobCardId: null, jobCardNo: null,
+          mrId: L(h.mrId), requisitionNo: h.requisitionNo, mrStatus: line?.status ?? null, approvedAt: line?.decidedAt?.toISOString() ?? null, jobCardId: L(h.jobCardId ?? null), jobCardNo: h.jobCardNo ?? null,
           lineQty: line?.quantity ?? 0, issuedQty: line?.issued ?? 0, unit: facts.uom, reserved: h.reserved,
           heldIn: at ? { ownLots: at.own.map(lotOut), ownQty: at.ownQty, fromFree: { quantity: at.fromFree.quantity, likelyLots: at.fromFree.lots.map(lotOut) } } : null,
         };
@@ -286,8 +303,17 @@ export class CompatStockController {
       const p = (await this.projected.projectedFor(ctx, org.companyId, [itemId])).get(itemId);
       const inQc = lots.filter((l) => l.state === 'in_qc');
       const sources = await this.view.lastInflows(ctx, inQc);
+      // Each open PO's supplier, delivery date and its lines of this item (ordered and received, stock units)
+      const poIds = [...new Set((p?.docs.onOrder ?? []).map((d) => d.docId))];
+      const poFacts = new Map((poIds.length ? (await ctx.tx.execute<{ id: string; supplier: string; expected: string | null; ordered: string; received: string }>(sql`
+        select po.id, s.name as supplier, min(coalesce(l.delivery_date, po.delivery_date))::text as expected, sum(l.quantity_stock) as ordered, sum(l.received_stock) as received
+        from purchase_orders po join suppliers s on s.id = po.supplier_id join po_lines l on l.po_id = po.id and l.item_id = ${itemId} and l.status <> 'cancelled'
+        where po.id in ${poIds} group by po.id, s.name, po.delivery_date`)).rows : []).map((r) => [r.id, r]));
       const comingIn = {
-        purchaseOrders: (p?.docs.onOrder ?? []).map((d) => ({ id: L(d.docId), number: d.number, status: null, supplier: '', expected: null, ordered: null, received: null, inGrn: 0, pending: d.qty })),
+        purchaseOrders: (p?.docs.onOrder ?? []).map((d) => {
+          const f = poFacts.get(d.docId);
+          return { id: L(d.docId), number: d.number, status: null, supplier: f?.supplier ?? '', expected: f?.expected ?? null, ordered: f ? round3(Number(f.ordered)) : null, received: f ? round3(Number(f.received)) : null, inGrn: 0, pending: d.qty };
+        }),
         grns: inQc.map((l) => {
           const s = sources.get(l.lotId);
           return { id: L(s?.ref_id ?? null), number: s?.ref_number ?? l.batch, status: 'pending_qc', supplier: '', date: s?.moment ? new Date(s.moment).toISOString() : null, received: l.quantity, accepted: 0, rejected: 0 };
@@ -323,12 +349,15 @@ export class CompatStockController {
   async quarantine(@Auth() who: Principal) {
     const data = await read(this.db, who, async (ctx) => {
       const held = (await this.view.lots(ctx, scopesFor(who, STOCK_READ))).lots.filter((l) => l.state === 'quarantine' && l.quantity > 0);
+      // Where each came from and the returns holding each: one query for every lot, each
       const sources = await this.view.lastInflows(ctx, held);
+      const holdings = await this.returns.heldInLots(ctx, held);
+      // The returns' ids, looked up once for every lot
+      const ids = await this.view.docIdsByNumber(ctx, 'PR', [...new Set(holdings.flatMap((h) => h.numbers))]);
       const rows = [];
-      for (const l of held) {
+      for (const [i, l] of held.entries()) {
         const s = sources.get(l.lotId);
-        const holding = await this.returns.heldIn(ctx, l);
-        const ids = await this.view.docIdsByNumber(ctx, 'PR', holding.numbers);
+        const holding = holdings[i];
         const since = s?.moment ? new Date(s.moment) : l.lastIn;
         rows.push({
           stockId: l.lotId, itemType: l.itemType, item: L(l.itemId), itemName: l.itemName, batchNumber: l.batch || null,
@@ -349,19 +378,24 @@ export class CompatStockController {
   @RequirePermission(LEDGER_CHECK_READ)
   async reconcile(@Auth() who: Principal) {
     const result = await read(this.db, who, async (ctx) => this.oldReconcile(await this.reports.ledgerCheck(ctx, scopeOfAny(who, [LEDGER_CHECK_READ]))));
+    const issues = result.issueMismatches.length ? `; ${result.issueMismatches.length} MR line${result.issueMismatches.length === 1 ? '' : 's'} issued a quantity the stock ledger does not show` : '';
     const message = result.mismatches.length
-      ? `${result.mismatches.length} of ${result.stockRows} stock rows differ from the stock ledger`
-      : `All ${result.stockRows} stock rows match the stock ledger`;
+      ? `${result.mismatches.length} of ${result.stockRows} stock rows differ from the stock ledger${issues}`
+      : `All ${result.stockRows} stock rows match the stock ledger${issues}`;
     return oldOk(message, result);
   }
 
   private oldReconcile(r: Awaited<ReturnType<StockReportsService['ledgerCheck']>>) {
     const mismatches = r.mismatches.map((m) => ({
       stockId: lotIdOf({ storageLocationId: m.storageLocationId, itemId: m.itemId, batch: m.batch, stockType: m.stockType }), itemName: m.itemName, batchNumber: m.batch || null,
-      locationName: m.locationName, stockType: m.stockType, storedQty: m.balanceQty ?? 0, ledgerQty: m.ledgerQty, difference: round3((m.balanceQty ?? 0) - m.ledgerQty),
-      storedValue: m.balanceValue, ledgerValue: m.ledgerValue, ledgerRows: null, hasOpening: null,
+      locationName: m.locationName, stockType: m.stockType, unit: m.unit, storedQty: m.balanceQty ?? 0, ledgerQty: m.ledgerQty, difference: round3((m.balanceQty ?? 0) - m.ledgerQty),
+      storedValue: m.balanceValue, ledgerValue: m.ledgerValue,
     }));
-    return { checkedAt: r.checkedAt, stockRows: r.stockRows, matched: r.stockRows - mismatches.length, mismatches };
+    // MR lines whose issued figure differs from what the ledger issued on them (the line, its two figures)
+    const issueMismatches = r.issueMismatches.map((d) => ({
+      mrId: L(d.mrId), mrNumber: d.mrNumber, lineNo: d.lineNo, itemName: d.itemName, unit: d.unit, issuedQty: d.issuedQty, ledgerQty: d.ledgerQty, difference: d.difference,
+    }));
+    return { checkedAt: r.checkedAt, stockRows: r.stockRows, matched: r.stockRows - mismatches.length, mismatches, issueMismatches };
   }
 
   /** The Stock Balance KPIs: items with usable stock, the value, low and out of stock (counted per item) */
@@ -373,7 +407,7 @@ export class CompatStockController {
       return {
         totalItems: rows.filter((r) => r.quantity > 1e-9).length,
         totalValue: round2(rows.reduce((t, r) => t + r.value, 0)),
-        lowStockCount: rows.filter((r) => r.allQuantity > 1e-9 && r.minLevel > 0 && r.allQuantity <= r.minLevel).length,
+        lowStockCount: rows.filter(isLowRow).length,
         outOfStockCount: rows.filter((r) => r.allQuantity <= 1e-9).length,
       };
     });
@@ -451,10 +485,11 @@ export class CompatLocationsController {
   async dropdown(@Auth() who: Principal) {
     const rows = await read(this.db, who, async (ctx) => {
       const { plantId } = await defaultOrg(ctx);
-      const list = await ctx.tx.select().from(storageLocations).where(eq(storageLocations.plantId, plantId)).orderBy(asc(storageLocations.name));
+      // The places stock is kept in (racks and bins: never a group), each named by its path (Main store › Rack A › Bin 3)
+      const list = await this.org.stockPlaces(ctx, { plantId });
       const [plant] = (await this.org.structure(ctx)).flatMap((c) => c.plants).filter((p) => p.id === plantId);
       // The current screens know no manufacturing place (work in process, finished goods, a job worker's)
-      return list.filter((l) => l.status === 1 && !isManufacturingPlace(l.kind)).map((l) => {
+      return list.filter((l) => !isManufacturingPlace(l.kind)).map((l) => {
         const b = oldLocation({ ...l, plantName: plant?.name ?? null });
         return { _id: b._id, locationCode: b.locationCode, fullName: b.fullName, warehouse: b.warehouse, locationType: b.locationType };
       });
@@ -462,12 +497,12 @@ export class CompatLocationsController {
     return oldOk('Active locations fetched', rows);
   }
 
-  /** Every bin (the current app answers its list as a plain array) */
+  /** Every bin (the current app answers its list as a plain array): the places stock is kept in, by path; a group of racks and bins is not one */
   @Get()
   @SignedIn()
   async list(@Auth() who: Principal) {
     const rows = await read(this.db, who, async (ctx) => (await this.org.structure(ctx))
-      .flatMap((c) => c.plants.flatMap((p) => p.storageLocations.filter((l) => !isManufacturingPlace(l.kind)).map((l) => oldLocation({ ...l, plantName: p.name }))))
+      .flatMap((c) => c.plants.flatMap((p) => p.storageLocations.filter((l) => !isManufacturingPlace(l.kind) && !l.isGroup).map((l) => oldLocation({ ...l, plantName: p.name }))))
       .sort((a, b) => a.fullName.localeCompare(b.fullName)));
     return oldOk('Locations fetched successfully', mongoIds(rows));
   }

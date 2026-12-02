@@ -60,10 +60,11 @@ export class RolesService {
     const name = masterName(input.name, 'A role');
     await this.assertNameFree(ctx, name);
     this.assertMayUseName(actor, name);
-    const superAdmin = isSuperAdminName(name);
-    const permissions = superAdmin ? [] : roleRightsOf(input.permissions);
+    // A role made with the Super Admin's name is the company's all-rights role (its flag is what gives every right)
+    const allRights = isSuperAdminName(name);
+    const permissions = allRights ? [] : roleRightsOf(input.permissions);
     await this.assertMayGive(ctx, actor, null, permissions);
-    const [row] = await ctx.tx.insert(roles).values({ tenantId: ctx.tenantId, name: superAdmin ? SUPER_ADMIN_ROLE : name, permissions }).returning({ id: roles.id });
+    const [row] = await ctx.tx.insert(roles).values({ tenantId: ctx.tenantId, name: allRights ? SUPER_ADMIN_ROLE : name, permissions, allRights }).returning({ id: roles.id });
     await this.audit.record(ctx, { docType: DOC, docId: row.id, action: 'create', changes: [{ field: 'name', from: null, to: name }, { field: 'permissions', from: null, to: permissions }] });
     return this.get(ctx, row.id);
   }
@@ -74,7 +75,7 @@ export class RolesService {
     const permissions = input.permissions === undefined ? before.permissions : roleRightsOf(input.permissions);
     const changes = diff(before, { ...before, name, permissions }, ['name', 'permissions']);
     if (!changes.length) return before;
-    if (before.superAdmin) throw new DomainError(SUPER_ADMIN_FIXED, 422);
+    if (before.allRights) throw new DomainError(SUPER_ADMIN_FIXED, 422);
     if (name.toLowerCase() !== before.name.toLowerCase()) {
       await this.assertNameFree(ctx, name, id);
       this.assertMayUseName(actor, name);
@@ -93,7 +94,7 @@ export class RolesService {
     const to = statusOf(status);
     const before = await this.get(ctx, id);
     if (before.status === to) return before;
-    if (before.superAdmin) throw new DomainError(SUPER_ADMIN_FIXED, 422);
+    if (before.allRights) throw new DomainError(SUPER_ADMIN_FIXED, 422);
     if (to === 1) await this.assertMayGive(ctx, actor, id, before.permissions);
     await ctx.tx.update(roles).set({ status: to, updatedAt: new Date() }).where(eq(roles.id, id));
     await this.audit.record(ctx, { docType: DOC, docId: id, action: 'update', changes: [{ field: 'status', from: before.status, to }], reason: optionalText(reason, 'Reason') });
@@ -113,7 +114,7 @@ export class RolesService {
       .where(eq(userRoles.roleId, id))
       .orderBy(asc(users.name), asc(companies.name), asc(plants.name));
     return {
-      id: row.id, name: row.name, permissions: [...row.permissions].sort(), status: row.status, superAdmin: row.name === SUPER_ADMIN_ROLE,
+      id: row.id, name: row.name, permissions: [...row.permissions].sort(), status: row.status, allRights: row.allRights,
       holders, createdAt: row.createdAt, updatedAt: row.updatedAt,
     };
   }
@@ -127,9 +128,9 @@ export class RolesService {
     );
     // Written out: in a select from one table the column would lose its table name, and ur.id would be compared
     const holders = sql<number>`(select count(distinct ur.user_id)::int from user_roles ur where ur.role_id = roles.id)`;
-    const rows = await ctx.tx.select({ id: roles.id, name: roles.name, permissions: roles.permissions, status: roles.status, holders, createdAt: roles.createdAt, updatedAt: roles.updatedAt })
+    const rows = await ctx.tx.select({ id: roles.id, name: roles.name, permissions: roles.permissions, status: roles.status, allRights: roles.allRights, holders, createdAt: roles.createdAt, updatedAt: roles.updatedAt })
       .from(roles).where(where).orderBy(asc(roles.name)).limit(paging.limit).offset(paging.offset);
     const [{ total }] = await ctx.tx.select({ total: sql<number>`count(*)::int` }).from(roles).where(where);
-    return paged(rows.map((r) => ({ ...r, permissions: [...r.permissions].sort(), superAdmin: r.name === SUPER_ADMIN_ROLE })), total, paging);
+    return paged(rows.map((r) => ({ ...r, permissions: [...r.permissions].sort() })), total, paging);
   }
 }

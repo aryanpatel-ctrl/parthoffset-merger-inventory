@@ -56,6 +56,7 @@ import { usePermission } from "../../../hooks/usePermission";
 import { getTodayForInput, formatDateForInput } from "../../../utils/dateHelpers";
 import CustomFormLabel from "../../../shared/components/forms/CustomFormLabel";
 import CustomInput from "../../../shared/components/forms/CustomInput";
+import GetItemsFromPos from "../components/GetItemsFromPos";
 import CustomSelect from "../../../shared/components/forms/CustomSelect";
 import CustomButton from "../../../shared/components/forms/CustomButton";
 import { PrintButton } from "../../../shared/components/PrintButton";
@@ -171,7 +172,6 @@ export default function GoodsReceiptNoteForm({ id: propId, isReadOnly, onClose, 
   } = useFormState({ propId, isReadOnly });
   const { permission: _permission } = useUser(); // eslint-disable-line
   const { hasPermission } = usePermission();
-  const canSkipQc = hasPermission("grn_skip_qc");
 
   const poIdFromUrl = searchParams.get("poId");
 
@@ -210,8 +210,6 @@ export default function GoodsReceiptNoteForm({ id: propId, isReadOnly, onClose, 
     receivingWarehouse: "",
     gateEntry: "",
     dcChallan: null,
-    // "Inspection needed" (only a user with grn_skip_qc may receive without QC; the server checks it too)
-    qualityCheckRequired: true,
     qcStatus: "pending",
     qcInspector: "",
     qcDate: "",
@@ -219,6 +217,10 @@ export default function GoodsReceiptNoteForm({ id: propId, isReadOnly, onClose, 
     remarks: "",
     items: [],
     attachments: [],
+    // More POs of the same supplier and plant on this receipt (report 2026-12-01 item 18); the first is purchaseOrder
+    purchaseOrders: [],
+    // Why more than a PO line's allowance is received (ERPNext's Role Allowed to Over Deliver/Receive; report 2026-12-01 item 20)
+    overReceiptReason: "",
   });
 
   const photoUrl = import.meta.env.VITE_PHOTO_URL;
@@ -239,7 +241,6 @@ export default function GoodsReceiptNoteForm({ id: propId, isReadOnly, onClose, 
     numberOfPackages: { default: "" },
     receivingWarehouse: { type: "id" },
     dcChallan: { default: null },
-    qualityCheckRequired: { transform: (val, ctx) => (ctx?.qualityCheckRequired ?? val) !== false },
     qcStatus: { transform: (val, ctx) => val || ctx?.grnStatus || "pending" },
     qcInspector: { transform: (val, ctx) => ctx?.qualityCheckedBy?._id || val || "" },
     qcDate: {
@@ -354,6 +355,8 @@ export default function GoodsReceiptNoteForm({ id: propId, isReadOnly, onClose, 
   const isLocked = !!id && (isPosted || docstatus !== DOCSTATUS.DRAFT || (!!grnData && grnData.grnStatus !== "draft"));
   const readOnly = isViewMode || isLocked;
   // Cancel after the draft stage (a draft is deleted instead); Amend a cancelled GRN
+  // Beyond a PO line's over-receipt allowance, with a reason (report 2026-12-01 item 20)
+  const mayOverReceive = hasPermission("overDeliveryReceipt_allow");
   const canCancel = !!id && !!grnData && !isCancelled && grnData.grnStatus !== "draft" && hasPermission("grn_update");
   const canAmend = !!id && isCancelled && hasPermission("grn_create");
   const [cancelOpen, setCancelOpen] = useState(false);
@@ -374,6 +377,55 @@ export default function GoodsReceiptNoteForm({ id: propId, isReadOnly, onClose, 
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [id, poIdFromUrl]);
 
+  // One PO line as a receipt line (its PO's number kept: one GRN may take several POs of the supplier)
+  const lineOfPo = (po, item, index) => {
+    const orderedQty = item.quantity || 0;
+    const previousReceivedQty = item.receivedQty || 0;
+    // Closed short by a debit note = will never come
+    const shortClosedQty = item.shortClosedQty || 0;
+    // Still open: less what GRNs not checked yet already hold (the server's openToReceiveQty)
+    const inOtherGrns = item.inOpenGrnsQty || 0;
+    const pendingQty = item.openToReceiveQty ?? Math.max(0, orderedQty - previousReceivedQty - shortClosedQty - inOtherGrns);
+    // Backend uses 'item' field, support both for compatibility
+    const itemRef = item.item || item.itemId;
+    // Same rate the server stores: taxable value per unit (after discounts)
+    const unitRate = item.quantity > 0 && item.taxableAmount != null
+      ? Math.round((item.taxableAmount / item.quantity) * 100) / 100
+      : item.rate || item.unitPrice || 0;
+    return {
+      poItem: index,
+      poItemId: item._id,
+      poNumber: po.poNumber || "",
+      itemType: item.itemType,
+      item: itemRef?._id || itemRef || "",  // ObjectId reference for backend
+      itemId: itemRef?._id || itemRef || "", // Keep for display/compatibility
+      itemModel: item.itemModel || (item.itemType === "paper" ? "Paper" : "InkAndChemical"),
+      itemCode: item.itemCode || "",
+      itemName: itemRef?.paperName || itemRef?.inkName || itemRef?.materialName || item.itemName || "Item",
+      specification: item.specification || "",
+      unit: item.unit || "Pcs",
+      stockUom: item.stockUom || "",
+      conversionFactor: item.conversionFactor || 1,
+      countedStockQty: "",
+      rate: unitRate,
+      orderedQuantity: orderedQty,
+      previousReceivedQuantity: previousReceivedQty,
+      shortClosedQuantity: shortClosedQty,
+      inOtherGrnsQuantity: inOtherGrns,
+      otherGrnNumbers: item.openGrnNumbers || "",
+      receivedQuantity: pendingQty,
+      acceptedQuantity: pendingQty,
+      rejectedQuantity: 0,
+      amount: pendingQty * unitRate,
+      batchNumber: "",
+      manufacturingDate: "",
+      expiryDate: "",
+      retestDate: "",
+      storageLocation: "",
+      qcStatus: "pending",
+    };
+  };
+
   const loadPODetails = async (poId) => {
     setLoading(true);
     try {
@@ -384,54 +436,9 @@ export default function GoodsReceiptNoteForm({ id: propId, isReadOnly, onClose, 
         setFormData((prev) => ({
           ...prev,
           purchaseOrder: po._id,
-          items: po.items?.map((item, index) => {
-            const orderedQty = item.quantity || 0;
-            const previousReceivedQty = item.receivedQty || 0;
-            // Closed short by a debit note = will never come
-            const shortClosedQty = item.shortClosedQty || 0;
-            // Still open: less what GRNs not checked yet already hold (the server's openToReceiveQty)
-            const inOtherGrns = item.inOpenGrnsQty || 0;
-            const pendingQty = item.openToReceiveQty ?? Math.max(0, orderedQty - previousReceivedQty - shortClosedQty - inOtherGrns);
-            // Backend uses 'item' field, support both for compatibility
-            const itemRef = item.item || item.itemId;
-            // Same rate the server stores: taxable value per unit (after discounts)
-            const unitRate = item.quantity > 0 && item.taxableAmount != null
-              ? Math.round((item.taxableAmount / item.quantity) * 100) / 100
-              : item.rate || item.unitPrice || 0;
-            return {
-              poItem: index,
-              poItemId: item._id,
-              itemType: item.itemType,
-              item: itemRef?._id || itemRef || "",  // ObjectId reference for backend
-              itemId: itemRef?._id || itemRef || "", // Keep for display/compatibility
-              itemModel: item.itemModel || (item.itemType === "paper" ? "Paper" : "InkAndChemical"),
-              itemCode: item.itemCode || "",
-              itemName: itemRef?.paperName || itemRef?.inkName || itemRef?.materialName || item.itemName || "Item",
-              specification: item.specification || "",
-              unit: item.unit || "Pcs",
-              stockUom: item.stockUom || "",
-              conversionFactor: item.conversionFactor || 1,
-              countedStockQty: "",
-              rate: unitRate,
-              orderedQuantity: orderedQty,
-              previousReceivedQuantity: previousReceivedQty,
-              shortClosedQuantity: shortClosedQty,
-              inOtherGrnsQuantity: inOtherGrns,
-              otherGrnNumbers: item.openGrnNumbers || "",
-              receivedQuantity: pendingQty,
-              acceptedQuantity: pendingQty,
-              rejectedQuantity: 0,
-              amount: pendingQty * unitRate,
-              batchNumber: "",
-              manufacturingDate: "",
-              expiryDate: "",
-              retestDate: "",
-              storageLocation: "",
-              qcStatus: "pending",
-            };
           // The same PO loaded again (a second request, e.g. the opening effect run twice) keeps what was already
           // put on its lines: the challan quantity a gate entry filled in stays
-          }).map((line) => {
+          items: po.items?.map((item, index) => lineOfPo(po, item, index)).map((line) => {
             const before = prev.purchaseOrder === po._id ? (prev.items || []).find((it) => String(it.poItemId) === String(line.poItemId)) : null;
             return before && before.challanQuantity !== undefined && before.challanQuantity !== "" ? { ...line, challanQuantity: before.challanQuantity } : line;
           }) || [],
@@ -447,11 +454,34 @@ export default function GoodsReceiptNoteForm({ id: propId, isReadOnly, onClose, 
   const handlePOChange = async (poId) => {
     if (!poId) {
       setSelectedPO(null);
-      setFormData((prev) => ({ ...prev, purchaseOrder: "", items: [] }));
+      setFormData((prev) => ({ ...prev, purchaseOrder: "", purchaseOrders: [], items: [] }));
       return;
     }
+    setFormData((prev) => ({ ...prev, purchaseOrders: [] }));
     await loadPODetails(poId);
   };
+
+  // Get items from POs (report 2026-12-01 item 18): another open PO of the same supplier and plant on this receipt,
+  // its lines added below the first PO's (each keeps its own PO line)
+  const addMorePo = async (poId) => {
+    if (!poId) return;
+    try {
+      const response = await purchaseOrderService.getById(poId);
+      const po = response?.data?.data || response?.data;
+      if (!po?._id) return;
+      setFormData((prev) => ((prev.purchaseOrders || []).includes(String(po._id)) || String(prev.purchaseOrder) === String(po._id) ? prev : {
+        ...prev,
+        purchaseOrders: [...(prev.purchaseOrders || []), String(po._id)],
+        items: [...prev.items, ...(po.items || []).map((item, index) => lineOfPo(po, item, index))],
+      }));
+    } catch (e) {
+      showError("PO not loaded", e?.message || "Could not load the PO's lines");
+    }
+  };
+  const dropMorePo = (poId) => setFormData((prev) => {
+    const number = (poOptions.find((p) => String(p._id) === String(poId)) || {}).poNumber;
+    return { ...prev, purchaseOrders: (prev.purchaseOrders || []).filter((x) => x !== String(poId)), items: prev.items.filter((it) => !number || it.poNumber !== number) };
+  });
 
   // Over-receipt tolerance from the server, so the cap here is the one the GRN is checked against
   // Open, ordered gate entries of the chosen PO (#29): choosing one fills the header and the challan quantities
@@ -461,8 +491,12 @@ export default function GoodsReceiptNoteForm({ id: propId, isReadOnly, onClose, 
     enabled: !!formData.purchaseOrder && !id,
   });
   const gateEntriesForPo = (gateEntries.data || []).filter((g) => String(g.purchaseOrder?._id || g.purchaseOrder || "") === String(formData.purchaseOrder || ""));
-  const applyGateEntry = (geId) => {
+  const applyGateEntry = async (geId) => {
     const ge = gateEntriesForPo.find((g) => String(g._id) === String(geId));
+    // A lorry of several POs: their lines come onto the GRN first (the entry's goods are received together)
+    for (const p of ge?.purchaseOrders || []) {
+      if (String(p._id) !== String(formData.purchaseOrder) && !(formData.purchaseOrders || []).includes(String(p._id))) await addMorePo(String(p._id));
+    }
     setFormData((prev) => {
       if (!ge) return { ...prev, gateEntry: "" };
       const pick = (k) => (ge[k] !== undefined && ge[k] !== null && ge[k] !== "" ? ge[k] : prev[k]);
@@ -486,6 +520,12 @@ export default function GoodsReceiptNoteForm({ id: propId, isReadOnly, onClose, 
   useEffect(() => {
     if (!id && poParam && !formData.purchaseOrder) handlePOChange(poParam);
   }, [poParam]); // eslint-disable-line react-hooks/exhaustive-deps
+  // From a gate entry of several POs: their lines too, once the first PO's are in
+  const morePosParam = fromGate.get("morePos");
+  useEffect(() => {
+    if (id || !morePosParam || !formData.purchaseOrder || !formData.items.length) return;
+    for (const pid of morePosParam.split(",").filter(Boolean)) if (!(formData.purchaseOrders || []).includes(pid)) addMorePo(pid);
+  }, [morePosParam, formData.purchaseOrder, formData.items.length > 0]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => {
     if (!id && gateParam && formData.items.length && !formData.gateEntry && gateEntriesForPo.some((g) => String(g._id) === gateParam)) applyGateEntry(gateParam);
   }, [gateParam, formData.items.length, gateEntriesForPo.length]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -511,10 +551,11 @@ export default function GoodsReceiptNoteForm({ id: propId, isReadOnly, onClose, 
           let receivedValue = parseFloat(value) || 0;
 
           // Cap received quantity at maximum receivable
-          if (receivedValue > maxReceivable) {
-            receivedValue = maxReceivable;
+          // Above the plant's allowance: kept as typed and said; the server takes it within the item's own allowance,
+          // or from whoever holds the over-receipt right with a reason (report 2026-12-01 item 20)
+          if (receivedValue > maxReceivable && (parseFloat(item.receivedQuantity) || 0) <= maxReceivable) {
             const held = parseFloat(updatedItem.inOtherGrnsQuantity) || 0;
-            showWarning("Quantity Limited", `Received quantity cannot exceed ${maxReceivable} (Ordered: ${orderedQty}, Previously Received: ${previousReceived}${held > 0 ? `, in ${updatedItem.otherGrnNumbers || "other GRNs"} not checked yet: ${held}` : ""})`);
+            showWarning("More than the PO line allows", `Up to ${maxReceivable} is allowed here (Ordered: ${orderedQty}, Previously Received: ${previousReceived}${held > 0 ? `, in ${updatedItem.otherGrnNumbers || "other GRNs"} not checked yet: ${held}` : ""}). More is taken only within the item's own allowance, or with the over-receipt right and a reason.`);
           }
           if (receivedValue < 0) {
             receivedValue = 0;
@@ -559,12 +600,7 @@ export default function GoodsReceiptNoteForm({ id: propId, isReadOnly, onClose, 
     const itemErrors = [];
     data.items.forEach((item) => {
       const receivedQty = parseFloat(item.receivedQuantity) || 0;
-      // Same limit as while typing: the over-receipt tolerance counts here too
-      const maxReceivable = maxReceivableOf(item, overReceiptTolerance);
-
-      if (receivedQty > maxReceivable) {
-        itemErrors.push(`${item.itemName}: Received qty (${receivedQty}) exceeds max receivable (${maxReceivable})`);
-      }
+      // Beyond the plant's allowance: the server decides (the item's own %, or the right with a reason) and says why
       if (receivedQty < 0) {
         itemErrors.push(`${item.itemName}: Received qty cannot be negative`);
       }
@@ -593,6 +629,9 @@ export default function GoodsReceiptNoteForm({ id: propId, isReadOnly, onClose, 
   const transformData = (data, mode) => {
     const payload = {
       purchaseOrder: data.purchaseOrder,
+      // The other POs of the supplier on this receipt (report 2026-12-01 item 18)
+      ...(data.purchaseOrders?.length ? { purchaseOrders: data.purchaseOrders } : {}),
+      ...(data.overReceiptReason?.trim() ? { overReceiptReason: data.overReceiptReason.trim() } : {}),
       receiptDate: data.receiptDate ? new Date(data.receiptDate).toISOString() : new Date().toISOString(),
       challanNumber: data.challanNumber || null,
       challanDate: data.challanDate ? new Date(data.challanDate).toISOString() : null,
@@ -611,6 +650,8 @@ export default function GoodsReceiptNoteForm({ id: propId, isReadOnly, onClose, 
       // Only lines that arrived in this delivery (0 = not received now; the backend refuses 0)
       items: data.items.filter((item) => (parseFloat(item.receivedQuantity) || 0) > 0).map((item) => ({
         poItemIndex: item.poItem ?? item.poItemIndex,
+        // Its PO line by id (lines of several POs: the index alone is not enough)
+        poItemId: item.poItemId || null,
         item: item.item || item.itemId || null,  // ObjectId reference to Paper/InkAndChemical
         itemModel: item.itemModel || (item.itemType === "paper" ? "Paper" : "InkAndChemical"),
         itemType: item.itemType || null,
@@ -640,9 +681,6 @@ export default function GoodsReceiptNoteForm({ id: propId, isReadOnly, onClose, 
       remarks: data.remarks || null,
       attachments: data.attachments || [],
     };
-    // Sent only by a user who may receive without QC (anyone else's GRN keeps the default: inspection needed)
-    if (canSkipQc) payload.qualityCheckRequired = data.qualityCheckRequired !== false;
-
     // Only set grnStatus for draft saves; submitQC endpoint handles the transition
     if (mode === "draft") {
       payload.grnStatus = "draft";
@@ -858,6 +896,23 @@ export default function GoodsReceiptNoteForm({ id: propId, isReadOnly, onClose, 
                   )}
                 </FormControl>
 
+                {/* ERPNext's Get Items From ▸ Purchase Order (report 2026-12-01 item 18): more open POs of this supplier and plant */}
+                {!readOnly && !isEditMode && formData.purchaseOrder && (() => {
+                  const first = poOptions.find((p) => String(p._id) === String(formData.purchaseOrder)) || selectedPO;
+                  const supplierOf = (p) => String(p?.supplier?._id || p?.supplier || p?.vendor?._id || "");
+                  const more = poOptions.filter((p) => String(p._id) !== String(formData.purchaseOrder) && !(formData.purchaseOrders || []).includes(String(p._id))
+                    && supplierOf(p) === supplierOf(first) && (!p.plantId || !first?.plantId || String(p.plantId) === String(first.plantId)));
+                  return (
+                    <FormControl alignSelf="flex-end">
+                      <GetItemsFromPos
+                        testId="grn-more-pos" choices={more}
+                        chosen={(formData.purchaseOrders || []).map((pid) => ({ _id: pid, poNumber: (poOptions.find((p) => String(p._id) === pid) || {}).poNumber }))}
+                        onGet={async (ids) => { for (const pid of ids) await addMorePo(pid); }} onRemove={dropMorePo}
+                      />
+                    </FormControl>
+                  );
+                })()}
+
                 {/* From a gate entry (#29): header and challan quantities come over */}
                 {!readOnly && !id && gateEntriesForPo.length > 0 && (
                   <FormControl>
@@ -989,21 +1044,6 @@ export default function GoodsReceiptNoteForm({ id: propId, isReadOnly, onClose, 
                   />
                 </FormControl>
 
-                {/* Receiving without a quality check is a right of its own (grn_skip_qc); everyone else's GRN goes to QC */}
-                {canSkipQc && (
-                  <FormControl>
-                    <CustomFormLabel>Inspection needed</CustomFormLabel>
-                    <CustomSelect
-                      value={formData.qualityCheckRequired === false ? "no" : "yes"}
-                      onChange={(e) => setFormData((prev) => ({ ...prev, qualityCheckRequired: e.target.value !== "no" }))}
-                      isDisabled={readOnly}
-                    >
-                      <option value="yes">Yes: goes to Quality Check</option>
-                      <option value="no">No: accepted without QC</option>
-                    </CustomSelect>
-                  </FormControl>
-                )}
-
                 <FormControl w="auto">
                   <CustomFormLabel>DC Challan</CustomFormLabel>
                   <HStack spacing={2} align="center">
@@ -1128,7 +1168,7 @@ export default function GoodsReceiptNoteForm({ id: propId, isReadOnly, onClose, 
                         <Tr key={index}>
                           <Td>
                             <Text fontWeight="medium" fontSize="sm">{item.itemName}</Text>
-                            <Text fontSize="xs" color="gray.500">{item.itemType}</Text>
+                            <Text fontSize="xs" color="gray.500">{item.itemType}{formData.purchaseOrders?.length > 0 && item.poNumber ? ` · ${item.poNumber}` : ""}</Text>
                           </Td>
                           <Td>{item.unit}</Td>
                           <Td isNumeric>{item.orderedQuantity}</Td>
@@ -1248,6 +1288,19 @@ export default function GoodsReceiptNoteForm({ id: propId, isReadOnly, onClose, 
                   </Tbody>
                 </Table>
               </TableContainer>
+              {/* Over-receipt (report 2026-12-01 item 20): a line above what is still due says why; beyond the
+                  allowance it goes only for whoever holds the over-receipt right */}
+              {!readOnly && (mayOverReceive || formData.items.some((it) => (parseFloat(it.receivedQuantity) || 0) > maxReceivableOf(it, 0) + 1e-9)) && (
+                <FormControl mt={3} maxW="640px" data-testid="grn-over-receipt">
+                  <CustomFormLabel>Over-receipt reason</CustomFormLabel>
+                  <CustomInput
+                    placeholder="Why more than the PO line still has due is received (e.g. the reel came heavier)"
+                    value={formData.overReceiptReason || ""}
+                    onChange={(e) => setFormData((prev) => ({ ...prev, overReceiptReason: e.target.value }))}
+                    style={{ height: "1.5rem", fontSize: "0.75rem" }}
+                  />
+                </FormControl>
+              )}
             </CardSection>
           </VStack>
         )}

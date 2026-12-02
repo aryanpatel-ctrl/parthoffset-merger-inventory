@@ -14,9 +14,8 @@ import { OrgService } from '../src/core/org/org.service';
 import { Ctx, DbService } from '../src/db/db.service';
 import { SettingsService } from '../src/core/settings/settings.service';
 import { NIL_REF } from '../src/modules/stock/domain/movement-types';
-import { openPeriodFrom } from '../src/modules/stock/domain/posting-date';
 import { localToday } from '../src/common/local-dates';
-import { OPEN_MONTHS_BACK, PostingInput, StockLedgerService } from '../src/modules/stock/stock-ledger.service';
+import { FROZEN_UPTO, FROZEN_UPTO_DAYS, PostingInput, StockLedgerService } from '../src/modules/stock/stock-ledger.service';
 import { ItemsService } from '../src/modules/masters/items.service';
 import { ReservationService } from '../src/modules/stock/reservation.service';
 import { startApp } from './helpers';
@@ -105,7 +104,9 @@ describe('postings and values', () => {
     await opening(100, 9);
     expect(await refusal(issue(150))).toBe('Not enough stock of Art Card - 300 GSM - ITC in Main store: 100 Sheets there, 150 needed');
     expect(await qtyOf()).toMatchObject({ quantity: 100 });
-    expect(await refusal(inT((ctx) => ctx.tx.execute(`update stock_balances set quantity = -1` as never)))).toMatch(/stock_balances_not_negative/);
+    // The app can't write a balance at all (they follow the ledger: 0199); the owner can't make one negative either
+    expect(await refusal(inT((ctx) => ctx.tx.execute(`update stock_balances set quantity = -1` as never)))).toMatch(/permission denied/);
+    expect(await refusal(owner.query(`update stock_balances set quantity = -1`))).toMatch(/stock_balances_not_negative/);
   });
 
   test('receipts and returns from production come from their documents; an opening needs its rate; a return from production takes the lot\'s rate', async () => {
@@ -137,16 +138,17 @@ describe('back-dated postings', () => {
     expect(await refusal(issue(10, {}, daysAgo(2)))).toMatch(/Not enough stock of .* 0 Sheets there, 10 needed/);
   });
 
-  test('stock is posted only in open periods: this month and the one before by default; a company may keep more or fewer open', async () => {
-    const from = openPeriodFrom(localToday('Asia/Kolkata'), 1);
-    const dayBefore = localToday('UTC', new Date(Date.parse(`${from}T00:00:00Z`) - 864e5));
-    expect(await inT((ctx) => ledger.openFrom(ctx, t.companyId))).toBe(from);
-    expect(await refusal(opening(100, 10, {}, dayBefore))).toBe(`Stock can't be posted on ${dayBefore}: that stock period is closed (open from ${from})`);
-    expect(await opening(100, 10, {}, from)).toMatchObject({ postingDate: from });
-    await inT((ctx) => app.get(SettingsService).set(ctx, OPEN_MONTHS_BACK, 2, { companyId: t.companyId }));
-    expect(await opening(100, 10, {}, dayBefore)).toMatchObject({ postingDate: dayBefore });
-    await inT((ctx) => app.get(SettingsService).set(ctx, OPEN_MONTHS_BACK, 0, { companyId: t.companyId }));
-    expect(await refusal(opening(100, 10, {}, from))).toMatch(/that stock period is closed \(open from \d{4}-\d{2}-01\)$/);
+  test('Stock Settings (ERPNext): Freeze Stocks Older Than (Days), 62 by default, and Stock Frozen Up To; the right to edit frozen stock passes both', async () => {
+    const today = localToday('Asia/Kolkata');
+    const back = (n: number) => localToday('UTC', new Date(Date.parse(`${today}T00:00:00Z`) - n * 864e5));
+    expect(await refusal(opening(100, 10, {}, back(62)))).toBe(`Stock transactions 62 days old or older are frozen (Freeze Stocks Older Than 62 days). Only a user with the right to edit frozen stock (stock_frozen_edit) may post on ${back(62)}`);
+    expect(await opening(100, 10, {}, back(61))).toMatchObject({ postingDate: back(61) });
+    await inT((ctx) => app.get(SettingsService).set(ctx, FROZEN_UPTO_DAYS, 0, { companyId: t.companyId }));
+    expect(await opening(100, 10, {}, back(400))).toMatchObject({ postingDate: back(400) });
+    await inT((ctx) => app.get(SettingsService).set(ctx, FROZEN_UPTO, back(10), { companyId: t.companyId }));
+    expect(await refusal(opening(100, 10, {}, back(10)))).toBe(`Stock transactions on or before ${back(10)} are frozen (Stock Frozen Up To). Only a user with the right to edit frozen stock (stock_frozen_edit) may post on ${back(10)}`);
+    expect(await opening(100, 10, {}, back(9))).toMatchObject({ postingDate: back(9) });
+    expect((await inT((ctx) => ledger.frozenOf(ctx, t.companyId))).openFrom).toBe(back(9));
   });
 });
 
@@ -222,13 +224,30 @@ describe('safety', () => {
 
   test('rights by plant through the API: Ravi posts at Ahmedabad, not at Vapi; he sees only Ahmedabad stock', async () => {
     const asRavi = (path: string, body?: object) => (body ? http().post(`/admin/stock${path}`).send(body) : http().get(`/admin/stock${path}`)).set('Authorization', `Bearer ${t.tokens.ravi}`);
-    const ok = await asRavi('/postings', { lines: [{ movementType: 'opening', itemId: t.paper, storageLocationId: t.store, quantity: 10, rate: 9 }] });
+    await opening(10, 9);
+    // A direct posting is a transfer only (moving or blocking stock in place: no document posts it)
+    const ok = await asRavi('/postings', { lines: [{ movementType: 'transfer', itemId: t.paper, storageLocationId: t.store, quantity: 4, toStorageLocationId: t.quarantine, toStockType: 'blocked' }] });
     expect(ok.body).toMatchObject({ status: true, message: 'Stock posted' });
     await post({ lines: [{ movementType: 'opening', itemId: t.paper, storageLocationId: t.vapiStore, quantity: 50, rate: 9 }] });
-    const refused = await asRavi('/postings', { lines: [{ movementType: 'issue', itemId: t.paper, storageLocationId: t.vapiStore, quantity: 5 }] });
+    const refused = await asRavi('/postings', { lines: [{ movementType: 'transfer', itemId: t.paper, storageLocationId: t.vapiStore, quantity: 5, toStockType: 'blocked' }] });
     expect([refused.status, refused.body.message]).toEqual([403, 'You do not have the right to post stock for this company / plant (stock_post)']);
     const seen = (await asRavi(`/balances?itemId=${t.paper}`)).body.data;
-    expect(seen.map((r: { location: string; quantity: number }) => [r.location, r.quantity])).toEqual([['Main store', 10]]);
+    expect(seen.map((r: { location: string; quantity: number }) => [r.location, r.quantity])).toEqual([['Main store', 6], ['QC area', 4]]);
+  });
+
+  test('opening stock, an issue and scrap are never posted directly (ERPNext comparison 2026-12-01): each has its document and its approval', async () => {
+    const asRavi = (body: object) => http().post('/admin/stock/postings').send(body).set('Authorization', `Bearer ${t.tokens.ravi}`);
+    await opening(10, 9);
+    const said = async (line: object) => { const r = await asRavi({ lines: [line] }); return [r.status, r.body.message]; };
+    expect(await said({ movementType: 'opening', itemId: t.paper, storageLocationId: t.store, quantity: 10, rate: 9 }))
+      .toEqual([422, 'Line 1: opening stock is not posted directly: enter it as a Stock Reconciliation of purpose Opening Stock (with its valuation rate), which is approved before it posts']);
+    expect(await said({ movementType: 'issue', itemId: t.paper, storageLocationId: t.store, quantity: 1 })).toEqual([422, 'Line 1: issue to production is not posted directly: issue it against its MR (Material Issue)']);
+    expect(await said({ movementType: 'scrap', itemId: t.paper, storageLocationId: t.store, quantity: 1 }))
+      .toEqual([422, 'Line 1: scrap is not posted directly: take it out with a Stock Entry of type Material Issue, which is approved before it posts']);
+    // Nor claims a document line
+    const sourced = await asRavi({ lines: [{ movementType: 'transfer', itemId: t.paper, storageLocationId: t.store, quantity: 1, toStockType: 'blocked', source: { docType: 'GRN', lineId: randomUUID() } }] });
+    expect([sourced.status, sourced.body.message]).toEqual([422, 'A direct stock posting is not linked to a document line: post it from that document instead']);
+    expect(await qtyOf()).toMatchObject({ quantity: 10 });
   });
 });
 

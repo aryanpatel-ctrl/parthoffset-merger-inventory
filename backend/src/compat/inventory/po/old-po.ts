@@ -41,6 +41,8 @@ export interface PlatformPoLine {
   id: string; lineNo: number; itemId: string; itemName: string; stockUom: string; mrLineId: string | null; rfqLineId: string | null; quantity: number; uom: string;
   quantityStock: number; factor: number; rate: number; rateLocked: boolean; discountPercent: number; gstPercent: number; taxableAmount: number; gstAmount: number; amount: number;
   receivedStock: number; closedShortStock: number; receivedQty?: number; closedShortQty?: number; status: string; hsnCode?: string | null;
+  /** Its own delivery date, else the PO's */
+  deliveryDate?: string | null;
 }
 
 export interface LineItem { itemType: string; code: string; hsnCode?: string | null }
@@ -64,7 +66,9 @@ export const oldPoLine = (l: PlatformPoLine, item: LineItem | undefined, isInter
     // A line ordered from a quote can't order more than it was made with (PoService.update)
     quotedQty: l.quantity,
     receivedQty, shortClosedQty, pendingQty: Math.max(0, round(l.quantity - receivedQty - shortClosedQty)),
-    lineStatus: l.status === 'closed' ? 'closed_short' : l.status, deliverySchedule: [], nextDue: null, sources: [],
+    // Its own delivery date (report 2026-12-01 item 18), and when what is still to come is due
+    deliveryDate: l.deliveryDate ?? null,
+    lineStatus: l.status === 'closed' ? 'closed_short' : l.status, deliverySchedule: [], nextDue: ['open', 'partially_received'].includes(l.status) ? l.deliveryDate ?? null : null, sources: [],
     mrItemId: l.mrLineId, mrItemIndex: null, rfqItemId: l.rfqLineId,
   };
 };
@@ -143,7 +147,9 @@ export const oldPo = (po: Row & { lines: PlatformPoLine[] }, x: PoExtras) => {
   return mongoIds({
     // A revision being prepared is the current app's draft of a numbered PO (docstatus 1, revision n)
     // A draft has no number: the current app leaves poNumber out (undefined), not null
-    _id: po.id, id: po.id, poNumber: po.number ?? undefined, label: poLabelOf(po.number as string | null), poStatus: po.revisionOpen ? 'draft' : oldPoStatus(String(po.status)), docstatus: po.status === 'draft' ? 0 : po.status === 'cancelled' ? 2 : 1,
+    _id: po.id, id: po.id, poNumber: po.number ?? undefined, label: poLabelOf(po.number as string | null), poStatus: po.revisionOpen ? 'draft' : oldPoStatus(String(po.status)),
+    // ERPNext's word and per_received (owner 2026-12-01)
+    statusWord: po.statusWord ?? null, perReceived: po.perReceived ?? 0, docstatus: po.status === 'draft' ? 0 : po.status === 'cancelled' ? 2 : 1,
     companyId: po.companyId, plantId: po.plantId,
     supplier: live ? {
       _id: live.id, supplierName: live.name, supplierCode: live.code ?? null, email: live.email ?? null, concernPersonEmail: live.contactEmail ?? null, phoneNo: live.phone ?? null,
@@ -204,11 +210,13 @@ export interface PlatformPoRow {
   id: string; number: string | null; status: string; onHold: boolean; stage: string; supplierId: string; supplierName: string; supplierGstin: string | null; mrNumbers: string[];
   rfqId: string | null; rfqNumber: string | null; mrIds?: string[]; source: string; items: number; totalAmount: number; deliveryDate: string | null; overdue: boolean; modeOfTransport: string | null;
   sentAt: Date | string | null; createdAt: Date | string; companyId: string; plantId: string;
+  /** ERPNext's word and per_received (report 2026-12-01 items 19; owner 2026-12-01) */
+  statusWord?: string; perReceived?: number;
 }
 
 /** A PO list row (the current app's getAll rows: populated names, its items, hold.active, rowParty's supplier) */
 export const oldPoRow = (r: PlatformPoRow, lines: ReturnType<typeof oldPoLine>[]) => mongoIds({
-  _id: r.id, id: r.id, poNumber: r.number, revision: 0, poStatus: oldPoStatus(r.status), docstatus: r.status === 'draft' ? 0 : r.status === 'cancelled' ? 2 : 1,
+  _id: r.id, id: r.id, poNumber: r.number, revision: 0, poStatus: oldPoStatus(r.status), statusWord: r.statusWord ?? null, perReceived: r.perReceived ?? 0, docstatus: r.status === 'draft' ? 0 : r.status === 'cancelled' ? 2 : 1,
   supplier: { _id: r.supplierId, supplierName: r.supplierName }, supplierName: r.supplierName, supplierSnapshot: { name: r.supplierName, gstNo: r.supplierGstin }, supplierGstNo: r.supplierGstin,
   materialRequisition: r.mrNumbers[0] ? { _id: r.mrIds?.[0] ?? null, requisitionNo: r.mrNumbers[0] } : null, materialRequisitions: r.mrNumbers.map((n, i) => ({ _id: r.mrIds?.[i] ?? null, requisitionNo: n })),
   linkedRfq: r.source === 'rfq' && r.rfqId ? { _id: r.rfqId, rfqNumber: r.rfqNumber } : null,
@@ -249,7 +257,7 @@ export const oldPoStats = (c: { total: number; byStatus: Record<string, number>;
 /** The PUT body's lines (items[] with their _id, in the line's unit) the platform changes: a lowered quantity, a rate (refused there when locked) */
 export const changedLines = (items: unknown, stored: PlatformPoLine[], lineIdOf: (raw: string) => string | undefined) => {
   if (!Array.isArray(items)) return { lines: undefined, added: 0, removed: [] as PlatformPoLine[] };
-  const out: { lineId: string; quantity: number; rate?: number }[] = [];
+  const out: { lineId: string; quantity: number; rate?: number; deliveryDate?: string | null }[] = [];
   const seen = new Set<string>();
   let added = 0;
   for (const raw of items as Row[]) {
@@ -259,7 +267,10 @@ export const changedLines = (items: unknown, stored: PlatformPoLine[], lineIdOf:
     seen.add(line.id);
     const quantity = Number(raw.quantity);
     const rate = raw.rate === undefined ? undefined : Number(raw.rate);
-    if (quantity !== line.quantity || (rate !== undefined && rate !== line.rate)) out.push({ lineId: line.id, quantity, ...(rate !== undefined ? { rate } : {}) });
+    // A line's own delivery date (the PO form's per-line date column); '' is the PO's
+    const date = raw.deliveryDate === undefined ? undefined : typeof raw.deliveryDate === 'string' && raw.deliveryDate ? raw.deliveryDate.slice(0, 10) : null;
+    const dateChanged = date !== undefined && (date ?? null) !== (line.deliveryDate ?? null);
+    if (quantity !== line.quantity || (rate !== undefined && rate !== line.rate) || dateChanged) out.push({ lineId: line.id, quantity, ...(rate !== undefined ? { rate } : {}), ...(dateChanged ? { deliveryDate: date } : {}) });
   }
   return { lines: out.length ? out : undefined, added, removed: stored.filter((l) => !seen.has(l.id) && l.status !== 'cancelled') };
 };

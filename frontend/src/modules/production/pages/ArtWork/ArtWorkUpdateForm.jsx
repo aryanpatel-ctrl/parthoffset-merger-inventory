@@ -61,7 +61,6 @@ import CustomFormLabel from "../../../../shared/components/forms/CustomFormLabel
 import { CreatedInfoFields } from "../../../../shared/components/forms";
 import CustomInput from "../../../../shared/components/forms/CustomInput";
 import CustomSelect from "../../../../shared/components/forms/CustomSelect";
-import StatusSelect from "../../../../Admin/components/StatusSelect";
 import ButtonsLayout from "../../../../Admin/layouts/ButtonsLayout";
 import CustomButton from "../../../../shared/components/forms/CustomButton";
 import CustomMultiSelect from "../../../../shared/components/forms/CustomMultiSelect";
@@ -72,7 +71,6 @@ import { useUser } from "../../../../Admin/context/UserContext";
 import { formatDateTimeForDisplay } from "../../../../utils/dateHelpers";
 import { PUBLIC_API_BASE_URL } from "../../../../config/constants";
 
-import { loadPdfPagesAsImages } from "../../utils/pdfArtworkLoader";
 
 const SHOW_CORRECTION_INFORMATION = false;
 
@@ -467,81 +465,18 @@ export default function ArtWorkUpdateForm({ id: propId, isReadOnly = false, onCl
   };
 
   /**
-   * Sync folder links from Google Drive
-   */
-  const syncFolderLinks = async () => {
-    const link = artWork.sendForApproval?.googleDriveLink;
-    if (!link || !link.includes('/folders/')) {
-      showError("Invalid Link", "Please provide a valid Google Drive Folder link first.");
-      return;
-    }
-    setSendingLink(true);
-    try {
-      const res = await artWorkService.syncGoogleDriveLinks(id, [link]);
-      if (res.success || res.status) {
-        showSuccess("Synced", "Folder files synced successfully. Refresh to see versions if needed.");
-        // Refresh data
-        window.location.reload();
-      }
-    } catch (err) {
-      showError("Sync Failed", "Could not read the folder. Make sure it is set to 'Anyone with link'.");
-    } finally {
-      setSendingLink(false);
-    }
-  };
-
-  /**
    * Handle sending a Reminder (1 to the factory's most, setting artwork.max_reminders)
    */
   const handleSendReminder = async (reminderNumber) => {
     if (!id) return;
 
-    const designerName = artWork.sendForApproval?.designerName;
-    const email = artWork.sendForApproval?.email;
-    const artWorkNumber = artWork.artWorkNumber;
-
-    let hasError = false;
-    let newErrors = { ...errors };
-    delete newErrors.sendForApproval_email;
-    Object.keys(newErrors).forEach((key) => {
-      if (key.startsWith("sendForApproval_viewerEmail_")) {
-        delete newErrors[key];
-      }
-    });
-
-    if (!artWorkNumber || String(artWorkNumber).trim() === "") {
-      newErrors.artWorkNumber = "Artwork Number is required.";
-      hasError = true;
-    }
-
-    if (!designerName || !users.some(u => u._id === designerName)) {
-      newErrors.sendForApproval_designerName = "Designer Name is required.";
-      hasError = true;
-    }
-
-    const viewerEmails = artWork.sendForApproval?.viewerEmails || [];
-    const emailErrors = validateArtworkEmails(email, viewerEmails);
-    if (Object.keys(emailErrors).length > 0) {
-      Object.assign(newErrors, emailErrors);
-      hasError = true;
-    }
-
-    if (hasError) {
-      setErrors(newErrors);
-      return;
-    }
-
+    // A reminder goes to those the link was sent to (the server keeps them): an email changed here takes a new Send to Client
     setSendingReminderNum(reminderNumber);
     try {
-      const res = await artWorkService.sendReminder(id, {
-        reminderNumber,
-        email: artWork.sendForApproval?.email,
-        viewerEmails: (artWork.sendForApproval?.viewerEmails || []).filter(Boolean),
-        designerName: artWork.sendForApproval?.designerName,
-      });
+      const res = await artWorkService.sendReminder(id, { reminderNumber });
       const resPayload = res?.data?.data || res?.data || res;
       if (res.status || res.success || resPayload?.reminders) {
-        showSuccess(res.message || `Reminder #${reminderNumber} made`);
+        showSuccess(`Reminder #${reminderNumber} made`, `${res.message || "It goes to those the link was sent to."} To send to another email, use Send to Client again.`);
         // Refresh artwork data
         const resById = await apiClient.get(`/art-work/${id}?populate=client product orderMode category paperType salesOrderBookingId createdBy sendForApproval.designerName versions.designerName reminders.sentBy reminders.designerName reminders.actualDesignerName reminderLogs.sentBy reminderLogs.designerName reminderLogs.actualDesignerName correctionInformation.information.designerName correctionInformation.receivedDesinerName cancellationLogs.cancelledBy`);
         const updatedData = resById?.data?.data || resById?.data || resPayload;
@@ -560,20 +495,16 @@ export default function ArtWorkUpdateForm({ id: propId, isReadOnly = false, onCl
           }));
         }
       } else {
-        showError(res.message || `Failed to send Reminder #${reminderNumber}.`);
+        showError(`Reminder #${reminderNumber} not sent`, res.message || "The server did not make it. Try again.");
       }
     } catch (err) {
       console.error("Error sending reminder:", err);
-      showError(err.message || `An error occurred while sending Reminder #${reminderNumber}.`);
+      showError(`Reminder #${reminderNumber} not sent`, err.message || "The server did not make it. Try again.");
     } finally {
       setSendingReminderNum(null);
     }
   };
 
-  /**
-   * Extract and process pages from a Google Drive PDF link
-   */
-  const [processingPdf, setProcessingPdf] = useState(false);
   const [zoomIdx, setZoomIdx] = useState(0);
   const zoomLevels = [1, 1.25, 1.5, 1.75, 2, 2.5, 3, 3.5, 4];
 
@@ -614,98 +545,6 @@ export default function ArtWorkUpdateForm({ id: propId, isReadOnly = false, onCl
       document.removeEventListener('wheel', handleWheel);
     };
   }, [isImageOpen]);
-  const processPdfPages = async (overrideLink = null) => {
-    const link = overrideLink || artWork.sendForApproval?.googleDriveLink;
-    setErrors((prev) => {
-      const next = { ...prev };
-      delete next.sendForApproval_googleDriveLink;
-      return next;
-    });
-    if (!link) {
-      setErrors((prev) => ({ ...prev, sendForApproval_googleDriveLink: "Please enter a Google Drive link first." }));
-      return null;
-    }
-    if (link.includes('/folders/')) {
-      return null;
-    }
-
-    setProcessingPdf(true);
-    try {
-      let fileId = null;
-      const patterns = [/\/file\/d\/([a-zA-Z0-9_-]+)/i, /id=([a-zA-Z0-9_-]+)/i, /\/open\?id=([a-zA-Z0-9_-]+)/i, /\/d\/([a-zA-Z0-9_-]+)/i];
-      for (let p of patterns) {
-        const m = link.match(p);
-        if (m && m[1]) {
-          fileId = m[1];
-          break;
-        }
-      }
-
-      if (!fileId) {
-        setErrors((prev) => ({ ...prev, sendForApproval_googleDriveLink: "Please enter a valid Google Drive file or folder link before sending the artwork to the client." }));
-        setProcessingPdf(false);
-        return null;
-      }
-
-      // 1. Fetch and convert PDF/Image to dataURLs
-      const rawPdfUrl = `${PUBLIC_API_BASE_URL.replace(/\/$/, '')}/api/public/art-work/raw/${fileId}?t=${Date.now()}`;
-      const pageImages = await loadPdfPagesAsImages(rawPdfUrl);
-
-      if (!pageImages || pageImages.length === 0) {
-        setErrors((prev) => ({ ...prev, sendForApproval_googleDriveLink: "Please enter a valid Google Drive file or folder link before sending the artwork to the client." }));
-        setProcessingPdf(false);
-        return null;
-      }
-
-      // 2. Convert dataURLs to File objects
-      const filesToUpload = [];
-      for (let i = 0; i < pageImages.length; i++) {
-        const res = await fetch(pageImages[i]);
-        const blob = await res.blob();
-        const file = new File([blob], `page_${i + 1}.jpg`, { type: 'image/jpeg' });
-        filesToUpload.push(file);
-      }
-
-      // 3. Upload files to server in batches of 10 to avoid payload limit
-      const uploadedUrls = [];
-      const batchSize = 10;
-      for (let i = 0; i < filesToUpload.length; i += batchSize) {
-        const batch = filesToUpload.slice(i, i + batchSize);
-        const batchUrls = await fileUpload(batch, 'artwork-pages');
-        if (!batchUrls || batchUrls.length === 0) {
-          setErrors((prev) => ({ ...prev, sendForApproval_googleDriveLink: "Please enter a valid Google Drive file or folder link before sending the artwork to the client." }));
-          setProcessingPdf(false);
-          return null;
-        }
-        uploadedUrls.push(...batchUrls);
-      }
-
-      // 4. Update state with uploaded paths
-      const newPages = uploadedUrls.map((url, index) => ({
-        pageNumber: index + 1,
-        imageUrl: url
-      }));
-
-      setArtWork((prev) => ({
-        ...prev,
-        sendForApproval: { ...prev.sendForApproval, artworkPages: newPages }
-      }));
-
-      return newPages;
-
-    } catch (err) {
-      console.warn("PDF extraction failed:", err?.message || err);
-      const errMsg = (err?.message || String(err)).toLowerCase();
-      if (errMsg.includes("403") || errMsg.includes("forbidden") || errMsg.includes("restricted") || errMsg.includes("private") || errMsg.includes("access denied")) {
-        setErrors((prev) => ({ ...prev, sendForApproval_googleDriveLink: "The shared link is restricted. Please use another link." }));
-      } else {
-        setErrors((prev) => ({ ...prev, sendForApproval_googleDriveLink: "Please enter a valid Google Drive file or folder link before sending the artwork to the client." }));
-      }
-      return null;
-    } finally {
-      setProcessingPdf(false);
-    }
-  };
 
   /**
    * Input Value (Local) -> DB/API (UTC ISO)
@@ -998,14 +837,7 @@ export default function ArtWorkUpdateForm({ id: propId, isReadOnly = false, onCl
   const validate = () => {
     let newErrors = {};
 
-    // Artwork Number - Required, Max: 20 characters, Unique
-    if (!artWork.artWorkNumber || String(artWork.artWorkNumber).trim() === "") {
-      newErrors.artWorkNumber = "Artwork Number is required.";
-    } else if (String(artWork.artWorkNumber).length > 20) {
-      newErrors.artWorkNumber = "Maximum 20 characters allowed.";
-    } else if (artWorkNumberExists && !isRepeatJob) {
-      newErrors.artWorkNumber = "Artwork Number already exists.";
-    }
+    // Artwork Number: the order's design number, shown here (it is changed on the order, so not checked here)
 
 
     // Client Artwork Number - optional: the client's own code (letters, numbers and - . _ / & @ # ( )), Max: 30 characters
@@ -1267,7 +1099,7 @@ export default function ArtWorkUpdateForm({ id: propId, isReadOnly = false, onCl
     validate: () => validate(),
     transformData: normalizeForServer,
     onSuccess: (res, msg) => {
-      showSuccess(msg);
+      showSuccess("ArtWork saved", msg || `${artWork?.artWorkNo || "The ArtWork"} is saved.`);
       if (typeof onClose === "function") {
         onClose();
       } else {
@@ -1284,7 +1116,7 @@ export default function ArtWorkUpdateForm({ id: propId, isReadOnly = false, onCl
           return;
         }
       }
-      showError(msg);
+      showError("ArtWork not saved", msg || "The server did not save it. Try again.");
     },
   });
 
@@ -1477,11 +1309,6 @@ export default function ArtWorkUpdateForm({ id: propId, isReadOnly = false, onCl
                       borderWidth="1.5px"
                       _focus={{ borderColor: "orange.400", boxShadow: "none" }}
                     />
-                    <InputRightElement width="80px" pr={1}>
-                      <Button h="28px" size="xs" colorScheme="orange" variant="ghost" onClick={syncFolderLinks} isLoading={sendingLink} leftIcon={<FaSync />} _hover={{ bg: "orange.100" }}>
-                        Sync
-                      </Button>
-                    </InputRightElement>
                   </InputGroup>
                 </FormControl>
               </VStack>
@@ -1503,11 +1330,6 @@ export default function ArtWorkUpdateForm({ id: propId, isReadOnly = false, onCl
                     let hasError = false;
                     let newErrors = { ...errors };
 
-                    if (!artWorkNumber || String(artWorkNumber).trim() === "") {
-                      newErrors.artWorkNumber = "Artwork Number is required.";
-                      hasError = true;
-                    }
-
                     if (!designerName || !users.some(u => u._id === designerName)) {
                       newErrors.sendForApproval_designerName = "Designer Name is required.";
                       hasError = true;
@@ -1526,26 +1348,14 @@ export default function ArtWorkUpdateForm({ id: propId, isReadOnly = false, onCl
                       return;
                     }
 
-                    // Strict backend check before sending
+                    // The design number is the order's (not checked here)
                     setSendingLink(true);
-                    try {
-                      const exists = isRepeatJob ? false : await artWorkService.checkArtWorkNumberExists(artWorkNumber || artWork?.artWorkNumber, id, isRepeatJob);
-                      if (exists) {
-                        setArtWorkNumberExists(true);
-                        setErrors((prev) => ({ ...prev, artWorkNumber: "Artwork Number already exists." }));
-                        setSendingLink(false);
-                        return;
-                      }
-                    } catch (err) {
-                      console.error("Uniqueness check failed", err);
-                    }
-
                     try {
                       const email = artWork.sendForApproval?.email;
                       const viewerEmails = artWork.sendForApproval?.viewerEmails || [];
                       const res = await artWorkService.sendGoogleDriveLinks(id, [link], artWork.sendForApproval?.designerName, email, artWorkNumber, artWork.sendForApproval?.artworkPages || [], viewerEmails, artWork.sendForApproval?.isAttachmentRequired);
                       if (res.status || res.success) {
-                        showSuccess(res.message || "Link made for the client");
+                        showSuccess("Sent to the client", res.message || "The approval link is made.");
                         // Merge updated server data into existing state to preserve all normalized fields
                         const resById = await artWorkService.getById(id);
                         const updatedData = resById?.data?.data || resById?.data || resById;
@@ -1567,7 +1377,7 @@ export default function ArtWorkUpdateForm({ id: propId, isReadOnly = false, onCl
                           },
                         }));
                       } else {
-                        showError(res.message || "Failed to send link.");
+                        showError("Not sent", res.message || "The link was not made. Try again.");
                       }
                     } catch (err) {
                       const errMsg = err.data?.message || err.message || "";
@@ -1575,7 +1385,7 @@ export default function ArtWorkUpdateForm({ id: propId, isReadOnly = false, onCl
                         setArtWorkNumberExists(true);
                         setErrors((prev) => ({ ...prev, artWorkNumber: "Artwork Number already exists." }));
                       } else {
-                        showError("An error occurred.");
+                        showError("Not sent", errMsg || "The link was not made. Try again.");
                       }
                     } finally {
                       setSendingLink(false);
@@ -1700,33 +1510,15 @@ export default function ArtWorkUpdateForm({ id: propId, isReadOnly = false, onCl
             </GridItem>
 
             <GridItem colSpan={3}>
-              <FormControl isRequired isInvalid={!!errors.artWorkNumber || artWorkNumberExists}>
-                <Text sx={labelStyle}>Artwork Number <Text as="span" color="red.500">*</Text></Text>
+              <FormControl isInvalid={!!errors.artWorkNumber || artWorkNumberExists}>
+                <Text sx={labelStyle}>Artwork Number</Text>
+                {/* The order's design number (a save here never changed it): changed on the order */}
                 <CustomInput
-                  placeholder={effectiveIsReadOnly ? "-" : "Enter Artwork Number"}
+                  placeholder="-"
                   value={artWork.artWorkNumber || ""}
-                  maxLength={20}
-                  onChange={(e) => {
-                    setArtWork({ ...artWork, artWorkNumber: e.target.value });
-                    if (artWorkNumberExists) {
-                      setArtWorkNumberExists(false);
-                    }
-                    if (errors.artWorkNumber) {
-                      setErrors((prev) => {
-                        const next = { ...prev };
-                        delete next.artWorkNumber;
-                        return next;
-                      });
-                    }
-                  }}
-                  onBlur={(e) => {
-                    if (!effectiveIsReadOnly && e.target.value.trim()) {
-                      checkArtWorkNumberUniqueness(e.target.value.trim());
-                    }
-                  }}
-                  isReadOnly={effectiveIsReadOnly}
+                  isReadOnly
+                  title="The order's design number: change it on the order"
                   {...inputStyle(true)}
-                  border={!effectiveIsReadOnly && (errors.artWorkNumber || artWorkNumberExists) ? "1px solid red" : "1px solid #CBD5E1"}
                 />
                 {(errors.artWorkNumber || artWorkNumberExists) && (
                   <Text color="red.500" fontSize="10px" mt="1px">
@@ -2152,12 +1944,6 @@ export default function ArtWorkUpdateForm({ id: propId, isReadOnly = false, onCl
                 </GridItem>
               )}
 
-              <StatusSelect
-                formData={artWork}
-                setFormData={setArtWork}
-                errors={errors}
-                isReadOnly={effectiveIsReadOnly}
-              />
             </Grid>
 
             {artWork.sendForApproval?.status === "no" && !showSendForApprovalDetails && (
@@ -2474,11 +2260,6 @@ export default function ArtWorkUpdateForm({ id: propId, isReadOnly = false, onCl
                                         }
                                       });
 
-                                      if (!artWorkNumber || String(artWorkNumber).trim() === "") {
-                                        newErrors.artWorkNumber = "Artwork Number is required.";
-                                        hasError = true;
-                                      }
-
                                       if (!designerName || !users.some(u => u._id === designerName)) {
                                         newErrors.sendForApproval_designerName = "Designer Name is required.";
                                         hasError = true;
@@ -2504,40 +2285,16 @@ export default function ArtWorkUpdateForm({ id: propId, isReadOnly = false, onCl
                                         return;
                                       }
 
+                                      // The design number is the order's (not checked here)
                                       setSendingLink(true);
 
-                                      // Strict backend check before sending
                                       try {
-                                        const currentNum = String(artWork?.artWorkNumber || "").trim().toUpperCase();
-                                        const inputNum = String(artWorkNumber || artWork?.artWorkNumber || "").trim().toUpperCase();
-                                        const isUnchanged = currentNum !== "" && inputNum === currentNum;
-                                        const isRepeatJob = isUnchanged || artWork?.artWork === 'repeat';
-                                        const exists = isRepeatJob ? false : await artWorkService.checkArtWorkNumberExists(artWorkNumber, id, isRepeatJob);
-                                        if (exists) {
-                                          setArtWorkNumberExists(true);
-                                          setErrors((prev) => ({ ...prev, artWorkNumber: "Artwork Number already exists." }));
-                                          setSendingLink(false);
-                                          return;
-                                        }
-                                      } catch (err) {
-                                        console.error("Uniqueness check failed", err);
-                                      }
-
-                                      try {
-                                        let extractedPages = []; // Always start fresh — never reuse old pages
-                                        if (!link.includes('/folders/')) {
-                                          const pages = await processPdfPages(link);
-                                          if (pages === null) {
-                                            setSendingLink(false);
-                                            return;
-                                          }
-                                          if (pages && pages.length > 0) {
-                                            extractedPages = pages;
-                                          }
-                                        }
+                                        // The server does not read Google Drive files (its /art-work/raw answers 404), so no page
+                                        // pictures are made here: the link goes alone and the client opens the design from it
+                                        const extractedPages = [];
                                         const res = await artWorkService.sendGoogleDriveLinks(id, [link], artWork.sendForApproval?.designerName, email, artWorkNumber, extractedPages, viewerEmails, artWork.sendForApproval?.isAttachmentRequired);
                                         if (res.success || res.status || res._id) {
-                                          showSuccess(res.message || "Artwork link generated.");
+                                          showSuccess("Sent to the client", res.message || "The approval link is made.");
                                           setErrors({});
                                           const resById = await artWorkService.getById(id);
                                           const updated = resById.data || resById;
@@ -2565,7 +2322,7 @@ export default function ArtWorkUpdateForm({ id: propId, isReadOnly = false, onCl
                                             }));
                                           }
                                         } else {
-                                          showError(res.message || "Failed to send link.");
+                                          showError("Not sent", res.message || "The link was not made. Try again.");
                                         }
                                       } catch (err) {
                                         const errData = err.data || {};
@@ -2594,30 +2351,19 @@ export default function ArtWorkUpdateForm({ id: propId, isReadOnly = false, onCl
                                         } else if (errMsgLower.includes("google drive") || errMsgLower.includes("valid") || errMsgLower.includes("link")) {
                                           setErrors((prev) => ({ ...prev, sendForApproval_googleDriveLink: "Please enter a valid Google Drive file or folder link before sending the artwork to the client." }));
                                         } else {
-                                          showError(errMsg || "An error occurred.");
+                                          showError("Not sent", errMsg || "The link was not made. Try again.");
                                         }
                                       } finally {
                                         setSendingLink(false);
                                       }
                                     }}
-                                    isLoading={sendingLink || processingPdf}
+                                    isLoading={sendingLink}
                                     loadingText="Sending"
                                     minW="100px"
                                   >
                                     Send to Client
                                   </Button>
                                 </Tooltip>
-                                {artWork.sendForApproval?.googleDriveLink?.includes("/folders/") && (
-                                  <Button
-                                    colorScheme="teal"
-                                    size="sm"
-                                    variant="outline"
-                                    onClick={syncFolderLinks}
-                                    isLoading={sendingLink}
-                                  >
-                                    Sync Folder
-                                  </Button>
-                                )}
                               </HStack>
                             </>
                           )}

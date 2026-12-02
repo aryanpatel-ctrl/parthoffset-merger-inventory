@@ -7,8 +7,6 @@ import DepartmentUpdateForm from "./DepartmentUpdateForm";
 import ActivateRowButton from "../../../../Admin/components/ActivateRowButton";
 import { departmentService } from "../../../../api/services";
 
-const serverUrl = import.meta.env.VITE_SERVER_URL;
-
 export default function Department() {
   const { permission } = useUser();
 
@@ -37,10 +35,10 @@ export default function Department() {
           { name: "Status", value: "status" },
           { name: "Created At", value: "createdAt" },
         ]}
-        url={`${serverUrl}/department/`}
+        url="/department/"
         updateurl={"/department/update"}
         createurl={"/department/create"}
-        deleteurl={`${serverUrl}/department`}
+        deleteurl="/department"
         deleteMessage={
           "This department will be deactivated and can no longer be chosen for a user. Do you want to proceed?"
         }

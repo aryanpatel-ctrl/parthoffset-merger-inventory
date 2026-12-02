@@ -2,7 +2,7 @@ import { useEffect, useState, useRef } from "react";
 import { useUser } from "../../../Admin/context/UserContext";
 import { Helmet } from "react-helmet";
 import ListingLayout from "../../../Admin/layouts/ListingLayout";
-import { wrapColumnsForReport } from "../reportHelpers";
+import { wrapColumnsForReport, useReportDownload } from "../reportHelpers";
 import {
   Box,
   Button,
@@ -20,8 +20,6 @@ import InputMask from "react-input-mask";
 import CustomFormLabel from "../../../shared/components/forms/CustomFormLabel";
 import CustomInput from "../../../shared/components/forms/CustomInput";
 import { toDisplayDate, toStateDate, getToday } from "../../../utils/dateUtils";
-
-const serverUrl = import.meta.env.VITE_SERVER_URL;
 
 export default function DieDrawingreport() {
   const { permission } = useUser();
@@ -106,6 +104,7 @@ export default function DieDrawingreport() {
     setReload((prev) => prev + 1);
   };
 
+  const downloadReport = useReportDownload();
   const handleDownload = async () => {
     if (!validateDates()) return;
     try {
@@ -114,39 +113,9 @@ export default function DieDrawingreport() {
       if (toDate) queryParams.append("toDate", toDate);
       if (statusTab) queryParams.append("status", statusTab);
 
-      const token = localStorage.getItem("admin_accessToken");
-      if (!token) {
-        alert("You are not logged in. Please log in again.");
-        return;
-      }
-
-      const response = await fetch(
-        `${serverUrl}/report-die-drawing/die-drawing?${queryParams.toString()}`,
-        {
-          method: "GET",
-          headers: {
-            Authorization: `Bearer ${token}`,
-          },
-        }
-      );
-
-
-
-      if (!response.ok) {
-        throw new Error("Failed to download report");
-      }
-
-      const blob = await response.blob();
-      const url = window.URL.createObjectURL(blob);
-      const a = document.createElement("a");
-      a.href = url;
-      a.download = "DieDrawingReport.xlsx";
-      document.body.appendChild(a);
-      a.click();
-      a.remove();
+      await downloadReport(`/report-die-drawing/die-drawing?${queryParams.toString()}`, "DieDrawingReport.xlsx");
     } catch (error) {
       console.error("Download failed:", error);
-      alert("Error downloading report");
     }
   };
 
@@ -390,11 +359,11 @@ export default function DieDrawingreport() {
   },
   { name: "Status", value: "status" },
         ])}
-        url={`${serverUrl}/die-drawing?join=jobCardNo&populate=${encodeURIComponent(JSON.stringify([{"path":"jobCardNo","populate":[{"path":"artWork","populate":[{"path":"salesOrderBookingId"}]}]}]))}`}
+        url={`/die-drawing?join=jobCardNo&populate=${encodeURIComponent(JSON.stringify([{"path":"jobCardNo","populate":[{"path":"artWork","populate":[{"path":"salesOrderBookingId"}]}]}]))}`}
         actionsShow={false}
         updateurl={"/die-drawing/update"}
         createurl={"/die-drawing/create"}
-        deleteurl={`${serverUrl}/die-drawing`}
+        deleteurl="/die-drawing"
         deleteMessage="Deleting this die drawing record may affect related records. Proceed?"
         selectedRows={selectedRows}
         setSelectedRows={setSelectedRows}

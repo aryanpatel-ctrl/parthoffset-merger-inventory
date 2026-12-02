@@ -1,5 +1,5 @@
 import { inkAndChemicalService } from "../../../../api/services";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import cloneDeep from "lodash/cloneDeep";
 import isEqual from "lodash/isEqual";
 import { Helmet } from "react-helmet";
@@ -15,28 +15,43 @@ import { useFormSubmit } from "../../../../hooks/useFormSubmit";
 import { useFormValidation } from "../../../../hooks/useFormValidation";
 import { required, maxLength, custom, noEmoji } from "../../../../utils/validationRules";
 import useInventoryEnums from "../../../inventory/hooks/useInventoryEnums";
+import { HsnSelect, ItemGroupSelect, PurchaseUnitSelect, TaxesGrid, taxesBody, taxesFrom } from "../../components/ItemMasterFields";
 
-// Older records may carry the older spellings (Liter, Gram, ML): shown as the server's unit; the units offered are the
-// server's (owner 2026-11-22: never typed here)
-const SERVER_UNIT = { liter: "Ltr", litre: "Ltr", gram: "g", ml: "ml" };
-const asServerUnit = (u) => (u ? (SERVER_UNIT[String(u).toLowerCase()] || u) : u);
 
-export default function InkAndChemicalUpdateForm({ id: propId, isReadOnly = false, onClose }) {
-  // The units: the server's lists (owner 2026-11-22: the form offered Liter and Gram, which the server refuses)
-  const { unitOptions } = useInventoryEnums();
+/**
+ * Ink & Chemical master form (create / update / view).
+ * Also the quick-add popup of other screens (SOB, MR, Job Card) through InkAndChemicalFormModal: when `onSaved`
+ * is given without an id the form always creates a new item, then calls onSaved(createdItem) instead of
+ * navigating, and Cancel calls `onCancel`.
+ */
+export default function InkAndChemicalUpdateForm({ id: propId, isReadOnly = false, onClose, onSaved, onCancel, initialValues }) {
+  // The units: Master › Units (owner 2026-11-22: the form offered Liter and Gram, which the server refuses); an older
+  // record's spelling (Liter, Gram, ML) is shown as the unit it is another spelling of
+  const { unitOptions, unitOf, fromServer } = useInventoryEnums();
+  const withUnitsShown = (data) => (data ? {
+    ...data,
+    unitSymbol: data.unitSymbol ? unitOf(data.unitSymbol) : data.unitSymbol,
+    stockUom: data.stockUom ? unitOf(data.stockUom) : data.stockUom,
+  } : data);
+  // The list's View popup also passes onSaved (to reload the list), together with the item's id: that is
+  // viewing an item, not a quick add
+  const isQuickAdd = typeof onSaved === "function" && !propId;
   const {
-    id,
+    id: stateId,
     navigate,
     loading, setLoading,
     errors, setErrors,
     showSuccess, showError,
   } = useFormState({ propId, isReadOnly });
+  // In quick-add mode never pick up the host page's route id (e.g. /sales-order-booking/edit/:id)
+  const id = isQuickAdd ? null : stateId;
 
 
-  const [inkAndChemical, setInkAndChemical] = useState({
+  const [inkAndChemical, setInkAndChemical] = useState(() => ({
     status: "1",
     stockSection: "floor",
-  });
+    ...(isQuickAdd ? initialValues : {}),
+  }));
   const [initialInkAndChemical, setInitialInkAndChemical] = useState(null);
 
   // Use centralized form data loading hook
@@ -44,12 +59,21 @@ export default function InkAndChemicalUpdateForm({ id: propId, isReadOnly = fals
     id,
     fetchFn: inkAndChemicalService.getById,
     setFormData: (data) => {
-      const shown = { ...data, unitSymbol: asServerUnit(data.unitSymbol), stockUom: asServerUnit(data.stockUom) };
+      const shown = withUnitsShown(data);
       setInkAndChemical(cloneDeep(shown));
       setInitialInkAndChemical(cloneDeep(shown));
     },
     enabled: !!id,
   });
+
+  // An item read before the units master's spellings arrived: its older spelling shown as its unit once they are in
+  useEffect(() => {
+    if (!fromServer || !initialInkAndChemical) return;
+    const keepIfSame = (v) => { const n = withUnitsShown(v); return isEqual(n, v) ? v : n; };
+    setInitialInkAndChemical(keepIfSame);
+    setInkAndChemical(keepIfSame);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [fromServer, unitOf, initialInkAndChemical]);
 
   const textRule = (max = 100) => [maxLength(max, `Maximum ${max} characters allowed.`), noEmoji("Emojis are not allowed.")];
   // A number of 0 or more, up to the given decimals (a blank box is fine)
@@ -131,6 +155,8 @@ export default function InkAndChemicalUpdateForm({ id: propId, isReadOnly = fals
         materialQuality: trim(data.materialQuality),
         packing: trim(data.packing),
         status: Number(data.status),
+        // Its taxes rows (ERPNext Item.taxes: an Item Tax Template from a date)
+        taxes: taxesBody(taxesFrom(data.taxes)),
       };
       // No code typed: the server gives the next one (a code cannot change once given)
       if (!trim(data.itemCode)) delete payload.itemCode;
@@ -138,6 +164,10 @@ export default function InkAndChemicalUpdateForm({ id: propId, isReadOnly = fals
     },
     onSuccess: (res, msg) => {
       showSuccess("Success", msg);
+      if (isQuickAdd) {
+        onSaved(res?.data?.data || res?.data);
+        return;
+      }
       navigate(-1);
     },
     onError: (msg) => {
@@ -146,6 +176,8 @@ export default function InkAndChemicalUpdateForm({ id: propId, isReadOnly = fals
       const own = [
         [/Item code/i, "itemCode"],
         [/HSN code/i, "hsnCode"],
+        [/Item group/i, "itemGroup"],
+        [/bought in/i, "purchaseUom"],
         [/Unknown unit/i, "unitSymbol"],
         [/stock unit stays/i, "unitSymbol"],
         [/rate.s unit/i, "purchaseRateUom"],
@@ -168,11 +200,13 @@ export default function InkAndChemicalUpdateForm({ id: propId, isReadOnly = fals
 
   return (
     <>
-      <Helmet>
-        <title>
-          {isReadOnly ? "View" : id ? "Update" : "Create"} Ink And Chemical | Parthoffset
-        </title>
-      </Helmet>
+      {!isQuickAdd && (
+        <Helmet>
+          <title>
+            {isReadOnly ? "View" : id ? "Update" : "Create"} Ink And Chemical | Parthoffset
+          </title>
+        </Helmet>
+      )}
       <FormLayout>
         <SectionLayout>
           <SimpleGrid columns={{ base: 1, md: 4 }} spacing={4} w="100%">
@@ -205,16 +239,20 @@ export default function InkAndChemicalUpdateForm({ id: propId, isReadOnly = fals
                 <FormErrorMessage>{mergedErrors.materialQuality}</FormErrorMessage>
               )}
             </FormControl>
-            <FormControl isInvalid={mergedErrors.hsnCode}>
-              <CustomFormLabel>HSN Code</CustomFormLabel>
-              <CustomInput
-                placeholder="e.g. 32151190"
-                value={inkAndChemical.hsnCode || ""}
-                isReadOnly={isReadOnly}
-                onChange={(e) => setField("hsnCode", e.target.value.replace(/[^0-9]/g, "").slice(0, 8))}
-                style={{ height: "1.5rem", fontSize: "0.75rem" }}
-              />
-              {mergedErrors.hsnCode && <FormErrorMessage>{mergedErrors.hsnCode}</FormErrorMessage>}
+            {/* Master › GST HSN Code, Item Group and the item's taxes (report 2026-12-01) */}
+            <HsnSelect value={inkAndChemical.hsnCode} isReadOnly={isReadOnly} error={mergedErrors.hsnCode} onChange={(v) => setField("hsnCode", v)} />
+            <ItemGroupSelect
+              itemType="ink"
+              value={inkAndChemical.itemGroup}
+              isReadOnly={isReadOnly}
+              error={mergedErrors.itemGroup}
+              onChange={(v, group) => {
+                setField("itemGroup", v);
+                if (!id && !inkAndChemical.hsnCode && group?.hsnCode) setInkAndChemical((prev) => ({ ...prev, hsnCode: group.hsnCode }));
+              }}
+            />
+            <FormControl gridColumn={{ base: "span 1", md: "span 2" }}>
+              <TaxesGrid value={taxesFrom(inkAndChemical.taxes)} isReadOnly={isReadOnly} onChange={(rows) => setField("taxes", rows)} />
             </FormControl>
             {/* Units (#36): stock is kept in one unit; purchase units carry their factor to it */}
             <FormControl>
@@ -363,6 +401,28 @@ export default function InkAndChemicalUpdateForm({ id: propId, isReadOnly = fals
                   .map((u) => <option key={u} value={u}>{u}</option>)}
               </CustomSelect>
             </FormControl>
+            {/* The unit it is bought in (report 2026-12-01): RFQ, PO and MR lines start in it */}
+            <PurchaseUnitSelect
+              stockUom={inkAndChemical.stockUom || inkAndChemical.unitSymbol || ""}
+              purchaseUnits={(inkAndChemical.purchaseUoms || []).map((r) => r.uom).filter(Boolean)}
+              value={inkAndChemical.purchaseUom}
+              isReadOnly={isReadOnly}
+              error={mergedErrors.purchaseUom}
+              onChange={(v) => setField("purchaseUom", v)}
+            />
+            {/* ERPNext's Over Delivery/Receipt Allowance (%) of the item (report 2026-12-01 item 20): empty takes the plant's */}
+            <FormControl>
+              <CustomFormLabel>Over Delivery/Receipt Allowance (%)</CustomFormLabel>
+              <CustomInput
+                type="number"
+                min="0"
+                placeholder="Plant's setting"
+                value={inkAndChemical.overDeliveryReceiptAllowance ?? ""}
+                isReadOnly={isReadOnly}
+                onChange={(e) => setField("overDeliveryReceiptAllowance", e.target.value === "" ? null : e.target.value)}
+                style={{ height: "1.5rem", fontSize: "0.75rem" }}
+              />
+            </FormControl>
             <FormControl isInvalid={mergedErrors.reOrderQuantity}>
               <CustomFormLabel>Reorder Quantity</CustomFormLabel>
               <CustomInput
@@ -413,7 +473,7 @@ export default function InkAndChemicalUpdateForm({ id: propId, isReadOnly = fals
               </CustomButton>
               <CustomButton
                 designType={3}
-                onClick={() => navigate(-1)}
+                onClick={() => (isQuickAdd ? onCancel?.() : navigate(-1))}
                 style={{ height: "1.5rem", fontSize: "0.75rem" }}
               >
                 Cancel

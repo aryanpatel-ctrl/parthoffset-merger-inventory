@@ -44,10 +44,10 @@ import {
 import { BsCheckAll, BsArrowRight } from "react-icons/bs";
 import { useNotifications } from "../../../Admin/context/NotificationContext";
 import { useUser } from "@hooks";
+import { usePermission } from "../../../hooks/usePermission";
 import { userService } from "../../../api/services";
 import Pagination from "../../../Admin/components/Pagination";
-
-const serverUrl = import.meta.env.VITE_SERVER_URL;
+import apiClient from "../../../api/client";
 
 // ─── HELPERS ──────────────────────────────────────────────────────────────────
 const TYPE_META = {
@@ -409,7 +409,10 @@ function NotificationDetailModal({ notification, isOpen, onClose, onOpenEditor, 
 // ─── MAIN PAGE ────────────────────────────────────────────────────────────────
 export default function Notifications() {
   const navigate = useNavigate();
-  const { isSuperAdmin, user: currentUser } = useUser();
+  const { user: currentUser } = useUser();
+  // Everyone's notifications are a right of their own (owner 2026-11-30; every Super Admin holds it)
+  const { hasPermission } = usePermission();
+  const seesEveryone = hasPermission("notification_readAll");
   const [searchQuery, setSearchQuery] = useState("");
   const [typeFilter, setTypeFilter] = useState("");
   const [statusFilter, setStatusFilter] = useState("");
@@ -474,9 +477,6 @@ export default function Notifications() {
   const fetchRealNotifications = useCallback(async (isRefresh = false) => {
     setLoading(true);
     try {
-      const token = localStorage.getItem("admin_accessToken");
-      const headers = { Authorization: `Bearer ${token}` };
-
       const query = new URLSearchParams();
       if (userFilter) {
         query.set("userFilter", userFilter);
@@ -485,12 +485,9 @@ export default function Notifications() {
         query.set("bypassCache", "true");
       }
 
-      const url = `${serverUrl}/notification${query.toString() ? `?${query.toString()}` : ""}`;
-
-      // Fetch notifications from the dedicated API
-      const res = await fetch(url, { headers });
-      const json = await res.json();
-      const data = json.status && Array.isArray(json.data) ? json.data : [];
+      // Fetch notifications from the dedicated API (through the API client: its sign-in dialog, retry and LAN host)
+      const json = await apiClient.get(`/notification${query.toString() ? `?${query.toString()}` : ""}`);
+      const data = json?.status && Array.isArray(json.data) ? json.data : [];
 
       let currentReadIds = [];
       try {
@@ -519,7 +516,7 @@ export default function Notifications() {
     } finally {
       setLoading(false);
     }
-  }, [serverUrl, userFilter]);
+  }, [userFilter]);
 
   useEffect(() => {
     fetchRealNotifications();
@@ -662,8 +659,8 @@ export default function Notifications() {
         {/* ── Search & Filters ──────────────────────────────────────────────── */}
         <HStack w={{ base: "100%", md: "auto" }} spacing={2} wrap="wrap" mb={4}>
           <HStack spacing={2}>
-            {/* Only Super Admin can see "All Users" dropdown */}
-            {isSuperAdmin && (
+            {/* The "All Users" box: for those who may see everyone's */}
+            {seesEveryone && (
               <Select
                 size="xs"
                 value={userFilter}
@@ -694,9 +691,10 @@ export default function Notifications() {
               w={{ base: "115px", lg: "130px" }}
               _focus={{ borderColor: "#275B9B" }}
             >
-              <option value="Correction Required">Correction Required</option>
-              <option value="Approved">Approved</option>
-              <option value="Rejected">Rejected</option>
+              {/* Every kind the page knows how to show (System Notification too), not a second typed list */}
+              {Object.keys(TYPE_META).map((kind) => (
+                <option key={kind} value={kind}>{kind}</option>
+              ))}
             </Select>
 
             <Select

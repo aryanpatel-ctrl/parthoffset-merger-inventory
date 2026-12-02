@@ -1,4 +1,5 @@
 import { AnyColumn, eq, inArray, or, SQL, sql } from 'drizzle-orm';
+import { qualified } from '../db/sql-helpers';
 import { DomainError } from '../core/domain-error';
 import { idOf } from './fields';
 
@@ -115,10 +116,10 @@ export const onDates = (column: AnyColumn | SQL, range: DateRange): SQL | undefi
 
 /** An instant (created at …) as its company's local day, 'YYYY-MM-DD' (the day a list shows and filters it on) */
 export const localDayOf = (instant: AnyColumn | SQL, companyId: AnyColumn | SQL): SQL<string> =>
-  sql<string>`((${instant}) at time zone (select c.time_zone from companies c where c.id = ${companyId}))::date::text`;
+  sql<string>`((${instant}) at time zone (select c.time_zone from companies c where c.id = ${qualified(companyId)}))::date::text`;
 
 /** An instant (created at …) on the range's days in its company's time zone */
 export const onLocalDays = (instant: AnyColumn | SQL, companyId: AnyColumn | SQL, range: DateRange): SQL | undefined => {
   if (!range.from && !range.to) return undefined;
-  return onDates(sql`(${instant} at time zone (select c.time_zone from companies c where c.id = ${companyId}))::date`, range);
+  return onDates(sql`(${instant} at time zone (select c.time_zone from companies c where c.id = ${qualified(companyId)}))::date`, range);
 };

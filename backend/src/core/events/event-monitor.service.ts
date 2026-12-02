@@ -1,5 +1,6 @@
 import { Injectable } from '@nestjs/common';
 import { and, desc, eq, gt, lt, sql } from 'drizzle-orm';
+import { qualified } from '../../db/sql-helpers';
 import { paged, parsePaging } from '../../common/paging';
 import { Ctx } from '../../db/db.service';
 import { eventHandlerRuns, outboxEvents } from '../../db/schema';
@@ -50,7 +51,7 @@ export class EventMonitorService {
     const rows = await ctx.tx.select({
       id: outboxEvents.id, type: outboxEvents.type, docType: outboxEvents.docType, docId: outboxEvents.docId, status: outboxEvents.status, attempts: outboxEvents.attempts,
       lastError: outboxEvents.lastError, runAfter: outboxEvents.runAfter, createdAt: outboxEvents.createdAt, processedAt: outboxEvents.processedAt,
-      handled: sql<string[]>`array(select r.handler from event_handler_runs r where r.event_id = ${outboxEvents.id} order by r.at)`,
+      handled: sql<string[]>`array(select r.handler from event_handler_runs r where r.event_id = ${qualified(outboxEvents.id)} order by r.at)`,
     }).from(outboxEvents).where(where).orderBy(desc(outboxEvents.createdAt)).limit(paging.limit).offset(paging.offset);
     const [{ total }] = await ctx.tx.select({ total: sql<number>`count(*)::int` }).from(outboxEvents).where(where);
     return paged(rows, total, paging);

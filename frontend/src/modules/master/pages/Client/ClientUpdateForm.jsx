@@ -9,17 +9,14 @@ import {
   RadioGroup,
   Checkbox,
   Flex,
-  Image,
-  IconButton,
   InputGroup,
   InputRightElement,
   Box,
   Spinner,
 } from "@chakra-ui/react";
-import { BiRefresh, BiCheck } from "react-icons/bi";
 import FormLayout from "../../../../Admin/layouts/FormLayout";
 import SectionLayout from "../../../../Admin/layouts/SectionLayout";
-import { clientService, locationService, gstService } from "../../../../api/services";
+import { clientService, locationService } from "../../../../api/services";
 import { useArrayField } from "../../../../hooks/useArrayField";
 import { useEffect, useRef, useState } from "react";
 import { Helmet } from "react-helmet";
@@ -35,18 +32,32 @@ import CustomButton from "../../../../shared/components/forms/CustomButton";
 import { useFormState } from "../../../../hooks/useFormState";
 import { useFormData } from "../../../../hooks/useFormData";
 import { useFormSubmit } from "../../../../hooks/useFormSubmit";
-import { usePincodeLookup, matchStateName } from "../../../../hooks/usePincodeLookup";
+import { usePincodeLookup } from "../../../../hooks/usePincodeLookup";
 import { EMOJI, GSTIN, PHONE, PHONE_MESSAGE, PINCODE, PINCODE_MESSAGE, gstPanIssues } from "../../../../utils/partyValidation";
 import { useFormDefaults } from "../../../../hooks/useFormDefaults";
+import AddressContactsSection from "../../components/AddressContacts";
+import usePaymentTermsTemplates from "../PaymentTerms/usePaymentTermsTemplates";
+import useItemMasterOptions from "../../hooks/useItemMasterOptions";
 
-export default function ClientUpdateForm({ id: propId, isReadOnly = false, onClose }) {
+/**
+ * Client master form (create / update / view).
+ * Also the quick-add popup of other screens (Order Received, Product, Offset Die) through ClientFormModal: when
+ * `onSaved` is given without an id the form always creates a new client, then calls onSaved(createdClient)
+ * instead of navigating, and Cancel calls `onCancel`.
+ */
+export default function ClientUpdateForm({ id: propId, isReadOnly = false, onClose, onSaved, onCancel }) {
+  // The list's View popup also passes onSaved (to reload the list), together with the client's id: that is
+  // viewing a client, not a quick add
+  const isQuickAdd = typeof onSaved === "function" && !propId;
   const {
-    id,
+    id: stateId,
     navigate,
     loading, setLoading,
     errors, setErrors,
     showSuccess, showError, showWarning,
   } = useFormState({ propId, isReadOnly });
+  // In quick-add mode never pick up the host page's route id (e.g. /order-received/edit/:id)
+  const id = isQuickAdd ? null : stateId;
 
 
   const [client, setClient] = useState({
@@ -112,238 +123,12 @@ export default function ClientUpdateForm({ id: propId, isReadOnly = false, onClo
   const [isSameAddress, setIsSameAddress] = useState(false);
   const emailDuplicateCheckSeqRef = useRef(0);
 
-  // GST Verification states
-  const [captchaData, setCaptchaData] = useState(null);
-  const [captchaInput, setCaptchaInput] = useState("");
-  const [isVerifying, setIsVerifying] = useState(false);
-  const [isDetailsVisible, setIsDetailsVisible] = useState(id ? true : false);
-  const [isCaptchaLoading, setIsCaptchaLoading] = useState(false);
-  const { isPincodeLoading, setManualFallback, handlePincodeChange } = usePincodeLookup();
+  // The GST portal lookup (captcha, Verify, Skip) is gone: the server has none, so the details show at once
+  const isDetailsVisible = true;
+  const { isPincodeLoading, handlePincodeChange } = usePincodeLookup();
   const [pincodeHelpMessages, setPincodeHelpMessages] = useState({});
   const isIndia = (country) => country?.iso2 === "IN" || country?.name === "India";
 
-  const fetchCaptcha = async () => {
-    try {
-      setIsCaptchaLoading(true);
-      setCaptchaInput("");
-      const res = await gstService.getCaptcha();
-      if (res.status && res.data?.image) {
-        setCaptchaData(res.data);
-      }
-    } catch (error) {
-      // Silently handled
-    } finally {
-      setIsCaptchaLoading(false);
-    }
-  };
-
-  useEffect(() => {
-    if (!id && !isDetailsVisible) {
-      fetchCaptcha();
-    }
-  }, [id, isDetailsVisible]);
-
-  const handleVerifyGST = async () => {
-    // if (!client.gstNo || client.gstNo.length !== 15) {
-    //   setErrors((prev) => ({ ...prev, gstNo: "Please enter a valid 15-digit GST No." }));
-    //   return;
-    // }
-    if (!captchaInput) {
-      setErrors((prev) => ({ ...prev, captchaInput: "Please enter captcha" }));
-      return;
-    }
-    if (!captchaData?.sessionId) {
-      showError("Error", "Captcha session expired. Please refresh.");
-      fetchCaptcha();
-      return;
-    }
-
-    setIsVerifying(true);
-    try {
-      const res = await gstService.getGSTDetails({
-        sessionId: captchaData.sessionId,
-        gstin: client.gstNo,
-        captcha: captchaInput,
-      });
-
-      const serverData = res.data;
-      if (res.status && serverData) {
-        const gstData = serverData.data || serverData;
-        const hasData = gstData.lgnm || gstData.legalName || gstData.legal_name || gstData.gstin;
-
-        if (!hasData) {
-          const errorMsg = gstData.message || gstData.error || gstData.error_msg || gstData.status_msg;
-          showError("Verification Failed", errorMsg || "Invalid GST No. or Captcha.");
-          fetchCaptcha();
-          return;
-        }
-
-        // Construct address
-        let address = gstData.pradr?.adr || gstData.pradr?.addr?.adr || "";
-        if (!address && (gstData.pradr?.addr || gstData.pradr)) {
-          const addr = gstData.pradr?.addr || gstData.pradr;
-          const { bnm, flno, st, loc, bno, adr, dst, city, stcd, pncd } = addr;
-          address = [flno, bno, bnm, st, loc, dst, city, stcd, pncd].filter(Boolean).join(", ");
-        }
-
-        // Pincode extraction
-        let detectedPincode = gstData.pradr?.pncd || gstData.pradr?.addr?.pncd || "";
-        const pincodeRegex = /\b\d{6}\b/;
-        const match = address.match(pincodeRegex);
-        if (match) {
-          detectedPincode = match[0];
-          address = address.replace(pincodeRegex, "").replace(/,\s*,/g, ",").replace(/,\s*$/, "").trim();
-        }
-
-        // --- Start of Location Auto-fill Logic ---
-        const countryIso = "IN";
-        const india = countries.find(c => c.iso2 === countryIso) || { name: "India", iso2: "IN" };
-
-        let targetState = null;
-        let targetCity = null;
-
-        // GST State Code Map
-        const GST_STATE_CODE_MAP = {
-          "01": "Jammu and Kashmir", "02": "Himachal Pradesh", "03": "Punjab", "04": "Chandigarh",
-          "05": "Uttarakhand", "06": "Haryana", "07": "Delhi", "08": "Rajasthan", "09": "Uttar Pradesh",
-          "10": "Bihar", "11": "Sikkim", "12": "Arunachal Pradesh", "13": "Nagaland", "14": "Manipur",
-          "15": "Mizoram", "16": "Tripura", "17": "Meghalaya", "18": "Assam", "19": "West Bengal",
-          "20": "Jharkhand", "21": "Odisha", "22": "Chhattisgarh", "23": "Madhya Pradesh", "24": "Gujarat",
-          "26": "Dadra and Nagar Haveli and Daman and Diu", "27": "Maharashtra", "29": "Karnataka",
-          "30": "Goa", "31": "Lakshadweep", "32": "Kerala", "33": "Tamil Nadu", "34": "Puducherry",
-          "35": "Andaman and Nicobar Islands", "36": "Telangana", "37": "Andhra Pradesh", "38": "Ladakh", "97": "Other Territory"
-        };
-
-        const gstStateCode = client.gstNo.substring(0, 2);
-        const stateNameFromCode = GST_STATE_CODE_MAP[gstStateCode];
-        const stateNameFromApi = gstData.pradr?.addr?.st || gstData.pradr?.st || "";
-
-        // Fetch States manually to identify ISO
-        let allStates = officeStates;
-        if (!allStates || allStates.length === 0) {
-          const statesRes = await locationService.getStates(countryIso);
-          if (statesRes.status && Array.isArray(statesRes.data)) {
-            allStates = statesRes.data;
-            setOfficeStates(allStates);
-          }
-        }
-
-        // Try matching state from response or code
-        targetState = allStates.find(s =>
-          s.name.toLowerCase() === stateNameFromCode?.toLowerCase() ||
-          s.name.toLowerCase() === stateNameFromApi?.toLowerCase()
-        );
-
-        let targetDist = gstData.pradr?.dist || gstData.pradr?.addr?.dst || gstData.pradr?.dst || "";
-        let pincodeCities = [];
-
-        if (pincodeRegex.test(detectedPincode)) {
-          try {
-            const pinRes = await locationService.getPincodeDetails(detectedPincode);
-            if (pinRes.status && pinRes.data && pinRes.data.found) {
-              const pinData = pinRes.data;
-              if (pinData.state) {
-                const matchedPinState = matchStateName(allStates, pinData.state);
-                if (matchedPinState) targetState = matchedPinState;
-              }
-              if (pinData.district) targetDist = pinData.district;
-              if (Array.isArray(pinData.cities)) {
-                pincodeCities = pinData.cities;
-                setOfficeCities(pincodeCities);
-              }
-              setManualFallback("office", false);
-              setPincodeHelpMessages(prev => ({ ...prev, office: "" }));
-            } else {
-              setManualFallback("office", true);
-              setPincodeHelpMessages(prev => ({
-                ...prev,
-                office: "Pincode not found — please select State and enter City manually."
-              }));
-            }
-          } catch (pinErr) {
-            console.error("Error fetching pincode details in GST verification:", pinErr);
-            setManualFallback("office", true);
-          }
-        }
-
-        if (pincodeCities.length > 0) {
-          const districtFromApi = (targetDist || "").toLowerCase().trim();
-          const cityFromApi = (gstData.pradr?.addr?.city || gstData.pradr?.city || "").toLowerCase().trim();
-          const fullAddressLower = address.toLowerCase();
-
-          targetCity = pincodeCities.find(c => {
-            const cityName = String(c.name || c.id || "").toLowerCase().trim();
-            return cityName === cityFromApi || cityName === districtFromApi;
-          });
-
-          if (!targetCity) {
-            targetCity = pincodeCities.find(c => {
-              const cityName = String(c.name || c.id || "").toLowerCase().trim();
-              return (cityFromApi && cityFromApi.includes(cityName)) ||
-                (districtFromApi && districtFromApi.includes(cityName)) ||
-                cityName.includes(cityFromApi || "___") ||
-                cityName.includes(districtFromApi || "___");
-            });
-          }
-
-          if (!targetCity) {
-            targetCity = pincodeCities.find(c => {
-              const cityName = String(c.name || c.id || "").toLowerCase().trim();
-              return cityName.length > 3 && fullAddressLower.includes(cityName);
-            });
-          }
-
-          if (!targetCity && pincodeCities.length > 0) {
-            targetCity = pincodeCities[0];
-          }
-        }
-        // --- End of Location Auto-fill Logic ---
-
-        setClient((prev) => {
-          const updates = {
-            clientName: gstData.lgnm || gstData.legalName || gstData.legal_name || prev.clientName,
-            mailingName: gstData.tradeNam || gstData.tradeName || gstData.trade_name || gstData.tpnm || gstData.lgnm || gstData.legalName || prev.mailingName,
-            officeAddress: address || prev.officeAddress,
-            officeDist: targetDist || prev.officeDist,
-            officePincode: detectedPincode || prev.officePincode,
-            officeCountry: prev.officeCountry?.iso2 === india.iso2 ? prev.officeCountry : india,
-            officeState: targetState || prev.officeState,
-            officeCity: targetCity || null,
-          };
-          if (GSTIN.test(client.gstNo)) {
-            updates.pan = client.gstNo.substring(2, 12);
-          } else {
-            updates.pan = "";
-          }
-          return { ...prev, ...updates };
-        });
-
-        setCaptchaData(null);
-        setCaptchaInput("");
-        showSuccess("Verified", "GST Verified Successfully!");
-        setIsDetailsVisible(true);
-      } else {
-        showError("Error", serverData?.message || res.message || "Invalid Captcha or GST No.");
-        fetchCaptcha();
-      }
-    } catch (error) {
-      // Silently handled
-      showError("Error", "An error occurred during verification.");
-    } finally {
-      setIsVerifying(false);
-    }
-  };
-
-  const handleSkip = () => {
-    setIsDetailsVisible(true);
-    setCaptchaData(null);
-    setCaptchaInput("");
-    setErrors((prev) => {
-      const next = { ...prev };
-      delete next.gstNo;
-      return next;
-    });
-  };
 
 
 
@@ -610,6 +395,21 @@ export default function ClientUpdateForm({ id: propId, isReadOnly = false, onClo
   }, [countries, client.officeCountry, client.factoryCountry, client.factoryUnits]);
 
   // Use centralized form data loading hook
+  // Master › Payment Terms' active ones for the box
+  const { options: termOptions } = usePaymentTermsTemplates();
+  const { options: sellingLists } = useItemMasterOptions("priceLists", "selling");
+  // The Concern Person is the primary contact's, the Office / Factory addresses the client's Addresses: read again after
+  // the Address & Contacts section changes them (unsaved edits of the other fields stay)
+  const CONTACT_FIELDS = ["concernPersonName", "concernPersonPhoneNo", "concernPersonEmail", "isFactory", "addMoreFactories", "factoryUnits"];
+  const refreshContactFields = () => clientService.getById(id).then((res) => {
+    const data = res?.data;
+    if (!data) return;
+    const linked = (k) => CONTACT_FIELDS.includes(k) || /^(office|factory)[A-Z]/.test(k);
+    const pick = (prev) => ({ ...prev, ...Object.fromEntries(Object.keys(data).filter(linked).map((k) => [k, data[k] ?? ""])) });
+    setClient(pick);
+    setInitialClient((prev) => (prev ? pick(prev) : prev));
+  }).catch(() => {});
+
   useFormData({
     id,
     fetchFn: clientService.getById,
@@ -1258,6 +1058,10 @@ export default function ClientUpdateForm({ id: propId, isReadOnly = false, onClo
       if (Array.isArray(warnings) && warnings.length) {
         showWarning("Please check", warnings.map((w) => (typeof w === "string" ? w : w?.message || w?.reason || "")).filter(Boolean).join(" "));
       }
+      if (isQuickAdd) {
+        onSaved(res?.data?.data || res?.data);
+        return;
+      }
       navigate(-1);
     },
     onError: (msg) => showError("Error", msg),
@@ -1272,11 +1076,13 @@ export default function ClientUpdateForm({ id: propId, isReadOnly = false, onClo
 
   return (
     <>
-      <Helmet>
-        <title>
-          {isReadOnly ? "View" : id ? "Update" : "Create"} Client | Parthoffset
-        </title>
-      </Helmet>
+      {!isQuickAdd && (
+        <Helmet>
+          <title>
+            {isReadOnly ? "View" : id ? "Update" : "Create"} Client | Parthoffset
+          </title>
+        </Helmet>
+      )}
       <FormLayout>
         <SectionLayout>
           <SimpleGrid columns={{ base: 1, md: 3 }} spacingX={4} spacingY={2} w="100%">
@@ -1311,11 +1117,6 @@ export default function ClientUpdateForm({ id: propId, isReadOnly = false, onClo
                         return next;
                       });
                     }}
-                    onFocus={() => {
-                      if (!captchaData && !isReadOnly && !id && !isDetailsVisible) {
-                        fetchCaptcha();
-                      }
-                    }}
                     style={{ height: "1.5rem", fontSize: "0.75rem" }}
                   />
                   {errors.gstNo && (
@@ -1327,76 +1128,6 @@ export default function ClientUpdateForm({ id: propId, isReadOnly = false, onClo
               </Flex>
             </FormControl>
 
-            {!isDetailsVisible && !id && (
-              <FormControl isInvalid={errors.captchaInput}>
-                <CustomFormLabel mb={0} fontSize="0.7rem" fontWeight="bold">Captcha</CustomFormLabel>
-                <Flex align="center" gap={2} h={{ md: "3.5rem" }}>
-                  <Box bg="white" p={1} borderRadius="md" border="1px solid #E2E8F0" minW="130px" h="3.2rem" display="flex" alignItems="center" justifyContent="center">
-                    {isCaptchaLoading ? (
-                      <Spinner size="sm" color="blue.500" />
-                    ) : captchaData?.image ? (
-                      <Image src={captchaData.image} alt="captcha" h="3rem" w="auto" />
-                    ) : (
-                      <Text fontSize="xs" color="gray.500">No Captcha</Text>
-                    )}
-                  </Box>
-                  {captchaData && (
-                    <>
-                      <IconButton
-                        icon={<BiRefresh />}
-                        size="xs"
-                        onClick={fetchCaptcha}
-                        aria-label="Refresh Captcha"
-                        isLoading={isCaptchaLoading}
-                      />
-                      <Box position="relative" w="180px" minW="150px" flexShrink={0}>
-                        <CustomInput
-                          placeholder="Enter Captcha"
-                          value={captchaInput}
-                          onChange={(e) => {
-                            setCaptchaInput(e.target.value.toUpperCase());
-                            setErrors((prev) => {
-                              const next = { ...prev };
-                              delete next.captchaInput;
-                              return next;
-                            });
-                          }}
-                          w="100%"
-                          maxLength={6}
-                          style={{ height: "1.5rem", fontSize: "0.75rem" }}
-                        />
-                        {errors.captchaInput && (
-                          <Text color="red" fontSize="12px" position="absolute" top="100%" left="0" mt="2px" whiteSpace="nowrap">
-                            {errors.captchaInput}
-                          </Text>
-                        )}
-                      </Box>
-                      <CustomButton
-                        size="xs"
-                        h="1.5rem"
-                        minW="80px"
-                        flexShrink={0}
-                        onClick={handleVerifyGST}
-                        isLoading={isVerifying}
-                        leftIcon={<BiCheck />}
-                      >
-                        Verify
-                      </CustomButton>
-                    </>
-                  )}
-                  <CustomButton
-                    size="xs"
-                    h="1.5rem"
-                    minW="80px"
-                    variant="outline"
-                    onClick={handleSkip}
-                  >
-                    Skip
-                  </CustomButton>
-                </Flex>
-
-              </FormControl>
-            )}
           </SimpleGrid>
         </SectionLayout>
 
@@ -1512,6 +1243,36 @@ export default function ClientUpdateForm({ id: propId, isReadOnly = false, onClo
                   {errors.creditLimit && (
                     <FormErrorMessage mt={0} fontSize="12px" lineHeight="short" color="red">{errors.creditLimit}</FormErrorMessage>
                   )}
+                </FormControl>
+                {/* Its Payment Terms Template (ERPNext's Customer: Default Payment Terms Template) */}
+                <FormControl>
+                  <CustomFormLabel mb={0} fontSize="0.7rem" fontWeight="bold">Payment Terms Template</CustomFormLabel>
+                  <CustomSelect
+                    placeholder="None"
+                    aria-label="Payment Terms Template"
+                    value={client.paymentTermsTemplateId || ""}
+                    isDisabled={isReadOnly}
+                    onChange={(e) => setField("paymentTermsTemplateId", e.target.value || null)}
+                    style={{ height: "1.5rem", fontSize: "0.75rem" }}
+                  >
+                    {client.paymentTermsTemplateId && !termOptions.some((t) => t._id === client.paymentTermsTemplateId) && <option value={client.paymentTermsTemplateId}>Disabled template (kept)</option>}
+                    {termOptions.map((t) => <option key={t._id} value={t._id}>{t.words || t.templateName}</option>)}
+                  </CustomSelect>
+                </FormControl>
+                {/* Its Default Price List (ERPNext's Customer: a selling list its Customer PO rates start from) */}
+                <FormControl>
+                  <CustomFormLabel mb={0} fontSize="0.7rem" fontWeight="bold">Default Price List</CustomFormLabel>
+                  <CustomSelect
+                    placeholder="None (the selling setting's)"
+                    aria-label="Default Price List"
+                    value={client.defaultPriceListId || ""}
+                    isDisabled={isReadOnly}
+                    onChange={(e) => setField("defaultPriceListId", e.target.value || "")}
+                    style={{ height: "1.5rem", fontSize: "0.75rem" }}
+                  >
+                    {client.defaultPriceListId && !sellingLists.some((l) => l._id === client.defaultPriceListId) && <option value={client.defaultPriceListId}>Disabled price list (kept)</option>}
+                    {sellingLists.map((l) => <option key={l._id} value={l._id}>{l.priceListName}</option>)}
+                  </CustomSelect>
                 </FormControl>
               </SimpleGrid>
             </SectionLayout>
@@ -2460,6 +2221,8 @@ export default function ClientUpdateForm({ id: propId, isReadOnly = false, onClo
                 )}
               </SimpleGrid>
             </SectionLayout>
+            {/* Its people (report 2026-12-01: ERPNext's Contact); a saved client only */}
+            {id && !isQuickAdd && <AddressContactsSection kind="client" partyId={id} canEdit={!isReadOnly} onChanged={refreshContactFields} />}
             <ButtonsLayout>
               {!isReadOnly ? (
                 <>
@@ -2473,7 +2236,7 @@ export default function ClientUpdateForm({ id: propId, isReadOnly = false, onClo
                   </CustomButton>
                   <CustomButton
                     designType={3}
-                    onClick={() => navigate(-1)}
+                    onClick={() => (isQuickAdd ? onCancel?.() : navigate(-1))}
                     style={{ height: "1.5rem", fontSize: "0.75rem" }}
                   >
                     Cancel

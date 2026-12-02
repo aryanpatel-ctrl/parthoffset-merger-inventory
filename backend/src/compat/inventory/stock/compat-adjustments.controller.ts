@@ -35,8 +35,8 @@ const ownWords = (e: unknown) => {
  * draft (the form's lines: a stock row picked, or an item, bin and batch typed; signed quantities in the stock unit),
  * submit, approve / reject, post, cancel, delete (a draft: cancelled with the reason, the platform keeps every
  * document). The platform approves every adjustment through its workflow: there is no value below which one is
- * approved by itself (the current app's adjustment_approval_threshold). Amend (a corrected copy of a cancelled one) is
- * not on the platform. Refusals the platform answers 409 are the current app's 400 (ApiError.badRequest).
+ * approved by itself (the current app's adjustment_approval_threshold). Amend makes a corrected draft of a cancelled
+ * one. Refusals the platform answers 409 are the current app's 400 (ApiError.badRequest).
  */
 @CompatController('inventory/adjustments')
 export class CompatAdjustmentsController {
@@ -95,7 +95,8 @@ export class CompatAdjustmentsController {
           key = lot;
         } else {
           key = {
-            itemId: await resolveItem(ctx, this.items, l, { create: true, at, madeFor: 'a stock adjustment line' }),
+            // Only an item of the master (masters first): a typed name no item has is refused, never made here
+            itemId: await resolveItem(ctx, this.items, l, { at }),
             storageLocationId: await idIn(ctx.tx, storageLocations, l.location, `${at}: storage location not found`),
             batch: text(l.batchNumber).trim(),
             stockType: 'unrestricted',
@@ -290,7 +291,7 @@ export class CompatCancelledAdjustmentsController {
 /**
  * The activity timelines of stock adjustments and material issues (shared/doc/ActivityFeed.jsx: GET
  * /inventory/activity/<docType>/<id>, the current app's activity.service), as other areas add theirs under the same
- * path. An adjustment's: its change log and approvals. Material issue documents are not on the platform: none is found.
+ * path. An adjustment's: its change log and approvals; a material issue slip's: its change log.
  */
 @CompatController('inventory/activity')
 export class CompatStockActivityController {
@@ -317,6 +318,10 @@ export class CompatStockActivityController {
     if (!LEGACY_ID.test(String(docId)) && !/^[0-9a-f-]{36}$/i.test(String(docId))) throw new CompatError(400, 'Invalid document id');
     return oldOk('Activity retrieved successfully', await read(this.db, who, async (ctx) => {
       const id = await platformId(ctx.tx, materialIssues, docId, 'Material Issue not found');
+      // Only a slip of a company and plant the user reads stock at, as the slip itself
+      const [slip] = await ctx.tx.select({ companyId: materialIssues.companyId, plantId: materialIssues.plantId }).from(materialIssues).where(eq(materialIssues.id, id)).limit(1);
+      if (!slip) throw new CompatError(404, 'Material Issue not found');
+      assertCan(who, 'stock_read', { companyId: slip.companyId, plantId: slip.plantId }, 'see this material issue');
       const history = (await this.audit.history(ctx, id)) as HistoryRow[];
       return mongoIds(oldActivity('issue', id, history, await people(ctx, history.map((h) => h.userId))));
     }));

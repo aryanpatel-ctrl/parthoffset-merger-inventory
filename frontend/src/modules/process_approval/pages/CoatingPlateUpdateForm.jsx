@@ -36,7 +36,7 @@ import {
   HStack,
 } from "@chakra-ui/react";
 import { ChevronDownIcon, DownloadIcon } from "@chakra-ui/icons";
-import CustomVendorModel from "../../../shared/components/modals/CustomVendorModel";
+import VendorFormModal from "../../master/pages/Vendor/VendorFormModal";
 import FormLayout from "../../../Admin/layouts/FormLayout";
 import SectionLayout from "../../../Admin/layouts/SectionLayout";
 import ButtonsLayout from "../../../Admin/layouts/ButtonsLayout";
@@ -48,7 +48,6 @@ import CustomSelect from "../../../shared/components/forms/CustomSelect";
 import CustomButton from "../../../shared/components/forms/CustomButton";
 import AutoResizeTextarea from "../../../components/common/AutoResizeTextarea";
 import CustomDateTimePicker from "../../../shared/components/forms/CustomDateTimePicker";
-import StatusSelect from "../../../Admin/components/StatusSelect";
 import CustomMultiSelect from "../../../shared/components/forms/CustomMultiSelect";
 import { coatingPlateService } from "../../../api/services";
 import { useFormState } from "../../../hooks/useFormState.jsx";
@@ -102,9 +101,9 @@ export default function CoatingPlateForm({ id: propId, isReadOnly = false, initi
   const vendorModal = useDisclosure();
 
   // Handler for new vendor created successfully
+  // The vendor popup (the Master > Vendor form) says it was created: the list is reloaded to show it
   const handleNewVendorSuccess = () => {
     refetchDropdowns();
-    showSuccess("Success", "Vendor created successfully");
   };
 
   // Owner 2026-11-21: designers as the server marks them; a designer without designer_chooseAny chooses only themselves
@@ -982,7 +981,6 @@ export default function CoatingPlateForm({ id: propId, isReadOnly = false, initi
               </FormControl>
             )}
 
-            <StatusSelect formData={coatingPlate} setFormData={setCoatingPlate} errors={errors} isReadOnly={isReadOnly} />
 
             {/* Send to Vendor — always enabled, allows multiple sends */}
             {!isReadOnly && id && (
@@ -1398,7 +1396,7 @@ export default function CoatingPlateForm({ id: propId, isReadOnly = false, initi
       </FormLayout>
 
       {/* Add New Vendor Modal */}
-      <CustomVendorModel
+      <VendorFormModal
         isOpen={vendorModal.isOpen}
         onClose={vendorModal.onClose}
         onSuccess={handleNewVendorSuccess}

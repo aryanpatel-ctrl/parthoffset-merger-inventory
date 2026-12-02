@@ -76,7 +76,8 @@ describe('direct PO', () => {
     const line = { itemId: s.t.paper, quantity: 10, rate: 9 };
     const po = (await make({ supplierId: s.t.mumbai, plantId: s.t.ahd, deliveryDate: inDays(5), lines: [line] })).body.data;
     expect(po.lines[0].gstPercent).toBe(12);
-    await owner.query(`update items set gst_rate = null where id = $1`, [s.t.paper]);
+    // No taxes of its own, in its item group or on its HSN (report 2026-12-01, ERPNext get_item_tax_template): the setting
+    await owner.query(`delete from item_taxes where item_id = $1`, [s.t.paper]);
     await s.inT((ctx) => app.get(SettingsService).set(ctx, 'purchasing.default_gst_percent', 5));
     expect((await make({ supplierId: s.t.mumbai, plantId: s.t.ahd, deliveryDate: inDays(5), lines: [line] })).body.data.lines[0].gstPercent).toBe(5);
   });

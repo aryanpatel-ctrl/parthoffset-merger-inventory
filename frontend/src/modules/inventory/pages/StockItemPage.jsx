@@ -226,8 +226,8 @@ export default function StockItemPage() {
         <ItemsGrid mode="read" rows={comingIn.purchaseOrders} emptyText="Nothing on order" columns={[
           { key: "po", label: "PO", render: (p) => <DocLink to={docUrlOf("po", p.id)}>{p.number}</DocLink> },
           { key: "supplier", label: "Supplier", render: (p) => p.supplier || "—" },
-          { key: "ordered", label: "Ordered", align: "right", render: (p) => q(p.ordered) },
-          { key: "received", label: "In stock", align: "right", render: (p) => q(p.received) },
+          { key: "ordered", label: "Ordered", align: "right", render: (p) => (p.ordered === null ? <Muted>—</Muted> : q(p.ordered)) },
+          { key: "received", label: "Received", align: "right", render: (p) => (p.received === null ? <Muted>—</Muted> : q(p.received)) },
           { key: "inGrn", label: "At store (GRN)", align: "right", render: (p) => (p.inGrn > 0 ? q(p.inGrn) : <Muted>—</Muted>) },
           { key: "pending", label: "To arrive", align: "right", render: (p) => <Text as="span" fontWeight="medium">{q(p.pending)}</Text> },
           { key: "expected", label: "Expected", render: (p) => formatDate(p.expected) || "—" },

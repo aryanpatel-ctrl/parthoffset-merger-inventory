@@ -3,6 +3,7 @@ import { MIN_REASON } from '../../core/documents/lifecycle';
 import { likeText } from '../../common/like';
 import { Injectable } from '@nestjs/common';
 import { and, desc, eq, ilike, inArray, isNotNull, ne, or, sql } from 'drizzle-orm';
+import { qualified } from '../../db/sql-helpers';
 import { dateRangeOf, documentNumbersOf, idsOf, ListFilterQuery, localDayOf, oneOf, onLocalDays, statusesOf } from '../../common/list-filters';
 import { statusCountsOf, TabCounts } from '../../common/list-counts';
 import { paged, Paging, parsePaging } from '../../common/paging';
@@ -18,8 +19,8 @@ import { categories, changeLog, clients, documents, items, ordersReceived, paper
 import type { PrintSide } from '../../db/schema/sales';
 import { optionalText } from '../../common/fields';
 import { ProcessOptionsService } from '../masters/process-options.service';
+import { optionNamesById } from '../masters/process-option-views';
 import { inScope, DataScope } from '../../core/authz/data-scope';
-import { offeredName, optionNamesOf } from '../masters/process-option-views';
 import { BOARD_DIRECTIONS, emptySide, PROCESS_SIDES, PrintSideInput, printSideOf, prints, revisionLabel } from './domain/order-rules';
 import { OrderFlowHooks, SOB } from './order-flow-hooks';
 import { OrdersService } from './orders.service';
@@ -28,8 +29,9 @@ import { operationsAsked } from '../masters/domain/operations';
 
 export interface SobInput {
   sizeInMm?: string | null;
-  boxStyle?: string | null;
-  labelType?: string | null;
+  /** Master › Process Options › Box style and Label type, by id */
+  boxStyleId?: string | null;
+  labelTypeId?: string | null;
   boardDirection?: string | null;
   processSide?: string | null;
   referenceId?: string | null;
@@ -52,7 +54,7 @@ export interface SobInput {
   reason?: string;
 }
 
-const FIELDS = ['sizeInMm', 'boxStyle', 'labelType', 'boardDirection', 'processSide', 'referenceId', 'front', 'back', 'dieCut', 'emboss', 'embossTypeIds', 'dieCutEmboss', 'cutting', 'folding', 'bindingId', 'pestingId',
+const FIELDS = ['sizeInMm', 'boxStyleId', 'labelTypeId', 'boardDirection', 'processSide', 'referenceId', 'front', 'back', 'dieCut', 'emboss', 'embossTypeIds', 'dieCutEmboss', 'cutting', 'folding', 'bindingId', 'pestingId',
   'backToBackPesting', 'windowPesting', 'otherOperations', 'comment'] as const;
 const FLAGS = ['dieCut', 'emboss', 'dieCutEmboss', 'cutting', 'folding', 'backToBackPesting', 'windowPesting'] as const;
 
@@ -98,16 +100,16 @@ export class SobService {
     const open = (await this.docs.openSuccessors(ctx, order.id)).filter((f) => f.docType === SOB);
     if (open.length) throw new DomainError(`${order.number} already has ${open[0].label}`, 409);
     const id = randomUUID();
-    const [product] = await ctx.tx.select({ size: products.size, boxStyle: products.boxStyle, boardDirection: products.boardDirection }).from(products).where(eq(products.id, order.productId)).limit(1);
+    const [product] = await ctx.tx.select({ size: products.size, boxStyleId: products.boxStyleId, boardDirection: products.boardDirection }).from(products).where(eq(products.id, order.productId)).limit(1);
     const last = order.artworkKind === 'repeat' ? await this.lastApprovedOf(ctx, order.productId, order.id) : null;
     await this.docs.register(ctx, { id, docType: SOB, companyId: order.companyId, plantId: order.plantId, from: { id: order.id, relation: 'booked_as' }, ...(last ? { reason: `A repeat order: its process from ${last.number}` } : {}) });
     const process = last
       ? {
-        sizeInMm: last.sizeInMm, boxStyle: last.boxStyle, boardDirection: last.boardDirection, processSide: last.processSide, front: last.front, back: last.back,
+        sizeInMm: last.sizeInMm, boxStyleId: last.boxStyleId, boardDirection: last.boardDirection, processSide: last.processSide, front: last.front, back: last.back,
         dieCut: last.dieCut, emboss: last.emboss, embossTypeIds: last.embossTypeIds, dieCutEmboss: last.dieCutEmboss, cutting: last.cutting, folding: last.folding, bindingId: last.bindingId, pestingId: last.pestingId,
         backToBackPesting: last.backToBackPesting, windowPesting: last.windowPesting, otherOperations: last.otherOperations,
       }
-      : { sizeInMm: product?.size?.trim().slice(0, 50) || null, boxStyle: product?.boxStyle ?? null, boardDirection: product?.boardDirection ?? null, front: emptySide(), back: emptySide() };
+      : { sizeInMm: product?.size?.trim().slice(0, 50) || null, boxStyleId: product?.boxStyleId ?? null, boardDirection: product?.boardDirection ?? null, front: emptySide(), back: emptySide() };
     await ctx.tx.insert(salesOrderBookings).values({ id, tenantId: ctx.tenantId, companyId: order.companyId, plantId: order.plantId, orderId: order.id, ...process, createdBy: ctx.userId });
     return this.get(ctx, id);
   }
@@ -200,10 +202,11 @@ export class SobService {
     if (sob.status === 'cancelled') throw new DomainError(`${sob.number} is cancelled`, 409);
     if (sob.status === 'pending_approval') throw new DomainError(`${sob.number} is waiting for approval: take it back to change it`, 409);
     const pick = <K extends keyof SobInput>(k: K, fallback: unknown) => (input[k] === undefined ? fallback : input[k]);
-    // The box style: one of Master › Process Options › Box style (owner 2026-11-21: was a list in the code); the one it has stays
-    const boxStyle = offeredName(optionalText(pick('boxStyle', sob.boxStyle), 'Box style', 40), input.boxStyle === undefined ? [] : await optionNamesOf(ctx, 'box_style'), sob.boxStyle, 'Box style', 'box_style');
-    // A label's type: one of Master › Process Options › Label type; the one it has stays
-    const labelType = offeredName(optionalText(pick('labelType', sob.labelType), 'Label type', 40), input.labelType === undefined ? [] : await optionNamesOf(ctx, 'label_type'), sob.labelType, 'Label type', 'label_type');
+    // The box style and a label's type: active ones of Master › Process Options (owner 2026-11-21: were lists in the code); the one it has stays
+    const boxStyleId = (pick('boxStyleId', sob.boxStyleId) as string | null) || null;
+    const labelTypeId = (pick('labelTypeId', sob.labelTypeId) as string | null) || null;
+    if (boxStyleId && boxStyleId !== sob.boxStyleId) await this.options.activeOfKind(ctx, 'box_style', [boxStyleId], 'The box style');
+    if (labelTypeId && labelTypeId !== sob.labelTypeId) await this.options.activeOfKind(ctx, 'label_type', [labelTypeId], 'The label type');
     const boardDirection = optionalText(pick('boardDirection', sob.boardDirection), 'Board direction', 20);
     if (boardDirection && !(BOARD_DIRECTIONS as readonly string[]).includes(boardDirection)) throw new DomainError(`The board direction is one of: ${BOARD_DIRECTIONS.join(', ')}`, 422);
     const processSide = optionalText(pick('processSide', sob.processSide), 'Process side', 10);
@@ -228,7 +231,7 @@ export class SobService {
       return [f, v];
     })) as Record<(typeof FLAGS)[number], boolean>;
     const after = {
-      sizeInMm: optionalText(pick('sizeInMm', sob.sizeInMm), 'Size in mm', 50), boxStyle, labelType, processSide, boardDirection, referenceId: optionalText(pick('referenceId', sob.referenceId), 'Reference', 50),
+      sizeInMm: optionalText(pick('sizeInMm', sob.sizeInMm), 'Size in mm', 50), boxStyleId, labelTypeId, processSide, boardDirection, referenceId: optionalText(pick('referenceId', sob.referenceId), 'Reference', 50),
       front, back, ...flags, embossTypeIds: flags.emboss ? embossTypeIds : [], bindingId, pestingId, otherOperations, comment: optionalText(pick('comment', sob.comment), 'Comment', 2000),
     };
     const changes = diff(sob, { ...sob, ...after }, [...FIELDS]);
@@ -267,13 +270,12 @@ export class SobService {
     if (why.length < MIN_REASON) throw new DomainError(`${sob.number} is approved: say why it changes (at least 5 characters)`, 422);
     if (!actor) return;
     // Owner 2026-11-21: a completed SOB is changed by who holds completedOrder_edit (never by a role's name)
-    const docOf = await this.docs.get(ctx, sob.id);
-    if (!can(actor, 'completedOrder_edit', { companyId: docOf.companyId, plantId: docOf.plantId })) {
+    const doc = await this.docs.get(ctx, sob.id);
+    if (!can(actor, 'completedOrder_edit', { companyId: doc.companyId, plantId: doc.plantId })) {
       throw new DomainError(`${sob.number} is complete: it is changed by who may change completed SOBs and ArtWorks (completedOrder_edit)`, 403);
     }
     const steps = await this.workflow.stepsFor(ctx, sob.id);
     if (!steps.length) return;
-    const doc = await this.docs.get(ctx, sob.id);
     const missing = steps.filter((s) => !can(actor, s.permission, { companyId: doc.companyId, plantId: doc.plantId }));
     if (missing.length) {
       throw new DomainError(`${sob.number} is approved through ${steps.map((s) => s.label).join(', ')}: a change to it is made by its approver (${missing.map((s) => s.permission).join(', ')})`, 403);
@@ -386,35 +388,35 @@ export class SobService {
 
   /** The SOB with its order (the order's figures are the order's own) */
   async get(ctx: Ctx, id: string) {
-    const doc = await this.docs.get(ctx, id);
-    const [h] = await ctx.tx.select().from(salesOrderBookings).where(eq(salesOrderBookings.id, id)).limit(1);
-    if (!h) throw new DomainError('SOB not found', 404);
-    const { tenantId: _t, ...rest } = h;
-    const order = await this.orders.get(ctx, h.orderId);
-    // The order's place of supply, shown with the SOB too (display only)
-    return { ...rest, number: doc.label, status: doc.status, order, placeOfSupply: order.placeOfSupply };
+    // One shape for one SOB and for a list page (getMany)
+    const [sob] = await this.getMany(ctx, [id]);
+    if (!sob) throw new DomainError('SOB not found', 404);
+    return sob;
   }
 
   /**
    * Several SOBs as get() gives each (the same shape, in the order of `ids`; ids of no SOB are left out), in a few
    * queries for a whole list page (the compatibility layer's list rows are whole SOBs, as the current app's)
    */
-  async getMany(ctx: Ctx, ids: string[]): Promise<Awaited<ReturnType<SobService['get']>>[]> {
+  async getMany(ctx: Ctx, ids: string[]) {
     const wanted = [...new Set(ids)];
-    if (!wanted.length) return [];
-    const docRows = await ctx.tx.select().from(documents).where(inArray(documents.id, wanted));
-    const rows = await ctx.tx.select().from(salesOrderBookings).where(inArray(salesOrderBookings.id, wanted));
+    const docRows = wanted.length ? await ctx.tx.select().from(documents).where(inArray(documents.id, wanted)) : [];
+    const rows = wanted.length ? await ctx.tx.select().from(salesOrderBookings).where(inArray(salesOrderBookings.id, wanted)) : [];
     const orders = await this.orders.getMany(ctx, [...new Set(rows.map((r) => r.orderId))]);
-    const out: Awaited<ReturnType<SobService['get']>>[] = [];
-    for (const id of ids) {
+    // Its box style's and label type's names, as the master has them now
+    const names = await optionNamesById(ctx, rows.flatMap((r) => [r.boxStyleId, r.labelTypeId]));
+    return ids.flatMap((id) => {
       const doc = docRows.find((d) => d.id === id);
       const h = rows.find((x) => x.id === id);
       const order = h && orders.find((o) => o.id === h.orderId);
-      if (!doc || !h || !order) continue;
+      if (!doc || !h || !order) return [];
       const { tenantId: _t, ...rest } = h;
-      out.push({ ...rest, number: this.docs.labelOf(doc.docType, doc.number), status: doc.status, order, placeOfSupply: order.placeOfSupply });
-    }
-    return out;
+      // The order's place of supply, shown with the SOB too (display only)
+      return [{
+        ...rest, boxStyle: h.boxStyleId ? names.get(h.boxStyleId) ?? null : null, labelType: h.labelTypeId ? names.get(h.labelTypeId) ?? null : null,
+        number: this.docs.labelOf(doc.docType, doc.number), status: doc.status, order, placeOfSupply: order.placeOfSupply,
+      }];
+    });
   }
 
   /**
@@ -428,7 +430,7 @@ export class SobService {
     const from = () => ctx.tx.select({
       id: salesOrderBookings.id, number: documents.number, status: documents.status, orderId: salesOrderBookings.orderId, orderNumber: sql<string>`${orderDocs}`,
       clientName: clients.name, productName: products.name, quantity: ordersReceived.quantity, artworkKind: ordersReceived.artworkKind, processSide: salesOrderBookings.processSide, completedAt: salesOrderBookings.completedAt,
-      categoryName: sql<string>`(select c.name from categories c where c.id = ${ordersReceived.categoryId})`, referenceId: salesOrderBookings.referenceId, plantId: salesOrderBookings.plantId,
+      categoryName: sql<string>`(select c.name from categories c where c.id = ${qualified(ordersReceived.categoryId)})`, referenceId: salesOrderBookings.referenceId, plantId: salesOrderBookings.plantId,
       createdAt: salesOrderBookings.createdAt, createdOn: localDayOf(salesOrderBookings.createdAt, salesOrderBookings.companyId),
     }).from(salesOrderBookings).innerJoin(documents, eq(documents.id, salesOrderBookings.id)).innerJoin(ordersReceived, eq(ordersReceived.id, salesOrderBookings.orderId))
       .innerJoin(clients, eq(clients.id, ordersReceived.clientId)).innerJoin(products, eq(products.id, ordersReceived.productId)).where(where);
@@ -452,7 +454,7 @@ export class SobService {
   /** The list's conditions but its status */
   private listConditions(query: SobListQuery, scope: DataScope) {
     const q = typeof query.q === 'string' ? query.q.trim() : '';
-    const orderDocs = sql`(select number from documents od where od.id = ${salesOrderBookings.orderId})`;
+    const orderDocs = sql`(select number from documents od where od.id = ${qualified(salesOrderBookings.orderId)})`;
     const common = and(
       inScope(scope, salesOrderBookings.companyId, salesOrderBookings.plantId),
       oneOf(ordersReceived.clientId, idsOf(query.clientId, 'client')),

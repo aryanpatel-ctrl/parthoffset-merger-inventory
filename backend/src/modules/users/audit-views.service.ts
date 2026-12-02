@@ -12,7 +12,8 @@ export interface ChangeQuery {
   docType?: string;
   docId?: string;
   userId?: string;
-  action?: string;
+  /** One action, or several ("update,transition", a list) */
+  action?: string | string[];
   from?: string;
   to?: string;
   q?: string;
@@ -74,8 +75,8 @@ export class AuditViewsService {
     if (docType) out.push(sql`c.doc_type = ${docType}`);
     if (query.docId) out.push(sql`c.doc_id = ${idOf(query.docId, 'document')}`);
     if (query.userId) out.push(sql`c.user_id = ${idOf(query.userId, 'user')}`);
-    const action = actionFilter(query.action);
-    if (action) out.push(sql`c.action = ${action}`);
+    const actions = actionFilter(query.action);
+    if (actions) out.push(sql`c.action in ${actions}`);
     const { from, to } = dayRange(query.from, query.to);
     if (from || to) {
       const tz = (await this.settings.get<string>(ctx, 'masters.time_zone')).value;

@@ -119,7 +119,7 @@ export const JOB_WORKER_TYPE = 'Job Worker';
 
 /** A plain place inside the factory for a process no machine or job worker runs (owner 2026-11-05). The press is the job's own */
 export const BASELINE_WORK_AREAS: { name: string; operations: OperationKind[] }[] = [
-  { name: 'Cutting', operations: ['sheeting', 'gang_separation', 'guillotine'] },
+  { name: 'Cutting', operations: ['sheeting', 'guillotine'] },
   { name: 'Coating', operations: ['coating'] },
   { name: 'Lamination', operations: ['lamination'] },
   { name: 'Foil Stamping', operations: ['foil'] },
@@ -342,4 +342,38 @@ export const LISTED_REASONS: { kind: ReasonKind; code: string; label: string; ne
   { kind: 'customer_return', code: 'WRONG_PRODUCT', label: "Wrong product or artwork", needsNote: false, appliesTo: [] },
   { kind: 'customer_return', code: 'EXCESS', label: "More than ordered", needsNote: false, appliesTo: [] },
   { kind: 'customer_return', code: 'OTHER', label: "Other", needsNote: true, appliesTo: [] },
+  // An employee's role on the floor (the operator runs the machine; planning offers operators first)
+  { kind: 'floor_role', code: 'OPERATOR', label: "Operator", needsNote: false, appliesTo: [] },
+  { kind: 'floor_role', code: 'ASSISTANT', label: "Assistant operator", needsNote: false, appliesTo: [] },
+  { kind: 'floor_role', code: 'HELPER', label: "Helper", needsNote: false, appliesTo: [] },
+  { kind: 'floor_role', code: 'SUPERVISOR', label: "Supervisor", needsNote: false, appliesTo: [] },
+  // A machine's plate type and an offset die's type (0215: were typed text; a typed one the list lacks is added)
+  { kind: 'plate_type', code: 'CTP', label: "CTP", needsNote: false, appliesTo: [] },
+  { kind: 'plate_type', code: 'PS', label: "PS", needsNote: false, appliesTo: [] },
+  { kind: 'die_type', code: 'FLAT', label: "Flat", needsNote: false, appliesTo: [] },
+  { kind: 'die_type', code: 'ROTARY', label: "Rotary", needsNote: false, appliesTo: [] },
+  // (The payment terms are Master › Payment Terms since 0216: purchasing/domain/payment-terms STARTING_PAYMENT_TERMS)
+  // How a PO's goods come
+  { kind: 'transport_mode', code: 'ROAD', label: "Road", needsNote: false, appliesTo: [] },
+  { kind: 'transport_mode', code: 'RAIL', label: "Rail", needsNote: false, appliesTo: [] },
+  { kind: 'transport_mode', code: 'AIR', label: "Air", needsNote: false, appliesTo: [] },
+  { kind: 'transport_mode', code: 'SEA', label: "Sea", needsNote: false, appliesTo: [] },
+  { kind: 'transport_mode', code: 'COURIER', label: "Courier", needsNote: false, appliesTo: [] },
+  { kind: 'transport_mode', code: 'OTHER', label: "Other", needsNote: false, appliesTo: [] },
+  // The return lists that were fixed words in the code (audit 2026-11-30; fixed-reasons FIXED_REASON_KINDS): the
+  // platform's codes with the words the screens showed
+  { kind: 'return_decision', code: 'REPLACEMENT', label: "Send replacement goods", needsNote: false, appliesTo: [] },
+  { kind: 'return_decision', code: 'DEBIT_NOTE', label: "Accept a debit note", needsNote: false, appliesTo: [] },
+  { kind: 'return_disposition', code: 'KEPT', label: "Kept", needsNote: false, appliesTo: [] },
+  { kind: 'return_disposition', code: 'SCRAPPED', label: "Scrapped", needsNote: false, appliesTo: [] },
+  { kind: 'issue_return_target', code: 'STOCK', label: "Back to stock (usable)", needsNote: false, appliesTo: [] },
+  { kind: 'issue_return_target', code: 'QUARANTINE', label: "Quarantine (rejected at the machine)", needsNote: false, appliesTo: [] },
+  { kind: 'qc_status', code: 'PENDING', label: "Not checked", needsNote: false, appliesTo: [] },
+  { kind: 'qc_status', code: 'PASSED', label: "Accepted", needsNote: false, appliesTo: [] },
+  { kind: 'qc_status', code: 'PARTIAL', label: "Partly rejected", needsNote: false, appliesTo: [] },
+  { kind: 'qc_status', code: 'FAILED', label: "Rejected", needsNote: false, appliesTo: [] },
+  { kind: 'issue_type', code: 'FULL', label: "Full", needsNote: false, appliesTo: [] },
+  { kind: 'issue_type', code: 'PARTIAL', label: "Partial", needsNote: false, appliesTo: [] },
+  { kind: 'return_type', code: 'REJECTION', label: "Rejected at quality check", needsNote: false, appliesTo: [] },
+  { kind: 'debit_note_type', code: 'REJECTION', label: "Rejected goods", needsNote: false, appliesTo: [] },
 ];

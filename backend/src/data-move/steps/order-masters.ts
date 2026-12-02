@@ -1,4 +1,5 @@
-import { categories, categoryPaperTypes, clientAddresses, clients, machines, masterCodeCounters, orderModes, paperTypes, processOptions, products, settings, storageLocations, tools } from '../../db/schema';
+import { addresses as addressTable, categories, categoryPaperTypes, clients, contacts, dynamicLinks, machines, machineTypes, masterCodeCounters, reasons, orderModes, paperTypes, processOptions, products, settings, storageLocations, tools } from '../../db/schema';
+import { addressTypeOfKind } from '../../modules/masters/address-views';
 import { DomainError } from '../../core/domain-error';
 import { normaliseGstin, normalisePan } from '../../core/tax/gstin';
 import { CATEGORY_CODE, categoryCodeFromName, defaultSizeDimensions, paperTypeCode } from '../../modules/masters/domain/categories';
@@ -9,9 +10,11 @@ import { Address, AddressInput, checkAddresses, clientStateCode, gstDetails, isI
 import { checkEmail, checkPhone } from '../../common/fields';
 import { costPerHourOf, minutesOf, mmOf, plateSizeOf, sheetSizesOf, speedOf, speedUnitOf, TOOL_KINDS, ToolKind, upsOf } from '../../modules/masters/domain/production-masters';
 import { checkGsm, checkRate, parseSize } from '../../modules/masters/domain/products';
-import { Doc, localDay, OBJECT_ID, refId, text } from '../core';
+import { STARTING_OPTIONS } from '../../modules/masters/process-option-views';
+import { sql } from 'drizzle-orm';
+import { Doc, localDay, OBJECT_ID, Plan, refId, text } from '../core';
 import { Move, Step } from '../context';
-import { supplierOfVendor } from './items-suppliers';
+import { itemIndex, supplierOfVendor } from './items-suppliers';
 
 /**
  * Order masters (rules orders.masters.*, clients.*, products.*, machines.*, tools.*): paper types, categories with
@@ -149,7 +152,8 @@ export const clientGst = (c: Doc, addresses: Address[]) => {
 /** The process option of a kind with this name (case and spaces aside), among the moved ones; null when not one */
 export const processOptionByName = (m: Move, kind: string, name: string): string | null => {
   const coll = PROCESS_OPTION_SOURCES.find(([, k]) => k === kind)?.[0];
-  if (!coll) return null;
+  // A kind the current app kept in its code (box style, NVZ area): the starting list the move wrote
+  if (!coll) return m.createdOptions.get(`${kind}|${nameKey(name)}`) ?? null;
   const found = m.src.all(coll).filter((d) => nameKey(d.name) === nameKey(name));
   if (found.length === 1) return m.id(coll, found[0]._id);
   return found.length ? null : (m.createdOptions.get(`${kind}|${nameKey(name)}`) ?? null);
@@ -292,6 +296,16 @@ export const orderMastersStep: Step = {
       counts[kind] = (counts[kind] ?? 0) + 1;
     }
     if (added.length) b.note(`Added because SOBs name them and the masters do not hold them: ${added.join(', ')}`);
+    // The kinds that were lists in the code (box style, NVZ area, label type): their starting lists, as the company's own
+    // (the SOBs and ArtWorks keep them by id)
+    for (const [kind, names] of Object.entries(STARTING_OPTIONS)) {
+      for (const name of names ?? []) {
+        const id = m.id(`process_option_${kind}`, nameKey(name));
+        b.row(processOptions, { id, tenantId: m.tenantId, kind, name, needsPlate: false, status: 1, createdBy: null, createdAt: m.cfg.goLive, updatedAt: m.cfg.goLive });
+        m.createdOptions.set(`${kind}|${nameKey(name)}`, id);
+        counts[kind] = (counts[kind] ?? 0) + 1;
+      }
+    }
     b.note(`${counts.paperTypes ?? 0} paper types, ${counts.categories ?? 0} categories (${links.length} allowed paper types), ${counts.orderModes ?? 0} order modes, `
       + `${counts.coating ?? 0} coatings, ${counts.lamination ?? 0} laminations, ${counts.binding ?? 0} bindings, ${counts.pesting ?? 0} pestings`);
     const deleted = ['papertypes', 'categories', 'ordermodes', ...PROCESS_OPTION_SOURCES.map(([c]) => c)].reduce((n, coll) => n + m.src.all(coll).filter((d) => d.status === 2).length, 0);
@@ -339,7 +353,12 @@ export const clientsStep: Step = {
   plan: (m: Move) => {
     const b = m.builder('clients', 'Clients and their addresses');
     const codes = unique(m, 'clients.codes', 'the client code');
+    // Its addresses as ERPNext's Address, linked to it (0217: client_addresses was dropped), and each address's contact
+    // person a Contact at that address (a factory's for dispatch); the client's own contact becomes its primary contact
+    // by the database (clients_fields_to_rows)
     const addressRows: Record<string, unknown>[] = [];
+    const linkRows: Record<string, unknown>[] = [];
+    const contactRows: Record<string, unknown>[] = [];
     const moved: string[] = [];
     let unregistered = 0; let overseas = 0;
     for (const c of m.src.all('clients')) {
@@ -387,10 +406,25 @@ export const clientsStep: Step = {
       const id = m.id('clients', c._id);
       const st = stamp(m, c, at);
       b.row(clients, { id, tenantId: m.tenantId, code, name, ...contact, ...gst, stateCode, status, ...st });
+      const primaryAt = Math.max(0, addresses.findIndex((a) => a.kind === 'office'));
       addresses.forEach((a, position) => {
-        const { id: _none, ...fields } = a;
-        addressRows.push({ ...fields, id: inputs[position].id, tenantId: m.tenantId, clientId: id, position });
-        b.map('clients.addresses', `${c._id}:${inputs[position].sourceKey}`, 'client_addresses', inputs[position].id);
+        const key = `${c._id}:${inputs[position].sourceKey}`;
+        const addressId = inputs[position].id;
+        addressRows.push({
+          id: addressId, tenantId: m.tenantId, addressTitle: a.name, addressType: addressTypeOfKind(a.kind), addressLine1: a.address, country: a.country, state: a.state, city: a.city,
+          district: a.district, pincode: a.pincode, isShippingAddress: a.kind === 'factory', status: 1, createdAt: st.createdAt, updatedAt: st.updatedAt,
+        });
+        linkRows.push({ id: m.id('clients.address_links', key), tenantId: m.tenantId, parentType: 'address', addressId, linkDoctype: 'client', clientId: id, isPrimary: position === primaryAt, position });
+        const person = a.contactName || a.contactEmail || a.contactPhone;
+        if (person) {
+          const contactId = m.id('clients.address_contacts', key);
+          contactRows.push({
+            id: contactId, tenantId: m.tenantId, firstName: person.slice(0, 100), mobileNo: a.contactPhone, emailId: a.contactEmail, purposes: [a.kind === 'office' ? 'general' : 'dispatch'],
+            addressId, status: 1, createdAt: st.createdAt, updatedAt: st.updatedAt,
+          });
+          linkRows.push({ id: m.id('clients.address_contact_links', key), tenantId: m.tenantId, parentType: 'contact', contactId, linkDoctype: 'client', clientId: id, position: 100 + position });
+        }
+        b.map('clients.addresses', key, 'addresses', addressId);
       });
       b.map('clients', c._id, 'clients', id);
       const notes = [deletedNote(c), c.isSameAddress === true && !text(c.factoryAddress) ? 'factory "same as office" without its own address: no factory address' : undefined,
@@ -401,8 +435,10 @@ export const clientsStep: Step = {
       if (gst.gstRegistrationType === 'overseas') { overseas += 1; b.note(`${at}: billing address abroad and no GSTIN: overseas (export)${gst.taxId ? `, tax number ${gst.taxId}` : ''}`); }
       moved.push(code);
     }
-    // Rows after their clients (the addresses' foreign key)
-    b.rows(clientAddresses, addressRows);
+    // Rows after their clients (the links' foreign keys): the addresses, their contact persons, then the links
+    b.rows(addressTable, addressRows);
+    b.rows(contacts, contactRows);
+    b.rows(dynamicLinks, linkRows);
     b.row(settings, { id: m.id('setting', 'code_pattern.client'), tenantId: m.tenantId, key: 'code_pattern.client', value: CLIENT_CODE_PATTERN });
     const max = Math.max(0, ...moved.map((c) => Number(c.match(/^PARC(\d+)$/)?.[1] ?? 0)));
     if (max) b.row(masterCodeCounters, { tenantId: m.tenantId, kind: 'client', nextValue: max + 1 }, [masterCodeCounters.tenantId, masterCodeCounters.kind]);
@@ -559,6 +595,20 @@ export const toolTarget = (m: Move, t: Doc): { productId: string | null; artwork
 
 /** The machine fields the platform's machine master has no column for (kept in its extra details, read-only) */
 const MACHINE_NOT_KEPT: [string, string][] = [['machineOperator', 'operator'], ['assistantOperator', 'assistant operator'], ['userList', 'user']];
+
+/**
+ * A machine's department (the current app's underDepartment: a department's id, or its name as typed) as the moved
+ * Department it is (the platform keeps only the link, SCHEMA-09); null when none is given or none is called that
+ */
+const machineDepartmentOf = (m: Move, given: unknown): string | null => {
+  const t = text(refId(given));
+  if (!t) return null;
+  const byId = m.src.byId('departments', t);
+  if (byId) return m.id('departments', byId._id);
+  const found = m.src.all('departments').filter((d) => nameKey(d.name) === nameKey(t));
+  if (found.length === 1) return m.id('departments', found[0]._id);
+  return m.addedDepartments.get(t.toLowerCase().replace(/[-_]+/g, ' ').replace(/\s+/g, ' ').trim()) ?? null;
+};
 /** The current app's sheet sizes (inches) and their label in the extra details */
 const MACHINE_SIZES: [string, string, 'minSheetLengthIn' | 'minSheetWidthIn' | 'maxSheetLengthIn' | 'maxSheetWidthIn'][] = [
   ['minimumSheetSizeLength', 'minimum sheet length', 'minSheetLengthIn'], ['minimumSheetSizeWidth', 'minimum sheet width', 'minSheetWidthIn'],
@@ -602,6 +652,35 @@ const machineFigures = (x: Doc) => {
 
 const STARTING_MACHINE_HOURS = '12';
 
+/**
+ * The typed lists a machine and a die name, as master rows (0215: Master › Workstation Types, Master › Reasons › Plate type
+ * and Die type): one row per name however cased or spaced, spelled as first met; a code from the words (capitals,
+ * digits, _: 20 at most, a second name giving the same code takes _2 …). `idOf` gives a typed value's row id (none: null)
+ */
+const typedList = (m: Move, list: string) => {
+  const rows = new Map<string, { id: string; code: string; name: string }>();
+  const codes = new Set<string>();
+  const keyOf = (v: string | null | undefined) => (v ?? '').trim().replace(/\s+/g, ' ').toLowerCase();
+  return {
+    rows,
+    idOf: (typed: string | null | undefined): string | null => {
+      const key = keyOf(typed);
+      if (!key) return null;
+      const had = rows.get(key);
+      if (had) return had.id;
+      const base = key.toUpperCase().replace(/[^A-Z0-9]+/g, '_').replace(/^_+|_+$/g, '').slice(0, 20) || 'OTHER';
+      let code = base;
+      for (let n = 2; codes.has(code); n += 1) code = `${base.slice(0, 16)}_${n}`;
+      codes.add(code);
+      const row = { id: m.id(list, key), code, name: String(typed).trim().replace(/\s+/g, ' ').slice(0, list === 'machine_types' ? 60 : 100) };
+      rows.set(key, row);
+      return row.id;
+    },
+  };
+};
+/** A stray record id the old app's machine form kept as its plate type (dev: one): no plate type */
+const STRAY_ID = /^[0-9a-f]{24}$/i;
+
 /** Machines and tools (offset dies, emboss blocks, foils blocks) */
 export const productionMastersStep: Step = {
   type: 'production-masters',
@@ -612,6 +691,12 @@ export const productionMastersStep: Step = {
     const names = unique(m, 'machines.unique', 'the machine name');
     let machineCount = 0;
     const notNumbers: string[] = [];
+    // Their typed types, plate types and die types as master rows (0215), written before the machines and tools
+    const types = typedList(m, 'machine_types');
+    const plateTypes = typedList(m, 'reason.plate_type');
+    const dieTypes = typedList(m, 'reason.die_type');
+    const at0 = new Date(m.cfg.goLive);
+    const machineRows: Record<string, unknown>[] = [];
     for (const x of m.src.all('machines')) {
       b.read += 1;
       const at = `Machine ${x.machineIdentifier ?? ''} ${x.machineName ?? ''} (${x._id})`;
@@ -631,12 +716,21 @@ export const productionMastersStep: Step = {
       if (wrong.length) notNumbers.push(`${at}: ${wrong.join(', ')}`);
       // The fields the platform's master has no column for, and a figure that was not a number, as they were (lead
       // decision 2026-11-01: nothing is lost)
-      const extraDetails = { ...Object.fromEntries(MACHINE_NOT_KEPT.filter(([f]) => text(refId(x[f]))).map(([f, label]) => [label, String(refId(x[f]))])), ...keptFigures, ...(gripperAsTyped ? { gripper: gripperAsTyped } : {}) };
-      b.row(machines, {
+      // Its department as the Department it names; one no Department is called: unlinked, the name kept in its details
+      const departmentId = machineDepartmentOf(m, x.underDepartment);
+      const departmentAsTyped = !departmentId && text(refId(x.underDepartment)) ? String(text(refId(x.underDepartment))) : null;
+      if (departmentAsTyped) b.note(`${at}: department "${departmentAsTyped}" is not a Department of the current app: none (kept in its details; choose it on the Machine form)`);
+      const strayPlate = STRAY_ID.test(text(x.plateType) ?? '') ? String(text(x.plateType)) : null;
+      if (strayPlate) b.note(`${at}: plate type "${strayPlate}" is a record id, not a plate type: none (kept in its details)`);
+      const extraDetails = {
+        ...Object.fromEntries(MACHINE_NOT_KEPT.filter(([f]) => text(refId(x[f]))).map(([f, label]) => [label, String(refId(x[f]))])), ...keptFigures,
+        ...(gripperAsTyped ? { gripper: gripperAsTyped } : {}), ...(departmentAsTyped ? { department: departmentAsTyped } : {}), ...(strayPlate ? { 'plate type': strayPlate } : {}),
+      };
+      machineRows.push({
         // Every machine of the current app in the main plant, the plant of the move (owner 2026-11-02)
-        id, tenantId: m.tenantId, plantId: m.plantId, code, name, machineType: text(x.machineType), plateType: text(x.plateType),
+        id, tenantId: m.tenantId, plantId: m.plantId, code, name, machineTypeId: types.idOf(text(x.machineType)), plateTypeId: strayPlate ? null : plateTypes.idOf(text(x.plateType)),
         plateLengthMm: plate.plateLengthMm === null ? null : String(plate.plateLengthMm), plateWidthMm: plate.plateWidthMm === null ? null : String(plate.plateWidthMm),
-        gripperMm: gripper === null ? null : String(gripper), department: text(x.underDepartment), status, ...st,
+        gripperMm: gripper === null ? null : String(gripper), departmentId, status, ...st,
         // The old app kept a typed type only: its pasting / folder-gluer machines counted pieces (a one-time import)
         ...figures, speedUnit: speedUnitOf(undefined, /past|pest|fold|glu/i.test(text(x.machineType) ?? '') ? 'pieces' : 'sheets'),
         // The Day shift's 12 hours, a starting value the factory corrects on the Machine master (rule machines.hours)
@@ -655,13 +749,14 @@ export const productionMastersStep: Step = {
     for (const [supplierId, w] of m.jobWorkers) {
       if (!w.steps.length || !names(nameKey(w.name), `Job worker ${w.code}`)) continue;
       const id = m.id('jobworkers.machines', supplierId);
-      b.row(machines, { id, tenantId: m.tenantId, plantId: m.plantId, code: `JW-${w.code}`, name: w.name, machineType: 'Job Worker', outside: true, supplierId, operationKinds: w.steps, speedUnit: 'sheets' });
+      machineRows.push({ id, tenantId: m.tenantId, plantId: m.plantId, code: `JW-${w.code}`, name: w.name, machineTypeId: types.idOf('Job Worker'), outside: true, supplierId, operationKinds: w.steps, speedUnit: 'sheets' });
       b.map('jobworkers.machines', supplierId, 'machines', id);
       const place = m.id('jobworkers.places', supplierId);
       b.row(storageLocations, { id: place, tenantId: m.tenantId, plantId: m.plantId, code: `JW-${w.code}`, name: `${w.name} (job work)`, kind: 'vendor', supplierId });
       b.map('jobworkers.places', supplierId, 'storage_locations', place);
     }
     let toolCount = 0;
+    const toolRows: Record<string, unknown>[] = [];
     for (const [coll, kind] of TOOL_SOURCES) {
       const toolCodes = unique(m, 'tools.unique', `the ${TOOL_KINDS[kind].label.toLowerCase()} code`);
       for (const t of m.src.all(coll)) {
@@ -678,19 +773,28 @@ export const productionMastersStep: Step = {
         const clientId = clientOld ? m.ref('clients', clientOld, `${at}'s client`) : target.clientOf ? m.id('clients', target.clientOf) : null;
         const supplierId = refId(t.vendorName) ? supplierOfVendor(m, t.vendorName, `${at}'s vendor`) : null;
         const extra = checked(m, 'tools.details', at, () => ({
-          dieType: kind === 'offset_die' ? optionalText(t.dieType, 'Die type', 50) : null, reference: kind === 'offset_die' ? null : optionalText(t.ref, 'Reference', 100),
+          dieTypeId: kind === 'offset_die' ? dieTypes.idOf(optionalText(t.dieType, 'Die type', 100)) : null, reference: kind === 'offset_die' ? null : optionalText(t.ref, 'Reference', 100),
           remark: optionalText(t.remark, 'Remark', 500), artworkNumber: optionalText(target.artworkNumber, 'The design number', 50),
         }));
         if (!code || !name || ups === undefined || status === null || !extra || !toolCodes(code.toLowerCase(), at)) continue;
         const id = m.id(coll, t._id);
         const st = stamp(m, t, at);
-        b.row(tools, { id, tenantId: m.tenantId, kind, code, name, clientId, productId: target.productId, supplierId, ups, ...extra, sourceStepId: null, status, ...st });
+        toolRows.push({ id, tenantId: m.tenantId, kind, code, name, clientId, productId: target.productId, supplierId, ups, ...extra, sourceStepId: null, status, ...st });
         b.map(coll, t._id, 'tools', id);
         b.movedRecord('TOOL', id, { collection: coll, id: String(t._id) }, st.createdBy, t.createdAt ?? null,
           [deletedNote(t), `Job Card No there: ${t.jobCardNo}`].filter(Boolean).join('; '));
         toolCount += 1;
       }
     }
+    // The masters first (Machine Types; Reasons › Plate type, Die type), then what links them
+    const stamped = { createdAt: at0, updatedAt: at0 };
+    b.rows(machineTypes, [...types.rows.values()].map((r) => ({ id: r.id, tenantId: m.tenantId, code: r.code, name: r.name, status: 1, ...stamped })));
+    b.rows(reasons, [...[...plateTypes.rows.values()].map((r) => ({ ...r, kind: 'plate_type' })), ...[...dieTypes.rows.values()].map((r) => ({ ...r, kind: 'die_type' }))]
+      .map((r) => ({ id: r.id, tenantId: m.tenantId, kind: r.kind, code: r.code, label: r.name, needsNote: false, status: 1, ...stamped })));
+    b.rows(machines, machineRows);
+    b.rows(tools, toolRows);
+    if (types.rows.size) b.note(`Workstation Types (Master › Workstation Types) from the typed ones: ${[...types.rows.values()].map((r) => r.name).join(', ')}`);
+    if (plateTypes.rows.size || dieTypes.rows.size) b.note(`Plate and die types (Master › Reasons) from the typed ones: ${[...plateTypes.rows.values(), ...dieTypes.rows.values()].map((r) => r.name).join(', ')}`);
     b.note(`${machineCount} machines, ${toolCount} tools (product and design number from the Job Card No each was made for)`);
     b.note(`Machines' operations are guessed from their type (a printing machine prints, a die cutting machine die-cuts): check them on the platform before a plant is switched on`);
     if (notNumbers.length) {
@@ -702,3 +806,58 @@ export const productionMastersStep: Step = {
 };
 
 export const orderMastersSteps: Step[] = [orderMastersStep, clientsStep, productsStep, productionMastersStep];
+
+/** A quality or paper type name, case and spaces aside ("Art  card" = "ARTCARD") */
+const qualityKey = (v: unknown): string => String(v ?? '').toLowerCase().replace(/\s+/g, '');
+
+/**
+ * Each moved paper item's Paper Type (owner 2026-11-30): the one active paper type whose name is the item's quality,
+ * case and spaces aside. None or several: left blank, one note per quality for the report. Covers the paper masters,
+ * the papers named by text and the papers made for Job Sheets (Move.madePapers), so it is worked out after planning.
+ */
+export const paperTypeLinks = (m: Move): { links: { itemId: string; paperTypeId: string }[]; notes: string[] } => {
+  const types = new Map<string, string[]>();
+  for (const p of m.src.all('papertypes')) {
+    if (masterStatus(p) !== 1 || !text(p.name)) continue;
+    const k = qualityKey(p.name);
+    types.set(k, [...(types.get(k) ?? []), m.id('papertypes', p._id)]);
+  }
+  const idx = itemIndex(m);
+  const papers: { id: string; quality: unknown }[] = [
+    ...m.src.all('paper').map((p) => ({ id: idx.byMaster.get(`paper:${p._id}`)?.id ?? '', quality: p.quality })),
+    ...[...idx.byFreeText.values()].filter((it) => it.type === 'paper').map((it) => ({ id: it.id, quality: it.attributes?.quality })),
+    ...[...m.madePapers.values()].map((p) => ({ id: p.id, quality: p.attributes.quality })),
+  ];
+  const links: { itemId: string; paperTypeId: string }[] = [];
+  const blank = new Map<string, { quality: string; n: number; several: boolean }>();
+  for (const p of papers) {
+    const quality = text(p.quality);
+    if (!p.id || !quality) continue;
+    const found = types.get(qualityKey(quality)) ?? [];
+    if (found.length === 1) { links.push({ itemId: p.id, paperTypeId: found[0] }); continue; }
+    const k = qualityKey(quality);
+    const b = blank.get(k) ?? { quality, n: 0, several: found.length > 1 };
+    b.n += 1;
+    blank.set(k, b);
+  }
+  const notes = [...blank.values()].map((b) => `Paper items of quality "${b.quality}" (${b.n}): ${b.several ? 'several active paper types' : 'no active paper type'} of that name: Paper Type left blank (set it on Master › Paper)`);
+  return { links, notes };
+};
+
+/** The paper items' Paper Type, written after the paper types (the items are written before them) */
+export const paperTypeLinksPlan = (m: Move): Plan | null => {
+  const { links, notes } = paperTypeLinks(m);
+  if (!links.length && !notes.length) return null;
+  // (nothing read here: the items step counted the papers)
+  const b = m.builder('paper_item_types', 'Paper items: their Paper Type, from their quality');
+  const byType = new Map<string, string[]>();
+  for (const l of links) byType.set(l.paperTypeId, [...(byType.get(l.paperTypeId) ?? []), l.itemId]);
+  if (links.length) b.run('paper items: their paper type', async (tx, tenantId) => {
+    for (const [paperTypeId, ids] of byType) {
+      await tx.execute(sql`update items set paper_type_id = ${paperTypeId} where tenant_id = ${tenantId} and item_type = 'paper' and paper_type_id is null and id in (${sql.join(ids.map((id) => sql`${id}`), sql`, `)})`);
+    }
+  });
+  b.note(`${links.length} paper item${links.length === 1 ? '' : 's'} linked to the paper type of their quality`);
+  for (const n of notes) b.note(n);
+  return b.build();
+};

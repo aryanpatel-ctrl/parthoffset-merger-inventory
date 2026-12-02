@@ -312,6 +312,15 @@ export default function DispatchForm() {
   }, [selectedFileId, fileDataMap, manualData]);
 
   const headerData = activeData.headerData;
+  // The Delivery challan series (report 2026-12-01 item 16): the number it gives next (the challan's placeholder), whether a
+  // number may still be typed (setting dispatch.challan_number_typed) and whether this user may go beyond the over-delivery allowance
+  const { data: challanSeries } = useQuery({
+    queryKey: ["dispatch-next-challan", headerData?.challanDate || ""],
+    queryFn: async ({ signal }) => (await apiClient.get(`/dispatch/next-challan${headerData?.challanDate ? `?challanDate=${encodeURIComponent(headerData.challanDate)}` : ""}`, { signal }))?.data ?? null,
+    staleTime: 30 * 1000,
+    meta: { silent: true },
+  });
+  const challanTyped = challanSeries?.typed !== false;
   const lines = activeData.lines;
   // Each SOB's usable finished goods by batch (owner 2026-11-22: a line may choose the batch that goes; none: the oldest first)
   const [fgLots, setFgLots] = useState({});
@@ -1376,9 +1385,7 @@ export default function DispatchForm() {
   // Validation before posting
   const validateForm = () => {
     const newErrors = {};
-    if (!headerData.challanNo?.trim()) {
-      newErrors.challanNo = "Challan Number is required";
-    }
+    // No challan number typed: the Delivery challan series gives it when the dispatch is saved
     if (!headerData.challanDate) {
       newErrors.challanDate = "Challan Date is required";
     }
@@ -1408,14 +1415,14 @@ export default function DispatchForm() {
       // Determine what to save: if multiple files with valid challanNo exist, save all of them; otherwise save activeData
       const validDrafts = draftFiles
         .map((df) => fileDataMap[df.id])
-        .filter((fd) => fd && fd.headerData?.challanNo?.trim() && fd.headerData?.client?.trim());
+        .filter((fd) => fd && fd.headerData?.client?.trim());
 
       const recordsToSave = validDrafts.length > 1 ? validDrafts : [activeData];
 
       // Check for duplicate challan numbers in the database first
       for (const item of recordsToSave) {
         const cNo = item.headerData.challanNo?.trim();
-        if (cNo) {
+        if (cNo && challanTyped) {
           try {
             const checkRes = await dispatchService.getAll({ search: cNo, limit: 10 });
             const rawDocs =
@@ -1447,12 +1454,14 @@ export default function DispatchForm() {
 
       let totalSavedCount = 0;
       const savedDispatchesList = [];
+      // Each challan is saved on its own: what went and what was refused (with the server's reason) are said apart
+      const failedChallans = [];
 
       for (const item of recordsToSave) {
-        const cNo = item.headerData.challanNo?.trim() || "";
+        // Typing switched off: never sent (the series numbers it)
+        const cNo = challanTyped ? item.headerData.challanNo?.trim() || "" : "";
 
         const linesToSave = [];
-        let skippedAlreadyCompleted = 0;
 
         (item.lines || []).forEach((l) => {
           const ord = Number(l.ordered) || 0;
@@ -1462,13 +1471,10 @@ export default function DispatchForm() {
               ? Number(l.alreadyDisp)
               : getPreviouslyDispatchedQty(l.sobLine, l.batchNo, cNo);
 
-          // If this product was ALREADY fully dispatched in an earlier challan (already >= ord),
-          // it is a duplicate! Do not save it again as a duplicate.
-          if (ord > 0 && already >= ord) {
-            skippedAlreadyCompleted++;
-            return;
-          }
-
+          // An order already fully dispatched may still send what it produced beyond it (Completed (Extra), or a
+          // reopened order's new job): the server's dispatch check decides, never a guess here. A done line with
+          // nothing typed for this challan is only left out
+          if (ord > 0 && already >= ord && disp <= 0) return;
           const totalShipped = already + disp;
           let bal = 0;
           let lineStatus = "Open";
@@ -1515,15 +1521,8 @@ export default function DispatchForm() {
           });
         });
 
-        // If every line in this challan was already fully completed previously, block duplicate saving
         if (linesToSave.length === 0) {
-          toast({
-            title: "Already Completed",
-            description: `All products in Challan "${cNo}" were already fully completed in previous dispatches. Duplicate entries blocked.`,
-            status: "warning",
-            duration: 4500,
-            isClosable: true,
-          });
+          failedChallans.push({ challanNo: cNo || "(from the series)", reason: "it has nothing to send (its products are already dispatched and no quantity is typed)" });
           continue;
         }
 
@@ -1540,10 +1539,18 @@ export default function DispatchForm() {
           eWayBillNo: item.headerData.eWayBillNo?.trim() || "",
           boxesCount: Number(item.boxesCount) || 0,
           grossWeight: Number(item.grossWeight) || 0,
+          // Beyond the over-delivery allowance: why (only for whoever holds dispatch_over_deliver)
+          ...(item.headerData.overDeliveryReason?.trim() ? { overDeliveryReason: item.headerData.overDeliveryReason.trim() } : {}),
           lines: linesToSave,
         };
 
-        const res = await dispatchService.create(payload);
+        let res;
+        try {
+          res = await dispatchService.create(payload);
+        } catch (saveErr) {
+          failedChallans.push({ challanNo: cNo || "(from the series)", reason: saveErr?.response?.data?.message || saveErr?.message || "it could not be saved" });
+          continue;
+        }
         const createdDoc = res?.data?.data || res?.data || payload;
         const mergedDoc = {
           ...payload,
@@ -1556,15 +1563,30 @@ export default function DispatchForm() {
         totalSavedCount++;
       }
 
+      if (failedChallans.length > 0) {
+        toast({
+          title: failedChallans.length === 1 ? `Challan ${failedChallans[0].challanNo} not saved` : `${failedChallans.length} challans not saved`,
+          description: `${failedChallans.map((f) => `${f.challanNo}: ${f.reason}`).join(". ")}${totalSavedCount > 0 ? `. Saved: ${savedDispatchesList.map((d) => d.challanNo).join(", ")}.` : ""}`,
+          status: "error",
+          duration: 10000,
+          isClosable: true,
+        });
+      }
       if (totalSavedCount > 0) {
         toast({
-          title: "Challan Saved",
-          description: `Delivery Challan ${headerData.challanNo} saved successfully.`,
+          title: totalSavedCount === 1 ? "Challan Saved" : "Challans Saved",
+          description: `Delivery Challan ${savedDispatchesList.map((d) => d.challanNo).join(", ")} saved and dispatched.`,
           status: "success",
           duration: 3500,
           isClosable: true,
         });
-        navigate("/admin/dispatch", { state: { newlyCreatedDispatches: savedDispatchesList } });
+        // Some refused: the page stays with only those, to correct and save again (the saved ones are gone from it)
+        if (failedChallans.length > 0) {
+          const savedNos = savedDispatchesList.map((d) => String(d.challanNo || "").trim().toLowerCase());
+          setDraftFiles((files) => files.filter((df) => !savedNos.includes(String(fileDataMap[df.id]?.headerData?.challanNo || "").trim().toLowerCase())));
+        } else {
+          navigate("/admin/dispatch", { state: { newlyCreatedDispatches: savedDispatchesList } });
+        }
       }
     } catch (err) {
       console.error("Error saving dispatch record:", err);
@@ -1934,11 +1956,14 @@ export default function DispatchForm() {
                         w={{ base: "100%", md: "50%" }}
                       >
                         <CustomFormLabel>
-                          Challan No <Text as="span" color="red.500">*</Text>
+                          Challan No
                         </CustomFormLabel>
+                        {/* Empty: the Delivery challan series gives the number when it is saved; typing off: read only */}
                         <CustomInput
-                          placeholder="e.g. DC-2026-001"
-                          value={headerData.challanNo}
+                          placeholder={challanSeries?.next ? `Next from the series: ${challanSeries.next}` : "Given from the series when saved"}
+                          value={challanTyped ? headerData.challanNo : ""}
+                          isReadOnly={!challanTyped}
+                          title={challanTyped ? "Leave empty to take the next number of the Delivery challan series" : "The challan number comes from the Delivery challan series"}
                           onChange={(e) =>
                             handleHeaderChange("challanNo", e.target.value)
                           }
@@ -1973,6 +1998,19 @@ export default function DispatchForm() {
                         )}
                       </FormControl>
                     </Flex>
+
+                    {/* Beyond the over-delivery allowance: only for whoever holds dispatch_over_deliver, with the reason */}
+                    {challanSeries?.mayOverDeliver && (
+                      <FormControl w="100%">
+                        <CustomFormLabel>Over-delivery reason</CustomFormLabel>
+                        <CustomInput
+                          placeholder="Only when a line goes beyond the allowed % above its order"
+                          value={headerData.overDeliveryReason || ""}
+                          onChange={(e) => handleHeaderChange("overDeliveryReason", e.target.value)}
+                          style={{ height: "1.5rem", fontSize: "0.75rem" }}
+                        />
+                      </FormControl>
+                    )}
 
                     {/* Row 2: Client Name, PO No, Ship-to Address */}
                     <Flex

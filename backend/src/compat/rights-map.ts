@@ -73,9 +73,7 @@ export const RIGHT_PAIRS: RightPair[] = [
     note: 'issues, returns from production, transfers and scrap are stock postings',
   },
   { platform: 'stock_update', current: ['inventoryStock_update'], note: 'reorder levels' },
-  { platform: 'stockPeriod_close', current: ['stockPeriod_close'], note: 'closing stock periods (new: the current app had none)' },
   { platform: 'orderreceivedreport_credit', current: ['orderreceivedreport_credit'], note: 'releasing an order over its client\'s credit limit (new: the current app had none)' },
-  { platform: 'stockPeriod_reopen', current: ['stockPeriod_reopen'], note: 'reopening a closed stock period (new)' },
   { platform: 'materialRequisition_update', current: ['materialRequisition_update', 'materialRequisition_cancel', 'materialRequisition_delete'], broadens: true, note: 'edit, submit, cancel and close MRs' },
   { platform: 'materialRequisition_approve_own', current: ['materialRequisition_approveOwn'], note: 'own-work right' },
   { platform: 'rfq_read', current: ['vendorRFQ_read'], note: 'RFQs' },
@@ -89,6 +87,8 @@ export const RIGHT_PAIRS: RightPair[] = [
   { platform: 'grn_qc_own', current: ['grn_qcOwn'], note: 'own-work right' },
   { platform: 'stockAdjustment_update', current: ['stockAdjustment_update', 'stockAdjustment_delete'], broadens: true, note: 'edit, submit, cancel' },
   { platform: 'stockAdjustment_approve_own', current: ['stockAdjustment_approveOwn'], note: 'own-work right' },
+  // Owner 2026-11-30: the Notifications screen's "All Users" box and everyone's notifications (the Roles screen: Notification › ReadAll)
+  { platform: 'notification_read_all', current: ['notification_readAll'], note: 'everyone\'s notifications (was the Super Admin\'s)' },
   { platform: 'inventoryAudit_update', current: ['inventoryAudit_update', 'inventoryAudit_delete'], broadens: true, note: 'stock counts: count, submit, cancel' },
   // Dashboard and reports (lead decisions 2026-10-31)
   { platform: 'dashboard_read', current: ['dashboard_read', 'inventoryDashboard_read'], broadens: true, note: "the inventory dashboard is the dashboard's inventory figures (each still under its document's read right)" },

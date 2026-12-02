@@ -53,6 +53,7 @@ beforeEach(async () => {
   role = Object.fromEntries((await owner.query(`insert into roles (tenant_id, name, permissions) values ($1, 'Super Admin', '{}'),
     ($1, 'Buyer', '{rfq_read,rfq_send,user_pick}'), ($1, 'Designer', '{artWork_read,artWork_update,user_pick}'),
     ($1, 'Log Reader', '{deletelogs_read}') returning id, name`, [tenantId])).rows.map((r) => [r.name, r.id]));
+  await owner.query('update roles set all_rights = true where id = $1', [role['Super Admin']]);
   const u = (await owner.query(`insert into users (tenant_id, user_name, name, email, password_hash) values
     ($1, 'root', 'Root Admin', 'patelaryan2707+root@gmail.com', $2), ($1, 'bina', 'Bina Buyer', 'patelaryan2707+bina@gmail.com', $2),
     ($1, 'dev', 'Dev Designer', 'patelaryan2707+dev@gmail.com', $2), ($1, 'lara', 'Lara Logs', 'hetnpatel2004+lara@gmail.com', $2) returning id, user_name`, [tenantId, hash])).rows;
@@ -89,7 +90,7 @@ describe('users, as the current Users screen reads and writes them', () => {
     expect(res.body.data.pagination).toMatchObject({ total: 4, page: 1, limit: 2, totalPages: 2, hasNextPage: true });
     expect(res.body.data.data).toEqual([
       { _id: L(ids.bina), id: L(ids.bina), name: 'Bina Buyer', userName: 'bina', status: 1, isDesigner: false, roles: [] },
-      { _id: L(ids.dev), id: L(ids.dev), name: 'Dev Designer', userName: 'dev', status: 1, isDesigner: true, roles: [{ roleName: 'Designer' }] },
+      { _id: L(ids.dev), id: L(ids.dev), name: 'Dev Designer', userName: 'dev', status: 1, isDesigner: true, roles: [] },
     ]);
     expect((await as('bina').get('/user?status=1&search=lara')).body.data.data.map((r: { userName: string }) => r.userName)).toEqual(['lara']);
     expect((await as('bina').get('/user?status=deleted')).status).toBe(403);
@@ -98,12 +99,12 @@ describe('users, as the current Users screen reads and writes them', () => {
     expect((await as('bina').get(`/user/${L(ids.dev)}`)).status).toBe(403);
   });
 
-  test('the pickers: active users, the designers (artWork_update) marked with the role name the screens look for', async () => {
+  test('the pickers: active users, the designers (artWork_update) marked isDesigner', async () => {
     const res = await as('bina').get('/user/dropdown');
     expect(res.body.message).toBe('Users fetched for dropdown');
     const dev = res.body.data.find((r: { userName: string }) => r.userName === 'dev');
-    // Owner 2026-11-21: the screens read isDesigner (the role name stays for older screens)
-    expect(dev).toEqual({ _id: L(ids.dev), id: L(ids.dev), name: 'Dev Designer', userName: 'dev', status: 1, isDesigner: true, roles: [{ roleName: 'Designer' }] });
+    // Owner 2026-11-21: the screens read isDesigner, never a role name (no made-up "Designer" role is sent)
+    expect(dev).toEqual({ _id: L(ids.dev), id: L(ids.dev), name: 'Dev Designer', userName: 'dev', status: 1, isDesigner: true, roles: [] });
     expect(res.body.data.find((r: { userName: string }) => r.userName === 'bina').roles).toEqual([]);
     expect((await as('lara').get('/user/dropdown')).status).toBe(403);
     // The read right serves the pickers too, as in the current app
@@ -246,7 +247,7 @@ describe('dashboard, reports and the small shared routes', () => {
 
   test('Pending Qty, Product-Wise Progress, the Job Card track, Set to 0 and the downloads', async () => {
     const pending = (await as('root').get('/report-pending-qty/pending-qty?categoryIds=&paperTypeIds=&sort=-updatedAt&status=all&page=1&limit=10')).body;
-    expect(pending).toEqual({ status: true, message: 'Pending quantity report fetched successfully', data: [], pagination: { total: 0, page: 1, limit: 10, totalPages: 0 } });
+    expect(pending).toEqual({ status: true, message: 'Pending quantity report fetched successfully', data: [], pagination: { total: 0, page: 1, limit: 10, totalPages: 0, hasNextPage: false, hasPrevPage: false } });
     const progress = (await as('root').get('/report-product-progress/list?limit=5')).body;
     expect(progress).toMatchObject({ status: true, message: 'Product-wise progress fetched successfully', data: [], summary: { total: 0, clients: [] }, pagination: { total: 0 } });
     expect((await as('root').get('/report-product-progress/job-card-track?id=0123456789abcdef01234567')).body.data).toMatchObject({ success: false, processes: [] });

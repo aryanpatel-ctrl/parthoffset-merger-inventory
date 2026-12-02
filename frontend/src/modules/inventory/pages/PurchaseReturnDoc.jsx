@@ -78,7 +78,7 @@ const prNotice = (pr, { labelOf, can }) => {
   const dn = pr.debitNote && typeof pr.debitNote === "object" ? pr.debitNote : null;
   const mr = pr.urgentRequisition && typeof pr.urgentRequisition === "object" ? pr.urgentRequisition : null;
   if (s === "cancelled") {
-    const how = ["scrap", "hold"].includes(pr.disposition) ? `the goods were ${labelOf("returnDispositions", pr.disposition).toLowerCase()}` : "";
+    const how = pr.disposition ? `the goods were ${labelOf("returnDispositions", pr.disposition).toLowerCase()}` : "";
     return { color: "red", text: `Cancelled${nameOf(pr.cancelledBy) ? ` by ${nameOf(pr.cancelledBy)}` : ""}${pr.cancelledAt ? ` on ${formatDate(pr.cancelledAt)}` : ""}${how ? `, ${how}` : ""}${pr.cancellationReason ? `: ${pr.cancellationReason}` : ""}.` };
   }
   const retest = (pr.items || []).filter((i) => (i.retestQty || 0) > 0);
@@ -150,7 +150,7 @@ export default function PurchaseReturnDoc() {
   const { hasPermission } = usePermission();
   const { showSuccess, showError, showWarning } = useCustomToast();
   // Decision choices, rejection reasons, dispositions and linked-document statuses come from the server
-  const { labelOf, options: enumOptions } = useInventoryEnums();
+  const { labelOf, offered } = useInventoryEnums();
 
   const can = {
     update: hasPermission("purchaseReturn_update"),
@@ -621,7 +621,7 @@ export default function PurchaseReturnDoc() {
           <FormControl isRequired>
             <FormLabel fontSize="sm">Supplier's choice</FormLabel>
             <Select size="sm" value={d.type} onChange={(e) => set({ type: e.target.value })} placeholder="Select…">
-              {enumOptions("returnDecisions").map((o) => (
+              {offered("returnDecisions").map((o) => (
                 <option key={o.value} value={o.value}>{o.label}</option>
               ))}
             </Select>
@@ -775,7 +775,7 @@ export default function PurchaseReturnDoc() {
         closeLabel="Keep"
         colorScheme="red"
         minLength={5}
-        validate={() => (!disposition ? "Choose whether the goods are kept or scrapped" : "")}
+        validate={() => (!disposition ? `Choose what happens to the goods (${offered("returnDispositions").map((o) => o.label.toLowerCase()).join(" or ")})` : "")}
         isLoading={busy === "reason"}
         onConfirm={cancelReturn}
         onClose={() => !busy && setReasonDialog(null)}
@@ -784,13 +784,16 @@ export default function PurchaseReturnDoc() {
           <FormLabel fontSize="xs" mb={1}>What happens to the rejected goods?</FormLabel>
           <RadioGroup value={disposition} onChange={setDisposition}>
             <Stack spacing={1}>
-              {/* "Kept" overrides the QC rejection (goods enter usable stock): the server needs purchaseReturn_resolve */}
-              <Radio size="sm" value="kept" isDisabled={!can.resolve || dispatched}>
-                Kept: we keep them (no return to the supplier){dispatched ? " — not possible, they were sent back" : !can.resolve ? " — needs the resolve right" : ""}
-              </Radio>
-              <Radio size="sm" value="scrapped" isDisabled={!can.update}>
-                Scrapped: written off{!can.update ? " — needs the update right" : ""}
-              </Radio>
+              {/* The words, and which are offered, are Master › Reasons'. "Kept" overrides the QC rejection (goods enter usable stock): the server needs purchaseReturn_resolve */}
+              {offered("returnDispositions").map((o) => (o.value === "kept" ? (
+                <Radio key={o.value} size="sm" value="kept" isDisabled={!can.resolve || dispatched}>
+                  {o.label}: we keep them (no return to the supplier){dispatched ? " — not possible, they were sent back" : !can.resolve ? " — needs the resolve right" : ""}
+                </Radio>
+              ) : (
+                <Radio key={o.value} size="sm" value={o.value} isDisabled={!can.update}>
+                  {o.label}: written off{!can.update ? " — needs the update right" : ""}
+                </Radio>
+              )))}
             </Stack>
           </RadioGroup>
         </FormControl>

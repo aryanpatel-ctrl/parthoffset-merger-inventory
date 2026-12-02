@@ -11,13 +11,12 @@ import { categoryService, paperTypeService } from "../../../../api/services";
 import { useFormState } from "../../../../hooks/useFormState";
 import { useFormData } from "../../../../hooks/useFormData";
 import { useFormSubmit } from "../../../../hooks/useFormSubmit";
+import useInventoryEnums from "../../../inventory/hooks/useInventoryEnums";
 import { useFormValidation } from "../../../../hooks/useFormValidation";
+import useNextMasterCode from "../../../../hooks/useNextMasterCode";
 import { required, maxLength, noEmoji } from "../../../../utils/validationRules";
 
-/** The order's Process Selection a category shows (the server's PROCESS_FORMS) */
-const PROCESS_FORMS = {
-  general: "General", box: "Box", catch_cover: "Catch cover", label: "Label", brochure: "Brochure", leaflet: "Leaflet", calendar: "Calendar (binding)",
-};
+/** What each of the server's process forms shows on the order's Process Selection (the list itself is the server's) */
 const PROCESS_FORM_HINTS = {
   general: "Coating, lamination, foils, die-cut, emboss and pesting.",
   box: "A box's: its box style; back-to-back and window pesting, die-cut with emboss, and pesting.",
@@ -28,39 +27,13 @@ const PROCESS_FORM_HINTS = {
   calendar: "A calendar's: on a paper type that allows binding, its binding and pesting; otherwise as general.",
 };
 
-/**
- * Helper function to calculate Category Code abbreviation for preview
- */
-export const getCategoryCodePreview = (categoryName) => {
-  if (!categoryName) return "";
-  let name = String(categoryName).trim();
-  name = name.replace(/^PARC[\s-]+/i, "").trim();
-
-  let code = "";
-  const lower = name.toLowerCase();
-  if (lower === "box") code = "BO";
-  else if (lower === "brochure") code = "BR";
-  else if (lower === "label") code = "LB";
-  else if (lower === "catch cover") code = "CC";
-  else if (lower === "leaflet") code = "LF";
-  else if (lower === "table calendar") code = "TC";
-  else if (lower === "visual - ad" || lower === "visual ad" || lower === "visual-ad") code = "VA";
-  else if (lower === "wall calendar") code = "WC";
-  else {
-    const words = name.split(/[\s-]+/).filter(Boolean);
-    if (words.length >= 2) {
-      code = (words[0][0] + words[1][0]).toUpperCase();
-    } else if (words.length === 1 && words[0].length >= 2) {
-      code = words[0].substring(0, 2).toUpperCase();
-    } else {
-      code = name.substring(0, 2).toUpperCase();
-    }
-  }
-
-  return code ? `PARC-${code}` : "";
-};
-
 export default function CategoryUpdateForm({ id: propId, isReadOnly = false, onClose }) {
+  // The process forms: the server's list; the category's own stays shown while the list loads
+  const { options: enumOptions } = useInventoryEnums();
+  const processFormOptions = (current) => {
+    const list = enumOptions("processForms");
+    return current && !list.some((o) => o.value === current) ? [{ value: current, label: current }, ...list] : list;
+  };
   const {
     id,
     navigate,
@@ -84,6 +57,8 @@ export default function CategoryUpdateForm({ id: propId, isReadOnly = false, onC
   const [sizeChosen, setSizeChosen] = useState(false);
   const [initialCategory, setInitialCategory] = useState(null);
   const [paperTypes, setPaperTypes] = useState([]);
+  // A new category's code as the server will make it from the name (its prefix is a setting)
+  const nextCode = useNextMasterCode(categoryService.getNextCode, category.name, { enabled: !id && !isReadOnly });
 
   // Fetch paper types for multiselect dropdown
   useEffect(() => {
@@ -128,7 +103,7 @@ export default function CategoryUpdateForm({ id: propId, isReadOnly = false, onC
         status: String(data.status ?? "1"),
         processForm: data.processForm || "general",
         sizeDimensions: Number(data.sizeDimensions) === 3 ? 3 : 2,
-        code: data.code || getCategoryCodePreview(data.name),
+        code: data.code || "",
       };
       setCategory(_.cloneDeep(formattedData));
       setInitialCategory(_.cloneDeep(formattedData));
@@ -145,10 +120,13 @@ export default function CategoryUpdateForm({ id: propId, isReadOnly = false, onC
         maxLength(100, "Maximum 100 characters allowed."),
         noEmoji("Emojis are not allowed."),
         // The code is made from the name (and never changes): the name must give one (starting with a letter)
+        // (the server's answer for this name; while it is on its way the server checks on save)
         (value) => {
           const text = String(value || "").trim();
-          if (!text || id) return null;
-          return /^PARC-[A-Z][A-Z0-9]{0,5}$/.test(getCategoryCodePreview(text)) ? null : "Category Name must start with a letter, so its code can be made (e.g. Table Calendar: TC).";
+          const answer = nextCode.answer;
+          if (!text || id || !answer) return null;
+          if (!answer.bare) return "Category Name must start with a letter, so its code can be made (e.g. Table Calendar: TC).";
+          return answer.usedBy ? `Its code ${answer.code} is already used by ${answer.usedBy}: choose another name.` : null;
         },
       ],
       allowedPaperTypes: [
@@ -208,7 +186,7 @@ export default function CategoryUpdateForm({ id: propId, isReadOnly = false, onC
   const handleSubmit = () => submit(category);
 
   // The code shown: a saved category's own; a new one's as the name will make it
-  const liveCode = id ? category.code : getCategoryCodePreview(category.name);
+  const liveCode = id ? category.code : nextCode.code;
 
   return (
     <>
@@ -288,7 +266,7 @@ export default function CategoryUpdateForm({ id: propId, isReadOnly = false, onC
               <FormControl>
                 <CustomFormLabel>Process form</CustomFormLabel>
                 <Select size="sm" value={category.processForm} isDisabled={isReadOnly} aria-label="Process form" onChange={(e) => setCategory({ ...category, processForm: e.target.value })}>
-                  {Object.entries(PROCESS_FORMS).map(([v, l]) => <option key={v} value={v}>{l}</option>)}
+                  {processFormOptions(category.processForm).map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}
                 </Select>
                 <Text fontSize="xs" color="gray.500" mt={1}>{PROCESS_FORM_HINTS[category.processForm]}</Text>
               </FormControl>

@@ -78,6 +78,8 @@ const ArtworkSelectionModal = ({
 
 
     const [searchTerm, setSearchTerm] = useState("");
+    // ERPNext's Production Plan › Get Sales Orders filters: Sales Order Status, From / To Date, From / To Delivery Date
+    const [soFilters, setSoFilters] = useState({ salesOrderStatus: "", fromDate: "", toDate: "", fromDeliveryDate: "", toDeliveryDate: "" });
     const [tempSelected, setTempSelected] = useState([]);
     // The message of a Confirm with nothing chosen: under the buttons, gone once something is chosen
     const [selectionError, setSelectionError] = useState("");
@@ -330,6 +332,7 @@ const ArtworkSelectionModal = ({
                 page,
                 limit: pageSize,
                 search: currentSearch || undefined,
+                ...Object.fromEntries(Object.entries(soFilters).filter(([, v]) => v)),
             };
             const fp = fetchParamsRef.current;
             if (fp) {
@@ -377,7 +380,7 @@ const ArtworkSelectionModal = ({
         } finally {
             if (seq === fetchSeqRef.current) setLoading(false);
         }
-    }, [serverSide, page, pageSize, selectedArtWorks, selectedArtWorkBatches]);
+    }, [serverSide, page, pageSize, selectedArtWorks, selectedArtWorkBatches, soFilters]);
 
     useEffect(() => {
         if (!serverSide) return;
@@ -745,6 +748,18 @@ const ArtworkSelectionModal = ({
                             focusBorderColor="blue.500"
                             flexShrink={0}
                         />
+                        <Flex gap={2} wrap="wrap" align="center" flexShrink={0} data-testid="get-sales-orders-filters">
+                            <Select size="xs" w="11rem" aria-label="Sales Order Status" value={soFilters.salesOrderStatus} onChange={(e) => setSoFilters((f) => ({ ...f, salesOrderStatus: e.target.value }))}>
+                                <option value="">Sales Order Status: any</option>
+                                {["To Deliver", "Not Delivered", "Partly Delivered"].map((x) => <option key={x} value={x}>{x}</option>)}
+                            </Select>
+                            {[["fromDate", "From Date"], ["toDate", "To Date"], ["fromDeliveryDate", "From Delivery Date"], ["toDeliveryDate", "To Delivery Date"]].map(([k, label]) => (
+                                <Flex key={k} align="center" gap={1}>
+                                    <Text fontSize="xs" color="gray.600" whiteSpace="nowrap">{label}</Text>
+                                    <Input size="xs" type="date" w="9rem" aria-label={label} value={soFilters[k]} onChange={(e) => setSoFilters((f) => ({ ...f, [k]: e.target.value }))} />
+                                </Flex>
+                            ))}
+                        </Flex>
                         <Box
                             ref={scrollContainerRef}
                             className="show-scrollbar"
@@ -818,6 +833,9 @@ const ArtworkSelectionModal = ({
                                         <Th fontSize="0.7rem" fontWeight="bold" py={3} px={2} whiteSpace="nowrap" textTransform="uppercase" width="130px" color="gray.600">Paper</Th>
                                         <Th fontSize="0.7rem" fontWeight="bold" py={3} px={2} whiteSpace="nowrap" textTransform="uppercase" width="60px" color="gray.600">GSM</Th>
                                         <Th fontSize="0.7rem" fontWeight="bold" py={3} px={2} whiteSpace="nowrap" textTransform="uppercase" width="100px" color="gray.600">PO-No</Th>
+                                        <Th fontSize="0.7rem" fontWeight="bold" py={3} px={2} whiteSpace="nowrap" textTransform="uppercase" width="100px" color="gray.600">Sales Order Date</Th>
+                                        <Th fontSize="0.7rem" fontWeight="bold" py={3} px={2} whiteSpace="nowrap" textTransform="uppercase" width="100px" color="gray.600">Delivery Date</Th>
+                                        <Th fontSize="0.7rem" fontWeight="bold" py={3} px={2} whiteSpace="nowrap" textTransform="uppercase" width="110px" color="gray.600">SO Status</Th>
                                         <Th fontSize="0.7rem" fontWeight="bold" py={3} px={2} whiteSpace="nowrap" textTransform="uppercase" width="90px" color="gray.600">Batches</Th>
                                         <Th fontSize="0.7rem" fontWeight="bold" py={3} px={2} whiteSpace="nowrap" textTransform="uppercase" width="80px" color="gray.700">Total Qty</Th>
                                         <Th fontSize="0.7rem" fontWeight="bold" py={3} px={2} whiteSpace="nowrap" textTransform="uppercase" width="90px" color="gray.700">Pending Qty</Th>
@@ -968,6 +986,9 @@ const ArtworkSelectionModal = ({
                                                     </Td>
                                                     <Td fontSize="0.85rem" py={1.5} px={2} whiteSpace="nowrap">{cleanValue(aw.gsm || sob.gsm || "-")}</Td>
                                                     <Td fontSize="0.85rem" py={1.5} px={2} whiteSpace="nowrap">{cleanValue(group.poNo)}</Td>
+                                                    <Td fontSize="0.85rem" py={1.5} px={2} whiteSpace="nowrap">{cleanValue(group.salesOrderDate)}</Td>
+                                                    <Td fontSize="0.85rem" py={1.5} px={2} whiteSpace="nowrap">{cleanValue(group.deliveryDate)}</Td>
+                                                    <Td fontSize="0.85rem" py={1.5} px={2} whiteSpace="nowrap">{cleanValue(group.salesOrderStatus)}</Td>
                                                     <Td py={1.5} px={2}>
                                                         <Badge colorScheme="purple" variant="subtle" fontSize="0.6rem" px={2} py={0.5} borderRadius="md">
                                                             {allBatchCount} Batch{allBatchCount === 1 ? "" : "es"}

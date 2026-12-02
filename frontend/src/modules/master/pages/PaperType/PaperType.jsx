@@ -2,12 +2,10 @@ import { Helmet } from "react-helmet";
 import ListingLayout from "../../../../Admin/layouts/ListingLayout";
 import { useUser } from "../../../../Admin/context/UserContext";
 import { useState } from "react";
-import PaperTypeUpdateForm, { getPaperTypeCodePreview } from "./PaperTypeUpdateForm";
+import PaperTypeUpdateForm from "./PaperTypeUpdateForm";
 import ActiveInactiveTabs from "../../../../Admin/components/ActiveInactiveTabs";
 import ActivateRowButton from "../../../../Admin/components/ActivateRowButton";
 import { paperTypeService } from "../../../../api/services";
-
-const serverUrl = import.meta.env.VITE_SERVER_URL;
 
 export default function PaperType() {
   const { permission, isSuperAdmin } = useUser();
@@ -28,7 +26,7 @@ export default function PaperType() {
     },
     {
       name: "Code",
-      render: (row) => row.code || getPaperTypeCodePreview(row.name) || "-",
+      render: (row) => row.code || "-",
     },
     {
       name: "Status",
@@ -56,10 +54,10 @@ export default function PaperType() {
         preFilters={statusTab === "inactive" ? { status: { $ne: 1 } } : {}}
         extraButtons={<ActiveInactiveTabs tab={statusTab} onTab={setStatusTab} testId="paper-type-tabs" />}
         columns={columns}
-        url={`${serverUrl}/paper-type`}
+        url="/paper-type"
         updateurl={"/paper-type/update"}
         createurl={"/paper-type/create"}
-        deleteurl={`${serverUrl}/paper-type`}
+        deleteurl="/paper-type"
         deleteMessage={
           "This paper type will be deactivated and can no longer be chosen on new categories. Do you want to proceed?"
         }

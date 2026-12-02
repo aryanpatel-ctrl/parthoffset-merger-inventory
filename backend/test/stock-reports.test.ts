@@ -16,7 +16,7 @@ import { OrgService } from '../src/core/org/org.service';
 import { SettingsService } from '../src/core/settings/settings.service';
 import { Ctx, DbService } from '../src/db/db.service';
 import { endOfLocalDay, localToday } from '../src/common/local-dates';
-import { OPEN_MONTHS_BACK, PostingInput, StockLedgerService } from '../src/modules/stock/stock-ledger.service';
+import { FROZEN_UPTO_DAYS, PostingInput, StockLedgerService } from '../src/modules/stock/stock-ledger.service';
 import { ItemsService } from '../src/modules/masters/items.service';
 import { XLSX_MIME } from '../src/integration/excel/xlsx';
 import { download, readSheet } from './fixtures/list-export';
@@ -70,8 +70,8 @@ beforeEach(async () => {
     const quarantine = await org.createStorageLocation(ctx, { plantId: ahd.id, code: 'QC', name: 'QC area', kind: 'quarantine' });
     const production = await org.createStorageLocation(ctx, { plantId: ahd.id, code: 'PROD', name: 'Press floor', kind: 'production' });
     const vapiStore = await org.createStorageLocation(ctx, { plantId: vapi.id, code: 'STORE', name: 'Vapi store' });
-    // Stock may be posted up to 12 months back (for the old lots)
-    await app.get(SettingsService).set(ctx, OPEN_MONTHS_BACK, 12, { companyId: c.id });
+    // Stock may be posted up to 13 months back (for the old lots; Stock Settings' Freeze Stocks Older Than (Days))
+    await app.get(SettingsService).set(ctx, FROZEN_UPTO_DAYS, 400, { companyId: c.id });
     return {
       companyId: c.id, ahd: ahd.id, vapi: vapi.id, store: store.id, quarantine: quarantine.id, production: production.id, vapiStore: vapiStore.id,
       paper: (await items.create(ctx, { itemType: 'paper', attributes: { quality: 'Art Card', gsm: 300, mill: 'ITC', widthIn: 23, lengthIn: 36 } })).id,
@@ -377,6 +377,10 @@ describe('stock balance and the ledger check', () => {
       ['Process Cyan', 20, 8370, 418.5, 4, ['Main store', 'Vapi store']],
     ]);
     expect(byItem.summary).toMatchObject({ asOf: daysAgo(30), basis: 'ledger', totalItems: 4 });
+    // Free stock only (STOCK-08: as the live Stock Balance counts it): the paper waiting in quality inspection left out
+    const free = (await get(`/admin/reports/stock-balance?groupBy=item&asOf=${daysAgo(0)}&freeOnly=1`)).body.data.data;
+    const all = (await get(`/admin/reports/stock-balance?groupBy=item&asOf=${daysAgo(0)}`)).body.data.data;
+    expect([all.some((r: Record<string, unknown>) => r.totalQuantity === 1000), free.some((r: Record<string, unknown>) => r.totalQuantity === 1000), free.length]).toEqual([true, false, all.length - 1]);
     const byLocation = (await get('/admin/reports/stock-balance?groupBy=location', 'store')).body.data.data;
     expect(byLocation.map((r: Record<string, unknown>) => [r.locationName, r.totalItems, r.totalValue])).toEqual([['QC area', 1, 9000], ['Main store', 3, 5090], ['Press floor', 1, 1600]]);
     const byLot = (await get(`/admin/reports/stock-balance?groupBy=lot&itemId=${t.ink}`, 'vapi')).body.data.data;

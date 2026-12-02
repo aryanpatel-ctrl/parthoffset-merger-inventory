@@ -3,6 +3,7 @@ import { and, asc, eq, ilike, inArray, or, sql } from 'drizzle-orm';
 import { likeText } from '../../common/like';
 import { AuditService } from '../../core/audit/audit.service';
 import { DomainError } from '../../core/domain-error';
+import { assertNotGroup } from '../../core/org/location-tree';
 import { Ctx } from '../../db/db.service';
 import { items, materialStoragePolicies as p, plants, storageLocations } from '../../db/schema';
 import { assertBought, PURCHASED_ITEM_TYPES } from '../masters/domain/item-types';
@@ -27,7 +28,28 @@ export class StoragePolicyService {
   /** What applies to an item at a plant: its row, and its type's for what that leaves empty */
   async of(ctx: Ctx, at: { plantId: string; item: { id: string; itemType: string } }) {
     const rows = await ctx.tx.select().from(p).where(and(eq(p.plantId, at.plantId), eq(p.status, 'active'), or(eq(p.itemId, at.item.id), eq(p.itemType, at.item.itemType))));
-    return storagePolicyFor(rows.map(rowOf), { plantId: at.plantId, itemId: at.item.id, itemType: at.item.itemType });
+    const out = storagePolicyFor(rows.map(rowOf), { plantId: at.plantId, itemId: at.item.id, itemType: at.item.itemType });
+    // Neither names where it is received: its item group's default store for the plant's company (ERPNext Item Group
+    // Defaults default_warehouse), when that store is at this plant
+    if (!out.receivingLocationId) {
+      const [d] = await ctx.tx.execute<{ id: string }>(sql`
+        select d.default_warehouse_id as id from item_group_defaults d join items i on i.item_group_id = d.item_group_id join plants pl on pl.company_id = d.company_id
+        join storage_locations l on l.id = d.default_warehouse_id and l.plant_id = pl.id where i.id = ${at.item.id} and pl.id = ${at.plantId} limit 1`).then((r) => r.rows);
+      if (d) out.receivingLocationId = d.id;
+    }
+    return out;
+  }
+
+  /**
+   * Goods coming into a store or floor place: refused when the item's policy lists the places it may sit in and this is
+   * not one (none listed: any place, as before). Quarantine, scrap and the other kinds are never on such a list
+   */
+  async assertMayKeep(ctx: Ctx, at: { plantId: string; item: { id: string; itemType: string; name: string }; location: { id: string; name: string; kind: string } }, what = 'It') {
+    if (!PLACE_KINDS.allowed.includes(at.location.kind as never)) return;
+    const { allowedLocationIds } = await this.of(ctx, { plantId: at.plantId, item: at.item });
+    if (!allowedLocationIds.length || allowedLocationIds.includes(at.location.id)) return;
+    const names = (await ctx.tx.select({ name: storageLocations.name }).from(storageLocations).where(inArray(storageLocations.id, allowedLocationIds)).orderBy(asc(storageLocations.name))).map((l) => l.name);
+    throw new DomainError(`${what}: "${at.item.name}" is not kept in ${at.location.name}. Its Storage Policy allows only ${names.join(', ')}.`, 422);
   }
 
   /** The live rows, by item or type, with the names of their places */
@@ -112,6 +134,7 @@ export class StoragePolicyService {
       if (!loc) throw new DomainError('Storage location not found', 404);
       if (loc.plantId !== v.plantId || loc.status !== 1) throw new DomainError(`${loc.name} is not an active location of this plant`, 422);
       if (!kinds.includes(loc.kind)) throw new DomainError(`${words}: ${loc.name} is not one`, 422);
+      assertNotGroup(loc, words);
     }
   }
 }

@@ -13,11 +13,11 @@ import EditReasonModal from "../../shared/components/modals/EditReasonModal";
 import CustomButton from "../../shared/components/forms/CustomButton";
 import CustomIconButton from "../../shared/components/forms/CustomIconButton";
 import { keepPreviousData, useQuery, useQueryClient } from "@tanstack/react-query";
-import { API_BASE_URL } from "../../config/constants";
 import { STALE, getErrorMessage } from "../../api/query/queryClient";
 import { invalidateRelated } from "../../api/query/invalidation";
 import { invalidateDropdown } from "../../hooks/useDropdownData";
 import { useDebounce } from "../../hooks/useDebounce";
+import { endOfDayIn, startOfDayIn } from "../../utils/companyTime";
 import {
   DEFAULT_SORT,
   activeFilters,
@@ -41,25 +41,23 @@ const EMPTY_ROWS = [];
 const listingDataCache = new Map();
 const LISTING_CACHE_MAX = 100;
 
-/** "2026-10-28" -> the instant that Indian day starts / ends (IST = UTC+5:30), as an ISO string (TEAM) */
-const istDayBoundary = (value, endOfDay) => {
+/** "2026-10-28" -> the instant that day starts / ends in the company's time zone, as an ISO string */
+const companyDayBoundary = (value, endOfDay) => {
   if (typeof value !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return value;
-  const d = new Date(`${value}${endOfDay ? "T23:59:59.999Z" : "T00:00:00.000Z"}`);
-  d.setUTCMinutes(d.getUTCMinutes() - 330);
-  return d.toISOString();
+  return new Date(endOfDay ? endOfDayIn(value) : startOfDayIn(value)).toISOString();
 };
 
-/** Date-only filter values ("from" / "to" / "between") cover whole Indian days */
-const withIstDates = (filters) =>
+/** Date-only filter values ("from" / "to" / "between") cover whole days in the company's zone */
+const withCompanyDates = (filters) =>
   Array.isArray(filters)
     ? filters.map((f) => {
       if (!f || typeof f.searchValue !== "string") return f;
-      if (f.searchType === "gte" || f.searchType === ">=") return { ...f, searchValue: istDayBoundary(f.searchValue.trim(), false) };
-      if (f.searchType === "lte" || f.searchType === "<=") return { ...f, searchValue: istDayBoundary(f.searchValue.trim(), true) };
+      if (f.searchType === "gte" || f.searchType === ">=") return { ...f, searchValue: companyDayBoundary(f.searchValue.trim(), false) };
+      if (f.searchType === "lte" || f.searchType === "<=") return { ...f, searchValue: companyDayBoundary(f.searchValue.trim(), true) };
       if (f.searchType === "between") {
         const [start, end] = f.searchValue.split(",");
         if (start !== undefined && end !== undefined) {
-          return { ...f, searchValue: `${istDayBoundary(start.trim(), false)},${istDayBoundary(end.trim(), true)}` };
+          return { ...f, searchValue: `${companyDayBoundary(start.trim(), false)},${companyDayBoundary(end.trim(), true)}` };
         }
       }
       return f;
@@ -73,19 +71,10 @@ const sortConfigOf = (sort) => {
   return { key: first.replace(/^-/, "").split("."), direction: first.startsWith("-") ? "desc" : "asc" };
 };
 
-/** "/supplier" from `${serverUrl}/supplier` (to drop that master's cached dropdowns after a delete) */
-const endpointOf = (fullUrl) => {
-  if (!fullUrl || typeof fullUrl !== "string") return null;
-  let path = fullUrl;
-  if (fullUrl.startsWith(API_BASE_URL)) path = fullUrl.slice(API_BASE_URL.length);
-  else {
-    try {
-      path = new URL(fullUrl).pathname.replace(/^\/admin(?=\/)/, "");
-    } catch {
-      /* already a path */
-    }
-  }
-  path = path.split("?")[0].replace(/\/+$/, "");
+/** "/supplier" from "/supplier/?join=x" (to drop that master's cached dropdowns after a delete) */
+const endpointOf = (url) => {
+  if (!url || typeof url !== "string") return null;
+  const path = url.split("?")[0].replace(/\/+$/, "");
   return path || null;
 };
 
@@ -167,6 +156,12 @@ export default function ListingLayout({
   // The Job Sheet Preparation look whatever the list's address (owner 2026-11-17: the manufacturing lists, some of which
   // read an /inventory address): its toolbar, Actions ⋮, no ID column
   jobSheetStyle = false,
+  // A list read from a slim list-rows endpoint (an ERP list view: only the list's columns, e.g. /job-sheet-preparation/rows)
+  // instead of `url`'s whole documents: ({ search, sort, page, limit, preFilters }) => the address to read (legacy mode).
+  // `url` stays the documents' address (edit, delete, view). listRow: each row read so (the names the page's columns,
+  // actions and popups read)
+  listUrl = null,
+  listRow = null,
   ...props
 }) {
   const { pathname } = useLocation();
@@ -231,7 +226,7 @@ export default function ListingLayout({
     : filters;
   const filtersJson = JSON.stringify(effectiveFilters || []);
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  const postFilters = useMemo(() => filtersToQuery(withIstDates(effectiveFilters)), [filtersJson]);
+  const postFilters = useMemo(() => filtersToQuery(withCompanyDates(effectiveFilters)), [filtersJson]);
 
   // Tell the page what the URL restored (its search box / filter state)
   useEffect(() => {
@@ -263,7 +258,9 @@ export default function ListingLayout({
   const getData = async () => {
     const requestId = ++requestIdRef.current;
     const isStale = () => requestId !== requestIdRef.current;
-    const newUrl = buildListUrl({ url, query: searchText, searchFields, preFilters, postFilters, sort, status, page, limit });
+    const newUrl = listUrl
+      ? listUrl({ search: (searchText || "").trim(), sort, page, limit, preFilters })
+      : buildListUrl({ url, query: searchText, searchFields, preFilters, postFilters, sort, status, page, limit });
 
     // Seen before: paint the last rows at once, refresh behind them (TEAM)
     const cached = listingDataCache.get(newUrl);
@@ -290,7 +287,9 @@ export default function ListingLayout({
 
       if (response && response.status) {
         const resp = response.data;
-        const { rawData, pagination } = parseListBody(resp);
+        const body = parseListBody(resp);
+        const { pagination } = body;
+        const rawData = listRow ? body.rawData.map(listRow) : body.rawData;
 
         setData(rawData);
         setLoadError(null);
@@ -571,12 +570,15 @@ export default function ListingLayout({
             showSuccessToast: false,
             needsLoader: false,
           });
+          // Not saved (callApi has shown why): no edit of a completed record without its reason in the log
+          if (!res?.status) return false;
           if (res?.data?.data?.plateLogs) {
             row.plateLogs = res.data.data.plateLogs;
           }
-          await refreshList();
+          await Promise.resolve(refreshList()).catch((err) => console.error("List not read again after the edit reason:", err));
         } catch (err) {
           console.error("Failed to persist edit reason:", err);
+          return false;
         }
       }
 

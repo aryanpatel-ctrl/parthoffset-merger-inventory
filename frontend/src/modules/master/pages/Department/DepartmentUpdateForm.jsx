@@ -2,7 +2,6 @@ import { Helmet } from "react-helmet";
 import FormLayout from "../../../../Admin/layouts/FormLayout";
 import { FormControl, FormErrorMessage, Stack, VStack } from "@chakra-ui/react";
 import SectionLayout from "../../../../Admin/layouts/SectionLayout";
-import StatusSelect from "../../../../Admin/components/StatusSelect";
 import { useState } from "react";
 import { CustomFormLabel, CustomInput, CustomButton, CreatedInfoFields } from "../../../../shared/components/forms";
 import ButtonsLayout from "../../../../Admin/layouts/ButtonsLayout";
@@ -134,12 +133,6 @@ export default function DepartmentUpdateForm({ id: propId, isReadOnly = false, o
           </Stack>
           <Stack w={{ base: "100%", md: "30%" }}>
             <SectionLayout>
-              <StatusSelect
-                formData={department}
-                setFormData={setDepartment}
-                errors={mergedErrors}
-                isReadOnly={isReadOnly}
-              />
               {id && (
                 <CreatedInfoFields
                   createdAt={department.createdAt}

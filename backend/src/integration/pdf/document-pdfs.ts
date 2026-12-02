@@ -1,4 +1,4 @@
-import { day, inWords, qty, TRANSPORT_LABELS } from '../mail/format';
+import { day, inWords, qty } from '../mail/format';
 import { Letterhead, wordOf } from '../mail/letterhead';
 import { clean, GREY, PAGE, PdfWriter, plain } from './pdf-writer';
 
@@ -36,7 +36,7 @@ const gstRows = (d: { isInterState: boolean; igstAmount: number; cgstAmount: num
 export interface PoPdfData {
   company: Letterhead; logo: Logo | null; timeZone: string;
   number: string | null; draft: boolean; date: Date; supplier: Party;
-  deliveryDate: string | null; paymentTermsLabel: string | null; modeOfTransport: string | null; requisitions: string[]; rfqNumber: string | null; quoteNumbers: string[];
+  deliveryDate: string | null; paymentTermsLabel: string | null; modeOfTransportLabel: string | null; requisitions: string[]; rfqNumber: string | null; quoteNumbers: string[];
   /** The plant the goods go to (its name and address); none: the letterhead's */
   deliverTo?: { name: string; address: string | null } | null;
   /** inStock: what it comes to in the unit it is stocked in, for a line bought in another ("= 3,000 Sheets") */
@@ -57,7 +57,7 @@ export const poPdf = async (d: PoPdfData): Promise<Buffer> => {
   w.blocks('SUPPLIER', partyLines(d.supplier), 'ORDER DETAILS', [
     ['Delivery by', day(d.deliveryDate, d.timeZone)],
     ['Payment terms', d.paymentTermsLabel || '-'],
-    ...(d.modeOfTransport ? [['Transport', TRANSPORT_LABELS[d.modeOfTransport] || d.modeOfTransport] as [string, string]] : []),
+    ...(d.modeOfTransportLabel ? [['Transport', d.modeOfTransportLabel] as [string, string]] : []),
     ...(d.requisitions.length ? [['Requisition', requisitionsShown(d.requisitions)] as [string, string]] : []),
     ...(d.rfqNumber ? [['RFQ', d.rfqNumber] as [string, string]] : []),
     ...(d.quoteNumbers.length ? [['Your quotation', d.quoteNumbers.join(', ')] as [string, string]] : []),

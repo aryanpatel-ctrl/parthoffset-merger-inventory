@@ -57,7 +57,7 @@ export default function CloseJobDialog({ isOpen, onClose, job, onSave, busy }) {
                   Close ends the job short: nothing more is made on it, and a closed job is final.
                   {check.cancels.length > 0 && ` Its untouched Operation Cards are cancelled (${check.cancels.join(", ")}).`}
                   {check.frees.length > 0 && ` What its MRs still hold is freed (${check.frees.join(", ")}).`}
-                  {(check.leftovers ?? []).length > 0 && ` Its work in process still holds ${check.leftovers.join(", ")}: after the close, Close-out › Leftovers to Return sends it back to the store.`}
+                  {(check.leftovers ?? []).length > 0 && ` Its work in process still holds ${check.leftovers.join(", ")}: after the close, the Work Order's Return Components sends it back to the store.`}
                 </Box>
               )}
               <Box>

@@ -406,6 +406,23 @@ describe('our own steps', () => {
 });
 
 describe('over HTTP', () => {
+  test('the NVZ areas are kept by option (audit 2026-11-23): renamed on the master, the ArtWork shows the new name', async () => {
+    const { aw } = await toArtwork({ artworkNumber: 'NVZ-1' });
+    const url = `/admin/art-work/${aw.id}`;
+    const saved = await http().patch(url).set(as('designer')).send({ nvz: ['batch no', 'Flap Overseal'] });
+    expect([saved.status, saved.body.data.nvz]).toEqual([200, ['Batch No', 'Flap Overseal']]);
+    const [row] = (await owner.query(`select a.nvz_none, a.nvz_ids = array(select o.id from process_options o where o.tenant_id = a.tenant_id and o.kind = 'nvz' and o.name in ('Batch No', 'Flap Overseal') order by o.name) as by_id from artworks a where a.id = $1`, [aw.id])).rows;
+    expect(row).toEqual({ nvz_none: false, by_id: true });
+    await owner.query(`update process_options set name = 'Batch Number' where kind = 'nvz' and name = 'Batch No'`);
+    try {
+      expect((await http().get(url).set(as('designer'))).body.data.nvz).toEqual(['Batch Number', 'Flap Overseal']);
+      expect((await http().patch(url).set(as('designer')).send({ nvz: ['No', 'Flap Overseal'] })).body.message).toBe('NVZ "No" can\'t be chosen with others');
+      expect((await http().patch(url).set(as('designer')).send({ nvz: ['No'] })).body.data.nvz).toEqual(['No']);
+    } finally {
+      await owner.query(`update process_options set name = 'Batch No' where kind = 'nvz' and name = 'Batch Number'`);
+    }
+  });
+
   test('rights per step (cancel: artWork_delete, revert: its own right), the details checked and logged, the list, and a GET writes nothing', async () => {
     const { aw, sob } = await toArtwork({ artworkNumber: 'PNT-40' });
     const url = `/admin/art-work/${aw.id}`;
@@ -418,7 +435,9 @@ describe('over HTTP', () => {
     expect([edited.status, edited.body.data.clientArtworkNumber, edited.body.data.correctionRevisions[0].reason]).toEqual([200, 'SUN-77', 'barcode moved']);
     expect((await http().patch(url).set(as('designer')).send({ correctionRevisions: [{ date: '2026-10-29', revisionNo: 1, designerId: randomUUID() }] })).body.message).toMatch(/^The revisions' designer: there is no user/);
     const [log] = (await owner.query(`select changes, reason from change_log where doc_id = $1 and action = 'update'`, [aw.id])).rows;
-    expect([log.changes.map((c: { field: string }) => c.field).sort(), log.reason]).toEqual([['clientArtworkNumber', 'correctionRevisions', 'nvz', 'otherNvz'], 'from the client\'s brief']);
+    expect([log.changes.map((c: { field: string }) => c.field).sort(), log.reason]).toEqual([['clientArtworkNumber', 'correctionRevisions', 'otherNvz'], 'from the client\'s brief']);
+    // "Other" is its words (other_nvz); the screen still reads the NVZ as its list
+    expect(edited.body.data.nvz).toEqual(['Other']);
 
     const sent = await http().post(`${url}/send-link`).set(as('designer')).send({ driveLinks: [DRIVE] });
     expect([sent.status, sent.body.message, sent.body.data.links.map((l: SentLink) => l.kind)]).toEqual([201, 'Link made, but no email was sent: Email is turned off on this server (MAIL_TRANSPORT=disabled). Give the client the link another way', ['client']]);

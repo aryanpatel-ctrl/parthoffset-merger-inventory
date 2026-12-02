@@ -7,6 +7,9 @@ import { DomainError } from '../domain-error';
  */
 export const GST_RATES: readonly number[] = [0, 0.25, 3, 5, 12, 18, 28, 40];
 
+/** The slabs as the forms offer them (GET /inventory/settings/enums gstRates): the one list, never typed on a screen */
+export const GST_RATE_OPTIONS: readonly { value: number; label: string }[] = GST_RATES.map((value) => ({ value, label: `${value}%` }));
+
 export const isGstRate = (n: number) => GST_RATES.some((r) => Math.abs(r - n) < 1e-9);
 
 /** Refuse a GST % that is not a rate slab, in the current app's words ("<at>: GST 7% is not an allowed rate. Allowed: …") */

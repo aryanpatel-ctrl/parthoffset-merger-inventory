@@ -1,4 +1,5 @@
 import { Principal, scopesFor } from '../../../core/authz/authz';
+import { CHANGE_ACTIONS } from '../../../core/audit/audit.service';
 import { DomainError } from '../../../core/domain-error';
 import { textOf } from '../../../common/fields';
 
@@ -30,17 +31,18 @@ export const assertMayAskFor = (who: Pick<Principal, 'grants' | 'userId'>, userI
 export const WHOLE_LOG = `The change log needs the right ${AUDIT_READ} for the whole tenant`;
 
 /** The actions a change document records (core/audit) */
-export const ACTIONS = ['create', 'update', 'transition', 'cancel', 'delete', 'impersonate'] as const;
+export const ACTIONS = CHANGE_ACTIONS;
 
 /** "all", "All Actions", "All Modules" (the current screen's choices for no filter) or nothing: no filter */
 const noFilter = (text: string) => !text || /^all( (actions|modules))?$/i.test(text);
 
-/** An action to filter by, or null */
-export const actionFilter = (value: unknown): string | null => {
-  const text = textOf(value).toLowerCase();
-  if (noFilter(text)) return null;
-  if (!(ACTIONS as readonly string[]).includes(text)) throw new DomainError(`The action is one of: ${ACTIONS.join(', ')}`, 422);
-  return text;
+/** The actions to filter by (one, or several: a list or "update,transition"), or null */
+export const actionFilter = (value: unknown): string[] | null => {
+  const asked = (Array.isArray(value) ? value : [value]).flatMap((v) => textOf(v).toLowerCase().split(',')).map((v) => v.trim()).filter(Boolean);
+  if (!asked.length || asked.some(noFilter)) return null;
+  const unknown = asked.find((a) => !(ACTIONS as readonly string[]).includes(a));
+  if (unknown !== undefined) throw new DomainError(`The action is one of: ${ACTIONS.join(', ')}`, 422);
+  return [...new Set(asked)];
 };
 
 /** A document type to filter by (MR, PO, USER …, case aside), or null */

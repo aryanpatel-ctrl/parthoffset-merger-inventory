@@ -130,7 +130,8 @@ export class CompatDebitNoteController {
       const { dnId, dn, status } = await this.current(ctx, id);
       assertCan(who, UPDATE, { companyId: dn.companyId, plantId: dn.plantId }, `record a dispute on ${dn.number}`);
       if (dn.status !== 'raised') throw new CompatError(400, `Cannot mark debit note as disputed in '${status}' status`);
-      await this.debitNotes.dispute(ctx, dnId, String(body?.reason ?? '').trim() || 'Disputed by the supplier');
+      // The reason as given: the service refuses one shorter than 5 characters (never made-up words)
+      await this.debitNotes.dispute(ctx, dnId, String(body?.reason ?? '').trim());
       return mongoIds((await this.reader.dn(ctx, dnId)).old);
     }));
   }

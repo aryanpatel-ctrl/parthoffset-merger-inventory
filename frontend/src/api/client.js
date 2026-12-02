@@ -79,27 +79,30 @@ const handleResponse = async (response) => {
 let signInAgainShown = false;
 export const setSignInAgain = (shown) => { signInAgainShown = shown; };
 
+/** An ended session (a 401 on any call but the sign-in): the sign-in dialog over the page, else the sign-in page */
+export const onSessionEnded = () => {
+  const onSignIn = window.location.pathname === '/admin/sign-in' || window.location.pathname === '/';
+  const impersonating = !!localStorage.getItem('admin_impersonation_admin');
+
+  if (!onSignIn && signInAgainShown && !impersonating) {
+    // The page stays (the app leaves for the sign-in page once the token is gone, so the ended one stays until the
+    // dialog's sign-in replaces it); who was signed in stays known, to sign in again as them
+    window.dispatchEvent(new CustomEvent('auth:expired'));
+  } else {
+    localStorage.removeItem(STORAGE_KEYS.ACCESS_TOKEN);
+    localStorage.removeItem(STORAGE_KEYS.REFRESH_TOKEN);
+    // An ended impersonation (either person's sessions ended / made inactive): no stale banner after the next login
+    localStorage.removeItem('admin_accessToken_original');
+    localStorage.removeItem('admin_impersonation_admin');
+    localStorage.removeItem(STORAGE_KEYS.USER_DATA);
+    // Only redirect if not already on login page
+    if (!onSignIn) window.location.href = '/admin/sign-in';
+  }
+};
+
 const handleError = (error, endpoint = '') => {
   // Handle unauthorized errors (token expired); a refused sign-in itself is its form's to say
-  if (error.status === HTTP_STATUS.UNAUTHORIZED && !/\/auth\/login$/.test(pathOf(endpoint))) {
-    const onSignIn = window.location.pathname === '/admin/sign-in' || window.location.pathname === '/';
-    const impersonating = !!localStorage.getItem('admin_impersonation_admin');
-
-    if (!onSignIn && signInAgainShown && !impersonating) {
-      // The page stays (the app leaves for the sign-in page once the token is gone, so the ended one stays until the
-      // dialog's sign-in replaces it); who was signed in stays known, to sign in again as them
-      window.dispatchEvent(new CustomEvent('auth:expired'));
-    } else {
-      localStorage.removeItem(STORAGE_KEYS.ACCESS_TOKEN);
-      localStorage.removeItem(STORAGE_KEYS.REFRESH_TOKEN);
-      // An ended impersonation (either person's sessions ended / made inactive): no stale banner after the next login
-      localStorage.removeItem('admin_accessToken_original');
-      localStorage.removeItem('admin_impersonation_admin');
-      localStorage.removeItem(STORAGE_KEYS.USER_DATA);
-      // Only redirect if not already on login page
-      if (!onSignIn) window.location.href = '/admin/sign-in';
-    }
-  }
+  if (error.status === HTTP_STATUS.UNAUTHORIZED && !/\/auth\/login$/.test(pathOf(endpoint))) onSessionEnded();
 
   throw error;
 };
@@ -147,8 +150,7 @@ const rememberVersion = (endpoint, options, answer) => {
 
 /**
  * Make an API request
- * @param {string} endpoint - API endpoint (without base URL). An absolute http(s) URL is used as-is
- *   (list pages build full `${VITE_SERVER_URL}/...` URLs).
+ * @param {string} endpoint - API endpoint (without base URL), e.g. "/supplier". An absolute http(s) URL is used as-is.
  * @param {Object} options - Fetch options. `options.signal` (AbortSignal) is passed to fetch, so a
  *   caller (e.g. TanStack Query) can cancel the request; existing call sites need no change.
  * @returns {Promise<Object>} Response data

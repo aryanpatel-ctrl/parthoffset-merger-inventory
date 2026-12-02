@@ -52,7 +52,8 @@ export default function SignInPage() {
   // User requested custom flow: DO NOT auto-populate on mount.
   // Instead, populate only when the "Remember Me" checkbox is clicked.
   useEffect(() => {
-    // Keep this empty so we don't auto-populate fields
+    // Remember me keeps only the user name; drop a password saved by an older version
+    try { localStorage.removeItem("rememberedPassword"); } catch { /* storage blocked */ }
   }, []);
 
   // Carousel content from user snippet
@@ -194,7 +195,6 @@ export default function SignInPage() {
         longitude: coords?.longitude ?? null,
         accuracy: coords?.accuracy ?? null,
       });
-      console.log("[LOGIN DEBUG CLIENT] Received login response:", response);
 
       // Intercept and handle first-time password change on same page
       if (response.status && response.requirePasswordChange) {
@@ -211,10 +211,8 @@ export default function SignInPage() {
         // Handle remember me
         if (rememberMe) {
           localStorage.setItem("rememberedUsername", username);
-          localStorage.setItem("rememberedPassword", btoa(password));
         } else {
           localStorage.removeItem("rememberedUsername");
-          localStorage.removeItem("rememberedPassword");
         }
         
         // Token is already stored by authService.login
@@ -303,10 +301,9 @@ export default function SignInPage() {
 
         showSuccess("Password Updated", "Your password has been changed successfully. Please sign in with your new password.");
         
-        // Handle remember me with new password if rememberMe is enabled
+        // Remember me keeps the user name only, never the password
         if (rememberMe) {
           localStorage.setItem("rememberedUsername", username);
-          localStorage.setItem("rememberedPassword", btoa(newPassword));
         }
 
         // Reset first-time change states and redirect user back to standard login form
@@ -950,19 +947,10 @@ export default function SignInPage() {
                           // If user checks the box and fields are empty, pull from storage
                           if (isChecked && !username) {
                             const savedUser = localStorage.getItem("rememberedUsername");
-                            const savedPass = localStorage.getItem("rememberedPassword");
-                            
                             if (savedUser) {
                               setUsername(savedUser);
-                              let pwd = password;
-                              if (savedPass) {
-                                try {
-                                  pwd = atob(savedPass);
-                                  setPassword(pwd);
-                                } catch (err) {}
-                              }
-                              // Validate so submit button enables
-                              validateForm(savedUser, pwd);
+                              // Validate so submit button enables once the password is typed
+                              validateForm(savedUser, password);
                             }
                           }
                         }}

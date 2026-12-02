@@ -185,12 +185,16 @@ export class DebitNoteService {
     };
   }
 
-  /** The suppliers whose goods for these MR lines went back on a debit note (purchasing asks: ReceiptHooks) */
+  /**
+   * The suppliers whose goods for these MR lines went back on a debit note (purchasing asks: ReceiptHooks); a debit
+   * note cancelled (the supplier was right) does not count
+   */
   async debitedSuppliers(ctx: Ctx, mrLineIds: string[]): Promise<Set<string>> {
     if (!mrLineIds.length) return new Set();
     const res = await ctx.tx.execute<{ supplier_id: string }>(sql`
       select distinct dn.supplier_id from debit_note_lines dl join debit_notes dn on dn.id = dl.debit_note_id join po_lines pl on pl.id = dl.po_line_id
-      where pl.mr_line_id in ${mrLineIds}`);
+        join documents d on d.id = dn.id
+      where pl.mr_line_id in ${mrLineIds} and d.status <> 'cancelled'`);
     return new Set(res.rows.map((r) => r.supplier_id));
   }
 }

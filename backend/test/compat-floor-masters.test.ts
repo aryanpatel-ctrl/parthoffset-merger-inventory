@@ -66,7 +66,7 @@ describe('reasons', () => {
     const res = await admin().get(`${R}/options`);
     expect(res.status).toBe(200);
     expect(res.body.data.kinds).toContainEqual({ code: 'qc_reject', label: 'QC reject' });
-    expect(res.body.data.kinds.map((k: { code: string }) => k.code)).toEqual(['waste', 'downtime', 'qc_reject', 'close_short', 'reprint', 'grn_reject', 'rate_change', 'gsm_change', 'stock_adjustment', 'grn_variance', 'mr_purpose', 'mr_supplementary', 'order_close', 'quantity_change', 'process_change', 'artwork_change', 'approval_cancel', 'step_edit', 'die_drawing_change', 'extra_plate', 'record_cancel', 'fg_write_off', 'customer_return', 'mr_cut', 'paper_alternative', 'supply_reassign']);
+    expect(res.body.data.kinds.map((k: { code: string }) => k.code)).toEqual(['waste', 'downtime', 'qc_reject', 'close_short', 'reprint', 'grn_reject', 'rate_change', 'gsm_change', 'stock_adjustment', 'grn_variance', 'mr_purpose', 'mr_supplementary', 'order_close', 'quantity_change', 'process_change', 'artwork_change', 'approval_cancel', 'step_edit', 'die_drawing_change', 'extra_plate', 'record_cancel', 'fg_write_off', 'customer_return', 'mr_cut', 'paper_alternative', 'supply_reassign', 'floor_role', 'plate_type', 'die_type', 'transport_mode', 'return_decision', 'return_disposition', 'issue_return_target', 'qc_status', 'issue_type', 'return_type', 'debit_note_type']);
     // The documents a reason can be limited to (a cancel reason: an order's, a PO's …)
     expect(res.body.data.documents).toContainEqual({ value: 'purchaseOrder', label: 'Purchase Order' });
   });
@@ -256,7 +256,7 @@ describe('floor people', () => {
     expect((await admin().put(`${P}/${first._id}`, { name: 'One' })).status).toBe(200);
   });
 
-  test('a work centre gone inactive: the person keeps it and can still be renamed, sending it again is refused, taking it off works', async () => {
+  test('a work centre gone inactive: the person keeps it and can still be renamed, sending it again keeps it (the form sends the whole list), giving it to another is refused, taking it off works', async () => {
     const press = await machine('Old Press');
     const made = (await admin().post(P, { name: 'Ramesh', workCentreIds: [L(press.id)] })).body.data;
     await asAdmin((ctx) => app.get(MachinesService).setStatus(ctx, press.id, 0, 'sold'));
@@ -265,7 +265,10 @@ describe('floor people', () => {
     expect((await admin().get(url)).body.data.workCentres).toEqual([expect.objectContaining({ name: 'Old Press' })]);
     expect((await admin().put(url, { name: 'Ramesh K' })).body.data).toMatchObject({ name: 'Ramesh K', workCentreIds: [L(press.id)] });
     const again = await admin().put(url, { name: 'Ramesh K', workCentreIds: [L(press.id)] });
-    expect([again.status, again.body.message]).toEqual([400, 'Old Press is inactive']);
+    expect([again.status, again.body.data.workCentreIds]).toEqual([200, [L(press.id)]]);
+    const other = (await admin().post(P, { name: 'Suresh' })).body.data;
+    const refused = await admin().put(`${P}/${other._id}`, { workCentreIds: [L(press.id)] });
+    expect([refused.status, refused.body.message]).toEqual([400, 'Old Press is inactive']);
     expect((await admin().put(url, { workCentreIds: [] })).body.data.workCentreIds).toEqual([]);
   });
 

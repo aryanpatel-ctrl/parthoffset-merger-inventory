@@ -7,6 +7,7 @@ import { Move, MoveConfig, TargetState } from './context';
 import { STEPS, SOURCE_COLLECTIONS } from './steps';
 import { formerUsersPlan } from './steps/org-people';
 import { madePapersPlan } from './steps/items-suppliers';
+import { paperTypeLinksPlan } from './steps/order-masters';
 import { Written, writePlans } from './writer';
 import { startPlatform } from './platform';
 
@@ -99,6 +100,10 @@ export const planMove = (src: Source, cfg: MoveConfig, state: TargetState, onlyS
     const at = plans.findIndex((p) => p.type === 'items');
     plans.splice(at < 0 ? plans.length : at + 1, 0, papers);
   }
+  // The paper items' Paper Type: right after the paper types are written (only when they are, this run)
+  const typesAt = plans.findIndex((p) => p.type === 'order-masters');
+  const paperTypes = typesAt < 0 ? null : paperTypeLinksPlan(move);
+  if (paperTypes) plans.splice(typesAt + 1, 0, paperTypes);
   return { move, plans };
 };
 

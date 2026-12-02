@@ -1,13 +1,15 @@
 import { randomUUID } from 'node:crypto';
 import { Injectable } from '@nestjs/common';
 import { and, asc, desc, eq, ilike, inArray, or, sql, SQL } from 'drizzle-orm';
+import { qualified } from '../../db/sql-helpers';
 import { paged, Paging } from '../../common/paging';
 import { AuditService } from '../../core/audit/audit.service';
 import { assertCan, Principal } from '../../core/authz/authz';
 import { DocumentService } from '../../core/documents/documents.service';
+import { MIN_REASON } from '../../core/documents/lifecycle';
 import { DomainError } from '../../core/domain-error';
 import { Ctx } from '../../db/db.service';
-import { documents, gateEntries, gateEntryLines, plants, suppliers } from '../../db/schema';
+import { documents, gateEntries, gateEntryLines, plants, poLines, suppliers } from '../../db/schema';
 import { inScope, DataScope } from '../../core/authz/data-scope';
 import { WITH_SUPPLIER } from '../purchasing/domain/po-receipt-rules';
 import { PoService } from '../purchasing/po.service';
@@ -17,12 +19,13 @@ const READ = 'grn_read';
 const WRITE = 'grn_create';
 /** A challan quantity above this many times what is still open on the PO line is a typing mistake (the current app's) */
 const CHALLAN_CAP_FACTOR = 10;
-const MIN_REASON = 5;
 
 export interface GateLineInput { poLineId?: string | null; itemName?: string | null; uom?: string | null; challanQuantity?: number }
 export interface GateEntryInput {
   plantId?: string | null;
   poId?: string | null;
+  /** More POs of the same supplier and plant on the same lorry (report 2026-12-01 item 18): its lines may be on any */
+  poIds?: string[] | null;
   supplierId?: string | null;
   supplierName?: string | null;
   gateInAt?: string | null;
@@ -81,15 +84,36 @@ export class GateEntryService {
     if (!WITH_SUPPLIER.includes(po.status)) throw new DomainError(`${po.label} is ${po.status.replace(/_/g, ' ')}: nothing more is expected on it`, 409);
   }
 
-  /** The lines checked against the PO: a line not on it (or no PO) makes the entry unordered */
-  private classify(po: Po | null, input: GateLineInput[] | undefined) {
+  /**
+   * The POs of a delivery, locked in a fixed order: the first and the others, of one supplier and plant, each open for
+   * receipt (report 2026-12-01 item 18: one lorry, several POs)
+   */
+  private async posOf(ctx: Ctx, ids: (string | null | undefined)[]): Promise<Po[]> {
+    const list = [...new Set(ids.filter((x): x is string => !!x))];
+    if (list.length > 20) throw new DomainError('One gate entry takes at most 20 POs', 422);
+    const locked = new Map<string, Po>();
+    for (const id of [...list].sort()) locked.set(id, await this.pos.lock(ctx, id));
+    const pos = list.map((id) => locked.get(id) as Po);
+    for (const po of pos) this.assertOpenForReceipt(po);
+    for (const po of pos.slice(1)) {
+      if (po.supplierId !== pos[0].supplierId) throw new DomainError(`${po.number} is with another supplier than ${pos[0].number}: one gate entry takes the POs of one supplier`, 422);
+      if (po.plantId !== pos[0].plantId) throw new DomainError(`${po.number} is for another plant than ${pos[0].number}`, 422);
+    }
+    return pos;
+  }
+
+  /** The lines checked against the POs: a line not on one (or no PO) makes the entry unordered */
+  private classify(pos: Po[], input: GateLineInput[] | undefined) {
     if (!Array.isArray(input) || !input.length) throw new DomainError('List what the challan says is on board', 422);
     if (input.length > 200) throw new DomainError('A gate entry has at most 200 lines', 422);
+    const po = pos[0] ?? null;
+    const names = pos.map((p) => p.number).join(', ');
     let unordered = !po;
     const lines = input.map((l, i) => {
       const at = `Line ${i + 1}`;
-      const pl = po && l?.poLineId ? po.lines.find((x) => x.id === l.poLineId) : null;
-      if (po && l?.poLineId && !pl) throw new DomainError(`${at} is not a line of ${po.number}`, 422);
+      const linePo = l?.poLineId ? pos.find((p) => p.lines.some((x) => x.id === l.poLineId)) ?? null : null;
+      const pl = linePo && l?.poLineId ? linePo.lines.find((x) => x.id === l.poLineId) ?? null : null;
+      if (po && l?.poLineId && !pl) throw new DomainError(`${at} is not a line of ${names}`, 422);
       if (!pl) unordered = true;
       const quantity = Number(l?.challanQuantity ?? 0);
       if (!Number.isFinite(quantity) || quantity < 0) throw new DomainError(`${at}: the challan quantity is 0 or more`, 422);
@@ -100,7 +124,7 @@ export class GateEntryService {
         const openStock = Math.max(0, pl.quantityStock - pl.receivedStock - pl.closedShortStock) || pl.quantityStock;
         const open = Math.round((openStock / factor) * 1000) / 1000;
         if (quantity > CHALLAN_CAP_FACTOR * open + 1e-9) {
-          throw new DomainError(`"${pl.itemName}": the challan says ${quantity} ${pl.uom}, more than ${CHALLAN_CAP_FACTOR} times the ${open} ${pl.uom} still open on ${po?.number}. Check the quantity on the challan.`, 422);
+          throw new DomainError(`"${pl.itemName}": the challan says ${quantity} ${pl.uom}, more than ${CHALLAN_CAP_FACTOR} times the ${open} ${pl.uom} still open on ${linePo?.number}. Check the quantity on the challan.`, 422);
         }
       }
       const itemName = pl ? pl.itemName : text(l?.itemName, 200, `${at}: the item name`);
@@ -140,8 +164,8 @@ export class GateEntryService {
   }
 
   async create(ctx: Ctx, input: GateEntryInput, actor?: Principal) {
-    const po = input.poId ? await this.pos.lock(ctx, input.poId) : null;
-    if (po) this.assertOpenForReceipt(po);
+    const pos = await this.posOf(ctx, [input.poId, ...(Array.isArray(input.poIds) ? input.poIds : [])]);
+    const po = pos[0] ?? null;
     let plantId = po?.plantId ?? input.plantId ?? null;
     if (!plantId) throw new DomainError('Which plant is the delivery at? (plant)', 422);
     const [plant] = await ctx.tx.select({ id: plants.id, companyId: plants.companyId }).from(plants).where(eq(plants.id, plantId)).limit(1);
@@ -154,7 +178,7 @@ export class GateEntryService {
     const typed = text(input.supplierName, 200, 'The name on the challan');
     if (!supplierId && !typed) throw new DomainError('Say who the delivery is from (supplier, or the name on the challan)', 422);
     const known = supplierId ? await this.supplierAtGate(ctx, supplierId) : null;
-    const { lines, unordered } = this.classify(po, input.lines);
+    const { lines, unordered } = this.classify(pos, input.lines);
     const gateInAt = input.gateInAt ? new Date(input.gateInAt) : new Date();
     if (Number.isNaN(gateInAt.getTime())) throw new DomainError('The gate-in time is a date and time', 422);
     const id = randomUUID();
@@ -164,6 +188,7 @@ export class GateEntryService {
       supplierSnapshot: known?.snapshot ?? null, gateInAt, unordered, createdBy: ctx.userId, ...this.header(input),
     });
     await ctx.tx.insert(gateEntryLines).values(lines.map((l) => ({ tenantId: ctx.tenantId, gateEntryId: id, ...l, challanQuantity: String(l.challanQuantity) })));
+    for (const other of pos.slice(1)) await this.docs.link(ctx, { fromId: other.id, toId: id, relation: 'arrived_as' });
     return this.get(ctx, id);
   }
 
@@ -182,16 +207,17 @@ export class GateEntryService {
     if (actor) assertCan(actor, WRITE, { companyId: entry.companyId, plantId: entry.plantId }, `change ${entry.number}`);
     this.assertOpen(entry);
     const poId = input.poId !== undefined ? input.poId : entry.poId;
-    const po = poId ? await this.pos.lock(ctx, poId) : null;
+    const pos = await this.posOf(ctx, [poId, ...(input.poIds !== undefined ? (Array.isArray(input.poIds) ? input.poIds : []) : poId === entry.poId ? entry.poIds : [])]);
+    const po = pos[0] ?? null;
     if (po) {
-      this.assertOpenForReceipt(po);
       if (entry.supplierId && entry.supplierId !== po.supplierId) {
         throw new DomainError(`${po.number} is with another supplier; ${entry.number} was recorded for a delivery from a different supplier. Pick one of that supplier's POs, or cancel this gate entry and record the delivery again.`, 422);
       }
       if (input.supplierId && input.supplierId !== po.supplierId) throw new DomainError(`${po.number} is with another supplier than the one given for ${entry.number}.`, 422);
+      if (po.plantId !== entry.plantId) throw new DomainError(`${po.number} is for another plant`, 422);
     }
     const lineInput = input.lines ?? entry.lines.map((l) => ({ poLineId: l.poLineId, itemName: l.itemName, uom: l.uom, challanQuantity: l.challanQuantity }));
-    const { lines, unordered } = this.classify(po, lineInput);
+    const { lines, unordered } = this.classify(pos, lineInput);
     const supplierId = po?.supplierId ?? input.supplierId ?? entry.supplierId;
     const set: Record<string, unknown> = { ...this.header(input), poId: po?.id ?? null, supplierId, unordered, updatedAt: new Date() };
     if (supplierId && supplierId !== entry.supplierId) {
@@ -206,23 +232,23 @@ export class GateEntryService {
     await ctx.tx.update(gateEntries).set(set).where(eq(gateEntries.id, id));
     await ctx.tx.delete(gateEntryLines).where(eq(gateEntryLines.gateEntryId, id));
     await ctx.tx.insert(gateEntryLines).values(lines.map((l) => ({ tenantId: ctx.tenantId, gateEntryId: id, ...l, challanQuantity: String(l.challanQuantity) })));
-    if (po && po.id !== entry.poId) await this.docs.link(ctx, { fromId: po.id, toId: id, relation: 'arrived_as' });
+    for (const p of pos.filter((x) => !entry.poIds.includes(x.id))) await this.docs.link(ctx, { fromId: p.id, toId: id, relation: 'arrived_as' });
     if (changes.length) await this.audit.record(ctx, { docType: GATE, docId: id, action: 'update', changes });
     return this.get(ctx, id);
   }
 
   /** An unordered delivery tied to the supplier's own PO: every line then on it */
-  async linkPo(ctx: Ctx, id: string, input: { poId?: string; lines?: GateLineInput[] }, actor?: Principal) {
+  async linkPo(ctx: Ctx, id: string, input: { poId?: string; poIds?: string[]; lines?: GateLineInput[] }, actor?: Principal) {
     const entry = await this.locked(ctx, id);
     if (actor) assertCan(actor, WRITE, { companyId: entry.companyId, plantId: entry.plantId }, `link ${entry.number} to a PO`);
     if (entry.status !== 'open') throw new DomainError(`${entry.number} is ${entry.status}.`, 409);
     if (!input.poId) throw new DomainError('Which PO is the delivery for?', 422);
-    const po = await this.pos.lock(ctx, input.poId);
-    this.assertOpenForReceipt(po);
+    const pos = await this.posOf(ctx, [input.poId, ...(Array.isArray(input.poIds) ? input.poIds : [])]);
+    const po = pos[0];
     if (entry.supplierId && entry.supplierId !== po.supplierId) throw new DomainError(`${po.number} is with another supplier`, 422);
     if (po.plantId !== entry.plantId) throw new DomainError(`${po.number} is for another plant`, 422);
-    const { lines, unordered } = this.classify(po, input.lines ?? entry.lines.map((l) => ({ poLineId: l.poLineId, itemName: l.itemName, uom: l.uom, challanQuantity: l.challanQuantity })));
-    if (unordered) throw new DomainError(`Some challan lines are not on ${po.number}; map each line to a PO line, or send the delivery back.`, 422);
+    const { lines, unordered } = this.classify(pos, input.lines ?? entry.lines.map((l) => ({ poLineId: l.poLineId, itemName: l.itemName, uom: l.uom, challanQuantity: l.challanQuantity })));
+    if (unordered) throw new DomainError(`Some challan lines are not on ${pos.map((p) => p.number).join(', ')}; map each line to a PO line, or send the delivery back.`, 422);
     const set: Record<string, unknown> = { poId: po.id, supplierId: po.supplierId, unordered: false, updatedAt: new Date() };
     if (entry.supplierId !== po.supplierId) {
       const known = await this.supplierAtGate(ctx, po.supplierId);
@@ -232,8 +258,8 @@ export class GateEntryService {
     await ctx.tx.update(gateEntries).set(set).where(eq(gateEntries.id, id));
     await ctx.tx.delete(gateEntryLines).where(eq(gateEntryLines.gateEntryId, id));
     await ctx.tx.insert(gateEntryLines).values(lines.map((l) => ({ tenantId: ctx.tenantId, gateEntryId: id, ...l, challanQuantity: String(l.challanQuantity) })));
-    await this.docs.link(ctx, { fromId: po.id, toId: id, relation: 'arrived_as' });
-    await this.audit.record(ctx, { docType: GATE, docId: id, action: 'update', changes: [{ field: 'po', from: entry.poNumber, to: po.number }, { field: 'unordered', from: entry.unordered, to: false }] });
+    for (const p of pos) await this.docs.link(ctx, { fromId: p.id, toId: id, relation: 'arrived_as' });
+    await this.audit.record(ctx, { docType: GATE, docId: id, action: 'update', changes: [{ field: 'po', from: entry.poNumber, to: pos.map((p) => p.number).join(', ') }, { field: 'unordered', from: entry.unordered, to: false }] });
     return this.get(ctx, id);
   }
 
@@ -264,13 +290,20 @@ export class GateEntryService {
    * A GRN made from the entry takes it (received): refused when it is not open, unordered or for another PO. Answers
    * the challan's header and quantities per PO line (the GRN fills what it was not given)
    */
-  async claimForGrn(ctx: Ctx, id: string, poId: string, _grnId: string) {
+  async claimForGrn(ctx: Ctx, id: string, poIds: string[], _grnId: string) {
     const [exists] = await ctx.tx.select({ id: gateEntries.id }).from(gateEntries).where(eq(gateEntries.id, id)).limit(1);
     if (!exists) throw new DomainError('Gate entry not found', 404);
     const entry = await this.locked(ctx, id);
     if (entry.status !== 'open') throw new DomainError(`${entry.number} is ${entry.status}; a GRN cannot be made from it.`, 409);
     if (entry.unordered) throw new DomainError(`${entry.number} is an unordered delivery; link it to a PO first, or send it back.`, 409);
-    if (entry.poId !== poId) throw new DomainError(`${entry.number} is for another purchase order`, 422);
+    // Every PO the entry's goods are on is on the GRN (one lorry of several POs: one GRN takes them all)
+    const missing = entry.poIds.filter((p) => !poIds.includes(p));
+    if (!entry.poId || !poIds.includes(entry.poId) || missing.length) {
+      throw new DomainError(`${entry.number} is for ${entry.poNumber ?? 'another purchase order'}: ${missing.length && entry.poIds.length > 1 ? 'receive all its POs\' goods on the GRN' : 'it is for another purchase order'}`, 422);
+    }
+    // A safeguard: what came in at one plant's gate is received at that plant
+    const po = await this.pos.get(ctx, entry.poId);
+    if (po.plantId !== entry.plantId) throw new DomainError(`${po.number} is for another plant`, 422);
     await this.docs.transition(ctx, { id, action: 'receive' });
     return {
       id, number: entry.number, challanNo: entry.challanNo, challanDate: entry.challanDate, vehicleNo: entry.vehicleNo, lrNo: entry.lrNo,
@@ -292,14 +325,43 @@ export class GateEntryService {
     await ctx.tx.update(gateEntries).set({ grnId: null, updatedAt: new Date() }).where(eq(gateEntries.id, id));
   }
 
+  /** The numbers of the gate entries still open (not received, returned or cancelled) for a PO: on the entry or on one of its lines */
+  async openNumbersForPo(ctx: Ctx, poId: string): Promise<string[]> {
+    const res = await ctx.tx.execute<{ number: string }>(sql`
+      select distinct d.number from gate_entries g join documents d on d.id = g.id
+      where d.status = 'open' and (g.po_id = ${poId} or exists (select 1 from gate_entry_lines gl join po_lines pl on pl.id = gl.po_line_id where gl.gate_entry_id = g.id and pl.po_id = ${poId}))
+      order by d.number`);
+    return res.rows.map((r) => r.number);
+  }
+
   async get(ctx: Ctx, id: string) {
-    const [h] = await ctx.tx.select().from(gateEntries).where(eq(gateEntries.id, id)).limit(1);
-    if (!h) throw new DomainError('Gate entry not found', 404);
-    const doc = await this.docs.get(ctx, id);
-    const refs = [h.poId, h.grnId].filter((v): v is string => !!v);
-    const others = refs.length ? await ctx.tx.select({ id: documents.id, number: documents.number, status: documents.status }).from(documents).where(inArray(documents.id, refs)) : [];
-    const ref = (rid: string | null) => others.find((o) => o.id === rid) ?? null;
-    const lines = await ctx.tx.select().from(gateEntryLines).where(eq(gateEntryLines.gateEntryId, id)).orderBy(asc(gateEntryLines.lineNo));
+    const [entry] = await this.viewsOf(ctx, [id]);
+    if (!entry) throw new DomainError('Gate entry not found', 404);
+    return entry;
+  }
+
+  /** The entries as get answers them, in the order given: one query each for the headers, documents and lines */
+  private async viewsOf(ctx: Ctx, ids: string[]) {
+    if (!ids.length) return [];
+    const heads = await ctx.tx.select().from(gateEntries).where(inArray(gateEntries.id, ids));
+    const allLines = await ctx.tx.select().from(gateEntryLines).where(inArray(gateEntryLines.gateEntryId, ids)).orderBy(asc(gateEntryLines.lineNo));
+    // Each line's PO (one entry may carry several POs of the supplier)
+    const lineIds = [...new Set(allLines.map((l) => l.poLineId).filter((v): v is string => !!v))];
+    const poOfLine = new Map(lineIds.length ? (await ctx.tx.select({ id: poLines.id, poId: poLines.poId }).from(poLines).where(inArray(poLines.id, lineIds))).map((r) => [r.id, r.poId]) : []);
+    const refs = [...new Set([...ids, ...heads.flatMap((h) => [h.poId, h.grnId]), ...poOfLine.values()].filter((v): v is string => !!v))];
+    const docs = await ctx.tx.select({ id: documents.id, docType: documents.docType, number: documents.number, status: documents.status }).from(documents).where(inArray(documents.id, refs));
+    const ref = (rid: string | null) => docs.find((o) => o.id === rid) ?? null;
+    return ids.map((id) => heads.find((h) => h.id === id)).filter((h): h is (typeof heads)[number] => !!h).map((h) => {
+      const mine = allLines.filter((l) => l.gateEntryId === h.id);
+      const poIds = [...new Set([h.poId, ...mine.map((l) => (l.poLineId ? poOfLine.get(l.poLineId) ?? null : null))].filter((v): v is string => !!v))];
+      return this.viewOf(h, ref, mine, poIds);
+    });
+  }
+
+  private viewOf(h: typeof gateEntries.$inferSelect, ref: (id: string | null) => { docType: string; number: string | null; status: string } | null, lines: (typeof gateEntryLines.$inferSelect)[], poIds: string[] = h.poId ? [h.poId] : []) {
+    const id = h.id;
+    const own = ref(id) as { docType: string; number: string | null; status: string };
+    const doc = { label: this.docs.labelOf(own.docType, own.number), status: own.status };
     // Left open on a PO that takes nothing more (owner 2026-11-26: a second lorry's entry stayed open after the GRN of the
     // first took the whole PO): said, with what to do, on the entry and in the list
     const po = ref(h.poId);
@@ -307,7 +369,9 @@ export class GateEntryService {
       ? `${po.number} is ${po.status.replace(/_/g, ' ')}: nothing more is taken in on it. Send these goods back (Return at gate) or cancel this entry, with the reason`
       : null;
     return {
-      id, number: doc.label, status: doc.status, companyId: h.companyId, plantId: h.plantId, poId: h.poId, poNumber: ref(h.poId)?.number ?? null, poStatus: ref(h.poId)?.status ?? null,
+      id, number: doc.label, status: doc.status, companyId: h.companyId, plantId: h.plantId, poId: h.poId, poIds,
+      // Every PO's number, comma-joined (one entry may carry several POs of the supplier)
+      poNumber: poIds.length ? poIds.map((p) => ref(p)?.number ?? 'Draft PO').join(', ') : null, poNumbers: poIds.map((p) => ref(p)?.number ?? null), poStatus: ref(h.poId)?.status ?? null,
       supplierId: h.supplierId, supplierName: h.supplierName, supplierSnapshot: h.supplierSnapshot as Record<string, unknown> | null, gateInAt: h.gateInAt,
       vehicleNo: h.vehicleNo, driverName: h.driverName, driverPhone: h.driverPhone, transporterName: h.transporterName, lrNo: h.lrNo, challanNo: h.challanNo, challanDate: h.challanDate,
       supplierInvoiceNo: h.supplierInvoiceNo, supplierInvoiceDate: h.supplierInvoiceDate, packages: h.packages, unordered: h.unordered, grnId: h.grnId,
@@ -322,7 +386,7 @@ export class GateEntryService {
     const statuses = (query.status || '').split(',').map((s) => s.trim()).filter(Boolean);
     if (statuses.length) parts.push(inArray(documents.status, statuses));
     if (query.unordered === 'true' || query.unordered === 'false') parts.push(eq(gateEntries.unordered, query.unordered === 'true'));
-    if (query.poId) parts.push(eq(gateEntries.poId, query.poId));
+    if (query.poId) parts.push(sql`(${gateEntries.poId} = ${query.poId} or exists (select 1 from gate_entry_lines gl join po_lines pl on pl.id = gl.po_line_id where gl.gate_entry_id = ${qualified(gateEntries.id)} and pl.po_id = ${query.poId}))`);
     // The text as typed (a "(" or "%" is searched for, never run as a pattern)
     if (query.q?.trim()) {
       const like = `%${query.q.trim().replace(/[\\%_]/g, (c) => `\\${c}`)}%`;
@@ -337,8 +401,8 @@ export class GateEntryService {
     const rows = await ctx.tx.select({ id: gateEntries.id }).from(gateEntries).innerJoin(documents, eq(documents.id, gateEntries.id)).where(where)
       .orderBy(desc(gateEntries.gateInAt), desc(gateEntries.createdAt)).limit(paging.limit).offset(paging.offset);
     const [{ n }] = await ctx.tx.select({ n: sql<number>`count(*)::int` }).from(gateEntries).innerJoin(documents, eq(documents.id, gateEntries.id)).where(where);
-    const data = [];
-    for (const r of rows) data.push(await this.get(ctx, r.id));
+    // The page's rows read together (was one get per row: four queries each)
+    const data = await this.viewsOf(ctx, rows.map((r) => r.id));
     return paged(data, n, paging);
   }
 

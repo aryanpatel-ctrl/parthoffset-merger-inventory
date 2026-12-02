@@ -31,20 +31,39 @@ import { useFormSubmit } from "../../../../hooks/useFormSubmit";
 import { usePincodeLookup, matchStateName } from "../../../../hooks/usePincodeLookup";
 import { EMOJI, EMAIL, PHONE, PHONE_MESSAGE, PERSON_NAME, PINCODE, PINCODE_MESSAGE, gstPanIssues } from "../../../../utils/partyValidation";
 import { CreatedInfoFields } from "../../../../shared/components/forms";
+import useInventoryEnums from "../../../inventory/hooks/useInventoryEnums";
+import AddressContactsSection from "../../components/AddressContacts";
 
 
 
 // Helper to check if country is India
 const isIndia = (country) => country?.iso2 === "IN" || country?.name === "India";
 
-export default function VendorUpdateForm({ id: propId, isReadOnly = false, onClose }) {
+/**
+ * Vendor master form (create / update / view).
+ * Also the quick-add popup of other screens (die / plate / block forms) through VendorFormModal: when `onSaved`
+ * is given without an id the form always creates a new vendor, then calls onSaved(createdVendor) instead of
+ * navigating, and Cancel calls `onCancel`.
+ */
+export default function VendorUpdateForm({ id: propId, isReadOnly = false, onClose, onSaved, onCancel }) {
+  const { options: enumOptions } = useInventoryEnums();
+  // Payment terms from the server; one typed before the list (e.g. "90") is kept so the form never shows blank
+  const termsOptions = (current) => {
+    const list = enumOptions("paymentTerms");
+    return current && !list.some((t) => t.value === current) ? [{ value: current, label: `${current} (typed earlier)` }, ...list] : list;
+  };
+  // The list's View popup also passes onSaved (to reload the list), together with the vendor's id: that is
+  // viewing a vendor, not a quick add
+  const isQuickAdd = typeof onSaved === "function" && !propId;
   const {
-    id,
+    id: stateId,
     navigate,
     loading, setLoading,
     errors, setErrors,
     showSuccess, showError,
   } = useFormState({ propId, isReadOnly });
+  // In quick-add mode never pick up the host page's route id (e.g. /die-drawing/edit/:id)
+  const id = isQuickAdd ? null : stateId;
 
   const [vendor, setVendor] = useState({
     status: "1",
@@ -60,7 +79,8 @@ export default function VendorUpdateForm({ id: propId, isReadOnly = false, onClo
   const [captchaData, setCaptchaData] = useState(null);
   const [captchaInput, setCaptchaInput] = useState("");
   const [isVerifying, setIsVerifying] = useState(false);
-  const [isDetailsVisible, setIsDetailsVisible] = useState(id ? true : false);
+  // The server has no GST portal lookup: the details show at once, no captcha step (as the Client form)
+  const [isDetailsVisible, setIsDetailsVisible] = useState(true);
   const [isCaptchaLoading, setIsCaptchaLoading] = useState(false);
   const { isPincodeLoading, setManualFallback, handlePincodeChange } = usePincodeLookup();
   const [pincodeHelpMessage, setPincodeHelpMessage] = useState("");
@@ -377,6 +397,17 @@ export default function VendorUpdateForm({ id: propId, isReadOnly = false, onClo
     enabled: !!id,
   });
 
+  // The Concern Person and the Office / Factory Address are the primary contact's and the first addresses': read again
+  // after the Contacts or Addresses section changes them (unsaved edits of the other fields stay)
+  const LINKED = ["concernPersonName", "concernPersonPhoneNo", "concernPersonEmail", "address", "officeAddress", "factoryAddress"];
+  const refreshLinkedFields = () => vendorService.getById(id, { needsLoader: false }).then((res) => {
+    const data = res?.data;
+    if (!data) return;
+    const pick = (prev) => ({ ...prev, ...Object.fromEntries(LINKED.filter((k) => k in data).map((k) => [k, data[k] ?? ""])) });
+    setVendor(pick);
+    setInitialVendor((prev) => (prev ? pick(prev) : prev));
+  }).catch(() => {});
+
   useEffect(() => {
     if (!id && !vendor.vendorCode) {
       vendorService.getNextCode().then((res) => {
@@ -457,13 +488,9 @@ export default function VendorUpdateForm({ id: propId, isReadOnly = false, onClo
       newErrors.concernPersonPhoneNo = phoneIssue(vendor.concernPersonPhoneNo);
     }
 
-    const paymentTerms = text(vendor.paymentTerms);
-    if (!paymentTerms) {
+    // Payment terms: chosen from the server's list (a draft PO takes only those)
+    if (!text(vendor.paymentTerms)) {
       newErrors.paymentTerms = "Payment Terms is required.";
-    } else if (paymentTerms.length > 50) {
-      newErrors.paymentTerms = "Maximum 50 characters allowed.";
-    } else if (EMOJI.test(paymentTerms)) {
-      newErrors.paymentTerms = "Emojis are not allowed.";
     }
 
     if (!text(vendor.email)) {
@@ -585,6 +612,10 @@ export default function VendorUpdateForm({ id: propId, isReadOnly = false, onClo
     },
     onSuccess: (res, msg) => {
       showSuccess("Success", msg);
+      if (isQuickAdd) {
+        onSaved(res?.data?.data || res?.data);
+        return;
+      }
       navigate("/admin/vendor");
     },
     // A GST No another supplier or vendor already has is a mistake in that box: shown under it, not as a toast
@@ -594,11 +625,13 @@ export default function VendorUpdateForm({ id: propId, isReadOnly = false, onClo
   const handleSubmit = () => submit(vendor);
   return (
     <>
-      <Helmet>
-        <title>
-          {isReadOnly ? "View" : id ? "Update" : "Create"} Vendor | Parthoffset
-        </title>
-      </Helmet>
+      {!isQuickAdd && (
+        <Helmet>
+          <title>
+            {isReadOnly ? "View" : id ? "Update" : "Create"} Vendor | Parthoffset
+          </title>
+        </Helmet>
+      )}
       <FormLayout>
         <SectionLayout>
           <SimpleGrid columns={{ base: 1, md: 3 }} spacingX={4} spacingY={2} w="100%">
@@ -1080,15 +1113,21 @@ export default function VendorUpdateForm({ id: propId, isReadOnly = false, onClo
                   )}
                 </FormControl>
                 <FormControl isRequired isInvalid={errors.paymentTerms}>
-                  <CustomFormLabel>Payment Terms</CustomFormLabel>
-                  <CustomInput
-                    placeholder="Enter Payment Terms"
-                    value={vendor.paymentTerms}
-                    isReadOnly={isReadOnly}
+                  <CustomFormLabel>Payment Terms Template</CustomFormLabel>
+                  {/* The terms purchasing knows (the server's list); one typed earlier stays shown until changed */}
+                  <CustomSelect
+                    placeholder="Select Payment Terms Template"
+                    value={vendor.paymentTerms || ""}
+                    isDisabled={isReadOnly}
                     onChange={(e) => setField("paymentTerms", e.target.value)}
-                    maxLength={50}
                     style={{ height: "1.5rem", fontSize: "0.75rem" }}
-                  />
+                  >
+                    {termsOptions(vendor.paymentTerms).map((t) => <option key={t.value} value={t.value}>{t.label}</option>)}
+                  </CustomSelect>
+                  {/* Its schedule in words (Payment Terms Template) */}
+                  {enumOptions("paymentTerms").find((t) => t.value === vendor.paymentTerms)?.scheduleWords && (
+                    <Text fontSize="xs" color="gray.600" mt={0.5}>{enumOptions("paymentTerms").find((t) => t.value === vendor.paymentTerms).scheduleWords}</Text>
+                  )}
                   {errors.paymentTerms && (
                     <FormErrorMessage>{errors.paymentTerms}</FormErrorMessage>
                   )}
@@ -1126,6 +1165,12 @@ export default function VendorUpdateForm({ id: propId, isReadOnly = false, onClo
                 )}
               </SimpleGrid>
             </SectionLayout>
+            {/* Its people and addresses (report 2026-12-01: ERPNext's Contact and Address; a vendor is a supplier) */}
+            {id && !isQuickAdd && (
+              <>
+                <AddressContactsSection kind="supplier" partyId={id} canEdit={!isReadOnly} onChanged={refreshLinkedFields} />
+              </>
+            )}
           </>
         )}
         <ButtonsLayout>
@@ -1141,7 +1186,7 @@ export default function VendorUpdateForm({ id: propId, isReadOnly = false, onClo
               </CustomButton>
               <CustomButton
                 designType={3}
-                onClick={() => navigate(-1)}
+                onClick={() => (isQuickAdd ? onCancel?.() : navigate(-1))}
                 style={{ height: "1.5rem", fontSize: "0.75rem" }}
               >
                 Cancel

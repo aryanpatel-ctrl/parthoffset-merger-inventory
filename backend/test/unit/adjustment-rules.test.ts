@@ -3,25 +3,30 @@
  * difference at count time, and no double correction.
  */
 import { describe, expect, test } from 'vitest';
-import { adjustmentReasonOf, adjustmentTypeOf, bookAtCount, checkSigns, countDifference, CountedLine, countTypeOf, finalCount, lineValue, otherCorrections } from '../../src/modules/stock/domain/adjustment-rules';
+import { adjustmentReasonOf, adjustmentTypeOf, bookAtCount, checkSigns, countDifference, CountedLine, countTypeOf, finalCount, lineValue, otherCorrections, purposeOfType, typeOfPurpose } from '../../src/modules/stock/domain/adjustment-rules';
 
 describe('adjustments', () => {
-  test('types and reasons as the current app; a stock count adjustment only from its count', () => {
+  test('a Stock Reconciliation\'s purposes (ERPNext, 0232) and reasons; increases and decreases are Stock Entries; a stock count\'s only from its count', () => {
     expect(adjustmentTypeOf(undefined)).toBe('correction');
-    expect(adjustmentTypeOf('write_off')).toBe('write_off');
-    expect(() => adjustmentTypeOf('audit')).toThrow('A stock count adjustment is made by its stock count, not by hand');
+    expect(adjustmentTypeOf('opening')).toBe('opening');
+    expect(() => adjustmentTypeOf('increase')).toThrow('Stock is added by a Stock Entry of type Material Receipt now (Inventory › Stock Entry); a Stock Reconciliation sets what a lot holds');
+    expect(() => adjustmentTypeOf('write_off')).toThrow('Stock is taken out by a Stock Entry of type Material Issue now (Inventory › Stock Entry)');
+    expect(() => adjustmentTypeOf('decrease')).toThrow('Stock is taken out by a Stock Entry of type Material Issue now');
+    expect(() => adjustmentTypeOf('audit')).toThrow('A stock count\'s Stock Reconciliation is made by its stock count, not by hand');
     expect(adjustmentTypeOf('audit', true)).toBe('audit');
-    expect(() => adjustmentTypeOf('theft')).toThrow('The adjustment type is one of: increase, decrease, write_off, correction, opening');
+    expect(() => adjustmentTypeOf('theft')).toThrow('The Stock Reconciliation\'s purpose is one of: correction, opening');
+    // ERPNext's purpose field and back: a count's reconciliation is a Stock Reconciliation
+    expect(['correction', 'opening', 'audit'].map(purposeOfType)).toEqual(['stock_reconciliation', 'opening_stock', 'stock_reconciliation']);
+    expect([typeOfPurpose('opening_stock', false), typeOfPurpose('stock_reconciliation', false), typeOfPurpose('stock_reconciliation', true)]).toEqual(['opening', 'correction', 'audit']);
     expect(() => adjustmentReasonOf(undefined, ['damaged', 'lost', 'found', 'expired', 'correction', 'opening', 'transfer', 'audit', 'other'])).toThrow('Why is the stock adjusted? (reason: damaged, lost, found, expired, correction, opening, transfer, audit, other)');
     expect(adjustmentReasonOf('damaged', ['damaged', 'lost', 'found', 'expired', 'correction', 'opening', 'transfer', 'audit', 'other'])).toBe('damaged');
     expect(countTypeOf(undefined)).toBe('full');
     expect(() => countTypeOf('yearly')).toThrow('The count type is one of: full, partial, cycle, spot');
   });
 
-  test('increase / opening only add, decrease / write-off only remove, a correction either', () => {
+  test('opening stock only adds; a Stock Reconciliation (by hand or from a count) either', () => {
     const lines = [{ itemName: 'Art Card', quantity: 100 }, { itemName: 'Cyan', quantity: -2 }];
-    expect(() => checkSigns('increase', lines)).toThrow('An increase adjustment can only add stock: Cyan (-2). Use a correction to add on some lines and remove on others.');
-    expect(() => checkSigns('write_off', lines)).toThrow('A write off adjustment can only remove stock: Art Card (100).');
+    expect(() => checkSigns('opening', lines)).toThrow('An opening stock reconciliation can only add stock: Cyan (-2). Use the purpose Stock Reconciliation to add on some lines and remove on others.');
     expect(() => checkSigns('correction', lines)).not.toThrow();
     expect(() => checkSigns('audit', lines)).not.toThrow();
     expect(() => checkSigns('opening', [{ itemName: 'Art Card', quantity: 100 }])).not.toThrow();

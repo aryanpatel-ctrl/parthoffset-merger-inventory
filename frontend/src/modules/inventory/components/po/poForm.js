@@ -57,6 +57,8 @@ const FIELD_MAP = {
       hsnCode: { default: "" },
       quantity: { default: "" },
       deliverySchedule: { default: [] },
+      // The line's own delivery date (report 2026-12-01 item 18): empty takes the PO's
+      deliveryDate: { type: "date" },
       rateContract: { type: "id" },
       rateContractLineId: { default: null },
       receivedQty: { type: "number", default: 0 },

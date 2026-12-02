@@ -16,12 +16,12 @@ test("the supplier's PO page shows the order only: nothing to confirm or reject"
   await api.post(`/inventory/purchase-order/${poId}/send-to-vendor`, { sendVia: "manual" });
   const poNumber = (await api.get(`/inventory/purchase-order/${poId}`)).poNumber; // given on submit (a draft has none)
   const link = await api.get(`/inventory/purchase-order/${poId}/supplier-link`);
-  const portalPath = link.url.replace(/^https?:\/\/[^/]+/, "");
 
   // The supplier, in a browser of its own, not signed in
   const supplierContext = await browser.newContext();
   const supplier = await supplierContext.newPage();
-  await supplier.goto(`http://localhost:${Number(process.env.PW_API_PORT || 4104)}${portalPath}`);
+  // The link as given: the screens' address (2026-11-28: the page was missing and this opened the API's address)
+  await supplier.goto(link.url);
   await expect(supplier.getByText(`Purchase Order ${poNumber}`)).toBeVisible();
   await expect(supplier.getByRole("row", { name: /Kraft paper.*100.*Kg/ })).toBeVisible();
   await expect(supplier.getByText(/Please supply as per this order by/)).toBeVisible();

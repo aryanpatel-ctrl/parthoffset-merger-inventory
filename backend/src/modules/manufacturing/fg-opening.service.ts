@@ -5,6 +5,7 @@ import type { Ctx } from '../../db/db.service';
 import { ItemsService } from '../masters/items.service';
 import { JobCardService } from '../production/job-card.service';
 import { StockLedgerService } from '../stock/stock-ledger.service';
+import { OR } from '../sales/order-flow-hooks';
 
 /** The reason its postings give (one per order, under the idempotency key FG-OPENING:<order>) */
 export const FG_OPENING_REASON = 'Opening finished goods: made by a job moved from the current app, still to dispatch';
@@ -35,7 +36,8 @@ export class FinishedGoodsOpeningService {
         where s.order_id = o.id and not exists (select 1 from production_receipts r where r.card_id = jd.id))
       order by d.number`)).rows;
     if (!orders.length) return { posted: [] as { orderNumber: string; quantity: number; materialDocId: string }[] };
-    const production = await this.cards.productionOf(ctx, orders.map((o) => o.id));
+    // Only finished jobs: what a job still running makes comes in through its own receipts
+    const production = await this.cards.productionOf(ctx, orders.map((o) => o.id), ['completed']);
     const went = new Map((await ctx.tx.execute<{ order_id: string; qty: number }>(sql`
       select l.order_id, sum(l.quantity)::int as qty from dispatch_lines l join documents d on d.id = l.dispatch_id
       where d.status = 'dispatched' and l.order_id in ${orders.map((o) => o.id)} group by l.order_id`)).rows.map((r) => [r.order_id, r.qty]));
@@ -53,7 +55,8 @@ export class FinishedGoodsOpeningService {
       const item = await this.items.finishedFor(ctx, { id: o.product_id, name: o.product_name, status: o.product_status });
       const doc = await this.ledger.post(ctx, {
         idempotencyKey: `FG-OPENING:${o.id}`, reason: `${FG_OPENING_REASON} (${o.number}: ${cards.join(', ')})`,
-        lines: [{ movementType: 'production_receipt', itemId: item.id, storageLocationId: fg.id, stockType: 'unrestricted', specialStock: 'order', specialRef: o.id, batch: cards[cards.length - 1], quantity: left, rate: 0 }],
+        // An order is one line: its pieces' source is the order
+        lines: [{ movementType: 'production_receipt', itemId: item.id, storageLocationId: fg.id, stockType: 'unrestricted', specialStock: 'order', specialRef: o.id, batch: cards[cards.length - 1], quantity: left, rate: 0, source: { docType: OR, lineId: o.id } }],
       }, { fromDocument: true });
       posted.push({ orderNumber: o.number, quantity: left, materialDocId: doc.id });
     }

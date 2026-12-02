@@ -26,6 +26,7 @@
 
 import { useState, useEffect, useCallback, useRef, useMemo } from "react";
 import { apiClient } from "../api/client";
+import { dataOf } from "../api/rows";
 import { queryClient, STALE } from "../api/query/queryClient";
 import { qk } from "../api/query/keys";
 import { STORAGE_KEYS } from "../config/constants";
@@ -219,36 +220,6 @@ export const clearCacheByEndpoint = (endpoint) => {
   });
 };
 
-/**
- * Normalize API response to extract data array
- * Handles various response formats from backend
- */
-const normalizeResponse = (response, defaultValue = []) => {
-  if (!response) return defaultValue;
-
-  // Handle axios/fetch response wrapper
-  const responseData = response.data || response;
-
-  // Handle nested data structures
-  let data = responseData;
-  if (responseData?.data?.data) {
-    data = responseData.data.data;
-  } else if (responseData?.data) {
-    data = responseData.data;
-  }
-
-  // Handle paginated responses
-  if (data?.docs && Array.isArray(data.docs)) {
-    data = data.docs;
-  }
-
-  // Ensure array if expected
-  if (Array.isArray(defaultValue)) {
-    return Array.isArray(data) ? data : defaultValue;
-  }
-
-  return data ?? defaultValue;
-};
 
 /** Params as a sorted query string (part of the cache key) */
 const sortedQueryString = (params) => {
@@ -324,7 +295,8 @@ const fetchRaw = (endpoint, params, { useCache = true, forceRefresh = false } = 
 
 /** Normalized rows for one caller, with its own filter / transform */
 const shapeRows = (response, { defaultValue = [], filter, transform } = {}) => {
-  let result = normalizeResponse(response, defaultValue);
+  // The answer's rows: the one reader of every answer shape (api/rows.js)
+  let result = dataOf(response, defaultValue);
   if (Array.isArray(result) && filter && typeof filter === "function") {
     result = result.filter(filter);
   }
@@ -608,11 +580,11 @@ export const DROPDOWN_CONFIGS = {
 export const fetchCachedDropdown = async (endpoint, params = { status: 1, limit: 500 }) => {
   try {
     const response = await fetchRaw(endpoint, params);
-    return normalizeResponse(response, []);
+    return dataOf(response, []);
   } catch (err) {
     console.error(`Error fetching cached dropdown ${endpoint}:`, err);
     const stale = readStale(endpoint, params);
-    return stale !== undefined ? normalizeResponse(stale, []) : [];
+    return stale !== undefined ? dataOf(stale, []) : [];
   }
 };
 

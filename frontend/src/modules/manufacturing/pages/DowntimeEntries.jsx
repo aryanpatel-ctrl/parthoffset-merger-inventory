@@ -5,8 +5,6 @@ import ListingLayout from "../../../Admin/layouts/ListingLayout";
 import { usePermission } from "../../../hooks/usePermission";
 import { StatusBadge, StatusTabs } from "../components/JobSheetParts";
 
-const serverUrl = import.meta.env.VITE_SERVER_URL;
-
 /** One tab per status (owner 2026-11-17: the tabs a Downtime Entry needs, no status dropdown), in the order of the work */
 const TABS = {
   all: { label: "All", color: "#275B9B", statuses: ["running", "ended"] },
@@ -33,7 +31,7 @@ export default function DowntimeEntries() {
     <>
       <Helmet><title>Downtime Entries | Parthoffset</title></Helmet>
       <ListingLayout
-        url={`${serverUrl}/downtime-entries`}
+        url="/downtime-entries"
         viewurl="/manufacturing/downtime"
         updateurl="/manufacturing/downtime/edit"
         createurl="/manufacturing/downtime/new"

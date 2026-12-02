@@ -11,7 +11,6 @@ import { useCustomToast } from "../../../../hooks/useCustomToast";
 import { usePermission } from "../../../../hooks/usePermission";
 import { StatusBadge, StatusTabs } from "../../../manufacturing/components/JobSheetParts";
 
-const serverUrl = import.meta.env.VITE_SERVER_URL;
 const PATH = "/inventory/reasons";
 const small = { height: "1.25rem", fontSize: "0.7rem" };
 const main = { height: "1.5rem", fontSize: "0.75rem" };
@@ -81,7 +80,7 @@ export default function Reasons() {
     <>
       <Helmet><title>Reasons | Parthoffset</title></Helmet>
       <ListingLayout
-        url={`${serverUrl}${PATH}${kind ? `?kind=${encodeURIComponent(kind)}` : ""}`}
+        url={`${PATH}${kind ? `?kind=${encodeURIComponent(kind)}` : ""}`}
         jobSheetStyle
         searchFields={["code", "label"]}
         preFilters={{ reasonStatus: { $in: TABS[tab].statuses } }}

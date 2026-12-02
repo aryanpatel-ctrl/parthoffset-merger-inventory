@@ -1,6 +1,6 @@
 import { DEFAULT_PAYMENT_TERMS, DEFAULT_PAYMENT_TERMS_VALUE, QUOTE_VALIDITY_DAYS } from '../../../modules/purchasing/domain/payment-terms';
 import { SettingsService } from '../../../core/settings/settings.service';
-import { DEFAULT_GST } from '../../../modules/purchasing/domain/direct-po-rules';
+import { ItemTaxService } from '../../../modules/masters/item-tax.service';
 import { Body, Delete, Get, HttpCode, Inject, Param, Patch, Post, Put, Query } from '@nestjs/common';
 import { and, asc, desc, eq, inArray, isNull, sql } from 'drizzle-orm';
 import { assertCan, Principal } from '../../../core/authz/authz';
@@ -17,7 +17,7 @@ import { PurchasingListsService } from '../../../modules/purchasing/purchasing-l
 import { QuotationReviewService } from '../../../modules/purchasing/quotation-review.service';
 import { QuoteExtensionService } from '../../../modules/purchasing/quote-extension.service';
 import { QuoteInput, RfqInput, RfqService } from '../../../modules/purchasing/rfq.service';
-import { assertUnitDecimals, unitOf } from '../../../modules/masters/domain/units';
+import { unitsOf } from '../../../modules/masters/unit-views';
 import { ItemsService } from '../../../modules/masters/items.service';
 import { scopeOfAny } from '../../../core/authz/data-scope';
 import { CompatController, CompatError, OldStatus, oldOk } from '../../compat-http';
@@ -71,6 +71,7 @@ export class CompatRfqController {
     @Inject(MAIL_TRANSPORT) private readonly mail: MailTransport,
     @Inject(ENV) private readonly env: Env,
     private readonly settings: SettingsService,
+    private readonly tax: ItemTaxService,
   ) {}
 
   private async owned(ctx: Ctx, who: Principal, id: unknown, permission: string) {
@@ -182,10 +183,9 @@ export class CompatRfqController {
     if (!Array.isArray(list) || !list.length) throw new CompatError(400, 'At least one item is required');
     const lines: QuoteInput['lines'] = [];
     const named: { itemName: string; quantity: number; unit: string }[] = [];
-    // A line with no GST: its item's GST rate, else the purchasing setting (purchasing.default_gst_percent)
-    const fallbackGst = (await this.settings.get<number>(ctx, DEFAULT_GST, { companyId: rfq.companyId, plantId: rfq.plantId })).value;
-    const itemGst = new Map((await ctx.tx.select({ id: items.id, gstRate: items.gstRate }).from(items).where(inArray(items.id, [...new Set(rfq.lines.map((l) => l.itemId))])))
-      .map((r) => [r.id, r.gstRate === null ? null : Number(r.gstRate)]));
+    // A line with no GST: its item's HSN rate, else its own rate, else the purchasing setting (report 2026-12-01)
+    const itemGst = await this.tax.gstOf(ctx, rfq.lines.map((l) => l.itemId), { companyId: rfq.companyId, plantId: rfq.plantId });
+    const units = await unitsOf(ctx);
     (list as QuoteBodyLine[]).forEach((item, position) => {
       // By the RFQ line's id (the quote form sends it), else its index, else the position
       const byId = refId(item.rfqItemId) ? rfq.lines.findIndex((l) => L(l.id) === String(refId(item.rfqItemId)).toLowerCase() || l.id === refId(item.rfqItemId)) : -1;
@@ -195,7 +195,7 @@ export class CompatRfqController {
       const quantity = num(item.quotedQty ?? item.quantity);
       if (item.isAvailable === false || !(Number(quantity) > 0)) return;
       lines.push({
-        rfqLineId: line.id, quantity, uom: sameCountUnit(text(item.unit), line.askedUom) ?? line.askedUom, rate: Number(item.rate), gstPercent: quoteGstOf(item, line.itemName, itemGst.get(line.itemId) ?? fallbackGst),
+        rfqLineId: line.id, quantity, uom: sameCountUnit(units, text(item.unit), line.askedUom) ?? line.askedUom, rate: Number(item.rate), gstPercent: quoteGstOf(item, line.itemName, itemGst.get(line.itemId) as number),
         ...(num(item.discountPercent) !== undefined ? { discountPercent: num(item.discountPercent) } : {}), ...(num(item.deliveryDays) !== undefined ? { deliveryDays: num(item.deliveryDays) } : {}),
       });
       named.push({ itemName: line.itemName, quantity: line.askedQuantity, unit: line.askedUom });
@@ -295,10 +295,11 @@ export class CompatRfqController {
           throw new CompatError(400, `"${name}" is not on Material Requisition ${mr.number}. An RFQ for an MR asks only for that MR's approved lines sent for RFQ; for another item, raise an advance purchase MR and send it for RFQ first.`);
         }
         const asked = Number(src ? src.quantity ?? item.quantity : item.quantity) || 0;
-        const unitAsked = sameCountUnit(text(item.unit), line.stockUom) ?? line.stockUom;
+        const units = await unitsOf(ctx);
+        const unitAsked = sameCountUnit(units, text(item.unit), line.stockUom) ?? line.stockUom;
         // Asked in another unit (by the Kg): no more decimals than that unit keeps (the stock figure is the platform's)
         if (!same(unitAsked, line.stockUom)) {
-          try { assertUnitDecimals(asked, unitOf(unitAsked), `"${line.itemName}"`); } catch (e) { throw new CompatError(400, (e as Error).message); }
+          try { units.assertQuantity(asked, units.of(unitAsked), `"${line.itemName}"`); } catch (e) { throw new CompatError(400, (e as Error).message); }
         }
         const inStock = same(unitAsked, line.stockUom) ? asked : await this.items.toStockUnits(ctx, line.itemId, asked, unitAsked);
         input.lines.push({ mrLineId: line.id, quantity: inStock, ...(same(unitAsked, line.stockUom) ? {} : { uom: unitAsked }) });

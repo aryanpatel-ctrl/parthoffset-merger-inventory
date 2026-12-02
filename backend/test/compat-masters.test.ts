@@ -411,6 +411,21 @@ describe('the Process Master (owner 2026-11-05)', () => {
     expect((await as(admin).get('/vendor/' + parth._id)).body.data.roles).toEqual(['tooling', 'job_work']);
   });
 
+  test('the two flags from the screen\'s checkboxes (MANUFACTURING-16): the press and the one default rework step', async () => {
+    expect(await rowOf('printing')).toMatchObject({ isPress: true, defaultRework: false });
+    expect(await rowOf('packing')).toMatchObject({ isPress: false, defaultRework: true });
+    const coating = (await save('coating', { isPress: true, defaultRework: true, normallyAt: { kind: 'factory' } })).body.data;
+    expect(coating).toMatchObject({ isPress: true, defaultRework: true });
+    // The press flag says only when later tools may be made: its machine is still not chosen per job
+    expect(coating.normallyAt).toEqual({ kind: 'factory' });
+    // The rework tick moved: Packing lost it
+    expect(await rowOf('packing')).toMatchObject({ defaultRework: false });
+    expect((await save('coating', { isPress: 'yes' })).body.message).toBe('The press is true or false');
+    await save('coating', { isPress: false });
+    await save('packing', { defaultRework: true });
+    expect(await rowOf('coating')).toMatchObject({ isPress: false, defaultRework: false });
+  });
+
   test('a machine\'s department from the Department master by id (owner 2026-11-21): its name shown; an unknown one refused', async () => {
     const dept = (await as(admin).post('/department', { name: `Press dept ${Date.now() % 100000}`, status: 1 })).body.data;
     const made = (await as(admin).post('/machine', { machineName: 'Dept press', machineType: 'Offset press', operationKinds: ['printing'], departmentId: dept._id })).body.data;

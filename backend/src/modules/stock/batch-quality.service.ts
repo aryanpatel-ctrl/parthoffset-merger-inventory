@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { Injectable } from '@nestjs/common';
 import { asc, eq, sql } from 'drizzle-orm';
 import { AuditService } from '../../core/audit/audit.service';
@@ -6,7 +7,7 @@ import { DomainError } from '../../core/domain-error';
 import { Ctx } from '../../db/db.service';
 import { batchInspections, companies, items, plants, stockBatches } from '../../db/schema';
 import { ItemsService } from '../masters/items.service';
-import { BatchRecord, BatchService } from './batch.service';
+import { BATCH, BatchRecord, BatchService } from './batch.service';
 import { BatchStatus, checkExtension, checkRetest, ExtensionInput, isExpired, RetestInput } from './domain/batch-rules';
 import { localToday } from '../../common/local-dates';
 import { ReturnHoldHooks } from './return-hold-hooks';
@@ -90,6 +91,9 @@ export class BatchQualityService {
       : { kind: 'lost', act: `Blocked batch ${rec.batch} (failed its retest)`, what: `batch ${rec.batch} failed its retest on ${dayWords(r.inspectedOn)}`, reason: r.notes || null });
     await this.batches.change(ctx, rec, to, why);
     let materialDocument = null;
+    // The retest's record is the source line of what it moves (the ledger's source_line_id)
+    const inspectionId = randomUUID();
+    const source = { docType: BATCH, lineId: inspectionId };
     if (r.result === 'pass' && rec.state.status === 'blocked') {
       const blocked = await ctx.tx.execute<{ storage_location_id: string; plant_id: string; batch: string; quantity: string; now: string | null }>(sql`
         with since as (select coalesce(max(seq), 0) as seq from batch_inspections where batch_id = ${rec.id} and kind = 'retest' and result = 'pass'),
@@ -104,10 +108,11 @@ export class BatchQualityService {
           and b.batch = r.batch and b.stock_type = 'blocked' and b.special_stock = ''
         order by r.plant_id, r.storage_location_id, r.batch`);
       const lines = [];
-      for (const l of blocked.rows) {
-        const held = await this.returns.heldIn(ctx, { itemId: item.id, storageLocationId: l.storage_location_id, batch: l.batch });
+      const holds = await this.returns.heldInLots(ctx, blocked.rows.map((l) => ({ itemId: item.id, storageLocationId: l.storage_location_id, batch: l.batch })));
+      for (const [i, l] of blocked.rows.entries()) {
+        const held = holds[i];
         const quantity = Math.min(Number(l.quantity), Number(l.now ?? 0) - held.quantity);
-        if (quantity > 0) lines.push({ plantId: l.plant_id, line: { movementType: 'transfer', itemId: item.id, storageLocationId: l.storage_location_id, batch: l.batch, stockType: 'blocked', quantity, toStockType: 'unrestricted' } });
+        if (quantity > 0) lines.push({ plantId: l.plant_id, line: { movementType: 'transfer', itemId: item.id, storageLocationId: l.storage_location_id, batch: l.batch, stockType: 'blocked', quantity, toStockType: 'unrestricted', source } });
       }
       for (const plantId of new Set(lines.map((l) => l.plantId))) assertCan(actor, QC, { companyId: plant.companyId, plantId }, `release the stock of batch ${rec.batch} at every plant that has it`);
       if (lines.length) {
@@ -127,12 +132,12 @@ export class BatchQualityService {
       if (lots.rows.length) {
         materialDocument = await this.ledger.post(ctx, {
           reason: `Batch ${rec.batch} of ${item.name} failed its retest on ${r.inspectedOn}: ${r.notes}`,
-          lines: lots.rows.map((l) => ({ movementType: 'transfer', itemId: item.id, storageLocationId: l.storage_location_id, batch: l.batch, quantity: Number(l.quantity), toStockType: 'blocked' })),
+          lines: lots.rows.map((l) => ({ movementType: 'transfer', itemId: item.id, storageLocationId: l.storage_location_id, batch: l.batch, quantity: Number(l.quantity), toStockType: 'blocked', source })),
         }, { fromDocument: true });
       }
     }
     await ctx.tx.insert(batchInspections).values({
-      tenantId: ctx.tenantId, batchId: rec.id, kind: 'retest', result: r.result, inspectedOn: r.inspectedOn, notes: r.notes, expiryBefore: rec.state.expiryDate, expiryAfter: to.expiryDate,
+      id: inspectionId, tenantId: ctx.tenantId, batchId: rec.id, kind: 'retest', result: r.result, inspectedOn: r.inspectedOn, notes: r.notes, expiryBefore: rec.state.expiryDate, expiryAfter: to.expiryDate,
       statusBefore: rec.state.status, statusAfter: to.status, materialDocId: materialDocument?.id ?? null, inspectedBy: actor.userId,
     });
     return { batch: await this.get(ctx, rec.id), materialDocument };

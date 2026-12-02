@@ -3,6 +3,7 @@ import { SettingsService } from '../../core/settings/settings.service';
 import { likeText } from '../../common/like';
 import { Injectable } from '@nestjs/common';
 import { and, asc, desc, eq, ilike, inArray, isNull, ne, or, sql } from 'drizzle-orm';
+import { qualified } from '../../db/sql-helpers';
 import { oneOf, statusesOf } from '../../common/list-filters';
 import { paged, parsePaging } from '../../common/paging';
 import { AuditService } from '../../core/audit/audit.service';
@@ -15,15 +16,17 @@ import { clients, companies, customerReturnLines, dispatches, dispatchLines, doc
 import { localToday } from '../../common/local-dates';
 import { idOf, optionalText } from '../../common/fields';
 import { JobCardService } from '../production/job-card.service';
-import { StockLedgerService } from '../stock/stock-ledger.service';
+import { LineSource, StockLedgerService } from '../stock/stock-ledger.service';
 import { DISPATCH, DISPATCHED_AS } from '../production/production-types';
 import { dateOf } from '../../common/fields';
 import type { QuantityChange } from '../sales/order-flow-hooks';
 import { OrdersService } from '../sales/orders.service';
 import { SobService } from '../sales/sob.service';
+import { holdRefusal } from '../sales/domain/holds';
 import {
-  boxesOf, canGoOf, challanNoOf, shareOf, checkChallanDate, checkLine, dispatchQtyOf, dispatchStatusOf, eWayBillOf, grossWeightOf, MAX_LINES, pendingOf, Position, TRANSPORT_FIELDS, transportText,
+  beyondAllowance, boxesOf, canGoOf, optionalChallanNoOf, shareOf, checkChallanDate, checkLine, dispatchQtyOf, dispatchStatusOf, eWayBillOf, grossWeightOf, MAX_LINES, pendingOf, Position, TRANSPORT_FIELDS, transportText,
 } from './domain/dispatch-rules';
+import { NumberingService } from '../../core/numbering/numbering.service';
 
 /** The dispatch's document type (named with production, which finds an order's dispatches through the flow) */
 export const DSP = DISPATCH;
@@ -51,7 +54,12 @@ export interface DispatchInput {
   grossWeight?: number;
   lines?: DispatchLineInput[];
   reason?: string;
+  /** Why a line goes beyond its over-delivery allowance (only with the right overDeliveryReceipt_allow) */
+  overDeliveryReason?: string | null;
 }
+
+/** What the caller may do beyond the rules: send more than the over-delivery allowance (right overDeliveryReceipt_allow) */
+export interface DispatchRights { mayOverDeliver?: (org: { companyId: string; plantId: string }) => boolean }
 
 type Order = Awaited<ReturnType<OrdersService['get']>>;
 const HEADER_FIELDS = ['challanNo', 'challanDate', 'dispatchType', 'clientId', 'poNo', 'shipToAddress', 'transporter', 'lrDocketNo', 'vehicleNo', 'eWayBillNo', 'boxesCount', 'grossWeight'] as const;
@@ -72,6 +80,16 @@ const scopeSql = (scope: Scope) => (scope === 'all' ? sql`true`
  */
 /** The setting (ERPNext: Over Delivery/Receipt Allowance %): a dispatch line may go at most this % above what was ordered; none: up to what was produced */
 export const OVER_DELIVERY_PCT = 'dispatch.over_delivery_pct';
+/**
+ * The right to send more than the over-delivery allowance (item or plant), with a reason (report 2026-12-01 item 20;
+ * ERPNext: Role Allowed to Over Deliver/Receive: one right for both, as the GRN's)
+ */
+export const OVER_DELIVER_RIGHT = 'overDeliveryReceipt_allow';
+/** The delivery challan's number series (GST: per financial year; report 2026-12-01 item 16), 26-27/D/00205 */
+export const CHALLAN_SERIES = 'DCH';
+export const CHALLAN_PATTERN = '{YY-YY}/D/{#####}';
+/** The setting: the challan number may still be typed (go-live); off: it always comes from the series */
+export const CHALLAN_TYPED = 'dispatch.challan_number_typed';
 
 @Injectable()
 export class DispatchService {
@@ -84,6 +102,7 @@ export class DispatchService {
     private readonly cards: JobCardService,
     private readonly ledger: StockLedgerService,
     private readonly settings: SettingsService,
+    private readonly numbering: NumberingService,
   ) {}
 
   private async plant(ctx: Ctx, plantId: string) {
@@ -167,7 +186,7 @@ export class DispatchService {
    * SOB made; a closed one reopened for dispatch first), in batches per batch; up to what is usable for it in the
    * finished goods store (shared by the order's lines), beyond what was ordered too (Completed (Extra))
    */
-  private async checkLines(ctx: Ctx, head: { plantId: string; clientId: string }, input: DispatchLineInput[] | undefined, dispatchId?: string) {
+  private async checkLines(ctx: Ctx, head: { plantId: string; clientId: string }, input: DispatchLineInput[] | undefined, dispatchId?: string, over: { allowed: boolean; reason: string | null } = { allowed: false, reason: null }) {
     if (!Array.isArray(input) || !input.length) throw new DomainError('Give at least one line: the order and how many pieces go', 422);
     if (input.length > MAX_LINES) throw new DomainError(`At most ${MAX_LINES} lines on one dispatch`, 422);
     const parsed = input.map((l, i) => ({
@@ -189,17 +208,30 @@ export class DispatchService {
     const f = await this.figures(ctx, [...orders.keys()], dispatchId);
     // ERPNext's over delivery allowance (none: what was produced is the only cap, the owner's rule of 2026-10-31)
     const [plant] = await ctx.tx.select({ companyId: plants.companyId }).from(plants).where(eq(plants.id, head.plantId)).limit(1);
-    const overPct = (await this.settings.get<number | null>(ctx, OVER_DELIVERY_PCT, { companyId: plant?.companyId, plantId: head.plantId })).value ?? null;
+    const plantPct = (await this.settings.get<number | null>(ctx, OVER_DELIVERY_PCT, { companyId: plant?.companyId, plantId: head.plantId })).value ?? null;
+    // An item's own allowance (its finished goods item's, report 2026-12-01 item 20) before the plant's
+    const own = orders.size ? (await ctx.tx.execute<{ product_id: string; pct: string | null }>(sql`
+      select i.attributes->>'productId' as product_id, i.over_delivery_receipt_allowance as pct from items i
+      where i.item_type = 'finished' and i.attributes->>'productId' in ${[...new Set([...orders.values()].map((o) => o.productId))]}`)).rows : [];
+    const overPctOf = (o: Order) => {
+      const mine = own.find((r) => r.product_id === o.productId)?.pct;
+      return mine === null || mine === undefined ? plantPct : Number(mine);
+    };
+    const beyond: string[] = [];
     const fromStore = new Map<string, number>();
     const taken = new Map<string, number>();
     const checked = parsed.map((p, i) => {
       const o = orders.get(p.orderId) as Order;
       const at = `Line ${i + 1}`;
-      if (o.status === 'cancelled' || o.status === 'pending') throw new DomainError(`${at}: ${o.number} is ${o.status}: an order is dispatched once it is complete (its SOB made)`, 409);
+      // ERPNext's Delivery Note words ("{0} {1} is cancelled or closed") first, ours after
+      if (o.status === 'cancelled') throw new DomainError(`${at}: Sales Order ${o.number} is cancelled or closed: it is cancelled`, 409);
+      if (o.status === 'pending') throw new DomainError(`${at}: ${o.number} is ${o.status}: an order is dispatched once it is complete (its SOB made)`, 409);
       // Closed (fully dispatched): nothing more until it is reopened, as for a new Job Sheet
-      if (o.status === 'closed') throw new DomainError(`${at}: ${o.number} is closed (fully dispatched): reopen it for dispatch first ("Reopen for dispatch" on the order)`, 409);
+      if (o.status === 'closed') throw new DomainError(`${at}: Sales Order ${o.number} is cancelled or closed: it is closed (fully dispatched): reopen it for dispatch first ("Reopen for dispatch" on the order)`, 409);
       if (o.plantId !== head.plantId) throw new DomainError(`${at}: ${o.number} is made at another plant: it is dispatched from there`, 422);
       if (o.clientId !== head.clientId) throw new DomainError(`${at}: ${o.number} is ${o.clientName}'s, not this dispatch's client's`, 422);
+      // On hold (it or its Customer PO; report 2026-12-01 item 17): nothing goes until it is resumed
+      if (o.heldAt) throw holdRefusal(o, 'dispatch it');
       let batch: Order['batches'][number] | null = null;
       if (o.batchRequired) {
         if (!p.batchId) throw new DomainError(`${at}: ${o.number} is in batches: say which batch goes (batchId)`, 422);
@@ -211,10 +243,14 @@ export class DispatchService {
       const fgLeft = Math.max(0, f.fg(o.id) - (fromStore.get(o.id) ?? 0));
       const position = this.positions(o, f, fgLeft, taken).find((x) => x.batchId === p.batchId) as { produced: number };
       let figures: ReturnType<typeof checkLine>;
+      const overPct = overPctOf(o);
+      const stands = { ordered: batch ? batch.quantity : o.quantity, produced: position.produced, dispatched: f.dispatched(o.id, p.batchId) };
       try {
-        figures = checkLine(`${at}: ${o.number}${batch ? ` batch ${batch.name}` : ''}`, p.quantity, {
-          ordered: batch ? batch.quantity : o.quantity, produced: position.produced, dispatched: f.dispatched(o.id, p.batchId),
-        }, overPct);
+        figures = checkLine(`${at}: ${o.number}${batch ? ` batch ${batch.name}` : ''}`, p.quantity, stands, overPct, over.allowed);
+        if (beyondAllowance(p.quantity, stands, overPct)) {
+          if (!over.reason) throw new DomainError(`${at}: ${o.number} goes beyond the ${overPct}% more than ordered that is allowed: say why (the over-delivery reason)`, 422);
+          beyond.push(`${o.number}${batch ? ` batch ${batch.name}` : ''}: ${stands.dispatched + p.quantity} of ${stands.ordered} ordered (${overPct}% allowed)`);
+        }
       } catch (e) {
         const waiting = f.waiting(o.id);
         if (e instanceof DomainError && waiting > 0) throw new DomainError(`${e.message}. ${waiting} more ${waiting === 1 ? 'is' : 'are'} in finished goods waiting for their QC`, e.httpStatus);
@@ -238,7 +274,7 @@ export class DispatchService {
         where l.kind = 'fg' and l.plant_id = ${head.plantId} and b.special_stock = 'order' and b.special_ref = ${c.orderId} and b.stock_type = 'unrestricted' and b.batch = ${c.fgBatch}`)).rows;
       if (Math.floor(Number(q)) < c.quantity) throw new DomainError(`${c.at}: ${c.orderNumber} has ${Math.floor(Number(q))} usable pieces of batch ${c.fgBatch}, not ${c.quantity}`, 422);
     }
-    return checked;
+    return Object.assign(checked, { beyond });
   }
 
   /** The challan number may be saved once per company (letter case aside) while not cancelled; checked with it locked */
@@ -250,14 +286,18 @@ export class DispatchService {
   }
 
   /** The header's values, checked (`before`: the dispatch being edited) */
-  private async header(ctx: Ctx, input: DispatchInput, plant: { timeZone: string }, before?: Awaited<ReturnType<DispatchService['get']>>) {
+  private async header(ctx: Ctx, input: DispatchInput, plant: { id: string; companyId: string; timeZone: string }, before?: Awaited<ReturnType<DispatchService['get']>>) {
     const pick = <K extends keyof DispatchInput>(k: K, fallback: unknown) => (input[k] === undefined ? fallback : input[k]);
     const clientId = idOf(pick('clientId', before?.clientId), 'client');
     if (clientId !== before?.clientId) {
       const [c] = await ctx.tx.select({ id: clients.id }).from(clients).where(eq(clients.id, clientId)).limit(1);
       if (!c) throw new DomainError('Client not found', 404);
     }
-    const challanNo = challanNoOf(pick('challanNo', before?.challanNo));
+    // Typed, or none: the DCH series gives it when it is dispatched. Typing switched off, only the series numbers it
+    const challanNo = optionalChallanNoOf(pick('challanNo', before?.challanNo ?? null));
+    if (challanNo && challanNo !== (before?.challanNo ?? null) && !(await this.challanTyped(ctx, plant))) {
+      throw new DomainError('The challan number comes from the number series (Number Series › Delivery challan): leave it empty, it is given when the dispatch goes', 422);
+    }
     const challanDate = dateOf(pick('challanDate', before?.challanDate ?? localToday(plant.timeZone)), 'The challan date') as string;
     if (challanDate !== before?.challanDate) checkChallanDate(challanDate, localToday(plant.timeZone));
     const vehicle = transportText(pick('vehicleNo', before?.vehicleNo ?? null), 'Vehicle number', 20);
@@ -275,12 +315,61 @@ export class DispatchService {
     };
   }
 
+  /** May the challan number be typed at this plant (setting dispatch.challan_number_typed, default yes)? */
+  async challanTyped(ctx: Ctx, plant: { id: string; companyId: string }) {
+    return (await this.settings.get<boolean>(ctx, CHALLAN_TYPED, { companyId: plant.companyId, plantId: plant.id })).value !== false;
+  }
+
+  /**
+   * The challan number a dispatch from this plant would take now from the series (not taken: the form's placeholder),
+   * and whether a number may be typed instead
+   */
+  async nextChallan(ctx: Ctx, plantId: string, challanDate?: string | null) {
+    const plant = await this.plant(ctx, idOf(plantId, 'plant'));
+    const at = challanDate ? new Date(`${dateOf(challanDate, 'The challan date')}T12:00:00Z`) : new Date();
+    return { next: await this.numbering.preview(ctx, { docType: CHALLAN_SERIES, companyId: plant.companyId, at }), typed: await this.challanTyped(ctx, plant), pattern: await this.numbering.patternFor(ctx, CHALLAN_SERIES, plant.companyId) };
+  }
+
+  /**
+   * The lines as checked: a line of the same order and batch keeps its row (a Packing Slip or label made from it still
+   * points at it), one taken off is deleted, a new one added. A line on a Packing Slip not cancelled is never taken off,
+   * nor lowered below what submitted slips packed of it
+   */
   private async saveLines(ctx: Ctx, dispatchId: string, lines: Awaited<ReturnType<DispatchService['checkLines']>>) {
-    await ctx.tx.delete(dispatchLines).where(eq(dispatchLines.dispatchId, dispatchId));
-    await ctx.tx.insert(dispatchLines).values(lines.map((l, i) => ({
-      tenantId: ctx.tenantId, dispatchId, lineNo: i + 1, orderId: l.order.id, sobId: l.sobId, batchId: l.batchId, batchName: l.batchName, productName: l.order.productName,
-      quantity: l.quantity, fgBatch: l.fgBatch, ...l.figures,
-    })));
+    const was = await ctx.tx.select({ id: dispatchLines.id, orderId: dispatchLines.orderId, batchId: dispatchLines.batchId, lineNo: dispatchLines.lineNo, productName: dispatchLines.productName })
+      .from(dispatchLines).where(eq(dispatchLines.dispatchId, dispatchId));
+    const byKey = new Map(was.map((w) => [key(w.orderId, w.batchId), w]));
+    const kept = new Set(lines.map((l) => key(l.order.id, l.batchId)));
+    const packing = was.length ? (await ctx.tx.execute<{ line_id: string; status: string; number: string; qty: number }>(sql`
+      select i.dispatch_line_id as line_id, d.status, d.number, i.qty from packing_slip_items i join documents d on d.id = i.slip_id
+      where i.dispatch_line_id in ${was.map((w) => w.id)} and d.status <> 'cancelled'`)).rows : [];
+    for (const w of was.filter((x) => !kept.has(key(x.orderId, x.batchId)))) {
+      const on = packing.find((p) => p.line_id === w.id);
+      if (on) throw new DomainError(`Line ${w.lineNo} (${w.productName}) is on Packing Slip ${on.number}: cancel that first, then take the line off`, 409);
+    }
+    for (const l of lines) {
+      const w = byKey.get(key(l.order.id, l.batchId));
+      const packed = w ? packing.filter((p) => p.line_id === w.id && p.status === 'submitted').reduce((t, p) => t + Number(p.qty), 0) : 0;
+      if (packed > l.quantity) throw new DomainError(`Line ${w?.lineNo} (${l.order.productName}): ${packed} are packed on Packing Slips already: the dispatch quantity can't go below that (cancel a slip first)`, 409);
+    }
+    const gone = was.filter((x) => !kept.has(key(x.orderId, x.batchId))).map((x) => x.id);
+    if (gone.length) await ctx.tx.delete(dispatchLines).where(inArray(dispatchLines.id, gone));
+    for (const [i, l] of lines.entries()) {
+      const row = {
+        lineNo: i + 1, orderId: l.order.id, sobId: l.sobId, batchId: l.batchId, batchName: l.batchName, productName: l.order.productName, quantity: l.quantity, fgBatch: l.fgBatch, ...l.figures,
+      };
+      const w = byKey.get(key(l.order.id, l.batchId));
+      if (w) await ctx.tx.update(dispatchLines).set(row).where(eq(dispatchLines.id, w.id));
+      else await ctx.tx.insert(dispatchLines).values({ tenantId: ctx.tenantId, dispatchId, ...row });
+    }
+  }
+
+  /** What submitted Packing Slips packed of each line of a dispatch (ERPNext: Delivery Note Item › Packed Qty) */
+  async packedQty(ctx: Ctx, dispatchId: string) {
+    const rows = (await ctx.tx.execute<{ line_id: string; q: number }>(sql`
+      select i.dispatch_line_id as line_id, sum(i.qty)::int as q from packing_slip_items i join packing_slips p on p.id = i.slip_id join documents d on d.id = p.id
+      where p.dispatch_id = ${dispatchId} and d.status = 'submitted' group by i.dispatch_line_id`)).rows;
+    return new Map(rows.map((r) => [r.line_id, Number(r.q)]));
   }
 
   /** The flow follows the lines: order → dispatch for each order on it, and no longer for an order taken off */
@@ -294,15 +383,16 @@ export class DispatchService {
    * (the first line's when not given); the PO number and ship-to address come from its orders when not typed.
    * `authorize`: the caller's right for that company / plant, checked before anything of its orders is said
    */
-  async create(ctx: Ctx, input: DispatchInput & { dispatchNow?: boolean }, authorize?: (org: { companyId: string; plantId: string }) => void) {
+  async create(ctx: Ctx, input: DispatchInput & { dispatchNow?: boolean }, authorize?: (org: { companyId: string; plantId: string }) => void, rights: DispatchRights = {}) {
     const firstOrder = Array.isArray(input.lines) && input.lines[0]?.orderId ? await this.orders.get(ctx, idOf(input.lines[0].orderId, 'order of line 1')) : null;
     const plantId = input.plantId ? idOf(input.plantId, 'plant') : firstOrder?.plantId;
     if (!plantId) throw new DomainError('Give at least one line: the order and how many pieces go', 422);
     const plant = await this.plant(ctx, plantId);
     authorize?.({ companyId: plant.companyId, plantId: plant.id });
     const head = await this.header(ctx, input, plant);
-    await this.assertChallanFree(ctx, plant.companyId, head.challanNo);
-    const lines = await this.checkLines(ctx, { plantId: plant.id, clientId: head.clientId }, input.lines);
+    if (head.challanNo) await this.assertChallanFree(ctx, plant.companyId, head.challanNo);
+    const over = { allowed: !!rights.mayOverDeliver?.({ companyId: plant.companyId, plantId: plant.id }), reason: optionalText(input.overDeliveryReason, 'Over-delivery reason', 500) };
+    const lines = await this.checkLines(ctx, { plantId: plant.id, clientId: head.clientId }, input.lines, undefined, over);
     const orderIds = [...new Set(lines.map((l) => l.order.id))];
     const ordersOf = [...new Map(lines.map((l) => [l.order.id, l.order])).values()];
     const poNo = head.poNo ?? (ordersOf.map((o) => o.poNo).filter((x): x is string => !!x).filter((x, i, a) => a.indexOf(x) === i).join(', ').slice(0, 200) || null);
@@ -314,7 +404,8 @@ export class DispatchService {
       id, tenantId: ctx.tenantId, companyId: plant.companyId, plantId: plant.id, ...head, poNo, shipToAddress, grossWeight: String(head.grossWeight), createdBy: ctx.userId,
     });
     await this.saveLines(ctx, id, lines);
-    return input.dispatchNow ? this.dispatch(ctx, id) : this.get(ctx, id);
+    if (lines.beyond.length && !input.dispatchNow) await this.audit.record(ctx, { docType: DSP, docId: id, action: 'update', changes: [{ field: 'over-delivery', from: null, to: lines.beyond }], reason: over.reason });
+    return input.dispatchNow ? this.dispatch(ctx, id, { ...rights, overDeliveryReason: over.reason }) : this.get(ctx, id);
   }
 
   /** Lock the dispatch row: its edits and steps are taken one at a time (then its orders, in a fixed order) */
@@ -343,7 +434,7 @@ export class DispatchService {
     const fixed: [keyof DispatchInput, (v: unknown) => unknown, unknown][] = [
       ['plantId', (v) => idOf(v, 'plant'), before.plantId],
       ['clientId', (v) => idOf(v, 'client'), before.clientId],
-      ['challanNo', (v) => challanNoOf(v), before.challanNo],
+      ['challanNo', (v) => optionalChallanNoOf(v), before.challanNo],
       ['challanDate', (v) => dateOf(v, 'The challan date'), before.challanDate],
       ['dispatchType', (v) => optionalText(v, 'Dispatch type', 30) ?? 'standard', before.dispatchType],
       ['poNo', (v) => optionalText(v, 'PO number', 200), before.poNo],
@@ -362,7 +453,7 @@ export class DispatchService {
    * the transport details (transporter, LR / docket, vehicle, e-way bill, boxes, gross weight), recorded; cancelled:
    * nothing
    */
-  async update(ctx: Ctx, id: string, input: DispatchInput) {
+  async update(ctx: Ctx, id: string, input: DispatchInput, rights: DispatchRights = {}) {
     const before = await this.locked(ctx, id);
     if (before.status === 'cancelled') throw new DomainError(`${before.number} is cancelled: it can't be edited`, 409);
     if (before.status === 'dispatched') {
@@ -373,11 +464,13 @@ export class DispatchService {
     }
     const plant = await this.plant(ctx, before.plantId);
     const head = await this.header(ctx, input, plant, before);
-    if (head.challanNo.toLowerCase() !== before.challanNo.toLowerCase()) await this.assertChallanFree(ctx, before.companyId, head.challanNo, id);
+    if (head.challanNo && head.challanNo.toLowerCase() !== (before.challanNo ?? '').toLowerCase()) await this.assertChallanFree(ctx, before.companyId, head.challanNo, id);
     const changes = diff(before as unknown as Record<string, unknown>, { ...before, ...head }, [...HEADER_FIELDS]);
     if (before.status === 'draft') {
       const lineInput = input.lines ?? before.lines.map((l) => ({ orderId: l.orderId, batchId: l.batchId, dispatchQty: l.dispatchQty, fgBatch: l.fgBatch }));
-      const lines = await this.checkLines(ctx, { plantId: before.plantId, clientId: head.clientId }, lineInput, id);
+      const over = { allowed: !!rights.mayOverDeliver?.({ companyId: before.companyId, plantId: before.plantId }), reason: optionalText(input.overDeliveryReason, 'Over-delivery reason', 500) };
+      const lines = await this.checkLines(ctx, { plantId: before.plantId, clientId: head.clientId }, lineInput, id, over);
+      if (lines.beyond.length) changes.push({ field: 'over-delivery', from: null, to: lines.beyond });
       const was = before.lines.map((l) => ({ orderId: l.orderId, batchId: l.batchId, dispatchQty: l.dispatchQty }));
       const now = lines.map((l) => ({ orderId: l.order.id, batchId: l.batchId, dispatchQty: l.quantity }));
       if (JSON.stringify(was) !== JSON.stringify(now)) changes.push({ field: 'lines', from: was, to: now });
@@ -393,11 +486,26 @@ export class DispatchService {
    * Dispatched: its lines checked again with its orders locked (another dispatch of them waits), each keeping the
    * figures of this moment; its orders now fully dispatched are closed (sales closes them); announced (event)
    */
-  async dispatch(ctx: Ctx, id: string) {
-    const d = await this.locked(ctx, id);
+  async dispatch(ctx: Ctx, id: string, rights: DispatchRights & { overDeliveryReason?: string | null } = {}) {
+    let d = await this.locked(ctx, id);
     if (d.status !== 'draft') throw new DomainError(`Can't dispatch ${d.number}: it is ${d.status}`, 409);
+    // ERPNext (Delivery Note validate_packed_qty): once a Packing Slip is submitted, a line packed is packed in full
+    const packed = await this.packedQty(ctx, id);
+    for (const l of d.lines) {
+      const p = packed.get(l.id) ?? 0;
+      if (p && p !== l.dispatchQty) throw new DomainError(`Row ${l.lineNo}: Packed Qty must be equal to Dispatch Qty (${l.productName}: ${p} packed of ${l.dispatchQty})`, 409);
+    }
     await this.lockOrders(ctx, d.lines.map((l) => l.orderId));
-    const lines = await this.checkLines(ctx, { plantId: d.plantId, clientId: d.clientId }, d.lines.map((l) => ({ orderId: l.orderId, batchId: l.batchId, dispatchQty: l.dispatchQty, fgBatch: l.fgBatch })), id);
+    const over = { allowed: !!rights.mayOverDeliver?.({ companyId: d.companyId, plantId: d.plantId }), reason: optionalText(rights.overDeliveryReason, 'Over-delivery reason', 500) };
+    const lines = await this.checkLines(ctx, { plantId: d.plantId, clientId: d.clientId }, d.lines.map((l) => ({ orderId: l.orderId, batchId: l.batchId, dispatchQty: l.dispatchQty, fgBatch: l.fgBatch })), id, over);
+    if (lines.beyond.length) await this.audit.record(ctx, { docType: DSP, docId: id, action: 'update', changes: [{ field: 'over-delivery', from: null, to: lines.beyond }], reason: over.reason });
+    // No challan typed: the next of the DCH series, in the challan date's financial year (GST delivery challan)
+    if (!d.challanNo) {
+      const challanNo = await this.numbering.nextFree(ctx, { docType: CHALLAN_SERIES, companyId: d.companyId, at: new Date(`${d.challanDate}T12:00:00Z`) });
+      await this.assertChallanFree(ctx, d.companyId, challanNo, id);
+      await ctx.tx.update(dispatches).set({ challanNo, challanFromSeries: true }).where(eq(dispatches.id, id));
+      d = await this.get(ctx, id);
+    }
     for (const [i, l] of lines.entries()) await ctx.tx.update(dispatchLines).set(l.figures).where(eq(dispatchLines.id, d.lines[i].id));
     await this.docs.transition(ctx, { id, action: 'dispatch' });
     const materialDocId = await this.deliver(ctx, d, lines);
@@ -430,12 +538,16 @@ export class DispatchService {
    */
   private async deliver(ctx: Ctx, d: Awaited<ReturnType<DispatchService['get']>>, lines: Awaited<ReturnType<DispatchService['checkLines']>>) {
     // Per order and the batch chosen (none: any, the oldest first); the chosen ones first, so "any" takes what is left
-    const wanted = new Map<string, { orderId: string; fgBatch: string | null; quantity: number }>();
-    for (const l of lines) {
+    // Each dispatch line's pieces are its own legs (their source line), taken in the lines' order within their group
+    const wanted = new Map<string, { orderId: string; fgBatch: string | null; quantity: number; lines: { id: string; quantity: number }[] }>();
+    for (const [i, l] of lines.entries()) {
       const k = `${l.order.id}|${l.fgBatch ?? ''}`;
-      wanted.set(k, { orderId: l.order.id, fgBatch: l.fgBatch ?? null, quantity: (wanted.get(k)?.quantity ?? 0) + l.quantity });
+      const w = wanted.get(k) ?? { orderId: l.order.id, fgBatch: l.fgBatch ?? null, quantity: 0, lines: [] };
+      w.quantity += l.quantity;
+      w.lines.push({ id: d.lines[i].id, quantity: l.quantity });
+      wanted.set(k, w);
     }
-    const out: { movementType: string; itemId: string; storageLocationId: string; batch: string; specialStock: 'order'; specialRef: string; quantity: number; uom: string }[] = [];
+    const out: { movementType: string; itemId: string; storageLocationId: string; batch: string; specialStock: 'order'; specialRef: string; quantity: number; uom: string; source: LineSource }[] = [];
     const used = new Map<string, number>();
     for (const w of [...wanted.values()].sort((x, y) => Number(!x.fgBatch) - Number(!y.fgBatch))) {
       const lots = await ctx.tx.select({ itemId: stockBalances.itemId, storageLocationId: stockBalances.storageLocationId, batch: stockBalances.batch, quantity: stockBalances.quantity, uom: items.stockUom })
@@ -444,14 +556,18 @@ export class DispatchService {
           eq(stockBalances.stockType, 'unrestricted'), sql`${stockBalances.quantity} > 0`, w.fgBatch ? eq(stockBalances.batch, w.fgBatch) : undefined))
         .orderBy(asc(stockBalances.batch), asc(storageLocations.code));
       let left = w.quantity;
-      for (const lot of lots) {
-        if (left <= 0) break;
-        const lotKey = `${lot.itemId}|${lot.storageLocationId}|${lot.batch}|${w.orderId}`;
-        const take = Math.min(left, Math.floor(Number(lot.quantity)) - (used.get(lotKey) ?? 0));
-        if (take <= 0) continue;
-        out.push({ movementType: 'delivery', itemId: lot.itemId, storageLocationId: lot.storageLocationId, batch: lot.batch, specialStock: 'order', specialRef: w.orderId, quantity: take, uom: lot.uom });
-        used.set(lotKey, (used.get(lotKey) ?? 0) + take);
-        left -= take;
+      for (const wl of w.lines) {
+        let lineLeft = wl.quantity;
+        for (const lot of lots) {
+          if (lineLeft <= 0) break;
+          const lotKey = `${lot.itemId}|${lot.storageLocationId}|${lot.batch}|${w.orderId}`;
+          const take = Math.min(lineLeft, Math.floor(Number(lot.quantity)) - (used.get(lotKey) ?? 0));
+          if (take <= 0) continue;
+          out.push({ movementType: 'delivery', itemId: lot.itemId, storageLocationId: lot.storageLocationId, batch: lot.batch, specialStock: 'order', specialRef: w.orderId, quantity: take, uom: lot.uom, source: { docType: DSP, lineId: wl.id } });
+          used.set(lotKey, (used.get(lotKey) ?? 0) + take);
+          lineLeft -= take;
+          left -= take;
+        }
       }
       const order = lines.find((l) => l.order.id === w.orderId)?.order;
       if (left > 0) {
@@ -481,6 +597,13 @@ export class DispatchService {
     await this.lockOrders(ctx, orderIds);
     await this.docs.transition(ctx, { id, action: 'cancel', reason });
     await ctx.tx.update(dispatches).set({ cancelledAt: new Date(), cancelReason: reason.trim(), updatedAt: new Date() }).where(eq(dispatches.id, id));
+    // Its Packing Slips with it (ERPNext: cancel_packing_slips), drafts too
+    const slips = (await ctx.tx.execute<{ id: string }>(sql`select p.id from packing_slips p join documents s on s.id = p.id where p.dispatch_id = ${id} and s.status <> 'cancelled'`)).rows;
+    for (const slip of slips) {
+      const why = `${d.number} cancelled: ${reason.trim()}`;
+      await this.docs.transition(ctx, { id: slip.id, action: 'cancel', reason: why });
+      await ctx.tx.execute(sql`update packing_slips set cancelled_at = now(), cancel_reason = ${why} where id = ${slip.id}`);
+    }
     // A dispatch the move brought kept no delivery (its pieces left in the current app)
     if (d.status === 'dispatched' && d.materialDocId) await this.ledger.reverse(ctx, d.materialDocId, `${d.number} cancelled: ${reason.trim()}`, { fromDocument: true });
     if (d.status === 'dispatched') {
@@ -583,16 +706,18 @@ export class DispatchService {
     const [names] = await ctx.tx.select({ client: clients.name, plant: plants.name }).from(dispatches).innerJoin(clients, eq(clients.id, dispatches.clientId))
       .innerJoin(plants, eq(plants.id, dispatches.plantId)).where(eq(dispatches.id, id));
     const lines = await ctx.tx.select({
-      line: dispatchLines, orderNo: sql<string>`(select number from documents od where od.id = ${dispatchLines.orderId})`,
-      sobNo: sql<string | null>`(select number from documents sd where sd.id = ${dispatchLines.sobId})`,
+      line: dispatchLines, orderNo: sql<string>`(select number from documents od where od.id = ${qualified(dispatchLines.orderId)})`,
+      sobNo: sql<string | null>`(select number from documents sd where sd.id = ${qualified(dispatchLines.sobId)})`,
     }).from(dispatchLines).where(eq(dispatchLines.dispatchId, id)).orderBy(asc(dispatchLines.lineNo));
     const { tenantId: _t, grossWeight, ...rest } = h;
+    const packed = await this.packedQty(ctx, id);
     return {
       ...rest, number: doc.label, status: doc.status, grossWeight: Number(grossWeight), client: names.client, clientName: names.client, plantName: names.plant,
       totalQty: lines.reduce((t, l) => t + l.line.quantity, 0),
       lines: lines.map(({ line: l, orderNo, sobNo }) => ({
         id: l.id, lineNo: l.lineNo, orderId: l.orderId, orderNo, sobId: l.sobId, sobNo, batchId: l.batchId, batchNo: l.batchName, productName: l.productName,
         ordered: l.ordered, produced: l.produced, alreadyDisp: l.alreadyDispatched, balance: l.balance, dispatchQty: l.quantity, uom: 'PCS', status: l.lineStatus, fgBatch: l.fgBatch,
+        packedQty: packed.get(l.id) ?? 0,
       })),
     };
   }
@@ -616,8 +741,8 @@ export class DispatchService {
       id: dispatches.id, number: documents.number, status: documents.status, challanNo: dispatches.challanNo, challanDate: dispatches.challanDate, clientId: dispatches.clientId,
       client: clients.name, poNo: dispatches.poNo, vehicleNo: dispatches.vehicleNo, transporter: dispatches.transporter, lrDocketNo: dispatches.lrDocketNo, plantId: dispatches.plantId,
       dispatchedAt: dispatches.dispatchedAt, createdAt: dispatches.createdAt,
-      totalQty: sql<number>`(select coalesce(sum(quantity), 0)::int from dispatch_lines dl where dl.dispatch_id = ${dispatches.id})`,
-      orders: sql<string[]>`(select coalesce(array_agg(distinct od.number), '{}') from dispatch_lines dl join documents od on od.id = dl.order_id where dl.dispatch_id = ${dispatches.id})`,
+      totalQty: sql<number>`(select coalesce(sum(quantity), 0)::int from dispatch_lines dl where dl.dispatch_id = ${qualified(dispatches.id)})`,
+      orders: sql<string[]>`(select coalesce(array_agg(distinct od.number), '{}') from dispatch_lines dl join documents od on od.id = dl.order_id where dl.dispatch_id = ${qualified(dispatches.id)})`,
     }).from(dispatches).innerJoin(documents, eq(documents.id, dispatches.id)).innerJoin(clients, eq(clients.id, dispatches.clientId))
       .where(where).orderBy(desc(documents.createdAt)).limit(paging.limit).offset(paging.offset);
     const [{ total }] = await ctx.tx.select({ total: sql<number>`count(*)::int` }).from(dispatches).innerJoin(documents, eq(documents.id, dispatches.id))

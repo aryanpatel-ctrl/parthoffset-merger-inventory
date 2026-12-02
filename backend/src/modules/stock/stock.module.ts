@@ -1,3 +1,6 @@
+import { ProgressQueue } from '../../core/progress/progress-queue.service';
+import { MrProgressService } from './mr-progress.service';
+import { IssueCheckService } from './issue-check.service';
 import { DEFAULT_LEAD_DAYS, DEFAULT_LEAD_TIME_DAYS } from './domain/reorder-rules';
 import { Module, OnModuleInit } from '@nestjs/common';
 import { materialPlanningPolicies, materialIssueLines, mrLines, stockAdjustmentLines, stockBatches, stockCountLines, stockMovements, stockTransferLines } from '../../db/schema';
@@ -32,10 +35,11 @@ import { StockAdjustmentController } from './stock-adjustment.controller';
 import { ADJ, STOCK_ADJUSTMENT_APPROVE, StockAdjustmentService } from './stock-adjustment.service';
 import { StockCountController } from './stock-count.controller';
 import { AUD, StockCountService } from './stock-count.service';
+import { STE, STOCK_ENTRY_APPROVE, StockEntryService } from './stock-entry.service';
+import { StockEntryTypesService } from './stock-entry-types.service';
 import { MaterialIssueController, StockTransferController } from './stock-documents.controller';
-import { MATDOC, OPEN_MONTHS_BACK, StockLedgerService } from './stock-ledger.service';
+import { FROZEN_UPTO, FROZEN_UPTO_DAYS, MATDOC, StockLedgerService } from './stock-ledger.service';
 import { StockListsService } from './stock-lists.service';
-import { StockPeriodService } from './stock-period.service';
 import { StockTransferService, TRF } from './stock-transfer.service';
 import { StockController } from './stock.controller';
 
@@ -64,8 +68,9 @@ export const MR_LIFECYCLE = defineLifecycle({
 });
 
 const SERVICES = [
-  StockLedgerService, StockPeriodService, ReservationService, HoldHistoryService, BatchService, BatchQualityService, StockAdjustmentService, StockCountService, StockTransferService, ProjectedStockService, ReorderService,
+  StockLedgerService, ReservationService, HoldHistoryService, BatchService, BatchQualityService, StockAdjustmentService, StockCountService, StockTransferService, ProjectedStockService, ReorderService,
   PlanningPolicyService, StoragePolicyService, FloorTopUpService, MrFiguresService, MrService, MrJobHooks, MaterialIssueService, StockListsService, ProcurementHooks, ReturnHoldHooks, HeldInService,
+  MrProgressService, StockEntryTypesService, StockEntryService, IssueCheckService,
 ];
 
 /**
@@ -86,9 +91,12 @@ export class StockModule implements OnModuleInit {
   constructor(
     private readonly types: DocumentTypeRegistry, private readonly settings: SettingsService, private readonly usage: ItemUsageHooks,
     private readonly ledger: StockLedgerService, private readonly floor: FloorTopUpService,
+    private readonly progress: ProgressQueue, private readonly mrProgress: MrProgressService,
   ) {}
 
   onModuleInit(): void {
+    // An MR's stored progress (per ordered / received / issued, its list words), kept by the progress queue
+    this.progress.provide('mr', this.mrProgress);
     // The floor kept between its Min and Max: a posting that moved a floor item on the floor may ask the store for more
     this.ledger.onPosted((ctx, moved) => this.floor.afterPosting(ctx, moved));
     this.settings.define({
@@ -103,8 +111,15 @@ export class StockModule implements OnModuleInit {
       ['reorder levels', materialPlanningPolicies, materialPlanningPolicies.itemId],
     ] as const) this.usage.provide(where, rowsNaming(table, column));
     this.settings.define({ key: DEFAULT_LEAD_DAYS, label: 'Days a supplier takes when nothing says otherwise (no lead time on the planning policy, an MR with no required date, a quote with no delivery days)', schema: z.number().int().min(0).max(365), default: DEFAULT_LEAD_TIME_DAYS, scopes: ['tenant', 'company', 'plant'] });
+    // Stock Settings (ERPNext): frozen stock, replacing the open window and the stock period closes (migration 0229).
+    // 62 days by default: the whole previous month always stays open, as the one-month window did
     this.settings.define({
-      key: OPEN_MONTHS_BACK, label: 'Stock may be posted this many months back (0: this month only)', schema: z.number().int().min(0).max(12), default: 1, scopes: ['tenant', 'company'],
+      key: FROZEN_UPTO, label: 'Stock Frozen Up To: no stock transaction on or before this date (empty: none), except by a user with the right to edit frozen stock',
+      schema: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'a date like 2026-10-31').nullable(), default: null, scopes: ['tenant', 'company'],
+    });
+    this.settings.define({
+      key: FROZEN_UPTO_DAYS, label: 'Freeze Stocks Older Than (Days): no stock transaction this many days old or older (0: none), except by a user with the right to edit frozen stock',
+      schema: z.number().int().min(0).max(3650), default: 62, scopes: ['tenant', 'company'],
     });
     // Firm holds (owner 2026-11-17): the line held first keeps its stock; by need date is the earlier order, kept as a choice
     this.settings.define({
@@ -131,7 +146,8 @@ export class StockModule implements OnModuleInit {
     // a posted one by reversing its posting; one waiting for approval is not cancelled (the approver rejects it)
     this.types.register({
       type: ADJ,
-      label: 'Stock adjustment',
+      // ERPNext's Stock Reconciliation (0232: it was the stock adjustment; its number range stays ADJ-)
+      label: 'Stock Reconciliation',
       readRights: ['stockAdjustment_read'],
       numberPattern: 'ADJ-{YYYY}-{####}',
       lifecycle: defineLifecycle({
@@ -146,6 +162,27 @@ export class StockModule implements OnModuleInit {
         },
       }),
       approval: { submit: 'submit', approve: 'approve', reject: 'reject', defaultSteps: [{ label: 'Approve', permission: STOCK_ADJUSTMENT_APPROVE }] },
+    });
+    // Stock Entries (ERPNext: Stock Entry; 0231) made on their own (Material Receipt, Material Issue, Repack): draft →
+    // submitted for approval at its value → approved / rejected → submitted (posted to the ledger: stockEntry_post) →
+    // cancelled, a submitted one by reversing its posting
+    this.types.register({
+      type: STE,
+      label: 'Stock Entry',
+      readRights: ['stockEntry_read'],
+      numberPattern: 'MAT-STE-{YYYY}-{#####}',
+      lifecycle: defineLifecycle({
+        initial: 'draft',
+        closed: ['submitted', 'cancelled'],
+        actions: {
+          submit: { from: ['draft', 'rejected'], to: 'pending_approval', label: 'submit' },
+          approve: { from: ['pending_approval'], to: 'approved', label: 'approve' },
+          reject: { from: ['pending_approval'], to: 'rejected', label: 'reject', requiresReason: true },
+          post: { from: ['approved'], to: 'submitted', label: 'post' },
+          cancel: { from: ['draft', 'rejected', 'approved', 'submitted'], to: 'cancelled', label: 'cancel', requiresReason: true },
+        },
+      }),
+      approval: { submit: 'submit', approve: 'approve', reject: 'reject', defaultSteps: [{ label: 'Approve', permission: STOCK_ENTRY_APPROVE }] },
     });
     // Stock counts (the current app's inventory audits, AUD-…): draft → counting → for review → completed (its
     // adjustment made from it once); cancelled while a draft or counting

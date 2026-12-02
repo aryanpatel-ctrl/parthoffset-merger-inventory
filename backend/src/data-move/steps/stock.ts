@@ -1,5 +1,5 @@
 import { sql } from 'drizzle-orm';
-import { materialDocuments, stockBalances, stockBatches, stockMovements } from '../../db/schema';
+import { materialDocuments, stockBatches, stockMovements } from '../../db/schema';
 import { landedLines } from '../../modules/purchasing/domain/landed-cost';
 import { OPENING_REASON } from '../../modules/stock/stock-ledger.service';
 import { Doc, dateOf, dec, localDay, num, round, text } from '../core';
@@ -104,7 +104,6 @@ const stockStep: Step = {
     b.read = m.src.all('inventorystocks').length;
     const moment = m.cfg.goLive;
     const postingDate = localDay(moment)!;
-    const balances = new Map<string, { lot: OpeningLot; quantity: number; value: number }>();
     const movementRows: Record<string, unknown>[] = [];
     const docs: { id: string; number: string; lots: OpeningLot[]; movement: string; reason: string; key: string; from?: string }[] = [];
     if (lots.length) docs.push({ id: m.id('opening', 'stock'), number: `MD-${year}-000001`, lots, movement: 'opening', key: 'data-move:opening', reason: `${OPENING_REASON} (${m.src.dbName}), each line aged from its receipt` });
@@ -120,15 +119,12 @@ const stockStep: Step = {
           plantId: m.plantId, companyId: m.companyId, batch: lot.batch, stockType: lot.stockType, quantity: dec(lot.quantity, 3), value: dec(lot.value, 4), entryQuantity: dec(lot.quantity, 3), entryUom: lot.uom,
           moment, reversalOf: null, expiryDate: lot.expiryDate, agedFrom: lot.agedFrom < moment ? lot.agedFrom : null, createdAt: moment,
         });
-        const bal = balances.get(lot.key) ?? { lot, quantity: 0, value: 0 };
-        bal.quantity += lot.quantity; bal.value += lot.value;
-        balances.set(lot.key, bal);
       });
     }
+    // The balances are not written here: each movement line inserted adds itself to its lot's balance (the trigger of
+    // migration 0199), so they equal the ledger by construction; a line already there (a second run) is skipped and
+    // adds nothing. The reconciliation checks them against the current app (reconcile-stock.ts)
     b.rows(stockMovements, movementRows);
-    b.rows(stockBalances, [...balances.values()].map(({ lot, quantity, value }) => ({
-      tenantId: m.tenantId, storageLocationId: lot.locationId, itemId: lot.itemId, batch: lot.batch, stockType: lot.stockType, plantId: m.plantId, companyId: m.companyId, quantity: dec(quantity, 3), value: dec(value, 4), updatedAt: moment,
-    })), [stockBalances.tenantId, stockBalances.storageLocationId, stockBalances.itemId, stockBalances.batch, stockBalances.stockType, stockBalances.specialStock, stockBalances.specialRef]);
     // Batches with an expiry date: one per company, item and batch (rule stock.batches)
     const batches = new Map<string, { itemId: string; batch: string; expiryDate: string }>();
     for (const d of docs) for (const lot of d.lots) {

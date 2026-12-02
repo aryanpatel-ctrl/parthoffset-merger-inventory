@@ -198,7 +198,7 @@ export class ProcurementQuantitiesService {
   async onOrderOfItems(ctx: Ctx, companyId: string, itemIds: string[]) {
     if (!itemIds.length) return [];
     const res = await ctx.tx.execute<{ item_id: string; doc_id: string; number: string | null; q: string; expected_on: string | null }>(sql`
-      select l.item_id, d.id as doc_id, d.number, sum(greatest(0, l.quantity_stock - l.received_stock - l.closed_short_stock)) as q, min(p.delivery_date)::text as expected_on
+      select l.item_id, d.id as doc_id, d.number, sum(greatest(0, l.quantity_stock - l.received_stock - l.closed_short_stock)) as q, min(coalesce(l.delivery_date, p.delivery_date))::text as expected_on
       from po_lines l join purchase_orders p on p.id = l.po_id join documents d on d.id = p.id
       where p.company_id = ${companyId} and l.item_id in ${itemIds} and d.status in ${OPEN_PO} and l.status not in ('cancelled', 'closed_short')
       group by l.item_id, d.id, d.number order by d.number nulls last, d.id`);

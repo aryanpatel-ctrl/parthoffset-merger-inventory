@@ -25,16 +25,15 @@ import {
   Tr,
   Th,
   Td,
-  useToast,
   Divider,
 } from "@chakra-ui/react";
 import { BiLayer, BiRevision, BiPlus, BiTrash, BiMinus, BiEditAlt } from "react-icons/bi";
-import { useApiCall } from "../../../../../Admin/context/ApiCallContext";
+import apiClient from "../../../../../api/client";
+import { getErrorMessage } from "../../../../../api/query/queryClient";
+import { useCustomToast } from "../../../../../hooks/useCustomToast";
 import useReasons from "../../../../../hooks/useReasons";
 import { useFormDefaults } from "../../../../../hooks/useFormDefaults";
 import CustomMonthYearMask from "../../../../../shared/components/forms/CustomMonthYearMask";
-
-const serverUrl = import.meta.env.VITE_SERVER_URL;
 
 // Helper: MM/YYYY to Date object
 const parseMonthYear = (str) => {
@@ -55,7 +54,7 @@ const formatMonthYear = (dateVal) => {
     const month = String(d.getUTCMonth() + 1).padStart(2, "0");
     const year = d.getUTCFullYear();
     return `${month}/${year}`;
-  } catch (err) {
+  } catch {
     return "";
   }
 };
@@ -79,8 +78,7 @@ const calculateExpDateStr = (mfgStr, durationMonths) => {
 const reduceLimitMessage = (base) => (base > 1 ? `You can reduce by at most ${(base - 1).toLocaleString()} (the order keeps at least 1).` : "This order has only 1, so nothing can be reduced.");
 
 export default function UpdateQuantityModal({ isOpen, onClose, sobData, isReadOnly = false, onSuccess }) {
-  const toast = useToast();
-  const { callApi } = useApiCall();
+  const { showSuccess, showError } = useCustomToast();
 
   const [updateMode, setUpdateMode] = useState("add"); // "add", "reduce", "direct"
   const [deltaQty, setDeltaQty] = useState("");
@@ -99,6 +97,16 @@ export default function UpdateQuantityModal({ isOpen, onClose, sobData, isReadOn
   const [hasBatchRequired, setHasBatchRequired] = useState("no");
   const [batchErrors, setBatchErrors] = useState({});
   const [isSubmitting, setIsSubmitting] = useState(false);
+  // The batch validity months offered and how far back a batch may be made: the factory's settings (owner 2026-11-22:
+  // were a typed 12–36 and 3 months); until they load, only Custom and no limit. A new batch takes the first choice
+  // offered (none: its validity is left to be typed)
+  const batchRules = useFormDefaults();
+  const validityChoices = (batchRules?.batchValidityMonths ?? []).map(String);
+  const mfgMonthsBack = batchRules?.batchMfgMonthsBack ?? null;
+  const defaultValidity = validityChoices[0] ?? "";
+  // Over the client's credit limit (when the factory checks a larger order again): the server's words, and why it is released
+  const [creditAsk, setCreditAsk] = useState(null);
+  const [creditReason, setCreditReason] = useState("");
 
   useEffect(() => {
     if (sobData) {
@@ -111,7 +119,9 @@ export default function UpdateQuantityModal({ isOpen, onClose, sobData, isReadOn
       setBatchMismatchError("");
       setReasonError("");
       setBatchErrors({});
-      
+      setCreditAsk(null);
+      setCreditReason("");
+
       const existingBatches = sobData.batches && Array.isArray(sobData.batches) ? sobData.batches : [];
       const formatted = existingBatches.map((b) => ({
         _id: b._id,
@@ -119,11 +129,13 @@ export default function UpdateQuantityModal({ isOpen, onClose, sobData, isReadOn
         qty: b.qty || 0,
         mfgDate: formatMonthYear(b.mfgDate),
         expDate: formatMonthYear(b.expDate),
-        duration: b.duration || "12",
+        duration: b.duration || defaultValidity,
       }));
       setBatches(formatted);
       setHasBatchRequired(formatted.length > 0 ? "yes" : "no");
     }
+    // Filled when it opens, not again when the settings arrive (that would drop what is typed)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [sobData, isOpen]);
 
   const handleModeChange = (mode) => {
@@ -174,19 +186,6 @@ export default function UpdateQuantityModal({ isOpen, onClose, sobData, isReadOn
     }
   };
 
-  const handleDirectQtyChange = (val) => {
-    if (val === "" || Number(val) >= 0) {
-      setNewQuantity(val);
-      const computed = Number(val) || 0;
-      // Sync to single batch if only 1 batch exists
-      if (batches.length === 1) {
-        setBatches(prev => [
-          { ...prev[0], qty: computed }
-        ]);
-      }
-    }
-  };
-
   const handleAddBatch = () => {
     const baseQty = Number(sobData?.totalQuantity || 0);
     const numDelta = Number(deltaQty) || 0;
@@ -213,7 +212,7 @@ export default function UpdateQuantityModal({ isOpen, onClose, sobData, isReadOn
     // Default mfgDate, duration, expDate from previous batch if available
     const lastBatch = batches.length > 0 ? batches[batches.length - 1] : null;
     const defaultMfg = lastBatch?.mfgDate || "";
-    const defaultDuration = lastBatch?.duration || "12";
+    const defaultDuration = lastBatch?.duration || defaultValidity;
     const defaultExp = lastBatch?.expDate || (defaultMfg ? calculateExpDateStr(defaultMfg, defaultDuration) : "");
 
     const updated = [
@@ -238,11 +237,6 @@ export default function UpdateQuantityModal({ isOpen, onClose, sobData, isReadOn
     setBatchErrors(newErrors);
   };
 
-  // The batch validity months offered and how far back a batch may be made: the factory's settings (owner 2026-11-22:
-  // were a typed 12–36 and 3 months); until they load, only Custom and no limit
-  const batchRules = useFormDefaults();
-  const validityChoices = (batchRules?.batchValidityMonths ?? []).map(String);
-  const mfgMonthsBack = batchRules?.batchMfgMonthsBack ?? null;
   const validateBatchRow = (b, index, currentErrors = {}) => {
     const errs = { ...(currentErrors[index] || {}) };
     const limitDate = new Date();
@@ -303,25 +297,12 @@ export default function UpdateQuantityModal({ isOpen, onClose, sobData, isReadOn
     return Object.keys(errs).length > 0 ? errs : null;
   };
 
-  const updateDeltaFromTotal = (totalBatchQty) => {
-    const baseQty = Number(sobData?.totalQuantity || 0);
-    const diff = totalBatchQty - baseQty;
-    if (diff >= 0) {
-      setUpdateMode("add");
-      setDeltaQty(diff === 0 ? "" : String(diff));
-    } else {
-      setUpdateMode("reduce");
-      setDeltaQty(String(Math.abs(diff)));
-    }
-    setNewQuantity(totalBatchQty);
-  };
-
   const handleBatchFieldChange = (index, field, value) => {
     const updated = [...batches];
     const target = { ...updated[index], [field]: value };
 
     if (field === "mfgDate") {
-      const autoExp = calculateExpDateStr(value, target.duration || "12");
+      const autoExp = calculateExpDateStr(value, target.duration || defaultValidity);
       if (autoExp) {
         target.expDate = autoExp;
       }
@@ -434,21 +415,17 @@ export default function UpdateQuantityModal({ isOpen, onClose, sobData, isReadOn
         batches: payloadBatches,
         reason: finalReason,
         remark: remark.trim(),
+        ...(creditAsk ? { creditReleaseReason: creditReason.trim() } : {}),
       };
 
-      const res = await callApi({
-        url: `${serverUrl}/sales-order-booking/${sobData._id}/update-quantity`,
-        method: "PUT",
-        body: JSON.stringify(payload),
-        showSuccessToast: true,
-      });
-
-      if (res && res.status) {
-        if (onSuccess) onSuccess();
-        onClose();
-      }
+      await apiClient.put(`/sales-order-booking/${sobData._id}/update-quantity`, payload);
+      showSuccess("Quantity updated", `The order now has ${Number(finalQty).toLocaleString()} pieces`);
+      if (onSuccess) onSuccess();
+      onClose();
     } catch (err) {
-      console.error("Failed to update SOB quantity:", err);
+      // Over the client's credit limit: who may release it says why below, and it is sent again
+      if (err?.data?.errorCode === "CREDIT_LIMIT") setCreditAsk(getErrorMessage(err, "The client is over its credit limit"));
+      else showError("Quantity not updated", getErrorMessage(err, "Something went wrong. Please try again."));
     } finally {
       setIsSubmitting(false);
     }
@@ -649,7 +626,7 @@ export default function UpdateQuantityModal({ isOpen, onClose, sobData, isReadOn
                             batchName: "Batch-01",
                             qty: "",
                             mfgDate: "",
-                            duration: "12",
+                            duration: defaultValidity,
                             expDate: ""
                           }]);
                         }
@@ -967,6 +944,24 @@ export default function UpdateQuantityModal({ isOpen, onClose, sobData, isReadOn
                     {reasonError}
                   </Text>
                 )}
+              </FormControl>
+            )}
+
+            {/* Over the client's credit limit: released with a reason by who may (orderreceivedreport_credit) */}
+            {creditAsk && (
+              <FormControl isRequired>
+                <FormLabel fontSize="xs" fontWeight="bold" color="gray.700">
+                  Why is it released over the credit limit?
+                </FormLabel>
+                <Text fontSize="xs" color="red.500" mb={1}>{creditAsk}</Text>
+                <Textarea
+                  size="sm"
+                  fontSize="xs"
+                  placeholder="Why it goes ahead (at least 5 characters)"
+                  aria-label="Credit release reason"
+                  value={creditReason}
+                  onChange={(e) => setCreditReason(e.target.value)}
+                />
               </FormControl>
             )}
 

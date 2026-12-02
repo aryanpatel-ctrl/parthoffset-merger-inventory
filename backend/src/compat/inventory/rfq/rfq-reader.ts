@@ -1,5 +1,6 @@
 import { Injectable } from '@nestjs/common';
 import { and, asc, desc, eq, inArray, isNull, ne, sql } from 'drizzle-orm';
+import { qualified } from '../../../db/sql-helpers';
 import { AuditService } from '../../../core/audit/audit.service';
 import { can, Principal } from '../../../core/authz/authz';
 import { DocumentService } from '../../../core/documents/documents.service';
@@ -289,10 +290,10 @@ export class CompatRfqReader {
       .from(rfqSuppliers).innerJoin(suppliers, eq(suppliers.id, rfqSuppliers.supplierId)).where(inArray(rfqSuppliers.rfqId, ids)).orderBy(asc(suppliers.name));
     const reviewRows = await ctx.tx.select({
       rfqId: quotationReviews.rfqId, id: quotationReviews.id, number: documents.number, status: documents.status, sentAt: quotationReviews.createdAt, sentBy: quotationReviews.sentBy,
-      awards: sql<number>`(select count(*)::int from ${reviewAwards} a where a.review_id = ${quotationReviews.id})`,
+      awards: sql<number>`(select count(*)::int from ${reviewAwards} a where a.review_id = ${qualified(quotationReviews.id)})`,
       // S5c: awards no live PO orders (open), and of those the ones no cancelled PO released (to send for PO again)
-      open: sql<number>`(select count(*)::int from ${reviewAwards} a where a.review_id = ${quotationReviews.id} and a.quantity - ${awardOrderedSql('a')} > 0)`,
-      toOrder: sql<number>`(select count(*)::int from ${reviewAwards} a where a.review_id = ${quotationReviews.id} and a.quantity - ${awardOrderedSql('a')} > 0
+      open: sql<number>`(select count(*)::int from ${reviewAwards} a where a.review_id = ${qualified(quotationReviews.id)} and a.quantity - ${awardOrderedSql('a')} > 0)`,
+      toOrder: sql<number>`(select count(*)::int from ${reviewAwards} a where a.review_id = ${qualified(quotationReviews.id)} and a.quantity - ${awardOrderedSql('a')} > 0
         and not exists (select 1 from purchase_orders fp join documents fpd on fpd.id = fp.id join po_lines fpl on fpl.po_id = fp.id
           where fp.review_id = a.review_id and fp.supplier_id = a.supplier_id and fpl.rfq_line_id = a.rfq_line_id and fpd.status = 'cancelled' and fp.deleted_at is null))`,
     }).from(quotationReviews).innerJoin(documents, eq(documents.id, quotationReviews.id))

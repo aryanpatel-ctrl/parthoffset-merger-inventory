@@ -1,12 +1,13 @@
 import { Body, Get, HttpCode, Param, Post, Put, Query, Res, StreamableFile } from '@nestjs/common';
-import { sql } from 'drizzle-orm';
+import { eq, sql } from 'drizzle-orm';
 import type { Response } from 'express';
-import { assertCan, Principal, scopesFor } from '../../../core/authz/authz';
+import { assertCan, can, Principal, scopesFor } from '../../../core/authz/authz';
 import { DocumentService } from '../../../core/documents/documents.service';
+import { MIN_REASON } from '../../../core/documents/lifecycle';
 import { Ctx, DbService } from '../../../db/db.service';
-import { clients, dispatchLines, products, shippingLabels } from '../../../db/schema';
+import { clients, dispatchLines, plants, products, shippingLabels } from '../../../db/schema';
 import { Auth, RequirePermission } from '../../../modules/auth/auth.guard';
-import { DispatchInput, DispatchLineInput, DispatchService, DSP } from '../../../modules/dispatch/dispatch.service';
+import { DispatchInput, DispatchLineInput, DispatchService, DSP, OVER_DELIVER_RIGHT } from '../../../modules/dispatch/dispatch.service';
 import { ShippingLabelInput, ShippingLabelService } from '../../../modules/dispatch/shipping-label.service';
 import { CRT, CustomerReturnService } from '../../../modules/dispatch/customer-return.service';
 import { activeReasonsOf } from '../../../modules/masters/reason-views';
@@ -114,6 +115,23 @@ export class CompatDispatchController {
     return oldOk('Usable finished goods by batch', out);
   }
 
+  /**
+   * The challan number the Delivery challan series would give now (the form's placeholder), whether it may be typed,
+   * and whether the caller may go beyond the over-delivery allowance (?plantId=; none: the caller's plant)
+   */
+  @Get('next-challan')
+  @RequirePermission(DISPATCH_CREATE)
+  async nextChallan(@Auth() who: Principal, @Query('plantId') plantId?: string, @Query('challanDate') challanDate?: string) {
+    const out = await readAs(this.db, who, async (ctx) => {
+      const plant = await plantFor(ctx, who, DISPATCH_CREATE, plantId);
+      const day = challanDayOf(challanDate);
+      const next = await this.dispatches.nextChallan(ctx, plant, typeof day === 'string' && day ? day : null);
+      const [org] = await ctx.tx.select({ companyId: plants.companyId }).from(plants).where(eq(plants.id, plant));
+      return { ...next, mayOverDeliver: can(who, OVER_DELIVER_RIGHT, { companyId: org.companyId, plantId: plant }) };
+    });
+    return oldOk('Next challan number', out);
+  }
+
   @Get(':id')
   @RequirePermission(DISPATCH_READ)
   async get(@Auth() who: Principal, @Param('id') id: string) {
@@ -130,7 +148,7 @@ export class CompatDispatchController {
   @RequirePermission(DISPATCH_CANCEL)
   async cancel(@Auth() who: Principal, @Param('id') id: string, @Body() body: Body) {
     const reason = textOf(body?.reason).trim();
-    if (reason.length < 5) throw new CompatError(400, 'Say why the dispatch is cancelled (at least 5 characters)');
+    if (reason.length < MIN_REASON) throw new CompatError(400, `Say why the dispatch is cancelled (at least ${MIN_REASON} characters)`);
     const [d] = await runAs(this.db, who, async (ctx) => {
       const uuid = await ownedDoc(this.docs, ctx, who, id, DSP, DISPATCH_CANCEL, 'Dispatch record not found');
       await this.dispatches.cancel(ctx, uuid, reason);
@@ -231,6 +249,7 @@ export class CompatDispatchController {
       eWayBillNo: pick('eWayBillNo') as string | undefined,
       boxesCount: numberOf(pick('boxesCount')) as number | undefined,
       grossWeight: numberOf(pick('grossWeight')) as number | undefined,
+      overDeliveryReason: trimmed(body.overDeliveryReason) || null,
       lines,
     };
   }
@@ -240,10 +259,11 @@ export class CompatDispatchController {
   @RequirePermission(DISPATCH_CREATE)
   @OldStatus({ 409: 400 })
   async create(@Auth() who: Principal, @Body() body: Body) {
-    if (!trimmed(body?.challanNo) || !trimmed(body?.client)) throw new CompatError(400, 'Challan Number and Client are required');
+    // The challan number may be left empty: the Delivery challan series gives it (report 2026-12-01 item 16)
+    if (!trimmed(body?.client)) throw new CompatError(400, 'Client is required');
     const made = await runAs(this.db, who, async (ctx) => {
       const input = await this.input(ctx, body);
-      const d = await this.dispatches.create(ctx, { ...input, dispatchNow: true }, (org) => assertCan(who, DISPATCH_CREATE, org, 'dispatch from this plant'));
+      const d = await this.dispatches.create(ctx, { ...input, dispatchNow: true }, (org) => assertCan(who, DISPATCH_CREATE, org, 'dispatch from this plant'), { mayOverDeliver: (org) => can(who, OVER_DELIVER_RIGHT, org) });
       return (await this.oldDispatches(ctx, [d.id]))[0];
     });
     return oldOk('Dispatch created successfully', mongoIds(made));

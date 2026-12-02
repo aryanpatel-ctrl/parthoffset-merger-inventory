@@ -78,6 +78,12 @@ export function poFieldColumns({ po, editor, labelOf, options, onAddSupplier }) 
 
   // Options with the saved value kept (an older PO may hold a value no longer in the list, e.g. "Net 30 Days"),
   // so the select never shows another option than what will be saved
+  const termWords = (code) => {
+    const t = options("paymentTerms").find((o) => o.value === code);
+    const name = labelOf("paymentTerms", code);
+    // The template's name with its schedule, as the PO's print and email: "Net 30 days (100% 30 days after invoice date)"
+    return t?.scheduleWords ? `${name} (${t.scheduleWords})` : name;
+  };
   const withCurrent = (path, current) => {
     const list = options(path);
     return current && !list.some((o) => o.value === current) ? [{ value: current, label: labelOf(path, current) }, ...list] : list;
@@ -110,8 +116,9 @@ export function poFieldColumns({ po, editor, labelOf, options, onAddSupplier }) 
         value: form.modeOfTransport, display: labelOf("transportModes", po.modeOfTransport), placeholder: "Select mode", options: withCurrent("transportModes", form.modeOfTransport),
       },
       {
-        name: "paymentTerms", label: "Payment terms", editable: can(!termsLocked), type: "select",
-        value: form.paymentTerms, display: labelOf("paymentTerms", po.paymentTerms), options: withCurrent("paymentTerms", form.paymentTerms),
+        name: "paymentTerms", label: "Payment Terms Template", editable: can(!termsLocked), type: "select",
+        // With its credit days or advance when its name does not say them (Master › Payment Terms)
+        value: form.paymentTerms, display: termWords(po.paymentTerms), options: withCurrent("paymentTerms", form.paymentTerms).map((o) => ({ ...o, label: termWords(o.value) })),
       },
       { name: "vendorReferenceNo", label: "Supplier's reference", editable: false, hideEmpty: true, value: po.vendorReferenceNo },
       { name: "revision", label: "Revision", editable: false, hideEmpty: true, value: po.revision ? `${po.revision}${po.revisionReason ? ` · ${po.revisionReason}` : ""}` : "" },

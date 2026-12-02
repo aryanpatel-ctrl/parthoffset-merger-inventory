@@ -2,7 +2,7 @@
  * Utils Barrel Export
  * Central export for all utility functions
  *
- * Usage: import { toDisplayDate, cleanNum, extractData } from '@utils';
+ * Usage: import { toDisplayDate, cleanNum, normalizeId } from '@utils';
  */
 
 // ============================================
@@ -60,9 +60,6 @@ export {
 // ============================================
 export {
   normalizeId,
-  extractData,
-  extractPagination,
-  extractItem,
   extractOptions,
   extractInkOptions,
   findById,
@@ -78,7 +75,6 @@ export {
 // API utilities (Extended - Phase 1)
 // ============================================
 export {
-  normalizeApiResponse,
   isApiSuccess,
   extractId,
   extractIds,
@@ -148,23 +144,3 @@ export {
 } from './validationRules';
 
 export { default as validationRules } from './validationRules';
-
-// ============================================
-// Entity Validation (Phase 5 - Component Optimization)
-// ============================================
-export {
-  VALIDATION_PATTERNS,
-  validatePAN,
-  validateGST,
-  validateEmail,
-  validatePhone,
-  validatePincode,
-  validateRequired,
-  validatePaymentTerms,
-  validateWebsite,
-  validateClient,
-  validateVendor,
-  validateSupplier,
-} from './entityValidation';
-
-export { default as entityValidation } from './entityValidation';

@@ -8,7 +8,7 @@ import { useRemoteSearch, mergeById } from "../../../../hooks/useRemoteSearch";
 import { usePermission } from "../../../../hooks/usePermission";
 import { useCustomToast } from "../../../../hooks/useCustomToast";
 import PaperFormModal from "../../../master/pages/Paper/PaperFormModal";
-import CustomInkAndChemical from "../../../../shared/components/modals/CustomInkAndChemical";
+import InkAndChemicalFormModal from "../../../master/pages/InkAndChemical/InkAndChemicalFormModal";
 import { canUndoSend, itemSpecOf } from "../../utils/materialRequisition";
 import useInventoryEnums from "../../hooks/useInventoryEnums";
 import { docUrlOf } from "../../utils/docLifecycle";
@@ -540,7 +540,7 @@ function MrItemsEdit({ items, onChange, errors = {}, errorLine, mrId = null }) {
       />
       {quickAdd?.type === "paper" && <PaperFormModal isOpen onClose={() => setQuickAdd(null)} onSuccess={onQuickAdded} />}
       {quickAdd?.type === "ink" && (
-        <CustomInkAndChemical isOpen onClose={() => setQuickAdd(null)} onSuccess={onQuickAdded} initialName={quickAdd.initialName} />
+        <InkAndChemicalFormModal isOpen onClose={() => setQuickAdd(null)} onSuccess={onQuickAdded} initialName={quickAdd.initialName} />
       )}
     </>
   );

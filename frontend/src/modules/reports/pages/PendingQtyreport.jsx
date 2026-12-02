@@ -3,7 +3,7 @@ import { Helmet } from "react-helmet";
 import { useUser } from "../../../Admin/context/UserContext";
 import ListingLayout from "../../../Admin/layouts/ListingLayout";
 import { useTheme } from "../../../Admin/context/ThemeContext";
-import { wrapColumnsForReport } from "../reportHelpers";
+import { wrapColumnsForReport, useReportDownload } from "../reportHelpers";
 import apiClient from "../../../api/client";
 import { pendingQtyReportService, userService } from "../../../api/services";
 import { normalizeId } from "../../../utils/dataUtils";
@@ -46,8 +46,6 @@ import { toDisplayDate, toStateDate, getToday } from "../../../utils/dateUtils";
 import { formatDateForDisplay as formatDate } from "../../../utils/dateHelpers";
 
 // pending quantity report
-
-const serverUrl = import.meta.env.VITE_SERVER_URL;
 
 // Helper: Format pending/exceed quantity to match UI mock:
 // - pendingQuantity > 0  => "X pending" (red)
@@ -240,7 +238,7 @@ export default function PendingQtyreport() {
     const reportListUrl = useMemo(() => {
         const params = buildCategoryPaperParams(appliedCategory, appliedPaperType);
         const qs = params.toString();
-        return `${serverUrl}/report-pending-qty/pending-qty${qs ? `?${qs}` : ""}`;
+        return `/report-pending-qty/pending-qty${qs ? `?${qs}` : ""}`;
     }, [appliedCategory, appliedPaperType, appliedFromDate, appliedToDate, categories, paperTypes, showClosedHistory]);
 
     // ✅ Re-apply filters on mount if they exist in sessionStorage
@@ -375,6 +373,7 @@ export default function PendingQtyreport() {
         }
     };
 
+    const downloadReport = useReportDownload();
     const handleDownload = async () => {
         if (!validateDateRange()) {
             return;
@@ -383,37 +382,12 @@ export default function PendingQtyreport() {
             const queryParams = buildCategoryPaperParams(appliedCategory, appliedPaperType);
             if (status) queryParams.set("status", status);
 
-            const token = localStorage.getItem("admin_accessToken");
-            if (!token) {
-                alert("You are not logged in. Please log in again.");
-                return;
-            }
-
-            const response = await fetch(
-                `${serverUrl}/report-pending-qty/pending-qty-download?${queryParams.toString()}`,
-                {
-                    method: "GET",
-                    headers: {
-                        Authorization: `Bearer ${token}`,
-                    },
-                }
+            await downloadReport(
+                `/report-pending-qty/pending-qty-download?${queryParams.toString()}`,
+                showClosedHistory ? "PendingQtyHistoryReport.xlsx" : "PendingQtyReport.xlsx"
             );
-
-            if (!response.ok) {
-                throw new Error("Failed to download report");
-            }
-
-            const blob = await response.blob();
-            const url = window.URL.createObjectURL(blob);
-            const a = document.createElement("a");
-            a.href = url;
-            a.download = showClosedHistory ? "PendingQtyHistoryReport.xlsx" : "PendingQtyReport.xlsx";
-            document.body.appendChild(a);
-            a.click();
-            a.remove();
         } catch (error) {
             console.error("Download failed:", error);
-            alert("Error downloading report");
         }
     };
 

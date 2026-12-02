@@ -177,6 +177,9 @@ test("Expired quotation: recorded with a warning, shown 'Expired' on Compare wit
     await headBtn(page, "Record quote…").click();
     await page.getByRole("alertdialog", { name: "Whose quote?" }).getByRole("button", { name: "Late Quote Co" }).click();
     const modal = page.getByRole("dialog", { name: /Record Quote from Late Quote Co/ });
+    // A quote of ten days ago, valid until two days ago: a valid-until before its own quote date is refused as typed
+    // (2026-11-28), so its quote date is typed as on the supplier's paper
+    await modal.getByRole("textbox", { name: "Quote Date" }).fill(ddmmyyyy(-10));
     await modal.getByRole("textbox", { name: "Valid Until" }).fill(ddmmyyyy(-2));
     await modal.getByRole("row", { name: /Expiry glue/ }).getByRole("spinbutton").nth(1).fill("9");
     await modal.getByRole("button", { name: "Save Quote" }).click();

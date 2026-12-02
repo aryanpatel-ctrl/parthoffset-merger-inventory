@@ -99,9 +99,14 @@ describe('module boundaries', () => {
       'identity.ts': ['modules/auth'], 'documents.ts': ['core'], 'integration.ts': ['core', 'integration'], 'communication.ts': ['integration'],
       'notifications.ts': ['modules/notifications'], 'data-move.ts': [],
       'masters.ts': ['modules/masters'], 'order-masters.ts': ['modules/masters'], 'production-masters.ts': ['modules/masters'],
+      // ERPNext's masters (report 2026-12-01): Holiday Lists, the item masters (attributes, tax templates, HSN, item
+      // groups, price lists and prices), the parties' Addresses and Contacts with their links
+      'holiday-lists.ts': ['modules/masters'], 'item-masters.ts': ['modules/masters'], 'parties.ts': ['modules/masters'],
       'sales.ts': ['modules/sales'], 'artwork.ts': ['modules/artwork'], 'process-steps.ts': ['modules/process-steps'], 'production.ts': ['modules/production'], 'manufacturing.ts': ['modules/manufacturing'],
       'planning.ts': ['modules/planning'], 'stock.ts': ['modules/stock'], 'stock-control.ts': ['modules/stock'], 'stock-documents.ts': ['modules/stock'], 'stock-requisitions.ts': ['modules/stock'],
       'purchasing.ts': ['modules/purchasing'], 'receiving.ts': ['modules/receiving'], 'dispatch.ts': ['modules/dispatch'],
+      // The progress queue: filled by database triggers, drained by core/progress (report 2026-12-01 item 19)
+      'progress.ts': ['core'],
     };
     const files = fs.readdirSync(SCHEMA).filter((f) => f.endsWith('.ts') && f !== 'index.ts');
     expect(files.filter((f) => !(f in WRITERS))).toEqual([]);

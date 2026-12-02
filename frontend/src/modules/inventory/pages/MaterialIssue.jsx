@@ -30,7 +30,6 @@ import { StatusIndicator } from "../../../shared/doc";
 import CustomIconButton from "../../../shared/components/forms/CustomIconButton";
 import { useCustomToast } from "../../../hooks/useCustomToast";
 
-const serverUrl = import.meta.env.VITE_SERVER_URL;
 // List endpoint, search fields and cache key, shared with the sidebar prefetch
 const LIST = INVENTORY_LISTS.issue;
 
@@ -254,7 +253,7 @@ export default function MaterialIssue() {
         extraButtons={<StatusViewButtons {...statusView} />}
         updateurl="/inventory/material-issue/edit"
         createurl="/inventory/material-issue/new"
-        deleteurl={`${serverUrl}/inventory/material-issue`}
+        deleteurl="/inventory/material-issue"
         deleteMessage="Are you sure you want to delete this Material Issue?"
         selectedRows={selectedRows}
         setSelectedRows={setSelectedRows}

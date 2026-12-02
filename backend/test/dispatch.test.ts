@@ -19,10 +19,16 @@ import { DocumentService } from '../src/core/documents/documents.service';
 import { DomainError } from '../src/core/domain-error';
 import { OrgService } from '../src/core/org/org.service';
 import { CustomerReturnService } from '../src/modules/dispatch/customer-return.service';
+import { PackingSlipService } from '../src/modules/dispatch/packing-slip.service';
+import { DeliveryTripService } from '../src/modules/dispatch/delivery-trip.service';
+import { DeliveryMastersService } from '../src/modules/dispatch/delivery-masters.service';
+import { ShipmentService } from '../src/modules/dispatch/shipment.service';
 import { SettingsService } from '../src/core/settings/settings.service';
 import { gstinCheckChar } from '../src/core/tax/gstin';
 import { Ctx, DbService } from '../src/db/db.service';
-import { DispatchInput, DispatchService, OVER_DELIVERY_PCT } from '../src/modules/dispatch/dispatch.service';
+import { CHALLAN_TYPED, DispatchInput, DispatchService, OVER_DELIVERY_PCT } from '../src/modules/dispatch/dispatch.service';
+import { CustomerPosService } from '../src/modules/sales/customer-pos.service';
+import { ProgressQueue } from '../src/core/progress/progress-queue.service';
 import { ShippingLabelService } from '../src/modules/dispatch/shipping-label.service';
 import { localToday } from '../src/common/local-dates';
 import { CategoriesService } from '../src/modules/masters/categories.service';
@@ -37,7 +43,6 @@ import { JobSheetInput, JobSheetService } from '../src/modules/production/job-sh
 import { OrderFlowService } from '../src/modules/sales/order-flow.service';
 import { OrderInput, OrdersService } from '../src/modules/sales/orders.service';
 import { SobService } from '../src/modules/sales/sob.service';
-import { gangApproved } from './fixtures/gang';
 import { startApp } from './helpers';
 
 /** These sheets have no imposed PDF: completed with the reason, their inks asked at 1 Kg a colour (JobSheetService.complete) */
@@ -78,7 +83,6 @@ const card = async (rows: JobSheetInput['rows'], aws: string[], plantId = t.ahd)
   const sheet = await inT((ctx) => app.get(JobSheetService).create(ctx, { plantId, paperItemId: t.paper, paperCut: 2, wastage: 100, frontImageUrl: 'https://files.example/front.png', rows }));
   for (const aw of aws) await setStatus(aw, 'approved');
   const done = await inT((ctx) => app.get(JobSheetService).complete(ctx, sheet.id, NO_PDF));
-  if (done.rows.length > 1) await inT((ctx) => gangApproved(ctx, app.get(DocumentService), done));
   const made = await inT((ctx) => app.get(JobCardService).generate(ctx, { jobSheetId: sheet.id }));
   await finished(made.id);
   return inT((ctx) => app.get(JobCardService).get(ctx, made.id));
@@ -156,7 +160,7 @@ beforeEach(async () => {
     ['dispatcher', await role('Dispatch', [...crud('dispatch'), ...crud('shippingLabel')]), made.ahd],
     ['vapi', await role('Vapi dispatch', ['dispatch_read', 'shippingLabel_read']), made.vapi],
     ['planner', await role('Planner', ['jobcardgenerate_read']), made.ahd],
-    ['vapiSales', await role('Vapi sales', ['orderreceivedreport_read', 'orderreceivedreport_update']), made.vapi],
+    ['vapiSales', await role('Vapi sales', ['orderreceivedreport_read', 'orderreceivedreport_update', 'orderreceivedreport_close']), made.vapi],
   ];
   const users: Record<string, { id: string; token: string }> = {};
   for (const [name, roleId, plantId] of assignments) {
@@ -182,7 +186,7 @@ describe('a draft dispatch', () => {
     });
     expect(d.lines).toEqual([{
       id: expect.any(String), lineNo: 1, orderId: o.order.id, orderNo: o.order.number, sobId: o.sob.id, sobNo: o.sob.number, batchId: null, batchNo: null, productName: 'Demo 40 carton',
-      ordered: 10000, produced: 10500, alreadyDisp: 0, balance: 6000, dispatchQty: 4000, uom: 'PCS', status: 'Partial', fgBatch: null,
+      ordered: 10000, produced: 10500, alreadyDisp: 0, balance: 6000, dispatchQty: 4000, uom: 'PCS', status: 'Partial', fgBatch: null, packedQty: 0,
     }]);
     const docFlow = await inT((ctx) => app.get(DocumentService).flow(ctx, d.id));
     expect(docFlow.filter((f) => f.depth === -1).map((f) => [f.id, f.relation])).toEqual([[o.order.id, 'dispatched_as']]);
@@ -215,12 +219,13 @@ describe('a draft dispatch', () => {
     expect(await refusal(draft([line(o.order.id, 10501)]))).toBe(`Line 1: ${o.order.number}: at most 10500 more can go (10500 produced, 0 dispatched)`);
     expect(await refusal(draft([line(o.order.id, 0)]))).toBe('Line 1: the dispatch quantity is a whole number of pieces, more than 0');
     expect(await refusal(draft([]))).toBe('Give at least one line: the order and how many pieces go');
-    expect(await refusal(draft([line(o.order.id)], { challanNo: ' ' }))).toBe('Challan Number and Client are required');
+    // No challan typed: a draft waits without one; the Delivery challan series gives it when it goes (report 2026-12-01 item 16)
+    expect((await draft([line(o.order.id)], { challanNo: ' ' })).challanNo).toBeNull();
     expect(await refusal(draft([line(o.order.id)], { challanDate: '2099-01-01' }))).toBe('The challan date can\'t be in the future (2099-01-01)');
     expect(await refusal(draft([line(o.order.id)], { clientId: o.sob.id }))).toBe('Client not found');
     expect(await refusal(draft([line(o.order.id)], { eWayBillNo: 'EWB-1' }))).toBe('An e-way bill number is 12 digits ("EWB-1")');
-    // Nothing of the refused ones was kept
-    expect((await owner.query(`select count(*)::int as n from dispatches`)).rows[0].n).toBe(0);
+    // Nothing of the refused ones was kept (the one draft without a challan aside)
+    expect((await owner.query(`select count(*)::int as n from dispatches`)).rows[0].n).toBe(1);
   });
 });
 
@@ -247,6 +252,26 @@ describe('dispatching', () => {
     // The return cancelled: the pieces out of quarantine, the order fully dispatched and closed again
     await inT((ctx) => returns.cancel(ctx, back.id, 'counted at the gate: none came back'));
     expect(await status(o.order.id)).toMatchObject({ status: 'closed', dispatched: 10000, pending: 0 });
+  });
+
+  test('a second customer return on a dispatch never takes more of a batch back than left in it (the earlier returns count)', async () => {
+    const o = await produced({}, 10000);
+    // A second, older lot of the order: the dispatch takes it first, then the job's batch
+    await inT(async (ctx) => {
+      const fg = (await app.get(OrgService).manufacturingPlaces(ctx, t.ahd)).fg;
+      const [lot] = (await owner.query(`select item_id from stock_balances where special_ref = $1 and quantity > 0 limit 1`, [o.order.id])).rows;
+      await app.get(StockLedgerService).post(ctx, { idempotencyKey: `TEST-FG0:${o.order.id}`, lines: [{ movementType: 'production_receipt', itemId: lot.item_id, storageLocationId: fg.id, stockType: 'unrestricted', specialStock: 'order', specialRef: o.order.id, batch: '0000-A', quantity: 100, rate: 1 }] }, { fromDocument: true });
+    });
+    const sent = await send([{ orderId: o.order.id, dispatchQty: 600 }]);
+    const out = (await inT((ctx) => app.get(StockLedgerService).get(ctx, sent.materialDocId as string))).movements.map((m) => [m.batch, m.quantity]).sort();
+    expect(out).toEqual([['0000-A', -100], [o.card.number, -500]]);
+    await inT((ctx) => app.get(OrgService).createStorageLocation(ctx, { plantId: t.ahd, code: 'QC', name: 'QC area', kind: 'quarantine' }));
+    const returns = app.get(CustomerReturnService);
+    const back = (q: number) => inT((ctx) => returns.create(ctx, sent.id, { reasonCode: 'transit_damage', lines: [{ lineId: sent.lines[0].id, quantity: q }] }));
+    await back(300);
+    await back(300);
+    const lots = (await owner.query(`select b.batch, b.quantity::float as q from stock_balances b join storage_locations l on l.id = b.storage_location_id where b.special_ref = $1 and b.quantity <> 0 and l.kind = 'quarantine' order by b.batch`, [o.order.id])).rows;
+    expect(lots).toEqual([{ batch: '0000-A', q: 100 }, { batch: o.card.number, q: 500 }]);
   });
 
   test('a line sends the finished goods batch chosen (owner 2026-11-22), else the oldest first; a batch without the pieces is refused', async () => {
@@ -300,7 +325,7 @@ describe('dispatching', () => {
     expect(event.payload).toMatchObject({ number: d2.number, challanNo: 'DC/202', clientName: 'Acme Pharma Ltd', closedOrders: [o.order.number], lines: [{ orderNumber: o.order.number, quantity: 6200, lineStatus: 'Completed (Extra)' }] });
 
     // Closed: nothing more goes (300 more were produced: only once it is reopened for dispatch), no edit, no cancel
-    expect(await refusal(draft([{ orderId: o.order.id, dispatchQty: 1 }]))).toBe(`Line 1: ${o.order.number} is closed (fully dispatched): reopen it for dispatch first ("Reopen for dispatch" on the order)`);
+    expect(await refusal(draft([{ orderId: o.order.id, dispatchQty: 1 }]))).toBe(`Line 1: Sales Order ${o.order.number} is cancelled or closed: it is closed (fully dispatched): reopen it for dispatch first ("Reopen for dispatch" on the order)`);
     expect(await refusal(inT((ctx) => app.get(OrdersService).update(ctx, o.order.id, { etcDays: 20 })))).toBe(`${o.order.number} is closed (fully dispatched): it can't be edited`);
     expect(await refusal(inT((ctx) => app.get(OrdersService).cancel(ctx, o.order.id, 'client cancelled')))).toBe(`Can't cancel ${o.order.number}: it is closed`);
 
@@ -318,7 +343,7 @@ describe('dispatching', () => {
   test('the over-delivery allowance (ERPNext): set, a line goes at most that % above what was ordered, even when more was produced; none, up to what was produced', async () => {
     const o = await produced({}, 10500);
     await inT((ctx) => app.get(SettingsService).set(ctx, OVER_DELIVERY_PCT, 2));
-    expect(await refusal(send([{ orderId: o.order.id, dispatchQty: 10300 }], { challanNo: 'DC/301' }))).toMatch(/at most 10200 more can go: 10000 ordered, 0 dispatched, and the plant lets 2% more than ordered go/);
+    expect(await refusal(send([{ orderId: o.order.id, dispatchQty: 10300 }], { challanNo: 'DC/301' }))).toMatch(/at most 10200 more can go: 10000 ordered, 0 dispatched, and 2% more than ordered is allowed \(more needs the right overDeliveryReceipt_allow and a reason\)/);
     const d = await send([{ orderId: o.order.id, dispatchQty: 10200 }], { challanNo: 'DC/302' });
     expect(d.lines[0]).toMatchObject({ dispatchQty: 10200, status: 'Completed (Extra)' });
   });
@@ -393,19 +418,194 @@ describe('dispatching', () => {
   });
 });
 
+describe('Packing Slip (ERPNext, owner 2026-12-02)', () => {
+  test('made from a dispatch: its lines not packed yet, package numbers, net and gross weight; ERPNext\'s checks and words; Packed Qty; a packed line in full to dispatch; cancelled with its dispatch', async () => {
+    const slips = app.get(PackingSlipService);
+    const o = await produced();
+    const other = await produced({ productId: t.product2 });
+    const d = await draft([{ orderId: o.order.id, dispatchQty: 1500 }, { orderId: other.order.id, dispatchQty: 500 }]);
+    const [l1, l2] = d.lines;
+    // Create › Packing Slip: every line with what is left, from package 1
+    const first = await inT((ctx) => slips.create(ctx, d.id));
+    expect([first.number, first.status, first.fromCaseNo, first.toCaseNo, first.items.map((x) => [x.productName, x.qty])])
+      .toEqual([expect.stringMatching(/^PAC-\d{4}-\d{4}$/), 'draft', 1, 1, [['Demo 40 carton', 1500], ['Demo 20 carton', 500]]]);
+    expect((await inT((ctx) => app.get(DocumentService).flow(ctx, first.id))).filter((f) => f.depth === -1).map((f) => f.id)).toEqual([d.id]);
+    // Net Weight: net weight per piece × qty; Gross Weight left empty is the Net Weight, typed it is kept
+    const items = [{ lineId: l1.id, qty: 1000, netWeight: 0.012 }, { lineId: l2.id, qty: 300 }];
+    let saved = await inT((ctx) => slips.update(ctx, first.id, { toCaseNo: 3, items }));
+    expect([saved.fromCaseNo, saved.toCaseNo, saved.packages, saved.netWeightPkg, saved.grossWeightPkg]).toEqual([1, 3, 3, 12, 12]);
+    saved = await inT((ctx) => slips.update(ctx, first.id, { grossWeightPkg: 15.5 }));
+    expect([saved.netWeightPkg, saved.grossWeightPkg, saved.items.map((x) => x.qty)]).toEqual([12, 15.5, [1000, 300]]);
+    expect(await refusal(inT((ctx) => slips.update(ctx, first.id, { fromCaseNo: 0 })))).toBe('The \'From Package No.\' field must neither be empty nor its value less than 1.');
+    expect(await refusal(inT((ctx) => slips.update(ctx, first.id, { fromCaseNo: 4, toCaseNo: 2 })))).toBe('\'To Package No.\' cannot be less than \'From Package No.\'');
+    expect(await refusal(inT((ctx) => slips.update(ctx, first.id, { items: [{ lineId: l1.id, qty: 0 }] })))).toBe('Row 1: Qty must be greater than 0.');
+    expect(await refusal(inT((ctx) => slips.update(ctx, first.id, { items: [{ lineId: l1.id, qty: 1501 }] })))).toBe('Row 1: Qty cannot be greater than 1500 for the Item Demo 40 carton.');
+    expect(await refusal(inT((ctx) => slips.update(ctx, first.id, { items: [{ lineId: l1.id, qty: 1 }, { lineId: l1.id, qty: 1 }] })))).toBe('Row 2: Demo 40 carton is on this Packing Slip already (row 1)');
+    await inT((ctx) => slips.submit(ctx, first.id));
+    expect((await inT((ctx) => dispatches().get(ctx, d.id))).lines.map((l) => l.packedQty)).toEqual([1000, 300]);
+    expect(await refusal(inT((ctx) => slips.update(ctx, first.id, { toCaseNo: 4 })))).toBe(`${first.number} is submitted: only a draft is changed`);
+
+    // The next slip: what is left, from the next free package; numbers in use refused (ERPNext's words)
+    const second = await inT((ctx) => slips.create(ctx, d.id));
+    expect([second.fromCaseNo, second.items.map((x) => x.qty)]).toEqual([4, [500, 200]]);
+    expect(await refusal(inT((ctx) => slips.update(ctx, second.id, { fromCaseNo: 3, toCaseNo: 5 })))).toBe('Package No(s) already in use. Try from Package No 4');
+    // ERPNext checks the numbers only when To is typed: always here
+    expect(await refusal(inT((ctx) => slips.update(ctx, second.id, { fromCaseNo: 2, toCaseNo: null })))).toBe('Package No(s) already in use. Try from Package No 4');
+    expect(await refusal(inT((ctx) => slips.update(ctx, second.id, { items: [{ lineId: l1.id, qty: 501 }] })))).toBe('Row 1: Qty cannot be greater than 500 for the Item Demo 40 carton.');
+
+    // The dispatch: a line packed is packed in full to go (ERPNext: Packed Qty must be equal to Qty); a packed line
+    // never lowered below what is packed nor taken off; a line kept keeps its row
+    expect(await refusal(inT((ctx) => dispatches().dispatch(ctx, d.id)))).toBe('Row 1: Packed Qty must be equal to Dispatch Qty (Demo 40 carton: 1000 packed of 1500)');
+    expect(await refusal(inT((ctx) => dispatches().update(ctx, d.id, { lines: [{ orderId: o.order.id, dispatchQty: 900 }, { orderId: other.order.id, dispatchQty: 500 }] }))))
+      .toBe('Line 1 (Demo 40 carton): 1000 are packed on Packing Slips already: the dispatch quantity can\'t go below that (cancel a slip first)');
+    expect(await refusal(inT((ctx) => dispatches().update(ctx, d.id, { lines: [{ orderId: o.order.id, dispatchQty: 1500 }] }))))
+      .toBe(`Line 2 (Demo 20 carton) is on Packing Slip ${first.number}: cancel that first, then take the line off`);
+    const edited = await inT((ctx) => dispatches().update(ctx, d.id, { lines: [{ orderId: o.order.id, dispatchQty: 1600 }, { orderId: other.order.id, dispatchQty: 500 }] }));
+    expect(edited.lines.map((l) => [l.id, l.dispatchQty])).toEqual([[l1.id, 1600], [l2.id, 500]]);
+    await inT((ctx) => slips.update(ctx, second.id, { items: [{ lineId: l1.id, qty: 600 }, { lineId: l2.id, qty: 200 }] }));
+    await inT((ctx) => slips.submit(ctx, second.id));
+    expect(await refusal(inT((ctx) => slips.create(ctx, d.id)))).toBe(`Every line of ${d.number} is packed already`);
+    expect(await refusal(inT((ctx) => slips.create(ctx, d.id, { items: [{ lineId: l2.id, qty: 1 }] })))).toBe('Row 1: Packing Slip is already created for Item Demo 20 carton.');
+    const sent = await inT((ctx) => dispatches().dispatch(ctx, d.id));
+    expect(sent.lines.map((l) => [l.dispatchQty, l.packedQty])).toEqual([[1600, 1600], [500, 500]]);
+    // A slip of a dispatch that went can still be made for what is not packed (the screens dispatch in one save)
+    const late = await send([{ orderId: o.order.id, dispatchQty: 100 }]);
+    const slip3 = await inT((ctx) => slips.create(ctx, late.id));
+    expect(slip3.items.map((x) => x.qty)).toEqual([100]);
+    // The dispatch cancelled: its slips with it
+    await inT((ctx) => dispatches().cancel(ctx, d.id, 'the truck did not come'));
+    expect((await inT((ctx) => slips.get(ctx, first.id))).status).toBe('cancelled');
+    expect((await inT((ctx) => slips.get(ctx, second.id))).cancelReason).toBe(`${d.number} cancelled: the truck did not come`);
+    expect(await refusal(inT((ctx) => slips.create(ctx, d.id)))).toBe(`${d.number} is cancelled: a Packing Slip is made only for a draft or dispatched Dispatch`);
+    // The list: by number, dispatch, client; by status
+    const listed = await inT((ctx) => slips.list(ctx, { q: d.number }, 'all'));
+    expect(listed.data.map((r) => [r.number, r.status, r.totalQty]).sort()).toEqual([[first.number, 'cancelled', 1300], [second.number, 'cancelled', 800]].sort());
+    expect((await inT((ctx) => slips.list(ctx, { status: 'draft' }, 'all'))).data.map((r) => r.number)).toEqual([slip3.number]);
+  });
+});
+
+describe('Delivery Trip, Vehicle and Driver (ERPNext, owner 2026-12-02)', () => {
+  test('Vehicle and Driver: ERPNext\'s checks; a trip\'s stops and its dispatches (vehicle, driver, the trip); submitted with a driver and no draft dispatch; Visited → In Transit → Completed; cancelled, its dispatches lose it', async () => {
+    const masters = app.get(DeliveryMastersService);
+    const trips = app.get(DeliveryTripService);
+    // Vehicle: License Plate once per company (in capitals); ERPNext's date checks
+    const truck = await inT((ctx) => masters.createVehicle(ctx, t.companyId, { licensePlate: ' gj01 ab 1234 ', make: 'Tata', model: '407', fuelType: 'Diesel' }));
+    expect([truck.licensePlate, truck.status]).toEqual(['GJ01 AB 1234', 1]);
+    expect(await refusal(inT((ctx) => masters.createVehicle(ctx, t.companyId, { licensePlate: 'GJ01 AB 1234' })))).toBe('Vehicle GJ01 AB 1234 already exists');
+    expect(await refusal(inT((ctx) => masters.createVehicle(ctx, t.companyId, { licensePlate: 'X1', insuranceStartDate: '2026-05-01', insuranceEndDate: '2026-04-01' })))).toBe('Insurance Start date should be less than Insurance End date');
+    expect(await refusal(inT((ctx) => masters.createVehicle(ctx, t.companyId, { licensePlate: 'X1', lastCarbonCheck: '2999-01-01' })))).toBe('Last carbon check date cannot be a future date');
+    expect(await refusal(inT((ctx) => masters.createVehicle(ctx, t.companyId, { licensePlate: 'X1', fuelType: 'Coal' })))).toBe('Fuel Type is one of Petrol, Diesel, Natural Gas, Electric');
+    const ravi = await inT((ctx) => masters.createDriver(ctx, t.companyId, { fullName: 'Ravi Kumar', cellNumber: '98250 11111', licenseNumber: 'GJ01 2020 0001' }));
+    const old = await inT((ctx) => masters.createDriver(ctx, t.companyId, { fullName: 'Old Driver', driverStatus: 'Left' }));
+    expect(ravi.driverStatus).toBe('Active');
+
+    const o = await produced();
+    const other = await produced({ productId: t.product2 });
+    const sent = await send([{ orderId: o.order.id, dispatchQty: 1000 }], { vehicleNo: 'MH12 ZZ 0001' });
+    const waiting = await draft([{ orderId: other.order.id, dispatchQty: 500 }]);
+    const at = '2026-12-03T04:30:00.000Z';
+    // A draft trip: its stops from the dispatches (the customer and ship-to address), and one typed
+    const trip = await inT((ctx) => trips.create(ctx, { plantId: t.ahd, vehicleId: truck.id, departureTime: at, totalDistance: 42.5, stops: [
+      { dispatchId: sent.id, address: '17 B Example Industrial Estate, Mumbai' }, { dispatchId: waiting.id, address: 'Gate 2' }, { address: 'Courier office, Ring Road', details: 'drop the samples' },
+    ] }));
+    expect([trip.number, trip.status, trip.vehicle, trip.totalDistance, trip.stops.map((x) => [x.lineNo, x.clientName, x.dispatch?.number ?? null])])
+      .toEqual([expect.stringMatching(/^DT-\d{4}-\d{4}$/), 'draft', 'GJ01 AB 1234', 42.5, [[1, 'Acme Pharma Ltd', sent.number], [2, 'Acme Pharma Ltd', waiting.number], [3, null, null]]]);
+    // ERPNext's update_delivery_notes: its dispatches carry the vehicle and the trip (recorded)
+    let d1 = await inT((ctx) => dispatches().get(ctx, sent.id));
+    expect([d1.vehicleNo, d1.deliveryTripId, d1.driverName]).toEqual(['GJ01 AB 1234', trip.id, null]);
+    const [log] = (await owner.query(`select changes, reason from change_log where doc_id = $1 order by seq desc limit 1`, [sent.id])).rows;
+    expect([log.reason, log.changes.map((c: { field: string }) => c.field)]).toEqual([`Delivery Trip ${trip.number}`, ['deliveryTrip', 'vehicleNo']]);
+    // A dispatch on one live trip at a time; a stop needs an address; a driver Left never goes
+    expect(await refusal(inT((ctx) => trips.create(ctx, { plantId: t.ahd, vehicleId: truck.id, departureTime: at, stops: [{ dispatchId: sent.id, address: 'x' }] })))).toBe(`Row 1: ${sent.number} is on Delivery Trip ${trip.number} already`);
+    expect(await refusal(inT((ctx) => trips.update(ctx, trip.id, { stops: [{ dispatchId: sent.id, address: 'a' }, { dispatchId: sent.id, address: 'b' }] })))).toBe(`Row 2: ${sent.number} is on this trip already (row 1)`);
+    expect(await refusal(inT((ctx) => trips.update(ctx, trip.id, { stops: [{ details: 'nowhere' }] })))).toBe('Row 1: Address is required');
+    expect(await refusal(inT((ctx) => trips.update(ctx, trip.id, { driverId: old.id })))).toBe('Driver Old Driver is Left: only an Active driver goes on a trip');
+    // Submit: a driver first (ERPNext's words), then no draft dispatch on it
+    expect(await refusal(inT((ctx) => trips.submit(ctx, trip.id)))).toBe('A driver must be set to submit.');
+    await inT((ctx) => trips.update(ctx, trip.id, { driverId: ravi.id }));
+    expect((await inT((ctx) => dispatches().get(ctx, sent.id))).driverName).toBe('Ravi Kumar');
+    expect(await refusal(inT((ctx) => trips.submit(ctx, trip.id))))
+      .toBe(`Dispatches should not be in draft state when submitting a Delivery Trip. The following Dispatches are still in draft state: ${waiting.number}. Please dispatch them first.`);
+    // The draft dispatch taken off: it loses the trip and the trip's vehicle again
+    await inT((ctx) => trips.update(ctx, trip.id, { stops: [{ dispatchId: sent.id, address: '17 B Example Industrial Estate, Mumbai' }, { address: 'Courier office, Ring Road' }] }));
+    const d2 = await inT((ctx) => dispatches().get(ctx, waiting.id));
+    expect([d2.deliveryTripId, d2.vehicleNo, d2.driverName]).toEqual([null, null, null]);
+    const scheduled = await inT((ctx) => trips.submit(ctx, trip.id));
+    expect([scheduled.status, scheduled.statusLabel]).toEqual(['scheduled', 'Scheduled']);
+    expect(await refusal(inT((ctx) => trips.update(ctx, trip.id, { totalDistance: 50 })))).toBe(`${trip.number} is Scheduled: only a draft is changed (a stop is ticked Visited)`);
+    // Visited: In Transit, then Completed; unticked, back
+    expect((await inT((ctx) => trips.visit(ctx, trip.id, 1, true))).statusLabel).toBe('In Transit');
+    expect((await inT((ctx) => trips.visit(ctx, trip.id, 2, true))).statusLabel).toBe('Completed');
+    expect((await inT((ctx) => trips.visit(ctx, trip.id, 2, false))).statusLabel).toBe('In Transit');
+    // The list: by a stop's customer, by status
+    expect((await inT((ctx) => trips.list(ctx, { q: 'acme' }, 'all'))).data.map((r) => [r.number, r.stops, r.visited])).toEqual([[trip.number, 2, 1]]);
+    expect((await inT((ctx) => trips.list(ctx, { status: 'draft,scheduled,in_transit,completed' }, 'all'))).data.map((r) => r.statusLabel)).toEqual(['In Transit']);
+    await inT((ctx) => trips.visit(ctx, trip.id, 2, true));
+    expect((await inT((ctx) => trips.list(ctx, { status: 'completed' }, 'all'))).data.map((r) => r.number)).toEqual([trip.number]);
+    // Cancelled: its dispatches lose the trip, its driver and its vehicle (the vehicle typed before stays gone: it was the trip's)
+    await inT((ctx) => trips.cancel(ctx, trip.id, 'the truck broke down'));
+    d1 = await inT((ctx) => dispatches().get(ctx, sent.id));
+    expect([d1.deliveryTripId, d1.vehicleNo, d1.driverName]).toEqual([null, null, null]);
+    // A new trip may take it again
+    expect((await inT((ctx) => trips.openDispatches(ctx, t.ahd))).map((r) => r.number).sort()).toEqual([sent.number, waiting.number].sort());
+  });
+});
+
+describe('Shipment (ERPNext, owner 2026-12-02)', () => {
+  test('from a dispatched challan (company at the plant to the customer at its ship-to); ERPNext\'s checks and words; Total Weight; submitted, only the pickup, tracking and courier\'s details change; cancelled', async () => {
+    const ships = app.get(ShipmentService);
+    const o = await produced({ consigneeName: 'Acme Dewas', consigneeAddress: 'Plot 5, Industrial Area, Dewas' });
+    const waiting = await draft([{ orderId: o.order.id, dispatchQty: 100 }]);
+    expect(await refusal(inT((ctx) => ships.create(ctx, { fromDispatchId: waiting.id })))).toBe(`${waiting.number} is draft: a Shipment is made from a dispatched challan`);
+    await inT((ctx) => dispatches().cancel(ctx, waiting.id, 'made by mistake'));
+    const sent = await send([{ orderId: o.order.id, dispatchQty: 1000 }]);
+    const s = await inT((ctx) => ships.create(ctx, { fromDispatchId: sent.id }));
+    expect(s).toMatchObject({
+      number: expect.stringMatching(/^SHP-\d{4}-\d{4}$/), status: 'draft', pickupFromType: 'Company', pickupName: 'Parth Offset', pickupAddress: PLANT_ADDRESS,
+      deliveryToType: 'Customer', deliveryName: 'Acme Pharma Ltd', deliveryAddress: 'Plot 5, Industrial Area, Dewas', pickupDate: localToday('Asia/Kolkata'), pickupFrom: '09:00', pickupTo: '17:00',
+      shipmentType: 'Goods', pickupType: 'Pickup', descriptionOfContent: 'Demo 40 carton', valueOfGoods: 0, totalWeight: 0,
+    });
+    expect(s.dispatches.map((d) => d.number)).toEqual([sent.number]);
+    expect((await inT((ctx) => app.get(DocumentService).flow(ctx, s.id))).filter((f) => f.depth === -1).map((f) => [f.id, f.relation])).toEqual([[sent.id, 'shipped_as']]);
+    // ERPNext's checks
+    expect(await refusal(inT((ctx) => ships.update(ctx, s.id, { parcels: [{ weight: 0, count: 2 }] })))).toBe('Parcel weight cannot be 0');
+    expect(await refusal(inT((ctx) => ships.update(ctx, s.id, { pickupFrom: '15:00', pickupTo: '11:00' })))).toBe('Pickup To time should be greater than Pickup From time');
+    expect(await refusal(inT((ctx) => ships.update(ctx, s.id, { pickupDate: '2020-01-01' })))).toBe('Pickup Date cannot be before this day');
+    expect(await refusal(inT((ctx) => ships.update(ctx, s.id, { dispatchIds: [sent.id, sent.id] })))).toBe('You have entered a duplicate Dispatch on Row 2. Please rectify and try again.');
+    expect(await refusal(inT((ctx) => ships.submit(ctx, s.id)))).toBe('Please enter Shipment Parcel information');
+    let saved = await inT((ctx) => ships.update(ctx, s.id, { parcels: [{ length: 60, width: 40, height: 40, weight: 12.5, count: 3 }, { weight: 2, count: 1 }] }));
+    expect([saved.totalWeight, saved.parcels.length]).toEqual([39.5, 2]);
+    expect(await refusal(inT((ctx) => ships.submit(ctx, s.id)))).toBe('Value of goods cannot be 0');
+    saved = await inT((ctx) => ships.update(ctx, s.id, { valueOfGoods: 25000, carrier: 'Blue Dart' }));
+    expect((await inT((ctx) => ships.submit(ctx, s.id))).status).toBe('submitted');
+    // Submitted: the pickup times, tracking and the courier's details change (recorded); the rest does not
+    expect(await refusal(inT((ctx) => ships.update(ctx, s.id, { valueOfGoods: 1 })))).toBe(`${s.number} is submitted: only the pickup date and times, the tracking status and the courier's details change (not valueOfGoods)`);
+    saved = await inT((ctx) => ships.update(ctx, s.id, { awbNumber: '7788 9900', trackingStatus: 'In Progress', pickupTo: '18:00' }));
+    expect([saved.awbNumber, saved.trackingStatus, saved.pickupTo]).toEqual(['7788 9900', 'In Progress', '18:00']);
+    const [log] = (await owner.query(`select changes from change_log where doc_id = $1 and action = 'update' order by seq desc limit 1`, [s.id])).rows;
+    expect(log.changes.map((c: { field: string }) => c.field).sort()).toEqual(['awbNumber', 'pickupTo', 'trackingStatus']);
+    expect(await refusal(inT((ctx) => ships.update(ctx, s.id, { trackingStatus: 'Lost in space' })))).toBe('Tracking Status is one of In Progress, Delivered, Returned, Lost');
+    // The list: by AWB, by the receiver
+    expect((await inT((ctx) => ships.list(ctx, { q: '7788' }, 'all'))).data.map((r) => [r.number, r.deliveryTo, r.parcels])).toEqual([[s.number, 'Acme Pharma Ltd', 4]]);
+    expect((await inT((ctx) => ships.cancel(ctx, s.id, 'courier did not come'))).status).toBe('cancelled');
+    // Typed: from a supplier to the company (a sample back), no dispatch
+    const typed = await inT((ctx) => ships.create(ctx, { plantId: t.ahd, pickupFromType: 'Company', pickupAddress: 'Plant gate', deliveryToType: 'Company', deliveryPartyId: t.companyId, deliveryAddress: 'Head office', pickupDate: localToday('Asia/Kolkata'), descriptionOfContent: 'Proofs', shipmentType: 'Documents' }));
+    expect([typed.deliveryName, typed.shipmentType, typed.dispatches]).toEqual(['Parth Offset', 'Documents', []]);
+  });
+});
+
 describe('production after dispatch (owner decisions 2026-10-30)', () => {
-  test('an order fully dispatched while its Job Card is still in production is closed, and the job goes on (owner 2026-11-22): a gang job\'s other product, overs beyond the order', async () => {
-    // A gang job: A received and sent in full while the job still runs for B
+  test('an order fully dispatched while its Job Card is still in production is closed, and the job goes on (owner 2026-11-22): sent in part, overs beyond the order', async () => {
+    // A received and sent in full while its job still runs
     const a = await order();
-    const b = await order({ productId: t.product2 });
-    const gang = await card([{ artworkId: a.aw, ups: 2, productionQty: 10000 }, { artworkId: b.aw, ups: 2, productionQty: 10000 }], [a.aw, b.aw]);
-    await setStatus(gang.id, 'in_process');
+    const job = await card([{ artworkId: a.aw, ups: 2, productionQty: 10000 }], [a.aw]);
+    await setStatus(job.id, 'in_process');
     const sent = await send([{ orderId: a.order.id, dispatchQty: 10000 }]);
     expect(sent.status).toBe('dispatched');
     expect((await orderOf(a.order.id)).status).toBe('closed');
-    expect((await orderOf(b.order.id)).status).toBe('complete');
-    expect((await owner.query('select status from documents where id = $1', [gang.id])).rows[0].status).toBe('in_process');
+    expect((await owner.query('select status from documents where id = $1', [job.id])).rows[0].status).toBe('in_process');
     // B goes in part: its order stays open
+    const b = await produced({ productId: t.product2 });
     await send([{ orderId: b.order.id, dispatchQty: 4000 }]);
     expect((await orderOf(b.order.id)).status).toBe('complete');
     // A job making more than its order: the order's quantity sent, closed, while the job still makes the overs
@@ -417,8 +617,7 @@ describe('production after dispatch (owner decisions 2026-10-30)', () => {
 
   test('a Job Card is not cancelled once an order it produces for has gone out (dispatched): the message names each order and dispatch; a draft or a cancelled one does not hold it', async () => {
     const a = await order();
-    const b = await order({ productId: t.product2 });
-    const jc = await card([{ artworkId: a.aw, ups: 2, productionQty: 10000 }, { artworkId: b.aw, ups: 2, productionQty: 10000 }], [a.aw, b.aw]);
+    const jc = await card([{ artworkId: a.aw, ups: 2, productionQty: 10000 }], [a.aw]);
     // A card is cancelled only while it is open: the check on what went out is met on one taken back to open
     const cancelCard = async () => {
       await setStatus(jc.id, 'open');
@@ -431,9 +630,9 @@ describe('production after dispatch (owner decisions 2026-10-30)', () => {
     const drafted = await draft([{ orderId: a.order.id, dispatchQty: 500 }]);
     const a1 = await send([{ orderId: a.order.id, dispatchQty: 4000 }]);
     expect(await cancelCard()).toBe(`Can't cancel ${jc.number}: ${a.order.number} is dispatched on ${a1.number}. Cancel the dispatch first.`);
-    const b1 = await send([{ orderId: b.order.id, dispatchQty: 1000 }]);
-    const b2 = await send([{ orderId: b.order.id, dispatchQty: 2000 }]);
-    const both = `Can't cancel ${jc.number}: ${a.order.number} is dispatched on ${a1.number}; ${b.order.number} is dispatched on ${b1.number}, ${b2.number}. Cancel the dispatches first.`;
+    const a2 = await send([{ orderId: a.order.id, dispatchQty: 1000 }]);
+    const a3 = await send([{ orderId: a.order.id, dispatchQty: 2000 }]);
+    const both = `Can't cancel ${jc.number}: ${a.order.number} is dispatched on ${a1.number}, ${a2.number}, ${a3.number}. Cancel the dispatches first.`;
     expect(await cancelCard()).toBe(both);
     // Over HTTP: the same words, 409, and nothing changed
     await setStatus(jc.id, 'open');
@@ -442,10 +641,10 @@ describe('production after dispatch (owner decisions 2026-10-30)', () => {
     expect((await inT((ctx) => app.get(JobCardService).get(ctx, jc.id))).status).toBe('open');
     await setStatus(jc.id, 'completed');
     // A cancelled dispatch gave its pieces back: no longer named
-    await inT((ctx) => dispatches().cancel(ctx, b1.id, 'cartons came back'));
-    expect(await cancelCard()).toBe(`Can't cancel ${jc.number}: ${a.order.number} is dispatched on ${a1.number}; ${b.order.number} is dispatched on ${b2.number}. Cancel the dispatches first.`);
+    await inT((ctx) => dispatches().cancel(ctx, a2.id, 'cartons came back'));
+    expect(await cancelCard()).toBe(`Can't cancel ${jc.number}: ${a.order.number} is dispatched on ${a1.number}, ${a3.number}. Cancel the dispatches first.`);
     await inT((ctx) => dispatches().cancel(ctx, a1.id, 'cartons came back'));
-    await inT((ctx) => dispatches().cancel(ctx, b2.id, 'cartons came back'));
+    await inT((ctx) => dispatches().cancel(ctx, a3.id, 'cartons came back'));
     // Every dispatch cancelled (the draft left): the card is cancelled; what is in the finished goods store stays the
     // order's (manufacturing F7), so the draft still goes
     expect(await cancelCard()).toBeNull();
@@ -495,11 +694,9 @@ describe('production after dispatch (owner decisions 2026-10-30)', () => {
     expect((await orderOf(o.order.id)).status).toBe('closed');
     const closed = `${o.order.number} is closed (fully dispatched): reopen it for dispatch first ("Reopen for dispatch" on the order)`;
 
-    // Not on a new sheet (alone or with another order); not added to an existing one
+    // Not on a new sheet; not put on an existing one
     expect(await refusal(sheetOf([{ artworkId: o.aw, ups: 4, productionQty: 100 }]))).toBe(closed);
-    expect(await refusal(sheetOf([{ artworkId: other.aw, ups: 2, productionQty: 100 }, { artworkId: o.aw, ups: 4, productionQty: 100 }]))).toBe(closed);
     const add = (rows: JobSheetInput['rows']) => refusal(inT((ctx) => sheets().update(ctx, pending.id, { rows })));
-    expect(await add([{ artworkId: other.aw, ups: 2, productionQty: 2000 }, { artworkId: o.aw, ups: 4, productionQty: 100 }])).toBe(closed);
     expect(await add([{ artworkId: o.aw, ups: 4, productionQty: 100 }])).toBe(closed);
     // Over HTTP, the same words
     const res = await http().post('/admin/job-sheets').set(as('admin')).send({ plantId: t.ahd, paperItemId: t.paper, paperCut: 2, wastage: 100, frontImageUrl: 'https://files.example/front.png', rows: [{ artworkId: o.aw, ups: 4, productionQty: 100 }] });
@@ -514,8 +711,7 @@ describe('production after dispatch (owner decisions 2026-10-30)', () => {
     await inT((ctx) => dispatches().cancel(ctx, d.id, 'the extra cartons came back'));
     expect((await orderOf(o.order.id)).status).toBe('complete');
     await inT((ctx) => flow().updateQuantity(ctx, o.sob.id, { quantity: 13000, reason: 'client revised the PO again' }));
-    expect((await inT((ctx) => sheets().update(ctx, pending.id, { rows: [{ artworkId: other.aw, ups: 2, productionQty: 2000 }, { artworkId: o.aw, ups: 4, productionQty: 100 }] }))).rows.map((r) => r.orderNumber))
-      .toEqual([other.order.number, o.order.number]);
+    expect((await inT((ctx) => sheets().update(ctx, pending.id, { rows: [{ artworkId: o.aw, ups: 4, productionQty: 100 }] }))).rows.map((r) => r.orderNumber)).toEqual([o.order.number]);
     expect((await sheetOf([{ artworkId: o.aw, ups: 4, productionQty: 100 }])).rows.map((r) => r.orderNumber)).toEqual([o.order.number]);
   });
 });
@@ -523,11 +719,10 @@ describe('production after dispatch (owner decisions 2026-10-30)', () => {
 describe('a closed order on a pending Job Sheet (owner decision 2026-10-31)', () => {
   test('not refused: the sheet it was on before it closed keeps it, and the sheet\'s answer warns, naming the order; never on a complete sheet; gone once the order is reopened for dispatch', async () => {
     const o = await order();
-    const other = await order({ productId: t.product2 });
     const sheets = () => app.get(JobSheetService);
     const sheetOf = (rows: JobSheetInput['rows']) => inT((ctx) => sheets().create(ctx, { plantId: t.ahd, paperItemId: t.paper, paperCut: 2, wastage: 100, frontImageUrl: 'https://files.example/front.png', rows }));
     const before = await sheetOf([{ artworkId: o.aw, ups: 4, productionQty: 500 }]);
-    const both = await sheetOf([{ artworkId: other.aw, ups: 2, productionQty: 2000 }, { artworkId: o.aw, ups: 4, productionQty: 100 }]);
+    const both = await sheetOf([{ artworkId: o.aw, ups: 4, productionQty: 100 }]);
     expect([before.warnings, both.warnings]).toEqual([[], []]);
     const jc = await card([{ artworkId: o.aw, ups: 4, productionQty: 10000 }], [o.aw]);
     await send([{ orderId: o.order.id, dispatchQty: 10000 }]);
@@ -542,7 +737,7 @@ describe('a closed order on a pending Job Sheet (owner decision 2026-10-31)', ()
     expect([(await read(before.id)).warnings, (await read(both.id)).warnings]).toEqual([[closed], [closed]]);
     // Still edited (its row kept), the warning with the answer
     const edited = await inT((ctx) => sheets().update(ctx, both.id, { notes: 'the closed one stays planned' }));
-    expect([edited.notes, edited.rows.map((r) => [r.orderNumber, r.productionQty]), edited.warnings]).toEqual(['the closed one stays planned', [[other.order.number, 2000], [o.order.number, 100]], [closed]]);
+    expect([edited.notes, edited.rows.map((r) => [r.orderNumber, r.productionQty]), edited.warnings]).toEqual(['the closed one stays planned', [[o.order.number, 100]], [closed]]);
     // A complete sheet (the Job Card's) has none
     const cardSheet = (await inT((ctx) => app.get(JobCardService).get(ctx, jc.id))).sheetId;
     expect(await read(cardSheet)).toMatchObject({ status: 'complete', warnings: [] });
@@ -568,11 +763,11 @@ describe('Reopen for dispatch (owner decision 2026-10-31)', () => {
 
     const reopen = (who: string, body: object) => http().post(`/admin/orders-received/${o.order.id}/reopen-for-dispatch`).set(as(who)).send(body);
     const reason = 'the 2000 extra go on their own Job Sheet';
-    // Its right: the order's update right, for the order's plant; then the reason
+    // Its right: the order's close right (as the order's page), for the order's plant; then the reason
     const noRight = await reopen('dispatcher', { reason });
-    expect([noRight.status, noRight.body.message]).toEqual([403, 'You do not have the right to do this (orderreceivedreport_update)']);
+    expect([noRight.status, noRight.body.message]).toEqual([403, 'You do not have the right to do this (orderreceivedreport_close)']);
     const otherPlant = await reopen('vapiSales', { reason });
-    expect([otherPlant.status, otherPlant.body.message]).toEqual([403, `You do not have the right to work on ${o.order.number} for this company / plant (orderreceivedreport_update)`]);
+    expect([otherPlant.status, otherPlant.body.message]).toEqual([403, `You do not have the right to work on ${o.order.number} for this company / plant (orderreceivedreport_close)`]);
     expect((await reopen('admin', {})).body).toEqual({ status: false, message: `A reason is required to reopen for dispatch ${o.order.number}` });
     expect((await reopen('admin', { reason: '  ok  ' })).body).toEqual({ status: false, message: `The reason to reopen for dispatch ${o.order.number} needs at least 5 characters` });
     expect((await orderOf(o.order.id)).status).toBe('closed');
@@ -751,5 +946,158 @@ describe('the list by several statuses, and the labels\' PDF (for the compatibil
     const again = await inT((ctx) => labels().pdf(ctx, l.id));
     expect(again.content.equals(res.body as Buffer)).toBe(true);
     expect((await http().get(`/admin/shipping-label/${l.id}/pdf`).set(as('vapi'))).status).toBe(403);
+  });
+});
+
+describe('ERPNext document flow (report 2026-12-01 items 16, 17, 19, 20)', () => {
+  const cpoOf = async (orderId: string) => inT(async (ctx) => app.get(CustomerPosService).get(ctx, (await app.get(OrdersService).get(ctx, orderId)).customerPoId as string));
+  const fy = () => {
+    const [y, m] = localToday('Asia/Kolkata').split('-').map(Number);
+    const start = m >= 4 ? y : y - 1;
+    return `${String(start % 100).padStart(2, '0')}-${String((start + 1) % 100).padStart(2, '0')}`;
+  };
+
+  test('the delivery challan from its number series: given when the dispatch goes, typed numbers skipped, typing switched off by the setting', async () => {
+    const o = await produced({ quantity: 20000 }, 20000);
+    const line = (dispatchQty: number) => [{ orderId: o.order.id, dispatchQty }];
+    // The form's placeholder: the next number, and that a number may still be typed (the default)
+    expect(await inT((ctx) => dispatches().nextChallan(ctx, t.ahd))).toMatchObject({ next: `${fy()}/D/00001`, typed: true, pattern: '{YY-YY}/D/{#####}' });
+    const first = await send(line(100), { challanNo: '' });
+    expect(first).toMatchObject({ status: 'dispatched', challanNo: `${fy()}/D/00001`, challanFromSeries: true });
+    // A number typed as the factory does today: the series skips it
+    const typed = await send(line(100), { challanNo: `${fy()}/D/00002` });
+    expect(typed).toMatchObject({ challanNo: `${fy()}/D/00002`, challanFromSeries: false });
+    expect(await inT((ctx) => dispatches().nextChallan(ctx, t.ahd))).toMatchObject({ next: `${fy()}/D/00003` });
+    // A draft waits without one (a dropped draft uses no number); dispatched, it takes the next
+    const waiting = await draft(line(100), { challanNo: '' });
+    expect(waiting.challanNo).toBeNull();
+    expect((await inT((ctx) => dispatches().dispatch(ctx, waiting.id))).challanNo).toBe(`${fy()}/D/00003`);
+    // A typed number is still once per company
+    expect(await refusal(send(line(100), { challanNo: `${fy()}/d/00003` }))).toBe(`Delivery Challan "${fy()}/d/00003" is already saved in the system (${waiting.number}).`);
+    // Typing switched off at the plant: only the series numbers it (a typed one refused, 422 over HTTP)
+    await inT((ctx) => app.get(SettingsService).set(ctx, CHALLAN_TYPED, false, { plantId: t.ahd }));
+    expect(await refusal(send(line(100), { challanNo: 'DC/HAND-1' }))).toBe('The challan number comes from the number series (Number Series › Delivery challan): leave it empty, it is given when the dispatch goes');
+    const res = await http().post('/admin/dispatch').set(as('admin')).send({ clientId: t.client, challanNo: 'DC/HAND-2', lines: line(100), dispatchNow: true });
+    expect(res.status).toBe(422);
+    expect((await inT((ctx) => dispatches().nextChallan(ctx, t.ahd))).typed).toBe(false);
+    expect((await send(line(100), { challanNo: '' })).challanNo).toBe(`${fy()}/D/00004`);
+    // The old Dispatch form's placeholder (GET /compat/admin/dispatch/next-challan)
+    const next = await http().get('/compat/admin/dispatch/next-challan').set(as('dispatcher'));
+    expect(next.status).toBe(200);
+    expect(next.body.data).toMatchObject({ next: `${fy()}/D/00005`, typed: false, mayOverDeliver: false });
+  });
+
+  test('a Customer PO rolls up from its Orders\' dispatches and customer returns, stored on the server; the daily check corrects a figure that drifted', async () => {
+    const o = await produced({ poNo: 'CPO-ROLL-1' }, 10000);
+    expect(await cpoOf(o.order.id)).toMatchObject({ status: 'accepted', perDelivered: 0 });
+    const part = await send([{ orderId: o.order.id, dispatchQty: 4000 }]);
+    expect(await orderOf(o.order.id)).toMatchObject({ status: 'complete', deliveredQty: 4000, perDelivered: 40 });
+    // ERPNext's Sales Order: To Deliver with per_delivered 40 (no "partly" status)
+    expect(await cpoOf(o.order.id)).toMatchObject({ status: 'accepted', statusWord: 'To Deliver', perDelivered: 40 });
+    expect(await orderOf(o.order.id)).toMatchObject({ statusWord: 'To Deliver' });
+    await send([{ orderId: o.order.id, dispatchQty: 6000 }]);
+    expect(await orderOf(o.order.id)).toMatchObject({ status: 'closed', statusWord: 'Completed', deliveredQty: 10000, perDelivered: 100 });
+    expect(await cpoOf(o.order.id)).toMatchObject({ status: 'completed', statusWord: 'Completed', perDelivered: 100 });
+    // Pieces back from the customer: the Order opens for dispatch again, the PO is To Deliver again
+    await inT((ctx) => app.get(OrgService).createStorageLocation(ctx, { plantId: t.ahd, code: 'QC', name: 'QC area', kind: 'quarantine' }));
+    const back = await inT((ctx) => app.get(CustomerReturnService).create(ctx, part.id, { reasonCode: 'transit_damage', lines: [{ lineId: part.lines[0].id, quantity: 1000 }] }));
+    expect(await orderOf(o.order.id)).toMatchObject({ status: 'complete', deliveredQty: 9000, perDelivered: 90 });
+    expect(await cpoOf(o.order.id)).toMatchObject({ status: 'accepted', statusWord: 'To Deliver', perDelivered: 90 });
+    await inT((ctx) => app.get(CustomerReturnService).cancel(ctx, back.id, 'recorded against the wrong challan'));
+    expect(await cpoOf(o.order.id)).toMatchObject({ status: 'completed', perDelivered: 100 });
+    // Its history says why it moved
+    const cpo = await cpoOf(o.order.id);
+    const moves = (await owner.query(`select reason from change_log where doc_id = $1 and meta->>'action' like 'follow_%' order by at, seq`, [cpo.id])).rows.map((r) => r.reason);
+    expect(moves).toEqual(['Every Order on it is closed (delivered or closed short)', 'An Order on it is open again', 'Every Order on it is closed (delivered or closed short)']);
+    // A figure changed outside the app: the daily check finds it and works it out again
+    await owner.query('update orders_received set delivered_qty = 1, per_delivered = 1 where id = $1', [o.order.id]);
+    const drift = await inT((ctx) => app.get(ProgressQueue).reconcile(ctx));
+    expect(drift).toEqual(expect.arrayContaining([expect.objectContaining({ kind: 'order', id: o.order.id, field: 'deliveredQty', stored: 1, worked: 10000 })]));
+    expect(await orderOf(o.order.id)).toMatchObject({ deliveredQty: 10000, perDelivered: 100 });
+    expect(await inT((ctx) => app.get(ProgressQueue).reconcile(ctx))).toEqual([]);
+  });
+
+  test('a Customer PO closed short closes its open Orders short; a pending Order refuses it; Re-open opens them for dispatch again', async () => {
+    const a = await produced({ poNo: 'CPO-CLOSE-1' }, 10000);
+    await send([{ orderId: a.order.id, dispatchQty: 2500 }]);
+    const [pending] = await inT((ctx) => app.get(OrdersService).create(ctx, { plantId: t.ahd, orderModeId: t.mode, clientId: t.client, productId: t.product2, quantity: 500, poNo: 'CPO-CLOSE-1' }));
+    const cpo = await cpoOf(a.order.id);
+    const pos = () => app.get(CustomerPosService);
+    expect(await refusal(inT((ctx) => pos().close(ctx, cpo.id, 'the customer cut the order')))).toBe(`${cpo.number} can't be closed: ${pending.number} is still pending (no SOB yet). Cancel it first`);
+    await inT((ctx) => app.get(OrdersService).cancel(ctx, pending.id, 'not needed any more'));
+    expect(await refusal(inT((ctx) => pos().close(ctx, cpo.id, 'no')))).toBe('Say why the Customer PO is closed (at least 5 characters)');
+    const closed = await inT((ctx) => pos().close(ctx, cpo.id, 'the customer cut the order'));
+    expect(closed).toMatchObject({ status: 'closed', statusWord: 'Closed', perDelivered: 25 });
+    // Closed short: ERPNext's Closed, not Completed (a quarter delivered)
+    expect(await orderOf(a.order.id)).toMatchObject({ status: 'closed', statusWord: 'Closed' });
+    // Nothing more goes on it
+    expect(await refusal(send([{ orderId: a.order.id, dispatchQty: 1 }]))).toMatch(/is closed \(fully dispatched\): reopen it for dispatch first/);
+    const reopened = await inT((ctx) => pos().reopen(ctx, cpo.id, 'customer wants the rest after all'));
+    expect(reopened).toMatchObject({ status: 'accepted', statusWord: 'To Deliver' });
+    expect(await orderOf(a.order.id)).toMatchObject({ status: 'complete' });
+    expect(await refusal(inT((ctx) => pos().reopen(ctx, cpo.id, 'once more please')))).toBe(`${cpo.number} is To Deliver: only a closed Customer PO is re-opened`);
+  });
+
+  test('hold: a held Order takes no dispatch or Job Sheet; a Customer PO\'s hold holds its open Orders; Resume; recorded; its right over HTTP', async () => {
+    const o = await produced({ poNo: 'CPO-HOLD-1' }, 10000);
+    const orders = () => app.get(OrdersService);
+    expect(await refusal(inT((ctx) => orders().hold(ctx, o.order.id, 'tbd')))).toBe(`Say why ${o.order.number} is put on hold (at least 5 characters)`);
+    const held = await inT((ctx) => orders().hold(ctx, o.order.id, 'payment overdue'));
+    expect(held).toMatchObject({ holdReason: 'payment overdue', heldBy: t.users.admin.id, heldWithCpo: false });
+    expect(await refusal(send([{ orderId: o.order.id, dispatchQty: 100 }]))).toBe(`${o.order.number} is on hold since ${localToday('Asia/Kolkata')}: payment overdue. Resume it to dispatch it`);
+    expect(await refusal(inT((ctx) => orders().hold(ctx, o.order.id, 'payment overdue again')))).toMatch(/is already on hold since/);
+    // No new Job Sheet for it either
+    const another = await order({ productId: t.product2, poNo: 'CPO-HOLD-2' });
+    await inT((ctx) => orders().hold(ctx, another.order.id, 'artwork dispute'));
+    expect(await refusal(inT((ctx) => app.get(JobSheetService).create(ctx, { plantId: t.ahd, paperItemId: t.paper, paperCut: 2, wastage: 100, frontImageUrl: 'https://files.example/front.png', rows: [{ artworkId: another.aw, ups: 4, productionQty: 100 }] }))))
+      .toBe(`${another.order.number} is on hold since ${localToday('Asia/Kolkata')}: artwork dispute. Resume it to put it on a Job Sheet`);
+    await inT((ctx) => orders().resume(ctx, o.order.id, 'paid'));
+    expect((await send([{ orderId: o.order.id, dispatchQty: 100 }])).status).toBe('dispatched');
+    const log = (await owner.query(`select changes, reason from change_log where doc_id = $1 and changes::text like '%onHold%' order by at`, [o.order.id])).rows;
+    expect(log.map((r) => r.reason)).toEqual(['payment overdue', 'paid']);
+
+    // The Customer PO's hold holds its open Orders with it; one of them is resumed only with the PO
+    const cpo = await cpoOf(o.order.id);
+    const pos = () => app.get(CustomerPosService);
+    const onHold = await inT((ctx) => pos().hold(ctx, cpo.id, 'credit limit crossed'));
+    expect(onHold).toMatchObject({ holdReason: 'credit limit crossed', statusWord: 'On Hold' });
+    expect(onHold.orders.map((x) => x.held)).toEqual([true]);
+    expect(await refusal(send([{ orderId: o.order.id, dispatchQty: 100 }]))).toBe(`${o.order.number} is on hold since ${localToday('Asia/Kolkata')}: Customer PO ${cpo.number} on hold: credit limit crossed. Resume it to dispatch it`);
+    expect(await refusal(inT((ctx) => orders().resume(ctx, o.order.id)))).toBe(`${o.order.number} is held with its Customer PO ${cpo.number}: resume that PO`);
+    await inT((ctx) => pos().resume(ctx, cpo.id, 'limit raised'));
+    expect((await orderOf(o.order.id)).heldAt).toBeNull();
+
+    // Over HTTP: the close right (orderreceivedreport_close); the dispatcher has none (403); the order's page shows the hold
+    const denied = await http().post(`/compat/admin/order-received/${o.order.id}/hold`).set(as('dispatcher')).send({ reason: 'checking the rates' });
+    expect(denied.status).toBe(403);
+    const ok = await http().post(`/compat/admin/order-received/${o.order.id}/hold`).set(as('admin')).send({ reason: 'checking the rates' });
+    expect(ok.status).toBe(200);
+    expect(ok.body.data).toMatchObject({ onHold: true, holdReason: 'checking the rates' });
+    const again = await http().post(`/compat/admin/order-received/${o.order.id}/hold`).set(as('admin')).send({ reason: 'checking the rates' });
+    expect(again.status).toBe(409);
+    // The Customer POs screen answers a refusal as the current app does (400), with the words
+    const cpoHold = await http().post(`/compat/admin/customer-pos/${cpo.id}/hold`).set(as('admin')).send({ reason: 'x' });
+    expect([cpoHold.status, cpoHold.body.message]).toEqual([400, `Say why ${cpo.number} is put on hold (at least 5 characters)`]);
+  });
+
+  test('over-delivery: the item\'s own allowance before the plant\'s; beyond it only with the right overDeliveryReceipt_allow and a reason, recorded', async () => {
+    const o = await produced({}, 11000);
+    await inT((ctx) => app.get(SettingsService).set(ctx, OVER_DELIVERY_PCT, 2, { plantId: t.ahd }));
+    const line = [{ orderId: o.order.id, dispatchQty: 10500 }];
+    expect(await refusal(draft(line, {}, 'dispatcher'))).toMatch(/at most 10200 more can go: 10000 ordered, 0 dispatched, and 2% more than ordered is allowed \(more needs the right overDeliveryReceipt_allow and a reason\)/);
+    // The item's own 10%: allowed
+    const fgItem = await inT(async (ctx) => app.get(ItemsService).finishedFor(ctx, (await owner.query('select id, name, status from products where id = $1', [t.product])).rows[0]));
+    await inT((ctx) => app.get(ItemsService).update(ctx, fgItem.id, { overDeliveryReceiptAllowance: 10 }));
+    expect((await draft(line, {}, 'dispatcher')).status).toBe('draft');
+    await inT((ctx) => app.get(ItemsService).update(ctx, fgItem.id, { overDeliveryReceiptAllowance: null }));
+    // With the right (admin holds every right; over HTTP) and a reason: it goes, the reason in its history
+    const noReason = await http().post('/admin/dispatch').set(as('admin')).send({ clientId: t.client, challanNo: 'DC/OVER-1', lines: line, dispatchNow: true });
+    expect([noReason.status, noReason.body.message]).toEqual([422, `Line 1: ${o.order.number} goes beyond the 2% more than ordered that is allowed: say why (the over-delivery reason)`]);
+    const res = await http().post('/admin/dispatch').set(as('admin')).send({ clientId: t.client, challanNo: 'DC/OVER-1', lines: line, dispatchNow: true, overDeliveryReason: 'customer asked for 500 spare' });
+    expect(res.status).toBe(201);
+    const over = res.body.data;
+    expect(over.status).toBe('dispatched');
+    const [rec] = (await owner.query(`select reason, changes from change_log where doc_id = $1 and changes::text like '%over-delivery%'`, [over.id])).rows;
+    expect(rec.reason).toBe('customer asked for 500 spare');
   });
 });

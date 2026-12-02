@@ -63,19 +63,19 @@ export default function FinishedGoodsStock() {
   };
   const writeOff = async (v) => {
     const l = writing;
-    if (await act(() => apiClient.post("/fg-stock/moves", { kind: "write_off", lot: lotBody(l), quantity: Number(v.quantity), reasonCode: v.reasonCode, note: v.note }), "Written off", "Not written off")) { setWriting(null); read(); }
+    if (await act(() => apiClient.post("/fg-stock/moves", { kind: "write_off", lot: lotBody(l), quantity: Number(v.quantity), reasonCode: v.reasonCode, note: v.note }), { title: "Written off", message: `${formatNumber(v.quantity)} of ${l.itemName} (${l.order?.number ?? ""}) written off` }, "Not written off")) { setWriting(null); read(); }
   };
   const moveTo = async (v) => {
     const l = moving;
-    if (await act(() => apiClient.post("/fg-stock/moves", { kind: "to_order", lot: lotBody(l), quantity: Number(v.quantity), toOrderId: v.toOrderId, note: v.note }), "Moved", "Not moved")) { setMoving(null); read(); }
+    if (await act(() => apiClient.post("/fg-stock/moves", { kind: "to_order", lot: lotBody(l), quantity: Number(v.quantity), toOrderId: v.toOrderId, note: v.note }), { title: "Moved to another order", message: `${formatNumber(v.quantity)} of ${l.itemName} moved to ${orders.find((o) => String(idOf(o)) === String(v.toOrderId))?.number ?? "the other order"}` }, "Not moved")) { setMoving(null); read(); }
   };
   const release = async (v) => {
     const l = releasing;
-    if (await act(() => apiClient.post("/fg-stock/moves", { kind: "release", lot: lotBody(l), quantity: Number(v.quantity), note: v.note }), "Released", "Not released")) { setReleasing(null); read(); }
+    if (await act(() => apiClient.post("/fg-stock/moves", { kind: "release", lot: lotBody(l), quantity: Number(v.quantity), note: v.note }), { title: "Released to usable", message: `${formatNumber(v.quantity)} of ${l.itemName} are usable for ${l.order?.number ?? "their order"} again` }, "Not released")) { setReleasing(null); read(); }
   };
   const cancel = async (reason) => {
     const m = cancelling;
-    await act(() => apiClient.post(`/fg-stock/moves/${idOf(m)}/cancel`, { reason }), `${m.number} is cancelled`, "Not cancelled", { rethrow: true });
+    await act(() => apiClient.post(`/fg-stock/moves/${idOf(m)}/cancel`, { reason }), { title: "Move cancelled", message: `${m.number} is cancelled: its pieces are back in the lot they came from` }, "Not cancelled", { rethrow: true });
     setCancelling(null);
     read();
   };
@@ -103,7 +103,7 @@ export default function FinishedGoodsStock() {
                 { key: "stockType", label: "Stock", render: (l) => <StatusBadge tabs={LOT_TABS} status={l.stockType} /> },
                 { key: "madeAt", label: "Made", render: (l) => (l.madeAt ? formatDate(l.madeAt) : "—") },
                 { key: "quantity", label: "Pieces", isNumeric: true, render: (l) => formatNumber(l.quantity) },
-                { key: "act", label: "", render: (l) => (mayAdjust ? (
+                { key: "act", label: "", render: (l) => (l.stockType === "quality" ? <Text fontSize="xs" color="fg.subtle">Inspect it first</Text> : mayAdjust ? (
                   <HStack spacing={3} justify="flex-end">
                     <Text as="button" type="button" fontSize="xs" color="fg.link" onClick={() => setWriting(l)}>Write off…</Text>
                     {l.locationKind !== "scrap" && <Text as="button" type="button" fontSize="xs" color="fg.link" onClick={() => openMove(l)}>Move to order…</Text>}

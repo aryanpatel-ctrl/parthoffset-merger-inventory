@@ -83,6 +83,27 @@ export const formatToMonthYear = (dateString) => {
 export const dayInIndia = (at = new Date()) => dayIn(at);
 
 /**
+ * A day plus some days, YYYY-MM-DD (an order's due day: its date plus its ETC days). The day is the factory's: a
+ * YYYY-MM-DD as it is, a moment as its day in the company's time. None when the day or the days are missing
+ * @param {string|Date} date The day or moment
+ * @param {number|string} days Days to add (0 or none: no day)
+ * @returns {string|null} The day
+ */
+export const dayPlus = (date, days) => {
+  if (!date) return null;
+  const n = Number(days);
+  if (!Number.isFinite(n) || !n) return null;
+  let day = typeof date === "string" && /^\d{4}-\d{2}-\d{2}$/.test(date) ? date : null;
+  if (!day) {
+    const at = date instanceof Date ? date : new Date(date);
+    if (Number.isNaN(at.getTime())) return null;
+    day = dayIn(at);
+  }
+  const at = Date.parse(`${day}T00:00:00Z`);
+  return Number.isFinite(at) ? new Date(at + n * 864e5).toISOString().slice(0, 10) : null;
+};
+
+/**
  * Get today's date in YYYY-MM-DD format
  * @returns {string} Today's date
  */

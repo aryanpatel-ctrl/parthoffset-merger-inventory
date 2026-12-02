@@ -4,10 +4,11 @@ import { DocumentService } from '../../core/documents/documents.service';
 import { DomainError } from '../../core/domain-error';
 import { OutboxService } from '../../core/events/outbox.service';
 import { Ctx, DbService } from '../../db/db.service';
-import { artworkDecisions, artworks, artworkTokens, artworkVersions, tenants } from '../../db/schema';
+import { artworkDecisions, artworks, artworkTokens, artworkVersions, processOptions, tenants } from '../../db/schema';
 import { SobService } from '../sales/sob.service';
 import { AW, AW_DECISION } from './artwork.service';
-import { checkFeedback, checkOpen, Decision, decisionOf, TokenKind, whyNotDecide } from './domain/artwork-rules';
+import { checkFeedback, checkOpen, Decision, decisionOf, nvzWords, TokenKind, whyNotDecide } from './domain/artwork-rules';
+import { optionNamesById } from '../masters/process-option-views';
 import { hashOf, isSecret, newSecret, sameDevice } from './domain/tokens';
 import { fingerprintApproved } from './artwork-fingerprint.service';
 
@@ -128,10 +129,14 @@ export class ArtworkApprovalService {
     const { order, sizeInMm } = await this.sobs.get(ctx, aw.sobId);
     const why = whyNotDecide(link) ?? (doc.status === 'approval_pending' ? null : `This ArtWork is ${doc.status.replace(/_/g, ' ')}`);
     const mine = decisions.find((d) => d.versionId === entry.id);
+    // The Foil type master's names (the page words the SOB's foils by them): the page has no sign-in to read the master
+    const foils = await ctx.tx.select({ name: processOptions.name }).from(processOptions).where(and(eq(processOptions.kind, 'foil_type'), eq(processOptions.status, 1)));
+    const nvzNames = await optionNamesById(ctx, aw.nvzIds);
     return {
+      foilTypes: foils.map((f) => f.name),
       artworkId: token.artworkId, number: doc.label, status: doc.status, artworkNumber: order.artworkNumber, clientArtworkNumber: aw.clientArtworkNumber, clientName: order.clientName, productName: order.productName,
       quantity: order.quantity, gsm: order.gsm, sizeInMm, batches: order.batches.map((b) => ({ name: b.name, quantity: b.quantity, mfgDate: b.mfgDate, expDate: b.expDate })),
-      nvz: aw.nvz, otherNvz: aw.otherNvz,
+      nvz: nvzWords(aw, (a) => nvzNames.get(a) ?? a), otherNvz: aw.otherNvz,
       link: { kind: token.kind, email: token.email, version: entry.versionNumber, entryNo: entry.entryNo, viewer: token.kind === 'viewer', latest: link.latest, canDecide: why === null, whyNot: why, expiresAt: token.expiresAt },
       design: { version: entry.versionNumber, driveLinks: entry.driveLinks, pages: entry.pages, imageUrl: entry.imageUrl, attachmentRequired: entry.attachmentRequired, sentAt: entry.createdAt },
       decision: mine ? { decision: mine.decision, clientName: mine.clientName, notes: mine.notes, annotations: mine.annotations, attachmentUrl: mine.attachmentUrl, decidedAt: mine.decidedAt } : null,

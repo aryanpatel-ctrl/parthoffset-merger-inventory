@@ -7,8 +7,6 @@ import DesignationUpdateForm from "./DesignationUpdateForm";
 import ActivateRowButton from "../../../../Admin/components/ActivateRowButton";
 import { designationService } from "../../../../api/services";
 
-const serverUrl = import.meta.env.VITE_SERVER_URL;
-
 export default function Designation() {
   const { permission } = useUser();
 
@@ -37,10 +35,10 @@ export default function Designation() {
           { name: "Status", value: "status" },
           { name: "Created At", value: "createdAt" },
         ]}
-        url={`${serverUrl}/designation/`}
+        url="/designation/"
         updateurl={"/designation/update"}
         createurl={"/designation/create"}
-        deleteurl={`${serverUrl}/designation`}
+        deleteurl="/designation"
         deleteMessage={
           "This designation will be deactivated and can no longer be chosen for a user. Do you want to proceed?"
         }

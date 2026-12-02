@@ -5,7 +5,6 @@ import ListingLayout from "../../../../Admin/layouts/ListingLayout";
 import PageHeader from "../../../../Admin/components/PageHeader";
 import { Helmet } from "react-helmet";
 import PermissionUpdateForm from "./PermissionUpdateForm";
-const serverUrl = import.meta.env.VITE_SERVER_URL;
 
 export default function Permission() {
   const { permission, isSuperAdmin } = useUser();
@@ -51,10 +50,10 @@ export default function Permission() {
           { name: "Permission Value", value: "permissionValue" },
           { name: "Status", value: "status" },
         ]}
-        url={`${serverUrl}/permission/`}
+        url="/permission/"
         updateurl={"/permission/update"}
         createurl={"/permission/create"}
-        deleteurl={`${serverUrl}/permission`}
+        deleteurl="/permission"
         deleteMessage={
           "Deleting this permission will cause errors in the backend. Do you want to proceed ? "
         }

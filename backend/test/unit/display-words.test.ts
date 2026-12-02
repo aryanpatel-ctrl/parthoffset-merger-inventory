@@ -63,10 +63,13 @@ describe('each set\'s words', () => {
     expect([displayWord('message', 'skipped'), displayWord('messageChannel', 'whatsapp'), displayWord('messageDelivery', 'read')]).toEqual(['Not Sent', 'WhatsApp', 'Read']);
   });
 
-  test('names: item types and adjustment types as the current app\'s screens name them (reasons: the Reasons master\'s labels)', () => {
+  test('names: item types and Stock Reconciliation kinds as the screens name them (reasons: the Reasons master\'s labels)', () => {
     expect(['paper', 'ink', 'films', 'packing', 'other'].map((v) => displayWord('itemType', v))).toEqual(['Paper', 'Ink & chemicals', 'Films & plates', 'Packing', 'Other']);
-    expect(['increase', 'decrease', 'write_off', 'correction', 'opening', 'audit'].map((v) => displayWord('adjustmentType', v)))
-      .toEqual(['Increase (add stock)', 'Decrease (remove stock)', 'Write off (damage / loss)', 'Correction', 'Opening balance', 'Physical count']);
+    // ERPNext's Stock Reconciliation (0232): its purposes, and the one a stock count makes; increases and decreases are
+    // Stock Entries now, no longer kinds of it
+    expect(['correction', 'opening', 'audit'].map((v) => displayWord('adjustmentType', v)))
+      .toEqual(['Stock Reconciliation', 'Opening Stock', 'Stock Reconciliation (stock count)']);
+    expect(Object.keys(DISPLAY_WORDS.adjustmentType).sort()).toEqual(['audit', 'correction', 'opening']);
   });
 
   test('every word is written once per value and none is empty', () => {

@@ -14,7 +14,6 @@ import isEqual from "lodash/isEqual";
 import CustomFormLabel from "../../../../shared/components/forms/CustomFormLabel";
 import CustomInput from "../../../../shared/components/forms/CustomInput";
 import CustomFormHelperText from "../../../../shared/components/forms/CustomFormHelperText";
-import StatusSelect from "../../../../Admin/components/StatusSelect";
 import ButtonsLayout from "../../../../Admin/layouts/ButtonsLayout";
 import CustomButton from "../../../../shared/components/forms/CustomButton";
 import CreatedInfoFields from "../../../../shared/components/forms/CreatedInfoFields";
@@ -171,12 +170,6 @@ export default function RoleUpdateForm({ id: propId, isReadOnly = false, onClose
             </FormControl>
 
             <Box>
-              <StatusSelect
-                formData={role}
-                setFormData={setRole}
-                errors={mergedErrors}
-                isReadOnly={isReadOnly}
-              />
             </Box>
             {id && (
               <CreatedInfoFields

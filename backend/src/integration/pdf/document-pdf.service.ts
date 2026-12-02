@@ -7,7 +7,7 @@ import { calculateDocument } from '../../core/money/gst-engine';
 import { Ctx } from '../../db/db.service';
 import { documents, items, mrLines, plants, quotes, reviewAwards, suppliers } from '../../db/schema';
 import { DebitNoteService } from '../../modules/receiving/debit-note.service';
-import { PAYMENT_TERMS } from '../../modules/purchasing/domain/payment-terms';
+import { paymentTermsLabelOf, transportModeLabelOf } from '../../modules/purchasing/terms-views';
 import { grnRejectReasons } from '../../modules/receiving/grn-reject-views';
 import { PoService } from '../../modules/purchasing/po.service';
 import { PurchaseReturnService } from '../../modules/receiving/purchase-return.service';
@@ -17,7 +17,6 @@ import { debitNotePdf, Party, poPdf, rfqPdf } from './document-pdfs';
 
 export interface PdfFile { fileName: string; content: Buffer }
 
-const termsLabel = (value: string | null) => PAYMENT_TERMS.find((t) => t.value === value)?.label ?? value;
 const s = (v: unknown): string | null => (typeof v === 'string' && v ? v : null);
 /** A party from the copy a document froze (supplierSnapshot) */
 const partyOf = (copy: Record<string, unknown>): Party => ({
@@ -124,8 +123,9 @@ export class DocumentPdfService {
       company: profile.letterhead, logo: await this.profiles.logo(ctx, profile.logoFileId), timeZone: profile.timeZone,
       number, draft, date: version?.sentAt ?? po.sentAt ?? doc.createdAt, supplier,
       deliveryDate: version ? (head?.deliveryDate as string | null) ?? null : po.deliveryDate,
-      paymentTermsLabel: termsLabel(version ? (head?.paymentTerms as string | null) ?? po.paymentTerms : po.paymentTerms),
-      modeOfTransport: version ? (head?.modeOfTransport as string | null) ?? null : po.modeOfTransport,
+      paymentTermsLabel: await paymentTermsLabelOf(ctx, version ? (head?.paymentTerms as string | null) ?? po.paymentTerms : po.paymentTerms),
+      // In Master › Reasons' words (Transport modes), as the payment terms are
+      modeOfTransportLabel: await transportModeLabelOf(ctx, version ? (head?.modeOfTransport as string | null) ?? null : po.modeOfTransport),
       requisitions: [...new Set(mrRows.map((m) => numbers.get(m.mrId)).filter(Boolean) as string[])], rfqNumber: po.rfqId ? numbers.get(po.rfqId) ?? null : null,
       // Awarded on a review, or bought from an earlier quote (its number as the PO keeps it)
       quoteNumbers: po.sourceRef && po.source === 'old_quote' ? [po.sourceRef] : quoteDocs.map((q) => numbers.get(q.docId)).filter(Boolean) as string[],
@@ -160,7 +160,7 @@ export class DocumentPdfService {
     const content = await rfqPdf({
       company: profile.letterhead, logo: await this.profiles.logo(ctx, profile.logoFileId), timeZone: profile.timeZone,
       number: rfq.number, draft: rfq.status === 'draft', date: rfq.sentAt ?? doc.createdAt, supplier, quoteDeadline: rfq.quoteDeadline,
-      paymentTermsLabel: termsLabel(rfq.paymentTerms), deliveryTerms: rfq.deliveryTerms, validityDays: rfq.validityDays, remarks: rfq.remarks,
+      paymentTermsLabel: await paymentTermsLabelOf(ctx, rfq.paymentTerms), deliveryTerms: rfq.deliveryTerms, validityDays: rfq.validityDays, remarks: rfq.remarks,
       // An item several MRs ask, once (owner 2026-11-26), as the supplier's page shows it
       lines: rfqGroups(rfq.lines).map(({ first: l, askedQuantity, quantity }) => ({ itemName: l.itemName, specification: l.specification || null, quantity: askedQuantity, uom: l.askedUom, inStock: inStockOf(l.askedUom, l.uom, quantity) })),
     });

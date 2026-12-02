@@ -13,6 +13,7 @@ import { SettingsService } from '../src/core/settings/settings.service';
 import { DbService } from '../src/db/db.service';
 import * as schema from '../src/db/schema';
 import { AuthService } from '../src/modules/auth/auth.service';
+import { addTemplate } from './fixtures/payment-terms';
 import { RolesService } from '../src/modules/users/roles.service';
 import { UsersService } from '../src/modules/users/users.service';
 import { startApp } from './helpers';
@@ -81,6 +82,13 @@ describe('the list', () => {
     expect(await rowOf(BATCH)).toMatchObject({ control: 'yesNo', value: false, default: false });
     expect(await rowOf('masters.time_zone')).toMatchObject({ control: 'text', value: 'Asia/Kolkata' });
     expect(await rowOf('mail.reply_to')).toMatchObject({ control: 'text', nullable: true, value: null });
+    // A setting naming a master's row: chosen from that master (Master › Price List, the lists of its kind)
+    expect(await rowOf('selling.price_list')).toMatchObject({ control: 'choice', value: 'Standard Selling', choices: [{ value: 'Standard Selling', label: 'Standard Selling (INR)' }] });
+    expect(await rowOf('buying.price_list')).toMatchObject({ control: 'choice', value: 'Standard Buying', choices: [{ value: 'Standard Buying', label: 'Standard Buying (INR)' }] });
+    // Fixed choices, several at once: the schema's, in words
+    const variant = await rowOf('masters.item_variant_fields');
+    expect([variant.control, variant.choices.find((c: { value: string }) => c.value === 'stockUom')?.label, variant.value.length]).toEqual(['multiPick', 'Stock unit', variant.choices.length]);
+    expect(await rowOf('dispatch.challan_number_typed')).toMatchObject({ control: 'yesNo', value: true });
     const res = await admin().get();
     for (const r of res.body.data.settings as { control: string; choices?: { value: string; label: string }[] }[]) {
       if (r.control === 'choice') for (const c of r.choices ?? []) expect(c.label).not.toBe(c.value);
@@ -178,6 +186,22 @@ describe('saving', () => {
     expect(res.body.message).toContain('another company');
   });
 
+  test('payment terms from Master › Payment Terms, transport from Master › Reasons (BUYING-07): the factory\'s own offered in its words, an unknown code refused', async () => {
+    await inTenant((ctx) => addTemplate(app, ctx, 'net_120', 'Net 120 days', 120));
+    const terms = await rowOf('purchasing.default_payment_terms', company());
+    expect(terms).toMatchObject({ control: 'choice', value: 'net_30', nullable: false });
+    expect(terms.choices).toEqual(expect.arrayContaining([{ value: 'net_30', label: 'Net 30 days' }, { value: 'net_120', label: 'Net 120 days' }]));
+    expect((await admin().put('purchasing.default_payment_terms', { value: 'net_120', ...company() })).body.data).toMatchObject({ value: 'net_120', from: 'company' });
+    const unknown = await admin().put('purchasing.default_payment_terms', { value: 'net_999', ...company() });
+    expect(unknown.status).toBe(422);
+    expect(unknown.body.message).toContain('not an active choice');
+    const transport = await rowOf('purchasing.default_mode_of_transport', company());
+    expect(transport).toMatchObject({ control: 'choice', value: 'road', nullable: true });
+    expect(transport.choices[0]).toEqual({ value: '', label: 'None: the buyer fills it in' });
+    expect(transport.choices).toEqual(expect.arrayContaining([{ value: 'courier', label: 'Courier' }]));
+    expect((await admin().put('purchasing.default_mode_of_transport', { value: null, ...company() })).body.data.value).toBeNull();
+  });
+
   test('a nullable text is checked and cleared', async () => {
     expect((await admin().put('mail.reply_to', { value: 'not an email', ...company() })).status).toBe(400);
     expect((await admin().put('mail.reply_to', { value: 'patelaryan2707+buyer@gmail.com', ...company() })).body.data.value).toBe('patelaryan2707+buyer@gmail.com');
@@ -237,13 +261,15 @@ describe('number series (owner 2026-11-17: SAP number ranges, ERPNext Naming Ser
     expect(rows.find((r) => r.docType === 'SOB')).toMatchObject({ resets: 'never' });
     expect(rows.find((r) => r.docType === 'PO')).toMatchObject({ numberedWhen: 'when it is sent' });
     expect(rows.some((r) => r.docType === 'MATDOC')).toBe(false);
-    expect(rows.find((r) => r.docType === 'PJC')).toMatchObject({ label: 'Product Job Card (gang job)' });
+    expect(rows.some((r) => r.docType === 'PJC' || r.docType === 'GJ')).toBe(false);
     expect((await api.preview('JC', 'JC/{FY}/{###}')).body.data.next).toBe(`JC/${fy()}/001`);
     // Refused, in words
     expect((await api.put('JC', { pattern: 'JC-{YYYY}' })).body.message).toBe('A number pattern needs exactly one running number ({#} or {####}): "JC-{YYYY}"');
     expect((await api.put('JC', { pattern: 'JC {#}' })).body.message).toBe('A number pattern has no spaces');
     expect((await api.put('JC', { pattern: 'JC-{FY}-{YYYY}-{#}' })).body.message).toBe('Use either the financial year {FY} or the calendar year in "JC-{FY}-{YYYY}-{#}", not both');
-    expect((await api.put('JC', { pattern: 'JC-{MM}-{#}' })).body.message).toBe('Unknown part {MM} in the number pattern "JC-{MM}-{#}" (use {YYYY}, {YY}, {FY}, {#})');
+    expect((await api.put('JC', { pattern: 'JC-{MM}-{#}' })).body.message).toBe('Unknown part {MM} in the number pattern "JC-{MM}-{#}" (use {YYYY}, {YY}, {FY}, {YY-YY}, {#})');
+    // The short financial year (a GST delivery challan's 26-27/D/00204) is the financial year too
+    expect((await api.put('JC', { pattern: 'JC-{YY-YY}-{YYYY}-{#}' })).body.message).toBe('Use either the financial year {FY} or the calendar year in "JC-{YY-YY}-{YYYY}-{#}", not both');
     // Saved for every company, by the financial year; recorded
     const saved = await api.put('JC', { pattern: 'JC/{FY}/{####}', reason: 'numbers by financial year' });
     expect(saved.status).toBe(200);
