@@ -41,6 +41,10 @@ const columnColor = (ops) => {
   return "gray";
 };
 
+const shortOpc = (n) => String(n ?? "").replace(/^OPC-\d{4}-\d{2}-/, "OPC-");
+const initials = (name) => String(name ?? "").split(/\s+/).filter(Boolean).slice(0, 2).map((w) => w[0]).join("").toUpperCase();
+
+/** A card as the Plant Floor's (owner 2026-12-02: one clean look): white, its state a thin bar on its left */
 function OpCard({ op, title, sub, onOpen }) {
   const s = STATES[op.state] ?? { label: op.state, color: "gray" };
   const tone = s.color;
@@ -51,46 +55,51 @@ function OpCard({ op, title, sub, onOpen }) {
   const warn = ["waiting", "on_hold", "qc_rejected"].includes(op.state);
   return (
     <Box
-      as="button" type="button" w="100%" textAlign="left" onClick={() => onOpen(op)}
-      bg={`${tone}.50`} border="1px solid" borderColor={`${tone}.200`} borderLeft="4px solid" borderLeftColor={`${tone}.400`}
-      borderRadius="md" p={2.5} boxShadow="xs" transition="box-shadow .15s, transform .15s"
-      _hover={{ boxShadow: "md", transform: "translateY(-1px)" }} _focusVisible={{ outline: "2px solid", outlineColor: `${tone}.400` }}
+      role="button" tabIndex={0} w="100%" textAlign="left" onClick={() => onOpen(op)} onKeyDown={(e) => { if (e.key === "Enter") onOpen(op); }}
+      position="relative" bg="white" border="1px solid" borderColor="gray.200" borderRadius="lg" pl={3.5} pr={3} pt={2.5} pb={2}
+      boxShadow="0 1px 2px rgba(15, 23, 42, 0.06)" overflow="hidden" cursor="pointer"
+      transition="box-shadow .15s ease, transform .15s ease, border-color .15s ease"
+      _hover={{ boxShadow: "0 6px 16px rgba(15, 23, 42, 0.10)", transform: "translateY(-1px)", borderColor: "gray.300" }}
+      _focusVisible={{ outline: "2px solid", outlineColor: "blue.400", outlineOffset: "1px" }}
       data-testid={`board-card-${op.number}`} data-state={op.state}
     >
-      <Text fontSize="xs" fontWeight="600" color="fg.heading" lineHeight="short" noOfLines={2} title={title} wordBreak="normal" overflowWrap="anywhere">{title}</Text>
-      {sub && <Text fontSize="10px" color="fg.subtle" lineHeight="short" noOfLines={1} title={sub}>{sub}</Text>}
-      <Flex mt={1.5} gap={1} wrap="wrap" align="center">
-        <Badge colorScheme={tone} variant="solid" fontSize="10px" textTransform="none" display="inline-flex" alignItems="center" gap={1}>
-          {running && (
-            <Box as="span" position="relative" w="6px" h="6px">
-              <Box as="span" position="absolute" inset={0} borderRadius="full" bg="white" />
-              <Box as="span" position="absolute" inset={0} borderRadius="full" bg="white" animation={`${pulse} 1.4s ease-out infinite`} />
-            </Box>
-          )}
-          {s.label}
-        </Badge>
-        {op.outside && <Badge colorScheme="purple" variant="outline" fontSize="10px" textTransform="none">Outside</Badge>}
-        {op.checkRequired && !["qc", "qc_rejected", "done"].includes(op.state) && <Badge variant="outline" fontSize="10px" textTransform="none">QC after</Badge>}
-        <Text ml="auto" fontSize="10px" color="fg.subtle" whiteSpace="nowrap" title={op.number}>{op.number.replace(/^OPC-\d{4}-\d{2}-/, "OPC-")}</Text>
+      <Box position="absolute" left={0} top={0} bottom={0} w="3px" bg={`${tone}.400`} />
+      <Text fontSize="13px" fontWeight="600" color="fg.heading" lineHeight="1.35" noOfLines={2} title={title}>{title}</Text>
+      {sub && <Text fontSize="11px" color="gray.500" noOfLines={1} title={sub}>{sub}</Text>}
+      <Flex mt={2} align="center" gap={2} wrap="wrap">
+        <Flex as="span" align="center" gap={1.5} px={2} py="2px" borderRadius="full" bg={`${tone}.50`}>
+          <Box as="span" position="relative" display="inline-block" w="6px" h="6px" flexShrink={0}>
+            <Box as="span" position="absolute" inset={0} borderRadius="full" bg={`${tone}.500`} />
+            {running && <Box as="span" position="absolute" inset={0} borderRadius="full" bg={`${tone}.500`} animation={`${pulse} 1.4s ease-out infinite`} />}
+          </Box>
+          <Text as="span" fontSize="11px" fontWeight="600" color={`${tone}.700`}>{s.label}</Text>
+        </Flex>
+        {op.outside && <Text as="span" fontSize="11px" color="purple.700" bg="purple.50" px={2} py="2px" borderRadius="full">Outside</Text>}
+        {op.checkRequired && !["qc", "qc_rejected", "done"].includes(op.state) && <Text as="span" fontSize="11px" color="gray.600" bg="gray.100" px={2} py="2px" borderRadius="full">QC after</Text>}
+        <Text ml="auto" fontSize="10px" color="gray.500" whiteSpace="nowrap" title={op.number}>{shortOpc(op.number)}</Text>
       </Flex>
-      <Box mt={1.5} fontSize="11px" color="fg.muted" lineHeight="short">
-        <Text noOfLines={1} title={op.outside ? "At a job worker" : op.machineName || ""}>{op.outside ? "At a job worker" : op.machineName || "No machine chosen"}</Text>
-        <Text noOfLines={1}>{op.operatorName ? `Operator ${op.operatorName}` : "No operator set"}</Text>
-      </Box>
-      <Box mt={1.5}>
-        <Text fontSize="11px" mb="3px" color="fg.subtle" noOfLines={1} title={`Gave ${formatNumber(gave)} of ${formatNumber(planned)} ${op.unitOut ?? ""}`}>
-          {"Gave "}<Text as="span" color="fg.heading" fontWeight="600">{`${formatNumber(gave)} / ${formatNumber(planned)}`}</Text>{` ${op.unitOut ?? ""}`}
-        </Text>
-        <Box h="4px" bg="white" borderRadius="full" overflow="hidden">
-          <Box h="100%" w={`${pct}%`} bg={`${tone}.400`} borderRadius="full" />
-        </Box>
+      <Box mt={2.5}>
+        <Flex justify="space-between" align="baseline" mb="4px" gap={1}>
+          <Text fontSize="10px" color="gray.500" textTransform="uppercase" letterSpacing="0.04em">Gave</Text>
+          <Text fontSize="11px" color="gray.600" whiteSpace="nowrap" noOfLines={1} sx={{ fontVariantNumeric: "tabular-nums" }}>
+            <Text as="span" fontWeight="700" color="fg.heading">{formatNumber(gave)}</Text>{` / ${formatNumber(planned)} ${String(op.unitOut ?? "").toLowerCase()}`}
+          </Text>
+        </Flex>
+        <Box h="4px" bg="gray.100" borderRadius="full" overflow="hidden"><Box h="100%" w={`${pct}%`} bg={`${tone}.400`} borderRadius="full" transition="width .3s ease" /></Box>
       </Box>
       {op.reason && (
-        <Text mt={1.5} fontSize="11px" lineHeight="short" color={warn ? "orange.700" : "fg.muted"} noOfLines={4} title={op.reason}>{op.reason}</Text>
+        <Text mt={2} fontSize="11px" lineHeight="1.4" color={warn ? "orange.700" : "gray.600"} noOfLines={3} title={op.reason}>{op.reason}</Text>
       )}
-      {op.plannedStart && op.state !== "done" && (
-        <Text mt={1} fontSize="10px" color="fg.subtle">{`Planned ${formatDate(op.plannedStart)}${String(op.plannedStart).length > 10 ? ` ${String(op.plannedStart).slice(11, 16)}` : ""}`}</Text>
-      )}
+      <Flex mt={2.5} pt={2} borderTop="1px solid" borderColor="gray.100" justify="space-between" align="center" gap={2} fontSize="11px" color="gray.500">
+        <Text noOfLines={1} title={op.outside ? "At a job worker" : op.machineName || ""}>{op.outside ? "At a job worker" : op.machineName || "No machine chosen"}</Text>
+        <Flex align="center" gap={2} flexShrink={0}>
+          {op.plannedStart && op.state !== "done" && <Text whiteSpace="nowrap">{formatDate(op.plannedStart).replace(/ \d{4}$/, "")}</Text>}
+          <Flex align="center" justify="center" boxSize="20px" borderRadius="full" fontSize="9px" fontWeight="700" title={op.operatorName ? `Operator: ${op.operatorName}` : "No operator yet"}
+            bg={op.operatorName ? "blue.100" : "gray.100"} color={op.operatorName ? "blue.700" : "gray.400"}>
+            {op.operatorName ? initials(op.operatorName) : "–"}
+          </Flex>
+        </Flex>
+      </Flex>
     </Box>
   );
 }
@@ -131,15 +140,18 @@ export default function ShopFloorBoard({ lane, products, onOpen }) {
           const done = c.ops.filter((o) => o.state === "done").length;
           const color = columnColor(c.ops);
           return (
-            <Box key={c.name} flex="1 1 0" minW="10rem" maxW="16rem" bg="bg.subtle" border="1px solid" borderColor="border.default" borderRadius="lg" overflow="hidden" data-testid={`board-col-${c.name}`}>
-              <Box px={2.5} py={2} borderTop="3px solid" borderTopColor={`${color}.400`} bg="white" borderBottom="1px solid" borderBottomColor="border.default">
+            <Box key={c.name} flex="1 1 0" minW="10.5rem" maxW="17rem" bg="#F1F3F6" borderRadius="xl" overflow="hidden" data-testid={`board-col-${c.name}`}>
+              <Box px={3} pt={2.5} pb={1.5}>
                 <Flex align="center" justify="space-between" gap={2}>
-                  <Text fontSize="sm" fontWeight="700" color="fg.heading" noOfLines={1} title={c.name}>
-                    <Text as="span" color="fg.subtle" fontWeight="600">{`${i + 1} · `}</Text>{c.name}
-                  </Text>
+                  <Flex align="center" gap={2} minW={0}>
+                    <Box w="8px" h="8px" borderRadius="full" bg={`${color}.${color === "gray" ? 400 : 500}`} flexShrink={0} />
+                    <Text fontSize="sm" fontWeight="700" color="fg.heading" noOfLines={1} title={c.name}>
+                      <Text as="span" color="gray.500" fontWeight="600">{`${i + 1} · `}</Text>{c.name}
+                    </Text>
+                  </Flex>
                   {i < columns.length - 1 && <Text color="fg.subtle" fontSize="sm" aria-hidden>→</Text>}
                 </Flex>
-                <Text fontSize="11px" color={done === c.ops.length ? "green.600" : "fg.subtle"} fontWeight={done === c.ops.length ? "600" : "normal"}>
+                <Text pl="16px" fontSize="11px" color={done === c.ops.length ? "green.600" : "gray.500"} fontWeight={done === c.ops.length ? "600" : "normal"}>
                   {`${done} of ${c.ops.length} done`}
                 </Text>
               </Box>
