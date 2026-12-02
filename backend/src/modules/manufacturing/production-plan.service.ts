@@ -254,6 +254,13 @@ export class ProductionPlanService {
   async save(ctx: Ctx, cardId: string, input: { steps?: PlanStepInput[]; job?: PlanJobInput; reason?: string }) {
     const locked = await this.cards.locked(ctx, cardId);
     if (locked.status !== 'open') throw new DomainError(`${locked.number} is ${words(locked.status)}: its plan is locked once it goes to production (its Operation Cards keep it)`, 409);
+    // The steps the page showed (the plan before this Save's figures): only those can be left out by the planner. A
+    // step the new figures bring in (Cutting once Paper Cut is 2 or more) was never on the page: it is kept, not refused
+    const shown = await (async () => {
+      const was = await this.cards.get(ctx, cardId);
+      const { steps } = await this.starting(ctx, was);
+      return new Set(((await this.plans.of(ctx, was, steps)).operations as PlannedOperation[]).map((o) => o.planStepId));
+    })();
     // The Job Card's own figures with the plan, one Save (owner 2026-11-23): its paper, cut, extra sheets, job size, notes
     const jobGiven = !!input.job && Object.keys(input.job).length > 0;
     const { pressId: chosenPress, plannedStartDate, ...figures } = input.job ?? {};
@@ -269,7 +276,7 @@ export class ProductionPlanService {
     const kinds = await this.opTypes.catalogue(ctx);
     const { steps: before, own } = await this.starting(ctx, card);
     const beforePlan = await this.plans.of(ctx, card, before);
-    const runningBefore = before.filter((s) => (beforePlan.operations as PlannedOperation[]).some((o) => o.planStepId === s.id));
+    const runningBefore = before.filter((s) => shown.has(s.id) && (beforePlan.operations as PlannedOperation[]).some((o) => o.planStepId === s.id));
     const places = await this.placesOf(ctx, card.plantId);
     const people = await this.peopleOf(ctx, card.plantId);
     const held = await this.heldTools(ctx, card);

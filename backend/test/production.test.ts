@@ -5005,6 +5005,24 @@ describe('Submit to Production (manufacturing F2: ERPNext\'s Work Order submit, 
     expect((await inT((ctx) => planning.view(ctx, card.id))).job.notes).toBe('Guillotine first, then print');
   });
 
+  test('Production Planning: a new Paper Cut that brings in Cutting saves with the steps the page showed; a shown step left out is still refused (owner 2026-12-02, JOB-021126)', async () => {
+    const planning = app.get(ProductionPlanService);
+    const o = await order();
+    const sheet = await plan([{ artworkId: o.aw, ups: 4, productionQty: o.order.quantity }], { paperCut: 1 });
+    await setStatus(o.aw, 'approved');
+    await inT((ctx) => sheets().complete(ctx, sheet.id, NO_PDF));
+    const card = await inT((ctx) => cards().generate(ctx, { jobSheetId: sheet.id }));
+    // A paper sheet that gives one printing sheet: nothing to cut, Cutting is not on the page
+    const shown = await inT((ctx) => planning.view(ctx, card.id));
+    expect(shown.steps.map((s) => s.operation)).not.toContain('sheeting');
+    // Paper Cut 2 and Save with the page's steps: saved, Cutting now first (it was refused as "removed")
+    const saved = await inT((ctx) => planning.save(ctx, card.id, { job: { paperCut: 2 }, steps: shown.steps.map((s) => ({ id: s.id })) }));
+    expect([saved.job.paperCut, saved.steps[0].operation]).toEqual([2, 'sheeting']);
+    // A step the page showed and the planner left out is still refused
+    expect(await refusal(inT((ctx) => planning.save(ctx, card.id, { steps: saved.steps.filter((s) => s.operation !== 'printing').map((s) => ({ id: s.id })) }))))
+      .toMatch(/^Printing can't be removed: the routing requires it or the SOB asks it/);
+  });
+
   test('Production Planning says when the steps give fewer pieces than the order, and about how many extra sheets would give them all (owner 2026-11-26: the Work Order said it only once the MR had fixed the paper)', async () => {
     const planning = app.get(ProductionPlanService);
     await owner.query(`update machines set make_ready_waste_sheets = 60, running_waste_pct = 2 where id = $1`, [t.machine]);
