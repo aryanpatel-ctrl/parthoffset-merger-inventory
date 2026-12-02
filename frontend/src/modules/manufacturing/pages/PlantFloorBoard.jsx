@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { keyframes } from "@emotion/react";
-import { Badge, Box, Button, Flex, Text, Tooltip } from "@chakra-ui/react";
+import { Box, Flex, Text, Tooltip } from "@chakra-ui/react";
+import { FiAlertCircle, FiCalendar, FiClock, FiInfo, FiMapPin, FiUser } from "react-icons/fi";
 import { formatDate, formatNumber } from "../../../shared/doc/format.js";
 import { PriorityBadge } from "../components/PriorityParts";
 
@@ -38,15 +39,18 @@ const span = (minutes) => (minutes == null ? "" : minutes >= 60 ? `${Math.floor(
 const when = (at) => (at ? new Date(at).toLocaleString("en-IN", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit", hour12: false }) : "");
 const shortOpc = (n) => String(n ?? "").replace(/^OPC-\d{4}-\d{2}-/, "OPC-");
 
-function Dot({ color, live }) {
+function Dot({ color, live, size = "8px" }) {
   return (
-    <Box as="span" position="relative" display="inline-block" w="7px" h="7px" flexShrink={0}>
+    <Box as="span" position="relative" display="inline-block" w={size} h={size} flexShrink={0}>
       <Box as="span" position="absolute" inset={0} borderRadius="full" bg={color} />
       {live && <Box as="span" position="absolute" inset={0} borderRadius="full" bg={color} animation={`${pulse} 1.4s ease-out infinite`} />}
     </Box>
   );
 }
 
+const initials = (name) => String(name ?? "").split(/\s+/).filter(Boolean).slice(0, 2).map((w) => w[0]).join("").toUpperCase();
+
+/** A card: white, its state a thin bar on its left; the job, product and customer; its state and step; what it gave; why it waits; due, operator and time */
 function Card({ card, onOpen, drag }) {
   const s = CARD_STATES[card.state] ?? CARD_STATES.waiting;
   const canDrag = !!drag && card.state !== "running";
@@ -55,68 +59,98 @@ function Card({ card, onOpen, drag }) {
   const gave = Number(card.given) || 0;
   const pct = planned > 0 ? Math.min(100, Math.round((gave / planned) * 100)) : 0;
   const warn = ["waiting", "on_hold", "qc_rejected"].includes(card.state);
+  const time = card.runningMinutes != null ? `Running ${span(card.runningMinutes)}` : card.from ? when(card.from) : "Not booked";
   return (
     <Box
       role="button" tabIndex={0} w="100%" textAlign="left" onClick={() => onOpen(card)} onKeyDown={(e) => { if (e.key === "Enter") onOpen(card); }}
-      bg={`${tone}.50`} border="1px solid" borderColor={card.priority === "urgent" ? "red.300" : `${tone}.200`} borderLeft="4px solid" borderLeftColor={`${tone}.400`}
-      borderRadius="md" p={2.5} boxShadow="xs" transition="box-shadow .15s, transform .15s, opacity .15s"
-      _hover={{ boxShadow: "md", transform: "translateY(-1px)" }} _focusVisible={{ outline: "2px solid", outlineColor: `${tone}.400` }}
-      cursor={canDrag ? "grab" : "pointer"} opacity={drag?.draggingId === card.opcId ? 0.4 : 1}
+      position="relative" bg="white" border="1px solid" borderColor={card.priority === "urgent" ? "red.200" : "gray.200"} borderRadius="lg"
+      pl={3.5} pr={3} pt={2.5} pb={2} boxShadow="0 1px 2px rgba(15, 23, 42, 0.06)" overflow="hidden"
+      transition="box-shadow .15s ease, transform .15s ease, border-color .15s ease, opacity .15s ease"
+      _hover={{ boxShadow: "0 6px 16px rgba(15, 23, 42, 0.10)", transform: "translateY(-1px)", borderColor: "gray.300" }}
+      _focusVisible={{ outline: "2px solid", outlineColor: "blue.400", outlineOffset: "1px" }}
+      cursor={canDrag ? "grab" : "pointer"} opacity={drag?.draggingId === card.opcId ? 0.35 : 1}
       draggable={canDrag} onDragStart={canDrag ? (e) => drag.start(e, card) : undefined} onDragEnd={canDrag ? drag.end : undefined}
       data-testid={`floor-card-${card.number}`} data-state={card.state} data-priority={card.priority ?? "normal"}
     >
+      {/* Its state: a bar down its left side */}
+      <Box position="absolute" left={0} top={0} bottom={0} w="3px" bg={`${tone}.400`} />
       <Flex justify="space-between" align="center" gap={2}>
-        <Text fontSize="sm" fontWeight="700" color="fg.heading" noOfLines={1} title={card.jobNumber}>{card.jobNumber}</Text>
-        <Flex align="center" gap={1} flexShrink={0}>
+        <Flex align="center" gap={1.5} minW={0}>
+          <Text fontSize="13px" fontWeight="700" color="fg.heading" noOfLines={1} title={card.jobNumber} letterSpacing="-0.01em">{card.jobNumber}</Text>
           <PriorityBadge priority={card.priority ?? "normal"} />
-          <Text fontSize="10px" color="fg.subtle" whiteSpace="nowrap" title={card.number}>{shortOpc(card.number)}</Text>
         </Flex>
+        <Text fontSize="10px" color="gray.500" whiteSpace="nowrap" title={card.number} sx={{ fontVariantNumeric: "tabular-nums" }}>{shortOpc(card.number)}</Text>
       </Flex>
-      {card.customer && <Text fontSize="11px" color="fg.subtle" noOfLines={1} title={card.customer}>{card.customer}</Text>}
-      <Text mt={1} fontSize="xs" fontWeight="600" color="fg.default" lineHeight="short" noOfLines={2} title={card.product || ""}>
-        {card.product || "-"}
+      <Text mt={1} fontSize="13px" fontWeight="500" color="fg.default" lineHeight="1.35" noOfLines={2} title={card.product || ""}>{card.product || "-"}</Text>
+      <Text mt="1px" fontSize="11px" color="gray.500" noOfLines={1} title={[card.customer, card.sobNumber].filter(Boolean).join(" · ")}>
+        {[card.customer, !card.forSheet ? card.sobNumber : null].filter(Boolean).join(" · ") || " "}
       </Text>
-      {card.sobNumber && !card.forSheet && <Text fontSize="10px" color="fg.subtle">{card.sobNumber}</Text>}
-      <Flex mt={1.5} gap={1} wrap="wrap" align="center">
-        <Badge colorScheme={tone} variant="solid" fontSize="10px" textTransform="none" display="inline-flex" alignItems="center" gap={1}>
-          {card.state === "running" && <Dot color="white" live />}
-          {s.label}
-        </Badge>
-        <Badge variant="outline" colorScheme="gray" fontSize="10px" textTransform="none" title={card.forSheet ? "On the whole sheet" : "On this product's pieces"}>
+
+      <Flex mt={2} align="center" gap={2} wrap="wrap">
+        <Flex as="span" align="center" gap={1.5} px={2} py="2px" borderRadius="full" bg={`${tone}.50`}>
+          <Dot color={`${tone}.500`} live={card.state === "running"} size="6px" />
+          <Text as="span" fontSize="11px" fontWeight="600" color={`${tone}.700`}>{s.label}</Text>
+        </Flex>
+        <Text as="span" fontSize="11px" color="gray.600" bg="gray.100" px={2} py="2px" borderRadius="full" noOfLines={1} title={card.forSheet ? "On the whole sheet" : "On this product's pieces"}>
           {card.seq ? `${card.seq} · ${card.operation}` : card.operation}
-        </Badge>
+        </Text>
       </Flex>
+
       {planned > 0 && (
-        <Box mt={1.5}>
-          <Text fontSize="11px" mb="3px" color="fg.subtle" noOfLines={1}>
-            {"Gave "}<Text as="span" color="fg.heading" fontWeight="600">{`${formatNumber(gave)} / ${formatNumber(planned)}`}</Text>{` ${card.unitOut ?? ""}`}
-          </Text>
-          <Box h="4px" bg="white" borderRadius="full" overflow="hidden"><Box h="100%" w={`${pct}%`} bg={`${tone}.400`} borderRadius="full" /></Box>
+        <Box mt={2.5}>
+          <Flex justify="space-between" align="baseline" mb="4px" gap={1}>
+            <Text fontSize="10px" color="gray.500" textTransform="uppercase" letterSpacing="0.04em">Gave</Text>
+            <Text fontSize="11px" color="gray.600" whiteSpace="nowrap" noOfLines={1} sx={{ fontVariantNumeric: "tabular-nums" }}>
+              <Text as="span" fontWeight="700" color="fg.heading">{formatNumber(gave)}</Text>{` / ${formatNumber(planned)} ${String(card.unitOut ?? "").toLowerCase()}`}
+            </Text>
+          </Flex>
+          <Box h="4px" bg="gray.100" borderRadius="full" overflow="hidden"><Box h="100%" w={`${pct}%`} bg={`${tone}.400`} borderRadius="full" transition="width .3s ease" /></Box>
         </Box>
       )}
-      {card.reason && <Text mt={1.5} fontSize="11px" lineHeight="short" color={warn ? "orange.700" : "fg.muted"} noOfLines={3} title={card.reason}>{card.reason}</Text>}
-      {(card.due || card.movedNote) && (
-        <Flex mt={1.5} gap={1} wrap="wrap" align="center">
+
+      {card.reason && (
+        <Flex mt={2} gap={1.5} align="flex-start">
+          <Box as={warn ? FiAlertCircle : FiInfo} mt="2px" boxSize="12px" color={warn ? "orange.500" : "gray.400"} flexShrink={0} />
+          <Text fontSize="11px" lineHeight="1.4" color={warn ? "orange.700" : "gray.600"} noOfLines={2} title={card.reason}>{card.reason}</Text>
+        </Flex>
+      )}
+
+      <Flex mt={2.5} pt={2} borderTop="1px solid" borderColor="gray.100" justify="space-between" align="center" gap={2}>
+        <Flex align="center" gap={2} minW={0}>
           {card.due && (
-            <Badge variant={card.late ? "solid" : "subtle"} colorScheme={card.late ? "red" : "gray"} fontSize="10px" textTransform="none" title={card.late ? "Its Planned End Date is after this delivery date" : "Its orders' delivery date"}>
-              {`${card.late ? "Late · due" : "Due"} ${formatDate(card.due)}`}
-            </Badge>
+            <Tooltip label={card.late ? `Late: its Planned End Date is after this delivery date` : "Its orders' delivery date"} hasArrow>
+              <Flex align="center" gap={1} color={card.late ? "red.600" : "gray.500"} fontWeight={card.late ? "600" : "normal"}>
+                <Box as={FiCalendar} boxSize="11px" />
+                <Text fontSize="11px" whiteSpace="nowrap">{`${card.late ? "Late · " : ""}${formatDate(card.due).replace(/ \d{4}$/, "")}`}</Text>
+              </Flex>
+            </Tooltip>
           )}
           {card.movedNote && (
             <Tooltip label={`Placed by the planner${card.movedAt ? ` (${when(card.movedAt)})` : ""}: ${card.movedNote}`} hasArrow>
-              <Badge variant="outline" colorScheme="purple" fontSize="10px" textTransform="none">📌 Placed</Badge>
+              <Flex align="center" color="purple.500" aria-label="Placed by the planner"><Box as={FiMapPin} boxSize="11px" /></Flex>
             </Tooltip>
           )}
         </Flex>
-      )}
-      <Flex mt={1.5} justify="space-between" gap={2} fontSize="10px" color="fg.subtle">
-        <Text noOfLines={1}>{card.operator ? card.operator : "No operator"}</Text>
-        <Text whiteSpace="nowrap">{card.runningMinutes != null ? `running ${span(card.runningMinutes)}` : card.from ? `booked ${when(card.from)}` : "not booked"}</Text>
+        <Flex align="center" gap={2} flexShrink={0}>
+          <Tooltip label={card.runningMinutes != null ? `Running for ${span(card.runningMinutes)}` : card.from ? `Booked to start ${when(card.from)}` : "Not booked on the machine yet"} hasArrow>
+            <Flex align="center" gap={1} color={card.runningMinutes != null ? "orange.600" : "gray.500"}>
+              <Box as={FiClock} boxSize="11px" />
+              <Text fontSize="11px" whiteSpace="nowrap">{time}</Text>
+            </Flex>
+          </Tooltip>
+          <Tooltip label={card.operator ? `Operator: ${card.operator}` : "No operator yet"} hasArrow>
+            <Flex align="center" justify="center" boxSize="20px" borderRadius="full" fontSize="9px" fontWeight="700"
+              bg={card.operator ? "blue.100" : "gray.100"} color={card.operator ? "blue.700" : "gray.400"}>
+              {card.operator ? initials(card.operator) : <Box as={FiUser} boxSize="11px" />}
+            </Flex>
+          </Tooltip>
+        </Flex>
       </Flex>
     </Box>
   );
 }
 
+/** A machine's column: its name, status dot and count; what runs or why it is down; its cards in the queue's order */
 function MachineColumn({ m, onOpenCard, drag }) {
   const st = MACHINE_STATES[m.status] ?? MACHINE_STATES.Off;
   // The queue's own order, as the server keeps it (running, priority, the planner's place, started, delivery date)
@@ -131,43 +165,50 @@ function MachineColumn({ m, onOpenCard, drag }) {
     const r = e.currentTarget.getBoundingClientRect();
     drag.over(mid, e.clientY > r.top + r.height / 2 ? i + 1 : i);
   };
-  const line = (i) => (over && drag.target.index === i ? <Box h="3px" bg="blue.500" borderRadius="full" my="-1px" data-testid="floor-drop-line" /> : null);
+  const line = (i) => (over && drag.target.index === i ? <Box h="3px" bg="blue.500" borderRadius="full" my="-1px" boxShadow="0 0 0 3px rgba(66,153,225,0.25)" data-testid="floor-drop-line" /> : null);
   const ready = cards.filter((c) => c.state === "ready").length;
+  const live = m.status === "Production" || m.status === "Problem";
   return (
-    <Box flex="0 0 16rem" w="16rem" bg={over ? "blue.50" : "bg.subtle"} border="1px solid" borderColor={over ? "blue.300" : "border.default"} borderRadius="lg" overflow="hidden" display="flex" flexDirection="column" maxH="calc(100vh - 17rem)" minH="12rem"
+    <Box flex="0 0 17.5rem" w="17.5rem" bg={over ? "blue.50" : "#F1F3F6"} borderRadius="xl" p={2} display="flex" flexDirection="column" maxH="calc(100vh - 13rem)" minH="10rem"
+      border="2px dashed" borderColor={over ? "blue.300" : "transparent"} transition="background .15s ease, border-color .15s ease"
       onDragOver={(e) => { if (drag?.draggingId) { e.preventDefault(); if (!over) drag.over(mid, cards.length); } }} onDrop={(e) => { e.preventDefault(); drag?.drop(m); }}
       data-testid={`floor-col-${m.name}`}>
-      <Box bg="white" borderTop="4px solid" borderTopColor={`${st.color}.400`} borderBottom="1px solid" borderBottomColor="border.default" px={3} py={2.5}>
-        <Flex justify="space-between" align="flex-start" gap={2}>
-          <Box minW={0}>
+      <Box px={1.5} pt={1} pb={2}>
+        <Flex justify="space-between" align="center" gap={2}>
+          <Flex align="center" gap={2} minW={0}>
+            <Dot color={`${st.color}.${st.color === "gray" ? 400 : 500}`} live={live} />
             <Text fontSize="sm" fontWeight="700" color="fg.heading" noOfLines={1} title={m.name}>{m.name}</Text>
-            <Text fontSize="11px" color="fg.subtle" noOfLines={1}>{m.type || "Machine"}</Text>
-          </Box>
-          <Badge colorScheme={st.color} variant="subtle" fontSize="10px" textTransform="none" display="inline-flex" alignItems="center" gap={1} flexShrink={0} data-testid="floor-machine-state">
-            <Dot color={`${st.color}.500`} live={m.status === "Production" || m.status === "Problem"} />{st.label}
-          </Badge>
+          </Flex>
+          <Text fontSize="11px" fontWeight="700" color="gray.600" bg="white" border="1px solid" borderColor="gray.200" px={2} borderRadius="full" sx={{ fontVariantNumeric: "tabular-nums" }}
+            title={`${cards.length} card${cards.length === 1 ? "" : "s"}${ready ? `, ${ready} ready` : ""}`}>{cards.length}</Text>
         </Flex>
-        {m.down && (
-          <Box mt={2} px={2} py={1.5} bg="red.50" border="1px solid" borderColor="red.200" borderRadius="md">
-            <Text fontSize="11px" fontWeight="600" color="red.700" noOfLines={1} title={m.down.reason}>{`Down: ${m.down.reason}`}</Text>
-            <Text fontSize="10px" color="red.600">{`${span(m.down.minutes)}, since ${when(m.down.since)}`}</Text>
-          </Box>
-        )}
-        {m.running && (
-          <Box as="button" type="button" w="100%" textAlign="left" mt={2} px={2} py={1.5} bg="orange.50" border="1px solid" borderColor="orange.200" borderRadius="md"
-            _hover={{ bg: "orange.100" }} onClick={() => onOpenCard({ opcId: m.running.opcId, state: "running" })} title={`Open ${m.running.number}`}
-            data-testid="machine-running-card" data-opc={m.running.number}>
-            <Flex align="center" gap={1.5}><Dot color="orange.500" live /><Text fontSize="11px" fontWeight="600" color="orange.800" noOfLines={1}>{`Running ${shortOpc(m.running.number)} · ${m.running.operation}`}</Text></Flex>
-            <Text fontSize="10px" color="orange.700" noOfLines={1}>{`${m.running.jobNumber} · ${span(m.running.minutes)}${m.running.operator ? ` · ${m.running.operator}` : ""}`}</Text>
-          </Box>
-        )}
-        <Flex mt={2} justify="space-between" align="center">
-          <Text fontSize="11px" color="fg.subtle">
-            {cards.length ? `${cards.length} card${cards.length === 1 ? "" : "s"}${ready ? ` · ${ready} ready` : ""}` : "No card on it"}
-          </Text>
-        </Flex>
+        <Text mt="2px" pl="16px" fontSize="11px" color="gray.500" noOfLines={1}>
+          {m.type || "Machine"}{" · "}<Text as="span" color={`${st.color}.${st.color === "gray" ? 500 : 600}`} fontWeight="600" data-testid="floor-machine-state">{st.label}</Text>
+          {ready ? ` · ${ready} ready` : ""}
+        </Text>
       </Box>
-      <Flex direction="column" gap={2} p={2} overflowY="auto" flex="1">
+      {m.down && (
+        <Flex mx={0.5} mb={2} px={2.5} py={2} bg="white" borderRadius="lg" border="1px solid" borderColor="red.200" gap={2} align="flex-start">
+          <Box as={FiAlertCircle} mt="1px" boxSize="13px" color="red.500" flexShrink={0} />
+          <Box minW={0}>
+            <Text fontSize="12px" fontWeight="600" color="red.700" noOfLines={1} title={m.down.reason}>{`Down: ${m.down.reason}`}</Text>
+            <Text fontSize="11px" color="red.600">{`${span(m.down.minutes)}, since ${when(m.down.since)}`}</Text>
+          </Box>
+        </Flex>
+      )}
+      {m.running && (
+        <Box as="button" type="button" mx={0.5} mb={2} w="auto" textAlign="left" px={2.5} py={2} bg="white" borderRadius="lg" border="1px solid" borderColor="orange.200"
+          _hover={{ borderColor: "orange.300", boxShadow: "0 4px 12px rgba(237, 137, 54, 0.15)" }} transition="all .15s ease"
+          onClick={() => onOpenCard({ opcId: m.running.opcId, state: "running" })} title={`Open ${m.running.number}`}
+          data-testid="machine-running-card" data-opc={m.running.number}>
+          <Flex align="center" gap={2}>
+            <Dot color="orange.500" live />
+            <Text fontSize="12px" fontWeight="600" color="orange.800" noOfLines={1}>{`Running · ${m.running.operation}`}</Text>
+          </Flex>
+          <Text mt="1px" pl="16px" fontSize="11px" color="gray.600" noOfLines={1}>{`${m.running.jobNumber} · ${span(m.running.minutes)}${m.running.operator ? ` · ${m.running.operator}` : ""}`}</Text>
+        </Box>
+      )}
+      <Flex direction="column" gap={2} px={0.5} pb={0.5} overflowY="auto" flex="1" sx={{ scrollbarWidth: "thin" }}>
         {cards.map((c, i) => (
           <Box key={c.opcId} onDragOver={(e) => at(e, i)}>
             {line(i)}
@@ -175,7 +216,11 @@ function MachineColumn({ m, onOpenCard, drag }) {
           </Box>
         ))}
         {line(cards.length)}
-        {!cards.length && <Text fontSize="xs" color="fg.subtle" textAlign="center" py={6}>{drag?.draggingId ? "Drop here to put it on this machine" : "Free: nothing waits on it"}</Text>}
+        {!cards.length && (
+          <Flex direction="column" align="center" justify="center" py={8} gap={1} color="gray.400" border="1px dashed" borderColor="gray.300" borderRadius="lg">
+            <Text fontSize="xs">{drag?.draggingId ? "Drop here to put it on this machine" : "Free: nothing waits on it"}</Text>
+          </Flex>
+        )}
       </Flex>
     </Box>
   );
@@ -214,7 +259,7 @@ export default function PlantFloorBoard({ machines, onOpenCard, onArrange }) {
     },
   } : null;
   return (
-    <Flex gap={3} overflowX="auto" pb={3} align="stretch" data-testid="plant-floor-board">
+    <Flex gap={3} overflowX="auto" pb={3} align="flex-start" data-testid="plant-floor-board" sx={{ scrollbarWidth: "thin" }}>
       {machines.map((m) => <MachineColumn key={idOf(m)} m={m} onOpenCard={onOpenCard} drag={drag} />)}
     </Flex>
   );
@@ -223,15 +268,15 @@ export default function PlantFloorBoard({ machines, onOpenCard, onArrange }) {
 /** The card states' legend, each with its count */
 export function CardLegend({ counts }) {
   return (
-    <Flex gap={3} wrap="wrap" align="center" data-testid="floor-legend">
+    <Flex gap={4} wrap="wrap" align="center" data-testid="floor-legend">
       {["running", "ready", "waiting", "qc", "qc_rejected"].map((k) => {
         const s = CARD_STATES[k];
         const label = k === "running" ? "In process" : s.label;
         return (
           <Tooltip key={k} label={k === "running" ? "Running, started or paused" : null} hasArrow isDisabled={k !== "running"}>
             <Flex align="center" gap={1.5}>
-              <Box w="10px" h="10px" borderRadius="3px" bg={`${s.color}.400`} />
-              <Text fontSize="xs" color="fg.muted">{`${label} ${counts?.[k] ?? 0}`}</Text>
+              <Box w="8px" h="8px" borderRadius="full" bg={`${s.color}.400`} />
+              <Text fontSize="xs" color="gray.600">{label} <Text as="span" fontWeight="700" color="fg.heading">{counts?.[k] ?? 0}</Text></Text>
             </Flex>
           </Tooltip>
         );

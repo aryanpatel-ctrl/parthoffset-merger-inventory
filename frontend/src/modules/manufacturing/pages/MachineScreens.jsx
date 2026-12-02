@@ -83,7 +83,7 @@ export default function MachineScreens() {
   const cardCounts = machines.flatMap((m) => m.cards ?? []).reduce((t, c) => { const g = GROUP[c.state] ?? "waiting"; return { ...t, [g]: (t[g] ?? 0) + 1 }; }, {});
   const hiddenFree = !words.length && withWork ? shown.length - boardMachines.length : 0;
   const openCard = (c) => navigate(`/admin/manufacturing/operation-cards/${mayRun && !["waiting", "done"].includes(c.state) ? "edit/" : ""}${c.opcId}`);
-  const updated = list.dataUpdatedAt ? new Date(list.dataUpdatedAt).toLocaleTimeString("en-IN", { hour: "2-digit", minute: "2-digit", second: "2-digit", hour12: false }) : null;
+  const updated = list.dataUpdatedAt ? new Date(list.dataUpdatedAt).toLocaleTimeString("en-IN", { hour: "2-digit", minute: "2-digit", hour12: false }) : null;
 
   return (
     <Box bg="bg.subtle" minH="100%" data-testid="machine-screens">
@@ -107,27 +107,27 @@ export default function MachineScreens() {
         {list.data && machines.length === 0 && <Text color="fg.subtle">No machine at the plant: add machines under Setup › Machines.</Text>}
         {machines.length > 0 && (
           <>
-            <Flex gap={3} mb={3} wrap="wrap" align="center" bg="white" border="1px solid" borderColor="border.default" borderRadius="lg" px={3} py={2}>
+            <Flex gap={2.5} mb={3} wrap={{ base: "wrap", xl: "nowrap" }} align="center" bg="white" border="1px solid" borderColor="gray.200" borderRadius="xl" px={3} py={2} boxShadow="0 1px 2px rgba(15, 23, 42, 0.04)">
               {view === "board" && (
-                <InputGroup size="sm" w={{ base: "100%", md: "20rem" }}>
+                <InputGroup size="sm" flex="1 1 16rem" minW="12rem" maxW="26rem">
                   <InputLeftElement pointerEvents="none"><SearchIcon color="gray.400" /></InputLeftElement>
-                  <Input placeholder="Search a job, customer, product, card or process" value={search} onChange={(e) => setSearch(e.target.value)} borderRadius="md" data-testid="floor-search" />
+                  <Input placeholder="Search job, customer, product, card…" value={search} onChange={(e) => setSearch(e.target.value)} borderRadius="lg" data-testid="floor-search" />
                 </InputGroup>
               )}
               {/* The machines by status, with how many (owner 2026-12-02: no tiles, the board takes the room) */}
-              <Select size="sm" w="12rem" value={state} onChange={(e) => setState(e.target.value)} aria-label="Machine status" data-testid="floor-status-filter">
+              <Select size="sm" w="10.5rem" flexShrink={0} borderRadius="lg" value={state} onChange={(e) => setState(e.target.value)} aria-label="Machine status" data-testid="floor-status-filter">
                 <option value="all">{`All machines (${machines.length})`}</option>
                 {TILES.filter(([k]) => counts[k] || ["Problem", "Production", "Idle", "Off"].includes(k)).map(([k, l]) => <option key={k} value={k}>{`${l} (${counts[k] ?? 0})`}</option>)}
               </Select>
               {types.length > 1 && (
-                <Select size="sm" w="12rem" value={type} onChange={(e) => setType(e.target.value)} aria-label="Workstation Type">
-                  <option value="">Every Workstation Type</option>
+                <Select size="sm" w="11rem" flexShrink={0} borderRadius="lg" value={type} onChange={(e) => setType(e.target.value)} aria-label="Workstation Type">
+                  <option value="">All workstation types</option>
                   {types.map((t) => <option key={t} value={t}>{t}</option>)}
                 </Select>
               )}
-              {view === "board" && <Checkbox size="sm" isChecked={withWork} onChange={(e) => chooseWithWork(e.target.checked)} data-testid="floor-with-work">Only machines with work</Checkbox>}
-              <Flex ml={{ md: "auto" }} align="center" gap={2}>
-                {updated && <Text fontSize="xs" color="fg.subtle" data-testid="floor-updated">{`Updated ${updated} · every 30 s`}</Text>}
+              {view === "board" && <Checkbox size="sm" flexShrink={0} whiteSpace="nowrap" isChecked={withWork} onChange={(e) => chooseWithWork(e.target.checked)} data-testid="floor-with-work">With work only</Checkbox>}
+              <Flex ml="auto" align="center" gap={1.5} flexShrink={0}>
+                {updated && <Tooltip label="Read again by itself every 30 seconds" hasArrow><Text fontSize="xs" color="gray.500" whiteSpace="nowrap" data-testid="floor-updated">{`Updated ${updated}`}</Text></Tooltip>}
                 <Tooltip label="Read again now" hasArrow><IconButton size="xs" variant="ghost" aria-label="Read again" icon={<RepeatIcon />} isLoading={list.isFetching} onClick={() => list.refetch()} /></Tooltip>
                 <ButtonGroup size="xs" isAttached variant="outline" data-testid="floor-view-switch">
                   <Button onClick={() => chooseView("board")} isActive={view === "board"} data-testid="floor-view-board">Board</Button>
@@ -136,7 +136,7 @@ export default function MachineScreens() {
               </Flex>
             </Flex>
             {view === "board" && (
-              <Flex mb={3} justify="space-between" align="center" wrap="wrap" gap={2}>
+              <Flex mb={3} px={1} justify="space-between" align="center" wrap="wrap" gap={2}>
                 <CardLegend counts={cardCounts} />
                 {hiddenFree > 0 && <Text fontSize="xs" color="fg.subtle">{`${hiddenFree} machine${hiddenFree === 1 ? "" : "s"} with nothing on ${hiddenFree === 1 ? "it" : "them"} not shown`}</Text>}
               </Flex>
