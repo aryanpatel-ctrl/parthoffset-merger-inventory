@@ -169,7 +169,7 @@ function MachineColumn({ m, onOpenCard, drag }) {
   const ready = cards.filter((c) => c.state === "ready").length;
   const live = m.status === "Production" || m.status === "Problem";
   return (
-    <Box flex="0 0 17.5rem" w="17.5rem" bg={over ? "blue.50" : "#F1F3F6"} borderRadius="xl" p={2} display="flex" flexDirection="column" maxH="calc(100vh - 13rem)" minH="10rem"
+    <Box flex="0 0 17.5rem" w="17.5rem" bg={over ? "#DCE8FA" : "#EFF4FC"} borderRadius="xl" p={2} display="flex" flexDirection="column" maxH="calc(100vh - 13rem)" minH="10rem"
       border="2px dashed" borderColor={over ? "blue.300" : "transparent"} transition="background .15s ease, border-color .15s ease"
       onDragOver={(e) => { if (drag?.draggingId) { e.preventDefault(); if (!over) drag.over(mid, cards.length); } }} onDrop={(e) => { e.preventDefault(); drag?.drop(m); }}
       data-testid={`floor-col-${m.name}`}>
