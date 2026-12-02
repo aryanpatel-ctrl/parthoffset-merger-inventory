@@ -296,6 +296,8 @@ export class OperationCardService {
       const away = h.outside && !['done', 'cancelled'].includes(state) ? this.jobWorkWords(work.get(f.id), supplierOf.get(f.id) ?? null) : null;
       return {
         id: f.id, number: h.number, seq: f.seq, operation: f.operation, label: labelOf(f), status: f.status, state, reason: away ?? reason, jobWork: work.get(f.id) ?? [],
+        // A product's step: its SOB (the Shop Floor board names the product on its card); the sheet's: null
+        sobId: f.sobId,
         machineId: h.machineId, machineName: h.machineName, outside: h.outside, operatorName: h.operatorName, plannedStart: h.plannedStart,
         unitIn: h.unitIn, unitOut: h.unitOut, plannedIn: f.plannedIn, plannedOut: f.plannedOut, good: f.good, waste: f.waste, taken: takenBy(f), available,
         // What it gave in its own out unit (2026-11-26: sheeting's 1,500 paper sheets good are 3,000 job sheets; die-cut's sheets, pieces)

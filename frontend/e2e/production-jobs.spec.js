@@ -670,6 +670,11 @@ test("Shop Floor (owner 2026-11-21): the jobs on the floor with their progress a
   await page.getByTestId("stage-on_floor").getByTestId(`board-job-${job.jobCardNo}`).click();
   await expect(page).toHaveURL(new RegExp(`/manufacturing/shop-floor/${job.id}$`), { timeout: 30_000 });
   await expect(page.getByTestId("floor-job-headline")).toHaveText("Now at Printing (front): ready to start.", { timeout: 30_000 });
+  // The board first (owner 2026-12-02): printing in Ready, the next step in Waiting saying why; a card opens its operation
+  // card; the list one click away (kept for this browser)
+  await expect(page.getByTestId("board-col-ready").getByTestId(`board-card-${printing.number}`)).toBeVisible({ timeout: 30_000 });
+  await expect(page.getByTestId("board-col-waiting").locator('[data-testid^="board-card-"]').first()).toContainText("Waits for Printing");
+  await page.getByTestId("floor-view-list").click();
   const ops = page.getByTestId("job-operations");
   await expect(ops).toBeVisible({ timeout: 30_000 });
   const first = ops.getByTestId(`lane-${printing.number}`);
@@ -907,10 +912,13 @@ test("The in-process check between steps (owner 2026-11-21; ERPNext: Quality Ins
   await expect(floorRow(page, job)).toBeVisible({ timeout: 30_000 });
   await expect(floorRow(page, job).getByTestId("job-now-at")).toHaveText("Printing (front): waiting for QC");
   await page.goto(`/admin/manufacturing/shop-floor/${job.id}`);
+  // On the board printing is in Quality check; the list below
+  await expect(page.getByTestId("board-col-qc").getByTestId(`board-card-${printing.number}`)).toBeVisible({ timeout: 30_000 });
+  await page.getByTestId("floor-view-list").click();
   const ops = page.getByTestId("job-operations");
   await expect(ops.getByTestId(`lane-${printing.number}`).locator("[data-state]")).toHaveAttribute("data-state", "qc", { timeout: 30_000 });
   const next = ops.locator("tbody tr").nth(1);
-  await expect(next.getByTestId("lane-reason")).toHaveText("Waits for the quality check of Printing (front)");
+  await expect(next.getByTestId("lane-reason")).toHaveText("Quality Inspection of Printing (front) is not submitted");
   await expect(next.getByTestId("lane-open")).toHaveCount(0);
 
   // Rejected (1.7 is out of range): it still waits; a corrective card is offered

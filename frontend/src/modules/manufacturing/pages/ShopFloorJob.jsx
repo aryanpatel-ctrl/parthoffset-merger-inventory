@@ -1,6 +1,7 @@
+import { useState } from "react";
 import { useNavigate, useParams } from "react-router-dom";
 import { Helmet } from "react-helmet";
-import { Box, Flex, Text } from "@chakra-ui/react";
+import { Box, Button, ButtonGroup, Flex, Text } from "@chakra-ui/react";
 import { usePermission } from "../../../hooks/usePermission";
 import DocLoading from "../../../shared/doc/DocLoading";
 import DocNotFound from "../../../shared/doc/DocNotFound";
@@ -8,6 +9,7 @@ import { useFlowDoc } from "../../../shared/doc/useFlowDoc";
 import { formatNumber } from "../../../shared/doc/format.js";
 import { ErpCard, ErpFields, ErpGrid, ErpHeadline, ErpPageHead, ErpSection, ErpSidebar, IndicatorPill } from "../../../shared/erp";
 import { Progress } from "./ShopFloor";
+import ShopFloorBoard from "./ShopFloorBoard";
 
 /** Each operation's state (owner 2026-11-21): its pill's words and colour; the unlocked ones open */
 const LANE = {
@@ -18,6 +20,11 @@ const UNLOCKED = ["ready", "started", "running", "on_hold", "qc", "qc_rejected"]
 const HEADLINE = { running: "orange", on_hold: "blue", qc: "yellow", qc_rejected: "red", started: "blue", ready: "blue", waiting: "yellow", done: "green" };
 const idOf = (x) => x._id ?? x.id;
 const words = (s) => String(s ?? "").replace(/_/g, " ");
+// The operations shown as the board or the list (owner 2026-12-02: the board first): the viewer's last choice, kept in
+// this browser only (a private window starts with the board)
+const VIEW_KEY = "shopFloorJob.view";
+const savedView = () => { try { return window.localStorage.getItem(VIEW_KEY) === "list" ? "list" : "board"; } catch { return "board"; } };
+const keepView = (v) => { try { window.localStorage.setItem(VIEW_KEY, v); } catch { /* not kept: the board next time */ } };
 
 /**
  * A job on the Shop Floor (owner 2026-11-21: the job card's inner page after Issue Material): where it is now and its
@@ -31,6 +38,8 @@ export default function ShopFloorJob() {
   const navigate = useNavigate();
   const { hasPermission } = usePermission();
   const { doc: job, error: failed, reload } = useFlowDoc(`/production-jobs/${id}`);
+  const [view, setView] = useState(savedView);
+  const choose = (v) => { setView(v); keepView(v); };
 
   if (failed) return <DocNotFound name="Job" backTo="/admin/manufacturing/shop-floor" backLabel="Back to Shop Floor" error={failed} onRetry={reload} />;
   if (!job) return <DocLoading name="job" />;
@@ -45,6 +54,8 @@ export default function ShopFloorJob() {
       : job.status === "open" ? { color: "gray", text: "Not sent to production yet (Work Orders)." }
         : sum.nowAt ? { color: HEADLINE[sum.nowState] ?? "blue", text: `Now at ${sum.nowAt}.` } : null;
   const open = (o) => navigate(`/admin/manufacturing/operation-cards/${mayRun ? "edit/" : ""}${idOf(o)}`);
+  // A card on the board opens its operation card: to work on it when it may be worked on, else to see it
+  const openCard = (o) => (mayRun && (UNLOCKED.includes(o.state) || o.status === "work_in_progress") ? open(o) : navigate(`/admin/manufacturing/operation-cards/${idOf(o)}`));
 
   return (
     <Box bg="bg.subtle" minH="100%">
@@ -71,7 +82,13 @@ export default function ShopFloorJob() {
           </ErpCard>
 
           <ErpCard mb={4} testId="job-operations">
-            <ErpSection title="Operations">
+            <ErpSection title="Operations" right={lane.length ? (
+              <ButtonGroup size="xs" isAttached variant="outline" data-testid="floor-view-switch">
+                <Button onClick={() => choose("board")} isActive={view === "board"} data-testid="floor-view-board">Board</Button>
+                <Button onClick={() => choose("list")} isActive={view === "list"} data-testid="floor-view-list">List</Button>
+              </ButtonGroup>
+            ) : null}>
+              {view === "board" && lane.length ? <ShopFloorBoard lane={lane} products={job.products} onOpen={openCard} /> : (
               <ErpGrid rows={lane} rowKey={idOf} rowTestId={(o) => `lane-${o.number}`} empty="No operations yet: they are made when the job is sent to production." columns={[
                 { key: "label", label: "Operation", render: (o) => <Text as="span" fontWeight="medium" color={o.state === "waiting" || o.state === "cancelled" ? "fg.subtle" : "fg.heading"}>{o.label}</Text> },
                 { key: "machine", label: "Machine", render: (o) => (o.outside ? "Outside" : o.machineName || "-") },
@@ -84,6 +101,7 @@ export default function ShopFloorJob() {
                   ? <Text as="button" type="button" fontSize="sm" fontWeight="semibold" color="fg.link" onClick={() => open(o)} data-testid="lane-open">Open</Text>
                   : o.state === "done" ? <Text as="button" type="button" fontSize="sm" color="fg.muted" onClick={() => navigate(`/admin/manufacturing/operation-cards/${idOf(o)}`)} data-testid="lane-view">View</Text> : "") },
               ]} />
+              )}
             </ErpSection>
           </ErpCard>
 
