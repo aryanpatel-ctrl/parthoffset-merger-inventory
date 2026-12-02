@@ -590,9 +590,9 @@ test("The machine screen: Start, Pause, Resume and Complete a card on the press,
   await expect(onFloor.getByTestId("machine-running-card")).toHaveAttribute("data-opc", printing.number);
   await expect(onFloor.getByTestId("machine-running-card")).toContainText(job.jobCardNo);
   await expect(onFloor.getByTestId(`floor-card-${printing.number}`)).toHaveAttribute("data-state", "running");
-  await page.getByTestId("shop-floor-state-Idle").click();
+  await page.getByTestId("floor-status-filter").selectOption("Idle");
   await expect(page.getByTestId("floor-col-Heidelberg E2E")).toHaveCount(0);
-  await page.getByTestId("shop-floor-state-Production").click();
+  await page.getByTestId("floor-status-filter").selectOption("Production");
   await expect(onFloor).toBeVisible();
   await onFloor.getByTestId("machine-running-card").click();
   await expect(page).toHaveURL(/\/admin\/manufacturing\/operation-cards\/(edit\/)?[0-9a-f]{24}/);
@@ -970,9 +970,9 @@ test("A job's Pick List (ERPNext: Pick List): reached from its draft Material Is
 
   // The Shop Floor: Idle machines only, then all
   await page.goto("/admin/manufacturing/machines");
-  await page.getByTestId("shop-floor-state-Idle").click();
-  await expect(page.getByTestId("shop-floor-state-Idle")).toHaveAttribute("aria-pressed", "true");
-  await page.getByTestId("shop-floor-state-all").click();
+  await page.getByTestId("floor-status-filter").selectOption("Idle");
+  await expect(page.getByTestId("floor-status-filter")).toHaveValue("Idle");
+  await page.getByTestId("floor-status-filter").selectOption("all");
 
   // The jobs list says what each job produced: nothing yet
   await page.goto("/admin/manufacturing/jobs");
