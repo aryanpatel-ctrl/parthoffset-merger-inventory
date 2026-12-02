@@ -3,7 +3,7 @@ import { and, asc, desc, eq, inArray, isNull, ne, sql } from 'drizzle-orm';
 import { qualified } from '../../db/sql-helpers';
 import { DomainError } from '../../core/domain-error';
 import type { Ctx } from '../../db/db.service';
-import { documents, downtimeEntries, floorPeople, machines, operationCardRows, operationCards, operationCardTimers, reasons } from '../../db/schema';
+import { documents, downtimeEntries, floorPeople, jobCardRows, machines, operationCardRows, operationCards, operationCardTimers, reasons } from '../../db/schema';
 import { OperationTypesService } from '../masters/operation-types.service';
 import { typeNameSql } from '../masters/machines.service';
 import { DowntimeService } from './downtime.service';
@@ -181,7 +181,34 @@ export class MachineScreenService {
       .from(operationCards).innerJoin(documents, eq(documents.id, operationCards.id))
       .where(and(inArray(operationCards.machineId, ids), inArray(documents.status, LIVE_CARD)))
       .orderBy(sql`${operationCards.plannedStart} asc nulls last`, asc(operationCards.createdAt), asc(operationCards.seq));
+    // The board (owner 2026-12-02: the Plant Floor as a kanban by machine): each live card on a machine with what the job's
+    // Shop Floor says of it (its state, why it waits, what it gave), its job's customer and its product
+    const jobIds = [...new Set([...queued.map((x) => x.jobId), ...running.map((r) => (queued.find((x) => x.id === r.opcId)?.jobId ?? null)).filter((x): x is string => !!x)])];
+    const lanes = await this.opcs.lanes(ctx, jobIds);
+    const rowsOf = jobIds.length ? await ctx.tx.select({
+      cardId: jobCardRows.cardId, sobId: jobCardRows.sobId, productName: jobCardRows.productName, clientName: jobCardRows.clientName,
+      sobNumber: sql<string>`(select number from documents sd where sd.id = ${qualified(jobCardRows.sobId)})`,
+    }).from(jobCardRows).where(inArray(jobCardRows.cardId, jobIds)) : [];
     const now = new Date();
+    const cardOf = (x: (typeof queued)[number], r?: (typeof running)[number]) => {
+      const row = lanes.get(x.jobId)?.find((l) => l.id === x.id);
+      const products = rowsOf.filter((p) => p.cardId === x.jobId);
+      const own = row?.sobId ? products.find((p) => p.sobId === row.sobId) : null;
+      const names = [...new Set(products.map((p) => p.productName))];
+      return {
+        opcId: x.id, number: x.number, status: x.status, jobId: x.jobId, jobNumber: x.jobNumber,
+        customer: [...new Set(products.map((p) => p.clientName))].join(', ') || null,
+        product: own ? own.productName : names.length === 1 ? names[0] : names.length ? `${names.length} products` : null,
+        sobNumber: own?.sobNumber ?? (products.length === 1 ? products[0].sobNumber : null),
+        forSheet: !row?.sobId,
+        operation: row?.label ?? kinds.label(x.operation), seq: row?.seq ?? null,
+        state: r ? 'running' : row?.state ?? (x.status === 'on_hold' ? 'on_hold' : x.status === 'work_in_progress' ? 'started' : 'waiting'),
+        reason: row?.reason ?? null,
+        given: row?.given ?? 0, plannedOut: row?.plannedOut ?? null, unitOut: row?.unitOut ?? null,
+        operator: r?.operator ?? row?.operatorName ?? null, from: x.from,
+        runningSince: r?.startedAt ?? null, runningMinutes: r ? Math.round(minutesBetween(r.startedAt, now)) : null,
+      };
+    };
     return {
       now,
       machines: list.map((m) => {
@@ -202,6 +229,11 @@ export class MachineScreenService {
           // What waits on it: how many cards, and the first few
           waiting: q.length,
           queue: q.slice(0, 3).map((x) => ({ opcId: x.id, number: x.number, status: x.status, jobId: x.jobId, jobNumber: x.jobNumber, operation: kinds.label(x.operation), from: x.from })),
+          // Every live card on it for the board: the one running first, then the queue in its order
+          cards: [
+            ...(r ? queued.filter((x) => x.id === r.opcId).map((x) => cardOf(x, r)) : []),
+            ...q.map((x) => cardOf(x)),
+          ],
         };
       }),
     };

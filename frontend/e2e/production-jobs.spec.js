@@ -582,16 +582,17 @@ test("The machine screen: Start, Pause, Resume and Complete a card on the press,
   await expect(page.getByTestId("machine-state")).toHaveText("Running");
   await expect(page.getByTestId("machine-timer")).toHaveText(/^\d{2}:\d{2}:\d{2}$/);
 
-  // The Shop Floor, by machine (owner 2026-11-17): the press is running this card for its job; the other press waits idle;
-  // the Running filter keeps only the press; the card's name opens its page
+  // The Plant Floor board, by machine (owner 2026-12-02): the press in Production, running this card for its job (its strip
+  // and its card first); the Idle tile hides it, Production shows it; the running strip opens the card
   await page.goto("/admin/manufacturing/machines");
-  const onFloor = page.getByTestId("machine-Heidelberg E2E").first();
-  await expect(onFloor.getByTestId("floor-machine-state")).toHaveText("Running", { timeout: 30_000 });
-  await expect(onFloor.getByTestId("machine-now")).toContainText(printing.number);
-  await expect(onFloor.getByTestId("machine-now")).toContainText(job.jobCardNo);
-  await page.getByTestId("shop-floor-state-idle").click();
-  await expect(page.getByTestId("machine-Heidelberg E2E")).toHaveCount(0);
-  await page.getByTestId("shop-floor-state-running").click();
+  const onFloor = page.getByTestId("floor-col-Heidelberg E2E");
+  await expect(onFloor.getByTestId("floor-machine-state")).toHaveText("Production", { timeout: 30_000 });
+  await expect(onFloor.getByTestId("machine-running-card")).toHaveAttribute("data-opc", printing.number);
+  await expect(onFloor.getByTestId("machine-running-card")).toContainText(job.jobCardNo);
+  await expect(onFloor.getByTestId(`floor-card-${printing.number}`)).toHaveAttribute("data-state", "running");
+  await page.getByTestId("shop-floor-state-Idle").click();
+  await expect(page.getByTestId("floor-col-Heidelberg E2E")).toHaveCount(0);
+  await page.getByTestId("shop-floor-state-Production").click();
   await expect(onFloor).toBeVisible();
   await onFloor.getByTestId("machine-running-card").click();
   await expect(page).toHaveURL(/\/admin\/manufacturing\/operation-cards\/(edit\/)?[0-9a-f]{24}/);
@@ -617,9 +618,9 @@ test("The machine screen: Start, Pause, Resume and Complete a card on the press,
   await page.goto("/admin/manufacturing/floor");
   await expect(page).toHaveURL(/\/admin\/manufacturing\/shop-floor$/);
   await page.goto("/admin/manufacturing/machines");
-  const pressRow = page.getByTestId("machine-Heidelberg E2E").first();
-  await expect(pressRow.getByTestId("floor-machine-state")).toHaveText("Running", { timeout: 30_000 });
-  await pressRow.getByRole("button", { name: "Open screen" }).click();
+  const pressRow = page.getByTestId("floor-col-Heidelberg E2E");
+  await expect(pressRow.getByTestId("floor-machine-state")).toHaveText("Production", { timeout: 30_000 });
+  await pressRow.getByTestId("floor-open-screen").click();
   await page.getByTestId("machine-running").getByRole("button", { name: "Complete" }).click();
   // What the console measured is shown, not asked (owner 2026-11-23): its minutes, the press, its runs; Change opens the boxes
   const measured = page.getByTestId("entry-measured");
@@ -969,8 +970,8 @@ test("A job's Pick List (ERPNext: Pick List): reached from its draft Material Is
 
   // The Shop Floor: Idle machines only, then all
   await page.goto("/admin/manufacturing/machines");
-  await page.getByTestId("shop-floor-state-idle").click();
-  await expect(page.getByTestId("shop-floor-state-idle")).toHaveAttribute("aria-pressed", "true");
+  await page.getByTestId("shop-floor-state-Idle").click();
+  await expect(page.getByTestId("shop-floor-state-Idle")).toHaveAttribute("aria-pressed", "true");
   await page.getByTestId("shop-floor-state-all").click();
 
   // The jobs list says what each job produced: nothing yet
