@@ -10,7 +10,7 @@ import isEqual from "lodash/isEqual";
 import { Helmet } from "react-helmet";
 import FormLayout from "../../../../Admin/layouts/FormLayout";
 import SectionLayout from "../../../../Admin/layouts/SectionLayout";
-import { FormControl, FormErrorMessage, FormHelperText, SimpleGrid, HStack, Button } from "@chakra-ui/react";
+import { Box, Flex, FormControl, FormErrorMessage, FormHelperText, GridItem, SimpleGrid, HStack, Button, Text } from "@chakra-ui/react";
 import { CustomFormLabel, CustomInput, CustomSelect, CustomButton, CreatedInfoFields } from "../../../../shared/components/forms";
 import ButtonsLayout from "../../../../Admin/layouts/ButtonsLayout";
 import { useFormState } from "../../../../hooks/useFormState.jsx";
@@ -45,6 +45,16 @@ const asShown = (data) => (sizeUnitOf(data) === "cm"
  * when `onSaved` is given the form always creates a new paper, then calls onSaved(createdPaper)
  * instead of navigating, and Cancel calls `onCancel`.
  */
+/** A heading across the form's grid: the fields under it belong together (owner 2026-12-02: the paper page was one long list) */
+const FormSection = ({ title, hint }) => (
+  <GridItem colSpan={{ base: 1, md: 4 }} pt={1}>
+    <Flex align="baseline" gap={2} borderBottom="1px solid" borderColor="gray.200" pb={1}>
+      <Text fontSize="sm" fontWeight="600" color="gray.800">{title}</Text>
+      {hint && <Text fontSize="xs" color="gray.500">{hint}</Text>}
+    </Flex>
+  </GridItem>
+);
+
 export default function PaperUpdateForm({ id: propId, isReadOnly = false, onClose, onSaved, onCancel, initialValues }) {
   // The list's View popup also passes onSaved (to reload the list), together with the paper's id: that is
   // viewing a paper, not a quick add
@@ -318,7 +328,10 @@ export default function PaperUpdateForm({ id: propId, isReadOnly = false, onClos
       )}
       <FormLayout>
         <SectionLayout>
+          {/* The form, then its other sizes under it (owner 2026-12-02: side by side, the long size list pushed the form down) */}
+          <Box w="100%">
           <SimpleGrid columns={{ base: 1, md: 4 }} spacing={4} w="100%">
+            <FormSection title="Paper" hint="What the paper is: its type, quality, GSM and mill" />
             <FormControl isRequired={!id} isInvalid={mergedErrors.paperType} data-testid="paper-type">
               <CustomFormLabel>Paper Type</CustomFormLabel>
               <CustomSelect
@@ -388,90 +401,6 @@ export default function PaperUpdateForm({ id: propId, isReadOnly = false, onClos
               />
               {mergedErrors.gsm && <FormErrorMessage>{mergedErrors.gsm}</FormErrorMessage>}
             </FormControl>
-            {/* Master › HSN Codes (report 2026-12-01): a purchase line's GST starts from the code's rate */}
-            <HsnSelect value={paper.hsnCode} isReadOnly={isReadOnly} error={mergedErrors.hsnCode} onChange={(v) => setField("hsnCode", v)} />
-            <ItemGroupSelect
-              itemType="paper"
-              value={paper.itemGroup}
-              isReadOnly={isReadOnly}
-              error={mergedErrors.itemGroup}
-              onChange={(v, group) => {
-                setField("itemGroup", v);
-                // A new paper with no HSN yet takes its group's
-                if (!id && !paper.hsnCode && group?.hsnCode) setPaper((prev) => ({ ...prev, hsnCode: group.hsnCode }));
-              }}
-            />
-            <FormControl gridColumn={{ base: "span 1", md: "span 2" }}>
-              <TaxesGrid value={taxesFrom(paper.taxes)} isReadOnly={isReadOnly} onChange={(rows) => setField("taxes", rows)} />
-            </FormControl>
-            {/* Units (#36): stock is kept in one unit; purchase units carry their factor to it */}
-            <FormControl isInvalid={mergedErrors.stockUom}>
-              <CustomFormLabel>Stock Unit</CustomFormLabel>
-              <CustomSelect
-                placeholder="Sheets (default)"
-                value={paper.stockUom || ""}
-                isReadOnly={isReadOnly}
-                onChange={(e) => { setField("stockUom", e.target.value); clearField("purchaseUoms"); }}
-              >
-                {unitOptions("paper", paper.stockUom).map((u) => <option key={u.value} value={u.value}>{u.label}</option>)}
-              </CustomSelect>
-              {mergedErrors.stockUom && <FormErrorMessage>{mergedErrors.stockUom}</FormErrorMessage>}
-            </FormControl>
-            <FormControl gridColumn={{ base: "span 1", md: "span 2" }} isInvalid={mergedErrors.purchaseUoms}>
-              <CustomFormLabel>Purchase Units (1 unit = factor × stock unit)</CustomFormLabel>
-              {(paper.purchaseUoms || []).map((row, idx) => (
-                <HStack key={idx} spacing={2} mb={1}>
-                  <CustomSelect
-                    placeholder="Unit, e.g. Ream"
-                    value={row.uom || ""}
-                    isReadOnly={isReadOnly}
-                    onChange={(e) => setField("purchaseUoms", paper.purchaseUoms.map((r, k) => (k === idx ? { ...r, uom: e.target.value } : r)))}
-                    w="140px"
-                  >
-                    {unitOptions("other", row.uom).map((u) => <option key={u.value} value={u.value}>{u.label}</option>)}
-                  </CustomSelect>
-                  <CustomInput
-                    type="number"
-                    min="0"
-                    step="any"
-                    placeholder="Factor, e.g. 500"
-                    value={row.conversionFactor ?? ""}
-                    isReadOnly={isReadOnly}
-                    onChange={(e) => setField("purchaseUoms", paper.purchaseUoms.map((r, k) => (k === idx ? { ...r, conversionFactor: e.target.value === "" ? "" : Number(e.target.value) } : r)))}
-                    style={{ height: "1.5rem", fontSize: "0.75rem", width: "140px" }}
-                  />
-                  {!isReadOnly && (
-                    <Button size="xs" variant="ghost" colorScheme="red" onClick={() => setField("purchaseUoms", paper.purchaseUoms.filter((_, k) => k !== idx))}>Remove</Button>
-                  )}
-                </HStack>
-              ))}
-              {!isReadOnly && (
-                <Button size="xs" variant="outline" onClick={() => setField("purchaseUoms", [...(paper.purchaseUoms || []), { uom: "", conversionFactor: "" }])}>Add purchase unit</Button>
-              )}
-              {mergedErrors.purchaseUoms && <FormErrorMessage>{mergedErrors.purchaseUoms}</FormErrorMessage>}
-            </FormControl>
-            {/* The unit it is bought in (report 2026-12-01): RFQ, PO and MR lines start in it */}
-            <PurchaseUnitSelect
-              stockUom={paper.stockUom || "Sheets"}
-              purchaseUnits={purchaseUnitNames}
-              value={paper.purchaseUom}
-              isReadOnly={isReadOnly}
-              error={mergedErrors.purchaseUom}
-              onChange={(v) => setField("purchaseUom", v)}
-            />
-            {/* ERPNext's Over Delivery/Receipt Allowance (%) of the item (report 2026-12-01 item 20): empty takes the plant's */}
-            <FormControl>
-              <CustomFormLabel>Over Delivery/Receipt Allowance (%)</CustomFormLabel>
-              <CustomInput
-                type="number"
-                min="0"
-                placeholder="Plant's setting"
-                value={paper.overDeliveryReceiptAllowance ?? ""}
-                isReadOnly={isReadOnly}
-                onChange={(e) => setField("overDeliveryReceiptAllowance", e.target.value === "" ? null : e.target.value)}
-                style={{ height: "1.5rem", fontSize: "0.75rem" }}
-              />
-            </FormControl>
             {/* Master › Item Attribute › Paper Mill; no mill is a choice */}
             <FormControl isInvalid={mergedErrors.paperMill} data-testid="paper-mill">
               <CustomFormLabel>Paper Mill</CustomFormLabel>
@@ -505,6 +434,23 @@ export default function PaperUpdateForm({ id: propId, isReadOnly = false, onClos
                 <FormErrorMessage>{mergedErrors.finish}</FormErrorMessage>
               )}
             </FormControl>
+            <FormControl isInvalid={mergedErrors.isStandardPaper}>
+              <CustomFormLabel>Is Standard Paper</CustomFormLabel>
+              <CustomSelect
+                placeholder="Select"
+                value={paper.isStandardPaper || ""}
+                isReadOnly={isReadOnly}
+                onChange={(e) => setField("isStandardPaper", e.target.value)}
+                style={{ height: "1.5rem", fontSize: "0.75rem" }}
+              >
+                <option value="Yes">Yes</option>
+                <option value="No">No</option>
+              </CustomSelect>
+              {mergedErrors.isStandardPaper && (
+                <FormErrorMessage>{mergedErrors.isStandardPaper}</FormErrorMessage>
+              )}
+            </FormControl>
+            <FormSection title="Size and packing" hint="One sheet's size, its thickness and how it is packed" />
             <FormControl>
               <CustomFormLabel>Size Unit</CustomFormLabel>
               <CustomSelect value={sizeUnit} isReadOnly={isReadOnly} onChange={(e) => changeSizeUnit(e.target.value)}>
@@ -604,6 +550,62 @@ export default function PaperUpdateForm({ id: propId, isReadOnly = false, onClos
                 <FormErrorMessage>{mergedErrors.unitPerPacking}</FormErrorMessage>
               )}
             </FormControl>
+            <FormSection title="Stock and buying" hint="The unit it is kept in, the units it is bought in, its rate and stock levels" />
+            {/* Units (#36): stock is kept in one unit; purchase units carry their factor to it */}
+            <FormControl isInvalid={mergedErrors.stockUom}>
+              <CustomFormLabel>Stock Unit</CustomFormLabel>
+              <CustomSelect
+                placeholder="Sheets (default)"
+                value={paper.stockUom || ""}
+                isReadOnly={isReadOnly}
+                onChange={(e) => { setField("stockUom", e.target.value); clearField("purchaseUoms"); }}
+              >
+                {unitOptions("paper", paper.stockUom).map((u) => <option key={u.value} value={u.value}>{u.label}</option>)}
+              </CustomSelect>
+              {mergedErrors.stockUom && <FormErrorMessage>{mergedErrors.stockUom}</FormErrorMessage>}
+            </FormControl>
+            <FormControl gridColumn={{ base: "span 1", md: "span 2" }} isInvalid={mergedErrors.purchaseUoms}>
+              <CustomFormLabel>Purchase Units (1 unit = factor × stock unit)</CustomFormLabel>
+              {(paper.purchaseUoms || []).map((row, idx) => (
+                <HStack key={idx} spacing={2} mb={1}>
+                  <CustomSelect
+                    placeholder="Unit, e.g. Ream"
+                    value={row.uom || ""}
+                    isReadOnly={isReadOnly}
+                    onChange={(e) => setField("purchaseUoms", paper.purchaseUoms.map((r, k) => (k === idx ? { ...r, uom: e.target.value } : r)))}
+                    w="140px"
+                  >
+                    {unitOptions("other", row.uom).map((u) => <option key={u.value} value={u.value}>{u.label}</option>)}
+                  </CustomSelect>
+                  <CustomInput
+                    type="number"
+                    min="0"
+                    step="any"
+                    placeholder="Factor, e.g. 500"
+                    value={row.conversionFactor ?? ""}
+                    isReadOnly={isReadOnly}
+                    onChange={(e) => setField("purchaseUoms", paper.purchaseUoms.map((r, k) => (k === idx ? { ...r, conversionFactor: e.target.value === "" ? "" : Number(e.target.value) } : r)))}
+                    style={{ height: "1.5rem", fontSize: "0.75rem", width: "140px" }}
+                  />
+                  {!isReadOnly && (
+                    <Button size="xs" variant="ghost" colorScheme="red" onClick={() => setField("purchaseUoms", paper.purchaseUoms.filter((_, k) => k !== idx))}>Remove</Button>
+                  )}
+                </HStack>
+              ))}
+              {!isReadOnly && (
+                <Button size="xs" variant="outline" onClick={() => setField("purchaseUoms", [...(paper.purchaseUoms || []), { uom: "", conversionFactor: "" }])}>Add purchase unit</Button>
+              )}
+              {mergedErrors.purchaseUoms && <FormErrorMessage>{mergedErrors.purchaseUoms}</FormErrorMessage>}
+            </FormControl>
+            {/* The unit it is bought in (report 2026-12-01): RFQ, PO and MR lines start in it */}
+            <PurchaseUnitSelect
+              stockUom={paper.stockUom || "Sheets"}
+              purchaseUnits={purchaseUnitNames}
+              value={paper.purchaseUom}
+              isReadOnly={isReadOnly}
+              error={mergedErrors.purchaseUom}
+              onChange={(v) => setField("purchaseUom", v)}
+            />
             <FormControl isInvalid={mergedErrors.purchaseRate}>
               <CustomFormLabel>Purchase Rate</CustomFormLabel>
               <CustomInput
@@ -657,22 +659,6 @@ export default function PaperUpdateForm({ id: propId, isReadOnly = false, onClos
                 <FormErrorMessage>{mergedErrors.reOrderQty}</FormErrorMessage>
               )}
             </FormControl>
-            <FormControl isInvalid={mergedErrors.isStandardPaper}>
-              <CustomFormLabel>Is Standard Paper</CustomFormLabel>
-              <CustomSelect
-                placeholder="Select"
-                value={paper.isStandardPaper || ""}
-                isReadOnly={isReadOnly}
-                onChange={(e) => setField("isStandardPaper", e.target.value)}
-                style={{ height: "1.5rem", fontSize: "0.75rem" }}
-              >
-                <option value="Yes">Yes</option>
-                <option value="No">No</option>
-              </CustomSelect>
-              {mergedErrors.isStandardPaper && (
-                <FormErrorMessage>{mergedErrors.isStandardPaper}</FormErrorMessage>
-              )}
-            </FormControl>
             <FormControl isInvalid={mergedErrors.minimumStockLevel}>
               <CustomFormLabel>Minimum Stock Level</CustomFormLabel>
               <CustomInput
@@ -696,6 +682,36 @@ export default function PaperUpdateForm({ id: propId, isReadOnly = false, onClos
                 <FormErrorMessage>{mergedErrors.minimumStockLevel}</FormErrorMessage>
               )}
             </FormControl>
+            {/* ERPNext's Over Delivery/Receipt Allowance (%) of the item (report 2026-12-01 item 20): empty takes the plant's */}
+            <FormControl>
+              <CustomFormLabel>Over Delivery/Receipt Allowance (%)</CustomFormLabel>
+              <CustomInput
+                type="number"
+                min="0"
+                placeholder="Plant's setting"
+                value={paper.overDeliveryReceiptAllowance ?? ""}
+                isReadOnly={isReadOnly}
+                onChange={(e) => setField("overDeliveryReceiptAllowance", e.target.value === "" ? null : e.target.value)}
+                style={{ height: "1.5rem", fontSize: "0.75rem" }}
+              />
+            </FormControl>
+            <FormSection title="Tax" hint="The GST a purchase line of it takes" />
+            {/* Master › HSN Codes (report 2026-12-01): a purchase line's GST starts from the code's rate */}
+            <HsnSelect value={paper.hsnCode} isReadOnly={isReadOnly} error={mergedErrors.hsnCode} onChange={(v) => setField("hsnCode", v)} />
+            <ItemGroupSelect
+              itemType="paper"
+              value={paper.itemGroup}
+              isReadOnly={isReadOnly}
+              error={mergedErrors.itemGroup}
+              onChange={(v, group) => {
+                setField("itemGroup", v);
+                // A new paper with no HSN yet takes its group's
+                if (!id && !paper.hsnCode && group?.hsnCode) setPaper((prev) => ({ ...prev, hsnCode: group.hsnCode }));
+              }}
+            />
+            <FormControl gridColumn={{ base: "span 1", md: "span 2" }}>
+              <TaxesGrid value={taxesFrom(paper.taxes)} isReadOnly={isReadOnly} onChange={(rows) => setField("taxes", rows)} />
+            </FormControl>
             {id && (
               <CreatedInfoFields
                 createdAt={paper.createdAt}
@@ -705,6 +721,7 @@ export default function PaperUpdateForm({ id: propId, isReadOnly = false, onClos
           </SimpleGrid>
           {/* Every size of its quality, GSM and mill (report 2026-12-01: paper families) */}
           {id && <PaperVariants paperId={id} />}
+          </Box>
         </SectionLayout>
         <ButtonsLayout>
           {!isReadOnly ? (
