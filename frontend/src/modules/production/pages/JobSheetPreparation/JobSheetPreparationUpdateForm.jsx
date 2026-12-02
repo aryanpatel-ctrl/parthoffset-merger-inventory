@@ -2876,7 +2876,9 @@ export default function JobSheetPreparationUpdateForm({ id: propId, isReadOnly =
               {/* The paper picked from the paper master, by its size (owner 2026-11-11): not a size typed in */}
               <CustomFormLabel>Paper (Job Paper Size, inch)</CustomFormLabel>
               <PaperPicker
-                quality={jobSheetPreparation.paperTypesLabels?.[0] || jobSheetPreparation.paperTypeLabel}
+                // Its Paper Type's name; a sheet started from an order has only the id (owner 2026-12-02): read from the list
+                quality={jobSheetPreparation.paperTypesLabels?.[0] || jobSheetPreparation.paperTypeLabel
+                  || paperTypes.find((t) => (jobSheetPreparation.paperTypes || []).map((x) => String(normalizeId(x))).includes(String(normalizeId(t))))?.name}
                 gsm={(artWorkDetails || []).map((r) => Number(r.gsm)).find((g) => g > 0)}
                 value={jobSheetPreparation.paperItemId}
                 code={jobSheetPreparation.paperCode}

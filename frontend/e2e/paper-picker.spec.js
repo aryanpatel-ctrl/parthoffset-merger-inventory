@@ -1,6 +1,7 @@
 /**
- * The Job Sheet's paper is picked from the paper master (owner 2026-11-11), not typed as a size: the list shows the papers
- * of the sheet's Paper Type and GSM by size and code, with their stock; the one picked is the sheet's paper on the server.
+ * The Job Sheet's paper is picked from the paper master (owner 2026-11-11), not typed as a size: a popup (owner
+ * 2026-12-02) lists the papers of the sheet's Paper Type and GSM with their size, mill and stock by warehouse, with a
+ * search bar; the one picked is the sheet's paper on the server.
  */
 import { test, expect } from "./fixtures";
 
@@ -48,10 +49,20 @@ test("the Job Sheet's paper is picked from the paper master by its size, and the
   await expect(picker).toContainText("23 × 36 in", { timeout: 30_000 });
   await expect(picker).toContainText("Art Card · 300 GSM papers from the paper master");
 
-  // Both sizes are offered; the other one is picked
-  await picker.getByRole("button").first().click();
-  await expect(page.getByRole("menuitem", { name: /23 × 36 in/ })).toBeVisible();
-  await page.getByRole("menuitem", { name: new RegExp(`25 × 37 in · ${otherCode}`) }).click();
+  // The popup (owner 2026-12-02): both sizes with their mill and stock; the search narrows it; the other one is picked
+  await page.getByTestId("paper-picker-open").click();
+  const popup = page.getByTestId("paper-picker-modal");
+  await expect(popup).toContainText("Select Paper");
+  await expect(popup).toContainText("The sheet asks Art Card · 300 GSM");
+  const otherRow = popup.getByTestId(`paper-row-${otherCode}`);
+  await expect(otherRow).toContainText("25 × 37");
+  await expect(otherRow).toContainText("63.5 × 94.0");
+  await expect(otherRow).toContainText("ITC");
+  await expect(popup.locator("tbody tr").filter({ hasText: "23 × 36" }).first()).toBeVisible();
+  await page.getByTestId("paper-search").fill("25x37");
+  await expect(popup.locator("tbody tr").filter({ hasText: "23 × 36" })).toHaveCount(0);
+  await otherRow.click();
+  await expect(popup).toBeHidden();
   await expect(picker).toContainText("25 × 37 in");
   // The size in cm follows the picked paper
   await expect(page.getByText("Job Paper Size (cm)").locator("xpath=ancestor::div[contains(@class,'chakra-form-control')][1]").locator("input").first()).toHaveValue("63.50");
