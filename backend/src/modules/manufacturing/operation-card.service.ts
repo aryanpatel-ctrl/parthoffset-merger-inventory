@@ -290,6 +290,7 @@ export class OperationCardService {
         id: f.id, seq: f.seq, label: labelOf(f), status: f.status, timerRunning: running.has(f.id), available,
         sourceLabel: source ? labelOf(source as (typeof facts)[number]) : null, needs: ready.get(f.id)?.waiting ?? [],
         check: f.check, sourceCheck: (source as (typeof facts)[number] | null)?.check, sourceHeld: !!source?.held,
+        sourceDone: (source as (typeof facts)[number] | null)?.status === 'completed',
       }, job.status);
       // An outside step's job work said in its reason (owner 2026-11-26): a draft to submit, at the job worker, waiting for QC
       const away = h.outside && !['done', 'cancelled'].includes(state) ? this.jobWorkWords(work.get(f.id), supplierOf.get(f.id) ?? null) : null;

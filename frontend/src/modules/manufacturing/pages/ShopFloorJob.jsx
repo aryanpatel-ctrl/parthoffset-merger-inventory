@@ -79,7 +79,8 @@ export default function ShopFloorJob() {
                 { key: "state", label: "State", render: (o) => { const [label, color] = LANE[o.state] ?? [o.state, "gray"]; return <span data-state={o.state}><IndicatorPill label={label} color={color} /></span>; } },
                 { key: "done", label: "Gave / planned", isNumeric: true, render: (o) => `${formatNumber(o.given ?? o.good)} / ${formatNumber(o.plannedOut)} ${o.unitOut ?? ""}` },
                 { key: "reason", label: "", render: (o) => (o.reason ? <Text as="span" fontSize="xs" color={o.state === "waiting" ? "indicator.orange.fg" : "fg.muted"} data-testid="lane-reason">{o.reason}</Text> : "") },
-                { key: "open", label: "", render: (o) => (UNLOCKED.includes(o.state)
+                // A started step stays openable while it waits (owner 2026-12-02: its final entry is made there)
+                { key: "open", label: "", render: (o) => (UNLOCKED.includes(o.state) || o.status === "work_in_progress"
                   ? <Text as="button" type="button" fontSize="sm" fontWeight="semibold" color="fg.link" onClick={() => open(o)} data-testid="lane-open">Open</Text>
                   : o.state === "done" ? <Text as="button" type="button" fontSize="sm" color="fg.muted" onClick={() => navigate(`/admin/manufacturing/operation-cards/${idOf(o)}`)} data-testid="lane-view">View</Text> : "") },
               ]} />
