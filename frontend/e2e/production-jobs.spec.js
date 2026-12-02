@@ -448,7 +448,8 @@ test("The manufacturing reports a sent job shows in; no cost anywhere for now (o
   // Manufacturing Reports: the job in the Production Jobs summary, its steps in the Operation Card summary
   await page.goto("/admin/manufacturing/reports/jobs");
   await expect(page.getByTestId("report-jobs-rows")).toContainText(job.jobCardNo, { timeout: 30_000 });
-  await page.getByTestId("reports-sidebar").getByText("Operation Card summary").click();
+  // One full-width page, the report picked from its Report dropdown (decision 40)
+  await page.getByTestId("report-picker").selectOption("operations");
   await expect(page).toHaveURL(/\/manufacturing\/reports\/operations$/);
   await expect(page.getByTestId("report-operations-rows")).toContainText(job.jobCardNo, { timeout: 30_000 });
 });
@@ -554,7 +555,7 @@ const pressStart = async (page, button) => {
   }
 };
 
-test("The machine screen: Start, Pause, Resume and Complete a card on the press, its timer becoming its entry; the Shop Floor shows the press", async ({ page, seed, api }) => {
+test("A card's console: Start, Pause, Resume and Complete a card on the press, its timer becoming its entry; the Plant Floor shows the press", async ({ page, seed, api }) => {
   const job = await seed.seedFloorJob();
   await page.goto(`/admin/manufacturing/jobs/edit/${job.id}`);
   await expect(status(page)).toHaveText("Open", { timeout: 30_000 });
@@ -573,56 +574,50 @@ test("The machine screen: Start, Pause, Resume and Complete a card on the press,
   await expect(page).toHaveURL(/\/inventory\/material-issue\/[0-9a-f]{24}$/, { timeout: 30_000 });
   const printing = (await api.get(`/production-jobs/${job.id}`)).operations.find((o) => o.operation === "printing");
 
-  // The press's screen: its card in the queue; Start runs it with its timer
-  await page.goto(`/admin/manufacturing/machines/${job.press}`);
-  const row = page.getByTestId(`queue-${printing.number}`);
-  await expect(row).toBeVisible({ timeout: 30_000 });
-  await pressStart(page, row.getByRole("button", { name: "Start" }));
-  await expect(page.getByTestId("machine-running")).toContainText(printing.number, { timeout: 30_000 });
-  await expect(page.getByTestId("machine-state")).toHaveText("Running");
-  await expect(page.getByTestId("machine-timer")).toHaveText(/^\d{2}:\d{2}:\d{2}$/);
+  // Its console (owner 2026-12-02: the machine's own screen is gone; each card's console starts it): Start runs it with its timer
+  await page.goto(`/admin/manufacturing/operation-cards/edit/${printing._id}`);
+  const panel = page.getByTestId("opc-console");
+  await expect(page.getByTestId("opc-console-state")).toHaveText("Ready to start", { timeout: 30_000 });
+  await pressStart(page, panel.getByRole("button", { name: "Start" }));
+  await expect(page.getByTestId("opc-console-state")).toHaveText("Running", { timeout: 30_000 });
+  await expect(page.getByTestId("opc-timer")).toHaveText(/^\d{2}:\d{2}:\d{2}$/);
 
   // The Plant Floor board, by machine (owner 2026-12-02): the press in Production, running this card for its job (its strip
-  // and its card first); the Idle tile hides it, Production shows it; the running strip opens the card
+  // and its card first); the Idle filter hides it, Production shows it; the running strip opens the card
   await page.goto("/admin/manufacturing/machines");
   const onFloor = page.getByTestId("floor-col-Heidelberg E2E");
   await expect(onFloor.getByTestId("floor-machine-state")).toHaveText("Production", { timeout: 30_000 });
   await expect(onFloor.getByTestId("machine-running-card")).toHaveAttribute("data-opc", printing.number);
   await expect(onFloor.getByTestId("machine-running-card")).toContainText(job.jobCardNo);
   await expect(onFloor.getByTestId(`floor-card-${printing.number}`)).toHaveAttribute("data-state", "running");
+  await expect(onFloor.getByTestId("floor-open-screen")).toHaveCount(0);
   await page.getByTestId("floor-status-filter").selectOption("Idle");
   await expect(page.getByTestId("floor-col-Heidelberg E2E")).toHaveCount(0);
   await page.getByTestId("floor-status-filter").selectOption("Production");
   await expect(onFloor).toBeVisible();
   await onFloor.getByTestId("machine-running-card").click();
-  await expect(page).toHaveURL(/\/admin\/manufacturing\/operation-cards\/(edit\/)?[0-9a-f]{24}/);
+  await expect(page).toHaveURL(new RegExp(`/admin/manufacturing/operation-cards/edit/${printing._id}`));
+  // An old link to a machine's screen opens the Plant Floor
   await page.goto(`/admin/manufacturing/machines/${job.press}`);
-  await expect(page.getByTestId("machine-running")).toContainText(printing.number, { timeout: 30_000 });
-  // Paused (a plain pause: no downtime): on hold, back in the queue to Resume
-  await page.getByRole("button", { name: "Pause" }).click();
+  await expect(page).toHaveURL(/\/admin\/manufacturing\/machines$/, { timeout: 30_000 });
+
+  // Paused (a plain pause: no downtime): on hold; resumed, its timer running (ERPNext: the Job Card's Pause Job, Resume Job)
+  await page.goto(`/admin/manufacturing/operation-cards/edit/${printing._id}`);
+  await expect(page.getByTestId("opc-console-state")).toHaveText("Running", { timeout: 30_000 });
+  await panel.getByRole("button", { name: "Pause" }).click();
   await expect(page.getByTestId("pause-dialog")).toBeVisible();
   await page.getByTestId("pause-dialog").getByRole("button", { name: "Pause" }).click();
-  await expect(page.getByTestId(`queue-${printing.number}`).getByRole("button", { name: "Resume" })).toBeVisible({ timeout: 30_000 });
-  // Its own page (ERPNext: the Job Card's Resume Job, Pause Job): on hold; resumed there, its timer running
-  await page.goto(`/admin/manufacturing/operation-cards/edit/${printing._id}`);
   await expect(page.getByTestId("opc-status")).toHaveText("On hold", { timeout: 30_000 });
   await pressStart(page, page.getByRole("button", { name: "Resume" }));
   await expect(page.getByTestId("opc-status")).toHaveText("Work in progress", { timeout: 30_000 });
   await expect(page.getByTestId("opc-timer")).toHaveText(/^\d{2}:\d{2}:\d{2}$/);
-  // Running: its machine console has Pause and Complete (owner 2026-11-21)
-  const panel = page.getByTestId("opc-console");
-  await expect(panel.getByRole("button", { name: "Complete" })).toBeVisible();
   await expect(panel.getByRole("button", { name: "Pause" })).toBeVisible();
-  await expect(page.getByTestId("opc-console-state")).toHaveText("Running");
-  // The machines' screens (off the menu for now, owner 2026-11-21; Plant Floor's address opens the Shop Floor): the press running; its screen
+  // The old Plant Floor address opens the Shop Floor
   await page.goto("/admin/manufacturing/floor");
   await expect(page).toHaveURL(/\/admin\/manufacturing\/shop-floor$/);
-  await page.goto("/admin/manufacturing/machines");
-  const pressRow = page.getByTestId("floor-col-Heidelberg E2E");
-  await expect(pressRow.getByTestId("floor-machine-state")).toHaveText("Production", { timeout: 30_000 });
-  await pressRow.getByTestId("floor-open-screen").click();
-  await page.getByTestId("machine-running").getByRole("button", { name: "Complete" }).click();
-  // What the console measured is shown, not asked (owner 2026-11-23): its minutes, the press, its runs; Change opens the boxes
+  // Complete on its console: what it measured is shown, not asked (owner 2026-11-23): its minutes, the press, its runs; Change opens the boxes
+  await page.goto(`/admin/manufacturing/operation-cards/edit/${printing._id}`);
+  await page.getByTestId("opc-console").getByRole("button", { name: "Complete" }).click();
   const measured = page.getByTestId("entry-measured");
   await expect(measured).toContainText("From the machine console", { timeout: 30_000 });
   await expect(measured).toContainText("on Heidelberg E2E");
@@ -633,7 +628,7 @@ test("The machine screen: Start, Pause, Resume and Complete a card on the press,
   await expect(page.getByText("From the machine console")).toHaveCount(0);
   await page.getByLabel("Good").fill("380");
   await page.getByRole("button", { name: "Save entry" }).click();
-  await expect(page.getByTestId("machine-running")).toContainText("Nothing running", { timeout: 30_000 });
+  await expect.poll(async () => (await api.get(`/operation-cards/${printing._id}`)).totals.good, { timeout: 30_000 }).toBe(380);
   const card = await api.get(`/operation-cards/${printing._id}`);
   expect(card.totals.good).toBe(380);
   // The entry carries what the console measured: the press and the operator chosen at Start

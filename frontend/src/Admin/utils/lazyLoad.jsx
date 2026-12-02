@@ -275,7 +275,6 @@ export const SubcontractingOrders = lazyPage(() => import("../../modules/manufac
 export const SubcontractingOrderDoc = lazyPage(() => import("../../modules/manufacturing/pages/SubcontractingOrderDoc"));
 export const SubcontractingReceipts = lazyPage(() => import("../../modules/manufacturing/pages/SubcontractingReceipts"));
 export const SubcontractingReceiptDoc = lazyPage(() => import("../../modules/manufacturing/pages/SubcontractingReceiptDoc"));
-export const MachineScreen = lazyPage(() => import("../../modules/manufacturing/pages/MachineScreen"));
 export const ProductionReceiptDoc = lazyPage(() => import("../../modules/manufacturing/pages/ProductionReceiptDoc"));
 export const OperationCards = lazyPage(() => import("../../modules/manufacturing/pages/OperationCards"));
 export const OperationCardDoc = lazyPage(() => import("../../modules/manufacturing/pages/OperationCardDoc"));

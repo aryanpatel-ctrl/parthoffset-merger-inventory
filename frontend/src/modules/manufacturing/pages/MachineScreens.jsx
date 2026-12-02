@@ -37,7 +37,7 @@ function Go({ to, children, testId }) {
 /**
  * Manufacturing › Shop Floor › Machine Screen (owner 2026-11-17: the shop floor on one screen, by machine): each machine
  * with what it does now (the card it runs, its job, who runs it and for how long; or why it is stopped and since when),
- * what waits on it next, and Open screen (the operator's Start, Pause, Resume and Complete; F13). What needs a person is
+ * what waits on it next (a card's console starts, pauses and completes it; owner 2026-12-02: no machine screen of its own). What needs a person is
  * first: stopped machines, then running, on hold, idle. Filtered by state and machine type. Read again every 30 seconds
  */
 export default function MachineScreens() {
@@ -145,7 +145,7 @@ export default function MachineScreens() {
         )}
         {view === "board" && machines.length > 0 && shown.length > 0 && (
           boardMachines.length
-            ? <PlantFloorBoard machines={boardMachines} onOpenCard={openCard} onOpenMachine={(m) => navigate(`/admin/manufacturing/machines/${idOf(m)}`)} onArrange={mayRun ? setArranging : undefined} />
+            ? <PlantFloorBoard machines={boardMachines} onOpenCard={openCard} onArrange={mayRun ? setArranging : undefined} />
             : <Text color="fg.subtle" py={6} textAlign="center">{words.length ? `No card on these machines matches "${search}"` : "No machine has work now: untick Only machines with work to see them all"}</Text>
         )}
         {machines.length > 0 && shown.length === 0 && <Text color="fg.subtle">No machine is like that now.</Text>}
@@ -187,7 +187,6 @@ export default function MachineScreens() {
                   ))}
                   {(m.waiting ?? 0) > (m.queue ?? []).length && <Text fontSize="xs" color="fg.subtle">{`and ${m.waiting - m.queue.length} more`}</Text>}
                 </Box>
-                <Button size="sm" variant="primary" onClick={() => navigate(`/admin/manufacturing/machines/${idOf(m)}`)}>Open screen</Button>
               </Grid>
             </ErpCard>
           );

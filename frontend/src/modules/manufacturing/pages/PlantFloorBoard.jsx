@@ -12,7 +12,7 @@ import { PriorityBadge } from "../components/PriorityParts";
  * job's Shop Floor board) and it shows the job, customer, product, the process, what it gave of what is planned, why it
  * waits, who runs it and when it is booked; it opens the operation card.
  *
- *   <PlantFloorBoard machines={shown} onOpenCard={(card) => …} onOpenMachine={(machine) => …} />
+ *   <PlantFloorBoard machines={shown} onOpenCard={(card) => …} onArrange={(move) => …} />
  */
 const CARD_STATES = {
   running: { label: "Running", color: "orange", rank: 0 },
@@ -117,7 +117,7 @@ function Card({ card, onOpen, drag }) {
   );
 }
 
-function MachineColumn({ m, onOpenCard, onOpenMachine, drag }) {
+function MachineColumn({ m, onOpenCard, drag }) {
   const st = MACHINE_STATES[m.status] ?? MACHINE_STATES.Off;
   // The queue's own order, as the server keeps it (running, priority, the planner's place, started, delivery date)
   const cards = m.cards ?? [];
@@ -165,7 +165,6 @@ function MachineColumn({ m, onOpenCard, onOpenMachine, drag }) {
           <Text fontSize="11px" color="fg.subtle">
             {cards.length ? `${cards.length} card${cards.length === 1 ? "" : "s"}${ready ? ` · ${ready} ready` : ""}` : "No card on it"}
           </Text>
-          <Button size="xs" variant="outline" onClick={() => onOpenMachine(m)} data-testid="floor-open-screen">Open screen</Button>
         </Flex>
       </Box>
       <Flex direction="column" gap={2} p={2} overflowY="auto" flex="1">
@@ -186,7 +185,7 @@ function MachineColumn({ m, onOpenCard, onOpenMachine, drag }) {
  * `onArrange` (the planner may move cards: owner 2026-12-02): called on a drop with { card, from, to, order, before }:
  * the same machine, its queue's new order (card ids); another machine, the card it goes before (none: last)
  */
-export default function PlantFloorBoard({ machines, onOpenCard, onOpenMachine, onArrange }) {
+export default function PlantFloorBoard({ machines, onOpenCard, onArrange }) {
   const [dragging, setDragging] = useState(null);
   const [target, setTarget] = useState(null);
   const machineOf = (card) => machines.find((x) => (x.cards ?? []).some((c) => c.opcId === card.opcId));
@@ -216,7 +215,7 @@ export default function PlantFloorBoard({ machines, onOpenCard, onOpenMachine, o
   } : null;
   return (
     <Flex gap={3} overflowX="auto" pb={3} align="stretch" data-testid="plant-floor-board">
-      {machines.map((m) => <MachineColumn key={idOf(m)} m={m} onOpenCard={onOpenCard} onOpenMachine={onOpenMachine} drag={drag} />)}
+      {machines.map((m) => <MachineColumn key={idOf(m)} m={m} onOpenCard={onOpenCard} drag={drag} />)}
     </Flex>
   );
 }

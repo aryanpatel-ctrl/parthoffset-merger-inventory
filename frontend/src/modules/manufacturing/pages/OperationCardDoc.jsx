@@ -327,7 +327,7 @@ export default function OperationCardDoc() {
             { label: "Operation", value: card.label },
             { label: "Job", value: <Go to={`/admin/manufacturing/shop-floor/${jobId}`}>{card.job.number}</Go> },
             { label: "Product (SOB)", value: card.sobNumber },
-            { label: "Workstation", value: card.machineId && !card.outside ? <Go to={`/admin/manufacturing/machines/${card.machineId}`}>{card.machineName ?? "Its machine"}</Go> : card.machineName || (card.outside ? "Outside" : "") },
+            { label: "Workstation", value: card.machineName || (card.outside ? "Outside" : "") },
             { label: "Booked", value: card.plannedStart ? `${when(card.plannedStart)} – ${when(card.plannedEnd)}` : "Not booked", testId: "opc-booked" },
             { label: "Actual start", value: card.time?.startedAt ? when(card.time.startedAt) : "Not started" },
             { label: "Actual end", value: card.time?.completedAt ? when(card.time.completedAt) : "" },
@@ -440,7 +440,8 @@ export default function OperationCardDoc() {
         {/* What it is linked to, on the right (the ERPNext look): its job, its workstation, its source, what was made from it */}
         <ErpSidebar side="right" testId="opc-connections" groups={[
           { label: "Work Order", items: [{ key: "job", label: card.job.number, to: `/admin/manufacturing/jobs/${jobId}` }, { key: "floor", label: "Its operations", sub: "Shop Floor", to: `/admin/manufacturing/shop-floor/${jobId}` }] },
-          { label: "Workstation", items: card.machineId && !card.outside ? [{ key: "machine", label: card.machineName ?? "Its machine", to: `/admin/manufacturing/machines/${card.machineId}` }] : [] },
+          // Its machine on the Plant Floor board (owner 2026-12-02: no machine screen of its own)
+          { label: "Workstation", items: card.machineId && !card.outside ? [{ key: "machine", label: card.machineName ?? "Its machine", sub: "Plant Floor", to: "/admin/manufacturing/machines" }] : [] },
           { label: "Takes from", items: sourceId ? [{ key: sourceId, label: card.source.label, to: `/admin/manufacturing/operation-cards/${sourceId}` }] : [] },
           ...madeFrom.map((g) => ({ label: g.label, items: g.items })),
         ]} />
