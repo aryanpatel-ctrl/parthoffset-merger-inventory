@@ -108,17 +108,6 @@ export default function MachineScreens() {
         {list.data && machines.length === 0 && <Text color="fg.subtle">No machine at the plant: add machines under Setup › Machines.</Text>}
         {machines.length > 0 && (
           <>
-            {/* The machines by status (each filters), then the cards on the floor */}
-            <Grid templateColumns={{ base: "repeat(2, 1fr)", md: "repeat(4, 1fr)", xl: "repeat(7, 1fr)" }} gap={3} mb={4} data-testid="shop-floor-filters">
-              {[["all", "All machines", "gray", machines.length], ...TILES.map(([k, l, c]) => [k, l, c, counts[k] ?? 0])].filter(([k, , , n]) => k === "all" || n > 0 || ["Problem", "Production", "Idle", "Off"].includes(k)).map(([k, l, c, n]) => (
-                <Box key={k} as="button" type="button" onClick={() => setState(k)} aria-pressed={state === k} data-testid={`shop-floor-state-${k}`}
-                  textAlign="left" bg="white" border="1px solid" borderColor={state === k ? `${c === "gray" ? "brand" : c}.400` : "border.default"} borderLeft="4px solid" borderLeftColor={`${c}.400`}
-                  borderRadius="lg" px={3} py={2.5} boxShadow={state === k ? "md" : "xs"} transition="box-shadow .15s" _hover={{ boxShadow: "md" }}>
-                  <Text fontSize="2xl" fontWeight="700" color="fg.heading" lineHeight="1">{n}</Text>
-                  <Text mt={1} fontSize="xs" color="fg.subtle">{l}</Text>
-                </Box>
-              ))}
-            </Grid>
             <Flex gap={3} mb={3} wrap="wrap" align="center" bg="white" border="1px solid" borderColor="border.default" borderRadius="lg" px={3} py={2}>
               {view === "board" && (
                 <InputGroup size="sm" w={{ base: "100%", md: "20rem" }}>
@@ -126,6 +115,11 @@ export default function MachineScreens() {
                   <Input placeholder="Search a job, customer, product, card or process" value={search} onChange={(e) => setSearch(e.target.value)} borderRadius="md" data-testid="floor-search" />
                 </InputGroup>
               )}
+              {/* The machines by status, with how many (owner 2026-12-02: no tiles, the board takes the room) */}
+              <Select size="sm" w="12rem" value={state} onChange={(e) => setState(e.target.value)} aria-label="Machine status" data-testid="floor-status-filter">
+                <option value="all">{`All machines (${machines.length})`}</option>
+                {TILES.filter(([k]) => counts[k] || ["Problem", "Production", "Idle", "Off"].includes(k)).map(([k, l]) => <option key={k} value={k}>{`${l} (${counts[k] ?? 0})`}</option>)}
+              </Select>
               {types.length > 1 && (
                 <Select size="sm" w="12rem" value={type} onChange={(e) => setType(e.target.value)} aria-label="Workstation Type">
                   <option value="">Every Workstation Type</option>
