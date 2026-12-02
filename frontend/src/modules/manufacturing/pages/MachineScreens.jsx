@@ -6,7 +6,7 @@ import { Box, Button, ButtonGroup, Checkbox, Flex, Grid, IconButton, Input, Inpu
 import { RepeatIcon, SearchIcon } from "@chakra-ui/icons";
 import apiClient from "../../../api/client";
 import LoadProblem from "../../../shared/doc/LoadProblem";
-import { ErpCard, ErpPageHead, IndicatorPill } from "../../../shared/erp";
+import { ErpCard, IndicatorPill } from "../../../shared/erp";
 import { usePermission } from "../../../hooks/usePermission";
 import PlantFloorBoard, { CardLegend } from "./PlantFloorBoard";
 import { ReasonDialog } from "../../../shared/doc";
@@ -70,7 +70,6 @@ export default function MachineScreens() {
   const types = [...new Set(machines.map((m) => m.type).filter(Boolean))].sort();
   const shown = machines.filter((m) => (state === "all" || m.status === state) && (!type || m.type === type))
     .sort((a, b) => ORDER.indexOf(a.status) - ORDER.indexOf(b.status) || a.name.localeCompare(b.name));
-  const waitingAll = machines.reduce((t, m) => t + (m.waiting ?? 0), 0);
   const cardPage = (opcId) => `/admin/manufacturing/operation-cards/${opcId}`;
   // The board: the machines filtered as the list, each machine's cards narrowed by the search (job, customer, product,
   // operation card, process); with a search only the machines with a card it finds; with work only, those with a card,
@@ -89,7 +88,7 @@ export default function MachineScreens() {
   return (
     <Box bg="bg.subtle" minH="100%" data-testid="machine-screens">
       <Helmet><title>Plant Floor | Parthoffset</title></Helmet>
-      <ErpPageHead title="Plant Floor" subtitle={list.data ? `${ORDER.filter((k) => counts[k]).map((k) => `${counts[k]} ${STATE[k][0]}`).join(" · ")} · ${waitingAll} ${waitingAll === 1 ? "card waits" : "cards wait"}` : "Each machine: what it runs now and what is next"} />
+      {/* No page head (owner 2026-12-02): the top bar names the page; the counts are in the status filter and the legend */}
       <ReasonDialog
         isOpen={!!arranging}
         title={arranging ? (arranging.order ? `Move ${arranging.card.number} in ${arranging.to.name}'s queue?` : `Move ${arranging.card.number} to ${arranging.to.name}?`) : ""}
