@@ -51,21 +51,17 @@ test("a job moves across the board: To submit, then Waiting for material; Issue 
   await expect(page).toHaveURL(/\/admin\/inventory\/material-issue\/edit\/[0-9a-f]{24}$/);
 });
 
-test("Production Receipts, Machine Screen and Leftovers to Return open and show what is there", async ({ page, seed }) => {
+test("Production Receipts, the Plant Floor and Leftovers to Return open and show what is there", async ({ page, seed }) => {
   await seed.seedFloorJob();
   await page.goto("/admin/manufacturing/receipts");
-  await expect(page.getByTestId("production-receipts")).toBeVisible({ timeout: 30_000 });
-  await expect(page.getByTestId("receipts-list")).toBeVisible();
-  // The Job Sheet style list: its search goes to the server; nothing has this number
-  await page.getByTestId("receipts-list").getByPlaceholder("Search").fill("NO-SUCH-RECEIPT");
-  await expect(page.getByTestId("receipts-list").getByText("No records found")).toBeVisible({ timeout: 30_000 });
+  // A plain list as every other (decision 40): its status tabs, the search going to the server; nothing has this number
+  await expect(page.getByTestId("receipts-tabs")).toBeVisible({ timeout: 30_000 });
+  await page.getByPlaceholder("Search").first().fill("NO-SUCH-RECEIPT");
+  await expect(page.getByText("No records found")).toBeVisible({ timeout: 30_000 });
 
-  // Machine Screen: the press, and its screen
+  // The Plant Floor: its board by machine (owner 2026-12-02: no machine screen of its own)
   await page.goto("/admin/manufacturing/machines");
-  const press = page.getByTestId("machine-Heidelberg E2E").first();
-  await expect(press).toBeVisible({ timeout: 30_000 });
-  await press.getByRole("button", { name: "Open screen" }).click();
-  await expect(page).toHaveURL(/\/admin\/manufacturing\/machines\/[0-9a-f]{24}$/);
+  await expect(page.getByTestId("floor-status-filter")).toBeVisible({ timeout: 30_000 });
 
   await page.goto("/admin/manufacturing/leftovers");
   await expect(page.getByTestId("leftover-jobs")).toBeVisible({ timeout: 30_000 });

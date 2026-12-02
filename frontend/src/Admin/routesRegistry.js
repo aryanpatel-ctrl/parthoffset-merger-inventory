@@ -371,7 +371,8 @@ export const ROUTES = [
   { path: "/manufacturing/qc-check-lists", component: P.QcCheckLists, permission: "jobcardgenerate_read", title: "QC Check Lists", module: MANUFACTURING },
   // Owner 2026-11-17: one floor screen, Shop Floor (each machine, what it runs now and its queue); Plant Floor went
   { path: "/manufacturing/floor", component: redirectTo("/manufacturing/shop-floor"), permission: "jobcardgenerate_read", title: "Shop Floor", module: MANUFACTURING },
-  { path: "/manufacturing/machines/:id", component: P.MachineScreen, permission: "jobcardgenerate_read", title: "Machine", module: MANUFACTURING, parent: "/manufacturing/machines" },
+  // A machine's own screen is gone (owner 2026-12-02): its old address opens the Plant Floor; a card is worked on its console
+  { path: "/manufacturing/machines/:id", component: redirectTo("/manufacturing/machines"), permission: "jobcardgenerate_read", title: "Plant Floor", module: MANUFACTURING },
   { path: "/manufacturing/planning", component: P.MachinePlanning, permission: "jobcardgenerate_read", title: "Machine Planning", module: MANUFACTURING },
   { path: "/manufacturing/material-planning", component: P.MaterialRequirementsPlanning, permission: "materialRequisition_read", title: "Material Requirements Planning", module: MANUFACTURING },
   { path: "/manufacturing/reports", component: P.ManufacturingReports, permission: "jobcardgenerate_read", title: "Manufacturing Reports", module: MANUFACTURING },
