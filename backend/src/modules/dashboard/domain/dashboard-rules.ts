@@ -99,7 +99,7 @@ export { addDays };
 export type HomeTone = 'red' | 'orange' | 'blue';
 export interface HomeCardDef {
   key: string;
-  group: 'Sales' | 'Planning' | 'Store' | 'Purchase' | 'Quality' | 'Dispatch';
+  group: 'Sales' | 'Planning' | 'Production' | 'Store' | 'Purchase' | 'Quality' | 'Dispatch';
   title: string;
   /** One line: what it means and what to do */
   hint: string;
@@ -139,6 +139,8 @@ export const HOME_CARDS: readonly HomeCardDef[] = [
   { key: 'grnsInQc', group: 'Quality', title: 'GRNs waiting for QC', hint: 'Received goods in quality inspection: not usable until checked', tone: 'orange', path: '/admin/inventory/quality-check', docType: 'GRN', statuses: ['sent_to_qc'], rights: ['grn_read'] },
   { key: 'readyToDispatch', group: 'Dispatch', title: 'Orders ready to dispatch', hint: 'Produced and not fully dispatched', tone: 'orange', path: '/admin/dispatch', rights: ['dispatch_read'] },
   { key: 'dispatchDrafts', group: 'Dispatch', title: 'Dispatches to send', hint: 'Saved as drafts', tone: 'orange', path: '/admin/dispatch', docType: 'DSP', statuses: ['draft'], rights: ['dispatch_read'] },
+  // Owner 2026-12-03: a card's timer running longer than its plant's longest shift was most likely left running
+  { key: 'timersLeftRunning', group: 'Production', title: 'Timers left running', hint: 'Running longer than a shift: pause or complete them with their real time', tone: 'red', path: '/admin/manufacturing/machines', rights: ['jobcardgenerate_read'] },
 ];
 
 /** An order's due date: its order date and its days to deliver */

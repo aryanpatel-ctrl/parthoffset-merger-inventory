@@ -513,7 +513,7 @@ export class OperationCardService {
     return {
       today: localToday(company.timeZone),
       // Each with its length in minutes (a timer left running past a shift is entered by hand: owner 2026-12-03)
-      shifts: await ctx.tx.select({ id: shifts.id, name: shifts.name, minutes: sql<number>`(extract(epoch from (${shifts.endsAt} - ${shifts.startsAt})) / 60 + case when ${shifts.endsAt} <= ${shifts.startsAt} then 1440 else 0 end)::float8` })
+      shifts: await ctx.tx.select({ id: shifts.id, name: shifts.name, startsAt: shifts.startsAt, endsAt: shifts.endsAt, minutes: sql<number>`(extract(epoch from (${shifts.endsAt} - ${shifts.startsAt})) / 60 + case when ${shifts.endsAt} <= ${shifts.startsAt} then 1440 else 0 end)::float8` })
         .from(shifts).where(and(eq(shifts.plantId, op.plantId), eq(shifts.status, 1))).orderBy(asc(shifts.name)),
       machines: plantMachines.filter((m) => m.id === op.machineId || (m.status === 1 && m.operationKinds.includes(op.operation))).map((m) => ({ id: m.id, name: m.name })),
       // Each with the machines they run (owner 2026-11-26: Start offered every floor person; the card's machine's come first)

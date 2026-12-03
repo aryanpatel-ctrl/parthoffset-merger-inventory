@@ -167,6 +167,11 @@ export class MachineScreenService {
     const list = await ctx.tx.select({ id: machines.id, name: machines.name, type: typeNameSql, floorStatus: machines.floorStatus, operationKinds: machines.operationKinds, plantId: machines.plantId }).from(machines)
       .where(and(inArray(machines.plantId, plantIds), eq(machines.status, 1), eq(machines.outside, false), ne(machines.placeKind, 'job_worker'))).orderBy(asc(machines.name));
     const ids = list.map((m) => m.id);
+    // Each plant's longest shift (minutes): a run longer than it was most likely left running (owner 2026-12-03)
+    const longest = new Map((await ctx.tx.execute<{ plant_id: string; minutes: number }>(sql`
+      select plant_id, max(extract(epoch from (ends_at - starts_at)) / 60 + case when ends_at <= starts_at then 1440 else 0 end)::float8 as minutes
+      from shifts where status = 1 group by plant_id`)).rows.map((r) => [r.plant_id, Number(r.minutes)]));
+    const tooLong = (plantId: string, minutes: number | null) => minutes !== null && minutes > (longest.get(plantId) ?? 1440);
     if (!ids.length) return { machines: [] };
     const down = await ctx.tx.select({ id: downtimeEntries.id, machineId: downtimeEntries.machineId, number: documents.number, reason: reasons.label, from: downtimeEntries.fromAt }).from(downtimeEntries).innerJoin(documents, eq(documents.id, downtimeEntries.id))
       .innerJoin(reasons, eq(reasons.id, downtimeEntries.reasonId)).where(and(inArray(downtimeEntries.machineId, ids), eq(documents.status, 'running')));
@@ -223,6 +228,7 @@ export class MachineScreenService {
         given: row?.given ?? 0, plannedOut: row?.plannedOut ?? null, unitOut: row?.unitOut ?? null,
         operator: r?.operator ?? row?.operatorName ?? null, from: x.from,
         runningSince: r?.startedAt ?? null, runningMinutes: r ? Math.round(minutesBetween(r.startedAt, now)) : null,
+        leftRunning: r ? tooLong(x.plantId, Math.round(minutesBetween(r.startedAt, now))) : false,
         // Its job's priority and delivery date (owner 2026-12-02); the planner's place and why, when it was moved
         priority: x.priority ?? 'normal', due: dueOf.get(x.jobId) ?? null, late: lateOf.get(x.jobId) ?? false,
         rank: x.rank, movedNote: x.queueNote, movedAt: x.queueMovedAt,
@@ -246,7 +252,7 @@ export class MachineScreenService {
           // down, Production while a card runs, Idle while one is paused, Off otherwise
           status: m.floorStatus ?? (d ? 'Problem' : r ? 'Production' : p ? 'Idle' : 'Off'),
           down: d ? { id: d.id, number: d.number, reason: d.reason, since: d.from, minutes: Math.round(minutesBetween(d.from, now)) } : null,
-          running: r ? { opcId: r.opcId, number: r.number, jobNumber: r.jobNumber, operation: kinds.label(r.operation), operator: r.operator, since: r.startedAt, minutes: Math.round(minutesBetween(r.startedAt, now)) } : null,
+          running: r ? { opcId: r.opcId, number: r.number, jobNumber: r.jobNumber, operation: kinds.label(r.operation), operator: r.operator, since: r.startedAt, minutes: Math.round(minutesBetween(r.startedAt, now)), leftRunning: tooLong(m.plantId, Math.round(minutesBetween(r.startedAt, now))) } : null,
           paused: p ? { opcId: p.opcId, number: p.number } : null,
           next: n ? { number: n.number, jobNumber: n.jobNumber, operation: kinds.label(n.operation), from: n.from } : null,
           // What waits on it: how many cards, and the first few

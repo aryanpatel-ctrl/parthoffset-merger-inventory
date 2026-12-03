@@ -290,6 +290,14 @@ export class DashboardService {
     counts.posOverdue = po ? po.overdue : null;
     const dispatch = await this.dispatch(ctx, scopeOf(['dispatch_read']), null);
     counts.readyToDispatch = dispatch ? dispatch.readyToDispatch : null;
+    // Timers left running (owner 2026-12-03): a card's run longer than its plant's longest shift
+    const floor = scopeOf(['jobcardgenerate_read']);
+    counts.timersLeftRunning = none(floor) ? null : Number((await ctx.tx.execute<{ n: number }>(sql`
+      select count(*)::int as n from operation_card_timers t join operation_cards c on c.id = t.opc_id join documents d on d.id = c.id
+      where t.ended_at is null and d.status not in ('completed', 'cancelled')
+        and now() - t.started_at > coalesce((select max(s.ends_at - s.starts_at + case when s.ends_at <= s.starts_at then interval '1 day' else interval '0' end)
+          from shifts s where s.plant_id = c.plant_id and s.status = 1), interval '1 day')
+        and ${inScope(floor, D.company, D.plant)}`)).rows[0].n);
 
     const out: { key: string; group: string; title: string; hint: string; tone: HomeTone; count: number; path: string; tab: string | null }[] = [];
     for (const c of HOME_CARDS) {
