@@ -80,12 +80,14 @@ export default function SubcontractingOrderDoc() {
     { label: draft ? "Cancel draft…" : "Cancel…", danger: true, hidden: !["draft", "open"].includes(o.status), onClick: () => setAsking("cancel") },
   ] : [];
   const headline = o.status === "cancelled" ? { color: "red", text: `Cancelled${o.cancelReason ? `: ${o.cancelReason}` : ""}.` }
-    : draft ? { color: "orange", text: `Draft: ${formatNumber(o.qty)} ${o.uom} of ${o.service} for ${o.supplierName} at ${formatMoney(o.rate)} a piece (${formatMoney(o.amount)}). Submit opens it.` }
+    : draft ? { color: "orange", text: "Draft: check the order below, then press Submit. After that, Transfer Material sends the work to the job worker." }
       : o.status === "closed" ? { color: "green", text: `Closed: ${formatNumber(o.received)} of ${formatNumber(o.qty)} ${o.uom} received; the rest is not coming.` }
         : o.status === "completed" ? { color: "green", text: `Completed: all ${formatNumber(o.qty)} ${o.uom} received (${formatNumber(o.accepted)} accepted${o.wasted ? `, ${formatNumber(o.wasted)} waste` : ""}).` }
-          : { color: "blue", text: `${o.statusLabel}: ${formatNumber(o.sent)} of ${formatNumber(o.qty)} ${o.uom} sent, ${formatNumber(o.out)} at ${o.supplierName}, ${formatNumber(o.received)} received (${formatNumber(o.perReceived)}%).` };
+          // Its next step only (its figures are in Progress below)
+          : o.out > 0 ? { color: "blue", text: `With ${o.supplierName} now. When it comes back: Create Subcontracting Receipt.` }
+            : leftToSend > 0 ? { color: "blue", text: "Submitted: Transfer Material sends the work to the job worker." }
+              : { color: "blue", text: `${o.statusLabel}.` };
   const box = (k, testId, props = {}) => <Input size="sm" value={form[k]} onChange={(e) => set(k, e.target.value)} data-testid={testId} {...props} />;
-  const linkTo = (to, text) => <Link as={RouterLink} to={to} color="fg.link">{text}</Link>;
 
   return (
     <Box bg="bg.subtle" minH="100%">
@@ -99,60 +101,37 @@ export default function SubcontractingOrderDoc() {
       <Flex px={{ base: 3, md: 5 }} py={4} gap={5} direction={{ base: "column", lg: "row" }} align="flex-start">
         <Box flex="1" minW={0} maxW="1200px">
           <ErpCard mb={4} p={{ base: 3, md: 5 }}><ErpHeadline color={headline.color} testId="sco-headline">{headline.text}</ErpHeadline></ErpCard>
+          {/* Owner 2026-12-03 ("why this much", "remove those tables"): the order in one block and its progress once
+              submitted; no tables. Its Operation Card, Work Order, challans and receipts are on the right */}
           <ErpCard>
-            <ErpSection title="Subcontracting Order">
+            <ErpSection title="Order">
               <ErpFields columns={[
                 [
-                  { label: "Job Worker", value: o.supplierName },
-                  { label: "GSTIN", value: o.gstin || "Unregistered" },
-                  { label: "Date", value: changing ? box("transactionDate", "sco-date", { type: "date", w: "11rem" }) : formatDate(o.transactionDate) },
-                  { label: "Required By", value: changing ? box("scheduleDate", "sco-required-by", { type: "date", w: "11rem" }) : formatDate(o.scheduleDate) },
+                  { label: "Job Worker", value: <span data-testid="sco-job-worker">{o.supplierName}{o.gstin ? <Text as="span" fontSize="xs" color="fg.subtle">{` · ${o.gstin}`}</Text> : null}</span> },
+                  { label: "Process", value: o.service },
+                  { label: `Qty (${o.uom})`, value: changing ? box("qty", "sco-qty", { type: "number", min: 0, w: "9rem" }) : formatNumber(o.qty) },
+                  { label: "Rate a piece", value: changing ? box("rate", "sco-rate", { type: "number", min: 0, w: "9rem" }) : formatMoney(o.rate) },
+                  { label: "Amount", value: <span data-testid="sco-amount">{formatMoney(changing ? Math.round((Number(form.qty) || 0) * (Number(form.rate) || 0) * 100) / 100 : o.amount)}</span> },
                 ],
                 [
-                  { label: "Operation Card", value: linkTo(`/admin/manufacturing/operation-cards/${idOf(o.opcId)}`, `${o.opcNumber} · ${o.service}`) },
-                  { label: "Work Order", value: linkTo(`/admin/manufacturing/jobs/${idOf(o.cardId)}`, o.jobNumber) },
+                  { label: "Date", value: changing ? box("transactionDate", "sco-date", { type: "date", w: "11rem" }) : formatDate(o.transactionDate) },
+                  { label: "Required By", value: changing ? box("scheduleDate", "sco-required-by", { type: "date", w: "11rem" }) : formatDate(o.scheduleDate) },
                   { label: "Note", value: changing ? <Textarea size="sm" rows={2} value={form.note} onChange={(e) => set("note", e.target.value)} /> : o.note },
                 ],
               ]} />
             </ErpSection>
-            <ErpSection title="Service Items">
-              <ErpGrid testId="sco-service" rows={[o]} rowKey={() => "service"} columns={[
-                { key: "service", label: "Service", render: () => o.service },
-                { key: "qty", label: `Qty (${o.uom})`, isNumeric: true, render: () => (changing ? box("qty", "sco-qty", { type: "number", min: 0, w: "8rem" }) : formatNumber(o.qty)) },
-                { key: "rate", label: "Rate", isNumeric: true, render: () => (changing ? box("rate", "sco-rate", { type: "number", min: 0, w: "8rem" }) : formatMoney(o.rate)) },
-                { key: "amount", label: "Amount", isNumeric: true, render: () => formatMoney(changing ? Math.round((Number(form.qty) || 0) * (Number(form.rate) || 0) * 100) / 100 : o.amount) },
-                { key: "sent", label: "Sent", isNumeric: true, render: () => formatNumber(o.sent) },
-                { key: "received", label: "Received", isNumeric: true, render: () => formatNumber(o.received) },
-                { key: "per", label: "% Received", isNumeric: true, render: () => `${formatNumber(o.perReceived)}%` },
-              ]} />
-              <Text fontSize="xs" color="fg.subtle" mt={2}>The job worker's bill is entered in the accounts software.</Text>
-            </ErpSection>
-            <ErpSection title="Supplied Items">
-              <ErpGrid testId="sco-supplied" rows={o.suppliedItems} rowKey={(s) => `${idOf(s.itemId)}${s.fromStore ? "s" : ""}`} empty="Nothing sent yet" columns={[
-                { key: "item", label: "Item", render: (s) => <><Text fontSize="sm">{s.itemName}</Text><Text fontSize="xs" color="fg.subtle">{s.fromStore ? "From the store" : "The job's work"}</Text></> },
-                { key: "supplied", label: "Supplied Qty", isNumeric: true, render: (s) => `${formatNumber(s.suppliedQty)} ${s.uom}` },
-                { key: "consumed", label: "Consumed Qty", isNumeric: true, render: (s) => formatNumber(s.consumedQty) },
-                { key: "returned", label: "Returned Qty", isNumeric: true, render: (s) => formatNumber(s.returnedQty) },
-                { key: "there", label: "At job worker", isNumeric: true, render: (s) => formatNumber(s.atJobWorker) },
-              ]} />
-            </ErpSection>
-            <ErpSection title="Send to Subcontractor">
-              <ErpGrid testId="sco-challans" rows={o.challans} rowKey={(c) => idOf(c)} empty="No challan yet: Transfer Material makes one" columns={[
-                { key: "number", label: "Challan", render: (c) => linkTo(`/admin/manufacturing/job-work/${idOf(c)}`, c.number) },
-                { key: "kind", label: "", render: (c) => (c.kind === "rework" ? "Rework" : "") },
-                { key: "pieces", label: `Pieces (${o.uom})`, isNumeric: true, render: (c) => (c.pieces === null ? "" : formatNumber(c.pieces)) },
-                { key: "date", label: "Date", render: (c) => formatDate(c.challanDate) },
-                { key: "due", label: "Due back", render: (c) => formatDate(c.dueBack) },
-                { key: "status", label: "Status", render: (c) => words(c.status) },
-              ]} />
-            </ErpSection>
-            <ErpSection title="Subcontracting Receipts">
-              <ErpGrid testId="sco-receipts" rows={o.receipts} rowKey={(r) => idOf(r)} empty="Nothing received yet" columns={[
-                { key: "number", label: "Receipt", render: (r) => linkTo(`/admin/manufacturing/subcontracting-receipt/${idOf(r)}`, r.number) },
-                { key: "date", label: "Date", render: (r) => formatDate(r.postingDate) },
-                { key: "status", label: "Status", render: (r) => words(r.status) },
-              ]} />
-            </ErpSection>
+            {!draft && o.status !== "cancelled" && (
+              <ErpSection title="Progress">
+                <Flex gap={3} wrap="wrap" data-testid="sco-progress">
+                  {[["Sent", o.sent], ["At the job worker", o.out], ["Received", o.received], ["Received %", `${formatNumber(o.perReceived)}%`]].map(([k, v]) => (
+                    <Box key={k} flex="1 1 9rem" border="1px solid" borderColor="border.default" borderRadius="md" px={3} py={2}>
+                      <Text fontSize="xs" color="fg.subtle">{k}</Text>
+                      <Text fontSize="lg" fontWeight="700" color="fg.heading">{typeof v === "number" ? `${formatNumber(v)} ${o.uom}` : v}</Text>
+                    </Box>
+                  ))}
+                </Flex>
+              </ErpSection>
+            )}
           </ErpCard>
           <ErpCard mt={4}><DocTimeline docId={id} testId="sco-activity" /></ErpCard>
         </Box>
