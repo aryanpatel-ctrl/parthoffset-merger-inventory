@@ -95,7 +95,12 @@ export default function EntryDialog({ isOpen, onClose, card, onSave, busy, initi
   };
   // Complete from the machine console: what the timer measured (its machine, operator, shift and minutes) is used as it
   // is, neither asked nor shown (owner 2026-12-02: the form shows only what the worker enters)
-  const measuredShown = fromTimer && !!form?.measured;
+  // A timer left running (owner 2026-12-03: started one day, never paused): it measured more than a shift has, so its
+  // minutes are not taken as they are; the time boxes open with what it ran said, and the real running minutes asked
+  const longestShift = Math.max(0, ...(form?.shifts ?? []).map((s) => Number(s.minutes) || 0)) || 24 * 60;
+  const ranTooLong = fromTimer && !!form?.measured && Number(form.measured.minutes) > longestShift;
+  const measuredShown = fromTimer && !!form?.measured && !ranTooLong;
+  const hm = (m) => `${Math.floor(m / 60)} h ${m % 60} min`;
   // A floor line the floor can't cover now (what it still needs beyond what is on the floor and on its way), with the store having some
   const floorLacks = (form?.floorStock ?? []).filter((l) => n(l.onFloor) + n(l.coming) < n(l.mayTake ?? l.stillToUse) && n(l.inStore) > 0);
   const askStore = async () => {
@@ -124,6 +129,7 @@ export default function EntryDialog({ isOpen, onClose, card, onSave, busy, initi
     subs.length && !entry.subOperation ? "Choose the Sub Operation this entry is for" : "",
     subs.length && full && earlierSub ? `Fully complete is the last Sub Operation's (${lastSub.label})` : "",
     !whole(entry.good) ? `${subLabel} is a whole number of ${unit}` : "",
+    ranTooLong && (entry.runningMinutes === "" || entry.runningMinutes === undefined) ? `Enter the real running minutes: the timer ran ${hm(Number(form.measured.minutes))} (it was left running)` : "",
     ...["makeReadyMinutes", "runningMinutes"].map((k) => (entry[k] !== "" && !(Number(entry[k]) >= 0) ? `${k === "makeReadyMinutes" ? "Make-ready" : "Running"} minutes are 0 or more` : "")),
   ].filter(Boolean);
   const words = !entry || taking > t.available ? null : full && !goodTyped ? "Enter the good: the waste is worked out from it" : full
@@ -166,6 +172,14 @@ export default function EntryDialog({ isOpen, onClose, card, onSave, busy, initi
                   {figure("This entry", full && !goodTyped ? "-" : formatNumber(taking > t.available ? taking : used), taking > t.available ? "more than it may take" : full && !goodTyped ? "enter the good" : `${formatNumber(good)} good, ${formatNumber(waste + fraction)} waste`, "entry-input-this", taking > t.available ? "indicator.red.fg" : undefined)}
                 </Grid>
               </Box>
+              {ranTooLong && (
+                <Box p={3} borderRadius="md" border="1px solid" borderColor="red.200" bg="red.50" data-testid="entry-ran-too-long">
+                  <Text fontSize="sm" fontWeight="600" color="red.700">
+                    {`The timer ran ${hm(Number(form.measured.minutes))}${form.measured.firstStartedAt ? ` since ${new Date(form.measured.firstStartedAt).toLocaleString("en-IN", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" })}` : ""}: it was left running`}
+                  </Text>
+                  <Text fontSize="xs" color="red.700" mt={0.5}>{`More than a shift has (${hm(longestShift)}). Enter the real running minutes below, and its shift.`}</Text>
+                </Box>
+              )}
               {!measuredShown && (
               <Grid templateColumns={{ base: "1fr", md: "repeat(3, 1fr)" }} gap={4}>
                   <>
@@ -176,7 +190,7 @@ export default function EntryDialog({ isOpen, onClose, card, onSave, busy, initi
                 <FormControl><FormLabel {...label}>Operator</FormLabel>
                   <Select {...field} value={entry.operatorId} onChange={(e) => set("operatorId", e.target.value)} placeholder={form.people.length ? "Choose" : "No floor people set up"}>{form.people.map((p) => <option key={p._id} value={p._id}>{p.name}</option>)}</Select></FormControl>
                 <FormControl><FormLabel {...label}>Make-ready minutes</FormLabel><Input type="number" min={0} {...field} value={entry.makeReadyMinutes} onChange={(e) => set("makeReadyMinutes", e.target.value)} /></FormControl>
-                <FormControl><FormLabel {...label}>Running minutes</FormLabel><Input type="number" min={0} {...field} value={entry.runningMinutes} onChange={(e) => set("runningMinutes", e.target.value)} /></FormControl>
+                <FormControl isInvalid={tried && ranTooLong && entry.runningMinutes === ""}><FormLabel {...label}>Running minutes</FormLabel><Input type="number" min={0} {...field} value={entry.runningMinutes} onChange={(e) => set("runningMinutes", e.target.value)} /></FormControl>
                 {/* ERPNext's Time Log: when it ran (optional); the running minutes come from it when left blank */}
                 <FormControl><FormLabel {...label}>From Time</FormLabel><Input type="datetime-local" {...field} value={entry.fromTime ?? ""} onChange={(e) => set("fromTime", e.target.value)} aria-label="From Time" /></FormControl>
                 <FormControl><FormLabel {...label}>To Time</FormLabel><Input type="datetime-local" {...field} value={entry.toTime ?? ""} onChange={(e) => set("toTime", e.target.value)} aria-label="To Time" /></FormControl>

@@ -4376,7 +4376,7 @@ describe('Submit to Production (manufacturing F2: ERPNext\'s Work Order submit, 
     expect((await inT((ctx) => screen().start(ctx, printingOp.id))).running).toBe(true);
     await inT((ctx) => screen().pause(ctx, printingOp.id));
     // 1,000 minutes on its machine today: 500 more is over the day
-    expect(await refusal(enter(sheeting.id, { good: 40, runningMinutes: 500 }))).toMatch(/^The machine is already booked for 1000 minutes on \d{4}-\d{2}-\d{2}: with 500 more it is over the 1440 the day has$/);
+    expect(await refusal(enter(sheeting.id, { good: 40, runningMinutes: 500 }))).toMatch(/^Cutter would have 1500 minutes on \d{4}-\d{2}-\d{2}: more than the 1440 the day has \(1000 entered already, 500 in this entry\)\. Enter the real running minutes$/);
     await inT((ctx) => app.get(SettingsService).set(ctx, DESK_TIME_CHECK, 'off'));
     try {
       expect((await enter(sheeting.id, { good: 40, runningMinutes: 500 })).totals.good).toBe(80);
