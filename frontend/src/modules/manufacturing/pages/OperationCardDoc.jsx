@@ -88,6 +88,8 @@ export default function OperationCardDoc() {
     return () => { live = false; };
   }, [asking, id]);
   const [completing, setCompleting] = useState(false);
+  // Finish step (owner 2026-12-03): the step before is complete and all it gave is taken, but no entry was Fully complete
+  const [finishing, setFinishing] = useState(false);
   // In house / Outward, asked once when it is opened Ready (owner 2026-12-03); closed without a choice: not again this visit
   const [runAtClosed, setRunAtClosed] = useState(false);
   // Machine broken down (owner 2026-12-03): Complete first, then on to its Downtime Entry
@@ -110,6 +112,9 @@ export default function OperationCardDoc() {
   const qc = card.check ?? { required: false, state: "none", holds: false, source: null };
   // The check is made by who holds its right (owner 2026-11-22: apart from entering production)
   const qcOpen = (qc.state === "pending" || qc.state === "rejected") && hasPermission("processQc_decide");
+  // All the step before gave is taken and it is complete: nothing more comes; the step only waits to be closed
+  const toFinish = !["completed", "cancelled"].includes(card.status) && (card.kind ?? "step") === "step" && !card.outside && (card.source?._id ?? card.source?.id) && card.source?.complete
+    && t.available <= 0 && t.taken > 0 && !(card.time?.timer?.running) && !((card.time?.timer?.runs ?? 0) > 0) && qc.state !== "pending" && qc.state !== "rejected";
   const checkNext = (done) => { if (done?.data?.check?.required && done.data.check.state !== "accepted" && hasPermission("processQc_decide")) setAsking("quality"); };
   const save = async (entry) => {
     const done = await act(() => apiClient.post(`/operation-cards/${id}/entries`, entry), { title: "Entry saved", message: `${card.number}: what it gave and wasted is on the card` }, "Entry not saved");
@@ -193,6 +198,7 @@ export default function OperationCardDoc() {
     : consoled && liveCard && (timer.running || paused) ? undefined
       // A step off the machines waiting for its check: the check is its next step
       : !consoled && qcOpen ? { label: "Quality check", onClick: () => setAsking("quality") }
+        : toFinish ? { label: "Finish step", onClick: () => (jobRunning ? setFinishing(true) : notReady()) }
         : liveCard ? { label: "New entry", onClick: () => (jobRunning ? setEntering(true) : notReady()) }
           : receiveNext ? { label: "Receive reworked pieces", onClick: () => (jobRunning ? setAsking("receive") : notReady(receiveWhy)) } : undefined;
   const secondary = editing ? [] : [{ label: "Edit", hidden: !mayEdit, onClick: () => navigate(`/admin/manufacturing/operation-cards/edit/${id}`) }];
@@ -226,7 +232,7 @@ export default function OperationCardDoc() {
       : card.readiness && !card.readiness.ready ? { color: "orange", text: `Can't start yet. Waiting for: ${card.readiness.waiting.join("; ")}.` }
         : { color: t.available > 0 ? "blue" : "yellow", text: t.available > 0 ? `Ready for ${formatNumber(t.available)} more ${card.unitIn}: ${card.source.label.toLowerCase()} gave ${formatNumber(card.source.given)}, ${formatNumber(t.taken)} taken so far.`
           // Owner 2026-12-02: the step before is finished and all it gave is taken: nothing more comes, finish this one
-          : (card.source._id ?? card.source.id) && card.source.complete && t.taken > 0 ? `Everything ${card.source.label.toLowerCase()} gave (${formatNumber(card.source.given)}) is taken: make the last entry Final (New entry, tick Final) to finish this step.`
+          : toFinish ? `Everything ${card.source.label.toLowerCase()} gave (${formatNumber(card.source.given)}) is taken and it is complete: press Finish step to close this step (Fully complete).`
             : `Waiting: ${card.source.label.toLowerCase()} gave ${formatNumber(card.source.given)}, all of it taken. Enter more once it gives more.` };
 
   const sourceId = card.source._id ?? card.source.id;
@@ -250,6 +256,7 @@ export default function OperationCardDoc() {
   const consoleState = downNow ? ["Machine down", "red"] : timer.running ? ["Running", "orange"] : paused ? ["On hold", "blue"]
     : qc.state === "pending" ? ["Waiting for QC", "yellow"] : qc.state === "rejected" ? ["QC rejected", "red"]
       : card.status === "completed" ? ["Completed", "green"]
+        : toFinish ? ["To finish", "yellow"]
         : !jobRunning || (card.readiness && !card.readiness.ready) || t.available <= 0 ? ["Waiting", "gray"] : ["Ready to start", "blue"];
   const startWhy = !jobRunning ? jobWhy
     : qc.source?.holds && t.available <= 0 ? `Can't start yet: Quality Inspection of ${qc.source.state === "rejected" ? `${qc.source.label} is rejected` : `it quality Inspection of ${qc.source.label} is not submitted`}.`
@@ -475,6 +482,11 @@ export default function OperationCardDoc() {
         fields={[{ key: "quantity", label: "Pieces", type: "number", min: 0 }, { key: "final", label: "The last: what was not reworked goes back to quarantine", type: "checkbox" }]}
         check={(v) => (Number(v.quantity || 0) > toReceive ? `At most ${toReceive}` : !Number(v.quantity) && !v.final ? "How many come in?" : "")} onSave={receiveRework} />
       <EntryDialog isOpen={entering} onClose={() => setEntering(false)} card={card} onSave={save} busy={busy} />
+      {finishing && <EntryDialog isOpen onClose={() => setFinishing(false)} card={card} busy={busy} title={`Finish: ${card.number} · ${card.label}`} initial={{ completion: "full", good: "0" }}
+        onSave={async (entry) => {
+          const done = await act(() => apiClient.post(`/operation-cards/${id}/entries`, entry), { title: "Step finished", message: `${card.number} is complete: it takes no more` }, "Not finished");
+          if (done) setFinishing(false);
+        }} />}
       {completing && <EntryDialog isOpen onClose={() => { setCompleting(false); setBreakdown(false); }} card={card} onSave={completeIt} busy={busy} title={`Complete: ${card.number} · ${card.label}`} fromTimer />}
       {asking === "quality" && <ProcessQcDialog cardId={id} onClose={() => setAsking(null)} busy={busy} onSave={async (body) => {
         if (await act(() => apiClient.post(`/process-quality-checks/opc/${id}`, body), { title: "Quality check saved", message: `${card.number}'s in-process check is recorded` }, "Not saved")) setAsking(null);
