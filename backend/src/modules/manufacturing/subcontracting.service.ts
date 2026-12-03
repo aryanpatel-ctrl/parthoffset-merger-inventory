@@ -84,11 +84,56 @@ export class SubcontractingService implements OnModuleInit {
     return { total: q3(total), numbers: rows.map((r) => r.number) };
   }
 
-  /** The step's pieces an order may still be made for: its planned pieces (or what it was given, when more) less what live orders cover */
+  /**
+   * The step's pieces an order may still be made for: its planned pieces (or what it was given, when more) less what it
+   * did in the plant (owner 2026-12-03: a step sent out while its machine is down sends only the rest) less what live
+   * orders cover
+   */
   private async room(ctx: Ctx, opcId: string, except?: string) {
     const opc = await this.opcs.get(ctx, opcId);
     const cover = await this.covered(ctx, opcId, except);
-    return { room: q3(Math.max(opc.plannedIn, opc.totals.available + opc.totals.taken) - cover.total), opc, cover };
+    const [own] = (await ctx.tx.execute<{ q: string }>(sql`
+      select coalesce(sum(r.good + r.waste + r.not_accounted), 0) as q from operation_card_rows r
+      where r.card_id = ${opcId} and r.reversed_at is null and not exists (select 1 from job_work_inwards i where i.row_id = r.id)`)).rows;
+    return { room: q3(Math.max(opc.plannedIn, opc.totals.available + opc.totals.taken) - Number(own.q) - cover.total), opc, cover };
+  }
+
+  /**
+   * What the Outward popup shows (owner 2026-12-03): the Job Workers list (those who ran this process before first), the
+   * pieces the order may take (what it did in the plant and live orders taken off), what goes with them (the paper for
+   * them and the step's own material), Required By's default, and why it can't go yet (the step before not complete)
+   */
+  async outwardForm(ctx: Ctx, opcId: string) {
+    const opc = await this.opcs.get(ctx, opcId);
+    const { room } = await this.room(ctx, opcId);
+    const workers = (await ctx.tx.execute<{ id: string; name: string; city: string | null; phone: string | null; did: boolean }>(sql`
+      select s.id, s.name, s.city, s.phone,
+        (exists (select 1 from machines m where m.supplier_id = s.id and m.outside and ${opc.operation} = any(m.operation_kinds))
+          or exists (select 1 from operation_cards c where c.supplier_id = s.id and c.operation = ${opc.operation})) as did
+      from suppliers s where s.status = 1 and 'job_work' = any(s.roles) order by 5 desc, s.name`)).rows;
+    const pieces = Math.max(0, room);
+    let goes: Awaited<ReturnType<JobWorkService['linesFor']>> = [];
+    try { goes = pieces > 0 ? await this.work.linesFor(ctx, opcId, pieces) : []; } catch { goes = []; }
+    const today = await this.today(ctx, opc.companyId);
+    const before = opc.source as { label: string; complete?: boolean };
+    return {
+      opcId, number: opc.number, label: opc.label, unitIn: opc.unitIn, operation: opc.operation, qty: pieces, plannedIn: opc.plannedIn, done: q3(opc.totals.taken),
+      jobWorkers: workers.map((w) => ({ id: w.id, name: w.name, city: w.city, phone: w.phone, did: w.did })),
+      supplierId: opc.outside ? opc.supplierId : null,
+      goes: goes.map((l) => ({ itemName: l.itemName, quantity: l.quantity, uom: l.uom, batch: l.batch, from: l.source === 'store' ? 'Store' : 'Work in process' })),
+      transactionDate: today, scheduleDate: addDays(today, 7),
+      notYet: before.complete === false ? `${before.label} is not complete yet: the order is made once the step before is complete` : null,
+    };
+  }
+
+  /**
+   * Outward (owner 2026-12-03): the step goes to the job worker chosen from the Job Workers list (when it is opened Ready,
+   * or while its machine is down) and its draft Subcontracting Order is made: Submit on the order goes on from there
+   */
+  async outward(ctx: Ctx, opcId: string, input: OrderInput & { supplierId?: string | null }) {
+    if (!input.supplierId) throw new DomainError('Choose the job worker', 422);
+    await this.opcs.makeOutward(ctx, opcId, input.supplierId);
+    return this.create(ctx, opcId, input);
   }
 
   /** An outside step's new order (a draft): its job worker, the step's pieces still to order, Required By (the step's plan, else a week) */

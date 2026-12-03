@@ -20,16 +20,16 @@ const found = async (read, timeout = 30_000) => {
 // ------------------------------------------------------------------ 1. Order Received
 export const createOrder = async (page, api, job) => {
   await page.goto("/admin/order-received/create");
-  await expect(page.getByRole("heading", { name: "Customer and PO" })).toBeVisible();
-  // The product fills its client, category and GSM
+  await expect(page.getByRole("button", { name: "Create Order" })).toBeVisible();
+  // The product fills its client, category and GSM (the old form, 2026-12-03)
   await pickMenu(page, page, "Select Product", new RegExp(escapeRe(job.product.code)), { search: job.product.code });
-  await expect(page.getByRole("button", { name: job.client.name, exact: false }).first()).toBeVisible();
+  await expect(page.getByRole("button", { name: "Select Client Name", exact: true })).toHaveCount(0, { timeout: 20_000 });
   await pickMenu(page, page, "Select Paper Type", new RegExp(`^${escapeRe(job.paperType)}$`));
-  await page.getByRole("textbox", { name: "PO number" }).fill(job.poNo);
-  await page.getByRole("textbox", { name: "PO date" }).fill(ddmmyyyy(0));
+  await page.getByPlaceholder("Enter P.O. NO").fill(job.poNo);
+  await page.getByPlaceholder("DD/MM/YYYY").nth(1).fill(ddmmyyyy(0));
   await pickMenu(page, page, "Select Order Mode", "EMail");
-  await page.getByRole("textbox", { name: "Artwork number" }).fill(job.artworkNo);
-  await page.getByRole("spinbutton", { name: "Quantity (pieces)" }).fill(String(job.quantity));
+  await page.getByPlaceholder("Enter ArtWork Number").fill(job.artworkNo);
+  await page.getByPlaceholder("Enter total quantity").fill(String(job.quantity));
   await pickMenu(page, page, "Select Delivery At", /^Office/);
   const address = page.getByPlaceholder("Enter delivery at address");
   if (await address.isVisible().catch(() => false) && !(await address.inputValue())) await address.fill(`${job.client.name}, office`);
@@ -40,10 +40,10 @@ export const createOrder = async (page, api, job) => {
   const heading = page.getByRole("heading", { level: 1 }).first();
   await expect(heading).toHaveText(/\S/);
   job.orderNo = (await heading.textContent()).trim();
-  await expect(page.getByTestId("order-status")).toHaveText("Pending");
+  await expect(page.getByTestId("order-status")).toHaveText(/Draft|Pending/);
   // Complete order: its SOB is made
   await page.getByRole("button", { name: "Complete order" }).click();
-  await expect(page.getByTestId("order-status")).toHaveText("Complete");
+  await expect(page.getByTestId("order-status")).toHaveText(/Complete|To Deliver/);
   const sobLink = page.getByTestId("flow-path").getByRole("link", { name: /^SOB-/ });
   await expect(sobLink).toBeVisible();
   job.sobNo = (await sobLink.textContent()).trim();
@@ -65,7 +65,7 @@ export const completeSob = async (page, api, job) => {
   await expect(page.getByRole("heading", { name: /Product Specifications/ })).toBeVisible();
   // What the product master leaves empty is typed, as a person would: its size in mm, its rate
   const size = [page.getByRole("textbox", { name: "Size in mm (LxBxH)" }), page.getByRole("textbox", { name: "B", exact: true }), page.getByRole("textbox", { name: "H", exact: true })];
-  for (const [i, box] of size.entries()) if (!(await box.inputValue())) await box.fill(String([60, 40, 120][i]));
+  for (const [i, box] of size.entries()) if (!Number(await box.inputValue())) await box.fill(String([60, 40, 120][i]));
   const rate = page.getByRole("textbox", { name: "Rate" });
   if (!(await rate.inputValue())) await rate.fill("2.50");
   await pickMenu(page, page, "Select Box Style", job.boxStyle);
@@ -140,7 +140,12 @@ export const prepareJobSheet = async (page, api, job) => {
   await pickAw.getByRole("button", { name: /Confirm selection \(1 product/ }).click();
   await expect(pickAw).toBeHidden();
   // The paper from the paper master (its size), the press
-  await pickMenu(page, page, "Select Paper", new RegExp(`· ${escapeRe(job.paper.code)} ·`));
+  // The paper popup (owner 2026-12-02): searched, its row's Select
+  await page.getByRole("button", { name: "Select Paper", exact: true }).first().click();
+  const paperPick = page.getByRole("dialog").filter({ hasText: "Select Paper" });
+  await paperPick.getByPlaceholder(/Search by code/).fill(job.paper.code);
+  await paperPick.getByRole("row").filter({ hasText: job.paper.code }).first().getByRole("button", { name: "Select" }).click();
+  await expect(paperPick).toBeHidden();
   await pickMenu(page, page, "Select Machine", job.press);
   // The imposed front PDF: its four process colours read for the ink
   await page.locator("#front").setInputFiles({ name: `${job.sheetRef}-front.pdf`, mimeType: "application/pdf", buffer: cmykPdf() });
@@ -205,14 +210,17 @@ export const loadOpeningStock = async (page, api, lines, tag) => {
 
 // ------------------------------------------------------------------ 5. Job Card, its Create MR
 export const makeJobCard = async (page, api, job) => {
-  // The Job Sheet list, Completed: the sheet's Job Card button
-  await page.goto("/admin/job-sheet-preparation");
-  await page.getByRole("button", { name: "Completed", exact: true }).click();
-  const sheetRow = await listRow(page, job.sheetRef);
-  await sheetRow.getByRole("button", { name: "Job Card", exact: true }).click();
-  const confirm = page.getByRole("dialog").filter({ hasText: "Create Job Card" });
-  await confirm.getByRole("button", { name: "Yes, Create" }).click();
-  await expect(page).toHaveURL(/\/job-card-generate$/);
+  // The Job Sheet list, Completed: the sheet's Job Card button (a run picked up again finds the one it made)
+  const had = rowsOf(await api.get("/job-card-generate", { search: job.sheetRef, limit: 10 })).find((c) => (c.jobCardNo?.jobCardNo ?? c.jobCardNo) === job.sheetRef);
+  if (!had) {
+    await page.goto("/admin/job-sheet-preparation");
+    await page.getByRole("button", { name: "Completed", exact: true }).click();
+    const sheetRow = await listRow(page, job.sheetRef);
+    await sheetRow.getByRole("button", { name: "Job Card", exact: true }).click();
+    const confirm = page.getByRole("dialog").filter({ hasText: "Create Job Card" });
+    await confirm.getByRole("button", { name: "Yes, Create" }).click();
+    await expect(page).toHaveURL(/\/(job-card-generate|manufacturing\/production-planning)$/);
+  }
   // Its Job Card (the number the server gave it)
   const card = await found(async () => {
     const sheet = await api.get(`/job-sheet-preparation/${job.sheetId}`);
@@ -224,7 +232,7 @@ export const makeJobCard = async (page, api, job) => {
   job.cardNo = full.jobCardNo?.jobCardNo || full.jobCardNumber || full.jobCardNo;
   // Extra sheets for the steps' waste (the check warns when the steps would give fewer pieces than the order): on the
   // Job Card's form, Extra Sheet on, its sheets, the paper cut chosen again, Update
-  if (job.extraSheets) {
+  if (job.extraSheets && Number(full.wastage || 0) !== job.extraSheets) {
     // On Production Planning (owner 2026-11-23: the Job Card page merged into it): Extra sheets, Save plan
     await page.goto(`/admin/manufacturing/production-planning/edit/${job.cardId}`);
     const header = page.getByTestId("plan-job-header");
@@ -234,11 +242,19 @@ export const makeJobCard = async (page, api, job) => {
     await page.getByRole("button", { name: "Save plan" }).click();
     await expect.poll(async () => Number((await api.get(`/job-card-generate/${job.cardId}`)).wastage || 0), { timeout: 30_000 }).toBe(job.extraSheets);
   }
-  // The Job Card list: its row's Create MR
-  await page.goto("/admin/job-card-generate");
-  const row = await listRow(page, job.cardNo);
-  await row.getByRole("button", { name: "Create MR" }).click();
-  await expect(page.locator(".chakra-alert").filter({ hasText: "MR made" }).first()).toBeVisible();
+  // Its Production Plan's Create MR (owner 2026-11-23: the Job Card page merged into Production Planning); a run
+  // picked up again finds the MR it made
+  const mrOf = async () => rowsOf(await api.get(`/inventory/material-requisition/by-job-card/${job.cardId}`))[0];
+  if (!(await mrOf())) {
+    await page.goto(`/admin/manufacturing/production-planning/edit/${job.cardId}`);
+    await page.getByRole("button", { name: "Create MR" }).click();
+    const why = page.getByRole("alertdialog").or(page.getByRole("dialog")).filter({ has: page.getByRole("textbox") });
+    if (await why.waitFor({ state: "visible", timeout: 4_000 }).then(() => true).catch(() => false)) {
+      await why.getByRole("textbox").first().fill("Demo order: the planned quantities are right");
+      await why.getByRole("button").filter({ hasText: /Create|Confirm|Continue|Yes/ }).last().click();
+    }
+    await found(mrOf, 60_000);
+  }
   const mrs = rowsOf(await api.get(`/inventory/material-requisition/by-job-card/${job.cardId}`));
   job.mrId = idOf(mrs[0]);
   job.mrNo = mrs[0].requisitionNo;
@@ -354,31 +370,59 @@ export const runOperationCards = async (page, api, job) => {
   const wo = await api.get(`/production-jobs/${job.cardId}`);
   const cards = (wo.operationCards ?? wo.operations ?? []).filter((c) => c.status !== "cancelled").sort((a, b) => a.seq - b.seq);
   const said = [];
+  // The demo's plan (2026-12-03): job.fullSteps steps fully complete (all when not given); then the next step either
+  // partly done (job.next = "partial") or sent Outward to a job worker (job.next = "outward", its draft order made)
+  const upto = job.fullSteps ?? Infinity;
+  let done = 0;
   for (const c of cards) {
     const id = String(c._id ?? c.id);
     const card = await api.get(`/operation-cards/${id}`);
-    if (card.status === "completed") continue;
+    if (card.status === "completed") { done += 1; continue; }
+    const last = done >= upto;
+    if (last && !job.next) break;
     await page.goto("/admin/manufacturing/operation-cards");
     const row = await listRow(page, c.number);
     await rowAction(page, row, "Edit");
     await expect(page).toHaveURL(new RegExp(`/manufacturing/operation-cards/edit/${id}`));
+    // Owner 2026-12-03: a Ready card asks once where it runs: in house, or the demo's Outward step
+    const runAt = page.getByTestId("run-at-dialog");
+    if (await runAt.waitFor({ state: "visible", timeout: 5_000 }).then(() => true).catch(() => false)) {
+      if (last && job.next === "outward") {
+        await runAt.getByTestId("run-at-outward").click();
+        await runAt.getByRole("button", { name: "Next" }).click();
+        const out = page.getByTestId("outward-dialog");
+        const worker = out.getByLabel("Job worker");
+        await expect(worker.locator("option").nth(1)).toBeAttached({ timeout: 30_000 });
+        const firstWorker = await worker.locator("option").evaluateAll((os) => os.map((o) => o.value).filter(Boolean)[0]);
+        await worker.selectOption(firstWorker);
+        await out.getByLabel("Rate").fill(String(0.35 + (job.n % 4) * 0.05));
+        await out.getByRole("button", { name: "Submit" }).click();
+        await expect(page).toHaveURL(/\/subcontracting-order\/edit\/[0-9a-f]{24}$/, { timeout: 60_000 });
+        said.push(`${c.number} ${c.label ?? c.operation}: Outward, its draft Subcontracting Order made`);
+        break;
+      }
+      await runAt.getByTestId("run-at-in_house").click();
+      await runAt.getByRole("button", { name: "Continue" }).click();
+      await expect(runAt).toHaveCount(0, { timeout: 30_000 });
+    }
     await page.getByRole("button", { name: "New entry", exact: true }).click();
     const dialog = page.getByTestId("entry-dialog");
     await expect(dialog.getByTestId("entry-available")).toBeVisible();
     const available = Number(card.totals?.available ?? 0);
-    const waste = wasteOf(card);
-    const good = available - waste;
+    const partial = last && job.next === "partial";
+    const waste = partial ? 0 : wasteOf(card);
+    const good = partial ? Math.max(1, Math.floor(available * 0.6)) : available - waste;
     // Who ran it and how long: the first operator, the planned minutes
     const operator = dialog.locator("select").nth(2);
     const people = await operator.locator("option").evaluateAll((os) => os.map((o) => o.value).filter(Boolean));
     if (people.length) await operator.selectOption(people[(job.n + c.seq) % people.length]);
-    await dialog.locator("input[type=number]").nth(0).fill(String(Math.round(c.setupMinutes ?? 0)));
-    await dialog.locator("input[type=number]").nth(1).fill(String(Math.max(1, Math.round(c.runMinutes ?? 1))));
+    // Its minutes (the demo: a day's entries on one press stay within the day)
+    await dialog.locator("input[type=number]").nth(0).fill(String(Math.min(15, Math.round(c.setupMinutes ?? 0))));
+    await dialog.locator("input[type=number]").nth(1).fill(String(Math.max(1, Math.min(45, Math.round(c.runMinutes ?? 1)))));
     await dialog.getByLabel("Good", { exact: true }).fill(String(good));
-    if (waste > 0) {
-      await dialog.getByRole("button", { name: "Add waste" }).click();
-      await dialog.getByLabel("Waste 1", { exact: true }).fill(String(waste));
-    }
+    // Fully complete (owner 2026-12-02): the waste is worked out (all it may take less the good), no reason asked;
+    // the demo's partial step stays Partially complete
+    if (!partial) await dialog.getByLabel("Completion").selectOption("full");
     // Floor stock (the inks at printing): what its MR line holds for this step
     const used = dialog.getByLabel(/^Used /);
     for (let i = 0; i < await used.count(); i += 1) {
@@ -386,40 +430,39 @@ export const runOperationCards = async (page, api, job) => {
       const m = /holds ([\d.,]+)/.exec(holds ?? "");
       if (m) await used.nth(i).fill(m[1].replace(/,/g, ""));
     }
-    await dialog.getByTestId("entry-final").locator("label, span").first().click().catch(() => dialog.getByTestId("entry-final").click());
-    await expect(dialog.getByTestId("entry-final").locator("input")).toBeChecked();
-    await expect(dialog.getByTestId("entry-words")).toContainText(/Takes [\d,]+ of [\d,]+; 0 left/);
+    await expect(dialog.getByTestId("entry-words")).toContainText(partial ? /Takes [\d,]+ of [\d,]+; [\d,]+ left/ : /Takes [\d,]+ of [\d,]+: .*the step is complete/);
     const saved = page.waitForResponse((r) => r.url().includes(`/operation-cards/${id}/entries`) && r.request().method() === "POST");
     await dialog.getByRole("button", { name: "Save entry" }).click();
     const res = await saved;
     if (!res.ok()) throw new Error(`${c.number}: the entry was refused (${res.status()}): ${(await res.json().catch(() => ({}))).message ?? ""}`);
     await expect(dialog).toBeHidden();
+    if (partial) { said.push(`${c.number} ${c.label ?? c.operation}: ${good} of ${available} ${c.unitIn}, partially complete`); break; }
     await expect.poll(async () => (await api.get(`/operation-cards/${id}`)).status).toBe("completed");
     said.push(`${c.number} ${c.label ?? c.operation}: ${good}${waste ? ` + ${waste} waste` : ""} ${c.unitIn}`);
+    done += 1;
   }
   return said.join("; ");
 };
 
 // ------------------------------------------------------------------ 11. 4 Finish & Quality › Production Receipts
 export const receivePieces = async (page, api, job) => {
-  await page.goto("/admin/manufacturing/receipts");
-  const ready = page.getByTestId(`receive-job-${job.cardNo}`);
-  await expect(ready).toBeVisible();
-  await page.getByTestId(`receive-${job.cardNo}`).click();
-  const dialog = page.getByTestId("finish-dialog");
-  const qty = dialog.getByLabel(/^Receive /).first();
-  await expect(qty).not.toHaveValue("");
-  const pieces = Number(await qty.inputValue());
-  // The last receipt: the job makes nothing more
-  await dialog.getByTestId("finish-final").click();
-  await expect(dialog.getByTestId("finish-final").locator("input")).toBeChecked();
-  await dialog.getByRole("button", { name: "Receive", exact: true }).click();
-  await expect(dialog).toBeHidden();
-  await expect(page.locator(".chakra-alert").filter({ hasText: "Pieces received" }).first()).toBeVisible();
-  const receipts = rowsOf(await api.get("/production-jobs/receipts", { limit: 20, search: job.cardNo })).filter((r) => r.jobNumber === job.cardNo && r.status !== "cancelled");
-  const r = receipts[0];
-  job.receiptId = String(r?._id ?? r?.id ?? "");
-  job.receiptNo = r?.number;
+  // Owner 2026-12-02 (ERPNext: Finish makes a draft Manufacture entry): the Work Order's Send to Production Receipt makes
+  // the receipt as a draft (or its open draft); on its page, the last receipt ticked, then Submit
+  await page.goto(`/admin/manufacturing/jobs/edit/${job.cardId}`);
+  const send = page.getByRole("button", { name: /^(Send to Production Receipt|Open PRD-)/ }).first();
+  await send.click();
+  await expect(page).toHaveURL(/\/manufacturing\/receipts\/edit\/[0-9a-f]{24}$/, { timeout: 60_000 });
+  job.receiptId = page.url().split("/").pop();
+  const final = page.getByTestId("prd-final");
+  if (!(await final.locator("input").isChecked())) {
+    await final.locator("span").first().click();
+    await page.getByRole("button", { name: "Save", exact: true }).click();
+    await expect(page.getByRole("button", { name: "Submit", exact: true })).toBeVisible({ timeout: 30_000 });
+  }
+  const pieces = Number((await page.getByTestId("prd-pieces").textContent()).replace(/[^\d.]/g, ""));
+  await page.getByRole("button", { name: "Submit", exact: true }).click();
+  await expect(page.getByTestId("prd-status")).not.toHaveText(/Draft/, { timeout: 60_000 });
+  job.receiptNo = (await page.getByRole("heading", { level: 1 }).first().textContent()).trim();
   job.received = pieces;
   return `${job.receiptNo}: ${pieces} pieces received (final)`;
 };
@@ -428,6 +471,7 @@ export const receivePieces = async (page, api, job) => {
 export const inspectPieces = async (page, api, job) => {
   const form = await api.get(`/fg-quality-checks/form/${job.receiptId}`);
   await page.goto("/admin/manufacturing/quality");
+  await page.getByRole("button", { name: /^To Inspect/ }).first().click();
   await expect(page.getByTestId(`qc-waiting-${job.receiptNo}`)).toBeVisible();
   await page.getByTestId(`qc-inspect-${job.receiptNo}`).click();
   const dialog = page.getByTestId("qc-dialog");

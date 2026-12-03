@@ -208,7 +208,9 @@ export class ProductionPlanService {
         runs: mine.map((o) => ({ side: o.side, pass: o.pass, colours: o.colours, plannedIn: o.plannedIn, unitIn: o.unitIn, plannedOut: o.plannedOut, unitOut: o.unitOut, minutes: (o.setupMinutes ?? 0) + (o.runMinutes ?? 0) })),
         machine: machine ? { id: machine.id, name: machine.name, outside: machine.outside } : null,
         machineChosen: s.operation === 'printing' ? !!card.machineId : !!s.machineId,
-        machineOptions: places.filter((m) => m.operationKinds.includes(s.operation)).map((m) => ({ id: m.id, name: m.name, outside: m.outside, machineTypeId: m.machineTypeId })),
+        // Our own machines only (owner 2026-12-03: In house or Outward is asked on the card when it is opened Ready); a job
+        // worker's place chosen before stays shown
+        machineOptions: places.filter((m) => m.operationKinds.includes(s.operation) && (!m.outside || m.id === s.machineId)).map((m) => ({ id: m.id, name: m.name, outside: m.outside, machineTypeId: m.machineTypeId })),
         // ERPNext: the operation's Workstation Type: the booking takes the free machine of the type that finishes it first
         machineType: s.machineTypeId ? typesOf(s.operation).find((t) => t.id === s.machineTypeId) ?? { id: s.machineTypeId, name: 'Inactive type' } : null,
         machineTypeOptions: s.operation === 'printing' ? [] : typesOf(s.operation),
@@ -321,6 +323,7 @@ export class ProductionPlanService {
         const m = places.find((x) => x.id === machineId);
         if (!m) throw new DomainError(`${at}: that machine is not an active machine of this plant`, 422);
         if (!m.operationKinds.includes(step.operation)) throw new DomainError(`${at}: ${m.name} does not do ${label} (its Processes It Does, on the Machine master)`, 422);
+        if (m.outside && m.id !== step.machineId) throw new DomainError(`${at}: ${m.name} is a job worker: plan our own machine; Outward is chosen on its Operation Card when it is Ready`, 422);
       }
       // Its Workstation Type (ERPNext: the operation's): a type of the plant's machines that do it; a machine chosen with
       // it is of that type. Printing runs on the job's Press

@@ -58,10 +58,8 @@ export class MachineScreenService {
     await ctx.tx.execute(sql`select pg_advisory_xact_lock(hashtextextended(${`machine-timer:${ctx.tenantId}:${c.op.machineId}`}, 0))`);
     const [down] = await ctx.tx.select({ id: downtimeEntries.id, opcId: downtimeEntries.opcId, fromAt: downtimeEntries.fromAt, number: documents.number, reason: reasons.label }).from(downtimeEntries).innerJoin(documents, eq(documents.id, downtimeEntries.id)).innerJoin(reasons, eq(reasons.id, downtimeEntries.reasonId))
       .where(and(eq(downtimeEntries.machineId, c.op.machineId), eq(documents.status, 'running'))).limit(1);
-    // Resume ends the downtime its own Pause opened (owner 2026-11-21); one entered for the machine is ended on its page
-    // (at this instant, a second after it began at least: a pause of moments is still an entry)
-    if (down && down.opcId === opcId) await this.downtime.end(ctx, down.id, { to: new Date(Math.max(Date.now(), down.fromAt.getTime() + 1000)).toISOString() });
-    else if (down) throw new DomainError(`${c.machineName} is down (${down.number}: ${down.reason}): end its downtime first`, 409);
+    // A machine down starts nothing until its downtime is stopped (owner 2026-12-03: Stop downtime, never ended by a Start)
+    if (down) throw new DomainError(`${c.machineName} is down (${down.number}: ${down.reason}): end its downtime first (Stop downtime)`, 409);
     const [other] = await ctx.tx.select({ opcId: operationCardTimers.opcId, number: documents.number }).from(operationCardTimers).innerJoin(documents, eq(documents.id, operationCardTimers.opcId))
       .where(and(eq(operationCardTimers.machineId, c.op.machineId), isNull(operationCardTimers.endedAt))).limit(1);
     if (other?.opcId === opcId) throw new DomainError(`${c.number} is running already`, 409);
@@ -82,6 +80,8 @@ export class MachineScreenService {
       operatorId = null;
     }
     await ctx.tx.insert(operationCardTimers).values({ tenantId: ctx.tenantId, opcId, machineId: c.op.machineId, operatorId, startedAt: new Date(), startedBy: ctx.userId });
+    // Run in the plant: In house from now (owner 2026-12-03: never asked again)
+    await this.opcs.keepInHouse(ctx, opcId);
     await this.opcs.settle(ctx, opcId);
     return this.timerOf(ctx, opcId);
   }
@@ -96,12 +96,8 @@ export class MachineScreenService {
     const c = await this.card(ctx, opcId);
     const [run] = await ctx.tx.select({ id: operationCardTimers.id, operatorId: operationCardTimers.operatorId }).from(operationCardTimers).where(and(eq(operationCardTimers.opcId, opcId), isNull(operationCardTimers.endedAt))).limit(1);
     if (!run) throw new DomainError(`${c.number} is not running`, 409);
-    if (input.reasonId) {
-      if (!c.op.machineId) throw new DomainError(`${c.number} has no machine to be down`, 422);
-      // The entry ends the run (what runs on a machine that goes down is paused)
-      await this.downtime.create(ctx, { plantId: c.op.plantId, machineId: c.op.machineId, reasonId: input.reasonId, from: new Date().toISOString(), operatorId: run.operatorId, opcId, note: input.note ?? null });
-      return this.timerOf(ctx, opcId);
-    }
+    // Owner 2026-12-03: Pause is a short stop only; a breakdown is a Downtime Entry, after Complete (what it did before it)
+    if (input.reasonId) throw new DomainError(`${c.number}: a breakdown is not a pause. Complete it first (enter what it did), then start the downtime`, 422);
     await ctx.tx.update(operationCardTimers).set({ endedAt: new Date() }).where(eq(operationCardTimers.id, run.id));
     await this.opcs.settle(ctx, opcId);
     return this.timerOf(ctx, opcId);
@@ -168,7 +164,7 @@ export class MachineScreenService {
     const kinds = await this.opTypes.catalogue(ctx);
     if (!plantIds.length) return { machines: [] };
     // The plant's own workstations (a job worker's place is outside: ERPNext's Plant Floor shows its workstations only)
-    const list = await ctx.tx.select({ id: machines.id, name: machines.name, type: typeNameSql, floorStatus: machines.floorStatus }).from(machines)
+    const list = await ctx.tx.select({ id: machines.id, name: machines.name, type: typeNameSql, floorStatus: machines.floorStatus, operationKinds: machines.operationKinds, plantId: machines.plantId }).from(machines)
       .where(and(inArray(machines.plantId, plantIds), eq(machines.status, 1), eq(machines.outside, false), ne(machines.placeKind, 'job_worker'))).orderBy(asc(machines.name));
     const ids = list.map((m) => m.id);
     if (!ids.length) return { machines: [] };
@@ -184,7 +180,7 @@ export class MachineScreenService {
       .where(and(inArray(operationCards.machineId, ids), inArray(documents.status, LIVE_CARD), sql`${operationCards.plannedStart} is not null`, sql`${operationCards.plannedEnd} >= now()`))
       .orderBy(asc(operationCards.plannedStart));
     // Its queue (owner 2026-11-17: the shop floor by machine): the live cards put on it, the booked ones first in their order
-    const queued = await ctx.tx.select({ id: operationCards.id, machineId: operationCards.machineId, number: documents.number, status: documents.status, operation: operationCards.operation, from: operationCards.plannedStart,
+    const queued = await ctx.tx.select({ id: operationCards.id, machineId: operationCards.machineId, plantId: operationCards.plantId, number: documents.number, status: documents.status, operation: operationCards.operation, from: operationCards.plannedStart,
       seq: operationCards.seq, rank: operationCards.queueRank, queueNote: operationCards.queueNote, queueMovedAt: operationCards.queueMovedAt, createdAt: documents.createdAt,
       priority: sql<string>`(select priority from job_cards j where j.id = ${qualified(operationCards.cardId)})`,
       jobId: operationCards.cardId, jobNumber: sql<string>`(select number from documents jd where jd.id = ${qualified(operationCards.cardId)})` })
@@ -220,6 +216,8 @@ export class MachineScreenService {
         sobNumber: own?.sobNumber ?? (products.length === 1 ? products[0].sobNumber : null),
         forSheet: !row?.sobId,
         operation: row?.label ?? kinds.label(x.operation), seq: row?.seq ?? x.seq,
+        // Its process's code (owner 2026-12-03: the board says which machines may take it while it is dragged)
+        operationCode: x.operation, plantId: x.plantId,
         state: r ? 'running' : row?.state ?? (x.status === 'on_hold' ? 'on_hold' : x.status === 'work_in_progress' ? 'started' : 'waiting'),
         reason: row?.reason ?? null,
         given: row?.given ?? 0, plannedOut: row?.plannedOut ?? null, unitOut: row?.unitOut ?? null,
@@ -242,6 +240,8 @@ export class MachineScreenService {
         const q = queued.filter((x) => x.machineId === m.id && x.id !== r?.opcId);
         return {
           id: m.id, name: m.name, type: m.type, state: d ? 'down' : r ? 'running' : p ? 'paused' : 'idle',
+          // The processes it does and its plant (a card dragged to it is checked on the board first)
+          operationKinds: m.operationKinds, plantId: m.plantId,
           // ERPNext's Workstation status (Plant Floor): the one set by hand (Problem, Maintenance, Setup), else Problem while
           // down, Production while a card runs, Idle while one is paused, Off otherwise
           status: m.floorStatus ?? (d ? 'Problem' : r ? 'Production' : p ? 'Idle' : 'Off'),

@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { keyframes } from "@emotion/react";
 import { Box, Flex, Text, Tooltip } from "@chakra-ui/react";
-import { FiAlertCircle, FiCalendar, FiClock, FiInfo, FiMapPin, FiUser } from "react-icons/fi";
+import { FiAlertCircle, FiCalendar, FiClock, FiInfo, FiMapPin, FiSlash, FiUser } from "react-icons/fi";
 import { formatDate, formatNumber } from "../../../shared/doc/format.js";
 import { PriorityBadge } from "../components/PriorityParts";
 
@@ -150,6 +150,45 @@ function Card({ card, onOpen, drag }) {
   );
 }
 
+const PRIORITY_WEIGHT = { urgent: 0, high: 1, normal: 2, low: 3 };
+const PRIORITY_WORD = { urgent: "Urgent", high: "High", normal: "Normal", low: "Low" };
+const weight = (p) => PRIORITY_WEIGHT[p ?? "normal"] ?? 2;
+const named = (c) => `${c.number} (${c.jobNumber}, ${c.operation})`;
+
+/**
+ * Why a card can't go to a machine (owner 2026-12-03: said before anything is asked): running or started on its own
+ * machine, a machine that does not do its process, or of another plant. None: it may go. The server checks again
+ */
+const whyNotMachine = (card, from, to) => {
+  if (!card || !to || (from && String(from._id ?? from.id) === String(to._id ?? to.id))) return null;
+  if (card.running || card.state === "running") return `${card.number} runs on ${from?.name ?? "its machine"} now: it can't move`;
+  if (card.status && card.status !== "open") return `${card.number} has started on ${from?.name ?? "its machine"}: it is finished there`;
+  if (card.operationCode && Array.isArray(to.operationKinds) && !to.operationKinds.includes(card.operationCode)) return `${to.name} does not do ${card.operation}`;
+  if (card.plantId && to.plantId && card.plantId !== to.plantId) return `${to.name} is at another plant`;
+  return null;
+};
+
+/** Why a machine's new queue order is refused (the server's rules): the running card first, priority, a job's steps in order */
+const whyNotOrder = (cards, order, movedId) => {
+  const byId = new Map(cards.map((c) => [c.opcId, c]));
+  const list = order.map((id) => byId.get(id)).filter(Boolean);
+  const running = list.find((c) => c.running || c.state === "running");
+  if (running && list[0].opcId !== running.opcId) return `${named(running)} runs on the machine now: a card goes after it`;
+  for (let i = 0; i < list.length; i += 1) {
+    for (let j = i + 1; j < list.length; j += 1) {
+      const a = list[i];
+      const b = list[j];
+      if (a.running || b.running) continue;
+      if (weight(a.priority) > weight(b.priority)) {
+        const moved = movedId === b.opcId ? b : a;
+        return `${named(a)} is ${PRIORITY_WORD[a.priority ?? "normal"]}: it can't go before ${named(b)}, which is ${PRIORITY_WORD[b.priority ?? "normal"]}. ${moved === a ? `Raise ${a.jobNumber}'s priority to put it among them` : "Change a job's priority first"}`;
+      }
+      if (a.jobId && a.jobId === b.jobId && a.seq > b.seq) return `${named(a)} can't go before ${named(b)}: it is a later step of the same job`;
+    }
+  }
+  return null;
+};
+
 /** A machine's column: its name, status dot and count; what runs or why it is down; its cards in the queue's order */
 function MachineColumn({ m, onOpenCard, drag }) {
   const st = MACHINE_STATES[m.status] ?? MACHINE_STATES.Off;
@@ -157,6 +196,8 @@ function MachineColumn({ m, onOpenCard, drag }) {
   const cards = m.cards ?? [];
   const mid = String(m._id ?? m.id);
   const over = drag?.target?.machineId === mid;
+  // While a card is dragged: this machine can't take it (said on the column; a drop here is refused in a toast)
+  const blocked = drag?.draggingId ? whyNotMachine(drag.card, drag.fromOf(drag.card), m) : null;
   const at = (e, i) => {
     if (!drag?.draggingId) return;
     e.preventDefault();
@@ -165,12 +206,13 @@ function MachineColumn({ m, onOpenCard, drag }) {
     const r = e.currentTarget.getBoundingClientRect();
     drag.over(mid, e.clientY > r.top + r.height / 2 ? i + 1 : i);
   };
-  const line = (i) => (over && drag.target.index === i ? <Box h="3px" bg="blue.500" borderRadius="full" my="-1px" boxShadow="0 0 0 3px rgba(66,153,225,0.25)" data-testid="floor-drop-line" /> : null);
+  const line = (i) => (over && !blocked && drag.target.index === i ? <Box h="3px" bg="blue.500" borderRadius="full" my="-1px" boxShadow="0 0 0 3px rgba(66,153,225,0.25)" data-testid="floor-drop-line" /> : null);
   const ready = cards.filter((c) => c.state === "ready").length;
   const live = m.status === "Production" || m.status === "Problem";
   return (
-    <Box flex="0 0 17.5rem" w="17.5rem" bg={over ? "#DCE8FA" : "#EFF4FC"} borderRadius="xl" p={2} display="flex" flexDirection="column" maxH="calc(100vh - 13rem)" minH="10rem"
-      border="2px dashed" borderColor={over ? "blue.300" : "transparent"} transition="background .15s ease, border-color .15s ease"
+    <Box flex="0 0 17.5rem" w="17.5rem" bg={blocked ? "gray.100" : over ? "#DCE8FA" : "#EFF4FC"} borderRadius="xl" p={2} display="flex" flexDirection="column" maxH="calc(100vh - 13rem)" minH="10rem"
+      border="2px dashed" borderColor={blocked ? (over ? "red.300" : "transparent") : over ? "blue.300" : "transparent"} transition="background .15s ease, border-color .15s ease, opacity .15s ease"
+      opacity={blocked ? 0.6 : 1} data-blocked={blocked ? "true" : undefined}
       onDragOver={(e) => { if (drag?.draggingId) { e.preventDefault(); if (!over) drag.over(mid, cards.length); } }} onDrop={(e) => { e.preventDefault(); drag?.drop(m); }}
       data-testid={`floor-col-${m.name}`}>
       <Box px={1.5} pt={1} pb={2}>
@@ -187,6 +229,12 @@ function MachineColumn({ m, onOpenCard, drag }) {
           {ready ? ` · ${ready} ready` : ""}
         </Text>
       </Box>
+      {blocked && (
+        <Flex mx={0.5} mb={2} px={2.5} py={2} bg="white" borderRadius="lg" border="1px solid" borderColor="red.200" gap={2} align="flex-start" data-testid="floor-col-blocked">
+          <Box as={FiSlash} mt="1px" boxSize="13px" color="red.500" flexShrink={0} />
+          <Text fontSize="12px" fontWeight="600" color="red.700" lineHeight="1.35">{`Can't take it: ${blocked}`}</Text>
+        </Flex>
+      )}
       {m.down && (
         <Flex mx={0.5} mb={2} px={2.5} py={2} bg="white" borderRadius="lg" border="1px solid" borderColor="red.200" gap={2} align="flex-start">
           <Box as={FiAlertCircle} mt="1px" boxSize="13px" color="red.500" flexShrink={0} />
@@ -218,7 +266,7 @@ function MachineColumn({ m, onOpenCard, drag }) {
         {line(cards.length)}
         {!cards.length && (
           <Flex direction="column" align="center" justify="center" py={8} gap={1} color="gray.400" border="1px dashed" borderColor="gray.300" borderRadius="lg">
-            <Text fontSize="xs">{drag?.draggingId ? "Drop here to put it on this machine" : "Free: nothing waits on it"}</Text>
+            <Text fontSize="xs">{drag?.draggingId ? (blocked ? "Not this machine" : "Drop here to put it on this machine") : "Free: nothing waits on it"}</Text>
           </Flex>
         )}
       </Flex>
@@ -230,12 +278,14 @@ function MachineColumn({ m, onOpenCard, drag }) {
  * `onArrange` (the planner may move cards: owner 2026-12-02): called on a drop with { card, from, to, order, before }:
  * the same machine, its queue's new order (card ids); another machine, the card it goes before (none: last)
  */
-export default function PlantFloorBoard({ machines, onOpenCard, onArrange }) {
+export default function PlantFloorBoard({ machines, onOpenCard, onArrange, onRefuse }) {
   const [dragging, setDragging] = useState(null);
   const [target, setTarget] = useState(null);
   const machineOf = (card) => machines.find((x) => (x.cards ?? []).some((c) => c.opcId === card.opcId));
   const drag = onArrange ? {
     draggingId: dragging?.opcId ?? null,
+    card: dragging,
+    fromOf: (card) => machineOf(card),
     target,
     start: (e, card) => { e.dataTransfer.effectAllowed = "move"; e.dataTransfer.setData("text/plain", card.opcId); setDragging(card); },
     end: () => { setDragging(null); setTarget(null); },
@@ -248,12 +298,18 @@ export default function PlantFloorBoard({ machines, onOpenCard, onArrange }) {
       if (!card || index == null) return;
       const from = machineOf(card);
       const ids = (to.cards ?? []).map((c) => c.opcId);
+      // Refused before anything is asked (owner 2026-12-03): said in a toast, the reason dialog never opens
       if (from && idOf(from) === idOf(to)) {
         const was = ids.indexOf(card.opcId);
         const order = ids.filter((x) => x !== card.opcId);
         order.splice(index > was ? index - 1 : index, 0, card.opcId);
-        if (order.join() !== ids.join()) onArrange({ card, from, to, order });
+        if (order.join() === ids.join()) return;
+        const why = whyNotOrder(to.cards ?? [], order, card.opcId);
+        if (why) { onRefuse?.(why); return; }
+        onArrange({ card, from, to, order });
       } else {
+        const why = whyNotMachine(card, from, to);
+        if (why) { onRefuse?.(why); return; }
         onArrange({ card, from, to, before: ids[index] ?? null });
       }
     },

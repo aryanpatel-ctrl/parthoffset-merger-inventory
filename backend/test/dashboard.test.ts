@@ -241,7 +241,12 @@ describe('the current app\'s three dashboard calls (its dashboard page reads the
       },
     });
     const charts = await get('admin', 'chart-stats');
-    expect([charts.message, charts.data]).toEqual(['Chart stats fetched successfully', {
+    // Owner 2026-12-03 (the home page's dashboard): orders per day and, six months, pieces ordered and produced
+    const { ordersDaily, monthly, ...older } = charts.data;
+    expect(Array.isArray(ordersDaily)).toBe(true);
+    expect(monthly).toHaveLength(6);
+    expect(monthly.reduce((t: number, m: { ordered: number }) => t + m.ordered, 0)).toBe(charts.data.topClients.reduce((t: number, c: { total: number }) => t + c.total, 0));
+    expect([charts.message, older]).toEqual(['Chart stats fetched successfully', {
       categoryData: { labels: ['Box'], data: [3] },
       orderModeStats: { labels: ['EMail', 'Courier'], data: [2, 1] },
       artworkStats: { labels: ['Pending', 'Approval Pending', 'Approved', 'Correction Required', 'Rejected'], data: [0, 0, 1, 0, 0] },
@@ -270,7 +275,7 @@ describe('the current app\'s three dashboard calls (its dashboard page reads the
       pendingItems: { orderReceived: null, salesOrderBooking: null, artwork: null, jobsheet: null, jobcard: null },
       totalItems: { orderReceived: null, salesOrderBooking: null, artwork: null, jobsheet: null, jobcard: null, completedOrders: null },
     });
-    expect((await get('store', 'chart-stats')).data).toEqual({ categoryData: null, orderModeStats: null, artworkStats: null, topClients: null });
+    expect((await get('store', 'chart-stats')).data).toEqual({ categoryData: null, orderModeStats: null, artworkStats: null, topClients: null, ordersDaily: null, monthly: null });
     expect((await get('store', 'process-approval-stats')).data).toBeNull();
     for (const path of ['summary-counts', 'chart-stats', 'process-approval-stats']) {
       expect(await get('sales', path)).toEqual({ status: false, message: 'You do not have the right to do this (dashboard_read)' });

@@ -5,6 +5,7 @@ import { useQuery } from "@tanstack/react-query";
 import { Box, Button, ButtonGroup, Checkbox, Flex, Grid, IconButton, Input, InputGroup, InputLeftElement, Select, Skeleton, Text, Tooltip } from "@chakra-ui/react";
 import { RepeatIcon, SearchIcon } from "@chakra-ui/icons";
 import apiClient from "../../../api/client";
+import { getErrorMessage } from "../../../api/query";
 import LoadProblem from "../../../shared/doc/LoadProblem";
 import { ErpCard, IndicatorPill } from "../../../shared/erp";
 import { usePermission } from "../../../hooks/usePermission";
@@ -50,18 +51,25 @@ export default function MachineScreens() {
   const [withWork, setWithWork] = useState(() => saved(WORK_KEY, "1") === "1");
   const [search, setSearch] = useState("");
   const chooseView = (v) => { setView(v); keep(VIEW_KEY, v); };
-  // A card dropped (owner 2026-12-02): asked why, then its machine's queue saved or the card moved; refused in the dialog
+  // A card dropped (owner 2026-12-02): asked why, then its machine's queue saved or the card moved. Owner 2026-12-03: a
+  // move the rules refuse is said in a toast before anything is asked; one the server refuses after the reason too
   const [arranging, setArranging] = useState(null);
-  const { showSuccess } = useCustomToast();
+  const { showSuccess, showError } = useCustomToast();
+  const refuse = (why) => showError("Not moved", why);
   const arrange = async (reason) => {
     const a = arranging;
-    const res = a.order
-      ? await apiClient.post(`/machine-screen/${idOf(a.to)}/queue`, { order: a.order, moved: a.card.opcId, reason })
-      : await apiClient.post(`/machine-screen/cards/${a.card.opcId}/move`, { machineId: idOf(a.to), before: a.before, reason });
-    const note = res?.data?.note;
-    showSuccess(a.order ? "Queue saved" : `Moved to ${a.to.name}`, note || (a.order ? `${a.card.number} is at its new place on ${a.to.name}` : `${a.card.number} (${a.card.jobNumber}) is on ${a.to.name} now, booked again with its job`));
-    setArranging(null);
-    list.refetch();
+    try {
+      const res = a.order
+        ? await apiClient.post(`/machine-screen/${idOf(a.to)}/queue`, { order: a.order, moved: a.card.opcId, reason })
+        : await apiClient.post(`/machine-screen/cards/${a.card.opcId}/move`, { machineId: idOf(a.to), before: a.before, reason });
+      const note = res?.data?.note;
+      showSuccess(a.order ? "Queue saved" : `Moved to ${a.to.name}`, note || (a.order ? `${a.card.number} is at its new place on ${a.to.name}` : `${a.card.number} (${a.card.jobNumber}) is on ${a.to.name} now, booked again with its job`));
+    } catch (e) {
+      refuse(getErrorMessage(e, "Please try again"));
+    } finally {
+      setArranging(null);
+      list.refetch();
+    }
   };
   const chooseWithWork = (v) => { setWithWork(v); keep(WORK_KEY, v ? "1" : "0"); };
   const list = useQuery({ queryKey: ["shop-floor-machines"], queryFn: async () => (await apiClient.get("/machine-screen/floor"))?.data ?? { machines: [] }, refetchInterval: 30_000 });
@@ -145,7 +153,7 @@ export default function MachineScreens() {
         )}
         {view === "board" && machines.length > 0 && shown.length > 0 && (
           boardMachines.length
-            ? <PlantFloorBoard machines={boardMachines} onOpenCard={openCard} onArrange={mayRun ? setArranging : undefined} />
+            ? <PlantFloorBoard machines={boardMachines} onOpenCard={openCard} onArrange={mayRun ? setArranging : undefined} onRefuse={refuse} />
             : <Text color="fg.subtle" py={6} textAlign="center">{words.length ? `No card on these machines matches "${search}"` : "No machine has work now: untick Only machines with work to see them all"}</Text>
         )}
         {machines.length > 0 && shown.length === 0 && <Text color="fg.subtle">No machine is like that now.</Text>}

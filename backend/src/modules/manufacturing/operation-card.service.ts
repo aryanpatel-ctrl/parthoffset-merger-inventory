@@ -420,7 +420,7 @@ export class OperationCardService {
       .leftJoin(floorPeople, eq(floorPeople.id, operationCardRows.operatorId)).leftJoin(users, eq(users.id, operationCardRows.createdBy))
       .where(eq(operationCardRows.cardId, id)).orderBy(asc(operationCardRows.rowNo));
     const rowIds = rows.map((x) => x.r.id);
-    const waste = rowIds.length ? await ctx.tx.select({ w: operationCardRowWaste, reason: reasons.label }).from(operationCardRowWaste).innerJoin(reasons, eq(reasons.id, operationCardRowWaste.reasonId))
+    const waste = rowIds.length ? await ctx.tx.select({ w: operationCardRowWaste, reason: reasons.label }).from(operationCardRowWaste).leftJoin(reasons, eq(reasons.id, operationCardRowWaste.reasonId))
       .where(inArray(operationCardRowWaste.rowId, rowIds)).orderBy(asc(operationCardRowWaste.rowId), asc(operationCardRowWaste.lineNo)) : [];
     const used = rowIds.length ? await ctx.tx.select({ m: operationCardRowMaterials, itemName: items.name, uom: items.stockUom }).from(operationCardRowMaterials).innerJoin(items, eq(items.id, operationCardRowMaterials.itemId))
       .where(inArray(operationCardRowMaterials.rowId, rowIds)).orderBy(asc(operationCardRowMaterials.rowId), asc(operationCardRowMaterials.lineNo)) : [];
@@ -488,6 +488,18 @@ export class OperationCardService {
       readiness: op.kind === 'step' && op.status === 'open' && await this.readiness.eachOperation(ctx, { companyId: op.companyId, plantId: op.plantId })
         ? (await this.readiness.forCards(ctx, op.cardId)).get(id) ?? null : null,
       plannedOperatorId: op.plannedOperatorId,
+      // Owner 2026-12-03: where it runs (in_house / outward), asked once when it is opened Ready (askRunAt): a step of
+      // the plan not outside, not answered, with no entry and no run yet, of a job in process, with something to take
+      runAt: op.runAt ?? null,
+      askRunAt: isStep && !op.outside && !op.runAt && !['completed', 'cancelled'].includes(op.status) && job.status === 'in_process' && rows.length === 0
+        && (isStep ? availableTo(steps, me, paper) : 0) > 0
+        && !(await ctx.tx.execute(sql`select 1 from operation_card_timers where opc_id = ${id} limit 1`)).rows.length,
+      supplierId: op.supplierId ?? null,
+      supplierName: op.supplierId ? (await ctx.tx.execute<{ name: string }>(sql`select name from suppliers where id = ${op.supplierId}`)).rows[0]?.name ?? null : null,
+      // Its machine down now (owner 2026-12-03: a breakdown is its Downtime Entry): the entry running on it
+      machineDown: op.machineId && !op.outside ? (await ctx.tx.execute<{ id: string; number: string; from_at: Date; reason: string; opc_id: string | null }>(sql`
+        select e.id, d.number, e.from_at, r.label as reason, e.opc_id from downtime_entries e join documents d on d.id = e.id join reasons r on r.id = e.reason_id
+        where e.machine_id = ${op.machineId} and d.status = 'running' order by e.from_at desc limit 1`)).rows.map((x) => ({ id: x.id, number: x.number, from: x.from_at, reason: x.reason, opcId: x.opc_id }))[0] ?? null : null,
       plannedOperatorName: op.plannedOperatorId ? (await ctx.tx.select({ name: floorPeople.name }).from(floorPeople).where(eq(floorPeople.id, op.plannedOperatorId)).limit(1))[0]?.name ?? null : null,
     };
   }
@@ -574,8 +586,9 @@ export class OperationCardService {
     return { transfers: made.map((t) => ({ id: t.id, number: t.number })), form: await this.entryForm(ctx, id) };
   }
 
+  /** A waste reason given, checked; none given is none (owner 2026-12-02: the entry's waste takes no reason) */
   private async wasteReason(ctx: Ctx, rid: string | null | undefined, what: string) {
-    if (!rid) throw new DomainError(`${what}: choose its waste reason`, 422);
+    if (!rid) return null;
     const [r] = await ctx.tx.select({ id: reasons.id }).from(reasons).where(and(eq(reasons.id, rid), eq(reasons.kind, 'waste'), eq(reasons.status, 1))).limit(1);
     if (!r) throw new DomainError(`${what}: that is not a waste reason`, 422);
     return r.id;
@@ -719,6 +732,8 @@ export class OperationCardService {
       note: input.note?.trim() || null, createdBy: ctx.userId,
     }).returning();
     for (const w of wasteLines) await ctx.tx.insert(operationCardRowWaste).values({ tenantId: ctx.tenantId, rowId: row.id, phase: w.phase, reasonId: w.reasonId, quantity: String(w.quantity) });
+    // Worked on in the plant: In house from now (owner 2026-12-03: never asked again)
+    if (!op.outside) await this.keepInHouse(ctx, id);
     await this.useFloorStock(ctx, op, job.number as string, row.id, Number(next), form.floorStock, input.materials ?? []);
     // In its timeline (Frappe: a Job Card time log row in its Version): what the entry gave and wasted
     await this.audit.event(ctx, { docType: OPC_TYPE, docId: id, kind: 'entry', meta: { row: Number(next) },
@@ -731,6 +746,58 @@ export class OperationCardService {
       await this.planning.freeAfter(ctx, id, new Date());
     } else if (opts.settle !== false) await this.settle(ctx, id);
     return this.get(ctx, id);
+  }
+
+  /** Worked on in the plant (an entry, a run on its machine): In house, unless already answered */
+  async keepInHouse(ctx: Ctx, id: string) {
+    await ctx.tx.update(operationCards).set({ runAt: 'in_house' }).where(and(eq(operationCards.id, id), isNull(operationCards.runAt), eq(operationCards.outside, false)));
+  }
+
+  /** In house, chosen when it was opened Ready (owner 2026-12-03): kept, never asked again */
+  async chooseInHouse(ctx: Ctx, id: string) {
+    await ctx.tx.execute(sql`select id from operation_cards where id = ${id} for update`);
+    const op = await this.head(ctx, id);
+    if (op.outside) throw new DomainError(`${op.number} is Outward, at its job worker: its Subcontracting Order carries it`, 409);
+    if (['completed', 'cancelled'].includes(op.status)) throw new DomainError(`${op.number} is ${op.status}`, 409);
+    if (!op.runAt) {
+      await ctx.tx.update(operationCards).set({ runAt: 'in_house' }).where(eq(operationCards.id, id));
+      await this.audit.event(ctx, { docType: OPC_TYPE, docId: id, kind: 'run_at', text: 'chose In house: it runs in the plant' });
+    }
+    return this.get(ctx, id);
+  }
+
+  /**
+   * Outward (owner 2026-12-03): the step goes to a job worker of the Job Workers list. Chosen when it is opened Ready, or
+   * while its machine is down: what it did in the plant stays its own, the rest goes out. Refused while it runs on its
+   * machine (Complete it first: what it did so far is then known), or when another job worker already has its work
+   */
+  async makeOutward(ctx: Ctx, id: string, supplierId: string) {
+    await ctx.tx.execute(sql`select id from operation_cards where id = ${id} for update`);
+    const op = await this.head(ctx, id);
+    if (op.kind !== 'step') throw new DomainError(`${op.number} is a ${op.kind} card: only a step of the plan goes to a job worker`, 422);
+    if (['completed', 'cancelled'].includes(op.status)) throw new DomainError(`${op.number} is ${op.status}`, 409);
+    const [worker] = (await ctx.tx.execute<{ id: string; name: string; status: number; roles: string[] }>(sql`select id, name, status, roles from suppliers where id = ${supplierId}`)).rows;
+    if (!worker) throw new DomainError('Job worker not found', 404);
+    if (worker.status !== 1) throw new DomainError(`${worker.name} is inactive`, 422);
+    if (!worker.roles.includes('job_work')) throw new DomainError(`${worker.name} is not on the Job Workers list (Master › Job Workers)`, 422);
+    const [running] = (await ctx.tx.execute(sql`select 1 from operation_card_timers where opc_id = ${id} and ended_at is null limit 1`)).rows;
+    if (running) throw new DomainError(`${op.number} is running on its machine: Complete it first (enter what it did so far), then send the rest to a job worker`, 409);
+    if (op.outside && op.supplierId === worker.id) {
+      if (op.runAt !== 'outward') await ctx.tx.update(operationCards).set({ runAt: 'outward' }).where(eq(operationCards.id, id));
+      return;
+    }
+    if (op.outside) {
+      const [busy] = (await ctx.tx.execute<{ number: string }>(sql`
+        select d.number from subcontracting_orders o join documents d on d.id = o.id where o.opc_id = ${id} and d.status <> 'cancelled'
+        union all select d.number from job_work_challans c join documents d on d.id = c.id where c.opc_id = ${id} and d.status <> 'cancelled' limit 1`)).rows;
+      if (busy) throw new DomainError(`${op.number} already has ${busy.number} with its job worker: cancel it first to change the job worker`, 409);
+    }
+    // Its booking on the plant's machine is freed; the job worker's own place, when it has one, is its workstation
+    if (op.plannedStart) await this.planning.unbook(ctx, id, `Outward: at ${worker.name}`);
+    const [place] = (await ctx.tx.execute<{ id: string }>(sql`select id from machines where outside and supplier_id = ${worker.id} and plant_id = ${op.plantId} and status = 1 order by name limit 1`)).rows;
+    await ctx.tx.update(operationCards).set({ outside: true, supplierId: worker.id, runAt: 'outward', machineId: place?.id ?? null, queueRank: null, queueMovedBy: null, queueMovedAt: null, queueNote: null })
+      .where(eq(operationCards.id, id));
+    await this.audit.event(ctx, { docType: OPC_TYPE, docId: id, kind: 'run_at', text: `sent Outward to ${worker.name}${op.status === 'open' ? '' : ': what it did in the plant stays, the rest goes out'}` });
   }
 
   /** A card's Sub Operations (ERPNext: Job Card › Sub Operations), in order, as copied when it was made */

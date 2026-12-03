@@ -236,6 +236,8 @@ function Navbar({ isOpen, onClose, isMobile = false }) {
               icon: FaTruckLoading,
               link: "/supplier",
             },
+            // Owner 2026-12-03: the job workers a step goes Outward to (In house / Outward is asked on its card)
+            { name: "Job Workers", icon: FaTruckLoading, link: "/job-workers" },
           ]
           : []),
         ...(checkPerms("vendor")

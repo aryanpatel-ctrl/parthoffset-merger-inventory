@@ -95,7 +95,7 @@ export const SHOWN: Record<string, Shown> = {
   [CHECK_MISSING]: { group: PRODUCTION, words: { stop: 'Wait for the check (next step locked)', warn: 'Warn only' } },
   [CHECK_REJECTED]: { group: PRODUCTION, words: { stop: 'Wait for a new accepted check (next step locked)', warn: 'Warn only' } },
   // Acted on at an Operation Card's entry (manufacturing F4, D6)
-  [WASTE_OVER_ALLOWANCE]: { group: PRODUCTION, words: { warn: 'Warn and ask a reason', block: 'Block it' } },
+  [WASTE_OVER_ALLOWANCE]: { group: PRODUCTION, words: { warn: 'Allow it (shown as over the allowance)', block: 'Block it' } },
   // Acted on at a Production Receipt (manufacturing F5)
   [OVER_PRODUCTION_PCT]: { group: MANUFACTURING },
   // Acted on at a Production Receipt (manufacturing F6, D7): these categories' pieces skip their QC

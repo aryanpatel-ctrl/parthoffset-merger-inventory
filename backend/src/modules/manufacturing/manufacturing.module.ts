@@ -200,7 +200,7 @@ export class ManufacturingModule implements OnModuleInit {
     this.settings.define({ key: ENFORCE_TIME_LOGS, label: 'Enforce Time Logs: an Operation Card is completed only with its time (its entries\' minutes or a run on its machine)', schema: z.boolean(), default: false, scopes: ['tenant', 'company', 'plant'] });
     // D6: waste above a step's allowance warns and asks a reason, or is refused
     this.settings.define({ key: DESK_TIME_CHECK, label: 'One operator or one machine is never booked for more time on a date and shift than the shift has (stop), or it is let be (off)', schema: z.enum(['stop', 'off']), default: 'stop', scopes: ['tenant', 'company', 'plant'] });
-    this.settings.define({ key: WASTE_OVER_ALLOWANCE, label: 'Waste above a step\'s allowance: warn and ask a reason, or block it', schema: z.enum(['warn', 'block']), default: 'warn', scopes: ['tenant', 'company', 'plant'] });
+    this.settings.define({ key: WASTE_OVER_ALLOWANCE, label: 'Waste above a step\'s allowance: allow it (shown as over), or block it', schema: z.enum(['warn', 'block']), default: 'warn', scopes: ['tenant', 'company', 'plant'] });
     // Owner 2026-11-19: an operation starts on its own needs (cutting runs while the ink is still coming)
     // Owner 2026-11-21 (ERPNext: Stock Settings' Action if Quality Inspection is not submitted / is rejected, both Stop)
     this.settings.define({ key: CHECK_MISSING, label: 'A step whose process needs an in-process quality check, not checked yet: its output waits for the check (stop), or goes on with a warning (warn)', schema: z.enum(CHECK_ACTIONS), default: 'stop', scopes: ['tenant', 'company', 'plant'] });

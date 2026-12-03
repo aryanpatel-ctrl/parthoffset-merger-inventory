@@ -1730,6 +1730,20 @@
       "when": 1795469000000,
       "tag": "0277_priority_and_queue",
       "breakpoints": true
+    },
+    {
+      "idx": 278,
+      "version": "7",
+      "when": 1795470000000,
+      "tag": "0278_waste_reason_optional",
+      "breakpoints": true
+    },
+    {
+      "idx": 279,
+      "version": "7",
+      "when": 1795471000000,
+      "tag": "0279_operation_card_run_at",
+      "breakpoints": true
     }
   ]
 }

@@ -22,6 +22,8 @@ export const escapeRe = (s) => String(s).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
 /** Signs in once (POST /auth/login) and gives the token and an API client: data back, or an Error with the server's words */
 export const signIn = async () => {
+  // A token given (LIVE_TOKEN: minted for the owner's dev app) is used as it is
+  if (process.env.LIVE_TOKEN) return process.env.LIVE_TOKEN;
   if (!LIVE.password) throw new Error("LIVE_PASSWORD is not set: the live run signs in as LIVE_USER with it");
   const ctx = await request.newContext();
   const r = await ctx.post(`${LIVE.api}/auth/login`, { data: { userName: LIVE.user, password: LIVE.password } });

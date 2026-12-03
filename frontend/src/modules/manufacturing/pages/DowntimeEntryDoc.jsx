@@ -1,7 +1,7 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useState } from "react";
 import { Link as RouterLink, useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { Helmet } from "react-helmet";
-import { Box, Flex, FormControl, FormLabel, Grid, Input, Link, Select, Text, Textarea } from "@chakra-ui/react";
+import { Box, Button, Flex, FormControl, FormLabel, Grid, HStack, Input, Link, Select, Text } from "@chakra-ui/react";
 import apiClient from "../../../api/client";
 import { usePermission } from "../../../hooks/usePermission";
 import { useCustomToast } from "../../../hooks/useCustomToast";
@@ -15,6 +15,8 @@ import LoadProblem from "../../../shared/doc/LoadProblem";
 import { ErpCard, ErpFields, ErpHeadline, ErpPageHead, ErpSection, ErpSidebar, IndicatorPill } from "../../../shared/erp";
 import { useDocTrail } from "../../order/components/DocTrail";
 import { DocSteps, useEditing } from "../components/JobSheetParts";
+import EntryDialog from "../components/EntryDialog";
+import { EndDowntimeDialog } from "../components/OutwardParts";
 
 const field = { size: "sm", bg: "bg.subtle", border: "1px solid", borderColor: "border.default" };
 const label = { fontSize: "xs", color: "fg.subtle", mb: 1 };
@@ -53,6 +55,10 @@ export default function DowntimeEntryDoc() {
   const [form, setForm] = useState(null);
   const [v, setV] = useState(EMPTY);
   const [cancelling, setCancelling] = useState(false);
+  // A job running on the machine (owner 2026-12-03): completed here first (what it did before the breakdown), then the entry
+  const [completingCard, setCompletingCard] = useState(null);
+  const [formRead, setFormRead] = useState(0);
+  const [stopping, setStopping] = useState(false);
   const plantId = isNew ? "" : doc?.plantId;
   // The form's choices are read only to enter or change it
   const entering = mayEnter && (isNew || editing);
@@ -63,20 +69,27 @@ export default function DowntimeEntryDoc() {
     let live = true;
     apiClient.get(`/downtime-entries/form${plantId ? `?plantId=${plantId}` : ""}`).then((res) => live && setForm(res.data ?? { none: true })).catch(() => live && setForm({ failed: true }));
     return () => { live = false; };
-  }, [entering, isNew, plantId]);
+  }, [entering, isNew, plantId, formRead]);
   // The fields: an entry's own, or a new one's (now, and the Operation Card it came from)
   useEffect(() => {
-    if (isNew && form && !form.failed && !form.none) {
+    if (isNew && form && !form.failed && !form.none && formRead === 0) {
       const opc = (form.operationCards ?? []).find((o) => idOf(o) === params.get("opcId"));
       setV({ ...EMPTY, from: form.now, opcId: opc ? idOf(opc) : "", machineId: opc?.machineId ? idOf(opc.machineId) : "" });
     }
-  }, [isNew, form, params]);
+  }, [isNew, form, params, formRead]);
   useEffect(() => {
     if (doc) setV({ machineId: idOf(doc.machineId), reasonId: idOf(doc.reasonId), from: doc.from, to: doc.to ?? "", operatorId: idOf(doc.operatorId), shiftId: idOf(doc.shiftId), opcId: idOf(doc.opcId), note: doc.note ?? "" });
   }, [doc]);
 
-  const reason = useMemo(() => (form?.reasons ?? []).find((r) => idOf(r) === v.reasonId), [form, v.reasonId]);
   const cards = (form?.operationCards ?? []).filter((o) => !v.machineId || !o.machineId || idOf(o.machineId) === v.machineId);
+  // The card running on the machine chosen: a breakdown (no end yet) is entered once it is completed
+  const running = isNew && !v.to ? (form?.running ?? []).find((r) => idOf(r.machineId) === v.machineId) : null;
+  // The card running on the machine chosen is its Operation Card (owner 2026-12-03)
+  useEffect(() => {
+    if (!isNew || !v.machineId) return;
+    const on = (form?.running ?? []).find((r) => idOf(r.machineId) === v.machineId);
+    if (on && v.opcId !== idOf(on.opcId)) setV((x) => ({ ...x, opcId: idOf(on.opcId) }));
+  }, [isNew, v.machineId, form]); // eslint-disable-line react-hooks/exhaustive-deps
 
   if (failed) return <DocNotFound name="Downtime Entry" backTo="/admin/manufacturing/downtime" backLabel="Back to Downtime Entries" error={failed} onRetry={reload} />;
   if (!isNew && !doc) return <DocLoading name="Downtime Entry" />;
@@ -85,14 +98,15 @@ export default function DowntimeEntryDoc() {
   const editable = entering && status !== "cancelled";
   const set = (k) => (e) => setV((x) => ({ ...x, [k]: e.target.value }));
   const minutes = minutesOf(v.from, v.to);
-  const missing = !form ? "The form is still being read" : form.failed || form.none ? "The form could not be read" : !v.machineId ? "Choose the machine" : !v.reasonId ? "Choose why it stopped" : !v.from ? "Give when it stopped"
-    : reason?.needsNote && !v.note.trim() ? `"${reason.label}" needs a note` : v.to && !minutes ? "To is not after From" : "";
+  const missing = !form ? "The form is still being read" : form.failed || form.none ? "The form could not be read" : !v.machineId ? "Choose the machine"
+    : running ? `${running.number} (${running.jobNumber}) is ${running.state === "paused" ? "paused" : "running"} on this machine: complete it first (Complete it now)` : !v.reasonId ? "Choose why it stopped" : !v.from ? "Give when it stopped"
+      : v.to && !minutes ? "To is not after From" : "";
   const body = { ...v, to: v.to || null, operatorId: v.operatorId || null, shiftId: v.shiftId || null, opcId: v.opcId || null, note: v.note.trim() || null };
   const save = async () => {
     // Never a silent grey button (owner 2026-11-17): pressed while something is missing, it says what
     if (missing) { showError("Not saved", missing); return; }
     if (isNew) {
-      const made = await act(() => apiClient.post("/downtime-entries", { ...body, plantId: form.plantId }), "Downtime saved", "Not saved");
+      const made = await act(() => apiClient.post("/downtime-entries", { ...body, to: null, plantId: form.plantId }), { title: "Downtime started", message: "Stop it when the machine is ready again" }, "Not started");
       const newId = made?.data?._id ?? made?._id;
       // On to its Edit: its next step (End now) is there
       if (newId) navigate(`/admin/manufacturing/downtime/edit/${newId}`, { replace: true });
@@ -100,23 +114,40 @@ export default function DowntimeEntryDoc() {
       await act(() => apiClient.post(`/downtime-entries/${id}`, body), "Saved", "Not saved");
     }
   };
-  const endNow = () => act(() => apiClient.post(`/downtime-entries/${id}/end`, {}), "The machine runs again", "Not ended");
+  const openComplete = async () => {
+    try {
+      const res = await apiClient.get(`/operation-cards/${idOf(running.opcId)}`);
+      setCompletingCard(res.data);
+    } catch (e) { showError("Not opened", e?.message || "Please try again"); }
+  };
+  const completeRunning = async (entry) => {
+    const opcId = idOf(completingCard);
+    const done = await act(() => apiClient.post(`/operation-cards/${opcId}/complete`, entry), { title: "Entry saved", message: `${completingCard.number}: what it did before the breakdown is entered` }, "Not saved");
+    if (done) {
+      setCompletingCard(null);
+      setV((x) => ({ ...x, opcId }));
+      setFormRead((k) => k + 1);
+    }
+  };
+  // Stop downtime (owner 2026-12-03): the machine ready again, now or at the time typed
+  const stopIt = async (to) => {
+    if (await act(() => apiClient.post(`/downtime-entries/${id}/end`, { to }), { title: "Downtime stopped", message: `${doc.machineName} runs again` }, "Not stopped")) setStopping(false);
+  };
   const cancel = async (why) => {
     await act(() => apiClient.post(`/downtime-entries/${id}/cancel`, { reason: why }), `${doc.number} is cancelled`, "Not cancelled", { rethrow: true });
     setCancelling(false);
   };
 
-  const primary = !editable ? undefined
-    : status === "running" && !v.to ? { label: "End now", onClick: endNow, isLoading: busy }
-      : { label: "Save", onClick: save, isLoading: busy };
+  const primary = !isNew && status === "running" && mayEnter ? { label: "Stop downtime", onClick: () => setStopping(true), isLoading: busy }
+    : !editable ? undefined
+      : { label: isNew ? "Start downtime" : "Save", onClick: save, isLoading: busy };
   const statusMenu = editable && !isNew ? [
-    // Its other fields changed while the machine is still down (its next step stays End now)
-    { label: "Save changes", hidden: !(status === "running" && !v.to), onClick: save },
+    // Its other fields changed while the machine is still down (its next step stays Stop downtime)
+    { label: "Save changes", hidden: status !== "running", onClick: save },
     { label: "Cancel…", danger: true, onClick: () => setCancelling(true) },
   ] : [];
-  const shownMinutes = isNew || (editing && status === "running") ? minutes : doc.minutes;
   const headline = isNew ? null
-    : status === "running" ? { color: "orange", text: `${doc.machineName} is down since ${doc.from.replace("T", " ")}: ${hm(doc.minutes)} so far. End it when it runs again.` }
+    : status === "running" ? { color: "orange", text: `${doc.machineName} is down since ${doc.from.replace("T", " ")}: ${hm(doc.minutes)} so far. Stop downtime when it is ready again.` }
       : status === "ended" ? { color: "green", text: `${doc.machineName} was down ${hm(doc.minutes)}: ${doc.reason}.` }
         : { color: "red", text: "Cancelled: it counts in no downtime." };
 
@@ -184,7 +215,6 @@ export default function DowntimeEntryDoc() {
                   { label: "Work Order", value: doc.jobId ? linkTo(`/admin/manufacturing/jobs/${idOf(doc.jobId)}`, doc.jobNumber) : null },
                   { label: "Operator", value: doc.operatorName },
                   { label: "Shift", value: doc.shiftName },
-                  { label: "Remarks", value: doc.note },
                 ],
               ]} />
             </ErpSection>
@@ -192,43 +222,47 @@ export default function DowntimeEntryDoc() {
             <>
               {form?.failed && <LoadProblem what="the form" px={5} py={4} />}
               {form?.none && <Text px={5} py={4} fontSize="sm" color="fg.subtle">You may enter downtime at no plant.</Text>}
-              <ErpSection title="Downtime">
+              <ErpSection title={isNew ? "Start downtime" : "Downtime"}>
                 <Grid templateColumns={{ base: "1fr", md: "1fr 1fr" }} columnGap={8} rowGap={4}>
                   <FormControl isRequired><FormLabel {...label}>Workstation</FormLabel>
                     <Select {...field} placeholder="Choose" value={v.machineId} onChange={set("machineId")} aria-label="Workstation">
                       {(form?.machines ?? []).map((m) => <option key={idOf(m)} value={idOf(m)}>{m.name}</option>)}
                       {!isNew && !(form?.machines ?? []).some((m) => idOf(m) === v.machineId) && v.machineId && <option value={v.machineId}>{doc.machineName}</option>}
                     </Select></FormControl>
+                  <FormControl><FormLabel {...label}>Operation Card running on it</FormLabel>
+                    <Select {...field} placeholder="—" value={v.opcId} onChange={set("opcId")} aria-label="Operation Card">
+                      {cards.map((o) => <option key={idOf(o)} value={idOf(o)}>{`${o.number} · ${o.jobNumber} · ${o.operation.replace(/_/g, " ")}`}</option>)}
+                      {!isNew && v.opcId && !cards.some((o) => idOf(o) === v.opcId) && <option value={v.opcId}>{doc.opcNumber}</option>}
+                    </Select></FormControl>
+                  {running && (
+                    <Box gridColumn={{ md: "1 / -1" }} p={3} borderRadius="md" border="1px solid" borderColor="red.200" bg="red.50" data-testid="dte-running">
+                      <Text fontSize="sm" color="red.700" fontWeight="600">{`${running.number} (${running.jobNumber}) is ${running.state === "paused" ? "paused on this machine with its work not entered" : "running on this machine"}`}</Text>
+                      <Text fontSize="xs" color="red.700" mt={0.5}>Complete it first: enter what it did before the breakdown (Partially complete). Then start this downtime.</Text>
+                      <Button mt={2} size="sm" colorScheme="red" onClick={openComplete} isDisabled={busy} data-testid="dte-complete-now">Complete it now</Button>
+                    </Box>
+                  )}
                   <FormControl><FormLabel {...label}>Operator</FormLabel>
                     <Select {...field} placeholder="—" value={v.operatorId} onChange={set("operatorId")} aria-label="Operator">
                       {(form?.people ?? []).map((p) => <option key={idOf(p)} value={idOf(p)}>{p.name}</option>)}
                     </Select></FormControl>
-                  <FormControl isRequired><FormLabel {...label}>From</FormLabel>
-                    <Input type="datetime-local" {...field} value={v.from} onChange={set("from")} aria-label="From" /></FormControl>
-                  <FormControl><FormLabel {...label}>To (empty: still down)</FormLabel>
-                    <Input type="datetime-local" {...field} value={v.to} onChange={set("to")} aria-label="To" /></FormControl>
-                  <Box><Text {...label}>Downtime</Text>
-                    <Text fontSize="sm" color="fg.heading" data-testid="dte-minutes">{shownMinutes ? `${formatNumber(shownMinutes)} min (${hm(shownMinutes)})${status === "running" && !v.to ? " so far" : ""}` : "—"}</Text></Box>
                   <FormControl><FormLabel {...label}>Shift</FormLabel>
                     <Select {...field} placeholder="—" value={v.shiftId} onChange={set("shiftId")} aria-label="Shift">
                       {(form?.shifts ?? []).map((s) => <option key={idOf(s)} value={idOf(s)}>{s.name}</option>)}
                     </Select></FormControl>
-                </Grid>
-              </ErpSection>
-              <ErpSection title="Reason">
-                <Grid templateColumns={{ base: "1fr", md: "1fr 1fr" }} columnGap={8} rowGap={4}>
                   <FormControl isRequired><FormLabel {...label}>Stop reason</FormLabel>
                     <Select {...field} placeholder={form?.reasons?.length === 0 ? "No downtime reasons set up" : "Choose"} value={v.reasonId} onChange={set("reasonId")} aria-label="Stop reason">
                       {(form?.reasons ?? []).map((r) => <option key={idOf(r)} value={idOf(r)}>{r.label}</option>)}
                       {!isNew && !(form?.reasons ?? []).some((r) => idOf(r) === v.reasonId) && v.reasonId && <option value={v.reasonId}>{doc.reason}</option>}
                     </Select></FormControl>
-                  <FormControl><FormLabel {...label}>Operation Card</FormLabel>
-                    <Select {...field} placeholder="—" value={v.opcId} onChange={set("opcId")} aria-label="Operation Card">
-                      {cards.map((o) => <option key={idOf(o)} value={idOf(o)}>{`${o.number} · ${o.jobNumber} · ${o.operation.replace(/_/g, " ")}`}</option>)}
-                      {!isNew && v.opcId && !cards.some((o) => idOf(o) === v.opcId) && <option value={v.opcId}>{doc.opcNumber}</option>}
-                    </Select></FormControl>
-                  <FormControl gridColumn={{ md: "1 / -1" }} isRequired={!!reason?.needsNote}><FormLabel {...label}>Remarks</FormLabel>
-                    <Textarea size="sm" rows={2} bg="bg.subtle" value={v.note} onChange={set("note")} maxLength={1000} aria-label="Remarks" placeholder={reason?.needsNote ? "Say what happened" : ""} /></FormControl>
+                  <FormControl isRequired>
+                    <HStack justify="space-between"><FormLabel {...label}>{isNew ? "Down from" : "From"}</FormLabel>
+                      {isNew && <Button size="xs" variant="link" colorScheme="blue" mb={1} onClick={() => setV((x) => ({ ...x, from: form?.now ?? x.from }))}>Now</Button>}</HStack>
+                    <Input type="datetime-local" {...field} value={v.from} onChange={set("from")} aria-label="From" /></FormControl>
+                  {/* An ended entry corrected: its To too (a running one is stopped with Stop downtime) */}
+                  {!isNew && status === "ended" && (
+                    <FormControl><FormLabel {...label}>To</FormLabel>
+                      <Input type="datetime-local" {...field} value={v.to} onChange={set("to")} aria-label="To" /></FormControl>
+                  )}
                 </Grid>
                 {form && !form.failed && !form.none && (form.reasons ?? []).length === 0 && <Text mt={3} fontSize="xs" color="indicator.orange.fg">No downtime reasons yet: add them under Master → Reasons (kind Downtime).</Text>}
                 {missing && form && <Text mt={3} fontSize="xs" color="fg.subtle" data-testid="dte-missing">{missing}</Text>}
@@ -246,6 +280,8 @@ export default function DowntimeEntryDoc() {
           ]} />
         )}
       </Flex>
+      {stopping && doc && <EndDowntimeDialog down={{ number: doc.number, from: doc.fromAt ?? doc.from, reason: doc.reason }} machineName={doc.machineName} busy={busy} onClose={() => setStopping(false)} onEnd={stopIt} />}
+      {completingCard && <EntryDialog isOpen onClose={() => setCompletingCard(null)} card={completingCard} onSave={completeRunning} busy={busy} title={`Complete: ${completingCard.number} · ${completingCard.label}`} fromTimer />}
       {!isNew && (
         <ReasonDialog isOpen={cancelling} title={`Cancel ${doc.number}?`} prompt="It counts in no downtime. Its history is kept."
           placeholder="Why (e.g. entered on the wrong machine)" confirmLabel="Cancel entry" colorScheme="red" closeLabel="Keep it" onConfirm={cancel} onClose={() => setCancelling(false)} />

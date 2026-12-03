@@ -13,6 +13,7 @@ import { useDocAction, useFlowDoc } from "../../../shared/doc/useFlowDoc";
 import { formatDate, formatNumber } from "../../../shared/doc/format.js";
 import { ErpCard, ErpFields, ErpGrid, ErpHeadline, ErpPageHead, ErpSection, ErpSidebar, IndicatorPill } from "../../../shared/erp";
 import EntryDialog from "../components/EntryDialog";
+import { EndDowntimeDialog, OutwardDialog, RunAtDialog } from "../components/OutwardParts";
 import FieldsDialog from "../components/FieldsDialog";
 import StartDialog from "../components/StartDialog";
 import PauseDialog from "../components/PauseDialog";
@@ -87,6 +88,10 @@ export default function OperationCardDoc() {
     return () => { live = false; };
   }, [asking, id]);
   const [completing, setCompleting] = useState(false);
+  // In house / Outward, asked once when it is opened Ready (owner 2026-12-03); closed without a choice: not again this visit
+  const [runAtClosed, setRunAtClosed] = useState(false);
+  // Machine broken down (owner 2026-12-03): Complete first, then on to its Downtime Entry
+  const [breakdown, setBreakdown] = useState(false);
   const seconds = useTimer(card?.time?.timer);
 
   if (failed) return <DocNotFound name="Operation Card" backTo="/admin/manufacturing/shop-floor" backLabel="Back to Shop Floor" error={failed} onRetry={reload} />;
@@ -141,13 +146,17 @@ export default function OperationCardDoc() {
     setAsking(null);
     await act(() => apiClient.post(`/operation-cards/${id}/start`, body), paused ? `${card.number} resumed` : `${card.number} started`, "Not started");
   };
-  // Pause asks why (owner 2026-11-21): a machine reason records a downtime, ended by Resume
+  // Pause is a short stop only (owner 2026-12-03); a breakdown is Complete, then its Downtime Entry
   const pauseIt = async (body) => {
-    if (await act(() => apiClient.post(`/operation-cards/${id}/pause`, body), body.reasonId ? `${card.number} paused: ${card.machineName ?? "its machine"} is down` : `${card.number} paused`, "Not paused")) setAsking(null);
+    if (await act(() => apiClient.post(`/operation-cards/${id}/pause`, body), `${card.number} paused`, "Not paused")) setAsking(null);
   };
   const completeIt = async (entry) => {
     const done = await act(() => apiClient.post(`/operation-cards/${id}/complete`, entry), { title: "Entry saved", message: `${card.number}: its run on the machine is entered` }, "Not saved");
-    if (done) { setCompleting(false); checkNext(done); }
+    if (done) {
+      setCompleting(false);
+      if (breakdown) { setBreakdown(false); navigate(`/admin/manufacturing/downtime/new?opcId=${id}`); return; }
+      checkNext(done);
+    }
   };
   // Its job not in process: New entry is still there (owner 2026-11-17), and says why it cannot be entered now
   const jobWhy = card.job.status === "not_started" ? `Its job ${card.job.number} is not started: its material is not issued yet (Issue Material).`
@@ -236,7 +245,8 @@ export default function OperationCardDoc() {
 
   // The machine console (owner 2026-11-21): the machine, who runs it, its state and timer; the buttons its state allows
   // (Start; Pause, Complete while running; Resume, Complete while paused), Report downtime, a desk entry; its downtime
-  const downNow = stops.find((d) => d.status === "running");
+  // Its machine down now (owner 2026-12-03: a breakdown is the machine's Downtime Entry, whoever entered it)
+  const downNow = card.machineDown ?? stops.find((d) => d.status === "running");
   const consoleState = downNow ? ["Machine down", "red"] : timer.running ? ["Running", "orange"] : paused ? ["On hold", "blue"]
     : qc.state === "pending" ? ["Waiting for QC", "yellow"] : qc.state === "rejected" ? ["QC rejected", "red"]
       : card.status === "completed" ? ["Completed", "green"]
@@ -260,7 +270,7 @@ export default function OperationCardDoc() {
           <Box minW={0}>
             <HStack spacing={2.5} wrap="wrap">
               <Text fontSize="lg" fontWeight="700" color="fg.heading" noOfLines={1}>
-                {consoled ? card.machineName ?? "Its machine" : card.outside ? `Outside: ${card.machineName ?? "its job worker"}` : card.label}
+                {consoled ? card.machineName ?? "Its machine" : card.outside ? `Outward: ${card.supplierName ?? card.machineName ?? "its job worker"}` : card.label}
               </Text>
               <span data-testid="opc-console-state"><IndicatorPill label={consoleState[0]} color={consoleState[1]} /></span>
             </HStack>
@@ -278,7 +288,7 @@ export default function OperationCardDoc() {
           )}
         </Flex>
         <Box mt={3}><ErpHeadline color={headline.color} testId="opc-headline">{headline.text}</ErpHeadline></Box>
-        {downNow && <Box mt={2}><ErpHeadline color="red" testId="opc-console-down">{`Down since ${when(downNow.fromAt ?? downNow.from)}: ${downNow.reason}${downNow.note ? ` (${downNow.note})` : ""}, ${downNow.number}. ${downNow.opcId === id ? "Resume ends it." : "End it on its page once the machine runs again."}`}</ErpHeadline></Box>}
+        {downNow && <Box mt={2}><ErpHeadline color="red" testId="opc-console-down">{`${card.machineName ?? "The machine"} is down since ${when(downNow.fromAt ?? downNow.from)}: ${downNow.reason}${downNow.note ? ` (${downNow.note})` : ""}, ${downNow.number}. Stop downtime once it is ready, then Start the rest; or send the rest for subcontracting.`}</ErpHeadline></Box>}
         {qc.required && (
           <Text mt={2} fontSize="sm" color={qc.state === "rejected" ? "indicator.red.fg" : qc.state === "pending" ? "indicator.orange.fg" : "fg.muted"} data-testid="opc-console-qc">
             {qc.state === "accepted" ? "In-process check: accepted. What it gives goes on to the next step."
@@ -292,11 +302,14 @@ export default function OperationCardDoc() {
             {qcOpen && <Button size="sm" colorScheme="orange" onClick={() => setAsking("quality")} isDisabled={busy}>Quality check</Button>}
             {qc.state === "rejected" && kind === "step" && jobRunning && <Button size="sm" variant="outline" onClick={() => setAsking("corrective")} isDisabled={busy}>Corrective card</Button>}
             {/* Nothing to take now (all the step before gave is taken): no Start; the message says what to do */}
-            {liveCard && !timer.running && !paused && t.available > 0 && <Button size="sm" colorScheme="blue" onClick={() => (startWhy ? notReady(startWhy) : setAsking("start"))} isDisabled={busy}>Start</Button>}
+            {liveCard && !downNow && !timer.running && !paused && t.available > 0 && <Button size="sm" colorScheme="blue" onClick={() => (startWhy ? notReady(startWhy) : setAsking("start"))} isDisabled={busy}>Start</Button>}
             {timer.running && <Button size="sm" variant="outline" onClick={() => setAsking("pause")} isDisabled={busy}>Pause</Button>}
-            {paused && <Button size="sm" colorScheme="blue" onClick={() => (jobRunning ? setAsking("start") : notReady())} isDisabled={busy}>Resume</Button>}
+            {paused && !downNow && <Button size="sm" colorScheme="blue" onClick={() => (jobRunning ? setAsking("start") : notReady())} isDisabled={busy}>Resume</Button>}
             {(timer.running || paused) && <Button size="sm" colorScheme="green" onClick={() => setCompleting(true)} isDisabled={busy}>Complete</Button>}
-            {liveCard && <Button size="sm" variant="ghost" colorScheme="red" onClick={() => navigate(`/admin/manufacturing/downtime/new?opcId=${id}`)}>Report downtime</Button>}
+            {/* The machine down (owner 2026-12-03): ready again, Stop downtime; a long repair, the rest goes to a job worker */}
+            {liveCard && downNow && <Button size="sm" colorScheme="green" variant="outline" onClick={() => setAsking("end-down")} isDisabled={busy} data-testid="opc-end-downtime">Stop downtime</Button>}
+            {liveCard && downNow && kind === "step" && jobRunning && !timer.running && <Button size="sm" colorScheme="orange" onClick={() => setAsking("outward")} isDisabled={busy} data-testid="opc-send-outward">Send for subcontracting</Button>}
+            {liveCard && !downNow && <Button size="sm" variant="ghost" colorScheme="red" onClick={() => navigate(`/admin/manufacturing/downtime/new?opcId=${id}`)}>Report downtime</Button>}
           </HStack>
         )}
       </Box>
@@ -387,7 +400,7 @@ export default function OperationCardDoc() {
       {live.some((r) => r.waste_lines.length || r.materials.length) && (
         <Box mt={4} fontSize="sm" color="fg.muted">
           {live.filter((r) => r.waste_lines.length || r.materials.length).map((r) => (
-            <Text key={r.rowNo}>{`Entry ${r.rowNo}: ${[...r.waste_lines.map((w) => `${formatNumber(w.quantity)} ${w.reason} (${w.phase === "make_ready" ? "make-ready" : "running"})`), ...r.materials.map((m) => `${formatNumber(m.quantity)} ${m.uom} ${m.itemName} used`)].join(", ")}`}</Text>
+            <Text key={r.rowNo}>{`Entry ${r.rowNo}: ${[...r.waste_lines.map((w) => `${formatNumber(w.quantity)} ${w.reason ?? "waste"} (${w.phase === "make_ready" ? "make-ready" : "running"})`), ...r.materials.map((m) => `${formatNumber(m.quantity)} ${m.uom} ${m.itemName} used`)].join(", ")}`}</Text>
           ))}
         </Box>
       )}
@@ -438,17 +451,16 @@ export default function OperationCardDoc() {
           { key: "quantity", label: `${card.unitOut} to rework`, type: "number", min: 1, required: true }, { key: "note", label: "Why", type: "textarea", required: true, placeholder: "e.g. ink set-off on 20 sheets" },
         ]}
         check={(v) => (Number(v.quantity) > 0 ? (String(v.note ?? "").trim().length < 5 ? "Say why (5 characters or more)" : "") : "How many?")} onSave={corrective} />
-      <FieldsDialog isOpen={asking === "order"} onClose={() => setAsking(null)} title={`Subcontracting Order for ${card.number}`} testId="sco-dialog" busy={busy} saveLabel="Make draft order"
-        prompt={`${card.label} by ${card.machineName ?? "its job worker"}: the ${card.unitIn} still to order (empty: all of them), the job worker's rate a piece and when they are needed back. Its bill is entered in the accounts software.`}
-        fields={[
-          { key: "qty", label: `Qty (${card.unitIn})`, type: "number", min: 0, placeholder: "All still to order" },
-          { key: "rate", label: "Rate a piece", type: "number", min: 0 },
-          { key: "scheduleDate", label: "Required By", type: "date" },
-        ]}
-        check={() => ""} onSave={async (v) => {
-          const made = await act(() => apiClient.post(`/subcontracting-order/from-step/${id}`, { qty: v.qty === "" || v.qty === undefined ? null : Number(v.qty), rate: v.rate === "" || v.rate === undefined ? null : Number(v.rate), scheduleDate: v.scheduleDate || null }), { title: "Subcontracting Order", message: "A draft order is made: Submit opens it" }, "Not made");
-          if (made?.data) { setAsking(null); navigate(`/admin/manufacturing/subcontracting-order/edit/${made.data._id}`); }
-        }} />
+      {(asking === "order" || asking === "outward") && <OutwardDialog card={card} onClose={() => setAsking(null)} busy={busy} onSubmit={async (body) => {
+        const made = await act(() => apiClient.post(`/subcontracting-order/outward/${id}`, body), { title: "Subcontracting Order", message: "A draft order is made: check it and Submit" }, "Not made");
+        if (made?.data) { setAsking(null); navigate(`/admin/manufacturing/subcontracting-order/edit/${idOf(made.data)}`); }
+      }} />}
+      {card.askRunAt && mayEnter && !runAtClosed && !asking && (
+        <RunAtDialog card={card} busy={busy} onClose={() => setRunAtClosed(true)} onOutward={() => setAsking("outward")}
+          onInHouse={async () => { if (await act(() => apiClient.post(`/operation-cards/${id}/in-house`, {}), { title: "In house", message: `${card.number} runs in the plant` }, "Not saved")) setRunAtClosed(true); }} />
+      )}
+      {asking === "end-down" && downNow && <EndDowntimeDialog down={downNow} machineName={card.machineName} busy={busy} onClose={() => setAsking(null)}
+        onEnd={async (to) => { if (await act(() => apiClient.post(`/downtime-entries/${idOf(downNow)}/end`, { to }), { title: "Downtime stopped", message: `${card.machineName ?? "The machine"} runs again: Start the rest` }, "Not ended")) setAsking(null); }} />}
       <ChallanDialog isOpen={asking === "challan"} onClose={() => setAsking(null)} opcId={id} busy={busy} onSave={async (body) => {
         const madeChallan = await act(() => apiClient.post(`/job-work/opc/${id}`, body), "Draft challan made: Submit sends it", "Not made");
         if (madeChallan) { setAsking(null); navigate(`/admin/manufacturing/job-work/edit/${madeChallan.data._id}`); }
@@ -463,11 +475,12 @@ export default function OperationCardDoc() {
         fields={[{ key: "quantity", label: "Pieces", type: "number", min: 0 }, { key: "final", label: "The last: what was not reworked goes back to quarantine", type: "checkbox" }]}
         check={(v) => (Number(v.quantity || 0) > toReceive ? `At most ${toReceive}` : !Number(v.quantity) && !v.final ? "How many come in?" : "")} onSave={receiveRework} />
       <EntryDialog isOpen={entering} onClose={() => setEntering(false)} card={card} onSave={save} busy={busy} />
-      {completing && <EntryDialog isOpen onClose={() => setCompleting(false)} card={card} onSave={completeIt} busy={busy} title={`Complete: ${card.number} · ${card.label}`} fromTimer />}
+      {completing && <EntryDialog isOpen onClose={() => { setCompleting(false); setBreakdown(false); }} card={card} onSave={completeIt} busy={busy} title={`Complete: ${card.number} · ${card.label}`} fromTimer />}
       {asking === "quality" && <ProcessQcDialog cardId={id} onClose={() => setAsking(null)} busy={busy} onSave={async (body) => {
         if (await act(() => apiClient.post(`/process-quality-checks/opc/${id}`, body), { title: "Quality check saved", message: `${card.number}'s in-process check is recorded` }, "Not saved")) setAsking(null);
       }} />}
-      {asking === "pause" && <PauseDialog card={card} onClose={() => setAsking(null)} onPause={pauseIt} busy={busy} />}
+      {asking === "pause" && <PauseDialog card={card} onClose={() => setAsking(null)} onPause={pauseIt} busy={busy}
+        onBreakdown={() => { setAsking(null); setBreakdown(true); setCompleting(true); }} />}
       {asking === "start" && <StartDialog card={card} resume={paused} operatorId={timer.operatorId ?? ""} onClose={() => setAsking(null)} onStart={startIt} busy={busy} />}
       <ReasonDialog isOpen={reversing} title="Reverse the latest entry?" prompt="Its good and waste come off the step, and any floor stock it used goes back. Refused once the next step took what it gave."
         placeholder="Why (e.g. wrong count typed)" confirmLabel="Reverse" colorScheme="red" closeLabel="Not now" onConfirm={reverse} onClose={() => setReversing(false)} />

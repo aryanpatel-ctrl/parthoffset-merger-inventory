@@ -168,6 +168,7 @@ export class DashboardService {
   async chartStats(ctx: Ctx, who: Principal) {
     const orders = scopesFor(who, 'orderreceivedreport_read');
     const charts = none(orders) ? null : await this.orderCharts(ctx, orders);
+    const today = localToday(await this.timeZone(ctx));
     const artworks = this.artworkCounts(await this.statusRows(ctx, ['AW']), who);
     const top = charts?.topClients ?? [];
     const widest = top[0]?.total || 1;
@@ -179,7 +180,26 @@ export class DashboardService {
         data: ['pending', 'approval_pending', 'approved', 'correction_required', 'rejected'].map((st) => sumOf(artworks, [st])),
       } : null,
       topClients: charts ? top.map((c) => ({ id: c.id, label: c.name, val: `${new Intl.NumberFormat('en-IN').format(c.total)} units`, total: c.total, width: Math.round((c.total / widest) * 100) })) : null,
+      // The home page's dashboard (owner 2026-12-03): orders per day (30 days) and, per month, pieces ordered and produced
+      ordersDaily: none(orders) ? null : await this.ordersDaily(ctx, orders, today),
+      monthly: none(orders) ? null : await this.monthly(ctx, orders, today),
     };
+  }
+
+  /**
+   * The last six months, each: the pieces ordered (the orders' quantities by their order date) and the pieces produced
+   * (production receipts posted, by their receipt date)
+   */
+  private async monthly(ctx: Ctx, scope: Scope, today: string) {
+    const rows = (await ctx.tx.execute<{ month: string; ordered: string; produced: string }>(sql`
+      with months as (select to_char(m, 'YYYY-MM') as month from generate_series(date_trunc('month', ${today}::date) - interval '5 months', date_trunc('month', ${today}::date), interval '1 month') m)
+      select months.month,
+        (select coalesce(sum(o.quantity), 0) from orders_received o join documents d on d.id = o.id
+          where to_char(o.order_date, 'YYYY-MM') = months.month and d.status <> 'cancelled' and ${inScope(scope, D.company, D.plant)}) as ordered,
+        (select coalesce(sum(l.quantity), 0) from production_receipt_lines l join production_receipts r on r.id = l.receipt_id join documents d on d.id = r.id
+          where to_char(r.receipt_date, 'YYYY-MM') = months.month and d.status not in ('cancelled', 'draft') and ${inScope(scope, D.company, D.plant)}) as produced
+      from months order by months.month`)).rows;
+    return rows.map((r) => ({ month: r.month, ordered: Number(r.ordered), produced: Number(r.produced) }));
   }
 
   /**

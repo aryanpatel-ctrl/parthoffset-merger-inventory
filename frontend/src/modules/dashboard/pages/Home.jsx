@@ -13,6 +13,7 @@ import { Box, Button, Flex, Grid, Heading, Text } from "@chakra-ui/react";
 import apiClient from "../../../api/client";
 import { useUser } from "../../../Admin/context/UserContext";
 import { companyTimeZone } from "../../../utils/companyTime";
+import OverviewDashboard from "../components/OverviewDashboard";
 
 const TONE_ORDER = { red: 0, orange: 1, blue: 2, green: 3 };
 const GROUP_ORDER = ["Sales", "Planning", "Store", "Purchase", "Quality", "Dispatch"];
@@ -83,7 +84,7 @@ export default function Home() {
   const late = waiting.filter((c) => c.tone === "red").length;
 
   return (
-    <Box px={{ base: 3, md: 6 }} py={{ base: 4, md: 6 }} maxW="1200px" data-testid="home">
+    <Box px={{ base: 3, md: 6 }} py={{ base: 4, md: 6 }} maxW="1600px" data-testid="home">
       <Helmet><title>Home | Parthoffset</title></Helmet>
       <Flex justify="space-between" align={{ base: "start", md: "end" }} direction={{ base: "column", md: "row" }} gap={1} mb={5}>
         <Box>
@@ -136,6 +137,12 @@ export default function Home() {
           )}
         </>
       )}
+
+      {/* The dashboard of the current app's first menu item (owner 2026-12-03): its figures and charts, under the cards */}
+      <Box mt={8} data-testid="home-dashboard">
+        <Heading as="h2" size="xs" color="fg.muted" fontWeight="semibold" mb={2}>Dashboard</Heading>
+        <OverviewDashboard />
+      </Box>
     </Box>
   );
 }

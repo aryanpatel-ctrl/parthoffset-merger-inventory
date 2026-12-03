@@ -134,6 +134,7 @@ export const DepartmentUpdateForm = lazyPage(() => import("../../modules/master/
 export const Designation = lazyPage(() => import("../../modules/master/pages/Designation/Designation"));
 export const DesignationUpdateForm = lazyPage(() => import("../../modules/master/pages/Designation/DesignationUpdateForm"));
 export const Supplier = lazyPage(() => import("../../modules/master/pages/Supplier/Supplier"));
+export const JobWorkers = lazyPage(() => import("../../modules/master/pages/JobWorkers/JobWorkers"));
 export const SupplierUpdateForm = lazyPage(() => import("../../modules/master/pages/Supplier/SupplierUpdateForm"));
 export const Vendor = lazyPage(() => import("../../modules/master/pages/Vendor/Vendor"));
 export const VendorUpdateForm = lazyPage(() => import("../../modules/master/pages/Vendor/VendorUpdateForm"));

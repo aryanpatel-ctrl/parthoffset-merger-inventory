@@ -24,7 +24,9 @@ test("the home page says what needs attention and each card opens its list", asy
   await expect(card).toContainText("Complete the order to make its SOB");
   await expect(page.getByTestId("home-summary")).toContainText(/need(s)? attention/);
   // No made-up figures, no charts: only what waits
-  await expect(page.locator("canvas")).toHaveCount(0);
+  // Owner 2026-12-03: the dashboard's charts sit under the cards, in its own section; none among the cards
+  await expect(page.getByTestId("home-attention").locator("canvas")).toHaveCount(0);
+  await expect(page.getByTestId("home-dashboard").locator("canvas").first()).toBeVisible({ timeout: 30_000 });
 
   // What has nothing waiting is listed quietly, and opens too
   await page.getByRole("button", { name: /^Nothing waiting \(\d+\)/ }).click();

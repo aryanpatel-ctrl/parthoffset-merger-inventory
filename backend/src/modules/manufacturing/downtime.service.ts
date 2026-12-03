@@ -53,12 +53,31 @@ export class DowntimeService {
     return p;
   }
 
+  /**
+   * The card on each machine with work not entered (owner 2026-12-03): running now, or paused with runs its Complete has
+   * not entered yet; the running one first
+   */
+  async runningOn(ctx: Ctx, machineIds: string[]) {
+    type Run = { opcId: string; number: string; jobNumber: string; state: 'running' | 'paused' };
+    if (!machineIds.length) return new Map<string, Run>();
+    const rows = (await ctx.tx.execute<{ machine_id: string; opc_id: string; number: string; job_number: string; running: boolean }>(sql`
+      select t.machine_id, t.opc_id, d.number, jd.number as job_number, bool_or(t.ended_at is null) as running from operation_card_timers t
+      join documents d on d.id = t.opc_id join operation_cards c on c.id = t.opc_id join documents jd on jd.id = c.card_id
+      where t.row_id is null and d.status not in ('completed', 'cancelled') and t.machine_id in (${sql.join(machineIds.map((m) => sql`${m}`), sql`, `)})
+      group by t.machine_id, t.opc_id, d.number, jd.number order by bool_or(t.ended_at is null) asc`)).rows;
+    return new Map(rows.map((r) => [r.machine_id, { opcId: r.opc_id, number: r.number, jobNumber: r.job_number, state: r.running ? 'running' : 'paused' } as Run]));
+  }
+
   /** What the form offers at the plant: its machines, downtime reasons, people, shifts and running Operation Cards; now there */
   async form(ctx: Ctx, plantId: string) {
     const plant = await this.plantOf(ctx, plantId);
+    const plantMachines = await ctx.tx.select({ id: machines.id, name: machines.name }).from(machines).where(and(eq(machines.plantId, plantId), eq(machines.status, 1))).orderBy(asc(machines.name));
+    const running = await this.runningOn(ctx, plantMachines.map((m) => m.id));
     return {
       now: toLocalDateTime(new Date(), plant.timeZone),
-      machines: await ctx.tx.select({ id: machines.id, name: machines.name }).from(machines).where(and(eq(machines.plantId, plantId), eq(machines.status, 1))).orderBy(asc(machines.name)),
+      // Each machine's card running now (owner 2026-12-03): a breakdown is entered once it is completed
+      running: plantMachines.filter((m) => running.has(m.id)).map((m) => ({ machineId: m.id, ...(running.get(m.id) as { opcId: string; number: string; jobNumber: string; state: string }) })),
+      machines: plantMachines,
       reasons: await ctx.tx.select({ id: reasons.id, label: reasons.label, needsNote: reasons.needsNote }).from(reasons).where(and(eq(reasons.kind, 'downtime'), eq(reasons.status, 1))).orderBy(asc(reasons.label)),
       people: await ctx.tx.select({ id: floorPeople.id, name: floorPeople.name }).from(floorPeople).where(and(eq(floorPeople.plantId, plantId), eq(floorPeople.status, 1))).orderBy(asc(floorPeople.name)),
       shifts: await ctx.tx.select({ id: shifts.id, name: shifts.name }).from(shifts).where(and(eq(shifts.plantId, plantId), eq(shifts.status, 1))).orderBy(asc(shifts.name)),
@@ -96,7 +115,7 @@ export class DowntimeService {
     if (toAt && toAt.getTime() <= fromAt.getTime()) throw new DomainError('To is not after From', 422);
     if (toAt && toAt.getTime() > now + SKEW_MS) throw new DomainError('To is in the future: leave it empty while the machine is still down, and end it when it runs again', 422);
     const note = (pick('note', before?.note ?? null) as string | null)?.trim() || null;
-    if (reason.needsNote && !note) throw new DomainError(`"${reason.label}" needs a note: say what happened`, 422);
+    // No note asked (owner 2026-12-03: the entry is its workstation, operator, shift, reason, card and times); one sent is kept
     // Each optional reference of the plant
     const atPlant = (r: { id: string; plantId: string } | undefined, what: string) => {
       if (!r) throw new DomainError(`${what} not found`, 404);
@@ -129,11 +148,18 @@ export class DowntimeService {
     if (other) throw new DomainError(`${machine.name} is already down then: ${other.number}${other.to_at ? '' : ' (still running: end it first)'}`, 409);
   }
 
-  /** Entered: running while it has no end, ended once it has one */
+  /**
+   * Entered: running while it has no end, ended once it has one. A breakdown entered while a card on the machine runs,
+   * or is paused with its work not entered, is refused (owner 2026-12-03): Complete it first, so what it did before the
+   * breakdown is known
+   */
   async create(ctx: Ctx, input: DowntimeInput) {
     if (!input.plantId) throw new DomainError('Give the plant', 422);
     const plant = await this.plantOf(ctx, input.plantId);
     const v = await this.values(ctx, plant, input);
+    // From this very minute (the form's "now", to the minute): from this instant, so it never meets one ended moments ago
+    const sinceFrom = Date.now() - v.fromAt.getTime();
+    if (!v.toAt && sinceFrom >= 0 && sinceFrom < 60000) v.fromAt = new Date();
     // ERPNext's Downtime Entry › Operator (required): one entered by hand names who saw it, where the plant has floor
     // people (a Pause on the console carries its card's operator)
     if (!v.operatorId && !v.opcId) {
@@ -141,6 +167,10 @@ export class DowntimeService {
       if (anyone) throw new DomainError('Operator is required: choose who was on the workstation', 422);
     }
     await this.assertFree(ctx, v.machine, v.fromAt, v.toAt);
+    if (!v.toAt) {
+      const run = (await this.runningOn(ctx, [v.machine.id])).get(v.machine.id);
+      if (run) throw new DomainError(`${run.number} (${run.jobNumber}) is ${run.state} on ${v.machine.name}: complete it first (enter what it did so far), then enter the downtime`, 409);
+    }
     const id = randomUUID();
     await this.docs.register(ctx, { id, docType: DTE, companyId: plant.companyId, plantId: plant.id, ...(v.opcId ? { from: { id: v.opcId, relation: 'downtime' } } : {}) });
     await ctx.tx.insert(downtimeEntries).values({
@@ -186,13 +216,15 @@ export class DowntimeService {
     return this.get(ctx, id);
   }
 
-  /** The machine runs again: ended at `to` (none: now) */
+  /**
+   * The machine runs again: ended at `to`; none: this instant (a second after it began at least: a stop of moments, ended
+   * in the minute it began, is still an entry)
+   */
   async end(ctx: Ctx, id: string, input: { to?: string | null }) {
     const doc = await this.docs.get(ctx, id);
     if (doc.status !== 'running') throw new DomainError(`${doc.label} is ${doc.status}: only a running downtime is ended`, 409);
     const before = await this.row(ctx, id);
-    const plant = await this.plantOf(ctx, before.plantId);
-    return this.update(ctx, id, { to: input.to?.trim() || toLocalDateTime(new Date(), plant.timeZone) });
+    return this.update(ctx, id, { to: input.to?.trim() || new Date(Math.max(Date.now(), before.fromAt.getTime() + 1000)).toISOString() });
   }
 
   async cancel(ctx: Ctx, id: string, reason: string) {

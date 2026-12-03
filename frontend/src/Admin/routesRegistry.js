@@ -90,6 +90,8 @@ export const ROUTES = [
   ...crud("designation", P.Designation, P.DesignationUpdateForm, "designation"),
   // A vendor is a supplier of tooling (one master): the server gives its rights as vendor_*, so either spelling opens the page
   { path: "/supplier", component: P.Supplier, permission: ["supplier_read", "vendor_read"] },
+  // Owner 2026-12-03: the job workers a step goes Outward to
+  { path: "/job-workers", component: P.JobWorkers, permission: "supplier_read", title: "Job Workers" },
   { path: "/supplier/create", component: P.SupplierUpdateForm, permission: ["supplier_read", "vendor_read", "supplier_create", "vendor_create"] },
   { path: "/supplier/update/:id", component: P.SupplierUpdateForm, permission: ["supplier_read", "vendor_read", "supplier_update", "vendor_update"] },
   { path: "/vendor", component: P.Vendor, permission: ["vendor_read", "supplier_read"] },
