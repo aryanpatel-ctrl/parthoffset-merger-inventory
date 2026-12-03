@@ -2,7 +2,7 @@ import { Body, Get, HttpCode, Param, Post, Put, Query } from '@nestjs/common';
 import { Principal } from '../../../core/authz/authz';
 import { DocumentService } from '../../../core/documents/documents.service';
 import { Ctx, DbService } from '../../../db/db.service';
-import { jobWorkChallans, reasons } from '../../../db/schema';
+import { jobWorkChallans, reasons, suppliers } from '../../../db/schema';
 import { Auth, RequirePermission } from '../../../modules/auth/auth.guard';
 import { OPC } from '../../../modules/manufacturing/production-job.service';
 import { ReceiptInput, SCO, SCR, SubcontractingService } from '../../../modules/manufacturing/subcontracting.service';
@@ -37,6 +37,8 @@ const receiptInput = async (ctx: Ctx, b: Body): Promise<ReceiptInput> => ({
  *   GET  /subcontracting-order                     the list (the Job Sheet style list's words, its tab's statuses on scoStatus)
  *   GET  /subcontracting-order/of-step/:opcId      a step's orders
  *   POST /subcontracting-order/from-step/:opcId    a draft for an outside step: { qty?, rate?, transactionDate?, scheduleDate?, note? }
+ *   GET  /subcontracting-order/outward-form/:opcId what the Outward popup shows (owner 2026-12-03)
+ *   POST /subcontracting-order/outward/:opcId      Outward to a job worker, its draft order made: { supplierId, qty?, rate?, scheduleDate?, note? }
  *   GET  /subcontracting-order/:id · PUT /subcontracting-order/:id (a draft)
  *   POST /subcontracting-order/:id/submit · /close { reason } · /reopen · /cancel { reason }
  *   POST /subcontracting-order/:id/transfer         Transfer Material: a draft Send to Subcontractor { pieces?, challanDate?, dueBack?, vehicleNo?, note? }
@@ -70,6 +72,25 @@ export class CompatSubcontractingOrderController {
   @RequirePermission(WRITE)
   async create(@Auth() who: Principal, @Param('opcId') opcId: string, @Body() body: Body) {
     const made = await runAs(this.db, who, async (ctx) => this.sc.create(ctx, await ownedDoc(this.docs, ctx, who, opcId, OPC, WRITE, 'Operation Card not found'), {
+      qty: numberOrNull(body?.qty), rate: numberOrNull(body?.rate), transactionDate: text(body?.transactionDate), scheduleDate: text(body?.scheduleDate), note: text(body?.note),
+    }));
+    return oldOk(`${made.number} saved`, mongoIds(made));
+  }
+
+  /** Owner 2026-12-03: the Outward popup's figures (its job workers, the pieces, what goes with them) */
+  @Get('outward-form/:opcId')
+  @RequirePermission(WRITE)
+  async outwardForm(@Auth() who: Principal, @Param('opcId') opcId: string) {
+    return oldOk('Outward', mongoIds(await readAs(this.db, who, async (ctx) => this.sc.outwardForm(ctx, await ownedDoc(this.docs, ctx, who, opcId, OPC, WRITE, 'Operation Card not found')))));
+  }
+
+  /** Owner 2026-12-03: Outward to a job worker of the list, its draft order made: { supplierId, qty?, rate?, scheduleDate?, note? } */
+  @Post('outward/:opcId')
+  @HttpCode(201)
+  @RequirePermission(WRITE)
+  async outward(@Auth() who: Principal, @Param('opcId') opcId: string, @Body() body: Body) {
+    const made = await runAs(this.db, who, async (ctx) => this.sc.outward(ctx, await ownedDoc(this.docs, ctx, who, opcId, OPC, WRITE, 'Operation Card not found'), {
+      supplierId: textOf(body?.supplierId) ? await platformId(ctx.tx, suppliers, body?.supplierId, 'Job worker not found') : null,
       qty: numberOrNull(body?.qty), rate: numberOrNull(body?.rate), transactionDate: text(body?.transactionDate), scheduleDate: text(body?.scheduleDate), note: text(body?.note),
     }));
     return oldOk(`${made.number} saved`, mongoIds(made));

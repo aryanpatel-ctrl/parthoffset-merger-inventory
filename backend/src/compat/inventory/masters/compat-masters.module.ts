@@ -4,6 +4,7 @@ import { StockModule } from '../../../modules/stock/stock.module';
 import { CompatInkController, CompatPaperController } from './compat-items.controller';
 import { CompatOtherItemsController } from './compat-other-items.controller';
 import { CompatSupplierController } from './compat-supplier.controller';
+import { CompatJobWorkerController } from './compat-job-worker.controller';
 import { CompatUnitConversionsController } from './compat-unit-conversions.controller';
 import { CompatUnitsController } from './compat-units.controller';
 import { CompatVendorController } from './compat-vendor.controller';
@@ -25,7 +26,7 @@ import { CompatHolidayListsController } from './compat-holiday-lists.controller'
   imports: [MastersModule, StockModule],
   // Master › Units: the units of measure every unit box offers (UnitsService); Master › Unit Conversions beside it
   // The item master's own masters (report 2026-12-01): Paper Quality, Paper Mill, HSN Codes, Item Groups
-  controllers: [CompatSupplierController, CompatVendorController, CompatOtherItemsController, CompatPaperController, CompatInkController, CompatUnitsController, CompatUnitConversionsController,
+  controllers: [CompatSupplierController, CompatJobWorkerController, CompatVendorController, CompatOtherItemsController, CompatPaperController, CompatInkController, CompatUnitsController, CompatUnitConversionsController,
     CompatItemAttributesController, CompatItemTemplatesController, CompatItemTaxTemplatesController, CompatHsnCodesController, CompatItemGroupsController, CompatPriceListsController,
     CompatItemPricesController,
     // The parties' own masters (report 2026-12-01 items 12, 13, as ERPNext): Payment Term, Payment Terms Template, Address & Contacts

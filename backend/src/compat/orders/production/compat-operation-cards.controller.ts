@@ -222,6 +222,15 @@ export class CompatOperationCardsController {
     return oldOk('Booking taken off', null);
   }
 
+  /** In house, chosen when it is opened Ready (owner 2026-12-03): kept, never asked again (Outward: the subcontracting-order/outward route) */
+  @Post(':id/in-house')
+  @HttpCode(200)
+  @RequirePermission(ENTER)
+  async inHouse(@Auth() who: Principal, @Param('id') id: string) {
+    const done = await runAs(this.db, who, async (ctx) => this.cards.chooseInHouse(ctx, await ownedDoc(this.docs, ctx, who, id, OPC, ENTER, NOT_FOUND)));
+    return oldOk(`${done.number} runs in house`, mongoIds(done));
+  }
+
   /** Started (or resumed) on its machine, the machine screen's Start (F13): { operatorId? } */
   @Post(':id/start')
   @HttpCode(200)

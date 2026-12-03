@@ -258,6 +258,19 @@ test("an Operation Card takes an entry from its page: the step's good, its statu
   await page.mouse.click(5, 5);
   await expect(entry).toBeVisible();
   await entry.getByLabel("Good").fill("380");
+  // The step's input on top (owner 2026-12-02): the paper issued, used so far, what it may take now
+  await expect(entry.getByTestId("entry-input-total")).toContainText("400");
+  await expect(entry.getByTestId("entry-input-available")).toContainText("400");
+  // Fully complete: all it may take is used, the waste worked out from the good (400 − 380), no reason asked
+  await entry.getByLabel("Completion").selectOption("full");
+  await expect(entry.getByTestId("entry-waste")).toHaveValue("20");
+  await expect(entry.getByTestId("entry-input-this")).toContainText("380 good, 20 waste");
+  await expect(entry.getByLabel(/Waste reason|Over waste reason/)).toHaveCount(0);
+  // Partially complete: just the good (no input typed, no note); the waste is settled when fully complete
+  await entry.getByLabel("Completion").selectOption("partial");
+  await expect(entry.getByLabel("Input used")).toHaveCount(0);
+  await expect(entry.getByText("Note", { exact: true })).toHaveCount(0);
+  await expect(entry.getByTestId("entry-waste")).toHaveValue("0");
   await expect(entry.getByTestId("entry-words")).toContainText("Takes 380 of 400; 20 left");
   await entry.getByRole("button", { name: "Save entry" }).click();
   await expect(page.getByTestId("opc-status")).toHaveText("Work in progress", { timeout: 30_000 });
@@ -273,6 +286,24 @@ test("an Operation Card takes an entry from its page: the step's good, its statu
   // The board: the job on the floor, its card running
   await page.goto("/admin/manufacturing/home");
   await expect(page.getByTestId("stage-on_floor").getByTestId(`board-job-${job.jobCardNo}`)).toContainText("1 running", { timeout: 30_000 });
+
+  // Its last entry, Fully complete: the rest of what it may take is waste, worked out (20 − 15), saved with no reason
+  await page.goto(`/admin/manufacturing/operation-cards/edit/${firstCard._id}`);
+  await expect(page.getByTestId("opc-available")).toContainText("20", { timeout: 30_000 });
+  await page.getByRole("button", { name: "New entry" }).click();
+  const last = page.getByTestId("entry-dialog");
+  // Fully complete chosen first: nothing filled in until the good is typed, and Save asks for it
+  await last.getByLabel("Completion").selectOption("full");
+  await expect(last.getByTestId("entry-waste")).toHaveValue("");
+  await last.getByRole("button", { name: "Save entry" }).click();
+  await expect(last.getByTestId("entry-dialog-problems")).toContainText("Enter what the step gave good");
+  await last.getByLabel("Good").fill("15");
+  await expect(last.getByTestId("entry-waste")).toHaveValue("5");
+  await last.getByRole("button", { name: "Save entry" }).click();
+  await expect(last).toHaveCount(0, { timeout: 30_000 });
+  await expect.poll(async () => (await api.get(`/operation-cards/${firstCard._id}`)).totals.final, { timeout: 30_000 }).toBe(true);
+  const done = await api.get(`/operation-cards/${firstCard._id}`);
+  expect([done.totals.good, done.totals.waste, done.totals.notAccounted]).toEqual([395, 5, 0]);
 });
 
 test("Finish receives the job's pieces from its last step: a Production Receipt, its page, the job completed", async ({ page, seed, api }) => {
@@ -418,13 +449,16 @@ test("A machine stopped: a Downtime Entry from its Operation Card, ended, in the
   await expect(page.getByLabel("Operation Card")).toHaveValue(printing._id);
   await page.getByLabel("Stop reason").selectOption({ label: reason });
   await page.getByLabel("From").fill("2026-11-14T09:00");
-  await page.getByRole("button", { name: "Save" }).click();
+  await page.getByRole("button", { name: "Start downtime" }).click();
 
-  // Saved with no end: the machine is down now; End now ends it
+  // Started with no end: the machine is down now; Stop downtime ends it (now, or a time typed)
   await expect(page).toHaveURL(/\/manufacturing\/downtime\/edit\/[0-9a-f]{24}$/, { timeout: 30_000 });
   await expect(page.getByTestId("dte-status")).toHaveText("Down now");
   await expect(page.getByTestId("dte-headline")).toContainText("is down since 2026-11-14 09:00");
-  await page.getByRole("button", { name: "End now" }).click();
+  await expect(page.getByLabel("Remarks")).toHaveCount(0);
+  await page.getByRole("button", { name: "Stop downtime" }).click();
+  await page.getByTestId("end-downtime-dialog").getByLabel("Ran again at").fill("2026-11-14T10:30");
+  await page.getByTestId("end-downtime-dialog").getByRole("button", { name: "Stop downtime" }).click();
   await expect(page.getByTestId("dte-status")).toHaveText("Ended", { timeout: 30_000 });
   const number = (await page.getByRole("heading", { level: 1 }).textContent()).trim();
 
@@ -616,17 +650,13 @@ test("A card's console: Start, Pause, Resume and Complete a card on the press, i
   // The old Plant Floor address opens the Shop Floor
   await page.goto("/admin/manufacturing/floor");
   await expect(page).toHaveURL(/\/admin\/manufacturing\/shop-floor$/);
-  // Complete on its console: what it measured is shown, not asked (owner 2026-11-23): its minutes, the press, its runs; Change opens the boxes
+  // Complete on its console: what it measured is used, neither asked nor shown (owner 2026-12-02): no time boxes, no console box
   await page.goto(`/admin/manufacturing/operation-cards/edit/${printing._id}`);
   await page.getByTestId("opc-console").getByRole("button", { name: "Complete" }).click();
-  const measured = page.getByTestId("entry-measured");
-  await expect(measured).toContainText("From the machine console", { timeout: 30_000 });
-  await expect(measured).toContainText("on Heidelberg E2E");
-  await expect(measured).toContainText("2 runs");
-  await expect(page.getByLabel("Running minutes")).toHaveCount(0);
-  await page.getByTestId("entry-measured-change").click();
-  await expect(page.getByText("Running minutes")).toBeVisible();
+  await expect(page.getByTestId("entry-dialog").getByLabel("Good")).toBeVisible({ timeout: 30_000 });
+  await expect(page.getByTestId("entry-measured")).toHaveCount(0);
   await expect(page.getByText("From the machine console")).toHaveCount(0);
+  await expect(page.getByLabel("Running minutes")).toHaveCount(0);
   await page.getByLabel("Good").fill("380");
   await page.getByRole("button", { name: "Save entry" }).click();
   await expect.poll(async () => (await api.get(`/operation-cards/${printing._id}`)).totals.good, { timeout: 30_000 }).toBe(380);
@@ -637,7 +667,7 @@ test("A card's console: Start, Pause, Resume and Complete a card on the press, i
   expect(saved.machineName).toBe("Heidelberg E2E");
 });
 
-test("Shop Floor (owner 2026-11-21): the jobs on the floor with their progress and where each is; a job's operations, the unlocked ones open; the console's Pause with a reason makes a downtime that Resume ends", async ({ page, seed, api }) => {
+test("Shop Floor (owner 2026-11-21): the jobs on the floor with their progress and where each is; a job's operations, the unlocked ones open; a breakdown is Complete, then its downtime, until Stop downtime", async ({ page, seed, api }) => {
   const job = await seed.seedFloorJob();
   const reason = `Gripper jam E2E ${Date.now() % 100000}`;
   await api.post("/inventory/reasons", { kind: "downtime", code: `GRIP${Date.now() % 100000}`, label: reason });
@@ -685,22 +715,32 @@ test("Shop Floor (owner 2026-11-21): the jobs on the floor with their progress a
   await first.getByTestId("lane-open").click();
   await expect(page).toHaveURL(new RegExp(`/manufacturing/operation-cards/edit/${printing._id}`));
 
-  // Level 3, the console: Start; Pause with a machine reason: the press is down, its Downtime Entry listed
+  // Level 3, the console: Start; a breakdown (owner 2026-12-03): Pause offers Machine broken down, which is Complete
+  // first (what it did before it), then its Downtime Entry from the card; the press is down until Stop downtime
   const panel = page.getByTestId("opc-console");
   await expect(page.getByTestId("opc-console-state")).toHaveText("Ready to start", { timeout: 30_000 });
   await pressStart(page, panel.getByRole("button", { name: "Start" }));
   await expect(page.getByTestId("opc-console-state")).toHaveText("Running", { timeout: 30_000 });
   await panel.getByRole("button", { name: "Pause" }).click();
   const pause = page.getByTestId("pause-dialog");
-  await pause.getByText(`${reason}: machine down`).click();
-  await pause.getByRole("button", { name: "Pause" }).click();
+  await expect(pause.getByText(/machine down/)).toHaveCount(0);
+  await pause.getByTestId("pause-breakdown").click();
+  const before = page.getByTestId("entry-dialog");
+  await before.getByLabel("Good").fill("100");
+  await before.getByRole("button", { name: "Save entry" }).click();
+  await expect(page).toHaveURL(new RegExp(`/manufacturing/downtime/new\\?opcId=${printing._id}`), { timeout: 30_000 });
+  await expect(page.getByLabel("Operation Card")).toHaveValue(printing._id, { timeout: 30_000 });
+  await page.getByLabel("Stop reason").selectOption({ label: reason });
+  await page.getByRole("button", { name: "Start downtime" }).click();
+  await expect(page).toHaveURL(/\/manufacturing\/downtime\/edit\/[0-9a-f]{24}$/, { timeout: 30_000 });
+  await page.goto(`/admin/manufacturing/operation-cards/edit/${printing._id}`);
   await expect(page.getByTestId("opc-console-state")).toHaveText("Machine down", { timeout: 30_000 });
   await expect(page.getByTestId("opc-console-down")).toContainText(reason);
   await expect(page.getByTestId("opc-console-downtime")).toContainText("Still down");
-  // Resume ends it: the press runs again, its downtime ended
-  await pressStart(page, panel.getByRole("button", { name: "Resume" }));
-  await expect(page.getByTestId("opc-console-state")).toHaveText("Running", { timeout: 30_000 });
-  await expect(page.getByTestId("opc-console-down")).toHaveCount(0);
+  // Stop downtime once it is ready: the press runs again, its downtime ended
+  await page.getByTestId("opc-end-downtime").click();
+  await page.getByTestId("end-downtime-dialog").getByRole("button", { name: "Stop downtime" }).click();
+  await expect(page.getByTestId("opc-console-down")).toHaveCount(0, { timeout: 30_000 });
   await expect(page.getByTestId("opc-console-downtime")).not.toContainText("Still down");
   const stop = (await api.get(`/operation-cards/${printing._id}`)).downtime[0];
   expect([stop.status, stop.reason]).toEqual(["ended", reason]);
@@ -708,10 +748,13 @@ test("Shop Floor (owner 2026-11-21): the jobs on the floor with their progress a
   await page.goto("/admin/manufacturing/downtime");
   await expect(page.locator("tbody tr").filter({ has: page.getByTestId(`dte-${stop.number}`) })).toContainText(reason, { timeout: 30_000 });
 
-  // Complete with what it gave (380 of 400, not its last): printing is started, and the guillotine unlocks on what it gave
+  // Started again, Complete with what it gave (100 + 280 = 380 of 400, not its last): printing is started, and the
+  // guillotine unlocks on what it gave
   await page.goto(`/admin/manufacturing/operation-cards/edit/${printing._id}`);
+  await pressStart(page, page.getByTestId("opc-console").getByRole("button", { name: "Start" }));
+  await expect(page.getByTestId("opc-console-state")).toHaveText("Running", { timeout: 30_000 });
   await page.getByTestId("opc-console").getByRole("button", { name: "Complete" }).click();
-  await page.getByLabel("Good").fill("380");
+  await page.getByLabel("Good").fill("280");
   await page.getByRole("button", { name: "Save entry" }).click();
   await expect(page.getByTestId("opc-console-state")).not.toHaveText("Running", { timeout: 30_000 });
   await page.goto("/admin/manufacturing/shop-floor");
@@ -1046,4 +1089,137 @@ test("An operation starts on its own needs (owner 2026-11-19): before its paper 
   await page.goto("/admin/manufacturing/operation-cards");
   await page.getByPlaceholder("Search").first().fill(first.number);
   await expect(page.getByTestId(`opc-ready-${first.number}`)).toHaveText("Ready", { timeout: 30_000 });
+});
+
+test("In house or Outward (owner 2026-12-03): a Ready card asks once; a breakdown waits for the running card's Complete; while down Stop downtime or send the rest Outward to a job worker", async ({ page, seed, api }) => {
+  await page.removeLocatorHandler(page.getByTestId("run-at-dialog"));
+  const job = await seed.seedFloorJob();
+  const reason = `Motor burnt E2E ${Date.now() % 100000}`;
+  await api.post("/inventory/reasons", { kind: "downtime", code: `MOT${Date.now() % 100000}`, label: reason });
+
+  // Master › Job Workers: a new job worker, on its own list
+  const worker = `Om Pasting Works ${Date.now() % 100000}`;
+  await page.goto("/admin/job-workers");
+  await page.getByRole("button", { name: /^(New|Create|Add)/ }).first().click();
+  const wf = page.getByTestId("job-worker-form");
+  await wf.getByLabel("Name").fill(worker);
+  await wf.getByLabel("Phone").fill("9876543210");
+  await wf.getByLabel("City").fill("Ahmedabad");
+  await wf.getByRole("button", { name: "Save" }).click();
+  await expect(wf).toHaveCount(0, { timeout: 30_000 });
+  await page.getByPlaceholder(/Search/).first().fill(worker);
+  await expect(page.getByText(worker)).toBeVisible({ timeout: 30_000 });
+
+  // The job in process (its paper issued)
+  await page.goto(`/admin/manufacturing/jobs/edit/${job.id}`);
+  await expect(status(page)).toHaveText("Open", { timeout: 30_000 });
+  await page.getByRole("button", { name: "Send for material issue" }).click();
+  const ask = page.getByRole("alertdialog");
+  if (await ask.isVisible().catch(() => false)) {
+    await ask.getByRole("textbox").fill("the client takes what comes");
+    await ask.getByRole("button", { name: "Send for material issue" }).click();
+  }
+  await expect(status(page)).toHaveText("Not started", { timeout: 30_000 });
+  await issueMaterial(page, job);
+  const paper = page.getByRole("row", { name: /Art Card - 300 GSM/ });
+  await paper.getByRole("spinbutton").fill("400");
+  await paper.getByRole("spinbutton").press("Tab");
+  await page.getByRole("button", { name: "Confirm Issue" }).click();
+  await expect(page).toHaveURL(/\/inventory\/material-issue\/[0-9a-f]{24}$/, { timeout: 30_000 });
+  const printing = (await api.get(`/production-jobs/${job.id}`)).operations.find((o) => o.operation === "printing");
+
+  // Opened Ready: In house or Outward, asked once. In house: kept; opened again, not asked
+  await page.goto(`/admin/manufacturing/operation-cards/edit/${printing._id}`);
+  const runAt = page.getByTestId("run-at-dialog");
+  await expect(runAt).toBeVisible({ timeout: 30_000 });
+  await runAt.getByRole("button", { name: "Continue" }).click();
+  await expect(runAt.getByTestId("run-at-dialog-problems")).toContainText("Choose In house or Outward");
+  await runAt.getByTestId("run-at-in_house").click();
+  await runAt.getByRole("button", { name: "Continue" }).click();
+  await expect(runAt).toHaveCount(0, { timeout: 30_000 });
+  expect((await api.get(`/operation-cards/${printing._id}`)).runAt).toBe("in_house");
+  await page.reload();
+  await expect(page.getByTestId("opc-console-state")).toHaveText("Ready to start", { timeout: 30_000 });
+  await expect(page.getByTestId("run-at-dialog")).toHaveCount(0);
+
+  // Started on the press; a breakdown entered while it runs is held: Complete it first (300 done before it)
+  await pressStart(page, page.getByTestId("opc-console").getByRole("button", { name: "Start" }));
+  await expect(page.getByTestId("opc-console-state")).toHaveText("Running", { timeout: 30_000 });
+  await page.goto(`/admin/manufacturing/downtime/new?opcId=${printing._id}`);
+  await expect(page.getByLabel("Workstation")).toHaveValue(job.press, { timeout: 30_000 });
+  await page.getByLabel("Stop reason").selectOption({ label: reason });
+  await expect(page.getByTestId("dte-running")).toContainText("is running on this machine");
+  await page.getByRole("button", { name: "Start downtime" }).click();
+  await expect(page).toHaveURL(/\/downtime\/new/);
+  await page.getByTestId("dte-complete-now").click();
+  const done = page.getByTestId("entry-dialog");
+  await expect(done.getByLabel("Completion")).toHaveValue("partial", { timeout: 30_000 });
+  await done.getByLabel("Good").fill("300");
+  await done.getByRole("button", { name: "Save entry" }).click();
+  await expect(done).toHaveCount(0, { timeout: 30_000 });
+  await expect(page.getByTestId("dte-running")).toHaveCount(0, { timeout: 30_000 });
+  await page.getByRole("button", { name: "Start downtime" }).click();
+  await expect(page).toHaveURL(/\/manufacturing\/downtime\/edit\/[0-9a-f]{24}$/, { timeout: 30_000 });
+  expect((await api.get(`/operation-cards/${printing._id}`)).totals.good).toBe(300);
+
+  // The card while its machine is down: no Start; Stop downtime once it is ready, and Start is back
+  await page.goto(`/admin/manufacturing/operation-cards/edit/${printing._id}`);
+  await expect(page.getByTestId("opc-console-state")).toHaveText("Machine down", { timeout: 30_000 });
+  await expect(page.getByTestId("opc-console-down")).toContainText(reason);
+  await expect(page.getByTestId("opc-console").getByRole("button", { name: "Start" })).toHaveCount(0);
+  await page.getByTestId("opc-end-downtime").click();
+  await page.getByTestId("end-downtime-dialog").getByRole("button", { name: "Stop downtime" }).click();
+  await expect(page.getByTestId("opc-console-state")).not.toHaveText("Machine down", { timeout: 30_000 });
+  await expect(page.getByTestId("opc-console").getByRole("button", { name: /^(Start|Resume)$/ })).toBeVisible();
+
+  // Down again, a long repair: the rest goes Outward to the job worker; Submit makes its draft Subcontracting Order
+  await page.goto(`/admin/manufacturing/downtime/new?opcId=${printing._id}`);
+  await page.getByLabel("Stop reason").selectOption({ label: reason });
+  await expect(page.getByTestId("dte-running")).toHaveCount(0);
+  await page.getByRole("button", { name: "Start downtime" }).click();
+  await expect(page).toHaveURL(/\/manufacturing\/downtime\/edit\/[0-9a-f]{24}$/, { timeout: 30_000 });
+  await page.goto(`/admin/manufacturing/operation-cards/edit/${printing._id}`);
+  await page.getByTestId("opc-send-outward").click();
+  const out = page.getByTestId("outward-dialog");
+  await expect(out.getByTestId("outward-figures")).toContainText("300", { timeout: 30_000 });
+  await out.getByLabel("Job worker").selectOption({ label: `${worker} · Ahmedabad` });
+  await expect(out.getByTestId("outward-goes")).toContainText("Art Card");
+  await out.getByLabel("Qty").fill("100000");
+  await out.getByRole("button", { name: "Submit" }).click();
+  await expect(out.getByTestId("outward-dialog-problems")).toContainText("At most");
+  await out.getByLabel("Qty").fill("100");
+  await out.getByRole("button", { name: "Submit" }).click();
+  await expect(page).toHaveURL(/\/subcontracting-order\/edit\/[0-9a-f]{24}$/, { timeout: 30_000 });
+  const card = await api.get(`/operation-cards/${printing._id}`);
+  expect([card.runAt, card.outside, card.supplierName, card.totals.good]).toEqual(["outward", true, worker, 300]);
+  const [order] = await api.get(`/subcontracting-order/of-step/${printing._id}`);
+  expect([order.status, order.qty]).toEqual(["draft", 100]);
+});
+
+test("Plant Floor drag (owner 2026-12-03): while a card is dragged the machines that can't take it say why; dropped there, a Not moved toast and no reason asked", async ({ page, seed, api }) => {
+  const job = await seed.seedFloorJob();
+  await api.post(`/production-jobs/${job.id}/submit`, { reason: "the client takes what comes" });
+  const floor = await api.get("/machine-screen/floor");
+  const from = floor.machines.find((m) => (m.cards ?? []).some((c) => c.operationCode === "printing" && c.status === "open"));
+  const card = from.cards.find((c) => c.operationCode === "printing");
+  const other = floor.machines.find((m) => m.name !== from.name && !(m.operationKinds ?? []).includes("printing"));
+  await page.goto("/admin/manufacturing/machines");
+  await expect(page.getByTestId("plant-floor-board")).toBeVisible({ timeout: 30_000 });
+  const withWork = page.getByRole("checkbox", { name: /With work only/ });
+  if (await withWork.isChecked().catch(() => false)) await page.getByText("With work only").click();
+  const dragged = page.getByTestId(`floor-card-${card.number}`);
+  const col = page.getByTestId(`floor-col-${other.name}`);
+  await col.scrollIntoViewIfNeeded();
+  const dt = await page.evaluateHandle(() => new DataTransfer());
+  await dragged.dispatchEvent("dragstart", { dataTransfer: dt });
+  const box = await col.boundingBox();
+  await col.dispatchEvent("dragover", { dataTransfer: dt, clientX: box.x + 30, clientY: box.y + 40 });
+  await expect(col.getByTestId("floor-col-blocked")).toContainText(`${other.name} does not do Printing`);
+  await expect(page.getByTestId(`floor-col-${from.name}`).getByTestId("floor-col-blocked")).toHaveCount(0);
+  await col.dispatchEvent("drop", { dataTransfer: dt, clientX: box.x + 30, clientY: box.y + 40 });
+  await expect(page.getByText("Not moved").first()).toBeVisible({ timeout: 10_000 });
+  await expect(page.getByText(`${other.name} does not do Printing`).last()).toBeVisible();
+  await expect(page.getByRole("alertdialog")).toHaveCount(0);
+  await expect(page.getByPlaceholder(/Why \(for example/)).toHaveCount(0);
+  expect((await api.get(`/operation-cards/${card.opcId}`)).machineName).toBe(from.name);
 });

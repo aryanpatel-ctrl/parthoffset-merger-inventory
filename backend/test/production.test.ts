@@ -2672,20 +2672,20 @@ describe('Submit to Production (manufacturing F2: ERPNext\'s Work Order submit, 
     expect(await refusal(enter(packing.id, { good: 100 }))).toBeNull();
   });
 
-  test('F4: waste by reason; above the allowance it asks a reason (or the plant blocks it); a final entry closes the step and says what it did not account for', async () => {
+  test('F4: waste with no reason asked (owner 2026-12-02); above the allowance it is taken (or the plant blocks it); a final entry closes the step and says what it did not account for', async () => {
     const tear = await reason('TEAR', 'Paper tear');
-    const setup = await reason('SETUP', 'Make-ready sheets');
     const { ops: [sheeting, printing] } = await runningJob(100);
-    // The cutter has no waste allowance here: any waste is above it
-    expect(await refusal(enter(sheeting.id, { good: 90, waste: [{ phase: 'running', reasonId: tear.id, quantity: 4 }] }))).toMatch(/^The waste is 4 Sheets above the allowance of 0: why: choose its waste reason$/);
+    // The cutter has no waste allowance here: any waste is above it; the plant's block refuses it
     await inT((ctx) => app.get(SettingsService).set(ctx, WASTE_OVER_ALLOWANCE, 'block'));
-    expect(await refusal(enter(sheeting.id, { good: 90, waste: [{ phase: 'running', reasonId: tear.id, quantity: 4 }], overWasteReasonId: tear.id }))).toMatch(/waste would be 4 Sheets above its allowance of 0: the plant does not allow it/);
+    expect(await refusal(enter(sheeting.id, { good: 90, waste: [{ phase: 'running', quantity: 4 }] }))).toMatch(/waste would be 4 Sheets above its allowance of 0: the plant does not allow it/);
     await inT((ctx) => app.get(SettingsService).set(ctx, WASTE_OVER_ALLOWANCE, 'warn'));
-    const one = await enter(sheeting.id, { good: 90, waste: [{ phase: 'running', reasonId: tear.id, quantity: 4 }], overWasteReasonId: tear.id });
-    expect([one.totals.waste, one.totals.available, one.rows[0].waste_lines]).toEqual([4, 6, [{ phase: 'running', reason: 'Paper tear', quantity: 4 }]]);
-    // Final: the 6 left are not accounted for, with a reason; the step takes no more
-    expect(await refusal(enter(sheeting.id, { good: 0, final: true, overWasteReasonId: tear.id }))).toMatch(/6 Sheets not accounted for on the final entry: choose its waste reason/);
-    const closed = await enter(sheeting.id, { good: 0, final: true, notAccountedReasonId: setup.id, overWasteReasonId: tear.id });
+    // A reason given is still a waste reason
+    expect(await refusal(enter(sheeting.id, { good: 90, waste: [{ phase: 'running', reasonId: randomUUID(), quantity: 4 }] }))).toMatch(/Waste line 1: that is not a waste reason/);
+    // Warn (the default): taken with no reason; one given is kept
+    const one = await enter(sheeting.id, { good: 90, waste: [{ phase: 'running', quantity: 3 }, { phase: 'running', reasonId: tear.id, quantity: 1 }] });
+    expect([one.totals.waste, one.totals.available, one.rows[0].waste_lines]).toEqual([4, 6, [{ phase: 'running', reason: null, quantity: 3 }, { phase: 'running', reason: 'Paper tear', quantity: 1 }]]);
+    // Final: the 6 left are not accounted for, no reason asked; the step takes no more
+    const closed = await enter(sheeting.id, { good: 0, final: true });
     expect([closed.status, closed.totals.notAccounted, closed.totals.available]).toEqual(['completed', 6, 0]);
     expect(await refusal(enter(sheeting.id, { good: 1 }))).toMatch(/is completed: it has its final entry/);
     // Printing has the 180 sheets the 90 gave
@@ -3497,7 +3497,7 @@ describe('Submit to Production (manufacturing F2: ERPNext\'s Work Order submit, 
   const downReason = (code: string, label: string, needsNote = false) => inT((ctx) => app.get(ReasonsService).create(ctx, { kind: 'downtime', code, label, needsNote } as never));
   const ago = (minutes: number) => new Date(Date.now() - minutes * 60000).toISOString();
 
-  test('F9: a downtime runs until it is ended; a machine is never down twice at once; nothing ends in the future; a reason may need a note', async () => {
+  test('F9: a downtime runs until it is ended; a machine is never down twice at once; nothing ends in the future; no note asked (owner 2026-12-03)', async () => {
     const power = await downReason('POWER', 'Power cut');
     const breakdown = await downReason('BREAKDOWN', 'Machine breakdown', true);
     const enter = (input: Record<string, unknown>) => inT((ctx) => downtime().create(ctx, { plantId: t.ahd, machineId: t.machine, reasonId: power.id, ...input }));
@@ -3505,7 +3505,9 @@ describe('Submit to Production (manufacturing F2: ERPNext\'s Work Order submit, 
     expect(await refusal(enter({ from: ago(-30) }))).toMatch(/From is in the future/);
     expect(await refusal(enter({ from: ago(90), to: ago(-30) }))).toMatch(/To is in the future: leave it empty while the machine is still down/);
     expect(await refusal(enter({ from: ago(90), to: ago(95) }))).toBe('To is not after From');
-    expect(await refusal(enter({ reasonId: breakdown.id, from: ago(90) }))).toBe('"Machine breakdown" needs a note: say what happened');
+    // Owner 2026-12-03: no note asked (a reason that used to ask one takes the entry without it)
+    const quiet = await enter({ reasonId: breakdown.id, from: ago(200), to: ago(190) });
+    expect([quiet.status, quiet.note]).toEqual(['ended', null]);
     const run = await enter({ from: ago(90) });
     expect([run.number, run.status, run.to, run.minutes]).toEqual([expect.stringMatching(/^DTE-\d{4}-\d{4}$/), 'running', null, 90]);
     expect(await refusal(enter({ from: ago(60), to: ago(30) }))).toBe(`Heidelberg CD 102 is already down then: ${run.number} (still running: end it first)`);
@@ -4409,7 +4411,7 @@ describe('Submit to Production (manufacturing F2: ERPNext\'s Work Order submit, 
     expect((await inT((ctx) => screen().timerOf(ctx, printingOp.id))).minutes).toBe(45);
   });
 
-  test('The Operation Card\'s status (ERPNext: Job Card Open, Work In Progress, On Hold): Start makes it work in progress, Pause on hold, Resume back; an operator runs one card at a time; downtime puts it on hold', async () => {
+  test('The Operation Card\'s status (ERPNext: Job Card Open, Work In Progress, On Hold): Start makes it work in progress, Pause on hold, Resume back; an operator runs one card at a time; a breakdown waits for its Complete', async () => {
     const status = async (id: string) => (await inT((ctx) => opcs().get(ctx, id))).status;
     const j = await runningJob(100);
     const [sheeting, printingOp] = j.ops;
@@ -4450,8 +4452,14 @@ describe('Submit to Production (manufacturing F2: ERPNext\'s Work Order submit, 
     const power = await downReason('POWER', 'Power cut');
     // ERPNext's Downtime Entry names its Operator (required where the plant has floor people)
     expect(await refusal(inT((ctx) => downtime().create(ctx, { plantId: t.ahd, machineId: t.machine, reasonId: power.id, from: new Date(Date.now() - 60000).toISOString() })))).toBe('Operator is required: choose who was on the workstation');
-    await inT((ctx) => downtime().create(ctx, { plantId: t.ahd, machineId: t.machine, reasonId: power.id, operatorId: ramesh.id, from: new Date(Date.now() - 60000).toISOString() }));
+    // Owner 2026-12-03: a breakdown entered while a card runs is refused (Complete it first); Pause is a short stop: on
+    // hold, and still a card with its work not entered (a breakdown waits for its Complete too)
+    const jobNumber = (await inT((ctx) => opcs().get(ctx, printingOp.id))).job.number;
+    const breakdown = () => inT((ctx) => downtime().create(ctx, { plantId: t.ahd, machineId: t.machine, reasonId: power.id, operatorId: ramesh.id, from: new Date(Date.now() - 60000).toISOString() }));
+    expect(await refusal(breakdown())).toBe(`${printingOp.number} (${jobNumber}) is running on Heidelberg CD 102: complete it first (enter what it did so far), then enter the downtime`);
+    await inT((ctx) => screen().pause(ctx, printingOp.id));
     expect(await status(printingOp.id)).toBe('on_hold');
+    expect(await refusal(breakdown())).toBe(`${printingOp.number} (${jobNumber}) is paused on Heidelberg CD 102: complete it first (enter what it did so far), then enter the downtime`);
   });
 
   test('F13: a machine down takes no Start and pauses what runs on it; a job not in process takes none; the machine screen and the Plant Floor say what each machine does', async () => {
@@ -4464,10 +4472,14 @@ describe('Submit to Production (manufacturing F2: ERPNext\'s Work Order submit, 
     expect([shown.running?.number, shown.down]).toEqual([printingOp.number, null]);
     let floor = await inT((ctx) => screen().floor(ctx, [t.ahd]));
     expect(floor.machines.find((m) => m.name === 'Heidelberg CD 102')).toMatchObject({ state: 'running', running: { number: printingOp.number, jobNumber: j.card.number } });
-    // The press stops: its downtime pauses the card, and no Start until it ends
+    // The press stops (owner 2026-12-03): its downtime waits for the card running on it to be completed (what it did
+    // before the breakdown); then the machine is down, and no Start until it ends
+    expect(await refusal(inT((ctx) => downtime().create(ctx, { plantId: t.ahd, machineId: t.machine, reasonId: power.id, from: new Date(Date.now() - 60000).toISOString() }))))
+      .toMatch(new RegExp(`^${printingOp.number} \\(${j.card.number}\\) is running on Heidelberg CD 102: complete it first`));
+    await inT((ctx) => screen().complete(ctx, printingOp.id, { good: 30 }));
     const dt = await inT((ctx) => downtime().create(ctx, { plantId: t.ahd, machineId: t.machine, reasonId: power.id, from: new Date(Date.now() - 60000).toISOString() }));
     expect((await inT((ctx) => screen().timerOf(ctx, printingOp.id))).running).toBe(false);
-    expect(await refusal(inT((ctx) => screen().start(ctx, printingOp.id)))).toBe(`Heidelberg CD 102 is down (${dt.number}: Power cut): end its downtime first`);
+    expect(await refusal(inT((ctx) => screen().start(ctx, printingOp.id)))).toBe(`Heidelberg CD 102 is down (${dt.number}: Power cut): end its downtime first (Stop downtime)`);
     floor = await inT((ctx) => screen().floor(ctx, [t.ahd]));
     expect(floor.machines.find((m) => m.name === 'Heidelberg CD 102')).toMatchObject({ state: 'down', down: { number: dt.number, reason: 'Power cut' } });
     await inT((ctx) => downtime().end(ctx, dt.id, {}));
@@ -4477,27 +4489,27 @@ describe('Submit to Production (manufacturing F2: ERPNext\'s Work Order submit, 
     expect(await refusal(inT((ctx) => screen().start(ctx, printingOp.id)))).toMatch(/is stopped: its steps run while it is in process/);
   });
 
-  test('Work Order console (owner 2026-11-21): Pause with a downtime reason makes the machine down from now (a Downtime Entry of the card and its operator); Resume ends it; a plain Pause makes none', async () => {
+  test('Work Order console (owner 2026-12-03): Pause is a short stop (no downtime, a reason refused); a breakdown is Complete, then its Downtime Entry; nothing starts until Stop downtime', async () => {
     const power = await downReason('POWER', 'Power cut');
     const j = await runningJob(100);
     const printingOp = j.ops[1];
     await enter(j.ops[0].id, { good: 100 });
     await inT((ctx) => screen().start(ctx, printingOp.id));
-    await inT((ctx) => screen().pause(ctx, printingOp.id, { reasonId: power.id }));
-    expect((await inT((ctx) => screen().timerOf(ctx, printingOp.id))).running).toBe(false);
-    let stops = await inT((ctx) => downtime().ofOperationCard(ctx, printingOp.id));
-    expect(stops.map((d) => [d.status, d.reason, d.machineId, d.opcId])).toEqual([['running', 'Power cut', t.machine, printingOp.id]]);
-    expect((await inT((ctx) => screen().machine(ctx, t.machine))).down?.number).toBe(stops[0].number);
-    // Resume ends its own downtime and runs again
-    await inT((ctx) => screen().start(ctx, printingOp.id));
-    stops = await inT((ctx) => downtime().ofOperationCard(ctx, printingOp.id));
-    expect(stops.map((d) => d.status)).toEqual(['ended']);
-    expect((await inT((ctx) => screen().timerOf(ctx, printingOp.id))).running).toBe(true);
-    // A plain pause (a tea break): no downtime
+    expect(await refusal(inT((ctx) => screen().pause(ctx, printingOp.id, { reasonId: power.id })))).toBe(`${printingOp.number}: a breakdown is not a pause. Complete it first (enter what it did), then start the downtime`);
+    // A plain pause (a tea break): no downtime; Resume runs again
     await inT((ctx) => screen().pause(ctx, printingOp.id));
-    expect((await inT((ctx) => downtime().ofOperationCard(ctx, printingOp.id))).length).toBe(1);
-    // Not running: no pause, with or without a reason
-    expect(await refusal(inT((ctx) => screen().pause(ctx, printingOp.id, { reasonId: power.id })))).toMatch(/is not running/);
+    expect((await inT((ctx) => screen().timerOf(ctx, printingOp.id))).running).toBe(false);
+    expect((await inT((ctx) => downtime().ofOperationCard(ctx, printingOp.id))).length).toBe(0);
+    await inT((ctx) => screen().start(ctx, printingOp.id));
+    // The breakdown: Complete what it did, then the downtime; Start waits for Stop downtime (never ended by a Start)
+    await inT((ctx) => screen().complete(ctx, printingOp.id, { good: 40 }));
+    const dt = await inT((ctx) => downtime().create(ctx, { plantId: t.ahd, machineId: t.machine, reasonId: power.id, opcId: printingOp.id, from: new Date(Date.now() - 60000).toISOString() }));
+    expect((await inT((ctx) => screen().machine(ctx, t.machine))).down?.number).toBe(dt.number);
+    expect(await refusal(inT((ctx) => screen().start(ctx, printingOp.id)))).toBe(`Heidelberg CD 102 is down (${dt.number}: Power cut): end its downtime first (Stop downtime)`);
+    await inT((ctx) => downtime().end(ctx, dt.id, {}));
+    await inT((ctx) => screen().start(ctx, printingOp.id));
+    expect((await inT((ctx) => screen().timerOf(ctx, printingOp.id))).running).toBe(true);
+    expect((await inT((ctx) => downtime().ofOperationCard(ctx, printingOp.id))).map((d) => d.status)).toEqual(['ended']);
   });
 
   test('F13: over the screens\' API: the Plant Floor, a machine\'s screen, Start, Pause and Complete; the rights', async () => {
@@ -4762,9 +4774,11 @@ describe('Submit to Production (manufacturing F2: ERPNext\'s Work Order submit, 
     expect([undone.status, undone.waitingQc]).toEqual(['sent', []]);
     await inT((ctx) => work().inward(ctx, d.id, { received: 8 }));
     const reason = await inT((ctx) => app.get(ReasonsService).create(ctx, { kind: 'waste', code: 'TORN', label: 'Torn at the job worker' } as never));
-    // A cancelled inward keeps its number: the next is inward 2
-    expect(await refusal(inT((ctx) => work().qc(ctx, d.id, 2, { accepted: 6, rejected: 2, rejectedAs: 'waste', reason: 'torn flaps' })))).toMatch(/reason/i);
-    const done = await inT((ctx) => work().qc(ctx, d.id, 2, { accepted: 6, rejected: 2, rejectedAs: 'waste', reason: 'torn flaps', wasteReasonId: reason.id }));
+    // A cancelled inward keeps its number: the next is inward 2. The step's waste takes no master reason (owner
+    // 2026-12-02); one given is still a waste reason
+    expect(await refusal(inT((ctx) => work().qc(ctx, d.id, 2, { accepted: 6, rejected: 2, rejectedAs: 'waste', reason: 'torn flaps', wasteReasonId: randomUUID() })))).toMatch(/not a waste reason/);
+    expect(reason.label).toBe('Torn at the job worker');
+    const done = await inT((ctx) => work().qc(ctx, d.id, 2, { accepted: 6, rejected: 2, rejectedAs: 'waste', reason: 'torn flaps' }));
     expect([done.inwards[1].rejectedAs, done.inwards[1].rework]).toEqual(['waste', null]);
     expect((await inT((ctx) => opcs().get(ctx, packing.id))).totals).toMatchObject({ good: 6, waste: 2 });
   });

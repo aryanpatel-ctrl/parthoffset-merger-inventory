@@ -19,7 +19,7 @@ import { useConfirm } from "../doc/useConfirm";
 export default function ErpDialog({
   isOpen, onClose, title, prompt, children, onSave, saveLabel = "Save", cancelLabel = "Cancel", busy = false,
   dirty: asked = false, problems = [], refusal = "", size = "lg", testId, saveDisabled = false, footerLeft = null, scroll = false, danger = false,
-  showSave = true,
+  showSave = true, headerRight = null,
 }) {
   const [tried, setTried] = useState(false);
   // Anything typed, ticked or picked in the dialog counts as an edit, besides what the caller says
@@ -50,7 +50,10 @@ export default function ErpDialog({
       <Modal isOpen={isOpen} onClose={close} size={size} closeOnOverlayClick={!dirty} closeOnEsc={!dirty} scrollBehavior={scroll ? "inside" : "outside"}>
         <ModalOverlay />
         <ModalContent data-testid={testId}>
-          <ModalHeader fontSize="lg" pr={12}>{title}</ModalHeader>
+          {/* headerRight: a small field or figure on the header's right, beside the title (as the Complete form's date) */}
+          <ModalHeader fontSize="lg" pr={12} display={headerRight ? "flex" : undefined} alignItems="center" gap={3}>
+            {headerRight ? <><Box flex="1" minW={0}>{title}</Box><Box flexShrink={0} fontSize="sm" fontWeight="normal">{headerRight}</Box></> : title}
+          </ModalHeader>
           <ModalCloseButton isDisabled={busy} />
           <ModalBody ref={bodyRef} onChangeCapture={() => setTouched(true)}>
             {prompt && <Box mb={4}><NoticeLine color="blue">{prompt}</NoticeLine></Box>}

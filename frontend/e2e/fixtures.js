@@ -42,6 +42,12 @@ export const test = base.extend({
     await page.addInitScript((token) => {
       window.localStorage.setItem("admin_accessToken", token);
     }, seed.token);
+    // Owner 2026-12-03: a Ready Operation Card asks once where it runs; a test not about it answers In house (the one
+    // that tests it removes this handler)
+    await page.addLocatorHandler(page.getByTestId("run-at-dialog"), async (d) => {
+      await d.getByTestId("run-at-in_house").click();
+      await d.getByRole("button", { name: "Continue" }).click();
+    });
     await use(page);
   },
 

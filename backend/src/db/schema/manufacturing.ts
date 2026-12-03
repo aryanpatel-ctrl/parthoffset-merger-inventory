@@ -77,6 +77,9 @@ export const operationCards = pgTable('operation_cards', {
   machineId: uuid('machine_id'),
   outside: boolean('outside').notNull().default(false),
   supplierId: uuid('supplier_id'),
+  // 0279 (owner 2026-12-03): where it runs, asked once when it is opened Ready: in_house or outward (a job worker's);
+  // none: not asked yet
+  runAt: text('run_at').$type<'in_house' | 'outward'>(),
   unitIn: text('unit_in').notNull(),
   unitOut: text('unit_out').notNull(),
   plannedIn: numeric('planned_in', { precision: 14, scale: 3 }).notNull(),
@@ -127,6 +130,7 @@ export const operationCards = pgTable('operation_cards', {
   index('operation_cards_machine').on(t.tenantId, t.machineId),
   check('operation_cards_quantities', sql`${t.plannedIn} >= 0 and ${t.plannedOut} >= 0 and ${t.allowance} >= 0 and ${t.seq} > 0`),
   check('operation_cards_outside', sql`${t.outside} = (${t.supplierId} is not null)`),
+  check('operation_cards_run_at', sql`${t.runAt} is null or ${t.runAt} in ('in_house', 'outward')`),
   check('operation_cards_side', sql`${t.side} is null or ${t.side} in ('front', 'back')`),
   check('operation_cards_units', sql`${t.unitIn} in ('Sheets', 'Pcs') and ${t.unitOut} in ('Sheets', 'Pcs')`),
   foreignKey({ name: 'operation_cards_doc_fk', columns: [t.tenantId, t.id], foreignColumns: [documents.tenantId, documents.id] }),
@@ -259,7 +263,7 @@ export const operationCardRowWaste = pgTable('operation_card_row_waste', {
   // Its order within the entry (0205): numbered by the database (next_line_no) when not given
   lineNo: integer('line_no').notNull().$defaultFn(() => sql`null`),
   phase: text('phase').notNull(),
-  reasonId: uuid('reason_id').notNull(),
+  reasonId: uuid('reason_id'), // optional (0278): the waste is worked out, no reason asked
   quantity: numeric('quantity', { precision: 14, scale: 3 }).notNull(),
 }, (t) => [
   index('operation_card_row_waste_row').on(t.tenantId, t.rowId),

@@ -1,10 +1,8 @@
-import { useEffect, useMemo, useState } from "react";
-import { Box, Button, Checkbox, FormControl, FormLabel, Grid, HStack, IconButton, Input, Select, Text } from "@chakra-ui/react";
-import { FiPlus, FiTrash2 } from "react-icons/fi";
+import { useEffect, useState } from "react";
+import { Box, Button, FormControl, FormHelperText, FormLabel, Grid, HStack, Input, Select, Text } from "@chakra-ui/react";
 import apiClient from "../../../api/client";
 import { getErrorMessage } from "../../../api/query";
 import LoadProblem from "../../../shared/doc/LoadProblem";
-import NoticeLine from "../../../shared/doc/NoticeLine";
 import ErpDialog from "../../../shared/erp/ErpDialog";
 import { formatNumber } from "../../../shared/doc/format.js";
 
@@ -14,8 +12,13 @@ const n = (v) => (v === "" || v === null || v === undefined ? 0 : Number(v));
 
 /**
  * An Operation Card's entry (manufacturing F4; ERPNext: a Job Card's time log, typed at a desk, D5): the shift, machine and
- * people, the minutes, what the step gave good and its waste by reason, the floor stock it used, and whether it is the
+ * people, the minutes, what the step gave good and its waste, the floor stock it used, and whether it is the
  * step's final entry. What the step may take is said, and the words under it say what is left and what goes over.
+ *
+ * Owner 2026-12-02: the step's input is shown on top (what the step before gave, what this step used so far, what it may
+ * take now) and is never typed: it is what the step before finished. Completion is a choice (Partially complete / Fully
+ * complete), not a tick. A partial entry is its good only; Fully complete takes all it may take, the waste worked out as
+ * that less the good (so over the step: its whole input less all its good, never more). No waste reason, no note.
  */
 export default function EntryDialog({ isOpen, onClose, card, onSave, busy, initial = null, title = null, fromTimer = false }) {
   const [form, setForm] = useState(null);
@@ -24,14 +27,11 @@ export default function EntryDialog({ isOpen, onClose, card, onSave, busy, initi
   // Asking the store for floor stock the floor lacks (owner 2026-11-23): its answer, in words
   const [asking, setAsking] = useState(false);
   const [asked, setAsked] = useState(null);
-  // Complete from the machine console (owner 2026-11-23): what the timer measured is shown, not asked; Change opens the boxes
-  const [changing, setChanging] = useState(false);
   useEffect(() => {
     if (!isOpen || !card) return undefined;
     let live = true;
     setForm(null);
     setAsked(null);
-    setChanging(false);
     apiClient.get(`/operation-cards/${card._id ?? card.id}/entry-form`).then((res) => {
       if (!live) return;
       const f = res.data;
@@ -40,7 +40,7 @@ export default function EntryDialog({ isOpen, onClose, card, onSave, busy, initi
         entryDate: f.today, shiftId: f.shifts[0]?._id ?? "", machineId: card.machineId ?? f.machines[0]?._id ?? "", operatorId: "", makeReadyMinutes: "", runningMinutes: "",
         // ERPNext Job Card › Sub Operations: the first one not done yet (else the last)
         subOperation: (card.subOperations ?? []).length ? ((card.subOperations.find((x) => x.status !== "Complete") ?? card.subOperations[card.subOperations.length - 1]).subOperation) : "",
-        good: "", waste: [], final: false, notAccountedReasonId: "", overWasteReasonId: "", materials: f.floorStock.map((l) => ({ mrLineId: l._id ?? l.mrLineId, quantity: "" })), note: "",
+        good: "", completion: "partial", final: false, materials: f.floorStock.map((l) => ({ mrLineId: l._id ?? l.mrLineId, quantity: "" })), note: "",
         // F13: what the machine screen's timer measured (its machine, operator and shift; its minutes measured by the
         // server at Complete, to the second)
         ...(fromTimer && f.measured ? {
@@ -56,26 +56,46 @@ export default function EntryDialog({ isOpen, onClose, card, onSave, busy, initi
   }, [isOpen, card]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const set = (k, v) => setEntry((e) => ({ ...e, [k]: v }));
-  const waste = useMemo(() => (entry?.waste ?? []).reduce((t, w) => t + n(w.quantity), 0), [entry]);
   if (!card) return null;
   const t = card.totals;
-  const taking = n(entry?.good) + waste;
-  const left = Math.max(0, t.available - taking);
-  const over = t.waste + t.notAccounted + waste + (entry?.final ? left : 0) - card.allowance;
+  const q3 = (v) => Math.round(v * 1000) / 1000;
+  const full = entry?.completion === "full";
+  const good = n(entry?.good);
+  // The input this entry used: Fully complete, all it may take now (what the step before finished, less what this step
+  // took); a partial entry, just its good (its waste is settled by the Fully complete entry)
+  const used = full ? t.available : good;
+  const taking = Math.max(used, good);
+  // The waste, worked out: the input used less the good, in whole pieces (a fraction left on a full entry is not accounted)
+  // Nothing is worked out until Good is typed (choosing Fully complete alone never fills the waste)
+  const goodTyped = entry?.good !== "" && entry?.good !== undefined && entry?.good !== null;
+  const wasteAll = goodTyped ? Math.max(0, q3(used - good)) : 0;
+  const waste = Math.floor(wasteAll + 1e-9);
+  const fraction = full ? q3(wasteAll - waste) : 0;
+  const left = full ? 0 : Math.max(0, q3(t.available - taking));
   const subs = card.subOperations ?? [];
   const lastSub = subs[subs.length - 1];
+  const earlierSub = subs.length > 0 && !!entry?.subOperation && entry.subOperation !== lastSub?.subOperation;
   // An earlier sub operation's quantity is what it completed, not the step's good (the last one's is)
-  const subLabel = subs.length && entry?.subOperation && entry.subOperation !== lastSub?.subOperation ? "Completed Qty" : "Good";
-  const save = () => onSave({
-    ...entry,
-    subOperation: subs.length ? entry.subOperation || null : null,
-    good: n(entry.good),
-    waste: entry.waste.filter((w) => n(w.quantity) > 0).map((w) => ({ ...w, quantity: n(w.quantity) })),
-    materials: entry.materials.filter((m) => n(m.quantity) > 0).map((m) => ({ ...m, quantity: n(m.quantity) })),
-  });
-  const reasons = form?.wasteReasons ?? [];
-  // The console's measure shown as facts (Complete), unless the person opens the boxes to change it
-  const measuredShown = fromTimer && !!form?.measured && !changing;
+  const subLabel = earlierSub ? "Completed Qty" : "Good";
+  const unit = card.unitIn;
+  // The step before still open: more is to come, so this step can't be fully complete yet (the server says the same)
+  const sourceOpen = card.source?.complete === false;
+  const save = () => {
+    const { completion: _completion, ...kept } = entry;
+    return onSave({
+      ...kept,
+      final: full,
+      subOperation: subs.length ? entry.subOperation || null : null,
+      good,
+      // The waste worked out, as one line with no reason (owner 2026-12-02); a fraction of a piece left on a full entry
+      // the server keeps as not accounted for
+      waste: waste > 0 ? [{ phase: "running", reasonId: null, quantity: waste }] : [],
+      materials: entry.materials.filter((m) => n(m.quantity) > 0).map((m) => ({ ...m, quantity: n(m.quantity) })),
+    });
+  };
+  // Complete from the machine console: what the timer measured (its machine, operator, shift and minutes) is used as it
+  // is, neither asked nor shown (owner 2026-12-02: the form shows only what the worker enters)
+  const measuredShown = fromTimer && !!form?.measured;
   // A floor line the floor can't cover now (what it still needs beyond what is on the floor and on its way), with the store having some
   const floorLacks = (form?.floorStock ?? []).filter((l) => n(l.onFloor) + n(l.coming) < n(l.mayTake ?? l.stillToUse) && n(l.inStore) > 0);
   const askStore = async () => {
@@ -98,20 +118,34 @@ export default function EntryDialog({ isOpen, onClose, card, onSave, busy, initi
     // Held for jobs before it (2026-11-26): the job uses no more than its own share and what is free
     ...(form?.floorStock ?? []).map((l, i) => (l.mayTake !== undefined && n(entry.materials[i]?.quantity) > n(l.mayTake) && n(entry.materials[i]?.quantity) <= n(l.onFloor) ? `${l.itemName}: ${formatNumber(n(entry.materials[i]?.quantity))} ${l.uom} entered, this job may use ${formatNumber(n(l.mayTake))} ${l.uom} now: the rest is held for ${(l.heldBy ?? []).join(", ")}` : "")),
     taking > t.available ? `${formatNumber(taking)} entered: more than the ${formatNumber(t.available)} it may take` : "",
-    taking <= 0 && !entry.final ? "Enter what the step gave good, or its waste" : "",
+    taking <= 0 && !full ? `Enter what the step gave good (${subLabel})` : "",
+    full && !goodTyped ? `Enter what the step gave good (${subLabel}): the waste is worked out from it (0 if it gave none)` : "",
+    full && sourceOpen ? `${card.source.label} is still open: more is to come, so this step can't be fully complete yet. Choose Partially complete` : "",
     subs.length && !entry.subOperation ? "Choose the Sub Operation this entry is for" : "",
-    subs.length && entry.final && entry.subOperation && entry.subOperation !== lastSub.subOperation ? `The final entry is the last Sub Operation's (${lastSub.label})` : "",
-    !whole(entry.good) ? `Good is a whole number of ${card.unitIn}` : "",
-    ...entry.waste.map((w, i) => (w.quantity !== "" && (!(Number(w.quantity) > 0) || !whole(w.quantity)) ? `Waste ${i + 1} is a whole number more than 0` : "")),
+    subs.length && full && earlierSub ? `Fully complete is the last Sub Operation's (${lastSub.label})` : "",
+    !whole(entry.good) ? `${subLabel} is a whole number of ${unit}` : "",
     ...["makeReadyMinutes", "runningMinutes"].map((k) => (entry[k] !== "" && !(Number(entry[k]) >= 0) ? `${k === "makeReadyMinutes" ? "Make-ready" : "Running"} minutes are 0 or more` : "")),
-    entry.final && left > 0 && !entry.notAccountedReasonId ? `Say why ${formatNumber(left)} ${card.unitIn} are not accounted for` : "",
-    over > 0 && (waste > 0 || (entry.final && left > 0)) && !entry.overWasteReasonId ? "Say why the waste is above the allowance" : "",
   ].filter(Boolean);
-  const words = taking > t.available ? null : `Takes ${formatNumber(taking)} of ${formatNumber(t.available)}; ${formatNumber(left)} left${entry?.final && left > 0 ? " (not accounted for)" : ""}`;
+  const words = !entry || taking > t.available ? null : full && !goodTyped ? "Enter the good: the waste is worked out from it" : full
+    ? `Takes ${formatNumber(used)} of ${formatNumber(t.available)}: ${formatNumber(good)} good, ${formatNumber(waste + fraction)} waste; the step is complete`
+    : `Takes ${formatNumber(taking)} of ${formatNumber(t.available)}; ${formatNumber(left)} left`;
+  const figure = (title, value, hint, testId, color) => (
+    <Box px={3} py={2} borderRight={{ md: "1px solid" }} borderColor="border.default" _last={{ borderRight: "none" }} data-testid={testId}>
+      <Text fontSize="xs" color="fg.subtle">{title}</Text>
+      <Text fontSize="lg" fontWeight="700" color={color ?? "fg.heading"} lineHeight="1.3">{value}<Text as="span" fontSize="xs" fontWeight="normal" color="fg.subtle">{` ${unit}`}</Text></Text>
+      {hint && <Text fontSize="xs" color="fg.subtle" noOfLines={1}>{hint}</Text>}
+    </Box>
+  );
 
   return (
     <ErpDialog isOpen={isOpen} onClose={onClose} size="3xl" scroll testId="entry-dialog" title={title ?? `New entry: ${card.number} · ${card.label}`}
       saveLabel="Save entry" busy={busy} saveDisabled={!entry} dirty={!!entry && JSON.stringify(entry) !== opened} problems={problems} onSave={save}
+      headerRight={form && !form.failed && entry && (
+        <HStack spacing={2}>
+          <Text fontSize="xs" color="fg.subtle">Date</Text>
+          <Input type="date" {...field} w="9.5rem" value={entry.entryDate} max={form.today} onChange={(e) => set("entryDate", e.target.value)} aria-label="Date" data-testid="entry-date" />
+        </HStack>
+      )}
       footerLeft={entry && <Text fontSize="sm" color="fg.subtle" data-testid="entry-words">{words}</Text>}>
       {(tried) => (
         <>
@@ -119,24 +153,21 @@ export default function EntryDialog({ isOpen, onClose, card, onSave, busy, initi
           {form?.failed && <LoadProblem what="the entry form" />}
           {form && !form.failed && entry && (
             <Box display="grid" gap={5}>
-              <NoticeLine color="blue" testId="entry-available">
-                {`It may take ${formatNumber(t.available)} ${card.unitIn} now (${card.source.label} gave ${formatNumber(card.source.given)}). Waste allowed: ${formatNumber(card.allowance)}, used ${formatNumber(t.waste + t.notAccounted)}.`}
-              </NoticeLine>
+              {/* The step's input (owner 2026-12-02): what it was given, what it used so far, what it may take now */}
+              <Box border="1px solid" borderColor="border.default" borderRadius="md" bg="bg.subtle" data-testid="entry-available">
+                <HStack px={3} pt={2} justify="space-between" wrap="wrap">
+                  <Text fontSize="sm" fontWeight="600" color="fg.heading">{`Input for this step: ${card.source.label}`}</Text>
+                  <Text fontSize="xs" color="fg.subtle">{`Waste allowed ${formatNumber(card.allowance)}, used ${formatNumber(t.waste + t.notAccounted)}`}</Text>
+                </HStack>
+                <Grid templateColumns={{ base: "1fr 1fr", md: "repeat(4, 1fr)" }}>
+                  {figure("Total input", formatNumber(card.source.given), sourceOpen ? `${card.source.label} still open` : `planned ${formatNumber(card.plannedIn)}`, "entry-input-total")}
+                  {figure("Used so far", formatNumber(t.taken ?? t.good + t.waste + t.notAccounted), `${formatNumber(t.good)} good, ${formatNumber(t.waste + t.notAccounted)} waste`, "entry-input-used")}
+                  {figure("May take now", formatNumber(t.available), null, "entry-input-available", "blue.600")}
+                  {figure("This entry", full && !goodTyped ? "-" : formatNumber(taking > t.available ? taking : used), taking > t.available ? "more than it may take" : full && !goodTyped ? "enter the good" : `${formatNumber(good)} good, ${formatNumber(waste + fraction)} waste`, "entry-input-this", taking > t.available ? "indicator.red.fg" : undefined)}
+                </Grid>
+              </Box>
+              {!measuredShown && (
               <Grid templateColumns={{ base: "1fr", md: "repeat(3, 1fr)" }} gap={4}>
-                <FormControl><FormLabel {...label}>Date</FormLabel><Input type="date" {...field} value={entry.entryDate} max={form.today} onChange={(e) => set("entryDate", e.target.value)} /></FormControl>
-                {measuredShown ? (
-                  <Box gridColumn={{ md: "span 2" }} data-testid="entry-measured">
-                    <Text {...label}>From the machine console</Text>
-                    <Text fontSize="sm">
-                      {`${formatNumber(form.measured.minutes)} min${form.measured.running ? " so far (to the minute it is saved)" : ""} on ${form.measured.machineName ?? "its machine"}`}
-                      {form.measured.operatorName ? ` · ${form.measured.operatorName}` : " · no operator chosen at Start"}
-                      {form.measured.shiftName ? ` · ${form.measured.shiftName}` : ""}
-                      {` · ${form.measured.runs} run${form.measured.runs === 1 ? "" : "s"}`}
-                    </Text>
-                    <Button size="xs" variant="link" colorScheme="blue" mt={1} data-testid="entry-measured-change"
-                      onClick={() => { setChanging(true); setEntry((e) => ({ ...e, runningMinutes: String(form.measured.minutes) })); }}>Change</Button>
-                  </Box>
-                ) : (
                   <>
                 <FormControl><FormLabel {...label}>Shift</FormLabel>
                   <Select {...field} value={entry.shiftId} onChange={(e) => set("shiftId", e.target.value)} placeholder={form.shifts.length ? undefined : "No shifts set up"}>{form.shifts.map((s) => <option key={s._id} value={s._id}>{s.name}</option>)}</Select></FormControl>
@@ -150,32 +181,28 @@ export default function EntryDialog({ isOpen, onClose, card, onSave, busy, initi
                 <FormControl><FormLabel {...label}>From Time</FormLabel><Input type="datetime-local" {...field} value={entry.fromTime ?? ""} onChange={(e) => set("fromTime", e.target.value)} aria-label="From Time" /></FormControl>
                 <FormControl><FormLabel {...label}>To Time</FormLabel><Input type="datetime-local" {...field} value={entry.toTime ?? ""} onChange={(e) => set("toTime", e.target.value)} aria-label="To Time" /></FormControl>
                   </>
-                )}
               </Grid>
-              <Grid templateColumns={{ base: "1fr", md: "1fr 2fr" }} gap={4} alignItems="start">
-                <Box display="grid" gap={3}>
-                  {subs.length > 0 && (
-                    <FormControl isInvalid={tried && !entry.subOperation}><FormLabel {...label}>Sub Operation</FormLabel>
-                      <Select {...field} value={entry.subOperation} onChange={(e) => set("subOperation", e.target.value)} aria-label="Sub Operation" data-testid="entry-sub-operation">
-                        {subs.map((x) => <option key={x.subOperation} value={x.subOperation}>{`${x.lineNo}. ${x.label} (${x.status}, ${formatNumber(x.completedQty)} done)`}</option>)}
-                      </Select></FormControl>
-                  )}
-                  <FormControl isInvalid={tried && (taking > t.available || !whole(entry.good) || (taking <= 0 && !entry.final))}><FormLabel {...label}>{`${subLabel} (${card.unitIn})`}</FormLabel>
-                    <Input type="number" min={0} {...field} value={entry.good} onChange={(e) => set("good", e.target.value)} aria-label="Good" /></FormControl>
-                </Box>
-                <Box>
-                  <HStack justify="space-between" mb={1}><Text {...label} mb={0}>Waste by reason</Text>
-                    <Button size="xs" variant="secondary" leftIcon={<FiPlus />} isDisabled={!reasons.length} onClick={() => set("waste", [...entry.waste, { phase: "running", reasonId: reasons[0]?._id ?? "", quantity: "" }])}>Add waste</Button></HStack>
-                  {!reasons.length && <Text fontSize="xs" color="fg.subtle">No waste reasons set up (Masters, Reasons).</Text>}
-                  {entry.waste.map((w, i) => (
-                    <HStack key={i} mb={2}>
-                      <Select {...field} w="9rem" value={w.phase} onChange={(e) => set("waste", entry.waste.map((x, j) => (j === i ? { ...x, phase: e.target.value } : x)))}><option value="make_ready">Make-ready</option><option value="running">Running</option></Select>
-                      <Select {...field} value={w.reasonId} onChange={(e) => set("waste", entry.waste.map((x, j) => (j === i ? { ...x, reasonId: e.target.value } : x)))} aria-label={`Waste reason ${i + 1}`}>{reasons.map((r) => <option key={r._id} value={r._id}>{r.label}</option>)}</Select>
-                      <Input type="number" min={0} {...field} w="7rem" value={w.quantity} onChange={(e) => set("waste", entry.waste.map((x, j) => (j === i ? { ...x, quantity: e.target.value } : x)))} aria-label={`Waste ${i + 1}`} />
-                      <IconButton size="sm" variant="ghost" icon={<FiTrash2 />} aria-label="Remove waste line" onClick={() => set("waste", entry.waste.filter((_, j) => j !== i))} />
-                    </HStack>
-                  ))}
-                </Box>
+              )}
+              {subs.length > 0 && (
+                <FormControl isInvalid={tried && !entry.subOperation} maxW={{ md: "50%" }}><FormLabel {...label}>Sub Operation</FormLabel>
+                  <Select {...field} value={entry.subOperation} onChange={(e) => setEntry((x) => ({ ...x, subOperation: e.target.value, completion: e.target.value !== lastSub.subOperation ? "partial" : x.completion }))} aria-label="Sub Operation" data-testid="entry-sub-operation">
+                    {subs.map((x) => <option key={x.subOperation} value={x.subOperation}>{`${x.lineNo}. ${x.label} (${x.status}, ${formatNumber(x.completedQty)} done)`}</option>)}
+                  </Select></FormControl>
+              )}
+              <Grid templateColumns={{ base: "1fr", md: "repeat(3, 1fr)" }} gap={4} alignItems="start">
+                {/* Completion (owner 2026-12-02): a choice, not a tick. Fully complete: the step takes no more, the rest is waste */}
+                <FormControl isInvalid={tried && full && (sourceOpen || earlierSub)}><FormLabel {...label}>Completion</FormLabel>
+                  <Select {...field} value={entry.completion} onChange={(e) => set("completion", e.target.value)} aria-label="Completion" data-testid="entry-completion">
+                    <option value="partial">Partially complete</option>
+                    <option value="full" disabled={earlierSub}>Fully complete</option>
+                  </Select>
+                  <FormHelperText fontSize="xs" mt={1}>{full ? "The step takes no more" : "More entries to come"}</FormHelperText></FormControl>
+                <FormControl isInvalid={tried && (taking > t.available || !whole(entry.good) || (taking <= 0 && !full) || (full && !goodTyped))}><FormLabel {...label}>{`${subLabel} (${unit})`}</FormLabel>
+                  <Input type="number" min={0} {...field} value={entry.good} onChange={(e) => set("good", e.target.value)} aria-label="Good" /></FormControl>
+                <FormControl><FormLabel {...label}>{`Waste (${unit})`}</FormLabel>
+                  <Input {...field} value={goodTyped ? formatNumber(waste + fraction) : ""} placeholder="From the good" isReadOnly bg="bg.muted" aria-label="Waste" data-testid="entry-waste"
+                    color={waste + fraction > 0 ? "indicator.orange.fg" : undefined} fontWeight={waste + fraction > 0 ? "600" : undefined} />
+                  <FormHelperText fontSize="xs" mt={1}>{full ? `${formatNumber(t.available)} it may take, less the good` : "Worked out when fully complete"}</FormHelperText></FormControl>
               </Grid>
               {form.floorStock.length > 0 && (
                 <Box>
@@ -212,18 +239,6 @@ export default function EntryDialog({ isOpen, onClose, card, onSave, busy, initi
                   {asked && <Text fontSize="xs" color={asked.ok ? "green.600" : "red.500"} data-testid="ask-store-answer">{asked.text}</Text>}
                 </Box>
               )}
-              <Box>
-                <Checkbox isChecked={entry.final} onChange={(e) => set("final", e.target.checked)} data-testid="entry-final">This is the step's final entry: it takes no more</Checkbox>
-                {entry.final && left > 0 && (
-                  <FormControl mt={2} isInvalid={tried && !entry.notAccountedReasonId}><FormLabel {...label}>{`${formatNumber(left)} ${card.unitIn} not accounted for: why`}</FormLabel>
-                    <Select {...field} value={entry.notAccountedReasonId} onChange={(e) => set("notAccountedReasonId", e.target.value)} placeholder="Choose a reason" aria-label="Not accounted reason">{reasons.map((r) => <option key={r._id} value={r._id}>{r.label}</option>)}</Select></FormControl>
-                )}
-              </Box>
-              {over > 0 && (waste > 0 || (entry.final && left > 0)) && (
-                <FormControl isInvalid={tried && !entry.overWasteReasonId}><FormLabel {...label} color="indicator.orange.fg">{`Waste ${formatNumber(over)} above the allowance of ${formatNumber(card.allowance)}: why`}</FormLabel>
-                  <Select {...field} value={entry.overWasteReasonId} onChange={(e) => set("overWasteReasonId", e.target.value)} placeholder="Choose a reason" aria-label="Over waste reason">{reasons.map((r) => <option key={r._id} value={r._id}>{r.label}</option>)}</Select></FormControl>
-              )}
-              <FormControl><FormLabel {...label}>Note</FormLabel><Input {...field} value={entry.note} onChange={(e) => set("note", e.target.value)} /></FormControl>
               {taking > t.available && <Text fontSize="sm" color="indicator.red.fg" data-testid="entry-over">{`${formatNumber(taking)} entered: more than the ${formatNumber(t.available)} it may take`}</Text>}
             </Box>
           )}
