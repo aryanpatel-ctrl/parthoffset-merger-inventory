@@ -86,6 +86,31 @@ export class MachineScreenService {
     return this.timerOf(ctx, opcId);
   }
 
+  /**
+   * Handed over (owner 2026-12-03: the next shift's operator takes over a running card): it keeps running, nothing
+   * stops; its run ends now and the next operator's begins at the same instant, on the same machine. The next operator
+   * runs no other card
+   */
+  async handOver(ctx: Ctx, opcId: string, operatorId: string) {
+    const c = await this.card(ctx, opcId);
+    const [run] = await ctx.tx.select({ id: operationCardTimers.id, operatorId: operationCardTimers.operatorId, machineId: operationCardTimers.machineId }).from(operationCardTimers)
+      .where(and(eq(operationCardTimers.opcId, opcId), isNull(operationCardTimers.endedAt))).limit(1);
+    if (!run) throw new DomainError(`${c.number} is not running: Start it with its operator`, 409);
+    if (!operatorId) throw new DomainError('Choose who takes over', 422);
+    if (run.operatorId === operatorId) throw new DomainError('That operator runs it already', 422);
+    const [p] = await ctx.tx.select({ plantId: floorPeople.plantId, name: floorPeople.name, status: floorPeople.status }).from(floorPeople).where(eq(floorPeople.id, operatorId)).limit(1);
+    if (!p || p.plantId !== c.op.plantId || p.status !== 1) throw new DomainError('The operator is not one of this plant\'s floor people', 422);
+    await ctx.tx.execute(sql`select pg_advisory_xact_lock(hashtextextended(${`operator-timer:${ctx.tenantId}:${operatorId}`}, 0))`);
+    const [busy] = await ctx.tx.select({ number: documents.number, machineName: machines.name }).from(operationCardTimers).innerJoin(documents, eq(documents.id, operationCardTimers.opcId))
+      .leftJoin(machines, eq(machines.id, operationCardTimers.machineId)).where(and(eq(operationCardTimers.operatorId, operatorId), isNull(operationCardTimers.endedAt))).limit(1);
+    if (busy) throw new DomainError(`${p.name} is running ${busy.number} on ${busy.machineName}: pause or complete it first`, 409);
+    const at = new Date();
+    await ctx.tx.update(operationCardTimers).set({ endedAt: at }).where(eq(operationCardTimers.id, run.id));
+    await ctx.tx.insert(operationCardTimers).values({ tenantId: ctx.tenantId, opcId, machineId: run.machineId, operatorId, startedAt: at, startedBy: ctx.userId });
+    await this.opcs.settle(ctx, opcId);
+    return this.timerOf(ctx, opcId);
+  }
+
   /** Paused: its run ends now; the card is on hold until it is resumed or its runs entered */
   /**
    * Paused, and why (owner 2026-11-21): given a downtime reason (a breakdown, no material) the machine is down from now,
@@ -112,10 +137,22 @@ export class MachineScreenService {
     const timer = await this.timerOf(ctx, opcId);
     if (!timer.runs) throw new DomainError(`${c.number} has not been started on its machine: Start it, or enter it at the desk`, 409);
     await ctx.tx.update(operationCardTimers).set({ endedAt: new Date() }).where(and(eq(operationCardTimers.opcId, opcId), isNull(operationCardTimers.endedAt)));
-    const measured = (await this.timerOf(ctx, opcId)).minutes;
-    await this.opcs.addEntry(ctx, opcId, {
-      ...input, runningMinutes: input.runningMinutes ?? measured, machineId: input.machineId || timer.machineId, operatorId: input.operatorId || timer.operatorId,
-    }, { settle: false, fromConsole: true });
+    const machineId = input.machineId || timer.machineId;
+    const operatorId = input.operatorId || timer.operatorId;
+    // Its time worked out by itself (owner 2026-12-03): its runs split by date and shift, each part an entry of its date
+    // and shift, from-to and minutes; what it gave goes on the last. Minutes typed (an old screen) are one entry as before
+    const typed = input.runningMinutes !== undefined && input.runningMinutes !== null && (input.runningMinutes as unknown) !== '';
+    const parts = typed ? [] : await this.opcs.runPartsOf(ctx, opcId);
+    if (!parts.length) {
+      await this.opcs.addEntry(ctx, opcId, { ...input, runningMinutes: typed ? input.runningMinutes : (await this.timerOf(ctx, opcId)).minutes, machineId, operatorId }, { settle: false, fromConsole: true });
+    } else {
+      // Each part's operator the one who ran it (a handover mid-run: owner 2026-12-03)
+      const timeOf = (p: (typeof parts)[number]) => ({ entryDate: p.date, shiftId: p.shiftId, runningMinutes: p.minutes, makeReadyMinutes: null, fromTime: p.from.toISOString(), toTime: p.to.toISOString(), machineId, operatorId: p.operatorId ?? operatorId });
+      for (const p of parts.slice(0, -1)) {
+        await this.opcs.addEntry(ctx, opcId, { ...timeOf(p), subOperation: input.subOperation, good: 0, waste: [], final: false, materials: [] }, { settle: false, fromConsole: true, timeOnly: true });
+      }
+      await this.opcs.addEntry(ctx, opcId, { ...input, ...timeOf(parts[parts.length - 1]) }, { settle: false, fromConsole: true });
+    }
     const [row] = await ctx.tx.select({ id: operationCardRows.id }).from(operationCardRows).where(eq(operationCardRows.cardId, opcId)).orderBy(desc(operationCardRows.rowNo)).limit(1);
     await ctx.tx.update(operationCardTimers).set({ rowId: row.id }).where(and(eq(operationCardTimers.opcId, opcId), isNull(operationCardTimers.rowId)));
     await this.opcs.settle(ctx, opcId);

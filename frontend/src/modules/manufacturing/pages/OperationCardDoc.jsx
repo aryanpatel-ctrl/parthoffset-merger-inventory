@@ -311,6 +311,8 @@ export default function OperationCardDoc() {
             {/* Nothing to take now (all the step before gave is taken): no Start; the message says what to do */}
             {liveCard && !downNow && !timer.running && !paused && t.available > 0 && <Button size="sm" colorScheme="blue" onClick={() => (startWhy ? notReady(startWhy) : setAsking("start"))} isDisabled={busy}>Start</Button>}
             {timer.running && <Button size="sm" variant="outline" onClick={() => setAsking("pause")} isDisabled={busy}>Pause</Button>}
+            {/* Owner 2026-12-03: the next shift's operator takes over; it keeps running */}
+            {timer.running && <Button size="sm" variant="outline" onClick={() => setAsking("handover")} isDisabled={busy} data-testid="opc-hand-over">Hand over</Button>}
             {paused && !downNow && <Button size="sm" colorScheme="blue" onClick={() => (jobRunning ? setAsking("start") : notReady())} isDisabled={busy}>Resume</Button>}
             {(timer.running || paused) && <Button size="sm" colorScheme="green" onClick={() => setCompleting(true)} isDisabled={busy}>Complete</Button>}
             {/* The machine down (owner 2026-12-03): ready again, Stop downtime; a long repair, the rest goes to a job worker */}
@@ -330,6 +332,24 @@ export default function OperationCardDoc() {
         <Figure label="Time" value={`${formatNumber(card.time?.minutes ?? 0)} min`} testId="opc-total-time"
           sub={[plannedMinutes ? `${formatNumber(plannedMinutes)} min planned` : null, card.time?.startedAt ? `from ${when(card.time.startedAt)}` : null].filter(Boolean).join(" · ") || "Not started"} />
       </Grid>
+      {/* What happened on its machine, in order (owner 2026-12-03): started, shift changes, handovers, stops, downtime, completed */}
+      {(card.machineEvents ?? []).length > 0 && (
+        <Box px={{ base: 3, md: 5 }} pb={4} data-testid="opc-machine-events">
+          <Text fontSize="sm" fontWeight="semibold" color="fg.heading" mb={2}>Machine events</Text>
+          <Box borderLeft="2px solid" borderColor="gray.200" ml={1.5} pl={4}>
+            {card.machineEvents.map((e, i) => {
+              const tone = { started: "blue", handover: "purple", shift: "gray", resumed: "blue", stopped: "orange", down: "red", up: "green", completed: "green" }[e.kind] ?? "gray";
+              return (
+                <Flex key={i} position="relative" align="baseline" gap={3} py={1} data-testid={`opc-event-${e.kind}`}>
+                  <Box position="absolute" left="-21px" top="9px" boxSize="8px" borderRadius="full" bg={`${tone}.400`} />
+                  <Text fontSize="xs" color="fg.subtle" minW="7.5rem" sx={{ fontVariantNumeric: "tabular-nums" }}>{when(e.at)}</Text>
+                  <Text fontSize="sm" color={tone === "red" ? "red.600" : "fg.default"}>{e.text}</Text>
+                </Flex>
+              );
+            })}
+          </Box>
+        </Box>
+      )}
       {stops.length > 0 && (
         <Box px={{ base: 3, md: 5 }} pb={5}>
           <Text fontSize="sm" fontWeight="semibold" color="fg.heading" mb={2}>Its downtime</Text>
@@ -493,6 +513,8 @@ export default function OperationCardDoc() {
       }} />}
       {asking === "pause" && <PauseDialog card={card} onClose={() => setAsking(null)} onPause={pauseIt} busy={busy}
         onBreakdown={() => { setAsking(null); setBreakdown(true); setCompleting(true); }} />}
+      {asking === "handover" && <StartDialog card={card} handOver operatorId={timer.operatorId ?? ""} onClose={() => setAsking(null)} busy={busy}
+        onStart={async (body) => { if (await act(() => apiClient.post(`/operation-cards/${id}/hand-over`, body), { title: "Handed over", message: `${card.number} keeps running: its time is the next operator's from now` }, "Not handed over")) setAsking(null); }} />}
       {asking === "start" && <StartDialog card={card} resume={paused} operatorId={timer.operatorId ?? ""} onClose={() => setAsking(null)} onStart={startIt} busy={busy} />}
       <ReasonDialog isOpen={reversing} title="Reverse the latest entry?" prompt="Its good and waste come off the step, and any floor stock it used goes back. Refused once the next step took what it gave."
         placeholder="Why (e.g. wrong count typed)" confirmLabel="Reverse" colorScheme="red" closeLabel="Not now" onConfirm={reverse} onClose={() => setReversing(false)} />

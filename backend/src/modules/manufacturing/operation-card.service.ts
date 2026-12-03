@@ -15,6 +15,7 @@ import { unitsOf } from '../masters/unit-views';
 import { OrgService } from '../../core/org/org.service';
 import { SettingsService } from '../../core/settings/settings.service';
 import { fromLocalDateTime, localToday } from '../../common/local-dates';
+import { runParts } from './domain/run-segments';
 import type { Ctx } from '../../db/db.service';
 import {
   companies, documents, floorPeople, items, jobCards, jobCardSubmissions, machines, operationCardRowMaterials, operationCardRows, operationCardRowWaste, operationCards, operationCardSubOperations, operationCardTimers, ordersReceived, qcCheckLists, reasons, shifts, users,
@@ -496,6 +497,8 @@ export class OperationCardService {
         && !(await ctx.tx.execute(sql`select 1 from operation_card_timers where opc_id = ${id} limit 1`)).rows.length,
       supplierId: op.supplierId ?? null,
       supplierName: op.supplierId ? (await ctx.tx.execute<{ name: string }>(sql`select name from suppliers where id = ${op.supplierId}`)).rows[0]?.name ?? null : null,
+      // What happened on its machine (owner 2026-12-03)
+      machineEvents: await this.machineEvents(ctx, id),
       // Its machine down now (owner 2026-12-03: a breakdown is its Downtime Entry): the entry running on it
       machineDown: op.machineId && !op.outside ? (await ctx.tx.execute<{ id: string; number: string; from_at: Date; reason: string; opc_id: string | null }>(sql`
         select e.id, d.number, e.from_at, r.label as reason, e.opc_id from downtime_entries e join documents d on d.id = e.id join reasons r on r.id = e.reason_id
@@ -521,7 +524,11 @@ export class OperationCardService {
         .from(floorPeople).where(and(eq(floorPeople.plantId, op.plantId), eq(floorPeople.status, 1))).orderBy(asc(floorPeople.name)),
       wasteReasons: await ctx.tx.select({ id: reasons.id, label: reasons.label }).from(reasons).where(and(eq(reasons.kind, 'waste'), eq(reasons.status, 1))).orderBy(asc(reasons.label)),
       floorStock: await this.floorLinesOf(ctx, op.cardId, op.plantId, op.kind === 'step' ? op.operation : null),
-      measured: await this.measuredOf(ctx, op.id, company.timeZone),
+      measured: await (async () => {
+        const m = await this.measuredOf(ctx, op.id, company.timeZone);
+        // Its time split by date and shift, as Complete will enter it (owner 2026-12-03)
+        return m ? { ...m, parts: await this.runPartsOf(ctx, op.id) } : null;
+      })(),
     };
   }
 
@@ -597,7 +604,76 @@ export class OperationCardService {
   }
 
   /** The step's entry for one shift (D5): checked against what the step may take, its waste against its allowance */
-  async addEntry(ctx: Ctx, id: string, input: EntryInput, opts: { settle?: boolean; fromConsole?: boolean; wholeOperation?: boolean } = {}) {
+  /**
+   * Its runs on the machine not entered yet, split by date and shift (owner 2026-12-03: worked out by itself, never
+   * typed): each part its date, shift, from-to and minutes. A run still going counts to now
+   */
+  async runPartsOf(ctx: Ctx, opcId: string) {
+    const op = await this.head(ctx, opcId);
+    const [company] = await ctx.tx.select({ timeZone: companies.timeZone }).from(companies).where(eq(companies.id, op.companyId));
+    const runs = await ctx.tx.select({ from: operationCardTimers.startedAt, to: operationCardTimers.endedAt, operatorId: operationCardTimers.operatorId }).from(operationCardTimers)
+      .where(and(eq(operationCardTimers.opcId, opcId), isNull(operationCardTimers.rowId))).orderBy(asc(operationCardTimers.startedAt));
+    const plantShifts = await ctx.tx.select({ id: shifts.id, name: shifts.name, startsAt: shifts.startsAt, endsAt: shifts.endsAt }).from(shifts)
+      .where(and(eq(shifts.plantId, op.plantId), eq(shifts.status, 1))).orderBy(asc(shifts.startsAt));
+    const names = new Map(plantShifts.map((x) => [x.id, x.name]));
+    const people = new Map((await ctx.tx.select({ id: floorPeople.id, name: floorPeople.name }).from(floorPeople).where(eq(floorPeople.plantId, op.plantId))).map((p) => [p.id, p.name]));
+    const now = new Date();
+    return runParts(runs.map((r) => ({ from: r.from, to: r.to ?? now, operatorId: r.operatorId })), plantShifts, company.timeZone)
+      .map((p) => ({ ...p, shiftName: p.shiftId ? names.get(p.shiftId) ?? null : null, operatorName: p.operatorId ? people.get(p.operatorId) ?? null : null }));
+  }
+
+  /**
+   * What happened on its machine, in order (owner 2026-12-03: the machine events beside its shift-wise time): started,
+   * the shift or the date changing while it ran, handed over to another operator, paused and resumed, its machine down
+   * and running again, completed. From its runs, its plant's shifts and its machine's downtime
+   */
+  async machineEvents(ctx: Ctx, opcId: string) {
+    const op = await this.head(ctx, opcId);
+    const [company] = await ctx.tx.select({ timeZone: companies.timeZone }).from(companies).where(eq(companies.id, op.companyId));
+    const runs = await ctx.tx.select({ from: operationCardTimers.startedAt, to: operationCardTimers.endedAt, operatorId: operationCardTimers.operatorId }).from(operationCardTimers)
+      .where(eq(operationCardTimers.opcId, opcId)).orderBy(asc(operationCardTimers.startedAt));
+    if (!runs.length) return [];
+    const plantShifts = await ctx.tx.select({ id: shifts.id, name: shifts.name, startsAt: shifts.startsAt, endsAt: shifts.endsAt }).from(shifts)
+      .where(and(eq(shifts.plantId, op.plantId), eq(shifts.status, 1)));
+    const shiftName = new Map(plantShifts.map((x) => [x.id, x.name]));
+    const people = new Map((await ctx.tx.select({ id: floorPeople.id, name: floorPeople.name }).from(floorPeople).where(eq(floorPeople.plantId, op.plantId))).map((p) => [p.id, p.name]));
+    const who = (id: string | null) => (id ? people.get(id) ?? 'an operator' : 'no operator chosen');
+    const now = new Date();
+    const events: { at: Date; kind: string; text: string }[] = [];
+    runs.forEach((r, i) => {
+      const prev = runs[i - 1];
+      const handover = prev && prev.to && Math.abs(prev.to.getTime() - r.from.getTime()) < 1000;
+      if (i === 0) events.push({ at: r.from, kind: 'started', text: `Production started by ${who(r.operatorId)}` });
+      else if (handover) events.push({ at: r.from, kind: 'handover', text: `Handed over from ${who(prev.operatorId)} to ${who(r.operatorId)}` });
+      else events.push({ at: r.from, kind: 'resumed', text: `Resumed by ${who(r.operatorId)}` });
+      // The shift or the date changing while it ran
+      const parts = runParts([{ from: r.from, to: r.to ?? now }], plantShifts, company.timeZone);
+      for (const p of parts.slice(1)) {
+        const before = parts[parts.indexOf(p) - 1];
+        events.push({ at: p.from, kind: 'shift', text: before.shiftId === p.shiftId ? `New date (${p.date}): it goes on` : `Shift change: ${p.shiftId ? `${shiftName.get(p.shiftId)} shift` : 'between shifts'}, it goes on` });
+      }
+      const next = runs[i + 1];
+      if (r.to && !(next && Math.abs(r.to.getTime() - next.from.getTime()) < 1000)) {
+        events.push({ at: r.to, kind: i === runs.length - 1 && op.status === 'completed' ? 'completed' : 'stopped', text: i === runs.length - 1 && op.status === 'completed' ? 'Production completed' : 'Stopped (paused, or its time entered)' });
+      }
+    });
+    // Its machine down while it ran
+    const first = runs[0].from;
+    const last = runs.at(-1)?.to ?? now;
+    if (op.machineId) {
+      const downs = (await ctx.tx.execute<{ from_at: Date; to_at: Date | null; reason: string; number: string }>(sql`
+        select e.from_at, e.to_at, r.label as reason, d.number from downtime_entries e join documents d on d.id = e.id join reasons r on r.id = e.reason_id
+        where e.machine_id = ${op.machineId} and d.status <> 'cancelled' and e.from_at < ${last.toISOString()}::timestamptz and coalesce(e.to_at, now()) > ${first.toISOString()}::timestamptz`)).rows;
+      // Read as SQL text: made dates again
+      for (const d of downs) {
+        events.push({ at: new Date(d.from_at), kind: 'down', text: `Machine down: ${d.reason} (${d.number})` });
+        if (d.to_at) events.push({ at: new Date(d.to_at), kind: 'up', text: `Machine running again (${d.number})` });
+      }
+    }
+    return events.sort((a, b) => new Date(a.at).getTime() - new Date(b.at).getTime());
+  }
+
+  async addEntry(ctx: Ctx, id: string, input: EntryInput, opts: { settle?: boolean; fromConsole?: boolean; wholeOperation?: boolean; timeOnly?: boolean } = {}) {
     const kinds = await this.opTypes.catalogue(ctx);
     const op = await this.head(ctx, id);
     const job = await this.cards.locked(ctx, op.cardId);
@@ -657,7 +733,8 @@ export class OperationCardService {
     }
     const waste = q3(wasteLines.reduce((t, w) => t + w.quantity, 0));
     const final = !!input.final;
-    if (good + waste <= 0 && !final) throw new DomainError('Enter what the step gave good, or its waste', 422);
+    // A part of a run on another date or shift (timeOnly: the console's Complete) carries only its time
+    if (good + waste <= 0 && !final && !opts.timeOnly) throw new DomainError('Enter what the step gave good, or its waste', 422);
 
     const steps = await this.stepsOf(ctx, op.submissionId);
     const isStep = op.kind === 'step';
@@ -745,7 +822,8 @@ export class OperationCardService {
     await this.useFloorStock(ctx, op, job.number as string, row.id, Number(next), form.floorStock, input.materials ?? []);
     // In its timeline (Frappe: a Job Card time log row in its Version): what the entry gave and wasted
     await this.audit.event(ctx, { docType: OPC_TYPE, docId: id, kind: 'entry', meta: { row: Number(next) },
-      text: `entered ${sub ? `${sub.label}: ${qtyText(good)} ${op.unitIn} completed` : `${qtyText(good)} ${op.unitIn} good`}${waste ? `, ${qtyText(waste)} ${op.unitIn} waste` : ''}${final ? ' as the final entry' : ''} (entry ${next})` });
+      text: opts.timeOnly && good + waste <= 0 ? `entered its time on ${entryDate}: ${running ?? 0} min (entry ${next})`
+        : `entered ${sub ? `${sub.label}: ${qtyText(good)} ${op.unitIn} completed` : `${qtyText(good)} ${op.unitIn} good`}${waste ? `, ${qtyText(waste)} ${op.unitIn} waste` : ''}${final ? ' as the final entry' : ''} (entry ${next})` });
 
     if (final) {
       if (op.status === 'open') await this.docs.transition(ctx, { id, action: 'start' });
@@ -1002,7 +1080,16 @@ export class OperationCardService {
     await ctx.tx.update(operationCardRows).set({ reversedAt: new Date(), reversedBy: ctx.userId, reverseReason: why }).where(eq(operationCardRows.id, last.id));
     await this.audit.event(ctx, { docType: OPC_TYPE, docId: id, kind: 'reverse', reason: why, meta: { row: last.rowNo },
       text: `reversed entry ${last.rowNo} (${qtyText(Number(last.good))} good, ${qtyText(Number(last.waste))} waste)` });
-    // The machine screen's runs it was made of (F13) count again for the next entry
+    // The machine screen's runs it was made of (F13) count again for the next entry; the time-only parts the same
+    // Complete entered with it (its runs on other dates and shifts: owner 2026-12-03) go back with it
+    const parts = last.fromTime ? (await ctx.tx.execute<{ id: string; row_no: number }>(sql`
+      update operation_card_rows set reversed_at = now(), reversed_by = ${ctx.userId}, reverse_reason = ${why}
+      where card_id = ${id} and reversed_at is null and id <> ${last.id} and created_at = (select r.created_at from operation_card_rows r where r.id = ${last.id}) and good = 0 and waste = 0 and not final
+      returning id, row_no`)).rows : [];
+    if (parts.length) {
+      await this.audit.event(ctx, { docType: OPC_TYPE, docId: id, kind: 'reverse', reason: why, meta: { rows: parts.map((p) => p.row_no) },
+        text: `reversed its time on other dates and shifts with it (entries ${parts.map((p) => p.row_no).sort((a, b) => a - b).join(', ')})` });
+    }
     await ctx.tx.execute(sql`update operation_card_timers set row_id = null where row_id = ${last.id}`);
     if (last.final && op.status === 'completed') await this.docs.transition(ctx, { id, action: 'reopen', reason: why });
     await this.settle(ctx, id);

@@ -231,6 +231,19 @@ export class CompatOperationCardsController {
     return oldOk(`${done.number} runs in house`, mongoIds(done));
   }
 
+  /** Handed over to the next operator, still running (owner 2026-12-03): { operatorId } */
+  @Post(':id/hand-over')
+  @HttpCode(200)
+  @RequirePermission(ENTER)
+  async handOver(@Auth() who: Principal, @Param('id') id: string, @Body() body: Body) {
+    const done = await runAs(this.db, who, async (ctx) => {
+      const uuid = await ownedDoc(this.docs, ctx, who, id, OPC, ENTER, NOT_FOUND);
+      const operatorId = textOf(body?.operatorId) ? await platformId(ctx.tx, floorPeople, body?.operatorId, 'Operator not found') : '';
+      return this.screen.handOver(ctx, uuid, operatorId);
+    });
+    return oldOk('Handed over', mongoIds(done));
+  }
+
   /** Started (or resumed) on its machine, the machine screen's Start (F13): { operatorId? } */
   @Post(':id/start')
   @HttpCode(200)

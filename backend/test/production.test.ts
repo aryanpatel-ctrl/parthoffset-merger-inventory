@@ -62,6 +62,7 @@ import { JobWorkService } from '../src/modules/manufacturing/job-work.service';
 import { SubcontractingService } from '../src/modules/manufacturing/subcontracting.service';
 import { ScrapService } from '../src/modules/manufacturing/scrap.service';
 import { ReasonsService } from '../src/modules/masters/reasons.service';
+import { ShiftsService } from '../src/modules/masters/shifts.service';
 import { ProcessStepsService } from '../src/modules/process-steps/process-steps.service';
 import { ArtworkService } from '../src/modules/artwork/artwork.service';
 import { RoutingsService } from '../src/modules/masters/routings.service';
@@ -4409,6 +4410,57 @@ describe('Submit to Production (manufacturing F2: ERPNext\'s Work Order submit, 
     // Its entry reversed: its runs count again
     await inT((ctx) => opcs().reverseLast(ctx, printingOp.id, 'wrong count on the press'));
     expect((await inT((ctx) => screen().timerOf(ctx, printingOp.id))).minutes).toBe(45);
+  });
+
+  test('Complete splits its time by date and shift by itself (owner 2026-12-03): a run from 15:05 to 14:30 the next day is 4 h 55 on its Day, 4 h and 8 h of its Night either side of midnight, 6 h 30 on the next Day; a handover gives each part its operator; Reverse takes them all back', async () => {
+    const actor = await who('admin');
+    await inT((ctx) => app.get(ShiftsService).create(ctx, actor, { plantId: t.ahd, name: 'Day', startsAt: '08:00', endsAt: '20:00' } as never));
+    await inT((ctx) => app.get(ShiftsService).create(ctx, actor, { plantId: t.ahd, name: 'Night', startsAt: '20:00', endsAt: '08:00' } as never));
+    try {
+      const j = await runningJob(100);
+      const [sheeting, printingOp] = j.ops;
+      await enter(sheeting.id, { good: 100 });
+      await owner.query(`update job_card_submissions set submitted_at = now() - interval '5 days' where card_id = $1`, [j.card.id]);
+      await inT((ctx) => screen().start(ctx, printingOp.id));
+      await inT((ctx) => screen().pause(ctx, printingOp.id));
+      // Left running: from 15:05 two days ago to 14:30 yesterday (the plant's time)
+      const d2 = new Date(Date.parse(`${localToday('Asia/Kolkata')}T00:00:00Z`) - 2 * 864e5).toISOString().slice(0, 10);
+      const d1 = new Date(Date.parse(`${localToday('Asia/Kolkata')}T00:00:00Z`) - 864e5).toISOString().slice(0, 10);
+      await owner.query(`update operation_card_timers set started_at = $2::timestamptz, ended_at = $3::timestamptz where opc_id = $1 and row_id is null`, [printingOp.id, `${d2}T15:05:00+05:30`, `${d1}T14:30:00+05:30`]);
+      // What the Complete form shows, and what Complete enters: nothing typed, each part of its date and shift
+      const form = await inT((ctx) => opcs().entryForm(ctx, printingOp.id));
+      expect(form.measured?.parts.map((p) => [p.date, p.shiftName, p.minutes])).toEqual([[d2, 'Day', 295], [d2, 'Night', 240], [d1, 'Night', 480], [d1, 'Day', 390]]);
+      const done = await inT((ctx) => screen().complete(ctx, printingOp.id, { good: 150, waste: [], final: false } as never));
+      expect(done.rows.map((r) => [r.entryDate, r.shiftName, r.runningMinutes, r.good])).toEqual([[d2, 'Day', 295, 0], [d2, 'Night', 240, 0], [d1, 'Night', 480, 0], [d1, 'Day', 390, 150]]);
+      // Its machine events: started, the shift and the date changing while it ran, stopped
+      expect(done.machineEvents.map((e: { kind: string }) => e.kind)).toEqual(['started', 'shift', 'shift', 'shift', 'stopped']);
+      expect([done.totals.good, done.time?.minutes]).toEqual([150, 1405]);
+      // Reversed: all three go back, and its runs count again
+      const back = await inT((ctx) => opcs().reverseLast(ctx, printingOp.id, 'wrong count on the press'));
+      expect(back.rows.every((r) => r.reversed)).toBe(true);
+      expect((await inT((ctx) => screen().timerOf(ctx, printingOp.id))).minutes).toBe(1405);
+      // A handover while it runs (the next shift's operator): it keeps running, the parts each their operator's
+      const a = await inT((ctx) => app.get(FloorPeopleService).create(ctx, actor, { name: `Night Operator ${Date.now() % 10000}` } as never));
+      const b = await inT((ctx) => app.get(FloorPeopleService).create(ctx, actor, { name: `Morning Operator ${Date.now() % 10000}` } as never));
+      {
+        await inT((ctx) => opcs().reverseLast(ctx, printingOp.id, 'not needed')).catch(() => null);
+        await owner.query(`delete from operation_card_timers where opc_id = $1 and row_id is null`, [printingOp.id]);
+        await inT((ctx) => screen().start(ctx, printingOp.id, { operatorId: a.id }));
+        await owner.query(`update operation_card_timers set started_at = now() - interval '90 minutes' where opc_id = $1 and ended_at is null`, [printingOp.id]);
+        expect(await refusal(inT((ctx) => screen().handOver(ctx, printingOp.id, a.id)))).toBe('That operator runs it already');
+        await inT((ctx) => screen().handOver(ctx, printingOp.id, b.id));
+        const timer = await inT((ctx) => screen().timerOf(ctx, printingOp.id));
+        expect([timer.running, timer.runs]).toEqual([true, 2]);
+        const after = await inT((ctx) => opcs().get(ctx, printingOp.id));
+        expect(after.machineEvents.map((e: { kind: string }) => e.kind)).toContain('handover');
+        const parts = await inT((ctx) => opcs().runPartsOf(ctx, printingOp.id));
+        expect(parts.map((p) => p.operatorName)).toEqual(expect.arrayContaining([a.name, b.name]));
+      }
+    } finally {
+      await owner.query(`update floor_people set status = 0 where plant_id = $1 and (name like 'Night Operator%' or name like 'Morning Operator%')`, [t.ahd]);
+      // Off again (entries keep them), so the other tests see the plant with no shifts
+      await owner.query(`update shifts set status = 0, name = name || ' (test ' || left(id::text, 8) || ')' where plant_id = $1 and name in ('Day', 'Night')`, [t.ahd]);
+    }
   });
 
   test('The Operation Card\'s status (ERPNext: Job Card Open, Work In Progress, On Hold): Start makes it work in progress, Pause on hold, Resume back; an operator runs one card at a time; a breakdown waits for its Complete', async () => {

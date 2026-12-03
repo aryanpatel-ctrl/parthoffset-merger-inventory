@@ -95,32 +95,12 @@ export default function EntryDialog({ isOpen, onClose, card, onSave, busy, initi
   };
   // Complete from the machine console: what the timer measured (its machine, operator, shift and minutes) is used as it
   // is, neither asked nor shown (owner 2026-12-02: the form shows only what the worker enters)
-  // A timer left running (owner 2026-12-03: started one day, never paused): it measured more than a shift has, so its
-  // minutes are not taken as they are; the time boxes open with what it ran said, and the real running minutes asked
-  const longestShift = Math.max(0, ...(form?.shifts ?? []).map((s) => Number(s.minutes) || 0)) || 24 * 60;
-  const ranTooLong = fromTimer && !!form?.measured && Number(form.measured.minutes) > longestShift;
-  const measuredShown = fromTimer && !!form?.measured && !ranTooLong;
-  const hm = (m) => `${Math.floor(m / 60)} h ${m % 60} min`;
-  // Its real time, one click (owner 2026-12-03): until the shift it started in ended (one run), or its planned minutes
-  const pad = (x) => String(x).padStart(2, "0");
-  const localAt = (d) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
-  const untilShiftEnd = (() => {
-    if (!ranTooLong || Number(form.measured.runs) !== 1 || !form.measured.firstStartedAt) return null;
-    const shift = (form.shifts ?? []).find((x) => String(x._id ?? x.id) === String(form.measured.shiftId ?? "")) ?? null;
-    if (!shift?.startsAt || !shift?.endsAt) return null;
-    const start = new Date(form.measured.firstStartedAt);
-    const [eh, em] = String(shift.endsAt).split(":").map(Number);
-    const end = new Date(start);
-    end.setHours(eh, em, 0, 0);
-    if (end <= start) end.setDate(end.getDate() + 1);
-    const minutes = Math.round((end - start) / 60000);
-    return minutes > 0 ? { shift, start, end, minutes } : null;
-  })();
-  const plannedRun = Math.round(Number(card.runMinutes ?? 0));
-  const useShiftEnd = () => setEntry((e) => ({ ...e, runningMinutes: String(untilShiftEnd.minutes), fromTime: localAt(untilShiftEnd.start), toTime: localAt(untilShiftEnd.end),
-    entryDate: localAt(untilShiftEnd.start).slice(0, 10), shiftId: String(untilShiftEnd.shift._id ?? untilShiftEnd.shift.id) }));
-  const usePlanned = () => setEntry((e) => ({ ...e, runningMinutes: String(plannedRun), fromTime: "", toTime: "" }));
-  const timeOf = (d) => d.toLocaleString("en-IN", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
+  // Complete from the console (owner 2026-12-03): its time is worked out by itself, split by date and shift, never typed:
+  // no date, shift, workstation, operator, minutes or times asked; its parts shown as they will be entered
+  const measuredShown = fromTimer && !!form?.measured;
+  const parts = form?.measured?.parts ?? [];
+  const hm = (m) => (m >= 60 ? `${Math.floor(m / 60)} h${m % 60 ? ` ${m % 60} min` : ""}` : `${m} min`);
+  const timeOf = (d) => new Date(d).toLocaleString("en-IN", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit", hour12: false });
   // A floor line the floor can't cover now (what it still needs beyond what is on the floor and on its way), with the store having some
   const floorLacks = (form?.floorStock ?? []).filter((l) => n(l.onFloor) + n(l.coming) < n(l.mayTake ?? l.stillToUse) && n(l.inStore) > 0);
   const askStore = async () => {
@@ -149,7 +129,6 @@ export default function EntryDialog({ isOpen, onClose, card, onSave, busy, initi
     subs.length && !entry.subOperation ? "Choose the Sub Operation this entry is for" : "",
     subs.length && full && earlierSub ? `Fully complete is the last Sub Operation's (${lastSub.label})` : "",
     !whole(entry.good) ? `${subLabel} is a whole number of ${unit}` : "",
-    ranTooLong && (entry.runningMinutes === "" || entry.runningMinutes === undefined) ? `Enter the real running minutes: the timer ran ${hm(Number(form.measured.minutes))} (it was left running)` : "",
     ...["makeReadyMinutes", "runningMinutes"].map((k) => (entry[k] !== "" && !(Number(entry[k]) >= 0) ? `${k === "makeReadyMinutes" ? "Make-ready" : "Running"} minutes are 0 or more` : "")),
   ].filter(Boolean);
   const words = !entry || taking > t.available ? null : full && !goodTyped ? "Enter the good: the waste is worked out from it" : full
@@ -166,7 +145,7 @@ export default function EntryDialog({ isOpen, onClose, card, onSave, busy, initi
   return (
     <ErpDialog isOpen={isOpen} onClose={onClose} size="3xl" scroll testId="entry-dialog" title={title ?? `New entry: ${card.number} · ${card.label}`}
       saveLabel="Save entry" busy={busy} saveDisabled={!entry} dirty={!!entry && JSON.stringify(entry) !== opened} problems={problems} onSave={save}
-      headerRight={form && !form.failed && entry && (
+      headerRight={form && !form.failed && entry && !fromTimer && (
         <HStack spacing={2}>
           <Text fontSize="xs" color="fg.subtle">Date</Text>
           <Input type="date" {...field} w="9.5rem" value={entry.entryDate} max={form.today} onChange={(e) => set("entryDate", e.target.value)} aria-label="Date" data-testid="entry-date" />
@@ -192,24 +171,14 @@ export default function EntryDialog({ isOpen, onClose, card, onSave, busy, initi
                   {figure("This entry", full && !goodTyped ? "-" : formatNumber(taking > t.available ? taking : used), taking > t.available ? "more than it may take" : full && !goodTyped ? "enter the good" : `${formatNumber(good)} good, ${formatNumber(waste + fraction)} waste`, "entry-input-this", taking > t.available ? "indicator.red.fg" : undefined)}
                 </Grid>
               </Box>
-              {ranTooLong && (
-                <Box p={3} borderRadius="md" border="1px solid" borderColor="red.200" bg="red.50" data-testid="entry-ran-too-long">
-                  <Text fontSize="sm" fontWeight="600" color="red.700">
-                    {`The timer ran ${hm(Number(form.measured.minutes))}${form.measured.firstStartedAt ? ` since ${new Date(form.measured.firstStartedAt).toLocaleString("en-IN", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" })}` : ""}: it was left running`}
-                  </Text>
-                  <Text fontSize="xs" color="red.700" mt={0.5}>{`More than a shift has (${hm(longestShift)}). Choose its real time, or type the running minutes below.`}</Text>
-                  <HStack mt={2} spacing={2} wrap="wrap">
-                    {untilShiftEnd && (
-                      <Button size="xs" colorScheme="red" variant={entry.runningMinutes === String(untilShiftEnd.minutes) ? "solid" : "outline"} onClick={useShiftEnd} data-testid="ran-until-shift-end">
-                        {`Until its ${untilShiftEnd.shift.name} shift ended: ${timeOf(untilShiftEnd.start)} → ${timeOf(untilShiftEnd.end)} (${hm(untilShiftEnd.minutes)})`}
-                      </Button>
-                    )}
-                    {plannedRun > 0 && (
-                      <Button size="xs" colorScheme="red" variant={entry.runningMinutes === String(plannedRun) && !entry.fromTime ? "solid" : "outline"} onClick={usePlanned} data-testid="ran-planned">
-                        {`Its planned minutes (${plannedRun} min)`}
-                      </Button>
-                    )}
-                  </HStack>
+              {measuredShown && (
+                <Box border="1px solid" borderColor="border.default" borderRadius="md" px={3} py={2} data-testid="entry-time-parts">
+                  <Text fontSize="xs" color="fg.subtle" mb={1}>{`Its time, from the machine console: ${hm(parts.reduce((t, p) => t + Number(p.minutes || 0), 0) || Number(form.measured.minutes || 0))}${form.measured.operatorName ? ` · ${form.measured.operatorName}` : ""}${form.measured.machineName ? ` · ${form.measured.machineName}` : ""}`}</Text>
+                  {parts.map((p, i) => (
+                    <Text key={i} fontSize="sm" color="fg.default" data-testid={`entry-time-part-${i}`}>
+                      {`${new Date(`${p.date}T00:00:00`).toLocaleDateString("en-IN", { day: "numeric", month: "short" })}${p.shiftName ? ` · ${p.shiftName}` : ""}: ${timeOf(p.from)} → ${timeOf(p.to)} (${hm(Number(p.minutes))})${p.operatorName ? ` · ${p.operatorName}` : ""}`}
+                    </Text>
+                  ))}
                 </Box>
               )}
               {!measuredShown && (
@@ -222,7 +191,7 @@ export default function EntryDialog({ isOpen, onClose, card, onSave, busy, initi
                 <FormControl><FormLabel {...label}>Operator</FormLabel>
                   <Select {...field} value={entry.operatorId} onChange={(e) => set("operatorId", e.target.value)} placeholder={form.people.length ? "Choose" : "No floor people set up"}>{form.people.map((p) => <option key={p._id} value={p._id}>{p.name}</option>)}</Select></FormControl>
                 <FormControl><FormLabel {...label}>Make-ready minutes</FormLabel><Input type="number" min={0} {...field} value={entry.makeReadyMinutes} onChange={(e) => set("makeReadyMinutes", e.target.value)} /></FormControl>
-                <FormControl isInvalid={tried && ranTooLong && entry.runningMinutes === ""}><FormLabel {...label}>Running minutes</FormLabel><Input type="number" min={0} {...field} value={entry.runningMinutes} onChange={(e) => set("runningMinutes", e.target.value)} /></FormControl>
+                <FormControl><FormLabel {...label}>Running minutes</FormLabel><Input type="number" min={0} {...field} value={entry.runningMinutes} onChange={(e) => set("runningMinutes", e.target.value)} /></FormControl>
                 {/* ERPNext's Time Log: when it ran (optional); the running minutes come from it when left blank */}
                 <FormControl><FormLabel {...label}>From Time</FormLabel><Input type="datetime-local" {...field} value={entry.fromTime ?? ""} onChange={(e) => set("fromTime", e.target.value)} aria-label="From Time" /></FormControl>
                 <FormControl><FormLabel {...label}>To Time</FormLabel><Input type="datetime-local" {...field} value={entry.toTime ?? ""} onChange={(e) => set("toTime", e.target.value)} aria-label="To Time" /></FormControl>
