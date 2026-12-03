@@ -380,11 +380,11 @@ export const runOperationCards = async (page, api, job) => {
     if (card.status === "completed") { done += 1; continue; }
     const last = done >= upto;
     if (last && !job.next) break;
-    await page.goto("/admin/manufacturing/operation-cards");
-    const row = await listRow(page, c.number);
-    await rowAction(page, row, "Edit");
-    await expect(page).toHaveURL(new RegExp(`/manufacturing/operation-cards/edit/${id}`));
-    // Owner 2026-12-03: a Ready card asks once where it runs: in house, or the demo's Outward step
+    // Owner 2026-12-03: opened from the Shop Floor job page, a Ready card asks once where it runs (in house, or the demo's
+    // Outward step); the Operation Card page itself never asks
+    await page.goto(`/admin/manufacturing/shop-floor/${job.cardId}`);
+    await page.getByTestId("floor-view-list").click();
+    await page.getByTestId("job-operations").getByTestId(`lane-${c.number}`).getByTestId("lane-open").click();
     const runAt = page.getByTestId("run-at-dialog");
     if (await runAt.waitFor({ state: "visible", timeout: 5_000 }).then(() => true).catch(() => false)) {
       if (last && job.next === "outward") {
@@ -405,6 +405,7 @@ export const runOperationCards = async (page, api, job) => {
       await runAt.getByRole("button", { name: "Continue" }).click();
       await expect(runAt).toHaveCount(0, { timeout: 30_000 });
     }
+    await expect(page).toHaveURL(new RegExp(`/manufacturing/operation-cards/edit/${id}`), { timeout: 30_000 });
     await page.getByRole("button", { name: "New entry", exact: true }).click();
     const dialog = page.getByTestId("entry-dialog");
     await expect(dialog.getByTestId("entry-available")).toBeVisible();

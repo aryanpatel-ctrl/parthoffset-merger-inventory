@@ -13,7 +13,7 @@ import { useDocAction, useFlowDoc } from "../../../shared/doc/useFlowDoc";
 import { formatDate, formatNumber } from "../../../shared/doc/format.js";
 import { ErpCard, ErpFields, ErpGrid, ErpHeadline, ErpPageHead, ErpSection, ErpSidebar, IndicatorPill } from "../../../shared/erp";
 import EntryDialog from "../components/EntryDialog";
-import { EndDowntimeDialog, OutwardDialog, RunAtDialog } from "../components/OutwardParts";
+import { EndDowntimeDialog, OutwardDialog } from "../components/OutwardParts";
 import FieldsDialog from "../components/FieldsDialog";
 import StartDialog from "../components/StartDialog";
 import PauseDialog from "../components/PauseDialog";
@@ -90,8 +90,6 @@ export default function OperationCardDoc() {
   const [completing, setCompleting] = useState(false);
   // Finish step (owner 2026-12-03): the step before is complete and all it gave is taken, but no entry was Fully complete
   const [finishing, setFinishing] = useState(false);
-  // In house / Outward, asked once when it is opened Ready (owner 2026-12-03); closed without a choice: not again this visit
-  const [runAtClosed, setRunAtClosed] = useState(false);
   // Machine broken down (owner 2026-12-03): Complete first, then on to its Downtime Entry
   const [breakdown, setBreakdown] = useState(false);
   const seconds = useTimer(card?.time?.timer);
@@ -482,10 +480,6 @@ export default function OperationCardDoc() {
         const made = await act(() => apiClient.post(`/subcontracting-order/outward/${id}`, body), { title: "Subcontracting Order", message: "A draft order is made: check it and Submit" }, "Not made");
         if (made?.data) { setAsking(null); navigate(`/admin/manufacturing/subcontracting-order/edit/${idOf(made.data)}`); }
       }} />}
-      {card.askRunAt && mayEnter && !runAtClosed && !asking && (
-        <RunAtDialog card={card} busy={busy} onClose={() => setRunAtClosed(true)} onOutward={() => setAsking("outward")}
-          onInHouse={async () => { if (await act(() => apiClient.post(`/operation-cards/${id}/in-house`, {}), { title: "In house", message: `${card.number} runs in the plant` }, "Not saved")) setRunAtClosed(true); }} />
-      )}
       {asking === "end-down" && downNow && <EndDowntimeDialog down={downNow} machineName={card.machineName} busy={busy} onClose={() => setAsking(null)}
         onEnd={async (to) => { if (await act(() => apiClient.post(`/downtime-entries/${idOf(downNow)}/end`, { to }), { title: "Downtime stopped", message: `${card.machineName ?? "The machine"} runs again: Start the rest` }, "Not ended")) setAsking(null); }} />}
       <ChallanDialog isOpen={asking === "challan"} onClose={() => setAsking(null)} opcId={id} busy={busy} onSave={async (body) => {
