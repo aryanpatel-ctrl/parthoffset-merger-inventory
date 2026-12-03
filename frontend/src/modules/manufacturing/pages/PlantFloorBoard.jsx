@@ -94,6 +94,12 @@ function Card({ card, onOpen, drag }) {
         <Text as="span" fontSize="11px" color="gray.600" bg="gray.100" px={2} py="2px" borderRadius="full" noOfLines={1} title={card.forSheet ? "On the whole sheet" : "On this product's pieces"}>
           {card.seq ? `${card.seq} · ${card.operation}` : card.operation}
         </Text>
+        {/* Owner 2026-12-03: running longer than a shift: most likely left running (pause or complete it with its real time) */}
+        {card.leftRunning && (
+          <Tooltip label="Its timer is running longer than a shift: it was most likely left running. Pause or Complete it with its real time." hasArrow>
+            <Text as="span" fontSize="11px" fontWeight="700" color="white" bg="red.500" px={2} py="2px" borderRadius="full" data-testid="floor-left-running">Left running?</Text>
+          </Tooltip>
+        )}
       </Flex>
 
       {planned > 0 && (
@@ -253,7 +259,9 @@ function MachineColumn({ m, onOpenCard, drag }) {
             <Dot color="orange.500" live />
             <Text fontSize="12px" fontWeight="600" color="orange.800" noOfLines={1}>{`Running · ${m.running.operation}`}</Text>
           </Flex>
-          <Text mt="1px" pl="16px" fontSize="11px" color="gray.600" noOfLines={1}>{`${m.running.jobNumber} · ${span(m.running.minutes)}${m.running.operator ? ` · ${m.running.operator}` : ""}`}</Text>
+          <Text mt="1px" pl="16px" fontSize="11px" color={m.running.leftRunning ? "red.600" : "gray.600"} fontWeight={m.running.leftRunning ? "600" : "normal"} noOfLines={1}>
+            {`${m.running.jobNumber} · ${span(m.running.minutes)}${m.running.leftRunning ? " · left running?" : ""}${m.running.operator ? ` · ${m.running.operator}` : ""}`}
+          </Text>
         </Box>
       )}
       <Flex direction="column" gap={2} px={0.5} pb={0.5} overflowY="auto" flex="1" sx={{ scrollbarWidth: "thin" }}>

@@ -16,7 +16,7 @@ import { companyTimeZone } from "../../../utils/companyTime";
 import OverviewDashboard from "../components/OverviewDashboard";
 
 const TONE_ORDER = { red: 0, orange: 1, blue: 2, green: 3 };
-const GROUP_ORDER = ["Sales", "Planning", "Store", "Purchase", "Quality", "Dispatch"];
+const GROUP_ORDER = ["Sales", "Planning", "Production", "Store", "Purchase", "Quality", "Dispatch"];
 const number = (n) => new Intl.NumberFormat("en-IN").format(n);
 
 const greeting = () => {

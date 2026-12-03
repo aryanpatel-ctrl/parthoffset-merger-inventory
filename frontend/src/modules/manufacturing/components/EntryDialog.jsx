@@ -101,6 +101,26 @@ export default function EntryDialog({ isOpen, onClose, card, onSave, busy, initi
   const ranTooLong = fromTimer && !!form?.measured && Number(form.measured.minutes) > longestShift;
   const measuredShown = fromTimer && !!form?.measured && !ranTooLong;
   const hm = (m) => `${Math.floor(m / 60)} h ${m % 60} min`;
+  // Its real time, one click (owner 2026-12-03): until the shift it started in ended (one run), or its planned minutes
+  const pad = (x) => String(x).padStart(2, "0");
+  const localAt = (d) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
+  const untilShiftEnd = (() => {
+    if (!ranTooLong || Number(form.measured.runs) !== 1 || !form.measured.firstStartedAt) return null;
+    const shift = (form.shifts ?? []).find((x) => String(x._id ?? x.id) === String(form.measured.shiftId ?? "")) ?? null;
+    if (!shift?.startsAt || !shift?.endsAt) return null;
+    const start = new Date(form.measured.firstStartedAt);
+    const [eh, em] = String(shift.endsAt).split(":").map(Number);
+    const end = new Date(start);
+    end.setHours(eh, em, 0, 0);
+    if (end <= start) end.setDate(end.getDate() + 1);
+    const minutes = Math.round((end - start) / 60000);
+    return minutes > 0 ? { shift, start, end, minutes } : null;
+  })();
+  const plannedRun = Math.round(Number(card.runMinutes ?? 0));
+  const useShiftEnd = () => setEntry((e) => ({ ...e, runningMinutes: String(untilShiftEnd.minutes), fromTime: localAt(untilShiftEnd.start), toTime: localAt(untilShiftEnd.end),
+    entryDate: localAt(untilShiftEnd.start).slice(0, 10), shiftId: String(untilShiftEnd.shift._id ?? untilShiftEnd.shift.id) }));
+  const usePlanned = () => setEntry((e) => ({ ...e, runningMinutes: String(plannedRun), fromTime: "", toTime: "" }));
+  const timeOf = (d) => d.toLocaleString("en-IN", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
   // A floor line the floor can't cover now (what it still needs beyond what is on the floor and on its way), with the store having some
   const floorLacks = (form?.floorStock ?? []).filter((l) => n(l.onFloor) + n(l.coming) < n(l.mayTake ?? l.stillToUse) && n(l.inStore) > 0);
   const askStore = async () => {
@@ -177,7 +197,19 @@ export default function EntryDialog({ isOpen, onClose, card, onSave, busy, initi
                   <Text fontSize="sm" fontWeight="600" color="red.700">
                     {`The timer ran ${hm(Number(form.measured.minutes))}${form.measured.firstStartedAt ? ` since ${new Date(form.measured.firstStartedAt).toLocaleString("en-IN", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" })}` : ""}: it was left running`}
                   </Text>
-                  <Text fontSize="xs" color="red.700" mt={0.5}>{`More than a shift has (${hm(longestShift)}). Enter the real running minutes below, and its shift.`}</Text>
+                  <Text fontSize="xs" color="red.700" mt={0.5}>{`More than a shift has (${hm(longestShift)}). Choose its real time, or type the running minutes below.`}</Text>
+                  <HStack mt={2} spacing={2} wrap="wrap">
+                    {untilShiftEnd && (
+                      <Button size="xs" colorScheme="red" variant={entry.runningMinutes === String(untilShiftEnd.minutes) ? "solid" : "outline"} onClick={useShiftEnd} data-testid="ran-until-shift-end">
+                        {`Until its ${untilShiftEnd.shift.name} shift ended: ${timeOf(untilShiftEnd.start)} → ${timeOf(untilShiftEnd.end)} (${hm(untilShiftEnd.minutes)})`}
+                      </Button>
+                    )}
+                    {plannedRun > 0 && (
+                      <Button size="xs" colorScheme="red" variant={entry.runningMinutes === String(plannedRun) && !entry.fromTime ? "solid" : "outline"} onClick={usePlanned} data-testid="ran-planned">
+                        {`Its planned minutes (${plannedRun} min)`}
+                      </Button>
+                    )}
+                  </HStack>
                 </Box>
               )}
               {!measuredShown && (
