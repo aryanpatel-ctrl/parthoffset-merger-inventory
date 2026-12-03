@@ -5,7 +5,9 @@ import { Box, Button, ButtonGroup, Flex, Text } from "@chakra-ui/react";
 import { usePermission } from "../../../hooks/usePermission";
 import DocLoading from "../../../shared/doc/DocLoading";
 import DocNotFound from "../../../shared/doc/DocNotFound";
-import { useFlowDoc } from "../../../shared/doc/useFlowDoc";
+import { useDocAction, useFlowDoc } from "../../../shared/doc/useFlowDoc";
+import apiClient from "../../../api/client";
+import { OutwardDialog, RunAtDialog } from "../components/OutwardParts";
 import { formatNumber } from "../../../shared/doc/format.js";
 import { ErpCard, ErpFields, ErpGrid, ErpHeadline, ErpPageHead, ErpSection, ErpSidebar, IndicatorPill } from "../../../shared/erp";
 import { Progress } from "./ShopFloor";
@@ -39,6 +41,10 @@ export default function ShopFloorJob() {
   const { hasPermission } = usePermission();
   const { doc: job, error: failed, reload } = useFlowDoc(`/production-jobs/${id}`);
   const [view, setView] = useState(savedView);
+  // In house / Outward (owner 2026-12-03): asked here, when a Ready card is opened from the job's operations, never on
+  // the Operation Card page; In house opens it, Outward makes its draft Subcontracting Order
+  const [asking, setAsking] = useState(null);
+  const { busy, act } = useDocAction();
   const choose = (v) => { setView(v); keepView(v); };
 
   if (failed) return <DocNotFound name="Job" backTo="/admin/manufacturing/shop-floor" backLabel="Back to Shop Floor" error={failed} onRetry={reload} />;
@@ -53,7 +59,14 @@ export default function ShopFloorJob() {
     : job.status === "not_started" ? { color: "orange", text: "Its material is not issued yet (Issue Material): no operation starts before." }
       : job.status === "open" ? { color: "gray", text: "Not sent to production yet (Work Orders)." }
         : sum.nowAt ? { color: HEADLINE[sum.nowState] ?? "blue", text: `Now at ${sum.nowAt}.` } : null;
-  const open = (o) => navigate(`/admin/manufacturing/operation-cards/${mayRun ? "edit/" : ""}${idOf(o)}`);
+  const goTo = (o) => navigate(`/admin/manufacturing/operation-cards/${mayRun ? "edit/" : ""}${idOf(o)}`);
+  const open = async (o) => {
+    if (!mayRun) { goTo(o); return; }
+    let card = null;
+    try { card = (await apiClient.get(`/operation-cards/${idOf(o)}`))?.data ?? null; } catch { card = null; }
+    if (card?.askRunAt) setAsking({ card, step: "choose" });
+    else goTo(o);
+  };
   // A card on the board opens its operation card: to work on it when it may be worked on, else to see it
   const openCard = (o) => (mayRun && (UNLOCKED.includes(o.state) || o.status === "work_in_progress") ? open(o) : navigate(`/admin/manufacturing/operation-cards/${idOf(o)}`));
 
@@ -130,6 +143,18 @@ export default function ShopFloorJob() {
           { label: "Receipts", items: (conn.receipts ?? []).map((r) => ({ key: idOf(r), label: r.number, sub: words(r.status), to: `/admin/manufacturing/receipts/${idOf(r)}` })) },
         ]} />
       </Flex>
+      {asking?.step === "choose" && (
+        <RunAtDialog card={asking.card} busy={busy} onClose={() => setAsking(null)} onOutward={() => setAsking({ ...asking, step: "outward" })}
+          onInHouse={async () => {
+            if (await act(() => apiClient.post(`/operation-cards/${idOf(asking.card)}/in-house`, {}), { title: "In house", message: `${asking.card.number} runs in the plant` }, "Not saved")) { setAsking(null); goTo(asking.card); }
+          }} />
+      )}
+      {asking?.step === "outward" && (
+        <OutwardDialog card={asking.card} busy={busy} onClose={() => setAsking(null)} onSubmit={async (body) => {
+          const made = await act(() => apiClient.post(`/subcontracting-order/outward/${idOf(asking.card)}`, body), { title: "Subcontracting Order", message: "A draft order is made: check it and Submit" }, "Not made");
+          if (made?.data) { setAsking(null); navigate(`/admin/manufacturing/subcontracting-order/edit/${idOf(made.data)}`); }
+        }} />
+      )}
     </Box>
   );
 }

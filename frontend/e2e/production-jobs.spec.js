@@ -1130,8 +1130,15 @@ test("In house or Outward (owner 2026-12-03): a Ready card asks once; a breakdow
   await expect(page).toHaveURL(/\/inventory\/material-issue\/[0-9a-f]{24}$/, { timeout: 30_000 });
   const printing = (await api.get(`/production-jobs/${job.id}`)).operations.find((o) => o.operation === "printing");
 
-  // Opened Ready: In house or Outward, asked once. In house: kept; opened again, not asked
+  // The Operation Card page itself never asks (owner 2026-12-03)
   await page.goto(`/admin/manufacturing/operation-cards/edit/${printing._id}`);
+  await expect(page.getByTestId("opc-console-state")).toBeVisible({ timeout: 30_000 });
+  await expect(page.getByTestId("run-at-dialog")).toHaveCount(0);
+  // Opened Ready from the Shop Floor job page: In house or Outward, asked once there. In house: kept, the card opens;
+  // opened again, not asked
+  await page.goto(`/admin/manufacturing/shop-floor/${job.id}`);
+  await page.getByTestId("floor-view-list").click();
+  await page.getByTestId("job-operations").getByTestId(`lane-${printing.number}`).getByTestId("lane-open").click();
   const runAt = page.getByTestId("run-at-dialog");
   await expect(runAt).toBeVisible({ timeout: 30_000 });
   await runAt.getByRole("button", { name: "Continue" }).click();
@@ -1139,9 +1146,13 @@ test("In house or Outward (owner 2026-12-03): a Ready card asks once; a breakdow
   await runAt.getByTestId("run-at-in_house").click();
   await runAt.getByRole("button", { name: "Continue" }).click();
   await expect(runAt).toHaveCount(0, { timeout: 30_000 });
+  await expect(page).toHaveURL(new RegExp(`/manufacturing/operation-cards/edit/${printing._id}`), { timeout: 30_000 });
   expect((await api.get(`/operation-cards/${printing._id}`)).runAt).toBe("in_house");
-  await page.reload();
   await expect(page.getByTestId("opc-console-state")).toHaveText("Ready to start", { timeout: 30_000 });
+  await page.goto(`/admin/manufacturing/shop-floor/${job.id}`);
+  await page.getByTestId("floor-view-list").click();
+  await page.getByTestId("job-operations").getByTestId(`lane-${printing.number}`).getByTestId("lane-open").click();
+  await expect(page).toHaveURL(new RegExp(`/manufacturing/operation-cards/edit/${printing._id}`), { timeout: 30_000 });
   await expect(page.getByTestId("run-at-dialog")).toHaveCount(0);
 
   // Started on the press; a breakdown entered while it runs is held: Complete it first (300 done before it)

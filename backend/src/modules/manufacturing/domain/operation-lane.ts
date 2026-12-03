@@ -46,7 +46,7 @@ export const laneStateOf = (s: LaneStepFacts, jobStatus: string): { state: LaneS
     if (s.available > 0) return { state: 'started', reason: warned };
     // Everything the finished step before gave is taken (owner 2026-12-02, JOB-021126's die cutting): nothing more comes,
     // so it is finished with a final entry (good and waste may be 0), not waited on
-    if (s.sourceDone && !held) return { state: 'started', reason: `Everything ${s.sourceLabel} gave is taken: open it and make the last entry Final` };
+    if (s.sourceDone && !held) return { state: 'started', reason: `Everything ${s.sourceLabel} gave is taken: open it and press Finish step` };
     return { state: 'waiting', reason: held ?? `Waits for ${s.sourceLabel ?? 'more paper to be issued'} to give more` };
   }
   if (s.available <= 0) return { state: 'waiting', reason: held ?? (s.sourceLabel ? `Waits for ${s.sourceLabel}` : 'Waits for its paper to be issued') };
