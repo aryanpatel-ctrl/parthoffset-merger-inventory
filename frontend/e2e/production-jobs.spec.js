@@ -650,13 +650,15 @@ test("A card's console: Start, Pause, Resume and Complete a card on the press, i
   // The old Plant Floor address opens the Shop Floor
   await page.goto("/admin/manufacturing/floor");
   await expect(page).toHaveURL(/\/admin\/manufacturing\/shop-floor$/);
-  // Complete on its console: what it measured is used, neither asked nor shown (owner 2026-12-02): no time boxes, no console box
+  // Complete on its console (owner 2026-12-03): its time worked out by itself, split by date and shift and shown; nothing
+  // of time asked: no date, shift, workstation, operator, minutes or times
   await page.goto(`/admin/manufacturing/operation-cards/edit/${printing._id}`);
   await page.getByTestId("opc-console").getByRole("button", { name: "Complete" }).click();
-  await expect(page.getByTestId("entry-dialog").getByLabel("Good")).toBeVisible({ timeout: 30_000 });
-  await expect(page.getByTestId("entry-measured")).toHaveCount(0);
-  await expect(page.getByText("From the machine console")).toHaveCount(0);
-  await expect(page.getByLabel("Running minutes")).toHaveCount(0);
+  const complete = page.getByTestId("entry-dialog");
+  await expect(complete.getByLabel("Good")).toBeVisible({ timeout: 30_000 });
+  await expect(complete.getByTestId("entry-time-parts")).toContainText("Its time, from the machine console");
+  await expect(complete.getByTestId("entry-time-part-0")).toBeVisible();
+  for (const box of ["Running minutes", "Make-ready minutes", "Shift", "Workstation", "From Time", "To Time"]) await expect(complete.getByLabel(box, { exact: true })).toHaveCount(0);
   await page.getByLabel("Good").fill("380");
   await page.getByRole("button", { name: "Save entry" }).click();
   await expect.poll(async () => (await api.get(`/operation-cards/${printing._id}`)).totals.good, { timeout: 30_000 }).toBe(380);
