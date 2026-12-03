@@ -512,7 +512,9 @@ export class OperationCardService {
       .where(eq(machines.plantId, op.plantId)).orderBy(asc(machines.name));
     return {
       today: localToday(company.timeZone),
-      shifts: await ctx.tx.select({ id: shifts.id, name: shifts.name }).from(shifts).where(and(eq(shifts.plantId, op.plantId), eq(shifts.status, 1))).orderBy(asc(shifts.name)),
+      // Each with its length in minutes (a timer left running past a shift is entered by hand: owner 2026-12-03)
+      shifts: await ctx.tx.select({ id: shifts.id, name: shifts.name, minutes: sql<number>`(extract(epoch from (${shifts.endsAt} - ${shifts.startsAt})) / 60 + case when ${shifts.endsAt} <= ${shifts.startsAt} then 1440 else 0 end)::float8` })
+        .from(shifts).where(and(eq(shifts.plantId, op.plantId), eq(shifts.status, 1))).orderBy(asc(shifts.name)),
       machines: plantMachines.filter((m) => m.id === op.machineId || (m.status === 1 && m.operationKinds.includes(op.operation))).map((m) => ({ id: m.id, name: m.name })),
       // Each with the machines they run (owner 2026-11-26: Start offered every floor person; the card's machine's come first)
       people: await ctx.tx.select({ id: floorPeople.id, name: floorPeople.name, machineIds: sql<string[]>`coalesce((select array_agg(w.machine_id) from floor_person_work_centres w where w.person_id = ${qualified(floorPeople.id)}), '{}')` })
@@ -713,13 +715,19 @@ export class OperationCardService {
         select coalesce(sum(coalesce(r.make_ready_minutes, 0) + coalesce(r.running_minutes, 0)), 0) as m from operation_card_rows r
         where r.${sql.raw(column)} = ${who} and r.entry_date = ${entryDate} and r.reversed_at is null ${within}`)).rows[0].m);
       const when = `${entryDate}${shift ? `, ${shift.name} shift` : ''}`;
+      // Said in words (owner 2026-12-03): who, how much, and what to do (a timer left running is the usual cause)
+      const over = (who: string, had: number) => new DomainError(`${who} would have ${Math.round(had + booked)} minutes on ${when}: more than the ${Math.round(room)} the ${shift ? 'shift' : 'day'} has`
+        + `${had > 0 ? ` (${Math.round(had)} entered already, ${Math.round(booked)} in this entry)` : ` (${Math.round(booked)} in this entry)`}. Enter the real running minutes`
+        + `${booked > room ? ': its timer was left running' : ''}`, 422);
       if (input.operatorId) {
         const had = await already('operator_id', input.operatorId);
-        if (had + booked > room) throw new DomainError(`The operator is already booked for ${Math.round(had)} minutes on ${when}: with ${Math.round(booked)} more it is over the ${Math.round(room)} the ${shift ? 'shift' : 'day'} has`, 422);
+        const [p] = await ctx.tx.select({ name: floorPeople.name }).from(floorPeople).where(eq(floorPeople.id, input.operatorId)).limit(1);
+        if (had + booked > room) throw over(p?.name ?? 'The operator', had);
       }
       if (machineId) {
         const had = await already('machine_id', machineId);
-        if (had + booked > room) throw new DomainError(`The machine is already booked for ${Math.round(had)} minutes on ${when}: with ${Math.round(booked)} more it is over the ${Math.round(room)} the ${shift ? 'shift' : 'day'} has`, 422);
+        const [m] = await ctx.tx.select({ name: machines.name }).from(machines).where(eq(machines.id, machineId)).limit(1);
+        if (had + booked > room) throw over(m?.name ?? 'The machine', had);
       }
     }
 
