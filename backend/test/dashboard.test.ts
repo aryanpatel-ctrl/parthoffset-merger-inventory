@@ -186,7 +186,7 @@ describe('the dashboard summary', () => {
       artworkStats: { labels: ['Pending', 'Sent for Approval', 'Complete'], data: [0, 0, 1] },
       processApproval: {
         labels: ['Foils', 'Emboss', 'Die Drawing', 'Print Plate', 'Coating Plate'],
-        complete: [0, 1, 1, 0, 0], pending: [0, 0, 0, 0, 0], withVendor: [0, 1, 0, 1, 0], responded: [0, 0, 0, 0, 0], draft: [1, 0, 0, 0, 0],
+        complete: [0, 1, 1, 1, 0], pending: [0, 0, 0, 0, 0], withVendor: [0, 1, 0, 1, 0], responded: [0, 0, 0, 0, 0], draft: [1, 0, 0, 0, 0],
       },
       inventory: {
         mrWaitingForReview: 3, stockAdjustmentsPendingApproval: 1, rfqs: { open: 1, draft: 0, waitingForQuotes: 1, inQuotationReview: 0 }, quotationReviewsPending: 0,
@@ -201,8 +201,9 @@ describe('the dashboard summary', () => {
     expect([m.pending, m.total.orderReceived, m.ordersDaily, m.orderModes, m.topClients.map((c: { name: string }) => c.name)]).toEqual([
       { orderReceived: 1, salesOrderBooking: 0, artwork: 0, jobsheet: 0, jobcard: 0 }, 2, [{ date: today(), received: 2, completed: 1 }], { labels: ['EMail'], data: [2] }, ['Acme Pharma Ltd'],
     ]);
-    // Only the printing plate's right: the other kinds left out
-    expect(m.processApproval).toEqual({ labels: ['Foils', 'Emboss', 'Die Drawing', 'Print Plate', 'Coating Plate'], complete: [null, null, null, 0, null], pending: [null, null, null, 0, null], withVendor: [null, null, null, 1, null], responded: [null, null, null, 0, null], draft: [null, null, null, 0, null] });
+    // Only the printing plate's right: the other kinds left out. The plate sent to its vendor counts complete, as the old
+    // team's dashboard (owner 2026-12-21), and is still with the vendor
+    expect(m.processApproval).toEqual({ labels: ['Foils', 'Emboss', 'Die Drawing', 'Print Plate', 'Coating Plate'], complete: [null, null, null, 1, null], pending: [null, null, null, 0, null], withVendor: [null, null, null, 1, null], responded: [null, null, null, 0, null], draft: [null, null, null, 0, null] });
     expect(m.inventory).toEqual({
       mrWaitingForReview: 2, stockAdjustmentsPendingApproval: null, rfqs: null, quotationReviewsPending: null, purchaseOrders: { open: 2, overdue: 1, onHold: 1 }, grns: { inQc: 1, draft: 1 },
       purchaseReturnsOpen: null, lowStock: { total: 1, critical: 1, high: 0, medium: 0 },
@@ -277,7 +278,7 @@ describe('the current app\'s three dashboard calls (its dashboard page reads the
     }]);
     const steps = await get('admin', 'process-approval-stats');
     expect([steps.message, steps.data]).toEqual(['Process approval stats fetched successfully', {
-      labels: LABELS, complete: [0, 1, 1, 0, 0], pending: [0, 0, 0, 0, 0], withVendor: [0, 1, 0, 1, 0], responded: [0, 0, 0, 0, 0], draft: [1, 0, 0, 0, 0],
+      labels: LABELS, complete: [0, 1, 1, 1, 0], pending: [0, 0, 0, 0, 0], withVendor: [0, 1, 0, 1, 0], responded: [0, 0, 0, 0, 0], draft: [1, 0, 0, 0, 0],
     }]);
   });
 
@@ -288,7 +289,7 @@ describe('the current app\'s three dashboard calls (its dashboard page reads the
     });
     expect((await get('manager', 'chart-stats')).data.topClients.map((c: { label: string; width: number }) => [c.label, c.width])).toEqual([['Acme Pharma Ltd', 100]]);
     expect((await get('manager', 'process-approval-stats')).data).toEqual({
-      labels: LABELS, complete: [null, null, null, 0, null], pending: [null, null, null, 0, null], withVendor: [null, null, null, 1, null], responded: [null, null, null, 0, null],
+      labels: LABELS, complete: [null, null, null, 1, null], pending: [null, null, null, 0, null], withVendor: [null, null, null, 1, null], responded: [null, null, null, 0, null],
       draft: [null, null, null, 0, null],
     });
     expect((await get('store', 'summary-counts')).data).toEqual({

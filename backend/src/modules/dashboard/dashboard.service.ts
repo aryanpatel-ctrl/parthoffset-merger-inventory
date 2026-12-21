@@ -5,7 +5,7 @@ import { Principal, scopesFor } from '../../core/authz/authz';
 import { Ctx } from '../../db/db.service';
 import { localToday } from '../../common/local-dates';
 import { companiesWith, ReorderService, STOCK_READ } from '../stock/reorder.service';
-import { addDays, anyScope, CHART_DAYS, DUE_SOON_DAYS, DUE_SOON_SETTING, dueSoonWords, HOME_CARDS, HomeTone, PIPELINE, PROCESS_KINDS, PROCESS_PENDING, safeTimeZone, StatusRow, STATUS_FIGURES, sumOf, tally } from './domain/dashboard-rules';
+import { addDays, anyScope, CHART_DAYS, DUE_SOON_DAYS, DUE_SOON_SETTING, dueSoonWords, HOME_CARDS, HomeTone, PIPELINE, PROCESS_KINDS, PROCESS_PENDING, safeTimeZone, SENT_IS_DONE, StatusRow, STATUS_FIGURES, sumOf, tally } from './domain/dashboard-rules';
 import { MR_IN_REVIEW } from '../stock/domain/mr-rules';
 
 type Scope = ReturnType<typeof scopesFor>;
@@ -141,9 +141,10 @@ export class DashboardService {
     const of = (kind: string, statuses: string[]) => (readable.some((k) => k.kind === kind) ? rows.filter((r) => r.kind === kind && statuses.includes(r.status)).reduce((t, r) => t + r.n, 0) : null);
     return {
       labels: kinds.map((k) => k.label),
-      // Foils and Emboss go to their vendor and are done there: the current app counts them complete once sent (its
-      // dashboard's "N Sent"); the other kinds once done / approved / reused
-      complete: kinds.map((k) => of(k.kind, k.kind === 'foils' || k.kind === 'emboss' ? ['done', 'approved', 'reused', 'sent', 'viewed', 'responded'] : ['done', 'approved', 'reused'])),
+      // Foils, Emboss and the plates go to their vendor and are done there: the old team's dashboard counts them complete
+      // once sent (its "N Sent"; owner 2026-12-21 for the plates); a die drawing once done / approved / reused. A plate
+      // sent and not yet received is still on Home's "Plates and dies with vendors"
+      complete: kinds.map((k) => of(k.kind, SENT_IS_DONE.has(k.kind) ? ['done', 'approved', 'reused', 'sent', 'viewed', 'responded'] : ['done', 'approved', 'reused'])),
       pending: kinds.map((k) => of(k.kind, [...PROCESS_PENDING])),
       withVendor: kinds.map((k) => of(k.kind, ['sent', 'viewed'])),
       responded: kinds.map((k) => of(k.kind, ['responded'])),
