@@ -432,6 +432,8 @@ export default function UpdateQuantityModal({ isOpen, onClose, sobData, isReadOn
   };
 
   if (!sobData) return null;
+  // The batches the order is saved with (not the ones being typed)
+  const savedBatchCount = Array.isArray(sobData.batches) ? sobData.batches.length : 0;
 
   const getProductName = (data) => {
     if (!data) return "-";
@@ -634,17 +636,22 @@ export default function UpdateQuantityModal({ isOpen, onClose, sobData, isReadOn
                     >
                       Yes
                     </Button>
-                    <Button
-                      size="xs"
-                      variant={hasBatchRequired === "no" ? "solid" : "outline"}
-                      colorScheme="gray"
-                      onClick={() => {
-                        setHasBatchRequired("no");
-                        setBatches([]);
-                      }}
-                    >
-                      No
-                    </Button>
+                    {/* An order kept in several batches stays in them: each batch takes its new quantity (the server
+                        refuses a new total its batches don't add up to); one batch follows the total by itself */}
+                    <span title={savedBatchCount > 1 ? `This order has ${savedBatchCount} batches: give each batch its new quantity` : undefined}>
+                      <Button
+                        size="xs"
+                        variant={hasBatchRequired === "no" ? "solid" : "outline"}
+                        colorScheme="gray"
+                        isDisabled={savedBatchCount > 1}
+                        onClick={() => {
+                          setHasBatchRequired("no");
+                          setBatches([]);
+                        }}
+                      >
+                        No
+                      </Button>
+                    </span>
                   </HStack>
                 )}
               </HStack>

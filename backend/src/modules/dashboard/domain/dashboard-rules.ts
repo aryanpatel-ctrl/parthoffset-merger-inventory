@@ -49,6 +49,9 @@ export const STATUS_FIGURES = [
 /** The process approval chart's Pending (TEAM's: a step not sent yet; a draft, or one sent back, is not counted) */
 export const PROCESS_PENDING = ['pending'] as const;
 
+/** The process approval chart's kinds done once sent to their vendor (the old team's dashboard counts them complete then) */
+export const SENT_IS_DONE: ReadonlySet<string> = new Set(['foils', 'emboss', 'printing_plate', 'coating_plate']);
+
 /** The current app's process approval chart, in its order, each kind under its own read right */
 export const PROCESS_KINDS = [
   { kind: 'foils', label: 'Foils', right: 'foils' },
