@@ -18,6 +18,7 @@ import { MessagesController, PoSupplierLinkController, PublicPoController } from
 import { NotificationPlanner } from './messaging/notification-planner';
 import { MESSAGE_DELIVER, OutboundService } from './messaging/outbound.service';
 import { PoResendService } from './messaging/po-resend.service';
+import { ArtworkFileHooks } from '../modules/artwork/artwork-file-hooks';
 import { RfqReminderService } from './messaging/rfq-reminders.service';
 import { DocumentPdfService } from './pdf/document-pdf.service';
 import { PoViewLinkService } from './po-view-links.service';
@@ -52,6 +53,8 @@ export class IntegrationModule implements OnModuleInit {
     private readonly events: EventDispatcher,
     private readonly planner: NotificationPlanner,
     private readonly outbound: OutboundService,
+    private readonly artworkFiles: ArtworkFileHooks,
+    private readonly files: FilesService,
   ) {}
 
   onModuleInit(): void {
@@ -59,5 +62,7 @@ export class IntegrationModule implements OnModuleInit {
     // Each business event: its messages recorded (in its transaction); each message: sent by its own event
     for (const [type, plan] of Object.entries(this.planner.plans)) this.events.on(type, 'outbound.plan', plan);
     this.events.on(MESSAGE_DELIVER, 'outbound.deliver', (ctx, e) => this.outbound.deliver(ctx, e));
+    // An ArtWork's marked pages from the client's link: kept as its files
+    this.artworkFiles.provide(async (ctx, artworkId, pages) => (await this.files.keepFromLink(ctx, artworkId, pages)).map((f) => f.id));
   }
 }

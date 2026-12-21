@@ -25,6 +25,7 @@ import { OrdersService } from '../../modules/sales/orders.service';
 import { SobService } from '../../modules/sales/sob.service';
 import { CompatController, oldOk } from '../compat-http';
 import { platformId, platformIds } from '../compat-ids';
+import { ORDER_SORTS, SOB_SORTS, sortAsk } from '../orders/sales/sales-lists';
 import { mongoIds, oldPagingOf } from '../compat-shapes';
 
 type Q = Record<string, unknown>;
@@ -67,7 +68,12 @@ const STEP_DOWNLOADS: Record<string, { kind: StepKind; sentDates?: boolean }> = 
 const LIVE_STEPS = [...STEP_TABS.filter((s) => s !== 'cancelled'), 'draft'].join(',');
 
 /** The download's query: its dates and its tab's status (the report tabs' words: completed, deleted …; all: every one) */
-const listQueryOf = (query: Q): ListFilterQuery => ({ fromDate: text(query.fromDate), toDate: text(query.toDate), status: text(query.status) });
+const listQueryOf = (query: Q, sorts?: Record<string, string>): ListFilterQuery => ({
+  fromDate: text(query.fromDate), toDate: text(query.toDate), status: text(query.status),
+  // As the old team's downloads: the list's search and its column header's sort (the same rows, in the same order, as on screen)
+  q: text(query.search) ?? text(query.q),
+  sort: sorts ? sortAsk(query as Record<string, unknown>, sorts) : text(query.sort)?.split(',')[0]?.trim() || undefined,
+});
 
 /**
  * The report pages' own routes, as the current app's (backend/routes/admin.routes.js), on the platform's reports and
@@ -187,13 +193,13 @@ export class CompatReportsController {
   @Get('order-received-download/order-received')
   @RequirePermission('orderreceivedreport_read')
   async orderReceivedDownload(@Auth() who: Principal, @Query() query: Q, @Res() res: Response) {
-    await this.exportList(res, who, 'orderReceived', (ctx, p) => this.orders.list(ctx, listQueryOf(query), scopeOfAny(who, ['orderreceivedreport_read']), p));
+    await this.exportList(res, who, 'orderReceived', (ctx, p) => this.orders.list(ctx, listQueryOf(query, ORDER_SORTS), scopeOfAny(who, ['orderreceivedreport_read']), p));
   }
 
   @Get('sales-order-booking-report/sales-order-booking-download')
   @RequirePermission('salesOrderBooking_read')
   async sobDownload(@Auth() who: Principal, @Query() query: Q, @Res() res: Response) {
-    await this.exportList(res, who, 'salesOrderBooking', (ctx, p) => this.sobs.list(ctx, listQueryOf(query), scopeOfAny(who, ['salesOrderBooking_read']), p));
+    await this.exportList(res, who, 'salesOrderBooking', (ctx, p) => this.sobs.list(ctx, listQueryOf(query, SOB_SORTS), scopeOfAny(who, ['salesOrderBooking_read']), p));
   }
 
   @Get('report-artwork/artwork')
@@ -219,7 +225,7 @@ export class CompatReportsController {
     const { kind, sentDates } = STEP_DOWNLOADS[path];
     const base = listQueryOf(query);
     const status = base.status === 'active' ? LIVE_STEPS : base.status;
-    const q = sentDates ? { status, sentFrom: base.fromDate, sentTo: base.toDate } : { ...base, status };
+    const q = sentDates ? { status, sentFrom: base.fromDate, sentTo: base.toDate, q: base.q, sort: base.sort } : { ...base, status };
     return this.exportList(res, who, EXPORT_SHEET_OF_KIND[kind], (ctx, p) => this.steps.list(ctx, { ...q, kinds: [kind], scopes: { [kind]: scopeOfAny(who, [stepRight(kind, 'read')]) } }, p));
   }
 

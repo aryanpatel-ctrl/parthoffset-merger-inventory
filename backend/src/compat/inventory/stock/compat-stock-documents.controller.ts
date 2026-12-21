@@ -196,7 +196,7 @@ export class CompatMaterialIssueController {
     const deptIds = uniq(list.map((mi) => mi.departmentId));
     const depts = deptIds.length ? await ctx.tx.select({ id: departments.id, name: departments.name }).from(departments).where(inArray(departments.id, deptIds)) : [];
     return {
-      who: await people(ctx, list.flatMap((mi) => [mi.issuedTo, mi.operatorId, mi.issuedBy, mi.createdBy, ...mi.returns.map((r) => r.returnedBy)])),
+      who: await people(ctx, list.flatMap((mi) => [mi.issuedTo, mi.operatorId, mi.issuedBy, mi.receivedBy, mi.createdBy, ...mi.returns.map((r) => r.returnedBy)])),
       mrs: new Map(heads.map((h) => [h.id, {
         ...h,
         lines: lines.filter((l) => l.mrId === h.id).map((l) => ({ id: l.id, specification: l.specification, quantity: Number(l.quantity), approvedQty: l.approvedQty === null ? null : Number(l.approvedQty) })),
@@ -232,6 +232,8 @@ export class CompatMaterialIssueController {
         askedLocation: l.storageLocationId ? L(l.storageLocationId) : null,
         plannedFrom: draft ? (l.plannedFrom ?? []).map((x) => ({ location: L(x.storageLocationId), locationName: x.locationName, batchNumber: x.batch || null, quantity: x.quantity })) : null,
         plannedShort: draft ? l.plannedShort ?? 0 : null,
+        // What the floor confirmed arrived (owner 2026-12-13; null: not asked or not confirmed yet)
+        receivedQty: l.receivedQty,
         rate: l.rate, amount: l.value, mrItemIndex: mrIndex >= 0 ? mrIndex : null, mrItemId: L(l.mrLineId), remarks: l.remarks, sentToJobWorkQty: 0,
         stockAllocations: l.lots.map((a) => ({ inventoryStock: lotIdOf({ storageLocationId: a.storageLocationId, itemId: l.itemId, batch: a.batch, stockType: 'unrestricted' }), quantity: a.quantity, returnedQty: a.returned })),
       };
@@ -247,6 +249,8 @@ export class CompatMaterialIssueController {
       // Its stock postings (one per lot issued, one per return): the side panel's "Stock movements" links read them
       inventoryTransactions: [...new Set([...mi.lines.flatMap((l) => l.lots.map((x) => x.materialDocId)), ...mi.returns.map((r) => r.materialDocId)].filter(Boolean))].map((v) => L(v as string)),
       issuedAt: mi.issuedAt, issuedBy: person(who, mi.issuedBy),
+      // The floor confirms what arrived (owner 2026-12-13, setting stock.issue_receiver_confirms)
+      needsReceipt: mi.needsReceipt, waitingReceipt: mi.waitingReceipt, receivedAt: mi.receivedAt, receivedBy: person(who, mi.receivedBy), receiveNote: mi.receiveNote,
       returns: mi.returns.map((r) => ({
         _id: `${L(mi.id)}-${r.returnNo}`, returnDate: r.returnDate, itemIndex: lineIndex.get(r.lineId) ?? 0, returnedQty: r.quantity, returnTo: r.returnTo, reason: r.reason,
         returnedBy: person(who, r.returnedBy), cancelled: !!r.cancelledAt, cancelledAt: r.cancelledAt, cancelReason: r.cancelReason,
@@ -392,6 +396,27 @@ export class CompatMaterialIssueController {
   @OldStatus({ 409: 400, 422: 400 })
   async issue(@Auth() who: Principal, @Param('id') id: string) {
     return oldOk('Material issued successfully', await run(this.db, who, async (ctx) => mongoIds(await this.old(ctx, await wrap(this.issues.issue(ctx, await this.issueId(ctx, id), who))))));
+  }
+
+  /**
+   * Confirm receipt (owner 2026-12-13): the floor says what arrived { note, items: [{ itemIndex, receivedQty }] } (a line
+   * not given: all of it); what did not goes back to the store and stays open on the MR. Production's right or the store's
+   */
+  @Post(':id/receive')
+  @HttpCode(200)
+  @RequirePermission([POST, 'jobcardgenerate_update'])
+  @OldStatus({ 409: 400, 422: 400 })
+  async receive(@Auth() who: Principal, @Param('id') id: string, @Body() body: Body) {
+    return oldOk('Receipt confirmed', await run(this.db, who, async (ctx) => {
+      const iid = await this.issueId(ctx, id);
+      const mi = await this.issues.get(ctx, iid);
+      const lines = (Array.isArray(body?.items) ? body.items as { itemIndex?: unknown; receivedQty?: unknown }[] : []).map((r) => {
+        const line = mi.lines[Number(r?.itemIndex)];
+        if (!line) throw new CompatError(400, `Line ${Number(r?.itemIndex) + 1} is not a line of ${mi.number}`);
+        return { lineId: line.id, quantity: Number(r?.receivedQty) };
+      });
+      return mongoIds(await this.old(ctx, await wrap(this.issues.receive(ctx, iid, { note: body?.note === undefined ? null : String(body.note), lines }, who))));
+    }));
   }
 
   /** { returnDate, returnReason, returnTo: stock | quarantine, items: [{ itemIndex, returnQuantity }] } (the current form's) */

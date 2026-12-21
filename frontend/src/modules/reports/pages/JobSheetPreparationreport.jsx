@@ -33,6 +33,8 @@ export default function JobSheetPreparationreport() {
   const [selectedRows, setSelectedRows] = useState([]);
   const [reload, setReload] = useState(0);
   const [query, setQuery] = useState("");
+  // The list's column header sort ("-orderNo,-updatedAt"): the download sends it, with the search, as the old team's
+  const [listSort, setListSort] = useState("");
   const [filters, setFilters] = useState([{ columnName: "", searchType: "", searchValue: "" }]);
   const [fromDate, setFromDate] = useState("");
   const [toDate, setToDate] = useState("");
@@ -118,6 +120,8 @@ export default function JobSheetPreparationreport() {
       if (fromDate) queryParams.append("fromDate", fromDate);
       if (toDate) queryParams.append("toDate", toDate);
       if (statusTab) queryParams.append("status", statusTab);
+      if (query && String(query).trim()) queryParams.append("search", String(query).trim());
+      if (listSort) queryParams.append("sort", listSort);
 
       await downloadReport(`/report-jobsheet/job-sheet?${queryParams.toString()}`, "JobSheetPreparationReport.xlsx");
     } catch (error) {
@@ -363,6 +367,20 @@ export default function JobSheetPreparationreport() {
             render: (row) => formatDate(row.createdAt || row.updatedAt) || "-"
           },
           {
+            // TEAM's report (2026-11-17): the sheet's products, each once
+            name: "Product Name",
+            minW: "220px",
+            render: (row) => {
+              const names = [...new Set((row.productNames || []).map((n) => String(n || "").trim()).filter((n) => n && n !== "-"))];
+              if (!names.length) return "-";
+              return (
+                <Text whiteSpace="normal" wordBreak="break-word" lineHeight="1.4">
+                  {names.join(", ")}
+                </Text>
+              );
+            },
+          },
+          {
             name: "Art Work No",
             minW: "260px",
             render: (row) => {
@@ -543,6 +561,7 @@ export default function JobSheetPreparationreport() {
         setSelectedRows={setSelectedRows}
         reload={reload}
         query={query}
+        onSortChange={setListSort}
         setQuery={setQuery}
         status={statusTab === "deleted" ? "deleted" : "all"}
         showStatus={true}

@@ -68,7 +68,8 @@ export const completeSob = async (page, api, job) => {
   for (const [i, box] of size.entries()) if (!Number(await box.inputValue())) await box.fill(String([60, 40, 120][i]));
   const rate = page.getByRole("textbox", { name: "Rate" });
   if (!(await rate.inputValue())) await rate.fill("2.50");
-  await pickMenu(page, page, "Select Box Style", job.boxStyle);
+  // The product master may fill its box style already: chosen only when it is empty
+  if (await page.getByRole("button", { name: "Select Box Style", exact: true }).count()) await pickMenu(page, page, "Select Box Style", job.boxStyle);
   // The process: front side, CMYK, die cut and pasting (what a carton needs)
   await page.getByRole("button", { name: "Process Selection" }).click();
   const side = page.getByRole("dialog", { name: "Select Process Side" });
@@ -149,6 +150,8 @@ export const prepareJobSheet = async (page, api, job) => {
   await pickMenu(page, page, "Select Machine", job.press);
   // The imposed front PDF: its four process colours read for the ink
   await page.locator("#front").setInputFiles({ name: `${job.sheetRef}-front.pdf`, mimeType: "application/pdf", buffer: cmykPdf() });
+  // Printed on both sides: the back PDF too (the box shows only when the SOB prints on the back: owner 2026-12-04)
+  if (await page.locator("#back").count()) await page.locator("#back").setInputFiles({ name: `${job.sheetRef}-back.pdf`, mimeType: "application/pdf", buffer: cmykPdf() });
   await expect(page.getByTestId("ink-total")).toBeVisible({ timeout: 60_000 });
   // The row: its UPS and production quantity
   const row = page.getByRole("row").filter({ hasText: job.sobNo }).first();
@@ -296,6 +299,9 @@ export const reviewMr = async (page, api, job) => {
 const TOOLS = [
   { path: "printing-plate", words: "Printing Plate" },
   { path: "die-drawing", words: "Die Drawing" },
+  // A job with foil or emboss has their blocks too (only when the sheet made one)
+  { path: "foils", words: "Foil block", optional: true },
+  { path: "emboss", words: "Emboss block", optional: true },
 ];
 
 export const toolSteps = async (page, api, job) => {
@@ -309,8 +315,20 @@ export const toolSteps = async (page, api, job) => {
     await expect(move).toHaveCount(before - 1);
   }
   // Each one's row on its list (Pending), opened with its Edit: Mark Received (the plate made, the die drawn)
+  const done = [];
   for (const tool of TOOLS) {
+    // Foil and emboss blocks (the old screens: Pending → Create a draft → Sent): marked received as their form's Mark
+    // Received does, when the sheet has one
+    if (tool.optional) {
+      const rows = rowsOf(await api.get(`/${tool.path}`, { search: job.sheetRef, limit: 10 }));
+      const step = rows.find((r) => JSON.stringify(r).includes(job.sheetRef));
+      if (!step) continue;
+      await api.post(`/${tool.path}/${idOf(step)}/mark-received`, {});
+      done.push(tool.words);
+      continue;
+    }
     await page.goto(`/admin/${tool.path}`);
+    done.push(tool.words);
     const row = await listRow(page, job.sheetRef);
     await rowAction(page, row, "Edit");
     await expect(page).toHaveURL(new RegExp(`/${tool.path}/update/[0-9a-f]{24}`));
@@ -319,7 +337,7 @@ export const toolSteps = async (page, api, job) => {
     await expect(received).toContainText("Received:");
   }
   const check = (await api.get(`/production-jobs/${job.cardId}`)).check;
-  return `${TOOLS.map((t) => t.words).join(", ")} received; the Work Order's check: ${check?.blocks?.length ? `still blocked (${check.blocks.join("; ")})` : "nothing blocks"}`;
+  return `${done.join(", ")} received; the Work Order's check: ${check?.blocks?.length ? `still blocked (${check.blocks.join("; ")})` : "nothing blocks"}`;
 };
 
 // ------------------------------------------------------------------ 8. Manufacturing › 1 Work Orders: sent for material issue
@@ -376,7 +394,7 @@ export const runOperationCards = async (page, api, job) => {
   let done = 0;
   for (const c of cards) {
     const id = String(c._id ?? c.id);
-    const card = await api.get(`/operation-cards/${id}`);
+    let card = await api.get(`/operation-cards/${id}`);
     if (card.status === "completed") { done += 1; continue; }
     const last = done >= upto;
     if (last && !job.next) break;
@@ -406,7 +424,16 @@ export const runOperationCards = async (page, api, job) => {
       await expect(runAt).toHaveCount(0, { timeout: 30_000 });
     }
     await expect(page).toHaveURL(new RegExp(`/manufacturing/operation-cards/edit/${id}`), { timeout: 30_000 });
-    await page.getByRole("button", { name: "New entry", exact: true }).click();
+    // The final flow (owner 2026-12-14): what the step before sent on a WIP Transfer is received here first
+    const receive = page.getByRole("button", { name: /^Receive WTR-/ }).first();
+    if (await receive.waitFor({ state: "visible", timeout: 5_000 }).then(() => true).catch(() => false)) {
+      const got = page.waitForResponse((r) => /\/wip-transfers\/[0-9a-f]{24}\/receive$/.test(r.url()) && r.request().method() === "POST");
+      await receive.click();
+      if (!(await got).ok()) throw new Error(`${c.number}: its WIP Transfer was not received`);
+      card = await api.get(`/operation-cards/${id}`);
+    }
+    await page.getByRole("button", { name: "Status" }).click();
+    await page.getByRole("menuitem", { name: "New entry at the desk…" }).click();
     const dialog = page.getByTestId("entry-dialog");
     await expect(dialog.getByTestId("entry-available")).toBeVisible();
     const available = Number(card.totals?.available ?? 0);
@@ -418,8 +445,9 @@ export const runOperationCards = async (page, api, job) => {
     const people = await operator.locator("option").evaluateAll((os) => os.map((o) => o.value).filter(Boolean));
     if (people.length) await operator.selectOption(people[(job.n + c.seq) % people.length]);
     // Its minutes (the demo: a day's entries on one press stay within the day)
-    await dialog.locator("input[type=number]").nth(0).fill(String(Math.min(15, Math.round(c.setupMinutes ?? 0))));
-    await dialog.locator("input[type=number]").nth(1).fill(String(Math.max(1, Math.min(45, Math.round(c.runMinutes ?? 1)))));
+    // None typed (owner 2026-12-04: many demo jobs on one press fill its shift; a typed entry over it is refused, rightly)
+    await dialog.locator("input[type=number]").nth(0).fill("0");
+    await dialog.locator("input[type=number]").nth(1).fill("0");
     await dialog.getByLabel("Good", { exact: true }).fill(String(good));
     // Fully complete (owner 2026-12-02): the waste is worked out (all it may take less the good), no reason asked;
     // the demo's partial step stays Partially complete
@@ -439,6 +467,27 @@ export const runOperationCards = async (page, api, job) => {
     await expect(dialog).toBeHidden();
     if (partial) { said.push(`${c.number} ${c.label ?? c.operation}: ${good} of ${available} ${c.unitIn}, partially complete`); break; }
     await expect.poll(async () => (await api.get(`/operation-cards/${id}`)).status).toBe("completed");
+    // The final flow: its IPQC (the dialog opens itself after the entry when its process asks one): every parameter
+    // Pass, all of it accepted; then its accepted output goes on a WIP Transfer to the next step
+    const qc = page.getByTestId("process-qc-dialog");
+    if (await qc.waitFor({ state: "visible", timeout: 5_000 }).then(() => true).catch(() => false)) {
+      const marks = qc.locator('[data-testid^="process-qc-mark-"]');
+      for (let i = 0; i < await marks.count(); i += 1) await marks.nth(i).selectOption("pass");
+      const checked = page.waitForResponse((r) => r.url().includes(`/process-quality-checks/opc/${id}`) && r.request().method() === "POST");
+      await qc.getByRole("button", { name: "Save", exact: true }).click();
+      if (!(await checked).ok()) throw new Error(`${c.number}: its in-process check was refused`);
+      await expect(qc).toBeHidden();
+    }
+    const transfer = page.getByRole("button", { name: "Transfer to next step" }).first();
+    if (await transfer.waitFor({ state: "visible", timeout: 5_000 }).then(() => true).catch(() => false)) {
+      await transfer.click();
+      const tf = page.getByTestId("transfer-dialog");
+      await expect(tf.getByTestId("transfer-quantity")).toBeVisible();
+      const sent = page.waitForResponse((r) => r.url().includes(`/wip-transfers/opc/${id}`) && r.request().method() === "POST");
+      await tf.getByRole("button", { name: "Transfer", exact: true }).click();
+      if (!(await sent).ok()) throw new Error(`${c.number}: its WIP Transfer was refused`);
+      await expect(tf).toBeHidden();
+    }
     said.push(`${c.number} ${c.label ?? c.operation}: ${good}${waste ? ` + ${waste} waste` : ""} ${c.unitIn}`);
     done += 1;
   }

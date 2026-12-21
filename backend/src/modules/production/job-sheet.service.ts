@@ -259,13 +259,15 @@ export class JobSheetService {
   private async plannedElsewhereMany(ctx: Ctx, orderIds: string[], exceptSheetId: string | null) {
     if (!orderIds.length) return () => ({ rows: [] as { productionQty: number; completedQty: number }[], batchesOf: (_batchId: string) => [] as { batchId: string | null; productionQty: number; completedQty: number }[] });
     const others = and(inArray(jobSheetRows.orderId, orderIds), ne(documents.status, 'cancelled'), exceptSheetId ? ne(jobSheetRows.sheetId, exceptSheetId) : undefined);
-    const rows = await ctx.tx.select({ orderId: jobSheetRows.orderId, productionQty: jobSheetRows.productionQty, completedQty: jobSheetRows.completedQty }).from(jobSheetRows)
+    const rows = await ctx.tx.select({ orderId: jobSheetRows.orderId, sheetId: jobSheetRows.sheetId, at: documents.createdAt, productionQty: jobSheetRows.productionQty, completedQty: jobSheetRows.completedQty }).from(jobSheetRows)
       .innerJoin(documents, eq(documents.id, jobSheetRows.sheetId)).where(others);
-    const batches = await ctx.tx.select({ orderId: jobSheetRows.orderId, batchId: jobSheetBatches.batchId, productionQty: jobSheetBatches.productionQty, completedQty: jobSheetBatches.completedQty })
+    const batches = await ctx.tx.select({ orderId: jobSheetRows.orderId, sheetId: jobSheetRows.sheetId, at: documents.createdAt, batchId: jobSheetBatches.batchId, productionQty: jobSheetBatches.productionQty, completedQty: jobSheetBatches.completedQty })
       .from(jobSheetBatches).innerJoin(jobSheetRows, eq(jobSheetRows.id, jobSheetBatches.rowId)).innerJoin(documents, eq(documents.id, jobSheetRows.sheetId)).where(others);
-    return (orderId: string) => ({
-      rows: rows.filter((r) => r.orderId === orderId).map(({ productionQty, completedQty }) => ({ productionQty, completedQty })),
-      batchesOf: (batchId: string) => batches.filter((b) => b.orderId === orderId && b.batchId === batchId).map(({ batchId: b, productionQty, completedQty }) => ({ batchId: b, productionQty, completedQty })),
+    // With `before` (a sheet's own made time and id): only the sheets made before it, as the old app's Pending is by date
+    const earlier = (r: { sheetId: string; at: Date }, before?: { at: Date; id: string }) => !before || r.at.getTime() < before.at.getTime() || (r.at.getTime() === before.at.getTime() && r.sheetId < before.id);
+    return (orderId: string, before?: { at: Date; id: string }) => ({
+      rows: rows.filter((r) => r.orderId === orderId && earlier(r, before)).map(({ productionQty, completedQty }) => ({ productionQty, completedQty })),
+      batchesOf: (batchId: string) => batches.filter((b) => b.orderId === orderId && b.batchId === batchId && earlier(b, before)).map(({ batchId: b, productionQty, completedQty }) => ({ batchId: b, productionQty, completedQty })),
     });
   }
 
@@ -468,6 +470,22 @@ export class JobSheetService {
     return { plantId: plantId as string, rows, skipped };
   }
 
+  /**
+   * A back PDF only for a job printed on the back (owner 2026-12-04: "why allow a back PDF when nothing is ticked"):
+   * a new back PDF on a sheet whose orders print nothing on the back is refused. One kept from before the SOB changed
+   * stays until removed (the Work Order's check says it once)
+   */
+  private async assertBackPrinted(ctx: Ctx, sobIds: string[], head: { backImageUrl?: string | null; backInkReadingId?: string | null }, before?: { backImageUrl?: string | null; backInkReadingId?: string | null }) {
+    const added = (!!head.backImageUrl && head.backImageUrl !== (before?.backImageUrl ?? null)) || (!!head.backInkReadingId && head.backInkReadingId !== (before?.backInkReadingId ?? null));
+    if (!added) return;
+    for (const id of [...new Set(sobIds)]) {
+      const back = (await this.sobs.get(ctx, id)).back as { colors?: Record<string, boolean> | null; pantoneInkIds?: string[] | null } | null;
+      const c = back?.colors ?? {};
+      if (c.c || c.m || c.y || c.k || c.pantone || (back?.pantoneInkIds ?? []).length) return;
+    }
+    throw new DomainError('This job prints nothing on the back (no back colour on its SOB): no back PDF. Tick the back colours on the SOB first if the back is printed', 422);
+  }
+
   /** A new Job Sheet, pending */
   async create(ctx: Ctx, input: JobSheetInput) {
     const plant = await this.plant(ctx, input.plantId);
@@ -477,6 +495,7 @@ export class JobSheetService {
     await this.ink.reading(ctx, head.frontInkReadingId);
     await this.ink.reading(ctx, head.backInkReadingId);
     const rows = await this.rowValues(ctx, { id: null, plantId: plant.id, onSheet: [] }, input.rows);
+    await this.assertBackPrinted(ctx, rows.map((r) => r.sobId), head);
     const inputs = await this.inputsOf(ctx, input.rows, []);
     const id = randomUUID();
     // Its Posting Date: today where its company is, unless given (ERPNext: Production Plan › Posting Date, default Today)
@@ -520,6 +539,7 @@ export class JobSheetService {
       if (JSON.stringify(was) !== JSON.stringify(now)) changes.push({ field: 'rows', from: was, to: now });
       else rows = null;
     }
+    await this.assertBackPrinted(ctx, (rows ?? before.rows).map((r) => r.sobId), head, before);
     const inputs = await this.inputsOf(ctx, input.rows, before.rows);
     const listed = (list: { artworkId: string }[]) => list.flatMap(({ artworkId }) => { const r = inputs.get(artworkId); return r ? [{ artworkId, ...r }] : []; });
     const inputsWas = before.rows.map(({ artworkId, separatedWidthIn, separatedLengthIn, separatedSheetsPerParent, piecesPerPack }) => ({ artworkId, separatedWidthIn, separatedLengthIn, separatedSheetsPerParent, piecesPerPack }));
@@ -565,7 +585,7 @@ export class JobSheetService {
 
   /**
    * Completed once every artwork on it is approved; what it plans then counts as completed production (the current app).
-   * A side its SOBs print needs its imposed PDF read: without it the Job Card asks that side's inks at 1 Kg a colour
+   * A side its SOBs print needs its imposed PDF read: without it the Job Card only estimates that side's ink from its sheets
    * (SOB-5 printed K on the back with no back PDF: 1.017 Kg of black asked for some 0.03 Kg). That fallback stays the
    * owner's (2026-11-04), so the sheet completes without the PDF only with the reason, kept with its warnings
    */
@@ -592,9 +612,9 @@ export class JobSheetService {
     const unread = await this.unreadSidesOf(ctx, sheet);
     const why = optionalText(input.withoutPdfReason, 'The reason to complete it without the PDF');
     if (unread.length && (!why || why.length < MIN_REASON)) {
-      throw new DomainError(`${sheet.number} can't be completed: ${unreadWords(unread)}, so its ink would be asked at a fixed Kg a colour (System Settings › Production). Upload that side's imposed PDF, or complete it with the reason (at least 5 characters)`, 422);
+      throw new DomainError(`${sheet.number} can't be completed: ${unreadWords(unread)}, so its ink would only be estimated, not measured (System Settings › Production). Upload that side's imposed PDF, or complete it with the reason (at least 5 characters)`, 422);
     }
-    if (unread.length) warnings.unshift(`Completed without the PDF: ${unreadWords(unread)}; its inks are asked at a fixed Kg a colour (System Settings › Production). Reason: ${why}`);
+    if (unread.length) warnings.unshift(`Completed without the PDF: ${unreadWords(unread)}; its ink is estimated from the sheets, not measured (System Settings › Production). Reason: ${why}`);
     await this.docs.transition(ctx, { id, action: 'complete' });
     await ctx.tx.update(jobSheetRows).set({ completedQty: sql`${jobSheetRows.productionQty}` }).where(eq(jobSheetRows.sheetId, id));
     for (const r of sheet.rows) await ctx.tx.update(jobSheetRows).set({ artworkVersion: r.artworkCurrentVersion }).where(eq(jobSheetRows.id, r.id));
@@ -895,19 +915,22 @@ export class JobSheetService {
       if (!order) throw new DomainError('Order not found', 404);
       if (doc.status === 'pending' && order.status === ORDER_CLOSED) warnings.push(`${order.number} is closed (fully dispatched)`);
       if (doc.status === 'pending') warnings.push(...await this.paperTypeMismatches(ctx, h.paperItemId, [r.orderId]), ...await this.gsmMismatches(ctx, h.paperItemId, [r.orderId]));
-      // Pending after every sheet not cancelled, this one included (what is left to plan)
+      // Pending after this sheet (the earlier sheets and this one)
       const counts = doc.status === 'cancelled' ? null : { productionQty: r.productionQty, completedQty: r.completedQty };
-      const elsewhere = elsewhereOf(r.orderId);
+      // Pending as the old app shows it, by date: the order less what the sheets made before this one plan, then less this one
+      const elsewhere = elsewhereOf(r.orderId, { at: doc.createdAt, id });
       const closed = closedOfOrder(r.orderId);
       out.push({
         id: r.id, lineNo: r.lineNo, artworkId: r.artworkId, artworkNumber: aw.label, artworkStatus: aw.status, sobId: r.sobId, sobNumber: sob.label, orderId: r.orderId,
+        // The design's Art Work number on its order (the old app's Art Work No); artworkNumber is the A- document
+        designNumber: order.artworkNumber ?? null,
         orderNumber: order.number as string, clientName: order.clientName, productName: order.productName, orderQuantity: order.quantity,
         ups: r.ups, productionQty: r.productionQty, completedQty: r.completedQty, closedQty: closed.order,
         artworkVersion: r.artworkVersion, artworkCurrentVersion: revisions.find((x) => x.id === r.artworkId)?.currentVersion ?? 0, artworkRevision: r.artworkVersion === null ? null : revisionOf(r.artworkVersion),
         piecesPerPack: r.piecesPerPack,
         separatedWidthIn: r.separatedWidthIn === null ? null : Number(r.separatedWidthIn), separatedLengthIn: r.separatedLengthIn === null ? null : Number(r.separatedLengthIn), separatedSheetsPerParent: r.separatedSheetsPerParent,
         pendingQty: pendingOf(order.quantity, [...elsewhere.rows, ...(counts ? [counts] : [])], closed.order),
-        // Pending before this sheet: what its production is checked against (at most this + the max over order)
+        // Pending before this sheet: the order less what the sheets made before it plan
         openingPendingQty: pendingOf(order.quantity, elsewhere.rows, closed.order),
         batches: lines.filter((b) => b.rowId === r.id).map((b) => {
           const batch = order.batches.find((x) => x.id === b.batchId);
@@ -948,22 +971,26 @@ export class JobSheetService {
       paperCut: jobSheets.paperCut, machineId: jobSheets.machineId, machineName: jobSheets.machineName, artworks: sql<number>`(select count(*)::int from job_sheet_rows r where r.sheet_id = ${qualified(jobSheets.id)})`,
       createdAt: jobSheets.createdAt, createdOn: localDayOf(jobSheets.createdAt, jobSheets.companyId), plantId: jobSheets.plantId,
       // The Job Sheet report's columns: its ArtWorks and SOBs, how many ArtWorks are approved of all, a Job Card made (not cancelled)
-      artworkNumbers: sql<string[]>`array(select ad.number from job_sheet_rows r join documents ad on ad.id = r.artwork_id where r.sheet_id = ${qualified(jobSheets.id)} order by r.line_no)`,
+      artworkNumbers: sql<string[]>`array(select coalesce(nullif(o.artwork_number, ''), ad.number) from job_sheet_rows r join documents ad on ad.id = r.artwork_id join orders_received o on o.id = r.order_id where r.sheet_id = ${qualified(jobSheets.id)} order by r.line_no)`,
       // Row by row, as artworkNumbers: the two pair up
       sobNumbers: sql<string[]>`array(select sd.number from job_sheet_rows r join documents sd on sd.id = r.sob_id where r.sheet_id = ${qualified(jobSheets.id)} order by r.line_no)`,
       artworkStatus: sql<string>`(select count(*) filter (where ad.status = 'approved') || '/' || count(*) from job_sheet_rows r join documents ad on ad.id = r.artwork_id where r.sheet_id = ${qualified(jobSheets.id)})`,
+      // Its artworks with the client (sent, or sent back for changes): the list's Job Card button says Approval Pending
+      artworksWithClient: sql<number>`(select count(*)::int from job_sheet_rows r join documents ad on ad.id = r.artwork_id where r.sheet_id = ${qualified(jobSheets.id)} and ad.status in ('approval_pending', 'correction_required'))`,
       jobCardFlag: sql<string>`case when exists (select 1 from job_cards jc join documents cd on cd.id = jc.id where jc.sheet_id = ${qualified(jobSheets.id)} and cd.status <> 'cancelled') then 'Done' else 'Pending' end`,
       // Its next step's facts (owner 2026-11-09, the list's Next step): its Job Card
       jobCardId: sql<string | null>`(select jc.id from job_cards jc join documents cd on cd.id = jc.id where jc.sheet_id = ${qualified(jobSheets.id)} and cd.status <> 'cancelled' order by cd.created_at desc limit 1)`,
       jobCardNumber: sql<string | null>`(select cd.number from job_cards jc join documents cd on cd.id = jc.id where jc.sheet_id = ${qualified(jobSheets.id)} and cd.status <> 'cancelled' order by cd.created_at desc limit 1)`,
       clientNames: sql<string[]>`array(select distinct c.name from job_sheet_rows r join orders_received o on o.id = r.order_id join clients c on c.id = o.client_id where r.sheet_id = ${qualified(jobSheets.id)} order by 1)`,
+      // The Job Sheet report's Product Name (TEAM 2026-11-17): its products, each once, in row order
+      productNames: sql<string[]>`array(select p.name from job_sheet_rows r join orders_received o on o.id = r.order_id join products p on p.id = o.product_id where r.sheet_id = ${qualified(jobSheets.id)} group by p.name order by min(r.line_no))`,
       // The Job Sheet list's columns from its orders: categories, paper types, GSMs, and a repeat job among them
       categoryNames: sql<string[]>`array(select distinct c.name from job_sheet_rows r join orders_received o on o.id = r.order_id join categories c on c.id = o.category_id where r.sheet_id = ${qualified(jobSheets.id)} order by 1)`,
       paperTypeNames: sql<string[]>`array(select distinct pt.name from job_sheet_rows r join orders_received o on o.id = r.order_id join paper_types pt on pt.id = o.paper_type_id where r.sheet_id = ${qualified(jobSheets.id)} order by 1)`,
       gsms: sql<number[]>`array(select distinct o.gsm from job_sheet_rows r join orders_received o on o.id = r.order_id where r.sheet_id = ${qualified(jobSheets.id)} and o.gsm is not null order by 1)`,
       repeatJob: sql<boolean>`exists (select 1 from job_sheet_rows r join orders_received o on o.id = r.order_id where r.sheet_id = ${qualified(jobSheets.id)} and o.artwork_kind = 'repeat')`,
     }).from(jobSheets).innerJoin(documents, eq(documents.id, jobSheets.id)).innerJoin(items, eq(items.id, jobSheets.paperItemId)).where(where)
-      .orderBy(...sortOf(query.sort, { number: documents.number, paper: items.name, sheets: jobSheets.sheetQuantity, status: documents.status, createdAt: documents.createdAt, postingDate: jobSheets.postingDate }, [desc(documents.createdAt)]))
+      .orderBy(...sortOf(query.sort, { number: documents.number, jobCardNo: documents.number, jobSheetNo: documents.number, date: documents.createdAt, paper: items.name, sheets: jobSheets.sheetQuantity, status: documents.status, createdAt: documents.createdAt, postingDate: jobSheets.postingDate }, [desc(documents.createdAt)]))
       .limit(paging.limit).offset(paging.offset);
     const [{ total }] = await ctx.tx.select({ total: sql<number>`count(*)::int` }).from(jobSheets).innerJoin(documents, eq(documents.id, jobSheets.id))
       .innerJoin(items, eq(items.id, jobSheets.paperItemId)).where(where);
@@ -1002,7 +1029,12 @@ export class JobSheetService {
       paperTypeIds.length ? sql`exists (select 1 from job_sheet_rows r join orders_received o on o.id = r.order_id where r.sheet_id = ${qualified(jobSheets.id)} and o.paper_type_id in ${paperTypeIds})` : undefined,
       onLocalDays(jobSheets.createdAt, jobSheets.companyId, dateRangeOf(query)),
       q ? or(ilike(documents.number, likeText(q)), ilike(items.name, likeText(q)), ilike(jobSheets.machineName, likeText(q)),
-        sql`exists (select 1 from job_sheet_rows r join documents rd on rd.id in (r.artwork_id, r.sob_id, r.order_id) where r.sheet_id = ${qualified(jobSheets.id)} and rd.number ilike ${likeText(q)})`) : undefined,
+        sql`exists (select 1 from job_sheet_rows r join documents rd on rd.id in (r.artwork_id, r.sob_id, r.order_id) where r.sheet_id = ${qualified(jobSheets.id)} and rd.number ilike ${likeText(q)})`,
+        // TEAM's Job Sheet list searched the client, product, category, paper type and its status too
+        sql`exists (select 1 from job_sheet_rows r join orders_received o on o.id = r.order_id join clients c on c.id = o.client_id join products p on p.id = o.product_id
+          left join categories cat on cat.id = o.category_id left join paper_types pt on pt.id = o.paper_type_id
+          where r.sheet_id = ${qualified(jobSheets.id)} and (c.name ilike ${likeText(q)} or o.artwork_number ilike ${likeText(q)} or p.name ilike ${likeText(q)} or cat.name ilike ${likeText(q)} or pt.name ilike ${likeText(q)}))`,
+        ilike(documents.status, likeText(q))) : undefined,
       query.card === 'made' ? CARD_MADE : query.card === 'none' ? sql`not ${CARD_MADE}` : undefined,
       planStatuses.length ? sql`${PLAN_STATUS_SQL} in ${planStatuses}` : undefined,
       query.hideClosed === true || query.hideClosed === 'true' ? sql`${PLAN_STATUS_SQL} <> 'Closed'` : undefined,

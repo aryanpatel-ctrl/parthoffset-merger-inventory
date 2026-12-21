@@ -107,9 +107,25 @@ export const operationRequirements = pgTable('operation_requirements', {
   tools: text('tools').array().notNull().default(sql`'{}'::text[]`),
   /** Its output waits for an accepted in-process quality check (owner 2026-11-21; ERPNext: Quality Inspection Required) */
   inProcessCheck: boolean('in_process_check').notNull().default(false),
+  /** It takes nothing until the step before it has its final entry (owner 2026-12-13, 0290); off: steps overlap */
+  waitsForPrevious: boolean('waits_for_previous').notNull().default(false),
   /** The press (tools for later steps made while it runs) and the default rework step; null: the platform's (Printing, Packing) */
   isPress: boolean('is_press'),
   defaultRework: boolean('default_rework'),
+  /**
+   * Its QC (owner 2026-12-14, the final flow, 0296): the QC template (an in-process check list of this process) its QC
+   * reads (null: the check list that fits the product); whether QC may send pieces to rework; where it runs (ask on each
+   * job, always in house, always at a job worker); whether accepted output goes on in part batches (off: once completed).
+   * The template's foreign key is in the migration (qc_check_lists is in manufacturing.ts, which imports this file)
+   */
+  qcTemplateId: uuid('qc_template_id'),
+  reworkAllowed: boolean('rework_allowed').notNull().default(true),
+  execution: text('execution').notNull().default('ask').$type<'ask' | 'internal' | 'external'>(),
+  partialTransfer: boolean('partial_transfer').notNull().default(true),
+  /** First-piece QC (owner 2026-12-20, 0301): good output waits until QC passed a first piece of the step */
+  firstPieceCheck: boolean('first_piece_check').notNull().default(false),
+  /** Minimum transfer quantity (owner 2026-12-21, 0307): a part batch sends at least this (its unit out); null: any */
+  minTransfer: numeric('min_transfer', { precision: 14, scale: 3 }),
   updatedBy: uuid('updated_by'),
   updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
 }, (t) => [
@@ -117,6 +133,8 @@ export const operationRequirements = pgTable('operation_requirements', {
   check('operation_requirements_materials', sql`${t.materialTypes} <@ array['paper', 'ink', 'films', 'packing', 'other']::text[]`),
   check('operation_requirements_tools', sql`${t.tools} <@ array['printing_plate', 'coating_plate', 'die_drawing', 'foils', 'emboss', 'spot_uv_film']::text[]`),
   foreignKey({ name: 'operation_requirements_operation_fk', columns: [t.tenantId, t.code], foreignColumns: [operationTypes.tenantId, operationTypes.code] }),
+  check('operation_requirements_execution', sql`${t.execution} in ('ask', 'internal', 'external')`),
+  index('operation_requirements_qc_template_fk_idx').on(t.tenantId, t.qcTemplateId),
 ]);
 
 /**
@@ -323,6 +341,10 @@ export const tools = pgTable('tools', {
   remark: text('remark'),
   // The process step it was made in (null: entered by hand)
   sourceStepId: uuid('source_step_id'),
+  // At a job worker now (0283): who has it, on which Subcontracting Order, since when
+  outSupplierId: uuid('out_supplier_id'),
+  outOrderId: uuid('out_order_id'),
+  outSince: timestamp('out_since', { withTimezone: true }),
   status: integer('status').notNull().default(1),
   createdBy: uuid('created_by'),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
@@ -450,6 +472,22 @@ export const floorPersonWorkCentres = pgTable('floor_person_work_centres', {
 ]);
 
 /**
+ * Operator skills (owner 2026-12-21, plan.txt: the Operator Master's skills; step 15 "Authorised operator"): the
+ * processes (Process Master codes) a person is qualified for, each until a date (none: no end)
+ */
+export const floorPersonSkills = pgTable('floor_person_skills', {
+  tenantId: uuid('tenant_id').notNull().references(() => tenants.id),
+  personId: uuid('person_id').notNull(),
+  operation: text('operation').notNull(),
+  validUntil: date('valid_until'),
+}, (t) => [
+  primaryKey({ columns: [t.personId, t.operation] }),
+  index('floor_person_skills_person_id_fk_idx').on(t.tenantId, t.personId),
+  check('floor_person_skills_operation', sql`length(${t.operation}) between 1 and 60`),
+  foreignKey({ name: 'floor_person_skills_person_fk', columns: [t.tenantId, t.personId], foreignColumns: [floorPeople.tenantId, floorPeople.id] }).onDelete('cascade'),
+]);
+
+/**
  * Standard values per operation (SAP: a routing operation's standard values; D365: operation relations for all items):
  * an operation's speed an hour (in its input unit: sheets, or pieces for the pieces' operations), make-ready minutes,
  * make-ready waste (per plate change on printing) and running waste %, for every plant (no plant) or one plant. A
@@ -482,4 +520,74 @@ export const operationStandards = pgTable('operation_standards', {
   foreignKey({ name: 'operation_standards_plant_fk', columns: [t.tenantId, t.plantId], foreignColumns: [plants.tenantId, plants.id] }),
   index('operation_standards_operation_fk_idx').on(t.tenantId, t.operation),
   operationFk('operation_standards_operation_fk', t),
+]);
+
+/**
+ * The coating master of the owner's coating and lamination document (owner 2026-12-12, "everything from the PDF"):
+ * a row a coat a coating puts on the sheet. Its Process Options (Coating) say which jobs take it; a drip-off is two
+ * rows (its primer, over the sheet outside the gloss, and its topcoat). Worked out for a job as its ink is
+ * (production/domain/finish-rules):  Kg = sheets × sheet m² × covered × g/m² ÷ 1000 × (1 + wastage %) + dead-load Kg
+ */
+export const coatingStandards = pgTable('coating_standards', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  tenantId: uuid('tenant_id').notNull().references(() => tenants.id),
+  name: text('name').notNull(),
+  /** full: the whole sheet; outside_gloss: the sheet less its gloss (a drip-off's primer) */
+  covers: text('covers').notNull().default('full'),
+  coatedGsm: numeric('coated_gsm', { precision: 6, scale: 2 }).notNull(),
+  uncoatedGsm: numeric('uncoated_gsm', { precision: 6, scale: 2 }).notNull(),
+  wastagePct: numeric('wastage_pct', { precision: 5, scale: 2 }).notNull().default('0'),
+  /** Kg once a job: what stays in the coater's pan or the duct */
+  deadLoadKg: numeric('dead_load_kg', { precision: 8, scale: 3 }).notNull().default('0'),
+  /** The stock item the MR asks (none yet: the job says so) */
+  itemId: uuid('item_id'),
+  /** The Coating options it is for */
+  optionIds: uuid('option_ids').array().notNull().default(sql`'{}'::uuid[]`),
+  status: integer('status').notNull().default(1),
+  createdBy: uuid('created_by'),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+}, (t) => [
+  unique('coating_standards_tenant_id').on(t.tenantId, t.id),
+  uniqueIndex('coating_standards_tenant_name').on(t.tenantId, sql`lower(${t.name})`),
+  foreignKey({ name: 'coating_standards_item_fk', columns: [t.tenantId, t.itemId], foreignColumns: [items.tenantId, items.id] }),
+  index('coating_standards_item_id_fk_idx').on(t.tenantId, t.itemId),
+  check('coating_standards_status', sql`${t.status} in (0, 1)`),
+  check('coating_standards_covers', sql`${t.covers} in ('full', 'outside_gloss')`),
+  check('coating_standards_figures', sql`${t.coatedGsm} > 0 and ${t.coatedGsm} <= 200 and ${t.uncoatedGsm} > 0 and ${t.uncoatedGsm} <= 200 and ${t.wastagePct} >= 0 and ${t.wastagePct} <= 100 and ${t.deadLoadKg} >= 0 and ${t.deadLoadKg} <= 1000`),
+]);
+
+/**
+ * The lamination film master of the same document: a film, its microns and density, the running spoilage, the Kg
+ * that threads the laminator, and a wet film's glue. Its Process Options (Lamination) say which jobs take it.
+ *   Film Kg = sheets × sheet m² × µm × g/cm³ ÷ 1000 × (1 + spoilage %) + setup Kg;  glue Kg = sheets × sheet m² × g/m² ÷ 1000
+ */
+export const laminationFilmStandards = pgTable('lamination_film_standards', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  tenantId: uuid('tenant_id').notNull().references(() => tenants.id),
+  name: text('name').notNull(),
+  microns: numeric('microns', { precision: 6, scale: 2 }).notNull(),
+  density: numeric('density', { precision: 5, scale: 3 }).notNull(),
+  spoilagePct: numeric('spoilage_pct', { precision: 5, scale: 2 }).notNull().default('0'),
+  /** Kg once a job: what threads the nip rollers while the drum warms */
+  setupKg: numeric('setup_kg', { precision: 8, scale: 3 }).notNull().default('0'),
+  /** A wet film's laminating glue over the whole sheet, g/m² (0: thermal, no glue) */
+  wetGlueGsm: numeric('wet_glue_gsm', { precision: 6, scale: 2 }).notNull().default('0'),
+  filmItemId: uuid('film_item_id'),
+  glueItemId: uuid('glue_item_id'),
+  /** The Lamination options it is for */
+  optionIds: uuid('option_ids').array().notNull().default(sql`'{}'::uuid[]`),
+  status: integer('status').notNull().default(1),
+  createdBy: uuid('created_by'),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+}, (t) => [
+  unique('lamination_film_standards_tenant_id').on(t.tenantId, t.id),
+  uniqueIndex('lamination_film_standards_tenant_name').on(t.tenantId, sql`lower(${t.name})`),
+  foreignKey({ name: 'lamination_film_standards_film_item_fk', columns: [t.tenantId, t.filmItemId], foreignColumns: [items.tenantId, items.id] }),
+  foreignKey({ name: 'lamination_film_standards_glue_item_fk', columns: [t.tenantId, t.glueItemId], foreignColumns: [items.tenantId, items.id] }),
+  index('lamination_film_standards_film_item_id_fk_idx').on(t.tenantId, t.filmItemId),
+  index('lamination_film_standards_glue_item_id_fk_idx').on(t.tenantId, t.glueItemId),
+  check('lamination_film_standards_status', sql`${t.status} in (0, 1)`),
+  check('lamination_film_standards_figures', sql`${t.microns} > 0 and ${t.microns} <= 500 and ${t.density} > 0 and ${t.density} <= 5 and ${t.spoilagePct} >= 0 and ${t.spoilagePct} <= 100 and ${t.setupKg} >= 0 and ${t.setupKg} <= 1000 and ${t.wetGlueGsm} >= 0 and ${t.wetGlueGsm} <= 200`),
 ]);

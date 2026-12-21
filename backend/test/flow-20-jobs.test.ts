@@ -59,8 +59,8 @@ import { SobService } from '../src/modules/sales/sob.service';
 import { StockLedgerService } from '../src/modules/stock/stock-ledger.service';
 import { startApp } from './helpers';
 
-/** These sheets have no imposed PDF: completed with the reason, their inks asked at 1 Kg a colour (JobSheetService.complete) */
-const NO_PDF = { withoutPdfReason: 'No PDF in this test: inks at 1 Kg a colour' };
+/** These sheets have no imposed PDF: completed with the reason, their inks estimated from the sheets (JobSheetService.complete) */
+const NO_PDF = { withoutPdfReason: 'No PDF in this test: inks estimated' };
 
 let app: INestApplication;
 let http: Awaited<ReturnType<typeof startApp>>['http'];
@@ -259,7 +259,7 @@ describe('twenty jobs through the whole flow', () => {
   });
 
   test('J6 an order in batches: the sheet plans each batch, and the job runs through', async () => {
-    const order = await takeOrder({ quantity: undefined, batchRequired: true, batches: [{ name: 'B1', quantity: 6000 }, { name: 'B2', quantity: 4000 }] }, 5);
+    const order = await takeOrder({ quantity: undefined, batchRequired: true, batches: [{ name: 'B1', quantity: 6000, mfgDate: '10/2026', expDate: '09/2028' }, { name: 'B2', quantity: 4000, mfgDate: '10/2026', expDate: '09/2028' }] }, 5);
     const a = await toArtwork(order.id);
     await approvedByClient(a.awId);
     const [b1, b2] = (await inT((ctx) => svc.orders().get(ctx, order.id))).batches;
@@ -343,14 +343,13 @@ describe('twenty jobs through the whole flow', () => {
     expect((await clientSays(first, 'Approve')).body.status).toBe(false);
     const second = await sendToClient(a.awId);
     const reminded = await inT((ctx) => svc.aws().sendReminder(ctx, a.awId, {}));
-    // The reminder replaced the live link on the device that opened it: the old one no longer decides, the new one does
-    const fresh = { token: (/[?&]token=([0-9a-f]{64})/.exec((reminded.links as { kind: string; linkPath: string }[]).find((l) => l.kind !== 'viewer')?.linkPath as string) as RegExpExecArray)[1], device: second.device };
-    expect((await clientSays(second, 'Approve')).body.status).toBe(false);
-    // The reminder replaced the live link on the same device: it decides
+    // The reminder sends the same link again (as the current app): it keeps working on the device that opened it
+    const again = (/[?&]token=([0-9a-f]{64})/.exec((reminded.links as { kind: string; linkPath: string }[]).find((l) => l.kind !== 'viewer')?.linkPath as string) as RegExpExecArray)[1];
+    expect(again).toBe(second.token);
     const live = (await owner.query(`select count(*)::int as n from artwork_tokens where artwork_id = $1 and revoked_at is null and kind <> 'viewer'`, [a.awId])).rows[0].n;
     expect(live).toBe(1);
     expect(await statusOf(a.awId)).toBe('approval_pending');
-    expect((await clientSays(fresh, 'Approve')).status).toBe(200);
+    expect((await clientSays(second, 'Approve')).status).toBe(200);
     expect(await statusOf(a.awId)).toBe('approved');
     jobs.J10 = { orderIds: [order.id], sobIds: [a.sobId], awIds: [a.awId] };
   });

@@ -70,6 +70,10 @@ const CODE = /^[A-Z0-9][A-Z0-9/_-]{0,29}$/;
 const HSN = /^\d{4}(\d{2}(\d{2})?)?$/;
 /** The setting: an HSN code's least digits (4, 6 or 8) */
 export const HSN_MIN_DIGITS = 'masters.hsn_min_digits';
+/** Whether a paper (not a template) is saved only with its sheet width and length (owner 2026-12-12: the ink, coating and sheet checks need them) */
+export const PAPER_NEEDS_SIZE = 'masters.paper_needs_size';
+/** Whether a paper saved on its form needs its Paper Type (owner 2026-12-12: it says whether the paper is coated, for the ink and coating) */
+export const PAPER_NEEDS_TYPE = 'masters.paper_needs_type';
 /** The setting: the HSN a product's finished goods item is made with (481920: folding cartons of non-corrugated board) */
 export const FINISHED_GOODS_HSN = 'masters.finished_goods_hsn';
 const n = (v: string | null) => (v === null ? null : Number(v));
@@ -226,6 +230,17 @@ export class ItemsService {
    * The HSN code as long as the tenant asks (setting masters.hsn_min_digits: 4, 6 or 8; GST: 6 digits from ₹5 crore
    * turnover on B2B invoices, 4 below; ERPNext's GST Settings default 6)
    */
+  /**
+   * A paper's sheet size, asked where the tenant asks it (setting masters.paper_needs_size, on unless set): the job's
+   * ink, coating, lamination and its sheet checks are worked out from it. A template has none (its variants do)
+   */
+  private async assertPaperSize(ctx: Ctx, type: ItemType, template: boolean, name: string, attributes: Record<string, unknown>) {
+    if (type !== 'paper' || template) return;
+    if (Number(attributes.widthIn) > 0 && Number(attributes.lengthIn) > 0) return;
+    if ((await this.settings.get<boolean>(ctx, PAPER_NEEDS_SIZE)).value === false) return;
+    throw new DomainError(`${name}: give the sheet width and length (the job's ink, coating and sheet checks are worked out from it)`, 422);
+  }
+
   private async assertHsnDigits(ctx: Ctx, hsnCode: string | null) {
     if (!hsnCode) return;
     const min = Number((await this.settings.get<number>(ctx, HSN_MIN_DIGITS)).value ?? 4);
@@ -295,10 +310,21 @@ export class ItemsService {
     });
   }
 
-  async create(ctx: Ctx, input: ItemInput) {
+  /**
+   * A paper saved on its form (`form`: the Paper screen) needs its Paper Type where the tenant asks it (setting
+   * masters.paper_needs_type, on unless set): it says whether the paper is coated, which its ink and coating use. A
+   * template is left out
+   */
+  private async assertPaperTypeChosen(ctx: Ctx, paper: { type: string; template: boolean; paperTypeId: unknown; name: string }) {
+    if (paper.type !== 'paper' || paper.template || (typeof paper.paperTypeId === 'string' && paper.paperTypeId.trim())) return;
+    if ((await this.settings.get<boolean>(ctx, PAPER_NEEDS_TYPE)).value === false) return;
+    throw new DomainError(`${paper.name || 'The paper'}: choose its Paper Type (it says whether the paper is coated: its ink and coating are worked out from it)`, 422);
+  }
+
+  async create(ctx: Ctx, input: ItemInput, opts: { form?: boolean } = {}) {
     const type = itemTypeOf(String(input.itemType || ''));
     if (type === 'finished') throw new DomainError('A finished goods item is made by the platform from its product (one per product), not added by hand', 422);
-    return this.insert(ctx, type, input);
+    return this.insert(ctx, type, input, opts);
   }
 
   /**
@@ -328,7 +354,7 @@ export class ItemsService {
     await this.audit.record(ctx, { docType: 'ITEM', docId: row.id, action: 'update', changes, reason: 'Its product changed' });
   }
 
-  private async insert(ctx: Ctx, type: ItemType, given: ItemInput): Promise<ItemRecord> {
+  private async insert(ctx: Ctx, type: ItemType, given: ItemInput, opts: { form?: boolean } = {}): Promise<ItemRecord> {
     const book = await unitsOf(ctx);
     const template = type === 'paper' && given.hasVariants === true;
     // A variant made from a template takes the template's listed fields (ERPNext's Item Variant Settings)
@@ -341,10 +367,12 @@ export class ItemsService {
     const size = detailed.template && detailed.name === undefined ? sizeValue(detailed.attributes?.widthIn, detailed.attributes?.lengthIn) : null;
     const input = size && detailed.template ? { ...detailed, name: `${detailed.template.name} - ${size}` } : detailed;
     const v = this.values(type, input, book);
+    await this.assertPaperSize(ctx, type, template, v.name, v.attributes as Record<string, unknown>);
     await this.assertNameFree(ctx, type, v.name, undefined, template);
     await this.assertHsnDigits(ctx, v.hsnCode);
     v.hsnCode = await this.hsn.resolve(ctx, v.hsnCode, null);
     await this.assertPaperType(ctx, v.paperTypeId);
+    if (opts.form) await this.assertPaperTypeChosen(ctx, { type, template, paperTypeId: v.paperTypeId, name: v.name });
     const taxes = (await this.taxesOf(ctx, input, [])) ?? [];
     const purchaseUom = this.purchaseUomOf(book, input.purchaseUom, null, v.stockUom, v.uoms);
     // A paper is a variant of its family's template (the one given, else found or made now)
@@ -382,7 +410,7 @@ export class ItemsService {
     if (pt.status !== 1) throw new DomainError(`Paper type ${pt.name} is inactive: choose an active one`, 422);
   }
 
-  async update(ctx: Ctx, id: string, input: ItemInput) {
+  async update(ctx: Ctx, id: string, input: ItemInput, opts: { form?: boolean } = {}) {
     const before = await this.get(ctx, id);
     if (input.itemType && input.itemType !== before.itemType) throw new DomainError('An item\'s type can\'t change: make a new item', 422);
     if (input.code && input.code.trim().toUpperCase() !== before.code) throw new DomainError('An item\'s code can\'t change', 422);
@@ -419,12 +447,15 @@ export class ItemsService {
     const links = { variantOf, itemGroupId, purchaseUom };
     // Its own over-receipt / over-delivery allowance (report 2026-12-01 item 20)
     const allow = { overDeliveryReceiptAllowance: allowanceOf(input.overDeliveryReceiptAllowance, before.overDeliveryReceiptAllowance) };
+    // Its details saved again (the paper form): its size is asked as on a new one
+    if (input.attributes !== undefined) await this.assertPaperSize(ctx, type, before.hasVariants, v.name, v.attributes as Record<string, unknown>);
     if (before.status === 1 && v.name.trim().toLowerCase() !== before.name.trim().toLowerCase()) await this.assertNameFree(ctx, type, v.name, id, before.hasVariants);
     if (input.hsnCode !== undefined && v.hsnCode !== stored.hsnCode) {
       await this.assertHsnDigits(ctx, v.hsnCode);
       v.hsnCode = await this.hsn.resolve(ctx, v.hsnCode, stored.hsnCode);
     }
     if (v.paperTypeId !== before.paperTypeId) await this.assertPaperType(ctx, v.paperTypeId);
+    if (opts.form) await this.assertPaperTypeChosen(ctx, { type, template: before.hasVariants, paperTypeId: v.paperTypeId, name: v.name });
     const after = { ...before, ...v, ...links, ...allow, purchaseUoms: v.uoms, taxes };
     // Every document keeps the item's quantities in its stock unit (SAP: the base unit can't change once used)
     if (v.stockUom !== before.stockUom) {

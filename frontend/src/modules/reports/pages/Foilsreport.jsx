@@ -31,6 +31,8 @@ export default function Foilsreport() {
   const [selectedRows, setSelectedRows] = useState([]);
   const [reload, setReload] = useState(0);
   const [query, setQuery] = useState("");
+  // The list's column header sort ("-orderNo,-updatedAt"): the download sends it, with the search, as the old team's
+  const [listSort, setListSort] = useState("");
   const [filters, setFilters] = useState([{ columnName: "", searchType: "", searchValue: "" }]);
   const [fromDate, setFromDate] = useState("");
   const [toDate, setToDate] = useState("");
@@ -271,6 +273,8 @@ export default function Foilsreport() {
       if (fromDate) queryParams.append("fromDate", fromDate);
       if (toDate) queryParams.append("toDate", toDate);
       if (statusTab) queryParams.append("status", statusTab);
+      if (query && String(query).trim()) queryParams.append("search", String(query).trim());
+      if (listSort) queryParams.append("sort", listSort);
 
       await downloadReport(`/report-foils/foils?${queryParams.toString()}`, "FoilsReport.xlsx");
     } catch (error) {
@@ -576,6 +580,7 @@ export default function Foilsreport() {
         setSelectedRows={setSelectedRows}
         reload={reload}
         query={query}
+        onSortChange={setListSort}
         setQuery={setQuery}
         status={statusTab === "deleted" ? "deleted" : "all"}
         showStatus={true}

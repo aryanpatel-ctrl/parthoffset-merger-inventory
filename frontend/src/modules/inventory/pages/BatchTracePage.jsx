@@ -8,6 +8,8 @@ import { inventoryStockService } from "../../../api/services/inventoryModule.ser
 import { DocPage, FieldSection, ItemsGrid, formatDate, formatDateTime, formatNumber, formatQty } from "../../../shared/doc";
 import { docUrlOf } from "../utils/docLifecycle";
 import { movementLabel } from "../utils/stockMovement";
+import { usePermission } from "../../../hooks/usePermission";
+import QualityHoldDialog from "../components/QualityHoldDialog";
 
 const TRACE = "/admin/inventory/batch-trace";
 const DocLink = ({ to, children }) => (to ? <Link as={RouterLink} to={to} textDecoration="underline" textDecorationColor="border.strong">{children}</Link> : <Text as="span">{children}</Text>);
@@ -49,6 +51,8 @@ function MadeAndDispatched({ jobs }) {
           { key: "batch", label: "Batch", render: (m) => <DocLink to={traceUrl("", m.item, m.batch)}>{m.batch}</DocLink> },
           { key: "order", label: "Order", render: (m) => <Doc doc={m.order} /> },
           { key: "qty", label: "Received", align: "right", render: (m) => formatNumber(m.quantity) },
+          // Owner 2026-12-14: the last step's runs its pieces came from, first in, first out
+          { key: "fromRuns", label: "From runs", render: (m) => <RunsFrom from={m.fromRuns} /> },
         ]} />
       </FieldSection>
       <FieldSection label="Where they went: each dispatch to its customer (a cancelled one is left out)">
@@ -61,6 +65,48 @@ function MadeAndDispatched({ jobs }) {
           { key: "batch", label: "Batch", render: (d) => d.batch },
           { key: "order", label: "Order", render: (d) => <Doc doc={d.order} /> },
           { key: "qty", label: "Dispatched", align: "right", render: (d) => formatNumber(d.quantity) },
+        ]} />
+      </FieldSection>
+    </>
+  );
+}
+/**
+ * The runs that worked it and its job work (owner 2026-12-13, the workflow PDF's suspect lot: "trace which runs used
+ * it"): each job's step entries, the first step's (the ones that took the paper) marked, and what went to job workers
+ */
+/** The runs a run or a batch took from (owner 2026-12-14: a batch number per run), each with how much */
+function RunsFrom({ from, unit }) {
+  if (!(from || []).length) return <Muted>—</Muted>;
+  return <Text as="span" fontSize="sm">{from.map((f) => `${f.code} (${formatNumber(f.quantity)}${unit ? ` ${unit}` : ""})`).join(", ")}</Text>;
+}
+
+function RunsAndJobWork({ jobs }) {
+  const runs = jobs.flatMap((j) => (j.runs || []).map((r) => ({ ...r, job: j.job })));
+  const work = jobs.flatMap((j) => (j.jobWork || []).map((w) => ({ ...w, job: j.job })));
+  const opc = (d) => (d?._id ? <DocLink to={`/admin/manufacturing/operation-cards/${d._id}`}>{d.number}</DocLink> : <Muted>—</Muted>);
+  return (
+    <>
+      <FieldSection label="The runs that worked it: each step entry of its job is a batch (the first step's took the paper); each took from the runs of the step before it, oldest first">
+        <ItemsGrid mode="read" rows={runs} rowKey={(r, i) => `${r.card?._id}|${r.rowNo}|${i}`} emptyText="No step entry yet" columns={[
+          { key: "job", label: "Job Card", render: (r) => r.job?.number || <Muted>—</Muted> },
+          { key: "card", label: "Operation Card", render: (r) => opc(r.card) },
+          { key: "code", label: "Run batch", render: (r) => <Text as="span" fontWeight="medium" data-testid="run-batch">{r.code}</Text> },
+          { key: "operation", label: "Step", render: (r) => <HStack spacing={2}><Text as="span">{`${r.operation}${r.side ? ` (${r.side})` : ""}`}</Text>{r.firstStep && <Badge colorScheme="orange" variant="subtle">took the paper</Badge>}</HStack> },
+          { key: "on", label: "On", render: (r) => formatDate(r.entryDate) },
+          { key: "machine", label: "Machine", render: (r) => r.machine || <Muted>—</Muted> },
+          { key: "good", label: "Good", align: "right", render: (r) => formatNumber(r.good) },
+          { key: "waste", label: "Waste", align: "right", render: (r) => formatNumber(r.waste) },
+          { key: "from", label: "Took from", render: (r) => <RunsFrom from={r.from} unit={r.fromUnit} /> },
+        ]} />
+      </FieldSection>
+      <FieldSection label="Sent to job workers for its job (a cancelled one is left out)">
+        <ItemsGrid mode="read" rows={work} rowKey={(w, i) => `${w.challan?._id}|${i}`} emptyText="Nothing sent to a job worker" columns={[
+          { key: "on", label: "On", render: (w) => (w.challanDate ? formatDate(w.challanDate) : <Muted>—</Muted>) },
+          { key: "challan", label: "Send to Subcontractor", render: (w) => (w.challan?._id ? <DocLink to={`/admin/manufacturing/job-work/${w.challan._id}`}>{w.challan.number}</DocLink> : <Muted>—</Muted>) },
+          { key: "operation", label: "Step", render: (w) => w.operation },
+          { key: "supplier", label: "Job Worker", render: (w) => w.supplier },
+          { key: "pieces", label: "Pieces", align: "right", render: (w) => (w.pieces === null ? <Muted>—</Muted> : formatNumber(w.pieces)) },
+          { key: "status", label: "Status", render: (w) => String(w.status || "").replace(/_/g, " ") },
         ]} />
       </FieldSection>
     </>
@@ -155,6 +201,9 @@ function JobTrace({ jobId }) {
       }, {
         key: "made", label: `Made and dispatched (${(data.made || []).length})`,
         content: <MadeAndDispatched jobs={[{ job: data.job, made: data.made || [], dispatched: data.dispatched || [] }]} />,
+      }, {
+        key: "runs", label: `Runs and job work (${(data.runs || []).length + (data.jobWork || []).length})`,
+        content: <RunsAndJobWork jobs={[{ job: data.job, runs: data.runs || [], jobWork: data.jobWork || [] }]} />,
       }]}
     />
   );
@@ -163,6 +212,8 @@ function JobTrace({ jobId }) {
 /** One batch traced both ways */
 function BatchTrace({ itemType, refId, batch }) {
   const navigate = useNavigate();
+  const { hasPermission } = usePermission();
+  const [holding, setHolding] = useState(false);
   const query = useQuery({
     queryKey: qk.inventory.stock.extra("batch-trace", itemType, refId, batch),
     queryFn: async ({ signal }) => (await inventoryStockService.traceBatch({ itemType, ref: refId, batch }, { signal }))?.data,
@@ -192,6 +243,9 @@ function BatchTrace({ itemType, refId, batch }) {
   const other = (l) => (l.otherBatch ? <> <DocLink to={traceUrl(t.item.itemType, t.item._id, l.otherBatch)}>{l.otherBatch}</DocLink></> : null);
   const record = self?.record;
   const blocked = record?.status === "blocked";
+  // A Quality Hold (owner 2026-12-21): held wherever it is, or rejected on one
+  const BADGE = { blocked: ["purple", "Blocked"], held: ["red", "On Quality Hold"], rejected: ["red", "Rejected"] };
+  const [badgeColor, badgeText] = BADGE[record?.status] ?? ["green", "Usable"];
   const fromSuppliers = [...new Set(cameFrom.map((l) => l.supplier?.name).filter(Boolean))];
   const jobs = [...new Set(wentTo.map((l) => l.job?.number).filter(Boolean))];
   const totals = self.totals;
@@ -199,7 +253,7 @@ function BatchTrace({ itemType, refId, batch }) {
     ? { color: "red", text: `In ${q(totals.in)}, out ${q(totals.out)}, but ${q(totals.now)} is left: the batch's movements do not add up. Check the Ledger Check page.` }
     : { color: blocked ? "purple" : "blue", text: [
       `${q(totals.in)} came in${fromSuppliers.length ? ` (from ${fromSuppliers.join(", ")})` : ""}, ${q(totals.out)} went out${jobs.length ? ` (to ${jobs.join(", ")})` : ""}, ${q(totals.now)} is left.`,
-      blocked ? "Blocked by a failed retest." : "",
+      blocked ? "Blocked by a failed retest." : record?.status === "held" ? "On a Quality Hold: not used anywhere until QC releases it." : record?.status === "rejected" ? "Rejected on its Quality Hold." : "",
     ].filter(Boolean).join(" ") };
 
   const lineColumns = (dir) => [
@@ -233,6 +287,9 @@ function BatchTrace({ itemType, refId, batch }) {
     ...((t.jobs || []).length ? [{
       key: "made", label: `Made into and dispatched (${t.jobs.reduce((n, j) => n + j.made.length, 0)})`,
       content: <MadeAndDispatched jobs={t.jobs} />,
+    }, {
+      key: "runs", label: `Runs and job work (${t.jobs.reduce((n, j) => n + (j.runs || []).length + (j.jobWork || []).length, 0)})`,
+      content: <RunsAndJobWork jobs={t.jobs} />,
     }] : []),
     {
       key: "now", label: `Now (${now.length})`,
@@ -287,12 +344,15 @@ function BatchTrace({ itemType, refId, batch }) {
     <DocPage
       title={`Batch ${t.batch}`}
       subtitle={[t.item.itemName, unit, record?.expiryDate ? `expires ${formatDate(record.expiryDate)}` : null].filter(Boolean).join(" · ")}
-      indicator={<Badge colorScheme={blocked ? "purple" : "green"} variant="subtle" textTransform="none" px={2} borderRadius="md">{blocked ? "Blocked" : "Usable"}</Badge>}
+      indicator={<Badge colorScheme={badgeColor} variant="subtle" textTransform="none" px={2} borderRadius="md" data-testid="trace-batch-status">{badgeText}</Badge>}
+      primaryAction={hasPermission("grn_qc") && (!record || record.status === "usable") && totals.now > 0 ? { label: "Put on Quality Hold", onClick: () => setHolding(true), testId: "trace-hold" } : undefined}
       secondaryAction={{ label: "New search", onClick: () => navigate(TRACE) }}
       notice={notice}
       tabs={tabs}
       sideBelow={<DocLink to={`/admin/inventory/stock/item/${t.item.itemType}/${encodeURIComponent(t.item._id)}`}>{t.item.itemName}: its stock page</DocLink>}
-    />
+    >
+      <QualityHoldDialog isOpen={holding} onClose={() => setHolding(false)} item={{ _id: t.item._id, itemName: t.item.itemName }} batch={t.batch} />
+    </DocPage>
   );
 }
 

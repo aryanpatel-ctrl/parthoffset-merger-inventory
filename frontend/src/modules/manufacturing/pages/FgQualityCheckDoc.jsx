@@ -13,6 +13,7 @@ import { formatDate, formatNumber } from "../../../shared/doc/format.js";
 import { ErpCard, ErpFields, ErpGrid, ErpHeadline, ErpPageHead, ErpSection, ErpSidebar, IndicatorPill } from "../../../shared/erp";
 import { useDocTrail } from "../../order/components/DocTrail";
 import FieldsDialog from "../components/FieldsDialog";
+import FgHoldDialog from "../components/FgHoldDialog";
 import { DocSteps, useEditing } from "../components/JobSheetParts";
 
 const RESULT = { pass: ["Pass", "green"], fail: ["Fail", "red"], na: ["Not applicable", "gray"] };
@@ -39,9 +40,12 @@ export default function FgQualityCheckDoc() {
   const { busy, act } = useDocAction();
   const [cancelling, setCancelling] = useState(false);
   const [reworking, setReworking] = useState(false);
+  const [holding, setHolding] = useState(false);
   if (failed) return <DocNotFound name="FG Quality Check" backTo="/admin/manufacturing/quality" backLabel="Back to FG Quality Checks" error={failed} onRetry={reload} />;
   if (!fqc) return <DocLoading name="FG Quality Check" />;
   const t = fqc.totals;
+  // Counts only (owner 2026-12-14): no readings taken, just how many passed and failed
+  const counted = fqc.lines.every((l) => !(l.checks ?? []).length);
   const jobId = fqc.job._id ?? fqc.job.id;
   const receiptId = fqc.receipt._id ?? fqc.receipt.id;
   const cancelled = fqc.status === "cancelled";
@@ -51,9 +55,17 @@ export default function FgQualityCheckDoc() {
   // Nothing changes on a cancelled check, nor on a closed job's (its figures are frozen)
   const mayEdit = (mayUpdate || mayInspect) && !cancelled && fqc.job.status !== "closed";
   const mayChange = editing && mayUpdate;
-  // F11: rejected pieces reworked (a rework card on the job)
-  const rejectedLines = (fqc.lines ?? []).filter((l) => l.rejected > 0);
-  const mayRework = mayChange && !cancelled && rejectedLines.length > 0 && !["closed", "cancelled"].includes(fqc.job.status);
+  // F11: rejected pieces reworked (a rework card on the job); the rework bucket (owner 2026-12-20) first
+  const rejectedLines = (fqc.lines ?? []).filter((l) => l.rejected + (l.rework ?? 0) > 0);
+  const jobOpen = !["closed", "cancelled"].includes(fqc.job.status);
+  const mayRework = mayChange && !cancelled && rejectedLines.length > 0 && jobOpen;
+  // Four buckets (owner 2026-12-20): the rework not started yet is Start rework; pieces on hold wait for Decide hold
+  const reworkLine = (fqc.lines ?? []).find((l) => (l.rework ?? 0) - (l.reworkStarted ?? 0) > 0) ?? null;
+  const reworkLeft = reworkLine ? reworkLine.rework - (reworkLine.reworkStarted ?? 0) : 0;
+  const holdOpen = !cancelled && jobOpen && (t.onHold ?? 0) > 0;
+  const decideHold = async (body) => {
+    if (await act(() => apiClient.post(`/fg-quality-checks/${id}/decide-hold`, body), { title: "Hold decided", message: `${fqc.number}: its pieces on hold are accepted, rejected or sent to rework` }, "Not decided")) setHolding(false);
+  };
   const rework = async (v) => {
     const made = await act(() => apiClient.post(`/fg-quality-checks/${id}/rework`, { lineNo: Number(v.lineNo), quantity: Number(v.quantity), note: v.note }), "Rework card made", "Not made");
     if (made) { setReworking(false); navigate(`/admin/manufacturing/operation-cards/${made.data._id}`); }
@@ -76,7 +88,7 @@ export default function FgQualityCheckDoc() {
   const info = {
     1: (
       <Box data-testid="fqc-step-received">
-        <Text fontSize="sm" color="fg.muted">{`${formatNumber(t.accepted + t.rejected)} pieces received on ${fqc.receipt.number} for ${fqc.job.number}, waiting for their check.`}</Text>
+        <Text fontSize="sm" color="fg.muted">{`${formatNumber(t.quantity)} pieces received on ${fqc.receipt.number} for ${fqc.job.number}, waiting for their check.`}</Text>
       </Box>
     ),
     2: cancelled ? (
@@ -86,7 +98,7 @@ export default function FgQualityCheckDoc() {
       </Box>
     ) : (
       <Box data-testid="fqc-step-decided">
-        <Text fontSize="sm" color="fg.muted">{`Inspected ${formatDate(fqc.inspectionDate)}${fqc.inspector ? ` by ${fqc.inspector}` : ""}, a sample of ${fqc.sampleSize ?? "—"}: ${formatNumber(t.accepted)} accepted to usable stock${t.rejected ? `, ${formatNumber(t.rejected)} rejected to quarantine` : ""}.`}</Text>
+        <Text fontSize="sm" color="fg.muted">{`Inspected ${formatDate(fqc.inspectionDate)}${fqc.inspector ? ` by ${fqc.inspector}` : ""}${counted ? "" : `, a sample of ${fqc.sampleSize ?? "—"}`}: ${formatNumber(t.accepted)} accepted to usable stock${t.rejected ? `, ${formatNumber(t.rejected)} rejected to quarantine` : ""}${t.rework ? `, ${formatNumber(t.rework)} to rework` : ""}${t.onHold ? `, ${formatNumber(t.onHold)} on hold` : ""}.`}</Text>
       </Box>
     ),
   };
@@ -98,13 +110,17 @@ export default function FgQualityCheckDoc() {
       <ErpPageHead title={fqc.number} indicator={<span data-testid="fqc-status"><IndicatorPill type="fgQualityCheck" doc={fqc} /></span>}
         subtitle={`${fqc.receipt.number} · ${fqc.job.number} · ${formatDate(fqc.inspectionDate)}`}
         secondary={[print, ...(!editing && mayEdit ? [{ label: "Edit", onClick: () => navigate(`/admin/manufacturing/quality/edit/${id}`) }] : [])]}
+        // Like inventory (owner 2026-12-14): checked, the job goes on at its Work Order (Close job there)
+        primary={holdOpen && mayInspect ? { label: "Decide hold", onClick: () => setHolding(true) }
+          : !cancelled && jobOpen && reworkLine && mayUpdate ? { label: "Start rework", onClick: () => setReworking(true) }
+          : !cancelled && jobOpen ? { label: "Open Work Order", onClick: () => navigate(`/admin/manufacturing/jobs/edit/${jobId}`) } : undefined}
         menus={menus} busy={busy} />
       <Flex px={{ base: 3, md: 5 }} py={4} gap={5} direction={{ base: "column", lg: "row" }} align="flex-start">
       <Box flex="1" minW={0} maxW="1200px">
         <ErpCard mb={4} p={{ base: 3, md: 5 }}>
           <DocSteps steps={steps} current={current} info={info} testId="fqc-steps" stopped={cancelled} />
-          <Box mt={4}><ErpHeadline color={cancelled ? "red" : t.rejected ? "yellow" : "green"} testId="fqc-headline">
-            {cancelled ? "Cancelled: its pieces wait for their QC again." : `${formatNumber(t.accepted)} accepted (usable, ready to dispatch)${t.rejected ? `, ${formatNumber(t.rejected)} rejected to quarantine` : ""}.`}
+          <Box mt={4}><ErpHeadline color={cancelled ? "red" : t.onHold ? "orange" : t.rejected || t.rework ? "yellow" : "green"} testId="fqc-headline">
+            {cancelled ? "Cancelled: its pieces wait for their QC again." : `${formatNumber(t.accepted)} accepted (usable, ready to dispatch)${t.rejected ? `, ${formatNumber(t.rejected)} rejected to quarantine` : ""}${t.rework ? `, ${formatNumber(t.rework)} to rework${reworkLeft ? ` (${formatNumber(reworkLeft)} not started: Start rework)` : ""}` : ""}${t.onHold ? `, ${formatNumber(t.onHold)} on hold: Decide hold` : ""}.`}
           </ErpHeadline></Box>
         </ErpCard>
         <ErpCard testId="fqc-details">
@@ -120,7 +136,9 @@ export default function FgQualityCheckDoc() {
                 { label: "Inspected", value: formatNumber(t.quantity), testId: "fqc-inspected" },
                 { label: "Accepted", value: formatNumber(t.accepted), testId: "fqc-accepted" },
                 { label: "Rejected", value: formatNumber(t.rejected), testId: "fqc-rejected" },
-                { label: "Sample", value: fqc.sampleSize ?? "—", testId: "fqc-sample" },
+                { label: "Rework", value: formatNumber(t.rework ?? 0), testId: "fqc-rework" },
+                { label: "On hold", value: formatNumber(t.onHold ?? 0), testId: "fqc-on-hold" },
+                ...(counted ? [] : [{ label: "Sample", value: fqc.sampleSize ?? "—", testId: "fqc-sample" }]),
               ],
             ]} />
           </ErpSection>
@@ -130,7 +148,10 @@ export default function FgQualityCheckDoc() {
               { key: "quantity", label: "Inspected", isNumeric: true, render: (l) => formatNumber(l.quantity) },
               { key: "accepted", label: "Accepted", isNumeric: true, render: (l) => formatNumber(l.accepted) },
               { key: "rejected", label: "Rejected", isNumeric: true, render: (l) => formatNumber(l.rejected) },
+              { key: "rework", label: "Rework", isNumeric: true, render: (l) => formatNumber(l.rework ?? 0) },
+              { key: "onHold", label: "On hold", isNumeric: true, render: (l) => (l.held ? (l.onHold ? formatNumber(l.onHold) : `${formatNumber(l.held)} decided`) : "0") },
               { key: "reason", label: "Reject reason", render: (l) => l.rejectReason || "" },
+              { key: "holdReason", label: "Why on hold", render: (l) => l.holdReason || "" },
             ]} />
             {fqc.note && <Text fontSize="sm" color="fg.muted" mt={3}>{fqc.note}</Text>}
           </ErpSection>
@@ -141,7 +162,7 @@ export default function FgQualityCheckDoc() {
               { key: "status", label: "Status", render: (r) => <IndicatorPill type="operationCard" doc={r} /> },
             ]} />
           </ErpSection>
-          <Box data-testid="fqc-checks">
+          <Box data-testid="fqc-checks" hidden={counted}>
             {fqc.lines.map((l) => (
               <ErpSection key={l.lineNo} title={`Checks: ${l.itemName} · ${l.checkListName ? `check list ${l.checkListName}` : "the default carton checks"}`}>
                 <ErpGrid testId={`fqc-checks-${l.lineNo}`} rows={l.checks ?? []} rowKey={(c) => c.parameter} empty="No checks recorded" columns={[
@@ -164,13 +185,14 @@ export default function FgQualityCheckDoc() {
       </Flex>
       <FieldsDialog isOpen={reworking} onClose={() => setReworking(false)} title={`Rework the rejected pieces of ${fqc.number}`} testId="rework-dialog" busy={busy} saveLabel="Make rework card"
         prompt="They come out of quarantine into the job's work in process, on a rework card; reworked, they come in again and wait for their QC."
-        initial={{ lineNo: String(rejectedLines[0]?.lineNo ?? ""), quantity: String(rejectedLines[0]?.rejected ?? "") }}
+        initial={{ lineNo: String((reworkLine ?? rejectedLines[0])?.lineNo ?? ""), quantity: String(reworkLine ? reworkLeft : rejectedLines[0]?.rejected ?? "") }}
         fields={[
-          { key: "lineNo", label: "Product", type: "select", required: true, options: rejectedLines.map((l) => [String(l.lineNo), `${l.itemName} · ${formatNumber(l.rejected)} rejected`]) },
+          { key: "lineNo", label: "Product", type: "select", required: true, options: rejectedLines.map((l) => [String(l.lineNo), `${l.itemName} · ${[l.rework ? `${formatNumber(l.rework)} to rework` : "", l.rejected ? `${formatNumber(l.rejected)} rejected` : ""].filter(Boolean).join(", ")}`]) },
           { key: "quantity", label: "Pieces to rework", type: "number", min: 1, required: true },
           { key: "note", label: "What is done to them", type: "textarea", required: true, placeholder: "e.g. flatten and re-glue" },
         ]}
         check={(v) => (String(v.note ?? "").trim().length < 5 ? "Say what is done to them (5 characters or more)" : "")} onSave={rework} />
+      {holding && <FgHoldDialog fqc={fqc} onClose={() => setHolding(false)} onSave={decideHold} busy={busy} />}
       <ReasonDialog isOpen={cancelling} title={`Cancel ${fqc.number}?`} prompt="Its pieces go back to quality stock, waiting for their QC. Refused once the accepted stock was dispatched."
         placeholder="Why (e.g. wrong lot inspected)" confirmLabel="Cancel check" colorScheme="red" closeLabel="Keep it" onConfirm={cancel} onClose={() => setCancelling(false)} />
     </Box>

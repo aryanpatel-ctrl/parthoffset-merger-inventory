@@ -1,9 +1,10 @@
+import { sql } from 'drizzle-orm';
 import { Body, Get, HttpCode, Param, Post, Put, Query, Res } from '@nestjs/common';
 import type { Response } from 'express';
 import { AuditService } from '../../../core/audit/audit.service';
 import { CompanyProfileService } from '../../../integration/company-profile.service';
 import { jobWorkChallanPdf } from '../../../integration/pdf/manufacturing-pdfs';
-import { Principal } from '../../../core/authz/authz';
+import { can, Principal } from '../../../core/authz/authz';
 import { DocumentService } from '../../../core/documents/documents.service';
 import { DbService } from '../../../db/db.service';
 import { floorPeople, items, machines, reasons, shifts, storageLocations } from '../../../db/schema';
@@ -16,9 +17,12 @@ import { mongoIds } from '../../compat-shapes';
 import { oldPaging, ownedDoc, plantFor, plantsFor, readAs, runAs, textOf } from '../orders-shared';
 import { listAsk } from './list-ask';
 import { fileNameOf, headOf, sendPdf, supplierParty } from './manufacturing-prints';
+import { readingsOf } from './compat-fg-quality.controller';
 
 const READ = 'jobcardgenerate_read';
 const SEND = 'jobcardgenerate_update';
+/** Return QC is QC's work (owner 2026-12-15): who decides in-process QC may do it without entering production */
+const QC = 'processQc_decide';
 const NOT_FOUND = 'Job Work Challan not found';
 type Body = Record<string, unknown> | undefined;
 
@@ -76,6 +80,17 @@ export class CompatJobWorkController {
    * { pieces? (the step's pieces going; none: all it may send), challanDate?, dueBack?, vehicleNo?, note?, lines? (none:
    * worked out from the pieces) }. ?send=1 sends it at once (the earlier one-step challan)
    */
+  /** Complete on an Outward step (owner 2026-12-03): what came back, { good, waste, final }; its time from the transfer */
+  @Post('opc/:opcId/complete')
+  @HttpCode(200)
+  @RequirePermission(SEND)
+  async completeOutward(@Auth() who: Principal, @Param('opcId') opcId: string, @Body() body: Body) {
+    const done = await runAs(this.db, who, async (ctx) => this.work.completeOutward(ctx, await ownedDoc(this.docs, ctx, who, opcId, OPC, SEND, 'Operation Card not found'), {
+      good: Number(body?.good ?? 0), waste: Number(body?.waste ?? 0), final: !!body?.final,
+    }));
+    return oldOk(`${done.number}: what came back is entered`, mongoIds(done));
+  }
+
   @Post('opc/:opcId')
   @HttpCode(201)
   @RequirePermission(SEND)
@@ -120,22 +135,24 @@ export class CompatJobWorkController {
     return oldOk(`${done.number}: sent to ${done.supplierName}`, mongoIds(done));
   }
 
-  /** An inward's QC: { accepted, rejected, rejectedAs (rework | waste), reason, wasteReasonId?, final?, notAccountedReasonId?, overWasteReasonId? } */
+  /** An inward's QC: { accepted, rejected, rejectedAs (rework | waste), reason, checks (the QC template's marks), wasteReasonId?, final?, notAccountedReasonId?, overWasteReasonId? } */
   @Post(':id/inwards/:inwardNo/qc')
   @HttpCode(200)
-  @RequirePermission(SEND)
+  @RequirePermission([SEND, QC])
   async qc(@Auth() who: Principal, @Param('id') id: string, @Param('inwardNo') inwardNo: string, @Body() body: Body) {
     const done = await runAs(this.db, who, async (ctx) => {
-      const uuid = await ownedDoc(this.docs, ctx, who, id, JWC, SEND, NOT_FOUND);
+      const uuid = await ownedDoc(this.docs, ctx, who, id, JWC, can(who, SEND) ? SEND : QC, NOT_FOUND);
       const ref = async (v: unknown, what: string) => (textOf(v) ? platformId(ctx.tx, reasons, v, `${what} not found`) : null);
       return this.work.qc(ctx, uuid, Number(inwardNo), {
         accepted: body?.accepted === undefined || body?.accepted === '' ? undefined : Number(body?.accepted), rejected: body?.rejected === undefined || body?.rejected === '' ? undefined : Number(body?.rejected),
-        rejectedAs: textOf(body?.rejectedAs) === 'waste' ? 'waste' : 'rework', reason: textOf(body?.reason) || null, final: body?.final === true,
+        rejectedAs: textOf(body?.rejectedAs) === 'waste' ? 'waste' : textOf(body?.rejectedAs) === 'rework' ? 'rework' : 'hold', reason: textOf(body?.reason) || null, final: body?.final === true,
         wasteReasonId: await ref(body?.wasteReasonId, 'Waste reason'), notAccountedReasonId: await ref(body?.notAccountedReasonId, 'Reason'), overWasteReasonId: await ref(body?.overWasteReasonId, 'Reason'),
+        // Return QC (owner 2026-12-14): each parameter of the process's QC template marked Pass or Defect
+        marks: readingsOf(body?.checks), inspected: true,
       });
     });
     const w = done.inwards.find((x) => x.inwardNo === Number(inwardNo));
-    return oldOk(w?.rework ? `QC saved: ${w.rejected} back to ${done.supplierName} on draft ${w.rework.number}` : 'QC saved', mongoIds(done));
+    return oldOk(w?.rework ? `QC saved: ${w.rejected} back to ${done.supplierName} on draft ${w.rework.number}` : w?.rejectedAs === 'hold' ? `QC saved: ${w.rejected} rejected wait for a Rejection Note` : 'QC saved', mongoIds(done));
   }
 
   /** The challan as a PDF (GST rule 55): it travels with the goods, both parties' GSTIN, HSN and value on it */
@@ -145,13 +162,19 @@ export class CompatJobWorkController {
     const file = await runAs(this.db, who, async (ctx) => {
       const ch = await this.work.get(ctx, await ownedDoc(this.docs, ctx, who, id, JWC, READ, NOT_FOUND));
       await this.audit.printed(ctx, { docType: 'JWC', docId: ch.id, format: 'pdf' });
+      // What its Subcontracting Order says goes with the work besides the lines (owner 2026-12-04): tools and reference
+      // samples, so the job worker signs for them (its store material is on the challan's own lines)
+      const alsoSent = ch.subcontractingOrderId ? (await ctx.tx.execute<{ kind: string; name: string; quantity: string | null; uom: string | null }>(sql`
+        select e->>'kind' as kind, e->>'name' as name, e->>'quantity' as quantity, e->>'uom' as uom
+        from subcontracting_orders s cross join jsonb_array_elements(s.goes_with) e where s.id = ${ch.subcontractingOrderId} and e->>'kind' in ('tool', 'reference')`)).rows : [];
+      const also = alsoSent.length ? `Also sent, to be returned: ${alsoSent.map((x) => `${x.kind === 'tool' ? 'Tool' : 'Reference sample'} ${x.name}${x.quantity ? ` (${x.quantity} ${x.uom ?? 'Nos'})` : ''}`).join('; ')}` : '';
       return {
         name: fileNameOf(ch.number),
         content: await jobWorkChallanPdf({
           ...await headOf(ctx, this.profiles, ch.companyId), number: ch.number, challanDate: String(ch.challanDate), dueBack: ch.dueBack ? String(ch.dueBack) : null, cancelled: ch.status === 'cancelled',
           jobWorker: await supplierParty(ctx, ch.supplierId), jobNumber: ch.jobNumber, opcNumber: ch.opcNumber, operation: ch.operation, vehicleNo: ch.vehicleNo,
           // What physically goes, in the step's own unit (owner 2026-11-26: the printed sheets, not the paper issued)
-          note: [ch.pieces !== null ? `${ch.kind === 'rework' ? 'For rework: ' : ''}${ch.pieces.toLocaleString('en-IN')} ${ch.unitIn} of the job's work for ${ch.operation}` : '', ch.note ?? ''].filter(Boolean).join('. ') || null,
+          note: [ch.pieces !== null ? `${ch.kind === 'rework' ? 'For rework: ' : ''}${ch.pieces.toLocaleString('en-IN')} ${ch.unitIn} of the job's work for ${ch.operation}` : '', ch.note ?? '', also].filter(Boolean).join('. ') || null,
           lines: ch.lines.map((l) => ({ description: l.description ?? '', itemName: l.itemName, hsn: l.hsn, batch: l.batch, quantity: l.quantity, uom: l.uom, value: l.value })),
         }),
       };
@@ -187,7 +210,7 @@ export class CompatJobWorkController {
           waste: await Promise.all(waste.map(async (w) => ({ phase: textOf(w.phase), reasonId: (await ref(reasons, w.reasonId, 'Waste reason')) ?? undefined, quantity: Number(w.quantity) }))),
           notAccountedReasonId: await ref(reasons, e.notAccountedReasonId, 'Reason'), overWasteReasonId: await ref(reasons, e.overWasteReasonId, 'Reason'),
         },
-      });
+      }, { once: true });
     });
     return oldOk(`${done.number}: inward recorded`, mongoIds(done));
   }

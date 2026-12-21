@@ -1,10 +1,10 @@
 import { Body, Get, Param, Post, Put, Query, Type } from '@nestjs/common';
 import { ModuleRef } from '@nestjs/core';
-import { and, eq, inArray, sql } from 'drizzle-orm';
+import { and, eq, inArray, ne, sql } from 'drizzle-orm';
 import type { AnyPgColumn, PgTable } from 'drizzle-orm/pg-core';
 import { Principal } from '../../../core/authz/authz';
 import { Ctx, DbService } from '../../../db/db.service';
-import { addresses, categories, clients, departments, holidayLists, machines,orderModes, ordersReceived, paperTypes, paymentTermsTemplates, priceLists, processOptions, products, suppliers, tools, users } from '../../../db/schema';
+import { addresses, categories, changeLog, clients, coatingStandards, departments, documents, holidayLists, items, laminationFilmStandards, machines,orderModes, ordersReceived, paperTypes, paymentTermsTemplates, priceLists, processOptions, products, suppliers, tools, users } from '../../../db/schema';
 import { clientAddressesOf } from '../../../modules/masters/address-views';
 import { Auth, RequirePermission } from '../../../modules/auth/auth.guard';
 import { CategoriesService } from '../../../modules/masters/categories.service';
@@ -14,6 +14,7 @@ import { OrderModesService } from '../../../modules/masters/order-modes.service'
 import { PaperTypesService } from '../../../modules/masters/paper-types.service';
 import { ProcessOptionsService, ProcessOptionKind } from '../../../modules/masters/process-options.service';
 import { ProductsService } from '../../../modules/masters/products.service';
+import { FinishStandardKind, FinishStandardsService } from '../../../modules/masters/finish-standards.service';
 import { optionIdByName } from '../../../modules/masters/process-option-views';
 import { ToolsService } from '../../../modules/masters/tools.service';
 import { platformId, platformIds } from '../../compat-ids';
@@ -379,6 +380,44 @@ const tool = (path: ToolPath, right: string, one: string, many: string): MasterS
   };
 };
 
+/**
+ * The coating and lamination film masters (owner 2026-12-12, "everything from the PDF"): each row's figures, its
+ * stock items and the process options it is for, named for the screens; the screens' ids as the platform's
+ */
+const ITEM_FIELDS = ['itemId', 'filmItemId', 'glueItemId'] as const;
+const standardBody = async (ctx: Ctx, b: Row) => {
+  const out: Row = { ...b };
+  for (const f of ITEM_FIELDS) {
+    if (b[f] === undefined) continue;
+    const given = idsIn(b[f])[0];
+    out[f] = given === undefined ? null : (await idsFor(ctx, items, [given], 'The item is not in the Item master'))[0];
+  }
+  if (b.optionIds !== undefined) out.optionIds = await idsFor(ctx, processOptions, idsIn(b.optionIds), 'Process option not found');
+  return out;
+};
+const standardNames = async (ctx: Ctx, rows: Row[]) => {
+  const itemIds = [...new Set(rows.flatMap((r) => ITEM_FIELDS.map((f) => r[f])).filter((x): x is string => typeof x === 'string'))];
+  const optionIds = [...new Set(rows.flatMap((r) => (Array.isArray(r.optionIds) ? r.optionIds : [])))] as string[];
+  const found = itemIds.length ? await ctx.tx.select({ id: items.id, name: items.name }).from(items).where(inArray(items.id, itemIds)) : [];
+  const options = optionIds.length ? await ctx.tx.select({ id: processOptions.id, name: processOptions.name }).from(processOptions).where(inArray(processOptions.id, optionIds)) : [];
+  return rows.map((r) => ({
+    ...r,
+    ...Object.fromEntries(ITEM_FIELDS.filter((f) => f in r).map((f) => [f.replace('Id', 'Name'), found.find((x) => x.id === r[f])?.name ?? null])),
+    options: (Array.isArray(r.optionIds) ? r.optionIds : []).map((id: string) => ({ id, name: options.find((o) => o.id === id)?.name ?? null })),
+  }));
+};
+const standard = (kind: FinishStandardKind, path: string, right: string, one: string, many: string): MasterSpec => ({
+  path, right, one, many, table: kind === 'coating' ? coatingStandards : laminationFilmStandards, service: FinishStandardsService,
+  pick: ['name'],
+  list: (s, ctx, q) => s.list(ctx, kind, q),
+  rows: (ctx, rows) => standardNames(ctx, rows),
+  get: async (s, ctx, id) => (await standardNames(ctx, [await s.get(ctx, kind, id)]))[0],
+  create: async (s, ctx, b) => s.create(ctx, kind, await standardBody(ctx, b)),
+  update: async (s, ctx, id, b, reason) => s.update(ctx, kind, id, { ...(await standardBody(ctx, b)), reason }),
+  setStatus: (s, ctx, id, st, reason) => s.setStatus(ctx, kind, id, st, reason),
+  shape: (r) => r,
+});
+
 const SPECS = [
   PAPER_TYPE, CATEGORY, ORDER_MODE, CLIENT, PRODUCT, MACHINE,
   option('binding', 'Binding', 'Bindings'), option('coating', 'Coating', 'Coatings'), option('lamination', 'Lamination', 'Laminations'), option('pesting', 'Pesting', 'Pestings'),
@@ -392,6 +431,8 @@ const SPECS = [
   option('label_type', 'Label type', 'Label types', 'label-type'),
   // The checks a design is checked against before it goes out (ArtWork › Prepress: were a list in the code)
   option('prepress_check', 'Prepress check', 'Prepress checks', 'prepress-check'),
+  // The coating and lamination film masters of the owner's document (Master › Coating & Lamination)
+  standard('coating', 'coating-standard', 'coating', 'Coating standard', 'Coating standards'), standard('film', 'lamination-film', 'lamination', 'Lamination film', 'Lamination film standards'),
   tool('offset-die', 'offsetDie', 'Offset die', 'Offset dies'), tool('emboss-block', 'embossBlock', 'Emboss Block', 'Emboss Blocks'), tool('foils-block', 'foilsBlock', 'Foils Block', 'Foils Blocks'),
 ];
 
@@ -475,12 +516,99 @@ export class CompatMasterExtrasController {
       const ref = linkedId(query.productId ?? query.product);
       const productId = typeof ref === 'string' && ref ? await platformId(ctx.tx, products, ref, 'Product not found') : undefined;
       const all = String(query.limit) === 'all';
-      const got = await collectPages<Row>({ page: all ? 1 : query.page, limit: all ? 100000 : query.limit }, (p, limit) => this.productsSvc.rateHistory(ctx, { productId, page: String(p), limit: String(limit) }) as unknown as Promise<OldPage<Row>>);
+      // One product's history also has its orders' (owner decision 2026-12-21: the rate is kept on the order): read whole, merged, then paged
+      const got = await collectPages<Row>({ page: all || productId ? 1 : query.page, limit: all || productId ? 100000 : query.limit }, (p, limit) => this.productsSvc.rateHistory(ctx, { productId, page: String(p), limit: String(limit) }) as unknown as Promise<OldPage<Row>>);
       const userIds = [...new Set(got.data.map((h) => h.userId).filter((v): v is string => typeof v === 'string'))];
       const names = userIds.length ? new Map((await ctx.tx.select({ id: users.id, name: users.name }).from(users).where(inArray(users.id, userIds))).map((u) => [u.id, u.name])) : new Map<string, string>();
-      return { ...got, data: got.data.map((h) => oldHistoryRow(h, names.get(h.userId as string) ?? null)) };
+      const rows: Record<string, unknown>[] = got.data.map((h) => oldHistoryRow(h, names.get(h.userId as string) ?? null));
+      const orders = productId ? await this.orderHistory(ctx, productId, String(query.includeOrders).toLowerCase() === 'true', rows) : null;
+      if (!orders) return { ...got, data: rows };
+      const more = orders.userIds.filter((u) => !names.has(u));
+      if (more.length) for (const u of await ctx.tx.select({ id: users.id, name: users.name }).from(users).where(inArray(users.id, more))) names.set(u.id, u.name);
+      const merged: Record<string, unknown>[] = [...rows, ...orders.rows.map(({ userId, ...r }) => ({ ...r, userName: names.get(userId ?? '') ?? 'User' }))];
+      merged
+        .sort((a, b) => new Date(b.createdAt as Date).getTime() - new Date(a.createdAt as Date).getTime());
+      const limit = all ? Math.max(merged.length, 1) : Math.max(1, Math.min(Number(query.limit) || 10, 500));
+      const pageNo = all ? 1 : Math.max(1, Number(query.page) || 1);
+      const totalPages = Math.ceil(merged.length / limit);
+      return {
+        data: merged.slice((pageNo - 1) * limit, pageNo * limit),
+        pagination: { total: merged.length, page: pageNo, limit, totalPages, hasNextPage: pageNo < totalPages, hasPrevPage: pageNo > 1 },
+      };
     });
     return oldOk('Product rate and GSM history fetched successfully', mongoIds(page));
+  }
+
+  /**
+   * A product's orders in its rate history, as the current app's: an order edited to another rate or GSM (and, with
+   * includeOrders, quantity), and an order made at a rate or GSM other than the order before it. Cancelled orders are left out
+   */
+  private async orderHistory(ctx: Ctx, productId: string, includeOrders: boolean, productRows: Record<string, unknown>[]) {
+    // A rate or GSM agreed on an order is already a line of the product's own history, naming the order: not again
+    const refOf = (h: Record<string, unknown>) => String(h.rateRef ?? h.gsmRef ?? '').trim();
+    const named = new Set(productRows.map(refOf).filter(Boolean));
+    const sameMoment = (ref: string, at: Date) => productRows.find((h) => refOf(h) === ref && Math.abs(new Date(h.createdAt as Date).getTime() - at.getTime()) < 30000);
+    const [product] = await ctx.tx.select({ code: products.code, name: products.name }).from(products).where(eq(products.id, productId)).limit(1);
+    const productName = `${product?.code ? `${product.code} - ` : ''}${product?.name ?? ''}`.trim() || 'N/A';
+    const list = await ctx.tx.select({ id: ordersReceived.id, number: documents.number, rate: ordersReceived.rate, gsm: ordersReceived.gsm, quantity: ordersReceived.quantity, at: documents.createdAt, by: documents.createdBy })
+      .from(ordersReceived).innerJoin(documents, eq(documents.id, ordersReceived.id))
+      .where(and(eq(ordersReceived.productId, productId), ne(documents.status, 'cancelled'))).orderBy(documents.createdAt);
+    const numOf = (v: unknown) => (v === null || v === undefined || v === '' || Number.isNaN(Number(v)) ? null : Number(v));
+    type Out = Record<string, unknown> & { userId: string | null };
+    const row = (id: string, at: Date, ref: string, userId: string | null, f: { oldRate: number | null; rate: number | null; oldGsm: number | null; gsm: number | null; oldQty: number | null; qty: number | null; reason: string | null }): Out => ({
+      _id: id, productId, createdAt: at, productCode: product?.code ?? '', productName,
+      oldQuantity: f.oldQty, quantity: f.qty, qtyChanged: f.oldQty !== null && f.oldQty !== f.qty,
+      oldRate: f.oldRate, newRate: f.rate, rate: f.rate, rateChanged: f.oldRate !== null && f.oldRate !== f.rate,
+      oldGsm: f.oldGsm, newGsm: f.gsm, gsm: f.gsm, gsmChanged: f.oldGsm !== null && f.oldGsm !== f.gsm,
+      rateReason: f.reason, gsmReason: f.reason, rateEffectiveDate: null, gsmEffectiveDate: null,
+      rateSource: 'Order Received', rateRef: ref, gsmSource: 'Order Received', gsmRef: ref, source: 'Order Received', userId,
+    });
+    const rows: Out[] = [];
+    // Each order as it was made (before its own edits) against the order before it
+    const edits = list.length ? await ctx.tx.select({ id: changeLog.id, docId: changeLog.docId, changes: changeLog.changes, reason: changeLog.reason, userId: changeLog.userId, at: changeLog.at })
+      .from(changeLog).where(and(eq(changeLog.docType, 'OR'), eq(changeLog.action, 'update'), inArray(changeLog.docId, list.map((o) => o.id)))).orderBy(changeLog.seq) : [];
+    const fieldOf = (changes: unknown, field: string) => (Array.isArray(changes) ? (changes as { field: string; from: unknown; to: unknown }[]) : []).find((c) => c.field === field);
+    const firstOf = (orderId: string, field: 'rate' | 'gsm' | 'quantity', now: unknown) => {
+      const first = edits.find((e) => e.docId === orderId && fieldOf(e.changes, field));
+      return numOf(first ? fieldOf(first.changes, field)!.from : now);
+    };
+    type Made = { rate: number | null; gsm: number | null; qty: number | null };
+    let before = null as Made | null;
+    for (const o of list) {
+      const made = { rate: firstOf(o.id, 'rate', o.rate), gsm: firstOf(o.id, 'gsm', o.gsm), qty: firstOf(o.id, 'quantity', o.quantity) };
+      if (before) {
+        const listed = named.has(o.number ?? '');
+        const rateMoved = !listed && before.rate !== null && made.rate !== null && made.rate !== before.rate;
+        const gsmMoved = !listed && before.gsm !== null && made.gsm !== null && made.gsm !== before.gsm;
+        const qtyMoved = includeOrders && before.qty !== null && made.qty !== null && made.qty !== before.qty;
+        if (rateMoved || gsmMoved || qtyMoved) {
+          rows.push(row(`${o.id}-made`, o.at, o.number ?? '', o.by, {
+            oldRate: rateMoved ? before.rate : null, rate: made.rate, oldGsm: gsmMoved ? before.gsm : null, gsm: made.gsm, oldQty: qtyMoved ? before.qty : null, qty: made.qty, reason: null,
+          }));
+        }
+      }
+      // The next order is compared with this one as it stands now (its own edits are listed below)
+      before = { rate: numOf(o.rate) ?? before?.rate ?? null, gsm: numOf(o.gsm) ?? before?.gsm ?? null, qty: numOf(o.quantity) ?? before?.qty ?? null };
+    }
+    // Each edit of an order's rate or GSM (quantity: with includeOrders)
+    for (const e of edits) {
+      const o = list.find((x) => x.id === e.docId)!;
+      const rate = fieldOf(e.changes, 'rate');
+      const gsm = fieldOf(e.changes, 'gsm');
+      const qty = includeOrders ? fieldOf(e.changes, 'quantity') : undefined;
+      if (!rate && !gsm && !qty) continue;
+      // Its rate or GSM is already the product's line of the same moment: the quantity goes on that line
+      const same = sameMoment(o.number ?? '', e.at);
+      if (same && (rate || gsm)) {
+        if (qty) Object.assign(same, { oldQuantity: numOf(qty.from), quantity: numOf(qty.to), qtyChanged: true });
+        continue;
+      }
+      rows.push(row(e.id, e.at, o.number ?? '', e.userId, {
+        oldRate: rate ? numOf(rate.from) : null, rate: numOf(rate ? rate.to : o.rate), oldGsm: gsm ? numOf(gsm.from) : null, gsm: numOf(gsm ? gsm.to : o.gsm),
+        oldQty: qty ? numOf(qty.from) : null, qty: numOf(qty ? qty.to : o.quantity), reason: e.reason,
+      }));
+    }
+    return { rows, userIds: [...list.map((o) => o.by), ...edits.map((e) => e.userId)].filter((u): u is string => !!u) };
   }
 
   /**

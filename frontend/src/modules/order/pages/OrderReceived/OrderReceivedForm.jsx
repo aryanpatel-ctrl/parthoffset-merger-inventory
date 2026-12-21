@@ -53,6 +53,7 @@ import {
   VStack,
   Grid,
   GridItem,
+  Tooltip,
 } from "@chakra-ui/react";
 import { AddIcon, CalendarIcon, ChevronDownIcon, DeleteIcon, EditIcon } from "@chakra-ui/icons";
 import InputMask from "react-input-mask";
@@ -62,7 +63,7 @@ import CustomSelect from "../../../../shared/components/forms/CustomSelect";
 import CustomMultiSelect from "../../../../shared/components/forms/CustomMultiSelect";
 import { orderReceivedService, orderModeService } from "../../../../api/services";
 import CustomModal from "../../../../shared/components/modals/CustomModel";
-import ProductFormModal from "../../../master/pages/Product/ProductFormModal";
+import QuickProductModal from "./components/QuickProductModal";
 import ClientFormModal from "../../../master/pages/Client/ClientFormModal";
 import ButtonsLayout from "../../../../Admin/layouts/ButtonsLayout";
 import CustomButton from "../../../../shared/components/forms/CustomButton";
@@ -109,6 +110,8 @@ const InlineSearchSelect = React.memo(forwardRef((props, ref) => {
     // Server search as typed (useRemoteSearch's search): resolves with the matching ids; the parent adds the rows found
     // to `options`, and a row matched on a field not in its label (a code) still shows
     onSearch,
+    // Opened: the first rows by name read from the server (useRemoteSearch's browse), so the list shows at once as TEAM's
+    onOpen,
   } = props;
   const [searchTerm, setSearchTerm] = useState("");
   const [remoteHits, setRemoteHits] = useState(null);
@@ -128,6 +131,13 @@ const InlineSearchSelect = React.memo(forwardRef((props, ref) => {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [searchTerm]);
   const [isOpen, setIsOpen] = useState(false);
+  const [browsing, setBrowsing] = useState(false);
+  const openList = () => {
+    setIsOpen(true);
+    if (!onOpen) return;
+    setBrowsing(true);
+    Promise.resolve(onOpen()).catch(() => {}).finally(() => setBrowsing(false));
+  };
   const [visibleCount, setVisibleCount] = useState(100);
   const { getStyles } = useTheme();
   // Focused, or open: the border and ring of the focused text boxes, from the same setting (styles/style.js, select.focusBorderColor).
@@ -190,11 +200,13 @@ const InlineSearchSelect = React.memo(forwardRef((props, ref) => {
         ref={setButtonRef}
         as={Button}
         onClick={() => {
-          if (!isReadOnly) setIsOpen(!isOpen);
+          if (isReadOnly) return;
+          if (isOpen) setIsOpen(false);
+          else openList();
         }}
         onKeyDown={(e) => {
           if (e.key === "Enter" || e.key === " ") {
-            if (!isReadOnly) setIsOpen(true);
+            if (!isReadOnly && !isOpen) openList();
           }
         }}
         isDisabled={isReadOnly}
@@ -214,6 +226,8 @@ const InlineSearchSelect = React.memo(forwardRef((props, ref) => {
         opacity={isReadOnly ? 0.7 : 1}
         cursor={isReadOnly ? "not-allowed" : "pointer"}
         _disabled={{ opacity: 0.7, cursor: "not-allowed", bg: "gray.100", color: "gray.500" }}
+        // The full name on hover (a long product or client name is cut in the box), as TEAM's
+        title={selectedOption || populatedLabel ? displayLabel || "" : ""}
         position="relative"
       >
         <Flex align="center" width="100%" pr={6}>
@@ -310,7 +324,7 @@ const InlineSearchSelect = React.memo(forwardRef((props, ref) => {
               ➕ {addNewLabel}
             </MenuItem>
           )}
-          {isLoading || searching ? (
+          {isLoading || searching || (browsing && !displayedOptions.length) ? (
             <Flex align="center" justify="center" py={5} px={3} direction="column" gap={2} w="100%">
               <Spinner size="sm" color="#275B9B" thickness="2.5px" speed="0.65s" />
               <Text fontSize="0.75rem" color="gray.500" fontWeight="medium">Loading...</Text>
@@ -329,6 +343,7 @@ const InlineSearchSelect = React.memo(forwardRef((props, ref) => {
                       </Box>
                     )}
                     <MenuItem
+                      title={opt.label}
                       onClick={() => {
                         onChange(opt.value);
                         setIsOpen(false);
@@ -425,6 +440,8 @@ export default function OrderReceivedForm({ id: propId, isReadOnly: isReadOnlyPr
   const maxDaysBack = orderFormSettings?.maxDaysBack ?? null;
   const poMonthsBack = orderFormSettings?.poMonthsBack ?? null;
   const defaultDaysToDeliver = orderFormSettings?.defaultDaysToDeliver ?? null;
+  // The most days to deliver (the server's limit, sent with the settings)
+  const maxEtc = orderFormSettings?.maxDaysToDeliver ?? 365;
   // The batch validity months offered and how far back a batch may be made (owner 2026-11-22: were a typed 12–36 and 3)
   const validityChoices = (orderFormSettings?.batchValidityMonths ?? []).map(String);
   const mfgMonthsBack = orderFormSettings?.batchMfgMonthsBack ?? null;
@@ -462,11 +479,12 @@ export default function OrderReceivedForm({ id: propId, isReadOnly: isReadOnlyPr
   const [isClientDisabled, setIsClientDisabled] = useState(false);
   const [isGsmDisabled, setIsGsmDisabled] = useState(false);
 
-  // The products and clients: what a search found, the order's own and one just added (the server searches them as
-  // typed: thousands of each, never loaded whole). The clients as the form read them before (every status)
-  const { found: foundProducts, search: searchProducts, remember: rememberProducts } = useRemoteSearch("/product");
+  // The products and clients: the first rows by name once the dropdown is opened (as TEAM's, a list at once), what a
+  // search found, the order's own and one just added (the server searches them as typed: thousands of each, never
+  // loaded whole). The clients as the form read them before (every status)
+  const { found: foundProducts, search: searchProducts, remember: rememberProducts, browse: browseProducts } = useRemoteSearch("/product");
   const clientParams = useMemo(() => ({ status: "all" }), []);
-  const { found: foundClients, search: searchClients, remember: rememberClients } = useRemoteSearch("/client", clientParams);
+  const { found: foundClients, search: searchClients, remember: rememberClients, browse: browseClients } = useRemoteSearch("/client", clientParams);
   const byName = (field) => (a, b) => (a?.[field] || "").toLowerCase().localeCompare((b?.[field] || "").toLowerCase());
   const products = useMemo(() => [...foundProducts].sort(byName("productName")), [foundProducts]);
   const clients = useMemo(() => [...foundClients].sort(byName("clientName")), [foundClients]);
@@ -683,27 +701,8 @@ export default function OrderReceivedForm({ id: propId, isReadOnly: isReadOnlyPr
     orderReceived.artWork === "repeat" ||
     orderReceived.jobType === "repeat";
 
-  // A Job Card open on the order locks the form, as the server refuses its edits only then (read from the order's
-  // document flow: a Job Sheet alone, with no Job Card yet, leaves it editable)
-  useEffect(() => {
-    if (!id || isReadOnlyProp) {
-      setHasConvertedJobCard(false);
-      return;
-    }
-    let cancelled = false;
-    apiClient.get(`/documents/${id}/trail`)
-      .then((res) => {
-        if (cancelled) return;
-        const flow = res?.data?.flow || [];
-        setHasConvertedJobCard(flow.some((d) => d.docType === "JC" && d.depth > 0 && !["completed", "closed", "cancelled"].includes(d.status)));
-      })
-      .catch(() => {
-        if (!cancelled) setHasConvertedJobCard(false);
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [id, isReadOnlyProp]);
+  // A Job Card made for the order (open or completed; a cancelled one not) locks the form for good, as TEAM's and as the
+  // server refuses its edits then: the order says so itself (jobCardGenerated, read with it below)
 
   // Get selected category object
   const selectedCategory = useMemo(() => {
@@ -889,6 +888,7 @@ export default function OrderReceivedForm({ id: propId, isReadOnly: isReadOnlyPr
         setGsmBaseline(String(fetchedData.gsm));
       }
       setInitialOrderReceived(_.cloneDeep(fetchedData));
+      setHasConvertedJobCard(!isReadOnlyProp && Boolean(data.jobCardGenerated));
     },
     enabled: !!id,
   });
@@ -1041,11 +1041,11 @@ export default function OrderReceivedForm({ id: propId, isReadOnly: isReadOnlyPr
       newErrors.gsm = "GSM is at most 2000.";
     }
 
-    // etc - Numeric, Min: 1, Max: 99
+    // etc - Numeric, 1 to the most days to deliver (the settings)
     if (orderReceived.etc !== undefined && orderReceived.etc !== null && orderReceived.etc !== "") {
       const etcNum = Number(orderReceived.etc);
-      if (isNaN(etcNum) || etcNum < 1 || etcNum > 365) {
-        newErrors.etc = "ETC must be a number between 1 and 365.";
+      if (isNaN(etcNum) || etcNum < 1 || etcNum > maxEtc) {
+        newErrors.etc = `ETC must be a number between 1 and ${maxEtc}.`;
       }
     }
 
@@ -1153,8 +1153,8 @@ export default function OrderReceivedForm({ id: propId, isReadOnly: isReadOnlyPr
             err.expDate = "Invalid format (MM/YYYY).";
           } else {
             const mfg = parseMonthYear(batch.mfgDate);
-            if (mfg && exp < mfg) {
-              err.expDate = "Exp date cannot be before MFG date.";
+            if (mfg && exp <= mfg) {
+              err.expDate = "Exp Date must be after Mfg Date.";
             }
           }
         }
@@ -1239,8 +1239,8 @@ export default function OrderReceivedForm({ id: propId, isReadOnly: isReadOnlyPr
               err.expDate = "Invalid format (MM/YYYY).";
             } else {
               const mfg = parseMonthYear(batch.mfgDate);
-              if (mfg && exp < mfg) {
-                err.expDate = "Exp date cannot be before MFG date.";
+              if (mfg && exp <= mfg) {
+                err.expDate = "Exp Date must be after Mfg Date.";
               }
             }
           }
@@ -1314,8 +1314,8 @@ export default function OrderReceivedForm({ id: propId, isReadOnly: isReadOnlyPr
             err.expDate = "Invalid format (MM/YYYY).";
           } else {
             const mfg = parseMonthYear(batch.mfgDate);
-            if (mfg && exp < mfg) {
-              err.expDate = "Exp date cannot be before MFG date.";
+            if (mfg && exp <= mfg) {
+              err.expDate = "Exp Date must be after Mfg Date.";
             } else {
               delete err.expDate;
             }
@@ -1679,6 +1679,7 @@ export default function OrderReceivedForm({ id: propId, isReadOnly: isReadOnlyPr
                 placeholder="Select Product"
                 options={productOptions}
                 onSearch={searchProducts}
+                onOpen={() => browseProducts()}
                 value={orderReceived.product || ""}
                 populatedLabel={orderReceived.productLabel || ""}
                 onChange={(selectedValue) => {
@@ -1739,6 +1740,7 @@ export default function OrderReceivedForm({ id: propId, isReadOnly: isReadOnlyPr
                 populatedLabel={orderReceived.clientLabel || ""}
                 options={clientOptions}
                 onSearch={searchClients}
+                onOpen={() => browseClients()}
                 onChange={(value) => {
                   setIsClientDisabled(false);
                   setOrderReceived({
@@ -2375,11 +2377,14 @@ export default function OrderReceivedForm({ id: propId, isReadOnly: isReadOnlyPr
             </FormControl>
 
             <FormControl isInvalid={errors.etc}>
-              <CustomFormLabel>{mayEditEtc ? "Days to deliver (ETC)" : "Delivery"}</CustomFormLabel>
-              {/* Only who may change it sees the days; everyone sees the delivery date they give */}
-              {mayEditEtc && <CustomInput
+              <CustomFormLabel>ETC (Estimated Time of Completion)</CustomFormLabel>
+              {/* Shown to everyone, as TEAM's; changed only with its right (owner 2026-11-22: was the Super Admin's only):
+                  without it the box is greyed and its hover says why */}
+              <Tooltip label={mayEditEtc ? "" : "The ETC is changed only with its own right"} isDisabled={mayEditEtc || isFormFullyReadOnly} placement="top-start" hasArrow>
+              <Box>
+              <CustomInput
                 type="number"
-                placeholder="Enter ETC in days (1-99)"
+                placeholder={`Enter ETC in days (1-${maxEtc})`}
                 value={orderReceived.etc !== undefined && orderReceived.etc !== null && orderReceived.etc !== "" ? orderReceived.etc : (defaultDaysToDeliver ?? "")}
                 onKeyDown={(e) => {
                   if ([".", "e", "E", "+", "-"].includes(e.key)) e.preventDefault();
@@ -2392,38 +2397,40 @@ export default function OrderReceivedForm({ id: propId, isReadOnly: isReadOnlyPr
                     if (errors.etc) setErrors((prev) => ({ ...prev, etc: "" }));
                     return;
                   }
-                  if (val.length <= 3) {
+                  if (val.length <= String(maxEtc).length) {
                     const num = parseInt(val, 10);
                     setOrderReceived((prev) => ({ ...prev, etc: num }));
-                    if (num < 1 || num > 365) {
-                      setErrors((prev) => ({ ...prev, etc: "ETC must be between 1 and 365." }));
+                    if (num < 1 || num > maxEtc) {
+                      setErrors((prev) => ({ ...prev, etc: `ETC must be between 1 and ${maxEtc}.` }));
                     } else if (errors.etc) {
                       setErrors((prev) => ({ ...prev, etc: "" }));
                     }
                   }
                 }}
                 min={1}
-                max={365}
+                max={maxEtc}
                 style={{
                   height: "1.5rem",
                   fontSize: "0.75rem",
-                  cursor: (isReadOnlyProp || !mayEditEtc) ? "not-allowed" : "text",
+                  cursor: (isFormFullyReadOnly || !mayEditEtc) ? "not-allowed" : "text",
                   // No background of its own: the theme's filled box (inputs have no border, the fill is the box), as
                   // every other field; a white background made the box invisible on the white form
                 }}
-                isReadOnly={isReadOnlyProp || !mayEditEtc}
-                isDisabled={isReadOnlyProp || !mayEditEtc}
-              />}
+                isReadOnly={isFormFullyReadOnly || !mayEditEtc}
+                isDisabled={isFormFullyReadOnly || !mayEditEtc}
+              />
+              </Box>
+              </Tooltip>
               {errors.etc && <FormErrorMessage>{errors.etc}</FormErrorMessage>}
               {deliveryDayOf(orderReceived.date, orderReceived.etc) && <Text fontSize="xs" color="fg.subtle" mt={1} data-testid="order-delivery-date">Delivery date {formatDate(deliveryDayOf(orderReceived.date, orderReceived.etc))}</Text>}
             </FormControl> 
 
             {id && (
               <FormControl>
-                {/* Kept as the reason of this change, in the order's history (not a field of the order) */}
-                <CustomFormLabel>Comment on this change</CustomFormLabel>
+                {/* The order's own Comment, as TEAM's (kept on it and shown again; a new one is also its history's reason) */}
+                <CustomFormLabel>Comment</CustomFormLabel>
                 <CustomInput
-                  placeholder="Why is it changed? Kept in its history"
+                  placeholder="Enter comment"
                   as={"textarea"}
                   value={orderReceived.comment || ""}
                   onChange={(e) => {
@@ -2432,7 +2439,7 @@ export default function OrderReceivedForm({ id: propId, isReadOnly: isReadOnlyPr
                       comment: e.target.value,
                     });
                   }}
-                  maxLength={500}
+                  maxLength={1000}
                   style={{ height: "3rem", fontSize: "0.75rem" }}
                   isReadOnly={isReadOnly}
                 />
@@ -2445,10 +2452,10 @@ export default function OrderReceivedForm({ id: propId, isReadOnly: isReadOnlyPr
                 <CustomSelect value={orderReceived.orderReceivedStatus || ""} onChange={() => {}} isReadOnly>
                   <option value="pending">Pending</option>
                   <option value="complete">Complete</option>
+                  {/* Fully dispatched ("closed"), or cancelled: shown in the list's words, never as Pending */}
+                  <option value="closed">Dispatched</option>
+                  <option value="cancelled">Cancelled</option>
                 </CustomSelect>
-                {!isCompleteStatus(initialOrderReceived?.orderReceivedStatus) && (
-                  <Text fontSize="xs" color="gray.500" mt={1}>Save, then complete it on the order's page</Text>
-                )}
               </FormControl>
             )}
             {id && (
@@ -2638,12 +2645,17 @@ export default function OrderReceivedForm({ id: propId, isReadOnly: isReadOnlyPr
           )}
         </ButtonsLayout>
       </FormLayout >
-      {/* The Master > Product form itself (its own client list and Add New Client) */}
-      <ProductFormModal
+      {/* TEAM's small Add New Product popup (2026-12-21 compare): name, category, GSM, client (Add New Client Name), its code */}
+      <QuickProductModal
         isOpen={isProductOpen}
         onClose={() => setIsProductOpen(false)}
         finalFocusRef={productsRef}
         defaultClientId={orderReceived.client}
+        categories={categories}
+        clients={clients}
+        onSearchClients={searchClients}
+        onBrowseClients={() => browseClients()}
+        onClientAdded={(created) => rememberClients(created)}
         onSuccess={(newProduct, selectedClientId) => {
           const productId = normalizeId(newProduct?._id);
           const productName = (newProduct?.productName || "").trim();

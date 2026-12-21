@@ -108,14 +108,15 @@ export const checkPaperLimit = (f: { card: string; paperSheets: number; others: 
 
 export const PROCESS_COLOURS = { c: 'Cyan', m: 'Magenta', y: 'Yellow', k: 'Black' } as const;
 export type ProcessColour = keyof typeof PROCESS_COLOURS;
-export const INK_KG_PER_COLOUR = 1;
+/** The coverage of each colour assumed for a printed side with no PDF read, % (production.ink_coverage_unread) */
+export const INK_COVERAGE_UNREAD_PCT = 25;
 
 /**
- * The ink lines an MR from a Job Card asks for a side with no PDF read: `kg` (the production.ink_kg_unread setting,
- * 1 Kg unless set) per process colour printed on either side (its ink from the production.process_inks setting; a
- * colour with none set is skipped, and said) and per Pantone ink; the same ink twice is one line with both quantities
+ * The ink lines for a side with no PDF read: `kg` (estimated from its sheets, see InkCalculatorService.estimate) per
+ * process colour printed (its ink from the production.process_inks setting; a colour with none set is skipped, and
+ * said) and per Pantone ink; the same ink twice is one line with both quantities
  */
-export const inkLinesOf = (colours: { c: boolean; m: boolean; y: boolean; k: boolean; pantoneInkIds: string[] }, processInks: Partial<Record<ProcessColour, string | null>>, kg: number = INK_KG_PER_COLOUR) => {
+export const inkLinesOf = (colours: { c: boolean; m: boolean; y: boolean; k: boolean; pantoneInkIds: string[] }, processInks: Partial<Record<ProcessColour, string | null>>, kg: number) => {
   const lines: { itemId: string; quantity: number; for: string[] }[] = [];
   const skipped: string[] = [];
   const add = (itemId: string, label: string) => {

@@ -10,8 +10,12 @@ import { assertCan, Principal } from '../../core/authz/authz';
 import { DomainError } from '../../core/domain-error';
 import { mainPlant } from '../../core/org/main-plant';
 import { Ctx } from '../../db/db.service';
-import { departments, floorPeople, floorPersonWorkCentres, machines, plants, reasons, users } from '../../db/schema';
-import { idOf, masterName, optionalText, statusOf, textOf } from '../../common/fields';
+import { companies, departments, floorPeople, floorPersonSkills, floorPersonWorkCentres, machines, plants, reasons, users } from '../../db/schema';
+import { SettingsService } from '../../core/settings/settings.service';
+import { localToday } from '../../common/local-dates';
+import { operatorRefusal } from './domain/operator-check';
+import { OperationTypesService } from './operation-types.service';
+import { dateOf, idOf, masterName, optionalText, statusOf, textOf } from '../../common/fields';
 import { handCode } from './domain/fields';
 import { MasterCodesService } from './master-codes.service';
 import { activeReasonsOf, reasonCodeSql, reasonLabelSql, reasonLinkOf, reasonsOf, seedStartingReasons } from './reason-views';
@@ -25,6 +29,8 @@ export interface FloorPersonInput {
   userId?: string | null;
   /** The work centres they may run (machines of their plant) */
   workCentreIds?: string[];
+  /** The processes they are qualified for (owner 2026-12-21), each until a date (none: no end); a sent list replaces */
+  skills?: { operation?: string; validUntil?: string | null }[];
   /** Employees (owner 2026-11-19): their mobile and their role on the floor */
   mobile?: unknown;
   role?: unknown;
@@ -75,12 +81,101 @@ export const mobileOf = (value: unknown): string | null => {
  * Production entries (M3) name them as the operator and crew. The plant's rights (floorPerson_create / _update there);
  * the plant stays.
  */
+/** Start, Hand over and Production Planning take only an authorised operator (owner 2026-12-21): refuse, or off */
+export const OPERATOR_CHECK = 'production.operator_check';
+
 @Injectable()
 export class FloorPeopleService {
   constructor(
     private readonly codes: MasterCodesService,
     private readonly audit: AuditService,
+    private readonly opTypes: OperationTypesService,
+    private readonly settings: SettingsService,
   ) {}
+
+  /** The skills given: each process once, one of the Process Master's (active, or one the person already has), a date or none */
+  private async skillsOf(ctx: Ctx, given: unknown, had: readonly { operation: string }[] = []): Promise<{ operation: string; validUntil: string | null }[]> {
+    if (given === undefined || given === null) return [];
+    if (!Array.isArray(given)) throw new DomainError('The skills are a list', 422);
+    const kinds = await this.opTypes.catalogue(ctx);
+    const out = new Map<string, string | null>();
+    for (const [i, g] of given.entries()) {
+      const operation = textOf((g as { operation?: unknown })?.operation);
+      if (!operation) throw new DomainError(`Skill ${i + 1}: which process?`, 422);
+      if (!kinds.has(operation)) throw new DomainError(`Skill ${i + 1}: ${operation} is not a process of the Process Master`, 422);
+      if (!kinds.def(operation).active && !had.some((h) => h.operation === operation)) throw new DomainError(`Skill ${i + 1}: ${kinds.label(operation)} is inactive`, 422);
+      if (out.has(operation)) throw new DomainError(`${kinds.label(operation)} is given twice`, 422);
+      out.set(operation, dateOf((g as { validUntil?: unknown })?.validUntil, `${kinds.label(operation)}: valid until`));
+    }
+    return [...out.entries()].map(([operation, validUntil]) => ({ operation, validUntil })).sort((a, b) => a.operation.localeCompare(b.operation));
+  }
+
+  /**
+   * Skills not sent: the processes of the machines they run, no end (as 0305 gave everyone; the Employees form shows them
+   * ticked in, to change). `had`: kept as they are, the new machines' processes added
+   */
+  private async skillsFromMachines(ctx: Ctx, machineIds: readonly string[], had: readonly { operation: string; validUntil: string | null }[] = []) {
+    const out = new Map(had.map((h) => [h.operation, h.validUntil]));
+    if (machineIds.length) {
+      const kinds = await this.opTypes.catalogue(ctx);
+      const rows = await ctx.tx.select({ kinds: machines.operationKinds }).from(machines).where(inArray(machines.id, [...machineIds]));
+      for (const op of rows.flatMap((r) => r.kinds)) if (!out.has(op) && kinds.has(op) && kinds.def(op).active) out.set(op, null);
+    }
+    return [...out.entries()].map(([operation, validUntil]) => ({ operation, validUntil })).sort((a, b) => a.operation.localeCompare(b.operation));
+  }
+
+  private async saveSkills(ctx: Ctx, personId: string, skills: { operation: string; validUntil: string | null }[]) {
+    await ctx.tx.delete(floorPersonSkills).where(eq(floorPersonSkills.personId, personId));
+    if (skills.length) await ctx.tx.insert(floorPersonSkills).values(skills.map((s) => ({ tenantId: ctx.tenantId, personId, ...s })));
+  }
+
+  /**
+   * Why this person may not run this process on this machine today (owner 2026-12-21, plan.txt step 15: authorised
+   * operator): not one of the machine's people, no skill for the process, or the skill ran out. Null: they may (or the
+   * plant's production.operator_check is off)
+   */
+  async refusal(ctx: Ctx, personId: string, at: { machineId: string | null; operation: string }) {
+    const [p] = await ctx.tx.select({ name: floorPeople.name, plantId: floorPeople.plantId, companyId: plants.companyId, timeZone: companies.timeZone }).from(floorPeople)
+      .innerJoin(plants, eq(plants.id, floorPeople.plantId)).innerJoin(companies, eq(companies.id, plants.companyId)).where(eq(floorPeople.id, personId)).limit(1);
+    if (!p) throw new DomainError('Shop-floor person not found', 404);
+    if ((await this.settings.get<string>(ctx, OPERATOR_CHECK, { companyId: p.companyId, plantId: p.plantId })).value === 'off') return null;
+    const [runs, skills, machine, kinds] = await Promise.all([
+      ctx.tx.select({ machineId: floorPersonWorkCentres.machineId }).from(floorPersonWorkCentres).where(eq(floorPersonWorkCentres.personId, personId)),
+      ctx.tx.select({ operation: floorPersonSkills.operation, validUntil: floorPersonSkills.validUntil }).from(floorPersonSkills).where(eq(floorPersonSkills.personId, personId)),
+      at.machineId ? ctx.tx.select({ name: machines.name }).from(machines).where(eq(machines.id, at.machineId)).limit(1).then((r) => r[0]) : Promise.resolve(undefined),
+      this.opTypes.catalogue(ctx),
+    ]);
+    return operatorRefusal({ name: p.name, machineIds: runs.map((r) => r.machineId), skills }, {
+      machineId: at.machineId, machineName: machine?.name ?? null, operation: at.operation, operationLabel: kinds.has(at.operation) ? kinds.label(at.operation) : at.operation, today: localToday(p.timeZone),
+    });
+  }
+
+  /**
+   * The same check for a plant's people at once (the Start dialog offers the authorised ones): person id → why not (null:
+   * may). An empty map when the setting is off
+   */
+  async refusals(ctx: Ctx, plantId: string, at: { machineId: string | null; operation: string }): Promise<Map<string, string>> {
+    const out = new Map<string, string>();
+    const [pl] = await ctx.tx.select({ companyId: plants.companyId, timeZone: companies.timeZone }).from(plants).innerJoin(companies, eq(companies.id, plants.companyId)).where(eq(plants.id, plantId)).limit(1);
+    if (!pl || (await this.settings.get<string>(ctx, OPERATOR_CHECK, { companyId: pl.companyId, plantId })).value === 'off') return out;
+    const people = await ctx.tx.select({ id: floorPeople.id, name: floorPeople.name }).from(floorPeople).where(and(eq(floorPeople.plantId, plantId), eq(floorPeople.status, 1)));
+    if (!people.length) return out;
+    const ids = people.map((p) => p.id);
+    const [runs, skills, machine, kinds] = await Promise.all([
+      ctx.tx.select({ personId: floorPersonWorkCentres.personId, machineId: floorPersonWorkCentres.machineId }).from(floorPersonWorkCentres).where(inArray(floorPersonWorkCentres.personId, ids)),
+      ctx.tx.select({ personId: floorPersonSkills.personId, operation: floorPersonSkills.operation, validUntil: floorPersonSkills.validUntil }).from(floorPersonSkills).where(inArray(floorPersonSkills.personId, ids)),
+      at.machineId ? ctx.tx.select({ name: machines.name }).from(machines).where(eq(machines.id, at.machineId)).limit(1).then((r) => r[0]) : Promise.resolve(undefined),
+      this.opTypes.catalogue(ctx),
+    ]);
+    const today = localToday(pl.timeZone);
+    for (const p of people) {
+      const why = operatorRefusal({ name: p.name, machineIds: runs.filter((r) => r.personId === p.id).map((r) => r.machineId), skills: skills.filter((k) => k.personId === p.id) }, {
+        machineId: at.machineId, machineName: machine?.name ?? null, operation: at.operation, operationLabel: kinds.has(at.operation) ? kinds.label(at.operation) : at.operation, today,
+      });
+      if (why) out.set(p.id, why);
+    }
+    return out;
+  }
 
   private async plantOf(ctx: Ctx, given: unknown) {
     const id = given !== undefined && given !== null && given !== '' ? idOf(given, 'plant') : (await mainPlant(ctx))?.plantId;
@@ -141,6 +236,7 @@ export class FloorPeopleService {
     const departmentId = await this.departmentOf(ctx, input.departmentId);
     const userId = await this.userOf(ctx, input.userId);
     const workCentreIds = await this.workCentresOf(ctx, plant.id, input.workCentreIds);
+    const skills = input.skills === undefined ? await this.skillsFromMachines(ctx, workCentreIds) : await this.skillsOf(ctx, input.skills);
     let code: string;
     if (textOf(input.code)) {
       code = handCode(textOf(input.code), 'Person');
@@ -150,6 +246,7 @@ export class FloorPeopleService {
     }
     const [row] = await ctx.tx.insert(floorPeople).values({ tenantId: ctx.tenantId, plantId: plant.id, code, name, departmentId, userId, mobile: mobileOf(input.mobile), roleId: await roleOf(ctx, input.role), createdBy: ctx.userId }).returning({ id: floorPeople.id });
     await this.saveWorkCentres(ctx, row.id, workCentreIds);
+    await this.saveSkills(ctx, row.id, skills);
     await this.audit.record(ctx, { docType: 'FLOOR_PERSON', docId: row.id, action: 'create', changes: [{ field: 'code', from: null, to: code }, { field: 'name', from: null, to: name }] });
     return this.get(ctx, row.id);
   }
@@ -168,7 +265,14 @@ export class FloorPeopleService {
       mobile: input.mobile === undefined ? before.mobile : mobileOf(input.mobile),
       roleId: input.role === undefined ? before.roleId : await roleOf(ctx, input.role, before.roleId),
     };
+    const kept = before.skills.map(({ operation, validUntil }) => ({ operation, validUntil }));
+    // Machines changed, skills not sent: the new machines' processes join (the ones held stay as they are)
+    const skills = input.skills !== undefined ? await this.skillsOf(ctx, input.skills, before.skills)
+      : input.workCentreIds !== undefined ? await this.skillsFromMachines(ctx, after.workCentreIds.filter((m) => !before.workCentreIds.includes(m)), kept) : kept;
     const changes = diff(before, { ...before, ...after }, ['name', 'departmentId', 'userId', 'workCentreIds', 'mobile']);
+    const skillWords = (list: { operation: string; validUntil: string | null }[]) => list.map((x) => `${x.operation}${x.validUntil ? ` until ${x.validUntil}` : ''}`).join(', ') || null;
+    const skillsWere = skillWords(before.skills);
+    if (skillWords(skills) !== skillsWere) changes.push({ field: 'skills', from: skillsWere, to: skillWords(skills) });
     // The role in its words (the person keeps the link)
     if (after.roleId !== before.roleId) {
       const [r] = await ctx.tx.select({ label: reasons.label }).from(reasons).where(eq(reasons.id, after.roleId)).limit(1);
@@ -178,6 +282,7 @@ export class FloorPeopleService {
     const { workCentreIds, ...head } = after;
     await ctx.tx.update(floorPeople).set({ ...head, updatedAt: new Date() }).where(eq(floorPeople.id, id));
     await this.saveWorkCentres(ctx, id, workCentreIds);
+    await this.saveSkills(ctx, id, skills);
     await this.audit.record(ctx, { docType: 'FLOOR_PERSON', docId: id, action: 'update', changes, reason: optionalText(input.reason, 'Reason') });
     return this.get(ctx, id);
   }
@@ -203,7 +308,10 @@ export class FloorPeopleService {
     if (!p) throw new DomainError('Shop-floor person not found', 404);
     const wcs = await ctx.tx.select({ id: machines.id, code: machines.code, name: machines.name }).from(floorPersonWorkCentres)
       .innerJoin(machines, eq(machines.id, floorPersonWorkCentres.machineId)).where(eq(floorPersonWorkCentres.personId, id)).orderBy(asc(machines.id));
-    return { ...p, workCentreIds: wcs.map((w) => w.id), workCentres: [...wcs].sort((a, b) => a.name.localeCompare(b.name)) };
+    const kinds = await this.opTypes.catalogue(ctx);
+    const skills = (await ctx.tx.select({ operation: floorPersonSkills.operation, validUntil: floorPersonSkills.validUntil }).from(floorPersonSkills).where(eq(floorPersonSkills.personId, id)).orderBy(asc(floorPersonSkills.operation)))
+      .map((x) => ({ ...x, label: kinds.has(x.operation) ? kinds.label(x.operation) : x.operation }));
+    return { ...p, workCentreIds: wcs.map((w) => w.id), workCentres: [...wcs].sort((a, b) => a.name.localeCompare(b.name)), skills };
   }
 
   /**
@@ -224,6 +332,7 @@ export class FloorPeopleService {
       id: floorPeople.id, plantId: floorPeople.plantId, plantName: plants.name, code: floorPeople.code, name: floorPeople.name, departmentName: departments.name,
       status: floorPeople.status, mobile: floorPeople.mobile, role: floorRoleCodeSql, roleId: floorPeople.roleId, roleLabel: floorRoleLabelSql,
       workCentres: sql<string[]>`(select coalesce(array_agg(m.name order by m.name), '{}') from floor_person_work_centres w join machines m on m.id = w.machine_id where w.person_id = ${qualified(floorPeople.id)})`,
+      skills: sql<string[]>`(select coalesce(array_agg(coalesce(o.label, k.operation) order by coalesce(o.label, k.operation)), '{}') from floor_person_skills k left join operation_types o on o.code = k.operation where k.person_id = ${qualified(floorPeople.id)})`,
     }).from(floorPeople).innerJoin(plants, eq(plants.id, floorPeople.plantId)).leftJoin(departments, eq(departments.id, floorPeople.departmentId))
       .where(where)
       .orderBy(...sortOf(query.sort, { code: floorPeople.code, name: floorPeople.name, plantName: plants.name, departmentName: departments.name, status: floorPeople.status, role: floorRoleLabelSql }, [asc(floorPeople.name), asc(floorPeople.id)]))

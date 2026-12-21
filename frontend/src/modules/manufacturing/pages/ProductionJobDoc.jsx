@@ -14,6 +14,9 @@ import { ErpCard, ErpFields, ErpGrid, ErpHeadline, ErpPageHead, ErpSection, ErpS
 import { metaOf, useDocTrail } from "../../order/components/DocTrail";
 import CloseJobDialog, { ClosureFigures } from "../components/CloseJobDialog";
 import FieldsDialog from "../components/FieldsDialog";
+import ReconciliationTab from "../components/ReconciliationTab";
+import DocTabs from "../../../shared/doc/DocTabs";
+import DocTimeline from "../../../shared/doc/DocTimeline";
 import { PriorityBadge, PriorityDialog } from "../components/PriorityParts";
 import StatusFlowStepper from "../../inventory/components/StatusFlowStepper";
 import useInventoryEnums from "../../inventory/hooks/useInventoryEnums";
@@ -144,6 +147,7 @@ export default function ProductionJobDoc() {
   const { status } = job;
   const check = job.check;
   const blocked = !!check && check.blocks.length > 0;
+  // A warning is asked about once, on Send (its reason is kept); never shown as text on the page (owner 2026-12-04)
   const warns = !!check && check.warnings.length > 0;
   // Each action carries the version this page loaded (__v): one made on a copy someone else changed since is refused
   // with the Reload message, never applied over their change
@@ -210,6 +214,8 @@ export default function ProductionJobDoc() {
     : { label: "Send to Production Receipt", onClick: sendToReceipt, isLoading: busy };
   const mayReopenClosed = editing && mayCloseJobs && status === "closed" && !!job.reopenClosedAllowed;
   const mayClose = editing && mayCloseJobs && CLOSABLE.includes(status);
+  // A completed job is closed after its closing check (owner 2026-12-14): its leftovers go back first, then Close job
+  const closeDone = mayCloseJobs && status === "completed" && !hasLeftovers ? { label: "Close job", onClick: () => setClosing(true), isLoading: busy } : undefined;
 
   // On an open job its next step is always there (owner 2026-11-17); not ready, it says what is missing and shows the check
   const notReady = () => { setViewedStep(1); showError("Not ready to send", check.blocks.join(". ")); };
@@ -217,7 +223,7 @@ export default function ProductionJobDoc() {
     : mayChange && status === "stopped" ? { label: "Re-open", onClick: () => post("reopen", {}, `${job.number} opened again`, "Not opened"), isLoading: busy }
       : receiveButton ? receiveButton
         : mayReturnDone ? { label: "Return Components", onClick: () => setAsking("leftovers"), isLoading: busy }
-          : undefined;
+          : closeDone;
   const statusMenu = mayChange ? [
     { label: "Stop…", danger: true, hidden: !["not_started", "in_process"].includes(status), onClick: () => setAsking("stop") },
     { label: "Back to open…", danger: true, hidden: !["not_started", "in_process"].includes(status), onClick: () => setAsking("withdraw") },
@@ -249,6 +255,12 @@ export default function ProductionJobDoc() {
   ];
   const viewed = viewedStep ?? current;
   const issues = (conn.issues ?? []).filter((i) => i.status !== "cancelled");
+  // Like inventory (owner 2026-12-14): where the job goes on is always one button on top. Sent for material issue: its
+  // draft Material Issue; in production: the Shop Floor
+  const draftIssue = issues.find((i) => i.status === "draft");
+  const toFloor = { label: "Open on Shop Floor", onClick: () => navigate(`/admin/manufacturing/shop-floor/${id}`) };
+  const nextStep = status === "not_started" ? (draftIssue ? { label: `Open ${draftIssue.number}`, onClick: () => navigate(`/admin/inventory/material-issue/edit/${idOf(draftIssue)}`) } : toFloor)
+    : status === "in_process" ? toFloor : undefined;
   const stepInfo = {
     1: (
       <Box data-testid="step-info-open">
@@ -262,7 +274,6 @@ export default function ProductionJobDoc() {
         {!sent && check?.items && <CheckList items={check.items} testId="submit-check" />}
         {sent && (
           <>
-            {job.submitted?.warningReason && <Text fontSize="sm" color="fg.muted" mb={2}>{`Sent with a warning: ${job.submitted.warningReason}`}</Text>}
             {job.submitted?.checks && <CheckList items={job.submitted.checks} testId="submitted-check" />}
           </>
         )}
@@ -286,14 +297,14 @@ export default function ProductionJobDoc() {
   };
 
   const headline = status === "open"
-    ? (blocked ? { color: "orange", text: `Not ready: ${check.blocks.join(". ")}` } : { color: "blue", text: warns ? "Ready, with a warning: see step 2." : "Ready: send it for material issue." })
+    ? (blocked ? { color: "orange", text: `Not ready: ${check.blocks.join(". ")}` } : { color: "blue", text: "Ready: send it for material issue." })
     : status === "stopped" ? { color: "red", text: `Stopped${job.stopped?.reason ? `: ${job.stopped.reason}` : ""}. Re-open it to go on.` }
       : cancelled ? { color: "gray", text: "Cancelled on its Job Card: it never went to the floor." }
       : status === "closed" ? { color: "blue", text: `Closed${job.closure?.reason ? `: ${job.closure.reason}` : ""}.${(job.wip ?? []).length ? " Material is left in its work in process: Return Components sends it back to the store." : ""}` }
         // Its pieces received for good (2026-11-26: it still said "goes on from 2 Issue Material" once done)
-        : status === "completed" ? { color: "green", text: `Completed: its pieces are received; they go on from 5 Finish & Quality, then Dispatch.${(job.wip ?? []).length ? " Material is left in its work in process: Return Components sends it back to the store." : ""}` }
+        : status === "completed" ? { color: "green", text: `Completed: its pieces are received. ${(job.wip ?? []).length ? "Return Components sends what is left in its work in process back to the store, then Close job." : "Close job once its FG QC is done and nothing is left open."}` }
         : status === "in_process" ? { color: "green", text: "In production: its material is issued; it goes on at the Shop Floor." }
-        : { color: "green", text: "Sent for material issue. The job goes on from Issue Material, then the Shop Floor." };
+        : { color: "green", text: draftIssue ? `Sent for material issue: ${draftIssue.number} waits for the store to issue it, then the Shop Floor.` : "Sent for material issue. The job goes on from Issue Material, then the Shop Floor." };
 
   const ask = asking ? ASKS[asking] : null;
   const opRows = job.operationRows ?? [];
@@ -306,7 +317,7 @@ export default function ProductionJobDoc() {
         title={job.number}
         indicator={<Flex gap={2} align="center"><span data-testid="job-status"><IndicatorPill type="job" doc={job} /></span><PriorityBadge priority={job.priority} size="xs" testId="job-priority-badge" /></Flex>}
         subtitle={[job.customers.join(", "), productNames].filter(Boolean).join(" · ")}
-        primary={editing ? primary : receiveButton ?? (mayReturnDone ? { label: "Return Components", onClick: () => setAsking("leftovers"), isLoading: busy } : undefined)}
+        primary={(editing ? primary : receiveButton ?? (mayReturnDone ? { label: "Return Components", onClick: () => setAsking("leftovers"), isLoading: busy } : closeDone)) ?? nextStep}
         secondary={!editing && mayEdit ? [{ label: "Edit", onClick: () => navigate(`/admin/manufacturing/jobs/edit/${id}`) }] : []}
         menus={editing ? [{ label: "Status", items: statusMenu }] : []}
         busy={busy}
@@ -328,6 +339,10 @@ export default function ProductionJobDoc() {
           {unbooked.length > 0 && <Box mt={2}><ErpHeadline color="orange" testId="job-unbooked">{`${unbooked.length} ${unbooked.length === 1 ? "step" : "steps"} not booked: ${unbooked.map((o) => `${o.number} (${o.operation}): ${o.bookingNote}`).join("; ")}`}</ErpHeadline></Box>}
         </ErpCard>
         <ErpCard>
+          {/* The Work Order 360° (owner 2026-12-20, plan.txt §17): its overview, its whole balance, everything that happened */}
+          <DocTabs stickyTop="64px" tabs={[
+            { key: "overview", label: "Overview", content: (
+              <>
           <ErpSection title="Work Order details">
             <ErpFields columns={[
               [
@@ -430,6 +445,11 @@ export default function ProductionJobDoc() {
             right={job.closure && <Text fontSize="xs" color="fg.subtle">{`Closed ${formatDate(job.closure.at)}${job.closure.by ? ` by ${job.closure.by}` : ""}`}</Text>}>
             <ClosureFigures figures={job.closure?.figures} testId="job-closure" />
           </ErpSection>
+              </>
+            ) },
+            { key: "reconciliation", label: "Reconciliation", hidden: !sent, content: <ReconciliationTab jobId={id} /> },
+            { key: "activity", label: "Activity", content: <DocTimeline docId={id} testId="job-activity" /> },
+          ]} />
         </ErpCard>
       </Box>
         {/* What it is linked to, on the right (the ERPNext look): its MRs, Material Issues, floor, receipts, job work, downtime */}

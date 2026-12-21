@@ -40,6 +40,9 @@ export default function ProcessQcDoc() {
   const opcId = q.opc._id ?? q.opc.id;
   const jobId = q.job._id ?? q.job.id;
   const failedRows = (q.checks ?? []).filter((c) => c.result === "fail");
+  // Counts only (owner 2026-12-14): no readings taken, just how many passed and failed
+  const counted = !(q.checks ?? []).length;
+  const countWords = q.accepted === null || q.accepted === undefined ? (q.result === "rejected" ? "Failed." : "Passed.") : `${formatNumber(q.accepted)} ${q.unit ?? ""} passed, ${formatNumber(q.rejected)} ${q.unit ?? ""} failed${Number(q.onHold) > 0 ? `, ${formatNumber(q.onHold)} ${q.unit ?? ""} on hold` : ""}.`;
   const cancelled = q.status === "cancelled";
   // Its own right (owner 2026-11-22: apart from entering production)
   const mayUpdate = hasPermission("processQc_decide") && !cancelled;
@@ -70,11 +73,11 @@ export default function ProcessQcDoc() {
                 1: <Text fontSize="sm" color="fg.muted">{recorded}</Text>,
                 2: <Text fontSize="sm" color="fg.muted">{cancelled
                   ? `Cancelled${cancelledHow?.by ? ` by ${cancelledHow.by}` : ""}${cancelledHow?.at ? ` · ${formatDate(cancelledHow.at)}` : ""}${cancelledHow?.reason ? `: ${cancelledHow.reason}` : "."} It no longer counts on its card.`
-                  : q.result === "rejected" ? `${failedRows.length} of ${(q.checks ?? []).length} readings out of what it asks: ${failedRows.map((c) => c.parameter).join(", ")}.` : `All ${(q.checks ?? []).length} readings within what it asks.`}</Text>,
+                  : counted ? countWords : q.result === "rejected" ? `${failedRows.length} of ${(q.checks ?? []).length} readings out of what it asks: ${failedRows.map((c) => c.parameter).join(", ")}.` : `All ${(q.checks ?? []).length} readings within what it asks.`}</Text>,
               }} />
           </Box>
           <ErpHeadline color={cancelled ? "gray" : q.result === "rejected" ? "red" : "green"} testId="pqc-headline">
-            {cancelled ? "Cancelled." : q.result === "rejected" ? `Rejected: ${failedRows.map((c) => c.parameter).join(", ")} out of what it asks.${q.note ? ` ${q.note}` : ""}` : "Accepted: every reading within what it asks."}
+            {cancelled ? "Cancelled." : counted ? `${countWords}${q.note ? ` ${q.note}` : ""}` : q.result === "rejected" ? `Rejected: ${failedRows.map((c) => c.parameter).join(", ")} out of what it asks.${q.note ? ` ${q.note}` : ""}` : "Accepted: every reading within what it asks."}
           </ErpHeadline>
         </ErpCard>
         <ErpCard>
@@ -88,12 +91,17 @@ export default function ProcessQcDoc() {
               [
                 { label: "Inspection date", value: formatDate(q.inspectionDate) },
                 { label: "Checked by", value: q.inspector || "System" },
-                { label: "Sample size", value: q.sampleSize === null || q.sampleSize === undefined ? null : formatNumber(q.sampleSize) },
+                { label: "Sample size", value: counted || q.sampleSize === null || q.sampleSize === undefined ? null : formatNumber(q.sampleSize) },
+                // QC by quantity (owner 2026-12-13): what it accepted (went on) and rejected (to a Rejection Note)
+                ...(q.accepted === null || q.accepted === undefined ? [] : [
+                  { label: counted ? "Pass" : "Accepted", value: <span data-testid="pqc-accepted">{`${formatNumber(q.accepted)} ${q.unit ?? ""}`}</span> },
+                  { label: counted ? "Fail" : "Rejected", value: <span data-testid="pqc-rejected">{`${formatNumber(q.rejected)} ${q.unit ?? ""}`}</span> },
+                ]),
                 { label: "Note", value: q.note },
               ],
             ]} />
           </ErpSection>
-          <ErpSection title="Readings">
+          <ErpSection title="Readings" hidden={counted}>
             <ErpGrid testId="pqc-readings" rows={q.checks ?? []} rowKey={(c) => c.parameter} columns={[
               { key: "parameter", label: "Parameter" },
               { key: "reading", label: "Reading", render: (c) => (c.numeric ? (c.readings ?? []).map((x) => formatNumber(x)).join(", ") : c.value || (c.manual ? "By hand" : "")) },
@@ -109,6 +117,7 @@ export default function ProcessQcDoc() {
           { label: "Operation Card", items: [{ key: opcId, label: q.opc.number, to: `/admin/manufacturing/operation-cards/${opcId}` }] },
           { label: "Work Order", items: [{ key: jobId, label: q.job.number, to: `/admin/manufacturing/jobs/${jobId}` }] },
           { label: "Check list", items: q.checkListName ? [{ key: "list", label: q.checkListName, to: "/admin/manufacturing/qc-check-lists" }] : [] },
+          ...(q.rejectionNote ? [{ label: "Rejection Note", items: [{ key: "rjn", label: q.rejectionNote.number, to: `/admin/manufacturing/rejection-note/${q.rejectionNote._id ?? q.rejectionNote.id}` }] }] : []),
         ]} />
       </Flex>
       <ReasonDialog isOpen={cancelling} title={`Cancel ${q.number}?`} prompt="The check no longer counts on its card."

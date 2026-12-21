@@ -7,6 +7,7 @@ import { qualified } from '../../db/sql-helpers';
 import { dateRangeOf, idsOf, ListFilterQuery, localDayOf, oneOf, onLocalDays, STATUS_ALIASES, statusesOf } from '../../common/list-filters';
 import { statusCountsOf, TabCounts } from '../../common/list-counts';
 import { paged, Paging, parsePaging } from '../../common/paging';
+import { sortOf } from '../../common/list-sort';
 import { AuditService } from '../../core/audit/audit.service';
 import { diff } from '../../core/audit/diff';
 import { DocumentTypeRegistry } from '../../core/documents/document-types';
@@ -31,7 +32,7 @@ import { JobSheetService } from '../production/job-sheet.service';
 import { inScope, DataScope } from '../../core/authz/data-scope';
 import { SobService } from '../sales/sob.service';
 import {
-  assertKindAllows, checkDetails, checkFile, CLOSED_STATUSES, defaultDetails, designersIn, DRAFT_KINDS, drawingTypeOf, emailsOf, isRepeat, modesOf, needs, needsNone, normalDetails,
+  assertKindAllows, checkDetails, checkFile, CLOSED_STATUSES, defaultDetails, designersIn, DRAFT_KINDS, drawingTypeOf, emailsOf, isRepeat, modesOf, needs, needsNone, normalDetails, platesForCoating,
   NOT_SENT, plateStatusOf, recipientsOf, RecipientKind, REVIEW_ACTION, reviewOf, reusableTool, RowProcess, sidesOf, STEP_KINDS, StepKind, stepKindOf, toolForRepeat, withMode,
 } from './domain/process-step-rules';
 import { linkPathOf, newSecret } from './domain/tokens';
@@ -190,11 +191,14 @@ export class ProcessStepsService {
     for (const r of sheet.rows) {
       const sob = await this.sobs.get(ctx, r.sobId);
       const plate = await this.options.needingPlate(ctx, [...sob.front.coatingIds, ...sob.back.coatingIds]);
+      const plateIds = [...new Set([...sob.front.coatingIds, ...sob.back.coatingIds].filter((c) => plate.has(c)))];
+      const plateNames = plateIds.length ? new Map((await this.options.getMany(ctx, plateIds)).map((o) => [o.id, o.name])) : new Map<string, string>();
       out.push({
         artworkId: r.artworkId, artworkNumber: r.artworkNumber, sobId: r.sobId, sobNumber: r.sobNumber, orderId: r.orderId, orderNumber: r.orderNumber,
         productId: sob.order.productId, productName: r.productName, clientName: r.clientName, designNumber: sob.order.artworkNumber, repeat: sob.order.artworkKind === 'repeat',
         ups: r.ups, front: sob.front, back: sob.back, dieCut: sob.dieCut, emboss: sob.emboss, dieCutEmboss: sob.dieCutEmboss,
         plateCoating: { front: sob.front.coatingIds.some((c) => plate.has(c)), back: sob.back.coatingIds.some((c) => plate.has(c)) },
+        plateCoatings: plateIds.map((id) => ({ id, name: plateNames.get(id) ?? id })),
       });
     }
     return out;
@@ -219,8 +223,9 @@ export class ProcessStepsService {
    * die drawing, foils or emboss is made reused when its tool exists. The sheet is locked: one open step per key. A die
    * drawing's type (drawingType): auto unless said (manual)
    */
-  async makeFromSheet(ctx: Ctx, input: { jobSheetId?: unknown; kind?: unknown; processType?: unknown; drawingType?: unknown }) {
+  async makeFromSheet(ctx: Ctx, input: { jobSheetId?: unknown; kind?: unknown; processType?: unknown; drawingType?: unknown; coatingPlates?: unknown }) {
     const kind = stepKindOf(input.kind ?? input.processType);
+    if (input.coatingPlates !== undefined && input.coatingPlates !== null && kind !== 'coating_plate') throw new DomainError('Only a coating plate step has plates per coating', 422);
     if (input.drawingType !== undefined && input.drawingType !== null && kind !== 'die_drawing') throw new DomainError('Only a die drawing has a type (auto or manual)', 422);
     const drawingType = input.drawingType === undefined || input.drawingType === null ? undefined : drawingTypeOf(input.drawingType);
     const sheet = await this.sheets.locked(ctx, idOf(input.jobSheetId, 'Job Sheet'));
@@ -228,13 +233,14 @@ export class ProcessStepsService {
     const rows = await this.rowsOf(ctx, sheet);
     const wanted = rows.filter((r) => needs(kind, r));
     if (!wanted.length) throw new DomainError(needsNone(kind, sheet.number), 422);
+    const coatingPlates = this.coatingPlatesAsked(kind, input.coatingPlates, wanted);
     const open = await this.openOf(ctx, sheet.id, kind);
     const what = STEP_KINDS[kind].label.toLowerCase();
     const made: string[] = [];
     const notes: string[] = [];
     if (!STEP_KINDS[kind].perArtwork) {
       if (open.length) throw new DomainError(`${sheet.number} already has ${open[0].number} (${label(open[0].status)}) for its ${what}`, 409);
-      made.push(await this.make(ctx, sheet, kind, wanted, null, notes, drawingType));
+      made.push(await this.make(ctx, sheet, kind, wanted, null, notes, drawingType, coatingPlates));
     } else {
       for (const r of wanted) {
         const mine = open.find((o) => o.artworkId === r.artworkId);
@@ -248,13 +254,33 @@ export class ProcessStepsService {
     return { steps, notes };
   }
 
-  private async make(ctx: Ctx, sheet: Sheet, kind: StepKind, rows: SheetRow[], artwork: SheetRow | null, notes: string[], drawingType?: DrawingType) {
+  /**
+   * The plates asked per coating on Move to Process (the old team's popup, 1-9 each): { <coating id>: plates } or a list
+   * of { id, plates }; only a coating plate step, only the sheet's own coatings that need a plate
+   */
+  private coatingPlatesAsked(kind: StepKind, raw: unknown, rows: SheetRow[]): Record<string, number> | undefined {
+    if (raw === undefined || raw === null) return undefined;
+    if (kind !== 'coating_plate') throw new DomainError('Only a coating plate step has plates per coating', 422);
+    const own = new Map(rows.flatMap((r) => r.plateCoatings ?? []).map((c) => [c.id, c.name]));
+    const pairs: [unknown, unknown][] = Array.isArray(raw) ? raw.map((x) => [(x as Record<string, unknown>)?.id, (x as Record<string, unknown>)?.plates])
+      : typeof raw === 'object' ? Object.entries(raw as Record<string, unknown>) : [];
+    const out: Record<string, number> = {};
+    for (const [id, plates] of pairs) {
+      const key = String(id ?? '').toLowerCase();
+      const name = own.get(key);
+      if (!name) throw new DomainError('A coating asked is not one of this sheet\'s coatings that need a plate', 422);
+      out[key] = platesForCoating(plates, name);
+    }
+    return out;
+  }
+
+  private async make(ctx: Ctx, sheet: Sheet, kind: StepKind, rows: SheetRow[], artwork: SheetRow | null, notes: string[], drawingType?: DrawingType, coatingPlates?: Record<string, number>) {
     const id = randomUUID();
     const plate = kind === 'printing_plate' || kind === 'coating_plate';
     // The sheet's machine, when it is still active (an inactive machine stays on old steps, never on a new one)
     const linked = plate && sheet.machineId ? await this.machines.get(ctx, sheet.machineId) : null;
     const machine = linked?.status === 1 ? linked : null;
-    const details = defaultDetails(kind, rows, { drawingType });
+    const details = defaultDetails(kind, rows, { drawingType, coatingPlates });
     await this.docs.register(ctx, { id, docType: PS, companyId: sheet.companyId, plantId: sheet.plantId, from: { id: sheet.id, relation: 'processed_as' } });
     await ctx.tx.insert(processSteps).values({
       id, tenantId: ctx.tenantId, companyId: sheet.companyId, plantId: sheet.plantId, kind, sheetId: sheet.id, artworkId: artwork?.artworkId ?? null, sobId: artwork?.sobId ?? null,
@@ -814,7 +840,13 @@ export class ProcessStepsService {
    */
   async list(ctx: Ctx, query: ProcessStepListQuery & { kinds: StepKind[]; scopes?: Partial<Record<StepKind, DataScope>> }, paging: Paging = parsePaging(query)) {
     const where = and(this.listWhere(query), oneOf(documents.status, statusesOf(query.status, STEP_STATUS_ALIASES)));
-    const rows = await this.rowsList(ctx, where, [desc(documents.createdAt), desc(documents.number)], paging);
+    // A column header's sort (the old team's report and list headers), the newest first after it
+    const sheetNo = sql`(select number from documents sd where sd.id = ${qualified(processSteps.sheetId)})`;
+    const order = sortOf(query.sort, {
+      number: documents.number, status: documents.status, createdAt: documents.createdAt, date: documents.createdAt,
+      jobCardNo: sheetNo, 'jobCardNo.jobCardNo': sheetNo, supplier: suppliers.name, vendor: suppliers.name,
+    }, [desc(documents.createdAt), desc(documents.number)]);
+    const rows = await this.rowsList(ctx, where, order, paging);
     const [{ total }] = await ctx.tx.select({ total: sql<number>`count(*)::int` }).from(processSteps).innerJoin(documents, eq(documents.id, processSteps.id))
       .leftJoin(suppliers, eq(suppliers.id, processSteps.supplierId)).where(where);
     return paged(rows, total, paging);
@@ -845,7 +877,15 @@ export class ProcessStepsService {
       oneOf(processSteps.plantId, idsOf(query.plantId, 'plant')),
       onLocalDays(processSteps.createdAt, processSteps.companyId, range),
       sentRange.from || sentRange.to ? and(sql`${firstSent} is not null`, onLocalDays(firstSent, processSteps.companyId, sentRange)) : undefined,
-      q ? or(ilike(documents.number, likeText(q)), sql`${sheetNo} ilike ${likeText(q)}`, ilike(suppliers.name, likeText(q))) : undefined,
+      q ? or(ilike(documents.number, likeText(q)), sql`${sheetNo} ilike ${likeText(q)}`, ilike(suppliers.name, likeText(q)),
+        // As the old team's lists searched: its status, its ArtWork / SOB / order numbers and design's Art Work number, its
+        // designer, and its own details (plate coatings, colours, foils …)
+        ilike(documents.status, likeText(q)),
+        sql`exists (select 1 from documents xd where xd.id in (${qualified(processSteps.artworkId)}, ${qualified(processSteps.sobId)}, ${qualified(processSteps.orderId)}) and xd.number ilike ${likeText(q)})`,
+        sql`exists (select 1 from job_sheet_rows r join documents ad on ad.id in (r.artwork_id, r.sob_id) where r.sheet_id = ${qualified(processSteps.sheetId)} and ad.number ilike ${likeText(q)})`,
+        sql`exists (select 1 from job_sheet_rows r join orders_received o on o.id = r.order_id where (r.sheet_id = ${qualified(processSteps.sheetId)} or o.id = ${qualified(processSteps.orderId)}) and o.artwork_number ilike ${likeText(q)})`,
+        sql`exists (select 1 from users u where u.id = ${qualified(processSteps.designerId)} and u.name ilike ${likeText(q)})`,
+        sql`${qualified(processSteps.details)}::text ilike ${likeText(q)}`) : undefined,
     );
   }
 }

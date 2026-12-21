@@ -172,7 +172,9 @@ describe('who may call each route', () => {
       "RightInService() /compat/admin/documents Get(':id/timeline')", "RightInService() /compat/admin/documents Post(':id/comments')", "RightInService() /compat/admin/documents Delete(':id/comments/:commentId')"];
     // Phase S2: an MR's, RFQ's or PO's files through the current screens' paths: the document's own rights (FilesService)
     const attachments = ["Get(':docType/:id')", "Post(':docType/:id')", "Get(':docType/:id/:attachmentId/download')", "Delete(':docType/:id/:attachmentId')"].map((r) => `RightInService() /compat/admin/inventory/attachments ${r}`);
-    expect(byMarker('RightInService')).toEqual([...steps, ...options, ...tools, ...documents, ...compat, ...attachments, "RightInService() /compat/admin Post('custom-api/existingField')"].sort());
+    expect(byMarker('RightInService')).toEqual([...steps, ...options, ...tools, ...documents, ...compat, ...attachments, "RightInService() /compat/admin Post('custom-api/existingField')",
+      // A certificate saved: coa_create for a new one, coa_update when its SOB, product and batch has a live one (the old team's save)
+      'RightInService() /compat/admin/certificate-of-analysis Post()'].sort());
     // Each says what is checked: words, or a constant holding them
     expect(routes.filter((r) => r.access[0]?.startsWith('RightInService(') && !/^RightInService\((["'`].{20,}|[A-Z_]+\))/s.test(r.access[0])).map(named)).toEqual([]);
   });

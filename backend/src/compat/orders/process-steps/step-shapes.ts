@@ -287,6 +287,9 @@ const kindFields = (v: StepView): Doc => {
       const last = d.extras.at(-1);
       return {
         noOfPlate: d.plates, colorCode: d.colourCode, extraPlate: d.extras.length > 0, noOfExtraPlates: d.extras.reduce((t, e) => t + e.count, 0),
+        // Each coating that needs a plate and its plates (the old team's "Coating Plate - Drip Off" / "- UV Matte")
+        plateType: d.coatings?.length ? `Coating Plate - ${d.coatings.map((c) => c.name).join(', ')}` : 'Coating Plate',
+        coatingPlates: (d.coatings ?? []).map((c) => ({ _id: c.id, name: c.name, noOfPlate: c.plates })),
         extraPlateReason: last?.reason ?? '', extraPlateDate: last?.date ?? null, extraPlates: d.extras, coatingPlateMachine: v.machineName ?? '', coatingPlateMachineId: v.machineId ?? null,
       };
     }
@@ -371,7 +374,8 @@ export const oldStep = (v: StepView): Doc => {
     tool: v.tool,
     status: recordStatus(v.status),
     cancelReason: v.cancelReason,
-    createdBy: v.createdBy ?? null,
+    // Who made the step, with their name (the form's Created By)
+    createdBy: userOf(v, v.createdBy ?? null),
     createdAt: v.createdAt,
     updatedAt: v.updatedAt,
   };
@@ -445,6 +449,7 @@ export const detailsIn = (kind: StepKind, body: Doc, designer: (name: unknown) =
       break;
     case 'coating_plate':
       if (has(body, 'noOfPlate')) out.plates = Number(body.noOfPlate) || 0;
+      if (Array.isArray(body.coatingPlates)) out.coatings = (body.coatingPlates as Doc[]).map((c) => ({ id: c?._id ?? c?.id, plates: c?.noOfPlate ?? c?.plates }));
       if (has(body, 'colorCode')) out.colourCode = typeof body.colorCode === 'string' ? body.colorCode : null;
       if (has(body, 'extraPlate') || has(body, 'noOfExtraPlates')) {
         const n = Number(body.noOfExtraPlates) || 0;

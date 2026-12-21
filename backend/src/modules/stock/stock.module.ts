@@ -15,7 +15,7 @@ import { MastersModule } from '../masters/masters.module';
 import { StockBatchController } from './batch.controller';
 import { BatchQualityService } from './batch-quality.service';
 import { BATCH, BatchService } from './batch.service';
-import { MaterialIssueService, MI } from './material-issue.service';
+import { ISSUE_RECEIVER_CONFIRMS, MaterialIssueService, MI, SHORT_ISSUE } from './material-issue.service';
 import { MrJobHooks } from './mr-job-hooks';
 import { MrController } from './mr.controller';
 import { MrFiguresService } from './mr-figures.service';
@@ -42,6 +42,7 @@ import { FROZEN_UPTO, FROZEN_UPTO_DAYS, MATDOC, StockLedgerService } from './sto
 import { StockListsService } from './stock-lists.service';
 import { StockTransferService, TRF } from './stock-transfer.service';
 import { StockController } from './stock.controller';
+import { LotHoldService, QH } from './lot-hold.service';
 
 /** An MR's steps, shared by the documents kept on its lines (a requisition, a Job Material Demand) */
 export const MR_LIFECYCLE = defineLifecycle({
@@ -70,7 +71,7 @@ export const MR_LIFECYCLE = defineLifecycle({
 const SERVICES = [
   StockLedgerService, ReservationService, HoldHistoryService, BatchService, BatchQualityService, StockAdjustmentService, StockCountService, StockTransferService, ProjectedStockService, ReorderService,
   PlanningPolicyService, StoragePolicyService, FloorTopUpService, MrFiguresService, MrService, MrJobHooks, MaterialIssueService, StockListsService, ProcurementHooks, ReturnHoldHooks, HeldInService,
-  MrProgressService, StockEntryTypesService, StockEntryService, IssueCheckService,
+  MrProgressService, StockEntryTypesService, StockEntryService, IssueCheckService, LotHoldService,
 ];
 
 /**
@@ -110,6 +111,15 @@ export class StockModule implements OnModuleInit {
       ['material issues', materialIssueLines, materialIssueLines.itemId], ['stock transfers', stockTransferLines, stockTransferLines.itemId],
       ['reorder levels', materialPlanningPolicies, materialPlanningPolicies.itemId],
     ] as const) this.usage.provide(where, rowsNaming(table, column));
+    this.settings.define({
+      key: SHORT_ISSUE, label: 'A Material Issue with too little stock for a line: post what is there (the rest stays open on the MR) or refuse the whole slip',
+      schema: z.enum(['post', 'refuse']), default: 'post', scopes: ['tenant', 'company', 'plant'],
+    });
+    // The floor confirms what arrived (owner 2026-12-13, the workflow PDF): off keeps an issue posted at once
+    this.settings.define({
+      key: ISSUE_RECEIVER_CONFIRMS, label: 'The floor confirms each Material Issue: what arrived counts for the job, what did not goes back to the store and stays open on the MR',
+      schema: z.boolean(), default: false, scopes: ['tenant', 'company', 'plant'],
+    });
     this.settings.define({ key: DEFAULT_LEAD_DAYS, label: 'Days a supplier takes when nothing says otherwise (no lead time on the planning policy, an MR with no required date, a quote with no delivery days)', schema: z.number().int().min(0).max(365), default: DEFAULT_LEAD_TIME_DAYS, scopes: ['tenant', 'company', 'plant'] });
     // Stock Settings (ERPNext): frozen stock, replacing the open window and the stock period closes (migration 0229).
     // 62 days by default: the whole previous month always stays open, as the one-month window did
@@ -140,6 +150,20 @@ export class StockModule implements OnModuleInit {
       readRights: ['stock_read'],
       numberPattern: 'MD-{YYYY}-{######}',
       lifecycle: defineLifecycle({ initial: 'posted', closed: ['posted', 'reversed'], actions: { reverse: { from: ['posted'], to: 'reversed', requiresReason: true } } }),
+    });
+    // Quality Holds of a material lot (owner 2026-12-21, plan.txt step 25): draft → on hold → released / rejected; a
+    // draft is cancelled
+    this.types.register({
+      type: QH, label: 'Quality Hold', readRights: ['stock_read'], numberPattern: 'QH-{YYYY}-{####}',
+      lifecycle: defineLifecycle({
+        initial: 'draft', closed: ['released', 'rejected', 'cancelled'],
+        actions: {
+          place: { from: ['draft'], to: 'on_hold', label: 'place' },
+          release: { from: ['on_hold'], to: 'released', label: 'release' },
+          reject: { from: ['on_hold'], to: 'rejected', label: 'reject' },
+          cancel: { from: ['draft'], to: 'cancelled', label: 'cancel', requiresReason: true },
+        },
+      }),
     });
     // Stock adjustments, as the current app: draft (edited, also after a rejection) → submitted for approval at its
     // value → approved / rejected → posted to the ledger (separate step and right: stockAdjustment_post) → cancelled,

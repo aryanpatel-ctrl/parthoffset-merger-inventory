@@ -165,7 +165,7 @@ export class StockReportsService {
       aged as (
         select d.*, least(d.lot_since, d.batch_since) as since,
                greatest(0, d.on_date - (least(d.lot_since, d.batch_since) at time zone d.time_zone)::date) as age_days,
-               (d.stock_type <> 'unrestricted' or d.special_stock <> '' or d.location_kind not in ${USABLE_KINDS} or coalesce(d.batch_status, 'usable') = 'blocked') as held,
+               (d.stock_type <> 'unrestricted' or d.special_stock <> '' or d.location_kind not in ${USABLE_KINDS} or coalesce(d.batch_status, 'usable') <> 'usable') as held,
                (d.expiry_date is not null and d.expiry_date < d.on_date) as expired,
                coalesce((${JSON.stringify(retest)}::jsonb ->> d.company_id::text)::int, 0) as retest_days
         from dated d

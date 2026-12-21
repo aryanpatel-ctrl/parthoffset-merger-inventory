@@ -35,21 +35,24 @@ export class JobCalculationService {
   ) {}
 
   /** The calculation now, a new revision if anything in it moved. The ink comes from the card, the one that works it out */
-  async snapshot(ctx: Ctx, card: CalcCard, ink: { lines: { itemId: string; quantity: number; for: string[]; specification?: string }[]; skipped: string[] }) {
+  async snapshot(ctx: Ctx, card: CalcCard, ink: { lines: { itemId: string; quantity: number; for: string[]; specification?: string; estimated?: boolean }[]; skipped: string[] },
+    finish: { lines: { itemId: string; kind: 'coating' | 'lamination'; quantity: number; for: string[]; specification: string }[]; notes: string[] } = { lines: [], notes: [] }) {
     const kinds = await this.opTypes.catalogue(ctx);
     const rows: CalcRow[] = card.rows.map((r) => ({
       rowId: r.id, sobId: r.sobId, orderNumber: r.orderNumber, productName: r.productName, ups: r.ups, productionQty: r.productionQty, piecesPerPack: r.piecesPerPack ?? null,
       separatedWidthIn: r.separatedWidthIn ?? null, separatedLengthIn: r.separatedLengthIn ?? null,
     }));
     const inkNamed = [];
-    for (const l of ink.lines) inkNamed.push({ itemId: l.itemId, quantity: l.quantity, for: l.specification ? [l.specification] : l.for, itemName: (await this.items.get(ctx, l.itemId)).name });
+    for (const l of ink.lines) inkNamed.push({ itemId: l.itemId, quantity: l.quantity, for: l.specification ? [l.specification] : l.for, estimated: !!l.estimated, itemName: (await this.items.get(ctx, l.itemId)).name });
+    const finishNamed = [];
+    for (const l of finish.lines) finishNamed.push({ itemId: l.itemId, kind: l.kind, quantity: l.quantity, for: [l.specification], itemName: (await this.items.get(ctx, l.itemId)).name });
     const entered = await this.enteredOf(ctx, card.id);
     const printingSheets = card.sheetQuantity + card.wastage;
     const planned = (card.plannedOperations ?? []).map((o) => ({ operation: o.operation as OperationKind, sobId: (o.sobId as string | null) ?? null, plannedIn: Number(o.plannedIn) }));
     // No steps planned yet (no routing): what the process asks, for the reminder of what uses a material
     const steps = planned.length ? planned : operationsAsked({ paperCut: card.paperCut, sobs: card.process.sobs }, kinds).operations.map((o) => ({ operation: o.operation, sobId: null, plannedIn: printingSheets }));
     const done = calculateJob({
-      paper: { itemId: card.paperItemId, name: card.paperName }, paperSheets: card.paperSheets, printingSheets, rows, steps, entered, ink: inkNamed, kinds,
+      paper: { itemId: card.paperItemId, name: card.paperName }, paperSheets: card.paperSheets, printingSheets, rows, steps, entered, ink: inkNamed, finish: finishNamed, kinds,
     });
     const sheet = await this.sheets.get(ctx, card.sheetId);
     const pdf = (r: typeof sheet.frontInk) => (r ? { fileName: r.fileName, sha256: r.sha256 } : null);
@@ -63,7 +66,7 @@ export class JobCalculationService {
     };
     // A material no longer in use is never asked: said, and a person answers it
     const lines = [];
-    const notes = [...done.notes, ...ink.skipped];
+    const notes = [...done.notes, ...ink.skipped, ...finish.notes];
     const unanswered = [...done.unanswered];
     for (const l of done.lines) {
       if ((await this.items.get(ctx, l.itemId)).status === 1) { lines.push(l); continue; }

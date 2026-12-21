@@ -115,6 +115,8 @@ export const ordersReceived = pgTable('orders_received', {
   // Days from the order date to its delivery, 1 to 365: the one due date, set from the Customer PO's delivery date
   etcDays: integer('etc_days').notNull().default(15),
   extraNotes: text('extra_notes'),
+  // The order's own Comment (TEAM's, up to 1000 characters; 0309): shown when it is opened again
+  comment: text('comment'),
   cancelReason: text('cancel_reason'),
   // ERPNext Sales Order Item delivered_qty / per_delivered (report 2026-12-01 item 19): pieces dispatched, net of
   // customer returns (cancelled ones not counted), and that as a % of the quantity (at most 100); kept by the progress
@@ -224,6 +226,8 @@ export const salesOrderBookings = pgTable('sales_order_bookings', {
   cutting: boolean('cutting').notNull().default(false),
   folding: boolean('folding').notNull().default(false),
   bindingId: uuid('binding_id'),
+  // Every binding asked (the old team's calendar binding is several: Spiral, Wire-O …); bindingId is the first of them
+  bindingIds: uuid('binding_ids').array().notNull().default(sql`'{}'::uuid[]`),
   pestingId: uuid('pesting_id'),
   backToBackPesting: boolean('back_to_back_pesting').notNull().default(false),
   windowPesting: boolean('window_pesting').notNull().default(false),

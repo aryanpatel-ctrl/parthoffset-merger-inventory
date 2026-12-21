@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { useLocation, useNavigate, useParams } from "react-router-dom";
 import { Helmet } from "react-helmet";
-import { Box, Flex, FormControl, FormLabel, HStack, IconButton, Input, Link, Select, SimpleGrid, Table, Tbody, Td, Text, Textarea, Th, Thead, Tooltip, Tr, Wrap, WrapItem } from "@chakra-ui/react";
+import { Box, Button, Flex, FormControl, FormLabel, HStack, IconButton, Input, Link, Select, SimpleGrid, Table, Tbody, Td, Text, Textarea, Th, Thead, Tooltip, Tr, Wrap, WrapItem } from "@chakra-ui/react";
 import { Link as RouterLink } from "react-router-dom";
 import { FiArrowDown, FiArrowUp, FiTrash2 } from "react-icons/fi";
 import apiClient from "../../../api/client";
@@ -14,6 +14,8 @@ import { formatDate, formatNumber } from "../../../shared/doc/format.js";
 import { ErpCard, ErpFields, ErpHeadline, ErpPageHead, ErpSection, IndicatorPill } from "../../../shared/erp";
 import StatusFlowStepper from "../../inventory/components/StatusFlowStepper";
 import JobCardMaterials from "../../process_approval/components/JobCardMaterials";
+import MaterialWorking from "../../production/components/MaterialWorking";
+import LoadProblem from "../../../shared/doc/LoadProblem";
 import MrItemsGrid from "../../inventory/components/mr/MrItemsGrid";
 import { mrItemsAsAsked } from "../../inventory/utils/materialRequisition";
 import { viewUrlOf } from "../../inventory/utils/docLifecycle";
@@ -115,6 +117,23 @@ const sameDraft = (a, b) => JSON.stringify(a.map((s) => [s.key, s.machineId, s.m
  * while it is changed, else Create MR until the job has its MR
  */
 /** Step 2 (owner 2026-11-24): the items of its MR as asked (No., Item, Qty, each line's detail), its number and status, and a link to the MR page for the rest */
+/** Every calculated material with its working (owner 2026-12-14): read again whenever the plan is */
+function PlanWorking({ id, version }) {
+  const [working, setWorking] = useState(null);
+  const [failed, setFailed] = useState(null);
+  const [tries, setTries] = useState(0);
+  useEffect(() => {
+    let live = true;
+    apiClient.get(`/job-card-generate/${id}/working`)
+      .then((res) => { if (live) { setWorking(res?.data ?? null); setFailed(null); } })
+      .catch((err) => { if (live) setFailed(err); });
+    return () => { live = false; };
+  }, [id, version, tries]);
+  if (failed) return <LoadProblem what="the calculation" error={failed} onRetry={() => setTries((n) => n + 1)} />;
+  if (!working) return <Text fontSize="sm" color="fg.subtle">Working it out…</Text>;
+  return <MaterialWorking working={working} />;
+}
+
 function PlanMrItems({ mr }) {
   const mrId = String(idOf(mr));
   const { data: doc, isLoading } = useDocQuery(qk.inventory.mr, materialRequisitionService.getById, mrId);
@@ -258,13 +277,18 @@ export default function ProductionPlanDoc() {
   const mayCreateMr = mayChange && !plan.mr && ["draft", "in_planning"].includes(plan.demandStatus);
   const primary = mayChange && changed ? { label: "Save plan", onClick: save, isLoading: busy }
     : mayCreateMr ? { label: "Create MR", onClick: createMr, isLoading: busy } : undefined;
-  const missing = plan.warnings ?? [];
+  // Like inventory (owner 2026-12-14): where the job goes on is one button on top. Its MR until it is approved, then
+  // its Work Order (Send for material issue there)
+  const mrApproved = ["approved", "closed", "fulfilled"].includes(String(plan.mr?.status ?? ""));
+  const mrKey = plan.mr ? String(plan.mr._id ?? plan.mr.id) : "";
+  const nextStep = cancelled || changed ? undefined
+    : plan.mr && !mrApproved && plan.status === "open" ? { label: `Open ${plan.mr.number}`, onClick: () => navigate(viewUrlOf("mr", mrKey)) }
+      : plan.mr || inProduction || finished ? { label: "Open Work Order", onClick: () => navigate(`/admin/manufacturing/jobs/edit/${id}`) } : undefined;
   const headline = cancelled ? { color: "red", text: "Cancelled: this job is not made. Its plan stays as it was." }
     : finished ? { color: "green", text: `${plan.status === "closed" ? "Closed" : "Completed"}: its Operation Cards kept this plan, in this order.` }
     : inProduction ? { color: "green", text: "In production: its Operation Cards keep this plan, in this order." }
     : changed ? { color: "orange", text: "Changed: save the plan to keep it." }
-      : missing.length ? { color: "orange", text: `${missing.length} thing${missing.length > 1 ? "s" : ""} to see: ${missing.join(". ")}` }
-        : { color: "blue", text: plan.mr ? "Planned, and its MR is made: it goes on from its MR, then Work Orders." : "Planned: create its MR." };
+      : { color: "blue", text: !plan.mr ? "Planned: create its MR." : mrApproved ? `Planned, and ${plan.mr.number} is approved: its Work Order sends it for material issue.` : `Planned: ${plan.mr.number} is ${String(plan.mr.status).replace(/_/g, " ")}; once it is approved the Work Order goes on.` };
   const products = plan.job.products;
   const customers = [...new Set(products.map((p) => p.clientName))].join(", ");
   const productNames = [...new Set(products.map((p) => p.productName))].join(", ");
@@ -281,7 +305,7 @@ export default function ProductionPlanDoc() {
         title={`Production Plan · ${plan.number}`}
         indicator={<span data-testid="plan-status"><IndicatorPill type="job" doc={{ status: plan.status }} /></span>}
         subtitle={[customers, productNames].filter(Boolean).join(" · ")}
-        primary={editing && !showMr ? primary : undefined}
+        primary={(editing && !showMr ? primary : undefined) ?? nextStep}
         secondary={[
           ...(!editing && hasPermission("jobcardgenerate_update") && plan.editable ? [{ label: "Edit", onClick: () => navigate(`/admin/manufacturing/production-planning/edit/${id}`) }] : []),
           // The Job Card printed as before (its own print layout), in a tab of its own
@@ -499,6 +523,41 @@ export default function ProductionPlanDoc() {
                   </Box>
                 );
               })}
+            </ErpSection>
+
+            {/* Worked backwards from the packing target (owner 2026-12-13, the workflow PDF): what each step must take in for
+                the pieces packed, beside what the plan gives it; the Extra Sheet that makes it so is entered by the planner */}
+            {plan.backward && (
+              <ErpSection title="From the packing target" testId="plan-backward"
+                right={mayChange && !figuresFixed && !plan.backward.enough && Number(jobDraft.wastage || 0) < plan.backward.extraSheets ? (
+                  <Button size="xs" variant="outline" onClick={() => setJob({ wastage: String(plan.backward.extraSheets), hasExtraSheet: "Yes" })} data-testid="plan-backward-use">
+                    {`Use ${formatNumber(plan.backward.extraSheets)} extra sheets`}
+                  </Button>
+                ) : null}>
+                <Text fontSize="sm" mb={2} data-testid="plan-backward-summary">
+                  {`${formatNumber(plan.backward.target)} ${plan.backward.unit ?? "pieces"} packed need ${formatNumber(plan.backward.printingSheets)} printing sheets (${formatNumber(plan.backward.paperSheets)} paper sheets): Extra Sheet ${formatNumber(plan.backward.extraSheets)}`}
+                  <Text as="span" color={plan.backward.enough ? "indicator.green.fg" : "indicator.orange.fg"} fontWeight="600">{plan.backward.enough ? `, the plan has ${formatNumber(plan.backward.wastage)}` : `, the plan has ${formatNumber(plan.backward.wastage)}: short`}</Text>
+                </Text>
+                <Box overflowX="auto" border="1px solid" borderColor="border.default" borderRadius="md">
+                  <Table size="sm">
+                    <Thead bg="bg.subtle"><Tr><Th>Step</Th><Th isNumeric>Must give</Th><Th isNumeric>Must take in</Th><Th isNumeric>Plan gives it</Th></Tr></Thead>
+                    <Tbody>
+                      {[...plan.backward.rows].reverse().map((r, i) => (
+                        <Tr key={`${r.planStepId ?? r.operation}-${i}`}>
+                          <Td>{r.label}</Td>
+                          <Td isNumeric>{`${formatNumber(r.needOut)} ${r.unitOut}`}</Td>
+                          <Td isNumeric fontWeight="600">{`${formatNumber(r.needIn)} ${r.unitIn}`}</Td>
+                          <Td isNumeric color={r.short ? "indicator.orange.fg" : undefined} fontWeight={r.short ? "600" : undefined}>{`${formatNumber(r.plannedIn)} ${r.unitIn}`}</Td>
+                        </Tr>
+                      ))}
+                    </Tbody>
+                  </Table>
+                </Box>
+              </ErpSection>
+            )}
+
+            <ErpSection title="Calculation" testId="plan-calculation">
+              <PlanWorking id={id} version={plan} />
             </ErpSection>
 
             <ErpSection title="Material for this job">

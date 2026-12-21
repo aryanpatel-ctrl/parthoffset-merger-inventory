@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { Box, Checkbox, FormControl, FormLabel, Grid, Input, Radio, RadioGroup, Select, Stack, Text, Textarea } from "@chakra-ui/react";
+import { Box, FormControl, FormLabel, Grid, Input, Select, Text, Textarea } from "@chakra-ui/react";
 import apiClient from "../../../api/client";
 import { formatNumber } from "../../../shared/doc/format.js";
 import LoadProblem from "../../../shared/doc/LoadProblem";
@@ -163,18 +163,32 @@ export function InwardDialog({ isOpen, onClose, challan, onSave, busy }) {
 }
 
 /**
- * QC of an inward (owner 2026-11-26): accepted pieces are the outside step's good; rejected go back to the same job
- * worker (a draft rework challan, sent by its Submit), or are waste when they can't be redone. The step's last QC
- * may close it (final): never while rejected pieces are out for rework
+ * QC of an inward (owner 2026-11-26; 2026-12-04: QC judges, a Rejection Note decides): passed pieces are the step's
+ * good and go on; rejected are held until a Rejection Note decides them (rework, scrap or waste). The step is closed by
+ * its own Complete, once everything is back and decided
  */
 export function QcDialog({ isOpen, onClose, challan, inward, onSave, busy }) {
   const [v, setV] = useState({});
-  const [reasons, setReasons] = useState([]);
+  // Return QC (owner 2026-12-14, the final flow): the process's QC template, each parameter marked Pass or Defect
+  const [template, setTemplate] = useState(null);
+  const [rows, setRows] = useState([]);
   useEffect(() => {
     if (!isOpen || !inward) return;
-    setV({ accepted: String(inward.received ?? ""), rejected: "0", rejectedAs: "rework", reason: "", wasteReasonId: "", final: false, notAccountedReasonId: "" });
-    apiClient.get(`/operation-cards/${challan.opcId?._id ?? challan.opcId}/entry-form`).then((res) => setReasons(res.data.wasteReasons ?? [])).catch(() => setReasons([]));
-  }, [isOpen, inward, challan]);
+    setV({ accepted: String(inward.received ?? ""), rejected: "0", reason: "" });
+  }, [isOpen, inward]);
+  const opcId = challan?.opcId && typeof challan.opcId === "object" ? challan.opcId._id ?? challan.opcId.id : challan?.opcId;
+  useEffect(() => {
+    if (!isOpen || !opcId) return undefined;
+    let live = true;
+    setTemplate(null);
+    setRows([]);
+    apiClient.get(`/process-quality-checks/opc/${opcId}/form`).then((res) => {
+      if (!live) return;
+      const f = res.data;
+      if (f?.marks && f.checkList) { setTemplate(f.checkList); setRows((f.checks ?? []).map((c) => ({ parameter: c.parameter, result: undefined, note: "" }))); }
+    }).catch(() => {});
+    return () => { live = false; };
+  }, [isOpen, opcId]);
   if (!challan || !inward) return null;
   const unit = challan.unitIn ?? "";
   const received = n(inward.received);
@@ -183,45 +197,35 @@ export function QcDialog({ isOpen, onClose, challan, inward, onSave, busy }) {
   const rejected = n(v.rejected);
   const sum = Math.abs(n(v.accepted) + rejected - received) > 0.0005;
   const problems = [
-    sum ? `Accepted and rejected make the ${formatNumber(received)} ${unit} that came back` : "",
-    rejected > 0 && String(v.reason ?? "").trim().length < 5 ? "Say why they are rejected (at least 5 characters)" : "",
-    rejected > 0 && v.rejectedAs === "waste" && !v.wasteReasonId ? "Choose the waste reason" : "",
-    rejected > 0 && v.rejectedAs === "rework" && v.final ? "Rejected pieces go back for rework: the step is not final yet" : "",
+    sum ? `Passed and failed make the ${formatNumber(received)} ${unit} that came back` : "",
+    rejected > 0 && String(v.reason ?? "").trim().length < 5 ? "Say why they failed (at least 5 characters)" : "",
+    ...rows.filter((r) => !["pass", "fail"].includes(r.result)).map((r) => `${r.parameter}: Pass or Defect?`),
   ];
-  const save = () => onSave({ accepted: n(v.accepted), rejected, rejectedAs: v.rejectedAs, reason: v.reason, wasteReasonId: v.wasteReasonId || undefined, final: !!v.final, notAccountedReasonId: v.notAccountedReasonId || undefined });
+  const save = () => onSave({ accepted: n(v.accepted), rejected, reason: v.reason, ...(template ? { checks: rows.map((r) => ({ parameter: r.parameter, result: r.result, note: r.note?.trim() || null })) } : {}) });
   return (
-    <ErpDialog isOpen={isOpen} onClose={onClose} size="2xl" testId="jw-qc-dialog" title={`QC of inward ${inward.inwardNo}: ${challan.number}`} saveLabel="Save QC" busy={busy} problems={problems} onSave={save}>
+    <ErpDialog isOpen={isOpen} onClose={onClose} size="xl" testId="jw-qc-dialog" title={`Return QC: ${challan.number}`} saveLabel="Save QC" busy={busy} problems={problems} onSave={save}>
       <Box display="grid" gap={4}>
-        <Text fontSize="sm" color="fg.muted">{`${formatNumber(received)} ${unit} came back from ${challan.supplierName} for ${challan.operation}. Accepted go on to the next step; rejected go back to the job worker, or are waste.`}</Text>
+        <Text fontSize="sm" color="fg.muted">{`${formatNumber(received)} ${unit} back from ${challan.supplierName} · ${challan.operation}${template ? ` · QC template ${template.name}` : ""}`}</Text>
+        {template && (
+          <Box borderWidth="1px" borderColor="border.default" borderRadius="md" data-testid="jw-qc-marks">
+            {rows.map((r, i) => (
+              <Grid key={r.parameter} templateColumns={{ base: "1fr", md: "1fr 8rem 1fr" }} gap={3} px={3} py={2} alignItems="center" borderTopWidth={i ? "1px" : 0} borderColor="border.default">
+                <Text fontSize="sm">{r.parameter}</Text>
+                <Select size="sm" value={r.result || ""} aria-label={`${r.parameter}: Pass or Defect`} data-testid={`jw-qc-mark-${i}`}
+                  color={r.result === "fail" ? "indicator.red.fg" : undefined} onChange={(e) => setRows((xs) => xs.map((x, j) => (j === i ? { ...x, result: e.target.value || undefined } : x)))}>
+                  <option value="">Mark…</option><option value="pass">Pass</option><option value="fail">Defect</option>
+                </Select>
+                <Input size="sm" value={r.note || ""} maxLength={300} placeholder="Note" aria-label={`${r.parameter} note`} onChange={(e) => setRows((xs) => xs.map((x, j) => (j === i ? { ...x, note: e.target.value } : x)))} />
+              </Grid>
+            ))}
+          </Box>
+        )}
         <Grid templateColumns={{ base: "1fr", md: "repeat(2, 1fr)" }} gap={4}>
-          <FormControl><FormLabel {...label}>{`Accepted (${unit})`}</FormLabel><Input type="number" min={0} {...field} value={v.accepted ?? ""} onChange={(e) => setAccepted(e.target.value)} aria-label="Accepted" /></FormControl>
-          <FormControl><FormLabel {...label}>{`Rejected (${unit})`}</FormLabel><Input type="number" min={0} {...field} value={v.rejected ?? ""} onChange={(e) => setRejected(e.target.value)} aria-label="Rejected" /></FormControl>
+          <FormControl><FormLabel {...label}>{`Passed (${unit})`}</FormLabel><Input type="number" min={0} {...field} value={v.accepted ?? ""} onChange={(e) => setAccepted(e.target.value)} aria-label="Accepted" data-testid="jw-qc-passed" /></FormControl>
+          <FormControl><FormLabel {...label}>{`Failed (${unit})`}</FormLabel><Input type="number" min={0} {...field} value={v.rejected ?? ""} onChange={(e) => setRejected(e.target.value)} aria-label="Rejected" data-testid="jw-qc-rejected" /></FormControl>
         </Grid>
         {rejected > 0 && (
-          <>
-            <FormControl><FormLabel {...label}>Why rejected</FormLabel><Textarea {...field} rows={2} value={v.reason} onChange={(e) => setV((s) => ({ ...s, reason: e.target.value }))} aria-label="Why rejected" placeholder="e.g. lamination bubbles on 40 sheets" /></FormControl>
-            <RadioGroup value={v.rejectedAs} onChange={(x) => setV((s) => ({ ...s, rejectedAs: x }))}>
-              <Stack direction={{ base: "column", md: "row" }} spacing={6}>
-                <Radio value="rework" data-testid="jw-qc-rework">{`Back to ${challan.supplierName} for rework (a draft challan is made)`}</Radio>
-                <Radio value="waste" data-testid="jw-qc-waste">Waste: they can't be redone</Radio>
-              </Stack>
-            </RadioGroup>
-            {v.rejectedAs === "waste" && (
-              <FormControl w={{ md: "50%" }}><FormLabel {...label}>Waste reason</FormLabel>
-                <Select {...field} placeholder="Choose" value={v.wasteReasonId} onChange={(e) => setV((s) => ({ ...s, wasteReasonId: e.target.value }))} aria-label="Waste reason">
-                  {reasons.map((r) => <option key={r._id ?? r.id} value={r._id ?? r.id}>{r.label}</option>)}
-                </Select></FormControl>
-            )}
-          </>
-        )}
-        <Checkbox isChecked={!!v.final} isDisabled={rejected > 0 && v.rejectedAs === "rework"} onChange={(e) => setV((s) => ({ ...s, final: e.target.checked }))} data-testid="jw-qc-final">
-          {`The step's last: ${challan.opcNumber} takes no more`}
-        </Checkbox>
-        {v.final && (
-          <FormControl w={{ md: "50%" }}><FormLabel {...label}>What the step did not account for, why</FormLabel>
-            <Select {...field} placeholder="Choose (when something is not accounted for)" value={v.notAccountedReasonId} onChange={(e) => setV((s) => ({ ...s, notAccountedReasonId: e.target.value }))}>
-              {reasons.map((r) => <option key={r._id ?? r.id} value={r._id ?? r.id}>{r.label}</option>)}
-            </Select></FormControl>
+          <FormControl><FormLabel {...label}>Why failed</FormLabel><Textarea {...field} rows={2} value={v.reason} onChange={(e) => setV((s) => ({ ...s, reason: e.target.value }))} aria-label="Why failed" placeholder="e.g. glue marks on the flap" /></FormControl>
         )}
       </Box>
     </ErpDialog>

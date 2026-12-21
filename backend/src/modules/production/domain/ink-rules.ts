@@ -3,7 +3,7 @@ import type { InkPlate, PlateKind } from '../../../db/schema/production';
 import { PROCESS_COLOURS, ProcessColour } from './production-rules';
 
 /**
- * The ink a job needs, from the plates of its PDF (owner 2026-11-04; 1 Kg a colour stays for a side with no PDF read).
+ * The ink a job needs, from the plates of its PDF (owner 2026-11-04; a side with no PDF read is estimated from its sheets at the coverage set, owner 2026-12-12).
  * A PDF holds no weight: what a plate prints is measured from the file as an area a sheet, and
  *   Kg = printing sheets × inked m² a sheet × g/m² ÷ 1000
  * where g/m² is the ink laid on one m² printed solid, by the paper (coated or uncoated). The inked m² is the file's own
@@ -34,23 +34,55 @@ export const PRINTED_FROM_PCT = 0.05;
 const technicalNote = (p: InkPlate, side: InkSide) => `${p.name} (${side}) is left out: it reads as a cutting or finishing shape, not an ink`;
 
 const PANTONE = /^(?:pantone|pms|p)[\s.-]+(.+)$/i;
-/** Plates that carry no ink: cutting and finishing shapes designers keep as a spot colour */
-const NOT_INK = /die|cut|crease|varnish|foil|emboss|deboss|guide|bleed|slug|trim|fold|perf|\buv\b|\bmarks?\b/i;
+/** The same, as a Postgres regular expression (the ink master's names that read as a Pantone) */
+export const PANTONE_NAME_SQL = '^\\s*(pantone|pms|p)[[:space:].-]+.+$';
+/**
+ * Plates that carry no ink: cutting and finishing shapes designers keep as a spot colour. Whole words of the plate's
+ * name only (owner 2026-12-12: "Diesel Grey", "Gradient Blue", "Perfect Red" are inks, not a die or a perforation)
+ */
+const NOT_INK_WORDS = new Set([
+  // cutting and folding shapes
+  'die', 'dies', 'dieline', 'dielines', 'diecut', 'cut', 'cuts', 'cutting', 'cutline', 'cutter', 'cutcontour', 'thrucut', 'kisscut', 'kiss',
+  'crease', 'creases', 'creasing', 'fold', 'folds', 'folding', 'perf', 'perfs', 'perforation', 'perforated', 'score', 'scoring', 'keyline', 'trim', 'trims',
+  // finishing shapes (their material is worked out by Master › Coating & Lamination, not as an ink)
+  'varnish', 'uv', 'gloss', 'coating', 'coat', 'lamination', 'laminate', 'foil', 'foiling', 'emboss', 'embossing', 'deboss', 'debossing',
+  'glue', 'gluing', 'braille', 'window', 'windows',
+  // artwork marks and notes
+  'guide', 'guides', 'bleed', 'slug', 'mark', 'marks', 'info', 'information', 'dimension', 'dimensions', 'technical', 'nvz',
+]);
+const wordsOf = (name: string) => name.replace(/([a-z])([A-Z])/g, '$1 $2').toLowerCase().split(/[^a-z0-9]+/).filter(Boolean);
+/** A plate whose name reads as a cutting or finishing shape, not an ink */
+export const isTechnicalPlate = (name: string) => wordsOf(name).some((w) => NOT_INK_WORDS.has(w));
 
-/** The ink master's name of a Pantone plate: PANTONE 289 C, PMS 289 CVC and P 289 C are all "P 289 C"; null for any other */
+/**
+ * The ink master's name of a Pantone plate: PANTONE 289 C, PMS 289 CVC, Pantone 289C and P 289 C are all "P 289 C";
+ * null for any other
+ */
 export const pantoneNameOf = (plate: string): string | null => {
   const m = PANTONE.exec(plate.trim());
   if (!m) return null;
   const rest = m[1].trim().replace(/\s+/g, ' ');
-  if (/\s(cvc|cv|cp|c)$/i.test(rest)) return `P ${rest.replace(/\s\S+$/, '')} C`;
-  if (/\s(uvc|uv|up|u)$/i.test(rest)) return `P ${rest.replace(/\s\S+$/, '')} U`;
+  // The coated / uncoated letters, apart (485 C, Black C) or stuck to the number (485C)
+  for (const [ending, letter] of [[/(cvc|cv|cp|c)$/i, 'C'], [/(uvc|uv|up|u)$/i, 'U']] as const) {
+    const m2 = ending.exec(rest);
+    if (!m2) continue;
+    const before = rest.slice(0, m2.index);
+    if (before.endsWith(' ')) return `P ${before.trim()} ${letter}`;
+    if (/\d$/.test(before)) return `P ${before} ${letter}`;
+  }
   return `P ${rest} C`;
+};
+/** The names a Pantone plate may have in the ink master: an uncoated reference (U) is the same ink as its C */
+export const pantoneNamesOf = (plate: string): string[] => {
+  const name = pantoneNameOf(plate);
+  if (!name) return [];
+  return name.endsWith(' U') ? [name, `${name.slice(0, -2)} C`] : [name];
 };
 
 /** A plate as measured: process, Pantone or other spot ink, or not ink at all */
 export const plateOf = (name: string, coveragePct: number, pageAreaSqm: number): InkPlate => {
   const colour = (Object.keys(PROCESS_COLOURS) as ProcessColour[]).find((k) => PROCESS_COLOURS[k] === name) ?? null;
-  const kind: PlateKind = colour ? 'process' : !pantoneNameOf(name) && NOT_INK.test(name) ? 'technical' : 'spot';
+  const kind: PlateKind = colour ? 'process' : !pantoneNameOf(name) && isTechnicalPlate(name) ? 'technical' : 'spot';
   return { name, kind, colour, coveragePct: roundTo(coveragePct, 2), inkedSqm: roundTo((pageAreaSqm * coveragePct) / 100, 5) };
 };
 
@@ -65,6 +97,23 @@ export const isUncoated = (quality: string | null | undefined, rates: InkRates) 
   !!quality && rates.uncoatedQualities.some((q) => q.trim().toLowerCase() === quality.trim().toLowerCase());
 
 export const gsmOfPaper = (quality: string | null | undefined, rates: InkRates) => (isUncoated(quality, rates) ? rates.uncoatedGsm : rates.coatedGsm);
+
+/** A side with no PDF read, its ink estimated (owner 2026-12-12): shown on the card and the MR, said once */
+/** Where an estimate's coverage came from: earlier PDFs measured (the product's or the factory's), else the setting */
+export interface CoverageSource { pct: number; from: 'product' | 'factory' | 'setting'; readings: number }
+const sourceWords = (c: CoverageSource) => (c.from === 'product' ? `the average measured on this product's last ${c.readings} PDF${c.readings === 1 ? '' : 's'}`
+  : c.from === 'factory' ? `the average measured on the factory's last ${c.readings} PDFs` : 'System Settings › Production');
+/** The factory's earlier PDFs needed before their average is used (fewer: the setting) */
+export const FACTORY_READINGS_MIN = 5;
+/** The average coverage of the ink plates of earlier readings (process and spot plates; a cutting shape carries none) */
+export const averageCoverage = (readings: { plates: { kind: string; coveragePct: number }[] }[]): number | null => {
+  const plates = readings.flatMap((r) => r.plates).filter((p) => (p.kind === 'process' || p.kind === 'spot') && Number(p.coveragePct) > 0);
+  if (!plates.length) return null;
+  return Math.round((plates.reduce((t, p) => t + Number(p.coveragePct), 0) / plates.length) * 10) / 10;
+};
+export const estimatedNote = (side: InkSide, c: CoverageSource) => `The ${side} has no PDF read: its ink is estimated at ${c.pct}% coverage a colour (${sourceWords(c)}), not measured. Upload the ${side} PDF to work it out`;
+/** The Job Sheet was completed without that PDF with its reason: Submit doesn't ask it again */
+export const isEstimatedNote = (note: string) => /^The (front|back) has no PDF read: its ink is estimated at /.test(note);
 
 /** Grams to Kg, up to the whole gram: the MR keeps 3 decimals and is never below what the job needs */
 export const kgOfGrams = (grams: number) => Math.ceil(roundTo(grams, 6)) / 1000;
@@ -127,12 +176,20 @@ export const plateWarnings = (side: InkSide, plates: InkPlate[]): string[] => pl
 
 /** Where a read side and what the Job Card prints there differ, in words: the plates are the file's, the colours the SOB's */
 export const platesAgainstCard = (side: InkSide, plates: InkPlate[], colours: Partial<Record<ProcessColour, boolean>>): string[] => {
-  const out: string[] = [];
+  // One line a side (owner 2026-12-04: four lines for one mismatch was noise)
+  const extra: string[] = [];
+  const missing: string[] = [];
   for (const key of Object.keys(PROCESS_COLOURS) as ProcessColour[]) {
     const onFile = plates.some((p) => p.colour === key && p.coveragePct >= PRINTED_FROM_PCT);
-    if (onFile && !colours[key]) out.push(`The ${side} PDF prints ${PROCESS_COLOURS[key]}, which the Job Card doesn't ask`);
-    if (!onFile && colours[key]) out.push(`The Job Card prints ${PROCESS_COLOURS[key]} on the ${side}, which its PDF doesn't have`);
+    if (onFile && !colours[key]) extra.push(PROCESS_COLOURS[key]);
+    if (!onFile && colours[key]) missing.push(PROCESS_COLOURS[key]);
   }
+  const list = (xs: string[]) => (xs.length > 1 ? `${xs.slice(0, -1).join(', ')} and ${xs[xs.length - 1]}` : xs[0]);
+  // Nothing printed on that side at all: no process colour and no Pantone
+  const none = !(Object.keys(PROCESS_COLOURS) as ProcessColour[]).some((k) => colours[k]) && !((colours as { pantoneInkIds?: string[] }).pantoneInkIds ?? []).length;
+  const out: string[] = [];
+  if (extra.length) out.push(none ? `The ${side} PDF prints ${list(extra)}, but the Job Card prints nothing on the ${side}` : `The ${side} PDF prints ${list(extra)}, which the Job Card doesn't ask`);
+  if (missing.length) out.push(`The Job Card prints ${list(missing)} on the ${side}, which its PDF doesn't have`);
   return out;
 };
 
@@ -140,8 +197,8 @@ export const platesAgainstCard = (side: InkSide, plates: InkPlate[], colours: Pa
 export interface PrintedSide { colors?: { c?: boolean; m?: boolean; y?: boolean; k?: boolean } | null; pantoneInkIds?: string[] | null }
 
 /**
- * The sides a sheet's SOBs print that have no PDF read: the Job Card would ask their inks at 1 Kg a colour (its
- * fallback for a side with no PDF, owner 2026-11-04), whatever the job's size. Each with what prints there, by SOB:
+ * The sides a sheet's SOBs print that have no PDF read: the Job Card would only estimate their inks from the sheets
+ * at the coverage set (owner 2026-12-12), not measure them. Each with what prints there, by SOB:
  * { side: 'back', printed: ['SOB-5: K'] }. A side nothing prints on needs no PDF
  */
 export const unreadSides = (sobs: { number: string; front?: PrintedSide | null; back?: PrintedSide | null }[], read: Record<InkSide, boolean>) =>

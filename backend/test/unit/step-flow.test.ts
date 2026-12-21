@@ -1,6 +1,6 @@
 /** What a job's steps may take and give (manufacturing F4; no database) */
 import { describe, expect, test } from 'vitest';
-import { availableTo, conversionOf, givenBy, reversalRefusal, sourceOf, StepFacts, takenBy } from '../../src/modules/manufacturing/domain/step-flow';
+import { availableTo, conversionOf, givenBy, minTransferRefusal, reversalRefusal, sourceOf, StepFacts, takenBy, transferableFrom } from '../../src/modules/manufacturing/domain/step-flow';
 
 const step = (seq: number, over: Partial<StepFacts> = {}): StepFacts => ({
   id: `s${seq}`, seq, sobId: null, plannedIn: 1000, allowance: 0, plannedOut: 1000, good: 0, waste: 0, notAccounted: 0, final: false, ...over,
@@ -55,5 +55,24 @@ describe('the steps of a job', () => {
     const steps = [printing, lamination];
     expect(reversalRefusal(steps, printing, 300)).toBeNull();
     expect(reversalRefusal(steps, printing, 500)).toMatch(/the next step has already taken 610, more than this step would give without it \(500\)/);
+  });
+});
+
+describe('minimum transfer quantity (owner 2026-12-21, plan.txt step 3)', () => {
+  // A step that gave 1,200 good of 1,000 in (plannedOut = plannedIn: one out per one in), 200 sent before
+  const step = (over: Partial<StepFacts> = {}): StepFacts => ({ id: 's', seq: 10, sobId: null, plannedIn: 1000, allowance: 0, plannedOut: 1000, good: 1200, waste: 0, notAccounted: 0, final: false, transferredOut: 200, ...over });
+  test('a part batch waits until the minimum is accepted; the completed step sends what is left', () => {
+    expect(transferableFrom(step(), { partialTransfer: true, minTransfer: 500 })).toBe(1000);
+    expect(transferableFrom(step({ good: 600 }), { partialTransfer: true, minTransfer: 500 })).toBe(0);
+    expect(transferableFrom(step({ good: 600, final: true }), { partialTransfer: true, minTransfer: 500 })).toBe(400);
+    expect(transferableFrom(step({ good: 600 }), { partialTransfer: true, minTransfer: null })).toBe(400);
+  });
+  test('the transfer itself: at least the minimum; the last batch is all that is left', () => {
+    const at = { minTransfer: 500, label: 'Printing', unit: 'Sheets' };
+    expect(minTransferRefusal({ final: false }, 500, 1000, at)).toBeNull();
+    expect(minTransferRefusal({ final: false }, 499, 1000, at)).toBe('Printing sends at least 500 Sheets at a time (Process Master: minimum transfer quantity); its last batch, once completed, may be less');
+    expect(minTransferRefusal({ final: true }, 400, 400, at)).toBeNull();
+    expect(minTransferRefusal({ final: true }, 300, 400, at)).toBe('Printing sends at least 500 Sheets at a time: its last batch is all that is left (400 Sheets)');
+    expect(minTransferRefusal({ final: false }, 10, 1000, { ...at, minTransfer: null })).toBeNull();
   });
 });

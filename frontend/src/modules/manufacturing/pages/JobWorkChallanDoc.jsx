@@ -82,7 +82,8 @@ export default function JobWorkChallanDoc() {
     if (made?.data) navigate(`/admin/manufacturing/subcontracting-receipt/edit/${made.data._id}`);
   };
   // Its one next step on top: Submit a draft; QC what came back; a receipt (or, made before the orders, an inward) while goods are out
-  const primary = !mayChange ? undefined
+  // QC's people (owner 2026-12-15): Return QC is their button, the rest is production's
+  const primary = !mayChange ? (!cancelled && !draft && waitingQc.length && hasPermission("processQc_decide") ? { label: `QC inward ${waitingQc[0].inwardNo}`, onClick: () => setChecking(waitingQc[0]), isLoading: busy } : undefined)
     : draft ? { label: `Submit: send to ${ch.supplierName}`, onClick: submit, isLoading: busy }
       : waitingQc.length ? { label: `QC inward ${waitingQc[0].inwardNo}`, onClick: () => setChecking(waitingQc[0]), isLoading: busy }
         : out && orderId ? { label: "Create Subcontracting Receipt", onClick: receive, isLoading: busy }
@@ -104,7 +105,7 @@ export default function JobWorkChallanDoc() {
   const gone = movedTo(trail, "cancelled");
   const inwardLine = (w) => `Inward ${w.inwardNo} on ${formatDate(w.inwardDate)}${w.supplierDocNo ? ` (their ${w.supplierDocNo})` : ""}: ${w.lines.map((l) => `line ${l.lineNo} ${formatNumber(l.back)} back${l.used ? `, ${formatNumber(l.used)} used there` : ""}`).join("; ")}`;
   // What its QC decided; withRework: the rework challan named (the grid links it instead)
-  const qcWords = (w, withRework = true) => (w.qcStatus === "pending" ? "waiting for QC" : w.accepted === null ? "" : `QC: ${formatNumber(w.accepted)} accepted${w.rejected ? `, ${formatNumber(w.rejected)} rejected${w.rejectedAs === "waste" ? " as waste" : " for rework"}${withRework && w.rework ? ` (${w.rework.number})` : ""}` : ""}`);
+  const qcWords = (w, withRework = true) => (w.qcStatus === "pending" ? "waiting for QC" : w.accepted === null ? "" : `QC: ${formatNumber(w.accepted)} accepted${w.rejected ? `, ${formatNumber(w.rejected)} rejected${w.rejectedAs === "waste" ? " as waste" : w.rejectedAs === "hold" ? (w.rework ? " (Rejection Note: rework)" : " (Rejection Note)") : " for rework"}${withRework && w.rework ? ` (${w.rework.number})` : ""}` : ""}${(w.qcMarks ?? []).some((m) => m.result === "fail") ? ` · defect: ${w.qcMarks.filter((m) => m.result === "fail").map((m) => m.parameter).join(", ")}` : ""}`);
   const stepInfo = {
     1: (
       <Box data-testid="jwc-step-draft">

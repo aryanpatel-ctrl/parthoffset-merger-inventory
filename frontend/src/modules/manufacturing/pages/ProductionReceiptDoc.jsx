@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { Link as RouterLink, useNavigate, useParams } from "react-router-dom";
 import { Helmet } from "react-helmet";
-import { Box, Flex, Link, Text } from "@chakra-ui/react";
+import { Box, Flex, Link, Text, Tooltip } from "@chakra-ui/react";
 import apiClient from "../../../api/client";
 import { usePermission } from "../../../hooks/usePermission";
 import { ReasonDialog } from "../../../shared/doc";
@@ -14,6 +14,7 @@ import { useDocTrail } from "../../order/components/DocTrail";
 import QualityCheckDialog from "../components/QualityCheckDialog";
 import { DocSteps, useEditing } from "../components/JobSheetParts";
 import ReceiptDraft from "../components/ReceiptDraft";
+import ReceiptPacks from "../components/ReceiptPacks";
 
 /** A plain link to another document's page */
 const DocLink = ({ to, children, testId }) => <Link as={RouterLink} to={to} color="fg.link" data-testid={testId}>{children}</Link>;
@@ -114,7 +115,8 @@ export default function ProductionReceiptDoc() {
         title={prd.number}
         indicator={<span data-testid="prd-status"><IndicatorPill type="productionReceipt" doc={prd} /></span>}
         subtitle={`${prd.job.number} · ${formatDate(prd.receiptDate)}${prd.final ? " · the job's last receipt" : ""}`}
-        primary={editing ? primary : undefined}
+        // Like inventory (owner 2026-12-14): received and checked (or its category skips QC), the job goes on at its Work Order
+        primary={(editing ? primary : undefined) ?? (prd.status === "posted" && (prd.check || skipsQc) && !["closed", "cancelled"].includes(prd.job.status) ? { label: "Open Work Order", onClick: () => navigate(`/admin/manufacturing/jobs/edit/${jobId}`) } : undefined)}
         secondary={!editing && mayEdit ? [{ label: "Edit", onClick: () => navigate(`/admin/manufacturing/receipts/edit/${id}`) }] : []}
         menus={editing ? [{ label: "Status", items: statusMenu }] : []}
         busy={busy}
@@ -137,6 +139,8 @@ export default function ProductionReceiptDoc() {
               [
                 { label: "Pieces", value: formatNumber(pieces), testId: "prd-pieces" },
                 { label: "Scrap", value: scrapKg > 0 ? `${formatNumber(scrapKg)} Kg` : null, testId: "prd-scrap" },
+                // Beyond the order and its overs (owner 2026-12-13): kept in finished goods, not counted as received
+                { label: "Extra pieces", value: prd.extra ? <Tooltip label={(prd.extra.lines ?? []).map((l) => `${l.itemName}: ${formatNumber(l.quantity)} (batch ${l.batch})`).join(" · ")} hasArrow><Text as="span" textDecoration="underline dotted" cursor="help">{`${formatNumber(prd.extra.pieces)} in finished goods stock, checked with this receipt's QC`}</Text></Tooltip> : null, testId: "prd-extra" },
                 { label: "Quality Check", value: prd.check ? <DocLink to={`/admin/manufacturing/quality/${checkId}`} testId="prd-check">{prd.check.number}</DocLink> : skipsQc ? "Its category skips QC" : nothingIn ? "Nothing to inspect" : cancelled ? null : `${formatNumber(prd.awaitingQc)} pieces wait for it` },
                 { label: "Note", value: prd.note },
               ],
@@ -148,6 +152,7 @@ export default function ProductionReceiptDoc() {
               { key: "quantity", label: "Pieces", isNumeric: true, render: (l) => formatNumber(l.quantity) },
             ]} />
           </ErpSection>
+          {!cancelled && <ReceiptPacks receiptId={id} mayChange={mayUpdate} />}
         </ErpCard>
       </Box>
         {/* What it is linked to, on the right (the ERPNext look): its job, its quality check, its rework card */}

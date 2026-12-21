@@ -320,7 +320,7 @@ describe('locations, settings, reports, the documents not on the platform, right
     const again = (await admin().get('/inventory/settings/process-inks')).body.data;
     expect(again.colours.c).toBe(L(ink.id));
     expect(again.inks.find((i: { _id: string }) => i._id === L(ink.id)).name).toBe('Cyan for process');
-    const paper = await asAdmin((ctx) => app.get(ItemsService).create(ctx, { itemType: 'paper', attributes: { quality: 'Test Board', gsm: 310 } }));
+    const paper = await asAdmin((ctx) => app.get(ItemsService).create(ctx, { itemType: 'paper', attributes: { quality: 'Test Board', gsm: 310, widthIn: 23, lengthIn: 36 } }));
     const wrong = await admin().put('/inventory/settings/process-inks').send({ colours: { m: L(paper.id) } });
     expect(wrong.status).toBe(400);
     expect(wrong.body.message).toContain('is not an ink');
@@ -348,7 +348,7 @@ describe('locations, settings, reports, the documents not on the platform, right
     expect((await admin().post(`${M}/${id}/status`, { status: 0, reason: 'duplicate' })).body.data.status).toBe(0);
     expect((await admin().get(M, { q: 'BOPP' })).body.data).toEqual([]);
     expect((await admin().get(M, { q: 'BOPP', status: 'all' })).body.data).toHaveLength(1);
-    const paper = await asAdmin((ctx) => app.get(ItemsService).create(ctx, { itemType: 'paper', attributes: { quality: 'Own Screen', gsm: 300 } }));
+    const paper = await asAdmin((ctx) => app.get(ItemsService).create(ctx, { itemType: 'paper', attributes: { quality: 'Own Screen', gsm: 300, widthIn: 23, lengthIn: 36 } }));
     expect((await admin().put(`${M}/${L(paper.id)}`, { name: 'X' })).body.message).toContain('own screen');
     const raw = (itemType: string, status: number) => asAdmin((ctx) => ctx.tx.insert(schema.items).values({ tenantId, code: `RAW-${itemType}-${status}`, itemType, name: 'Raw', stockUom: 'Nos', status }));
     await expect(raw('gadget', 1)).rejects.toThrow();

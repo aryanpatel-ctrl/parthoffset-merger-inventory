@@ -13,6 +13,8 @@ export type PlateColour = 'c' | 'm' | 'y' | 'k' | 'pantone';
 /** One extra printing plate: on which side, for which colour, what about it and why (the current app's extraPlateEntries) */
 export interface ExtraPlate { date: string; designerId: string | null; side: 'front' | 'back'; colour: PlateColour; detail: string | null; reason: string }
 /** Extra coating plates made on a day, and why */
+/** One coating's plates on a Coating Plate step */
+export interface CoatingPlateLine { id: string; name: string; plates: number }
 export interface ExtraCoatingPlates { date: string; designerId: string | null; count: number; reason: string }
 /**
  * The team's mode of a foils side or an emboss step (the current app's New / Repeat; owner decision 2026-10-31): a new
@@ -29,7 +31,9 @@ export interface FoilSide { on: boolean; colours: string[]; description: string 
  */
 export type StepDetails =
   | { kind: 'printing_plate'; frontPlates: number; backPlates: number; extras: ExtraPlate[] }
-  | { kind: 'coating_plate'; plates: number; colourCode: string | null; extras: ExtraCoatingPlates[] }
+  // coatings: each coating of the sheet that needs its own plate (Master › Process Options: Drip Off, UV Matte …) and its
+  // plates (1-9, asked on Move to Process); plates: their sum. Steps made before 2026-12-21 have none (plates alone)
+  | { kind: 'coating_plate'; plates: number; colourCode: string | null; extras: ExtraCoatingPlates[]; coatings?: CoatingPlateLine[] }
   | { kind: 'die_drawing'; reference: string | null; revisions: CorrectionRevision[]; drawingType: DrawingType }
   | { kind: 'foils'; front: FoilSide; back: FoilSide }
   | { kind: 'emboss'; description: string | null; mode: StepMode; types?: string[] };

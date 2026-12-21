@@ -46,9 +46,9 @@ describe('what a job asks', () => {
 });
 
 describe('what is said, and stops nothing', () => {
-  test('a step that uses a material with nothing typed on the card is a note, never a stop (owner 2026-11-17)', () => {
+  test('a step that uses a material with nothing typed on the card is never a stop, and no general note (owner 2026-12-04: the Work Order says it per process)', () => {
     const d = calculateJob(input({ entered: [] }));
-    expect(d.notes).toEqual(['Lamination, Pasting are on this job: no other material is entered']);
+    expect(d.notes).toEqual([]);
     expect(d.unanswered).toEqual([]);
     expect(d.lines.map((l) => l.itemId)).toEqual(['paper', 'cyan', 'black']);
   });

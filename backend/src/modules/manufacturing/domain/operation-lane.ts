@@ -24,8 +24,16 @@ export interface LaneStepFacts {
   check?: CheckState;
   sourceCheck?: CheckState;
   sourceHeld?: boolean;
+  /** QC by quantity (owner 2026-12-13): its own QC words (what waits to be inspected, what rejected waits for a note) */
+  qcReason?: string | null;
+  /** What of the step it takes from still waits for that step's check (Stop), in words: what it waits for once it took the rest */
+  sourceQc?: string | null;
+  /** Its process waits for the step before to finish (owner 2026-12-13), and that step has not finished */
+  waitsForSource?: boolean;
   /** The step it takes from is completed (its final entry): nothing more will come */
   sourceDone?: boolean;
+  /** It took all it was planned to take (owner 2026-12-04, OPC-2026-27-0122: a first step that took all its sheets) */
+  allTaken?: boolean;
 }
 
 export const laneStateOf = (s: LaneStepFacts, jobStatus: string): { state: LaneState; reason: string | null } => {
@@ -33,23 +41,27 @@ export const laneStateOf = (s: LaneStepFacts, jobStatus: string): { state: LaneS
   if (s.timerRunning) return { state: 'running', reason: null };
   if (s.status === 'on_hold') return { state: 'on_hold', reason: 'Paused: Resume goes on' };
   // What it gave waits for its quality check
-  if (s.check === 'pending') return { state: 'qc', reason: 'Waiting for its quality check' };
-  if (s.check === 'rejected') return { state: 'qc_rejected', reason: 'Its Quality Inspection is rejected: rework it (a corrective card), then inspect it again' };
+  if (s.check === 'pending') return { state: 'qc', reason: s.qcReason ?? 'Waiting for its quality check' };
+  if (s.check === 'on_hold') return { state: 'qc', reason: s.qcReason ?? 'Part of what it made is on quality hold: decide the hold (Inspect)' };
+  if (s.check === 'rejected') return { state: 'qc_rejected', reason: s.qcReason ?? 'Its Quality Inspection is rejected: rework it (a corrective card), then inspect it again' };
   if (s.status === 'completed') return { state: 'done', reason: null };
-  const held = s.sourceHeld && s.sourceLabel ? checkWords(s.sourceCheck ?? 'none', s.sourceLabel) : null;
+  const held = (s.sourceHeld && s.sourceLabel ? checkWords(s.sourceCheck ?? 'none', s.sourceLabel) : null) ?? s.sourceQc ?? null;
   if (jobStatus === 'stopped') return { state: 'waiting', reason: 'The job is stopped: open it again first' };
   if (jobStatus === 'not_started') return { state: 'waiting', reason: 'Its material is not issued yet (Issue Material)' };
   // Warn (the setting): it goes on, saying the check before it is not done or was rejected
   const warned = s.sourceHeld || !s.sourceLabel ? null
-    : s.sourceCheck === 'pending' ? `Warning: Quality Inspection of ${s.sourceLabel} is not submitted` : s.sourceCheck === 'rejected' ? `Warning: Quality Inspection of ${s.sourceLabel} is rejected` : null;
+    : s.sourceCheck === 'pending' ? `Warning: Quality Inspection of ${s.sourceLabel} is not submitted` : s.sourceCheck === 'rejected' ? `Warning: Quality Inspection of ${s.sourceLabel} is rejected`
+      : s.sourceCheck === 'on_hold' ? `Warning: Quality Inspection of ${s.sourceLabel} is on hold` : null;
   if (s.status === 'work_in_progress') {
     if (s.available > 0) return { state: 'started', reason: warned };
     // Everything the finished step before gave is taken (owner 2026-12-02, JOB-021126's die cutting): nothing more comes,
     // so it is finished with a final entry (good and waste may be 0), not waited on
-    if (s.sourceDone && !held) return { state: 'started', reason: `Everything ${s.sourceLabel} gave is taken: open it and press Finish step` };
+    if (s.sourceDone && !held) return { state: 'started', reason: `Everything ${s.sourceLabel} gave is taken: open it and press Complete` };
+    // All it was planned to take is taken: it is finished the same way (more paper issued later still comes to it)
+    if (s.allTaken && !held) return { state: 'started', reason: 'Everything it was planned to take is taken: open it and press Complete' };
     return { state: 'waiting', reason: held ?? `Waits for ${s.sourceLabel ?? 'more paper to be issued'} to give more` };
   }
-  if (s.available <= 0) return { state: 'waiting', reason: held ?? (s.sourceLabel ? `Waits for ${s.sourceLabel}` : 'Waits for its paper to be issued') };
+  if (s.available <= 0) return { state: 'waiting', reason: held ?? (s.waitsForSource && s.sourceLabel ? `Waits for ${s.sourceLabel} to finish` : s.sourceLabel ? `Waits for ${s.sourceLabel}` : 'Waits for its paper to be issued') };
   if (s.needs.length) return { state: 'waiting', reason: `Needs ${s.needs.join('; ')}` };
   return { state: 'ready', reason: warned };
 };

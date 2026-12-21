@@ -10,6 +10,7 @@ import { Auth, RequirePermission } from '../../../modules/auth/auth.guard';
 import { DispatchInput, DispatchLineInput, DispatchService, DSP, OVER_DELIVER_RIGHT } from '../../../modules/dispatch/dispatch.service';
 import { ShippingLabelInput, ShippingLabelService } from '../../../modules/dispatch/shipping-label.service';
 import { CRT, CustomerReturnService } from '../../../modules/dispatch/customer-return.service';
+import { DeliveryService } from '../../../modules/dispatch/delivery.service';
 import { activeReasonsOf } from '../../../modules/masters/reason-views';
 import { ClientsService } from '../../../modules/masters/clients.service';
 import { OrdersService } from '../../../modules/sales/orders.service';
@@ -26,6 +27,8 @@ type Body = Record<string, unknown>;
 
 const DISPATCH_READ = 'dispatch_read';
 const DISPATCH_CREATE = 'dispatch_create';
+// Proof of delivery and the invoice reference (owner 2026-12-21): who may edit a dispatched one's transport
+const DISPATCH_UPDATE = 'dispatch_update';
 /** A dispatch cancelled (its delivery reversed, its order open for dispatch again): the _delete right, as the platform's */
 const DISPATCH_CANCEL = 'dispatch_delete';
 const LABEL_READ = 'shippingLabel_read';
@@ -68,6 +71,7 @@ export class CompatDispatchController {
     private readonly sobs: SobService,
     private readonly clients: ClientsService,
     private readonly returns: CustomerReturnService,
+    private readonly delivery: DeliveryService,
   ) {}
 
   /** Dispatches with their lines, in the current shape; each line's order quantity (the list's orderTotalQty) */
@@ -155,6 +159,46 @@ export class CompatDispatchController {
       return this.oldDispatches(ctx, [uuid]);
     });
     return oldOk('Dispatch cancelled', mongoIds(d));
+  }
+
+  /** Its invoice and delivery (owner 2026-12-21, proof of delivery): each line sent, damaged, short, delivered, back */
+  @Get(':id/delivery')
+  @RequirePermission(DISPATCH_READ)
+  async deliveryOf(@Auth() who: Principal, @Param('id') id: string) {
+    return oldOk('Delivery', mongoIds(await readAs(this.db, who, async (ctx) => this.delivery.get(ctx, await ownedDoc(this.docs, ctx, who, id, DSP, DISPATCH_READ, 'Dispatch record not found')))));
+  }
+
+  /** The invoice made for it in the accounts software: { invoiceNo, invoiceDate } (empty clears) */
+  @Put(':id/invoice')
+  @RequirePermission(DISPATCH_UPDATE)
+  async invoice(@Auth() who: Principal, @Param('id') id: string, @Body() body: Body) {
+    const out = await runAs(this.db, who, async (ctx) => this.delivery.setInvoice(ctx, await ownedDoc(this.docs, ctx, who, id, DSP, DISPATCH_UPDATE, 'Dispatch record not found'), { invoiceNo: body?.invoiceNo, invoiceDate: body?.invoiceDate }));
+    return oldOk(out.invoiceNo ? `Invoice ${out.invoiceNo} kept on ${out.challanNo}` : `${out.challanNo}: no invoice`, mongoIds(out));
+  }
+
+  /** Delivered: { deliveredAt, receivedBy, note?, lines: [{ lineId, damaged, short }] } */
+  @Post(':id/deliver')
+  @HttpCode(200)
+  @RequirePermission(DISPATCH_UPDATE)
+  async deliver(@Auth() who: Principal, @Param('id') id: string, @Body() body: Body) {
+    const out = await runAs(this.db, who, async (ctx) => {
+      const uuid = await ownedDoc(this.docs, ctx, who, id, DSP, DISPATCH_UPDATE, 'Dispatch record not found');
+      const lines = Array.isArray(body?.lines) ? body.lines as Record<string, unknown>[] : [];
+      return this.delivery.confirm(ctx, uuid, {
+        deliveredAt: body?.deliveredAt, receivedBy: body?.receivedBy, note: body?.note,
+        lines: await Promise.all(lines.map(async (l) => ({ lineId: await platformId(ctx.tx, dispatchLines, l.lineId, 'Line not found'), damaged: l.damaged, short: l.short }))),
+      });
+    });
+    return oldOk(`${out.challanNo} delivered`, mongoIds(out));
+  }
+
+  /** A delivery confirmed by mistake undone: { reason } */
+  @Post(':id/undo-delivery')
+  @HttpCode(200)
+  @RequirePermission(DISPATCH_UPDATE)
+  async undoDelivery(@Auth() who: Principal, @Param('id') id: string, @Body() body: Body) {
+    const out = await runAs(this.db, who, async (ctx) => this.delivery.undo(ctx, await ownedDoc(this.docs, ctx, who, id, DSP, DISPATCH_UPDATE, 'Dispatch record not found'), body?.reason));
+    return oldOk(`${out.challanNo}: its delivery is undone`, mongoIds(out));
   }
 
   /** What a dispatch's lines sent and what came back of them, its returns, and the reasons a return takes (owner 2026-11-22) */

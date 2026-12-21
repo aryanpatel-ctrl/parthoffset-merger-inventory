@@ -99,21 +99,21 @@ describe('MRs from a Job Card', () => {
     expect(() => checkPaperLimit({ card: 'JC-1', paperSheets: 1000, others: [{ number: 'MR-1', sheets: 5000 }], mine: 0 })).not.toThrow();
   });
 
-  test('inks: 1 Kg per process colour on either side (its ink from the setting, skipped and said when none), 1 Kg per Pantone ink', () => {
+  test('inks with no PDF: the estimated Kg per process colour printed (its ink from the setting, skipped and said when none) and per Pantone ink', () => {
     const colours = coloursOf([
       { colors: { c: true, m: true, y: false, k: false }, pantoneInkIds: ['p186'] },
       { colors: { c: false, m: false, y: false, k: true }, pantoneInkIds: ['p186', 'p032'] },
     ]);
     expect(colours).toEqual({ c: true, m: true, y: false, k: true, pantoneInkIds: ['p186', 'p032'] });
-    const plan = inkLinesOf(colours, { c: 'cyan', m: 'magenta', y: 'yellow' });
+    const plan = inkLinesOf(colours, { c: 'cyan', m: 'magenta', y: 'yellow' }, 1);
     expect(plan.lines).toEqual([
       { itemId: 'cyan', quantity: 1, for: ['Cyan (C)'] }, { itemId: 'magenta', quantity: 1, for: ['Magenta (M)'] },
       { itemId: 'p186', quantity: 1, for: ['Pantone'] }, { itemId: 'p032', quantity: 1, for: ['Pantone'] },
     ]);
     expect(plan.skipped).toEqual(['Black (K): no ink is set for it (Settings, Process Inks)']);
     // The same ink set for two colours: one line, both quantities
-    expect(inkLinesOf({ c: true, m: true, y: false, k: false, pantoneInkIds: [] }, { c: 'x', m: 'x' }).lines).toEqual([{ itemId: 'x', quantity: 2, for: ['Cyan (C)', 'Magenta (M)'] }]);
-    // The Kg a colour is the production.ink_kg_unread setting (owner 2026-11-17: was fixed at 1 Kg)
+    expect(inkLinesOf({ c: true, m: true, y: false, k: false, pantoneInkIds: [] }, { c: 'x', m: 'x' }, 1).lines).toEqual([{ itemId: 'x', quantity: 2, for: ['Cyan (C)', 'Magenta (M)'] }]);
+    // The Kg a colour: estimated from the job's sheets (InkCalculatorService.estimate; owner 2026-12-12: no fixed Kg)
     expect(inkLinesOf({ c: true, m: true, y: false, k: false, pantoneInkIds: ['p186'] }, { c: 'x', m: 'x' }, 0.35).lines).toEqual([{ itemId: 'x', quantity: 0.7, for: ['Cyan (C)', 'Magenta (M)'] }, { itemId: 'p186', quantity: 0.35, for: ['Pantone'] }]);
   });
 

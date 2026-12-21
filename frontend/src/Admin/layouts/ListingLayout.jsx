@@ -106,6 +106,8 @@ export default function ListingLayout({
   preFilters = {},
   // The list's own order when the user has not clicked a column (e.g. Stock Balance: by item, oldest first)
   defaultSort = DEFAULT_SORT,
+  // Told the list's sort ("-orderNo,-updatedAt"; "" for the list's own order): a report's download sends it
+  onSortChange: onListSortChange,
   actionsShow,
   showStatus = true,
   statusItems,
@@ -127,6 +129,8 @@ export default function ListingLayout({
   // (row) => true hides View / Edit / Delete for that row, leaving only renderExtraActions
   hideRowActionsCondition = null,
   renderExtraActions = null,
+  // true: the extra actions sit inside the row's Actions popover (TableComponent)
+  extraActionsInMenu = false,
   // A ">" before the ID that opens (row) => node under the row (TableComponent)
   renderRowDetails = null,
   rowLabel = null,
@@ -205,6 +209,9 @@ export default function ListingLayout({
   // Server-side sort ("-field,-updatedAt"); column headers change it, newest-updated first by default
   const [sort, setSort] = useState(() => initialUrlState.sort || defaultSort);
   const [initialSortConfig] = useState(() => sortConfigOf(sort));
+  useEffect(() => {
+    if (onListSortChange) onListSortChange(sort === defaultSort ? "" : sort);
+  }, [sort, defaultSort, onListSortChange]);
 
   // Search text: a urlState list owns it (restored from the URL and passed back up to the page);
   // other lists use the page's query / setQuery as before
@@ -844,6 +851,7 @@ export default function ListingLayout({
           actionsWidth={actionsWidth}
           hideRowActionsCondition={hideRowActionsCondition}
           renderExtraActions={renderExtraActions}
+          extraActionsInMenu={extraActionsInMenu}
           renderRowDetails={renderRowDetails}
           rowLabel={rowLabel}
           ViewComponent={ViewComponent}

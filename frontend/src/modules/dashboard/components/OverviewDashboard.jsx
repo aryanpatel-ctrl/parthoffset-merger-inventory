@@ -17,7 +17,7 @@ ChartJS.register(
 );
 
 import { useNavigate } from "react-router-dom";
-import { useUser } from "../../../Admin/context/UserContext";
+import { usePermission } from "../../../hooks/usePermission";
 import ProductWiseProgressWidget from "./ProductWiseProgressWidget";
 
 /**
@@ -33,14 +33,11 @@ const read = async (path) => {
 };
 
 const OverviewDashboard = () => {
-  const { user, isSuperAdmin } = useUser();
   const navigate = useNavigate();
 
-  const isAdmin = user?.roles?.some((role) => {
-    const name = typeof role === "object" ? role?.roleName : role;
-    return name && (name.toLowerCase().trim() === "admin" || name.toLowerCase().trim() === "super admin");
-  });
-  const isAdminOrSuperAdmin = Boolean(isSuperAdmin || isAdmin);
+  // The product-wise progress for who may read that report (owner 2026-11-21: rights, never a role's name)
+  const { hasPermission } = usePermission();
+  const isAdminOrSuperAdmin = hasPermission("productWiseProgress_read");
 
   // A card opens the list it counts
   const handleCardClick = (type) => {
@@ -78,7 +75,8 @@ const OverviewDashboard = () => {
       const d = new Date();
       d.setDate(d.getDate() - i);
       const key = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
-      labels.push(d.toLocaleDateString('en-IN', { month: 'short', day: 'numeric' }));
+      // "Dec 21", as TEAM's dashboard
+      labels.push(d.toLocaleDateString('en-US', { month: 'short', day: 'numeric' }));
       received.push(byDay.get(key)?.received ?? 0);
       completed.push(byDay.get(key)?.completed ?? 0);
     }
@@ -139,7 +137,8 @@ const OverviewDashboard = () => {
     cutout: "70%",
     plugins: {
       legend: { display: false },
-      tooltip: { callbacks: { label: (c) => { const all = c.dataset.data.reduce((t, x) => t + x, 0) || 1; return ` ${c.label}: ${c.parsed} orders (${Math.round((c.parsed / all) * 100)}%)`; } } }
+      // "Box: 38%", as TEAM's (its share of the orders; TEAM's printed the count with a % sign)
+      tooltip: { callbacks: { label: (c) => { const all = c.dataset.data.reduce((t, x) => t + x, 0) || 1; return ` ${c.label}: ${Math.round((c.parsed / all) * 100)}%`; } } }
     }
   };
 

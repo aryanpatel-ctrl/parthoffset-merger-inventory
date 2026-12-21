@@ -325,6 +325,54 @@ const REGISTRY = {
       cancelled: { label: "Cancelled", color: "red" },
     },
   },
+  // A Rejection Note (owner 2026-12-04: QC's rejected job work decided): draft, submitted, cancelled
+  rejectionNote: {
+    field: "status",
+    states: {
+      draft: { label: "Draft", color: "orange" },
+      submitted: { label: "Submitted", color: "green" },
+      cancelled: { label: "Cancelled", color: "red" },
+    },
+  },
+  // A Quality Hold of a material lot (owner 2026-12-21, plan.txt step 25): draft, on hold, released or rejected
+  qualityHold: {
+    field: "status",
+    states: {
+      draft: { label: "Draft", color: "gray" },
+      on_hold: { label: "On Hold", color: "orange" },
+      released: { label: "Released", color: "green" },
+      rejected: { label: "Rejected", color: "red" },
+      cancelled: { label: "Cancelled", color: "red" },
+    },
+  },
+  // A WIP Transfer (owner 2026-12-14, the final flow): accepted output sent to the next step, then taken in there
+  wipTransfer: {
+    field: "status",
+    states: {
+      in_transit: { label: "In Transit", color: "orange" },
+      received: { label: "Received", color: "green" },
+      cancelled: { label: "Cancelled", color: "red" },
+    },
+  },
+  // An IPQC Request (owner 2026-12-14): a production entry's output waiting for its in-process check
+  ipqcRequest: {
+    field: "status",
+    states: {
+      pending: { label: "Pending", color: "orange" },
+      inspected: { label: "Inspected", color: "green" },
+      cancelled: { label: "Cancelled", color: "red" },
+    },
+  },
+  // A job worker Loss Claim (owner 2026-12-13): draft, submitted (sent to the job worker), settled, cancelled
+  lossClaim: {
+    field: "status",
+    states: {
+      draft: { label: "Draft", color: "orange" },
+      submitted: { label: "Submitted", color: "blue" },
+      settled: { label: "Settled", color: "green" },
+      cancelled: { label: "Cancelled", color: "red" },
+    },
+  },
   // A Shipment (ERPNext: Shipment, owner 2026-12-02): draft, submitted, cancelled (ERPNext's docstatus colours)
   shipment: {
     field: "status",

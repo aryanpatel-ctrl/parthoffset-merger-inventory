@@ -27,6 +27,8 @@ export default function JobCardSchedullingreport() {
   const [selectedRows, setSelectedRows] = useState([]);
   const [reload, setReload] = useState(0);
   const [query, setQuery] = useState("");
+  // The list's column header sort ("-orderNo,-updatedAt"): the download sends it, with the search, as the old team's
+  const [listSort, setListSort] = useState("");
   const [filters, setFilters] = useState([{ columnName: "", searchType: "", searchValue: "" }]);
   const [fromDate, setFromDate] = useState("");
   const [toDate, setToDate] = useState("");
@@ -109,6 +111,8 @@ export default function JobCardSchedullingreport() {
       if (toDate) queryParams.append("toDate", toDate);
       // The file holds what the list shows: All leaves cancelled cards out, as the list does
       queryParams.append("status", statusFilter.tab === "all" ? "open,not_started,in_process,stopped,complete" : statusFilter.tab);
+      if (query && String(query).trim()) queryParams.append("search", String(query).trim());
+      if (listSort) queryParams.append("sort", listSort);
 
       await downloadReport(`/report-jobcard/job-card?${queryParams.toString()}`, "JobCardSchedulingReport.xlsx");
     } catch (error) {
@@ -336,6 +340,7 @@ export default function JobCardSchedullingreport() {
         setSelectedRows={setSelectedRows}
         reload={reload}
         query={query}
+        onSortChange={setListSort}
         setQuery={setQuery}
         filters={filters}
         setFilters={setFilters}

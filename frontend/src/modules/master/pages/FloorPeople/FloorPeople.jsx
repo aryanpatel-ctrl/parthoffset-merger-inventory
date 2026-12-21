@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { Helmet } from "react-helmet";
 import {
-  Checkbox, FormControl, FormErrorMessage, Input, Modal, ModalBody, ModalCloseButton, ModalContent, ModalFooter, ModalHeader, ModalOverlay, Select,
+  Checkbox, FormControl, HStack, FormErrorMessage, Input, Modal, ModalBody, ModalCloseButton, ModalContent, ModalFooter, ModalHeader, ModalOverlay, Select,
   SimpleGrid, Text, VStack,
 } from "@chakra-ui/react";
 import ListingLayout from "../../../../Admin/layouts/ListingLayout";
@@ -38,6 +38,8 @@ const checkPerson = (form) => {
   return found;
 };
 const sameList = (a, b) => a.length === b.length && [...a].sort().join() === [...b].sort().join();
+/** Skills compared as process and date (owner 2026-12-21) */
+const skillKey = (list) => list.map((k) => `${k.operation}:${k.validUntil || ""}`).sort().join();
 
 /** The tabs (owner 2026-11-17: the Job Sheet Preparation list on the Setup masters; the Inactive tab in place of Show inactive) */
 const TABS = {
@@ -65,7 +67,7 @@ export default function FloorPeople() {
   const [tab, setTab] = useState("active");
   const [reload, setReload] = useState(0);
   const [workCentreId, setWorkCentreId] = useState("");
-  const [choices, setChoices] = useState({ plants: [], workCentres: [], departments: [], users: [], roles: [] });
+  const [choices, setChoices] = useState({ plants: [], workCentres: [], departments: [], users: [], roles: [], processes: [] });
   const [form, setForm] = useState(null);
   const [saving, setSaving] = useState(false);
   // Messages under the boxes (nothing is said until Save is pressed; a box's goes when it is edited)
@@ -111,13 +113,13 @@ export default function FloorPeople() {
   const openAdd = () => {
     if (!choices.plants.length) return showError("Not yet", "The plants are not loaded yet (or none is active): try again in a moment");
     setErrors({});
-    return setForm({ code: "", name: "", plantId: choices.plants[0]._id, departmentId: "", userId: "", workCentreIds: [], mobile: "", role: "operator" });
+    return setForm({ code: "", name: "", plantId: choices.plants[0]._id, departmentId: "", userId: "", workCentreIds: [], skills: [], mobile: "", role: "operator" });
   };
   const openChange = async (r) => {
     setErrors({});
     try {
       const { data: p } = await apiClient.get(`${PATH}/${r._id}`);
-      const values = { name: p.name, departmentId: p.departmentId || "", userId: p.userId || "", workCentreIds: p.workCentreIds, mobile: p.mobile || "", role: p.role || "operator" };
+      const values = { name: p.name, departmentId: p.departmentId || "", userId: p.userId || "", workCentreIds: p.workCentreIds, skills: (p.skills ?? []).map((k) => ({ operation: k.operation, validUntil: k.validUntil || "" })), mobile: p.mobile || "", role: p.role || "operator" };
       setForm({ id: p._id, code: p.code, plantId: p.plantId, plantName: p.plantName, departmentName: p.departmentName, userName: p.userName, held: p.workCentres, ...values, was: values });
     } catch (err) {
       showError("Error", err.message || "Could not open the person");
@@ -128,14 +130,16 @@ export default function FloorPeople() {
     setErrors(found);
     if (Object.keys(found).length) return undefined;
     const { id, was, code, name, plantId: plant, departmentId, userId, workCentreIds, mobile, role } = form;
+    const skills = form.skills.filter((k) => k.operation).map((k) => ({ operation: k.operation, validUntil: k.validUntil || null }));
     if (!id) {
-      return send(() => apiClient.post(PATH, { code, name, plantId: plant, departmentId: departmentId || null, userId: userId || null, workCentreIds, mobile: mobile.trim() || null, role }), (p) => `${p.name} (${p.code}) saved`);
+      return send(() => apiClient.post(PATH, { code, name, plantId: plant, departmentId: departmentId || null, userId: userId || null, workCentreIds, skills, mobile: mobile.trim() || null, role }), (p) => `${p.name} (${p.code}) saved`);
     }
     const changes = {};
     if (name.trim() !== was.name) changes.name = name;
     if (departmentId !== was.departmentId) changes.departmentId = departmentId || null;
     if (userId !== was.userId) changes.userId = userId || null;
     if (!sameList(workCentreIds, was.workCentreIds)) changes.workCentreIds = workCentreIds;
+    if (skillKey(skills) !== skillKey(was.skills.map((k) => ({ ...k, validUntil: k.validUntil || null })))) changes.skills = skills;
     if (mobile.trim() !== was.mobile) changes.mobile = mobile.trim() || null;
     if (role !== was.role) changes.role = role;
     // Nothing changed: nothing to save, and no word of a save
@@ -156,7 +160,15 @@ export default function FloorPeople() {
   const departments = form?.departmentId && !choices.departments.some((d) => d._id === form.departmentId) ? [...choices.departments, { _id: form.departmentId, name: form.departmentName }] : choices.departments;
   const users = form?.userId && !choices.users.some((u) => u._id === form.userId) ? [...choices.users, { _id: form.userId, name: form.userName }] : choices.users;
   const roleName = (v) => choices.roles.find((r) => r.value === v)?.label || v || "-";
-  const toggleCentre = (id, on) => setForm((f) => ({ ...f, workCentreIds: on ? [...f.workCentreIds, id] : f.workCentreIds.filter((x) => x !== id) }));
+  // Skills: one row a process, a date it runs out (none: no end); a process the person holds but now inactive stays listed
+  const processName = (code) => choices.processes.find((o) => o.value === code)?.label || code;
+  const processChoices = !form ? [] : [...choices.processes, ...form.skills.filter((k) => k.operation && !choices.processes.some((o) => o.value === k.operation)).map((k) => ({ value: k.operation, label: k.operation }))];
+  const setSkill = (i, key, value) => setForm((f) => ({ ...f, skills: f.skills.map((k, j) => (j === i ? { ...k, [key]: value } : k)) }));
+  // A machine ticked brings its processes in as skills (no end date), to change or remove; unticking leaves the skills
+  const toggleCentre = (id, on) => setForm((f) => {
+    const kinds = on ? (choices.workCentres.find((w) => w._id === id)?.operationKinds ?? []).filter((k) => choices.processes.some((o) => o.value === k) && !f.skills.some((x) => x.operation === k)) : [];
+    return { ...f, workCentreIds: on ? [...f.workCentreIds, id] : f.workCentreIds.filter((x) => x !== id), skills: [...f.skills, ...kinds.map((operation) => ({ operation, validUntil: "" }))] };
+  });
 
   return (
     <>
@@ -181,6 +193,7 @@ export default function FloorPeople() {
           { name: "Mobile", value: (r) => r.mobile, sortValue: null, render: (r) => r.mobile || "-" },
           // No value: not a column the server sorts by, so its header does not offer to
           { name: "Machines they run", render: (r) => <Text as="span" noOfLines={1} maxW="20rem">{(r.workCentres ?? []).join(", ") || "-"}</Text> },
+          { name: "Skills", render: (r) => <Text as="span" noOfLines={1} maxW="16rem">{(r.skills ?? []).join(", ") || "-"}</Text> },
           { name: "Employee Status", value: "status", render: (r) => <StatusBadge tabs={TABS} status={stateOf(r)} /> },
         ]}
         extraButtonsLeft={
@@ -276,6 +289,22 @@ export default function FloorPeople() {
                   <VStack alignItems="flex-start" spacing={1}>
                     {formCentres.map((w) => <Checkbox key={w._id} size="sm" isChecked={form.workCentreIds.includes(w._id)} onChange={(e) => toggleCentre(w._id, e.target.checked)}>{w.name}</Checkbox>)}
                     {!formCentres.length && <Text fontSize="sm" color="gray.500">No work centres at this plant.</Text>}
+                  </VStack>
+                </FormControl>
+                <FormControl>
+                  <CustomFormLabel>Skills (processes they may run, until a date)</CustomFormLabel>
+                  <VStack alignItems="stretch" spacing={1} data-testid="floor-person-skills">
+                    {form.skills.map((k, i) => (
+                      <HStack key={i} spacing={2}>
+                        <Select size="sm" aria-label={`Skill ${i + 1}`} placeholder="Choose a process" value={k.operation} onChange={(e) => setSkill(i, "operation", e.target.value)}>
+                          {processChoices.filter((o) => o.value === k.operation || !form.skills.some((x) => x.operation === o.value)).map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}
+                        </Select>
+                        <Input size="sm" type="date" w="11rem" aria-label={`${processName(k.operation)} valid until`} title="Valid until (empty: no end)" value={k.validUntil} onChange={(e) => setSkill(i, "validUntil", e.target.value)} />
+                        <CustomButton variant="outline" style={small} onClick={() => setForm((f) => ({ ...f, skills: f.skills.filter((_, j) => j !== i) }))}>Remove</CustomButton>
+                      </HStack>
+                    ))}
+                    <CustomButton variant="outline" style={small} alignSelf="flex-start" isDisabled={form.skills.length >= processChoices.length}
+                      onClick={() => setForm((f) => ({ ...f, skills: [...f.skills, { operation: "", validUntil: "" }] }))}>Add skill</CustomButton>
                   </VStack>
                 </FormControl>
               </SimpleGrid>

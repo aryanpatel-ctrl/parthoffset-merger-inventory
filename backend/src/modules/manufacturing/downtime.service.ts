@@ -181,7 +181,7 @@ export class DowntimeService {
     // The machine is down now: the card running on it (the machine screen, F13) is paused
     else {
       // What runs on it is paused: its card on hold
-      const paused = (await ctx.tx.execute<{ opc_id: string }>(sql`update operation_card_timers set ended_at = greatest(started_at, now()) where machine_id = ${v.machine.id} and ended_at is null returning opc_id`)).rows;
+      const paused = (await ctx.tx.execute<{ opc_id: string }>(sql`update operation_card_timers set ended_at = greatest(started_at, now()), ended_by = ${ctx.userId}, ended_how = 'downtime' where machine_id = ${v.machine.id} and ended_at is null returning opc_id`)).rows;
       for (const r of paused) await this.opcs.settle(ctx, r.opc_id);
     }
     return this.get(ctx, id);

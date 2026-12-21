@@ -1,4 +1,5 @@
 import { APPROVED_LESS } from '../stock/domain/mr-rules';
+import { isEstimatedNote } from '../production/domain/ink-rules';
 import { materialStepOf } from '../production/domain/plan-steps';
 import { DEFAULT_TIME_ZONE, endOfLocalDay, toLocalDateTime } from '../../common/local-dates';
 import { Injectable } from '@nestjs/common';
@@ -48,6 +49,12 @@ export const OPC = 'OPC';
 export const SUBMIT_NEEDS_STOCK_COMPLETE = 'manufacturing.submit_needs_stock_complete';
 /** The setting (W3): a closed job may be re-opened (off: ERPNext's way, a closed Work Order can't be resumed) */
 export const REOPEN_CLOSED = 'manufacturing.reopen_closed';
+/**
+ * The setting (owner 2026-12-13, the workflow PDF's "return or formally reassign the last 2 kg before technical
+ * closure"): a job is closed only once what its work in process still holds unused went back (on: Return leftovers
+ * first; off: it stays, returned after the close)
+ */
+export const CLOSE_NEEDS_LEFTOVERS_BACK = 'manufacturing.close_needs_leftovers_back';
 
 type Card = Awaited<ReturnType<JobCardService['get']>>;
 /** A plate, die or block step that is finished or reused */
@@ -223,8 +230,10 @@ export class ProductionJobService {
       short: shortItems.map((m) => ({ name: m.itemName, short: m.short, uom: m.uom, forStock: forStock.has(m.itemId), causes: causes.get(m.itemId) ?? [], laterStep: laterOf.get(m.itemId) ?? null })),
       output: this.outputOf(card, plan.operations),
       // A material type the Process Master says a step needs, with none on the job: said, and the job may still go
-      notes: [...skipped, ...missingTypes],
-      planBlocks: [...plan.blocks, ...await this.orderBlocks(ctx, card)],
+      // A side with no PDF, its ink estimated: the Job Sheet's Complete already took its reason (owner 2026-12-12)
+      notes: [...skipped.filter((n) => !isEstimatedNote(n)), ...missingTypes],
+      // A sheet step on a machine its sheet doesn't fit (audit 2026-12-13): the planner picks another machine first
+      planBlocks: [...plan.blocks, ...await this.orderBlocks(ctx, card), ...await this.sheetSizeBlocks(ctx, id, plan.operations)],
       demand: demand ? { number: demand.number, completeness: demand.completeness, unanswered: demand.unanswered } : null,
       stockMustBeComplete: (await this.settings.get<boolean>(ctx, SUBMIT_NEEDS_STOCK_COMPLETE, { companyId: card.companyId, plantId: card.plantId })).value !== false,
     };
@@ -232,6 +241,13 @@ export class ProductionJobService {
       jobCardId: id, number: card.number, status: card.status, ...submitCheckOf(facts),
       operations: plan.operations.map((o) => ({ ...o, label: kinds.label(o.operation), machineName: o.workCentreId ? plan.machineNames.get(o.workCentreId) ?? null : null })),
     };
+  }
+
+  /** Its steps before cutting on a machine its printing sheet is bigger or smaller than */
+  private async sheetSizeBlocks(ctx: Ctx, id: string, operations: PlannedOperation[]) {
+    const sheetSteps = operations.filter((o) => !o.outside && o.workCentreId && o.unitIn === 'Sheets');
+    const misfits = await this.planning.sheetMisfits(ctx, id, sheetSteps.map((o) => o.workCentreId as string));
+    return [...new Set(sheetSteps.filter((o) => misfits.has(o.workCentreId as string)).map((o) => `${misfits.get(o.workCentreId as string)}: choose another machine`))];
   }
 
   /** Its orders closed or cancelled (ERPNext: a Work Order's Sales Order closed or on hold stops its submit) */
@@ -404,7 +420,17 @@ export class ProductionJobService {
     if (card.status !== 'in_process') {
       // An MR the return made unfulfilled would hold again for a job that is done: freed
       await this.holds.release(ctx, id, card.status === 'closed' ? 'closed' : 'completed', `${card.number} ${card.status}: leftovers returned`);
-      if (card.status === 'closed') await ctx.tx.update(jobCardClosures).set({ figures: await this.figuresOf(ctx, id) }).where(and(eq(jobCardClosures.cardId, id), isNull(jobCardClosures.reopenedAt)));
+      // Closed (plan.txt 2026-12-20): the pieces stay as they stood at the close; only what went back changes its material figures
+      if (card.status === 'closed') {
+        const live = and(eq(jobCardClosures.cardId, id), isNull(jobCardClosures.reopenedAt));
+        const [closure] = await ctx.tx.select({ figures: jobCardClosures.figures }).from(jobCardClosures).where(live);
+        if (closure) {
+          const now = await this.figuresOf(ctx, id);
+          const f = closure.figures;
+          const total = q2(Math.max(0, now.materialUsed + f.operating - (f.scrap ?? 0)));
+          await ctx.tx.update(jobCardClosures).set({ figures: { ...f, materialReturned: now.materialReturned, materialUsed: now.materialUsed, total, perPiece: f.received > 0 ? q4(total / f.received) : 0 } }).where(live);
+        }
+      }
     }
     return { ...(await this.job(ctx, id)), returned };
   }
@@ -458,31 +484,90 @@ export class ProductionJobService {
   async closeCheck(ctx: Ctx, id: string) {
     const card = await this.cards.get(ctx, id);
     const blocks: string[] = [];
-    if (card.status === 'completed') blocks.push(`${card.number} is completed: it is done and needs no Close (Close ends a job short)`);
-    else if (!CLOSABLE.includes(card.status)) blocks.push(`${card.number} is ${words(card.status)}: a job is closed once it is submitted to production`);
+    // A completed job is closed too, after this same check (owner 2026-12-14): a submitted one ends short
+    if (card.status !== 'completed' && !CLOSABLE.includes(card.status)) blocks.push(`${card.number} is ${words(card.status)}: a job is closed once it is submitted to production`);
     const operations = await this.operationsOf(ctx, id);
     const running = operations.filter((o) => o.status === 'work_in_progress' || o.status === 'on_hold');
     if (running.length) blocks.push(`${running.map((o) => o.number).join(', ')} ${them(running.length, 'is', 'are')} in progress, not completed: finish ${them(running.length, 'it', 'them')} with a final entry, or reverse ${them(running.length, 'its', 'their')} entries`);
     const out = (await ctx.tx.execute<{ number: string }>(sql`
       select d.number from job_work_challans c join documents d on d.id = c.id where c.card_id = ${id} and d.status in ('sent', 'partly_received') order by d.number`)).rows.map((r) => r.number);
     if (out.length) blocks.push(`Its work is still at the job worker on ${out.join(', ')}: record ${them(out.length, 'its', 'their')} inward first`);
+    // Audit 2026-12-13 (the PDF's "resolve open QC, rework, vendor balances before closure"): what came back and still
+    // waits for its QC or a Rejection Note, and challans drafted (a rework promised) but never sent or cancelled
+    const loose = (await ctx.tx.execute<{ kind: string; number: string }>(sql`
+      select 'draft' as kind, d.number from job_work_challans c join documents d on d.id = c.id where c.card_id = ${id} and d.status = 'draft'
+      union all select 'qc', d.number from job_work_inwards w join job_work_challans c on c.id = w.challan_id join documents d on d.id = c.id
+        where c.card_id = ${id} and w.cancelled_at is null and w.qc_status = 'pending'
+      union all select 'note', d.number from job_work_inwards w join job_work_challans c on c.id = w.challan_id join documents d on d.id = c.id
+        where c.card_id = ${id} and w.cancelled_at is null and w.rejected_as = 'hold' and not exists (select 1 from rejection_notes n join documents nd on nd.id = n.id
+          where n.challan_id = w.challan_id and n.inward_no = w.inward_no and nd.status = 'submitted')
+      order by 2`)).rows;
+    const of = (k: string) => [...new Set(loose.filter((r) => r.kind === k).map((r) => r.number))];
+    if (of('qc').length) blocks.push(`What came back on ${of('qc').join(', ')} waits for its QC: inspect it first`);
+    if (of('note').length) blocks.push(`Rejected pieces on ${of('note').join(', ')} wait for a Rejection Note's decision (rework, scrap or waste): submit it first`);
+    if (of('draft').length) blocks.push(`${of('draft').join(', ')} ${them(of('draft').length, 'is a draft', 'are drafts')}: send or cancel ${them(of('draft').length, 'it', 'them')} first`);
+    const submission = await this.openSubmission(ctx, id);
+    const steps = submission ? await this.opcs.stepsOf(ctx, submission.id) : [];
+    // QC by quantity (owner 2026-12-13): pieces still to inspect (Stop: they have not gone on), rejected waiting for a note
+    const heldSteps = steps.filter((s) => (s.checkBy === 'quantity' ? s.toInspect > 0 && (s.passed ?? 0) <= s.inspected.accepted : s.held && s.good > 0));
+    if (heldSteps.length) {
+      const names = heldSteps.map((s) => operations.find((o) => o.id === s.id)?.number ?? '').filter(Boolean);
+      blocks.push(`What ${names.join(', ')} made waits for ${them(names.length, 'its', 'their')} in-process QC check: accept or reject it first`);
+    }
+    const onHold = steps.filter((s) => (s.onHold ?? 0) > 0).map((s) => operations.find((o) => o.id === s.id)?.number ?? '').filter(Boolean);
+    if (onHold.length) blocks.push(`Part of what ${onHold.join(', ')} made is on quality hold: decide the hold first (accept or reject the held pieces)`);
+    const undecided = steps.filter((s) => s.rejectedWaiting > 0).map((s) => operations.find((o) => o.id === s.id)?.number ?? '').filter(Boolean);
+    if (undecided.length) blocks.push(`What the in-process check rejected or put in rework on ${undecided.join(', ')} waits: Start rework, or a Rejection Note's decision (scrap or waste)`);
     const waiting = (await ctx.tx.execute<{ number: string }>(sql`
       select d.number from production_receipts r join documents d on d.id = r.id
-      where r.card_id = ${id} and d.status = 'posted' and r.receipt_doc_id is not null
-        and exists (select 1 from stock_movements m where m.material_doc_id = r.receipt_doc_id and m.stock_type = 'quality')
+      where r.card_id = ${id} and d.status = 'posted' and (r.receipt_doc_id is not null or r.extra_doc_id is not null)
+        and exists (select 1 from stock_movements m where m.material_doc_id in (r.receipt_doc_id, r.extra_doc_id) and m.stock_type = 'quality')
         and not exists (select 1 from fg_quality_checks c join documents cd on cd.id = c.id where c.receipt_id = r.id and cd.status <> 'cancelled')
       order by d.number`)).rows.map((r) => r.number);
     if (waiting.length) blocks.push(`${waiting.join(', ')} ${them(waiting.length, 'waits', 'wait')} for ${them(waiting.length, 'its', 'their')} QC: inspect ${them(waiting.length, 'it', 'them')} first (FG Quality Checks)`);
+    // Final QC's hold (owner 2026-12-20): pieces a check put on hold wait for Decide hold
+    const fgHeld = (await ctx.tx.execute<{ number: string; q: string }>(sql`
+      select d.number, sum(l.held) as q from fg_quality_checks c join documents d on d.id = c.id and d.status <> 'cancelled' join fg_quality_check_lines l on l.check_id = c.id
+      where c.card_id = ${id} and l.held > 0 and l.hold_decided_at is null group by d.number order by d.number`)).rows;
+    if (fgHeld.length) blocks.push(`${fgHeld.map((h) => `${Number(h.q)} pieces on ${h.number}`).join(', ')} ${them(fgHeld.length, 'is', 'are')} on hold at final QC: Decide hold first`);
+    // Owner 2026-12-14 (the flowchart's Final QC → Available Finished Goods before the closure): its packs on hold, the
+    // pieces its FG Quality Checks rejected still blocked (not reworked, written off or released), its open Loss Claims
+    const packs = (await ctx.tx.execute<{ code: string; quantity: string }>(sql`
+      select code, quantity from fg_packs where card_id = ${id} and held order by code`)).rows;
+    if (packs.length) blocks.push(`${packs.length === 1 ? `Pack ${packs[0].code} is` : `Packs ${packs.map((p) => p.code).join(', ')} are`} on hold: release ${them(packs.length, 'it', 'them')} or take ${them(packs.length, 'its', 'their')} pieces out of stock first (Production Receipt › Packs)`);
+    const heldPieces = packs.reduce((t, p) => t + Number(p.quantity), 0);
+    const [blockedFg] = (await ctx.tx.execute<{ quantity: string | null }>(sql`
+      select sum(b.quantity) as quantity from stock_balances b
+      where b.special_stock = 'order' and b.stock_type = 'blocked' and b.quantity > 0
+        and (b.item_id, b.batch, b.special_ref) in (select m.item_id, m.batch, m.special_ref from stock_movements m join production_receipts r on m.material_doc_id in (r.receipt_doc_id, r.extra_doc_id)
+          join documents rd on rd.id = r.id where r.card_id = ${id} and rd.status = 'posted')`)).rows;
+    const rejectedFg = Math.round((Number(blockedFg?.quantity ?? 0) - heldPieces) * 1000) / 1000;
+    if (rejectedFg > 0) blocks.push(`${rejectedFg} of its finished pieces are blocked (rejected by FG QC): rework, write off or release them first (Finished Goods Stock)`);
+    const claims = (await ctx.tx.execute<{ number: string }>(sql`
+      select d.number from loss_claims l join documents d on d.id = l.id where l.card_id = ${id} and d.status in ('draft', 'submitted') order by d.number`)).rows.map((r) => r.number);
+    if (claims.length) blocks.push(`Loss ${them(claims.length, 'Claim', 'Claims')} ${claims.join(', ')} ${them(claims.length, 'is', 'are')} not settled: settle or cancel ${them(claims.length, 'it', 'them')} first`);
     if (card.status !== 'completed') {
       const form = await this.receipts.finishForm(ctx, id);
       const notIn = form.rows.filter((r) => !r.stopped && r.made > r.received);
       if (notIn.length) blocks.push(`Its last step gave pieces not received yet (${notIn.map((r) => `${r.productName}: ${r.made - r.received}`).join(', ')}): receive them first (Finish)`);
     }
     const jobMrs = await this.mrs.ofJob(ctx, id);
-    // What its work in process still holds stays there: returned after the close (ERPNext: Return Components)
-    const wip = await this.wipOf(ctx, id);
+    // What its work in process still holds stays there: returned after the close (ERPNext: Return Components). The
+    // paper its steps printed or wasted is used by the close (owner 2026-12-12): only the blank sheets stay
+    const usedAtClose = new Map<string, number>();
+    for (const u of await this.receipts.paperUsedAtClose(ctx, id)) usedAtClose.set(`${u.itemId}|${u.batch}`, (usedAtClose.get(`${u.itemId}|${u.batch}`) ?? 0) + u.take);
+    const wip = (await this.wipOf(ctx, id)).map((w) => ({ ...w, quantity: Math.round((w.quantity - (usedAtClose.get(`${w.itemId}|${w.batch}`) ?? 0)) * 1000) / 1000 })).filter((w) => w.quantity > 0);
+    if (wip.length && (await this.settings.get<boolean>(ctx, CLOSE_NEEDS_LEFTOVERS_BACK, { companyId: card.companyId, plantId: card.plantId })).value !== false) {
+      blocks.push(`Its work in process still holds ${wip.map((w) => `${w.quantity} ${w.uom} ${w.itemName}${w.batch ? ` (batch ${w.batch})` : ''} at ${w.locationName}`).join(', ')}: send them back first (Status › Return Components)`);
+    }
+    // Each outstanding item with the documents it names (owner 2026-12-20, plan.txt step 32: "the user should be able to
+    // open each outstanding document directly"): the numbers in its words, as documents of this tenant
+    const named = [...new Set(blocks.flatMap((b) => b.match(/\b[A-Z]{2,5}(?:-[A-Z]{2,5})?-\d{4}(?:-\d{2})?-\d{4,6}\b/g) ?? []))];
+    const found = named.length ? (await ctx.tx.execute<{ id: string; number: string; doc_type: string }>(sql`
+      select id, number, doc_type from documents where number in ${named} and plant_id is not distinct from ${card.plantId}`)).rows : [];
+    const blockLinks = blocks.map((text) => ({ text, docs: found.filter((d) => text.includes(d.number)).map((d) => ({ id: d.id, number: d.number, docType: d.doc_type })) }));
     return {
-      jobCardId: id, number: card.number, status: card.status, blocks,
+      jobCardId: id, number: card.number, status: card.status, blocks, blockLinks,
       leftovers: wip.map((w) => `${w.quantity} ${w.uom} ${w.itemName}${w.batch ? ` (${w.batch})` : ''}`),
       cancels: operations.filter((o) => o.status === 'open').map((o) => o.number as string),
       frees: jobMrs.filter((m) => m.status === 'approved').map((m) => m.number as string),
@@ -497,11 +582,13 @@ export class ProductionJobService {
    */
   async close(ctx: Ctx, id: string, input: { reason?: string | null }) {
     const card = await this.cards.locked(ctx, id);
-    const reason = input.reason?.trim() ?? '';
+    // A completed job is closed without a why (it is done; the check is the point), a submitted one ends short and says why
+    const done = card.status === 'completed';
+    const reason = input.reason?.trim() || (done ? 'Finished: received, checked and settled' : '');
     if (reason.length < MIN_REASON) throw new DomainError(`Say why ${card.number} is closed (at least ${MIN_REASON} characters)`, 422);
     const check = await this.closeCheck(ctx, id);
     if (check.blocks.length) throw new DomainError(`${card.number} can't be closed. ${check.blocks.join('. ')}`, 409);
-    await this.docs.transition(ctx, { id, action: 'close', reason });
+    await this.docs.transition(ctx, { id, action: done ? 'close_done' : 'close', reason });
     const why = `${card.number} closed: ${reason}`;
     const cancelledOpcIds: string[] = [];
     for (const o of (await this.operationsOf(ctx, id)).filter((x) => x.status === 'open')) {
@@ -521,7 +608,10 @@ export class ProductionJobService {
         stillHolding.push(`${m.number}: ${e.message}`);
       }
     }
-    await ctx.tx.insert(jobCardClosures).values({ tenantId: ctx.tenantId, cardId: id, fromStatus: card.status, reason, figures: check.figures, freedMrIds, cancelledOpcIds, closedBy: ctx.userId });
+    // The paper its steps used goes out of its work in process with the close; its figures as they then stand
+    const closureId = crypto.randomUUID();
+    await this.receipts.useAtClose(ctx, id, closureId, card.number as string);
+    await ctx.tx.insert(jobCardClosures).values({ id: closureId, tenantId: ctx.tenantId, cardId: id, fromStatus: card.status, reason, figures: await this.figuresOf(ctx, id), freedMrIds, cancelledOpcIds, closedBy: ctx.userId });
     return { ...(await this.job(ctx, id)), stillHolding };
   }
 
@@ -542,6 +632,7 @@ export class ProductionJobService {
     const [closure] = await ctx.tx.select().from(jobCardClosures).where(and(eq(jobCardClosures.cardId, id), isNull(jobCardClosures.reopenedAt))).limit(1);
     await this.docs.transition(ctx, { id, action: closure?.fromStatus === 'completed' ? 'unclose_completed' : 'unclose', reason });
     const why = `${card.number} re-opened: ${reason}`;
+    if (closure) await this.receipts.undoCloseUse(ctx, closure.id, why);
     for (const mrId of closure?.freedMrIds ?? []) {
       await this.mrs.lock(ctx, mrId);
       if ((await this.docs.get(ctx, mrId)).status === 'closed') await this.docs.transition(ctx, { id: mrId, action: 'reopen', reason: why });
@@ -596,7 +687,7 @@ export class ProductionJobService {
 
   /** What is in the job's work in process now (manufacturing F3: issued into it, not used yet), per item and batch */
   async wipOf(ctx: Ctx, cardId: string) {
-    const rows = await ctx.tx.select({ itemId: stockBalances.itemId, itemName: items.name, uom: items.stockUom, batch: stockBalances.batch, quantity: stockBalances.quantity, value: stockBalances.value })
+    const rows = await ctx.tx.select({ itemId: stockBalances.itemId, itemName: items.name, uom: items.stockUom, batch: stockBalances.batch, quantity: stockBalances.quantity, value: stockBalances.value, locationName: storageLocations.name })
       .from(stockBalances).innerJoin(storageLocations, eq(storageLocations.id, stockBalances.storageLocationId)).innerJoin(items, eq(items.id, stockBalances.itemId))
       .where(and(eq(storageLocations.kind, 'wip'), eq(stockBalances.specialStock, 'job'), eq(stockBalances.specialRef, cardId), sql`${stockBalances.quantity} > 0`))
       .orderBy(asc(items.name), asc(stockBalances.batch));
@@ -605,14 +696,16 @@ export class ProductionJobService {
 
   /** The job's FG Quality Checks, newest first, with what each accepted and rejected */
   private async qcOf(ctx: Ctx, cardId: string) {
-    const rows = (await ctx.tx.execute<{ id: string; number: string; status: string; accepted: string; rejected: string }>(sql`
-      select c.id, d.number, d.status, coalesce(sum(l.accepted), 0) as accepted, coalesce(sum(l.rejected), 0) as rejected
+    const rows = (await ctx.tx.execute<{ id: string; number: string; status: string; accepted: string; rejected: string; rework: string; on_hold: string }>(sql`
+      select c.id, d.number, d.status, coalesce(sum(l.accepted), 0) as accepted, coalesce(sum(l.rejected), 0) as rejected, coalesce(sum(l.rework), 0) as rework,
+        coalesce(sum(l.held) filter (where l.hold_decided_at is null), 0) as on_hold
       from fg_quality_checks c join documents d on d.id = c.id left join fg_quality_check_lines l on l.check_id = c.id
       where c.card_id = ${cardId} group by c.id, d.number, d.status, c.created_at order by c.created_at desc`)).rows;
     const live = rows.filter((r) => r.status !== 'cancelled');
     return {
-      checks: rows.map((r) => ({ id: r.id, number: r.number, status: r.status, accepted: Number(r.accepted), rejected: Number(r.rejected) })),
+      checks: rows.map((r) => ({ id: r.id, number: r.number, status: r.status, accepted: Number(r.accepted), rejected: Number(r.rejected), rework: Number(r.rework), onHold: Number(r.on_hold) })),
       accepted: live.reduce((t, r) => t + Number(r.accepted), 0), rejected: live.reduce((t, r) => t + Number(r.rejected), 0),
+      rework: live.reduce((t, r) => t + Number(r.rework), 0), onHold: live.reduce((t, r) => t + Number(r.on_hold), 0),
     };
   }
 
@@ -646,20 +739,23 @@ export class ProductionJobService {
   private async operationRowsOf(ctx: Ctx, operations: Awaited<ReturnType<ProductionJobService['operationsOf']>>, lane: Awaited<ReturnType<OperationCardService['lane']>>) {
     if (!operations.length) return [];
     const ids = operations.map((o) => o.id);
-    const actual = new Map((await ctx.tx.execute<{ id: string; actual_start: Date | null; actual_end: Date | null; minutes: string; waste: string; not_accounted: string }>(sql`
+    const actual = new Map((await ctx.tx.execute<{ id: string; actual_start: Date | null; actual_end: Date | null; minutes: string; waste: string; not_accounted: string; qc_lost: string }>(sql`
       select o.id,
         least((select min(t.started_at) from operation_card_timers t where t.opc_id = o.id), (select min(r.created_at) from operation_card_rows r where r.card_id = o.id and r.reversed_at is null)) as actual_start,
         (select max(r.created_at) from operation_card_rows r where r.card_id = o.id and r.reversed_at is null and r.final) as actual_end,
         (select coalesce(sum(coalesce(r.make_ready_minutes, 0) + coalesce(r.running_minutes, 0)), 0) from operation_card_rows r where r.card_id = o.id and r.reversed_at is null) as minutes,
         (select coalesce(sum(r.waste), 0) from operation_card_rows r where r.card_id = o.id and r.reversed_at is null) as waste,
-        (select coalesce(sum(r.not_accounted), 0) from operation_card_rows r where r.card_id = o.id and r.reversed_at is null) as not_accounted
+        (select coalesce(sum(r.not_accounted), 0) from operation_card_rows r where r.card_id = o.id and r.reversed_at is null) as not_accounted,
+        -- What an in-house Rejection Note scrapped or threw away (owner 2026-12-13): made at the step, lost at its check
+        (select coalesce(sum(n.scrap + n.waste), 0) from rejection_notes n join documents nd on nd.id = n.id where n.opc_id = o.id and n.check_id is not null and nd.status = 'submitted') as qc_lost
       from operation_cards o where o.id in ${ids}`)).rows.map((r) => [r.id, r]));
     const STATUS: Record<string, string> = { open: 'Pending', work_in_progress: 'Work in Progress', on_hold: 'Work in Progress', completed: 'Completed', cancelled: 'Cancelled' };
     return operations.map((o) => {
       const a = actual.get(o.id);
       const l = lane.find((x) => x.id === o.id);
-      const completed = l?.good ?? 0;
-      const loss = Number(a?.waste ?? 0) + Number(a?.not_accounted ?? 0);
+      const qcLost = Number(a?.qc_lost ?? 0);
+      const completed = Math.max(0, (l?.good ?? 0) - qcLost);
+      const loss = Number(a?.waste ?? 0) + Number(a?.not_accounted ?? 0) + qcLost;
       const taken = l?.taken ?? completed + loss;
       return {
         id: o.id, number: o.number, operation: o.label, side: o.side, workstation: o.machineName ?? (o.outside ? 'Job worker' : null), workstationType: o.machineTypeName,
@@ -800,7 +896,12 @@ export class ProductionJobService {
         (select coalesce(sum(l.quantity), 0) from production_receipts r join documents rd on rd.id = r.id and rd.status = 'posted' join production_receipt_lines l on l.receipt_id = r.id
           where r.card_id = c.id
             and not exists (select 1 from fg_quality_checks q join documents qd on qd.id = q.id where q.receipt_id = r.id and qd.status <> 'cancelled')
-            and exists (select 1 from stock_movements m where m.material_doc_id = r.receipt_doc_id and m.stock_type = 'quality')) as waiting_qc,
+            and exists (select 1 from stock_movements m where m.material_doc_id in (r.receipt_doc_id, r.extra_doc_id) and m.stock_type = 'quality'))
+          -- its extra pieces wait for the same QC (audit 2026-12-13)
+          + (select coalesce(sum(r.extra_pieces), 0) from production_receipts r join documents rd on rd.id = r.id and rd.status = 'posted'
+          where r.card_id = c.id and r.extra_doc_id is not null
+            and not exists (select 1 from fg_quality_checks q join documents qd on qd.id = q.id where q.receipt_id = r.id and qd.status <> 'cancelled')
+            and exists (select 1 from stock_movements m where m.material_doc_id = r.extra_doc_id and m.stock_type = 'quality')) as waiting_qc,
         (select count(*)::int from stock_balances b join storage_locations sl on sl.id = b.storage_location_id where sl.kind = 'wip' and b.special_stock = 'job' and b.special_ref = c.id and b.quantity > 0) as leftovers,
         mr.id as mr_id, mr.number as mr_number, mr.status as mr_status, di.id as draft_issue_id, di.number as draft_issue_number
       from job_cards c join documents d on d.id = c.id
@@ -814,7 +915,7 @@ export class ProductionJobService {
           exists (select 1 from production_receipts r join documents rd on rd.id = r.id and rd.status = 'posted'
             where r.card_id = c.id
               and not exists (select 1 from fg_quality_checks q join documents qd on qd.id = q.id where q.receipt_id = r.id and qd.status <> 'cancelled')
-              and exists (select 1 from stock_movements m where m.material_doc_id = r.receipt_doc_id and m.stock_type = 'quality'))
+              and exists (select 1 from stock_movements m where m.material_doc_id in (r.receipt_doc_id, r.extra_doc_id) and m.stock_type = 'quality'))
           or exists (select 1 from stock_balances b join storage_locations sl on sl.id = b.storage_location_id where sl.kind = 'wip' and b.special_stock = 'job' and b.special_ref = c.id and b.quantity > 0))))
       order by d.created_at`)).rows;
     const jobs = rows.flatMap((r) => {

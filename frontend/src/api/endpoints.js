@@ -260,6 +260,8 @@ export const ENDPOINTS = {
     BY_MR: (mrId) => `/inventory/material-issue/by-mr/${mrId}`,
     ISSUE: (id) => `/inventory/material-issue/${id}/issue`,
     RETURN: (id) => `/inventory/material-issue/${id}/return`,
+    // The floor confirms what arrived (owner 2026-12-13)
+    RECEIVE: (id) => `/inventory/material-issue/${id}/receive`,
     // One return cancelled again (returnIndex = its position in the issue's returns): its goods go back to the floor
     CANCEL_RETURN: (id, returnIndex) => `/inventory/material-issue/${id}/returns/${returnIndex}/cancel`,
     CANCEL: (id) => `/inventory/material-issue/${id}/cancel`,

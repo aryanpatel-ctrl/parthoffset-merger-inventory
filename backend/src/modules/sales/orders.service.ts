@@ -1,5 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { likeText } from '../../common/like';
+import { searchTokensOf } from './domain/list-search';
+import { contains, dateMatches, numberMatches } from './list-search.sql';
 import { Injectable } from '@nestjs/common';
 import { and, asc, desc, eq, ilike, inArray, ne, notInArray, or, sql } from 'drizzle-orm';
 import { qualified } from '../../db/sql-helpers';
@@ -21,7 +23,7 @@ import { localToday } from '../../common/local-dates';
 import { optionalText } from '../../common/fields';
 import { ProductsService } from '../masters/products.service';
 import { inScope, DataScope } from '../../core/authz/data-scope';
-import { ARTWORK_KINDS, BATCH_MODES, Batch, BatchInput, checkBatches, checkOrderDates, isRate, MAX_ETC_DAYS, monthStartBack, quantityOf } from './domain/order-rules';
+import { ARTWORK_KINDS, assertExpiryAfterMfg, BATCH_MODES, Batch, BatchInput, checkBatches, checkOrderDates, isRate, MAX_ETC_DAYS, MAX_ORDER_COMMENT, monthStartBack, quantityOf } from './domain/order-rules';
 import { dateOf } from '../../common/fields';
 import { CPO, JOB_CARD, JOB_SHEET, OR, QuantityChange } from './order-flow-hooks';
 import { checkGsmReason, checkRateReason, isRealChange, MAX_GSM } from '../masters/domain/products';
@@ -75,11 +77,13 @@ export interface OrderInput {
   artworkNumber?: string | null;
   etcDays?: number;
   extraNotes?: string | null;
+  /** The order's own Comment (TEAM's, up to 1000 characters): kept on it and shown when it is opened again */
+  comment?: string | null;
   reason?: string;
 }
 
 const FIELDS = ['orderDate', 'orderModeId', 'poNo', 'poDate', 'clientId', 'productId', 'categoryId', 'paperTypeId', 'gsm', 'rate', 'quantity', 'batchRequired', 'batchMode',
-  'deliveryClientId', 'deliveryAddressId', 'deliveryAddress', 'consigneeName', 'consigneeAddress', 'consigneeGstin', 'artworkKind', 'artworkNumber', 'etcDays', 'extraNotes'] as const;
+  'deliveryClientId', 'deliveryAddressId', 'deliveryAddress', 'consigneeName', 'consigneeAddress', 'consigneeGstin', 'artworkKind', 'artworkNumber', 'etcDays', 'extraNotes', 'comment'] as const;
 /** The order list's tabs for its counts: its statuses (the Order Received report's pending / completed / deleted are pending, complete, cancelled) */
 export const ORDER_TABS = ['pending', 'complete', 'closed', 'cancelled'] as const;
 
@@ -176,6 +180,7 @@ export class OrdersService {
     const batchMode = String(pick('batchMode', before?.batchMode ?? 'auto'));
     if (!(BATCH_MODES as readonly string[]).includes(batchMode)) throw new DomainError(`The batch mode is ${BATCH_MODES.join(' or ')}`, 422);
     const batches: Batch[] = input.batches === undefined ? (before?.batches ?? []) : checkBatches(input.batches);
+    if (input.batches !== undefined) assertExpiryAfterMfg(batches, before?.batches);
     // A batch's manufacturing month no older than the setting allows (as the forms); a kept batch's own month stays
     if (input.batches !== undefined) {
       const mfgMonthsBack = (await this.settings.get<number>(ctx, BATCH_MFG_MONTHS_BACK, at)).value;
@@ -221,6 +226,7 @@ export class OrdersService {
         consigneeAddress: optionalText(pick('consigneeAddress', before?.consigneeAddress ?? null), 'Consignee address', 500),
         consigneeGstin: gstinText ? normaliseGstin(gstinText) : null,
         artworkKind, artworkNumber, etcDays, extraNotes: optionalText(pick('extraNotes', before?.extraNotes ?? null), 'Extra notes', 2000),
+        comment: optionalText(pick('comment', before?.comment ?? null), 'Comment', MAX_ORDER_COMMENT),
       },
     };
   }
@@ -322,10 +328,39 @@ export class OrdersService {
     if (order.status === 'cancelled') throw new DomainError(`${order.number} is cancelled`, 409);
     // Fully dispatched: only Update Quantity (dispatch follows it: a larger quantity opens it for dispatch again)
     if (order.status === 'closed' && !quantityOnly) throw new DomainError(`${order.number} is closed (fully dispatched): it can't be edited`, 409);
-    // The quantity alone may still change (Update Quantity): an open Job Card follows it through the order increase
+    // The quantity alone may still change (Update Quantity on its SOB): a Job Card follows it through the order increase
     if (quantityOnly) return;
-    const cards = (await this.docs.openSuccessors(ctx, order.id)).filter((f) => f.docType === JOB_CARD);
-    if (cards.length) throw new DomainError(`${order.number} can't be edited: Job Card ${cards.map((c) => c.label).join(', ')} is open on it`, 409);
+    // As TEAM's (orderReceived.service _hasConvertedJobCard, 2026-12-21 compare): once a Job Card is made for it, open or
+    // completed, the order is not edited again; only a cancelled Job Card leaves it editable
+    const cards = (await this.jobCardsOf(ctx, [order.id])).get(order.id) ?? [];
+    if (cards.length) throw new DomainError(`Order Received cannot be edited after Job Card is generated (${order.number}: Job Card ${cards.join(', ')})`, 409);
+  }
+
+  /**
+   * The Job Cards made for these orders, each order's labels, open or completed (cancelled ones left out): one made locks
+   * the order's edit. Found as the order's flow finds them (made from it at any depth: its SOB, ArtWork, Job Sheet; the
+   * sheet's rows name the order), for a whole list page in one query; nothing below a Job Card is walked
+   */
+  async jobCardsOf(ctx: Ctx, orderIds: string[]): Promise<Map<string, string[]>> {
+    const ids = [...new Set(orderIds)];
+    const out = new Map<string, string[]>();
+    if (!ids.length) return out;
+    const res = await ctx.tx.execute<{ root: string; doc_type: string; number: string | null }>(sql`
+      with recursive down(root, id, depth) as (
+        select from_id, to_id, 1 from document_links where from_id in (${sql.join(ids.map((i) => sql`${i}::uuid`), sql`, `)})
+        union
+        select d.root, l.to_id, d.depth + 1 from document_links l join down d on l.from_id = d.id
+          join documents f on f.id = d.id where d.depth < 20 and f.doc_type <> ${JOB_CARD}
+      )
+      select distinct d.root, x.doc_type, x.number, x.created_at from down d join documents x on x.id = d.id
+      where x.doc_type = ${JOB_CARD} and x.status <> 'cancelled'
+      order by x.created_at`);
+    for (const r of res.rows) {
+      const label = this.docs.labelOf(r.doc_type, r.number);
+      const have = out.get(r.root) ?? [];
+      if (!have.includes(label)) out.set(r.root, [...have, label]);
+    }
+    return out;
   }
 
   /**
@@ -335,7 +370,7 @@ export class OrdersService {
    */
   async update(ctx: Ctx, id: string, input: OrderInput, { quantityOnly = false }: { quantityOnly?: boolean } = {}): Promise<{ order: Awaited<ReturnType<OrdersService['get']>>; quantityChange: QuantityChange | null }> {
     const before = await this.lock(ctx, id);
-    if (quantityOnly && Object.keys(input).some((k) => !['quantity', 'batches', 'reason'].includes(k))) throw new DomainError('Update Quantity changes only the quantity and batches', 422);
+    if (quantityOnly && Object.keys(input).some((k) => !['quantity', 'batches', 'reason'].includes(k) && !(k === 'batchRequired' && input.batchRequired === true))) throw new DomainError('Update Quantity changes only the quantity and batches', 422);
     await this.assertEditable(ctx, before, quantityOnly);
     if (before.status !== 'pending') {
       for (const field of FIXED_AFTER_COMPLETE) {
@@ -415,6 +450,11 @@ export class OrdersService {
   async markComplete(ctx: Ctx, id: string) {
     const order = await this.lock(ctx, id);
     if (order.batchRequired && !order.batches.length) throw new DomainError(`${order.number} is in batches but has none: add them first`, 422);
+    // Batches typed in auto mode carry their months (the current app's check on complete; manual mode adds them later)
+    if (order.batchRequired && order.batchMode !== 'manual') {
+      const missing = order.batches.find((b) => !b.mfgDate || !b.expDate);
+      if (missing) throw new DomainError(`Batch ${missing.name}: give its ${!missing.mfgDate ? 'Mfg' : 'Exp'} date before completing ${order.number}`, 422);
+    }
     await this.docs.transition(ctx, { id, action: 'complete' });
     return this.get(ctx, id);
   }
@@ -586,6 +626,7 @@ export class OrdersService {
       .innerJoin(products, eq(products.id, ordersReceived.productId)).where(where);
     // Its column headers sort it (owner 2026-11-09); else the newest order first
     const order = sortOf(query.sort, { number: documents.number, orderDate: ordersReceived.orderDate, client: clients.name, product: products.name, quantity: ordersReceived.quantity, status: documents.status,
+      poNo: ordersReceived.poNo, category: sql`(select c.name from categories c where c.id = ${qualified(ordersReceived.categoryId)})`,
       dueDate: sql`${ordersReceived.orderDate} + coalesce(${ordersReceived.etcDays}, 0)` }, [desc(ordersReceived.orderDate), desc(documents.createdAt)]);
     const rows = await base().orderBy(...order).limit(paging.limit).offset(paging.offset);
     const [{ total }] = await ctx.tx.select({ total: sql<number>`count(*)::int` }).from(ordersReceived).innerJoin(documents, eq(documents.id, ordersReceived.id))
@@ -617,7 +658,22 @@ export class OrdersService {
       query.dispatched === 'none' ? eq(ordersReceived.deliveredQty, 0) : query.dispatched === 'part' ? sql`${ordersReceived.perDelivered} > 0 and ${ordersReceived.perDelivered} < 100`
         : query.dispatched === 'full' ? sql`${ordersReceived.perDelivered} >= 100` : undefined,
       query.held === 'true' ? sql`${ordersReceived.heldAt} is not null` : query.held === 'false' ? sql`${ordersReceived.heldAt} is null` : undefined,
-      q ? or(ilike(documents.number, likeText(q)), ilike(ordersReceived.poNo, likeText(q)), ilike(ordersReceived.artworkNumber, likeText(q)), ilike(clients.name, likeText(q)), ilike(products.name, likeText(q))) : undefined,
+      q ? this.searched(q) : undefined,
     );
+  }
+
+  /**
+   * The search box, as TEAM's Order Received list searched (its searchFields: number, PO, date, status, client name and
+   * code, product, category) and the artwork number; several numbers at once ("12, 13", "OR-12": OrderReceived list)
+   */
+  private searched(q: string) {
+    const tokens = searchTokensOf(q);
+    if (tokens) {
+      if (!tokens.length) return undefined;
+      return or(...tokens.flatMap((t) => t.kind === 'sob' ? [sql`false`] : [numberMatches(documents.number, t), ...(t.kind === 'any' ? [contains(ordersReceived.poNo, t.text)] : [])]));
+    }
+    const category = sql`(select c.name from categories c where c.id = ${qualified(ordersReceived.categoryId)})`;
+    return or(contains(documents.number, q), contains(ordersReceived.poNo, q), ilike(ordersReceived.artworkNumber, likeText(q)), contains(clients.name, q), contains(clients.code, q),
+      contains(products.name, q), contains(category, q), contains(documents.status, q), dateMatches(ordersReceived.orderDate, q));
   }
 }

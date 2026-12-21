@@ -25,7 +25,7 @@ export interface PlatformSheet {
   sheetQuantity: number; paperSheets: number; revision: number; postingDate?: string; completedAt: Date | null; cancelReason: string | null; createdBy: string | null; createdAt: Date; updatedAt: Date;
   warnings: string[]; completionWarnings: string[]; maxOverOrder?: number;
   rows: {
-    id: string; lineNo: number; artworkId: string; artworkNumber: string; artworkStatus: string; sobId: string; sobNumber: string; orderId: string; orderNumber: string;
+    id: string; lineNo: number; artworkId: string; artworkNumber: string; designNumber?: string | null; artworkStatus: string; sobId: string; sobNumber: string; orderId: string; orderNumber: string;
     clientName: string; productName: string; orderQuantity: number; ups: number; productionQty: number; completedQty: number; closedQty: number; pendingQty: number; openingPendingQty?: number;
     artworkRevision: string | null; piecesPerPack: number | null; separatedWidthIn: number | null; separatedLengthIn: number | null; separatedSheetsPerParent: number | null;
     batches: { id: string; lineNo: number; batchId: string | null; name: string; orderQuantity: number | null; ups: number; productionQty: number; completedQty: number; closedQty: number; pendingQty: number; openingPendingQty?: number }[];
@@ -116,7 +116,7 @@ export const oldJobSheet = (s: PlatformSheet, x: ShapeExtras & {
     number: s.number,
     ...masters,
     artWork: s.rows.map((r) => ({
-      _id: r.artworkId, id: r.artworkId, artWorkNo: r.artworkNumber, artWorkNumber: r.artworkNumber, sobNo: r.sobNumber, artWorkStatus: oldCode('artwork', r.artworkStatus),
+      _id: r.artworkId, id: r.artworkId, artWorkNo: r.artworkNumber, artWorkNumber: r.designNumber || r.artworkNumber, sobNo: r.sobNumber, artWorkStatus: oldCode('artwork', r.artworkStatus),
       salesOrderBookingId: { _id: r.sobId, id: r.sobId, sobNo: r.sobNumber, orderReceivedId: { _id: r.orderId, id: r.orderId, orderNo: r.orderNumber } },
       orderQuantity: r.orderQuantity, pendingQty: r.pendingQty,
     })),
@@ -124,7 +124,7 @@ export const oldJobSheet = (s: PlatformSheet, x: ShapeExtras & {
       const o = x.orders?.get(r.orderId);
       const sob = x.sobs?.get(r.sobId);
       return {
-        _id: r.id, id: r.id, artWorkId: r.artworkId, productId: sob?.order?.productId ?? null, sobNo: r.sobNumber, artWorkNo: r.artworkNumber, orderNo: r.orderNumber,
+        _id: r.id, id: r.id, artWorkId: r.artworkId, productId: sob?.order?.productId ?? null, sobNo: r.sobNumber, artWorkNo: r.artworkNumber, artWorkNumber: r.designNumber || r.artworkNumber, orderNo: r.orderNumber,
         artWork: o?.artworkKind ?? 'new', jobType: o?.artworkKind ?? 'new', clientName: r.clientName, poNo: o?.poNo ?? null, productName: r.productName,
         paper: o?.paperTypeName ?? null, gsm: o?.gsm ?? null, ups: r.ups, orderQuantity: r.orderQuantity, orderQty: r.orderQuantity, productionQty: r.productionQty,
         pendingQty: r.pendingQty, completedProductionQty: r.completedQty, pendingQtyManuallyClosed: r.closedQty !== 0, artWorkStatus: oldCode('artwork', r.artworkStatus),
@@ -227,7 +227,7 @@ export const oldJobCardRow = (c: Omit<PlatformCard, 'process' | 'increases'>, x:
   const details = c.rows.map((r) => {
     const o = x.orders?.get(r.orderId);
     return {
-      artWorkId: r.artworkId, sobNo: r.sobNumber, artWorkNo: r.artworkNumber, orderNo: r.orderNumber, artWork: o?.artworkKind ?? 'new', jobType: o?.artworkKind ?? 'new',
+      artWorkId: r.artworkId, sobNo: r.sobNumber, artWorkNo: r.artworkNumber, artWorkNumber: o?.artworkNumber || r.artworkNumber, orderNo: r.orderNumber, artWork: o?.artworkKind ?? 'new', jobType: o?.artworkKind ?? 'new',
       clientName: r.clientName, poNo: o?.poNo ?? null, productName: r.productName, paper: o?.paperTypeName ?? null, gsm: o?.gsm ?? null, ups: r.ups,
       orderQuantity: r.orderQuantity, productionQty: r.productionQty,
       artWorkBatches: r.batches.map((b) => ({ batchId: b.batchId, batchName: b.name, orderQty: b.orderQuantity, ups: b.ups, productionQty: b.productionQty })),

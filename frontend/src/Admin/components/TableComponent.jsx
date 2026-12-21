@@ -70,7 +70,7 @@ export const formatColumnHeader = (name) => {
       // Standard acronyms/abbreviations to keep capitalized
       // (+ the inventory ones: MR, QC, CS, DN, PR, MRN, LR, HSN, UOM, GSTIN, CGST / SGST / IGST)
       if (["SOB", "PO", "ID", "GST", "GSM", "RFQ", "GRN", "MI", "JWC", "URL", "PDF",
-        "MR", "QC", "CS", "DN", "PR", "MRN", "LR", "HSN", "UOM", "GSTIN", "CGST", "SGST", "IGST"].includes(upper)) {
+        "MR", "QC", "CS", "DN", "PR", "MRN", "LR", "HSN", "UOM", "GSTIN", "CGST", "SGST", "IGST", "IPQC", "WIP"].includes(upper)) {
         return word.toUpperCase();
       }
       if (upper === "NO" || upper === "NO.") {
@@ -138,6 +138,8 @@ const CustomTable = ({
   // (row) => true hides View / Edit / Delete for that row, leaving only renderExtraActions
   hideRowActionsCondition = null,
   renderExtraActions = null,
+  // true: renderExtraActions sits inside the row's Actions popover, after View / Edit / Cancel (TEAM: SOB Report)
+  extraActionsInMenu = false,
   // (row) => node: a ">" before the ID opens this under the row (e.g. the items of an MR); rowLabel names the row
   renderRowDetails = null,
   rowLabel = null,
@@ -251,7 +253,7 @@ const CustomTable = ({
     (actionsShow ? 1 : 0);
 
   const actionsColWidth =
-    actionsWidth || (actionMenu ? (renderExtraActions ? "85px" : "70px") : compactActions ? "100px" : "150px");
+    actionsWidth || (actionMenu ? (renderExtraActions && !extraActionsInMenu ? "85px" : "70px") : compactActions ? "100px" : "150px");
 
   // Auto-open popup when autoViewId is provided (from URL query param)
   React.useEffect(() => {
@@ -855,6 +857,7 @@ const CustomTable = ({
                         hideDeleteCondition={hideDeleteCondition}
                         hideStandardActions={!!(hideRowActionsCondition && hideRowActionsCondition(row))}
                         renderExtraActions={renderExtraActions}
+                        extraActionsInMenu={extraActionsInMenu}
                         onEditClick={onEditClick}
                         onCancelClick={onCancelClick}
                         actionMenu={actionMenu}
@@ -1113,6 +1116,7 @@ const ActionsRow = ({
   hideDeleteCondition,
   hideStandardActions = false,
   renderExtraActions,
+  extraActionsInMenu = false,
   moduleName,
   onEditClick,
   onCancelClick,
@@ -1172,6 +1176,7 @@ const ActionsRow = ({
     }
   };
 
+  const editBlocked = disableEditCondition ? disableEditCondition(row) : false;
   const renderButtons = () => (
     <HStack align="center" justifyContent={actionMenu ? "center" : "left"} spacing={compact ? 1 : 2} w="100%">
       {viewPermission && !hideStandardActions && (
@@ -1190,7 +1195,8 @@ const ActionsRow = ({
         </Tooltip>
       )}
       {updatePermission && !hideStandardActions && (
-        <Tooltip label="Edit" closeOnClick={true} shouldWrapChildren isFocusable={false} closeOnPointerDown={true}>
+        // A page's disableEditCondition may give the reason it is greyed (a text): its hover says why
+        <Tooltip label={typeof editBlocked === "string" && editBlocked ? editBlocked : "Edit"} closeOnClick={true} shouldWrapChildren isFocusable={false} closeOnPointerDown={true}>
           <CustomIconButton
             designType={1}
             icon={<BiSolidPencil color="#1BC5BD" />}
@@ -1215,7 +1221,7 @@ const ActionsRow = ({
             aria-label="Edit"
             isDisabled={
               updateurl?.split("/").includes("reviews") ||
-              (disableEditCondition && disableEditCondition(row))
+              Boolean(editBlocked)
             }
             display={
               row.status === 2 || (hideEditCondition && hideEditCondition(row))
@@ -1393,15 +1399,20 @@ const ActionsRow = ({
             >
               <PopoverArrow bg="white" />
               <PopoverBody p={1.5} bg="white" borderRadius="md">
-                {renderButtons()}
+                <HStack spacing={1.5}>
+                  {renderButtons()}
+                  {extraActionsInMenu && renderExtraActions && renderExtraActions(row)}
+                </HStack>
               </PopoverBody>
             </PopoverContent>
           </Portal>
         </Popover>
       )}
-      <Box display="inline-flex" alignItems="center" justifyContent="center" minW="16px" minH="16px">
-        {renderExtraActions && renderExtraActions(row)}
-      </Box>
+      {!extraActionsInMenu && (
+        <Box display="inline-flex" alignItems="center" justifyContent="center" minW="16px" minH="16px">
+          {renderExtraActions && renderExtraActions(row)}
+        </Box>
+      )}
 
       {renderCancelDialog()}
       {renderDeleteDialog()}

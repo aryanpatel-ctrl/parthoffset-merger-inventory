@@ -2,7 +2,7 @@ import { Body, Get, HttpCode, Param, Post, Put, Query } from '@nestjs/common';
 import { Principal } from '../../../core/authz/authz';
 import { DocumentService } from '../../../core/documents/documents.service';
 import { Ctx, DbService } from '../../../db/db.service';
-import { jobWorkChallans, reasons, suppliers } from '../../../db/schema';
+import { items, jobWorkChallans, reasons, suppliers, tools } from '../../../db/schema';
 import { Auth, RequirePermission } from '../../../modules/auth/auth.guard';
 import { OPC } from '../../../modules/manufacturing/production-job.service';
 import { ReceiptInput, SCO, SCR, SubcontractingService } from '../../../modules/manufacturing/subcontracting.service';
@@ -24,7 +24,7 @@ const receiptInput = async (ctx: Ctx, b: Body): Promise<ReceiptInput> => ({
   isFinal: b?.isFinal === undefined ? undefined : !!b.isFinal,
   items: Array.isArray(b?.items) ? await Promise.all((b.items as Record<string, unknown>[]).map(async (x) => ({
     challanId: await platformId(ctx.tx, jobWorkChallans, x.challanId, 'Send to Subcontractor not found'),
-    receivedQty: numberOrNull(x.receivedQty), acceptedQty: numberOrNull(x.acceptedQty), rejectedQty: numberOrNull(x.rejectedQty),
+    receivedQty: numberOrNull(x.receivedQty), acceptedQty: numberOrNull(x.acceptedQty), rejectedQty: numberOrNull(x.rejectedQty), shortQty: numberOrNull(x.shortQty),
     rejectedAs: (textOf(x.rejectedAs) || null) as 'rework' | 'waste' | null, rejectionReason: text(x.rejectionReason),
     wasteReasonId: textOf(x.wasteReasonId) ? await platformId(ctx.tx, reasons, x.wasteReasonId, 'Waste reason not found') : null,
     lines: Array.isArray(x.lines) ? (x.lines as Record<string, unknown>[]).map((l) => ({ lineNo: Number(l.lineNo), back: Number(l.back ?? 0), used: Number(l.used ?? 0) })) : null,
@@ -104,6 +104,38 @@ export class CompatSubcontractingOrderController {
 
   private owned(ctx: Ctx, who: Principal, id: string) { return ownedDoc(this.docs, ctx, who, id, SCO, WRITE, 'Subcontracting Order not found'); }
 
+  /** What goes with the work: { lines: [{ kind: tool | inventory | reference, toolId?, itemId?, name?, quantity?, note? }] } */
+  @Put(':id/goes-with')
+  @RequirePermission(WRITE)
+  async goesWith(@Auth() who: Principal, @Param('id') id: string, @Body() body: Body) {
+    const done = await runAs(this.db, who, async (ctx) => {
+      const lines = Array.isArray(body?.lines) ? body.lines as Record<string, unknown>[] : [];
+      const own = [];
+      for (const l of lines) {
+        own.push({
+          ...l,
+          toolId: l.kind === 'tool' && l.toolId ? await platformId(ctx.tx, tools, l.toolId, 'Tool not found') : null,
+          itemId: l.kind === 'inventory' && l.itemId ? await platformId(ctx.tx, items, l.itemId, 'Item not found') : null,
+        });
+      }
+      return this.sc.setGoesWith(ctx, await this.owned(ctx, who, id), own);
+    });
+    return oldOk(`${done.number}: what goes with it is saved`, mongoIds(done));
+  }
+
+  /** Tools back from the job worker: { toolIds } */
+  @Post(':id/tools-returned')
+  @HttpCode(200)
+  @RequirePermission(WRITE)
+  async toolsReturned(@Auth() who: Principal, @Param('id') id: string, @Body() body: Body) {
+    const done = await runAs(this.db, who, async (ctx) => {
+      const ids = [];
+      for (const t of (Array.isArray(body?.toolIds) ? body.toolIds : []) as unknown[]) ids.push(await platformId(ctx.tx, tools, t, 'Tool not found'));
+      return this.sc.toolsReturned(ctx, await this.owned(ctx, who, id), ids);
+    });
+    return oldOk(`${done.number}: tools marked returned`, mongoIds(done));
+  }
+
   @Put(':id')
   @RequirePermission(WRITE)
   async update(@Auth() who: Principal, @Param('id') id: string, @Body() body: Body) {
@@ -178,6 +210,13 @@ export class CompatSubcontractingReceiptController {
       return this.sc.receipts(ctx, { plantIds, statuses: ask.statuses.length ? ask.statuses : ask.status ? [ask.status] : undefined, q: ask.q, page, limit });
     });
     return oldOk('Subcontracting Receipts', mongoIds(out));
+  }
+
+  /** Job work waiting for its Quality check (owner 2026-12-04): the QC person's list */
+  @Get('waiting-qc')
+  @RequirePermission(READ)
+  async waitingQc(@Auth() who: Principal) {
+    return oldOk('Job work waiting for QC', mongoIds(await readAs(this.db, who, async (ctx) => this.sc.waitingQc(ctx, (await plantsFor(ctx, who, READ)).map((p) => p.id)))));
   }
 
   @Get(':id')

@@ -27,10 +27,9 @@ test("SOB: a changed rate asks its reason and is saved on the order", async ({ p
   const rate = page.getByPlaceholder("Enter Rate");
   await expect(rate).toHaveValue(String(before.toFixed(2)), { timeout: 30_000 });
   await rate.fill("3.1875");
-  // Changed: the reason is asked, and where it is saved
+  // Changed: the reason is asked (no helper line under it: owner 2026-12-04, no warning text)
   const reason = page.getByLabel("Reason for the rate change");
   await expect(reason).toBeVisible();
-  await expect(page.getByText(`Saved on the order (was ₹${before})`)).toBeVisible();
   await reason.selectOption("Price Hike");
   await page.getByRole("button", { name: /^Update Sales Order Booking/ }).click();
   await expect.poll(async () => (await api.get(`/order-received/${idOf(order)}`)).rate, { timeout: 30_000 }).toBe(3.1875);

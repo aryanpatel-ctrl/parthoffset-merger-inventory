@@ -72,7 +72,7 @@ export const jobSheets = pgTable('job_sheets', {
   machineName: text('machine_name'),
   frontImageUrl: text('front_image_url').notNull(),
   backImageUrl: text('back_image_url'),
-  // What each side's PDF prints (the job's ink is worked out from it; no PDF: 1 Kg a colour)
+  // What each side's PDF prints (the job's ink is worked out from it; no PDF: estimated from the sheets)
   frontInkReadingId: uuid('front_ink_reading_id'),
   backInkReadingId: uuid('back_ink_reading_id'),
   notes: text('notes'),

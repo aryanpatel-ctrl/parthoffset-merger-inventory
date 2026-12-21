@@ -15,6 +15,18 @@ export interface HeldForReturns { quantity: number; numbers: string[] }
 export class ReturnHoldHooks {
   // Several lots in one ask (a list of held lots is one query, not one per lot), answered in the order asked
   private source: ((ctx: Ctx, lots: BlockedLot[]) => Promise<HeldForReturns[]>) | null = null;
+  // The supplier a batch came from (its last GRN not cancelled), for a Lot Quality Hold's supplier complaint
+  private supplier: ((ctx: Ctx, lot: { companyId: string; itemId: string; batch: string }) => Promise<string | null>) | null = null;
+
+  provideSupplier(source: (ctx: Ctx, lot: { companyId: string; itemId: string; batch: string }) => Promise<string | null>): void {
+    if (this.supplier) throw new Error('The supplier of a batch is provided twice');
+    this.supplier = source;
+  }
+
+  /** The supplier a batch came from; none provided (or never received on a GRN): null */
+  supplierOf(ctx: Ctx, lot: { companyId: string; itemId: string; batch: string }): Promise<string | null> {
+    return this.supplier ? this.supplier(ctx, lot) : Promise.resolve(null);
+  }
 
   provide(source: (ctx: Ctx, lots: BlockedLot[]) => Promise<HeldForReturns[]>): void {
     if (this.source) throw new Error('Return holds are provided twice');

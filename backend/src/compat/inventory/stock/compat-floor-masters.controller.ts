@@ -136,6 +136,8 @@ export class CompatFloorPeopleController {
     userId: body?.userId === undefined ? undefined : await optionalIdIn(ctx.tx, users, body.userId, 'User not found'),
     // Not a list: left for the service to refuse
     workCentreIds: Array.isArray(body?.workCentreIds) ? await platformIds(ctx.tx, machines, body.workCentreIds, 'Work centre not found') : body?.workCentreIds as string[] | undefined,
+    // The processes they are qualified for, each until a date (owner 2026-12-21): checked by the service
+    skills: body?.skills as FloorPersonInput['skills'],
   });
 
   /** What the form chooses from: the active plants and the active work centres of each */
@@ -144,10 +146,12 @@ export class CompatFloorPeopleController {
   async options(@Auth() who: Principal) {
     return oldOk('Plants and work centres', await read(this.db, who, async (ctx) => mongoIds({
       plants: await activePlants(ctx),
-      workCentres: await ctx.tx.select({ id: machines.id, code: machines.code, name: machines.name, plantId: machines.plantId }).from(machines)
+      workCentres: await ctx.tx.select({ id: machines.id, code: machines.code, name: machines.name, plantId: machines.plantId, operationKinds: machines.operationKinds }).from(machines)
         .where(eq(machines.status, 1)).orderBy(asc(machines.name)),
       // Master › Reasons › Employee role
       roles: await floorRolesOf(ctx),
+      // The Process Master's active processes: an employee's skills (owner 2026-12-21)
+      processes: await ctx.tx.select({ value: operationTypes.code, label: operationTypes.label }).from(operationTypes).where(eq(operationTypes.status, 1)).orderBy(asc(operationTypes.label)),
     })));
   }
 

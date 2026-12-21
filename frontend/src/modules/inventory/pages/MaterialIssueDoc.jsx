@@ -1,6 +1,6 @@
 import { useMemo, useState } from "react";
 import { Link as RouterLink, useNavigate, useParams } from "react-router-dom";
-import { Box, Button, Center, Flex, Link, Spinner, Text, useBreakpointValue } from "@chakra-ui/react";
+import { Box, Button, Center, Flex, Input, Link, Modal, ModalBody, ModalCloseButton, ModalContent, ModalFooter, ModalHeader, ModalOverlay, Spinner, Text, Textarea, useBreakpointValue } from "@chakra-ui/react";
 import { qk, useFormDocQuery, useDocActions, getErrorMessage } from "../../../api/query";
 import { materialIssueService } from "../../../api/services/inventoryModule.service";
 import { usePermission } from "../../../hooks/usePermission";
@@ -42,6 +42,61 @@ const cancelReasonOf = (issue) => {
 const remarksWithoutCancel = (issue) => String(issue?.remarks || "").split("\n").filter((l) => !/^Cancelled: /.test(l)).join("\n");
 
 /**
+ * Confirm receipt (owner 2026-12-13, the workflow PDF: "receiver confirms actual qty"): the floor says what arrived per
+ * line (all of it unless changed); what did not goes back to the store and stays open on the MR, with the note why
+ */
+function ReceiveDialog({ issue, isOpen, busy, onClose, onConfirm }) {
+  const lines = issue?.items || [];
+  const [got, setGot] = useState({});
+  const [note, setNote] = useState("");
+  const [error, setError] = useState("");
+  const qtyOf = (l, i) => (got[i] === undefined ? String(num(l.issuedQty) - num(l.returnedQty)) : got[i]);
+  const missing = lines.reduce((t, l, i) => t + Math.max(0, num(l.issuedQty) - num(l.returnedQty) - num(qtyOf(l, i))), 0);
+  const over = lines.some((l, i) => num(qtyOf(l, i)) > num(l.issuedQty) - num(l.returnedQty));
+  const why = over ? "More arrived than was issued" : missing > 0 && note.trim().length < 5 ? "Say what happened to what did not arrive" : "";
+  const confirm = async () => {
+    setError("");
+    try {
+      await onConfirm({ note: note.trim(), items: lines.map((l, i) => ({ itemIndex: i, receivedQty: num(qtyOf(l, i)) })) });
+      setGot({}); setNote("");
+    } catch (err) {
+      setError(getErrorMessage(err, "Not confirmed"));
+    }
+  };
+  return (
+    <Modal isOpen={isOpen} onClose={onClose} size="lg">
+      <ModalOverlay />
+      <ModalContent>
+        <ModalHeader>{`Confirm receipt of ${issue?.issueNumber}`}</ModalHeader>
+        <ModalCloseButton />
+        <ModalBody>
+          {lines.map((l, i) => (
+            <Flex key={l._id || i} align="center" justify="space-between" gap={3} py={2} borderBottom="1px solid" borderColor="border.default">
+              <Box minW={0}>
+                <Text fontSize="sm" fontWeight="600" noOfLines={1}>{l.itemName}</Text>
+                <Text fontSize="xs" color="fg.subtle">{`Issued ${formatQty(num(l.issuedQty) - num(l.returnedQty), l.unit)}`}</Text>
+              </Box>
+              <Flex align="center" gap={2}>
+                <Text fontSize="xs" color="fg.subtle">Arrived</Text>
+                <Input size="sm" type="number" min={0} w="7rem" value={qtyOf(l, i)} onChange={(e) => setGot((g) => ({ ...g, [i]: e.target.value }))} data-testid={`mi-received-${i + 1}`} />
+              </Flex>
+            </Flex>
+          ))}
+          {missing > 0 && <Text fontSize="sm" mt={3} color="indicator.orange.fg" data-testid="mi-receive-missing">{`${formatNumber(missing)} did not arrive: back to the store, still open on the MR`}</Text>}
+          <Text fontSize="xs" color="fg.subtle" mt={3} mb={1}>{missing > 0 ? "What happened to it" : "Note (optional)"}</Text>
+          <Textarea size="sm" rows={2} value={note} onChange={(e) => setNote(e.target.value)} data-testid="mi-receive-note" />
+          {error && <Text fontSize="sm" mt={2} color="indicator.red.fg">{error}</Text>}
+        </ModalBody>
+        <ModalFooter gap={2}>
+          <Button size="sm" variant="ghost" onClick={onClose}>Close</Button>
+          <Button size="sm" colorScheme="green" isLoading={busy} isDisabled={!!why} title={why || undefined} onClick={confirm} data-testid="mi-receive-confirm">Confirm receipt</Button>
+        </ModalFooter>
+      </ModalContent>
+    </Modal>
+  );
+}
+
+/**
  * Notice line of an issue (UI standard §3.2): one sentence that says where the document stands and what is
  * expected next.
  */
@@ -58,6 +113,9 @@ const issueNotice = (issue, { canIssue, canReturn }) => {
   }
   if (s === "draft") {
     return { color: "blue", text: canIssue ? "Draft. Check the lines, then issue the material." : "Draft, waiting to be issued." };
+  }
+  if (s === "issued" && issue.waitingReceipt) {
+    return { color: "orange", text: `Issued${issue.issuedAt ? ` on ${formatDate(issue.issuedAt)}` : ""}${to ? ` to ${to}` : ""}. Waiting for the floor to confirm what arrived.` };
   }
   if (s === "issued") {
     return { color: "green", text: `Issued${issue.issuedAt ? ` on ${formatDate(issue.issuedAt)}` : ""}${nameOf(issue.issuedBy) ? ` by ${nameOf(issue.issuedBy)}` : ""}${to ? ` to ${to}` : ""}.${canReturn ? " Unused material can be recorded as returned." : ""}` };
@@ -89,6 +147,8 @@ export default function MaterialIssueDoc() {
     update: hasPermission("materialIssue_update"),
     issue: hasPermission("materialIssue_issue"),
     cancel: hasPermission("materialIssue_cancel"),
+    // The floor confirms what arrived: production's right, or the store's
+    receive: hasPermission("materialIssue_issue") || hasPermission("jobcardgenerate_update"),
   };
 
   // ---------------------------------------------------------------- data
@@ -129,6 +189,11 @@ export default function MaterialIssueDoc() {
 
   // POST /:id/issue: stock leaves the store (materialIssue_issue)
   const confirmIssue = () => run("issue", () => act(materialIssueService.confirmIssue, id), { success: ["Issued", `${issue?.issueNumber} issued; the stock was taken out`] }).catch(toastError("Could not issue"));
+  // POST /:id/receive: the floor confirms what arrived; thrown so the dialog shows the server's message
+  const receive = (body) => run("receive", () => act(materialIssueService.receive, id, body), {
+    success: ["Receipt confirmed", body.items.some((x) => x.receivedQty < num(issue?.items?.[x.itemIndex]?.issuedQty) - num(issue?.items?.[x.itemIndex]?.returnedQty)) ? `${issue?.issueNumber}: what did not arrive went back to the store and stays open on the MR` : `${issue?.issueNumber}: everything arrived`],
+    done: () => setDialog(null),
+  });
   // POST /:id/cancel: a draft is simply cancelled; an issued one puts the stock back (refused after any return).
   // A failure is thrown so ReasonDialog shows the server's message inline.
   const cancel = (reason) => run("cancel", () => act(materialIssueService.cancel, id, { reason }), {
@@ -155,8 +220,17 @@ export default function MaterialIssueDoc() {
   if (issue) {
     if (status === "draft" && can.issue) primaryAction = { label: "Issue", onClick: confirmIssue, isLoading: busyKey === "issue", shortcut: "mod+s" };
     if (canReturn) primaryAction = { label: "Record return…", onClick: () => navigate(`${BASE}/return/${id}`), shortcut: "mod+s" };
+    if (issue.waitingReceipt && can.receive) primaryAction = { label: "Confirm receipt", onClick: () => setDialog("receive"), isLoading: busyKey === "receive", shortcut: "mod+s" };
     if (status === "cancelled" && can.create) primaryAction = { label: "Amend", onClick: () => amend(id), isLoading: amending, shortcut: "mod+s" };
     if (editable) secondaryAction = { label: "Edit", onClick: () => navigate(`${BASE}/edit/${id}`) };
+    // A job's material issued (owner 2026-12-14, like inventory): the job goes on at the Shop Floor, one button on top;
+    // Record return stays beside it
+    const forJob = idOf(issue.jobCard);
+    if (forJob && ["issued", "partially_returned"].includes(status) && !issue.waitingReceipt) {
+      if (canReturn && !secondaryAction) secondaryAction = primaryAction;
+      else if (canReturn) actionsMenu.push(primaryAction);
+      primaryAction = { label: "Open on Shop Floor", onClick: () => navigate(`/admin/manufacturing/shop-floor/${forJob}`) };
+    }
     // The Pick List is a page link: in the connections panel, never in this menu (owner 2026-11-17: no menus of page links)
     if (canCancel) actionsMenu.push({ label: "Cancel…", onClick: () => setDialog("cancel"), danger: true });
   }
@@ -205,6 +279,7 @@ export default function MaterialIssueDoc() {
         {stockHint(l.issuedQty, l) && <Text fontSize="xs" color="fg.subtle">{stockHint(l.issuedQty, l)}</Text>}
       </Box>
     ) },
+    { key: "receivedQty", label: "Arrived", align: "right", hidden: !items.some((l) => l.receivedQty !== null && l.receivedQty !== undefined), render: (l) => (l.receivedQty === null || l.receivedQty === undefined ? "—" : formatQty(l.receivedQty, l.unit)) },
     { key: "returnedQty", label: "Returned", align: "right", hidden: !items.some((l) => num(l.returnedQty) > 0), render: (l) => (num(l.returnedQty) ? formatQty(l.returnedQty, l.unit) : "—") },
     { key: "consumedQty", label: "Net", align: "right", hidden: !issuedYet, render: (l) => formatQty(Math.max(0, num(l.issuedQty) - num(l.returnedQty)), l.unit) },
     { key: "batch", label: "Batch", render: (l) => l.batchNumber || "—" },
@@ -300,6 +375,7 @@ export default function MaterialIssueDoc() {
   const meta = issue ? [
     { key: "created", text: `Created by ${nameOf(issue.createdBy) || "someone"}`, at: issue.createdAt },
     issue.issuedAt && { key: "issued", text: `Issued by ${nameOf(issue.issuedBy) || "someone"}${nameOf(issue.issuedTo) ? ` to ${nameOf(issue.issuedTo)}` : ""}`, at: issue.issuedAt },
+    issue.receivedAt && { key: "received", text: `Receipt confirmed by ${nameOf(issue.receivedBy) || "someone"}`, at: issue.receivedAt, comment: issue.receiveNote || undefined },
     lastReturn && { key: "returned", text: returns.length === 1 ? "Return recorded" : `Last of ${returns.length} returns recorded`, at: lastReturn.returnDate, comment: lastReturn.reason },
     status === "cancelled" && { key: "cancelled", text: "Cancelled", at: issue.updatedAt, comment: cancelReasonOf(issue) },
     issue.updatedAt && status !== "cancelled" && Math.abs(new Date(issue.updatedAt) - new Date(issue.createdAt)) > 10000 && { key: "edited", text: "Last changed", at: issue.updatedAt },
@@ -353,6 +429,7 @@ export default function MaterialIssueDoc() {
         activity={<ActivityFeed docType="issue" docId={id} queryKey={[...qk.inventory.issue.detail(id), "activity"]} hideTypes={sidePanelShown ? HIDDEN_WITH_SIDE_PANEL : undefined} />}
       />
 
+      <ReceiveDialog issue={issue} isOpen={dialog === "receive"} busy={busyKey === "receive"} onClose={() => { if (!busyKey) setDialog(null); }} onConfirm={receive} />
       {current && (
         <ReasonDialog
           isOpen

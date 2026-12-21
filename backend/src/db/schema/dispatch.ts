@@ -1,5 +1,5 @@
 import { sql } from 'drizzle-orm';
-import { boolean, check, date, foreignKey, index, integer, numeric, pgTable, text, time, timestamp, unique, uniqueIndex, uuid } from 'drizzle-orm/pg-core';
+import { boolean, check, date, foreignKey, index, integer, jsonb, numeric, pgTable, text, time, timestamp, unique, uniqueIndex, uuid } from 'drizzle-orm/pg-core';
 import { tenants } from './core';
 import { documents } from './documents';
 import { clients } from './order-masters';
@@ -41,6 +41,16 @@ export const dispatches = pgTable('dispatches', {
   // The Delivery Trip it goes on and its driver (ERPNext: Delivery Note › Delivery Trip, Driver Name), set by the trip
   deliveryTripId: uuid('delivery_trip_id'),
   driverName: text('driver_name'),
+  // The invoice made for it in the accounts software (owner 2026-12-21, plan.txt step 37): typed, a date with a number
+  invoiceNo: text('invoice_no'),
+  invoiceDate: date('invoice_date'),
+  // Proof of delivery (plan.txt step 38): when the customer had it, who received it, a note; who confirmed it and when.
+  // The dispatch stays Dispatched; its lines say what came damaged or short (0306)
+  deliveredAt: timestamp('delivered_at', { withTimezone: true }),
+  receivedBy: text('received_by'),
+  deliveryNote: text('delivery_note'),
+  deliveryConfirmedBy: uuid('delivery_confirmed_by'),
+  deliveryConfirmedAt: timestamp('delivery_confirmed_at', { withTimezone: true }),
   boxesCount: integer('boxes_count').notNull().default(0),
   // Kg
   grossWeight: numeric('gross_weight', { precision: 14, scale: 3 }).notNull().default('0'),
@@ -65,6 +75,11 @@ export const dispatches = pgTable('dispatches', {
   check('dispatches_challan_when_dispatched', sql`${t.dispatchedAt} is null or ${t.challanNo} is not null`),
   check('dispatches_challan_series_numbered', sql`not ${t.challanFromSeries} or ${t.challanNo} is not null`),
   check('dispatches_gross_weight', sql`${t.grossWeight} >= 0`),
+  check('dispatches_invoice_no', sql`${t.invoiceNo} is null or length(${t.invoiceNo}) between 1 and 60`),
+  check('dispatches_invoice_date_with_no', sql`${t.invoiceDate} is null or ${t.invoiceNo} is not null`),
+  check('dispatches_received_by', sql`${t.receivedBy} is null or length(${t.receivedBy}) between 1 and 120`),
+  check('dispatches_delivery_note', sql`${t.deliveryNote} is null or length(${t.deliveryNote}) <= 2000`),
+  check('dispatches_delivered_when_dispatched', sql`${t.deliveredAt} is null or (${t.dispatchedAt} is not null and ${t.receivedBy} is not null and ${t.deliveryConfirmedAt} is not null)`),
   foreignKey({ name: 'dispatches_doc_fk', columns: [t.tenantId, t.id], foreignColumns: [documents.tenantId, documents.id] }),
   foreignKey({ name: 'dispatches_company_fk', columns: [t.tenantId, t.companyId], foreignColumns: [companies.tenantId, companies.id] }),
   foreignKey({ name: 'dispatches_plant_fk', columns: [t.tenantId, t.plantId], foreignColumns: [plants.tenantId, plants.id] }),
@@ -99,12 +114,18 @@ export const dispatchLines = pgTable('dispatch_lines', {
   lineStatus: text('line_status').notNull(),
   // The finished goods batch chosen to go (owner 2026-11-22: the job's batch; none: the oldest first)
   fgBatch: text('fg_batch'),
+  // Its delivery (0306): pieces that came damaged, pieces short (missing); short_owed: the short ones count as still to
+  // dispatch on the order (setting dispatch.short_delivery_owed when the delivery was confirmed)
+  damagedQty: integer('damaged_qty').notNull().default(0),
+  shortQty: integer('short_qty').notNull().default(0),
+  shortOwed: boolean('short_owed').notNull().default(false),
 }, (t) => [
   unique('dispatch_lines_tenant_id').on(t.tenantId, t.id),
   // An order's batch once per dispatch, and an order without batches once (no batch counts as one value)
   uniqueIndex('dispatch_lines_order_batch').on(t.tenantId, t.dispatchId, t.orderId, sql`coalesce(${t.batchId}, '00000000-0000-0000-0000-000000000000'::uuid)`),
   index('dispatch_lines_order').on(t.tenantId, t.orderId),
   check('dispatch_lines_quantity', sql`${t.quantity} > 0`),
+  check('dispatch_lines_delivery_figures', sql`${t.damagedQty} >= 0 and ${t.shortQty} >= 0 and ${t.damagedQty} + ${t.shortQty} <= ${t.quantity}`),
   foreignKey({ name: 'dispatch_lines_dispatch_fk', columns: [t.tenantId, t.dispatchId], foreignColumns: [dispatches.tenantId, dispatches.id] }).onDelete('cascade'),
   foreignKey({ name: 'dispatch_lines_order_fk', columns: [t.tenantId, t.orderId], foreignColumns: [ordersReceived.tenantId, ordersReceived.id] }),
   foreignKey({ name: 'dispatch_lines_sob_fk', columns: [t.tenantId, t.sobId], foreignColumns: [salesOrderBookings.tenantId, salesOrderBookings.id] }),
@@ -540,4 +561,61 @@ export const shipmentDispatches = pgTable('shipment_dispatches', {
   check('shipment_dispatches_line_no_positive', sql`${t.lineNo} > 0`),
   foreignKey({ name: 'shipment_dispatches_shipment_fk', columns: [t.tenantId, t.shipmentId], foreignColumns: [shipments.tenantId, shipments.id] }).onDelete('cascade'),
   foreignKey({ name: 'shipment_dispatches_dispatch_fk', columns: [t.tenantId, t.dispatchId], foreignColumns: [dispatches.tenantId, dispatches.id] }),
+]);
+
+/**
+ * Certificates of Analysis (the old team's Certificate of Analysis screen, 2026-12-21): what a customer is told about
+ * a product that went (or goes) to them. Made by a person from a dispatched product line (or from an SOB whose Job
+ * Sheet is complete), never on its own. The header comes from the records (client and PO from the order, the product,
+ * the batch); the invoice / challan number, the date and the quantity are printed as typed; coa_data keeps what it
+ * prints (each specification row's value, finding and remark, the packing and the shippers). A document (COA-YYYY-####):
+ * completed (saved) → cancelled with a reason. One live certificate per SOB, product and batch (0313)
+ */
+export const certificatesOfAnalysis = pgTable('certificates_of_analysis', {
+  id: uuid('id').primaryKey(),
+  tenantId: uuid('tenant_id').notNull().references(() => tenants.id),
+  companyId: uuid('company_id').notNull(),
+  plantId: uuid('plant_id').notNull(),
+  // The dispatch it certifies (none: made from the SOB before it went)
+  dispatchId: uuid('dispatch_id'),
+  orderId: uuid('order_id').notNull(),
+  sobId: uuid('sob_id').notNull(),
+  clientId: uuid('client_id').notNull(),
+  productName: text('product_name').notNull(),
+  // The batch or batches as printed ("B1, B2"); empty: none
+  batchNo: text('batch_no').notNull().default(''),
+  // Printed as its Invoice Number: the dispatch's invoice (else its challan), or typed
+  challanNo: text('challan_no'),
+  coaDate: date('coa_date'),
+  // Printed as typed ("4000 PCS")
+  quantity: text('quantity'),
+  coaData: jsonb('coa_data').$type<Record<string, unknown>>().notNull().default(sql`'{}'::jsonb`),
+  cancelledAt: timestamp('cancelled_at', { withTimezone: true }),
+  cancelReason: text('cancel_reason'),
+  createdBy: uuid('created_by'),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+}, (t) => [
+  unique('certificates_of_analysis_tenant_id').on(t.tenantId, t.id),
+  uniqueIndex('certificates_of_analysis_once').on(t.tenantId, t.sobId, sql`lower(${t.productName})`, sql`lower(${t.batchNo})`).where(sql`${t.cancelledAt} is null`),
+  index('certificates_of_analysis_company_id_fk_idx').on(t.tenantId, t.companyId),
+  index('certificates_of_analysis_plant_id_fk_idx').on(t.tenantId, t.plantId),
+  index('certificates_of_analysis_dispatch_id_fk_idx').on(t.tenantId, t.dispatchId),
+  index('certificates_of_analysis_order_id_fk_idx').on(t.tenantId, t.orderId),
+  index('certificates_of_analysis_sob_id_fk_idx').on(t.tenantId, t.sobId),
+  index('certificates_of_analysis_client_id_fk_idx').on(t.tenantId, t.clientId),
+  index('certificates_of_analysis_created').on(t.tenantId, t.createdAt),
+  check('certificates_of_analysis_product_name', sql`length(${t.productName}) between 1 and 200`),
+  check('certificates_of_analysis_batch_no', sql`length(${t.batchNo}) <= 500`),
+  check('certificates_of_analysis_challan_no', sql`${t.challanNo} is null or length(${t.challanNo}) between 1 and 60`),
+  check('certificates_of_analysis_quantity', sql`${t.quantity} is null or length(${t.quantity}) between 1 and 60`),
+  check('certificates_of_analysis_coa_data', sql`jsonb_typeof(${t.coaData}) = 'object' and octet_length(${t.coaData}::text) <= 200000`),
+  check('certificates_of_analysis_cancelled', sql`(${t.cancelledAt} is null) = (${t.cancelReason} is null)`),
+  foreignKey({ name: 'certificates_of_analysis_doc_fk', columns: [t.tenantId, t.id], foreignColumns: [documents.tenantId, documents.id] }),
+  foreignKey({ name: 'certificates_of_analysis_company_fk', columns: [t.tenantId, t.companyId], foreignColumns: [companies.tenantId, companies.id] }),
+  foreignKey({ name: 'certificates_of_analysis_plant_fk', columns: [t.tenantId, t.plantId], foreignColumns: [plants.tenantId, plants.id] }),
+  foreignKey({ name: 'certificates_of_analysis_dispatch_fk', columns: [t.tenantId, t.dispatchId], foreignColumns: [dispatches.tenantId, dispatches.id] }),
+  foreignKey({ name: 'certificates_of_analysis_order_fk', columns: [t.tenantId, t.orderId], foreignColumns: [ordersReceived.tenantId, ordersReceived.id] }),
+  foreignKey({ name: 'certificates_of_analysis_sob_fk', columns: [t.tenantId, t.sobId], foreignColumns: [salesOrderBookings.tenantId, salesOrderBookings.id] }),
+  foreignKey({ name: 'certificates_of_analysis_client_fk', columns: [t.tenantId, t.clientId], foreignColumns: [clients.tenantId, clients.id] }),
 ]);

@@ -279,7 +279,7 @@ export const orderMastersStep: Step = {
         if (!name || status === null || !optName(nameKey(name), at)) continue;
         const id = m.id(coll, o._id);
         const st = stamp(m, o, at);
-        b.row(processOptions, { id, tenantId: m.tenantId, kind, name, needsPlate: kind === 'coating' && /drip\s*off/i.test(name), status, ...st });
+        b.row(processOptions, { id, tenantId: m.tenantId, kind, name, needsPlate: kind === 'coating' && /drip\s*off|uv[\s_-]*matte/i.test(name), status, ...st });
         b.map(coll, o._id, 'process_options', id);
         b.movedRecord('PROCESS_OPTION', id, { collection: coll, id: String(o._id) }, st.createdBy, o.createdAt ?? null, deletedNote(o));
         counts[kind] = (counts[kind] ?? 0) + 1;

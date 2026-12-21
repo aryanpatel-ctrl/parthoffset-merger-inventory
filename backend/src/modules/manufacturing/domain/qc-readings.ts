@@ -15,6 +15,13 @@ export type { QcParameter, QcReading, QcResult };
 
 export const MAX_READINGS = 10;
 
+/**
+ * The setting (owner 2026-12-14: "just only pass and fail, how many pass and how many fail"): a quality check, final or
+ * in-process, asks only how many passed and how many failed; no check list, readings or sample. Off: the check lists'
+ * readings as before
+ */
+export const QC_COUNTS_ONLY = 'manufacturing.qc_counts_only';
+
 const words = (s: string | null | undefined) => String(s ?? '').trim().replace(/\s+/g, ' ').toLowerCase();
 const fmt = (n: number) => String(Math.round(n * 10000) / 10000);
 
@@ -66,3 +73,18 @@ export const judgeAll = (params: QcParameter[], given: Partial<QcReading>[]): { 
 };
 
 export const failedOf = (rows: QcReading[]) => rows.filter((r) => r.result === 'fail');
+
+/**
+ * The QC template marked by the inspector (owner 2026-12-14, the final flow, with counts only on): each parameter Pass
+ * or Defect, no readings and no sample; every parameter marked. Refused (an error's words) when one is not
+ */
+export const markAll = (params: QcParameter[], given: Partial<QcReading>[]): { rows: QcReading[]; error: string | null } => {
+  const rows: QcReading[] = [];
+  for (const p of params) {
+    const g = given.find((x) => words(x?.parameter) === words(p.parameter)) ?? {};
+    const r = String(g.result ?? '');
+    if (!['pass', 'fail'].includes(r)) return { rows, error: `${p.parameter}: Pass or Defect?` };
+    rows.push({ ...p, readings: null, value: null, manual: true, result: r as QcResult, note: g.note?.trim()?.slice(0, 300) || null });
+  }
+  return { rows, error: null };
+};

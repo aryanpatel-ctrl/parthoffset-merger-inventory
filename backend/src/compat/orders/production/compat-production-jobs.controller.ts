@@ -10,6 +10,7 @@ import { Auth, RequirePermission } from '../../../modules/auth/auth.guard';
 import { JobCostService } from '../../../modules/manufacturing/job-cost.service';
 import { ProductionJobService } from '../../../modules/manufacturing/production-job.service';
 import { ReworkService } from '../../../modules/manufacturing/rework.service';
+import { JobReconciliationService } from '../../../modules/manufacturing/job-reconciliation.service';
 import { MachinePlanningService } from '../../../modules/manufacturing/machine-planning.service';
 import { ProductionPriorityService } from '../../../modules/manufacturing/production-priority.service';
 import { PRIORITY_LABEL, priorityOf } from '../../../modules/manufacturing/domain/queue-order';
@@ -51,7 +52,7 @@ const reasonOf = (b: Body) => (typeof b?.reason === 'string' ? b.reason : null);
  */
 @CompatController('production-jobs')
 export class CompatProductionJobsController {
-  constructor(private readonly db: DbService, private readonly docs: DocumentService, private readonly jobs: ProductionJobService, private readonly receipts: ProductionReceiptService, private readonly costs: JobCostService, private readonly rework: ReworkService, private readonly planning: MachinePlanningService, private readonly profiles: CompanyProfileService, private readonly audit: AuditService, private readonly priorities: ProductionPriorityService) {}
+  constructor(private readonly db: DbService, private readonly docs: DocumentService, private readonly jobs: ProductionJobService, private readonly receipts: ProductionReceiptService, private readonly costs: JobCostService, private readonly rework: ReworkService, private readonly planning: MachinePlanningService, private readonly profiles: CompanyProfileService, private readonly audit: AuditService, private readonly priorities: ProductionPriorityService, private readonly balances: JobReconciliationService) {}
 
   /**
    * A job (or a receipt) changed from its page: checked against the version the page loaded (`__v`, its registry row's
@@ -227,7 +228,7 @@ export class CompatProductionJobsController {
         lines: await Promise.all(lines.map(async (l) => ({
           sobId: await platformId(ctx.tx, salesOrderBookings, l.sobId, 'SOB not found'), orderId: textOf(l.orderId) ? await platformId(ctx.tx, ordersReceived, l.orderId, 'Order not found') : undefined, quantity: Number(l.quantity),
         }))),
-      });
+      }, { once: true });
     });
     return oldOk(`${done.number}: ${done.cost.pieces} pieces received`, mongoIds(done));
   }
@@ -345,6 +346,13 @@ export class CompatProductionJobsController {
   }
 
   /** What stops Close now, what it will do, and the figures it freezes */
+  /** Production Reconciliation (owner 2026-12-20, plan.txt step 31): material, steps, pieces and job workers, each balanced */
+  @Get(':id/reconciliation')
+  @RequirePermission(`${CARD}_read`)
+  async reconciliation(@Auth() who: Principal, @Param('id') id: string) {
+    return oldOk('Production Reconciliation', mongoIds(await readAs(this.db, who, async (ctx) => this.balances.of(ctx, await ownedDoc(this.docs, ctx, who, id, JOB_CARD, `${CARD}_read`, NOT_FOUND)))));
+  }
+
   @Get(':id/close-check')
   @RequirePermission(`${CARD}_read`)
   async closeCheck(@Auth() who: Principal, @Param('id') id: string) {

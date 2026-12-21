@@ -10,7 +10,7 @@ import { localToday } from '../../common/local-dates';
 import { sortOf } from '../../common/list-sort';
 import type { Ctx } from '../../db/db.service';
 import {
-  companies, documents, items, jobCardSubmissions, jobProductStops, operationCards, ordersReceived, productionReceiptDrafts, productionReceiptLines, productionReceiptOperations, productionReceipts, products, stockBalances, storageLocations, users,
+  companies, documents, items, jobCardSubmissions, materialDocuments, jobProductStops, operationCards, ordersReceived, productionReceiptDrafts, productionReceiptLines, productionReceiptOperations, productionReceipts, products, stockBalances, storageLocations, users,
 } from '../../db/schema';
 import { ItemsService } from '../masters/items.service';
 import { STANDING_UNIT } from '../masters/domain/units';
@@ -26,6 +26,12 @@ import { ScrapService } from './scrap.service';
 export const PRD = 'PRD';
 /** The setting: a job may receive this % more than it makes before it is refused (ERPNext: over production allowance) */
 export const OVER_PRODUCTION_PCT = 'manufacturing.over_production_pct';
+/**
+ * The setting (owner 2026-12-13): what the last receipt does with the pieces its last step gave beyond the order and its
+ * overs: 'stock' takes them into finished goods with the order's stock (not counted as received for it); 'off' leaves
+ * them out (before: they vanished)
+ */
+export const EXTRA_PIECES = 'manufacturing.extra_pieces';
 /** The setting (D7): the categories whose finished pieces skip their QC (none: every category is checked) */
 export const FG_QC_SKIP_CATEGORIES = 'manufacturing.fg_qc_skip_categories';
 /** The setting (F11; ERPNext: Add Corrective Operation Cost in Finished Good Valuation): rework time is in the finished goods' value */
@@ -90,14 +96,17 @@ export class ProductionReceiptService {
         sobId: r.sobId, sobNumber: r.sobNumber, orderId: r.orderId, orderNumber: r.orderNumber, productName: r.productName, ups: r.ups, productionQty: r.productionQty,
         lastStep: last ? `${last.seq}. ${last.operation.replace(/_/g, ' ')}` : null, made: Math.floor(q3(made)), received, stopped: stopped.has(r.sobId),
         waitsForCheck: !!last?.held, cap,
+        // What its last step gave beyond the order and its overs: the last receipt's extra pieces (EXTRA_PIECES)
+        beyond: stopped.has(r.sobId) ? 0 : Math.max(0, Math.floor(q3(made)) - Math.max(cap, received)),
         max: stopped.has(r.sobId) ? 0 : Math.max(0, Math.min(Math.floor(q3(made)) - received, cap - received)),
       };
     });
     const asked = rows.filter((r) => !r.stopped);
     // Its waste since the receipt before, by weight: what this receipt posts into the scrap yard (weighed, it may differ)
     const est = await this.scrap.estimate(ctx, cardId);
+    const extraPieces = (await this.settings.get<string>(ctx, EXTRA_PIECES, { companyId: card.companyId, plantId: card.plantId })).value !== 'off';
     return {
-      today: localToday(company.timeZone), rows, toMake: asked.reduce((t, r) => t + r.productionQty, 0), received: q3(lines.filter((l) => !stopped.has(l.sobId)).reduce((t, l) => t + Number(l.quantity), 0)),
+      today: localToday(company.timeZone), rows, extraPieces, toMake: asked.reduce((t, r) => t + r.productionQty, 0), received: q3(lines.filter((l) => !stopped.has(l.sobId)).reduce((t, l) => t + Number(l.quantity), 0)),
       // What its last receipt found short (ERPNext: the Work Order's process loss)
       processLoss: q3(live.reduce((t, x) => t + Number(x.r.processLoss), 0)), scrapKg: est.newKg, scrapWeighable: est.weighable,
     };
@@ -205,8 +214,56 @@ export class ProductionReceiptService {
       .where(and(eq(storageLocations.kind, 'wip'), eq(stockBalances.specialStock, 'job'), eq(stockBalances.specialRef, cardId), sql`${stockBalances.quantity} > 0`, ne(items.itemType, 'finished')));
   }
 
+  /**
+   * What a receipt uses of the job's work in process, in the share of what is still to make (all of it on the last).
+   * Its paper only as far as its steps took it (owner 2026-12-12): sheets still blank stay, to go back to the store
+   * (Return leftovers); before, the last receipt used them too
+   */
+  async usedOf(ctx: Ctx, cardId: string, share: number) {
+    const lots = await this.wipLotsOf(ctx, cardId);
+    const paper = await this.opcs.paperUse(ctx, cardId);
+    const isPaper = (itemId: string) => paper.itemIds.includes(itemId);
+    const inWip = lots.filter((l) => isPaper(l.itemId)).reduce((t, l) => t + Number(l.quantity), 0);
+    let paperLeft = q3(Math.max(0, inWip - paper.blank) * Math.min(1, share));
+    return lots.map((l) => {
+      if (!isPaper(l.itemId)) return { ...l, take: share >= 1 ? Number(l.quantity) : q3(Number(l.quantity) * share) };
+      const take = q3(Math.min(Number(l.quantity), paperLeft));
+      paperLeft = q3(paperLeft - take);
+      return { ...l, take };
+    }).filter((l) => l.take > 0);
+  }
+
+  /** The paper its steps took that no receipt used yet: what a close uses (the rest of its work in process stays) */
+  async paperUsedAtClose(ctx: Ctx, cardId: string) {
+    const paper = await this.opcs.paperUse(ctx, cardId);
+    return (await this.usedOf(ctx, cardId, 1)).filter((l) => paper.itemIds.includes(l.itemId));
+  }
+
+  /**
+   * A job closed (owner 2026-12-12): the sheets its steps printed or wasted are used out of its work in process, so
+   * only the blank ones are left there to go back; before, they stayed in it for good. The posting is the closure's,
+   * undone when it is re-opened
+   */
+  async useAtClose(ctx: Ctx, cardId: string, closureId: string, label: string) {
+    const used = await this.paperUsedAtClose(ctx, cardId);
+    if (!used.length) return null;
+    const job = await this.cards.get(ctx, cardId);
+    const [company] = await ctx.tx.select({ timeZone: companies.timeZone }).from(companies).where(eq(companies.id, job.companyId));
+    const doc = await this.ledger.post(ctx, {
+      postingDate: localToday(company.timeZone), reference: { docId: cardId }, idempotencyKey: `JCC:${closureId}:used`, reason: `${label} closed: the paper its steps used`,
+      lines: used.map((l) => ({ movementType: 'used_by_job', itemId: l.itemId, storageLocationId: l.storageLocationId, batch: l.batch, specialStock: 'job', specialRef: cardId, quantity: l.take, uom: l.uom })),
+    }, { fromDocument: true });
+    return doc.id;
+  }
+
+  /** The close's use of the paper undone (the job re-opened) */
+  async undoCloseUse(ctx: Ctx, closureId: string, reason: string) {
+    const [doc] = await ctx.tx.select({ id: materialDocuments.id }).from(materialDocuments).where(eq(materialDocuments.idempotencyKey, `JCC:${closureId}:used`)).limit(1);
+    if (doc) await this.ledger.reverse(ctx, doc.id, reason, { fromDocument: true });
+  }
+
   /** Finish (ERPNext: the Work Order's Finish): what each product gives now, into the finished goods store */
-  async finish(ctx: Ctx, cardId: string, input: { receiptDate?: string | null; lines?: { sobId?: string; orderId?: string; quantity?: number }[]; final?: boolean; note?: string | null; scrapKg?: number | null }, opts: { draftId?: string } = {}) {
+  async finish(ctx: Ctx, cardId: string, input: { receiptDate?: string | null; lines?: { sobId?: string; orderId?: string; quantity?: number }[]; final?: boolean; note?: string | null; scrapKg?: number | null }, opts: { draftId?: string; once?: boolean } = {}) {
     const job = await this.cards.locked(ctx, cardId);
     if (job.status === 'stopped') throw new DomainError(`Transaction not allowed against stopped Work Order ${job.number}: open it again first`, 409);
     if (job.status !== 'in_process') throw new DomainError(`${job.number} is ${words(job.status)}: a job receives its pieces while it is in process`, 409);
@@ -231,6 +288,16 @@ export class ProductionReceiptService {
       }
       lines.push({ ...row, quantity });
     }
+    // Sent twice from a screen (`once`, owner 2026-12-12): the same pieces received by the same person moments ago are
+    // not received again
+    if (opts.once && !opts.draftId && lines.length) {
+      const pieces = lines.reduce((t, l) => t + l.quantity, 0);
+      const [twin] = (await ctx.tx.execute<{ number: string }>(sql`
+        select d.number from production_receipts r join documents d on d.id = r.id
+        where r.card_id = ${cardId} and d.status <> 'cancelled' and d.created_by is not distinct from ${ctx.userId} and d.created_at > now() - interval '20 seconds' and d.created_at <> now()
+          and (select coalesce(sum(l.quantity), 0) from production_receipt_lines l where l.receipt_id = r.id) = ${pieces} order by d.created_at desc limit 1`)).rows;
+      if (twin) throw new DomainError(`${twin.number} received these ${pieces} pieces a moment ago; they are not received twice`, 409);
+    }
     if (input.final) {
       // Its last receipt uses all its work in process: none of it may still be at a job worker
       const out = (await ctx.tx.execute<{ number: string }>(sql`select d.number from job_work_challans c join documents d on d.id = c.id where c.card_id = ${cardId} and d.status in ('sent', 'partly_received') order by d.number`)).rows.map((r) => r.number);
@@ -248,6 +315,13 @@ export class ProductionReceiptService {
       }
     }
     const pieces = lines.reduce((t, l) => t + l.quantity, 0);
+    // The last receipt's extra pieces (owner 2026-12-13): what the last step gave beyond the order and its overs goes into
+    // finished goods with its order's stock, not lost; they carry their share of the job's value
+    const extras = input.final && form.extraPieces ? form.rows.filter((r) => !r.stopped).map((r) => {
+      const now = lines.filter((l) => l.sobId === r.sobId && l.orderId === r.orderId).reduce((t, l) => t + l.quantity, 0);
+      return { ...r, quantity: Math.max(0, r.made - Math.max(r.cap, r.received + now)) };
+    }).filter((r) => r.quantity > 0) : [];
+    const extraPieces = extras.reduce((t, r) => t + r.quantity, 0);
     const left = Math.max(1, form.toMake - form.received);
     const share = input.final ? 1 : Math.min(1, pieces / left);
 
@@ -259,7 +333,7 @@ export class ProductionReceiptService {
     if (opts.draftId) await ctx.tx.update(productionReceiptDrafts).set({ closedAt: new Date() }).where(eq(productionReceiptDrafts.id, prdId));
     const places = await this.org.manufacturingPlaces(ctx, job.plantId);
     // The material: out of the job's work in process, in the share of what is still to make (all of it on the last)
-    const used = (await this.wipLotsOf(ctx, cardId)).map((l) => ({ ...l, take: share >= 1 ? Number(l.quantity) : q3(Number(l.quantity) * share) })).filter((l) => l.take > 0);
+    const used = await this.usedOf(ctx, cardId, share);
     let materialValue = 0;
     let consumptionDocId: string | null = null;
     if (used.length) {
@@ -294,9 +368,30 @@ export class ProductionReceiptService {
     const scrapCols = { scrapKg: String(scrap.kg), scrapCountedKg: String(est.newKg), scrapValue: String(scrap.value), scrapDocId: scrap.docId, scrapCredit: String(scrapCredit), processLoss: String(processLoss) };
 
     let receiptDocId: string | null = null;
-    const values = lines.map((l) => (pieces > 0 ? q4((value * l.quantity) / pieces) : 0));
+    const values = lines.map((l) => (pieces + extraPieces > 0 ? q4((value * l.quantity) / (pieces + extraPieces)) : 0));
+    // The extra pieces: into finished goods in the order's stock, not counted as received for it (a repeat order takes
+    // them with Finished goods to another order), batch the job's number; waiting for the receipt's QC with its pieces
+    // (audit 2026-12-13: they went in usable, never inspected), usable at once only for a category that skips QC
+    let extraDocId: string | null = null;
+    const skip = new Set((await this.settings.get<string[]>(ctx, FG_QC_SKIP_CATEGORIES, { companyId: job.companyId, plantId: job.plantId })).value ?? []);
+    if (extras.length) {
+      const products_ = await ctx.tx.select({ orderId: ordersReceived.id, productId: products.id, name: products.name, status: products.status, categoryId: ordersReceived.categoryId }).from(ordersReceived)
+        .innerJoin(products, eq(products.id, ordersReceived.productId)).where(inArray(ordersReceived.id, extras.map((e) => e.orderId)));
+      const posted = [];
+      for (const e of extras) {
+        const p = products_.find((x) => x.orderId === e.orderId);
+        if (!p) throw new DomainError(`${e.orderNumber} has no product: its extra pieces can't be received`, 409);
+        posted.push({ itemId: (await this.items.finishedFor(ctx, { id: p.productId, name: p.name, status: p.status })).id, orderId: e.orderId, quantity: e.quantity, stockType: skip.has(p.categoryId ?? '') ? 'unrestricted' : 'quality' });
+      }
+      const rate = pieces + extraPieces > 0 ? value / (pieces + extraPieces) : 0;
+      const doc = await this.ledger.post(ctx, {
+        postingDate: receiptDate, reference: { docId: prdId }, idempotencyKey: `PRD:${prdId}:extra`, reason: `${reg.label}: ${job.number}'s extra pieces, beyond its order and overs`,
+        lines: posted.map((x) => ({ source: { docType: PRD, lineId: prdId }, movementType: 'production_receipt', itemId: x.itemId, storageLocationId: places.fg.id, stockType: x.stockType, specialStock: 'order', specialRef: x.orderId, batch: job.number as string, quantity: x.quantity, rate })),
+      }, { fromDocument: true });
+      extraDocId = doc.id;
+    }
+    const extraCols = { extraPieces: String(extraPieces), extraDocId };
     if (lines.length) {
-      const skip = new Set((await this.settings.get<string[]>(ctx, FG_QC_SKIP_CATEGORIES, { companyId: job.companyId, plantId: job.plantId })).value ?? []);
       const productRows = await ctx.tx.select({ orderId: ordersReceived.id, productId: products.id, name: products.name, status: products.status, categoryId: ordersReceived.categoryId }).from(ordersReceived)
         .innerJoin(products, eq(products.id, ordersReceived.productId)).where(inArray(ordersReceived.id, lines.map((l) => l.orderId)));
       const fg: string[] = [];
@@ -319,7 +414,7 @@ export class ProductionReceiptService {
       receiptDocId = doc.id;
       await ctx.tx.insert(productionReceipts).values({
         id: prdId, tenantId: ctx.tenantId, companyId: job.companyId, plantId: job.plantId, cardId, receiptDate, final: !!input.final,
-        materialValue: String(materialValue), floorValue: String(floorValue), operatingCost: String(operatingCost), consumptionDocId, receiptDocId, note: input.note?.trim() || null, createdBy: ctx.userId, ...scrapCols,
+        materialValue: String(materialValue), floorValue: String(floorValue), operatingCost: String(operatingCost), consumptionDocId, receiptDocId, note: input.note?.trim() || null, createdBy: ctx.userId, ...scrapCols, ...extraCols,
       });
       for (const [i, l] of lines.entries()) {
         await ctx.tx.insert(productionReceiptLines).values({ id: lineIds[i], tenantId: ctx.tenantId, receiptId: prdId, lineNo: i + 1, sobId: l.sobId, orderId: l.orderId, itemId: fg[i], batch: job.number as string, quantity: String(l.quantity), value: String(values[i]) });
@@ -328,7 +423,7 @@ export class ProductionReceiptService {
       // A final receipt with nothing more to take in: the material and time left are the job's loss
       await ctx.tx.insert(productionReceipts).values({
         id: prdId, tenantId: ctx.tenantId, companyId: job.companyId, plantId: job.plantId, cardId, receiptDate, final: true,
-        materialValue: String(materialValue), floorValue: String(floorValue), operatingCost: String(operatingCost), consumptionDocId, receiptDocId: null, note: input.note?.trim() || null, createdBy: ctx.userId, ...scrapCols,
+        materialValue: String(materialValue), floorValue: String(floorValue), operatingCost: String(operatingCost), consumptionDocId, receiptDocId: null, note: input.note?.trim() || null, createdBy: ctx.userId, ...scrapCols, ...extraCols,
       });
     }
     for (const o of charge.rows) await ctx.tx.insert(productionReceiptOperations).values({ tenantId: ctx.tenantId, receiptId: prdId, opcId: o.opcId, pieces: String(o.pieces), cost: String(o.cost) });
@@ -369,10 +464,18 @@ export class ProductionReceiptService {
       rework: r.r.reworkCardId ? { id: r.r.reworkCardId, number: (await this.docs.get(ctx, r.r.reworkCardId)).label } : null,
       // Its QC (F6): the check that decided it, or what still waits for one
       check: (await ctx.tx.execute<{ id: string; number: string }>(sql`select c.id, d.number from fg_quality_checks c join documents d on d.id = c.id where c.receipt_id = ${id} and d.status <> 'cancelled' limit 1`)).rows[0] ?? null,
-      awaitingQc: r.r.receiptDocId ? Number((await ctx.tx.execute<{ q: string }>(sql`select coalesce(sum(quantity), 0) as q from stock_movements where material_doc_id = ${r.r.receiptDocId} and stock_type = 'quality'`)).rows[0].q) : 0,
+      // Its packs (owner 2026-12-13): how many recorded and held
+      packs: (await ctx.tx.execute<{ count: number; held: number }>(sql`select count(*)::int as count, count(*) filter (where held)::int as held from fg_packs where receipt_id = ${id}`)).rows[0],
+      awaitingQc: r.r.receiptDocId || r.r.extraDocId ? Number((await ctx.tx.execute<{ q: string }>(sql`select coalesce(sum(quantity), 0) as q from stock_movements where material_doc_id in (${r.r.receiptDocId}, ${r.r.extraDocId}) and stock_type = 'quality' and quantity > 0`)).rows[0].q) : 0,
       by: r.by, at: r.r.createdAt,
       lines: lines.map((x) => ({ lineNo: x.l.lineNo, itemName: x.itemName, orderNumber: x.orderNumber, batch: x.l.batch, quantity: Number(x.l.quantity), value: Number(x.l.value), rate: Number(x.l.quantity) ? q4(Number(x.l.value) / Number(x.l.quantity)) : 0 })),
       used: used.map((m) => ({ itemName: usedNames.find((n) => n.id === m.itemId)?.name ?? '', uom: usedNames.find((n) => n.id === m.itemId)?.uom ?? '', batch: m.batch, quantity: -m.quantity, value: -m.value })),
+      // Its extra pieces (0288): beyond the order and its overs, in finished goods with the order's stock
+      extra: Number(r.r.extraPieces) > 0 ? { pieces: Number(r.r.extraPieces), lines: await (async () => {
+        const moves = r.r.extraDocId ? (await this.ledger.get(ctx, r.r.extraDocId)).movements.filter((m) => m.quantity > 0) : [];
+        const names = moves.length ? await ctx.tx.select({ id: items.id, name: items.name }).from(items).where(inArray(items.id, [...new Set(moves.map((m) => m.itemId))])) : [];
+        return moves.map((m) => ({ itemName: names.find((n) => n.id === m.itemId)?.name ?? '', batch: m.batch, quantity: m.quantity }));
+      })() } : null,
       cost: { material: Number(r.r.materialValue), operating: Number(r.r.operatingCost), scrapKg: Number(r.r.scrapKg), scrap: Number(r.r.scrapValue), scrapCredit: Number(r.r.scrapCredit), total, perPiece: pieces ? q4(total / pieces) : 0, pieces },
     };
   }
@@ -405,9 +508,9 @@ export class ProductionReceiptService {
     const toInspect = (input.statuses ?? []).includes('to_inspect') || input.status === 'to_inspect';
     const several = (input.statuses ?? []).filter((x) => shown.includes(x));
     const statuses = toInspect ? ['posted'] : several.length ? several : input.status && shown.includes(input.status) ? [input.status] : shown;
-    const scope = and(input.plantIds === 'all' ? sql`true` : input.plantIds.length ? inArray(productionReceipts.plantId, input.plantIds) : sql`false`, toInspect ? sql`exists (select 1 from production_receipt_lines l where l.receipt_id = ${qualified(productionReceipts.id)})
+    const scope = and(input.plantIds === 'all' ? sql`true` : input.plantIds.length ? inArray(productionReceipts.plantId, input.plantIds) : sql`false`, toInspect ? sql`(exists (select 1 from production_receipt_lines l where l.receipt_id = ${qualified(productionReceipts.id)}) or ${qualified(productionReceipts.extraPieces)} > 0)
       and not exists (select 1 from fg_quality_checks c join documents cd on cd.id = c.id where c.receipt_id = ${qualified(productionReceipts.id)} and cd.status <> 'cancelled')
-      and exists (select 1 from stock_movements m where m.material_doc_id = ${qualified(productionReceipts.receiptDocId)} and m.stock_type = 'quality')` : undefined);
+      and exists (select 1 from stock_movements m where m.material_doc_id in (${qualified(productionReceipts.receiptDocId)}, ${qualified(productionReceipts.extraDocId)}) and m.stock_type = 'quality')` : undefined);
     const page = Math.max(1, Math.floor(input.page ?? 1));
     const limit = Math.min(200, Math.max(1, Math.floor(input.limit ?? 25)));
     const q = input.q?.trim();
@@ -461,7 +564,9 @@ export class ProductionReceiptService {
     return {
       id, number: doc.label, status: doc.status, draft: true, job: { id: d.cardId, number: job.label, status: job.status }, receiptDate: d.receiptDate, final: d.final, note: d.note,
       scrapKg: d.scrapKg === null ? null : Number(d.scrapKg), scrapEstimate: form?.scrapKg ?? null, rework: null, check: null, awaitingQc: 0, at: d.createdAt,
-      lines: (form?.rows ?? []).map((r, i) => ({ lineNo: i + 1, sobId: r.sobId, orderId: r.orderId, orderNumber: r.orderNumber, itemName: r.productName, productName: r.productName, quantity: asked(r.sobId, r.orderId), max: r.max, made: r.made, received: r.received, productionQty: r.productionQty, stopped: r.stopped, waitsForCheck: r.waitsForCheck })),
+      lines: (form?.rows ?? []).map((r, i) => ({ lineNo: i + 1, sobId: r.sobId, orderId: r.orderId, orderNumber: r.orderNumber, itemName: r.productName, productName: r.productName, quantity: asked(r.sobId, r.orderId), max: r.max, made: r.made, received: r.received, productionQty: r.productionQty, stopped: r.stopped, waitsForCheck: r.waitsForCheck,
+        // Beyond the order and its overs: the last receipt's extra pieces (EXTRA_PIECES; 0 when the setting is off)
+        extra: form?.extraPieces && !r.stopped ? Math.max(0, r.made - Math.max(r.cap, r.received + asked(r.sobId, r.orderId))) : 0, cap: form?.extraPieces ? r.cap : null })),
       pieces: d.lines.reduce((t, l) => t + Number(l.quantity), 0),
     };
   }
@@ -576,8 +681,13 @@ export class ProductionReceiptService {
     if (latest?.r.id !== id) throw new DomainError(`${doc.label} is not ${job.number}'s latest receipt: cancel ${latest?.number} first`, 409);
     const [inspected] = (await ctx.tx.execute<{ number: string }>(sql`select d.number from fg_quality_checks c join documents d on d.id = c.id where c.receipt_id = ${id} and d.status <> 'cancelled' limit 1`)).rows;
     if (inspected) throw new DomainError(`${doc.label} is inspected on ${inspected.number}: cancel that first`, 409);
+    // Its packs (owner 2026-12-13): not while one is held (release it first); they go with the receipt
+    const heldPacks = (await ctx.tx.execute<{ code: string }>(sql`select code from fg_packs where receipt_id = ${id} and held order by code`)).rows;
+    if (heldPacks.length) throw new DomainError(`${doc.label}'s ${heldPacks.map((p) => p.code).join(', ')} ${heldPacks.length === 1 ? 'is' : 'are'} held: release ${heldPacks.length === 1 ? 'it' : 'them'} first`, 409);
+    await ctx.tx.execute(sql`delete from fg_packs where receipt_id = ${id}`);
     if (r.receiptDocId) await this.ledger.reverse(ctx, r.receiptDocId, `${doc.label} cancelled: ${why}`, { fromDocument: true });
     if (r.scrapDocId) await this.ledger.reverse(ctx, r.scrapDocId, `${doc.label} cancelled: ${why}`, { fromDocument: true });
+    if (r.extraDocId) await this.ledger.reverse(ctx, r.extraDocId, `${doc.label} cancelled: ${why}`, { fromDocument: true });
     if (r.leftoverDocId) await this.ledger.reverse(ctx, r.leftoverDocId, `${doc.label} cancelled: ${why}`, { fromDocument: true });
     if (r.consumptionDocId) await this.ledger.reverse(ctx, r.consumptionDocId, `${doc.label} cancelled: ${why}`, { fromDocument: true });
     await this.docs.transition(ctx, { id, action: 'cancel', reason: why });

@@ -42,8 +42,8 @@ import { SobInput, SobService } from '../src/modules/sales/sob.service';
 import { legacyId } from '../src/compat/compat-ids';
 import { startApp } from './helpers';
 
-/** These sheets have no imposed PDF: completed with the reason, their inks asked at 1 Kg a colour (JobSheetService.complete) */
-const NO_PDF = { withoutPdfReason: 'No PDF in this test: inks at 1 Kg a colour' };
+/** These sheets have no imposed PDF: completed with the reason, their inks estimated from the sheets (JobSheetService.complete) */
+const NO_PDF = { withoutPdfReason: 'No PDF in this test: inks estimated' };
 
 let app: INestApplication;
 let http: Awaited<ReturnType<typeof startApp>>['http'];
@@ -195,6 +195,16 @@ describe('made from a Job Sheet', () => {
     expect(await refusal(plan([{ artworkId: c.aw, ups: 4, productionQty: 10000 }], { machineName: 'Komori' }))).toBe('No machine is called Komori in this plant: add it to the machine master, or leave the machine empty');
     const coated = await plan([{ artworkId: c.aw, ups: 4, productionQty: 10000 }], { machineName: null });
     expect(await one(coated.id, 'coating-plate')).toMatchObject({ kind: 'coating_plate', machine: null, details: { kind: 'coating_plate', plates: 1, colourCode: null, extras: [] } });
+    // Each coating that needs a plate is its own line with its plates (the old team's Drip Off / UV Matte popup, 1-9 each)
+    const uvMatte = (await inT((ctx) => app.get(ProcessOptionsService).create(ctx, { kind: 'coating', name: 'UV Matte', needsPlate: true }))).id;
+    const u = await order({ productId: t.product2 }, { processSide: 'both', front: { colors: cmyk, coatingIds: [uvMatte] }, back: { colors: { k: true }, coatingIds: [t.dripOff, t.varnish] } });
+    const twoCoatings = await plan([{ artworkId: u.aw, ups: 4, productionQty: 10000 }], { machineName: null });
+    const ask = (coatingPlates: unknown) => inT((ctx) => steps().makeFromSheet(ctx, { jobSheetId: twoCoatings.id, kind: 'coating_plate', coatingPlates }));
+    expect(await refusal(ask({ [uvMatte]: 10 }))).toBe('UV Matte: the plates are a whole number from 1 to 9');
+    expect(await refusal(ask({ [t.varnish]: 1 }))).toBe('A coating asked is not one of this sheet\'s coatings that need a plate');
+    expect(await refusal(inT((ctx) => steps().makeFromSheet(ctx, { jobSheetId: twoCoatings.id, kind: 'die_drawing', coatingPlates: { [uvMatte]: 1 } })))).toBe('Only a coating plate step has plates per coating');
+    const perCoating = (await ask({ [uvMatte]: 3 })).steps[0];
+    expect(perCoating.details).toMatchObject({ plates: 4, coatings: [{ id: uvMatte, name: 'UV Matte', plates: 3 }, { id: t.dripOff, name: 'Drip Off', plates: 1 }] });
     expect(await refusal(make(coated.id, 'die_drawing'))).toBe(`No artwork on ${coated.number} is die cut: it needs no die drawing`);
     expect(await refusal(make(coated.id, 'foils'))).toBe(`No artwork on ${coated.number} has foils`);
   });
@@ -256,7 +266,7 @@ describe('made from a Job Sheet', () => {
 
 describe('an order\'s quantity change', () => {
   test('a batch the order drops takes its ArtWork off a pending sheet: its open foils step is cancelled', async () => {
-    const d = await fullOrder({ quantity: undefined, batchRequired: true, batches: [{ name: 'D1', quantity: 6000 }, { name: 'D2', quantity: 4000 }] });
+    const d = await fullOrder({ quantity: undefined, batchRequired: true, batches: [{ name: 'D1', quantity: 6000, mfgDate: '10/2026', expDate: '09/2028' }, { name: 'D2', quantity: 4000, mfgDate: '10/2026', expDate: '09/2028' }] });
     const [d1, d2] = (await inT((ctx) => app.get(OrdersService).get(ctx, d.order.id))).batches;
     const sheet = await plan([{ artworkId: d.aw, batches: [{ batchId: d2.id, ups: 2, productionQty: 4000 }] }]);
     const foils = await one(sheet.id, 'foils');
@@ -848,7 +858,7 @@ describe('API and rights', () => {
     const atVapi = await one((await plan([{ artworkId: (await order({ plantId: t.vapi, productId: t.product2 })).aw, ups: 4, productionQty: 10000 }], { plantId: t.vapi })).id, 'printing_plate');
     expect((await http().get(`/admin/documents/${atVapi.id}/messages`).set(as('plates'))).status).toBe(403);
     // Files stay the file types' (MR, RFQ, PO, GRN)
-    expect((await http().get(`/admin/documents/${plate.id}/files`).set(as('plates'))).body.message).toBe('Files are kept only for MR, PRQ, JMD, RFQ, PO, GRN, JS, AW, CPO');
+    expect((await http().get(`/admin/documents/${plate.id}/files`).set(as('plates'))).body.message).toBe('Files are kept only for MR, PRQ, JMD, RFQ, PO, GRN, JS, AW, CPO, DSP');
   });
 
   test('the link\'s days come from the company\'s setting', async () => {

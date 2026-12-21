@@ -75,17 +75,38 @@ export class CompatFgQualityController {
       const lines = Array.isArray(body?.lines) ? body?.lines as Record<string, unknown>[] : [];
       return this.checks.decide(ctx, uuid, {
         inspectionDate: textOf(body?.inspectionDate) || null,
-        sampleSize: body?.sampleSize === undefined || body?.sampleSize === '' ? null : Number(body?.sampleSize),
+        sampleSize: body?.sampleSize === undefined || body?.sampleSize === null || body?.sampleSize === '' ? null : Number(body?.sampleSize),
         checks: readingsOf(body?.checks),
         lines: await Promise.all(lines.map(async (l) => ({
           lineNo: Number(l.lineNo), accepted: l.accepted === undefined ? undefined : Number(l.accepted), rejected: l.rejected === undefined ? undefined : Number(l.rejected),
+          // Four buckets (owner 2026-12-20): rework, and on hold with why
+          rework: l.rework === undefined || l.rework === '' ? 0 : Number(l.rework), onHold: l.onHold === undefined || l.onHold === '' ? 0 : Number(l.onHold), holdReason: textOf(l.holdReason) || null,
           rejectReasonId: textOf(l.rejectReasonId) ? await platformId(ctx.tx, reasons, l.rejectReasonId, 'Reason not found') : null,
           checks: readingsOf(l.checks),
         }))),
         note: textOf(body?.note) || null,
       });
     });
-    return oldOk(`${done.number}: ${done.totals.accepted} accepted, ${done.totals.rejected} rejected`, mongoIds(done));
+    return oldOk(`${done.number}: ${[`${done.totals.accepted} accepted`, `${done.totals.rejected} rejected`, done.totals.rework ? `${done.totals.rework} to rework` : '', done.totals.onHold ? `${done.totals.onHold} on hold` : ''].filter(Boolean).join(', ')}`, mongoIds(done));
+  }
+
+  /** Decide hold (owner 2026-12-20): { lines: [{ lineNo, accepted, rejected, rework, rejectReasonId }], note } */
+  @Post(':id/decide-hold')
+  @HttpCode(200)
+  @RequirePermission(INSPECT)
+  async decideHold(@Auth() who: Principal, @Param('id') id: string, @Body() body: Body) {
+    const done = await runAs(this.db, who, async (ctx) => {
+      const uuid = await ownedDoc(this.docs, ctx, who, id, FQC, INSPECT, 'FG Quality Check not found');
+      const lines = Array.isArray(body?.lines) ? body?.lines as Record<string, unknown>[] : [];
+      return this.checks.decideHold(ctx, uuid, {
+        lines: await Promise.all(lines.map(async (l) => ({
+          lineNo: Number(l.lineNo), accepted: l.accepted === undefined || l.accepted === '' ? undefined : Number(l.accepted), rejected: Number(l.rejected || 0), rework: Number(l.rework || 0),
+          rejectReasonId: textOf(l.rejectReasonId) ? await platformId(ctx.tx, reasons, l.rejectReasonId, 'Reason not found') : null,
+        }))),
+        note: textOf(body?.note) || null,
+      });
+    });
+    return oldOk(`${done.number}: its pieces on hold are decided`, mongoIds(done));
   }
 
   /** The QC report as a PDF: each lot accepted and rejected, each product's readings */

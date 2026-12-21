@@ -1,23 +1,24 @@
 import { useEffect, useMemo, useState } from "react";
 import { Link as RouterLink, useNavigate, useParams } from "react-router-dom";
 import { Helmet } from "react-helmet";
-import { Box, Checkbox, Flex, Input, Link, Select, Text, Textarea } from "@chakra-ui/react";
+import { Box, Flex, Input, Link, Text, Textarea } from "@chakra-ui/react";
 import apiClient from "../../../api/client";
+import JobWorkQc from "../components/JobWorkQc";
 import { usePermission } from "../../../hooks/usePermission";
 import { ReasonDialog } from "../../../shared/doc";
 import DocLoading from "../../../shared/doc/DocLoading";
 import DocNotFound from "../../../shared/doc/DocNotFound";
 import DocTimeline from "../../../shared/doc/DocTimeline";
 import { useDocAction, useFlowDoc } from "../../../shared/doc/useFlowDoc";
-import { formatDate, formatMoney, formatNumber } from "../../../shared/doc/format.js";
+import { formatDate, formatNumber } from "../../../shared/doc/format.js";
 import { ErpCard, ErpFields, ErpGrid, ErpHeadline, ErpPageHead, ErpSection, ErpSidebar, IndicatorPill } from "../../../shared/erp";
 import { useEditing } from "../components/JobSheetParts";
 
 const idOf = (v) => (v && typeof v === "object" ? v._id ?? v.id : v) || "";
 const str = (v) => (v === null || v === undefined ? "" : String(v));
 const formOf = (r) => ({
-  postingDate: str(r.postingDate).slice(0, 10), supplierDocNo: str(r.supplierDocNo), vehicleNo: str(r.vehicleNo), remarks: str(r.remarks), isFinal: !!r.isFinal,
-  items: r.items.map((x) => ({ challanId: idOf(x.challanId), challanNumber: x.challanNumber, rework: x.rework, receivedQty: str(x.receivedQty), acceptedQty: str(x.acceptedQty), rejectedQty: str(x.rejectedQty), rejectedAs: x.rejectedAs || "rework", rejectionReason: str(x.rejectionReason), wasteReasonId: idOf(x.wasteReasonId) })),
+  postingDate: str(r.postingDate).slice(0, 10), supplierDocNo: str(r.supplierDocNo), vehicleNo: str(r.vehicleNo), remarks: str(r.remarks),
+  items: r.items.map((x) => ({ challanId: idOf(x.challanId), challanNumber: x.challanNumber, rework: x.rework, receivedQty: str(x.receivedQty), shortQty: str(x.shortQty ?? 0), stillOut: x.stillOut })),
 });
 
 /**
@@ -36,15 +37,24 @@ export default function SubcontractingReceiptDoc() {
   const { doc: r, error: failed, reload } = useFlowDoc(`/subcontracting-receipt/${id}`);
   const { busy, act } = useDocAction();
   const [form, setForm] = useState(null);
-  const [reasons, setReasons] = useState([]);
   const [cancelling, setCancelling] = useState(false);
+  const [qcOf, setQcOf] = useState(null);
+  const [lost, setLost] = useState([]);
+  // Its failed pieces waiting for a Rejection Note (owner 2026-12-15: Return QC is Pass or Fail; Fail is decided as
+  // rework, scrap or waste on the note)
+  const [held, setHeld] = useState([]);
   useEffect(() => { if (r) setForm(formOf(r)); }, [r]);
+  useEffect(() => {
+    if (r?.status !== "completed") { setHeld([]); return; }
+    apiClient.get("/rejection-note/waiting").then((res) => setHeld(res.data ?? [])).catch(() => setHeld([]));
+  }, [r?.status, r?.updatedAt]);
+  // A submitted receipt's Short rows and their Loss Claims (owner 2026-12-13)
+  useEffect(() => {
+    if (r?.status !== "completed") { setLost([]); return; }
+    apiClient.get(`/loss-claim/of-receipt/${id}`).then((res) => setLost(res.data ?? [])).catch(() => setLost([]));
+  }, [id, r?.status, r?.updatedAt]);
   const draft = r?.status === "draft";
   const changing = editing && mayWrite && draft;
-  useEffect(() => {
-    if (!changing || !r?.opcId) return;
-    apiClient.get(`/operation-cards/${idOf(r.opcId)}/entry-form`).then((res) => setReasons(res.data?.wasteReasons ?? [])).catch(() => setReasons([]));
-  }, [changing, r?.opcId]);
   const dirty = useMemo(() => !!(r && form && JSON.stringify(form) !== JSON.stringify(formOf(r))), [r, form]);
   if (failed) return <DocNotFound name="Subcontracting Receipt" backTo="/admin/manufacturing/subcontracting-receipt" backLabel="Back to Subcontracting Receipts" error={failed} onRetry={reload} />;
   if (!r || !form) return <DocLoading name="Subcontracting Receipt" />;
@@ -53,34 +63,52 @@ export default function SubcontractingReceiptDoc() {
   const setRow = (i, patch) => setForm((f) => ({ ...f, items: f.items.map((x, n) => {
     if (n !== i) return x;
     const next = { ...x, ...patch };
-    // Received = Accepted + Rejected: typing one of Accepted / Rejected fills the other
-    if ("acceptedQty" in patch) next.rejectedQty = String(Math.max(0, (Number(next.receivedQty) || 0) - (Number(next.acceptedQty) || 0)));
-    if ("rejectedQty" in patch) next.acceptedQty = String(Math.max(0, (Number(next.receivedQty) || 0) - (Number(next.rejectedQty) || 0)));
-    if ("receivedQty" in patch) { next.acceptedQty = String(Math.max(0, (Number(next.receivedQty) || 0) - (Number(next.rejectedQty) || 0))); }
+    if ("receivedQty" in patch) {
+      // Short worked out by itself (owner 2026-12-04): what was at the job worker less what came back
+      if (x.stillOut !== null && x.stillOut !== undefined) next.shortQty = String(Math.max(0, Math.round((Number(x.stillOut) - (Number(next.receivedQty) || 0)) * 1000) / 1000));
+    }
     return next;
   }) }));
   const body = () => ({
     ...form, items: form.items.map((x) => ({
-      challanId: x.challanId, receivedQty: Number(x.receivedQty), acceptedQty: Number(x.acceptedQty), rejectedQty: Number(x.rejectedQty) || 0,
-      rejectedAs: Number(x.rejectedQty) > 0 ? x.rejectedAs : null, rejectionReason: x.rejectionReason || null, wasteReasonId: x.rejectedAs === "waste" ? x.wasteReasonId || null : null,
+      challanId: x.challanId, receivedQty: Number(x.receivedQty) || 0, shortQty: Number(x.shortQty) || 0,
     })),
   });
+  // The receipt only counts (owner 2026-12-04): what came back and what is short; QC decides pass or reject afterwards
   const problems = form.items.flatMap((x, i) => [
-    Number(x.rejectedQty) > 0 && x.rejectionReason.trim().length < 5 ? `Row ${i + 1}: say why they are rejected` : "",
-    Number(x.rejectedQty) > 0 && x.rejectedAs === "waste" && !x.wasteReasonId ? `Row ${i + 1}: choose the waste reason` : "",
+    !(Number(x.receivedQty) > 0) && !(Number(x.shortQty) > 0) ? `Row ${i + 1}: enter the Received Qty` : "",
+    x.stillOut !== null && x.stillOut !== undefined && (Number(x.receivedQty) || 0) + (Number(x.shortQty) || 0) > Number(x.stillOut) + 0.0005 ? `Row ${i + 1}: Received and Short are more than the ${formatNumber(x.stillOut)} at the job worker` : "",
   ]).filter(Boolean);
+  const qcRow = r.items.find((x) => x.qcStatus === "pending");
+  const unclaimed = lost.find((x) => !x.claimId);
+  const failedRow = r.items.find((x) => x.inwardNo && held.some((h) => idOf(h.challanId) === idOf(x.challanId) && h.inwardNo === x.inwardNo));
+  const makeNote = async () => {
+    const made = await act(() => apiClient.post(`/rejection-note/from-inward/${idOf(failedRow.challanId)}/${failedRow.inwardNo}`, {}), { title: "Rejection Note", message: `A draft for the ${formatNumber(failedRow.rejectedQty)} failed: decide rework, scrap or waste, then Submit` }, "Not made");
+    if (made?.data) navigate(`/admin/manufacturing/rejection-note/edit/${idOf(made.data)}`);
+  };
+  const claimOf = (row) => r.items.find((x) => idOf(x.challanId) === idOf(row.challanId));
+  const makeClaim = async () => {
+    const res = await act(() => apiClient.post(`/loss-claim/from-receipt/${id}/${idOf(unclaimed.challanId)}`, {}), { title: "Loss Claim made", message: `A draft for the ${formatNumber(unclaimed.short)} short on ${claimOf(unclaimed)?.challanNumber ?? r.number}` }, "Not made");
+    const made = res?.data ?? res;
+    if (idOf(made)) navigate(`/admin/manufacturing/loss-claim/edit/${idOf(made)}`);
+  };
   const save = () => act(() => apiClient.put(`/subcontracting-receipt/${id}`, body()), { title: "Saved", message: `${r.number} saved` }, "Not saved");
-  const submit = () => act(() => apiClient.post(`/subcontracting-receipt/${id}/submit`, {}), { title: "Submitted", message: `${r.number}: the accepted pieces are ${r.opcNumber}'s good${r.items.some((x) => x.rejectedQty > 0) ? "; the rejected are dealt with" : ""}` }, "Not submitted");
+  const submit = () => act(() => apiClient.post(`/subcontracting-receipt/${id}/submit`, {}), { title: "Submitted", message: `${r.number}: what came back waits for its Quality check${r.items.some((x) => x.shortQty > 0) ? "; the short is waste at the job worker" : ""}` }, "Not submitted");
   const cancel = async (reason) => {
     await act(() => apiClient.post(`/subcontracting-receipt/${id}/cancel`, { reason }), { title: "Cancelled", message: `${r.number} is cancelled${r.status === "completed" ? ": its inwards and the step's entries are reversed" : ""}` }, "Not cancelled", { rethrow: true });
     setCancelling(false);
   };
-  const primary = !mayWrite ? undefined
+  // QC's people (owner 2026-12-15): Return QC is their button, the rest is production's
+  const primary = !mayWrite ? (r.status === "completed" && qcRow && hasPermission("processQc_decide") ? { label: `Quality check (${qcRow.challanNumber})`, onClick: () => setQcOf(idOf(qcRow.challanId)) } : undefined)
     : !editing ? (draft ? { label: "Edit", onClick: () => navigate(`/admin/manufacturing/subcontracting-receipt/edit/${id}`) } : undefined)
-      : changing ? (dirty ? { label: "Save", onClick: save, isLoading: busy } : problems.length ? undefined : { label: "Submit", onClick: submit, isLoading: busy }) : undefined;
+      : changing ? (dirty ? { label: "Save", onClick: save, isLoading: busy } : problems.length ? undefined : { label: "Submit", onClick: submit, isLoading: busy })
+        : r.status === "completed" && qcRow ? { label: `Quality check (${qcRow.challanNumber})`, onClick: () => setQcOf(idOf(qcRow.challanId)) }
+          : r.status === "completed" && failedRow ? { label: "Create Rejection Note", onClick: makeNote, isLoading: busy }
+          : r.status === "completed" && unclaimed ? { label: "Create Loss Claim", onClick: makeClaim, isLoading: busy } : undefined;
   const headline = r.status === "cancelled" ? { color: "red", text: `Cancelled${r.cancelReason ? `: ${r.cancelReason}` : ""}.` }
-    : draft ? { color: "orange", text: problems.length ? problems.join(" · ") : `Draft: ${formatNumber(r.items.reduce((t, x) => t + x.receivedQty, 0))} ${r.uom} back from ${r.supplierName}, nothing moved yet. Submit records what came back and its QC.` }
-      : { color: "green", text: `Completed: ${formatNumber(r.totalAccepted)} ${r.uom} accepted as ${r.opcNumber}'s good${r.totalRejected ? `, ${formatNumber(r.totalRejected)} rejected` : ""}${r.isFinal ? "; the step is complete" : ""}.` };
+    : draft ? { color: "orange", text: problems.length ? problems.join(" · ") : `Draft: ${formatNumber(form.items.reduce((t, x) => t + (Number(x.receivedQty) || 0), 0))} ${r.uom} back from ${r.supplierName}${form.items.some((x) => Number(x.shortQty) > 0) ? `, ${formatNumber(form.items.reduce((t, x) => t + (Number(x.shortQty) || 0), 0))} short` : ""}, nothing moved yet. Submit records what came back; then QC checks it.` }
+      : r.waitingQc > 0 ? { color: "purple", text: `Received ${formatNumber(r.totalReceived)} ${r.uom}${r.totalShort ? `, ${formatNumber(r.totalShort)} short (waste at the job worker)` : ""}. Waiting for the Quality check: QC passes or fails them.` }
+        : { color: "green", text: `Received ${formatNumber(r.totalReceived)} ${r.uom}${r.totalShort ? `, ${formatNumber(r.totalShort)} short (waste at the job worker)` : ""}. QC passed ${formatNumber(r.totalAccepted)}${r.totalRejected ? `, failed ${formatNumber(r.totalRejected)}` : ""}${failedRow ? ": decide rework, scrap or waste on its Rejection Note" : ""}.` };
   const num = (v, onChange, testId) => <Input size="sm" type="number" min={0} w="7rem" value={v} onChange={(e) => onChange(e.target.value)} data-testid={testId} />;
   const linkTo = (to, text) => <Link as={RouterLink} to={to} color="fg.link">{text}</Link>;
 
@@ -108,7 +136,6 @@ export default function SubcontractingReceiptDoc() {
                 [
                   { label: "Subcontracting Order", value: linkTo(`/admin/manufacturing/subcontracting-order/${idOf(r.scoId)}`, r.scoNumber) },
                   { label: "Operation Card", value: linkTo(`/admin/manufacturing/operation-cards/${idOf(r.opcId)}`, `${r.opcNumber} · ${r.service}`) },
-                  { label: "The step's last receipt", value: changing ? <Checkbox isChecked={form.isFinal} onChange={(e) => set("isFinal", e.target.checked)} data-testid="scr-final">The step is complete with it</Checkbox> : r.isFinal ? "Yes: the step is complete" : "No" },
                   { label: "Remarks", value: changing ? <Textarea size="sm" rows={2} value={form.remarks} onChange={(e) => set("remarks", e.target.value)} /> : r.remarks },
                 ],
               ]} />
@@ -121,20 +148,15 @@ export default function SubcontractingReceiptDoc() {
                 { key: "before", label: "Received before", isNumeric: true, render: (x) => formatNumber(x.saved?.receivedBefore ?? 0) },
                 { key: "out", label: "At job worker", isNumeric: true, render: (x) => (x.saved?.stillOut === null || x.saved?.stillOut === undefined ? "" : formatNumber(x.saved.stillOut)) },
                 { key: "received", label: `Received Qty (${r.uom})`, isNumeric: true, render: (x) => (changing ? num(x.receivedQty, (v) => setRow(x.i, { receivedQty: v }), `scr-received-${x.i + 1}`) : formatNumber(Number(x.receivedQty))) },
-                { key: "accepted", label: "Accepted Qty", isNumeric: true, render: (x) => (changing ? num(x.acceptedQty, (v) => setRow(x.i, { acceptedQty: v }), `scr-accepted-${x.i + 1}`) : formatNumber(Number(x.acceptedQty))) },
-                { key: "rejected", label: "Rejected Qty", isNumeric: true, render: (x) => (changing ? num(x.rejectedQty, (v) => setRow(x.i, { rejectedQty: v }), `scr-rejected-${x.i + 1}`) : formatNumber(Number(x.rejectedQty))) },
-                { key: "as", label: "Rejected go", render: (x) => (Number(x.rejectedQty) > 0 ? (changing ? (
-                  <Box minW="12rem">
-                    <Select size="sm" value={x.rejectedAs} onChange={(e) => setRow(x.i, { rejectedAs: e.target.value })} data-testid={`scr-as-${x.i + 1}`}>
-                      <option value="rework">Back for rework</option><option value="waste">Waste</option>
-                    </Select>
-                    {x.rejectedAs === "waste" && <Select size="sm" mt={1} placeholder="Waste reason" value={x.wasteReasonId} onChange={(e) => setRow(x.i, { wasteReasonId: e.target.value })}>{reasons.map((w) => <option key={idOf(w)} value={idOf(w)}>{w.label}</option>)}</Select>}
-                    <Input size="sm" mt={1} placeholder="Why rejected" value={x.rejectionReason} onChange={(e) => setRow(x.i, { rejectionReason: e.target.value })} data-testid={`scr-why-${x.i + 1}`} />
-                  </Box>
-                ) : <Text fontSize="sm">{`${x.rejectedAs === "waste" ? "Waste" : "Rework"}: ${x.rejectionReason}`}{x.saved?.reworkNumber && <> · {x.saved.reworkNumber}</>}</Text>) : "") },
-                { key: "amount", label: "Amount", isNumeric: true, render: (x) => formatMoney(Math.round((Number(x.acceptedQty) || 0) * (r.rate || 0) * 100) / 100) },
+                // Short (owner 2026-12-04): sent, not back and not coming: worked out (at the job worker − received), the job
+                // worker's waste. Set to 0 when the rest still comes
+                { key: "short", label: "Short Qty", isNumeric: true, render: (x) => (changing ? num(x.shortQty, (v) => setRow(x.i, { shortQty: v }), `scr-short-${x.i + 1}`)
+                  : <Text as="span" color={Number(x.shortQty) > 0 ? "indicator.orange.fg" : undefined} fontWeight={Number(x.shortQty) > 0 ? "600" : "normal"}>{formatNumber(Number(x.shortQty))}</Text>) },
+                // After Submit: what QC did with them (owner 2026-12-04: QC decides, not the receipt)
+                ...(draft ? [] : [{ key: "qc", label: "Quality check", render: (x) => (x.saved?.qcStatus === "pending" ? <Text as="span" color="indicator.purple.fg" fontWeight="600">Waiting for QC</Text>
+                  : x.saved?.qcStatus === "none" || !x.saved ? "" : <Text as="span" fontSize="sm">{`Passed ${formatNumber(x.saved.acceptedQty)}${x.saved.rejectedQty ? ` · rejected ${formatNumber(x.saved.rejectedQty)} (${x.saved.rejectedAs === "waste" ? "waste" : x.saved.rejectedAs === "hold" ? "Rejection Note" : "rework"})` : ""}`}</Text>) }]),
               ]} />
-              <Text fontSize="xs" color="fg.subtle" mt={2}>{`Amount: the accepted pieces at the order's rate (${formatMoney(r.rate)} a piece). What the job's work and store material came back or were used up there follows the pieces back.`}</Text>
+              <Text fontSize="xs" color="fg.subtle" mt={2}>The receipt only counts. Short Qty is worked out: what was at the job worker less what came back, recorded as waste at the job worker (set it to 0 if the rest still comes). After Submit, the Quality check passes or rejects what came back: only what passes goes on to the next step.</Text>
             </ErpSection>
           </ErpCard>
           <ErpCard mt={4}><DocTimeline docId={id} testId="scr-activity" /></ErpCard>
@@ -143,8 +165,10 @@ export default function SubcontractingReceiptDoc() {
           { label: "Subcontracting Order", items: [{ key: "sco", label: r.scoNumber, to: `/admin/manufacturing/subcontracting-order/${idOf(r.scoId)}` }] },
           { label: "Send to Subcontractor", items: r.items.map((x) => ({ key: idOf(x.challanId), label: x.challanNumber, to: `/admin/manufacturing/job-work/${idOf(x.challanId)}` })) },
           { label: "Operation Card", items: [{ key: "opc", label: r.opcNumber, sub: r.service, to: `/admin/manufacturing/operation-cards/${idOf(r.opcId)}` }] },
+          ...(lost.some((x) => x.claimId) ? [{ label: "Loss Claim", items: lost.filter((x) => x.claimId).map((x) => ({ key: x.claimId, label: x.claimNumber, sub: String(x.claimStatus ?? "").replace(/_/g, " "), to: `/admin/manufacturing/loss-claim/${idOf(x.claimId)}` })) }] : []),
         ]} />
       </Flex>
+      <JobWorkQc challanId={qcOf} onClose={() => setQcOf(null)} onDone={reload} />
       <ReasonDialog isOpen={cancelling} title={`Cancel ${r.number}?`} prompt={draft ? "Nothing moved: the draft is cancelled." : "Its inwards are cancelled: what came back is at the job worker again and the step's entries are reversed (the latest only)."}
         placeholder="Why" confirmLabel="Cancel it" colorScheme="red" closeLabel="Keep it" onConfirm={cancel} onClose={() => setCancelling(false)} />
     </Box>

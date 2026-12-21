@@ -2,6 +2,10 @@ import { keyframes } from "@emotion/react";
 import { Badge, Box, Flex, Text } from "@chakra-ui/react";
 import { formatDate, formatNumber } from "../../../shared/doc/format.js";
 
+// The QC and transfer states shown on a card (the rest, as Not Required or Fully Transferred, stay off it), and their colour
+const NEEDS_QC = { Pending: "purple", "Partially Approved": "purple", "On Hold": "orange", "Rework Required": "orange", Rejected: "red" };
+const NEEDS_TRANSFER = { "Available for Transfer": "teal", "Partially Transferred": "teal", "In Transit": "blue" };
+
 /**
  * A job's operations as a board (owner 2026-12-02: "process wise, in the sequence"): one column per process in the order
  * the job runs them (Cutting → Printing → … → Packing), each with its operation cards: the sheet's (one a pass: front,
@@ -76,6 +80,9 @@ function OpCard({ op, title, sub, onOpen }) {
         </Flex>
         {op.outside && <Text as="span" fontSize="11px" color="purple.700" bg="purple.50" px={2} py="2px" borderRadius="full">Outside</Text>}
         {op.checkRequired && !["qc", "qc_rejected", "done"].includes(op.state) && <Text as="span" fontSize="11px" color="gray.600" bg="gray.100" px={2} py="2px" borderRadius="full">QC after</Text>}
+        {/* The final flow (owner 2026-12-14): QC and transfer said only when someone has to act on them */}
+        {NEEDS_QC[op.statuses?.qc] && <Text as="span" fontSize="11px" color={`${NEEDS_QC[op.statuses.qc]}.700`} bg={`${NEEDS_QC[op.statuses.qc]}.50`} px={2} py="2px" borderRadius="full" data-testid={`board-qc-${op.number}`}>{`QC ${op.statuses.qc}`}</Text>}
+        {NEEDS_TRANSFER[op.statuses?.transfer] && <Text as="span" fontSize="11px" color={`${NEEDS_TRANSFER[op.statuses.transfer]}.700`} bg={`${NEEDS_TRANSFER[op.statuses.transfer]}.50`} px={2} py="2px" borderRadius="full" data-testid={`board-transfer-${op.number}`}>{op.statuses.transfer}</Text>}
         <Text ml="auto" fontSize="10px" color="gray.500" whiteSpace="nowrap" title={op.number}>{shortOpc(op.number)}</Text>
       </Flex>
       <Box mt={2.5}>

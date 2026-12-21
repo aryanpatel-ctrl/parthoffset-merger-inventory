@@ -100,7 +100,7 @@ describe('the Operation master (0214)', () => {
       'operation_card_sub_operations_sub_operation_fk', 'operation_cards_for_operation_fk', 'operation_cards_operation_fk', 'operation_requirements_operation_fk',
       'operation_standards_operation_fk', 'operation_sub_operations_parent_fk', 'operation_sub_operations_sub_operation_fk', 'qc_check_lists_operation_fk', 'routing_steps_operation_fk']);
     // A code list: a machine's operations
-    const press = await inT((ctx) => app.get(MachinesService).create(ctx, { name: 'Heidelberg', machineType: 'Printing', operationKinds: ['printing'] }));
+    const press = await inT((ctx) => app.get(MachinesService).create(ctx, { name: 'Heidelberg', machineType: 'Printing', operationKinds: ['printing'], maxColours: 4 }));
     expect(await said(`update machines set operation_kinds = array['printing', 'braille'] where id = $1`, [press.id])).toBe('machines.operation_kinds: braille is not an operation of this company (Master › Process Master)');
     // The factory's own, once made, is an operation like a built-in one
     await inT((ctx) => app.get(OperationTypesService).create(ctx, { label: 'Braille', stage: 'piece' }));

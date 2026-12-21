@@ -9,6 +9,8 @@ import { useFormSubmit } from "../../../../hooks/useFormSubmit";
 import React, { useState, useMemo, useEffect, useCallback, useRef } from "react";
 import { useMultipleDropdowns } from "../../../../hooks/useDropdownData";
 import { useRemoteSearch } from "../../../../hooks/useRemoteSearch";
+import { rowsOf } from "../../../../api/rows";
+import { apiClient } from "../../../../api/client";
 import useReasons from "../../../../hooks/useReasons";
 import useOptionNames from "../../../../hooks/useOptionNames";
 import UpdateQuantityModal from "./components/UpdateQuantityModal";
@@ -297,6 +299,14 @@ export default function SalesOrderBookingUpdateForm({ id: propId, isReadOnly = f
   const [dimensions, setDimensions] = useState({ length: "", width: "", height: "" });
   // The inks: searched on the server as typed (3,000+ of them), plus the SOB's own (they come with it) and one just added
   const { found: inkAndChemicalsState, search: searchInks, remember: rememberInks } = useRemoteSearch("/ink-and-chemical/dropdown");
+  // As the old team's picker: opening it shows inks at once (a first page of 50); typing still searches them all on the server
+  const pantoneAsked = Boolean(salesOrderBooking.printingFrontSide?.colors?.pantone || salesOrderBooking.printingBackSide?.colors?.pantone);
+  useEffect(() => {
+    if (!pantoneAsked) return undefined;
+    let live = true;
+    apiClient.get("/ink-and-chemical/dropdown?limit=50").then((res) => { if (live) rememberInks(rowsOf(res)); }).catch(() => {});
+    return () => { live = false; };
+  }, [pantoneAsked, rememberInks]);
   const [laminationsState, setLaminationsState] = useState([]);
   const processSelectionBtnRef = useRef(null);
 
@@ -637,7 +647,7 @@ export default function SalesOrderBookingUpdateForm({ id: propId, isReadOnly = f
       || (Number(o.status ?? 1) === 1 && (!(o.categoryIds || []).length || (o.categoryIds || []).map((c) => String(normalizeId(c))).includes(categoryKey)))));
   }, [categoryKey]);
   const bindingChosen = typeof salesOrderBooking.binding === "string" && !["", "no"].includes(salesOrderBooking.binding) ? salesOrderBooking.binding : "";
-  const bindingOptions = offeredOf(bindings, bindingChosen ? [bindingChosen] : []).map((b) => b.name);
+  const bindingOptions = offeredOf(bindings, bindingChosen ? bindingChosen.split(",").map((x) => x.trim()).filter(Boolean) : []).map((b) => b.name);
   const pestingOptions = offeredOf(pestings, salesOrderBooking.pesting ? [salesOrderBooking.pesting] : []).map((p) => p.name);
   const embossOptions = offeredOf(embossTypes, getEmbossTypes(salesOrderBooking.emboss)).map((e) => e.name);
   const chosenFoils = [...toArray(salesOrderBooking.foilsFrontSideDetails), ...toArray(salesOrderBooking.foilsBackSideDetails)].map((f) => String(f).trim()).filter(Boolean);
@@ -1558,7 +1568,6 @@ export default function SalesOrderBookingUpdateForm({ id: propId, isReadOnly = f
                             )}
                           </HStack>
                         )}
-                        {rateMoved && !isReadOnly && <Text fontSize="10px" color="gray.500" mt={0.5}>Saved on the order {loadedRate.current ? `(was ₹${loadedRate.current})` : "(it had no rate)"}</Text>}
                         {errors.rate && (
                           <FormErrorMessage fontSize="xs" whiteSpace="nowrap">{errors.rate}</FormErrorMessage>
                         )}
@@ -2803,7 +2812,7 @@ export default function SalesOrderBookingUpdateForm({ id: propId, isReadOnly = f
                             <FormControl isInvalid={!!errors.frontPantoneInkCodes}>
                               <CustomMultiSelect
                                 placeholder="Front Ink"
-                                noOptionsMessage="No ink found: type 2 or more letters of its name or code"
+                                noOptionsMessage="No ink found: type its name or code"
                                 value={salesOrderBooking.printingFrontSide.pantoneInkCodes || []}
                                 options={inkAndChemicalOptions}
                                 onSearch={searchInks}
@@ -2828,7 +2837,7 @@ export default function SalesOrderBookingUpdateForm({ id: propId, isReadOnly = f
                             <FormControl isInvalid={!!errors.backPantoneInkCodes}>
                               <CustomMultiSelect
                                 placeholder="Back Ink"
-                                noOptionsMessage="No ink found: type 2 or more letters of its name or code"
+                                noOptionsMessage="No ink found: type its name or code"
                                 value={salesOrderBooking.printingBackSide.pantoneInkCodes || []}
                                 options={inkAndChemicalOptions}
                                 onSearch={searchInks}
@@ -2912,7 +2921,7 @@ export default function SalesOrderBookingUpdateForm({ id: propId, isReadOnly = f
                           // Owner 2026-11-21: the Lamination master's active ones for this category (and any the order has)
                           const chosenLam = [...toArray(salesOrderBooking.frontLamination), ...toArray(salesOrderBooking.backLamination)].map((v) => getLaminationName(v, laminationsState));
                           const rows = offeredOf(laminationsState, chosenLam).map((l) => ({ name: l.name, _id: l._id }));
-                          if (!rows.length) return <Text fontSize="sm" color="gray.500" px={2}>No lamination in Master › Process Options for this category.</Text>;
+                          if (!rows.length) return <Text fontSize="sm" color="gray.500" px={2}>-</Text>;
                           return rows.map(row => {
                             const frontValues = toArray(salesOrderBooking.frontLamination);
                             const backValues = toArray(salesOrderBooking.backLamination);
@@ -3035,7 +3044,6 @@ export default function SalesOrderBookingUpdateForm({ id: propId, isReadOnly = f
                             </Box>
                           </Grid>
                         ))}
-                        <Text fontSize="xs" color="gray.500" px={2} pt={1}>Another foil? Add it in Master › Process Options › Foil type, then tick it here.</Text>
                       </Box>
 
                       {/* ===== Spot UV ===== */}
@@ -3188,8 +3196,9 @@ export default function SalesOrderBookingUpdateForm({ id: propId, isReadOnly = f
                                   <Text fontWeight="bold" fontSize="md" color="#275B9B" mb={2}>Binding</Text>
                                   <VStack align="stretch" spacing={1}>
                                     {bindingOptions.map((opt) => {
-                                      // One binding an order (the server keeps one): ticking one replaces the other
-                                      const isChecked = bindingChosen === opt;
+                                      // As the old team's: a calendar's bindings are several (kept as "Spiral Binding, Wire-O Binding")
+                                      const chosenList = bindingChosen ? bindingChosen.split(",").map((x) => x.trim()).filter(Boolean) : [];
+                                      const isChecked = chosenList.includes(opt);
 
                                       return (
                                         <HStack key={`binding-${opt}`} spacing={2} align="center" width="fit-content">
@@ -3197,10 +3206,10 @@ export default function SalesOrderBookingUpdateForm({ id: propId, isReadOnly = f
                                             onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); e.currentTarget.querySelector("input")?.click(); } }}
                                             size="lg"
                                             isChecked={isChecked}
-                                            onChange={(e) => setSalesOrderBooking({
-                                              ...salesOrderBooking,
-                                              binding: e.target.checked ? opt : "",
-                                            })}
+                                            onChange={(e) => {
+                                              const next = e.target.checked ? [...chosenList.filter((x) => x !== opt), opt] : chosenList.filter((x) => x !== opt);
+                                              setSalesOrderBooking({ ...salesOrderBooking, binding: next.join(", ") });
+                                            }}
                                             isDisabled={isReadOnly}
                                           />
                                           <Text data-process-label fontSize="sm" fontWeight="medium" color="gray.700" cursor="default" userSelect="none">

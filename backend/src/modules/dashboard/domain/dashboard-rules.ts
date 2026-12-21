@@ -13,13 +13,15 @@ export { DEFAULT_TIME_ZONE };
 export const CHART_DAYS = 30;
 
 /**
- * The order flow's stages: pending (the current app's "not complete") and total (not cancelled). An ArtWork is
- * pending until approved, a Job Card until it is complete
+ * The order flow's stages: pending (the current app's "not complete") and total (not cancelled). As TEAM's summary
+ * counts (2026-12-21 compare): an SOB is pending until complete (waiting for approval too), an ArtWork while pending or
+ * with the client (approval_pending; one sent back for correction or rejected is not counted), a Job Card until it is
+ * complete
  */
 export const PIPELINE = [
   { key: 'orderReceived', docType: 'OR', right: 'orderreceivedreport_read', pending: ['pending'] },
-  { key: 'salesOrderBooking', docType: 'SOB', right: 'salesOrderBooking_read', pending: ['pending'] },
-  { key: 'artwork', docType: 'AW', right: 'artWork_read', pending: ['pending', 'approval_pending', 'correction_required', 'rejected'] },
+  { key: 'salesOrderBooking', docType: 'SOB', right: 'salesOrderBooking_read', pending: ['pending', 'pending_approval'] },
+  { key: 'artwork', docType: 'AW', right: 'artWork_read', pending: ['pending', 'approval_pending'] },
   { key: 'jobsheet', docType: 'JS', right: 'jobSheetPreparation_read', pending: ['pending'] },
   { key: 'jobcard', docType: 'JC', right: 'jobcardgenerate_read', pending: JOB_CARD_RUNNING },
 ] as const;
@@ -43,6 +45,9 @@ export const STATUS_FIGURES = [
   { key: 'purchaseReturnsOpen', docType: 'PRET', rights: ['purchaseReturn_read'], statuses: ['draft', 'sent', 'replacement_pending', 'debit_note_raised'] },
   { key: 'dispatchDrafts', docType: 'DSP', rights: ['dispatch_read'], statuses: ['draft'] },
 ] as const;
+
+/** The process approval chart's Pending (TEAM's: a step not sent yet; a draft, or one sent back, is not counted) */
+export const PROCESS_PENDING = ['pending'] as const;
 
 /** The current app's process approval chart, in its order, each kind under its own read right */
 export const PROCESS_KINDS = [
@@ -140,6 +145,7 @@ export const HOME_CARDS: readonly HomeCardDef[] = [
   { key: 'readyToDispatch', group: 'Dispatch', title: 'Orders ready to dispatch', hint: 'Produced and not fully dispatched', tone: 'orange', path: '/admin/dispatch', rights: ['dispatch_read'] },
   { key: 'dispatchDrafts', group: 'Dispatch', title: 'Dispatches to send', hint: 'Saved as drafts', tone: 'orange', path: '/admin/dispatch', docType: 'DSP', statuses: ['draft'], rights: ['dispatch_read'] },
   // Owner 2026-12-03: a card's timer running longer than its plant's longest shift was most likely left running
+  { key: 'stepsToClose', group: 'Production', title: 'Steps to close', hint: 'All their material is taken: open each and press Complete', tone: 'orange', path: '/admin/manufacturing/shop-floor', rights: ['jobcardgenerate_read'] },
   { key: 'timersLeftRunning', group: 'Production', title: 'Timers left running', hint: 'Running longer than a shift: pause or complete them with their real time', tone: 'red', path: '/admin/manufacturing/machines', rights: ['jobcardgenerate_read'] },
 ];
 

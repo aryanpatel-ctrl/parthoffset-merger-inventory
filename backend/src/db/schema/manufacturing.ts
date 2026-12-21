@@ -3,7 +3,7 @@ import { boolean, check, date, foreignKey, index, integer, jsonb, numeric, pgTab
 import { tenants, users } from './core';
 import { documents } from './documents';
 import { items, suppliers } from './masters';
-import { plants, storageLocations } from './org';
+import { companies, plants, storageLocations } from './org';
 import { jobCards } from './production';
 import { floorPeople, machineTypes, machines, operationFk, operationTypes, reasons, shifts } from './production-masters';
 import { ordersReceived, salesOrderBookings } from './sales';
@@ -98,6 +98,9 @@ export const operationCards = pgTable('operation_cards', {
   correctsId: uuid('corrects_id'),
   // ERPNext Job Card › For Operation (0240): a corrective card's, the corrected step's process or one of its sub operations
   forOperation: text('for_operation'),
+  // A corrective card that reworks what its step wasted (owner 2026-12-12): its good goes on to the next step, never
+  // more than the step wasted
+  reworksWaste: boolean('reworks_waste').notNull().default(false),
   reworkOf: jsonb('rework_of').$type<ReworkOf>(),
   note: text('note'),
   // F12 (ERPNext: capacity planning): booked on its machine from-to (none: not booked), by whom and when
@@ -237,8 +240,12 @@ export const operationCardRows = pgTable('operation_card_rows', {
   reversedBy: uuid('reversed_by'),
   reversedAt: timestamp('reversed_at', { withTimezone: true }),
   reverseReason: text('reverse_reason'),
+  /** The entry this one corrects (owner 2026-12-13, 0291): reversed with the same reason when this one was saved */
+  correctsRowId: uuid('corrects_row_id'),
 }, (t) => [
   unique('operation_card_rows_tenant_id').on(t.tenantId, t.id),
+  foreignKey({ name: 'operation_card_rows_corrects_fk', columns: [t.tenantId, t.correctsRowId], foreignColumns: [t.tenantId, t.id] }),
+  index('operation_card_rows_corrects_row_id_fk_idx').on(t.tenantId, t.correctsRowId),
   uniqueIndex('operation_card_rows_no').on(t.cardId, t.rowNo),
   index('operation_card_rows_card').on(t.tenantId, t.cardId),
   index('operation_card_rows_operator').on(t.tenantId, t.operatorId, t.entryDate),
@@ -331,6 +338,9 @@ export const productionReceipts = pgTable('production_receipts', {
   scrapCredit: numeric('scrap_credit', { precision: 18, scale: 4 }).notNull().default('0'),
   // A final receipt's pieces short of what the job makes: its process loss (ERPNext: the Work Order's process loss)
   processLoss: numeric('process_loss', { precision: 14, scale: 3 }).notNull().default('0'),
+  // Its last step's pieces beyond the order and its overs (0288): into finished goods with the order's stock
+  extraPieces: numeric('extra_pieces', { precision: 14, scale: 3 }).notNull().default('0'),
+  extraDocId: uuid('extra_doc_id'),
   floorValue: numeric('floor_value', { precision: 18, scale: 4 }).notNull().default('0'),
   operatingCost: numeric('operating_cost', { precision: 18, scale: 4 }).notNull().default('0'),
   consumptionDocId: uuid('consumption_doc_id'),
@@ -400,10 +410,17 @@ export const fgQualityChecks = pgTable('fg_quality_checks', {
   checks: jsonb('checks').$type<FgCheckItem[]>().notNull(),
   note: text('note'),
   materialDocId: uuid('material_doc_id'),
+  /** Decide hold (owner 2026-12-20, 0303): its posting, who decided and why */
+  holdDocId: uuid('hold_doc_id'),
+  holdDecidedBy: uuid('hold_decided_by'),
+  holdNote: text('hold_note'),
   createdBy: uuid('created_by'),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
 }, (t) => [
   unique('fg_quality_checks_tenant_id').on(t.tenantId, t.id),
+  check('fg_quality_checks_hold_note', sql`${t.holdNote} is null or length(${t.holdNote}) <= 500`),
+  foreignKey({ name: 'fg_quality_checks_hold_decided_by_fk', columns: [t.tenantId, t.holdDecidedBy], foreignColumns: [users.tenantId, users.id] }),
+  index('fg_quality_checks_hold_decided_by_fk_idx').on(t.tenantId, t.holdDecidedBy),
   index('fg_quality_checks_receipt').on(t.tenantId, t.receiptId),
   index('fg_quality_checks_card').on(t.tenantId, t.cardId),
   foreignKey({ name: 'fg_quality_checks_doc_fk', columns: [t.tenantId, t.id], foreignColumns: [documents.tenantId, documents.id] }),
@@ -425,12 +442,20 @@ export const fgQualityCheckLines = pgTable('fg_quality_check_lines', {
   accepted: numeric('accepted', { precision: 14, scale: 3 }).notNull(),
   rejected: numeric('rejected', { precision: 14, scale: 3 }).notNull(),
   rejectReasonId: uuid('reject_reason_id'),
+  /** Four buckets (owner 2026-12-20, 0303): to rework (blocked, Start rework), and put on hold (quality stock until Decide hold) */
+  rework: numeric('rework', { precision: 14, scale: 3 }).notNull().default('0'),
+  held: numeric('held', { precision: 14, scale: 3 }).notNull().default('0'),
+  holdReason: text('hold_reason'),
+  holdDecidedAt: timestamp('hold_decided_at', { withTimezone: true }),
   // Its product's own check list and readings (Q1): a gang receipt's products each on their category's list
   checkListId: uuid('check_list_id'),
   checks: jsonb('checks').$type<QcReading[]>(),
 }, (t) => [
   index('fg_quality_check_lines_check').on(t.tenantId, t.checkId),
-  check('fg_quality_check_lines_split', sql`${t.accepted} >= 0 and ${t.rejected} >= 0 and ${t.accepted} + ${t.rejected} = ${t.quantity}`),
+  check('fg_quality_check_lines_split', sql`${t.accepted} >= 0 and ${t.rejected} >= 0 and ${t.rework} >= 0 and ${t.held} >= 0
+  and ${t.accepted} + ${t.rejected} + ${t.rework} + case when ${t.holdDecidedAt} is null then ${t.held} else 0 end = ${t.quantity}`),
+  check('fg_quality_check_lines_hold', sql`(${t.held} = 0 and ${t.holdReason} is null and ${t.holdDecidedAt} is null)
+  or (${t.held} > 0 and ${t.holdReason} is not null and length(${t.holdReason}) between 1 and 300)`),
   foreignKey({ name: 'fg_quality_check_lines_check_fk', columns: [t.tenantId, t.checkId], foreignColumns: [fgQualityChecks.tenantId, fgQualityChecks.id] }),
   foreignKey({ name: 'fg_quality_check_lines_reason_fk', columns: [t.tenantId, t.rejectReasonId], foreignColumns: [reasons.tenantId, reasons.id] }),
   foreignKey({ name: 'fg_quality_check_lines_order_fk', columns: [t.tenantId, t.orderId], foreignColumns: [ordersReceived.tenantId, ordersReceived.id] }),
@@ -581,8 +606,15 @@ export const operationCardTimers = pgTable('operation_card_timers', {
   endedAt: timestamp('ended_at', { withTimezone: true }),
   rowId: uuid('row_id'),
   startedBy: uuid('started_by'),
+  // Who ended it and how (0281, owner 2026-12-04): its Entries line says them
+  endedBy: uuid('ended_by'),
+  endedHow: text('ended_how'),
+  /** The input it was started for (owner 2026-12-20, 0302: Start checks it against what may be taken), in the step's unit in */
+  runSize: numeric('run_size', { precision: 14, scale: 3 }),
 }, (t) => [
   unique('operation_card_timers_tenant_id').on(t.tenantId, t.id),
+  check('operation_card_timers_run_size', sql`${t.runSize} is null or ${t.runSize} > 0`),
+  check('operation_card_timers_ended_how', sql`${t.endedHow} is null or ${t.endedHow} in ('pause', 'complete', 'handover', 'urgent', 'downtime')`),
   index('operation_card_timers_opc').on(t.tenantId, t.opcId),
   uniqueIndex('operation_card_timers_running_machine').on(t.tenantId, t.machineId).where(sql`${t.endedAt} is null`),
   uniqueIndex('operation_card_timers_running_card').on(t.tenantId, t.opcId).where(sql`${t.endedAt} is null`),
@@ -694,8 +726,11 @@ export const jobWorkInwards = pgTable('job_work_inwards', {
   qcStatus: text('qc_status').notNull().default('accepted').$type<'pending' | 'accepted' | 'rejected' | 'partly'>(),
   accepted: numeric('accepted', { precision: 18, scale: 3 }),
   rejected: numeric('rejected', { precision: 18, scale: 3 }),
-  rejectedAs: text('rejected_as').$type<'rework' | 'waste'>(),
+  // hold (owner 2026-12-04): rejected, waiting for a Rejection Note's decision (rework, scrap or waste)
+  rejectedAs: text('rejected_as').$type<'rework' | 'waste' | 'hold'>(),
   qcReason: text('qc_reason'),
+  // Return QC (owner 2026-12-14): its process's QC template, each parameter marked Pass or Defect
+  qcMarks: jsonb('qc_marks').$type<QcReading[]>(),
   qcBy: uuid('qc_by'),
   qcAt: timestamp('qc_at', { withTimezone: true }),
   reworkId: uuid('rework_id'),
@@ -706,7 +741,8 @@ export const jobWorkInwards = pgTable('job_work_inwards', {
 }, (t) => [
   unique('job_work_inwards_tenant_id').on(t.tenantId, t.id),
   uniqueIndex('job_work_inwards_no').on(t.tenantId, t.challanId, t.inwardNo),
-  check('job_work_inwards_qc', sql`${t.qcStatus} in ('pending', 'accepted', 'rejected', 'partly') and (${t.rejectedAs} is null or ${t.rejectedAs} in ('rework', 'waste'))`),
+  check('job_work_inwards_qc', sql`${t.qcStatus} in ('pending', 'accepted', 'rejected', 'partly') and (${t.rejectedAs} is null or ${t.rejectedAs} in ('rework', 'waste', 'hold'))`),
+  check('job_work_inwards_qc_marks', sql`${t.qcMarks} is null or jsonb_typeof(${t.qcMarks}) = 'array'`),
   foreignKey({ name: 'job_work_inwards_challan_fk', columns: [t.tenantId, t.challanId], foreignColumns: [jobWorkChallans.tenantId, jobWorkChallans.id] }),
   foreignKey({ name: 'job_work_inwards_row_fk', columns: [t.tenantId, t.rowId], foreignColumns: [operationCardRows.tenantId, operationCardRows.id] }),
 ]);
@@ -786,6 +822,8 @@ export const subcontractingOrders = pgTable('subcontracting_orders', {
   // The service's rate a piece (Amount = Qty × Rate); the bill is the accounts software's
   rate: numeric('rate', { precision: 14, scale: 4 }).notNull().default('0'),
   note: text('note'),
+  // What goes with the work (0282): tools, store material, reference samples
+  goesWith: jsonb('goes_with').$type<{ kind: 'tool' | 'inventory' | 'reference'; toolId?: string | null; itemId?: string | null; name: string; quantity?: number | null; uom?: string | null; note?: string | null }[]>().notNull().default([]),
   submittedAt: timestamp('submitted_at', { withTimezone: true }),
   closedAt: timestamp('closed_at', { withTimezone: true }),
   cancelledAt: timestamp('cancelled_at', { withTimezone: true }),
@@ -863,6 +901,9 @@ export const subcontractingReceiptItems = pgTable('subcontracting_receipt_items'
   lines: jsonb('lines').$type<JobWorkInwardLine[]>(),
   // The challan's inward its Submit recorded
   inwardNo: integer('inward_no'),
+  // What did not come back and will not (0284): the job worker's waste, its own inward
+  shortQty: numeric('short_qty', { precision: 18, scale: 3 }).notNull().default('0'),
+  shortInwardNo: integer('short_inward_no'),
 }, (t) => [
   unique('subcontracting_receipt_items_tenant_id').on(t.tenantId, t.id),
   index('subcontracting_receipt_items_receipt_id_fk_idx').on(t.tenantId, t.receiptId),
@@ -1043,6 +1084,80 @@ export const qcCheckListParameters = pgTable('qc_check_list_parameters', {
 ]);
 
 /**
+ * An IPQC Request (doc type IPQC, IPQC-{YYYY}-{####}; owner 2026-12-14, the final flow): a step's Complete (an entry
+ * with good output, of a process whose QC is required) asks QC to inspect that batch. Pending → Inspected (a check
+ * decided all of it; Pending again when that check is cancelled); Cancelled when its entry is reversed. opc_id: the step
+ * it counts for; source_opc_id and row_id: the card and entry that raised it (a corrective card's for reworked pieces).
+ * Its quantity is in the step's unit in
+ */
+/**
+ * First-piece QC (owner 2026-12-20, plan.txt Step 16; 0301): a step of a process ticked on the Process Master makes no
+ * good output until QC passed a first piece of it. One row per ask: requested → passed | failed (a fail asks again)
+ */
+export const firstPieceChecks = pgTable('first_piece_checks', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  tenantId: uuid('tenant_id').notNull().references(() => tenants.id),
+  companyId: uuid('company_id').notNull(),
+  plantId: uuid('plant_id').notNull(),
+  opcId: uuid('opc_id').notNull(),
+  cardId: uuid('card_id').notNull(),
+  status: text('status').notNull().default('requested').$type<'requested' | 'passed' | 'failed'>(),
+  /** The process's QC template marked Pass or Defect (none: no template, QC passed or failed it as a whole) */
+  checks: jsonb('checks').$type<QcReading[]>(),
+  note: text('note'),
+  requestedBy: uuid('requested_by'),
+  requestedAt: timestamp('requested_at', { withTimezone: true }),
+  decidedBy: uuid('decided_by'),
+  decidedAt: timestamp('decided_at', { withTimezone: true }),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+}, (t) => [
+  unique('first_piece_checks_tenant_id').on(t.tenantId, t.id),
+  check('first_piece_checks_status', sql`${t.status} in ('requested', 'passed', 'failed')`),
+  check('first_piece_checks_decided', sql`(${t.status} = 'requested') = (${t.decidedAt} is null)`),
+  check('first_piece_checks_checks', sql`${t.checks} is null or jsonb_typeof(${t.checks}) = 'array'`),
+  check('first_piece_checks_note', sql`${t.note} is null or length(${t.note}) <= 500`),
+  foreignKey({ name: 'first_piece_checks_company_fk', columns: [t.tenantId, t.companyId], foreignColumns: [companies.tenantId, companies.id] }),
+  foreignKey({ name: 'first_piece_checks_plant_fk', columns: [t.tenantId, t.plantId], foreignColumns: [plants.tenantId, plants.id] }),
+  foreignKey({ name: 'first_piece_checks_opc_fk', columns: [t.tenantId, t.opcId], foreignColumns: [operationCards.tenantId, operationCards.id] }),
+  foreignKey({ name: 'first_piece_checks_card_fk', columns: [t.tenantId, t.cardId], foreignColumns: [jobCards.tenantId, jobCards.id] }),
+  index('first_piece_checks_company_id_fk_idx').on(t.tenantId, t.companyId),
+  index('first_piece_checks_plant_id_fk_idx').on(t.tenantId, t.plantId),
+  index('first_piece_checks_opc_id_fk_idx').on(t.tenantId, t.opcId),
+  index('first_piece_checks_card_id_fk_idx').on(t.tenantId, t.cardId),
+]);
+
+export const processQcRequests = pgTable('process_qc_requests', {
+  id: uuid('id').primaryKey(),
+  tenantId: uuid('tenant_id').notNull().references(() => tenants.id),
+  companyId: uuid('company_id').notNull(),
+  plantId: uuid('plant_id').notNull(),
+  opcId: uuid('opc_id').notNull(),
+  cardId: uuid('card_id').notNull(),
+  sourceOpcId: uuid('source_opc_id').notNull(),
+  rowId: uuid('row_id').notNull(),
+  quantity: numeric('quantity', { precision: 14, scale: 3 }).notNull(),
+  unit: text('unit').notNull(),
+  createdBy: uuid('created_by'),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+}, (t) => [
+  unique('process_qc_requests_tenant_id').on(t.tenantId, t.id),
+  unique('process_qc_requests_row').on(t.tenantId, t.rowId),
+  check('process_qc_requests_qty', sql`${t.quantity} > 0`),
+  index('process_qc_requests_company_id_fk_idx').on(t.tenantId, t.companyId),
+  index('process_qc_requests_plant_id_fk_idx').on(t.tenantId, t.plantId),
+  index('process_qc_requests_opc_id_fk_idx').on(t.tenantId, t.opcId),
+  index('process_qc_requests_card_id_fk_idx').on(t.tenantId, t.cardId),
+  index('process_qc_requests_source_opc_id_fk_idx').on(t.tenantId, t.sourceOpcId),
+  foreignKey({ name: 'process_qc_requests_doc_fk', columns: [t.tenantId, t.id], foreignColumns: [documents.tenantId, documents.id] }),
+  foreignKey({ name: 'process_qc_requests_opc_fk', columns: [t.tenantId, t.opcId], foreignColumns: [operationCards.tenantId, operationCards.id] }),
+  foreignKey({ name: 'process_qc_requests_card_fk', columns: [t.tenantId, t.cardId], foreignColumns: [jobCards.tenantId, jobCards.id] }),
+  foreignKey({ name: 'process_qc_requests_source_opc_fk', columns: [t.tenantId, t.sourceOpcId], foreignColumns: [operationCards.tenantId, operationCards.id] }),
+  foreignKey({ name: 'process_qc_requests_row_fk', columns: [t.tenantId, t.rowId], foreignColumns: [operationCardRows.tenantId, operationCardRows.id] }),
+]);
+
+/**
  * An in-process quality check of an Operation Card (doc type PQC; J5; ERPNext: Quality Inspection of type In Process
  * against a Job Card): its readings on its operation's check list, accepted or rejected; no stock moves
  */
@@ -1059,16 +1174,247 @@ export const processQualityChecks = pgTable('process_quality_checks', {
   sampleSize: integer('sample_size').notNull().default(1),
   checks: jsonb('checks').notNull().$type<QcReading[]>(),
   result: text('result').notNull().$type<'accepted' | 'rejected'>(),
+  /** QC by quantity (owner 2026-12-13, 0289): how many of what the step made it accepted and rejected; null: a check of the whole card */
+  accepted: numeric('accepted', { precision: 14, scale: 3 }),
+  rejected: numeric('rejected', { precision: 14, scale: 3 }),
+  /** Quality Hold (owner 2026-12-14, 0295): what it put on hold and why; hold_of: the check whose hold this one decides */
+  onHold: numeric('on_hold', { precision: 14, scale: 3 }),
+  holdReason: text('hold_reason'),
+  holdOf: uuid('hold_of'),
+  /** The final flow (owner 2026-12-14, 0297): its fourth bucket, rework; and the IPQC Request it decides (null: one made before) */
+  rework: numeric('rework', { precision: 14, scale: 3 }),
+  requestId: uuid('request_id'),
   note: text('note'),
   createdBy: uuid('created_by'),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
 }, (t) => [
   unique('process_quality_checks_tenant_id').on(t.tenantId, t.id),
+  index('process_quality_checks_hold_of_fk_idx').on(t.tenantId, t.holdOf),
+  index('process_quality_checks_request_id_fk_idx').on(t.tenantId, t.requestId),
+  check('process_quality_checks_rework', sql`${t.rework} is null or (${t.rework} >= 0 and ${t.accepted} is not null)`),
+  foreignKey({ name: 'process_quality_checks_request_fk', columns: [t.tenantId, t.requestId], foreignColumns: [processQcRequests.tenantId, processQcRequests.id] }),
+  check('process_quality_checks_hold', sql`(${t.onHold} is null or (${t.onHold} > 0 and ${t.accepted} is not null and ${t.holdReason} is not null and ${t.holdOf} is null)) and (${t.holdOf} is null or ${t.accepted} is not null)`),
+  foreignKey({ name: 'process_quality_checks_hold_of_fk', columns: [t.tenantId, t.holdOf], foreignColumns: [t.tenantId, t.id] }),
   index('process_quality_checks_opc').on(t.tenantId, t.opcId),
   check('process_quality_checks_result', sql`${t.result} in ('accepted', 'rejected')`),
+  check('process_quality_checks_quantities', sql`(${t.accepted} is null) = (${t.rejected} is null) and (${t.accepted} is null or (${t.accepted} >= 0 and ${t.rejected} >= 0))`),
   foreignKey({ name: 'process_quality_checks_doc_fk', columns: [t.tenantId, t.id], foreignColumns: [documents.tenantId, documents.id] }),
   foreignKey({ name: 'process_quality_checks_opc_fk', columns: [t.tenantId, t.opcId], foreignColumns: [operationCards.tenantId, operationCards.id] }),
   foreignKey({ name: 'process_quality_checks_card_fk', columns: [t.tenantId, t.cardId], foreignColumns: [jobCards.tenantId, jobCards.id] }),
   foreignKey({ name: 'process_quality_checks_check_list_fk', columns: [t.tenantId, t.checkListId], foreignColumns: [qcCheckLists.tenantId, qcCheckLists.id] }),
   foreignKey({ name: 'process_quality_checks_inspector_fk', columns: [t.tenantId, t.inspectorId], foreignColumns: [users.tenantId, users.id] }),
+]);
+
+/**
+ * A WIP Transfer (doc type WTR, WTR-{YYYY}-{####}; owner 2026-12-14, the final flow): accepted output of a step sent to
+ * the next step: In Transit → Received by the next step (only received output may be worked there); Cancelled while in
+ * transit. Its quantity is in the giving step's unit out; check_id: the QC reference (its latest accepted check)
+ */
+export const wipTransfers = pgTable('wip_transfers', {
+  id: uuid('id').primaryKey(),
+  tenantId: uuid('tenant_id').notNull().references(() => tenants.id),
+  companyId: uuid('company_id').notNull(),
+  plantId: uuid('plant_id').notNull(),
+  cardId: uuid('card_id').notNull(),
+  fromOpcId: uuid('from_opc_id').notNull(),
+  toOpcId: uuid('to_opc_id').notNull(),
+  quantity: numeric('quantity', { precision: 14, scale: 3 }).notNull(),
+  unit: text('unit').notNull(),
+  checkId: uuid('check_id'),
+  note: text('note'),
+  receivedBy: uuid('received_by'),
+  receivedAt: timestamp('received_at', { withTimezone: true }),
+  createdBy: uuid('created_by'),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+}, (t) => [
+  unique('wip_transfers_tenant_id').on(t.tenantId, t.id),
+  check('wip_transfers_qty', sql`${t.quantity} > 0`),
+  check('wip_transfers_steps', sql`${t.fromOpcId} <> ${t.toOpcId}`),
+  check('wip_transfers_note', sql`${t.note} is null or length(${t.note}) <= 1000`),
+  index('wip_transfers_company_id_fk_idx').on(t.tenantId, t.companyId),
+  index('wip_transfers_plant_id_fk_idx').on(t.tenantId, t.plantId),
+  index('wip_transfers_card_id_fk_idx').on(t.tenantId, t.cardId),
+  index('wip_transfers_from_opc_id_fk_idx').on(t.tenantId, t.fromOpcId),
+  index('wip_transfers_to_opc_id_fk_idx').on(t.tenantId, t.toOpcId),
+  index('wip_transfers_check_id_fk_idx').on(t.tenantId, t.checkId),
+  index('wip_transfers_received_by_fk_idx').on(t.tenantId, t.receivedBy),
+  foreignKey({ name: 'wip_transfers_doc_fk', columns: [t.tenantId, t.id], foreignColumns: [documents.tenantId, documents.id] }),
+  foreignKey({ name: 'wip_transfers_card_fk', columns: [t.tenantId, t.cardId], foreignColumns: [jobCards.tenantId, jobCards.id] }),
+  foreignKey({ name: 'wip_transfers_from_opc_fk', columns: [t.tenantId, t.fromOpcId], foreignColumns: [operationCards.tenantId, operationCards.id] }),
+  foreignKey({ name: 'wip_transfers_to_opc_fk', columns: [t.tenantId, t.toOpcId], foreignColumns: [operationCards.tenantId, operationCards.id] }),
+  foreignKey({ name: 'wip_transfers_check_fk', columns: [t.tenantId, t.checkId], foreignColumns: [processQualityChecks.tenantId, processQualityChecks.id] }),
+  foreignKey({ name: 'wip_transfers_received_by_fk', columns: [t.tenantId, t.receivedBy], foreignColumns: [users.tenantId, users.id] }),
+]);
+
+/**
+ * A Rejection Note (owner 2026-12-04: "QC judges, a note decides"): the pieces QC rejected on a job work inward, held
+ * until it decides them: Rework (a draft rework challan to the same job worker), Scrap (the step's waste, to the scrap
+ * yard by weight), Waste (the step's waste, thrown away). Draft → Submitted; Cancelled
+ */
+export const rejectionNotes = pgTable('rejection_notes', {
+  id: uuid('id').primaryKey(),
+  tenantId: uuid('tenant_id').notNull().references(() => tenants.id),
+  companyId: uuid('company_id').notNull(),
+  plantId: uuid('plant_id').notNull(),
+  /** A job work inward's rejected (challan and inward), or an in-house step's in-process check's (owner 2026-12-13, 0289) */
+  challanId: uuid('challan_id'),
+  inwardNo: integer('inward_no'),
+  checkId: uuid('check_id'),
+  /** An in-process check's rework: the corrective card it made */
+  correctiveId: uuid('corrective_id'),
+  /** Which part of its in-process check it decides (owner 2026-12-15, 0300): 'rework' (Start rework) or 'rejected'; null: all of it */
+  part: text('part').$type<'rejected' | 'rework'>(),
+  opcId: uuid('opc_id').notNull(),
+  cardId: uuid('card_id').notNull(),
+  scoId: uuid('sco_id'),
+  supplierId: uuid('supplier_id'),
+  rejected: numeric('rejected', { precision: 18, scale: 3 }).notNull(),
+  qcReason: text('qc_reason'),
+  rework: numeric('rework', { precision: 18, scale: 3 }).notNull().default('0'),
+  scrap: numeric('scrap', { precision: 18, scale: 3 }).notNull().default('0'),
+  waste: numeric('waste', { precision: 18, scale: 3 }).notNull().default('0'),
+  reasonId: uuid('reason_id'),
+  note: text('note'),
+  reworkChallanId: uuid('rework_challan_id'),
+  rowId: uuid('row_id'),
+  submittedAt: timestamp('submitted_at', { withTimezone: true }),
+  cancelledAt: timestamp('cancelled_at', { withTimezone: true }),
+  cancelReason: text('cancel_reason'),
+  createdBy: uuid('created_by'),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+}, (t) => [
+  unique('rejection_notes_tenant_id').on(t.tenantId, t.id),
+  foreignKey({ name: 'rejection_notes_doc_fk', columns: [t.tenantId, t.id], foreignColumns: [documents.tenantId, documents.id] }),
+  foreignKey({ name: 'rejection_notes_challan_fk', columns: [t.tenantId, t.challanId], foreignColumns: [jobWorkChallans.tenantId, jobWorkChallans.id] }),
+  foreignKey({ name: 'rejection_notes_rework_challan_fk', columns: [t.tenantId, t.reworkChallanId], foreignColumns: [jobWorkChallans.tenantId, jobWorkChallans.id] }),
+  foreignKey({ name: 'rejection_notes_opc_fk', columns: [t.tenantId, t.opcId], foreignColumns: [operationCards.tenantId, operationCards.id] }),
+  foreignKey({ name: 'rejection_notes_card_fk', columns: [t.tenantId, t.cardId], foreignColumns: [jobCards.tenantId, jobCards.id] }),
+  foreignKey({ name: 'rejection_notes_sco_fk', columns: [t.tenantId, t.scoId], foreignColumns: [subcontractingOrders.tenantId, subcontractingOrders.id] }),
+  foreignKey({ name: 'rejection_notes_supplier_fk', columns: [t.tenantId, t.supplierId], foreignColumns: [suppliers.tenantId, suppliers.id] }),
+  foreignKey({ name: 'rejection_notes_reason_fk', columns: [t.tenantId, t.reasonId], foreignColumns: [reasons.tenantId, reasons.id] }),
+  foreignKey({ name: 'rejection_notes_check_fk', columns: [t.tenantId, t.checkId], foreignColumns: [processQualityChecks.tenantId, processQualityChecks.id] }),
+  foreignKey({ name: 'rejection_notes_corrective_fk', columns: [t.tenantId, t.correctiveId], foreignColumns: [operationCards.tenantId, operationCards.id] }),
+  check('rejection_notes_part', sql`${t.part} is null or (${t.part} in ('rejected', 'rework') and ${t.checkId} is not null)`),
+  index('rejection_notes_check_id_fk_idx').on(t.tenantId, t.checkId),
+  index('rejection_notes_corrective_id_fk_idx').on(t.tenantId, t.correctiveId),
+  index('rejection_notes_company_id_fk_idx').on(t.tenantId, t.companyId),
+  index('rejection_notes_plant_id_fk_idx').on(t.tenantId, t.plantId),
+  index('rejection_notes_challan_id_fk_idx').on(t.tenantId, t.challanId),
+  index('rejection_notes_opc_id_fk_idx').on(t.tenantId, t.opcId),
+  index('rejection_notes_card_id_fk_idx').on(t.tenantId, t.cardId),
+  index('rejection_notes_sco_id_fk_idx').on(t.tenantId, t.scoId),
+  index('rejection_notes_supplier_id_fk_idx').on(t.tenantId, t.supplierId),
+  index('rejection_notes_reason_id_fk_idx').on(t.tenantId, t.reasonId),
+  index('rejection_notes_rework_challan_id_fk_idx').on(t.tenantId, t.reworkChallanId),
+  check('rejection_notes_qty', sql`${t.rejected} > 0 and ${t.rework} >= 0 and ${t.scrap} >= 0 and ${t.waste} >= 0`),
+  check('rejection_notes_note', sql`${t.note} is null or length(${t.note}) <= 1000`),
+  check('rejection_notes_of', sql`(${t.checkId} is null and ${t.challanId} is not null and ${t.inwardNo} is not null and ${t.supplierId} is not null) or (${t.checkId} is not null and ${t.challanId} is null and ${t.inwardNo} is null)`),
+]);
+
+/**
+ * A job worker Loss Claim (owner 2026-12-13, the workflow PDF's "keep the service charge and any loss claim on separate
+ * records"): what a job worker lost of our work (a Subcontracting Receipt's Short), claimed on its own document.
+ * Draft → Submitted (sent to the job worker) → Settled (recovered, replaced or waived); Cancelled. Its money is settled
+ * in the accounts software
+ */
+export const lossClaims = pgTable('loss_claims', {
+  id: uuid('id').primaryKey(),
+  tenantId: uuid('tenant_id').notNull().references(() => tenants.id),
+  companyId: uuid('company_id').notNull(),
+  plantId: uuid('plant_id').notNull(),
+  receiptId: uuid('receipt_id').notNull(),
+  challanId: uuid('challan_id').notNull(),
+  scoId: uuid('sco_id'),
+  supplierId: uuid('supplier_id').notNull(),
+  opcId: uuid('opc_id').notNull(),
+  cardId: uuid('card_id').notNull(),
+  quantity: numeric('quantity', { precision: 18, scale: 3 }).notNull(),
+  note: text('note'),
+  outcome: text('outcome').$type<'recovered' | 'replaced' | 'waived'>(),
+  outcomeNote: text('outcome_note'),
+  submittedAt: timestamp('submitted_at', { withTimezone: true }),
+  settledAt: timestamp('settled_at', { withTimezone: true }),
+  cancelledAt: timestamp('cancelled_at', { withTimezone: true }),
+  cancelReason: text('cancel_reason'),
+  createdBy: uuid('created_by'),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+}, (t) => [
+  unique('loss_claims_tenant_id').on(t.tenantId, t.id),
+  foreignKey({ name: 'loss_claims_doc_fk', columns: [t.tenantId, t.id], foreignColumns: [documents.tenantId, documents.id] }),
+  foreignKey({ name: 'loss_claims_company_fk', columns: [t.tenantId, t.companyId], foreignColumns: [companies.tenantId, companies.id] }),
+  foreignKey({ name: 'loss_claims_plant_fk', columns: [t.tenantId, t.plantId], foreignColumns: [plants.tenantId, plants.id] }),
+  foreignKey({ name: 'loss_claims_receipt_fk', columns: [t.tenantId, t.receiptId], foreignColumns: [subcontractingReceipts.tenantId, subcontractingReceipts.id] }),
+  foreignKey({ name: 'loss_claims_challan_fk', columns: [t.tenantId, t.challanId], foreignColumns: [jobWorkChallans.tenantId, jobWorkChallans.id] }),
+  foreignKey({ name: 'loss_claims_sco_fk', columns: [t.tenantId, t.scoId], foreignColumns: [subcontractingOrders.tenantId, subcontractingOrders.id] }),
+  foreignKey({ name: 'loss_claims_supplier_fk', columns: [t.tenantId, t.supplierId], foreignColumns: [suppliers.tenantId, suppliers.id] }),
+  foreignKey({ name: 'loss_claims_opc_fk', columns: [t.tenantId, t.opcId], foreignColumns: [operationCards.tenantId, operationCards.id] }),
+  foreignKey({ name: 'loss_claims_card_fk', columns: [t.tenantId, t.cardId], foreignColumns: [jobCards.tenantId, jobCards.id] }),
+  index('loss_claims_company_id_fk_idx').on(t.tenantId, t.companyId),
+  index('loss_claims_plant_id_fk_idx').on(t.tenantId, t.plantId),
+  index('loss_claims_receipt_id_fk_idx').on(t.tenantId, t.receiptId),
+  index('loss_claims_challan_id_fk_idx').on(t.tenantId, t.challanId),
+  index('loss_claims_sco_id_fk_idx').on(t.tenantId, t.scoId),
+  index('loss_claims_supplier_id_fk_idx').on(t.tenantId, t.supplierId),
+  index('loss_claims_opc_id_fk_idx').on(t.tenantId, t.opcId),
+  index('loss_claims_card_id_fk_idx').on(t.tenantId, t.cardId),
+  check('loss_claims_qty', sql`${t.quantity} > 0`),
+  check('loss_claims_outcome', sql`${t.outcome} is null or ${t.outcome} in ('recovered', 'replaced', 'waived')`),
+  check('loss_claims_note', sql`(${t.note} is null or length(${t.note}) <= 1000) and (${t.outcomeNote} is null or length(${t.outcomeNote}) <= 1000)`),
+]);
+
+/**
+ * Pack IDs and pack holds (owner 2026-12-13, 0294): a Production Receipt's pieces recorded as packs at packing (its number
+ * / 001 …), each of one receipt line (order, product, batch). A held pack's pieces are blocked finished goods (dispatch
+ * can't take them) until it is released; each hold and release is a posting on the receipt
+ */
+export const fgPacks = pgTable('fg_packs', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  tenantId: uuid('tenant_id').notNull().references(() => tenants.id),
+  companyId: uuid('company_id').notNull(),
+  plantId: uuid('plant_id').notNull(),
+  receiptId: uuid('receipt_id').notNull(),
+  lineNo: integer('line_no').notNull(),
+  cardId: uuid('card_id').notNull(),
+  orderId: uuid('order_id').notNull(),
+  itemId: uuid('item_id').notNull(),
+  batch: text('batch').notNull(),
+  packNo: integer('pack_no').notNull(),
+  code: text('code').notNull(),
+  quantity: numeric('quantity', { precision: 14, scale: 3 }).notNull(),
+  held: boolean('held').notNull().default(false),
+  holdReason: text('hold_reason'),
+  heldAt: timestamp('held_at', { withTimezone: true }),
+  heldBy: uuid('held_by'),
+  releasedAt: timestamp('released_at', { withTimezone: true }),
+  releasedBy: uuid('released_by'),
+  // How many times it was held (each hold and release posts with its own key)
+  holds: integer('holds').notNull().default(0),
+  createdBy: uuid('created_by'),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+}, (t) => [
+  unique('fg_packs_tenant_id').on(t.tenantId, t.id),
+  unique('fg_packs_code').on(t.tenantId, t.code),
+  unique('fg_packs_no').on(t.receiptId, t.lineNo, t.packNo),
+  check('fg_packs_qty', sql`${t.quantity} > 0 and ${t.packNo} > 0 and ${t.holds} >= 0`),
+  check('fg_packs_hold', sql`(${t.held} and ${t.holdReason} is not null) or not ${t.held}`),
+  foreignKey({ name: 'fg_packs_company_fk', columns: [t.tenantId, t.companyId], foreignColumns: [companies.tenantId, companies.id] }),
+  foreignKey({ name: 'fg_packs_plant_fk', columns: [t.tenantId, t.plantId], foreignColumns: [plants.tenantId, plants.id] }),
+  foreignKey({ name: 'fg_packs_receipt_fk', columns: [t.tenantId, t.receiptId], foreignColumns: [productionReceipts.tenantId, productionReceipts.id] }),
+  foreignKey({ name: 'fg_packs_card_fk', columns: [t.tenantId, t.cardId], foreignColumns: [jobCards.tenantId, jobCards.id] }),
+  foreignKey({ name: 'fg_packs_order_fk', columns: [t.tenantId, t.orderId], foreignColumns: [ordersReceived.tenantId, ordersReceived.id] }),
+  foreignKey({ name: 'fg_packs_item_fk', columns: [t.tenantId, t.itemId], foreignColumns: [items.tenantId, items.id] }),
+  foreignKey({ name: 'fg_packs_held_by_fk', columns: [t.tenantId, t.heldBy], foreignColumns: [users.tenantId, users.id] }),
+  foreignKey({ name: 'fg_packs_released_by_fk', columns: [t.tenantId, t.releasedBy], foreignColumns: [users.tenantId, users.id] }),
+  index('fg_packs_company_id_fk_idx').on(t.tenantId, t.companyId),
+  index('fg_packs_plant_id_fk_idx').on(t.tenantId, t.plantId),
+  index('fg_packs_receipt_id_fk_idx').on(t.tenantId, t.receiptId),
+  index('fg_packs_card_id_fk_idx').on(t.tenantId, t.cardId),
+  index('fg_packs_order_id_fk_idx').on(t.tenantId, t.orderId),
+  index('fg_packs_item_id_fk_idx').on(t.tenantId, t.itemId),
+  index('fg_packs_held_by_fk_idx').on(t.tenantId, t.heldBy),
+  index('fg_packs_released_by_fk_idx').on(t.tenantId, t.releasedBy),
 ]);

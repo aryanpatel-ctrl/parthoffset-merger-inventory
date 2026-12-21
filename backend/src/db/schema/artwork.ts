@@ -107,8 +107,9 @@ export const artworkVersions = pgTable('artwork_versions', {
 /**
  * The links that went out with an entry, one per recipient: client (the client's own email), artwork (the typed
  * artwork email) or viewer (sees, never decides). Only the SHA-256 of the token is kept: the token itself exists only
- * in the link sent. The first device that opens a link is bound to it (its id hashed too); a reminder replaces a
- * link with a new one bound to the same device.
+ * in the link sent. While a link may still decide, the first phone or tablet and the first computer that open it are
+ * bound to it (their ids hashed too: device_hash the computer's, mobile_device_hash the phone's; 0310, as the current
+ * app's two sessions); a reminder sends the same link again. No end date: it never expires (0310).
  */
 export const artworkTokens = pgTable('artwork_tokens', {
   id: uuid('id').primaryKey().defaultRandom(),
@@ -118,9 +119,11 @@ export const artworkTokens = pgTable('artwork_tokens', {
   kind: text('kind').notNull(),
   email: text('email').notNull(),
   tokenHash: text('token_hash').notNull(),
-  expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(),
+  expiresAt: timestamp('expires_at', { withTimezone: true }),
   deviceHash: text('device_hash'),
   deviceBoundAt: timestamp('device_bound_at', { withTimezone: true }),
+  mobileDeviceHash: text('mobile_device_hash'),
+  mobileBoundAt: timestamp('mobile_bound_at', { withTimezone: true }),
   // withdrawn / replaced (by a reminder's link) / cancelled
   revokedAt: timestamp('revoked_at', { withTimezone: true }),
   revokedReason: text('revoked_reason'),
@@ -154,6 +157,8 @@ export const artworkDecisions = pgTable('artwork_decisions', {
   notes: text('notes'),
   annotations: jsonb('annotations').$type<unknown[]>().notNull().default(sql`'[]'::jsonb`),
   attachmentUrl: text('attachment_url'),
+  // The client's marked pages (the design with their marks stamped on it), kept as files of the ArtWork
+  markedFileIds: uuid('marked_file_ids').array().notNull().default(sql`'{}'::uuid[]`),
   decidedBy: uuid('decided_by'),
   decidedAt: timestamp('decided_at', { withTimezone: true }).notNull().defaultNow(),
 }, (t) => [
@@ -179,7 +184,7 @@ export const artworkReminders = pgTable('artwork_reminders', {
   sentAt: timestamp('sent_at', { withTimezone: true }).notNull().defaultNow(),
 }, (t) => [
   uniqueIndex('artwork_reminders_no').on(t.versionId, t.reminderNo),
-  check('artwork_reminders_no_range', sql`${t.reminderNo} between 1 and 5`),
+  check('artwork_reminders_no_range', sql`${t.reminderNo} between 1 and 10`),
   foreignKey({ name: 'artwork_reminders_artwork_fk', columns: [t.tenantId, t.artworkId], foreignColumns: [artworks.tenantId, artworks.id] }),
   foreignKey({ name: 'artwork_reminders_version_fk', columns: [t.tenantId, t.versionId], foreignColumns: [artworkVersions.tenantId, artworkVersions.id] }),
 ]);

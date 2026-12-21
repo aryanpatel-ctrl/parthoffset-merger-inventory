@@ -31,6 +31,13 @@ export interface MrJobIssuing { mrNumber: string; jobDocId: string }
 /** What the job's module says of an issue to it: into the job's work in process (its own lots), or plainly out of the store */
 export interface MrJobIssueWay { intoWip: boolean }
 
+/**
+ * What of a job's work in process may go back to the store (owner 2026-12-12: a return took back sheets already
+ * printed): a pool of items (a job's paper and the paper taken instead of it) and the most of them together; why says
+ * what its steps used
+ */
+export interface MrJobReturnable { itemIds: string[]; most: number; why: string }
+
 type Handler<T> = (ctx: Ctx, event: T) => Promise<void>;
 type Describer = (ctx: Ctx, jobDocIds: string[]) => Promise<Map<string, MrJobSummary>>;
 
@@ -47,6 +54,17 @@ export class MrJobHooks {
   private readonly changes = new Map<string, Handler<MrJobChanging>>();
   private readonly issues = new Map<string, (ctx: Ctx, event: MrJobIssuing) => Promise<MrJobIssueWay | void>>();
   private readonly describers = new Map<string, Describer>();
+  private readonly returnables = new Map<string, (ctx: Ctx, jobDocId: string) => Promise<MrJobReturnable[]>>();
+
+  /** What of a job's work in process may go back (one per type); none registered: all of it */
+  onReturnable(docType: string, handler: (ctx: Ctx, jobDocId: string) => Promise<MrJobReturnable[]>): void {
+    if (this.returnables.has(docType)) throw new Error(`MR job returnable hook for ${docType} is registered twice`);
+    this.returnables.set(docType, handler);
+  }
+
+  async returnable(ctx: Ctx, docType: string, jobDocId: string): Promise<MrJobReturnable[]> {
+    return (await this.returnables.get(docType)?.(ctx, jobDocId)) ?? [];
+  }
 
   /** The check for MRs whose job is a document of this type (one per type) */
   onCheck(docType: string, handler: Handler<MrJobCheck>): void {

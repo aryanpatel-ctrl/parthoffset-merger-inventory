@@ -3,7 +3,7 @@ import { asc, eq } from 'drizzle-orm';
 import { Principal } from '../../../core/authz/authz';
 import { DomainError } from '../../../core/domain-error';
 import { Ctx, DbService } from '../../../db/db.service';
-import { machines, operationTypes, plants, suppliers } from '../../../db/schema';
+import { machines, operationTypes, plants, qcCheckLists, suppliers } from '../../../db/schema';
 import { Auth, RequirePermission } from '../../../modules/auth/auth.guard';
 import { STANDARD_SOURCES } from '../../../modules/masters/domain/standard-values';
 import { OperationStandardsService } from '../../../modules/masters/operation-standards.service';
@@ -101,10 +101,13 @@ export class CompatProcessMasterController {
       if (body?.subOperations !== undefined) await this.types.setSubOperations(ctx, code, body.subOperations, body?.reason as string | undefined);
       // ERPNext Operation › Is Corrective Operation
       if (body?.isCorrectiveOperation !== undefined) await this.types.setCorrective(ctx, code, body.isCorrectiveOperation, body?.reason as string | undefined);
-      if (['machineIds', 'jobWorkerIds', 'normallyAt', 'needsMaterials', 'needsTools', 'inProcessCheck', 'isPress', 'defaultRework'].some((k) => body?.[k] !== undefined)) {
+      if (['machineIds', 'jobWorkerIds', 'normallyAt', 'needsMaterials', 'needsTools', 'inProcessCheck', 'waitsForPrevious', 'isPress', 'defaultRework', 'qcTemplateId', 'reworkAllowed', 'execution', 'partialTransfer', 'firstPieceCheck', 'minTransfer'].some((k) => body?.[k] !== undefined)) {
         const at = (body?.normallyAt ?? before.normallyAt ?? {}) as Row;
         await this.processes.set(ctx, code, {
-          needsMaterials: body?.needsMaterials, needsTools: body?.needsTools, inProcessCheck: body?.inProcessCheck, isPress: body?.isPress, defaultRework: body?.defaultRework,
+          needsMaterials: body?.needsMaterials, needsTools: body?.needsTools, inProcessCheck: body?.inProcessCheck, waitsForPrevious: body?.waitsForPrevious, isPress: body?.isPress, defaultRework: body?.defaultRework,
+          // Its QC (owner 2026-12-14): the template (blank: none), rework allowed, where it runs, part batches
+          qcTemplateId: body?.qcTemplateId === undefined ? undefined : body.qcTemplateId ? await platformId(ctx.tx, qcCheckLists, body.qcTemplateId, 'QC template not found') : null,
+          reworkAllowed: body?.reworkAllowed, execution: body?.execution, partialTransfer: body?.partialTransfer, firstPieceCheck: body?.firstPieceCheck, minTransfer: body?.minTransfer,
           machineIds: body?.machineIds === undefined ? before.machines.map((m) => m.id) : await platformIds(ctx.tx, machines, body.machineIds, 'Machine not found'),
           jobWorkerIds: body?.jobWorkerIds === undefined ? before.jobWorkers.map((v) => v.id) : await platformIds(ctx.tx, suppliers, body.jobWorkerIds, 'Job worker not found'),
           normallyAt: {

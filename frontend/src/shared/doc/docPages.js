@@ -30,8 +30,14 @@ const PAGES = {
   PQC: (id) => `/admin/manufacturing/in-process-checks/${id}`,
   JWC: (id) => `/admin/manufacturing/job-work/${id}`,
   DTE: (id) => `/admin/manufacturing/downtime/${id}`,
+  RJN: (id) => `/admin/manufacturing/rejection-note/${id}`,
+  LCL: (id) => `/admin/manufacturing/loss-claim/${id}`,
+  SCO: (id) => `/admin/manufacturing/subcontracting-order/${id}`,
+  IPQC: () => "/admin/manufacturing/ipqc-requests",
+  WTR: () => "/admin/manufacturing/wip-transfers",
   SCS: () => "/admin/manufacturing/scrap",
   DSP: () => "/admin/dispatch",
+  QH: (id) => `/admin/inventory/quality-hold/${id}`,
 };
 
 /** The page of a document of that type, or null */

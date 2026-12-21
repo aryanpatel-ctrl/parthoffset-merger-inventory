@@ -1,8 +1,9 @@
 import { randomUUID } from 'node:crypto';
 import { clearFingerprint, fingerprintApproved } from './artwork-fingerprint.service';
 import { likeText } from '../../common/like';
+import { DATE_FORMATS, looksLikeDate } from '../sales/domain/list-search';
 import { Injectable } from '@nestjs/common';
-import { and, asc, desc, eq, ilike, inArray, isNull, or, SQL, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, ilike, inArray, isNull, or, SQL, sql, type AnyColumn } from 'drizzle-orm';
 import { qualified } from '../../db/sql-helpers';
 import { dateRangeOf, idsOf, ListFilterQuery, localDayOf, oneOf, onLocalDays, STATUS_ALIASES, statusesOf } from '../../common/list-filters';
 import { statusCountsOf, TabCounts } from '../../common/list-counts';
@@ -17,17 +18,22 @@ import { DomainError } from '../../core/domain-error';
 import { OutboxService } from '../../core/events/outbox.service';
 import { SettingsService } from '../../core/settings/settings.service';
 import { Ctx } from '../../db/db.service';
-import { artworkDecisions, artworkReminders, artworks, artworkTokens, artworkVersions, clients, documents, ordersReceived, products, tenants, users } from '../../db/schema';
+import { artworkDecisions, artworkReminders, artworks, artworkTokens, artworkVersions, clients, documents, ordersReceived, outboxEvents, products, tenants, users } from '../../db/schema';
 import { idOf, optionalText } from '../../common/fields';
 import { ClientsService } from '../masters/clients.service';
 import { ProductsService } from '../masters/products.service';
 import { inScope, DataScope } from '../../core/authz/data-scope';
 import { SobService } from '../sales/sob.service';
 import { optionNamesById, optionsOffered, prepressChecksOf } from '../masters/process-option-views';
-import { ARTWORK_MAX_REMINDERS, checkDesign, checkNvz, checkReminder, checkRevisions, hasDesign, MAX_REMINDERS, missingChecks, nextVersion, NVZ_OTHER, nvzSaid, nvzWords, recipientsOf, revisionOf, TokenKind } from './domain/artwork-rules';
+import { ARTWORK_MAX_REMINDERS, checkDesign, checkNvz, checkReminder, checkRevisions, hasDesign, linkExpiry, MAX_REMINDERS, missingChecks, nextVersion, NVZ_OTHER, nvzSaid, nvzWords, recipientsOf, revisionOf, TokenKind } from './domain/artwork-rules';
 import type { PrepressChecks } from '../../db/schema/artwork';
 import { emailOf } from '../../common/fields';
-import { linkPathOf, newSecret } from './domain/tokens';
+import { hashOf, linkPathOf, newSecret } from './domain/tokens';
+
+/** Text contains the search (as the sales lists do); a date typed as DD/MM/YYYY, YYYY-MM-DD or DD-MM-YYYY (or a part) */
+const contains = (col: AnyColumn | SQL, q: string): SQL => sql`${col} ilike ${likeText(q)}`;
+const dateMatches = (col: AnyColumn | SQL, q: string): SQL | undefined =>
+  looksLikeDate(q) ? or(...DATE_FORMATS.map((f) => sql`to_char(${col}, ${f}) ilike ${likeText(q.trim())}`)) : undefined;
 
 export const AW = 'AW';
 export const ARTWORK_LINK_DAYS = 'artwork.link_valid_days';
@@ -53,13 +59,26 @@ export interface ArtworkInput {
 
 export interface DesignInput { driveLinks?: unknown; pages?: unknown; imageUrl?: unknown }
 export interface SendInput extends DesignInput { attachmentRequired?: boolean; artworkEmail?: string | null; viewerEmails?: string[]; designerId?: string | null }
-export interface InternalApprovalInput extends DesignInput { note?: string | null }
+/** approvedAt: the Date & Time typed on the form for the approval (default: now) */
+export interface InternalApprovalInput extends DesignInput { note?: string | null; approvedAt?: unknown }
+/** A reminder (the current app's): its number, and who it goes to as the form has them (viewers are added) */
+export interface ReminderInput { reminderNo?: unknown; artworkEmail?: string | null; viewerEmails?: string[]; designerId?: string | null }
+
+/** The approval's Date & Time typed on the form (none: now): a real moment, not ahead of now */
+const approvedAtOf = (value: unknown): Date => {
+  if (value === undefined || value === null || value === '') return new Date();
+  const at = value instanceof Date ? value : typeof value === 'string' || typeof value === 'number' ? new Date(value) : new Date(NaN);
+  if (Number.isNaN(at.getTime())) throw new DomainError('The approval Date & Time is not a valid date and time', 422);
+  // A few minutes ahead: the screen's clock may run fast
+  if (at.getTime() > Date.now() + 5 * 60e3) throw new DomainError('The approval Date & Time can\'t be in the future', 422);
+  return at;
+};
 
 const FIELDS = ['clientArtworkNumber', 'nvzNone', 'nvzIds', 'otherNvz', 'extraNotes', 'comment', 'correctionRevisions', 'artworkEmail', 'viewerEmails', 'designerId'] as const;
 const label = (s: string) => s.replace(/_/g, ' ');
 
-/** What a link sent now is: who, which kind, where (raw token inside), until when */
-export interface SentLink { email: string; kind: TokenKind; linkPath: string; expiresAt: string }
+/** What a link sent now is: who, which kind, where (raw token inside), until when (null: it never expires) */
+export interface SentLink { email: string; kind: TokenKind; linkPath: string; expiresAt: string | null }
 
 /** The ArtWork list's filters (the current app's ArtWork report's) */
 export type ArtworkListQuery = ListFilterQuery & { clientId?: string; productId?: string; sobId?: string; orderId?: string; plantId?: string; categoryId?: string; paperTypeId?: string };
@@ -226,8 +245,7 @@ export class ArtworkService {
     const [entry] = await ctx.tx.insert(artworkVersions).values({
       tenantId: ctx.tenantId, artworkId: id, entryNo, versionNumber, kind: 'sent', ...design, prepressChecks: row.prepressChecks, attachmentRequired: input.attachmentRequired ?? false, designerId, createdBy: ctx.userId,
     }).returning({ id: artworkVersions.id });
-    const { value: days } = await this.settings.get<number>(ctx, ARTWORK_LINK_DAYS, { companyId: row.companyId, plantId: row.plantId });
-    const expiresAt = new Date(Date.now() + days * 864e5);
+    const expiresAt = await this.linkExpiry(ctx, row);
     const issued = recipients.map((r) => ({ ...r, secret: newSecret() }));
     await ctx.tx.insert(artworkTokens).values(issued.map((r) => ({ tenantId: ctx.tenantId, artworkId: id, versionId: entry.id, kind: r.kind, email: r.email, tokenHash: r.secret.hash, expiresAt })));
     const after = { ...row, currentVersion: versionNumber, artworkEmail, viewerEmails, designerId };
@@ -239,7 +257,7 @@ export class ArtworkService {
     await this.docs.transition(ctx, { id, action: 'send' });
 
     const code = await this.tenantCode(ctx);
-    const links: SentLink[] = issued.map((r) => ({ email: r.email, kind: r.kind, linkPath: linkPathOf(code, r.secret.raw, id), expiresAt: expiresAt.toISOString() }));
+    const links: SentLink[] = issued.map((r) => ({ email: r.email, kind: r.kind, linkPath: linkPathOf(code, r.secret.raw, id), expiresAt: expiresAt?.toISOString() ?? null }));
     await this.outbox.publish(ctx, {
       type: AW_SEND_LINK, docType: AW, docId: id,
       payload: {
@@ -250,17 +268,45 @@ export class ArtworkService {
     return { artwork: await this.get(ctx, id), links };
   }
 
-  /**
-   * Reminders 1 to 5, in order, while the client has not decided on the version sent (the current app's reminders;
-   * a new entry starts again at 1). Each recipient's link is replaced by a new one, bound to the device the old one
-   * was, valid again for the company's days; the old one stops working.
-   */
   /** How many reminders a version may get (setting artwork.max_reminders) */
   private async maxReminders(ctx: Ctx, row: { companyId: string; plantId: string }) {
     return (await this.settings.get<number>(ctx, ARTWORK_MAX_REMINDERS, { companyId: row.companyId, plantId: row.plantId })).value ?? MAX_REMINDERS;
   }
 
-  async sendReminder(ctx: Ctx, id: string, input: { reminderNo?: unknown }) {
+  /** Until when a link sent now works (setting artwork.link_valid_days; 0, the default: never expires) */
+  private async linkExpiry(ctx: Ctx, row: { companyId: string; plantId: string }) {
+    const { value: days } = await this.settings.get<number>(ctx, ARTWORK_LINK_DAYS, { companyId: row.companyId, plantId: row.plantId });
+    return linkExpiry(days);
+  }
+
+  /**
+   * The links an entry went out with, by their token's hash: only the hash is kept on the link, so the link itself is
+   * read back from the event that announced it (AW.send_link, or the reminder that made it), as the RFQ's reminders do
+   */
+  private async sentLinks(ctx: Ctx, artworkId: string, versionId: string): Promise<Map<string, string>> {
+    const events = await ctx.tx.select({ payload: outboxEvents.payload }).from(outboxEvents)
+      .where(and(eq(outboxEvents.tenantId, ctx.tenantId), eq(outboxEvents.docId, artworkId), inArray(outboxEvents.type, [AW_SEND_LINK, AW_REMINDER]), sql`${outboxEvents.payload}->>'versionId' = ${versionId}`));
+    const out = new Map<string, string>();
+    for (const e of events) {
+      const recipients = (e.payload as { recipients?: { linkPath?: unknown }[] }).recipients ?? [];
+      for (const r of recipients) {
+        if (typeof r?.linkPath !== 'string') continue;
+        const token = new URL(r.linkPath, 'http://link.invalid').searchParams.get('token');
+        if (token) out.set(hashOf(token), r.linkPath);
+      }
+    }
+    return out;
+  }
+
+  /**
+   * Reminders 1 to the most (the setting), in order, while the client has not decided on the version sent (the current
+   * app's reminders; a new entry starts again at 1). As the current app's: the reminder goes with the form's artwork
+   * email, viewers (added to the ArtWork's) and designer; each recipient who has a link gets the same link again (it
+   * keeps working, on the devices it is held by; valid again for the company's days when links expire), one who has
+   * none (a viewer or an artwork email added now) a link of their own. A link sent before links were kept for
+   * reminders is replaced by a new one bound to the same devices.
+   */
+  async sendReminder(ctx: Ctx, id: string, input: ReminderInput) {
     const { row, doc, latest } = await this.locked(ctx, id);
     if (doc.status !== 'approval_pending' || !latest || latest.kind !== 'sent' || latest.decided) {
       throw new DomainError(`Reminders go only while ${doc.label} waits for the client's decision on the version sent (it is ${label(doc.status)})`, 409);
@@ -269,23 +315,59 @@ export class ArtworkService {
     const most = await this.maxReminders(ctx, row);
     if (sent.length >= most) throw new DomainError(`All ${most} reminders have been sent for version ${latest.versionNumber}`, 409);
     const n = checkReminder(input.reminderNo ?? sent.length + 1, sent, most);
+    // Who it goes to now: the form's artwork email and designer, its viewers added to those the ArtWork has
+    const artworkEmail = input.artworkEmail === undefined ? row.artworkEmail : emailOf(input.artworkEmail, 'artwork email');
+    const viewerEmails = input.viewerEmails === undefined ? row.viewerEmails : [...new Set([...row.viewerEmails, ...this.emailsOf(input.viewerEmails, 'Viewer emails')])];
+    const designerId = input.designerId === undefined ? row.designerId : this.designerOf(input.designerId);
+    await this.checkUsers(ctx, [designerId], 'The designer');
+    const sob = await this.sobs.get(ctx, row.sobId);
+    const client = await this.clients.get(ctx, sob.order.clientId);
+    const wanted = recipientsOf({ clientEmail: client.email, artworkEmail, viewerEmails });
+
     const live = await ctx.tx.select().from(artworkTokens).where(and(eq(artworkTokens.versionId, latest.id), isNull(artworkTokens.revokedAt))).orderBy(asc(artworkTokens.createdAt));
-    const { value: days } = await this.settings.get<number>(ctx, ARTWORK_LINK_DAYS, { companyId: row.companyId, plantId: row.plantId });
-    const expiresAt = new Date(Date.now() + days * 864e5);
+    const expiresAt = await this.linkExpiry(ctx, row);
     const code = await this.tenantCode(ctx);
+    const known = await this.sentLinks(ctx, id, latest.id);
     const links: SentLink[] = [];
-    for (const old of live) {
+    const reached = new Set<string>();
+    const issue = async (email: string, kind: TokenKind, devices: Partial<Pick<typeof artworkTokens.$inferInsert, 'deviceHash' | 'deviceBoundAt' | 'mobileDeviceHash' | 'mobileBoundAt'>> = {}) => {
       const secret = newSecret();
-      const [made] = await ctx.tx.insert(artworkTokens).values({
-        tenantId: ctx.tenantId, artworkId: id, versionId: latest.id, kind: old.kind, email: old.email, tokenHash: secret.hash, expiresAt, deviceHash: old.deviceHash, deviceBoundAt: old.deviceBoundAt,
-      }).returning({ id: artworkTokens.id });
-      await ctx.tx.update(artworkTokens).set({ revokedAt: new Date(), revokedReason: 'replaced', replacedById: made.id }).where(eq(artworkTokens.id, old.id));
-      links.push({ email: old.email, kind: old.kind as TokenKind, linkPath: linkPathOf(code, secret.raw, id), expiresAt: expiresAt.toISOString() });
+      const [made] = await ctx.tx.insert(artworkTokens).values({ tenantId: ctx.tenantId, artworkId: id, versionId: latest.id, kind, email, tokenHash: secret.hash, expiresAt, ...devices })
+        .returning({ id: artworkTokens.id });
+      links.push({ email, kind, linkPath: linkPathOf(code, secret.raw, id), expiresAt: expiresAt?.toISOString() ?? null });
+      return made.id;
+    };
+    const again = async (old: (typeof live)[number]) => {
+      const linkPath = known.get(old.tokenHash);
+      if (linkPath) {
+        // The same link again
+        await ctx.tx.update(artworkTokens).set({ expiresAt }).where(eq(artworkTokens.id, old.id));
+        links.push({ email: old.email, kind: old.kind as TokenKind, linkPath, expiresAt: expiresAt?.toISOString() ?? null });
+      } else {
+        const madeId = await issue(old.email, old.kind as TokenKind, { deviceHash: old.deviceHash, deviceBoundAt: old.deviceBoundAt, mobileDeviceHash: old.mobileDeviceHash, mobileBoundAt: old.mobileBoundAt });
+        await ctx.tx.update(artworkTokens).set({ revokedAt: new Date(), revokedReason: 'replaced', replacedById: madeId }).where(eq(artworkTokens.id, old.id));
+      }
+    };
+    // Each recipient once: those it goes to now (client, artwork email, viewers, in that order), then anyone else the
+    // version went out to (as the current app reminded every link of the version)
+    for (const r of wanted) {
+      reached.add(r.email);
+      const old = live.find((l) => l.email === r.email);
+      if (old) await again(old);
+      else await issue(r.email, r.kind);
+    }
+    for (const old of live) {
+      if (reached.has(old.email)) continue;
+      reached.add(old.email);
+      await again(old);
     }
     await ctx.tx.insert(artworkReminders).values({ tenantId: ctx.tenantId, artworkId: id, versionId: latest.id, reminderNo: n, recipients: links.map((l) => l.email), sentBy: ctx.userId });
-    await ctx.tx.update(artworks).set({ updatedAt: new Date() }).where(eq(artworks.id, id));
-    await this.audit.record(ctx, { docType: AW, docId: id, action: 'update', changes: [{ field: 'reminder', from: sent.length ? Math.max(...sent) : null, to: n }] });
-    const sob = await this.sobs.get(ctx, row.sobId);
+    const after = { ...row, artworkEmail, viewerEmails, designerId };
+    await ctx.tx.update(artworks).set({ artworkEmail, viewerEmails, designerId, updatedAt: new Date() }).where(eq(artworks.id, id));
+    await this.audit.record(ctx, {
+      docType: AW, docId: id, action: 'update',
+      changes: [...diff(row, after, ['artworkEmail', 'viewerEmails', 'designerId']), { field: 'reminder', from: sent.length ? Math.max(...sent) : null, to: n }],
+    });
     await this.outbox.publish(ctx, {
       type: AW_REMINDER, docType: AW, docId: id,
       payload: {
@@ -309,16 +391,17 @@ export class ArtworkService {
     const design = checkDesign(input);
     if (!hasDesign(design)) throw new DomainError('Give the final design: its image, Google Drive links or page images', 422);
     const note = optionalText(input.note, 'Note', 500);
+    const approvedAt = approvedAtOf(input.approvedAt);
     const versionNumber = nextVersion(latest);
     const entryNo = entries.length + 1;
     const [entry] = await ctx.tx.insert(artworkVersions).values({
       tenantId: ctx.tenantId, artworkId: id, entryNo, versionNumber, kind: 'internal', ...design, prepressChecks: row.prepressChecks, designerId: row.designerId, note, createdBy: ctx.userId,
     }).returning({ id: artworkVersions.id });
-    await ctx.tx.insert(artworkDecisions).values({ tenantId: ctx.tenantId, artworkId: id, versionId: entry.id, decision: 'approved', notes: note, decidedBy: ctx.userId });
-    await ctx.tx.update(artworks).set({ currentVersion: versionNumber, approvedAt: new Date(), prepressChecks: {}, updatedAt: new Date() }).where(eq(artworks.id, id));
+    await ctx.tx.insert(artworkDecisions).values({ tenantId: ctx.tenantId, artworkId: id, versionId: entry.id, decision: 'approved', notes: note, decidedBy: ctx.userId, decidedAt: approvedAt });
+    await ctx.tx.update(artworks).set({ currentVersion: versionNumber, approvedAt, prepressChecks: {}, updatedAt: new Date() }).where(eq(artworks.id, id));
     await this.audit.record(ctx, {
       docType: AW, docId: id, action: 'update',
-      changes: [...diff(row, { ...row, currentVersion: versionNumber }, ['currentVersion']), { field: 'approvedInternally', from: null, to: { version: versionNumber, entryNo } }],
+      changes: [...diff(row, { ...row, currentVersion: versionNumber }, ['currentVersion']), { field: 'approvedInternally', from: null, to: { version: versionNumber, entryNo, approvedAt: approvedAt.toISOString() } }],
     });
     await this.docs.transition(ctx, { id, action: 'approve_internal', reason: note ?? undefined });
     await fingerprintApproved(ctx, id, entry.id);
@@ -417,6 +500,20 @@ export class ArtworkService {
   }
 
   /**
+   * Cancelled because its order is cancelled (Cancel Approval with Master › Reasons' Order Cancel): cancelled as
+   * cancel() does, and kept with the approval cancellations (the form's Approval Cancellation Logs), as the current app
+   */
+  async cancelForOrder(ctx: Ctx, id: string, reason: string) {
+    const { doc } = await this.locked(ctx, id);
+    await this.cancel(ctx, id, reason);
+    await this.audit.record(ctx, {
+      docType: AW, docId: id, action: 'update', changes: [{ field: 'approvalCancelled', from: doc.status, to: 'cancelled' }], reason: reason.trim(),
+      meta: { action: 'order_cancel', actionLabel: 'Order Cancel' },
+    });
+    return this.get(ctx, id);
+  }
+
+  /**
    * A cancelled ArtWork restored (the Cancelled Records' Restore): only while its SOB is not cancelled and has no other
    * open ArtWork; back to the status it had, but one that was waiting for the client comes back pending (its links
    * stay withdrawn: send it again); its cancel reason taken off
@@ -508,9 +605,11 @@ export class ArtworkService {
         return {
           ...entry, latest: e.id === latest?.id,
           links: tokens.filter((tk) => tk.versionId === e.id).map((tk) => ({
-            id: tk.id, kind: tk.kind, email: tk.email, expiresAt: tk.expiresAt, opened: !!tk.deviceBoundAt, openedAt: tk.deviceBoundAt, revokedAt: tk.revokedAt, revokedReason: tk.revokedReason,
+            id: tk.id, kind: tk.kind, email: tk.email, expiresAt: tk.expiresAt, opened: !!(tk.deviceBoundAt || tk.mobileBoundAt),
+            openedAt: [tk.deviceBoundAt, tk.mobileBoundAt].filter((d): d is Date => !!d).sort((x, y) => x.getTime() - y.getTime())[0] ?? null,
+            revokedAt: tk.revokedAt, revokedReason: tk.revokedReason, createdAt: tk.createdAt,
           })),
-          decision: d ? { decision: d.decision, email: d.email, clientName: d.clientName, notes: d.notes, annotations: d.annotations, attachmentUrl: d.attachmentUrl, decidedBy: d.decidedBy, decidedAt: d.decidedAt } : null,
+          decision: d ? { decision: d.decision, email: d.email, clientName: d.clientName, notes: d.notes, annotations: d.annotations, attachmentUrl: d.attachmentUrl, markedFileIds: d.markedFileIds, decidedBy: d.decidedBy, decidedAt: d.decidedAt } : null,
           reminders: reminders.filter((r) => r.versionId === e.id).map((r) => ({ reminderNo: r.reminderNo, recipients: r.recipients, sentBy: r.sentBy, sentAt: r.sentAt })),
         };
       }),
@@ -531,7 +630,15 @@ export class ArtworkService {
       id: artworks.id, number: documents.number, status: documents.status, sobId: artworks.sobId, sobNumber: sql<string>`${sobNo}`, orderId: artworks.orderId, orderNumber: sql<string>`${orderNo}`,
       artworkNumber: ordersReceived.artworkNumber, clientArtworkNumber: artworks.clientArtworkNumber, clientName: clients.name, productName: products.name, quantity: ordersReceived.quantity,
       artworkKind: ordersReceived.artworkKind, sentAt: sql<string | null>`(select max(v.created_at) from artwork_versions v where v.artwork_id = ${qualified(artworks.id)} and v.kind = 'sent')`,
-      currentVersion: artworks.currentVersion, approvedAt: artworks.approvedAt, createdAt: artworks.createdAt, createdOn: localDayOf(artworks.createdAt, artworks.companyId),
+      // When it was approved: its own date, else (one moved from the current app without it) its latest approval, else
+      // its latest entry's (as the current app's list fell back)
+      currentVersion: artworks.currentVersion, approvedAt: sql<string | null>`coalesce(${artworks.approvedAt}, case when ${documents.status} = 'approved' then coalesce(
+        (select max(d.decided_at) from artwork_decisions d where d.artwork_id = ${qualified(artworks.id)} and d.decision = 'approved'),
+        (select max(v.created_at) from artwork_versions v where v.artwork_id = ${qualified(artworks.id)})) end)`,
+      // Its latest approval cancellation (a link withdrawn, an approval reverted, Order Cancel): one after its last send
+      // means it is no longer out with the client (the list's Sent for Approval mark)
+      approvalCancelledAt: sql<string | null>`(select max(cl.at) from change_log cl where cl.doc_id = ${qualified(artworks.id)} and cl.meta->>'action' in ('withdraw', 'revert', 'order_cancel'))`,
+      createdAt: artworks.createdAt, createdOn: localDayOf(artworks.createdAt, artworks.companyId),
       categoryName: sql<string>`(select c.name from categories c where c.id = ${qualified(ordersReceived.categoryId)})`, plantId: artworks.plantId,
       // The ArtWork list's date (its order's) and its approval marks: its last entry's kind (an internal one on an
       // approved ArtWork is its final revision, marked by us) and how many correction revisions it has
@@ -540,7 +647,10 @@ export class ArtworkService {
       corrections: sql<number>`jsonb_array_length(${artworks.correctionRevisions})::int`,
     }).from(artworks).innerJoin(documents, eq(documents.id, artworks.id)).innerJoin(ordersReceived, eq(ordersReceived.id, artworks.orderId))
       .innerJoin(clients, eq(clients.id, ordersReceived.clientId)).innerJoin(products, eq(products.id, ordersReceived.productId))
-      .where(where).orderBy(...sortOf(query.sort, { number: documents.number, client: clients.name, product: products.name, version: artworks.currentVersion, sob: sobNo, status: documents.status, sentAt: sql`(select max(v.created_at) from artwork_versions v where v.artwork_id = ${qualified(artworks.id)} and v.kind = 'sent')` },
+      .where(where).orderBy(...sortOf(query.sort, { number: documents.number, client: clients.name, product: products.name, version: artworks.currentVersion, sob: sobNo, status: documents.status, sentAt: sql`(select max(v.created_at) from artwork_versions v where v.artwork_id = ${qualified(artworks.id)} and v.kind = 'sent')`,
+        // The list screen's column names (its headers sort by them)
+        artWorkNumber: ordersReceived.artworkNumber, sobNo: sobNo, date: ordersReceived.orderDate, approvedAt: artworks.approvedAt, clientName: clients.name, productName: products.name,
+        categoryName: sql`(select c.name from categories c where c.id = ${qualified(ordersReceived.categoryId)})`, totalQuantity: ordersReceived.quantity, artWorkStatus: documents.status },
         [desc(documents.createdAt)])).limit(paging.limit).offset(paging.offset);
     const [{ total }] = await ctx.tx.select({ total: sql<number>`count(*)::int` }).from(artworks).innerJoin(documents, eq(documents.id, artworks.id))
       .innerJoin(ordersReceived, eq(ordersReceived.id, artworks.orderId)).innerJoin(clients, eq(clients.id, ordersReceived.clientId))
@@ -571,8 +681,11 @@ export class ArtworkService {
       oneOf(ordersReceived.categoryId, idsOf(query.categoryId, 'category')),
       oneOf(ordersReceived.paperTypeId, idsOf(query.paperTypeId, 'paper type')),
       onLocalDays(artworks.createdAt, artworks.companyId, dateRangeOf(query)),
+      // TEAM's ArtWork list searched the PO, the date, the status and the category too
       q ? or(ilike(documents.number, likeText(q)), sql`${sobNo} ilike ${likeText(q)}`, sql`${orderNo} ilike ${likeText(q)}`, ilike(ordersReceived.artworkNumber, likeText(q)),
-        ilike(artworks.clientArtworkNumber, likeText(q)), ilike(clients.name, likeText(q)), ilike(products.name, likeText(q))) : undefined,
+        ilike(artworks.clientArtworkNumber, likeText(q)), ilike(clients.name, likeText(q)), ilike(products.name, likeText(q)), contains(ordersReceived.poNo, q),
+        contains(sql`(select c.name from categories c where c.id = ${qualified(ordersReceived.categoryId)})`, q), contains(sql`replace(${documents.status}, '_', ' ')`, q),
+        dateMatches(ordersReceived.orderDate, q)) : undefined,
     );
     return { common, sobNo, orderNo };
   }

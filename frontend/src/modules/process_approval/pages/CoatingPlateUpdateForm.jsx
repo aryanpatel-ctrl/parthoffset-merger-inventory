@@ -379,7 +379,15 @@ export default function CoatingPlateForm({ id: propId, isReadOnly = false, initi
       newErrors.plateSize = "Plate Size is required. Please select a valid machine.";
     }
 
-    if (coatingPlate.noOfPlate === "" || coatingPlate.noOfPlate === undefined || coatingPlate.noOfPlate === null)
+    // Plates per coating (Drip Off, UV Matte …): 1-9 each; the step's plates are their sum
+    (coatingPlate.coatingPlates || []).forEach((c) => {
+      const n = Number(c.noOfPlate);
+      if (!Number.isInteger(n) || n < 1 || n > 9) newErrors[`coatingPlates_${c._id}`] = `No. of plates for ${c.name}: a number between 1 and 9.`;
+    });
+    const perCoating = (coatingPlate.coatingPlates || []).length > 0;
+    if (perCoating) {
+      // The count is their sum: nothing to check on it
+    } else if (coatingPlate.noOfPlate === "" || coatingPlate.noOfPlate === undefined || coatingPlate.noOfPlate === null)
       newErrors.noOfPlate = "No. of Plate is required.";
     else if (!Number.isInteger(Number(coatingPlate.noOfPlate)) || Number(coatingPlate.noOfPlate) < 1)
       newErrors.noOfPlate = "No. of Plate must be a whole number, more than 0.";
@@ -689,6 +697,28 @@ export default function CoatingPlateForm({ id: propId, isReadOnly = false, initi
               />
             </FormControl>
 
+            {/* Plate Type (the old team's box): which coatings this plate is for */}
+            <FormControl>
+              <CustomFormLabel>Plate Type</CustomFormLabel>
+              <CustomInput
+                placeholder="Plate Type"
+                value={coatingPlate?.plateType || "Coating Plate"}
+                isReadOnly={true}
+                style={{
+                  height: "1.5rem",
+                  fontSize: "0.75rem",
+                  backgroundColor: "#E2E8F0",
+                  cursor: "not-allowed",
+                  fontWeight: 600,
+                  color: (coatingPlate?.plateType || "").toLowerCase().includes("uv")
+                    ? "#7F56D9"
+                    : (coatingPlate?.plateType || "").toLowerCase().includes("drip")
+                    ? "#275B9B"
+                    : "black",
+                }}
+              />
+            </FormControl>
+
 
 
             {/* Vendor Name */}
@@ -771,7 +801,28 @@ export default function CoatingPlateForm({ id: propId, isReadOnly = false, initi
 
 
 
-            {/* Row 2 */}
+            {/* Row 2: each coating that needs a plate and its plates (the old team's Drip Off / UV Matte), else one count */}
+            {(coatingPlate.coatingPlates || []).map((c, i) => (
+              <FormControl key={c._id} isRequired isInvalid={Boolean(errors[`coatingPlates_${c._id}`])}>
+                <CustomFormLabel>No. of plates for {c.name}</CustomFormLabel>
+                <CustomInput
+                  type="number"
+                  min={1}
+                  max={9}
+                  value={c.noOfPlate ?? ""}
+                  onChange={(e) => {
+                    const v = e.target.value === "" ? "" : Number(e.target.value);
+                    const coatingPlates = coatingPlate.coatingPlates.map((x, j) => (j === i ? { ...x, noOfPlate: v } : x));
+                    setCoatingPlate({ ...coatingPlate, coatingPlates, noOfPlate: coatingPlates.reduce((t, x) => t + (Number(x.noOfPlate) || 0), 0) });
+                    clearError(`coatingPlates_${c._id}`);
+                  }}
+                  isReadOnly={isReadOnly}
+                  style={{ height: "1.5rem", fontSize: "0.75rem" }}
+                  data-testid={`coating-plate-count-${c.name}`}
+                />
+                {errors[`coatingPlates_${c._id}`] && <FormErrorMessage>{errors[`coatingPlates_${c._id}`]}</FormErrorMessage>}
+              </FormControl>
+            ))}
             <FormControl isRequired isInvalid={Boolean(errors.noOfPlate)}>
               <CustomFormLabel>No. of Plate</CustomFormLabel>
               <CustomInput
@@ -781,8 +832,8 @@ export default function CoatingPlateForm({ id: propId, isReadOnly = false, initi
                   setCoatingPlate({ ...coatingPlate, noOfPlate: e.target.value === "" ? "" : Number(e.target.value) });
                   if (e.target.value !== "") clearError("noOfPlate");
                 }}
-                isReadOnly={isReadOnly}
-                style={{ height: "1.5rem", fontSize: "0.75rem" }}
+                isReadOnly={isReadOnly || (coatingPlate.coatingPlates || []).length > 0}
+                style={{ height: "1.5rem", fontSize: "0.75rem", ...((coatingPlate.coatingPlates || []).length > 0 ? { backgroundColor: "#E2E8F0", cursor: "not-allowed" } : {}) }}
               />
               {errors.noOfPlate && <FormErrorMessage>{errors.noOfPlate}</FormErrorMessage>}
             </FormControl>

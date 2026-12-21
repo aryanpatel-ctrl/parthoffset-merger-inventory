@@ -172,7 +172,8 @@ export const decisionOf = (value: unknown): Decision => {
 export interface LinkState {
   kind: TokenKind;
   revokedReason: string | null;
-  expiresAt: Date;
+  /** null: never expires (artwork.link_valid_days 0, as the current app's links) */
+  expiresAt: Date | null;
   /** The link's entry is the latest one of the ArtWork, and that entry has no decision yet */
   latest: boolean;
   decided: boolean;
@@ -184,11 +185,23 @@ const REVOKED: Record<string, string> = {
   cancelled: 'This ArtWork was cancelled',
 };
 
-/** A link may be opened: not withdrawn, replaced or cancelled, and not expired */
+/** A link may be opened: not withdrawn, replaced or cancelled, and not expired (one with no end date never expires) */
 export const checkOpen = (link: Pick<LinkState, 'revokedReason' | 'expiresAt'>, now: Date) => {
   if (link.revokedReason) throw new DomainError(REVOKED[link.revokedReason] || 'This link is no longer active', 403);
-  if (link.expiresAt.getTime() <= now.getTime()) throw new DomainError('This approval link has expired: ask for a new one', 403);
+  if (link.expiresAt && link.expiresAt.getTime() <= now.getTime()) throw new DomainError('This approval link has expired: ask for a new one', 403);
 };
+
+/** Until when a link sent now works: the setting's days (artwork.link_valid_days); 0 (the default): it never expires */
+export const linkExpiry = (days: number | null | undefined, now: Date = new Date()): Date | null =>
+  (typeof days === 'number' && days > 0 ? new Date(now.getTime() + days * 864e5) : null);
+
+/**
+ * The kind of device a browser is (its User-Agent), as the current app tells them: a link that may still decide is
+ * held by one phone or tablet and one computer
+ */
+export type DeviceKind = 'mobile' | 'desktop';
+export const deviceKindOf = (userAgent: unknown): DeviceKind =>
+  (/mobile|android|iphone|ipad|ipod|blackberry|iemobile|opera mini|tablet/i.test(String(userAgent ?? '')) ? 'mobile' : 'desktop');
 
 /** Whether the link may decide now, else why not (null: it may) */
 export const whyNotDecide = (link: LinkState): string | null => {
@@ -198,12 +211,18 @@ export const whyNotDecide = (link: LinkState): string | null => {
   return null;
 };
 
-/** The client's feedback: notes, name, marks on the design (drawing data), one attachment (a link) */
+/**
+ * The marks on the design a decision keeps, in all (each page's marks as a picture; the page sends them at most 1600 px
+ * and JPEG 0.75, tens of KB a page): the request itself stops at the server's body limit (BODY_LIMIT, 1 MB)
+ */
+export const MAX_MARKS_BYTES = 1_000_000;
+
+/** The client's feedback: notes, name, marks on the design (drawing data, one per page), one attachment (a link) */
 export const checkFeedback = (input: { notes?: unknown; clientName?: unknown; annotations?: unknown; attachmentUrl?: unknown; clientAttachments?: unknown }) => {
   const annotations = input.annotations === undefined || input.annotations === null ? [] : input.annotations;
   if (!Array.isArray(annotations)) throw new DomainError('The marks on the design (annotations) are a list', 422);
   if (annotations.length > 200) throw new DomainError('At most 200 marks on the design', 422);
-  if (JSON.stringify(annotations).length > 200_000) throw new DomainError('The marks on the design are too large (200 KB at most)', 422);
+  if (JSON.stringify(annotations).length > MAX_MARKS_BYTES) throw new DomainError('The marks on the design are too large (1 MB at most)', 422);
   let attachments: unknown[] = [];
   if (input.clientAttachments !== undefined && input.clientAttachments !== null) {
     if (!Array.isArray(input.clientAttachments)) throw new DomainError('The attachments are a list', 422);
@@ -217,6 +236,31 @@ export const checkFeedback = (input: { notes?: unknown; clientName?: unknown; an
     annotations,
     attachmentUrl: attachments.length ? urlOf(attachments[0], 'The attachment') : null,
   };
+};
+
+/** The most marked pages one decision keeps, and each page's size (a JPEG of the design with the marks on it) */
+export const MAX_MARKED_PAGES = 10;
+export const MAX_MARKED_PAGE_BYTES = 1024 * 1024;
+
+/**
+ * The client's marked pages (the old team's annotatedImages: each page of the design with the marks stamped on it, a
+ * JPEG or PNG data URL): kept only when there are marks; each checked by its own bytes, never by what it says it is
+ */
+export const checkMarkedPages = (pages: unknown, marks: number): { ext: '.jpg' | '.png'; content: Buffer }[] => {
+  if (pages === undefined || pages === null || !marks) return [];
+  if (!Array.isArray(pages)) throw new DomainError('The marked pages are a list', 422);
+  const kept = pages.filter((p) => p !== null && p !== undefined && p !== '');
+  if (kept.length > MAX_MARKED_PAGES) throw new DomainError(`At most ${MAX_MARKED_PAGES} marked pages`, 422);
+  return kept.map((p, i) => {
+    const m = typeof p === 'string' ? /^data:image\/(jpeg|jpg|png);base64,([A-Za-z0-9+/=\s]+)$/.exec(p) : null;
+    if (!m) throw new DomainError(`Marked page ${i + 1} is not a JPEG or PNG image`, 422);
+    const content = Buffer.from(m[2], 'base64');
+    const jpeg = content.length > 3 && content[0] === 0xff && content[1] === 0xd8 && content[2] === 0xff;
+    const png = content.length > 8 && content.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]));
+    if (!jpeg && !png) throw new DomainError(`Marked page ${i + 1} is not a JPEG or PNG image`, 422);
+    if (content.length > MAX_MARKED_PAGE_BYTES) throw new DomainError(`Marked page ${i + 1} is larger than 1 MB`, 422);
+    return { ext: jpeg ? '.jpg' : '.png', content };
+  });
 };
 
 /** Reminder n may go now: 1 to the most (the setting, 5 to start), each once, in order */

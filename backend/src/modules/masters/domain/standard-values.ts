@@ -139,6 +139,7 @@ export const BASELINE_REASONS: { kind: ReasonKind; code: string; label: string; 
   { kind: 'waste', code: 'COLOUR', label: 'Colour variation', needsNote: false },
   { kind: 'waste', code: 'REGISTER', label: 'Out of register', needsNote: false },
   { kind: 'waste', code: 'SET_OFF', label: 'Set-off / smudge', needsNote: false },
+  { kind: 'waste', code: 'MACHINE_FAULT', label: 'Machine fault', needsNote: false },
   { kind: 'waste', code: 'PAPER', label: 'Paper defect', needsNote: false },
   { kind: 'waste', code: 'OTHER', label: 'Other', needsNote: true },
   { kind: 'downtime', code: 'POWER', label: 'Power cut', needsNote: false },

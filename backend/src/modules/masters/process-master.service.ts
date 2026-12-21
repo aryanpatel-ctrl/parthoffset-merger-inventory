@@ -4,8 +4,8 @@ import { AuditService } from '../../core/audit/audit.service';
 import { DomainError } from '../../core/domain-error';
 import { mainPlant } from '../../core/org/main-plant';
 import { Ctx } from '../../db/db.service';
-import { machines, operationTypes, routings, routingSteps, suppliers } from '../../db/schema';
-import { ALWAYS_ON, CUSTOM_STAGES, NEEDED_MATERIALS, NEEDED_TOOLS, neededMaterialLabel, OPERATION_KINDS, OperationCatalogue, OperationKind, operationKindOf, STAGE_LABELS } from './domain/operations';
+import { machines, operationTypes, qcCheckLists, routings, routingSteps, suppliers } from '../../db/schema';
+import { EXECUTION_LABELS, EXECUTIONS, ALWAYS_ON, CUSTOM_STAGES, NEEDED_MATERIALS, NEEDED_TOOLS, neededMaterialLabel, OPERATION_KINDS, OperationCatalogue, OperationKind, operationKindOf, STAGE_LABELS } from './domain/operations';
 import { BASELINE_WORK_AREAS, JOB_WORKER_TYPE, standardRoutingSteps, WORK_AREA_TYPE } from './domain/standard-values';
 import { MachinesService } from './machines.service';
 import { SuppliersService } from './suppliers.service';
@@ -20,9 +20,19 @@ export interface ProcessInput {
   needsTools?: unknown;
   /** Its output waits for an accepted in-process quality check (owner 2026-11-21) */
   inProcessCheck?: unknown;
+  /** It takes nothing until the step before it has its final entry (owner 2026-12-13) */
+  waitsForPrevious?: unknown;
   /** The press, and the step that reworks rejected finished goods by default (not sent: they stay) */
   isPress?: unknown;
   defaultRework?: unknown;
+  /** Its QC (owner 2026-12-14, the final flow): template, rework allowed, where it runs, part batches */
+  qcTemplateId?: unknown;
+  reworkAllowed?: unknown;
+  execution?: unknown;
+  partialTransfer?: unknown;
+  /** First-piece QC before the run (owner 2026-12-20) */
+  firstPieceCheck?: unknown;
+  minTransfer?: unknown;
   machineIds?: string[];
   jobWorkerIds?: string[];
   normallyAt?: { kind?: string; id?: string | null };
@@ -115,7 +125,8 @@ export class ProcessMasterService {
       // A built-in one may be renamed and, unless the flow needs it, taken off the list (owner 2026-11-26)
       platformLabel: def.builtIn ? OPERATION_KINDS[op as keyof typeof OPERATION_KINDS].label : null,
       staysOn: def.builtIn ? (ALWAYS_ON as Record<string, string>)[op] ?? null : null,
-      needsMaterials: [...def.materials], needsTools: [...def.tools], inProcessCheck: def.inProcessCheck, isPress: def.isPress, defaultRework: def.defaultRework,
+      needsMaterials: [...def.materials], needsTools: [...def.tools], inProcessCheck: def.inProcessCheck, waitsForPrevious: def.waitsForPrevious, isPress: def.isPress, defaultRework: def.defaultRework,
+      qcTemplateId: def.qcTemplateId, reworkAllowed: def.reworkAllowed, execution: def.execution, partialTransfer: def.partialTransfer, firstPieceCheck: def.firstPieceCheck, minTransfer: def.minTransfer,
       machines: own.map((m) => ({ id: m.id, name: m.name })),
       outsource: outside.length > 0,
       jobWorkers: outside.map((m) => ({ id: m.supplierId as string, name: workers.get(m.supplierId as string) ?? m.name })),
@@ -135,6 +146,9 @@ export class ProcessMasterService {
     const master = new Map((await ctx.tx.select({ code: operationTypes.code, id: operationTypes.id, description: operationTypes.description, isCorrectiveOperation: operationTypes.isCorrectiveOperation }).from(operationTypes)).map((r) => [r.code, r]));
     // ERPNext Operation › Sub Operations and Total Operation Time (their minutes together)
     const subs = await this.opTypes.subOperationsByCode(ctx);
+    // Its QC template's choices (owner 2026-12-14): the in-process check lists made for each process (Master › QC Templates)
+    const templates = await ctx.tx.select({ id: qcCheckLists.id, name: qcCheckLists.name, operation: qcCheckLists.operation, status: qcCheckLists.status }).from(qcCheckLists)
+      .where(eq(qcCheckLists.stage, 'in_process')).orderBy(asc(qcCheckLists.name));
     return {
       // Every active process type, the factory's own too (owner 2026-11-17)
       rows: kinds.codes({ activeOnly: !opts.all }).map((op) => {
@@ -143,7 +157,8 @@ export class ProcessMasterService {
         const at = places.find((m) => m.id === workCentreId);
         const subOperations = subs.get(op) ?? [];
         return {
-          ...row, operationId: master.get(op)?.id ?? null, description: master.get(op)?.description ?? null, isCorrectiveOperation: master.get(op)?.isCorrectiveOperation ?? false, workstation: at ? { id: at.id, name: at.name } : null,
+          ...row, qcTemplate: (() => { const t = templates.find((x) => x.id === row.qcTemplateId); return t ? { id: t.id, name: t.name, active: t.status === 1 } : null; })(),
+          operationId: master.get(op)?.id ?? null, description: master.get(op)?.description ?? null, isCorrectiveOperation: master.get(op)?.isCorrectiveOperation ?? false, workstation: at ? { id: at.id, name: at.name } : null,
           subOperations, totalOperationTime: Math.round(subOperations.reduce((t, x) => t + x.timeInMins, 0) * 100) / 100,
         };
       }),
@@ -154,6 +169,9 @@ export class ProcessMasterService {
         toolTypes: Object.entries(NEEDED_TOOLS).map(([value, label]) => ({ value, label })),
         // Where a process of the factory's own may run (the Add process form)
         stages: CUSTOM_STAGES.map((value) => ({ value, label: STAGE_LABELS[value] })),
+        // The QC part (owner 2026-12-14): each process's active templates, and where a process may run
+        qcTemplates: templates.filter((t) => t.status === 1).map((t) => ({ id: t.id, name: t.name, operation: t.operation })),
+        executions: EXECUTIONS.map((value) => ({ value, label: EXECUTION_LABELS[value] })),
       },
     };
   }
@@ -162,8 +180,9 @@ export class ProcessMasterService {
   async set(ctx: Ctx, code: string, input: ProcessInput) {
     const kinds = await this.opTypes.catalogue(ctx);
     const op = operationKindOf(code, kinds);
-    if ([input.needsMaterials, input.needsTools, input.inProcessCheck, input.isPress, input.defaultRework].some((v) => v !== undefined)) {
-      await this.opTypes.setNeeds(ctx, op, { materials: input.needsMaterials, tools: input.needsTools, inProcessCheck: input.inProcessCheck, isPress: input.isPress, defaultRework: input.defaultRework });
+    if ([input.needsMaterials, input.needsTools, input.inProcessCheck, input.waitsForPrevious, input.isPress, input.defaultRework, input.qcTemplateId, input.reworkAllowed, input.execution, input.partialTransfer, input.firstPieceCheck, input.minTransfer].some((v) => v !== undefined)) {
+      await this.opTypes.setNeeds(ctx, op, { materials: input.needsMaterials, tools: input.needsTools, inProcessCheck: input.inProcessCheck, waitsForPrevious: input.waitsForPrevious, isPress: input.isPress, defaultRework: input.defaultRework,
+        qcTemplateId: input.qcTemplateId, reworkAllowed: input.reworkAllowed, execution: input.execution, partialTransfer: input.partialTransfer, firstPieceCheck: input.firstPieceCheck, minTransfer: input.minTransfer });
     }
     const plantId = await this.plantId(ctx);
     const { routingId, steps } = await this.routed(ctx, plantId);

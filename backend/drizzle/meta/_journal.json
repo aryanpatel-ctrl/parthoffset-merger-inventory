@@ -1744,6 +1744,244 @@
       "when": 1795471000000,
       "tag": "0279_operation_card_run_at",
       "breakpoints": true
+    },
+    {
+      "idx": 280,
+      "version": "7",
+      "when": 1795472000000,
+      "tag": "0280_waste_reason_machine_fault",
+      "breakpoints": true
+    },
+    {
+      "idx": 281,
+      "version": "7",
+      "when": 1795473000000,
+      "tag": "0281_timer_ended_by",
+      "breakpoints": true
+    },
+    {
+      "idx": 282,
+      "version": "7",
+      "when": 1795474000000,
+      "tag": "0282_sco_goes_with",
+      "breakpoints": true
+    },
+    {
+      "idx": 283,
+      "version": "7",
+      "when": 1795475000000,
+      "tag": "0283_tool_out_with",
+      "breakpoints": true
+    },
+    {
+      "idx": 284,
+      "version": "7",
+      "when": 1795476000000,
+      "tag": "0284_scr_short_qty",
+      "breakpoints": true
+    },
+    {
+      "idx": 285,
+      "version": "7",
+      "when": 1795477000000,
+      "tag": "0285_rejection_notes",
+      "breakpoints": true
+    },
+    {
+      "idx": 286,
+      "version": "7",
+      "when": 1795478000000,
+      "tag": "0286_coating_lamination_standards",
+      "breakpoints": true
+    },
+    {
+      "idx": 287,
+      "version": "7",
+      "when": 1795478100000,
+      "tag": "0287_corrective_reworks_waste",
+      "breakpoints": true
+    },
+    {
+      "idx": 288,
+      "version": "7",
+      "when": 1795478200000,
+      "tag": "0288_receipt_extra_pieces",
+      "breakpoints": true
+    },
+    {
+      "idx": 289,
+      "version": "7",
+      "when": 1795478300000,
+      "tag": "0289_in_process_check_quantities",
+      "breakpoints": true
+    },
+    {
+      "idx": 290,
+      "version": "7",
+      "when": 1795478400000,
+      "tag": "0290_process_waits_for_previous",
+      "breakpoints": true
+    },
+    {
+      "idx": 291,
+      "version": "7",
+      "when": 1795478500000,
+      "tag": "0291_entry_corrects_row",
+      "breakpoints": true
+    },
+    {
+      "idx": 292,
+      "version": "7",
+      "when": 1795478600000,
+      "tag": "0292_loss_claims",
+      "breakpoints": true
+    },
+    {
+      "idx": 293,
+      "version": "7",
+      "when": 1795478700000,
+      "tag": "0293_issue_receiver_confirms",
+      "breakpoints": true
+    },
+    {
+      "idx": 294,
+      "version": "7",
+      "when": 1795478800000,
+      "tag": "0294_fg_packs",
+      "breakpoints": true
+    },
+    {
+      "idx": 295,
+      "version": "7",
+      "when": 1795478900000,
+      "tag": "0295_in_process_quality_hold",
+      "breakpoints": true
+    },
+    {
+      "idx": 296,
+      "version": "7",
+      "when": 1795479000000,
+      "tag": "0296_process_qc_template",
+      "breakpoints": true
+    },
+    {
+      "idx": 297,
+      "version": "7",
+      "when": 1795479100000,
+      "tag": "0297_qc_requests_wip_transfers",
+      "breakpoints": true
+    },
+    {
+      "idx": 298,
+      "version": "7",
+      "when": 1795479200000,
+      "tag": "0298_return_qc_marks",
+      "breakpoints": true
+    },
+    {
+      "idx": 299,
+      "version": "7",
+      "when": 1795565600000,
+      "tag": "0299_process_flow_cutover",
+      "breakpoints": true
+    },
+    {
+      "idx": 300,
+      "version": "7",
+      "when": 1795652000000,
+      "tag": "0300_rejection_note_part",
+      "breakpoints": true
+    },
+    {
+      "idx": 301,
+      "version": "7",
+      "when": 1795738400000,
+      "tag": "0301_first_piece_checks",
+      "breakpoints": true
+    },
+    {
+      "idx": 302,
+      "version": "7",
+      "when": 1795824800000,
+      "tag": "0302_run_size",
+      "breakpoints": true
+    },
+    {
+      "idx": 303,
+      "version": "7",
+      "when": 1795911200000,
+      "tag": "0303_fg_qc_four_buckets",
+      "breakpoints": true
+    },
+    {
+      "idx": 304,
+      "version": "7",
+      "when": 1795911300000,
+      "tag": "0304_lot_quality_holds",
+      "breakpoints": true
+    },
+    {
+      "idx": 305,
+      "version": "7",
+      "when": 1795911400000,
+      "tag": "0305_operator_skills",
+      "breakpoints": true
+    },
+    {
+      "idx": 306,
+      "version": "7",
+      "when": 1795911500000,
+      "tag": "0306_proof_of_delivery",
+      "breakpoints": true
+    },
+    {
+      "idx": 307,
+      "version": "7",
+      "when": 1795911600000,
+      "tag": "0307_min_transfer_quantity",
+      "breakpoints": true
+    },
+    {
+      "idx": 308,
+      "version": "7",
+      "when": 1795911700000,
+      "tag": "0308_artwork_reminders_to_ten",
+      "breakpoints": true
+    },
+    {
+      "idx": 309,
+      "version": "7",
+      "when": 1795911800000,
+      "tag": "0309_order_comment",
+      "breakpoints": true
+    },
+    {
+      "idx": 310,
+      "version": "7",
+      "when": 1795911900000,
+      "tag": "0310_artwork_links_two_devices",
+      "breakpoints": true
+    },
+    {
+      "idx": 311,
+      "version": "7",
+      "when": 1795912000000,
+      "tag": "0311_sob_bindings_uv_matte_plate",
+      "breakpoints": true
+    },
+    {
+      "idx": 312,
+      "version": "7",
+      "when": 1795912100000,
+      "tag": "0312_artwork_marked_pages",
+      "breakpoints": true
+    },
+    {
+      "idx": 313,
+      "version": "7",
+      "when": 1795912200000,
+      "tag": "0313_certificate_of_analysis",
+      "breakpoints": true
     }
   ]
 }

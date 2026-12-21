@@ -22,8 +22,11 @@ describe('a step\'s state', () => {
     expect(laneStateOf(step({ needs: ['Die: being made (PS-12)'] }), 'in_process')).toEqual({ state: 'waiting', reason: 'Needs Die: being made (PS-12)' });
     expect(laneStateOf(step({ status: 'work_in_progress', available: 0 }), 'in_process')).toEqual({ state: 'waiting', reason: 'Waits for Printing to give more' });
     // The step before is finished and everything it gave is taken (JOB-021126's die cutting): it is finished, not waited on
-    expect(laneStateOf(step({ status: 'work_in_progress', available: 0, sourceDone: true }), 'in_process')).toEqual({ state: 'started', reason: 'Everything Printing gave is taken: open it and press Finish step' });
+    expect(laneStateOf(step({ status: 'work_in_progress', available: 0, sourceDone: true }), 'in_process')).toEqual({ state: 'started', reason: 'Everything Printing gave is taken: open it and press Complete' });
     expect(laneStateOf(step({ status: 'work_in_progress', available: 0, sourceDone: true, sourceCheck: 'pending', sourceHeld: true }), 'in_process').state).toBe('waiting');
+    // A first step that took all it was planned to take (owner 2026-12-04, OPC-2026-27-0122): finished the same way
+    expect(laneStateOf(step({ status: 'work_in_progress', available: 0, sourceLabel: null, allTaken: true }), 'in_process')).toEqual({ state: 'started', reason: 'Everything it was planned to take is taken: open it and press Complete' });
+    expect(laneStateOf(step({ status: 'work_in_progress', available: 0, sourceLabel: null }), 'in_process').state).toBe('waiting');
   });
 });
 

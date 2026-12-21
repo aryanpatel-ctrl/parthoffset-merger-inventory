@@ -19,6 +19,7 @@ import { useFormSubmit } from "../../../../hooks/useFormSubmit";
 import { useFormValidation } from "../../../../hooks/useFormValidation";
 import { required, maxLength, custom, noEmoji } from "../../../../utils/validationRules";
 import useInventoryEnums from "../../../inventory/hooks/useInventoryEnums";
+import { useFormDefaults } from "../../../../hooks/useFormDefaults";
 
 // The server's largest sheet side: 200 inches
 const MAX_SIDE_INCH = 200;
@@ -70,6 +71,9 @@ export default function PaperUpdateForm({ id: propId, isReadOnly = false, onClos
   } = useFormState({ propId, isReadOnly });
   // In quick-add mode never pick up the host page's route id (e.g. /material-requisition/edit/:id)
   const id = isQuickAdd ? null : stateId;
+  // Paper Type is asked on a new paper always, and on an edited one too where the factory says (setting, on unless off)
+  const formDefaults = useFormDefaults();
+  const needsType = !id || formDefaults?.paperNeedsType !== false;
   // Its Paper Type (owner 2026-11-22): the order's paper type, from Master › Paper Type; the quality is its brand or grade
   const paperTypes = (useMasterData().get("paperTypes") || []).filter((t) => t?.name);
   const [paper, setPaper] = useState(() => ({
@@ -148,8 +152,8 @@ export default function PaperUpdateForm({ id: propId, isReadOnly = false, onClos
   const { validate, clearError, errors: validationErrors } = useFormValidation({
     rules: {
       // Only what the master needs and keeps: the rest is optional, so a paper moved from the old app can be saved
-      // A new paper says its type; one moved from the old app without it still saves (it is asked for, below)
-      ...(id ? {} : { paperType: [required("Paper Type is required.")] }),
+      // A new paper says its type; an edited one too unless the factory turned it off (it says whether the paper is coated)
+      ...(needsType ? { paperType: [required("Paper Type is required.")] } : {}),
       // Chosen from Master › Paper Quality (report 2026-12-01); a paper read before it was linked still has its words
       paperQuality: [custom((value) => (value || String(paper.quality ?? "").trim() ? null : "Quality is required."))],
       gsm: [
@@ -332,7 +336,7 @@ export default function PaperUpdateForm({ id: propId, isReadOnly = false, onClos
           <Box w="100%">
           <SimpleGrid columns={{ base: 1, md: 4 }} spacing={4} w="100%">
             <FormSection title="Paper" hint="What the paper is: its type, quality, GSM and mill" />
-            <FormControl isRequired={!id} isInvalid={mergedErrors.paperType} data-testid="paper-type">
+            <FormControl isRequired={needsType} isInvalid={mergedErrors.paperType} data-testid="paper-type">
               <CustomFormLabel>Paper Type</CustomFormLabel>
               <CustomSelect
                 placeholder="Select Paper Type"

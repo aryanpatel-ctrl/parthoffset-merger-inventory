@@ -37,16 +37,20 @@ const itemsOut = async (ctx: Ctx, ids: string[], map: MapItem) => (await itemRec
 
 // ---------------------------------------------------------------- suppliers and vendors (by role)
 
-export const partyPage = async (ctx: Ctx, svc: SuppliersService, query: Row, role: 'material' | 'tooling', map: MapSupplier): Promise<OldPage<Row>> => {
+/** A role, or null: every supplier (the merged Supplier screen's All tab) */
+export type PartyRole = 'material' | 'tooling' | 'job_work' | null;
+const hasRole = (role: PartyRole) => (roles: string[]) => !role || roles.includes(role);
+
+export const partyPage = async (ctx: Ctx, svc: SuppliersService, query: Row, role: PartyRole, map: MapSupplier): Promise<OldPage<Row>> => {
   const q = oldListQuery(query);
   const status = listStatus(q.status);
   const named = filterIds(q.filter);
   if (named) {
-    const records = (await supplierRecords(ctx, await knownIds(ctx.tx, suppliers, named))).filter((x) => x.record.roles.includes(role) && statusOk(status)(x.record.status));
+    const records = (await supplierRecords(ctx, await knownIds(ctx.tx, suppliers, named))).filter((x) => hasRole(role)(x.record.roles) && statusOk(status)(x.record.status));
     return onePage(records.map((x) => map(x.record, x.createdBy)));
   }
   return collectPages<Row>({ page: q.page, limit: q.limit }, async (page, limit) => {
-    const got = await svc.list(ctx, { q: q.search || undefined, role, status, page: String(page), limit: String(limit) });
+    const got = await svc.list(ctx, { q: q.search || undefined, role: role ?? undefined, status, page: String(page), limit: String(limit) });
     return { data: await suppliersOut(ctx, got.data.map((r) => r.id), map), pagination: got.pagination };
   });
 };

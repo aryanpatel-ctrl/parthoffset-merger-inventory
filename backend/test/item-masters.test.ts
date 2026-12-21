@@ -206,7 +206,9 @@ describe('templates and variants', () => {
     expect(family.template.name).toBe('Art Card - 300 GSM - ITC');
     expect(family.variants.map((v: { current: boolean; size: string }) => [v.size, v.current])).toEqual([['23 x 36 in', true]]);
     // The paper form picks a template and a size; the quality and mill are the template's
-    const made = (await boss.post('/paper', { template: tpl.data[0]._id, sizeWidth: '20', sizeLength: '30', quality: 'ignored', gsm: 999 })).body.data;
+    // The paper form asks its Paper Type (setting masters.paper_needs_type)
+    await inT((ctx) => app.get(PaperTypesService).create(ctx, { name: 'Variant Board' }));
+    const made = (await boss.post('/paper', { template: tpl.data[0]._id, paperType: 'Variant Board', sizeWidth: '20', sizeLength: '30', quality: 'ignored', gsm: 999 })).body.data;
     expect(made).toMatchObject({ name: 'Art Card - 300 GSM - ITC - 20 x 30 in', quality: 'Art Card', mill: 'ITC', gsm: 300, variantOf: tpl.data[0]._id });
   });
 });

@@ -30,9 +30,11 @@ import { inScope, DataScope } from '../../core/authz/data-scope';
 import type { SobChanged } from '../sales/order-flow-hooks';
 import { OrdersService } from '../sales/orders.service';
 import { SobService } from '../sales/sob.service';
-import { askedOf, checkPaperLimit, coloursOf, fitsNote, grownRowOf, increaseOf, inkLinesOf, paperSheetsOf, positionsOf, positiveWhole, ProcessColour, wholeOrZero } from './domain/production-rules';
+import { askedOf, checkPaperLimit, coloursOf, fitsNote, grownRowOf, increaseOf, paperSheetsOf, positionsOf, positiveWhole, ProcessColour, wholeOrZero } from './domain/production-rules';
 import { INK_SIDES, InkPlate, InkSide, platesAgainstCard } from './domain/ink-rules';
+import { pageTooSmall } from './domain/sheet-checks';
 import { InkCalculatorService } from './ink-calculator.service';
+import { FinishCalculatorService } from './finish-calculator.service';
 import { JobCalculationService } from './job-calculation.service';
 import { deliveryDates } from './delivery-dates';
 import { JobDemandService } from './job-demand.service';
@@ -41,9 +43,9 @@ import { cardRowsOf, JobPlanService, processOfSob } from './job-plan.service';
 import { materialStepOf } from './domain/plan-steps';
 import { PlannedOperation } from './domain/operations-plan';
 import { calculatedMaterial, OperationCatalogue, OperationKind, operationKindOf, operationsAsked } from '../masters/domain/operations';
-import { CALCULATION_METHODS, enteredReminder } from './domain/job-calculation';
+import { CALCULATION_METHODS } from './domain/job-calculation';
 import { JobSheetService } from './job-sheet.service';
-import { DISPATCH, DISPATCH_GONE, DISPATCHED_AS, JC, JS, JOB_CARD_RUNNING, JOB_CARD_SUBMITTED, INK_KG_UNREAD, PROCESS_INKS } from './production-types';
+import { DISPATCH, DISPATCH_GONE, DISPATCHED_AS, JC, JS, JOB_CARD_RUNNING, JOB_CARD_SUBMITTED, PROCESS_INKS } from './production-types';
 import { OperationTypesService } from '../masters/operation-types.service';
 
 export interface JobCardInput {
@@ -109,6 +111,7 @@ export class JobCardService {
     private readonly procurement: ProcurementHooks,
     private readonly reservations: ReservationService,
     private readonly ink: InkCalculatorService,
+    private readonly finish: FinishCalculatorService,
     private readonly heldIn: HeldInService,
     private readonly opTypes: OperationTypesService,
   ) {}
@@ -155,7 +158,7 @@ export class JobCardService {
     await this.savePlan(ctx, id, plan.operations as unknown as Record<string, unknown>[], plan.blocks);
     const card = await this.get(ctx, id);
     const requiredBy = (await this.deliveryOf(ctx, [id])).get(id) ?? null;
-    await this.demand.follow(ctx, card, await this.calculation.snapshot(ctx, card, await this.inkPlan(ctx, card)), requiredBy);
+    await this.demand.follow(ctx, card, await this.calculation.snapshot(ctx, card, await this.inkPlan(ctx, card), await this.finishPlan(ctx, card)), requiredBy);
   }
 
   /**
@@ -164,10 +167,15 @@ export class JobCardService {
    */
   private async otherMaterials(ctx: Ctx, card: Awaited<ReturnType<JobCardService['get']>>) {
     const demand = await this.demand.required(ctx, card.id);
-    if (!demand) return this.enteredPlan(ctx, card.id);
+    if (!demand) {
+      // No demand yet: what is typed, and the coating and lamination worked out (owner 2026-12-10)
+      const typed = await this.enteredPlan(ctx, card.id);
+      const finish = await this.finishPlan(ctx, card);
+      return { lines: [...typed.lines, ...finish.lines.map((l) => ({ itemId: l.itemId, quantity: l.quantity, uom: 'Kg', for: [l.specification] }))], skipped: [...typed.skipped, ...finish.notes] };
+    }
     const skipped = [...demand.notes];
     const active = [];
-    for (const l of demand.lines.filter((x) => x.method !== 'parent_sheet' && x.method !== 'ink')) {
+    for (const l of demand.lines.filter((x) => x.method !== 'parent_sheet' && x.method !== 'ink' && x.method !== 'ink_estimated')) {
       if (l.status === 1) active.push({ itemId: l.itemId, quantity: l.requiredQty, uom: l.uom, how: l.how, orderNumber: l.orderNumber });
       else skipped.push(`${l.how}: ${l.itemName} is inactive`);
     }
@@ -449,28 +457,46 @@ export class JobCardService {
 
   /**
    * The ink lines an MR from the card asks (paper aside), and what could not be asked: worked out from the sheet's PDFs
-   * (its sheets and wastage × each plate's inked m² × the paper's g/m²); a printed side with no PDF read asks the set Kg a colour (production.ink_kg_unread)
+   * (its sheets and wastage × each plate's inked m² × the paper's g/m²); a printed side with no PDF read is estimated
+   * from its sheets and said (owner 2026-12-12: was a fixed Kg a colour, unsaid). `sheets`: the extra sheets of a
+   * reprint or an order increase (`more`: no press minimum)
    */
-  private async inkPlan(ctx: Ctx, card: Awaited<ReturnType<JobCardService['get']>>) {
-    const read = await this.readInk(ctx, card, card.sheetQuantity + card.wastage);
-    if (!read) return this.fixedInkPlan(ctx, card, card.process.colours);
-    const { sheet, plan } = read;
+  private async inkPlan(ctx: Ctx, card: Awaited<ReturnType<JobCardService['get']>>, sheets = card.sheetQuantity + card.wastage, more = false) {
+    const read = await this.readInk(ctx, card, sheets, more);
     const printed = (side: InkSide) => coloursOf(card.process.sobs.map((s) => ({ colors: s[side].colors ?? { c: false, m: false, y: false, k: false }, pantoneInkIds: s[side].pantoneInkIds ?? [] })));
-    const lines: { itemId: string; quantity: number; for: string[]; specification?: string }[] = [...plan.lines];
-    const skipped = [...plan.skipped];
+    const lines: { itemId: string; quantity: number; for: string[]; specification?: string; estimated?: boolean }[] = read ? read.plan.lines.map((l) => ({ ...l })) : [];
+    const skipped = read ? [...read.plan.skipped] : [];
     for (const side of INK_SIDES) {
       const colours = printed(side);
-      const reading = await this.ink.reading(ctx, sheet[side]);
-      if (reading) { skipped.push(...platesAgainstCard(side, reading.plates as InkPlate[], colours)); continue; }
+      const reading = read ? await this.ink.reading(ctx, read.sheet[side]) : null;
+      if (reading) {
+        skipped.push(...platesAgainstCard(side, reading.plates as InkPlate[], colours));
+        // A one-carton PDF on a sheet of many ups would ask far too little ink (owner 2026-12-12)
+        const page = reading.pageWidthIn && reading.pageLengthIn ? { widthIn: Number(reading.pageWidthIn), lengthIn: Number(reading.pageLengthIn) } : null;
+        if (!more) skipped.push(...pageTooSmall(side, page, await this.paperSizeOf(ctx, card.paperItemId), card.paperCut));
+        continue;
+      }
       if (!colours.c && !colours.m && !colours.y && !colours.k && !colours.pantoneInkIds.length) continue;
-      const fixed = await this.fixedInkPlan(ctx, card, colours);
-      skipped.push(`The ${side} has no PDF read: its inks are asked at ${fixed.kg} Kg a colour (System Settings › Production)`, ...fixed.skipped);
-      for (const l of fixed.lines) {
+      const estimated = await this.ink.estimate(ctx, { plantId: card.plantId, side, sheets, paperItemId: card.paperItemId, cut: card.paperCut, colours, orderIds: [...new Set(card.rows.map((r) => r.orderId))] });
+      skipped.push(...estimated.skipped);
+      for (const l of estimated.lines) {
         const same = lines.find((x) => x.itemId === l.itemId);
-        if (same) { same.quantity = Math.round((same.quantity + l.quantity) * 1000) / 1000; same.for.push(...l.for); } else lines.push(l);
+        if (!same) { lines.push(l); continue; }
+        same.quantity = Math.round((same.quantity + l.quantity) * 1000) / 1000;
+        same.for.push(...l.for);
+        same.specification = [same.specification, l.specification].filter(Boolean).join('; ').slice(0, 500);
+        same.estimated = true;
       }
     }
     return { lines, skipped };
+  }
+
+  /** The paper's size from the Item master; null when it has none */
+  private async paperSizeOf(ctx: Ctx, paperItemId: string) {
+    const a = (await this.items.get(ctx, paperItemId)).attributes as { widthIn?: number | string; lengthIn?: number | string };
+    const widthIn = Number(a.widthIn);
+    const lengthIn = Number(a.lengthIn);
+    return widthIn > 0 && lengthIn > 0 ? { widthIn, lengthIn } : null;
   }
 
   /** What these sheets ask of the inks of the sheet's PDFs; null when no PDF was read */
@@ -485,19 +511,18 @@ export class JobCardService {
     return { sheet, plan };
   }
 
-  /** The fixed ink lines: the set Kg a colour, and the colours skipped because no ink is set for them */
-  private async fixedInkPlan(ctx: Ctx, card: Awaited<ReturnType<JobCardService['get']>>, colours: Parameters<typeof inkLinesOf>[0]) {
-    const processInks = (await this.settings.get<Partial<Record<ProcessColour, string | null>>>(ctx, PROCESS_INKS, { plantId: card.plantId })).value;
-    const kg = (await this.settings.get<number>(ctx, INK_KG_UNREAD, { plantId: card.plantId })).value;
-    const plan = inkLinesOf(colours, processInks, kg);
-    const lines = [];
-    for (const l of plan.lines) {
-      const [item] = await ctx.tx.select({ id: items.id, itemType: items.itemType, name: items.name, status: items.status }).from(items).where(eq(items.id, l.itemId)).limit(1);
-      if (!item || item.itemType !== 'ink') plan.skipped.push(`${l.for.join(', ')}: the item set for it is not an ink`);
-      else if (item.status !== 1) plan.skipped.push(`${l.for.join(', ')}: ${item.name} is inactive`);
-      else lines.push(l);
-    }
-    return { lines: lines as { itemId: string; quantity: number; for: string[]; specification?: string }[], skipped: plan.skipped, kg };
+  /**
+   * The coating and lamination these sheets ask (owner 2026-12-10): each side's options' materials and rates, the paper's
+   * size and cut, the gloss read from the PDF. More sheets of a job already set up (`more`) ask no fixed Kg
+   */
+  private async finishPlan(ctx: Ctx, card: Awaited<ReturnType<JobCardService['get']>>, sheets = card.sheetQuantity + card.wastage, more = false) {
+    const [sheet] = await ctx.tx.select({ front: jobSheets.frontInkReadingId, back: jobSheets.backInkReadingId }).from(jobSheets).where(eq(jobSheets.id, card.sheetId)).limit(1);
+    return this.finish.plan(ctx, {
+      plantId: card.plantId, sheets, paperItemId: card.paperItemId, cut: card.paperCut, withFixed: !more,
+      sobs: card.process.sobs.map((s) => ({ sobId: s.sobId, processSide: s.processSide, front: s.front ?? {}, back: s.back ?? {} })),
+      rows: card.rows.map((r) => ({ sobId: r.sobId, orderNumber: r.orderNumber, productName: r.productName, separatedWidthIn: r.separatedWidthIn ?? null, separatedLengthIn: r.separatedLengthIn ?? null, separatedSheetsPerParent: r.separatedSheetsPerParent ?? null })),
+      readings: { front: sheet?.front ?? null, back: sheet?.back ?? null },
+    });
   }
 
   /** What is typed on the card, as an MR asks it; an inactive material is said, not asked */
@@ -528,12 +553,17 @@ export class JobCardService {
       const item = await this.items.get(ctx, l.itemId);
       lines.push({ id: null, from: 'calculated', itemId: item.id, itemCode: item.code, itemName: item.name, itemType: item.itemType, quantity: l.quantity, uom: 'Kg', remark: l.specification ?? l.for.join(', '), inactive: false, operation: 'printing' });
     }
+    const finish = await this.finishPlan(ctx, card);
+    for (const l of finish.lines) {
+      const item = await this.items.get(ctx, l.itemId);
+      lines.push({ id: null, from: 'calculated', itemId: item.id, itemCode: item.code, itemName: item.name, itemType: item.itemType, quantity: l.quantity, uom: 'Kg', remark: l.specification, inactive: false, operation: l.kind });
+    }
     const entered = await this.calculation.enteredOf(ctx, id);
     for (const e of entered) lines.push({ id: e.id, from: 'entered', itemId: e.itemId, itemCode: e.itemCode, itemName: e.itemName, itemType: e.itemType, quantity: e.quantity, uom: e.uom, remark: e.remark, inactive: e.itemStatus !== 1, operation: e.operation });
     const planned = ((card.plannedOperations ?? []) as unknown as PlannedOperation[]).map((o) => o.operation);
     const asked = planned.length ? planned : operationsAsked({ paperCut: card.paperCut, sobs: card.process.sobs }, kinds).operations.map((o) => o.operation as OperationKind);
-    const reminder = enteredReminder([...new Set(asked)], entered.length, kinds);
-    const warnings = [...(reminder ? [reminder] : []), ...ink.skipped, ...entered.filter((e) => e.itemStatus !== 1).map((e) => `${e.itemName} is inactive: change it or remove it`)];
+    // No general "no other material is entered" line (owner 2026-12-04): each process's own line says what it lacks
+    const warnings = [...ink.skipped, ...finish.notes, ...entered.filter((e) => e.itemStatus !== 1).map((e) => `${e.itemName} is inactive: change it or remove it`)];
     // The processes a typed line may be for (Production Planning): the job's, in its order; a line with none chosen goes to
     // the first that takes its type and doesn't have it calculated (glue to pasting, not to printing's inks)
     const processes = [...new Set(asked)].map((code) => ({ code, label: kinds.label(code) }));
@@ -570,7 +600,9 @@ export class JobCardService {
    */
   private async assertNotCalculated(ctx: Ctx, card: Awaited<ReturnType<JobCardService['get']>>, f: { itemId: string; itemName: string; itemType: string }) {
     if (calculatedMaterial('', f.itemType)) throw new DomainError(`${f.itemName} is paper: the job's paper comes from its Job Sheet (${card.paperName}). Ask more paper on a supplementary MR`, 422);
-    if ((await this.inkPlan(ctx, card)).lines.some((l) => l.itemId === f.itemId)) throw new DomainError(`${f.itemName} is already calculated for printing (from the PDF or the Kg setting): it is not typed as well`, 422);
+    if ((await this.inkPlan(ctx, card)).lines.some((l) => l.itemId === f.itemId)) throw new DomainError(`${f.itemName} is already calculated for printing (from the PDF, or estimated with no PDF): it is not typed as well`, 422);
+    const finished = (await this.finishPlan(ctx, card)).lines.find((l) => l.itemId === f.itemId);
+    if (finished) throw new DomainError(`${f.itemName} is already calculated for ${finished.kind} (Master › Coating & Lamination): it is not typed as well`, 422);
   }
 
   private async openForMaterials(ctx: Ctx, id: string) {
@@ -650,6 +682,36 @@ export class JobCardService {
   }
 
   /**
+   * Every calculated material of the job, with how it is worked out (owner 2026-12-14: "show all the calculation,
+   * coating, lamination like the others"): its paper from its sheets and cut, its inks (the PDF read, or estimated), its
+   * coatings and laminations from Master › Coating & Lamination. The same figures its MR asks; nothing saved
+   */
+  async calculationOf(ctx: Ctx, id: string) {
+    const card = await this.get(ctx, id);
+    const sheets = card.sheetQuantity + card.wastage;
+    const paper = await this.items.get(ctx, card.paperItemId);
+    const size = await this.paperSizeOf(ctx, card.paperItemId);
+    const read = await this.readInk(ctx, card, sheets);
+    const ink = await this.inkPlan(ctx, card, sheets);
+    const finish = await this.finishPlan(ctx, card, sheets);
+    const nameOf = async (itemId: string) => (await this.items.get(ctx, itemId)).name;
+    const inkLines = [];
+    for (const l of ink.lines) inkLines.push({ itemName: await nameOf(l.itemId), quantity: l.quantity, how: l.specification ?? null, estimated: !!l.estimated });
+    const finishLines = [];
+    for (const l of finish.lines) finishLines.push({ itemName: await nameOf(l.itemId), kind: l.kind, quantity: l.quantity, how: l.specification });
+    return {
+      number: card.number,
+      paper: {
+        itemName: paper.name, widthIn: size?.widthIn ?? null, lengthIn: size?.lengthIn ?? null, printingSheets: card.sheetQuantity, extraSheets: card.wastage, sheets,
+        cut: card.paperCut, paperSheets: card.paperSheets,
+        sheetSqm: size ? Math.round((size.widthIn * size.lengthIn * 0.00064516 / Math.max(1, card.paperCut)) * 10000) / 10000 : null,
+      },
+      ink: { read: read ? { rows: read.plan.rows, gsm: read.plan.gsm, paper: read.plan.paper, totalKg: read.plan.totalKg } : null, lines: inkLines, notes: ink.skipped },
+      finish: { rows: finish.rows, lines: finishLines, notes: finish.notes, uncoated: finish.uncoated },
+    };
+  }
+
+  /**
    * The material the card needs, live (never a stored status): per material (its paper; its inks as its MR asks
    * them; anything else its MRs ask) what it needs, what its MRs ask and were issued, the plant's usable stock, what is
    * reserved for this card's MRs and for others, what is free, and what is short: needed − issued − reserved for it
@@ -706,7 +768,10 @@ export class JobCardService {
         }),
       });
     }
-    return { jobCardId: card.id, number: card.number, status: card.status, paperSheets: card.paperSheets, materials: out, skipped: [...new Set([...skipped, ...rules.skipped])] };
+    // The demand's notes were frozen when it was worked out (owner 2026-12-04): the PDF against the Job Card is said
+    // fresh above, one line a side; the general "no other material" line is said per process by the Work Order's check
+    const stale = (note: string) => / PDF prints .+, which the Job Card doesn't ask$|^The Job Card prints .+, which its PDF doesn't have$| on this job: no other material is entered$/.test(note);
+    return { jobCardId: card.id, number: card.number, status: card.status, paperSheets: card.paperSheets, materials: out, skipped: [...new Set([...skipped, ...rules.skipped.filter((n) => !stale(n))])] };
   }
 
   /** The order a card's increase is for: the one asked, else the card's only order */
@@ -769,7 +834,8 @@ export class JobCardService {
       reason: `Order increase: ${order.number} ${row.orderQuantity} → ${order.quantity}`,
     });
     const main = (await this.mrs.ofJob(ctx, id)).find((m) => m.mrType === 'job' && m.status !== 'cancelled');
-    const extraInk = inc.extraSheets > 0 ? (await this.readInk(ctx, card, inc.extraSheets, true))?.plan.lines ?? [] : [];
+    const extraInk = inc.extraSheets > 0 ? (await this.inkPlan(ctx, card, inc.extraSheets, true)).lines : [];
+    const extraFinish = inc.extraSheets > 0 ? (await this.finishPlan(ctx, card, inc.extraSheets, true)).lines : [];
     let mr = null;
     // A job on its demand: that grew with the card, once. Only a job still on an MR asks the extra on another
     if (main && !main.systemDemand && main.status !== 'draft' && inc.extraPaper > 0) {
@@ -778,7 +844,8 @@ export class JobCardService {
       mr = await this.mrs.create(ctx, {
         mrType: 'supplementary', purposeCategory: 'order_increase', plantId: card.plantId, jobDocId: id, purpose: `Order increase: ${order.number} ${row.orderQuantity} → ${order.quantity} (${card.number}, main MR ${main.number})`,
         departmentId, urgency: 'normal',
-        lines: [{ itemId: card.paperItemId, quantity: inc.extraPaper, uom: 'Sheets' }, ...extraInk.map((l) => ({ itemId: l.itemId, quantity: l.quantity, uom: 'Kg', specification: l.specification }))],
+        lines: [{ itemId: card.paperItemId, quantity: inc.extraPaper, uom: 'Sheets' }, ...extraInk.map((l) => ({ itemId: l.itemId, quantity: l.quantity, uom: 'Kg', specification: l.specification })),
+          ...extraFinish.map((l) => ({ itemId: l.itemId, quantity: l.quantity, uom: 'Kg', specification: l.specification }))],
       }, actor, { departmentId });
       await this.docs.link(ctx, { fromId: main.id, toId: mr.id, relation: 'supplemented_by' });
     }
@@ -805,12 +872,14 @@ export class JobCardService {
   async reprintMr(ctx: Ctx, id: string, sheets: number, purpose: string, actor?: Principal) {
     const card = await this.get(ctx, id);
     const paper = Math.ceil(sheets / Math.max(1, card.paperCut));
-    const ink = (await this.readInk(ctx, card, sheets, true))?.plan.lines ?? [];
+    const ink = (await this.inkPlan(ctx, card, sheets, true)).lines;
+    const finish = (await this.finishPlan(ctx, card, sheets, true)).lines;
     const main = (await this.mrs.ofJob(ctx, id)).find((m) => m.mrType === 'job' && m.status !== 'cancelled');
     const departmentId = main ? (await this.mrs.get(ctx, main.id)).departmentId : null;
     const mr = await this.mrs.create(ctx, {
       mrType: 'supplementary', purposeCategory: 'wastage', plantId: card.plantId, jobDocId: id, purpose, departmentId, urgency: 'normal',
-      lines: [{ itemId: card.paperItemId, quantity: paper, uom: 'Sheets' }, ...ink.map((l) => ({ itemId: l.itemId, quantity: l.quantity, uom: 'Kg', specification: l.specification }))],
+      lines: [{ itemId: card.paperItemId, quantity: paper, uom: 'Sheets' }, ...ink.map((l) => ({ itemId: l.itemId, quantity: l.quantity, uom: 'Kg', specification: l.specification })),
+        ...finish.map((l) => ({ itemId: l.itemId, quantity: l.quantity, uom: 'Kg', specification: l.specification }))],
     }, actor, { departmentId });
     if (main) await this.docs.link(ctx, { fromId: main.id, toId: mr.id, relation: 'supplemented_by' });
     return { mr, paper };
@@ -1100,7 +1169,9 @@ export class JobCardService {
       q ? or(ilike(documents.number, likeText(q)), sql`${sheetNumber} ilike ${likeText(q)}`, ilike(jobCards.paperName, likeText(q)), sql`exists (select 1 from job_card_rows r where r.card_id = ${qualified(jobCards.id)} and (r.artwork_number ilike ${likeText(q)} or r.sob_number ilike ${likeText(q)}
         or r.order_number ilike ${likeText(q)} or r.client_name ilike ${likeText(q)} or r.product_name ilike ${likeText(q)}
         or exists (select 1 from orders_received o where o.id = r.order_id and o.po_no ilike ${likeText(q)})
-        or exists (select 1 from job_card_row_batches b where b.row_id = r.id and b.name ilike ${likeText(q)})))`) : undefined,
+        or exists (select 1 from job_card_row_batches b where b.row_id = r.id and b.name ilike ${likeText(q)})
+        or exists (select 1 from orders_received o left join categories cat on cat.id = o.category_id left join paper_types pt on pt.id = o.paper_type_id
+          where o.id = r.order_id and (cat.name ilike ${likeText(q)} or pt.name ilike ${likeText(q)}))))`) : undefined,
     );
     return { common, sheetNumber };
   }

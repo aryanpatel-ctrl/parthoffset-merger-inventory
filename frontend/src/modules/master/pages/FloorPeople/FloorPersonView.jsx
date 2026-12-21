@@ -51,6 +51,11 @@ export default function FloorPersonView({ id }) {
           {(person.workCentres || []).map((w) => w.name).join(", ")}
         </Field>
       </Box>
+      <Box gridColumn={{ md: "span 2" }}>
+        <Field label="Skills">
+          {(person.skills || []).map((k) => `${k.label}${k.validUntil ? ` (until ${new Date(`${k.validUntil}T00:00:00`).toLocaleDateString("en-IN")})` : ""}`).join(", ") || "-"}
+        </Field>
+      </Box>
     </SimpleGrid>
   );
 }

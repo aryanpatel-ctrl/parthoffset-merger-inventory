@@ -350,6 +350,7 @@ export const materialIssueService = {
   getByMR: async (mrId) => apiClient.get(ENDPOINTS.MATERIAL_ISSUE.BY_MR(mrId)),
   confirmIssue: async (id) => apiClient.post(ENDPOINTS.MATERIAL_ISSUE.ISSUE(id)),
   recordReturn: async (id, data) => apiClient.post(ENDPOINTS.MATERIAL_ISSUE.RETURN(id), data),
+  receive: async (id, data) => apiClient.post(ENDPOINTS.MATERIAL_ISSUE.RECEIVE(id), data),
   cancelReturn: async (id, returnIndex, data) => apiClient.post(ENDPOINTS.MATERIAL_ISSUE.CANCEL_RETURN(id, returnIndex), data),
   cancel: async (id, data) => apiClient.post(ENDPOINTS.MATERIAL_ISSUE.CANCEL(id), data),
   getPlaces: async (mrId) => apiClient.get(ENDPOINTS.MATERIAL_ISSUE.PLACES(mrId)),

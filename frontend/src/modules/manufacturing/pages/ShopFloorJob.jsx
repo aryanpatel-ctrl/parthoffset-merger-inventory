@@ -12,6 +12,7 @@ import { formatNumber } from "../../../shared/doc/format.js";
 import { ErpCard, ErpFields, ErpGrid, ErpHeadline, ErpPageHead, ErpSection, ErpSidebar, IndicatorPill } from "../../../shared/erp";
 import { Progress } from "./ShopFloor";
 import ShopFloorBoard from "./ShopFloorBoard";
+import ProcessStatuses from "../components/ProcessStatuses";
 
 /** Each operation's state (owner 2026-11-21): its pill's words and colour; the unlocked ones open */
 const LANE = {
@@ -59,12 +60,23 @@ export default function ShopFloorJob() {
     : job.status === "not_started" ? { color: "orange", text: "Its material is not issued yet (Issue Material): no operation starts before." }
       : job.status === "open" ? { color: "gray", text: "Not sent to production yet (Work Orders)." }
         : sum.nowAt ? { color: HEADLINE[sum.nowState] ?? "blue", text: `Now at ${sum.nowAt}.` } : null;
+  // Like inventory (owner 2026-12-14): where the job goes on is one button on top. Not issued yet: its draft Material
+  // Issue; every step done (or not sent, or stopped): its Work Order (Send to Production Receipt, Send for material issue, Re-open)
+  const draftIssue = (conn.issues ?? []).find((i) => i.status === "draft");
+  const allDone = sum.total > 0 && sum.done >= sum.total;
+  const nextStep = job.status === "not_started" && draftIssue ? { label: `Open ${draftIssue.number}`, onClick: () => navigate(`/admin/inventory/material-issue/edit/${idOf(draftIssue)}`) }
+    : ["open", "stopped", "not_started", "completed"].includes(job.status) || (job.status === "in_process" && allDone) ? { label: "Open Work Order", onClick: () => navigate(`/admin/manufacturing/jobs/edit/${id}`) } : undefined;
   const goTo = (o) => navigate(`/admin/manufacturing/operation-cards/${mayRun ? "edit/" : ""}${idOf(o)}`);
   const open = async (o) => {
     if (!mayRun) { goTo(o); return; }
     let card = null;
     try { card = (await apiClient.get(`/operation-cards/${idOf(o)}`))?.data ?? null; } catch { card = null; }
-    if (card?.askRunAt) setAsking({ card, step: "choose" });
+    // Process Master › In house or outward: In house never asks, At a job worker goes straight to the job worker; else it asks once
+    if (card?.askRunAt && card.execution === "internal") {
+      try { await apiClient.post(`/operation-cards/${idOf(card)}/in-house`, {}); } catch { /* the card page shows why */ }
+      goTo(o);
+    } else if (card?.askRunAt && card.execution === "external") setAsking({ card, step: "outward" });
+    else if (card?.askRunAt) setAsking({ card, step: "choose" });
     else goTo(o);
   };
   // A card on the board opens its operation card: to work on it when it may be worked on, else to see it
@@ -77,6 +89,7 @@ export default function ShopFloorJob() {
         title={job.number}
         indicator={<span data-testid="floor-job-status"><IndicatorPill type="job" doc={job} /></span>}
         subtitle={[job.customers.join(", "), products].filter(Boolean).join(" · ")}
+        primary={nextStep}
       />
       <Flex px={{ base: 3, md: 5 }} py={4} gap={5} direction={{ base: "column", lg: "row" }} align="flex-start">
         <Box flex="1" minW={0} maxW="1200px">
@@ -103,7 +116,13 @@ export default function ShopFloorJob() {
             ) : null}>
               {view === "board" && lane.length ? <ShopFloorBoard lane={lane} products={job.products} onOpen={openCard} /> : (
               <ErpGrid rows={lane} rowKey={idOf} rowTestId={(o) => `lane-${o.number}`} empty="No operations yet: they are made when the job is sent to production." columns={[
-                { key: "label", label: "Operation", render: (o) => <Text as="span" fontWeight="medium" color={o.state === "waiting" || o.state === "cancelled" ? "fg.subtle" : "fg.heading"}>{o.label}</Text> },
+                { key: "label", label: "Operation", render: (o) => (
+                  <Box>
+                    <Text as="span" fontWeight="medium" color={o.state === "waiting" || o.state === "cancelled" ? "fg.subtle" : "fg.heading"}>{o.label}</Text>
+                    {/* The final flow (owner 2026-12-14): its production, QC and transfer statuses */}
+                    {o.statuses && <Box mt={1}><ProcessStatuses statuses={o.statuses} size="xs" testId={`lane-statuses-${o.number}`} /></Box>}
+                  </Box>
+                ) },
                 { key: "machine", label: "Machine", render: (o) => (o.outside ? "Outside" : o.machineName || "-") },
                 { key: "operator", label: "Operator", render: (o) => o.operatorName || "-" },
                 { key: "state", label: "State", render: (o) => { const [label, color] = LANE[o.state] ?? [o.state, "gray"]; return <span data-state={o.state}><IndicatorPill label={label} color={color} /></span>; } },

@@ -12,7 +12,7 @@ import {
 import { BiBrush } from "react-icons/bi";
 import { TbCube } from "react-icons/tb";
 import apiClient from "../../../api/client";
-import { useUser } from "../../../Admin/context/UserContext";
+import { usePermission } from "../../../hooks/usePermission";
 
 // In-memory module cache to display widget immediately without loading skeleton flash
 let widgetCache = {
@@ -23,13 +23,10 @@ let widgetCache = {
 
 export default function ProductWiseProgressWidget({ data: propData }) {
   const navigate = useNavigate();
-  const { user, isSuperAdmin } = useUser();
 
-  const isAdmin = user?.roles?.some((role) => {
-    const name = typeof role === "object" ? role?.roleName : role;
-    return name && (name.toLowerCase().trim() === "admin" || name.toLowerCase().trim() === "super admin");
-  });
-  const isAdminOrSuperAdmin = Boolean(isSuperAdmin || isAdmin);
+  // Who may read the product-wise progress report (owner 2026-11-21: rights, never a role's name)
+  const { hasPermission } = usePermission();
+  const isAdminOrSuperAdmin = hasPermission("productWiseProgress_read");
   const [products, setProducts] = useState(() => propData || widgetCache.products || []);
   const [loading, setLoading] = useState(() => !propData && !widgetCache.products);
   const [totalProductsCount, setTotalProductsCount] = useState(() => widgetCache.totalProductsCount || 0);

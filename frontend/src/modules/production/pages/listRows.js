@@ -39,6 +39,9 @@ export const datesOfFilters = (filters) => {
  */
 export const artworkRow = (r) => {
   const internalFinal = r.latestKind === "internal" && r.status === "approved";
+  // Out with the client: sent, and no approval cancellation (link withdrawn, approval reverted) since the last send
+  // (TEAM's sendForApproval.status went back to "no" on those)
+  const withdrawn = !!r.sentAt && !!r.approvalCancelledAt && new Date(r.approvalCancelledAt) > new Date(r.sentAt);
   return {
     ...r,
     artWorkNo: r.number,
@@ -52,7 +55,7 @@ export const artworkRow = (r) => {
     client: { clientName: r.clientName },
     product: { productName: r.productName },
     category: { name: r.categoryName },
-    sendForApproval: { status: r.sentAt ? "yes" : internalFinal ? "no" : "" },
+    sendForApproval: { status: r.sentAt && !withdrawn ? "yes" : internalFinal || withdrawn ? "no" : "" },
     correctionInformation: { correctionRequire: r.corrections > 0 ? "yes" : "no", markAsFinalRevision: internalFinal },
     // The record status the list's actions read (3: cancelled)
     status: r.status === "cancelled" ? 3 : 1,

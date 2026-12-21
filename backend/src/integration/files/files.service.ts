@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import path from 'node:path';
 import { Inject, Injectable, Logger } from '@nestjs/common';
-import { and, count, desc, eq, isNull, sql } from 'drizzle-orm';
+import { and, count, desc, eq, isNotNull, isNull, sql } from 'drizzle-orm';
 import { ENV, Env } from '../../config/env';
 import { assertCan, Principal } from '../../core/authz/authz';
 import { DocumentService } from '../../core/documents/documents.service';
@@ -119,9 +119,26 @@ export class FilesService {
     const doc = await this.documentFor(ctx, docId);
     assertWrite(who, doc);
     if (doc.status === 'cancelled') throw new DomainError(`${doc.number ?? 'This document'} is cancelled: files cannot be attached any more`, 409);
-    const [{ n }] = await ctx.tx.select({ n: count() }).from(storedFiles).where(and(eq(storedFiles.ownerId, docId), isNull(storedFiles.deletedAt)));
+    // A client's marked pages (kept from an approval link, no uploader) don't take the document's places
+    const [{ n }] = await ctx.tx.select({ n: count() }).from(storedFiles).where(and(eq(storedFiles.ownerId, docId), isNull(storedFiles.deletedAt), isNotNull(storedFiles.uploadedBy)));
     if (n >= MAX_FILES) throw new DomainError(`At most ${MAX_FILES} files per document. Remove one first.`, 409);
     return this.keep(ctx, { ownerType: 'document', ownerId: doc.id, companyId: doc.companyId }, f);
+  }
+
+  /**
+   * Files a client sends through a document's link (no sign-in: the link was checked by its caller), kept on the
+   * document with no uploader: an ArtWork's marked pages. None kept when files are not set up on this server (the
+   * caller keeps what it can without them)
+   */
+  async keepFromLink(ctx: Ctx, docId: string, pages: { fileName: string; ext: string; content: Buffer }[]) {
+    if (!pages.length || this.store.kind === 'disabled') return [];
+    const doc = await this.documentFor(ctx, docId);
+    const kept = [];
+    for (const p of pages) {
+      if (!FILE_TYPES[p.ext]) throw new DomainError(`"${p.fileName}" is not a file kept here`, 422);
+      kept.push(await this.keep(ctx, { ownerType: 'document', ownerId: doc.id, companyId: doc.companyId }, p));
+    }
+    return kept;
   }
 
   /**

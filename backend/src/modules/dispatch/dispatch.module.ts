@@ -14,10 +14,12 @@ import { DispatchController, ShippingLabelController } from './dispatch.controll
 import { CHALLAN_PATTERN, CHALLAN_SERIES, CHALLAN_TYPED, DISPATCH_ORDERS_FROM, DispatchService, DSP, OVER_DELIVERY_PCT } from './dispatch.service';
 import { SHIPPING_LABEL, ShippingLabelService } from './shipping-label.service';
 import { CRT, CustomerReturnService } from './customer-return.service';
+import { DeliveryService, SHORT_DELIVERY_OWED } from './delivery.service';
 import { PAC, PackingSlipService } from './packing-slip.service';
 import { DT, DeliveryTripService } from './delivery-trip.service';
 import { DeliveryMastersService, DRIVER, VEHICLE } from './delivery-masters.service';
 import { SHP, ShipmentService } from './shipment.service';
+import { CertificateOfAnalysisService, COA, COA_PRINTING_METHOD, COA_READ } from './certificate-of-analysis.service';
 
 /**
  * Dispatch (SAP SD shipping: outbound delivery and goods issue): dispatches against orders (order → dispatch in the
@@ -28,8 +30,8 @@ import { SHP, ShipmentService } from './shipment.service';
 @Module({
   imports: [SalesModule, ProductionModule, StockModule],
   controllers: [DispatchController, ShippingLabelController],
-  providers: [DispatchService, ShippingLabelService, CustomerReturnService, PackingSlipService, DeliveryTripService, DeliveryMastersService, ShipmentService],
-  exports: [DispatchService, ShippingLabelService, CustomerReturnService, PackingSlipService, DeliveryTripService, DeliveryMastersService, ShipmentService],
+  providers: [DispatchService, ShippingLabelService, CustomerReturnService, PackingSlipService, DeliveryTripService, DeliveryMastersService, ShipmentService, DeliveryService, CertificateOfAnalysisService],
+  exports: [DispatchService, ShippingLabelService, CustomerReturnService, PackingSlipService, DeliveryTripService, DeliveryMastersService, ShipmentService, DeliveryService, CertificateOfAnalysisService],
 })
 export class DispatchModule implements OnModuleInit {
   constructor(
@@ -55,7 +57,9 @@ export class DispatchModule implements OnModuleInit {
       type: CHALLAN_SERIES, label: 'Delivery challan', numberPattern: CHALLAN_PATTERN,
       isTaken: async (ctx, companyId, number) => (await ctx.tx.execute(sql`select 1 from dispatches where company_id = ${companyId} and lower(challan_no) = lower(${number}) and cancelled_at is null limit 1`)).rows.length > 0,
     });
-    this.settings.define({ key: OVER_DELIVERY_PCT, label: 'Over-delivery allowance: a dispatch may go at most this % above what was ordered (empty: up to what was produced)', schema: z.number().min(0).max(1000).nullable(), default: null, scopes: ['tenant', 'company', 'plant'] });
+    // Proof of delivery (owner 2026-12-21): pieces short on arrival are still owed on their order (it opens for dispatch again)
+    this.settings.define({ key: SHORT_DELIVERY_OWED, label: 'Pieces short on delivery are still to dispatch on their order (off: the order is settled as delivered)', schema: z.boolean(), default: true, scopes: ['tenant', 'company', 'plant'] });
+    this.settings.define({ key: OVER_DELIVERY_PCT, label: 'Over-delivery allowance: a dispatch may go at most this % above what was ordered (0: up to the order; empty: up to what was produced)', schema: z.number().min(0).max(1000).nullable(), default: 0, scopes: ['tenant', 'company', 'plant'] });
     // Dispatches: draft (edited) → dispatched (counts against its orders) → cancelled with a reason. A dispatched one
     // stays open in the flow: its order can't be cancelled or reopened while it stands
     this.types.register({
@@ -116,6 +120,16 @@ export class DispatchModule implements OnModuleInit {
         },
       }),
     });
+    // Certificates of Analysis (the old team's screen, 2026-12-21): made by a person from a dispatched product (or an
+    // SOB), saved completed; cancelled with a reason, never deleted. Never blocks the dispatch or SOB it came from
+    this.types.register({
+      type: COA, label: 'Certificate of Analysis', readRights: [COA_READ], numberPattern: 'COA-{YYYY}-{####}',
+      lifecycle: defineLifecycle({
+        initial: 'completed', closed: ['completed', 'cancelled'],
+        actions: { cancel: { from: ['completed'], to: 'cancelled', label: 'cancel', requiresReason: true } },
+      }),
+    });
+    this.settings.define({ key: COA_PRINTING_METHOD, label: 'Certificate of Analysis: its Printing Method when the SOB names none', schema: z.string().trim().min(1).max(100), default: 'Offset Printing', scopes: ['tenant', 'company', 'plant'] });
     this.types.registerRecord({ type: VEHICLE, label: 'Vehicle', readRights: ['dispatch_read'] });
     this.types.registerRecord({ type: DRIVER, label: 'Driver', readRights: ['dispatch_read'] });
     this.orderFlow.onQuantityChanged((ctx, change) => this.dispatches.followQuantity(ctx, change));

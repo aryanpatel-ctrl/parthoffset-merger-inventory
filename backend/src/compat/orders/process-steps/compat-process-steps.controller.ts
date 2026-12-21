@@ -25,7 +25,7 @@ type PlatformStep = Awaited<ReturnType<ProcessStepsService['get']>>;
 /** A step's page as the shapes read it (step-shapes.ts StepView): the platform's step, its users' names */
 const viewOf = async (ctx: Ctx, s: PlatformStep): Promise<StepView> => {
   const details = (s.details ?? {}) as unknown as StepView['details'];
-  const userIds = [s.designerId, ...JSON.stringify(details).match(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/g) ?? []].filter((x): x is string => !!x);
+  const userIds = [s.designerId, s.createdBy, ...JSON.stringify(details).match(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/g) ?? []].filter((x): x is string => !!x);
   const names = userIds.length ? await ctx.tx.select({ id: users.id, name: users.name }).from(users).where(inArray(users.id, [...new Set(userIds)])) : [];
   const userNames = Object.fromEntries(names.map((u) => [u.id, u.name]));
   return {
@@ -129,6 +129,9 @@ const stepController = (kind: StepKind): Type => {
         const ask: Record<string, unknown> = { kinds: [kind], scopes: { [kind]: scopeOfAny(who, [stepRight(kind, 'read')]) } };
         if (statuses) ask.status = statuses.join(',');
         if (q.search) ask.q = q.search;
+        // A column header's sort ("-jobCardNo.jobCardNo,-updatedAt": the header's is the first)
+        const sort = typeof query.sort === 'string' ? query.sort.split(',')[0].trim() : '';
+        if (sort) ask.sort = sort;
         const sheet = conditionsOn(q.filter, 'jobCardNo');
         const sheetRef = idIn(sheet.eq ?? sheet.in?.[0]);
         if (sheetRef) {

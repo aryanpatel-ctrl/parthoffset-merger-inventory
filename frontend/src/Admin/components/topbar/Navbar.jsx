@@ -30,7 +30,7 @@ import {
 import { TbShoppingCartDown } from "react-icons/tb";
 import { SiMaterialformkdocs } from "react-icons/si";
 import { FaRegMoneyBill1 } from "react-icons/fa6";
-import { BsFileEarmarkSpreadsheet, BsPersonVcard, BsShop, BsFillInboxesFill, BsPrinter, BsBrush } from "react-icons/bs";
+import { BsFileEarmarkSpreadsheet, BsPersonVcard, BsFillInboxesFill, BsPrinter, BsBrush } from "react-icons/bs";
 import { FiPenTool } from "react-icons/fi";
 import { AiOutlineFileDone } from "react-icons/ai";
 import { LuBlocks, LuUsers } from "react-icons/lu";
@@ -87,7 +87,7 @@ function Navbar({ isOpen, onClose, isMobile = false }) {
     ...(checkPerms("dashboard")
       ? [
         {
-          name: "Home",
+          name: "Dashboard",
           icon: BiSolidObjectsHorizontalLeft,
           link: "/admin/dashboard",
         },
@@ -229,23 +229,13 @@ function Navbar({ isOpen, onClose, isMobile = false }) {
             },
           ]
           : []),
-        ...(checkPerms("supplier")
+        // One Supplier screen (owner 2026-12-13): material suppliers, tooling vendors and job workers, a tab each
+        ...(checkPerms("supplier") || checkPerms("vendor")
           ? [
             {
               name: "Supplier",
               icon: FaTruckLoading,
               link: "/supplier",
-            },
-            // Owner 2026-12-03: the job workers a step goes Outward to (In house / Outward is asked on its card)
-            { name: "Job Workers", icon: FaTruckLoading, link: "/job-workers" },
-          ]
-          : []),
-        ...(checkPerms("vendor")
-          ? [
-            {
-              name: "Vendor",
-              icon: BsShop,
-              link: "/vendor",
             },
           ]
           : []),
@@ -276,6 +266,8 @@ function Navbar({ isOpen, onClose, isMobile = false }) {
             { name: "Tools", icon: LuBlocks, link: "/tools" },
           ]
           : []),
+        // Owner 2026-12-14 (the final flow): the QC templates a Process Master step is checked by
+        ...(isSuperAdmin || permissionSet.has("jobcardgenerate_read") ? [{ name: "QC Templates", icon: FiSliders, link: "/manufacturing/qc-check-lists" }] : []),
         // ERPNext's Workstation Type (report 2026-12-01 item 10)
         ...(checkPerms("machineType") ? [{ name: "Workstation Types", icon: MdPrecisionManufacturing, link: "/machine-types" }] : []),
         // ERPNext's Holiday List (report 2026-12-01 item 22): the days capacity planning skips
@@ -314,6 +306,14 @@ function Navbar({ isOpen, onClose, isMobile = false }) {
         // The same rights as its route (routesRegistry /process-options)
         ...(["lamination", "coating", "binding", "pesting", "emboss_type", "foil_type", "box_style", "nvz", "label_type", "prepress_check"].some((k) => checkPerms(k))
           ? [{ name: "Process Options", icon: FiSliders, link: "/process-options" }]
+          : []),
+        // Owner 2026-12-12: the coating and lamination film masters a job's coating and film Kg come from
+        ...(["coating", "lamination"].some((k) => checkPerms(k))
+          ? [{ name: "Coating & Lamination", icon: FiSliders, link: "/coating-lamination" }]
+          : []),
+        // Owner 2026-12-12: what the masters the jobs read still miss, each record a click from its form
+        ...(["paper", "machine"].some((k) => checkPerms(k))
+          ? [{ name: "Master Data Check", icon: FiSliders, link: "/master-data-check" }]
           : []),
       ],
     },
@@ -614,6 +614,10 @@ function Navbar({ isOpen, onClose, isMobile = false }) {
           : []),
         ...(checkPerms("shippingLabel")
           ? [{ name: "Shipping Label", icon: BiPackage, link: "/shipping-label" }]
+          : []),
+        // The old team's Certificate of Analysis (after Shipping Label): its own right, coa_read
+        ...(checkPerms("coa")
+          ? [{ name: "Certificate of Analysis", icon: AiOutlineFileDone, link: "/certificate-of-analysis" }]
           : []),
       ],
     },

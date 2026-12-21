@@ -106,7 +106,10 @@ const CancelApprovalModal = ({
         // The server keeps `reason`: a reason needing a note keeps it ("Other: client changed the size")
         reason: reasons[0] ? (noteNeeded(reasons[0]) ? `${reasons[0]}: ${otherReason.trim()}` : reasons[0]) : "",
         otherReason: reasons.some(noteNeeded) ? otherReason.trim() : "",
+        // Its code: Order Cancel (ORDER_CANCEL) cancels the ArtWork itself (Cancelled Records), as the current app
+        reasonCode: find(reasons[0])?.code || "",
       };
+      const cancelsArtwork = payload.reasonCode === "ORDER_CANCEL";
 
       const response = await artWorkService.cancelApproval(artwork._id, payload);
       const updatedArtwork = response?.data?.data || response?.data || response;
@@ -114,8 +117,10 @@ const CancelApprovalModal = ({
       const isPendingTarget = ["approval_pending", "approval pending"].includes(artwork?.artWorkStatus?.toLowerCase());
 
       toast({
-        title: "Cancellation Successful",
-        description: isPendingTarget
+        title: cancelsArtwork ? "Artwork cancelled" : "Cancellation Successful",
+        description: cancelsArtwork
+          ? "Artwork cancelled and moved to Cancelled Records in Reports module."
+          : isPendingTarget
           ? "Artwork status has been reverted to Pending."
           : "Artwork status has been reverted to Approval Pending.",
         status: "success",
@@ -217,10 +222,6 @@ const CancelApprovalModal = ({
                 </HStack>
               </HStack>
             </Box>
-
-            <Text fontSize="11px" color="gray.500" lineHeight="1.4">
-              Whatever the reason, the status goes back to {isApprovalPendingRow ? "Pending" : "Approval Pending"} and the reason is kept with it. To cancel the ArtWork itself, use Cancel on the ArtWork list.
-            </Text>
 
             {/* Reasons CustomMultiSelect (compact single-select with NVZ-style inline Other field) */}
             <FormControl isRequired isInvalid={!!errors.reasons}>

@@ -111,11 +111,31 @@ export interface OperationDef extends KindDef {
    * ERPNext: the operation's Quality Inspection Required). Off unless the Process Master ticks it
    */
   inProcessCheck: boolean;
+  /** It takes nothing until the step before it has its final entry (owner 2026-12-13); off: steps overlap */
+  waitsForPrevious: boolean;
   /** The press: tools for the steps after it may still be made while it runs (default: Printing) */
   isPress: boolean;
   /** The step that reworks rejected finished goods of a job with no step of its own (default: Packing; one at a time) */
   defaultRework: boolean;
+  /** Its QC (owner 2026-12-14, the final flow): the QC template its QC reads (null: the check list that fits the product) */
+  qcTemplateId: string | null;
+  /** QC may send its pieces to rework (else only accepted, rejected or on hold) */
+  reworkAllowed: boolean;
+  /** Where it runs: asked on each job, always in house, always at a job worker */
+  execution: Execution;
+  /** Accepted output goes to the next step in part batches; off: only once the step is completed (Option A) */
+  partialTransfer: boolean;
+  /** First-piece QC (owner 2026-12-20): its good output waits until QC passed a first piece of the step */
+  firstPieceCheck: boolean;
+  /** Minimum transfer quantity (owner 2026-12-21): a part batch sends at least this, in the step's unit out; null: any */
+  minTransfer: number | null;
 }
+
+export const EXECUTIONS = ['ask', 'internal', 'external'] as const;
+export type Execution = (typeof EXECUTIONS)[number];
+export const EXECUTION_LABELS: Record<Execution, string> = { ask: 'Ask on each job', internal: 'In house', external: 'At a job worker' };
+/** The process's QC defaults until the Process Master sets them */
+const QC_DEFAULTS = { qcTemplateId: null, reworkAllowed: true, execution: 'ask' as Execution, partialTransfer: true, firstPieceCheck: false, minTransfer: null };
 
 /** The built-in processes the two Process Master flags are on for until the factory changes them */
 const PRESS_DEFAULT = 'printing';
@@ -130,7 +150,10 @@ export interface CustomOperationType { code: string; label: string; stage: Custo
  * 2026-11-26: "use this one process list"; 0214: operation_types is the master of every operation, built-in ones too);
  * the factory's own keep their name and status there as custom types
  */
-export interface OperationNeeds { code: string; materials: readonly string[]; tools: readonly string[]; inProcessCheck?: boolean; label?: string | null; active?: boolean | null; isPress?: boolean | null; defaultRework?: boolean | null }
+export interface OperationNeeds {
+  code: string; materials: readonly string[]; tools: readonly string[]; inProcessCheck?: boolean; waitsForPrevious?: boolean; label?: string | null; active?: boolean | null; isPress?: boolean | null; defaultRework?: boolean | null;
+  qcTemplateId?: string | null; reworkAllowed?: boolean; execution?: Execution; partialTransfer?: boolean; firstPieceCheck?: boolean; minTransfer?: number | null;
+}
 
 /**
  * The built-in processes the job flow can't do without, so they stay on the Process Master's list: the paper cut
@@ -167,20 +190,21 @@ export class OperationCatalogue {
       // A built-in one's own name and place on the list, as the factory keeps them (one that can't be off stays on)
       const named = d.builtIn ? { label: n.label?.trim() || d.label, active: n.active === false && !(d.code in ALWAYS_ON) ? false : d.active } : {};
       return {
-        ...d, ...named, materials, inProcessCheck: !!n.inProcessCheck, tools: (Object.keys(NEEDED_TOOLS) as NeededTool[]).filter((t) => n.tools.includes(t)), usesMaterial: typesMaterial(d.code, materials),
+        ...d, ...named, materials, inProcessCheck: !!n.inProcessCheck, waitsForPrevious: !!n.waitsForPrevious, tools: (Object.keys(NEEDED_TOOLS) as NeededTool[]).filter((t) => n.tools.includes(t)), usesMaterial: typesMaterial(d.code, materials),
         // The two flags as the Process Master set them (none: the default)
         isPress: n.isPress ?? d.isPress, defaultRework: n.defaultRework ?? d.defaultRework,
+        qcTemplateId: n.qcTemplateId ?? null, reworkAllowed: n.reworkAllowed ?? true, execution: n.execution ?? 'ask', partialTransfer: n.partialTransfer ?? true, firstPieceCheck: !!n.firstPieceCheck, minTransfer: n.minTransfer ?? null,
       };
     };
     for (const k of OPERATION_KIND_LIST) {
       const d = OPERATION_KINDS[k];
-      this.defs.set(k, withNeeds({ ...d, code: k, builtIn: true, active: true, usesMaterial: typesMaterial(k, d.materials), inProcessCheck: false, isPress: k === PRESS_DEFAULT, defaultRework: k === REWORK_DEFAULT }));
+      this.defs.set(k, withNeeds({ ...d, code: k, builtIn: true, active: true, usesMaterial: typesMaterial(k, d.materials), inProcessCheck: false, waitsForPrevious: false, isPress: k === PRESS_DEFAULT, defaultRework: k === REWORK_DEFAULT, ...QC_DEFAULTS }));
     }
     for (const c of custom) {
       if (this.defs.has(c.code)) continue;
       const unit = c.stage === 'sheet' ? 'Sheets' : 'Pcs';
       this.defs.set(c.code, withNeeds({
-        code: c.code, label: c.label, stage: c.stage, unitIn: unit, unitOut: unit, perSide: c.stage === 'sheet' && c.perSide, materials: [], tools: [], builtIn: false, active: c.active, usesMaterial: c.usesMaterial, inProcessCheck: false, isPress: false, defaultRework: false,
+        code: c.code, label: c.label, stage: c.stage, unitIn: unit, unitOut: unit, perSide: c.stage === 'sheet' && c.perSide, materials: [], tools: [], builtIn: false, active: c.active, usesMaterial: c.usesMaterial, inProcessCheck: false, waitsForPrevious: false, isPress: false, defaultRework: false, ...QC_DEFAULTS,
         askedWhen: c.code === BACK_TO_BACK ? 'the SOB ticks back to back pesting (or Other processes)' : 'the SOB ticks it (Other processes), or the routing makes it required',
       }));
     }
@@ -309,7 +333,7 @@ export interface AskedOperation {
   sobIds: string[];
 }
 
-const sidesOf = (processSide: string | null): Side[] => (processSide === 'back' ? ['back'] : processSide === 'both' ? ['front', 'back'] : ['front']);
+export const sidesOf = (processSide: string | null): Side[] => (processSide === 'back' ? ['back'] : processSide === 'both' ? ['front', 'back'] : ['front']);
 const printed = (s: SideAsked) => Object.values(s.colors ?? {}).some(Boolean) || (s.pantoneInkIds ?? []).length > 0;
 const SIDE_ASKS: Partial<Record<BuiltInKind, (s: SideAsked) => string | null>> = {
   printing: (s) => (printed(s) ? 'printed' : null),

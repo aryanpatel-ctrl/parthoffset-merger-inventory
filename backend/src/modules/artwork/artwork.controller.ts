@@ -162,6 +162,13 @@ const presentedDevice = (req: Request): string | null => {
 };
 
 /** The client's approval page (no sign-in: the link is the key) */
+/** The page without the ids the screens' layer reads (the tenant, the SOB, the designer): never sent to the client */
+const publicOf = <T extends { tenantId?: unknown; sobId?: unknown; designerId?: unknown }>(page: T) => {
+  const { tenantId: _t, sobId: _s, designerId: _d, ...rest } = page;
+  void _t; void _s; void _d;
+  return rest;
+};
+
 @Controller('api/public/art-work')
 export class PublicArtworkController {
   constructor(private readonly approvals: ArtworkApprovalService) {}
@@ -169,20 +176,20 @@ export class PublicArtworkController {
   @Public()
   @Get(':company/:token')
   async view(@Param('company') company: string, @Param('token') token: string, @Req() req: Request, @Res({ passthrough: true }) res: Response) {
-    const { data, deviceId } = await this.approvals.view(company, token, presentedDevice(req));
+    const { data, deviceId } = await this.approvals.view(company, token, presentedDevice(req), req.headers['user-agent'] ?? null);
     if (deviceId) {
       // Sent with the page's calls from another site too (the approval page is on the website's own address)
       const secure = req.secure || req.headers['x-forwarded-proto'] === 'https';
       res.cookie(DEVICE_COOKIE, deviceId, { httpOnly: true, secure, sameSite: secure ? 'none' : 'lax', path: '/api/public/art-work', maxAge: 365 * 864e5 });
       res.setHeader('X-Device-Id', deviceId);
     }
-    return ok('ArtWork for approval', { ...data, deviceId });
+    return ok('ArtWork for approval', { ...publicOf(data), deviceId });
   }
 
   @Public()
   @Post(':company/:token/decision')
   @HttpCode(200)
   async decide(@Param('company') company: string, @Param('token') token: string, @Req() req: Request, @Body() body: FeedbackInput) {
-    return ok('Feedback submitted', await this.approvals.decide(company, token, presentedDevice(req), body || {}));
+    return ok('Feedback submitted', publicOf(await this.approvals.decide(company, token, presentedDevice(req), body || {}, req.headers['user-agent'] ?? null)));
   }
 }

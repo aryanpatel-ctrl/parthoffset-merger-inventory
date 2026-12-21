@@ -33,6 +33,7 @@ import { ReasonDialog } from "../../../shared/doc";
 import { messageOf, useDocAction } from "../../../shared/doc/useFlowDoc";
 import FieldsDialog from "../../manufacturing/components/FieldsDialog";
 import ErpDialog from "../../../shared/erp/ErpDialog";
+import DeliveryDialog from "../components/DeliveryDialog";
 import Pagination from "../../../Admin/components/Pagination";
 import { dispatchService, clientService, salesOrderBookingService } from "../../../api/services";
 import { computeClientSimilarity } from "../utils/pdfChallanParser";
@@ -40,7 +41,7 @@ import { computeClientSimilarity } from "../utils/pdfChallanParser";
 export const isFromSept1OrLater = () => true;
 
 // Expanded Sub-table for Multi-Batch Products (Job Sheet Pattern)
-const DispatchExpandedBatchTable = ({ row, onCancel, onReturn, onReturns, onPack, onShip }) => {
+const DispatchExpandedBatchTable = ({ row, onCancel, onReturn, onReturns, onPack, onShip, onDeliver }) => {
   const batches = Array.isArray(row?.lines) ? row.lines : Array.isArray(row?.batches) ? row.batches : [];
 
   if (batches.length === 0) {
@@ -73,7 +74,9 @@ const DispatchExpandedBatchTable = ({ row, onCancel, onReturn, onReturns, onPack
             <Th color="gray.700" fontSize="10px" textTransform="uppercase" fontStyle="italic" fontWeight="bold" py={1} px={2} whiteSpace="nowrap">Dispatched</Th>
             <Th color="gray.700" fontSize="10px" textTransform="uppercase" fontStyle="italic" fontWeight="bold" py={1} px={2} whiteSpace="nowrap">Balance</Th>
             <Th color="gray.700" fontSize="10px" textTransform="uppercase" fontStyle="italic" fontWeight="bold" py={1} px={2} whiteSpace="nowrap">Status</Th>
-            {(onCancel || onReturn || onReturns || onPack) && <Th py={1} px={2} />}
+            <Th color="gray.700" fontSize="10px" textTransform="uppercase" fontStyle="italic" fontWeight="bold" py={1} px={2} whiteSpace="nowrap">Invoice</Th>
+            <Th color="gray.700" fontSize="10px" textTransform="uppercase" fontStyle="italic" fontWeight="bold" py={1} px={2} whiteSpace="nowrap">Delivery</Th>
+            {(onCancel || onReturn || onReturns || onPack || onDeliver) && <Th py={1} px={2} />}
           </Tr>
         </Thead>
         <Tbody>
@@ -139,8 +142,15 @@ const DispatchExpandedBatchTable = ({ row, onCancel, onReturn, onReturns, onPack
                 >
                   {b.status || "Open"}
                 </Td>
-                {(onCancel || onReturn || onReturns || onPack) && (
+                <Td py={1} px={2} fontSize="12px" color="black" whiteSpace="nowrap" data-testid={`dispatch-invoice-${b.challanNo}`}>{b.invoiceNo || "-"}</Td>
+                <Td py={1} px={2} fontSize="12px" whiteSpace="nowrap" data-testid={`dispatch-delivery-${b.challanNo}`}
+                  color={b.deliveredAt ? (b.damaged || b.short ? "#FFA800" : "#1BC5BD") : "gray.600"} fontWeight={b.deliveredAt ? "bold" : "normal"}
+                  title={b.deliveredAt ? `Received by ${b.receivedBy}${b.damaged ? `, ${b.damaged} damaged` : ""}${b.short ? `, ${b.short} short` : ""}` : undefined}>
+                  {b.deliveredAt ? `Delivered ${new Date(b.deliveredAt).toLocaleDateString("en-IN", { day: "2-digit", month: "short" })}${b.damaged || b.short ? " (with loss)" : ""}` : b.dispatchStatus === "dispatched" ? "On its way" : "-"}
+                </Td>
+                {(onCancel || onReturn || onReturns || onPack || onDeliver) && (
                   <Td py={1} px={2} whiteSpace="nowrap">
+                    {b.dispatchId && onDeliver && b.dispatchStatus === "dispatched" && <Text as="button" type="button" fontSize="11px" color="blue.600" textDecoration="underline" mr={3} onClick={() => onDeliver(b)} data-testid={`dispatch-deliver-${b.challanNo}`}>Delivery…</Text>}
                     {b.dispatchId && onPack && <Text as="button" type="button" fontSize="11px" color="blue.600" textDecoration="underline" mr={3} onClick={() => onPack(b)} data-testid={`dispatch-pack-${b.challanNo}`}>Packing Slip…</Text>}
                     {b.dispatchId && onShip && <Text as="button" type="button" fontSize="11px" color="blue.600" textDecoration="underline" mr={3} onClick={() => onShip(b)} data-testid={`dispatch-ship-${b.challanNo}`}>Shipment…</Text>}
                     {b.dispatchId && onReturn && <Text as="button" type="button" fontSize="11px" color="blue.600" textDecoration="underline" mr={3} onClick={() => onReturn(b)} data-testid={`dispatch-return-${b.challanNo}`}>Return…</Text>}
@@ -207,6 +217,10 @@ export default function DispatchListing() {
       await act(() => Promise.reject(err), "", "Can't open the returns");
     }
   };
+
+  // A challan's invoice and proof of delivery (owner 2026-12-21): seen by its readers, changed with dispatch_update
+  const mayDeliver = hasPermission("dispatch_update");
+  const [delivering, setDelivering] = useState(null);
 
   const [selectedRows, setSelectedRows] = useState([]);
   const [selectedClient, setSelectedClient] = useState("all");
@@ -584,6 +598,13 @@ export default function DispatchListing() {
             id: `${item._id}_l${idx}`,
             dispatchId: item._id,
             challanNo: item.challanNo || "-",
+            // Its invoice and delivery (owner 2026-12-21, proof of delivery)
+            dispatchStatus: item.dispatchStatus,
+            invoiceNo: item.invoiceNo || "",
+            deliveredAt: item.deliveredAt || null,
+            receivedBy: item.receivedBy || "",
+            damaged: Number(line.damagedQty || 0),
+            short: Number(line.shortQty || 0),
             date: formattedDate,
             rawDate: item.challanDate || item.createdAt,
             createdAt: item.createdAt || item.challanDate,
@@ -1016,7 +1037,7 @@ export default function DispatchListing() {
                 (Array.isArray(row.lines) && row.lines.length > 1) ||
                 (Array.isArray(row.batches) && row.batches.length > 1)
               }
-              renderExpandedRow={(row) => <DispatchExpandedBatchTable row={row} onCancel={mayCancel ? setCancelling : null} onReturn={mayReturn ? openReturn : null} onReturns={openReturns} onPack={mayPack ? openPacking : null} onShip={mayPack ? openShipment : null} />}
+              renderExpandedRow={(row) => <DispatchExpandedBatchTable row={row} onCancel={mayCancel ? setCancelling : null} onReturn={mayReturn ? openReturn : null} onReturns={openReturns} onPack={mayPack ? openPacking : null} onShip={mayPack ? openShipment : null} onDeliver={setDelivering} />}
             />
           )}
         </Box>
@@ -1031,6 +1052,9 @@ export default function DispatchListing() {
           setLimit={setLimit}
         />
       </VStack>
+      {delivering && (
+        <DeliveryDialog dispatchId={delivering.dispatchId} challanNo={delivering.challanNo} mayEdit={mayDeliver} onClose={() => setDelivering(null)} onChanged={() => fetchDispatches(true)} />
+      )}
       {returning && (
         <FieldsDialog isOpen onClose={() => setReturning(null)} title={`Customer return on challan ${returning.challanNo}`} testId="customer-return" busy={cancelBusy} saveLabel="Record return"
           prompt="The pieces come back into quarantine as their order's blocked stock; the order counts them as not dispatched. Release, rework or write them off from Finished Goods Stock."

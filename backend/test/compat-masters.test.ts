@@ -9,8 +9,9 @@ import { eq } from 'drizzle-orm';
 import { afterAll, beforeAll, describe, expect, test } from 'vitest';
 import { NO_PERMISSION } from '../src/compat/compat-http';
 import { legacyId } from '../src/compat/compat-ids';
-import { DbService } from '../src/db/db.service';
-import { users as usersTable } from '../src/db/schema';
+import { Ctx, DbService } from '../src/db/db.service';
+import { machines, users as usersTable } from '../src/db/schema';
+import { SettingsService } from '../src/core/settings/settings.service';
 import { AuthService } from '../src/modules/auth/auth.service';
 import { RolesService } from '../src/modules/users/roles.service';
 import { UsersService } from '../src/modules/users/users.service';
@@ -176,13 +177,21 @@ describe('vendors (suppliers with the role tooling)', () => {
   });
 });
 
+/** Work as the admin's tenant (settings and fixes the screens don't make) */
+const inAdmin = async <T>(work: (ctx: Ctx) => Promise<T>) => {
+  const who = await app.get(AuthService).principal(admin);
+  return app.get(DbService).inContext({ tenantId: who.tenantId, userId: who.userId }, work);
+};
+
 describe('paper and ink & chemical (the item master)', () => {
   let paper: string;
   let ink: string;
+  // The paper form asks its Paper Type (setting masters.paper_needs_type, on unless set)
+  beforeAll(async () => { await as(admin).post('/paper-type', { name: 'Board Type' }); });
 
   test('POST /paper as the paper form sends it: an item of type paper named from its details, with its purchase units', async () => {
     const res = await as(admin).post('/paper', {
-      quality: 'Art Card', gsm: 300, mill: 'ITC', finish: 'Gloss', sizeWidth: '23.00 (584.20 mm)', sizeLength: '36.00 (914.40 mm)', isStandardPaper: 'Yes', hsnCode: '4810',
+      paperType: 'Board Type', quality: 'Art Card', gsm: 300, mill: 'ITC', finish: 'Gloss', sizeWidth: '23.00 (584.20 mm)', sizeLength: '36.00 (914.40 mm)', isStandardPaper: 'Yes', hsnCode: '4810',
       purchaseRate: '8', purchaseRateUom: 'Sheets', reOrderQty: '1000', minimumStockLevel: '500', productGroupName: 'Board', purchaseUoms: [], status: '1',
     });
     expect(res.status).toBe(201);
@@ -297,19 +306,25 @@ describe('the paper and ink forms\' reorder level and paper sizes (owner 2026-11
     const gbd = (await as(admin).post('/paper-type', { name: 'GBD', uncoated: false })).body.data;
     const map = (await as(admin).post('/paper-type', { name: 'Maplitho', uncoated: true })).body.data;
     expect(map.uncoated).toBe(true);
-    const made = (await as(admin).post('/paper', { paperType: 'fbb', quality: 'Cyber XL', gsm: 350, mill: 'ITC', hsnCode: '4810', status: '1' })).body.data;
+    const made = (await as(admin).post('/paper', { paperType: 'fbb', quality: 'Cyber XL', gsm: 350, mill: 'ITC', hsnCode: '4810', sizeWidth: '23', sizeLength: '36', status: '1' })).body.data;
     expect(made.paperType).toBe(fbb._id);
     expect((await as(admin).put(`/paper/${made._id}`, { paperType: gbd._id })).body.data.paperType).toBe(gbd._id);
     expect((await as(admin).put(`/paper/${made._id}`, { paperType: 'Silk Board' })).body).toMatchObject({ status: false, message: 'Paper type Silk Board is not in Master › Paper Type: add it there first' });
     await as(admin).put(`/paper-type/${map._id}`, { status: 0 });
     expect((await as(admin).put(`/paper/${made._id}`, { paperType: map._id })).body.message).toBe('Paper type Maplitho is inactive: choose an active one');
+    // Taken off: refused while the factory asks it (setting masters.paper_needs_type), let once it is turned off
+    expect((await as(admin).put(`/paper/${made._id}`, { paperType: '' })).body.message).toBe('Cyber XL - 350 GSM - ITC: choose its Paper Type (it says whether the paper is coated: its ink and coating are worked out from it)');
+    await inAdmin((ctx) => app.get(SettingsService).set(ctx, 'masters.paper_needs_type', false));
     expect((await as(admin).put(`/paper/${made._id}`, { paperType: '' })).body.data.paperType).toBeNull();
+    await inAdmin((ctx) => app.get(SettingsService).set(ctx, 'masters.paper_needs_type', true));
+    // A new paper without it is refused too
+    expect((await as(admin).post('/paper', { quality: 'Typeless Board', gsm: 300, mill: 'ITC', hsnCode: '4810', sizeWidth: '23', sizeLength: '36', status: '1' })).body.message).toMatch(/^Typeless Board.*: choose its Paper Type/);
   });
 
   test('the form\'s minimum stock level and reorder qty are the item\'s reorder level (one place, owner 2026-11-02): set, shown on the Reorder Levels page, edited from either, cleared', async () => {
     const levelOf = async (id: string) => (await as(admin).get('/inventory/reorder/rules')).body.data.data.find((r: { item: string }) => r.item === id) ?? null;
     // Made with a minimum: the reorder level is set (its quantity the form's)
-    const made = (await as(admin).post('/paper', { quality: 'Maplitho', gsm: 70, mill: 'JK', hsnCode: '4802', minimumStockLevel: '2000', reOrderQty: '5000', status: '1' })).body.data;
+    const made = (await as(admin).post('/paper', { paperType: 'Board Type', quality: 'Maplitho', gsm: 70, mill: 'JK', hsnCode: '4802', sizeWidth: '23', sizeLength: '36', minimumStockLevel: '2000', reOrderQty: '5000', status: '1' })).body.data;
     expect(await levelOf(made._id)).toMatchObject({ reorderLevel: 2000, reorderQty: 5000, leadTimeDays: 7 });
     // Changed on the Reorder Levels page: the form shows it
     const rule = await levelOf(made._id);
@@ -331,9 +346,9 @@ describe('the paper and ink forms\' reorder level and paper sizes (owner 2026-11
   });
 
   test('a paper whose size comes in cm (owner 2026-11-03): kept in inches for every screen, shown in cm on its form, the same Kg conversion as the same sheet in inches', async () => {
-    const cm = (await as(admin).post('/paper', { quality: 'Gumming Sheet', gsm: 300, mill: 'ITC', hsnCode: '4810', sizeUnit: 'cm', sizeWidth: '58.42 (23.00 in)', sizeLength: '91.44', status: '1' })).body.data;
+    const cm = (await as(admin).post('/paper', { paperType: 'Board Type', quality: 'Gumming Sheet', gsm: 300, mill: 'ITC', hsnCode: '4810', sizeUnit: 'cm', sizeWidth: '58.42 (23.00 in)', sizeLength: '91.44', status: '1' })).body.data;
     expect(cm).toMatchObject({ sizeUnit: 'cm', sizeWidth: '23.00 (584.20 mm)', sizeLength: '36.00 (914.40 mm)' });
-    const inch = (await as(admin).post('/paper', { quality: 'Gumming Sheet', gsm: 300, mill: 'JK', hsnCode: '4810', sizeWidth: '23', sizeLength: '36', status: '1' })).body.data;
+    const inch = (await as(admin).post('/paper', { paperType: 'Board Type', quality: 'Gumming Sheet', gsm: 300, mill: 'JK', hsnCode: '4810', sizeWidth: '23', sizeLength: '36', status: '1' })).body.data;
     const kg = (p: { purchaseUoms: { uom: string; conversionFactor: number }[] }) => p.purchaseUoms.find((u) => u.uom === 'Kg')?.conversionFactor;
     // 1 kg = 6.24 sheets of 23 × 36 in (58.42 × 91.44 cm) at 300 GSM: 100 sheets weigh 16.03 kg
     expect([kg(cm), kg(inch), inch.sizeUnit]).toEqual([6.239948, 6.239948, 'inch']);
@@ -361,7 +376,7 @@ describe('the Process Master (owner 2026-11-05)', () => {
   const vendor = async (vendorName: string) => (await as(admin).post('/vendor', { vendorName, phoneNo: '9876543212', email: 'patelaryan2707+jw@gmail.com', officeAddress: 'Naroda', status: 1 })).body.data;
   // Each made with its processes (owner 2026-11-21: never guessed from the typed type)
   const RUNS: Record<string, string[]> = { 'Printing Machine': ['printing'], 'Lamination Machine': ['lamination'], 'Die Cutting Machine': ['die_cut', 'die_cut_emboss'] };
-  const machine = async (machineName: string, machineType: string) => (await as(admin).post('/machine', { machineName, machineType, operationKinds: RUNS[machineType] ?? [] })).body.data;
+  const machine = async (machineName: string, machineType: string) => (await as(admin).post('/machine', { machineName, machineType, operationKinds: RUNS[machineType] ?? [], maxColours: 4 })).body.data;
   const processes = async () => (await as(admin).get('/process-master')).body.data;
   const rowOf = async (code: string) => (await processes()).rows.find((r: { code: string }) => r.code === code);
   const save = (code: string, body: Record<string, unknown>) => as(admin).put(`/process-master/${code}`, body);
@@ -428,7 +443,7 @@ describe('the Process Master (owner 2026-11-05)', () => {
 
   test('a machine\'s department from the Department master by id (owner 2026-11-21): its name shown; an unknown one refused', async () => {
     const dept = (await as(admin).post('/department', { name: `Press dept ${Date.now() % 100000}`, status: 1 })).body.data;
-    const made = (await as(admin).post('/machine', { machineName: 'Dept press', machineType: 'Offset press', operationKinds: ['printing'], departmentId: dept._id })).body.data;
+    const made = (await as(admin).post('/machine', { machineName: 'Dept press', machineType: 'Offset press', operationKinds: ['printing'], maxColours: 4, departmentId: dept._id })).body.data;
     expect([made.departmentId, made.underDepartment, made.placeKind]).toEqual([dept._id, dept.name, 'machine']);
     expect((await as(admin).put(`/machine/${made._id}`, { departmentId: '0123456789abcdef01234567' })).status).toBe(404);
   });
@@ -507,5 +522,67 @@ describe('the Process Master (owner 2026-11-05)', () => {
     const listed = (await as(admin).get('/inventory/process-types')).body.data.find((t: { code: string }) => t.code === 'braille_dots');
     expect(listed).toMatchObject({ usesMaterial: true });
     expect(await rowOf('braille_dots')).toMatchObject({ needsMaterials: ['ink'], needsTools: [] });
+  });
+});
+
+describe('master data rules (owner 2026-12-12: "master data is the main role, check it is very strong")', () => {
+  test('a paper needs its sheet size and a press its colours in one pass (settings, on unless set); Master Data Check lists what still misses them, each opening its form', async () => {
+    const noSize = await as(admin).post('/paper', { quality: 'Sizeless Board', gsm: 300, mill: 'ITC', hsnCode: '4810', status: '1' });
+    expect([noSize.status, noSize.body.message]).toEqual([400, expect.stringMatching(/^Sizeless Board.*: give the sheet width and length \(the job's ink, coating and sheet checks are worked out from it\)$/)]);
+    const press = await as(admin).post('/machine', { machineName: 'Colourless Press', machineType: 'Offset press', operationKinds: ['printing'] });
+    expect(press.body.message).toBe('Colourless Press prints: give the most colours it prints in one pass (a job\'s passes are planned from it)');
+    // A machine that does not print needs none; a press given its colours is saved and shows them back
+    expect((await as(admin).post('/machine', { machineName: 'Plain Cutter', machineType: 'Cutting', operationKinds: ['sheeting'] })).status).toBe(201);
+    const made = (await as(admin).post('/machine', { machineName: 'Colour Press', machineType: 'Offset press', operationKinds: ['printing'], maxColours: 5 })).body.data;
+    expect(made.maxColours).toBe(5);
+    // The tenant may turn the paper rule off
+    await inAdmin((ctx) => app.get(SettingsService).set(ctx, 'masters.paper_needs_size', false));
+    const old = await as(admin).post('/paper', { paperType: 'Board Type', quality: 'Sizeless Board', gsm: 300, mill: 'ITC', hsnCode: '4810', status: '1' });
+    expect(old.status).toBe(201);
+    await inAdmin((ctx) => app.get(SettingsService).set(ctx, 'masters.paper_needs_size', true));
+    // An old press saved before the rule
+    await inAdmin((ctx) => ctx.tx.update(machines).set({ maxColours: null }).where(eq(machines.name, 'Colour Press')));
+    const checked = (await as(admin).get('/master-data-check')).body.data as { key: string; count: number; rows: { _id: string; name: string }[] }[];
+    expect(checked.map((g) => g.key)).toEqual(['paper_size', 'paper_type', 'press_colours', 'coating_item', 'film_item', 'product_size', 'pantone_twins']);
+    expect(checked.find((g) => g.key === 'paper_size')?.rows.map((r) => r._id)).toContain(old.body.data._id);
+    // Never used: told apart, and made inactive with a click (owner 2026-12-13), with its reason on its history
+    const sizes = checked.find((g) => g.key === 'paper_size') as unknown as { unused: number; retire: string; rows: { _id: string; inUse: boolean }[] };
+    expect([sizes.retire, sizes.rows.find((r) => r._id === old.body.data._id)?.inUse]).toEqual(['item_update', false]);
+    const retired = await as(admin).post('/master-data-check/paper_size/retire', { ids: [old.body.data._id] });
+    expect([retired.status, retired.body.message, retired.body.data]).toEqual([200, '1 made inactive', { retired: 1, left: 0 }]);
+    expect((await as(admin).get(`/paper/${old.body.data._id}`)).body.data.status).toBe(0);
+    expect(((await as(admin).get('/master-data-check')).body.data as typeof checked).find((g) => g.key === 'paper_size')?.rows.map((r) => r._id)).not.toContain(old.body.data._id);
+    // A press is given its colours, never made inactive from here; who may not change paper may not either
+    expect((await as(admin).post('/master-data-check/press_colours/retire', { ids: ['x'] })).body.message).toBe('These records are fixed on their own form, not made inactive from here');
+    expect((await as(await userWith('Paper Reader', ['product_update'])).post('/master-data-check/paper_size/retire', { ids: [old.body.data._id] })).status).toBe(403);
+    expect(checked.find((g) => g.key === 'press_colours')?.rows.map((r) => r.name)).toEqual(['Colour Press']);
+    // The same Pantone kept twice however written: both listed, a third ink of another Pantone not
+    for (const materialName of ['Pantone 485C', 'P 485 C', 'PMS 300 C']) await as(admin).post('/ink-and-chemical', { materialName, unitSymbol: 'Kg', hsnCode: '3215', status: '1' });
+    const twins = ((await as(admin).get('/master-data-check')).body.data as typeof checked).find((g) => g.key === 'pantone_twins');
+    expect(twins?.rows.map((r) => r.name)).toEqual(['P 485 C', 'Pantone 485C']);
+    // Only who reads paper or machines sees it
+    expect((await as(await userWith('No Masters', ['materialRequisition_read'])).get('/master-data-check')).status).toBe(403);
+  });
+});
+
+describe('one Supplier screen (owner 2026-12-13: Supplier, Vendor and Job Workers merged)', () => {
+  test('what a supplier supplies is ticked on its form; the list shows a kind or all; a job worker with its processes and open orders; at least one kind', async () => {
+    const made = (await as(admin).post('/supplier', { supplierName: 'Shree Dies And Lamination', roles: ['tooling', 'job_work'], gstRegistrationType: 'unregistered', status: 1 })).body.data;
+    expect(made.roles).toEqual(['tooling', 'job_work']);
+    const names = async (role?: string) => (await as(admin).get(`/supplier?status=1&limit=1000${role ? `&role=${role}` : ''}`)).body.data.data.map((r: { supplierName: string }) => r.supplierName);
+    // No role asked: the material suppliers, as the pickers always had
+    expect(await names()).not.toContain('Shree Dies And Lamination');
+    expect(await names('material')).not.toContain('Shree Dies And Lamination');
+    expect(await names('tooling')).toContain('Shree Dies And Lamination');
+    expect(await names('all')).toEqual(expect.arrayContaining(['Shree Dies And Lamination', 'Undo Traders']));
+    const worker = (await as(admin).get('/supplier?status=1&limit=1000&role=job_work')).body.data.data.find((r: { _id: string }) => r._id === made._id);
+    expect(worker).toMatchObject({ processes: [], openOrders: 0 });
+    // The same one in the Vendor and Job Workers routes the other screens read
+    expect((await as(admin).get('/vendor/dropdown')).body.data.map((v: { _id: string }) => v._id)).toContain(made._id);
+    expect((await as(admin).get('/job-worker')).body.data.data.map((v: { _id: string }) => v._id)).toContain(made._id);
+    // Ticks changed: material added, job work taken off (no open orders); none ticked is refused
+    expect((await as(admin).put(`/supplier/${made._id}`, { roles: ['material', 'tooling'] })).body.data.roles).toEqual(['material', 'tooling']);
+    const none = await as(admin).put(`/supplier/${made._id}`, { roles: [] });
+    expect([none.status, none.body.message]).toEqual([400, 'A supplier needs at least one role: material, tooling, job_work']);
   });
 });

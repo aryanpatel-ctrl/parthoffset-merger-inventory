@@ -5,6 +5,7 @@ import { paymentTermsList } from '../../../modules/purchasing/terms-views';
 import { DEFAULT_LEAD_DAYS } from '../../../modules/stock/domain/reorder-rules';
 import { DISPATCH_ORDERS_FROM, OVER_DELIVERY_PCT } from '../../../modules/dispatch/dispatch.service';
 import { BATCH_MFG_MONTHS_BACK, BATCH_VALIDITY_MONTHS, ORDER_DEFAULT_DAYS, ORDER_MAX_DAYS_BACK, ORDER_PO_MONTHS_BACK } from '../../../modules/sales/orders.service';
+import { MAX_ETC_DAYS } from '../../../modules/sales/domain/order-rules';
 import { DEFAULT_GST } from '../../../modules/purchasing/domain/direct-po-rules';
 import { Body, Get, Put, Query } from '@nestjs/common';
 import { and, asc, eq, inArray } from 'drizzle-orm';
@@ -27,6 +28,7 @@ import { activeReasonsOf, fixedOptionsOf, ReasonView } from '../../../modules/ma
 import { MADE_BY_THE_PLATFORM } from '../../../modules/stock/domain/mr-rules';
 import { grnRejectReasons } from '../../../modules/receiving/grn-reject-views';
 import { LETTERHEAD } from '../../../integration/integration-settings';
+import { PAPER_NEEDS_TYPE } from '../../../modules/masters/items.service';
 
 /** The current app's own-work rights' words (core/utils/hasPermission OWN_RIGHTS); the platform's right for each below */
 const OWN_RIGHT_LABELS = { mr: 'Approve own MR', quotationReview: 'Review own quotation', qc: 'QC own receipt', adjustment: 'Approve own adjustment' };
@@ -111,6 +113,8 @@ export class CompatInventorySettingsController {
         maxDaysBack: (await this.settings.get<number>(ctx, ORDER_MAX_DAYS_BACK, at)).value,
         poMonthsBack: (await this.settings.get<number>(ctx, ORDER_PO_MONTHS_BACK, at)).value,
         defaultDaysToDeliver: (await this.settings.get<number>(ctx, ORDER_DEFAULT_DAYS, at)).value,
+        // The most days to deliver an order may take (its ETC box's limit and words; the server's check)
+        maxDaysToDeliver: MAX_ETC_DAYS,
         // The batch forms: validity months offered, how far back a batch may be made
         batchValidityMonths: (await this.settings.get<number[]>(ctx, BATCH_VALIDITY_MONTHS, at)).value,
         batchMfgMonthsBack: (await this.settings.get<number>(ctx, BATCH_MFG_MONTHS_BACK, at)).value,
@@ -126,6 +130,8 @@ export class CompatInventorySettingsController {
         leadDays: (await this.settings.get<number>(ctx, DEFAULT_LEAD_DAYS, at)).value,
         // The Job Sheet form: how many pieces a row may plan above what is pending (a saved sheet sends its plant's)
         maxOverOrder: (await this.settings.get<number>(ctx, MAX_OVER_ORDER, at)).value,
+        // The paper form: whether a paper is saved only with its Paper Type
+        paperNeedsType: (await this.settings.get<boolean>(ctx, PAPER_NEEDS_TYPE)).value !== false,
       };
     }));
   }

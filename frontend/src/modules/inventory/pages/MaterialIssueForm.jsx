@@ -356,7 +356,15 @@ export default function MaterialIssueForm({ id: propId, isReadOnly, onClose }) {
         const mr = response?.data?.data || response?.data;
         if (cancelled || !mr?.items) return;
         setSelectedMR(mr);
-        setFormData((prev) => ({ ...prev, items: linesFromMr(mr, issueData.items || []) }));
+        // What was typed while the MR was loading stays (2026-12-04: a quantity typed in the draft's first second was
+        // put back to the draft's): only lines nobody touched take the draft's figures
+        setFormData((prev) => ({
+          ...prev,
+          items: linesFromMr(mr, issueData.items || []).map((line) => {
+            const typed = (prev.items || []).find((x) => x.touched && x.mrItemIndex === line.mrItemIndex);
+            return typed ? { ...line, issuedQuantity: typed.issuedQuantity, fromLocation: typed.fromLocation, locationName: typed.locationName, touched: true } : line;
+          }),
+        }));
       } catch (error) {
         if (!cancelled) showError("MR not loaded", serverMessage(error, "Failed to load the Material Requisition"));
       }
@@ -472,7 +480,7 @@ export default function MaterialIssueForm({ id: propId, isReadOnly, onClose }) {
     // under the field (nothing is silently lowered: the storekeeper sees what was asked for)
     if (field === "issuedQuantity" && value < 0) value = 0;
 
-    updatedItems[index] = { ...updatedItems[index], [field]: value };
+    updatedItems[index] = { ...updatedItems[index], [field]: value, touched: true };
     setFormData((prev) => ({ ...prev, items: updatedItems }));
   };
 

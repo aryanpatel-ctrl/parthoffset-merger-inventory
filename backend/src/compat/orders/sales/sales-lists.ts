@@ -11,7 +11,7 @@ import { textOf } from '../orders-shared';
  *   status (the record's: 1 live, anything else / ?status=deleted cancelled), orderReceivedStatus /
  *   salesOrderBookingStatus (its tabs: pending, complete …), category, paperType, client, product / products (also
  *   inside an $or, as the repeat-job lookup sends them), orderReceivedId (an SOB's order), orderNo / sobNo (numbers),
- *   search (the platform's q: number, PO, artwork number, client, product)
+ *   search (the platform's q: number, PO, artwork number, client, product, category, date …), sort (a column header's)
  * Anything else in the filter is not a platform filter and is left out (the rows are not narrowed by it).
  */
 
@@ -80,6 +80,25 @@ const recordOf = (query: Row, filter: unknown): 'live' | 'cancelled' | null => {
   return null;
 };
 
+/**
+ * A column header's sort ("-client.clientName,-updatedAt": the first is the header's, -updatedAt the layout's
+ * tie-break) as the platform list's sort key ("-client"); none (the list's own order) for the layout's default or a
+ * column the list does not sort by
+ */
+export const sortAsk = (raw: Row, keys: Record<string, string>): string | undefined => {
+  const first = textOf(raw.sort).split(',')[0]?.trim() ?? '';
+  const key = keys[first.replace(/^[-+]/, '')];
+  return key ? `${first.startsWith('-') ? '-' : ''}${key}` : undefined;
+};
+export const ORDER_SORTS: Record<string, string> = {
+  orderNo: 'number', date: 'orderDate', 'client.clientName': 'client', 'product.productName': 'product', 'products.productName': 'product', productName: 'product',
+  poNo: 'poNo', 'category.name': 'category', totalQuantity: 'quantity', orderReceivedStatus: 'status',
+};
+export const SOB_SORTS: Record<string, string> = {
+  sobNo: 'number', orderNo: 'order', date: 'orderDate', 'client.clientName': 'client', 'product.productName': 'product', 'category.name': 'category',
+  totalQuantity: 'quantity', salesOrderBookingStatus: 'status',
+};
+
 export interface PlatformListAsk {
   /** null: nothing can match (an empty page) */
   query: Row | null;
@@ -118,6 +137,8 @@ export const orderListAsk = async (ctx: Ctx, raw: Row): Promise<PlatformListAsk>
   const q = oldListQuery(raw);
   const out: Row = {};
   if (q.search) out.q = q.search;
+  const sort = sortAsk(raw, ORDER_SORTS);
+  if (sort) out.sort = sort;
   if (!(await commonRefs(ctx, q.filter, out))) return { query: null };
   const numbers = wantedOf(conditionsOn(q.filter, 'orderNo'));
   if (numbers) out.number = numbers.join(',');
@@ -133,6 +154,8 @@ export const sobListAsk = async (ctx: Ctx, raw: Row): Promise<PlatformListAsk> =
   const q = oldListQuery(raw);
   const out: Row = {};
   if (q.search) out.q = q.search;
+  const sort = sortAsk(raw, SOB_SORTS);
+  if (sort) out.sort = sort;
   if (!(await commonRefs(ctx, q.filter, out))) return { query: null };
   const orderRefs = wantedOf(conditionsOn(q.filter, 'orderReceivedId'));
   if (orderRefs) {
