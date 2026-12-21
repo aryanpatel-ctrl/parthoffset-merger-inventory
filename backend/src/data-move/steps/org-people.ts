@@ -117,9 +117,9 @@ export const peopleStep: Step = {
       mapped.unknown.forEach((right) => m.problems.stop('people.rights', `Role ${name} holds "${right}", which the platform does not know and no rule renames or drops: say what it becomes`));
       const added = new Set(mapped.rights);
       const why: string[] = [];
-      // Every role can open the Dispatch and Shipping Label screens today (their menu entries and routes check no right)
+      // Every role can open the Dispatch, Shipping Label and Certificate of Analysis screens today (their menu entries and routes check no right)
       SCREEN_RIGHTS_DISPATCH.forEach((x) => added.add(x));
-      why.push('dispatch_* and shippingLabel_* (every role opens those screens today)');
+      why.push('dispatch_*, shippingLabel_* and coa_* (every role opens those screens today)');
       // The pickers: users, items and suppliers on forms (lead decision 2026-10-31) and the masters the app shell loads
       // (lead decision 2026-11-01), departments and designations (S5b): open to anyone signed in today
       PICK_RIGHTS.forEach((x) => added.add(x));

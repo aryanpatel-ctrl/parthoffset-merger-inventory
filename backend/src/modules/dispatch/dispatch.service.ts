@@ -78,7 +78,10 @@ const scopeSql = (scope: Scope) => (scope === 'all' ? sql`true`
  * order's oldest lots first; cancelled, that is reversed. A job moved from the current app came with its pieces still
  * to go as opening finished goods stock (FinishedGoodsOpeningService), so every piece goes from the store.
  */
-/** The setting (ERPNext: Over Delivery/Receipt Allowance %): a dispatch line may go at most this % above what was ordered; none: up to what was produced */
+/**
+ * The setting (ERPNext: Over Delivery/Receipt Allowance %): a dispatch line may go at most this % above what was ordered.
+ * 0 by default (plan.txt 2026-12-20: dispatch stops at the order; more with the right and a reason); empty: up to what was produced
+ */
 export const OVER_DELIVERY_PCT = 'dispatch.over_delivery_pct';
 /**
  * The right to send more than the over-delivery allowance (item or plant), with a reason (report 2026-12-01 item 20;
@@ -118,7 +121,8 @@ export class DispatchService {
    * by its batches; waiting, those still waiting for their QC; produced = dispatched + fg
    */
   async figures(ctx: Ctx, orderIds: string[], except?: string) {
-    const rows = orderIds.length ? await ctx.tx.select({ orderId: dispatchLines.orderId, batchId: dispatchLines.batchId, qty: sql<number>`sum(${dispatchLines.quantity})::int` })
+    // Pieces short on delivery and still owed (proof of delivery, owner 2026-12-21) did not reach the customer: not counted as gone
+    const rows = orderIds.length ? await ctx.tx.select({ orderId: dispatchLines.orderId, batchId: dispatchLines.batchId, qty: sql<number>`sum(${dispatchLines.quantity} - case when ${dispatchLines.shortOwed} then ${dispatchLines.shortQty} else 0 end)::int` })
       .from(dispatchLines).innerJoin(documents, eq(documents.id, dispatchLines.dispatchId))
       .where(and(inArray(dispatchLines.orderId, orderIds), eq(documents.status, 'dispatched'), except ? ne(dispatchLines.dispatchId, except) : undefined))
       .groupBy(dispatchLines.orderId, dispatchLines.batchId) : [];
@@ -206,7 +210,7 @@ export class DispatchService {
       sobs.set(id, await this.sobs.openOfOrder(ctx, id));
     }
     const f = await this.figures(ctx, [...orders.keys()], dispatchId);
-    // ERPNext's over delivery allowance (none: what was produced is the only cap, the owner's rule of 2026-10-31)
+    // ERPNext's over delivery allowance (0 by default: the order is the cap; empty: what was produced is the only cap)
     const [plant] = await ctx.tx.select({ companyId: plants.companyId }).from(plants).where(eq(plants.id, head.plantId)).limit(1);
     const plantPct = (await this.settings.get<number | null>(ctx, OVER_DELIVERY_PCT, { companyId: plant?.companyId, plantId: head.plantId })).value ?? null;
     // An item's own allowance (its finished goods item's, report 2026-12-01 item 20) before the plant's
@@ -342,7 +346,7 @@ export class DispatchService {
     const kept = new Set(lines.map((l) => key(l.order.id, l.batchId)));
     const packing = was.length ? (await ctx.tx.execute<{ line_id: string; status: string; number: string; qty: number }>(sql`
       select i.dispatch_line_id as line_id, d.status, d.number, i.qty from packing_slip_items i join documents d on d.id = i.slip_id
-      where i.dispatch_line_id in ${was.map((w) => w.id)} and d.status <> 'cancelled'`)).rows : [];
+      where i.dispatch_line_id in ${was.map((w) => w.id)} and d.status <> 'cancelled' order by d.created_at, d.number`)).rows : [];
     for (const w of was.filter((x) => !kept.has(key(x.orderId, x.batchId)))) {
       const on = packing.find((p) => p.line_id === w.id);
       if (on) throw new DomainError(`Line ${w.lineNo} (${w.productName}) is on Packing Slip ${on.number}: cancel that first, then take the line off`, 409);
@@ -593,6 +597,8 @@ export class DispatchService {
     const [returned] = (await ctx.tx.execute<{ number: string }>(sql`
       select d.number from customer_returns r join documents d on d.id = r.id where r.dispatch_id = ${id} and d.status = 'posted' order by d.number limit 1`)).rows;
     if (returned) throw new DomainError(`${d.number} has pieces back on ${returned.number}: cancel that return first`, 409);
+    // Delivered (proof of delivery): the customer has it, so it is not undone by a cancel; its delivery is undone first
+    if (d.deliveredAt) throw new DomainError(`${d.number} is delivered: undo its delivery first (Delivery…), then cancel it`, 409);
     const orderIds = [...new Set(d.lines.map((l) => l.orderId))];
     await this.lockOrders(ctx, orderIds);
     await this.docs.transition(ctx, { id, action: 'cancel', reason });
@@ -718,6 +724,8 @@ export class DispatchService {
         id: l.id, lineNo: l.lineNo, orderId: l.orderId, orderNo, sobId: l.sobId, sobNo, batchId: l.batchId, batchNo: l.batchName, productName: l.productName,
         ordered: l.ordered, produced: l.produced, alreadyDisp: l.alreadyDispatched, balance: l.balance, dispatchQty: l.quantity, uom: 'PCS', status: l.lineStatus, fgBatch: l.fgBatch,
         packedQty: packed.get(l.id) ?? 0,
+        // Its delivery (0306): damaged and short on arrival
+        damagedQty: l.damagedQty, shortQty: l.shortQty, shortOwed: l.shortOwed,
       })),
     };
   }

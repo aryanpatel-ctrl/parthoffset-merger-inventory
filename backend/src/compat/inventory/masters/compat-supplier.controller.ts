@@ -7,10 +7,13 @@ import { priceLists, suppliers } from '../../../db/schema';
 import { Auth, RequirePermission } from '../../../modules/auth/auth.guard';
 import { SuppliersService } from '../../../modules/masters/suppliers.service';
 import { CompatController, oldOk } from '../../compat-http';
-import { LEGACY_ID } from '../../compat-ids';
+import { LEGACY_ID, legacyId, platformIds } from '../../compat-ids';
 import { mongoIds } from '../../compat-shapes';
 import { idIn, optionalIdIn, read, run } from '../shared';
-import { byItemTypes, partyDropdown, partyPage } from './master-pages';
+import { byItemTypes, partyDropdown, partyPage, PartyRole } from './master-pages';
+import { sql } from 'drizzle-orm';
+import { DomainError } from '../../../core/domain-error';
+import { OperationTypesService } from '../../../modules/masters/operation-types.service';
 import { duplicateCandidates, supplierRecords } from './masters-reader';
 import { consentWanted, findDuplicates, oldSupplier, statusChange, supplierInput, SupplierRecord } from './old-masters';
 
@@ -19,6 +22,35 @@ const withPriceList = async <T extends { defaultPriceListId?: string | null }>(c
   (input.defaultPriceListId ? { ...input, defaultPriceListId: await optionalIdIn(ctx.tx, priceLists, input.defaultPriceListId, 'Price list not found (removed in the meantime?). Reload the page.') } : input);
 
 type Body = Record<string, unknown>;
+
+/** The list's ?role (the Supplier screen's tabs): material (as before, and the pickers' default), tooling, job_work, or all */
+const roleAsked = (v: unknown): PartyRole => {
+  const r = String(v ?? '').trim().toLowerCase();
+  if (r === 'all') return null;
+  return r === 'tooling' || r === 'job_work' ? r : 'material';
+};
+
+/** A job worker's processes run for us and open Subcontracting Orders (the Job Workers list's, now on the Supplier screen) */
+const jobWorkOf = async (ctx: Ctx, ids: string[], opTypes: OperationTypesService) => {
+  if (!ids.length) return new Map<string, { processes: string[]; openOrders: number }>();
+  const rows = (await ctx.tx.execute<{ id: string; ops: string[] | null; open: number }>(sql`
+    select s.id,
+      (select array(select distinct x from (
+        select unnest(m.operation_kinds) as x from machines m where m.supplier_id = s.id and m.outside
+        union select c.operation from operation_cards c where c.supplier_id = s.id) u)) as ops,
+      (select count(*)::int from subcontracting_orders o join documents d on d.id = o.id where o.supplier_id = s.id and d.status not in ('cancelled', 'closed', 'completed')) as open
+    from suppliers s where s.id in (${sql.join(ids.map((i) => sql`${i}`), sql`, `)})`)).rows;
+  const kinds = await opTypes.catalogue(ctx);
+  return new Map(rows.map((r) => [r.id, { processes: (r.ops ?? []).map((o) => (kinds.has(o) ? kinds.label(o) : o)).sort(), openOrders: Number(r.open) }]));
+};
+
+/** Job work taken off a supplier that still has open Subcontracting Orders: refused, with why */
+const assertJobWorkKept = async (ctx: Ctx, id: string, before: { name: string; roles: string[] }, roles: unknown) => {
+  if (!Array.isArray(roles) || !before.roles.includes('job_work') || roles.map(String).includes('job_work')) return;
+  const [{ open }] = (await ctx.tx.execute<{ open: number }>(sql`
+    select count(*)::int as open from subcontracting_orders o join documents d on d.id = o.id where o.supplier_id = ${id} and d.status not in ('cancelled', 'closed', 'completed')`)).rows;
+  if (Number(open) > 0) throw new DomainError(`${before.name} has ${open} open Subcontracting Order${Number(open) === 1 ? '' : 's'}: finish or close ${Number(open) === 1 ? 'it' : 'them'} before taking job work off`, 422);
+};
 
 /** A supplier as the current app answers it (the whole record, who made it populated) */
 export const supplierAnswer = async (ctx: Ctx, id: string, map: (r: SupplierRecord, createdBy: Parameters<typeof oldSupplier>[1]) => Record<string, unknown> = oldSupplier) => {
@@ -49,14 +81,21 @@ export const editParty = async (ctx: Ctx, svc: SuppliersService, id: string, bod
  */
 @CompatController('supplier')
 export class CompatSupplierController {
-  constructor(private readonly db: DbService, private readonly suppliers: SuppliersService) {}
+  constructor(private readonly db: DbService, private readonly suppliers: SuppliersService, private readonly opTypes: OperationTypesService) {}
 
   /** The list; the app shell's preload with supplier_pick only: the active suppliers' names and codes (pickerList) */
   @Get()
   @RequirePermission(PARTY_PICKERS)
   async list(@Auth() who: Principal, @Query() query: Body) {
     const ask = pickerList(who, 'supplier_read', query);
-    const page = await read(this.db, who, (ctx) => partyPage(ctx, this.suppliers, ask.query, 'material', oldSupplier));
+    const page = await read(this.db, who, async (ctx) => {
+      const got = await partyPage(ctx, this.suppliers, ask.query, roleAsked(query?.role), oldSupplier);
+      // A job worker's processes and open orders, for the Job work tab
+      const workers = got.data.filter((r) => Array.isArray(r.roles) && (r.roles as string[]).includes('job_work')).map((r) => r._id);
+      const extra = ask.full && workers.length ? await jobWorkOf(ctx, await platformIds(ctx.tx, suppliers, workers, 'Supplier not found'), this.opTypes) : new Map();
+      const byLegacy = new Map([...extra.entries()].map(([id, v]) => [legacyId(id), v]));
+      return { ...got, data: got.data.map((r) => ({ ...r, ...(byLegacy.get(r._id as string) ?? {}) })) };
+    });
     return oldOk('Suppliers fetched successfully', ask.full ? page : { ...page, data: pickedParties(who, page.data) });
   }
 
@@ -116,6 +155,7 @@ export class CompatSupplierController {
   async update(@Auth() who: Principal, @Param('id') rawId: string, @Body() body: Body) {
     return oldOk('Supplier updated successfully', await run(this.db, who, async (ctx) => {
       const id = await idIn(ctx.tx, suppliers, rawId, 'Supplier not found');
+      await assertJobWorkKept(ctx, id, await this.suppliers.get(ctx, id), body?.roles);
       await editParty(ctx, this.suppliers, id, body || {}, await withPriceList(ctx, supplierInput(body || {})) as Record<string, unknown>);
       return supplierAnswer(ctx, id);
     }));

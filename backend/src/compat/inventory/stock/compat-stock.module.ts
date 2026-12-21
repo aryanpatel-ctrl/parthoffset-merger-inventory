@@ -25,6 +25,7 @@ import { CompatStockEntriesController, CompatStockEntryTypesController } from '.
 import { LineStockService } from './line-stock.service';
 import { CompatLocationsController, CompatStockController } from './compat-stock.controller';
 import { StockViewService } from './stock-view.service';
+import { CompatQualityHoldsController } from './compat-quality-holds.controller';
 
 /**
  * Phase S2, stock: the current screens' inventory paths (see ../compat-inventory.module.ts) for stock, the ledger
@@ -42,6 +43,8 @@ import { StockViewService } from './stock-view.service';
     CompatLineStockController,
     // ERPNext's Stock Entry and Stock Entry Type (package P4)
     CompatStockEntryTypesController, CompatStockEntriesController,
+    // Quality Holds of a material lot (owner 2026-12-21, plan.txt step 25)
+    CompatQualityHoldsController,
   ],
   providers: [StockViewService, StockReportsService, BatchTraceService, LineStockService],
 })

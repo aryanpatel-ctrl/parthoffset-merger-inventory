@@ -31,6 +31,8 @@ export default function ArtWorkreport() {
   const [selectedRows, setSelectedRows] = useState([]);
   const [reload, setReload] = useState(0);
   const [query, setQuery] = useState("");
+  // The list's column header sort ("-orderNo,-updatedAt"): the download sends it, with the search, as the old team's
+  const [listSort, setListSort] = useState("");
   const [filters, setFilters] = useState([{ columnName: "", searchType: "", searchValue: "" }]);
   const [fromDate, setFromDate] = useState("");
   const [toDate, setToDate] = useState("");
@@ -118,6 +120,8 @@ export default function ArtWorkreport() {
       if (fromDate) queryParams.append("fromDate", fromDate);
       if (toDate) queryParams.append("toDate", toDate);
       if (statusTab) queryParams.append("status", statusTab);
+      if (query && String(query).trim()) queryParams.append("search", String(query).trim());
+      if (listSort) queryParams.append("sort", listSort);
 
       await downloadReport(`/report-artwork/artwork?${queryParams.toString()}`, "ArtworkReport.xlsx");
     } catch (error) {
@@ -398,7 +402,7 @@ export default function ArtWorkreport() {
         columns={wrapColumnsForReport([
           { name: "Art Work No", render: (row) => row.artWorkNumber || "-" },
           { name: "Sob No", value: "sobNo" },
-          { name: "Date", value: "date", render: (row) => formatDate(row.date) },
+          { name: "Date", value: "date", render: (row) => formatDate(row.date || row.createdAt) },
           { name: "Client", value: ["client", "clientName"] },
           { name: "Product", value: ["product", "productName"] },
           { name: "Category", value: ["category", "name"] },
@@ -458,6 +462,7 @@ export default function ArtWorkreport() {
         setSelectedRows={setSelectedRows}
         reload={reload}
         query={query}
+        onSortChange={setListSort}
         setQuery={setQuery}
         status={statusTab === "deleted" ? "deleted" : "all"}
         showStatus={true}

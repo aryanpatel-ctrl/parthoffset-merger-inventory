@@ -7,10 +7,11 @@ import { OperationCatalogue, OperationKind } from '../../masters/domain/operatio
  * A step that uses a bought material with nothing entered is said, and stops nothing.
  */
 // 2: entered materials in place of the material rules (owner 2026-11-17)
-export const CALCULATOR_VERSION = 2;
+// 3: coating and lamination worked out from their options' rates, like the ink (owner 2026-12-10)
+export const CALCULATOR_VERSION = 3;
 
 /** How a line's quantity is worked out, in the factory's words. Follows from the line, so it can't disagree with it */
-export const CALCULATION_METHODS = { parent_sheet: 'Parent-sheet calculator', ink: 'Ink Calculator', entered: 'Entered on the Job Card' } as const;
+export const CALCULATION_METHODS = { parent_sheet: 'Parent-sheet calculator', ink: 'Ink Calculator', ink_estimated: 'Ink estimated (no PDF)', coating: 'Coating Calculator', lamination: 'Lamination Calculator', entered: 'Entered on the Job Card' } as const;
 export type CalculationMethod = keyof typeof CALCULATION_METHODS;
 /** Where an entered line comes from, on the demand and the MR */
 export const ENTERED_SOURCE = 'Job Card';
@@ -38,7 +39,10 @@ export interface CalcInput {
   rows: CalcRow[]; steps: CalcStep[];
   /** What is typed on the Job Card: each line as it stands, in its own unit, with the process chosen for it (none: by its type) */
   entered: { itemId: string; itemName: string; quantity: number; uom: string; remark: string | null; operation?: string | null }[];
-  ink: { itemId: string; itemName: string; quantity: number; for: string[] }[];
+  /** `estimated`: a side with no PDF read, its ink estimated from the sheet (not measured) */
+  ink: { itemId: string; itemName: string; quantity: number; for: string[]; estimated?: boolean }[];
+  /** The coating and lamination worked out from their options' rates (finish-rules), each in Kg */
+  finish?: { itemId: string; itemName: string; kind: 'coating' | 'lamination'; quantity: number; for: string[] }[];
   /** The tenant's process types (what takes a material) */
   kinds: OperationCatalogue;
 }
@@ -64,14 +68,16 @@ export const calculateJob = (input: CalcInput) => {
 
   // Paper and ink: the sheet's, once
   lines.push(line({ scope: 'shared', orderNumber: null, rowId: null, itemId: input.paper.itemId, itemName: input.paper.name, operation: 'printing', quantity: input.paperSheets, uom: 'Sheets', method: 'parent_sheet', source: 'Job Sheet', how: `${input.paperSheets.toLocaleString('en-IN')} parent sheets for ${input.printingSheets.toLocaleString('en-IN')} printing sheets` }));
-  for (const i of input.ink) lines.push(line({ scope: 'shared', orderNumber: null, rowId: null, itemId: i.itemId, itemName: i.itemName, operation: 'printing', quantity: i.quantity, uom: 'Kg', method: 'ink', source: 'Ink Calculator', how: i.for.join(', ') }));
+  for (const i of input.ink) lines.push(line({ scope: 'shared', orderNumber: null, rowId: null, itemId: i.itemId, itemName: i.itemName, operation: 'printing', quantity: i.quantity, uom: 'Kg', method: i.estimated ? 'ink_estimated' : 'ink', source: i.estimated ? CALCULATION_METHODS.ink_estimated : 'Ink Calculator', how: i.for.join(', ') }));
+
+  // Coating and lamination (owner 2026-12-10): the sheet's, once, from their options' rates
+  for (const f of input.finish ?? []) lines.push(line({ scope: 'shared', orderNumber: null, rowId: null, itemId: f.itemId, itemName: f.itemName, operation: f.kind, quantity: f.quantity, uom: 'Kg', method: f.kind, source: CALCULATION_METHODS[f.kind], how: f.for.join(', ') }));
 
   // Owner 2026-11-04: an ink that can't be worked out is skipped and said, not a stop
   if (!input.ink.length) notes.push('Printing: no ink could be worked out. Read the imposed PDF, or set the process inks');
 
   // What is typed on the Job Card: the job's, once, as entered
   for (const e of input.entered) lines.push(line({ scope: 'shared', orderNumber: null, rowId: null, itemId: e.itemId, itemName: e.itemName, operation: e.operation ?? null, quantity: e.quantity, uom: e.uom, method: 'entered', source: ENTERED_SOURCE, how: e.remark || CALCULATION_METHODS.entered }));
-  const reminder = enteredReminder([...new Set(steps.map((s) => s.operation))], input.entered.length, input.kinds);
-  if (reminder) notes.push(reminder);
+  // No general "no other material is entered" note (owner 2026-12-04: the Work Order's check says it per process)
   return { lines, notes: [...new Set(notes)], unanswered: [] as string[], shares: sharesOf(rows) };
 };

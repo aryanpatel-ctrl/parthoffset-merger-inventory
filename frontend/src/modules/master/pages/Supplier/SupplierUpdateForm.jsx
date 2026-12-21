@@ -8,6 +8,7 @@ import {
   Flex,
   Spinner,
   Text,
+  HStack,
   InputGroup,
   InputRightElement,
   Modal,
@@ -27,6 +28,8 @@ import SectionLayout from "../../../../Admin/layouts/SectionLayout";
 import CustomFormLabel from "../../../../shared/components/forms/CustomFormLabel";
 import CustomInput from "../../../../shared/components/forms/CustomInput";
 import { useEffect, useState } from "react";
+import { useSearchParams } from "react-router-dom";
+import { SUPPLIES } from "./supplies";
 import { Helmet } from "react-helmet";
 import ButtonsLayout from "../../../../Admin/layouts/ButtonsLayout";
 import CustomButton from "../../../../shared/components/forms/CustomButton";
@@ -63,6 +66,7 @@ export default function SupplierUpdateForm({ id: propId, isReadOnly = false, onC
   // The item types a supplier supplies: the server's list (owner 2026-11-22: never typed here)
   const { options: enumOptions } = useInventoryEnums();
   const { options: buyingLists } = useItemMasterOptions("priceLists", "buying");
+  const suppliesMaterial = (supplier) => (supplier.roles ?? ["material"]).includes("material");
   const ITEM_TYPE_OPTIONS = enumOptions("itemTypes").map((t) => ({ key: t.value, label: t.label }));
   const gstNeededFor = enumOptions("gstNeededFor");
   const GST_REQUIRED = gstNeededFor.length ? gstNeededFor : GST_REQUIRED_FALLBACK;
@@ -83,10 +87,14 @@ export default function SupplierUpdateForm({ id: propId, isReadOnly = false, onC
   } = useFormState({ propId, isReadOnly });
   // In quick-add mode never pick up the host page's route id (e.g. /vendor-rfq/edit/:id)
   const id = isQuickAdd ? null : stateId;
+  // A new one supplies what the list's tab was on (?role=tooling / job_work), else material
+  const [searchParams] = useSearchParams();
+  const roleAsked = searchParams.get("role");
   const [supplier, setSupplier] = useState(() => ({
     status: "1",
     country: { name: "India", iso2: "IN" },
     itemTypes: [],
+    roles: SUPPLIES.some((r) => r.key === roleAsked) ? [roleAsked] : ["material"],
     ...(isQuickAdd ? initialValues : {}),
   }));
   const [initialSupplier, setInitialSupplier] = useState(null);
@@ -540,8 +548,10 @@ export default function SupplierUpdateForm({ id: propId, isReadOnly = false, onC
       }
     }
 
-    // Item type validation (required - one supplier handles one item type)
-    if (!supplier.itemTypes || supplier.itemTypes.length === 0) {
+    // What it supplies (owner 2026-12-13: one Supplier screen for material, tooling and job work): at least one
+    if (!(supplier.roles ?? []).length) newErrors.roles = "Tick what the supplier supplies.";
+    // Item type validation (a material supplier: one supplier handles one item type)
+    if (suppliesMaterial(supplier) && (!supplier.itemTypes || supplier.itemTypes.length === 0)) {
       newErrors.itemType = "Item Type is required.";
     }
 
@@ -1231,7 +1241,28 @@ export default function SupplierUpdateForm({ id: propId, isReadOnly = false, onC
                     </Text>
                   )}
                 </FormControl>
-                <FormControl isRequired isInvalid={errors.itemType}>
+                <FormControl isRequired isInvalid={errors.roles} data-testid="supplier-roles">
+                  <CustomFormLabel>Supplies</CustomFormLabel>
+                  <HStack spacing={4} wrap="wrap">
+                    {SUPPLIES.map((r) => (
+                      <Checkbox
+                        key={r.key}
+                        size="sm"
+                        isChecked={(supplier.roles ?? []).includes(r.key)}
+                        isDisabled={isReadOnly}
+                        onChange={(e) => {
+                          const now = supplier.roles ?? [];
+                          setField("roles", e.target.checked ? SUPPLIES.map((x) => x.key).filter((k) => k === r.key || now.includes(k)) : now.filter((k) => k !== r.key));
+                          clearError("roles");
+                        }}
+                      >
+                        <Text fontSize="xs">{r.label}</Text>
+                      </Checkbox>
+                    ))}
+                  </HStack>
+                  {errors.roles && <FormErrorMessage>{errors.roles}</FormErrorMessage>}
+                </FormControl>
+                <FormControl isRequired={suppliesMaterial(supplier)} isInvalid={errors.itemType}>
                   <CustomFormLabel>Item Type Supplied</CustomFormLabel>
                   <CustomSelect
                     placeholder="Select Item Type"

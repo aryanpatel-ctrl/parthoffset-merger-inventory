@@ -60,7 +60,7 @@ import {
 import { FiTrash2 } from "react-icons/fi";
 import { FaHighlighter } from "react-icons/fa6";
 import { Helmet } from "react-helmet";
-import { PUBLIC_API_BASE_URL } from "../../../../config/constants";
+import { API_BASE_URL, PUBLIC_API_BASE_URL } from "../../../../config/constants";
 import { formatDateTimeForDisplay, formatDateForDisplay, formatSize } from "../../../../utils/dateHelpers";
 import Logo from "../../../../assets/defualtLogo.png";
 // The PDF worker from our own build, never another site (owner 2026-11-09)
@@ -193,10 +193,8 @@ export default function ArtWorkApprovalPage() {
     if (emojiRegex.test(val)) {
       return "Emojis are not allowed.";
     }
-    // The signature is the client's name: letters, spaces and . ' - only, 2 to 60 characters
-    const name = val.trim();
-    if (name.length > 60) return "Maximum 60 characters allowed.";
-    if (name.length < 2 || !/^[\p{L}][\p{L}\s.'\u2019-]*$/u.test(name)) return "Enter your full name (letters only).";
+    // As TEAM's: emoji only (the server keeps a name of at most 100 characters)
+    if (val.trim().length > 100) return "Maximum 100 characters allowed.";
     return "";
   };
   const validateNotes = (val) => {
@@ -221,6 +219,7 @@ export default function ArtWorkApprovalPage() {
   const [fileUploadError, setFileUploadError] = useState('');
   const [submittedSuccessfully, setSubmittedSuccessfully] = useState(false);
   const { isOpen: isAttachmentModalOpen, onOpen: onAttachmentModalOpen, onClose: onAttachmentModalClose } = useDisclosure();
+  const { isOpen: isConfirmSkipModalOpen, onOpen: onConfirmSkipModalOpen, onClose: onConfirmSkipModalClose } = useDisclosure();
   // The signed copy given as a link (when the sender asked for it)
   const [attachmentLink, setAttachmentLink] = useState('');
   // Undo History
@@ -242,17 +241,24 @@ export default function ArtWorkApprovalPage() {
   const urlImageIndex = hasAnnotationImageParam ? parseInt(urlParams.get('image'), 10) : null;
   const [selectedViewingVersion, setSelectedViewingVersion] = useState(null);
   const [selectedViewingEntryId, setSelectedViewingEntryId] = useState(null);
+  // The day the page is dated by: the form's View link says it (actionDate: when it was sent or decided), until
+  // another version is picked here (TEAM's selectedViewingActionDate)
+  const urlActionDate = urlParams.get('actionDate');
+  const [viewActionDate, setViewActionDate] = useState(urlActionDate || null);
   const urlViewMode = urlParams.get('viewMode');
-  const getSpecificVersionObj = (vNum) => {
+  // An entry by its id: the versions' _id is the entry's own id (the form's View sends the same one as entryId)
+  const sameEntry = (v, entryId) => !!entryId && (v._id === entryId || v.id === entryId);
+  const getSpecificVersionObj = (vNum, entryId = selectedViewingEntryId) => {
     if (!artWork || !artWork.versions) return null;
     const matches = artWork.versions.filter(v => v.versionNumber === vNum);
     if (matches.length === 0) return null;
-    if (selectedViewingEntryId) {
-      const match = matches.find(v => v._id === selectedViewingEntryId);
+    for (const wanted of [entryId, urlEntryId]) {
+      const match = matches.find(v => sameEntry(v, wanted));
       if (match) return match;
     }
-    if (urlEntryId) {
-      const match = matches.find(v => v._id === urlEntryId);
+    // The signed-in preview names the entry it opened
+    if (artWork.previewEntryNo) {
+      const match = matches.find(v => v.entryNo === artWork.previewEntryNo);
       if (match) return match;
     }
     if (urlToken) {
@@ -396,9 +402,9 @@ export default function ArtWorkApprovalPage() {
       }
     }
   }, [selectedViewingVersion]);
-  const buildVersionLinksAsync = async (versionNumber) => {
+  const buildVersionLinksAsync = async (versionNumber, entryId = selectedViewingEntryId) => {
     if (!artWork || !versionNumber) return [];
-    const verObj = getSpecificVersionObj(versionNumber);
+    const verObj = getSpecificVersionObj(versionNumber, entryId);
     const isCurrent = versionNumber === artWork.currentVersion;
     const links = [];
     const image = verObj?.artworkImage || (isCurrent ? artWork.artworkImage : null);
@@ -462,9 +468,10 @@ export default function ArtWorkApprovalPage() {
       previewContext?.clearRect(0, 0, previewCanvas.width, previewCanvas.height);
     }
   };
-  const applyVersionView = async (versionNumber, preferredIndex = currentIndex, entryId = null) => {
+  const applyVersionView = async (versionNumber, preferredIndex = currentIndex, entryId = null, actionDate = null) => {
     if (!artWork || !versionNumber) return;
     if (versionNumber === selectedViewingVersion && preferredIndex === currentIndex && entryId === selectedViewingEntryId) return;
+    setViewActionDate(actionDate);
     if (selectedViewingVersion !== null && containerRef.current) {
       const scrollH = Math.max(1, containerRef.current.scrollHeight - containerRef.current.clientHeight);
       const scrollW = Math.max(1, containerRef.current.scrollWidth - containerRef.current.clientWidth);
@@ -498,7 +505,7 @@ export default function ArtWorkApprovalPage() {
       }
     }
     setSelectedViewingEntryId(entryId);
-    const verObj = getSpecificVersionObj(versionNumber);
+    const verObj = getSpecificVersionObj(versionNumber, entryId);
     const versionIsPast = artWork && versionNumber < artWork.currentVersion;
     const versionIsCurrentSubmitted = versionNumber === artWork?.currentVersion && decision;
     const versionIsStatic = isInternalPreviewMode || isExpiredLink || versionIsPast || versionIsCurrentSubmitted || isOldEntry;
@@ -524,7 +531,7 @@ export default function ArtWorkApprovalPage() {
       return;
     }
     // First time: build links async, then cache + set state
-    const links = await buildVersionLinksAsync(versionNumber);
+    const links = await buildVersionLinksAsync(versionNumber, entryId);
     versionLinksCache.current[cacheKey] = links; // Save to cache for instant future use
     const annotations = useVersionAnnotations ? verObj.clientAnnotations : new Array(links.length).fill(null);
     const imageCount = (useVersionAnnotations ? verObj.clientAnnotations.length : 0) || links.length;
@@ -540,17 +547,19 @@ export default function ArtWorkApprovalPage() {
   };
   useEffect(() => {
     if (artWork && selectedViewingVersion === null) {
-      // Default to the exact version they clicked in the email, otherwise fallback to current
-      const tokenBasedVersion = urlToken
-        ? artWork.versions.find(v => v.approvalToken === urlToken)?.versionNumber
-        : null;
+      // The entry opened: the preview's, the View's entryId, the link's own (its token); else the version asked or the current
+      const opened = (artWork.previewEntryNo && artWork.versions.find(v => v.entryNo === artWork.previewEntryNo))
+        || (urlEntryId && artWork.versions.find(v => sameEntry(v, urlEntryId)))
+        || (urlToken && artWork.versions.find(v => v.approvalToken === urlToken))
+        || null;
       applyVersionView(
-        tokenBasedVersion || urlVersion || artWork.currentVersion,
+        opened?.versionNumber || urlVersion || artWork.currentVersion,
         Number.isInteger(urlImageIndex) ? urlImageIndex : 0,
-        urlEntryId
+        opened?._id || urlEntryId,
+        urlActionDate
       );
     }
-  }, [artWork, selectedViewingVersion, urlToken, urlVersion, urlImageIndex, urlEntryId]);
+  }, [artWork, selectedViewingVersion, urlToken, urlVersion, urlImageIndex, urlEntryId, urlActionDate]);
   // Handle cases where static view flags change but version hasn't
   useEffect(() => {
     if (artWork && selectedViewingVersion && linksComputed) {
@@ -1170,11 +1179,14 @@ export default function ArtWorkApprovalPage() {
     const fetchArtWork = async () => {
       try {
         const isInternalPreview = location.pathname.includes('/admin/production/art-work/preview');
-        const apiUrl = `/api/public/art-work/approval/${id}${location.search}`;
+        // The form's View: the signed-in preview of that entry (no link token needed); the client's link: the public page
+        const url = isInternalPreview
+          ? `${API_BASE_URL}/art-work/${id}/preview${location.search}`
+          : `${getDynamicApiBaseUrl()}/api/public/art-work/approval/${id}${location.search}`;
         const headers = isInternalPreview ? {
           Authorization: `Bearer ${localStorage.getItem('admin_accessToken')}`
         } : {};
-        const response = await fetch(`${getDynamicApiBaseUrl()}${apiUrl}`, { headers, credentials: 'include' });
+        const response = await fetch(url, { headers, credentials: 'include' });
         const res = await response.json();
         if (res.status) {
           const data = res.data;
@@ -1182,7 +1194,10 @@ export default function ArtWorkApprovalPage() {
           setSelectedViewingVersion(null); // Reset version to trigger re-building of links
           // LOCKDOWN / SUMMARY LOGIC
           let selectedVersionEntry = null;
-          if (urlToken) {
+          if (data.previewEntryNo) {
+            selectedVersionEntry = data.versions.find(v => v.entryNo === data.previewEntryNo) || null;
+          }
+          if (!selectedVersionEntry && urlToken) {
             selectedVersionEntry = data.versions.find(v => v.approvalToken === urlToken);
           }
           if (!selectedVersionEntry) {
@@ -2158,6 +2173,47 @@ export default function ArtWorkApprovalPage() {
       return newArr;
     });
   };
+  // The marks of a page as they are sent with the decision: at most 1600 px on the longer side, JPEG 0.75 (a page of
+  // marks is then tens of KB, not MB, so a correction marked on several pages goes in one request)
+  const marksForUpload = (source, maxDim = 1600, quality = 0.75) => {
+    const scale = Math.min(1, maxDim / Math.max(source.width || 1, source.height || 1));
+    if (scale >= 1) return source.toDataURL("image/jpeg", quality);
+    const small = document.createElement("canvas");
+    small.width = Math.max(1, Math.round(source.width * scale));
+    small.height = Math.max(1, Math.round(source.height * scale));
+    const sCtx = small.getContext("2d");
+    sCtx.imageSmoothingEnabled = true;
+    sCtx.imageSmoothingQuality = 'high';
+    sCtx.fillStyle = "#FFFFFF";
+    sCtx.fillRect(0, 0, small.width, small.height);
+    sCtx.drawImage(source, 0, 0, small.width, small.height);
+    return small.toDataURL("image/jpeg", quality);
+  };
+  // The marked pages (the design with the marks stamped on it) as kept with the decision: only the pages that have
+  // marks, made smaller until they fit beside the rest of the decision in one request (the server takes 1 MB); none
+  // when they can't (the marks still go, and the page draws them on the design again)
+  const markedPagesForUpload = async (finalImages, marks, room) => {
+    const marked = finalImages.filter((img, i) => img && marks[i]);
+    if (!marked.length || room <= 0) return [];
+    const loaded = await Promise.all(marked.map((src) => new Promise((resolve) => {
+      const img = new window.Image();
+      img.onload = () => resolve(img);
+      img.onerror = () => resolve(null);
+      img.src = src;
+    })));
+    const pages = loaded.filter(Boolean).map((img) => {
+      const c = document.createElement("canvas");
+      c.width = img.naturalWidth || img.width;
+      c.height = img.naturalHeight || img.height;
+      c.getContext("2d").drawImage(img, 0, 0);
+      return c;
+    });
+    for (const [maxDim, quality] of [[1600, 0.7], [1400, 0.6], [1200, 0.55], [1000, 0.5], [800, 0.45]]) {
+      const out = pages.map((c) => marksForUpload(c, maxDim, quality));
+      if (out.reduce((n, u) => n + u.length, 0) <= room) return out;
+    }
+    return [];
+  };
   const generateFinalImages = async (userDecision, exactActionTime, annotationsSnapshot = annotations) => {
     const finalImages = [];
     const bakedAnnotations = [];
@@ -2509,7 +2565,7 @@ export default function ArtWorkApprovalPage() {
         });
         const hasDrawnText = textObjects.some(obj => obj.text.trim());
         if (annotationImage || hasDrawnText) {
-          bakedAnnotations.push(annotCanvas.toDataURL("image/jpeg", 1.0)); // JPEG instead of PNG to reduce size
+          bakedAnnotations.push(marksForUpload(annotCanvas));
         } else {
           bakedAnnotations.push(null);
         }
@@ -2682,21 +2738,24 @@ export default function ArtWorkApprovalPage() {
     setSubmittingDecision(userDecision);
     const exactActionTime = new Date();
     try {
+      // The marks go with the decision, and the pages with the marks stamped on them (kept as the ArtWork's files)
       const { finalImages, bakedAnnotations } = await generateFinalImages(userDecision, exactActionTime, annotationsSnapshot);
       const attachmentsToSend = overrideAttachments !== null ? overrideAttachments : clientAttachments;
+      const payload = {
+        decision: userDecision,
+        notes,
+        annotations: bakedAnnotations,
+        clientAttachments: attachmentsToSend,
+        clientName: signature,
+        exactActionTime: exactActionTime.toISOString()
+      };
+      const room = 950000 - JSON.stringify(payload).length;
+      const annotatedImages = await markedPagesForUpload(finalImages, bakedAnnotations, room).catch(() => []);
       const response = await fetch(`${getDynamicApiBaseUrl()}/api/public/art-work/approval/${id}/submit${location.search}`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         credentials: 'include',
-        body: JSON.stringify({
-          decision: userDecision,
-          notes,
-          annotations: bakedAnnotations,
-          annotatedImages: finalImages,
-          clientAttachments: attachmentsToSend,
-          clientName: signature,
-          exactActionTime: exactActionTime.toISOString()
-        }),
+        body: JSON.stringify({ ...payload, ...(annotatedImages.length ? { annotatedImages } : {}) }),
       });
       const res = await response.json();
       if (res.status) {
@@ -2715,7 +2774,7 @@ export default function ArtWorkApprovalPage() {
       }
     } catch (err) {
       console.error("Submit error:", err);
-      toast({ title: "Submission Failed", status: "error" });
+      toast({ title: "Submission Failed", description: "Your decision could not be sent. Check your connection and try again.", status: "error" });
     } finally {
       setSubmittingDecision(null);
     }
@@ -2732,12 +2791,6 @@ export default function ArtWorkApprovalPage() {
         status: "error",
         duration: 3000,
       });
-      return;
-    }
-
-    // Asking for changes or rejecting must say what or why: a decision with no words sends the designer nothing to act on
-    if ((userDecision === 'Need Correction' || userDecision === 'Reject') && !String(notes || '').trim()) {
-      setValidationErrors(prev => ({ ...prev, notes: userDecision === 'Reject' ? "Say why you reject the design." : "Say what needs to change." }));
       return;
     }
 
@@ -2800,6 +2853,11 @@ export default function ArtWorkApprovalPage() {
     if (t.toLowerCase() === 'no') return 'No';
     if (t.toLowerCase() === 'none') return 'None';
     return t;
+  };
+  const footerActionDate = () => {
+    const activeVer = viewingVerObj || getSpecificVersionObj(selectedViewingVersion || artWork?.currentVersion);
+    const isApproved = urlViewMode !== 'designer' && isApprovedDecision(activeVer?.clientDecision || decision);
+    return viewActionDate || ((isApproved && activeVer?.decisionAt) ? activeVer.decisionAt : (activeVer?.sentAt || Date.now()));
   };
   const getFooterDetails = () => {
     if (!artWork) return null;
@@ -2967,7 +3025,9 @@ export default function ArtWorkApprovalPage() {
       (typeof sob.category === 'string' ? sob.category : '') ||
       "";
     // Owner 2026-11-21: the category's own Process form and Size measures (Master › Category), never its name
-    const categoryRow = categoryOf(artWork.product?.category || artWork.category || sob.category, categoryName);
+    // The page has no sign-in to read the master: the server sends the category's own Process form and Size measures
+    const sentCategory = [artWork.category, sob.category].find((c) => c && typeof c === 'object' && c.processForm);
+    const categoryRow = categoryOf(artWork.product?.category || artWork.category || sob.category, categoryName) || sentCategory || null;
     const isLeaflet = processFormOf(categoryRow) === "leaflet";
     const isBrochure = processFormOf(categoryRow) === "brochure";
     const isConditionalBinding = processFormOf(categoryRow) === "calendar";
@@ -3054,7 +3114,8 @@ export default function ArtWorkApprovalPage() {
       emboss: formatPreviewText(emboss),
       foils: formatPreviewText(foils),
       lamination: formatPreviewText(lamination),
-      date: formatDateForDisplay(new Date()),
+      // As TEAM's: the View link's actionDate, else the day the entry shown was approved, else the day it was sent
+      date: formatDateForDisplay(new Date(footerActionDate())),
       sobNo: formatPreviewText(safeStr(sob.sobNo) || safeStr(artWork.sobNo) || ""),
       quantity: sob.totalQuantity || ""
     };
@@ -3746,7 +3807,7 @@ export default function ArtWorkApprovalPage() {
       <Flex as="header" bg="white" borderBottom="1px solid" borderColor="gray.200" h={{ base: "auto", md: "45px" }} py={{ base: 1, md: 0 }} px={{ base: 2, md: 4 }} align="center" justify="space-between" shrink={0} zIndex={100} direction={{ base: "row", md: "row" }} flexWrap="wrap" gap={1}>
         <HStack spacing={{ base: 2, md: 6 }}>
           <Image src={Logo} h={{ base: "16px", md: "24px" }} alt="ParthOffset Logo" />
-          {/* The markup tools: only once the client asks for changes (or rejects), so the page opens on the design itself */}
+          {/* The markup tools: only once the client asks for changes (or rejects), so the page opens on the design itself (owner 2026-11-09, e2e/artwork-client.spec.js) */}
           <HStack
             visibility={isStaticView || !["Need Correction", "Reject"].includes(selectedAction) ? "hidden" : "visible"}
             pointerEvents={isStaticView || !["Need Correction", "Reject"].includes(selectedAction) ? "none" : "auto"}
@@ -5139,6 +5200,8 @@ export default function ArtWorkApprovalPage() {
                         <Text fontFamily="mono" fontSize="10px" color="#202020" textAlign="left">{formatDateTimeForDisplay(new Date())}</Text>
                       </Box>
                     </Flex>
+                    <Tooltip hasArrow isDisabled={!(!selectedAction || !signature || !!validationErrors.signature || !!validationErrors.notes)} label={!selectedAction ? "Choose your decision first" : !signature ? "Type your name as the signature first" : (validationErrors.signature || validationErrors.notes || "")}>
+                    <Box w="100%">
                     <Button
                       isDisabled={!selectedAction || !signature || !!validationErrors.signature || !!validationErrors.notes}
                       isLoading={!!submittingDecision}
@@ -5160,6 +5223,8 @@ export default function ArtWorkApprovalPage() {
                     >
                       {selectedAction === "Approve" ? "Approve the design" : selectedAction === "Reject" ? "Reject the design" : selectedAction === "Need Correction" ? "Send my changes" : "Choose your decision"}
                     </Button>
+                    </Box>
+                    </Tooltip>
                   <VStack spacing={2} mt={3}>
                     <HStack w="100%" spacing={2}>
                       <Button flex="1" colorScheme="blue" size="sm" leftIcon={<FaDownload />} onClick={() => handleDownloadMedia('pdf')}>PDF</Button>
@@ -6223,14 +6288,14 @@ export default function ArtWorkApprovalPage() {
             )}
 
             <Flex mt={6} gap={3} justify="flex-end">
-              {/* The sender asked for the signed copy: an approval without it is refused, so the only other way is back */}
+              {/* The sender asked for the signed copy; the client may still approve without it, once they confirm */}
               <Button
                 variant="outline"
                 colorScheme="gray"
                 size="sm"
-                onClick={onAttachmentModalClose}
+                onClick={onConfirmSkipModalOpen}
               >
-                Go Back
+                Proceed Without File
               </Button>
               <Button
                 colorScheme="blue"
@@ -6243,6 +6308,45 @@ export default function ArtWorkApprovalPage() {
                 }}
               >
                 Submit Approval
+              </Button>
+            </Flex>
+          </ModalBody>
+        </ModalContent>
+      </Modal>
+
+      {/* Approving without the signed copy: asked once more */}
+      <Modal isOpen={isConfirmSkipModalOpen} onClose={onConfirmSkipModalClose} isCentered size="sm">
+        <ModalOverlay bg="blackAlpha.700" backdropFilter="blur(2px)" />
+        <ModalContent borderRadius="xl" shadow="2xl">
+          <ModalHeader fontSize="sm" fontWeight="bold" color="gray.800" pb={1}>
+            Proceed Without Attachment?
+          </ModalHeader>
+          <ModalCloseButton />
+          <ModalBody pb={4}>
+            <Text fontSize="xs" color="gray.600">
+              Are you sure you want to proceed without uploading an image/file?
+            </Text>
+            <Flex mt={5} gap={3} justify="flex-end">
+              <Button
+                size="sm"
+                variant="ghost"
+                onClick={onConfirmSkipModalClose}
+              >
+                No, Go Back
+              </Button>
+              <Button
+                size="sm"
+                colorScheme="red"
+                isLoading={!!submittingDecision}
+                onClick={() => {
+                  setClientAttachments([]);
+                  setAttachmentLink('');
+                  onConfirmSkipModalClose();
+                  onAttachmentModalClose();
+                  executeSubmit('Approve', []);
+                }}
+              >
+                Yes, Proceed
               </Button>
             </Flex>
           </ModalBody>

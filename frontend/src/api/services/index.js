@@ -19,6 +19,7 @@ export { default as inventoryService } from './inventory.service';
 export { default as processService } from './process.service';
 export { default as reportsService } from './reports.service';
 export { default as dispatchService } from './dispatch.service';
+export { default as certificateOfAnalysisService } from './certificateOfAnalysis.service';
 
 // Re-export individual services from master.service.js
 export {

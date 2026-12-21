@@ -42,8 +42,8 @@ import { expectCountsMatchList } from './fixtures/list-counts';
 import { expectExportMatchesList } from './fixtures/list-export';
 import { startApp } from './helpers';
 
-/** These sheets have no imposed PDF: completed with the reason, their inks asked at 1 Kg a colour (JobSheetService.complete) */
-const NO_PDF = { withoutPdfReason: 'No PDF in this test: inks at 1 Kg a colour' };
+/** These sheets have no imposed PDF: completed with the reason, their inks estimated from the sheets (JobSheetService.complete) */
+const NO_PDF = { withoutPdfReason: 'No PDF in this test: inks estimated' };
 
 let app: INestApplication;
 let http: Awaited<ReturnType<typeof startApp>>['http'];
@@ -258,7 +258,10 @@ describe('Job Sheets, Job Cards and process steps', () => {
     expect(sheetRows.find((r) => r.id === sheet.id)).toMatchObject({ artworkNumbers: [a.awNumber], sobNumbers: [a.sobNumber], artworkStatus: '1/1', jobCardFlag: 'Done', createdOn: today() });
     expect(sheetRows.find((r) => r.id === waiting.id)).toMatchObject({ artworkNumbers: [pendingAw.awNumber], artworkStatus: '0/1', jobCardFlag: 'Pending' });
     const js = await expectExportMatchesList(http, JS, as('sales'), 'jobSheet');
-    expect(js.cells.find((r) => r[0] === sheet.number)).toEqual([sheet.number, new Date(`${today()}T00:00:00Z`), a.awNumber, a.sobNumber, '1/1', 'Complete', 'Done']);
+    // The old team's report has the Product Name after the date
+    const sheetProducts = sheetRows.find((r) => r.id === sheet.id)?.productNames as string[];
+    expect(sheetProducts).toHaveLength(1);
+    expect(js.cells.find((r) => r[0] === sheet.number)).toEqual([sheet.number, new Date(`${today()}T00:00:00Z`), sheetProducts[0], a.awNumber, a.sobNumber, '1/1', 'Complete', 'Done']);
     await expectExportMatchesList(http, `${JS}?status=pending`, as('admin'), 'jobSheet');
     expect(await expectCountsMatchList(http, JS, as('sales'), { tabs: JOB_SHEET_TABS, views: ['complete_no_card', 'card_made'] })).toEqual({ total: 2, byStatus: { pending: 1, complete: 1, cancelled: 0 }, views: { complete_no_card: 0, card_made: 1 } });
     expect(await expectCountsMatchList(http, JS, as('admin'), { tabs: JOB_SHEET_TABS, views: ['complete_no_card', 'card_made'] })).toMatchObject({ total: 3, byStatus: { pending: 2 } });
@@ -319,7 +322,8 @@ describe('Job Sheets, Job Cards and process steps', () => {
     // its status in the download's words (a die drawing approved or done is "Complete")
     expect(dies.cells).toEqual([['REF-A1', sheet.number, '20 x 30', new Date(`${today()}T00:00:00Z`), new Date(`${today()}T00:00:00Z`), 'Auto', 'Complete']]);
     const foilRows = await expectExportMatchesList(http, `${P}?kind=foils`, as('sales'), 'foils');
-    expect(foilRows.cells).toEqual([['REF-A1', a.awNumber, sheet.number, 'PO-7781', new Date(`${today()}T00:00:00Z`), 'Pantop 40 carton', 'Pending']]);
+    // The old team's Foils Report columns: Job Card No, SOB ID, Reference ID, PO No, Date, Product, Status
+    expect(foilRows.cells).toEqual([[sheet.number, a.sobNumber, 'REF-A1', 'PO-7781', new Date(`${today()}T00:00:00Z`), 'Pantop 40 carton', 'Pending']]);
     await expectExportMatchesList(http, `${P}?kind=emboss&status=pending`, as('sales'), 'emboss');
     await expectExportMatchesList(http, P, as('sales'), 'processSteps');
     await expectExportMatchesList(http, `${P}?status=cancelled`, as('admin'), 'processSteps');

@@ -49,7 +49,7 @@ const userWith = async (name: string, permissions: string[], plantId?: string) =
     return (await app.get(AuthService).openSession(tx, tenantId, u)).accessToken;
   });
 };
-const machine = (name: string, plantId?: string) => asAdmin((ctx) => app.get(MachinesService).create(ctx, { name, machineType: 'Printing', operationKinds: ['printing'], ...(plantId ? { plantId } : {}) }));
+const machine = (name: string, plantId?: string) => asAdmin((ctx) => app.get(MachinesService).create(ctx, { name, machineType: 'Printing', operationKinds: ['printing'], maxColours: 4, ...(plantId ? { plantId } : {}) }));
 const secondPlant = () => asAdmin((ctx) => app.get(OrgService).createPlant(ctx, { companyId: s.org.companyId, code: 'P2', name: 'Second Plant' }));
 
 beforeAll(async () => { ({ app, http } = await startApp()); });

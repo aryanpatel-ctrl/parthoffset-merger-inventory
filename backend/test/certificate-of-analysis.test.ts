@@ -1,0 +1,188 @@
+/**
+ * Certificate of Analysis (the old team's screen, 2026-12-21) over the compat routes its page uses: the dispatched
+ * product lines, the read-only details from the dispatch, the order and the SOB, saved once per SOB, product and batch
+ * (saved again: changed), changed, cancelled with a reason (never deleted; a new one may follow), the rights
+ * (coa_read / coa_create / coa_update / coa_delete, at the plant), and nothing made by a dispatch on its own.
+ */
+import type { INestApplication } from '@nestjs/common';
+import bcrypt from 'bcryptjs';
+import { Pool } from 'pg';
+import { afterAll, beforeAll, describe, expect, inject, test } from 'vitest';
+import { legacyId } from '../src/compat/compat-ids';
+import { AccessService } from '../src/core/authz/access.service';
+import { DocumentService } from '../src/core/documents/documents.service';
+import { OrgService } from '../src/core/org/org.service';
+import { SettingsService } from '../src/core/settings/settings.service';
+import { gstinCheckChar } from '../src/core/tax/gstin';
+import { Ctx, DbService } from '../src/db/db.service';
+import { DispatchService } from '../src/modules/dispatch/dispatch.service';
+import { CategoriesService } from '../src/modules/masters/categories.service';
+import { ClientsService } from '../src/modules/masters/clients.service';
+import { ItemsService } from '../src/modules/masters/items.service';
+import { OrderModesService } from '../src/modules/masters/order-modes.service';
+import { PaperTypesService } from '../src/modules/masters/paper-types.service';
+import { ProductsService } from '../src/modules/masters/products.service';
+import { JobCardService } from '../src/modules/production/job-card.service';
+import { JobSheetService } from '../src/modules/production/job-sheet.service';
+import { OrderFlowService } from '../src/modules/sales/order-flow.service';
+import { OrdersService } from '../src/modules/sales/orders.service';
+import { SobService } from '../src/modules/sales/sob.service';
+import { StockLedgerService } from '../src/modules/stock/stock-ledger.service';
+import { startApp } from './helpers';
+
+let app: INestApplication;
+let http: Awaited<ReturnType<typeof startApp>>['http'];
+let owner: Pool;
+let db: DbService;
+let t: { tenantId: string; ahd: string; vapi: string; mode: string; client: string; product: string; paper: string; users: Record<string, { id: string; token: string }> };
+
+const gstin = (first14: string) => first14 + gstinCheckChar(first14);
+const inT = <T>(work: (ctx: Ctx) => Promise<T>) => db.inContext({ tenantId: t.tenantId, userId: t.users.admin.id }, work);
+const setStatus = (id: string, status: string) => owner.query('update documents set status = $2 where id = $1', [id, status]);
+const as = (name: string) => ({
+  get: (p: string) => http().get(`/compat/admin${p}`).set('Authorization', `Bearer ${t.users[name].token}`),
+  post: (p: string, body: object = {}) => http().post(`/compat/admin${p}`).set('Authorization', `Bearer ${t.users[name].token}`).send(body),
+  put: (p: string, body: object = {}) => http().put(`/compat/admin${p}`).set('Authorization', `Bearer ${t.users[name].token}`).send(body),
+  delete: (p: string, body: object = {}) => http().delete(`/compat/admin${p}`).set('Authorization', `Bearer ${t.users[name].token}`).send(body),
+});
+const ok = async (p: PromiseLike<{ status: number; body: { message: string; data: any } }>, code = 200) => { // eslint-disable-line @typescript-eslint/no-explicit-any
+  const res = await p;
+  if (res.status !== code) throw new Error(`${res.status} ${JSON.stringify(res.body)}`);
+  return res.body.data;
+};
+
+/** An order to its SOB (front CMYK + a coating, die cut), its Job Card produced and in finished goods, and dispatched */
+const dispatched = async (challanNo: string) => inT(async (ctx) => {
+  const [o] = await app.get(OrdersService).create(ctx, { plantId: t.ahd, orderModeId: t.mode, clientId: t.client, productId: t.product, quantity: 5000, poNo: 'PO-COA-1', poDate: '2026-12-01' });
+  const { sob } = await app.get(OrderFlowService).completeOrder(ctx, o.id);
+  await app.get(SobService).update(ctx, sob.id, { processSide: 'front', sizeInMm: '120x80x40', front: { colors: { c: true, m: true, y: true, k: true } }, dieCut: true });
+  await app.get(OrderFlowService).completeSob(ctx, sob.id);
+  const aw = (await app.get(DocumentService).flow(ctx, sob.id)).find((f) => f.depth === 1 && f.docType === 'AW')?.id as string;
+  return { o, sob, aw };
+}).then(async ({ o, sob, aw }) => {
+  await setStatus(aw, 'approved');
+  return inT(async (ctx) => {
+  const sheet = await app.get(JobSheetService).create(ctx, { plantId: t.ahd, paperItemId: t.paper, paperCut: 2, wastage: 100, frontImageUrl: 'https://files.example/front.png', rows: [{ artworkId: aw, ups: 4, productionQty: 5200 }] });
+  await app.get(JobSheetService).complete(ctx, sheet.id, { withoutPdfReason: 'No PDF in this test: inks estimated' });
+  const card = await app.get(JobCardService).generate(ctx, { jobSheetId: sheet.id });
+  return { orderId: o.id, sobId: sob.id, cardId: card.id };
+  });
+}).then(async (x) => {
+  await setStatus(x.cardId, 'completed');
+  await inT(async (ctx) => {
+    const card = await app.get(JobCardService).get(ctx, x.cardId);
+    const fg = (await app.get(OrgService).manufacturingPlaces(ctx, card.plantId)).fg;
+    const [p] = (await owner.query('select p.id, p.name, p.status from products p where p.id = $1', [t.product])).rows;
+    const item = await app.get(ItemsService).finishedFor(ctx, p);
+    await app.get(StockLedgerService).post(ctx, { idempotencyKey: `TEST-FG:${x.cardId}`, lines: [{ movementType: 'production_receipt', itemId: item.id, storageLocationId: fg.id, stockType: 'unrestricted' as const, specialStock: 'order' as const, specialRef: x.orderId, batch: card.number as string, quantity: 5200, rate: 1 }] }, { fromDocument: true });
+  });
+  const d = await inT((ctx) => app.get(DispatchService).create(ctx, { clientId: t.client, challanNo, lines: [{ orderId: x.orderId, dispatchQty: 3000 }], dispatchNow: true }));
+  const sob = await inT((ctx) => app.get(SobService).get(ctx, x.sobId));
+  return { ...x, dispatch: d, sobNo: sob.number };
+});
+
+beforeAll(async () => {
+  ({ app, http } = await startApp());
+  owner = new Pool({ connectionString: inject('ownerUrl') });
+  db = app.get(DbService);
+  await owner.query(`truncate table ${(await owner.query(`select string_agg(quote_ident(tablename), ', ') as t from pg_tables where schemaname = 'public'`)).rows[0].t} restart identity cascade`);
+  const [{ id: tenantId }] = (await owner.query(`insert into tenants (code, name) values ('parth', 'Parth Offset') returning id`)).rows;
+  const made = await db.inContext({ tenantId }, async (ctx) => {
+    const org = app.get(OrgService);
+    const c = await org.createCompany(ctx, { code: 'PARTH', name: 'Parth Offset', legalName: 'Parth Offset Pvt Ltd', gstin: gstin('24AAACP1234A1Z') });
+    const ahd = await org.createPlant(ctx, { companyId: c.id, code: 'AHD', name: 'Ahmedabad', address: 'Plot 12, Example Estate, Sampleville' });
+    const vapi = await org.createPlant(ctx, { companyId: c.id, code: 'VAPI', name: 'Vapi', address: 'GIDC, Vapi' });
+    const pt = await app.get(PaperTypesService).create(ctx, { name: 'Art Card' });
+    const cat = await app.get(CategoriesService).create(ctx, { name: 'Box', paperTypeIds: [pt.id] });
+    const mode = await app.get(OrderModesService).create(ctx, { name: 'EMail' });
+    const client = await app.get(ClientsService).create(ctx, { name: 'Acme Pharma Ltd', gstin: gstin('27AAACA1234A1Z'), addresses: [{ kind: 'office', address: '17 B Example Estate', state: 'Maharashtra', city: 'Mumbai', district: 'Mumbai', pincode: '400093' }] });
+    return {
+      ahd: ahd.id, vapi: vapi.id, mode: mode.id, client: client.id,
+      product: (await app.get(ProductsService).create(ctx, { name: 'Demo 40 carton', categoryId: cat.id, clientId: client.id, gsm: 300, rate: 12.5 })).id,
+      paper: (await app.get(ItemsService).create(ctx, { itemType: 'paper', attributes: { quality: 'Art Card', gsm: 300, mill: 'Demo Mill', widthIn: 20, lengthIn: 30 } })).id,
+    };
+  });
+  const hash = await bcrypt.hash('pw', 4);
+  const role = async (name: string, perms: string[]) => (await owner.query(`insert into roles (tenant_id, name, permissions) values ($1, $2, $3) returning id`, [tenantId, name, perms])).rows[0].id;
+  const assignments: [string, string, string | null][] = [
+    ['admin', await role('Admin', ['*']), null],
+    ['reader', await role('CoA reader', ['coa_read']), made.ahd],
+    ['maker', await role('CoA maker', ['coa_read', 'coa_create']), made.ahd],
+    ['vapi', await role('Vapi CoA', ['coa_read', 'coa_create', 'coa_update', 'coa_delete']), made.vapi],
+  ];
+  const users: Record<string, { id: string; token: string }> = {};
+  for (const [name, roleId, plantId] of assignments) {
+    const [{ id }] = (await owner.query(`insert into users (tenant_id, user_name, name, password_hash) values ($1, $2, $2, $3) returning id`, [tenantId, name, hash])).rows;
+    await db.inContext({ tenantId }, (ctx) => app.get(AccessService).assignRole(ctx, { userId: id, roleId, plantId }));
+    users[name] = { id, token: (await http().post('/admin/auth/login').send({ userName: name, password: 'pw', company: 'parth' })).body.accessToken };
+  }
+  t = { tenantId, ...made, users };
+  await inT((ctx) => app.get(SettingsService).set(ctx, 'production.process_inks', {}));
+});
+afterAll(async () => { await app.close(); await owner.end(); });
+
+describe('Certificate of Analysis', () => {
+  test('dispatched products, details, saved once per SOB / product / batch, changed, cancelled; rights by plant', async () => {
+    const x = await dispatched('DC/COA/1');
+    // Nothing is made by the dispatch on its own
+    expect((await owner.query('select count(*)::int as n from certificates_of_analysis')).rows[0].n).toBe(0);
+
+    const list = await ok(as('reader').get('/certificate-of-analysis/dispatched-products?page=1&limit=10'));
+    expect(list.clients).toEqual(['Acme Pharma Ltd']);
+    expect(list.pagination.total).toBe(1);
+    expect(list.data[0]).toMatchObject({ challanNo: 'DC/COA/1', client: 'Acme Pharma Ltd', poNo: 'PO-COA-1', sobNo: x.sobNo, productName: 'Demo 40 carton', dispatchQty: 3000, uom: 'PCS', dispatchId: legacyId(x.dispatch.id) });
+    expect((await ok(as('reader').get('/certificate-of-analysis/dispatched-products?search=nothing-like-this'))).data).toEqual([]);
+
+    const details = await ok(as('reader').get(`/certificate-of-analysis/details?dispatchId=${legacyId(x.dispatch.id)}&sobNo=${x.sobNo}&productName=Demo%2040%20carton`));
+    expect(details).toMatchObject({
+      clientName: 'Acme Pharma Ltd', poNo: 'PO-COA-1', poDate: '2026-12-01', invoiceNo: 'DC/COA/1', productName: 'Demo 40 carton', quantity: '3000 PCS', packing: '-', totalShipper: '-',
+      specs: { dimension: '120x80x40 mm', paper: '300 GSM', printingMethod: 'Offset Printing', colour: 'Front: C, M, Y, K', dieCut: 'Yes', coating: 'NO', foils: 'NO', emboss: 'NO', pesting: 'NO', pantone: '-' },
+    });
+    // Another plant's reader sees nothing of it
+    expect((await as('vapi').get(`/certificate-of-analysis/details?dispatchId=${legacyId(x.dispatch.id)}&sobNo=${x.sobNo}`)).status).toBe(403);
+    expect((await ok(as('vapi').get('/certificate-of-analysis/dispatched-products'))).data).toEqual([]);
+
+    // Saved (a reader may not; the maker may)
+    const body = { sobNo: x.sobNo, client: 'Acme Pharma Ltd', productName: 'Demo 40 carton', batchNo: '-', dispatchQty: '3000 PCS', challanNo: 'DC/COA/1', date: '2026-12-21', coaData: { ...details, findings: { dimension: 'OK' } } };
+    expect((await as('reader').post('/certificate-of-analysis', body)).status).toBe(403);
+    const saved = await ok(as('maker').post('/certificate-of-analysis', body), 201);
+    expect(saved).toMatchObject({ sobNo: x.sobNo, client: 'Acme Pharma Ltd', productName: 'Demo 40 carton', batchNo: '-', dispatchQty: '3000 PCS', challanNo: 'DC/COA/1', date: '2026-12-21', status: 'Completed', dispatchId: legacyId(x.dispatch.id) });
+    expect(saved.number).toMatch(/^COA-\d{4}-0001$/);
+    expect(saved.coaData.findings).toEqual({ dimension: 'OK' });
+    // Saved, it leaves the dispatched products and is in the list
+    expect((await ok(as('reader').get('/certificate-of-analysis/dispatched-products'))).data).toEqual([]);
+    expect((await ok(as('reader').get('/certificate-of-analysis?limit=500&sort=-createdAt'))).data.map((r: { _id: string }) => r._id)).toEqual([saved._id]);
+    expect((await ok(as('reader').get('/certificate-of-analysis?search=DC/COA'))).pagination.total).toBe(1);
+    // Saved again: the same one changed, which needs coa_update (the maker has none)
+    expect((await as('maker').post('/certificate-of-analysis', { ...body, dispatchQty: '2990 PCS' })).status).toBe(403);
+    const again = await ok(as('admin').post('/certificate-of-analysis', { ...body, dispatchQty: '2990 PCS' }), 201);
+    expect([again._id, again.dispatchQty]).toEqual([saved._id, '2990 PCS']);
+    expect((await owner.query('select count(*)::int as n from certificates_of_analysis')).rows[0].n).toBe(1);
+    // Another product than the SOB's is refused
+    expect((await as('admin').post('/certificate-of-analysis', { ...body, productName: 'Something else' })).status).toBe(400);
+
+    const changed = await ok(as('admin').put(`/certificate-of-analysis/${saved._id}`, { challanNo: 'INV/77', date: '2026-12-22' }));
+    expect([changed.challanNo, changed.date, changed.dispatchQty]).toEqual(['INV/77', '2026-12-22', '2990 PCS']);
+    expect((await as('vapi').put(`/certificate-of-analysis/${saved._id}`, { challanNo: 'X' })).status).toBe(403);
+
+    // Cancelled with a reason, never deleted; a new one of it may follow
+    expect((await as('admin').delete(`/certificate-of-analysis/${saved._id}`)).status).toBe(400);
+    const cancelled = await ok(as('admin').post(`/certificate-of-analysis/${saved._id}/cancel`, { reason: 'typed on the wrong batch' }));
+    expect(cancelled.status).toBe('Cancelled');
+    expect((await as('admin').put(`/certificate-of-analysis/${saved._id}`, { challanNo: 'Y' })).status).toBe(409);
+    expect((await ok(as('reader').get('/certificate-of-analysis'))).data).toEqual([]);
+    expect((await ok(as('reader').get('/certificate-of-analysis?status=cancelled'))).data).toHaveLength(1);
+    const next = await ok(as('maker').post('/certificate-of-analysis', body), 201);
+    expect(next._id).not.toBe(saved._id);
+    expect((await owner.query('select count(*)::int as n from certificates_of_analysis')).rows[0].n).toBe(2);
+  });
+
+  test('made from an SOB with a completed Job Sheet, before it goes', async () => {
+    const options = await ok(as('reader').get('/certificate-of-analysis/sob-options'));
+    expect(options.length).toBeGreaterThan(0);
+    const o = options[0];
+    expect(o).toMatchObject({ clientName: 'Acme Pharma Ltd', productName: 'Demo 40 carton', poNo: 'PO-COA-1', qty: 5200 });
+    const details = await ok(as('reader').get(`/certificate-of-analysis/details?sobNo=${o.sobNo}`));
+    expect(details).toMatchObject({ invoiceNo: '-', dispatchId: null, quantity: '-', productName: 'Demo 40 carton' });
+  });
+});

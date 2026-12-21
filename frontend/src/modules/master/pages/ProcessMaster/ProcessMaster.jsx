@@ -67,7 +67,11 @@ const figureIssue = (key, value) => {
 
 const formOf = (r) => ({
   code: r.code, builtIn: r.builtIn, label: r.label, description: r.description || "", stage: r.stage, stageLabel: r.stageLabel, perSide: r.perSide, askedWhen: r.askedWhen,
-  needsMaterials: r.needsMaterials || [], needsTools: r.needsTools || [], inProcessCheck: !!r.inProcessCheck, isPress: !!r.isPress, defaultRework: !!r.defaultRework, isCorrectiveOperation: !!r.isCorrectiveOperation,
+  needsMaterials: r.needsMaterials || [], needsTools: r.needsTools || [], inProcessCheck: !!r.inProcessCheck, waitsForPrevious: !!r.waitsForPrevious, isPress: !!r.isPress, defaultRework: !!r.defaultRework, isCorrectiveOperation: !!r.isCorrectiveOperation,
+  // Its QC (owner 2026-12-14, the final flow): the QC template, rework allowed, where it runs, part batches
+  qcTemplateId: r.qcTemplate ? idOf(r.qcTemplate) : "", reworkAllowed: r.reworkAllowed !== false, execution: r.execution || "ask", partialTransfer: r.partialTransfer !== false, firstPieceCheck: !!r.firstPieceCheck,
+  // Minimum transfer quantity (owner 2026-12-21): empty, any quantity
+  minTransfer: r.minTransfer === null || r.minTransfer === undefined ? "" : String(r.minTransfer),
   subOperations: (r.subOperations || []).map((x) => ({ subOperation: x.subOperation, timeInMins: String(x.timeInMins ?? 0), description: x.description || "" })),
   machineIds: r.machines.map(idOf), outsource: r.outsource, jobWorkerIds: r.jobWorkers.map(idOf), normallyAt: atOf(r.normallyAt),
   standards: (r.standards || []).map((f) => ({
@@ -127,7 +131,9 @@ function ProcessForm({ row, options, processes, checkLists, reworkBy, canEdit, o
       const res = await apiClient.put(`/process-master/${row.code}`, {
         ...(row.builtIn ? (form.label.trim() !== row.label ? { label: form.label.trim() } : {}) : { label: form.label, perSide: form.perSide }),
         ...(form.description.trim() !== (row.description || "") ? { description: form.description.trim() || null } : {}),
-        needsMaterials: form.needsMaterials, needsTools: form.needsTools, inProcessCheck: form.inProcessCheck,
+        needsMaterials: form.needsMaterials, needsTools: form.needsTools, inProcessCheck: form.inProcessCheck, waitsForPrevious: form.waitsForPrevious,
+        qcTemplateId: form.qcTemplateId || null, reworkAllowed: form.reworkAllowed, execution: form.execution, partialTransfer: form.partialTransfer, firstPieceCheck: form.firstPieceCheck,
+        ...(form.partialTransfer ? { minTransfer: form.minTransfer.trim() === "" ? null : Number(form.minTransfer) } : {}),
         // The two flags only when changed (untouched, the platform's default stays)
         ...(form.isPress !== !!row.isPress ? { isPress: form.isPress } : {}),
         ...(form.defaultRework !== !!row.defaultRework ? { defaultRework: form.defaultRework } : {}),
@@ -201,8 +207,53 @@ function ProcessForm({ row, options, processes, checkLists, reworkBy, canEdit, o
                   {checkLists === null ? "Once it gives something, its Operation Card waits for an in-process quality check; the next step starts after the check is accepted."
                     : checkLists.some((l) => l.operation === row.code && l.active !== false)
                       ? `Once it gives something, its Operation Card waits for its check (${checkLists.filter((l) => l.operation === row.code).map((l) => l.name).join(", ")}); the next step starts after the check is accepted.`
-                      : "No in-process QC Check List for this process yet (Manufacturing › Setup › QC Check Lists): until one is made, nothing waits for a check."}
+                      : "Once it gives something, QC counts what passed and failed; the next step takes only what QC accepted."}
                 </Text>
+              </FormControl>
+              {/* Owner 2026-12-14 (the final flow): the QC template its QC reads, and whether QC may send pieces to rework */}
+              {form.inProcessCheck && (
+                <>
+                  <FormControl data-testid="process-qc-template">
+                    <CustomFormLabel>QC template</CustomFormLabel>
+                    <Select size="sm" aria-label="QC template" value={form.qcTemplateId} isDisabled={!canEdit} onChange={(e) => set("qcTemplateId", e.target.value)}>
+                      <option value="">The check list that fits the product</option>
+                      {(options.qcTemplates || []).filter((t) => t.operation === row.code || idOf(t) === form.qcTemplateId).map((t) => <option key={idOf(t)} value={idOf(t)}>{t.name}</option>)}
+                      {row.qcTemplate && !row.qcTemplate.active && idOf(row.qcTemplate) === form.qcTemplateId && <option value={form.qcTemplateId}>{row.qcTemplate.name} (inactive)</option>}
+                    </Select>
+                    <Text fontSize="xs" color="gray.500" mt={1}>Its QC marks each parameter Pass or Defect. Templates: Master › QC Templates.</Text>
+                  </FormControl>
+                  <FormControl data-testid="process-rework-allowed">
+                    <Checkbox size="sm" mt={6} isChecked={form.reworkAllowed} isDisabled={!canEdit} onChange={(e) => set("reworkAllowed", e.target.checked)}>Rework allowed</Checkbox>
+                    <Text fontSize="xs" color="gray.500" mt={1}>{form.reworkAllowed ? "QC may send pieces to rework." : "QC accepts, rejects or holds; no rework."}</Text>
+                  </FormControl>
+                </>
+              )}
+              <FormControl data-testid="process-execution">
+                <CustomFormLabel>In house or outward</CustomFormLabel>
+                <Select size="sm" aria-label="In house or outward" value={form.execution} isDisabled={!canEdit} onChange={(e) => set("execution", e.target.value)}>
+                  {(options.executions || [{ value: "ask", label: "Ask on each job" }]).map((x) => <option key={x.value} value={x.value}>{x.label}</option>)}
+                </Select>
+              </FormControl>
+              <FormControl data-testid="process-partial-transfer">
+                <Checkbox size="sm" mt={6} isChecked={form.partialTransfer} isDisabled={!canEdit} onChange={(e) => set("partialTransfer", e.target.checked)}>Transfer in part batches</Checkbox>
+                <Text fontSize="xs" color="gray.500" mt={1}>{form.partialTransfer ? "Accepted output goes to the next step batch by batch." : "Its output goes on only once the step is completed."}</Text>
+              </FormControl>
+              {/* Owner 2026-12-21 (plan.txt step 3): a part batch sends at least this much; the last one, once completed, may be less */}
+              <FormControl data-testid="process-min-transfer" isInvalid={form.minTransfer.trim() !== "" && !(Number(form.minTransfer) > 0)}>
+                <CustomFormLabel>Minimum transfer quantity</CustomFormLabel>
+                <Input size="sm" type="number" min={0} step="any" value={form.partialTransfer ? form.minTransfer : ""} placeholder={form.partialTransfer ? "Any quantity" : "Sent once completed"}
+                  isDisabled={!canEdit || !form.partialTransfer} onChange={(e) => set("minTransfer", e.target.value)} aria-label="Minimum transfer quantity" />
+                <Text fontSize="xs" color="gray.500" mt={1}>{form.partialTransfer ? "In the step's output unit (sheets or pieces). Its last batch, once completed, may be less." : "Part batches are off."}</Text>
+              </FormControl>
+              {/* Owner 2026-12-20 (plan.txt rule 6): QC passes a first piece before the run gives good output */}
+              <FormControl data-testid="process-first-piece">
+                <Checkbox size="sm" mt={6} isChecked={form.firstPieceCheck} isDisabled={!canEdit} onChange={(e) => set("firstPieceCheck", e.target.checked)}>First-piece QC</Checkbox>
+                <Text fontSize="xs" color="gray.500" mt={1}>{form.firstPieceCheck ? "QC passes the first piece before the run's good output is entered." : "The run starts without a first-piece check."}</Text>
+              </FormControl>
+              {/* Owner 2026-12-13 (the workflow PDF's sequential route): it starts only once the step before it is finished */}
+              <FormControl gridColumn={{ md: "span 2" }} data-testid="process-waits-for-previous">
+                <Checkbox size="sm" isChecked={form.waitsForPrevious} isDisabled={!canEdit} onChange={(e) => set("waitsForPrevious", e.target.checked)}>Waits for the step before to finish</Checkbox>
+                <Text fontSize="xs" color="gray.500" mt={1}>{form.waitsForPrevious ? "It starts only once the step before it is completed." : "It starts on what the step before has given so far (steps overlap)."}</Text>
               </FormControl>
               {/* Owner 2026-11-30 (MANUFACTURING-16): the two Process Master flags the floor's rules read */}
               <FormControl data-testid="process-is-press">
@@ -387,7 +438,7 @@ export default function ProcessMaster() {
     }
   };
   const options = data?.options;
-  const needsWords = (r) => [...namesOf(options?.materialTypes || [], r.needsMaterials || []), ...namesOf(options?.toolTypes || [], r.needsTools || []), ...(r.inProcessCheck ? ["In-process check"] : [])].join(", ") || "-";
+  const needsWords = (r) => [...namesOf(options?.materialTypes || [], r.needsMaterials || []), ...namesOf(options?.toolTypes || [], r.needsTools || []), ...(r.inProcessCheck ? ["In-process check"] : []), ...(r.waitsForPrevious ? ["Waits for the step before"] : [])].join(", ") || "-";
   const speedOf = (r) => {
     const every = (r.standards || []).find((f) => !f.plantId) || (r.standards || [])[0];
     return every?.speedPerHour ? `${every.speedPerHour} ${every.speedUnit}/h` : "-";

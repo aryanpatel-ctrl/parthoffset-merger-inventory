@@ -14,8 +14,10 @@ import { Helmet } from "react-helmet";
 import FormLayout from "../../../../Admin/layouts/FormLayout";
 import SectionLayout from "../../../../Admin/layouts/SectionLayout";
 import InkCalculatorPanel from "./InkCalculatorPanel";
+import FinishCalculatorPanel from "./FinishCalculatorPanel";
 import SheetChecks from "./SheetChecks";
 import PaperPicker from "./PaperPicker";
+import CoatingPlatesModal from "./CoatingPlatesModal";
 import { fetchStoredFile } from "../../../../hooks/useStoredFile";
 import {
   Box,
@@ -42,6 +44,8 @@ import {
   Tr,
   useDisclosure,
   VStack,
+  Tooltip,
+  Badge,
 } from "@chakra-ui/react";
 import { DeleteIcon } from "@chakra-ui/icons";
 import CustomFormLabel from "../../../../shared/components/forms/CustomFormLabel";
@@ -114,6 +118,18 @@ const getCleanPaperName = (p) => {
     return trimmed && trimmed !== "-" && !isMongoId(trimmed) ? trimmed : null;
   }
   return null;
+};
+
+// The Order Qty cell's line, as the old team's form: "(Closed)" when its pending was closed, else what was pending
+// before this sheet ("(0 Pending)" when the sheets before it planned it all); a new row falls back to its pending now
+const pendingTextOf = (item, parentDetail = null) => {
+  const oQty = Number(item?.orderQty ?? item?.orderQuantity ?? item?.totalQuantity ?? item?.qty ?? item?.originalQty ?? 0);
+  if (item?.pendingQtyManuallyClosed || parentDetail?.pendingQtyManuallyClosed) return { oQty, text: "(Closed)" };
+  const given = (v) => v !== undefined && v !== null && v !== "";
+  const opening = given(item?.openingPendingQty) ? Number(item.openingPendingQty) : null;
+  if (opening !== null) return { oQty, text: opening >= 0 && opening < oQty ? `(${opening.toLocaleString()} Pending)` : null };
+  const pQty = Number(item?.pendingQty ?? item?.remainingPendingQty ?? 0);
+  return { oQty, text: pQty > 0 && pQty < oQty ? `(${pQty.toLocaleString()} Pending)` : null };
 };
 
 export default function JobSheetPreparationUpdateForm({ id: propId, isReadOnly = false, onClose }) {
@@ -420,7 +436,7 @@ export default function JobSheetPreparationUpdateForm({ id: propId, isReadOnly =
     });
   };
 
-  const { showSuccess, showError, showWarning } = useCustomToast();
+  const { showSuccess, showError } = useCustomToast();
 
   const photoUrl = import.meta.env.VITE_PHOTO_URL;
   const frontImageInputRef = useRef(null);
@@ -1917,7 +1933,7 @@ export default function JobSheetPreparationUpdateForm({ id: propId, isReadOnly =
     );
   }, [id, jobSheetPreparation, initialJobSheetPreparation, artWorkDetails, initialArtWorkDetails]);
 
-  // A printed side with no imposed PDF read: the server refuses Complete (its inks would be asked at 1 Kg a colour)
+  // A printed side with no imposed PDF read: the server refuses Complete (its ink would only be estimated, not measured)
   // until a reason is given; the dialog asks it and the save goes again with it
   const NO_PDF_REFUSAL = /can't be completed: the (front|back) has no PDF read/;
   const noPdfReasonRef = useRef(null);
@@ -1995,8 +2011,6 @@ export default function JobSheetPreparationUpdateForm({ id: propId, isReadOnly =
     }),
     onSuccess: (res, msg) => {
       showSuccess(id ? "Job Sheet saved" : "Job Sheet made", msg || `${jobSheetPreparation?.jobCardNo || "The Job Sheet"} is saved.`);
-      const said = (res?.data ?? res)?.completionWarnings;
-      if (said?.length && isCompleteStatus(jobSheetPreparation?.jobSheetStatus)) showWarning("Completed with warnings", `${said.length} on record on this sheet. Open it to read them.`);
       navigate(-1);
     },
     onError: (msg) => (NO_PDF_REFUSAL.test(msg || "") && !noPdfReasonRef.current ? setNoPdfAsk(msg) : showError("Job Sheet not saved", msg || "The server did not save it. Try again.")),
@@ -2038,10 +2052,10 @@ export default function JobSheetPreparationUpdateForm({ id: propId, isReadOnly =
     return submit(jobSheetPreparation);
   };
 
-  const handleSendToProcessApproval = async (processType) => {
+  const handleSendToProcessApproval = async (processType, extra = {}) => {
     try {
       setApprovalLoading(processType);
-      const response = await apiClient.post(`/job-sheet-preparation/send-to-process-approval/${id}`, { processType });
+      const response = await apiClient.post(`/job-sheet-preparation/send-to-process-approval/${id}`, { processType, ...extra });
       if (response.status) {
         // The server's words, and its notes (what was made, what was skipped and why)
         const notes = [response?.data?.notes].flat().filter(Boolean).join(" ");
@@ -2057,6 +2071,7 @@ export default function JobSheetPreparationUpdateForm({ id: propId, isReadOnly =
       setApprovalLoading(null);
     }
   };
+
 
   const selectedCategory = categories.find((c) => c._id === jobSheetPreparation.category);
   // Owner 2026-11-21: the category's Process form (Master › Category), never its name
@@ -2126,6 +2141,25 @@ export default function JobSheetPreparationUpdateForm({ id: propId, isReadOnly =
         return item;
       })
       .filter(Boolean);
+  };
+
+  // The Coating Plate's popup (the old team's Drip Off / UV Matte): each coating on the sheet that needs its own plate
+  // (its master's tick, never its name), asked how many plates it takes
+  const [coatingPlatesOpen, setCoatingPlatesOpen] = useState(false);
+  const plateCoatings = useMemo(() => {
+    const seen = new Map();
+    for (const row of artWorkDetails || []) {
+      for (const c of [...(resolveCoatingIds(row.frontCoating) || []), ...(resolveCoatingIds(row.backCoating) || [])]) {
+        const cid = normalizeId(c);
+        if (cid && !seen.has(cid) && coatingNeedsPlate(allCoatings, c)) seen.set(cid, { _id: cid, name: c.name || c.coatingName || "Coating" });
+      }
+    }
+    return [...seen.values()];
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [artWorkDetails, allCoatings]);
+  const sendCoatingPlates = async (coatingPlates) => {
+    await handleSendToProcessApproval("coating-plate", { coatingPlates });
+    setCoatingPlatesOpen(false);
   };
 
   const openJobSheetImageWithDetails = (imagePath, title) => {
@@ -2850,6 +2884,13 @@ export default function JobSheetPreparationUpdateForm({ id: propId, isReadOnly =
                   />
                 </InputRightElement>
               </InputGroup>
+              <CoatingPlatesModal
+                isOpen={coatingPlatesOpen}
+                onClose={() => setCoatingPlatesOpen(false)}
+                coatings={plateCoatings}
+                onConfirm={sendCoatingPlates}
+                isLoading={approvalLoading === "coating-plate"}
+              />
               <ArtworkSelectionModal
                 isOpen={isArtModalOpen}
                 onClose={onArtModalClose}
@@ -2906,9 +2947,10 @@ export default function JobSheetPreparationUpdateForm({ id: propId, isReadOnly =
                 const paperGsm = jobSheetPreparation.paperItemId ? Number(jobSheetPreparation.gsm) || null : null;
                 const off = paperGsm ? (artWorkDetails || []).filter((r) => Number(r.gsm) > 0 && Number(r.gsm) !== paperGsm) : [];
                 return off.length ? (
-                  <Text fontSize="10px" color="orange.600" mt="1px" data-testid="paper-gsm-mismatch">
-                    {`${off.map((r) => `${r.orderNo || r.artWorkNo || "A row"} asks ${r.gsm} GSM`).join(", ")}; the paper is ${paperGsm} GSM`}
-                  </Text>
+                  // A mark, the rows on hover (owner 2026-12-04: no warning text on screens)
+                  <Tooltip hasArrow placement="top" label={`${off.map((r) => `${r.orderNo || r.artWorkNo || "A row"} asks ${r.gsm} GSM`).join(", ")}; the paper is ${paperGsm} GSM`}>
+                    <Badge colorScheme="orange" fontSize="9px" mt="2px" w="fit-content" cursor="default" data-testid="paper-gsm-mismatch">GSM differs</Badge>
+                  </Tooltip>
                 ) : null;
               })()}
             </FormControl>
@@ -3067,6 +3109,7 @@ export default function JobSheetPreparationUpdateForm({ id: propId, isReadOnly =
                     border="1px solid #CBD5E0"
                     borderRadius="md"
                     overflow="hidden"
+                    title={hasValidImage(jobSheetPreparation?.frontImage) ? ((id || isReadOnly) ? "Click to preview and print" : "Click to preview") : "No image uploaded"}
                     cursor={hasValidImage(jobSheetPreparation?.frontImage) ? "pointer" : "not-allowed"}
                     onClick={hasValidImage(jobSheetPreparation?.frontImage) ? () => openJobSheetImageWithDetails(jobSheetPreparation?.frontImage, "Front Image") : undefined}
                     bg="gray.50"
@@ -3132,7 +3175,9 @@ export default function JobSheetPreparationUpdateForm({ id: propId, isReadOnly =
                 />
               </FormControl>
 
-              {/* Back PDF */}
+              {/* Back PDF: only for a job printed on the back (owner 2026-12-04); one kept from before the SOB changed shows
+                  only to be removed */}
+              {(hasAnyBackProcess || !!jobSheetPreparation?.backImage) && (
               <FormControl w="auto" isRequired={hasAnyBackProcess} isInvalid={!!errors.backImage}>
                 <CustomFormLabel whiteSpace="nowrap">Back PDF</CustomFormLabel>
                 <HStack spacing={2} align="center">
@@ -3142,6 +3187,7 @@ export default function JobSheetPreparationUpdateForm({ id: propId, isReadOnly =
                     border="1px solid #CBD5E0"
                     borderRadius="md"
                     overflow="hidden"
+                    title={hasValidImage(jobSheetPreparation?.backImage) ? ((id || isReadOnly) ? "Click to preview and print" : "Click to preview") : "No image uploaded"}
                     cursor={hasValidImage(jobSheetPreparation?.backImage) ? "pointer" : "not-allowed"}
                     onClick={hasValidImage(jobSheetPreparation?.backImage) ? () => openJobSheetImageWithDetails(jobSheetPreparation?.backImage, "Back Image") : undefined}
                     bg="gray.50"
@@ -3158,6 +3204,7 @@ export default function JobSheetPreparationUpdateForm({ id: propId, isReadOnly =
                   </Box>
                   {!isReadOnly && (
                     <HStack spacing={1}>
+                      {hasAnyBackProcess && (
                       <Button
                         size="xs"
                         onClick={() => backImageInputRef.current?.click()}
@@ -3169,6 +3216,7 @@ export default function JobSheetPreparationUpdateForm({ id: propId, isReadOnly =
                       >
                         {jobSheetPreparation?.backImage ? "Change" : "Upload"}
                       </Button>
+                      )}
                       {jobSheetPreparation?.backImage && (
                         <IconButton
                           aria-label="Remove"
@@ -3206,6 +3254,7 @@ export default function JobSheetPreparationUpdateForm({ id: propId, isReadOnly =
                   }}
                 />
               </FormControl>
+              )}
             </HStack>
             <InkCalculatorPanel
               readings={{ frontInkReading: jobSheetPreparation.frontInkReading, backInkReading: jobSheetPreparation.backInkReading }}
@@ -3217,6 +3266,15 @@ export default function JobSheetPreparationUpdateForm({ id: propId, isReadOnly =
               paperItemId={jobSheetPreparation.paperItemId}
               plantId={jobSheetPreparation.plantId}
               pantones={jobPantones}
+              rows={artWorkDetails}
+            />
+            <FinishCalculatorPanel
+              readings={{ frontInkReading: jobSheetPreparation.frontInkReading, backInkReading: jobSheetPreparation.backInkReading }}
+              sheets={jobSheetPreparation.jobSheetQuantity}
+              wastage={jobSheetPreparation.wastage}
+              paperItemId={jobSheetPreparation.paperItemId}
+              paperCut={jobSheetPreparation.paperCut}
+              plantId={jobSheetPreparation.plantId}
               rows={artWorkDetails}
             />
             </Flex>
@@ -3298,7 +3356,7 @@ export default function JobSheetPreparationUpdateForm({ id: propId, isReadOnly =
                 </Th>
 
                 {permission?.some(p => p.startsWith("pendingQty_") || p.startsWith("pendingQtyReportUpdated_")) && (
-                  <Th {...compactThStyle}>
+                  <Th {...compactThStyle} title="- = Pending (needs more production), + = Exceeded (over-produced)">
                     Pend/<br />Exceed
                   </Th>
                 )}
@@ -3572,17 +3630,15 @@ export default function JobSheetPreparationUpdateForm({ id: propId, isReadOnly =
                       row.artWorkBatches.length > 0 ? (
                       <>
                         {row.artWorkBatches.map((batch, bIndex) => {
-                          const oQty = Number(batch.orderQty ?? batch.totalQuantity ?? batch.qty ?? batch.orderQuantity ?? 0);
-                          const pQty = Number(batch.pendingQty ?? batch.remainingPendingQty ?? 0);
-                          const showPending = !batch.pendingQtyManuallyClosed && pQty > 0 && pQty < oQty;
+                          const info = pendingTextOf(batch, row);
                           return (
                             <Box key={bIndex} mb={1}>
                               <Text fontSize="0.75rem" fontWeight="600" color="gray.800" lineHeight="1.2">
-                                {oQty || "-"}
+                                {info.oQty || "-"}
                               </Text>
-                              {showPending && (
+                              {info.text && (
                                 <Text fontSize="10px" color="orange.600" fontWeight="bold" lineHeight="1" mt="2px">
-                                  ({pQty} Pending)
+                                  {info.text}
                                 </Text>
                               )}
                             </Box>
@@ -3591,17 +3647,15 @@ export default function JobSheetPreparationUpdateForm({ id: propId, isReadOnly =
                       </>
                     ) : (
                       (() => {
-                        const oQty = Number(row.orderQty ?? row.orderQuantity ?? row.totalQuantity ?? row.originalQty ?? 0);
-                        const pQty = Number(row.pendingQty ?? row.remainingPendingQty ?? 0);
-                        const showPending = !row.pendingQtyManuallyClosed && pQty > 0 && pQty < oQty;
+                        const info = pendingTextOf(row);
                         return (
                           <Box>
                             <Text fontSize="0.75rem" fontWeight="600" color="gray.800" lineHeight="1.2">
-                              {oQty || "-"}
+                              {info.oQty || "-"}
                             </Text>
-                            {showPending && (
+                            {info.text && (
                               <Text fontSize="10px" color="orange.600" fontWeight="bold" lineHeight="1" mt="2px">
-                                ({pQty} Pending)
+                                {info.text}
                               </Text>
                             )}
                           </Box>
@@ -4079,13 +4133,21 @@ export default function JobSheetPreparationUpdateForm({ id: propId, isReadOnly =
                     return [...(resolveCoatingIds(row.frontCoating) || []), ...(resolveCoatingIds(row.backCoating) || [])].some((c) => coatingNeedsPlate(allCoatings, c));
                   }) && (
                       <Td textAlign="center" border="1px solid" borderColor="black" px={4} py={3}>
-                        {jobSheetPreparation.isCoatingPlateSent ? (
-                          <Text fontSize="xs" color="green.600" fontWeight="semibold">✓ Ready to Send</Text>
-                        ) : (
-                          <Button size="xs" colorScheme="green" onClick={() => handleSendToProcessApproval("coating-plate")} isLoading={approvalLoading === "coating-plate"} borderRadius="md">
-                            Move to Process
-                          </Button>
-                        )}
+                        <VStack spacing={1} align="center">
+                          {jobSheetPreparation.isCoatingPlateSent ? (
+                            <Text fontSize="xs" color="green.600" fontWeight="semibold">✓ Ready to Send</Text>
+                          ) : (
+                            <Button size="xs" colorScheme="green" onClick={() => (plateCoatings.length ? setCoatingPlatesOpen(true) : handleSendToProcessApproval("coating-plate"))} isLoading={approvalLoading === "coating-plate"} borderRadius="md" data-testid="coating-plate-move">
+                              Move to Process
+                            </Button>
+                          )}
+                          {/* As the old team's cell: the coatings that need a plate, under the button */}
+                          {plateCoatings.length > 0 && (
+                            <Text fontSize="10px" color={jobSheetPreparation.isCoatingPlateSent ? "gray.500" : "gray.600"} fontWeight="semibold">
+                              {plateCoatings.map((c) => c.name).join(", ")}
+                            </Text>
+                          )}
+                        </VStack>
                       </Td>
                     )}
                 </Tr>

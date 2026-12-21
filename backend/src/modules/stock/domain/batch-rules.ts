@@ -14,8 +14,13 @@ import { MIN_REASON } from '../../../core/documents/lifecycle';
  *    moves into another batch that would give it a longer life
  *  - a retest (QC): pass gives a new expiry date after the QC date; fail blocks the batch
  *  - an extension: a later expiry date, with its reason and the QC result it rests on
+ *  - a Quality Hold (owner 2026-12-21, plan.txt step 25: "a blocked lot must remain unavailable even after it has been
+ *    issued to a job"): held wherever it is, a job's work in process and a job worker too. Its stock is never issued,
+ *    sent to a job worker, supplied, delivered or used by a Material Issue, and never moved into usable stock; what a job
+ *    already used is still booked (Job consumption), and it may go out as a return to the supplier, scrap or a count.
+ *    Rejected on its hold: the same, for good (no retest or release brings it back)
  */
-export const BATCH_STATUSES = ['usable', 'blocked'] as const;
+export const BATCH_STATUSES = ['usable', 'blocked', 'held', 'rejected'] as const;
 export type BatchStatus = (typeof BATCH_STATUSES)[number];
 
 /** What a batch is now: its own expiry and status, or those of the batch it follows */
@@ -58,10 +63,18 @@ export const receivedExpiry = (at: string, input: { entered?: string | null; rec
   return { expiryDate: null, from: null };
 };
 
+/** On a Quality Hold, or rejected on one: out of use wherever its stock is */
+export const isHeld = (state: Pick<BatchState, 'status'> | null): boolean => state?.status === 'held' || state?.status === 'rejected';
+
+/** Movements a held (or rejected) batch never makes, besides an issue: its stock goes on to no work and no customer */
+const HELD_STOPS = ['to_job_worker', 'supply_to_job_worker', 'delivery', 'material_issue', 'repack_out'];
+
 /** Why stock of this batch can't be used on that date, in words (null: it can) */
 export const unusableWhy = (itemName: string, state: BatchState | null, onDate: string): string | null => {
   if (!state) return null;
   if (state.status === 'blocked') return `batch ${state.batch} of ${itemName} failed its retest: it is blocked (a retest that passes releases it)`;
+  if (state.status === 'held') return `batch ${state.batch} of ${itemName} is on a Quality Hold: it is not used until QC releases it`;
+  if (state.status === 'rejected') return `batch ${state.batch} of ${itemName} was rejected on its Quality Hold: it is only returned to the supplier or scrapped`;
   if (isExpired(state, onDate)) return `batch ${state.batch} of ${itemName} expired on ${state.expiryDate}`;
   return null;
 };
@@ -84,14 +97,16 @@ export interface BatchMove {
 export const checkBatchMove = (m: BatchMove, postingDate: string): void => {
   const why = unusableWhy(m.itemName, m.from, postingDate);
   if (MOVEMENT_TYPES[m.movementType]?.issues && why) {
-    throw new DomainError(`${m.at}: ${why}: ${m.from?.status === 'blocked' ? 'its stock is never issued' : 'expired stock is never issued (retest it with a new expiry date, or scrap it)'}`, 409);
+    throw new DomainError(`${m.at}: ${why}: ${m.from?.status !== 'usable' ? 'its stock is never issued' : 'expired stock is never issued (retest it with a new expiry date, or scrap it)'}`, 409);
   }
+  if (isHeld(m.from) && HELD_STOPS.includes(m.movementType)) throw new DomainError(`${m.at}: ${why}: its stock goes nowhere it would be used`, 409);
   if (!m.into) return;
   if (m.into.usable && why) throw new DomainError(`${m.at}: ${why}: its stock can't be moved into usable stock (only into blocked stock, a quarantine or a scrap location)`, 409);
   const target = unusableWhy(m.itemName, m.into.state, postingDate);
   if (m.into.usable && target) throw new DomainError(`${m.at}: ${target}: stock can't be moved into it as usable stock`, 409);
   if (!m.into.batchChange || m.into.sameRoot || !m.from) return;
   if (m.from.status === 'blocked') throw new DomainError(`${m.at}: batch ${m.from.batch} of ${m.itemName} failed its retest: its stock stays in its own batch`, 409);
+  if (isHeld(m.from)) throw new DomainError(`${m.at}: ${unusableWhy(m.itemName, m.from, postingDate)}: its stock stays in its own batch`, 409);
   const to = m.into.state;
   if (m.from.expiryDate && (!to?.expiryDate || to.expiryDate > m.from.expiryDate)) {
     throw new DomainError(`${m.at}: batch ${to?.batch ?? 'the new batch'} ${to?.expiryDate ? `keeps until ${to.expiryDate}` : 'has no expiry date'}, batch ${m.from.batch} only until ${m.from.expiryDate}: moving the stock into it would give it a longer life (retest or extend batch ${m.from.batch} first)`, 409);
@@ -119,6 +134,7 @@ export const checkRetest = (state: BatchState, input: RetestInput, today: string
   if (!RETEST_RESULTS.includes(result)) throw new DomainError(`The retest result is ${RETEST_RESULTS.join(' or ')}`, 422);
   const inspectedOn = qcDate(input.inspectedOn, today);
   const notes = input.notes?.trim() || null;
+  if (isHeld(state)) throw new DomainError(`Batch ${state.batch} is ${state.status === 'held' ? 'on a Quality Hold: its hold is released or rejected, not retested' : 'rejected on its Quality Hold: it is not retested'}`, 409);
   if (result === 'fail') {
     if (input.newExpiryDate) throw new DomainError('A failed retest gives no new expiry date: the batch is blocked', 422);
     if (!notes || notes.length < MIN_REASON) throw new DomainError(`Write what the retest found (at least ${MIN_REASON} characters)`, 422);
@@ -136,6 +152,7 @@ export interface ExtensionInput { newExpiryDate?: string | null; reason?: string
 /** An extension of a batch's expiry: later than the one it has, not in the past, with its reason and the QC result */
 export const checkExtension = (state: BatchState, input: ExtensionInput, today: string): { newExpiryDate: string; reason: string; qcResult: string; inspectedOn: string } => {
   if (state.status === 'blocked') throw new DomainError(`Batch ${state.batch} failed its retest: only a retest that passes releases it`, 409);
+  if (isHeld(state)) throw new DomainError(`Batch ${state.batch} is ${state.status === 'held' ? 'on a Quality Hold' : 'rejected on its Quality Hold'}: its expiry is not extended`, 409);
   if (!state.expiryDate) throw new DomainError(`Batch ${state.batch} has no expiry date: there is nothing to extend`, 409);
   const reason = input.reason?.trim() || '';
   if (reason.length < MIN_REASON) throw new DomainError(`Give the reason for extending the expiry (at least ${MIN_REASON} characters)`, 422);

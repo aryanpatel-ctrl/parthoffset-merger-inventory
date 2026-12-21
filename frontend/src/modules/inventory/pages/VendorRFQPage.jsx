@@ -265,11 +265,7 @@ export default function VendorRFQPage() {
         <Box>
           <Badge colorScheme="orange" textTransform="none">{row.itemsToRfq} of {row.totalItems} to buy</Badge>
           {/* The same item waiting on other MRs: one RFQ buys it for all (owner 2026-11-11), each part keeping its job */}
-          {(row.alsoOn || []).map((a) => (
-            <Text key={a.itemName + a.mrs.join()} fontSize="10px" color="purple.600" whiteSpace="normal" maxW="220px" data-testid="also-on">
-              {`${a.itemName} also on ${a.mrs.join(", ")}: ${a.count} MRs · ${a.total.toLocaleString("en-IN")} ${a.unit} in all. Add them in Create RFQ to buy together`}
-            </Text>
-          ))}
+          {/* No "also on other MRs" text (owner 2026-12-04: removed) */}
         </Box>
       ) : (
         <Badge colorScheme="blue" textTransform="none">{row.items?.length || 0} item{(row.items?.length || 0) === 1 ? "" : "s"}</Badge>

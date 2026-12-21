@@ -37,8 +37,8 @@ import { XLSX_MIME } from '../src/integration/excel/xlsx';
 import { download, readSheet } from './fixtures/list-export';
 import { startApp } from './helpers';
 
-/** These sheets have no imposed PDF: completed with the reason, their inks asked at 1 Kg a colour (JobSheetService.complete) */
-const NO_PDF = { withoutPdfReason: 'No PDF in this test: inks at 1 Kg a colour' };
+/** These sheets have no imposed PDF: completed with the reason, their inks estimated from the sheets (JobSheetService.complete) */
+const NO_PDF = { withoutPdfReason: 'No PDF in this test: inks estimated' };
 
 let app: INestApplication;
 let http: Awaited<ReturnType<typeof startApp>>['http'];
@@ -261,7 +261,7 @@ describe('Pending Qty', () => {
   });
 
   test('an order in batches: one balance per batch, only those with something left; Set to 0 by batch (its name, as the current page sends it)', async () => {
-    const b = await order({ productId: t.product2, quantity: undefined, batchRequired: true, batches: [{ name: 'B1', quantity: 6000 }, { name: 'B2', quantity: 4000 }, { name: 'B3', quantity: 2000 }] });
+    const b = await order({ productId: t.product2, quantity: undefined, batchRequired: true, batches: [{ name: 'B1', quantity: 6000, mfgDate: '10/2026', expDate: '09/2028' }, { name: 'B2', quantity: 4000, mfgDate: '10/2026', expDate: '09/2028' }, { name: 'B3', quantity: 2000, mfgDate: '10/2026', expDate: '09/2028' }] });
     const [b1, b2, b3] = b.order.batches;
     const s1 = await plan([{ artworkId: b.aw, batches: [{ batchId: b1.id, ups: 2, productionQty: 6500 }, { batchId: b2.id, ups: 2, productionQty: 1000 }, { batchId: b3.id, ups: 2, productionQty: 2000 }] }]);
     const [row] = (await pendingRows()).data;

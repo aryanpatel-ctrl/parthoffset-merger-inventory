@@ -104,7 +104,7 @@ function CheckListDialog({ list, form, onClose, onSave, onActive, busy }) {
     <Modal isOpen onClose={onClose} size="4xl" scrollBehavior="inside">
       <ModalOverlay />
       <ModalContent data-testid="check-list-dialog">
-        <ModalHeader fontSize="lg">{list ? list.name : "New QC check list"}</ModalHeader>
+        <ModalHeader fontSize="lg">{list ? list.name : "New QC template"}</ModalHeader>
         <ModalCloseButton />
         <ModalBody>
           <CheckListFields v={v} setV={setV} form={form} />
@@ -128,7 +128,7 @@ function CheckListView({ id, onClose }) {
     apiClient.get(`/qc-check-lists/${id}`).then((res) => live && setList(res.data)).catch(() => live && setList(false));
     return () => { live = false; };
   }, [id]);
-  if (list === false) return <Text fontSize="sm" color="fg.subtle">This check list could not be read.</Text>;
+  if (list === false) return <Text fontSize="sm" color="fg.subtle">This QC template could not be read.</Text>;
   if (!list || !page?.form) return <Skeleton h="120px" />;
   return (
     <Box data-testid="check-list-view">
@@ -179,7 +179,7 @@ export default function QcCheckLists() {
   return (
     <QcListsContext.Provider value={{ form, mayChange, edit }}>
       <Box data-testid="qc-check-lists">
-        <Helmet><title>QC Check Lists | Parthoffset</title></Helmet>
+        <Helmet><title>QC Templates | Parthoffset</title></Helmet>
         <Box data-testid="qc-lists">
           <ListingLayout
             url="/qc-check-lists"
@@ -192,7 +192,7 @@ export default function QcCheckLists() {
             status="all"
             reload={reload}
             columns={[
-              { name: "Check List", value: "name", render: (l) => <Text as="span" fontWeight="semibold" data-testid={`qc-list-${l.name}`}>{l.name}</Text> },
+              { name: "QC Template", value: "name", render: (l) => <Text as="span" fontWeight="semibold" data-testid={`qc-list-${l.name}`}>{l.name}</Text> },
               { name: "For", value: "stage", render: (l) => <Box><Text fontSize="sm">{forWords(l)}</Text><Text fontSize="xs" color="fg.subtle">{l.categoryNames?.length ? l.categoryNames.join(", ") : "every other category"}</Text></Box> },
               // No value: not sorted on (the server sorts on the name, the step, the status and the change)
               { name: "Asks", render: (l) => <Text as="span" fontSize="xs" color="fg.muted" noOfLines={2} maxW="28rem" whiteSpace="normal">{(l.parameters ?? []).map((p) => `${p.parameter} (${p.spec}${p.whenOperations?.length ? `; only with ${p.whenOperations.map(opLabel).join("/")}` : ""})`).join(" · ")}</Text> },

@@ -63,14 +63,22 @@ export class ScrapService {
   }
 
   /**
-   * The job's waste so far by weight (its steps' live entries: waste and what a final entry did not account for), and
+   * The job's waste so far by weight (its steps' live entries: waste and what a final entry did not account for; not
+   * what was thrown away or never came back from a job worker), and
    * what its receipts posted of it: what a receipt now would post
    */
   async estimate(ctx: Ctx, cardId: string) {
     const card = await this.cards.get(ctx, cardId);
     const sheetKg = await this.paperSheetKg(ctx, card.paperItemId);
+    // Not with us, so not in the scrap yard (owner 2026-12-04): what a job work Rejection Note made Waste (thrown away;
+    // its entry is the step's waste) and what a job worker never sent back (a Subcontracting Receipt's Short). An
+    // in-house note (owner 2026-12-13) made no entry: its Scrap goes into the yard with the rest, its Waste does not
     const steps = (await ctx.tx.execute<{ planned_in: string; waste: string }>(sql`
-      select o.planned_in, coalesce(sum(e.waste + e.not_accounted), 0) as waste
+      select o.planned_in, greatest(0, coalesce(sum(e.waste + e.not_accounted), 0)
+        - coalesce((select sum(n.waste) from rejection_notes n join documents nd on nd.id = n.id where n.opc_id = o.id and nd.status = 'submitted' and n.check_id is null), 0)
+        + coalesce((select sum(n.scrap) from rejection_notes n join documents nd on nd.id = n.id where n.opc_id = o.id and nd.status = 'submitted' and n.check_id is not null), 0)
+        - coalesce((select sum(i.short_qty) from subcontracting_receipt_items i join documents rd on rd.id = i.receipt_id join job_work_challans c on c.id = i.challan_id
+            where c.opc_id = o.id and rd.status = 'completed'), 0)) as waste
       from operation_cards o join job_card_submissions s on s.id = o.submission_id and s.withdrawn_at is null
       left join operation_card_rows e on e.card_id = o.id and e.reversed_at is null
       where o.card_id = ${cardId} and o.kind = 'step' group by o.id, o.planned_in`)).rows;

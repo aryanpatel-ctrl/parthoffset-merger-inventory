@@ -52,7 +52,7 @@ import {
 import { CloseIcon, DeleteIcon, InfoOutlineIcon, AddIcon, MinusIcon } from "@chakra-ui/icons";
 import { FaUndo, FaExclamationTriangle, FaExternalLinkAlt, FaSync, FaFont, FaChevronLeft, FaChevronRight, FaSearch } from "react-icons/fa";
 import { fileUpload } from "../../../../Admin/utils/fileUpload";
-import { useStoredFile } from "../../../../hooks/useStoredFile";
+import { fetchStoredFile, useStoredFile } from "../../../../hooks/useStoredFile";
 import noImage from "../../../../assets/noimage.png";
 import FormLayout from "../../../../Admin/layouts/FormLayout";
 import PrepressChecks from "./components/PrepressChecks";
@@ -470,13 +470,42 @@ export default function ArtWorkUpdateForm({ id: propId, isReadOnly = false, onCl
   const handleSendReminder = async (reminderNumber) => {
     if (!id) return;
 
-    // A reminder goes to those the link was sent to (the server keeps them): an email changed here takes a new Send to Client
+    // As TEAM's: the reminder goes with the form's artwork email, viewers and designer; the links already sent keep
+    // working (the same link again), a viewer or email added here gets a link of its own
+    const designerName = artWork.sendForApproval?.designerName;
+    const email = artWork.sendForApproval?.email;
+    const artWorkNumber = artWork.artWorkNumber;
+    let hasError = false;
+    const newErrors = { ...errors };
+    delete newErrors.sendForApproval_email;
+    Object.keys(newErrors).forEach((key) => {
+      if (key.startsWith("sendForApproval_viewerEmail_")) delete newErrors[key];
+    });
+    if (!artWorkNumber || String(artWorkNumber).trim() === "") {
+      newErrors.artWorkNumber = "Artwork Number is required.";
+      hasError = true;
+    }
+    if (!designerName || !users.some(u => u._id === designerName)) {
+      newErrors.sendForApproval_designerName = "Designer Name is required.";
+      hasError = true;
+    }
+    const viewerEmails = (artWork.sendForApproval?.viewerEmails || []).filter(Boolean);
+    const emailErrors = validateArtworkEmails(email, viewerEmails);
+    if (Object.keys(emailErrors).length > 0) {
+      Object.assign(newErrors, emailErrors);
+      hasError = true;
+    }
+    if (hasError) {
+      setErrors(newErrors);
+      return;
+    }
+
     setSendingReminderNum(reminderNumber);
     try {
-      const res = await artWorkService.sendReminder(id, { reminderNumber });
+      const res = await artWorkService.sendReminder(id, { reminderNumber, email, viewerEmails, designerName });
       const resPayload = res?.data?.data || res?.data || res;
       if (res.status || res.success || resPayload?.reminders) {
-        showSuccess(`Reminder #${reminderNumber} made`, `${res.message || "It goes to those the link was sent to."} To send to another email, use Send to Client again.`);
+        showSuccess(`Reminder #${reminderNumber} made`, res.message || "It goes to the client and viewers with the link they already have.");
         // Refresh artwork data
         const resById = await apiClient.get(`/art-work/${id}?populate=client product orderMode category paperType salesOrderBookingId createdBy sendForApproval.designerName versions.designerName reminders.sentBy reminders.designerName reminders.actualDesignerName reminderLogs.sentBy reminderLogs.designerName reminderLogs.actualDesignerName correctionInformation.information.designerName correctionInformation.receivedDesinerName cancellationLogs.cancelledBy`);
         const updatedData = resById?.data?.data || resById?.data || resPayload;
@@ -837,7 +866,14 @@ export default function ArtWorkUpdateForm({ id: propId, isReadOnly = false, onCl
   const validate = () => {
     let newErrors = {};
 
-    // Artwork Number: the order's design number, shown here (it is changed on the order, so not checked here)
+    // Artwork Number (the order's design number, saved on the order): required, at most 20 characters, unique (TEAM's)
+    if (!artWork.artWorkNumber || String(artWork.artWorkNumber).trim() === "") {
+      newErrors.artWorkNumber = "Artwork Number is required.";
+    } else if (String(artWork.artWorkNumber).length > 20) {
+      newErrors.artWorkNumber = "Maximum 20 characters allowed.";
+    } else if (artWorkNumberExists && !isRepeatJob) {
+      newErrors.artWorkNumber = "Artwork Number already exists.";
+    }
 
 
     // Client Artwork Number - optional: the client's own code (letters, numbers and - . _ / & @ # ( )), Max: 30 characters
@@ -1330,6 +1366,11 @@ export default function ArtWorkUpdateForm({ id: propId, isReadOnly = false, onCl
                     let hasError = false;
                     let newErrors = { ...errors };
 
+                    if (!artWorkNumber || String(artWorkNumber).trim() === "") {
+                      newErrors.artWorkNumber = "Artwork Number is required.";
+                      hasError = true;
+                    }
+
                     if (!designerName || !users.some(u => u._id === designerName)) {
                       newErrors.sendForApproval_designerName = "Designer Name is required.";
                       hasError = true;
@@ -1348,7 +1389,17 @@ export default function ArtWorkUpdateForm({ id: propId, isReadOnly = false, onCl
                       return;
                     }
 
-                    // The design number is the order's (not checked here)
+                    // The design number unique first (another order with it), as TEAM's
+                    try {
+                      const exists = isRepeatJob ? false : await artWorkService.checkArtWorkNumberExists(String(artWorkNumber).trim(), id, isRepeatJob);
+                      if (exists) {
+                        setArtWorkNumberExists(true);
+                        setErrors((prev) => ({ ...prev, artWorkNumber: "Artwork Number already exists." }));
+                        return;
+                      }
+                    } catch (err) {
+                      console.error("Uniqueness check failed", err);
+                    }
                     setSendingLink(true);
                     try {
                       const email = artWork.sendForApproval?.email;
@@ -1451,17 +1502,20 @@ export default function ArtWorkUpdateForm({ id: propId, isReadOnly = false, onCl
             <GridItem colSpan={poColSpan}>
               <FormControl>
                 <Text sx={labelStyle}>P.O. NO</Text>
-                <Box
-                  sx={inputStyle(true)}
-                  display="block"
-                  overflow="hidden"
-                  textOverflow="ellipsis"
-                  whiteSpace="nowrap"
-                  lineHeight="30px"
-                  fontSize="11.5px"
-                >
-                  {artWork.poNo || "-"}
-                </Box>
+                {/* A long PO number cut short: the whole of it on hover */}
+                <Tooltip label={artWork.poNo || ""} placement="top" hasArrow isDisabled={!artWork.poNo}>
+                  <Box
+                    sx={inputStyle(true)}
+                    display="block"
+                    overflow="hidden"
+                    textOverflow="ellipsis"
+                    whiteSpace="nowrap"
+                    lineHeight="30px"
+                    fontSize="11.5px"
+                  >
+                    {artWork.poNo || "-"}
+                  </Box>
+                </Tooltip>
               </FormControl>
             </GridItem>
 
@@ -1510,15 +1564,30 @@ export default function ArtWorkUpdateForm({ id: propId, isReadOnly = false, onCl
             </GridItem>
 
             <GridItem colSpan={3}>
-              <FormControl isInvalid={!!errors.artWorkNumber || artWorkNumberExists}>
-                <Text sx={labelStyle}>Artwork Number</Text>
-                {/* The order's design number (a save here never changed it): changed on the order */}
+              <FormControl isRequired isInvalid={!!errors.artWorkNumber || artWorkNumberExists}>
+                <Text sx={labelStyle}>Artwork Number <Text as="span" color="red.500">*</Text></Text>
+                {/* The order's design number: typed here it is saved on the order (upper case), as TEAM's form did */}
                 <CustomInput
-                  placeholder="-"
+                  placeholder={effectiveIsReadOnly ? "-" : "Enter Artwork Number"}
                   value={artWork.artWorkNumber || ""}
-                  isReadOnly
-                  title="The order's design number: change it on the order"
+                  maxLength={20}
+                  onChange={(e) => {
+                    setArtWork({ ...artWork, artWorkNumber: e.target.value });
+                    if (artWorkNumberExists) setArtWorkNumberExists(false);
+                    if (errors.artWorkNumber) {
+                      setErrors((prev) => {
+                        const next = { ...prev };
+                        delete next.artWorkNumber;
+                        return next;
+                      });
+                    }
+                  }}
+                  onBlur={(e) => {
+                    if (!effectiveIsReadOnly && e.target.value.trim()) checkArtWorkNumberUniqueness(e.target.value.trim());
+                  }}
+                  isReadOnly={effectiveIsReadOnly}
                   {...inputStyle(true)}
+                  border={!effectiveIsReadOnly && (errors.artWorkNumber || artWorkNumberExists) ? "1px solid red" : "1px solid #CBD5E1"}
                 />
                 {(errors.artWorkNumber || artWorkNumberExists) && (
                   <Text color="red.500" fontSize="10px" mt="1px">
@@ -2260,6 +2329,11 @@ export default function ArtWorkUpdateForm({ id: propId, isReadOnly = false, onCl
                                         }
                                       });
 
+                                      if (!artWorkNumber || String(artWorkNumber).trim() === "") {
+                                        newErrors.artWorkNumber = "Artwork Number is required.";
+                                        hasError = true;
+                                      }
+
                                       if (!designerName || !users.some(u => u._id === designerName)) {
                                         newErrors.sendForApproval_designerName = "Designer Name is required.";
                                         hasError = true;
@@ -2285,7 +2359,17 @@ export default function ArtWorkUpdateForm({ id: propId, isReadOnly = false, onCl
                                         return;
                                       }
 
-                                      // The design number is the order's (not checked here)
+                                      // The design number unique first (another order with it), as TEAM's
+                    try {
+                      const exists = isRepeatJob ? false : await artWorkService.checkArtWorkNumberExists(String(artWorkNumber).trim(), id, isRepeatJob);
+                      if (exists) {
+                        setArtWorkNumberExists(true);
+                        setErrors((prev) => ({ ...prev, artWorkNumber: "Artwork Number already exists." }));
+                        return;
+                      }
+                    } catch (err) {
+                      console.error("Uniqueness check failed", err);
+                    }
                                       setSendingLink(true);
 
                                       try {
@@ -2533,7 +2617,7 @@ export default function ArtWorkUpdateForm({ id: propId, isReadOnly = false, onCl
                                   size="xs"
                                   colorScheme="blue"
                                   variant="ghost"
-                                  onClick={() => window.open(`/admin/production/art-work/preview/${id}?version=${v.versionNumber}&entryId=${v._id}&token=${v.approvalToken || ''}&viewMode=designer`, "_blank")}
+                                  onClick={() => window.open(`/admin/production/art-work/preview/${id}?version=${v.versionNumber}&entryId=${v._id}&token=${v.approvalToken || ''}&viewMode=designer&actionDate=${encodeURIComponent(v.sentAt || '')}`, "_blank")}
                                 >
                                   {pageCount > 1 ? `View (${pageCount} Pages)` : "View"}
                                 </Button>
@@ -2542,7 +2626,7 @@ export default function ArtWorkUpdateForm({ id: propId, isReadOnly = false, onCl
                                   size="xs"
                                   colorScheme="blue"
                                   variant="ghost"
-                                  onClick={() => window.open(`/admin/production/art-work/preview/${id}?version=${v.versionNumber}&entryId=${v._id}&token=${v.approvalToken || ''}&viewMode=designer`, "_blank")}
+                                  onClick={() => window.open(`/admin/production/art-work/preview/${id}?version=${v.versionNumber}&entryId=${v._id}&token=${v.approvalToken || ''}&viewMode=designer&actionDate=${encodeURIComponent(v.sentAt || '')}`, "_blank")}
                                 >
                                   {pageCount > 1 ? `View (${pageCount} Pages)` : "View"}
                                 </Button>
@@ -2702,18 +2786,39 @@ export default function ArtWorkUpdateForm({ id: propId, isReadOnly = false, onCl
                                 {displayClientDecision}
                               </Box>
                             </Td>
-                            <Td maxW="200px" isTruncated>{v.clientNotes || "-"}</Td>
+                            <Td maxW="200px" isTruncated title={v.clientNotes}>{v.clientNotes || "-"}</Td>
                             <Td>
                               {v.clientAnnotations && Array.isArray(v.clientAnnotations) && v.clientAnnotations.length > 0 ? (
                                 <Button
                                   size="xs"
                                   colorScheme="blue"
                                   variant="ghost"
-                                  onClick={() => window.open(`/admin/production/art-work/preview/${id}?version=${v.versionNumber}&entryId=${v._id}&image=0&token=${v.approvalToken || ''}`, "_blank")}
+                                  onClick={() => window.open(`/admin/production/art-work/preview/${id}?version=${v.versionNumber}&entryId=${v._id}&image=0&token=${v.approvalToken || ''}&actionDate=${encodeURIComponent(v.decisionAt || '')}`, "_blank")}
                                 >
                                   {clientPageCount > 1 ? `View (${clientPageCount} Pages)` : "View"}
                                 </Button>
                               ) : "-"}
+                              {Array.isArray(v.clientMarkedPages) && v.clientMarkedPages.length > 0 && (
+                                <Button
+                                  size="xs"
+                                  colorScheme="purple"
+                                  variant="ghost"
+                                  title="The client's pages with their marks on them, each in a new tab"
+                                  onClick={() => {
+                                    // Each tab opened now (a click's own), then shown once its file is read with the sign-in
+                                    v.clientMarkedPages.forEach((path) => {
+                                      const tab = window.open("", "_blank");
+                                      fetchStoredFile(path).then((url) => {
+                                        if (!tab) return;
+                                        if (url) tab.location.href = url;
+                                        else tab.close();
+                                      }).catch(() => tab?.close());
+                                    });
+                                  }}
+                                >
+                                  {v.clientMarkedPages.length > 1 ? `Marked (${v.clientMarkedPages.length} Pages)` : "Marked Page"}
+                                </Button>
+                              )}
                             </Td>
                             <Td>
                               {v.clientAttachments && Array.isArray(v.clientAttachments) && v.clientAttachments.length > 0 ? (
@@ -2788,7 +2893,7 @@ export default function ArtWorkUpdateForm({ id: propId, isReadOnly = false, onCl
                           {log.cancelledAt ? formatDateTimeForDisplay(log.cancelledAt) : "-"}
                         </Td>
                         <Td fontSize="xs" fontWeight="medium">
-                          {log.cancelledBy?.name || log.cancelledBy?.email || "Unknown"}
+                          {log.cancelledBy?.name || log.cancelledBy?.email || "Admin"}
                         </Td>
                         <Td>
                           {isFromApproved ? (

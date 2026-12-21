@@ -26,6 +26,7 @@ import {
   MenuItem,
   Flex,
   FormErrorMessage,
+  Tooltip,
 } from "@chakra-ui/react";
 import { ChevronDownIcon, CalendarIcon } from "@chakra-ui/icons";
 import { BiRevision, BiCheckCircle, BiHistory } from "react-icons/bi";
@@ -169,11 +170,14 @@ const InlineSearchSelect = React.memo(
           cursor={isReadOnly ? "not-allowed" : "pointer"}
           position="relative"
         >
-                      <Flex align="center" width="100%" pr={6}>
+          {/* The full name on hover (a long product or client name is cut in the box), as TEAM's */}
+          <Tooltip label={displayLabel || ""} placement="top-start" hasArrow openDelay={200} closeOnScroll isDisabled={!selectedOption}>
+            <Flex align="center" width="100%" pr={6}>
               <Text isTruncated>
                 {displayLabel}
               </Text>
             </Flex>
+          </Tooltip>
           <Box
             position="absolute"
             right="0.5rem"
@@ -272,7 +276,7 @@ const InlineSearchSelect = React.memo(
                       _hover={{ bg: "#275B9B", color: "white" }}
                       _focus={{ bg: "#275B9B", color: "white" }}
                     >
-                      <Text isTruncated w="100%">
+                      <Text isTruncated w="100%" title={opt.label}>
                           {opt.label}
                         </Text>
                     </MenuItem>
@@ -1241,19 +1245,22 @@ export default function RepeatJobSetupModal({ isOpen, onClose, onProceed }) {
             <Button size="xs" variant="outline" onClick={onClose}>
               Cancel
             </Button>
-            <CustomButton
-              designType={1}
-              size="xs"
-              color="white"
-              background="#275B9B"
-              border="1px solid #ECF4FF"
-              borderRadius="md"
-              leftIcon={<BiCheckCircle />}
-              isDisabled={isLoadingMasterData}
-              onClick={handleProceed}
-            >
-              Proceed to Create Order
-            </CustomButton>
+            {/* Greyed until a product is chosen, as TEAM's: the hover says why (the other problems show under their fields) */}
+            <Tooltip label={!selectedProductId ? "Choose the product first" : ""} isDisabled={!!selectedProductId || isLoadingMasterData} shouldWrapChildren hasArrow>
+              <CustomButton
+                designType={1}
+                size="xs"
+                color="white"
+                background="#275B9B"
+                border="1px solid #ECF4FF"
+                borderRadius="md"
+                leftIcon={<BiCheckCircle />}
+                isDisabled={isLoadingMasterData || !selectedProductId}
+                onClick={handleProceed}
+              >
+                Proceed to Create Order
+              </CustomButton>
+            </Tooltip>
           </HStack>
         </ModalFooter>
       </ModalContent>

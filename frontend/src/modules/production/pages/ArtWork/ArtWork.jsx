@@ -136,7 +136,10 @@ export default function ArtWork() {
           },
           // { name: "Client Artwork No", value: "clientArtWorkNumber" },
           { name: "Sob No", value: "sobNo" },
-          { name: "Date", value: "date", render: (row) => formatDate(row.date) },
+          // The Approved tab shows when it was approved (TEAM 2026-11-18); the others its order's date
+          statusTab === "approved"
+            ? { name: "Approved Date", value: "approvedAt", render: (row) => (row.approvedAt ? formatDate(row.approvedAt) : "-") }
+            : { name: "Date", value: "date", render: (row) => formatDate(row.date) },
           { name: "Client", value: "clientName" },
           { name: "Product", value: "productName" },
           { name: "Category", value: "categoryName" },

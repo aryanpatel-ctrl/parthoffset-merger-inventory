@@ -37,6 +37,9 @@ describe('a card\'s run split by date and shift (owner 2026-12-03)', () => {
     expect(view(runParts([{ from: ist('2026-12-03T09:00'), to: ist('2026-12-03T11:30') }], SHIFTS, TZ))).toEqual([['2026-12-03', 'day', 150]]);
     const two = runParts([{ from: ist('2026-12-03T09:00'), to: ist('2026-12-03T10:00') }, { from: ist('2026-12-03T10:30'), to: ist('2026-12-03T11:00') }], SHIFTS, TZ);
     expect(view(two)).toEqual([['2026-12-03', 'day', 90]]);
+    // Its runs counted (owner 2026-12-04: "09:01 → 11:13 (6 min)" said as 3 runs, paused in between); one run cut at a shift change is still one
+    expect([two[0].runs, runParts([{ from: ist('2026-12-03T09:00'), to: ist('2026-12-03T11:30') }], SHIFTS, TZ)[0].runs]).toEqual([2, 1]);
+    expect(runParts([{ from: ist('2026-12-03T18:00'), to: ist('2026-12-03T21:00') }], SHIFTS, TZ).map((p) => p.runs)).toEqual([1, 1]);
   });
 
   test('a night run after midnight is its calendar date\'s', () => {

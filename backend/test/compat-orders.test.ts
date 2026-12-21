@@ -97,6 +97,9 @@ describe('masters, as the current screens keep them', () => {
     const product = await ok(api().post('/product', { productName: 'Paracetamol 500 mg Carton', category: box._id, client: client._id, gsm: 300, rate: 2.5 }), 201);
     expect(product).toMatchObject({ productName: 'Paracetamol 500 mg Carton', gsm: 300, rate: 2.5, category: { _id: box._id, name: 'Box' }, client: { _id: client._id } });
     ids.product = product._id;
+    // Saved with no size: Master Data Check lists it, to open its form
+    const sizes = (await ok(api().get('/master-data-check'))).find((g: { key: string }) => g.key === 'product_size');
+    expect(sizes.rows.map((r: { _id: string; name: string }) => [r._id, r.name])).toEqual([[product._id, 'Paracetamol 500 mg Carton']]);
     // The tenant's own code pattern (the test tenant keeps the default PRD{#####})
     expect(product.productCode).toMatch(/^PRD\d{5}$/);
     // The screens' preload asks 15000 rows: read page by page, one answer
@@ -198,6 +201,9 @@ describe('Order Received → SOB → ArtWork → Job Sheet → Job Card, with th
     const grown = await ok(api().put(`/sales-order-booking/${sob._id}/update-quantity`, { newQuantity: 16000, batches: [], reason: 'Client Change Request', remark: 'e2e' }));
     expect(grown.totalQuantity).toBe(16000);
     expect((await ok(api().get(`/order-received/${order._id}`))).totalQuantity).toBe(16000);
+    // As TEAM's: a Job Card made locks the order's edit for good (the list's Edit and the form read jobCardGenerated)
+    expect(await ok(api().get(`/order-received/${order._id}`))).toMatchObject({ jobCardGenerated: true, jobCards: [expect.stringMatching(/^JC-/)] });
+    expect((await api().put(`/order-received/${order._id}`, { extraNotes: 'after the card' })).body.message).toMatch(/^Order Received cannot be edited after Job Card is generated \(OR-1: Job Card JC-/);
   });
 
   test('the lists: the screens\' tabs and filters, cancelled ones only on the Cancelled Records\' status', async () => {
@@ -307,7 +313,7 @@ describe('Order Received → SOB → ArtWork → Job Sheet → Job Card, with th
     await owner.query('update orders_received set paper_type_id = $1', [rows[0].paper_type_id]);
   });
 
-  test('an order made with no artwork number: the SOB that asks for it gives it to the order; a number the order has stays the order\'s', async () => {
+  test('an order made with no artwork number: the SOB that asks for it gives it to the order; changed on the SOB, the order\'s changes too (TEAM)', async () => {
     const order = await ok(api().post('/order-received', {
       date: new Date(Date.now() - 60e3).toISOString(), orderMode: ids.email, client: ids.client, products: [ids.product], category: ids.box, paperType: ids.artCard,
       poNo: 'MPPL/PO/NONUM', poDate: new Date(Date.now() - 864e5).toISOString(), gsm: 300, totalQuantity: 1000, deliveryAt: 'office', deliveryAtAddress: 'Mehta Pharma, Ahmedabad', isBatchRequired: 'false',
@@ -321,7 +327,9 @@ describe('Order Received → SOB → ArtWork → Job Sheet → Job Card, with th
     expect(saved).toMatchObject({ artWorkNumber: 'AW-NONUM', salesOrderBookingStatus: 'complete' });
     expect((await ok(api().get(`/order-received/${order._id}`))).artWorkNumber).toBe('AW-NONUM');
     expect((await ok(api().get(`/art-work/by-sob/${sob._id}`))).artWorkNumber).toBe('AW-NONUM');
-    expect((await api().put(`/sales-order-booking/${sob._id}`, { artWorkNumber: 'AW-OTHER' })).body.message).toBe(`The artwork number is ${order.orderNo}'s: change it on the order`);
+    // As the old team's SOB form: a number changed on the SOB is saved on its order (upper-cased), which the ArtWork reads
+    await ok(api().put(`/sales-order-booking/${sob._id}`, { artWorkNumber: 'aw-other' }));
+    expect((await ok(api().get(`/order-received/${order._id}`))).artWorkNumber).toBe('AW-OTHER');
   });
 
   test('the order form\'s choices come from the masters (owner 2026-11-21): emboss types saved and read back by name; a lamination not in the master names where to add it; the masters carry a category\'s process form, a paper type\'s binding, a lamination\'s role and an option\'s categories', async () => {
@@ -464,7 +472,7 @@ describe('Order Received → SOB → ArtWork → Job Sheet → Job Card, with th
     // Another kind's path does not show it
     expect((await api().get(`/die-drawing/${step._id}`)).status).toBe(404);
     // Its machine by id, kept on a save (owner 2026-11-21: the form sent the name where the id is read, and lost it)
-    const press = await ok(api().post('/machine', { machineName: 'Plate Press', machineType: 'Offset press', operationKinds: ['printing'] }), 201);
+    const press = await ok(api().post('/machine', { machineName: 'Plate Press', machineType: 'Offset press', operationKinds: ['printing'], maxColours: 4 }), 201);
     const set = await ok(api().put(`/printing-plate/${step._id}`, { printingPlateMachine: press._id }));
     expect([set.printingPlateMachine, set.printingPlateMachineId]).toEqual(['Plate Press', press._id]);
     expect((await ok(api().put(`/printing-plate/${step._id}`, { printingPlateMachine: 'plate press' }))).printingPlateMachineId).toBe(press._id);
@@ -490,6 +498,28 @@ describe('Order Received → SOB → ArtWork → Job Sheet → Job Card, with th
 
 });
 
+describe('the product\'s rate history with its orders (owner decision 2026-12-21: the rate is kept on the order)', () => {
+  test('an order made at another rate, and an order edited to another rate or quantity, are lines of the history', async () => {
+    const make = async (tag: string, rate: number, totalQuantity: number) => ok(api().post('/order-received', {
+      date: new Date(Date.now() - 60e3).toISOString(), orderMode: ids.email, client: ids.client, products: [ids.product], category: ids.box, paperType: ids.artCard,
+      poNo: `MPPL/PO/${tag}`, poDate: new Date(Date.now() - 864e5).toISOString(), gsm: 300, rate, rateChangeReason: 'Price Hike', totalQuantity, deliveryAt: 'office',
+      deliveryAtAddress: 'Mehta Pharma, Ahmedabad', isBatchRequired: 'false', artWorkNumber: `AW-${tag}`,
+    }), 201);
+    const history = async (more = '') => (await ok(api().get(`/product/rate-gsm-history?productId=${ids.product}&limit=all${more}`))).data as Record<string, unknown>[];
+    const linesOf = async (orderNo: string, more = '') => (await history(more)).filter((h) => h.rateRef === orderNo);
+    const a = await make('RH1', 4.25, 1000);
+    const b = await make('RH2', 4.75, 1000);
+    // One line for the order's new rate (the product's own line names the order: not listed twice)
+    expect(await linesOf(b.orderNo)).toEqual([expect.objectContaining({ rateSource: 'Order Received', oldRate: 4.25, newRate: 4.75, rateChanged: true, gsmChanged: false })]);
+    // The first order changed the product's own rate: that line only, never a second one for the same order
+    expect((await linesOf(a.orderNo)).map((h) => h.newRate)).toEqual([4.25]);
+    await ok(api().put(`/order-received/${b._id}`, { totalQuantity: 1500 }));
+    // A quantity edit is a line only when the orders are asked for (the Order Received popup)
+    expect((await linesOf(b.orderNo)).filter((h) => h.qtyChanged)).toEqual([]);
+    expect((await linesOf(b.orderNo, '&includeOrders=true')).filter((h) => h.qtyChanged)).toEqual([expect.objectContaining({ oldQuantity: 1000, quantity: 1500 })]);
+  });
+});
+
 describe('the client\'s public approval page', () => {
   test('the link the platform sends opens the screens\' page; the client approves there once, on the device that opened it', async () => {
     const { artWork } = await orderToArtwork('T2', 5000);
@@ -506,6 +536,19 @@ describe('the client\'s public approval page', () => {
     const page = await http().get(`/compat/api/public/art-work/approval/${artWork._id}${search}`);
     expect(page.status).toBe(200);
     expect(page.body.data).toMatchObject({ _id: artWork._id, artWorkNo: artWork.artWorkNo, isReadOnlyLink: false, currentVersion: 1 });
+    // The job's details the page prints (owner's old app): the SOB's processes, the category's own Process form, the
+    // paper; never its rate or the ids that open the company
+    const job = page.body.data.salesOrderBookingId;
+    expect(job).toMatchObject({ totalQuantity: 5000 });
+    expect(job.sobNo).toBeTruthy();
+    expect(page.body.data.category).toMatchObject({ processForm: expect.any(String), sizeDimensions: expect.any(Number) });
+    for (const hidden of ['rate', 'extraNotes', 'consigneeAddress', 'deliveryAtAddress', 'client']) expect(job).not.toHaveProperty(hidden);
+    for (const hidden of ['tenantId', 'sobId', 'designerId']) expect(page.body.data).not.toHaveProperty(hidden);
+    // The form's View of that entry: signed in, read only, no link token; the same job details
+    const preview = await ok(api().get(`/art-work/${artWork._id}/preview?entryId=${sent.artWork.versions.at(-1)._id}&version=1`));
+    expect(preview).toMatchObject({ _id: artWork._id, isReadOnlyLink: true, previewEntryNo: 1, sobNo: job.sobNo });
+    expect(preview.versions.find((v: { entryNo: number }) => v.entryNo === 1).googleDriveLinks).toEqual(['https://drive.google.com/file/d/abc123/view']);
+    expect((await http().get(`/compat/admin/art-work/${artWork._id}/preview`)).status).toBe(401);
     const token = new URLSearchParams(search).get('token');
     expect(page.body.data.versions.find((v: { approvalToken?: string }) => v.approvalToken === token)).toMatchObject({ versionNumber: 1, clientDecision: 'Pending' });
     const cookie = page.headers['set-cookie'];
@@ -518,6 +561,37 @@ describe('the client\'s public approval page', () => {
     expect(decided.status).toBe(200);
     expect(decided.body.data.isReadOnlyLink).toBe(true);
     expect((await ok(api().get(`/art-work/${artWork._id}`))).artWorkStatus).toBe('approved');
+  });
+});
+
+describe('TEAM compare 2026-12-21: the client\'s marked pages are kept', () => {
+  test('Need Correction with marks keeps each marked page as a file of the ArtWork, named as the old team\'s; a fake image is refused', async () => {
+    const { artWork } = await orderToArtwork('T2M', 4000);
+    await ok(api().put(`/art-work/${artWork._id}`, { nvz: ['No'] }));
+    const sent = (await api().post(`/art-work/${artWork._id}/send-link`, { googleDriveLinks: ['https://drive.google.com/file/d/mk1/view'], email: 'patelaryan2707+marks@gmail.com' })).body.data;
+    const link = sent.links.find((l: { kind: string }) => l.kind === 'client') ?? sent.links[0];
+    const search = link.linkPath.slice(link.linkPath.indexOf('?'));
+    const page = await http().get(`/compat/api/public/art-work/approval/${artWork._id}${search}`);
+    const cookie = page.headers['set-cookie'];
+    const submit = (body: object) => http().post(`/compat/api/public/art-work/approval/${artWork._id}/submit${search}`).set('Cookie', cookie).send(body);
+    const jpeg = Buffer.concat([Buffer.from([0xff, 0xd8, 0xff, 0xe0]), Buffer.from('page one marks')]);
+    const marks = ['data:image/jpeg;base64,' + jpeg.toString('base64'), null];
+    // Not an image by its bytes: refused, nothing decided
+    const fake = await submit({ decision: 'Need Correction', notes: 'Change the logo', clientName: 'R Mehta', annotations: marks, annotatedImages: ['data:image/jpeg;base64,' + Buffer.from('<svg/>').toString('base64')] });
+    expect(fake.status).toBe(400);
+    expect(fake.body.message).toBe('Marked page 1 is not a JPEG or PNG image');
+    const decided = await submit({ decision: 'Need Correction', notes: 'Change the logo', clientName: 'R Mehta', annotations: marks, annotatedImages: [marks[0]] });
+    expect(decided.status).toBe(200);
+    const form = await ok(api().get(`/art-work/${artWork._id}`));
+    const entry = form.versions.find((v: { clientDecision: string }) => v.clientDecision === 'Need Correction');
+    expect(entry.clientMarkedPages).toHaveLength(1);
+    expect(entry.clientMarkedPages[0]).toMatch(/^files\/[0-9a-f-]{36}$/);
+    // Read with the sign-in, as the screens open it: the very bytes the client sent
+    const got = await http().get(`/admin/${entry.clientMarkedPages[0]}`).set('Authorization', `Bearer ${token}`).buffer(true)
+      .parse((res, cb) => { const chunks: Buffer[] = []; res.on('data', (c: Buffer) => chunks.push(c)); res.on('end', () => cb(null, Buffer.concat(chunks))); });
+    expect(got.status).toBe(200);
+    expect(Buffer.compare(got.body as Buffer, jpeg)).toBe(0);
+    expect(String(got.headers['content-disposition'])).toMatch(/ArtworkNO-.+_V1_changed\.jpg/);
   });
 });
 
@@ -538,9 +612,11 @@ describe('Cancelled Records: cancel and restore (lead decision: the rejection re
     const early = await restore(`/sales-order-booking/${sob._id}`);
     expect([early.status, early.body.message]).toEqual([409, `Restore ${order.orderNo} first: ${sob.sobNo} is made from it`]);
     const o = await ok(restore(`/order-received/${order._id}`));
-    expect(o).toMatchObject({ status: 1, orderReceivedStatus: 'complete' });
+    // Its SOB's cancel had sent it back to pending (TEAM's): restored as it was then; the SOB restored completes it again
+    expect(o).toMatchObject({ status: 1, orderReceivedStatus: 'pending' });
     expect((await ok(api().get(`/sales-order-booking/${sob._id}`))).status).toBe(3);
     expect(await ok(restore(`/sales-order-booking/${sob._id}`))).toMatchObject({ status: 1, salesOrderBookingStatus: 'complete' });
+    expect((await ok(api().get(`/order-received/${order._id}`))).orderReceivedStatus).toBe('complete');
     // The sheet waits for its ArtWork
     const sheetEarly = await restore(`/job-sheet-preparation/${sheet._id}`);
     expect([sheetEarly.status, sheetEarly.body.message]).toEqual([409, `Restore ${artWork.artWorkNo} first: it is on ${sheet.jobSheetNo}`]);
@@ -627,7 +703,7 @@ describe('what the current app did that the comparison with production found mis
     }));
     const after = await ok(api().get(`/sales-order-booking/${sob._id}`));
     expect(after.quantityLogs).toEqual([expect.objectContaining({
-      previousQuantity: 10000, newQuantity: 12000, updatedByName: 'E2E Admin', reason: expect.stringContaining('Client Change Request: two more cartons a box'),
+      previousQuantity: 10000, newQuantity: 12000, updatedByName: 'E2E Admin', reason: 'Client Change Request', remark: 'two more cartons a box',
       batchBreakdown: [{ batchName: 'B1', previousQty: 6000, newQty: 8000, action: 'updated' }, { batchName: 'B2', previousQty: 4000, newQty: 4000, action: 'unchanged' }],
     })]);
 
@@ -646,5 +722,28 @@ describe('what the current app did that the comparison with production found mis
     const found = await ok(api().get(`/job-card-generate?search=${encodeURIComponent('MPPL/PO/T1')}`));
     expect(found.data.map((c: { _id: string }) => c._id)).toContain(ids.card);
     expect((await ok(api().get(`/job-card-generate?search=${encodeURIComponent('MPPL/PO/NONE')}`))).data).toEqual([]);
+  });
+});
+
+describe('TEAM compare 2026-12-21: the order form', () => {
+  test('the order\'s own Comment (TEAM\'s, 0309) is kept and read back, at most 1000 characters; a batch expiring in its manufacturing month is refused; a complete order is still edited until a Job Card is made', async () => {
+    const order = await ok(api().post('/order-received', {
+      date: new Date(Date.now() - 60e3).toISOString(), orderMode: ids.email, client: ids.client, products: [ids.product], category: ids.box, paperType: ids.artCard,
+      poNo: 'MPPL/PO/CMT', poDate: new Date(Date.now() - 864e5).toISOString(), gsm: 300, totalQuantity: 1000, deliveryAt: 'office', deliveryAtAddress: 'Mehta Pharma, Ahmedabad', isBatchRequired: 'false',
+      comment: 'Client visit on Friday',
+    }), 201);
+    expect(order).toMatchObject({ comment: 'Client visit on Friday', jobCardGenerated: false, jobCards: [] });
+    expect((await ok(api().get(`/order-received/${order._id}`))).comment).toBe('Client visit on Friday');
+    expect((await ok(api().put(`/order-received/${order._id}`, { comment: 'Visit moved to Monday' }))).comment).toBe('Visit moved to Monday');
+    // A new comment is also the reason of the change in its history
+    const history = (await owner.query(`select reason from change_log where doc_id = (select id from documents where tenant_id = $1 and number = $2 and doc_type = 'OR') and action = 'update' order by seq`, [tenantId, order.orderNo])).rows.map((r) => r.reason);
+    expect(history).toContain('Visit moved to Monday');
+    expect((await api().put(`/order-received/${order._id}`, { comment: 'x'.repeat(1001) })).body.message).toBe('Comment is at most 1000 characters');
+    // TEAM's "Exp Date must be after Mfg Date." on the server too
+    const sameMonth = await api().put(`/order-received/${order._id}`, { isBatchRequired: 'true', batches: [{ batchName: 'B1', qty: 1000, mfgDate: '10/2026', expDate: '10/2026' }] });
+    expect(sameMonth.body.message).toBe('Batch 1 (B1): Exp Date must be after Mfg Date (2026-10 is not after 2026-10)');
+    // Complete, no Job Card yet: still edited (TEAM's limited edit)
+    await ok(api().patch(`/order-received/${order._id}`, { orderReceivedStatus: 'complete' }));
+    expect(await ok(api().put(`/order-received/${order._id}`, { extraNotes: 'Pack in fives', comment: 'Packing agreed' }))).toMatchObject({ orderReceivedStatus: 'complete', extraNotes: 'Pack in fives', comment: 'Packing agreed' });
   });
 });

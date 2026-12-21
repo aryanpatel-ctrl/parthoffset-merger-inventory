@@ -39,7 +39,7 @@ export type LotState = 'usable' | 'quarantine' | 'expired' | 'in_qc';
 
 export const lotStateOf = (l: { stockType: string; locationKind: string; batchStatus: string | null; expired: boolean }): LotState => {
   if (l.stockType === 'quality') return 'in_qc';
-  if (l.stockType !== 'unrestricted' || !USABLE_KINDS.includes(l.locationKind) || l.batchStatus === 'blocked') return 'quarantine';
+  if (l.stockType !== 'unrestricted' || !USABLE_KINDS.includes(l.locationKind) || (l.batchStatus ?? 'usable') !== 'usable') return 'quarantine';
   return l.expired ? 'expired' : 'usable';
 };
 

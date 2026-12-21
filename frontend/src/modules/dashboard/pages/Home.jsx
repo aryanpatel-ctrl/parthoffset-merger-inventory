@@ -85,7 +85,7 @@ export default function Home() {
 
   return (
     <Box px={{ base: 3, md: 6 }} py={{ base: 4, md: 6 }} maxW="1600px" data-testid="home">
-      <Helmet><title>Home | Parthoffset</title></Helmet>
+      <Helmet><title>Dashboard | Parthoffset</title></Helmet>
       <Flex justify="space-between" align={{ base: "start", md: "end" }} direction={{ base: "column", md: "row" }} gap={1} mb={5}>
         <Box>
           <Heading as="h1" size="md" color="fg.heading" fontWeight="semibold">{`${greeting()}${user?.name ? `, ${String(user.name).split(" ")[0]}` : ""}`}</Heading>
@@ -97,6 +97,12 @@ export default function Home() {
           </Text>
         )}
       </Flex>
+
+      {/* The current app's Dashboard first, as its first menu item had it (owner 2026-12-21: "same to same"); what is
+          waiting for this user under it */}
+      <Box mb={8} data-testid="home-dashboard">
+        <OverviewDashboard />
+      </Box>
 
       {home.isLoading && <Text fontSize="sm" color="fg.subtle">Reading what is waiting…</Text>}
       {home.isError && (
@@ -138,11 +144,6 @@ export default function Home() {
         </>
       )}
 
-      {/* The dashboard of the current app's first menu item (owner 2026-12-03): its figures and charts, under the cards */}
-      <Box mt={8} data-testid="home-dashboard">
-        <Heading as="h2" size="xs" color="fg.muted" fontWeight="semibold" mb={2}>Dashboard</Heading>
-        <OverviewDashboard />
-      </Box>
     </Box>
   );
 }

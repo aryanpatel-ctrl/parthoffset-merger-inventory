@@ -16,7 +16,7 @@
 import { useState } from "react";
 import { Link as RouterLink } from "react-router-dom";
 import {
-  Box, Button, Collapse, Flex, Grid, HStack, IconButton, Link, Menu, MenuButton, MenuItem, MenuList, Table, Tbody, Td, Text, Th, Thead, Tr,
+  Box, Button, Collapse, Flex, Grid, HStack, IconButton, Link, Menu, MenuButton, MenuItem, MenuList, Table, Tbody, Td, Text, Th, Thead, Tooltip, Tr,
 } from "@chakra-ui/react";
 import { FiChevronDown, FiChevronRight, FiMoreHorizontal } from "react-icons/fi";
 import NoticeLine from "../doc/NoticeLine";
@@ -54,6 +54,15 @@ function HeadMenu({ label, items, busy }) {
   );
 }
 
+/**
+ * A header button. `isDisabled` with `hint` (owner 2026-12-04: Complete shows, disabled, until everything is accounted
+ * for): the hint shows on hover, never as text on the page
+ */
+function HeadButton({ b, variant, busy }) {
+  const button = <Button size="sm" variant={variant} onClick={b.onClick} isLoading={b.isLoading} isDisabled={!!b.isDisabled || (busy && !b.isLoading)} data-testid={b.testId}>{b.label}</Button>;
+  return b.hint ? <Tooltip label={b.hint} hasArrow placement="bottom-end" shouldWrapChildren openDelay={150}>{button}</Tooltip> : button;
+}
+
 export function ErpPageHead({ title, indicator, subtitle, primary, secondary = [], aside, menus = [], more = [], busy = false }) {
   const extra = visible(more);
   return (
@@ -75,8 +84,8 @@ export function ErpPageHead({ title, indicator, subtitle, primary, secondary = [
         )}
         {menus.map((m) => <HeadMenu key={m.label} label={m.label} items={m.items} busy={busy} />)}
         {aside}
-        {visible(secondary).map((b) => <Button key={b.label} size="sm" variant="secondary" onClick={b.onClick} isDisabled={busy}>{b.label}</Button>)}
-        {primary && <Button size="sm" variant="primary" onClick={primary.onClick} isLoading={primary.isLoading} isDisabled={busy && !primary.isLoading}>{primary.label}</Button>}
+        {visible(secondary).map((b) => <HeadButton key={b.label} b={b} variant="secondary" busy={busy} />)}
+        {primary && <HeadButton b={primary} variant="primary" busy={busy} />}
       </HStack>
     </Flex>
   );

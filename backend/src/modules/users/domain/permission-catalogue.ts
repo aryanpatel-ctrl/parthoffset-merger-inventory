@@ -161,6 +161,9 @@ export const RIGHTS: RightDef[] = [
     ['purchaseOrder_approve', 'Approve POs an Approval Rule stops (e.g. above an amount)'],
     ['grn_read', 'See GRNs and gate entries'], ['grn_create', 'Receive goods (GRNs) and record deliveries at the gate'], ['grn_qc', 'Record QC (and reset a QC not posted), retests and expiry extensions'],
     ['grn_post', 'Post GRNs to stock after their QC'],
+    // Owner 2026-12-21 (plan.txt step 25, authorised disposition): a lot is put on a Quality Hold with grn_qc; releasing or
+    // rejecting it is its own right
+    ['qualityHold_decide', 'Release or reject a lot on a Quality Hold (its disposition)'],
     // Report 2026-12-01 item 20 (ERPNext: Stock Settings' Role Allowed to Over Deliver/Receive): held by no role but the
     // all-rights one at first
     ['overDeliveryReceipt_allow', 'Over deliver or receive beyond the Over Delivery/Receipt Allowance (a GRN or a dispatch), with a reason'],
@@ -189,6 +192,9 @@ export const RIGHTS: RightDef[] = [
     ['customerReturn_create', 'Record and cancel customer returns'],
     ['shippingLabel_read', 'See and print shipping labels'], ['shippingLabel_create', 'Make shipping labels'],
     ['shippingLabel_update', 'Edit shipping labels'], ['shippingLabel_delete', 'Withdraw shipping labels (kept, read only)'],
+    // The old team's Certificate of Analysis (2026-12-21): its own rights, given with the dispatch's (0313)
+    ['coa_read', 'See and print Certificates of Analysis'], ['coa_create', 'Make Certificates of Analysis'],
+    ['coa_update', 'Edit Certificates of Analysis'], ['coa_delete', 'Cancel Certificates of Analysis (kept, read only)'],
   ]),
   ...rights('Dashboard', [
     ['dashboard_read', "Open the dashboard (each figure also needs its document's own read right)"],

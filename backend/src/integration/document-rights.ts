@@ -29,6 +29,8 @@ export const DOC_RIGHTS: Record<string, { write: string; own?: string; also?: st
   JS: { write: 'jobSheetPreparation_update', own: 'jobSheetPreparation_create' },
   // The customer's PO: its original file
   CPO: { write: 'orderreceivedreport_update', own: 'orderreceivedreport_create' },
+  // A dispatch's proof of delivery (the signed challan, a photo; owner 2026-12-21)
+  DSP: { write: 'dispatch_update' },
 };
 
 /**
@@ -36,7 +38,7 @@ export const DOC_RIGHTS: Record<string, { write: string; own?: string; also?: st
  * GRN's (its challan, the QC's photos and reports: the current GRN and QC pages upload them, S5b) and a Job Sheet's
  * (its front and back images)
  */
-export const FILE_DOC_TYPES = ['MR', 'PRQ', 'JMD', 'RFQ', 'PO', 'GRN', 'JS', 'AW', 'CPO'];
+export const FILE_DOC_TYPES = ['MR', 'PRQ', 'JMD', 'RFQ', 'PO', 'GRN', 'JS', 'AW', 'CPO', 'DSP'];
 
 export type DocRow = typeof documents.$inferSelect;
 

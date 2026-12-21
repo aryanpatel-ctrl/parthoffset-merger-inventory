@@ -190,8 +190,12 @@ export const orderInputOf = async (ctx: Ctx, m: SalesMasters, body: Body, timeZo
   const etc = numberOf(body.etc, 'ETC');
   if (etc !== undefined) input.etcDays = etc;
   if (given(body, 'extraNotes')) input.extraNotes = text(body.extraNotes);
-  // The form's Comment is the reason of the change, kept in its history (the order has no comment field)
-  const reason = reasonOf(body) ?? (typeof body.comment === 'string' && body.comment.trim() ? body.comment.trim() : undefined);
+  // The form's Comment is the order's own (TEAM's, 0309), shown when it is opened again; a new one is also the reason of
+  // the change in its history (the same comment sent back with another edit is not that edit's reason)
+  if (given(body, 'comment')) input.comment = text(body.comment);
+  const newComment = input.comment && input.comment !== (before?.comment ?? null) ? input.comment : undefined;
+  // (a reason is at most 500 characters: a longer comment is cut there, the whole one kept as the changed field)
+  const reason = reasonOf(body) ?? (newComment && newComment.length > 500 ? `${newComment.slice(0, 499)}…` : newComment);
   if (reason) input.reason = reason;
   return input;
 };
@@ -256,9 +260,6 @@ export const sobInputOf = async (ctx: Ctx, body: Body, sob: PlatformSob): Promis
   for (const [what, sent, has] of orderOwns) {
     if (sent !== undefined && has !== null && sent !== has) throw new CompatError(400, `The ${what} is ${o.number}'s: change it on the order${what === 'total quantity' ? ' (Update Quantity)' : ''}`);
   }
-  if (!blank(body.artWorkNumber) && String(body.artWorkNumber).trim().toUpperCase() !== (o.artworkNumber ?? '').toUpperCase()) {
-    throw new CompatError(400, `The artwork number is ${o.number}'s: change it on the order`);
-  }
   const input: SobInput = {};
   if (given(body, 'sizeInMm')) input.sizeInMm = text(body.sizeInMm);
   // The box style and the label "type" (Normal / Sticker) by name, as the form keeps them: the platform keeps the option
@@ -285,8 +286,10 @@ export const sobInputOf = async (ctx: Ctx, body: Body, sob: PlatformSob): Promis
   }
   if (given(body, 'binding')) {
     const names = blank(body.binding) || !anyValue(body.binding) ? [] : String(body.binding).split(',').map((s) => s.trim()).filter(Boolean);
-    if (names.length > 1) throw new CompatError(400, 'An SOB has one binding on the platform: choose one');
-    input.bindingId = names.length ? (await optionIds(ctx, 'binding', names))[0] : null;
+    // As the old team's: a calendar's bindings are several ("Spiral Binding, Wire-O Binding"); the first is its bindingId
+    const ids = names.length ? await optionIds(ctx, 'binding', names) : [];
+    input.bindingIds = ids;
+    input.bindingId = ids[0] ?? null;
   }
   if (given(body, 'pesting')) input.pestingId = anyValue(body.pesting) ? (await optionIds(ctx, 'pesting', [String(body.pesting)]))[0] : null;
   if (input.processSide === undefined && !sob.processSide) {

@@ -16,11 +16,13 @@ import { ToolsService } from '../masters/tools.service';
 import { STEP_KINDS } from '../process-steps/domain/process-step-rules';
 import { ProcessStepsService } from '../process-steps/process-steps.service';
 import { PlannedOperation } from '../production/domain/operations-plan';
+import { backwardPlan, extraSheetsFor } from '../production/domain/backward-plan';
 import { CardStep, checkOrder, materialStepOf, reordered } from '../production/domain/plan-steps';
 import { JobCardService } from '../production/job-card.service';
 import { JobPlanService } from '../production/job-plan.service';
 import { paperSheetsOf } from '../production/domain/production-rules';
 import { JC } from '../production/production-types';
+import { FloorPeopleService } from '../masters/floor-people.service';
 
 type Card = Awaited<ReturnType<JobCardService['get']>>;
 /** A plate, die or block step that is finished or reused */
@@ -52,6 +54,7 @@ export class ProductionPlanService {
     private readonly steps: ProcessStepsService,
     private readonly toolsSvc: ToolsService,
     private readonly planning: MachinePlanningService,
+    private readonly floor: FloorPeopleService,
   ) {}
 
   /**
@@ -224,6 +227,7 @@ export class ProductionPlanService {
     // Sheet said it at its completion; the Work Order said it once the MR had fixed the paper, too late)
     const short = await this.shortOutput(ctx, card, steps, ops);
     if (short) warnings.push(short);
+    const backward = this.backwardOf(card, ops, kinds);
 
     const groups = [{ key: 'sheet', label: 'The sheet', sobId: null }, ...[...new Map(card.rows.map((r) => [r.sobId, r])).values()].map((r) => ({ key: r.sobId, label: sobLabel(r.sobId), sobId: r.sobId }))];
     const active = kinds.list({ activeOnly: true });
@@ -245,6 +249,33 @@ export class ProductionPlanService {
         pieces: active.filter((d) => ['piece', 'pack'].includes(d.stage)).map((d) => ({ code: d.code, label: d.label, stage: d.stage })),
       },
       materials, warnings: [...new Set(warnings)],
+      backward,
+    };
+  }
+
+  /**
+   * The plan worked backwards from the packing target (owner 2026-12-13, the workflow PDF): what each step must take in
+   * for the product's pieces, beside what the plan gives it, and the Extra Sheet that makes it so (the planner enters it:
+   * nothing changes by itself). One product a Job Sheet: an old ganged card has none
+   */
+  private backwardOf(card: Awaited<ReturnType<JobCardService['get']>>, ops: PlannedOperation[], kinds: Awaited<ReturnType<OperationTypesService['catalogue']>>) {
+    const sobIds = [...new Set(card.rows.map((r) => r.sobId))];
+    if (sobIds.length !== 1 || !ops.length) return null;
+    const target = card.rows.reduce((t, r) => t + r.productionQty, 0);
+    const ups = card.rows.reduce((t, r) => t + r.ups, 0);
+    const plan = backwardPlan(ops.map((o) => ({ seq: o.seq, unitIn: o.unitIn, unitOut: o.unitOut, plannedIn: o.plannedIn, plannedOut: o.plannedOut, wasteFixed: o.wasteFixed ?? 0, wastePct: o.wastePct ?? 0, perGood: o.perGood ?? 1 })), target, ups);
+    if (!plan) return null;
+    const cutAt = ops.findIndex((o) => kinds.def(o.operation).stage === 'cut');
+    const printingNeeded = cutAt >= 0 ? plan.rows[cutAt].needOut : plan.rows[0].needIn;
+    const paperNeeded = cutAt >= 0 ? plan.rows[cutAt].needIn : Math.ceil(printingNeeded / Math.max(1, card.paperCut));
+    const extraSheets = extraSheetsFor({ sheetQuantity: card.sheetQuantity, paperCut: card.paperCut, printingNeeded, paperNeeded });
+    return {
+      target, unit: ops.at(-1)?.unitOut ?? null, printingSheets: printingNeeded, paperSheets: paperNeeded, extraSheets, wastage: card.wastage,
+      enough: card.wastage >= extraSheets,
+      rows: ops.map((o, i) => ({
+        planStepId: o.planStepId, operation: o.operation, label: `${kinds.label(o.operation)}${o.side ? ` (${o.side})` : ''}${o.pass > 1 ? ` pass ${o.pass}` : ''}`,
+        needIn: plan.rows[i].needIn, unitIn: o.unitIn, needOut: plan.rows[i].needOut, unitOut: o.unitOut, plannedIn: o.plannedIn, plannedOut: Math.floor(o.plannedOut), short: plan.rows[i].short,
+      })),
     };
   }
 
@@ -374,6 +405,9 @@ export class ProductionPlanService {
       const machine = places.find((m) => m.id === machineId);
       if (!machine) throw new DomainError(`${kinds.label(s.operation)}: choose its machine before its operator`, 422);
       if (!person.machineIds.includes(machine.id)) throw new DomainError(`${kinds.label(s.operation)}: ${person.name} doesn't run ${machine.name} (the machines they run, on Employees)`, 422);
+      // Authorised operator (owner 2026-12-21): a skill for the process, not run out
+      const why = await this.floor.refusal(ctx, person.id, { machineId: machine.id, operation: s.operation });
+      if (why) throw new DomainError(`${kinds.label(s.operation)}: ${why}`, 422);
     }
 
     await this.audit.record(ctx, {

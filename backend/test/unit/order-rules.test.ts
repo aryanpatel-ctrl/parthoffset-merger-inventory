@@ -3,7 +3,7 @@
  * printing.
  */
 import { describe, expect, test } from 'vitest';
-import { checkBatches, checkOrderDates, monthOf, printSideOf, quantityOf } from '../../src/modules/sales/domain/order-rules';
+import { assertExpiryAfterMfg, checkBatches, checkOrderDates, monthOf, printSideOf, quantityOf } from '../../src/modules/sales/domain/order-rules';
 
 describe('batches', () => {
   test('months as the form sends them (MM/YYYY) or as dates, kept as the first of the month', () => {
@@ -25,6 +25,14 @@ describe('batches', () => {
     expect(() => checkBatches([{ name: '', quantity: 2 }])).toThrow('Batch 1 needs its name');
     expect(() => checkBatches([{ name: 'B1', quantity: 2, mfgDate: '10/2026', expDate: '09/2026' }])).toThrow('Batch 1: it expires before it is made (2026-09 before 2026-10)');
   });
+
+  test('an order\'s batch expires after it is made, as TEAM\'s form (the same month refused); a kept batch\'s months are not checked again', () => {
+    const same = checkBatches([{ id: 'b1', name: 'B1', quantity: 2, mfgDate: '10/2026', expDate: '10/2026' }]);
+    expect(() => assertExpiryAfterMfg(same)).toThrow('Batch 1 (B1): Exp Date must be after Mfg Date (2026-10 is not after 2026-10)');
+    expect(() => assertExpiryAfterMfg(checkBatches([{ name: 'B1', quantity: 2, mfgDate: '10/2026', expDate: '11/2026' }]))).not.toThrow();
+    expect(() => assertExpiryAfterMfg(same, [{ id: 'b1', mfgDate: '2026-10-01', expDate: '2026-10-01' }])).not.toThrow();
+    expect(() => assertExpiryAfterMfg(same, [{ id: 'b1', mfgDate: '2026-09-01', expDate: '2026-10-01' }])).toThrow('Exp Date must be after Mfg Date');
+  });
 });
 
 describe('dates', () => {
@@ -41,13 +49,16 @@ describe('dates', () => {
 });
 
 describe('a side\'s printing', () => {
-  test('Pantone names its inks; foils say what is foiled; pages are 3–15 letters or digits', () => {
+  test('Pantone names its inks; foils say what is foiled; pages are up to 15 letters or digits', () => {
     expect(printSideOf({ colors: { c: true, m: true, y: true, k: true }, coatingIds: ['a', 'a'] }, 'front')).toMatchObject({ colors: { c: true, m: true, y: true, k: true, pantone: false }, coatingIds: ['a'], foils: false });
     expect(() => printSideOf({ colors: { pantone: true } }, 'front')).toThrow('The front side prints Pantone: name its Pantone inks');
     expect(() => printSideOf({ pantoneInkIds: ['x'] }, 'back')).toThrow('The back side has Pantone inks but no Pantone colour');
     expect(() => printSideOf({ foils: true }, 'front')).toThrow('The front side has foils: say what is foiled');
     expect(printSideOf({ foils: false, foilsDetails: ['gold logo'] }, 'front').foilsDetails).toEqual([]);
-    expect(() => printSideOf({ pages: 'ab' }, 'front')).toThrow('The front pages are 3–15 letters or digits ("ab")');
+    // As the old team's: "8" and "16" are pages too; anything but letters or digits, or past 15, is refused
+    expect(printSideOf({ pages: '8' }, 'front').pages).toBe('8');
+    expect(() => printSideOf({ pages: '8 pages' }, 'front')).toThrow('The front pages are up to 15 letters or digits ("8 pages")');
+    expect(() => printSideOf({ pages: 'x'.repeat(16) }, 'front')).toThrow('The front pages are up to 15 letters or digits');
     expect(() => printSideOf({ coatingIds: 'x' as unknown as string[] }, 'front')).toThrow('The front coatings is a list of ids');
   });
 });

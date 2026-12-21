@@ -19,6 +19,7 @@ import { DocumentService } from '../src/core/documents/documents.service';
 import { DomainError } from '../src/core/domain-error';
 import { OrgService } from '../src/core/org/org.service';
 import { CustomerReturnService } from '../src/modules/dispatch/customer-return.service';
+import { DeliveryService, SHORT_DELIVERY_OWED } from '../src/modules/dispatch/delivery.service';
 import { PackingSlipService } from '../src/modules/dispatch/packing-slip.service';
 import { DeliveryTripService } from '../src/modules/dispatch/delivery-trip.service';
 import { DeliveryMastersService } from '../src/modules/dispatch/delivery-masters.service';
@@ -45,8 +46,8 @@ import { OrderInput, OrdersService } from '../src/modules/sales/orders.service';
 import { SobService } from '../src/modules/sales/sob.service';
 import { startApp } from './helpers';
 
-/** These sheets have no imposed PDF: completed with the reason, their inks asked at 1 Kg a colour (JobSheetService.complete) */
-const NO_PDF = { withoutPdfReason: 'No PDF in this test: inks at 1 Kg a colour' };
+/** These sheets have no imposed PDF: completed with the reason, their inks estimated from the sheets (JobSheetService.complete) */
+const NO_PDF = { withoutPdfReason: 'No PDF in this test: inks estimated' };
 
 let app: INestApplication;
 let http: Awaited<ReturnType<typeof startApp>>['http'];
@@ -186,7 +187,7 @@ describe('a draft dispatch', () => {
     });
     expect(d.lines).toEqual([{
       id: expect.any(String), lineNo: 1, orderId: o.order.id, orderNo: o.order.number, sobId: o.sob.id, sobNo: o.sob.number, batchId: null, batchNo: null, productName: 'Demo 40 carton',
-      ordered: 10000, produced: 10500, alreadyDisp: 0, balance: 6000, dispatchQty: 4000, uom: 'PCS', status: 'Partial', fgBatch: null, packedQty: 0,
+      ordered: 10000, produced: 10500, alreadyDisp: 0, balance: 6000, dispatchQty: 4000, uom: 'PCS', status: 'Partial', fgBatch: null, packedQty: 0, damagedQty: 0, shortQty: 0, shortOwed: false,
     }]);
     const docFlow = await inT((ctx) => app.get(DocumentService).flow(ctx, d.id));
     expect(docFlow.filter((f) => f.depth === -1).map((f) => [f.id, f.relation])).toEqual([[o.order.id, 'dispatched_as']]);
@@ -205,7 +206,7 @@ describe('a draft dispatch', () => {
     const [pending] = await inT((ctx) => app.get(OrdersService).create(ctx, { plantId: t.ahd, orderModeId: t.mode, clientId: t.client, productId: t.product2, quantity: 500 }));
     const noCard = await order({ productId: t.product3 });
     const delta = await produced({ clientId: t.delta, productId: t.deltaProduct });
-    const batched = await order({ productId: t.product2, quantity: undefined, batchRequired: true, batches: [{ name: 'B1', quantity: 600 }] });
+    const batched = await order({ productId: t.product2, quantity: undefined, batchRequired: true, batches: [{ name: 'B1', quantity: 600, mfgDate: '10/2026', expDate: '09/2028' }] });
     const line = (orderId: string, dispatchQty = 100, batchId?: string) => ({ orderId, dispatchQty, ...(batchId ? { batchId } : {}) });
 
     expect(await refusal(draft([line(pending.id)]))).toBe(`Line 1: ${pending.number} is pending: an order is dispatched once it is complete (its SOB made)`);
@@ -252,6 +253,43 @@ describe('dispatching', () => {
     // The return cancelled: the pieces out of quarantine, the order fully dispatched and closed again
     await inT((ctx) => returns.cancel(ctx, back.id, 'counted at the gate: none came back'));
     expect(await status(o.order.id)).toMatchObject({ status: 'closed', dispatched: 10000, pending: 0 });
+  });
+
+  test('proof of delivery and the invoice reference (owner 2026-12-21, plan.txt steps 37-38): the invoice typed; delivered once, with who received it and the pieces damaged or short; short pieces owed on the order again (setting); short never come back; delivered is not cancelled; undone with a reason', async () => {
+    const o = await produced({}, 10000);
+    const sent = await send([{ orderId: o.order.id, dispatchQty: 10000 }]);
+    expect((await orderOf(o.order.id)).status).toBe('closed');
+    const delivery = app.get(DeliveryService);
+    const line = sent.lines[0];
+    // The invoice from the accounts software: a date not before the challan; cleared with an empty number
+    expect(await refusal(inT((ctx) => delivery.setInvoice(ctx, sent.id, { invoiceNo: 'INV/25-26/0042', invoiceDate: '2020-01-01' })))).toMatch(/^The invoice date is on or after the challan's/);
+    const billed = await inT((ctx) => delivery.setInvoice(ctx, sent.id, { invoiceNo: 'INV/25-26/0042', invoiceDate: sent.challanDate }));
+    expect([billed.invoiceNo, billed.invoiceDate]).toEqual(['INV/25-26/0042', sent.challanDate]);
+    // Delivered: who received it is asked; damaged or short say what happened; never more than went
+    expect(await refusal(inT((ctx) => delivery.confirm(ctx, sent.id, {})))).toBe('Who received it? (Received by)');
+    expect(await refusal(inT((ctx) => delivery.confirm(ctx, sent.id, { receivedBy: 'Store keeper', lines: [{ lineId: line.id, damaged: 20, short: 30 }] })))).toBe('Pieces came damaged or short: say what happened (Note)');
+    expect(await refusal(inT((ctx) => delivery.confirm(ctx, sent.id, { receivedBy: 'Store keeper', note: 'x', lines: [{ lineId: line.id, damaged: 9000, short: 1001 }] })))).toMatch(/9000 damaged and 1001 short are more than the 10000 sent$/);
+    expect(await refusal(inT((ctx) => delivery.confirm(ctx, sent.id, { receivedBy: 'Store keeper', deliveredAt: '2099-01-01T10:00' })))).toBe('Delivered on: not in the future');
+    const done = await inT((ctx) => delivery.confirm(ctx, sent.id, { receivedBy: 'Store keeper', note: 'two cartons crushed, one bundle missing', lines: [{ lineId: line.id, damaged: 20, short: 30 }] }));
+    expect([done.delivered?.receivedBy, done.delivered?.note, done.lines[0]]).toEqual(['Store keeper', 'two cartons crushed, one bundle missing', expect.objectContaining({ sent: 10000, damaged: 20, short: 30, delivered: 9950, shortOwed: true })]);
+    expect(await refusal(inT((ctx) => delivery.confirm(ctx, sent.id, { receivedBy: 'Again' })))).toMatch(/was delivered already .*: undo its delivery to change it$/);
+    // The 30 short are owed: the order opens for dispatch again with 30 pending
+    expect(await status(o.order.id)).toMatchObject({ status: 'complete', dispatched: 9970, pending: 30 });
+    // The short never reached the customer: they don't come back; the damaged may
+    expect((await inT((ctx) => app.get(CustomerReturnService).returnable(ctx, sent.id))).lines[0]).toMatchObject({ sent: 10000, short: 30, returnable: 9970 });
+    // Delivered: not cancelled (the customer has it)
+    expect(await refusal(inT((ctx) => dispatches().cancel(ctx, sent.id, 'vehicle came back')))).toBe(`${sent.number} is delivered: undo its delivery first (Delivery…), then cancel it`);
+    // Undone with a reason: the short no longer owed, the order closed again
+    expect(await refusal(inT((ctx) => delivery.undo(ctx, sent.id, 'x')))).toMatch(/^Say why its delivery is undone/);
+    const undone = await inT((ctx) => delivery.undo(ctx, sent.id, 'wrong challan confirmed'));
+    expect([undone.delivered, undone.lines[0].short]).toEqual([null, 0]);
+    expect(await status(o.order.id)).toMatchObject({ status: 'closed', dispatched: 10000, pending: 0 });
+    // The setting off: short pieces are not owed (the order stays settled)
+    await inT((ctx) => app.get(SettingsService).set(ctx, SHORT_DELIVERY_OWED, false));
+    const again = await inT((ctx) => delivery.confirm(ctx, sent.id, { receivedBy: 'Store keeper', note: 'one bundle missing', lines: [{ lineId: line.id, short: 30 }] }));
+    expect(again.lines[0]).toMatchObject({ short: 30, shortOwed: false, delivered: 9970 });
+    expect(await status(o.order.id)).toMatchObject({ status: 'closed', dispatched: 10000, pending: 0 });
+    await inT((ctx) => app.get(SettingsService).set(ctx, SHORT_DELIVERY_OWED, true));
   });
 
   test('a second customer return on a dispatch never takes more of a batch back than left in it (the earlier returns count)', async () => {
@@ -307,8 +345,17 @@ describe('dispatching', () => {
     expect((await inT((ctx) => orders.reopenForDispatch(ctx, o.order.id, 'client wants the rest after all'))).status).toBe('complete');
   });
 
+  test('by default a dispatch stops at the order (plan.txt 2026-12-20): more than ordered only with the right overDeliveryReceipt_allow and a reason', async () => {
+    const o = await produced({}, 10500);
+    expect(await refusal(send([{ orderId: o.order.id, dispatchQty: 10001 }], { challanNo: 'DC/101' }))).toMatch(/over limit by 1 for Line 1: OR-1\. Line 1: OR-1: at most 10000 more can go: 10000 ordered, 0 dispatched, and 0% more than ordered is allowed/);
+    const d = await send([{ orderId: o.order.id, dispatchQty: 10000 }], { challanNo: 'DC/102' });
+    expect([d.lines[0].status, (await orderOf(o.order.id)).status]).toEqual(['Completed', 'closed']);
+  });
+
   test('in parts: each line keeps its figures; the order closes once fully dispatched (no more goes, no edit, no cancel); a cancelled dispatch opens it again', async () => {
     const o = await produced({}, 10500);
+    // Empty allowance (the plant's choice): up to what was produced
+    await inT((ctx) => app.get(SettingsService).set(ctx, OVER_DELIVERY_PCT, null));
     const d1 = await send([{ orderId: o.order.id, dispatchQty: 4000 }], { challanNo: 'DC/201' });
     expect([d1.status, d1.lines[0].status, d1.lines[0].balance, d1.dispatchedAt !== null]).toEqual(['dispatched', 'Partial', 6000, true]);
     expect([(await orderOf(o.order.id)).status, (await status(o.order.id)).dispatchStatus]).toEqual(['complete', 'partly_dispatched']);
@@ -349,7 +396,7 @@ describe('dispatching', () => {
   });
 
   test('an order in batches per batch: closed when every batch has gone; its quantity never below what went; a batch on a dispatch never taken off, one only on a cancelled dispatch cleared', async () => {
-    const b = await order({ productId: t.product2, quantity: undefined, batchRequired: true, batches: [{ name: 'B1', quantity: 6000 }, { name: 'B2', quantity: 4000 }] });
+    const b = await order({ productId: t.product2, quantity: undefined, batchRequired: true, batches: [{ name: 'B1', quantity: 6000, mfgDate: '10/2026', expDate: '09/2028' }, { name: 'B2', quantity: 4000, mfgDate: '10/2026', expDate: '09/2028' }] });
     const [b1, b2] = b.order.batches;
     await card([{ artworkId: b.aw, batches: [{ batchId: b1.id, ups: 2, productionQty: 6000 }, { batchId: b2.id, ups: 1, productionQty: 4000 }] }], [b.aw]);
     const first = await send([{ orderId: b.order.id, batchId: b1.id, dispatchQty: 6000 }]);
@@ -790,6 +837,8 @@ describe('Reopen for dispatch (owner decision 2026-10-31)', () => {
   });
 
   test('extra after reopen (owner decision 2026-10-31): beyond what was ordered, up to what its Job Cards produced (Completed (Extra)); closed again once it went', async () => {
+    // Empty allowance (the plant's choice; 0 by default stops at the order): up to what was produced
+    await inT((ctx) => app.get(SettingsService).set(ctx, OVER_DELIVERY_PCT, null));
     // 10000 ordered, 10500 produced: the 10000 go and the order closes
     const o = await produced({}, 10500);
     await send([{ orderId: o.order.id, dispatchQty: 10000 }]);
@@ -813,7 +862,7 @@ describe('Reopen for dispatch (owner decision 2026-10-31)', () => {
     expect(await status(o.order.id)).toMatchObject({ status: 'closed', dispatched: 10200, extra: 200 });
 
     // An order in batches, not closed: a batch fully dispatched takes what more its Job Card made for it
-    const b = await order({ productId: t.product2, quantity: undefined, batchRequired: true, batches: [{ name: 'B1', quantity: 6000 }, { name: 'B2', quantity: 4000 }] });
+    const b = await order({ productId: t.product2, quantity: undefined, batchRequired: true, batches: [{ name: 'B1', quantity: 6000, mfgDate: '10/2026', expDate: '09/2028' }, { name: 'B2', quantity: 4000, mfgDate: '10/2026', expDate: '09/2028' }] });
     const [b1, b2] = b.order.batches;
     await card([{ artworkId: b.aw, batches: [{ batchId: b1.id, ups: 2, productionQty: 6400 }, { batchId: b2.id, ups: 1, productionQty: 4000 }] }], [b.aw]);
     await send([{ orderId: b.order.id, batchId: b1.id, dispatchQty: 6000 }]);
@@ -864,7 +913,7 @@ describe('over HTTP', () => {
 
 describe('shipping labels', () => {
   test('filled from a dispatched line (receiver, product, batch, pieces; the plant\'s company and address as sender), its boxes and print data', async () => {
-    const b = await order({ productId: t.product2, quantity: undefined, batchRequired: true, batches: [{ name: 'SPL-2611', quantity: 4250 }], consigneeAddress: 'Dewas plant' });
+    const b = await order({ productId: t.product2, quantity: undefined, batchRequired: true, batches: [{ name: 'SPL-2611', quantity: 4250, mfgDate: '10/2026', expDate: '09/2028' }], consigneeAddress: 'Dewas plant' });
     await card([{ artworkId: b.aw, batches: [{ batchId: b.order.batches[0].id, ups: 2, productionQty: 4250 }] }], [b.aw]);
     const d = await draft([{ orderId: b.order.id, batchId: b.order.batches[0].id, dispatchQty: 4250 }]);
     expect(await refusal(inT((ctx) => labels().create(ctx, { dispatchLineId: d.lines[0].id })))).toBe(`Labels are filled from a dispatched dispatch: ${d.number} is draft`);

@@ -14,7 +14,7 @@ export const KINDS = ['Approved', 'Correction Required', 'Rejected', 'System Not
 export type Kind = (typeof KINDS)[number];
 
 /** Who an event's notification is for */
-export type Recipient = 'artwork_designer' | 'step_designer' | 'document_owner' | 'po_buyer';
+export type Recipient = 'artwork_designer' | 'step_designer' | 'document_owner' | 'po_buyer' | 'right_holders';
 
 export interface Built { kind: Kind; message: string; actor: string | null }
 export interface NotificationRule { event: string; to: Recipient; build: (payload: Record<string, unknown>) => Built | null }
@@ -41,6 +41,21 @@ const whatsappReply = (what: string) => (p: Record<string, unknown>): Built => (
 });
 
 export const RULES: NotificationRule[] = [
+  // The final flow (owner 2026-12-14): a step's Complete raised an IPQC Request → whoever may decide in-process QC there
+  // (payload.right, at the document's plant); a WIP Transfer sent → whoever may enter the next step's work there
+  {
+    event: 'IPQC.raised', to: 'right_holders',
+    build: (p) => ({ kind: 'System Notification', message: text(p.message) ?? 'An output batch waits for its in-process QC', actor: null }),
+  },
+  // First-piece QC (owner 2026-12-20): the operator asked QC to check a step's first piece → whoever may decide it there
+  {
+    event: 'FirstPiece.requested', to: 'right_holders',
+    build: (p) => ({ kind: 'System Notification', message: text(p.message) ?? 'A first piece waits for QC', actor: null }),
+  },
+  {
+    event: 'WTR.sent', to: 'right_holders',
+    build: (p) => ({ kind: 'System Notification', message: text(p.message) ?? 'A WIP Transfer waits to be received', actor: null }),
+  },
   // Owner 2026-11-23: incoming material promised to this MR's job was taken for a more urgent job (Review › Stock ▸)
   {
     event: 'MR.supply_taken', to: 'document_owner',

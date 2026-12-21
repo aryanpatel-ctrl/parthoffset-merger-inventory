@@ -67,7 +67,7 @@ export class BatchService {
     if (!batch) throw new DomainError('This stock is not kept in batches', 422);
     const found = await this.record(ctx, companyId, itemId, batch);
     if (found) return found;
-    await this.create(ctx, { companyId, itemId, batch, expiryDate: null, parentId: null, why: 'batch first retested or extended' });
+    await this.create(ctx, { companyId, itemId, batch, expiryDate: null, parentId: null, why: 'batch first retested, extended or put on a Quality Hold' });
     return this.record(ctx, companyId, itemId, batch) as Promise<BatchRecord>;
   }
 

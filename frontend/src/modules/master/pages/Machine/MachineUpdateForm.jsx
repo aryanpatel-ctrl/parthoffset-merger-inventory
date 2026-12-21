@@ -243,6 +243,8 @@ export default function MachineUpdateForm({ id: propId, isReadOnly = false, onCl
           return /^\d+$/.test(text) && n >= 1 && n <= 100000 ? null : "Machine Speed is a whole number from 1 to 1,00,000.";
         }),
       ],
+      // A press: the most colours it prints in one pass (owner 2026-12-12: a job's passes are planned from it)
+      ...(isPrintingMachine ? { maxColours: [numberRule("Colours In One Pass", { min: 1, max: 12, unit: "colours", rangeMessage: "A whole number from 1 to 12" })] } : {}),
       // For Printing and Coating machines: plate size fields are required
       ...(isPrintingOrCoating ? {
         plateSizeLength: [numberRule("Plate Size length", { min: 0, minInclusive: false, max: MAX_PLATE_INCH, unit: "inches" })],
@@ -360,6 +362,7 @@ export default function MachineUpdateForm({ id: propId, isReadOnly = false, onCl
       serialNumber: String(data.serialNumber || "").trim(),
       // Owner 2026-11-21: its processes as chosen (never guessed from its typed type)
       operationKinds: data.operationKinds || [],
+      maxColours: (data.operationKinds || []).includes("printing") ? String(data.maxColours ?? "") : undefined,
       status: Number(data.status),
       costPerHour: String(data.costPerHour || ""),
       // The type and plate type go by the names the boxes show (the server finds their rows), never a stale id
@@ -538,6 +541,21 @@ export default function MachineUpdateForm({ id: propId, isReadOnly = false, onCl
                 onChange={(v) => setMachine((m) => ({ ...m, operationKinds: Array.isArray(v) ? v.filter(Boolean) : [] }))}
               />
             </FormControl>
+
+            {isPrintingMachine && (
+              <FormControl isRequired isInvalid={mergedErrors.maxColours}>
+                <CustomFormLabel>Colours In One Pass</CustomFormLabel>
+                <CustomInput
+                  placeholder="4"
+                  aria-label="Colours In One Pass"
+                  value={machine.maxColours ?? ""}
+                  isReadOnly={isReadOnly}
+                  onChange={(e) => handleChange("maxColours", e.target.value.replace(/[^0-9]/g, "").slice(0, 2))}
+                  style={{ height: "1.5rem", fontSize: "0.75rem" }}
+                />
+                {mergedErrors.maxColours && <FormErrorMessage>{mergedErrors.maxColours}</FormErrorMessage>}
+              </FormControl>
+            )}
 
             {/* Its operators: the employees who run it (set on Setup › Employees) */}
             {id && (

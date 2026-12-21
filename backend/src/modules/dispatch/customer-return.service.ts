@@ -36,7 +36,7 @@ export class CustomerReturnService {
     const back = await this.backOf(ctx, d.lines.map((l) => l.id));
     return {
       dispatch: { id: d.id, number: d.number, status: d.status, challanNo: d.challanNo, clientName: d.clientName, plantId: d.plantId },
-      lines: d.lines.map((l) => ({ lineId: l.id, lineNo: l.lineNo, orderId: l.orderId, orderNo: l.orderNo, productName: l.productName, batchNo: l.batchNo, sent: l.dispatchQty, returned: back.get(l.id) ?? 0, returnable: Math.max(0, l.dispatchQty - (back.get(l.id) ?? 0)) })),
+      lines: d.lines.map((l) => ({ lineId: l.id, lineNo: l.lineNo, orderId: l.orderId, orderNo: l.orderNo, productName: l.productName, batchNo: l.batchNo, sent: l.dispatchQty, short: l.shortQty, returned: back.get(l.id) ?? 0, returnable: Math.max(0, l.dispatchQty - l.shortQty - (back.get(l.id) ?? 0)) })),
       returns: await this.ofDispatch(ctx, dispatchId),
     };
   }
@@ -74,8 +74,9 @@ export class CustomerReturnService {
       if (!line) throw new DomainError('That line is not on this dispatch', 422);
       const quantity = Number(w.quantity);
       if (!Number.isInteger(quantity)) throw new DomainError(`Line ${line.lineNo}: pieces are whole`, 422);
-      const room = line.dispatchQty - (back.get(line.id) ?? 0);
-      if (quantity > room) throw new DomainError(`Line ${line.lineNo} (${line.orderNo}): at most ${room} can come back (${line.dispatchQty} sent, ${back.get(line.id) ?? 0} back already)`, 422);
+      // Pieces short on delivery never reached the customer: they don't come back (proof of delivery, owner 2026-12-21)
+      const room = line.dispatchQty - line.shortQty - (back.get(line.id) ?? 0);
+      if (quantity > room) throw new DomainError(`Line ${line.lineNo} (${line.orderNo}): at most ${room} can come back (${line.dispatchQty} sent${line.shortQty ? `, ${line.shortQty} short on delivery` : ''}, ${back.get(line.id) ?? 0} back already)`, 422);
       return { line, quantity };
     });
     if (new Set(lines.map((l) => l.line.id)).size !== lines.length) throw new DomainError('A line is given twice', 422);

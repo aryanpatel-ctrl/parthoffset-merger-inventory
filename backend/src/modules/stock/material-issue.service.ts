@@ -4,9 +4,10 @@ import { and, asc, desc, eq, ilike, inArray, isNull, or, sql, SQL } from 'drizzl
 import { qualified } from '../../db/sql-helpers';
 import { paged, Paging } from '../../common/paging';
 import { AuditService } from '../../core/audit/audit.service';
-import { assertCan, Principal } from '../../core/authz/authz';
+import { assertCan, can, Principal } from '../../core/authz/authz';
 import { DocumentService } from '../../core/documents/documents.service';
 import { DomainError } from '../../core/domain-error';
+import { SettingsService } from '../../core/settings/settings.service';
 import { assertNotGroup } from '../../core/org/location-tree';
 import { Ctx } from '../../db/db.service';
 import { companies, documents, items, materialIssueLines, materialIssueLots, materialIssueReturns, materialIssues, stockBalances, storageLocations, users } from '../../db/schema';
@@ -15,10 +16,11 @@ import { assertOffered } from '../masters/reason-views';
 import { ItemsService } from '../masters/items.service';
 import { inScope, DataScope } from '../../core/authz/data-scope';
 import { BatchService } from './batch.service';
-import { unusableWhy } from './domain/batch-rules';
+import { isHeld, unusableWhy } from './domain/batch-rules';
 import { roundTo } from '../../common/numbers';
 import { localToday } from '../../common/local-dates';
 import { MrService } from './mr.service';
+import { MrJobHooks, MrJobReturnable } from './mr-job-hooks';
 import { PlanningPolicyService } from './planning-policy.service';
 import { isJobDemand, MrType } from './domain/mr-rules';
 import { ReservationService, USABLE_KINDS } from './reservation.service';
@@ -28,6 +30,11 @@ import { StoragePolicyService } from './storage-policy.service';
 import { issueOrderOf, takenFrom } from './domain/storage-policy-rules';
 
 export const MI = 'MI';
+/** A short handover: post what is there, the rest open on the MR (`post`, the default), or refuse the slip (`refuse`) */
+export const SHORT_ISSUE = 'stock.short_issue';
+/** The floor confirms what arrived (owner 2026-12-13, the workflow PDF): an issued slip waits for its Confirm receipt */
+export const ISSUE_RECEIVER_CONFIRMS = 'stock.issue_receiver_confirms';
+/** Who confirms on the floor: production's right, or the store's own */
 const READ = 'stock_read';
 const POST = 'stock_post';
 const MIN_REASON = 5;
@@ -36,6 +43,7 @@ const q3 = (n: number) => roundTo(n, 3);
 export interface IssueLineInput { mrLineId?: string; quantity?: number; uom?: string; storageLocationId?: string | null; batch?: string | null; remarks?: string | null }
 export interface IssueInput { mrId?: string; issueDate?: string | null; issuedTo?: string; operatorId?: string | null; departmentId?: string | null; remarks?: string | null; lines?: IssueLineInput[] }
 export interface IssueReturnInput { returnDate?: string | null; lines?: { lineId: string; quantity: number; uom?: string; returnTo?: 'stock' | 'quarantine'; reason?: string }[] }
+export interface IssueReceiveInput { note?: string | null; lines?: { lineId: string; quantity: number }[] }
 export interface IssueListQuery { q?: string; status?: string; mrId?: string; jobsOnly?: boolean }
 
 /**
@@ -62,7 +70,16 @@ export class MaterialIssueService {
     private readonly storage: StoragePolicyService,
     private readonly policies: PlanningPolicyService,
     private readonly reservations: ReservationService,
+    private readonly jobHooks: MrJobHooks,
+    private readonly settings: SettingsService,
   ) {}
+
+  /** What of the job's work in process may go back, by pool (the job's module says: only paper still blank) */
+  private async returnableOf(ctx: Ctx, jobDocId: string | null): Promise<(MrJobReturnable & { left: number })[]> {
+    if (!jobDocId) return [];
+    const doc = await this.docs.get(ctx, jobDocId);
+    return (await this.jobHooks.returnable(ctx, doc.docType, jobDocId)).map((p) => ({ ...p, left: q3(Math.max(0, p.most)) }));
+  }
 
   /**
    * The lines of a job's MR not sent to its work in process but used at its Operation Card (manufacturing F3/F4, D4):
@@ -275,6 +292,11 @@ export class MaterialIssueService {
     if (actor) assertCan(actor, POST, { companyId: mi.companyId, plantId: mi.plantId }, `issue ${mi.number}`);
     if (mi.status !== 'draft') throw new DomainError(`${mi.number} is already ${mi.status.replace(/_/g, ' ')}.`, 409);
     await this.check(ctx, { mrId: mi.mrId, issuedTo: mi.issuedTo, lines: mi.lines.map((l) => ({ mrLineId: l.mrLineId, quantity: l.quantity, uom: l.stockUom, storageLocationId: l.storageLocationId, batch: l.batch })) });
+    // A short handover (audit 2026-12-13, the PDF: "post only what arrived and leave the remaining request open"): each
+    // line issues what is there and says what it lacks; the MR line keeps the rest to issue. Refused only when nothing is
+    // there at all (or the setting says refuse, as before)
+    const postShort = (await this.settings.get<string>(ctx, SHORT_ISSUE, { companyId: mi.companyId, plantId: mi.plantId })).value !== 'refuse';
+    const shorts: { line: (typeof mi.lines)[number]; got: number; message: string }[] = [];
     for (const line of mi.lines) {
       let left = line.quantity;
       const lots = await this.lotsFor(ctx, mi.companyId, mi.plantId, line, mi.issueDate);
@@ -293,11 +315,62 @@ export class MaterialIssueService {
       if (left > 0) {
         const got = q3(line.quantity - left);
         const at = line.storageLocationId ? ` at ${lots[0]?.locationName || (await ctx.tx.select({ name: storageLocations.name }).from(storageLocations).where(eq(storageLocations.id, line.storageLocationId)).limit(1))[0]?.name || 'the place asked'}` : '';
-        throw new DomainError(`Not enough stock of ${line.itemName}${at}: ${got} ${line.stockUom} available to issue (${line.quantity} asked)`, 409);
+        const message = `Not enough stock of ${line.itemName}${at}: ${got} ${line.stockUom} available to issue (${line.quantity} asked)`;
+        if (!postShort) throw new DomainError(message, 409);
+        shorts.push({ line, got, message });
       }
     }
+    if (shorts.length) {
+      if (shorts.length === mi.lines.length && shorts.every((x) => x.got <= 0)) throw new DomainError(shorts.length === 1 ? shorts[0].message : `Nothing to issue: ${shorts.map((x) => x.message).join('; ')}`, 409);
+      // The slip says what was handed over: a short line its quantity, a line with none taken off; the MR keeps the rest open
+      for (const x of shorts) {
+        if (x.got > 0) await ctx.tx.update(materialIssueLines).set({ quantity: String(x.got) }).where(eq(materialIssueLines.id, x.line.id));
+        else await ctx.tx.delete(materialIssueLines).where(eq(materialIssueLines.id, x.line.id));
+      }
+      await this.audit.event(ctx, { docType: MI, docId: id, kind: 'short', text: `issued short: ${shorts.map((x) => `${x.line.itemName} ${x.got} of ${x.line.quantity} ${x.line.stockUom}`).join('; ')} (the rest stays open on the MR)` });
+    }
     await this.docs.transition(ctx, { id, action: 'issue' });
-    await ctx.tx.update(materialIssues).set({ issuedAt: new Date(), issuedBy: ctx.userId, updatedAt: new Date() }).where(eq(materialIssues.id, id));
+    // The floor confirms what arrived (decided now: turning the setting off later leaves this slip waiting as it was)
+    const needsReceipt = (await this.settings.get<boolean>(ctx, ISSUE_RECEIVER_CONFIRMS, { companyId: mi.companyId, plantId: mi.plantId })).value === true;
+    await ctx.tx.update(materialIssues).set({ issuedAt: new Date(), issuedBy: ctx.userId, needsReceipt, updatedAt: new Date() }).where(eq(materialIssues.id, id));
+    return this.get(ctx, id);
+  }
+
+  /**
+   * Confirm receipt (owner 2026-12-13, the workflow PDF: "receiver confirms actual qty; short handover posts only what
+   * arrived and leaves the rest open"): the floor says, line by line, what arrived (all of it when a line is not given).
+   * What did not arrive goes back into the lot it left, as the slip's return with the floor's note, and its MR line needs
+   * it again; what arrived counts for the job. Production's right (jobcardgenerate_update) or the store's (stock_post)
+   */
+  async receive(ctx: Ctx, id: string, input: IssueReceiveInput, actor?: Principal) {
+    const mi = await this.locked(ctx, id);
+    if (actor && !can(actor, 'jobcardgenerate_update', { companyId: mi.companyId, plantId: mi.plantId })) assertCan(actor, POST, { companyId: mi.companyId, plantId: mi.plantId }, `confirm receipt of ${mi.number}`);
+    if (mi.status !== 'issued') throw new DomainError(`${mi.number} is ${mi.status.replace(/_/g, ' ')}: only an issued slip is received`, 409);
+    if (!mi.needsReceipt) throw new DomainError(`${mi.number} was posted to the floor at once: nothing to confirm`, 409);
+    if (mi.receivedAt) throw new DomainError(`${mi.number}: its receipt is already confirmed`, 409);
+    const given = new Map((Array.isArray(input.lines) ? input.lines : []).map((l) => [String(l?.lineId), Number(l?.quantity)]));
+    for (const lineId of given.keys()) if (!mi.lines.some((l) => l.id === lineId)) throw new DomainError('That line is not on this issue', 422);
+    const got = mi.lines.map((l) => {
+      const q = given.has(l.id) ? given.get(l.id) as number : l.issuedQty;
+      if (!Number.isFinite(q) || q < 0) throw new DomainError(`"${l.itemName}": enter what arrived (0 or more)`, 422);
+      if (q3(q - l.issuedQty) > 0) throw new DomainError(`"${l.itemName}": ${q} ${l.stockUom} arrived is more than the ${l.issuedQty} issued`, 422);
+      return { line: l, received: q3(q), missing: q3(l.issuedQty - q) };
+    });
+    const note = String(input.note ?? '').trim();
+    const short = got.filter((x) => x.missing > 0);
+    if (short.length && note.length < MIN_REASON) throw new DomainError(`Say what happened to what did not arrive (at least ${MIN_REASON} characters)`, 422);
+    for (const x of got) await ctx.tx.update(materialIssueLines).set({ receivedQty: String(x.received) }).where(eq(materialIssueLines.id, x.line.id));
+    await ctx.tx.update(materialIssues).set({ receivedAt: new Date(), receivedBy: ctx.userId, receiveNote: note || null, updatedAt: new Date() }).where(eq(materialIssues.id, id));
+    // What did not arrive: back to the store, the MR line open for it again
+    if (short.length) {
+      await this.recordReturn(ctx, id, {
+        returnDate: await this.today(ctx, mi.companyId),
+        lines: short.map((x) => ({ lineId: x.line.id, quantity: x.missing, uom: x.line.stockUom, returnTo: 'stock' as const, reason: `did not arrive on the floor: ${note}` })),
+      }, actor && can(actor, POST, { companyId: mi.companyId, plantId: mi.plantId }) ? actor : undefined);
+    }
+    await this.audit.event(ctx, { docType: MI, docId: id, kind: 'receive', text: short.length
+      ? `received on the floor: ${got.map((x) => `${x.line.itemName} ${x.received} of ${x.line.issuedQty} ${x.line.stockUom}`).join('; ')}; the rest went back to the store and stays open on the MR (${note})`
+      : `received on the floor in full${note ? ` (${note})` : ''}` });
     return this.get(ctx, id);
   }
 
@@ -322,8 +395,9 @@ export class MaterialIssueService {
     const returnDate = await this.day(ctx, mi.companyId, input.returnDate, 'The return date');
     if (returnDate < mi.issueDate) throw new DomainError(`The return date ${returnDate} is before the issue (${mi.issueDate})`, 422);
     let no = mi.returns.length;
-    // The job whose work in process an issue into it went to
+    // The job whose work in process an issue into it went to; what of it may still go back (paper its steps did not use)
     const { jobDocId } = await this.mrs.get(ctx, mi.mrId);
+    const pools = await this.returnableOf(ctx, jobDocId);
     for (const r of input.lines.filter((x) => Number(x?.quantity) > 0)) {
       const line = mi.lines.find((l) => l.id === r.lineId);
       if (!line) throw new DomainError('That line is not on this issue', 422);
@@ -356,6 +430,13 @@ export class MaterialIssueService {
         });
         left = q3(left - take);
       }
+      // Out of the job's work in process: never sheets its steps already took (printed or wasted there)
+      const fromWip = q3(legs.filter((l) => l.movementType === 'return_from_job').reduce((t, l) => t + l.quantity, 0));
+      const pool = fromWip > 0 ? pools.find((p) => p.itemIds.includes(line.itemId)) : undefined;
+      if (pool) {
+        if (q3(fromWip - pool.left) > 0) throw new DomainError(`"${line.itemName}": only ${pool.left} ${line.stockUom} ${pool.left === 1 ? 'is' : 'are'} still unused in the job's work in process (${quantity} back): ${pool.why}`, 422);
+        pool.left = q3(pool.left - fromWip);
+      }
       no += 1;
       await this.postReturn(ctx, mi, { line, legs, quantity, to, reason, returnDate, no }, actor);
     }
@@ -364,7 +445,14 @@ export class MaterialIssueService {
   }
 
   /** One line's return posted (its legs, one material document) and recorded on the slip; the MR line needs it again */
-  private async postReturn(ctx: Ctx, mi: { id: string; number: string | null; mrId: string }, r: { line: { id: string; mrLineId: string }; legs: Record<string, unknown>[]; quantity: number; to: 'stock' | 'quarantine'; reason: string; returnDate: string; no: number }, actor?: Principal) {
+  private async postReturn(ctx: Ctx, mi: { id: string; number: string | null; mrId: string; companyId: string }, r: { line: { id: string; mrLineId: string }; legs: Record<string, unknown>[]; quantity: number; to: 'stock' | 'quarantine'; reason: string; returnDate: string; no: number }, actor?: Principal) {
+    // A lot on a Quality Hold (or rejected on one) comes back into blocked stock, wherever it goes (owner 2026-12-21)
+    const records = await this.batches.records(ctx, mi.companyId, r.legs.map((l) => ({ itemId: l.itemId as string, batch: String(l.batch ?? '') })));
+    for (const l of r.legs) {
+      if (!isHeld(records.get(`${l.itemId as string}|${String(l.batch ?? '')}`)?.state ?? null)) continue;
+      if (l.movementType === 'return_from_job') l.toStockType = 'blocked';
+      else l.stockType = 'blocked';
+    }
     const posted = await this.ledger.post(ctx, {
       postingDate: r.returnDate, reference: { docId: mi.id }, idempotencyKey: `MI:${mi.id}:return-${r.no}`, reason: `${mi.number}: back from the floor (${r.to === 'quarantine' ? 'to quarantine' : 'to stock'}): ${r.reason}`,
       // Taken back on its MR line (the ledger's source line: the line's issued figure is checked against it)
@@ -390,6 +478,22 @@ export class MaterialIssueService {
       .where(and(eq(storageLocations.kind, 'wip'), eq(stockBalances.specialStock, 'job'), eq(stockBalances.specialRef, jobDocId), sql`${stockBalances.quantity} > 0`));
     if (!wip.length) throw new DomainError('Nothing is left in its work in process', 409);
     const left = new Map(wip.map((w) => [`${w.itemId}|${w.locationId}|${w.batch}`, q3(Number(w.quantity))]));
+    // Only what its steps did not use goes back (owner 2026-12-12): of its paper, the sheets still blank; the rest was
+    // printed or wasted at its steps and stays to be used by its receipt
+    let used = 0;
+    for (const pool of await this.returnableOf(ctx, jobDocId)) {
+      const lots = wip.filter((w) => pool.itemIds.includes(w.itemId));
+      let over = q3(lots.reduce((t, w) => t + Number(w.quantity), 0) - pool.most);
+      for (const w of lots) {
+        if (over <= 0) break;
+        const k = `${w.itemId}|${w.locationId}|${w.batch}`;
+        const keep = q3(Math.min(over, left.get(k) ?? 0));
+        left.set(k, q3((left.get(k) ?? 0) - keep));
+        over = q3(over - keep);
+        used = q3(used + keep);
+      }
+    }
+    if (![...left.values()].some((q) => q > 0)) throw new DomainError(`Nothing unused is left in its work in process: the ${used} in it ${used === 1 ? 'was' : 'were'} used at its steps`, 409);
     const slips = mrIds.length ? await ctx.tx.select({ id: materialIssues.id }).from(materialIssues).innerJoin(documents, eq(documents.id, materialIssues.id))
       .where(and(inArray(materialIssues.mrId, mrIds), inArray(documents.status, ['issued', 'partially_returned']))).orderBy(desc(documents.createdAt)) : [];
     const done: { number: string | null; lines: { itemName: string; quantity: number; uom: string }[] }[] = [];
@@ -530,7 +634,7 @@ export class MaterialIssueService {
       .where(inArray(documents.id, [...wanted, ...heads.map((h) => h.mrId)]));
     const docOf = new Map(docRows.map((d) => [d.id, { label: this.docs.labelOf(d.docType, d.number), status: d.status }]));
     const people = await ctx.tx.select({ id: users.id, name: users.name }).from(users)
-      .where(inArray(users.id, [...new Set(heads.flatMap((h) => [h.issuedTo, h.operatorId, h.issuedBy, h.createdBy]).filter((v): v is string => !!v))]));
+      .where(inArray(users.id, [...new Set(heads.flatMap((h) => [h.issuedTo, h.operatorId, h.issuedBy, h.receivedBy, h.createdBy]).filter((v): v is string => !!v))]));
     const nameOf = (uid: string | null) => people.find((p) => p.id === uid)?.name ?? null;
     const allLines = await ctx.tx.select({ l: materialIssueLines, itemName: items.name, itemCode: items.code, itemType: items.itemType, stockUom: items.stockUom })
       .from(materialIssueLines).innerJoin(items, eq(items.id, materialIssueLines.itemId)).where(inArray(materialIssueLines.issueId, wanted)).orderBy(asc(materialIssueLines.lineNo));
@@ -567,7 +671,10 @@ export class MaterialIssueService {
     return {
       id, number: doc.label, status: doc.status, companyId: h.companyId, plantId: h.plantId, mrId: h.mrId, mrNumber: mrDoc.label, issueDate: h.issueDate,
       issuedTo: h.issuedTo, issuedToName: nameOf(h.issuedTo), operatorId: h.operatorId, departmentId: h.departmentId, remarks: h.remarks,
-      issuedAt: h.issuedAt, issuedBy: h.issuedBy, deletedAt: h.deletedAt, createdBy: h.createdBy, createdAt: h.createdAt, updatedAt: h.updatedAt,
+      issuedAt: h.issuedAt, issuedBy: h.issuedBy, deletedAt: h.deletedAt,
+      // The floor's confirmation (0293): waiting while issued and not confirmed
+      needsReceipt: h.needsReceipt, receivedAt: h.receivedAt, receivedBy: h.receivedBy, receivedByName: nameOf(h.receivedBy), receiveNote: h.receiveNote,
+      waitingReceipt: h.needsReceipt && !h.receivedAt && doc.status === 'issued', createdBy: h.createdBy, createdAt: h.createdAt, updatedAt: h.updatedAt,
       lines: lines.map(({ l, itemName, itemCode, itemType, stockUom }) => {
         const mine = lots.filter((x) => x.lot.lineId === l.id);
         const issuedQty = q3(mine.reduce((t, x) => t + Number(x.lot.quantity), 0));
@@ -579,7 +686,7 @@ export class MaterialIssueService {
         const value = mine.reduce((t, x) => t + Number(x.lot.value), 0);
         return {
           id: l.id, lineNo: l.lineNo, mrLineId: l.mrLineId, itemId: l.itemId, itemName, itemCode, itemType, stockUom, quantity: Number(l.quantity), storageLocationId: l.storageLocationId,
-          batch: l.batch, remarks: l.remarks, issuedQty, returnedQty, outQty: q3(issuedQty - returnedQty), rate: issuedQty > 0 ? roundTo(value / issuedQty, 4) : 0, value: roundTo(value, 2), lots: lotRows,
+          batch: l.batch, remarks: l.remarks, issuedQty, receivedQty: l.receivedQty === null ? null : Number(l.receivedQty), returnedQty, outQty: q3(issuedQty - returnedQty), rate: issuedQty > 0 ? roundTo(value / issuedQty, 4) : 0, value: roundTo(value, 2), lots: lotRows,
           plannedFrom: planned.get(l.id)?.from ?? null, plannedShort: planned.get(l.id)?.short ?? null,
         };
       }),

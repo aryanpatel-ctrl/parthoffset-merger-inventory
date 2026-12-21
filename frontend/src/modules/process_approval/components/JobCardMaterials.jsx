@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { Alert, AlertIcon, Badge, Box, Flex, IconButton, Input, Table, Tbody, Td, Text, Th, Thead, Tr } from "@chakra-ui/react";
+import { Badge, Box, Flex, IconButton, Input, Table, Tbody, Td, Text, Th, Thead, Tr } from "@chakra-ui/react";
 import { FiCheck, FiEdit2, FiPlus, FiTrash2, FiX } from "react-icons/fi";
 import apiClient from "../../../api/client";
 import { CustomButton, CustomSelect } from "../../../shared/components/forms";
@@ -140,11 +140,6 @@ export default function JobCardMaterials({ jobCardId, onChanged, titled = true, 
       {titled && <Text fontSize="sm" fontWeight="600" mb={2}>Material for this job</Text>}
       {failed && <LoadProblem what="the material again" error={failed} onRetry={load} mb={2} />}
       {!allowed && lockedWords && list.editable && mayChange && <Text fontSize="sm" color="orange.600" mb={2} data-testid="job-material-locked">{lockedWords}</Text>}
-      {list.warnings?.map((w) => (
-        <Alert key={w} status="warning" variant="subtle" borderRadius="md" py={2} mb={2} fontSize="sm" data-testid="job-material-warning">
-          <AlertIcon boxSize="14px" />{w}
-        </Alert>
-      ))}
       <Table size="sm">
         <Thead>
           <Tr><Th>Item</Th><Th>From</Th><Th isNumeric>Quantity</Th><Th>Remark</Th>{editable && <Th w="90px" />}</Tr>

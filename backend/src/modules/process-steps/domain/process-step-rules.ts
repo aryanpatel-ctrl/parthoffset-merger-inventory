@@ -1,7 +1,7 @@
 import { displayWord } from '../../../common/display-words';
 import { DomainError } from '../../../core/domain-error';
 import type { PrintSide } from '../../../db/schema/sales';
-import type { DrawingType, ExtraCoatingPlates, ExtraPlate, FoilSide, PlateColour, StepDetails, StepMode } from '../../../db/schema/process-steps';
+import type { CoatingPlateLine, DrawingType, ExtraCoatingPlates, ExtraPlate, FoilSide, PlateColour, StepDetails, StepMode } from '../../../db/schema/process-steps';
 import { checkRevisions } from '../../artwork/domain/artwork-rules';
 import { emailOf, urlOf } from '../../../common/fields';
 import { TOOL_KINDS, ToolKind } from '../../masters/domain/production-masters';
@@ -59,6 +59,8 @@ export interface RowProcess {
   dieCutEmboss: boolean;
   /** A coating on the side needs its own plate (process_options.needs_plate; the current app: "Drip Off") */
   plateCoating: { front: boolean; back: boolean };
+  /** The coatings (either side) that need their own plate, by name */
+  plateCoatings?: { id: string; name: string }[];
 }
 
 const printsAny = (s: PrintSide) => Object.values(s.colors).some(Boolean);
@@ -132,14 +134,20 @@ export const drawingTypeOf = (value: unknown): DrawingType => {
  * A new step's own details: the plate counts from the sheet's colours, a coating plate per side that needs one, the foils
  * of the SOB; a die drawing auto unless said; foils sides and emboss new (a reused tool makes them repeat)
  */
-export const defaultDetails = (kind: StepKind, rows: RowProcess[], options: { drawingType?: DrawingType } = {}): StepDetails => {
+export const defaultDetails = (kind: StepKind, rows: RowProcess[], options: { drawingType?: DrawingType; coatingPlates?: Record<string, number> } = {}): StepDetails => {
   switch (kind) {
     case 'printing_plate': {
       const s = sidesOf(rows);
       return { kind, frontPlates: platesOf(s.front), backPlates: platesOf(s.back), extras: [] };
     }
-    case 'coating_plate':
-      return { kind, plates: (rows.some((r) => r.plateCoating.front) ? 1 : 0) + (rows.some((r) => r.plateCoating.back) ? 1 : 0), colourCode: null, extras: [] };
+    case 'coating_plate': {
+      // One line per coating that needs a plate (the old team's Drip Off / UV Matte plates): the plates asked (1-9), else 1
+      const seen = new Map<string, string>();
+      for (const r of rows) for (const c of r.plateCoatings ?? []) seen.set(c.id, c.name);
+      const coatings = [...seen].map(([id, name]) => ({ id, name, plates: options.coatingPlates?.[id] ?? 1 }));
+      const bySide = (rows.some((r) => r.plateCoating.front) ? 1 : 0) + (rows.some((r) => r.plateCoating.back) ? 1 : 0);
+      return { kind, plates: coatings.length ? coatings.reduce((t, c) => t + c.plates, 0) : bySide, colourCode: null, extras: [], coatings };
+    }
     case 'die_drawing':
       return { kind, reference: null, revisions: [], drawingType: options.drawingType ?? 'auto' };
     case 'foils': {
@@ -226,6 +234,25 @@ const extraPlatesOf = (value: unknown): ExtraPlate[] => list(value, 'Extra plate
   return { date: dateOf(e.date, at), designerId: designerOf(e.designerId, at), side: e.side, colour: e.colour as PlateColour, detail: text(e.detail, `${at}: the detail`, 200), reason };
 });
 
+/** Plates per coating of a Coating Plate step, 1-9 each (the old team's popup): each one of the step's own coatings */
+export const PLATES_PER_COATING_MAX = 9;
+export const platesForCoating = (value: unknown, name: string): number => {
+  const n = typeof value === 'string' && value.trim() ? Number(value) : value;
+  if (!(typeof n === 'number' && Number.isInteger(n) && n >= 1 && n <= PLATES_PER_COATING_MAX)) throw new DomainError(`${name}: the plates are a whole number from 1 to ${PLATES_PER_COATING_MAX}`, 422);
+  return n;
+};
+const coatingLinesOf = (value: unknown, before: CoatingPlateLine[]): CoatingPlateLine[] => {
+  const asked = list(value, 'Coatings', 50) as Record<string, unknown>[];
+  return before.map((c) => {
+    // By its id (or the screens' 24-hex id of it)
+    const mine = asked.find((a) => {
+      const key = String(a?.id ?? a?._id ?? '').toLowerCase().replace(/-/g, '');
+      return key.length >= 24 && c.id.replace(/-/g, '').startsWith(key);
+    });
+    return mine ? { ...c, plates: platesForCoating(mine.plates, c.name) } : c;
+  });
+};
+
 const extraCoatingOf = (value: unknown): ExtraCoatingPlates[] => list(value, 'Extra plates', 100).map((raw, i) => {
   const e = (raw ?? {}) as Record<string, unknown>;
   const at = `Extra coating plates ${i + 1}`;
@@ -265,13 +292,18 @@ export const checkDetails = (before: StepDetails, input: Record<string, unknown>
         backPlates: has('backPlates') ? count(input.backPlates, 'The back plates') : before.backPlates,
         extras: has('extras') ? extraPlatesOf(input.extras) : before.extras,
       };
-    case 'coating_plate':
+    case 'coating_plate': {
+      // A coating's plates edited (1-9 each): the step's plates are their sum
+      const coatings = has('coatings') ? coatingLinesOf(input.coatings, before.coatings ?? []) : before.coatings;
+      const plates = has('coatings') && coatings?.length ? coatings.reduce((t, c) => t + c.plates, 0) : has('plates') ? count(input.plates, 'The coating plates') : before.plates;
       return {
         kind: before.kind,
-        plates: has('plates') ? count(input.plates, 'The coating plates') : before.plates,
+        plates,
+        ...(coatings ? { coatings } : {}),
         colourCode: has('colourCode') ? text(input.colourCode, 'The colour code', 50) : before.colourCode,
         extras: has('extras') ? extraCoatingOf(input.extras) : before.extras,
       };
+    }
     case 'die_drawing':
       return {
         kind: before.kind,

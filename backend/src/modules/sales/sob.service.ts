@@ -1,8 +1,10 @@
 import { randomUUID } from 'node:crypto';
 import { MIN_REASON } from '../../core/documents/lifecycle';
 import { likeText } from '../../common/like';
+import { searchTokensOf } from './domain/list-search';
+import { contains, dateMatches, numberMatches } from './list-search.sql';
 import { Injectable } from '@nestjs/common';
-import { and, desc, eq, ilike, inArray, isNotNull, ne, or, sql } from 'drizzle-orm';
+import { and, desc, eq, ilike, inArray, isNotNull, ne, or, sql, type SQL } from 'drizzle-orm';
 import { qualified } from '../../db/sql-helpers';
 import { dateRangeOf, documentNumbersOf, idsOf, ListFilterQuery, localDayOf, oneOf, onLocalDays, statusesOf } from '../../common/list-filters';
 import { statusCountsOf, TabCounts } from '../../common/list-counts';
@@ -45,6 +47,8 @@ export interface SobInput {
   cutting?: boolean;
   folding?: boolean;
   bindingId?: string | null;
+  /** Every binding asked (a calendar's may be several); the first is its bindingId */
+  bindingIds?: string[];
   pestingId?: string | null;
   backToBackPesting?: boolean;
   windowPesting?: boolean;
@@ -54,7 +58,9 @@ export interface SobInput {
   reason?: string;
 }
 
-const FIELDS = ['sizeInMm', 'boxStyleId', 'labelTypeId', 'boardDirection', 'processSide', 'referenceId', 'front', 'back', 'dieCut', 'emboss', 'embossTypeIds', 'dieCutEmboss', 'cutting', 'folding', 'bindingId', 'pestingId',
+/** An SOB's size in mm: numbers (decimals allowed) joined by x, spaces around the x allowed */
+const SIZE_FORMAT = /^[0-9]+(\.[0-9]+)?(\s*[xX]\s*[0-9]+(\.[0-9]+)?)*$/;
+const FIELDS = ['sizeInMm', 'boxStyleId', 'labelTypeId', 'boardDirection', 'processSide', 'referenceId', 'front', 'back', 'dieCut', 'emboss', 'embossTypeIds', 'dieCutEmboss', 'cutting', 'folding', 'bindingId', 'bindingIds', 'pestingId',
   'backToBackPesting', 'windowPesting', 'otherOperations', 'comment'] as const;
 const FLAGS = ['dieCut', 'emboss', 'dieCutEmboss', 'cutting', 'folding', 'backToBackPesting', 'windowPesting'] as const;
 
@@ -106,7 +112,7 @@ export class SobService {
     const process = last
       ? {
         sizeInMm: last.sizeInMm, boxStyleId: last.boxStyleId, boardDirection: last.boardDirection, processSide: last.processSide, front: last.front, back: last.back,
-        dieCut: last.dieCut, emboss: last.emboss, embossTypeIds: last.embossTypeIds, dieCutEmboss: last.dieCutEmboss, cutting: last.cutting, folding: last.folding, bindingId: last.bindingId, pestingId: last.pestingId,
+        dieCut: last.dieCut, emboss: last.emboss, embossTypeIds: last.embossTypeIds, dieCutEmboss: last.dieCutEmboss, cutting: last.cutting, folding: last.folding, bindingId: last.bindingId, bindingIds: last.bindingIds, pestingId: last.pestingId,
         backToBackPesting: last.backToBackPesting, windowPesting: last.windowPesting, otherOperations: last.otherOperations,
       }
       : { sizeInMm: product?.size?.trim().slice(0, 50) || null, boxStyleId: product?.boxStyleId ?? null, boardDirection: product?.boardDirection ?? null, front: emptySide(), back: emptySide() };
@@ -138,8 +144,8 @@ export class SobService {
    * combined only as one base with finishes over it (else one alone); a binding only where the category's Process form
    * asks one (a brochure's; a calendar's on a paper type that allows binding). What it already had stays
    */
-  private async checkAgainstMasters(ctx: Ctx, order: { categoryId: string | null; paperTypeId: string | null }, sob: { front: PrintSide; back: PrintSide; bindingId: string | null; pestingId: string | null; embossTypeIds: string[] },
-    after: { front: PrintSide; back: PrintSide; bindingId: string | null; pestingId: string | null; embossTypeIds: string[] }) {
+  private async checkAgainstMasters(ctx: Ctx, order: { categoryId: string | null; paperTypeId: string | null }, sob: { front: PrintSide; back: PrintSide; bindingIds: string[]; pestingId: string | null; embossTypeIds: string[] },
+    after: { front: PrintSide; back: PrintSide; bindingIds: string[]; pestingId: string | null; embossTypeIds: string[] }) {
     const cat = order.categoryId;
     const added = (now: string[], had: string[]) => now.filter((x) => !had.includes(x));
     for (const [key, label] of [['front', 'front'], ['back', 'back']] as const) {
@@ -166,8 +172,9 @@ export class SobService {
     }
     if (after.pestingId && after.pestingId !== sob.pestingId) await this.options.assertOffered(ctx, 'pesting', [after.pestingId], cat, 'The pesting');
     await this.options.assertOffered(ctx, 'emboss_type', added(after.embossTypeIds, sob.embossTypeIds), cat, 'The emboss');
-    if (after.bindingId && after.bindingId !== sob.bindingId) {
-      await this.options.assertOffered(ctx, 'binding', [after.bindingId], cat, 'The binding');
+    const newBindings = added(after.bindingIds, sob.bindingIds);
+    if (newBindings.length) {
+      await this.options.assertOffered(ctx, 'binding', newBindings, cat, 'The binding');
       const [c] = cat ? await ctx.tx.select({ form: categories.processForm, name: categories.name }).from(categories).where(eq(categories.id, cat)).limit(1) : [];
       const [p] = order.paperTypeId ? await ctx.tx.select({ allows: paperTypes.allowsBinding, name: paperTypes.name }).from(paperTypes).where(eq(paperTypes.id, order.paperTypeId)).limit(1) : [];
       const ok = c?.form === 'brochure' || (c?.form === 'calendar' && !!p?.allows);
@@ -215,9 +222,14 @@ export class SobService {
     const back = input.back === undefined ? sob.back : printSideOf(input.back, 'back');
     if (input.front !== undefined) await this.checkSide(ctx, front, 'front');
     if (input.back !== undefined) await this.checkSide(ctx, back, 'back');
-    const bindingId = pick('bindingId', sob.bindingId) as string | null;
+    // Its bindings (several where a calendar asks them): bindingIds given wins, else a bindingId given is the one; the first is bindingId
+    const had = sob.bindingIds?.length ? sob.bindingIds : (sob.bindingId ? [sob.bindingId] : []);
+    const bindingIds = input.bindingIds !== undefined ? [...new Set(input.bindingIds.filter(Boolean))]
+      : input.bindingId !== undefined ? (input.bindingId ? [input.bindingId] : []) : had;
+    const bindingId = bindingIds[0] ?? null;
     const pestingId = pick('pestingId', sob.pestingId) as string | null;
-    if (bindingId && bindingId !== sob.bindingId) await this.options.activeOfKind(ctx, 'binding', [bindingId], 'The binding');
+    const newBindingIds = bindingIds.filter((b) => !had.includes(b));
+    if (newBindingIds.length) await this.options.activeOfKind(ctx, 'binding', newBindingIds, 'The binding');
     if (pestingId && pestingId !== sob.pestingId) await this.options.activeOfKind(ctx, 'pesting', [pestingId], 'The pesting');
     const otherOperations = input.otherOperations === undefined ? sob.otherOperations : await this.otherOperationsOf(ctx, input.otherOperations, sob.otherOperations);
     // Its emboss types: each an active one (one it had stays when made inactive since); chosen, it has an emboss
@@ -232,8 +244,10 @@ export class SobService {
     })) as Record<(typeof FLAGS)[number], boolean>;
     const after = {
       sizeInMm: optionalText(pick('sizeInMm', sob.sizeInMm), 'Size in mm', 50), boxStyleId, labelTypeId, processSide, boardDirection, referenceId: optionalText(pick('referenceId', sob.referenceId), 'Reference', 50),
-      front, back, ...flags, embossTypeIds: flags.emboss ? embossTypeIds : [], bindingId, pestingId, otherOperations, comment: optionalText(pick('comment', sob.comment), 'Comment', 2000),
+      front, back, ...flags, embossTypeIds: flags.emboss ? embossTypeIds : [], bindingId, bindingIds, pestingId, otherOperations, comment: optionalText(pick('comment', sob.comment), 'Comment', 2000),
     };
+    // A size typed is numbers joined by x (the current app's rule: 10x20 or 10x20x30); a size kept as it was is not asked again
+    if (after.sizeInMm && after.sizeInMm !== sob.sizeInMm && !SIZE_FORMAT.test(after.sizeInMm)) throw new DomainError('Size must be in a valid format (e.g., 10x20 or 10x20x30)', 422);
     const changes = diff(sob, { ...sob, ...after }, [...FIELDS]);
     if (!changes.length) return sob;
     await this.checkAgainstMasters(ctx, order, sob, after);
@@ -362,6 +376,12 @@ export class SobService {
     await this.workflow.withdraw(ctx, id);
     await this.docs.transition(ctx, { id, action: 'cancel', reason });
     await ctx.tx.update(salesOrderBookings).set({ cancelReason: reason.trim(), updatedAt: new Date() }).where(eq(salesOrderBookings.id, id));
+    // Its order goes back to Pending (the current app's): completed again, it makes a new SOB. Not while anything else
+    // made from the order is still open
+    const [orderDoc] = await ctx.tx.select({ status: documents.status }).from(documents).where(eq(documents.id, sob.orderId)).limit(1);
+    if (sob.status !== 'cancelled' && orderDoc?.status === 'complete' && !(await this.docs.openSuccessors(ctx, sob.orderId)).length) {
+      await this.docs.transition(ctx, { id: sob.orderId, action: 'reopen', reason: `${sob.number} cancelled: ${reason.trim()}` });
+    }
     return this.get(ctx, id);
   }
 
@@ -375,6 +395,8 @@ export class SobService {
     const open = await this.openOfOrder(ctx, sob.orderId);
     if (open && open.id !== id) throw new DomainError(`${order.number} already has ${open.number} open: an order has one open SOB`, 409);
     await this.docs.restore(ctx, { id, reason: optionalText(reason, 'Reason') ?? 'Restored from Cancelled Records' });
+    // Its order, put back to Pending when the SOB was cancelled, is complete again with it
+    if (order.status === 'pending') await this.docs.transition(ctx, { id: sob.orderId, action: 'complete', reason: `${sob.number} restored` });
     await ctx.tx.update(salesOrderBookings).set({ cancelReason: null, updatedAt: new Date() }).where(eq(salesOrderBookings.id, id));
     return this.get(ctx, id);
   }
@@ -434,7 +456,8 @@ export class SobService {
       createdAt: salesOrderBookings.createdAt, createdOn: localDayOf(salesOrderBookings.createdAt, salesOrderBookings.companyId),
     }).from(salesOrderBookings).innerJoin(documents, eq(documents.id, salesOrderBookings.id)).innerJoin(ordersReceived, eq(ordersReceived.id, salesOrderBookings.orderId))
       .innerJoin(clients, eq(clients.id, ordersReceived.clientId)).innerJoin(products, eq(products.id, ordersReceived.productId)).where(where);
-    const order = sortOf(query.sort, { number: documents.number, client: clients.name, product: products.name, quantity: ordersReceived.quantity, order: orderDocs, status: documents.status, createdAt: salesOrderBookings.createdAt },
+    const order = sortOf(query.sort, { number: documents.number, client: clients.name, product: products.name, quantity: ordersReceived.quantity, order: orderDocs, status: documents.status, createdAt: salesOrderBookings.createdAt,
+      orderDate: ordersReceived.orderDate, category: sql`(select c.name from categories c where c.id = ${qualified(ordersReceived.categoryId)})` },
       [desc(documents.createdAt)]);
     const rows = await from().orderBy(...order).limit(paging.limit).offset(paging.offset);
     const [{ total }] = await ctx.tx.select({ total: sql<number>`count(*)::int` }).from(salesOrderBookings).innerJoin(documents, eq(documents.id, salesOrderBookings.id))
@@ -465,8 +488,26 @@ export class SobService {
       oneOf(salesOrderBookings.plantId, idsOf(query.plantId, 'plant')),
       oneOf(documents.number, documentNumbersOf(query.number)),
       onLocalDays(salesOrderBookings.createdAt, salesOrderBookings.companyId, dateRangeOf(query)),
-      q ? or(ilike(documents.number, likeText(q)), sql`${orderDocs} ilike ${likeText(q)}`, ilike(ordersReceived.artworkNumber, likeText(q)), ilike(clients.name, likeText(q)), ilike(products.name, likeText(q))) : undefined,
+      q ? this.searched(q, orderDocs) : undefined,
     );
     return { common, orderDocs };
+  }
+
+  /**
+   * The search box, as TEAM's SOB list searched: several numbers at once ("1921, 1922"), "sob 1921" its SOB number
+   * only, a bare number its SOB, order or PO number; else the SOB / order / PO number, artwork number, client, product,
+   * category, consignee and the order's date (DD/MM/YYYY …)
+   */
+  private searched(q: string, orderDocs: SQL) {
+    const tokens = searchTokensOf(q);
+    if (tokens) {
+      if (!tokens.length) return undefined;
+      return or(...tokens.flatMap((t) => t.kind === 'sob' ? [numberMatches(documents.number, t)]
+        : t.kind === 'order' ? [numberMatches(orderDocs, t)]
+          : [numberMatches(documents.number, t), numberMatches(orderDocs, t), contains(ordersReceived.poNo, t.text)]));
+    }
+    const category = sql`(select c.name from categories c where c.id = ${qualified(ordersReceived.categoryId)})`;
+    return or(contains(documents.number, q), contains(orderDocs, q), contains(ordersReceived.poNo, q), ilike(ordersReceived.artworkNumber, likeText(q)), contains(clients.name, q),
+      contains(products.name, q), contains(category, q), contains(ordersReceived.consigneeName, q), contains(documents.status, q), dateMatches(ordersReceived.orderDate, q));
   }
 }

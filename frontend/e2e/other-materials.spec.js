@@ -18,8 +18,7 @@ test("a film and a blank plate are added, found, changed and deactivated on the 
   await dialog(page).getByLabel("Name", { exact: true }).fill("BOPP Film 18 Micron");
   await choose(page, "buy-unit", "Roll");
   await dialog(page).getByLabel("Stock in one purchase unit").fill("25");
-  await dialog(page).getByLabel("HSN code").fill("39206190");
-  await dialog(page).getByLabel("GST percent").fill("18");
+  // HSN and GST come from Master › GST HSN Code and the Taxes grid (report 2026-12-01): left empty here
   await dialog(page).getByRole("button", { name: "Save" }).click();
   const film = page.getByRole("row").filter({ hasText: "BOPP Film 18 Micron" });
   await expect(film).toContainText("1 Roll = 25 Kg");
@@ -53,6 +52,14 @@ test("a film and a blank plate are added, found, changed and deactivated on the 
   await expect(film).toContainText("Floor");
 
   await film.getByRole("button", { name: "Deactivate" }).click();
+  // Made inactive with a reason from Master › Reasons: Deactivate waits for it
+  const ask = page.getByRole("alertdialog").filter({ hasText: "Deactivate BOPP Film 18 Micron" });
+  await expect(ask.getByRole("button", { name: "Deactivate" })).toBeDisabled();
+  await ask.getByRole("button", { name: "Select Reason" }).click();
+  await page.getByRole("menuitem").first().click();
+  await page.keyboard.press("Escape");
+  await ask.getByRole("button", { name: "Deactivate" }).click();
+  await expect(ask).toHaveCount(0);
   await expect(film).toHaveCount(0);
   await page.getByText("Show inactive").click();
   await expect(film).toContainText("Inactive");

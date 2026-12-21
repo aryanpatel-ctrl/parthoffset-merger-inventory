@@ -2,7 +2,7 @@ import { sql } from 'drizzle-orm';
 import { bigint, boolean, check, date, foreignKey, index, integer, numeric, pgTable, text, timestamp, unique, uniqueIndex, uuid } from 'drizzle-orm/pg-core';
 import { tenants } from './core';
 import { documents } from './documents';
-import { items, units } from './masters';
+import { items, suppliers, units } from './masters';
 import { companies, plants, storageLocations } from './org';
 import { reasons } from './production-masters';
 
@@ -23,7 +23,7 @@ export const stockBatches = pgTable('stock_batches', {
   parentId: uuid('parent_id'),
   // The last day it may be used (null: it does not expire)
   expiryDate: date('expiry_date'),
-  // usable / blocked (a retest failed)
+  // usable / blocked (a retest failed) / held (on a Quality Hold) / rejected (its Quality Hold rejected it: returned or scrapped)
   status: text('status').notNull().default('usable'),
   // The expiry date the hold history has said was passed (owner 2026-11-17): what the batch's stock held for jobs, lost
   holdExpiryNoted: date('hold_expiry_noted'),
@@ -33,7 +33,7 @@ export const stockBatches = pgTable('stock_batches', {
   unique('stock_batches_tenant_id').on(t.tenantId, t.id),
   uniqueIndex('stock_batches_batch').on(t.tenantId, t.companyId, t.itemId, t.batch),
   index('stock_batches_parent').on(t.tenantId, t.parentId),
-  check('stock_batches_status', sql`${t.status} in ('usable', 'blocked')`),
+  check('stock_batches_status', sql`${t.status} in ('usable', 'blocked', 'held', 'rejected')`),
   check('stock_batches_named', sql`${t.batch} <> ''`),
   foreignKey({ name: 'stock_batches_company_fk', columns: [t.tenantId, t.companyId], foreignColumns: [companies.tenantId, companies.id] }),
   foreignKey({ name: 'stock_batches_item_fk', columns: [t.tenantId, t.itemId], foreignColumns: [items.tenantId, items.id] }),
@@ -73,6 +73,69 @@ export const batchInspections = pgTable('batch_inspections', {
   check('batch_inspections_result', sql`${t.result} in ('pass', 'fail')`),
   foreignKey({ name: 'batch_inspections_batch_fk', columns: [t.tenantId, t.batchId], foreignColumns: [stockBatches.tenantId, stockBatches.id] }),
   foreignKey({ name: 'batch_inspections_doc_fk', columns: [t.tenantId, t.materialDocId], foreignColumns: [documents.tenantId, documents.id] }),
+]);
+
+/**
+ * Quality Holds of a material lot (plan.txt step 25, owner 2026-12-21: "paper containing an unexpected foreign object is
+ * discovered"; SAP: a batch's restricted status and its usage decision; ERPNext: a batch disabled after a Quality
+ * Inspection). Document QH-YYYY-####: Draft → On hold (the batch held wherever it is: its free stock moved to blocked,
+ * its stock at jobs and job workers kept where it is but never used again) → Released (usable again, what the hold
+ * blocked put back) or Rejected (blocked for good: returned to the supplier or scrapped). Cancelled: a draft only.
+ */
+export const lotQualityHolds = pgTable('lot_quality_holds', {
+  id: uuid('id').primaryKey(),
+  tenantId: uuid('tenant_id').notNull().references(() => tenants.id),
+  companyId: uuid('company_id').notNull(),
+  // Where it was found (whose QC holds it)
+  plantId: uuid('plant_id').notNull(),
+  itemId: uuid('item_id').notNull(),
+  // The batch held (its own batch: the batches made from it follow it)
+  batchId: uuid('batch_id').notNull(),
+  batch: text('batch').notNull(),
+  // What was found, and where (a step, a job, the store)
+  reason: text('reason').notNull(),
+  foundAt: text('found_at'),
+  // The quality investigation's notes, and the complaint made to the supplier (its reference and what was said)
+  investigation: text('investigation'),
+  supplierId: uuid('supplier_id'),
+  supplierComplaint: text('supplier_complaint'),
+  // The batch's status when the hold was placed
+  statusBefore: text('status_before'),
+  placedAt: timestamp('placed_at', { withTimezone: true }),
+  placedBy: uuid('placed_by'),
+  // The posting that moved its free stock to blocked stock, and the one that put it back
+  blockDocId: uuid('block_doc_id'),
+  releaseDocId: uuid('release_doc_id'),
+  // The authorised disposition: release / reject (reject: how it goes, return_supplier / scrap)
+  decision: text('decision'),
+  disposition: text('disposition'),
+  decisionNote: text('decision_note'),
+  decidedBy: uuid('decided_by'),
+  decidedAt: timestamp('decided_at', { withTimezone: true }),
+  cancelledAt: timestamp('cancelled_at', { withTimezone: true }),
+  cancelReason: text('cancel_reason'),
+  createdBy: uuid('created_by'),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+}, (t) => [
+  unique('lot_quality_holds_tenant_id').on(t.tenantId, t.id),
+  index('lot_quality_holds_company_id_fk_idx').on(t.tenantId, t.companyId),
+  index('lot_quality_holds_plant_id_fk_idx').on(t.tenantId, t.plantId),
+  index('lot_quality_holds_item_id_fk_idx').on(t.tenantId, t.itemId),
+  index('lot_quality_holds_batch_id_fk_idx').on(t.tenantId, t.batchId),
+  index('lot_quality_holds_supplier_id_fk_idx').on(t.tenantId, t.supplierId),
+  index('lot_quality_holds_block_doc_id_fk_idx').on(t.tenantId, t.blockDocId),
+  index('lot_quality_holds_release_doc_id_fk_idx').on(t.tenantId, t.releaseDocId),
+  check('lot_quality_holds_decision', sql`(${t.decision} is null or ${t.decision} in ('release', 'reject')) and (${t.disposition} is null or ${t.disposition} in ('return_supplier', 'scrap'))`),
+  check('lot_quality_holds_text', sql`length(${t.reason}) <= 1000 and (${t.foundAt} is null or length(${t.foundAt}) <= 200) and (${t.investigation} is null or length(${t.investigation}) <= 4000) and (${t.supplierComplaint} is null or length(${t.supplierComplaint}) <= 2000) and (${t.decisionNote} is null or length(${t.decisionNote}) <= 1000)`),
+  foreignKey({ name: 'lot_quality_holds_doc_fk', columns: [t.tenantId, t.id], foreignColumns: [documents.tenantId, documents.id] }),
+  foreignKey({ name: 'lot_quality_holds_company_fk', columns: [t.tenantId, t.companyId], foreignColumns: [companies.tenantId, companies.id] }),
+  foreignKey({ name: 'lot_quality_holds_plant_fk', columns: [t.tenantId, t.plantId], foreignColumns: [plants.tenantId, plants.id] }),
+  foreignKey({ name: 'lot_quality_holds_item_fk', columns: [t.tenantId, t.itemId], foreignColumns: [items.tenantId, items.id] }),
+  foreignKey({ name: 'lot_quality_holds_batch_fk', columns: [t.tenantId, t.batchId], foreignColumns: [stockBatches.tenantId, stockBatches.id] }),
+  foreignKey({ name: 'lot_quality_holds_supplier_fk', columns: [t.tenantId, t.supplierId], foreignColumns: [suppliers.tenantId, suppliers.id] }),
+  foreignKey({ name: 'lot_quality_holds_block_doc_fk', columns: [t.tenantId, t.blockDocId], foreignColumns: [documents.tenantId, documents.id] }),
+  foreignKey({ name: 'lot_quality_holds_release_doc_fk', columns: [t.tenantId, t.releaseDocId], foreignColumns: [documents.tenantId, documents.id] }),
 ]);
 
 /**

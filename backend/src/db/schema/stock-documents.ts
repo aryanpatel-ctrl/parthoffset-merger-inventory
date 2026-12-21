@@ -1,5 +1,5 @@
 import { sql } from 'drizzle-orm';
-import { check, date, foreignKey, index, integer, numeric, pgTable, text, timestamp, unique, uniqueIndex, uuid } from 'drizzle-orm/pg-core';
+import { boolean, check, date, foreignKey, index, integer, numeric, pgTable, text, timestamp, unique, uniqueIndex, uuid } from 'drizzle-orm/pg-core';
 import { departments, tenants, users } from './core';
 import { documents } from './documents';
 import { items } from './masters';
@@ -97,6 +97,11 @@ export const materialIssues = pgTable('material_issues', {
   issuedAt: timestamp('issued_at', { withTimezone: true }),
   issuedBy: uuid('issued_by'),
   reversalDocId: uuid('reversal_doc_id'),
+  // The floor confirms what arrived (0293, setting stock.issue_receiver_confirms, decided when the slip is issued)
+  needsReceipt: boolean('needs_receipt').notNull().default(false),
+  receivedAt: timestamp('received_at', { withTimezone: true }),
+  receivedBy: uuid('received_by'),
+  receiveNote: text('receive_note'),
   deletedAt: timestamp('deleted_at', { withTimezone: true }),
   createdBy: uuid('created_by'),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
@@ -113,6 +118,7 @@ export const materialIssues = pgTable('material_issues', {
   foreignKey({ name: 'material_issues_department_fk', columns: [t.tenantId, t.departmentId], foreignColumns: [departments.tenantId, departments.id] }),
   foreignKey({ name: 'material_issues_posted_fk', columns: [t.tenantId, t.postedDocId], foreignColumns: [documents.tenantId, documents.id] }),
   foreignKey({ name: 'material_issues_reversal_fk', columns: [t.tenantId, t.reversalDocId], foreignColumns: [documents.tenantId, documents.id] }),
+  foreignKey({ name: 'material_issues_received_by_fk', columns: [t.tenantId, t.receivedBy], foreignColumns: [users.tenantId, users.id] }),
 ]);
 
 /** One MR line issued (stock units): asked on the slip, and per lot what was taken (material_issue_lots) */
@@ -128,11 +134,14 @@ export const materialIssueLines = pgTable('material_issue_lines', {
   storageLocationId: uuid('storage_location_id'),
   batch: text('batch'),
   remarks: text('remarks'),
+  // What the floor confirmed arrived (0293; null: not asked, or not confirmed yet)
+  receivedQty: numeric('received_qty', { precision: 18, scale: 3 }),
 }, (t) => [
   unique('material_issue_lines_tenant_id').on(t.tenantId, t.id),
   uniqueIndex('material_issue_lines_no').on(t.issueId, t.lineNo),
   index('material_issue_lines_mr_line').on(t.tenantId, t.mrLineId),
   check('material_issue_lines_quantity', sql`${t.quantity} > 0`),
+  check('material_issue_lines_received_qty', sql`${t.receivedQty} is null or ${t.receivedQty} >= 0`),
   foreignKey({ name: 'material_issue_lines_issue_fk', columns: [t.tenantId, t.issueId], foreignColumns: [materialIssues.tenantId, materialIssues.id] }).onDelete('cascade'),
   foreignKey({ name: 'material_issue_lines_mr_line_fk', columns: [t.tenantId, t.mrLineId], foreignColumns: [mrLines.tenantId, mrLines.id] }),
   foreignKey({ name: 'material_issue_lines_item_fk', columns: [t.tenantId, t.itemId], foreignColumns: [items.tenantId, items.id] }),

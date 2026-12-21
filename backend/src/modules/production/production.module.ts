@@ -13,9 +13,10 @@ import { MastersModule } from '../masters/masters.module';
 import { OrderFlowHooks } from '../sales/order-flow-hooks';
 import { SalesModule } from '../sales/sales.module';
 import { DEFAULT_INK_RATES } from './domain/ink-rules';
-import { INK_KG_PER_COLOUR } from './domain/production-rules';
+import { INK_COVERAGE_UNREAD_PCT } from './domain/production-rules';
 import { DEFAULT_MAX_OVER_ORDER } from './domain/production-rules';
 import { InkCalculatorService } from './ink-calculator.service';
+import { FinishCalculatorService } from './finish-calculator.service';
 import { InkReaderService } from './ink-reader.service';
 import { JobCardService } from './job-card.service';
 import { JobSheetHooks } from './job-sheet-hooks';
@@ -26,7 +27,7 @@ import { JobAvailabilityService } from './job-availability.service';
 import { JobDemandService } from './job-demand.service';
 import { JMD, JOB_DEMAND_BUTTON, JOB_DEMAND_REVIEW } from './domain/job-demand';
 import { JobPlanService } from './job-plan.service';
-import { INK_KG_UNREAD, INK_RATES, JC, JOB_CARD_SUBMITTED, JS, MAX_OVER_ORDER, PROCESS_INKS } from './production-types';
+import { INK_COVERAGE_FROM_PDFS, INK_COVERAGE_UNREAD, INK_RATES, JC, JOB_CARD_SUBMITTED, JS, MAX_OVER_ORDER, PROCESS_INKS } from './production-types';
 
 /**
  * Production (SAP PP): Job Sheets (the plan of one product's paper and print; owner 2026-12-02: no gang jobs), Job Cards made from them, and the
@@ -36,8 +37,8 @@ import { INK_KG_UNREAD, INK_RATES, JC, JOB_CARD_SUBMITTED, JS, MAX_OVER_ORDER, P
 @Module({
   imports: [MastersModule, SalesModule, StockModule],
   controllers: [JobSheetController, JobCardController],
-  providers: [JobPlanService, JobCalculationService, JobDemandService, JobAvailabilityService, JobSheetService, JobCardService, JobSheetHooks, InkReaderService, InkCalculatorService],
-  exports: [JobPlanService, JobCalculationService, JobDemandService, JobAvailabilityService, JobSheetService, JobCardService, JobSheetHooks, InkCalculatorService],
+  providers: [JobPlanService, JobCalculationService, JobDemandService, JobAvailabilityService, JobSheetService, JobCardService, JobSheetHooks, InkReaderService, InkCalculatorService, FinishCalculatorService],
+  exports: [JobPlanService, JobCalculationService, JobDemandService, JobAvailabilityService, JobSheetService, JobCardService, JobSheetHooks, InkCalculatorService, FinishCalculatorService],
 })
 export class ProductionModule implements OnModuleInit {
   constructor(
@@ -79,7 +80,10 @@ export class ProductionModule implements OnModuleInit {
       schema: z.enum(['warn', 'stop']), default: 'warn', scopes: ['tenant', 'company', 'plant'],
     });
     this.settings.define({
-      key: INK_KG_UNREAD, label: 'Ink asked for a printed side with no PDF read: Kg of each colour', schema: z.number().positive().max(100), default: INK_KG_PER_COLOUR, scopes: ['tenant', 'company', 'plant'],
+      key: INK_COVERAGE_UNREAD, label: 'Ink for a printed side with no PDF read: the coverage of each colour assumed to estimate it (%)', schema: z.number().positive().max(100), default: INK_COVERAGE_UNREAD_PCT, scopes: ['tenant', 'company', 'plant'],
+    });
+    this.settings.define({
+      key: INK_COVERAGE_FROM_PDFS, label: 'Ink for a side with no PDF: use the coverage measured on earlier PDFs (the same product\'s, else the factory\'s last 50) before the fixed %', schema: z.boolean(), default: true, scopes: ['tenant', 'company', 'plant'],
     });
     // Job Sheets: pending (planned, edited) → complete (every artwork approved) ⇄ back to pending; cancelled. Neither
     // while a Job Card made from it is open
@@ -126,6 +130,9 @@ export class ProductionModule implements OnModuleInit {
           // Close ends a submitted job short (F8): a completed job is done and needs none (the Close check says so); the
           // statuses are JOB_CARD_SUBMITTED, which the check reads too (ERPNext comparison 2026-12-01: the rule in one place)
           close: { from: [...JOB_CARD_SUBMITTED], to: 'closed', label: 'close', requiresReason: true },
+          // A finished job closed after its closing check (owner 2026-12-14, the flowchart: FG Receipt → Final QC → Material
+          // Reconciliation → Job Closure Validation → Closed): completed is "made", closed is "made, checked and settled"
+          close_done: { from: ['completed'], to: 'closed', label: 'close' },
           // A job closed when it was completed (before 2026-12 a completed job could be closed) re-opens to completed
           unclose_completed: { from: ['closed'], to: 'completed', label: 're-open', requiresReason: true },
           unclose: { from: ['closed'], to: 'stopped', label: 're-open', requiresReason: true },

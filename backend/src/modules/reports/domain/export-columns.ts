@@ -47,12 +47,14 @@ export const EXPORT_SHEETS = {
   },
   foils: {
     list: 'GET /admin/process-steps?kind=foils', currentRoute: '/admin/report-foils/foils', fileName: 'FoilsReport.xlsx', sheetName: 'Foils Report',
-    columns: [c('Reference ID', 'referenceIds'), c('Art Work No', 'artworkNumber'), c('Job Card No', 'sheetNumber'), c('PO No', 'poNumbers'), c('Date', 'createdOn', 'date'),
+    // The old team's Foils Report columns (TEAM 2026-12-21): Job Card No, SOB ID, Reference ID, PO No, Date, Product, Status
+    columns: [c('Job Card No', 'sheetNumber'), c('SOB ID', 'sobNumbers'), c('Reference ID', 'referenceIds'), c('PO No', 'poNumbers'), c('Date', 'createdOn', 'date'),
       c('Product', 'productNames'), w('Foils Status', 'status', 'processStepReport')],
   },
   emboss: {
     list: 'GET /admin/process-steps?kind=emboss', currentRoute: '/admin/report-emboss/emboss', fileName: 'EmbossReport.xlsx', sheetName: 'Emboss Report',
-    columns: [c('Reference ID', 'referenceIds'), c('Art Work No', 'artworkNumber'), c('Job Card No', 'sheetNumber'), c('PO No', 'poNumbers'), c('Date', 'createdOn', 'date'),
+    // The old team's Emboss Report columns (TEAM 2026-12-21): Job Card No, SOB ID, Reference ID, PO No, Date, Product, Status
+    columns: [c('Job Card No', 'sheetNumber'), c('SOB ID', 'sobNumbers'), c('Reference ID', 'referenceIds'), c('PO No', 'poNumbers'), c('Date', 'createdOn', 'date'),
       c('Product', 'productNames'), w('Emboss Status', 'status', 'processStepReport')],
   },
   dieDrawing: {
@@ -79,7 +81,7 @@ export const EXPORT_SHEETS = {
   },
   jobSheet: {
     list: 'GET /admin/job-sheets', currentRoute: '/admin/report-jobsheet/job-sheet', fileName: 'JobSheetReport.xlsx', sheetName: 'Job Sheet Report',
-    columns: [c('Job Card No', 'number'), c('Date', 'createdOn', 'date'), c('Art Work No', 'artworkNumbers'), c('Sob Id', 'sobNumbers'), c('Artwork Status', 'artworkStatus'),
+    columns: [c('Job Card No', 'number'), c('Date', 'createdOn', 'date'), c('Product Name', 'productNames'), c('Art Work No', 'artworkNumbers'), c('Sob Id', 'sobNumbers'), c('Artwork Status', 'artworkStatus'),
       w('Job Sheet Status', 'status', 'jobSheet'), c('Job Card Flag', 'jobCardFlag')],
   },
   jobCard: {

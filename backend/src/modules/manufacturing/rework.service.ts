@@ -52,7 +52,7 @@ export class ReworkService {
 
   /** A new card outside the job's chain (corrective or rework), the next in its order */
   private async newCard(ctx: Ctx, job: { id: string; companyId: string; plantId: string }, card: {
-    kind: 'corrective' | 'rework'; operation: string; machineId: string | null; sobId: string | null; unit: FloorUnit; quantity: number; correctsId?: string | null; forOperation?: string | null; reworkOf?: typeof operationCards.$inferInsert['reworkOf']; note: string;
+    kind: 'corrective' | 'rework'; operation: string; machineId: string | null; sobId: string | null; unit: FloorUnit; quantity: number; correctsId?: string | null; forOperation?: string | null; reworksWaste?: boolean; reworkOf?: typeof operationCards.$inferInsert['reworkOf']; note: string;
   }) {
     const kinds = await this.opTypes.catalogue(ctx);
     const submission = await this.openSubmission(ctx, job.id);
@@ -69,7 +69,7 @@ export class ReworkService {
     await ctx.tx.insert(operationCards).values({
       id, tenantId: ctx.tenantId, companyId: job.companyId, plantId: job.plantId, cardId: job.id, submissionId: submission.id, seq: Number(next),
       operation: card.operation, sobId: card.sobId, required: false, routingStepSeq: 0, machineId: card.machineId, unitIn: card.unit, unitOut: card.unit,
-      plannedIn: String(card.quantity), allowance: '0', plannedOut: String(card.quantity), kind: card.kind, correctsId: card.correctsId ?? null, forOperation: card.forOperation ?? null, reworkOf: card.reworkOf ?? null, note: card.note,
+      plannedIn: String(card.quantity), allowance: '0', plannedOut: String(card.quantity), kind: card.kind, correctsId: card.correctsId ?? null, forOperation: card.forOperation ?? null, reworksWaste: !!card.reworksWaste, reworkOf: card.reworkOf ?? null, note: card.note,
     });
     return id;
   }
@@ -77,9 +77,11 @@ export class ReworkService {
   /**
    * A corrective Operation Card (ERPNext: Corrective Job Card) for rework at a step of a job in process: `quantity` of
    * what that step gives, at that step's operation (or another) and machine. Its time is in the job's cost (and its
-   * finished goods' value when the plant says so); it feeds no step
+   * finished goods' value when the plant says so). Reworking the step's waste (`reworksWaste`, owner 2026-12-12): its
+   * good goes on to the next step as the step's, never more than the step wasted; else (pieces already counted good) it
+   * feeds no step
    */
-  async corrective(ctx: Ctx, forOpcId: string, input: { quantity?: number; operation?: string | null; forOperation?: string | null; machineId?: string | null; note?: string | null }) {
+  async corrective(ctx: Ctx, forOpcId: string, input: { quantity?: number; operation?: string | null; forOperation?: string | null; machineId?: string | null; note?: string | null; reworksWaste?: boolean }) {
     const [op] = await ctx.tx.select({ op: operationCards, number: documents.number, status: documents.status }).from(operationCards).innerJoin(documents, eq(documents.id, operationCards.id))
       .where(eq(operationCards.id, forOpcId)).limit(1);
     if (!op) throw new DomainError('Operation Card not found', 404);
@@ -91,13 +93,24 @@ export class ReworkService {
     if (!(quantity > 0)) throw new DomainError(`How many ${op.op.unitOut} are reworked?`, 422);
     if (!Number.isInteger(quantity)) throw new DomainError(`${op.op.unitOut} are reworked in whole numbers (${quantity})`, 422);
     const note = why(input.note, 'they are reworked');
+    if (input.reworksWaste) {
+      // What the step wasted, in what it gives, less what its other waste reworks already plan
+      const [w] = (await ctx.tx.execute<{ waste: string; planned_in: string; allowance: string; planned_out: string; planned: string }>(sql`
+        select (select coalesce(sum(waste), 0) from operation_card_rows where card_id = ${forOpcId} and reversed_at is null) as waste, o.planned_in, o.allowance, o.planned_out,
+          (select coalesce(sum(c.planned_in), 0) from operation_cards c join documents d on d.id = c.id and d.status <> 'cancelled' where c.corrects_id = ${forOpcId} and c.reworks_waste) as planned
+        from operation_cards o where o.id = ${forOpcId}`)).rows;
+      const good = Number(w.planned_in) - Number(w.allowance);
+      const conversion = good > 0 && Number(w.planned_out) > 0 ? Number(w.planned_out) / good : 1;
+      const room = Math.max(0, Math.floor(Number(w.waste) * conversion - Number(w.planned) + 1e-9));
+      if (quantity > room) throw new DomainError(`${op.number} wasted ${Math.floor(Number(w.waste) * conversion)} ${op.op.unitOut}${Number(w.planned) ? `, ${Number(w.planned)} already being reworked` : ''}: at most ${room} of its waste can be reworked`, 422);
+    }
     // ERPNext's Corrective Operation: a process ticked Is Corrective Operation (the step's own process always may), and
     // For Operation: the step's process or one of its sub operations
     const { operation, forOperation } = await this.correctiveChoice(ctx, forOpcId, op.op.operation, input.operation, input.forOperation);
     const id = await this.newCard(ctx, job, {
       // Another process's card runs on none of the step's machines unless one is chosen
       kind: 'corrective', operation, forOperation, machineId: input.machineId === undefined ? (operation === op.op.operation ? op.op.machineId : null) : input.machineId || null,
-      sobId: op.op.sobId, unit: op.op.unitOut as FloorUnit, quantity, correctsId: forOpcId, note,
+      sobId: op.op.sobId, unit: op.op.unitOut as FloorUnit, quantity, correctsId: forOpcId, note, reworksWaste: !!input.reworksWaste,
     });
     return { id };
   }
@@ -137,7 +150,7 @@ export class ReworkService {
     if (!c) throw new DomainError('FG Quality Check not found', 404);
     if (c.status !== 'decided') throw new DomainError(`${c.number} is ${c.status}`, 409);
     const [line] = await ctx.tx.select().from(fgQualityCheckLines).where(and(eq(fgQualityCheckLines.checkId, checkId), eq(fgQualityCheckLines.lineNo, Number(input.lineNo ?? 1)))).limit(1);
-    if (!line || Number(line.rejected) <= 0) throw new DomainError(`${c.number} rejected nothing on that line`, 422);
+    if (!line || Number(line.rejected) + Number(line.rework) <= 0) throw new DomainError(`${c.number} rejected nothing on that line`, 422);
     const job = await this.cards.locked(ctx, c.c.cardId);
     if (job.status === 'closed') throw new DomainError(`${job.number} is closed: re-open it first to rework its pieces`, 409);
     if (!['in_process', 'completed'].includes(job.status)) throw new DomainError(`${job.number} is ${words(job.status)}: its pieces are reworked while it is in process or completed`, 409);

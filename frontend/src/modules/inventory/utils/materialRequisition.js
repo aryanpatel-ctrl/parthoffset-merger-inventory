@@ -90,6 +90,8 @@ export const itemSpecOf = (item) => {
     case "films":
       if (item.filmType) parts.push(item.filmType);
       if (item.width) parts.push(`${item.width} mm`);
+      // A film worked out from Master › Coating & Lamination says how, as an ink does (owner 2026-12-14)
+      if (item.specification) parts.push(String(item.specification).split("; ").map((x) => x.replace(/^[^:]*\): /, "")).join(" "));
       break;
     case "packing":
       if (item.specification) parts.push(item.specification);

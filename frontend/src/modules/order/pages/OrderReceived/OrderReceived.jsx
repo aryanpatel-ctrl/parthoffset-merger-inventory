@@ -32,6 +32,15 @@ const resolveTab = (t) => {
   return ["complete", "completed", "done", "sent", "closed", "dispatched"].includes(lower) ? "completed" : "pending";
 };
 
+/** Why a row's Edit is greyed (shown on its hover), or false when it may be edited */
+const editBlockedReason = (row) => {
+  const s = String(row.orderReceivedStatus || "").toLowerCase();
+  if (row.status === 3 || s === "cancelled") return "A cancelled order can't be edited";
+  if (s === "closed" || s === "done") return "Dispatched: the order can't be edited";
+  if (row.jobCardGenerated) return `Order Received cannot be edited after Job Card is generated${row.jobCards?.length ? ` (${row.jobCards.join(", ")})` : ""}`;
+  return false;
+};
+
 export default function OrderReceived() {
   const { permission, isSuperAdmin } = useUser();
   // Rights, never a role's name (owner 2026-11-21): cancel is the delete right; a completed order's, completedOrder_edit too
@@ -154,8 +163,9 @@ export default function OrderReceived() {
         showEmpty={false}
         compactActions={true}
         actionMenu={true}
-        // Only a pending order can be edited; a cancelled one nothing. After pending the server holds it.
-        disableEditCondition={(row) => row.status === 3 || String(row.orderReceivedStatus || "").toLowerCase() !== "pending"}
+        // As TEAM's: a pending order is edited, a complete one too (the form's limited edit: quantity, batches, notes, artwork
+        // number, ETC) until a Job Card is made for it; the reason it is not shows on the Edit button's hover
+        disableEditCondition={editBlockedReason}
         disableDeleteCondition={(row) => {
           if (mayCancelCompleted) return false;
           // Once an order moves past "pending", cancelling needs the right to change a completed order

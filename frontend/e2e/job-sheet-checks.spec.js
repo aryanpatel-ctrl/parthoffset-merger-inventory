@@ -63,9 +63,8 @@ test("a sheet's checks: saved, Complete warns and keeps it on record", async ({ 
 
   await open();
   await expect(block).toContainText("At Complete");
-  // No material rules since 2026-11-17 (owner): a laminated sheet no longer warns that no rule says what it uses; as
-  // saved this sheet has nothing to look at, and Complete warns of its unread PDF (below)
-  await expect(block).toContainText("Nothing to look at on this sheet as it is saved");
+  // Owner 2026-12-04: no warning text under the checks table
+  await expect(block).not.toContainText("to look at");
   await page.getByLabel("Pieces in one pack row 1").fill("250");
   // One product a sheet (owner 2026-12-02: no gang jobs): no separated-sheet boxes
   await expect(page.getByLabel("Separated width row 1")).toHaveCount(0);
@@ -85,10 +84,11 @@ test("a sheet's checks: saved, Complete warns and keeps it on record", async ({ 
   await expect(ask).toContainText("the front has no PDF read");
   await ask.getByRole("textbox", { name: "Reason" }).fill("The client sends the PDF with the next proof");
   await ask.getByRole("button", { name: "Complete with the reason" }).click();
-  await expect(page.locator(".chakra-alert").filter({ hasText: "Completed with warnings" }).first()).toBeVisible();
+  await expect(page.locator('.chakra-alert[data-status="success"]').first()).toBeVisible();
+  await expect(page.locator(".chakra-alert").filter({ hasText: "Completed with warnings" })).toHaveCount(0);
 
   await open();
   await expect(block).toContainText(/R\d\d/);
-  await expect(block).toContainText("no PDF read");
+  await expect(block).not.toContainText("no PDF read");
   await expect(page.getByLabel("Pieces in one pack row 1")).toHaveAttribute("readonly", "");
 });

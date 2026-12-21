@@ -5,7 +5,7 @@
 import { describe, expect, test } from 'vitest';
 import { addDays, BatchState, checkBatchMove, checkDate, checkExtension, checkRetest, isDate, isExpired, isUsableBatch, receivedExpiry, unusableWhy } from '../../src/modules/stock/domain/batch-rules';
 
-const batch = (expiryDate: string | null, status: 'usable' | 'blocked' = 'usable', name = 'B1'): BatchState => ({ batch: name, expiryDate, status });
+const batch = (expiryDate: string | null, status: BatchState['status'] = 'usable', name = 'B1'): BatchState => ({ batch: name, expiryDate, status });
 
 describe('dates and expiry', () => {
   test('a real calendar date only; days added across months and years', () => {
@@ -94,5 +94,36 @@ describe('retests and extensions', () => {
     expect(() => checkExtension(batch('2026-12-31'), { ...ok, qcResult: ' ' }, today)).toThrow('Give the QC result the extension rests on (the test and what it found)');
     expect(() => checkExtension(batch(null), ok, today)).toThrow('Batch B1 has no expiry date: there is nothing to extend');
     expect(() => checkExtension(batch('2026-12-31', 'blocked'), ok, today)).toThrow('Batch B1 failed its retest: only a retest that passes releases it');
+  });
+});
+
+describe('a lot on a Quality Hold (owner 2026-12-21, plan.txt step 25: unavailable even after it has been issued to a job)', () => {
+  const on = '2026-10-30';
+  const held = batch('2027-01-01', 'held');
+  const rejected = batch('2027-01-01', 'rejected');
+  const move = (movementType: string, from: BatchState, into?: { usable: boolean }) => () => checkBatchMove({ at: 'Line 1', movementType, itemName: 'Paper', from, ...(into ? { into: { ...into, state: from, batchChange: false, sameRoot: true } } : {}) }, on);
+  test('not usable; why says the hold, or that it was rejected on it', () => {
+    expect([isUsableBatch(held, on), isUsableBatch(rejected, on)]).toEqual([false, false]);
+    expect(unusableWhy('Paper', held, on)).toBe('batch B1 of Paper is on a Quality Hold: it is not used until QC releases it');
+    expect(unusableWhy('Paper', rejected, on)).toBe('batch B1 of Paper was rejected on its Quality Hold: it is only returned to the supplier or scrapped');
+  });
+  test('never issued, sent to a job worker, supplied, delivered, used by a Material Issue or moved into usable stock', () => {
+    for (const t of ['issue', 'issue_to_job']) expect(move(t, held)).toThrow(/is on a Quality Hold: .*: its stock is never issued$/);
+    for (const t of ['to_job_worker', 'supply_to_job_worker', 'delivery', 'material_issue', 'repack_out']) expect(move(t, rejected)).toThrow(/rejected on its Quality Hold: .*: its stock goes nowhere it would be used$/);
+    expect(move('transfer', held, { usable: true })).toThrow(/: its stock can't be moved into usable stock/);
+    expect(move('return_from_job', held, { usable: true })).toThrow(/: its stock can't be moved into usable stock/);
+  });
+  test('what a job already used is still booked; into blocked stock, back from a job worker, to the supplier, scrapped or counted: allowed', () => {
+    for (const t of ['used_by_job', 'used_at_job_worker', 'return_supplier', 'scrap', 'adjustment_out', 'material_receipt']) expect(move(t, held)).not.toThrow();
+    expect(move('transfer', held, { usable: false })).not.toThrow();
+    expect(move('return_from_job', rejected, { usable: false })).not.toThrow();
+    expect(move('back_from_job_worker', held, { usable: false })).not.toThrow();
+    expect(() => checkBatchMove({ at: 'Line 1', movementType: 'transfer', itemName: 'Paper', from: held, into: { usable: false, state: null, batchChange: true, sameRoot: false } }, on))
+      .toThrow('Line 1: batch B1 of Paper is on a Quality Hold: it is not used until QC releases it: its stock stays in its own batch');
+  });
+  test('not retested and its expiry not extended: the hold is released or rejected', () => {
+    expect(() => checkRetest(held, { result: 'pass', newExpiryDate: '2027-06-01' }, on)).toThrow('Batch B1 is on a Quality Hold: its hold is released or rejected, not retested');
+    expect(() => checkRetest(rejected, { result: 'fail', notes: 'foreign object' }, on)).toThrow('Batch B1 is rejected on its Quality Hold: it is not retested');
+    expect(() => checkExtension(held, { newExpiryDate: '2027-06-01', reason: 'still good', qcResult: 'ok' }, on)).toThrow('Batch B1 is on a Quality Hold: its expiry is not extended');
   });
 });

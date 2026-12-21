@@ -2,7 +2,8 @@ import { useState, useCallback } from "react";
 import { useMayEditCompleted } from "../../../../shared/roleRules";
 import CategoryPaperTypeFilters from "../../components/CategoryPaperTypeFilters";
 import { HStack, Button, IconButton, Tooltip, Modal, ModalOverlay, ModalContent, ModalHeader, ModalCloseButton, ModalBody, Text } from "@chakra-ui/react";
-import { BiRevision, BiPlus } from "react-icons/bi";
+import { BiRevision, BiPlus, BiFile } from "react-icons/bi";
+import SobReportModal from "./components/SobReportModal";
 import { useUser } from "../../../../Admin/context/UserContext";
 import ListingLayout from "../../../../Admin/layouts/ListingLayout";
 import { Helmet } from "react-helmet";
@@ -36,6 +37,8 @@ export default function SalesOrderBooking() {
   const [categoryId, setCategoryId] = useState("");
   const [paperTypeId, setPaperTypeId] = useState("");
   const [statusTab, setStatusTab] = useState("pending");
+  // The SOB Report (TEAM 2026-12-14): a completed SOB's one-page report, its PDF downloadable
+  const [reportSobRow, setReportSobRow] = useState(null);
 
   const preFilters = {};
   if (categoryId) preFilters.category = categoryId;
@@ -143,6 +146,25 @@ export default function SalesOrderBooking() {
         setFilters={setFilters}
         preFilters={preFilters}
         disableEditCondition={disableEditCondition}
+        extraActionsInMenu={true}
+        renderExtraActions={
+          statusTab === "completed"
+            ? (row) => (
+                <Tooltip label="Report" placement="top" hasArrow>
+                  <IconButton
+                    aria-label="Report"
+                    data-testid="sob-report"
+                    icon={<BiFile size={16} />}
+                    size="xs"
+                    variant="ghost"
+                    color="#0073e9"
+                    _hover={{ bg: "blue.50" }}
+                    onClick={() => setReportSobRow(row)}
+                  />
+                </Tooltip>
+              )
+            : null
+        }
         status={statusTab === "deleted" ? "deleted" : "all"}
         extraButtons={
           <HStack spacing={2} w="auto">
@@ -194,6 +216,12 @@ export default function SalesOrderBooking() {
         ViewComponent={SalesOrderBookingUpdateForm}
         showEmpty={false}
         moduleName="salesOrderBooking"
+      />
+
+      <SobReportModal
+        isOpen={Boolean(reportSobRow)}
+        onClose={() => setReportSobRow(null)}
+        sobRow={reportSobRow}
       />
     </>
   );

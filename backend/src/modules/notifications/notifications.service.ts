@@ -65,6 +65,19 @@ export class NotificationsService {
       }
       return [];
     }
+    // Whoever holds a right (payload.right) at the document's plant: a role with it (or all rights) given for the whole
+    // company, that company or that plant
+    if (to === 'right_holders') {
+      const right = typeof event.payload.right === 'string' ? event.payload.right : null;
+      if (!right) return [];
+      const [d] = await ctx.tx.select({ companyId: documents.companyId, plantId: documents.plantId }).from(documents).where(eq(documents.id, event.docId)).limit(1);
+      const rows = (await ctx.tx.execute<{ user_id: string }>(sql`
+        select distinct ur.user_id from user_roles ur join roles r on r.id = ur.role_id join users u on u.id = ur.user_id
+        where r.status = 1 and u.status = 1 and (r.all_rights is false) and ${right} = any(r.permissions)
+          and (ur.company_id is null or ur.company_id = ${d?.companyId ?? null}) and (ur.plant_id is null or ur.plant_id = ${d?.plantId ?? null})
+        order by ur.user_id limit 50`)).rows;
+      return rows.map((r) => r.user_id);
+    }
     // A PO's buyer (the RFQ's sender when it came from one, else its maker); any other document's maker
     if (to === 'po_buyer') return this.active(ctx, [await poBuyerOf(ctx, event.docId)]);
     const [d] = await ctx.tx.select({ createdBy: documents.createdBy }).from(documents).where(eq(documents.id, event.docId)).limit(1);

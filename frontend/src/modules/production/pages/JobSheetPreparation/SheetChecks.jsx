@@ -1,6 +1,4 @@
-import { useEffect, useState } from "react";
-import { Box, Input, ListItem, Table, Tbody, Td, Text, Th, Thead, Tr, UnorderedList } from "@chakra-ui/react";
-import apiClient from "../../../../api/client";
+import { Box, Input, Table, Tbody, Td, Text, Th, Thead, Tr } from "@chakra-ui/react";
 
 const INPUT = { size: "xs", type: "number", min: "0", w: "5rem" };
 // No sign or exponent in a count or a size (the other number boxes of the forms keep them out too); only the sizes take a point
@@ -10,23 +8,11 @@ const shown = (v) => (v === null || v === undefined ? "" : v);
 
 /**
  * The sheet as a technical check: the ArtWork revision each row was completed on, its pieces in one pack, the separated
- * sheet of a ganged sheet's rows, and what a person should look at. Warnings never stop Complete. The server works them
- * out from what is saved, so a new sheet has none until saved, and a completed one keeps them.
+ * sheet of a ganged sheet's rows.
  */
-export default function SheetChecks({ id, rows, onChange, readOnly, watch, errors = {} }) {
-  const [warnings, setWarnings] = useState(null);
-  const [failed, setFailed] = useState("");
+// Owner 2026-12-04: no warning text on screens: the sheet's checks are its table, nothing listed under it
+export default function SheetChecks({ rows, onChange, readOnly, errors = {} }) {
   const ganged = rows.length > 1;
-
-  useEffect(() => {
-    if (!id) return undefined;
-    let live = true;
-    setFailed("");
-    apiClient.get(`/job-sheet-preparation/${id}/checks`)
-      .then((res) => { if (live) setWarnings(res.data.warnings); })
-      .catch((err) => { if (live) setFailed(err.message || "Could not read the checks"); });
-    return () => { live = false; };
-  }, [id, watch]);
 
   return (
     <Box w="100%" mt={3} data-testid="sheet-checks">
@@ -58,17 +44,6 @@ export default function SheetChecks({ id, rows, onChange, readOnly, watch, error
           </Tbody>
         </Table>
       </Box>
-      {failed && <Text fontSize="xs" color="red.600" mt={1}>{failed}</Text>}
-      {!id && <Text fontSize="xs" color="gray.600" mt={1}>The checks run once the sheet is saved.</Text>}
-      {id && warnings?.length === 0 && <Text fontSize="xs" color="gray.600" mt={1}>Nothing to look at on this sheet as it is saved.</Text>}
-      {!!warnings?.length && (
-        <Box mt={1}>
-          <Text fontSize="xs" color="orange.700">{`${warnings.length} to look at. These never stop Complete, and Complete keeps them on record.`}</Text>
-          <UnorderedList fontSize="xs" color="orange.700" ml={4}>
-            {warnings.map((w) => <ListItem key={w}>{w}</ListItem>)}
-          </UnorderedList>
-        </Box>
-      )}
     </Box>
   );
 }

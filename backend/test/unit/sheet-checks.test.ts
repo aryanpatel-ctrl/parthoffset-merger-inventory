@@ -26,6 +26,15 @@ describe('the PDF page against the sheet', () => {
     expect(pageAgainstSheet('front', size(23, 36), size(23, 36), 2)[0]).toContain('bigger than one of 2 cut from the 23 × 36 paper');
   });
 
+  test('a page far smaller than the printing sheet (one carton, not the imposed sheet) is said (owner 2026-12-12)', () => {
+    // The dev demo's 13.89 × 13.89 page on a 28 × 20 sheet: 34% of it
+    expect(pageAgainstSheet('front', size(13.89, 13.89), size(28, 20), 1)).toEqual(['The front PDF page is 13.89 × 13.89, much smaller than the 28 × 20 sheet: is it one carton instead of the whole printing sheet? Its ink is worked out for that page only, so it would be far too little. Upload the imposed sheet PDF']);
+    // An imposed sheet a little inside the paper (gripper and margins) says nothing; nor does one of 2 cut
+    expect(pageAgainstSheet('front', size(27, 19), size(28, 20), 1)).toEqual([]);
+    expect(pageAgainstSheet('front', size(18, 23), size(23, 36), 2)).toEqual([]);
+    expect(pageAgainstSheet('front', size(10, 10), size(23, 36), 2)[0]).toContain('much smaller than one of 2 cut from the 23 × 36 paper');
+  });
+
   test('what can\'t be checked is said, never passed in silence', () => {
     expect(pageAgainstSheet('front', null, size(23, 18), 1)[0]).toContain('upload it again');
     expect(pageAgainstSheet('back', size(23, 18), null, 1)[0]).toContain('no width and length in its master');

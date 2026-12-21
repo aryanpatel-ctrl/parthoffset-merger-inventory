@@ -5,7 +5,7 @@ import type { Response } from 'express';
 import { assertCan, Principal } from '../../../core/authz/authz';
 import { AuditService } from '../../../core/audit/audit.service';
 import { Ctx, DbService, Tx } from '../../../db/db.service';
-import { customerPos, documents, materialRequisitions, purchaseOrders, rfqs, storedFiles } from '../../../db/schema';
+import { customerPos, dispatches, documents, materialRequisitions, purchaseOrders, rfqs, storedFiles } from '../../../db/schema';
 import { FilesService, Upload } from '../../../integration/files/files.service';
 import { Auth, RequirePermission, RightInService } from '../../../modules/auth/auth.guard';
 import { PoService } from '../../../modules/purchasing/po.service';
@@ -151,7 +151,7 @@ export class CompatSupplierTermsController {
 }
 
 /** The documents whose files the screens keep (AttachmentsPanel docType) */
-const FILE_DOCS = { mr: materialRequisitions, rfq: rfqs, po: purchaseOrders, cpo: customerPos } as const;
+const FILE_DOCS = { mr: materialRequisitions, rfq: rfqs, po: purchaseOrders, cpo: customerPos, dsp: dispatches } as const;
 const READ = "the document type's read right for its company and plant (DocumentType.readRights)";
 const WRITE = "the document type's file right for its company and plant (DOC_RIGHTS: write, or own on your own document)";
 // One file, read to FILE_MAX_MB at most (the app's upload limit, uploadOptions)

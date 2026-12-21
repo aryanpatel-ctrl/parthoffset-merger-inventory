@@ -173,6 +173,8 @@ export const supplierInput = (b: Body): SupplierInput => present({
   code: text(b.supplierCode) ?? undefined,
   name: b.supplierName === undefined ? undefined : String(b.supplierName ?? ''),
   itemTypes: Array.isArray(b.itemTypes) ? b.itemTypes.map(String) : undefined,
+  // What it supplies (owner 2026-12-13: one Supplier screen for material, tooling and job work): its roles, when sent
+  roles: Array.isArray(b.roles) ? b.roles.map(String) : undefined,
   // Its default Price List (the route turns the screens' id into the platform's); '' or null: none
   defaultPriceListId: b.defaultPriceListId === undefined ? undefined : (b.defaultPriceListId || null) as string | null,
 }) as SupplierInput;

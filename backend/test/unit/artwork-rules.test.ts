@@ -4,7 +4,7 @@
  * order, tokens kept only as hashes.
  */
 import { describe, expect, test } from 'vitest';
-import { checkDesign, checkFeedback, checkNvz, NVZ_AREAS, nvzSaid, nvzWords, checkOpen, checkReminder, checkRevisions, decisionOf, mailWords, nextVersion, recipientsOf, whyNotDecide } from '../../src/modules/artwork/domain/artwork-rules';
+import { checkDesign, checkFeedback, checkMarkedPages, MAX_MARKED_PAGES, checkNvz, NVZ_AREAS, nvzSaid, nvzWords, checkOpen, checkReminder, checkRevisions, decisionOf, deviceKindOf, linkExpiry, mailWords, nextVersion, recipientsOf, whyNotDecide } from '../../src/modules/artwork/domain/artwork-rules';
 import { hashOf, isSecret, linkPathOf, newSecret, sameDevice } from '../../src/modules/artwork/domain/tokens';
 
 const DRIVE = 'https://drive.google.com/file/d/1AbC_def/view';
@@ -97,6 +97,23 @@ describe('the client\'s decision', () => {
     expect(() => checkOpen({ revokedReason: null, expiresAt: new Date(now.getTime() - 1) }, now)).toThrow('This approval link has expired: ask for a new one');
     expect(() => checkOpen({ revokedReason: 'withdrawn', expiresAt: link.expiresAt }, now)).toThrow('This link was withdrawn: a new one will be sent');
     expect(() => checkOpen({ revokedReason: 'replaced', expiresAt: link.expiresAt }, now)).toThrow('This link was replaced by the one in the latest reminder: use that one');
+    // No end date: it never expires (artwork.link_valid_days 0, the default, as the current app's links)
+    expect(() => checkOpen({ revokedReason: null, expiresAt: null }, new Date('2099-01-01'))).not.toThrow();
+  });
+
+  test('a link\'s end: the setting\'s days after it is sent; 0 or none, never', () => {
+    const now = new Date('2026-12-21T10:00:00Z');
+    expect(linkExpiry(0, now)).toBeNull();
+    expect(linkExpiry(undefined, now)).toBeNull();
+    expect(linkExpiry(3, now)?.toISOString()).toBe('2026-12-24T10:00:00.000Z');
+  });
+
+  test('the device a link is held by: a phone or tablet, else a computer (by the browser\'s User-Agent, as the current app)', () => {
+    expect(deviceKindOf('Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) Mobile/15E148')).toBe('mobile');
+    expect(deviceKindOf('Mozilla/5.0 (Linux; Android 14; Pixel 8)')).toBe('mobile');
+    expect(deviceKindOf('Mozilla/5.0 (iPad; CPU OS 17_0 like Mac OS X)')).toBe('mobile');
+    expect(deviceKindOf('Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15')).toBe('desktop');
+    expect(deviceKindOf(undefined)).toBe('desktop');
   });
 
   test('feedback: notes up to 500, marks on the design as a list, one attachment as a link', () => {
@@ -105,7 +122,9 @@ describe('the client\'s decision', () => {
     expect(() => checkFeedback({ clientAttachments: ['https://a/1', 'https://a/2'] })).toThrow('Only one file can be attached');
     expect(() => checkFeedback({ notes: 'x'.repeat(501) })).toThrow('Notes is at most 500 characters');
     expect(() => checkFeedback({ annotations: 'circle' })).toThrow('The marks on the design (annotations) are a list');
-    expect(() => checkFeedback({ annotations: ['x'.repeat(200_001)] })).toThrow('The marks on the design are too large (200 KB at most)');
+    // A few pages of marks (tens of KB each as the page sends them) are kept; past 1 MB, refused
+    expect(checkFeedback({ annotations: Array.from({ length: 6 }, () => `data:image/jpeg;base64,${'A'.repeat(80_000)}`) }).annotations).toHaveLength(6);
+    expect(() => checkFeedback({ annotations: ['x'.repeat(1_000_001)] })).toThrow('The marks on the design are too large (1 MB at most)');
   });
 });
 
@@ -126,5 +145,23 @@ describe('what the sender is told', () => {
     expect(mailWords('Link', links, 'Email is turned off on this server (MAIL_TRANSPORT=disabled)')).toBe('Link made, but no email was sent: Email is turned off on this server (MAIL_TRANSPORT=disabled). Give the client the link another way');
     expect(mailWords('Reminder 2', links, null)).toBe('Reminder 2 email queued to patelaryan2707+a@gmail.com, patelaryan2707+b@gmail.com');
     expect(mailWords('Link', links, 'off')).not.toMatch(/sent successfully/);
+  });
+});
+
+describe('the client\'s marked pages', () => {
+  const jpeg = 'data:image/jpeg;base64,' + Buffer.from([0xff, 0xd8, 0xff, 0xe0, 1, 2]).toString('base64');
+  const png = 'data:image/png;base64,' + Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0]).toString('base64');
+  test('kept only with marks; JPEG or PNG by their bytes; empty pages left out', () => {
+    expect(checkMarkedPages([jpeg], 0)).toEqual([]);
+    expect(checkMarkedPages(undefined, 2)).toEqual([]);
+    expect(checkMarkedPages([jpeg, null, png], 2).map((p) => p.ext)).toEqual(['.jpg', '.png']);
+  });
+  test('anything else, too many or too large: refused in words', () => {
+    expect(() => checkMarkedPages('x', 1)).toThrow('The marked pages are a list');
+    expect(() => checkMarkedPages(['data:image/jpeg;base64,' + Buffer.from('GIF89a').toString('base64')], 1)).toThrow('Marked page 1 is not a JPEG or PNG image');
+    expect(() => checkMarkedPages(['https://example.test/a.jpg'], 1)).toThrow('Marked page 1 is not a JPEG or PNG image');
+    expect(() => checkMarkedPages(Array(MAX_MARKED_PAGES + 1).fill(jpeg), 1)).toThrow(`At most ${MAX_MARKED_PAGES} marked pages`);
+    const big = 'data:image/jpeg;base64,' + Buffer.concat([Buffer.from([0xff, 0xd8, 0xff]), Buffer.alloc(1024 * 1024)]).toString('base64');
+    expect(() => checkMarkedPages([big], 1)).toThrow('Marked page 1 is larger than 1 MB');
   });
 });

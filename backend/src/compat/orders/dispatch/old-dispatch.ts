@@ -57,7 +57,15 @@ export const oldDispatch = (d: Dispatch, orderQuantity: (orderId: string) => num
     orderTotalQty: orderQuantity(l.orderId),
     // What submitted Packing Slips packed of it (ERPNext: Delivery Note Item › Packed Qty)
     packedQty: l.packedQty,
+    // Its delivery (owner 2026-12-21): damaged and short on arrival
+    damagedQty: l.damagedQty,
+    shortQty: l.shortQty,
   })),
+  // The invoice made for it in the accounts software, and its delivery (proof of delivery)
+  invoiceNo: d.invoiceNo ?? null,
+  invoiceDate: d.invoiceDate ?? null,
+  deliveredAt: d.deliveredAt ?? null,
+  receivedBy: d.receivedBy ?? null,
   totalQty: d.totalQty,
   plantId: d.plantId,
   plantName: d.plantName,

@@ -326,12 +326,25 @@ export const sobProcess = (m: Move, sob: Doc): { values: Record<string, unknown>
   };
   const front = side('front');
   const back = side('back');
+  // The bindings named ("Spiral Binding, Wire-O Binding": a calendar's may be several), each a Binding master's
+  const bindingIds = (() => {
+    const raw = text(sob.binding);
+    if (!raw || raw.toLowerCase() === 'no') return [] as string[];
+    const out: string[] = [];
+    for (const name of raw.split(',').map((x) => x.trim()).filter(Boolean)) {
+      const id = processOptionByName(m, 'binding', name);
+      if (!id) problems.push(`binding "${name}" is no Binding master's name (add it to that master in the current app)`);
+      else if (!out.includes(id)) out.push(id);
+    }
+    return out;
+  })();
   const option = (kind: 'binding' | 'pesting') => {
     const raw = text(sob[kind]);
     if (!raw || raw.toLowerCase() === 'no') return null;
+    if (kind === 'binding') return bindingIds[0] ?? null;
     if (raw.includes(',')) { problems.push(`${kind} "${raw}" names several; the platform keeps one`); return null; }
     const id = processOptionByName(m, kind, raw);
-    if (!id) problems.push(`${kind} "${raw}" is no ${kind === 'binding' ? 'Binding' : 'Pesting'} master's name (add it to that master in the current app)`);
+    if (!id) problems.push(`${kind} "${raw}" is no Pesting master's name (add it to that master in the current app)`);
     return id;
   };
   // Emboss as what is embossed (Brand Name, Brail, Picture: the current app's later form): embossed, the kinds kept
@@ -351,7 +364,7 @@ export const sobProcess = (m: Move, sob: Doc): { values: Record<string, unknown>
   const comment = want('comment', () => optionalText([text(sob.comment), ownNotes, ...kept].filter(Boolean).join('\n') || null, 'Comment', 2000));
   const values = {
     sizeInMm: want('size', () => optionalText(sob.sizeInMm, 'Size in mm', 50)) ?? null, boxStyleId, processSide, referenceId: want('reference', () => optionalText(sob.referenceId, 'Reference', 50)) ?? null,
-    front: front as PrintSide, back: back as PrintSide, ...(flags ?? {}), bindingId: option('binding'), pestingId: option('pesting'), comment: comment ?? null,
+    front: front as PrintSide, back: back as PrintSide, ...(flags ?? {}), bindingId: option('binding'), bindingIds, pestingId: option('pesting'), comment: comment ?? null,
   };
   return { values, problems };
 });

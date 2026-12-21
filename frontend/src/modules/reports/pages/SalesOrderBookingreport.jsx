@@ -26,6 +26,8 @@ export default function SalesOrderBookingreport() {
   const [selectedRows, setSelectedRows] = useState([]);
   const [reload, setReload] = useState(0);
   const [query, setQuery] = useState("");
+  // The list's column header sort ("-orderNo,-updatedAt"): the download sends it, with the search, as the old team's
+  const [listSort, setListSort] = useState("");
   const [filters, setFilters] = useState([{ columnName: "", searchType: "", searchValue: "" }]);
   const [fromDate, setFromDate] = useState("");
   const [toDate, setToDate] = useState("");
@@ -121,6 +123,8 @@ export default function SalesOrderBookingreport() {
       if (fromDate) queryParams.append("fromDate", fromDate);
       if (toDate) queryParams.append("toDate", toDate);
       if (statusTab) queryParams.append("status", statusTab);
+      if (query && String(query).trim()) queryParams.append("search", String(query).trim());
+      if (listSort) queryParams.append("sort", listSort);
 
       await downloadReport(`/sales-order-booking-report/sales-order-booking-download?${queryParams.toString()}`, "SalesOrderBookingReport.xlsx");
     } catch (error) {
@@ -371,6 +375,7 @@ export default function SalesOrderBookingreport() {
         setSelectedRows={setSelectedRows}
         reload={reload}
         query={query}
+        onSortChange={setListSort}
         setQuery={setQuery}
         showStatus={true}
         filters={filters}

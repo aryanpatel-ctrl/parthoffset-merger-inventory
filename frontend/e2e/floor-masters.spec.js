@@ -266,6 +266,13 @@ test("Employees (was Floor People): added with department, role, mobile, login a
 
   // Deactivated: gone from Active, under Inactive; activated, back under Active
   await sita.getByRole("button", { name: "Deactivate" }).click();
+  // Made inactive with a reason from Master › Reasons (owner 2026-12-02): Deactivate waits for it
+  const ask = page.getByRole("alertdialog").filter({ hasText: "Deactivate Sita Rao" });
+  await expect(ask.getByRole("button", { name: "Deactivate" })).toBeDisabled();
+  await ask.getByRole("button", { name: "Select Reason" }).click();
+  await page.getByRole("menuitem").first().click();
+  await page.keyboard.press("Escape");
+  await ask.getByRole("button", { name: "Deactivate" }).click();
   await saved(page, "Sita Rao is inactive");
   await expect(sita).toHaveCount(0);
   await tab(page, "floor-people-tabs", "Inactive");

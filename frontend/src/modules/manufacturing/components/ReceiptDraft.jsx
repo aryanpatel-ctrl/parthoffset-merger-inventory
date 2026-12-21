@@ -38,6 +38,10 @@ export default function ReceiptDraft({ prd, id, editing }) {
   const set = (k, v) => setForm((f) => ({ ...f, [k]: v }));
   const setQty = (i, v) => setForm((f) => ({ ...f, lines: f.lines.map((l, n) => (n === i ? { ...l, quantity: v } : l)) }));
   const pieces = form.lines.reduce((t, l) => t + (Number(l.quantity) || 0), 0);
+  // The last receipt's extra pieces (owner 2026-12-13): what the last step gave beyond the order and its overs (its cap),
+  // with the pieces typed now; none when the plant's setting leaves them out (the server sends no cap then)
+  const extra = form.final ? (prd.lines ?? []).reduce((t, l, i) => (l.cap === null || l.cap === undefined || l.stopped ? t
+    : t + Math.max(0, Number(l.made ?? 0) - Math.max(Number(l.cap), Number(l.received ?? 0) + (Number(form.lines[i]?.quantity) || 0)))), 0) : 0;
   const over = (prd.lines ?? []).map((l, i) => (Number(form.lines[i]?.quantity) || 0) > l.max ? `${l.productName}: at most ${formatNumber(l.max)} now` : "").filter(Boolean);
   const save = () => act(() => apiClient.put(`/production-jobs/receipts/${id}`, { ...form, scrapKg: form.scrapKg === "" ? null : Number(form.scrapKg), lines: form.lines.map((l) => ({ ...l, quantity: Number(l.quantity) || 0 })) }), { title: "Saved", message: `${prd.number} saved` }, "Not saved");
   const submit = () => act(() => apiClient.post(`/production-jobs/receipts/${id}/submit`, {}), { title: "Submitted", message: `${prd.number}: the pieces are in the finished goods store${prd.final ? "; the job is completed" : ""}` }, "Not submitted");
@@ -51,7 +55,7 @@ export default function ReceiptDraft({ prd, id, editing }) {
   const headline = !draft ? { color: "red", text: "Cancelled draft: nothing had moved." }
     : over.length ? { color: "red", text: over.join(" · ") }
       : !(pieces > 0) ? { color: "red", text: "Enter the pieces received: a receipt with no pieces is not submitted." }
-      : { color: "orange", text: `Draft: ${formatNumber(pieces)} pieces${form.final ? ", the job's last receipt" : ""}. Nothing has moved yet: Submit receives them.` };
+      : { color: "orange", text: `Draft: ${formatNumber(pieces)} pieces${form.final ? ", the job's last receipt" : ""}${extra > 0 ? `; ${formatNumber(extra)} more beyond the order and its overs go to finished goods stock as extra` : ""}. Nothing has moved yet: Submit receives them.` };
   const box = (value, onChange, testId, props = {}) => <Input size="sm" value={value} onChange={(e) => onChange(e.target.value)} data-testid={testId} {...props} />;
 
   return (

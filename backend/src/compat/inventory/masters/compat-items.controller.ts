@@ -112,14 +112,14 @@ class ItemRoutes {
   }
 
   create = (who: Principal, body: Body) => run(this.db, who, async (ctx) => {
-    const made = await this.items.create(ctx, this.kind.input(await this.withLinks(ctx, body)));
+    const made = await this.items.create(ctx, this.kind.input(await this.withLinks(ctx, body)), { form: true });
     await this.stockLevel(ctx, made.id, body || {});
     return this.answer(ctx, made.id);
   });
   update = (who: Principal, rawId: string, body: Body) => run(this.db, who, async (ctx) => {
     const before = await this.itemOf(ctx, rawId);
     const input = this.kind.input(await this.withLinks(ctx, body), before.attributes);
-    if (Object.keys(input).length) await this.items.update(ctx, before.id, input);
+    if (Object.keys(input).length) await this.items.update(ctx, before.id, input, { form: true });
     await this.stockLevel(ctx, before.id, body || {});
     const change = statusChange(body || {});
     if (change && change.to !== before.status) await this.items.setStatus(ctx, before.id, change.to, change.reason ?? undefined);

@@ -9,14 +9,15 @@ import { OrderFlowHooks } from '../sales/order-flow-hooks';
 import { SalesModule } from '../sales/sales.module';
 import { ArtworkApprovalService } from './artwork-approval.service';
 import { ArtworkController, PublicArtworkController } from './artwork.controller';
+import { ArtworkFileHooks } from './artwork-file-hooks';
 import { ARTWORK_LINK_DAYS, ARTWORK_PREPRESS_REQUIRED, ArtworkService, AW } from './artwork.service';
 
 /** ArtWork (design approval, the current app's Production → ArtWork): made from a completed SOB, approved by the client or by us */
 @Module({
   imports: [SalesModule, MastersModule],
   controllers: [ArtworkController, PublicArtworkController],
-  providers: [ArtworkService, ArtworkApprovalService],
-  exports: [ArtworkService, ArtworkApprovalService],
+  providers: [ArtworkService, ArtworkApprovalService, ArtworkFileHooks],
+  exports: [ArtworkService, ArtworkApprovalService, ArtworkFileHooks],
 })
 export class ArtworkModule implements OnModuleInit {
   constructor(
@@ -29,7 +30,8 @@ export class ArtworkModule implements OnModuleInit {
   onModuleInit(): void {
     this.settings.define({ key: ARTWORK_PREPRESS_REQUIRED, label: 'A design goes to the customer only with every prepress check done', schema: z.boolean(), default: false, scopes: ['tenant', 'company', 'plant'] });
     this.settings.define({ key: ARTWORK_MAX_REMINDERS, label: 'How many reminders an ArtWork version sent to the client may get (the last goes from the designer)', schema: z.number().int().min(1).max(10), default: MAX_REMINDERS, scopes: ['tenant', 'company', 'plant'] });
-    this.settings.define({ key: ARTWORK_LINK_DAYS, label: 'An ArtWork approval link works this many days after it is sent', schema: z.number().int().min(1).max(365), default: 30, scopes: ['tenant', 'company'] });
+    // 0 (the default, as the current app's links): a link never expires; a number of days: it stops that many days after it is sent
+    this.settings.define({ key: ARTWORK_LINK_DAYS, label: 'An ArtWork approval link works this many days after it is sent (0: it never expires)', schema: z.number().int().min(0).max(365), default: 0, scopes: ['tenant', 'company'] });
     // pending → (sent) approval pending → approved / correction required / rejected → sent again …; approved by us
     // without the client; the link withdrawn, an approval reverted; cancelled while nothing made from it is open.
     // The Job Sheet goes on only from an approved ArtWork. Numbered as the current app (A-1)

@@ -1,3 +1,4 @@
+import { sql } from 'drizzle-orm';
 import { Module, OnModuleInit } from '@nestjs/common';
 import { debitNoteLines, grnLines, purchaseReturnLines } from '../../db/schema';
 import { ItemUsageHooks, rowsNaming } from '../masters/item-usage-hooks';
@@ -50,6 +51,13 @@ export class ReceivingModule implements OnModuleInit {
     this.usage.provide('purchase returns', rowsNaming(purchaseReturnLines, purchaseReturnLines.itemId));
     this.usage.provide('debit notes', rowsNaming(debitNoteLines, debitNoteLines.itemId));
     this.holds.provide((ctx, lots) => this.returns.heldInLots(ctx, lots));
+    // A Lot Quality Hold names the supplier of its batch: the batch's last GRN not cancelled
+    this.holds.provideSupplier(async (ctx, lot) => {
+      const [grn] = (await ctx.tx.execute<{ supplier_id: string }>(sql`
+        select g.supplier_id from grn_lines l join grns g on g.id = l.grn_id join documents d on d.id = g.id
+        where l.item_id = ${lot.itemId} and l.batch = ${lot.batch} and g.company_id = ${lot.companyId} and d.status <> 'cancelled' order by d.created_at desc limit 1`)).rows;
+      return grn?.supplier_id ?? null;
+    });
     this.receipts.provide({ inOpenGrns: (ctx, poId) => this.grns.openGrnQuantities(ctx, poId), owedOnReturns: (ctx, poId) => this.returns.owedOn(ctx, poId), debitedSuppliers: (ctx, ids) => this.debitNotes.debitedSuppliers(ctx, ids), receivedLots: receivedLotsOf, openGateEntries: (ctx, poId) => this.gates.openNumbersForPo(ctx, poId) });
     // The current app's over_receipt_tolerance_percent and require_batch_number (S5b)
     this.settings.define({ key: OVER_RECEIPT_PERCENT, label: 'A PO line may receive this % more than it ordered (over-receipt tolerance; 0: never more)', schema: z.number().min(0).max(100), default: 0, scopes: ['tenant', 'company', 'plant'] });

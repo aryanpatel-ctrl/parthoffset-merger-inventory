@@ -183,6 +183,7 @@ export class OrderFlowService {
     const reason = typeof input.reason === 'string' && input.reason.trim() ? input.reason.trim() : null;
     if (!reason) throw new DomainError('Say why the quantity changes (reason)', 422);
     let batches: BatchInput[] | undefined;
+    let batchesOn = false;
     if (order.batchRequired) {
       if (input.batches !== undefined) {
         batches = checkBatches(input.batches);
@@ -192,9 +193,11 @@ export class OrderFlowService {
         throw new DomainError(`${order.number} has ${order.batches.length} batches: give each one's new quantity (together ${quantity})`, 422);
       }
     } else if (input.batches !== undefined && input.batches.length) {
-      throw new DomainError(`${order.number} is not in batches`, 422);
+      // "Batch Required? Yes" on an order without batches (the current app): it is in batches from now on
+      batches = checkBatches(input.batches);
+      batchesOn = true;
     }
-    const after = await this.updateOrder(ctx, order.id, { quantity, ...(batches ? { batches } : {}), reason: `Update Quantity on ${sob.number}: ${reason}` }, { quantityOnly: true, actor, creditReleaseReason: input.creditReleaseReason });
+    const after = await this.updateOrder(ctx, order.id, { quantity, ...(batches ? { batches } : {}), ...(batchesOn ? { batchRequired: true } : {}), reason: `Update Quantity on ${sob.number}: ${reason}` }, { quantityOnly: true, actor, creditReleaseReason: input.creditReleaseReason });
     if (after.quantity === order.quantity && JSON.stringify(after.batches) === JSON.stringify(order.batches)) throw new DomainError(`${order.number} already has ${quantity}${order.batchRequired ? ' in these batches' : ''}`, 409);
     return this.sobs.get(ctx, sobId);
   }

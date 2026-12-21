@@ -68,8 +68,10 @@ export class DocumentService {
   }
 
   /** Is this number already a document's of this type (in this tenant)? */
-  private async numberTaken(ctx: Ctx, docType: string, number: string): Promise<boolean> {
-    return (await ctx.tx.select({ id: documents.id }).from(documents).where(and(eq(documents.docType, docType), eq(documents.number, number))).limit(1)).length > 0;
+  private async numberTaken(ctx: Ctx, docType: string, number: string, anyCase = false): Promise<boolean> {
+    // A typed number: case does not make another one (JC-12 and jc-12 are one: the current app's rule for a typed Job Card number)
+    const same = anyCase ? sql`lower(${documents.number}) = lower(${number})` : eq(documents.number, number);
+    return (await ctx.tx.select({ id: documents.id }).from(documents).where(and(eq(documents.docType, docType), same)).limit(1)).length > 0;
   }
 
   /**
@@ -118,8 +120,8 @@ export class DocumentService {
     if (doc.number !== undefined && doc.number !== null) {
       number = typedNumber(doc.number, def.label);
       // Taken in this transaction with the type's numbers locked: two imports of one number can't both pass
-      await ctx.tx.execute(sql`select pg_advisory_xact_lock(hashtextextended(${`docnumber:${ctx.tenantId}:${doc.docType}:${number}`}, 0))`);
-      if (await this.numberTaken(ctx, doc.docType, number)) throw new DomainError(`${def.label} number ${number} is already used`, 409);
+      await ctx.tx.execute(sql`select pg_advisory_xact_lock(hashtextextended(${`docnumber:${ctx.tenantId}:${doc.docType}:${number.toLowerCase()}`}, 0))`);
+      if (await this.numberTaken(ctx, doc.docType, number, true)) throw new DomainError(`${def.label} number ${number} is already used`, 409);
     } else {
       number = def.numberOn ? null : await this.nextFree(ctx, doc.docType, doc.companyId, doc.at);
     }

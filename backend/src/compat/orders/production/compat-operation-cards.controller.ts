@@ -4,7 +4,7 @@ import { sql } from 'drizzle-orm';
 import { Principal } from '../../../core/authz/authz';
 import { DocumentService } from '../../../core/documents/documents.service';
 import { DbService } from '../../../db/db.service';
-import { floorPeople, machines, mrLines, reasons, shifts } from '../../../db/schema';
+import { floorPeople, items, machines, mrLines, reasons, shifts, tools } from '../../../db/schema';
 import { Auth, RequirePermission } from '../../../modules/auth/auth.guard';
 import { DowntimeService } from '../../../modules/manufacturing/downtime.service';
 import { EntryInput, OperationCardService } from '../../../modules/manufacturing/operation-card.service';
@@ -97,7 +97,20 @@ export class CompatOperationCardsController {
       // Its corrective cards (F11: rework at this step)
       const correctives = (await ctx.tx.execute<{ id: string; number: string; status: string }>(sql`select o.id, d.number, d.status from operation_cards o join documents d on d.id = o.id where o.corrects_id = ${uuid} order by o.created_at`)).rows;
       // Its in-process quality checks (J5)
-      const qualityChecks = (await ctx.tx.execute<{ id: string; number: string; status: string; result: string }>(sql`select q.id, d.number, d.status, q.result from process_quality_checks q join documents d on d.id = q.id where q.opc_id = ${uuid} order by q.created_at desc`)).rows;
+      // Each check's count (QC by quantity, owner 2026-12-13) and its rejected pieces' live Rejection Note
+      // Quality Hold (owner 2026-12-14): what it put on hold, why, and whether a live later check decided it
+      // Its rework (owner 2026-12-15): started (Start rework, or a whole-check note made before) and its rework card
+      const qualityChecks = (await ctx.tx.execute<{ id: string; number: string; status: string; result: string; accepted: number | null; rejected: number | null; rework: number | null; on_hold: number | null; hold_reason: string | null; hold_open: boolean; note_id: string | null; note_number: string | null; note_status: string | null; rework_started: boolean; rework_card_id: string | null; rework_card_number: string | null }>(sql`
+        select q.id, d.number, d.status, q.result, q.accepted::float8 as accepted, q.rejected::float8 as rejected, q.rework::float8 as rework, q.on_hold::float8 as on_hold, q.hold_reason,
+          rw.id is not null as rework_started, rw.corrective_id as rework_card_id, (select x.number from documents x where x.id = rw.corrective_id) as rework_card_number,
+          (q.on_hold is not null and d.status <> 'cancelled' and not exists (select 1 from process_quality_checks h join documents hd on hd.id = h.id where h.hold_of = q.id and hd.status <> 'cancelled')) as hold_open,
+          n.id as note_id, nd.number as note_number, nd.status as note_status
+        from process_quality_checks q join documents d on d.id = q.id
+        left join lateral (select n.id from rejection_notes n join documents x on x.id = n.id where n.check_id = q.id and x.status <> 'cancelled' and n.part is distinct from 'rework' limit 1) n on true
+        left join lateral (select n.id, n.corrective_id from rejection_notes n join documents x on x.id = n.id where n.check_id = q.id and x.status <> 'cancelled' and n.part is distinct from 'rejected' limit 1) rw on true
+        left join documents nd on nd.id = n.id
+        where q.opc_id = ${uuid} order by q.created_at desc`)).rows
+        .map(({ note_id: noteId, note_number: noteNumber, note_status: noteStatus, on_hold: onHold, hold_reason: holdReason, hold_open: holdOpen, rework_started: reworkStarted, rework_card_id: reworkCardId, rework_card_number: reworkCardNumber, ...q }) => ({ ...q, onHold, holdReason, holdOpen, noteId, noteNumber, noteStatus, reworkStarted, reworkCardId, reworkCardNumber }));
       return { ...(await this.cards.get(ctx, uuid)), downtime: await this.downtime.ofOperationCard(ctx, uuid), challans, correctives, qualityChecks };
     })));
   }
@@ -116,7 +129,7 @@ export class CompatOperationCardsController {
   async addEntry(@Auth() who: Principal, @Param('id') id: string, @Body() body: Body) {
     const done = await runAs(this.db, who, async (ctx) => {
       const uuid = await ownedDoc(this.docs, ctx, who, id, OPC, ENTER, NOT_FOUND);
-      return this.cards.addEntry(ctx, uuid, await this.entryOf(ctx, body));
+      return this.cards.addEntry(ctx, uuid, await this.entryOf(ctx, body), { once: true });
     });
     return oldOk(`${done.number}: entry saved`, mongoIds(done));
   }
@@ -142,6 +155,7 @@ export class CompatOperationCardsController {
       final: b.final === true,
       notAccountedReasonId: await ref(reasons, b.notAccountedReasonId, 'Reason'),
       overWasteReasonId: await ref(reasons, b.overWasteReasonId, 'Reason'),
+      overWasteReasonCode: textOf(b.overWasteReasonCode) || null,
       materials: await Promise.all(materials.map(async (m) => ({ mrLineId: (await ref(mrLines, m.mrLineId, 'MR line')) ?? undefined, quantity: Number(m.quantity) }))),
       note: textOf(b.note) || null,
       subOperation: textOf(b.subOperation) || null,
@@ -160,7 +174,64 @@ export class CompatOperationCardsController {
     return oldOk(`Asked the store: ${done.transfers.map((t) => t.number).join(', ')}`, mongoIds(done));
   }
 
+  /** A kept tool (Spot UV's film) chosen on the card while the step is not completed: { toolId } */
+  @Post(':id/tool')
+  @HttpCode(200)
+  @RequirePermission(ENTER)
+  async chooseTool(@Auth() who: Principal, @Param('id') id: string, @Body() body: Body) {
+    const done = await runAs(this.db, who, async (ctx) => {
+      const uuid = await ownedDoc(this.docs, ctx, who, id, OPC, ENTER, NOT_FOUND);
+      return this.cards.chooseTool(ctx, uuid, await platformId(ctx.tx, tools, body?.toolId, 'Tool not found'));
+    });
+    return oldOk(`${done.number}: tool chosen`, mongoIds(done));
+  }
+
+  /** The job's raw material (owner 2026-12-04, the card's Raw material tab): per material, per step, the extra asked, the returns */
+  @Get(':id/raw-material')
+  @RequirePermission(READ)
+  async rawMaterial(@Auth() who: Principal, @Param('id') id: string) {
+    return oldOk('Raw material', mongoIds(await readAs(this.db, who, async (ctx) => this.cards.rawMaterial(ctx, await ownedDoc(this.docs, ctx, who, id, OPC, READ, NOT_FOUND)))));
+  }
+
+  /** How much more to ask (owner 2026-12-13): ?itemId=&setup= — the suggestion, the free stock and what is uncovered */
+  @Get(':id/ask-material-form')
+  @RequirePermission(READ)
+  async askMaterialForm(@Auth() who: Principal, @Param('id') id: string, @Query() query: Record<string, unknown>) {
+    const out = await readAs(this.db, who, async (ctx) => {
+      const uuid = await ownedDoc(this.docs, ctx, who, id, OPC, READ, NOT_FOUND);
+      const itemId = textOf(query.itemId) ? await platformId(ctx.tx, items, query.itemId, 'Material not found') : null;
+      return this.cards.askMaterialForm(ctx, uuid, { itemId, setup: query.setup });
+    });
+    return oldOk('How much more to ask', mongoIds(out));
+  }
+
+  /** More material for the job from this card: { itemId, quantity, why } — a supplementary MR, as a draft */
+  @Post(':id/ask-material')
+  @HttpCode(200)
+  @RequirePermission(ENTER)
+  async askMaterial(@Auth() who: Principal, @Param('id') id: string, @Body() body: Body) {
+    const done = await runAs(this.db, who, async (ctx) => {
+      const uuid = await ownedDoc(this.docs, ctx, who, id, OPC, ENTER, NOT_FOUND);
+      const b = body ?? {};
+      const itemId = textOf(b.itemId) ? await platformId(ctx.tx, items, b.itemId, 'Material not found') : undefined;
+      return this.cards.askMaterial(ctx, who, uuid, { itemId, quantity: b.quantity, why: textOf(b.why) });
+    });
+    return oldOk(`${done.mr.number} made as a draft: submit it from its page`, mongoIds(done));
+  }
+
   /** The latest entry reversed: { reason } */
+  /** Correct the latest entry (owner 2026-12-13): { reason, ...the corrected entry's fields } */
+  @Post(':id/correct')
+  @HttpCode(200)
+  @RequirePermission(ENTER)
+  async correct(@Auth() who: Principal, @Param('id') id: string, @Body() body: Body) {
+    const done = await runAs(this.db, who, async (ctx) => {
+      const uuid = await ownedDoc(this.docs, ctx, who, id, OPC, ENTER, NOT_FOUND);
+      return this.cards.correctLast(ctx, uuid, { reason: textOf(body?.reason), entry: await this.entryOf(ctx, body) });
+    });
+    return oldOk(`${done.number}: its latest entry is corrected`, mongoIds(done));
+  }
+
   @Post(':id/reverse')
   @HttpCode(200)
   @RequirePermission(ENTER)
@@ -187,7 +258,7 @@ export class CompatOperationCardsController {
     const done = await runAs(this.db, who, async (ctx) => {
       const uuid = await ownedDoc(this.docs, ctx, who, id, OPC, ENTER, NOT_FOUND);
       const machineId = body?.machineId === undefined ? undefined : textOf(body.machineId) ? await platformId(ctx.tx, machines, body.machineId, 'Machine not found') : null;
-      const made = await this.rework.corrective(ctx, uuid, { quantity: Number(body?.quantity), operation: textOf(body?.operation) || null, forOperation: textOf(body?.forOperation) || null, machineId, note: textOf(body?.note) });
+      const made = await this.rework.corrective(ctx, uuid, { quantity: Number(body?.quantity), operation: textOf(body?.operation) || null, forOperation: textOf(body?.forOperation) || null, machineId, note: textOf(body?.note), reworksWaste: body?.reworksWaste === true });
       return this.cards.get(ctx, made.id);
     });
     return oldOk(`${done.number}: corrective card made`, mongoIds(done));
@@ -244,7 +315,7 @@ export class CompatOperationCardsController {
     return oldOk('Handed over', mongoIds(done));
   }
 
-  /** Started (or resumed) on its machine, the machine screen's Start (F13): { operatorId? } */
+  /** Started (or resumed) on its machine, the machine screen's Start (F13): { operatorId?, runSize? (the input it runs on) } */
   @Post(':id/start')
   @HttpCode(200)
   @RequirePermission(ENTER)
@@ -252,7 +323,7 @@ export class CompatOperationCardsController {
     const done = await runAs(this.db, who, async (ctx) => {
       const uuid = await ownedDoc(this.docs, ctx, who, id, OPC, ENTER, NOT_FOUND);
       const operatorId = textOf(body?.operatorId) ? await platformId(ctx.tx, floorPeople, body?.operatorId, 'Operator not found') : null;
-      return this.screen.start(ctx, uuid, { operatorId });
+      return this.screen.start(ctx, uuid, { operatorId, pauseOther: body?.pauseOther === true, runSize: body?.runSize === undefined || body?.runSize === '' ? null : (body?.runSize as number | string | null) });
     });
     return oldOk('Started', mongoIds(done));
   }

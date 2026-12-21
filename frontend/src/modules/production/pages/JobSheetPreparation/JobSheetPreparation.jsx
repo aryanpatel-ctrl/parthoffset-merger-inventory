@@ -22,6 +22,7 @@ import {
   Select,
   HStack,
   Button,
+  Tooltip,
 } from "@chakra-ui/react";
 import { useNavigate } from "react-router-dom";
 import { Helmet } from "react-helmet";
@@ -111,13 +112,14 @@ const pushDetailBatchRows = (detail, targetRows, row) => {
       openingPendingQty = prodNum > 0 && (savedPending + prodNum) <= oQty ? savedPending + prodNum : savedPending;
     }
 
-    const hasPending = explicitOpeningPending !== null
-      ? explicitOpeningPending < oQty
-      : !isManuallyClosed && openingPendingQty !== null && openingPendingQty > 0 && openingPendingQty < oQty;
-    const baseQty = explicitOpeningPending !== null ? explicitOpeningPending : (hasPending ? openingPendingQty : oQty);
+    const hasPending = !isManuallyClosed && (explicitOpeningPending !== null
+      ? explicitOpeningPending >= 0 && explicitOpeningPending < oQty
+      : openingPendingQty !== null && openingPendingQty > 0 && openingPendingQty < oQty);
+    // A row closed by hand has nothing pending: "(Closed)", its Pend/Exceed against 0 (TEAM's list)
+    const baseQty = isManuallyClosed ? 0 : (hasPending ? openingPendingQty : oQty);
 
     const pendExceed = formatPendingExceedQty(baseQty, prodNum);
-    const pendingQtyText = hasPending ? `(${openingPendingQty.toLocaleString()} Pending)` : null;
+    const pendingQtyText = isManuallyClosed ? "(Closed)" : (hasPending ? `(${openingPendingQty.toLocaleString()} Pending)` : null);
 
     const rawJobType = String(detail.artWork || detail.jobType || "").toLowerCase();
     const isRepeat = rawJobType === "repeat" || rawJobType === "repeat job";
@@ -517,9 +519,10 @@ export default function JobSheetPreparation() {
 
               // Every ArtWork approved (the server checks it again at Complete)
               const { allReady: isAllReady } = readinessOf(row);
+              const blocked = !isComplete && row.status !== 3 && !isAllReady;
 
               return (
-                  <Box>
+                  <Tooltip label={blocked ? "All artworks must be approved" : ""} isDisabled={!blocked} hasArrow placement="top" shouldWrapChildren>
                     <CustomButton
                       size="xs"
                       bg={isComplete ? "#1BC5BD" : "#EE9D01"}
@@ -536,7 +539,7 @@ export default function JobSheetPreparation() {
                     >
                       {isComplete ? "Complete" : "Pending"}
                     </CustomButton>
-                  </Box>
+                  </Tooltip>
               );
             },
           },
@@ -547,11 +550,16 @@ export default function JobSheetPreparation() {
               const isDone = isDoneFlag(row.jobCardFlag);
 
               const { allReady: isAllReady } = readinessOf(row);
+              const withClient = Number(row.artworksWithClient) > 0;
+              // Why it can't be made yet, on hover (TEAM's words)
+              const why = !isComplete ? "Job Sheet Status must be Complete"
+                : withClient ? "Approval Pending for associated ArtWorks"
+                  : !isAllReady ? "All Artworks must be approved" : undefined;
 
               // Show "Create Job Card" button if not already done
               if (!isDone && row.status !== 3) {
                 return (
-                    <Box>
+                    <Tooltip label={why || ""} isDisabled={!why} hasArrow placement="top" shouldWrapChildren>
                       <CustomButton
                         size="xs"
                         bg="#EE9D01"
@@ -566,9 +574,9 @@ export default function JobSheetPreparation() {
                           boxShadow: "md",
                         }}
                       >
-                        Job Card
+                        {withClient ? "Approval Pending" : "Job Card"}
                       </CustomButton>
-                    </Box>
+                    </Tooltip>
                 );
               }
 

@@ -45,6 +45,10 @@ export default function OrderDoc() {
   // Its ERPNext word from the server (statusWord: Draft, To Deliver, Completed, On Hold, Closed, Cancelled)
   const { label: word, color } = getIndicator("order", { status, statusWord: order.statusWord, onHold: order.onHold }) ?? indicatorForStatus("order", status) ?? { label: "", color: "gray" };
   const mayEdit = (hasPermission("orderreceivedreport_update") || hasPermission("orderReceived_update")) && !["cancelled", "closed"].includes(status);
+  // As TEAM's: once a Job Card is made for it (open or completed) the order is not edited again; the hover says why
+  const editAction = order.jobCardGenerated
+    ? { label: "Edit", isDisabled: true, tooltip: `Order Received cannot be edited after Job Card is generated${order.jobCards?.length ? ` (${order.jobCards.join(", ")})` : ""}`, onClick: () => {} }
+    : { label: "Edit", onClick: () => navigate(`/admin/order-received/update/${id}`) };
   // Its due day: the order's date plus its ETC days (the order form works it out the same way)
   const due = dayPlus(order.date, order.etc);
   const todayIndia = dayInIndia();
@@ -91,6 +95,8 @@ export default function OrderDoc() {
     { label: "Quantity", value: `${formatNumber(order.totalQuantity)} pieces` },
     { label: late ? "Was due" : "Due", value: due ? formatDate(due) : "—", color: late ? "indicator.red.fg" : undefined },
     { label: "Customer PO", value: order.poNo || cpo?.label || "—" },
+    // No warning box (owner 2026-12-04): a hold is its status pill and this fact (since when, by whom, why)
+    ...(order.onHold ? [{ label: "On hold", color: "indicator.orange.fg", value: `${order.heldAt ? formatDate(order.heldAt) : "—"}${order.heldBy?.name ? ` (${order.heldBy.name})` : ""}${order.holdReason ? `: ${order.holdReason}` : ""}${order.heldWithCpo ? " · with its Customer PO" : ""}` }] : []),
     // Kept by the server as its dispatches and returns move (report 2026-12-01 item 19)
     // Kept by the server as its deliveries and returns move (ERPNext: delivered_qty, per_delivered)
     ...(status === "complete" || status === "closed" ? [{ label: "Delivered", value: `${formatNumber(order.deliveredQty || 0)} pieces (${formatNumber(order.perDelivered || 0)}%)` }] : []),
@@ -119,8 +125,8 @@ export default function OrderDoc() {
           [{ name: "deliveryAt", label: "Deliver to", value: [order.deliveryAt, order.deliveryAtAddress].filter(Boolean).join(": ") }, { name: "consignee", label: "Consignee", value: [order.consigneeName, order.consigneeAddress].filter(Boolean).join(", ") }, { name: "batches", label: "Batches", value: batches.length ? batches.map((b) => `${b.batchName ?? b.name} (${formatNumber(b.qty ?? b.quantity)})`).join(", ") : "" }],
         ]} />
       </FieldSection>
-      <FieldSection label="Notes" hidden={!order.extraNotes}>
-        <FieldGrid columns={[[{ name: "notes", label: "Extra notes", value: order.extraNotes || "", type: "textarea" }]]} />
+      <FieldSection label="Notes" hidden={!order.extraNotes && !order.comment}>
+        <FieldGrid columns={[[{ name: "notes", label: "Extra notes", value: order.extraNotes || "", type: "textarea" }, { name: "comment", label: "Comment", value: order.comment || "", type: "textarea" }]]} />
       </FieldSection>
     </Box>
   );
@@ -132,8 +138,8 @@ export default function OrderDoc() {
         title={order.orderNo}
         subtitle={[order.product?.productName, order.client?.name || order.client?.clientName].filter(Boolean).join(" · ")}
         indicator={<span data-testid="order-status"><StatusIndicator size="md" indicator={{ label: word, color }} /></span>}
-        primaryAction={mayEdit && status === "pending" ? { label: "Complete order", onClick: () => complete(), isLoading: busy } : mayEdit ? { label: "Edit", onClick: () => navigate(`/admin/order-received/update/${id}`) } : undefined}
-        secondaryAction={mayEdit && status === "pending" ? { label: "Edit", onClick: () => navigate(`/admin/order-received/update/${id}`) } : undefined}
+        primaryAction={mayEdit && status === "pending" ? { label: "Complete order", onClick: () => complete(), isLoading: busy } : mayEdit ? editAction : undefined}
+        secondaryAction={mayEdit && status === "pending" ? editAction : undefined}
         busy={busy}
         menu={[
           // ERPNext's Sales Order › Create › Production Plan: a new Job Sheet with this order's ArtWorks (refused, with why, when none is left to plan)
@@ -144,11 +150,6 @@ export default function OrderDoc() {
           ...(mayClose && status === "closed" ? [{ label: "Reopen for dispatch…", onClick: () => setClosing("reopen") }] : []),
           ...(mayCancel ? [{ label: "Cancel order…", danger: true, onClick: () => setCancelling(true) }] : []),
         ]}
-        notice={order.onHold
-          ? { color: "orange", text: `On Hold since ${order.heldAt ? formatDate(order.heldAt) : "—"}${order.heldBy?.name ? ` (${order.heldBy.name})` : ""}: ${order.holdReason || ""}.${order.heldWithCpo ? " Held with its Customer PO: resume the PO." : " No Job Sheet, MR or delivery until it is resumed."}` }
-          : late
-          ? { color: "red", text: `Past its due date (${formatDate(due)}) and not dispatched yet.` }
-          : status === "pending" ? { color: "blue", text: `${due ? `Due ${formatDate(due)}. ` : ""}Complete the order to make its SOB.` } : null}
         stepBar={<FlowPath trail={trail} current="OR" />}
         tabs={[
           { key: "details", label: "Order", content: details },

@@ -42,6 +42,9 @@ const jobOutput = (o: JobOutput) => ({
   job: traceDoc(o.job),
   made: o.made.map(({ itemId, order, ...m }) => ({ ...m, item: L(itemId), order: traceDoc(order) })),
   dispatched: o.dispatched.map(({ itemId, order, dispatch, client, ...d }) => ({ ...d, item: L(itemId), order: traceDoc(order), dispatch: traceDoc(dispatch), client: client ? { _id: L(client.id), name: client.name } : null })),
+  // The runs that worked it and its job work (owner 2026-12-13)
+  runs: o.runs.map(({ card, ...r }) => ({ ...r, card: traceDoc(card) })),
+  jobWork: o.jobWork.map(({ challan, ...w }) => ({ ...w, challan: traceDoc(challan) })),
 });
 const NO_STOCK_EVER = 'No stock has ever been recorded for this item.';
 const text = (v: unknown) => (typeof v === 'string' ? v : '');
@@ -123,7 +126,7 @@ export class CompatStockController {
       return {
         job: traceDoc(used.job),
         materials: used.materials.map(({ itemId, origin, ...m }) => ({ ...m, item: L(itemId), origin: origin.map(traceLine) })),
-        ...(({ made, dispatched }) => ({ made, dispatched }))(jobOutput({ job: used.job, made: used.made, dispatched: used.dispatched })),
+        ...(({ made, dispatched, runs, jobWork }) => ({ made, dispatched, runs, jobWork }))(jobOutput({ job: used.job, made: used.made, dispatched: used.dispatched, runs: used.runs, jobWork: used.jobWork })),
       };
     });
     return oldOk('Materials of the job', data);

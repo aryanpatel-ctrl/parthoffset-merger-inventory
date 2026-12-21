@@ -32,7 +32,7 @@ import { OrderInput, OrdersService } from '../src/modules/sales/orders.service';
 import { SobService } from '../src/modules/sales/sob.service';
 import { startApp } from './helpers';
 
-const NO_PDF = { withoutPdfReason: 'No PDF in this test: inks at 1 Kg a colour' };
+const NO_PDF = { withoutPdfReason: 'No PDF in this test: inks estimated' };
 const DRIVE = 'https://drive.google.com/file/d/1AbCdEf/view';
 const cmyk = { c: true, m: true, y: true, k: true };
 
@@ -173,7 +173,7 @@ describe('an ArtWork', () => {
     expect(page.body.data.foilTypeNames).toEqual(['Gold']);
   });
 
-  test('with the signed copy asked for, the client approves by giving its link (the file upload is not served)', async () => {
+  test('with the signed copy asked for, the client approves by giving its link (the file upload is not served), or without it once they confirm (TEAM)', async () => {
     const o = await order({ artworkNumber: 'PNT-41' });
     await inT((ctx) => app.get(ArtworkService).update(ctx, o.aw, { nvz: ['Batch No'], artworkEmail: 'hetnpatel2004+design-sunpharma-com@gmail.com' }));
     const sent = await inT((ctx) => app.get(ArtworkService).sendLink(ctx, o.aw, { driveLinks: [DRIVE], attachmentRequired: true }));
@@ -181,14 +181,20 @@ describe('an ArtWork', () => {
     const page = await http().get(`/compat/api${path}`);
     const cookie = page.headers['set-cookie'];
     const submit = (body: Record<string, unknown>) => http().post(`/compat/api${path.replace('?', '/submit?')}`).set('Cookie', cookie).send({ decision: 'Approve', clientName: 'R Mehta', ...body });
-    const without = await submit({});
-    expect(without.status).toBe(400);
-    expect(without.body.message).toMatch(/^Attach the signed copy/);
     const upload = await http().post('/compat/api/public/upload-feedback').send({});
     expect(upload.body.message).toBe('Uploading a file here is not available: paste a link to the signed copy instead');
     const decided = await submit({ clientAttachments: ['https://drive.google.com/file/d/1Signed/view'] });
     expect(decided.status).toBe(200);
     expect((await inT((ctx) => app.get(DocumentService).get(ctx, o.aw))).status).toBe('approved');
+
+    // Another: approved without the signed copy (the page's Proceed Without File → Yes, Proceed): taken
+    const p = await order({ artworkNumber: 'PNT-43' });
+    await inT((ctx) => app.get(ArtworkService).update(ctx, p.aw, { nvz: ['Batch No'], artworkEmail: 'hetnpatel2004+design-sunpharma-com@gmail.com' }));
+    const sent2 = await inT((ctx) => app.get(ArtworkService).sendLink(ctx, p.aw, { driveLinks: [DRIVE], attachmentRequired: true }));
+    const path2: string = sent2.links.find((l: { kind: string }) => l.kind === 'client')?.linkPath ?? sent2.links[0].linkPath;
+    const page2 = await http().get(`/compat/api${path2}`);
+    const without = await http().post(`/compat/api${path2.replace('?', '/submit?')}`).set('Cookie', page2.headers['set-cookie']).send({ decision: 'Approve', clientName: 'R Mehta', clientAttachments: [] });
+    expect([without.status, without.body.data.artWorkStatus]).toEqual([200, 'approved']);
   });
 
   test('the design-number check finds the number itself, whatever the user\'s plants and however many orders match the words', async () => {
@@ -200,6 +206,38 @@ describe('an ArtWork', () => {
     // Its own order's number is not another's
     expect((await check('PNT-40', 'planner', mine.aw)).body.data.exists).toBe(false);
     expect((await check('PNT-4')).body.data.exists).toBe(false);
+  });
+
+  test('Cancel approval: Order Cancel (its code) cancels the ArtWork into Cancelled Records; another reason takes the link back', async () => {
+    const send = async (n: string) => {
+      const o = await order({ artworkNumber: n });
+      await inT((ctx) => app.get(ArtworkService).update(ctx, o.aw, { nvz: ['Batch No'], artworkEmail: 'patelaryan2707+design@gmail.com' }));
+      await inT((ctx) => app.get(ArtworkService).sendLink(ctx, o.aw, { driveLinks: [DRIVE] }));
+      return o.aw;
+    };
+    const cancelApproval = (id: string, body: Record<string, unknown>, name = 'admin') => http().post(`/compat/admin/art-work/${legacyId(id)}/cancel-approval`).set(as(name)).send(body);
+    const status = async (id: string) => (await inT((ctx) => app.get(DocumentService).get(ctx, id))).status;
+
+    const one = await send('PNT-50');
+    expect((await cancelApproval(one, { reason: 'Order Cancel', reasonCode: 'ORDER_CANCEL' }, 'planner')).status).toBe(403);
+    const cancelled = await cancelApproval(one, { reasons: ['Order Cancel'], reason: 'Order Cancel', reasonCode: 'ORDER_CANCEL' });
+    expect(cancelled.status).toBe(200);
+    expect(await status(one)).toBe('cancelled');
+    // Kept with the Approval Cancellation Logs, as TEAM's (who, when, the status it left, the reason)
+    expect(cancelled.body.data.cancellationLogs).toEqual([expect.objectContaining({
+      previousStatus: 'approval_pending', newStatus: 'cancelled', reasons: ['Order Cancel'], otherReason: '', cancelledBy: expect.objectContaining({ name: expect.any(String) }),
+    })]);
+
+    const two = await send('PNT-51');
+    const back = await cancelApproval(two, { reason: 'Other: wrong file sent', reasonCode: 'OTHER' });
+    expect(back.status).toBe(200);
+    expect(await status(two)).toBe('pending');
+    // The form's Approval Cancellation Logs (old app): when, who, the status it left, the reason and what was typed
+    expect(back.body.data.isApprovalCancelled).toBe(true);
+    expect(back.body.data.cancellationLogs).toEqual([expect.objectContaining({
+      previousStatus: 'approval_pending', newStatus: 'pending', reasons: ['Other'], otherReason: 'wrong file sent', cancelledBy: expect.objectContaining({ name: expect.any(String) }),
+    })]);
+    expect(Array.isArray(back.body.data.reminderLogs)).toBe(true);
   });
 
   test('the list\'s Category filter is applied', async () => {

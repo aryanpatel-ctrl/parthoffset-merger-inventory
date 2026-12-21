@@ -5,7 +5,7 @@ import { can, Principal } from '../../../core/authz/authz';
 import { DocumentService } from '../../../core/documents/documents.service';
 import { Ctx, DbService } from '../../../db/db.service';
 import { and, eq, inArray, ne, sql } from 'drizzle-orm';
-import { artworks, categories, clients, documents, ordersReceived, paperTypes, products, salesOrderBookings, users } from '../../../db/schema';
+import { artworks, artworkVersions, categories, changeLog, clients, documents, ordersReceived, paperTypes, products, salesOrderBookings, users } from '../../../db/schema';
 import { dateOf } from '../../../common/fields';
 import { PendingQtyService } from '../../../modules/reports/pending-qty.service';
 import { ArtworkApprovalService } from '../../../modules/artwork/artwork-approval.service';
@@ -21,6 +21,7 @@ import { ProcessOptionsService } from '../../../modules/masters/process-options.
 import { ProductsService } from '../../../modules/masters/products.service';
 import { scopeOfAny } from '../../../core/authz/data-scope';
 import { SOB } from '../../../modules/sales/order-flow-hooks';
+import { OrdersService } from '../../../modules/sales/orders.service';
 import { SobService } from '../../../modules/sales/sob.service';
 import { UsersService } from '../../../modules/users/users.service';
 import { FilesService } from '../../../integration/files/files.service';
@@ -35,6 +36,32 @@ import { loadMasters, reasonOf, SalesMasters } from '../sales/sales-input';
 import { oldSob, PlatformSob, sobMasterIds, userRef } from '../sales/sales-shapes';
 import { oldArtwork, oldPublicPage, PlatformArtwork, PublicPage } from './artwork-shapes';
 import { assertFresh } from '../../compat-version';
+
+/**
+ * The job's details the approval page prints in its footer (the SOB's processes, paper, category, designer), as the
+ * current app populated them: a whitelist only (no rate, no notes, no addresses), for the client's link and the preview
+ */
+const JOB_FIELDS = ['sobNo', 'totalQuantity', 'gsm', 'sizeInMm', 'processSide', 'pesting', 'emboss', 'dieCut', 'dieCutEmboss', 'cutting', 'folding', 'binding',
+  'backToBackPesting', 'windowPesting', 'printingFrontSide', 'printingBackSide', 'frontCoating', 'backCoating', 'frontLamination', 'backLamination',
+  'foilsFrontSide', 'foilsFrontSideDetails', 'foilsBackSide', 'foilsBackSideDetails', 'spotUvFrontSide', 'spotUvBackSide'];
+export const jobDetailsOf = async (ctx: Ctx, sobsService: SobService, masters: SalesMasters, sobId: string | undefined, designerId: string | null | undefined) => {
+  if (!sobId) return {};
+  const [sob] = await sobsService.getMany(ctx, [sobId]) as unknown as PlatformSob[];
+  if (!sob) return {};
+  const wanted = [sobMasterIds(sob)];
+  if (designerId) wanted[0].users.push(designerId);
+  const m = await loadMasters(ctx, masters, wanted);
+  const old = oldSob(sob, m) as unknown as Record<string, unknown>;
+  const job: Record<string, unknown> = Object.fromEntries(JOB_FIELDS.filter((k) => old[k] !== undefined).map((k) => [k, old[k]]));
+  const categoryId = sob.order.categoryId;
+  const [cat] = categoryId ? await ctx.tx.select({ id: categories.id, name: categories.name, processForm: categories.processForm, sizeDimensions: categories.sizeDimensions }).from(categories).where(eq(categories.id, categoryId)).limit(1) : [];
+  const category = cat ? { _id: cat.id, name: cat.name, categoryName: cat.name, processForm: cat.processForm, sizeDimensions: cat.sizeDimensions } : null;
+  const paper = sob.order.paperTypeId ? m.paperTypes.get(sob.order.paperTypeId) : undefined;
+  const paperType = paper ? { _id: paper.id, name: paper.name, paperName: paper.name } : null;
+  const designer = designerId ? m.users.get(designerId) : undefined;
+  Object.assign(job, { _id: sob.id, category, paperType });
+  return { salesOrderBookingId: job, salesOrderBooking: job, sobNo: job.sobNo, category, paperType, designerName: designer ? { _id: designer.id, name: designer.name } : null };
+};
 
 const RIGHT = 'artWork';
 const REVERT = 'artWork_revert';
@@ -85,10 +112,28 @@ export class CompatArtworkController {
     private readonly pending: PendingQtyService,
     private readonly files: FilesService,
     private readonly outbound: OutboundService,
+    private readonly approvals: ArtworkApprovalService,
+    private readonly orders: OrdersService,
     clients: ClientsService, products: ProductsService, categories: CategoriesService, paperTypes: PaperTypesService,
     orderModes: OrderModesService, options: ProcessOptionsService, items: ItemsService, usersService: UsersService,
   ) {
     this.masters = { clients, products, categories, paperTypes, orderModes, options, items, users: usersService };
+  }
+
+  /**
+   * The Artwork Number typed on the ArtWork form (or with Send to Client) is its order's design number, as the SOB's edit
+   * saves it: upper-cased, on the order, with the order's own rules (at most 20, not another product's, the order still
+   * open to edits). Blank or the same: nothing. Returns whether it changes
+   */
+  private async artworkNumberOf(ctx: Ctx, artworkId: string, value: unknown): Promise<{ orderId: string; number: string } | null> {
+    if (typeof value !== 'string' || !value.trim()) return null;
+    const number = value.trim().toUpperCase();
+    const a = await this.artworks.get(ctx, artworkId);
+    return number === (a.order.artworkNumber ?? '') ? null : { orderId: a.order.id, number };
+  }
+
+  private async saveArtworkNumber(ctx: Ctx, change: { orderId: string; number: string } | null) {
+    if (change) await this.orders.update(ctx, change.orderId, { artworkNumber: change.number });
   }
 
   private async doc(ctx: Ctx, id: string) {
@@ -102,8 +147,12 @@ export class CompatArtworkController {
     const list = await this.artworks.getMany(ctx, ids) as unknown as PlatformArtwork[];
     const sobs = await this.sobs.getMany(ctx, list.map((a) => a.sobId)) as unknown as PlatformSob[];
     const wanted = sobs.map(sobMasterIds);
-    // Who made each ArtWork is named too
-    wanted[0]?.users.push(...list.map((a) => a.createdBy).filter((u): u is string => !!u));
+    // The approval cancellations (the form's Approval Cancellation Logs): each withdraw of a link, revert of an
+    // approval and Order Cancel (ArtworkService.cancelForOrder), from the ArtWork's change log, with who did it and why
+    const cancels = list.length ? await ctx.tx.select({ id: changeLog.id, docId: changeLog.docId, changes: changeLog.changes, reason: changeLog.reason, userId: changeLog.userId, at: changeLog.at })
+      .from(changeLog).where(and(inArray(changeLog.docId, list.map((a) => a.id)), sql`${changeLog.meta}->>'action' in ('withdraw', 'revert', 'order_cancel')`)).orderBy(changeLog.seq) : [];
+    // Who made each ArtWork is named too, and who cancelled an approval
+    wanted[0]?.users.push(...list.map((a) => a.createdBy).filter((u): u is string => !!u), ...cancels.map((c) => c.userId).filter((u): u is string => !!u));
     const m = await loadMasters(ctx, this.masters, wanted);
     // The UPS its product usually prints (owner 2026-11-17): the Job Sheet row starts with it
     const productIds = [...new Set(list.map((a) => a.order.productId).filter((p): p is string => !!p))];
@@ -111,7 +160,25 @@ export class CompatArtworkController {
     return list.flatMap((a) => {
       const sob = sobs.find((s) => s.id === a.sobId);
       if (!sob) return [];
-      return [{ ...oldArtwork(a, oldSob(sob, m)), ups: (a.order.productId ? ups.get(a.order.productId) : null) ?? null, createdBy: userRef(m, a.createdBy) }];
+      const old = oldArtwork(a, oldSob(sob, m));
+      const cancellationLogs = cancels.filter((c) => c.docId === a.id).map((c) => {
+        const status = ((c.changes ?? []) as { field: string; from: unknown; to: unknown }[]).find((x) => x.field === 'status' || x.field === 'approvalCancelled');
+        // The modal sends "<reason>" or "<reason>: <what was typed>"
+        const text = c.reason ?? '';
+        const cut = text.indexOf(': ');
+        return {
+          _id: c.id, cancelledAt: c.at, cancelledBy: userRef(m, c.userId), previousStatus: status?.from ?? null, newStatus: status?.to ?? null,
+          reasons: text ? [cut > 0 ? text.slice(0, cut) : text] : [], otherReason: cut > 0 ? text.slice(cut + 2) : '',
+        };
+      });
+      // Cancelled until a version is sent again after the last cancellation
+      const lastCancel = cancellationLogs.at(-1)?.cancelledAt;
+      const lastSent = a.versions.at(-1)?.createdAt;
+      const isApprovalCancelled = !!lastCancel && (!lastSent || new Date(lastSent as Date | string) < new Date(lastCancel));
+      return [{
+        ...old, reminderLogs: old.reminders, cancellationLogs, isApprovalCancelled,
+        ups: (a.order.productId ? ups.get(a.order.productId) : null) ?? null, createdBy: userRef(m, a.createdBy),
+      }];
     });
   }
 
@@ -410,7 +477,8 @@ export class CompatArtworkController {
         return this.doc(ctx, uuid);
       }
       const input = await this.inputOf(ctx, body);
-      if (Object.keys(input).some((k) => k !== 'reason')) {
+      const numberChange = await this.artworkNumberOf(ctx, uuid, body.artWorkNumber);
+      if (Object.keys(input).some((k) => k !== 'reason') || numberChange) {
         // Owner 2026-11-21: what a role's name used to allow is a right the server checks too
         const current = await this.artworks.get(ctx, uuid);
         if (current.status === 'approved' && !can(who, 'completedOrder_edit')) {
@@ -419,7 +487,8 @@ export class CompatArtworkController {
         if (input.designerId && input.designerId !== who.userId && input.designerId !== current.designerId && !can(who, 'designer_chooseAny')) {
           throw new CompatError(403, 'You may name only yourself as the designer (designer_chooseAny)');
         }
-        await this.artworks.update(ctx, uuid, input);
+        await this.saveArtworkNumber(ctx, numberChange);
+        if (Object.keys(input).some((k) => k !== 'reason')) await this.artworks.update(ctx, uuid, input);
       }
       const send = (body.sendForApproval ?? {}) as Body;
       const correction = (body.correctionInformation ?? {}) as Body;
@@ -432,11 +501,31 @@ export class CompatArtworkController {
         await this.artworks.approveInternal(ctx, uuid, {
           driveLinks: links, pages: Array.isArray(send.artworkPages) ? send.artworkPages : [], imageUrl: blank(body.artworkImage) ? null : body.artworkImage,
           note: reasonOf(body) ?? null,
+          // The Date & Time typed for the approval (the form's sendForApproval.dateAndTime), else Received Approval Date
+          approvedAt: [send.dateAndTime, send.date, correction.receivedApprovalDate].find((v) => !blank(v)) ?? null,
         });
       }
       return this.doc(ctx, uuid);
     });
     return oldOk(cancel ? 'ArtWork deleted successfully' : 'ArtWork updated successfully', mongoIds(doc));
+  }
+
+  /**
+   * The form's View of a version (the current app's /admin/production/art-work/preview/:id): the client's page as it
+   * was for that entry, read only, with the job's details. Read by who may read ArtWorks; no link token is needed
+   */
+  @Get(':id/preview')
+  @RequirePermission(`${RIGHT}_read`)
+  async preview(@Auth() who: Principal, @Param('id') id: string, @Query() query: Body) {
+    const page = await readAs(this.db, who, async (ctx) => {
+      const uuid = await ownedDoc(this.docs, ctx, who, id, AW, `${RIGHT}_read`, NOT_FOUND);
+      const asked = textOf(query.entryId).trim();
+      const entryId = asked ? await platformId(ctx.tx, artworkVersions, asked, 'That version of the ArtWork was not found') : null;
+      const data = await this.approvals.preview(ctx, uuid, entryId) as unknown as PublicPage & { sobId?: string; designerId?: string | null };
+      const job = await jobDetailsOf(ctx, this.sobs, this.masters, data.sobId, data.designerId);
+      return { ...oldPublicPage(legacyId(uuid), data, ''), ...job, isReadOnlyLink: true, previewEntryNo: data.link.entryNo };
+    });
+    return oldOk('ArtWork fetched successfully', mongoIds(page));
   }
 
   /** The prepress checks of the design being prepared, and the revision in use */
@@ -465,6 +554,8 @@ export class CompatArtworkController {
     if (!links.length && !pages.length) throw new CompatError(400, 'Google Drive link or artwork pages are required');
     const out = await runAs(this.db, who, async (ctx) => {
       const uuid = await ownedDoc(this.docs, ctx, who, id, AW, `${RIGHT}_update`, NOT_FOUND);
+      // The Artwork Number typed with it is saved on the order first (the current app's Send Link took it too)
+      await this.saveArtworkNumber(ctx, await this.artworkNumberOf(ctx, uuid, b.artWorkNumber));
       const sent = await this.artworks.sendLink(ctx, uuid, {
         driveLinks: links, pages, attachmentRequired: b.isAttachmentRequired === true || b.isAttachmentRequired === 'true',
         ...(b.email !== undefined ? { artworkEmail: blank(b.email) ? null : String(b.email) } : {}),
@@ -482,8 +573,15 @@ export class CompatArtworkController {
   async sendReminder(@Auth() who: Principal, @Param('id') id: string, @Body() body: Body) {
     const out = await runAs(this.db, who, async (ctx) => {
       const uuid = await ownedDoc(this.docs, ctx, who, id, AW, `${RIGHT}_update`, NOT_FOUND);
-      const n = body?.reminderNumber ?? body?.reminderNo;
-      const sent = await this.artworks.sendReminder(ctx, uuid, n === undefined ? {} : { reminderNo: Number(n) });
+      const b = body || {};
+      const n = b.reminderNumber ?? b.reminderNo;
+      // As the current app's: the form's artwork email, viewers (added) and designer go with it
+      const sent = await this.artworks.sendReminder(ctx, uuid, {
+        ...(n === undefined ? {} : { reminderNo: Number(n) }),
+        ...(b.email !== undefined ? { artworkEmail: blank(b.email) ? null : String(b.email) } : {}),
+        ...(Array.isArray(b.viewerEmails) ? { viewerEmails: b.viewerEmails.map(String).filter((e) => e.trim()) } : {}),
+        ...(isId(refOf(b.designerName)) ? { designerId: await platformId(ctx.tx, users, refOf(b.designerName), 'Designer not found') } : {}),
+      });
       return { reminderNo: sent.reminderNo, links: sent.links, artWork: await this.doc(ctx, uuid) };
     });
     return oldOk(mailWords(`Reminder ${out.reminderNo}`, out.links, this.outbound.emailOff()), mongoIds(out.artWork));
@@ -509,6 +607,13 @@ export class CompatArtworkController {
     const doc = await runAs(this.db, who, async (ctx) => {
       const uuid = await ownedDoc(this.docs, ctx, who, id, AW, `${RIGHT}_update`, NOT_FOUND);
       const reason = reasonOf(body || {}) ?? textOf(body?.cancellationReason) ?? '';
+      // Master › Reasons › approval_cancel's Order Cancel (code ORDER_CANCEL): the order is cancelled, so the ArtWork
+      // goes to Cancelled Records as the current app did, with the list's Cancel right; refused while a Job Sheet is open
+      if (textOf(body?.reasonCode).trim().toUpperCase() === 'ORDER_CANCEL') {
+        await ownedDoc(this.docs, ctx, who, uuid, AW, `${RIGHT}_delete`, NOT_FOUND);
+        await this.artworks.cancelForOrder(ctx, uuid, reason || 'Order Cancel');
+        return this.doc(ctx, uuid);
+      }
       const status = (await this.artworks.get(ctx, uuid)).status;
       if (status === 'approved') {
         await ownedDoc(this.docs, ctx, who, uuid, AW, REVERT, NOT_FOUND);
@@ -542,7 +647,25 @@ const NOT_VALID = 'This approval link is not valid';
 @UseFilters(CompatExceptionFilter)
 @UseInterceptors(CompatStatusInterceptor)
 export class CompatPublicArtworkController {
-  constructor(private readonly approvals: ArtworkApprovalService) {}
+  private readonly masters: SalesMasters;
+
+  constructor(
+    private readonly approvals: ArtworkApprovalService,
+    private readonly db: DbService,
+    private readonly sobs: SobService,
+    clients: ClientsService, products: ProductsService, categories: CategoriesService, paperTypes: PaperTypesService,
+    orderModes: OrderModesService, options: ProcessOptionsService, items: ItemsService, usersService: UsersService,
+  ) {
+    this.masters = { clients, products, categories, paperTypes, orderModes, options, items, users: usersService };
+  }
+
+  /** The job's details for the page, read in the link's company (the page has no sign-in) */
+  private async withJob(page: Record<string, unknown>, data: unknown) {
+    const d = data as { tenantId?: string; sobId?: string; designerId?: string | null };
+    if (!d.tenantId) return page;
+    const job = await this.db.inContext({ tenantId: d.tenantId }, (ctx) => jobDetailsOf(ctx, this.sobs, this.masters, d.sobId, d.designerId));
+    return { ...page, ...job };
+  }
 
   private linkOf(id: string, query: Body): { company: string; token: string } {
     const company = textOf(query.company).trim();
@@ -560,14 +683,14 @@ export class CompatPublicArtworkController {
   @Get('art-work/approval/:id')
   async view(@Param('id') id: string, @Query() query: Body, @Req() req: Request, @Res({ passthrough: true }) res: Response) {
     const { company, token } = this.linkOf(id, query);
-    const { data, deviceId } = await this.approvals.view(company, token, deviceOf(req));
+    const { data, deviceId } = await this.approvals.view(company, token, deviceOf(req), req.headers['user-agent'] ?? null);
     const artworkId = this.checked(id, data as PublicPage & { artworkId?: string });
     if (deviceId) {
       const secure = req.secure || req.headers['x-forwarded-proto'] === 'https';
       res.cookie(DEVICE_COOKIE, deviceId, { httpOnly: true, secure, sameSite: secure ? 'none' : 'lax', path: PUBLIC_PATH, maxAge: 365 * 864e5 });
       res.setHeader('X-Device-Id', deviceId);
     }
-    return oldOk('ArtWork fetched successfully', mongoIds({ ...oldPublicPage(artworkId, data as PublicPage, token), deviceId }));
+    return oldOk('ArtWork fetched successfully', mongoIds(await this.withJob({ ...oldPublicPage(artworkId, data as PublicPage, token), deviceId }, data)));
   }
 
   @Public()
@@ -579,11 +702,13 @@ export class CompatPublicArtworkController {
     const decided = await this.approvals.decide(company, token, deviceOf(req), {
       decision: textOf(b.decision), notes: blank(b.notes) ? null : String(b.notes), clientName: blank(b.clientName) ? null : String(b.clientName),
       annotations: Array.isArray(b.annotations) ? b.annotations : [], clientAttachments: Array.isArray(b.clientAttachments) ? b.clientAttachments.map(String) : [],
-    });
+      // The pages with the marks stamped on them (annotatedImages): kept as the ArtWork's files when there are marks
+      markedPages: b.annotatedImages === undefined || b.annotatedImages === null ? undefined : (Array.isArray(b.annotatedImages) ? b.annotatedImages : [b.annotatedImages]),
+    }, req.headers['user-agent'] ?? null);
     void decided;
-    const { data } = await this.approvals.view(company, token, deviceOf(req));
+    const { data } = await this.approvals.view(company, token, deviceOf(req), req.headers['user-agent'] ?? null);
     const artworkId = this.checked(id, data as PublicPage & { artworkId?: string });
-    return oldOk('Feedback submitted successfully', mongoIds(oldPublicPage(artworkId, data as PublicPage, token)));
+    return oldOk('Feedback submitted successfully', mongoIds(await this.withJob(oldPublicPage(artworkId, data as PublicPage, token), data)));
   }
 
   /** The current app proxies a Google Drive file's bytes here: the platform does not fetch from Google */

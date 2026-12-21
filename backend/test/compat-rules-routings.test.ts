@@ -89,7 +89,8 @@ describe('approval rules', () => {
     expect(res.status).toBe(200);
     const { documentTypes, rights, companies, plants } = res.body.data;
     // STE: a Stock Entry made on its own (0231) is approved at its value, as the Stock Reconciliation (ADJ)
-    expect(documentTypes.map((d: { type: string }) => d.type).sort()).toEqual(['ADJ', 'GJ', 'MR', 'PO', 'PRQ', 'SOB', 'STE', TYPE].sort());
+    // No Gang Job (GJ) since 2026-12-02: a Job Sheet is for one product
+    expect(documentTypes.map((d: { type: string }) => d.type).sort()).toEqual(['ADJ', 'MR', 'PO', 'PRQ', 'SOB', 'STE', TYPE].sort());
     expect(documentTypes.find((d: { type: string }) => d.type === 'STE')).toEqual({ type: 'STE', label: 'Stock Entry', defaultSteps: [{ label: 'Approve', permission: 'stockEntry_approve' }] });
     // A PO goes through approval only when a rule asks it (owner 2026-11-17)
     expect(documentTypes.find((d: { type: string }) => d.type === 'PO')).toEqual({ type: 'PO', label: 'PO', defaultSteps: [] });
@@ -265,7 +266,8 @@ describe('routings', () => {
     const { plants, mainPlantId, operations, categories } = (await admin().get(`${ROUTINGS}/options`)).body.data;
     expect(mainPlantId).toBe(L(s.org.plantId));
     expect(plants.map((p: { _id: string }) => p._id)).toEqual([L(s.org.plantId)]);
-    expect(operations).toHaveLength(OPERATION_KIND_LIST.length);
+    // Every operation but Gang separation, off the list since 2026-12-02 (a Job Sheet is for one product)
+    expect(operations).toHaveLength(OPERATION_KIND_LIST.filter((k) => k !== 'gang_separation').length);
     expect(operations[0]).toMatchObject({ code: 'sheeting', label: 'Sheeting' });
     expect(categories.map((c: { name: string }) => c.name)).toEqual(['Box', 'Label']);
     expect((await admin().get(`${ROUTINGS}/products`, { categoryId: L(m.box) })).body.data).toMatchObject([{ _id: L(m.carton), name: 'Carton' }]);

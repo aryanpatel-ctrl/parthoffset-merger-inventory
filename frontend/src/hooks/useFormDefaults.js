@@ -11,6 +11,7 @@ import apiClient from "../api/client";
  *   leadDays                                         a supplier's days when nothing says (MR required date, quote delivery)
  *   maxOverOrder                                     the Job Sheet form: pieces a row may plan above its pending
  *   timeZone                                         the company's zone
+ *   paperNeedsType                                   the paper form: Paper Type required (new and edited)
  */
 export const useFormDefaults = () => {
   const { data } = useQuery({

@@ -188,7 +188,8 @@ test("floor stock is used on the Production Floor (owner 2026-11-23): the entry 
   const printing = ops.find((o) => o.seq === 1);
   await page.goto(`/admin/manufacturing/operation-cards/edit/${printing._id}`);
   await expect(page.getByTestId("opc-status")).toHaveText("Open", { timeout: 30_000 });
-  await page.getByRole("button", { name: "New entry" }).click();
+  await page.getByRole("button", { name: "Status" }).click();
+  await page.getByRole("menuitem", { name: "New entry at the desk…" }).click();
   await expect(page.getByTestId("entry-dialog").getByLabel("Good")).toBeVisible({ timeout: 30_000 });
   await expect(page.getByTestId("floor-where-0")).toHaveCount(0);
   await page.getByTestId("entry-dialog").getByRole("button", { name: "Cancel" }).click();
@@ -196,7 +197,8 @@ test("floor stock is used on the Production Floor (owner 2026-11-23): the entry 
   const pasting = ops.find((o) => o.operation === "pasting");
   await page.goto(`/admin/manufacturing/operation-cards/edit/${pasting._id}`);
   await expect(page.getByTestId("opc-status")).toHaveText("Open", { timeout: 30_000 });
-  await page.getByRole("button", { name: "New entry" }).click();
+  await page.getByRole("button", { name: "Status" }).click();
+  await page.getByRole("menuitem", { name: "New entry at the desk…" }).click();
   const entry = page.getByTestId("entry-dialog");
   // The glue is in the store only: none on the floor, said in red, with the store's figure
   const where = entry.getByTestId("floor-where-0");
@@ -246,7 +248,8 @@ test("an Operation Card takes an entry from its page: the step's good, its statu
   await expect(page.getByTestId("opc-available")).toContainText("400");
 
   // New entry: more than it may take is held; 380 good is saved
-  await page.getByRole("button", { name: "New entry" }).click();
+  await page.getByRole("button", { name: "Status" }).click();
+  await page.getByRole("menuitem", { name: "New entry at the desk…" }).click();
   const entry = page.getByTestId("entry-dialog");
   await entry.getByLabel("Good").fill("401");
   await expect(entry.getByTestId("entry-over")).toContainText("more than the 400 it may take");
@@ -290,7 +293,8 @@ test("an Operation Card takes an entry from its page: the step's good, its statu
   // Its last entry, Fully complete: the rest of what it may take is waste, worked out (20 − 15), saved with no reason
   await page.goto(`/admin/manufacturing/operation-cards/edit/${firstCard._id}`);
   await expect(page.getByTestId("opc-available")).toContainText("20", { timeout: 30_000 });
-  await page.getByRole("button", { name: "New entry" }).click();
+  await page.getByRole("button", { name: "Status" }).click();
+  await page.getByRole("menuitem", { name: "New entry at the desk…" }).click();
   const last = page.getByTestId("entry-dialog");
   // Fully complete chosen first: nothing filled in until the good is typed, and Save asks for it
   await last.getByLabel("Completion").selectOption("full");
@@ -326,36 +330,41 @@ test("Finish receives the job's pieces from its last step: a Production Receipt,
   await expect(page).toHaveURL(/\/inventory\/material-issue\/[0-9a-f]{24}$/, { timeout: 30_000 });
   // Each step entered, as the floor's supervisor types them
   const ops = (await api.get(`/production-jobs/${job.id}`)).operations;
-  for (const op of ops) await api.post(`/operation-cards/${op._id}/entries`, { good: 380 });  
+  // Each step's last entry (Fully complete): a Production Receipt is made once every process is complete
+  // and the floor stock it used (owner 2026-12-13: a final entry says it; its share here)
+  for (const op of ops) {
+    const f = await api.get(`/operation-cards/${op._id}/entry-form`);
+    const materials = (f.floorStock ?? []).filter((l) => l.own && Number(l.stillToUse) > 0).map((l) => ({ mrLineId: l._id ?? l.mrLineId, quantity: Number(l.share) }));
+    await api.post(`/operation-cards/${op._id}/entries`, { good: 380, final: true, materials });
+  }
 
-  // Step 4 (owner 2026-11-17): the job's pieces are received from Finish & Quality › Production Receipts, not its page
+  // Owner 2026-12-02 (ERPNext: Finish makes a draft Manufacture entry): every step complete, the Work Order's Send to
+  // Production Receipt makes the receipt as a draft; on its page the last receipt ticked, the scrap weighed, then Submit
   await page.goto(`/admin/manufacturing/jobs/edit/${job.id}`);
   await expect(page.getByTestId("job-status")).toHaveText("In process", { timeout: 30_000 });
   await expect(page.getByRole("button", { name: "Finish", exact: true })).toHaveCount(0);
-  await page.goto("/admin/manufacturing/receipts");
-  await page.getByTestId(`receive-${job.jobCardNo}`).click();
-  const dialog = page.getByTestId("finish-dialog");
-  await expect(dialog.getByTestId("finish-rows")).toContainText("380");
-  await dialog.getByTestId("finish-final").click();
-  // The bin weighed: 2.5 Kg of scrap to the scrap yard
-  await dialog.getByTestId("finish-scrap").fill("2.5");
-  await dialog.getByRole("button", { name: "Receive" }).click();
-  // Received: the job leaves Ready to receive; its receipt is listed
-  await expect(page.getByTestId(`receive-job-${job.jobCardNo}`)).toHaveCount(0, { timeout: 30_000 });
-  await expect(page.getByTestId("receipts-list")).toContainText(job.jobCardNo);
-  await page.goto(`/admin/manufacturing/jobs/edit/${job.id}`);
-  await expect(page.getByTestId("job-status")).toHaveText("Completed", { timeout: 30_000 });
-
-  // Its receipt, from Production Receipts
-  await page.goto("/admin/manufacturing/receipts");
-  const receiptRow = page.getByTestId("receipts-list").locator("tbody tr").filter({ hasText: job.jobCardNo }).first();
-  await receiptRow.getByRole("button", { name: "Actions" }).click();
-  await page.getByRole("button", { name: "Edit" }).click();
+  await page.getByRole("button", { name: "Send to Production Receipt" }).click();
   await expect(page).toHaveURL(/\/manufacturing\/receipts\/edit\/[0-9a-f]{24}$/, { timeout: 30_000 });
-  await expect(page.getByTestId("prd-status")).toHaveText("Posted", { timeout: 30_000 });
+  const receiptUrl = page.url();
+  await expect(page.getByTestId("prd-pieces")).toContainText("380");
+  // Nothing moves on a draft: the job is still in process
+  expect((await api.get(`/production-jobs/${job.id}`)).status).toBe("in_process");
+  if (!(await page.getByTestId("prd-final").locator("input").isChecked())) await page.getByTestId("prd-final").locator("span").first().click();
+  // The bin weighed: 2.5 Kg of scrap to the scrap yard
+  await page.getByTestId("prd-scrap").fill("2.5");
+  await page.getByRole("button", { name: "Save", exact: true }).click();
+  await page.getByRole("button", { name: "Submit", exact: true }).click();
+  await expect(page.getByTestId("prd-status")).toHaveText("Submitted", { timeout: 30_000 });
   await expect(page.getByTestId("prd-pieces")).toContainText("380");
   await expect(page.getByTestId("prd-scrap")).toContainText("2.5 Kg");
   const receiptNo = (await page.getByRole("heading", { level: 1 }).textContent()).trim();
+  // Received: the job completed; its receipt listed under Production Receipts
+  await page.goto(`/admin/manufacturing/jobs/edit/${job.id}`);
+  await expect(page.getByTestId("job-status")).toHaveText("Completed", { timeout: 30_000 });
+  await page.goto("/admin/manufacturing/receipts");
+  await expect(page.getByTestId(`receipt-${receiptNo}`)).toBeVisible({ timeout: 30_000 });
+  await page.goto(receiptUrl);
+  await expect(page.getByTestId("prd-status")).toHaveText("Submitted", { timeout: 30_000 });
 
   // Its Quality Check (F6): every check passes, all 380 accepted
   await page.getByRole("button", { name: "Quality Check" }).click();
@@ -409,14 +418,15 @@ test("A job closed short with its paper in its work in process: closed, its left
   await page.getByRole("menuitem", { name: "Close…" }).click();
   const close = page.getByTestId("close-dialog");
   await expect(close.getByTestId("close-does")).toContainText("Operation Cards are cancelled");
-  await expect(close.getByTestId("close-does")).toContainText("Leftovers to Return sends it back");
+  await expect(close.getByTestId("close-does")).toContainText("the Work Order's Return Components sends it back to the store");
   await expect(close.getByTestId("close-figures")).toContainText("Pieces to make");
   await close.getByRole("textbox").fill("order cut by the client");
   await close.getByRole("button", { name: "Close job" }).click();
   await expect(status(page)).toHaveText("Closed", { timeout: 30_000 });
   await expect(page.getByTestId("job-headline")).toContainText("Closed: order cut by the client");
-  await expect(page.getByTestId("job-headline")).toContainText("returned from Close-out › Leftovers to Return");
-  await expect(page.getByRole("button", { name: "Return leftovers" })).toHaveCount(0);
+  await expect(page.getByTestId("job-headline")).toContainText("Return Components sends it back to the store");
+  // ERPNext's Return Components (owner 2026-12-02): the closed Work Order's own button; also the Components to Return page
+  await expect(page.getByRole("button", { name: "Return Components" })).toBeVisible();
 
   // Step 5 (owner 2026-11-17): its paper goes back from Close-out › Leftovers to Return (ERPNext: Return Components)
   await page.goto("/admin/manufacturing/leftovers");
@@ -443,8 +453,8 @@ test("A machine stopped: a Downtime Entry from its Operation Card, ended, in the
   // From its Operation Card's machine console: Report downtime, its workstation and card filled in
   await page.goto(`/admin/manufacturing/operation-cards/edit/${printing._id}`);
   await expect(page.getByTestId("opc-status")).toBeVisible({ timeout: 30_000 });
-  await page.getByTestId("opc-console").getByRole("button", { name: "Report downtime" }).click();
-  await expect(page).toHaveURL(/\/manufacturing\/downtime\/new\?opcId=/);
+  // Owner 2026-12-03: no Report downtime button on the card (only Start, Pause, Complete): a Downtime Entry names its card
+  await page.goto(`/admin/manufacturing/downtime/new?opcId=${printing._id}`);
   await expect(page.getByLabel("Workstation")).toHaveValue(job.press, { timeout: 30_000 });
   await expect(page.getByLabel("Operation Card")).toHaveValue(printing._id);
   await page.getByLabel("Stop reason").selectOption({ label: reason });
@@ -590,6 +600,142 @@ const pressStart = async (page, button) => {
   }
 };
 
+test("All taken (owner 2026-12-04, OPC-2026-27-0122): a first step that took all its planned sheets but was completed partly is In process, says so, and its Complete closes it", async ({ page, seed, api }) => {
+  const job = await seed.seedFloorJob();
+  await page.goto(`/admin/manufacturing/jobs/edit/${job.id}`);
+  await expect(status(page)).toHaveText("Open", { timeout: 30_000 });
+  await page.getByRole("button", { name: "Send for material issue" }).click();
+  const ask = page.getByRole("alertdialog");
+  if (await ask.isVisible().catch(() => false)) {
+    await ask.getByRole("textbox").fill("the client takes what comes");
+    await ask.getByRole("button", { name: "Send for material issue" }).click();
+  }
+  await expect(status(page)).toHaveText("Not started", { timeout: 30_000 });
+  const ops = (await api.get(`/production-jobs/${job.id}`)).operations.filter((o) => o.status !== "cancelled").sort((a, b) => a.seq - b.seq);
+  const first = ops[0];
+  const planned = Number((await api.get(`/operation-cards/${first._id}`)).plannedIn);
+  await issueMaterial(page, job);
+  const paper = page.getByRole("row", { name: /Art Card - 300 GSM/ });
+  await paper.getByRole("spinbutton").fill(String(planned));
+  await paper.getByRole("spinbutton").press("Tab");
+  await page.getByRole("button", { name: "Confirm Issue" }).click();
+  await expect(page).toHaveURL(/\/inventory\/material-issue\/[0-9a-f]{24}$/, { timeout: 30_000 });
+  // On its machine: started and completed partly with all it was planned to take
+  const operatorId = (await api.get(`/operation-cards/${first._id}/entry-form`)).people?.[0]?._id ?? null;
+  await api.post(`/operation-cards/${first._id}/in-house`, {}).catch(() => null);
+  await api.post(`/operation-cards/${first._id}/start`, { operatorId });
+  await api.post(`/operation-cards/${first._id}/complete`, { good: planned, waste: [], final: false });
+
+  await page.goto(`/admin/manufacturing/operation-cards/edit/${first._id}`);
+  await expect(page.getByTestId("opc-console-state")).toHaveText("In process", { timeout: 30_000 });
+  await expect(page.getByText(/Everything it was planned to take .* is taken: press Complete to close this step/)).toBeVisible();
+  await page.getByTestId("opc-complete-rest").click();
+  const dialog = page.getByTestId("entry-dialog");
+  await dialog.getByRole("button", { name: "Save entry" }).click();
+  await expect(page.getByTestId("opc-console-state")).toHaveText("Completed", { timeout: 30_000 });
+  await expect(page.getByText(/It takes no more/)).toBeVisible();
+  expect((await api.get(`/operation-cards/${first._id}`)).status).toBe("completed");
+});
+
+test("Raw material tab (owner 2026-12-04): the job's material issued and used, each step's waste by reason; Ask more material makes a draft MR listed with its reason; its Entries tab says it", async ({ page, seed, api }) => {
+  const job = await seed.seedFloorJob();
+  await page.goto(`/admin/manufacturing/jobs/edit/${job.id}`);
+  await expect(status(page)).toHaveText("Open", { timeout: 30_000 });
+  await page.getByRole("button", { name: "Send for material issue" }).click();
+  const ask = page.getByRole("alertdialog");
+  if (await ask.isVisible().catch(() => false)) {
+    await ask.getByRole("textbox").fill("the client takes what comes");
+    await ask.getByRole("button", { name: "Send for material issue" }).click();
+  }
+  await expect(status(page)).toHaveText("Not started", { timeout: 30_000 });
+  await issueMaterial(page, job);
+  const paper = page.getByRole("row", { name: /Art Card - 300 GSM/ });
+  await paper.getByRole("spinbutton").fill("400");
+  await paper.getByRole("spinbutton").press("Tab");
+  await page.getByRole("button", { name: "Confirm Issue" }).click();
+  await expect(page).toHaveURL(/\/inventory\/material-issue\/[0-9a-f]{24}$/, { timeout: 30_000 });
+  const first = (await api.get(`/production-jobs/${job.id}`)).operations.filter((o) => o.status !== "cancelled").sort((a, b) => a.seq - b.seq)[0];
+  await api.post(`/operation-cards/${first._id}/in-house`, {}).catch(() => null);
+  // 300 taken: 250 good, 50 waste
+  await api.post(`/operation-cards/${first._id}/entries`, { good: 250, waste: [{ phase: "running", quantity: 50 }], final: false });
+
+  await page.goto(`/admin/manufacturing/operation-cards/edit/${first._id}`);
+  await page.getByRole("tab", { name: "Raw material" }).click();
+  const paperRow = page.getByTestId(/^raw-item-Art Card - 300 GSM/);
+  await expect(page.getByTestId("return-leftovers")).toHaveCount(0);
+  const raw = await api.get(`/operation-cards/${first._id}/raw-material`);
+  const issued = raw.items.find((i) => i.kind === "paper").issued;
+  const fmt = (v) => Number(v).toLocaleString("en-IN");
+  await expect(paperRow).toContainText(`${fmt(issued)} sheets`, { timeout: 30_000 });
+  await expect(paperRow).toContainText("300 sheets");
+  await expect(page.getByTestId("raw-step-1")).toContainText("250");
+  await expect(page.getByTestId("raw-leftover-note")).toContainText(`${fmt(issued - 300)} sheets Art Card - 300 GSM`);
+
+  // Nothing asked or returned yet: those tables are not shown (owner 2026-12-04)
+  await expect(page.getByTestId("raw-material-requests")).toHaveCount(0);
+  await expect(page.getByTestId("raw-material-returns")).toHaveCount(0);
+  // Ask more material: a machine fault
+  await page.getByTestId("ask-material").click();
+  const dialog = page.getByTestId("ask-material-dialog");
+  await dialog.getByTestId("ask-material-qty").fill("60");
+  await dialog.getByTestId("ask-material-why").selectOption({ label: "Machine fault" });
+  await dialog.getByTestId("ask-material-note").fill("the feeder jammed");
+  await dialog.getByRole("button", { name: "Make the MR" }).click();
+  await expect(dialog).toHaveCount(0, { timeout: 30_000 });
+  const request = page.getByTestId("raw-material-requests");
+  await expect(request).toContainText("Machine fault: the feeder jammed");
+  await expect(request).toContainText("60 sheets Art Card - 300 GSM");
+  await expect(request).toContainText("Draft");
+  await expect(paperRow).toContainText("60 sheets");
+  // In its Entries tab, under the entries (owner 2026-12-04: no Timeline above, nothing said twice)
+  await page.reload();
+  await expect(page.getByTestId("opc-machine-events")).toHaveCount(0);
+  await page.getByRole("tab", { name: /^Entries/ }).click();
+  await expect(page.getByTestId("opc-event-material")).toContainText("Machine fault: the feeder jammed", { timeout: 30_000 });
+  // One list: the entry and its starts and pauses together, nothing said twice
+  await expect(page.getByTestId("entry-1")).toContainText("Completed partly");
+  await expect(page.getByTestId("opc-entries")).not.toContainText("Entered at the desk");
+});
+
+test("Something urgent (owner 2026-12-04): Start on a card whose press runs another says so, and asks the server to pause that one first", async ({ page, seed, api }) => {
+  const job = await seed.seedFloorJob();
+  await page.goto(`/admin/manufacturing/jobs/edit/${job.id}`);
+  await expect(status(page)).toHaveText("Open", { timeout: 30_000 });
+  await page.getByRole("button", { name: "Send for material issue" }).click();
+  const ask = page.getByRole("alertdialog");
+  if (await ask.isVisible().catch(() => false)) {
+    await ask.getByRole("textbox").fill("the client takes what comes");
+    await ask.getByRole("button", { name: "Send for material issue" }).click();
+  }
+  await expect(status(page)).toHaveText("Not started", { timeout: 30_000 });
+  await issueMaterial(page, job);
+  await page.getByRole("button", { name: "Confirm Issue" }).click();
+  await expect(page).toHaveURL(/\/inventory\/material-issue\/[0-9a-f]{24}$/, { timeout: 30_000 });
+  const printing = (await api.get(`/production-jobs/${job.id}`)).operations.find((o) => o.operation === "printing");
+  await api.post(`/operation-cards/${printing._id}/in-house`, {}).catch(() => null);
+  // The press runs another job's card (the two-card pause itself: the server test "Raw material (owner 2026-12-04)")
+  await page.route(new RegExp(`/operation-cards/${printing._id}$`), async (route) => {
+    if (route.request().method() !== "GET") return route.continue();
+    const res = await route.fetch();
+    const body = await res.json();
+    body.data = { ...body.data, machineRuns: { opcId: "x", number: "OPC-URGENT-1", jobNumber: "JC-OTHER", operation: "Printing (front)" } };
+    return route.fulfill({ response: res, json: body });
+  });
+  let sent = null;
+  await page.route(new RegExp(`/operation-cards/${printing._id}/start$`), async (route) => { sent = route.request().postDataJSON(); return route.continue(); });
+  await page.goto(`/admin/manufacturing/operation-cards/edit/${printing._id}`);
+  await page.getByTestId("opc-console").getByRole("button", { name: "Start" }).click();
+  const dialog = page.getByTestId("start-dialog");
+  await expect(dialog.getByTestId("start-busy")).toContainText("runs OPC-URGENT-1 now (JC-OTHER · Printing (front))", { timeout: 30_000 });
+  await expect(dialog.getByTestId("start-busy")).toContainText("is paused (its time so far kept, it resumes later)");
+  const operator = dialog.getByRole("combobox", { name: "Operator" });
+  if (await operator.count()) await operator.selectOption({ index: 1 });
+  await dialog.getByRole("button", { name: "Pause OPC-URGENT-1 and start" }).click();
+  await expect.poll(() => sent?.pauseOther, { timeout: 30_000 }).toBe(true);
+  await expect.poll(async () => (await api.get(`/operation-cards/${printing._id}`)).time.timer.running, { timeout: 30_000 }).toBe(true);
+  await api.post(`/operation-cards/${printing._id}/pause`, {});
+});
+
 test("A card's console: Start, Pause, Resume and Complete a card on the press, its timer becoming its entry; the Plant Floor shows the press", async ({ page, seed, api }) => {
   const job = await seed.seedFloorJob();
   await page.goto(`/admin/manufacturing/jobs/edit/${job.id}`);
@@ -617,21 +763,21 @@ test("A card's console: Start, Pause, Resume and Complete a card on the press, i
   await expect(page.getByTestId("opc-console-state")).toHaveText("Running", { timeout: 30_000 });
   await expect(page.getByTestId("opc-timer")).toHaveText(/^\d{2}:\d{2}:\d{2}$/);
 
-  // The Plant Floor board, by machine (owner 2026-12-02): the press in Production, running this card for its job (its strip
-  // and its card first); the Idle filter hides it, Production shows it; the running strip opens the card
+  // The Plant Floor board, by machine (owner 2026-12-02): the press in Production, its card running first (no running strip:
+  // owner 2026-12-03); the Idle filter hides it, Production shows it; the card opens it
   await page.goto("/admin/manufacturing/machines");
   const onFloor = page.getByTestId("floor-col-Heidelberg E2E");
   await expect(onFloor.getByTestId("floor-machine-state")).toHaveText("Production", { timeout: 30_000 });
-  await expect(onFloor.getByTestId("machine-running-card")).toHaveAttribute("data-opc", printing.number);
-  await expect(onFloor.getByTestId("machine-running-card")).toContainText(job.jobCardNo);
+  await expect(onFloor.getByTestId("machine-running-card")).toHaveCount(0);
+  await expect(onFloor.getByTestId(`floor-card-${printing.number}`)).toContainText(job.jobCardNo);
   await expect(onFloor.getByTestId(`floor-card-${printing.number}`)).toHaveAttribute("data-state", "running");
   await expect(onFloor.getByTestId("floor-open-screen")).toHaveCount(0);
   await page.getByTestId("floor-status-filter").selectOption("Idle");
   await expect(page.getByTestId("floor-col-Heidelberg E2E")).toHaveCount(0);
   await page.getByTestId("floor-status-filter").selectOption("Production");
   await expect(onFloor).toBeVisible();
-  await onFloor.getByTestId("machine-running-card").click();
-  await expect(page).toHaveURL(new RegExp(`/admin/manufacturing/operation-cards/edit/${printing._id}`));
+  await onFloor.getByTestId(`floor-card-${printing.number}`).click();
+  await expect(page).toHaveURL(new RegExp(`/admin/manufacturing/operation-cards/(edit/)?${printing._id}`));
   // An old link to a machine's screen opens the Plant Floor
   await page.goto(`/admin/manufacturing/machines/${job.press}`);
   await expect(page).toHaveURL(/\/admin\/manufacturing\/machines$/, { timeout: 30_000 });
@@ -656,8 +802,8 @@ test("A card's console: Start, Pause, Resume and Complete a card on the press, i
   await page.getByTestId("opc-console").getByRole("button", { name: "Complete" }).click();
   const complete = page.getByTestId("entry-dialog");
   await expect(complete.getByLabel("Good")).toBeVisible({ timeout: 30_000 });
-  await expect(complete.getByTestId("entry-time-parts")).toContainText("Its time, from the machine console");
-  await expect(complete.getByTestId("entry-time-part-0")).toBeVisible();
+  // Its time is not shown at all (owner 2026-12-04: "remove it completely"): entered by itself, by date and shift
+  await expect(complete.getByTestId("entry-time-parts")).toHaveCount(0);
   for (const box of ["Running minutes", "Make-ready minutes", "Shift", "Workstation", "From Time", "To Time"]) await expect(complete.getByLabel(box, { exact: true })).toHaveCount(0);
   await page.getByLabel("Good").fill("380");
   await page.getByRole("button", { name: "Save entry" }).click();
@@ -773,6 +919,73 @@ test("Shop Floor (owner 2026-11-21): the jobs on the floor with their progress a
   await expect(next.getByTestId("lane-open")).toBeVisible();
 });
 
+test("Rejection Note (owner 2026-12-04): QC rejects, the pieces wait for a decision; Complete stays disabled; the note splits rework and waste; its rework goes on a draft challan", async ({ page, seed, api }) => {
+  const job = await seed.seedFloorJob();
+  await page.goto(`/admin/manufacturing/jobs/edit/${job.id}`);
+  await expect(status(page)).toHaveText("Open", { timeout: 30_000 });
+  await page.getByRole("button", { name: "Send for material issue" }).click();
+  const ask = page.getByRole("alertdialog");
+  if (await ask.isVisible().catch(() => false)) {
+    await ask.getByRole("textbox").fill("the client takes what comes");
+    await ask.getByRole("button", { name: "Send for material issue" }).click();
+  }
+  await expect(status(page)).toHaveText("Not started", { timeout: 30_000 });
+  await issueMaterial(page, job);
+  const paper = page.getByRole("row", { name: /Art Card - 300 GSM/ });
+  await paper.getByRole("spinbutton").fill("400");
+  await paper.getByRole("spinbutton").press("Tab");
+  await page.getByRole("button", { name: "Confirm Issue" }).click();
+  await expect(page).toHaveURL(/\/inventory\/material-issue\/[0-9a-f]{24}$/, { timeout: 30_000 });
+  const ops = (await api.get(`/production-jobs/${job.id}`)).operations;
+  const printing = ops.find((o) => o.operation === "printing");
+  const guillotine = ops.find((o) => o.operation === "guillotine");
+  await api.post(`/operation-cards/${printing._id}/entries`, { good: 380 });
+  await seed.makeOutside(guillotine._id);
+  const challan = await api.post(`/job-work/opc/${guillotine._id}?send=1`, {});
+  await api.post(`/job-work/${challan._id}/inwards`, { received: 380 });
+
+  // The card: Complete shows, disabled, why on hover
+  await page.goto(`/admin/manufacturing/operation-cards/edit/${guillotine._id}`);
+  const blocked = page.getByTestId("opc-complete-blocked");
+  await expect(blocked).toBeVisible({ timeout: 30_000 });
+  await expect(blocked).toBeDisabled();
+  await expect(blocked).toHaveText("Complete");
+
+  // QC on the Job Work QC page: 25 rejected, held for a decision (no rework / waste asked here)
+  await page.goto("/admin/manufacturing/job-work-qc");
+  await page.getByTestId("jw-qc-rows").getByRole("row").filter({ hasText: "380" }).getByRole("button", { name: "Quality check" }).click();
+  const qc = page.getByTestId("jw-qc-dialog");
+  await expect(qc.getByText(/rework|Waste reason/)).toHaveCount(0);
+  await qc.getByTestId("jw-qc-rejected").fill("25");
+  await qc.getByLabel("Why failed").fill("edges not cut square");
+  await qc.getByRole("button", { name: "Save QC" }).click();
+  await expect(page.locator(".chakra-alert").filter({ hasText: "QC saved" }).first()).toBeVisible({ timeout: 30_000 });
+  expect((await api.get(`/operation-cards/${guillotine._id}`)).totals).toMatchObject({ good: 355, waste: 0 });
+  const held = page.getByTestId("jw-held-rows").getByRole("row").filter({ hasText: challan.number });
+  await expect(held).toContainText("25");
+  await held.getByRole("button", { name: "Create Rejection Note" }).click();
+
+  // The note: 20 rework, 5 waste with its reason; Submit
+  await expect(page.getByTestId("rjn-status")).toHaveText("Draft", { timeout: 30_000 });
+  await expect(page.getByTestId("rjn-rejected")).toHaveText(/^25 /);
+  await page.getByTestId("rjn-rework").fill("20");
+  await page.getByTestId("rjn-waste").fill("5");
+  await expect(page.getByTestId("rjn-headline")).toContainText("Choose the reason");
+  const reason = page.getByTestId("rjn-reason");
+  await expect(reason.locator("option").nth(1)).toBeAttached({ timeout: 30_000 });
+  await reason.selectOption({ index: 1 });
+  await page.getByRole("button", { name: "Save" }).click();
+  await page.getByRole("button", { name: "Submit" }).click();
+  await expect(page.getByTestId("rjn-status")).toHaveText("Submitted", { timeout: 30_000 });
+  await expect(page.getByTestId("rjn-rework-challan")).toContainText("draft");
+  expect((await api.get(`/operation-cards/${guillotine._id}`)).totals).toMatchObject({ good: 355, waste: 5 });
+
+  // Its rework is a draft challan: Complete still disabled until it is back and checked
+  await page.goto(`/admin/manufacturing/operation-cards/edit/${guillotine._id}`);
+  await expect(page.getByTestId("opc-complete-blocked")).toBeDisabled({ timeout: 30_000 });
+  expect((await api.get(`/operation-cards/${guillotine._id}`)).completeBlockers[0]).toMatch(/is a draft: submit it or cancel it$/);
+});
+
 test("Job work: an outside step's challan sends the job's work to the job worker; its inward brings it back as the step's entry", async ({ page, seed, api }) => {
   const job = await seed.seedFloorJob();
   await page.goto(`/admin/manufacturing/jobs/edit/${job.id}`);
@@ -796,21 +1009,12 @@ test("Job work: an outside step's challan sends the job's work to the job worker
   await api.post(`/operation-cards/${printing._id}/entries`, { good: 380 });
   const { supplierName } = await seed.makeOutside(guillotine._id);
 
-  // The guillotine step at the job worker: its Edit, Create ▾ Job Work Challan
-  await page.goto(`/admin/manufacturing/operation-cards/edit/${guillotine._id}`);
-  await expect(page.getByTestId("opc-status")).toBeVisible({ timeout: 30_000 });
-  // Owner 2026-11-26: an outside step's next step is Send to job worker: a DRAFT challan of what the step before gave
-  await expect(page.getByRole("button", { name: "Send to job worker" })).toBeVisible({ timeout: 30_000 });
-  await page.getByRole("button", { name: "Send to job worker" }).click();
-  const dialog = page.getByTestId("challan-dialog");
-  await expect(dialog.getByLabel("Pieces that go")).toHaveValue("380", { timeout: 30_000 });
-  await expect(dialog.getByTestId("challan-lines")).toContainText("Art Card");
-  await dialog.getByLabel("Vehicle").fill("gj01ab1234");
-  // No job worker's charge asked (owner 2026-11-17: no cost for now)
-  await expect(dialog.getByLabel("Charge a unit")).toHaveCount(0);
-  await dialog.getByRole("button", { name: "Make draft challan" }).click();
+  // A DRAFT challan of what the step before gave (since 2026-12-02 the card's button is the Subcontracting Order's
+  // Transfer Material; the challan page is the same): made through the API, then its page
+  const draft = await api.post(`/job-work/opc/${guillotine._id}`, { vehicleNo: "gj01ab1234" });
+  expect(draft.pieces).toBe(380);
+  await page.goto(`/admin/manufacturing/job-work/edit/${draft._id}`);
   // A draft: nothing has left; its Submit sends it
-  await expect(page).toHaveURL(/\/manufacturing\/job-work\/edit\/[0-9a-f]{24}$/, { timeout: 30_000 });
   await expect(page.getByTestId("jwc-status")).toHaveText("Draft");
   await page.getByRole("button", { name: `Submit: send to ${supplierName}` }).click();
   await expect(page.getByTestId("jwc-status")).toHaveText("At job worker", { timeout: 30_000 });
@@ -1057,12 +1261,15 @@ test("The reports ERPNext has: production analytics week by week, the QC summary
   await expect(page.getByTestId("report-figures")).toContainText("Pieces received", { timeout: 30_000 });
   await page.getByLabel("Status").selectOption("weekly");
   await expect(page.getByTestId("report-production-rows")).toContainText("Week of", { timeout: 30_000 });
-  await expect(page.getByTestId("report-poorQuality")).toHaveCount(0);
+  // One Reports page with its picker (owner 2026-12-02); no cost report in it
+  const picker = page.getByTestId("report-picker");
+  await expect(picker.locator("option", { hasText: /cost/i })).toHaveCount(0);
   for (const [key, words] of [["qc", "Rejection rate"], ["loss", "Pieces lost"]]) {
-    await page.getByTestId(`report-${key}`).click();
+    await picker.selectOption(key);
+    await expect(page).toHaveURL(new RegExp(`/manufacturing/reports/${key}$`));
     await expect(page.getByTestId("report-figures")).toContainText(words, { timeout: 30_000 });
   }
-  await page.getByTestId("report-operations").click();
+  await picker.selectOption("operations");
   await expect(page.getByLabel("Workstation")).toBeVisible({ timeout: 30_000 });
 });
 
@@ -1099,16 +1306,11 @@ test("In house or Outward (owner 2026-12-03): a Ready card asks once; a breakdow
   const reason = `Motor burnt E2E ${Date.now() % 100000}`;
   await api.post("/inventory/reasons", { kind: "downtime", code: `MOT${Date.now() % 100000}`, label: reason });
 
-  // Master › Job Workers: a new job worker, on its own list
+  // A job worker (owner 2026-12-13: one Supplier screen; job work is its Job work tab, the old address opens it)
   const worker = `Om Pasting Works ${Date.now() % 100000}`;
+  await api.post("/job-worker", { name: worker, phone: "9876543210", city: "Ahmedabad" });
   await page.goto("/admin/job-workers");
-  await page.getByRole("button", { name: /^(New|Create|Add)/ }).first().click();
-  const wf = page.getByTestId("job-worker-form");
-  await wf.getByLabel("Name").fill(worker);
-  await wf.getByLabel("Phone").fill("9876543210");
-  await wf.getByLabel("City").fill("Ahmedabad");
-  await wf.getByRole("button", { name: "Save" }).click();
-  await expect(wf).toHaveCount(0, { timeout: 30_000 });
+  await expect(page).toHaveURL(/\/admin\/supplier\?role=job_work/, { timeout: 30_000 });
   await page.getByPlaceholder(/Search/).first().fill(worker);
   await expect(page.getByText(worker)).toBeVisible({ timeout: 30_000 });
 

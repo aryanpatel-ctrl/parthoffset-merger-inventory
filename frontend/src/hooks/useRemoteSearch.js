@@ -20,6 +20,7 @@ import { qk } from "../api/query/keys";
  * - remember(rows): adds known rows (e.g. the saved document's populated supplier) so a selected value
  *   always has its label and details even if no search returned it.
  * - fetchByIds(ids): loads rows by _id (dropdown endpoints accept ?ids=a,b) and remembers them.
+ * - browse(limit): the first rows with no search text (a dropdown opened shows them at once) and remembers them.
  *
  * @param {string} endpoint - list or /dropdown API (supports ?search=)
  * @param {Object} params - fixed query params (e.g. { status: 1 })
@@ -84,6 +85,18 @@ export const useRemoteSearch = (endpoint, params = {}, limit = 20) => {
     }
   }, [endpoint, paramsKey, limit, remember]);
 
+  // The list's first rows with no search text (the endpoint's own order: by name for the masters), so a dropdown opened
+  // shows a list at once; typing still searches the server. Cached as a search is
+  const browse = useCallback(async (pageLimit = 200) => {
+    try {
+      const rows = rowsOf(await fetchCached(endpoint, { ...JSON.parse(paramsKey), limit: pageLimit }));
+      remember(rows);
+      return rows.map((r) => String(r._id));
+    } catch {
+      return [];
+    }
+  }, [endpoint, paramsKey, remember]);
+
   const fetchByIds = useCallback(async (ids) => {
     const list = [...new Set((Array.isArray(ids) ? ids : [ids]).map((v) => String(v?._id || v || "")).filter(Boolean))];
     if (!list.length) return [];
@@ -96,7 +109,7 @@ export const useRemoteSearch = (endpoint, params = {}, limit = 20) => {
     }
   }, [endpoint, paramsKey, remember]);
 
-  return { found, search, remember, fetchByIds };
+  return { found, search, remember, fetchByIds, browse };
 };
 
 /** Rows of `a` followed by rows of the other lists not already in it (by _id) */

@@ -73,7 +73,7 @@ beforeEach(async () => {
     const paperMill = await sup.create(ctx, { name: 'Shree Paper Mart', ...unregistered });
     const m = app.get(MachinesService);
     const press = await m.create(ctx, { name: 'Heidelberg CD 102', machineType: 'Printing Machine', operationKinds: ['printing'], maxColours: 6 });
-    const vapiPress = await m.create(ctx, { name: 'Komori LS 40', machineType: 'Printing Machine', operationKinds: ['printing'], plantId: vapi.id });
+    const vapiPress = await m.create(ctx, { name: 'Komori LS 40', machineType: 'Printing Machine', operationKinds: ['printing'], maxColours: 4, plantId: vapi.id });
     const dieCutter = await m.create(ctx, { name: 'Bobst SP 102', machineType: 'Die Cutting Machine', operationKinds: ['die_cut', 'die_cut_emboss'] });
     const laminator = await m.create(ctx, { name: 'Thermal Laminator', machineType: 'Lamination Machine', operationKinds: ['lamination'] });
     const outsideLam = await m.create(ctx, { name: 'Shree Laminators (job work)', machineType: 'Lamination', operationKinds: ['lamination'], supplierId: worker.id });
@@ -286,7 +286,8 @@ describe('the shop floor: reasons, shifts and people (M0c)', () => {
     const moved = await patch('head', `/floor-people/${ramesh.body.data.id}`, { workCentreIds: [t.dieCutter], reason: 'moved to die-cutting' });
     expect(moved.body.data.workCentres.map((w: { name: string }) => w.name)).toEqual(['Bobst SP 102']);
     const [change] = (await owner.query(`select changes from change_log where doc_id = $1 and action = 'update'`, [ramesh.body.data.id])).rows;
-    expect(change.changes).toEqual([{ field: 'workCentreIds', from: [t.press, t.laminator].sort(), to: [t.dieCutter] }]);
+    // The die-cutter's processes join their skills (owner 2026-12-21: skills not sent; the ones held stay)
+    expect(change.changes).toEqual([{ field: 'workCentreIds', from: [t.press, t.laminator].sort(), to: [t.dieCutter] }, { field: 'skills', from: 'lamination, printing', to: 'die_cut, die_cut_emboss, lamination, printing' }]);
     expect((await patch('head', `/floor-people/${suresh.id}`, { code: 'X' })).body.message).toBe('A person\'s code can\'t change');
     // Vapi's head adds Vapi's people only
     expect((await post('vapiHead', '/floor-people', { name: 'Z', plantId: t.ahd })).status).toBe(403);
@@ -542,7 +543,7 @@ describe('standard values, the standard routing and the starting values', () => 
     expect(routing.steps.filter((s: { workCentreName: string | null }) => s.workCentreName).map((s: { operation: string; workCentreName: string }) => [s.operation, s.workCentreName]))
       .toEqual([['sheeting', 'Cutting'], ['printing', 'Heidelberg CD 102'], ['coating', 'Coating'], ['lamination', 'Thermal Laminator'], ['foil', 'Foil Stamping'], ['spot_uv', 'Spot UV'], ['emboss', 'Emboss'],
         ['die_cut', 'Bobst SP 102'], ['die_cut_emboss', 'Bobst SP 102'], ['guillotine', 'Cutting'], ['stripping', 'Stripping'], ['pasting', 'Pasting'], ['folding', 'Folding'], ['binding', 'Binding'], ['packing', 'Packing']]);
-    expect([r.reasons.added.length, r.reasons.kept, r.shifts.added]).toEqual([33, [], ['Day', 'Night']]);
+    expect([r.reasons.added.length, r.reasons.kept, r.shifts.added]).toEqual([34, [], ['Day', 'Night']]);
     // Its manufacturing places, made as they were missing
     expect([r.places.added, r.places.kept]).toEqual([['Work in process', 'Finished goods store', 'Scrap yard'], []]);
     // The estimates are marked so, the factory's printing figure untouched
@@ -552,7 +553,7 @@ describe('standard values, the standard routing and the starting values', () => 
     expect(standards.filter((s: { source: string }) => s.source === 'estimate').length).toBe(14);
     // Each through its master: its change document
     const [{ n }] = (await owner.query(`select count(*)::int as n from change_log where doc_type in ('OPERATION_STANDARD', 'REASON', 'SHIFT', 'ROUTING') and action = 'create'`)).rows;
-    expect(n).toBe(1 + 1 + 14 + 1 + 33 + 2);
+    expect(n).toBe(1 + 1 + 14 + 1 + 34 + 2);
 
     // Loaded again: nothing added
     const twice = (await post('head', '/manufacturing-baseline', {})).body.data;

@@ -41,7 +41,9 @@ const numOf = (v: unknown, what: string) => {
 export interface OrderInput { qty?: number | null; rate?: number | null; transactionDate?: string | null; scheduleDate?: string | null; note?: string | null }
 export interface TransferInput { pieces?: number | null; challanDate?: string | null; dueBack?: string | null; vehicleNo?: string | null; note?: string | null }
 export interface ReceiptItemInput {
-  challanId?: string; receivedQty?: number | null; acceptedQty?: number | null; rejectedQty?: number | null; rejectedAs?: 'rework' | 'waste' | null; rejectionReason?: string | null;
+  challanId?: string; receivedQty?: number | null; acceptedQty?: number | null; rejectedQty?: number | null;
+  /** Short (owner 2026-12-04): sent, not come back and not coming: the job worker's waste */
+  shortQty?: number | null; rejectedAs?: 'rework' | 'waste' | null; rejectionReason?: string | null;
   wasteReasonId?: string | null; lines?: { lineNo?: number; back?: number; used?: number }[] | null;
 }
 export interface ReceiptInput { postingDate?: string | null; supplierDocNo?: string | null; vehicleNo?: string | null; remarks?: string | null; isFinal?: boolean; items?: ReceiptItemInput[] }
@@ -188,6 +190,45 @@ export class SubcontractingService implements OnModuleInit {
     return this.get(ctx, id);
   }
 
+  /**
+   * What goes with the work (owner 2026-12-04: the product's die when die cutting is done outside, store material, a
+   * reference sample): kept on the order while it is not done. A tool from the Tool master, an item of the Item master
+   * with its quantity, a reference in words. Said on the order (the store sends them with the challan)
+   */
+  async setGoesWith(ctx: Ctx, id: string, lines: unknown) {
+    const o = await this.locked(ctx, id);
+    if (['completed', 'closed', 'cancelled'].includes(o.status)) throw new DomainError(`${o.number} is ${o.statusLabel}: what goes with it is kept as it was`, 409);
+    if (!Array.isArray(lines)) throw new DomainError('What goes with the order is a list', 422);
+    if (lines.length > 40) throw new DomainError('At most 40 lines go with one order', 422);
+    const out: { kind: 'tool' | 'inventory' | 'reference'; toolId?: string | null; itemId?: string | null; name: string; quantity?: number | null; uom?: string | null; note?: string | null }[] = [];
+    for (const [i, raw] of (lines as Record<string, unknown>[]).entries()) {
+      const row = i + 1;
+      const kind = raw?.kind;
+      const note = String(raw?.note ?? '').trim().slice(0, 300) || null;
+      const quantity = raw?.quantity === undefined || raw?.quantity === null || raw?.quantity === '' ? null : Number(raw.quantity);
+      if (quantity !== null && !(Number.isFinite(quantity) && quantity > 0)) throw new DomainError(`Row ${row}: the quantity is above 0`, 422);
+      if (kind === 'tool') {
+        const [t] = (await ctx.tx.execute<{ id: string; code: string; name: string; status: number }>(sql`select id, code, name, status from tools where id = ${String(raw.toolId ?? '')}::uuid`).catch(() => ({ rows: [] }))).rows;
+        if (!t || t.status !== 1) throw new DomainError(`Row ${row}: choose an active tool of the Tool master`, 422);
+        const [away] = (await ctx.tx.execute<{ number: string; supplier: string }>(sql`
+          select d.number, s.name as supplier from tools x join documents d on d.id = x.out_order_id left join suppliers s on s.id = x.out_supplier_id where x.id = ${t.id} and x.out_order_id is not null and x.out_order_id <> ${id}`)).rows;
+        if (away) throw new DomainError(`Row ${row}: ${t.code} is at ${away.supplier ?? 'a job worker'} on ${away.number}: mark it returned there first`, 409);
+        out.push({ kind, toolId: t.id, name: `${t.code} · ${t.name}`, quantity: quantity ?? 1, uom: 'Nos', note });
+      } else if (kind === 'inventory') {
+        const [it] = (await ctx.tx.execute<{ id: string; name: string; uom: string }>(sql`select id, name, stock_uom as uom from items where id = ${String(raw.itemId ?? '')}::uuid and status = 1`).catch(() => ({ rows: [] }))).rows;
+        if (!it) throw new DomainError(`Row ${row}: choose an item of the Item master`, 422);
+        if (quantity === null) throw new DomainError(`Row ${row}: how much ${it.name} goes?`, 422);
+        out.push({ kind, itemId: it.id, name: it.name, quantity, uom: it.uom, note });
+      } else if (kind === 'reference') {
+        const name = String(raw?.name ?? '').trim().slice(0, 140);
+        if (!name) throw new DomainError(`Row ${row}: say what the reference is (an approved sample, a proof)`, 422);
+        out.push({ kind, name, quantity: quantity ?? 1, uom: 'Nos', note });
+      } else throw new DomainError(`Row ${row}: a tool, inventory or a reference sample`, 422);
+    }
+    await ctx.tx.update(subcontractingOrders).set({ goesWith: out, updatedAt: new Date() }).where(eq(subcontractingOrders.id, id));
+    return this.get(ctx, id);
+  }
+
   /** Submitted: Open (checked again: the step's pieces still to order) */
   async submit(ctx: Ctx, id: string) {
     const o = await this.locked(ctx, id);
@@ -217,22 +258,48 @@ export class SubcontractingService implements OnModuleInit {
     if (pieces !== null && q3(pieces - left) > 0) throw new DomainError(`${o.number} has ${qtyText(left)} ${o.uom} still to send`, 422);
     const may = (await this.work.form(ctx, o.opcId)).may;
     const send = pieces ?? Math.min(left, may);
-    return this.work.draft(ctx, o.opcId, { pieces: send, rate: o.rate, challanDate: input.challanDate, dueBack: input.dueBack, vehicleNo: input.vehicleNo, note: input.note ?? `${o.number}` }, { orderId: id });
+    // The store material the order says goes with the work (owner 2026-12-04): on this challan as "from the store" lines,
+    // once (what an earlier challan of the order already carries is not sent again), from the free store lots
+    const extra: { itemId: string; batch: string; quantity: number; source: 'store'; storageLocationId: string }[] = [];
+    const inventory = (o.goesWith ?? []).filter((g) => g.kind === 'inventory' && g.itemId && Number(g.quantity) > 0);
+    if (inventory.length) {
+      const form = await this.work.form(ctx, o.opcId);
+      for (const g of inventory) {
+        const [had] = (await ctx.tx.execute<{ q: string }>(sql`
+          select coalesce(sum(l.quantity), 0) as q from job_work_challan_lines l join job_work_challans c on c.id = l.challan_id join documents d on d.id = c.id
+          where c.subcontracting_order_id = ${id} and d.status <> 'cancelled' and l.source = 'store' and l.item_id = ${g.itemId as string}`)).rows;
+        let want = q3(Number(g.quantity) - Number(had.q));
+        for (const lot of form.storeLots.filter((x) => x.itemId === g.itemId && !x.boughtFor)) {
+          if (want <= 0) break;
+          const take = q3(Math.min(want, lot.quantity));
+          if (take > 0) extra.push({ itemId: lot.itemId, batch: lot.batch, quantity: take, source: 'store', storageLocationId: lot.storageLocationId });
+          want = q3(want - take);
+        }
+        if (want > 0) throw new DomainError(`${g.name}: ${qtyText(want)} ${g.uom ?? ''} more is needed in the store to send with ${o.number} (change "Goes with the order", or receive stock first)`, 422);
+      }
+    }
+    const lines = extra.length ? [...(await this.work.linesFor(ctx, o.opcId, send)).map((l) => ({ itemId: l.itemId, batch: l.batch, quantity: l.quantity, source: l.source, storageLocationId: l.storageLocationId })), ...extra] : undefined;
+    return this.work.draft(ctx, o.opcId, { pieces: send, rate: o.rate, challanDate: input.challanDate, dueBack: input.dueBack, vehicleNo: input.vehicleNo, note: input.note ?? `${o.number}`, ...(lines ? { lines } : {}) }, { orderId: id });
   }
 
   /** What an order's challans sent and what came back of them (accepted, and rejected as waste: not coming again) */
   private async figures(ctx: Ctx, id: string) {
-    const [r] = (await ctx.tx.execute<{ on_challans: string; sent: string; accepted: string; rejected: string; wasted: string; out: string }>(sql`
+    const [r] = (await ctx.tx.execute<{ on_challans: string; sent: string; accepted: string; rejected: string; wasted: string; out: string; waiting: string; held: string }>(sql`
       select
         coalesce(sum(c.pieces) filter (where c.kind = 'send' and d.status <> 'cancelled'), 0) as on_challans,
         coalesce(sum(c.pieces) filter (where c.kind = 'send' and d.status not in ('cancelled', 'draft')), 0) as sent,
         coalesce((select sum(coalesce(w.accepted, 0)) from job_work_inwards w join job_work_challans x on x.id = w.challan_id where x.subcontracting_order_id = ${id} and w.cancelled_at is null), 0) as accepted,
         coalesce((select sum(coalesce(w.rejected, 0)) from job_work_inwards w join job_work_challans x on x.id = w.challan_id where x.subcontracting_order_id = ${id} and w.cancelled_at is null), 0) as rejected,
-        coalesce((select sum(coalesce(w.rejected, 0)) from job_work_inwards w join job_work_challans x on x.id = w.challan_id where x.subcontracting_order_id = ${id} and w.cancelled_at is null and w.rejected_as = 'waste'), 0) as wasted,
+        coalesce((select sum(coalesce(w.rejected, 0)) from job_work_inwards w join job_work_challans x on x.id = w.challan_id where x.subcontracting_order_id = ${id} and w.cancelled_at is null and w.rejected_as = 'waste'), 0)
+          -- Rejected pieces a Rejection Note made scrap or waste (owner 2026-12-04)
+          + coalesce((select sum(n.scrap + n.waste) from rejection_notes n join documents nd on nd.id = n.id where n.sco_id = ${id} and nd.status = 'submitted'), 0) as wasted,
+        coalesce((select sum(coalesce(w.rejected, 0)) from job_work_inwards w join job_work_challans x on x.id = w.challan_id where x.subcontracting_order_id = ${id} and w.cancelled_at is null and w.rejected_as = 'hold'
+          and not exists (select 1 from rejection_notes n join documents nd on nd.id = n.id where n.challan_id = w.challan_id and n.inward_no = w.inward_no and nd.status = 'submitted')), 0) as held,
+        coalesce((select sum(coalesce(w.received, 0)) from job_work_inwards w join job_work_challans x on x.id = w.challan_id where x.subcontracting_order_id = ${id} and w.cancelled_at is null and w.qc_status = 'pending'), 0) as waiting,
         coalesce(sum(c.pieces - coalesce((select sum(coalesce(w.received, 0)) from job_work_inwards w where w.challan_id = c.id and w.cancelled_at is null), 0)) filter (where d.status in ('sent', 'partly_received')), 0) as out
       from job_work_challans c join documents d on d.id = c.id where c.subcontracting_order_id = ${id}`)).rows;
     const accepted = q3(Number(r.accepted));
-    return { onChallans: q3(Number(r.on_challans)), sent: q3(Number(r.sent)), accepted, rejected: q3(Number(r.rejected)), wasted: q3(Number(r.wasted)), received: q3(accepted + Number(r.wasted)), out: q3(Number(r.out)) };
+    return { onChallans: q3(Number(r.on_challans)), sent: q3(Number(r.sent)), accepted, rejected: q3(Number(r.rejected)), wasted: q3(Number(r.wasted)), received: q3(accepted + Number(r.wasted)), out: q3(Number(r.out)), waitingQc: q3(Number(r.waiting)), waitingDecision: q3(Number(r.held)) };
   }
 
   /** ERPNext's update_status: Completed / Partially Received by what came back, else (Partial) Material Transferred by what went */
@@ -242,8 +309,26 @@ export class SubcontractingService implements OnModuleInit {
     const [o] = await ctx.tx.select({ qty: subcontractingOrders.qty }).from(subcontractingOrders).where(eq(subcontractingOrders.id, id)).limit(1);
     const f = await this.figures(ctx, id);
     const qty = Number(o.qty);
-    const want = f.received >= qty ? 'completed' : f.received > 0 ? 'partially_received' : f.sent >= qty ? 'material_transferred' : f.sent > 0 ? 'partial_material_transferred' : 'open';
+    // A tool still at the job worker keeps it from Completed (owner 2026-12-04: a die is never forgotten there)
+    const toolsOut = f.received >= qty ? (await this.toolsOut(ctx, id)).length : 0;
+    const want = f.received >= qty ? (toolsOut ? 'partially_received' : 'completed') : f.received > 0 ? 'partially_received' : f.sent >= qty ? 'material_transferred' : f.sent > 0 ? 'partial_material_transferred' : 'open';
     if (want !== doc.status) await this.docs.transition(ctx, { id, action: `to_${want}` });
+  }
+
+  /** The order's tools still at the job worker */
+  private async toolsOut(ctx: Ctx, id: string) {
+    return (await ctx.tx.execute<{ id: string; code: string; name: string; since: string }>(sql`select id, code, name, out_since as since from tools where out_order_id = ${id} order by code`)).rows;
+  }
+
+  /** Tools back from the job worker (owner 2026-12-04): marked returned; the order's status follows (Completed once all is back) */
+  async toolsReturned(ctx: Ctx, id: string, toolIds: string[]) {
+    const o = await this.locked(ctx, id);
+    const out = await this.toolsOut(ctx, id);
+    const back = out.filter((t) => toolIds.includes(t.id));
+    if (!back.length) throw new DomainError(`None of those tools is at the job worker on ${o.number}`, 409);
+    for (const t of back) await ctx.tx.execute(sql`update tools set out_supplier_id = null, out_order_id = null, out_since = null where id = ${t.id}`);
+    await this.follow(ctx, id);
+    return this.get(ctx, id);
   }
 
   /** Closed by hand (ERPNext: Close): the rest is not coming; never while its goods are still at the job worker */
@@ -299,6 +384,10 @@ export class SubcontractingService implements OnModuleInit {
     const f = await this.figures(ctx, id);
     const challans = await ctx.tx.select({ id: jobWorkChallans.id, number: documents.number, status: documents.status, kind: jobWorkChallans.kind, pieces: jobWorkChallans.pieces, challanDate: jobWorkChallans.challanDate, dueBack: jobWorkChallans.dueBack })
       .from(jobWorkChallans).innerJoin(documents, eq(documents.id, jobWorkChallans.id)).where(eq(jobWorkChallans.subcontractingOrderId, id)).orderBy(asc(documents.createdAt));
+    // What each challan has back and waiting for its Quality check (owner 2026-12-04)
+    const waitingOf = new Map((await ctx.tx.execute<{ challan_id: string; n: string }>(sql`
+      select w.challan_id, sum(coalesce(w.received, 0)) as n from job_work_inwards w join job_work_challans c on c.id = w.challan_id
+      where c.subcontracting_order_id = ${id} and w.cancelled_at is null and w.qc_status = 'pending' group by w.challan_id`)).rows.map((r) => [r.challan_id, Number(r.n)]));
     const receipts = await ctx.tx.select({ id: subcontractingReceipts.id, number: documents.number, status: documents.status, postingDate: subcontractingReceipts.postingDate })
       .from(subcontractingReceipts).innerJoin(documents, eq(documents.id, subcontractingReceipts.id)).where(eq(subcontractingReceipts.scoId, id)).orderBy(asc(documents.createdAt));
     // ERPNext's Supplied Items: what went on its challans, item by item (Supplied, Consumed: used up there, Returned: back)
@@ -310,16 +399,48 @@ export class SubcontractingService implements OnModuleInit {
       where c.subcontracting_order_id = ${id} and d.status not in ('draft', 'cancelled') group by l.item_id, i.name, i.stock_uom, l.source order by i.name`)).rows;
     const qty = Number(o.qty);
     const rate = Number(o.rate);
+    // Owner 2026-12-04: the order says first what it is for: the product, the process, and where its quantity comes
+    // from (the step before: what it took, gave good and wasted; this step takes what it gave)
+    const card = await this.opcs.get(ctx, o.opcId);
+    const products = (await ctx.tx.execute<{ product: string; client: string; sob: string | null }>(sql`
+      select r.product_name as product, r.client_name as client, (select number from documents sd where sd.id = r.sob_id) as sob
+      from job_card_rows r where r.card_id = ${o.cardId}
+        and ((select c.sob_id from operation_cards c where c.id = ${o.opcId}) is null or r.sob_id = (select c.sob_id from operation_cards c where c.id = ${o.opcId}))`)).rows;
+    const src = card.source as { id?: string | null; label: string; given?: number; complete?: boolean };
+    const before = src?.id ? await this.opcs.get(ctx, src.id) : null;
+    const toolRows = (await ctx.tx.execute<{ id: string; kind: string; code: string; name: string; product_id: string | null }>(sql`
+      select id, kind, code, name, product_id from tools where status = 1 order by kind, code limit 500`)).rows;
+    const itemRows = (await ctx.tx.execute<{ id: string; name: string; uom: string; item_type: string }>(sql`
+      select id, name, stock_uom as uom, item_type from items where status = 1 and item_type <> 'finished' order by item_type, name limit 600`)).rows;
     return {
+      products: products.map((p) => ({ productName: p.product, clientName: p.client, sobNumber: p.sob })),
+      step: { seq: card.seq, label: card.label, unitIn: card.unitIn, plannedIn: card.plannedIn, taken: card.totals.taken, available: card.totals.available },
+      before: before
+        ? { number: before.number, label: before.label, unit: before.unitIn, taken: before.totals.taken, good: before.totals.good, waste: q3(before.totals.waste + before.totals.notAccounted), gave: q3(Number(src.given ?? before.totals.given)), unitOut: before.unitOut, complete: before.status === 'completed' }
+        : { number: null, label: src?.label ?? 'Paper issued to the job', unit: card.unitIn, taken: null, good: null, waste: null, gave: q3(Number(src?.given ?? 0)), unitOut: card.unitIn, complete: true },
+      goesWith: (o.goesWith ?? []),
+      toolsOut: (await this.toolsOut(ctx, id)).map((t) => ({ id: t.id, code: t.code, name: t.name, since: t.since })),
+      goesWithOptions: { tools: toolRows.map((t) => ({ id: t.id, kind: t.kind, code: t.code, name: t.name })), items: itemRows.map((i) => ({ id: i.id, name: i.name, uom: i.uom, itemType: i.item_type })) },
       id, number: doc.label, status: doc.status, statusLabel: SCO_WORDS[doc.status] ?? doc.status, companyId: o.companyId, plantId: o.plantId,
       opcId: o.opcId, opcNumber: h.opcNumber, cardId: o.cardId, jobNumber: h.jobNumber, supplierId: o.supplierId, supplierName: h.supplierName, gstin: h.gstin,
       transactionDate: o.transactionDate, scheduleDate: o.scheduleDate, note: o.note,
       // ERPNext's Service Items row: the step's process for the qty at the rate; its Items row: the step's pieces done
       service: kinds.label(h.operation), qty, uom: h.unitIn, rate, amount: Math.round(qty * rate * 100) / 100,
-      onChallans: f.onChallans, sent: f.sent, out: f.out, accepted: f.accepted, rejected: f.rejected, wasted: f.wasted, received: f.received,
+      onChallans: f.onChallans, sent: f.sent, out: f.out, accepted: f.accepted, rejected: f.rejected, wasted: f.wasted, received: f.received, waitingQc: f.waitingQc, waitingDecision: f.waitingDecision,
       perReceived: qty ? Math.min(100, Math.round((f.received / qty) * 10000) / 100) : 0,
       suppliedItems: supplied.map((s) => ({ itemId: s.item_id, itemName: s.item_name, uom: s.uom, fromStore: s.source === 'store', suppliedQty: Number(s.supplied), consumedQty: Number(s.used), returnedQty: Number(s.back), atJobWorker: q3(Number(s.supplied) - Number(s.used) - Number(s.back)) })),
-      challans: challans.map((c) => ({ ...c, pieces: c.pieces === null ? null : Number(c.pieces) })), receipts,
+      challans: challans.map((c) => ({ ...c, pieces: c.pieces === null ? null : Number(c.pieces), waitingQc: waitingOf.get(c.id) ?? 0 })), receipts,
+      // Rejected at QC, waiting for a Rejection Note's decision (owner 2026-12-04), with its draft note if any
+      heldRejections: (await ctx.tx.execute<{ challan_id: string; number: string; inward_no: number; rejected: string; note_id: string | null; note: string | null }>(sql`
+        select c.id as challan_id, d.number, w.inward_no, w.rejected,
+          (select n.id from rejection_notes n join documents nd on nd.id = n.id where n.challan_id = w.challan_id and n.inward_no = w.inward_no and nd.status = 'draft' limit 1) as note_id,
+          (select nd.number from rejection_notes n join documents nd on nd.id = n.id where n.challan_id = w.challan_id and n.inward_no = w.inward_no and nd.status = 'draft' limit 1) as note
+        from job_work_inwards w join job_work_challans c on c.id = w.challan_id join documents d on d.id = c.id
+        where c.subcontracting_order_id = ${id} and w.cancelled_at is null and w.rejected_as = 'hold'
+          and not exists (select 1 from rejection_notes n join documents nd on nd.id = n.id where n.challan_id = w.challan_id and n.inward_no = w.inward_no and nd.status = 'submitted')
+        order by w.qc_at`)).rows.map((r) => ({ challanId: r.challan_id, challanNumber: r.number, inwardNo: r.inward_no, rejected: Number(r.rejected), noteId: r.note_id, noteNumber: r.note })),
+      rejectionNotes: (await ctx.tx.execute<{ id: string; number: string; status: string }>(sql`
+        select n.id, d.number, d.status from rejection_notes n join documents d on d.id = n.id where n.sco_id = ${id} order by d.created_at`)).rows,
       submittedAt: o.submittedAt, closedAt: o.closedAt, cancelledAt: o.cancelledAt, cancelReason: o.cancelReason, createdAt: o.createdAt,
     };
   }
@@ -338,7 +459,7 @@ export class SubcontractingService implements OnModuleInit {
     const ids = await ctx.tx.select({ id: subcontractingOrders.id }).from(subcontractingOrders).innerJoin(documents, eq(documents.id, subcontractingOrders.id)).innerJoin(suppliers, eq(suppliers.id, subcontractingOrders.supplierId))
       .where(where).orderBy(desc(documents.createdAt)).limit(limit).offset((page - 1) * limit);
     const [{ total }] = await ctx.tx.select({ total: sql<number>`count(*)::int` }).from(subcontractingOrders).innerJoin(documents, eq(documents.id, subcontractingOrders.id)).innerJoin(suppliers, eq(suppliers.id, subcontractingOrders.supplierId)).where(where);
-    const data = (await Promise.all(ids.map((r) => this.get(ctx, r.id)))).map(({ suppliedItems: _s, challans: _c, receipts: _r, ...o }) => o);
+    const data = (await Promise.all(ids.map((r) => this.get(ctx, r.id)))).map(({ suppliedItems: _s, challans: _c, receipts: _r, heldRejections: _h, rejectionNotes: _n, ...o }) => o);
     return { data, pagination: { total, page, limit, totalPages: Math.ceil(total / limit), hasNextPage: page * limit < total, hasPrevPage: page > 1 } };
   }
 
@@ -363,15 +484,18 @@ export class SubcontractingService implements OnModuleInit {
       const full = await this.work.get(ctx, ch.id);
       const stillOut = full.piecesOut ?? 0;
       const received = numOf(it.receivedQty ?? stillOut, `Row ${row}: Received Qty`);
-      const accepted = it.acceptedQty === undefined || it.acceptedQty === null ? q3(received - Number(it.rejectedQty ?? 0)) : numOf(it.acceptedQty, `Row ${row}: Accepted Qty`);
-      const rejected = it.rejectedQty === undefined || it.rejectedQty === null ? q3(received - accepted) : numOf(it.rejectedQty, `Row ${row}: Rejected Qty`);
-      if (!(accepted > 0) && !(rejected > 0)) throw new DomainError(`Row ${row}: Accepted Qty and Rejected Qty can't be zero at the same time.`, 422);
-      if (Math.abs(accepted + rejected - received) > 0.0005) throw new DomainError(`Row ${row}: Accepted Qty and Rejected Qty make the Received Qty (${qtyText(received)})`, 422);
+      // The receipt only counts (owner 2026-12-04: "the QC does all of that, not the receipt"): what came back and what
+      // is short. Passed and rejected are decided at its Quality check, after Submit
+      const accepted = 0;
+      const rejected = 0;
       if (q3(received - stillOut) > 0) throw new DomainError(`Row ${row}: only ${qtyText(stillOut)} ${o.uom} of ${ch.number} are still at ${o.supplierName}`, 422);
-      const rejectedAs = rejected > 0 ? (it.rejectedAs ?? 'rework') : null;
-      if (rejectedAs && !['rework', 'waste'].includes(rejectedAs)) throw new DomainError(`Row ${row}: rejected pieces go back for rework or are waste`, 422);
-      const reason = String(it.rejectionReason ?? '').trim() || null;
-      out.push({ challanId: ch.id, receivedQty: received, acceptedQty: accepted, rejectedQty: rejected, rejectedAs, rejectionReason: reason, wasteReasonId: rejectedAs === 'waste' ? it.wasteReasonId ?? null : null, lines: it.lines?.length ? it.lines.map((l) => ({ lineNo: Number(l.lineNo), back: Number(l.back ?? 0), used: Number(l.used ?? 0) })) : null });
+      const short = it.shortQty === undefined || it.shortQty === null || (it.shortQty as unknown) === '' ? 0 : numOf(it.shortQty, `Row ${row}: Short Qty`);
+      if (short < 0) throw new DomainError(`Row ${row}: Short Qty is 0 or more`, 422);
+      if (q3(received + short - stillOut) > 0) throw new DomainError(`Row ${row}: Received ${qtyText(received)} and Short ${qtyText(short)} are more than the ${qtyText(stillOut)} ${o.uom} still at ${o.supplierName}`, 422);
+      if (!(received > 0) && !(short > 0)) throw new DomainError(`Row ${row}: enter the Received Qty (or what is short)`, 422);
+      const rejectedAs: 'rework' | 'waste' | null = null;
+      const reason: string | null = null;
+      out.push({ challanId: ch.id, shortQty: short, receivedQty: received, acceptedQty: accepted, rejectedQty: rejected, rejectedAs, rejectionReason: reason, wasteReasonId: rejectedAs === 'waste' ? it.wasteReasonId ?? null : null, lines: it.lines?.length ? it.lines.map((l) => ({ lineNo: Number(l.lineNo), back: Number(l.back ?? 0), used: Number(l.used ?? 0) })) : null });
     }
     return out;
   }
@@ -410,7 +534,7 @@ export class SubcontractingService implements OnModuleInit {
   private async writeItems(ctx: Ctx, receiptId: string, rows: Awaited<ReturnType<SubcontractingService['receiptItems']>>) {
     await ctx.tx.delete(subcontractingReceiptItems).where(eq(subcontractingReceiptItems.receiptId, receiptId));
     await ctx.tx.insert(subcontractingReceiptItems).values(rows.map((r, i) => ({
-      tenantId: ctx.tenantId, receiptId, lineNo: i + 1, challanId: r.challanId, receivedQty: String(r.receivedQty), acceptedQty: String(r.acceptedQty), rejectedQty: String(r.rejectedQty),
+      tenantId: ctx.tenantId, receiptId, lineNo: i + 1, challanId: r.challanId, shortQty: String(r.shortQty), receivedQty: String(r.receivedQty), acceptedQty: String(r.acceptedQty), rejectedQty: String(r.rejectedQty),
       rejectedAs: r.rejectedAs, rejectionReason: r.rejectionReason, wasteReasonId: r.wasteReasonId, lines: r.lines,
     })));
   }
@@ -444,14 +568,21 @@ export class SubcontractingService implements OnModuleInit {
     this.assertOpen(o);
     const rows = await this.receiptItems(ctx, o, r.items.map((x) => ({ ...x })), id);
     for (const [i, row] of rows.entries()) {
-      if (row.rejectedQty > 0 && String(row.rejectionReason ?? '').length < MIN_REASON) throw new DomainError(`Row ${i + 1}: say why ${qtyText(row.rejectedQty)} ${o.uom} are rejected (at least ${MIN_REASON} characters)`, 422);
-      const done = await this.work.inward(ctx, row.challanId, { inwardDate: r.postingDate, supplierDocNo: r.supplierDocNo, received: row.receivedQty, lines: row.lines ?? undefined });
-      const inwardNo = Math.max(...done.inwards.filter((w) => !w.cancelledAt).map((w) => w.inwardNo));
-      await this.work.qc(ctx, row.challanId, inwardNo, {
-        accepted: row.acceptedQty, rejected: row.rejectedQty, rejectedAs: row.rejectedAs ?? undefined, reason: row.rejectionReason, wasteReasonId: row.wasteReasonId,
-        final: r.isFinal && i === rows.length - 1, entryDate: r.postingDate,
-      });
-      await ctx.tx.update(subcontractingReceiptItems).set({ inwardNo }).where(and(eq(subcontractingReceiptItems.receiptId, id), eq(subcontractingReceiptItems.challanId, row.challanId)));
+      // What came back waits for its Quality check (owner 2026-12-04): the receipt decides nothing
+      let inwardNo: number | null = null;
+      if (row.receivedQty > 0) {
+        const done = await this.work.inward(ctx, row.challanId, { inwardDate: r.postingDate, supplierDocNo: r.supplierDocNo, received: row.receivedQty, lines: row.lines ?? undefined });
+        inwardNo = Math.max(...done.inwards.filter((w) => !w.cancelledAt).map((w) => w.inwardNo));
+      }
+      // Short (owner 2026-12-04): what the job worker did not send back and will not: its own inward, all of it the
+      // step's waste (800 sent, 700 back: the 700 are its good, the 100 its waste at the job worker)
+      let shortInwardNo: number | null = null;
+      if (row.shortQty > 0) {
+        const lost = await this.work.inward(ctx, row.challanId, { inwardDate: r.postingDate, supplierDocNo: r.supplierDocNo, received: row.shortQty }, { lost: true });
+        shortInwardNo = Math.max(...lost.inwards.filter((w) => !w.cancelledAt).map((w) => w.inwardNo));
+        await this.work.qc(ctx, row.challanId, shortInwardNo, { accepted: 0, rejected: row.shortQty, rejectedAs: 'waste', reason: `Short from ${o.supplierName}: not sent back (their waste)`, final: false, entryDate: r.postingDate });
+      }
+      await ctx.tx.update(subcontractingReceiptItems).set({ inwardNo, shortInwardNo }).where(and(eq(subcontractingReceiptItems.receiptId, id), eq(subcontractingReceiptItems.challanId, row.challanId)));
     }
     await this.docs.transition(ctx, { id, action: 'submit' });
     await ctx.tx.update(subcontractingReceipts).set({ submittedAt: new Date(), updatedAt: new Date() }).where(eq(subcontractingReceipts.id, id));
@@ -465,8 +596,15 @@ export class SubcontractingService implements OnModuleInit {
     if (why.length < MIN_REASON) throw new DomainError(`Say why the receipt is cancelled (at least ${MIN_REASON} characters)`, 422);
     const r = await this.lockedReceipt(ctx, id);
     if (r.status === 'cancelled') throw new DomainError(`${r.number} is already cancelled`, 409);
+    // What it found short is claimed from the job worker (owner 2026-12-13): that claim goes first
+    const [claim] = (await ctx.tx.execute<{ number: string }>(sql`select d.number from loss_claims l join documents d on d.id = l.id where l.receipt_id = ${id} and d.status <> 'cancelled' limit 1`)).rows;
+    if (claim) throw new DomainError(`${r.number} can't be cancelled: what it found short is claimed on ${claim.number}. Cancel that first`, 409);
     if (r.status === 'completed') {
-      for (const row of [...r.items].reverse()) if (row.inwardNo) await this.work.cancelInward(ctx, row.challanId, row.inwardNo, `${r.number} cancelled: ${why}`);
+      for (const row of [...r.items].reverse()) {
+        // The received first: its QC came after the short's entry (made at Submit)
+        if (row.inwardNo) await this.work.cancelInward(ctx, row.challanId, row.inwardNo, `${r.number} cancelled: ${why}`);
+        if (row.shortInwardNo) await this.work.cancelInward(ctx, row.challanId, row.shortInwardNo, `${r.number} cancelled: ${why}`);
+      }
     }
     await this.docs.transition(ctx, { id, action: 'cancel', reason: why });
     await ctx.tx.update(subcontractingReceipts).set({ cancelledAt: new Date(), cancelReason: why, updatedAt: new Date() }).where(eq(subcontractingReceipts.id, id));
@@ -481,12 +619,18 @@ export class SubcontractingService implements OnModuleInit {
     if (!h) throw new DomainError('Subcontracting Receipt not found', 404);
     const rows = await ctx.tx.select({ i: subcontractingReceiptItems, challanNumber: documents.number, kind: jobWorkChallans.kind, challanDate: jobWorkChallans.challanDate, sent: jobWorkChallans.pieces,
       // What came back on the challan before (its live inwards other than this receipt's own)
-      before: sql<string>`(select coalesce(sum(coalesce(w.received, 0)), 0) from job_work_inwards w where w.challan_id = ${qualified(subcontractingReceiptItems.challanId)} and w.cancelled_at is null and (${qualified(subcontractingReceiptItems.inwardNo)} is null or w.inward_no <> ${qualified(subcontractingReceiptItems.inwardNo)}))`,
+      before: sql<string>`(select coalesce(sum(coalesce(w.received, 0)), 0) from job_work_inwards w where w.challan_id = ${qualified(subcontractingReceiptItems.challanId)} and w.cancelled_at is null and (${qualified(subcontractingReceiptItems.inwardNo)} is null or w.inward_no <> ${qualified(subcontractingReceiptItems.inwardNo)})
+        and (${qualified(subcontractingReceiptItems.shortInwardNo)} is null or w.inward_no <> ${qualified(subcontractingReceiptItems.shortInwardNo)}))`,
       reworkNumber: sql<string | null>`(select d2.number from job_work_inwards w join documents d2 on d2.id = w.rework_id where w.challan_id = ${qualified(subcontractingReceiptItems.challanId)} and w.inward_no = ${qualified(subcontractingReceiptItems.inwardNo)})` })
       .from(subcontractingReceiptItems).innerJoin(jobWorkChallans, eq(jobWorkChallans.id, subcontractingReceiptItems.challanId)).innerJoin(documents, eq(documents.id, jobWorkChallans.id))
       .where(eq(subcontractingReceiptItems.receiptId, id)).orderBy(asc(subcontractingReceiptItems.lineNo));
     const o = await this.get(ctx, h.r.scoId);
     const r = h.r;
+    // Each row's Quality check (owner 2026-12-04: decided after the receipt, on its inward): waiting, or what it passed
+    const qcOf = new Map((await ctx.tx.execute<{ challan_id: string; inward_no: number; qc_status: string; accepted: string | null; rejected: string | null; rejected_as: string | null; qc_reason: string | null }>(sql`
+      select w.challan_id, w.inward_no, w.qc_status, w.accepted, w.rejected, w.rejected_as, w.qc_reason from job_work_inwards w
+      join subcontracting_receipt_items i on i.challan_id = w.challan_id and i.inward_no = w.inward_no where i.receipt_id = ${id} and w.cancelled_at is null`)).rows.map((w) => [`${w.challan_id}|${w.inward_no}`, w]));
+    const qc = (i: { challanId: string; inwardNo: number | null }) => (i.inwardNo ? qcOf.get(`${i.challanId}|${i.inwardNo}`) ?? null : null);
     return {
       id, number: doc.label, status: doc.status, statusLabel: SCR_WORDS[doc.status] ?? doc.status, companyId: r.companyId, plantId: r.plantId,
       scoId: r.scoId, scoNumber: h.scoNumber, supplierId: r.supplierId, supplierName: h.supplierName, service: o.service, uom: o.uom, rate: o.rate, opcId: o.opcId, opcNumber: o.opcNumber, jobNumber: o.jobNumber,
@@ -494,13 +638,38 @@ export class SubcontractingService implements OnModuleInit {
       items: rows.map(({ i, challanNumber, kind, reworkNumber, challanDate, sent, before }) => ({
         lineNo: i.lineNo, challanId: i.challanId, challanNumber, rework: kind === 'rework', challanDate,
         // Against the Transfer Material: what went, what came back before, what was still there (before this receipt)
-        sentQty: sent === null ? null : Number(sent), receivedBefore: Number(before), stillOut: sent === null ? null : q3(Number(sent) - Number(before)), receivedQty: Number(i.receivedQty), acceptedQty: Number(i.acceptedQty), rejectedQty: Number(i.rejectedQty),
-        rejectedAs: i.rejectedAs, rejectionReason: i.rejectionReason, wasteReasonId: i.wasteReasonId, lines: i.lines, inwardNo: i.inwardNo, reworkNumber,
-        amount: Math.round(Number(i.acceptedQty) * o.rate * 100) / 100,
+        sentQty: sent === null ? null : Number(sent), receivedBefore: Number(before), stillOut: sent === null ? null : q3(Number(sent) - Number(before)), receivedQty: Number(i.receivedQty), acceptedQty: Number(qc(i)?.accepted ?? 0), rejectedQty: Number(qc(i)?.rejected ?? 0),
+        shortQty: Number(i.shortQty), shortInwardNo: i.shortInwardNo,
+        // none: nothing to check (all short, or a draft); pending: waits for its Quality check; else decided
+        qcStatus: !i.inwardNo ? 'none' : qc(i)?.qc_status ?? 'none',
+        rejectedAs: (qc(i)?.rejected_as ?? null) as 'rework' | 'waste' | null, rejectionReason: qc(i)?.qc_reason ?? null, wasteReasonId: i.wasteReasonId, lines: i.lines, inwardNo: i.inwardNo, reworkNumber,
+        amount: Math.round(Number(qc(i)?.accepted ?? 0) * o.rate * 100) / 100,
       })),
-      totalAccepted: q3(rows.reduce((t, x) => t + Number(x.i.acceptedQty), 0)), totalRejected: q3(rows.reduce((t, x) => t + Number(x.i.rejectedQty), 0)),
+      totalReceived: q3(rows.reduce((t, x) => t + Number(x.i.receivedQty), 0)), waitingQc: rows.filter((x) => qc(x.i)?.qc_status === 'pending').length,
+      totalAccepted: q3(rows.reduce((t, x) => t + Number(qc(x.i)?.accepted ?? 0), 0)), totalRejected: q3(rows.reduce((t, x) => t + Number(qc(x.i)?.rejected ?? 0), 0)), totalShort: q3(rows.reduce((t, x) => t + Number(x.i.shortQty), 0)),
       submittedAt: r.submittedAt, cancelledAt: r.cancelledAt, cancelReason: r.cancelReason, createdAt: r.createdAt,
     };
+  }
+
+  /**
+   * Job work waiting for its Quality check (owner 2026-12-04: one list for the QC person): each inward received and not
+   * decided yet, with its receipt, order, job worker, job and step
+   */
+  async waitingQc(ctx: Ctx, plantIds: string[]) {
+    if (!plantIds.length) return [];
+    const kinds = await this.opTypes.catalogue(ctx);
+    const rows = (await ctx.tx.execute<{ challan_id: string; challan: string; inward_no: number; received: string; inward_date: string; supplier: string; job: string; opc_id: string; opc: string; operation: string; unit_in: string; sco_id: string | null; sco: string | null; scr_id: string | null; scr: string | null }>(sql`
+      select c.id as challan_id, cd.number as challan, w.inward_no, w.received, w.inward_date, s.name as supplier, jd.number as job, o.id as opc_id, od.number as opc, o.operation, o.unit_in,
+        c.subcontracting_order_id as sco_id, (select number from documents x where x.id = c.subcontracting_order_id) as sco,
+        ri.receipt_id as scr_id, (select number from documents x where x.id = ri.receipt_id) as scr
+      from job_work_inwards w join job_work_challans c on c.id = w.challan_id join documents cd on cd.id = c.id join suppliers s on s.id = c.supplier_id
+      join operation_cards o on o.id = c.opc_id join documents od on od.id = o.id join documents jd on jd.id = c.card_id
+      left join subcontracting_receipt_items ri on ri.challan_id = w.challan_id and ri.inward_no = w.inward_no
+      where w.cancelled_at is null and w.qc_status = 'pending' and c.plant_id in ${plantIds} order by w.created_at`)).rows;
+    return rows.map((r) => ({
+      challanId: r.challan_id, challanNumber: r.challan, inwardNo: r.inward_no, received: Number(r.received), inwardDate: r.inward_date, supplierName: r.supplier, jobNumber: r.job,
+      opcId: r.opc_id, opcNumber: r.opc, operation: kinds.label(r.operation), unitIn: r.unit_in, scoId: r.sco_id, scoNumber: r.sco, receiptId: r.scr_id, receiptNumber: r.scr,
+    }));
   }
 
   async receipts(ctx: Ctx, input: { plantIds: string[]; statuses?: string[]; q?: string | null; page?: number; limit?: number }) {

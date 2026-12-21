@@ -44,7 +44,14 @@ const planJobs = async (api, count) => {
     picked.push({ p, client });
     if (picked.length === count) break;
   }
-  if (picked.length < count) throw new Error(`Only ${picked.length} active 350 GSM Box products of different clients in the masters (${count} asked)`);
+  // More jobs than clients: the products again, their clients repeated
+  for (const p of shuffled) {
+    if (picked.length >= count) break;
+    const client = clients.get(String(p.client?._id ?? p.client));
+    if (client && Number(client.status ?? 1) === 1) picked.push({ p, client });
+  }
+  while (picked.length && picked.length < count) picked.push(picked[picked.length % Math.max(1, picked.length)]);
+  if (picked.length < count) throw new Error(`Only ${picked.length} active 350 GSM Box products in the masters (${count} asked)`);
   return picked.map(({ p, client }, i) => {
     const n = i + 1;
     const quantity = 5000 + 500 * Math.floor(Math.random() * 31);
@@ -76,6 +83,13 @@ const PLAN = [
   { stop: 10, fullSteps: 1, next: "outward" }, { stop: 10, fullSteps: 2, next: "outward" },
   { stop: 10 }, { stop: 11 }, { stop: 11 }, { stop: 13 }, { stop: 13 }, { stop: 13 }, { stop: 13 },
 ];
+// DEMO_STOPS (owner 2026-12-04, "more than 5 in every status"): where each job stops, e.g. "1,1,8,10:1:partial,10:2:outward,13"
+if (process.env.DEMO_STOPS) {
+  PLAN.splice(0, PLAN.length, ...process.env.DEMO_STOPS.split(",").map((x) => {
+    const [stop, fullSteps, next] = x.trim().split(":");
+    return { stop: Number(stop), ...(fullSteps ? { fullSteps: Number(fullSteps) } : {}), ...(next ? { next } : {}) };
+  }));
+}
 const COUNT = Number(process.env.DEMO_COUNT || PLAN.length);
 const ONLY = (process.env.DEMO_ONLY || "").split(",").map(Number).filter(Boolean);
 

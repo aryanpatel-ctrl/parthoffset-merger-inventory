@@ -26,7 +26,7 @@ import { addDays } from '../../../common/local-dates';
 import { docOfType, oldPaging, ownedDoc, plantFor, readAs, runAs, listAsked } from '../orders-shared';
 import { batchesOf, loadMasters, orderInputOf, reasonOf, SalesMasters, sobInputOf, sobRateOf, timeZoneOf } from './sales-input';
 import { orderListAsk, sobListAsk } from './sales-lists';
-import { oldOrder, oldSob, orderMasterIds, PlatformOrder, PlatformSob, processLogIds, processLogsOf, quantityLogsOf, sobMasterIds } from './sales-shapes';
+import { oldOrder, oldSob, orderMasterIds, PlatformOrder, PlatformSob, processLogIds, processLogsOf, quantityLogsOf, REMARK_MARK, sobMasterIds } from './sales-shapes';
 import { asc, eq, inArray } from 'drizzle-orm';
 import { changeLog, items, processOptions } from '../../../db/schema';
 import { people, person } from '../../inventory/shared';
@@ -67,7 +67,9 @@ class SalesBase {
 
   protected async orderDocs(ctx: Ctx, list: PlatformOrder[]) {
     const m = await loadMasters(ctx, this.masters, list.map(orderMasterIds));
-    return list.map((o) => oldOrder(o, m));
+    // Its Job Cards (cancelled ones not): one made locks the order's edit, as TEAM's (the list's Edit and the form say why)
+    const cards = await this.orders.jobCardsOf(ctx, list.map((o) => o.id));
+    return list.map((o) => ({ ...oldOrder(o, m), jobCards: cards.get(o.id) ?? [], jobCardGenerated: (cards.get(o.id) ?? []).length > 0 }));
   }
 
   protected async sobDocs(ctx: Ctx, list: PlatformSob[]) {
@@ -386,10 +388,17 @@ export class CompatSobController extends SalesBase {
         // Taken back from approval first: the form sends its whole page with the status, and an SOB waiting is not changed
         if (wanted === 'pending' && (await this.sobs.get(ctx, uuid)).status === 'pending_approval') await this.sobs.recall(ctx, uuid);
         if (editFields(body, 'salesOrderBookingStatus').length) {
-          // The artwork number is the order's; an order with none takes it here, where the SOB asks for it
+          // The artwork number and the extra notes are the order's: typed on the SOB they are saved on its order (the
+          // current app saved both from the SOB, the artwork number upper-cased); the ArtWork and Job Sheet read them there
           const sob = await this.sobs.get(ctx, uuid);
-          const number = typeof body.artWorkNumber === 'string' ? body.artWorkNumber.trim() : '';
-          if (number && !sob.order.artworkNumber) await this.orders.update(ctx, sob.order.id, { artworkNumber: number });
+          const number = typeof body.artWorkNumber === 'string' ? body.artWorkNumber.trim().toUpperCase() : '';
+          const onOrder: { artworkNumber?: string; extraNotes?: string | null } = {};
+          if (number && number !== (sob.order.artworkNumber ?? '')) onOrder.artworkNumber = number;
+          if (body.extraNotes !== undefined) {
+            const notes = typeof body.extraNotes === 'string' && body.extraNotes.trim() ? body.extraNotes.trim() : null;
+            if (notes !== (sob.order.extraNotes ?? null)) onOrder.extraNotes = notes;
+          }
+          if (Object.keys(onOrder).length) await this.orders.update(ctx, sob.order.id, onOrder);
           // The rate is the order's too: one typed on the SOB is saved on its order (2026-11-18: an order with no rate
           // took none from the SOB, which said "saved"), with its reason when it differs from the product's rate
           const rate = sobRateOf(body);
@@ -443,7 +452,9 @@ export class CompatSobController extends SalesBase {
       const quantity = Number(String(body?.newQuantity ?? body?.quantity ?? '').replace(/,/g, ''));
       if (!Number.isFinite(quantity) || quantity <= 0) throw new CompatError(400, 'New quantity must be a positive number');
       const batches = Array.isArray(body?.batches) && body.batches.length ? await batchesOf(ctx, body.batches, await timeZoneOf(ctx, sob.plantId)) : undefined;
-      const reason = [typeof body?.reason === 'string' ? body.reason.trim() : '', typeof body?.remark === 'string' ? body.remark.trim() : ''].filter(Boolean).join(': ');
+      // The reason and the remark, kept apart for the Quantity Change History (quantityLogsOf reads them back)
+      const remark = typeof body?.remark === 'string' ? body.remark.trim() : '';
+      const reason = `${typeof body?.reason === 'string' ? body.reason.trim() : ''}${remark ? `${REMARK_MARK}${remark}` : ''}`;
       const creditReleaseReason = typeof body?.creditReleaseReason === 'string' ? body.creditReleaseReason : null;
       await this.flow.updateQuantity(ctx, uuid, { quantity, ...(batches ? { batches } : {}), reason, creditReleaseReason }, who);
       return (await this.sobDocs(ctx, [await this.sobs.get(ctx, uuid)]))[0];

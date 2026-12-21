@@ -374,6 +374,8 @@ export const oldMachine = (m: Row) => ({
   lastCalibratedOn: m.lastCalibratedOn ?? '',
   calibrationDueOn: m.calibrationDueOn ?? '',
   operationKinds: m.operationKinds ?? [],
+  // The most colours it prints in one pass (a press: its passes are planned from it; owner 2026-12-12)
+  maxColours: m.maxColours ?? '',
   plateType: m.plateType ?? '',
   underDepartment: m.department ?? '',
   // Its department from the Department master (owner 2026-11-21), and what kind of place it is
@@ -426,6 +428,7 @@ export const machineInput = (body: Row) => {
   if (has(body, 'plateTypeId')) out.plateTypeId = body.plateTypeId === '' ? null : body.plateTypeId;
   // The processes it does (owner 2026-11-19: chosen on the form; not sent, a new machine takes its type's usual ones)
   if (has(body, 'operationKinds')) out.operationKinds = body.operationKinds;
+  if (has(body, 'maxColours')) out.maxColours = body.maxColours === '' ? null : body.maxColours;
   for (const k of ['serialNumber', 'lastCalibratedOn', 'calibrationDueOn']) if (has(body, k)) out[k] = body[k] === '' ? null : body[k];
   if (has(body, 'productionCapacity')) out.productionCapacity = body.productionCapacity === '' ? null : body.productionCapacity;
   for (const k of ['description', 'floorStatus']) if (has(body, k)) out[k] = body[k] === '' ? null : body[k];

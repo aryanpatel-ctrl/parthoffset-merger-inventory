@@ -72,7 +72,7 @@ export const paperByWords = async (ctx: Ctx, words: { quality?: unknown; paperTy
   return sized[0].id;
 };
 
-export interface OrderNames { categoryId: string | null; categoryName: string | null; paperTypeId: string | null; paperTypeName: string | null; poNo: string | null; gsm: number | null; artworkKind: string | null }
+export interface OrderNames { categoryId: string | null; categoryName: string | null; paperTypeId: string | null; paperTypeName: string | null; poNo: string | null; gsm: number | null; artworkKind: string | null; artworkNumber?: string | null }
 
 /** Each order's category and paper type (names), PO number, GSM and artwork kind (new / repeat) */
 export const orderNames = async (ctx: Ctx, orderIds: string[]): Promise<Map<string, OrderNames>> => {
@@ -81,7 +81,7 @@ export const orderNames = async (ctx: Ctx, orderIds: string[]): Promise<Map<stri
   if (!ids.length) return out;
   const rows = await ctx.tx.select({
     id: ordersReceived.id, categoryId: ordersReceived.categoryId, categoryName: categories.name, paperTypeId: ordersReceived.paperTypeId, paperTypeName: paperTypes.name,
-    poNo: ordersReceived.poNo, gsm: ordersReceived.gsm, artworkKind: ordersReceived.artworkKind,
+    poNo: ordersReceived.poNo, gsm: ordersReceived.gsm, artworkKind: ordersReceived.artworkKind, artworkNumber: ordersReceived.artworkNumber,
   }).from(ordersReceived).leftJoin(categories, eq(categories.id, ordersReceived.categoryId)).leftJoin(paperTypes, eq(paperTypes.id, ordersReceived.paperTypeId))
     .where(inArray(ordersReceived.id, ids));
   for (const r of rows) out.set(r.id, { ...r, gsm: r.gsm ?? null });

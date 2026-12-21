@@ -15,7 +15,7 @@ import { useCustomToast } from "../../../hooks/useCustomToast";
 
 // ERPNext's Workstation statuses on its Plant Floor: set by hand (Problem, Maintenance, Setup) or from its cards
 // (Production while one runs, Idle while one is paused, Off otherwise; Problem while it is down)
-const STATE = { Problem: ["Problem", "red"], Maintenance: ["Maintenance", "yellow"], Setup: ["Setup", "purple"], Production: ["Production", "orange"], Idle: ["Idle", "blue"], Off: ["Off", "gray"] };
+const STATE = { Problem: ["Problem", "red"], Maintenance: ["Maintenance", "yellow"], Setup: ["Setup", "purple"], Production: ["Production", "green"], Idle: ["Idle", "orange"], Off: ["Off", "gray"] };
 const ORDER = ["Problem", "Maintenance", "Setup", "Production", "Idle", "Off"];
 const idOf = (x) => x._id ?? x.id;
 const when = (at) => (at ? new Date(at).toLocaleString("en-IN", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit", hour12: false }) : "");
@@ -26,8 +26,8 @@ const WORK_KEY = "plantFloor.withWork";
 const saved = (k, fallback) => { try { return window.localStorage.getItem(k) ?? fallback; } catch { return fallback; } };
 const keep = (k, v) => { try { window.localStorage.setItem(k, v); } catch { /* not kept */ } };
 // The card states counted in the legend: running, started and paused are in process
-const GROUP = { running: "running", started: "running", on_hold: "running", ready: "ready", waiting: "waiting", qc: "qc", qc_rejected: "qc_rejected" };
-const TILES = [["Problem", "Down", "red"], ["Production", "Production", "orange"], ["Idle", "Idle", "blue"], ["Setup", "Setup", "purple"], ["Maintenance", "Maintenance", "yellow"], ["Off", "Off", "gray"]];
+const GROUP = { running: "running", started: "on_hold", on_hold: "on_hold", ready: "ready", waiting: "waiting", qc: "qc", qc_rejected: "qc_rejected" };
+const TILES = [["Problem", "Down", "red"], ["Production", "Production", "green"], ["Idle", "Idle", "orange"], ["Setup", "Setup", "purple"], ["Maintenance", "Maintenance", "yellow"], ["Off", "Off", "gray"]];
 
 /** A link inside a row: a card, a job or a stop */
 function Go({ to, children, testId }) {

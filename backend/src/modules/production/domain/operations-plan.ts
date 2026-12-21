@@ -97,6 +97,13 @@ export interface PlannedOperation {
   plannedIn: number;
   allowance: number;
   plannedOut: number;
+  /**
+   * Its allowance's parts and what one good unit in gives out (owner 2026-12-13, the backward plan): the make-ready waste
+   * (per plate change), the running waste %, and the cut's paper cut or the convert's UPS (1 for the rest)
+   */
+  wasteFixed?: number;
+  wastePct?: number;
+  perGood?: number;
   setupMinutes: number | null;
   runMinutes: number | null;
   /** The process steps that make its tools (plates, the die, the blocks) */
@@ -153,7 +160,7 @@ export const planOperations = (input: PlanInput): { operations: PlannedOperation
   }, input.plantId ?? null, input.standards ?? []);
   const allowanceOf = (f: ReturnType<typeof figuresOf>, plannedIn: number, plates: number) =>
     round((f.makeReadyWaste ?? 0) * Math.max(1, plates) + (plannedIn * (f.runningWastePct ?? 0)) / 100);
-  const push = (step: PlanStep, o: { side: Side | null; pass: number; sobId: string | null; plannedIn: number; plates: number; colours: number | null; unitOut?: FloorUnit; outOf?: (good: number) => number }) => {
+  const push = (step: PlanStep, o: { side: Side | null; pass: number; sobId: string | null; plannedIn: number; plates: number; colours: number | null; unitOut?: FloorUnit; outOf?: (good: number) => number; perGood?: number }) => {
     const wc = wcOf(step);
     const named = `${kinds.label(step.operation)}${o.side ? ` (${o.side})` : ''}`;
     if (!wc) blocks.push(step.operation === 'printing' ? `${named}: no press (choose it on the Job Card, its Press field)` : `${named}: no machine or job worker (set it on the Process Master)`);
@@ -162,16 +169,21 @@ export const planOperations = (input: PlanInput): { operations: PlannedOperation
     const figures = figuresOf(step.operation, wc);
     const allowance = allowanceOf(figures, o.plannedIn, o.plates);
     const good = Math.max(0, o.plannedIn - allowance);
+    // Owner 2026-12-12: a step whose waste allowance takes all it is given plans nothing good, and its pieces per sheet
+    // (die-cut's UPS) could not be read from its plan later (the floor would take 1 a sheet): refused here
+    if (o.plannedIn > 0 && good <= 0) blocks.push(`${named}: its waste allowance (${allowance}) is all of its ${o.plannedIn} ${kinds.def(step.operation).unitIn}: lower the machine's waste figures (Machines, or the Process Master)`);
+    const given = o.outOf ? o.outOf(good) : good;
     out.push({
       seq: out.length + 1, operation: step.operation, side: o.side, pass: o.pass, sobId: o.sobId, required: step.required, routingStepSeq: step.seq,
       workCentreId: wc?.id ?? null, outside: wc?.outside ?? false, supplierId: wc?.supplierId ?? null, mayRunOutside: step.mayRunOutside,
       unitIn: kinds.def(step.operation).unitIn, unitOut: o.unitOut ?? kinds.def(step.operation).unitOut,
-      plannedIn: o.plannedIn, allowance, plannedOut: o.outOf ? o.outOf(good) : good, ...timeOf(figures, o.plannedIn),
+      plannedIn: o.plannedIn, allowance, plannedOut: given, ...timeOf(figures, o.plannedIn),
+      wasteFixed: (figures.makeReadyWaste ?? 0) * Math.max(1, o.plates), wastePct: figures.runningWastePct ?? 0, perGood: o.perGood ?? 1,
       toolSteps: [...kinds.def(step.operation).tools], colours: o.colours, estimates: figures.estimates.map((f) => STANDARD_FIGURE_LABELS[f]),
       planStepId: step.planStepId ?? null, operatorId: step.operatorId ?? null, toolIds: step.toolIds ?? [],
       ...(step.workCentreTypeId && step.operation !== 'printing' ? { workCentreTypeId: step.workCentreTypeId } : {}),
     });
-    return o.outOf ? o.outOf(good) : good;
+    return given;
   };
 
   /**
@@ -188,13 +200,13 @@ export const planOperations = (input: PlanInput): { operations: PlannedOperation
       const a = stepAsked(step.operation);
       if (!a && !step.required) continue;
       if (kind.stage === 'cut') {
-        const made = push(step, { side: null, pass: 1, sobId, plannedIn: input.paperSheets, plates: 0, colours: null, outOf: (good) => good * input.paperCut });
+        const made = push(step, { side: null, pass: 1, sobId, plannedIn: input.paperSheets, plates: 0, colours: null, outOf: (good) => good * input.paperCut, perGood: input.paperCut });
         sheets = Math.min(sheets, made);
         continue;
       }
       if (kind.stage === 'convert') {
         // The rows' pieces come from the good sheets the cut gives (after its own allowance)
-        push(step, { side: null, pass: 1, sobId, plannedIn: sheets, plates: 0, colours: null, outOf: (good) => { goodAtCut = good; return good * (stream?.upsOnSheet ?? upsOnSheet); } });
+        push(step, { side: null, pass: 1, sobId, plannedIn: sheets, plates: 0, colours: null, outOf: (good) => { goodAtCut = good; return good * (stream?.upsOnSheet ?? upsOnSheet); }, perGood: stream?.upsOnSheet ?? upsOnSheet });
         continue;
       }
       const sides: (Side | null)[] = kind.perSide ? (a?.sides.length ? a.sides : ['front']) : [null];

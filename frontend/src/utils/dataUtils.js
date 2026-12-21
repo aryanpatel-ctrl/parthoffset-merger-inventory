@@ -233,7 +233,15 @@ export const getCoatingPlateSobIdDisplay = (jobSheet, coatings = []) => {
     }
   });
 
-  return [...new Set(sobIds.map((val) => String(val).trim()).filter(Boolean))].join(", ") || "-";
+  const joined = () => [...new Set(sobIds.map((val) => String(val).trim()).filter(Boolean))].join(", ");
+  if (sobIds.length) return joined();
+  // As the old team's: else any SOB on the sheet, then the sheet's ArtWorks' SOBs
+  (jobSheet.artWorkDetails || []).forEach((detail) => { if (detail?.sobNo) sobIds.push(detail.sobNo); });
+  (jobSheet.artWork || []).forEach((art) => {
+    if (art?.sobNo) sobIds.push(art.sobNo);
+    if (art?.salesOrderBookingId?.sobNo) sobIds.push(art.salesOrderBookingId.sobNo);
+  });
+  return joined() || "-";
 };
 
 export default {

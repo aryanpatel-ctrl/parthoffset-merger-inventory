@@ -37,7 +37,7 @@ test("a material is typed on the Job Card, changed and removed; the demand follo
   await expect(form).toContainText("Kg");
   // Nothing typed: said on the screen, nothing saved
   await form.getByTestId("job-material-save").click();
-  await said(page, "Type the quantity");
+  await said(page, "Type a quantity above 0");
   await form.getByTestId("job-material-quantity").fill("25.5");
   await form.getByTestId("job-material-remark").fill("Front only");
   await form.getByTestId("job-material-save").click();
@@ -57,7 +57,7 @@ test("a material is typed on the Job Card, changed and removed; the demand follo
   const edit = box.getByTestId("job-material-form");
   await edit.getByTestId("job-material-quantity").fill("1.2345");
   await edit.getByTestId("job-material-save").click();
-  await said(page, "A quantity in Kg has at most 3 decimals");
+  await said(page, "1.2345 is not a quantity of Kg (at most 3 decimals)");
   await edit.getByTestId("job-material-quantity").fill("30");
   await edit.getByTestId("job-material-remark").fill("Front, both runs");
   await edit.getByTestId("job-material-save").click();
@@ -70,7 +70,7 @@ test("a material is typed on the Job Card, changed and removed; the demand follo
 
   // Removed: gone from the box and from the demand
   await page.getByTestId("job-materials").getByTestId("job-material").filter({ hasText: film }).getByTestId("job-material-remove").click();
-  await said(page, `${film} removed`);
+  await said(page, `${film} is no longer asked for this job`);
   await expect(page.getByTestId("job-materials").getByTestId("job-material").filter({ hasText: film })).toHaveCount(0);
   expect(await demandHas()).not.toContain(film);
 

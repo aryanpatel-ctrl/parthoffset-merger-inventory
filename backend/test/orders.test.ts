@@ -246,8 +246,8 @@ describe('orders received', () => {
     expect(await refusal(inT((ctx) => orders().cancel(ctx, o.id, 'client cancelled')))).toBe("Can't cancel OR-1: SOB-1 (pending) is still open. Deal with it first.");
     expect(await refusal(inT((ctx) => orders().reopen(ctx, o.id)))).toBe("Can't reopen OR-1: SOB-1 (pending) is still open. Deal with it first.");
     await inT((ctx) => sobs().cancel(ctx, sob.id, 'client cancelled'));
-    // Back to pending, completed again: a new SOB (the cancelled one stays)
-    await inT((ctx) => orders().reopen(ctx, o.id, 'quantity to be confirmed'));
+    // Its SOB cancelled, the order is back to pending by itself (TEAM's); completed again: a new SOB (the cancelled one stays)
+    expect((await inT((ctx) => orders().get(ctx, o.id))).status).toBe('pending');
     expect((await complete(o.id)).sob.number).toBe('SOB-2');
 
     // A cancelled order can't be completed (the current app let it, and made its SOB)
@@ -260,13 +260,24 @@ describe('orders received', () => {
     expect((await owner.query('select count(*)::int as n from sales_order_bookings')).rows[0].n).toBe(2);
   });
 
-  test('client, product and plant are fixed once the order is complete; nothing is edited once a Job Card is open on it (its quantity still follows Update Quantity)', async () => {
+  test('client, product and plant are fixed once the order is complete; nothing is edited once a Job Card is made for it, open or completed (its quantity still follows Update Quantity)', async () => {
     const o = await one();
     const { sob } = await complete(o.id);
     expect(await refusal(inT((ctx) => flow().updateOrder(ctx, o.id, { productId: t.boxProduct2 })))).toBe('OR-1 is complete: its product can\'t change (cancel it and take a new order)');
     expect((await inT((ctx) => flow().updateOrder(ctx, o.id, { poNo: 'SUN/PO/772', reason: 'client re-issued the PO' }))).poNo).toBe('SUN/PO/772');
     const jc = await inT((ctx) => app.get(DocumentService).register(ctx, { id: randomUUID(), docType: 'JC', companyId: t.companyId, plantId: t.plant, from: { id: sob.id, relation: 'produced_by' } }));
-    expect(await refusal(inT((ctx) => flow().updateOrder(ctx, o.id, { poNo: 'X' })))).toBe(`OR-1 can't be edited: Job Card ${jc.label} is open on it`);
+    const locked = `Order Received cannot be edited after Job Card is generated (OR-1: Job Card ${jc.label})`;
+    expect(await refusal(inT((ctx) => flow().updateOrder(ctx, o.id, { poNo: 'X' })))).toBe(locked);
+    // As TEAM's: a completed Job Card still locks it (the order list and form read the same, jobCardsOf)
+    const was = (await owner.query(`select status from documents where id = $1`, [jc.id])).rows[0].status;
+    await owner.query(`update documents set status = 'completed' where id = $1`, [jc.id]);
+    expect(await refusal(inT((ctx) => flow().updateOrder(ctx, o.id, { poNo: 'X' })))).toBe(locked);
+    expect((await inT((ctx) => orders().jobCardsOf(ctx, [o.id]))).get(o.id)).toEqual([jc.label]);
+    // Only a cancelled Job Card leaves it editable
+    await owner.query(`update documents set status = 'cancelled' where id = $1`, [jc.id]);
+    expect((await inT((ctx) => orders().jobCardsOf(ctx, [o.id]))).get(o.id)).toBeUndefined();
+    expect((await inT((ctx) => flow().updateOrder(ctx, o.id, { extraNotes: 'card cancelled', reason: 'notes' }))).extraNotes).toBe('card cancelled');
+    await owner.query(`update documents set status = $2 where id = $1`, [jc.id, was]);
     // The SOB's process may still be edited (an open Job Card follows it, owner decision 2026-10-30)
     expect((await inT((ctx) => sobs().update(ctx, sob.id, { sizeInMm: '125x60x70' }))).sizeInMm).toBe('125x60x70');
     const updated = await inT((ctx) => flow().updateQuantity(ctx, sob.id, { quantity: 16000, reason: 'client increased the order' }));
@@ -370,10 +381,14 @@ describe('sales order bookings', () => {
     expect((await uq(plain.sob.id, { quantity: 16000, reason: 'client increased the order' })).order.quantity).toBe(16000);
     expect(await refusal(uq(plain.sob.id, { quantity: 16000, reason: 'again' }))).toBe('OR-1 already has 16000');
 
-    const single = await complete((await one({ batchRequired: true, quantity: undefined, batches: [{ name: 'B1', quantity: 100 }] })).id);
+    // A batch typed in auto mode carries its months before the order is complete (the current app's rule)
+    const dated = { mfgDate: '10/2026', expDate: '09/2028' };
+    const undated = await one({ batchRequired: true, quantity: undefined, batches: [{ name: 'B1', quantity: 100 }] });
+    expect(await refusal(complete(undated.id))).toBe(`Batch B1: give its Mfg date before completing ${undated.number}`);
+    const single = await complete((await inT((ctx) => flow().updateOrder(ctx, undated.id, { batches: [{ ...undated.batches[0], ...dated }] }))).id);
     expect((await uq(single.sob.id, { quantity: 16000, reason: 'client increased the order' })).order.batches.map((b) => [b.name, b.quantity])).toEqual([['B1', 16000]]);
 
-    const two = await one({ batchRequired: true, quantity: undefined, batches: [{ name: 'B1', quantity: 50 }, { name: 'B2', quantity: 50 }] });
+    const two = await one({ batchRequired: true, quantity: undefined, batches: [{ name: 'B1', quantity: 50, ...dated }, { name: 'B2', quantity: 50, ...dated }] });
     const { sob } = await complete(two.id);
     expect(await refusal(uq(sob.id, { quantity: 16000, reason: 'more' }))).toBe('OR-3 has 2 batches: give each one\'s new quantity (together 16000)');
     expect(await refusal(uq(sob.id, { quantity: 16000, reason: 'more', batches: [{ id: two.batches[0].id, name: 'B1', quantity: 50 }, { id: two.batches[1].id, name: 'B2', quantity: 50 }] })))

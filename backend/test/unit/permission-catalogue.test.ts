@@ -39,8 +39,16 @@ const DERIVED: Record<string, string[]> = {
   // The Planning Policy and Supplier Terms screens' item search and item terms, for whoever keeps either master
   "compat/inventory/stock/compat-planning-policies.controller.ts: [STOCK_READ, 'supplier_read']": ['stock_read', 'supplier_read'],
   "compat/inventory/po/compat-po-extras.controller.ts: ['purchaseOrder_read', 'supplier_read']": ['purchaseOrder_read', 'supplier_read'],
+  // Master Data Check (owner 2026-12-12): who reads the items or the machines it lists
+  "compat/orders/masters/compat-master-check.controller.ts: ['item_read', 'machine_read']": ['item_read', 'machine_read'],
+  "compat/orders/masters/compat-master-check.controller.ts: ['item_update', 'product_update', 'coating_update', 'lamination_update']": ['item_update', 'product_update', 'coating_update', 'lamination_update'],
+  // The gap's own record right (master-check.service RETIRE_RIGHT)
+  'compat/orders/masters/compat-master-check.controller.ts: right': ['item_update', 'product_update', 'coating_update', 'lamination_update'],
   // The reasons a form offers (owner 2026-11-21): the master's readers, or anyone choosing from it (reason_pick)
   "compat/inventory/stock/compat-floor-masters.controller.ts: ['reason_read', 'reason_pick']": ['reason_read', 'reason_pick'],
+  // A job worker's return QC (owner 2026-12-15, the QC Inspector): the production planner's right or the QC person's
+  'compat/orders/production/compat-job-work.controller.ts: [SEND, QC]': ['jobcardgenerate_update', 'processQc_decide'],
+  'compat/orders/production/compat-job-work.controller.ts: can(who, SEND) ? SEND : QC': ['jobcardgenerate_update', 'processQc_decide'],
   // Finished Goods Stock (owner 2026-11-22): read by the store's readers or production's
   "compat/orders/production/compat-fg-stock.controller.ts: ['stock_read', 'jobcardgenerate_read']": ['stock_read', 'jobcardgenerate_read'],
   // The job PDF's reader: either planning right
@@ -117,6 +125,8 @@ const DERIVED: Record<string, string[]> = {
   // A Production Job's or Production Receipt's action, checked against the page's version: entering production (the
   // job card's update right), or closing short / re-opening a closed job (its own right)
   'compat/orders/production/compat-production-jobs.controller.ts: right': ['jobcardgenerate_update', 'productionJob_close'],
+  // The floor confirms a Material Issue (owner 2026-12-13): the store's posting right or production's
+  "compat/inventory/stock/compat-stock-documents.controller.ts: [POST, 'jobcardgenerate_update']": ['stock_post', 'jobcardgenerate_update'],
   // S5b: the QC route reached by the inspector or the receiver (told why his own receipt is refused)
   'compat/inventory/receiving/compat-grn.controller.ts: QC_OR_RECEIVER': QC_OR_RECEIVER,
   // S5b: the department and designation pickers (lead decision 2026-10-31)

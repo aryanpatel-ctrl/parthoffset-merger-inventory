@@ -131,6 +131,8 @@ export class OperationReadinessService {
 
     const chosenIds = [...new Set(ordered.flatMap((s) => s.toolIds ?? []))];
     const chosen = chosenIds.length ? await ctx.tx.select({ id: tools.id, kind: tools.kind }).from(tools).where(inArray(tools.id, chosenIds)) : [];
+    // The kept tools the Tool master has at all (owner 2026-12-04: "not chosen" when there is none to choose said it wrong)
+    const keptKinds = new Set((await ctx.tx.selectDistinct({ kind: tools.kind }).from(tools).where(eq(tools.status, 1))).map((t) => t.kind));
     const out = new Map<string, Readiness>();
     for (const s of ordered) {
       const def = kinds.def(s.operation);
@@ -138,13 +140,16 @@ export class OperationReadinessService {
       const shortItems: string[] = [];
       const missing: string[] = [];
       const mine = list.lines.filter((l) => !l.inactive && materialStepOf(l, operations, kinds) === s.operation);
+      // One line a process (owner 2026-12-04: a line per material type was noise)
+      const lacks: string[] = [];
       for (const type of def.materials) {
         const ofType = mine.filter((l) => l.itemType === type);
         // Paper the step before gave: not the store's
         if (!ofType.length && type === 'paper' && materialStepOf({ itemType: 'paper', operation: null, from: 'calculated' }, operations, kinds) !== s.operation) continue;
         // At a job worker the job worker brings it (owner 2026-11-26: the laminator's film); sent from the store only when entered
-        if (!ofType.length && !s.outside) missing.push(`${kinds.label(s.operation)} needs ${neededMaterialLabel(type)}: none on the job (Material for this job)`);
+        if (!ofType.length && !s.outside) lacks.push(neededMaterialLabel(type));
       }
+      if (lacks.length) missing.push(`${kinds.label(s.operation)}: no ${lacks.join(' or ')} on the job (Material for this job)`);
       for (const l of mine) {
         const state = lineState(l.itemId, l.itemName);
         if (!state) continue;
@@ -154,7 +159,9 @@ export class OperationReadinessService {
       for (const need of s.toolSteps) {
         // A kept tool (owner 2026-11-26: Spot UV's film): one chosen for the step on Production Planning
         if (isKeptTool(need)) {
-          if (!(s.toolIds ?? []).some((id) => chosen.some((t) => t.id === id && t.kind === need))) waiting.push(`${neededToolLabel(need)}: not chosen (Production Planning)`);
+          if (!(s.toolIds ?? []).some((id) => chosen.some((t) => t.id === id && t.kind === need))) {
+            waiting.push(keptKinds.has(need) ? `${neededToolLabel(need)}: not chosen (Production Planning, or its Operation Card once in production)` : `${neededToolLabel(need)}: none in the Tool master (add one under Master › Tools, then choose it on Production Planning)`);
+          }
           continue;
         }
         const asked = sheet.needs.find((n) => n.kind === need);

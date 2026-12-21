@@ -80,7 +80,7 @@ const docOf = (entity, field) => ({ key: (id) => entity.detail(id), label: (d) =
 const MR_DOC = { key: (id) => I.mr.detail(id), label: (d) => d?.requisitionNo || d?.mrNumber };
 
 export const ROUTES = [
-  { path: "/dashboard", component: P.Dashboard, permission: "dashboard_read", title: "Home" },
+  { path: "/dashboard", component: P.Dashboard, permission: "dashboard_read", title: "Dashboard" },
   { path: "/profile", component: P.Profile },
 
   ...crud("permission", P.Permission, P.PermissionUpdateForm, "permission"),
@@ -91,12 +91,13 @@ export const ROUTES = [
   // A vendor is a supplier of tooling (one master): the server gives its rights as vendor_*, so either spelling opens the page
   { path: "/supplier", component: P.Supplier, permission: ["supplier_read", "vendor_read"] },
   // Owner 2026-12-03: the job workers a step goes Outward to
-  { path: "/job-workers", component: P.JobWorkers, permission: "supplier_read", title: "Job Workers" },
+  // One Supplier screen (owner 2026-12-13): the old Job Workers and Vendor addresses open its tab
+  { path: "/job-workers", component: redirectTo("/supplier?role=job_work"), permission: ["supplier_read", "vendor_read"] },
   { path: "/supplier/create", component: P.SupplierUpdateForm, permission: ["supplier_read", "vendor_read", "supplier_create", "vendor_create"] },
   { path: "/supplier/update/:id", component: P.SupplierUpdateForm, permission: ["supplier_read", "vendor_read", "supplier_update", "vendor_update"] },
-  { path: "/vendor", component: P.Vendor, permission: ["vendor_read", "supplier_read"] },
-  { path: "/vendor/create", component: P.VendorUpdateForm, permission: ["vendor_read", "supplier_read", "vendor_create", "supplier_create"] },
-  { path: "/vendor/update/:id", component: P.VendorUpdateForm, permission: ["vendor_read", "supplier_read", "vendor_update", "supplier_update"] },
+  { path: "/vendor", component: redirectTo("/supplier?role=tooling"), permission: ["vendor_read", "supplier_read"] },
+  { path: "/vendor/create", component: redirectTo("/supplier/create?role=tooling"), permission: ["vendor_read", "supplier_read", "vendor_create", "supplier_create"] },
+  { path: "/vendor/update/:id", component: redirectToDoc("/supplier/update"), permission: ["vendor_read", "supplier_read", "vendor_update", "supplier_update"] },
   ...crud("client", P.Client, P.ClientUpdateForm, "client"),
   ...crud("machine", P.Machine, P.MachineUpdateForm, "machine"),
   { path: "/process-master", component: P.ProcessMaster, permission: "machine_read", title: "Process Master" },
@@ -106,6 +107,9 @@ export const ROUTES = [
   { path: "/stock-entry-types", component: P.StockEntryTypes, permission: "stockEntryType_read", title: "Stock Entry Types" },
   // Owner 2026-11-21: what the order's Process Selection offers, kind by kind
   { path: "/process-options", component: P.ProcessOptions, permission: ["lamination_read", "coating_read", "binding_read", "pesting_read", "emboss_type_read", "foil_type_read", "box_style_read", "nvz_read", "label_type_read", "prepress_check_read"], title: "Process Options" },
+  // Owner 2026-12-12: the coating and lamination film masters of the owner's document (a job's coating and film Kg)
+  { path: "/coating-lamination", component: P.CoatingLamination, permission: ["coating_read", "lamination_read"], title: "Coating & Lamination" },
+  { path: "/master-data-check", component: P.MasterDataCheck, permission: ["paper_read", "machine_read"], title: "Master Data Check" },
 
   { path: "/customer-pos", component: P.CustomerPos, permission: ["orderreceivedreport_read", "orderReceived_read"], title: "Customer POs" },
   { path: "/order-received", component: P.OrderReceived, permission: ["orderreceivedreport_read", "orderReceived_read"] },
@@ -263,6 +267,8 @@ export const ROUTES = [
   { path: "/inventory/stock/item/:itemType/:ref", component: P.StockItemPage, permission: "inventoryStock_read", title: "Stock Item", module: STOCK, parent: "/manufacturing/tracking", docPage: true },
   // Batch trace: a batch both ways (came from / went to / now), the search, backward from a job (read only)
   { path: "/inventory/batch-trace", component: P.BatchTracePage, permission: "inventoryStock_read", title: "Batch Trace", module: STOCK },
+  { path: "/inventory/quality-hold", component: P.QualityHolds, permission: "inventoryStock_read", title: "Quality Holds", module: STOCK },
+  { path: "/inventory/quality-hold/:id", component: P.QualityHoldDoc, permission: "inventoryStock_read", title: "Quality Hold", module: STOCK, parent: "/inventory/quality-hold", docPage: true },
   { path: "/inventory/stock/view/:id", component: P.StockLotRedirect, permission: "inventoryStock_read", title: "Stock Item", module: STOCK, parent: "/manufacturing/tracking" },
 
   // One ledger entry's page (read-only): balances before / after, lot, document, the reversal pair
@@ -352,6 +358,8 @@ export const ROUTES = [
   { path: "/dispatch/shipment/new", component: P.ShipmentDoc, permission: ["dispatch_read", "dispatch_create"], permissionAll: true, title: "New Shipment", module: DISPATCH, parent: "/dispatch/shipment", docPage: true },
   { path: "/dispatch/shipment/edit/:id", component: P.ShipmentDoc, permission: ["dispatch_read", "dispatch_create"], permissionAll: true, title: "Shipment", module: DISPATCH, parent: "/dispatch/shipment", docPage: true },
   { path: "/dispatch/shipment/:id", component: P.ShipmentDoc, permission: "dispatch_read", title: "Shipment", module: DISPATCH, parent: "/dispatch/shipment", docPage: true },
+  // Certificate of Analysis (the old team's screen, 2026-12-21): its own rights (coa_*), checked by the server too
+  { path: "/certificate-of-analysis", component: P.CertificateOfAnalysis, permission: "coa_read", title: "Certificate of Analysis", module: DISPATCH },
   { path: "/vehicles", component: P.Vehicles, permission: "dispatch_read", title: "Vehicle" },
   { path: "/drivers", component: P.Drivers, permission: "dispatch_read", title: "Driver" },
   { path: "/dispatch/packing-slip/:id", component: P.PackingSlipDoc, permission: "dispatch_read", title: "Packing Slip", module: DISPATCH, parent: "/dispatch/packing-slip", docPage: true },
@@ -359,6 +367,18 @@ export const ROUTES = [
   { path: "/manufacturing/subcontracting-order", component: P.SubcontractingOrders, permission: "jobcardgenerate_read", title: "Subcontracting Orders", module: MANUFACTURING },
   { path: "/manufacturing/subcontracting-order/edit/:id", component: P.SubcontractingOrderDoc, permission: ["jobcardgenerate_read", "jobcardgenerate_update"], permissionAll: true, title: "Subcontracting Order", module: MANUFACTURING, parent: "/manufacturing/subcontracting-order", docPage: true },
   { path: "/manufacturing/subcontracting-order/:id", component: P.SubcontractingOrderDoc, permission: "jobcardgenerate_read", title: "Subcontracting Order", module: MANUFACTURING, parent: "/manufacturing/subcontracting-order", docPage: true },
+  { path: "/manufacturing/job-work-qc", component: P.JobWorkQcList, permission: "jobcardgenerate_read", title: "Job Work QC", module: MANUFACTURING },
+  { path: "/manufacturing/rejection-note", component: P.RejectionNotes, permission: "jobcardgenerate_read", title: "Rejection Notes", module: MANUFACTURING },
+  { path: "/manufacturing/rejection-note/edit/:id", component: P.RejectionNoteDoc, permission: ["jobcardgenerate_read", "jobcardgenerate_update"], permissionAll: true, title: "Rejection Note", module: MANUFACTURING, parent: "/manufacturing/rejection-note", docPage: true },
+  { path: "/manufacturing/rejection-note/:id", component: P.RejectionNoteDoc, permission: "jobcardgenerate_read", title: "Rejection Note", module: MANUFACTURING, parent: "/manufacturing/rejection-note", docPage: true },
+  // Owner 2026-12-14 (the final flow): Production → QC (IPQC Requests) → Transfer (WIP Transfers)
+  { path: "/manufacturing/ipqc-requests", component: P.IpqcRequests, permission: "jobcardgenerate_read", title: "IPQC Requests", module: MANUFACTURING },
+  { path: "/manufacturing/wip-transfers", component: P.WipTransfers, permission: "jobcardgenerate_read", title: "WIP Transfers", module: MANUFACTURING },
+  { path: "/manufacturing/wip-transfers/edit/:id", component: P.WipTransferDoc, permission: ["jobcardgenerate_read", "jobcardgenerate_update"], permissionAll: true, title: "WIP Transfer", module: MANUFACTURING, parent: "/manufacturing/wip-transfers", docPage: true },
+  { path: "/manufacturing/wip-transfers/:id", component: P.WipTransferDoc, permission: "jobcardgenerate_read", title: "WIP Transfer", module: MANUFACTURING, parent: "/manufacturing/wip-transfers", docPage: true },
+  { path: "/manufacturing/loss-claim", component: P.LossClaims, permission: "jobcardgenerate_read", title: "Loss Claims", module: MANUFACTURING },
+  { path: "/manufacturing/loss-claim/edit/:id", component: P.LossClaimDoc, permission: ["jobcardgenerate_read", "jobcardgenerate_update"], permissionAll: true, title: "Loss Claim", module: MANUFACTURING, parent: "/manufacturing/loss-claim", docPage: true },
+  { path: "/manufacturing/loss-claim/:id", component: P.LossClaimDoc, permission: "jobcardgenerate_read", title: "Loss Claim", module: MANUFACTURING, parent: "/manufacturing/loss-claim", docPage: true },
   { path: "/manufacturing/subcontracting-receipt", component: P.SubcontractingReceipts, permission: "jobcardgenerate_read", title: "Subcontracting Receipts", module: MANUFACTURING },
   { path: "/manufacturing/subcontracting-receipt/edit/:id", component: P.SubcontractingReceiptDoc, permission: ["jobcardgenerate_read", "jobcardgenerate_update"], permissionAll: true, title: "Subcontracting Receipt", module: MANUFACTURING, parent: "/manufacturing/subcontracting-receipt", docPage: true },
   { path: "/manufacturing/subcontracting-receipt/:id", component: P.SubcontractingReceiptDoc, permission: "jobcardgenerate_read", title: "Subcontracting Receipt", module: MANUFACTURING, parent: "/manufacturing/subcontracting-receipt", docPage: true },
@@ -370,7 +390,7 @@ export const ROUTES = [
   { path: "/manufacturing/fg-stock", component: P.FinishedGoodsStock, permission: ["inventoryStock_read", "jobcardgenerate_read"], title: "Finished Goods Stock", module: MANUFACTURING },
   { path: "/manufacturing/in-process-checks/edit/:id", component: P.ProcessQcDoc, permission: ["jobcardgenerate_read", "jobcardgenerate_update"], permissionAll: true, title: "In-process Quality Check", module: MANUFACTURING, parent: "/manufacturing/operation-cards", docPage: true },
   { path: "/manufacturing/in-process-checks/:id", component: P.ProcessQcDoc, permission: "jobcardgenerate_read", title: "In-process Quality Check", module: MANUFACTURING, parent: "/manufacturing/operation-cards", docPage: true },
-  { path: "/manufacturing/qc-check-lists", component: P.QcCheckLists, permission: "jobcardgenerate_read", title: "QC Check Lists", module: MANUFACTURING },
+  { path: "/manufacturing/qc-check-lists", component: P.QcCheckLists, permission: "jobcardgenerate_read", title: "QC Templates", module: MANUFACTURING },
   // Owner 2026-11-17: one floor screen, Shop Floor (each machine, what it runs now and its queue); Plant Floor went
   { path: "/manufacturing/floor", component: redirectTo("/manufacturing/shop-floor"), permission: "jobcardgenerate_read", title: "Shop Floor", module: MANUFACTURING },
   // A machine's own screen is gone (owner 2026-12-02): its old address opens the Plant Floor; a card is worked on its console

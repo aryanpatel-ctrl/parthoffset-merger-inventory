@@ -12,6 +12,7 @@ import { SettingsService } from '../src/core/settings/settings.service';
 import { ItemsService } from '../src/modules/masters/items.service';
 import { GrnService } from '../src/modules/receiving/grn.service';
 import { MrService } from '../src/modules/stock/mr.service';
+import { SHORT_ISSUE } from '../src/modules/stock/material-issue.service';
 import { StockLedgerService } from '../src/modules/stock/stock-ledger.service';
 import { StoragePolicyService } from '../src/modules/stock/storage-policy.service';
 import { buyingSetup, registerTestJob } from './fixtures/purchasing';
@@ -202,7 +203,19 @@ describe('material issue slips', () => {
     expect(await lots()).toEqual([['Main store', 'OLD', 'unrestricted', 1700, 15300]]);
   });
 
-  test('everything issued: the MR is fulfilled; damaged goods back to quarantine (blocked) make it approved again; not enough stock is refused', async () => {
+  test('a short handover (audit 2026-12-13, the PDF: post only what arrived, the rest stays open): the slip issues what is there and drops a line with none; the MR keeps the rest to issue; nothing at all is refused', async () => {
+    await opening('A', 1000, 9);
+    const mr = await approved();
+    const made = await http().post(MI).set(as('ravi')).send({ mrId: mr.id, issuedTo: s.t.users.ravi.id, lines: [{ mrLineId: mr.lines[0].id, quantity: 3000 }, { mrLineId: mr.lines[1].id, quantity: 5 }] });
+    const issued = (await http().post(`${MI}/${made.body.data.id}/issue`).set(as('ravi'))).body.data;
+    expect([issued.status, issued.lines.map((l: { mrLineId: string; quantity: number }) => [l.mrLineId, Number(l.quantity)])]).toEqual(['issued', [[mr.lines[0].id, 1000]]]);
+    expect((await s.inT((ctx) => app.get(MrService).get(ctx, mr.id))).lines.map((l) => [l.issuedQty, l.stillToIssue])).toEqual([[1000, 2000], [0, 5]]);
+    const none = await http().post(MI).set(as('ravi')).send({ mrId: mr.id, issuedTo: s.t.users.ravi.id, lines: [{ mrLineId: mr.lines[1].id, quantity: 5 }] });
+    expect((await http().post(`${MI}/${none.body.data.id}/issue`).set(as('ravi'))).body.message).toBe('Not enough stock of Process Cyan: 0 Kg available to issue (5 asked)');
+  });
+
+  test('everything issued: the MR is fulfilled; damaged goods back to quarantine (blocked) make it approved again; not enough stock is refused (the setting: refuse the whole slip)', async () => {
+    await s.inT((ctx) => app.get(SettingsService).set(ctx, SHORT_ISSUE, 'refuse'));
     await opening('A', 3000, 9);
     const mr = await approved();
     const made = await http().post(MI).set(as('ravi')).send({ mrId: mr.id, issuedTo: s.t.users.ravi.id, lines: [{ mrLineId: mr.lines[0].id, quantity: 3000 }, { mrLineId: mr.lines[1].id, quantity: 5 }] });

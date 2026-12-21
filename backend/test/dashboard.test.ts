@@ -36,8 +36,8 @@ import { OrderInput, OrdersService } from '../src/modules/sales/orders.service';
 import { SobService } from '../src/modules/sales/sob.service';
 import { startApp } from './helpers';
 
-/** These sheets have no imposed PDF: completed with the reason, their inks asked at 1 Kg a colour (JobSheetService.complete) */
-const NO_PDF = { withoutPdfReason: 'No PDF in this test: inks at 1 Kg a colour' };
+/** These sheets have no imposed PDF: completed with the reason, their inks estimated from the sheets (JobSheetService.complete) */
+const NO_PDF = { withoutPdfReason: 'No PDF in this test: inks estimated' };
 
 let app: INestApplication;
 let http: Awaited<ReturnType<typeof startApp>>['http'];
@@ -165,6 +165,8 @@ beforeEach(async () => {
   await step('coating_plate', 'cancelled', sheetId);
   // A foils step its team saved as a draft (owner decision 2026-10-31): counted apart from pending
   await step('foils', 'draft', sheetId, aw);
+  // An emboss step sent to its vendor: the current app's dashboard counts it complete ("1 Sent"), and with the vendor
+  await step('emboss', 'sent', sheetId, aw);
   // A reorder level above what is in stock (none): low
   await inT((ctx) => app.get(ReorderService).createRule(ctx, undefined, { companyId: t.companyId, itemId: t.paper, reorderLevel: 100, reorderQty: 500, leadTimeDays: 5 }));
 });
@@ -184,7 +186,7 @@ describe('the dashboard summary', () => {
       artworkStats: { labels: ['Pending', 'Sent for Approval', 'Complete'], data: [0, 0, 1] },
       processApproval: {
         labels: ['Foils', 'Emboss', 'Die Drawing', 'Print Plate', 'Coating Plate'],
-        complete: [0, 0, 1, 0, 0], pending: [0, 0, 0, 0, 0], withVendor: [0, 0, 0, 1, 0], responded: [0, 0, 0, 0, 0], draft: [1, 0, 0, 0, 0],
+        complete: [0, 1, 1, 0, 0], pending: [0, 0, 0, 0, 0], withVendor: [0, 1, 0, 1, 0], responded: [0, 0, 0, 0, 0], draft: [1, 0, 0, 0, 0],
       },
       inventory: {
         mrWaitingForReview: 3, stockAdjustmentsPendingApproval: 1, rfqs: { open: 1, draft: 0, waitingForQuotes: 1, inQuotationReview: 0 }, quotationReviewsPending: 0,
@@ -213,6 +215,24 @@ describe('the dashboard summary', () => {
     // The tenant's day (masters.time_zone), whatever zone the browser sends
     expect((await summary('admin', '?tz=Europe/London')).data.timeZone).toBe('Asia/Kolkata');
     expect(await summary('sales')).toEqual({ status: false, message: 'You do not have the right to do this (dashboard_read)' });
+  });
+
+  test('pending as TEAM\'s summary counts (2026-12-21 compare): every SOB not complete, ArtWorks pending or with the client only, process steps not sent yet only', async () => {
+    const [{ id: sheetId }] = (await owner.query(`select id from documents where tenant_id = $1 and doc_type = 'JS'`, [t.tenantId])).rows;
+    await doc('SOB', 'pending', t.ahd);
+    await doc('SOB', 'pending_approval', t.ahd);
+    await doc('SOB', 'cancelled', t.ahd);
+    await doc('AW', 'pending', t.ahd);
+    await doc('AW', 'approval_pending', t.ahd);
+    await doc('AW', 'correction_required', t.ahd);
+    await doc('AW', 'rejected', t.ahd);
+    await step('die_drawing', 'pending', sheetId);
+    await step('die_drawing', 'correction_required', sheetId);
+    await step('printing_plate', 'rejected', sheetId);
+    const res = (await summary('admin')).data;
+    expect([res.pending.salesOrderBooking, res.pending.artwork, res.processApproval.pending]).toEqual([2, 2, [0, 0, 1, 0, 0]]);
+    const counts = (await http().get('/admin/dashboard/summary-counts').set(as('admin'))).body.data;
+    expect([counts.pendingItems.salesOrderBooking, counts.pendingItems.artwork, counts.totalItems.salesOrderBooking, counts.totalItems.artwork]).toEqual([2, 2, 3, 5]);
   });
 
   test('never writes: a read-only transaction', async () => {
@@ -257,7 +277,7 @@ describe('the current app\'s three dashboard calls (its dashboard page reads the
     }]);
     const steps = await get('admin', 'process-approval-stats');
     expect([steps.message, steps.data]).toEqual(['Process approval stats fetched successfully', {
-      labels: LABELS, complete: [0, 0, 1, 0, 0], pending: [0, 0, 0, 0, 0], withVendor: [0, 0, 0, 1, 0], responded: [0, 0, 0, 0, 0], draft: [1, 0, 0, 0, 0],
+      labels: LABELS, complete: [0, 1, 1, 0, 0], pending: [0, 0, 0, 0, 0], withVendor: [0, 1, 0, 1, 0], responded: [0, 0, 0, 0, 0], draft: [1, 0, 0, 0, 0],
     }]);
   });
 
@@ -293,7 +313,7 @@ describe('the home page: what needs attention (owner 2026-11-09)', () => {
     const a = (await home('admin')).data;
     expect(byKey(a.cards)).toMatchObject({
       ordersToComplete: 2, ordersLate: 1, ordersDueSoon: 0, requisitionsToApprove: 3, rfqsWaiting: 1, adjustmentsToApprove: 1, grnsInQc: 1,
-      dispatchDrafts: 1, readyToDispatch: 1, posOverdue: 1, stepsWithVendor: 1, stepsWithUs: 0, lowStock: 1, cpoToAccept: 0,
+      dispatchDrafts: 1, readyToDispatch: 1, posOverdue: 1, stepsWithVendor: 2, stepsWithUs: 0, lowStock: 1, cpoToAccept: 0,
     });
     // Material Planning is gone: no card counts its proposals; low stock opens the MR page's Low stock list
     expect(byKey(a.cards).materialToBuy).toBeUndefined();
@@ -303,8 +323,8 @@ describe('the home page: what needs attention (owner 2026-11-09)', () => {
     const card = (key: string) => a.cards.find((c: { key: string }) => c.key === key);
     expect(card('artworksToCorrect')).toMatchObject({ group: 'Sales', tone: 'red', path: '/admin/art-work', tab: 'correction_required' });
     expect(card('requisitionsToApprove')).toMatchObject({ group: 'Store', tone: 'orange', path: '/admin/inventory/review' });
-    // The plates with the vendor: the list of the kind that has them
-    expect(card('stepsWithVendor')).toMatchObject({ path: '/admin/printing-plate', tone: 'blue' });
+    // The steps with the vendor: the list of the first kind that has them (an emboss, then a printing plate)
+    expect(card('stepsWithVendor')).toMatchObject({ path: '/admin/emboss', tone: 'blue' });
 
     // The Ahmedabad manager: Ahmedabad's work only, and no card of a right not held (approving, RFQs, adjustments)
     const m = byKey((await home('manager')).data.cards);

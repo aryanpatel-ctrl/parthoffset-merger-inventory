@@ -38,6 +38,8 @@ export const monthOf = (value: unknown, what: string): string | null => {
 export const isRate = (rate: unknown): rate is number => typeof rate === 'number' && Number.isFinite(rate) && rate >= 0 && Math.abs(rate * 10000 - Math.round(rate * 10000)) < 1e-6;
 /** The longest an order may take: its ETC (days to complete) is 1 to this many days */
 export const MAX_ETC_DAYS = 365;
+/** An order's own Comment: at most this many characters (TEAM's limit) */
+export const MAX_ORDER_COMMENT = 1000;
 
 /** The first day of the month `n` months before `today`: a batch made before it is too old */
 export const monthStartBack = (today: string, n: number) => {
@@ -99,6 +101,20 @@ export const checkBatches = (list: unknown): Batch[] => {
 };
 
 /**
+ * As TEAM's Order Received form: a batch's expiry month comes after its manufacturing month (the same month is refused
+ * too). `kept`: the batches as the order had them; one whose months are unchanged is not checked again (an order taken
+ * before, or a data move, may have the same month)
+ */
+export const assertExpiryAfterMfg = (batches: Batch[], kept: Pick<Batch, 'id' | 'mfgDate' | 'expDate'>[] = []) => {
+  batches.forEach((b, i) => {
+    if (!b.mfgDate || !b.expDate || b.expDate > b.mfgDate) return;
+    const was = b.id ? kept.find((x) => x.id === b.id) : undefined;
+    if (was && was.mfgDate === b.mfgDate && was.expDate === b.expDate) return;
+    throw new DomainError(`Batch ${i + 1} (${b.name}): Exp Date must be after Mfg Date (${b.expDate.slice(0, 7)} is not after ${b.mfgDate.slice(0, 7)})`, 422);
+  });
+};
+
+/**
  * The order's quantity: with batches, their sum (a quantity sent with them must be that sum); without, the quantity
  * given
  */
@@ -140,7 +156,8 @@ export const printSideOf = (input: PrintSideInput | undefined, side: string): Pr
   const foilsDetails = Array.isArray(i.foilsDetails) ? i.foilsDetails.filter((d) => typeof d === 'string' && d.trim()).map((d) => d.trim()) : [];
   if (i.foils === true && !foilsDetails.length) throw new DomainError(`The ${side} side has foils: say what is foiled`, 422);
   const pages = typeof i.pages === 'string' && i.pages.trim() ? i.pages.trim() : null;
-  if (pages && !/^[a-zA-Z0-9]{3,15}$/.test(pages)) throw new DomainError(`The ${side} pages are 3–15 letters or digits ("${pages}")`, 422);
+  // Letters or digits, up to 15 (the current app's rule: "8" and "16" are pages too)
+  if (pages && !/^[a-zA-Z0-9]{1,15}$/.test(pages)) throw new DomainError(`The ${side} pages are up to 15 letters or digits ("${pages}")`, 422);
   return {
     colors, pantoneInkIds, coatingIds: ids(i.coatingIds, `The ${side} coatings`), laminationIds: ids(i.laminationIds, `The ${side} laminations`),
     foils: i.foils === true, foilsDetails: i.foils === true ? foilsDetails : [], spotUv: i.spotUv === true, pages,

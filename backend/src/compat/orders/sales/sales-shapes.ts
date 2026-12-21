@@ -120,6 +120,8 @@ export const oldOrder = (o: PlatformOrder, m: Masters) => {
     totalQuantity: o.quantity,
     rate: o.rate,
     extraNotes: o.extraNotes ?? '',
+    // The order's own Comment (TEAM's; 0309)
+    comment: o.comment ?? '',
     consigneeName: o.consigneeName ?? '',
     consigneeAddress: o.consigneeAddress ?? '',
     consigneeGst: o.consigneeGstin ?? '',
@@ -186,6 +188,15 @@ export interface QuantityLog {
  * order, its every change in the order's change log): each change of its quantity or batches since the SOB was made,
  * as the current app's quantityLogs, oldest first (the page shows them newest first)
  */
+/** Between an Update Quantity's reason and its remark, as the order keeps them in one reason */
+export const REMARK_MARK = ' | Remark: ';
+/** "Update Quantity on SOB-…: <reason> | Remark: <remark>" → its reason and remark */
+const reasonAndRemark = (raw: string | null) => {
+  const text = (raw ?? '').replace(/^Update Quantity on \S+: /, '');
+  const at = text.indexOf(REMARK_MARK);
+  return at < 0 ? { reason: text, remark: '' } : { reason: text.slice(0, at), remark: text.slice(at + REMARK_MARK.length) };
+};
+
 export const quantityLogsOf = (
   history: { changes: unknown; reason: string | null; userId: string | null; at: Date }[], since: Date, nameOf: (userId: string | null) => string,
 ): QuantityLog[] => history.filter((h) => h.at >= since).flatMap((h) => {
@@ -208,7 +219,7 @@ export const quantityLogsOf = (
   ] : [];
   return [{
     previousQuantity: quantity ? Number(quantity.from) : sum(before), newQuantity: quantity ? Number(quantity.to) : sum(after), batchBreakdown,
-    reason: h.reason ?? '', remark: '', updatedBy: h.userId, updatedByName: nameOf(h.userId), updatedAt: h.at.toISOString(),
+    ...reasonAndRemark(h.reason), updatedBy: h.userId, updatedByName: nameOf(h.userId), updatedAt: h.at.toISOString(),
   }];
 });
 
@@ -217,7 +228,7 @@ export interface ProcessLog { processName: string; action: string; reason: strin
 
 const PROCESS_LABELS: Record<string, string> = {
   sizeInMm: 'Size', boxStyle: 'Box style', labelType: 'Label type', boxStyleId: 'Box style', labelTypeId: 'Label type', boardDirection: 'Board direction', processSide: 'Process side', dieCut: 'Die cut', emboss: 'Emboss',
-  embossTypeIds: 'Emboss type', dieCutEmboss: 'Die cut emboss', cutting: 'Cutting', folding: 'Folding', bindingId: 'Binding', pestingId: 'Pesting',
+  embossTypeIds: 'Emboss type', dieCutEmboss: 'Die cut emboss', cutting: 'Cutting', folding: 'Folding', bindingId: 'Binding', bindingIds: 'Binding', pestingId: 'Pesting',
   backToBackPesting: 'Back to back pesting', windowPesting: 'Window pesting', otherOperations: 'Other processes',
 };
 
@@ -312,7 +323,7 @@ export const oldSob = (s: PlatformSob, m: Masters, quantityLogs: QuantityLog[] =
     dieCutEmboss: yesNo(s.dieCutEmboss),
     cutting: yesNo(s.cutting),
     folding: yesNo(s.folding),
-    binding: s.bindingId ? (m.options.get(s.bindingId)?.name ?? '') : '',
+    binding: (s.bindingIds?.length ? s.bindingIds : s.bindingId ? [s.bindingId] : []).map((b) => m.options.get(b)?.name ?? '').filter(Boolean).join(', '),
     pesting: s.pestingId ? (m.options.get(s.pestingId)?.name ?? '') : '',
     backToBackPesting: yesNo(s.backToBackPesting),
     windowPesting: yesNo(s.windowPesting),
@@ -371,7 +382,7 @@ export const sobMasterIds = (s: PlatformSob) => {
   return {
     ...ids,
     users: [...ids.users, ...(s.createdBy ? [s.createdBy] : [])],
-    options: [...sides.flatMap((x) => [...x.coatingIds, ...x.laminationIds]), ...(s.bindingId ? [s.bindingId] : []), ...(s.pestingId ? [s.pestingId] : []), ...(s.embossTypeIds ?? [])],
+    options: [...sides.flatMap((x) => [...x.coatingIds, ...x.laminationIds]), ...(s.bindingId ? [s.bindingId] : []), ...(s.bindingIds ?? []), ...(s.pestingId ? [s.pestingId] : []), ...(s.embossTypeIds ?? [])],
     inks: sides.flatMap((x) => x.pantoneInkIds),
   };
 };

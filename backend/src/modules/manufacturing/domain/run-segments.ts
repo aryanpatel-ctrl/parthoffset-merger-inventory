@@ -11,7 +11,7 @@ import { addDays, fromLocalDateTime, toLocalDateTime } from '../../../common/loc
  * - With no shifts set up at all, a run is cut at midnight.
  */
 export interface ShiftTimes { id: string; startsAt: string; endsAt: string }
-export interface RunPart { date: string; shiftId: string | null; from: Date; to: Date; minutes: number; operatorId?: string | null }
+export interface RunPart { date: string; shiftId: string | null; from: Date; to: Date; minutes: number; operatorId?: string | null; runs?: number }
 
 const hm = (t: string) => t.slice(0, 5);
 const at = (date: string, time: string, timeZone: string) => fromLocalDateTime(`${date}T${hm(time)}`, timeZone) as Date;
@@ -62,9 +62,11 @@ export const runParts = (runs: { from: Date; to: Date; operatorId?: string | nul
   const out: RunPart[] = [];
   for (const r of [...runs].sort((a, b) => a.from.getTime() - b.from.getTime())) {
     for (const p0 of splitRun(r.from, r.to, shifts, timeZone)) {
-      const p = { ...p0, operatorId: r.operatorId ?? null };
+      const p = { ...p0, operatorId: r.operatorId ?? null, runs: 1 };
       const last = out[out.length - 1];
       if (last && last.date === p.date && last.shiftId === p.shiftId && (last.operatorId ?? null) === p.operatorId) {
+        // Another run in the same date, shift and operator (paused in between): one part, its runs counted
+        if (last.to.getTime() !== p.from.getTime()) last.runs = (last.runs ?? 1) + 1;
         last.to = p.to;
         last.minutes += p.minutes;
       } else out.push({ ...p });

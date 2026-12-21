@@ -133,7 +133,8 @@ export const mapRights = (old: string[]): RoleRights => {
 };
 
 /** The owner's rule (people.added): rights given to roles the current app lets in without one */
-export const SCREEN_RIGHTS_DISPATCH = ['dispatch_read', 'dispatch_create', 'dispatch_update', 'dispatch_delete', 'shippingLabel_read', 'shippingLabel_create', 'shippingLabel_update', 'shippingLabel_delete'];
+// The Certificate of Analysis's too (2026-12-21): the old team's screen checks no right either
+export const SCREEN_RIGHTS_DISPATCH = ['dispatch_read', 'dispatch_create', 'dispatch_update', 'dispatch_delete', 'shippingLabel_read', 'shippingLabel_create', 'shippingLabel_update', 'shippingLabel_delete', 'coa_read', 'coa_create', 'coa_update', 'coa_delete'];
 export const RIGHTS_BY_ROLE_NAME = ['pendingQty_update', 'productWiseProgress_read'];
 export const ADMIN_ROLE_NAMES = ['admin', 'super admin'];
 

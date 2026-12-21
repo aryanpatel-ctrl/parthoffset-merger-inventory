@@ -50,7 +50,7 @@ export function RunAtDialog({ card, onInHouse, onOutward, onClose, busy }) {
 }
 
 /**
- * Outward (owner 2026-12-03): the Subcontracting Order's details for a step: the job worker (from Master › Job Workers;
+ * Outward (owner 2026-12-03): the Subcontracting Order's details for a step: the job worker (from Master › Supplier, Job work;
  * those who ran this process before first), the pieces (what it did in the plant and live orders already taken off),
  * Required By, the rate, a note, and what goes with them. Submit makes the draft order; the page opens it.
  *
@@ -76,7 +76,7 @@ export function OutwardDialog({ card, onClose, onSubmit, busy }) {
   const max = n(form?.qty);
   const problems = !form || form.failed || !v ? [] : [
     form.notYet ?? "",
-    !(form.jobWorkers ?? []).length ? "No job workers yet: add them in Master › Job Workers" : "",
+    !(form.jobWorkers ?? []).length ? "No job workers yet: in Master › Supplier, tick Job work on one" : "",
     !v.supplierId ? "Choose the job worker" : "",
     max <= 0 ? `${card.number} has nothing left to send` : "",
     v.qty === "" || !(n(v.qty) > 0) ? `Enter the ${card.unitIn} to send` : n(v.qty) > max ? `At most ${formatNumber(max)} ${card.unitIn} (what is left of the step)` : "",
@@ -115,7 +115,7 @@ export function OutwardDialog({ card, onClose, onSubmit, busy }) {
                     {did.length > 0 && <optgroup label={`Ran ${card.label} before`}>{did.map((w) => <option key={idOf(w)} value={idOf(w)}>{`${w.name}${w.city ? ` · ${w.city}` : ""}`}</option>)}</optgroup>}
                     {others.length > 0 && <optgroup label={did.length ? "Other job workers" : "Job workers"}>{others.map((w) => <option key={idOf(w)} value={idOf(w)}>{`${w.name}${w.city ? ` · ${w.city}` : ""}`}</option>)}</optgroup>}
                   </Select>
-                  <FormHelperText fontSize="xs" mt={1}>From Master › Job Workers</FormHelperText></FormControl>
+                  <FormHelperText fontSize="xs" mt={1}>From Master › Supplier (Job work)</FormHelperText></FormControl>
                 <FormControl isInvalid={tried && (!(n(v.qty) > 0) || n(v.qty) > max)}><FormLabel {...label}>{`Qty (${card.unitIn})`}</FormLabel>
                   <Input type="number" min={0} {...field} value={v.qty} onChange={set("qty")} aria-label="Qty" data-testid="outward-qty" /></FormControl>
                 <FormControl isInvalid={tried && !v.scheduleDate}><FormLabel {...label}>Required By</FormLabel>

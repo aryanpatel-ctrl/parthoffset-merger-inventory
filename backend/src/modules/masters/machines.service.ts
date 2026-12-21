@@ -127,6 +127,8 @@ const asText = (v: Record<(typeof NUMERIC)[number], number | null>) => Object.fr
  */
 /** ERPNext's Workstation statuses set by hand (0236); none: worked out from its cards */
 export const FLOOR_STATUSES = ['Problem', 'Maintenance', 'Setup'] as const;
+/** Whether a press is saved only with the most colours it prints in one pass (owner 2026-12-12: the passes are planned from it) */
+export const PRESS_NEEDS_COLOURS = 'masters.press_needs_colours';
 const floorStatusOf = (v: unknown): string | null => {
   const t = typeof v === 'string' ? v.trim() : '';
   if (!t) return null;
@@ -240,12 +242,24 @@ export class MachinesService {
     return (await ctx.tx.select({ id: machines.id }).from(machines).where(eq(machines.code, code)).limit(1)).length > 0;
   }
 
+  /**
+   * A press of the plant's own (printing among its processes) needs the most colours it prints in one pass, where the
+   * tenant asks it (setting masters.press_needs_colours, on unless set): a job's passes are planned from it. A job
+   * worker's machine is left out
+   */
+  private async assertPressColours(ctx: Ctx, v: { name: string; operationKinds: string[]; maxColours: number | null }, jobWorker: boolean) {
+    if (jobWorker || v.maxColours || !v.operationKinds.includes('printing')) return;
+    if ((await this.settings.get<boolean>(ctx, PRESS_NEEDS_COLOURS)).value === false) return;
+    throw new DomainError(`${v.name} prints: give the most colours it prints in one pass (a job's passes are planned from it)`, 422);
+  }
+
   async create(ctx: Ctx, input: MachineInput, opts: { platformType?: boolean } = {}) {
     const kinds = await this.opTypes.catalogue(ctx);
     const links = await this.linksOf(ctx, input, null, opts);
     const givenHours = input.capacityHoursPerDay !== undefined && input.capacityHoursPerDay !== null && input.capacityHoursPerDay !== '';
     const v = this.values({ ...input, capacityHoursPerDay: givenHours ? input.capacityHoursPerDay : links.typeHours }, kinds);
     const worker = await this.jobWorkerOf(ctx, input.supplierId);
+    await this.assertPressColours(ctx, v, !!worker.supplierId);
     const placeKind = worker.supplierId ? 'job_worker' : input.placeKind === 'work_area' ? 'work_area' : 'machine';
     const dept = await this.departmentOf(ctx, input.departmentId);
     const plantId = await this.plantOf(ctx, input.plantId);
@@ -274,6 +288,7 @@ export class MachinesService {
     if (input.plantId !== undefined && input.plantId !== before.plantId) throw new DomainError('A machine\'s plant can\'t change: make the machine in the other plant', 422);
     // The unit follows its processes until it is set (sent as it was: kept)
     const v = this.values({ ...before, ...input, speedUnit: input.speedUnit !== undefined ? input.speedUnit : input.operationKinds !== undefined ? null : before.speedUnit }, kinds);
+    if (input.maxColours !== undefined || input.operationKinds !== undefined) await this.assertPressColours(ctx, v, !!(input.supplierId === undefined ? before.supplierId : input.supplierId));
     const links = await this.linksOf(ctx, input, before, {});
     const named = { machineTypeId: links.machineTypeId, plateTypeId: links.plateTypeId, machineType: links.machineType === undefined ? before.machineType : links.machineType, plateType: links.plateType === undefined ? before.plateType : links.plateType };
     const dept = input.departmentId === undefined ? undefined : await this.departmentOf(ctx, input.departmentId, before.departmentId);

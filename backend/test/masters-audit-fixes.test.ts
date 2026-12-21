@@ -193,7 +193,7 @@ describe('the Process Master (MASTERS-03, MASTERS-16, MASTERS-21)', () => {
 describe('machines and employees (MASTERS-23, MASTERS-26)', () => {
   test('a machine given a job worker becomes that job worker\'s place; list rows carry their place; an employee keeps a place made inactive since', async () => {
     const machines = app.get(MachinesService);
-    const press = await inT((ctx) => machines.create(ctx, { name: 'Komori 1', operationKinds: ['printing'], plantId: org.plantId }));
+    const press = await inT((ctx) => machines.create(ctx, { name: 'Komori 1', operationKinds: ['printing'], maxColours: 4, plantId: org.plantId }));
     const folder = await inT((ctx) => machines.create(ctx, { name: 'Folder 1', operationKinds: ['pasting'], plantId: org.plantId }));
     expect(press.placeKind).toBe('machine');
     const listed = await inT((ctx) => machines.list(ctx, { status: 'all' }));

@@ -2,7 +2,7 @@ import { useState, useEffect } from "react";
 import { useMayEditCompleted } from "../../../shared/roleRules";
 import { useMasterData } from "../../../Admin/context/MasterDataContext";
 import { useLocation } from "react-router-dom";
-import { HStack, Button } from "@chakra-ui/react";
+import { HStack, Button, Tooltip } from "@chakra-ui/react";
 import { useUser } from "../../../Admin/context/UserContext";
 import ListingLayout from "../../../Admin/layouts/ListingLayout";
 import { Helmet } from "react-helmet";
@@ -100,6 +100,18 @@ export default function CoatingPlate() {
             sortValue: ["jobCardNo", "artWorkDetails"],
             render: (row) => getCoatingPlateSobIdDisplay(row?.jobCardNo, coatings),
           },
+          {
+            // The old team's Plate Type: each coating that needs a plate, with its plates
+            name: "Plate Type",
+            value: "plateType",
+            render: (row) => (
+              <span style={{ color: "#275B9B", fontWeight: 600, fontSize: "11px" }}>
+                {row.coatingPlates?.length
+                  ? `Coating Plate - ${row.coatingPlates.map((c) => `${c.name} (${c.noOfPlate})`).join(", ")}`
+                  : row.plateType || "Coating Plate"}
+              </span>
+            ),
+          },
 
           {
             name: "Extra Plates",
@@ -138,6 +150,7 @@ export default function CoatingPlate() {
               }
               const sentBadges = Array.from({ length: sentLogsCount }, (_, i) => `Sent ${i + 1}`);
               return (
+                <Tooltip label={`Plate sent to vendor ${sentLogsCount} time(s)`} hasArrow placement="top">
                   <div className="flex flex-wrap gap-1 items-center">
                     {sentBadges.map((label) => (
                       <span key={label} style={{ color: "#38A169", fontSize: "11px", fontWeight: "bold", backgroundColor: "#E6FFFA", padding: "1px 6px", borderRadius: "4px" }}>
@@ -145,6 +158,7 @@ export default function CoatingPlate() {
                       </span>
                     ))}
                   </div>
+                </Tooltip>
               );
             },
           },

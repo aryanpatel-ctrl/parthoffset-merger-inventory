@@ -17,9 +17,10 @@ const RESULT = {
   accepted: { label: "Accepted", color: "#1BC5BD", statuses: [] },
   rejected: { label: "Rejected", color: "#E53E3E", statuses: [] },
   partly: { label: "Partly Accepted", color: "#D69E2E", statuses: [] },
+  on_hold: { label: "On Hold", color: "#DD6B20", statuses: [] },
   cancelled: { label: "Cancelled", color: "#4A5568", statuses: [] },
 };
-const resultOf = (r) => (r.status === "cancelled" ? "cancelled" : !r.rejected ? "accepted" : !r.accepted ? "rejected" : "partly");
+const resultOf = (r) => (r.status === "cancelled" ? "cancelled" : r.onHold ? "on_hold" : !(r.rejected || r.rework) ? "accepted" : !r.accepted ? "rejected" : "partly");
 
 /**
  * 5 FG Quality Checks (backend/docs/manufacturing-erp-flow.md F6; ERPNext: the Quality Inspection list). Owner 2026-12-02:
@@ -48,7 +49,7 @@ export default function FgQualityChecks() {
   const [filters, setFilters] = useState([{ columnName: "", searchType: "", searchValue: "" }]);
   const [tab, setTab] = useState("all");
   const decide = async (body) => {
-    const done = await act(() => apiClient.post(`/fg-quality-checks/receipt/${inspecting}`, body), { title: "Quality Check saved", message: "The accepted pieces are usable; the rejected ones are in quarantine" }, "Not saved");
+    const done = await act(() => apiClient.post(`/fg-quality-checks/receipt/${inspecting}`, body), { title: "Quality Check saved", message: "Accepted pieces are usable; rejected and rework are in quarantine; on hold wait for Decide hold" }, "Not saved");
     if (done) { setInspecting(null); waiting.refetch(); navigate(`/admin/manufacturing/quality/${done.data?._id ?? done._id}`); }
   };
   const tabs = <StatusTabs tabs={TABS} tab={tab} onTab={setTab} testId="qc-tabs" />;
@@ -87,6 +88,8 @@ export default function FgQualityChecks() {
             { name: "Inspection Date", value: "inspectionDate", render: (r) => (r.inspectionDate ? formatDate(r.inspectionDate) : "-") },
             { name: "Accepted", value: "accepted", sortValue: null, render: (r) => formatNumber(r.accepted) },
             { name: "Rejected", value: "rejected", sortValue: null, render: (r) => (r.rejected ? formatNumber(r.rejected) : "-") },
+            { name: "Rework", value: "rework", sortValue: null, render: (r) => (r.rework ? formatNumber(r.rework) : "-") },
+            { name: "On Hold", value: "onHold", sortValue: null, render: (r) => (r.onHold ? formatNumber(r.onHold) : "-") },
             { name: "Check Status", value: "checkStatus", sortValue: "status", render: (r) => <StatusBadge tabs={RESULT} status={resultOf(r)} /> },
           ]}
           updatePermission={mayChange}

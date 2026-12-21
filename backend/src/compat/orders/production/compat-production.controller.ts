@@ -9,7 +9,7 @@ import { DomainError } from '../../../core/domain-error';
 import { Ctx, DbService } from '../../../db/db.service';
 import { alias } from 'drizzle-orm/pg-core';
 import {
-  artworks, categories, clients, documents, inkReadings, items, jobCardMaterials, jobMaterialDemands, jobSheetRows, machines, materialRequisitions, orderBatches, ordersReceived, paperTypes, products, storageLocations,
+  artworks, categories, clients, documents, inkReadings, salesOrderBookings, items, jobCardMaterials, jobMaterialDemands, jobSheetRows, machines, materialRequisitions, orderBatches, ordersReceived, paperTypes, processOptions, products, storageLocations,
 } from '../../../db/schema';
 import { FilesService } from '../../../integration/files/files.service';
 import { Auth, RequirePermission, RightInService } from '../../../modules/auth/auth.guard';
@@ -20,6 +20,7 @@ import { assertFresh } from '../../compat-version';
 import { EXPORT_PAGING, parsePaging } from '../../../common/paging';
 import { sendXlsx, XlsxColumn } from '../../../integration/excel/xlsx';
 import { InkCalculatorService } from '../../../modules/production/ink-calculator.service';
+import { FinishCalculatorService } from '../../../modules/production/finish-calculator.service';
 import { JobCalculationService } from '../../../modules/production/job-calculation.service';
 import { JobAvailabilityService } from '../../../modules/production/job-availability.service';
 import { JobDemandService } from '../../../modules/production/job-demand.service';
@@ -203,7 +204,7 @@ class ProductionBase {
  */
 @CompatController('job-sheet-preparation')
 export class CompatJobSheetController extends ProductionBase {
-  constructor(db: DbService, docs: DocumentService, sheets: JobSheetService, cards: JobCardService, sobs: SobService, steps: ProcessStepsService, mrs: MrService, private readonly ink: InkCalculatorService, private readonly files: FilesService, private readonly planSide: PlanSideService) {
+  constructor(db: DbService, docs: DocumentService, sheets: JobSheetService, cards: JobCardService, sobs: SobService, steps: ProcessStepsService, mrs: MrService, private readonly ink: InkCalculatorService, private readonly files: FilesService, private readonly planSide: PlanSideService, private readonly finish: FinishCalculatorService) {
     super(db, docs, sheets, cards, sobs, steps, mrs);
   }
 
@@ -442,6 +443,31 @@ export class CompatJobSheetController extends ProductionBase {
     return oldOk('Ink worked out', mongoIds(plan));
   }
 
+  /**
+   * The coating and lamination the form's SOBs ask, for its sheets, paper and cut (owner 2026-12-14: every calculation
+   * shown, as the ink is): each material's Kg and how it is worked out. Nothing saved
+   */
+  @Post('finish-calculate')
+  @HttpCode(200)
+  @RequirePermission(`${SHEET}_read`)
+  async finishCalculate(@Auth() who: Principal, @Body() body: Body) {
+    const plan = await readAs(this.db, who, async (ctx) => {
+      const paperItemId = !blank(refOf(body?.paperItemId)) ? await platformId(ctx.tx, items, refOf(body.paperItemId), 'Paper not found') : null;
+      const sobNos = [...new Set((Array.isArray(body?.sobNos) ? body.sobNos : []).map((x: unknown) => String(x ?? '').trim()).filter(Boolean))].slice(0, 50) as string[];
+      if (!paperItemId || !sobNos.length) return null;
+      const sobs = await ctx.tx.select({ sobId: salesOrderBookings.id, processSide: salesOrderBookings.processSide, front: salesOrderBookings.front, back: salesOrderBookings.back })
+        .from(salesOrderBookings).innerJoin(documents, eq(documents.id, salesOrderBookings.id)).where(and(inArray(documents.number, sobNos), ne(documents.status, 'cancelled')));
+      const cut = numberOf(body?.paperCut, 'Paper cut') ?? 1;
+      return this.finish.plan(ctx, {
+        plantId: await plantFor(ctx, who, `${SHEET}_read`, body?.plantId).catch(() => null),
+        sheets: (numberOf(body?.sheets, 'Sheets') ?? 0) + (numberOf(body?.wastage, 'Wastage') ?? 0), paperItemId, cut: cut > 0 ? cut : 1, withFixed: true,
+        sobs: sobs.map((x) => ({ sobId: x.sobId, processSide: x.processSide, front: (x.front ?? {}) as never, back: (x.back ?? {}) as never })), rows: [],
+        readings: { front: await this.readingOf(ctx, body?.frontInkReading), back: await this.readingOf(ctx, body?.backInkReading) },
+      });
+    });
+    return oldOk('Coating and lamination worked out', mongoIds(plan));
+  }
+
   @Post()
   @RequirePermission(`${SHEET}_create`)
   async create(@Auth() who: Principal, @Body() body: Body) {
@@ -578,7 +604,15 @@ export class CompatJobSheetController extends ProductionBase {
       const sheetId = await docOfType(ctx, id, JS, SHEET_NOT_FOUND);
       const doc = await this.docs.get(ctx, sheetId);
       assertCan(who, stepRight(kind, 'create'), { companyId: doc.companyId, plantId: doc.plantId }, `make ${STEP_KINDS[kind].label.toLowerCase()} steps here`);
-      return this.steps.makeFromSheet(ctx, { jobSheetId: sheetId, kind, drawingType: body?.drawingType });
+      // The Coating Plate popup's plates per coating: [{ id: <coating>, plates: 1-9 }]
+      const asked = Array.isArray(body?.coatingPlates) ? body.coatingPlates as Body[] : null;
+      let coatingPlates: { id: string; plates: unknown }[] | undefined;
+      // One after another: they share the request's transaction
+      if (asked) {
+        coatingPlates = [];
+        for (const c of asked) coatingPlates.push({ id: await platformId(ctx.tx, processOptions, refOf(c?.id ?? c?.coating), 'That coating was not found'), plates: c?.plates ?? c?.noOfPlate });
+      }
+      return this.steps.makeFromSheet(ctx, { jobSheetId: sheetId, kind, drawingType: body?.drawingType, coatingPlates });
     });
     return oldOk(`${processType} sent for process approval successfully.`, mongoIds(made));
   }
@@ -734,6 +768,14 @@ export class CompatJobCardController extends ProductionBase {
   async ink(@Auth() who: Principal, @Param('id') id: string) {
     const plan = await readAs(this.db, who, async (ctx) => this.cards.inkOf(ctx, await ownedDoc(this.docs, ctx, who, id, JOB_CARD, `${CARD}_read`, CARD_NOT_FOUND)));
     return oldOk('Ink worked out', mongoIds(plan));
+  }
+
+  /** Every calculated material with its working: paper, inks, coatings, laminations (nothing saved) */
+  @Get(':id/working')
+  @RequirePermission(`${CARD}_read`)
+  async working(@Auth() who: Principal, @Param('id') id: string) {
+    const done = await readAs(this.db, who, async (ctx) => this.cards.calculationOf(ctx, await ownedDoc(this.docs, ctx, who, id, JOB_CARD, `${CARD}_read`, CARD_NOT_FOUND)));
+    return oldOk('Calculation worked out', mongoIds(done));
   }
 
   /** The Material Availability Report: each material's need against what is really free, with what isn't and why */

@@ -1,3 +1,4 @@
+import { splitByOperator } from './domain/handover-split';
 import { Injectable } from '@nestjs/common';
 import { endOfLocalDay } from '../../common/local-dates';
 import { and, asc, desc, eq, inArray, isNull, ne, sql } from 'drizzle-orm';
@@ -11,6 +12,7 @@ import { DowntimeService } from './downtime.service';
 import { EntryInput, LIVE_CARD, OperationCardService } from './operation-card.service';
 import { JobCardService } from '../production/job-card.service';
 import { queueOrder } from './domain/queue-order';
+import { FloorPeopleService } from '../masters/floor-people.service';
 
 const words = (s: string) => s.replace(/_/g, ' ');
 const minutesBetween = (a: Date, b: Date) => Math.max(0, (b.getTime() - a.getTime()) / 60000);
@@ -21,9 +23,17 @@ const minutesBetween = (a: Date, b: Date) => Math.max(0, (b.getTime() - a.getTim
  * machine, pauses and resumes it; Complete closes its run and makes its entry (the step's good and waste, as a desk
  * entry), its minutes what the runs measured. A machine runs one card at a time, never while it is down
  */
+const qty = (n: number) => (Math.round(n * 1000) / 1000).toLocaleString('en-IN', { maximumFractionDigits: 3 });
+
 @Injectable()
 export class MachineScreenService {
-  constructor(private readonly opcs: OperationCardService, private readonly opTypes: OperationTypesService, private readonly downtime: DowntimeService, private readonly jobCards: JobCardService) {}
+  constructor(private readonly opcs: OperationCardService, private readonly opTypes: OperationTypesService, private readonly downtime: DowntimeService, private readonly jobCards: JobCardService, private readonly people: FloorPeopleService) {}
+
+  /** Authorised operator (owner 2026-12-21, plan.txt step 15): the machine and the process are theirs */
+  private async authorised(ctx: Ctx, operatorId: string, c: { number: string | null; op: { machineId: string | null; operation: string } }) {
+    const why = await this.people.refusal(ctx, operatorId, { machineId: c.op.machineId, operation: c.op.operation });
+    if (why) throw new DomainError(`${c.number}: ${why}`, 409);
+  }
 
   private async card(ctx: Ctx, opcId: string) {
     const [c] = await ctx.tx.select({ op: operationCards, number: documents.number, status: documents.status, machineName: machines.name, jobStatus: sql<string>`(select status from documents jd where jd.id = ${qualified(operationCards.cardId)})`, jobNumber: sql<string>`(select number from documents jd where jd.id = ${qualified(operationCards.cardId)})` })
@@ -37,7 +47,10 @@ export class MachineScreenService {
     const runs = await ctx.tx.select().from(operationCardTimers).where(and(eq(operationCardTimers.opcId, opcId), isNull(operationCardTimers.rowId))).orderBy(asc(operationCardTimers.startedAt));
     const now = new Date();
     const running = runs.find((r) => !r.endedAt) ?? null;
-    return { running: !!running, startedAt: running?.startedAt ?? null, minutes: Math.round(runs.reduce((t, r) => t + minutesBetween(r.startedAt, r.endedAt ?? now), 0)), runs: runs.length, operatorId: runs.at(-1)?.operatorId ?? null, machineId: runs.at(-1)?.machineId ?? null };
+    const size = runs.at(-1)?.runSize;
+    return { running: !!running, startedAt: running?.startedAt ?? null, minutes: Math.round(runs.reduce((t, r) => t + minutesBetween(r.startedAt, r.endedAt ?? now), 0)), runs: runs.length, operatorId: runs.at(-1)?.operatorId ?? null, machineId: runs.at(-1)?.machineId ?? null,
+      // The input it was started for (owner 2026-12-20); null: none given
+      runSize: size === null || size === undefined ? null : Number(size) };
   }
 
   /**
@@ -46,7 +59,7 @@ export class MachineScreenService {
    * another card (ERPNext: an employee is on one job card at a time). The operator is asked when the plant has floor
    * people; a resume keeps the one before
    */
-  async start(ctx: Ctx, opcId: string, input: { operatorId?: string | null } = {}) {
+  async start(ctx: Ctx, opcId: string, input: { operatorId?: string | null; pauseOther?: boolean; runSize?: number | string | null } = {}) {
     const c = await this.card(ctx, opcId);
     if (['completed', 'cancelled'].includes(c.status)) throw new DomainError(`${c.number} is ${c.status}`, 409);
     if (c.jobStatus !== 'in_process') throw new DomainError(`${c.jobNumber} is ${words(c.jobStatus)}: its steps run while it is in process (its material sent)`, 409);
@@ -55,6 +68,9 @@ export class MachineScreenService {
     const [ws] = await ctx.tx.select({ status: machines.floorStatus }).from(machines).where(eq(machines.id, c.op.machineId)).limit(1);
     if (ws?.status === 'Maintenance' || ws?.status === 'Problem') throw new DomainError(`${c.machineName} is under ${ws.status}: clear its Status on the Workstation first`, 409);
     await this.opcs.assertCanStart(ctx, { ...c.op, number: c.number as string, status: c.status });
+    // The run size (owner 2026-12-20, plan.txt rule 5): what it is started for may be taken now, all of it (one sheet on
+    // the floor never starts a 1,000-sheet run); a resume keeps the size it was started for
+    const runSize = await this.runSizeOf(ctx, opcId, c, input.runSize);
     await ctx.tx.execute(sql`select pg_advisory_xact_lock(hashtextextended(${`machine-timer:${ctx.tenantId}:${c.op.machineId}`}, 0))`);
     const [down] = await ctx.tx.select({ id: downtimeEntries.id, opcId: downtimeEntries.opcId, fromAt: downtimeEntries.fromAt, number: documents.number, reason: reasons.label }).from(downtimeEntries).innerJoin(documents, eq(documents.id, downtimeEntries.id)).innerJoin(reasons, eq(reasons.id, downtimeEntries.reasonId))
       .where(and(eq(downtimeEntries.machineId, c.op.machineId), eq(documents.status, 'running'))).limit(1);
@@ -63,12 +79,17 @@ export class MachineScreenService {
     const [other] = await ctx.tx.select({ opcId: operationCardTimers.opcId, number: documents.number }).from(operationCardTimers).innerJoin(documents, eq(documents.id, operationCardTimers.opcId))
       .where(and(eq(operationCardTimers.machineId, c.op.machineId), isNull(operationCardTimers.endedAt))).limit(1);
     if (other?.opcId === opcId) throw new DomainError(`${c.number} is running already`, 409);
-    if (other) throw new DomainError(`${c.machineName} runs ${other.number}: pause or complete it first`, 409);
+    // Something urgent (owner 2026-12-04): asked, the running card is paused (it resumes later, nothing lost) and this one starts
+    if (other && input.pauseOther) {
+      await ctx.tx.update(operationCardTimers).set({ endedAt: new Date(), endedBy: ctx.userId, endedHow: 'urgent' }).where(and(eq(operationCardTimers.opcId, other.opcId), isNull(operationCardTimers.endedAt)));
+      await this.opcs.settle(ctx, other.opcId);
+    } else if (other) throw new DomainError(`${c.machineName} runs ${other.number}: pause or complete it first`, 409);
     // The one who ran it before, else the operator Production Planning chose for it (owner 2026-11-19)
     let operatorId = input.operatorId || (await this.timerOf(ctx, opcId)).operatorId || c.op.plannedOperatorId;
     if (operatorId) {
       const [p] = await ctx.tx.select({ plantId: floorPeople.plantId, name: floorPeople.name }).from(floorPeople).where(eq(floorPeople.id, operatorId)).limit(1);
       if (!p || p.plantId !== c.op.plantId) throw new DomainError('The operator is not one of this plant\'s floor people', 422);
+      await this.authorised(ctx, operatorId, c);
       await ctx.tx.execute(sql`select pg_advisory_xact_lock(hashtextextended(${`operator-timer:${ctx.tenantId}:${operatorId}`}, 0))`);
       const [busy] = await ctx.tx.select({ number: documents.number, machineName: machines.name }).from(operationCardTimers).innerJoin(documents, eq(documents.id, operationCardTimers.opcId))
         .leftJoin(machines, eq(machines.id, operationCardTimers.machineId))
@@ -79,11 +100,28 @@ export class MachineScreenService {
       if (any) throw new DomainError('Who runs it? Choose the operator', 422);
       operatorId = null;
     }
-    await ctx.tx.insert(operationCardTimers).values({ tenantId: ctx.tenantId, opcId, machineId: c.op.machineId, operatorId, startedAt: new Date(), startedBy: ctx.userId });
+    await ctx.tx.insert(operationCardTimers).values({ tenantId: ctx.tenantId, opcId, machineId: c.op.machineId, operatorId, startedAt: new Date(), startedBy: ctx.userId, runSize: runSize === null ? null : String(runSize) });
     // Run in the plant: In house from now (owner 2026-12-03: never asked again)
     await this.opcs.keepInHouse(ctx, opcId);
     await this.opcs.settle(ctx, opcId);
     return this.timerOf(ctx, opcId);
+  }
+
+  /**
+   * The input a run is started for, checked against what the step may take now (its step's unit in). Not given: a resume
+   * keeps the size of the runs not entered yet; a new run has none (an API caller's old way)
+   */
+  private async runSizeOf(ctx: Ctx, opcId: string, c: { number: string | null; op: { kind: string } }, given: number | string | null | undefined) {
+    if (given === undefined || given === null || given === '') return (await this.timerOf(ctx, opcId)).runSize;
+    const size = Number(given);
+    if (!(Number.isFinite(size) && size > 0)) throw new DomainError('The run size is a number more than 0', 422);
+    const card = await this.opcs.get(ctx, opcId);
+    const unit = String(card.unitIn ?? '').toLowerCase();
+    const may = Math.max(0, Number(card.totals.available ?? 0));
+    if (size > may + 0.0005) {
+      throw new DomainError(`${c.number}: a run of ${qty(size)} ${unit} needs ${qty(size)} ${unit} to take; only ${qty(may)} may be taken now${card.source?.label ? ` (from ${card.source.label})` : ''}. Start a run of ${qty(may)} or less`, 409);
+    }
+    return Math.round(size * 1000) / 1000;
   }
 
   /**
@@ -93,20 +131,21 @@ export class MachineScreenService {
    */
   async handOver(ctx: Ctx, opcId: string, operatorId: string) {
     const c = await this.card(ctx, opcId);
-    const [run] = await ctx.tx.select({ id: operationCardTimers.id, operatorId: operationCardTimers.operatorId, machineId: operationCardTimers.machineId }).from(operationCardTimers)
+    const [run] = await ctx.tx.select({ id: operationCardTimers.id, operatorId: operationCardTimers.operatorId, machineId: operationCardTimers.machineId, runSize: operationCardTimers.runSize }).from(operationCardTimers)
       .where(and(eq(operationCardTimers.opcId, opcId), isNull(operationCardTimers.endedAt))).limit(1);
     if (!run) throw new DomainError(`${c.number} is not running: Start it with its operator`, 409);
     if (!operatorId) throw new DomainError('Choose who takes over', 422);
     if (run.operatorId === operatorId) throw new DomainError('That operator runs it already', 422);
     const [p] = await ctx.tx.select({ plantId: floorPeople.plantId, name: floorPeople.name, status: floorPeople.status }).from(floorPeople).where(eq(floorPeople.id, operatorId)).limit(1);
     if (!p || p.plantId !== c.op.plantId || p.status !== 1) throw new DomainError('The operator is not one of this plant\'s floor people', 422);
+    await this.authorised(ctx, operatorId, c);
     await ctx.tx.execute(sql`select pg_advisory_xact_lock(hashtextextended(${`operator-timer:${ctx.tenantId}:${operatorId}`}, 0))`);
     const [busy] = await ctx.tx.select({ number: documents.number, machineName: machines.name }).from(operationCardTimers).innerJoin(documents, eq(documents.id, operationCardTimers.opcId))
       .leftJoin(machines, eq(machines.id, operationCardTimers.machineId)).where(and(eq(operationCardTimers.operatorId, operatorId), isNull(operationCardTimers.endedAt))).limit(1);
     if (busy) throw new DomainError(`${p.name} is running ${busy.number} on ${busy.machineName}: pause or complete it first`, 409);
     const at = new Date();
-    await ctx.tx.update(operationCardTimers).set({ endedAt: at }).where(eq(operationCardTimers.id, run.id));
-    await ctx.tx.insert(operationCardTimers).values({ tenantId: ctx.tenantId, opcId, machineId: run.machineId, operatorId, startedAt: at, startedBy: ctx.userId });
+    await ctx.tx.update(operationCardTimers).set({ endedAt: at, endedBy: ctx.userId, endedHow: 'handover' }).where(eq(operationCardTimers.id, run.id));
+    await ctx.tx.insert(operationCardTimers).values({ tenantId: ctx.tenantId, opcId, machineId: run.machineId, operatorId, startedAt: at, startedBy: ctx.userId, runSize: run.runSize });
     await this.opcs.settle(ctx, opcId);
     return this.timerOf(ctx, opcId);
   }
@@ -123,7 +162,7 @@ export class MachineScreenService {
     if (!run) throw new DomainError(`${c.number} is not running`, 409);
     // Owner 2026-12-03: Pause is a short stop only; a breakdown is a Downtime Entry, after Complete (what it did before it)
     if (input.reasonId) throw new DomainError(`${c.number}: a breakdown is not a pause. Complete it first (enter what it did), then start the downtime`, 422);
-    await ctx.tx.update(operationCardTimers).set({ endedAt: new Date() }).where(eq(operationCardTimers.id, run.id));
+    await ctx.tx.update(operationCardTimers).set({ endedAt: new Date(), endedBy: ctx.userId, endedHow: 'pause' }).where(eq(operationCardTimers.id, run.id));
     await this.opcs.settle(ctx, opcId);
     return this.timerOf(ctx, opcId);
   }
@@ -134,9 +173,17 @@ export class MachineScreenService {
    */
   async complete(ctx: Ctx, opcId: string, input: EntryInput) {
     const c = await this.card(ctx, opcId);
+    // Pressed twice (a double tap, a retry; audit 2026-12-13): the job then the card locked first, as an entry locks
+    // them, so the second waits for the first and then finds its runs entered already
+    await this.jobCards.locked(ctx, c.op.cardId);
+    await ctx.tx.execute(sql`select id from operation_cards where id = ${opcId} for update`);
     const timer = await this.timerOf(ctx, opcId);
-    if (!timer.runs) throw new DomainError(`${c.number} has not been started on its machine: Start it, or enter it at the desk`, 409);
-    await ctx.tx.update(operationCardTimers).set({ endedAt: new Date() }).where(and(eq(operationCardTimers.opcId, opcId), isNull(operationCardTimers.endedAt)));
+    if (!timer.runs) {
+      const [last] = await ctx.tx.select({ rowNo: operationCardRows.rowNo, at: operationCardRows.createdAt }).from(operationCardRows).where(eq(operationCardRows.cardId, opcId)).orderBy(desc(operationCardRows.rowNo)).limit(1);
+      if (last && Date.now() - new Date(last.at).getTime() < 60_000) throw new DomainError(`${c.number} was completed a moment ago (entry ${last.rowNo}); it is not completed twice`, 409);
+      throw new DomainError(`${c.number} has not been started on its machine: Start it, or enter it at the desk`, 409);
+    }
+    await ctx.tx.update(operationCardTimers).set({ endedAt: new Date(), endedBy: ctx.userId, endedHow: 'complete' }).where(and(eq(operationCardTimers.opcId, opcId), isNull(operationCardTimers.endedAt)));
     const machineId = input.machineId || timer.machineId;
     const operatorId = input.operatorId || timer.operatorId;
     // Its time worked out by itself (owner 2026-12-03): its runs split by date and shift, each part an entry of its date
@@ -144,14 +191,21 @@ export class MachineScreenService {
     const typed = input.runningMinutes !== undefined && input.runningMinutes !== null && (input.runningMinutes as unknown) !== '';
     const parts = typed ? [] : await this.opcs.runPartsOf(ctx, opcId);
     if (!parts.length) {
-      await this.opcs.addEntry(ctx, opcId, { ...input, runningMinutes: typed ? input.runningMinutes : (await this.timerOf(ctx, opcId)).minutes, machineId, operatorId }, { settle: false, fromConsole: true });
+      await this.opcs.addEntry(ctx, opcId, { ...input, runningMinutes: typed ? input.runningMinutes : (await this.timerOf(ctx, opcId)).minutes, machineId, operatorId }, { settle: false, fromConsole: true, measured: !typed });
     } else {
       // Each part's operator the one who ran it (a handover mid-run: owner 2026-12-03)
       const timeOf = (p: (typeof parts)[number]) => ({ entryDate: p.date, shiftId: p.shiftId, runningMinutes: p.minutes, makeReadyMinutes: null, fromTime: p.from.toISOString(), toTime: p.to.toISOString(), machineId, operatorId: p.operatorId ?? operatorId });
-      for (const p of parts.slice(0, -1)) {
-        await this.opcs.addEntry(ctx, opcId, { ...timeOf(p), subOperation: input.subOperation, good: 0, waste: [], final: false, materials: [] }, { settle: false, fromConsole: true, timeOnly: true });
+      // Handed over mid-run (owner 2026-12-12): what it gave shared by the minutes each operator ran, each one's share on
+      // that one's last part; the final, floor stock and reasons on the run's last part
+      const shares = splitByOperator(parts.map((p) => ({ operatorId: p.operatorId ?? operatorId ?? null, minutes: p.minutes })), Number(input.good ?? 0), input.waste ?? []);
+      for (const [i, p] of parts.slice(0, -1).entries()) {
+        const share = shares[i];
+        const gave = share.good > 0 || share.waste.length > 0;
+        await this.opcs.addEntry(ctx, opcId, { ...timeOf(p), subOperation: input.subOperation, good: share.good, waste: share.waste, final: false, materials: [], overWasteReasonId: input.overWasteReasonId, overWasteReasonCode: input.overWasteReasonCode }, { settle: false, fromConsole: true, timeOnly: !gave, measured: true });
       }
-      await this.opcs.addEntry(ctx, opcId, { ...input, ...timeOf(parts[parts.length - 1]) }, { settle: false, fromConsole: true });
+      const lastShare = shares[parts.length - 1];
+      const lastGave = lastShare.good > 0 || lastShare.waste.length > 0 || !!input.final;
+      await this.opcs.addEntry(ctx, opcId, { ...input, good: lastShare.good, waste: lastShare.waste, ...timeOf(parts[parts.length - 1]) }, { settle: false, fromConsole: true, measured: true, timeOnly: !lastGave });
     }
     const [row] = await ctx.tx.select({ id: operationCardRows.id }).from(operationCardRows).where(eq(operationCardRows.cardId, opcId)).orderBy(desc(operationCardRows.rowNo)).limit(1);
     await ctx.tx.update(operationCardTimers).set({ rowId: row.id }).where(and(eq(operationCardTimers.opcId, opcId), isNull(operationCardTimers.rowId)));

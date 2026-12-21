@@ -5,7 +5,7 @@ import { Principal, scopesFor } from '../../core/authz/authz';
 import { Ctx } from '../../db/db.service';
 import { localToday } from '../../common/local-dates';
 import { companiesWith, ReorderService, STOCK_READ } from '../stock/reorder.service';
-import { addDays, anyScope, CHART_DAYS, DUE_SOON_DAYS, DUE_SOON_SETTING, dueSoonWords, HOME_CARDS, HomeTone, PIPELINE, PROCESS_KINDS, safeTimeZone, StatusRow, STATUS_FIGURES, sumOf, tally } from './domain/dashboard-rules';
+import { addDays, anyScope, CHART_DAYS, DUE_SOON_DAYS, DUE_SOON_SETTING, dueSoonWords, HOME_CARDS, HomeTone, PIPELINE, PROCESS_KINDS, PROCESS_PENDING, safeTimeZone, StatusRow, STATUS_FIGURES, sumOf, tally } from './domain/dashboard-rules';
 import { MR_IN_REVIEW } from '../stock/domain/mr-rules';
 
 type Scope = ReturnType<typeof scopesFor>;
@@ -128,7 +128,7 @@ export class DashboardService {
 
   /**
    * Process steps per kind (the current app's process approval stats, by the kind's own read right): complete (done,
-   * approved, a tool reused), pending with us (not sent, or sent back), with the vendor (sent, viewed), responded, and
+   * approved, a tool reused), pending (not sent yet, as TEAM's), with the vendor (sent, viewed), responded, and
    * saved as a draft by the foils / emboss team (not sent; apart from pending, as the current app counts them)
    */
   private async processSteps(ctx: Ctx, who: Principal) {
@@ -141,8 +141,10 @@ export class DashboardService {
     const of = (kind: string, statuses: string[]) => (readable.some((k) => k.kind === kind) ? rows.filter((r) => r.kind === kind && statuses.includes(r.status)).reduce((t, r) => t + r.n, 0) : null);
     return {
       labels: kinds.map((k) => k.label),
-      complete: kinds.map((k) => of(k.kind, ['done', 'approved', 'reused'])),
-      pending: kinds.map((k) => of(k.kind, ['pending', 'correction_required', 'rejected'])),
+      // Foils and Emboss go to their vendor and are done there: the current app counts them complete once sent (its
+      // dashboard's "N Sent"); the other kinds once done / approved / reused
+      complete: kinds.map((k) => of(k.kind, k.kind === 'foils' || k.kind === 'emboss' ? ['done', 'approved', 'reused', 'sent', 'viewed', 'responded'] : ['done', 'approved', 'reused'])),
+      pending: kinds.map((k) => of(k.kind, [...PROCESS_PENDING])),
       withVendor: kinds.map((k) => of(k.kind, ['sent', 'viewed'])),
       responded: kinds.map((k) => of(k.kind, ['responded'])),
       draft: kinds.map((k) => of(k.kind, ['draft'])),
@@ -298,6 +300,27 @@ export class DashboardService {
         and now() - t.started_at > coalesce((select max(s.ends_at - s.starts_at + case when s.ends_at <= s.starts_at then interval '1 day' else interval '0' end)
           from shifts s where s.plant_id = c.plant_id and s.status = 1), interval '1 day')
         and ${inScope(floor, D.company, D.plant)}`)).rows[0].n);
+
+    // Steps waiting to be closed (owner 2026-12-04: nothing left stuck): a step in progress, not running, that took all it was
+    // planned to take, or all its finished step before gave: only its Complete closes it (the card page says so)
+    counts.stepsToClose = none(floor) ? null : Number((await ctx.tx.execute<{ n: number }>(sql`
+      with live as (
+        select o.id, o.seq, o.sob_id, o.submission_id, o.planned_in::numeric as planned_in, o.company_id, o.plant_id,
+          coalesce((select sum(r.good + r.waste + r.not_accounted) from operation_card_rows r where r.card_id = o.id and r.reversed_at is null), 0) as taken
+        from operation_cards o join documents d on d.id = o.id join documents jd on jd.id = o.card_id
+        join job_card_submissions s on s.id = o.submission_id and s.withdrawn_at is null
+        where o.kind = 'step' and d.status = 'work_in_progress' and jd.status = 'in_process' and not o.outside
+          and not exists (select 1 from operation_card_timers t where t.opc_id = o.id and (t.ended_at is null or t.row_id is null))
+      ), src as (
+        select l.*, (select p.id from operation_cards p where p.submission_id = l.submission_id and p.kind = 'step' and p.seq < l.seq and (p.sob_id is null or p.sob_id = l.sob_id) order by p.seq desc limit 1) as source_id
+        from live l
+      )
+      select count(*)::int as n from src c where ${inScope(floor, sql`c.company_id`, sql`c.plant_id`)} and (
+        (c.planned_in > 0 and c.taken >= c.planned_in - 0.001)
+        or exists (select 1 from operation_cards p join documents pd on pd.id = p.id where p.id = c.source_id and pd.status = 'completed'
+          and c.taken > 0 and c.taken >= (select coalesce(sum(r.good), 0) from operation_card_rows r where r.card_id = p.id and r.reversed_at is null)
+            * (case when p.planned_in - p.allowance > 0 and p.planned_out > 0 then p.planned_out / (p.planned_in - p.allowance) else 1 end)
+            * (case when p.planned_out > 0 then c.planned_in / p.planned_out else 1 end) - 0.001))`)).rows[0].n);
 
     const out: { key: string; group: string; title: string; hint: string; tone: HomeTone; count: number; path: string; tab: string | null }[] = [];
     for (const c of HOME_CARDS) {

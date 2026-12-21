@@ -65,6 +65,8 @@ export const INVENTORY_SECTIONS = [
       { link: "/inventory/stock-projected-qty", name: "Stock Projected Qty", icon: FiLayers },
       { link: "/inventory/stock-aging", name: "Stock Aging", icon: FiClock },
       { link: "/inventory/batch-trace", name: "Batch Trace", icon: FiGitBranch },
+      // Owner 2026-12-21 (plan.txt step 25): material lots found bad, held wherever they are
+      { link: "/inventory/quality-hold", name: "Quality Holds", icon: FiAlertTriangle },
       { link: "/inventory/quarantine", name: "Quarantine", icon: FiAlertTriangle },
       // Owner 2026-12-02 (ERPNext: finished goods and scrap are stock in their warehouses, no Close-out section):
       // the finished goods store by order, and the scrap yard with its sales

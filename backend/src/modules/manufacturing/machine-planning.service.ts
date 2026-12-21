@@ -3,7 +3,7 @@ import { and, asc, eq, gte, inArray, isNotNull, lt, ne, notInArray, sql } from '
 import { qualified } from '../../db/sql-helpers';
 import { DomainError } from '../../core/domain-error';
 import { SettingsService } from '../../core/settings/settings.service';
-import { addDays, fromLocalDateTime, localToday, toLocalDateTime } from '../../common/local-dates';
+import { addDays, endOfLocalDay, fromLocalDateTime, localToday, toLocalDateTime } from '../../common/local-dates';
 import type { Ctx } from '../../db/db.service';
 import { companies, documents, downtimeEntries, holidayLists, holidays as holidayRows, jobCards, machineTypes, machineWorkingHours, machines, operationCardScheduledTimes, operationCards, plants, reasons, shifts } from '../../db/schema';
 import { HolidayListsService } from '../masters/holiday-lists.service';
@@ -11,6 +11,8 @@ import { Booking, Calendar, Shift, Slot, endAfter, firstFree, lanesOf, peakIn, s
 import { JobCardService } from '../production/job-card.service';
 import { OperationTypesService } from '../masters/operation-types.service';
 import { sourceOf } from './domain/step-flow';
+import { printingSheetOf, sheetAgainstMachine } from '../production/domain/sheet-checks';
+import { STANDING_UNIT } from '../masters/domain/units';
 
 /** The setting (F12): the plant's working days, 0 Sunday … 6 Saturday */
 export const WORKING_DAYS = 'manufacturing.working_days';
@@ -26,6 +28,8 @@ export const ALLOW_OVERTIME = 'manufacturing.allow_overtime';
 export const PRODUCTION_ON_HOLIDAYS = 'manufacturing.production_on_holidays';
 /** The setting (ERPNext: Capacity Planning For (Days)): how far ahead a booking is looked for */
 export const PLANNING_DAYS = 'manufacturing.capacity_planning_days';
+/** Days a job worker keeps a step's work before it is back (audit 2026-12-13: an outside step took no time in the plan) */
+export const JOB_WORK_DAYS = 'manufacturing.job_work_days';
 /** The setting (owner 2026-12-01): a step with no free slot within the planning days is only said (warn) or stops the booking (refuse, ERPNext's CapacityError) */
 export const NO_SLOT = 'manufacturing.no_slot';
 export const NO_SLOT_ACTIONS = ['warn', 'refuse'] as const;
@@ -68,7 +72,48 @@ export class MachinePlanningService {
       days: Math.min(366, Math.max(1, Math.floor(Number(await get<number>(PLANNING_DAYS, 30))))),
       noSlot: (await get<string>(NO_SLOT, 'warn')) === 'refuse' ? 'refuse' as const : 'warn' as const,
       stopReleases: (await get<boolean>(STOP_RELEASES_BOOKINGS, true)) !== false,
+      jobWorkDays: Math.min(365, Math.max(0, Math.floor(Number(await get<number>(JOB_WORK_DAYS, 3))))),
     };
+  }
+
+  /**
+   * Why a job's sheet can't go on these machines (audit 2026-12-13: a machine's smallest and largest sheet were kept and
+   * never checked): machine id → why; only the machines its sheet does not fit
+   */
+  async sheetMisfits(ctx: Ctx, cardId: string, machineIds: string[]) {
+    const out = new Map<string, string>();
+    const ids = [...new Set(machineIds.filter(Boolean))];
+    if (!ids.length) return out;
+    const [r] = (await ctx.tx.execute<{ attributes: { widthIn?: unknown; lengthIn?: unknown } | null; cut: number; pw: string | null; pl: string | null }>(sql`
+      select i.attributes, c.paper_cut as cut, ir.page_width_in as pw, ir.page_length_in as pl from job_cards c join items i on i.id = c.paper_item_id
+        left join job_sheets s on s.id = c.sheet_id left join ink_readings ir on ir.id = coalesce(s.front_ink_reading_id, s.back_ink_reading_id)
+      where c.id = ${cardId}`)).rows;
+    if (!r) return out;
+    const [w, l] = [Number(r.attributes?.widthIn), Number(r.attributes?.lengthIn)];
+    const paper = w > 0 && l > 0 ? { widthIn: w, lengthIn: l } : null;
+    const page = Number(r.pw) > 0 && Number(r.pl) > 0 ? { widthIn: Number(r.pw), lengthIn: Number(r.pl) } : null;
+    const sheet = printingSheetOf(paper, Number(r.cut) || 1, page);
+    const rows = await ctx.tx.select({ id: machines.id, name: machines.name, minSheetLengthIn: machines.minSheetLengthIn, minSheetWidthIn: machines.minSheetWidthIn, maxSheetLengthIn: machines.maxSheetLengthIn, maxSheetWidthIn: machines.maxSheetWidthIn })
+      .from(machines).where(inArray(machines.id, ids));
+    for (const m of rows) {
+      const why = sheetAgainstMachine(m, sheet);
+      if (why) out.set(m.id, why);
+    }
+    return out;
+  }
+
+  /**
+   * When an outside step's work is back (audit 2026-12-13; the PDF: "include dispatch, vendor turnaround and return"):
+   * its challans out, the latest Due Back; none sent yet, the Job Work Days after it is ready; all back: nothing to wait
+   */
+  private async outsideBackAt(ctx: Ctx, opId: string, readyAt: number, days: number, tz: string): Promise<number | null> {
+    const rows = (await ctx.tx.execute<{ status: string; due_back: string }>(sql`
+      select d.status, to_char(c.due_back, 'YYYY-MM-DD') as due_back from job_work_challans c join documents d on d.id = c.id
+      where c.opc_id = ${opId} and d.status not in ('cancelled', 'draft')`)).rows;
+    const out = rows.filter((r) => ['sent', 'partly_received'].includes(r.status));
+    if (out.length) return Math.max(readyAt, ...out.map((r) => endOfLocalDay(r.due_back, tz).getTime()));
+    if (rows.length) return null;
+    return readyAt + days * 24 * 60 * MINUTE;
   }
 
   /** A machine's own working hours (none: its plant's shifts) */
@@ -303,6 +348,15 @@ export class MachinePlanningService {
       if (c.op.machineTypeId && !c.op.outside) candidates.set(c.op.id, await this.machinesOfType(ctx, plantId, c.op.machineTypeId, c.op.operation));
       else if (c.op.machineId) candidates.set(c.op.id, [{ id: c.op.machineId, name: c.machineName as string, capacity: c.capacity ?? 1 }]);
     }
+    // The sheet steps (before cutting) only on machines its sheet fits (audit 2026-12-13); none left: why, not booked
+    const misfits = await this.sheetMisfits(ctx, cardId, cards.filter((c) => toBook(c) && c.op.unitIn === STANDING_UNIT.sheets).flatMap((c) => (candidates.get(c.op.id) ?? []).map((m) => m.id)));
+    const sizeWhy = new Map<string, string>();
+    for (const c of cards.filter((x) => toBook(x) && x.op.unitIn === STANDING_UNIT.sheets && !x.op.outside)) {
+      const all = candidates.get(c.op.id) ?? [];
+      const fit = all.filter((m) => !misfits.has(m.id));
+      if (all.length && !fit.length) sizeWhy.set(c.op.id, misfits.get(all[0].id) as string);
+      candidates.set(c.op.id, fit);
+    }
     await this.lockMachines(ctx, [...candidates.values()].flat().map((m) => m.id));
     const fromDay = localToday(tz, fromAt);
     // Each machine's working time, read once
@@ -333,18 +387,28 @@ export class MachinePlanningService {
     for (const c of cards) {
       // A step started (or not asked now) keeps what it has; the steps taking from it come after its booking
       if (!toBook(c)) {
-        doneAt.set(c.op.id, c.op.plannedEnd ? c.op.plannedEnd.getTime() : null);
+        doneAt.set(c.op.id, c.op.outside && c.status !== 'completed' ? await this.outsideBackAt(ctx, c.op.id, readyAfter(c.op.id), rules.jobWorkDays, tz)
+          : c.op.plannedEnd ? c.op.plannedEnd.getTime() : null);
         continue;
       }
       const operation = kinds.label(c.op.operation);
       const minutes = this.minutesOf(c.op);
       const machinesOf = candidates.get(c.op.id) ?? [];
       const why = c.op.outside ? 'done outside (job work)'
+        : sizeWhy.has(c.op.id) ? sizeWhy.get(c.op.id) as string
         : !c.op.machineId && !c.op.machineTypeId ? 'no workstation'
           : !c.op.machineTypeId && ['Maintenance', 'Problem'].includes(c.floorStatus ?? '') ? `Workstation ${c.machineName} is under ${c.floorStatus}`
           : c.op.machineTypeId && !machinesOf.length ? `no active workstation of the Workstation Type ${c.typeName} does ${operation}`
             : minutes <= 0 ? operationTimeError(operation) : null;
-      if (why) { await notBooked(c, why); continue; }
+      if (why) {
+        await notBooked(c, why);
+        if (c.op.outside) {
+          const back = await this.outsideBackAt(ctx, c.op.id, readyAfter(c.op.id), rules.jobWorkDays, tz);
+          doneAt.set(c.op.id, back);
+          if (back !== null) await ctx.tx.update(operationCards).set({ bookingNote: `${why}: back by ${toLocalDateTime(new Date(back), tz).slice(0, 10)}` }).where(eq(operationCards.id, c.op.id));
+        }
+        continue;
+      }
       // Each machine it may go on, from its own earliest start; the one that finishes it first
       let best: { machine: (typeof machinesOf)[number]; found: NonNullable<ReturnType<typeof firstFree>> } | null = null;
       for (const m of machinesOf) {
@@ -444,7 +508,13 @@ export class MachinePlanningService {
     for (const c of cards) {
       const minutes = this.minutesOf(c.op);
       const machineId = c.op.machineId ?? (c.op.machineTypeId ? (await this.machinesOfType(ctx, plantId, c.op.machineTypeId, c.op.operation))[0]?.id : null);
-      if (c.op.outside || !machineId || minutes <= 0) { doneAt.set(c.op.id, null); continue; }
+      if (c.op.outside) {
+        const back = await this.outsideBackAt(ctx, c.op.id, readyAfter(c.op.id), rules.jobWorkDays, tz);
+        doneAt.set(c.op.id, back);
+        if (back !== null) last = Math.max(last ?? back, back);
+        continue;
+      }
+      if (!machineId || minutes <= 0) { doneAt.set(c.op.id, null); continue; }
       const windows = windowsOf(await this.calendarOf(ctx, plantId, machineId), localToday(tz, new Date(fromAt)), rules.days);
       const start = snap(windows, readyAfter(c.op.id));
       const end = start === null ? null : endAfter(windows, start, minutes);
@@ -665,14 +735,16 @@ export class MachinePlanningService {
     const laneOf = new Map<string, Map<string, number>>();
     for (const id of ids) laneOf.set(id, lanesOf(cards.filter((c) => c.machineId === id).flatMap((c) => piecesOf(c).map((p) => ({ ...p, id: c.id })))));
     const inRange = (p: { from: number; to: number }) => Math.max(0, Math.min(p.to, end.getTime()) - Math.max(p.from, start.getTime()));
-    // Each plant's holidays in these days: its Holiday List's (its own default, else its company's)
+    // Each plant's holidays: its Holiday List's (its own default, else its company's): those in these days, and the
+    // ones ahead for a year (not the weekly offs), so a holiday added for next month is listed where it was added
     const holidays: { id: string; plantId: string; day: string; name: string; holidayListId: string; holidayListName: string }[] = [];
     for (const plantId of input.plantIds) {
       const listId = await this.holidayLists.listFor(ctx, plantId);
       if (!listId) continue;
       const rows = await ctx.tx.select({ id: holidayRows.id, day: holidayRows.holidayDate, name: holidayRows.description, listName: holidayLists.holidayListName }).from(holidayRows)
         .innerJoin(holidayLists, eq(holidayLists.id, holidayRows.holidayListId))
-        .where(and(eq(holidayRows.holidayListId, listId), gte(holidayRows.holidayDate, from), lt(holidayRows.holidayDate, addDays(from, days)))).orderBy(asc(holidayRows.holidayDate));
+        .where(and(eq(holidayRows.holidayListId, listId), gte(holidayRows.holidayDate, from), lt(holidayRows.holidayDate, addDays(from, 366)),
+          sql`(${holidayRows.holidayDate} < ${addDays(from, days)} or not ${holidayRows.weeklyOff})`)).orderBy(asc(holidayRows.holidayDate));
       holidays.push(...rows.map((r) => ({ id: r.id, plantId, day: String(r.day), name: r.name, holidayListId: listId, holidayListName: r.listName })));
     }
     holidays.sort((a, b) => a.day.localeCompare(b.day));

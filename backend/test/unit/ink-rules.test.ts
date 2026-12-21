@@ -4,7 +4,7 @@
  */
 import { describe, expect, test } from 'vitest';
 import { inWholePacks, packSizeOf } from '../../src/modules/masters/domain/item-types';
-import { gsmOfPaper, InkPlate, inkOfPlates, inPrintOrder, kgOfGrams, pantoneNameOf, plateOf, platesAgainstCard, DEFAULT_INK_RATES, unreadSides, unreadWords } from '../../src/modules/production/domain/ink-rules';
+import { gsmOfPaper, InkPlate, inkOfPlates, inPrintOrder, kgOfGrams, pantoneNameOf, pantoneNamesOf, plateOf, platesAgainstCard, DEFAULT_INK_RATES, unreadSides, unreadWords } from '../../src/modules/production/domain/ink-rules';
 import { plateOfTiff } from '../../src/modules/production/domain/plate-tiff';
 import { issueOrderOf, takenFrom } from '../../src/modules/stock/domain/storage-policy-rules';
 
@@ -20,6 +20,14 @@ describe('plates', () => {
     expect(pantoneNameOf('PANTONE Cool Gray 4 C')).toBe('P Cool Gray 4 C');
     expect(pantoneNameOf('Dieline')).toBeNull();
     expect(pantoneNameOf('Peach')).toBeNull();
+    // Owner 2026-12-12: the letters stuck to the number, and an uncoated reference is the same ink as its C
+    expect(pantoneNameOf('Pantone 485C')).toBe('P 485 C');
+    expect(pantoneNameOf('PANTONE 877C')).toBe('P 877 C');
+    expect(pantoneNameOf('Pantone Black C')).toBe('P Black C');
+    expect(pantoneNameOf('PANTONE Reflex Blue C')).toBe('P Reflex Blue C');
+    expect(pantoneNamesOf('PANTONE 485 U')).toEqual(['P 485 U', 'P 485 C']);
+    expect(pantoneNamesOf('Pantone 485 C')).toEqual(['P 485 C']);
+    expect(pantoneNamesOf('Cyan')).toEqual([]);
   });
 
   test('process, spot, or no ink at all; a Pantone is never taken for a cutting shape', () => {
@@ -28,6 +36,10 @@ describe('plates', () => {
     expect(plateOf('Client Gold', 5, 0.25).kind).toBe('spot');
     for (const n of ['Dieline', 'Die Cut', 'CutContour', 'Crease', 'Spot Varnish', 'UV', 'Foil', 'Registration Marks']) expect([n, plateOf(n, 1, 0.25).kind]).toEqual([n, 'technical']);
     expect(plateOf('PANTONE Cut Blue C', 1, 0.25).kind).toBe('spot');
+    // Owner 2026-12-12: whole words only, so a colour named with "die", "cut" or "perf" inside a word stays an ink
+    for (const n of ['Diesel Grey', 'Gradient Blue', 'Perfect Red', 'Cutie Pink', 'White', 'Opaque White', 'Silver', 'Metallic Gold']) expect([n, plateOf(n, 1, 0.25).kind]).toEqual([n, 'spot']);
+    // and a finishing shape is not taken as an ink
+    for (const n of ['Gloss', 'Spot Gloss', 'Coating', 'Lamination', 'Glue', 'Braille', 'Window', 'Info', 'Score', 'Thru-cut', 'Kiss cut', 'Emboss']) expect([n, plateOf(n, 1, 0.25).kind]).toEqual([n, 'technical']);
   });
 
   test('printed in the order of the press, spots after', () => {
@@ -118,10 +130,13 @@ describe('the PDF against the Job Card', () => {
     const plates = [plateOf('Cyan', 5, 0.25), plateOf('Magenta', 0.01, 0.25)];
     expect(platesAgainstCard('front', plates, { c: true, m: false })).toEqual([]);
     expect(platesAgainstCard('front', plates, { m: true })).toEqual(['The front PDF prints Cyan, which the Job Card doesn\'t ask', 'The Job Card prints Magenta on the front, which its PDF doesn\'t have']);
+    // One line a side (owner 2026-12-04), not one a colour
+    const cmyk = ['Cyan', 'Magenta', 'Yellow', 'Black'].map((name) => plateOf(name, 40, 0.25));
+    expect(platesAgainstCard('back', cmyk, {})).toEqual(['The back PDF prints Cyan, Magenta, Yellow and Black, but the Job Card prints nothing on the back']);
   });
 });
 
-describe('a printed side with no PDF read (its ink would be 1 Kg a colour)', () => {
+describe('a printed side with no PDF read (its ink is estimated, not measured)', () => {
   test('each side its SOBs print with no PDF read, with what prints there; a side read or printing nothing is none', () => {
     const sobs = [{ number: 'SOB-5', front: { colors: { c: true, k: true } }, back: { colors: { k: true } } }, { number: 'SOB-6', front: { colors: {}, pantoneInkIds: ['p1', 'p2'] }, back: null }];
     expect(unreadSides(sobs, { front: true, back: false })).toEqual([{ side: 'back', printed: ['SOB-5: K'] }]);
