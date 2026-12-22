@@ -207,7 +207,8 @@ test("Buyer sends an item back (reason required); Review decides it again; Send 
     await buyer.goto("/admin/inventory/vendor-rfq?view=waiting");
     const row = buyer.getByRole("row").filter({ hasText: mrNo });
     await expect(row).toHaveCount(1);
-    await row.getByRole("button", { name: "Send back" }).click();
+    await row.getByRole("button", { name: "Actions" }).click(); // the row's ⋮ menu
+    await buyer.locator(".chakra-popover__content:visible").getByRole("button", { name: "Send back" }).click();
     const dialog = buyer.getByRole("alertdialog");
     await dialog.getByRole("button", { name: "Send back" }).click();
     await expect(dialog).toContainText("A reason is required");

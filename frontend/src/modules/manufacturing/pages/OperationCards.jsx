@@ -40,7 +40,7 @@ export default function OperationCards() {
         setFilters={setFilters}
         status="all"
         columns={[
-          { name: "Card No", value: "number", render: (r) => <Text as="span" fontWeight="semibold" data-testid={`opc-row-${r.number}`}>{r.number}</Text> },
+          { name: "Card No", value: "number", render: (r) => <Text as="span" data-testid={`opc-row-${r.number}`}>{r.number}</Text> },
           { name: "Job Card No", value: "jobNumber", sortValue: "job", render: (r) => r.jobNumber || "-" },
           { name: "Step", value: "seq", sortValue: null, render: (r) => String(r.seq) },
           { name: "Operation", value: "label", sortValue: null, render: (r) => <Text as="span" noOfLines={1} maxW="14rem">{r.label}</Text> },

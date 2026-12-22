@@ -23,7 +23,9 @@ import { registryOf } from "../doc/statusRegistry";
 import { formatNumber } from "../doc/format.js";
 
 /** The solid colour of each registry colour (the list tabs and badges), so a list says a status as its page's pill does */
-export const TONE_COLOURS = { gray: "#4A5568", orange: "#EE9D01", yellow: "#D69E2E", blue: "#3182CE", green: "#1BC5BD", teal: "#1BC5BD", red: "#E53E3E", purple: "#805AD5", cyan: "#00B5D8" };
+// The Art Work list's colours (owner 2026-12-21: every status as Art Work's): Pending #FFA800, Approved #1BC5BD,
+// Approval Pending #9857FF, Rejected #E53E3E, Complete #0073e9, the rest #6c757d
+export const TONE_COLOURS = { gray: "#6c757d", orange: "#FFA800", yellow: "#FFA800", blue: "#0073e9", green: "#1BC5BD", teal: "#1BC5BD", red: "#E53E3E", purple: "#9857FF", cyan: "#00B5D8" };
 const DEFAULT_COLOUR = "#275B9B";
 
 /** A tab's colour: its own, else its tone's, else its status's in the registry, else the list blue */
@@ -33,7 +35,7 @@ export const tabColourOf = (tab, docType) => {
   return TONE_COLOURS[tone] || DEFAULT_COLOUR;
 };
 
-export default function StatusTabs({ tabs, value, onChange, docType, label, testId, look = "light", asTabs = false, countStyle = "brackets", ...rest }) {
+export default function StatusTabs({ tabs, value, onChange, docType, label, testId, look = "light", asTabs = false, countStyle = "brackets", showCounts = false, ...rest }) {
   const filled = look === "filled";
   const pill = look === "pill";
   const frame = pill
@@ -50,7 +52,8 @@ export default function StatusTabs({ tabs, value, onChange, docType, label, test
       {tabs.map((t) => {
         const on = value === t.key;
         const colour = tabColourOf(t, docType);
-        const hasCount = t.count !== undefined && t.count !== null;
+        // The SOB / Art Work tabs carry no counts (owner 2026-12-21: every list the same); the other looks keep theirs
+        const hasCount = !(look === "light" && !showCounts) && t.count !== undefined && t.count !== null;
         const colours = pill
           ? { bg: on ? t.fill || colour : "transparent", color: on ? "white" : "#4A5568", _hover: on ? { bg: t.fill || colour } : { color: "#2D3748", bg: "#F7FAFC" } }
           : filled
@@ -59,6 +62,8 @@ export default function StatusTabs({ tabs, value, onChange, docType, label, test
         return (
           <Button
             key={t.key} type="button" size="xs" variant="ghost" onClick={() => onChange(t.key)} data-testid={t.testId}
+            // The count stays on the button when it is not shown (the light look), for checks and tools
+            data-count={t.count ?? undefined}
             {...(asTabs ? { role: "tab", "aria-selected": on } : { "aria-pressed": on })}
             whiteSpace="nowrap" flexShrink={0} {...shape}
             boxShadow={on && !pill ? "xs" : "none"} {...colours}

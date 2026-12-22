@@ -84,7 +84,7 @@ export default function RejectionNoteDoc() {
   const linkTo = (to, text) => (text ? <Link as={RouterLink} to={to} color="fg.link">{text}</Link> : "-");
 
   return (
-    <Box bg="bg.subtle" minH="100%">
+    <Box bg="white" minH="100%">
       <Helmet><title>{`${r.number} | Parthoffset`}</title></Helmet>
       <ErpPageHead title={r.number} indicator={<span data-testid="rjn-status"><IndicatorPill type="rejectionNote" doc={r} /></span>}
         subtitle={`${r.supplierName ?? "In house"} · ${r.operation} · ${r.jobNumber}`}

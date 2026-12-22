@@ -177,7 +177,7 @@ export default function ItemAttributes() {
         status="all"
         reload={reload}
         columns={[
-          { name: "Attribute Name", value: "attributeName", render: (r) => <Text as="span" fontWeight="semibold">{r.attributeName}</Text> },
+          { name: "Attribute Name", value: "attributeName", render: (r) => <Text as="span">{r.attributeName}</Text> },
           { name: "Numeric Values", value: "numericValues", render: (r) => (r.numericValues ? `${num(r.fromRange)} to ${num(r.toRange)}, by ${num(r.increment)}` : "No") },
           { name: "Values", value: "values", render: (r) => (r.numericValues ? "-" : r.values ?? 0) },
           { name: "Items", value: "items", render: (r) => r.items ?? 0 },

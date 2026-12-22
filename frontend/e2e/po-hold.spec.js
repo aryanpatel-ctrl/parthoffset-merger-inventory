@@ -3,7 +3,7 @@
  * say so, only Resume / Cancel are offered, nothing can be received; Resume continues. The approver gets
  * Approve / Hold / Reject on a PO waiting for approval.
  */
-import { test, expect, pillOf, noticeOf } from "./fixtures";
+import { test, expect, pillOf, noticeOf, rowMenu } from "./fixtures";
 
 const day = (n) => new Date(Date.now() + n * 864e5).toLocaleDateString("en-CA", { timeZone: "Asia/Kolkata" });
 const idOf = (d) => d.data?._id || d._id;
@@ -17,7 +17,7 @@ test("Hold → On hold pill, notice, only Resume; nothing received; Resume → b
   const pill = pillOf(page); const notice = noticeOf(page);
 
   await page.goto(`/admin/inventory/purchase-order/${poId}`);
-  await expect(pill).toHaveText("Sent to supplier");
+  await expect(pill).toHaveText("To Receive");
   // Hold is a button in edit mode (user decision 2026-10-23: no menus)
   await page.getByRole("button", { name: "Edit", exact: true }).click();
   await page.getByRole("button", { name: "Hold…" }).click();
@@ -26,7 +26,7 @@ test("Hold → On hold pill, notice, only Resume; nothing received; Resume → b
   await dialog.getByRole("textbox").fill("Client payment pending");
   await dialog.getByRole("button", { name: "Put on hold" }).click();
 
-  await expect(pill).toHaveText("On hold");
+  await expect(pill).toHaveText("On Hold");
   await expect(notice).toContainText("Client payment pending");
   await expect(notice).toContainText("was told not to dispatch");
   // On hold: Resume, Edit greyed out (it never vanishes), and no New GRN in Connections
@@ -39,13 +39,16 @@ test("Hold → On hold pill, notice, only Resume; nothing received; Resume → b
   // The list shows it on hold, without the Create GRN shortcut
   await page.goto("/admin/inventory/purchase-order?view=all"); // every status (a bare URL opens the first filter)
   const row = page.getByRole("row").filter({ hasText: poNumber });
-  await expect(row).toContainText("On hold");
-  await expect(row.getByRole("button", { name: "Create GRN" })).toHaveCount(0);
+  await expect(row).toContainText("On Hold");
+  const actions = await rowMenu(page, row);
+  await expect(actions.getByRole("button", { name: "View", exact: true })).toBeVisible();
+  await expect(actions.getByRole("button", { name: "Create GRN" })).toHaveCount(0);
+  await page.keyboard.press("Escape");
 
   // Resume: receiving again
   await page.goto(`/admin/inventory/purchase-order/${poId}`);
   await page.getByRole("button", { name: "Resume" }).click();
-  await expect(pill).toHaveText("Sent to supplier");
+  await expect(pill).toHaveText("To Receive");
   await expect(page.getByRole("button", { name: "Edit", exact: true })).toBeVisible();
   // Receiving again: New GRN makes the draft GRN on this PO and opens it (owner 2026-11-16)
   await page.getByRole("button", { name: "New GRN" }).click();
@@ -61,7 +64,7 @@ test("Draft PO: Hold in edit mode; while held only Resume (nothing can be sent);
   await page.getByRole("button", { name: "Hold…" }).click();
   await page.getByRole("alertdialog").getByRole("textbox").fill("Client advance not received");
   await page.getByRole("alertdialog").getByRole("button", { name: "Put on hold" }).click();
-  await expect(pillOf(page)).toHaveText("On hold");
+  await expect(pillOf(page)).toHaveText("On Hold");
   await expect(page.getByRole("button", { name: "Resume" })).toBeVisible();
   await expect(page.getByRole("button", { name: "Edit", exact: true })).toBeDisabled();
   await expect(page.getByRole("button", { name: "Send to supplier…" })).toHaveCount(0);

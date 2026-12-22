@@ -3,7 +3,7 @@
  * "Waiting to buy" back to Review with a reason; the approver decides it again; the approver can also take a send
  * back before any RFQ / PO. Neither is possible while an RFQ / PO holds the item (the server names it).
  */
-import { test, expect } from "./fixtures";
+import { test, expect, rowMenu } from "./fixtures";
 
 const day = (n) => new Date(Date.now() + n * 864e5).toLocaleDateString("en-CA", { timeZone: "Asia/Kolkata" });
 const idOf = (d) => d.data?._id || d._id;
@@ -24,7 +24,7 @@ test("buyer sends back to Review; approver decides again and sends; undo send", 
   await page.goto("/admin/inventory/vendor-rfq?view=waiting");
   await expect(page.getByRole("button", { name: /^Waiting to buy/ }).first()).toBeVisible();
   const row = page.getByRole("row").filter({ hasText: number });
-  await row.getByRole("button", { name: "Send back" }).click();
+  await (await rowMenu(page, row)).getByRole("button", { name: "Send back" }).click();
   const dialog = page.getByRole("alertdialog");
   await dialog.getByRole("textbox").fill("price doubled, confirm quantity");
   await dialog.getByRole("button", { name: "Send back" }).click();

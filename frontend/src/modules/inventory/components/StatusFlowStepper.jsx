@@ -148,7 +148,7 @@ const StatusFlowStepper = ({
       px={4}
       py={erp ? 3 : 4}
       mb={erp ? 0 : 4}
-      boxShadow={erp ? "none" : "sm"}
+      boxShadow="none"
     >
       <Flex
         align="center"

@@ -113,7 +113,7 @@ function DocLink({ doc }) {
 function SideConnections({ items, isLoading }) {
   return (
     <Box as="section" aria-label="Connections">
-      <Text fontSize="xs" fontWeight="semibold" color="fg.muted" textTransform="uppercase" letterSpacing="wider" mb={2}>Connections</Text>
+      <Text fontSize="xs" fontWeight="semibold" color="#4C585B" mb={2}>Connections</Text>
       <VStack align="stretch" spacing={2}>
         {items.map((item) => {
           const count = Number(item.count) || 0;

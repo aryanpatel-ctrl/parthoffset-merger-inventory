@@ -41,7 +41,7 @@ test("the Job Sheet's paper is picked from the paper master by its size, and the
   const sheet = await pendingSheet(api, m, tag);
   // A second size of the same quality and GSM in the master, from another mill (a paper's name is its quality, GSM and
   // mill since the item variants: the same three again would be the paper already there)
-  const other = await api.post("/paper", { quality: "Art Card", gsm: 300, mill: "JK", hsnCode: "4810", sizeWidth: "25", sizeLength: "37", status: "1" });
+  const other = await api.post("/paper", { paperType: ((t) => t?._id ?? t?.id)(await api.post("/paper-type", { name: "PT Picker Art", status: 1 })), quality: "Art Card", gsm: 300, mill: "JK", hsnCode: "4810", sizeWidth: "25", sizeLength: "37", status: "1" });
   const otherCode = (other?.data ?? other).code;
 
   await page.goto(`/admin/job-sheet-preparation/update/${sheet}`);

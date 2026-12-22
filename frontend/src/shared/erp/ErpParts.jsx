@@ -23,6 +23,9 @@ import NoticeLine from "../doc/NoticeLine";
 import { getIndicator } from "../doc/statusRegistry.js";
 
 const LINE = "border.default";
+// The SOB / Art Work / Job Sheet look (owner 2026-12-21): labels and section heads #4C585B, values near-black
+const LABEL = "#4C585B";
+const HEAD = "#1E1E1E";
 
 export function IndicatorPill({ type, doc, label, color, testId }) {
   const ind = type ? getIndicator(type, doc) : null;
@@ -32,7 +35,6 @@ export function IndicatorPill({ type, doc, label, color, testId }) {
   return (
     <Box as="span" display="inline-flex" alignItems="center" gap="6px" h="22px" px="10px" borderRadius="full" bg={`indicator.${c}.bg`} color={`indicator.${c}.fg`}
       fontSize="12px" fontWeight="medium" whiteSpace="nowrap" data-testid={testId} data-indicator={c}>
-      <Box as="span" w="6px" h="6px" borderRadius="full" bg="currentColor" flexShrink={0} />
       {word}
     </Box>
   );
@@ -63,17 +65,34 @@ function HeadButton({ b, variant, busy }) {
   return b.hint ? <Tooltip label={b.hint} hasArrow placement="bottom-end" shouldWrapChildren openDelay={150}>{button}</Tooltip> : button;
 }
 
-export function ErpPageHead({ title, indicator, subtitle, primary, secondary = [], aside, menus = [], more = [], busy = false }) {
+export function ErpPageHead({ title, indicator, subtitle, primary, secondary = [], aside, menus = [], more = [], busy = false, listPage = false }) {
   const extra = visible(more);
+  // A list or report page (owner 2026-12-21: as SOB / Job Sheet): the top bar already names the page, so no second title;
+  // the line saying what the page holds, small and grey, and the page's buttons on the right
+  if (listPage) {
+    return (
+      <Flex px={{ base: 3, md: 5 }} pt={3} pb={1} align="center" gap={3} wrap="wrap">
+        <Text as="h1" position="absolute" w="1px" h="1px" overflow="hidden" clipPath="inset(50%)">{title}</Text>
+        {subtitle && <Text fontSize="12px" color={LABEL} flex="1" minW={0}>{subtitle}</Text>}
+        {!subtitle && <Box flex="1" />}
+        <HStack spacing={2} flexShrink={0}>
+          {menus.map((m) => <HeadMenu key={m.label} label={m.label} items={m.items} busy={busy} />)}
+          {aside}
+          {visible(secondary).map((b) => <HeadButton key={b.label} b={b} variant="secondary" busy={busy} />)}
+          {primary && <HeadButton b={primary} variant="primary" busy={busy} />}
+        </HStack>
+      </Flex>
+    );
+  }
   return (
     <Flex px={{ base: 3, md: 5 }} py={3} align={{ base: "start", md: "center" }} gap={3} direction={{ base: "column", md: "row" }} borderBottom="1px solid" borderColor={LINE} bg="bg.page"
       position="sticky" top={0} zIndex={3}>
       <Box minW={0} flex="1">
         <HStack spacing={3} minW={0}>
-          <Text as="h1" fontSize="xl" fontWeight="semibold" color="fg.heading" noOfLines={1}>{title}</Text>
+          <Text as="h1" fontSize="15px" fontWeight={600} color={HEAD} noOfLines={1}>{title}</Text>
           {indicator}
         </HStack>
-        {subtitle && <Text fontSize="sm" color="fg.subtle" noOfLines={1} mt={0.5}>{subtitle}</Text>}
+        {subtitle && <Text fontSize="12px" color={LABEL} noOfLines={1} mt={0.5}>{subtitle}</Text>}
       </Box>
       <HStack spacing={2} flexShrink={0}>
         {extra.length > 0 && (
@@ -105,7 +124,7 @@ export function ErpSidebar({ groups = [], meta = [], testId, side = "left" }) {
       {groups.filter((g) => g && (g.items?.length || g.empty)).map((g) => (
         <Box key={g.label} mb={5} data-testid={testId ? `${testId}-${g.label.toLowerCase().replace(/[^a-z]+/g, "-")}` : undefined}>
           <Flex align="center" justify="space-between" mb={1.5} px={2}>
-            <Text fontSize="xs" fontWeight="semibold" color="fg.subtle" textTransform="uppercase" letterSpacing="0.04em">
+            <Text fontSize="13px" fontWeight={600} color={LABEL}>
               {g.label}{g.count !== undefined && g.count !== null ? <Text as="span" ml={1.5} fontWeight="normal">{g.count}</Text> : null}
             </Text>
             {g.action && (g.action.to
@@ -159,7 +178,7 @@ export function ErpStatusFilter({ items = [], label = "Status", testId }) {
 }
 
 export function ErpCard({ children, testId, ...rest }) {
-  return <Box bg="white" border="1px solid" borderColor={LINE} borderRadius="lg" data-testid={testId} {...rest}>{children}</Box>;
+  return <Box bg="white" data-testid={testId} {...rest}>{children}</Box>;
 }
 
 const HEADLINES = ["blue", "green", "yellow", "orange", "red", "gray"];
@@ -175,7 +194,7 @@ export function ErpConnections({ groups = [], testId = "connections" }) {
     <Grid templateColumns={{ base: "1fr", md: `repeat(${Math.min(shown.length, 3)}, 1fr)` }} gap={6} data-testid={testId}>
       {shown.map((g) => (
         <Box key={g.label}>
-          <Text fontSize="xs" fontWeight="semibold" color="fg.subtle" mb={2}>{g.label}</Text>
+          <Text fontSize="13px" fontWeight={600} color={LABEL} mb={2}>{g.label}</Text>
           {g.items.map((i) => (
             <Flex key={i.label} align="center" gap={2} mb={1.5} fontSize="sm">
               <Box as="span" minW="22px" h="20px" px={1.5} borderRadius="md" bg={i.count ? "bg.subtle" : "transparent"} border="1px solid" borderColor={LINE}
@@ -198,7 +217,7 @@ export function ErpSection({ title, children, collapsible = false, defaultOpen =
         <Flex align="center" justify="space-between" mb={open ? 3 : 0}>
           <HStack as={collapsible ? "button" : "div"} type={collapsible ? "button" : undefined} spacing={1} onClick={collapsible ? () => setOpen((o) => !o) : undefined}>
             {collapsible && <Box as={open ? FiChevronDown : FiChevronRight} color="fg.subtle" />}
-            <Text fontSize="sm" fontWeight="semibold" color="fg.heading">{title}</Text>
+            <Text fontSize="14px" fontWeight={600} color={LABEL}>{title}</Text>
           </HStack>
           {right}
         </Flex>
@@ -208,19 +227,22 @@ export function ErpSection({ title, children, collapsible = false, defaultOpen =
   );
 }
 
-/** columns: [[{ label, value, testId }]], each inner list one column; an empty value is hidden */
+/**
+ * columns: [[{ label, value, testId }]], each inner list one column; an empty value is hidden. Read across row by row
+ * into one dense grid, as the SOB / Art Work / Job Sheet forms (owner 2026-12-21): 1 a row on phones, 2 from md, 3 from
+ * lg, 4 from xl
+ */
 export function ErpFields({ columns }) {
   const cols = columns.map((c) => c.filter((f) => f && f.value !== undefined && f.value !== null && f.value !== ""));
+  const longest = Math.max(0, ...cols.map((c) => c.length));
+  const flat = [];
+  for (let r = 0; r < longest; r += 1) cols.forEach((c) => { if (c[r]) flat.push(c[r]); });
   return (
-    <Grid templateColumns={{ base: "1fr", md: `repeat(${columns.length}, 1fr)` }} columnGap={8} rowGap={4}>
-      {cols.map((col, n) => (
-        <Box key={n} display="grid" gap={4} alignContent="start">
-          {col.map((f) => (
-            <Box key={f.label} data-testid={f.testId}>
-              <Text fontSize="xs" color="fg.subtle" mb={1}>{f.label}</Text>
-              <Box bg="bg.subtle" borderRadius="md" px={3} py={1.5} minH="32px" fontSize="sm" color="fg.heading" display="flex" alignItems="center">{f.value}</Box>
-            </Box>
-          ))}
+    <Grid templateColumns={{ base: "1fr", md: "repeat(2, 1fr)", lg: "repeat(3, 1fr)", xl: "repeat(4, 1fr)" }} columnGap={4} rowGap={3}>
+      {flat.map((f) => (
+        <Box key={f.label} data-testid={f.testId} minW={0}>
+          <Text fontSize="11px" color={LABEL} mb="2px" noOfLines={1}>{f.label}</Text>
+          <Box bg="bg.muted" borderRadius="md" px={2} py={1} minH="28px" fontSize="13px" color={HEAD} display="flex" alignItems="center">{f.value}</Box>
         </Box>
       ))}
     </Grid>
@@ -232,10 +254,10 @@ export function ErpGrid({ columns, rows, rowKey = (r, i) => r._id ?? r.id ?? i, 
   return (
     <Box border="1px solid" borderColor={LINE} borderRadius="md" overflowX="auto" data-testid={testId}>
       <Table size="sm">
-        <Thead bg="bg.subtle">
+        <Thead>
           <Tr>
-            <Th w="44px" color="fg.subtle" fontWeight="medium" textTransform="none" fontSize="xs" borderColor={LINE}>No.</Th>
-            {columns.map((c) => <Th key={c.key} isNumeric={c.isNumeric} color="fg.subtle" fontWeight="medium" textTransform="none" fontSize="xs" letterSpacing="normal" borderColor={LINE}>{c.label}</Th>)}
+            <Th w="44px" bg="bg.tableHeader" color={LABEL} fontWeight={600} textTransform="none" fontSize="xs" borderColor={LINE}>No.</Th>
+            {columns.map((c) => <Th key={c.key} isNumeric={c.isNumeric} bg="bg.tableHeader" color={LABEL} fontWeight={600} textTransform="none" fontSize="xs" letterSpacing="normal" borderColor={LINE}>{c.label}</Th>)}
           </Tr>
         </Thead>
         <Tbody>

@@ -62,7 +62,7 @@ export default function Drivers() {
         status="all"
         reload={reload}
         columns={[
-          { name: "Full Name", value: "fullName", render: (r) => <Text as="span" fontWeight="semibold" data-testid={`driver-${r.fullName}`}>{r.fullName}</Text> },
+          { name: "Full Name", value: "fullName", render: (r) => <Text as="span" data-testid={`driver-${r.fullName}`}>{r.fullName}</Text> },
           { name: "Cellphone Number", value: "cellNumber", sortValue: null, render: (r) => r.cellNumber || "-" },
           { name: "Transporter", value: "transporterName", sortValue: null, render: (r) => r.transporterName || "-" },
           { name: "License Number", value: "licenseNumber", sortValue: null, render: (r) => r.licenseNumber || "-" },

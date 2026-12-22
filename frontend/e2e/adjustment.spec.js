@@ -1,5 +1,6 @@
 /**
- * Correcting stock through the screens: a count finds 3 Kg less, the adjustment is typed on the form, submitted
+ * Correcting stock through the screens: a count finds 3 Kg less, the Stock Reconciliation is typed on the form (each
+ * line adds or removes; increases and decreases on their own are Stock Entries since 0232), submitted
  * (auto-approved under the limit), posted from its page, then cancelled from its page; the stock row and the
  * ledger follow each step.
  */
@@ -10,8 +11,8 @@ test("adjustment form → page: submit, post, cancel; the stock follows", async 
   await seed.seedStock({ itemName: "Gum", quantity: 20, rate: 5, unit: "Kg", batchNumber: "G1" });
 
   await page.goto("/admin/inventory/stock-adjustment/new");
-  await page.getByRole("button", { name: "Correction" }).click();
-  await page.getByRole("menuitem", { name: /Decrease/ }).click();
+  // Purpose: Stock Reconciliation, the form's default
+  await expect(page.getByRole("button", { name: "Stock Reconciliation" })).toBeVisible();
   await page.getByRole("button", { name: "Select reason" }).click();
   await page.getByRole("menuitem", { name: /Damaged/ }).click();
   await page.getByRole("textbox", { name: "Reason Description" }).fill("3 Kg dried out in the tin");
@@ -20,7 +21,9 @@ test("adjustment form → page: submit, post, cancel; the stock follows", async 
   await page.getByRole("menuitem", { name: /Gum/ }).click();
   const row = page.getByRole("row", { name: /Gum/ });
   await expect(row).toContainText("20");
-  await row.getByRole("spinbutton", { name: /Qty to (add|remove)/ }).fill("3");
+  await row.getByRole("button", { name: /^(Add or remove|Add \+)$/ }).click();
+  await page.getByRole("menuitem", { name: /^Remove/ }).click();
+  await row.getByRole("spinbutton", { name: "Qty" }).fill("3");
   await expect(row).toContainText("17");
   await page.getByRole("button", { name: "Submit for Approval" }).click();
 

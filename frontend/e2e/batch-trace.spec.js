@@ -22,7 +22,8 @@ test("item page → Trace: came from the GRN and PO, 5 rejected at QC into their
 
   // The item page: the lot's Trace
   await page.goto("/admin/manufacturing/tracking");
-  await page.getByRole("row").filter({ hasText: item }).getByRole("button").first().click();
+  await page.getByRole("row").filter({ hasText: item }).getByRole("button", { name: "Actions" }).click(); // the row's ⋮ menu
+  await page.locator(".chakra-popover__content:visible").getByRole("button", { name: "View" }).click();
   await expect(page.getByRole("heading", { name: item })).toBeVisible({ timeout: 15_000 });
   await page.getByRole("row", { name: /TB1.*35 Kg.*Usable/ }).getByRole("button", { name: "Trace" }).click();
   await expect(page).toHaveURL(/\/inventory\/batch-trace\?/);

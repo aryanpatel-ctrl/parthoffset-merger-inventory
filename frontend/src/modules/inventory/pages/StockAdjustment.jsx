@@ -215,7 +215,7 @@ export default function StockAdjustment() {
           <span>
             <CustomIconButton
               designType={1}
-              icon={<FiSend color={canSubmit ? "#3182CE" : "#A0AEC0"} />}
+              icon={<FiSend color={canSubmit ? "#0073e9" : "#A0AEC0"} />}
               onClick={() => canSubmit && handleSubmitForApproval(row._id)}
               isLoading={actionLoading === row._id}
               isDisabled={!canSubmit}
@@ -300,7 +300,7 @@ export default function StockAdjustment() {
           <span>
             <CustomIconButton
               designType={1}
-              icon={<FiCopy color="#3182CE" />}
+              icon={<FiCopy color="#0073e9" />}
               onClick={() => handleAmend(row._id)}
               isLoading={actionLoading === row._id && amending}
               isDisabled={amending}
@@ -343,7 +343,7 @@ export default function StockAdjustment() {
     {
       name: "Items",
       render: (row) => (
-        <Badge colorScheme="blue">{row.items?.length || 0} items</Badge>
+        <>{row.items?.length || 0} {(row.items?.length || 0) === 1 ? "item" : "items"}</>
       ),
     },
     {

@@ -86,7 +86,7 @@ export default function AttachmentsPanel({ docType, docId, canEdit = false, isCa
         </HStack>
       ) : (
         <HStack justify="space-between" mb={2}>
-          <Text fontSize="xs" fontWeight="semibold" color="fg.muted" textTransform="uppercase" letterSpacing="wider">Attachments</Text>
+          <Text fontSize="xs" fontWeight="semibold" color="#4C585B">Attachments</Text>
           {editable && (
             <>
               <Button size="xs" variant="ghost" leftIcon={<FiPaperclip />} onClick={() => input.current?.click()} isLoading={busy === "upload"}>Attach file</Button>

@@ -29,8 +29,8 @@ export default function ProductionReceipts() {
   const TABS = {
     all: { label: "All", color: "#275B9B", statuses: ["draft", "posted", "cancelled"] },
     draft: { label: `Draft (${drafts.data ?? 0})`, color: "#E53E3E", statuses: ["draft"] },
-    posted: { label: "Submitted", color: "#3182CE", statuses: ["posted"] },
-    cancelled: { label: "Cancelled", color: "#4A5568", statuses: ["cancelled"] },
+    posted: { label: "Submitted", color: "#0073e9", statuses: ["posted"] },
+    cancelled: { label: "Cancelled", color: "#6c757d", statuses: ["cancelled"] },
   };
   const BADGE = { ...TABS, draft: { label: "Draft", color: "#E53E3E", statuses: [] } };
   const [query, setQuery] = useState("");
@@ -52,7 +52,7 @@ export default function ProductionReceipts() {
         setFilters={setFilters}
         status="all"
         columns={[
-          { name: "Receipt No", value: "number", render: (r) => <Text as="span" fontWeight="semibold" data-testid={`receipt-${r.number}`}>{r.number}</Text> },
+          { name: "Receipt No", value: "number", render: (r) => <Text as="span" data-testid={`receipt-${r.number}`}>{r.number}</Text> },
           { name: "Work Order", value: "jobNumber", render: (r) => r.jobNumber || "-" },
           { name: "Received", value: "receiptDate", render: (r) => (r.receiptDate ? formatDate(r.receiptDate) : "-") },
           { name: "Pieces", value: "pieces", sortValue: null, render: (r) => formatNumber(r.pieces) },

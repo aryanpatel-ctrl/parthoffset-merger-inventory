@@ -32,7 +32,7 @@ export default function ErpFormPage({
   const body = shown.length === 1 ? shown[0].content : shown.length > 1 ? <DocTabs tabs={shown} /> : null;
   return (
     <DocLookContext.Provider value="erp">
-      <Box bg="white" minH="100%" fontFamily={ERP.font} fontSize={ERP.size} color={ERP.label} letterSpacing="0.28px" data-look="erp">
+      <Box bg="white" minH="100%" fontFamily={ERP.font} fontSize={ERP.size} color={ERP.text} data-look="erp">
         <DocHeader title={title} subtitle={subtitle} indicator={indicator} breadcrumbs={breadcrumbs} primaryAction={primaryAction} secondaryAction={secondaryAction}
           extraActions={extraActions} actionsMenu={actionsMenu} groups={groups} menu={menu} onPrint={onPrint} busy={busy} />
         <Flex align="stretch">

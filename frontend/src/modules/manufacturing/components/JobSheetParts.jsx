@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { useLocation } from "react-router-dom";
-import { Box, Text } from "@chakra-ui/react";
+import { Box, Tag, Text } from "@chakra-ui/react";
 import SharedStatusTabs, { TONE_COLOURS } from "../../../shared/list/StatusTabs";
 import StatusFlowStepper from "../../inventory/components/StatusFlowStepper";
 import { registryOf } from "../../../shared/doc/statusRegistry";
@@ -17,7 +17,7 @@ import { registryOf } from "../../../shared/doc/statusRegistry";
 export function StatusTabs({ tabs, tab, onTab, testId }) {
   // The one status tab strip (shared/list/StatusTabs), in this list's filled look
   return (
-    <SharedStatusTabs look="filled" value={tab} onChange={onTab} testId={testId} flexWrap="nowrap"
+    <SharedStatusTabs look="light" value={tab} onChange={onTab} testId={testId} flexWrap="nowrap"
       tabs={Object.entries(tabs).map(([key, t]) => ({ key, label: t.label, color: t.color }))} />
   );
 }
@@ -30,17 +30,18 @@ export function registryTabs(docType, order, all = order) {
   const states = registryOf(docType)?.states ?? {};
   return {
     all: { label: "All", color: "#275B9B", statuses: all },
-    ...Object.fromEntries(order.map((s) => [s, { label: states[s]?.label ?? String(s).replace(/_/g, " "), color: TONE_COLOURS[states[s]?.color] ?? "#718096", statuses: [s] }])),
+    ...Object.fromEntries(order.map((s) => [s, { label: states[s]?.label ?? String(s).replace(/_/g, " "), color: TONE_COLOURS[states[s]?.color] ?? "#6c757d", statuses: [s] }])),
   };
 }
 
 /** A status as a solid badge in its tab's colour (a status with no tab of its own: gray, its words) */
 export function StatusBadge({ tabs, status, label }) {
-  const t = tabs[status] ?? { label: label ?? String(status ?? "").replace(/_/g, " "), color: "#718096" };
+  const t = tabs[status] ?? { label: label ?? String(status ?? "").replace(/_/g, " "), color: "#6c757d" };
   return (
-    <Box as="span" display="inline-block" bg={t.color} color="white" fontSize="xs" fontWeight="600" px={2.5} py={0.5} borderRadius="md" whiteSpace="nowrap" data-status={status}>
+    // As the Art Work list's status (owner 2026-12-21): a small solid tag in its colour, white words
+    <Tag size="sm" variant="solid" bg={t.color} color="white" whiteSpace="nowrap" data-status={status}>
       {label ?? t.label}
-    </Box>
+    </Tag>
   );
 }
 
@@ -64,7 +65,7 @@ export function DocSteps({ steps, current, info = {}, testId = "doc-steps", stop
       <StatusFlowStepper steps={bar} currentStep={current} currentStatus="open" onStepClick={(st) => setViewed(st.step)} isStepClickable={(n) => n <= current} activeViewStep={viewed} />
       {story && (
         <Box mt={3} p={3} bg="bg.subtle" borderRadius="md" data-testid={`${testId}-info`}>
-          <Text fontSize="xs" fontWeight="semibold" color="fg.subtle" textTransform="uppercase" mb={2}>{steps.find((s) => s.step === shown)?.label}</Text>
+          <Text fontSize="xs" fontWeight="semibold" color="#4C585B" mb={2}>{steps.find((s) => s.step === shown)?.label}</Text>
           {story}
         </Box>
       )}

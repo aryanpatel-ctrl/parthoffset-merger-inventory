@@ -57,7 +57,7 @@ export default function ProcessQcDoc() {
   const print = { label: "Print", onClick: () => act(() => openPdf(`/process-quality-checks/${id}/pdf`, `${q.number}.pdf`), null, "Not printed") };
 
   return (
-    <Box bg="bg.subtle" minH="100%">
+    <Box bg="white" minH="100%">
       <Helmet><title>{`${q.number} | Parthoffset`}</title></Helmet>
       <ErpPageHead title={q.number} subtitle={`${q.opc.number} · ${q.job.number} · ${formatDate(q.inspectionDate)}`}
         indicator={<span data-testid="pqc-status"><IndicatorPill label={cancelled ? "Cancelled" : resultWords} color={cancelled ? "gray" : q.result === "rejected" ? "red" : "green"} /></span>}

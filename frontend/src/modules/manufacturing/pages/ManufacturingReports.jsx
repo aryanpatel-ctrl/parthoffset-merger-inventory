@@ -292,7 +292,7 @@ export default function ManufacturingReports() {
   );
 
   return (
-    <Box bg="bg.subtle" minH="100%" w="100%" data-testid="manufacturing-reports">
+    <Box bg="white" minH="100%" w="100%" data-testid="manufacturing-reports">
       <Helmet><title>{`${labelOf(key)} | Parthoffset`}</title></Helmet>
       <Box px={{ base: 3, md: 5 }} pt={4}>
         <ErpCard p={{ base: 3, md: 4 }}>

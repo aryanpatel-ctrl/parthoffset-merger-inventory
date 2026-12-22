@@ -523,6 +523,7 @@ export const inspectPieces = async (page, api, job) => {
   await page.goto("/admin/manufacturing/quality");
   await page.getByRole("button", { name: /^To Inspect/ }).first().click();
   await expect(page.getByTestId(`qc-waiting-${job.receiptNo}`)).toBeVisible();
+  await page.getByRole("row").filter({ has: page.getByTestId(`qc-waiting-${job.receiptNo}`) }).getByRole("button", { name: "Actions" }).click(); // the row's ⋮ menu
   await page.getByTestId(`qc-inspect-${job.receiptNo}`).click();
   const dialog = page.getByTestId("qc-dialog");
   await expect(dialog.getByLabel("Sample size")).toHaveValue("1");

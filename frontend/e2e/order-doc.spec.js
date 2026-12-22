@@ -50,11 +50,11 @@ test("the list: Pending / Completed, key columns, search; View opens a popup; th
 
   // The order's page: head, key facts, the next step as its main action
   await expect(page.getByRole("heading", { name: order.orderNo })).toBeVisible({ timeout: 30_000 });
-  await expect(page.getByTestId("order-status")).toHaveText("Pending");
+  await expect(page.getByTestId("order-status")).toHaveText("Draft"); // ERPNext's Sales Order words on its page (the list keeps Pending)
   await expect(page.getByTestId("order-facts")).toContainText("2,500 pieces");
   await expect(page.getByTestId("order-facts")).toContainText(`OD/${tag}`);
   await page.getByRole("button", { name: "Complete order" }).click();
-  await expect(page.getByTestId("order-status")).toHaveText("Complete");
+  await expect(page.getByTestId("order-status")).toHaveText("To Deliver");
   // Its SOB is made: the flow links it
   const flow = page.getByTestId("flow-path");
   await expect(flow.locator('[aria-current="page"]')).toHaveText(order.orderNo);

@@ -35,9 +35,15 @@ test("PO list: Amend only on a cancelled PO that had its number", async ({ page,
 
   await page.goto("/admin/inventory/purchase-order?view=all");
   const rowOf = (name) => page.getByRole("row").filter({ hasText: name });
-  await expect(rowOf("FixUI Sent Co").getByRole("button", { name: "Amend" })).toBeVisible();
+  // Amend sits in the row's ⋮ menu
+  await rowOf("FixUI Sent Co").getByRole("button", { name: "Actions" }).click();
+  await expect(page.locator(".chakra-popover__content:visible").getByRole("button", { name: "Amend" })).toBeVisible();
+  await page.keyboard.press("Escape");
   await expect(rowOf("FixUI Draft Co")).toBeVisible();
-  await expect(rowOf("FixUI Draft Co").getByRole("button", { name: "Amend" })).toHaveCount(0);
+  await rowOf("FixUI Draft Co").getByRole("button", { name: "Actions" }).click();
+  await expect(page.locator(".chakra-popover__content:visible").getByRole("button", { name: "View" })).toBeVisible();
+  await expect(page.locator(".chakra-popover__content:visible").getByRole("button", { name: "Amend" })).toHaveCount(0);
+  await page.keyboard.press("Escape");
 });
 
 test("RFQ: after the first quote the page is on Compare (view-only with Quotation Review: no Select), the second is recorded from there; units as elsewhere", async ({ page, api, apiAs, seed }) => {

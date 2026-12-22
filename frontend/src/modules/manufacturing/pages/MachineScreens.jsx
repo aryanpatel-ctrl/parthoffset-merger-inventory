@@ -94,7 +94,7 @@ export default function MachineScreens() {
   const updated = list.dataUpdatedAt ? new Date(list.dataUpdatedAt).toLocaleTimeString("en-IN", { hour: "2-digit", minute: "2-digit", hour12: false }) : null;
 
   return (
-    <Box bg="bg.subtle" minH="100%" data-testid="machine-screens">
+    <Box bg="white" minH="100%" data-testid="machine-screens">
       <Helmet><title>Plant Floor | Parthoffset</title></Helmet>
       {/* No page head (owner 2026-12-02): the top bar names the page; the counts are in the status filter and the legend */}
       <ReasonDialog

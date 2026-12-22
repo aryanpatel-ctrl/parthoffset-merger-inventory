@@ -14,7 +14,7 @@ const TABS = {
   all: { label: "All", color: "#275B9B", statuses: ["draft", "completed"] },
   draft: { label: "Draft", color: "#E53E3E", statuses: ["draft"] },
   completed: { label: "Completed", color: "#1BC5BD", statuses: ["completed"] },
-  cancelled: { label: "Cancelled", color: "#4A5568", statuses: ["cancelled"] },
+  cancelled: { label: "Cancelled", color: "#6c757d", statuses: ["cancelled"] },
 };
 
 /**
@@ -76,7 +76,7 @@ export default function SubcontractingReceipts() {
         setFilters={setFilters}
         status="all"
         columns={[
-          { name: "Subcontracting Receipt", value: "number", render: (r) => <Text as="span" fontWeight="semibold" data-testid={`scr-${r.number}`}>{r.number}</Text> },
+          { name: "Subcontracting Receipt", value: "number", render: (r) => <Text as="span" data-testid={`scr-${r.number}`}>{r.number}</Text> },
           { name: "Date", value: "postingDate", sortValue: null, render: (r) => formatDate(r.postingDate) },
           { name: "Job Worker", value: "supplierName", sortValue: null, render: (r) => <Text as="span" noOfLines={1} maxW="14rem">{r.supplierName}</Text> },
           { name: "Subcontracting Order", value: "scoNumber", sortValue: null, render: (r) => r.scoNumber },

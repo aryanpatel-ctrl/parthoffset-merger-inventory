@@ -185,7 +185,7 @@ export default function FloorPeople() {
         status="all"
         reload={reload}
         columns={[
-          { name: "Code", value: "code", render: (r) => <Text as="span" fontWeight="semibold">{r.code}</Text> },
+          { name: "Code", value: "code", render: (r) => <Text as="span">{r.code}</Text> },
           { name: "Name", value: "name", render: (r) => r.name },
           { name: "Plant", value: "plantName", render: (r) => r.plantName || "-" },
           { name: "Department", value: "departmentName", render: (r) => r.departmentName || "-" },

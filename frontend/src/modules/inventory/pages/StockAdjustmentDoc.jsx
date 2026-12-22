@@ -287,7 +287,7 @@ export default function StockAdjustmentDoc() {
   // Nothing linked yet: the side panel still says where its stock transactions will show
   const sideConnections = adj && (hasConnections ? connections : (
     <Box as="section" aria-label="Connections">
-      <Text fontSize="xs" fontWeight="semibold" color="fg.muted" textTransform="uppercase" letterSpacing="wider" mb={2}>Connections</Text>
+      <Text fontSize="xs" fontWeight="semibold" color="#4C585B" mb={2}>Connections</Text>
       <Text fontSize="sm" color="fg.subtle">Nothing is linked to this adjustment yet. Its stock transactions appear here once it is posted.</Text>
     </Box>
   ));

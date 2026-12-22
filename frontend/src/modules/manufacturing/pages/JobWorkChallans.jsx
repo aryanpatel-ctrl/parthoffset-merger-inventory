@@ -10,11 +10,11 @@ import { StatusBadge, StatusTabs } from "../components/JobSheetParts";
 const TABS = {
   all: { label: "All", color: "#275B9B", statuses: ["draft", "sent", "partly_received", "received"] },
   // Owner 2026-11-26: a challan is a draft until its Submit sends it
-  draft: { label: "Draft", color: "#718096", statuses: ["draft"] },
-  sent: { label: "At job worker", color: "#3182CE", statuses: ["sent"] },
-  partly_received: { label: "Partly received", color: "#805AD5", statuses: ["partly_received"] },
+  draft: { label: "Draft", color: "#6c757d", statuses: ["draft"] },
+  sent: { label: "At job worker", color: "#0073e9", statuses: ["sent"] },
+  partly_received: { label: "Partly received", color: "#9857FF", statuses: ["partly_received"] },
   received: { label: "Received", color: "#1BC5BD", statuses: ["received"] },
-  cancelled: { label: "Cancelled", color: "#4A5568", statuses: ["cancelled"] },
+  cancelled: { label: "Cancelled", color: "#6c757d", statuses: ["cancelled"] },
 };
 
 /**
@@ -45,7 +45,7 @@ export default function JobWorkChallans() {
         setFilters={setFilters}
         status="all"
         columns={[
-          { name: "Challan No", value: "number", render: (r) => <Text as="span" fontWeight="semibold" data-testid={`jwc-${r.number}`}>{r.number}</Text> },
+          { name: "Challan No", value: "number", render: (r) => <Text as="span" data-testid={`jwc-${r.number}`}>{r.number}</Text> },
           { name: "Job Card No", value: "jobNumber", render: (r) => r.jobNumber || "-" },
           { name: "Step", value: "operation", sortValue: null, render: (r) => r.operation || "-" },
           { name: "Job Worker", value: "supplierName", render: (r) => <Text as="span" noOfLines={1} maxW="14rem">{r.supplierName || "-"}</Text> },

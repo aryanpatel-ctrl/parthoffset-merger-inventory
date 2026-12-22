@@ -124,7 +124,7 @@ export default function ShipmentDoc() {
         : !editing && !cancelled ? { label: "Edit", onClick: () => navigate(`/admin/dispatch/shipment/edit/${id}`) } : undefined;
 
   return (
-    <Box bg="bg.subtle" minH="100%">
+    <Box bg="white" minH="100%">
       <Helmet><title>{`${title} | Parthoffset`}</title></Helmet>
       <ErpPageHead title={title} indicator={s ? <span data-testid="shp-status"><IndicatorPill type="shipment" doc={s} /></span> : <IndicatorPill label="Not saved" color="orange" />}
         subtitle={s ? `${s.pickupName || s.pickupFromType} → ${s.deliveryName || s.deliveryToType} · ${formatDate(s.pickupDate)}` : options?.plantName}

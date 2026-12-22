@@ -32,7 +32,7 @@ test("draft PO: every field shown, Cancel drops edits, Edit → Save returns to 
   await expect(field(page, "freightCharges")).toContainText("—");
   // No Terms and notes section (owner 2026-11-16)
   await expect(page.getByRole("heading", { name: "Terms and notes" })).toHaveCount(0);
-  await expect(page.getByRole("columnheader", { name: "Delivery" })).toBeVisible();
+  await expect(page.getByRole("columnheader", { name: /Required By/ })).toBeVisible(); // the line's own delivery date (report 2026-12-01 item 18)
   await expect(page.getByRole("columnheader", { name: "HSN" })).toBeVisible();
   await expect(firstLine(page)).toContainText("Edit board");
 
@@ -87,8 +87,9 @@ test("the list pencil and the old edit link open the same page in edit mode", as
   const poNumber = (await api.get(`/inventory/purchase-order/${sentId}`)).poNumber;
   await page.goto("/admin/inventory/purchase-order?view=all"); // every status (a bare URL opens the first filter)
   const row = page.getByRole("row").filter({ hasText: poNumber });
-  // The pencil: the row action right after "View" (the shared table gives it no name)
-  await row.getByRole("button", { name: "View" }).locator("xpath=following::button[1]").click();
+  // The pencil: Edit in the row's ⋮ Actions menu (owner 2026-12-21: every list as Sales Order Booking)
+  await row.getByRole("button", { name: "Actions" }).click();
+  await page.locator(".chakra-popover__content:visible").getByRole("button", { name: "Edit", exact: true }).click();
   await expect(page).toHaveURL(new RegExp(`/inventory/purchase-order/${sentId}\\?edit=1$`));
   await expect(page.getByRole("heading", { name: poNumber })).toBeVisible();
   await expect(page.getByRole("button", { name: "Revise…" })).toBeVisible();
@@ -117,7 +118,7 @@ test("Send to supplier from the draft: the PO number is given, step 2; the draft
   expect(saved.poStatus).toBe("sent_to_vendor");
   expect(saved.poNumber).toMatch(/^PO-\d{4}-\d{4}$/);
   await expect(page.getByRole("heading", { name: saved.poNumber })).toBeVisible();
-  await expect(pillOf(page)).toHaveText("Sent to supplier");
+  await expect(pillOf(page)).toHaveText("To Receive");
   await expect(page.getByRole("button", { name: "View Sent to supplier" })).toHaveAttribute("aria-current", "step");
   // No approval and no confirmation step; the supplier tools come with Edit
   await expect(page.getByRole("button", { name: "Copy link" })).toHaveCount(0);
@@ -181,7 +182,7 @@ test("sent PO: no confirmation step; Revise opens a revision on the Draft PO ste
   const poId = idOf(po);
   await api.post(`/inventory/purchase-order/${poId}/send-to-vendor`, { sendVia: "manual" });
   await page.goto(`/admin/inventory/purchase-order/${poId}`);
-  await expect(pillOf(page)).toHaveText("Sent to supplier");
+  await expect(pillOf(page)).toHaveText("To Receive");
   await expect(noticeOf(page)).toContainText("Goods can be received against it");
   await expect(page.getByRole("button", { name: /Record supplier confirmation|Actions/ })).toHaveCount(0);
   await page.getByRole("button", { name: "Edit", exact: true }).click();
@@ -206,10 +207,11 @@ test("PO list: one filter button per status after the search bar, with its count
 
   await page.goto("/admin/inventory/purchase-order?view=all");
   const group = page.getByRole("group", { name: "PO status" });
-  const button = (name) => group.getByRole("button", { name: new RegExp(`^${name} \\(\\d+\\)$`) });
-  await expect(group.getByRole("button")).toHaveText([
-    `Draft (${stats.views.draft})`, `Sent to supplier (${stats.views.sent})`, `Partly received (${stats.views.partlyReceived})`, `On hold (${stats.views.onHold})`, `Overdue (${stats.views.overdue})`, `Received (${stats.views.received})`, `Cancelled (${stats.views.cancelled})`,
-  ]);
+  const button = (name) => group.getByRole("button", { name: new RegExp(`^${name}$`) });
+  // The counts are not shown (owner 2026-12-21: tabs as Art Work) but carried on each button
+  const views = [["Draft", stats.views.draft], ["Sent to supplier", stats.views.sent], ["Partly received", stats.views.partlyReceived], ["On hold", stats.views.onHold], ["Overdue", stats.views.overdue], ["Received", stats.views.received], ["Cancelled", stats.views.cancelled]];
+  await expect(group.getByRole("button")).toHaveText(views.map(([name]) => name));
+  for (const [name, n] of views) await expect(button(name)).toHaveAttribute("data-count", String(n));
   await expect(group.getByRole("button", { pressed: true })).toHaveCount(0);
   // Right after the search box, on the same line
   const search = await page.getByPlaceholder("Search").boundingBox();

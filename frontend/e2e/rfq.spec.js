@@ -53,10 +53,11 @@ test("RFQ page: Draft → Send → Responses → Compare (view mode first, Edit 
   await page.getByRole("button", { name: "View Responses" }).click();
   await expect(page.getByRole("button", { name: "Edit", exact: true })).toBeEnabled();
 
-  // The RFQ list: a pencil on the sent RFQ, which opens its page in edit mode
+  // The RFQ list: Edit in the sent RFQ's ⋮ menu, which opens its page in edit mode
   await page.goto("/admin/inventory/vendor-rfq?view=all");
   const listRow = page.getByRole("row").filter({ hasText: rfqNumber });
-  await listRow.getByRole("button").nth(1).click();
+  await listRow.getByRole("button", { name: "Actions" }).click();
+  await page.locator(".chakra-popover__content:visible").getByRole("button", { name: "Edit", exact: true }).click();
   await expect(page).toHaveURL(new RegExp(`/inventory/vendor-rfq/${rfqId}`));
   await expect(page.getByRole("button", { name: "Cancel", exact: true })).toBeVisible();
   // Cancel RFQ is only on the RFQ list's row actions, not on the RFQ page (user decision 2026-10-23)
@@ -68,7 +69,7 @@ test("RFQ page: Draft → Send → Responses → Compare (view mode first, Edit 
   await page.getByRole("button", { name: "Record quote…" }).click();
   const modal = page.getByRole("dialog", { name: /Record Quote from Shree Paper Mart/ });
   await modal.getByRole("textbox", { name: "Supplier Ref. No." }).fill("Q-778");
-  await modal.getByRole("textbox", { name: "Valid Until" }).fill("30/11/2026");
+  await modal.getByRole("textbox", { name: "Valid Until" }).fill(day(30).split("-").reverse().join("/"));   // 30 days on (not before today)
   const line = modal.getByRole("row", { name: /Kraft paper/ });
   await line.getByRole("spinbutton").nth(1).fill("11");          // rate (the first spinbutton is the quoted quantity)
   await expect(line).toContainText(/₹1,100|₹1,298/);   // ₹1,100, or with the modal's default 18% GST
@@ -176,7 +177,7 @@ test("RFQ page: Draft → Send → Responses → Compare (view mode first, Edit 
   await page.getByLabel("Mode of transport").selectOption({ index: 1 });
   await page.getByRole("button", { name: "Send to supplier…" }).click();
   await page.getByRole("dialog", { name: /Send the PO to/ }).getByRole("button", { name: "Mark as sent" }).click();
-  await expect(pillOf(page)).toHaveText("Sent to supplier");
+  await expect(pillOf(page)).toHaveText("To Receive");
   const submitted = await api.get(`/inventory/purchase-order/${poId}`);
   expect(submitted.poNumber).toMatch(/^PO-\d{4}-\d{4}$/);
   await expect(page.getByRole("heading", { name: submitted.poNumber })).toBeVisible();

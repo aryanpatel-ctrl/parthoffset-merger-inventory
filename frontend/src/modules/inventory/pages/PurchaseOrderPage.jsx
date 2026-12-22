@@ -208,7 +208,7 @@ export default function PurchaseOrderPage() {
           <span>
             <CustomIconButton
               designType={1}
-              icon={<FiCopy color="#3182CE" />}
+              icon={<FiCopy color="#0073e9" />}
               onClick={() => amend(row._id)}
               isLoading={amending}
               size="xs"
@@ -257,14 +257,14 @@ export default function PurchaseOrderPage() {
     {
       name: "Items",
       render: (row) => (
-        <Badge colorScheme="blue">{row.items?.length || 0} items</Badge>
+        <>{row.items?.length || 0} {(row.items?.length || 0) === 1 ? "item" : "items"}</>
       ),
     },
     {
       name: "Total Amount",
       value: "totalAmount",
       render: (row) => (
-        <Text fontWeight="medium">
+        <Text>
           {(row.totalAmount || row.grandTotal || 0).toLocaleString("en-IN", { minimumFractionDigits: 2 })}
         </Text>
       ),

@@ -17,7 +17,7 @@ import useInventoryEnums from "../../inventory/hooks/useInventoryEnums";
 const TABS = {
   all: { label: "All", color: "#275B9B", statuses: ["completed", "closed"] },
   completed: { label: "Completed", color: "#1BC5BD", statuses: ["completed"] },
-  closed: { label: "Closed", color: "#4A5568", statuses: ["closed"] },
+  closed: { label: "Closed", color: "#6c757d", statuses: ["closed"] },
 };
 
 /**
@@ -47,9 +47,9 @@ export default function Leftovers() {
     reload();
   };
   return (
-    <Box bg="bg.subtle" minH="100%" data-testid="leftovers">
+    <Box bg="white" minH="100%" data-testid="leftovers">
       <Helmet><title>Components to Return | Parthoffset</title></Helmet>
-      <ErpPageHead title="Components to Return" subtitle="Completed and closed Work Orders with material still in their work in process (ERPNext: Return Components)" />
+      <ErpPageHead listPage title="Components to Return" subtitle="Completed and closed Work Orders with material still in their work in process (ERPNext: Return Components)" />
       <Box px={{ base: 3, md: 5 }} py={4}>
         {failed && !jobs.length && <LoadProblem what="the jobs" error={failed === true ? null : failed} onRetry={reload} />}
         <ErpCard p={4}>

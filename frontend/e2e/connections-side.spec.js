@@ -101,7 +101,7 @@ test("Material Issue and Stock Adjustment: Connections in the side panel, no Con
   await expectSide(page, { headings: ["Material Requisition", "Job Card", "Stock movements"], links: [mrNumber, jc.jobCardNo, item] });
 
   // Stock Adjustment, not posted: nothing linked yet, the side panel says so
-  const adj = await api.post("/inventory/adjustments", { adjustmentType: "decrease", reasonCode: "damaged", reasonDescription: "side panel e2e", items: [{ itemType: "other", itemName: item, inventoryStock: stock.id, location: seed.bin.id, batchNumber: "SK1", unit: "Kg", adjustmentQty: -2 }] });
+  const adj = await api.post("/inventory/adjustments", { adjustmentType: "correction", reasonCode: "damaged", reasonDescription: "side panel e2e", items: [{ itemType: "other", itemName: item, inventoryStock: stock.id, location: seed.bin.id, batchNumber: "SK1", unit: "Kg", adjustmentQty: -2 }] });
   const adjId = idOf(adj);
   await page.goto(`/admin/inventory/stock-adjustment/${adjId}`);
   const side = await expectSide(page, {});

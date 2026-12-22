@@ -8,16 +8,16 @@ import { formatDate } from "../../../shared/doc/format.js";
 /** One tab per status (owner 2026-11-17: the tabs a Material Issue needs, no status dropdown), each in its colour */
 const TABS = {
   all: { label: "All", color: "#275B9B", statuses: ["draft", "issued", "partially_returned", "returned"] },
-  draft: { label: "Draft", color: "#EE9D01", statuses: ["draft"] },
+  draft: { label: "Draft", color: "#FFA800", statuses: ["draft"] },
   issued: { label: "Issued", color: "#1BC5BD", statuses: ["issued"] },
-  partially_returned: { label: "Partly returned", color: "#805AD5", statuses: ["partially_returned"] },
-  returned: { label: "Returned", color: "#3182CE", statuses: ["returned"] },
-  cancelled: { label: "Cancelled", color: "#4A5568", statuses: ["cancelled"] },
+  partially_returned: { label: "Partly returned", color: "#9857FF", statuses: ["partially_returned"] },
+  returned: { label: "Returned", color: "#0073e9", statuses: ["returned"] },
+  cancelled: { label: "Cancelled", color: "#6c757d", statuses: ["cancelled"] },
 };
 
 /** An issue's status as the Job Sheet list shows its own: a solid badge in the status's colour */
 function StatusBadge({ status }) {
-  const t = TABS[status] ?? { label: status, color: "#718096" };
+  const t = TABS[status] ?? { label: status, color: "#6c757d" };
   return (
     <Box as="span" display="inline-block" bg={t.color} color="white" fontSize="xs" fontWeight="600" px={2.5} py={0.5} borderRadius="md" whiteSpace="nowrap" data-status={status}>
       {t.label}
@@ -54,7 +54,7 @@ export default function IssueMaterial() {
         setFilters={setFilters}
         status="all"
         columns={[
-          { name: "Issue No", value: "issueNumber", sortValue: null, render: (r) => <Text as="span" fontWeight="semibold" data-testid={`issue-${r.issueNumber}`}>{r.issueNumber}</Text> },
+          { name: "Issue No", value: "issueNumber", sortValue: null, render: (r) => <Text as="span" data-testid={`issue-${r.issueNumber}`}>{r.issueNumber}</Text> },
           { name: "Job Card No", value: "jobCardNo", sortValue: null, render: (r) => <Text as="span" data-testid={`issue-job-${r.jobCard?.jobCardNo ?? ""}`}>{r.jobCard?.jobCardNo || "-"}</Text> },
           { name: "MR", value: "mrNo", sortValue: null, render: (r) => r.materialRequisition?.requisitionNo || "-" },
           { name: "Items", value: "itemCount", sortValue: null, render: (r) => String((r.items ?? []).length) },

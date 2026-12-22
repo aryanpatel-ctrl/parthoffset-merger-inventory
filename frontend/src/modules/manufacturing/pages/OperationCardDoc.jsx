@@ -51,7 +51,7 @@ const words = (s) => String(s ?? "").replace(/_/g, " ");
 /** One of the card's four figures: its label small, its value large, a line under it */
 const Figure = ({ label, value, sub, tone, testId, children }) => (
   <Box p={3} borderRadius="lg" bg="gray.50" border="1px solid" borderColor="gray.100" data-testid={testId}>
-    <Text fontSize="11px" color="gray.500" textTransform="uppercase" letterSpacing="0.04em" noOfLines={1}>{label}</Text>
+    <Text fontSize="11px" color="#4C585B" noOfLines={1}>{label}</Text>
     <Text mt={1} fontSize="xl" fontWeight="700" lineHeight="1.2" color={tone ?? "fg.heading"} sx={{ fontVariantNumeric: "tabular-nums" }}>{value}</Text>
     {sub && <Text mt="2px" fontSize="11px" color="gray.500" noOfLines={2}>{sub}</Text>}
     {children}
@@ -566,7 +566,7 @@ export default function OperationCardDoc() {
   const activity = <DocTimeline docId={id} testId="opc-activity" />;
 
   return (
-    <Box bg="bg.subtle" minH="100%">
+    <Box bg="white" minH="100%">
       {confirmDialog}
       <Helmet><title>{`${card.number} | Parthoffset`}</title></Helmet>
       <ErpPageHead

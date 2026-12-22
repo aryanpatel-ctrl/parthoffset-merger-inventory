@@ -11,7 +11,7 @@ const n = (v) => formatNumber(v ?? 0);
 const DocLink = ({ to, children }) => <Link as={RouterLink} to={to} color="fg.link">{children}</Link>;
 const Figure = ({ label, value, tone, testId }) => (
   <Box p={3} borderWidth="1px" borderColor="border.default" borderRadius="md" data-testid={testId}>
-    <Text fontSize="11px" color="fg.subtle" textTransform="uppercase" letterSpacing="0.04em">{label}</Text>
+    <Text fontSize="11px" color="#4C585B">{label}</Text>
     <Text fontSize="xl" fontWeight="700" color={tone ?? "fg.heading"} sx={{ fontVariantNumeric: "tabular-nums" }}>{value}</Text>
   </Box>
 );

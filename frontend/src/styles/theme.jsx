@@ -203,7 +203,8 @@ const theme = extendTheme({
       defaultProps: { variant: "filled", size: "sm" },
     },
     FormLabel: {
-      baseStyle: { fontSize: "xs", fontWeight: "normal", color: "fg.muted", mb: "6px", marginEnd: 0 },
+      // The SOB / Art Work / Job Sheet label (owner 2026-12-21: every screen alike): 11px #4C585B, just above its field
+      baseStyle: { fontSize: "11px", fontWeight: "normal", color: "#4C585B", mb: "2px", marginEnd: 0 },
     },
     // " *" after required labels
     Form: { baseStyle: { requiredIndicator: { color: "#eb9091", ml: 1 }, helperText: { fontSize: "xs", color: "fg.subtle", mt: 1 } } },

@@ -31,7 +31,7 @@ test("the supplier's PO page shows the order only: nothing to confirm or reject"
 
   // The buyer's page: sent, nothing waited for
   await page.goto(`/admin/inventory/purchase-order/${poId}`);
-  await expect(pill).toHaveText("Sent to supplier");
+  await expect(pill).toHaveText("To Receive");
   expect((await api.get(`/inventory/purchase-order/${poId}`)).poStatus).toBe("sent_to_vendor");
   await supplierContext.close();
 });

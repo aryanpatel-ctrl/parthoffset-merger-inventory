@@ -185,11 +185,14 @@ export default function ListingLayout({
   // Inventory / manufacturing lists (OUR branch: query mode / URL state / an inventory endpoint) keep their own
   // list look and behaviour; every other list gets the TEAM's
   const ownListStyle = !jobSheetStyle && (queryMode || urlState || /\/(inventory|manufacturing)(\/|\?|$)/.test(String(url || "")));
-  // TEAM lists never show the ID column (TEAM's ListingLayout stopped passing showId on, even where a page asks)
-  const finalShowId = ownListStyle ? showId ?? true : false;
-  const finalShowEmpty = showEmpty ?? ownListStyle;
-  const finalActionMenu = actionMenu ?? !ownListStyle;
-  const finalShowReload = showReload ?? ownListStyle;
+  // Owner 2026-12-21: every list LOOKS as Sales Order Booking / Job Sheet: no Sr. No. column unless a page asks, the row's
+  // actions behind one ⋮ button (extra actions inside it too), no Reload button unless a page asks. What a list DOES
+  // (its status filter, delete vs cancel, edit reasons) still follows ownListStyle
+  const finalShowId = ownListStyle ? showId ?? false : false;
+  const finalShowEmpty = showEmpty ?? false;
+  const finalActionMenu = actionMenu ?? true;
+  const finalShowReload = showReload ?? false;
+  const finalExtraActionsInMenu = extraActionsInMenu || (ownListStyle && finalActionMenu);
 
   // Owner 2026-11-21: create / edit / remove follow the rights the page passes (and Super Admin), never a role's name
   const finalCreatePermission = createPermission === false ? false : (createPermission || isSuperAdmin || Boolean(customOnCreateClick));
@@ -851,7 +854,7 @@ export default function ListingLayout({
           actionsWidth={actionsWidth}
           hideRowActionsCondition={hideRowActionsCondition}
           renderExtraActions={renderExtraActions}
-          extraActionsInMenu={extraActionsInMenu}
+          extraActionsInMenu={finalExtraActionsInMenu}
           renderRowDetails={renderRowDetails}
           rowLabel={rowLabel}
           ViewComponent={ViewComponent}

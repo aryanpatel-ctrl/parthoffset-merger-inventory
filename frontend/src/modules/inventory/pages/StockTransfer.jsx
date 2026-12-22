@@ -32,7 +32,7 @@ export default function StockTransfer() {
     { name: "Purpose", value: "purpose", render: (row) => pill(row.purpose) },
     { name: "From", render: (row) => <Text fontSize="sm">{row.fromLocationName || row.fromLocation?.fullName || "—"}</Text> },
     { name: "To", render: (row) => <Text fontSize="sm">{row.toLocationName || row.toLocation?.fullName || (row.purpose === "scrap" ? "Scrap" : "—")}</Text> },
-    { name: "Items", render: (row) => <Badge colorScheme="blue">{row.items?.length || 0} lines</Badge> },
+    { name: "Items", render: (row) => <>{row.items?.length || 0} {(row.items?.length || 0) === 1 ? "line" : "lines"}</> },
     { name: "Date", value: "transferDate", render: (row) => formatDate(row.transferDate) },
     { name: "Status", value: "transferStatus", render: (row) => <StatusIndicator docType="stockTransfer" doc={row} /> },
   ];

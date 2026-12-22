@@ -124,7 +124,7 @@ export default function Routings() {
         status="all"
         reload={reload}
         columns={[
-          { name: "For", value: "categoryName", render: (r) => <Text as="span" fontWeight="semibold" data-testid={r.standard ? "standard-routing-row" : undefined}>{forOf(r)}</Text> },
+          { name: "For", value: "categoryName", render: (r) => <Text as="span" data-testid={r.standard ? "standard-routing-row" : undefined}>{forOf(r)}</Text> },
           { name: "Plant", value: "plantName", render: (r) => r.plantName || "-" },
           {
             name: "Operations", value: "steps", sortValue: null,

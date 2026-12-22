@@ -48,7 +48,7 @@ export default function PickList() {
   const short = data.short ?? [];
   const mainMr = data.mrs[0];
   return (
-    <Box bg="bg.subtle" minH="100%" data-testid="pick-list">
+    <Box bg="white" minH="100%" data-testid="pick-list">
       <Helmet><title>{`Pick List ${data.job.number} | Parthoffset`}</title></Helmet>
       <ErpPageHead title={`Pick List · ${data.job.number}`} indicator={<IndicatorPill type="job" doc={data.job} />}
         subtitle={`For the store, ${formatDate(data.today)}: where each of the job's materials is picked from`}

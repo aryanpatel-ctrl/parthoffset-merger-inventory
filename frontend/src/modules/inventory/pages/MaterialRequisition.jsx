@@ -4,7 +4,6 @@ import {
   Box,
   Button,
   HStack,
-  Select,
   Text,
   Tooltip,
 } from "@chakra-ui/react";
@@ -27,13 +26,6 @@ import StatusTabs from "../../../shared/list/StatusTabs";
 
 // List endpoint, search fields and cache key, shared with the sidebar prefetch
 const LIST = INVENTORY_LISTS.mr;
-// ERPNext's Material Request status words, as the server works them out from the stored progress (backend
-// mr-status-word.ts MR_STATUS_WORDS); the list's Status filter sends one as filter.statusWord
-const MR_STATUS_WORDS = [
-  "Draft", "Pending Approval", "In Review", "Rejected", "Sent Back", "Pending", "Partially Ordered", "Ordered", "Partially Received", "Received",
-  "Partially Issued", "Issued", "Stopped", "Cancelled",
-];
-
 // Urgency as text (not a pill): Normal plain, High orange, Critical red
 const UrgencyText = ({ urgency }) => {
   const u = urgencyOf(urgency);
@@ -73,19 +65,8 @@ export default function MaterialRequisition() {
     next.delete("page");
     setListParams(next, { replace: true });
   };
-  // The Status filter (ERPNext's words: Pending, Partially Ordered, Received …), kept in the URL (?word=) like the view
-  const statusWord = MR_STATUS_WORDS.includes(listParams.get("word")) ? listParams.get("word") : "";
-  const viewFilter = useMemo(() => ({
-    ...(MR_VIEWS.find((v) => v.key === activeView)?.filter || {}),
-    ...(statusWord ? { statusWord: { $in: [statusWord] } } : {}),
-  }), [activeView, statusWord]);
-  const changeWord = (word) => {
-    setSelectedRows([]);
-    const next = new URLSearchParams(window.location.search);
-    if (word) next.set("word", word); else next.delete("word");
-    next.delete("page");
-    setListParams(next, { replace: true });
-  };
+  // One status filter: the tabs (owner 2026-12-21: no second Status dropdown)
+  const viewFilter = useMemo(() => MR_VIEWS.find((v) => v.key === activeView)?.filter || {}, [activeView]);
   const changeView = (view) => {
     setSelectedRows([]);
     const next = new URLSearchParams(window.location.search);
@@ -206,7 +187,7 @@ export default function MaterialRequisition() {
           <span>
             <CustomIconButton
               designType={1}
-              icon={<FiSend color={canSubmit ? "#3182CE" : "#A0AEC0"} />}
+              icon={<FiSend color={canSubmit ? "#0073e9" : "#A0AEC0"} />}
               onClick={() => canSubmit && handleSubmitForApproval(row)}
               isLoading={actionLoading === row._id}
               isDisabled={!canSubmit}
@@ -258,7 +239,7 @@ export default function MaterialRequisition() {
     if (["approved", "partially_fulfilled"].includes(row.mrStatus) && row.approvedAt !== null && hasPermission("materialRequisition_update")) {
       buttons.push(
         <Tooltip key="close" label="Close MR (stop buying what is left)" placement="top">
-          <span><CustomIconButton designType={1} icon={<FiLock color="#805AD5" />} onClick={() => setCloseTarget(row)} size="xs" aria-label="Close MR" /></span>
+          <span><CustomIconButton designType={1} icon={<FiLock color="#9857FF" />} onClick={() => setCloseTarget(row)} size="xs" aria-label="Close MR" /></span>
         </Tooltip>
       );
     }
@@ -272,7 +253,7 @@ export default function MaterialRequisition() {
     if (row.mrStatus === "cancelled" && hasPermission("materialRequisition_create")) {
       buttons.push(
         <Tooltip key="amend" label="Amend: a corrected draft copy of this cancelled MR" placement="top">
-          <span><CustomIconButton designType={1} icon={<FiCopy color="#3182CE" />} onClick={() => handleAmend(row)} isLoading={actionLoading === `amend-${row._id}`} size="xs" aria-label="Amend MR" /></span>
+          <span><CustomIconButton designType={1} icon={<FiCopy color="#0073e9" />} onClick={() => handleAmend(row)} isLoading={actionLoading === `amend-${row._id}`} size="xs" aria-label="Amend MR" /></span>
         </Tooltip>
       );
     }
@@ -368,20 +349,15 @@ export default function MaterialRequisition() {
 
       <Box flex="1" minH={0}>
         <ListingLayout
-        key={`${kind}-${activeView || "all"}-${statusWord}`}
+        key={`${kind}-${activeView || "all"}`}
         columns={columns}
         preFilters={viewFilter}
         extraButtons={(
-          <HStack spacing={2} flexWrap="wrap">
+          <HStack spacing={2} flexWrap="nowrap">
           <StatusTabs label="MR status" docType="mr" value={activeView} onChange={changeView}
             tabs={MR_VIEWS.map((view) => ({ key: view.key, label: view.label, status: view.status, count: kpiStats?.[view.count] }))} />
-          <Select size="xs" h="1.6rem" fontSize="11px" w="160px" value={statusWord} onChange={(e) => changeWord(e.target.value)}
-            aria-label="Status" data-testid="mr-status-word" borderColor={statusWord ? "blue.400" : undefined}>
-            <option value="">Status: any</option>
-            {MR_STATUS_WORDS.map((w) => <option key={w} value={w}>{w}</option>)}
-          </Select>
           {mayLow && (
-            <Button size="xs" h="1.6rem" fontSize="11px" variant="outline" borderColor="#DD6B20" color="#DD6B20" data-testid="open-low-stock" onClick={() => openLow(true)}>
+            <Button size="xs" fontSize="xs" variant="outline" bg="white" borderColor="#4C585B" color="#4C585B" flexShrink={0} data-testid="open-low-stock" onClick={() => openLow(true)}>
               {`Low stock${lowCount !== null ? ` (${lowCount})` : ""}`}
             </Button>
           )}

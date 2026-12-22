@@ -128,7 +128,7 @@ export default function HsnCodes() {
         status="all"
         reload={reload}
         columns={[
-          { name: "HSN Code", value: "hsnCode", render: (r) => <Text as="span" fontWeight="semibold">{r.hsnCode}</Text> },
+          { name: "HSN Code", value: "hsnCode", render: (r) => <Text as="span">{r.hsnCode}</Text> },
           { name: "Description", value: "description", render: (r) => r.description || "-" },
           { name: "Taxes", value: "taxes", render: (r) => taxesWords(r.taxes) },
           { name: "Items", value: "items", render: (r) => r.items ?? 0 },

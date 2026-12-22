@@ -126,7 +126,7 @@ test("Screens follow the rights: a page outside the role shows the 403 page; a r
   const viewer = await team.page("viewer");
   await test.step("Vivek (read-only) on the sent PO: Edit greyed out ('You cannot change purchase orders')", async () => {
     await viewer.goto(`/admin/inventory/purchase-order/${c.sentPoId}`);
-    await expect(pillOf(viewer)).toHaveText("Partly received");
+    await expect(pillOf(viewer)).toHaveText("To Receive");
     expect(await headButtons(viewer)).toEqual(["Edit (disabled)"]);
     await headBtn(viewer, "Edit").hover({ force: true });
     await expect(viewer.getByRole("tooltip", { name: "You cannot change purchase orders" })).toBeVisible();

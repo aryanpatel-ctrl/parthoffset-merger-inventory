@@ -78,7 +78,7 @@ test("Hold a sent PO: reason required, only Resume on the page, sending a revisi
     await expect(dialog).toContainText("A reason is required");
     await dialog.getByRole("textbox").fill("Client payment pending");
     await dialog.getByRole("button", { name: "Put on hold" }).click();
-    await expect(pillOf(page)).toHaveText("On hold");
+    await expect(pillOf(page)).toHaveText("On Hold");
     await expect(toast(page, `${poNo} is on hold; the supplier is told not to dispatch it`)).toBeVisible();
     expect(await headButtons(page)).toEqual(["Edit (disabled)", "Resume"]);
     await expectActivity(buyerApi, "po", poId, { name: bharat.name, text: "put this on hold" });
@@ -95,11 +95,11 @@ test("Hold a sent PO: reason required, only Resume on the page, sending a revisi
     await buyerApi.post(`/inventory/purchase-order/${poId}/discard-revision`);
     expect((await buyerApi.get(`/inventory/purchase-order/${poId}`)).poStatus).toBe("sent_to_vendor");
     await page.reload();
-    await expect(pillOf(page)).toHaveText("On hold");
+    await expect(pillOf(page)).toHaveText("On Hold");
   });
   await test.step("Resume: Sent to supplier again, receipts allowed", async () => {
     await headBtn(page, "Resume").click();
-    await expect(pillOf(page)).toHaveText("Sent to supplier");
+    await expect(pillOf(page)).toHaveText("To Receive");
     await expect(toast(page, `${poNo} is resumed; the supplier is told to go ahead`)).toBeVisible();
     const po = await buyerApi.get(`/inventory/purchase-order/${poId}`);
     expect(po.hold?.active || false).toBe(false);
@@ -120,7 +120,7 @@ test("fixed: holding a draft PO (no number yet) says 'undefined is on hold'", as
   const dialog = page.getByRole("alertdialog", { name: "Put Draft PO on hold?" });
   await dialog.getByRole("textbox").fill("Client payment pending");
   await dialog.getByRole("button", { name: "Put on hold" }).click();
-  await expect(pillOf(page)).toHaveText("On hold");
+  await expect(pillOf(page)).toHaveText("On Hold");
   const shown = toast(page, "on hold");
   await expect(shown).toBeVisible();
   await evidence(page, "bug-draft-hold-toast");
@@ -158,7 +158,7 @@ test("Revise a sent PO: a new version on the Draft PO step; once sent, 'View' on
     await headBtn(page, "Send to supplier…").click();
     // A revision keeps its number: the dialog is titled with it
     await page.getByRole("dialog", { name: `Send ${poNo} to Revision Board Co` }).getByRole("button", { name: "Mark as sent" }).click();
-    await expect(pillOf(page)).toHaveText("Sent to supplier");
+    await expect(pillOf(page)).toHaveText("To Receive");
     const po = await buyerApi.get(`/inventory/purchase-order/${poId}`);
     expect(po).toMatchObject({ poNumber: poNo, revision: 1, totalAmount: 900 });
     expect(po.items[0].rate).toBe(90);
@@ -188,7 +188,7 @@ test("Short close: partly received 60 of 100, the other 40 closed with a reason 
   await receive(admin, seed.bin.id, poId, 60);
   const page = await team.page("buyer");
   await page.goto(`/admin/inventory/purchase-order/${poId}`);
-  await expect(pillOf(page)).toHaveText("Partly received");
+  await expect(pillOf(page)).toHaveText("To Receive");
   await expect(noticeOf(page)).toContainText("40 still to come");
   await headBtn(page, "Edit").click();
   await headBtn(page, "Close short…").click();
@@ -204,7 +204,7 @@ test("Short close: partly received 60 of 100, the other 40 closed with a reason 
   const po = await buyerApi.get(`/inventory/purchase-order/${poId}`);
   expect(po.items[0]).toMatchObject({ receivedQty: 60, shortClosedQty: 40, pendingQty: 0 });
   expect(["received", "closed"]).toContain(po.poStatus);
-  await expect(pillOf(page)).not.toHaveText("Partly received");
+  await expect(pillOf(page)).toHaveText(/^(Completed|Closed)$/);
 });
 
 test("Cancel a sent PO from the PO list (reason needed) → Cancelled on its page; Amend makes PO-…-1 as a draft linked back", async ({ team, admin }) => {
@@ -217,7 +217,8 @@ test("Cancel a sent PO from the PO list (reason needed) → Cancelled on its pag
   const poNo = (await buyerApi.get(`/inventory/purchase-order/${poId}`)).poNumber;
   const page = await team.page("buyer");
   await page.goto("/admin/inventory/purchase-order?view=all"); // every status (a bare URL opens the first filter)
-  await page.getByRole("row").filter({ hasText: poNo }).getByRole("button", { name: "Cancel PO" }).click();
+  await page.getByRole("row").filter({ hasText: poNo }).getByRole("button", { name: "Actions" }).click(); // the row's ⋮ menu
+  await page.locator(".chakra-popover__content:visible").getByRole("button", { name: "Cancel PO" }).click();
   const cancel = page.getByRole("alertdialog", { name: new RegExp(`Cancel ${poNo}`) });
   await cancel.getByRole("button", { name: "Cancel PO" }).click();
   await expect(cancel).toBeVisible();
@@ -231,7 +232,8 @@ test("Cancel a sent PO from the PO list (reason needed) → Cancelled on its pag
   await expect(noticeOf(page)).toContainText("Client cancelled the job");
   await expect(headBtn(page, "Edit")).toBeDisabled();
   await page.goto("/admin/inventory/purchase-order?view=all");
-  await page.getByRole("row").filter({ hasText: poNo }).getByRole("button", { name: "Amend" }).click();
+  await page.getByRole("row").filter({ hasText: poNo }).getByRole("button", { name: "Actions" }).click(); // the row's ⋮ menu
+  await page.locator(".chakra-popover__content:visible").getByRole("button", { name: "Amend" }).click();
   await expect(page).toHaveURL(/\/inventory\/purchase-order\/[0-9a-f]{24}\?edit=1$/);
   const amended = await buyerApi.get(`/inventory/purchase-order/${new URL(page.url()).pathname.split("/").pop()}`);
   expect(amended).toMatchObject({ poNumber: `${poNo}-1`, poStatus: "draft" });
@@ -301,7 +303,7 @@ test("Paper PO line in Ream: 2 Ream at ₹4,750 = ₹9,500 on the PO; received 2
     expect(rows).toHaveLength(1);
     expect(rows[0]).toMatchObject({ quantity: 1000, unit: "Sheets", rate: 9.5, value: 9500 });
     await page.reload();
-    await expect(pillOf(page)).toHaveText("Received");
+    await expect(pillOf(page)).toHaveText("Completed");
   });
 });
 

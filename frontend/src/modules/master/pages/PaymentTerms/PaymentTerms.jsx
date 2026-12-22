@@ -124,7 +124,7 @@ export default function PaymentTerms() {
         status="all"
         reload={reload}
         columns={[
-          { name: "Payment Term Name", value: "paymentTermName", render: (r) => <Text as="span" fontWeight="semibold">{r.paymentTermName}</Text> },
+          { name: "Payment Term Name", value: "paymentTermName", render: (r) => <Text as="span">{r.paymentTermName}</Text> },
           { name: "Invoice Portion (%)", value: "invoicePortion", render: (r) => r.invoicePortion },
           { name: "Due Date Based On", value: "dueDateBasedOn", render: (r) => r.dueDateBasedOn },
           { name: "Credit Days", value: "creditDays", render: (r) => r.creditDays ?? 0 },

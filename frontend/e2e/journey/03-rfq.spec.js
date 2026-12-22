@@ -45,7 +45,8 @@ test("An RFQ asks only what is left to RFQ, and only the MR's own lines: the for
     expect(plan.items[0]).toMatchObject({ toRfq: 20 });
     const page = await team.page("buyer");
     await page.goto("/admin/inventory/vendor-rfq?view=waiting");
-    await page.getByRole("row").filter({ hasText: mr.requisitionNo }).getByRole("button", { name: "Create RFQ" }).click();
+    await page.getByRole("row").filter({ hasText: mr.requisitionNo }).getByRole("button", { name: "Actions" }).click(); // the row's ⋮ menu
+    await page.locator(".chakra-popover__content:visible").getByRole("button", { name: "Create RFQ" }).click();
     const line = page.getByRole("row", { name: /Limit glue/ });
     await expect(line).toBeVisible({ timeout: 15_000 });
     await expect(line.getByRole("cell").nth(1)).toHaveText("20");
@@ -59,14 +60,15 @@ test("Mixed item types: the waiting list has one row per type and each Create RF
   test.info().annotations.push({ type: "proves", description: "Paper and ink of one MR go to their own suppliers: the RFQ form never mixes them." });
   const p = await people(team);
   const { mrId, mr } = await approvedMr(p, [
-    { itemType: "paper", itemName: "Mixed kraft 120", paperType: "Kraft", gsm: 120, quantity: 400, unit: "Kg" },
+    { itemType: "paper", itemName: "Mixed kraft 120", paperType: "Kraft", gsm: 120, length: 36, width: 23, quantity: 400, unit: "Kg" },
     { itemType: "ink", itemName: "Mixed varnish", quantity: 15, unit: "Kg" },
   ]);
   const page = await team.page("buyer");
   await page.goto("/admin/inventory/vendor-rfq?view=waiting");
   const rows = page.getByRole("row").filter({ hasText: mr.requisitionNo });
   await expect(rows).toHaveCount(2, { timeout: 15_000 });
-  await rows.filter({ hasText: "Ink & chemicals" }).getByRole("button", { name: "Create RFQ" }).click();
+  await rows.filter({ hasText: "Ink & chemicals" }).getByRole("button", { name: "Actions" }).click(); // the row's ⋮ menu
+  await page.locator(".chakra-popover__content:visible").getByRole("button", { name: "Create RFQ" }).click();
   await expect(page).toHaveURL(new RegExp(`/vendor-rfq/new\\?mrId=${mrId}&itemType=ink`));
   await expect(page.getByText("Mixed varnish")).toBeVisible({ timeout: 15_000 });
   await expect(page.getByText("Mixed kraft 120")).toHaveCount(0);

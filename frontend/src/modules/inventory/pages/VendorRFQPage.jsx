@@ -12,7 +12,7 @@ import {
   Tooltip,
   Link,
 } from "@chakra-ui/react";
-import { FiXCircle } from "react-icons/fi";
+import { FiCornerUpLeft, FiMail, FiShoppingCart, FiXCircle } from "react-icons/fi";
 import { usePermission } from "../../../hooks/usePermission";
 import useInventoryEnums from "../hooks/useInventoryEnums";
 import ListingLayout from "../../../Admin/layouts/ListingLayout";
@@ -137,29 +137,29 @@ export default function VendorRFQPage() {
       return (
         <HStack spacing={1}>
           {hasPermission("vendorRFQ_create") && (
-            <Button size="xs" h="22px" px={2} fontSize="11px" colorScheme="orange" onClick={() => navigate(`/admin/inventory/vendor-rfq/new?mrId=${mrId}${typeParam}`)}>
-              Create RFQ
-            </Button>
+            <Tooltip label="Create RFQ" placement="top">
+              <span>
+                <CustomIconButton designType={1} size="xs" icon={<FiMail color="#DD6B20" />} aria-label="Create RFQ"
+                  onClick={() => navigate(`/admin/inventory/vendor-rfq/new?mrId=${mrId}${typeParam}`)} />
+              </span>
+            </Tooltip>
           )}
           {hasPermission("purchaseOrder_create") && (
-            <Button
-              size="xs"
-              h="22px"
-              px={2}
-              fontSize="11px"
-              variant="outline"
-              colorScheme="blue"
-              // A debit-note re-order or an order increase: the earlier quotes first (user decision 2026-10-23); any
-              // other MR: the draft PO shown unsaved, created on Confirm
-              onClick={() => (row.reorderOf?.rfq || row.orderIncreaseOf?.rfq ? setOldQuotesFor(row) : createDraftPo(row))}
-            >
-              Create PO
-            </Button>
+            <Tooltip label="Create PO" placement="top">
+              <span>
+                {/* A debit-note re-order or an order increase: the earlier quotes first (user decision 2026-10-23); any
+                    other MR: the draft PO shown unsaved, created on Confirm */}
+                <CustomIconButton designType={1} size="xs" icon={<FiShoppingCart color="#0073e9" />} aria-label="Create PO"
+                  onClick={() => (row.reorderOf?.rfq || row.orderIncreaseOf?.rfq ? setOldQuotesFor(row) : createDraftPo(row))} />
+              </span>
+            </Tooltip>
           )}
           {hasPermission("vendorRFQ_create") && (
-            <Button size="xs" h="22px" px={2} fontSize="11px" variant="ghost" colorScheme="red" onClick={() => setSendBackFor(row)}>
-              Send back
-            </Button>
+            <Tooltip label="Send back" placement="top">
+              <span>
+                <CustomIconButton designType={1} size="xs" icon={<FiCornerUpLeft color="#E53E3E" />} aria-label="Send back" onClick={() => setSendBackFor(row)} />
+              </span>
+            </Tooltip>
           )}
         </HStack>
       );
@@ -234,7 +234,7 @@ export default function VendorRFQPage() {
             </Box>
           );
         }
-        return <Text color="gray.400" whiteSpace="normal" maxW="64px" lineHeight="short">Not created yet</Text>;
+        return <Text color="gray.400" whiteSpace="nowrap">Not created yet</Text>;
       },
     },
     {
@@ -263,12 +263,12 @@ export default function VendorRFQPage() {
       // A waiting row is one item type of an MR: how many of its lines are still to request; an RFQ: its lines
       render: (row) => (isWaitingRow(row) ? (
         <Box>
-          <Badge colorScheme="orange" textTransform="none">{row.itemsToRfq} of {row.totalItems} to buy</Badge>
+          <>{row.itemsToRfq} of {row.totalItems} to buy</>
           {/* The same item waiting on other MRs: one RFQ buys it for all (owner 2026-11-11), each part keeping its job */}
           {/* No "also on other MRs" text (owner 2026-12-04: removed) */}
         </Box>
       ) : (
-        <Badge colorScheme="blue" textTransform="none">{row.items?.length || 0} item{(row.items?.length || 0) === 1 ? "" : "s"}</Badge>
+        <>{row.items?.length || 0} item{(row.items?.length || 0) === 1 ? "" : "s"}</>
       )),
     },
     {

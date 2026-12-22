@@ -135,7 +135,7 @@ export default function DeliveryTripDoc() {
       : !editing && !cancelled ? { label: "Edit", onClick: () => navigate(`/admin/dispatch/delivery-trip/edit/${id}`) } : undefined;
 
   return (
-    <Box bg="bg.subtle" minH="100%">
+    <Box bg="white" minH="100%">
       <Helmet><title>{`${title} | Parthoffset`}</title></Helmet>
       <ErpPageHead title={title} indicator={t ? <span data-testid="dt-status"><IndicatorPill type="deliveryTrip" doc={t} /></span> : <IndicatorPill label="Not saved" color="orange" />}
         subtitle={t ? `${t.vehicle}${t.vehicleName ? ` (${t.vehicleName})` : ""}${t.driverName ? ` · ${t.driverName}` : ""} · ${formatDateTime(t.departureTime)}` : options?.plantName}

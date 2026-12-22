@@ -42,9 +42,9 @@ export default function ManufacturingHome() {
   }, []);
 
   return (
-    <Box bg="bg.subtle" minH="100%" data-testid="manufacturing-home">
+    <Box bg="white" minH="100%" data-testid="manufacturing-home">
       <Helmet><title>Manufacturing | Parthoffset</title></Helmet>
-      <ErpPageHead title="Manufacturing" subtitle="Every job by where it stands" />
+      <ErpPageHead listPage title="Manufacturing" subtitle="Every job by where it stands" />
       <Box px={{ base: 3, md: 5 }} py={4}>
         {cards && (
           <Grid templateColumns={{ base: "repeat(2, 1fr)", xl: "repeat(4, 1fr)" }} gap={3} mb={4} data-testid="manufacturing-number-cards">

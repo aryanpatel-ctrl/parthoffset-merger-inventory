@@ -115,7 +115,7 @@ test("Right taken away while the PO page is open: Send is refused by the server,
   await p.waitForTimeout(1500);
   expect((await admin.get(`/inventory/purchase-order/${poId}`)).poStatus).toBe("draft");
   expect((await toastTexts(p)).join(" ")).toMatch(/permission|not allowed|cannot|could not/i);
-  await expect(pillOf(p)).not.toHaveText("Sent to supplier");
+  await expect(pillOf(p)).not.toHaveText("To Receive");
 });
 
 test("Right taken away while the QC page is open: Complete QC refused, the page still says Pending QC", async ({ team, admin, seed, control }) => {

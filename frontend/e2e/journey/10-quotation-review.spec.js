@@ -87,8 +87,8 @@ test("buyer sends from Compare (view-only) → reviewer selects on Quotation Rev
     if (!(await link.isVisible())) await reviewer.getByRole("button", { name: "Inventory", exact: true }).first().click();
     await link.click();
     await expect(reviewer).toHaveURL(/\/inventory\/quotation-review/);
-    await expect(reviewer.getByRole("button", { name: "Pending review (1)" })).toBeVisible();
-    await reviewer.getByRole("button", { name: "Pending review (1)" }).click();
+    await expect(reviewer.getByRole("button", { name: "Pending review", exact: true })).toBeVisible();
+    await reviewer.getByRole("button", { name: "Pending review", exact: true }).click();
     const cs = await p.reviewer.get(`/inventory/quotation-review/${csId}`);
     const row = reviewer.getByRole("row").filter({ hasText: cs.cs.csNumber });
     await expect(row).toContainText(cs.rfq.rfqNumber);
@@ -177,7 +177,7 @@ test("buyer sends from Compare (view-only) → reviewer selects on Quotation Rev
     const dialog = buyer.getByRole("dialog", { name: /Send the PO to/ });
     await dialog.getByRole("radio", { name: /I will send it myself/ }).check({ force: true });
     await dialog.getByRole("button", { name: "Mark as sent" }).click();
-    await expect(pillOf(buyer)).toHaveText("Sent to supplier");
+    await expect(pillOf(buyer)).toHaveText("To Receive");
   });
 
   await test.step("History: the CS (sent, selected, undone, selected, sent for PO), the RFQ and the PO", async () => {
@@ -343,7 +343,8 @@ test("Cancel (the icon in the list's Actions) frees the RFQ: the buyer can send 
   await reviewer.goto(`/admin/inventory/quotation-review/${csId}`);
   await expect(headBtn(reviewer, "Cancel…")).toHaveCount(0);
   await reviewer.goto("/admin/inventory/quotation-review?view=all");
-  await reviewer.getByRole("button", { name: `Cancel ${cs.csNumber}` }).click();
+  await reviewer.getByRole("row").filter({ hasText: cs.csNumber }).getByRole("button", { name: "Actions" }).click(); // the row's ⋮ menu
+  await reviewer.locator(".chakra-popover__content:visible").getByRole("button", { name: `Cancel ${cs.csNumber}` }).click();
   const dialog = reviewer.getByRole("alertdialog", { name: `Cancel ${cs.csNumber}?` });
   await dialog.getByRole("textbox").fill("requirement dropped for now");
   await dialog.getByRole("button", { name: "Cancel review" }).click();

@@ -1,6 +1,8 @@
 import { useState } from "react";
 import { Helmet } from "react-helmet";
-import { Box, Input, Select, SimpleGrid, Text } from "@chakra-ui/react";
+import { Box, Input, Select, SimpleGrid, Text, Tooltip } from "@chakra-ui/react";
+import { MdBlock, MdCheckCircle } from "react-icons/md";
+import CustomIconButton from "../../../shared/components/forms/CustomIconButton";
 import ListingLayout from "../../../Admin/layouts/ListingLayout";
 import apiClient from "../../../api/client";
 import { usePermission } from "../../../hooks/usePermission";
@@ -66,7 +68,7 @@ export default function Vehicles() {
         status="all"
         reload={reload}
         columns={[
-          { name: "License Plate", value: "licensePlate", render: (r) => <Text as="span" fontWeight="semibold" data-testid={`vehicle-${r.licensePlate}`}>{r.licensePlate}</Text> },
+          { name: "License Plate", value: "licensePlate", render: (r) => <Text as="span" data-testid={`vehicle-${r.licensePlate}`}>{r.licensePlate}</Text> },
           { name: "Make", value: "make", sortValue: null, render: (r) => r.make || "-" },
           { name: "Model", value: "model", sortValue: null, render: (r) => r.model || "-" },
           { name: "Fuel Type", value: "fuelType", sortValue: null, render: (r) => r.fuelType || "-" },
@@ -82,10 +84,14 @@ export default function Vehicles() {
         deletePermission={false}
         viewPermission={false}
         actionsWidth={mayWrite ? "160px" : null}
+        extraActionsInMenu
         renderExtraActions={mayWrite ? (r) => (
-          <Text as="button" type="button" fontSize="xs" color={r.status === 1 ? "indicator.red.fg" : "fg.link"} onClick={() => setStatus(r, r.status === 1 ? 0 : 1)} data-testid={`vehicle-status-${r.licensePlate}`}>
-            {r.status === 1 ? "Deactivate" : "Activate"}
-          </Text>
+          <Tooltip label={r.status === 1 ? "Deactivate" : "Activate"} placement="top">
+            <span>
+              <CustomIconButton designType={1} size="xs" aria-label={r.status === 1 ? "Deactivate" : "Activate"} onClick={() => setStatus(r, r.status === 1 ? 0 : 1)} data-testid={`vehicle-status-${r.licensePlate}`}
+                icon={r.status === 1 ? <MdBlock color="#E53E3E" /> : <MdCheckCircle color="#38A169" />} />
+            </span>
+          </Tooltip>
         ) : null}
         moduleName="vehicles"
       />

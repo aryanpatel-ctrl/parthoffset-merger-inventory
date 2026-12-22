@@ -102,13 +102,13 @@ export default function NumberSeries() {
         status="all"
         reload={reload}
         columns={[
-          { name: "Document", value: "label", sortValue: null, render: (r) => <Text as="span" fontWeight="semibold" data-testid={`series-${r.docType}`}>{r.label}</Text> },
+          { name: "Document", value: "label", sortValue: null, render: (r) => <Text as="span" data-testid={`series-${r.docType}`}>{r.label}</Text> },
           { name: "Pattern", value: "pattern", sortValue: null, render: (r) => <Code fontSize="xs">{r.pattern}</Code> },
           { name: "Set by", value: "own", sortValue: null, render: (r) => (r.own ? "You" : "Default") },
           { name: "Starts again", value: "resets", sortValue: null, render: (r) => RESETS[r.resets] ?? r.resets },
           { name: "Numbered", value: "numberedWhen", sortValue: null, render: (r) => r.numberedWhen },
           { name: "Last number", value: "last", sortValue: null, render: (r) => r.last || "-" },
-          { name: "Next number", value: "next", sortValue: null, render: (r) => <Text as="span" fontWeight="semibold">{r.next || "-"}</Text> },
+          { name: "Next number", value: "next", sortValue: null, render: (r) => <Text as="span">{r.next || "-"}</Text> },
         ]}
         createPermission={false}
         updatePermission={mayChange}

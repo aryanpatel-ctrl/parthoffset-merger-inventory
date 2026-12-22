@@ -10,7 +10,7 @@ const TABS = {
   in_transit: { label: "In Transit", color: "#DD6B20", statuses: ["in_transit"] },
   received: { label: "Received", color: "#1BC5BD", statuses: ["received"] },
   all: { label: "All", color: "#275B9B", statuses: ["in_transit", "received"] },
-  cancelled: { label: "Cancelled", color: "#4A5568", statuses: ["cancelled"] },
+  cancelled: { label: "Cancelled", color: "#6c757d", statuses: ["cancelled"] },
 };
 
 /**
@@ -37,7 +37,7 @@ export default function WipTransfers() {
         setFilters={setFilters}
         status="all"
         columns={[
-          { name: "WIP Transfer", value: "number", render: (r) => <Text as="span" fontWeight="semibold" data-testid={`wtr-${r.number}`}>{r.number}</Text> },
+          { name: "WIP Transfer", value: "number", render: (r) => <Text as="span" data-testid={`wtr-${r.number}`}>{r.number}</Text> },
           { name: "Date", value: "createdAt", sortValue: null, render: (r) => formatDate(r.createdAt) },
           { name: "Job", value: "job", sortValue: null, render: (r) => r.job?.number },
           { name: "From", value: "from", sortValue: null, render: (r) => (r.from ? `${r.from.number} · ${r.from.label}` : "-") },

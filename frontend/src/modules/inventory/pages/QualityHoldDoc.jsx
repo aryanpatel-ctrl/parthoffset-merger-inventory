@@ -109,7 +109,7 @@ export default function QualityHoldDoc() {
   const made = h.made ?? [];
 
   return (
-    <Box bg="bg.subtle" minH="100%">
+    <Box bg="white" minH="100%">
       <Helmet><title>{`${h.number} | Parthoffset`}</title></Helmet>
       <ErpPageHead title={h.number} indicator={<span data-testid="qh-status"><IndicatorPill type="qualityHold" doc={h} /></span>}
         subtitle={`Batch ${h.batch} · ${h.itemName}`} primary={primary ? { ...primary, testId: "qh-primary" } : undefined}

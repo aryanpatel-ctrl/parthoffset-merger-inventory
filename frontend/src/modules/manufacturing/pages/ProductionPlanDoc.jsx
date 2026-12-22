@@ -299,7 +299,7 @@ export default function ProductionPlanDoc() {
   };
 
   return (
-    <Box bg="bg.subtle" minH="100%">
+    <Box bg="white" minH="100%">
       <Helmet><title>{`${plan.number} plan | Parthoffset`}</title></Helmet>
       <ErpPageHead
         title={`Production Plan · ${plan.number}`}
@@ -323,7 +323,7 @@ export default function ProductionPlanDoc() {
             {!showMr && (
               <>
                 <Box mt={3} p={3} bg="bg.subtle" borderRadius="md">
-                  <Text fontSize="xs" fontWeight="semibold" color="fg.subtle" textTransform="uppercase" mb={1}>{steps[viewed - 1].label}</Text>
+                  <Text fontSize="xs" fontWeight="semibold" color="#4C585B" mb={1}>{steps[viewed - 1].label}</Text>
                   {stepInfo[viewed]}
                 </Box>
                 <Box mt={4}><ErpHeadline color={headline.color} testId="plan-headline">{headline.text}</ErpHeadline></Box>

@@ -124,7 +124,7 @@ export default function MachineTypes() {
         status="all"
         reload={reload}
         columns={[
-          { name: "Workstation Type", value: "name", render: (r) => <Text as="span" fontWeight="semibold">{r.name}</Text> },
+          { name: "Workstation Type", value: "name", render: (r) => <Text as="span">{r.name}</Text> },
           { name: "Code", value: "code", render: (r) => r.code },
           { name: "Working Hours per Day", value: "workingHoursPerDay", render: (r) => hoursWords(r.workingHoursPerDay) },
           { name: "Machines", value: "machines", render: (r) => r.machines ?? 0 },

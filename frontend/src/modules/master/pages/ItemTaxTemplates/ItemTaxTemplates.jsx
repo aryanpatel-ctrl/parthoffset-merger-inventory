@@ -88,7 +88,7 @@ export default function ItemTaxTemplates() {
         status="all"
         reload={reload}
         columns={[
-          { name: "Title", value: "title", render: (r) => <Text as="span" fontWeight="semibold">{r.title}</Text> },
+          { name: "Title", value: "title", render: (r) => <Text as="span">{r.title}</Text> },
           { name: "GST Rate", value: "gstRate", render: (r) => `${r.gstRate}%` },
           { name: "GST Treatment", value: "gstTreatment", render: (r) => r.gstTreatment },
           { name: "Used On", value: "used", render: (r) => r.used ?? 0 },

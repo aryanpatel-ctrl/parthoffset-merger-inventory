@@ -46,9 +46,9 @@ export default function JobWorkQcList() {
   const heldShown = (held ?? []).filter(has);
   const linkTo = (to, text) => (text ? <Link as={RouterLink} to={to} color="fg.link" onClick={(e) => e.stopPropagation()}>{text}</Link> : "-");
   return (
-    <Box bg="bg.subtle" minH="100%" data-testid="jw-qc-list">
+    <Box bg="white" minH="100%" data-testid="jw-qc-list">
       <Helmet><title>Job Work QC | Parthoffset</title></Helmet>
-      <ErpPageHead title="Job Work QC" subtitle="What came back from job workers and waits for its Quality check: pass it on, or reject it for rework or waste" />
+      <ErpPageHead listPage title="Job Work QC" subtitle="What came back from job workers and waits for its Quality check: pass it on, or reject it for rework or waste" />
       <Box px={{ base: 3, md: 5 }} py={4}>
         {failed && <LoadProblem what="the job work waiting for QC" error={failed} onRetry={load} />}
         <ErpCard p={4}>

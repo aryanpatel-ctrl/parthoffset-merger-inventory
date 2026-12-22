@@ -10,10 +10,10 @@ import { StatusBadge, StatusTabs } from "../../manufacturing/components/JobSheet
 export const STOCK_ENTRY_STATUS = {
   draft: { label: "Draft", color: "#E53E3E" },
   pending_approval: { label: "Pending Approval", color: "#DD6B20" },
-  approved: { label: "Approved", color: "#3182CE" },
-  rejected: { label: "Rejected", color: "#718096" },
+  approved: { label: "Approved", color: "#0073e9" },
+  rejected: { label: "Rejected", color: "#6c757d" },
   submitted: { label: "Submitted", color: "#38A169" },
-  cancelled: { label: "Cancelled", color: "#4A5568" },
+  cancelled: { label: "Cancelled", color: "#6c757d" },
 };
 const TABS = {
   all: { label: "All", color: "#275B9B" },
@@ -43,7 +43,7 @@ export default function StockEntry() {
         setFilters={setFilters}
         status="all"
         columns={[
-          { name: "ID", value: "number", render: (r) => <Text as="span" fontWeight="semibold">{r.number}</Text> },
+          { name: "ID", value: "number", render: (r) => <Text as="span">{r.number}</Text> },
           { name: "Stock Entry Type", value: "stockEntryTypeName", render: (r) => r.stockEntryTypeName },
           { name: "Purpose", value: "purposeLabel", render: (r) => r.purposeLabel },
           { name: "Posting Date", value: "postingDate", render: (r) => formatDate(r.postingDate) },

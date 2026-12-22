@@ -3,6 +3,7 @@
  * open, and form boxes that quietly change what was typed (capital letter forced on codes, a minus sign dropped).
  */
 import { test, expect, pillOf, day, idOf, rowsOf, headBtn, toastTexts, sentPo, ddmmyyyy } from "../journey/support";
+import { pickBin } from "../fixtures";
 import { draftMr, pendingQcGrn, supplierOf, approvedMr, draftRfq } from "./helpers";
 
 test.use({ actionTimeout: 15_000 });
@@ -62,8 +63,8 @@ test("slow network: Post (stock transfer) clicked again 0.7 s later → one tran
   const binB = await seed.seedBin();
   await page.goto("/admin/inventory/stock-transfer/create");
   await page.getByRole("combobox", { name: "Purpose" }).selectOption({ label: "Transfer between bins" });
-  await page.getByRole("combobox", { name: "From bin" }).selectOption({ label: seed.bin.name });
-  await page.getByRole("combobox", { name: "To bin" }).selectOption({ label: binB.name });
+  await pickBin(page.getByRole("combobox", { name: "From bin" }), seed.bin.name);
+  await pickBin(page.getByRole("combobox", { name: "To bin" }), binB.name);
   await page.getByRole("button", { name: "Add a lot" }).click();
   const lot = page.getByRole("row", { name: /Choose a lot/ });
   const label = (await lot.getByRole("option").allTextContents()).find((t) => t.startsWith(`Slow move kraft · ${seed.bin.name} · SM1`));

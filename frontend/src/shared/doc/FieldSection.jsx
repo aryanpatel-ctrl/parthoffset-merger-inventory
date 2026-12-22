@@ -11,10 +11,10 @@ export default function FieldSection({ label, hidden = false, children, px = { b
   const erp = useErpLook();
   if (hidden) return null;
   if (erp) {
-    // ERPNext's form section: its head 14px medium, the fields 36px in from the page's edge, a line under it
+    // A form section as the SOB form's: its head bold #4C585B, the fields 36px in from the page's edge, a line under it
     return (
       <Box px={{ base: 2, md: "36px" }} pt="15px" pb="24px" borderBottom="1px solid" borderColor={ERP.border} sx={{ "&:last-of-type": { borderBottom: "none" } }} {...rest}>
-        {label && <Text as="h2" fontSize="14px" fontWeight={500} color={ERP.text} letterSpacing="0.21px" lineHeight="21px" mb="12px" mt="3px">{label}</Text>}
+        {label && <Text as="h2" fontSize="14px" fontWeight={600} color={ERP.label} lineHeight="21px" mb="12px" mt="3px">{label}</Text>}
         {children}
       </Box>
     );
@@ -29,7 +29,7 @@ export default function FieldSection({ label, hidden = false, children, px = { b
       {...rest}
     >
       {label && (
-        <Text as="h2" fontSize="md" fontWeight="medium" color="fg.default" mb={2}>
+        <Text as="h2" fontSize="14px" fontWeight={600} color="#4C585B" mb={3}>
           {label}
         </Text>
       )}

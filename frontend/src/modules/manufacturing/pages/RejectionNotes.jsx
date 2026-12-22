@@ -10,7 +10,7 @@ const TABS = {
   all: { label: "All", color: "#275B9B", statuses: ["draft", "submitted"] },
   draft: { label: "Draft", color: "#DD6B20", statuses: ["draft"] },
   submitted: { label: "Submitted", color: "#1BC5BD", statuses: ["submitted"] },
-  cancelled: { label: "Cancelled", color: "#4A5568", statuses: ["cancelled"] },
+  cancelled: { label: "Cancelled", color: "#6c757d", statuses: ["cancelled"] },
 };
 
 const decided = (r) => [r.rework ? `${formatNumber(r.rework)} rework` : "", r.scrap ? `${formatNumber(r.scrap)} scrap` : "", r.waste ? `${formatNumber(r.waste)} waste` : ""].filter(Boolean).join(" · ") || "-";
@@ -39,7 +39,7 @@ export default function RejectionNotes() {
         setFilters={setFilters}
         status="all"
         columns={[
-          { name: "Rejection Note", value: "number", render: (r) => <Text as="span" fontWeight="semibold" data-testid={`rjn-${r.number}`}>{r.number}</Text> },
+          { name: "Rejection Note", value: "number", render: (r) => <Text as="span" data-testid={`rjn-${r.number}`}>{r.number}</Text> },
           { name: "Date", value: "createdAt", sortValue: null, render: (r) => formatDate(r.createdAt) },
           { name: "Job Worker", value: "supplierName", sortValue: null, render: (r) => <Text as="span" noOfLines={1} maxW="14rem">{r.supplierName ?? "In house"}</Text> },
           { name: "Job", value: "jobNumber", sortValue: null, render: (r) => r.jobNumber },

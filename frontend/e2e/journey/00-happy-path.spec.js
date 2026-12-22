@@ -149,7 +149,8 @@ test("happy path: Job Card demand → Material Planning → requisition → Revi
     await buyer.goto("/admin/inventory/vendor-rfq?view=waiting");
     const row = buyer.getByRole("row").filter({ hasText: mrNo });
     await expect(row).toHaveCount(1);
-    await row.getByRole("button", { name: "Create RFQ" }).click();
+    await row.getByRole("button", { name: "Actions" }).click(); // the row's ⋮ menu (every list as Sales Order Booking)
+    await buyer.locator(".chakra-popover__content:visible").getByRole("button", { name: "Create RFQ" }).click();
     await expect(buyer).toHaveURL(/\/vendor-rfq\/new\?mrId=/);
     await expect(buyer.getByText(PAPER).first()).toBeVisible({ timeout: 15_000 });
     // A paper opens in Kg (12-sheets-counted); these mills quote by the sheet
@@ -330,7 +331,7 @@ test("happy path: Job Card demand → Material Planning → requisition → Revi
     await expect(dialog).toContainText("The draft gets its PO number now");
     await dialog.getByRole("radio", { name: /I will send it myself/ }).check({ force: true });
     await dialog.getByRole("button", { name: "Mark as sent" }).dblclick();
-    await expect(pillOf(buyer)).toHaveText("Sent to supplier");
+    await expect(pillOf(buyer)).toHaveText("To Receive");
     const po = await bharatApi.get(`/inventory/purchase-order/${poId}`);
     poNo = po.poNumber;
     expect(poNo).toMatch(/^PO-\d{4}-\d{4}$/);
@@ -456,7 +457,8 @@ test("happy path: Job Card demand → Material Planning → requisition → Revi
     await expect(itemRow).toHaveCount(1);
     await expect(itemRow).toContainText("800 Sheets");
     await expect(itemRow).toContainText(formatMoney(7300).replace(".00", ""));
-    await itemRow.getByRole("button").first().click();
+    await itemRow.getByRole("button", { name: "Actions" }).click(); // the row's ⋮ menu
+    await manager.locator(".chakra-popover__content:visible").getByRole("button", { name: "View" }).click();
     await expect(manager).toHaveURL(/\/inventory\/stock\/item\//);
     await expect(manager.getByRole("row", { name: /600 Sheets.*Usable/ })).toBeVisible();
     await expect(manager.getByRole("row", { name: /200 Sheets.*Usable/ })).toBeVisible();
@@ -477,7 +479,7 @@ test("happy path: Job Card demand → Material Planning → requisition → Revi
     // Vivek (accounts, read-only rights everywhere) walks the chain back from the PO
     const auditor = await team.page("viewer");
     await auditor.goto(`/admin/inventory/purchase-order/${poId}`);
-    await expect(pillOf(auditor)).toHaveText("Received");
+    await expect(pillOf(auditor)).toHaveText("Completed");
     expect(await headButtons(auditor)).toEqual(["Edit (disabled)"]);
     // The GRN link (the "Goods receipts of this PO" table: no connections box on the PO page, owner 2026-11-16) opens the GRN
     await auditor.getByRole("table", { name: "Goods receipts of this PO" }).getByRole("link", { name: grnNo }).click();

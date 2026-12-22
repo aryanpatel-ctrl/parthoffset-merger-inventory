@@ -167,7 +167,7 @@ export default function HolidayLists() {
         status="all"
         reload={reload}
         columns={[
-          { name: "Holiday List Name", value: "holidayListName", render: (r) => <Text as="span" fontWeight="semibold">{r.holidayListName}</Text> },
+          { name: "Holiday List Name", value: "holidayListName", render: (r) => <Text as="span">{r.holidayListName}</Text> },
           { name: "From Date", value: "fromDate", render: (r) => formatDate(r.fromDate) },
           { name: "To Date", value: "toDate", render: (r) => formatDate(r.toDate) },
           { name: "Total Holidays", value: "totalHolidays", render: (r) => r.totalHolidays ?? 0 },

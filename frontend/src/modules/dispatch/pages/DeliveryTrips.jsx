@@ -46,7 +46,7 @@ export default function DeliveryTrips() {
         setFilters={setFilters}
         status="all"
         columns={[
-          { name: "Delivery Trip", value: "number", render: (r) => <Text as="span" fontWeight="semibold" data-testid={`dt-${r.number}`}>{r.number}</Text> },
+          { name: "Delivery Trip", value: "number", render: (r) => <Text as="span" data-testid={`dt-${r.number}`}>{r.number}</Text> },
           { name: "Departure Time", value: "departureTime", sortValue: null, render: (r) => (r.departureTime ? formatDateTime(r.departureTime) : "-") },
           { name: "Vehicle", value: "vehicle", sortValue: null, render: (r) => r.vehicle || "-" },
           { name: "Driver Name", value: "driverName", sortValue: null, render: (r) => r.driverName || "-" },

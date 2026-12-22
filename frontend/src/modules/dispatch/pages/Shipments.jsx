@@ -41,7 +41,7 @@ export default function Shipments() {
         setFilters={setFilters}
         status="all"
         columns={[
-          { name: "Shipment", value: "number", render: (r) => <Text as="span" fontWeight="semibold" data-testid={`shp-${r.number}`}>{r.number}</Text> },
+          { name: "Shipment", value: "number", render: (r) => <Text as="span" data-testid={`shp-${r.number}`}>{r.number}</Text> },
           { name: "Pickup Date", value: "pickupDate", sortValue: null, render: (r) => (r.pickupDate ? formatDate(r.pickupDate) : "-") },
           { name: "Delivery To", value: "deliveryTo", sortValue: null, render: (r) => <Text as="span" noOfLines={1} maxW="14rem">{r.deliveryTo || "-"}</Text> },
           { name: "Carrier", value: "carrier", sortValue: null, render: (r) => r.carrier || "-" },

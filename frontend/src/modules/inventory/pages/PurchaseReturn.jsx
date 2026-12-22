@@ -34,7 +34,7 @@ export default function PurchaseReturn() {
   const [filters, setFilters] = useState([{ columnName: "", searchType: "", searchValue: "" }]);
 
   const columns = [
-    { name: "Return", value: "returnNumber", render: (row) => <Text fontSize="xs" fontWeight="600">{row.returnNumber || "-"}</Text> },
+    { name: "Return", value: "returnNumber", render: (row) => <Text fontSize="xs">{row.returnNumber || "-"}</Text> },
     { name: "Supplier", value: ["supplier", "supplierName"], render: (row) => supplierNameOf(row) || "-" },
     { name: "GRN", value: ["grn", "grnNumber"], render: (row) => row.grn?.grnNumber || "-" },
     { name: "PO", value: ["purchaseOrder", "poNumber"], render: (row) => row.purchaseOrder?.poNumber || "-" },

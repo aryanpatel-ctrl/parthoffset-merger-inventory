@@ -4,7 +4,7 @@
  * draft PO made from an RFQ (its award is selected again on the RFQ); an overdue PO (Overdue button, "N days late",
  * Remind supplier); attachments on a PO (attach, download, remove).
  */
-import { test, expect, pillOf, noticeOf, reviewAward } from "./fixtures";
+import { test, expect, pillOf, noticeOf, reviewAward, rowMenu } from "./fixtures";
 
 const day = (n) => new Date(Date.now() + n * 864e5).toLocaleDateString("en-CA", { timeZone: "Asia/Kolkata" });
 const idOf = (d) => String(d?.data?._id || d?._id || d);
@@ -33,7 +33,7 @@ test("Cancel an approved MR from the MR list (reason needed); refused while an R
   await rfqFor(api, seed, busy);
 
   await page.goto("/admin/inventory/material-requisition?view=all"); // every MR, every status (one MR list, owner 2026-11-11)
-  await page.getByRole("row").filter({ hasText: mr.requisitionNo }).getByRole("button", { name: "Cancel MR" }).click();
+  await (await rowMenu(page, page.getByRole("row").filter({ hasText: mr.requisitionNo }))).getByRole("button", { name: "Cancel MR" }).click();
   const dialog = page.getByRole("alertdialog", { name: `Cancel ${mr.requisitionNo}?` });
   await dialog.getByRole("textbox").fill("Job dropped by the client");
   await dialog.getByRole("button", { name: "Cancel MR" }).click();
@@ -41,7 +41,7 @@ test("Cancel an approved MR from the MR list (reason needed); refused while an R
   expect((await api.get(`/inventory/material-requisition/${idOf(mr)}`)).mrStatus).toBe("cancelled");
 
   // An RFQ is open on the other one: refused in the dialog, naming it
-  await page.getByRole("row").filter({ hasText: busy.requisitionNo }).getByRole("button", { name: "Cancel MR" }).click();
+  await (await rowMenu(page, page.getByRole("row").filter({ hasText: busy.requisitionNo }))).getByRole("button", { name: "Cancel MR" }).click();
   const second = page.getByRole("alertdialog", { name: `Cancel ${busy.requisitionNo}?` });
   await second.getByRole("textbox").fill("Not needed after all");
   await second.getByRole("button", { name: "Cancel MR" }).click();
@@ -114,7 +114,7 @@ test("Overdue PO: Overdue button on the PO list, days late on the PO, Remind sup
   const { poNumber } = await api.get(`/inventory/purchase-order/${idOf(po)}`);
 
   await page.goto("/admin/inventory/purchase-order?view=all"); // every status (a bare URL opens the first filter)
-  await page.getByRole("button", { name: /^Overdue \(1\)$/ }).click();
+  await page.getByRole("button", { name: "Overdue", exact: true }).click(); // the SOB-style tabs carry no counts
   await expect(page.getByRole("row").filter({ hasText: poNumber })).toBeVisible();
 
   await page.goto(`/admin/inventory/purchase-order/${idOf(po)}`);
@@ -154,7 +154,7 @@ test("MR list: Close (reason) → Re-open; a cancelled MR → Amend opens its dr
   const mr = await approvedMr(api, apiAs, seed, [["Close board", 25]]);
   await page.goto("/admin/inventory/material-requisition?view=all"); // every MR, every status (one MR list, owner 2026-11-11)
   const row = () => page.getByRole("row").filter({ hasText: mr.requisitionNo }).first();
-  await row().getByRole("button", { name: "Close MR" }).click();
+  await (await rowMenu(page, row())).getByRole("button", { name: "Close MR" }).click();
   const close = page.getByRole("alertdialog", { name: `Close ${mr.requisitionNo}?` });
   await expect(close).toContainText("POs already with the supplier stay");
   await close.getByRole("textbox").fill("Job needs no more board");
@@ -163,7 +163,7 @@ test("MR list: Close (reason) → Re-open; a cancelled MR → Amend opens its dr
   expect((await api.get(`/inventory/material-requisition/${idOf(mr)}`)).mrStatus).toBe("closed");
   expect((await api.get(`/inventory/material-requisition/${idOf(mr)}/rfq-plan`)).items[0]).toMatchObject({ toRfq: 0 });
 
-  await row().getByRole("button", { name: "Re-open MR" }).click();
+  await (await rowMenu(page, row())).getByRole("button", { name: "Re-open MR" }).click();
   const reopen = page.getByRole("alertdialog", { name: `Re-open ${mr.requisitionNo}?` });
   await expect(reopen).toContainText("Job needs no more board");
   await reopen.getByRole("button", { name: "Re-open MR" }).click();
@@ -171,12 +171,12 @@ test("MR list: Close (reason) → Re-open; a cancelled MR → Amend opens its dr
   expect((await api.get(`/inventory/material-requisition/${idOf(mr)}`)).mrStatus).toBe("approved");
 
   // Cancel it, then Amend: the draft copy -1 opens in edit mode
-  await row().getByRole("button", { name: "Cancel MR" }).click();
+  await (await rowMenu(page, row())).getByRole("button", { name: "Cancel MR" }).click();
   const cancel = page.getByRole("alertdialog", { name: `Cancel ${mr.requisitionNo}?` });
   await cancel.getByRole("textbox").fill("Wrong board size");
   await cancel.getByRole("button", { name: "Cancel MR" }).click();
   await expect(cancel).toBeHidden();
-  await row().getByRole("button", { name: "Amend MR" }).click();
+  await (await rowMenu(page, row())).getByRole("button", { name: "Amend MR" }).click();
   await expect(page).toHaveURL(/\/inventory\/material-requisition\/[0-9a-f]{24}\?edit=1/, { timeout: 15_000 });
   await expect(page.getByRole("heading", { name: `${mr.requisitionNo}-1` })).toBeVisible();
   await expect(pillOf(page)).toContainText(/Draft|Not saved/);

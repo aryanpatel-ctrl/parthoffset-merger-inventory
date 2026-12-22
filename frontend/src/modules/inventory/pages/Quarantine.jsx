@@ -76,8 +76,8 @@ export default function Quarantine() {
     <Box p={4}>
       <Flex justify="space-between" align="center" mb={3} wrap="wrap" gap={2}>
         <Box>
-          <Text fontSize="lg" fontWeight="semibold">Quarantine</Text>
-          <Text fontSize="xs" color="fg.subtle">Rejected goods held until they are returned to the supplier, released after a re-test, or scrapped. Never available for issue.</Text>
+          {/* The top bar names the page (owner 2026-12-21: as SOB, no second title) */}
+          <Text fontSize="12px" color="#4C585B">Rejected goods held until they are returned to the supplier, released after a re-test, or scrapped. Never available for issue.</Text>
         </Box>
         <Button size="sm" variant="outline" onClick={() => query.refetch()} isLoading={query.isFetching}>Refresh</Button>
       </Flex>

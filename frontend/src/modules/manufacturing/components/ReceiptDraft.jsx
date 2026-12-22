@@ -59,7 +59,7 @@ export default function ReceiptDraft({ prd, id, editing }) {
   const box = (value, onChange, testId, props = {}) => <Input size="sm" value={value} onChange={(e) => onChange(e.target.value)} data-testid={testId} {...props} />;
 
   return (
-    <Box bg="bg.subtle" minH="100%">
+    <Box bg="white" minH="100%">
       <Helmet><title>{`${prd.number} | Parthoffset`}</title></Helmet>
       <ErpPageHead title={prd.number} indicator={<span data-testid="prd-status"><IndicatorPill type="productionReceipt" doc={prd} /></span>}
         subtitle={`${prd.job.number} · ${formatDate(prd.receiptDate)}${prd.final ? " · the job's last receipt" : ""}`}

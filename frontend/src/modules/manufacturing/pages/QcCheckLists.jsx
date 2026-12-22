@@ -18,7 +18,7 @@ const blankRow = () => ({ parameter: "", numeric: false, min: "", max: "", unit:
 const TABS = {
   all: { label: "All", color: "#275B9B", statuses: ["in_use", "taken_off"] },
   in_use: { label: "In use", color: "#1BC5BD", statuses: ["in_use"] },
-  taken_off: { label: "Taken off", color: "#4A5568", statuses: ["taken_off"] },
+  taken_off: { label: "Taken off", color: "#6c757d", statuses: ["taken_off"] },
 };
 const listStatus = (l) => l.listStatus ?? (l.active ? "in_use" : "taken_off");
 const forWords = (l) => (l.stage === "final" ? "Final check" : `In process: ${l.operationLabel}`);

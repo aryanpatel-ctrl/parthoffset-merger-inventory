@@ -9,9 +9,9 @@ import { StatusBadge, StatusTabs } from "../components/JobSheetParts";
 const TABS = {
   all: { label: "All", color: "#275B9B", statuses: ["draft", "submitted", "settled"] },
   draft: { label: "Draft", color: "#DD6B20", statuses: ["draft"] },
-  submitted: { label: "Submitted", color: "#3182CE", statuses: ["submitted"] },
+  submitted: { label: "Submitted", color: "#0073e9", statuses: ["submitted"] },
   settled: { label: "Settled", color: "#1BC5BD", statuses: ["settled"] },
-  cancelled: { label: "Cancelled", color: "#4A5568", statuses: ["cancelled"] },
+  cancelled: { label: "Cancelled", color: "#6c757d", statuses: ["cancelled"] },
 };
 
 /**
@@ -38,7 +38,7 @@ export default function LossClaims() {
         setFilters={setFilters}
         status="all"
         columns={[
-          { name: "Loss Claim", value: "number", render: (r) => <Text as="span" fontWeight="semibold" data-testid={`lcl-${r.number}`}>{r.number}</Text> },
+          { name: "Loss Claim", value: "number", render: (r) => <Text as="span" data-testid={`lcl-${r.number}`}>{r.number}</Text> },
           { name: "Date", value: "createdAt", sortValue: null, render: (r) => formatDate(r.createdAt) },
           { name: "Job Worker", value: "supplierName", sortValue: null, render: (r) => <Text as="span" noOfLines={1} maxW="14rem">{r.supplierName}</Text> },
           { name: "Job", value: "jobNumber", sortValue: null, render: (r) => r.jobNumber },

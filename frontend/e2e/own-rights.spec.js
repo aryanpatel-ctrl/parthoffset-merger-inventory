@@ -68,7 +68,7 @@ test("Stock adjustment: the keeper's own adjustment: no Approve, the notice name
   const keeper = await team.api("keeper");
   const pending = async (client, n) => {
     const adj = await client.post("/inventory/adjustments", {
-      adjustmentType: "decrease", reasonCode: "damaged", reasonDescription: `wet tins ${n}`,
+      adjustmentType: "correction", reasonCode: "damaged", reasonDescription: `wet tins ${n}`,
       items: [{ itemType: "other", itemName: "Own adjust gum", inventoryStock: stockId, location: seed.bin.id, batchNumber: "OA1", unit: "Kg", adjustmentQty: -20 }],
     });
     await client.post(`/inventory/adjustments/${idOf(adj)}/submit`);

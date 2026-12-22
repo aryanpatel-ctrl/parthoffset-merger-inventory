@@ -33,9 +33,9 @@ export default function StockProjectedQty() {
   if (error) return <LoadProblem error={error} onRetry={load} />;
   const options = types.length ? types : [{ value: "paper", label: "Paper" }, { value: "ink", label: "Ink" }, { value: "other", label: "Other" }];
   return (
-    <Box bg="bg.subtle" minH="100%">
+    <Box bg="white" minH="100%">
       <Helmet><title>Stock Projected Qty | Parthoffset</title></Helmet>
-      <ErpPageHead title="Stock Projected Qty" subtitle="In hand, reserved, ordered, requested and projected, per item" />
+      <ErpPageHead listPage title="Stock Projected Qty" subtitle="In hand, reserved, ordered, requested and projected, per item" />
       <Box px={{ base: 3, md: 5 }} py={4}>
         <ErpCard p={{ base: 3, md: 4 }} mb={4}>
           <Flex gap={4} wrap="wrap" align="flex-end">

@@ -105,10 +105,8 @@ const InfoCell = ({ label, value, isLink = false, onClick = null, children }) =>
   <Box flex="1" minW="140px" px={3} py={2} borderRight="1px solid" borderRightColor="gray.100">
     <Text
       fontSize="10px"
-      fontWeight="700"
-      color="gray.500"
-      textTransform="uppercase"
-      letterSpacing="0.4px"
+      fontWeight="600"
+      color="#4C585B"
       mb={1}
     >
       {label}

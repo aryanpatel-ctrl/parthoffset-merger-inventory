@@ -36,9 +36,9 @@ export default function FieldGrid({ mode = "read", columns = [], errors = {}, on
       if (erp) {
         return (
           <Box key={f.name} data-field={f.name} minW={0}>
-            <Text fontSize="14px" color={ERP.label} mb="6px" lineHeight="21px" letterSpacing="0.28px">{f.label}</Text>
-            <Box bg={ERP.control} borderRadius={ERP.radius} minH="28px" px="8px" py="4px" fontSize="14px" lineHeight="20px" letterSpacing="0.28px"
-              color={isEdit || blank ? ERP.light : ERP.text} fontWeight={isEdit || blank ? 420 : 500} overflowWrap="break-word" whiteSpace={f.type === "textarea" ? "pre-wrap" : undefined}>
+            <Text fontSize="11px" color={ERP.label} mb="2px" lineHeight="16px" noOfLines={1}>{f.label}</Text>
+            <Box bg={ERP.control} borderRadius={ERP.radius} minH="28px" px="8px" py="4px" fontSize="13px" lineHeight="20px"
+              color={isEdit || blank ? ERP.light : ERP.text} fontWeight={400} overflowWrap="break-word" whiteSpace={f.type === "textarea" ? "pre-wrap" : undefined}>
               {shown}
             </Box>
           </Box>
@@ -46,7 +46,7 @@ export default function FieldGrid({ mode = "read", columns = [], errors = {}, on
       }
       return (
         <Box key={f.name} data-field={f.name} minW={0}>
-          <Text fontSize="xs" color="fg.muted" mb="6px" lineHeight="short">{f.label}</Text>
+          <Text fontSize="11px" color="#4C585B" mb="2px" lineHeight="16px" noOfLines={1}>{f.label}</Text>
           <Box
             bg="bg.muted"
             borderRadius="md"
@@ -55,7 +55,8 @@ export default function FieldGrid({ mode = "read", columns = [], errors = {}, on
             py="5px"
             fontSize="sm"
             lineHeight="18px"
-            color={isEdit || blank ? "fg.muted" : "fg.default"}
+            fontWeight={400}
+            color={isEdit || blank ? "fg.muted" : "#1E1E1E"}
             overflowWrap="break-word"
             whiteSpace={f.type === "textarea" ? "pre-wrap" : undefined}
           >
@@ -92,24 +93,22 @@ export default function FieldGrid({ mode = "read", columns = [], errors = {}, on
     );
   };
 
-  // The author's columns (like Frappe column breaks); wide fields go under them, across the whole row
+  // The author's columns, read across row by row (first of each column, then the second…), in one dense grid as the
+  // SOB / Art Work / Job Sheet forms (owner 2026-12-21): 1 field a row on phones, 2 from md, 3 from lg, 4 from xl
   const authored = columns
     .map((col) => (col || []).filter((f) => f && !isWide(f)).map(renderField).filter(Boolean))
     .filter((col) => col.length > 0);
-  // ERPNext's form has two columns: more than two of the author's are poured into two, in order (left first)
-  const rendered = erp && authored.length > 2
-    ? (() => { const all = authored.flat(); const half = Math.ceil(all.length / 2); return [all.slice(0, half), all.slice(half)]; })()
-    : authored;
+  const longest = Math.max(0, ...authored.map((c) => c.length));
+  const flat = [];
+  for (let r = 0; r < longest; r += 1) authored.forEach((c) => { if (c[r]) flat.push(c[r]); });
   const wide = columns.flat().filter((f) => f && isWide(f)).map(renderField).filter(Boolean);
-  if (rendered.length === 0 && wide.length === 0) return null;
+  if (flat.length === 0 && wide.length === 0) return null;
 
   return (
-    <VStack align="stretch" spacing={4}>
-      {rendered.length > 0 && (
-        <SimpleGrid columns={erp ? { base: 1, md: Math.min(rendered.length, 2) } : { base: 1, md: Math.min(rendered.length, 2), xl: Math.min(rendered.length, 3) }} columnGap={erp ? "30px" : 6} rowGap={erp ? "16px" : 4}>
-          {rendered.map((col, i) => (
-            <VStack key={i} align="stretch" spacing={erp ? "16px" : 4}>{col}</VStack>
-          ))}
+    <VStack align="stretch" spacing={3}>
+      {flat.length > 0 && (
+        <SimpleGrid columns={{ base: 1, md: 2, lg: 3, xl: 4 }} columnGap={4} rowGap={3} data-erp={erp ? "1" : undefined}>
+          {flat}
         </SimpleGrid>
       )}
       {wide}

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Link as RouterLink } from "react-router-dom";
 import { Box, Button, Flex, FormControl, FormLabel, Grid, Input, Link, Select, Text, Textarea } from "@chakra-ui/react";
 import apiClient from "../../../api/client";
@@ -45,6 +45,8 @@ function AskMaterialDialog({ data, opcId, onClose, onDone }) {
   const { busy, act } = useDocAction();
   const [itemId, setItemId] = useState(data.items[0]?.itemId ?? "");
   const [quantity, setQuantity] = useState("");
+  // A quantity typed by the person is theirs: the suggestion (it arrives a moment later) never replaces it
+  const typed = useRef(false);
   const [why, setWhy] = useState(data.whys[0] ?? "");
   const [note, setNote] = useState("");
   const item = data.items.find((i) => i.itemId === itemId);
@@ -59,7 +61,7 @@ function AskMaterialDialog({ data, opcId, onClose, onDone }) {
         if (!live) return;
         const f = dataOf(res);
         setHint(f);
-        if (f?.suggested !== null && f?.suggested !== undefined) setQuantity(String(f.suggested));
+        if (f?.suggested !== null && f?.suggested !== undefined && !typed.current) setQuantity(String(f.suggested));
       }).catch(() => live && setHint(null));
     }, 250);
     return () => { live = false; clearTimeout(t); };
@@ -87,7 +89,7 @@ function AskMaterialDialog({ data, opcId, onClose, onDone }) {
         </FormControl>
         <FormControl isRequired>
           <FormLabel fontSize="sm">{`How much more${item ? ` (${item.uom})` : ""}`}</FormLabel>
-          <Input size="sm" type="number" min={0} step="any" value={quantity} onChange={(e) => setQuantity(e.target.value)} data-testid="ask-material-qty" />
+          <Input size="sm" type="number" min={0} step="any" value={quantity} onChange={(e) => { typed.current = e.target.value !== ""; setQuantity(e.target.value); }} data-testid="ask-material-qty" />
         </FormControl>
         {hint?.suggested !== null && hint?.suggested !== undefined && (
           <FormControl>

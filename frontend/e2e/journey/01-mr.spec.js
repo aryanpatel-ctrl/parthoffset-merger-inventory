@@ -142,8 +142,9 @@ test("Draft MR deleted from the MR list; a submitted MR can no longer be changed
     await page.goto("/admin/inventory/material-requisition");
     const row = page.getByRole("row").filter({ hasText: draftNo });
     await expect(row).toHaveCount(1);
-    // Row actions: View, pencil, delete (the shared table names only View)
-    await row.getByRole("button", { name: "View" }).locator("xpath=following::button[2]").click();
+    // Row actions behind ⋮: View, Edit, Delete
+    await row.getByRole("button", { name: "Actions" }).click();
+    await page.locator(".chakra-popover__content:visible").getByRole("button", { name: "Delete", exact: true }).click();
     const confirm = page.getByRole("alertdialog").or(page.getByRole("dialog")).filter({ hasText: "Are you sure you want to delete this Material Requisition?" });
     await expect(confirm).toBeVisible();
     // Delete waits for the reason

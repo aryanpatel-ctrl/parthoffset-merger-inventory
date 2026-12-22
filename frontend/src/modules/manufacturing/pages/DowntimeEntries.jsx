@@ -8,9 +8,9 @@ import { StatusBadge, StatusTabs } from "../components/JobSheetParts";
 /** One tab per status (owner 2026-11-17: the tabs a Downtime Entry needs, no status dropdown), in the order of the work */
 const TABS = {
   all: { label: "All", color: "#275B9B", statuses: ["running", "ended"] },
-  running: { label: "Down now", color: "#805AD5", statuses: ["running"] },
+  running: { label: "Down now", color: "#9857FF", statuses: ["running"] },
   ended: { label: "Ended", color: "#1BC5BD", statuses: ["ended"] },
-  cancelled: { label: "Cancelled", color: "#4A5568", statuses: ["cancelled"] },
+  cancelled: { label: "Cancelled", color: "#6c757d", statuses: ["cancelled"] },
 };
 const hm = (m) => (m >= 60 ? `${Math.floor(m / 60)} h ${m % 60} min` : `${m} min`);
 const when = (local) => (local ? local.replace("T", " ") : "");
@@ -43,7 +43,7 @@ export default function DowntimeEntries() {
         setFilters={setFilters}
         status="all"
         columns={[
-          { name: "Entry No", value: "number", render: (r) => <Text as="span" fontWeight="semibold" data-testid={`dte-${r.number}`}>{r.number}</Text> },
+          { name: "Entry No", value: "number", render: (r) => <Text as="span" data-testid={`dte-${r.number}`}>{r.number}</Text> },
           { name: "Workstation", value: "machineName", sortValue: "machine", render: (r) => r.machineName || "-" },
           { name: "Stop Reason", value: "reason", render: (r) => <Text as="span" noOfLines={1} maxW="14rem">{r.reason || "-"}</Text> },
           { name: "From", value: "from", sortValue: "fromAt", render: (r) => <Text as="span" whiteSpace="nowrap">{when(r.from) || "-"}</Text> },

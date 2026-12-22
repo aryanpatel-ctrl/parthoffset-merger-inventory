@@ -1,6 +1,9 @@
-import { Box } from "@chakra-ui/react";
+import { Box, Tag } from "@chakra-ui/react";
 import { useErpLook } from "./docLook";
 import { getIndicator } from "./statusRegistry.js";
+import { TONE_COLOURS } from "../list/StatusTabs";
+
+const c0 = (ind) => ind.color || "gray";
 
 /**
  * The one status pill of a document (UI standard §3.1 / §4.3). Label and colour come only from the
@@ -16,8 +19,18 @@ export default function StatusIndicator({ docType, doc, dirty = false, isNew = f
   const ind = indicator || getIndicator(docType, doc, { dirty, isNew });
   if (!ind) return null;
   const head = size === "md";
+  // A list cell (owner 2026-12-21: every list as Job Sheet / Art Work): a solid badge in its status's colour, white words
+  if (!head && !onClick && dot === undefined) {
+    return (
+      <Tag size="sm" variant="solid" bg={TONE_COLOURS[c0(ind)] ?? TONE_COLOURS.gray} color="white" whiteSpace="nowrap" maxW={maxW ?? "170px"}
+        title={ind.label} data-indicator={ind.key || c0(ind)}>
+        <Box as="span" overflow="hidden" textOverflow="ellipsis">{ind.label}</Box>
+      </Tag>
+    );
+  }
   // ERPNext's head pill: no dot, 13px, 4.5px 8px, a little apart from the title
-  const showDot = dot ?? (head && !erp);
+  // No dot (owner 2026-12-21: the head pill as Art Work's "Approved R01": the words in a pale pill)
+  const showDot = dot ?? false;
   const c = ind.color || "gray";
   return (
     <Box

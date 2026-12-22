@@ -141,7 +141,7 @@ export default function PaymentTermsTemplates() {
         status="all"
         reload={reload}
         columns={[
-          { name: "Template Name", value: "templateName", render: (r) => <Text as="span" fontWeight="semibold">{r.templateName}</Text> },
+          { name: "Template Name", value: "templateName", render: (r) => <Text as="span">{r.templateName}</Text> },
           { name: "Payment Terms", value: "scheduleWords", render: (r) => r.scheduleWords || "-" },
           { name: "Code", value: "code", render: (r) => r.code },
           { name: "Suppliers", value: "suppliers", render: (r) => r.suppliers ?? 0 },

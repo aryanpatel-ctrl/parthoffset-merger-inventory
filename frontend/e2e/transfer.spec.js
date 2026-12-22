@@ -3,7 +3,7 @@
  * rate, the destination gets a row of its own), more than is left is refused, and cancelling the transfer puts
  * every kilo back where it was. The stock list and the ledger agree at each step.
  */
-import { test, expect } from "./fixtures";
+import { test, expect, pickBin } from "./fixtures";
 
 const rowsOf = async (api, itemName) => {
   const res = await api.get("/inventory/stock", { limit: 100, search: itemName });
@@ -18,8 +18,8 @@ test("transfer form: 20 of 60 Kg to another bin, an over-transfer refused, then 
   const fill = async (qty) => {
     await page.goto("/admin/inventory/stock-transfer/create");
     await page.getByRole("combobox", { name: "Purpose" }).selectOption({ label: "Transfer between bins" });
-    await page.getByRole("combobox", { name: "From bin" }).selectOption({ label: seed.bin.name });
-    await page.getByRole("combobox", { name: "To bin" }).selectOption({ label: binB.name });
+    await pickBin(page.getByRole("combobox", { name: "From bin" }), seed.bin.name);
+    await pickBin(page.getByRole("combobox", { name: "To bin" }), binB.name);
     await page.getByRole("button", { name: "Add a lot" }).click();
     const lot = page.getByRole("row", { name: /Choose a lot/ });
     // The lot's label carries what is left in it ("… · K1 · 60 Kg"): pick it by its item, bin and batch

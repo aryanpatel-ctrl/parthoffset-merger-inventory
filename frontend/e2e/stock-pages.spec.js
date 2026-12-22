@@ -33,7 +33,8 @@ test("Stock Balance → item page with its movements, a cancelled receipt; a GRN
   await expect(row).toContainText("5 quarantine");
 
   // The item page: the usable lot and the quarantine lot; the emptied lot of the cancelled receipt is not listed
-  await row.getByRole("button").first().click();
+  await row.getByRole("button", { name: "Actions" }).click(); // the row's ⋮ menu
+  await page.locator(".chakra-popover__content:visible").getByRole("button", { name: "View" }).click();
   await expect(page).toHaveURL(/\/inventory\/stock\/item\//);
   await expect(page.getByRole("heading", { name: item })).toBeVisible();
   await expect(noticeOf(page)).toContainText("35 Kg usable");

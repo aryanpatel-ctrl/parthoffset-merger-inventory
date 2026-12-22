@@ -235,7 +235,7 @@ export default function ItemGroups() {
   return (
     <Box bg="bg.subtle" minH="100%" data-testid="item-groups">
       <Helmet><title>Item Group | Parthoffset</title></Helmet>
-      <ErpPageHead title="Item Group" subtitle="How the company groups its items: one tree under All Item Groups" />
+      <ErpPageHead listPage title="Item Group" subtitle="How the company groups its items: one tree under All Item Groups" />
       <Box px={{ base: 3, md: 5 }} py={4}>
         <Flex gap={3} mb={3} wrap="wrap" align="center">
           <ErpStatusFilter label="Item type" testId="item-group-types" items={[{ key: "", label: "All", active: !type, onClick: () => setType("") }, ...types.map((t) => ({ ...t, active: type === t.key, onClick: () => setType(t.key) }))]} />

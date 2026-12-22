@@ -14,7 +14,6 @@ import {
   Text,
   Tooltip,
 } from "@chakra-ui/react";
-import { Link as RouterLink } from "react-router-dom";
 import { useErpLook } from "./docLook";
 import { ERP, erpButton } from "../erp/erpTokens";
 import { FiChevronDown, FiMoreHorizontal, FiPrinter } from "react-icons/fi";
@@ -84,8 +83,8 @@ export default function DocHeader({
   onPrint,
   scrolled = false,
   busy = false,
-  // The ERPNext look: the trail before the title (Home / Inventory / Review / MR-…), as ERPNext's page head
-  breadcrumbs = [],
+  // No longer shown (owner 2026-12-21: the top bar holds the page's trail); kept so pages passing it keep working
+  breadcrumbs: _breadcrumbs = [], // eslint-disable-line no-unused-vars
 }) {
   const lock = useClickLock();
   const erp = useErpLook();
@@ -127,16 +126,11 @@ export default function DocHeader({
     >
       <HStack spacing={2} minW={0} flex="1">
         {erp ? (
-          // ERPNext: Home / Module / List / Title, the title in 16px, the trail in its light grey
-          <HStack spacing="6px" minW={0} fontSize="16px" fontWeight={500} lineHeight="16px" letterSpacing="0.32px">
-            {breadcrumbs.map((c) => (
-              <Fragment key={c.label}>
-                {c.to ? <Text as={RouterLink} to={c.to} color={ERP.light} whiteSpace="nowrap" _hover={{ color: ERP.text }}>{c.label}</Text> : <Text as="span" color={ERP.light} whiteSpace="nowrap">{c.label}</Text>}
-                <Text as="span" color={ERP.faint}>/</Text>
-              </Fragment>
-            ))}
-            <Text as="h1" color={ERP.heading} noOfLines={1} fontSize="16px" fontWeight={500}>{title}</Text>
-            {subtitle && <Text fontSize="13px" color={ERP.light} noOfLines={1} fontWeight={420}>{subtitle}</Text>}
+          // The title and its subtitle; the trail (Inventory / Purchase Orders) is the top bar's already (owner 2026-12-21:
+          // the SOB / Art Work / Job Sheet look, one trail a page)
+          <HStack spacing="8px" minW={0} lineHeight="20px">
+            <Text as="h1" color={ERP.heading} noOfLines={1} fontSize="15px" fontWeight={600}>{title}</Text>
+            {subtitle && <Text fontSize="12px" color={ERP.label} noOfLines={1}>{subtitle}</Text>}
           </HStack>
         ) : (
           <Box minW={0}>

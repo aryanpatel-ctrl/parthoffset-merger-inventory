@@ -1,27 +1,29 @@
 /**
- * ERPNext 16's desk, measured from a live Material Request form (frappe-bench, parthoffset.localhost, 2026-11-16):
- * the values its CSS gives (Inter 14px; text #383838, labels #525252, light #7c7c7c; controls #f3f3f3, 28px, 8px
- * corners; lines #ededed; grids 10px corners on #f8f8f8; the primary button #171717). Used by the ERPNext look
+ * The document pages' look. First measured from ERPNext 16's desk (2026-11-16); owner 2026-12-21: every inventory and
+ * manufacturing screen looks like our Sales Order Booking / Art Work / Job Sheet screens: Poppins, labels 11px #4C585B,
+ * section heads bold #4C585B, values black on the grey #f3f3f3 control, table heads on the lists' light blue
  */
 export const ERP = {
-  font: '"InterVariable", "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif',
-  heading: "#171717",
-  text: "#383838",
-  label: "#525252",
+  font: "'Poppins', Helvetica, sans-serif",
+  heading: "#1E1E1E",
+  text: "#1E1E1E",
+  label: "#4C585B",
   light: "#7c7c7c",
   faint: "#999999",
   control: "#f3f3f3",
   subtle: "#f8f8f8",
   border: "#ededed",
   border2: "#e2e2e2",
+  // A table's head, as the lists and the SOB form's history table
+  tableHead: "rgb(231, 240, 255)",
   // The main button: the app's own blue (owner 2026-11-16: back to the button the pages had), white text, darker on hover
   primary: "#275B9B",
   primaryHover: "#214e85",
   primaryText: "white",
   radius: "8px",
   radiusMd: "10px",
-  size: "14px",
-  sizeSm: "13px",
+  size: "13px",
+  sizeSm: "12px",
   headH: "48px",
   sidebarW: "278px",
 };
@@ -32,7 +34,7 @@ export const erpButton = (kind = "default") => ({
   minW: "auto",
   px: "8px",
   fontSize: ERP.size,
-  fontWeight: 420,
+  fontWeight: 500,
   borderRadius: ERP.radius,
   bg: kind === "primary" ? ERP.primary : kind === "danger" ? "#cc2929" : ERP.control,
   color: kind === "default" ? ERP.text : kind === "primary" ? ERP.primaryText : "white",

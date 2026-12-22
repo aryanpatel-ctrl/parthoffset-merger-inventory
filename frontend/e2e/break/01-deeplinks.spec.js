@@ -67,7 +67,7 @@ test("junk query on a sent PO (?edit=1&step=-3): the page opens on a real step a
   const supplier = await supplierOf(admin, "Junk PO Co");
   const { poId } = await sentPo(admin, { supplier, items: [{ itemType: "other", itemName: "Junk PO board", quantity: 5, unit: "Kg", rate: 10 }] });
   await page.goto(`/admin/inventory/purchase-order/${poId}?edit=1&step=-3`);
-  await expect(pillOf(page)).toHaveText("Sent to supplier");
+  await expect(pillOf(page)).toHaveText("To Receive");
   await expect(currentStep(page)).toHaveAccessibleName(/^View /);
   await expect(page.getByRole("button", { name: "Save", exact: true })).toHaveCount(0);
   await notWhite(page);

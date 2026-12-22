@@ -113,7 +113,7 @@ export default function SubcontractingReceiptDoc() {
   const linkTo = (to, text) => <Link as={RouterLink} to={to} color="fg.link">{text}</Link>;
 
   return (
-    <Box bg="bg.subtle" minH="100%">
+    <Box bg="white" minH="100%">
       <Helmet><title>{`${r.number} | Parthoffset`}</title></Helmet>
       <ErpPageHead title={r.number} indicator={<span data-testid="scr-status"><IndicatorPill type="subcontractingReceipt" doc={r} /></span>}
         subtitle={`${r.supplierName} · ${r.scoNumber} · ${r.service}`}

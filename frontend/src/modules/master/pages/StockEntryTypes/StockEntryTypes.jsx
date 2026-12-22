@@ -116,7 +116,7 @@ export default function StockEntryTypes() {
         status="all"
         reload={reload}
         columns={[
-          { name: "Name", value: "name", render: (r) => <Text as="span" fontWeight="semibold">{r.name}</Text> },
+          { name: "Name", value: "name", render: (r) => <Text as="span">{r.name}</Text> },
           { name: "Purpose", value: "purposeLabel", render: (r) => r.purposeLabel },
           { name: "Standard", value: "isStandard", render: (r) => (r.isStandard ? "Yes" : "-") },
           { name: "Posted By", value: "postedBy", render: (r) => r.postedBy || "-" },

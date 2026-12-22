@@ -15,13 +15,13 @@ const idOf = (x) => (x && typeof x === "object" ? x._id ?? x.id : x);
 const LOT_TABS = {
   all: { label: "All", color: "#275B9B", statuses: ["unrestricted", "quality", "blocked"] },
   unrestricted: { label: "Usable", color: "#1BC5BD", statuses: ["unrestricted"] },
-  quality: { label: "In QC", color: "#D69E2E", statuses: ["quality"] },
+  quality: { label: "In QC", color: "#FFA800", statuses: ["quality"] },
   blocked: { label: "Blocked", color: "#E53E3E", statuses: ["blocked"] },
 };
 const MOVE_TABS = {
   all: { label: "All", color: "#275B9B", statuses: ["posted", "cancelled"] },
   posted: { label: "Posted", color: "#1BC5BD", statuses: ["posted"] },
-  cancelled: { label: "Cancelled", color: "#4A5568", statuses: ["cancelled"] },
+  cancelled: { label: "Cancelled", color: "#6c757d", statuses: ["cancelled"] },
 };
 const KIND_WORDS = { write_off: "Written off", to_order: "To another order", release: "Released to usable" };
 
@@ -83,9 +83,9 @@ export default function FinishedGoodsStock() {
   const total = (data?.lots ?? []).reduce((t, l) => t + l.quantity, 0);
 
   return (
-    <Box bg="bg.subtle" minH="100%" data-testid="fg-stock">
+    <Box bg="white" minH="100%" data-testid="fg-stock">
       <Helmet><title>Finished Goods Stock | Parthoffset</title></Helmet>
-      <ErpPageHead title="Finished Goods Stock" subtitle={data ? `${formatNumber(total)} pieces in ${(data.lots ?? []).length} lots, each its order's` : "Each order's finished goods, lot by lot"} busy={busy} />
+      <ErpPageHead listPage title="Finished Goods Stock" subtitle={data ? `${formatNumber(total)} pieces in ${(data.lots ?? []).length} lots, each its order's` : "Each order's finished goods, lot by lot"} busy={busy} />
       <Box px={{ base: 3, md: 5 }} py={4}>
         {!data ? <Skeleton h="120px" /> : (
           <ErpCard>

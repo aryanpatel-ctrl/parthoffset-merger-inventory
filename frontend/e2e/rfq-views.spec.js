@@ -32,13 +32,14 @@ test("RFQ list: three views, cards open them, newest first, search by MR number"
   const newest = await approvedMr(api, apiAs, seed, "Newest glue");
 
   await page.goto("/admin/inventory/vendor-rfq");
-  const button = (name) => page.getByRole("group", { name: "RFQ status" }).getByRole("button", { name: new RegExp(`^${name} \\(\\d+\\)$`) });
+  const button = (name) => page.getByRole("group", { name: "RFQ status" }).getByRole("button", { name: new RegExp(`^${name}$`) });
   // One button per status after the search bar, each with its count; no "All" button: none chosen = every row
   // (user request 2026-10-23)
-  await expect(page.getByRole("group", { name: "RFQ status" }).getByRole("button")).toHaveText([
-    // Quotation Review on (user decision 2026-10-25): the RFQ's views end at "Sent for Quotation Review"
-    "Waiting to buy (1)", "Draft (0)", "Awaiting quotes (1)", "Quotes in (0)", "Sent for Quotation Review (0)", "Cancelled (0)",
-  ]);
+  // Quotation Review on (user decision 2026-10-25): the RFQ's views end at "Sent for Quotation Review". The counts are
+  // not shown (owner 2026-12-21: tabs as Art Work) but carried on each button
+  const views = [["Waiting to buy", 1], ["Draft", 0], ["Awaiting quotes", 1], ["Quotes in", 0], ["Sent for Quotation Review", 0], ["Cancelled", 0]];
+  await expect(page.getByRole("group", { name: "RFQ status" }).getByRole("button")).toHaveText(views.map(([name]) => name));
+  for (const [name, n] of views) await expect(button(name)).toHaveAttribute("data-count", String(n));
   // From the sidebar the first filter is chosen (user request 2026-10-26); ?view=all shows every row
   await expect(page.getByRole("group", { name: "RFQ status" }).getByRole("button", { pressed: true })).toHaveText(/^Waiting to buy/);
   await page.goto("/admin/inventory/vendor-rfq?view=all");

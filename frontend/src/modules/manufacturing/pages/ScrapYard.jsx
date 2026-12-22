@@ -15,7 +15,7 @@ import FieldsDialog from "../components/FieldsDialog";
 const SALE_TABS = {
   all: { label: "All", color: "#275B9B", statuses: ["sold", "cancelled"] },
   sold: { label: "Sold", color: "#1BC5BD", statuses: ["sold"] },
-  cancelled: { label: "Cancelled", color: "#4A5568", statuses: ["cancelled"] },
+  cancelled: { label: "Cancelled", color: "#6c757d", statuses: ["cancelled"] },
 };
 const saleStatus = (s) => (s.status === "cancelled" ? "cancelled" : "sold");
 
@@ -54,9 +54,9 @@ export default function ScrapYard() {
     read();
   };
   return (
-    <Box bg="bg.subtle" minH="100%" data-testid="scrap-yard">
+    <Box bg="white" minH="100%" data-testid="scrap-yard">
       <Helmet><title>Scrap Yard | Parthoffset</title></Helmet>
-      <ErpPageHead title="Scrap Yard" subtitle={data ? `${formatNumber(inYard)} Kg in the yard` : "The jobs' waste, by weight, and what was sold"}
+      <ErpPageHead listPage title="Scrap Yard" subtitle={data ? `${formatNumber(inYard)} Kg in the yard` : "The jobs' waste, by weight, and what was sold"}
         primary={maySell && lots.length ? { label: "New Scrap Sale", onClick: () => setSelling(true) } : undefined} busy={busy} />
       <Box px={{ base: 3, md: 5 }} py={4}>
         {!data ? <Skeleton h="120px" /> : (

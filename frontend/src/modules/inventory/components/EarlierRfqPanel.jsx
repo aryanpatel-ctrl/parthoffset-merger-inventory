@@ -30,7 +30,7 @@ const QUOTE_STATUS = { selected: ["Selected", "green"], rejected: ["Not selected
 
 const Pair = ({ label, children }) => (
   <Box>
-    <Text fontSize="10px" color="fg.muted" textTransform="uppercase" letterSpacing="0.03em">{label}</Text>
+    <Text fontSize="10px" color="#4C585B">{label}</Text>
     <Text fontSize="sm" color="fg.default">{children === null || children === undefined || children === "" ? "—" : children}</Text>
   </Box>
 );

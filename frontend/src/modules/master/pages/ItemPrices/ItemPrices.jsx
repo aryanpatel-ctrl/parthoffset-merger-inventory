@@ -123,7 +123,7 @@ export default function ItemPrices() {
         reload={reload}
         columns={[
           { name: "Price List", value: "priceListName", render: (r) => r.priceListName },
-          { name: "Item Code / Product", value: "productName", render: (r) => <Text as="span" fontWeight="semibold">{what(r)}</Text> },
+          { name: "Item Code / Product", value: "productName", render: (r) => <Text as="span">{what(r)}</Text> },
           { name: "Customer / Supplier", value: "customerName", render: (r) => party(r) },
           { name: "UOM", value: "uom", render: (r) => r.uom },
           { name: "Rate", value: "priceListRate", render: (r) => r.priceListRate },

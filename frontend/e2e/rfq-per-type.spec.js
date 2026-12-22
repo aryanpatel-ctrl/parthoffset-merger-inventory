@@ -3,7 +3,7 @@
  * column), each with its own Create RFQ (the form with that type's lines) and Create PO (the draft PO shown unsaved,
  * that type's lines only, the supplier chosen by the server; created only on Confirm, user decision 2026-10-25).
  */
-import { test, expect } from "./fixtures";
+import { test, expect, rowMenu } from "./fixtures";
 
 const day = (n) => new Date(Date.now() + n * 864e5).toLocaleDateString("en-CA", { timeZone: "Asia/Kolkata" });
 const idOf = (d) => d.data?._id || d._id;
@@ -12,7 +12,7 @@ test("an MR with paper and ink: one row per item type, each RFQ / PO for that ty
   const mr = await api.post("/inventory/material-requisition", {
     origin: "advance_purchase", purpose: { category: "safety_stock", text: "season buffer" }, requestingDepartment: "production", requiredDate: day(10),
     items: [
-      { itemType: "paper", itemName: "Typewise kraft 120", paperType: "Kraft", gsm: 120, quantity: 400, unit: "Kg" },
+      { itemType: "paper", itemName: "Typewise kraft 120", paperType: "Kraft", gsm: 120, length: 36, width: 23, quantity: 400, unit: "Kg" },
       { itemType: "ink", itemName: "Typewise varnish", quantity: 15, unit: "Kg" },
     ],
   });
@@ -31,7 +31,7 @@ test("an MR with paper and ink: one row per item type, each RFQ / PO for that ty
   await expect(paperRow.getByText("1 of 1 to buy")).toBeVisible();
 
   // The ink row's RFQ: the ink line only
-  await inkRow.getByRole("button", { name: "Create RFQ" }).click();
+  await (await rowMenu(page, inkRow)).getByRole("button", { name: "Create RFQ" }).click();
   await expect(page).toHaveURL(new RegExp(`/vendor-rfq/new\\?mrId=${mrId}&itemType=ink`));
   await expect(page.getByText("Typewise varnish")).toBeVisible({ timeout: 15_000 });
   await expect(page.getByText("Typewise kraft 120")).toHaveCount(0);
@@ -49,7 +49,7 @@ test("an MR with paper and ink: one row per item type, each RFQ / PO for that ty
     return (Array.isArray(rows) ? rows : []).filter((p) => String(p.materialRequisition?._id || p.materialRequisition) === String(mrId)).length;
   };
   const openPreview = async () => {
-    await page.getByRole("row").filter({ hasText: mrNumber }).filter({ hasText: "Paper" }).getByRole("button", { name: "Create PO" }).click();
+    await (await rowMenu(page, page.getByRole("row").filter({ hasText: mrNumber }).filter({ hasText: "Paper" }))).getByRole("button", { name: "Create PO" }).click();
     await expect(page).toHaveURL(new RegExp(`/purchase-order/new-from-mr\\?mr=${mrId}&itemType=paper`), { timeout: 15_000 });
     await expect(page.getByText(/Not saved yet: nothing is created until you click Confirm/)).toBeVisible({ timeout: 15_000 });
     await expect(page.getByText(/Supplier: Shree Paper Mart, last bought from them \(PO-/)).toBeVisible();

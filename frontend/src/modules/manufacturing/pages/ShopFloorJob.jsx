@@ -83,7 +83,7 @@ export default function ShopFloorJob() {
   const openCard = (o) => (mayRun && (UNLOCKED.includes(o.state) || o.status === "work_in_progress") ? open(o) : navigate(`/admin/manufacturing/operation-cards/${idOf(o)}`));
 
   return (
-    <Box bg="bg.subtle" minH="100%">
+    <Box bg="white" minH="100%">
       <Helmet><title>{`${job.number} · Shop Floor | Parthoffset`}</title></Helmet>
       <ErpPageHead
         title={job.number}
@@ -96,11 +96,11 @@ export default function ShopFloorJob() {
           <ErpCard mb={4} p={{ base: 3, md: 5 }} testId="floor-job-dashboard">
             <Flex justify="space-between" align="center" gap={4} wrap="wrap">
               <Box>
-                <Text fontSize="xs" fontWeight="semibold" color="fg.subtle" textTransform="uppercase">Operations done</Text>
+                <Text fontSize="xs" fontWeight="semibold" color="#4C585B">Operations done</Text>
                 <Box mt={1} w="16rem"><Progress done={sum.done} total={sum.total} testId="floor-job-progress" /></Box>
               </Box>
               <Box textAlign={{ base: "left", md: "right" }}>
-                <Text fontSize="xs" fontWeight="semibold" color="fg.subtle" textTransform="uppercase">Finished pieces</Text>
+                <Text fontSize="xs" fontWeight="semibold" color="#4C585B">Finished pieces</Text>
                 <Text fontSize="sm" color="fg.heading">{`${formatNumber(job.received ?? 0)} of ${formatNumber(job.pieces)} pcs received`}</Text>
               </Box>
             </Flex>

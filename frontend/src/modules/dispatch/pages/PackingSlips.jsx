@@ -44,7 +44,7 @@ export default function PackingSlips() {
         setFilters={setFilters}
         status="all"
         columns={[
-          { name: "Packing Slip", value: "number", render: (r) => <Text as="span" fontWeight="semibold" data-testid={`pac-${r.number}`}>{r.number}</Text> },
+          { name: "Packing Slip", value: "number", render: (r) => <Text as="span" data-testid={`pac-${r.number}`}>{r.number}</Text> },
           { name: "Dispatch", value: "dispatchNo", sortValue: null, render: (r) => r.dispatchNo || "-" },
           { name: "Challan No", value: "challanNo", sortValue: null, render: (r) => r.challanNo || "-" },
           { name: "Customer", value: "clientName", sortValue: null, render: (r) => <Text as="span" noOfLines={1} maxW="14rem">{r.clientName || "-"}</Text> },

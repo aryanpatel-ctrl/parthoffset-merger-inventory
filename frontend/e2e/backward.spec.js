@@ -4,7 +4,7 @@
  * GRN is cancelled from its page and the stock goes back to nothing. Every figure is checked against the backend
  * and the ledger.
  */
-import { test, expect, pillOf, noticeOf } from "./fixtures";
+import { test, expect, pillOf, noticeOf, rowMenu } from "./fixtures";
 
 const day = (n) => new Date(Date.now() + n * 864e5).toLocaleDateString("en-CA", { timeZone: "Asia/Kolkata" });
 const idOf = (d) => d.data?._id || d._id;
@@ -23,7 +23,7 @@ test("sent PO: cancelled from the PO list (reason needed), the page shows it wit
   // Cancel on the PO list: refused without a reason, done with one
   await page.goto("/admin/inventory/purchase-order?view=all"); // every status (a bare URL opens the first filter)
   const row = page.getByRole("row").filter({ hasText: poNumber });
-  await row.getByRole("button", { name: "Cancel PO" }).click();
+  await (await rowMenu(page, row)).getByRole("button", { name: "Cancel PO" }).click();
   const cancel = page.getByRole("alertdialog", { name: new RegExp(`Cancel ${poNumber}`) });
   await cancel.getByRole("button", { name: "Cancel PO" }).click();
   await expect(cancel).toBeVisible();                       // refused without a reason
@@ -41,7 +41,7 @@ test("sent PO: cancelled from the PO list (reason needed), the page shows it wit
 
   // Amend on the list: a corrected draft copy with the next number, linked back
   await page.goto("/admin/inventory/purchase-order?view=all");
-  await page.getByRole("row").filter({ hasText: poNumber }).getByRole("button", { name: "Amend" }).click();
+  await (await rowMenu(page, page.getByRole("row").filter({ hasText: poNumber }))).getByRole("button", { name: "Amend" }).click();
   await expect(page).toHaveURL(/\/inventory\/purchase-order\/[0-9a-f]{24}\?edit=1$/);
   expect(page.url()).not.toContain(poId);
   const amended = await api.get(`/inventory/purchase-order/${new URL(page.url()).pathname.split("/").pop()}`);

@@ -179,7 +179,7 @@ export default function Tools() {
         status="all"
         reload={reload}
         columns={[
-          { name: "Code", value: "code", sortValue: null, render: (r) => <Text as="span" fontWeight="semibold" data-testid={`tool-${r.code}`}>{r.code}</Text> },
+          { name: "Code", value: "code", sortValue: null, render: (r) => <Text as="span" data-testid={`tool-${r.code}`}>{r.code}</Text> },
           { name: "Name", value: "name", sortValue: null, render: (r) => <Text as="span" noOfLines={1} maxW="14rem">{r.name}</Text> },
           { name: "Kind", value: "kind", sortValue: null, render: (r) => r.kindLabel || kindLabel(r.kind) },
           { name: "Client", value: "clientName", sortValue: null, render: (r) => <Text as="span" noOfLines={1} maxW="11rem">{r.clientName || "-"}</Text> },

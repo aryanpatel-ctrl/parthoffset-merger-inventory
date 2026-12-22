@@ -8,7 +8,7 @@ import { test, expect, approvedMr, day, ddmmyyyy, idOf, sentPo } from "./support
 test.use({ actionTimeout: 15_000 });
 
 test("Sheets counted: the form shows the sheets the weight gives and the difference; the GRN page shows expected and counted", async ({ team, admin, seed }) => {
-  const paper = await admin.post("/paper", { quality: "Count Board", gsm: 300, mill: "ITC", sizeWidth: "23", sizeLength: "36", hsnCode: "4810", status: "1" });
+  const paper = await admin.post("/paper", { paperType: ((t) => t?._id ?? t?.id)(await admin.post("/paper-type", { name: "PT Count", status: 1 })), quality: "Count Board", gsm: 300, mill: "ITC", sizeWidth: "23", sizeLength: "36", hsnCode: "4810", status: "1" });
   const supplier = idOf(await admin.post("/supplier", { supplierName: "Weight Paper Mart", itemTypes: ["paper"], gstRegistrationType: "unregistered", status: 1 }));
   // 100 kg of 23 × 36 in, 300 GSM = 624 sheets by the PO's conversion (6.24 a kg)
   const po = await sentPo(admin, { supplier, items: [{ itemType: "paper", item: idOf(paper), itemModel: "Paper", itemName: paper.name, quantity: 100, unit: "Kg", rate: 80 }] });
@@ -33,7 +33,7 @@ test("Sheets counted: the form shows the sheets the weight gives and the differe
 });
 
 test("RFQ: a paper opens in Kg with its sheets beside it, the buyer may ask it in Sheets or Ream; the RFQ page shows both", async ({ team, admin }) => {
-  const paper = await admin.post("/paper", { quality: "Kg Board", gsm: 300, mill: "ITC", sizeWidth: "23", sizeLength: "36", hsnCode: "4810", status: "1" });
+  const paper = await admin.post("/paper", { paperType: ((t) => t?._id ?? t?.id)(await admin.post("/paper-type", { name: "PT Kg", status: 1 })), quality: "Kg Board", gsm: 300, mill: "ITC", sizeWidth: "23", sizeLength: "36", hsnCode: "4810", status: "1" });
   await admin.post("/supplier", { supplierName: "Kg Paper Mart", itemTypes: ["paper"], gstRegistrationType: "unregistered", status: 1 });
   const p = { requester: await team.api("requester"), approver: await team.api("approver") };
   // 23 × 36 in, 300 GSM is 6.24 sheets a Kg: 3,000 sheets are about 480.8 Kg
@@ -41,7 +41,8 @@ test("RFQ: a paper opens in Kg with its sheets beside it, the buyer may ask it i
   const buyer = await team.page("buyer");
   await buyer.goto("/admin/inventory/vendor-rfq?view=waiting");
   const row = buyer.getByRole("row").filter({ hasText: mr.requisitionNo });
-  await row.getByRole("button", { name: "Create RFQ" }).click();
+  await row.getByRole("button", { name: "Actions" }).click(); // the row's ⋮ menu
+  await buyer.locator(".chakra-popover__content:visible").getByRole("button", { name: "Create RFQ" }).click();
 
   const qty = buyer.getByTestId("rfq-line-quantity");
   const stock = buyer.getByTestId("rfq-line-stock");

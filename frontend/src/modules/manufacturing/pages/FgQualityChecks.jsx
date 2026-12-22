@@ -1,8 +1,9 @@
 import { useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { Helmet } from "react-helmet";
-import { useQuery } from "@tanstack/react-query";
-import { Button, Text } from "@chakra-ui/react";
+import { Text, Tooltip } from "@chakra-ui/react";
+import { FiClipboard } from "react-icons/fi";
+import CustomIconButton from "../../../shared/components/forms/CustomIconButton";
 import apiClient from "../../../api/client";
 import ListingLayout from "../../../Admin/layouts/ListingLayout";
 import { usePermission } from "../../../hooks/usePermission";
@@ -16,9 +17,9 @@ const TO_INSPECT = { receiptStatus: { $in: ["to_inspect"] } };
 const RESULT = {
   accepted: { label: "Accepted", color: "#1BC5BD", statuses: [] },
   rejected: { label: "Rejected", color: "#E53E3E", statuses: [] },
-  partly: { label: "Partly Accepted", color: "#D69E2E", statuses: [] },
+  partly: { label: "Partly Accepted", color: "#FFA800", statuses: [] },
   on_hold: { label: "On Hold", color: "#DD6B20", statuses: [] },
-  cancelled: { label: "Cancelled", color: "#4A5568", statuses: [] },
+  cancelled: { label: "Cancelled", color: "#6c757d", statuses: [] },
 };
 const resultOf = (r) => (r.status === "cancelled" ? "cancelled" : r.onHold ? "on_hold" : !(r.rejected || r.rework) ? "accepted" : !r.accepted ? "rejected" : "partly");
 
@@ -33,15 +34,11 @@ export default function FgQualityChecks() {
   const { hasPermission } = usePermission();
   // Inspecting is its own right (owner 2026-11-22)
   const mayChange = hasPermission("fgQc_decide");
-  const waiting = useQuery({
-    queryKey: ["fg-quality-to-inspect"],
-    queryFn: async () => (await apiClient.get(`/production-jobs/receipts?page=1&limit=1&filter=${encodeURIComponent(JSON.stringify({ $and: [TO_INSPECT] }))}`))?.data?.pagination?.total ?? 0,
-  });
   const TABS = {
-    to_inspect: { label: `To Inspect (${waiting.data ?? 0})`, color: "#DD6B20", statuses: [] },
+    to_inspect: { label: "To Inspect", color: "#DD6B20", statuses: [] },
     all: { label: "All", color: "#275B9B", statuses: ["decided", "cancelled"] },
-    decided: { label: "Submitted", color: "#3182CE", statuses: ["decided"] },
-    cancelled: { label: "Cancelled", color: "#4A5568", statuses: ["cancelled"] },
+    decided: { label: "Submitted", color: "#0073e9", statuses: ["decided"] },
+    cancelled: { label: "Cancelled", color: "#6c757d", statuses: ["cancelled"] },
   };
   const { busy, act } = useDocAction();
   const [inspecting, setInspecting] = useState(null);
@@ -50,7 +47,7 @@ export default function FgQualityChecks() {
   const [tab, setTab] = useState("all");
   const decide = async (body) => {
     const done = await act(() => apiClient.post(`/fg-quality-checks/receipt/${inspecting}`, body), { title: "Quality Check saved", message: "Accepted pieces are usable; rejected and rework are in quarantine; on hold wait for Decide hold" }, "Not saved");
-    if (done) { setInspecting(null); waiting.refetch(); navigate(`/admin/manufacturing/quality/${done.data?._id ?? done._id}`); }
+    if (done) { setInspecting(null); navigate(`/admin/manufacturing/quality/${done.data?._id ?? done._id}`); }
   };
   const tabs = <StatusTabs tabs={TABS} tab={tab} onTab={setTab} testId="qc-tabs" />;
   const common = { searchFields: ["number"], query, setQuery, filters, setFilters, status: "all", extraButtons: tabs, createPermission: false, deletePermission: false, viewPermission: true };
@@ -64,14 +61,20 @@ export default function FgQualityChecks() {
           viewurl="/manufacturing/receipts"
           preFilters={TO_INSPECT}
           columns={[
-            { name: "Production Receipt", value: "number", render: (r) => <Text as="span" fontWeight="semibold" data-testid={`qc-waiting-${r.number}`}>{r.number}</Text> },
+            { name: "Production Receipt", value: "number", render: (r) => <Text as="span" data-testid={`qc-waiting-${r.number}`}>{r.number}</Text> },
             { name: "Work Order", value: "jobNumber", render: (r) => r.jobNumber || "-" },
             { name: "Received", value: "receiptDate", render: (r) => (r.receiptDate ? formatDate(r.receiptDate) : "-") },
             { name: "Pieces", value: "pieces", sortValue: null, render: (r) => formatNumber(r.pieces) },
             { name: "Final / Rework", value: "kind", sortValue: null, render: (r) => [r.final ? "Final" : null, r.rework ? "Rework" : null].filter(Boolean).join(" · ") || "-" },
           ]}
           updatePermission={false}
-          renderExtraActions={mayChange ? (r) => <Button size="xs" variant="primary" onClick={() => setInspecting(r._id)} data-testid={`qc-inspect-${r.number}`}>Inspect</Button> : null}
+          renderExtraActions={mayChange ? (r) => (
+            <Tooltip label="Inspect" placement="top">
+              <span>
+                <CustomIconButton designType={1} size="xs" icon={<FiClipboard color="#0073e9" />} aria-label="Inspect" onClick={() => setInspecting(r._id)} data-testid={`qc-inspect-${r.number}`} />
+              </span>
+            </Tooltip>
+          ) : null}
           actionsWidth={mayChange ? "140px" : null}
           moduleName="fgQualityToInspect"
         />
@@ -82,7 +85,7 @@ export default function FgQualityChecks() {
           updateurl="/manufacturing/quality/edit"
           preFilters={{ checkStatus: { $in: TABS[tab].statuses } }}
           columns={[
-            { name: "Check No", value: "number", render: (r) => <Text as="span" fontWeight="semibold" data-testid={`qc-row-${r.number}`}>{r.number}</Text> },
+            { name: "Check No", value: "number", render: (r) => <Text as="span" data-testid={`qc-row-${r.number}`}>{r.number}</Text> },
             { name: "Production Receipt", value: "receiptNumber", render: (r) => r.receiptNumber || "-" },
             { name: "Work Order", value: "jobNumber", render: (r) => r.jobNumber || "-" },
             { name: "Inspection Date", value: "inspectionDate", render: (r) => (r.inspectionDate ? formatDate(r.inspectionDate) : "-") },

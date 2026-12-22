@@ -30,7 +30,7 @@ const Muted = ({ children }) => <Text as="span" color="fg.subtle">{children}</Te
 /** One figure of the summary strip */
 const Figure = ({ label, value, hint, color }) => (
   <Box borderWidth="1px" borderColor="border.default" borderRadius="md" px={3} py={2} bg="bg.surface">
-    <Text fontSize="xs" color="fg.muted" textTransform="uppercase" letterSpacing="0.04em">{label}</Text>
+    <Text fontSize="xs" color="#4C585B">{label}</Text>
     <Text fontSize="lg" fontWeight="semibold" color={color || "fg.default"} sx={{ fontVariantNumeric: "tabular-nums" }}>{value}</Text>
     {hint && <Text fontSize="xs" color="fg.subtle">{hint}</Text>}
   </Box>

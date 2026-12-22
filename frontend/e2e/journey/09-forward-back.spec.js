@@ -133,7 +133,7 @@ const expectStockScreen = async (w, { usable, quarantine, total }) => {
 const expectEndScreens = async (w) => {
   const b = await w.page("buyer");
   await b.goto(`/admin/inventory/purchase-order/${w.poId}`);
-  await expect(pillOf(b)).toHaveText("Partly received");
+  await expect(pillOf(b)).toHaveText("To Receive");
   await expect(b.locator("#po-items tbody tr").first()).toContainText(`${num(ACCEPTED)} Sheets`);
   // The RFQ stays "Sent for Quotation Review"; its PO is on the review's step 2 (user decision 2026-10-25)
   await b.goto(`/admin/inventory/vendor-rfq/${w.rfqId}`);
@@ -157,7 +157,7 @@ const expectWaiting = async (w, waiting) => {
   const p = await w.page("buyer");
   await p.goto("/admin/inventory/vendor-rfq?view=waiting");
   // Only this MR exists in the test: the view's own count says 1 or 0, and the row is there or not
-  await expect(p.getByRole("group", { name: "RFQ status" }).getByRole("button", { name: /^Waiting to buy/ })).toHaveText(`Waiting to buy (${waiting ? 1 : 0})`);
+  await expect(p.getByRole("group", { name: "RFQ status" }).getByRole("button", { name: /^Waiting to buy/ })).toHaveAttribute("data-count", waiting ? "1" : "0");
   await expect(p.getByRole("row").filter({ hasText: w.mrNo })).toHaveCount(waiting ? 1 : 0);
 };
 /** Inventory › Review row of the paper: "Not sent" / "Sent · <date>" (the RFQ column) */
@@ -222,7 +222,8 @@ const fwd = {
   async rfqDraft(w) {
     const p = await w.page("buyer");
     await p.goto("/admin/inventory/vendor-rfq?view=waiting");
-    await p.getByRole("row").filter({ hasText: w.mrNo }).getByRole("button", { name: "Create RFQ" }).click();
+    await p.getByRole("row").filter({ hasText: w.mrNo }).getByRole("button", { name: "Actions" }).click(); // the row's ⋮ menu
+    await p.locator(".chakra-popover__content:visible").getByRole("button", { name: "Create RFQ" }).click();
     await expect(p).toHaveURL(/\/vendor-rfq\/new\?mrId=/);
     await expect(p.getByText(PAPER).first()).toBeVisible({ timeout: 15_000 });
     // A paper opens in Kg (12-sheets-counted); these mills quote by the sheet
@@ -320,7 +321,7 @@ const fwd = {
     const dialog = p.getByRole("dialog", { name: /Send the PO to/ });
     await dialog.getByRole("radio", { name: /I will send it myself/ }).check({ force: true });
     await dialog.getByRole("button", { name: "Mark as sent" }).click();
-    await expect(pillOf(p)).toHaveText("Sent to supplier");
+    await expect(pillOf(p)).toHaveText("To Receive");
     w.poNo = (await w.api.buyer.get(`/inventory/purchase-order/${w.poId}`)).poNumber;
   },
   /** Sanjay: New gate entry for the PO → vehicle, challan, 600 → Record at gate */
@@ -424,7 +425,8 @@ const back = {
   async cancelPo(w, reason) {
     const p = await w.page("buyer");
     await p.goto("/admin/inventory/purchase-order?view=all");
-    await p.getByRole("row").filter({ hasText: w.poNo }).getByRole("button", { name: "Cancel PO" }).click();
+    await p.getByRole("row").filter({ hasText: w.poNo }).getByRole("button", { name: "Actions" }).click(); // the row's ⋮ menu
+    await p.locator(".chakra-popover__content:visible").getByRole("button", { name: "Cancel PO" }).click();
     const dialog = p.getByRole("alertdialog", { name: new RegExp(`Cancel ${w.poNo}`) });
     await dialog.getByRole("textbox").fill(reason);
     await dialog.getByRole("button", { name: "Cancel PO" }).click();
@@ -491,7 +493,8 @@ const back = {
   async cancelRfq(w, reason) {
     const p = await w.page("buyer");
     await p.goto("/admin/inventory/vendor-rfq?view=all");
-    await p.getByRole("row").filter({ hasText: w.rfqNo }).getByRole("button", { name: "Cancel RFQ" }).click();
+    await p.getByRole("row").filter({ hasText: w.rfqNo }).getByRole("button", { name: "Actions" }).click(); // the row's ⋮ menu
+    await p.locator(".chakra-popover__content:visible").getByRole("button", { name: "Cancel RFQ" }).click();
     const dialog = p.getByRole("alertdialog", { name: `Cancel ${w.rfqNo}?` });
     await dialog.getByRole("textbox").fill(reason);
     await dialog.getByRole("button", { name: "Cancel document" }).click();
@@ -505,8 +508,9 @@ const back = {
     await p.goto("/admin/inventory/material-requisition?kind=prq");
     const row = p.getByRole("row").filter({ hasText: w.mrNo });
     await expect(row).toHaveCount(1);
-    // Row actions: View, pencil, delete (the shared table names only View)
-    await row.getByRole("button", { name: "View" }).locator("xpath=following::button[2]").click();
+    // Row actions behind ⋮: View, Edit, Delete
+    await row.getByRole("button", { name: "Actions" }).click();
+    await p.locator(".chakra-popover__content:visible").getByRole("button", { name: "Delete", exact: true }).click();
     const confirm = p.getByRole("alertdialog").or(p.getByRole("dialog")).filter({ hasText: "Are you sure you want to delete this Material Requisition?" });
     await confirm.getByRole("button", { name: "Select Reason" }).click();
     await p.getByRole("menuitem").first().click();
@@ -550,7 +554,8 @@ const back = {
   async sendBack(w, reason) {
     const p = await w.page("buyer");
     await p.goto("/admin/inventory/vendor-rfq?view=waiting");
-    await p.getByRole("row").filter({ hasText: w.mrNo }).getByRole("button", { name: "Send back" }).click();
+    await p.getByRole("row").filter({ hasText: w.mrNo }).getByRole("button", { name: "Actions" }).click(); // the row's ⋮ menu
+    await p.locator(".chakra-popover__content:visible").getByRole("button", { name: "Send back" }).click();
     const dialog = p.getByRole("alertdialog");
     await dialog.getByRole("textbox").fill(reason);
     await dialog.getByRole("button", { name: "Send back" }).click();
@@ -725,7 +730,7 @@ test("forward → all the way back → forward again: every undo restores the fi
     await expectHistory(w.api.storeHead, "grn", w.grnId, { name: w.users.storeHead.name, text: "Cancelled", why: "Wrong consignment booked against this PO" });
     await expect(activityOf(p)).toContainText(`${w.users.storeHead.name}`);
     await expectStockScreen(w, now.stock);
-    await poPage("Sent to supplier", "Goods can be received against it");
+    await poPage("To Receive", "Goods can be received against it");
     await gatePage("At the gate", { makeGrn: true });
   });
   await test.step("B2 A fresh GRN from the open gate entry goes to QC and is passed; Isha resets QC (Actions → Reset QC); Sanjay cancels the GRN (Actions → Cancel…, reason)", async () => {
@@ -754,7 +759,7 @@ test("forward → all the way back → forward again: every undo restores the fi
     expect(now.gate).toBe("cancelled");
     await expectHistory(w.api.storekeeper, "gateEntry", w.gateId, { name: w.users.storekeeper.name, text: "Cancelled", why: "Entry made by mistake, lorry left" });
     await gatePage("Cancelled", { makeGrn: false });
-    await poPage("Sent to supplier", "Goods can be received against it");
+    await poPage("To Receive", "Goods can be received against it");
   });
   await test.step("B4 Bharat cancels the PO from the PO list (Cancel PO, reason): its 600 are back on the MR to buy again (owner rule 2026-10-30), as when it was sent for RFQ", async () => {
     await back.cancelPo(w, "Client put the job on hold");
@@ -767,7 +772,10 @@ test("forward → all the way back → forward again: every undo restores the fi
     // The PO list: the cancelled PO is no longer cancellable
     const p = await w.page("buyer");
     await p.goto("/admin/inventory/purchase-order?view=all");
-    await expect(p.getByRole("row").filter({ hasText: w.poNo }).getByRole("button", { name: "Cancel PO" })).toHaveCount(0);
+    await p.getByRole("row").filter({ hasText: w.poNo }).getByRole("button", { name: "Actions" }).click(); // the row's ⋮ menu
+    await expect(p.locator(".chakra-popover__content:visible").getByRole("button", { name: "View", exact: true })).toBeVisible();
+    await expect(p.locator(".chakra-popover__content:visible").getByRole("button", { name: "Cancel PO" })).toHaveCount(0);
+    await p.keyboard.press("Escape");
   });
   await test.step("B5 Rekha's Quotation Review keeps nothing to release (owner rule): no Release to new RFQ; asked anyway, refused saying where the 600 went", async () => {
     const p = await w.page("reviewer");
@@ -1091,7 +1099,10 @@ test("Back buttons that must not work in a state are not offered, or are refused
     expect(await rfqMenu(p, "Alpha Paper House")).not.toContain("Undo selection…");
     await p.goto("/admin/inventory/vendor-rfq?view=all");
     await expect(p.getByRole("row").filter({ hasText: w.rfqNo })).toHaveCount(1);
-    await expect(p.getByRole("row").filter({ hasText: w.rfqNo }).getByRole("button", { name: "Cancel RFQ" })).toHaveCount(0);
+    await p.getByRole("row").filter({ hasText: w.rfqNo }).getByRole("button", { name: "Actions" }).click(); // the row's ⋮ menu
+    await expect(p.locator(".chakra-popover__content:visible").getByRole("button", { name: "View", exact: true })).toBeVisible();
+    await expect(p.locator(".chakra-popover__content:visible").getByRole("button", { name: "Cancel RFQ" })).toHaveCount(0);
+    await p.keyboard.press("Escape");
     const rfq = await w.api.buyer.get(`/inventory/rfq/${w.rfqId}`);
     // The selection is undone on the Quotation Review: no Undo there either, and the API refuses it
     const r = await w.page("reviewer");
@@ -1128,7 +1139,8 @@ test("Back buttons that must not work in a state are not offered, or are refused
     const before = await facts(w);
     const p = await w.page("buyer");
     await p.goto("/admin/inventory/purchase-order?view=all");
-    await p.getByRole("row").filter({ hasText: w.poNo }).getByRole("button", { name: "Cancel PO" }).click();
+    await p.getByRole("row").filter({ hasText: w.poNo }).getByRole("button", { name: "Actions" }).click(); // the row's ⋮ menu
+    await p.locator(".chakra-popover__content:visible").getByRole("button", { name: "Cancel PO" }).click();
     const dialog = p.getByRole("alertdialog", { name: new RegExp(`Cancel ${w.poNo}`) });
     await dialog.getByRole("textbox").fill("Try to cancel with goods at QC");
     await dialog.getByRole("button", { name: "Cancel PO" }).click();
@@ -1148,7 +1160,10 @@ test("Back buttons that must not work in a state are not offered, or are refused
     const p = await w.page("buyer");
     await p.goto("/admin/inventory/purchase-order?view=all");
     await expect(p.getByRole("row").filter({ hasText: w.poNo })).toHaveCount(1);
-    await expect(p.getByRole("row").filter({ hasText: w.poNo }).getByRole("button", { name: "Cancel PO" })).toHaveCount(0);
+    await p.getByRole("row").filter({ hasText: w.poNo }).getByRole("button", { name: "Actions" }).click(); // the row's ⋮ menu
+    await expect(p.locator(".chakra-popover__content:visible").getByRole("button", { name: "View", exact: true })).toBeVisible();
+    await expect(p.locator(".chakra-popover__content:visible").getByRole("button", { name: "Cancel PO" })).toHaveCount(0);
+    await p.keyboard.press("Escape");
     await refused(() => w.api.buyer.try.post(`/inventory/purchase-order/${w.poId}/cancel`, { reason: "try to cancel after posting" }), [w.poNo, "cannot be cancelled"]);
     const i = await w.page("inspector");
     await i.goto(`/admin/inventory/quality-check/${w.grnId}`);
@@ -1277,7 +1292,7 @@ test("fixed: cancelling a posted GRN writes '<store in-charge> sent this to <sup
   await back.cancelGrn(w, "storeHead", "Wrong consignment booked against this PO");
   const p = await w.page("buyer");
   await p.goto(`/admin/inventory/purchase-order/${w.poId}`);
-  await expect(pillOf(p)).toHaveText("Sent to supplier");
+  await expect(pillOf(p)).toHaveText("To Receive");
   await expect(activityOf(p)).toContainText(w.users.storeHead.name);
   await evidence(p, "bug-po-history-sent-by-grn-cancel");
   const list = await historyOf(w.api.buyer, "po", w.poId);

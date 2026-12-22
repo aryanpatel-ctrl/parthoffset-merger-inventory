@@ -91,7 +91,7 @@ const buildAll = async ({ team, admin, seed }) => {
   await admin.post(`/inventory/material-issue/${idOf(issue)}/return`, { itemIndex: 0, returnedQty: 5, reason: "left over after the run" });
   d.issue = idOf(issue);
   const { id: stockId } = await seed.seedStock({ itemName: "Walk gum", quantity: 20, rate: 5, unit: "Kg", batchNumber: "WG1" });
-  const adj = await admin.post("/inventory/adjustments", { adjustmentType: "decrease", reasonCode: "damaged", reasonDescription: "dried out", items: [{ itemType: "other", itemName: "Walk gum", inventoryStock: stockId, location: seed.bin.id, batchNumber: "WG1", unit: "Kg", adjustmentQty: -3 }] });
+  const adj = await admin.post("/inventory/adjustments", { adjustmentType: "correction", reasonCode: "damaged", reasonDescription: "dried out", items: [{ itemType: "other", itemName: "Walk gum", inventoryStock: stockId, location: seed.bin.id, batchNumber: "WG1", unit: "Kg", adjustmentQty: -3 }] });
   await admin.post(`/inventory/adjustments/${idOf(adj)}/submit`);
   d.adjustment = idOf(adj);
   const binB = await seed.seedBin();

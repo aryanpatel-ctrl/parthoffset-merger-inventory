@@ -146,7 +146,7 @@ export default function JobWorkChallanDoc() {
   const linkTo = (to, text) => <Link as={RouterLink} to={to} color="fg.link">{text}</Link>;
 
   return (
-    <Box bg="bg.subtle" minH="100%">
+    <Box bg="white" minH="100%">
       <Helmet><title>{`${ch.number} | Parthoffset`}</title></Helmet>
       <ErpPageHead title={ch.number} indicator={<span data-testid="jwc-status"><IndicatorPill type="jobWork" doc={ch} /></span>}
         subtitle={`${ch.supplierName} · ${ch.operation} · ${ch.jobNumber} · ${formatDate(ch.challanDate)}`}

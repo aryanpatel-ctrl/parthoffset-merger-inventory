@@ -2,7 +2,7 @@
  * The MR's own page (user decision 2026-10-22): it opens read-only; Edit unlocks the fields with Save / Cancel;
  * Submit for approval; no ⋯ menu. Steps: Fill Form → Submitted for approval.
  */
-import { test, expect, pillOf } from "./fixtures";
+import { test, expect, pillOf, rowMenu } from "./fixtures";
 
 const day = (n) => new Date(Date.now() + n * 864e5).toLocaleDateString("en-CA", { timeZone: "Asia/Kolkata" });
 const idOf = (d) => d.data?._id || d._id;
@@ -115,8 +115,8 @@ test("MR list: the pencil on a draft opens the MR in edit mode", async ({ page, 
   // An MR for stock: on the one MR list (owner 2026-11-11), its Draft view
   await page.goto("/admin/inventory/material-requisition");
   const row = page.getByRole("row").filter({ hasText: number });
-  // View, then the pencil
-  await row.getByRole("button").nth(1).click();
+  // The ⋮ menu's pencil
+  await (await rowMenu(page, row)).getByRole("button", { name: "Edit", exact: true }).click();
   await expect(page).toHaveURL(new RegExp(`/inventory/material-requisition/${idOf(mr)}$`));
   // Edit mode (nothing changed yet): Cancel · Submit for approval, fields editable
   await expect(page.getByRole("button", { name: "Cancel", exact: true })).toBeVisible();

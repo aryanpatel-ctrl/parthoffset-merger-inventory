@@ -5,6 +5,7 @@
  * same instant (a jittery mouse / a touch screen double tap), before the page can re-render.
  */
 import { test, expect, pillOf, day, idOf, rowsOf, headBtn, toastTexts, sentPo, reviewSelect, ddmmyyyy } from "../journey/support";
+import { pickBin } from "../fixtures";
 import { approvedMr, pendingMr, draftMr, quotedRfq, draftRfq, pendingCs, pendingQcGrn, supplierOf } from "./helpers";
 
 test.use({ actionTimeout: 15_000 });
@@ -174,7 +175,7 @@ test("PO: burst on Mark as sent → one number, the next PO gets the next number
   const dialog = p.getByRole("dialog", { name: /Send the PO to/ });
   await dialog.getByRole("radio", { name: /I will send it myself/ }).check({ force: true });
   await burst(dialog.getByRole("button", { name: "Mark as sent" }));
-  await expect(pillOf(p)).toHaveText("Sent to supplier");
+  await expect(pillOf(p)).toHaveText("To Receive");
   await p.waitForTimeout(1500);
   const po = await bharat.get(`/inventory/purchase-order/${poId}`);
   expect(await countActivity(bharat, "po", poId, /sent/)).toBe(1);
@@ -277,8 +278,8 @@ test("Stock Transfer: burst on Post → one transfer", async ({ page, admin, see
   const binB = await seed.seedBin();
   await page.goto("/admin/inventory/stock-transfer/create");
   await page.getByRole("combobox", { name: "Purpose" }).selectOption({ label: "Transfer between bins" });
-  await page.getByRole("combobox", { name: "From bin" }).selectOption({ label: seed.bin.name });
-  await page.getByRole("combobox", { name: "To bin" }).selectOption({ label: binB.name });
+  await pickBin(page.getByRole("combobox", { name: "From bin" }), seed.bin.name);
+  await pickBin(page.getByRole("combobox", { name: "To bin" }), binB.name);
   await page.getByRole("button", { name: "Add a lot" }).click();
   const lot = page.getByRole("row", { name: /Choose a lot/ });
   const label = (await lot.getByRole("option").allTextContents()).find((t) => t.startsWith(`Burst move kraft · ${seed.bin.name} · BM1`));
@@ -298,15 +299,16 @@ test("Stock Transfer: burst on Post → one transfer", async ({ page, admin, see
 test("Stock Adjustment: burst on Submit for Approval, then on Post to stock → one adjustment, posted once", async ({ page, admin, seed, guard }) => {
   await seed.seedStock({ itemName: "Burst gum", quantity: 20, rate: 5, unit: "Kg", batchNumber: "BG1" });
   await page.goto("/admin/inventory/stock-adjustment/new");
-  await page.getByRole("button", { name: "Correction" }).click();
-  await page.getByRole("menuitem", { name: /Decrease/ }).click();
+  // Stock Reconciliation (the form's default purpose): each line adds or removes
   await page.getByRole("button", { name: "Select reason" }).click();
   await page.getByRole("menuitem", { name: /Damaged/ }).click();
   await page.getByRole("textbox", { name: "Reason Description" }).fill("3 Kg dried out");
   await page.getByRole("button", { name: "Add Item" }).click();
   await page.getByRole("button", { name: "Select stock" }).click();
   await page.getByRole("menuitem", { name: /Burst gum/ }).click();
-  await page.getByRole("row", { name: /Burst gum/ }).getByRole("spinbutton", { name: /Qty to (add|remove)/ }).fill("3");
+  await page.getByRole("row", { name: /Burst gum/ }).getByRole("button", { name: /^(Add or remove|Add \+)$/ }).click();
+  await page.getByRole("menuitem", { name: /^Remove/ }).click();
+  await page.getByRole("row", { name: /Burst gum/ }).getByRole("spinbutton", { name: "Qty" }).fill("3");
   await burst(page.getByRole("button", { name: "Submit for Approval" }));
   await expect(page).toHaveURL(/\/inventory\/stock-adjustment\/[0-9a-f]{24}$/);
   await page.waitForTimeout(1500);

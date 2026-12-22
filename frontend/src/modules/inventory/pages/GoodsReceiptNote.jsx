@@ -119,7 +119,7 @@ export default function GoodsReceiptNote() {
           <span>
             <CustomIconButton
               designType={1}
-              icon={<FiSend color={canSubmit ? "#3182CE" : "#A0AEC0"} />}
+              icon={<FiSend color={canSubmit ? "#0073e9" : "#A0AEC0"} />}
               onClick={() => canSubmit && handleSubmitForQC(row._id)}
               isLoading={actionLoading === row._id}
               isDisabled={!canSubmit}
@@ -138,7 +138,7 @@ export default function GoodsReceiptNote() {
           <span>
             <CustomIconButton
               designType={1}
-              icon={<FiShield color="#805AD5" />}
+              icon={<FiShield color="#9857FF" />}
               onClick={() => navigate(`/admin/inventory/quality-check/${row._id}`)}
               size="xs"
               aria-label="Open Quality Check"
@@ -175,7 +175,7 @@ export default function GoodsReceiptNote() {
           <span>
             <CustomIconButton
               designType={1}
-              icon={<FiRotateCcw color="#3182CE" />}
+              icon={<FiRotateCcw color="#0073e9" />}
               onClick={() => amend(row._id)}
               isLoading={amending}
               size="xs"
@@ -214,7 +214,7 @@ export default function GoodsReceiptNote() {
     {
       name: "Items",
       render: (row) => (
-        <Badge colorScheme="blue">{row.items?.length || 0} items</Badge>
+        <>{row.items?.length || 0} {(row.items?.length || 0) === 1 ? "item" : "items"}</>
       ),
     },
     {

@@ -8,7 +8,7 @@
  * At every page: the pill / current step, the head buttons, the numbers against the API, no console errors, no
  * 5xx, and double clicks on the submit buttons must not make two documents.
  */
-import { test, expect, pillOf, noticeOf, API } from "./fixtures";
+import { test, expect, pillOf, noticeOf, API, rowMenu } from "./fixtures";
 
 const day = (n) => new Date(Date.now() + n * 864e5).toLocaleDateString("en-CA", { timeZone: "Asia/Kolkata" });
 const ddmmyyyy = (n) => { const [y, m, d] = day(n).split("-"); return `${d}/${m}/${y}`; };
@@ -165,8 +165,9 @@ test("journey: Purchase Requisition → Review → RFQ → PO → Gate entry →
     const row = page.getByRole("row").filter({ hasText: mrNumber });
     await expect(row).toHaveCount(1);
     // The waiting row offers Create RFQ / Create PO / Send back
-    await expect(row.getByRole("button", { name: "Create RFQ" })).toBeVisible();
-    await row.getByRole("button", { name: "Send back" }).click();
+    const actions = await rowMenu(page, row);
+    await expect(actions.getByRole("button", { name: "Create RFQ" })).toBeVisible();
+    await actions.getByRole("button", { name: "Send back" }).click();
     const dialog = page.getByRole("alertdialog");
     // An empty reason must not go through
     const confirm = dialog.getByRole("button", { name: "Send back" });
@@ -209,7 +210,7 @@ test("journey: Purchase Requisition → Review → RFQ → PO → Gate entry →
   let rfqId; let rfqNumber;
   await test.step("RFQ list → Create RFQ: two suppliers, deadline → Save Draft; Back + Save again must not make a second RFQ", async () => {
     await page.goto("/admin/inventory/vendor-rfq?view=waiting");
-    await page.getByRole("row").filter({ hasText: mrNumber }).getByRole("button", { name: "Create RFQ" }).click();
+    await (await rowMenu(page, page.getByRole("row").filter({ hasText: mrNumber }))).getByRole("button", { name: "Create RFQ" }).click();
     await expect(page).toHaveURL(/\/vendor-rfq\/new\?mrId=/);
     await expect(page.getByText("Journey glue").first()).toBeVisible({ timeout: 15_000 });
     // Rejected / held lines must not be offered
@@ -408,7 +409,7 @@ test("journey: Purchase Requisition → Review → RFQ → PO → Gate entry →
     const sendDlg = page.getByRole("dialog", { name: /Send the PO to/ });
     await sendDlg.getByRole("radio", { name: /I will send it myself/ }).check({ force: true });
     await sendDlg.getByRole("button", { name: "Mark as sent" }).dblclick();
-    await expect(pillOf(page)).toHaveText("Sent to supplier");
+    await expect(pillOf(page)).toHaveText("To Receive");
     const sent = await api.get(`/inventory/purchase-order/${poId}`);
     poNumber = sent.poNumber;
     expect(poNumber).toMatch(/^PO-\d{4}-\d{4}$/);
@@ -428,12 +429,12 @@ test("journey: Purchase Requisition → Review → RFQ → PO → Gate entry →
     const hold = page.getByRole("alertdialog", { name: new RegExp(`Put ${poNumber} on hold`) });
     await hold.getByRole("textbox").fill("Client payment pending");
     await hold.getByRole("button", { name: "Put on hold" }).dblclick();
-    await expect(pillOf(page)).toHaveText("On hold");
+    await expect(pillOf(page)).toHaveText("On Hold");
     await head(page, "PO on hold");
     await page.reload();
-    await expect(pillOf(page)).toHaveText("On hold");
+    await expect(pillOf(page)).toHaveText("On Hold");
     await page.getByRole("button", { name: "Resume" }).dblclick();
-    await expect(pillOf(page)).toHaveText("Sent to supplier");
+    await expect(pillOf(page)).toHaveText("To Receive");
     const resumed = await api.get(`/inventory/purchase-order/${poId}`);
     expect(resumed.hold?.active || false).toBe(false);
     expect(resumed.poStatus).toBe("sent_to_vendor");
@@ -586,7 +587,7 @@ test("fixed: stale PO tab — Send refused clearly ('it is Sent to Supplier') bu
   }
   await other.getByRole("button", { name: "Send to supplier…" }).click();
   await other.getByRole("dialog", { name: /Send the PO to/ }).getByRole("button", { name: "Mark as sent" }).click();
-  await expect(pillOf(other)).toHaveText("Sent to supplier");
+  await expect(pillOf(other)).toHaveText("To Receive");
   const number = (await api.get(`/inventory/purchase-order/${poId}`)).poNumber;
 
   // Stale tab: still a draft on screen, Send to supplier…
@@ -600,7 +601,7 @@ test("fixed: stale PO tab — Send refused clearly ('it is Sent to Supplier') bu
   expect(after.poNumber, "the PO keeps the number it got first").toBe(number);
   expect(log.server5xx).toEqual([]);
   // The stale tab must catch up to the real state
-  await expect(pillOf(page), "the stale tab should catch up after the refusal").toHaveText("Sent to supplier", { timeout: 5000 });
+  await expect(pillOf(page), "the stale tab should catch up after the refusal").toHaveText("To Receive", { timeout: 5000 });
   await ctx.close();
 });
 

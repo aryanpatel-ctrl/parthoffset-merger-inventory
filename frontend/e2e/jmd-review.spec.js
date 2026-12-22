@@ -77,7 +77,8 @@ test("Review: Stock ▸ shows only this item in the store and decides the line (
   await choice.getByLabel("From stock").fill("0");
   await expect(choice.getByLabel("Buy")).toHaveValue(String(less));
   await expect(choice.getByTestId("line-stock-problems")).toContainText("Choose a reason");
-  await popup.getByRole("button", { name: "Use this" }).click();
+  // Use this waits until what is listed in red is put right (blocked buttons explain on hover)
+  await expect(popup.getByRole("button", { name: "Use this" })).toBeDisabled();
   await expect(popup).toBeVisible();
   await choice.getByLabel("Why less").selectOption({ label: "Enough for the job" });
   await expect(choice.getByTestId("line-stock-problems")).toHaveCount(0);

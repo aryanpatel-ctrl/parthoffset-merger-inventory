@@ -32,7 +32,7 @@ test("PO page → GRN form → QC → post: the screens and the ledger agree", a
   expect(poNumber).toMatch(/^PO-\d{4}-\d{4}$/);
   await expect(page.getByRole("heading", { name: poNumber })).toBeVisible();
   await expect(notice).toContainText("Goods can be received against it");
-  await expect(pill).toHaveText("Sent to supplier");
+  await expect(pill).toHaveText("To Receive");
   expect((await api.get(`/inventory/purchase-order/${poId}`)).poStatus).toBe("sent_to_vendor");
 
   // New GRN (owner 2026-11-16): the draft GRN is made at once, with what is still due, and its page opens
@@ -94,7 +94,7 @@ test("PO page → GRN form → QC → post: the screens and the ledger agree", a
 
   // The PO page shows the receipt, the Stock list shows the row, the quarantine holds the 10
   await page.goto(`/admin/inventory/purchase-order/${poId}`);
-  await expect(pill).toHaveText("Partly received");
+  await expect(pill).toHaveText("To Receive");
   await expect(notice).toContainText("50 still to come");
   await expect(page.getByRole("row", { name: /Kraft paper/ })).toContainText("50 Kg");
   // Stock Balance: one row per item: 50 usable, item total 60 with 10 in quarantine
@@ -105,7 +105,8 @@ test("PO page → GRN form → QC → post: the screens and the ledger agree", a
   await expect(itemRow).toContainText("60 Kg");
   await expect(itemRow).toContainText("10 quarantine");
   // The item's page: the store lot (50, usable) and the quarantine lot (10)
-  await itemRow.getByRole("button").first().click();
+  await itemRow.getByRole("button", { name: "Actions" }).click(); // the row's ⋮ menu
+  await page.locator(".chakra-popover__content:visible").getByRole("button", { name: "View" }).click();
   await expect(page).toHaveURL(/\/inventory\/stock\/item\//);
   await expect(page.getByRole("row", { name: /50 Kg.*Usable/ })).toBeVisible();
   await expect(page.getByRole("row", { name: /10 Kg.*Quarantine/ })).toBeVisible();

@@ -92,7 +92,7 @@ export default function Units() {
         status="all"
         reload={reload}
         columns={[
-          { name: "Code", value: "code", render: (r) => <Text as="span" fontWeight="semibold">{r.code}</Text> },
+          { name: "Code", value: "code", render: (r) => <Text as="span">{r.code}</Text> },
           { name: "Name on Forms", value: "label", render: (r) => r.label || "-" },
           { name: "Decimals", value: "decimals", render: (r) => (r.decimals === 0 ? "Whole" : r.decimals) },
           { name: "Other Spellings", value: "aliases", render: (r) => listWords(r.aliases) },

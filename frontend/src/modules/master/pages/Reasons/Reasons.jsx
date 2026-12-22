@@ -92,7 +92,7 @@ export default function Reasons() {
         reload={reload}
         columns={[
           { name: "Kind", value: "kindLabel", sortValue: "kind", render: (r) => r.kindLabel || "-" },
-          { name: "Code", value: "code", render: (r) => <Text as="span" fontWeight="semibold">{r.code}</Text> },
+          { name: "Code", value: "code", render: (r) => <Text as="span">{r.code}</Text> },
           { name: "Reason", value: "label", render: (r) => <Text as="span" noOfLines={1} maxW="20rem">{r.label}</Text> },
           { name: "Note needed", value: "needsNote", render: (r) => (r.needsNote ? "Yes" : "No") },
           { name: "For documents", value: "appliesTo", render: (r) => <Text as="span" noOfLines={1} maxW="14rem">{documentWords(r.appliesTo, documents)}</Text> },

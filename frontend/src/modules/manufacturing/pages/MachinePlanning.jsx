@@ -151,10 +151,10 @@ export default function MachinePlanning() {
   ] : [];
 
   return (
-    <Box bg="bg.subtle" minH="100%" data-testid="machine-planning">
+    <Box bg="white" minH="100%" data-testid="machine-planning">
       {confirmDialog}
       <Helmet><title>Machine Planning | Parthoffset</title></Helmet>
-      <ErpPageHead title="Machine Planning" subtitle="Each machine's booked Operation Cards in its working time" />
+      <ErpPageHead listPage title="Machine Planning" subtitle="Each machine's booked Operation Cards in its working time" />
       <Flex gap={6} px={{ base: 3, md: 5 }} py={4} direction={{ base: "column", lg: "row" }} align="start">
         <ErpSidebar side="right" testId="planning-sidebar" groups={[
           { label: "Holidays", items: (board?.holidays ?? []).map((h) => ({ key: h._id ?? h.id, label: `${h.day} · ${h.name}`, sub: manyPlants ? plantName(h.plantId) : undefined, onClick: mayPlan ? () => removeHoliday(h) : undefined, testId: `holiday-${h.day}` })), empty: "No holiday yet: add one above the board" },

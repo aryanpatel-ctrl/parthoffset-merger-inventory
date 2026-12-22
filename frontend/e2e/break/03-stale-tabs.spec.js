@@ -9,7 +9,7 @@ import { draftMr, pendingQcGrn, supplierOf, approvedMr, quotedRfq } from "./help
 test.use({ actionTimeout: 15_000 });
 const field = (page, name) => page.locator(`[data-field="${name}"]`);
 const firstLine = (page) => page.locator("#po-items tbody tr").first();
-const errorToasts = async (p) => (await toastTexts(p)).filter((t) => /could not|not saved|changed|reload|already|cannot|not allowed|refused|error|is fulfilled/i.test(t));
+const errorToasts = async (p) => (await toastTexts(p)).filter((t) => /could not|not saved|not posted|changed|reload|already|cannot|not allowed|refused|error|is fulfilled/i.test(t));
 
 test("MR draft edited in two windows: the stale Save must not silently overwrite the other window's change", async ({ team }) => {
   const ravi = await team.api("requester");
@@ -182,8 +182,7 @@ test("Material Issue form open in two windows for the whole MR: the second Confi
 test("Stock adjustment form opened before stock was used: a decrease of more than is left is refused (no negative stock)", async ({ page, admin, seed, browser }) => {
   const { id: stockId } = await seed.seedStock({ itemName: "Stale gum", quantity: 20, rate: 5, unit: "Kg", batchNumber: "SG1" });
   await page.goto("/admin/inventory/stock-adjustment/new");
-  await page.getByRole("button", { name: "Correction" }).click();
-  await page.getByRole("menuitem", { name: /Decrease/ }).click();
+  // Stock Reconciliation (the form's default purpose): each line adds or removes
   await page.getByRole("button", { name: "Select reason" }).click();
   await page.getByRole("menuitem", { name: /Damaged/ }).click();
   await page.getByRole("textbox", { name: "Reason Description" }).fill("dried out in the tin");
@@ -191,12 +190,14 @@ test("Stock adjustment form opened before stock was used: a decrease of more tha
   await page.getByRole("button", { name: "Select stock" }).click();
   await page.getByRole("menuitem", { name: /Stale gum/ }).click();
   // Meanwhile 15 of the 20 are used by another adjustment (posted)
-  const other = await admin.post("/inventory/adjustments", { adjustmentType: "decrease", reasonCode: "damaged", reasonDescription: "used meanwhile", items: [{ itemType: "other", itemName: "Stale gum", inventoryStock: stockId, location: seed.bin.id, batchNumber: "SG1", unit: "Kg", adjustmentQty: -15 }] });
+  const other = await admin.post("/inventory/adjustments", { adjustmentType: "correction", reasonCode: "damaged", reasonDescription: "used meanwhile", items: [{ itemType: "other", itemName: "Stale gum", inventoryStock: stockId, location: seed.bin.id, batchNumber: "SG1", unit: "Kg", adjustmentQty: -15 }] });
   await admin.post(`/inventory/adjustments/${idOf(other)}/submit`);
   const o = await admin.get(`/inventory/adjustments/${idOf(other)}`);
   if (o.adjustmentStatus === "approved") await admin.post(`/inventory/adjustments/${idOf(other)}/post`);
   expect((await admin.stockRows("Stale gum")).reduce((n, r) => n + r.quantity, 0)).toBe(5);
-  await page.getByRole("row", { name: /Stale gum/ }).getByRole("spinbutton", { name: /Qty to (add|remove)/ }).fill("10");
+  await page.getByRole("row", { name: /Stale gum/ }).getByRole("button", { name: /^(Add or remove|Add \+)$/ }).click();
+  await page.getByRole("menuitem", { name: /^Remove/ }).click();
+  await page.getByRole("row", { name: /Stale gum/ }).getByRole("spinbutton", { name: "Qty" }).fill("10");
   await page.getByRole("button", { name: "Submit for Approval" }).click();
   await page.waitForTimeout(1500);
   if (/stock-adjustment\/[0-9a-f]{24}$/.test(page.url())) {

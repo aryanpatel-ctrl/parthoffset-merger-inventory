@@ -130,4 +130,20 @@ export const pillOf = (page) => page.locator("[data-indicator]").first();
 /** The notice line under the head (toasts are role=status too) */
 export const noticeOf = (page) => page.locator("[data-notice]");
 
+/**
+ * A list row's ⋮ Actions menu, opened (owner 2026-12-21: every list as Sales Order Booking: View, Edit, Delete and the
+ * list's own shortcuts sit in it). Returns the open menu to click in
+ */
+export const rowMenu = async (page, row) => {
+  await row.getByRole("button", { name: "Actions" }).click();
+  return page.locator(".chakra-popover__content:visible");
+};
+
 export { expect };
+
+/** A bin chosen by its name in a bin dropdown, whose options read "<name> - <plant>[ (kind)]" */
+export const pickBin = async (select, name) => {
+  const esc = String(name).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const value = await select.locator("option").filter({ hasText: new RegExp(`^${esc}( - |$)`) }).first().getAttribute("value");
+  await select.selectOption(value);
+};

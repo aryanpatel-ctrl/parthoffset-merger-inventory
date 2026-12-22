@@ -130,7 +130,6 @@ const KPICard = ({
           fontSize="xs"
           fontWeight="600"
           color={colors.subtext}
-          textTransform="uppercase"
           letterSpacing="0.5px"
         >
           {label}

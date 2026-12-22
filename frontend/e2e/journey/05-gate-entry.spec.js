@@ -84,7 +84,7 @@ test("Sent back at the gate: a reason is required; the entry is 'Sent back' with
   await dialog.getByRole("button", { name: "Send back" }).click();
   await expect(dialog).toBeHidden();
   await expect(store.getByText("Sent back: cartons wet from the rain, refused")).toBeVisible();
-  await expect(store.getByText("Sent back", { exact: true })).toBeVisible();
+  await expect(store.locator("#root").getByText("Sent back", { exact: true })).toBeVisible(); // the page's badge (the toast says it too)
   await expect(store.getByRole("button", { name: "Make GRN" })).toHaveCount(0);
   const saved = await storeApi.get(`/inventory/gate-entries/${idOf(gate)}`);
   expect(saved).toMatchObject({ entryStatus: "returned", returnReason: "cartons wet from the rain, refused" });

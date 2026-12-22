@@ -87,7 +87,7 @@ function OpCard({ op, title, sub, onOpen }) {
       </Flex>
       <Box mt={2.5}>
         <Flex justify="space-between" align="baseline" mb="4px" gap={1}>
-          <Text fontSize="10px" color="gray.500" textTransform="uppercase" letterSpacing="0.04em">Gave</Text>
+          <Text fontSize="10px" color="#4C585B">Gave</Text>
           <Text fontSize="11px" color="gray.600" whiteSpace="nowrap" noOfLines={1} sx={{ fontVariantNumeric: "tabular-nums" }}>
             <Text as="span" fontWeight="700" color="fg.heading">{formatNumber(gave)}</Text>{` / ${formatNumber(planned)} ${String(op.unitOut ?? "").toLowerCase()}`}
           </Text>

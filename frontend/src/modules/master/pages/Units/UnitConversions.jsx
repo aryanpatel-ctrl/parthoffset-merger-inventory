@@ -59,7 +59,7 @@ export default function UnitConversions() {
   return (
     <Box bg="bg.subtle" minH="100%" data-testid="unit-conversions">
       <Helmet><title>Unit Conversions | Parthoffset</title></Helmet>
-      <ErpPageHead title="Unit Conversions" subtitle="For an item with no conversion of its own: 1 g = 0.001 Kg"
+      <ErpPageHead listPage title="Unit Conversions" subtitle="For an item with no conversion of its own: 1 g = 0.001 Kg"
         primary={mayAdd ? { label: "Add Conversion", onClick: () => setAdding(true) } : undefined} busy={busy} />
       <Box px={{ base: 3, md: 5 }} py={4}>
         {!rows ? <Skeleton h="120px" /> : (

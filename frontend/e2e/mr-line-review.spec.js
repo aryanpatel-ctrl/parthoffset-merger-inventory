@@ -193,8 +193,9 @@ test("Review list: the pencil opens the review in edit mode", async ({ api, page
   const approver = await pageAs(seed.approver.token);
   await approver.goto("/admin/inventory/review");
   const row = approver.getByRole("row").filter({ hasText: mr.requisitionNo });
-  // The pencil: the row action right after "View" (the shared table gives it no name)
-  const pencil = row.getByRole("button", { name: "View" }).locator("xpath=following::button[1]");
+  // The pencil: Edit in the row's ⋮ Actions menu (owner 2026-12-21: every list as Sales Order Booking)
+  await row.getByRole("button", { name: "Actions" }).click();
+  const pencil = approver.locator(".chakra-popover__content:visible").getByRole("button", { name: "Edit", exact: true });
   await expect(pencil).toBeEnabled();
   await pencil.click();
   await expect(approver).toHaveURL(new RegExp(`/inventory/review/${mrId}$`));
@@ -219,7 +220,8 @@ test("Review list: four statuses from the items, the decision counts, and '>' op
   const approver = await pageAs(seed.approver.token);
   await approver.goto("/admin/inventory/review?tab=all");
   const group = approver.getByRole("group", { name: "Review status" });
-  await expect(group.getByRole("button")).toHaveText([/^Pending review \(\d+\)$/, /^In process \(\d+\)$/, /^Approved \(\d+\)$/, /^Rejected \(\d+\)$/]);
+  await expect(group.getByRole("button")).toHaveText(["Pending review", "In process", "Approved", "Rejected"]);
+  for (const b of await group.getByRole("button").all()) await expect(b).toHaveAttribute("data-count", /^\d+$/);
   const row = approver.getByRole("row").filter({ hasText: mr.requisitionNo }).first();
   // A mix (approved, on hold, rejected): In process, with the counts under it
   await expect(row).toContainText("In process");

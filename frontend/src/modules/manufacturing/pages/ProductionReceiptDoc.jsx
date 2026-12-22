@@ -109,7 +109,7 @@ export default function ProductionReceiptDoc() {
         : { color: "blue", text: `${formatNumber(prd.awaitingQc)} pieces wait for their quality check.` };
 
   return (
-    <Box bg="bg.subtle" minH="100%">
+    <Box bg="white" minH="100%">
       <Helmet><title>{`${prd.number} | Parthoffset`}</title></Helmet>
       <ErpPageHead
         title={prd.number}

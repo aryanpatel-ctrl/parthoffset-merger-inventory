@@ -105,7 +105,7 @@ export default function FgQualityCheckDoc() {
   const reworks = fqc.reworks ?? [];
 
   return (
-    <Box bg="bg.subtle" minH="100%">
+    <Box bg="white" minH="100%">
       <Helmet><title>{`${fqc.number} | Parthoffset`}</title></Helmet>
       <ErpPageHead title={fqc.number} indicator={<span data-testid="fqc-status"><IndicatorPill type="fgQualityCheck" doc={fqc} /></span>}
         subtitle={`${fqc.receipt.number} · ${fqc.job.number} · ${formatDate(fqc.inspectionDate)}`}

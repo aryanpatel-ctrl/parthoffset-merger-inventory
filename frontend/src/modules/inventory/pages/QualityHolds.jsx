@@ -9,11 +9,11 @@ import QualityHoldDialog from "../components/QualityHoldDialog";
 
 const TABS = {
   all: { label: "All", color: "#275B9B", statuses: ["draft", "on_hold", "released", "rejected"] },
-  draft: { label: "Draft", color: "#718096", statuses: ["draft"] },
+  draft: { label: "Draft", color: "#6c757d", statuses: ["draft"] },
   on_hold: { label: "On Hold", color: "#DD6B20", statuses: ["on_hold"] },
   released: { label: "Released", color: "#1BC5BD", statuses: ["released"] },
   rejected: { label: "Rejected", color: "#E53E3E", statuses: ["rejected"] },
-  cancelled: { label: "Cancelled", color: "#4A5568", statuses: ["cancelled"] },
+  cancelled: { label: "Cancelled", color: "#6c757d", statuses: ["cancelled"] },
 };
 
 /**
@@ -41,7 +41,7 @@ export default function QualityHolds() {
         setFilters={setFilters}
         status="all"
         columns={[
-          { name: "Quality Hold", value: "number", render: (r) => <Text as="span" fontWeight="semibold" data-testid={`qh-${r.number}`}>{r.number}</Text> },
+          { name: "Quality Hold", value: "number", render: (r) => <Text as="span" data-testid={`qh-${r.number}`}>{r.number}</Text> },
           { name: "Date", value: "createdAt", sortValue: null, render: (r) => formatDate(r.createdAt) },
           { name: "Batch", value: "batch", sortValue: null, render: (r) => r.batch },
           { name: "Item", value: "itemName", sortValue: null, render: (r) => <Text as="span" noOfLines={1} maxW="16rem">{r.itemName}</Text> },

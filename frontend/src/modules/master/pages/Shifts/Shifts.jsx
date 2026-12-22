@@ -75,7 +75,7 @@ export default function Shifts() {
         status="all"
         reload={reload}
         columns={[
-          { name: "Name", value: "name", render: (r) => <Text as="span" fontWeight="semibold">{r.name}</Text> },
+          { name: "Name", value: "name", render: (r) => <Text as="span">{r.name}</Text> },
           { name: "Plant", value: "plantName", render: (r) => r.plantName || "-" },
           { name: "Starts", value: "startsAt", render: (r) => r.startsAt || "-" },
           { name: "Ends", value: "endsAt", render: (r) => r.endsAt || "-" },

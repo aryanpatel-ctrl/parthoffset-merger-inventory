@@ -59,9 +59,9 @@ export default function MaterialRequirementsPlanning() {
   const toggle = (id) => setTicked((t) => (t.includes(id) ? t.filter((x) => x !== id) : [...t, id]));
   const set = (k, v) => setFilters((f) => ({ ...f, [k]: v }));
   return (
-    <Box bg="bg.subtle" minH="100%">
+    <Box bg="white" minH="100%">
       <Helmet><title>Material Requirements Planning | Parthoffset</title></Helmet>
-      <ErpPageHead title="Material Requirements Planning"
+      <ErpPageHead listPage title="Material Requirements Planning"
         subtitle={data?.run ? `Last run ${formatDateTime(data.run.ranAt)} (${data.run.kind})` : "Not run yet"}
         primary={mayRun ? (ticked.length ? { label: `Make Purchase Requisition (${ticked.length})`, onClick: requisition, isLoading: busy } : { label: "Run Planning", onClick: runPlanning, isLoading: busy }) : undefined}
         secondary={mayRun && ticked.length ? [{ label: "Run Planning", onClick: runPlanning }] : []} busy={busy} />

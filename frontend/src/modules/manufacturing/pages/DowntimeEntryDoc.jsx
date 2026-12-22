@@ -180,7 +180,7 @@ export default function DowntimeEntryDoc() {
   const linkTo = (to, text) => <Link as={RouterLink} to={to} color="fg.link">{text}</Link>;
 
   return (
-    <Box bg="bg.subtle" minH="100%">
+    <Box bg="white" minH="100%">
       <Helmet><title>{`${isNew ? "New Downtime Entry" : doc.number} | Parthoffset`}</title></Helmet>
       <ErpPageHead
         title={isNew ? "New Downtime Entry" : doc.number}

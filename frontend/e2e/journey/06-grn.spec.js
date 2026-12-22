@@ -33,10 +33,11 @@ test("More than is due: the form caps it at what is open (warning); the API refu
   const po = await sentPo(admin, { supplier, items: [line("Over glue", 100)] });
   const storeApi = await team.api("storekeeper");
   const store = await team.page("storekeeper");
-  await test.step("Form: 120 typed → 'Quantity Limited: cannot exceed 100 (Ordered: 100, Previously Received: 0)', the box says 100", async () => {
+  // Above the allowance the form keeps what was typed and says so; the server decides (report 2026-12-01 item 20)
+  await test.step("Form: 120 typed → 'More than the PO line allows: Up to 100 is allowed here (Ordered: 100, Previously Received: 0)', the box keeps 120", async () => {
     const row = await fillGrn(store, po.poId, "Over glue", { received: 120 });
-    await expect(toast(store, "Quantity Limited")).toContainText("Received quantity cannot exceed 100 (Ordered: 100, Previously Received: 0)");
-    await expect(row.getByRole("spinbutton").nth(1)).toHaveValue("100");
+    await expect(toast(store, "More than the PO line allows")).toContainText("Up to 100 is allowed here (Ordered: 100, Previously Received: 0)");
+    await expect(row.getByRole("spinbutton").nth(1)).toHaveValue("120");
   });
   await test.step("API: 120 refused with what can still be received", async () => {
     const res = await storeApi.try.post("/inventory/grn", { purchaseOrder: po.poId, receiptDate: day(0), items: [{ poItemIndex: 0, receivedQty: 120, storageLocation: seed.bin.id, batchNumber: "O1" }] });
@@ -55,8 +56,8 @@ test("More than is due: the form caps it at what is open (warning); the API refu
     const row = await fillGrn(fresh, po.poId, "Over glue", { received: 150 });
     // (owner 2026-11-16) The open GRN's 108 counts: 110 in all less 108 = 2, as the server says; the form names the GRN
     await expect(fresh.getByTestId("grn-open-on-po")).toContainText(`Already on ${ok.data.grnNumber} (draft): 108 Kg of Over glue`);
-    await expect(toast(fresh, "Quantity Limited")).toContainText(`Received quantity cannot exceed 2 (Ordered: 100, Previously Received: 0, in ${ok.data.grnNumber} not checked yet: 108)`);
-    await expect(row.getByRole("spinbutton").nth(1)).toHaveValue("2");
+    await expect(toast(fresh, "More than the PO line allows")).toContainText(`Up to 2 is allowed here (Ordered: 100, Previously Received: 0, in ${ok.data.grnNumber} not checked yet: 108)`);
+    await expect(row.getByRole("spinbutton").nth(1)).toHaveValue("150");
   });
 });
 
@@ -82,7 +83,7 @@ test("Partial receipt: 60 of 100 received and passed → the PO is 'Partly recei
   expect(after.items[0]).toMatchObject({ receivedQty: 60, pendingQty: 40 });
   const buyer = await team.page("buyer");
   await buyer.goto(`/admin/inventory/purchase-order/${po.poId}`);
-  await expect(pillOf(buyer)).toHaveText("Partly received");
+  await expect(pillOf(buyer)).toHaveText("To Receive");
   await expect(noticeOf(buyer)).toContainText("40 still to come");
   await expect(buyer.locator("#po-items tbody tr").first()).toContainText("60 Kg");
 });
@@ -235,7 +236,6 @@ test("GRN page: two steps (Create GRN → Sent to QC), each with its own body, a
     await expect(headBtn(store, "Open Quality Check")).toBeVisible();
     const summary = store.locator("#grn-sent");
     await expect(summary).toContainText(`Sent to Quality Check by ${sanjay.name} on ${formatDateTime(sent.qcSubmittedAt)}`);
-    await expect(summary).toContainText("Inspection required: Yes");
     await expect(store.getByText("Items sent for inspection (1)")).toBeVisible();
     await expect(sentHead.filter({ hasText: /^Sent for inspection$/ })).toHaveCount(1);
     await expect(sentHead.filter({ hasText: /^Waiting in$/ })).toHaveCount(1);

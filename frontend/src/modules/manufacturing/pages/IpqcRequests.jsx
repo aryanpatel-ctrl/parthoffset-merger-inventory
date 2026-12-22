@@ -10,7 +10,7 @@ const TABS = {
   pending: { label: "Pending", color: "#DD6B20", statuses: ["pending"] },
   inspected: { label: "Inspected", color: "#1BC5BD", statuses: ["inspected"] },
   all: { label: "All", color: "#275B9B", statuses: ["pending", "inspected"] },
-  cancelled: { label: "Cancelled", color: "#4A5568", statuses: ["cancelled"] },
+  cancelled: { label: "Cancelled", color: "#6c757d", statuses: ["cancelled"] },
 };
 
 const idOf = (v) => (v && typeof v === "object" ? v._id ?? v.id : v) || "";

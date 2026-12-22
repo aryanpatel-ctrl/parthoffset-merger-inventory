@@ -84,9 +84,9 @@ export default function ItemsGrid({
               ...(erp ? {
                 "td, th": { borderColor: ERP.border },
                 "th:not(:last-of-type), td:not(:last-of-type)": { borderRight: "1px solid", borderRightColor: ERP.border },
-                th: { fontFamily: "inherit", textTransform: "none", letterSpacing: "0.26px", fontSize: "13px", fontWeight: 420, color: ERP.light, bg: ERP.subtle, h: "32px", py: "6px", px: "8px" },
+                th: { fontFamily: "inherit", textTransform: "none", letterSpacing: "normal", fontSize: "12px", fontWeight: 600, color: ERP.label, bg: ERP.tableHead, h: "32px", py: "6px", px: "8px" },
                 "tbody tr": { bg: "white" },
-                "tbody td": { fontSize: "13px", color: ERP.text, letterSpacing: "0.26px", py: isEdit ? 0 : "11px", px: "8px", bg: "white" },
+                "tbody td": { fontSize: "13px", color: ERP.text, letterSpacing: "normal", py: isEdit ? 0 : "11px", px: "8px", bg: "white" },
                 "tbody tr:last-of-type td": { borderBottom: "none" },
               } : {}),
               // Edit: the cell itself is the field (flat, no box inside the box); focus shows the brand line

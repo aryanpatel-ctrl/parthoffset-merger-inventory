@@ -34,7 +34,7 @@ export default function QualityCheck() {
         <Text
           as="button"
           type="button"
-          fontWeight="medium"
+          fontWeight="normal"
           color="fg.default"
           textDecoration="underline"
           textDecorationColor="border.strong"

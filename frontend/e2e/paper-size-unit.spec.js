@@ -8,7 +8,7 @@ import { test, expect } from "./fixtures";
 const idOf = (d) => d?.data?._id || d?._id || d?.id;
 
 test("a paper typed in cm: saved in inches (the same Kg conversion as the inch sheet), shown in cm when opened again", async ({ page, api }) => {
-  const made = await api.post("/paper", { quality: "Size Unit Board", gsm: 300, mill: "ITC", hsnCode: "4810", sizeUnit: "cm", sizeWidth: "58.42", sizeLength: "91.44", status: "1" });
+  const made = await api.post("/paper", { paperType: ((t) => t?._id ?? t?.id)(await api.post("/paper-type", { name: "PT Size Unit", status: 1 })), quality: "Size Unit Board", gsm: 300, mill: "ITC", hsnCode: "4810", sizeUnit: "cm", sizeWidth: "58.42", sizeLength: "91.44", status: "1" });
   const saved = await api.get(`/paper/${idOf(made)}`);
   expect(saved).toMatchObject({ sizeUnit: "cm", sizeWidth: "23.00 (584.20 mm)", sizeLength: "36.00 (914.40 mm)" });
 

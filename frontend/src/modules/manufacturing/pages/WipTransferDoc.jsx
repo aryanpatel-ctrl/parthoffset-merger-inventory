@@ -43,7 +43,7 @@ export default function WipTransferDoc() {
   const card = (c) => (c ? <Link as={RouterLink} to={`/admin/manufacturing/operation-cards/${idOf(c)}`} color="fg.link">{`${c.number} · ${c.label}`}</Link> : "-");
 
   return (
-    <Box bg="bg.subtle" minH="100%">
+    <Box bg="white" minH="100%">
       <Helmet><title>{`${t.number} | Parthoffset`}</title></Helmet>
       <ErpPageHead title={t.number} indicator={<span data-testid="wtr-status"><IndicatorPill type="wipTransfer" doc={t} /></span>}
         subtitle={`${t.job?.number ?? ""} · ${t.from?.label ?? ""} → ${t.to?.label ?? ""}`}

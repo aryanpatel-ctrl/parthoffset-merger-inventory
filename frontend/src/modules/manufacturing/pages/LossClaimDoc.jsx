@@ -111,7 +111,7 @@ export default function LossClaimDoc() {
   const linkTo = (to, text) => (text ? <Link as={RouterLink} to={to} color="fg.link">{text}</Link> : "-");
 
   return (
-    <Box bg="bg.subtle" minH="100%">
+    <Box bg="white" minH="100%">
       <Helmet><title>{`${r.number} | Parthoffset`}</title></Helmet>
       <ErpPageHead title={r.number} indicator={<span data-testid="lcl-status"><IndicatorPill type="lossClaim" doc={r} /></span>}
         subtitle={`${r.supplierName} · ${r.operation} · ${r.jobNumber}`}

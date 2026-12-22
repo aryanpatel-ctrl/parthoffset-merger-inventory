@@ -8,7 +8,7 @@ import { StatusBadge, StatusTabs, registryTabs } from "../components/JobSheetPar
 
 /** The tabs: the jobs whose material came (after Issue Material), those stopped, those done */
 const TABS = {
-  in_process: { label: "On the floor", color: "#805AD5", statuses: ["in_process"] },
+  in_process: { label: "On the floor", color: "#9857FF", statuses: ["in_process"] },
   // Owner 2026-11-21: the jobs with a step waiting for its in-process quality check (or rejected), for the QC person
   waiting_qc: { label: "Waiting for QC", color: "#DD6B20", statuses: ["in_process"], waitingQc: true },
   stopped: { label: "Stopped", color: "#E53E3E", statuses: ["stopped"] },
@@ -57,7 +57,7 @@ export default function ShopFloor() {
         setFilters={setFilters}
         status="all"
         columns={[
-          { name: "Job Card No", value: "number", render: (r) => <Text as="span" fontWeight="semibold" data-testid={`floor-job-${r.number}`}>{r.number}</Text> },
+          { name: "Job Card No", value: "number", render: (r) => <Text as="span" data-testid={`floor-job-${r.number}`}>{r.number}</Text> },
           { name: "Customer", value: "customer", sortValue: null, render: (r) => <Text as="span" noOfLines={1} maxW="14rem">{(r.customers ?? []).join(", ") || "-"}</Text> },
           { name: "Product", value: "product", sortValue: null, render: (r) => <Text as="span" noOfLines={1} maxW="16rem">{(r.products ?? []).join(", ") || "-"}</Text> },
           { name: "Pieces", value: "pieces", sortValue: null, render: (r) => formatNumber(r.pieces) },

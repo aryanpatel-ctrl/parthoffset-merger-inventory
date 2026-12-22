@@ -129,7 +129,7 @@ export default function SubcontractingOrderDoc() {
   const box = (k, testId, props = {}) => <Input size="sm" value={form[k]} onChange={(e) => set(k, e.target.value)} data-testid={testId} {...props} />;
 
   return (
-    <Box bg="bg.subtle" minH="100%">
+    <Box bg="white" minH="100%">
       <Helmet><title>{`${o.number} | Parthoffset`}</title></Helmet>
       <ErpPageHead title={o.number} indicator={<span data-testid="sco-status"><IndicatorPill type="subcontractingOrder" doc={o} /></span>}
         subtitle={`${o.supplierName} · ${o.service} · ${o.jobNumber}`}

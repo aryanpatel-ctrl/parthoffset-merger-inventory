@@ -65,7 +65,7 @@ export default function PackingSlipDoc() {
   const box = (value, onChange, testId, w = "7rem") => <Input size="sm" type="number" min={0} w={w} value={value} onChange={(e) => onChange(e.target.value)} data-testid={testId} />;
 
   return (
-    <Box bg="bg.subtle" minH="100%">
+    <Box bg="white" minH="100%">
       <Helmet><title>{`${s.number} | Parthoffset`}</title></Helmet>
       <ErpPageHead title={s.number} indicator={<span data-testid="pac-status"><IndicatorPill type="packingSlip" doc={s} /></span>}
         subtitle={`${s.dispatch.clientName} · ${s.dispatch.number}${s.dispatch.challanNo ? ` · challan ${s.dispatch.challanNo}` : ""}`}

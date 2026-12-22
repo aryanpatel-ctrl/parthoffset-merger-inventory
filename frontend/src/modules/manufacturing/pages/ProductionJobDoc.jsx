@@ -311,7 +311,7 @@ export default function ProductionJobDoc() {
   const unbooked = opRows.filter((o) => o.bookingNote && !["Completed", "Cancelled"].includes(o.status));
   const dt = (v) => (v ? formatDateTime(v) : "-");
   return (
-    <Box bg="bg.subtle" minH="100%">
+    <Box bg="white" minH="100%">
       <Helmet><title>{`${job.number} | Parthoffset`}</title></Helmet>
       <ErpPageHead
         title={job.number}
@@ -331,7 +331,7 @@ export default function ProductionJobDoc() {
               onStepClick={(st) => setViewedStep(st.step)} isStepClickable={(n) => n <= current} activeViewStep={viewedStep} />
           </Box>
           <Box mt={3} p={3} bg="bg.subtle" borderRadius="md" data-testid="step-info">
-            <Text fontSize="xs" fontWeight="semibold" color="fg.subtle" textTransform="uppercase" mb={2}>{steps[viewed - 1].label}</Text>
+            <Text fontSize="xs" fontWeight="semibold" color="#4C585B" mb={2}>{steps[viewed - 1].label}</Text>
             {stepInfo[viewed]}
           </Box>
           {headline && <Box mt={4}><ErpHeadline color={headline.color} testId="job-headline">{headline.text}</ErpHeadline></Box>}

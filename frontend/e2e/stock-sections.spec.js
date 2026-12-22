@@ -3,7 +3,7 @@
  * changed there and a Store Inventory item is refused the floor; Stock Balance has one section for each, each with its
  * own quantity, value and KPIs, and Item total stays the whole item. Typed key by key, as a person works.
  */
-import { test, expect } from "./fixtures";
+import { test, expect, pickBin } from "./fixtures";
 
 const stockRow = (page, name) => page.getByRole("row", { name: new RegExp(name) });
 const section = (page, name) => page.getByRole("tab", { name, exact: true }).click();
@@ -31,18 +31,18 @@ test("an ink is Floor Inventory on its master, and the mark changes there", asyn
 });
 
 test("a paper from the old app saves with only what it holds: nothing asks for a field the master does not keep", async ({ page, api }) => {
-  const made = await api.post("/paper", { quality: "Moved Board", gsm: 300, hsnCode: "4810", sizeWidth: "23", sizeLength: "36", status: "1" });
+  const made = await api.post("/paper", { paperType: ((t) => t?._id ?? t?.id)(await api.post("/paper-type", { name: "PT Moved", status: 1 })), quality: "Moved Board", gsm: 300, hsnCode: "4810", sizeWidth: "23", sizeLength: "36", status: "1" });
   const id = made?.data?._id || made?._id;
   // From the list, as a person comes: the form goes back there when saved
   await page.goto("/admin/paper");
   await page.goto(`/admin/paper/update/${id}`);
-  const hsn = page.getByPlaceholder("e.g. 48109200");
-  await expect(hsn).toHaveValue("4810");
-  await hsn.selectText();
-  await hsn.pressSequentially("48101310");
+  // The HSN code is chosen from the GST HSN Codes master now; the paper's own is shown, and it saves as it is
+  await expect(page.getByRole("group").filter({ hasText: "GST HSN Code" }).getByRole("button", { name: "4810" })).toBeVisible();
+  // Update Paper waits for a change: a Finish typed in
+  await page.getByPlaceholder("Enter Finish").fill("Gloss");
   await page.getByRole("button", { name: "Update Paper" }).click();
   await expect(page).toHaveURL(/\/admin\/paper$/, { timeout: 15000 });
-  await expect.poll(async () => (await api.get(`/paper/${id}`)).hsnCode).toBe("48101310");
+  await expect.poll(async () => (await api.get(`/paper/${id}`)).hsnCode).toBe("4810");
 });
 
 test("Stock Balance has two sections; a floor item moves to the floor, a store item is refused it", async ({ page, api, seed }) => {
@@ -64,8 +64,8 @@ test("Stock Balance has two sections; a floor item moves to the floor, a store i
   const send = async (item, lotStart, quantity) => {
     await page.goto("/admin/inventory/stock-transfer/create");
     await page.getByRole("combobox", { name: "Purpose" }).selectOption({ label: "Transfer between bins" });
-    await page.getByRole("combobox", { name: "From bin" }).selectOption({ label: seed.bin.name });
-    await page.getByRole("combobox", { name: "To bin" }).selectOption({ label: floor.name });
+    await pickBin(page.getByRole("combobox", { name: "From bin" }), seed.bin.name);
+    await pickBin(page.getByRole("combobox", { name: "To bin" }), floor.name);
     await page.getByRole("button", { name: "Add a lot" }).click();
     const lot = page.getByRole("row", { name: /Choose a lot/ });
     const label = (await lot.getByRole("option").allTextContents()).find((t) => t.startsWith(lotStart));

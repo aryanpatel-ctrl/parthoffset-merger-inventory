@@ -86,7 +86,7 @@ export default function PriceLists() {
         status="all"
         reload={reload}
         columns={[
-          { name: "Price List Name", value: "priceListName", render: (r) => <Text as="span" fontWeight="semibold">{r.priceListName}</Text> },
+          { name: "Price List Name", value: "priceListName", render: (r) => <Text as="span">{r.priceListName}</Text> },
           { name: "Currency", value: "currency", render: (r) => r.currency },
           { name: "Selling", value: "selling", render: (r) => (r.selling ? "Yes" : "-") },
           { name: "Buying", value: "buying", render: (r) => (r.buying ? "Yes" : "-") },

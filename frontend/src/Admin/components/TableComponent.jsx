@@ -1236,6 +1236,7 @@ const ActionsRow = ({
         <Tooltip label="Delete" closeOnClick={true} shouldWrapChildren isFocusable={false} closeOnPointerDown={true}>
           <CustomIconButton
             designType={3}
+            aria-label="Delete"
             icon={<BiSolidTrash color="#275B9B" />}
             display={
               row.status === 2 || (hideDeleteCondition && hideDeleteCondition(row))
@@ -1359,10 +1360,14 @@ const ActionsRow = ({
     );
   }
 
+  // The row's extra actions (rendered once); inside the ⋮ menu they keep it open on rows whose standard actions are hidden
+  const extras = renderExtraActions ? renderExtraActions(row) : null;
+  const showMenu = !hideStandardActions || (extraActionsInMenu && !!extras);
+
   return (
     <HStack spacing={1.5} align="center" justifyContent="flex-start" flexWrap="nowrap" whiteSpace="nowrap" onClick={(e) => e.stopPropagation()}>
       {/* Rows whose standard actions are hidden keep only their extra actions */}
-      {!hideStandardActions && (
+      {showMenu && (
         <Popover
           isOpen={isOpen}
           onClose={onClose}
@@ -1400,8 +1405,8 @@ const ActionsRow = ({
               <PopoverArrow bg="white" />
               <PopoverBody p={1.5} bg="white" borderRadius="md">
                 <HStack spacing={1.5}>
-                  {renderButtons()}
-                  {extraActionsInMenu && renderExtraActions && renderExtraActions(row)}
+                  {!hideStandardActions && renderButtons()}
+                  {extraActionsInMenu && extras}
                 </HStack>
               </PopoverBody>
             </PopoverContent>
@@ -1410,7 +1415,7 @@ const ActionsRow = ({
       )}
       {!extraActionsInMenu && (
         <Box display="inline-flex" alignItems="center" justifyContent="center" minW="16px" minH="16px">
-          {renderExtraActions && renderExtraActions(row)}
+          {extras}
         </Box>
       )}
 
