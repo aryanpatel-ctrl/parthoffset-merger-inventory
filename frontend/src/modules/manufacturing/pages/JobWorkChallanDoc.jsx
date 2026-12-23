@@ -103,7 +103,6 @@ export default function JobWorkChallanDoc() {
   const current = cancelled ? 2 : { draft: 1, sent: 2, partly_received: 3, received: 4 }[status] ?? 2;
   const made = (trail?.history ?? [])[0];
   const gone = movedTo(trail, "cancelled");
-  const inwardLine = (w) => `Inward ${w.inwardNo} on ${formatDate(w.inwardDate)}${w.supplierDocNo ? ` (their ${w.supplierDocNo})` : ""}: ${w.lines.map((l) => `line ${l.lineNo} ${formatNumber(l.back)} back${l.used ? `, ${formatNumber(l.used)} used there` : ""}`).join("; ")}`;
   // What its QC decided; withRework: the rework challan named (the grid links it instead)
   const qcWords = (w, withRework = true) => (w.qcStatus === "pending" ? "waiting for QC" : w.accepted === null ? "" : `QC: ${formatNumber(w.accepted)} accepted${w.rejected ? `, ${formatNumber(w.rejected)} rejected${w.rejectedAs === "waste" ? " as waste" : w.rejectedAs === "hold" ? (w.rework ? " (Rejection Note: rework)" : " (Rejection Note)") : " for rework"}${withRework && w.rework ? ` (${w.rework.number})` : ""}` : ""}${(w.qcMarks ?? []).some((m) => m.result === "fail") ? ` · defect: ${w.qcMarks.filter((m) => m.result === "fail").map((m) => m.parameter).join(", ")}` : ""}`);
   const stepInfo = {
@@ -125,9 +124,8 @@ export default function JobWorkChallanDoc() {
     ) } : {}),
     3: (
       <Box data-testid="jwc-step-part">
-        {inwards.length === 0 ? <Text fontSize="sm" color="fg.muted">Nothing came back yet.</Text>
-          : inwards.map((w) => <Text key={w.inwardNo} fontSize="sm" color="fg.muted">{`${inwardLine(w)}${qcWords(w) ? ` · ${qcWords(w)}` : ""}`}</Text>)}
-        {status === "partly_received" && <Text fontSize="sm" color="fg.muted" mt={1}>{`${formatNumber(outstanding)} still at ${ch.supplierName}.`}</Text>}
+        {/* Each inward and its QC is a row of Inwards below; what is still there is the headline (said once) */}
+        <Text fontSize="sm" color="fg.muted">{inwards.length === 0 ? "Nothing came back yet." : `${inwards.length} inward${inwards.length === 1 ? "" : "s"} so far${inwards.length > 0 ? `, the last on ${formatDate(inwards[inwards.length - 1].inwardDate)}` : ""}.`}</Text>
       </Box>
     ),
     4: (
@@ -137,10 +135,11 @@ export default function JobWorkChallanDoc() {
     ),
   };
 
-  const headline = cancelled ? { color: "red", text: ch.submittedAt ? "Cancelled: its goods are back in the job's work in process." : "Cancelled draft: nothing left the factory." }
+  // Cancelled or all back: nothing waits, its step says it (ERP deep dive 2026-12-22)
+  const headline = cancelled ? null
     : draft ? { color: "blue", text: `Draft: Submit sends ${ch.pieces !== null ? `${formatNumber(ch.pieces)} ${unit} of the job's work ` : "it "}to ${ch.supplierName}${ch.kind === "rework" ? " for rework" : ""}.` }
     : waitingQc.length ? { color: "orange", text: `Back from ${ch.supplierName}, waiting for QC: inward ${waitingQc.map((w) => w.inwardNo).join(", ")} (${formatNumber(waitingQc.reduce((t, w) => t + (w.received ?? 0), 0))} ${unit}). The step takes them once QC accepts them.` }
-    : status === "received" ? { color: "green", text: "Everything came back (or was used up at the job worker), and its QC is done." }
+    : status === "received" ? null
       : ch.overdue ? { color: "red", text: `Overdue: ${formatNumber(outstanding)} still at ${ch.supplierName}, due back by ${formatDate(ch.dueBack)}.` }
         : { color: "orange", text: `${formatNumber(outstanding)} at ${ch.supplierName}, due back by ${formatDate(ch.dueBack)}.` };
   const linkTo = (to, text) => <Link as={RouterLink} to={to} color="fg.link">{text}</Link>;
@@ -161,8 +160,8 @@ export default function JobWorkChallanDoc() {
       <Flex px={{ base: 3, md: 5 }} py={4} gap={5} direction={{ base: "column", lg: "row" }} align="flex-start">
       <Box flex="1" minW={0} maxW="1200px">
         <ErpCard mb={4} p={{ base: 3, md: 5 }} testId="jwc-dashboard">
-          <DocSteps steps={steps} current={current} info={stepInfo} testId="jwc-steps" stopped={cancelled} />
-          <Box mt={4}><ErpHeadline color={headline.color} testId="jwc-headline">{headline.text}</ErpHeadline></Box>
+          <DocSteps steps={steps} current={current} info={stepInfo} testId="jwc-steps" stopped={cancelled} done={status === "received"} />
+          {headline && <Box mt={4}><ErpHeadline color={headline.color} testId="jwc-headline">{headline.text}</ErpHeadline></Box>}
         </ErpCard>
         <ErpCard>
           <ErpSection title="Challan details">
@@ -182,7 +181,8 @@ export default function JobWorkChallanDoc() {
                 { label: "Work Order", value: jobId ? linkTo(`/admin/manufacturing/jobs/${jobId}`, ch.jobNumber) : null },
                 { label: "Taxable value sent", value: <span data-testid="jwc-value">{formatMoney(ch.value)}</span> },
                 { label: "Still there", value: <span data-testid="jwc-outstanding">{formatNumber(outstanding)}</span> },
-                { label: "Note", value: ch.note },
+                // A note that only names its order says nothing new
+                { label: "Note", value: ch.note && ch.note !== ch.subcontractingOrderNumber ? ch.note : null },
               ],
             ]} />
           </ErpSection>

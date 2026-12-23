@@ -139,4 +139,21 @@ export class DocumentTypeRegistry {
   recordType(type: string): RecordType | undefined {
     return this.records.get(type);
   }
+
+  private readonly passive = new Set<string>();
+
+  /**
+   * A link that shows in the document flow but never holds back a step of the document above it (Frappe:
+   * ignore_linked_doctypes): a Job Card's demand and what is bought for it are named on the job's cancel, not waited for
+   * (owner, ten-order scenario finding 1). The open-successor check does not go down through it
+   */
+  registerPassiveLink(relation: string): void {
+    if (!/^[a-z_]+$/.test(relation)) throw new Error(`Not a link relation: ${relation}`);
+    this.passive.add(relation);
+  }
+
+  /** The relations the open-successor check does not go down through */
+  passiveLinks(): string[] {
+    return [...this.passive];
+  }
 }

@@ -173,7 +173,9 @@ describe('MRs at once', () => {
     expect(told(both)).toHaveLength(1);
     const after = await s.inT((ctx) => mrs.get(ctx, mr.id));
     expect(after.status).toBe('approved');
-    const decisions = await owner.query(`select count(*)::int as n from change_log where document_id = $1 and summary ilike '%approv%'`, [mr.id]).catch(() => ({ rows: [{ n: -1 }] }));
-    expect(decisions.rows[0].n === -1 || decisions.rows[0].n <= 1).toBe(true);
+    // Approved once: one change of its status to approved in its history (the query once named columns that do not
+    // exist and its error was swallowed, so it checked nothing: found 2026-12-22)
+    const decisions = await owner.query(`select count(*)::int as n from change_log where doc_id = $1 and changes @> '[{"field": "status", "to": "approved"}]'`, [mr.id]);
+    expect(decisions.rows[0].n).toBe(1);
   });
 });

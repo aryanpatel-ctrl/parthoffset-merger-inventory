@@ -9,12 +9,20 @@ import { DocumentService } from '../../core/documents/documents.service';
 import { MIN_REASON } from '../../core/documents/lifecycle';
 import { DomainError } from '../../core/domain-error';
 import { Ctx } from '../../db/db.service';
-import { documents, gateEntries, gateEntryLines, plants, poLines, suppliers } from '../../db/schema';
+import { companies, documents, gateEntries, gateEntryLines, plants, poLines, suppliers } from '../../db/schema';
+import { SettingsService } from '../../core/settings/settings.service';
+import { localToday } from '../../common/local-dates';
+import { financialYearStart } from '../../core/numbering/pattern';
 import { inScope, DataScope } from '../../core/authz/data-scope';
 import { WITH_SUPPLIER } from '../purchasing/domain/po-receipt-rules';
 import { PoService } from '../purchasing/po.service';
 
 export const GATE = 'GATE';
+/**
+ * ERPNext's Accounts Settings › Check Supplier Invoice Number Uniqueness (ERP deep dive 2026-12-22 §8.9): a supplier's
+ * invoice number is on one delivery a financial year (the same delivery entered twice is refused). On by default
+ */
+export const SUPPLIER_INVOICE_UNIQUE = 'receiving.supplier_invoice_unique';
 const READ = 'grn_read';
 const WRITE = 'grn_create';
 /** A challan quantity above this many times what is still open on the PO line is a typing mistake (the current app's) */
@@ -74,7 +82,31 @@ export class GateEntryService {
     private readonly docs: DocumentService,
     private readonly pos: PoService,
     private readonly audit: AuditService,
+    private readonly settings: SettingsService,
   ) {}
+
+  /**
+   * The supplier's invoice number once a financial year (by its invoice date, else the day it came in), on the gate
+   * entries not cancelled, when Check supplier invoice number uniqueness is on
+   */
+  private async assertInvoiceOnce(ctx: Ctx, e: { id?: string; companyId: string; supplierId: string | null; invoiceNo: string | null | undefined; invoiceDate: string | null | undefined; gateInAt: Date }) {
+    const no = e.invoiceNo?.trim();
+    if (!e.supplierId || !no) return;
+    if (!(await this.settings.get<boolean>(ctx, SUPPLIER_INVOICE_UNIQUE, { companyId: e.companyId })).value) return;
+    const [company] = await ctx.tx.select({ timeZone: companies.timeZone, fyStartMonth: companies.fyStartMonth }).from(companies).where(eq(companies.id, e.companyId));
+    const fyOf = (date: string | null, at: Date) => {
+      const [year, month] = (date ?? localToday(company.timeZone, at)).split('-').map(Number);
+      return financialYearStart({ year, month }, company.fyStartMonth);
+    };
+    const fy = fyOf(e.invoiceDate ?? null, e.gateInAt);
+    const same = await ctx.tx.select({ id: gateEntries.id, number: documents.number, invoiceDate: gateEntries.supplierInvoiceDate, gateInAt: gateEntries.gateInAt })
+      .from(gateEntries).innerJoin(documents, eq(documents.id, gateEntries.id))
+      .where(and(eq(gateEntries.companyId, e.companyId), eq(gateEntries.supplierId, e.supplierId), sql`lower(${gateEntries.supplierInvoiceNo}) = lower(${no})`, sql`${documents.status} <> 'cancelled'`));
+    const other = same.find((x) => x.id !== e.id && fyOf(x.invoiceDate, x.gateInAt) === fy);
+    if (other) {
+      throw new DomainError(`Supplier invoice ${no} is already on ${other.number ? `gate entry ${other.number}` : 'another gate entry'} of this supplier this financial year: the same delivery entered twice? (Settings › Check supplier invoice number uniqueness)`, 409);
+    }
+  }
 
   /** A PO goods may come in on (the GRN's own rule): sent or partly received, not on hold */
   private assertOpenForReceipt(po: Po) {
@@ -181,11 +213,13 @@ export class GateEntryService {
     const { lines, unordered } = this.classify(pos, input.lines);
     const gateInAt = input.gateInAt ? new Date(input.gateInAt) : new Date();
     if (Number.isNaN(gateInAt.getTime())) throw new DomainError('The gate-in time is a date and time', 422);
+    const head = this.header(input);
+    await this.assertInvoiceOnce(ctx, { companyId: plant.companyId, supplierId, invoiceNo: head.supplierInvoiceNo as string | null, invoiceDate: head.supplierInvoiceDate as string | null, gateInAt });
     const id = randomUUID();
     await this.docs.register(ctx, { id, docType: GATE, companyId: plant.companyId, plantId, ...(po ? { from: { id: po.id, relation: 'arrived_as' } } : {}) });
     await ctx.tx.insert(gateEntries).values({
       id, tenantId: ctx.tenantId, companyId: plant.companyId, plantId, poId: po?.id ?? null, supplierId, supplierName: typed || (known?.name as string),
-      supplierSnapshot: known?.snapshot ?? null, gateInAt, unordered, createdBy: ctx.userId, ...this.header(input),
+      supplierSnapshot: known?.snapshot ?? null, gateInAt, unordered, createdBy: ctx.userId, ...head,
     });
     await ctx.tx.insert(gateEntryLines).values(lines.map((l) => ({ tenantId: ctx.tenantId, gateEntryId: id, ...l, challanQuantity: String(l.challanQuantity) })));
     for (const other of pos.slice(1)) await this.docs.link(ctx, { fromId: other.id, toId: id, relation: 'arrived_as' });
@@ -225,6 +259,11 @@ export class GateEntryService {
       set.supplierSnapshot = known.snapshot;
       set.supplierName = text(input.supplierName, 200, 'The name on the challan') || known.name;
     } else if (input.supplierName !== undefined && text(input.supplierName, 200, 'The name on the challan')) set.supplierName = text(input.supplierName, 200, 'The name on the challan');
+    await this.assertInvoiceOnce(ctx, {
+      id, companyId: entry.companyId, supplierId: supplierId ?? null, gateInAt: new Date(entry.gateInAt),
+      invoiceNo: ('supplierInvoiceNo' in set ? set.supplierInvoiceNo : entry.supplierInvoiceNo) as string | null,
+      invoiceDate: ('supplierInvoiceDate' in set ? set.supplierInvoiceDate : entry.supplierInvoiceDate) as string | null,
+    });
     const changes = Object.entries(set).filter(([k, v]) => k !== 'updatedAt' && k !== 'supplierSnapshot' && (entry as Record<string, unknown>)[k] !== v).map(([field, to]) => ({ field, from: (entry as Record<string, unknown>)[field] ?? null, to }));
     const before = entry.lines.map((l) => ({ poLineId: l.poLineId, itemName: l.itemName, challanQuantity: l.challanQuantity }));
     const after = lines.map((l) => ({ poLineId: l.poLineId, itemName: l.itemName, challanQuantity: l.challanQuantity }));

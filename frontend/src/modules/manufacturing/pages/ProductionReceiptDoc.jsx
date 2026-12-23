@@ -102,11 +102,9 @@ export default function ProductionReceiptDoc() {
     ) : null,
   };
 
-  const headline = cancelled ? { color: "red", text: "Cancelled: its postings are reversed." }
-    : prd.check ? { color: "green", text: `Inspected on ${prd.check.number}.` }
-      : nothingIn ? { color: "gray", text: "The job's last receipt: nothing more came in." }
-      : skipsQc ? { color: "green", text: "Usable: its category skips QC." }
-        : { color: "blue", text: `${formatNumber(prd.awaitingQc)} pieces wait for their quality check.` };
+  // A line only while it asks something (its pieces wait for their check): inspected, skipped or cancelled, the step's
+  // own story says it (ERP deep dive 2026-12-22: "Inspected on FQC-…" was said twice in a row)
+  const headline = !cancelled && !prd.check && !nothingIn && !skipsQc ? { color: "blue", text: `${formatNumber(prd.awaitingQc)} pieces wait for their quality check.` } : null;
 
   return (
     <Box bg="white" minH="100%">
@@ -114,7 +112,7 @@ export default function ProductionReceiptDoc() {
       <ErpPageHead
         title={prd.number}
         indicator={<span data-testid="prd-status"><IndicatorPill type="productionReceipt" doc={prd} /></span>}
-        subtitle={`${prd.job.number} · ${formatDate(prd.receiptDate)}${prd.final ? " · the job's last receipt" : ""}`}
+        subtitle={`${prd.job.number} · ${formatDate(prd.receiptDate)}${prd.final ? " · the job's last receipt" : ""}${prd.rework ? " · rework" : ""}`}
         // Like inventory (owner 2026-12-14): received and checked (or its category skips QC), the job goes on at its Work Order
         primary={(editing ? primary : undefined) ?? (prd.status === "posted" && (prd.check || skipsQc) && !["closed", "cancelled"].includes(prd.job.status) ? { label: "Open Work Order", onClick: () => navigate(`/admin/manufacturing/jobs/edit/${jobId}`) } : undefined)}
         secondary={!editing && mayEdit ? [{ label: "Edit", onClick: () => navigate(`/admin/manufacturing/receipts/edit/${id}`) }] : []}
@@ -124,32 +122,30 @@ export default function ProductionReceiptDoc() {
       <Flex px={{ base: 3, md: 5 }} py={4} gap={5} direction={{ base: "column", lg: "row" }} align="flex-start">
       <Box flex="1" minW={0} maxW="1200px">
         <ErpCard mb={4} p={{ base: 3, md: 5 }}>
-          <DocSteps steps={steps} current={current} info={info} testId="prd-steps" stopped={cancelled} />
-          <Box mt={4}><ErpHeadline color={headline.color} testId="prd-headline">{headline.text}</ErpHeadline></Box>
+          <DocSteps steps={steps} current={current} info={info} testId="prd-steps" stopped={cancelled} done={current === 2 && !cancelled} />
+          {headline && <Box mt={4}><ErpHeadline color={headline.color} testId="prd-headline">{headline.text}</ErpHeadline></Box>}
         </ErpCard>
         <ErpCard testId="prd-details">
           <ErpSection title="Production Receipt details">
             <ErpFields columns={[
-              [
-                { label: "Job Card", value: <DocLink to={`/admin/manufacturing/jobs/${jobId}`} testId="prd-job">{prd.job.number}</DocLink> },
-                { label: "Received", value: formatDate(prd.receiptDate) },
-                { label: "Kind", value: [prd.final ? "The job's last receipt" : null, prd.rework ? "Rework" : null].filter(Boolean).join(" · ") },
-                { label: "Rework card", value: prd.rework ? <DocLink to={`/admin/manufacturing/operation-cards/${prd.rework._id ?? prd.rework.id}`}>{prd.rework.number}</DocLink> : null },
-              ],
+              // Its job, date and kind are in the head; its job, check and rework card in Connections (said once)
               [
                 { label: "Pieces", value: formatNumber(pieces), testId: "prd-pieces" },
                 { label: "Scrap", value: scrapKg > 0 ? `${formatNumber(scrapKg)} Kg` : null, testId: "prd-scrap" },
+              ],
+              [
                 // Beyond the order and its overs (owner 2026-12-13): kept in finished goods, not counted as received
                 { label: "Extra pieces", value: prd.extra ? <Tooltip label={(prd.extra.lines ?? []).map((l) => `${l.itemName}: ${formatNumber(l.quantity)} (batch ${l.batch})`).join(" · ")} hasArrow><Text as="span" textDecoration="underline dotted" cursor="help">{`${formatNumber(prd.extra.pieces)} in finished goods stock, checked with this receipt's QC`}</Text></Tooltip> : null, testId: "prd-extra" },
-                { label: "Quality Check", value: prd.check ? <DocLink to={`/admin/manufacturing/quality/${checkId}`} testId="prd-check">{prd.check.number}</DocLink> : skipsQc ? "Its category skips QC" : nothingIn ? "Nothing to inspect" : cancelled ? null : `${formatNumber(prd.awaitingQc)} pieces wait for it` },
+                { label: "Waiting for QC", value: !prd.check && !skipsQc && !nothingIn && !cancelled ? `${formatNumber(prd.awaitingQc)} pieces` : null },
                 { label: "Note", value: prd.note },
               ],
             ]} />
           </ErpSection>
-          <ErpSection title="Pieces per product">
+          <ErpSection title={prd.lines.length > 1 ? "Pieces per product" : "Product"}>
+            {/* One product: its pieces are the Pieces above, not a second time in its row */}
             <ErpGrid testId="prd-lines" rows={prd.lines} rowKey={(l) => l.lineNo} columns={[
               { key: "itemName", label: "Finished goods item" }, { key: "orderNumber", label: "Order" }, { key: "batch", label: "Batch" },
-              { key: "quantity", label: "Pieces", isNumeric: true, render: (l) => formatNumber(l.quantity) },
+              ...(prd.lines.length > 1 ? [{ key: "quantity", label: "Pieces", isNumeric: true, render: (l) => formatNumber(l.quantity) }] : []),
             ]} />
           </ErpSection>
           {!cancelled && <ReceiptPacks receiptId={id} mayChange={mayUpdate} />}
@@ -157,8 +153,8 @@ export default function ProductionReceiptDoc() {
       </Box>
         {/* What it is linked to, on the right (the ERPNext look): its job, its quality check, its rework card */}
         <ErpSidebar side="right" testId="prd-connections" groups={[
-          { label: "Work Order", items: [{ key: jobId, label: prd.job.number, to: `/admin/manufacturing/jobs/${jobId}` }] },
-          { label: "Quality Check", empty: skipsQc ? "Its category skips QC" : nothingIn || cancelled ? undefined : "Not inspected yet", items: prd.check ? [{ key: checkId, label: prd.check.number, to: `/admin/manufacturing/quality/${checkId}` }] : [] },
+          { label: "Work Order", items: [{ key: jobId, label: prd.job.number, to: `/admin/manufacturing/jobs/${jobId}`, testId: "prd-job" }] },
+          { label: "Quality Check", empty: skipsQc ? "Its category skips QC" : nothingIn || cancelled ? undefined : "Not inspected yet", items: prd.check ? [{ key: checkId, label: prd.check.number, to: `/admin/manufacturing/quality/${checkId}`, testId: "prd-check" }] : [] },
           { label: "Rework card", items: prd.rework ? [{ key: prd.rework._id ?? prd.rework.id, label: prd.rework.number, to: `/admin/manufacturing/operation-cards/${prd.rework._id ?? prd.rework.id}` }] : [] },
         ]} />
       </Flex>

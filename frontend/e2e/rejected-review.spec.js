@@ -49,7 +49,7 @@ test("Review rejected goods: keep / retest / scrap, retest result in Quality Che
   await expect(notice).toContainText("retest");
   await page.getByRole("spinbutton", { name: "Passed Review card" }).fill("2");
   await page.getByRole("button", { name: "Record retest result" }).click();
-  await expect(notice).toContainText("Posted to stock");
+  await expect(notice).toContainText("After QC");
   expect(await api.stock("Review card")).toMatchObject({ quantity: 47 });
   const pr = await api.get(`/inventory/purchase-return/${prId}`);
   expect(pr.items[0]).toMatchObject({ returnQty: 1, keptQty: 7, retestQty: 0, scrappedQty: 2 });

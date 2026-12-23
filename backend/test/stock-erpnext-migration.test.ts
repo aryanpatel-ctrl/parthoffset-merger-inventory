@@ -9,19 +9,15 @@
  * standard Stock Entry Types; the transfer names its type; the ledger's new movement types are accepted.
  */
 import { randomUUID } from 'node:crypto';
-import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { readFileSync } from 'node:fs';
 import path from 'node:path';
-import { drizzle } from 'drizzle-orm/node-postgres';
-import { migrate } from 'drizzle-orm/node-postgres/migrator';
-import { Client, Pool } from 'pg';
+import { Pool } from 'pg';
 import { afterAll, beforeAll, describe, expect, inject, test } from 'vitest';
+import { migratedDatabase } from './migrated-db';
 
 const DRIZZLE = path.join(__dirname, '..', 'drizzle');
-let adminUrl: string;
-let dbName: string;
+let db: Awaited<ReturnType<typeof migratedDatabase>>;
 let pool: Pool;
-let dir: string;
 let tenant: string;
 const ids: Record<string, string> = {};
 
@@ -59,22 +55,9 @@ const adjustment = async (key: string, o: { type: string; status: string; number
 };
 
 beforeAll(async () => {
-  const u = new URL(inject('ownerUrl'));
-  u.pathname = '/postgres';
-  adminUrl = u.toString();
-  dbName = `p4stock_${process.pid}_${Date.now()}`;
-  const admin = new Client({ connectionString: adminUrl });
-  await admin.connect();
-  await admin.query(`create database ${dbName}`);
-  await admin.end();
-  u.pathname = `/${dbName}`;
-  pool = new Pool({ connectionString: u.toString(), max: 1 });
-  dir = mkdtempSync(path.join(tmpdir(), 'p4stock-'));
-  cpSync(DRIZZLE, dir, { recursive: true });
-  const journal = JSON.parse(readFileSync(path.join(dir, 'meta', '_journal.json'), 'utf8'));
-  journal.entries = journal.entries.filter((e: { idx: number }) => e.idx < 229);
-  writeFileSync(path.join(dir, 'meta', '_journal.json'), JSON.stringify(journal));
-  await migrate(drizzle(pool), { migrationsFolder: dir });
+  // A copy of the database migrated up to 0228 (kept as a template: test/migrated-db.ts)
+  db = await migratedDatabase(inject('ownerUrl'), 229, 'p4stock');
+  pool = new Pool({ connectionString: db.url, max: 1 });
 
   [{ id: tenant }] = await q<{ id: string }>(`insert into tenants (code, name) values ('old', 'Old') returning id`);
   // A second tenant with nothing in it: it gets its standard types too
@@ -124,16 +107,12 @@ beforeAll(async () => {
   for (const file of ['0229_stock_settings_frozen_backdate', '0230_stock_entry_types', '0231_stock_entries', '0232_stock_reconciliation', '0233_stock_entry_type_links']) {
     for (const statement of readFileSync(path.join(DRIZZLE, `${file}.sql`), 'utf8').split('--> statement-breakpoint')) if (statement.trim()) await pool.query(statement);
   }
-}, 240_000);
+}, 600_000); // the first run after a migration changed builds the template: minutes while the other shards run
 
 afterAll(async () => {
   await pool?.end();
-  if (dir) rmSync(dir, { recursive: true, force: true });
-  const admin = new Client({ connectionString: adminUrl });
-  await admin.connect();
-  await admin.query(`drop database if exists ${dbName} with (force)`);
-  await admin.end();
-});
+  await db?.drop();
+}, 120_000); // dropping its database waits for the disk while the other test processes run
 
 describe('0229: Stock Settings', () => {
   test('the closed period is Stock Frozen Up To (its last day); the window Freeze Stocks Older Than (Days), 31 × (months + 1), at its level; the old rows and table gone', async () => {

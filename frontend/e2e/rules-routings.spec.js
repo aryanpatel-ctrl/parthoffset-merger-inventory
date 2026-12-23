@@ -5,7 +5,7 @@
  * routingStepsOf's refusals shown. Routings is the Job Sheet Preparation list (owner 2026-11-17): Create, each row's Actions ⋮
  * (View, Edit), Deactivate / Activate beside it, the All / Active / Inactive tabs, and the standard routing as a row only viewed.
  */
-import { test, expect } from "./fixtures";
+import { test, expect, deactivate } from "./fixtures";
 
 const said = (page, words) => expect(page.locator(".chakra-alert").filter({ hasText: words }).first()).toBeVisible();
 // The form (a modal): a list row's Actions menu is a popover, also a dialog
@@ -54,13 +54,13 @@ test("Approval Rules: added from the real lists, refusals said, changed, deactiv
   await save(page);
   await said(page, "Choose the document type");
 
-  await pick(page, "Choose the document", "Stock adjustment");
+  await pick(page, "Choose the document", "Stock Reconciliation");
   await expect(dialog(page).getByText("With no rule, this document takes: Approve.")).toBeVisible();
   await dialog(page).getByLabel("Name").fill("Large adjustments");
   await dialog(page).getByLabel("Amount from").fill("5000");
   await dialog(page).getByLabel("Below").fill("1000");
   await dialog(page).getByLabel("Step 1 label").fill("Store head");
-  await pickRight(page, 1, "Approve stock adjustments");
+  await pickRight(page, 1, "Approve Stock Reconciliations");
   await save(page);
   await said(page, "The band's upper amount must be above its lower amount");
 
@@ -69,7 +69,7 @@ test("Approval Rules: added from the real lists, refusals said, changed, deactiv
   // Two steps, moved and one removed
   await dialog(page).getByRole("button", { name: "Add step" }).click();
   await dialog(page).getByLabel("Step 2 label").fill("Plant head");
-  await pickRight(page, 2, "Post approved stock adjustments");
+  await pickRight(page, 2, "Post approved Stock Reconciliations");
   await dialog(page).getByTestId("step-2").getByRole("button", { name: "Up" }).click();
   await expect(dialog(page).getByLabel("Step 1 label")).toHaveValue("Plant head");
   await dialog(page).getByTestId("step-1").getByRole("button", { name: "Down" }).click();
@@ -85,14 +85,14 @@ test("Approval Rules: added from the real lists, refusals said, changed, deactiv
   await said(page, "Rule Large adjustments saved");
 
   const row = page.getByRole("row").filter({ hasText: "Large adjustments" });
-  await expect(row).toContainText("Stock adjustment");
+  await expect(row).toContainText("Stock Reconciliation");
   await expect(row).toContainText("Main Plant");
   await expect(row).toContainText("₹5,000 and above");
-  await expect(row).toContainText("1. Store head: Approve stock adjustments");
-  await expect(row).toContainText("2. Plant head: Post approved stock adjustments");
+  await expect(row).toContainText("1. Store head: Approve Stock Reconciliations");
+  await expect(row).toContainText("2. Plant head: Post approved Stock Reconciliations");
 
   await row.getByRole("button", { name: "Change" }).click();
-  await expect(dialog(page).getByRole("button", { name: "Stock adjustment", exact: true })).toBeDisabled();
+  await expect(dialog(page).getByRole("button", { name: "Stock Reconciliation", exact: true })).toBeDisabled();
   await dialog(page).getByLabel("Below").fill("20000");
   await dialog(page).getByLabel("Name").fill("Mid adjustments");
   await dialog(page).getByTestId("step-2").getByRole("button", { name: "Remove" }).click();
@@ -101,7 +101,7 @@ test("Approval Rules: added from the real lists, refusals said, changed, deactiv
   await expect(changed).toContainText("₹5,000 to below ₹20,000");
   await expect(changed).not.toContainText("Plant head");
 
-  await changed.getByRole("button", { name: "Deactivate" }).click();
+  await deactivate(page, changed.getByRole("button", { name: "Deactivate" }));
   await expect(changed).toHaveCount(0);
   await page.getByText("Show inactive").click();
   await expect(changed).toContainText("Inactive");
@@ -195,7 +195,7 @@ test("Routings: the standard routing shown, a category's and a product's added, 
   await expect(box).toContainText("Printing, Pasting (if asked), Packing (if asked)");
 
   // Deactivated: gone from Active (the tab the page opens on), under Inactive; activated, back under Active
-  await product.getByRole("button", { name: "Deactivate" }).click();
+  await deactivate(page, product.getByRole("button", { name: "Deactivate" }));
   await said(page, "Routing of Paracetamol 500 mg Carton (Box) is inactive");
   await expect(product).toHaveCount(0);
   await tab(page, "Inactive");

@@ -125,7 +125,8 @@ test("PO cancelled after its review (owner rule 2026-10-30): its quantity is bac
   await page.goto("/admin/inventory/vendor-rfq?view=waiting");
   await expect(page.getByRole("row").filter({ hasText: mr.requisitionNo })).toHaveCount(1, { timeout: 15_000 });
   await page.goto(`/admin/inventory/vendor-rfq/${rfqId}`);
-  await expect(page.locator("[data-notice]")).not.toContainText("Released");
+  // (Sent for PO: no notice at all since 2026-12-22, so none that says Released)
+  await expect(page.locator("[data-notice]").filter({ hasText: "Released" })).toHaveCount(0);
 });
 
 test("Material Issue: a return is cancelled from its row (reason asked), shown struck through; then the issue can be cancelled", async ({ page, api, apiAs, seed }) => {

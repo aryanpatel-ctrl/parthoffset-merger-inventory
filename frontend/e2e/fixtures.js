@@ -28,6 +28,13 @@ export const test = base.extend({
       if (!job.id) throw new Error(`seed-floor-job: ${job.message}`);
       return job;
     };
+    // A floor job submitted and its paper issued (`paper` sheets), as Send for material issue and Confirm Issue do: for the
+    // specs about what comes after; the screens of those two steps are tested in production-jobs.spec.js
+    session.jobInProcess = async (id, { paper } = {}) => {
+      const res = await (await ctl.post(`${CONTROL}/job-in-process`, { data: { id, paper } })).json();
+      if (!res.issueId) throw new Error(`job-in-process: ${res.message}`);
+      return res;
+    };
     session.jobCardStage = async (id, stage) => (await ctl.post(`${CONTROL}/job-card-stage`, { data: { id, stage } })).json();
     session.makeOutside = async (opcId) => (await ctl.post(`${CONTROL}/make-outside`, { data: { opcId } })).json();
     session.setMachineStatus = async (name, status) => (await ctl.post(`${CONTROL}/set-machine-status`, { data: { name, status } })).json();
@@ -140,6 +147,23 @@ export const rowMenu = async (page, row) => {
 };
 
 export { expect };
+
+/**
+ * Deactivate a master row: its Deactivate button, then (where the master asks it) a reason from Master › Reasons and
+ * the dialog's Deactivate. A master that asks no reason is done with the click
+ */
+export const deactivate = async (page, button) => {
+  await button.click();
+  const asking = page.getByRole("alertdialog").filter({ has: page.getByRole("button", { name: "Select Reason" }) });
+  if (!(await asking.waitFor({ timeout: 3000 }).then(() => true, () => false))) return;
+  // Held by its place, not its button: once a reason is picked the button says the reason
+  const ask = page.getByRole("alertdialog").last();
+  await ask.getByRole("button", { name: "Select Reason" }).click();
+  await page.getByRole("menuitem").first().click();
+  await page.keyboard.press("Escape");
+  await ask.getByRole("button", { name: "Deactivate" }).click();
+  await expect(ask).toHaveCount(0);
+};
 
 /** A bin chosen by its name in a bin dropdown, whose options read "<name> - <plant>[ (kind)]" */
 export const pickBin = async (select, name) => {

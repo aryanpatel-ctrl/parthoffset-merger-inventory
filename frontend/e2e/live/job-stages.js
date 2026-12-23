@@ -350,7 +350,7 @@ export const sendWorkOrder = async (page, api, job) => {
   await page.getByRole("button", { name: "Send for material issue" }).click();
   // A warning on its check (a tool needed after printing, the sheets a little short): sent with its reason
   const ask = page.getByRole("alertdialog");
-  const sent = page.getByTestId("job-headline").filter({ hasText: "Sent for material issue" });
+  const sent = page.locator('[data-testid=job-steps][data-step="3"]');
   if (await firstOf({ ask: ask.waitFor(), sent: sent.waitFor() }) === "ask") {
     job.submitWarnings = (await ask.textContent()).slice(0, 300);
     await answerReason(page, "Live run: the customer accepts the quantity the steps give", "Send for material issue");

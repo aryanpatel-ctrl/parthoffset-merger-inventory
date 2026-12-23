@@ -11,7 +11,7 @@ import DocNotFound from "../../../shared/doc/DocNotFound";
 import { useDocAction, useFlowDoc } from "../../../shared/doc/useFlowDoc";
 import { formatDate, formatDateTime, formatNumber } from "../../../shared/doc/format.js";
 import { ErpCard, ErpFields, ErpGrid, ErpHeadline, ErpPageHead, ErpSection, ErpSidebar, IndicatorPill } from "../../../shared/erp";
-import { metaOf, useDocTrail } from "../../order/components/DocTrail";
+import { FLOW_STEPS, metaOf, useDocTrail } from "../../order/components/DocTrail";
 import CloseJobDialog, { ClosureFigures } from "../components/CloseJobDialog";
 import FieldsDialog from "../components/FieldsDialog";
 import ReconciliationTab from "../components/ReconciliationTab";
@@ -243,17 +243,27 @@ export default function ProductionJobDoc() {
   // A cancelled Job Card never went to the floor: it stands at its first step, drawn cancelled
   const cancelled = status === "cancelled";
   const sent = status !== "open" && !cancelled;
+  // Its Order, SOB and Job Sheet: the nearest of each kind above it in its flow
+  const madeFrom = ["OR", "SOB", "JS"].flatMap((type) => {
+    const up = (trail?.flow ?? []).filter((f) => f.depth < 0 && f.docType === type && f.status !== "cancelled");
+    const nearest = Math.max(...up.map((f) => f.depth));
+    const step = FLOW_STEPS.find((x) => x.type === type);
+    return up.filter((f) => f.depth === nearest).map((f) => ({ key: f._id, label: f.label || f.number, sub: step.name, to: step.page(f._id) }));
+  });
   const made = metaOf(trail, { by: null, at: null }).find((m) => m.key === "created") ?? metaOf(trail, { by: null, at: null })[0];
 
   // Its three steps (owner 2026-11-17): Open, Ready (its check passes), Sent for material issue (the last; a draft
-  // Material Issue then waits on 2 Issue Material). What happens after is on the stage pages, not here
-  const current = sent ? 3 : blocked || cancelled ? 1 : 2;
+  // Material Issue then waits on 2 Issue Material). What happens after is on the stage pages, not here: past its last
+  // step (in process, stopped, completed, closed) every step is done and the status pill alone says where it is (ERP
+  // deep dive 2026-12-22: a closed job read "Sent for material issue ← Current")
+  const pastSteps = ["in_process", "stopped", "completed", "closed"].includes(status);
+  const current = pastSteps ? 4 : sent ? 3 : blocked || cancelled ? 1 : 2;
   const steps = [
     cancelled ? { step: 1, label: "Cancelled", status: "rejected" } : { step: 1, label: "Open", status: "open" },
     { step: 2, label: "Ready", status: "ready" },
     { step: 3, label: "Sent for material issue", status: "sent" },
   ];
-  const viewed = viewedStep ?? current;
+  const viewed = viewedStep ?? Math.min(current, 3);
   const issues = (conn.issues ?? []).filter((i) => i.status !== "cancelled");
   // Like inventory (owner 2026-12-14): where the job goes on is always one button on top. Sent for material issue: its
   // draft Material Issue; in production: the Shop Floor
@@ -296,20 +306,23 @@ export default function ProductionJobDoc() {
     ),
   };
 
+  // A line only when it says what to do that the pill and the button on top do not (ERP deep dive 2026-12-22: each
+  // fact once): sent, in production or cancelled, the pill and the next-step button say it all; why it closed is on
+  // its Closure section
+  const wipLeft = (job.wip ?? []).length > 0;
   const headline = status === "open"
     ? (blocked ? { color: "orange", text: `Not ready: ${check.blocks.join(". ")}` } : { color: "blue", text: "Ready: send it for material issue." })
     : status === "stopped" ? { color: "red", text: `Stopped${job.stopped?.reason ? `: ${job.stopped.reason}` : ""}. Re-open it to go on.` }
-      : cancelled ? { color: "gray", text: "Cancelled on its Job Card: it never went to the floor." }
-      : status === "closed" ? { color: "blue", text: `Closed${job.closure?.reason ? `: ${job.closure.reason}` : ""}.${(job.wip ?? []).length ? " Material is left in its work in process: Return Components sends it back to the store." : ""}` }
+      : status === "closed" ? (wipLeft ? { color: "blue", text: "Material is left in its work in process: Return Components sends it back to the store." } : null)
         // Its pieces received for good (2026-11-26: it still said "goes on from 2 Issue Material" once done)
-        : status === "completed" ? { color: "green", text: `Completed: its pieces are received. ${(job.wip ?? []).length ? "Return Components sends what is left in its work in process back to the store, then Close job." : "Close job once its FG QC is done and nothing is left open."}` }
-        : status === "in_process" ? { color: "green", text: "In production: its material is issued; it goes on at the Shop Floor." }
-        : { color: "green", text: draftIssue ? `Sent for material issue: ${draftIssue.number} waits for the store to issue it, then the Shop Floor.` : "Sent for material issue. The job goes on from Issue Material, then the Shop Floor." };
+        : status === "completed" ? { color: "green", text: wipLeft ? "Return Components sends what is left in its work in process back to the store, then Close job." : "Close job once its FG QC is done and nothing is left open." }
+        : null;
 
   const ask = asking ? ASKS[asking] : null;
   const opRows = job.operationRows ?? [];
   const unbooked = opRows.filter((o) => o.bookingNote && !["Completed", "Cancelled"].includes(o.status));
   const dt = (v) => (v ? formatDateTime(v) : "-");
+  const qtyIn = (n, unit) => `${formatNumber(n)}${unit ? ` ${unit}` : ""}`;
   return (
     <Box bg="white" minH="100%">
       <Helmet><title>{`${job.number} | Parthoffset`}</title></Helmet>
@@ -345,17 +358,15 @@ export default function ProductionJobDoc() {
               <>
           <ErpSection title="Work Order details">
             <ErpFields columns={[
+              // Its number, customer and product are in the head above (said once)
               [
-                { label: "Job Card", value: job.number },
-                { label: "Customer", value: job.customers.join(", ") },
-                { label: "Product", value: productNames },
                 { label: "Press", value: job.press },
+                { label: "Paper", value: job.paperName },
               ],
               [
                 { label: "Pieces to make", value: `${formatNumber(job.pieces)} Pcs` },
                 { label: "Good sheets", value: formatNumber(job.sheets) },
                 { label: "Sheets from store", value: `${formatNumber(job.paperSheets)} (cut ${job.paperCut})` },
-                { label: "Paper", value: job.paperName },
               ],
             ]} />
           </ErpSection>
@@ -387,9 +398,10 @@ export default function ProductionJobDoc() {
               { key: "operation", label: "Operation", render: (o) => <Text as="span" fontWeight="medium">{`${o.operation}${o.side ? ` (${o.side})` : ""}`}</Text> },
               { key: "workstation", label: "Workstation", render: (o) => o.workstation || o.workstationType || "-" },
               { key: "status", label: "Status" },
-              { key: "completedQty", label: "Completed Qty", isNumeric: true, render: (o) => formatNumber(o.completedQty) },
-              { key: "processLossQty", label: "Process Loss Qty", isNumeric: true, render: (o) => formatNumber(o.processLossQty) },
-              { key: "pendingQty", label: "Pending Qty", isNumeric: true, render: (o) => formatNumber(o.pendingQty) },
+              // Each step counts in its own unit (sheets until die cutting, pieces after): the unit on every figure
+              { key: "completedQty", label: "Completed Qty", isNumeric: true, render: (o) => qtyIn(o.completedQty, o.unit) },
+              { key: "processLossQty", label: "Process Loss Qty", isNumeric: true, render: (o) => qtyIn(o.processLossQty, o.unit) },
+              { key: "pendingQty", label: "Pending Qty", isNumeric: true, render: (o) => qtyIn(o.pendingQty, o.unit) },
               { key: "plannedStartTime", label: "Planned Start Time", render: (o) => (o.plannedStartTime ? formatDateTime(o.plannedStartTime)
                 // A step done or cancelled needs no booking; one done outside is the job worker's
                 : ["Completed", "Cancelled"].includes(o.status) ? "-" : o.workstation === "Job worker" || /outside|job work/i.test(o.bookingNote ?? "") ? "Job work"
@@ -442,7 +454,7 @@ export default function ProductionJobDoc() {
             ]} />
           </ErpSection>
           <ErpSection title="Frozen at close" hidden={!job.closure}
-            right={job.closure && <Text fontSize="xs" color="fg.subtle">{`Closed ${formatDate(job.closure.at)}${job.closure.by ? ` by ${job.closure.by}` : ""}`}</Text>}>
+            right={job.closure && <Text fontSize="xs" color="fg.subtle" data-testid="job-closed-why">{`Closed ${formatDate(job.closure.at)}${job.closure.by ? ` by ${job.closure.by}` : ""}${job.closure.reason ? `: ${job.closure.reason}` : ""}`}</Text>}>
             <ClosureFigures figures={job.closure?.figures} testId="job-closure" />
           </ErpSection>
               </>
@@ -454,6 +466,8 @@ export default function ProductionJobDoc() {
       </Box>
         {/* What it is linked to, on the right (the ERPNext look): its MRs, Material Issues, floor, receipts, job work, downtime */}
         <ErpSidebar side="right" testId="job-connections" groups={[
+          // Where it came from (ERP deep dive 2026-12-22: back and forward on every page, as ERPNext's Connections)
+          { label: "Made from", empty: "-", items: madeFrom },
           { label: "MRs", empty: "None yet", items: (conn.mrs ?? []).map((m) => ({ key: idOf(m), label: m.number, sub: String(m.status ?? "").replace(/_/g, " "), to: `/admin/inventory/material-requisition/${idOf(m)}` })) },
           { label: "Material Issues", empty: "None yet", items: issues.map((i) => ({ key: idOf(i), label: i.number, sub: String(i.status ?? "").replace(/_/g, " "), to: `/admin/inventory/material-issue/${idOf(i)}` })) },
           { label: "Shop Floor", items: sent ? [{ key: "floor", label: `${conn.operationCards ?? 0} Operation Cards`, to: `/admin/manufacturing/shop-floor/${id}` }] : [], empty: "Not on the floor yet" },

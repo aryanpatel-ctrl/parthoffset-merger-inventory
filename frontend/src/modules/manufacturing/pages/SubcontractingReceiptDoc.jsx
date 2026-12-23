@@ -108,7 +108,9 @@ export default function SubcontractingReceiptDoc() {
   const headline = r.status === "cancelled" ? { color: "red", text: `Cancelled${r.cancelReason ? `: ${r.cancelReason}` : ""}.` }
     : draft ? { color: "orange", text: problems.length ? problems.join(" · ") : `Draft: ${formatNumber(form.items.reduce((t, x) => t + (Number(x.receivedQty) || 0), 0))} ${r.uom} back from ${r.supplierName}${form.items.some((x) => Number(x.shortQty) > 0) ? `, ${formatNumber(form.items.reduce((t, x) => t + (Number(x.shortQty) || 0), 0))} short` : ""}, nothing moved yet. Submit records what came back; then QC checks it.` }
       : r.waitingQc > 0 ? { color: "purple", text: `Received ${formatNumber(r.totalReceived)} ${r.uom}${r.totalShort ? `, ${formatNumber(r.totalShort)} short (waste at the job worker)` : ""}. Waiting for the Quality check: QC passes or fails them.` }
-        : { color: "green", text: `Received ${formatNumber(r.totalReceived)} ${r.uom}${r.totalShort ? `, ${formatNumber(r.totalShort)} short (waste at the job worker)` : ""}. QC passed ${formatNumber(r.totalAccepted)}${r.totalRejected ? `, failed ${formatNumber(r.totalRejected)}` : ""}${failedRow ? ": decide rework, scrap or waste on its Rejection Note" : ""}.` };
+        // Checked: its lines say what came back and what QC decided; a headline only while a Rejection Note waits
+        // (ERP deep dive 2026-12-22)
+        : failedRow ? { color: "orange", text: `QC failed ${formatNumber(r.totalRejected)} ${r.uom}: decide rework, scrap or waste on its Rejection Note.` } : null;
   const num = (v, onChange, testId) => <Input size="sm" type="number" min={0} w="7rem" value={v} onChange={(e) => onChange(e.target.value)} data-testid={testId} />;
   const linkTo = (to, text) => <Link as={RouterLink} to={to} color="fg.link">{text}</Link>;
 
@@ -123,7 +125,7 @@ export default function SubcontractingReceiptDoc() {
         busy={busy} />
       <Flex px={{ base: 3, md: 5 }} py={4} gap={5} direction={{ base: "column", lg: "row" }} align="flex-start">
         <Box flex="1" minW={0} maxW="1200px">
-          <ErpCard mb={4} p={{ base: 3, md: 5 }}><ErpHeadline color={headline.color} testId="scr-headline">{headline.text}</ErpHeadline></ErpCard>
+          {headline && <ErpCard mb={4} p={{ base: 3, md: 5 }}><ErpHeadline color={headline.color} testId="scr-headline">{headline.text}</ErpHeadline></ErpCard>}
           <ErpCard>
             <ErpSection title="Subcontracting Receipt">
               <ErpFields columns={[
@@ -156,7 +158,7 @@ export default function SubcontractingReceiptDoc() {
                 ...(draft ? [] : [{ key: "qc", label: "Quality check", render: (x) => (x.saved?.qcStatus === "pending" ? <Text as="span" color="indicator.purple.fg" fontWeight="600">Waiting for QC</Text>
                   : x.saved?.qcStatus === "none" || !x.saved ? "" : <Text as="span" fontSize="sm">{`Passed ${formatNumber(x.saved.acceptedQty)}${x.saved.rejectedQty ? ` · rejected ${formatNumber(x.saved.rejectedQty)} (${x.saved.rejectedAs === "waste" ? "waste" : x.saved.rejectedAs === "hold" ? "Rejection Note" : "rework"})` : ""}`}</Text>) }]),
               ]} />
-              <Text fontSize="xs" color="fg.subtle" mt={2}>The receipt only counts. Short Qty is worked out: what was at the job worker less what came back, recorded as waste at the job worker (set it to 0 if the rest still comes). After Submit, the Quality check passes or rejects what came back: only what passes goes on to the next step.</Text>
+              {draft && <Text fontSize="xs" color="fg.subtle" mt={2}>The receipt only counts. Short Qty is worked out: what was at the job worker less what came back, recorded as waste at the job worker (set it to 0 if the rest still comes). After Submit, the Quality check passes or rejects what came back: only what passes goes on to the next step.</Text>}
             </ErpSection>
           </ErpCard>
           <ErpCard mt={4}><DocTimeline docId={id} testId="scr-activity" /></ErpCard>

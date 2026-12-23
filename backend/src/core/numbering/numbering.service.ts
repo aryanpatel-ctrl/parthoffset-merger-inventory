@@ -59,7 +59,7 @@ export class NumberingService {
   }
 
   async next(ctx: Ctx, { docType, companyId, at = new Date() }: { docType: string; companyId: string; at?: Date }): Promise<string> {
-    const [company] = await ctx.tx.select({ timeZone: companies.timeZone, fyStartMonth: companies.fyStartMonth })
+    const [company] = await ctx.tx.select({ timeZone: companies.timeZone, fyStartMonth: companies.fyStartMonth, code: companies.code })
       .from(companies).where(eq(companies.id, companyId)).limit(1);
     if (!company) throw new DomainError('Company not found', 404);
     const pattern = await this.patternFor(ctx, docType, companyId);
@@ -71,7 +71,7 @@ export class NumberingService {
       on conflict (tenant_id, doc_type, company_id, period_key)
       do update set next_value = number_range_counters.next_value + 1
       returning next_value - 1 as value`);
-    return formatNumber(pattern, Number(res.rows[0].value), date, company.fyStartMonth);
+    return formatNumber(pattern, Number(res.rows[0].value), date, company.fyStartMonth, company.code);
   }
 
   /**
@@ -116,7 +116,7 @@ export class NumberingService {
    * without taking it: its counter's next value, past any number a document already has
    */
   async preview(ctx: Ctx, { docType, companyId, pattern, at = new Date() }: { docType: string; companyId: string; pattern?: string; at?: Date }): Promise<string> {
-    const [company] = await ctx.tx.select({ timeZone: companies.timeZone, fyStartMonth: companies.fyStartMonth }).from(companies).where(eq(companies.id, companyId)).limit(1);
+    const [company] = await ctx.tx.select({ timeZone: companies.timeZone, fyStartMonth: companies.fyStartMonth, code: companies.code }).from(companies).where(eq(companies.id, companyId)).limit(1);
     if (!company) throw new DomainError('Company not found', 404);
     const p = pattern ?? await this.patternFor(ctx, docType, companyId);
     validatePattern(p);
@@ -126,7 +126,7 @@ export class NumberingService {
       .where(and(eq(numberRangeCounters.docType, docType), eq(numberRangeCounters.companyId, companyId), eq(numberRangeCounters.periodKey, key))).limit(1);
     let value = counter?.next ?? 1;
     for (let i = 0; i < 1000; i += 1, value += 1) {
-      const number = formatNumber(p, value, date, company.fyStartMonth);
+      const number = formatNumber(p, value, date, company.fyStartMonth, company.code);
       if (!(await this.taken(ctx, docType, companyId, number))) return number;
     }
     throw new DomainError(`No free number under "${p}"`, 409);

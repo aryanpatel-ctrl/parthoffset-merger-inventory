@@ -3,7 +3,7 @@
  * later without a reload. The stale window must be refused clearly (no silent overwrite, no crash, no 5xx), and must
  * then show the real state.
  */
-import { test, expect, pillOf, day, idOf, rowsOf, headBtn, toastTexts, sentPo } from "../journey/support";
+import { test, expect, pillOf, day, idOf, rowsOf, headBtn, toastTexts, sentPo, settle } from "../journey/support";
 import { draftMr, pendingQcGrn, supplierOf, approvedMr, quotedRfq } from "./helpers";
 
 test.use({ actionTimeout: 15_000 });
@@ -25,7 +25,7 @@ test("MR draft edited in two windows: the stale Save must not silently overwrite
   await expect(headBtn(a, "Submit for approval")).toBeVisible();
   await b.getByPlaceholder("Notes or special instructions").fill("B: deliver to the godown");
   await headBtn(b, "Save").click();
-  await b.waitForTimeout(1500);
+  await settle(b);
   const mr = await ravi.get(`/inventory/material-requisition/${mrId}`);
   const shown = await errorToasts(b);
   // Either B was refused with a message (A's text kept), or B knowingly won after a warning; silent overwrite = weakness
@@ -47,7 +47,7 @@ test("Draft PO edited in two windows: the stale Save must not put back the old q
   await expect(page.getByText("The draft PO is saved").first()).toBeVisible();
   await b.getByLabel("Freight (₹)").fill("77");
   await b.getByRole("button", { name: "Save", exact: true }).click();
-  await b.waitForTimeout(1500);
+  await settle(b);
   const po = await admin.get(`/inventory/purchase-order/${poId}`);
   const shown = await errorToasts(b);
   expect(po.items[0].quantity, `stale save put the quantity back (toasts ${JSON.stringify(shown)})`).toBe(150);
@@ -67,7 +67,7 @@ test("Two inspectors on one QC: the stale window's Complete QC is refused and sh
   await row.getByRole("spinbutton", { name: "Rejected Two QC glue" }).fill("10");
   await row.getByRole("combobox", { name: "Rejection reason Two QC glue" }).selectOption("poor_surface");
   await headBtn(imran, "Complete QC").click();
-  await imran.waitForTimeout(1500);
+  await settle(imran);
   const grn = await admin.get(`/inventory/grn/${grnId}`);
   expect(grn.items[0]).toMatchObject({ acceptedQty: 60, rejectedQty: 0 });
   expect.soft((await errorToasts(imran)).join(" "), "the refusal says what happened in words (not a raw status)").toMatch(/already|changed|reload|meantime|completed/i);
@@ -85,7 +85,7 @@ test("Post to stock in a stale window after the inspector reset QC: refused, not
   await isha.post(`/inventory/grn/${grnId}/reset-qc`, { reason: "counted wrong" }).catch(async () => isha.post(`/inventory/grn/${grnId}/reset-qc`));
   expect((await admin.get(`/inventory/grn/${grnId}`)).grnStatus).toBe("pending_qc");
   await headBtn(m, "Post to stock").click();
-  await m.waitForTimeout(1500);
+  await settle(m);
   expect(await admin.stockRows("Stale post glue")).toEqual([]);
   expect((await errorToasts(m)).length, "a refusal is shown").toBeGreaterThan(0);
   await expect(pillOf(m), "the stale window catches up").toHaveText("Pending QC", { timeout: 5000 });
@@ -99,7 +99,7 @@ test("PO cancelled in one window, Send to supplier in the other: refused, page s
   await page.getByRole("button", { name: "Send to supplier…" }).click();
   const dlg = page.getByRole("dialog", { name: /Send the PO to/ });
   if (await dlg.isVisible().catch(() => false)) await dlg.getByRole("button", { name: "Mark as sent" }).click();
-  await page.waitForTimeout(1500);
+  await settle(page);
   const po = await admin.get(`/inventory/purchase-order/${poId}`);
   expect(po.poStatus).toBe("cancelled");
   expect((await errorToasts(page)).length).toBeGreaterThan(0);
@@ -115,7 +115,7 @@ test("MR draft cancelled in one window, Submit for approval in the other: refuse
   await headBtn(p, "Edit").click();
   await ravi.post(`/inventory/material-requisition/${mrId}/cancel`, { reason: "raised twice by mistake" });
   await headBtn(p, "Submit for approval").click();
-  await p.waitForTimeout(1500);
+  await settle(p);
   expect((await ravi.get(`/inventory/material-requisition/${mrId}`)).mrStatus).toBe("cancelled");
   expect((await errorToasts(p)).length).toBeGreaterThan(0);
   await expect(pillOf(p)).toHaveText("Cancelled", { timeout: 5000 });
@@ -140,7 +140,7 @@ test("RFQ sent for Quotation Review in one window; the other records a quote: re
     await modal.getByRole("row", { name: /Lock glue/ }).getByRole("spinbutton").nth(1).fill("9");
     await modal.getByRole("button", { name: "Save Quote" }).click();
   }
-  await p.waitForTimeout(1500);
+  await settle(p);
   const rfq = await bharat.get(`/inventory/rfq/${rfqId}`);
   const beta = rfq.suppliers.find((s) => String(s.supplier?._id || s.supplier) === B);
   expect(beta.responseStatus).toBe("pending");
@@ -171,7 +171,7 @@ test("Material Issue form open in two windows for the whole MR: the second Confi
   await page.getByRole("button", { name: "Confirm Issue" }).click();
   await expect(page).toHaveURL(/\/inventory\/material-issue\/[0-9a-f]{24}$/);
   await b.getByRole("button", { name: "Confirm Issue" }).click();
-  await b.waitForTimeout(2000);
+  await settle(b);
   const issued = rowsOf(await admin.get("/inventory/material-issue", { limit: 50 })).filter((i) => String(i.materialRequisition?._id || i.materialRequisition) === mrId && i.issueStatus !== "cancelled");
   const total = issued.reduce((n, i) => n + i.items.reduce((m, l) => m + (l.issuedQty || 0), 0), 0);
   expect(total, "issued against an MR for 30").toBe(30);
@@ -199,10 +199,10 @@ test("Stock adjustment form opened before stock was used: a decrease of more tha
   await page.getByRole("menuitem", { name: /^Remove/ }).click();
   await page.getByRole("row", { name: /Stale gum/ }).getByRole("spinbutton", { name: "Qty" }).fill("10");
   await page.getByRole("button", { name: "Submit for Approval" }).click();
-  await page.waitForTimeout(1500);
+  await settle(page);
   if (/stock-adjustment\/[0-9a-f]{24}$/.test(page.url())) {
     const post = page.getByRole("button", { name: "Post to stock" });
-    if (await post.count()) { await post.click(); await page.waitForTimeout(1500); }
+    if (await post.count()) { await post.click(); await settle(page); }
   }
   const left = (await admin.stockRows("Stale gum")).reduce((n, r) => n + r.quantity, 0);
   expect(left, "stock may not go below zero").toBeGreaterThanOrEqual(0);

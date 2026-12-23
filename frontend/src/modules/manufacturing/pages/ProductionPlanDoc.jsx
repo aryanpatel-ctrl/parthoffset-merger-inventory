@@ -285,8 +285,8 @@ export default function ProductionPlanDoc() {
     : plan.mr && !mrApproved && plan.status === "open" ? { label: `Open ${plan.mr.number}`, onClick: () => navigate(viewUrlOf("mr", mrKey)) }
       : plan.mr || inProduction || finished ? { label: "Open Work Order", onClick: () => navigate(`/admin/manufacturing/jobs/edit/${id}`) } : undefined;
   const headline = cancelled ? { color: "red", text: "Cancelled: this job is not made. Its plan stays as it was." }
-    : finished ? { color: "green", text: `${plan.status === "closed" ? "Closed" : "Completed"}: its Operation Cards kept this plan, in this order.` }
-    : inProduction ? { color: "green", text: "In production: its Operation Cards keep this plan, in this order." }
+    // In production or made: nothing waits on the plan, its step 3 says it is locked (ERP deep dive 2026-12-22)
+    : finished || inProduction ? null
     : changed ? { color: "orange", text: "Changed: save the plan to keep it." }
       : { color: "blue", text: !plan.mr ? "Planned: create its MR." : mrApproved ? `Planned, and ${plan.mr.number} is approved: its Work Order sends it for material issue.` : `Planned: ${plan.mr.number} is ${String(plan.mr.status).replace(/_/g, " ")}; once it is approved the Work Order goes on.` };
   const products = plan.job.products;
@@ -316,7 +316,7 @@ export default function ProductionPlanDoc() {
       <Box px={{ base: 3, md: 5 }} pt={4}>
         <ErpCard mb={4} p={{ base: 3, md: 5 }} testId="plan-dashboard">
             <Box data-testid="plan-steps" data-step={current}>
-              <StatusFlowStepper steps={steps} currentStep={current} currentStatus={current === 3 ? "locked" : plan.mr ? "mr" : "open"}
+              <StatusFlowStepper steps={steps} currentStep={finished ? steps.length + 1 : current} currentStatus={current === 3 ? "locked" : plan.mr ? "mr" : "open"}
                 onStepClick={(st) => setViewedStep(st.step)} isStepClickable={(n) => n <= current} activeViewStep={viewedStep} />
             </Box>
             {/* Its MR step shows the MR alone (owner 2026-11-24): no plan words above it */}
@@ -326,7 +326,7 @@ export default function ProductionPlanDoc() {
                   <Text fontSize="xs" fontWeight="semibold" color="#4C585B" mb={1}>{steps[viewed - 1].label}</Text>
                   {stepInfo[viewed]}
                 </Box>
-                <Box mt={4}><ErpHeadline color={headline.color} testId="plan-headline">{headline.text}</ErpHeadline></Box>
+                {headline && <Box mt={4}><ErpHeadline color={headline.color} testId="plan-headline">{headline.text}</ErpHeadline></Box>}
               </>
             )}
           </ErpCard>

@@ -5,6 +5,8 @@
  * live from the MRs and stock, per item, and laid over the item's lines in order, so nothing here can drift from them.
  */
 export const JMD = 'JMD';
+/** The link Job Card → its demand: in the job's flow, passive (the job's buying never holds the card back) */
+export const JMD_LINK = 'material_demand';
 /** The setting: a Job Card's MR waits for its review before stock is held for it (owner 2026-11-11) */
 export const JOB_DEMAND_REVIEW = 'production.demand_review';
 /**

@@ -15,6 +15,8 @@
  *        an open card ready to release: two presses and a finishing bench, a
  *        routing of five steps, the Job Sheet on the first press, its plate done, its MR approved, its paper in stock
  *   POST /set-machine-status { name, status }: a machine taken out of use or back
+ *   POST /job-in-process { id, paper? }: a floor job submitted (Send for material issue) and its draft issue issued with
+ *        `paper` sheets of its paper (Confirm Issue), its other lines as drafted
  *
  * Every id answered is a 24-hex legacy id (src/compat/compat-ids.ts). Only the owner's email addresses.
  */
@@ -47,6 +49,8 @@ export const orderSeeds = ({ requirePlatform, app, asAdmin, legacyId }) => {
     ledger: get('./dist/modules/stock/stock-ledger.service.js', 'StockLedgerService'),
     docs: get('./dist/core/documents/documents.service.js', 'DocumentService'),
     opTypes: get('./dist/modules/masters/operation-types.service.js', 'OperationTypesService'),
+    jobs: get('./dist/modules/manufacturing/production-job.service.js', 'ProductionJobService'),
+    issues: get('./dist/modules/stock/material-issue.service.js', 'MaterialIssueService'),
   };
   const L = legacyId;
   const named = (list, name) => list.data.find((r) => String(r.name).trim().toLowerCase() === name.toLowerCase());
@@ -213,6 +217,22 @@ export const orderSeeds = ({ requirePlatform, app, asAdmin, legacyId }) => {
       if (!route) throw new Error(`No stage ${stage}`);
       for (const action of route) await svc.docs.transition(ctx, { id: uuid, action }); // eslint-disable-line no-await-in-loop
       return { ok: true };
+    }),
+    // A floor job sent for material issue and its paper issued (`paper` sheets; the rest of its draft issue as made),
+    // as Send for material issue and Issue Material › Confirm Issue do: for the specs about what comes after (owner
+    // 2026-12-22: the screens of those two steps are tested once, in production-jobs.spec.js, not in every spec)
+    'POST /job-in-process': async ({ id, paper }) => asAdmin(async (ctx, who) => {
+      const { sql } = requirePlatform('drizzle-orm');
+      const [{ id: uuid }] = (await ctx.tx.execute(sql`select id from job_cards where replace(id::text, '-', '') like ${`${id}%`}`)).rows;
+      await svc.jobs.submit(ctx, uuid, { reason: 'the client takes what comes' });
+      const [draft] = (await ctx.tx.execute(sql`select mi.id from material_issues mi join material_requisitions m on m.id = mi.mr_id join documents d on d.id = mi.id
+        where m.job_doc_id = ${uuid} and d.status = 'draft' order by d.created_at limit 1`)).rows;
+      if (!draft) throw new Error('The job has no draft Material Issue after Send for material issue');
+      const slip = await svc.issues.get(ctx, draft.id);
+      const lines = slip.lines.map((l) => ({ mrLineId: l.mrLineId, quantity: paper && l.itemType === 'paper' ? Number(paper) : l.quantity }));
+      await svc.issues.update(ctx, draft.id, { mrId: slip.mrId, issuedTo: who.userId, lines }, who);
+      await svc.issues.issue(ctx, draft.id, who);
+      return { issueId: L(draft.id) };
     }),
     // An Operation Card's step done outside (job work): a job worker and its outside work centre, the card put on it
     'POST /make-outside': async ({ opcId }) => asAdmin(async (ctx) => {

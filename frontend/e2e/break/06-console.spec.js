@@ -24,13 +24,6 @@ const walk = async (page, url, seen) => {
   seen.push(`${url} (${steps.length} steps, ${tabs.length} tabs)`);
 };
 
-const LISTS = [
-  "inventory/dashboard", "inventory/material-requisition", "inventory/review", "inventory/vendor-rfq", "inventory/vendor-rfq?view=waiting", "inventory/vendor-rfq?view=all",
-  "inventory/quotation-review", "inventory/purchase-order", "inventory/purchase-order?view=all", "inventory/gate-entry", "inventory/grn", "inventory/quality-check",
-  "inventory/purchase-return", "inventory/debit-note", "inventory/material-issue", "inventory/stock-transfer", "inventory/stock-adjustment", "inventory/quarantine",
-  "inventory/stock-aging", "inventory/stock-reconcile", "inventory/supplier-terms", "manufacturing/tracking",
-];
-
 /** One document in each status of the chain */
 const buildAll = async ({ team, admin, seed }) => {
   const ravi = await team.api("requester");
@@ -100,12 +93,7 @@ const buildAll = async ({ team, admin, seed }) => {
   return d;
 };
 
-test("every inventory list page renders without a console error (Super Admin)", async ({ page }) => {
-  test.setTimeout(180_000);
-  const seen = [];
-  for (const l of LISTS) await walk(page, `/admin/${l}`, seen);
-  expect(seen).toHaveLength(LISTS.length);
-});
+// Every inventory list page: walked by zz-screen-sweep with every other menu screen (one walk, not two)
 
 test("every document page in every status, each step and tab: no console error, no white screen (Super Admin)", async ({ page, team, admin, seed }) => {
   test.setTimeout(420_000);

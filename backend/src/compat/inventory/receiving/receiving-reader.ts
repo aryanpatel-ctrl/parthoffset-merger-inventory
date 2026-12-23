@@ -53,7 +53,7 @@ export class ReceivingReader {
     const gate = grn.gateEntryId ? await this.gates.get(ctx, grn.gateEntryId) : null;
     const prHistory = pr ? await this.history(ctx, pr.id) : [];
     const old = oldGrn(grn, {
-      po, itemTypes: new Map([...types].map(([id, r]) => [id, r.itemType])), people: await people(ctx, [grn.createdBy, grn.sentToQcBy, grn.inspection?.inspectedBy, ...prHistory.map((h) => h.userId as string)]),
+      po, itemTypes: new Map([...types].map(([id, r]) => [id, r.itemType])), people: await people(ctx, [grn.createdBy, grn.sentToQcBy, grn.inspection?.inspectedBy, grn.postedBy, ...prHistory.map((h) => h.userId as string)]),
       supplier: (await supplierRefs(ctx, [grn.supplierId])).get(grn.supplierId) ?? null, location: { code: loc?.code ?? null }, pr, landed,
       createdAt: times?.createdAt ?? null, updatedAt: times?.updatedAt ?? null, qcAt: qc?.at ?? null, cancelReason, gate, prHistory,
     });

@@ -25,8 +25,9 @@ export default defineConfig({
   // PW_TEST_DIR: another folder of specs on the same servers (the compatibility layer's sign-in, navigation, admin and
   // orders specs: ../backend/e2e-compat)
   testDir: process.env.PW_TEST_DIR || "./e2e",
-  // e2e/live drives the owner's running dev app (playwright.live.config.js): never this suite's test servers
-  testIgnore: ["**/live/**"],
+  // e2e/live drives the owner's running dev app (playwright.live.config.js): never this suite's test servers. The status
+  // matrix is a report, not a test (it checks nothing, it writes what each screen says): only when asked, PW_REPORTS=1
+  testIgnore: ["**/live/**", ...(process.env.PW_REPORTS ? [] : ["**/zz-status-matrix.spec.js"])],
   // A second suite at the same time keeps its own results folder (a run empties its folder when it starts)
   outputDir: process.env.PW_OUT || "test-results",
   timeout: 90_000,

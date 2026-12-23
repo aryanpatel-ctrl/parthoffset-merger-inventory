@@ -21,6 +21,9 @@ import { ItemsService } from '../src/modules/masters/items.service';
 import { XLSX_MIME } from '../src/integration/excel/xlsx';
 import { download, readSheet } from './fixtures/list-export';
 import { startApp } from './helpers';
+import { allowInvariantBreaks } from './invariants';
+
+allowInvariantBreaks(['stock-balance'], 'The ledger check report: a balance changed and one deleted behind the ledger on purpose, for it to list');
 
 let app: INestApplication;
 let http: Awaited<ReturnType<typeof startApp>>['http'];

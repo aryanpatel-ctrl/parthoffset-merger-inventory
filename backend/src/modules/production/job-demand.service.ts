@@ -15,7 +15,7 @@ import { MrService } from '../stock/mr.service';
 import { ReservationService } from '../stock/reservation.service';
 import { CalcLine } from './domain/job-calculation';
 import { deliveryDates } from './delivery-dates';
-import { ItemFigures, JMD, JOB_DEMAND_BUTTON, JOB_DEMAND_REVIEW, NOT_ASKED, spreadOver } from './domain/job-demand';
+import { ItemFigures, JMD, JMD_LINK, JOB_DEMAND_BUTTON, JOB_DEMAND_REVIEW, NOT_ASKED, spreadOver } from './domain/job-demand';
 import { APPROVED_LESS, ReviewDecision, withAlternatives } from '../stock/domain/mr-rules';
 
 const CLOSED_MR = ['closed', 'fulfilled'];
@@ -65,7 +65,8 @@ export class JobDemandService {
     let demandId = before?.id;
     if (!demandId) {
       demandId = randomUUID();
-      await this.docs.register(ctx, { id: demandId, docType: JMD, companyId: card.companyId, plantId: card.plantId, number: `JMD-${(card.number as string).replace(/^JC-/, '')}` });
+      // In its Job Card's flow (passive: what is bought for it never holds the card back, production.module.ts)
+      await this.docs.register(ctx, { id: demandId, docType: JMD, companyId: card.companyId, plantId: card.plantId, number: `JMD-${(card.number as string).replace(/^JC-/, '')}`, from: { id: card.id, relation: JMD_LINK } });
       await ctx.tx.insert(jobMaterialDemands).values({ id: demandId, tenantId: ctx.tenantId, companyId: card.companyId, plantId: card.plantId, cardId: card.id, snapshotId: snapshot.id, completeness, createdBy: ctx.userId });
       // Made by the Job Card's Create MR, it waits as a draft; else its MR is made with the Job Card
       if (!(await this.buttonOn(ctx, card))) await this.docs.transition(ctx, { id: demandId, action: 'request' });
@@ -181,8 +182,9 @@ export class JobDemandService {
     await this.audit.record(ctx, { docType: JMD, docId: demandId, action: 'update', changes, reason: comment?.trim() || null });
     const after = (await ctx.tx.select().from(mrLines).where(eq(mrLines.mrId, demandId))).map((l) => ({ ...l, quantity: Number(l.quantity), approvedQty: l.approvedQty === null ? null : Number(l.approvedQty) }));
     const stillOpen = after.some((l) => l.decision === 'pending' || l.decision === 'held' || more(l));
-    // Approved already: it stays approved; a new item rejected is rejected there (its Job Card is corrected to ask again)
-    if (status === 'approved') return { status: 'approved' };
+    // Approved already: it stays approved; a new item rejected is rejected there (its Job Card is corrected to ask again).
+    // All the rest issued already, nothing is left to issue: fulfilled
+    if (status === 'approved') return { status: (await this.mrs.fulfilIfDone(ctx, demandId)).status };
     // Owner 2026-11-26 (was 2026-11-11: one on hold kept it all in review): every item decided and some on hold, it is
     // approved as every MR is; the held ones wait on Review (step 3) and only the step that uses them waits, so the
     // paper of a job is bought while its film's rate is checked
@@ -220,6 +222,8 @@ export class JobDemandService {
         return { itemId, quantity: Math.ceil(q * 1000 - 1e-9) / 1000, uom: mine[0].stockUom, specification: mine.map((l) => (l.orderNumber ? `${l.orderNumber}: ${l.how}` : l.how)).join('; ').slice(0, 500) };
       }),
     }, { review });
+    // Approved, its Job Card now needing no more than was issued: nothing is left to issue
+    if (status === 'approved') await this.mrs.fulfilIfDone(ctx, demandId);
     if (!review) {
       if (status === 'pending_approval') await this.docs.transition(ctx, { id: demandId, action: 'approve' });
       return;

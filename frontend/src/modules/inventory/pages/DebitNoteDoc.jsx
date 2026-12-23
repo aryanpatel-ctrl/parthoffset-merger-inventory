@@ -357,6 +357,8 @@ export default function DebitNoteDoc() {
     const amount = round2(settlement.amount);
     if (!amount || amount <= 0) return "Enter the amount settled (more than 0)";
     if (amount > pending) return `The amount cannot exceed the pending ${money(pending)}`;
+    // The platform settles a note for its whole amount (part settlements are not on it yet): said before it is sent
+    if (amount < pending) return `Record the whole ${money(pending)}: a part settlement can't be recorded yet`;
     return "";
   };
   const dialogProps = useMemo(() => ({
@@ -382,7 +384,7 @@ export default function DebitNoteDoc() {
     },
     settle: {
       title: `Record a settlement on ${dn?.debitNoteNumber}`,
-      prompt: `${money(pending)} is pending. A part can be recorded now and the rest later; the note is settled once the full amount is in.`,
+      prompt: `${money(pending)} is pending; it is recorded in one go, for the whole amount.`,
       placeholder: "Remarks (optional)",
       confirmLabel: "Record settlement", colorScheme: "green", minLength: 0, onConfirm: settle, validate: settleAmountError,
     },

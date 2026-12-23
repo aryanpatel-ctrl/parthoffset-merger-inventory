@@ -25,7 +25,7 @@ import { JobCardController, JobSheetController } from './production.controller';
 import { JobCalculationService } from './job-calculation.service';
 import { JobAvailabilityService } from './job-availability.service';
 import { JobDemandService } from './job-demand.service';
-import { JMD, JOB_DEMAND_BUTTON, JOB_DEMAND_REVIEW } from './domain/job-demand';
+import { JMD, JMD_LINK, JOB_DEMAND_BUTTON, JOB_DEMAND_REVIEW } from './domain/job-demand';
 import { JobPlanService } from './job-plan.service';
 import { INK_COVERAGE_FROM_PDFS, INK_COVERAGE_UNREAD, INK_RATES, JC, JOB_CARD_SUBMITTED, JS, MAX_OVER_ORDER, PROCESS_INKS } from './production-types';
 
@@ -176,6 +176,9 @@ export class ProductionModule implements OnModuleInit {
         },
       }),
     });
+    // The demand shows in its Job Card's flow; it and its buying never hold the card (or the sheet, SOB, order above it)
+    // back: an open PO is named on the job's cancel, not waited for (ten-order scenario finding 1)
+    this.types.registerPassiveLink(JMD_LINK);
     this.orderFlow.onQuantityChanged((ctx, change) => this.sheets.followQuantity(ctx, change));
     this.orderFlow.onSobChanged((ctx, e) => this.cards.followSob(ctx, e));
     this.mrHooks.onCheck(JC, (ctx, e) => this.cards.checkMr(ctx, e));

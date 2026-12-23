@@ -138,6 +138,23 @@ export class ToolsService {
     return this.get(ctx, id);
   }
 
+  /**
+   * Tools gone with a subcontracting order (owner 2026-12-04: the die, the block): at that job worker from now. One
+   * already out with another order stays where it is. Manufacturing says which and when; the tool master is written here
+   */
+  async markOut(ctx: Ctx, toolIds: string[], at: { supplierId: string; orderId: string }) {
+    if (!toolIds.length) return;
+    await ctx.tx.update(tools).set({ outSupplierId: at.supplierId, outOrderId: at.orderId, outSince: new Date() })
+      .where(and(inArray(tools.id, toolIds), sql`${tools.outOrderId} is null`));
+  }
+
+  /** Tools back in the plant: these, or (no ids) every tool out with this order */
+  async markBack(ctx: Ctx, of: { orderId: string; toolIds?: string[] }) {
+    if (of.toolIds && !of.toolIds.length) return;
+    await ctx.tx.update(tools).set({ outSupplierId: null, outOrderId: null, outSince: null })
+      .where(and(eq(tools.outOrderId, of.orderId), ...(of.toolIds ? [inArray(tools.id, of.toolIds)] : [])));
+  }
+
   async get(ctx: Ctx, id: string) {
     const [found] = await ctx.tx.select({ t: tools, dieType: dieTypeSql }).from(tools).where(eq(tools.id, id)).limit(1);
     if (!found) throw new DomainError('Tool not found', 404);

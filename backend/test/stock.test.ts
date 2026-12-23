@@ -133,6 +133,57 @@ describe('back-dated postings', () => {
     expect(rows.map((r) => [r.postingDate, r.quantity, r.balance])).toEqual([[daysAgo(5), 100, 100], [daysAgo(3), -20, 80], [daysAgo(1), -80, 0]]);
   });
 
+  test('repost (ERPNext: Repost Item Valuation): a back-dated receipt values again the issues after it; the old values are kept', async () => {
+    await opening(100, 10, {}, daysAgo(5));
+    const out = await issue(50, {}, daysAgo(1)); // at 10: −500
+    expect(out.movements[0].value).toBe(-500);
+    // 3 days ago 100 more at 20 came in: on that date the lot held 200 worth 3,000 (15 each), so yesterday's 50 left at 750
+    const late = await opening(100, 20, {}, daysAgo(3));
+    expect(late.movements[0].value).toBe(2000);
+    expect((await inT((ctx) => ledger.get(ctx, out.id))).movements[0].value).toBe(-750);
+    expect(await qtyOf()).toEqual({ quantity: 150, value: 2250, rate: 15 });
+    const kept = await owner.query(`select old_value::float as old, new_value::float as new, cause_doc_id from stock_value_reposts`);
+    expect(kept.rows).toEqual([{ old: -500, new: -750, cause_doc_id: late.id }]);
+    expect(await inT((ctx) => ledger.reconcile(ctx))).toEqual([]);
+    // The app still can't change a movement itself: only the repost does, through its function
+    expect(await refusal(inT((ctx) => ctx.tx.execute(`update stock_movements set value = 0` as never)))).toMatch(/permission denied/);
+  });
+
+  test('a back-dated issue leaves at that date\'s rate, not today\'s', async () => {
+    await opening(100, 10, {}, daysAgo(5));
+    await opening(100, 20, {}, daysAgo(1)); // today the lot is worth 15 each; 3 days ago 10
+    const out = await issue(50, {}, daysAgo(3));
+    expect(out.movements[0].value).toBe(-500);
+    expect(await qtyOf()).toEqual({ quantity: 150, value: 2500, rate: 16.666667 });
+    expect((await owner.query(`select count(*)::int as n from stock_value_reposts`)).rows[0].n).toBe(0);
+  });
+
+  test('the change follows the stock: a transfer after the date moves the new value into the other place, and its issue there too', async () => {
+    await opening(100, 10, {}, daysAgo(5));
+    const moved = await post({ postingDate: daysAgo(2), lines: [{ movementType: 'transfer', itemId: t.paper, storageLocationId: t.store, quantity: 50, toStorageLocationId: t.vapiStore }] });
+    const used = await issue(20, { storageLocationId: t.vapiStore }, daysAgo(1));
+    expect(used.movements[0].value).toBe(-200);
+    await opening(100, 40, {}, daysAgo(3)); // 3 days ago: 200 worth 5,000 (25 each)
+    expect((await inT((ctx) => ledger.get(ctx, moved.id))).movements.map((m) => m.value)).toEqual([-1250, 1250]);
+    expect((await inT((ctx) => ledger.get(ctx, used.id))).movements[0].value).toBe(-500);
+    expect(await qtyOf({ storageLocationId: t.vapiStore })).toEqual({ quantity: 30, value: 750, rate: 25 });
+    expect(await qtyOf()).toEqual({ quantity: 150, value: 3750, rate: 25 });
+    expect(await inT((ctx) => ledger.reconcile(ctx))).toEqual([]);
+  });
+
+  test('a reversal follows what it reverses; a value given (a receipt\'s rate) is never changed', async () => {
+    await opening(100, 10, {}, daysAgo(5));
+    const out = await issue(40, {}, daysAgo(2));
+    const back = await inT((ctx) => ledger.reverse(ctx, out.id, 'issued by mistake'));
+    expect(back.movements[0].value).toBe(400);
+    const later = await opening(10, 99, {}, daysAgo(1));
+    await opening(100, 30, {}, daysAgo(3)); // 3 days ago: 200 worth 4,000 (20 each)
+    expect((await inT((ctx) => ledger.get(ctx, out.id))).movements[0].value).toBe(-800);
+    expect((await inT((ctx) => ledger.get(ctx, back.id))).movements[0].value).toBe(800);
+    expect((await inT((ctx) => ledger.get(ctx, later.id))).movements[0].value).toBe(990);
+    expect(await qtyOf()).toEqual({ quantity: 210, value: 4990, rate: 23.761905 });
+  });
+
   test('an issue before any stock existed is refused, even though there is stock now', async () => {
     await opening(100, 10);
     expect(await refusal(issue(10, {}, daysAgo(2)))).toMatch(/Not enough stock of .* 0 Sheets there, 10 needed/);

@@ -231,4 +231,21 @@ describe('material issue slips', () => {
     const counts = (await http().get(`${MI}/counts`).set(as('ravi'))).body.data;
     expect(counts).toEqual({ total: 1, byStatus: { draft: 0, issued: 0, partially_returned: 0, returned: 1, cancelled: 0 } });
   });
+
+  test('a fulfilled MR approved again by a return; all of it back, one return cancelled: the slip is partly returned again', async () => {
+    await opening('A', 3000, 9);
+    const mr = await approved();
+    await s.inT((ctx) => ledger().post(ctx, { lines: [{ movementType: 'opening', itemId: s.t.ink, storageLocationId: s.t.store, quantity: 5, rate: 800 }] }));
+    const made = await http().post(MI).set(as('ravi')).send({ mrId: mr.id, issuedTo: s.t.users.ravi.id, lines: [{ mrLineId: mr.lines[0].id, quantity: 3000 }, { mrLineId: mr.lines[1].id, quantity: 5 }] });
+    const issued = (await http().post(`${MI}/${made.body.data.id}/issue`).set(as('ravi'))).body.data;
+    const status = async () => (await s.inT((ctx) => app.get(MrService).get(ctx, mr.id))).status;
+    expect(await status()).toBe('fulfilled');
+    const ret = (lines: { lineId: string; quantity: number }[]) => http().post(`${MI}/${issued.id}/returns`).set(as('ravi')).send({ lines: lines.map((l) => ({ ...l, returnTo: 'stock', reason: 'left over after the run' })) });
+    expect((await ret([{ lineId: issued.lines[0].id, quantity: 1000 }])).body.data.status).toBe('partially_returned');
+    expect(await status()).toBe('approved');
+    expect((await ret([{ lineId: issued.lines[0].id, quantity: 2000 }, { lineId: issued.lines[1].id, quantity: 5 }])).body.data.status).toBe('returned');
+    const undone = await http().post(`${MI}/${issued.id}/returns/1/cancel`).set(as('ravi')).send({ reason: 'counted wrong' });
+    expect(undone.body.data).toMatchObject({ status: 'partially_returned' });
+    expect((await s.inT((ctx) => app.get(MrService).get(ctx, mr.id))).lines[0]).toMatchObject({ issuedQty: 1000, stillToIssue: 2000 });
+  });
 });

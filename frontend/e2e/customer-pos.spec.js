@@ -51,7 +51,7 @@ test("a PO is received with its lines, refused when incomplete, changed, its fil
   await said(page, "Customer PO saved");
 
   const row = page.locator('[data-testid^="po-"]').filter({ hasText: po });
-  await expect(row).toContainText("To accept");
+  await expect(row).toContainText("Draft");
   await expect(row).toContainText("1,000");
 
   // A second entry of the same PO is refused
@@ -65,8 +65,8 @@ test("a PO is received with its lines, refused when incomplete, changed, its fil
   await said(page, "is already entered");
   await dialog(page).getByRole("button", { name: "Close" }).click();
 
-  // Waiting: To accept counts it; its one action is Accept, the rest in its menu
-  await expect(page.getByRole("tab", { name: /^To accept \d+/ })).toBeVisible();
+  // Waiting: Draft (ERPNext's word) counts it; its one action is Accept, the rest in its menu
+  await expect(page.getByRole("tab", { name: /^Draft/ })).toBeVisible();
   await fromMenu(page, row, "Change");
   await expect(dialog(page).getByTestId("po-totals")).toContainText("1,000 pieces");
   await dialog(page).getByLabel("Line 1 pieces").fill("1500");
@@ -82,7 +82,7 @@ test("a PO is received with its lines, refused when incomplete, changed, its fil
 
   await row.getByRole("button", { name: "Accept" }).click();
   await said(page, "its Orders are made");
-  await expect(row).toContainText("Accepted");
+  await expect(row).toContainText("To Deliver");
   await expect(orders).toContainText("Order Received");
   // Dates in words, as on every cleaned page: 19 Dec 2026
   await expect(orders).toContainText(new Intl.DateTimeFormat("en-GB", { day: "2-digit", month: "short", year: "numeric", timeZone: "UTC" }).format(new Date(`${later}T00:00:00Z`)));
@@ -107,7 +107,7 @@ test("Orders taken directly read as one PO, are searched, opened and hidden agai
   const row = page.locator('[data-testid^="po-"]').filter({ hasText: po });
   await expect(row).toHaveCount(1);
   await expect(row).toContainText("3,000");
-  await expect(row).toContainText("Accepted");
+  await expect(row).toContainText("To Deliver");
 
   await row.getByRole("button", { name: "Show products" }).click();
   const orders = page.locator('[data-testid^="orders-"]');
@@ -142,21 +142,21 @@ test("a reader sees the POs and no action", async ({ seed, pageAs, api }) => {
   await expect(page.getByRole("button", { name: "Accept" })).toHaveCount(0);
 });
 
-test("the tabs: a received PO waits under To accept; cancelled, it moves to Cancelled with no action left", async ({ page, api, seed }) => {
+test("the tabs: a received PO waits under Draft; cancelled, it moves to Cancelled with no action left", async ({ page, api, seed }) => {
   const m = await seed.seedOrderMasters();
   const options = await api.get("/customer-pos/options");
   const poNo = `TAB${Date.now() % 100000}`;
   await api.post("/customer-pos", { plantId: options.plants[0]._id, clientId: m.client.id, orderModeId: m.email, poNo, poDate: new Date(Date.now() - 864e5).toLocaleDateString("en-CA", { timeZone: "Asia/Kolkata" }), lines: [{ productId: m.product.id, paperTypeId: m.artCard, quantity: 400 }] });
   await page.goto("/admin/customer-pos");
-  await page.getByRole("tab", { name: /^To accept \d+/ }).click();
+  await page.getByRole("tab", { name: /^Draft/ }).click();
   const row = page.getByTestId(`po-${poNo}`);
-  await expect(row).toContainText("To accept");
+  await expect(row).toContainText("Draft");
   await expect(row.getByRole("button", { name: "Accept" })).toBeVisible();
   await fromMenu(page, row, "Cancel PO");
   await page.getByRole("alertdialog").getByLabel("Reason").fill("Entered twice");
   await page.getByRole("alertdialog").getByRole("button", { name: "Cancel this PO" }).click();
   await expect(row).toHaveCount(0);
-  await page.getByRole("tab", { name: /^Cancelled \d+/ }).click();
+  await page.getByRole("tab", { name: /^Cancelled/ }).click();
   await expect(row).toContainText("Cancelled");
   await expect(row.getByRole("button", { name: "Accept" })).toHaveCount(0);
   await expect(row.getByRole("button", { name: "More" })).toHaveCount(0);

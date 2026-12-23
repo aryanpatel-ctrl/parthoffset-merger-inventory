@@ -353,14 +353,33 @@ export class DocumentService {
 
   /**
    * Documents made from this one (at any depth) that are still open in their own lifecycle; each once, at its nearest
-   * depth (a Job Card is reached from its SOB directly and through the ArtWork and Job Sheet)
+   * depth (a Job Card is reached from its SOB directly and through the ArtWork and Job Sheet). A passive link
+   * (DocumentTypeRegistry.registerPassiveLink) is not gone down: what hangs below it never holds this one back
    */
   async openSuccessors(ctx: Ctx, id: string): Promise<FlowEntry[]> {
+    const passive = this.types.passiveLinks();
     const seen = new Set<string>();
-    return (await this.flow(ctx, id)).filter((e) => {
+    const below = passive.length ? await this.below(ctx, id, passive) : (await this.flow(ctx, id)).filter((e) => e.depth > 0);
+    return below.filter((e) => {
       if (e.depth <= 0 || seen.has(e.id) || !isOpen(this.types.get(e.docType).lifecycle, e.status)) return false;
       seen.add(e.id);
       return true;
     });
+  }
+
+  /** The documents made from this one at any depth, not going down through these relations; nearest first */
+  private async below(ctx: Ctx, id: string, skip: string[]): Promise<FlowEntry[]> {
+    const notSkipped = (col: string) => sql`${sql.raw(col)} not in (${sql.join(skip.map((r) => sql`${r}`), sql`, `)})`;
+    const res = await ctx.tx.execute<{ id: string; doc_type: string; number: string | null; status: string; relation: string; depth: number }>(sql`
+      with recursive down(id, relation, depth) as (
+        select to_id, relation, 1 from document_links where from_id = ${id} and ${notSkipped('relation')}
+        union
+        select l.to_id, l.relation, d.depth + 1 from document_links l join down d on l.from_id = d.id
+        where d.depth < 50 and ${notSkipped('l.relation')}
+      )
+      select d.id, d.doc_type, d.number, d.status, s.relation, s.depth
+      from down s join documents d on d.id = s.id
+      order by s.depth, d.created_at, d.number nulls last`);
+    return res.rows.map((r) => ({ id: r.id, docType: r.doc_type, number: r.number, label: this.labelOf(r.doc_type, r.number), status: r.status, relation: r.relation, depth: Number(r.depth) }));
   }
 }

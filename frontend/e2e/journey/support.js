@@ -102,12 +102,33 @@ export const apiClientFor = async (token) => {
   };
 };
 
+/**
+ * Waits until a watched window has had no API request in flight for `quietMs`: every extra click has been answered,
+ * so counting what reached the database is safe. A window the guard does not watch falls back to a plain wait.
+ */
+export const settle = async (page, quietMs = 400, maxMs = 10_000) => {
+  if (!page.__apiNet) { await page.waitForTimeout(1500); return; }
+  const end = Date.now() + maxMs;
+  for (;;) {
+    const net = page.__apiNet;
+    if (net.open === 0 && Date.now() - net.last >= quietMs) return;
+    if (Date.now() > end) throw new Error(`the window still had ${net.open} API request(s) in flight after ${maxMs} ms`);
+    await page.waitForTimeout(50);
+  }
+};
+
 // ------------------------------------------------------------------ the guard on every window
 /**
  * Watches a window: console errors (React's dev "Warning:" lines kept apart), uncaught page errors, 5xx answers,
  * and the 4xx refusals with the server's message (kept for the report, not a failure by themselves).
  */
 const watchPage = (page, label, log) => {
+  // API requests still in flight in this window, and when the last one ended (for guard.settled)
+  const net = (page.__apiNet ||= { open: 0, last: Date.now() });
+  page.on("request", (r) => { if (r.url().startsWith(API)) { net.open += 1; net.last = Date.now(); } });
+  const done = (r) => { if (r.url().startsWith(API)) { net.open = Math.max(0, net.open - 1); net.last = Date.now(); } };
+  page.on("requestfinished", done);
+  page.on("requestfailed", done);
   page.on("console", (m) => {
     if (m.type() !== "error") return;
     const text = m.text();

@@ -42,8 +42,8 @@ test("every control saves, a refusal is shown, a company's value reaches its pla
 
   // A choice
   const waste = row(page, WASTE);
-  await expect(waste.getByTestId("default")).toHaveText("Warn and ask a reason");
-  await waste.getByRole("button", { name: "Warn and ask a reason" }).click();
+  await expect(waste.getByTestId("default")).toHaveText("Allow it (shown as over the allowance)");
+  await waste.getByRole("button", { name: "Allow it (shown as over the allowance)" }).click();
   await pick(page, "Block");
   await save(waste);
   await expect(waste.getByTestId("from")).toHaveText("This company");
@@ -161,7 +161,7 @@ test("a reader sees every setting and can change none; without the right the scr
   await expect(page.getByRole("button", { name: "Save", exact: true })).toHaveCount(0);
   await expect(row(page, STEP).getByRole("spinbutton")).toBeDisabled();
   await expect(row(page, BATCH).getByRole("radio", { name: "Yes" })).toBeDisabled();
-  await expect(row(page, WASTE).getByRole("button", { name: "Warn and ask a reason" })).toBeDisabled();
+  await expect(row(page, WASTE).getByRole("button", { name: "Allow it (shown as over the allowance)" })).toBeDisabled();
   await expect(row(page, REPLY).getByRole("textbox")).toBeDisabled();
 
   const other = await seed.createUser({ name: "No Settings", permissions: ["item_read"] });

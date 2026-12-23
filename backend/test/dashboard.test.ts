@@ -35,6 +35,9 @@ import { OrderFlowService } from '../src/modules/sales/order-flow.service';
 import { OrderInput, OrdersService } from '../src/modules/sales/orders.service';
 import { SobService } from '../src/modules/sales/sob.service';
 import { startApp } from './helpers';
+import { allowInvariantBreaks } from './invariants';
+
+allowInvariantBreaks(['parent-link'], 'The dashboard counts: documents written straight into the registry, without the documents they come from');
 
 /** These sheets have no imposed PDF: completed with the reason, their inks estimated from the sheets (JobSheetService.complete) */
 const NO_PDF = { withoutPdfReason: 'No PDF in this test: inks estimated' };

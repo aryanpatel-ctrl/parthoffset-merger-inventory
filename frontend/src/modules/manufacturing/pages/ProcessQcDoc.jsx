@@ -1,7 +1,7 @@
 import { useState } from "react";
-import { Link as RouterLink, useNavigate, useParams } from "react-router-dom";
+import { useNavigate, useParams } from "react-router-dom";
 import { Helmet } from "react-helmet";
-import { Box, Flex, Link, Text } from "@chakra-ui/react";
+import { Box, Flex, Text } from "@chakra-ui/react";
 import apiClient from "../../../api/client";
 import { usePermission } from "../../../hooks/usePermission";
 import { ReasonDialog } from "../../../shared/doc";
@@ -11,13 +11,11 @@ import { useDocAction, useFlowDoc } from "../../../shared/doc/useFlowDoc";
 import { openPdf } from "../../../shared/doc/openPdf";
 import { formatDate, formatNumber } from "../../../shared/doc/format.js";
 import DocTimeline from "../../../shared/doc/DocTimeline";
-import { ErpCard, ErpFields, ErpGrid, ErpHeadline, ErpPageHead, ErpSection, ErpSidebar, IndicatorPill } from "../../../shared/erp";
+import { ErpCard, ErpFields, ErpGrid, ErpPageHead, ErpSection, ErpSidebar, IndicatorPill } from "../../../shared/erp";
 import { useDocTrail } from "../../order/components/DocTrail";
 import { DocSteps, useEditing } from "../components/JobSheetParts";
 
 const RESULT = { pass: ["Pass", "green"], fail: ["Fail", "red"], na: ["Not applicable", "gray"] };
-/** A plain link to another page */
-const Go = ({ to, children }) => <Link as={RouterLink} to={to} color="fg.link">{children}</Link>;
 
 /**
  * An in-process quality check (backend/docs/erpnext-gap-review.md J5; ERPNext: Quality Inspection, In Process, against a
@@ -67,8 +65,9 @@ export default function ProcessQcDoc() {
       <Box flex="1" minW={0} maxW="1200px">
         <ErpCard mb={4} p={{ base: 3, md: 5 }}>
           {/* Its own status bar (owner 2026-11-17): Recorded, then its result (rejected drawn red), or Cancelled */}
-          <Box mb={4}>
-            <DocSteps testId="pqc-steps" current={2} stopped={cancelled || q.result === "rejected"}
+          <Box>
+            {/* Its result once, in its step (ERP deep dive 2026-12-22: no headline restating it) */}
+            <DocSteps testId="pqc-steps" current={2} stopped={cancelled || q.result === "rejected"} done={!cancelled && q.result !== "rejected"}
               steps={[{ step: 1, label: "Recorded", status: "submitted" }, cancelled ? { step: 2, label: "Cancelled", status: "cancelled" } : { step: 2, label: resultWords, status: q.result === "rejected" ? "rejected" : "accepted" }]} info={{
                 1: <Text fontSize="sm" color="fg.muted">{recorded}</Text>,
                 2: <Text fontSize="sm" color="fg.muted">{cancelled
@@ -76,20 +75,12 @@ export default function ProcessQcDoc() {
                   : counted ? countWords : q.result === "rejected" ? `${failedRows.length} of ${(q.checks ?? []).length} readings out of what it asks: ${failedRows.map((c) => c.parameter).join(", ")}.` : `All ${(q.checks ?? []).length} readings within what it asks.`}</Text>,
               }} />
           </Box>
-          <ErpHeadline color={cancelled ? "gray" : q.result === "rejected" ? "red" : "green"} testId="pqc-headline">
-            {cancelled ? "Cancelled." : counted ? `${countWords}${q.note ? ` ${q.note}` : ""}` : q.result === "rejected" ? `Rejected: ${failedRows.map((c) => c.parameter).join(", ")} out of what it asks.${q.note ? ` ${q.note}` : ""}` : "Accepted: every reading within what it asks."}
-          </ErpHeadline>
         </ErpCard>
         <ErpCard>
           <ErpSection title="Check details">
             <ErpFields columns={[
+              // Its card, job, date and check list are in the head and the right panel
               [
-                { label: "Operation Card", value: <Go to={`/admin/manufacturing/operation-cards/${opcId}`}>{q.opc.number}</Go> },
-                { label: "Job", value: <Go to={`/admin/manufacturing/jobs/${jobId}`}>{q.job.number}</Go> },
-                { label: "Check list", value: q.checkListName ? <Go to="/admin/manufacturing/qc-check-lists">{q.checkListName}</Go> : null },
-              ],
-              [
-                { label: "Inspection date", value: formatDate(q.inspectionDate) },
                 { label: "Checked by", value: q.inspector || "System" },
                 { label: "Sample size", value: counted || q.sampleSize === null || q.sampleSize === undefined ? null : formatNumber(q.sampleSize) },
                 // QC by quantity (owner 2026-12-13): what it accepted (went on) and rejected (to a Rejection Note)

@@ -142,7 +142,7 @@ export class ManufacturingModule implements OnModuleInit {
         initial: 'draft', closed: ['cancelled'],
         actions: {
           submit: { from: ['draft'], to: 'open', label: 'submit' },
-          ...Object.fromEntries(live.map((to) => [`to_${to}`, { from: live.filter((x) => x !== to), to, label: to.replace(/_/g, ' ') }])),
+          ...Object.fromEntries(live.map((to) => [`to_${to}`, { from: live.filter((x) => x !== to), to, label: `move to ${to.replace(/_/g, ' ')}` }])),
           close: { from: live, to: 'closed', label: 'close', requiresReason: true },
           reopen: { from: ['closed'], to: 'open', label: 're-open' },
           cancel: { from: ['draft', 'open'], to: 'cancelled', label: 'cancel', requiresReason: true },

@@ -8,42 +8,24 @@
  * new rights given as the item master's. After it, the database keeps it so: a paper written with words only becomes a
  * variant of its family's template, and a template is never put on a line.
  */
-import { cpSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { readFileSync, readdirSync } from 'node:fs';
 import path from 'node:path';
-import { drizzle } from 'drizzle-orm/node-postgres';
-import { migrate } from 'drizzle-orm/node-postgres/migrator';
-import { Client, Pool } from 'pg';
+import { Pool } from 'pg';
 import { afterAll, beforeAll, describe, expect, inject, test } from 'vitest';
+import { migratedDatabase } from './migrated-db';
 
 const MINE = /^02(0[7-9]|1[0-3])_/;
 const DRIZZLE = path.join(__dirname, '..', 'drizzle');
-let adminUrl: string;
-let dbName: string;
+let db: Awaited<ReturnType<typeof migratedDatabase>>;
 let pool: Pool;
-let dir: string;
 let tenant: string;
 
 const q = async <T = Record<string, unknown>>(text: string, params: unknown[] = []) => (await pool.query(text, params)).rows as T[];
 
 beforeAll(async () => {
-  const u = new URL(inject('ownerUrl'));
-  u.pathname = '/postgres';
-  adminUrl = u.toString();
-  dbName = `backfill_${process.pid}_${Date.now()}`;
-  const admin = new Client({ connectionString: adminUrl });
-  await admin.connect();
-  await admin.query(`create database ${dbName}`);
-  await admin.end();
-  u.pathname = `/${dbName}`;
-  pool = new Pool({ connectionString: u.toString(), max: 1 });
-  // The migrations before this package's
-  dir = mkdtempSync(path.join(tmpdir(), 'backfill-'));
-  cpSync(DRIZZLE, dir, { recursive: true });
-  const journal = JSON.parse(readFileSync(path.join(dir, 'meta', '_journal.json'), 'utf8'));
-  journal.entries = journal.entries.filter((e: { idx: number }) => e.idx < 207);
-  writeFileSync(path.join(dir, 'meta', '_journal.json'), JSON.stringify(journal));
-  await migrate(drizzle(pool), { migrationsFolder: dir });
+  // A copy of the database migrated up to 0206 (kept as a template: test/migrated-db.ts)
+  db = await migratedDatabase(inject('ownerUrl'), 207, 'backfill');
+  pool = new Pool({ connectionString: db.url, max: 1 });
 
   // The old app's masters, as the data move left them
   [{ id: tenant }] = await q<{ id: string }>(`insert into tenants (code, name) values ('old', 'Old') returning id`);
@@ -73,16 +55,13 @@ beforeAll(async () => {
   for (const file of readdirSync(DRIZZLE).filter((f) => MINE.test(f)).sort()) {
     for (const statement of readFileSync(path.join(DRIZZLE, file), 'utf8').split('--> statement-breakpoint')) if (statement.trim()) await pool.query(statement);
   }
-}, 240_000);
+// Up to 10 minutes: it migrates a database of its own from the start, slower while other test processes run (npm test)
+}, 600_000);
 
 afterAll(async () => {
   await pool?.end();
-  if (dir) rmSync(dir, { recursive: true, force: true });
-  const admin = new Client({ connectionString: adminUrl });
-  await admin.connect();
-  await admin.query(`drop database if exists ${dbName} with (force)`);
-  await admin.end();
-});
+  await db?.drop();
+}, 120_000); // dropping its database waits for the disk while the other test processes run
 
 const values = async (field: string) => (await q<{ v: string }>(`select v.attribute_value as v from item_attribute_values v join item_attributes a on a.id = v.attribute_id where a.paper_field = $1 order by v.line_no`, [field])).map((r) => r.v);
 const paper = async (code: string) => (await q<{ name: string; attributes: Record<string, unknown>; template: string | null; template_name: string | null; hsn: string | null; purchase_uom: string | null }>(`

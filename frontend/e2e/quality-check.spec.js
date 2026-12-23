@@ -48,7 +48,8 @@ test("Quality Check: listed when sent; a reason is needed for rejects; Complete 
   await expect(line).toContainText("35");
   await page.getByRole("button", { name: "Complete QC" }).click();
   await expect(pill).toHaveText("Posted");
-  await expect(notice).toContainText(/posted/i);
+  // The 5 rejected still wait to go back: the notice says only that (ERP deep dive 2026-12-22)
+  await expect(notice).toContainText("After QC");
   await expect(page.getByRole("button", { name: /Post to stock|Reset QC/ })).toHaveCount(0);
   const after = await api.get(`/inventory/grn/${grnId}`);
   expect(after).toMatchObject({ grnStatus: "posted", postedToInventory: true });

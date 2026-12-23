@@ -276,7 +276,7 @@ export default function QuotationReviewDoc() {
         {`Sent for PO${poSentEntry?.at ? ` on ${formatDateTime(poSentEntry.at)}` : ""}${nameOf(poSentEntry?.by) ? ` by ${nameOf(poSentEntry.by)}` : ""}. `}
         {pos.some((p) => !p.poNumber)
           ? "Each draft PO waits in Purchase Orders: the buyer checks it and sends it to the supplier (it gets its PO number then)."
-          : pos.length ? "Every PO has been sent to its supplier." : ""}
+          : ""}
       </Text>
       {pos.length > 0 && (
         <Box>

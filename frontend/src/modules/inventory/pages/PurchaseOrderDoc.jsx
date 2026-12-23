@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
+import FlowConnections from "../../../shared/doc/FlowConnections";
 import { useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { Box, Button, Center, Flex, Link, Progress, Spinner, Text } from "@chakra-ui/react";
 import { Link as RouterLink } from "react-router-dom";
@@ -114,7 +115,9 @@ const poNotice = (po, { canSend, canApprove }) => {
     const open = (po.items || []).reduce((t, l) => t + openQtyOf(l), 0);
     return { color: "orange", text: `Partly received: ${formatNumber(open)} still to come. Receive the rest, or close it short if the supplier will not deliver.` };
   }
-  if (s === "received") return { color: "green", text: "Everything on this order was received." };
+  // Received: nothing waits, the Completed status and each line's Received say it (ERP deep dive 2026-12-22 §10.3);
+  // "everything was received" was also wrong when a line was closed short
+  if (s === "received") return null;
   if (s === "closed") return { color: "gray", text: "Closed: what came was received and the rest will not come. Re-open it if the rest is expected after all." };
   return null;
 };
@@ -480,9 +483,10 @@ export default function PurchaseOrderDoc({ preview = false } = {}) {
     <FieldSection label={`Items (${items.length})`} id="po-items">
       {editHint && <Text fontSize="sm" color="fg.muted" mb={2} data-testid="po-edit-hint">{editHint}</Text>}
       {/* ERPNext's % Received (per_received), kept by the server as its GRNs post */}
-      {po.perReceived !== undefined && po.perReceived !== null && !["draft", "pending_approval", "cancelled"].includes(po.poStatus) && (
+      {/* Shown while goods are still due: once received or closed, each line's Received says it */}
+      {po.perReceived !== undefined && po.perReceived !== null && !["draft", "pending_approval", "cancelled", "received", "closed"].includes(po.poStatus) && (
         <Box mb={2} maxW="320px" data-testid="po-per-received">
-          <Text fontSize="sm" color="fg.muted">{`% Received: ${formatNumber(po.perReceived)}%`}</Text>
+          <Text fontSize="sm" color="fg.muted">{`% Received: ${formatNumber(Math.round(Number(po.perReceived) * 100) / 100)}%`}</Text>
           <Progress value={Math.min(100, Number(po.perReceived) || 0)} size="xs" colorScheme={Number(po.perReceived) >= 100 ? "green" : "orange"} borderRadius="sm" />
         </Box>
       )}
@@ -554,7 +558,7 @@ export default function PurchaseOrderDoc({ preview = false } = {}) {
           {status === "approved" && !po.sentToVendorAt ? (
             <Text fontSize="sm" color="fg.muted">{po.poNumber} is not sent yet. Click Edit, then Send to supplier.</Text>
           ) : (
-            <PoSupplierPanel po={po} onChanged={() => docQuery.query?.refetch?.()} showEdit={false} readOnly={!editing} workflowButtons={false} />
+            <PoSupplierPanel po={po} onChanged={() => docQuery.query?.refetch?.()} showEdit={false} readOnly={!editing} workflowButtons={false} brief={["received", "closed"].includes(status)} />
           )}
         </FieldSection>
         {itemsSection}
@@ -621,7 +625,8 @@ export default function PurchaseOrderDoc({ preview = false } = {}) {
             <StepBar stepView={stepView} docType="po" currentStatus={status} steps={pageSteps.steps} doc={po} showViewingLine={false} />
           </Box>
         )}
-        sidebar={false}
+        // The right panel as every other page (owner 2026-12-22, in place of 2026-11-16's none): what it was made from and
+        // what was made from it, then its attachments
         title={preview ? "New draft PO" : poLabelOf(po)}
         subtitle={supplierNameOf(po)}
         indicator={<StatusIndicator docType="po" doc={po} dirty={dirty} isNew={preview} size="md" />}
@@ -631,7 +636,7 @@ export default function PurchaseOrderDoc({ preview = false } = {}) {
         busy={!!busyKey}
         notice={notice}
         stepBar={<StepBar stepView={stepView} docType="po" currentStatus={status} steps={pageSteps.steps} doc={po} showViewingLine={false} />}
-        sideBelow={preview ? null : <AttachmentsPanel docType="po" docId={id} canEdit={can.update} isCancelled={status === "cancelled"} />}
+        sideBelow={preview ? null : <><FlowConnections id={id} /><AttachmentsPanel docType="po" docId={id} canEdit={can.update} isCancelled={status === "cancelled"} /></>}
         dirty={dirty}
         activity={preview ? null : (
           <>

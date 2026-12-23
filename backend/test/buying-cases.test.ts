@@ -40,7 +40,7 @@ const jobMr = async (itemId: string, quantity: number, uom: string) => s.inT(asy
   const job = randomUUID();
   await app.get(DocumentService).register(ctx, { id: job, docType: 'TJOB', companyId: s.t.companyId, plantId: s.t.ahd });
   const id = randomUUID();
-  await app.get(DocumentService).register(ctx, { id, docType: 'JMD', companyId: s.t.companyId, plantId: s.t.ahd, number: `JMD-${id.slice(0, 6)}` });
+  await app.get(DocumentService).register(ctx, { id, docType: 'JMD', companyId: s.t.companyId, plantId: s.t.ahd, number: `JMD-${id.slice(0, 6)}`, from: { id: job, relation: 'material_demand' } });
   await mrs().syncDemand(ctx, { id, companyId: s.t.companyId, plantId: s.t.ahd, jobDocId: job, requiredBy: inDays(14), lines: [{ itemId, quantity, uom, specification: 'Test job' }] });
   await app.get(DocumentService).transition(ctx, { id, action: 'request' });
   await app.get(DocumentService).transition(ctx, { id, action: 'approve' });

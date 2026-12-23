@@ -1173,11 +1173,7 @@ export class MrService {
     const issued = -posted.movements.filter((m) => m.quantity < 0).reduce((t, m) => t + m.quantity, 0);
     // What of it came from the line's own goods (owner 2026-11-17): an issue from free stock never eats them
     await ctx.tx.update(mrLines).set({ issuedQty: sql`${mrLines.issuedQty} + ${issued}`, issuedOwnQty: sql`${mrLines.issuedOwnQty} + ${roundTo(Math.min(issued, own), 3)}` }).where(eq(mrLines.id, line.id));
-    // Every line decided and every approved one issued in full: the MR is fulfilled (SAP: final issue)
-    const after = await this.get(ctx, mr.id);
-    if (after.lines.every((l) => l.decision === 'rejected' || (l.decision === 'approved' && l.stillToIssue === 0))) {
-      await this.docs.transition(ctx, { id: mr.id, action: 'fulfil' });
-    }
+    await this.fulfilIfDone(ctx, mr.id);
     return { materialDocument: posted, mr: await this.get(ctx, mr.id), wipLocationId: wip?.id ?? null };
   }
 
@@ -1238,11 +1234,20 @@ export class MrService {
     // Out again, its own goods first, as an issue (owner 2026-11-17)
     const own = (await this.reservations.ownOfLines(ctx, [lineId])).get(lineId) ?? 0;
     await ctx.tx.update(mrLines).set({ issuedQty: sql`${mrLines.issuedQty} + ${stockQty}`, issuedOwnQty: sql`${mrLines.issuedOwnQty} + ${roundTo(Math.min(stockQty, own), 3)}` }).where(eq(mrLines.id, lineId));
+    return this.fulfilIfDone(ctx, mrId);
+  }
+
+  /**
+   * Every line decided and every approved one issued in full: an approved MR is fulfilled (SAP: final issue). After an
+   * issue, and after a job's demand changed without one (ERP deep dive 2026-12-22): its extra item rejected at Review, or
+   * its Job Card needing no more than was issued, leaves nothing to issue
+   */
+  async fulfilIfDone(ctx: Ctx, mrId: string) {
     const after = await this.get(ctx, mrId);
-    if (after.status === 'approved' && after.lines.every((l) => l.decision === 'rejected' || (l.decision === 'approved' && l.stillToIssue === 0))) {
-      await this.docs.transition(ctx, { id: mrId, action: 'fulfil' });
-    }
-    return after;
+    const done = after.lines.some((l) => l.decision === 'approved') && after.lines.every((l) => l.decision === 'rejected' || (l.decision === 'approved' && l.stillToIssue === 0));
+    if (after.status !== 'approved' || !done) return after;
+    await this.docs.transition(ctx, { id: mrId, action: 'fulfil' });
+    return this.get(ctx, mrId);
   }
 
   /**

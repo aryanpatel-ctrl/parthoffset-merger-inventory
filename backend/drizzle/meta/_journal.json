@@ -1982,6 +1982,20 @@
       "when": 1795912200000,
       "tag": "0313_certificate_of_analysis",
       "breakpoints": true
+    },
+    {
+      "idx": 314,
+      "version": "7",
+      "when": 1795912300000,
+      "tag": "0314_job_demand_link",
+      "breakpoints": true
+    },
+    {
+      "idx": 315,
+      "version": "7",
+      "when": 1795912400000,
+      "tag": "0315_stock_repost",
+      "breakpoints": true
     }
   ]
 }

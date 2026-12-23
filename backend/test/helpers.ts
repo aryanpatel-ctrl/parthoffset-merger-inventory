@@ -47,3 +47,6 @@ export const pdfText = (pdf: Buffer): string => {
   }
   return out.join('\n');
 };
+
+/** The parent-link check (test/invariants.ts, where the rules every document keeps are) */
+export { CHILD_TYPES, unparented } from './invariants';

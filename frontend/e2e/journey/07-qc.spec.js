@@ -195,21 +195,8 @@ test("Reset QC before posting: the inspector's result is undone (Pending QC agai
   expect((await inspector.get(`/inventory/grn/${grnId}`)).items[0]).toMatchObject({ acceptedQty: 55, rejectedQty: 5 });
 });
 
-test("Post pressed twice at the same moment (two store managers): posted once, the second refused 'already completed'", async ({ team, admin, seed }) => {
-  test.info().annotations.push({ type: "proves", description: "Stock is never booked twice for one receipt, and the ledger still reconciles." });
-  const store = await team.api("storekeeper");
-  const inspector = await team.api("inspector");
-  const manager = await team.api("storeManager");
-  const { grnId, grnNo } = await pendingQc({ admin, store, binId: seed.bin.id }, "Twice post glue");
-  await inspector.post(`/inventory/grn/${grnId}/complete-qc`, { items: [{ itemIndex: 0, acceptedQty: 60, rejectedQty: 0 }] });
-  const [a, b] = await Promise.all([manager.try.post(`/inventory/grn/${grnId}/post`), manager.try.post(`/inventory/grn/${grnId}/post`)]);
-  expect([a.status, b.status].sort()).toEqual([200, 400]);
-  expect([a, b].find((r) => r.status === 400).message).toBe(`${grnNo} is already completed and its goods are in stock`);
-  const rows = await admin.stockRows("Twice post glue");
-  expect(rows.reduce((n, r) => n + r.quantity, 0)).toBe(60);
-  const rec = await admin.get("/inventory/stock/reconcile");
-  expect(rec.mismatches || []).toEqual([]);
-});
+// Post pressed twice at the same moment: no screen in it; Complete QC posts at once, and two at once are one posting in
+// backend/test/grn-qc.test.ts ("two receipts at once … two QCs at once: one is recorded"), 2026-12-22
 
 test("Ream receipt rejected in part: 2 Ream received, ½ Ream rejected → 750 Sheets usable, 250 Sheets in quarantine, return ½ Ream at ₹4,750", async ({ team, admin, seed }) => {
   test.info().annotations.push({ type: "proves", description: "Quantities bought in Ream are inspected in Ream and land in stock and quarantine in Sheets through the paper master." });

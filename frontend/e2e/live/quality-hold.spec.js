@@ -57,7 +57,8 @@ test("Quality Hold: put on hold from the batch trace, placed, investigated, rele
   await page.getByRole("button", { name: "Release", exact: true }).click();
   await expect(page.getByTestId("qh-status")).toContainText("Released");
   await page.screenshot({ path: `${shots}/5-released.png`, fullPage: true });
-  say(null, (await page.getByTestId("qh-headline").innerText()).trim());
+  // Decided: no headline, the Decision section says it (ERP deep dive 2026-12-22)
+  await expect(page.getByTestId("qh-headline")).toHaveCount(0);
 
   await page.goto("/admin/inventory/quality-hold");
   await expect(page.getByText("Quality Holds").first()).toBeVisible();

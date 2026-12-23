@@ -3,7 +3,7 @@
  * edit the company, add and change a plant, add, change, deactivate and activate a location, a refusal shown, add and
  * change a shift, deactivate it, see it under the Inactive tab, and activate it.
  */
-import { test, expect } from "./fixtures";
+import { test, expect, deactivate } from "./fixtures";
 
 const saved = (page, words) => expect(page.locator(".chakra-alert").filter({ hasText: words }).first()).toBeVisible();
 const dialog = (page) => page.getByRole("dialog");
@@ -25,7 +25,8 @@ test("Organisation: company, plant and location edited on the screen; deactivati
   const plant = page.getByTestId("plant-E2E1");
   await expect(plant).toContainText("Vapi Works");
 
-  await plant.getByRole("button", { name: "Add location" }).click();
+  // ERPNext's word: a plant's places are Warehouses, their kind its Warehouse Type
+  await plant.getByRole("button", { name: "Add Warehouse" }).click();
   await dialog(page).getByLabel("Code").fill("FG1");
   await dialog(page).getByLabel("Name").fill("Finished goods store");
   await dialog(page).getByRole("button", { name: "Store" }).click();
@@ -73,7 +74,7 @@ test("Shifts: added, changed, deactivated, seen under Inactive, activated", asyn
   await modal.getByRole("button", { name: "Save" }).click();
   await expect(row).toContainText("17:30");
 
-  await row.getByRole("button", { name: "Deactivate" }).click();
+  await deactivate(page, row.getByRole("button", { name: "Deactivate" }));
   await saved(page, "General is inactive");
   await expect(row).toHaveCount(0);
   await tab("Inactive");

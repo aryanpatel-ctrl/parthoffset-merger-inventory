@@ -73,6 +73,9 @@ const them = (n: number, one: string, many: string) => (n === 1 ? one : many);
  * while nothing has been sent to it; stopped with a reason and opened again. What the job is doing (not started, in
  * process, ...) is its status, moved only here
  */
+
+/** An MR asked for a job and not approved yet, other than its main MR: cancelled when the job closes (owner 2026-12-22) */
+const leftoverAsk = (m: { status: string; mrType: string }) => m.mrType !== 'job' && ['draft', 'pending_approval', 'under_review'].includes(m.status);
 @Injectable()
 export class ProductionJobService {
   constructor(
@@ -571,6 +574,8 @@ export class ProductionJobService {
       leftovers: wip.map((w) => `${w.quantity} ${w.uom} ${w.itemName}${w.batch ? ` (${w.batch})` : ''}`),
       cancels: operations.filter((o) => o.status === 'open').map((o) => o.number as string),
       frees: jobMrs.filter((m) => m.status === 'approved').map((m) => m.number as string),
+      // Asked for it and not approved yet (owner 2026-12-22): a closed job needs no more material, so Close cancels them
+      cancelsMrs: jobMrs.filter(leftoverAsk).map((m) => m.number as string),
       figures: await this.figuresOf(ctx, id),
     };
   }
@@ -608,6 +613,9 @@ export class ProductionJobService {
         stillHolding.push(`${m.number}: ${e.message}`);
       }
     }
+    // Its asks not approved yet (an Ask more material draft, a wastage MR in review) are cancelled with it (owner
+    // 2026-12-22): a closed job takes no more material. Its main MR is not one of them (its own guard keeps it)
+    for (const m of (await this.mrs.ofJob(ctx, id)).filter(leftoverAsk)) await this.mrs.cancel(ctx, m.id, why);
     // The paper its steps used goes out of its work in process with the close; its figures as they then stand
     const closureId = crypto.randomUUID();
     await this.receipts.useAtClose(ctx, id, closureId, card.number as string);

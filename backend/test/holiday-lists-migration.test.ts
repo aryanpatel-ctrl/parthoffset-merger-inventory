@@ -6,41 +6,24 @@
  * takes its code), from 1 January of the earliest year to 31 December of the latest, its days in date order, the
  * plant's default; plant_holidays gone; the rights given as the machine master's and to the planners.
  */
-import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { readFileSync } from 'node:fs';
 import path from 'node:path';
-import { drizzle } from 'drizzle-orm/node-postgres';
-import { migrate } from 'drizzle-orm/node-postgres/migrator';
-import { Client, Pool } from 'pg';
+import { Pool } from 'pg';
 import { afterAll, beforeAll, describe, expect, inject, test } from 'vitest';
+import { migratedDatabase } from './migrated-db';
 
 const DRIZZLE = path.join(__dirname, '..', 'drizzle');
-let adminUrl: string;
-let dbName: string;
+let db: Awaited<ReturnType<typeof migratedDatabase>>;
 let pool: Pool;
-let dir: string;
 let tenant: string;
 const plantIds: Record<string, string> = {};
 
 const q = async <T = Record<string, unknown>>(text: string, params: unknown[] = []) => (await pool.query(text, params)).rows as T[];
 
 beforeAll(async () => {
-  const u = new URL(inject('ownerUrl'));
-  u.pathname = '/postgres';
-  adminUrl = u.toString();
-  dbName = `holidays_${process.pid}_${Date.now()}`;
-  const admin = new Client({ connectionString: adminUrl });
-  await admin.connect();
-  await admin.query(`create database ${dbName}`);
-  await admin.end();
-  u.pathname = `/${dbName}`;
-  pool = new Pool({ connectionString: u.toString(), max: 1 });
-  dir = mkdtempSync(path.join(tmpdir(), 'holidays-'));
-  cpSync(DRIZZLE, dir, { recursive: true });
-  const journal = JSON.parse(readFileSync(path.join(dir, 'meta', '_journal.json'), 'utf8'));
-  journal.entries = journal.entries.filter((e: { idx: number }) => e.idx < 234);
-  writeFileSync(path.join(dir, 'meta', '_journal.json'), JSON.stringify(journal));
-  await migrate(drizzle(pool), { migrationsFolder: dir });
+  // A copy of the database migrated up to 0233 (kept as a template: test/migrated-db.ts)
+  db = await migratedDatabase(inject('ownerUrl'), 234, 'holidays');
+  pool = new Pool({ connectionString: db.url, max: 1 });
 
   [{ id: tenant }] = await q<{ id: string }>(`insert into tenants (code, name) values ('old', 'Old') returning id`);
   const [{ id: company }] = await q<{ id: string }>(`insert into companies (tenant_id, code, name) values ($1, 'C1', 'Company') returning id`, [tenant]);
@@ -56,16 +39,12 @@ beforeAll(async () => {
 
   // 0234, statement by statement
   for (const statement of readFileSync(path.join(DRIZZLE, '0234_holiday_lists.sql'), 'utf8').split('--> statement-breakpoint')) if (statement.trim()) await pool.query(statement);
-}, 240_000);
+}, 600_000); // the first run after a migration changed builds the template: minutes while the other shards run
 
 afterAll(async () => {
   await pool?.end();
-  if (dir) rmSync(dir, { recursive: true, force: true });
-  const admin = new Client({ connectionString: adminUrl });
-  await admin.connect();
-  await admin.query(`drop database if exists ${dbName} with (force)`);
-  await admin.end();
-});
+  await db?.drop();
+}, 120_000); // dropping its database waits for the disk while the other test processes run
 
 describe('0234 on plant holidays', () => {
   test('one Holiday List per plant that had holidays, named after it, over the whole years of its days, the plant\'s default', async () => {

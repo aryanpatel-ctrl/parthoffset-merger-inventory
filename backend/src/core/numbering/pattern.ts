@@ -5,10 +5,12 @@ import { DomainError } from '../domain-error';
  *   {YYYY} 2026   {YY} 26   {FY} 2026-27 (the financial year; resets the counter each financial year)
  *   {YY-YY} 26-27 (the financial year, short: a GST delivery challan's 26-27/D/00204; resets as {FY})
  *   {#} the running number; {####} zero-padded to 4 digits (more digits are kept, never cut)
+ *   {CO} the company's code (ERPNext's company abbreviation in a naming series): two companies of one tenant each keep
+ *   their own series, PO-PO1-2026-27-0001 and PO-PO2-2026-27-0001, where one pattern for both would skip numbers
  * {YYYY} / {YY} restart the counter each calendar year, {FY} / {YY-YY} each financial year, neither: never.
  * Dates are the company's local dates (an MR made at 00:30 on 1 April in India belongs to the new financial year).
  */
-const TOKEN = /\{(YYYY|YY-YY|YY|FY|#+)\}/g;
+const TOKEN = /\{(YYYY|YY-YY|YY|FY|CO|#+)\}/g;
 const isFinancial = (pattern: string) => pattern.includes('{FY}') || pattern.includes('{YY-YY}');
 
 export interface LocalDate {
@@ -30,7 +32,7 @@ export const validatePattern = (pattern: string): void => {
   const counters = tokens.filter((t) => t.startsWith('#'));
   if (counters.length !== 1) throw new DomainError(`A number pattern needs exactly one running number ({#} or {####}): "${pattern}"`, 422);
   const unknown = pattern.replace(TOKEN, '').match(/\{[^}]*\}/);
-  if (unknown) throw new DomainError(`Unknown part ${unknown[0]} in the number pattern "${pattern}" (use {YYYY}, {YY}, {FY}, {YY-YY}, {#})`, 422);
+  if (unknown) throw new DomainError(`Unknown part ${unknown[0]} in the number pattern "${pattern}" (use {YYYY}, {YY}, {FY}, {YY-YY}, {CO}, {#})`, 422);
   if ((tokens.includes('FY') || tokens.includes('YY-YY')) && tokens.some((t) => t === 'YYYY' || t === 'YY')) {
     throw new DomainError(`Use either the financial year {FY} or the calendar year in "${pattern}", not both`, 422);
   }
@@ -43,7 +45,8 @@ export const periodKey = (pattern: string, date: LocalDate, fyStartMonth: number
   return '';
 };
 
-export const formatNumber = (pattern: string, value: number, date: LocalDate, fyStartMonth: number): string => pattern.replace(TOKEN, (_, token: string) => {
+export const formatNumber = (pattern: string, value: number, date: LocalDate, fyStartMonth: number, companyCode = ''): string => pattern.replace(TOKEN, (_, token: string) => {
+  if (token === 'CO') return companyCode;
   if (token === 'YYYY') return String(date.year);
   if (token === 'YY') return String(date.year % 100).padStart(2, '0');
   if (token === 'YY-YY') {

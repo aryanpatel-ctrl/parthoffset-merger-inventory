@@ -96,7 +96,12 @@ interface Leg {
   targetRate?: number;
   /** An in leg's age: a transfer's (worked out at posting), an out leg's reversal (the age it left with); null: its own */
   agedFrom?: Date | null;
+  /** How its value was got (stock_movements.value_rule, 0315): a repost works it out again the same way */
+  rule?: ValueRule;
 }
+
+/** How a movement got its value (0315): see drizzle/0315_stock_repost.sql */
+type ValueRule = 'given' | 'average' | 'pair' | 'reverses' | 'target' | 'repack' | 'zero';
 
 /** Usable stock: unrestricted, free (no owner's special stock), in a usable kind of location */
 const isUsable = (kind: string, lot: { stockType: string; specialStock: string }) => lot.stockType === 'unrestricted' && lot.specialStock === '' && USABLE_KINDS.includes(kind);
@@ -463,10 +468,17 @@ export class StockLedgerService {
       // One posting per lot at a time (a lot that has no balance row yet too): held to the end of the transaction, so
       // the next posting of the lot reads this one's lines and balance once it is committed
       await ctx.tx.execute(sql`select pg_advisory_xact_lock(hashtextextended(${`stock-lot|${ctx.tenantId}|${key}`}, 0))`);
-      const res = await ctx.tx.execute<{ quantity: string; value: string }>(sql`
-        select quantity, value from stock_balances
-        where storage_location_id = ${lot.storageLocationId} and item_id = ${lot.itemId} and batch = ${lot.batch} and stock_type = ${lot.stockType}
-          and special_stock = ${lot.specialStock} and special_ref = ${lot.specialRef}`);
+      // Dated today: what the lot holds now. Back-dated: what it held on that date (ERPNext: the previous stock ledger
+      // entry's valuation), so it is valued at that date's rate; the movements after it are valued again (repost)
+      const res = w.today
+        ? await ctx.tx.execute<{ quantity: string; value: string }>(sql`
+          select quantity, value from stock_balances
+          where storage_location_id = ${lot.storageLocationId} and item_id = ${lot.itemId} and batch = ${lot.batch} and stock_type = ${lot.stockType}
+            and special_stock = ${lot.specialStock} and special_ref = ${lot.specialRef}`)
+        : await ctx.tx.execute<{ quantity: string; value: string }>(sql`
+          select coalesce(sum(quantity), 0) as quantity, coalesce(sum(value), 0) as value from stock_movements
+          where storage_location_id = ${lot.storageLocationId} and item_id = ${lot.itemId} and batch = ${lot.batch} and stock_type = ${lot.stockType}
+            and special_stock = ${lot.specialStock} and special_ref = ${lot.specialRef} and moment <= ${w.moment}`);
       balance.set(key, { quantity: Number(res.rows[0]?.quantity ?? 0), value: Number(res.rows[0]?.value ?? 0) });
     }
     // A posting dated today is placed when it holds its lots, not when it was asked for: one that waited behind
@@ -490,6 +502,7 @@ export class StockLedgerService {
         // A value change reversed: the value it moved goes back (never below nothing)
         if (roundTo(now.quantity, 3) <= 0 || roundTo(now.value + (leg.value as number), MONEY) < 0) throw new DomainError(`${leg.at}: the lot's value would go below 0: its stock has been used since`, 409);
         now.value = roundTo(now.value + (leg.value as number), MONEY);
+        leg.rule = 'reverses';
         continue;
       }
       if (MOVEMENT_TYPES[leg.movementType]?.direction === 'value') {
@@ -498,6 +511,7 @@ export class StockLedgerService {
         const target = roundTo(now.quantity * (leg.targetRate as number), MONEY);
         leg.value = roundTo(target - now.value, MONEY);
         now.value = target;
+        leg.rule = 'target';
         continue;
       }
       if (MOVEMENT_TYPES[leg.movementType]?.repackFinished && leg.value === null) {
@@ -510,6 +524,7 @@ export class StockLedgerService {
         const last = leg === finished[finished.length - 1];
         leg.value = last ? roundTo(shared - sharedQty, MONEY) : roundTo((shared * leg.quantity) / finishedQty, MONEY);
         sharedQty = roundTo(sharedQty + leg.value, MONEY);
+        leg.rule = 'repack';
       }
       // A quantity-only movement (a count at receipt) and its reversal never move value: the lot's value is spread over
       // its new quantity; it may not take a lot's last stock (the value would stay with nothing)
@@ -522,13 +537,18 @@ export class StockLedgerService {
         // Out at the lot's moving average, a reversal too (the lot may be worth another rate than when the reversed
         // line was posted, e.g. after a later receipt averaged in); the last of a lot takes all its value (no residue)
         leg.value = quantityOnly ? 0 : roundTo(now.quantity + leg.quantity, 3) === 0 ? -now.value : roundTo((now.value / now.quantity) * leg.quantity, MONEY);
+        leg.rule = quantityOnly ? 'zero' : 'average';
       } else if (quantityOnly) {
         leg.value = 0;
+        leg.rule = 'zero';
       } else if (leg.value === null) {
-        if (leg.pairWith !== undefined) leg.value = -(w.legs[leg.pairWith].value as number);
-        else if (now.quantity > 0) leg.value = roundTo((now.value / now.quantity) * leg.quantity, MONEY);
+        if (leg.pairWith !== undefined) { leg.value = -(w.legs[leg.pairWith].value as number); leg.rule = 'pair'; }
+        else if (now.quantity > 0) { leg.value = roundTo((now.value / now.quantity) * leg.quantity, MONEY); leg.rule = 'average'; }
         else if (leg.rateForEmptyLot !== undefined) leg.value = roundTo(leg.rateForEmptyLot * leg.quantity, MONEY);
         else throw new DomainError('Give a rate: this lot has no stock to take its value from', 422);
+      } else if (leg.reversalOf && !leg.rule) {
+        // Back in at the value it left with
+        leg.rule = 'reverses';
       }
       now.quantity = roundTo(now.quantity + leg.quantity, 3);
       now.value = now.quantity === 0 ? 0 : roundTo(now.value + (leg.value as number), MONEY);
@@ -560,8 +580,102 @@ export class StockLedgerService {
       quantity: String(leg.quantity), value: String(leg.value),
       entryQuantity: String(leg.entryQuantity), entryUom: leg.entryUom, moment: w.moment, reversalOf: leg.reversalOf ?? null, expiryDate: recordOf(leg.lot)?.state.expiryDate ?? null,
       agedFrom: leg.agedFrom ?? null, sourceDocType: leg.source?.docType ?? null, sourceLineId: leg.source?.lineId ?? null,
+      valueRule: leg.rule ?? 'given', targetRate: leg.rule === 'target' ? String(leg.targetRate) : null,
     })));
+    // A back-dated posting: the movements after it are valued again (ERPNext: Repost Item Valuation)
+    if (!w.today) await this.repost(ctx, id, w.companyId);
     return { ...(await this.get(ctx, id)), number: registered.label };
+  }
+
+  /**
+   * Repost after a back-dated posting (ERPNext: Repost Item Valuation, stock_ledger.update_entries_after): the posting
+   * changed what its lots held at its date, so the movements after it, in ledger order, are valued again by the rule
+   * each was valued by (value_rule, 0315). An out movement leaves at the lot's new moving average; a transfer's in leg
+   * brings what its out leg took, so the change follows the stock into the other lot (and on from there); a reversal's
+   * in leg the opposite of what it reverses; a Repack's finished items share what its consumed rows took; a new
+   * valuation rate is kept, its value line worked out again. A value given (a receipt's rate, opening stock) is kept.
+   * Quantities, lots and moments never change. Each changed value goes through stock_repost_value, which keeps the old
+   * one (stock_value_reposts) and changes the lot's balance with it. Returns how many movements changed.
+   */
+  async repost(ctx: Ctx, causeId: string, companyId: string): Promise<number> {
+    type Row = {
+      id: string; material_doc_id: string; line_no: number; movement_type: string; storage_location_id: string; item_id: string; batch: string; stock_type: string;
+      special_stock: string; special_ref: string; quantity: string; value: string; value_rule: ValueRule; target_rate: string | null; reversal_of: string | null;
+    };
+    const keyOf = (r: Row) => [r.storage_location_id, r.item_id, r.batch, r.stock_type, r.special_stock, r.special_ref].join('|');
+    // The posting's own lots, then every movement of the company after it in the ledger
+    const own = (await ctx.tx.execute<Row>(sql`select * from stock_movements where material_doc_id = ${causeId}`)).rows;
+    if (!own.length) return 0;
+    const later = (await ctx.tx.execute<Row>(sql`
+      select m.id, m.material_doc_id, m.line_no, m.movement_type, m.storage_location_id, m.item_id, m.batch, m.stock_type, m.special_stock, m.special_ref,
+             m.quantity, m.value, m.value_rule, m.target_rate, m.reversal_of
+      from stock_movements m, (select moment, created_at, material_doc_id from stock_movements where material_doc_id = ${causeId} limit 1) c
+      where m.company_id = ${companyId} and (m.moment, m.created_at, m.material_doc_id) > (c.moment, c.created_at, c.material_doc_id)
+      order by m.moment, m.created_at, m.material_doc_id, m.line_no`)).rows;
+    if (!later.length) return 0;
+
+    // Each lot as it was just after the posting: what it holds now, less what came after
+    const bal = new Map<string, { q: number; v: number }>();
+    const balances = await ctx.tx.execute<Row>(sql`select storage_location_id, item_id, batch, stock_type, special_stock, special_ref, quantity, value from stock_balances where company_id = ${companyId}`);
+    for (const b of balances.rows) bal.set(keyOf(b), { q: Number(b.quantity), v: Number(b.value) });
+    for (const r of later) {
+      const b = bal.get(keyOf(r)) ?? { q: 0, v: 0 };
+      bal.set(keyOf(r), { q: roundTo(b.q - Number(r.quantity), 3), v: roundTo(b.v - Number(r.value), MONEY) });
+    }
+
+    const affected = new Set(own.map(keyOf));
+    const changed = new Map<string, number>();
+    const valueOf = (r: Row) => changed.get(r.id) ?? Number(r.value);
+    const docs: Row[][] = [];
+    for (const r of later) {
+      if (docs.length && docs[docs.length - 1][0].material_doc_id === r.material_doc_id) docs[docs.length - 1].push(r);
+      else docs.push([r]);
+    }
+    for (const rows of docs) {
+      const byLine = new Map(rows.map((r) => [r.line_no, r]));
+      // A Repack's finished rows after its other rows (they share what the consumed rows took out)
+      const repack = rows.filter((r) => r.value_rule === 'repack');
+      const repackChanged = repack.length > 0 && rows.some((r) => r.movement_type === 'repack_out' && affected.has(keyOf(r)));
+      for (const r of [...rows.filter((x) => x.value_rule !== 'repack'), ...repack]) {
+        const k = keyOf(r);
+        const b = bal.get(k) ?? { q: 0, v: 0 };
+        const q = Number(r.quantity);
+        const was = Number(r.value);
+        let v = was;
+        const pair = r.value_rule === 'pair' ? byLine.get(r.line_no - 1) : undefined;
+        if (pair && changed.has(pair.id)) v = -valueOf(pair);
+        else if (r.value_rule === 'reverses' && r.reversal_of && changed.has(r.reversal_of)) v = -(changed.get(r.reversal_of) as number);
+        else if (r.value_rule === 'repack' && repackChanged) {
+          const consumed = -rows.filter((x) => x.movement_type === 'repack_out').reduce((t, x) => t + valueOf(x), 0);
+          const others = rows.filter((x) => Number(x.quantity) > 0 && x.value_rule !== 'repack' && x.movement_type !== 'repack_out').reduce((t, x) => t + valueOf(x), 0);
+          const shared = roundTo(consumed - others, MONEY);
+          const total = roundTo(repack.reduce((t, x) => t + Number(x.quantity), 0), 3);
+          const before = repack.slice(0, repack.indexOf(r)).reduce((t, x) => t + valueOf(x), 0);
+          v = r === repack[repack.length - 1] ? roundTo(shared - before, MONEY) : roundTo((shared * q) / total, MONEY);
+        } else if (affected.has(k)) {
+          if (r.value_rule === 'zero') v = 0;
+          else if (r.value_rule === 'average' && q < 0) v = roundTo(b.q + q, 3) === 0 ? -b.v : roundTo((b.v / b.q) * q, MONEY);
+          else if (r.value_rule === 'average' && b.q > 0) v = roundTo((b.v / b.q) * q, MONEY);
+          else if (r.value_rule === 'target' && b.q > 0) v = roundTo(roundTo(b.q * Number(r.target_rate), MONEY) - b.v, MONEY);
+        }
+        v = roundTo(v, MONEY);
+        if (Math.abs(v - was) > 1e-6) {
+          changed.set(r.id, v);
+          affected.add(k);
+        }
+        b.q = roundTo(b.q + q, 3);
+        b.v = b.q === 0 ? 0 : roundTo(b.v + v, MONEY);
+        bal.set(k, b);
+      }
+    }
+    if (!changed.size) return 0;
+    // The lots whose values change are held (fixed order) as a posting holds them, then each value changes
+    const rowsById = new Map(later.map((r) => [r.id, r]));
+    for (const k of [...new Set([...changed.keys()].map((id) => keyOf(rowsById.get(id) as Row)))].sort()) {
+      await ctx.tx.execute(sql`select pg_advisory_xact_lock(hashtextextended(${`stock-lot|${ctx.tenantId}|${k}`}, 0))`);
+    }
+    for (const [id, v] of changed) await ctx.tx.execute(sql`select stock_repost_value(${id}::uuid, ${String(v)}::numeric, ${causeId}::uuid)`);
+    return changed.size;
   }
 
   /**

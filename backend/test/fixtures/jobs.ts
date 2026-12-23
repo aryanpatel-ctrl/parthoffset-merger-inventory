@@ -9,7 +9,7 @@ import { JobDemandService } from '../../src/modules/production/job-demand.servic
  * A Job Card finished, for a test that needs what comes after it (a report, a step's tool check): completed, as its
  * final Production Receipt leaves it (backend/docs/manufacturing-erp-flow.md F5) or as the move brings a finished job,
  * with its demand closed. Its pieces are not put into stock (a dispatch test posts
- * them: dispatch.test's `finished`, production.test's F7)
+ * them: dispatch.test's `finished`, production.suite's F7)
  */
 export const jobComplete = async (app: INestApplication, ctx: Ctx, id: string) => {
   const docs = app.get(DocumentService);

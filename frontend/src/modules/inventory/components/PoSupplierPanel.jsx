@@ -68,10 +68,11 @@ const whatsappNumber = (phone) => {
  * Supplier side of a PO: how it was sent, email delivery, link opened, the supplier's answer,
  * and the buyer's tools (email again, copy / WhatsApp link, PDF).
  * @param {boolean} showEdit - offer "Edit PO" for an approved PO not sent yet (the PO is shown read-only)
+ * @param {boolean} brief - the goods came (received / closed): how it was sent and opened no longer matters, only its PDF
  * @param {boolean} readOnly - view mode of the PO page: only the PDF (the tools come with Edit; user decision 2026-10-23)
  * @param {boolean} workflowButtons - Revise / Send again / Cancel here; false on the PO page, which has them in its head
  */
-export default function PoSupplierPanel({ po, onChanged, showEdit = false, readOnly = false, workflowButtons = true }) {
+export default function PoSupplierPanel({ po, onChanged, showEdit = false, readOnly = false, workflowButtons = true, brief = false }) {
   const navigate = useNavigate();
   const { showSuccess, showError } = useCustomToast();
   const { hasPermission } = usePermission();
@@ -293,6 +294,7 @@ export default function PoSupplierPanel({ po, onChanged, showEdit = false, readO
         </Box>
       )}
 
+      {!brief && (
       <SimpleGrid columns={{ base: 1, md: 3 }} spacing={3} fontSize="sm">
         <Box>
           <Text fontSize="xs" color="gray.500">Sent</Text>
@@ -322,6 +324,7 @@ export default function PoSupplierPanel({ po, onChanged, showEdit = false, readO
           {response === "pending" && <Text color="gray.500">{isWithSupplier ? "No answer yet" : "-"}</Text>}
         </Box>
       </SimpleGrid>
+      )}
 
       {/* Versions of the order */}
       {history.length > 0 && (

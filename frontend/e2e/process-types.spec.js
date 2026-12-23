@@ -4,7 +4,7 @@
  * the factory adds its own (a name, where it runs, per side; what it needs is on the Process Master), and a SOB ticks it under Other
  * processes, kept when saved. Made inactive, it leaves the Active tab.
  */
-import { test, expect } from "./fixtures";
+import { test, expect, deactivate } from "./fixtures";
 
 const idOf = (x) => x?._id ?? x?.id;
 
@@ -29,7 +29,7 @@ test("Process Master (one page, owner 2026-11-19): a built-in process renamed an
   await expect(form).toBeHidden({ timeout: 30_000 });
   await page.getByPlaceholder("Search", { exact: true }).fill(`Gluing ${tag}`);
   await expect(pasting).toContainText(`Gluing ${tag}`, { timeout: 30_000 });
-  await pasting.getByRole("button", { name: "Deactivate" }).click();
+  await deactivate(page, pasting.getByRole("button", { name: "Deactivate" }));
   await expect(pasting).toHaveCount(0, { timeout: 30_000 });
   await page.getByTestId("process-tabs").getByRole("button", { name: /^Inactive/ }).click();
   await pasting.getByRole("button", { name: "Activate" }).click();
@@ -93,7 +93,7 @@ test("Process Master (one page, owner 2026-11-19): a built-in process renamed an
   // Made inactive: off the Active tab, on the Inactive one
   await page.goto("/admin/process-master");
   await page.getByPlaceholder("Search", { exact: true }).fill(tag);
-  await page.getByRole("row", { name: new RegExp(name) }).getByRole("button", { name: "Deactivate" }).click();
+  await deactivate(page, page.getByRole("row", { name: new RegExp(name) }).getByRole("button", { name: "Deactivate" }));
   await expect(page.getByRole("row", { name: new RegExp(name) })).toHaveCount(0, { timeout: 30_000 });
   await page.getByTestId("process-tabs").getByRole("button", { name: /^Inactive/ }).click();
   await expect(page.getByRole("row", { name: new RegExp(name) })).toBeVisible({ timeout: 30_000 });

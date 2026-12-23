@@ -1315,7 +1315,8 @@ test("fixed: cancelling the PO writes '<buyer> selected <supplier>' a second tim
   const p = await w.page("buyer");
   await p.goto(`/admin/inventory/vendor-rfq/${w.rfqId}`);
   // What the cancelled PO leaves is the review's to decide (its page says so); the RFQ stays sent for review
-  await expect(noticeOf(p)).toContainText("Sent for Quotation Review: CS-");
+  // Its step 5 says where it went (no notice once its review sent for PO, ERP deep dive 2026-12-22)
+  await expect(p.locator("#rfq-sent-for-review")).toContainText("Sent to CS-");
   await expect(activityOf(p)).not.toContainText("selected Alpha Paper House");
   await evidence(p, "bug-rfq-history-selected-again");
   expect(await selectedEntries(), "Alpha was selected once; cancelling the PO is not a selection").toHaveLength(1);

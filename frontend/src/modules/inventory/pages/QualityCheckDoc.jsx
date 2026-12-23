@@ -66,8 +66,9 @@ const qcNotice = (grn, { canUpdate, canPost }) => {
   // Rejected goods the manager sent back for a retest (Material Review on the purchase return)
   if (s === "posted" && grn.retestPending) return { color: "orange", text: canUpdate ? "The manager sent part of the rejected goods back for a retest: re-check them and enter how much passed (kept into stock) and how much failed (returned to the supplier)." : "Part of the rejected goods is waiting for a retest." };
   // Rejected goods: what happened after QC (kept, retested, returned...), the QC result above stays as recorded
-  const after = grn.afterQc?.summary ? ` After QC: ${grn.afterQc.summary}` : "";
-  if (s === "posted") return { color: grn.afterQc?.open ? "orange" : "green", text: `Posted to stock${grn.postedAt ? ` on ${formatDate(grn.postedAt)}` : ""}.${after}` };
+  // Posted: said by its status and the right panel; the notice only while its rejected goods still wait on something
+  // (ERP deep dive 2026-12-22 §10.3: a headline only for what waits)
+  if (s === "posted") return grn.afterQc?.open && grn.afterQc?.summary ? { color: "orange", text: `After QC: ${grn.afterQc.summary}` } : null;
   return null;
 };
 
@@ -479,7 +480,7 @@ export default function QualityCheckDoc() {
   const meta = grn ? [
     // When it was recorded (the receipt date is a calendar day, not a time: shown as a date when it is another day)
     { key: "received", text: `Received by ${nameOf(grn.receivedBy) || nameOf(grn.createdBy) || "the store"}`, at: grn.createdAt || grn.receiptDate, comment: grn.receiptDate && grn.createdAt && formatDate(grn.receiptDate) !== formatDate(grn.createdAt) ? `Receipt date ${formatDate(grn.receiptDate)}` : undefined },
-    grn.qualityCheckDate && { key: "qc", text: `QC done by ${nameOf(grn.qualityCheckedBy) || "the inspector"}`, at: grn.qualityCheckDate, comment: grn.qualityCheckNotes },
+    grn.qualityCheckDate && { key: "qc", text: `QC done by ${nameOf(grn.qualityCheckedBy) || "the inspector"}`, at: grn.qualityCheckDate },
     grn.postedAt && { key: "posted", text: `Posted to stock by ${nameOf(grn.postedBy) || "someone"}`, at: grn.postedAt },
   ].filter(Boolean) : [];
 

@@ -1,5 +1,5 @@
 /**
- * The platform's GST engine against the current app's (its modules/inventory/services/gstEngine.js, test/old-app-dir.cjs): the same
+ * The platform's GST engine against the current app's (its modules/inventory/services/gstEngine.js, kept in test/fixtures): the same
  * documents must give exactly the same rupees and paise. 600 random documents plus the awkward cases.
  */
 import { createRequire } from 'node:module';
@@ -7,8 +7,8 @@ import { describe, expect, test } from 'vitest';
 import { calculateDocument, priceTaxableLines, splitGst } from '../../src/core/money/gst-engine';
 
 const req = createRequire(__filename);
-const { oldAppDir } = req('../old-app-dir.cjs');
-const old = req(`${oldAppDir}/modules/inventory/services/gstEngine.js`);
+// The current app's engine, kept in the tests as it was (the old app's folder is not on every machine)
+const old = req('../fixtures/old-gst-engine.cjs');
 
 // A small seeded generator: the same 600 documents every run (a failure can be reproduced)
 let seed = 20261030;

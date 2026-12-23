@@ -201,6 +201,14 @@ describe('Stock Entry (ERPNext): Material Receipt, Material Issue, Repack', () =
     await post({ lines: [{ movementType: 'issue', itemId: sheet, storageLocationId: floor, quantity: 1000 }] });
     expect(await refusal(s.inT(async (ctx) => entries().cancel(ctx, repack.entry.id, 'cut wrong', await s.who('bina')), 'bina'))).toMatch(/can't be cancelled: Not enough stock of Kraft sheet 20 x 30/);
   });
+
+  test('rejected by the approver: nothing posted; it is edited and submitted again', async () => {
+    const e = await s.inT(async (ctx) => entries().create(ctx, { plantId: s.t.ahd, purpose: 'material_receipt', toStorageLocationId: s.t.store, items: [{ itemId: s.t.ink, qty: 4, basicRate: 300 }] }, await s.who('bina')), 'bina');
+    await s.inT(async (ctx) => entries().submit(ctx, e.id, await s.who('bina')), 'bina');
+    expect((await s.inT(async (ctx) => entries().decide(ctx, await s.who('vikram'), e.id, 'reject', 'Rate is 280'), 'vikram')).status).toBe('rejected');
+    expect(await lot(s.t.ink)).toEqual({ quantity: 0, value: 0 });
+    expect((await s.inT(async (ctx) => entries().submit(ctx, e.id, await s.who('bina')), 'bina')).status).toBe('pending_approval');
+  });
 });
 
 describe('Stock Entry Type (ERPNext)', () => {

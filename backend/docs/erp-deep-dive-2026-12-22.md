@@ -337,6 +337,9 @@ the architecture intends.
   - `job_cards.typed_number`;
   - the names of items, suppliers, clients and tools.
 - ERPNext refuses a duplicate supplier bill number per supplier and fiscal year (`bill_no` check in Purchase Invoice).
+- **Checked later the same day: weaker than it reads.** One challan legitimately covers several POs, so a gate-entry
+  challan number repeats. The gate entry's invoice number is for information only, and there is no purchase invoice
+  here (owner, 2026-11-16). A unique key fits only `dispatches.invoice_no` and `shipments.awb_number`. Nothing changed.
 
 ### 7.5 "Delivered" is worked out two ways
 
@@ -352,11 +355,18 @@ the architecture intends.
 - PRQ receipts are not followed on close-short / reopen-short.
 - An MRP proposal stays "requisitioned" after its PRQ is cancelled.
 - `mr_lines.issued_qty` is kept by hand in four places and never reconciled with the ledger, although every movement carries `source_line_id`. ERPNext would recompute it.
+- **Checked later the same day:**
+  - The receipt completing running Operation Cards is the owner's decision of 2026-11-22, not a bug.
+  - `issued_qty` against the ledger (reversal pairs left out): 0 of 800 MR lines differ in dev.
+  - The MR-not-fulfilled case was real and is fixed (§11).
 
 ### 7.7 Missing gates
 
 - `ProcessQualityService.decide` (:101) and `WipTransferService.receive` (:115) do not check the job's status, so QC or a transfer can be recorded on a stopped or completed job.
 - The draft receipt requires every step complete; the direct `finish` path does not.
+- **Checked later the same day: not real.**
+  - Refusing QC or a WIP receipt on a stopped job would block its Close, which needs every piece accounted for.
+  - The direct `finish` path checks each line's waiting QC.
 
 ### 7.8 Line data in JSON and duplicate copies
 
@@ -497,3 +507,194 @@ write roll-ups as one set-based SQL statement, and keep services small, as ERPNe
 - The drift items in 7.6 and the gates in 7.7 come from reading the code and were not reproduced.
 - Only dev data was queried, not live.
 - The new ERPNext-first version (`~/Desktop/modify-version/parthoffset`) was not compared: it uses ERPNext itself, so section 8 is for this platform.
+
+---
+
+## 10. Screens: how content is presented (added the same day)
+
+**The owner's point.** In ERPNext, Tally and SAP the value is productivity: each screen says each fact once, shows only
+what matters in the document's current state, and lets you go forward and back along the flow without thinking.
+A classic or luxurious look matters less.
+
+**How it was checked.**
+- Nine finished documents of one job's chain (PLRLAKK) were opened headless at 1440 × 900 with the dev token. The page text was saved and each page's key facts counted. Screenshots and text: `/private/tmp/claude-501/s/827119188459/scratchpad/ui/`.
+- ERPNext's rules were read from Frappe's code, not from memory.
+
+### 10.1 What ERPNext / Tally / SAP do
+
+| Rule | ERPNext (where in code) | Tally | SAP |
+|---|---|---|---|
+| Say a fact once | Title, one status indicator, fields; a field already in the title is not repeated | One voucher screen | Fiori object page: header facts once, then sections |
+| Hide what is empty or not relevant now | Empty read-only fields hidden (`frappe/public/js/frappe/form/controls/base_control.js:120-138`, `hide_empty_read_only_fields`); `depends_on` per field | Only the fields of the voucher type | Fields per transaction type |
+| One way to go back and forward | Parent as a clickable Link field; children in **Connections** with counts and +; next documents under **Create** | Enter drills down from any report to the voucher | Document flow (Environment › Document flow), the same on every document |
+| Progress without words | Dashboard progress bars (`form/dashboard.js:104`): % received, % billed | — | Status icons in the flow |
+| Keyboard | Ctrl+S, Ctrl+B new, Ctrl+P, ↑ ↓ Enter Space in lists (`list/list_view.js:2244-2304`) | Everything by keyboard | Transaction codes |
+
+### 10.2 What our screens do
+
+**Strong points, to keep:**
+- The Order page's chain (Customer PO › Order › SOB › ArtWork › Job Sheet › Job Card) is SAP's document flow in one line.
+- The GRN Quality Check's **Connections** panel is ERPNext's.
+- The activity feeds read as sentences.
+- Ctrl+S saves and Ctrl+K searches pages.
+
+**Problems found:**
+
+| # | Page | What the user sees | Rule broken |
+|---|---|---|---|
+| S1 | Work Order (`/manufacturing/jobs/:id`) | Status pill **Closed**, the step bar at "Sent for material issue ← Current", and a box "Closed: Finished: received, checked and settled": status three times, and the step bar contradicts it | One status, one place |
+| S2 | Production Receipt | Pill **Submitted**, step bar "Inspected ← Current", then "Inspected on FQC-2026-27-0018…" twice in a row; the FQC number four times | Say once; status agrees |
+| S3 | FG Quality Check | "11,354 accepted" six times (two banners, two fields, the table); the On Hold column says "50 decided" while the field says On hold 0 | Say once; figures agree |
+| S4 | GRN Quality Check | The sentence "After QC: 50 Sheets to be returned … In stock from this receipt: 1,850 of 1,900" twice; an "After QC" timeline repeating the Activity feed; "Demo QC" three times; "50 Sheets" seven times | Say once; one feed |
+| S5 | Order | Quantity, due date, the customer's PO number, the Customer PO number, the client and the product each said twice (summary strip, subtitle and fields) | Say once |
+| S6 | Purchase Order (completed) | "Opened by supplier: Not opened yet · Supplier's answer: No answer yet" on a fully received PO; "% Received: 97.368%"; the step bar stops at "Sent to supplier" while the pill says Completed; no link to its MR, RFQ or gate entries except in the activity text | Show only what matters now; one flow pattern |
+| S7 | Subcontracting Order | Activity reads "completeded this", "partiallied received", "materialed transferred" | Wording bug: `frontend/src/shared/doc/timelineWords.js:16-23, 102-106` adds "ed" to step labels that are already past tense (Completed, Partially received, Material transferred) |
+| S8 | Work Order operations table | Completed Qty 1,942 (sheets) and 11,355 (pieces) in one column, no unit | A unit on every quantity |
+| S9 | Every document page | Four ways to go back and forward: a chain (Order); a right list of children only, no parent (Work Order); Connections with counts (GRN QC); a table at the bottom plus activity text (PO) | One flow pattern on every page |
+| S10 | Lists | No keyboard movement (↑ ↓ Enter), no Ctrl+B for New | Keyboard first |
+| S11 | Work Order (closed job) | Its right panel lists MR-2026-27-0228 **draft** under a closed job | A closed job should leave no open draft, or say why it is there |
+
+**Owner's rule to check.** Several of these are info boxes ("Everything on this order was received", "Closed:
+Finished…", "Posted to stock on…"). The rule "no warning boxes/paragraphs on screens" (04-12-2026) may cover them.
+
+### 10.3 A content standard for every document page
+
+1. **The head says it once:** number, one status pill, one line of who and what (customer · product, supplier). Those facts are not repeated as fields below.
+2. **One status.** The step bar comes from the same lifecycle as the pill. A closed, cancelled or completed document shows the bar finished, or no bar. No box restating the status.
+3. **Only what matters in this state:**
+   - empty read-only fields hidden, as ERPNext does;
+   - sections for a past step (the supplier's answer on a received PO) folded into Activity.
+4. **One flow pattern everywhere:**
+   - parent documents as links in the head chain (as on the Order);
+   - children in the right panel as **Connections** with counts (as on the GRN QC);
+   - the next step as the one button (owner's "one step, one button").
+5. **Every quantity has its unit.** A column never mixes units; percentages show at most two decimals.
+6. **One activity feed.** No second timeline of the same events.
+7. **Keyboard:** ↑ ↓ Enter in lists, Ctrl+S, Ctrl+B new, Esc back.
+
+This fits the owner's earlier decisions:
+- the SOB / Art Work / Job Sheet look everywhere;
+- no three-dot menus;
+- one step, one button;
+- no warning text.
+
+It only removes what is said twice and makes the flow panel the same everywhere.
+
+## 11. Built the same day (owner: "make the engine strong, content like Tally and SAP, inventory and manufacturing only")
+
+Uncommitted; dev migrated (0314); not live.
+
+### 11.1 Engine
+
+| Finding | What was done | Where |
+|---|---|---|
+| 7.1 JMD had no parent | The Job Card → JMD link is written as a **passive link** (`material_demand`). It shows in the flow but does not block cancel or reopen, as ERPNext's `ignore_linked_doctypes`. 111 existing links were filled in by `0314_job_demand_link.sql`. | `document-types.ts` `registerPassiveLink`; `documents.service.ts` `openSuccessors` skips passive relations; `job-demand.service.ts` |
+| 7.2 Raw SQL into `tools` | `ToolsService.markOut / markBack`, used by job work and subcontracting. The boundary test now also fails on raw `update / insert into / delete from` against another module's table. | `tools.service.ts`, `job-work.service.ts`, `subcontracting.service.ts`, `test/unit/module-boundaries.test.ts` |
+| 7.6 MR left Approved | `MrService.fulfilIfDone`: an MR whose lines are all rejected or fully issued becomes Fulfilled. It is called after Review rejects the last open line and on every issue. There is a new test. | `mr.service.ts`, `job-demand.service.ts`, `test/production.test.ts` |
+
+### 11.2 Screens (§10.3 applied)
+
+| Page | Change |
+|---|---|
+| Activity (all) | "completeded", "partiallied received": a step named as its status now reads "moved this to …" (S7) |
+| Work Order | The step bar runs on after Sent. Headline only when something waits. The closing reason sits once, at "Frozen at close". Job Card / Customer / Product fields dropped (they are in the head). A "Made from" group (Order, SOB, Job Sheet) is in the right panel. Units on the operations table (S1, S8) |
+| Production Receipt | Headline only while pieces wait for QC. Steps finished once inspected. Fields shown once. With one product the row does not repeat the pieces |
+| FG Quality Check | "11,354 accepted" once instead of 6 times. Headline only for Decide hold / Start rework. Rework cards only in the right panel. The On hold column no longer says "50 decided" (S3) |
+| GRN Quality Check | Notice only while the rejected goods wait on something. The QC note is not repeated in the right panel (S4) |
+| Purchase Order | No "Everything was received" box (wrong when a line was closed short). % Received to 2 decimals, and hidden once received. Sent / Opened / Answer folded once the goods came; the PDF stays (S6) |
+| Vendor RFQ / Quotation Review | No notice once its review sent for PO; no second "the RFQ's work ends here" or "every PO has been sent" under the step |
+| Gate Entry | Once received: empty fields hidden (as ERPNext's `hide_empty_read_only_fields`), its GRN linked in the head |
+| Material Issue | Its MR, Job Card and issued-to are in the head and Connections, no longer fields a third time |
+| Purchase Return | No "settled, this return is closed" box once closed. "Value still to return" reads "Value returned" once the goods left |
+| Quality Hold | No headline repeating the Decision section; one only while rejected stock is still to scrap or return |
+| Stock Entry | Purpose shown only when it differs from its type's name |
+| Stock Reconciliation | "+4,064" (sheets and Kg added up) now reads "+4,000 Sheets, +64 Kg" |
+| Production Plan | Steps finished once made; no box repeating "the plan is locked" |
+| Shop Floor job | No "Now at All steps done." (Operations done 5 of 5 says it) |
+| Operation Card | No "Completed: 1,962 good" next to Gave 1,942 (the good before QC); % of plan shows the real figure (105%, not 100%) |
+| Downtime | One "Ended" line; when it ran again and for how long are the fields only |
+| In-process check | Result once, in its step (was 4 times); card, job, date and check list only in the head and the right panel |
+| Subcontracting Receipt | Headline only while a Rejection Note waits; the help paragraph only on the draft |
+| Job Work Challan | The inward lines are the Inwards table only; "10 still at …" once; a note that only names its order hidden |
+
+Engine fix found on the way: the GRN reader did not load the poster's name, so the GRN QC's right panel said "Posted to
+stock by someone" (`compat/inventory/receiving/receiving-reader.ts`).
+
+Left as they are, on purpose:
+- The GRN's one-line QC result (owner, 2026-10-25).
+- The Job Card / Job Sheet form inside the Production Plan (old screens kept).
+
+### 11.3 After the owner's answers (2026-12-22)
+
+The owner agreed to the list below. The four documents made automatically stay automatic for now: Customer PO →
+Orders, Order → SOB, SOB → Art Work, Job Card → JMD.
+
+| Item | What was done | Where |
+|---|---|---|
+| S11 Close a job with an MR not approved yet | Close cancels the job's Ask more material MRs that are still draft, pending approval or under review. The Close dialog names them first. A closed job takes no more material. The job's own MR is not touched. Closes done before this change are left as they were. There is a new test, checked by removing the code: it failed with "expected 'draft' to be 'cancelled'". | `production-job.service.ts` `closeCheck().cancelsMrs` and `close()`; `CloseJobDialog.jsx`; `test/production.test.ts` |
+| S9 One flow pattern | The right panel with Connections is now on PO, RFQ, MR and Quotation Review, read from the document flow (`/documents/:id/trail`). It shows the nearest parent of each type and the children three steps down, one card per type, with cancelled documents left out. | `shared/doc/FlowConnections.jsx`; `docPages.js` (type names, order) |
+| S10 List keyboard | On every list: ↓ ↑ move a highlighted row, Enter opens it, Ctrl/⌘+B makes a new one. Off while typing or while a dialog is open. | `shared/doc/useListKeys.js`, used in `ListingLayout.jsx`; `e2e/list-keys.spec.js` |
+| 7.3 Numbers per company | A number series can carry `{CO}`, the company's code, as in `PO-{CO}-{FY}-{####}`, so two companies' numbers never meet. Counters were already per company. As in ERPNext, a number is unique across the whole site, so no migration was needed. | `core/numbering/pattern.ts`, `numbering.service.ts`, `test/unit/rules.test.ts` |
+| Parent-link test | After every production test, any child document (JMD, OPC, MI, GRN, PR, SCO, …, or a job's MR) left with no parent link fails the test, as ERPNext's link checks would. | `test/helpers.ts` `unparented()`; `test/production.test.ts` `afterEach` |
+| Roll-up rules | Not built as a new table. `ProgressQueue` already does what ERPNext's `status_updater` does: a change queues the parent, and its figures (MR % ordered / received / issued, PO % received, Order and CPO % delivered) are worked out again at commit, with a daily check. Manufacturing figures are computed when read. "Delivered two ways" is sales, which is outside this work. | `core/progress` |
+
+## 12. Testing to ERPNext's level (owner 2026-12-22: "yes go ahead with all five steps")
+
+### 12.1 What was built
+1. **One contract for every document type** (`test/document-contract.test.ts`): every registered type's statuses are reachable, none is a dead end, cancelled is closed, a cancel after the first status is guarded or listed with its reason, its read right exists, its number prefix is unique, and every inventory / manufacturing type has a page.
+2. **Rules checked after every backend test** (`test/invariants.ts`, `test/setup-invariants.ts`): parent link, cancel guard, numbering, one company per link; stock balance = its movements, empty lot worth nothing, a reversal is its line turned round, a cancelled document's stock reversed, a draft posts nothing, transfers leave nothing behind, every posting at its location's plant and company. After each test (most files empty the tables before each test), each check reading only what changed since the one before. A test that breaks a rule on purpose says so with its reason (`allowInvariantBreaks`, `allowInvariantBreaksInThisTest`).
+3. **Action coverage**: every lifecycle action of every type is counted against the change log; `test/fixtures/untested-actions.json` lists the ones no test takes (20 of 265), and a full run fails on a new one.
+4. **Parallel runs and a gate**: backend `npm test` = 5 processes, each with its own database, files shared by the last run's timings (`test/fixtures/test-timings.json`); screens `frontend/scripts/e2e-parallel.mjs` = 3 processes, each with its own servers. `.github/workflows/tests.yml` runs both on every push; the deploy (`production.yml`) waits for it.
+5. **Shorter screen tests**: two race tests moved to the backend; the status matrix (asserts nothing) only on request; 11 production-job tests set up through the API, not the screen; 40 fixed sleeps replaced by "the window's API calls are answered".
+
+### 12.2 What the new checks found (all fixed)
+| Found by | What | Fix |
+|---|---|---|
+| same-company rule | An Order joined a Customer PO of another company of the group when the client's PO number matched | Refused, naming the PO (`orders.service` joinCustomerPo) |
+| Screen run | Purchase Return: "Copy supplier link" and "Share on WhatsApp" always failed (the supplier's return page is not built); the dialogs promised it | Buttons and words removed; the buyer records the answer |
+| Screen run | Debit Note: "a part can be recorded now" but the server refuses part settlements | Dialog says one go, refuses a part before sending |
+| parent-link rule | Test helpers made JMDs with no link to their job | Helpers fixed |
+| Contract test | `JMD: in_planning` unreachable (left from the removed Material Planning page) | Listed as old |
+| Old failures | 14 screen tests behind ERPNext's words since 12-02 (Warehouse, Draft / To Deliver, Stock Reconciliation, a reason to deactivate) | Tests updated; one shared `deactivate` helper |
+
+### 12.3 Timings (this Mac, busy)
+| Run | Before | Now |
+|---|---|---|
+| Backend, every file | 37 min, one process | 19 min, 5 processes, with the rules after every test |
+| Screens, every spec | about 55 min, one process | 27 min, 3 processes |
+
+### 12.4 The small items after (owner 2026-12-23: "go ahead with the small testing items")
+- **Untested actions: 20 → 2.** 18 now taken by a test (PRQ hold / close / reopen / withdraw / withdraw approval, MR and JMD unfulfil, MI part return undone, STE reject, IPQC reopen, LCL cancel, SCO cancel / reopen / back to open, WTR cancel, SOB reopen, DT reschedule). The test-mode Job Card stand-in (TJC) is no longer counted. Left, both unreachable by any flow: `JMD.ask_more` (replaced by the owner's 2026-11-23 rule: an approved MR stays approved) and `PO.reopen_received` (ERPNext's re-open of a closed PO that has everything; our close is refused while a GRN, gate entry or return could still receive on the PO, so a closed PO never gets there). A suspected break (goods kept from a return after the PO is closed) was tried both ways: the existing guards refuse it first.
+- **The slowest file split:** `production.test.ts` (14.5 min alone) is `test/production.suite.ts` run as `production-1/2/3.test.ts`; its small groups go whole to one part, its big group's tests are shared out one by one (each test starts from an empty database). 248 tests, each in exactly one part.
+- **Screens:** the inventory list walk of break/06-console was the menu sweep's twice: merged into zz-screen-sweep (103 screens). The two undo journeys of journey/09 (about 5 min) are kept: the only proof that every undo button, in order, restores the figures. The other "duplicates" (5–16 s each) check different screens and stay.
+- Full backend run: 206 files, 2,104 passed, 261 of 263 actions taken, 20 min on this Mac with ERPNext's bench also running.
+
+### 12.5 Still owed
+- The three migration tests (item-masters-backfill, stock-erpnext-migration, holiday-lists-migration) take 4 s alone but up to 9 min inside the full run: their database setup waits on the other processes. Found, not yet looked into.
+
+---
+
+## 13. The rest of §8 (owner 2026-12-23: "complete finish the development, then do other things")
+
+### 13.1 Built
+
+| §8 | What | Where |
+|---|---|---|
+| 10 Valuation after a back-dated posting | **Was a real gap.** A back-dated posting took the lot's rate of the day it was entered, and the movements after its date kept their values. Example: 100 at ₹10 on the 1st, 50 issued on the 4th (₹500), then 100 at ₹20 entered dated the 3rd: the issue stayed ₹500 instead of ₹750. Now, as ERPNext's Repost Item Valuation: a back-dated posting is valued at its own date's rate, and every later movement of its lots is valued again in ledger order. The change follows the stock: a transfer's in leg brings what its out leg took (and on from that lot), a reversal follows what it reverses, a Repack's finished items share what was consumed, a new valuation rate is kept. A value given (a receipt's rate, opening stock) never changes, nor any quantity. Each movement now says how its value was got (`value_rule`); the 1,354 dev movements were classified by the migration. The app still cannot update a movement: only the function `stock_repost_value` (run as the owner) changes a value, with its lot's balance, and keeps the old value in `stock_value_reposts`. | `drizzle/0315_stock_repost.sql`; `stock-ledger.service.ts` `write()`, `repost()`; `src/db/migrate.ts`; 4 tests in `test/stock.test.ts` |
+| 10, the postings made before | `scripts/repost-backdated.mjs` reposts the back-dated postings made before 0315, in the order they were entered. Dry run by default (rolled back); `--apply` changes them. Dev: 1 back-dated posting, nothing to change. Live: run the dry run after the deploy and decide on what it shows. | `scripts/repost-backdated.mjs` |
+| 9 Unique keys | ERPNext's **Check Supplier Invoice Number Uniqueness**, as a setting (on by default, per company): a supplier's invoice number is on one gate entry a financial year; the same delivery entered twice is refused, naming the first entry. A cancelled entry gives the number back; another supplier's or the next financial year's is another invoice. | `gate-entry.service.ts` `assertInvoiceOnce`; setting `receiving.supplier_invoice_unique`; test in `test/s5b-receiving.test.ts` |
+| 11 A README per module | stock, receiving, purchasing, manufacturing, production: documents and lifecycles, tables and who writes them, hooks, settings, tests. | `src/modules/*/README.md` |
+| Slow tests | The three migration tests copy a database migrated up to their point, kept as a template named by a hash of those migrations (made once; a changed migration makes a new one). 3.5 s together instead of up to 9 min each inside the full run. | `test/migrated-db.ts` |
+
+### 13.2 Checked and not built (with the reason)
+
+| §8 | Why not |
+|---|---|
+| 8 Closed lists | Not a real problem. A completed Job Sheet blocks cancelling its SOB as ERPNext's submitted children always block a cancel; counting "complete" as closed would let an Order or SOB be cancelled under a job that was made. Job Cards already count completed and closed as closed. |
+| 9 Other unique keys | Each has a legitimate shared case: several dispatches on one invoice (ERPNext merges Delivery Notes into one Sales Invoice), one e-way bill for a vehicle, one bill for several job-work challans (bills are in the accounts software anyway). A database rule would block real work. |
+| 4 Projected stock table | Already there as `ProjectedStockService` (on hand, on order, in RFQ, requested, wanted, projected, with the documents behind each), worked out in a fixed number of queries. A stored copy (ERPNext's Bin) would only add drift. |
+| 7 Linked-document guard registry | The general guard plus the passive links (ERPNext's `ignore_linked_doctypes`) is that registry. The checks left in the services are about quantities (received, issued, held), which ERPNext's controllers check in code too. |
+| 12 Backfills split from schema | Moving migrations now would change the journal live has applied. New backfills say so in their first comment, as 0314 and 0315 do. |
+| 2 Mapper, 6 Status rules as data | Code reorganisations with no change a user sees; worth doing when new document types are added, not on a flow that is green end to end. |
+| 5 Custom fields | A new feature (a field added per company without a migration): needs the owner to say which documents and who may add fields. |
+| 1, 3 | Done on 12-22 (§11.3). |

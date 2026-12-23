@@ -18,6 +18,8 @@ const SCREENS = [
   "/admin/printing-plate", "/admin/coating-plate", "/admin/die-drawing", "/admin/foils", "/admin/emboss", "/admin/dispatch", "/admin/shipping-label",
   // Inventory, stock, store, QC
   "/admin/inventory/dashboard", "/admin/inventory/material-requisition", "/admin/inventory/review", "/admin/inventory/vendor-rfq", "/admin/inventory/quotation-review",
+  // Their other views (were break/06-console's own list walk)
+  "/admin/inventory/vendor-rfq?view=waiting", "/admin/inventory/vendor-rfq?view=all", "/admin/inventory/purchase-order?view=all",
   "/admin/inventory/purchase-order", "/admin/inventory/gate-entry", "/admin/inventory/grn", "/admin/inventory/quality-check", "/admin/inventory/purchase-return",
   "/admin/inventory/debit-note", "/admin/inventory/supplier-terms", "/admin/inventory/material-issue", "/admin/inventory/stock-transfer", "/admin/inventory/stock-adjustment",
   "/admin/inventory/low-stock", "/admin/inventory/stock-aging", "/admin/inventory/quarantine", "/admin/inventory/stock-reconcile", "/admin/manufacturing/tracking",

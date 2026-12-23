@@ -17,6 +17,7 @@ import { STALE, getErrorMessage } from "../../api/query/queryClient";
 import { invalidateRelated } from "../../api/query/invalidation";
 import { invalidateDropdown } from "../../hooks/useDropdownData";
 import { useDebounce } from "../../hooks/useDebounce";
+import useListKeys from "../../shared/doc/useListKeys";
 import { endOfDayIn, startOfDayIn } from "../../utils/companyTime";
 import {
   DEFAULT_SORT,
@@ -616,6 +617,9 @@ export default function ListingLayout({
     if (customOnCreateClick) customOnCreateClick();
     else navigate(`/admin${createurl}`, { state: { selectedRows } });
   };
+
+  // Keys on every list (owner 2026-12-22): ↓ ↑ move, Enter opens, Ctrl/⌘+B new
+  useListKeys(containerRef, { onCreate: finalCreatePermission && (createurl || customOnCreateClick) ? handleCreate : undefined });
 
   // A code-split popup form (ViewComponent.preload) is downloaded once the list is idle, so the
   // first View click opens at once without making the list itself heavier

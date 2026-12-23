@@ -4,9 +4,9 @@
  * is either linked to a PO or sent back here. "Make GRN" opens the GRN with this entry.
  */
 import { useEffect, useMemo, useRef, useState } from "react";
-import { useLocation, useNavigate, useParams } from "react-router-dom";
+import { Link as RouterLink, useLocation, useNavigate, useParams } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
-import { Alert, AlertIcon, Badge, Box, Button, Flex, FormControl, HStack, IconButton, Input, Select, Table, Tbody, Td, Text, Textarea, Th, Thead, Tr } from "@chakra-ui/react";
+import { Alert, AlertIcon, Badge, Box, Button, Flex, FormControl, HStack, IconButton, Input, Link, Select, Table, Tbody, Td, Text, Textarea, Th, Thead, Tr } from "@chakra-ui/react";
 import { FiPlus, FiTrash2 } from "react-icons/fi";
 import { qk, useDocMutation, getErrorMessage } from "../../../api/query";
 import { gateEntryService, purchaseOrderService } from "../../../api/services/inventoryModule.service";
@@ -134,6 +134,8 @@ export default function GateEntryForm({ id: idProp, isReadOnly = false }) {
           <Text fontSize="lg" fontWeight="semibold">{doc ? doc.gateEntryNumber : "New Gate Entry"}</Text>
           {doc && (() => { const [c, l] = GATE_STATUS[doc.entryStatus] || ["gray", doc.entryStatus]; return <Badge colorScheme={c}>{l}</Badge>; })()}
           {doc?.unordered && <Badge colorScheme="red">Unordered</Badge>}
+          {/* Received: its GRN, the next document, linked (ERP deep dive 2026-12-22: forward link on every page) */}
+          {doc?.grn?._id && <Link as={RouterLink} to={`/admin/inventory/grn/${doc.grn._id}`} fontSize="sm" color="fg.link" data-testid="gate-grn">{doc.grn.grnNumber || "GRN"}</Link>}
         </HStack>
         <HStack>
           {editable && <Button size="sm" colorScheme="green" onClick={save} isLoading={saving}>{id ? "Save" : "Record at gate"}</Button>}
@@ -188,11 +190,12 @@ export default function GateEntryForm({ id: idProp, isReadOnly = false }) {
             {!form.supplier && <FormControl maxW="220px"><CustomFormLabel>Name on the challan</CustomFormLabel><Input size="sm" value={form.supplierName} isReadOnly={!editable} onChange={(e) => setForm((f) => ({ ...f, supplierName: e.target.value }))} /></FormControl>}
           </>
         )}
-        {HEADER.map((k) => (
+        {/* Not editable any more: an empty field says nothing, so it is not shown (as ERPNext's hide_empty_read_only_fields) */}
+        {HEADER.filter((k) => editable || String(form[k] ?? "").trim()).map((k) => (
           <FormControl key={k} maxW="180px"><CustomFormLabel>{LABEL[k]}</CustomFormLabel><Input size="sm" value={form[k]} isReadOnly={!editable} onChange={(e) => setForm((f) => ({ ...f, [k]: e.target.value }))} /></FormControl>
         ))}
-        <FormControl maxW="160px"><CustomFormLabel>Challan date</CustomFormLabel><Input size="sm" type="date" value={form.challanDate} isReadOnly={!editable} onChange={(e) => setForm((f) => ({ ...f, challanDate: e.target.value }))} /></FormControl>
-        <FormControl maxW="120px"><CustomFormLabel>Packages</CustomFormLabel><Input size="sm" type="number" min="0" value={form.numberOfPackages} isReadOnly={!editable} onChange={(e) => setForm((f) => ({ ...f, numberOfPackages: e.target.value }))} /></FormControl>
+        {(editable || form.challanDate) && <FormControl maxW="160px"><CustomFormLabel>Challan date</CustomFormLabel><Input size="sm" type="date" value={form.challanDate} isReadOnly={!editable} onChange={(e) => setForm((f) => ({ ...f, challanDate: e.target.value }))} /></FormControl>}
+        {(editable || Number(form.numberOfPackages) > 0) && <FormControl maxW="120px"><CustomFormLabel>Packages</CustomFormLabel><Input size="sm" type="number" min="0" value={form.numberOfPackages} isReadOnly={!editable} onChange={(e) => setForm((f) => ({ ...f, numberOfPackages: e.target.value }))} /></FormControl>}
       </Flex>
 
       <Text fontWeight="medium" fontSize="sm" mb={1}>On the challan</Text>
@@ -220,7 +223,7 @@ export default function GateEntryForm({ id: idProp, isReadOnly = false }) {
         </Tbody>
       </Table>
       {editable && !form.purchaseOrder && <Button size="xs" mt={2} variant="outline" leftIcon={<FiPlus />} onClick={() => setForm((f) => ({ ...f, items: [...f.items, { itemName: "", unit: "", challanQty: "" }] }))}>Add line</Button>}
-      <FormControl mt={4} maxW="640px"><CustomFormLabel>Remarks</CustomFormLabel><Textarea size="sm" rows={2} value={form.remarks} isReadOnly={!editable} onChange={(e) => setForm((f) => ({ ...f, remarks: e.target.value }))} /></FormControl>
+      {(editable || String(form.remarks ?? "").trim()) && <FormControl mt={4} maxW="640px"><CustomFormLabel>Remarks</CustomFormLabel><Textarea size="sm" rows={2} value={form.remarks} isReadOnly={!editable} onChange={(e) => setForm((f) => ({ ...f, remarks: e.target.value }))} /></FormControl>}
       {/* Who recorded / changed the challan or vehicle, linked the PO, received it on a GRN, sent the truck back */}
       {doc && <Box mt={6}><ActivityFeed docType="gateEntry" docId={id} queryKey={[...qk.inventory.gateEntry.detail(id), "activity"]} /></Box>}
 

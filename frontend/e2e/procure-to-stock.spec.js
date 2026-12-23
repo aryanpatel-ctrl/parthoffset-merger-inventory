@@ -78,7 +78,8 @@ test("PO page → GRN form → QC → post: the screens and the ledger agree", a
   // Completing QC posts it to stock at once: no separate step
   await expect(pill).toHaveText("Posted");
   await expect(page.getByRole("button", { name: /Post to stock|Reset QC/ })).toHaveCount(0);
-  await expect(notice).toContainText(/posted/i);
+  // Posted, with 10 Kg rejected: the only notice is what still waits, their return (ERP deep dive 2026-12-22)
+  await expect(notice).toContainText("After QC: 10 Kg to be returned");
 
   // What the backend holds after the screens' work
   const grn = await api.get(`/inventory/grn/${grnId}`);

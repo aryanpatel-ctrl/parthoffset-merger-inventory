@@ -1,7 +1,14 @@
+import { mkdirSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { Client } from 'pg';
 import type { TestProject } from 'vitest/node';
+import { loadEnv } from '../src/config/env';
+import { DocumentTypeRegistry } from '../src/core/documents/document-types';
 import { runMigrations } from '../src/db/migrate';
+import { createApp } from '../src/main';
+import { TEST_JOB, TEST_JOB_LIFECYCLE } from '../src/modules/test-mode/test-mode.controller';
 import { testOnlyStatusRows } from './fixtures/doc-statuses';
+import { actionsDefined, type Lifecycles } from './invariants';
 
 /**
  * One throwaway database per test run on the local PostgreSQL, dropped at the end. The app connects as its own role,
@@ -23,10 +30,21 @@ declare module 'vitest' {
   export interface ProvidedContext {
     databaseUrl: string;
     ownerUrl: string;
+    lifecycles: Lifecycles;
   }
 }
 
 export default async function setup(project: TestProject) {
+  // The error said in words: vitest's own printing of a setup error's stack fails (code.charCodeAt) and hides it
+  try {
+    return await prepare(project);
+  } catch (e) {
+    console.error('test database setup failed:', e instanceof Error ? `${e.message}\n${e.stack}` : e);
+    throw e;
+  }
+}
+
+async function prepare(project: TestProject) {
   const host = new URL(ADMIN_URL).hostname;
   if (!['localhost', '127.0.0.1'].includes(host)) throw new Error(`Tests create databases on the local PostgreSQL only, not ${host}`);
   const dbName = `platform_${process.pid}_${Date.now()}_test`;
@@ -52,11 +70,42 @@ export default async function setup(project: TestProject) {
   }
   project.provide('databaseUrl', withDatabase(ADMIN_URL, dbName, { name: APP_ROLE, password: APP_PASSWORD }));
   project.provide('ownerUrl', ownerUrl);
+  // Every document type's lifecycle, as the app registers them: the checks after each test file read them (test/invariants.ts)
+  const lifecycles = await readLifecycles(withDatabase(ADMIN_URL, dbName, { name: APP_ROLE, password: APP_PASSWORD }));
+  project.provide('lifecycles', lifecycles);
 
   return async () => {
+    // Every lifecycle action there is, for the action coverage (each test file writes the ones it took: setup-invariants)
+    try {
+      const dir = process.env.TEST_RESULTS_DIR || join(__dirname, '../.test-results');
+      mkdirSync(dir, { recursive: true });
+      // The test-mode Job Card stand-in (TJC) is not a document of the platform: its actions are not counted
+      writeFileSync(join(dir, `actions-${process.pid}.json`), JSON.stringify({ defined: actionsDefined(lifecycles).filter((a) => !a.startsWith(`${TEST_JOB}.`)) }));
+    } catch (e) { console.error('action coverage not written:', e); }
     const a = new Client({ connectionString: ADMIN_URL });
     await a.connect();
     await a.query(`drop database if exists ${dbName} with (force)`);
     await a.end();
   };
+}
+
+/** The app started once on the new database, its registry read: each type's first, closed and numbering statuses and its actions */
+async function readLifecycles(databaseUrl: string): Promise<Lifecycles> {
+  const app = await createApp(loadEnv({
+    NODE_ENV: 'test', DATABASE_URL: databaseUrl, JWT_SECRET: 'test-secret-that-is-at-least-32-characters-long', TEST_MODE: 'true', OUTBOX_POLL: 'false',
+  }));
+  await app.init();
+  try {
+    const registry = app.get(DocumentTypeRegistry);
+    const types: Lifecycles['types'] = {};
+    for (const d of [...registry.list(), { type: TEST_JOB, lifecycle: TEST_JOB_LIFECYCLE, numberOn: undefined }]) {
+      types[d.type] = {
+        initial: d.lifecycle.initial, closed: d.lifecycle.closed, numberOn: d.numberOn,
+        actions: Object.fromEntries(Object.entries(d.lifecycle.actions).map(([k, a]) => [k, { from: a.from, to: a.to, guard: !!a.requiresNoOpenSuccessors }])),
+      };
+    }
+    return { types, passive: registry.passiveLinks() };
+  } finally {
+    await app.close();
+  }
 }

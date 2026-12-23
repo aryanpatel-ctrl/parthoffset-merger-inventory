@@ -35,6 +35,7 @@ import { OrderFlowHooks, QuantityChange, SobCompleted } from '../src/modules/sal
 import { OrderFlowService } from '../src/modules/sales/order-flow.service';
 import { OrderInput, OrdersService } from '../src/modules/sales/orders.service';
 import { SobService } from '../src/modules/sales/sob.service';
+import { ArtworkService } from '../src/modules/artwork/artwork.service';
 import { startApp } from './helpers';
 import { SettingsService } from '../src/core/settings/settings.service';
 import { legacyId } from '../src/compat/compat-ids';
@@ -469,7 +470,9 @@ describe('the place of supply (owner decision 2026-10-31: shown, nothing taxed y
       const c = await app.get(OrgService).createCompany(ctx, { code: 'TRADE', name: 'Parth Trading' });
       return (await app.get(OrgService).createPlant(ctx, { companyId: c.id, code: 'SRT', name: 'Surat' })).id;
     }, 'admin');
-    expect((await one({ plantId: plain })).placeOfSupply).toEqual({
+    // The client's PO number is the first company's Customer PO: another company's Order never joins it
+    await expect(one({ plantId: plain })).rejects.toThrow(/Customer PO CPO-\S+ of another company: use another PO number/);
+    expect((await one({ plantId: plain, poNo: 'SUN/PO/TRADE-1' })).placeOfSupply).toEqual({
       supplyType: null, label: null, taxes: null, sez: false, clientStateCode: '27', clientState: 'Maharashtra', companyStateCode: null, companyState: null,
       note: 'The company has no GST state (no GSTIN): the place of supply can\'t be compared',
     });
@@ -580,6 +583,15 @@ describe('SOB approval and revisions (final flow, step 3)', () => {
     const snaps = (await owner.query(`select revision, snapshot->>'boardDirection' as d from sob_revisions where sob_id = $1 order by revision`, [id])).rows;
     expect(snaps).toEqual([{ revision: 1, d: 'along_length' }, { revision: 2, d: 'along_width' }]);
     expect(await refusal(inT((ctx) => sobs().update(ctx, id, { boardDirection: 'sideways' })))).toMatch(/board direction/);
+  });
+
+  test('a completed SOB whose ArtWork is cancelled is reopened: back to pending, no longer completed', async () => {
+    const id = await pending();
+    await inT((ctx) => flow().completeSob(ctx, id));
+    const awId = (await owner.query(`select id from artworks where sob_id = $1`, [id])).rows[0].id as string;
+    await inT((ctx) => app.get(ArtworkService).cancel(ctx, awId, 'design dropped'), 'admin');
+    const back = await inT((ctx) => sobs().reopen(ctx, id, 'process to change'));
+    expect([back.status, back.completedAt]).toEqual(['pending', null]);
   });
 
   test('a change of an approved SOB (owner 2026-11-09, the ERP check): it says why; under a rule its approver makes it; a printing change sends its approved ArtWork back', async () => {

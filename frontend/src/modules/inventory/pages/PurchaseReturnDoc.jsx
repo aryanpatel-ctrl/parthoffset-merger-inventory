@@ -22,7 +22,6 @@ import { getStepForStatus, reachedStepOf, displayStepsFor } from "../utils/stepV
 import { viewUrlOf } from "../utils/docLifecycle";
 import { priceTaxableLines, round2 } from "../utils/gstEngine";
 import useInventoryEnums from "../hooks/useInventoryEnums";
-import useWhatsAppOn, { WHATSAPP_OFF } from "../hooks/useWhatsAppOn";
 import { companyTimeZone } from "../../../utils/companyTime";
 
 const BASE = "/admin/inventory/purchase-return";
@@ -39,12 +38,6 @@ const qtyText = (items) => {
   const units = {};
   (items || []).forEach((i) => { units[i.unit] = (units[i.unit] || 0) + (Number(i.returnQty) || 0); });
   return Object.entries(units).map(([u, q]) => formatQty(q, u)).join(", ");
-};
-const whatsappNumber = (phone) => {
-  const digits = String(phone || "").replace(/\D/g, "");
-  if (digits.length === 10) return `91${digits}`;
-  if (digits.length === 12 && digits.startsWith("91")) return digits;
-  return "";
 };
 /** "3 days left" / "Due today" / "2 days late" for a promised date */
 const dueText = (left) => (left === null ? "" : left < 0 ? `${-left} day${left === -1 ? "" : "s"} late` : left === 0 ? "due today" : `${left} day${left === 1 ? "" : "s"} left`);
@@ -133,8 +126,9 @@ const prNotice = (pr, { labelOf, can }) => {
   if (s === "credit_received") return { color: "green", text: "Credit received from the supplier. This return is complete." };
   if (s === "closed") {
     if (!pr.dispatchDate) return { color: "orange", text: `Closed${pr.closedAt ? ` on ${formatDate(pr.closedAt)}` : ""}, but the rejected goods were never recorded as sent back. Record "Goods dispatched" when they leave.` };
-    if (dn) return { color: "green", segments: ["Debit note ", { label: dn.debitNoteNumber || "Debit note", to: viewUrlOf("debitNote", dn._id) }, ` settled${pr.closedAt ? ` on ${formatDate(pr.closedAt)}` : ""}. This return is closed.`] };
-    return { color: "green", text: `Closed${pr.closedAt ? ` on ${formatDate(pr.closedAt)}` : ""}.` };
+    // Closed and the goods gone: nothing waits; the pill, the supplier's decision and its debit note say it (ERP deep
+    // dive 2026-12-22)
+    return null;
   }
   return null;
 };
@@ -148,7 +142,7 @@ export default function PurchaseReturnDoc() {
   const { id } = useParams();
   const navigate = useNavigate();
   const { hasPermission } = usePermission();
-  const { showSuccess, showError, showWarning } = useCustomToast();
+  const { showSuccess, showError } = useCustomToast();
   // Decision choices, rejection reasons, dispositions and linked-document statuses come from the server
   const { labelOf, offered } = useInventoryEnums();
 
@@ -204,7 +198,6 @@ export default function PurchaseReturnDoc() {
   // ---------------------------------------------------------------- actions
   const act = useDocActions(qk.inventory.purchaseReturn, null, "purchaseReturn");
   const [busy, setBusy] = useState(null);
-  const whatsappOn = useWhatsAppOn();
   const [dialog, setDialog] = useState(null); // { kind: "send" | "decision" | "goods", ...fields, error }
   const [reasonDialog, setReasonDialog] = useState(null); // "cancel" | "switch" | "dispute"
   const [disposition, setDisposition] = useState("");
@@ -230,20 +223,6 @@ export default function PurchaseReturnDoc() {
     showSuccess(title, res?.message);
   };
 
-  const copyLink = () => run("copy", async () => {
-    const res = await purchaseReturnService.getSupplierLink(pr._id);
-    try {
-      await navigator.clipboard.writeText(res.data.url);
-      showSuccess("Link copied", "Send it to the supplier. It opens their return page.");
-    } catch {
-      showWarning("Copy this link", res.data.url);
-    }
-  });
-  const shareWhatsApp = () => run("wa", async () => {
-    const res = await purchaseReturnService.getSupplierLink(pr._id);
-    const text = `Dear ${supplier.supplierName || "Supplier"}, ${qtyText(pr.items)} from our PO ${pr.purchaseOrder?.poNumber || ""} did not pass our quality check (return ${pr.returnNumber}, ${money(pr.totalAmount)}). Please choose replacement or debit note here: ${res.data.url}`;
-    window.open(`https://wa.me/${whatsappNumber(supplier.concernPersonPhoneNo || supplier.phoneNo)}?text=${encodeURIComponent(text)}`, "_blank", "noopener,noreferrer");
-  });
   const resend = () => run("resend", async () => done(await act(purchaseReturnService.resendEmail, pr._id), "Email sent"));
   const remind = () => run("remind", async () => done(await act(purchaseReturnService.remind, pr._id), "Reminder sent"));
 
@@ -362,10 +341,9 @@ export default function PurchaseReturnDoc() {
       groups.push({ label: "Create", items: [{ label: `RFQ for ${mr.requisitionNo || "the urgent requisition"}`, onClick: () => navigate(`/admin/inventory/vendor-rfq/new?mrId=${mr._id}`) }], isPrimary: !primaryAction && !actionsMenu.length });
     }
 
-    // Sharing the supplier's link: once sent, until the supplier has answered
+    // Once sent, until the supplier has answered (the supplier's own return page is not on the platform: its answer is
+    // recorded here)
     if (isSent && !decision && can.update) {
-      menu.push({ label: busy === "copy" ? "Copying link…" : "Copy supplier link", onClick: copyLink });
-      if (whatsappNumber(supplier.concernPersonPhoneNo || supplier.phoneNo)) menu.push({ label: "Share on WhatsApp", onClick: shareWhatsApp, isDisabled: !whatsappOn, tooltip: WHATSAPP_OFF });
       if (canEmail) menu.push({ label: busy === "resend" ? "Sending email…" : "Email the supplier again", onClick: resend });
     }
   }
@@ -389,7 +367,7 @@ export default function PurchaseReturnDoc() {
       { name: "returnType", label: "Return type", value: sentence(labelOf("returnTypes", pr.returnType)) },
       { name: "totalReturnQty", label: "Rejected quantity", value: qtyText(items) },
       // Priced for what is still to go back (returnQty: after kept / scrapped / re-tested goods), at the receipt rate
-      { name: "totalAmount", label: "Value still to return", value: money(pr.totalAmount) },
+      { name: "totalAmount", label: pr.dispatchDate ? "Value returned" : "Value still to return", value: money(pr.totalAmount) },
     ],
     [
       { name: "disposition", label: "Rejected goods", value: labelOf("returnDispositions", pr.disposition) },
@@ -596,12 +574,12 @@ export default function PurchaseReturnDoc() {
             <Stack spacing={2}>
               <Box borderWidth="1px" borderRadius="md" px={3} py={2.5} borderColor={d.sendVia === "email" ? "blue.300" : "gray.200"} bg={d.sendVia === "email" ? "blue.50" : "transparent"} opacity={canEmail ? 1 : 0.6}>
                 <Radio value="email" isDisabled={!canEmail}><Text fontSize="sm" fontWeight="600">Email the supplier</Text></Radio>
-                <Text fontSize="xs" color="gray.600" ml={6}>Rejected items, reasons and value, with a link to choose replacement or debit note.{supplierEmail ? ` To ${supplierEmail}.` : ""}</Text>
+                <Text fontSize="xs" color="gray.600" ml={6}>Rejected items, reasons and value; record their answer here.{supplierEmail ? ` To ${supplierEmail}.` : ""}</Text>
                 {!canEmail && <Text fontSize="xs" color="orange.600" ml={6}>{!supplierEmail ? "The supplier has no email address in the supplier master." : channelQuery.data ? "Email is not set up on the server." : "Could not check the email settings: reload the page."}</Text>}
               </Box>
               <Box borderWidth="1px" borderRadius="md" px={3} py={2.5} borderColor={d.sendVia === "manual" ? "blue.300" : "gray.200"} bg={d.sendVia === "manual" ? "blue.50" : "transparent"}>
                 <Radio value="manual"><Text fontSize="sm" fontWeight="600">I will send it myself</Text></Radio>
-                <Text fontSize="xs" color="gray.600" ml={6}>Share the link (copy / WhatsApp from the ⋯ menu), or record the supplier's answer when they call.</Text>
+                <Text fontSize="xs" color="gray.600" ml={6}>Record the supplier's answer when they call or write.</Text>
               </Box>
             </Stack>
           </RadioGroup>
@@ -617,7 +595,7 @@ export default function PurchaseReturnDoc() {
     if (d.kind === "decision") {
       return (
         <Stack spacing={4}>
-          <Text fontSize="sm" color="gray.600">Use this when the supplier answers by phone or email. Suppliers can also answer on their own page.</Text>
+          <Text fontSize="sm" color="gray.600">Use this when the supplier answers by phone or email.</Text>
           <FormControl isRequired>
             <FormLabel fontSize="sm">Supplier's choice</FormLabel>
             <Select size="sm" value={d.type} onChange={(e) => set({ type: e.target.value })} placeholder="Select…">

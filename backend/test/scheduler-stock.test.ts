@@ -9,6 +9,9 @@ import { SchedulerService } from '../src/integration/scheduler/scheduler.service
 import { StockLedgerService } from '../src/modules/stock/stock-ledger.service';
 import { buyingSetup, registerTestJob } from './fixtures/purchasing';
 import { startApp } from './helpers';
+import { allowInvariantBreaks } from './invariants';
+
+allowInvariantBreaks(['stock-balance'], 'It changes a balance behind the ledger on purpose: the nightly check must find it');
 
 let app: INestApplication;
 let http: Awaited<ReturnType<typeof startApp>>['http'];

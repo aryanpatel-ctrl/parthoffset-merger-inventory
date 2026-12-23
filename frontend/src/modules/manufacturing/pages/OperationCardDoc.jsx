@@ -304,7 +304,9 @@ export default function OperationCardDoc() {
     : !timer.running && byQty && qc.state === "rejected" ? { color: "red", text: [(qc.reworkWaiting ?? 0) > 0 ? `${formatNumber(qc.reworkWaiting)} ${card.unitIn} for rework: Start rework makes their rework card.` : null, qc.rejectedWaiting - (qc.reworkWaiting ?? 0) > 0 ? `${formatNumber(qc.rejectedWaiting - (qc.reworkWaiting ?? 0))} ${card.unitIn} rejected at its quality check wait for a Rejection Note's decision: scrap or waste.` : null].filter(Boolean).join(" ") }
     : !timer.running && qc.state === "pending" ? { color: "yellow", text: `Waiting for its quality check: what it gave (${formatNumber(t.given ?? t.good)} ${card.unitOut}) ${qc.holds ? "passes to the next step once the check is accepted" : "goes on to the next step, with a warning until it is checked"}.` }
     : !timer.running && qc.state === "rejected" ? { color: "red", text: `Its quality check was rejected: rework it (Corrective card), then check it again. ${qc.holds ? "The next step waits for an accepted check." : "The next step goes on, with a warning."}` }
-    : card.status === "completed" ? { color: "green", text: `Completed: ${formatNumber(t.good)} good, ${formatNumber(t.waste + t.notAccounted)} waste${card.time?.minutes ? ` in ${formatNumber(card.time.minutes)} minutes` : ""}. It takes no more.` }
+    // Completed: nothing waits; its state, Gave, Waste and Time say it (ERP deep dive 2026-12-22: the headline gave the
+    // good before its QC, a second figure next to Gave)
+    : card.status === "completed" ? null
     : timer.running && jobRunning ? { color: "orange", text: `Running on ${card.machineName}${timer.operator ? ` by ${timer.operator}` : ""} since ${when(timer.runningSince)}${timer.runSize ? `, a run of ${formatNumber(timer.runSize)} ${String(card.unitIn ?? "").toLowerCase()}` : ""}: Pause stops its timer, Complete enters what it gave.` }
     : paused && jobRunning ? { color: "blue", text: `On hold: paused at ${clock(seconds)}${timer.operator ? ` (${timer.operator})` : ""}. Resume goes on; Complete enters what it gave in that time.` }
       : card.job.status !== "in_process" ? { color: card.job.status === "stopped" ? "red" : "orange", text: jobWhy }
@@ -348,7 +350,8 @@ export default function OperationCardDoc() {
         : t.available <= 0 ? `Nothing to run now: everything ${card.source.label.toLowerCase()} gave${shareWords} is taken.` : "";
   const planned = Number(card.plannedOut) || 0;
   const gaveOut = Number(t.given ?? t.good) || 0;
-  const donePct = planned > 0 ? Math.min(100, Math.round((gaveOut / planned) * 100)) : 0;
+  // The real share (gave more than planned: over 100%); the bar stops at full
+  const donePct = planned > 0 ? Math.round((gaveOut / planned) * 100) : 0;
   const plannedMinutes = card.setupMinutes || card.runMinutes ? Math.round((card.setupMinutes ?? 0) + (card.runMinutes ?? 0)) : null;
   const who = timer.operator || card.plannedOperatorName;
   const booked = card.plannedStart ? `Booked ${when(card.plannedStart)} – ${when(card.plannedEnd)}` : "Not booked on its machine";
@@ -378,7 +381,7 @@ export default function OperationCardDoc() {
             </Box>
           )}
         </Flex>
-        <Box mt={3}><ErpHeadline color={headline.color} testId="opc-headline">{headline.text}</ErpHeadline></Box>
+        {headline && <Box mt={3}><ErpHeadline color={headline.color} testId="opc-headline">{headline.text}</ErpHeadline></Box>}
         {/* A kept tool still to choose (owner 2026-12-04: the plan is locked once in production; chosen here) */}
         {liveCard && mayChange && (card.toolChoices ?? []).filter((c) => !c.chosen).map((c) => (
           <HStack key={c.need} mt={2} spacing={2} p={2} borderRadius="md" bg="indicator.orange.bg" data-testid={`opc-tool-${c.need}`}>
@@ -440,7 +443,7 @@ export default function OperationCardDoc() {
       </Box>
       <Grid templateColumns={{ base: "1fr 1fr", md: "repeat(4, 1fr)" }} gap={3} px={{ base: 3, md: 5 }} pb={{ base: 3, md: 5 }} data-testid="opc-figures">
         <Figure label={`Gave (${String(card.unitOut ?? "").toLowerCase()})`} value={formatNumber(gaveOut)} sub={`of ${formatNumber(planned)} planned · ${donePct}%`}>
-          <Box mt={2} h="5px" bg="gray.200" borderRadius="full" overflow="hidden"><Box h="100%" w={`${donePct}%`} bg={card.status === "completed" ? "green.400" : "blue.400"} borderRadius="full" /></Box>
+          <Box mt={2} h="5px" bg="gray.200" borderRadius="full" overflow="hidden"><Box h="100%" w={`${Math.min(100, donePct)}%`} bg={card.status === "completed" ? "green.400" : "blue.400"} borderRadius="full" /></Box>
         </Figure>
         <Figure label="Waste" value={formatNumber(wasted)} sub={`${formatNumber(card.allowance)} allowed`} tone={t.overWaste ? "red.600" : undefined} />
         <Figure label={`May take now (${String(card.unitIn ?? "").toLowerCase()})`} value={liveCard ? formatNumber(t.available) : "-"} testId="opc-available"

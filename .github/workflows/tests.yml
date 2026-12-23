@@ -1,0 +1,118 @@
+# Every test on every push (owner 2026-12-22: "test like ERPNext"; ERPNext's CI runs its tests on every change, split
+# across machines). A red test blocks a deploy: production.yml's deploy runs this first.
+#
+#   backend   every vitest file, split across processes (backend/scripts/test-parallel.mjs), each on its own database;
+#             after every test file the rules every document keeps (backend/test/invariants.ts); the lifecycle actions
+#             no test takes may not grow (backend/test/fixtures/untested-actions.json)
+#   screens   every Playwright spec, split across 4 machines, each with its own servers and database; one report
+name: Tests
+
+on:
+  push:
+    # The old app's deploy branches (deploy.yml) are not this platform
+    branches-ignore: [development, production]
+  pull_request:
+  workflow_call:
+  workflow_dispatch:
+
+concurrency:
+  group: tests-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  TEST_ADMIN_DATABASE_URL: postgres://postgres:postgres@localhost:5432/postgres
+
+jobs:
+  backend:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    services:
+      postgres:
+        image: postgres:14
+        env:
+          POSTGRES_PASSWORD: postgres
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U postgres" --health-interval 5s --health-timeout 5s --health-retries 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+          cache-dependency-path: backend/package-lock.json
+      - name: Packages
+        run: cd backend && npm ci --no-audit --no-fund
+      - name: Type check
+        run: cd backend && npx tsc -p tsconfig.build.json --noEmit
+      - name: Tests (4 processes, each on its own database)
+        run: cd backend && TEST_SHARDS=4 node scripts/test-parallel.mjs
+      - name: Logs of the shards
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: backend-test-logs
+          path: backend/.test-results
+          retention-days: 7
+
+  screens:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4]
+    services:
+      postgres:
+        image: postgres:14
+        env:
+          POSTGRES_PASSWORD: postgres
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U postgres" --health-interval 5s --health-timeout 5s --health-retries 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+          cache-dependency-path: |
+            backend/package-lock.json
+            frontend/package-lock.json
+      - name: Packages
+        run: |
+          (cd backend && npm ci --no-audit --no-fund)
+          (cd frontend && npm ci --no-audit --no-fund && npx playwright install --with-deps chromium)
+      - name: Screens, shard ${{ matrix.shard }} of 4
+        run: cd frontend && CI=1 npx playwright test --shard=${{ matrix.shard }}/4 --reporter=line,blob
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() }}
+        with:
+          name: blob-${{ matrix.shard }}
+          path: frontend/blob-report
+          retention-days: 7
+
+  screens-report:
+    if: ${{ !cancelled() }}
+    needs: screens
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - run: cd frontend && npm ci --no-audit --no-fund
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: blob-*
+          path: frontend/all-blobs
+          merge-multiple: true
+      - name: One report of the 4 shards
+        run: cd frontend && npx playwright merge-reports --reporter=html,list all-blobs
+      - uses: actions/upload-artifact@v4
+        with:
+          name: screens-report
+          path: frontend/playwright-report
+          retention-days: 14

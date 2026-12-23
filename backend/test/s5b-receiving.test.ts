@@ -9,7 +9,7 @@ import type { INestApplication } from '@nestjs/common';
 import { Pool } from 'pg';
 import { afterAll, beforeAll, beforeEach, describe, expect, inject, test } from 'vitest';
 import { SettingsService } from '../src/core/settings/settings.service';
-import { GateEntryService } from '../src/modules/receiving/gate-entry.service';
+import { GateEntryService, SUPPLIER_INVOICE_UNIQUE } from '../src/modules/receiving/gate-entry.service';
 import { BATCH_REQUIRED, GrnInput, GrnService, OVER_RECEIPT_PERCENT, QcInput } from '../src/modules/receiving/grn.service';
 import { PoService } from '../src/modules/purchasing/po.service';
 import { PurchaseReturnService } from '../src/modules/receiving/purchase-return.service';
@@ -206,6 +206,26 @@ describe('gate entries', () => {
       .toBe(`${made.body.data.number} is received; a GRN cannot be made from it.`);
     await s.inT(async (ctx) => grns().cancel(ctx, grn.id, 'wrong lorry', await s.who('sunil')), 'sunil');
     expect((await http().get(`/admin/gate-entries/${gateId}`).set(as('sunil'))).body.data).toMatchObject({ status: 'open', grnId: null });
+  });
+
+  test('Check supplier invoice number uniqueness (ERPNext): one supplier invoice on one gate entry a financial year; another supplier, a cancelled entry or the setting off let it', async () => {
+    const lorry = (supplierId: string, invoiceNo: string, more: object = {}) => entry({ plantId: s.t.ahd, supplierId, supplierInvoiceNo: invoiceNo, supplierInvoiceDate: '2026-12-01', lines: [{ itemName: 'Board 300', uom: 'Ream', challanQuantity: 6 }], ...more });
+    const first = await lorry(s.t.mumbai, 'SPM/889');
+    expect(first.status).toBe(201);
+    const again = await lorry(s.t.mumbai, 'spm/889');
+    expect(again.status).toBe(409);
+    expect(again.body.message).toBe(`Supplier invoice spm/889 is already on gate entry ${first.body.data.number} of this supplier this financial year: the same delivery entered twice? (Settings › Check supplier invoice number uniqueness)`);
+    // Changing another entry to that invoice is refused the same way
+    const other = await lorry(s.t.mumbai, 'SPM/890');
+    expect((await http().patch(`/admin/gate-entries/${other.body.data.id}`).set(as('sunil')).send({ supplierInvoiceNo: 'SPM/889' })).status).toBe(409);
+    // Another supplier's invoice of that number, and the next financial year's, are other invoices
+    expect((await lorry(s.t.local, 'SPM/889')).status).toBe(201);
+    expect((await lorry(s.t.mumbai, 'SPM/889', { supplierInvoiceDate: '2027-04-02' })).status).toBe(201);
+    // Cancelled, the entry gives the number back
+    await s.inT(async (ctx) => gates().cancel(ctx, first.body.data.id, 'entered twice by mistake', await s.who('sunil')), 'sunil');
+    expect((await lorry(s.t.mumbai, 'SPM/889')).status).toBe(201);
+    await s.inT((ctx) => app.get(SettingsService).set(ctx, SUPPLIER_INVOICE_UNIQUE, false));
+    expect((await lorry(s.t.mumbai, 'SPM/889')).status).toBe(201);
   });
 
   test('two GRNs from one entry at the same instant: one wins', async () => {

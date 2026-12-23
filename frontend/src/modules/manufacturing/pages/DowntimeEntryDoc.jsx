@@ -148,8 +148,8 @@ export default function DowntimeEntryDoc() {
   ] : [];
   const headline = isNew ? null
     : status === "running" ? { color: "orange", text: `${doc.machineName} is down since ${doc.from.replace("T", " ")}: ${hm(doc.minutes)} so far. Stop downtime when it is ready again.` }
-      : status === "ended" ? { color: "green", text: `${doc.machineName} was down ${hm(doc.minutes)}: ${doc.reason}.` }
-        : { color: "red", text: "Cancelled: it counts in no downtime." };
+      // Ended or cancelled: nothing waits; its step and its fields say it (ERP deep dive 2026-12-22)
+      : null;
 
   // Its own steps (owner 2026-11-17): Down, then Ended; a cancelled one Down, then Cancelled in red
   const cancelled = status === "cancelled";
@@ -172,8 +172,8 @@ export default function DowntimeEntryDoc() {
       </Box>
     ) : (
       <Box data-testid="dte-step-ended">
-        <Text fontSize="sm" color="fg.muted">{`Ran again ${when(doc.to)}: down ${hm(doc.minutes)}.`}</Text>
-        {ended && <Text fontSize="sm" color="fg.muted" mt={1}>{`Ended${byLine(ended)}.`}</Text>}
+        {/* When it ran again and how long it was down are its fields below */}
+        <Text fontSize="sm" color="fg.muted">{`Ended${byLine(ended)}.`}</Text>
       </Box>
     ),
   };
@@ -195,7 +195,7 @@ export default function DowntimeEntryDoc() {
       <Box flex="1" minW={0} maxW="1200px">
         {!isNew && (
           <ErpCard mb={4} p={{ base: 3, md: 5 }}>
-            <DocSteps steps={steps} current={status === "running" ? 1 : 2} info={stepInfo} testId="dte-steps" stopped={cancelled} />
+            <DocSteps steps={steps} current={status === "running" ? 1 : 2} info={stepInfo} testId="dte-steps" stopped={cancelled} done={status === "ended"} />
             {headline && <Box mt={4}><ErpHeadline color={headline.color} testId="dte-headline">{headline.text}</ErpHeadline></Box>}
           </ErpCard>
         )}

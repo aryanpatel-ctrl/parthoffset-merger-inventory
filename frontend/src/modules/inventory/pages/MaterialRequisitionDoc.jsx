@@ -38,6 +38,7 @@ import { mrNotice, mrFlags, jobCardNoOf, customerOf, sobNumbersOf, mrReorderNote
 import { DOCSTATUS, docstatusOf, amendedFromOf, docUrlOf, viewUrlOf } from "../utils/docLifecycle";
 import JobCardDetailsPopup from "../../process_approval/components/JobCardDetailsPopup";
 import AttachmentsPanel from "../components/AttachmentsPanel";
+import FlowConnections from "../../../shared/doc/FlowConnections";
 
 const BASE = "/admin/inventory/material-requisition";
 // Inventory › Review step 3 (stable, so the items grid does not re-filter on every render)
@@ -1029,13 +1030,13 @@ export default function MaterialRequisitionDoc({ reviewMode = false } = {}) {
         look={reviewMode ? "erp" : undefined}
         breadcrumbs={reviewMode ? [{ label: "Inventory" }, { label: "Review", to: "/admin/inventory/review" }] : undefined}
         docName={reviewMode ? reviewTitleOf(mr) : undefined}
-        // The numbered step bar on top (owner 2026-11-16: "show the step bar 1, 2 …"), no right sidebar
+        // The numbered step bar on top (owner 2026-11-16: "show the step bar 1, 2 …")
         steps={reviewMode ? (
           <Box px={{ base: 2, md: "36px" }} pt="15px">
             <StepBar stepView={stepView} docType="mr" currentStatus={status} steps={pageSteps.steps} doc={mr} showViewingLine={false} />
           </Box>
         ) : undefined}
-        sidebar={!reviewMode}
+        // The right panel on the Review too (owner 2026-12-22, in place of 2026-11-16's none)
         title={mr.requisitionNo}
         indicator={reviewMode
           ? <StatusIndicator docType="mr" doc={mr} indicator={dirty ? undefined : reviewIndicatorOf(mr)} dirty={dirty} size="md" />
@@ -1057,7 +1058,7 @@ export default function MaterialRequisitionDoc({ reviewMode = false } = {}) {
         tabs={tabs}
         meta={meta}
         dirty={dirty}
-        sideBelow={<AttachmentsPanel docType="mr" docId={id} canEdit={can.update || can.create} isCancelled={status === "cancelled"} />}
+        sideBelow={<><FlowConnections id={id} /><AttachmentsPanel docType="mr" docId={id} canEdit={can.update || can.create} isCancelled={status === "cancelled"} /></>}
         // Review: ERPNext's Comments box, then the MR's own Activity (its words: "changed Edit tape from Approved to On hold")
         activity={reviewMode ? (
           <>

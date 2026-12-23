@@ -59,7 +59,8 @@ export default function ShopFloorJob() {
   const headline = job.status === "stopped" ? { color: "red", text: `Stopped${job.stopped?.reason ? `: ${job.stopped.reason}` : ""}. Re-open it on its Work Order to go on.` }
     : job.status === "not_started" ? { color: "orange", text: "Its material is not issued yet (Issue Material): no operation starts before." }
       : job.status === "open" ? { color: "gray", text: "Not sent to production yet (Work Orders)." }
-        : sum.nowAt ? { color: HEADLINE[sum.nowState] ?? "blue", text: `Now at ${sum.nowAt}.` } : null;
+        // Every step done: "Operations done 5 of 5" says it (ERP deep dive 2026-12-22: not "Now at All steps done.")
+        : sum.nowAt && sum.nowState !== "done" ? { color: HEADLINE[sum.nowState] ?? "blue", text: `Now at ${sum.nowAt}.` } : null;
   // Like inventory (owner 2026-12-14): where the job goes on is one button on top. Not issued yet: its draft Material
   // Issue; every step done (or not sent, or stopped): its Work Order (Send to Production Receipt, Send for material issue, Re-open)
   const draftIssue = (conn.issues ?? []).find((i) => i.status === "draft");

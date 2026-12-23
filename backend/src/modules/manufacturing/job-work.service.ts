@@ -21,6 +21,7 @@ import { ReservationService } from '../stock/reservation.service';
 import { claimOrderOf } from '../stock/domain/lot-claims';
 import { SOURCE_MR_LINE, StockLedgerService } from '../stock/stock-ledger.service';
 import { OperationTypesService } from '../masters/operation-types.service';
+import { ToolsService } from '../masters/tools.service';
 import { EntryInput, OperationCardService } from './operation-card.service';
 import { JobCardService } from '../production/job-card.service';
 import { OperationReadinessService } from './operation-readiness.service';
@@ -91,6 +92,7 @@ export class JobWorkService {
     private readonly readiness: OperationReadinessService,
     private readonly lists: QcCheckListService,
     private readonly settings: SettingsService,
+    private readonly tools: ToolsService,
   ) {}
 
   /**
@@ -395,9 +397,10 @@ export class JobWorkService {
     await ctx.tx.update(jobWorkChallans).set({ materialDocId: doc.id, submittedAt: new Date() }).where(eq(jobWorkChallans.id, id));
     // The tools its order says go with the work (owner 2026-12-04: the die, the block) are at the job worker from now
     if (ch.subcontractingOrderId) {
-      await ctx.tx.execute(sql`
-        update tools set out_supplier_id = ${ch.supplierId}, out_order_id = ${ch.subcontractingOrderId}, out_since = now()
-        where out_order_id is null and id in (select (e->>'toolId')::uuid from subcontracting_orders s cross join jsonb_array_elements(s.goes_with) e where s.id = ${ch.subcontractingOrderId} and e->>'kind' = 'tool')`);
+      const goes = await ctx.tx.execute<{ id: string }>(sql`
+        select distinct (e->>'toolId')::uuid as id from subcontracting_orders s cross join jsonb_array_elements(s.goes_with) e
+        where s.id = ${ch.subcontractingOrderId} and e->>'kind' = 'tool' and e->>'toolId' is not null`);
+      await this.tools.markOut(ctx, goes.rows.map((r) => r.id), { supplierId: ch.supplierId, orderId: ch.subcontractingOrderId });
     }
     await this.docs.transition(ctx, { id, action: 'submit' });
     await this.changed(ctx, id);
@@ -703,9 +706,10 @@ export class JobWorkService {
     await this.docs.transition(ctx, { id, action: 'cancel', reason: why });
     // Its order's tools are back in the plant when no other challan of the order is out (the send was undone)
     if (ch.subcontractingOrderId) {
-      await ctx.tx.execute(sql`
-        update tools set out_supplier_id = null, out_order_id = null, out_since = null where out_order_id = ${ch.subcontractingOrderId}
-          and not exists (select 1 from job_work_challans c join documents d on d.id = c.id where c.subcontracting_order_id = ${ch.subcontractingOrderId} and c.id <> ${id} and d.status in ('sent', 'partly_received', 'received'))`);
+      const otherOut = await ctx.tx.execute(sql`
+        select 1 from job_work_challans c join documents d on d.id = c.id
+        where c.subcontracting_order_id = ${ch.subcontractingOrderId} and c.id <> ${id} and d.status in ('sent', 'partly_received', 'received') limit 1`);
+      if (!otherOut.rows.length) await this.tools.markBack(ctx, { orderId: ch.subcontractingOrderId });
     }
     await this.changed(ctx, id);
     return this.get(ctx, id);

@@ -5,7 +5,7 @@
 #   push a tag restart-<anything>    start the live release again
 #   push a tag verify-<anything>     is the live code exactly what was built? (also daily, 08:00 IST)
 #   Actions → Production → Run workflow (deploy / restart / verify) once this file is on the default branch
-#   Pushing a branch does nothing here. Tests run locally before a deploy (backend: npx vitest run; screens: npx playwright test)
+#   Pushing a branch does nothing here. A deploy runs every test first (tests.yml): a red test stops it (owner 2026-12-22)
 #
 # Secrets (Settings → Secrets and variables → Actions):
 #   PLATFORM_SSH_KEY       private key of the deploy key (its public line is in the server's /root/.ssh/authorized_keys)
@@ -36,7 +36,14 @@ env:
   API_URL: https://newerpapi.parthoffset.shridaay.com
 
 jobs:
+  tests:
+    if: >-
+      (github.event_name == 'push' && startsWith(github.ref_name, 'deploy-'))
+      || (github.event_name == 'workflow_dispatch' && inputs.action == 'deploy')
+    uses: ./.github/workflows/tests.yml
+
   build:
+    needs: tests
     if: >-
       (github.event_name == 'push' && startsWith(github.ref_name, 'deploy-'))
       || (github.event_name == 'workflow_dispatch' && inputs.action == 'deploy')

@@ -1,0 +1,7 @@
+{
+  "note": "Lifecycle actions of document types that no test takes yet (scripts/test-parallel.mjs). Only shrinks: a new action comes with its test.",
+  "actions": [
+    "JMD.ask_more",
+    "PO.reopen_received"
+  ]
+}

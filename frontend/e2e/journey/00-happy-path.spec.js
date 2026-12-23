@@ -438,7 +438,8 @@ test("happy path: Job Card demand → Material Planning → requisition → Revi
     await expect(headBtn(manager, "Post to stock")).toBeVisible();
     await headBtn(manager, "Post to stock").dblclick();
     await expect(pillOf(manager)).toHaveText("Posted");
-    await expect(noticeOf(manager)).toContainText(`Posted to stock on ${formatDate(new Date())}`);
+    // Nothing waits once posted: no notice (ERP deep dive 2026-12-22), the pill and the right panel say it
+    await expect(manager.getByText(`Posted to stock by ${mohan.name}`)).toBeVisible();
     const grn = await mohanApi.get(`/inventory/grn/${grnId}`);
     expect(grn).toMatchObject({ grnStatus: "posted", postedToInventory: true });
     await expectActivity(mohanApi, "grn", grnId, { name: mohan.name, text: "posted this to stock" });

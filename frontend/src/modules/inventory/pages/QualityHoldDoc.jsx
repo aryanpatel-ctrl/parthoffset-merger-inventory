@@ -96,8 +96,10 @@ export default function QualityHoldDoc() {
   const headline = h.status === "cancelled" ? { color: "red", text: `Cancelled${h.cancelReason ? `: ${h.cancelReason}` : ""}. Nothing was held.` }
     : draft ? { color: "orange", text: `Draft: Place hold blocks batch ${h.batch} wherever it is (${q(h.totals.all)} now).` }
       : onHold ? { color: "red", text: `Batch ${h.batch} is on hold: ${q(h.totals.blocked)} blocked in stock${h.totals.atJobs ? `, ${q(h.totals.atJobs)} at jobs (not worked again)` : ""}. Investigate, then decide.` }
-        : h.status === "released" ? { color: "green", text: `Released ${formatDate(h.decidedAt)}${h.decidedBy ? ` by ${h.decidedBy}` : ""}: ${h.decisionNote}` }
-          : { color: "red", text: `Rejected (${h.dispositionLabel}) ${formatDate(h.decidedAt)}: ${h.decisionNote}${h.totals.all ? `. ${q(h.totals.all)} still to ${h.disposition === "scrap" ? "scrap" : "return"}.` : "."}` };
+        // Decided: the Decision section says what, who, when and why; a headline only while rejected stock is still here
+        // (ERP deep dive 2026-12-22)
+        : h.status !== "released" && h.totals.all ? { color: "red", text: `${q(h.totals.all)} still to ${h.disposition === "scrap" ? "scrap" : "return"}.` }
+          : null;
   const linkTo = (to, text) => (text ? (to ? <Link as={RouterLink} to={to} color="fg.link">{text}</Link> : text) : "-");
   const area = (k, label, rows, editable) => (
     <FormControl>
@@ -118,7 +120,7 @@ export default function QualityHoldDoc() {
         busy={busy} />
       <Flex px={{ base: 3, md: 5 }} py={4} gap={5} direction={{ base: "column", lg: "row" }} align="flex-start">
         <Box flex="1" minW={0} maxW="1100px">
-          <ErpCard mb={4} p={{ base: 3, md: 5 }}><ErpHeadline color={headline.color} testId="qh-headline">{headline.text}</ErpHeadline></ErpCard>
+          {headline && <ErpCard mb={4} p={{ base: 3, md: 5 }}><ErpHeadline color={headline.color} testId="qh-headline">{headline.text}</ErpHeadline></ErpCard>}
           <ErpCard>
             <ErpSection title="What was found">
               <ErpFields columns={[

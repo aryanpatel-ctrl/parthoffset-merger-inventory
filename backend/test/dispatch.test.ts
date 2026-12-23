@@ -90,7 +90,7 @@ const card = async (rows: JobSheetInput['rows'], aws: string[], plantId = t.ahd)
 };
 /**
  * The card completed, its pieces (each row's production) in its plant's finished goods store as its orders' usable
- * stock, as its final receipt and QC would leave them (manufacturing F5–F7; their own tests are production.test's).
+ * stock, as its final receipt and QC would leave them (manufacturing F5–F7; their own tests are production.suite's).
  * Once per card: completed again, nothing more comes in
  */
 const finished = async (cardId: string) => {
@@ -595,6 +595,18 @@ describe('Delivery Trip, Vehicle and Driver (ERPNext, owner 2026-12-02)', () => 
     expect([d1.deliveryTripId, d1.vehicleNo, d1.driverName]).toEqual([null, null, null]);
     // A new trip may take it again
     expect((await inT((ctx) => trips.openDispatches(ctx, t.ahd))).map((r) => r.number).sort()).toEqual([sent.number, waiting.number].sort());
+  });
+
+  test('every stop unticked again: the trip goes back from In Transit to Scheduled', async () => {
+    const masters = app.get(DeliveryMastersService);
+    const trips = app.get(DeliveryTripService);
+    const truck = await inT((ctx) => masters.createVehicle(ctx, t.companyId, { licensePlate: 'GJ01 CD 5678' }));
+    const ravi = await inT((ctx) => masters.createDriver(ctx, t.companyId, { fullName: 'Ravi Kumar' }));
+    const trip = await inT((ctx) => trips.create(ctx, { plantId: t.ahd, vehicleId: truck.id, driverId: ravi.id, departureTime: '2026-12-03T04:30:00.000Z', stops: [{ address: 'Courier office, Ring Road' }, { address: 'Gate 2' }] }));
+    await inT((ctx) => trips.submit(ctx, trip.id));
+    expect((await inT((ctx) => trips.visit(ctx, trip.id, 1, true))).statusLabel).toBe('In Transit');
+    const back = await inT((ctx) => trips.visit(ctx, trip.id, 1, false));
+    expect([back.status, back.statusLabel, back.stops[0].visited]).toEqual(['scheduled', 'Scheduled', false]);
   });
 });
 

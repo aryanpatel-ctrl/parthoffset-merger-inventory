@@ -40,6 +40,7 @@ import { RFQ_BY_ITEM_TYPE } from '../../../modules/purchasing/rfq.service';
 import { DEFAULT_GST } from '../../../modules/purchasing/domain/direct-po-rules';
 import { CHARGES_GST } from '../../../modules/receiving/debit-note.service';
 import { BATCH_REQUIRED, COUNT_TOLERANCE_PERCENT, OVER_RECEIPT_PERCENT } from '../../../modules/receiving/grn.service';
+import { SUPPLIER_INVOICE_UNIQUE } from '../../../modules/receiving/gate-entry.service';
 import { AGING_RETEST_DAYS } from '../../../modules/reports/stock-reports.service';
 import { BATCH_MFG_MONTHS_BACK, BATCH_VALIDITY_MONTHS, ORDER_DEFAULT_DAYS, ORDER_LEAD_DAYS, ORDER_MAX_DAYS_BACK, ORDER_PO_MONTHS_BACK } from '../../../modules/sales/orders.service';
 import { CREDIT_ON_INCREASE } from '../../../modules/sales/order-flow.service';
@@ -173,6 +174,7 @@ export const SHOWN: Record<string, Shown> = {
   [OVER_RECEIPT_PERCENT]: { group: RECEIVING },
   [COUNT_TOLERANCE_PERCENT]: { group: RECEIVING },
   [BATCH_REQUIRED]: { group: RECEIVING },
+  [SUPPLIER_INVOICE_UNIQUE]: { group: RECEIVING },
   [CHARGES_GST]: { group: RECEIVING },
   [VALUE_INCLUDES_CHARGES]: { group: STOCK },
   [GST_INPUT_CREDIT]: { group: STOCK },

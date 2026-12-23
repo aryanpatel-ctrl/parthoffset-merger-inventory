@@ -52,7 +52,7 @@ test("quote link: an over-quantity quote is refused, a correct one reaches the b
   await supplierContext.close();
 });
 
-test("return link: the supplier accepts a debit note; the note is settled in two parts and the return closes", async ({ page, browser, api, seed }) => {
+test("purchase return: the supplier's answer (a debit note) recorded by the buyer; the note is settled whole (a part refused) and the return closes", async ({ page, api, seed }) => {
   const notice = noticeOf(page); const pill = pillOf(page);
   const po = await api.post("/inventory/purchase-order", { supplier: seed.supplier.id, expectedDeliveryDate: day(5), items: [{ itemType: "other", itemName: "Kraft paper", quantity: 100, unit: "Kg", rate: 10 }] });
   const poId = idOf(po);
@@ -73,21 +73,18 @@ test("return link: the supplier accepts a debit note; the note is settled in two
   if (await manual.count()) await manual.click();
   await send.getByRole("button", { name: /Mark as sent|Send/ }).last().click();
   await expect(pill).toHaveText("Waiting for supplier");
-  const link = await api.get(`/inventory/purchase-return/${pr._id}/supplier-link`);
 
-  // The supplier answers on its link
-  const supplierContext = await browser.newContext();
-  const supplier = await supplierContext.newPage();
-  await supplier.goto(`${PORTAL}${link.url.replace(/^https?:\/\/[^/]+/, "")}`);
-  await expect(supplier.locator("main")).toContainText(/Rejected quantity\s*10\s*Kg/);
-  await supplier.getByRole("combobox", { name: /Your choice/ }).selectOption({ label: "Accept a debit note" });
-  await supplier.getByRole("textbox", { name: "Your name" }).fill("Ramesh");
-  // Without ticking the amount it is refused; ticked, the button says what will happen ("Accept debit note")
-  await supplier.getByRole("button", { name: /Accept debit note/ }).click();
-  await expect(supplier.locator("main")).toContainText("Please tick that you accept the debit note amount");
-  await supplier.getByRole("checkbox", { name: /I accept the debit note of/ }).check();
-  await supplier.getByRole("button", { name: /Accept debit note/ }).click();
-  await expect(supplier.locator("main")).toContainText(/Debit note .*for ₹100/);
+  // The supplier answers by phone (their own return page is not on the platform): the buyer records the answer.
+  // Without ticking the amount it is refused; ticked, it is saved
+  await page.getByRole("button", { name: "Record supplier's decision…" }).click();
+  const answer = page.getByRole("dialog", { name: "Record the supplier's answer" });
+  await answer.getByRole("combobox").first().selectOption({ label: "Accept a debit note" });
+  await answer.getByRole("button", { name: "Save answer" }).click();
+  await expect(answer).toContainText("Tick that the supplier accepted the debit note amount");
+  await answer.getByText("The supplier accepted this amount").click();
+  await expect(answer.getByRole("checkbox", { name: /The supplier accepted this amount/ })).toBeChecked();
+  await answer.getByRole("button", { name: "Save answer" }).click();
+  await expect(answer).toBeHidden();
 
   // The buyer's return page: debit note raised; the PO stops waiting for the 10
   await page.reload();
@@ -102,7 +99,7 @@ test("return link: the supplier accepts a debit note; the note is settled in two
   await expect(pill).toHaveText("Accepted");
   await expect(notice).toContainText("₹100");
 
-  // Settled in two parts: more than pending refused in the dialog, then 40, then 60
+  // More than pending refused in the dialog
   const settle = async (amount, against) => {
     await page.getByRole("button", { name: "Record settlement…" }).click();
     const dialog = page.getByRole("alertdialog", { name: /Record a settlement/ });
@@ -114,14 +111,14 @@ test("return link: the supplier accepts a debit note; the note is settled in two
   const tooMuch = await settle(150, "Bill 771");
   await expect(tooMuch).toBeVisible();                                   // refused, still open
   await tooMuch.getByRole("button", { name: /Back|Close|Keep/ }).first().click();
-  await settle(40, "Bill 771");
-  await expect(pill).toHaveText("Partly settled");
-  await expect(notice).toContainText(/₹40.*settled.*₹60.*pending/);
-  await settle(60, "Bill 802");
+  // A part is refused in the dialog (the platform settles a note whole); the whole 100 settles it
+  const part = await settle(40, "Bill 771");
+  await expect(part).toContainText("Record the whole ₹100.00: a part settlement can't be recorded yet");
+  await part.getByRole("button", { name: /Back|Close|Keep/ }).first().click();
+  await settle(100, "Bill 771");
   await expect(pill).toHaveText("Settled");
   const done = await api.get(`/inventory/debit-note/${dnId}`);
   expect(done).toMatchObject({ debitNoteStatus: "settled", settledAmount: 100, pendingAmount: 0 });
-  expect(done.settlementHistory).toHaveLength(2);
 
   // Money settled, but the rejected goods are still here: the return stays open until they are sent back
   expect((await api.get(`/inventory/purchase-return/${pr._id}`)).returnStatus).toBe("debit_note_raised");
@@ -137,5 +134,4 @@ test("return link: the supplier accepts a debit note; the note is settled in two
   expect(await api.stock("Kraft paper")).toMatchObject({ quantity: 50 });
   const rec = await api.reconcile();
   expect(rec.mismatches || rec.data?.mismatches || []).toEqual([]);
-  await supplierContext.close();
 });

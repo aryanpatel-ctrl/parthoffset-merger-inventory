@@ -57,3 +57,7 @@ ISSUES.md
 AUDIT_LOG_PLAN.md
 PACKAGES.md
 
+
+# Test runs (backend/scripts/test-parallel.mjs, frontend/scripts/e2e-parallel.mjs)
+backend/.test-results/
+frontend/e2e-results/

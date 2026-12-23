@@ -48,6 +48,18 @@ const sendForPo = (reviewId: string, by = 'kavya') => s.inT(async (ctx) => revie
 const mrFigures = async (mrId: string) => (await s.inT((ctx) => app.get(MrService).figures(ctx, mrId))).map((f) => [f.figures.inRfq, f.figures.onOrder, f.figures.toRfq]);
 
 describe('quotation review', () => {
+  test('Send for PO pressed twice at the same moment (two reviewers, or a double click): one draft PO per supplier, the other is told (moved from the browser suite, 2026-12-22)', async () => {
+    const { review, paper, ink } = await toReview();
+    await award(review.id, paper.id, [{ supplierId: s.t.mumbai }]);
+    await award(review.id, ink.id, [{ supplierId: s.t.local }]);
+    const both = await Promise.allSettled([sendForPo(review.id), sendForPo(review.id, 'kavya')]);
+    expect(both.filter((r) => r.status === 'fulfilled')).toHaveLength(1);
+    expect(String((both.find((r) => r.status === 'rejected') as PromiseRejectedResult).reason?.message)).toMatch(/changed in the meantime|sent for PO|already on order/i);
+    // Made once: one draft PO for each supplier chosen, not two
+    const made = (await s.inT((ctx) => app.get(DocumentService).flow(ctx, review.id))).filter((f) => f.docType === 'PO' && f.depth === 1);
+    expect(made).toHaveLength(2);
+  });
+
   test('opened with the RFQ\'s last step, the comparison frozen; the reviewer splits paper and gives ink to one supplier; one draft PO each', async () => {
     const { mr, rfq, review, paper, ink } = await toReview();
     expect(review).toMatchObject({ number: expect.stringMatching(/^CS-\d{4}-0001$/), status: 'pending', rfqId: rfq.id });

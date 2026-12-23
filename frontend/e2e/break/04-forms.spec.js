@@ -4,7 +4,7 @@
  * reasons. Correct behaviour: refused with a message before saving, or saved exactly as typed; never a silent
  * change of the figure, never a crash.
  */
-import { test, expect, pillOf, day, ddmmyyyy, idOf, rowsOf, headBtn, toast, toastTexts, sentPo, CONTROL } from "../journey/support";
+import { test, expect, pillOf, day, ddmmyyyy, idOf, rowsOf, headBtn, toast, toastTexts, sentPo, CONTROL, settle } from "../journey/support";
 import { draftMr, pendingMr, pendingQcGrn, supplierOf, approvedMr } from "./helpers";
 
 test.use({ actionTimeout: 15_000 });
@@ -29,7 +29,7 @@ const openAdvanceForm = async (page, date = ddmmyyyy(10)) => {
 };
 const saveDraft = async (page) => {
   await page.getByRole("button", { name: "Save as Draft" }).click();
-  await page.waitForTimeout(1500);
+  await settle(page);
 };
 
 test("MR form: letters typed in Qty are not taken as a number; nothing odd is saved", async ({ page, admin }) => {
@@ -66,7 +66,7 @@ test("MR page: a 1,000-line paste in Remarks is saved (or refused with a limit) 
   const remarks = page.getByPlaceholder("Notes or special instructions");
   await remarks.fill(text);
   await headBtn(page, "Save").click();
-  await page.waitForTimeout(2000);
+  await settle(page);
   const mr = await admin.get(`/inventory/material-requisition/${mrId}`);
   const msgs = await toastTexts(page);
   if (mr.remarks !== text) expect(msgs.join(" "), `not saved: the user must be told why (remarks length ${String(mr.remarks || "").length})`).toMatch(/long|limit|characters|maximum/i);
@@ -85,7 +85,7 @@ test("MR page: every line removed, then Save → refused ('at least one item'), 
   }
   const save = headBtn(page, "Save");
   if (await save.count() && await save.isEnabled()) await save.click();
-  await page.waitForTimeout(1500);
+  await settle(page);
   const mr = await admin.get(`/inventory/material-requisition/${mrId}`);
   expect(mr.items.map((l) => l.itemName)).toEqual(["Remove all A", "Remove all B"]);
 });
@@ -119,7 +119,7 @@ test("Draft PO: quantity -5, rate -10 and Qty 'e' are refused on Save; the saved
     await line.getByLabel("Qty").fill(qty);
     await line.getByLabel("Rate").fill(rate);
     await page.getByRole("button", { name: "Save", exact: true }).click();
-    await page.waitForTimeout(1200);
+    await settle(page);
     const po = await admin.get(`/inventory/purchase-order/${poId}`);
     expect(po.items[0], `qty ${qty} rate ${rate}`).toMatchObject({ quantity: 100, rate: 10 });
   }
@@ -135,7 +135,7 @@ test("QC: a negative rejected quantity (-5) is refused; accepted never exceeds r
   await expect(row, "accepted shown as 65 of 60").not.toContainText("65 Kg");
   const complete = headBtn(p, "Complete QC");
   if (await complete.isEnabled()) await complete.click();
-  await p.waitForTimeout(1500);
+  await settle(p);
   const grn = await admin.get(`/inventory/grn/${grnId}`);
   expect(grn.items[0].acceptedQty || 0).toBeLessThanOrEqual(60);
   expect(grn.items[0].rejectedQty || 0).toBeGreaterThanOrEqual(0);
@@ -152,7 +152,7 @@ test("Gate entry: challan quantity -20 and a 600-character vehicle number are re
   await store.getByRole("textbox", { name: "Vehicle no." }).fill(vehicle);
   await store.getByRole("row", { name: /Neg gate board/ }).getByRole("spinbutton").fill("-20");
   await store.getByRole("button", { name: "Record at gate" }).click();
-  await store.waitForTimeout(1500);
+  await settle(store);
   const gates = rowsOf(await sanjay.get("/inventory/gate-entries", { limit: 50 })).filter((g) => String(g.purchaseOrder?._id || g.purchaseOrder) === poId);
   for (const g of gates) for (const l of g.items) expect(l.challanQty, "a negative challan quantity was recorded").toBeGreaterThanOrEqual(0);
   if (gates.length) expect([vehicle, vehicle.slice(0, gates[0].vehicleNumber.length)]).toContain(gates[0].vehicleNumber);
@@ -170,7 +170,7 @@ test("GRN form: received -10 is refused and nothing is saved", async ({ team, ad
   await row.getByRole("button", { name: "Select location" }).click();
   await store.getByRole("menuitem", { name: seed.bin.name }).click();
   await store.getByRole("button", { name: "Save Draft" }).click();
-  await store.waitForTimeout(1500);
+  await settle(store);
   const grns = rowsOf(await sanjay.get("/inventory/grn", { limit: 50 })).filter((g) => String(g.purchaseOrder?._id || g.purchaseOrder) === poId);
   for (const g of grns) for (const l of g.items) expect(l.receivedQty).toBeGreaterThan(0);
 });
@@ -194,7 +194,7 @@ test("Review: approve-less with more than asked (15 of 10) and with 0 are refuse
       const dialog = p.getByRole("alertdialog");
       if (await dialog.isVisible().catch(() => false)) {
         await dialog.getByRole("button", { name: "Submit" }).click();
-        await p.waitForTimeout(1200);
+        await settle(p);
         if (await dialog.isVisible().catch(() => false)) await dialog.getByRole("button", { name: /Cancel|Close/ }).first().click().catch(() => {});
       }
     }
@@ -212,7 +212,7 @@ test("Cancel reasons: a reason of only spaces is refused (MR cancel dialog)", as
   await dialog.getByRole("textbox").fill("          ");
   const btn = dialog.getByRole("button", { name: "Cancel document" });
   if (await btn.isEnabled()) await btn.click();
-  await page.waitForTimeout(1200);
+  await settle(page);
   expect((await admin.get(`/inventory/material-requisition/${mrId}`)).mrStatus).toBe("draft");
 });
 
@@ -234,7 +234,7 @@ test("Material Issue: 0 and -5 cannot be issued (Confirm held or refused)", asyn
   for (const bad of ["0", "-5"]) {
     await page.getByRole("row", { name: /Zero issue kraft/ }).getByRole("spinbutton").fill(bad);
     const confirm = page.getByRole("button", { name: "Confirm Issue" });
-    if (await confirm.isEnabled()) { await confirm.click(); await page.waitForTimeout(1200); }
+    if (await confirm.isEnabled()) { await confirm.click(); await settle(page); }
     if (!/material-issue\/new/.test(page.url())) break;
   }
   const issued = rowsOf(await admin.get("/inventory/material-issue", { limit: 50 })).filter((i) => String(i.materialRequisition?._id || i.materialRequisition) === mrId && i.issueStatus !== "cancelled");

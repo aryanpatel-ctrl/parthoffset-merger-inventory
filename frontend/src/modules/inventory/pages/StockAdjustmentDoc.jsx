@@ -31,16 +31,25 @@ const signed = (n) => {
 const signColor = (n) => (Number(n) < 0 ? "red.600" : Number(n) > 0 ? "green.600" : undefined);
 
 /**
- * What the lines add up to: increases, decreases and a text that says both when both exist
- * ("+120 and −30", else "+120" or "−30").
+ * What the lines add up to, each unit on its own ("+4,000 Sheets, +64 Kg, −30 Kg"; ERP deep dive 2026-12-22: 4,000 Sheets
+ * and 64 Kg are not "+4,064")
  */
 const qtyChangeOf = (items = []) => {
-  const up = items.reduce((t, l) => t + (Number(l.adjustmentQty) > 0 ? Number(l.adjustmentQty) : 0), 0);
-  const down = items.reduce((t, l) => t + (Number(l.adjustmentQty) < 0 ? -Number(l.adjustmentQty) : 0), 0);
+  const byUnit = new Map();
+  for (const l of items) {
+    const q = Number(l.adjustmentQty) || 0;
+    if (!q) continue;
+    const u = l.unit || "";
+    const t = byUnit.get(u) ?? { up: 0, down: 0 };
+    if (q > 0) t.up += q; else t.down -= q;
+    byUnit.set(u, t);
+  }
   const parts = [];
-  if (up) parts.push(signed(up));
-  if (down) parts.push(signed(-down));
-  return { up, down, text: parts.join(" and ") || "0" };
+  for (const [u, t] of byUnit) {
+    if (t.up) parts.push(`${signed(t.up)}${u ? ` ${u}` : ""}`);
+    if (t.down) parts.push(`${signed(-t.down)}${u ? ` ${u}` : ""}`);
+  }
+  return { text: parts.join(", ") || "0" };
 };
 
 /**

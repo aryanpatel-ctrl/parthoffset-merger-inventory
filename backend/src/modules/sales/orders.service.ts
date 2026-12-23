@@ -422,9 +422,12 @@ export class OrdersService {
       return;
     }
     await ctx.tx.execute(sql`select pg_advisory_xact_lock(hashtextextended(${`cpo:${ctx.tenantId}:${o.clientId}:${poNo.toLowerCase()}`}, 0))`);
-    const [have] = await ctx.tx.select({ id: customerPos.id, status: documents.status, number: documents.number }).from(customerPos).innerJoin(documents, eq(documents.id, customerPos.id))
+    const [have] = await ctx.tx.select({ id: customerPos.id, status: documents.status, number: documents.number, companyId: customerPos.companyId }).from(customerPos).innerJoin(documents, eq(documents.id, customerPos.id))
       .where(and(eq(customerPos.clientId, o.clientId), sql`lower(btrim(${customerPos.poNo})) = ${poNo.toLowerCase()}`)).limit(1);
     if (have?.status === 'cancelled') throw new DomainError(`Customer PO ${have.number} is cancelled: use another PO number`, 409);
+    // A client's PO number is one Customer PO in the group (customer_pos_client_po): an Order of another company never
+    // joins it (its documents would join two companies' books)
+    if (have && have.companyId !== o.companyId) throw new DomainError(`This client's PO ${poNo} is Customer PO ${have.number} of another company: use another PO number`, 409);
     let poId = have?.id;
     if (!poId) {
       poId = randomUUID();

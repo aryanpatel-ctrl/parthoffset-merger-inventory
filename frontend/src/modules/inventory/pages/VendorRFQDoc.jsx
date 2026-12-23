@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
+import FlowConnections from "../../../shared/doc/FlowConnections";
 import { useQuery } from "@tanstack/react-query";
 import { FiUserPlus } from "react-icons/fi";
 import { Link as RouterLink, useNavigate, useParams, useSearchParams } from "react-router-dom";
@@ -50,9 +51,11 @@ const rfqNotice = (rfq, ctx) => {
   // Handed to the review (user decision 2026-10-25): the RFQ's work ends here; selecting the supplier and the PO are
   // the review's and are not described on the RFQ
   if (!released && ctx.viaReview && isRfqSentForReview(rfq)) {
+    // Its review sent for PO: nothing waits on the RFQ, its pill and step 5 say where it went (ERP deep dive 2026-12-22)
+    if (cs.status === "sent_for_po") return null;
     const when = cs.sentAt ? ` on ${formatDate(cs.sentAt)}` : "";
     const who = nameOf(cs.sentBy) ? ` by ${nameOf(cs.sentBy)}` : "";
-    const tail = cs.status === "sent_for_po" ? "The RFQ's work is done: the rest is on Quotation Review." : "The reviewer takes it from there; quotes and suppliers cannot change here meanwhile.";
+    const tail = "The reviewer takes it from there; quotes and suppliers cannot change here meanwhile.";
     return { color: "green", segments: ["Sent for Quotation Review: ", { label: cs.csNumber || "Quotation Review", to: docUrlOf("quotationReview", cs._id) }, `${when}${who}. ${tail}`] };
   }
   const tail = released ? notice?.text || "" : {
@@ -516,7 +519,6 @@ export default function VendorRFQDoc() {
               {nameOf(rfqReviewOf(rfq).sentBy) ? ` by ${nameOf(rfqReviewOf(rfq).sentBy)}` : ""}
               {`, with ${plural(quotes.length, "quote")}.`}
             </Text>
-            <Text color="fg.muted" mt={1}>The reviewer selects the supplier there. The RFQ&apos;s work ends here.</Text>
           </Box>
         ) : (
           <Text fontSize="sm" color="fg.muted">Not sent for Quotation Review yet.</Text>
@@ -528,7 +530,7 @@ export default function VendorRFQDoc() {
           {`Sent for PO${earliest(pos, "createdAt") ? ` on ${formatDateTime(earliest(pos, "createdAt"))}` : ""}. `}
           {pos.some((p) => !p.poNumber)
             ? "Each draft PO waits in Purchase Orders: the buyer checks it and sends it to the supplier (it gets its PO number then)."
-            : "Every PO has been sent to its supplier."}
+            : ""}
         </Text>
         <Box overflowX="auto" border="1px solid" borderColor="gray.200" borderRadius="md">
           <Table size="sm" aria-label="Purchase orders from this RFQ">
@@ -622,7 +624,7 @@ export default function VendorRFQDoc() {
         )}
         // No connections boxes at the top (owner 2026-11-16: no Source, no Purchase): the MR is named in the head and the
         // documents made from it in Activity
-        sidebar={false}
+        // The right panel as every other page (owner 2026-12-22): made from / made from it, then its attachments
         title={rfq.rfqNumber}
         indicator={<StatusIndicator docType="rfq" doc={rfq} size="md" />}
         primaryAction={primaryAction}
@@ -631,7 +633,7 @@ export default function VendorRFQDoc() {
         notice={stepView.viewStep ? null : notice}
         stepBar={<StepBar stepView={stepView} docType="rfq" currentStatus={status} steps={pageSteps.steps} doc={rfq} showViewingLine={false} />}
         meta={meta}
-        sideBelow={<AttachmentsPanel docType="rfq" docId={id} canEdit={can.update} isCancelled={status === "cancelled"} />}
+        sideBelow={<><FlowConnections id={id} /><AttachmentsPanel docType="rfq" docId={id} canEdit={can.update} isCancelled={status === "cancelled"} /></>}
         activity={(
           <>
             <DocTimeline docId={id} testId="rfq-comments" commentsOnly />

@@ -12,6 +12,7 @@ import {
   companies, documents, jobWorkChallans, operationCards, subcontractingOrders, subcontractingReceiptItems, subcontractingReceipts, suppliers,
 } from '../../db/schema';
 import { OperationTypesService } from '../masters/operation-types.service';
+import { ToolsService } from '../masters/tools.service';
 import { JobWorkService } from './job-work.service';
 import { OperationCardService } from './operation-card.service';
 
@@ -61,7 +62,7 @@ export interface ReceiptInput { postingDate?: string | null; supplierDocNo?: str
  */
 @Injectable()
 export class SubcontractingService implements OnModuleInit {
-  constructor(private readonly docs: DocumentService, private readonly work: JobWorkService, private readonly opcs: OperationCardService, private readonly opTypes: OperationTypesService) {}
+  constructor(private readonly docs: DocumentService, private readonly work: JobWorkService, private readonly opcs: OperationCardService, private readonly opTypes: OperationTypesService, private readonly tools: ToolsService) {}
 
   onModuleInit() {
     // A challan of an order changed (sent, back, QC, cancelled): the order's status follows
@@ -326,7 +327,7 @@ export class SubcontractingService implements OnModuleInit {
     const out = await this.toolsOut(ctx, id);
     const back = out.filter((t) => toolIds.includes(t.id));
     if (!back.length) throw new DomainError(`None of those tools is at the job worker on ${o.number}`, 409);
-    for (const t of back) await ctx.tx.execute(sql`update tools set out_supplier_id = null, out_order_id = null, out_since = null where id = ${t.id}`);
+    await this.tools.markBack(ctx, { orderId: id, toolIds: back.map((t) => t.id) });
     await this.follow(ctx, id);
     return this.get(ctx, id);
   }

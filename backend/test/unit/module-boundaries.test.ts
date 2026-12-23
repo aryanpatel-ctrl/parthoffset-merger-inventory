@@ -115,6 +115,14 @@ describe('module boundaries', () => {
       .filter((m) => ownerOf.has(m[2]) && !WRITERS[ownerOf.get(m[2]) as string].includes(areaOf(file)))
       .map((m) => `${path.relative(SRC, file)} ${m[1]}s ${m[2]} (${ownerOf.get(m[2])})`));
     expect(found).toEqual([]);
+    // Written in SQL too (update x set / insert into x / delete from x): manufacturing once set the tool master's out_*
+    // columns this way (ERP deep dive 2026-12-22, finding 7.2); masters' ToolsService.markOut / markBack do it now
+    const ownerOfTable = new Map(files.flatMap((f) => [...fs.readFileSync(path.join(SCHEMA, f), 'utf8').matchAll(/pgTable\('(\w+)'/g)].map((m) => [m[1], f] as const)));
+    const raw = walk(SRC).filter((file) => areaOf(file) !== 'data-move' && !file.includes(`${path.sep}db${path.sep}`))
+      .flatMap((file) => [...fs.readFileSync(file, 'utf8').matchAll(/\b(update|insert\s+into|delete\s+from)\s+"?(\w+)"?\s/gi)]
+        .filter((m) => ownerOfTable.has(m[2]) && !WRITERS[ownerOfTable.get(m[2]) as string].includes(areaOf(file)))
+        .map((m) => `${path.relative(SRC, file)}: ${m[1].toLowerCase()} ${m[2]} in SQL (${ownerOfTable.get(m[2])})`));
+    expect(raw).toEqual([]);
   });
 
   test('rules files (domain/) are plain code: no Nest, no database, no HTTP (types of the schema only)', () => {

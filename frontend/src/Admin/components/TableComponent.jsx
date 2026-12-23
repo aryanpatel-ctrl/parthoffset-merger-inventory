@@ -282,6 +282,26 @@ const CustomTable = ({
     }
   };
 
+  // Enter on a highlighted row (useListKeys, owner 2026-12-22): the row's View, as its Actions menu would
+  const tableRef = useRef(null);
+  const openRow = useRef(null);
+  openRow.current = (index) => {
+    const row = sortedData?.[index];
+    if (!row || !viewOnlyCondition || (hideRowActionsCondition && hideRowActionsCondition(row))) return false;
+    handleViewClick(row);
+    return true;
+  };
+  useEffect(() => {
+    const el = tableRef.current;
+    if (!el) return undefined;
+    const onOpen = (e) => {
+      const index = Number(e.target.closest?.("[data-row-index]")?.getAttribute("data-row-index"));
+      if (Number.isInteger(index) && openRow.current(index)) e.preventDefault();
+    };
+    el.addEventListener("list-open", onOpen);
+    return () => el.removeEventListener("list-open", onOpen);
+  }, []);
+
   // Sorting logic - works on current page data only
   const sortedData = React.useMemo(() => {
     if (!sortConfig.key) return data;
@@ -490,7 +510,7 @@ const CustomTable = ({
         cursor="default"
         onMouseDown={isDragScrollEnabled ? handleMouseDown : undefined}
       >
-        <Table {...getStyles("table")} fontSize="11px" minW="100%">
+        <Table ref={tableRef} {...getStyles("table")} fontSize="11px" minW="100%">
           <Thead ref={theadRef} position="sticky" top="0" zIndex="4" bg="white">
             <Tr>
               {/* Checkbox Column */}
@@ -727,6 +747,7 @@ const CustomTable = ({
                 return (
                 <React.Fragment key={rowKey || index}>
                 <Tr
+                  data-row-index={index}
                   bg={rowIsRevoked ? "#FFFDE7" : isDetailsOpen ? "gray.50" : undefined}
                   _hover={{ bg: rowIsRevoked ? "#FFFDE7" : undefined }}
                 >

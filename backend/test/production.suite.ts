@@ -22,7 +22,7 @@ import type { INestApplication } from '@nestjs/common';
 import bcrypt from 'bcryptjs';
 import { Pool } from 'pg';
 import { PDFDocument, PDFName } from 'pdf-lib';
-import { afterAll, beforeAll, beforeEach, describe, expect, inject, onTestFinished, test } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe as vitestDescribe, expect, inject, onTestFinished, test as vitestTest } from 'vitest';
 import { legacyId } from '../src/compat/compat-ids';
 import { AccessService } from '../src/core/authz/access.service';
 import { DocumentTypeRegistry } from '../src/core/documents/document-types';
@@ -55,6 +55,7 @@ import { QC_COUNTS_ONLY } from '../src/modules/manufacturing/domain/qc-readings'
 import { PROCESS_FLOW, PROCESS_FLOW_FROM } from '../src/modules/manufacturing/domain/in-process-check';
 import { WipTransferService } from '../src/modules/manufacturing/wip-transfer.service';
 import { QcRequestService } from '../src/modules/manufacturing/qc-request.service';
+import { LossClaimService } from '../src/modules/manufacturing/loss-claim.service';
 import { FirstPieceService } from '../src/modules/manufacturing/first-piece.service';
 import { JobReconciliationService } from '../src/modules/manufacturing/job-reconciliation.service';
 import { FinishedGoodsOpeningService } from '../src/modules/manufacturing/fg-opening.service';
@@ -114,7 +115,28 @@ import { PlanningService } from '../src/modules/planning/planning.service';
 import { DirectPoService } from '../src/modules/purchasing/direct-po.service';
 import { PoService } from '../src/modules/purchasing/po.service';
 import { GrnService } from '../src/modules/receiving/grn.service';
-import { startApp } from './helpers';
+import { startApp, unparented } from './helpers';
+import { allowInvariantBreaksInThisTest } from './invariants';
+
+/**
+ * The production tests, run in parts (test/production-1.test.ts …): every test starts from an empty database of its own
+ * (beforeEach below), so any share of them runs alone. The small groups go whole to one part each (a group with no test
+ * is refused); the big one (Submit to Production, most of the time) gives every parts-th test to each part, so each part
+ * ends in about the same time.
+ */
+const SHARED_GROUP = 'Submit to Production';
+export function productionTests(part: number, parts: number) {
+let groups = 0;
+let index = 0;
+let shared = false;
+const describe = ((name: string, body: () => void) => {
+  const mine = name.startsWith(SHARED_GROUP) || groups++ % parts === part;
+  if (!mine) return;
+  vitestDescribe(name, () => { shared = name.startsWith(SHARED_GROUP); body(); shared = false; });
+}) as typeof vitestDescribe;
+const test = ((name: string, fn?: Parameters<typeof vitestTest>[1], options?: Parameters<typeof vitestTest>[2]) => {
+  if (!shared || index++ % parts === part) vitestTest(name, fn, options);
+}) as typeof vitestTest;
 
 /** These sheets have no imposed PDF: completed with the reason, their inks asked at 1 Kg a colour (JobSheetService.complete) */
 const NO_PDF = { withoutPdfReason: 'No PDF in this test: inks at 1 Kg a colour' };
@@ -196,6 +218,9 @@ beforeAll(async () => {
   if (!types.has('TJOB')) types.register({ type: 'TJOB', label: 'Job', numberPattern: 'TJ-{#}', readRights: ['jobcardgenerate_read'], lifecycle: defineLifecycle({ initial: 'open', closed: ['done'], actions: { finish: { from: ['open'], to: 'done' } } }) });
 });
 afterAll(async () => { await app.close(); await owner.end(); await rm(FILES, { recursive: true, force: true }); });
+
+// Every document made from another one carries its parent link (ERP deep dive 2026-12-22): checked after each test
+afterEach(async () => { expect(await unparented(owner), 'documents with no parent link').toEqual([]); });
 
 beforeEach(async () => {
   await owner.query(`truncate table ${(await owner.query(`select string_agg(quote_ident(tablename), ', ') as t from pg_tables where schemaname = 'public'`)).rows[0].t} restart identity cascade`);
@@ -1676,6 +1701,32 @@ describe('Job Card material: the confidence checks (owner 2026-11-11)', () => {
     const aLine = await paperLine(a.mr.id);
     await issue(a.mr.id, aLine.id, needed);
     expect((await paperOf(a.card.id)).issued).toBe(needed);
+  });
+
+  test('issued in full, then its order grew and the extra was rejected at Review: nothing is left to issue, so the MR is fulfilled (ERP deep dive 2026-12-22)', async () => {
+    await routed();
+    await inT((ctx) => app.get(SettingsService).set(ctx, JOB_DEMAND_REVIEW, true));
+    const demands = app.get(JobDemandService);
+    const statusOf = async (id: string) => (await owner.query('select status from documents where id = $1', [id])).rows[0].status as string;
+    const j = await openJob();
+    await inT((ctx) => demands.review(ctx, j.mr.id, 'approve'));
+    await stock(t.paper, 100000);
+    // The order grows while the job is open: it asks more paper, the extra waits for Review; submitted, the approved
+    // part is issued in full
+    await inT((ctx) => flow().updateQuantity(ctx, j.o.sob.id, { quantity: 12000, reason: 'client increased the order' }));
+    await inT(async (ctx) => cards().orderIncrease(ctx, await who('admin'), j.card.id));
+    await setStatus(j.card.id, 'not_started');
+    const lines = (await inT((ctx) => mrs().get(ctx, j.mr.id))).lines as { id: string; itemId: string; decision: string; quantity: number; approvedQty: number | null; stillToIssue: number }[];
+    const paper = lines.find((l) => l.itemId === t.paper) as (typeof lines)[number];
+    expect(paper.quantity).toBeGreaterThan(paper.approvedQty as number);
+    await issue(j.mr.id, paper.id, paper.stillToIssue);
+    // The inks are floor stock, used at the Operation Cards: taken as used in full here
+    for (const l of lines.filter((x) => x.itemId !== t.paper)) await owner.query('update mr_lines set issued_qty = approved_qty where id = $1', [l.id]);
+    expect(await statusOf(j.mr.id)).toBe('approved');
+    // Every extra rejected: what was approved is all out, nothing waits
+    const grown = lines.filter((l) => l.quantity > (l.approvedQty ?? 0));
+    await inT((ctx) => demands.reviewLines(ctx, j.mr.id, grown.map((l) => ({ lineId: l.id, decision: 'reject' as const, reason: 'the client takes the old quantity' }))));
+    expect(await statusOf(j.mr.id)).toBe('fulfilled');
   });
 
 });
@@ -4235,6 +4286,20 @@ describe('Submit to Production (manufacturing F2: ERPNext\'s Work Order submit, 
     expect((await inT((ctx) => jobs().close(ctx, card.id, { reason: 'checked once more, all fine' }))).status).toBe('closed');
   });
 
+  test('a job closed with an Ask more material MR not approved yet: Close says it cancels it, and does (owner 2026-12-22: a closed job takes no more material)', async () => {
+    await quarantine();
+    const j = await ranJob(300);
+    const asked = await inT(async (ctx) => opcs().askMaterial(ctx, await who('admin'), j.ops[0].id, { itemId: t.paper, quantity: 50, why: 'Machine fault: the feeder jammed' }));
+    expect(asked.mr.status).toBe('draft');
+    const row = (await inT((ctx) => receipts().finishForm(ctx, j.card.id))).rows[0];
+    const prd = await inT((ctx) => receipts().finish(ctx, j.card.id, { lines: [{ sobId: row.sobId, orderId: row.orderId, quantity: 300 }], final: true }));
+    await inT((ctx) => qc().decide(ctx, prd.id, { lines: [{ lineNo: 1, accepted: 300, rejected: 0 }] }));
+    const check = await inT((ctx) => jobs().closeCheck(ctx, j.card.id));
+    expect([check.blocks, check.cancelsMrs]).toEqual([[], [asked.mr.number]]);
+    expect((await inT((ctx) => jobs().close(ctx, j.card.id, {}))).status).toBe('closed');
+    expect(await docStatus(asked.mr.id)).toBe('cancelled');
+  });
+
   test('W1: the last receipt short of the job books what is short as its process loss', async () => {
     const { card, ops } = await ranJob(300);
     await finals(ops);
@@ -5505,7 +5570,8 @@ describe('Submit to Production (manufacturing F2: ERPNext\'s Work Order submit, 
     onTestFinished(() => { ownFloorStock.delete(t.inks.c); });
     const { ops: [sheeting, printing] } = await runningJob(100);
     await enter(sheeting.id, { good: 100, final: true });
-    // Most of it used up by others since: 0.001 Kg left on the floor
+    // Most of it used up by others since: 0.001 Kg left on the floor (the balance set by hand, its movements left as they are)
+    allowInvariantBreaksInThisTest(['stock-balance'], 'the floor balance is cut to 0.001 by SQL to test the Start check');
     await owner.query(`update stock_balances set quantity = 0.001 where item_id = $1 and storage_location_id = $2 and quantity > 0`, [t.inks.c, floor.id]);
     const cyan = (await inT((ctx) => opcs().entryForm(ctx, printing.id))).floorStock.find((l) => l.itemId === t.inks.c) as { need: number; itemName: string; uom: string };
     expect(cyan.need).toBeGreaterThan(0.001);
@@ -5531,7 +5597,9 @@ describe('Submit to Production (manufacturing F2: ERPNext\'s Work Order submit, 
   test('a paper lot that failed its retest (audit 2026-12-13, the PDF: block the suspect lot on the floor too): the job\'s sheets of it are not taken; Start says why; usable again, they are', async () => {
     const j = await runningJob(100);
     const [sheeting] = j.ops;
-    // The fixture's paper has no batch (real paper comes in its supplier's lots): the job's sheets given one
+    // The fixture's paper has no batch (real paper comes in its supplier's lots): the job's sheets given one (by SQL on
+    // the balance, its movements left without it)
+    allowInvariantBreaksInThisTest(['stock-balance'], 'the job lot is given a batch by SQL to test a blocked batch');
     await owner.query(`update stock_balances b set batch = 'P-SUSPECT' from storage_locations l where l.id = b.storage_location_id and l.kind = 'wip'
       and b.special_stock = 'job' and b.special_ref = $1 and b.quantity > 0 and b.batch = '' and b.item_id = (select paper_item_id from job_cards where id = $1)`, [j.card.id]);
     const lots = (await owner.query(`select b.company_id, b.item_id, b.batch, b.quantity from stock_balances b join storage_locations l on l.id = b.storage_location_id and l.kind = 'wip'
@@ -6807,6 +6875,97 @@ describe('Submit to Production (manufacturing F2: ERPNext\'s Work Order submit, 
       await inT((ctx) => types.setNeeds(ctx, 'spot_uv', { materials: [], tools: [] }));
     }
   });
+
+  // ── Lifecycle actions no other test took (2026-12-23): IPQC reopen, WTR cancel, SCO close/reopen/back to Open/cancel, LCL cancel ──
+  test('a WIP Transfer cancelled in transit leaves its pieces with the step that sent them; an IPQC Request whose check is cancelled waits for QC again', async () => {
+    await inT((ctx) => app.get(SettingsService).set(ctx, QC_COUNTS_ONLY, true));
+    await inT((ctx) => app.get(SettingsService).set(ctx, PROCESS_FLOW, true));
+    await inT((ctx) => app.get(OperationTypesService).setNeeds(ctx, 'printing', { inProcessCheck: true }));
+    const pqc = () => app.get(ProcessQualityService);
+    const wtr = () => app.get(WipTransferService);
+    const j = await runningJob(100);
+    const [sheeting, printing] = j.ops;
+    const card = (id: string) => inT((ctx) => opcs().get(ctx, id));
+    await enter(sheeting.id, { good: 100, final: true });
+    // Sent, then cancelled while in transit: printing never got it, sheeting may send it again
+    const t1 = await inT((ctx) => wtr().transfer(ctx, sheeting.id, {}));
+    expect(await refusal(inT((ctx) => wtr().cancel(ctx, t1.id, 'no')))).toMatch(/^Say why the transfer is cancelled/);
+    expect((await inT((ctx) => wtr().cancel(ctx, t1.id, 'sent to the wrong step'))).status).toBe('cancelled');
+    expect((await card(printing.id)).totals.available).toBe(0);
+    expect((await inT((ctx) => wtr().form(ctx, sheeting.id))).available).toBe(t1.quantity);
+    expect(await refusal(inT((ctx) => wtr().receive(ctx, t1.id)))).toMatch(/is Cancelled: only one in transit is received$/);
+    await inT(async (ctx) => wtr().receive(ctx, (await wtr().transfer(ctx, sheeting.id, {})).id));
+    // Printing's entry raises its request; QC decides it (inspected); the check cancelled: the request is pending again
+    await enter(printing.id, { good: 60 });
+    const req = (await inT((ctx) => pqc().form(ctx, printing.id))).requests[0];
+    const check = await inT((ctx) => pqc().decide(ctx, printing.id, { accepted: 60 }));
+    const requests = () => inT((ctx) => app.get(QcRequestService).get(ctx, req.id));
+    expect((await requests()).status).toBe('inspected');
+    await inT((ctx) => pqc().cancel(ctx, check.id, 'read the wrong pile'));
+    expect((await requests()).status).toBe('pending');
+    expect((await inT((ctx) => pqc().form(ctx, printing.id))).requests.map((r) => [r.id, r.quantity])).toEqual([[req.id, 60]]);
+    expect((await card(printing.id)).check.toInspect).toBe(60);
+    await inT((ctx) => app.get(OperationTypesService).setNeeds(ctx, 'printing', { inProcessCheck: false }));
+  });
+
+  test('a Subcontracting Order closed and re-opened; back to Open when its only Send to Subcontractor is cancelled; then cancelled itself, and the step may be ordered again', async () => {
+    const sc = () => app.get(SubcontractingService);
+    const j = await runningJob(100);
+    const [sheeting, printingOp, packing] = j.ops;
+    await enter(sheeting.id, { good: 100, final: true });
+    await enter(printingOp.id, { good: 200, final: true });
+    await packedOutside(packing.id);
+    const o = await inT((ctx) => sc().create(ctx, packing.id));
+    await inT((ctx) => sc().submit(ctx, o.id));
+    // Closed by hand with nothing out, then re-opened: Open again
+    expect((await inT((ctx) => sc().close(ctx, o.id, 'job worker on leave'))).statusLabel).toBe('Closed');
+    expect(await refusal(inT((ctx) => sc().transfer(ctx, o.id)))).toBe(`Subcontracting Order ${o.number} is cancelled or closed`);
+    expect((await inT((ctx) => sc().reopen(ctx, o.id))).statusLabel).toBe('Open');
+    expect(await refusal(inT((ctx) => sc().reopen(ctx, o.id)))).toBe(`${o.number} is Open: only a closed order is re-opened`);
+    // Sent, then its challan cancelled: nothing went, the order follows back to Open
+    const ch = await inT((ctx) => sc().transfer(ctx, o.id));
+    await inT((ctx) => work().submit(ctx, ch.id));
+    expect((await inT((ctx) => sc().get(ctx, o.id))).statusLabel).toMatch(/Material Transferred$/);
+    expect(await refusal(inT((ctx) => sc().cancel(ctx, o.id, 'ordered twice')))).toMatch(/cancel its Send to Subcontractor and Receipts first$/);
+    await inT((ctx) => work().cancel(ctx, ch.id, 'wrong vehicle'));
+    expect((await inT((ctx) => sc().get(ctx, o.id))).statusLabel).toBe('Open');
+    expect(await atPlace(j.card.id, 'vendor')).toBe(0);
+    // Cancelled with its reason; the step's pieces may be ordered again
+    const gone = await inT((ctx) => sc().cancel(ctx, o.id, 'ordered with the wrong job worker'));
+    expect([gone.status, gone.statusLabel]).toEqual(['cancelled', 'Cancelled']);
+    expect(await refusal(inT((ctx) => sc().close(ctx, o.id, 'job worker stopped')))).toMatch(/only a submitted order is closed$/);
+    expect((await inT((ctx) => sc().create(ctx, packing.id))).qty).toBe(o.qty);
+  });
+
+  test('a Loss Claim cancelled with a reason: the receipt\'s Short may be claimed again, and the receipt cancelled once no live claim is on it', async () => {
+    const sc = () => app.get(SubcontractingService);
+    const claims = () => app.get(LossClaimService);
+    const j = await runningJob(100);
+    const [sheeting, printingOp, packing] = j.ops;
+    await enter(sheeting.id, { good: 100, final: true });
+    await enter(printingOp.id, { good: 200, final: true });
+    await packedOutside(packing.id);
+    const o = await inT((ctx) => sc().create(ctx, packing.id));
+    await inT((ctx) => sc().submit(ctx, o.id));
+    const ch = await inT((ctx) => sc().transfer(ctx, o.id));
+    await inT((ctx) => work().submit(ctx, ch.id));
+    const sent = ch.pieces as number;
+    const r = await inT((ctx) => sc().newReceipt(ctx, o.id));
+    await inT((ctx) => sc().updateReceipt(ctx, r.id, { items: [{ challanId: ch.id, receivedQty: sent - 20, shortQty: 20 }] }));
+    await inT((ctx) => sc().submitReceipt(ctx, r.id));
+    const claim = await inT((ctx) => claims().create(ctx, r.id, ch.id));
+    await inT((ctx) => claims().submit(ctx, claim.id));
+    expect(await refusal(inT((ctx) => claims().cancel(ctx, claim.id, 'no')))).toMatch(/^Say why it is cancelled/);
+    const gone = await inT((ctx) => claims().cancel(ctx, claim.id, 'the job worker found the 20'));
+    expect([gone.status, gone.cancelReason]).toEqual(['cancelled', 'the job worker found the 20']);
+    expect(await refusal(inT((ctx) => claims().cancel(ctx, claim.id, 'cancelled twice')))).toBe(`${claim.number} is already cancelled`);
+    expect((await inT((ctx) => jobs().closeCheck(ctx, j.card.id))).blocks).not.toContain(`Loss Claim ${claim.number} is not settled: settle or cancel it first`);
+    // The Short is free to claim again; with no live claim on it the receipt may be cancelled
+    const again = await inT((ctx) => claims().create(ctx, r.id, ch.id));
+    expect([again.status, again.quantity]).toEqual(['draft', 20]);
+    await inT((ctx) => claims().cancel(ctx, again.id, 'counted wrong at the gate'));
+    expect((await inT((ctx) => sc().cancelReceipt(ctx, r.id, 'counted wrong at the gate'))).statusLabel).toBe('Cancelled');
+  });
 });
 
 describe('coating and lamination worked out like the ink, from the PDF\'s masters (owner 2026-12-10, 2026-12-12)', () => {
@@ -6892,3 +7051,4 @@ describe('coating and lamination worked out like the ink, from the PDF\'s master
     expect(list.warnings).toContain('Golden calc (back): no row of Master › Coating & Lamination is for it, so nothing is worked out for it');
   });
 });
+}

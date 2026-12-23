@@ -98,6 +98,10 @@ const PREPOSITION = /^(for|to|on|from|back|as|into|in|with|at|off|up|out|over|un
 /** The step's words: its action's label ("Send for RFQ" → "sent this for RFQ"); an older row's status change */
 export const stepWords = (entry) => {
   const label = entry.actionLabel || (entry.action && entry.action !== entry.kind ? entry.action : "");
+  const status = (entry.changes || []).find((c) => c.field === "status");
+  // A step named by the status it moves to (a Subcontracting Order following its goods: "partially received") is
+  // said as the move, never made past again ("partiallied received", ERP deep dive 2026-12-22)
+  if (label && status && humanize(label).toLowerCase() === statusText(status.to).toLowerCase()) return `moved this to ${statusText(status.to)}`;
   if (label) {
     const [first, ...rest] = String(label).replace(/_/g, " ").split(/\s+/);
     const tail = rest.join(" ").toLowerCase().replace(/\brfq\b/g, "RFQ").replace(/\bpo\b/g, "PO").replace(/\bqc\b/g, "QC");
@@ -105,7 +109,6 @@ export const stepWords = (entry) => {
     if (!tail) return `${pastTense(first)} this`;
     return PREPOSITION.test(tail) ? `${pastTense(first)} this ${tail}` : `${pastTense(first)} ${tail}`;
   }
-  const status = (entry.changes || []).find((c) => c.field === "status");
   if (entry.kind === "cancel") return "cancelled this";
   return status ? `moved this from ${statusText(status.from)} to ${statusText(status.to)}` : "changed this";
 };

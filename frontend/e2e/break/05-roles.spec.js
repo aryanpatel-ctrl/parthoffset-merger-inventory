@@ -3,7 +3,7 @@
  * read-only person sees no live action on any document; a right taken away while a page is open is refused by the
  * server and the screen does not pretend it worked; a forbidden call made straight from the browser is refused.
  */
-import { test, expect, pillOf, day, idOf, headOf, headBtn, sentPo, toastTexts, API } from "../journey/support";
+import { test, expect, pillOf, day, idOf, headOf, headBtn, sentPo, toastTexts, API, settle } from "../journey/support";
 import { draftMr, pendingMr, approvedMr, quotedRfq, draftRfq, pendingQcGrn, supplierOf } from "./helpers";
 
 test.use({ actionTimeout: 15_000 });
@@ -112,7 +112,7 @@ test("Right taken away while the PO page is open: Send is refused by the server,
     await dialog.getByRole("radio", { name: /I will send it myself/ }).check({ force: true });
     await dialog.getByRole("button", { name: "Mark as sent" }).click();
   }
-  await p.waitForTimeout(1500);
+  await settle(p);
   expect((await admin.get(`/inventory/purchase-order/${poId}`)).poStatus).toBe("draft");
   expect((await toastTexts(p)).join(" ")).toMatch(/permission|not allowed|cannot|could not/i);
   await expect(pillOf(p)).not.toHaveText("To Receive");
@@ -126,7 +126,7 @@ test("Right taken away while the QC page is open: Complete QC refused, the page 
   await p.getByRole("button", { name: "Accept all Revoke qc glue" }).click();
   await control.grant((await team.user("inspector")).id, ["grn_qc"], { remove: true });
   await headBtn(p, "Complete QC").click();
-  await p.waitForTimeout(1500);
+  await settle(p);
   expect((await admin.get(`/inventory/grn/${grnId}`)).grnStatus).toBe("pending_qc");
   expect((await toastTexts(p)).join(" ")).toMatch(/permission|not allowed|cannot|could not/i);
   await expect(pillOf(p)).toHaveText("Pending QC");
@@ -197,7 +197,7 @@ test("Viewer who reaches the New MR form and saves: refused by the server with a
   await row.getByRole("textbox", { name: "Enter item name" }).fill("Viewer made glue");
   await row.getByRole("spinbutton", { name: "Qty" }).fill("3");
   await viewer.getByRole("button", { name: "Save as Draft" }).click();
-  await viewer.waitForTimeout(1500);
+  await settle(viewer);
   const mrs = (await admin.get("/inventory/material-requisition", { limit: 50 }));
   expect((Array.isArray(mrs) ? mrs : mrs.data || []).filter((m) => m.items?.[0]?.itemName === "Viewer made glue")).toHaveLength(0);
   expect((await toastTexts(viewer)).join(" ")).toMatch(/permission/i);

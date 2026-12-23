@@ -244,16 +244,14 @@ export default function MaterialIssueDoc() {
   const jobCardId = idOf(issue?.jobCard);
   const jobCardNumber = jobCardNumberOf(issue?.jobCard);
   const link = (to, label) => <Link as={RouterLink} to={to} textDecoration="underline">{label}</Link>;
+  // Who it went to, its job and its MR are in the head and Connections: not fields a third time (ERP deep dive 2026-12-22)
   const headerColumns = issue ? [
     [
-      { name: "materialRequisition", label: "Material Requisition", display: mrId ? link(viewUrlOf("mr", mrId), mr?.requisitionNo || "Open") : null },
-      { name: "jobCard", label: "Job Card", display: jobCardId ? link(`${JOB_CARD_BASE}/${jobCardId}`, jobCardNumber || "Open") : jobCardNumber || null },
       { name: "amendedFrom", label: "Amended from", display: amendedFrom ? link(docUrlOf("issue", amendedFrom.id), amendedFrom.number) : null },
     ],
     [
       { name: "issueDate", label: "Issue date", value: formatDate(issue.issueDate) },
       { name: "issueType", label: "Issue type", value: labelOf("issueTypes", issue.issueType) },
-      { name: "issuedTo", label: "Issued to", value: nameOf(issue.issuedTo) },
       { name: "operator", label: "Operator", value: nameOf(issue.operator) },
       { name: "department", label: "Department", value: issue.department?.name || "" },
     ],

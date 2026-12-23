@@ -267,7 +267,7 @@ describe('number series (owner 2026-11-17: SAP number ranges, ERPNext Naming Ser
     expect((await api.put('JC', { pattern: 'JC-{YYYY}' })).body.message).toBe('A number pattern needs exactly one running number ({#} or {####}): "JC-{YYYY}"');
     expect((await api.put('JC', { pattern: 'JC {#}' })).body.message).toBe('A number pattern has no spaces');
     expect((await api.put('JC', { pattern: 'JC-{FY}-{YYYY}-{#}' })).body.message).toBe('Use either the financial year {FY} or the calendar year in "JC-{FY}-{YYYY}-{#}", not both');
-    expect((await api.put('JC', { pattern: 'JC-{MM}-{#}' })).body.message).toBe('Unknown part {MM} in the number pattern "JC-{MM}-{#}" (use {YYYY}, {YY}, {FY}, {YY-YY}, {#})');
+    expect((await api.put('JC', { pattern: 'JC-{MM}-{#}' })).body.message).toBe('Unknown part {MM} in the number pattern "JC-{MM}-{#}" (use {YYYY}, {YY}, {FY}, {YY-YY}, {CO}, {#})');
     // The short financial year (a GST delivery challan's 26-27/D/00204) is the financial year too
     expect((await api.put('JC', { pattern: 'JC-{YY-YY}-{YYYY}-{#}' })).body.message).toBe('Use either the financial year {FY} or the calendar year in "JC-{YY-YY}-{YYYY}-{#}", not both');
     // Saved for every company, by the financial year; recorded

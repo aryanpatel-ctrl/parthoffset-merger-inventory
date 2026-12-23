@@ -13,6 +13,9 @@ describe('number patterns', () => {
     expect(formatNumber('MR-{YYYY}-{####}', 11, oct, 4)).toBe('MR-2026-0011');
     expect(formatNumber('PO/{FY}/{#####}', 7, oct, 4)).toBe('PO/2026-27/00007');
     expect(formatNumber('INV{YY}{###}', 12345, oct, 4)).toBe('INV2612345'); // more digits than the width: kept
+    // The company's code (ERPNext's abbreviation in a naming series): each company of a tenant its own series
+    expect(formatNumber('PO-{CO}-{FY}-{####}', 1, oct, 4, 'PO2')).toBe('PO-PO2-2026-27-0001');
+    expect(() => validatePattern('PO-{CO}-{####}')).not.toThrow();
   });
 
   test('the financial year turns on 1 April in the company\'s own time zone', () => {

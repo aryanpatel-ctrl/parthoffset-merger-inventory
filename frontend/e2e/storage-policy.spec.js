@@ -9,7 +9,8 @@ const dialog = (page) => page.getByRole("dialog");
 const alertWith = (page, words) => expect(page.locator(".chakra-alert").filter({ hasText: words }).first()).toBeVisible();
 const choose = async (page, testId, words) => {
   await page.getByTestId(testId).getByRole("button").click();
-  await page.getByText(words, { exact: true }).last().click();
+  // A location reads as ERPNext's warehouse name, with its plant ("Chemical store - MAIN")
+  await page.locator("[role=menuitem]:visible").filter({ hasText: words }).first().click();
 };
 
 test("a type's default is added, changed, refused where it breaks a rule, found and removed", async ({ page, seed }) => {
@@ -17,7 +18,7 @@ test("a type's default is added, changed, refused where it breaks a rule, found 
   await page.goto("/admin/organisation");
   const plant = page.locator('[data-testid^="plant-"]').first();
   for (const [code, name] of [["CHEM", "Chemical store"], ["SPARE", "Spare store"]]) {
-    await plant.getByRole("button", { name: "Add location" }).click();
+    await plant.getByRole("button", { name: "Add Warehouse" }).click();
     await dialog(page).getByLabel("Code").fill(code);
     await dialog(page).getByLabel("Name").fill(name);
     await dialog(page).getByRole("button", { name: "Save" }).click();
@@ -45,7 +46,7 @@ test("a type's default is added, changed, refused where it breaks a rule, found 
   await dialog(page).getByText("Spare store").click();
   await dialog(page).getByRole("button", { name: "Save" }).click();
   await alertWith(page, "receiving location must be one of the allowed");
-  await dialog(page).getByText("Chemical store", { exact: true }).last().click();
+  await dialog(page).getByText("Chemical store - MAIN", { exact: true }).last().click();
   await dialog(page).getByRole("button", { name: "Save" }).click();
   await expect(row).toContainText("Spare store");
 
@@ -66,7 +67,7 @@ test("Organisation offers Dispatch and the Tooling store", async ({ page, seed }
   await page.goto("/admin/organisation");
   const plant = page.locator('[data-testid^="plant-"]').first();
   for (const [code, name, kind] of [["DISP", "Dispatch Bay", "Dispatch"], ["TOOL", "Tool Room", "Tooling store"]]) {
-    await plant.getByRole("button", { name: "Add location" }).click();
+    await plant.getByRole("button", { name: "Add Warehouse" }).click();
     await dialog(page).getByLabel("Code").fill(code);
     await dialog(page).getByLabel("Name").fill(name);
     await dialog(page).getByRole("button", { name: "Store" }).click();

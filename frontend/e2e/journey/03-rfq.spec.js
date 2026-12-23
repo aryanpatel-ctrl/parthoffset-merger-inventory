@@ -265,7 +265,9 @@ test("Split award 30 / 20 between two suppliers → Send for PO → two draft PO
     await buyer.goto(`/admin/inventory/vendor-rfq/${rfqId}`);
     await expect(pillOf(buyer)).toHaveText("Sent for Quotation Review");
     // The RFQ's work ends at the send (user decision 2026-10-25): its POs are on the Quotation Review, step 2
-    await expect(noticeOf(buyer)).toContainText("The RFQ's work is done: the rest is on Quotation Review.");
+    // Nothing waits on it: no notice; step 5 says where it went (ERP deep dive 2026-12-22)
+    await expect(noticeOf(buyer)).toHaveCount(0);
+    await expect(buyer.locator("#rfq-sent-for-review")).toContainText("Sent to CS-");
     await expect(buyer.getByRole("table", { name: "Purchase orders from this RFQ" })).toHaveCount(0);
     await buyer.goto(`/admin/inventory/quotation-review/${idOf(rfq.quotationReview)}`);
     // Two steps (Review → Sent for PO), both done: it opens on Sent for PO
@@ -280,23 +282,8 @@ test("Split award 30 / 20 between two suppliers → Send for PO → two draft PO
   });
 });
 
-test("Send for PO pressed by two reviewers at the same moment: one draft PO, the other refused", async ({ team, admin }) => {
-  test.info().annotations.push({ type: "proves", description: "A selection becomes exactly one draft PO even under a race." });
-  const p = await people(team);
-  const [a] = await mkSuppliers(admin, ["Race PO Co"]);
-  const { mrId } = await approvedMr(p, [other("Race board", 40)]);
-  const { rfqId, quotes } = await quotedRfq(p.buyer, { mrId, lines: [{ itemName: "Race board", quantity: 40, unit: "Kg", mrItemIndex: 0 }], supplierList: [a], rates: [[12]] });
-  const csId = await sendForReview(p, rfqId);
-  await p.reviewer.post(`/inventory/quotation-review/${csId}/select`, { quoteId: quotes[a.id], selectionReason: "only quote" });
-  const second = await team.api("headBuyer");
-  const [x, y] = await Promise.all([p.reviewer.try.post(`/inventory/quotation-review/${csId}/send-for-po`, {}), second.try.post(`/inventory/quotation-review/${csId}/send-for-po`, {})]);
-  expect([x.status, y.status].filter((st) => st === 200)).toHaveLength(1);
-  const refused = [x, y].find((r) => r.status !== 200);
-  expect(refused.status).toBeGreaterThanOrEqual(400);
-  // The loser is told the review moved on, or (when its retry sees the first PO) that nothing is left to order
-  expect(refused.message).toMatch(/changed in the meantime|sent for PO|already on order/i);
-  expect((await p.buyer.get(`/inventory/rfq/${rfqId}`)).purchaseOrders).toHaveLength(1);
-});
+// Send for PO pressed twice at the same moment: no screen in it, so it is a backend test now (backend/test/review-po.test.ts,
+// "Send for PO pressed twice at the same moment", 2026-12-22)
 
 test("PO cancelled after its review (owner rule 2026-10-30): its quantity is back on the MR to buy again, nothing is released on the review", async ({ team, admin }) => {
   test.info().annotations.push({ type: "proves", description: "A cancelled PO's need goes back to its MR at once: the review has nothing to release, the MR waits to be bought again." });

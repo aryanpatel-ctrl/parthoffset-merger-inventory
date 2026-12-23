@@ -135,10 +135,13 @@ test("RFQ page: Draft → Send → Responses → Compare (view mode first, Edit 
   // The RFQ ends at "Sent for Quotation Review" (user decision 2026-10-25): no PO on it
   await page.goto(`/admin/inventory/vendor-rfq/${rfqId}`);
   await expect(pill).toHaveText("Sent for Quotation Review");
-  await expect(notice).toContainText("The RFQ's work is done: the rest is on Quotation Review.");
+  // Nothing waits on it: no notice; step 5 says where it went (ERP deep dive 2026-12-22)
+  await expect(notice).toHaveCount(0);
+  await expect(page.locator("#rfq-sent-for-review")).toContainText("Sent to CS-");
   await expect(page.getByRole("button", { name: "View Sent for Quotation Review" })).toBeVisible();
   await expect(page.getByRole("table", { name: "Purchase orders from this RFQ" })).toHaveCount(0);
-  await expect(page.getByRole("region", { name: "Connections" }).getByRole("link", { name: "Draft PO" })).toHaveCount(0);
+  // Its right-hand Connections reach the PO made from the review (owner 2026-12-22): a link, not a table
+  await expect(page.getByRole("region", { name: "Connections" }).getByRole("link", { name: "Draft PO" })).toBeVisible();
   // The review's step 2 "Sent for PO" (both steps done, shown): the PO it made, its supplier, items, amount and status
   await page.goto(`/admin/inventory/quotation-review/${csId}`);
   await expect(page.getByRole("button", { name: "View Sent for PO" })).toBeVisible();
@@ -192,7 +195,8 @@ test("RFQ page: Draft → Send → Responses → Compare (view mode first, Edit 
   expect(plan.items[0]).toMatchObject({ onOrder: 100, toRfq: 0 });
   await page.goto(`/admin/inventory/material-requisition/${mrId}`);
   await expect(page.getByRole("heading", { name: mrNumber })).toBeVisible();
-  await expect(page.getByText(rfqNumber).first()).toBeVisible();
+  // Its RFQ in its right-hand Connections (owner 2026-12-22)
+  await expect(page.getByRole("region", { name: "Connections" }).getByRole("link", { name: rfqNumber })).toBeVisible();
 });
 
 test("RFQ page: until a supplier is selected, a missed supplier can be added on step 2 and is sent the RFQ", async ({ page, api, apiAs, seed }) => {

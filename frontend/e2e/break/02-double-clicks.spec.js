@@ -4,7 +4,7 @@
  * `triple` is a real triple click (three mouse clicks at once); `burst` fires three clicks from the page in the
  * same instant (a jittery mouse / a touch screen double tap), before the page can re-render.
  */
-import { test, expect, pillOf, day, idOf, rowsOf, headBtn, toastTexts, sentPo, reviewSelect, ddmmyyyy } from "../journey/support";
+import { test, expect, pillOf, day, idOf, rowsOf, headBtn, toastTexts, sentPo, reviewSelect, ddmmyyyy, settle } from "../journey/support";
 import { pickBin } from "../fixtures";
 import { approvedMr, pendingMr, draftMr, quotedRfq, draftRfq, pendingCs, pendingQcGrn, supplierOf } from "./helpers";
 
@@ -28,7 +28,7 @@ test("MR page: triple click on Submit for approval → submitted once, no error"
   await headBtn(p, "Edit").click();
   await burst(headBtn(p, "Submit for approval"));
   await expect(pillOf(p)).toHaveText("Submitted for approval");
-  await p.waitForTimeout(1000);
+  await settle(p);
   expect(await countActivity(ravi, "mr", mrId, /submitted this for review/)).toBe(1);
   expect.soft(await extraClickSignals(guard, p)).toEqual({ refused: [], toasts: [] });
 });
@@ -45,7 +45,7 @@ test("Review: burst on the dialog's Submit → one decision recorded", async ({ 
   const dialog = p.getByRole("alertdialog");
   await burst(dialog.getByRole("button", { name: "Submit" }));
   await expect(dialog).toBeHidden();
-  await p.waitForTimeout(1500);
+  await settle(p);
   const mr = await asha.get(`/inventory/material-requisition/${mrId}`);
   expect(mr.mrStatus).toBe("approved");
   expect(await countActivity(asha, "mr", mrId, /approved/i)).toBe(1);
@@ -62,7 +62,7 @@ test("Review: burst on Send … for RFQ → sent once (one waiting row)", async 
   await headBtn(p, "Edit").click();
   await burst(p.getByRole("button", { name: "Send Burst send glue for RFQ" }));
   await expect(p.getByRole("button", { name: "Send Burst send glue for RFQ" })).toHaveCount(0);
-  await p.waitForTimeout(1500);
+  await settle(p);
   const waiting = rowsOf(await bharat.get("/inventory/rfq", { rfqStatus: "waiting_for_rfq", limit: 200 })).filter((r) => String(r.materialRequisition?._id) === mrId);
   expect(waiting).toHaveLength(1);
   expect(await countActivity(asha, "mr", mrId, /sent .*for RFQ|for RFQ/i)).toBe(1);
@@ -84,7 +84,7 @@ test("RFQ: burst on Mark as sent → one send recorded", async ({ team, admin, g
   await send.getByRole("radio", { name: /I will send it myself/ }).check({ force: true });
   await burst(send.getByRole("button", { name: "Mark as sent" }));
   await expect(pillOf(p)).toHaveText("Sent");
-  await p.waitForTimeout(1500);
+  await settle(p);
   expect(await countActivity(bharat, "rfq", rfqId, /sent this to/)).toBe(1);
   expect.soft(await extraClickSignals(guard, p)).toEqual({ refused: [], toasts: [] });
 });
@@ -103,7 +103,7 @@ test("RFQ: burst on Send for Quotation Review → one review (one CS)", async ({
   await dialog.getByRole("textbox").fill("only one quote came in");
   await burst(dialog.getByRole("button", { name: "Send for Quotation Review" }));
   await expect(dialog).toBeHidden();
-  await p.waitForTimeout(1500);
+  await settle(p);
   expect(await countActivity(bharat, "rfq", rfqId, /sent this for Quotation Review/)).toBe(1);
   expect.soft(await extraClickSignals(guard, p)).toEqual({ refused: [], toasts: [] });
 });
@@ -120,7 +120,7 @@ test("Quotation Review: burst on Select supplier → one award", async ({ team, 
   if (await reason.count()) await reason.fill("lowest quote");
   await burst(choose.getByRole("button", { name: "Select supplier" }));
   await expect(pillOf(p)).toHaveText("Supplier selected");
-  await p.waitForTimeout(1500);
+  await settle(p);
   const rfq = await rekha.get(`/inventory/rfq/${rfqId}`);
   expect(rfq.awards || []).toHaveLength(1);
   expect(await countActivity(rekha, "quotationReview", csId, /selected/)).toBe(1);
@@ -138,7 +138,7 @@ test("Quotation Review: burst on Send for PO (confirm) → one draft PO", async 
   const confirm = p.getByRole("alertdialog", { name: "Send for PO?" });
   await burst(confirm.getByRole("button", { name: "Send for PO" }));
   await expect(p).toHaveURL(/\/inventory\/purchase-order\/[0-9a-f]{24}$/, { timeout: 15_000 });
-  await p.waitForTimeout(1500);
+  await settle(p);
   const rfq = await rekha.get(`/inventory/rfq/${rfqId}`);
   expect(rfq.purchaseOrders).toHaveLength(1);
   expect.soft(await extraClickSignals(guard, p)).toEqual({ refused: [], toasts: [] });
@@ -157,7 +157,7 @@ test("Create PO (preview from the RFQ list): burst on Confirm → one draft PO",
   await expect(page.getByText(/Not saved yet: nothing is created until you click Confirm/)).toBeVisible({ timeout: 15_000 });
   await burst(page.getByRole("button", { name: "Confirm", exact: true }));
   await expect(page).toHaveURL(/\/purchase-order\/[0-9a-f]{24}/, { timeout: 15_000 });
-  await page.waitForTimeout(2000);
+  await settle(page);
   const list = rowsOf(await admin.get("/inventory/purchase-order", { limit: 500 })).filter((p) => String(p.materialRequisition?._id || p.materialRequisition) === mrId);
   expect(list, "draft POs made from the MR after a burst on Confirm").toHaveLength(1);
   expect.soft(await extraClickSignals(guard, page)).toEqual({ refused: [], toasts: [] });
@@ -176,7 +176,7 @@ test("PO: burst on Mark as sent → one number, the next PO gets the next number
   await dialog.getByRole("radio", { name: /I will send it myself/ }).check({ force: true });
   await burst(dialog.getByRole("button", { name: "Mark as sent" }));
   await expect(pillOf(p)).toHaveText("To Receive");
-  await p.waitForTimeout(1500);
+  await settle(p);
   const po = await bharat.get(`/inventory/purchase-order/${poId}`);
   expect(await countActivity(bharat, "po", poId, /sent/)).toBe(1);
   const next = idOf(await bharat.post("/inventory/purchase-order", body));
@@ -198,7 +198,7 @@ test("Gate entry: burst on Record at gate → one entry", async ({ team, admin, 
   await store.getByRole("row", { name: /Burst gate board/ }).getByRole("spinbutton").fill("20");
   await burst(store.getByRole("button", { name: "Record at gate" }));
   await expect(store).toHaveURL(/\/inventory\/gate-entry$/);
-  await store.waitForTimeout(1500);
+  await settle(store);
   const gates = rowsOf(await sanjay.get("/inventory/gate-entries", { limit: 50 })).filter((g) => String(g.purchaseOrder?._id || g.purchaseOrder) === poId);
   expect(gates).toHaveLength(1);
   expect.soft(await extraClickSignals(guard, store)).toEqual({ refused: [], toasts: [] });
@@ -217,7 +217,7 @@ test("GRN form: burst on Send to QC → one GRN", async ({ team, admin, seed, gu
   await store.getByRole("menuitem", { name: seed.bin.name }).click();
   await burst(store.getByRole("button", { name: "Save Draft" }));
   await expect(store).toHaveURL(/\/inventory\/grn\/[0-9a-f]{24}$/, { timeout: 15_000 });
-  await store.waitForTimeout(1500);
+  await settle(store);
   const grns = rowsOf(await sanjay.get("/inventory/grn", { limit: 50 })).filter((g) => String(g.purchaseOrder?._id || g.purchaseOrder) === poId && g.grnStatus !== "cancelled");
   expect(grns).toHaveLength(1);
   expect.soft(await extraClickSignals(guard, store)).toEqual({ refused: [], toasts: [] });
@@ -232,7 +232,7 @@ test("QC: burst on Complete QC → one QC entry; then burst on Post to stock →
   await p.getByRole("row", { name: /Burst qc glue/ }).getByRole("button", { name: "Accept all Burst qc glue" }).click();
   await burst(headBtn(p, "Complete QC"));
   await expect(pillOf(p)).not.toHaveText("Pending QC");
-  await p.waitForTimeout(1500);
+  await settle(p);
   expect(await countActivity(isha, "grn", grnId, /passed the quality check/)).toBe(1);
   expect.soft(await extraClickSignals(guard, p), "inspector window").toEqual({ refused: [], toasts: [] });
 
@@ -240,7 +240,7 @@ test("QC: burst on Complete QC → one QC entry; then burst on Post to stock →
   await m.goto(`/admin/inventory/quality-check/${grnId}`);
   await burst(headBtn(m, "Post to stock"));
   await expect(pillOf(m)).toHaveText("Posted");
-  await m.waitForTimeout(1500);
+  await settle(m);
   const rows = await admin.stockRows("Burst qc glue");
   expect(rows.reduce((n, r) => n + r.quantity, 0)).toBe(60);
   expect((await admin.get("/inventory/stock/reconcile")).mismatches || []).toEqual([]);
@@ -265,7 +265,7 @@ test("Material Issue: burst on Confirm Issue → one issue, stock out once", asy
   await page.getByRole("row", { name: /Burst issue kraft/ }).getByRole("spinbutton").fill("10");
   await burst(page.getByRole("button", { name: "Confirm Issue" }));
   await expect(page).toHaveURL(/\/inventory\/material-issue\/[0-9a-f]{24}$/);
-  await page.waitForTimeout(2000);
+  await settle(page);
   const all = rowsOf(await admin.get("/inventory/material-issue", { limit: 50 })).filter((i) => String(i.materialRequisition?._id || i.materialRequisition) === mrId && i.issueStatus !== "cancelled");
   expect(all, "issues after a burst on Confirm Issue").toHaveLength(1);
   const rows = await admin.stockRows("Burst issue kraft");
@@ -288,7 +288,7 @@ test("Stock Transfer: burst on Post → one transfer", async ({ page, admin, see
   await page.getByRole("textbox", { name: "Reason / remarks" }).fill("burst");
   await burst(page.getByRole("button", { name: "Post" }));
   await expect(page).toHaveURL(/\/inventory\/stock-transfer$/);
-  await page.waitForTimeout(1500);
+  await settle(page);
   const list = rowsOf(await admin.get("/inventory/stock-transfers", { limit: 20 })).filter((t) => t.transferStatus !== "cancelled");
   expect(list).toHaveLength(1);
   const rows = await admin.stockRows("Burst move kraft");
@@ -311,12 +311,12 @@ test("Stock Adjustment: burst on Submit for Approval, then on Post to stock → 
   await page.getByRole("row", { name: /Burst gum/ }).getByRole("spinbutton", { name: "Qty" }).fill("3");
   await burst(page.getByRole("button", { name: "Submit for Approval" }));
   await expect(page).toHaveURL(/\/inventory\/stock-adjustment\/[0-9a-f]{24}$/);
-  await page.waitForTimeout(1500);
+  await settle(page);
   const adjs = rowsOf(await admin.get("/inventory/adjustments", { limit: 20 })).filter((a) => a.adjustmentStatus !== "cancelled");
   expect(adjs, "adjustments after a burst on Submit").toHaveLength(1);
   await burst(page.getByRole("button", { name: "Post to stock" }));
   await expect(pillOf(page)).toHaveText("Posted");
-  await page.waitForTimeout(1500);
+  await settle(page);
   expect((await admin.stockRows("Burst gum")).reduce((n, r) => n + r.quantity, 0)).toBe(17);
   expect.soft(await extraClickSignals(guard, page)).toEqual({ refused: [], toasts: [] });
   void ddmmyyyy;

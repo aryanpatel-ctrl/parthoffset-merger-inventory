@@ -72,6 +72,7 @@ export default function CloseJobDialog({ isOpen, onClose, job, onSave, busy }) {
                   {done ? "Its checks pass: received, inspected, nothing left at a job worker or in its work in process. Closed, its figures are frozen and nothing more changes on it." : "Close ends the job short: nothing more is made on it, and a closed job is final."}
                   {check.cancels.length > 0 && ` Its untouched Operation Cards are cancelled (${check.cancels.join(", ")}).`}
                   {check.frees.length > 0 && ` What its MRs still hold is freed (${check.frees.join(", ")}).`}
+                  {(check.cancelsMrs ?? []).length > 0 && ` Its MRs not approved yet are cancelled: a closed job takes no more material (${check.cancelsMrs.join(", ")}).`}
                   {(check.leftovers ?? []).length > 0 && ` Its work in process still holds ${check.leftovers.join(", ")}: after the close, the Work Order's Return Components sends it back to the store.`}
                 </Box>
               )}

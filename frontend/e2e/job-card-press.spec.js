@@ -7,7 +7,7 @@ import { test, expect } from "./fixtures";
 test("Production Planning's Press lists the printing machines and saves the one chosen on the job", async ({ page, api, seed }) => {
   const t = `${Date.now() % 100000}`;
   const name = `Heidel ${t}`;
-  await api.post("/machine", { machineName: name, machineType: "Printing Machine", operationKinds: ["printing"] });
+  await api.post("/machine", { machineName: name, machineType: "Printing Machine", operationKinds: ["printing"], maxColours: 4 });
   const card = await seed.seedJobCard();
 
   await page.goto(`/admin/manufacturing/production-planning/edit/${card.id}`);

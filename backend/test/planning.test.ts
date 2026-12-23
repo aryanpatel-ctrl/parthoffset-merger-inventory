@@ -45,7 +45,7 @@ const demand = async (quantity: number, itemId = s.t.paper) => s.inT(async (ctx)
   const job = randomUUID();
   await app.get(DocumentService).register(ctx, { id: job, docType: 'TJOB', companyId: s.t.companyId, plantId: s.t.ahd });
   const id = randomUUID();
-  await app.get(DocumentService).register(ctx, { id, docType: 'JMD', companyId: s.t.companyId, plantId: s.t.ahd, number: `JMD-${id.slice(0, 6)}` });
+  await app.get(DocumentService).register(ctx, { id, docType: 'JMD', companyId: s.t.companyId, plantId: s.t.ahd, number: `JMD-${id.slice(0, 6)}`, from: { id: job, relation: 'material_demand' } });
   await mrs().syncDemand(ctx, { id, companyId: s.t.companyId, plantId: s.t.ahd, jobDocId: job, requiredBy: inDays(14), lines: [{ itemId, quantity, uom: 'Sheets', specification: 'Test job' }] });
   // Made by hand here: its MR made and approved as the demand service does with the review off (a JMD starts as a draft)
   await app.get(DocumentService).transition(ctx, { id, action: 'request' });
@@ -196,6 +196,27 @@ describe('a Purchase Requisition', () => {
     expect(await refusal(decide(prq.id, 'reject'))).toBe('A reason is required to reject');
     expect((await decide(prq.id, 'reject', 'Budget is closed')).status).toBe('rejected');
     expect(of(await run()).map((p) => [p.action, p.quantity])).toEqual([['buy', 100]]);
+  });
+
+  test('held at its review, then approved; its only item rejected afterwards, nothing bought: the approval is withdrawn (Rejected)', async () => {
+    await demand(100);
+    const prq = await prqOf(await run());
+    const lineId = prq.lines[0].id;
+    const review = (decision: 'hold' | 'approve') => s.inT(async (ctx) => mrs().review(ctx, await s.who('meena'), prq.id, [{ lineId, decision }]), 'meena');
+    expect((await review('hold')).status).toBe('under_review');
+    expect((await review('approve')).status).toBe('approved');
+    const after = await s.inT(async (ctx) => mrs().changeDecisions(ctx, await s.who('meena'), prq.id, [{ lineId, decision: 'reject', reason: 'Another plant sends it' }]), 'meena');
+    expect(after.status).toBe('rejected');
+  });
+
+  test('approved: closed with a reason, opened again (approved), then withdrawn (cancelled)', async () => {
+    await demand(100);
+    const prq = await prqOf(await run());
+    await decide(prq.id, 'approve');
+    expect(await refusal(s.inT((ctx) => mrs().close(ctx, prq.id, ''), 'ravi'))).toBe(`A reason is required to close ${prq.number}`);
+    expect((await s.inT((ctx) => mrs().close(ctx, prq.id, 'Bought at the counter'), 'ravi')).status).toBe('closed');
+    expect((await s.inT((ctx) => mrs().reopen(ctx, prq.id, 'Counter had none'), 'ravi')).status).toBe('approved');
+    expect((await s.inT((ctx) => mrs().withdraw(ctx, prq.id, 'The old supplier owes it again'), 'ravi')).status).toBe('cancelled');
   });
 
   test('what a run can\'t make one from is refused', async () => {

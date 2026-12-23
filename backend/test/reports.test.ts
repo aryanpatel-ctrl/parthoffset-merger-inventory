@@ -36,6 +36,10 @@ import { SobService } from '../src/modules/sales/sob.service';
 import { XLSX_MIME } from '../src/integration/excel/xlsx';
 import { download, readSheet } from './fixtures/list-export';
 import { startApp } from './helpers';
+import { allowInvariantBreaks } from './invariants';
+
+// An order is cancelled straight in the database (its SOB left as it is) to see the reports leave it out
+allowInvariantBreaks(['cancel-guard'], 'orders cancelled by SQL to test that the reports hide them');
 
 /** These sheets have no imposed PDF: completed with the reason, their inks estimated from the sheets (JobSheetService.complete) */
 const NO_PDF = { withoutPdfReason: 'No PDF in this test: inks estimated' };

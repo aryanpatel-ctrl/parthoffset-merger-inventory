@@ -74,8 +74,14 @@ export const stockMovements = pgTable('stock_movements', {
   // Empty on rows posted before 2026-12 that could not be traced (the MR issues were filled in)
   sourceDocType: text('source_doc_type'),
   sourceLineId: uuid('source_line_id'),
+  // How the value was got, so a repost after a back-dated posting works it out again (0315): given, average, pair,
+  // reverses, target (with target_rate, a Stock Reconciliation's new rate), repack or zero
+  valueRule: text('value_rule').notNull().default('given'),
+  targetRate: numeric('target_rate', { precision: 18, scale: 6 }),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
 }, (t) => [
+  check('stock_movements_value_rule', sql`${t.valueRule} in ('given', 'average', 'pair', 'reverses', 'target', 'repack', 'zero')`),
+  check('stock_movements_target_rate', sql`(${t.valueRule} = 'target') = (${t.targetRate} is not null)`),
   check('stock_movements_aged_from', sql`${t.agedFrom} is null or ${t.agedFrom} <= ${t.moment}`),
   check('stock_movements_source', sql`(${t.sourceDocType} is null) = (${t.sourceLineId} is null)`),
   index('stock_movements_source_line').on(t.tenantId, t.sourceLineId).where(sql`${t.sourceLineId} is not null`),
@@ -91,6 +97,24 @@ export const stockMovements = pgTable('stock_movements', {
   foreignKey({ name: 'stock_movements_item_fk', columns: [t.tenantId, t.itemId], foreignColumns: [items.tenantId, items.id] }),
   foreignKey({ name: 'stock_movements_location_fk', columns: [t.tenantId, t.storageLocationId], foreignColumns: [storageLocations.tenantId, storageLocations.id] }),
   foreignKey({ name: 'stock_movements_plant_fk', columns: [t.tenantId, t.plantId], foreignColumns: [plants.tenantId, plants.id] }),
+]);
+
+/**
+ * Every value a repost changed (0315; ERPNext: Repost Item Valuation): the movement, its old and new value, and the
+ * back-dated posting that changed it. Written only by the function stock_repost_value
+ */
+export const stockValueReposts = pgTable('stock_value_reposts', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  tenantId: uuid('tenant_id').notNull().references(() => tenants.id),
+  movementId: uuid('movement_id').notNull().references(() => stockMovements.id),
+  causeDocId: uuid('cause_doc_id').notNull().references(() => materialDocuments.id),
+  oldValue: numeric('old_value', { precision: 18, scale: 4 }).notNull(),
+  newValue: numeric('new_value', { precision: 18, scale: 4 }).notNull(),
+  at: timestamp('at', { withTimezone: true }).notNull().defaultNow(),
+}, (t) => [
+  index('stock_value_reposts_movement').on(t.movementId),
+  index('stock_value_reposts_cause').on(t.causeDocId),
+  index('stock_value_reposts_tenant').on(t.tenantId),
 ]);
 
 /** What each lot holds now: the sum of its movement lines, kept in the posting's transaction. Never below zero */

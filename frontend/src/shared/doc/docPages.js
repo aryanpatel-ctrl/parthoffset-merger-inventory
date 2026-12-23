@@ -34,11 +34,29 @@ const PAGES = {
   LCL: (id) => `/admin/manufacturing/loss-claim/${id}`,
   SCO: (id) => `/admin/manufacturing/subcontracting-order/${id}`,
   IPQC: () => "/admin/manufacturing/ipqc-requests",
-  WTR: () => "/admin/manufacturing/wip-transfers",
+  WTR: (id) => `/admin/manufacturing/wip-transfers/${id}`,
+  SCR: (id) => `/admin/manufacturing/subcontracting-receipt/${id}`,
   SCS: () => "/admin/manufacturing/scrap",
   DSP: () => "/admin/dispatch",
   QH: (id) => `/admin/inventory/quality-hold/${id}`,
 };
+
+/** Each type's name, as its page calls it (the Connections panel's group names) */
+const NAMES = {
+  CPO: "Customer PO", OR: "Order", SOB: "SOB", AW: "ArtWork", JS: "Job Sheet", JC: "Work Order", JMD: "Job Material Demand",
+  MR: "Material Requisition", PRQ: "Purchase Requisition", RFQ: "Vendor RFQ", QR: "Quotation Review", PO: "Purchase Order",
+  GATE: "Gate Entry", GRN: "Goods Receipt", MI: "Material Issue", ADJ: "Stock Reconciliation", STE: "Stock Entry",
+  TRF: "Stock Transfer", PR: "Purchase Return", DN: "Debit Note", OPC: "Operation Card", PRD: "Production Receipt",
+  FQC: "FG Quality Check", PQC: "In-process Check", JWC: "Job Work Challan", DTE: "Downtime", RJN: "Rejection Note",
+  LCL: "Loss Claim", SCO: "Subcontracting Order", SCR: "Subcontracting Receipt", IPQC: "IPQC Request", WTR: "WIP Transfer",
+  SCS: "Scrap", DSP: "Dispatch", QH: "Quality Hold", QT: "Supplier Quotation", PS: "Packing Slip", SHP: "Shipment",
+};
+
+/** The flow's order of the types (a panel lists them in it) */
+export const DOC_TYPE_ORDER = Object.keys(PAGES);
+
+/** A type's name, else its code */
+export const docTypeName = (docType) => NAMES[docType] ?? docType;
 
 /** The page of a document of that type, or null */
 export const docPageOf = (docType, id) => (PAGES[docType] && id ? PAGES[docType](id) : null);

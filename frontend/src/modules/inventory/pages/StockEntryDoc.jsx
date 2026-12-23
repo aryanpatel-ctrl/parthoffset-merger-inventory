@@ -317,7 +317,8 @@ export default function StockEntryDoc() {
             </SimpleGrid>
           ) : (
             <ErpFields columns={[
-              [{ label: "Stock Entry Type", value: entry.stockEntryTypeName }, { label: "Purpose", value: entry.purposeLabel }, { label: "Plant", value: entry.plantName }],
+              // Its purpose only when its type is named otherwise (a "Material Receipt" type is a Material Receipt)
+              [{ label: "Stock Entry Type", value: entry.stockEntryTypeName }, ...(entry.purposeLabel !== entry.stockEntryTypeName ? [{ label: "Purpose", value: entry.purposeLabel }] : []), { label: "Plant", value: entry.plantName }],
               [{ label: "Posting Date", value: formatDate(entry.postingDate) }, { label: "Default Source Warehouse", value: entry.fromName }, { label: "Default Target Warehouse", value: entry.toName }],
               [{ label: "Reason", value: entry.reasonCode ? labelOf("adjustmentReasons", entry.reasonCode) || entry.reasonLabel : null }, { label: "Remarks", value: entry.remarks }],
             ]} />

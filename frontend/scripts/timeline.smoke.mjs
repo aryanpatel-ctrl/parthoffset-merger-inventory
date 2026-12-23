@@ -9,6 +9,10 @@ assert.equal(stepWords({ kind: "transition", actionLabel: "Send for RFQ" }), "se
 assert.equal(stepWords({ kind: "transition", actionLabel: "Submit" }), "submitted this");
 assert.equal(stepWords({ kind: "transition", actionLabel: "Receive all" }), "received all");
 assert.equal(stepWords({ kind: "transition", actionLabel: "Put on hold" }), "put this on hold");
+// A step named by its status (a Subcontracting Order following its goods), old rows and new: never "partiallied received"
+assert.equal(stepWords({ kind: "transition", actionLabel: "partially received", changes: [{ field: "status", from: "open", to: "partially_received" }] }), "moved this to Partially received");
+assert.equal(stepWords({ kind: "transition", actionLabel: "completed", changes: [{ field: "status", from: "partially_received", to: "completed" }] }), "moved this to Completed");
+assert.equal(stepWords({ kind: "transition", actionLabel: "move to material transferred", changes: [{ field: "status", from: "open", to: "material_transferred" }] }), "moved this to material transferred");
 // An older row (no action kept): its status change
 assert.equal(stepWords({ kind: "transition", changes: [{ field: "status", from: "draft", to: "pending_approval" }] }), "moved this from Draft to Pending approval");
 

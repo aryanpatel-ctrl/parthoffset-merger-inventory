@@ -51,9 +51,11 @@ export const useEditing = () => useLocation().pathname.includes("/edit/");
 /**
  * The document's own steps (StatusFlowStepper, as the MR and Work Order pages): `steps` [{ step, label }], `current` the
  * step it stands at, `info` { [step]: node } each step's story. A step reached opens its story under the bar; a step not
- * reached does not open. `stopped`: the current step drawn red (on hold, stopped)
+ * reached does not open. `stopped`: the current step drawn red (on hold, stopped). `done`: the document went through
+ * its last step: every step is drawn done, none "current" (ERP deep dive 2026-12-22: a submitted receipt read
+ * "Inspected ← Current"); its status pill says where it is
  */
-export function DocSteps({ steps, current, info = {}, testId = "doc-steps", stopped = false }) {
+export function DocSteps({ steps, current, info = {}, testId = "doc-steps", stopped = false, done = false }) {
   const [viewed, setViewed] = useState(null);
   // A step reached or undone: its story shows where it stands now
   useEffect(() => { setViewed(null); }, [current]);
@@ -62,7 +64,7 @@ export function DocSteps({ steps, current, info = {}, testId = "doc-steps", stop
   const story = info[shown];
   return (
     <Box data-testid={testId} data-step={current} data-viewed={shown}>
-      <StatusFlowStepper steps={bar} currentStep={current} currentStatus="open" onStepClick={(st) => setViewed(st.step)} isStepClickable={(n) => n <= current} activeViewStep={viewed} />
+      <StatusFlowStepper steps={bar} currentStep={done && !stopped ? steps.length + 1 : current} currentStatus="open" onStepClick={(st) => setViewed(st.step)} isStepClickable={(n) => n <= current} activeViewStep={viewed} />
       {story && (
         <Box mt={3} p={3} bg="bg.subtle" borderRadius="md" data-testid={`${testId}-info`}>
           <Text fontSize="xs" fontWeight="semibold" color="#4C585B" mb={2}>{steps.find((s) => s.step === shown)?.label}</Text>
