@@ -1,0 +1,937 @@
+AP, let's design the complete end-to-end manufacturing module for an industrial ERP system, covering everything from production planning to finished goods dispatch, including actual factory-floor situations.
+I will use your printing and packaging factory as the practical example while keeping the manufacturing architecture flexible enough for other discrete manufacturing industries.
+I have also checked the production order concepts used in Microsoft Dynamics 365 and ERPNext. They support similar concepts of production orders, operation-level execution, material transactions and production completion. The exact document hierarchy and controls below are my recommendations for your ERP. Microsoft Learn
+I am keeping Gang Jobs, BOM management and cost-per-carton functionality excluded according to your previous decisions.
+1. Complete manufacturing lifecycle
+Your entire manufacturing module should be divided into eight major phases.
+Phase	Module	Responsibility
+1	Production Planning	Decide what, how much and how to manufacture
+2	Production Preparation	Create work orders, process orders and requirements
+3	Material Management	Procurement, reservation and material availability
+4	Production Control	Release, scheduling and resource allocation
+5	Shop Floor Execution	Material issue, machine operations and production reporting
+6	Quality Management	Inspection, rejection, rework and WIP transfer
+7	Production Completion	Finished goods, reconciliation and closure
+8	Dispatch Management	Picking, packing, shipping and delivery
+2. Complete end-to-end manufacturing flow diagram
+This is the master workflow I recommend for your software.
+#chatgpt-mermaid-_r_2d6_{font-family:-apple-system-body,ui-sans-serif,-apple-system,system-ui,"Segoe UI",Helvetica,"Apple Color Emoji",Arial,sans-serif,"Segoe UI Emoji","Segoe UI Symbol";font-size:16px;fill:rgb(237, 237, 237);}@keyframes edge-animation-frame{from{stroke-dashoffset:0;}}@keyframes dash{to{stroke-dashoffset:0;}}#chatgpt-mermaid-_r_2d6_ .edge-animation-slow{stroke-dasharray:9,5!important;stroke-dashoffset:900;animation:dash 50s linear infinite;stroke-linecap:round;}#chatgpt-mermaid-_r_2d6_ .edge-animation-fast{stroke-dasharray:9,5!important;stroke-dashoffset:900;animation:dash 20s linear infinite;stroke-linecap:round;}#chatgpt-mermaid-_r_2d6_ .error-icon{fill:rgb(48, 48, 48);}#chatgpt-mermaid-_r_2d6_ .error-text{fill:rgb(237, 237, 237);stroke:rgb(237, 237, 237);}#chatgpt-mermaid-_r_2d6_ .edge-thickness-normal{stroke-width:1px;}#chatgpt-mermaid-_r_2d6_ .edge-thickness-thick{stroke-width:3.5px;}#chatgpt-mermaid-_r_2d6_ .edge-pattern-solid{stroke-dasharray:0;}#chatgpt-mermaid-_r_2d6_ .edge-thickness-invisible{stroke-width:0;fill:none;}#chatgpt-mermaid-_r_2d6_ .edge-pattern-dashed{stroke-dasharray:3;}#chatgpt-mermaid-_r_2d6_ .edge-pattern-dotted{stroke-dasharray:2;}#chatgpt-mermaid-_r_2d6_ .marker{fill:rgb(175, 175, 175);stroke:rgb(175, 175, 175);}#chatgpt-mermaid-_r_2d6_ .marker.cross{stroke:rgb(175, 175, 175);}#chatgpt-mermaid-_r_2d6_ svg{font-family:-apple-system-body,ui-sans-serif,-apple-system,system-ui,"Segoe UI",Helvetica,"Apple Color Emoji",Arial,sans-serif,"Segoe UI Emoji","Segoe UI Symbol";font-size:16px;}#chatgpt-mermaid-_r_2d6_ p{margin:0;}#chatgpt-mermaid-_r_2d6_ .label{font-family:-apple-system-body,ui-sans-serif,-apple-system,system-ui,"Segoe UI",Helvetica,"Apple Color Emoji",Arial,sans-serif,"Segoe UI Emoji","Segoe UI Symbol";color:rgb(237, 237, 237);}#chatgpt-mermaid-_r_2d6_ .cluster-label text{fill:rgb(237, 237, 237);}#chatgpt-mermaid-_r_2d6_ .cluster-label span{color:rgb(237, 237, 237);}#chatgpt-mermaid-_r_2d6_ .cluster-label span p{background-color:transparent;}#chatgpt-mermaid-_r_2d6_ .label text,#chatgpt-mermaid-_r_2d6_ span{fill:rgb(237, 237, 237);color:rgb(237, 237, 237);}#chatgpt-mermaid-_r_2d6_ .node rect,#chatgpt-mermaid-_r_2d6_ .node circle,#chatgpt-mermaid-_r_2d6_ .node ellipse,#chatgpt-mermaid-_r_2d6_ .node polygon,#chatgpt-mermaid-_r_2d6_ .node path{fill:rgb(9, 23, 44);stroke:rgb(31, 78, 148);stroke-width:1px;}#chatgpt-mermaid-_r_2d6_ .rough-node .label text,#chatgpt-mermaid-_r_2d6_ .node .label text,#chatgpt-mermaid-_r_2d6_ .image-shape .label,#chatgpt-mermaid-_r_2d6_ .icon-shape .label{text-anchor:middle;}#chatgpt-mermaid-_r_2d6_ .node .katex path{fill:#000;stroke:#000;stroke-width:1px;}#chatgpt-mermaid-_r_2d6_ .rough-node .label,#chatgpt-mermaid-_r_2d6_ .node .label,#chatgpt-mermaid-_r_2d6_ .image-shape .label,#chatgpt-mermaid-_r_2d6_ .icon-shape .label{text-align:center;}#chatgpt-mermaid-_r_2d6_ .node.clickable{cursor:pointer;}#chatgpt-mermaid-_r_2d6_ .root .anchor path{fill:rgb(175, 175, 175)!important;stroke-width:0;stroke:rgb(175, 175, 175);}#chatgpt-mermaid-_r_2d6_ .arrowheadPath{fill:rgb(175, 175, 175);}#chatgpt-mermaid-_r_2d6_ .edgePath .path{stroke:rgb(175, 175, 175);stroke-width:1px;}#chatgpt-mermaid-_r_2d6_ .flowchart-link{stroke:rgb(175, 175, 175);fill:none;}#chatgpt-mermaid-_r_2d6_ .edgeLabel{background-color:rgb(0, 0, 0);text-align:center;}#chatgpt-mermaid-_r_2d6_ .edgeLabel p{background-color:rgb(0, 0, 0);}#chatgpt-mermaid-_r_2d6_ .edgeLabel rect{opacity:0.5;background-color:rgb(0, 0, 0);fill:rgb(0, 0, 0);}#chatgpt-mermaid-_r_2d6_ .labelBkg{background-color:rgba(0, 0, 0, 0.5);}#chatgpt-mermaid-_r_2d6_ .cluster rect{fill:rgb(48, 48, 48);stroke:rgba(255, 255, 255, 0.15);stroke-width:1px;}#chatgpt-mermaid-_r_2d6_ .cluster text{fill:rgb(237, 237, 237);}#chatgpt-mermaid-_r_2d6_ .cluster span{color:rgb(237, 237, 237);}#chatgpt-mermaid-_r_2d6_ div.mermaidTooltip{position:absolute;text-align:center;max-width:200px;padding:2px;font-family:-apple-system-body,ui-sans-serif,-apple-system,system-ui,"Segoe UI",Helvetica,"Apple Color Emoji",Arial,sans-serif,"Segoe UI Emoji","Segoe UI Symbol";font-size:12px;background:rgb(48, 48, 48);border:1px solid rgba(255, 255, 255, 0.15);border-radius:2px;pointer-events:none;z-index:100;}#chatgpt-mermaid-_r_2d6_ .flowchartTitleText{text-anchor:middle;font-size:18px;fill:rgb(237, 237, 237);}#chatgpt-mermaid-_r_2d6_ rect.text{fill:none;stroke-width:0;}#chatgpt-mermaid-_r_2d6_ .icon-shape,#chatgpt-mermaid-_r_2d6_ .image-shape{background-color:rgb(0, 0, 0);text-align:center;}#chatgpt-mermaid-_r_2d6_ .icon-shape p,#chatgpt-mermaid-_r_2d6_ .image-shape p{background-color:rgb(0, 0, 0);padding:2px;}#chatgpt-mermaid-_r_2d6_ .icon-shape .label rect,#chatgpt-mermaid-_r_2d6_ .image-shape .label rect{opacity:0.5;background-color:rgb(0, 0, 0);fill:rgb(0, 0, 0);}#chatgpt-mermaid-_r_2d6_ .label-icon{display:inline-block;height:1em;overflow:visible;vertical-align:-0.125em;}#chatgpt-mermaid-_r_2d6_ .node .label-icon path{fill:currentColor;stroke:revert;stroke-width:revert;}#chatgpt-mermaid-_r_2d6_ .node .neo-node{stroke:rgb(31, 78, 148);}#chatgpt-mermaid-_r_2d6_ [data-look="neo"].node rect,#chatgpt-mermaid-_r_2d6_ [data-look="neo"].cluster rect,#chatgpt-mermaid-_r_2d6_ [data-look="neo"].node polygon{stroke:url(#chatgpt-mermaid-_r_2d6_-gradient);filter:drop-shadow( 1px 2px 2px rgba(185,185,185,1));}#chatgpt-mermaid-_r_2d6_ [data-look="neo"].swimlane.cluster rect{filter:none;}#chatgpt-mermaid-_r_2d6_ [data-look="neo"].node path{stroke:url(#chatgpt-mermaid-_r_2d6_-gradient);stroke-width:1px;}#chatgpt-mermaid-_r_2d6_ [data-look="neo"].node .outer-path{filter:drop-shadow( 1px 2px 2px rgba(185,185,185,1));}#chatgpt-mermaid-_r_2d6_ [data-look="neo"].node .neo-line path{stroke:rgb(31, 78, 148);filter:none;}#chatgpt-mermaid-_r_2d6_ [data-look="neo"].node circle{stroke:url(#chatgpt-mermaid-_r_2d6_-gradient);filter:drop-shadow( 1px 2px 2px rgba(185,185,185,1));}#chatgpt-mermaid-_r_2d6_ [data-look="neo"].node circle .state-start{fill:#000000;}#chatgpt-mermaid-_r_2d6_ [data-look="neo"].icon-shape .icon{fill:url(#chatgpt-mermaid-_r_2d6_-gradient);filter:drop-shadow( 1px 2px 2px rgba(185,185,185,1));}#chatgpt-mermaid-_r_2d6_ [data-look="neo"].icon-shape .icon-neo path{stroke:url(#chatgpt-mermaid-_r_2d6_-gradient);filter:drop-shadow( 1px 2px 2px rgba(185,185,185,1));}#chatgpt-mermaid-_r_2d6_ .node text{font-size:14px;font-weight:600;letter-spacing:normal;fill:rgb(153, 206, 255);}#chatgpt-mermaid-_r_2d6_ .edgeLabels text{font-size:13px;font-weight:600;letter-spacing:-0.08px;fill:rgb(153, 206, 255);}#chatgpt-mermaid-_r_2d6_ .node tspan[font-weight="normal"],#chatgpt-mermaid-_r_2d6_ .edgeLabels tspan[font-weight="normal"]{font-weight:600;}#chatgpt-mermaid-_r_2d6_ .edgeLabel .label rect{opacity:1;rx:13px;ry:13px;fill:rgb(0, 14, 26);stroke:rgb(26, 62, 95);stroke-width:1px;}#chatgpt-mermaid-_r_2d6_ .node rect,#chatgpt-mermaid-_r_2d6_ .node circle,#chatgpt-mermaid-_r_2d6_ .node ellipse,#chatgpt-mermaid-_r_2d6_ .node polygon,#chatgpt-mermaid-_r_2d6_ .node path{fill:rgb(0, 40, 77);stroke:rgba(255, 255, 255, 0.1);stroke-width:1px;}#chatgpt-mermaid-_r_2d6_ .node rect{rx:16px;ry:16px;}#chatgpt-mermaid-_r_2d6_ .mermaid-decision .label-container{fill:rgb(0, 14, 26);stroke:rgb(26, 62, 95);stroke-dasharray:2,2;}#chatgpt-mermaid-_r_2d6_ .edgePaths .flowchart-link{stroke:rgb(175, 175, 175);stroke-width:1px;stroke-linecap:round;stroke-linejoin:round;}#chatgpt-mermaid-_r_2d6_ .marker{fill:rgb(175, 175, 175);stroke:rgb(175, 175, 175);}#chatgpt-mermaid-_r_2d6_ :root{--mermaid-font-family:-apple-system-body,ui-sans-serif,-apple-system,system-ui,"Segoe UI",Helvetica,"Apple Color Emoji",Arial,sans-serif,"Segoe UI Emoji","Segoe UI Symbol";}Confirmed Sales OrderProduction PlanningDefine Processes andRoutingCalculate MaterialRequirementsProduction Plan ApprovalCreate Work Order / Job CardGenerate Process OrdersMaterial RequisitionMRP and Stock CheckMaterial Available?Purchase RequisitionPurchase OrderGoods ReceiptIncoming QCPurchase ReturnMaterial ReservationProduction ReleaseProduction SchedulingMaterial IssueOperation ReadinessMachine SetupFirst Piece ApprovalProduction ExecutionProduction ReportingIn-Process QCApproved WIPRejection ManagementRework OrderQuality HoldMore Processes?WIP TransferFinished Goods ReceiptFinal QCHold / Rework / RejectAvailable Finished GoodsMaterial ReconciliationExcess Material ReturnTechnical Production ClosureDispatch PlanningPickingShipment PackingDispatchDelivery ConfirmationSales Order ClosureNoAcceptedRejectedYesAcceptedRejectedReworkHoldYesNoFailedPassed
+This represents the normal successful route. Material shortages, breakdowns, rework, additional issues and other exceptions can occur during execution.
+
+3. Foundation — Manufacturing master data
+Before starting any production, the following master data should be configured.
+Master	Information maintained
+Machine Master	Machine capacity, speed, minimum and maximum size, colours
+Work Centre Master	Department, available machines, capacity
+Process Master	Process name, execution type, input and output units
+Routing Master	Process sequence and dependencies
+Material Master	Material specifications, units, inventory policies
+Wastage Master	Setup allowance, running wastage percentage
+Operator Master	Operator details, skills and machine eligibility
+Shift Master	Shift timings, breaks and working hours
+Holiday Calendar	Non-working days
+Tool Master	Dies, plates, tools and their readiness
+QC Parameter Master	Inspection parameters and tolerances
+Rejection Reason Master	Manufacturing defect classifications
+Downtime Master	Breakdown, power failure, setup and maintenance
+Warehouse Master	Store, floor, WIP, QC, scrap and finished goods
+Job Worker Master	External vendor, process capability and lead time
+These configurations should be reusable across production orders.
+
+4. Practical manufacturing example
+We will use the same example throughout the workflow.
+Particular	Details
+Sales Order	SO-0001
+Production Plan	PP-0001
+Work Order	WO-0001
+Job Card	JC-0123
+Product	Printed Carton
+Customer quantity	10,000 pieces
+Paper	350 GSM
+Ups	4
+Net sheets	2,500
+Wastage allowance	305 sheets
+Total planned paper	2,805 sheets
+Manufacturing operations	5
+Manufacturing route
+#chatgpt-mermaid-_r_2cv_{font-family:-apple-system-body,ui-sans-serif,-apple-system,system-ui,"Segoe UI",Helvetica,"Apple Color Emoji",Arial,sans-serif,"Segoe UI Emoji","Segoe UI Symbol";font-size:16px;fill:rgb(237, 237, 237);}@keyframes edge-animation-frame{from{stroke-dashoffset:0;}}@keyframes dash{to{stroke-dashoffset:0;}}#chatgpt-mermaid-_r_2cv_ .edge-animation-slow{stroke-dasharray:9,5!important;stroke-dashoffset:900;animation:dash 50s linear infinite;stroke-linecap:round;}#chatgpt-mermaid-_r_2cv_ .edge-animation-fast{stroke-dasharray:9,5!important;stroke-dashoffset:900;animation:dash 20s linear infinite;stroke-linecap:round;}#chatgpt-mermaid-_r_2cv_ .error-icon{fill:rgb(48, 48, 48);}#chatgpt-mermaid-_r_2cv_ .error-text{fill:rgb(237, 237, 237);stroke:rgb(237, 237, 237);}#chatgpt-mermaid-_r_2cv_ .edge-thickness-normal{stroke-width:1px;}#chatgpt-mermaid-_r_2cv_ .edge-thickness-thick{stroke-width:3.5px;}#chatgpt-mermaid-_r_2cv_ .edge-pattern-solid{stroke-dasharray:0;}#chatgpt-mermaid-_r_2cv_ .edge-thickness-invisible{stroke-width:0;fill:none;}#chatgpt-mermaid-_r_2cv_ .edge-pattern-dashed{stroke-dasharray:3;}#chatgpt-mermaid-_r_2cv_ .edge-pattern-dotted{stroke-dasharray:2;}#chatgpt-mermaid-_r_2cv_ .marker{fill:rgb(175, 175, 175);stroke:rgb(175, 175, 175);}#chatgpt-mermaid-_r_2cv_ .marker.cross{stroke:rgb(175, 175, 175);}#chatgpt-mermaid-_r_2cv_ svg{font-family:-apple-system-body,ui-sans-serif,-apple-system,system-ui,"Segoe UI",Helvetica,"Apple Color Emoji",Arial,sans-serif,"Segoe UI Emoji","Segoe UI Symbol";font-size:16px;}#chatgpt-mermaid-_r_2cv_ p{margin:0;}#chatgpt-mermaid-_r_2cv_ .label{font-family:-apple-system-body,ui-sans-serif,-apple-system,system-ui,"Segoe UI",Helvetica,"Apple Color Emoji",Arial,sans-serif,"Segoe UI Emoji","Segoe UI Symbol";color:rgb(237, 237, 237);}#chatgpt-mermaid-_r_2cv_ .cluster-label text{fill:rgb(237, 237, 237);}#chatgpt-mermaid-_r_2cv_ .cluster-label span{color:rgb(237, 237, 237);}#chatgpt-mermaid-_r_2cv_ .cluster-label span p{background-color:transparent;}#chatgpt-mermaid-_r_2cv_ .label text,#chatgpt-mermaid-_r_2cv_ span{fill:rgb(237, 237, 237);color:rgb(237, 237, 237);}#chatgpt-mermaid-_r_2cv_ .node rect,#chatgpt-mermaid-_r_2cv_ .node circle,#chatgpt-mermaid-_r_2cv_ .node ellipse,#chatgpt-mermaid-_r_2cv_ .node polygon,#chatgpt-mermaid-_r_2cv_ .node path{fill:rgb(9, 23, 44);stroke:rgb(31, 78, 148);stroke-width:1px;}#chatgpt-mermaid-_r_2cv_ .rough-node .label text,#chatgpt-mermaid-_r_2cv_ .node .label text,#chatgpt-mermaid-_r_2cv_ .image-shape .label,#chatgpt-mermaid-_r_2cv_ .icon-shape .label{text-anchor:middle;}#chatgpt-mermaid-_r_2cv_ .node .katex path{fill:#000;stroke:#000;stroke-width:1px;}#chatgpt-mermaid-_r_2cv_ .rough-node .label,#chatgpt-mermaid-_r_2cv_ .node .label,#chatgpt-mermaid-_r_2cv_ .image-shape .label,#chatgpt-mermaid-_r_2cv_ .icon-shape .label{text-align:center;}#chatgpt-mermaid-_r_2cv_ .node.clickable{cursor:pointer;}#chatgpt-mermaid-_r_2cv_ .root .anchor path{fill:rgb(175, 175, 175)!important;stroke-width:0;stroke:rgb(175, 175, 175);}#chatgpt-mermaid-_r_2cv_ .arrowheadPath{fill:rgb(175, 175, 175);}#chatgpt-mermaid-_r_2cv_ .edgePath .path{stroke:rgb(175, 175, 175);stroke-width:1px;}#chatgpt-mermaid-_r_2cv_ .flowchart-link{stroke:rgb(175, 175, 175);fill:none;}#chatgpt-mermaid-_r_2cv_ .edgeLabel{background-color:rgb(0, 0, 0);text-align:center;}#chatgpt-mermaid-_r_2cv_ .edgeLabel p{background-color:rgb(0, 0, 0);}#chatgpt-mermaid-_r_2cv_ .edgeLabel rect{opacity:0.5;background-color:rgb(0, 0, 0);fill:rgb(0, 0, 0);}#chatgpt-mermaid-_r_2cv_ .labelBkg{background-color:rgba(0, 0, 0, 0.5);}#chatgpt-mermaid-_r_2cv_ .cluster rect{fill:rgb(48, 48, 48);stroke:rgba(255, 255, 255, 0.15);stroke-width:1px;}#chatgpt-mermaid-_r_2cv_ .cluster text{fill:rgb(237, 237, 237);}#chatgpt-mermaid-_r_2cv_ .cluster span{color:rgb(237, 237, 237);}#chatgpt-mermaid-_r_2cv_ div.mermaidTooltip{position:absolute;text-align:center;max-width:200px;padding:2px;font-family:-apple-system-body,ui-sans-serif,-apple-system,system-ui,"Segoe UI",Helvetica,"Apple Color Emoji",Arial,sans-serif,"Segoe UI Emoji","Segoe UI Symbol";font-size:12px;background:rgb(48, 48, 48);border:1px solid rgba(255, 255, 255, 0.15);border-radius:2px;pointer-events:none;z-index:100;}#chatgpt-mermaid-_r_2cv_ .flowchartTitleText{text-anchor:middle;font-size:18px;fill:rgb(237, 237, 237);}#chatgpt-mermaid-_r_2cv_ rect.text{fill:none;stroke-width:0;}#chatgpt-mermaid-_r_2cv_ .icon-shape,#chatgpt-mermaid-_r_2cv_ .image-shape{background-color:rgb(0, 0, 0);text-align:center;}#chatgpt-mermaid-_r_2cv_ .icon-shape p,#chatgpt-mermaid-_r_2cv_ .image-shape p{background-color:rgb(0, 0, 0);padding:2px;}#chatgpt-mermaid-_r_2cv_ .icon-shape .label rect,#chatgpt-mermaid-_r_2cv_ .image-shape .label rect{opacity:0.5;background-color:rgb(0, 0, 0);fill:rgb(0, 0, 0);}#chatgpt-mermaid-_r_2cv_ .label-icon{display:inline-block;height:1em;overflow:visible;vertical-align:-0.125em;}#chatgpt-mermaid-_r_2cv_ .node .label-icon path{fill:currentColor;stroke:revert;stroke-width:revert;}#chatgpt-mermaid-_r_2cv_ .node .neo-node{stroke:rgb(31, 78, 148);}#chatgpt-mermaid-_r_2cv_ [data-look="neo"].node rect,#chatgpt-mermaid-_r_2cv_ [data-look="neo"].cluster rect,#chatgpt-mermaid-_r_2cv_ [data-look="neo"].node polygon{stroke:url(#chatgpt-mermaid-_r_2cv_-gradient);filter:drop-shadow( 1px 2px 2px rgba(185,185,185,1));}#chatgpt-mermaid-_r_2cv_ [data-look="neo"].swimlane.cluster rect{filter:none;}#chatgpt-mermaid-_r_2cv_ [data-look="neo"].node path{stroke:url(#chatgpt-mermaid-_r_2cv_-gradient);stroke-width:1px;}#chatgpt-mermaid-_r_2cv_ [data-look="neo"].node .outer-path{filter:drop-shadow( 1px 2px 2px rgba(185,185,185,1));}#chatgpt-mermaid-_r_2cv_ [data-look="neo"].node .neo-line path{stroke:rgb(31, 78, 148);filter:none;}#chatgpt-mermaid-_r_2cv_ [data-look="neo"].node circle{stroke:url(#chatgpt-mermaid-_r_2cv_-gradient);filter:drop-shadow( 1px 2px 2px rgba(185,185,185,1));}#chatgpt-mermaid-_r_2cv_ [data-look="neo"].node circle .state-start{fill:#000000;}#chatgpt-mermaid-_r_2cv_ [data-look="neo"].icon-shape .icon{fill:url(#chatgpt-mermaid-_r_2cv_-gradient);filter:drop-shadow( 1px 2px 2px rgba(185,185,185,1));}#chatgpt-mermaid-_r_2cv_ [data-look="neo"].icon-shape .icon-neo path{stroke:url(#chatgpt-mermaid-_r_2cv_-gradient);filter:drop-shadow( 1px 2px 2px rgba(185,185,185,1));}#chatgpt-mermaid-_r_2cv_ .node text{font-size:14px;font-weight:600;letter-spacing:normal;fill:rgb(153, 206, 255);}#chatgpt-mermaid-_r_2cv_ .edgeLabels text{font-size:13px;font-weight:600;letter-spacing:-0.08px;fill:rgb(153, 206, 255);}#chatgpt-mermaid-_r_2cv_ .node tspan[font-weight="normal"],#chatgpt-mermaid-_r_2cv_ .edgeLabels tspan[font-weight="normal"]{font-weight:600;}#chatgpt-mermaid-_r_2cv_ .edgeLabel .label rect{opacity:1;rx:13px;ry:13px;fill:rgb(0, 14, 26);stroke:rgb(26, 62, 95);stroke-width:1px;}#chatgpt-mermaid-_r_2cv_ .node rect,#chatgpt-mermaid-_r_2cv_ .node circle,#chatgpt-mermaid-_r_2cv_ .node ellipse,#chatgpt-mermaid-_r_2cv_ .node polygon,#chatgpt-mermaid-_r_2cv_ .node path{fill:rgb(0, 40, 77);stroke:rgba(255, 255, 255, 0.1);stroke-width:1px;}#chatgpt-mermaid-_r_2cv_ .node rect{rx:16px;ry:16px;}#chatgpt-mermaid-_r_2cv_ .mermaid-decision .label-container{fill:rgb(0, 14, 26);stroke:rgb(26, 62, 95);stroke-dasharray:2,2;}#chatgpt-mermaid-_r_2cv_ .edgePaths .flowchart-link{stroke:rgb(175, 175, 175);stroke-width:1px;stroke-linecap:round;stroke-linejoin:round;}#chatgpt-mermaid-_r_2cv_ .marker{fill:rgb(175, 175, 175);stroke:rgb(175, 175, 175);}#chatgpt-mermaid-_r_2cv_ :root{--mermaid-font-family:-apple-system-body,ui-sans-serif,-apple-system,system-ui,"Segoe UI",Helvetica,"Apple Color Emoji",Arial,sans-serif,"Segoe UI Emoji","Segoe UI Symbol";}PrintingLaminationDie CuttingPastingPackingFinished Cartons
+
+PHASE 1 — PRODUCTION PLANNING
+Step 1. Sales order demand
+The manufacturing module receives demand from a confirmed sales order.
+The production planner can see:
+* Customer name
+* Product name
+* Ordered quantity
+* Delivery date
+* Product specifications
+* Approved artwork
+* Special customer instructions
+* Quality specifications
+* Priority
+* Pending manufacturing quantity
+The system should check whether existing approved finished goods can fulfil any part of the order.
+For example:
+Particular	Quantity
+Customer order	10,000
+Eligible finished goods available	2,000
+Remaining manufacturing demand	8,000
+For our main example, assume no eligible finished goods are available. Therefore, production must manufacture all 10,000 cartons.
+
+Step 2. Production planning
+The production planner creates the production plan.
+The purpose of production planning is to determine:
+* What needs to be manufactured?
+* How much needs to be manufactured?
+* Which processes are required?
+* Which machines can perform those processes?
+* Which materials are required?
+* How much time is needed?
+* Which operations are outsourced?
+* When should production start and finish?
+Production plan header
+Field	Value
+Production Plan	PP-0001
+Sales Order	SO-0001
+Product	Printed Carton
+Required quantity	10,000
+Planned start	16 December
+Planned finish	21 December
+Customer delivery	23 December
+Priority	Normal
+Status	Draft
+Production plan statuses
+Status	Meaning
+Draft	Planning is being prepared
+Pending Approval	Submitted for approval
+Approved	Manufacturing plan authorised
+Converted	Work order generated
+Revised	Approved changes incorporated
+Cancelled	Plan cancelled
+Step 3. Process planning and routing
+The planner defines the manufacturing processes.
+Seq.	Process	Execution	Input unit	Output unit
+10	Printing	In-house	Sheets	Sheets
+20	Lamination	Job work	Sheets	Sheets
+30	Die Cutting	In-house	Sheets	Pieces
+40	Pasting	In-house	Pieces	Pieces
+50	Packing	In-house	Pieces	Pieces
+Each process should contain:
+* Previous operation
+* Next operation
+* Eligible machines
+* Planned input
+* Planned output
+* Setup time
+* Running time
+* Wastage allowance
+* Required materials
+* Required tools
+* QC requirements
+* Partial transfer permission
+* Minimum transfer quantity
+* Outsourcing requirements
+The approved routing should be saved against the manufacturing job.
+
+Step 4. Production quantity calculation
+I recommend calculating the required quantities backwards from the finished product target.
+Process	Planned input	Planned output	Planned loss
+Printing	2,805 sheets	2,700 sheets	105 sheets
+Lamination	2,700 sheets	2,650 sheets	50 sheets
+Die Cutting	2,650 sheets	10,400 pieces	200 pieces
+Pasting	10,400 pieces	10,150 pieces	250 pieces
+Packing	10,150 pieces	10,000 pieces	150 pieces
+At die cutting:
+2,650 sheets × 4 ups = 10,600 possible pieces
+After 200 pieces of planned loss:
+10,600 − 200 = 10,400 pieces
+This calculation ensures that downstream losses are considered while planning the original paper requirement.
+The system should avoid adding the same wastage allowance twice.
+
+Step 5. Material requirement calculation
+Since you have excluded BOM management, your production plan and approved Job Sheet should contain the job-specific material requirements.
+Material	Required quantity	Consuming process
+Paper	2,805 sheets	Printing
+Cyan Ink	2 kg	Printing
+Magenta Ink	1.5 kg	Printing
+Yellow Ink	1.8 kg	Printing
+Black Ink	1.2 kg	Printing
+Lamination Film	15 kg	Lamination
+Glue	5 kg	Pasting
+Packing Boxes	100	Packing
+Packing Tape	5 rolls	Packing
+These quantities are illustrative.
+Material requirements should be calculated using the appropriate operation input.
+* Paper from the Job Sheet.
+* Ink from artwork coverage and approved calculation.
+* Film from lamination input area.
+* Glue from pasting input quantity.
+* Packaging materials from packing requirements.
+Dies and printing plates should be controlled separately through tooling readiness.
+
+PHASE 2 — WORK ORDER AND PROCESS ORDER
+Step 6. Production plan approval
+Before a work order is created, the authorised person reviews:
+* Production quantities
+* Material requirements
+* Process sequence
+* Delivery feasibility
+* Artwork approval
+* Manufacturing specifications
+* Expected wastage
+* Outsourced operations
+Once approved, the system should preserve the approved configuration as a version.
+Changes after approval should create a controlled revision.
+
+Step 7. Work Order / Job Card creation
+The Work Order authorises and controls the overall manufacturing job.
+Recommended document hierarchy
+#chatgpt-mermaid-_r_28q_{font-family:-apple-system-body,ui-sans-serif,-apple-system,system-ui,"Segoe UI",Helvetica,"Apple Color Emoji",Arial,sans-serif,"Segoe UI Emoji","Segoe UI Symbol";font-size:16px;fill:rgb(237, 237, 237);}@keyframes edge-animation-frame{from{stroke-dashoffset:0;}}@keyframes dash{to{stroke-dashoffset:0;}}#chatgpt-mermaid-_r_28q_ .edge-animation-slow{stroke-dasharray:9,5!important;stroke-dashoffset:900;animation:dash 50s linear infinite;stroke-linecap:round;}#chatgpt-mermaid-_r_28q_ .edge-animation-fast{stroke-dasharray:9,5!important;stroke-dashoffset:900;animation:dash 20s linear infinite;stroke-linecap:round;}#chatgpt-mermaid-_r_28q_ .error-icon{fill:rgb(48, 48, 48);}#chatgpt-mermaid-_r_28q_ .error-text{fill:rgb(237, 237, 237);stroke:rgb(237, 237, 237);}#chatgpt-mermaid-_r_28q_ .edge-thickness-normal{stroke-width:1px;}#chatgpt-mermaid-_r_28q_ .edge-thickness-thick{stroke-width:3.5px;}#chatgpt-mermaid-_r_28q_ .edge-pattern-solid{stroke-dasharray:0;}#chatgpt-mermaid-_r_28q_ .edge-thickness-invisible{stroke-width:0;fill:none;}#chatgpt-mermaid-_r_28q_ .edge-pattern-dashed{stroke-dasharray:3;}#chatgpt-mermaid-_r_28q_ .edge-pattern-dotted{stroke-dasharray:2;}#chatgpt-mermaid-_r_28q_ .marker{fill:rgb(175, 175, 175);stroke:rgb(175, 175, 175);}#chatgpt-mermaid-_r_28q_ .marker.cross{stroke:rgb(175, 175, 175);}#chatgpt-mermaid-_r_28q_ svg{font-family:-apple-system-body,ui-sans-serif,-apple-system,system-ui,"Segoe UI",Helvetica,"Apple Color Emoji",Arial,sans-serif,"Segoe UI Emoji","Segoe UI Symbol";font-size:16px;}#chatgpt-mermaid-_r_28q_ p{margin:0;}#chatgpt-mermaid-_r_28q_ .label{font-family:-apple-system-body,ui-sans-serif,-apple-system,system-ui,"Segoe UI",Helvetica,"Apple Color Emoji",Arial,sans-serif,"Segoe UI Emoji","Segoe UI Symbol";color:rgb(237, 237, 237);}#chatgpt-mermaid-_r_28q_ .cluster-label text{fill:rgb(237, 237, 237);}#chatgpt-mermaid-_r_28q_ .cluster-label span{color:rgb(237, 237, 237);}#chatgpt-mermaid-_r_28q_ .cluster-label span p{background-color:transparent;}#chatgpt-mermaid-_r_28q_ .label text,#chatgpt-mermaid-_r_28q_ span{fill:rgb(237, 237, 237);color:rgb(237, 237, 237);}#chatgpt-mermaid-_r_28q_ .node rect,#chatgpt-mermaid-_r_28q_ .node circle,#chatgpt-mermaid-_r_28q_ .node ellipse,#chatgpt-mermaid-_r_28q_ .node polygon,#chatgpt-mermaid-_r_28q_ .node path{fill:rgb(9, 23, 44);stroke:rgb(31, 78, 148);stroke-width:1px;}#chatgpt-mermaid-_r_28q_ .rough-node .label text,#chatgpt-mermaid-_r_28q_ .node .label text,#chatgpt-mermaid-_r_28q_ .image-shape .label,#chatgpt-mermaid-_r_28q_ .icon-shape .label{text-anchor:middle;}#chatgpt-mermaid-_r_28q_ .node .katex path{fill:#000;stroke:#000;stroke-width:1px;}#chatgpt-mermaid-_r_28q_ .rough-node .label,#chatgpt-mermaid-_r_28q_ .node .label,#chatgpt-mermaid-_r_28q_ .image-shape .label,#chatgpt-mermaid-_r_28q_ .icon-shape .label{text-align:center;}#chatgpt-mermaid-_r_28q_ .node.clickable{cursor:pointer;}#chatgpt-mermaid-_r_28q_ .root .anchor path{fill:rgb(175, 175, 175)!important;stroke-width:0;stroke:rgb(175, 175, 175);}#chatgpt-mermaid-_r_28q_ .arrowheadPath{fill:rgb(175, 175, 175);}#chatgpt-mermaid-_r_28q_ .edgePath .path{stroke:rgb(175, 175, 175);stroke-width:1px;}#chatgpt-mermaid-_r_28q_ .flowchart-link{stroke:rgb(175, 175, 175);fill:none;}#chatgpt-mermaid-_r_28q_ .edgeLabel{background-color:rgb(0, 0, 0);text-align:center;}#chatgpt-mermaid-_r_28q_ .edgeLabel p{background-color:rgb(0, 0, 0);}#chatgpt-mermaid-_r_28q_ .edgeLabel rect{opacity:0.5;background-color:rgb(0, 0, 0);fill:rgb(0, 0, 0);}#chatgpt-mermaid-_r_28q_ .labelBkg{background-color:rgba(0, 0, 0, 0.5);}#chatgpt-mermaid-_r_28q_ .cluster rect{fill:rgb(48, 48, 48);stroke:rgba(255, 255, 255, 0.15);stroke-width:1px;}#chatgpt-mermaid-_r_28q_ .cluster text{fill:rgb(237, 237, 237);}#chatgpt-mermaid-_r_28q_ .cluster span{color:rgb(237, 237, 237);}#chatgpt-mermaid-_r_28q_ div.mermaidTooltip{position:absolute;text-align:center;max-width:200px;padding:2px;font-family:-apple-system-body,ui-sans-serif,-apple-system,system-ui,"Segoe UI",Helvetica,"Apple Color Emoji",Arial,sans-serif,"Segoe UI Emoji","Segoe UI Symbol";font-size:12px;background:rgb(48, 48, 48);border:1px solid rgba(255, 255, 255, 0.15);border-radius:2px;pointer-events:none;z-index:100;}#chatgpt-mermaid-_r_28q_ .flowchartTitleText{text-anchor:middle;font-size:18px;fill:rgb(237, 237, 237);}#chatgpt-mermaid-_r_28q_ rect.text{fill:none;stroke-width:0;}#chatgpt-mermaid-_r_28q_ .icon-shape,#chatgpt-mermaid-_r_28q_ .image-shape{background-color:rgb(0, 0, 0);text-align:center;}#chatgpt-mermaid-_r_28q_ .icon-shape p,#chatgpt-mermaid-_r_28q_ .image-shape p{background-color:rgb(0, 0, 0);padding:2px;}#chatgpt-mermaid-_r_28q_ .icon-shape .label rect,#chatgpt-mermaid-_r_28q_ .image-shape .label rect{opacity:0.5;background-color:rgb(0, 0, 0);fill:rgb(0, 0, 0);}#chatgpt-mermaid-_r_28q_ .label-icon{display:inline-block;height:1em;overflow:visible;vertical-align:-0.125em;}#chatgpt-mermaid-_r_28q_ .node .label-icon path{fill:currentColor;stroke:revert;stroke-width:revert;}#chatgpt-mermaid-_r_28q_ .node .neo-node{stroke:rgb(31, 78, 148);}#chatgpt-mermaid-_r_28q_ [data-look="neo"].node rect,#chatgpt-mermaid-_r_28q_ [data-look="neo"].cluster rect,#chatgpt-mermaid-_r_28q_ [data-look="neo"].node polygon{stroke:url(#chatgpt-mermaid-_r_28q_-gradient);filter:drop-shadow( 1px 2px 2px rgba(185,185,185,1));}#chatgpt-mermaid-_r_28q_ [data-look="neo"].swimlane.cluster rect{filter:none;}#chatgpt-mermaid-_r_28q_ [data-look="neo"].node path{stroke:url(#chatgpt-mermaid-_r_28q_-gradient);stroke-width:1px;}#chatgpt-mermaid-_r_28q_ [data-look="neo"].node .outer-path{filter:drop-shadow( 1px 2px 2px rgba(185,185,185,1));}#chatgpt-mermaid-_r_28q_ [data-look="neo"].node .neo-line path{stroke:rgb(31, 78, 148);filter:none;}#chatgpt-mermaid-_r_28q_ [data-look="neo"].node circle{stroke:url(#chatgpt-mermaid-_r_28q_-gradient);filter:drop-shadow( 1px 2px 2px rgba(185,185,185,1));}#chatgpt-mermaid-_r_28q_ [data-look="neo"].node circle .state-start{fill:#000000;}#chatgpt-mermaid-_r_28q_ [data-look="neo"].icon-shape .icon{fill:url(#chatgpt-mermaid-_r_28q_-gradient);filter:drop-shadow( 1px 2px 2px rgba(185,185,185,1));}#chatgpt-mermaid-_r_28q_ [data-look="neo"].icon-shape .icon-neo path{stroke:url(#chatgpt-mermaid-_r_28q_-gradient);filter:drop-shadow( 1px 2px 2px rgba(185,185,185,1));}#chatgpt-mermaid-_r_28q_ .node text{font-size:14px;font-weight:600;letter-spacing:normal;fill:rgb(153, 206, 255);}#chatgpt-mermaid-_r_28q_ .edgeLabels text{font-size:13px;font-weight:600;letter-spacing:-0.08px;fill:rgb(153, 206, 255);}#chatgpt-mermaid-_r_28q_ .node tspan[font-weight="normal"],#chatgpt-mermaid-_r_28q_ .edgeLabels tspan[font-weight="normal"]{font-weight:600;}#chatgpt-mermaid-_r_28q_ .edgeLabel .label rect{opacity:1;rx:13px;ry:13px;fill:rgb(0, 14, 26);stroke:rgb(26, 62, 95);stroke-width:1px;}#chatgpt-mermaid-_r_28q_ .node rect,#chatgpt-mermaid-_r_28q_ .node circle,#chatgpt-mermaid-_r_28q_ .node ellipse,#chatgpt-mermaid-_r_28q_ .node polygon,#chatgpt-mermaid-_r_28q_ .node path{fill:rgb(0, 40, 77);stroke:rgba(255, 255, 255, 0.1);stroke-width:1px;}#chatgpt-mermaid-_r_28q_ .node rect{rx:16px;ry:16px;}#chatgpt-mermaid-_r_28q_ .mermaid-decision .label-container{fill:rgb(0, 14, 26);stroke:rgb(26, 62, 95);stroke-dasharray:2,2;}#chatgpt-mermaid-_r_28q_ .edgePaths .flowchart-link{stroke:rgb(175, 175, 175);stroke-width:1px;stroke-linecap:round;stroke-linejoin:round;}#chatgpt-mermaid-_r_28q_ .marker{fill:rgb(175, 175, 175);stroke:rgb(175, 175, 175);}#chatgpt-mermaid-_r_28q_ :root{--mermaid-font-family:-apple-system-body,ui-sans-serif,-apple-system,system-ui,"Segoe UI",Helvetica,"Apple Color Emoji",Arial,sans-serif,"Segoe UI Emoji","Segoe UI Symbol";}Sales OrderProduction PlanWork Order / Job CardOP-001 PrintingOP-002 LaminationOP-003 Die CuttingOP-004 PastingOP-005 PackingProduction RunsMaterial TransactionsQC InspectionsWIP Transfers
+Difference between these documents
+Document	Responsibility
+Production Plan	Manufacturing planning
+Work Order	Overall manufacturing authorisation
+Job Card	Job specifications and execution details
+Process Order	Individual operation execution
+Production Run	Actual machine-level production
+QC Inspection	Quality decision
+WIP Transfer	Movement between operations
+Material Transaction	Material movement and consumption
+For your existing ERP, if the Job Card already controls the entire manufacturing job, I recommend using it as the parent Work Order.
+You should avoid maintaining two independent records with identical responsibilities.
+
+Step 8. Automatic process order generation
+When the manufacturing job is created, all required process orders should be generated automatically.
+Process Order	Process	Planned input	Status
+OP-001	Printing	2,805 sheets	Planned
+OP-002	Lamination	2,700 sheets	Planned
+OP-003	Die Cutting	2,650 sheets	Planned
+OP-004	Pasting	10,400 pcs	Planned
+OP-005	Packing	10,150 pcs	Planned
+All five process orders exist from the beginning.
+Their execution depends on material availability, approved predecessor output, resources and release conditions.
+
+PHASE 3 — MATERIAL MANAGEMENT
+Step 9. Material Requisition
+The system generates a Material Requisition (MR) against the manufacturing job.
+The MR represents the quantity of material required by production.
+It should contain:
+* Work Order reference
+* Process Order reference
+* Material
+* Required quantity
+* Required date
+* Available stock
+* Reserved quantity
+* Issued quantity
+* Pending quantity
+* Warehouse
+* Approval status
+Remember the distinction:
+Document	Purpose
+Material Requisition	Production requests material
+Purchase Requisition	Procurement requests purchasing
+Purchase Order	Authorised order to supplier
+Material Issue	Physical movement to production
+Step 10. MRP and procurement
+MRP consolidates material demand across all production jobs.
+#chatgpt-mermaid-_r_291_{font-family:-apple-system-body,ui-sans-serif,-apple-system,system-ui,"Segoe UI",Helvetica,"Apple Color Emoji",Arial,sans-serif,"Segoe UI Emoji","Segoe UI Symbol";font-size:16px;fill:rgb(237, 237, 237);}@keyframes edge-animation-frame{from{stroke-dashoffset:0;}}@keyframes dash{to{stroke-dashoffset:0;}}#chatgpt-mermaid-_r_291_ .edge-animation-slow{stroke-dasharray:9,5!important;stroke-dashoffset:900;animation:dash 50s linear infinite;stroke-linecap:round;}#chatgpt-mermaid-_r_291_ .edge-animation-fast{stroke-dasharray:9,5!important;stroke-dashoffset:900;animation:dash 20s linear infinite;stroke-linecap:round;}#chatgpt-mermaid-_r_291_ .error-icon{fill:rgb(48, 48, 48);}#chatgpt-mermaid-_r_291_ .error-text{fill:rgb(237, 237, 237);stroke:rgb(237, 237, 237);}#chatgpt-mermaid-_r_291_ .edge-thickness-normal{stroke-width:1px;}#chatgpt-mermaid-_r_291_ .edge-thickness-thick{stroke-width:3.5px;}#chatgpt-mermaid-_r_291_ .edge-pattern-solid{stroke-dasharray:0;}#chatgpt-mermaid-_r_291_ .edge-thickness-invisible{stroke-width:0;fill:none;}#chatgpt-mermaid-_r_291_ .edge-pattern-dashed{stroke-dasharray:3;}#chatgpt-mermaid-_r_291_ .edge-pattern-dotted{stroke-dasharray:2;}#chatgpt-mermaid-_r_291_ .marker{fill:rgb(175, 175, 175);stroke:rgb(175, 175, 175);}#chatgpt-mermaid-_r_291_ .marker.cross{stroke:rgb(175, 175, 175);}#chatgpt-mermaid-_r_291_ svg{font-family:-apple-system-body,ui-sans-serif,-apple-system,system-ui,"Segoe UI",Helvetica,"Apple Color Emoji",Arial,sans-serif,"Segoe UI Emoji","Segoe UI Symbol";font-size:16px;}#chatgpt-mermaid-_r_291_ p{margin:0;}#chatgpt-mermaid-_r_291_ .label{font-family:-apple-system-body,ui-sans-serif,-apple-system,system-ui,"Segoe UI",Helvetica,"Apple Color Emoji",Arial,sans-serif,"Segoe UI Emoji","Segoe UI Symbol";color:rgb(237, 237, 237);}#chatgpt-mermaid-_r_291_ .cluster-label text{fill:rgb(237, 237, 237);}#chatgpt-mermaid-_r_291_ .cluster-label span{color:rgb(237, 237, 237);}#chatgpt-mermaid-_r_291_ .cluster-label span p{background-color:transparent;}#chatgpt-mermaid-_r_291_ .label text,#chatgpt-mermaid-_r_291_ span{fill:rgb(237, 237, 237);color:rgb(237, 237, 237);}#chatgpt-mermaid-_r_291_ .node rect,#chatgpt-mermaid-_r_291_ .node circle,#chatgpt-mermaid-_r_291_ .node ellipse,#chatgpt-mermaid-_r_291_ .node polygon,#chatgpt-mermaid-_r_291_ .node path{fill:rgb(9, 23, 44);stroke:rgb(31, 78, 148);stroke-width:1px;}#chatgpt-mermaid-_r_291_ .rough-node .label text,#chatgpt-mermaid-_r_291_ .node .label text,#chatgpt-mermaid-_r_291_ .image-shape .label,#chatgpt-mermaid-_r_291_ .icon-shape .label{text-anchor:middle;}#chatgpt-mermaid-_r_291_ .node .katex path{fill:#000;stroke:#000;stroke-width:1px;}#chatgpt-mermaid-_r_291_ .rough-node .label,#chatgpt-mermaid-_r_291_ .node .label,#chatgpt-mermaid-_r_291_ .image-shape .label,#chatgpt-mermaid-_r_291_ .icon-shape .label{text-align:center;}#chatgpt-mermaid-_r_291_ .node.clickable{cursor:pointer;}#chatgpt-mermaid-_r_291_ .root .anchor path{fill:rgb(175, 175, 175)!important;stroke-width:0;stroke:rgb(175, 175, 175);}#chatgpt-mermaid-_r_291_ .arrowheadPath{fill:rgb(175, 175, 175);}#chatgpt-mermaid-_r_291_ .edgePath .path{stroke:rgb(175, 175, 175);stroke-width:1px;}#chatgpt-mermaid-_r_291_ .flowchart-link{stroke:rgb(175, 175, 175);fill:none;}#chatgpt-mermaid-_r_291_ .edgeLabel{background-color:rgb(0, 0, 0);text-align:center;}#chatgpt-mermaid-_r_291_ .edgeLabel p{background-color:rgb(0, 0, 0);}#chatgpt-mermaid-_r_291_ .edgeLabel rect{opacity:0.5;background-color:rgb(0, 0, 0);fill:rgb(0, 0, 0);}#chatgpt-mermaid-_r_291_ .labelBkg{background-color:rgba(0, 0, 0, 0.5);}#chatgpt-mermaid-_r_291_ .cluster rect{fill:rgb(48, 48, 48);stroke:rgba(255, 255, 255, 0.15);stroke-width:1px;}#chatgpt-mermaid-_r_291_ .cluster text{fill:rgb(237, 237, 237);}#chatgpt-mermaid-_r_291_ .cluster span{color:rgb(237, 237, 237);}#chatgpt-mermaid-_r_291_ div.mermaidTooltip{position:absolute;text-align:center;max-width:200px;padding:2px;font-family:-apple-system-body,ui-sans-serif,-apple-system,system-ui,"Segoe UI",Helvetica,"Apple Color Emoji",Arial,sans-serif,"Segoe UI Emoji","Segoe UI Symbol";font-size:12px;background:rgb(48, 48, 48);border:1px solid rgba(255, 255, 255, 0.15);border-radius:2px;pointer-events:none;z-index:100;}#chatgpt-mermaid-_r_291_ .flowchartTitleText{text-anchor:middle;font-size:18px;fill:rgb(237, 237, 237);}#chatgpt-mermaid-_r_291_ rect.text{fill:none;stroke-width:0;}#chatgpt-mermaid-_r_291_ .icon-shape,#chatgpt-mermaid-_r_291_ .image-shape{background-color:rgb(0, 0, 0);text-align:center;}#chatgpt-mermaid-_r_291_ .icon-shape p,#chatgpt-mermaid-_r_291_ .image-shape p{background-color:rgb(0, 0, 0);padding:2px;}#chatgpt-mermaid-_r_291_ .icon-shape .label rect,#chatgpt-mermaid-_r_291_ .image-shape .label rect{opacity:0.5;background-color:rgb(0, 0, 0);fill:rgb(0, 0, 0);}#chatgpt-mermaid-_r_291_ .label-icon{display:inline-block;height:1em;overflow:visible;vertical-align:-0.125em;}#chatgpt-mermaid-_r_291_ .node .label-icon path{fill:currentColor;stroke:revert;stroke-width:revert;}#chatgpt-mermaid-_r_291_ .node .neo-node{stroke:rgb(31, 78, 148);}#chatgpt-mermaid-_r_291_ [data-look="neo"].node rect,#chatgpt-mermaid-_r_291_ [data-look="neo"].cluster rect,#chatgpt-mermaid-_r_291_ [data-look="neo"].node polygon{stroke:url(#chatgpt-mermaid-_r_291_-gradient);filter:drop-shadow( 1px 2px 2px rgba(185,185,185,1));}#chatgpt-mermaid-_r_291_ [data-look="neo"].swimlane.cluster rect{filter:none;}#chatgpt-mermaid-_r_291_ [data-look="neo"].node path{stroke:url(#chatgpt-mermaid-_r_291_-gradient);stroke-width:1px;}#chatgpt-mermaid-_r_291_ [data-look="neo"].node .outer-path{filter:drop-shadow( 1px 2px 2px rgba(185,185,185,1));}#chatgpt-mermaid-_r_291_ [data-look="neo"].node .neo-line path{stroke:rgb(31, 78, 148);filter:none;}#chatgpt-mermaid-_r_291_ [data-look="neo"].node circle{stroke:url(#chatgpt-mermaid-_r_291_-gradient);filter:drop-shadow( 1px 2px 2px rgba(185,185,185,1));}#chatgpt-mermaid-_r_291_ [data-look="neo"].node circle .state-start{fill:#000000;}#chatgpt-mermaid-_r_291_ [data-look="neo"].icon-shape .icon{fill:url(#chatgpt-mermaid-_r_291_-gradient);filter:drop-shadow( 1px 2px 2px rgba(185,185,185,1));}#chatgpt-mermaid-_r_291_ [data-look="neo"].icon-shape .icon-neo path{stroke:url(#chatgpt-mermaid-_r_291_-gradient);filter:drop-shadow( 1px 2px 2px rgba(185,185,185,1));}#chatgpt-mermaid-_r_291_ .node text{font-size:14px;font-weight:600;letter-spacing:normal;fill:rgb(153, 206, 255);}#chatgpt-mermaid-_r_291_ .edgeLabels text{font-size:13px;font-weight:600;letter-spacing:-0.08px;fill:rgb(153, 206, 255);}#chatgpt-mermaid-_r_291_ .node tspan[font-weight="normal"],#chatgpt-mermaid-_r_291_ .edgeLabels tspan[font-weight="normal"]{font-weight:600;}#chatgpt-mermaid-_r_291_ .edgeLabel .label rect{opacity:1;rx:13px;ry:13px;fill:rgb(0, 14, 26);stroke:rgb(26, 62, 95);stroke-width:1px;}#chatgpt-mermaid-_r_291_ .node rect,#chatgpt-mermaid-_r_291_ .node circle,#chatgpt-mermaid-_r_291_ .node ellipse,#chatgpt-mermaid-_r_291_ .node polygon,#chatgpt-mermaid-_r_291_ .node path{fill:rgb(0, 40, 77);stroke:rgba(255, 255, 255, 0.1);stroke-width:1px;}#chatgpt-mermaid-_r_291_ .node rect{rx:16px;ry:16px;}#chatgpt-mermaid-_r_291_ .mermaid-decision .label-container{fill:rgb(0, 14, 26);stroke:rgb(26, 62, 95);stroke-dasharray:2,2;}#chatgpt-mermaid-_r_291_ .edgePaths .flowchart-link{stroke:rgb(175, 175, 175);stroke-width:1px;stroke-linecap:round;stroke-linejoin:round;}#chatgpt-mermaid-_r_291_ .marker{fill:rgb(175, 175, 175);stroke:rgb(175, 175, 175);}#chatgpt-mermaid-_r_291_ :root{--mermaid-font-family:-apple-system-body,ui-sans-serif,-apple-system,system-ui,"Segoe UI",Helvetica,"Apple Color Emoji",Arial,sans-serif,"Segoe UI Emoji","Segoe UI Symbol";}Job 1 DemandMRPJob 2 DemandJob 3 DemandCheck Eligible StockCheck Incoming SupplyCalculate ShortagePurchase Required?Purchase RequisitionPurchase OrderGRNIncoming QCAvailable InventoryMaterial AllocationYesPassNo
+Example
+Material	Required	Free stock	Eligible incoming	Shortage
+Paper	2,805	1,000	500	1,305
+Cyan Ink	2 kg	5 kg	0	0
+Film	15 kg	5 kg	5 kg	5 kg
+Glue	5 kg	10 kg	0	0
+The purchasing engine can then apply minimum order quantities, safety stock, lead times and pack-size rules.
+Incoming supply should be counted once and only when it is expected by the required date.
+
+Step 11. Material reservation
+Material reservation allocates available stock to a production job.
+Suppose the warehouse has 10,000 sheets.
+Particular	Quantity
+Physical warehouse stock	10,000
+Reserved for JC-0123	2,805
+Free stock	7,195
+Physically issued	0
+Reservation does not physically move stock.
+Your existing reservation during MR approval can remain, provided that:
+* Only eligible stock is reserved.
+* Other jobs cannot consume the same allocation.
+* Release revalidates the reservation.
+* Cancellation releases unused reservations.
+* Blocked lots cannot be issued or consumed.
+* Reservation is reduced correctly when material is issued.
+
+PHASE 4 — PRODUCTION RELEASE AND SCHEDULING
+Step 12. Production release
+Production release authorises manufacturing execution.
+The system should perform a readiness review.
+Validation	Required
+Approved production plan	Yes
+Approved artwork	Yes
+Process orders generated	Yes
+Required material availability	According to release policy
+Material reservations	Yes
+Machine feasibility	Yes
+Required tooling plan	Yes
+QC requirements defined	Yes
+Active blocking hold	No
+For your initial implementation, I recommend retaining full-material readiness before release.
+Additionally, every operation must independently validate its own readiness before starting.
+Work Order lifecycle
+#chatgpt-mermaid-_r_298_{font-family:-apple-system-body,ui-sans-serif,-apple-system,system-ui,"Segoe UI",Helvetica,"Apple Color Emoji",Arial,sans-serif,"Segoe UI Emoji","Segoe UI Symbol";font-size:16px;fill:rgb(237, 237, 237);}@keyframes edge-animation-frame{from{stroke-dashoffset:0;}}@keyframes dash{to{stroke-dashoffset:0;}}#chatgpt-mermaid-_r_298_ .edge-animation-slow{stroke-dasharray:9,5!important;stroke-dashoffset:900;animation:dash 50s linear infinite;stroke-linecap:round;}#chatgpt-mermaid-_r_298_ .edge-animation-fast{stroke-dasharray:9,5!important;stroke-dashoffset:900;animation:dash 20s linear infinite;stroke-linecap:round;}#chatgpt-mermaid-_r_298_ .error-icon{fill:rgb(48, 48, 48);}#chatgpt-mermaid-_r_298_ .error-text{fill:rgb(237, 237, 237);stroke:rgb(237, 237, 237);}#chatgpt-mermaid-_r_298_ .edge-thickness-normal{stroke-width:1px;}#chatgpt-mermaid-_r_298_ .edge-thickness-thick{stroke-width:3.5px;}#chatgpt-mermaid-_r_298_ .edge-pattern-solid{stroke-dasharray:0;}#chatgpt-mermaid-_r_298_ .edge-thickness-invisible{stroke-width:0;fill:none;}#chatgpt-mermaid-_r_298_ .edge-pattern-dashed{stroke-dasharray:3;}#chatgpt-mermaid-_r_298_ .edge-pattern-dotted{stroke-dasharray:2;}#chatgpt-mermaid-_r_298_ .marker{fill:rgb(175, 175, 175);stroke:rgb(175, 175, 175);}#chatgpt-mermaid-_r_298_ .marker.cross{stroke:rgb(175, 175, 175);}#chatgpt-mermaid-_r_298_ svg{font-family:-apple-system-body,ui-sans-serif,-apple-system,system-ui,"Segoe UI",Helvetica,"Apple Color Emoji",Arial,sans-serif,"Segoe UI Emoji","Segoe UI Symbol";font-size:16px;}#chatgpt-mermaid-_r_298_ p{margin:0;}#chatgpt-mermaid-_r_298_ defs [id$="-barbEnd"]{fill:rgb(175, 175, 175);stroke:rgb(175, 175, 175);}#chatgpt-mermaid-_r_298_ g.stateGroup text{fill:rgb(31, 78, 148);stroke:none;font-size:10px;}#chatgpt-mermaid-_r_298_ g.stateGroup text{fill:rgb(237, 237, 237);stroke:none;font-size:10px;}#chatgpt-mermaid-_r_298_ g.stateGroup .state-title{font-weight:bolder;fill:rgb(237, 237, 237);}#chatgpt-mermaid-_r_298_ g.stateGroup rect{fill:rgb(9, 23, 44);stroke:rgb(31, 78, 148);}#chatgpt-mermaid-_r_298_ g.stateGroup line{stroke:rgb(175, 175, 175);stroke-width:1;}#chatgpt-mermaid-_r_298_ .transition{stroke:rgb(175, 175, 175);stroke-width:1;fill:none;}#chatgpt-mermaid-_r_298_ .stateGroup .composit{fill:transparent;border-bottom:1px;}#chatgpt-mermaid-_r_298_ .stateGroup .alt-composit{fill:#e0e0e0;border-bottom:1px;}#chatgpt-mermaid-_r_298_ .state-note{stroke:rgb(58, 132, 63);fill:rgb(48, 48, 48);}#chatgpt-mermaid-_r_298_ .state-note text{fill:rgb(237, 237, 237);stroke:none;font-size:10px;}#chatgpt-mermaid-_r_298_ .stateLabel .box{stroke:none;stroke-width:0;fill:rgb(9, 23, 44);opacity:0.5;}#chatgpt-mermaid-_r_298_ .edgeLabel .label rect{fill:rgb(9, 23, 44);opacity:0.5;}#chatgpt-mermaid-_r_298_ .edgeLabel{background-color:rgb(0, 0, 0);text-align:center;}#chatgpt-mermaid-_r_298_ .edgeLabel p{background-color:rgb(0, 0, 0);}#chatgpt-mermaid-_r_298_ .edgeLabel rect{opacity:0.5;background-color:rgb(0, 0, 0);fill:rgb(0, 0, 0);}#chatgpt-mermaid-_r_298_ .edgeLabel .label text{fill:rgb(237, 237, 237);}#chatgpt-mermaid-_r_298_ .label div .edgeLabel{color:rgb(237, 237, 237);}#chatgpt-mermaid-_r_298_ .stateLabel text{fill:rgb(237, 237, 237);font-size:10px;font-weight:bold;}#chatgpt-mermaid-_r_298_ .node circle.state-start{fill:rgb(175, 175, 175);stroke:rgb(175, 175, 175);}#chatgpt-mermaid-_r_298_ .node .fork-join{fill:rgb(175, 175, 175);stroke:rgb(175, 175, 175);}#chatgpt-mermaid-_r_298_ .node circle.state-end{fill:rgb(31, 78, 148);stroke:transparent;stroke-width:1.5;}#chatgpt-mermaid-_r_298_ .end-state-inner{fill:transparent;stroke-width:1.5;}#chatgpt-mermaid-_r_298_ .node rect{fill:rgb(9, 23, 44);stroke:rgb(31, 78, 148);stroke-width:1px;}#chatgpt-mermaid-_r_298_ .node polygon{fill:rgb(9, 23, 44);stroke:rgb(31, 78, 148);stroke-width:1px;}#chatgpt-mermaid-_r_298_ [id$="-barbEnd"]{fill:rgb(175, 175, 175);}#chatgpt-mermaid-_r_298_ .statediagram-cluster rect{fill:rgb(9, 23, 44);stroke:rgb(31, 78, 148);stroke-width:1px;}#chatgpt-mermaid-_r_298_ .cluster-label,#chatgpt-mermaid-_r_298_ .nodeLabel{color:rgb(237, 237, 237);}#chatgpt-mermaid-_r_298_ .statediagram-cluster rect.outer{rx:5px;ry:5px;}#chatgpt-mermaid-_r_298_ .statediagram-state .divider{stroke:rgb(31, 78, 148);}#chatgpt-mermaid-_r_298_ .statediagram-state .title-state{rx:5px;ry:5px;}#chatgpt-mermaid-_r_298_ .statediagram-cluster.statediagram-cluster .inner{fill:transparent;}#chatgpt-mermaid-_r_298_ .statediagram-cluster.statediagram-cluster-alt .inner{fill:rgb(48, 48, 48);}#chatgpt-mermaid-_r_298_ .statediagram-cluster .inner{rx:0;ry:0;}#chatgpt-mermaid-_r_298_ .statediagram-state rect.basic{rx:5px;ry:5px;}#chatgpt-mermaid-_r_298_ .statediagram-state rect.divider{stroke-dasharray:10,10;fill:rgb(48, 48, 48);}#chatgpt-mermaid-_r_298_ .note-edge{stroke-dasharray:5;}#chatgpt-mermaid-_r_298_ .statediagram-note rect{fill:rgb(48, 48, 48);stroke:rgb(58, 132, 63);stroke-width:1px;rx:0;ry:0;}#chatgpt-mermaid-_r_298_ .statediagram-note rect{fill:rgb(48, 48, 48);stroke:rgb(58, 132, 63);stroke-width:1px;rx:0;ry:0;}#chatgpt-mermaid-_r_298_ .statediagram-note text{fill:rgb(237, 237, 237);}#chatgpt-mermaid-_r_298_ .statediagram-note .nodeLabel{color:rgb(237, 237, 237);}#chatgpt-mermaid-_r_298_ .statediagram .edgeLabel{color:red;}#chatgpt-mermaid-_r_298_ [id$="-dependencyStart"],#chatgpt-mermaid-_r_298_ [id$="-dependencyEnd"]{fill:rgb(175, 175, 175);stroke:rgb(175, 175, 175);stroke-width:1;}#chatgpt-mermaid-_r_298_ .statediagramTitleText{text-anchor:middle;font-size:18px;fill:rgb(237, 237, 237);}#chatgpt-mermaid-_r_298_ [data-look="neo"].statediagram-cluster rect{fill:rgb(9, 23, 44);stroke:url(#chatgpt-mermaid-_r_298_-gradient);stroke-width:1;}#chatgpt-mermaid-_r_298_ [data-look="neo"].statediagram-cluster rect.outer{rx:5px;ry:5px;filter:drop-shadow( 1px 2px 2px rgba(185,185,185,1));}#chatgpt-mermaid-_r_298_ .node .neo-node{stroke:rgb(31, 78, 148);}#chatgpt-mermaid-_r_298_ [data-look="neo"].node rect,#chatgpt-mermaid-_r_298_ [data-look="neo"].cluster rect,#chatgpt-mermaid-_r_298_ [data-look="neo"].node polygon{stroke:url(#chatgpt-mermaid-_r_298_-gradient);filter:drop-shadow( 1px 2px 2px rgba(185,185,185,1));}#chatgpt-mermaid-_r_298_ [data-look="neo"].swimlane.cluster rect{filter:none;}#chatgpt-mermaid-_r_298_ [data-look="neo"].node path{stroke:url(#chatgpt-mermaid-_r_298_-gradient);stroke-width:1px;}#chatgpt-mermaid-_r_298_ [data-look="neo"].node .outer-path{filter:drop-shadow( 1px 2px 2px rgba(185,185,185,1));}#chatgpt-mermaid-_r_298_ [data-look="neo"].node .neo-line path{stroke:rgb(31, 78, 148);filter:none;}#chatgpt-mermaid-_r_298_ [data-look="neo"].node circle{stroke:url(#chatgpt-mermaid-_r_298_-gradient);filter:drop-shadow( 1px 2px 2px rgba(185,185,185,1));}#chatgpt-mermaid-_r_298_ [data-look="neo"].node circle .state-start{fill:#000000;}#chatgpt-mermaid-_r_298_ [data-look="neo"].icon-shape .icon{fill:url(#chatgpt-mermaid-_r_298_-gradient);filter:drop-shadow( 1px 2px 2px rgba(185,185,185,1));}#chatgpt-mermaid-_r_298_ [data-look="neo"].icon-shape .icon-neo path{stroke:url(#chatgpt-mermaid-_r_298_-gradient);filter:drop-shadow( 1px 2px 2px rgba(185,185,185,1));}#chatgpt-mermaid-_r_298_ :root{--mermaid-font-family:-apple-system-body,ui-sans-serif,-apple-system,system-ui,"Segoe UI",Helvetica,"Apple Color Emoji",Arial,sans-serif,"Segoe UI Emoji","Segoe UI Symbol";}DraftPlannedAwaitingMaterialReadyForReleaseReleasedScheduledInProgressOnHoldProductionCompletedReconciliationTechnicallyClosedClosed
+Cancellation and controlled reopening should be available through separately authorised actions.
+
+Step 13. Production scheduling
+The scheduler allocates resources to each operation.
+Process	Resource	Planned duration
+Printing	Printing Machine 01	4 hours
+Lamination	External Vendor A	2 days
+Die Cutting	Die Cutter 02	3 hours
+Pasting	Pasting Machine 01	5 hours
+Packing	Packing Department	4 hours
+Scheduling must consider:
+* Machine availability
+* Machine compatibility
+* Existing production queue
+* Operator availability
+* Shift timings
+* Holidays
+* Setup and changeover time
+* Maintenance
+* Material expected availability
+* Job worker lead time
+* Transportation time
+* QC waiting time
+* Customer delivery date
+Job worker operations must have realistic lead times.
+The schedule should also support:
+* Drag-and-drop rescheduling
+* Priority changes
+* Machine reassignment
+* Split production runs
+* Emergency jobs
+* Breakdown-based rescheduling
+* Delivery delay warnings
+
+PHASE 5 — SHOP FLOOR EXECUTION
+Step 14. Material issue
+After release and scheduling, the production department requests the required material.
+#chatgpt-mermaid-_r_29f_{font-family:-apple-system-body,ui-sans-serif,-apple-system,system-ui,"Segoe UI",Helvetica,"Apple Color Emoji",Arial,sans-serif,"Segoe UI Emoji","Segoe UI Symbol";font-size:16px;fill:rgb(237, 237, 237);}@keyframes edge-animation-frame{from{stroke-dashoffset:0;}}@keyframes dash{to{stroke-dashoffset:0;}}#chatgpt-mermaid-_r_29f_ .edge-animation-slow{stroke-dasharray:9,5!important;stroke-dashoffset:900;animation:dash 50s linear infinite;stroke-linecap:round;}#chatgpt-mermaid-_r_29f_ .edge-animation-fast{stroke-dasharray:9,5!important;stroke-dashoffset:900;animation:dash 20s linear infinite;stroke-linecap:round;}#chatgpt-mermaid-_r_29f_ .error-icon{fill:rgb(48, 48, 48);}#chatgpt-mermaid-_r_29f_ .error-text{fill:rgb(237, 237, 237);stroke:rgb(237, 237, 237);}#chatgpt-mermaid-_r_29f_ .edge-thickness-normal{stroke-width:1px;}#chatgpt-mermaid-_r_29f_ .edge-thickness-thick{stroke-width:3.5px;}#chatgpt-mermaid-_r_29f_ .edge-pattern-solid{stroke-dasharray:0;}#chatgpt-mermaid-_r_29f_ .edge-thickness-invisible{stroke-width:0;fill:none;}#chatgpt-mermaid-_r_29f_ .edge-pattern-dashed{stroke-dasharray:3;}#chatgpt-mermaid-_r_29f_ .edge-pattern-dotted{stroke-dasharray:2;}#chatgpt-mermaid-_r_29f_ .marker{fill:rgb(175, 175, 175);stroke:rgb(175, 175, 175);}#chatgpt-mermaid-_r_29f_ .marker.cross{stroke:rgb(175, 175, 175);}#chatgpt-mermaid-_r_29f_ svg{font-family:-apple-system-body,ui-sans-serif,-apple-system,system-ui,"Segoe UI",Helvetica,"Apple Color Emoji",Arial,sans-serif,"Segoe UI Emoji","Segoe UI Symbol";font-size:16px;}#chatgpt-mermaid-_r_29f_ p{margin:0;}#chatgpt-mermaid-_r_29f_ .label{font-family:-apple-system-body,ui-sans-serif,-apple-system,system-ui,"Segoe UI",Helvetica,"Apple Color Emoji",Arial,sans-serif,"Segoe UI Emoji","Segoe UI Symbol";color:rgb(237, 237, 237);}#chatgpt-mermaid-_r_29f_ .cluster-label text{fill:rgb(237, 237, 237);}#chatgpt-mermaid-_r_29f_ .cluster-label span{color:rgb(237, 237, 237);}#chatgpt-mermaid-_r_29f_ .cluster-label span p{background-color:transparent;}#chatgpt-mermaid-_r_29f_ .label text,#chatgpt-mermaid-_r_29f_ span{fill:rgb(237, 237, 237);color:rgb(237, 237, 237);}#chatgpt-mermaid-_r_29f_ .node rect,#chatgpt-mermaid-_r_29f_ .node circle,#chatgpt-mermaid-_r_29f_ .node ellipse,#chatgpt-mermaid-_r_29f_ .node polygon,#chatgpt-mermaid-_r_29f_ .node path{fill:rgb(9, 23, 44);stroke:rgb(31, 78, 148);stroke-width:1px;}#chatgpt-mermaid-_r_29f_ .rough-node .label text,#chatgpt-mermaid-_r_29f_ .node .label text,#chatgpt-mermaid-_r_29f_ .image-shape .label,#chatgpt-mermaid-_r_29f_ .icon-shape .label{text-anchor:middle;}#chatgpt-mermaid-_r_29f_ .node .katex path{fill:#000;stroke:#000;stroke-width:1px;}#chatgpt-mermaid-_r_29f_ .rough-node .label,#chatgpt-mermaid-_r_29f_ .node .label,#chatgpt-mermaid-_r_29f_ .image-shape .label,#chatgpt-mermaid-_r_29f_ .icon-shape .label{text-align:center;}#chatgpt-mermaid-_r_29f_ .node.clickable{cursor:pointer;}#chatgpt-mermaid-_r_29f_ .root .anchor path{fill:rgb(175, 175, 175)!important;stroke-width:0;stroke:rgb(175, 175, 175);}#chatgpt-mermaid-_r_29f_ .arrowheadPath{fill:rgb(175, 175, 175);}#chatgpt-mermaid-_r_29f_ .edgePath .path{stroke:rgb(175, 175, 175);stroke-width:1px;}#chatgpt-mermaid-_r_29f_ .flowchart-link{stroke:rgb(175, 175, 175);fill:none;}#chatgpt-mermaid-_r_29f_ .edgeLabel{background-color:rgb(0, 0, 0);text-align:center;}#chatgpt-mermaid-_r_29f_ .edgeLabel p{background-color:rgb(0, 0, 0);}#chatgpt-mermaid-_r_29f_ .edgeLabel rect{opacity:0.5;background-color:rgb(0, 0, 0);fill:rgb(0, 0, 0);}#chatgpt-mermaid-_r_29f_ .labelBkg{background-color:rgba(0, 0, 0, 0.5);}#chatgpt-mermaid-_r_29f_ .cluster rect{fill:rgb(48, 48, 48);stroke:rgba(255, 255, 255, 0.15);stroke-width:1px;}#chatgpt-mermaid-_r_29f_ .cluster text{fill:rgb(237, 237, 237);}#chatgpt-mermaid-_r_29f_ .cluster span{color:rgb(237, 237, 237);}#chatgpt-mermaid-_r_29f_ div.mermaidTooltip{position:absolute;text-align:center;max-width:200px;padding:2px;font-family:-apple-system-body,ui-sans-serif,-apple-system,system-ui,"Segoe UI",Helvetica,"Apple Color Emoji",Arial,sans-serif,"Segoe UI Emoji","Segoe UI Symbol";font-size:12px;background:rgb(48, 48, 48);border:1px solid rgba(255, 255, 255, 0.15);border-radius:2px;pointer-events:none;z-index:100;}#chatgpt-mermaid-_r_29f_ .flowchartTitleText{text-anchor:middle;font-size:18px;fill:rgb(237, 237, 237);}#chatgpt-mermaid-_r_29f_ rect.text{fill:none;stroke-width:0;}#chatgpt-mermaid-_r_29f_ .icon-shape,#chatgpt-mermaid-_r_29f_ .image-shape{background-color:rgb(0, 0, 0);text-align:center;}#chatgpt-mermaid-_r_29f_ .icon-shape p,#chatgpt-mermaid-_r_29f_ .image-shape p{background-color:rgb(0, 0, 0);padding:2px;}#chatgpt-mermaid-_r_29f_ .icon-shape .label rect,#chatgpt-mermaid-_r_29f_ .image-shape .label rect{opacity:0.5;background-color:rgb(0, 0, 0);fill:rgb(0, 0, 0);}#chatgpt-mermaid-_r_29f_ .label-icon{display:inline-block;height:1em;overflow:visible;vertical-align:-0.125em;}#chatgpt-mermaid-_r_29f_ .node .label-icon path{fill:currentColor;stroke:revert;stroke-width:revert;}#chatgpt-mermaid-_r_29f_ .node .neo-node{stroke:rgb(31, 78, 148);}#chatgpt-mermaid-_r_29f_ [data-look="neo"].node rect,#chatgpt-mermaid-_r_29f_ [data-look="neo"].cluster rect,#chatgpt-mermaid-_r_29f_ [data-look="neo"].node polygon{stroke:url(#chatgpt-mermaid-_r_29f_-gradient);filter:drop-shadow( 1px 2px 2px rgba(185,185,185,1));}#chatgpt-mermaid-_r_29f_ [data-look="neo"].swimlane.cluster rect{filter:none;}#chatgpt-mermaid-_r_29f_ [data-look="neo"].node path{stroke:url(#chatgpt-mermaid-_r_29f_-gradient);stroke-width:1px;}#chatgpt-mermaid-_r_29f_ [data-look="neo"].node .outer-path{filter:drop-shadow( 1px 2px 2px rgba(185,185,185,1));}#chatgpt-mermaid-_r_29f_ [data-look="neo"].node .neo-line path{stroke:rgb(31, 78, 148);filter:none;}#chatgpt-mermaid-_r_29f_ [data-look="neo"].node circle{stroke:url(#chatgpt-mermaid-_r_29f_-gradient);filter:drop-shadow( 1px 2px 2px rgba(185,185,185,1));}#chatgpt-mermaid-_r_29f_ [data-look="neo"].node circle .state-start{fill:#000000;}#chatgpt-mermaid-_r_29f_ [data-look="neo"].icon-shape .icon{fill:url(#chatgpt-mermaid-_r_29f_-gradient);filter:drop-shadow( 1px 2px 2px rgba(185,185,185,1));}#chatgpt-mermaid-_r_29f_ [data-look="neo"].icon-shape .icon-neo path{stroke:url(#chatgpt-mermaid-_r_29f_-gradient);filter:drop-shadow( 1px 2px 2px rgba(185,185,185,1));}#chatgpt-mermaid-_r_29f_ .node text{font-size:14px;font-weight:600;letter-spacing:normal;fill:rgb(153, 206, 255);}#chatgpt-mermaid-_r_29f_ .edgeLabels text{font-size:13px;font-weight:600;letter-spacing:-0.08px;fill:rgb(153, 206, 255);}#chatgpt-mermaid-_r_29f_ .node tspan[font-weight="normal"],#chatgpt-mermaid-_r_29f_ .edgeLabels tspan[font-weight="normal"]{font-weight:600;}#chatgpt-mermaid-_r_29f_ .edgeLabel .label rect{opacity:1;rx:13px;ry:13px;fill:rgb(0, 14, 26);stroke:rgb(26, 62, 95);stroke-width:1px;}#chatgpt-mermaid-_r_29f_ .node rect,#chatgpt-mermaid-_r_29f_ .node circle,#chatgpt-mermaid-_r_29f_ .node ellipse,#chatgpt-mermaid-_r_29f_ .node polygon,#chatgpt-mermaid-_r_29f_ .node path{fill:rgb(0, 40, 77);stroke:rgba(255, 255, 255, 0.1);stroke-width:1px;}#chatgpt-mermaid-_r_29f_ .node rect{rx:16px;ry:16px;}#chatgpt-mermaid-_r_29f_ .mermaid-decision .label-container{fill:rgb(0, 14, 26);stroke:rgb(26, 62, 95);stroke-dasharray:2,2;}#chatgpt-mermaid-_r_29f_ .edgePaths .flowchart-link{stroke:rgb(175, 175, 175);stroke-width:1px;stroke-linecap:round;stroke-linejoin:round;}#chatgpt-mermaid-_r_29f_ .marker{fill:rgb(175, 175, 175);stroke:rgb(175, 175, 175);}#chatgpt-mermaid-_r_29f_ :root{--mermaid-font-family:-apple-system-body,ui-sans-serif,-apple-system,system-ui,"Segoe UI",Helvetica,"Apple Color Emoji",Arial,sans-serif,"Segoe UI Emoji","Segoe UI Symbol";}Released Work OrderMaterial Issue RequestStorekeeper Selects LotValidate Reservation and QCPrepare Issue SlipPhysical HandoverReceiver ConfirmationProduction Floor Inventory
+Material Issue — MI-0001
+Field	Value
+Job Card	JC-0123
+Process Order	OP-001
+Material	Paper 350 GSM
+Batch	PAPER-LOT-001
+Requested	2,805 sheets
+Issued	2,805 sheets
+From	Main Store
+To	Printing Floor
+Received by	Printing Operator
+Material can be issued in full or partially.
+For example:
+Requested	Received	Pending
+2,805	2,000	805
+The system should post the actual confirmed handover and track the outstanding quantity.
+Material issue and material consumption must remain separate transactions.
+
+Step 15. Operation readiness check
+Before the operator starts a process, the backend validates:
+Validation	Printing	Die Cutting
+Work Order released	Required	Required
+Correct machine	Required	Required
+Authorised operator	Required	Required
+Eligible material for intended run	Required	Required
+Previous approved WIP	N/A	Required
+Printing plates	Required	N/A
+Approved die	N/A	Required
+Active quality hold	Must be clear	Must be clear
+If an operator wants to start a run of 1,000 sheets, the system should check whether sufficient eligible inputs exist for that run.
+Having one sheet on the floor should never authorise a 1,000-sheet run.
+
+Step 16. Machine setup and first-piece QC
+Before mass production starts:
+1. Operator prepares the machine.
+2. Required tools are installed.
+3. Material is loaded.
+4. Setup time is recorded.
+5. Trial production is performed.
+6. Setup wastage is recorded.
+7. First-piece QC is requested where required.
+8. QC approves the sample.
+9. Mass production begins.
+#chatgpt-mermaid-_r_29m_{font-family:-apple-system-body,ui-sans-serif,-apple-system,system-ui,"Segoe UI",Helvetica,"Apple Color Emoji",Arial,sans-serif,"Segoe UI Emoji","Segoe UI Symbol";font-size:16px;fill:rgb(237, 237, 237);}@keyframes edge-animation-frame{from{stroke-dashoffset:0;}}@keyframes dash{to{stroke-dashoffset:0;}}#chatgpt-mermaid-_r_29m_ .edge-animation-slow{stroke-dasharray:9,5!important;stroke-dashoffset:900;animation:dash 50s linear infinite;stroke-linecap:round;}#chatgpt-mermaid-_r_29m_ .edge-animation-fast{stroke-dasharray:9,5!important;stroke-dashoffset:900;animation:dash 20s linear infinite;stroke-linecap:round;}#chatgpt-mermaid-_r_29m_ .error-icon{fill:rgb(48, 48, 48);}#chatgpt-mermaid-_r_29m_ .error-text{fill:rgb(237, 237, 237);stroke:rgb(237, 237, 237);}#chatgpt-mermaid-_r_29m_ .edge-thickness-normal{stroke-width:1px;}#chatgpt-mermaid-_r_29m_ .edge-thickness-thick{stroke-width:3.5px;}#chatgpt-mermaid-_r_29m_ .edge-pattern-solid{stroke-dasharray:0;}#chatgpt-mermaid-_r_29m_ .edge-thickness-invisible{stroke-width:0;fill:none;}#chatgpt-mermaid-_r_29m_ .edge-pattern-dashed{stroke-dasharray:3;}#chatgpt-mermaid-_r_29m_ .edge-pattern-dotted{stroke-dasharray:2;}#chatgpt-mermaid-_r_29m_ .marker{fill:rgb(175, 175, 175);stroke:rgb(175, 175, 175);}#chatgpt-mermaid-_r_29m_ .marker.cross{stroke:rgb(175, 175, 175);}#chatgpt-mermaid-_r_29m_ svg{font-family:-apple-system-body,ui-sans-serif,-apple-system,system-ui,"Segoe UI",Helvetica,"Apple Color Emoji",Arial,sans-serif,"Segoe UI Emoji","Segoe UI Symbol";font-size:16px;}#chatgpt-mermaid-_r_29m_ p{margin:0;}#chatgpt-mermaid-_r_29m_ .label{font-family:-apple-system-body,ui-sans-serif,-apple-system,system-ui,"Segoe UI",Helvetica,"Apple Color Emoji",Arial,sans-serif,"Segoe UI Emoji","Segoe UI Symbol";color:rgb(237, 237, 237);}#chatgpt-mermaid-_r_29m_ .cluster-label text{fill:rgb(237, 237, 237);}#chatgpt-mermaid-_r_29m_ .cluster-label span{color:rgb(237, 237, 237);}#chatgpt-mermaid-_r_29m_ .cluster-label span p{background-color:transparent;}#chatgpt-mermaid-_r_29m_ .label text,#chatgpt-mermaid-_r_29m_ span{fill:rgb(237, 237, 237);color:rgb(237, 237, 237);}#chatgpt-mermaid-_r_29m_ .node rect,#chatgpt-mermaid-_r_29m_ .node circle,#chatgpt-mermaid-_r_29m_ .node ellipse,#chatgpt-mermaid-_r_29m_ .node polygon,#chatgpt-mermaid-_r_29m_ .node path{fill:rgb(9, 23, 44);stroke:rgb(31, 78, 148);stroke-width:1px;}#chatgpt-mermaid-_r_29m_ .rough-node .label text,#chatgpt-mermaid-_r_29m_ .node .label text,#chatgpt-mermaid-_r_29m_ .image-shape .label,#chatgpt-mermaid-_r_29m_ .icon-shape .label{text-anchor:middle;}#chatgpt-mermaid-_r_29m_ .node .katex path{fill:#000;stroke:#000;stroke-width:1px;}#chatgpt-mermaid-_r_29m_ .rough-node .label,#chatgpt-mermaid-_r_29m_ .node .label,#chatgpt-mermaid-_r_29m_ .image-shape .label,#chatgpt-mermaid-_r_29m_ .icon-shape .label{text-align:center;}#chatgpt-mermaid-_r_29m_ .node.clickable{cursor:pointer;}#chatgpt-mermaid-_r_29m_ .root .anchor path{fill:rgb(175, 175, 175)!important;stroke-width:0;stroke:rgb(175, 175, 175);}#chatgpt-mermaid-_r_29m_ .arrowheadPath{fill:rgb(175, 175, 175);}#chatgpt-mermaid-_r_29m_ .edgePath .path{stroke:rgb(175, 175, 175);stroke-width:1px;}#chatgpt-mermaid-_r_29m_ .flowchart-link{stroke:rgb(175, 175, 175);fill:none;}#chatgpt-mermaid-_r_29m_ .edgeLabel{background-color:rgb(0, 0, 0);text-align:center;}#chatgpt-mermaid-_r_29m_ .edgeLabel p{background-color:rgb(0, 0, 0);}#chatgpt-mermaid-_r_29m_ .edgeLabel rect{opacity:0.5;background-color:rgb(0, 0, 0);fill:rgb(0, 0, 0);}#chatgpt-mermaid-_r_29m_ .labelBkg{background-color:rgba(0, 0, 0, 0.5);}#chatgpt-mermaid-_r_29m_ .cluster rect{fill:rgb(48, 48, 48);stroke:rgba(255, 255, 255, 0.15);stroke-width:1px;}#chatgpt-mermaid-_r_29m_ .cluster text{fill:rgb(237, 237, 237);}#chatgpt-mermaid-_r_29m_ .cluster span{color:rgb(237, 237, 237);}#chatgpt-mermaid-_r_29m_ div.mermaidTooltip{position:absolute;text-align:center;max-width:200px;padding:2px;font-family:-apple-system-body,ui-sans-serif,-apple-system,system-ui,"Segoe UI",Helvetica,"Apple Color Emoji",Arial,sans-serif,"Segoe UI Emoji","Segoe UI Symbol";font-size:12px;background:rgb(48, 48, 48);border:1px solid rgba(255, 255, 255, 0.15);border-radius:2px;pointer-events:none;z-index:100;}#chatgpt-mermaid-_r_29m_ .flowchartTitleText{text-anchor:middle;font-size:18px;fill:rgb(237, 237, 237);}#chatgpt-mermaid-_r_29m_ rect.text{fill:none;stroke-width:0;}#chatgpt-mermaid-_r_29m_ .icon-shape,#chatgpt-mermaid-_r_29m_ .image-shape{background-color:rgb(0, 0, 0);text-align:center;}#chatgpt-mermaid-_r_29m_ .icon-shape p,#chatgpt-mermaid-_r_29m_ .image-shape p{background-color:rgb(0, 0, 0);padding:2px;}#chatgpt-mermaid-_r_29m_ .icon-shape .label rect,#chatgpt-mermaid-_r_29m_ .image-shape .label rect{opacity:0.5;background-color:rgb(0, 0, 0);fill:rgb(0, 0, 0);}#chatgpt-mermaid-_r_29m_ .label-icon{display:inline-block;height:1em;overflow:visible;vertical-align:-0.125em;}#chatgpt-mermaid-_r_29m_ .node .label-icon path{fill:currentColor;stroke:revert;stroke-width:revert;}#chatgpt-mermaid-_r_29m_ .node .neo-node{stroke:rgb(31, 78, 148);}#chatgpt-mermaid-_r_29m_ [data-look="neo"].node rect,#chatgpt-mermaid-_r_29m_ [data-look="neo"].cluster rect,#chatgpt-mermaid-_r_29m_ [data-look="neo"].node polygon{stroke:url(#chatgpt-mermaid-_r_29m_-gradient);filter:drop-shadow( 1px 2px 2px rgba(185,185,185,1));}#chatgpt-mermaid-_r_29m_ [data-look="neo"].swimlane.cluster rect{filter:none;}#chatgpt-mermaid-_r_29m_ [data-look="neo"].node path{stroke:url(#chatgpt-mermaid-_r_29m_-gradient);stroke-width:1px;}#chatgpt-mermaid-_r_29m_ [data-look="neo"].node .outer-path{filter:drop-shadow( 1px 2px 2px rgba(185,185,185,1));}#chatgpt-mermaid-_r_29m_ [data-look="neo"].node .neo-line path{stroke:rgb(31, 78, 148);filter:none;}#chatgpt-mermaid-_r_29m_ [data-look="neo"].node circle{stroke:url(#chatgpt-mermaid-_r_29m_-gradient);filter:drop-shadow( 1px 2px 2px rgba(185,185,185,1));}#chatgpt-mermaid-_r_29m_ [data-look="neo"].node circle .state-start{fill:#000000;}#chatgpt-mermaid-_r_29m_ [data-look="neo"].icon-shape .icon{fill:url(#chatgpt-mermaid-_r_29m_-gradient);filter:drop-shadow( 1px 2px 2px rgba(185,185,185,1));}#chatgpt-mermaid-_r_29m_ [data-look="neo"].icon-shape .icon-neo path{stroke:url(#chatgpt-mermaid-_r_29m_-gradient);filter:drop-shadow( 1px 2px 2px rgba(185,185,185,1));}#chatgpt-mermaid-_r_29m_ .node text{font-size:14px;font-weight:600;letter-spacing:normal;fill:rgb(153, 206, 255);}#chatgpt-mermaid-_r_29m_ .edgeLabels text{font-size:13px;font-weight:600;letter-spacing:-0.08px;fill:rgb(153, 206, 255);}#chatgpt-mermaid-_r_29m_ .node tspan[font-weight="normal"],#chatgpt-mermaid-_r_29m_ .edgeLabels tspan[font-weight="normal"]{font-weight:600;}#chatgpt-mermaid-_r_29m_ .edgeLabel .label rect{opacity:1;rx:13px;ry:13px;fill:rgb(0, 14, 26);stroke:rgb(26, 62, 95);stroke-width:1px;}#chatgpt-mermaid-_r_29m_ .node rect,#chatgpt-mermaid-_r_29m_ .node circle,#chatgpt-mermaid-_r_29m_ .node ellipse,#chatgpt-mermaid-_r_29m_ .node polygon,#chatgpt-mermaid-_r_29m_ .node path{fill:rgb(0, 40, 77);stroke:rgba(255, 255, 255, 0.1);stroke-width:1px;}#chatgpt-mermaid-_r_29m_ .node rect{rx:16px;ry:16px;}#chatgpt-mermaid-_r_29m_ .mermaid-decision .label-container{fill:rgb(0, 14, 26);stroke:rgb(26, 62, 95);stroke-dasharray:2,2;}#chatgpt-mermaid-_r_29m_ .edgePaths .flowchart-link{stroke:rgb(175, 175, 175);stroke-width:1px;stroke-linecap:round;stroke-linejoin:round;}#chatgpt-mermaid-_r_29m_ .marker{fill:rgb(175, 175, 175);stroke:rgb(175, 175, 175);}#chatgpt-mermaid-_r_29m_ :root{--mermaid-font-family:-apple-system-body,ui-sans-serif,-apple-system,system-ui,"Segoe UI",Helvetica,"Apple Color Emoji",Arial,sans-serif,"Segoe UI Emoji","Segoe UI Symbol";}Machine SetupTrial ProductionFirst Piece QCMass ProductionMachine AdjustmentPassFail
+For printing, first-piece checks may include colour, registration, artwork and print alignment.
+For die cutting, checks may include dimensions, cutting accuracy and crease alignment.
+
+Step 17. Production execution
+The operator starts actual manufacturing.
+Every Process Order should support multiple production runs.
+For example:
+Run	Machine	Input	Output	Waste
+RUN-001	Printing 01	1,000	950	50
+RUN-002	Printing 01	1,000	980	20
+RUN-003	Printing 02	780	770	10
+Total		2,780	2,700	80
+Each production run should capture:
+* Work Order
+* Process Order
+* Machine
+* Operator
+* Shift
+* Start time
+* End time
+* Input quantity
+* Output quantity
+* Material consumption
+* Setup wastage
+* Running wastage
+* Downtime
+* Production batch
+* Remarks
+Operator machine screen
+Action	Purpose
+Start	Begin production
+Pause	Temporarily stop production
+Resume	Continue production
+Report Output	Submit partial production
+Record Waste	Record manufacturing loss
+Report Breakdown	Record machine failure
+Request Material	Request additional material
+Request QC	Submit output for inspection
+Complete	Finish execution
+The backend must protect all posting actions against duplicate submissions.
+
+PHASE 6 — IN-PROCESS QC AND WIP MANAGEMENT
+Step 18. Production output reporting
+After printing, the operator reports output.
+Particular	Quantity
+Total material issued	2,805
+Material consumed	2,780
+Setup waste	50
+Running waste	30
+Printed output	2,700
+Remaining unused	25
+The 2,700 sheets enter QC Pending WIP.
+They are physically manufactured but awaiting approval.
+The next process cannot consume them until the applicable QC release.
+
+Step 19. In-Process Quality Control
+Every applicable operation should generate a QC request automatically.
+The system should support four inspection stages.
+QC type	Purpose
+First-piece QC	Approve the initial sample
+During-production QC	Inspect production periodically
+Output QC	Approve completed production batches
+Final QC	Approve finished products for dispatch
+Printing output inspection
+Classification	Quantity
+Submitted for QC	2,700
+Accepted	2,650
+Rejected	20
+Rework	30
+Hold	0
+#chatgpt-mermaid-_r_29t_{font-family:-apple-system-body,ui-sans-serif,-apple-system,system-ui,"Segoe UI",Helvetica,"Apple Color Emoji",Arial,sans-serif,"Segoe UI Emoji","Segoe UI Symbol";font-size:16px;fill:rgb(237, 237, 237);}@keyframes edge-animation-frame{from{stroke-dashoffset:0;}}@keyframes dash{to{stroke-dashoffset:0;}}#chatgpt-mermaid-_r_29t_ .edge-animation-slow{stroke-dasharray:9,5!important;stroke-dashoffset:900;animation:dash 50s linear infinite;stroke-linecap:round;}#chatgpt-mermaid-_r_29t_ .edge-animation-fast{stroke-dasharray:9,5!important;stroke-dashoffset:900;animation:dash 20s linear infinite;stroke-linecap:round;}#chatgpt-mermaid-_r_29t_ .error-icon{fill:rgb(48, 48, 48);}#chatgpt-mermaid-_r_29t_ .error-text{fill:rgb(237, 237, 237);stroke:rgb(237, 237, 237);}#chatgpt-mermaid-_r_29t_ .edge-thickness-normal{stroke-width:1px;}#chatgpt-mermaid-_r_29t_ .edge-thickness-thick{stroke-width:3.5px;}#chatgpt-mermaid-_r_29t_ .edge-pattern-solid{stroke-dasharray:0;}#chatgpt-mermaid-_r_29t_ .edge-thickness-invisible{stroke-width:0;fill:none;}#chatgpt-mermaid-_r_29t_ .edge-pattern-dashed{stroke-dasharray:3;}#chatgpt-mermaid-_r_29t_ .edge-pattern-dotted{stroke-dasharray:2;}#chatgpt-mermaid-_r_29t_ .marker{fill:rgb(175, 175, 175);stroke:rgb(175, 175, 175);}#chatgpt-mermaid-_r_29t_ .marker.cross{stroke:rgb(175, 175, 175);}#chatgpt-mermaid-_r_29t_ svg{font-family:-apple-system-body,ui-sans-serif,-apple-system,system-ui,"Segoe UI",Helvetica,"Apple Color Emoji",Arial,sans-serif,"Segoe UI Emoji","Segoe UI Symbol";font-size:16px;}#chatgpt-mermaid-_r_29t_ p{margin:0;}#chatgpt-mermaid-_r_29t_ .label{font-family:-apple-system-body,ui-sans-serif,-apple-system,system-ui,"Segoe UI",Helvetica,"Apple Color Emoji",Arial,sans-serif,"Segoe UI Emoji","Segoe UI Symbol";color:rgb(237, 237, 237);}#chatgpt-mermaid-_r_29t_ .cluster-label text{fill:rgb(237, 237, 237);}#chatgpt-mermaid-_r_29t_ .cluster-label span{color:rgb(237, 237, 237);}#chatgpt-mermaid-_r_29t_ .cluster-label span p{background-color:transparent;}#chatgpt-mermaid-_r_29t_ .label text,#chatgpt-mermaid-_r_29t_ span{fill:rgb(237, 237, 237);color:rgb(237, 237, 237);}#chatgpt-mermaid-_r_29t_ .node rect,#chatgpt-mermaid-_r_29t_ .node circle,#chatgpt-mermaid-_r_29t_ .node ellipse,#chatgpt-mermaid-_r_29t_ .node polygon,#chatgpt-mermaid-_r_29t_ .node path{fill:rgb(9, 23, 44);stroke:rgb(31, 78, 148);stroke-width:1px;}#chatgpt-mermaid-_r_29t_ .rough-node .label text,#chatgpt-mermaid-_r_29t_ .node .label text,#chatgpt-mermaid-_r_29t_ .image-shape .label,#chatgpt-mermaid-_r_29t_ .icon-shape .label{text-anchor:middle;}#chatgpt-mermaid-_r_29t_ .node .katex path{fill:#000;stroke:#000;stroke-width:1px;}#chatgpt-mermaid-_r_29t_ .rough-node .label,#chatgpt-mermaid-_r_29t_ .node .label,#chatgpt-mermaid-_r_29t_ .image-shape .label,#chatgpt-mermaid-_r_29t_ .icon-shape .label{text-align:center;}#chatgpt-mermaid-_r_29t_ .node.clickable{cursor:pointer;}#chatgpt-mermaid-_r_29t_ .root .anchor path{fill:rgb(175, 175, 175)!important;stroke-width:0;stroke:rgb(175, 175, 175);}#chatgpt-mermaid-_r_29t_ .arrowheadPath{fill:rgb(175, 175, 175);}#chatgpt-mermaid-_r_29t_ .edgePath .path{stroke:rgb(175, 175, 175);stroke-width:1px;}#chatgpt-mermaid-_r_29t_ .flowchart-link{stroke:rgb(175, 175, 175);fill:none;}#chatgpt-mermaid-_r_29t_ .edgeLabel{background-color:rgb(0, 0, 0);text-align:center;}#chatgpt-mermaid-_r_29t_ .edgeLabel p{background-color:rgb(0, 0, 0);}#chatgpt-mermaid-_r_29t_ .edgeLabel rect{opacity:0.5;background-color:rgb(0, 0, 0);fill:rgb(0, 0, 0);}#chatgpt-mermaid-_r_29t_ .labelBkg{background-color:rgba(0, 0, 0, 0.5);}#chatgpt-mermaid-_r_29t_ .cluster rect{fill:rgb(48, 48, 48);stroke:rgba(255, 255, 255, 0.15);stroke-width:1px;}#chatgpt-mermaid-_r_29t_ .cluster text{fill:rgb(237, 237, 237);}#chatgpt-mermaid-_r_29t_ .cluster span{color:rgb(237, 237, 237);}#chatgpt-mermaid-_r_29t_ div.mermaidTooltip{position:absolute;text-align:center;max-width:200px;padding:2px;font-family:-apple-system-body,ui-sans-serif,-apple-system,system-ui,"Segoe UI",Helvetica,"Apple Color Emoji",Arial,sans-serif,"Segoe UI Emoji","Segoe UI Symbol";font-size:12px;background:rgb(48, 48, 48);border:1px solid rgba(255, 255, 255, 0.15);border-radius:2px;pointer-events:none;z-index:100;}#chatgpt-mermaid-_r_29t_ .flowchartTitleText{text-anchor:middle;font-size:18px;fill:rgb(237, 237, 237);}#chatgpt-mermaid-_r_29t_ rect.text{fill:none;stroke-width:0;}#chatgpt-mermaid-_r_29t_ .icon-shape,#chatgpt-mermaid-_r_29t_ .image-shape{background-color:rgb(0, 0, 0);text-align:center;}#chatgpt-mermaid-_r_29t_ .icon-shape p,#chatgpt-mermaid-_r_29t_ .image-shape p{background-color:rgb(0, 0, 0);padding:2px;}#chatgpt-mermaid-_r_29t_ .icon-shape .label rect,#chatgpt-mermaid-_r_29t_ .image-shape .label rect{opacity:0.5;background-color:rgb(0, 0, 0);fill:rgb(0, 0, 0);}#chatgpt-mermaid-_r_29t_ .label-icon{display:inline-block;height:1em;overflow:visible;vertical-align:-0.125em;}#chatgpt-mermaid-_r_29t_ .node .label-icon path{fill:currentColor;stroke:revert;stroke-width:revert;}#chatgpt-mermaid-_r_29t_ .node .neo-node{stroke:rgb(31, 78, 148);}#chatgpt-mermaid-_r_29t_ [data-look="neo"].node rect,#chatgpt-mermaid-_r_29t_ [data-look="neo"].cluster rect,#chatgpt-mermaid-_r_29t_ [data-look="neo"].node polygon{stroke:url(#chatgpt-mermaid-_r_29t_-gradient);filter:drop-shadow( 1px 2px 2px rgba(185,185,185,1));}#chatgpt-mermaid-_r_29t_ [data-look="neo"].swimlane.cluster rect{filter:none;}#chatgpt-mermaid-_r_29t_ [data-look="neo"].node path{stroke:url(#chatgpt-mermaid-_r_29t_-gradient);stroke-width:1px;}#chatgpt-mermaid-_r_29t_ [data-look="neo"].node .outer-path{filter:drop-shadow( 1px 2px 2px rgba(185,185,185,1));}#chatgpt-mermaid-_r_29t_ [data-look="neo"].node .neo-line path{stroke:rgb(31, 78, 148);filter:none;}#chatgpt-mermaid-_r_29t_ [data-look="neo"].node circle{stroke:url(#chatgpt-mermaid-_r_29t_-gradient);filter:drop-shadow( 1px 2px 2px rgba(185,185,185,1));}#chatgpt-mermaid-_r_29t_ [data-look="neo"].node circle .state-start{fill:#000000;}#chatgpt-mermaid-_r_29t_ [data-look="neo"].icon-shape .icon{fill:url(#chatgpt-mermaid-_r_29t_-gradient);filter:drop-shadow( 1px 2px 2px rgba(185,185,185,1));}#chatgpt-mermaid-_r_29t_ [data-look="neo"].icon-shape .icon-neo path{stroke:url(#chatgpt-mermaid-_r_29t_-gradient);filter:drop-shadow( 1px 2px 2px rgba(185,185,185,1));}#chatgpt-mermaid-_r_29t_ .node text{font-size:14px;font-weight:600;letter-spacing:normal;fill:rgb(153, 206, 255);}#chatgpt-mermaid-_r_29t_ .edgeLabels text{font-size:13px;font-weight:600;letter-spacing:-0.08px;fill:rgb(153, 206, 255);}#chatgpt-mermaid-_r_29t_ .node tspan[font-weight="normal"],#chatgpt-mermaid-_r_29t_ .edgeLabels tspan[font-weight="normal"]{font-weight:600;}#chatgpt-mermaid-_r_29t_ .edgeLabel .label rect{opacity:1;rx:13px;ry:13px;fill:rgb(0, 14, 26);stroke:rgb(26, 62, 95);stroke-width:1px;}#chatgpt-mermaid-_r_29t_ .node rect,#chatgpt-mermaid-_r_29t_ .node circle,#chatgpt-mermaid-_r_29t_ .node ellipse,#chatgpt-mermaid-_r_29t_ .node polygon,#chatgpt-mermaid-_r_29t_ .node path{fill:rgb(0, 40, 77);stroke:rgba(255, 255, 255, 0.1);stroke-width:1px;}#chatgpt-mermaid-_r_29t_ .node rect{rx:16px;ry:16px;}#chatgpt-mermaid-_r_29t_ .mermaid-decision .label-container{fill:rgb(0, 14, 26);stroke:rgb(26, 62, 95);stroke-dasharray:2,2;}#chatgpt-mermaid-_r_29t_ .edgePaths .flowchart-link{stroke:rgb(175, 175, 175);stroke-width:1px;stroke-linecap:round;stroke-linejoin:round;}#chatgpt-mermaid-_r_29t_ .marker{fill:rgb(175, 175, 175);stroke:rgb(175, 175, 175);}#chatgpt-mermaid-_r_29t_ :root{--mermaid-font-family:-apple-system-body,ui-sans-serif,-apple-system,system-ui,"Segoe UI",Helvetica,"Apple Color Emoji",Arial,sans-serif,"Segoe UI Emoji","Segoe UI Symbol";}2700 Printed SheetsQC Inspection2650 Accepted20 Rejected30 ReworkApproved WIPRejection NoteScrap or Other DispositionRework OrderReinspectionPassFail
+Assume all 30 reworked sheets pass reinspection.
+Total approved printing output becomes:
+2,650 + 30 = 2,680 sheets
+Rework must retain the original production batch reference and must never inflate the original production quantity.
+
+Step 20. WIP transfer to the next process
+After QC approval, production output becomes eligible for transfer.
+WIP Transfer — WT-0001
+Field	Value
+Job Card	JC-0123
+From Process	Printing
+To Process	Lamination
+Approved quantity	2,680 sheets
+Transfer quantity	2,680 sheets
+Pending transfer	0
+QC reference	IPQC-0001
+Status	Transferred
+For every operation, the system follows this principle.
+#chatgpt-mermaid-_r_2a4_{font-family:-apple-system-body,ui-sans-serif,-apple-system,system-ui,"Segoe UI",Helvetica,"Apple Color Emoji",Arial,sans-serif,"Segoe UI Emoji","Segoe UI Symbol";font-size:16px;fill:rgb(237, 237, 237);}@keyframes edge-animation-frame{from{stroke-dashoffset:0;}}@keyframes dash{to{stroke-dashoffset:0;}}#chatgpt-mermaid-_r_2a4_ .edge-animation-slow{stroke-dasharray:9,5!important;stroke-dashoffset:900;animation:dash 50s linear infinite;stroke-linecap:round;}#chatgpt-mermaid-_r_2a4_ .edge-animation-fast{stroke-dasharray:9,5!important;stroke-dashoffset:900;animation:dash 20s linear infinite;stroke-linecap:round;}#chatgpt-mermaid-_r_2a4_ .error-icon{fill:rgb(48, 48, 48);}#chatgpt-mermaid-_r_2a4_ .error-text{fill:rgb(237, 237, 237);stroke:rgb(237, 237, 237);}#chatgpt-mermaid-_r_2a4_ .edge-thickness-normal{stroke-width:1px;}#chatgpt-mermaid-_r_2a4_ .edge-thickness-thick{stroke-width:3.5px;}#chatgpt-mermaid-_r_2a4_ .edge-pattern-solid{stroke-dasharray:0;}#chatgpt-mermaid-_r_2a4_ .edge-thickness-invisible{stroke-width:0;fill:none;}#chatgpt-mermaid-_r_2a4_ .edge-pattern-dashed{stroke-dasharray:3;}#chatgpt-mermaid-_r_2a4_ .edge-pattern-dotted{stroke-dasharray:2;}#chatgpt-mermaid-_r_2a4_ .marker{fill:rgb(175, 175, 175);stroke:rgb(175, 175, 175);}#chatgpt-mermaid-_r_2a4_ .marker.cross{stroke:rgb(175, 175, 175);}#chatgpt-mermaid-_r_2a4_ svg{font-family:-apple-system-body,ui-sans-serif,-apple-system,system-ui,"Segoe UI",Helvetica,"Apple Color Emoji",Arial,sans-serif,"Segoe UI Emoji","Segoe UI Symbol";font-size:16px;}#chatgpt-mermaid-_r_2a4_ p{margin:0;}#chatgpt-mermaid-_r_2a4_ .label{font-family:-apple-system-body,ui-sans-serif,-apple-system,system-ui,"Segoe UI",Helvetica,"Apple Color Emoji",Arial,sans-serif,"Segoe UI Emoji","Segoe UI Symbol";color:rgb(237, 237, 237);}#chatgpt-mermaid-_r_2a4_ .cluster-label text{fill:rgb(237, 237, 237);}#chatgpt-mermaid-_r_2a4_ .cluster-label span{color:rgb(237, 237, 237);}#chatgpt-mermaid-_r_2a4_ .cluster-label span p{background-color:transparent;}#chatgpt-mermaid-_r_2a4_ .label text,#chatgpt-mermaid-_r_2a4_ span{fill:rgb(237, 237, 237);color:rgb(237, 237, 237);}#chatgpt-mermaid-_r_2a4_ .node rect,#chatgpt-mermaid-_r_2a4_ .node circle,#chatgpt-mermaid-_r_2a4_ .node ellipse,#chatgpt-mermaid-_r_2a4_ .node polygon,#chatgpt-mermaid-_r_2a4_ .node path{fill:rgb(9, 23, 44);stroke:rgb(31, 78, 148);stroke-width:1px;}#chatgpt-mermaid-_r_2a4_ .rough-node .label text,#chatgpt-mermaid-_r_2a4_ .node .label text,#chatgpt-mermaid-_r_2a4_ .image-shape .label,#chatgpt-mermaid-_r_2a4_ .icon-shape .label{text-anchor:middle;}#chatgpt-mermaid-_r_2a4_ .node .katex path{fill:#000;stroke:#000;stroke-width:1px;}#chatgpt-mermaid-_r_2a4_ .rough-node .label,#chatgpt-mermaid-_r_2a4_ .node .label,#chatgpt-mermaid-_r_2a4_ .image-shape .label,#chatgpt-mermaid-_r_2a4_ .icon-shape .label{text-align:center;}#chatgpt-mermaid-_r_2a4_ .node.clickable{cursor:pointer;}#chatgpt-mermaid-_r_2a4_ .root .anchor path{fill:rgb(175, 175, 175)!important;stroke-width:0;stroke:rgb(175, 175, 175);}#chatgpt-mermaid-_r_2a4_ .arrowheadPath{fill:rgb(175, 175, 175);}#chatgpt-mermaid-_r_2a4_ .edgePath .path{stroke:rgb(175, 175, 175);stroke-width:1px;}#chatgpt-mermaid-_r_2a4_ .flowchart-link{stroke:rgb(175, 175, 175);fill:none;}#chatgpt-mermaid-_r_2a4_ .edgeLabel{background-color:rgb(0, 0, 0);text-align:center;}#chatgpt-mermaid-_r_2a4_ .edgeLabel p{background-color:rgb(0, 0, 0);}#chatgpt-mermaid-_r_2a4_ .edgeLabel rect{opacity:0.5;background-color:rgb(0, 0, 0);fill:rgb(0, 0, 0);}#chatgpt-mermaid-_r_2a4_ .labelBkg{background-color:rgba(0, 0, 0, 0.5);}#chatgpt-mermaid-_r_2a4_ .cluster rect{fill:rgb(48, 48, 48);stroke:rgba(255, 255, 255, 0.15);stroke-width:1px;}#chatgpt-mermaid-_r_2a4_ .cluster text{fill:rgb(237, 237, 237);}#chatgpt-mermaid-_r_2a4_ .cluster span{color:rgb(237, 237, 237);}#chatgpt-mermaid-_r_2a4_ div.mermaidTooltip{position:absolute;text-align:center;max-width:200px;padding:2px;font-family:-apple-system-body,ui-sans-serif,-apple-system,system-ui,"Segoe UI",Helvetica,"Apple Color Emoji",Arial,sans-serif,"Segoe UI Emoji","Segoe UI Symbol";font-size:12px;background:rgb(48, 48, 48);border:1px solid rgba(255, 255, 255, 0.15);border-radius:2px;pointer-events:none;z-index:100;}#chatgpt-mermaid-_r_2a4_ .flowchartTitleText{text-anchor:middle;font-size:18px;fill:rgb(237, 237, 237);}#chatgpt-mermaid-_r_2a4_ rect.text{fill:none;stroke-width:0;}#chatgpt-mermaid-_r_2a4_ .icon-shape,#chatgpt-mermaid-_r_2a4_ .image-shape{background-color:rgb(0, 0, 0);text-align:center;}#chatgpt-mermaid-_r_2a4_ .icon-shape p,#chatgpt-mermaid-_r_2a4_ .image-shape p{background-color:rgb(0, 0, 0);padding:2px;}#chatgpt-mermaid-_r_2a4_ .icon-shape .label rect,#chatgpt-mermaid-_r_2a4_ .image-shape .label rect{opacity:0.5;background-color:rgb(0, 0, 0);fill:rgb(0, 0, 0);}#chatgpt-mermaid-_r_2a4_ .label-icon{display:inline-block;height:1em;overflow:visible;vertical-align:-0.125em;}#chatgpt-mermaid-_r_2a4_ .node .label-icon path{fill:currentColor;stroke:revert;stroke-width:revert;}#chatgpt-mermaid-_r_2a4_ .node .neo-node{stroke:rgb(31, 78, 148);}#chatgpt-mermaid-_r_2a4_ [data-look="neo"].node rect,#chatgpt-mermaid-_r_2a4_ [data-look="neo"].cluster rect,#chatgpt-mermaid-_r_2a4_ [data-look="neo"].node polygon{stroke:url(#chatgpt-mermaid-_r_2a4_-gradient);filter:drop-shadow( 1px 2px 2px rgba(185,185,185,1));}#chatgpt-mermaid-_r_2a4_ [data-look="neo"].swimlane.cluster rect{filter:none;}#chatgpt-mermaid-_r_2a4_ [data-look="neo"].node path{stroke:url(#chatgpt-mermaid-_r_2a4_-gradient);stroke-width:1px;}#chatgpt-mermaid-_r_2a4_ [data-look="neo"].node .outer-path{filter:drop-shadow( 1px 2px 2px rgba(185,185,185,1));}#chatgpt-mermaid-_r_2a4_ [data-look="neo"].node .neo-line path{stroke:rgb(31, 78, 148);filter:none;}#chatgpt-mermaid-_r_2a4_ [data-look="neo"].node circle{stroke:url(#chatgpt-mermaid-_r_2a4_-gradient);filter:drop-shadow( 1px 2px 2px rgba(185,185,185,1));}#chatgpt-mermaid-_r_2a4_ [data-look="neo"].node circle .state-start{fill:#000000;}#chatgpt-mermaid-_r_2a4_ [data-look="neo"].icon-shape .icon{fill:url(#chatgpt-mermaid-_r_2a4_-gradient);filter:drop-shadow( 1px 2px 2px rgba(185,185,185,1));}#chatgpt-mermaid-_r_2a4_ [data-look="neo"].icon-shape .icon-neo path{stroke:url(#chatgpt-mermaid-_r_2a4_-gradient);filter:drop-shadow( 1px 2px 2px rgba(185,185,185,1));}#chatgpt-mermaid-_r_2a4_ .node text{font-size:14px;font-weight:600;letter-spacing:normal;fill:rgb(153, 206, 255);}#chatgpt-mermaid-_r_2a4_ .edgeLabels text{font-size:13px;font-weight:600;letter-spacing:-0.08px;fill:rgb(153, 206, 255);}#chatgpt-mermaid-_r_2a4_ .node tspan[font-weight="normal"],#chatgpt-mermaid-_r_2a4_ .edgeLabels tspan[font-weight="normal"]{font-weight:600;}#chatgpt-mermaid-_r_2a4_ .edgeLabel .label rect{opacity:1;rx:13px;ry:13px;fill:rgb(0, 14, 26);stroke:rgb(26, 62, 95);stroke-width:1px;}#chatgpt-mermaid-_r_2a4_ .node rect,#chatgpt-mermaid-_r_2a4_ .node circle,#chatgpt-mermaid-_r_2a4_ .node ellipse,#chatgpt-mermaid-_r_2a4_ .node polygon,#chatgpt-mermaid-_r_2a4_ .node path{fill:rgb(0, 40, 77);stroke:rgba(255, 255, 255, 0.1);stroke-width:1px;}#chatgpt-mermaid-_r_2a4_ .node rect{rx:16px;ry:16px;}#chatgpt-mermaid-_r_2a4_ .mermaid-decision .label-container{fill:rgb(0, 14, 26);stroke:rgb(26, 62, 95);stroke-dasharray:2,2;}#chatgpt-mermaid-_r_2a4_ .edgePaths .flowchart-link{stroke:rgb(175, 175, 175);stroke-width:1px;stroke-linecap:round;stroke-linejoin:round;}#chatgpt-mermaid-_r_2a4_ .marker{fill:rgb(175, 175, 175);stroke:rgb(175, 175, 175);}#chatgpt-mermaid-_r_2a4_ :root{--mermaid-font-family:-apple-system-body,ui-sans-serif,-apple-system,system-ui,"Segoe UI",Helvetica,"Apple Color Emoji",Arial,sans-serif,"Segoe UI Emoji","Segoe UI Symbol";}Process ExecutionReport OutputQC PendingQuality InspectionApproved WIPWIP TransferReceiving ConfirmationNext Process ReadyQuality DispositionAcceptedFailed
+The system should support partial transfers and full-process completion policies.
+Example of overlapping production
+Time	Printing completed	QC approved	Lamination processed
+10 AM	5,000	4,900	0
+12 PM	10,000	9,800	4,000
+2 PM	15,000	14,700	8,000
+4 PM	20,000	19,600	13,000
+Quantities are cumulative.
+This allows the factory to reduce waiting time between departments.
+
+PHASE 7 — JOB WORK / SUBCONTRACTING
+Step 21. External manufacturing process
+When an operation is performed by an external job worker, the system follows a different execution path.
+#chatgpt-mermaid-_r_2an_{font-family:-apple-system-body,ui-sans-serif,-apple-system,system-ui,"Segoe UI",Helvetica,"Apple Color Emoji",Arial,sans-serif,"Segoe UI Emoji","Segoe UI Symbol";font-size:16px;fill:rgb(237, 237, 237);}@keyframes edge-animation-frame{from{stroke-dashoffset:0;}}@keyframes dash{to{stroke-dashoffset:0;}}#chatgpt-mermaid-_r_2an_ .edge-animation-slow{stroke-dasharray:9,5!important;stroke-dashoffset:900;animation:dash 50s linear infinite;stroke-linecap:round;}#chatgpt-mermaid-_r_2an_ .edge-animation-fast{stroke-dasharray:9,5!important;stroke-dashoffset:900;animation:dash 20s linear infinite;stroke-linecap:round;}#chatgpt-mermaid-_r_2an_ .error-icon{fill:rgb(48, 48, 48);}#chatgpt-mermaid-_r_2an_ .error-text{fill:rgb(237, 237, 237);stroke:rgb(237, 237, 237);}#chatgpt-mermaid-_r_2an_ .edge-thickness-normal{stroke-width:1px;}#chatgpt-mermaid-_r_2an_ .edge-thickness-thick{stroke-width:3.5px;}#chatgpt-mermaid-_r_2an_ .edge-pattern-solid{stroke-dasharray:0;}#chatgpt-mermaid-_r_2an_ .edge-thickness-invisible{stroke-width:0;fill:none;}#chatgpt-mermaid-_r_2an_ .edge-pattern-dashed{stroke-dasharray:3;}#chatgpt-mermaid-_r_2an_ .edge-pattern-dotted{stroke-dasharray:2;}#chatgpt-mermaid-_r_2an_ .marker{fill:rgb(175, 175, 175);stroke:rgb(175, 175, 175);}#chatgpt-mermaid-_r_2an_ .marker.cross{stroke:rgb(175, 175, 175);}#chatgpt-mermaid-_r_2an_ svg{font-family:-apple-system-body,ui-sans-serif,-apple-system,system-ui,"Segoe UI",Helvetica,"Apple Color Emoji",Arial,sans-serif,"Segoe UI Emoji","Segoe UI Symbol";font-size:16px;}#chatgpt-mermaid-_r_2an_ p{margin:0;}#chatgpt-mermaid-_r_2an_ .label{font-family:-apple-system-body,ui-sans-serif,-apple-system,system-ui,"Segoe UI",Helvetica,"Apple Color Emoji",Arial,sans-serif,"Segoe UI Emoji","Segoe UI Symbol";color:rgb(237, 237, 237);}#chatgpt-mermaid-_r_2an_ .cluster-label text{fill:rgb(237, 237, 237);}#chatgpt-mermaid-_r_2an_ .cluster-label span{color:rgb(237, 237, 237);}#chatgpt-mermaid-_r_2an_ .cluster-label span p{background-color:transparent;}#chatgpt-mermaid-_r_2an_ .label text,#chatgpt-mermaid-_r_2an_ span{fill:rgb(237, 237, 237);color:rgb(237, 237, 237);}#chatgpt-mermaid-_r_2an_ .node rect,#chatgpt-mermaid-_r_2an_ .node circle,#chatgpt-mermaid-_r_2an_ .node ellipse,#chatgpt-mermaid-_r_2an_ .node polygon,#chatgpt-mermaid-_r_2an_ .node path{fill:rgb(9, 23, 44);stroke:rgb(31, 78, 148);stroke-width:1px;}#chatgpt-mermaid-_r_2an_ .rough-node .label text,#chatgpt-mermaid-_r_2an_ .node .label text,#chatgpt-mermaid-_r_2an_ .image-shape .label,#chatgpt-mermaid-_r_2an_ .icon-shape .label{text-anchor:middle;}#chatgpt-mermaid-_r_2an_ .node .katex path{fill:#000;stroke:#000;stroke-width:1px;}#chatgpt-mermaid-_r_2an_ .rough-node .label,#chatgpt-mermaid-_r_2an_ .node .label,#chatgpt-mermaid-_r_2an_ .image-shape .label,#chatgpt-mermaid-_r_2an_ .icon-shape .label{text-align:center;}#chatgpt-mermaid-_r_2an_ .node.clickable{cursor:pointer;}#chatgpt-mermaid-_r_2an_ .root .anchor path{fill:rgb(175, 175, 175)!important;stroke-width:0;stroke:rgb(175, 175, 175);}#chatgpt-mermaid-_r_2an_ .arrowheadPath{fill:rgb(175, 175, 175);}#chatgpt-mermaid-_r_2an_ .edgePath .path{stroke:rgb(175, 175, 175);stroke-width:1px;}#chatgpt-mermaid-_r_2an_ .flowchart-link{stroke:rgb(175, 175, 175);fill:none;}#chatgpt-mermaid-_r_2an_ .edgeLabel{background-color:rgb(0, 0, 0);text-align:center;}#chatgpt-mermaid-_r_2an_ .edgeLabel p{background-color:rgb(0, 0, 0);}#chatgpt-mermaid-_r_2an_ .edgeLabel rect{opacity:0.5;background-color:rgb(0, 0, 0);fill:rgb(0, 0, 0);}#chatgpt-mermaid-_r_2an_ .labelBkg{background-color:rgba(0, 0, 0, 0.5);}#chatgpt-mermaid-_r_2an_ .cluster rect{fill:rgb(48, 48, 48);stroke:rgba(255, 255, 255, 0.15);stroke-width:1px;}#chatgpt-mermaid-_r_2an_ .cluster text{fill:rgb(237, 237, 237);}#chatgpt-mermaid-_r_2an_ .cluster span{color:rgb(237, 237, 237);}#chatgpt-mermaid-_r_2an_ div.mermaidTooltip{position:absolute;text-align:center;max-width:200px;padding:2px;font-family:-apple-system-body,ui-sans-serif,-apple-system,system-ui,"Segoe UI",Helvetica,"Apple Color Emoji",Arial,sans-serif,"Segoe UI Emoji","Segoe UI Symbol";font-size:12px;background:rgb(48, 48, 48);border:1px solid rgba(255, 255, 255, 0.15);border-radius:2px;pointer-events:none;z-index:100;}#chatgpt-mermaid-_r_2an_ .flowchartTitleText{text-anchor:middle;font-size:18px;fill:rgb(237, 237, 237);}#chatgpt-mermaid-_r_2an_ rect.text{fill:none;stroke-width:0;}#chatgpt-mermaid-_r_2an_ .icon-shape,#chatgpt-mermaid-_r_2an_ .image-shape{background-color:rgb(0, 0, 0);text-align:center;}#chatgpt-mermaid-_r_2an_ .icon-shape p,#chatgpt-mermaid-_r_2an_ .image-shape p{background-color:rgb(0, 0, 0);padding:2px;}#chatgpt-mermaid-_r_2an_ .icon-shape .label rect,#chatgpt-mermaid-_r_2an_ .image-shape .label rect{opacity:0.5;background-color:rgb(0, 0, 0);fill:rgb(0, 0, 0);}#chatgpt-mermaid-_r_2an_ .label-icon{display:inline-block;height:1em;overflow:visible;vertical-align:-0.125em;}#chatgpt-mermaid-_r_2an_ .node .label-icon path{fill:currentColor;stroke:revert;stroke-width:revert;}#chatgpt-mermaid-_r_2an_ .node .neo-node{stroke:rgb(31, 78, 148);}#chatgpt-mermaid-_r_2an_ [data-look="neo"].node rect,#chatgpt-mermaid-_r_2an_ [data-look="neo"].cluster rect,#chatgpt-mermaid-_r_2an_ [data-look="neo"].node polygon{stroke:url(#chatgpt-mermaid-_r_2an_-gradient);filter:drop-shadow( 1px 2px 2px rgba(185,185,185,1));}#chatgpt-mermaid-_r_2an_ [data-look="neo"].swimlane.cluster rect{filter:none;}#chatgpt-mermaid-_r_2an_ [data-look="neo"].node path{stroke:url(#chatgpt-mermaid-_r_2an_-gradient);stroke-width:1px;}#chatgpt-mermaid-_r_2an_ [data-look="neo"].node .outer-path{filter:drop-shadow( 1px 2px 2px rgba(185,185,185,1));}#chatgpt-mermaid-_r_2an_ [data-look="neo"].node .neo-line path{stroke:rgb(31, 78, 148);filter:none;}#chatgpt-mermaid-_r_2an_ [data-look="neo"].node circle{stroke:url(#chatgpt-mermaid-_r_2an_-gradient);filter:drop-shadow( 1px 2px 2px rgba(185,185,185,1));}#chatgpt-mermaid-_r_2an_ [data-look="neo"].node circle .state-start{fill:#000000;}#chatgpt-mermaid-_r_2an_ [data-look="neo"].icon-shape .icon{fill:url(#chatgpt-mermaid-_r_2an_-gradient);filter:drop-shadow( 1px 2px 2px rgba(185,185,185,1));}#chatgpt-mermaid-_r_2an_ [data-look="neo"].icon-shape .icon-neo path{stroke:url(#chatgpt-mermaid-_r_2an_-gradient);filter:drop-shadow( 1px 2px 2px rgba(185,185,185,1));}#chatgpt-mermaid-_r_2an_ .node text{font-size:14px;font-weight:600;letter-spacing:normal;fill:rgb(153, 206, 255);}#chatgpt-mermaid-_r_2an_ .edgeLabels text{font-size:13px;font-weight:600;letter-spacing:-0.08px;fill:rgb(153, 206, 255);}#chatgpt-mermaid-_r_2an_ .node tspan[font-weight="normal"],#chatgpt-mermaid-_r_2an_ .edgeLabels tspan[font-weight="normal"]{font-weight:600;}#chatgpt-mermaid-_r_2an_ .edgeLabel .label rect{opacity:1;rx:13px;ry:13px;fill:rgb(0, 14, 26);stroke:rgb(26, 62, 95);stroke-width:1px;}#chatgpt-mermaid-_r_2an_ .node rect,#chatgpt-mermaid-_r_2an_ .node circle,#chatgpt-mermaid-_r_2an_ .node ellipse,#chatgpt-mermaid-_r_2an_ .node polygon,#chatgpt-mermaid-_r_2an_ .node path{fill:rgb(0, 40, 77);stroke:rgba(255, 255, 255, 0.1);stroke-width:1px;}#chatgpt-mermaid-_r_2an_ .node rect{rx:16px;ry:16px;}#chatgpt-mermaid-_r_2an_ .mermaid-decision .label-container{fill:rgb(0, 14, 26);stroke:rgb(26, 62, 95);stroke-dasharray:2,2;}#chatgpt-mermaid-_r_2an_ .edgePaths .flowchart-link{stroke:rgb(175, 175, 175);stroke-width:1px;stroke-linecap:round;stroke-linejoin:round;}#chatgpt-mermaid-_r_2an_ .marker{fill:rgb(175, 175, 175);stroke:rgb(175, 175, 175);}#chatgpt-mermaid-_r_2an_ :root{--mermaid-font-family:-apple-system-body,ui-sans-serif,-apple-system,system-ui,"Segoe UI",Helvetica,"Apple Color Emoji",Arial,sans-serif,"Segoe UI Emoji","Segoe UI Symbol";}Approved WIPJob Work OrderOutward ChallanDispatch to VendorVendor InventoryExternal ProcessingInward ReceiptReturn QCApproved WIPRejection NoteRework ChallanQuality HoldNext ProcessAcceptedRejectedReworkHold
+Job worker transaction example
+Particular	Quantity
+Sent for lamination	2,680 sheets
+Physically returned	2,660 sheets
+Confirmed vendor loss	20 sheets
+Outstanding with vendor	0
+QC rejected	10 sheets
+QC accepted	2,650 sheets
+Vendor balance
+Sent − Physically returned − Confirmed loss = Outstanding
+2,680 − 2,660 − 20 = 0
+Available for the next operation
+2,660 − 10 = 2,650 sheets
+Your ERP should maintain:
+* Job Work Order
+* Outward challan
+* Vendor-wise material balance
+* Partial inward receipts
+* Return QC
+* Vendor rejection
+* Rework challan
+* Confirmed loss
+* Loss claim
+* Service charges
+* Vendor outstanding report
+Lost material must never be booked as physically returned inventory.
+
+PHASE 8 — MATERIAL ADJUSTMENT AND EXCEPTION MANAGEMENT
+This is one of the most important parts of an industrial manufacturing ERP.
+These functions must be available throughout production.
+Step 22. Additional Material Request
+Suppose the machine suddenly damages 1,000 sheets.
+The operator should be able to raise an additional material request against the existing Process Order.
+#chatgpt-mermaid-_r_2au_{font-family:-apple-system-body,ui-sans-serif,-apple-system,system-ui,"Segoe UI",Helvetica,"Apple Color Emoji",Arial,sans-serif,"Segoe UI Emoji","Segoe UI Symbol";font-size:16px;fill:rgb(237, 237, 237);}@keyframes edge-animation-frame{from{stroke-dashoffset:0;}}@keyframes dash{to{stroke-dashoffset:0;}}#chatgpt-mermaid-_r_2au_ .edge-animation-slow{stroke-dasharray:9,5!important;stroke-dashoffset:900;animation:dash 50s linear infinite;stroke-linecap:round;}#chatgpt-mermaid-_r_2au_ .edge-animation-fast{stroke-dasharray:9,5!important;stroke-dashoffset:900;animation:dash 20s linear infinite;stroke-linecap:round;}#chatgpt-mermaid-_r_2au_ .error-icon{fill:rgb(48, 48, 48);}#chatgpt-mermaid-_r_2au_ .error-text{fill:rgb(237, 237, 237);stroke:rgb(237, 237, 237);}#chatgpt-mermaid-_r_2au_ .edge-thickness-normal{stroke-width:1px;}#chatgpt-mermaid-_r_2au_ .edge-thickness-thick{stroke-width:3.5px;}#chatgpt-mermaid-_r_2au_ .edge-pattern-solid{stroke-dasharray:0;}#chatgpt-mermaid-_r_2au_ .edge-thickness-invisible{stroke-width:0;fill:none;}#chatgpt-mermaid-_r_2au_ .edge-pattern-dashed{stroke-dasharray:3;}#chatgpt-mermaid-_r_2au_ .edge-pattern-dotted{stroke-dasharray:2;}#chatgpt-mermaid-_r_2au_ .marker{fill:rgb(175, 175, 175);stroke:rgb(175, 175, 175);}#chatgpt-mermaid-_r_2au_ .marker.cross{stroke:rgb(175, 175, 175);}#chatgpt-mermaid-_r_2au_ svg{font-family:-apple-system-body,ui-sans-serif,-apple-system,system-ui,"Segoe UI",Helvetica,"Apple Color Emoji",Arial,sans-serif,"Segoe UI Emoji","Segoe UI Symbol";font-size:16px;}#chatgpt-mermaid-_r_2au_ p{margin:0;}#chatgpt-mermaid-_r_2au_ .label{font-family:-apple-system-body,ui-sans-serif,-apple-system,system-ui,"Segoe UI",Helvetica,"Apple Color Emoji",Arial,sans-serif,"Segoe UI Emoji","Segoe UI Symbol";color:rgb(237, 237, 237);}#chatgpt-mermaid-_r_2au_ .cluster-label text{fill:rgb(237, 237, 237);}#chatgpt-mermaid-_r_2au_ .cluster-label span{color:rgb(237, 237, 237);}#chatgpt-mermaid-_r_2au_ .cluster-label span p{background-color:transparent;}#chatgpt-mermaid-_r_2au_ .label text,#chatgpt-mermaid-_r_2au_ span{fill:rgb(237, 237, 237);color:rgb(237, 237, 237);}#chatgpt-mermaid-_r_2au_ .node rect,#chatgpt-mermaid-_r_2au_ .node circle,#chatgpt-mermaid-_r_2au_ .node ellipse,#chatgpt-mermaid-_r_2au_ .node polygon,#chatgpt-mermaid-_r_2au_ .node path{fill:rgb(9, 23, 44);stroke:rgb(31, 78, 148);stroke-width:1px;}#chatgpt-mermaid-_r_2au_ .rough-node .label text,#chatgpt-mermaid-_r_2au_ .node .label text,#chatgpt-mermaid-_r_2au_ .image-shape .label,#chatgpt-mermaid-_r_2au_ .icon-shape .label{text-anchor:middle;}#chatgpt-mermaid-_r_2au_ .node .katex path{fill:#000;stroke:#000;stroke-width:1px;}#chatgpt-mermaid-_r_2au_ .rough-node .label,#chatgpt-mermaid-_r_2au_ .node .label,#chatgpt-mermaid-_r_2au_ .image-shape .label,#chatgpt-mermaid-_r_2au_ .icon-shape .label{text-align:center;}#chatgpt-mermaid-_r_2au_ .node.clickable{cursor:pointer;}#chatgpt-mermaid-_r_2au_ .root .anchor path{fill:rgb(175, 175, 175)!important;stroke-width:0;stroke:rgb(175, 175, 175);}#chatgpt-mermaid-_r_2au_ .arrowheadPath{fill:rgb(175, 175, 175);}#chatgpt-mermaid-_r_2au_ .edgePath .path{stroke:rgb(175, 175, 175);stroke-width:1px;}#chatgpt-mermaid-_r_2au_ .flowchart-link{stroke:rgb(175, 175, 175);fill:none;}#chatgpt-mermaid-_r_2au_ .edgeLabel{background-color:rgb(0, 0, 0);text-align:center;}#chatgpt-mermaid-_r_2au_ .edgeLabel p{background-color:rgb(0, 0, 0);}#chatgpt-mermaid-_r_2au_ .edgeLabel rect{opacity:0.5;background-color:rgb(0, 0, 0);fill:rgb(0, 0, 0);}#chatgpt-mermaid-_r_2au_ .labelBkg{background-color:rgba(0, 0, 0, 0.5);}#chatgpt-mermaid-_r_2au_ .cluster rect{fill:rgb(48, 48, 48);stroke:rgba(255, 255, 255, 0.15);stroke-width:1px;}#chatgpt-mermaid-_r_2au_ .cluster text{fill:rgb(237, 237, 237);}#chatgpt-mermaid-_r_2au_ .cluster span{color:rgb(237, 237, 237);}#chatgpt-mermaid-_r_2au_ div.mermaidTooltip{position:absolute;text-align:center;max-width:200px;padding:2px;font-family:-apple-system-body,ui-sans-serif,-apple-system,system-ui,"Segoe UI",Helvetica,"Apple Color Emoji",Arial,sans-serif,"Segoe UI Emoji","Segoe UI Symbol";font-size:12px;background:rgb(48, 48, 48);border:1px solid rgba(255, 255, 255, 0.15);border-radius:2px;pointer-events:none;z-index:100;}#chatgpt-mermaid-_r_2au_ .flowchartTitleText{text-anchor:middle;font-size:18px;fill:rgb(237, 237, 237);}#chatgpt-mermaid-_r_2au_ rect.text{fill:none;stroke-width:0;}#chatgpt-mermaid-_r_2au_ .icon-shape,#chatgpt-mermaid-_r_2au_ .image-shape{background-color:rgb(0, 0, 0);text-align:center;}#chatgpt-mermaid-_r_2au_ .icon-shape p,#chatgpt-mermaid-_r_2au_ .image-shape p{background-color:rgb(0, 0, 0);padding:2px;}#chatgpt-mermaid-_r_2au_ .icon-shape .label rect,#chatgpt-mermaid-_r_2au_ .image-shape .label rect{opacity:0.5;background-color:rgb(0, 0, 0);fill:rgb(0, 0, 0);}#chatgpt-mermaid-_r_2au_ .label-icon{display:inline-block;height:1em;overflow:visible;vertical-align:-0.125em;}#chatgpt-mermaid-_r_2au_ .node .label-icon path{fill:currentColor;stroke:revert;stroke-width:revert;}#chatgpt-mermaid-_r_2au_ .node .neo-node{stroke:rgb(31, 78, 148);}#chatgpt-mermaid-_r_2au_ [data-look="neo"].node rect,#chatgpt-mermaid-_r_2au_ [data-look="neo"].cluster rect,#chatgpt-mermaid-_r_2au_ [data-look="neo"].node polygon{stroke:url(#chatgpt-mermaid-_r_2au_-gradient);filter:drop-shadow( 1px 2px 2px rgba(185,185,185,1));}#chatgpt-mermaid-_r_2au_ [data-look="neo"].swimlane.cluster rect{filter:none;}#chatgpt-mermaid-_r_2au_ [data-look="neo"].node path{stroke:url(#chatgpt-mermaid-_r_2au_-gradient);stroke-width:1px;}#chatgpt-mermaid-_r_2au_ [data-look="neo"].node .outer-path{filter:drop-shadow( 1px 2px 2px rgba(185,185,185,1));}#chatgpt-mermaid-_r_2au_ [data-look="neo"].node .neo-line path{stroke:rgb(31, 78, 148);filter:none;}#chatgpt-mermaid-_r_2au_ [data-look="neo"].node circle{stroke:url(#chatgpt-mermaid-_r_2au_-gradient);filter:drop-shadow( 1px 2px 2px rgba(185,185,185,1));}#chatgpt-mermaid-_r_2au_ [data-look="neo"].node circle .state-start{fill:#000000;}#chatgpt-mermaid-_r_2au_ [data-look="neo"].icon-shape .icon{fill:url(#chatgpt-mermaid-_r_2au_-gradient);filter:drop-shadow( 1px 2px 2px rgba(185,185,185,1));}#chatgpt-mermaid-_r_2au_ [data-look="neo"].icon-shape .icon-neo path{stroke:url(#chatgpt-mermaid-_r_2au_-gradient);filter:drop-shadow( 1px 2px 2px rgba(185,185,185,1));}#chatgpt-mermaid-_r_2au_ .node text{font-size:14px;font-weight:600;letter-spacing:normal;fill:rgb(153, 206, 255);}#chatgpt-mermaid-_r_2au_ .edgeLabels text{font-size:13px;font-weight:600;letter-spacing:-0.08px;fill:rgb(153, 206, 255);}#chatgpt-mermaid-_r_2au_ .node tspan[font-weight="normal"],#chatgpt-mermaid-_r_2au_ .edgeLabels tspan[font-weight="normal"]{font-weight:600;}#chatgpt-mermaid-_r_2au_ .edgeLabel .label rect{opacity:1;rx:13px;ry:13px;fill:rgb(0, 14, 26);stroke:rgb(26, 62, 95);stroke-width:1px;}#chatgpt-mermaid-_r_2au_ .node rect,#chatgpt-mermaid-_r_2au_ .node circle,#chatgpt-mermaid-_r_2au_ .node ellipse,#chatgpt-mermaid-_r_2au_ .node polygon,#chatgpt-mermaid-_r_2au_ .node path{fill:rgb(0, 40, 77);stroke:rgba(255, 255, 255, 0.1);stroke-width:1px;}#chatgpt-mermaid-_r_2au_ .node rect{rx:16px;ry:16px;}#chatgpt-mermaid-_r_2au_ .mermaid-decision .label-container{fill:rgb(0, 14, 26);stroke:rgb(26, 62, 95);stroke-dasharray:2,2;}#chatgpt-mermaid-_r_2au_ .edgePaths .flowchart-link{stroke:rgb(175, 175, 175);stroke-width:1px;stroke-linecap:round;stroke-linejoin:round;}#chatgpt-mermaid-_r_2au_ .marker{fill:rgb(175, 175, 175);stroke:rgb(175, 175, 175);}#chatgpt-mermaid-_r_2au_ :root{--mermaid-font-family:-apple-system-body,ui-sans-serif,-apple-system,system-ui,"Segoe UI",Helvetica,"Apple Color Emoji",Arial,sans-serif,"Segoe UI Emoji","Segoe UI Symbol";}Production RunningAbnormal WastageRecord Actual LossSupervisor ReviewRecalculate RemainingRequirementCheck Usable Floor StockAdditional Material RequestApprovalStore Stock Available?Additional Material IssueMRP and ProcurementResume ProductionYesNo
+Practical calculation
+Particular	Quantity
+Original paper issued	2,805
+Good output already produced	1,200
+Abnormal waste	1,000
+Remaining unused sheets	605
+Required printing output	2,700
+Remaining good output required	1,500
+Expected restart waste	50
+Total remaining input required	1,550
+Available floor stock	605
+Additional issue required	945
+The system should calculate the additional requirement automatically, subject to supervisor approval.
+The original planned quantity should remain available for variance reporting.
+
+Step 23. Material adjustments
+Your system should support different transaction types for different physical situations.
+Transaction	When required
+Additional Issue	More material is required
+Material Return	Unused material goes back to the store
+Material Consumption	Material is used in production
+Material Waste	Material is lost during manufacturing
+Material Rejection	Material fails quality inspection
+Material Replacement	Defective material is replaced
+Material Transfer	Material moves between locations
+Job Reallocation	Material is reassigned between jobs
+Stock Adjustment	Verified physical stock discrepancy
+Transaction Reversal	Correction of an incorrect posting
+Every adjustment should record:
+* Original transaction reference
+* Job Card
+* Process Order
+* Material and lot
+* Source location
+* Destination location
+* Quantity
+* Reason code
+* Requested by
+* Approved by, where required
+* Timestamp
+Avoid allowing operators to directly overwrite inventory balances.
+
+Step 24. Machine breakdown and downtime
+Suppose a printing machine stops unexpectedly.
+The operator selects Report Breakdown.
+The system should:
+1. Pause the production run.
+2. Record the machine counter.
+3. Save produced quantities.
+4. Record affected material.
+5. Initiate a downtime report.
+6. Notify maintenance.
+7. Update machine availability.
+8. Recalculate the production schedule.
+9. Allow an approved machine reassignment.
+10. Resume production through a linked run.
+Previously recorded production must remain intact.
+
+Step 25. Material contamination and quality hold
+Suppose paper containing an unexpected foreign object is discovered.
+The system should support:
+* Material lot blocking
+* Job stock blocking
+* Floor stock blocking
+* WIP identification
+* Finished goods traceability
+* Quality investigation
+* Supplier complaint
+* Replacement material request
+* Authorised disposition
+The hold should apply wherever the affected material exists.
+A blocked lot must remain unavailable even after it has been issued to a job.
+
+Step 26. Urgent production order
+Suppose an urgent customer order arrives while another job is running.
+The production manager should be able to:
+* Pause the existing job.
+* Record completed quantities.
+* Secure remaining material.
+* Review the urgent job's readiness.
+* Change machine priority.
+* Calculate additional setup requirements.
+* Reassign resources.
+* Review affected delivery dates.
+* Resume the original job later.
+There should be no requirement to cancel and recreate the original manufacturing job.
+
+PHASE 9 — REMAINING MANUFACTURING OPERATIONS
+Step 27. Complete the remaining process orders
+Continuing our example:
+Process	Actual input	Accepted output	Loss
+Printing	2,780 sheets	2,680 sheets	100 sheets
+Lamination	2,680 sheets	2,650 sheets	30 sheets
+Die Cutting	2,650 sheets	10,400 pcs	200 pcs
+Pasting	10,400 pcs	10,150 pcs	250 pcs
+Packing	10,150 pcs	10,000 pcs	150 pcs
+Printing loss includes 80 machine waste sheets and 20 rejected sheets.
+Lamination loss includes 20 vendor losses and 10 QC rejects.
+Every applicable process follows the same cycle:
+Readiness → Setup → Production → Output → QC → Approved WIP → Transfer
+Quantity journey
+#chatgpt-mermaid-_r_2b5_{font-family:-apple-system-body,ui-sans-serif,-apple-system,system-ui,"Segoe UI",Helvetica,"Apple Color Emoji",Arial,sans-serif,"Segoe UI Emoji","Segoe UI Symbol";font-size:16px;fill:rgb(237, 237, 237);}@keyframes edge-animation-frame{from{stroke-dashoffset:0;}}@keyframes dash{to{stroke-dashoffset:0;}}#chatgpt-mermaid-_r_2b5_ .edge-animation-slow{stroke-dasharray:9,5!important;stroke-dashoffset:900;animation:dash 50s linear infinite;stroke-linecap:round;}#chatgpt-mermaid-_r_2b5_ .edge-animation-fast{stroke-dasharray:9,5!important;stroke-dashoffset:900;animation:dash 20s linear infinite;stroke-linecap:round;}#chatgpt-mermaid-_r_2b5_ .error-icon{fill:rgb(48, 48, 48);}#chatgpt-mermaid-_r_2b5_ .error-text{fill:rgb(237, 237, 237);stroke:rgb(237, 237, 237);}#chatgpt-mermaid-_r_2b5_ .edge-thickness-normal{stroke-width:1px;}#chatgpt-mermaid-_r_2b5_ .edge-thickness-thick{stroke-width:3.5px;}#chatgpt-mermaid-_r_2b5_ .edge-pattern-solid{stroke-dasharray:0;}#chatgpt-mermaid-_r_2b5_ .edge-thickness-invisible{stroke-width:0;fill:none;}#chatgpt-mermaid-_r_2b5_ .edge-pattern-dashed{stroke-dasharray:3;}#chatgpt-mermaid-_r_2b5_ .edge-pattern-dotted{stroke-dasharray:2;}#chatgpt-mermaid-_r_2b5_ .marker{fill:rgb(175, 175, 175);stroke:rgb(175, 175, 175);}#chatgpt-mermaid-_r_2b5_ .marker.cross{stroke:rgb(175, 175, 175);}#chatgpt-mermaid-_r_2b5_ svg{font-family:-apple-system-body,ui-sans-serif,-apple-system,system-ui,"Segoe UI",Helvetica,"Apple Color Emoji",Arial,sans-serif,"Segoe UI Emoji","Segoe UI Symbol";font-size:16px;}#chatgpt-mermaid-_r_2b5_ p{margin:0;}#chatgpt-mermaid-_r_2b5_ .label{font-family:-apple-system-body,ui-sans-serif,-apple-system,system-ui,"Segoe UI",Helvetica,"Apple Color Emoji",Arial,sans-serif,"Segoe UI Emoji","Segoe UI Symbol";color:rgb(237, 237, 237);}#chatgpt-mermaid-_r_2b5_ .cluster-label text{fill:rgb(237, 237, 237);}#chatgpt-mermaid-_r_2b5_ .cluster-label span{color:rgb(237, 237, 237);}#chatgpt-mermaid-_r_2b5_ .cluster-label span p{background-color:transparent;}#chatgpt-mermaid-_r_2b5_ .label text,#chatgpt-mermaid-_r_2b5_ span{fill:rgb(237, 237, 237);color:rgb(237, 237, 237);}#chatgpt-mermaid-_r_2b5_ .node rect,#chatgpt-mermaid-_r_2b5_ .node circle,#chatgpt-mermaid-_r_2b5_ .node ellipse,#chatgpt-mermaid-_r_2b5_ .node polygon,#chatgpt-mermaid-_r_2b5_ .node path{fill:rgb(9, 23, 44);stroke:rgb(31, 78, 148);stroke-width:1px;}#chatgpt-mermaid-_r_2b5_ .rough-node .label text,#chatgpt-mermaid-_r_2b5_ .node .label text,#chatgpt-mermaid-_r_2b5_ .image-shape .label,#chatgpt-mermaid-_r_2b5_ .icon-shape .label{text-anchor:middle;}#chatgpt-mermaid-_r_2b5_ .node .katex path{fill:#000;stroke:#000;stroke-width:1px;}#chatgpt-mermaid-_r_2b5_ .rough-node .label,#chatgpt-mermaid-_r_2b5_ .node .label,#chatgpt-mermaid-_r_2b5_ .image-shape .label,#chatgpt-mermaid-_r_2b5_ .icon-shape .label{text-align:center;}#chatgpt-mermaid-_r_2b5_ .node.clickable{cursor:pointer;}#chatgpt-mermaid-_r_2b5_ .root .anchor path{fill:rgb(175, 175, 175)!important;stroke-width:0;stroke:rgb(175, 175, 175);}#chatgpt-mermaid-_r_2b5_ .arrowheadPath{fill:rgb(175, 175, 175);}#chatgpt-mermaid-_r_2b5_ .edgePath .path{stroke:rgb(175, 175, 175);stroke-width:1px;}#chatgpt-mermaid-_r_2b5_ .flowchart-link{stroke:rgb(175, 175, 175);fill:none;}#chatgpt-mermaid-_r_2b5_ .edgeLabel{background-color:rgb(0, 0, 0);text-align:center;}#chatgpt-mermaid-_r_2b5_ .edgeLabel p{background-color:rgb(0, 0, 0);}#chatgpt-mermaid-_r_2b5_ .edgeLabel rect{opacity:0.5;background-color:rgb(0, 0, 0);fill:rgb(0, 0, 0);}#chatgpt-mermaid-_r_2b5_ .labelBkg{background-color:rgba(0, 0, 0, 0.5);}#chatgpt-mermaid-_r_2b5_ .cluster rect{fill:rgb(48, 48, 48);stroke:rgba(255, 255, 255, 0.15);stroke-width:1px;}#chatgpt-mermaid-_r_2b5_ .cluster text{fill:rgb(237, 237, 237);}#chatgpt-mermaid-_r_2b5_ .cluster span{color:rgb(237, 237, 237);}#chatgpt-mermaid-_r_2b5_ div.mermaidTooltip{position:absolute;text-align:center;max-width:200px;padding:2px;font-family:-apple-system-body,ui-sans-serif,-apple-system,system-ui,"Segoe UI",Helvetica,"Apple Color Emoji",Arial,sans-serif,"Segoe UI Emoji","Segoe UI Symbol";font-size:12px;background:rgb(48, 48, 48);border:1px solid rgba(255, 255, 255, 0.15);border-radius:2px;pointer-events:none;z-index:100;}#chatgpt-mermaid-_r_2b5_ .flowchartTitleText{text-anchor:middle;font-size:18px;fill:rgb(237, 237, 237);}#chatgpt-mermaid-_r_2b5_ rect.text{fill:none;stroke-width:0;}#chatgpt-mermaid-_r_2b5_ .icon-shape,#chatgpt-mermaid-_r_2b5_ .image-shape{background-color:rgb(0, 0, 0);text-align:center;}#chatgpt-mermaid-_r_2b5_ .icon-shape p,#chatgpt-mermaid-_r_2b5_ .image-shape p{background-color:rgb(0, 0, 0);padding:2px;}#chatgpt-mermaid-_r_2b5_ .icon-shape .label rect,#chatgpt-mermaid-_r_2b5_ .image-shape .label rect{opacity:0.5;background-color:rgb(0, 0, 0);fill:rgb(0, 0, 0);}#chatgpt-mermaid-_r_2b5_ .label-icon{display:inline-block;height:1em;overflow:visible;vertical-align:-0.125em;}#chatgpt-mermaid-_r_2b5_ .node .label-icon path{fill:currentColor;stroke:revert;stroke-width:revert;}#chatgpt-mermaid-_r_2b5_ .node .neo-node{stroke:rgb(31, 78, 148);}#chatgpt-mermaid-_r_2b5_ [data-look="neo"].node rect,#chatgpt-mermaid-_r_2b5_ [data-look="neo"].cluster rect,#chatgpt-mermaid-_r_2b5_ [data-look="neo"].node polygon{stroke:url(#chatgpt-mermaid-_r_2b5_-gradient);filter:drop-shadow( 1px 2px 2px rgba(185,185,185,1));}#chatgpt-mermaid-_r_2b5_ [data-look="neo"].swimlane.cluster rect{filter:none;}#chatgpt-mermaid-_r_2b5_ [data-look="neo"].node path{stroke:url(#chatgpt-mermaid-_r_2b5_-gradient);stroke-width:1px;}#chatgpt-mermaid-_r_2b5_ [data-look="neo"].node .outer-path{filter:drop-shadow( 1px 2px 2px rgba(185,185,185,1));}#chatgpt-mermaid-_r_2b5_ [data-look="neo"].node .neo-line path{stroke:rgb(31, 78, 148);filter:none;}#chatgpt-mermaid-_r_2b5_ [data-look="neo"].node circle{stroke:url(#chatgpt-mermaid-_r_2b5_-gradient);filter:drop-shadow( 1px 2px 2px rgba(185,185,185,1));}#chatgpt-mermaid-_r_2b5_ [data-look="neo"].node circle .state-start{fill:#000000;}#chatgpt-mermaid-_r_2b5_ [data-look="neo"].icon-shape .icon{fill:url(#chatgpt-mermaid-_r_2b5_-gradient);filter:drop-shadow( 1px 2px 2px rgba(185,185,185,1));}#chatgpt-mermaid-_r_2b5_ [data-look="neo"].icon-shape .icon-neo path{stroke:url(#chatgpt-mermaid-_r_2b5_-gradient);filter:drop-shadow( 1px 2px 2px rgba(185,185,185,1));}#chatgpt-mermaid-_r_2b5_ .node text{font-size:14px;font-weight:600;letter-spacing:normal;fill:rgb(153, 206, 255);}#chatgpt-mermaid-_r_2b5_ .edgeLabels text{font-size:13px;font-weight:600;letter-spacing:-0.08px;fill:rgb(153, 206, 255);}#chatgpt-mermaid-_r_2b5_ .node tspan[font-weight="normal"],#chatgpt-mermaid-_r_2b5_ .edgeLabels tspan[font-weight="normal"]{font-weight:600;}#chatgpt-mermaid-_r_2b5_ .edgeLabel .label rect{opacity:1;rx:13px;ry:13px;fill:rgb(0, 14, 26);stroke:rgb(26, 62, 95);stroke-width:1px;}#chatgpt-mermaid-_r_2b5_ .node rect,#chatgpt-mermaid-_r_2b5_ .node circle,#chatgpt-mermaid-_r_2b5_ .node ellipse,#chatgpt-mermaid-_r_2b5_ .node polygon,#chatgpt-mermaid-_r_2b5_ .node path{fill:rgb(0, 40, 77);stroke:rgba(255, 255, 255, 0.1);stroke-width:1px;}#chatgpt-mermaid-_r_2b5_ .node rect{rx:16px;ry:16px;}#chatgpt-mermaid-_r_2b5_ .mermaid-decision .label-container{fill:rgb(0, 14, 26);stroke:rgb(26, 62, 95);stroke-dasharray:2,2;}#chatgpt-mermaid-_r_2b5_ .edgePaths .flowchart-link{stroke:rgb(175, 175, 175);stroke-width:1px;stroke-linecap:round;stroke-linejoin:round;}#chatgpt-mermaid-_r_2b5_ .marker{fill:rgb(175, 175, 175);stroke:rgb(175, 175, 175);}#chatgpt-mermaid-_r_2b5_ :root{--mermaid-font-family:-apple-system-body,ui-sans-serif,-apple-system,system-ui,"Segoe UI",Helvetica,"Apple Color Emoji",Arial,sans-serif,"Segoe UI Emoji","Segoe UI Symbol";}2805 Sheets Issued2780 Sheets Fed25 Unused Returned2700 Printed80 Printing Waste2680 Approved20 Rejected2650 Laminated andAccepted30 Vendor and QC Loss10600 Possible Pieces10400 Die Cut Pieces200 Rejected10150 Pasted Cartons250 Rejected10000 Packed Cartons150 Rejected
+
+PHASE 10 — FINISHED GOODS AND FINAL QC
+Step 28. Finished Goods Receipt
+Once the last manufacturing operation produces finished goods, the system generates a Finished Goods Receipt.
+FG Receipt — FGR-0001
+Field	Value
+Work Order	WO-0001
+Product	Printed Carton
+Manufactured quantity	10,000
+Finished goods batch	FG-LOT-0001
+Storage location	FG Quality Inspection
+QC status	Pending
+Available for dispatch	0
+The finished products are physically received, but they remain unavailable for dispatch until quality release.
+Production over and above the planned quantity must also enter the required quality inspection.
+
+Step 29. Final Quality Control
+The final QC department verifies the finished product against customer specifications.
+Inspection parameter	Result
+Product dimensions	Pass
+Artwork correctness	Pass
+Printing quality	Pass
+Colour consistency	Pass
+Lamination quality	Pass
+Die cutting accuracy	Pass
+Folding accuracy	Pass
+Glue strength	Pass
+Packing quantity	Pass
+Customer specifications	Pass
+Product identification	Pass
+Final QC decision
+Classification	Quantity
+Received	10,000
+Accepted	10,000
+Rejected	0
+Rework	0
+Hold	0
+#chatgpt-mermaid-_r_2bc_{font-family:-apple-system-body,ui-sans-serif,-apple-system,system-ui,"Segoe UI",Helvetica,"Apple Color Emoji",Arial,sans-serif,"Segoe UI Emoji","Segoe UI Symbol";font-size:16px;fill:rgb(237, 237, 237);}@keyframes edge-animation-frame{from{stroke-dashoffset:0;}}@keyframes dash{to{stroke-dashoffset:0;}}#chatgpt-mermaid-_r_2bc_ .edge-animation-slow{stroke-dasharray:9,5!important;stroke-dashoffset:900;animation:dash 50s linear infinite;stroke-linecap:round;}#chatgpt-mermaid-_r_2bc_ .edge-animation-fast{stroke-dasharray:9,5!important;stroke-dashoffset:900;animation:dash 20s linear infinite;stroke-linecap:round;}#chatgpt-mermaid-_r_2bc_ .error-icon{fill:rgb(48, 48, 48);}#chatgpt-mermaid-_r_2bc_ .error-text{fill:rgb(237, 237, 237);stroke:rgb(237, 237, 237);}#chatgpt-mermaid-_r_2bc_ .edge-thickness-normal{stroke-width:1px;}#chatgpt-mermaid-_r_2bc_ .edge-thickness-thick{stroke-width:3.5px;}#chatgpt-mermaid-_r_2bc_ .edge-pattern-solid{stroke-dasharray:0;}#chatgpt-mermaid-_r_2bc_ .edge-thickness-invisible{stroke-width:0;fill:none;}#chatgpt-mermaid-_r_2bc_ .edge-pattern-dashed{stroke-dasharray:3;}#chatgpt-mermaid-_r_2bc_ .edge-pattern-dotted{stroke-dasharray:2;}#chatgpt-mermaid-_r_2bc_ .marker{fill:rgb(175, 175, 175);stroke:rgb(175, 175, 175);}#chatgpt-mermaid-_r_2bc_ .marker.cross{stroke:rgb(175, 175, 175);}#chatgpt-mermaid-_r_2bc_ svg{font-family:-apple-system-body,ui-sans-serif,-apple-system,system-ui,"Segoe UI",Helvetica,"Apple Color Emoji",Arial,sans-serif,"Segoe UI Emoji","Segoe UI Symbol";font-size:16px;}#chatgpt-mermaid-_r_2bc_ p{margin:0;}#chatgpt-mermaid-_r_2bc_ .label{font-family:-apple-system-body,ui-sans-serif,-apple-system,system-ui,"Segoe UI",Helvetica,"Apple Color Emoji",Arial,sans-serif,"Segoe UI Emoji","Segoe UI Symbol";color:rgb(237, 237, 237);}#chatgpt-mermaid-_r_2bc_ .cluster-label text{fill:rgb(237, 237, 237);}#chatgpt-mermaid-_r_2bc_ .cluster-label span{color:rgb(237, 237, 237);}#chatgpt-mermaid-_r_2bc_ .cluster-label span p{background-color:transparent;}#chatgpt-mermaid-_r_2bc_ .label text,#chatgpt-mermaid-_r_2bc_ span{fill:rgb(237, 237, 237);color:rgb(237, 237, 237);}#chatgpt-mermaid-_r_2bc_ .node rect,#chatgpt-mermaid-_r_2bc_ .node circle,#chatgpt-mermaid-_r_2bc_ .node ellipse,#chatgpt-mermaid-_r_2bc_ .node polygon,#chatgpt-mermaid-_r_2bc_ .node path{fill:rgb(9, 23, 44);stroke:rgb(31, 78, 148);stroke-width:1px;}#chatgpt-mermaid-_r_2bc_ .rough-node .label text,#chatgpt-mermaid-_r_2bc_ .node .label text,#chatgpt-mermaid-_r_2bc_ .image-shape .label,#chatgpt-mermaid-_r_2bc_ .icon-shape .label{text-anchor:middle;}#chatgpt-mermaid-_r_2bc_ .node .katex path{fill:#000;stroke:#000;stroke-width:1px;}#chatgpt-mermaid-_r_2bc_ .rough-node .label,#chatgpt-mermaid-_r_2bc_ .node .label,#chatgpt-mermaid-_r_2bc_ .image-shape .label,#chatgpt-mermaid-_r_2bc_ .icon-shape .label{text-align:center;}#chatgpt-mermaid-_r_2bc_ .node.clickable{cursor:pointer;}#chatgpt-mermaid-_r_2bc_ .root .anchor path{fill:rgb(175, 175, 175)!important;stroke-width:0;stroke:rgb(175, 175, 175);}#chatgpt-mermaid-_r_2bc_ .arrowheadPath{fill:rgb(175, 175, 175);}#chatgpt-mermaid-_r_2bc_ .edgePath .path{stroke:rgb(175, 175, 175);stroke-width:1px;}#chatgpt-mermaid-_r_2bc_ .flowchart-link{stroke:rgb(175, 175, 175);fill:none;}#chatgpt-mermaid-_r_2bc_ .edgeLabel{background-color:rgb(0, 0, 0);text-align:center;}#chatgpt-mermaid-_r_2bc_ .edgeLabel p{background-color:rgb(0, 0, 0);}#chatgpt-mermaid-_r_2bc_ .edgeLabel rect{opacity:0.5;background-color:rgb(0, 0, 0);fill:rgb(0, 0, 0);}#chatgpt-mermaid-_r_2bc_ .labelBkg{background-color:rgba(0, 0, 0, 0.5);}#chatgpt-mermaid-_r_2bc_ .cluster rect{fill:rgb(48, 48, 48);stroke:rgba(255, 255, 255, 0.15);stroke-width:1px;}#chatgpt-mermaid-_r_2bc_ .cluster text{fill:rgb(237, 237, 237);}#chatgpt-mermaid-_r_2bc_ .cluster span{color:rgb(237, 237, 237);}#chatgpt-mermaid-_r_2bc_ div.mermaidTooltip{position:absolute;text-align:center;max-width:200px;padding:2px;font-family:-apple-system-body,ui-sans-serif,-apple-system,system-ui,"Segoe UI",Helvetica,"Apple Color Emoji",Arial,sans-serif,"Segoe UI Emoji","Segoe UI Symbol";font-size:12px;background:rgb(48, 48, 48);border:1px solid rgba(255, 255, 255, 0.15);border-radius:2px;pointer-events:none;z-index:100;}#chatgpt-mermaid-_r_2bc_ .flowchartTitleText{text-anchor:middle;font-size:18px;fill:rgb(237, 237, 237);}#chatgpt-mermaid-_r_2bc_ rect.text{fill:none;stroke-width:0;}#chatgpt-mermaid-_r_2bc_ .icon-shape,#chatgpt-mermaid-_r_2bc_ .image-shape{background-color:rgb(0, 0, 0);text-align:center;}#chatgpt-mermaid-_r_2bc_ .icon-shape p,#chatgpt-mermaid-_r_2bc_ .image-shape p{background-color:rgb(0, 0, 0);padding:2px;}#chatgpt-mermaid-_r_2bc_ .icon-shape .label rect,#chatgpt-mermaid-_r_2bc_ .image-shape .label rect{opacity:0.5;background-color:rgb(0, 0, 0);fill:rgb(0, 0, 0);}#chatgpt-mermaid-_r_2bc_ .label-icon{display:inline-block;height:1em;overflow:visible;vertical-align:-0.125em;}#chatgpt-mermaid-_r_2bc_ .node .label-icon path{fill:currentColor;stroke:revert;stroke-width:revert;}#chatgpt-mermaid-_r_2bc_ .node .neo-node{stroke:rgb(31, 78, 148);}#chatgpt-mermaid-_r_2bc_ [data-look="neo"].node rect,#chatgpt-mermaid-_r_2bc_ [data-look="neo"].cluster rect,#chatgpt-mermaid-_r_2bc_ [data-look="neo"].node polygon{stroke:url(#chatgpt-mermaid-_r_2bc_-gradient);filter:drop-shadow( 1px 2px 2px rgba(185,185,185,1));}#chatgpt-mermaid-_r_2bc_ [data-look="neo"].swimlane.cluster rect{filter:none;}#chatgpt-mermaid-_r_2bc_ [data-look="neo"].node path{stroke:url(#chatgpt-mermaid-_r_2bc_-gradient);stroke-width:1px;}#chatgpt-mermaid-_r_2bc_ [data-look="neo"].node .outer-path{filter:drop-shadow( 1px 2px 2px rgba(185,185,185,1));}#chatgpt-mermaid-_r_2bc_ [data-look="neo"].node .neo-line path{stroke:rgb(31, 78, 148);filter:none;}#chatgpt-mermaid-_r_2bc_ [data-look="neo"].node circle{stroke:url(#chatgpt-mermaid-_r_2bc_-gradient);filter:drop-shadow( 1px 2px 2px rgba(185,185,185,1));}#chatgpt-mermaid-_r_2bc_ [data-look="neo"].node circle .state-start{fill:#000000;}#chatgpt-mermaid-_r_2bc_ [data-look="neo"].icon-shape .icon{fill:url(#chatgpt-mermaid-_r_2bc_-gradient);filter:drop-shadow( 1px 2px 2px rgba(185,185,185,1));}#chatgpt-mermaid-_r_2bc_ [data-look="neo"].icon-shape .icon-neo path{stroke:url(#chatgpt-mermaid-_r_2bc_-gradient);filter:drop-shadow( 1px 2px 2px rgba(185,185,185,1));}#chatgpt-mermaid-_r_2bc_ .node text{font-size:14px;font-weight:600;letter-spacing:normal;fill:rgb(153, 206, 255);}#chatgpt-mermaid-_r_2bc_ .edgeLabels text{font-size:13px;font-weight:600;letter-spacing:-0.08px;fill:rgb(153, 206, 255);}#chatgpt-mermaid-_r_2bc_ .node tspan[font-weight="normal"],#chatgpt-mermaid-_r_2bc_ .edgeLabels tspan[font-weight="normal"]{font-weight:600;}#chatgpt-mermaid-_r_2bc_ .edgeLabel .label rect{opacity:1;rx:13px;ry:13px;fill:rgb(0, 14, 26);stroke:rgb(26, 62, 95);stroke-width:1px;}#chatgpt-mermaid-_r_2bc_ .node rect,#chatgpt-mermaid-_r_2bc_ .node circle,#chatgpt-mermaid-_r_2bc_ .node ellipse,#chatgpt-mermaid-_r_2bc_ .node polygon,#chatgpt-mermaid-_r_2bc_ .node path{fill:rgb(0, 40, 77);stroke:rgba(255, 255, 255, 0.1);stroke-width:1px;}#chatgpt-mermaid-_r_2bc_ .node rect{rx:16px;ry:16px;}#chatgpt-mermaid-_r_2bc_ .mermaid-decision .label-container{fill:rgb(0, 14, 26);stroke:rgb(26, 62, 95);stroke-dasharray:2,2;}#chatgpt-mermaid-_r_2bc_ .edgePaths .flowchart-link{stroke:rgb(175, 175, 175);stroke-width:1px;stroke-linecap:round;stroke-linejoin:round;}#chatgpt-mermaid-_r_2bc_ .marker{fill:rgb(175, 175, 175);stroke:rgb(175, 175, 175);}#chatgpt-mermaid-_r_2bc_ :root{--mermaid-font-family:-apple-system-body,ui-sans-serif,-apple-system,system-ui,"Segoe UI",Helvetica,"Apple Color Emoji",Arial,sans-serif,"Segoe UI Emoji","Segoe UI Symbol";}Finished Goods ReceiptFG Quality StockFinal QCAvailable FG InventoryRejected FGRework OrderQuality HoldReinspectionEligible for DispatchAcceptedRejectedReworkHold
+If final QC accepts only 9,800 cartons, the remaining 200 must be resolved through rework, replacement production or an approved order adjustment.
+
+PHASE 11 — MATERIAL RETURN AND PRODUCTION RECONCILIATION
+Step 30. Excess Material Return
+After production, the system calculates remaining material against every job and operation.
+Material	Issued	Productive use	Waste	Remaining
+Paper	2,805	2,700	80	25
+Cyan Ink	5 kg	3 kg	0.2 kg	1.8 kg
+Film	25 kg	20 kg	1 kg	4 kg
+Glue	10 kg	7 kg	0.5 kg	2.5 kg
+The production department should create a Material Return Note.
+#chatgpt-mermaid-_r_2bj_{font-family:-apple-system-body,ui-sans-serif,-apple-system,system-ui,"Segoe UI",Helvetica,"Apple Color Emoji",Arial,sans-serif,"Segoe UI Emoji","Segoe UI Symbol";font-size:16px;fill:rgb(237, 237, 237);}@keyframes edge-animation-frame{from{stroke-dashoffset:0;}}@keyframes dash{to{stroke-dashoffset:0;}}#chatgpt-mermaid-_r_2bj_ .edge-animation-slow{stroke-dasharray:9,5!important;stroke-dashoffset:900;animation:dash 50s linear infinite;stroke-linecap:round;}#chatgpt-mermaid-_r_2bj_ .edge-animation-fast{stroke-dasharray:9,5!important;stroke-dashoffset:900;animation:dash 20s linear infinite;stroke-linecap:round;}#chatgpt-mermaid-_r_2bj_ .error-icon{fill:rgb(48, 48, 48);}#chatgpt-mermaid-_r_2bj_ .error-text{fill:rgb(237, 237, 237);stroke:rgb(237, 237, 237);}#chatgpt-mermaid-_r_2bj_ .edge-thickness-normal{stroke-width:1px;}#chatgpt-mermaid-_r_2bj_ .edge-thickness-thick{stroke-width:3.5px;}#chatgpt-mermaid-_r_2bj_ .edge-pattern-solid{stroke-dasharray:0;}#chatgpt-mermaid-_r_2bj_ .edge-thickness-invisible{stroke-width:0;fill:none;}#chatgpt-mermaid-_r_2bj_ .edge-pattern-dashed{stroke-dasharray:3;}#chatgpt-mermaid-_r_2bj_ .edge-pattern-dotted{stroke-dasharray:2;}#chatgpt-mermaid-_r_2bj_ .marker{fill:rgb(175, 175, 175);stroke:rgb(175, 175, 175);}#chatgpt-mermaid-_r_2bj_ .marker.cross{stroke:rgb(175, 175, 175);}#chatgpt-mermaid-_r_2bj_ svg{font-family:-apple-system-body,ui-sans-serif,-apple-system,system-ui,"Segoe UI",Helvetica,"Apple Color Emoji",Arial,sans-serif,"Segoe UI Emoji","Segoe UI Symbol";font-size:16px;}#chatgpt-mermaid-_r_2bj_ p{margin:0;}#chatgpt-mermaid-_r_2bj_ .label{font-family:-apple-system-body,ui-sans-serif,-apple-system,system-ui,"Segoe UI",Helvetica,"Apple Color Emoji",Arial,sans-serif,"Segoe UI Emoji","Segoe UI Symbol";color:rgb(237, 237, 237);}#chatgpt-mermaid-_r_2bj_ .cluster-label text{fill:rgb(237, 237, 237);}#chatgpt-mermaid-_r_2bj_ .cluster-label span{color:rgb(237, 237, 237);}#chatgpt-mermaid-_r_2bj_ .cluster-label span p{background-color:transparent;}#chatgpt-mermaid-_r_2bj_ .label text,#chatgpt-mermaid-_r_2bj_ span{fill:rgb(237, 237, 237);color:rgb(237, 237, 237);}#chatgpt-mermaid-_r_2bj_ .node rect,#chatgpt-mermaid-_r_2bj_ .node circle,#chatgpt-mermaid-_r_2bj_ .node ellipse,#chatgpt-mermaid-_r_2bj_ .node polygon,#chatgpt-mermaid-_r_2bj_ .node path{fill:rgb(9, 23, 44);stroke:rgb(31, 78, 148);stroke-width:1px;}#chatgpt-mermaid-_r_2bj_ .rough-node .label text,#chatgpt-mermaid-_r_2bj_ .node .label text,#chatgpt-mermaid-_r_2bj_ .image-shape .label,#chatgpt-mermaid-_r_2bj_ .icon-shape .label{text-anchor:middle;}#chatgpt-mermaid-_r_2bj_ .node .katex path{fill:#000;stroke:#000;stroke-width:1px;}#chatgpt-mermaid-_r_2bj_ .rough-node .label,#chatgpt-mermaid-_r_2bj_ .node .label,#chatgpt-mermaid-_r_2bj_ .image-shape .label,#chatgpt-mermaid-_r_2bj_ .icon-shape .label{text-align:center;}#chatgpt-mermaid-_r_2bj_ .node.clickable{cursor:pointer;}#chatgpt-mermaid-_r_2bj_ .root .anchor path{fill:rgb(175, 175, 175)!important;stroke-width:0;stroke:rgb(175, 175, 175);}#chatgpt-mermaid-_r_2bj_ .arrowheadPath{fill:rgb(175, 175, 175);}#chatgpt-mermaid-_r_2bj_ .edgePath .path{stroke:rgb(175, 175, 175);stroke-width:1px;}#chatgpt-mermaid-_r_2bj_ .flowchart-link{stroke:rgb(175, 175, 175);fill:none;}#chatgpt-mermaid-_r_2bj_ .edgeLabel{background-color:rgb(0, 0, 0);text-align:center;}#chatgpt-mermaid-_r_2bj_ .edgeLabel p{background-color:rgb(0, 0, 0);}#chatgpt-mermaid-_r_2bj_ .edgeLabel rect{opacity:0.5;background-color:rgb(0, 0, 0);fill:rgb(0, 0, 0);}#chatgpt-mermaid-_r_2bj_ .labelBkg{background-color:rgba(0, 0, 0, 0.5);}#chatgpt-mermaid-_r_2bj_ .cluster rect{fill:rgb(48, 48, 48);stroke:rgba(255, 255, 255, 0.15);stroke-width:1px;}#chatgpt-mermaid-_r_2bj_ .cluster text{fill:rgb(237, 237, 237);}#chatgpt-mermaid-_r_2bj_ .cluster span{color:rgb(237, 237, 237);}#chatgpt-mermaid-_r_2bj_ div.mermaidTooltip{position:absolute;text-align:center;max-width:200px;padding:2px;font-family:-apple-system-body,ui-sans-serif,-apple-system,system-ui,"Segoe UI",Helvetica,"Apple Color Emoji",Arial,sans-serif,"Segoe UI Emoji","Segoe UI Symbol";font-size:12px;background:rgb(48, 48, 48);border:1px solid rgba(255, 255, 255, 0.15);border-radius:2px;pointer-events:none;z-index:100;}#chatgpt-mermaid-_r_2bj_ .flowchartTitleText{text-anchor:middle;font-size:18px;fill:rgb(237, 237, 237);}#chatgpt-mermaid-_r_2bj_ rect.text{fill:none;stroke-width:0;}#chatgpt-mermaid-_r_2bj_ .icon-shape,#chatgpt-mermaid-_r_2bj_ .image-shape{background-color:rgb(0, 0, 0);text-align:center;}#chatgpt-mermaid-_r_2bj_ .icon-shape p,#chatgpt-mermaid-_r_2bj_ .image-shape p{background-color:rgb(0, 0, 0);padding:2px;}#chatgpt-mermaid-_r_2bj_ .icon-shape .label rect,#chatgpt-mermaid-_r_2bj_ .image-shape .label rect{opacity:0.5;background-color:rgb(0, 0, 0);fill:rgb(0, 0, 0);}#chatgpt-mermaid-_r_2bj_ .label-icon{display:inline-block;height:1em;overflow:visible;vertical-align:-0.125em;}#chatgpt-mermaid-_r_2bj_ .node .label-icon path{fill:currentColor;stroke:revert;stroke-width:revert;}#chatgpt-mermaid-_r_2bj_ .node .neo-node{stroke:rgb(31, 78, 148);}#chatgpt-mermaid-_r_2bj_ [data-look="neo"].node rect,#chatgpt-mermaid-_r_2bj_ [data-look="neo"].cluster rect,#chatgpt-mermaid-_r_2bj_ [data-look="neo"].node polygon{stroke:url(#chatgpt-mermaid-_r_2bj_-gradient);filter:drop-shadow( 1px 2px 2px rgba(185,185,185,1));}#chatgpt-mermaid-_r_2bj_ [data-look="neo"].swimlane.cluster rect{filter:none;}#chatgpt-mermaid-_r_2bj_ [data-look="neo"].node path{stroke:url(#chatgpt-mermaid-_r_2bj_-gradient);stroke-width:1px;}#chatgpt-mermaid-_r_2bj_ [data-look="neo"].node .outer-path{filter:drop-shadow( 1px 2px 2px rgba(185,185,185,1));}#chatgpt-mermaid-_r_2bj_ [data-look="neo"].node .neo-line path{stroke:rgb(31, 78, 148);filter:none;}#chatgpt-mermaid-_r_2bj_ [data-look="neo"].node circle{stroke:url(#chatgpt-mermaid-_r_2bj_-gradient);filter:drop-shadow( 1px 2px 2px rgba(185,185,185,1));}#chatgpt-mermaid-_r_2bj_ [data-look="neo"].node circle .state-start{fill:#000000;}#chatgpt-mermaid-_r_2bj_ [data-look="neo"].icon-shape .icon{fill:url(#chatgpt-mermaid-_r_2bj_-gradient);filter:drop-shadow( 1px 2px 2px rgba(185,185,185,1));}#chatgpt-mermaid-_r_2bj_ [data-look="neo"].icon-shape .icon-neo path{stroke:url(#chatgpt-mermaid-_r_2bj_-gradient);filter:drop-shadow( 1px 2px 2px rgba(185,185,185,1));}#chatgpt-mermaid-_r_2bj_ .node text{font-size:14px;font-weight:600;letter-spacing:normal;fill:rgb(153, 206, 255);}#chatgpt-mermaid-_r_2bj_ .edgeLabels text{font-size:13px;font-weight:600;letter-spacing:-0.08px;fill:rgb(153, 206, 255);}#chatgpt-mermaid-_r_2bj_ .node tspan[font-weight="normal"],#chatgpt-mermaid-_r_2bj_ .edgeLabels tspan[font-weight="normal"]{font-weight:600;}#chatgpt-mermaid-_r_2bj_ .edgeLabel .label rect{opacity:1;rx:13px;ry:13px;fill:rgb(0, 14, 26);stroke:rgb(26, 62, 95);stroke-width:1px;}#chatgpt-mermaid-_r_2bj_ .node rect,#chatgpt-mermaid-_r_2bj_ .node circle,#chatgpt-mermaid-_r_2bj_ .node ellipse,#chatgpt-mermaid-_r_2bj_ .node polygon,#chatgpt-mermaid-_r_2bj_ .node path{fill:rgb(0, 40, 77);stroke:rgba(255, 255, 255, 0.1);stroke-width:1px;}#chatgpt-mermaid-_r_2bj_ .node rect{rx:16px;ry:16px;}#chatgpt-mermaid-_r_2bj_ .mermaid-decision .label-container{fill:rgb(0, 14, 26);stroke:rgb(26, 62, 95);stroke-dasharray:2,2;}#chatgpt-mermaid-_r_2bj_ .edgePaths .flowchart-link{stroke:rgb(175, 175, 175);stroke-width:1px;stroke-linecap:round;stroke-linejoin:round;}#chatgpt-mermaid-_r_2bj_ .marker{fill:rgb(175, 175, 175);stroke:rgb(175, 175, 175);}#chatgpt-mermaid-_r_2bj_ :root{--mermaid-font-family:-apple-system-body,ui-sans-serif,-apple-system,system-ui,"Segoe UI",Helvetica,"Apple Color Emoji",Arial,sans-serif,"Segoe UI Emoji","Segoe UI Symbol";}Unused Material IdentifiedMaterial Return RequestSelect Material and LotSelect Floor LocationReturn to StoreStorekeeper VerificationReusable?Available InventoryQC HoldScrap DispositionYesInspection RequiredNo
+Material returns should also be allowed during production whenever material is no longer required.
+
+Step 31. Production reconciliation
+I strongly recommend creating a dedicated Production Reconciliation tab inside every Work Order.
+A. Material reconciliation
+Material	Issued	Productive use	Waste	Returned	Balance
+Paper	2,805	2,700	80	25	0
+Cyan Ink	5	3	0.2	1.8	0
+Film	25	20	1	4	0
+Glue	10	7	0.5	2.5	0
+For a job with no opening balance or reallocations:
+Issued = Productive use + Waste + Returned + Remaining
+The production ledger should distinguish raw material waste from subsequently rejected manufactured output.
+B. Production quantity reconciliation
+Particular	Quantity
+Paper issued	2,805
+Unused paper returned	25
+Printing waste	80
+Printing QC rejection	20
+Vendor loss	20
+Lamination QC rejection	10
+Sheets entering die cutting	2,650
+Unexplained difference	0
+C. Piece reconciliation
+Particular	Quantity
+Possible pieces	10,600
+Die cutting rejection	200
+Pasting rejection	250
+Packing rejection	150
+Finished cartons	10,000
+Unexplained difference	0
+D. Job worker reconciliation
+Particular	Quantity
+Dispatched	2,680
+Returned	2,660
+Confirmed loss	20
+Outstanding	0
+This screen should allow the user to open the original transaction behind every quantity.
+
+PHASE 12 — PRODUCTION CLOSURE
+Step 32. Technical closure
+Before closing a manufacturing job, the ERP should automatically validate all outstanding activities.
+Validation	Status
+All process orders completed	✅
+No running production runs	✅
+All required inspections completed	✅
+All rejection notes resolved	✅
+All rework completed	✅
+No unresolved quality holds	✅
+All job worker balances settled	✅
+No pending vendor return QC	✅
+No open rework challans	✅
+Excess material returned or reassigned	✅
+Material consumption reconciled	✅
+WIP balances reconciled	✅
+Final QC completed	✅
+Finished goods received	✅
+Unused reservations released	✅
+Quantity variances approved	✅
+If any mandatory condition fails, the Close button should display the outstanding items.
+For example:
+Production closure blocked
+* 2 kg of ink remains at Printing Floor 01.
+* 100 sheets remain with the lamination vendor.
+* One rejection note requires approval.
+* Fifty cartons are waiting for final inspection.
+The user should be able to open each outstanding document directly.
+
+Step 33. Final production closure
+After reconciliation:
+* Lock ordinary production postings.
+* Preserve production history.
+* Preserve actual material transactions.
+* Preserve machine and operator history.
+* Preserve quality records.
+* Release remaining reservations.
+* Record closure date and responsible person.
+* Generate the production summary.
+Any correction after closure should require an authorised reversal or reopening with a reason and audit history.
+
+PHASE 13 — DISPATCH MANAGEMENT
+Step 34. Dispatch planning
+The dispatch department receives information about QC-approved finished goods against pending sales orders.
+Customer	Ordered	QC released	Previously dispatched	Ready to dispatch
+Customer A	10,000	10,000	0	10,000
+The dispatch plan includes:
+* Sales Order
+* Customer
+* Delivery address
+* Dispatch date
+* Delivery date
+* Transporter
+* Vehicle details
+* Available finished goods
+* Batch allocation
+* Packing requirements
+* Customer delivery instructions
+
+Step 35. Picking
+The warehouse generates a Pick List.
+Product	Batch	Location	Pick quantity
+Printed Carton	FG-LOT-0001	FG-RACK-A01	6,000
+Printed Carton	FG-LOT-0001	FG-RACK-A02	4,000
+The system validates:
+* Final QC approval
+* Available stock
+* Correct customer product
+* Correct finished goods batch
+* Absence of active quality holds
+* Outstanding sales order quantity
+Only eligible stock can be picked.
+
+Step 36. Shipment packing
+Manufacturing packing and dispatch packing can have different purposes.
+Manufacturing packing	Dispatch packing
+Product-level packing	Shipment-level packing
+Manufacturing operation	Warehouse operation
+Product quantity confirmation	Delivery quantity confirmation
+Individual bundles	Cases, pallets or shipment units
+If the finished goods are already packed for shipping, the dispatch department can verify the existing packs and generate a packing list without physically repacking them.
+Example
+Particular	Quantity
+Finished cartons	10,000
+Cartons per box	100
+Total boxes	100
+Boxes per pallet	20
+Total pallets	5
+Each packing unit can have a unique identification number for traceability.
+
+Step 37. Dispatch
+The dispatch officer confirms the shipment.
+#chatgpt-mermaid-_r_2bq_{font-family:-apple-system-body,ui-sans-serif,-apple-system,system-ui,"Segoe UI",Helvetica,"Apple Color Emoji",Arial,sans-serif,"Segoe UI Emoji","Segoe UI Symbol";font-size:16px;fill:rgb(237, 237, 237);}@keyframes edge-animation-frame{from{stroke-dashoffset:0;}}@keyframes dash{to{stroke-dashoffset:0;}}#chatgpt-mermaid-_r_2bq_ .edge-animation-slow{stroke-dasharray:9,5!important;stroke-dashoffset:900;animation:dash 50s linear infinite;stroke-linecap:round;}#chatgpt-mermaid-_r_2bq_ .edge-animation-fast{stroke-dasharray:9,5!important;stroke-dashoffset:900;animation:dash 20s linear infinite;stroke-linecap:round;}#chatgpt-mermaid-_r_2bq_ .error-icon{fill:rgb(48, 48, 48);}#chatgpt-mermaid-_r_2bq_ .error-text{fill:rgb(237, 237, 237);stroke:rgb(237, 237, 237);}#chatgpt-mermaid-_r_2bq_ .edge-thickness-normal{stroke-width:1px;}#chatgpt-mermaid-_r_2bq_ .edge-thickness-thick{stroke-width:3.5px;}#chatgpt-mermaid-_r_2bq_ .edge-pattern-solid{stroke-dasharray:0;}#chatgpt-mermaid-_r_2bq_ .edge-thickness-invisible{stroke-width:0;fill:none;}#chatgpt-mermaid-_r_2bq_ .edge-pattern-dashed{stroke-dasharray:3;}#chatgpt-mermaid-_r_2bq_ .edge-pattern-dotted{stroke-dasharray:2;}#chatgpt-mermaid-_r_2bq_ .marker{fill:rgb(175, 175, 175);stroke:rgb(175, 175, 175);}#chatgpt-mermaid-_r_2bq_ .marker.cross{stroke:rgb(175, 175, 175);}#chatgpt-mermaid-_r_2bq_ svg{font-family:-apple-system-body,ui-sans-serif,-apple-system,system-ui,"Segoe UI",Helvetica,"Apple Color Emoji",Arial,sans-serif,"Segoe UI Emoji","Segoe UI Symbol";font-size:16px;}#chatgpt-mermaid-_r_2bq_ p{margin:0;}#chatgpt-mermaid-_r_2bq_ .label{font-family:-apple-system-body,ui-sans-serif,-apple-system,system-ui,"Segoe UI",Helvetica,"Apple Color Emoji",Arial,sans-serif,"Segoe UI Emoji","Segoe UI Symbol";color:rgb(237, 237, 237);}#chatgpt-mermaid-_r_2bq_ .cluster-label text{fill:rgb(237, 237, 237);}#chatgpt-mermaid-_r_2bq_ .cluster-label span{color:rgb(237, 237, 237);}#chatgpt-mermaid-_r_2bq_ .cluster-label span p{background-color:transparent;}#chatgpt-mermaid-_r_2bq_ .label text,#chatgpt-mermaid-_r_2bq_ span{fill:rgb(237, 237, 237);color:rgb(237, 237, 237);}#chatgpt-mermaid-_r_2bq_ .node rect,#chatgpt-mermaid-_r_2bq_ .node circle,#chatgpt-mermaid-_r_2bq_ .node ellipse,#chatgpt-mermaid-_r_2bq_ .node polygon,#chatgpt-mermaid-_r_2bq_ .node path{fill:rgb(9, 23, 44);stroke:rgb(31, 78, 148);stroke-width:1px;}#chatgpt-mermaid-_r_2bq_ .rough-node .label text,#chatgpt-mermaid-_r_2bq_ .node .label text,#chatgpt-mermaid-_r_2bq_ .image-shape .label,#chatgpt-mermaid-_r_2bq_ .icon-shape .label{text-anchor:middle;}#chatgpt-mermaid-_r_2bq_ .node .katex path{fill:#000;stroke:#000;stroke-width:1px;}#chatgpt-mermaid-_r_2bq_ .rough-node .label,#chatgpt-mermaid-_r_2bq_ .node .label,#chatgpt-mermaid-_r_2bq_ .image-shape .label,#chatgpt-mermaid-_r_2bq_ .icon-shape .label{text-align:center;}#chatgpt-mermaid-_r_2bq_ .node.clickable{cursor:pointer;}#chatgpt-mermaid-_r_2bq_ .root .anchor path{fill:rgb(175, 175, 175)!important;stroke-width:0;stroke:rgb(175, 175, 175);}#chatgpt-mermaid-_r_2bq_ .arrowheadPath{fill:rgb(175, 175, 175);}#chatgpt-mermaid-_r_2bq_ .edgePath .path{stroke:rgb(175, 175, 175);stroke-width:1px;}#chatgpt-mermaid-_r_2bq_ .flowchart-link{stroke:rgb(175, 175, 175);fill:none;}#chatgpt-mermaid-_r_2bq_ .edgeLabel{background-color:rgb(0, 0, 0);text-align:center;}#chatgpt-mermaid-_r_2bq_ .edgeLabel p{background-color:rgb(0, 0, 0);}#chatgpt-mermaid-_r_2bq_ .edgeLabel rect{opacity:0.5;background-color:rgb(0, 0, 0);fill:rgb(0, 0, 0);}#chatgpt-mermaid-_r_2bq_ .labelBkg{background-color:rgba(0, 0, 0, 0.5);}#chatgpt-mermaid-_r_2bq_ .cluster rect{fill:rgb(48, 48, 48);stroke:rgba(255, 255, 255, 0.15);stroke-width:1px;}#chatgpt-mermaid-_r_2bq_ .cluster text{fill:rgb(237, 237, 237);}#chatgpt-mermaid-_r_2bq_ .cluster span{color:rgb(237, 237, 237);}#chatgpt-mermaid-_r_2bq_ div.mermaidTooltip{position:absolute;text-align:center;max-width:200px;padding:2px;font-family:-apple-system-body,ui-sans-serif,-apple-system,system-ui,"Segoe UI",Helvetica,"Apple Color Emoji",Arial,sans-serif,"Segoe UI Emoji","Segoe UI Symbol";font-size:12px;background:rgb(48, 48, 48);border:1px solid rgba(255, 255, 255, 0.15);border-radius:2px;pointer-events:none;z-index:100;}#chatgpt-mermaid-_r_2bq_ .flowchartTitleText{text-anchor:middle;font-size:18px;fill:rgb(237, 237, 237);}#chatgpt-mermaid-_r_2bq_ rect.text{fill:none;stroke-width:0;}#chatgpt-mermaid-_r_2bq_ .icon-shape,#chatgpt-mermaid-_r_2bq_ .image-shape{background-color:rgb(0, 0, 0);text-align:center;}#chatgpt-mermaid-_r_2bq_ .icon-shape p,#chatgpt-mermaid-_r_2bq_ .image-shape p{background-color:rgb(0, 0, 0);padding:2px;}#chatgpt-mermaid-_r_2bq_ .icon-shape .label rect,#chatgpt-mermaid-_r_2bq_ .image-shape .label rect{opacity:0.5;background-color:rgb(0, 0, 0);fill:rgb(0, 0, 0);}#chatgpt-mermaid-_r_2bq_ .label-icon{display:inline-block;height:1em;overflow:visible;vertical-align:-0.125em;}#chatgpt-mermaid-_r_2bq_ .node .label-icon path{fill:currentColor;stroke:revert;stroke-width:revert;}#chatgpt-mermaid-_r_2bq_ .node .neo-node{stroke:rgb(31, 78, 148);}#chatgpt-mermaid-_r_2bq_ [data-look="neo"].node rect,#chatgpt-mermaid-_r_2bq_ [data-look="neo"].cluster rect,#chatgpt-mermaid-_r_2bq_ [data-look="neo"].node polygon{stroke:url(#chatgpt-mermaid-_r_2bq_-gradient);filter:drop-shadow( 1px 2px 2px rgba(185,185,185,1));}#chatgpt-mermaid-_r_2bq_ [data-look="neo"].swimlane.cluster rect{filter:none;}#chatgpt-mermaid-_r_2bq_ [data-look="neo"].node path{stroke:url(#chatgpt-mermaid-_r_2bq_-gradient);stroke-width:1px;}#chatgpt-mermaid-_r_2bq_ [data-look="neo"].node .outer-path{filter:drop-shadow( 1px 2px 2px rgba(185,185,185,1));}#chatgpt-mermaid-_r_2bq_ [data-look="neo"].node .neo-line path{stroke:rgb(31, 78, 148);filter:none;}#chatgpt-mermaid-_r_2bq_ [data-look="neo"].node circle{stroke:url(#chatgpt-mermaid-_r_2bq_-gradient);filter:drop-shadow( 1px 2px 2px rgba(185,185,185,1));}#chatgpt-mermaid-_r_2bq_ [data-look="neo"].node circle .state-start{fill:#000000;}#chatgpt-mermaid-_r_2bq_ [data-look="neo"].icon-shape .icon{fill:url(#chatgpt-mermaid-_r_2bq_-gradient);filter:drop-shadow( 1px 2px 2px rgba(185,185,185,1));}#chatgpt-mermaid-_r_2bq_ [data-look="neo"].icon-shape .icon-neo path{stroke:url(#chatgpt-mermaid-_r_2bq_-gradient);filter:drop-shadow( 1px 2px 2px rgba(185,185,185,1));}#chatgpt-mermaid-_r_2bq_ .node text{font-size:14px;font-weight:600;letter-spacing:normal;fill:rgb(153, 206, 255);}#chatgpt-mermaid-_r_2bq_ .edgeLabels text{font-size:13px;font-weight:600;letter-spacing:-0.08px;fill:rgb(153, 206, 255);}#chatgpt-mermaid-_r_2bq_ .node tspan[font-weight="normal"],#chatgpt-mermaid-_r_2bq_ .edgeLabels tspan[font-weight="normal"]{font-weight:600;}#chatgpt-mermaid-_r_2bq_ .edgeLabel .label rect{opacity:1;rx:13px;ry:13px;fill:rgb(0, 14, 26);stroke:rgb(26, 62, 95);stroke-width:1px;}#chatgpt-mermaid-_r_2bq_ .node rect,#chatgpt-mermaid-_r_2bq_ .node circle,#chatgpt-mermaid-_r_2bq_ .node ellipse,#chatgpt-mermaid-_r_2bq_ .node polygon,#chatgpt-mermaid-_r_2bq_ .node path{fill:rgb(0, 40, 77);stroke:rgba(255, 255, 255, 0.1);stroke-width:1px;}#chatgpt-mermaid-_r_2bq_ .node rect{rx:16px;ry:16px;}#chatgpt-mermaid-_r_2bq_ .mermaid-decision .label-container{fill:rgb(0, 14, 26);stroke:rgb(26, 62, 95);stroke-dasharray:2,2;}#chatgpt-mermaid-_r_2bq_ .edgePaths .flowchart-link{stroke:rgb(175, 175, 175);stroke-width:1px;stroke-linecap:round;stroke-linejoin:round;}#chatgpt-mermaid-_r_2bq_ .marker{fill:rgb(175, 175, 175);stroke:rgb(175, 175, 175);}#chatgpt-mermaid-_r_2bq_ :root{--mermaid-font-family:-apple-system-body,ui-sans-serif,-apple-system,system-ui,"Segoe UI",Helvetica,"Apple Color Emoji",Arial,sans-serif,"Segoe UI Emoji","Segoe UI Symbol";}QC Released Finished GoodsDispatch PlanPick ListPicking ConfirmationShipment PackingPacking ListDelivery NoteInvoice and ApplicableDocumentsGate OutStock DeductionIn TransitDelivery Confirmation
+The ERP should record:
+* Dispatch number
+* Sales order reference
+* Delivery note
+* Invoice reference
+* Applicable transport documentation
+* Vehicle and transporter
+* Batch and package identification
+* Dispatched quantity
+* Dispatch timestamp
+* Responsible person
+Stock should be deducted exactly once through the designated shipment posting.
+
+Step 38. Delivery confirmation and customer return
+Once delivery is confirmed:
+* Update delivered quantity.
+* Record proof of delivery.
+* Track damaged or missing goods.
+* Update pending sales order quantity.
+* Close the fulfilled order according to commercial rules.
+If the customer returns goods:
+#chatgpt-mermaid-_r_2c1_{font-family:-apple-system-body,ui-sans-serif,-apple-system,system-ui,"Segoe UI",Helvetica,"Apple Color Emoji",Arial,sans-serif,"Segoe UI Emoji","Segoe UI Symbol";font-size:16px;fill:rgb(237, 237, 237);}@keyframes edge-animation-frame{from{stroke-dashoffset:0;}}@keyframes dash{to{stroke-dashoffset:0;}}#chatgpt-mermaid-_r_2c1_ .edge-animation-slow{stroke-dasharray:9,5!important;stroke-dashoffset:900;animation:dash 50s linear infinite;stroke-linecap:round;}#chatgpt-mermaid-_r_2c1_ .edge-animation-fast{stroke-dasharray:9,5!important;stroke-dashoffset:900;animation:dash 20s linear infinite;stroke-linecap:round;}#chatgpt-mermaid-_r_2c1_ .error-icon{fill:rgb(48, 48, 48);}#chatgpt-mermaid-_r_2c1_ .error-text{fill:rgb(237, 237, 237);stroke:rgb(237, 237, 237);}#chatgpt-mermaid-_r_2c1_ .edge-thickness-normal{stroke-width:1px;}#chatgpt-mermaid-_r_2c1_ .edge-thickness-thick{stroke-width:3.5px;}#chatgpt-mermaid-_r_2c1_ .edge-pattern-solid{stroke-dasharray:0;}#chatgpt-mermaid-_r_2c1_ .edge-thickness-invisible{stroke-width:0;fill:none;}#chatgpt-mermaid-_r_2c1_ .edge-pattern-dashed{stroke-dasharray:3;}#chatgpt-mermaid-_r_2c1_ .edge-pattern-dotted{stroke-dasharray:2;}#chatgpt-mermaid-_r_2c1_ .marker{fill:rgb(175, 175, 175);stroke:rgb(175, 175, 175);}#chatgpt-mermaid-_r_2c1_ .marker.cross{stroke:rgb(175, 175, 175);}#chatgpt-mermaid-_r_2c1_ svg{font-family:-apple-system-body,ui-sans-serif,-apple-system,system-ui,"Segoe UI",Helvetica,"Apple Color Emoji",Arial,sans-serif,"Segoe UI Emoji","Segoe UI Symbol";font-size:16px;}#chatgpt-mermaid-_r_2c1_ p{margin:0;}#chatgpt-mermaid-_r_2c1_ .label{font-family:-apple-system-body,ui-sans-serif,-apple-system,system-ui,"Segoe UI",Helvetica,"Apple Color Emoji",Arial,sans-serif,"Segoe UI Emoji","Segoe UI Symbol";color:rgb(237, 237, 237);}#chatgpt-mermaid-_r_2c1_ .cluster-label text{fill:rgb(237, 237, 237);}#chatgpt-mermaid-_r_2c1_ .cluster-label span{color:rgb(237, 237, 237);}#chatgpt-mermaid-_r_2c1_ .cluster-label span p{background-color:transparent;}#chatgpt-mermaid-_r_2c1_ .label text,#chatgpt-mermaid-_r_2c1_ span{fill:rgb(237, 237, 237);color:rgb(237, 237, 237);}#chatgpt-mermaid-_r_2c1_ .node rect,#chatgpt-mermaid-_r_2c1_ .node circle,#chatgpt-mermaid-_r_2c1_ .node ellipse,#chatgpt-mermaid-_r_2c1_ .node polygon,#chatgpt-mermaid-_r_2c1_ .node path{fill:rgb(9, 23, 44);stroke:rgb(31, 78, 148);stroke-width:1px;}#chatgpt-mermaid-_r_2c1_ .rough-node .label text,#chatgpt-mermaid-_r_2c1_ .node .label text,#chatgpt-mermaid-_r_2c1_ .image-shape .label,#chatgpt-mermaid-_r_2c1_ .icon-shape .label{text-anchor:middle;}#chatgpt-mermaid-_r_2c1_ .node .katex path{fill:#000;stroke:#000;stroke-width:1px;}#chatgpt-mermaid-_r_2c1_ .rough-node .label,#chatgpt-mermaid-_r_2c1_ .node .label,#chatgpt-mermaid-_r_2c1_ .image-shape .label,#chatgpt-mermaid-_r_2c1_ .icon-shape .label{text-align:center;}#chatgpt-mermaid-_r_2c1_ .node.clickable{cursor:pointer;}#chatgpt-mermaid-_r_2c1_ .root .anchor path{fill:rgb(175, 175, 175)!important;stroke-width:0;stroke:rgb(175, 175, 175);}#chatgpt-mermaid-_r_2c1_ .arrowheadPath{fill:rgb(175, 175, 175);}#chatgpt-mermaid-_r_2c1_ .edgePath .path{stroke:rgb(175, 175, 175);stroke-width:1px;}#chatgpt-mermaid-_r_2c1_ .flowchart-link{stroke:rgb(175, 175, 175);fill:none;}#chatgpt-mermaid-_r_2c1_ .edgeLabel{background-color:rgb(0, 0, 0);text-align:center;}#chatgpt-mermaid-_r_2c1_ .edgeLabel p{background-color:rgb(0, 0, 0);}#chatgpt-mermaid-_r_2c1_ .edgeLabel rect{opacity:0.5;background-color:rgb(0, 0, 0);fill:rgb(0, 0, 0);}#chatgpt-mermaid-_r_2c1_ .labelBkg{background-color:rgba(0, 0, 0, 0.5);}#chatgpt-mermaid-_r_2c1_ .cluster rect{fill:rgb(48, 48, 48);stroke:rgba(255, 255, 255, 0.15);stroke-width:1px;}#chatgpt-mermaid-_r_2c1_ .cluster text{fill:rgb(237, 237, 237);}#chatgpt-mermaid-_r_2c1_ .cluster span{color:rgb(237, 237, 237);}#chatgpt-mermaid-_r_2c1_ div.mermaidTooltip{position:absolute;text-align:center;max-width:200px;padding:2px;font-family:-apple-system-body,ui-sans-serif,-apple-system,system-ui,"Segoe UI",Helvetica,"Apple Color Emoji",Arial,sans-serif,"Segoe UI Emoji","Segoe UI Symbol";font-size:12px;background:rgb(48, 48, 48);border:1px solid rgba(255, 255, 255, 0.15);border-radius:2px;pointer-events:none;z-index:100;}#chatgpt-mermaid-_r_2c1_ .flowchartTitleText{text-anchor:middle;font-size:18px;fill:rgb(237, 237, 237);}#chatgpt-mermaid-_r_2c1_ rect.text{fill:none;stroke-width:0;}#chatgpt-mermaid-_r_2c1_ .icon-shape,#chatgpt-mermaid-_r_2c1_ .image-shape{background-color:rgb(0, 0, 0);text-align:center;}#chatgpt-mermaid-_r_2c1_ .icon-shape p,#chatgpt-mermaid-_r_2c1_ .image-shape p{background-color:rgb(0, 0, 0);padding:2px;}#chatgpt-mermaid-_r_2c1_ .icon-shape .label rect,#chatgpt-mermaid-_r_2c1_ .image-shape .label rect{opacity:0.5;background-color:rgb(0, 0, 0);fill:rgb(0, 0, 0);}#chatgpt-mermaid-_r_2c1_ .label-icon{display:inline-block;height:1em;overflow:visible;vertical-align:-0.125em;}#chatgpt-mermaid-_r_2c1_ .node .label-icon path{fill:currentColor;stroke:revert;stroke-width:revert;}#chatgpt-mermaid-_r_2c1_ .node .neo-node{stroke:rgb(31, 78, 148);}#chatgpt-mermaid-_r_2c1_ [data-look="neo"].node rect,#chatgpt-mermaid-_r_2c1_ [data-look="neo"].cluster rect,#chatgpt-mermaid-_r_2c1_ [data-look="neo"].node polygon{stroke:url(#chatgpt-mermaid-_r_2c1_-gradient);filter:drop-shadow( 1px 2px 2px rgba(185,185,185,1));}#chatgpt-mermaid-_r_2c1_ [data-look="neo"].swimlane.cluster rect{filter:none;}#chatgpt-mermaid-_r_2c1_ [data-look="neo"].node path{stroke:url(#chatgpt-mermaid-_r_2c1_-gradient);stroke-width:1px;}#chatgpt-mermaid-_r_2c1_ [data-look="neo"].node .outer-path{filter:drop-shadow( 1px 2px 2px rgba(185,185,185,1));}#chatgpt-mermaid-_r_2c1_ [data-look="neo"].node .neo-line path{stroke:rgb(31, 78, 148);filter:none;}#chatgpt-mermaid-_r_2c1_ [data-look="neo"].node circle{stroke:url(#chatgpt-mermaid-_r_2c1_-gradient);filter:drop-shadow( 1px 2px 2px rgba(185,185,185,1));}#chatgpt-mermaid-_r_2c1_ [data-look="neo"].node circle .state-start{fill:#000000;}#chatgpt-mermaid-_r_2c1_ [data-look="neo"].icon-shape .icon{fill:url(#chatgpt-mermaid-_r_2c1_-gradient);filter:drop-shadow( 1px 2px 2px rgba(185,185,185,1));}#chatgpt-mermaid-_r_2c1_ [data-look="neo"].icon-shape .icon-neo path{stroke:url(#chatgpt-mermaid-_r_2c1_-gradient);filter:drop-shadow( 1px 2px 2px rgba(185,185,185,1));}#chatgpt-mermaid-_r_2c1_ .node text{font-size:14px;font-weight:600;letter-spacing:normal;fill:rgb(153, 206, 255);}#chatgpt-mermaid-_r_2c1_ .edgeLabels text{font-size:13px;font-weight:600;letter-spacing:-0.08px;fill:rgb(153, 206, 255);}#chatgpt-mermaid-_r_2c1_ .node tspan[font-weight="normal"],#chatgpt-mermaid-_r_2c1_ .edgeLabels tspan[font-weight="normal"]{font-weight:600;}#chatgpt-mermaid-_r_2c1_ .edgeLabel .label rect{opacity:1;rx:13px;ry:13px;fill:rgb(0, 14, 26);stroke:rgb(26, 62, 95);stroke-width:1px;}#chatgpt-mermaid-_r_2c1_ .node rect,#chatgpt-mermaid-_r_2c1_ .node circle,#chatgpt-mermaid-_r_2c1_ .node ellipse,#chatgpt-mermaid-_r_2c1_ .node polygon,#chatgpt-mermaid-_r_2c1_ .node path{fill:rgb(0, 40, 77);stroke:rgba(255, 255, 255, 0.1);stroke-width:1px;}#chatgpt-mermaid-_r_2c1_ .node rect{rx:16px;ry:16px;}#chatgpt-mermaid-_r_2c1_ .mermaid-decision .label-container{fill:rgb(0, 14, 26);stroke:rgb(26, 62, 95);stroke-dasharray:2,2;}#chatgpt-mermaid-_r_2c1_ .edgePaths .flowchart-link{stroke:rgb(175, 175, 175);stroke-width:1px;stroke-linecap:round;stroke-linejoin:round;}#chatgpt-mermaid-_r_2c1_ .marker{fill:rgb(175, 175, 175);stroke:rgb(175, 175, 175);}#chatgpt-mermaid-_r_2c1_ :root{--mermaid-font-family:-apple-system-body,ui-sans-serif,-apple-system,system-ui,"Segoe UI",Helvetica,"Apple Color Emoji",Arial,sans-serif,"Segoe UI Emoji","Segoe UI Symbol";}Customer ComplaintReturn AuthorisationCustomer Return ReceiptQuarantine InventoryReturn QCReusable StockReworkScrapReplacement Production
+The original manufacturing batch must remain traceable.
+
+14. Complete inventory movement architecture
+Your manufacturing module should maintain the following logical stock locations.
+#chatgpt-mermaid-_r_2ck_{font-family:-apple-system-body,ui-sans-serif,-apple-system,system-ui,"Segoe UI",Helvetica,"Apple Color Emoji",Arial,sans-serif,"Segoe UI Emoji","Segoe UI Symbol";font-size:16px;fill:rgb(237, 237, 237);}@keyframes edge-animation-frame{from{stroke-dashoffset:0;}}@keyframes dash{to{stroke-dashoffset:0;}}#chatgpt-mermaid-_r_2ck_ .edge-animation-slow{stroke-dasharray:9,5!important;stroke-dashoffset:900;animation:dash 50s linear infinite;stroke-linecap:round;}#chatgpt-mermaid-_r_2ck_ .edge-animation-fast{stroke-dasharray:9,5!important;stroke-dashoffset:900;animation:dash 20s linear infinite;stroke-linecap:round;}#chatgpt-mermaid-_r_2ck_ .error-icon{fill:rgb(48, 48, 48);}#chatgpt-mermaid-_r_2ck_ .error-text{fill:rgb(237, 237, 237);stroke:rgb(237, 237, 237);}#chatgpt-mermaid-_r_2ck_ .edge-thickness-normal{stroke-width:1px;}#chatgpt-mermaid-_r_2ck_ .edge-thickness-thick{stroke-width:3.5px;}#chatgpt-mermaid-_r_2ck_ .edge-pattern-solid{stroke-dasharray:0;}#chatgpt-mermaid-_r_2ck_ .edge-thickness-invisible{stroke-width:0;fill:none;}#chatgpt-mermaid-_r_2ck_ .edge-pattern-dashed{stroke-dasharray:3;}#chatgpt-mermaid-_r_2ck_ .edge-pattern-dotted{stroke-dasharray:2;}#chatgpt-mermaid-_r_2ck_ .marker{fill:rgb(175, 175, 175);stroke:rgb(175, 175, 175);}#chatgpt-mermaid-_r_2ck_ .marker.cross{stroke:rgb(175, 175, 175);}#chatgpt-mermaid-_r_2ck_ svg{font-family:-apple-system-body,ui-sans-serif,-apple-system,system-ui,"Segoe UI",Helvetica,"Apple Color Emoji",Arial,sans-serif,"Segoe UI Emoji","Segoe UI Symbol";font-size:16px;}#chatgpt-mermaid-_r_2ck_ p{margin:0;}#chatgpt-mermaid-_r_2ck_ .label{font-family:-apple-system-body,ui-sans-serif,-apple-system,system-ui,"Segoe UI",Helvetica,"Apple Color Emoji",Arial,sans-serif,"Segoe UI Emoji","Segoe UI Symbol";color:rgb(237, 237, 237);}#chatgpt-mermaid-_r_2ck_ .cluster-label text{fill:rgb(237, 237, 237);}#chatgpt-mermaid-_r_2ck_ .cluster-label span{color:rgb(237, 237, 237);}#chatgpt-mermaid-_r_2ck_ .cluster-label span p{background-color:transparent;}#chatgpt-mermaid-_r_2ck_ .label text,#chatgpt-mermaid-_r_2ck_ span{fill:rgb(237, 237, 237);color:rgb(237, 237, 237);}#chatgpt-mermaid-_r_2ck_ .node rect,#chatgpt-mermaid-_r_2ck_ .node circle,#chatgpt-mermaid-_r_2ck_ .node ellipse,#chatgpt-mermaid-_r_2ck_ .node polygon,#chatgpt-mermaid-_r_2ck_ .node path{fill:rgb(9, 23, 44);stroke:rgb(31, 78, 148);stroke-width:1px;}#chatgpt-mermaid-_r_2ck_ .rough-node .label text,#chatgpt-mermaid-_r_2ck_ .node .label text,#chatgpt-mermaid-_r_2ck_ .image-shape .label,#chatgpt-mermaid-_r_2ck_ .icon-shape .label{text-anchor:middle;}#chatgpt-mermaid-_r_2ck_ .node .katex path{fill:#000;stroke:#000;stroke-width:1px;}#chatgpt-mermaid-_r_2ck_ .rough-node .label,#chatgpt-mermaid-_r_2ck_ .node .label,#chatgpt-mermaid-_r_2ck_ .image-shape .label,#chatgpt-mermaid-_r_2ck_ .icon-shape .label{text-align:center;}#chatgpt-mermaid-_r_2ck_ .node.clickable{cursor:pointer;}#chatgpt-mermaid-_r_2ck_ .root .anchor path{fill:rgb(175, 175, 175)!important;stroke-width:0;stroke:rgb(175, 175, 175);}#chatgpt-mermaid-_r_2ck_ .arrowheadPath{fill:rgb(175, 175, 175);}#chatgpt-mermaid-_r_2ck_ .edgePath .path{stroke:rgb(175, 175, 175);stroke-width:1px;}#chatgpt-mermaid-_r_2ck_ .flowchart-link{stroke:rgb(175, 175, 175);fill:none;}#chatgpt-mermaid-_r_2ck_ .edgeLabel{background-color:rgb(0, 0, 0);text-align:center;}#chatgpt-mermaid-_r_2ck_ .edgeLabel p{background-color:rgb(0, 0, 0);}#chatgpt-mermaid-_r_2ck_ .edgeLabel rect{opacity:0.5;background-color:rgb(0, 0, 0);fill:rgb(0, 0, 0);}#chatgpt-mermaid-_r_2ck_ .labelBkg{background-color:rgba(0, 0, 0, 0.5);}#chatgpt-mermaid-_r_2ck_ .cluster rect{fill:rgb(48, 48, 48);stroke:rgba(255, 255, 255, 0.15);stroke-width:1px;}#chatgpt-mermaid-_r_2ck_ .cluster text{fill:rgb(237, 237, 237);}#chatgpt-mermaid-_r_2ck_ .cluster span{color:rgb(237, 237, 237);}#chatgpt-mermaid-_r_2ck_ div.mermaidTooltip{position:absolute;text-align:center;max-width:200px;padding:2px;font-family:-apple-system-body,ui-sans-serif,-apple-system,system-ui,"Segoe UI",Helvetica,"Apple Color Emoji",Arial,sans-serif,"Segoe UI Emoji","Segoe UI Symbol";font-size:12px;background:rgb(48, 48, 48);border:1px solid rgba(255, 255, 255, 0.15);border-radius:2px;pointer-events:none;z-index:100;}#chatgpt-mermaid-_r_2ck_ .flowchartTitleText{text-anchor:middle;font-size:18px;fill:rgb(237, 237, 237);}#chatgpt-mermaid-_r_2ck_ rect.text{fill:none;stroke-width:0;}#chatgpt-mermaid-_r_2ck_ .icon-shape,#chatgpt-mermaid-_r_2ck_ .image-shape{background-color:rgb(0, 0, 0);text-align:center;}#chatgpt-mermaid-_r_2ck_ .icon-shape p,#chatgpt-mermaid-_r_2ck_ .image-shape p{background-color:rgb(0, 0, 0);padding:2px;}#chatgpt-mermaid-_r_2ck_ .icon-shape .label rect,#chatgpt-mermaid-_r_2ck_ .image-shape .label rect{opacity:0.5;background-color:rgb(0, 0, 0);fill:rgb(0, 0, 0);}#chatgpt-mermaid-_r_2ck_ .label-icon{display:inline-block;height:1em;overflow:visible;vertical-align:-0.125em;}#chatgpt-mermaid-_r_2ck_ .node .label-icon path{fill:currentColor;stroke:revert;stroke-width:revert;}#chatgpt-mermaid-_r_2ck_ .node .neo-node{stroke:rgb(31, 78, 148);}#chatgpt-mermaid-_r_2ck_ [data-look="neo"].node rect,#chatgpt-mermaid-_r_2ck_ [data-look="neo"].cluster rect,#chatgpt-mermaid-_r_2ck_ [data-look="neo"].node polygon{stroke:url(#chatgpt-mermaid-_r_2ck_-gradient);filter:drop-shadow( 1px 2px 2px rgba(185,185,185,1));}#chatgpt-mermaid-_r_2ck_ [data-look="neo"].swimlane.cluster rect{filter:none;}#chatgpt-mermaid-_r_2ck_ [data-look="neo"].node path{stroke:url(#chatgpt-mermaid-_r_2ck_-gradient);stroke-width:1px;}#chatgpt-mermaid-_r_2ck_ [data-look="neo"].node .outer-path{filter:drop-shadow( 1px 2px 2px rgba(185,185,185,1));}#chatgpt-mermaid-_r_2ck_ [data-look="neo"].node .neo-line path{stroke:rgb(31, 78, 148);filter:none;}#chatgpt-mermaid-_r_2ck_ [data-look="neo"].node circle{stroke:url(#chatgpt-mermaid-_r_2ck_-gradient);filter:drop-shadow( 1px 2px 2px rgba(185,185,185,1));}#chatgpt-mermaid-_r_2ck_ [data-look="neo"].node circle .state-start{fill:#000000;}#chatgpt-mermaid-_r_2ck_ [data-look="neo"].icon-shape .icon{fill:url(#chatgpt-mermaid-_r_2ck_-gradient);filter:drop-shadow( 1px 2px 2px rgba(185,185,185,1));}#chatgpt-mermaid-_r_2ck_ [data-look="neo"].icon-shape .icon-neo path{stroke:url(#chatgpt-mermaid-_r_2ck_-gradient);filter:drop-shadow( 1px 2px 2px rgba(185,185,185,1));}#chatgpt-mermaid-_r_2ck_ .node text{font-size:14px;font-weight:600;letter-spacing:normal;fill:rgb(153, 206, 255);}#chatgpt-mermaid-_r_2ck_ .edgeLabels text{font-size:13px;font-weight:600;letter-spacing:-0.08px;fill:rgb(153, 206, 255);}#chatgpt-mermaid-_r_2ck_ .node tspan[font-weight="normal"],#chatgpt-mermaid-_r_2ck_ .edgeLabels tspan[font-weight="normal"]{font-weight:600;}#chatgpt-mermaid-_r_2ck_ .edgeLabel .label rect{opacity:1;rx:13px;ry:13px;fill:rgb(0, 14, 26);stroke:rgb(26, 62, 95);stroke-width:1px;}#chatgpt-mermaid-_r_2ck_ .node rect,#chatgpt-mermaid-_r_2ck_ .node circle,#chatgpt-mermaid-_r_2ck_ .node ellipse,#chatgpt-mermaid-_r_2ck_ .node polygon,#chatgpt-mermaid-_r_2ck_ .node path{fill:rgb(0, 40, 77);stroke:rgba(255, 255, 255, 0.1);stroke-width:1px;}#chatgpt-mermaid-_r_2ck_ .node rect{rx:16px;ry:16px;}#chatgpt-mermaid-_r_2ck_ .mermaid-decision .label-container{fill:rgb(0, 14, 26);stroke:rgb(26, 62, 95);stroke-dasharray:2,2;}#chatgpt-mermaid-_r_2ck_ .edgePaths .flowchart-link{stroke:rgb(175, 175, 175);stroke-width:1px;stroke-linecap:round;stroke-linejoin:round;}#chatgpt-mermaid-_r_2ck_ .marker{fill:rgb(175, 175, 175);stroke:rgb(175, 175, 175);}#chatgpt-mermaid-_r_2ck_ :root{--mermaid-font-family:-apple-system-body,ui-sans-serif,-apple-system,system-ui,"Segoe UI",Helvetica,"Apple Color Emoji",Arial,sans-serif,"Segoe UI Emoji","Segoe UI Symbol";}Main Raw Material StoreProduction FloorProduction ConsumptionRaw Material ScrapQC Pending WIPApproved WIPRejected WIPRework WIPNext OperationJob Worker InventoryJob Worker Return QCFinished Goods QCAvailable Finished GoodsDispatch StagingCustomerUnused ReturnAccepted
+These can be implemented using physical locations, logical stock statuses or a combination of both.
+
+15. Complete manufacturing document list
+Your ERP should support the following records, either as independent documents or linked transactions.
+No.	Document	Responsibility
+1	Production Plan	Manufacturing planning
+2	Job Sheet	Product specifications
+3	Work Order / Job Card	Manufacturing control
+4	Process Order	Individual operation
+5	Material Requisition	Production material demand
+6	Material Reservation	Stock allocation
+7	Production Schedule	Resource allocation
+8	Material Issue Slip	Material handover
+9	Production Run	Actual execution
+10	Material Consumption Entry	Actual material use
+11	Production Output Entry	Manufactured quantity
+12	Production Batch	Output identification
+13	Setup Waste Entry	Setup losses
+14	Running Waste Entry	Production losses
+15	Downtime Report	Machine interruption
+16	First-Piece QC	Initial approval
+17	In-Process QC	Operation inspection
+18	WIP Transfer	Operation handover
+19	Rejection Note	Rejected quantity
+20	Rework Order	Defect correction
+21	Quality Hold	Blocked inventory
+22	Additional Material Request	Extra material demand
+23	Material Return Note	Excess material return
+24	Material Adjustment	Authorised discrepancy
+25	Job Work Order	Outsourced operation
+26	Outward Challan	Vendor dispatch
+27	Inward Receipt	Vendor return
+28	Job Worker QC	External process inspection
+29	Vendor Loss Record	Confirmed loss
+30	Finished Goods Receipt	Finished product receipt
+31	Final QC	Finished product approval
+32	Production Reconciliation	Quantity verification
+33	Production Closure	Manufacturing completion
+34	Dispatch Plan	Shipment planning
+35	Pick List	Warehouse picking
+36	Packing List	Shipment preparation
+37	Delivery Note	Outward delivery
+38	Delivery Confirmation	Customer receipt
+39	Customer Return	Returned finished goods
+40	Transaction Reversal	Auditable correction
+You do not necessarily need 40 separate screens. Several records can be transactions within the same Work Order interface.
+
+16. Recommended manufacturing module sidebar
+For your software's user interface, I would organise the manufacturing module as follows.
+Main menu	Submenus
+Dashboard	Production overview, shortages, alerts, delayed jobs
+Production Planning	Demand, production plans, routing, capacity
+Work Orders	Job Cards, process orders, release, revisions
+Scheduling	Machine calendar, shift planning, production queue
+Material Management	Requirements, reservation, issue, additional requests, returns
+Shop Floor	Machine screen, active jobs, production entries, consumption
+WIP Management	Pending QC, approved WIP, transfers, receiving
+Quality Management	First-piece QC, IPQC, final QC, rejection, rework, holds
+Job Work	Vendor orders, outward, inward, balances, losses
+Downtime	Breakdown, maintenance requests, machine availability
+Finished Goods	FG receipt, batch records, stock release
+Reconciliation	Material balance, production balance, vendor balance
+Production Closure	Pending closure, closed jobs, reopening
+Dispatch	Dispatch plan, picking, packing, delivery
+Reports	Yield, waste, machine utilisation, traceability
+Masters	Machines, processes, tools, shifts, QC parameters
+17. Most important screen — Work Order 360° view
+My strongest UI recommendation is to give every manufacturing job a central view.
+When someone opens JC-0123, they should be able to see the entire production history without navigating through multiple modules.
+Work Order header
+Metric	Value
+Ordered quantity	10,000
+Production target	10,000
+Finished quantity	10,000
+QC approved	10,000
+Dispatched	6,000
+Pending dispatch	4,000
+Manufacturing progress	100%
+Work Order tabs
+Tab	Information
+Overview	Customer, product, priority and progress
+Production Plan	Approved planning details
+Process Orders	All manufacturing operations
+Materials	Required, reserved, issued and pending
+Consumption	Actual material usage
+Production Runs	Machine-wise execution
+WIP	Current intermediate stock
+Quality	All inspection results
+Rejections	Defect quantities and decisions
+Rework	Rework progress
+Job Work	Vendor dispatch and return
+Wastage	Setup, running and abnormal losses
+Downtime	Production interruptions
+Material Returns	Unused material
+Adjustments	Additional and corrective entries
+Finished Goods	FG receipt and released stock
+Reconciliation	Complete balance
+Dispatch	Shipment history
+Activity Log	Every action and transaction
+This screen should become the central control point for the production manager.
+
+18. Mandatory business rules for your ERP
+I would enforce these rules at the backend level.
+No.	Business rule
+1	Every production transaction must reference an authorised manufacturing job.
+2	Every process must respect its configured dependencies.
+3	Material issue and actual consumption must remain separate.
+4	A material lot under quality hold cannot be consumed.
+5	Production cannot start without sufficient eligible input for the intended run.
+6	Required first-piece approval must occur before mass production.
+7	Unapproved output cannot move to the next consuming operation.
+8	Partial transfers cannot exceed approved available quantities.
+9	Rework cannot create duplicate manufactured quantities.
+10	Vendor losses cannot increase physical stock.
+11	Excess production must undergo the applicable QC.
+12	Additional material requests must record the reason and authorisation.
+13	Material movements must preserve lot and location history.
+14	Posted transactions must be corrected through linked reversal or adjustment.
+15	Duplicate submissions must never create duplicate stock movements.
+16	Manufacturing quantities must respect unit conversions.
+17	Production closure must block unresolved material and quality balances.
+18	Shipment cannot exceed eligible released stock and authorised delivery quantity.
+19	Job cancellation must reconcile existing stock and WIP.
+20	Every critical action must preserve its user, time and reason.
