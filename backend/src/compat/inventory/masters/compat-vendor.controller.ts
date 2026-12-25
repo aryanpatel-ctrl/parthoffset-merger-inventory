@@ -9,7 +9,7 @@ import { CompatController, oldOk } from '../../compat-http';
 import { idIn, read, run } from '../shared';
 import { editParty, supplierAnswer } from './compat-supplier.controller';
 import { partyDropdown, partyPage } from './master-pages';
-import { oldVendor, vendorInput } from './old-masters';
+import { consentWanted, oldVendor, vendorInput } from './old-masters';
 
 type Body = Record<string, unknown>;
 
@@ -52,6 +52,7 @@ export class CompatVendorController {
   async create(@Auth() who: Principal, @Body() body: Body) {
     return oldOk('Vendor created successfully', await run(this.db, who, async (ctx) => {
       const made = await this.suppliers.create(ctx, vendorInput(body || {}));
+      if (consentWanted(body || {}) === true) await this.suppliers.setWhatsappConsent(ctx, made.id, true);
       return supplierAnswer(ctx, made.id, oldVendor);
     }));
   }

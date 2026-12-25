@@ -157,7 +157,7 @@ describe('suppliers', () => {
     const s = (await as(buyer).post('/suppliers', shree)).body.data;
     await as(buyer).post('/suppliers', { name: 'Ink House', gstRegistrationType: 'unregistered', itemTypes: ['ink'] });
     expect((await as(buyer).get('/suppliers?itemType=paper')).body.data.data.map((x: { name: string }) => x.name)).toEqual(['Shree Paper Mart']);
-    expect((await as(admin).post(`/suppliers/${s.id}/whatsapp-consent`, { given: true })).body.message).toBe("Add the supplier's WhatsApp number first");
+    expect((await as(admin).post(`/suppliers/${s.id}/whatsapp-consent`, { given: true })).body.message).toBe("Add the supplier's WhatsApp number or group first");
     await as(admin).patch(`/suppliers/${s.id}`, { whatsappNumber: '+91 98765 43210', paymentTerms: '30 days' });
     const consent = (await as(admin).post(`/suppliers/${s.id}/whatsapp-consent`, { given: true })).body.data.whatsappConsent;
     expect(consent).toMatchObject({ given: true });

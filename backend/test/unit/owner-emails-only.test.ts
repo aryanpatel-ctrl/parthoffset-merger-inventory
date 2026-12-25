@@ -12,7 +12,8 @@ const PLATFORM = join(__dirname, '..', '..');
 // The whole platform folder (code, tests, docs, scripts, migrations, settings) and the parity kit
 const ROOTS = [PLATFORM, join(PLATFORM, '..', 'parity')];
 // package-lock.json: npm's own list of package names (scoped packages look like the domain half of an address)
-const SKIP = new Set(['node_modules', 'dist', 'results', '.git', 'package-lock.json']);
+// whatsapp-session, .wwebjs_cache: a connected WhatsApp's login and the library's cache (git-ignored, not this code; Chrome keeps sockets there)
+const SKIP = new Set(['node_modules', 'dist', 'results', '.git', 'package-lock.json', 'whatsapp-session', '.wwebjs_cache']);
 const TEXT = /\.(ts|js|mjs|cjs|json|md)$/;
 // "@" then a domain with a letters-only ending: an address, or the domain half of one built in code
 // (a "+tag" may be built in code: patelaryan2707+${tag(purpose)}…)

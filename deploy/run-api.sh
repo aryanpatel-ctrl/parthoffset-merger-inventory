@@ -5,4 +5,6 @@ APP=/root/new_parth_offset
 set -a
 . "$APP/shared/.env"
 set +a
+# The WhatsApp login lives outside the releases, so an update does not log it out
+export WHATSAPP_WEB_SESSION_DIR="${WHATSAPP_WEB_SESSION_DIR:-$APP/shared/whatsapp-session}"
 exec node "$APP/current/backend/dist/main.js"

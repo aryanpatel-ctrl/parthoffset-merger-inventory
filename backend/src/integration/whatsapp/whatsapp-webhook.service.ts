@@ -1,3 +1,4 @@
+import type { StoredEvent } from '../../core/events/event-dispatcher';
 import { Injectable, Logger } from '@nestjs/common';
 import { and, desc, eq, inArray, sql } from 'drizzle-orm';
 import { OutboxService } from '../../core/events/outbox.service';
@@ -85,6 +86,14 @@ export class WhatsAppWebhookService {
     }
     // Not one of ours (a test message sent from Meta's screen, another server's)
     return false;
+  }
+
+  /** A WhatsApp Web message that failed for good: the email instead, by the same rules as a Meta failure */
+  async sendFailed(ctx: Ctx, event: StoredEvent): Promise<void> {
+    const id = str((event.payload as { messageId?: unknown }).messageId);
+    if (!id) return;
+    const [row] = await ctx.tx.select().from(outboundMessages).where(eq(outboundMessages.id, id)).limit(1);
+    if (row?.status === 'failed' && row.channel === 'whatsapp') await this.emailInstead(ctx, row);
   }
 
   /**

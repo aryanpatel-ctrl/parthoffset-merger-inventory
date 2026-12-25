@@ -39,7 +39,8 @@ import { useFormData } from "../../../../hooks/useFormData";
 import { useFormSubmit } from "../../../../hooks/useFormSubmit";
 import { usePincodeLookup, matchStateName } from "../../../../hooks/usePincodeLookup";
 import { CreatedInfoFields } from "../../../../shared/components/forms";
-import { EMOJI, EMAIL, PHONE, PHONE_MESSAGE, PERSON_NAME, PINCODE, PINCODE_MESSAGE, gstPanIssues } from "../../../../utils/partyValidation";
+import WhatsAppGroupSelect from "../../components/WhatsAppGroupSelect";
+import { EMOJI, EMAIL, PHONE, PHONE_MESSAGE, PERSON_NAME, PINCODE, PINCODE_MESSAGE, WHATSAPP_GROUP_ID, WHATSAPP_GROUP_MESSAGE, gstPanIssues } from "../../../../utils/partyValidation";
 
 
 
@@ -407,9 +408,10 @@ export default function SupplierUpdateForm({ id: propId, isReadOnly = false, onC
     const waDigits = String(supplier.whatsappNumber || "").replace(/\D/g, "");
     if (supplier.whatsappNumber && !(waDigits.length === 10 || (waDigits.length >= 11 && waDigits.length <= 15)) || (supplier.whatsappNumber && !/^\+?[0-9][0-9 -]*$/.test(text(supplier.whatsappNumber)))) {
       newErrors.whatsappNumber = "Enter a valid WhatsApp number, e.g. +91 98250 12345.";
-    } else if (supplier.whatsappConsent?.given && !waDigits) {
-      newErrors.whatsappNumber = "Enter the WhatsApp number the supplier agreed to.";
+    } else if (supplier.whatsappConsent?.given && !waDigits && !text(supplier.whatsappGroupId)) {
+      newErrors.whatsappNumber = "Enter the WhatsApp number or group the supplier agreed to.";
     }
+    if (text(supplier.whatsappGroupId) && !WHATSAPP_GROUP_ID.test(text(supplier.whatsappGroupId))) newErrors.whatsappGroupId = WHATSAPP_GROUP_MESSAGE;
 
     const name = text(supplier.supplierName);
     if (!name) {
@@ -1182,6 +1184,16 @@ export default function SupplierUpdateForm({ id: propId, isReadOnly = false, onC
                   ) : (
                     <Text fontSize="10px" color="gray.500" mt={0.5}>For RFQs and POs on WhatsApp. 10-digit numbers get +91.</Text>
                   )}
+                </FormControl>
+                <FormControl isInvalid={errors.whatsappGroupId}>
+                  <CustomFormLabel>WhatsApp Group</CustomFormLabel>
+                  <WhatsAppGroupSelect
+                    value={supplier.whatsappGroupId || ""}
+                    isReadOnly={isReadOnly}
+                    onChange={(id) => setField("whatsappGroupId", id)}
+                    hint="With a group, RFQs and POs go to the group, not the number."
+                  />
+                  {errors.whatsappGroupId && <FormErrorMessage>{errors.whatsappGroupId}</FormErrorMessage>}
                 </FormControl>
                 <FormControl>
                   <CustomFormLabel>WhatsApp messages</CustomFormLabel>

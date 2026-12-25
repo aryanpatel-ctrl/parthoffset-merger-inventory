@@ -39,6 +39,7 @@ import {
 import React, { useMemo } from "react";
 import { FaSignOutAlt, FaUser, FaBell } from "react-icons/fa";
 import CustomAlertDialog from "../CustomAlertDialog";
+import WhatsAppConnect from "../WhatsAppConnect";
 import { useUser } from "../../context/UserContext";
 import { useNotifications } from "../../context/NotificationContext";
 import { useBreadCumb } from "../../context/BreadcumbContext";
@@ -332,6 +333,8 @@ export default function Breadcumb() {
         ml="auto"
       />
       <HStack spacing={{ base: 2, md: 4 }}>
+        {/* WhatsApp Web (QR): shown only when the server is set to it, to a user who may change settings */}
+        {user && <WhatsAppConnect />}
         {user && hasNotificationPermission() && (
           <Box display="flex" alignItems="center">
             <Popover placement="bottom-end">

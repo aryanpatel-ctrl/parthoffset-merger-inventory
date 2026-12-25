@@ -82,6 +82,7 @@ const DERIVED: Record<string, string[]> = {
   'compat/inventory/stock/compat-reorder.controller.ts: PROJECTED_READERS': PROJECTED_READERS,
   // S5c: the user pickers take the pick right or the read right; a review's fallback options its readers
   'compat/admin/compat-users.controller.ts: USER_PICKERS': ['user_pick', 'user_read'],
+  'compat/inventory/whatsapp/compat-whatsapp-web.controller.ts: GROUP_READERS': ['settings_manage', 'supplier_create', 'supplier_update'],
   'modules/purchasing/quotation-review.service.ts: r': QR_READERS,
   'modules/purchasing/quotation-review.service.ts: QR_READERS[0]': [QR_READERS[0]],
   'compat/inventory/masters/compat-items.controller.ts: ITEM_PICKERS': ITEM_PICKERS,

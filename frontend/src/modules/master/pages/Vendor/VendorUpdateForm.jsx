@@ -1,4 +1,5 @@
 import {
+  Checkbox,
   FormControl,
   FormErrorMessage,
   SimpleGrid,
@@ -29,7 +30,8 @@ import { useFormState } from "../../../../hooks/useFormState";
 import { useFormData } from "../../../../hooks/useFormData";
 import { useFormSubmit } from "../../../../hooks/useFormSubmit";
 import { usePincodeLookup, matchStateName } from "../../../../hooks/usePincodeLookup";
-import { EMOJI, EMAIL, PHONE, PHONE_MESSAGE, PERSON_NAME, PINCODE, PINCODE_MESSAGE, gstPanIssues } from "../../../../utils/partyValidation";
+import WhatsAppGroupSelect from "../../components/WhatsAppGroupSelect";
+import { EMOJI, EMAIL, PHONE, PHONE_MESSAGE, PERSON_NAME, PINCODE, PINCODE_MESSAGE, WHATSAPP_GROUP_ID, WHATSAPP_GROUP_MESSAGE, gstPanIssues } from "../../../../utils/partyValidation";
 import { CreatedInfoFields } from "../../../../shared/components/forms";
 
 
@@ -464,6 +466,13 @@ export default function VendorUpdateForm({ id: propId, isReadOnly = false, onClo
       newErrors.paymentTerms = "Maximum 50 characters allowed.";
     } else if (EMOJI.test(paymentTerms)) {
       newErrors.paymentTerms = "Emojis are not allowed.";
+    }
+
+    // WhatsApp group (WhatsApp Web): its id as the top bar's WhatsApp popup copies it; the agreement needs a group (or a number)
+    if (text(vendor.whatsappGroupId) && !WHATSAPP_GROUP_ID.test(text(vendor.whatsappGroupId))) {
+      newErrors.whatsappGroupId = WHATSAPP_GROUP_MESSAGE;
+    } else if (vendor.whatsappConsent?.given && !text(vendor.whatsappGroupId) && !text(vendor.whatsappNumber)) {
+      newErrors.whatsappGroupId = "Enter the WhatsApp group the vendor agreed to.";
     }
 
     if (!text(vendor.email)) {
@@ -1091,6 +1100,32 @@ export default function VendorUpdateForm({ id: propId, isReadOnly = false, onClo
                   />
                   {errors.paymentTerms && (
                     <FormErrorMessage>{errors.paymentTerms}</FormErrorMessage>
+                  )}
+                </FormControl>
+                <FormControl isInvalid={errors.whatsappGroupId}>
+                  <CustomFormLabel>WhatsApp Group</CustomFormLabel>
+                  <WhatsAppGroupSelect
+                    value={vendor.whatsappGroupId || ""}
+                    isReadOnly={isReadOnly}
+                    onChange={(id) => setField("whatsappGroupId", id)}
+                    hint="With a group, messages go to the group."
+                  />
+                  {errors.whatsappGroupId && <FormErrorMessage>{errors.whatsappGroupId}</FormErrorMessage>}
+                </FormControl>
+                <FormControl>
+                  <CustomFormLabel>WhatsApp messages</CustomFormLabel>
+                  <Checkbox
+                    size="sm"
+                    isChecked={!!vendor.whatsappConsent?.given}
+                    isDisabled={isReadOnly}
+                    onChange={(e) => setVendor({ ...vendor, whatsappConsent: { ...(vendor.whatsappConsent || {}), given: e.target.checked } })}
+                  >
+                    <Text fontSize="xs">The vendor agreed to receive messages on WhatsApp</Text>
+                  </Checkbox>
+                  {vendor.whatsappConsent?.given && vendor.whatsappConsent?.at && (
+                    <Text fontSize="10px" color="gray.500" mt={0.5}>
+                      Recorded {new Date(vendor.whatsappConsent.at).toLocaleDateString("en-IN", { day: "2-digit", month: "short", year: "numeric" })}
+                    </Text>
                   )}
                 </FormControl>
                 <FormControl isInvalid={errors.machineId}>

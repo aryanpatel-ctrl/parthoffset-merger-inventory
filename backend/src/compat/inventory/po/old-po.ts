@@ -1,3 +1,4 @@
+import { WAITING_FOR_WHATSAPP } from '../../../integration/messaging/outbound.service';
 import { versionOf } from '../../compat-version';
 import { stateNameOfCode } from '../../../core/tax/indian-states';
 import { conditionsOn, mongoIds, oldCode, OldListQuery } from '../../compat-shapes';
@@ -148,7 +149,7 @@ export const oldPo = (po: Row & { lines: PlatformPoLine[] }, x: PoExtras) => {
     supplier: live ? {
       _id: live.id, supplierName: live.name, supplierCode: live.code ?? null, email: live.email ?? null, concernPersonEmail: live.contactEmail ?? null, phoneNo: live.phone ?? null,
       gstNo: live.gstin ?? null, state: live.state ?? null, officeAddress: live.address ?? null, factoryAddress: live.factoryAddress ?? null, concernPersonName: live.contactName ?? null,
-      concernPersonPhoneNo: live.contactPhone ?? null, whatsappNumber: live.whatsappNumber ?? null, whatsappConsent: live.whatsappConsent ?? null,
+      concernPersonPhoneNo: live.contactPhone ?? null, whatsappNumber: live.whatsappNumber ?? null, whatsappGroupId: live.whatsappGroupId ?? null, whatsappConsent: live.whatsappConsent ?? null,
     } : po.supplierId,
     supplierName: snapshot.name ?? po.supplierName, supplierSnapshot: snapshot,
     companySnapshot: po.companySnapshot ? { ...(po.companySnapshot as Row), gstNo: (po.companySnapshot as Row).gstin ?? null } : null,
@@ -188,7 +189,7 @@ export const oldPo = (po: Row & { lines: PlatformPoLine[] }, x: PoExtras) => {
     supplierResponse: { status: 'pending' }, confirmedDeliveryDate: null, vendorAcknowledgedAt: null, vendorReferenceNo: null,
     sentToVendorAt: po.sentAt ?? null, sentVia: via,
     emailStatus: email.status, emailTo: email.last?.recipient ?? null, emailCc: email.cc, emailSentAt: email.sentAt, emailCount: email.count, emailError: email.status === 'failed' ? email.last?.lastError ?? null : null,
-    waStatus: wa.status, waTo: wa.last?.recipient ?? null, waSentAt: wa.sentAt, waCount: wa.count, waError: wa.status === 'failed' ? wa.last?.lastError ?? null : null,
+    waStatus: wa.status === 'sending' && wa.last?.lastError === WAITING_FOR_WHATSAPP ? 'waiting' : wa.status, waTo: wa.last?.recipient ?? null, waSentAt: wa.sentAt, waCount: wa.count, waError: wa.status === 'failed' ? wa.last?.lastError ?? null : null,
     waDeliveredAt: wa.last?.deliveredAt ?? null, waReadAt: wa.last?.readAt ?? null,
     supplierFirstViewedAt: null, supplierLastViewedAt: null, supplierViewCount: 0,
     overdue: x.overdue,

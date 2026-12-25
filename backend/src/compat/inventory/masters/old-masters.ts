@@ -159,6 +159,7 @@ export const oldSupplier = (r: SupplierRecord, createdBy: PersonRef | null = nul
   concernPersonEmail: r.contactEmail,
   paymentTerms: r.paymentTerms,
   whatsappNumber: r.whatsappNumber,
+  whatsappGroupId: r.whatsappGroupId ?? null,
   whatsappConsent: whatsappConsentOf(r.whatsappConsent),
   itemTypes: r.itemTypes,
   roles: r.roles,
@@ -188,6 +189,7 @@ const partyInput = (b: Body): SupplierInput => present({
   contactEmail: text(b.concernPersonEmail),
   paymentTerms: text(b.paymentTerms),
   whatsappNumber: text(b.whatsappNumber),
+  whatsappGroupId: text(b.whatsappGroupId),
 }) as SupplierInput;
 
 /** A Supplier body (POST / PUT) as the platform's SupplierInput: only the fields sent (an edit keeps the others) */
@@ -230,6 +232,10 @@ export const oldVendor = (r: SupplierRecord, createdBy: PersonRef | null = null)
   concernPersonPhoneNo: r.contactPhone,
   concernPersonEmail: r.contactEmail,
   paymentTerms: r.paymentTerms,
+  // WhatsApp Web: the vendor's group takes its messages once it agreed (the same agreement as a supplier's)
+  whatsappNumber: r.whatsappNumber,
+  whatsappGroupId: r.whatsappGroupId ?? null,
+  whatsappConsent: whatsappConsentOf(r.whatsappConsent),
   // The current Vendor's machine: the platform's suppliers have none
   machineId: null,
   roles: r.roles,

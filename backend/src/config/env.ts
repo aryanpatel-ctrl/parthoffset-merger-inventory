@@ -67,7 +67,11 @@ const schema = z.object({
   // The WhatsApp switch: off unless "true" (nothing reaches Meta, each message recorded as not sent with the reason)
   WHATSAPP_ENABLED: z.enum(['true', 'false']).default('false'),
   // WhatsApp (Meta Cloud API, the approved templates): disabled / meta; memory: tests only
-  WHATSAPP_TRANSPORT: z.enum(['disabled', 'meta', 'memory']).default('disabled'),
+  WHATSAPP_TRANSPORT: z.enum(['disabled', 'meta', 'web', 'memory']).default('disabled'),
+  // web: WhatsApp Web linked by QR code (whatsapp-web.js, src/integration/whatsapp/web): the login is kept in this folder
+  WHATSAPP_WEB_SESSION_DIR: z.string().min(1).default('./storage/whatsapp-session'),
+  // web: an installed Chrome / Chromium to use instead of the one puppeteer downloads (a server: /usr/bin/google-chrome-stable)
+  WHATSAPP_WEB_CHROME_PATH: z.string().min(1).optional(),
   WHATSAPP_PHONE_NUMBER_ID: z.string().min(1).optional(),
   WHATSAPP_ACCESS_TOKEN: z.string().min(1).optional(),
   WHATSAPP_API_VERSION: z.string().min(1).default('v23.0'),
@@ -124,6 +128,7 @@ const schema = z.object({
     for (const key of keys) if (!env[key]) issue.addIssue({ code: 'custom', path: [key], message: `required when ${why}` });
   };
   need(env.MAIL_TRANSPORT === 'smtp', ['SMTP_HOST', 'MAIL_FROM_EMAIL'], 'MAIL_TRANSPORT=smtp');
+  need(env.WHATSAPP_TRANSPORT === 'web', ['PUBLIC_APP_URL'], 'WHATSAPP_TRANSPORT=web (the messages carry links)');
   need(env.WHATSAPP_TRANSPORT === 'meta', ['WHATSAPP_PHONE_NUMBER_ID', 'WHATSAPP_ACCESS_TOKEN'], 'WHATSAPP_TRANSPORT=meta');
   need(env.FILE_STORAGE === 'disk', ['FILE_STORAGE_DIR'], 'FILE_STORAGE=disk');
   need(env.FILE_STORAGE === 'cloudinary', ['CLOUDINARY_CLOUD_NAME', 'CLOUDINARY_API_KEY', 'CLOUDINARY_API_SECRET'], 'FILE_STORAGE=cloudinary');

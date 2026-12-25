@@ -151,10 +151,11 @@ export default function PoSupplierPanel({ po, onChanged, showEdit = false, readO
   const waText =
     po.waStatus === "read" ? `✓✓ Read ${ist(po.waReadAt)}`
       : po.waStatus === "delivered" ? `✓✓ Delivered ${ist(po.waDeliveredAt)}`
-        : po.waStatus === "sent" ? `✓ Sent to +${po.waTo} · ${ist(po.waSentAt)}`
+        : po.waStatus === "sent" ? `✓ Sent to ${String(po.waTo || "").endsWith("@g.us") ? "the WhatsApp group" : `+${po.waTo}`} · ${ist(po.waSentAt)}`
           : po.waStatus === "failed" ? `Failed: ${po.waError || ""}`
             // Queued with Send to supplier, going out in the background (the page refreshes until it is sent)
             : po.waStatus === "sending" ? "Sending…"
+              : po.waStatus === "waiting" ? "Waiting for WhatsApp to connect: it goes by itself"
               : null;
 
   // Email PO again: a popup with To / CC (the CC can change, user request 2026-10-24); its state is with the others

@@ -97,6 +97,6 @@ export class CompatWhatsAppSwitchController {
   @Get('enabled')
   @SignedIn()
   enabled() {
-    return oldOk('WhatsApp switch', { enabled: this.whatsapp.kind !== 'disabled' });
+    return oldOk('WhatsApp switch', { enabled: this.whatsapp.kind !== 'disabled' && !this.whatsapp.unavailable?.() });
   }
 }

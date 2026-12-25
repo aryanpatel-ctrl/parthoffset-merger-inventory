@@ -66,6 +66,13 @@ const waLine = (entry, shortDate) => {
   if (s === "failed") return { ticks: "!", color: "red.500", text: `WhatsApp failed: ${entry.waError || ""}` };
   // Queued with the Send button, going out in the background (the page refreshes until it is sent)
   if (s === "sending") return { ticks: "…", color: "gray.500", text: "Sending on WhatsApp…" };
+  if (s === "waiting") return { ticks: "…", color: "orange.500", text: "Waiting for WhatsApp to connect" };
+  if (entry.waError) return { ticks: "!", color: "orange.500", text: `Not sent on WhatsApp: ${entry.waError}` };
+  // Nothing was made for WhatsApp although there is somewhere to send it: the supplier has not agreed
+  const to = entry.supplier;
+  if (s === "not_sent" && (to?.whatsappGroupId || to?.whatsappNumber) && !to?.whatsappConsent?.given) {
+    return { ticks: "!", color: "orange.500", text: "Not sent on WhatsApp: tick the agreement on the supplier" };
+  }
   return null;
 };
 import { useCustomToast } from "../../../hooks/useCustomToast";
@@ -396,6 +403,7 @@ export default function SupplierResponsesPanel({ rfq, readOnly = false, onEnterQ
                 if (entry.emailStatus === "sending") detail = "Sending email…";
                 else if (entry.emailStatus === "failed") detail = "Email failed";
                 else if (entry.emailStatus === "no_email") detail = "No email address";
+                else if (entry.emailStatus === "email_off") detail = "Not emailed: email is off on this server";
                 else if (entry.emailStatus === "sent") detail = `Emailed ${shortDate(entry.emailSentAt)}`;
                 else detail = "Not emailed";
                 if (entry.firstViewedAt) detail += ` · opened ${entry.viewCount > 1 ? `${entry.viewCount}×` : shortDate(entry.lastViewedAt)}`;
@@ -431,7 +439,7 @@ export default function SupplierResponsesPanel({ rfq, readOnly = false, onEnterQ
                       <Text fontSize="sm" color="gray.800">{statusText}</Text>
                     </HStack>
                     {wa && (
-                      <Tooltip hasArrow label={entry.waError} isDisabled={entry.waStatus !== "failed"}>
+                      <Tooltip hasArrow label={entry.waError} isDisabled={!entry.waError}>
                         <Text fontSize="xs" color={entry.waStatus === "failed" ? "red.500" : "gray.500"} pl={4} noOfLines={1} maxW="280px">
                           <Text as="span" color={wa.color} fontWeight="700" letterSpacing="-2px" mr={1.5}>{wa.ticks}</Text>{wa.text}
                         </Text>

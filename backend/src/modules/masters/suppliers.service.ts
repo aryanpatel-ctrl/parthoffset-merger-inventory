@@ -6,6 +6,7 @@ import { paged, parsePaging } from '../../common/paging';
 import { AuditService } from '../../core/audit/audit.service';
 import { diff } from '../../core/audit/diff';
 import { DomainError } from '../../core/domain-error';
+import { isWhatsAppGroupId } from '../../common/whatsapp-group';
 import { normaliseGstin, normalisePan, panOf, stateCodeOf } from '../../core/tax/gstin';
 import { Ctx } from '../../db/db.service';
 import { suppliers } from '../../db/schema';
@@ -39,13 +40,15 @@ export interface SupplierInput {
   contactEmail?: string | null;
   paymentTerms?: string | null;
   whatsappNumber?: string | null;
+  /** WhatsApp Web: the group that takes this supplier's messages (its id, from the top bar's WhatsApp popup) */
+  whatsappGroupId?: string | null;
   itemTypes?: string[];
   /** material / tooling (none given on a new supplier: material) */
   roles?: string[];
 }
 
 const FIELDS = ['name', 'mailingName', 'gstRegistrationType', 'gstin', 'pan', 'stateCode', 'country', 'state', 'city', 'pincode', 'address', 'factoryAddress',
-  'phone', 'email', 'website', 'contactName', 'contactPhone', 'contactEmail', 'paymentTerms', 'whatsappNumber', 'itemTypes', 'roles'] as const;
+  'phone', 'email', 'website', 'contactName', 'contactPhone', 'contactEmail', 'paymentTerms', 'whatsappNumber', 'whatsappGroupId', 'itemTypes', 'roles'] as const;
 
 const opt = (v: string | null | undefined) => (v === null || v === undefined ? null : v.trim() || null);
 
@@ -85,6 +88,9 @@ export class SuppliersService {
     for (const [field, value] of [['phone', input.phone], ['contact phone', input.contactPhone], ['WhatsApp number', input.whatsappNumber]] as const) {
       if (opt(value) && !PHONE.test(String(value).trim())) throw new DomainError(`Not a valid ${field}: ${value}`, 422);
     }
+    // A WhatsApp group's id: digits (and a dash for an old group), then the group suffix
+    const groupId = opt(input.whatsappGroupId);
+    if (groupId && !isWhatsAppGroupId(groupId)) throw new DomainError(`Not a WhatsApp group id: ${groupId} (choose it from the WhatsApp Group list)`, 422);
     const pincode = opt(input.pincode);
     if (pincode && (input.country ?? 'India') === 'India' && !/^[1-9][0-9]{5}$/.test(pincode)) throw new DomainError(`Not a valid PIN code: ${pincode}`, 422);
     const itemTypes = [...new Set((input.itemTypes ?? []).map((t) => purchasedItemTypeOf(t)))];
@@ -93,7 +99,7 @@ export class SuppliersService {
       country: input.country?.trim() || 'India', state: opt(input.state), city: opt(input.city), pincode, address: opt(input.address),
       factoryAddress: opt(input.factoryAddress), phone: opt(input.phone), email: opt(input.email)?.toLowerCase() ?? null, website: opt(input.website),
       contactName: opt(input.contactName), contactPhone: opt(input.contactPhone), contactEmail: opt(input.contactEmail)?.toLowerCase() ?? null,
-      paymentTerms: opt(input.paymentTerms), whatsappNumber: opt(input.whatsappNumber), itemTypes, roles: rolesOf(input.roles),
+      paymentTerms: opt(input.paymentTerms), whatsappNumber: opt(input.whatsappNumber), whatsappGroupId: groupId, itemTypes, roles: rolesOf(input.roles),
     };
   }
 
@@ -153,7 +159,7 @@ export class SuppliersService {
   /** The supplier agreed (or no longer agrees) to get POs and reminders on WhatsApp */
   async setWhatsappConsent(ctx: Ctx, id: string, given: boolean) {
     const before = await this.get(ctx, id);
-    if (given && !before.whatsappNumber) throw new DomainError('Add the supplier\'s WhatsApp number first', 422);
+    if (given && !before.whatsappNumber && !before.whatsappGroupId) throw new DomainError('Add the supplier\'s WhatsApp number or group first', 422);
     const consent = { given, at: new Date().toISOString(), by: ctx.userId };
     await ctx.tx.update(suppliers).set({ whatsappConsent: consent, updatedAt: new Date() }).where(eq(suppliers.id, id));
     await this.audit.record(ctx, { docType: 'SUPPLIER', docId: id, action: 'update', changes: [{ field: 'whatsappConsent', from: before.whatsappConsent?.given ?? false, to: given }] });

@@ -21,6 +21,9 @@ export const GSTIN = /^[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z]{1}[1-9A-Z]{1}Z[0-9A-Z]{1}$/
 
 // India pincode: 6 digits, not starting with 0
 export const PINCODE = /^[1-9]\d{5}$/;
+// A WhatsApp group's id (what the WhatsApp Group list of the supplier / vendor form keeps): digits (a dash and digits for an older group), then the group suffix
+export const WHATSAPP_GROUP_ID = /^[0-9]+(-[0-9]+)?@g\.us$/;
+export const WHATSAPP_GROUP_MESSAGE = "Choose the group from the WhatsApp Group list again.";
 export const PINCODE_MESSAGE = "Pincode must be 6 digits and cannot start with 0.";
 
 // The check character of a GST No (the last one), so a typing mistake is caught before the server is asked

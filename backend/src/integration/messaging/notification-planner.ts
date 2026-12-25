@@ -157,7 +157,18 @@ export class NotificationPlanner {
   private waOf(s: Supplier): { to: string | null; skip: string | null } | null {
     const consent = s.whatsappConsent as { given?: boolean } | null;
     if (!consent?.given) return null;
+    // A supplier with a WhatsApp group: the group takes the message (WhatsApp Web), not the number
+    if (s.whatsappGroupId) return { to: s.whatsappGroupId, skip: null };
     return { to: s.whatsappNumber, skip: s.whatsappNumber ? null : 'No WhatsApp number in the supplier master' };
+  }
+
+  /**
+   * Where a later notice of an RFQ goes on WhatsApp (reminder, new deadline): the supplier's group or number as the
+   * master has it now, not where the first message went (owner 2026-12-07: a changed group takes the reminder). A
+   * supplier that no longer agrees gets nothing on WhatsApp (recorded as skipped on the address it was reached at)
+   */
+  private waNow(s: Supplier, reachedAt: string): { to: string | null; skip: string | null } {
+    return this.waOf(s) ?? { to: reachedAt, skip: 'The supplier no longer agrees to WhatsApp messages' };
   }
 
   private party(s: { name: string; address?: string | null; city?: string | null; state?: string | null; pincode?: string | null; gstin?: string | null }): T.SupplierParty {
@@ -210,7 +221,8 @@ export class NotificationPlanner {
   }
 
   /**
-   * Each supplier reminded where its RFQ reached it (sent), with its own live link: email and / or WhatsApp. By hand,
+   * Each supplier reminded on the channels its RFQ reached it (sent), with its own live link: email to the address it
+   * went to, WhatsApp to the supplier's group or number as it is now (waNow). By hand,
    * a supplier never reached (or reached only on WhatsApp, which can't be used now) gets the full RFQ email instead;
    * the automatic reminder only goes where it was reached
    */
@@ -233,8 +245,9 @@ export class NotificationPlanner {
       const byWhatsApp = reached.find((x) => x.channel === 'whatsapp');
       let whatsAppFails = false;
       if (byWhatsApp) {
-        const wa: Planned = { channel: 'whatsapp', to: byWhatsApp.recipient, recipientKind: 'supplier', partyId: s.id, purpose: RFQ_REMINDER_PURPOSE, link, skip, message: W.rfqReminder({ supplierName: s.name, number: rfq.number, quoteDeadline: rfq.quoteDeadline, linkPath: r.linkPath, timeZone: profile.timeZone }) };
-        whatsAppFails = !!(await this.outbound.skipReason(ctx, wa));
+        const now = this.waNow(s, byWhatsApp.recipient);
+        const wa: Planned = { channel: 'whatsapp', to: now.to, recipientKind: 'supplier', partyId: s.id, purpose: RFQ_REMINDER_PURPOSE, link, skip: skip || now.skip, message: W.rfqReminder({ supplierName: s.name, number: rfq.number, quoteDeadline: rfq.quoteDeadline, linkPath: r.linkPath, timeZone: profile.timeZone }) };
+        whatsAppFails = !!(await this.outbound.cannotSendNow(ctx, wa));
         planned.push(wa);
       }
       if (byEmail) {
@@ -285,9 +298,10 @@ export class NotificationPlanner {
       const byWhatsApp = reached.find((x) => x.channel === 'whatsapp');
       let whatsAppFails = false;
       if (byWhatsApp) {
-        const wa: Planned = { channel: 'whatsapp', to: byWhatsApp.recipient, recipientKind: 'supplier', partyId: s.id, purpose: RFQ_DEADLINE_PURPOSE, link, skip,
+        const now = this.waNow(s, byWhatsApp.recipient);
+        const wa: Planned = { channel: 'whatsapp', to: now.to, recipientKind: 'supplier', partyId: s.id, purpose: RFQ_DEADLINE_PURPOSE, link, skip: skip || now.skip,
           message: W.rfqDeadline({ supplierName: s.name, number: rfq.number, quoteDeadline: p.quoteDeadline, reason, linkPath: linkPath ?? '/-/-', timeZone: profile.timeZone }) };
-        whatsAppFails = !!(await this.outbound.skipReason(ctx, wa));
+        whatsAppFails = !!(await this.outbound.cannotSendNow(ctx, wa));
         planned.push(wa);
       }
       if (byEmail) {
@@ -480,7 +494,7 @@ export class NotificationPlanner {
         message: W.poOrder({ supplierName: facts.supplier.name, number: facts.number, companyName: profile.letterhead.name, totalAmount: po.totalAmount, deliveryDate: po.deliveryDate, note: p.note ?? null, linkPath: linkPath ?? '/-/-', timeZone: profile.timeZone }),
       };
       planned.push(message);
-      if (await this.outbound.skipReason(ctx, message)) planned.push(email([]));
+      if (await this.outbound.cannotSendNow(ctx, message)) planned.push(email([]));
     }
     await this.outbound.queue(ctx, e, po.companyId, planned);
   }

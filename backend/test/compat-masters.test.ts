@@ -451,3 +451,64 @@ describe('the Process Master (owner 2026-11-05)', () => {
     expect(await rowOf('braille_dots')).toMatchObject({ needsMaterials: ['ink'], needsTools: [] });
   });
 });
+
+// WhatsApp's group ids end with an at sign and "g.us": built from parts so no source text looks like an email address (owner-emails-only)
+const WA_GROUP = `120363000000000077${'@g'}.us`;
+
+describe('the WhatsApp group of a supplier and of a vendor (last: it makes suppliers, the codes above count on theirs)', () => {
+  test('a vendor keeps its group and agreement; a bad id is refused; the agreement needs a number or a group', async () => {
+    const bad = await as(admin).post('/vendor', { vendorName: 'Group Plates', whatsappGroupId: 'my group' });
+    expect(bad.status).toBe(400);
+    expect(bad.body.message).toMatch(/Not a WhatsApp group id/);
+    const res = await as(admin).post('/vendor', { vendorName: 'Group Plates', whatsappGroupId: WA_GROUP, whatsappConsent: { given: true } });
+    expect(res.status).toBe(201);
+    expect(res.body.data).toMatchObject({ whatsappGroupId: WA_GROUP, whatsappConsent: { given: true } });
+    const vendor = res.body.data._id;
+    expect((await as(admin).get(`/vendor/${vendor}`)).body.data).toMatchObject({ whatsappGroupId: WA_GROUP, whatsappConsent: { given: true } });
+    // Cleared: the group goes, and the agreement can no longer be given again with nothing to send to
+    const cleared = await as(admin).put(`/vendor/${vendor}`, { whatsappGroupId: '' });
+    expect(cleared.body.data.whatsappGroupId).toBeNull();
+    const again = await as(admin).post('/vendor', { vendorName: 'No Group Plates', whatsappConsent: { given: true } });
+    expect(again.status).toBe(400);
+    expect(again.body.message).toMatch(/WhatsApp number or group first/);
+  });
+
+  test('a supplier shows the group in its record, its list and its edit', async () => {
+    const res = await as(admin).post('/supplier', { supplierName: 'Group Paper', itemTypes: ['paper'], gstRegistrationType: 'unregistered', whatsappGroupId: WA_GROUP });
+    expect(res.status).toBe(201);
+    expect(res.body.data.whatsappGroupId).toBe(WA_GROUP);
+    const id = res.body.data._id;
+    expect((await as(admin).get(`/supplier/${id}`)).body.data.whatsappGroupId).toBe(WA_GROUP);
+    const edit = await as(admin).put(`/supplier/${id}`, { whatsappGroupId: null });
+    expect(edit.body.data.whatsappGroupId).toBeNull();
+  });
+
+  test('connecting WhatsApp needs the right to change settings; the group list also serves who edits suppliers; nobody else gets anything', async () => {
+    const buyer = await userWith('Wanda Buyer', ['supplier_read', 'supplier_update', 'purchaseOrder_read', 'purchaseOrder_update', 'materialRequisition_approve']);
+    for (const [method, path] of [['get', '/whatsapp-web/status'], ['post', '/whatsapp-web/connect'], ['post', '/whatsapp-web/disconnect']] as const) {
+      const res = await as(buyer)[method](path);
+      expect([path, res.status]).toEqual([path, 403]);
+    }
+    // A supplier editor may read the groups for the form (409 here: not connected), not run the connection
+    expect((await as(buyer).get('/whatsapp-web/groups')).status).toBe(409);
+    // Someone who neither changes settings nor edits suppliers: refused on every one
+    const reader = await userWith('Rhea Reader', ['supplier_read', 'purchaseOrder_read']);
+    for (const [method, path] of [['get', '/whatsapp-web/status'], ['post', '/whatsapp-web/connect'], ['post', '/whatsapp-web/disconnect'], ['get', '/whatsapp-web/groups']] as const) {
+      expect([path, (await as(reader)[method](path)).status]).toEqual([path, 403]);
+    }
+    // No login at all: refused too, and nothing of the status (no QR, no account) in the answer
+    const anon = await http().get('/compat/admin/whatsapp-web/status');
+    expect(anon.status).toBe(401);
+    expect(JSON.stringify(anon.body)).not.toMatch(/qr|account/i);
+    const admin2 = await userWith('Sam Settings', ['settings_manage']);
+    const ok = await as(admin2).get('/whatsapp-web/status');
+    expect(ok.status).toBe(200);
+    expect(ok.body.data).toMatchObject({ state: 'off', enabled: false, qr: null, account: null });
+    // The screens decide the icon by the old name of the right: the user with it holds it, the buyer does not
+    const rightsOf = async (token: string) => JSON.stringify((await as(token).get('/auth/currentUser')).body);
+    expect(await rightsOf(admin2)).toContain('inventorySettings_update');
+    expect(await rightsOf(buyer)).not.toContain('inventorySettings_update');
+    // Not connected: the groups are refused with a plain reason, not a list
+    expect((await as(admin2).get('/whatsapp-web/groups')).status).toBe(409);
+  });
+});

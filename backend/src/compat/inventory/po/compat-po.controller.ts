@@ -11,6 +11,7 @@ import {
 } from '../../../db/schema';
 import { PO_ORDER } from '../../../integration/messaging/outbound.service';
 import { PoResendService } from '../../../integration/messaging/po-resend.service';
+import { OutboundService } from '../../../integration/messaging/outbound.service';
 import { PoViewLinkService } from '../../../integration/po-view-links.service';
 import { DocumentPdfService } from '../../../integration/pdf/document-pdf.service';
 import { Auth, RequirePermission } from '../../../modules/auth/auth.guard';
@@ -86,6 +87,7 @@ export class CompatPoController {
     private readonly links: PoViewLinkService,
     private readonly pdfs: DocumentPdfService,
     private readonly cards: JobCardService,
+    private readonly outbound: OutboundService,
   ) {}
 
   private async owned(ctx: Ctx, who: Principal, id: unknown, permission: string) {
@@ -470,18 +472,22 @@ export class CompatPoController {
   @HttpCode(200)
   @RequirePermission('purchaseOrder_send')
   async resendWhatsApp(@Auth() who: Principal, @Param('id') id: string) {
+    // Pressed by hand while WhatsApp Web is not connected: said so, not "sent"
+    const waiting = this.outbound.whatsappWaiting();
+    if (waiting) throw new CompatError(400, waiting);
     const out = await this.resend(who, id, 'whatsapp', undefined);
+    if (out.group) return oldOk('Purchase order is going to the supplier\'s WhatsApp group', { number: '' });
     const number = String(out.to || '').replace(/\D/g, '');
-    return oldOk(`Purchase order sent on WhatsApp to +${number}`, { number });
+    return oldOk(`Purchase order is going on WhatsApp to +${number}`, { number });
   }
 
   private resend(who: Principal, id: string, via: 'email' | 'whatsapp', cc: unknown) {
     return run(this.db, who, async (ctx) => {
       const current = await this.owned(ctx, who, id, 'purchaseOrder_read');
       const sent = await inOldWords(current, () => this.resends.resend(ctx, who, current.id, { via, cc: cc ?? undefined }));
-      const [s] = await ctx.tx.select({ email: suppliers.email, contactEmail: suppliers.contactEmail, whatsapp: suppliers.whatsappNumber, phone: suppliers.phone }).from(suppliers).where(eq(suppliers.id, current.supplierId));
+      const [s] = await ctx.tx.select({ email: suppliers.email, contactEmail: suppliers.contactEmail, whatsapp: suppliers.whatsappNumber, group: suppliers.whatsappGroupId, phone: suppliers.phone }).from(suppliers).where(eq(suppliers.id, current.supplierId));
       const to = via === 'email' ? (current.supplierSnapshot?.email as string | undefined) ?? s?.contactEmail ?? s?.email ?? '' : s?.whatsapp ?? s?.phone ?? '';
-      return { to, cc: sent.cc };
+      return { to, cc: sent.cc, group: via === 'whatsapp' && !!s?.group };
     });
   }
 

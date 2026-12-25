@@ -8,7 +8,7 @@ import { OutboxService } from '../../core/events/outbox.service';
 import { hashOf } from '../../core/links/secrets';
 import { SettingsService } from '../../core/settings/settings.service';
 import { Ctx, DbService } from '../../db/db.service';
-import { artworkTokens, companies, outboundMessages, passwordTokens, processStepTokens, purchaseOrders, documents, rfqSupplierLinks } from '../../db/schema';
+import { artworkTokens, companies, outboundMessages, passwordTokens, processStepTokens, purchaseOrders, documents, rfqSupplierLinks, outboxEvents } from '../../db/schema';
 import { CompanyProfileService } from '../company-profile.service';
 import { WHATSAPP_MONTHLY_LIMIT } from '../integration-settings';
 import { EmailContent } from '../mail/email-templates';
@@ -16,6 +16,7 @@ import { BLOCKED_MESSAGE, Guarded, guardRecipients } from '../mail/mail-guard';
 import { MAIL_TRANSPORT, MailTransport, OutgoingMail, SendError } from '../mail/mail-transport';
 import { DocumentPdfService } from '../pdf/document-pdf.service';
 import { checkShape, TemplateMessage } from '../whatsapp/whatsapp-templates';
+import { isWhatsAppGroupId } from '../../common/whatsapp-group';
 import { normalizePhone, WHATSAPP_TRANSPORT, WhatsAppTransport } from '../whatsapp/whatsapp-transport';
 
 /** The event that sends one message (the integration module's own) */
@@ -78,6 +79,14 @@ interface DeliverPayload {
 }
 
 /** Waiting for something to happen first (the PO's own message): tried again later */
+/** What a WhatsApp message's log says while it waits for the connection */
+export const WAITING_FOR_WHATSAPP = 'Waiting for WhatsApp to connect';
+/** How long such a message waits before it is given up, and how often it is looked at */
+export const WHATSAPP_WAIT_MS = 24 * 3600 * 1000;
+export const WHATSAPP_RETRY_MS = 60 * 1000;
+/** A WhatsApp Web message that failed for good (the email goes instead) */
+export const WHATSAPP_SEND_FAILED = 'WHATSAPP.send_failed';
+
 class NotYet extends SendError {
   constructor(message: string) { super(message, true); }
 }
@@ -122,8 +131,18 @@ export class OutboundService {
     return this.mail.kind === 'disabled' ? 'Email is turned off on this server (MAIL_TRANSPORT=disabled)' : null;
   }
 
-  /** Why no WhatsApp message can be sent now (the switch, no transport, this month's limit), or null */
+  /** Why no WhatsApp message can be sent now (the switch, no transport, this month's limit, not connected), or null */
   async whatsappOff(ctx: Ctx): Promise<string | null> {
+    return (await this.whatsappBlocked(ctx)) ?? this.whatsappWaiting();
+  }
+
+  /** WhatsApp Web set up but not connected just now: its messages wait (they are not dropped), or null */
+  whatsappWaiting(): string | null {
+    return this.whatsapp.unavailable?.() ?? null;
+  }
+
+  /** Why a WhatsApp message is not sent at all (the switch, no transport, this month's limit), or null */
+  private async whatsappBlocked(ctx: Ctx): Promise<string | null> {
     if (this.whatsapp.kind === 'disabled') return this.whatsapp.offReason ?? 'WhatsApp is turned off on this server';
     const { value: limit } = await this.settings.get<number>(ctx, WHATSAPP_MONTHLY_LIMIT);
     if (limit > 0 && (await this.whatsappThisMonth(ctx)) >= limit) return `This month's WhatsApp limit (${limit} messages) is reached`;
@@ -132,7 +151,12 @@ export class OutboundService {
 
   /** Why a message on this channel is not sent at all now, or null */
   private async channelOff(ctx: Ctx, p: Planned): Promise<string | null> {
-    return p.channel === 'email' ? this.emailOff() : this.whatsappOff(ctx);
+    return p.channel === 'email' ? this.emailOff() : this.whatsappBlocked(ctx);
+  }
+
+  /** Why this message can't reach anyone right now (not sent at all, or WhatsApp waiting to connect): then the email too */
+  async cannotSendNow(ctx: Ctx, p: Planned): Promise<string | null> {
+    return (await this.skipReason(ctx, p)) ?? (p.channel === 'whatsapp' ? this.whatsappWaiting() : null);
   }
 
   /**
@@ -140,7 +164,8 @@ export class OutboundService {
    * Run again for the same event (after a rollback), nothing is recorded twice.
    */
   private recipientOf(p: Planned): string {
-    return p.to ? (p.channel === 'email' ? p.to.trim().toLowerCase() : normalizePhone(p.to)) : '';
+    // A WhatsApp group's id stays as it is (it is not a phone number)
+    return p.to ? (p.channel === 'email' ? p.to.trim().toLowerCase() : isWhatsAppGroupId(p.to) ? p.to.trim() : normalizePhone(p.to)) : '';
   }
 
   /** Why this message would not be sent now (recorded as skipped), or null */
@@ -189,6 +214,12 @@ export class OutboundService {
     // Gone out already, or stopped: nothing to do (never twice)
     if (!row || row.status !== 'queued') return;
     const attempts = row.attempts + 1;
+    // WhatsApp Web not connected: the message waits (looked at again every minute, for a day), no attempt is used up
+    const waiting = payload.whatsapp ? this.whatsappWaiting() : null;
+    if (waiting) {
+      await this.wait(ctx, event, row, payload);
+      return;
+    }
     try {
       const stop = await this.stopReason(ctx, row, payload);
       if (stop) {
@@ -212,7 +243,25 @@ export class OutboundService {
       }
       this.logger.warn(`${row.channel} ${row.purpose} to ${row.recipient} failed: ${message}`);
       await this.record(ctx.tenantId, row.id, { status: 'failed', attempts, lastError: message });
+      await this.afterFailure(ctx, row);
     }
+  }
+
+  private async wait(ctx: Ctx, event: StoredEvent, row: Row, payload: DeliverPayload) {
+    if (Date.now() - row.createdAt.getTime() >= WHATSAPP_WAIT_MS) {
+      await this.record(ctx.tenantId, row.id, { status: 'failed', lastError: 'WhatsApp stayed disconnected for a day: not sent' });
+      await this.afterFailure(ctx, row);
+      return;
+    }
+    await this.record(ctx.tenantId, row.id, { lastError: WAITING_FOR_WHATSAPP });
+    const next = await this.outbox.publish(ctx, { type: MESSAGE_DELIVER, docType: event.docType ?? undefined, docId: event.docId ?? undefined, payload: payload as unknown as Record<string, unknown> });
+    await ctx.tx.update(outboxEvents).set({ runAfter: new Date(Date.now() + WHATSAPP_RETRY_MS) }).where(eq(outboxEvents.id, next));
+  }
+
+  /** WhatsApp Web has no delivery reports: its own failure asks for the email instead, as Meta's report does */
+  private async afterFailure(ctx: Ctx, row: Row) {
+    if (row.channel !== 'whatsapp' || this.whatsapp.kind !== 'web') return;
+    await this.outbox.publish(ctx, { type: WHATSAPP_SEND_FAILED, docType: row.docType ?? undefined, docId: row.docId ?? undefined, payload: { messageId: row.id } });
   }
 
   private async fromName(ctx: Ctx, companyId: string | null): Promise<string> {
@@ -248,7 +297,8 @@ export class OutboundService {
       const pdf = await this.pdfs.po(ctx, wa.document.poId);
       document = { content: pdf.content, fileName: pdf.fileName, mimeType: 'application/pdf' };
     }
-    const sent = await this.whatsapp.send({ to: row.recipient, language: this.env.WHATSAPP_TEMPLATE_LANGUAGE, ...wa.message, document });
+    // A group (WhatsApp Web) takes the message by its id
+    const sent = await this.whatsapp.send({ to: row.recipient, ...(isWhatsAppGroupId(row.recipient) ? { groupId: row.recipient } : {}), language: this.env.WHATSAPP_TEMPLATE_LANGUAGE, ...wa.message, document });
     return sent.messageId;
   }
 
